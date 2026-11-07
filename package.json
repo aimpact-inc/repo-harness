@@ -11,7 +11,11 @@
     "typecheck": "tsc -p tsconfig.json",
     "test": "bun test",
     "start": "bun run build && electron .",
-    "package": "bun run build && electron-packager . \"Repo Harness\" --platform=darwin --arch=arm64 --out=out --overwrite --app-bundle-id=com.ancienttwo.repo-harness-desktop --ignore=^/src --ignore=^/tests --ignore=^/out --ignore=^/tsconfig --ignore=^/bun.lock --ignore=^/node_modules"
+    "package": "bun run build && electron-packager . \"Repo Harness\" --platform=darwin --arch=arm64 --out=out --overwrite --app-bundle-id=com.ancienttwo.repo-harness-desktop --ignore=^/src --ignore=^/tests --ignore=^/out --ignore=^/tsconfig --ignore=^/bun.lock --ignore=^/node_modules",
+    "check:brain": "repo-harness brain check",
+    "check:context-files": "repo-harness run check-context-files",
+    "check:deploy-sql": "repo-harness run check-deploy-sql-order",
+    "sync:brain": "repo-harness brain sync"
   },
   "devDependencies": {
     "@electron/packager": "20.3.0",
