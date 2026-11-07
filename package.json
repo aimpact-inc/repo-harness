@@ -1,0 +1,23 @@
+{
+  "name": "repo-harness-desktop",
+  "productName": "Repo Harness",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Desktop shell for the repo-harness Operator console",
+  "type": "module",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "bun test",
+    "start": "bun run build && electron .",
+    "package": "bun run build && electron-packager . \"Repo Harness\" --platform=darwin --arch=arm64 --out=out --overwrite --app-bundle-id=com.ancienttwo.repo-harness-desktop --ignore=^/src --ignore=^/tests --ignore=^/out --ignore=^/tsconfig --ignore=^/bun.lock --ignore=^/node_modules"
+  },
+  "devDependencies": {
+    "@electron/packager": "20.3.0",
+    "@types/bun": "1.4.4",
+    "@types/node": "24.19.2",
+    "electron": "45.2.3",
+    "typescript": "7.0.2"
+  }
+}
