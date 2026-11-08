@@ -57,8 +57,8 @@ describe('navigationTarget', () => {
 describe('checkHealth', () => {
   const health = { ok: true, service: 'repo-harness-operator' };
 
-  test('accepts protocol 2 with the server version', () => {
-    expect(checkHealth({ ...health, protocol: 2, version: '0.26.6' })).toEqual({ kind: 'supported', version: '0.26.6' });
+  test('accepts protocol 3 with the server version', () => {
+    expect(checkHealth({ ...health, protocol: 3, version: '0.26.6' })).toEqual({ kind: 'supported', version: '0.26.6' });
   });
 
   test('refuses an older protocol 1 server without a version', () => {
@@ -66,11 +66,11 @@ describe('checkHealth', () => {
   });
 
   test('refuses a newer protocol', () => {
-    expect(checkHealth({ ...health, protocol: 3, version: '0.30.0' })).toEqual({ kind: 'server_newer', protocol: 3, version: '0.30.0' });
+    expect(checkHealth({ ...health, protocol: 4, version: '0.30.0' })).toEqual({ kind: 'server_newer', protocol: 4, version: '0.30.0' });
   });
 
-  test('rejects another service and a protocol 2 answer without a version', () => {
-    expect(checkHealth({ ok: true, service: 'other', protocol: 2, version: '1.0.0' })).toEqual({ kind: 'invalid' });
-    expect(checkHealth({ ...health, protocol: 2 })).toEqual({ kind: 'invalid' });
+  test('rejects another service and a protocol 3 answer without a version', () => {
+    expect(checkHealth({ ok: true, service: 'other', protocol: 3, version: '1.0.0' })).toEqual({ kind: 'invalid' });
+    expect(checkHealth({ ...health, protocol: 3 })).toEqual({ kind: 'invalid' });
   });
 });

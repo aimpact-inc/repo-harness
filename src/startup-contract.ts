@@ -5,7 +5,7 @@
  */
 
 /** The desktop integration protocol this shell supports (repo-harness `/healthz.protocol`). */
-export const SUPPORTED_PROTOCOL = 2;
+export const SUPPORTED_PROTOCOL = 3;
 export const OPERATOR_SERVICE = 'repo-harness-operator';
 
 /** The shell prints the marker before and after `env -0`, so `.zshrc` output on either side is dropped. */
