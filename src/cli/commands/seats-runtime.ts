@@ -154,14 +154,16 @@ export function installedPiExtension(env: NodeJS.ProcessEnv): string {
 }
 
 /**
- * The route of one council member. A member starts on its native route, which needs no host probe. A stored council
- * runtime `pi` starts it on its Pi route instead, like a stored `agy` runtime starts a native `agy` member. A member
- * without a native route keeps its other route.
+ * Carbon uses Pi ACP unless the stored council runtime is `agy`. Fable uses Claude.
+ * Astra uses Codex unless the stored council runtime is `pi`.
  */
 function councilMemberRoute(member: CouncilMember, seats: SeatsConfigV1) {
+  const runtime = seats.council?.runtime;
+  if (member === 'carbon') return resolveCatalogRoute(member, runtime === 'agy' ? 'native' : 'magpie')!;
+
   const nativeRoute = resolveCatalogRoute(member, 'native');
   const magpieRoute = resolveCatalogRoute(member, 'magpie');
-  if (seats.council?.runtime === 'pi' && magpieRoute?.runtime === 'pi') return magpieRoute;
+  if (runtime === 'pi' && magpieRoute?.runtime === 'pi') return magpieRoute;
   return nativeRoute ?? magpieRoute!;
 }
 

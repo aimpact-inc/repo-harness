@@ -12,6 +12,7 @@ import { HANDOFF_SECTIONS, seatHandoffPath, seatResetReason, seatResetRelaunchPa
 import { EDIT_GUARD_SCOPE_SECTION } from "../../src/cli/hook/session-context";
 import { SeatResetError, readSeatSession, recordSeatSession, runSeatReset, type SeatRelaunch, type SeatResetNotify, type SeatResetOptions } from "../../src/effects/board/seat-reset";
 import { seatHandoff, seatResetLaunch, seatResetTarget } from "../../src/cli/commands/seats";
+import { resolveCouncilMemberSeat } from "../../src/cli/commands/seats-runtime";
 import { AGY_ADVISOR_ALLOWED_SEAT_TOOLS, AGY_ADVISOR_SEAT_TOOLS, DEFAULT_SEATS_CONFIG, LAUNCH_SEAT_IDS, NATIVE_SEATS_PRESET, WORKER_SEAT_IDS, isCouncilSeat, isReviewSeat, isWorkerSeat } from "../../src/core/board/seats-settings";
 import { repoHarnessRepoIdFor } from "../../src/effects/repo-registry";
 import { classifyQuotaReading, decodeCodexRateLimitsResult } from "../../src/core/board/quota";
@@ -151,6 +152,15 @@ const AGY_WORKER_NO_GH = { ...NATIVE_SEATS_PRESET["worker-light"]!, effort: "hig
 const AGY_FALLBACK = { runtime: "agy", model: "gemini-4-hydrogen-high", advisor_model: null, effort: null, tools: ["net", "read", "shell"], fleet: [] } as const;
 /** A stored council seat whose runtime is `pi` selects the Pi route of each member that has one (#3644). */
 const PI_COUNCIL = { runtime: "pi", model: "antigravity-acp/gemini-4-carbon", advisor_model: null, effort: null, tools: ["net", "read", "shell"], fleet: [] } as const;
+const AGY_COUNCIL = { ...PI_COUNCIL, runtime: "agy", model: "gemini-4-carbon-high" } as const;
+
+test.each([
+  ["unset", null, { runtime: "pi", model: "antigravity-acp/gemini-4-carbon", effort: "high" }],
+  ["Codex", { ...PI_COUNCIL, runtime: "codex", model: "gpt-6.2-astra" }, { runtime: "pi", model: "antigravity-acp/gemini-4-carbon", effort: "high" }],
+  ["agy", AGY_COUNCIL, { runtime: "agy", model: "gemini-4-carbon-high" }],
+] as const)("carbon resolves its catalog route with council runtime %s", (_runtime, council, route) => {
+  expect(resolveCouncilMemberSeat("carbon", { ...DEFAULT_SEATS_CONFIG, council }, {})).toMatchObject(route);
+});
 
 type AgyFixture = {
   home: string; cwd: string; agy: string; hooks: string; bundle: string; tab: string; env: NodeJS.ProcessEnv;
@@ -661,6 +671,7 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
   }));
 
   test("native agy council launches rh-council with -i <task>, zero seat env vars, dry-run without writes, and private task redaction", withAgySeat(f => {
+    f.configure(AGY_ADVISOR, true, { council: AGY_COUNCIL });
     const dry = f.run(["council", "--issue", "3377", "--members", "carbon", "--repository-id", "1186405141", "--dry-run", "--json"]);
     expect(dry.status, dry.stderr).toBe(0);
     expect(JSON.parse(dry.stdout).members[0]).toMatchObject({ member: "carbon", runtime: "agy", model: "gemini-4-carbon-high" });
@@ -692,21 +703,20 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
     rmSync(dirname(out.members[0].out_path), { recursive: true, force: true });
   }));
 
-  test("seats council starts each member on its native route while pi and magpie are installed, and follows a stored seats.council.runtime=pi or agy (#3644)", withAgySeat(f => {
+  test("seats council defaults Carbon to ACP and honors explicit Pi and agy council runtimes", withAgySeat(f => {
     mkdirSync(join(f.home, ".pi", "agent", "extensions"), { recursive: true });
     writeFileSync(join(f.home, ".pi", "agent", "extensions", "magpie.ts"), "");
     writeFileSync(join(f.home, "bin", "pi"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
 
-    // Installed pi + magpie do not move a member onto its Pi route: every member starts native.
-    const nativeDry = f.run(["council", "--issue", "3644", "--members", "fable,carbon,astra", "--repository-id", "1186405141", "--dry-run", "--json"]);
-    expect(nativeDry.status, nativeDry.stderr).toBe(0);
-    expect(JSON.parse(nativeDry.stdout).members).toEqual([
+    const defaultDry = f.run(["council", "--issue", "3644", "--members", "fable,carbon,astra", "--repository-id", "1186405141", "--dry-run", "--json"]);
+    expect(defaultDry.status, defaultDry.stderr).toBe(0);
+    expect(JSON.parse(defaultDry.stdout).members).toEqual([
       expect.objectContaining({ member: "fable", runtime: "claude", model: "fable" }),
-      expect.objectContaining({ member: "carbon", runtime: "agy", model: "gemini-4-carbon-high" }),
+      expect.objectContaining({ member: "carbon", runtime: "pi", model: "antigravity-acp/gemini-4-carbon" }),
       expect.objectContaining({ member: "astra", runtime: "codex", model: "gpt-6.2-astra" }),
     ]);
 
-    // A stored seats.council.runtime=pi selects the Pi route of each member that has one.
+    // An explicit Pi runtime also selects Astra's Pi route.
     f.configure(AGY_ADVISOR, true, { council: PI_COUNCIL });
     const piDry = f.run(["council", "--issue", "3644", "--members", "fable,carbon,astra", "--repository-id", "1186405141", "--dry-run", "--json"]);
     expect(piDry.status, piDry.stderr).toBe(0);
@@ -716,10 +726,7 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
       expect.objectContaining({ member: "astra", runtime: "pi", model: "magpie/codex/gpt-6.2-astra" }),
     ]);
 
-    // A stored seats.council.runtime=agy keeps carbon native and leaves the other members on their routes (#3587).
-    f.configure(AGY_ADVISOR, true, {
-      council: { runtime: "agy", model: "gemini-4-carbon-high", advisor_model: null, effort: null, tools: ["net", "read", "shell"], fleet: [] },
-    });
+    f.configure(AGY_ADVISOR, true, { council: AGY_COUNCIL });
     const agyDry = f.run(["council", "--issue", "3587", "--members", "fable,carbon,astra", "--repository-id", "1186405141", "--dry-run", "--json"]);
     expect(agyDry.status, agyDry.stderr).toBe(0);
     expect(JSON.parse(agyDry.stdout).members).toEqual([
