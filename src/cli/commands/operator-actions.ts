@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { accessSync, closeSync, constants, existsSync, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, type Stats } from 'node:fs';
-import { dirname, isAbsolute, join, parse, resolve } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, parse, resolve } from 'node:path';
 import { promisify, stripVTControlCharacters } from 'node:util';
 import { readbackDiagram, readbackExitCode, type RenderPassOptions, type RenderPassResult } from '../../effects/operator/diagram-readback';
 import { fileURLToPath } from 'node:url';
@@ -219,9 +219,18 @@ function readAcpConfig(path: string) {
   throw new OperatorWriteRefusal(409, 'config_invalid', 'The Antigravity ACP config must be a valid JSON object.', 'Repair config.json before saving.');
 }
 
-function writeAcpPermissionMode(path: string, mode: AntigravityAcpPermissionMode): void {
+const ACP_CONFIG_PARTS = ['antigravity-acp-provider', 'config.json'] as const;
+
+function readAcpMigrationConfig(path: string, defaultAgentDir: string) {
+  const defaultPath = join(defaultAgentDir, ...ACP_CONFIG_PARTS);
+  return (path === defaultPath ? null : readAcpConfig(defaultPath))
+    ?? readAcpConfig(join(defaultAgentDir, 'gemini-acp-provider', 'config.json'));
+}
+
+function writeAcpPermissionMode(path: string, defaultAgentDir: string, mode: AntigravityAcpPermissionMode): void {
   const current = readAcpConfig(path);
-  const next = renderJsonObjectUpdate(current?.raw ?? '{}\n', { ...current?.value, permissions: mode });
+  const seed = current ?? readAcpMigrationConfig(path, defaultAgentDir);
+  const next = renderJsonObjectUpdate(seed?.raw ?? '{}\n', { ...seed?.value, permissions: mode });
   if (current?.raw === next && (current.stat.mode & 0o777) === 0o600) return;
   const parent = dirname(path);
   mkdirSync(parent, { recursive: true, mode: 0o700 });
@@ -276,7 +285,7 @@ async function probeAcpAuth(
   pi: NonNullable<ReturnType<typeof resolvePiPathTarget>>, home: string, env: NodeJS.ProcessEnv,
 ): Promise<AntigravityAcpStatusV1['auth']> {
   try {
-    const { stdout } = await runAcpProbe(pi.command, [...pi.args, '--list-models', 'antigravity-acp'], {
+    const { stdout } = await runAcpProbe(pi.command, [...pi.args, '--offline', '--list-models', 'antigravity-acp'], {
       cwd: home, env: { ...env, NO_COLOR: '1', FORCE_COLOR: '0' },
       timeout: 10_000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024, windowsHide: true,
     });
@@ -292,7 +301,11 @@ async function probeAcpAuth(
       if (id === undefined) return acpAuthUnknown('Pi returned an unrecognized Antigravity ACP model row.');
       models.add(id);
     }
-    return { status: models.size ? 'authenticated' : 'unauthenticated', model_count: models.size, models: [...models], detail: null };
+    if (models.size === 0) return { status: 'unauthenticated', model_count: 0, models: [], detail: null };
+    return {
+      status: 'unknown', model_count: models.size, models: [...models],
+      detail: 'Pi listed models in offline mode. Run /antigravity-acp status in Pi to verify live sign-in.',
+    };
   } catch {
     return acpAuthUnknown('Pi could not list Antigravity ACP models.');
   }
@@ -321,44 +334,51 @@ function acpRuntimeStatus(home: string, env: NodeJS.ProcessEnv): AntigravityAcpS
     try { accessSync(path, constants.X_OK); return statSync(path).isFile(); }
     catch { return false; }
   };
+  const missing = { installed: false, version: null, source: 'missing' } as const;
   const configured = env.AGY_ACP_BIN?.trim();
-  if (configured) {
-    const path = configured.startsWith('~/') ? join(home, configured.slice(2)) : resolve(home, configured);
-    if (executable(path)) return { installed: true, version: null, source: 'env' };
+  if (configured !== undefined) {
+    if (!configured) return missing;
+    const path = configured === '~' || configured.startsWith('~/') ? join(home, configured.slice(1)) : resolve(home, configured);
+    return executable(path) ? { installed: true, version: null, source: 'env' } : missing;
   }
+  const binary = 'agy_acp_server.par';
   const directory = join(home, '.local', 'opt', 'agy-acp', 'current');
-  const binaries = ['agy_acp_server.par', 'agy_acp_server.exe'];
-  if (binaries.some(name => executable(join(directory, name)))) {
+  if ([binary, 'agy_acp_server.exe'].some(name => executable(join(directory, name)))) {
     return { installed: true, version: acpManagedRuntimeVersion(directory), source: 'managed' };
   }
-  if (binaries.some(name => env.PATH && Bun.which(name, { PATH: env.PATH, cwd: home }) !== null)) {
-    return { installed: true, version: null, source: 'path' };
+  // The provider tries the user bin before searching PATH for the same executable name.
+  if (executable(join(home, '.local', 'bin', binary))) return { installed: true, version: null, source: 'path' };
+  for (const pathDir of (env.PATH ?? '').split(delimiter)) {
+    if (pathDir && executable(resolve(home, pathDir, binary))) return { installed: true, version: null, source: 'path' };
   }
-  return { installed: false, version: null, source: 'missing' };
+  return missing;
 }
 
-function acpHerdrAvailable(env: NodeJS.ProcessEnv): boolean {
+function acpLocalHerdrSpaces(env: NodeJS.ProcessEnv) {
   const options = { env, timeoutMs: 1_000 };
   try {
     hcVersion(options);
-    herdrAppList(options);
-    return true;
-  } catch { return false; }
+    return herdrAppList(options).spaces.filter(space => space.machine === null);
+  } catch { return null; }
 }
 
 async function launchAcpLogin(
-  pi: NonNullable<ReturnType<typeof resolvePiPathTarget>>, home: string, env: NodeJS.ProcessEnv, space?: string,
+  pi: NonNullable<ReturnType<typeof resolvePiPathTarget>>, home: string, agentDir: string, env: NodeJS.ProcessEnv, space?: string,
 ): Promise<AntigravityAcpLoginResponse> {
-  if (!acpHerdrAvailable(env)) {
+  const localSpaces = acpLocalHerdrSpaces(env);
+  if (localSpaces === null) {
     throw new OperatorWriteRefusal(503, 'herdr_unavailable', 'Herdr.app or hc is unavailable.', 'Open Herdr.app and ensure hc is on PATH.');
   }
+  const localSpace = space === undefined
+    ? localSpaces.find(candidate => candidate.active) ?? localSpaces[0]
+    : localSpaces.find(candidate => candidate.id === space);
+  if (localSpace === undefined) {
+    throw new OperatorWriteRefusal(422, 'herdr_space_not_local', 'No matching local Herdr space is available.', 'Open or select a local Herdr space and try again.');
+  }
   const role = RH_ROLE.antigravityAcpLogin;
-  const agentDir = env.PI_CODING_AGENT_DIR;
-  // The hc core supplies the terminal environment. Pass the adapter's override in argv.
-  const argv = agentDir === undefined
-    ? [pi.command, ...pi.args]
-    : ['/usr/bin/env', `PI_CODING_AGENT_DIR=${agentDir}`, pi.command, ...pi.args];
-  const placement = herdrAppDo('tab.new', { folder: home, name: role, argv, ...(space === undefined ? {} : { space }) }, { env });
+  // The hc core supplies the terminal environment. Pin Pi to the Operator profile.
+  const argv = ['/usr/bin/env', `PI_CODING_AGENT_DIR=${agentDir}`, pi.command, ...pi.args];
+  const placement = herdrAppDo('tab.new', { folder: home, name: role, argv, space: localSpace.id }, { env });
   const terminal = placement.terminal;
   if (typeof terminal !== 'string' || !isHcAddress(terminal)) throw new Error('Herdr did not return a local login terminal.');
   const options = { env, timeoutMs: 1_000 };
@@ -393,10 +413,12 @@ function readAcpPackages(env: NodeJS.ProcessEnv) {
 
 export function createOperatorAntigravityAcpAdapter(env: NodeJS.ProcessEnv = process.env): OperatorAntigravityAcpAdapter {
   const home = hostConfigurationRoot(env);
-  const config = () => {
-    try { return join(piAgentDir(home, env), 'antigravity-acp-provider', 'config.json'); }
+  const defaultAgentDir = piAgentDir(home, {});
+  const agentDir = () => {
+    try { return piAgentDir(home, env); }
     catch { throw refusedAcpConfigPath(); }
   };
+  const config = () => join(agentDir(), ...ACP_CONFIG_PARTS);
 
   async function readStatus(): Promise<AntigravityAcpStatusV1> {
     const pi = resolvePiPathTarget(env, { requireDirectLaunch: true });
@@ -426,7 +448,7 @@ export function createOperatorAntigravityAcpAdapter(env: NodeJS.ProcessEnv = pro
       acp_runtime: acpRuntimeStatus(home, env),
       permission_mode: acpPermissionStatus(config), auth,
       login: {
-        herdr_available: acpHerdrAvailable(env),
+        herdr_available: Boolean(acpLocalHerdrSpaces(env)?.length),
         commands: { install: ACP_INSTALL_COMMAND, login: ['pi', ANTIGRAVITY_ACP_LOGIN_COMMAND], setup: ['pi', '/antigravity-acp setup'] },
       },
     };
@@ -449,7 +471,7 @@ export function createOperatorAntigravityAcpAdapter(env: NodeJS.ProcessEnv = pro
       };
     },
     async setPermissionMode(mode) {
-      writeAcpPermissionMode(config(), mode);
+      writeAcpPermissionMode(config(), defaultAgentDir, mode);
       return { status: await readStatus() };
     },
     async launchLogin(space) {
@@ -458,7 +480,7 @@ export function createOperatorAntigravityAcpAdapter(env: NodeJS.ProcessEnv = pro
       const packages = readAcpPackages(env);
       if (packages === null) throw new OperatorWriteRefusal(503, 'antigravity_acp_unavailable', 'Pi could not list its user packages.', 'Check the Pi installation before trying again.');
       if (!packages.some(entry => entry.installed)) throw new OperatorWriteRefusal(422, 'package_not_installed', ACP_PACKAGE_ABSENT, 'Install the provider before opening the login tab.');
-      return launchAcpLogin(pi, home, env, space);
+      return launchAcpLogin(pi, home, agentDir(), env, space);
     },
   };
 }
