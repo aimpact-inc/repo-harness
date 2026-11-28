@@ -76,6 +76,6 @@ export function migrateSeatsConfiguration(env: NodeJS.ProcessEnv, runtimeLock?: 
       ...(mappedOverrides === undefined ? {} : { seat_overrides: mappedOverrides }) };
     const resolved = decodeEffectiveSeats(next);
     checkSeatRoutingModels(resolved.seats.routing);
-    return { config: next, value: true };
+    return { config: seats === mappedSeats ? next : { ...next, seats: resolved.base_seats }, value: true };
   }, { runtimeLock, beforeWrite, render: renderJsonObjectUpdate }).value;
 }

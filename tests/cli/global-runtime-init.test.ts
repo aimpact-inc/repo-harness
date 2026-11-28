@@ -7,7 +7,8 @@ import { spawnSync } from 'child_process';
 import { PassThrough, Writable } from 'stream';
 import { createHash } from 'crypto';
 import { checkMcpLocalConfigFile } from '../../src/cli/mcp/local-config-check';
-import { migrateSeatsConfiguration, reconcileManagedArchctx, runGlobalRuntimeSetup, verifyInstalledManagedRuntime } from '../../src/cli/commands/global-runtime';
+import { reconcileManagedArchctx, runGlobalRuntimeSetup, verifyInstalledManagedRuntime } from '../../src/cli/commands/global-runtime';
+import { migrateSeatsConfiguration } from '../../src/effects/board/seats-migration';
 import { DEFAULT_SEATS_CONFIG, NATIVE_SEATS_PRESET, decodeSeatsConfig, type SeatsConfigV1 } from '../../src/core/board/seats-settings';
 import { SeatsConfigMigrationRequiredError } from '../../src/core/board/seats-settings-migration';
 import { buildSeatLaunch } from '../../src/core/board/seat-launch';
@@ -353,7 +354,12 @@ test('update keeps one exact configuration backup for both migrations, skips unc
           : { ...DEFAULT_SEATS_CONFIG.routing, codex_hyper_at_or_above_remaining: 70 };
         const seats = kind === 'both' || kind === 'backup-failure'
           ? { ...DEFAULT_SEATS_CONFIG, routing, 'gatekeeper-fallback': undefined } : { ...DEFAULT_SEATS_CONFIG, routing };
-        const original = Buffer.from(`${JSON.stringify({ seats, ...(kind === 'unchanged' || kind === 'threshold-only' ? {} : { brainRoot: '/old-vault' }), custom: '雪' }, null, 4)}\r\n`);
+        const advisor = kind === 'both' ? { ...seats.advisor, model: 'magpie/agy-cli/gemini-4-neon' } : seats.advisor;
+        const override = { runtime: 'pi', effort: 'medium', authorized_at: '2026-11-17T00:00:00.000Z', instruction: 'Use Carbon' };
+        const original = Buffer.from(`${JSON.stringify({ seats: { ...seats, advisor },
+          ...(kind === 'both' ? { seat_overrides: { advisor: { ...override, model: 'magpie/agy-cli/gemini-4-carbon' } } } : {}),
+          ...(kind === 'unchanged' || kind === 'threshold-only' ? {} : { brainRoot: '/old-vault' }), custom: '雪',
+        }, null, 4)}\r\n`);
         writeFileSync(path, original);
         if (kind === 'backup-failure') mkdirSync(backup);
         const bun = join(home, 'bun');
@@ -380,7 +386,9 @@ test('update keeps one exact configuration backup for both migrations, skips unc
         else {
           expect(readFileSync(backup)).toEqual(original);
           expect(result.stdout).toContain(backup);
-          expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ seats: DEFAULT_SEATS_CONFIG, custom: '雪' });
+          expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ seats: DEFAULT_SEATS_CONFIG, custom: '雪',
+            ...(kind === 'both' ? { seat_overrides: { advisor: { ...override, model: 'antigravity-acp/gemini-4-carbon' } } } : {}),
+          });
         }
       } finally { rmSync(home, { recursive: true, force: true }); }
     }

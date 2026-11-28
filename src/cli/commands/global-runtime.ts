@@ -13,10 +13,7 @@ import { realPathOrResolved } from '../../effects/path-identity';
 import { pathRecordIsCurrent, pathRecordKey, readPathRecords } from '../../effects/host-config/path-records';
 import { architecturePort, isArchitectureUnavailable } from '../../core/architecture/contracts';
 import { globalConfigurationWriter, mutateGlobalConfiguration } from '../../effects/configuration/global-configuration';
-import { DEFAULT_SEATS_CONFIG, INTRODUCED_ROUTING_DEFAULTS, ROUTING_CLASSES, decodeSeatsConfig, migrateLegacySeatsRecord, seatModelShapeValid, stripRetiredSeatFleetRoles } from '../../core/board/seats-settings';
-import { SeatsConfigMigrationRequiredError } from '../../core/board/seats-settings-migration';
-import { checkSeatRoutingModels } from '../../effects/board/seats-configuration';
-import { EFFORT_LEVELS } from '../../effects/terminal/task-role-profiles';
+import { migrateSeatsConfiguration } from '../../effects/board/seats-migration';
 import { chmodSync, closeSync, constants, cpSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync } from "fs";
 import { syncDirectoryDurably, writeAllSync } from '../../effects/atomic-append';
 import { renderJsonObjectUpdate } from "../../core/evidence/json-object-update";
@@ -1817,63 +1814,6 @@ function withPlugin(plugins: readonly PluginId[], id: PluginId): readonly Plugin
   return [...new Set([...plugins, id])].sort() as PluginId[];
 }
 
-/** Update fills introduced keys and removes retired routing keys and fleet roles. */
-export function migrateSeatsConfiguration(env: NodeJS.ProcessEnv, runtimeLock?: RuntimeTransactionContext, beforeWrite?: (path: string, text: string) => void): boolean {
-  return mutateGlobalConfiguration(env, config => {
-    try {
-      decodeSeatsConfig(config.seats);
-      return { value: false };
-    } catch (error) {
-      if (!(error instanceof SeatsConfigMigrationRequiredError)) throw error;
-    }
-    const { orchestrator: _orchestrator, advisor: _advisor, worker: _worker, ...introduced } = DEFAULT_SEATS_CONFIG;
-    const { record: legacyMigrated } = migrateLegacySeatsRecord(config.seats as Record<string, unknown>);
-    const stored = stripRetiredSeatFleetRoles(legacyMigrated);
-    let routing = stored.routing;
-    if (typeof routing === 'object' && routing !== null && ('mode' in routing || 'hyper' in routing)) {
-      const row = routing as Record<string, unknown>;
-      const keys = [...ROUTING_CLASSES, 'mode', 'low_quota_explorer', 'hyper'];
-      const invalid = (): never => { throw new Error('seats_config_invalid'); };
-      if (keys.some(key => !Object.hasOwn(row, key)) || Object.keys(row).some(key => !keys.includes(key))
-        || (row.mode !== 'standard' && row.mode !== 'hyper')) invalid();
-      const hyper = row.hyper as Record<string, unknown> | null;
-      const targets = ['claude', 'advisor', 'codex'];
-      if (typeof hyper !== 'object' || hyper === null || Array.isArray(hyper)
-        || Object.keys(hyper).length !== targets.length || targets.some(key => !Object.hasOwn(hyper, key))) invalid();
-      for (const target of targets) {
-        const value = hyper![target] as Record<string, unknown> | null;
-        if (typeof value !== 'object' || value === null || Array.isArray(value) || Object.keys(value).length !== 2
-          || !Object.hasOwn(value, 'model') || !Object.hasOwn(value, 'effort')
-          || value.model !== null && !seatModelShapeValid(target === 'codex' ? 'codex' : 'claude', value.model)
-          || value.effort !== null && !EFFORT_LEVELS.includes(value.effort as string)) invalid();
-      }
-      const { mode: _mode, hyper: _hyper, ...kept } = row;
-      routing = { ...kept, claude_saving_below_remaining: DEFAULT_SEATS_CONFIG.routing.claude_saving_below_remaining };
-    }
-    if (typeof routing === 'object' && routing !== null && !Array.isArray(routing)) {
-      const { codex_hyper_at_or_above_remaining: _codexHyper, ...kept } = routing as Record<string, unknown>;
-      routing = { ...INTRODUCED_ROUTING_DEFAULTS, ...kept };
-    }
-    const base = { ...introduced, 'worker-neon-deep': null, 'worker-light': null, ...stored };
-    // Sections without routing predate the Neon deep defaults.
-    const legacyRoutingDefaults = {
-      ...introduced.routing,
-      important_deep: ['worker-opus', 'worker-neon', 'worker-deep'],
-      simple_deep: ['worker-neon', 'worker-deep'],
-    };
-    const effectiveRouting = routing ?? (base['worker-light'] === null
-      ? {
-          ...legacyRoutingDefaults,
-          important_fast: legacyRoutingDefaults.important_fast.filter(id => id !== 'worker-light'),
-          simple_fast: legacyRoutingDefaults.simple_fast.filter(id => id !== 'worker-light'),
-        }
-      : legacyRoutingDefaults);
-    const seats = decodeSeatsConfig({ ...base, routing: effectiveRouting });
-    checkSeatRoutingModels(seats.routing);
-    return { config: { ...config, seats }, value: true };
-  }, { runtimeLock, beforeWrite }).value;
-}
-
 /** Update removes the retired `brainRoot` key once. That key is the only member it edits; every other byte stays. */
 export function removeBrainRootConfiguration(env: NodeJS.ProcessEnv, runtimeLock?: RuntimeTransactionContext, beforeWrite?: (path: string, text: string) => void): boolean {
   return mutateGlobalConfiguration(env, config => (Object.hasOwn(config, 'brainRoot')
@@ -2031,7 +1971,7 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
     const step = 'migrate seats configuration';
     try {
       const migrated = migrateSeatsConfiguration(env, opts.runtimeLock, beforeWrite);
-      steps.push({ step, status: migrated ? 'ok' : 'skipped', detail: migrated ? 'Wrote the complete seats section.' : 'No seats migration required.' });
+      steps.push({ step, status: migrated ? 'ok' : 'skipped', detail: migrated ? 'Wrote the migrated seat configuration.' : 'No seats migration required.' });
     } catch (error) {
       steps.push({ step, status: 'failed', detail: error instanceof Error ? error.message : String(error) });
       return finalizeRuntimeResult(steps);
