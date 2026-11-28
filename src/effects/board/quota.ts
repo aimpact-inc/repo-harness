@@ -65,7 +65,7 @@ export async function readAgyQuota(env: NodeJS.ProcessEnv, verified?: Promise<In
     if (installation.kind !== 'available' || installation.via !== 'executable') return unknownAgyQuota('agy installation is unsupported');
     const { antigravityRuntime } = await import('@botiverse/oar/runtimes/antigravity');
     const environment = Object.fromEntries(Object.entries(env).map(([key, value]) => [key, value ?? null] as const));
-    const options = { env: environment, timeoutMs: AGY_READ_TIMEOUT_MS };
+    const options = { env: environment, timeoutMs: AGY_READ_TIMEOUT_MS, allowPrintMode: true };
     return decodeAgyQuota(await antigravityRuntime.accountUsage(installation, options), new Date().toISOString());
   } catch (error) {
     // Use fixed reasons. An executable or library error can include private text.
