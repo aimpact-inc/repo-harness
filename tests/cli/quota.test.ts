@@ -704,9 +704,12 @@ function configureAgySeats(home: string): void {
   const worker = base['worker-neon'];
   const workerDeep = { ...worker, model: 'claude-opus-5-5-high' };
   const advisor = { ...base.advisor, model: 'gemini-4-carbon-high' };
-  writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({ seats: { ...base, worker, advisor,
-    'worker-deep': workerDeep, routing: { ...base.routing, simple_fast: ['worker', 'worker-deep'] },
-  } }));
+  writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({
+    agents: { enabled: ['antigravity', 'claude', 'codex', 'pi'], uses: { docs: [], review: [] }, default_docs: null },
+    seats: { ...base, worker, advisor,
+      'worker-deep': workerDeep, routing: { ...base.routing, simple_fast: ['worker', 'worker-deep'] },
+    },
+  }));
 }
 
 const FAKE_SEAT_CATALOG = `#!${process.execPath}
@@ -1100,6 +1103,34 @@ describe('rh quota', () => {
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain('route simple_fast: worker-deep (agy seats.worker-deep.model; agy_other normal); skipped worker: agy_gemini exhausted');
     expect(result.stdout).toContain('advisor: none (agy_gemini exhausted)');
+  });
+
+  test('skips default native agy seats in route preview and advisor when Antigravity is disabled in Hosts (#3694)', () => {
+    const f = fixture('90-left', 'two');
+    writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({
+      agents: { enabled: ['claude', 'codex', 'pi'], uses: { docs: [], review: [] }, default_docs: null },
+    }));
+    const nowSec = Math.floor(Date.now() / 1000);
+    writeFileSync(join(f.home, '.repo-harness', 'quota', 'claude.json'), JSON.stringify({
+      observed_at: new Date().toISOString(),
+      rate_limits: {
+        five_hour: { used_percentage: 20, resets_at: nowSec + 2 * 3600 },
+        seven_day: { used_percentage: 85, resets_at: nowSec + 100 * 3600 },
+      },
+    }));
+    const result = quota([], f.env);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain('route simple_deep: worker-deep (pi magpie/codex/gpt-6.2-sol high); skipped worker-neon-deep: Antigravity is disabled in Hosts');
+    expect(result.stdout).toContain('route important_deep: worker-deep (pi magpie/codex/gpt-6.2-sol high); skipped worker-opus: claude tight, reserved for advisor and orchestrator; skipped worker-neon-deep: Antigravity is disabled in Hosts');
+    expect(result.stdout).toContain('route important_fast: worker (pi magpie/codex/gpt-6.2-sol high); skipped worker-opus: claude tight, reserved for advisor and orchestrator; skipped worker-neon: Antigravity is disabled in Hosts');
+    expect(result.stdout).toContain('route frontend: none (claude tight, reserved for advisor and orchestrator; Antigravity is disabled in Hosts; frontend waits for claude or neon)');
+    expect(result.stdout).toContain('advisor: none (Antigravity is disabled in Hosts)');
+    const json = quota(['--json'], f.env);
+    expect(json.status, json.stderr).toBe(0);
+    expect(decodeQuotaReport(JSON.parse(json.stdout)).accounts.slice(2)).toMatchObject([
+      { account: 'agy_gemini', state: 'normal' },
+      { account: 'agy_other', state: 'exhausted' },
+    ]);
   });
 
   test('ACP reports unknown with Pi as the quota authority and does not query native agy', () => {

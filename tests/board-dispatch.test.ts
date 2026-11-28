@@ -561,3 +561,156 @@ ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high'] }, { id: 'gemini-4-
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test.skipIf(process.platform === 'win32')('runDispatch skips default native agy seats across all Neon routes when Antigravity is disabled in Hosts (#3694)', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'dispatch-agy-disabled-'));
+  try {
+    const bin = join(home, 'bin');
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(join(home, '.repo-harness', 'quota'), { recursive: true });
+    mkdirSync(join(home, '.pi', 'agent', 'extensions'), { recursive: true });
+    writeFileSync(join(home, '.pi', 'agent', 'extensions', 'magpie.ts'), '');
+    writeFileSync(join(bin, 'pi'), '#!/bin/sh\necho "0.1.0"\n', { mode: 0o755 });
+    const agy = join(bin, 'agy');
+    const hour = 3_600_000;
+    const usagePayload = JSON.stringify({
+      status: 'SUCCESS',
+      account: { email: 'agy-fixture@example.invalid' },
+      command: {
+        name: 'usage',
+        data: {
+          groups: [
+            { name: 'Claude and GPT models', buckets: [
+              { window: 'weekly', remaining_fraction: 0.7, reset_time: new Date(Date.now() + 84 * hour).toISOString() },
+              { window: '5h', remaining_fraction: 0.9, reset_time: new Date(Date.now() + 2 * hour).toISOString() },
+            ] },
+            { name: 'Gemini Models', buckets: [
+              { window: 'weekly', remaining_fraction: 0.62, reset_time: new Date(Date.now() + 84 * hour).toISOString() },
+              { window: '5h', remaining_fraction: 0.9, reset_time: new Date(Date.now() + 2 * hour).toISOString() },
+            ] },
+          ],
+        },
+      },
+    });
+    writeFileSync(agy, `#!${process.execPath}
+const args = process.argv.slice(2).join(' ');
+if (args === '-p /usage --output-format json') { console.log(${JSON.stringify(usagePayload)}); process.exit(0); }
+${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high', 'xhigh'] }], undefined, "process.exit(command === 'models' ? 0 : 93);")}
+`, { mode: 0o755 });
+    const resetsAt = Math.floor(Date.now() / 1000) + 100 * 3600;
+    writeFileSync(join(home, '.repo-harness', 'quota', 'claude.json'), JSON.stringify({
+      observed_at: new Date().toISOString(),
+      rate_limits: { five_hour: { used_percentage: 20, resets_at: resetsAt }, seven_day: { used_percentage: 85, resets_at: resetsAt } },
+    }));
+    writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({
+      agents: { enabled: ['claude', 'codex', 'pi'], uses: { docs: [], review: [] }, default_docs: null },
+    }));
+    const env: NodeJS.ProcessEnv = {
+      HOME: home,
+      PATH: [bin, '/usr/bin', '/bin'].join(delimiter),
+      TMPDIR: home,
+      OAR_ANTIGRAVITY_BIN: agy,
+    };
+    const allRoutesPlan = `repo-harness plan\n\n\`\`\`json\n${JSON.stringify({
+      protocol: 3, kind: 'repo-harness.plan', merge_order: [1, 2, 3, 4], holds: [], seat_limits: { worker: 4 },
+    })}\n\`\`\``;
+    const subIssue = (number: number, route: string) => ({
+      number,
+      title: `issue ${number}`,
+      url: `https://github.com/o/r/issues/${number}`,
+      state: 'OPEN',
+      labels: { pageInfo: { hasNextPage: false }, nodes: [{ name: `route:${route}` }] },
+      milestone: null,
+      comments: { pageInfo: { hasPreviousPage: false }, nodes: [] },
+      blockedBy: { pageInfo: { hasNextPage: false }, nodes: [] },
+      timelineItems: { pageInfo: { hasPreviousPage: false }, nodes: [] },
+    });
+    const ghRunner = (args: readonly string[]) => {
+      if (args.includes('repos/{owner}/{repo}')) return { status: 0, stdout: JSON.stringify({ id: 1 }), stderr: '' };
+      return {
+        status: 0,
+        stderr: '',
+        stdout: JSON.stringify({
+          data: {
+            repository: {
+              databaseId: 1,
+              nameWithOwner: 'o/r',
+              defaultBranchRef: { name: 'main' },
+              issue: {
+                number: 100,
+                title: 'parent',
+                url: 'https://github.com/o/r/issues/100',
+                state: 'OPEN',
+                labels: { pageInfo: { hasNextPage: false }, nodes: [] },
+                milestone: null,
+                comments: {
+                  pageInfo: { hasPreviousPage: false, startCursor: null },
+                  nodes: [
+                    { url: coordinator.url, createdAt: coordinator.created_at, authorAssociation: 'OWNER', body: coordinator.body },
+                    { url: 'https://example.test/plan', createdAt: '2026-11-09T10:00:00Z', authorAssociation: 'OWNER', body: allRoutesPlan },
+                  ],
+                },
+                subIssues: {
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                  nodes: [
+                    subIssue(1, 'simple_deep'),
+                    subIssue(2, 'important_deep'),
+                    subIssue(3, 'important_fast'),
+                    subIssue(4, 'frontend'),
+                  ],
+                },
+              },
+            },
+            repairs: { issueCount: 0, nodes: [] },
+          },
+        }),
+      };
+    };
+    const host = {
+      seatTerminals: () => ({ status: 'observed' as const, terminals: [] }),
+    } as unknown as Parameters<typeof runDispatch>[0]['host'];
+    const result = await runDispatch({
+      repo_root: home,
+      repository: 'o/r',
+      parent: 100,
+      space: 's1',
+      host,
+      launch: async () => ({ argv: ['pi'], tab: '#100', runtime: 'pi' as const }),
+      dry_run: true,
+      bundle: null,
+      gh_runner: ghRunner,
+      env,
+    });
+    expect(result.plan.decisions).toEqual([
+      expect.objectContaining({
+        action: 'dispatch',
+        issue: 1,
+        seat: 'worker-deep',
+        route_class: 'simple_deep',
+        route_line: expect.stringContaining('skipped worker-neon-deep: Antigravity is disabled in Hosts'),
+      }),
+      expect.objectContaining({
+        action: 'dispatch',
+        issue: 2,
+        seat: 'worker-deep',
+        route_class: 'important_deep',
+        route_line: expect.stringContaining('skipped worker-neon-deep: Antigravity is disabled in Hosts'),
+      }),
+      expect.objectContaining({
+        action: 'dispatch',
+        issue: 3,
+        seat: 'worker-light',
+        route_class: 'important_fast',
+        route_line: expect.stringContaining('skipped worker-neon: Antigravity is disabled in Hosts'),
+      }),
+      expect.objectContaining({
+        action: 'skip',
+        issue: 4,
+        reason: 'no_route',
+        detail: expect.stringContaining('Antigravity is disabled in Hosts'),
+      }),
+    ]);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});

@@ -197,7 +197,7 @@ export function configuredSeats(env: NodeJS.ProcessEnv): {
   }
 }
 
-export function checkedAgyRuntime(id: SeatId, config: Record<string, unknown>, seat: SeatConfigV1, env: NodeJS.ProcessEnv) {
+export function checkAgySeatConfig(id: SeatId, config: Record<string, unknown>, seat: SeatConfigV1): void {
   if (!isAgyAllowedSeat(id)) {
     throw new SeatsCommandError('seat_runtime_unsupported', `Direct agy launch is not supported on the ${id} seat.`);
   }
@@ -210,6 +210,10 @@ export function checkedAgyRuntime(id: SeatId, config: Record<string, unknown>, s
   if (!enabledRuntimesOf(config).includes(seatHostId('agy'))) {
     throw new SeatsConfigurationError('seat_runtime_not_enabled', `Enable Antigravity in Hosts before launching the ${id}.`);
   }
+}
+
+export function checkedAgyRuntime(id: SeatId, config: Record<string, unknown>, seat: SeatConfigV1, env: NodeJS.ProcessEnv) {
+  checkAgySeatConfig(id, config, seat);
   const probe = probeAgySeat(env);
   switch (probe.kind) {
     case 'not_installed': throw new SeatsCommandError('seat_runtime_missing', `Install agy before launching the ${id}. See seats.${id}.model.`);

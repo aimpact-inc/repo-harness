@@ -759,6 +759,20 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
     const absentSeatsCouncil = f.run(["council", "--issue", "3694", "--members", "carbon", "--repository-id", "1186405141", "--dry-run", "--json"]);
     expect(absentSeatsCouncil.status, absentSeatsCouncil.stderr).toBe(0);
     expect(JSON.parse(absentSeatsCouncil.stdout).members[0]).toMatchObject({ member: "carbon", runtime: "agy", model: "gemini-4-carbon-high" });
+
+    // With Antigravity disabled in Hosts, default Carbon fails closed even on --dry-run, while explicit Pi council stays allowed.
+    writeFileSync(join(f.home, ".repo-harness", "config.json"), JSON.stringify({
+      agents: { enabled: ["claude", "codex", "pi"], uses: { docs: [], review: [] }, default_docs: null },
+    }));
+    const disabledDry = f.run(["council", "--issue", "3694", "--members", "carbon", "--repository-id", "1186405141", "--dry-run", "--json"]);
+    expect([disabledDry.status, JSON.parse(disabledDry.stderr).error]).toEqual([1, "seat_runtime_not_enabled"]);
+    writeFileSync(join(f.home, ".repo-harness", "config.json"), JSON.stringify({
+      agents: { enabled: ["claude", "codex", "pi"], uses: { docs: [], review: [] }, default_docs: null },
+      seats: { ...DEFAULT_SEATS_CONFIG, council: PI_COUNCIL },
+    }));
+    const explicitPiDry = f.run(["council", "--issue", "3694", "--members", "carbon", "--repository-id", "1186405141", "--dry-run", "--json"]);
+    expect(explicitPiDry.status, explicitPiDry.stderr).toBe(0);
+    expect(JSON.parse(explicitPiDry.stdout).members[0]).toMatchObject({ member: "carbon", runtime: "pi", model: "antigravity-acp/gemini-4-carbon" });
   }));
 
   test("an uncertain tab request stays uncertain and keeps the first task private", withAgySeat(f => {

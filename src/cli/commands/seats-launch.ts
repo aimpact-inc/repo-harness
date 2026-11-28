@@ -28,7 +28,7 @@ import { seatModelBlock, seatPoolHint, seatRuntimeBlock } from '../../core/board
 import { collectSeatPoolProbes, magpieExtensionInstalled, resolveAgyInstallation, SeatsConfigurationError } from '../../effects/board/seats-configuration';
 import { AntigravityHooksPathError } from '../../effects/host-config/gate';
 import { SeatsCommandError, checkOwnerException, panePrefix, seatId, seatLabels, selfLabelingArgv, type SeatLabelInput } from './seats-labels';
-import { checkAgyLaunchTarget, checkedAgyRuntime, configuredSeats, installedPiExtension, plannedGatekeeper, quotaCheckedSeat } from './seats-runtime';
+import { checkAgyLaunchTarget, checkAgySeatConfig, checkedAgyRuntime, configuredSeats, installedPiExtension, plannedGatekeeper, quotaCheckedSeat } from './seats-runtime';
 
 export type { SeatLaunchOverrideV1 };
 
@@ -65,9 +65,11 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
   const plannedSeat = id === 'gatekeeper' && planned !== undefined ? plannedGatekeeper(planned) : null;
   const runtimeSeat: SeatId = plannedSeat?.id === 'gatekeeper-fallback' ? plannedSeat.id : id;
   const initialCandidate = plannedSeat?.seat ?? configured;
-  let agyProbe = prepareFleet && initialCandidate.runtime === 'agy'
-    ? checkedAgyRuntime(runtimeSeat, config, initialCandidate, env)
-    : undefined;
+  let agyProbe: ReturnType<typeof checkedAgyRuntime> | undefined;
+  if (initialCandidate.runtime === 'agy') {
+    if (prepareFleet) agyProbe = checkedAgyRuntime(runtimeSeat, config, initialCandidate, env);
+    else checkAgySeatConfig(runtimeSeat, config, initialCandidate);
+  }
   const checkPool = checkAvailability && agyProbe === undefined;
   const probes = checkPool ? collectSeatPoolProbes(env, SEAT_IDS.some(seatId => seats[seatId]?.runtime === 'agy')) : [];
   const unavailable = (modelSeat: SeatId, reason: string) => {
@@ -86,14 +88,18 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
   const { id: effectiveId, seat: effective, modeKnown, claudeSaving } = plannedSeat !== null
     ? { id: runtimeSeat, seat: plannedSeat.seat, modeKnown: true, claudeSaving: false }
     : await quotaCheckedSeat(id, seats, configured, env, labels.ownerException, readAgy, overrides);
-  if (prepareFleet && effective.runtime === 'agy') {
-    if (agyProbe === undefined) {
-      const installation = await agyInstallation?.catch(() => undefined);
-      const probeEnv = installation?.kind === 'available' && installation.via === 'executable'
-        ? { ...env, OAR_ANTIGRAVITY_BIN: installation.command } : env;
-      agyProbe = checkedAgyRuntime(effectiveId, config, effective, probeEnv);
+  if (effective.runtime === 'agy') {
+    if (prepareFleet) {
+      if (agyProbe === undefined) {
+        const installation = await agyInstallation?.catch(() => undefined);
+        const probeEnv = installation?.kind === 'available' && installation.via === 'executable'
+          ? { ...env, OAR_ANTIGRAVITY_BIN: installation.command } : env;
+        agyProbe = checkedAgyRuntime(effectiveId, config, effective, probeEnv);
+      }
+      checkAgyLaunchTarget(effectiveId, effective, agyProbe.models, env, cwd);
+    } else {
+      checkAgySeatConfig(effectiveId, config, effective);
     }
-    checkAgyLaunchTarget(effectiveId, effective, agyProbe.models, env, cwd);
   }
   if (checkPool && effective.runtime !== 'agy') {
     const reason = seatModelBlock(effectiveId, effective, seats, probes, () => magpieExtensionInstalled(env));

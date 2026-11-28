@@ -2,7 +2,7 @@ import { AGY_QUOTA_ACCOUNTS, weeklyRemainingPercent, type QuotaAccount, type Quo
 import { catalogEntry, catalogSeatAccount } from './model-catalog';
 import { SHIPPED_MODEL_IDS } from './recommended-models';
 import type { SeatOverridesV1 } from './seat-overrides';
-import { ROUTING_CLASSES, SEAT_IDS, isCouncilSeat, isNeonSeat, isReviewSeat, unavailablePiSeat, type CodexCreditMode, type RoutingClass, type SeatConfigV1, type SeatId, type SeatRoutingV1, type SeatsConfigV1 } from './seats-settings';
+import { ROUTING_CLASSES, SEAT_IDS, isCouncilSeat, isNeonSeat, isReviewSeat, seatHostId, unavailablePiSeat, type CodexCreditMode, type RoutingClass, type SeatConfigV1, type SeatId, type SeatRoutingV1, type SeatsConfigV1 } from './seats-settings';
 
 interface AccountQuota { readonly state: QuotaState; readonly remaining: number | null }
 export interface SeatAccountQuotas {
@@ -75,6 +75,13 @@ export function hasAgySeat(seats: SeatsConfigV1): boolean {
     const seat = seats[id];
     return seat !== null && isAgyAccount(seatAccount(seat));
   });
+}
+
+/** Why a native `agy` seat is unavailable under `agents.enabled`, or null when allowed or unchecked. */
+export function disabledAgySeat(seat: Pick<SeatConfigV1, 'runtime'>, enabledRuntimes?: readonly string[]): string | null {
+  return seat.runtime === 'agy' && enabledRuntimes !== undefined && !enabledRuntimes.includes(seatHostId('agy'))
+    ? 'Antigravity is disabled in Hosts'
+    : null;
 }
 
 export const seatOnCredits = (id: SeatId, seat: SeatConfigV1, quota: SeatAccountQuotas): boolean => seatAccount(seat) === 'chatgpt' && creditsCover(id, quota);
@@ -245,9 +252,10 @@ function reviewSeatLine(id: 'reviewer', seats: SeatsConfigV1, quota: SeatAccount
 const EXPLORER_FIELD = 'seats.routing.low_quota_explorer.model';
 
 /** The saving threshold reserves Claude and Google Ultra; pace-based tight is only a display state. */
-export function formatSeatRoutes(seats: SeatsConfigV1, quota: SeatAccountQuotas, overrides?: SeatOverridesV1): string {
+export function formatSeatRoutes(seats: SeatsConfigV1, quota: SeatAccountQuotas, overrides?: SeatOverridesV1, enabledRuntimes?: readonly string[]): string {
   const reserved = claudeReserved(quota);
-  const lines: string[] = ROUTING_CLASSES.map(task => selectSeatRoute(task, seats, quota, undefined, undefined, overrides).line);
+  const routeBlock: SeatModelCheck = (_id, seat) => disabledAgySeat(seat, enabledRuntimes) ?? unavailablePiSeat(seat, seats.routing);
+  const lines: string[] = ROUTING_CLASSES.map(task => selectSeatRoute(task, seats, quota, undefined, routeBlock, overrides).line);
   lines.push(reserved
     ? `explorer: ${modelText(EXPLORER_FIELD, seats.routing.low_quota_explorer)} (claude ${quota.claude.state === 'exhausted' ? 'exhausted' : quota.claude.mode}; pass model ${shownModel(EXPLORER_FIELD, seats.routing.low_quota_explorer.model)} when you call the explorer)`
     : 'explorer: default');
@@ -256,7 +264,8 @@ export function formatSeatRoutes(seats: SeatsConfigV1, quota: SeatAccountQuotas,
   const advisor = effectiveSeatConfig('advisor', seats, quota, overrides);
   const agyAdvisor = isAgyAccount(seatAccount(advisor));
   const advisorQuota = (agyAdvisor || overrides?.advisor !== undefined) ? accountSuffix('advisor', advisor, quota, overrides) : '';
-  const advisorBlock = unavailablePiSeat(advisor, seats.routing)
+  const advisorBlock = disabledAgySeat(advisor, enabledRuntimes)
+    ?? unavailablePiSeat(advisor, seats.routing)
     ?? (agyAdvisor && seatState('advisor', advisor, quota) === 'exhausted' ? accountText('advisor', advisor, quota) : null);
   lines.push(advisorBlock === null ? `advisor: advisor (${launchText('advisor', advisor, overrides)}${advisorQuota})` : `advisor: none (${advisorBlock})`);
   return lines.join('\n');

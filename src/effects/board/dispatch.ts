@@ -1,10 +1,10 @@
 import { DispatchError, planDispatch, type DispatchDecisionV1, type DispatchPlanV1 } from '../../core/board/dispatch';
 import type { BoardHostPortsV1 } from '../../core/board/board';
-import { effectiveSeatConfig, seatAccountQuotas, shownModel } from '../../core/board/seat-routing';
+import { disabledAgySeat, effectiveSeatConfig, seatAccountQuotas, shownModel } from '../../core/board/seat-routing';
 import { seatModelBlock } from '../../core/board/seat-pool';
 import { withSeatLine } from '../../core/board/seat-line';
 import { renderBundleLine } from '../../core/board/source';
-import { SEAT_IDS, isWorkerSeat, type SeatConfigV1, type SeatId } from '../../core/board/seats-settings';
+import { SEAT_IDS, isWorkerSeat, seatHostId, type SeatConfigV1, type SeatId } from '../../core/board/seats-settings';
 import {
   HERDR_APP_NOT_SENT, HerdrCoreError, buildHerdrSeatPlacement, executeHerdrSeatPlacement, herdrAppSpaceTabs,
   planHerdrPlacement, recordPendingTabPlacement, withPendingTabPlacements,
@@ -186,13 +186,15 @@ export async function runDispatch(input: DispatchInput): Promise<DispatchResultV
   const repositoryId = String(readRepositoryId(input));
   const terminals = input.host.seatTerminals(repositoryId);
   if (terminals.status === 'unavailable') throw new BoardCollectError(`hc could not list the seat terminals: ${terminals.reason}`);
-  const { seats, overrides } = readSeatsConfiguration(env);
-  const probes = collectSeatPoolProbes(env, SEAT_IDS.some(id => seats[id]?.runtime === 'agy'));
+  const { seats, overrides, enabled_runtimes } = readSeatsConfiguration(env);
+  const agyEnabled = enabled_runtimes.includes(seatHostId('agy'));
+  const probes = collectSeatPoolProbes(env, agyEnabled && SEAT_IDS.some(id => seats[id]?.runtime === 'agy'));
   const quota = seatAccountQuotas((await readQuotaReport(env, seats.routing.exhausted_at_or_above_used)).accounts, seats.routing);
   const plan = planDispatch({ parent, terminals: terminals.terminals, seats, quota, earlyStart: input.earlyStart,
-    modelBlock: (id, seat) => (isWorkerSeat(id) && seat.runtime === 'agy' && !seat.tools.includes('edit')
-      ? `agy: ${id} is configured read-only (missing edit). Enable edit for seats.${id}.tools in Settings.`
-      : seatModelBlock(id, seat, seats, probes, () => magpieExtensionInstalled(env))),
+    modelBlock: (id, seat) => disabledAgySeat(seat, enabled_runtimes)
+      ?? (isWorkerSeat(id) && seat.runtime === 'agy' && !seat.tools.includes('edit')
+        ? `agy: ${id} is configured read-only (missing edit). Enable edit for seats.${id}.tools in Settings.`
+        : seatModelBlock(id, seat, seats, probes, () => magpieExtensionInstalled(env))),
     ...(input.bundle === null ? {} : { bundle: input.bundle }) });
   const started = await executeDispatch(plan, { repositoryId, parent: input.parent, space: input.space, dry_run: input.dry_run,
     // The same projection that `seatLaunch` uses for the argv, so the claim names the model that runs.
