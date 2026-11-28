@@ -447,6 +447,7 @@ control context loading. They do not add a host permission boundary.
 | `repo-harness-ship` | Bot | Explicit-only publication and cleanup decisions |
 | `repo-harness-sharpen` | Bot | Explicit-only prompt sharpening: deeper, not bigger |
 | `repo-harness-reframe` | Bot | Explicit-only problem reframing: domain terms and analogies |
+| `repo-harness-autopilot` | Bot | Explicit-only local auto-pilot start, stop, status and watcher check |
 | `obsidian-memory` | Bot | Explicit-only memory recall or persistence |
 | `repo-harness-cross-review` | Bot | Generic review; direct advisory runtime retired |
 | `repo-harness-setup` | Worker | Assigned install, migration, repair or scaffold |
@@ -456,7 +457,8 @@ control context loading. They do not add a host permission boundary.
 | `windows-python-first` | Worker | Native Windows file, text and shell work through Python |
 
 Planning is merged into `repo-harness-check`. No separate planning alias remains.
-`repo-harness-ship`, `repo-harness-sharpen` and `repo-harness-reframe` install
+`repo-harness-ship`, `repo-harness-sharpen`, `repo-harness-reframe` and
+`repo-harness-autopilot` install
 with `core`; `obsidian-memory` installs with `strategy-memory`, and
 `repo-harness-architecture` installs with `architecture`. Both host switches
 prohibit implicit invocation, so a model runs an explicit-only skill only when

@@ -41,6 +41,7 @@ const TARGET_FACADE_KIND_PACKAGES = [
   "repo-harness-ship",
   "repo-harness-sharpen",
   "repo-harness-reframe",
+  "repo-harness-autopilot",
   "repo-harness-architecture",
   "repo-harness-archimap",
   // Post-cutover addition: a repo-owned facade sourced from
@@ -655,5 +656,20 @@ describe("repo-harness action command skills", () => {
     expect(offenders).toEqual([]);
     expect(sources[0]).toContain("Suggested model");
     expect(sources[0]).toContain("Any host's long-lived top-level session");
+  });
+
+  test("repo-harness-autopilot enforces owner-local authority and delegates to rh autopilot", () => {
+    const skill = readSkillPackage("repo-harness-autopilot");
+    const frontmatter = skill.match(/^---\n([\s\S]*?)\n---/)?.[1] ?? "";
+
+    expect(frontmatter).toContain("name: repo-harness-autopilot");
+    expect(frontmatter).toContain("disable-model-invocation: true");
+    expect(skill).toContain("Bot entrypoint. Explicit invoke only.");
+    expect(skill).toContain("Only the owner's explicit local instruction");
+    expect(skill).toContain("rh autopilot start");
+    expect(skill).toContain("rh autopilot stop");
+    expect(skill).toContain("rh autopilot status");
+    expect(skill).toContain("rh board attention start --parent <n>");
+    expect(skill).toContain("Never call `rh publication merge`");
   });
 });

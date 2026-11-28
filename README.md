@@ -261,6 +261,7 @@ acceptance; **Worker** skills carry out assigned steps.
 | `repo-harness-ship` | Bot | Explicit-only publication and cleanup decisions |
 | `repo-harness-sharpen` | Bot | Explicit-only prompt sharpening: deeper, not bigger |
 | `repo-harness-reframe` | Bot | Explicit-only problem reframing: domain terms and analogies |
+| `repo-harness-autopilot` | Bot | Explicit-only local auto-pilot start, stop, status and watcher check |
 | `repo-harness-cross-review` | Bot | Generic review |
 | `obsidian-memory` | Bot | Explicit-only memory recall or persistence |
 | `repo-harness-setup` | Worker | Install, migration, repair or scaffold |

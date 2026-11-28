@@ -187,6 +187,26 @@
       "audience": "bot"
     },
     {
+      "name": "repo-harness-autopilot",
+      "kind": "facade",
+      "source": "assets/skills/repo-harness-autopilot",
+      "provider": null,
+      "hosts": [
+        "claude",
+        "codex",
+        "pi",
+        "antigravity"
+      ],
+      "owner": "core",
+      "explicitOnly": false,
+      "discoverability": "explicit-only",
+      "requires": [],
+      "mutatesRepoByDefault": false,
+      "summary": "Explicit owner-local control and status entrypoint for repository auto-pilot (rh autopilot start|stop|status, watcher check, and parked-item inspection).",
+      "retirementCandidate": null,
+      "audience": "bot"
+    },
+    {
       "name": "repo-harness-architecture",
       "kind": "facade",
       "source": "assets/skill-commands/repo-harness-architecture",
