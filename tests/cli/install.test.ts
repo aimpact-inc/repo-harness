@@ -249,7 +249,9 @@ test.skipIf(process.platform === 'win32')('Antigravity update retires owned seat
     const agentContent = `---\nname: ${agentName}\n---\n`;
 
     // Record a core-owned agy seat agent file before any Antigravity skills/hooks install.
-    openHostConfigGate({ env }).writePaths([{ path: agentFile, owner: 'core', entry: { type: 'file', bytes: Buffer.from(agentContent, 'utf8'), mode: 0o600 } }]);
+    const gate = openHostConfigGate({ env });
+    const ownedAgent = { path: agentFile, owner: 'core', entry: { type: 'file' as const, bytes: Buffer.from(agentContent), mode: 0o600 } };
+    gate.writePaths([ownedAgent]);
     const recordedAgent = readLedger(hostConfigPaths(env)).paths[agentFile]!;
     expect(recordedAgent).toMatchObject({ host: 'antigravity', owner: 'core', kind: 'created', committed: { type: 'file' } });
 
@@ -267,10 +269,22 @@ test.skipIf(process.platform === 'win32')('Antigravity update retires owned seat
     expect(hasRecordedAntigravityState(env, true)).toBe(false);
     expect(configureAntigravityCodegraphStep(home, env)).toBeUndefined();
     expect(checkAntigravitySkills(env)).toMatchObject({ id: 'antigravity-skills', status: 'na' });
-    const noopUpdate = antigravityCli(home, ['update', '--target', 'antigravity', '--no-cli']);
-    expect(noopUpdate.status, noopUpdate.stdout + noopUpdate.stderr).toBe(0);
-    expect(fs.existsSync(path.join(home, '.gemini', 'config', 'hooks.json'))).toBe(false);
+    const args = ['update', '--target', 'antigravity', '--no-cli'];
+    const agentOnlyPreview = antigravityCli(home, [...args, '--dry-run', '--json']);
+    expect(agentOnlyPreview.status, agentOnlyPreview.stdout + agentOnlyPreview.stderr).toBe(0);
+    expect(JSON.parse(agentOnlyPreview.stdout).host_config.items).toEqual([
+      { path: agentFile, selector: 'agent.md', action: 'remove' },
+    ]);
     expect(fs.existsSync(agentFile)).toBe(true);
+    const agentOnlyUpdate = antigravityCli(home, args);
+    expect(agentOnlyUpdate.status, agentOnlyUpdate.stdout + agentOnlyUpdate.stderr).toBe(0);
+    expect(fs.existsSync(agentDir)).toBe(false);
+    expect(readLedger(hostConfigPaths(env)).paths[agentFile]).toBeUndefined();
+    for (const file of ['hooks.json', 'AGENTS.md', 'skills', 'mcp_config.json']) {
+      expect(fs.existsSync(path.join(home, '.gemini/config', file))).toBe(false);
+    }
+
+    gate.writePaths([ownedAgent]);
 
     const numberedAgent = (n: string) => path.join(agentsDir, `rh-worker-${n.repeat(12)}`, 'agent.md');
     const [edited, recreated, linked, extra, absent, linkedParent, unowned] = [
@@ -298,7 +312,6 @@ test.skipIf(process.platform === 'win32')('Antigravity update retires owned seat
     const install = antigravityCli(home, ['install', '--target', 'antigravity']);
     expect(install.status, install.stdout + install.stderr).toBe(0);
     expect(fs.readFileSync(agentFile, 'utf8')).toBe(agentContent);
-    const args = ['update', '--target', 'antigravity', '--no-cli'];
     const updateDry = antigravityCli(home, [...args, '--dry-run', '--json']);
     expect(updateDry.status, updateDry.stderr).toBe(0);
     const items = JSON.parse(updateDry.stdout).host_config.items;

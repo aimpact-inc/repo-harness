@@ -61,6 +61,7 @@ import { formatSecurityScan, runSecurityScan } from './commands/security';
 import { MIN_BUN_VERSION, bunVersionIsSupported, installAntigravityRuntime, runGlobalRuntimeSetup, updateLeftoverSummary, updateRegisteredUpgradeSummary, type GlobalRuntimeOptions, type GlobalRuntimeResult } from './commands/global-runtime';
 import { parseReportLanguageFlag, REPORT_LANGUAGE_FLAG_VALUES, type ReportLanguageFlag } from './installer/global-context';
 import { installStateStatus, readInstallState, rollbackInstallSelection, withHostConfigTransaction } from './installer/install-profile';
+import { hasRecordedAntigravitySeatAgents } from './installer/targets/antigravity';
 import { enabledPlugins } from './installer/install-state';
 import { runAdoptionPlan } from './commands/adoption-plan';
 import { buildCommandsCommand, recordCommandPlugin } from './commands/commands';
@@ -396,15 +397,16 @@ export function buildProgram(): Command {
         const reportLanguage = rawOpts.reportLanguage === undefined ? undefined : parseReportLanguageFlag(rawOpts.reportLanguage);
         const env = process.env;
         const adapterOptions = { reportLanguage, syncSkill: rawOpts.syncSkill, updateMode: true, hooks: rawOpts.hooks !== false };
+        const hasUpdateWork = (preview: boolean) => hasRecordedAntigravityState(env, preview) || hasRecordedAntigravitySeatAgents(env, preview);
         if (rawOpts.dryRun) {
-          const selected = hasRecordedAntigravityState(env, true);
+          const selected = hasUpdateWork(true);
           const adapters = previewHostConfig(selected ? target : null, [], env, adapterOptions);
           const hostConfig = configureCodegraph ? previewTargetedCodegraph('update', env, adapters) : adapters;
           if (rawOpts.json) console.log(JSON.stringify({ host_config: hostConfig, candidate_changes: 'unavailable' }, null, 2));
           else for (const line of formatHostConfigPreview(hostConfig)) console.log(line);
           process.exit(hostConfig.unplanned.length ? 1 : 0);
         }
-        const refreshAdapters = (transaction?: string) => hasRecordedAntigravityState(env, false)
+        const refreshAdapters = (transaction?: string) => hasUpdateWork(false)
           ? runInstall({ target, location: 'global', ...adapterOptions, transaction })
           : { exitCode: 0, lines: ['[antigravity] no recorded hook member; run rh install --target antigravity to install it'] };
         const result = withRuntimeTransactionLock(globalRuntimeScope(env), runtimeLock => {

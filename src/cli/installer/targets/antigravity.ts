@@ -151,6 +151,14 @@ export function hasRecordedAntigravityState(env: NodeJS.ProcessEnv, preview: boo
   return hooks || rules || skills;
 }
 
+/** Seat agent records select targeted retirement independently of adapter opt-in. */
+export function hasRecordedAntigravitySeatAgents(env: NodeJS.ProcessEnv, preview: boolean): boolean {
+  const paths = hostConfigPaths(env);
+  const ledger = (preview ? readProjectedLedger : readLedger)(paths);
+  const agentsDir = antigravityAgentsDirHostPath(env, paths);
+  return Object.keys(antigravitySeatAgentRecords(agentsDir, ledger.paths)).length > 0;
+}
+
 function readHooks(env: NodeJS.ProcessEnv) {
   const path = resolveUserConfigFile(env, antigravityHooksPath(env));
   const { observation, bytes } = observeFile(path);
