@@ -1,5 +1,8 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { accessSync, closeSync, constants, existsSync, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, type Stats } from 'node:fs';
+import { dirname, isAbsolute, join, parse, resolve } from 'node:path';
+import { promisify, stripVTControlCharacters } from 'node:util';
 import { readbackDiagram, readbackExitCode, type RenderPassOptions, type RenderPassResult } from '../../effects/operator/diagram-readback';
 import { fileURLToPath } from 'node:url';
 import { version as PACKAGE_VERSION } from '../../../package.json';
@@ -11,6 +14,22 @@ import { readRecordedInstallState } from '../installer/install-state';
 import { recordedAntigravityRules } from '../installer/targets/antigravity';
 import { antigravityGlobalRulesPath, resolveUserConfigFile } from '../../effects/host-config/gate';
 import { OperatorWriteRefusal } from '../../effects/operator/write-run';
+import {
+  ANTIGRAVITY_ACP_LOGIN_COMMAND, ANTIGRAVITY_ACP_PACKAGE_URL, decodeAntigravityAcpPermissionMode,
+  type AntigravityAcpLoginResponse, type AntigravityAcpPermissionMode, type AntigravityAcpStatusV1,
+} from '../../core/operator/antigravity-acp';
+import { parseJsonText } from '../../core/evidence/file-syntax';
+import { isRecord } from '../../core/evidence/is-record';
+import { renderJsonObjectUpdate } from '../../core/evidence/json-object-update';
+import { retryWindowsSharingRace, syncDirectoryDurably } from '../../effects/atomic-append';
+import { hcGet, hcKeys, hcLabel, hcVersion, herdrAppDo, herdrAppList, isHcAddress, RH_LABEL, RH_ROLE } from '../../effects/terminal/herdr-core';
+import { piAgentDir } from '../../effects/pi-agent-dir';
+import { piExecutable, resolvePiPathTarget } from '../../effects/pi-executable';
+import {
+  installPiAntigravityPackage, piAntigravityPackages, PI_ANTIGRAVITY_SOURCE, PI_ANTIGRAVITY_VERSION,
+  recordedPiPackages, runPi,
+} from '../installer/pi-package';
+import type { OperatorAntigravityAcpAdapter } from '../../effects/operator/antigravity-acp-route';
 import { acquireRuntimeTransactionLock, globalRuntimeScope } from '../../effects/locking/runtime-transaction-lock';
 import { ExclusiveLockContentionError } from '../../effects/locking/exclusive-directory-lock';
 import { runRuntimeCapture, RUNTIME_CAPTURE_OWNERSHIP_UNSUPPORTED, RUNTIME_CAPTURE_PYTHON_UNAVAILABLE } from '../../effects/operator/runtime-capture';
@@ -148,17 +167,291 @@ export function createOperatorLanguageSettings(
     },
     parseReportingPreset: parseReportLanguageFlag,
     setReportingLanguage(preset) {
-      let lock;
-      try { lock = acquireRuntimeTransactionLock(globalRuntimeScope(env), { waitTimeoutMs: 1 }); }
-      catch (error) {
-        if (!(error instanceof ExclusiveLockContentionError)) throw error;
-        throw new OperatorWriteRefusal(409, 'runtime_busy', 'An install or update holds the runtime transaction lock.',
-          'Wait for rh update or install to finish, then save again.');
-      }
-      try { return setReportingLanguage(home, sourceRoot, reportingHosts(), preset); }
-      finally { lock.release(); }
+      return withOperatorRuntimeLock(env, () => setReportingLanguage(home, sourceRoot, reportingHosts(), preset));
     },
     assertPolicyPath: assertConfigurationPath,
+  };
+}
+
+function withOperatorRuntimeLock<T>(env: NodeJS.ProcessEnv, action: () => T): T {
+  let lock;
+  try { lock = acquireRuntimeTransactionLock(globalRuntimeScope(env), { waitTimeoutMs: 1 }); }
+  catch (error) {
+    if (!(error instanceof ExclusiveLockContentionError)) throw error;
+    throw new OperatorWriteRefusal(409, 'runtime_busy', 'An install or update holds the runtime transaction lock.',
+      'Wait for rh update or install to finish, then try again.');
+  }
+  try { return action(); }
+  finally { lock.release(); }
+}
+
+function refusedAcpConfigPath(): OperatorWriteRefusal {
+  return new OperatorWriteRefusal(409, 'config_path_refused', 'The Antigravity ACP config path must use a regular file and directories.',
+    'Replace the linked or non-regular path before saving.');
+}
+
+function acpConfigStat(path: string): Stats | undefined {
+  try { assertConfigurationPath(path, parse(path).root); }
+  catch { throw refusedAcpConfigPath(); }
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (stat && (!stat.isFile() || stat.nlink !== 1)) throw refusedAcpConfigPath();
+  return stat;
+}
+
+function readAcpConfig(path: string) {
+  const stat = acpConfigStat(path);
+  if (!stat) return null;
+  let fd: number;
+  try { fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0)); }
+  catch { throw refusedAcpConfigPath(); }
+  let raw: string;
+  try {
+    const opened = fstatSync(fd);
+    if (!opened.isFile() || opened.nlink !== 1 || opened.dev !== stat.dev || opened.ino !== stat.ino) throw refusedAcpConfigPath();
+    raw = readFileSync(fd, 'utf8');
+  } finally { closeSync(fd); }
+  try {
+    const value = parseJsonText(raw, null);
+    if (isRecord(value)) return { raw, value, stat };
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+  }
+  throw new OperatorWriteRefusal(409, 'config_invalid', 'The Antigravity ACP config must be a valid JSON object.', 'Repair config.json before saving.');
+}
+
+function writeAcpPermissionMode(path: string, mode: AntigravityAcpPermissionMode): void {
+  const current = readAcpConfig(path);
+  const next = renderJsonObjectUpdate(current?.raw ?? '{}\n', { ...current?.value, permissions: mode });
+  if (current?.raw === next && (current.stat.mode & 0o777) === 0o600) return;
+  const parent = dirname(path);
+  mkdirSync(parent, { recursive: true, mode: 0o700 });
+  acpConfigStat(path);
+  const temp = join(parent, `.config-${randomUUID()}.tmp`);
+  const fd = openSync(temp, 'wx', 0o600);
+  let published = false;
+  try {
+    try {
+      writeFileSync(fd, next);
+      fchmodSync(fd, 0o600);
+      fsyncSync(fd);
+    } finally { closeSync(fd); }
+    retryWindowsSharingRace(() => {
+      const before = current?.stat;
+      const after = acpConfigStat(path);
+      if (before?.dev !== after?.dev || before?.ino !== after?.ino || before?.ctimeMs !== after?.ctimeMs) {
+        throw new OperatorWriteRefusal(409, 'config_path_refused', 'The Antigravity ACP config changed while saving.', 'Reload the settings and try again.');
+      }
+      renameSync(temp, path);
+    });
+    published = true;
+    syncDirectoryDurably(parent);
+  } finally {
+    if (!published) unlinkSync(temp);
+  }
+}
+
+function acpPermissionStatus(path: () => string): AntigravityAcpStatusV1['permission_mode'] {
+  let value: unknown;
+  try { value = readAcpConfig(path())?.value.permissions; }
+  catch { return { configured: 'unreadable', effective: 'unknown', recommended: 'yolo' }; }
+  if (value === undefined) return { configured: 'absent', effective: 'yolo', recommended: 'yolo' };
+  try {
+    const mode = decodeAntigravityAcpPermissionMode(value);
+    return { configured: mode, effective: mode, recommended: 'yolo' };
+  } catch {
+    return { configured: 'unrecognized', effective: 'yolo', recommended: 'yolo' };
+  }
+}
+
+const runAcpProbe = promisify(execFile);
+const ACP_MODEL_COLUMNS = /^provider\s+model\s+context\s+max-out\s+thinking\s+images$/u;
+const ACP_MODEL_ROW = /^antigravity-acp\s+([A-Za-z0-9][A-Za-z0-9._+-]{0,127})\s+\d+(?:\.\d+)?[KM]?\s+\d+(?:\.\d+)?[KM]?\s+(?:yes|no)\s+(?:yes|no)$/u;
+const VERSION_TEXT = /^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?(?:\+[A-Za-z0-9.-]+)?$/u;
+
+function acpAuthUnknown(detail: string): AntigravityAcpStatusV1['auth'] {
+  return { status: 'unknown', model_count: 0, models: [], detail };
+}
+
+async function probeAcpAuth(
+  pi: NonNullable<ReturnType<typeof resolvePiPathTarget>>, home: string, env: NodeJS.ProcessEnv,
+): Promise<AntigravityAcpStatusV1['auth']> {
+  try {
+    const { stdout } = await runAcpProbe(pi.command, [...pi.args, '--list-models', 'antigravity-acp'], {
+      cwd: home, env: { ...env, NO_COLOR: '1', FORCE_COLOR: '0' },
+      timeout: 10_000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024, windowsHide: true,
+    });
+    const lines = stripVTControlCharacters(stdout).trim().split(/\r?\n/u).map(line => line.trim());
+    const header = lines.findIndex(line => ACP_MODEL_COLUMNS.test(line));
+    if (header < 0 && !lines.some(line => line === '' || line === 'No models matching "antigravity-acp"' || line.startsWith('No models available.'))) {
+      return acpAuthUnknown('Pi returned an unrecognized model list.');
+    }
+    const rows = header < 0 ? [] : lines.slice(header + 1).filter(line => /^antigravity-acp(?:\s|$)/u.test(line));
+    const models = new Set<string>();
+    for (const row of rows) {
+      const id = ACP_MODEL_ROW.exec(row)?.[1];
+      if (id === undefined) return acpAuthUnknown('Pi returned an unrecognized Antigravity ACP model row.');
+      models.add(id);
+    }
+    return { status: models.size ? 'authenticated' : 'unauthenticated', model_count: models.size, models: [...models], detail: null };
+  } catch {
+    return acpAuthUnknown('Pi could not list Antigravity ACP models.');
+  }
+}
+
+function publicAcpPackageSource(source: string): string {
+  // Pi can list local paths and Git URLs with user information or query values.
+  if (/^npm:pi-antigravity-acp-provider(?:@[A-Za-z0-9.*^~<>=| +_-]{1,128})?$/u.test(source)) return source;
+  return 'custom package source';
+}
+
+function acpManagedRuntimeVersion(directory: string): string | null {
+  try {
+    const fd = openSync(join(directory, 'install-integrity.json'), constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0));
+    try {
+      const stat = fstatSync(fd);
+      if (!stat.isFile() || stat.nlink !== 1 || stat.size > 16_384) return null;
+      const record = parseJsonText(readFileSync(fd, 'utf8'), null);
+      return isRecord(record) && typeof record.version === 'string' && VERSION_TEXT.test(record.version) ? record.version : null;
+    } finally { closeSync(fd); }
+  } catch { return null; }
+}
+
+function acpRuntimeStatus(home: string, env: NodeJS.ProcessEnv): AntigravityAcpStatusV1['acp_runtime'] {
+  const executable = (path: string): boolean => {
+    try { accessSync(path, constants.X_OK); return statSync(path).isFile(); }
+    catch { return false; }
+  };
+  const configured = env.AGY_ACP_BIN?.trim();
+  if (configured) {
+    const path = configured.startsWith('~/') ? join(home, configured.slice(2)) : resolve(home, configured);
+    if (executable(path)) return { installed: true, version: null, source: 'env' };
+  }
+  const directory = join(home, '.local', 'opt', 'agy-acp', 'current');
+  const binaries = ['agy_acp_server.par', 'agy_acp_server.exe'];
+  if (binaries.some(name => executable(join(directory, name)))) {
+    return { installed: true, version: acpManagedRuntimeVersion(directory), source: 'managed' };
+  }
+  if (binaries.some(name => env.PATH && Bun.which(name, { PATH: env.PATH, cwd: home }) !== null)) {
+    return { installed: true, version: null, source: 'path' };
+  }
+  return { installed: false, version: null, source: 'missing' };
+}
+
+function acpHerdrAvailable(env: NodeJS.ProcessEnv): boolean {
+  const options = { env, timeoutMs: 1_000 };
+  try {
+    hcVersion(options);
+    herdrAppList(options);
+    return true;
+  } catch { return false; }
+}
+
+async function launchAcpLogin(home: string, env: NodeJS.ProcessEnv, space?: string): Promise<AntigravityAcpLoginResponse> {
+  if (!acpHerdrAvailable(env)) {
+    throw new OperatorWriteRefusal(503, 'herdr_unavailable', 'Herdr.app or hc is unavailable.', 'Open Herdr.app and ensure hc is on PATH.');
+  }
+  const role = RH_ROLE.antigravityAcpLogin;
+  const placement = herdrAppDo('tab.new', { folder: home, name: role, argv: ['pi'], ...(space === undefined ? {} : { space }) }, { env });
+  const terminal = placement.terminal;
+  if (typeof terminal !== 'string' || !isHcAddress(terminal)) throw new Error('Herdr did not return a local login terminal.');
+  const options = { env, timeoutMs: 1_000 };
+  hcLabel(terminal, { [RH_LABEL.role]: role }, options);
+  const deadline = performance.now() + 10_000;
+  do {
+    const { state, status } = hcGet(terminal, options);
+    if (state === 'finished') break;
+    if (status?.app === 'pi' && status.state === 'idle') {
+      // A slash command must reach the editor as keys because hc send adds a message envelope.
+      const keys = Array.from(ANTIGRAVITY_ACP_LOGIN_COMMAND, character => character === ' ' ? 'space' : character);
+      hcKeys(terminal, [...keys, 'enter'], options);
+      return { launched: true, terminal, command: ANTIGRAVITY_ACP_LOGIN_COMMAND };
+    }
+    await Bun.sleep(100);
+  } while (performance.now() < deadline);
+  throw new Error('Pi did not report readiness in the login terminal.');
+}
+
+const PI_ABSENT = 'Pi is not installed on PATH.';
+const ACP_PACKAGE_ABSENT = 'The Pi Antigravity ACP provider is not installed.';
+const ACP_INSTALL_COMMAND = `pi install ${PI_ANTIGRAVITY_SOURCE}`;
+
+function requireAcpPi(env: NodeJS.ProcessEnv): void {
+  if (!piExecutable(env)) throw new OperatorWriteRefusal(422, 'pi_not_installed', PI_ABSENT, 'Install Pi and restart the Operator server.');
+}
+
+function readAcpPackages(env: NodeJS.ProcessEnv) {
+  try { return piAntigravityPackages(env); }
+  catch { return null; }
+}
+
+export function createOperatorAntigravityAcpAdapter(env: NodeJS.ProcessEnv = process.env): OperatorAntigravityAcpAdapter {
+  const home = hostConfigurationRoot(env);
+  const config = () => {
+    try { return join(piAgentDir(home, env), 'antigravity-acp-provider', 'config.json'); }
+    catch { throw refusedAcpConfigPath(); }
+  };
+
+  async function readStatus(): Promise<AntigravityAcpStatusV1> {
+    const pi = resolvePiPathTarget(env, { requireDirectLaunch: true });
+    let version: string | null = null;
+    if (pi) {
+      try {
+        const reported = runPi(['--version'], env);
+        if (VERSION_TEXT.test(reported)) version = reported;
+      } catch { /* The executable is present but did not report a version. */ }
+    }
+    const packages = pi ? readAcpPackages(env) : null;
+    const selected = packages?.find(entry => entry.installed) ?? packages?.[0];
+    const auth = !pi ? acpAuthUnknown(PI_ABSENT)
+      : packages === null ? acpAuthUnknown('Pi could not list its user packages.')
+      : !selected?.installed ? acpAuthUnknown(ACP_PACKAGE_ABSENT)
+      : await probeAcpAuth(pi, home, env);
+    return {
+      protocol: 1, package_url: ANTIGRAVITY_ACP_PACKAGE_URL,
+      pi: { installed: pi !== null, version },
+      package: {
+        installed: selected?.installed ?? false, configured: selected !== undefined, version: selected?.version ?? null,
+        pinned_version: PI_ANTIGRAVITY_VERSION, source: PI_ANTIGRAVITY_SOURCE,
+        configured_source: selected ? publicAcpPackageSource(selected.source) : null,
+        pin_matches: selected?.pin === PI_ANTIGRAVITY_VERSION && selected.version === PI_ANTIGRAVITY_VERSION,
+        managed_by_rh: selected !== undefined && recordedPiPackages(env).has(selected.source),
+      },
+      acp_runtime: acpRuntimeStatus(home, env),
+      permission_mode: acpPermissionStatus(config), auth,
+      login: {
+        herdr_available: acpHerdrAvailable(env),
+        commands: { install: ACP_INSTALL_COMMAND, login: ['pi', ANTIGRAVITY_ACP_LOGIN_COMMAND], setup: ['pi', '/antigravity-acp setup'] },
+      },
+    };
+  }
+
+  return {
+    readStatus,
+    async installPackage() {
+      const step = withOperatorRuntimeLock(env, () => {
+        requireAcpPi(env);
+        return installPiAntigravityPackage(true, env);
+      });
+      if (step.status === 'failed') return null;
+      return {
+        status: await readStatus(),
+        step: {
+          status: step.status, created: step.created, source: publicAcpPackageSource(step.source),
+          detail: step.status === 'skipped' ? 'Pi skipped the package install.' : 'Pi verified the installed package.',
+        },
+      };
+    },
+    async setPermissionMode(mode) {
+      writeAcpPermissionMode(config(), mode);
+      return { status: await readStatus() };
+    },
+    async launchLogin(space) {
+      requireAcpPi(env);
+      const packages = readAcpPackages(env);
+      if (packages === null) throw new OperatorWriteRefusal(503, 'antigravity_acp_unavailable', 'Pi could not list its user packages.', 'Check the Pi installation before trying again.');
+      if (!packages.some(entry => entry.installed)) throw new OperatorWriteRefusal(422, 'package_not_installed', ACP_PACKAGE_ABSENT, 'Install the provider before opening the login tab.');
+      return launchAcpLogin(home, env, space);
+    },
   };
 }
 
@@ -174,6 +467,7 @@ export async function runOperatorServe(options: OperatorServeOptions): Promise<v
     ...options,
     ...resolveOperatorAssets(),
     language_settings: createOperatorLanguageSettings(options.env),
+    antigravity_acp: createOperatorAntigravityAcpAdapter(options.env),
     dev_activity_collector: true,
     setup_collector: true,
     notify_collector: true,

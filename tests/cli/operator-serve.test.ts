@@ -11,7 +11,7 @@ import { repoHarnessRepoIdFor } from '../../src/effects/repo-registry';
 import { taskReviewRunner } from '../../src/effects/review-runner/task-review-runner';
 import { OPERATOR_WEB_PACKAGE_NAME, type PluginId } from '../../src/core/skill-surface/plugin-manifest';
 import { MODULE_ID, MODULE_DOC, MODULE_NODE, moduleRepository, fixtureYaml, fixtureWrite, fixtureCommit, fixtureGit, isNativeExportGitRead } from '../helpers/module-repository';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, watch, lstatSync, renameSync } from 'node:fs';
 import { spyOn } from 'bun:test';
 import * as childProcess from 'node:child_process';
@@ -50,7 +50,11 @@ import {
 } from '../../src/effects/operator/server';
 import { buildOperatorCommand } from '../../src/cli/commands/operator';
 import { RENDER_LIBRARY_VERSION } from '../../src/effects/operator/diagram-render';
-import { diagram as diagramCommand, parseOperatorServeOptions, resolveOperatorAssets } from '../../src/cli/commands/operator-actions';
+import { diagram as diagramCommand, createOperatorAntigravityAcpAdapter, parseOperatorServeOptions, resolveOperatorAssets } from '../../src/cli/commands/operator-actions';
+import { ANTIGRAVITY_ACP_LOGIN_COMMAND, OPERATOR_SETTINGS_ANTIGRAVITY_ACP_PATH } from '../../src/core/operator/antigravity-acp';
+import { PI_ANTIGRAVITY_SOURCE, PI_ANTIGRAVITY_VERSION } from '../../src/cli/installer/pi-package';
+import { acquireRuntimeTransactionLock, globalRuntimeScope } from '../../src/effects/locking/runtime-transaction-lock';
+import { tmpWorkspace } from '../helpers/repo-fixture';
 import { decodeArchitectureMapRefusal, projectArchitectureMap, type ArchitectureMapV1, type ArchitecturePullRequestsSource } from '../../src/core/operator/architecture-map';
 import { startArchitectureMapCollector, type ArchitectureMapRepositoryCache } from '../../src/effects/operator/architecture-map-collector';
 import { worktreeDigestRow } from '../../src/core/operator/worktree-cleanup';
@@ -67,6 +71,204 @@ import { advisorBossCommandWriteRoute } from '../../src/effects/operator/advisor
 import { controlledWorktreeProcessPreload } from '../helpers/controlled-worktree-processes';
 import { fakeHc } from '../helpers/fake-hc';
 import { collectRepositoryWorktrees } from '../../src/effects/operator/worktree-collector-worker';
+
+describe('Antigravity ACP CLI adapter', () => {
+  async function acpServer() {
+    const home = tmpWorkspace('operator-acp-host-');
+    const bin = join(home, 'bin');
+    const ui = join(home, 'ui');
+    const agentDir = join(home, 'pi-agent');
+    const config = join(agentDir, 'antigravity-acp-provider', 'config.json');
+    for (const dir of [bin, ui]) mkdirSync(dir);
+    writeFileSync(join(ui, 'index.html'), '<!doctype html><main>Operator</main>');
+    const env: NodeJS.ProcessEnv = { HOME: home, PI_CODING_AGENT_DIR: agentDir, PATH: bin };
+    const server = await startOperatorServer({ port: 0, static_root: ui, env, antigravity_acp: createOperatorAntigravityAcpAdapter(env) });
+    const base = `${server.url}${OPERATOR_SETTINGS_ANTIGRAVITY_ACP_PATH}`;
+    const cookie = (await fetch(`${server.url}/`)).headers.get('set-cookie')!.split(';')[0]!;
+    return {
+      home, bin, agentDir, config, env,
+      status: () => fetch(base),
+      post: (action: string, body: object = {}) => fetch(`${base}/${action}`, {
+        method: 'POST', body: JSON.stringify({ request_id: randomUUID(), ...body }),
+        headers: { Origin: server.url, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json', Cookie: cookie },
+      }),
+      close: async () => { await server.close(); rmSync(home, { recursive: true, force: true }); },
+    };
+  }
+
+  function setupPi(f: Awaited<ReturnType<typeof acpServer>>, models: string, installed = true, allowInstall = false) {
+    const packageDir = join(f.home, 'provider');
+    const binary = join(f.bin, 'pi');
+    mkdirSync(packageDir, { recursive: true });
+    writeFileSync(join(packageDir, 'package.json'), JSON.stringify({ name: 'pi-antigravity-acp-provider', version: PI_ANTIGRAVITY_VERSION }));
+    const list = `printf '%s\\n' 'User packages:' '  ${PI_ANTIGRAVITY_SOURCE}' "    $HOME/provider"`;
+    const noPackages = `printf '%s\\n' 'No packages installed.'`;
+    const install = allowInstall ? `/bin/mkdir -p "$PI_CODING_AGENT_DIR" && printf '%s\\n' '${JSON.stringify({ packages: [PI_ANTIGRAVITY_SOURCE] })}' > "$PI_CODING_AGENT_DIR/settings.json"` : 'exit 2';
+    writeFileSync(binary, `#!/bin/sh
+[ "$PWD" = "$HOME" ] && [ "$NO_COLOR" = 1 ] || exit 2
+case "$*" in
+  --version) printf '%s\\n' '1.7.0' ;;
+  list) ${installed ? list : `if [ -f "$PI_CODING_AGENT_DIR/settings.json" ]; then ${list}; else ${noPackages}; fi`} ;;
+  'install ${PI_ANTIGRAVITY_SOURCE}') ${install} ;;
+  '--list-models antigravity-acp') ${models} ;;
+  *) exit 2 ;;
+esac
+`, { mode: 0o755 });
+  }
+
+  async function expectRefusal(response: Response, status: number, code: string) {
+    expect(response.status).toBe(status);
+    expect(await response.json()).toMatchObject({ error: { code } });
+  }
+
+  test('Antigravity permission writes create private config, preserve existing settings and reject non-object JSON', async () => {
+    const f = await acpServer();
+    try {
+      const initial = await f.post('permissions', { mode: 'default' });
+      expect(initial.status).toBe(200);
+      expect(await initial.json()).toMatchObject({ status: { permission_mode: { configured: 'default', effective: 'default' } } });
+      if (process.platform !== 'win32') {
+        expect(lstatSync(f.config).mode & 0o777).toBe(0o600);
+        expect(lstatSync(join(f.agentDir, 'antigravity-acp-provider')).mode & 0o777).toBe(0o700);
+      }
+      writeFileSync(f.config, '{"permissions":"default","future":{"number":9007199254740997}}\n');
+      expect((await f.post('permissions', { mode: 'auto_edit' })).status).toBe(200);
+      expect(readFileSync(f.config, 'utf8')).toBe('{"permissions":"auto_edit","future":{"number":9007199254740997}}\n');
+      writeFileSync(f.config, '[]\n');
+      await expectRefusal(await f.post('permissions', { mode: 'yolo' }), 409, 'config_invalid');
+      expect(readFileSync(f.config, 'utf8')).toBe('[]\n');
+    } finally { await f.close(); }
+  });
+
+  test.skipIf(process.platform === 'win32').each(['config', 'parent'])('Antigravity permission writes refuse a symlinked %s', async kind => {
+    const f = await acpServer();
+    try {
+      const target = join(f.home, 'user-dir');
+      mkdirSync(target);
+      const userFile = join(target, 'config.json');
+      writeFileSync(userFile, '{"permissions":"default","user":true}\n');
+      const providerDir = join(f.agentDir, 'antigravity-acp-provider');
+      if (kind === 'config') {
+        mkdirSync(providerDir, { recursive: true });
+        symlinkSync(userFile, f.config);
+      } else {
+        mkdirSync(f.agentDir);
+        symlinkSync(target, providerDir, 'dir');
+      }
+      await expectRefusal(await f.post('permissions', { mode: 'yolo' }), 409, 'config_path_refused');
+      expect(readFileSync(userFile, 'utf8')).toBe('{"permissions":"default","user":true}\n');
+      expect(lstatSync(kind === 'config' ? f.config : providerDir).isSymbolicLink()).toBe(true);
+    } finally { await f.close(); }
+  });
+
+  test.skipIf(process.platform === 'win32')('Antigravity install and login refuse absent prerequisites and a busy runtime', async () => {
+    const f = await acpServer();
+    try {
+      await expectRefusal(await f.post('install'), 422, 'pi_not_installed');
+      await expectRefusal(await f.post('login'), 422, 'pi_not_installed');
+      setupPi(f, 'exit 2', false);
+      await expectRefusal(await f.post('login'), 422, 'package_not_installed');
+      setupPi(f, 'exit 2');
+      await expectRefusal(await f.post('login'), 503, 'herdr_unavailable');
+      const lock = acquireRuntimeTransactionLock(globalRuntimeScope(f.env));
+      try { await expectRefusal(await f.post('install'), 409, 'runtime_busy'); }
+      finally { lock.release(); }
+      const install = await f.post('install');
+      expect(install.status).toBe(200);
+      expect(await install.json()).toMatchObject({ step: { status: 'ok', created: false, source: PI_ANTIGRAVITY_SOURCE } });
+      setupPi(f, 'exit 2', false);
+      await expectRefusal(await f.post('install'), 502, 'install_failed');
+      setupPi(f, 'exit 2', false, true);
+      const repair = await f.post('install');
+      expect(repair.status).toBe(200);
+      expect(await repair.json()).toMatchObject({
+        status: { package: { installed: true, pin_matches: true, managed_by_rh: true } },
+        step: { status: 'ok', created: true, source: PI_ANTIGRAVITY_SOURCE },
+      });
+    } finally { await f.close(); }
+  });
+
+  test.skipIf(process.platform === 'win32')('Antigravity status reports runtime presence and managed version without paths', async () => {
+    const f = await acpServer();
+    try {
+      const runtime = async () => (await (await f.status()).json()).acp_runtime;
+      expect(await runtime()).toEqual({ installed: false, version: null, source: 'missing' });
+      writeFileSync(join(f.bin, 'agy_acp_server.par'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+      expect(await runtime()).toEqual({ installed: true, version: null, source: 'path' });
+      const managed = join(f.home, '.local', 'opt', 'agy-acp', 'current');
+      mkdirSync(managed, { recursive: true });
+      writeFileSync(join(managed, 'agy_acp_server.par'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+      writeFileSync(join(managed, 'install-integrity.json'), JSON.stringify({ version: '1.4.5' }));
+      expect(await runtime()).toEqual({ installed: true, version: '1.4.5', source: 'managed' });
+      const override = join(f.home, 'custom-acp');
+      writeFileSync(override, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+      f.env.ANTIGRAVITY_ACP_BIN = override;
+      expect(await runtime()).toEqual({ installed: true, version: '1.4.5', source: 'managed' });
+      f.env.AGY_ACP_BIN = '~/custom-acp';
+      expect(await runtime()).toEqual({ installed: true, version: null, source: 'env' });
+    } finally { await f.close(); }
+  });
+
+  test.skipIf(process.platform === 'win32')('Antigravity login places a Pi tab at HOME and types the slash command after Pi reports idle', async () => {
+    const f = await acpServer();
+    try {
+      setupPi(f, 'exit 2');
+      writeFileSync(join(f.bin, 'herdr-app'), `#!/bin/sh
+case "$1" in
+  ls) printf '%s\\n' '{"spaces":[]}' ;;
+  do) [ "$2" = tab.new ] || exit 2; printf '%s' "$3" > "$HOME/placement"; printf '%s\\n' '{"terminal":"t1"}' ;;
+  *) exit 2 ;;
+esac
+`, { mode: 0o755 });
+      writeFileSync(join(f.bin, 'hc'), `#!/bin/sh
+case "$1" in
+  --version) printf '%s\\n' 'hc 0.1.20' ;;
+  label) printf '%s' "$5" > "$HOME/label"; printf '%s\\n' '{"address":"t1","state":"live","labels":{"repo-harness.role":"antigravity-acp-login"},"turn":0}' ;;
+  get)
+    [ -f "$HOME/label" ] || exit 2
+    if [ -f "$HOME/get-started" ]; then
+      printf '%s\\n' '{"address":"t1","state":"live","labels":{"repo-harness.role":"antigravity-acp-login"},"turn":0,"status":{"app":"pi","state":"idle"}}'
+      : > "$HOME/idle"
+    else
+      : > "$HOME/get-started"
+      printf '%s\\n' '{"address":"t1","state":"live","labels":{"repo-harness.role":"antigravity-acp-login"},"turn":0,"status":null}'
+    fi ;;
+  keys) [ -f "$HOME/idle" ] || exit 2; printf '%s\\n' "$@" > "$HOME/keys"; printf '%s\\n' '{"turn":0}' ;;
+  *) exit 2 ;;
+esac
+`, { mode: 0o755 });
+      const response = await f.post('login', { space: 'sp1' });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ launched: true, terminal: 't1', command: ANTIGRAVITY_ACP_LOGIN_COMMAND });
+      expect(JSON.parse(readFileSync(join(f.home, 'placement'), 'utf8'))).toEqual({ folder: f.home, name: 'antigravity-acp-login', space: 'sp1', argv: ['pi'] });
+      expect(readFileSync(join(f.home, 'label'), 'utf8')).toBe('repo-harness.role=antigravity-acp-login');
+      expect(readFileSync(join(f.home, 'keys'), 'utf8').trim().split('\n')).toEqual([
+        'keys', '--json', '--', 't1', ...Array.from(ANTIGRAVITY_ACP_LOGIN_COMMAND, c => c === ' ' ? 'space' : c), 'enter',
+      ]);
+    } finally { await f.close(); }
+  });
+
+  test.skipIf(process.platform === 'win32').each([
+    { status: 'authenticated', models: ['gemini-3.1-pro'], command: `printf '%s\\n' 'provider         model          context  max-out  thinking  images' 'antigravity-acp  gemini-3.1-pro  1M       64K      yes       yes'` },
+    { status: 'unauthenticated', models: [], command: `printf '%s\\n' 'No models matching "antigravity-acp"'` },
+    { status: 'unknown', models: [], command: `printf '%s\\n' 'private process output' >&2; exit 3` },
+  ])('Antigravity auth derives $status from the Pi model list in an empty HOME', async expected => {
+    const f = await acpServer();
+    try {
+      setupPi(f, expected.command);
+      const res = await f.status();
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(body).toMatchObject({
+        pi: { installed: true, version: '1.7.0' },
+        package: { installed: true, configured: true, version: PI_ANTIGRAVITY_VERSION, pin_matches: true },
+        auth: { status: expected.status, models: expected.models, model_count: expected.models.length },
+      });
+      expect(JSON.stringify(body)).not.toContain('private process output');
+      expect(existsSync(f.agentDir)).toBe(false);
+    } finally { await f.close(); }
+  });
+});
 
 const TASK_ID = 'a'.repeat(64);
 /** Board GETs read only memory; this cache answers pending to every board read. */
