@@ -24,7 +24,7 @@ import wazaRules from '../../src/core/skill-surface/waza-shared-rules.json';
 import { syncWazaSharedRules } from "../../src/cli/installer/waza-rules";
 import { beginInstallHostTransaction, installProfileHostMutationPaths, installProfileTransactionPaths, installStateStatus, readInstallState, rollbackInstallHostTransaction, versions } from '../../src/cli/installer/install-profile';
 import { applyGlobalContextRefresh, GLOBAL_RULES_EDITED, GLOBAL_RULES_END, inspectGlobalContext, preflightGlobalContextRefresh, renderGlobalRulesBlock, setReportingLanguage } from '../../src/cli/installer/global-context';
-import { PI_ANTIGRAVITY_SOURCE } from '../../src/cli/installer/pi-package';
+import { PI_ANTIGRAVITY_SOURCE, PI_ANTIGRAVITY_VERSION } from '../../src/cli/installer/pi-package';
 import { CandidateRequestProtocolRetiredError, STAGED_SKILLS_HANDOFF_ENV, assertReceiptSelection, encodeCandidateRequest, parseCandidateReceipt, parseCandidateRequest, type CandidateReconciliationRequest } from '../../src/cli/commands/candidate-reconciliation';
 import type { PluginId } from '../../src/core/skill-surface/plugin-manifest';
 import { openHostConfigGate } from '../../src/effects/host-config/gate';
@@ -3694,7 +3694,10 @@ describe('Global Working Rules refresh during install and update', () => {
       writeExecutable(tmp, join(fakeBin, 'bun'), '#!/bin/bash\nif [[ "${1:-}" == "--version" ]]; then echo 1.4.0; fi\nexit 0\n');
       writeFakeHc(fakeBin);
       // The rules fixture starts with the provider configured, so a Pi run needs no registry access or settings writes.
-      writeExecutable(tmp, join(fakeBin, 'pi'), `#!/bin/sh\n[ "$1" = list ] || exit 1\nprintf '%s\\n' 'User packages:' '  ${PI_ANTIGRAVITY_SOURCE}'\n`);
+      const provider = join(tmp, 'provider');
+      mkdirSync(provider);
+      writeFileSync(join(provider, 'package.json'), JSON.stringify({ name: 'pi-antigravity-acp-provider', version: PI_ANTIGRAVITY_VERSION }));
+      writeExecutable(tmp, join(fakeBin, 'pi'), `#!/bin/sh\n[ "$1" = list ] || exit 1\nprintf '%s\\n' 'User packages:' '  ${PI_ANTIGRAVITY_SOURCE}' '    ${provider}'\n`);
       const env = {
         ...sanitizedChildEnv(home),
         HOME: home,

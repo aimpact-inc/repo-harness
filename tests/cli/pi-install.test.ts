@@ -73,6 +73,7 @@ export const VERSION=process.env.PI_PACKAGE_DIR ? metadata.version || '0.0.0' : 
 `);
   write(join(host, 'dist/core/tools/path-utils.js'), 'export function resolveToCwd(path) { return path; }');
   const settings = join(env.PI_CODING_AGENT_DIR, 'settings.json');
+  const providerManifest = join(env.PI_CODING_AGENT_DIR, 'npm/node_modules/pi-antigravity-acp-provider/package.json');
   /** The stub writes the settings as Pi does: the whole file, two-space JSON. */
   const setPackages = (packages: readonly unknown[], extra: Record<string, unknown> = {}) => write(settings, `${JSON.stringify({ theme: 'user', ...extra, packages }, null, 2)}\n`);
   const packages = () => JSON.parse(readFileSync(settings, 'utf8')).packages as unknown[];
@@ -104,10 +105,19 @@ case 'list':
   } }
   else console.log('No packages installed.');
   break;
-case 'install':
-  entries.push(args[1].startsWith('npm:') ? args[1] : relative(agentDir,args[1])); save(entries);
-  if(process.env.PI_FIXTURE_FAIL_INSTALL==='1' || process.env.PI_FIXTURE_FAIL_INSTALL===args[1]) process.exit(1);
+case 'install': {
+  const source=args[1];
+  if(!entries.some(p=>sourceOf(p)===source)) {
+    entries.push(source.startsWith('npm:') ? source : relative(agentDir,source)); save(entries);
+  }
+  if(process.env.PI_FIXTURE_FAIL_INSTALL==='1' || process.env.PI_FIXTURE_FAIL_INSTALL===source) process.exit(1);
+  if(source===${JSON.stringify(PI_ANTIGRAVITY_SOURCE)}) {
+    const provider=agentDir+'/npm/node_modules/pi-antigravity-acp-provider';
+    mkdirSync(provider,{recursive:true});
+    writeFileSync(provider+'/package.json',JSON.stringify({name:'pi-antigravity-acp-provider',version:${JSON.stringify(PI_ANTIGRAVITY_VERSION)}}));
+  }
   break;
+}
 case 'remove':
   if(process.env.PI_FIXTURE_FAIL_REMOVE==='1') { console.error('PI_FIXTURE_REMOVE_FAILED'); process.exit(1); }
   save(entries.filter(p=>sourceOf(p).startsWith('npm:')||localPath(sourceOf(p))!==resolve(args[1]))); break;
@@ -123,7 +133,7 @@ default: process.exit(99);
   chmodSync(join(home, '.bun/bin/rh'), 0o755);
   const argv = () => existsSync(join(root, 'argv.jsonl')) ? readFileSync(join(root, 'argv.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line) as string[]) : [];
   const cli = (...args: string[]) => spawnSync(process.execPath, [CLI, ...args], { cwd: root, env, encoding: 'utf8', timeout: 60_000 });
-  return { root, home, env, source, host, write, argv, cli, settings, setPackages, packages };
+  return { root, home, env, source, host, write, argv, cli, settings, setPackages, packages, providerManifest };
 }
 
 describe('Pi package and skill installation', () => {
@@ -533,6 +543,7 @@ describe('Pi package and skill installation', () => {
 
   test('uninstall preserves both pre-existing Pi packages and a changed owned skill', () => fixture(f => {
     f.setPackages([f.source, 'npm:other-package', PI_ANTIGRAVITY_SOURCE]);
+    f.write(f.providerManifest, JSON.stringify({ name: 'pi-antigravity-acp-provider', version: PI_ANTIGRAVITY_VERSION }));
     const install = f.cli('install', '--plugins', 'pi', '--no-cli', '--no-external-skills', '--no-codegraph', '--json');
     expect(install.status, install.stderr + install.stdout).toBe(0);
     expect(ownedPiPackages(f.env)).toEqual([]);
@@ -559,8 +570,9 @@ describe('Pi package and skill installation', () => {
     const npm = 'npm:pi-antigravity-acp-provider';
     const local = join(f.root, 'local package');
     const manifest = (version: string) => JSON.stringify({ name: 'pi-antigravity-acp-provider', version });
-    f.write(join(f.env.PI_CODING_AGENT_DIR, 'npm/node_modules/pi-antigravity-acp-provider/package.json'), manifest(PI_ANTIGRAVITY_VERSION));
+    f.write(f.providerManifest, manifest(PI_ANTIGRAVITY_VERSION));
     f.write(join(local, 'package.json'), manifest('0.0.1'));
+    f.write(join(f.root, 'git-checkout/package.json'), manifest('0.0.1'));
     const cases = [
       [PI_ANTIGRAVITY_SOURCE, 'ok'], [`${npm}@0.0.1`, 'warn'], [{ source: npm, skills: [] }, 'ok'],
       [local, 'warn'], ['git:github.com/zacbemis/pi-antigravity-acp-provider@main', 'warn'],
@@ -577,6 +589,20 @@ describe('Pi package and skill installation', () => {
     expect(check()?.status).toBe('ok');
     expect(ownedPiPackages(f.env)).toEqual([]);
     expect(f.argv().some(args => args[0] === 'install')).toBe(false);
+  }));
+
+  test('repairs a configured provider with no installed manifest and preserves the user entry', () => fixture(f => {
+    const brokenPackage = join(f.root, 'broken-package');
+    f.write(join(brokenPackage, 'package.json'), '{');
+    f.setPackages([{ source: PI_ANTIGRAVITY_SOURCE, skills: [] }, brokenPackage]);
+    const before = readFileSync(f.settings);
+    const check = () => checkPiHost(f.env).find(entry => entry.id === 'pi-antigravity-package');
+    expect(check()?.status).toBe('fail');
+    expect(installPiAntigravityPackage(true, f.env)).toMatchObject({ status: 'ok', created: false });
+    expect(f.argv().filter(args => args[0] === 'install')).toEqual([['install', PI_ANTIGRAVITY_SOURCE]]);
+    expect(readFileSync(f.settings)).toEqual(before);
+    expect(ownedPiPackages(f.env)).toEqual([]);
+    expect(check()?.status).toBe('ok');
   }));
 
   test('doctor warns on a user provider permission mode and install preserves it', () => fixture(f => {

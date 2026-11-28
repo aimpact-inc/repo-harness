@@ -15,7 +15,7 @@ import { hashManagedTree, installedCopyTreeOptions } from '../../effects/managed
 import { parseSkillSurfaceCatalog } from '../../core/skill-surface/catalog';
 import type { SkillProjectionState } from '../../core/skill-surface/projection-state';
 import { MIN_PI_VERSION, PI_UPGRADE_HINT, piVersionSupported, type PiCapability, type PiHostUnavailableCode } from '../../pi/compat';
-import { PI_ANTIGRAVITY_VERSION, piAntigravityVersions, piPackagePresent } from '../installer/pi-package';
+import { PI_ANTIGRAVITY_VERSION, piAntigravityPackages, piPackagePresent } from '../installer/pi-package';
 import { piExecutable, piExecutableIssue, type PiResolutionOptions } from '../../effects/pi-executable';
 import { probeInstalledPi } from '../../effects/pi-host-probe';
 import { piAgentDir } from '../../effects/pi-agent-dir';
@@ -172,12 +172,20 @@ const PI_ANTIGRAVITY_CHECK = { id: 'pi-antigravity-package', describe: 'Pi Antig
 
 function checkPiAntigravityPackage(env: NodeJS.ProcessEnv, options: PiResolutionOptions, selected: boolean): DoctorCheckResult {
   try {
-    const versions = piAntigravityVersions(env, options);
-    if (versions.length === 0) {
+    const packages = piAntigravityPackages(env, options);
+    if (packages.length === 0) {
       return { ...PI_ANTIGRAVITY_CHECK, status: selected ? 'fail' : 'warn', detail: `missing (expected ${PI_ANTIGRAVITY_VERSION}); run rh update with Pi selected` };
     }
-    const notes = [`present: ${versions.map(version => version ?? 'version unknown').join(', ')}`];
-    const matchesPin = versions.every(version => version === PI_ANTIGRAVITY_VERSION);
+    const installed = packages.filter(entry => entry.installed);
+    if (installed.length === 0) {
+      return { ...PI_ANTIGRAVITY_CHECK, status: 'fail', detail: 'configured but no matching installed package manifest; run rh update with Pi selected' };
+    }
+    const versions = installed.map(({ pin, version }) => {
+      const actual = version ?? 'version unknown';
+      return pin && pin !== version ? `${actual} (configured ${pin})` : actual;
+    });
+    const notes = [`present: ${versions.join(', ')}`];
+    const matchesPin = installed.every(entry => entry.version === PI_ANTIGRAVITY_VERSION && (entry.pin === null || entry.pin === PI_ANTIGRAVITY_VERSION));
     if (!matchesPin) notes.push(`expected ${PI_ANTIGRAVITY_VERSION}`);
     const permissionWarning = piAntigravityPermissionWarning(env);
     if (permissionWarning) notes.push(permissionWarning);

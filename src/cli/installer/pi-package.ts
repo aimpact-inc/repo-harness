@@ -80,24 +80,29 @@ function installedManifest(installedPath: string | undefined): { name?: unknown;
   const manifestPath = join(installedPath, 'package.json');
   try {
     return parseJsonText(readFileSync(manifestPath, 'utf8'), manifestPath) as { name?: unknown; version?: unknown } | null;
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
-    throw error;
+  } catch {
+    // An unreadable manifest proves no package identity or installation.
+    return null;
   }
 }
 
-/** The version of each configured provider entry, or null for an entry whose version is unknown. */
-export function piAntigravityVersions(env: NodeJS.ProcessEnv, options?: PiResolutionOptions): readonly (string | null)[] {
+interface PiAntigravityPackage {
+  readonly source: string;
+  readonly installed: boolean;
+  readonly version: string | null;
+  readonly pin: string | null;
+}
+
+export function piAntigravityPackages(env: NodeJS.ProcessEnv, options?: PiResolutionOptions): readonly PiAntigravityPackage[] {
   return piUserPackageEntries(runPi(['list'], env, options)).flatMap(({ source, installedPath }) => {
     const npm = antigravityNpmSpec(source);
     if (!npm && source.startsWith('npm:')) return [];
-    const spec = npm?.[1];
-    if (spec && PACKAGE_VERSION.test(spec)) return [spec];
     const manifest = installedManifest(installedPath);
-    if (!npm && manifest?.name !== PI_ANTIGRAVITY_PACKAGE && !ANTIGRAVITY_GIT_SOURCE.test(source)) return [];
-    const version = manifest?.name === PI_ANTIGRAVITY_PACKAGE ? manifest.version : null;
-    return [typeof version === 'string' && PACKAGE_VERSION.test(version) ? version : null];
+    const installed = manifest?.name === PI_ANTIGRAVITY_PACKAGE;
+    if (!npm && !installed && !ANTIGRAVITY_GIT_SOURCE.test(source)) return [];
+    const spec = npm?.[1];
+    const version = installed ? manifest.version : null;
+    return [{ source, installed, version: typeof version === 'string' ? version : null, pin: spec && PACKAGE_VERSION.test(spec) ? spec : null }];
   });
 }
 
@@ -130,7 +135,7 @@ export function piSettingsPath(env: NodeJS.ProcessEnv = process.env): string {
 
 /** Pi keeps npm sources verbatim and writes local sources relative to settings (normalizePackageSourceForSettings). */
 function piPackageSelector(source: string, env: NodeJS.ProcessEnv): string {
-  const entry = antigravityNpmSpec(source) ? source : relative(dirname(piSettingsPath(env)), resolve(source)) || '.';
+  const entry = antigravityNpmSpec(source) || ANTIGRAVITY_GIT_SOURCE.test(source) ? source : relative(dirname(piSettingsPath(env)), resolve(source)) || '.';
   return `packages[${entry}]`;
 }
 
@@ -217,17 +222,25 @@ export function installPiPackage(
   options?: PiResolutionOptions,
 ): PiPackageStep {
   const plan = planPiPackage(source, enabled, env, options);
-  return installPlannedPiPackage(plan, () => piPackagePresent(plan.source, env, options), env, options, () => {
+  return installPlannedPiPackage(plan, env, options, () => {
+    if (piPackagePresent(plan.source, env, options)) return null;
     const manifestPath = join(plan.source, 'package.json');
     const manifest = parseJsonText(readFileSync(manifestPath, 'utf8'), manifestPath) as { name?: unknown; pi?: { extensions?: unknown } };
     if (manifest.name !== 'repo-harness' || !Array.isArray(manifest.pi?.extensions) || manifest.pi.extensions.length === 0) {
       throw new Error('installed repo-harness package has no Pi extension declaration');
     }
-  });
+    return plan.source;
+  }, source => piPackagePresent(source, env, options));
 }
 
 export function installPiAntigravityPackage(enabled: boolean, env: NodeJS.ProcessEnv = process.env, options?: PiResolutionOptions): PiPackageStep {
-  return installPlannedPiPackage(planPiAntigravityPackage(enabled, env, options), () => piAntigravityVersions(env, options).length > 0, env, options);
+  const plan = planPiAntigravityPackage(enabled, env, options);
+  return installPlannedPiPackage(plan, env, options, () => {
+    const packages = piAntigravityPackages(env, options);
+    if (packages.some(entry => entry.installed)) return null;
+    // Pi leaves settings intact when reinstalling the exact configured source.
+    return packages[0]?.source ?? plan.source;
+  }, source => piAntigravityPackages(env, options).some(entry => entry.source === source && entry.installed));
 }
 
 /**
@@ -238,27 +251,30 @@ export function installPiAntigravityPackage(enabled: boolean, env: NodeJS.Proces
  */
 function installPlannedPiPackage(
   plan: PiPackageStep,
-  present: () => boolean,
   env: NodeJS.ProcessEnv,
-  options?: PiResolutionOptions,
-  validate?: () => void,
+  options: PiResolutionOptions | undefined,
+  sourceToInstall: () => string | null,
+  verify: (source: string) => boolean,
 ): PiPackageStep {
   if (plan.status !== 'ok') return plan;
   try {
-    if (present()) return { ...plan, detail: 'Pi user package entry already present; no duplicate added' };
-    validate?.();
+    const source = sourceToInstall();
+    if (source === null) return { ...plan, detail: 'Pi user package entry already present; no duplicate added' };
+    const command = ['install', source];
     const version = unmeasuredPiVersionLine(env, options);
-    const declaration = piDeclaration(plan.source, env);
+    const declaration = piDeclaration(source, env);
     const gate = openHostConfigGate({ env });
-    const { unattributed } = gate.delegate([declaration], () => { runPi(['install', plan.source], env, options); });
-    if (!piPackagePresent(plan.source, env, options)) throw new Error('PI_PACKAGE_INSTALL_NOT_RECORDED');
-    const created = gate.recorded(declaration.path).some((record) => record.owner === 'pi' && record.selector === declaration.selectors[0]);
+    const recorded = () => gate.recorded(declaration.path).some((record) => record.owner === 'pi' && record.selector === declaration.selectors[0]);
+    const previouslyRecorded = recorded();
+    const { unattributed } = gate.delegate([declaration], () => { runPi(command, env, options); });
+    if (!verify(source)) throw new Error('Pi could not verify the package after installation');
+    const created = !previouslyRecorded && recorded();
     const lines = [
-      created ? 'Pi user package entry installed and recorded' : 'Pi user package entry installed; rh did not find the declared entry, so it claims none',
+      created ? 'Pi user package entry installed and recorded' : 'Pi user package installed; no new ownership record',
       ...unattributed.map((diff) => `${diff.code}: ${diff.path} ${diff.sha256 ?? 'removed'}`),
       ...(version ? [version] : []),
     ];
-    return { ...plan, created, detail: lines.join('; ') };
+    return { ...plan, source, command: ['pi', ...command], created, detail: lines.join('; ') };
   } catch (error) {
     return { ...plan, status: 'failed', detail: (error as Error).message };
   }
