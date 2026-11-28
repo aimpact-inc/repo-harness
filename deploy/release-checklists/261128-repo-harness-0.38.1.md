@@ -3,7 +3,7 @@
 ## Release scope
 
 - Release date is 2026-11-29 (amends the 2026-11-28 prep from `#3666` before publication; no `v0.38.1` tag or npm package exists yet). The release includes `repo-harness` and `repo-harness-operator-web`.
-- The parent release is 0.38.0, tagged `v0.38.0` at `08e0d594f5de2b659359872fce10e3d223cc89a3`. The base source is `0daaf59b5e68581008ace76432046042c34a01f3`. The range `v0.38.0..0daaf59b5` has 18 commits. Each commit below was read back from Git on 2026-11-29 and its PR number came from the commit's associated pull request.
+- The parent release is 0.38.0, tagged `v0.38.0` at `08e0d594f5de2b659359872fce10e3d223cc89a3`. The base source is `33fb34a3b937d2d072a60734223a77684db4efd3`. The range `v0.38.0..33fb34a3b` has 20 commits. Each commit below was read back from Git on 2026-11-29 and its PR number came from the commit's associated pull request.
 
 | PR | Commit | Change |
 |---|---|---|
@@ -25,6 +25,8 @@
 | [#3691](https://github.com/aimpact-inc/repo-harness/pull/3691) | `ac8fc38e3` | Add bilingual `rh-app` `#antigravity-acp` setup workspace (`#3676`) |
 | [#3688](https://github.com/aimpact-inc/repo-harness/pull/3688) | `6d4d4dab8` | Refresh generated architecture projections for `main@ac8fc38e30c5` (`archctx/projection`) |
 | [#3692](https://github.com/aimpact-inc/repo-harness/pull/3692) | `0daaf59b5` | Add Antigravity ACP `Tool activity` setting control to `rh-app` `#antigravity-acp` (`#3684`) |
+| [#3693](https://github.com/aimpact-inc/repo-harness/pull/3693) | `0f1c05585` | Amend 0.38.1 CHANGELOG, consume changelog fragments, and record upgrade rehearsal run `46180969380` (`#3665`) |
+| [#3695](https://github.com/aimpact-inc/repo-harness/pull/3695) | `33fb34a3b` | Reset superseded `#3666` 0.38.1 version stamps before final release cut (`#3665`) |
 
 This prep PR changes no architecture document or product code. `docs/architecture/modules/**` and `docs/architecture/archimap.html` reflect `#3688` (`6d4d4dab8`), and any follow-up projection stays with the rolling `archctx/projection` PR.
 
