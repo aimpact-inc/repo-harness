@@ -139,7 +139,8 @@ function withRepository(home: string, panePrefix: string | undefined, fn: (repo:
 const denied = (args: string[]) => values(args, "--disallowedTools");
 const agent = (launch: { argv: string[] }) => launch.argv.slice(launch.argv.indexOf("env"));
 /** Every seat argv first unsets the seat identity that it inherits and the Pi role directory (#1975, #1977); `bare` checks that prefix and drops it. */
-const UNSET_SEAT = ["env", "-u", "REPO_HARNESS_SEAT", "-u", "REPO_HARNESS_SEAT_REPOSITORY", "-u", "REPO_HARNESS_SEAT_MODEL", "-u", "REPO_HARNESS_SEAT_EFFORT", "-u", "PI_SUBAGENT_EXTRA_AGENT_DIRS"];
+const UNSET_SEAT = ["env", "-u", "REPO_HARNESS_SEAT", "-u", "REPO_HARNESS_SEAT_REPOSITORY", "-u", "REPO_HARNESS_SEAT_MODEL", "-u", "REPO_HARNESS_SEAT_EFFORT",
+  "-u", "REPO_HARNESS_SEAT_TOOLS", "-u", "REPO_HARNESS_SEAT_EDIT_SCOPE", "-u", "PI_SUBAGENT_EXTRA_AGENT_DIRS"];
 function bare(args: string[]): unknown[] {
   expect(args.slice(0, UNSET_SEAT.length)).toEqual(UNSET_SEAT);
   return args.slice(UNSET_SEAT.length);
@@ -456,6 +457,18 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
     expect(existsSync(join(f.home, ".repo-harness", "seats", "agy"))).toBe(false);
     expect(existsSync(f.tab)).toBe(false);
   })());
+
+  test("native agy refuses 1.5.7 and accepts 1.5.8 with a listed model", withAgySeat(f => {
+    const model = [{ id: "gemini-4-neon", efforts: ["high"] }];
+    f.catalog(model, "1.5.7");
+    const rejected = f.run(["argv", "advisor", "--json"]);
+    expect(rejected.status, rejected.stdout).toBe(1);
+    expect(JSON.parse(rejected.stderr)).toMatchObject({ error: "seat_runtime_unsupported", message: expect.stringContaining("1.5.8") });
+    f.catalog(model, "1.5.8");
+    const accepted = f.run(["argv", "advisor", "--json"]);
+    expect(accepted.status, accepted.stderr).toBe(0);
+    expect(JSON.parse(accepted.stdout).argv).toContain(f.agy);
+  }));
 
   test("a listed free model launches despite a stale cache, and only the local argv carries it", withAgySeat(f => {
     const model = "private-free-id";
@@ -1951,13 +1964,14 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
       writeFileSync(join(launchBin, "rh"), "#!/bin/sh\necho rh-probe\n", { mode: 0o755 });
       writeFileSync(join(bunBin, "bun"), `#!/bin/sh\nexec ${JSON.stringify(Bun.which("bun") ?? process.execPath)} "$@"\n`, { mode: 0o755 });
       writeFileSync(join(bunBin, "rh"), "#!/bin/sh\necho shadowed-rh\n", { mode: 0o755 });
-      writeFileSync(join(paneBin, "pi"), "#!/bin/sh\nset -e\nbun --version\nrh --version\nhc --version\n", { mode: 0o755 });
+      writeFileSync(join(paneBin, "pi"), '#!/bin/sh\nset -e\ntest -z "${REPO_HARNESS_SEAT_TOOLS+x}${REPO_HARNESS_SEAT_EDIT_SCOPE+x}"\nbun --version\nrh --version\nhc --version\n', { mode: 0o755 });
       const env = registryEnv(home);
       const launch = run({ ...env, PATH: `${launchBin}:${bunBin}:/bin:/usr/bin` }, ["worker-light", "--repository-id", "1186405141", "--issue", "3300"], repo);
       expect(launch.status, launch.stderr).toBe(0);
       const [command, ...args] = JSON.parse(launch.stdout);
       const result = spawnSync(command, args, { cwd: repo, encoding: "utf8",
-        env: { ...env, ZDOTDIR: home, BUN_INSTALL: join(home, ".bun"), HC_TERMINAL_ID: "t5", PATH: `${paneBin}:/bin:/usr/bin` } });
+        env: { ...env, ZDOTDIR: home, BUN_INSTALL: join(home, ".bun"), HC_TERMINAL_ID: "t5", PATH: `${paneBin}:/bin:/usr/bin`,
+          REPO_HARNESS_SEAT_TOOLS: "read,schedule", REPO_HARNESS_SEAT_EDIT_SCOPE: "tmp_only" } });
       expect([result.status, result.stdout.trim().split("\n")]).toEqual([0, [Bun.version, "rh-probe", "hc-probe"]]);
     }));
   });
@@ -1971,11 +1985,11 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
         const named = (cwd: string, ...args: string[]) => JSON.parse(run(registryEnv(home), [...args, "--repository-id", "1186405141", "--json"], cwd).stdout);
         const orchestrator = named(repo, "orchestrator");
         expect([orchestrator.name, orchestrator.tab]).toEqual(["rh-orch", "orch"]);
-        expect(agent(orchestrator).slice(0, 19)).toEqual([...UNSET_SEAT, "CLAUDE_CODE_TASK_LIST_ID=repo-harness-orchestrator",
+        expect(agent(orchestrator).slice(0, UNSET_SEAT.length + 8)).toEqual([...UNSET_SEAT, "CLAUDE_CODE_TASK_LIST_ID=repo-harness-orchestrator",
           "REPO_HARNESS_SEAT=orchestrator", "REPO_HARNESS_SEAT_REPOSITORY=1186405141", "REPO_HARNESS_SEAT_MODEL=opus", "REPO_HARNESS_SEAT_EFFORT=high", "claude", "-n", "rh-orch"]);
         const advisor = named(repo, "advisor", "--parent", "1000");
         expect([advisor.name, advisor.tab]).toEqual(["rh-adv", "orch"]);
-        expect(agent(advisor).slice(0, 18)).toEqual([...UNSET_SEAT, "REPO_HARNESS_SEAT=advisor", "REPO_HARNESS_SEAT_REPOSITORY=1186405141",
+        expect(agent(advisor).slice(0, UNSET_SEAT.length + 7)).toEqual([...UNSET_SEAT, "REPO_HARNESS_SEAT=advisor", "REPO_HARNESS_SEAT_REPOSITORY=1186405141",
           "REPO_HARNESS_SEAT_MODEL=opus", "REPO_HARNESS_SEAT_EFFORT=high", "claude", "-n", "rh-adv"]);
         // A linked worktree resolves to its primary checkout; the Codex worker has no session name flag.
         const worker = named(worktree, "worker", "--parent", "1000", "--issue", "1508", "--pr", "1521", "--qualifier", "device");

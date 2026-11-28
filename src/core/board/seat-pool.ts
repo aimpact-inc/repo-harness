@@ -4,6 +4,7 @@ import { SEAT_RECOMMENDED_MODELS } from './recommended-models';
 import { seatAccount } from './seat-routing';
 import { RETIRED_SEAT_MODELS, SEAT_IDS, SEAT_RUNTIMES, unavailablePiSeat, type SeatId, type SeatConfigV1, type SeatModelEntryV1, type SeatRuntime, type SeatsConfigV1 } from './seats-settings';
 
+export const AGY_MINIMUM_VERSION = '1.5.8';
 export const SEAT_POOL_STALE_MS = 15 * 60_000;
 export const SEAT_POOL_KIND = 'seat_pool' as const;
 export const SEAT_POOL_QUOTA_HINT = 'Run rh quota for account and route state.';
@@ -25,7 +26,7 @@ type SeatPoolReason = keyof typeof SEAT_POOL_REASONS;
 type ModelStatus = Exclude<SeatPoolReason, 'outside_recommendations' | 'no_model'>;
 const available = (status: SeatPoolReason): boolean => status === 'available' || status === 'pi_on_path';
 
-const installHints = { claude: 'Install Claude Code and add claude to PATH.', codex: 'Install Codex and add codex to PATH.', pi: 'Install Pi and add pi to PATH.', agy: 'Install a stable agy release of 1.5.0 or later.' };
+const installHints = { claude: 'Install Claude Code and add claude to PATH.', codex: 'Install Codex and add codex to PATH.', pi: 'Install Pi and add pi to PATH.', agy: `Install a stable agy release of ${AGY_MINIMUM_VERSION} or later.` };
 const loginHints = { claude: 'Run claude auth login.', codex: 'Run codex login.', pi: '', agy: 'Sign in through agy.' };
 
 function entryHint(runtime: SeatRuntime, status: ModelStatus): string | null {

@@ -61,11 +61,11 @@ const OFF_GROUPS = (config: SeatConfigV1): SeatGroup[] =>
   (['edit', 'shell', 'net', 'tasks', 'schedule', 'mcp', 'gh'] as const).filter(group => !config.tools.includes(group) && (group !== 'schedule' || config.runtime === 'claude'));
 
 /**
- * Every launch starts with `env`: it unsets the seat identity that a seat parent passes down, so that only a reset
- * seat launch names a seat and its launch model to the hooks (#1972, #2633), and the Pi role directory, so that only a Pi seat with a fleet names one (#1977). `assignments` follow the unset options.
+ * Clear inherited seat context and the Pi role directory before assigning the new seat's environment.
  */
 export function seatEnv(assignments: readonly string[], piExtraAgentDirsEnv: string): string[] {
-  return ['env', '-u', SEAT_ENV, '-u', SEAT_REPOSITORY_ENV, '-u', SEAT_MODEL_ENV, '-u', SEAT_EFFORT_ENV, '-u', piExtraAgentDirsEnv, ...assignments];
+  return ['env', '-u', SEAT_ENV, '-u', SEAT_REPOSITORY_ENV, '-u', SEAT_MODEL_ENV, '-u', SEAT_EFFORT_ENV,
+    '-u', 'REPO_HARNESS_SEAT_TOOLS', '-u', 'REPO_HARNESS_SEAT_EDIT_SCOPE', '-u', piExtraAgentDirsEnv, ...assignments];
 }
 
 export function claudeLaunch(

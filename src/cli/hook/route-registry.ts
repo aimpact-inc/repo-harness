@@ -39,6 +39,7 @@ export type RouteId =
   | 'bash'
   | 'subagent'
   | 'question'
+  | 'seat-tools'
   | 'inbox'
   | 'context';
 
@@ -49,6 +50,7 @@ export type HookHandlerId =
   | 'bash-mutation-guard'
   | 'return-channel'
   | 'question-guard'
+  | 'antigravity-seat-tools'
   | 'subagent-context'
   | 'agent-notice'
   | 'stop';
@@ -112,6 +114,14 @@ export const ROUTES: readonly Route[] = Object.freeze([
     matcher: 'AskUserQuestion',
     hosts: Object.freeze(['claude', 'pi', 'antigravity'] as const),
     handler: 'question-guard',
+  }),
+  Object.freeze({
+    event: 'PreToolUse' as const,
+    routeId: 'seat-tools' as const,
+    // The Antigravity adapter supplies its host-specific matcher.
+    hosts: ['antigravity'] as const,
+    handler: 'antigravity-seat-tools',
+    failClosed: true as const,
   }),
   Object.freeze({
     event: 'UserPromptSubmit' as const,

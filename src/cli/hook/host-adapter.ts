@@ -41,14 +41,16 @@ const ANTIGRAVITY_TOOLS = {
   question: { ask_question: 'ask_question' },
 } as const;
 
-type AntigravityGuardRoute = keyof typeof ANTIGRAVITY_TOOLS;
+const ANTIGRAVITY_SEAT_TOOL_MATCHER = /^(?:invoke_subagent|define_subagent|manage_subagents|send_message|run_workflow|swarm|schedule)$/u;
+
+type AntigravityGuardRoute = keyof typeof ANTIGRAVITY_TOOLS | 'seat-tools';
 
 function isAntigravityGuard(tuple: Pick<Route, 'event' | 'routeId'>): tuple is { event: 'PreToolUse'; routeId: AntigravityGuardRoute } {
-  return tuple.event === 'PreToolUse' && Object.hasOwn(ANTIGRAVITY_TOOLS, tuple.routeId);
+  return tuple.event === 'PreToolUse' && (tuple.routeId === 'seat-tools' || Object.hasOwn(ANTIGRAVITY_TOOLS, tuple.routeId));
 }
 
 export function antigravityHookMatcher(routeId: AntigravityGuardRoute): string {
-  return Object.keys(ANTIGRAVITY_TOOLS[routeId]).join('|');
+  return routeId === 'seat-tools' ? ANTIGRAVITY_SEAT_TOOL_MATCHER.source : Object.keys(ANTIGRAVITY_TOOLS[routeId]).join('|');
 }
 
 export class AntigravityToolInputError extends HookPayloadError {
@@ -79,6 +81,9 @@ function decodeAntigravity(input: string | Buffer | undefined, tuple: Pick<Route
     }
     if (tuple.routeId === 'question' && tool === 'ask_question') {
       return { ...payload, tool_name: ANTIGRAVITY_TOOLS.question[tool] };
+    }
+    if (tuple.routeId === 'seat-tools' && typeof tool === 'string' && ANTIGRAVITY_SEAT_TOOL_MATCHER.test(tool)) {
+      return { ...payload, tool_name: tool };
     }
     throw new HookPayloadError('tool does not match the route');
   }
@@ -156,7 +161,7 @@ function renderAntigravity(outcome: HookOutcome): ReturnType<HostAdapter['render
     return { stdout: '', stderr: 'repo-harness-hook: invalid Antigravity route\n', exitCode: outcome.exitCode };
   }
   if (isAntigravityGuard(outcome)) {
-    if ((outcome.reason === 'invalid-payload' || outcome.reason === 'seat-edit-scope') && outcome.permission?.decision === 'deny') {
+    if ((outcome.reason === 'invalid-payload' || outcome.reason === 'seat-edit-scope' || outcome.reason === 'seat-tool-scope') && outcome.permission?.decision === 'deny') {
       return emit({ decision: 'deny', reason: outcome.permission.reason });
     }
     // agy 1.5.16 auto-approves force_ask without a prompt in always-proceed and auto file-write modes, so ask also denies.

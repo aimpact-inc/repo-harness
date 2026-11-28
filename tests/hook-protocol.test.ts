@@ -374,7 +374,24 @@ describe.skipIf(process.platform === 'win32')('Antigravity hook protocol', () =>
     }
   }));
 
-  test('guard exceptions deny both tuples with fixed text', () => withAntigravityFixture(f => {
+  test('Antigravity seat tool scope denies native delegation and requires a valid schedule grant', () => withAntigravityFixture(f => {
+    const run = (name: string, ...env: string[]) => f.run('PreToolUse', 'seat-tools', {
+      cwd: f.cwd, toolCall: { name, args: { prompt: 'opaque-payload' } },
+    }, env);
+    const denial = 'rh hook: the native seat tool scope forbids this tool';
+    for (const name of ['invoke_subagent', 'define_subagent', 'manage_subagents', 'send_message', 'run_workflow', 'swarm']) {
+      expectAntigravityDeny(run(name, 'REPO_HARNESS_SEAT=worker', 'REPO_HARNESS_SEAT_TOOLS=read,schedule'), denial);
+    }
+    expectAntigravityDeny(run('invoke_subagent', 'REPO_HARNESS_SEAT='), denial);
+    for (const tools of [[], ['REPO_HARNESS_SEAT_TOOLS='], ['REPO_HARNESS_SEAT_TOOLS=read,schedule,opaque-invalid'], ['REPO_HARNESS_SEAT_TOOLS=read,shell']]) {
+      expectAntigravityDeny(run('schedule', 'REPO_HARNESS_SEAT=advisor', ...tools), denial);
+    }
+    for (const allowed of [run('run_workflow'), run('schedule'), run('schedule', 'REPO_HARNESS_SEAT=advisor', 'REPO_HARNESS_SEAT_TOOLS=read,schedule')]) {
+      expect([allowed.status, allowed.stdout, allowed.stderr]).toEqual([0, '', '']);
+    }
+  }));
+
+  test('guard exceptions deny tool calls with fixed text', () => withAntigravityFixture(f => {
     const entry = join(f.config, 'throwing-guard.ts');
     const hook = join(import.meta.dir, '../src/cli/hook');
     // Inject a fault at the actual handler call in a separate process.
@@ -389,8 +406,9 @@ process.exit(runHookCli(process.argv.slice(2)));
     const toolCalls = {
       bash: { name: 'run_command', args: { CommandLine: 'echo okay' } },
       edit: { name: 'write_file', args: { Path: join(f.cwd, 'fixture.txt') } },
+      'seat-tools': { name: 'schedule', args: {} },
     };
-    for (const route of ['bash', 'edit'] as const) {
+    for (const route of ['bash', 'edit', 'seat-tools'] as const) {
       expectAntigravityDeny(f.run('PreToolUse', route, { cwd: f.cwd, toolCall: toolCalls[route] }, [], entry),
         `rh hook failed: ${route}; the call is refused`);
     }

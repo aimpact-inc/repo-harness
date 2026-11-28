@@ -66,15 +66,32 @@ function seatSessionDiagnostic(context: HookHandlerContext): string {
   }
 }
 
+function parseAntigravitySeatTools(value: string | undefined): readonly SeatTool[] | null {
+  if (!value) return null;
+  const tools = value.split(',');
+  return tools.every((tool): tool is SeatTool => SEAT_TOOLS.includes(tool as SeatTool)) ? tools : null;
+}
+
+function runAntigravitySeatTools({ env, payload }: HookHandlerContext): HookHandlerResult {
+  if (env[SEAT_ENV] === undefined) return { exitCode: 0 };
+  if (payloadString(payload, 'tool_name') === 'schedule'
+    && parseAntigravitySeatTools(env.REPO_HARNESS_SEAT_TOOLS)?.includes('schedule')) return { exitCode: 0 };
+  return {
+    exitCode: 2,
+    reason: 'seat-tool-scope',
+    permission: { decision: 'deny', reason: 'rh hook: the native seat tool scope forbids this tool' },
+  };
+}
+
 function antigravitySeatBrief(context: HookHandlerContext): SessionContextSection | null {
   const seatValue = context.env[SEAT_ENV];
   const toolList = context.env.REPO_HARNESS_SEAT_TOOLS;
   if (context.identity.host !== 'antigravity' || seatValue === undefined || toolList === undefined) return null;
   const seat = LAUNCH_SEAT_IDS.find(value => value === seatValue);
-  const tools = toolList.split(',');
+  const tools = parseAntigravitySeatTools(toolList);
   const section = { id: 'agy-seat-brief', priority: 1, mandatory: true, source: 'rh seats argv' };
   if (seat === undefined) return { ...section, content: '[SeatBrief] Invalid REPO_HARNESS_SEAT. Start the seat with rh seats launch.' };
-  if (!tools.every((tool): tool is SeatTool => SEAT_TOOLS.includes(tool as SeatTool))) {
+  if (tools === null) {
     return { ...section, content: '[SeatBrief] Invalid REPO_HARNESS_SEAT_TOOLS. Start the seat with rh seats launch.' };
   }
   return { ...section, content: agySeatBrief(seat, {
@@ -129,6 +146,7 @@ const handlers: Readonly<Record<HookHandlerId, TypedHookHandler>> = Object.freez
       env: context.env,
     }),
   },
+  'antigravity-seat-tools': { id: 'antigravity-seat-tools', run: runAntigravitySeatTools },
   'subagent-context': {
     id: 'subagent-context',
     run: (context: HookHandlerContext) => runSubagentContext({

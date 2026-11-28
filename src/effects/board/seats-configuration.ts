@@ -3,7 +3,7 @@ import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { decodeAgentsConfig } from '../../core/board/agents-settings';
-import { MAGPIE_EXTENSION_PATH, SEAT_POOL_STALE_MS, buildSeatPool, catalogProbeModelIds, decodeSeatPool, decodeSeatPoolProbe, emptySeatPoolProbe, type SeatPoolCacheV1, type SeatPoolProbe, type SeatPoolV1 } from '../../core/board/seat-pool';
+import { AGY_MINIMUM_VERSION, MAGPIE_EXTENSION_PATH, SEAT_POOL_STALE_MS, buildSeatPool, catalogProbeModelIds, decodeSeatPool, decodeSeatPoolProbe, emptySeatPoolProbe, type SeatPoolCacheV1, type SeatPoolProbe, type SeatPoolV1 } from '../../core/board/seat-pool';
 import {
   SeatOverrideValidationError,
   applySeatOverrides,
@@ -233,8 +233,10 @@ async function readAgyCatalog(): Promise<AgyProbe> {
   try {
     const installed = await resolveAgyInstallation(process.env);
     if (installed.kind === 'not_found') return { kind: 'not_installed' };
-    if (installed.kind === 'unsupported') return { kind: 'unsupported' };
-    if (installed.via !== 'executable' || !isAbsolute(installed.command)) return { kind: 'unknown' };
+    if (installed.kind === 'unsupported' || installed.via !== 'executable') return { kind: 'unsupported' };
+    if (installed.version === undefined || !/^\d+\.\d+\.\d+$/u.test(installed.version)
+      || Bun.semver.order(installed.version, AGY_MINIMUM_VERSION) < 0) return { kind: 'unsupported' };
+    if (!isAbsolute(installed.command)) return { kind: 'unknown' };
     stage = 'catalog_unknown';
     // The catalog reports sign-in directly. The auth endpoint also reads account identity.
     const { antigravityRuntime } = await import('@botiverse/oar/runtimes/antigravity');

@@ -144,6 +144,10 @@ test.skipIf(process.platform === 'win32')('Antigravity install --report-language
     expect(hookMember.PreToolUse).toContainEqual({
       matcher: 'ask_question', hooks: [{ type: 'command', command: expect.stringMatching(/ PreToolUse --route question$/), timeout: 30 }],
     });
+    expect(hookMember.PreToolUse).toContainEqual({
+      matcher: '^(?:invoke_subagent|define_subagent|manage_subagents|send_message|run_workflow|swarm|schedule)$',
+      hooks: [{ type: 'command', command: expect.stringMatching(/ PreToolUse --route seat-tools$/), timeout: 30 }],
+    });
     expect(hookMember.PreInvocation).toEqual([{ type: 'command', command: expect.stringMatching(/ UserPromptSubmit --route inbox$/), timeout: 30 }]);
     const rulesContent = fs.readFileSync(rules, 'utf8');
     expect(rulesContent).toContain('# My Antigravity Notes\n\nKeep personal rules.');

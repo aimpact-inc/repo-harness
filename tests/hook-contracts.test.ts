@@ -78,11 +78,15 @@ describe("Hook contracts", () => {
   test('Antigravity exposes explicit tuples and matches only the agreed guarded tools', () => {
     expect(routesForHost('antigravity').map(({ event, routeId }) => [event, routeId])).toEqual([
       ['SessionStart', 'default'], ['PreToolUse', 'edit'], ['PreToolUse', 'bash'], ['PreToolUse', 'question'],
-      ['UserPromptSubmit', 'inbox'], ['Stop', 'default'],
+      ['PreToolUse', 'seat-tools'], ['UserPromptSubmit', 'inbox'], ['Stop', 'default'],
     ]);
     expect(antigravityHookMatcher('bash')).toBe('run_command');
     expect(antigravityHookMatcher('edit')).toBe('write_file|edit_file');
     expect(antigravityHookMatcher('question')).toBe('ask_question');
+    const seatTools = new RegExp(antigravityHookMatcher('seat-tools'), 'u');
+    expect(seatTools.test('send_message')).toBe(true);
+    expect(seatTools.test('mcp__slack__send_message')).toBe(false);
+    expect(seatTools.test('schedule_reminder')).toBe(false);
   });
 
   test('Antigravity bootstrap retains only the hook environment allowlist', () => {
