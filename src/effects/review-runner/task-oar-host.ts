@@ -253,10 +253,10 @@ export async function openReviewHost(spec: ReviewHostSpec, print: (event: unknow
   assertOarHostNode();
   if (spec.controlDirectory !== spec.isolation.paths.journal || spec.output !== spec.isolation.paths.output
     || readFileSync(spec.isolation.policyFile, 'utf8') !== reviewIsolationPolicy(spec.isolation.paths)
-    || (spec.kind === 'pi'
-      ? spec.installation.via !== 'bundled' || spec.options.env?.PI_CODING_AGENT_DIR !== spec.isolation.paths.piAgentDirectory
-        || spec.options.env?.OAR_PI_AGENT_DIR !== spec.isolation.paths.piAgentDirectory || !spec.isolation.paths.piAgentDirectory
-      : spec.installation.via !== 'executable' || spec.installation.command !== spec.launcher)
+    || spec.installation.via !== 'executable' || spec.installation.command !== spec.launcher
+    || (spec.kind === 'pi' && (!spec.isolation.paths.piAgentDirectory
+      || spec.options.env?.PI_CODING_AGENT_DIR !== spec.isolation.paths.piAgentDirectory
+      || spec.options.env?.OAR_PI_AGENT_DIR !== spec.isolation.paths.piAgentDirectory))
     || prepareReviewLauncher(spec.controlDirectory, spec.isolation.policyFile, spec.vendorExecutable) !== spec.launcher) {
     throw new Error('OAR_REVIEW_PROFILE_NOT_ADMITTED');
   }

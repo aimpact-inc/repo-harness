@@ -77,8 +77,6 @@ async function seamReview(f: ReturnType<typeof packetRoundFixture>, harness: Sea
   const host = await scriptedSeamHost(harness, reviewerModel, hostDir);
   let binding: TaskPaneBinding | undefined, request: TaskRequest;
   const effects: TaskReviewEffects = { ...f.effects, assertBinding: () => {}, piExecutable: () => '/usr/bin/true',
-    installation: async (_kind, executable) => harness === 'pi' ? { kind: 'available', via: 'bundled' }
-      : { kind: 'available', via: 'executable', command: executable ?? '/usr/bin/true' },
     start: async (repo, spec, _command, _ready, _guard, authority) => {
       if (!authority) throw new Error('fixture_task_authority_missing');
       binding = await startOfflineTaskAgent(repo, spec, authority);
@@ -223,7 +221,6 @@ for (const harness of ['codex', 'pi'] as const) darwinTest(`an unreachable magpi
   mkdirSync(native, { recursive: true }); writeFileSync(join(native, 'auth.json'), '{"fixture":"sk-PROBE-LITERAL"}');
   const refusal = 'review_magpie_unreachable: http://127.0.0.1:3425/v1 does not answer; start magpie, then repeat the round';
   await expect(runReviewRound({ ...f.options, harness }, { ...f.effects, piExecutable: () => '/usr/bin/true',
-    installation: async (_kind, executable) => harness === 'pi' ? { kind: 'available', via: 'bundled' } : { kind: 'available', via: 'executable', command: executable ?? '/usr/bin/true' },
     assertMagpieReachable: async () => { throw new Error(refusal); } })).rejects.toThrow(refusal);
   expect(f.calls).not.toContain('start');
   expect(existsSync(join(f.dir, 'launch-deadline.json'))).toBe(false);
@@ -251,7 +248,7 @@ for (const harness of ['codex', 'claude', 'pi'] as const) darwinTest(`zero-model
     writeFileSync(vendor, `#!/bin/sh\n${Object.keys(expected).map(target => `if /usr/bin/nc -z -G 2 ${target} >/dev/null 2>&1; then echo '${target} allowed'; else echo '${target} denied'; fi`).join('\n')}\n`);
     chmodSync(vendor, 0o700);
     await expect(runReviewRound({ ...f.options, harness }, { ...f.effects, piExecutable: () => vendor,
-      installation: async (_kind, executable) => harness === 'pi' ? { kind: 'available', via: 'bundled' } : { kind: 'available', via: 'executable', command: executable ?? vendor },
+      installation: async (_kind, executable) => ({ kind: 'available', via: 'executable', command: executable ?? vendor }),
       start: async () => { throw new Error('fixture_start_failure'); } })).rejects.toThrow('fixture_start_failure');
     const { launcher } = readSessionArtifact<{ launcher: string }>(join(f.dir, 'host.json'));
     expect(execFileSync(launcher, [], { encoding: 'utf8', timeout: 20_000 }).trim().split('\n')).toEqual(Object.entries(expected).map(([target, access]) => `${target} ${access}`));
@@ -487,18 +484,19 @@ fs.writeFileSync(${JSON.stringify(pids)},JSON.stringify([process.pid,pi.pid,pref
 import {reviewRuntime,OarReviewHost,runHostFileRequest,openNativeSession} from ${JSON.stringify(entry)};
 const dir=${JSON.stringify(root)},agent=${JSON.stringify(agent)};
 const options={cwd:dir,model:'openai/gpt-4o',env:{PI_CODING_AGENT_DIR:agent,OAR_PI_AGENT_DIR:agent}};
+const runtime=reviewRuntime('pi',${JSON.stringify(fixture)}),installation=await runtime.installation();
 let deadline,observed;
 if(${JSON.stringify(stage)}==='start'){
 // Hold the deadline timer until the native tree is ready and the start is still pending.
 const controlledDeadline={valueOf:()=>deadline??Date.now()+2140000000},realSetTimeout=globalThis.setTimeout;let fire,settled=false,msCaptured,expected;
 globalThis.setTimeout=(fn,ms,...args)=>{if(ms>2000000000){msCaptured=ms;expected=Number(controlledDeadline)-Date.now();fire=()=>fn(...args);return realSetTimeout(()=>{},2140000000)}return realSetTimeout(fn,ms,...args)};
-const opening=openNativeSession(reviewRuntime('pi',${JSON.stringify(fixture)}),{kind:'available',via:'bundled'},options,controlledDeadline);
+const opening=openNativeSession(runtime,installation,options,controlledDeadline);
 globalThis.setTimeout=realSetTimeout;opening.then(()=>{settled=true},()=>{settled=true});
 while(!existsSync(${JSON.stringify(pids)})||!existsSync(${JSON.stringify(work)})||!existsSync(${JSON.stringify(spawned)})){if(settled)throw new Error('native start settled before tree was ready');await new Promise(resolve=>realSetTimeout(resolve,10))}
 if(settled||!fire)throw new Error('native start or deadline timer was not pending');
 if(Math.abs(msCaptured-expected)>1000)throw new Error('deadline delay '+msCaptured+' differs from expected '+expected);
 deadline=Date.now();fire();observed=await opening.catch(error=>String(error));}
-else{const host=new OarReviewHost(await reviewRuntime('pi',${JSON.stringify(fixture)}).session({kind:'available',via:'bundled'},options),()=>{});
+else{const host=new OarReviewHost(await runtime.session(installation,options),()=>{});
 if(${JSON.stringify(stage)}==='stuck disposal')host.dispose=()=>new Promise(()=>{});
 const content='[fixture pending ack]',request={protocol:2,task:'fixture',role:'deep-reasoner',round:1,request_id:randomUUID(),context_ref:join(dir,'context-1.txt'),source_ref:'fixture',result_ref:join(dir,'result-1.json'),context_sha256:'sha256:'+createHash('sha256').update(content).digest('hex'),result_contract:{required_fields:['request_id','context_sha256','value'],atomic_write:'temp_rename'}};
 writeFileSync(request.context_ref,content);

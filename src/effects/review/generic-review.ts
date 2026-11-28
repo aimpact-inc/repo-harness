@@ -252,15 +252,16 @@ export async function runReviewRound<Session, Endpoint>(options: ReviewOptions<E
     if (!existsSync(profilePath)) writeFileSync(profilePath, policy, { flag: 'wx', mode: 0o600 });
     else if (readFileSync(profilePath, 'utf8') !== policy) throw new Error('review_isolation_changed');
     if (!existsSync(specPath)) {
-      const installation = await client.installation(session.actual_harness, session.actual_harness === 'pi' ? piCommand() : undefined);
+      const selectedPi = session.actual_harness === 'pi' ? piCommand() : undefined;
+      const installation = await client.installation(session.actual_harness, selectedPi);
       if (installation.kind !== 'available') throw new Error('review_provider_executable_missing_or_unsupported');
-      if (session.actual_harness === 'pi' ? installation.via !== 'bundled' : installation.via !== 'executable') throw new Error('review_provider_executable_required');
-      const vendorExecutable = session.actual_harness === 'pi' ? piCommand() : installation.via === 'executable' ? installation.command : null;
-      if (!vendorExecutable) throw new Error('review_provider_executable_missing_or_unsupported');
+      if (installation.via !== 'executable' || (selectedPi !== undefined && installation.command !== selectedPi)) {
+        throw new Error('review_provider_executable_required');
+      }
+      const vendorExecutable = installation.command;
       const launcher = prepareReviewLauncher(dir, profilePath, vendorExecutable);
       const isolatedInstallation = await client.installation(session.actual_harness, launcher);
-      if (isolatedInstallation.kind !== 'available' || (session.actual_harness === 'pi'
-        ? isolatedInstallation.via !== 'bundled' : isolatedInstallation.via !== 'executable' || isolatedInstallation.command !== launcher)) {
+      if (isolatedInstallation.kind !== 'available' || isolatedInstallation.via !== 'executable' || isolatedInstallation.command !== launcher) {
         throw new Error('review_isolated_installation_unverified');
       }
       const sessionOptions = client.sessionOptions(session.actual_harness, outbox, runtimeHome);

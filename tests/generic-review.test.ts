@@ -429,14 +429,17 @@ const child=cp.spawn(process.execPath,[${JSON.stringify(piCli)},...argv],{stdio:
 import {reviewRuntime,OarReviewHost,openReviewHost} from ${JSON.stringify(entry)};
 import {SessionManager} from ${JSON.stringify(import.meta.resolve('@earendil-works/pi-coding-agent'))};
 const runtime=reviewRuntime('pi',${JSON.stringify(launcher)});
-const session=await runtime.session({kind:'available',via:'bundled'},{cwd:${JSON.stringify(output)},env:{PI_CODING_AGENT_DIR:${JSON.stringify(directory)},OAR_PI_AGENT_DIR:${JSON.stringify(directory)}}});
+const installation=await runtime.installation();
+assert.equal(installation.kind,'available');assert.equal(installation.via,'executable');assert.equal(installation.command,${JSON.stringify(launcher)});
+const session=await runtime.session(installation,{cwd:${JSON.stringify(output)},env:{PI_CODING_AGENT_DIR:${JSON.stringify(directory)},OAR_PI_AGENT_DIR:${JSON.stringify(directory)}}});
 const host=new OarReviewHost(session,()=>{});const id=host.sessionId;
 try{assert.ok(id);assert.equal(host.model('pi'),'magpie/codex/gpt-6.2-sol');const records=readFileSync(${JSON.stringify(capture)},'utf8').trim().split('\\n').map(JSON.parse);const run=records.find(r=>r.argv.includes('--mode'));assert.ok(existsSync(run.env.OAR_PI_RPC_DIRECTORY+'/ready'));}finally{await host.dispose();}
 const output=${JSON.stringify(output)},agentDir=${JSON.stringify(directory)};
 const captured=readFileSync(${JSON.stringify(capture)},'utf8').trim().split('\\n').map(JSON.parse).find(r=>r.argv.includes('--session-dir'));
 const native=SessionManager.create(output,captured.argv[captured.argv.indexOf('--session-dir')+1]);
 native.appendMessage({role:'user',content:'[fixture transcript; no provider run]',timestamp:Date.now()});
-const spec={mode:'review',kind:'pi',installation:{kind:'available',via:'bundled'},launcher:${JSON.stringify(launcher)},vendorExecutable:${JSON.stringify(fixture)},options:{cwd:output,resume:native.getSessionId(),model:${JSON.stringify(model)},env:{PI_CODING_AGENT_DIR:agentDir,OAR_PI_AGENT_DIR:agentDir}},requestDirectory:${JSON.stringify(owner)},output,controlDirectory:${JSON.stringify(owner)},timeoutMs:5000,isolation:${JSON.stringify({ paths, policyFile: profile })}};
+const spec={mode:'review',kind:'pi',installation,launcher:${JSON.stringify(launcher)},vendorExecutable:${JSON.stringify(fixture)},options:{cwd:output,resume:native.getSessionId(),model:${JSON.stringify(model)},env:{PI_CODING_AGENT_DIR:agentDir,OAR_PI_AGENT_DIR:agentDir}},requestDirectory:${JSON.stringify(owner)},output,controlDirectory:${JSON.stringify(owner)},timeoutMs:5000,isolation:${JSON.stringify({ paths, policyFile: profile })}};
+await assert.rejects(openReviewHost({...spec,installation:{...installation,command:spec.vendorExecutable}},()=>{}),/OAR_REVIEW_PROFILE_NOT_ADMITTED/);
 for(let i=0;i<2;i++){const resumed=i===0?await openReviewHost(spec,()=>{}):new OarReviewHost(await runtime.session(spec.installation,spec.options),()=>{});try{assert.equal(resumed.sessionId,native.getSessionId());assert.equal(resumed.model('pi'),${JSON.stringify(model)});}finally{await resumed.dispose();}}
 console.log(JSON.stringify({session_id:id,model:${JSON.stringify(model)},extension_ready:true,resumed:true}));
 `);
@@ -508,7 +511,6 @@ for (const example of [
   let actualModel: string | null = 'fixture-provider/fixture-actual', verdict = example.verdict, sent = 0;
   const effects: TaskReviewEffects = { ...f.effects, assertBinding: () => {}, piExecutable: () => '/usr/bin/true',
     dispose: async () => {}, close: async () => ({ status: 'closed', pids: [] }), cancel: async () => ({ status: 'closed', pids: [] }),
-    installation: async () => ({ kind: 'available', via: 'bundled' }),
     start: async (repo, spec, _command, _ready, _guard, authority) => {
       if (!authority) throw new Error('fixture_task_authority_missing');
       if (!binding) {
@@ -620,8 +622,7 @@ test.each(['codex', 'pi'] as const)('a %s review keeps its round-1 model after t
   const f = packetRoundFixture();
   const effects = { ...f.effects, piExecutable: () => '/usr/bin/true' };
   const options = { ...f.options, harness };
-  const launchError = process.platform !== 'darwin' ? 'OAR_REVIEW_ISOLATION_UNSUPPORTED_PLATFORM'
-    : harness === 'codex' ? 'fixture_start_failure' : 'review_provider_executable_required';
+  const launchError = process.platform === 'darwin' ? 'fixture_start_failure' : 'OAR_REVIEW_ISOLATION_UNSUPPORTED_PLATFORM';
   await expect(runReviewRound(options, effects)).rejects.toThrow(launchError);
   const sessionPath = join(f.dir, 'session.json');
   const session = readSessionArtifact<Record<string, unknown>>(sessionPath);
@@ -632,7 +633,7 @@ test.each(['codex', 'pi'] as const)('a %s review keeps its round-1 model after t
   if (harness === 'codex') pinned(join(output, '.codex-home/config.toml'));
   else for (const name of ['models.json', 'settings.json']) pinned(join(output, '.pi-agent', name));
   await expect(runReviewRound(options, effects)).rejects.toThrow(launchError);
-  if (harness === 'codex' && process.platform === 'darwin') {
+  if (process.platform === 'darwin') {
     // A round-1 retry before the host spec exists does not start the host on the new default.
     rmSync(join(f.dir, 'host.json'));
     await expect(runReviewRound(options, effects)).rejects.toThrow('review_model_changed_before_host_start');
@@ -655,9 +656,7 @@ test.each(['codex', 'pi'] as const)('a %s review dispatches round 2 on its pin a
   const pinnedModel = 'codex/gpt-6-astra';
   // Round 1 of this session ran under an earlier default, so its pin, its host spec and its generated
   // configuration name the earlier model. The launch is a double: no provider runs.
-  const effects: TaskReviewEffects = { ...f.effects, piExecutable: () => '/usr/bin/true',
-    installation: async (kind, executable) => kind === 'pi' ? { kind: 'available', via: 'bundled' }
-      : { kind: 'available', via: 'executable', command: executable ?? '/usr/bin/true' } };
+  const effects: TaskReviewEffects = { ...f.effects, piExecutable: () => '/usr/bin/true' };
   const options = { ...f.options, harness };
   await expect(runReviewRound(options, effects)).rejects.toThrow(process.platform === 'darwin' ? 'fixture_start_failure' : 'OAR_REVIEW_ISOLATION_UNSUPPORTED_PLATFORM');
   const sessionPath = join(f.dir, 'session.json');
