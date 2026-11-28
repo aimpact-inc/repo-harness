@@ -592,18 +592,11 @@ update it.
 | The user has | Recommended route in rh | Not recommended |
 | --- | --- | --- |
 | Claude subscription | The Claude CLI only, in a Claude seat | A Claude subscription through magpie |
-| Claude models inside another harness (Pi) | The magpie `agy-cli/claude-*` models on the Google Ultra quota | Never use the Claude subscription |
 | Claude API key | The magpie Anthropic preset from Pi | — |
-| Antigravity (agy) | The magpie `agy-cli/` models from Pi. Your own agy CLI makes the calls. | The direct Google sign-in route |
+| Antigravity | Pi `antigravity-acp/` models through Google Antigravity (ACP), or the native `agy` CLI | Antigravity through magpie |
 | ChatGPT plan, DeepSeek, GLM, or other providers | magpie routes from Pi (`magpie/codex/`, `magpie/group/`, `magpie/zcode/`) or the vendor CLI | — |
 
-The magpie README lists Antigravity “through your own agy CLI.” Its reference
-says the direct Google sign-in route uses Google’s Code Assist API and warns,
-“Google may suspend an Antigravity account it sees used outside Antigravity,
-so magpie asks before adding one; use an account you can afford to lose.”
-The same reference says magpie “drives the genuine local `claude` binary for
-every Claude subscription generation.” Check your provider’s terms for the
-route you select. [magpie reference](https://github.com/yetone/magpie/blob/main/docs/reference.md)
+In Pi, run `/login antigravity-acp` and choose Google Antigravity (ACP). Complete browser consent, then run `/antigravity-acp setup` and select `yolo` for unattended seats. [Pi Antigravity ACP provider](https://pi.dev/packages/pi-antigravity-acp-provider)
 
 ## External Verification Evidence
 

@@ -2,7 +2,7 @@ import { AGY_QUOTA_ACCOUNTS, weeklyRemainingPercent, type QuotaAccount, type Quo
 import { catalogEntry, catalogSeatAccount } from './model-catalog';
 import { SHIPPED_MODEL_IDS } from './recommended-models';
 import type { SeatOverridesV1 } from './seat-overrides';
-import { PI_NEON_MODEL, ROUTING_CLASSES, SEAT_IDS, isCouncilSeat, isNeonSeat, isReviewSeat, unavailablePiSeat, type CodexCreditMode, type RoutingClass, type SeatConfigV1, type SeatId, type SeatRoutingV1, type SeatsConfigV1 } from './seats-settings';
+import { ROUTING_CLASSES, SEAT_IDS, isCouncilSeat, isNeonSeat, isReviewSeat, unavailablePiSeat, type CodexCreditMode, type RoutingClass, type SeatConfigV1, type SeatId, type SeatRoutingV1, type SeatsConfigV1 } from './seats-settings';
 
 interface AccountQuota { readonly state: QuotaState; readonly remaining: number | null }
 export interface SeatAccountQuotas {
@@ -11,6 +11,7 @@ export interface SeatAccountQuotas {
   readonly chatgpt: AccountQuota & { readonly mode: 'normal' | 'unknown'; readonly credits: CodexCreditMode };
   readonly agy_gemini: AccountQuota & { readonly mode: 'normal' | 'saving' | 'unknown' };
   readonly agy_other: AccountQuota;
+  readonly antigravity_acp: AccountQuota;
   readonly gemini_app: AccountQuota;
 }
 
@@ -43,6 +44,7 @@ export function seatAccountQuotas(accounts: readonly QuotaAccountReport[], routi
     agy_gemini: { ...agyGemini, mode: agyGemini.remaining === null ? 'unknown'
       : agyGemini.remaining < routing.agy_saving_below_remaining ? 'saving' : 'normal' },
     agy_other: quota('agy_other'),
+    antigravity_acp: quota('antigravity_acp'),
     gemini_app: quota('gemini_app'),
   };
 }
@@ -57,7 +59,6 @@ export const agyReserved = (quota: SeatAccountQuotas): boolean => quota.agy_gemi
 const AGY_ADVISOR_HYPER_MIN_REMAINING = 50;
 const CONTROL_MODELS = {
   claude: { model: 'opus', effort: 'high' },
-  piAgy: { model: PI_NEON_MODEL },
   nativeAgy: { ...catalogEntry('neon', 'native'), effort: null },
 } as const;
 
@@ -98,12 +99,9 @@ export function effectiveSeatConfig(id: SeatId, seats: SeatsConfigV1, quota: Sea
     if (id === 'orchestrator' ? reserved : id === 'advisor' && (reserved || quota.claude.mode !== 'hyper')) {
       return { ...seat, ...CONTROL_MODELS.claude };
     }
-  } else if (id === 'advisor') {
+  } else if (id === 'advisor' && seat.runtime === 'agy' && seat.model?.startsWith('gemini-4-carbon')) {
     const remaining = quota.agy_gemini.remaining;
-    if (remaining === null || remaining < AGY_ADVISOR_HYPER_MIN_REMAINING) {
-      if (seat.runtime === 'pi' && isAgyAccount(seatAccount(seat))) return { ...seat, ...CONTROL_MODELS.piAgy };
-      if (seat.runtime === 'agy' && seat.model?.startsWith('gemini-4-carbon')) return { ...seat, ...CONTROL_MODELS.nativeAgy };
-    }
+    if (remaining === null || remaining < AGY_ADVISOR_HYPER_MIN_REMAINING) return { ...seat, ...CONTROL_MODELS.nativeAgy };
   }
   return seat;
 }

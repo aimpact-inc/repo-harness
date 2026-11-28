@@ -646,10 +646,10 @@ describe('seat settings contract without transport', () => {
     const addedModels = ['magpie/opencode-go/deepseek-v4.1-flash', 'magpie/group/deepseek-v4.1-flash', 'magpie/zcode/GLM-5.3', 'magpie/zcode/GLM-5.3-Flash'];
     // The seat ranges recommend models in the owner's order. Other valid Pi ids still save.
     const opus = { runtime: 'claude', model: 'opus' } as const;
-    const neon = { runtime: 'pi', model: 'magpie/agy-cli/gemini-4-neon' } as const;
+    const neon = { runtime: 'pi', model: 'antigravity-acp/gemini-4-neon' } as const;
     expect(before.ranges.seats.orchestrator.models).toEqual([opus, neon]);
     expect(before.ranges.seats.advisor.models).toEqual([opus, neon,
-      { runtime: 'claude', model: 'fable' }, { runtime: 'pi', model: 'magpie/agy-cli/gemini-4-carbon' },
+      { runtime: 'claude', model: 'fable' }, { runtime: 'pi', model: 'antigravity-acp/gemini-4-carbon' },
       ...['low', 'medium', 'high', 'xhigh'].map(effort => ({ runtime: 'agy' as const, model: `gemini-4-neon-${effort}` })),
     ]);
     for (const id of WORKER_SEAT_IDS) expect(before.ranges.seats[id].models).toEqual([
@@ -657,7 +657,7 @@ describe('seat settings contract without transport', () => {
       ...['low', 'medium', 'high', 'xhigh'].map(effort => ({ runtime: 'agy' as const, model: `gemini-4-neon-${effort}` })),
       { runtime: 'pi', model: 'magpie/codex/gpt-6.2-sol' }, { runtime: 'codex', model: 'gpt-6.2-sol' },
       { runtime: 'pi', model: 'zai/glm-5.3-flash' }, { runtime: 'pi', model: 'magpie/group/deepseek-v4.1-flash' },
-      { runtime: 'pi', model: 'magpie/agy-cli/gemini-4-hydrogen' },
+      { runtime: 'pi', model: 'antigravity-acp/gemini-4-hydrogen' },
       ...['low', 'medium', 'high', 'xhigh'].map(effort => ({ runtime: 'agy' as const, model: `gemini-4-hydrogen-${effort}` })),
       ...(id === 'worker-light' ? [{ runtime: 'pi' as const, model: 'magpie/zcode/GLM-5.4' }] : []),
     ]);
@@ -683,8 +683,8 @@ describe('seat settings contract without transport', () => {
   });
 
   test.each([
-    ['advisor', 'pi', 'magpie/agy-cli/gemini-4-carbon', ['pi', '--provider', 'magpie', '--model', 'agy-cli/gemini-4-carbon', '--thinking', 'high']],
-    ['advisor', 'pi', 'magpie/agy-cli/gemini-4-neon', ['pi', '--provider', 'magpie', '--model', 'agy-cli/gemini-4-neon', '--thinking', 'high']],
+    ['advisor', 'pi', 'antigravity-acp/gemini-4-carbon', ['pi', '--provider', 'antigravity-acp', '--model', 'gemini-4-carbon', '--thinking', 'high']],
+    ['advisor', 'pi', 'antigravity-acp/gemini-4-neon', ['pi', '--provider', 'antigravity-acp', '--model', 'gemini-4-neon', '--thinking', 'high']],
     ['advisor', 'pi', 'magpie/codex/gpt-6.2-sol', ['pi', '--provider', 'magpie', '--model', 'codex/gpt-6.2-sol', '--thinking', 'high']],
     ['council', 'pi', 'magpie/codex/gpt-6.2-astra', ['pi', '--provider', 'magpie', '--model', 'codex/gpt-6.2-astra', '--thinking', 'high']],
     ['advisor', 'codex', 'gpt-6.2-sol', ['codex', '-m', 'gpt-6.2-sol', '-c', 'model_reasoning_effort="high"']],
@@ -728,7 +728,7 @@ describe('seat settings contract without transport', () => {
     writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({ agents: PANE_AGENTS, seats: DEFAULT_SEATS_CONFIG }));
     const env = { HOME: home }, route = seatsSettingsWriteRoute(env);
     const { revision, ...section } = (await readSeatsSettings(env)).config;
-    const advisor = { ...section.advisor, runtime: 'pi' as const, model: 'magpie/agy-cli/gemini-4-neon', fleet: ['deep-reasoner', 'explorer'] };
+    const advisor = { ...section.advisor, runtime: 'pi' as const, model: 'antigravity-acp/gemini-4-neon', fleet: ['deep-reasoner', 'explorer'] };
     const models = { explorer: 'magpie/group/deepseek-v4.1-flash', 'deep-reasoner': 'zai/GLM-5.3' };
     const saved = await route.decode({ expected_revision: revision, seats: { ...section, advisor, pi_sub_agent_models: models } }, []).execute();
     expect(saved.status).toBe(200);
@@ -790,14 +790,14 @@ describe('seat settings contract without transport', () => {
       models: [
         { runtime: 'pi', model: 'magpie/codex/gpt-6.2-sol' }, { runtime: 'codex', model: 'gpt-6.2-sol' },
         { runtime: 'claude', model: 'opus' }, { runtime: 'pi', model: 'zai/glm-5.3-flash' },
-        { runtime: 'pi', model: 'magpie/group/deepseek-v4.1-flash' }, { runtime: 'pi', model: 'magpie/agy-cli/gemini-4-hydrogen' },
+        { runtime: 'pi', model: 'magpie/group/deepseek-v4.1-flash' }, { runtime: 'pi', model: 'antigravity-acp/gemini-4-hydrogen' },
         ...['low', 'medium', 'high', 'xhigh'].map(effort => ({ runtime: 'agy' as const, model: `gemini-4-hydrogen-${effort}` })),
         ...(id === 'reviewer' ? [{ runtime: 'pi' as const, model: 'magpie/zcode/GLM-5.4' }] : []),
       ] });
     expect(settings.defaults['gatekeeper-fallback']).toBeNull();
     expect(settings.defaults.council).toBeNull();
     expect(settings.ranges.seats.council).toEqual({ tools: ['net', 'read', 'shell'], fleet: ['explorer'], models: [
-      { runtime: 'claude', model: 'fable' }, { runtime: 'pi', model: 'magpie/agy-cli/gemini-4-carbon' },
+      { runtime: 'claude', model: 'fable' }, { runtime: 'pi', model: 'antigravity-acp/gemini-4-carbon' },
       { runtime: 'agy', model: 'gemini-4-carbon-high' },
       { runtime: 'pi', model: 'magpie/codex/gpt-6.2-astra' }, { runtime: 'codex', model: 'gpt-6.2-astra' },
     ] });
@@ -1238,7 +1238,7 @@ describe('seat settings routes', () => {
   test('a frontend route with a Pi Neon worker saves and reads back', async () => {
     const harness = await startHarness({ agents: PANE_AGENTS });
     const { revision, ...section } = (await seats(harness)).config;
-    const neon = { ...section['worker-opus'], runtime: 'pi' as const, model: 'magpie/agy-cli/gemini-4-neon' };
+    const neon = { ...section['worker-opus'], runtime: 'pi' as const, model: 'antigravity-acp/gemini-4-neon' };
     const response = await post(harness, { expected_revision: revision, seats: { ...section, 'worker-opus': neon } }, 'seats');
     expect(response.status).toBe(200);
     const stored = (await seats(harness)).config;
@@ -1358,7 +1358,7 @@ describe('seat settings routes', () => {
   test('the council settings save accepts an explorer fleet and the decoder rejects other tool groups', async () => {
     const harness = await startHarness({ agents: PANE_AGENTS });
     const { revision, ...section } = (await seats(harness)).config;
-    const council = { ...section.reviewer, runtime: 'pi' as const, model: 'magpie/agy-cli/gemini-4-carbon', fleet: ['explorer'] };
+    const council = { ...section.reviewer, runtime: 'pi' as const, model: 'antigravity-acp/gemini-4-carbon', fleet: ['explorer'] };
     for (const tool of ['edit', 'gh', 'mcp', 'schedule', 'tasks']) {
       expect(() => decodeSeatsConfig({ ...section, council: { ...council, tools: [tool, 'read'].sort() } }))
         .toThrow('seats_config_invalid: seats.council.tools');

@@ -156,7 +156,7 @@ describe('agents page seats section', () => {
   test('the advisor card shows the model for the next launch from the current Gemini quota', async () => {
     const read = await settingsStores(NOW, 'busy').seats.read();
     if (read.state !== 'ok') throw new Error('fixture read failed');
-    const carbon = 'magpie/agy-cli/gemini-4-carbon';
+    const carbon = 'antigravity-acp/gemini-4-carbon';
     const advisor = { ...read.settings.config.advisor, runtime: 'pi' as const, model: carbon, advisor_model: null };
     const stored = { ...read.settings, config: { ...read.settings.config, advisor } };
     let report = busyQuota(NOW);
@@ -167,7 +167,8 @@ describe('agents page seats section', () => {
     expect(launchModel()).toBe(carbon);
     report = degradedQuota(NOW);
     await click(document.querySelector<HTMLButtonElement>('[data-quota-refresh]')!);
-    expect(launchModel()).toBe('magpie/agy-cli/gemini-4-neon');
+    expect(launchModel()).toBe(carbon);
+    expect(document.querySelector(card)?.textContent).toContain('/antigravity-acp quota');
     expect(document.querySelector(`${card} [aria-label="Model"] [aria-pressed="true"]`)?.textContent).toBe(carbon);
   });
 
@@ -485,7 +486,7 @@ describe('agents page seats section', () => {
     const ranges = { ...read.settings.ranges, runtimes: read.settings.ranges.runtimes.map(runtime =>
       runtime.id === 'pi' ? { ...runtime, enabled: true } : runtime) };
     await mount({ ...seatsProps(posts), readSeatsSettings: async () => ({ state: 'ok', settings: { ...read.settings, ranges } }) });
-    const neon = 'magpie/agy-cli/gemini-4-neon';
+    const neon = 'antigravity-acp/gemini-4-neon';
     const note = () => document.querySelector('[data-seat-card="orchestrator"] [data-runtime-note]');
     await click(pick('Orchestrator'));
     await click(buttonWithText('Codex'));
@@ -527,10 +528,10 @@ describe('agents page seats section', () => {
     }
     await click(seatsSave());
     expect(posts[0]!.seats.advisor).toMatchObject({ model: 'magpie/codex/gpt-6.2-sol', fleet: ['explorer'] });
-    await typeText(input, 'magpie/agy-cli/gemini-4-neon');
+    await typeText(input, 'antigravity-acp/gemini-4-neon');
     await leaveField(input);
     await click(seatsSave());
-    expect(posts[1]!.seats.advisor).toMatchObject({ model: 'magpie/agy-cli/gemini-4-neon', fleet: ['explorer'] });
+    expect(posts[1]!.seats.advisor).toMatchObject({ model: 'antigravity-acp/gemini-4-neon', fleet: ['explorer'] });
     expect(allow('explorer').getAttribute('aria-checked')).toBe('true');
     await typeText(input, 'magpie/codex/gpt-6.2-sol');
     await leaveField(input);

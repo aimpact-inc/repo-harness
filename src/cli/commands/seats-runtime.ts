@@ -92,7 +92,7 @@ export async function quotaCheckedSeat(id: LaunchSeatId, seats: SeatsConfigV1, c
       'seat_quota_reserved',
       reservedClaude
         ? 'Claude is reserved for the advisor and the orchestrator. Use the quota routes, or pass --owner-exception <owner decision URL> for one launch.'
-        : 'Google Ultra (agy_gemini) is reserved for the advisor below seats.routing.agy_saving_below_remaining. Use the quota routes, or pass --owner-exception <owner decision URL> for one launch.',
+        : 'Native Antigravity (agy_gemini) is reserved for the advisor below seats.routing.agy_saving_below_remaining. Use the quota routes, or pass --owner-exception <owner decision URL> for one launch.',
     );
   }
   // The exception lifts only this refusal, so a launch without one has nothing to record.

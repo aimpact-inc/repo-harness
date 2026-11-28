@@ -45,7 +45,7 @@ rh seats council --issue <n> --members <csv> [--parent <n>] [--space <id>] [--qu
 
 Each selected member opens a read-only `council` pane in the `council` tab and writes its blind proposal outside every worktree under `/tmp/rh-council/<repo>/issue-<n>-<member>.md` (reporting `members[].out_path` in `--json`):
 - `N = 1`: `fable` (backed by `2 × Claude Max`, cross-family to `Neon`), or `carbon`.
-- `N = 2`: `fable,carbon` when `agy_gemini` is healthy; `fable,astra` when `agy_gemini` is near its saving floor (`routing.agy_saving_below_remaining`, default 25%).
+- `N = 2`: `fable,carbon` when Antigravity has quota. For Pi, check `/antigravity-acp quota` in Pi. For native `agy`, use `agy_gemini` in `rh quota`. Use `fable,astra` when quota is low or unknown.
 - `N = 3`: `fable,carbon,astra` only for major architectural splits or I1/I2 redesigns.
 
 - **Auto-pilot council restraint.** Keep the L1/L2/L3 ladder above when auto-pilot is off. While auto-pilot is on, keep council at `N = 0` by default. Start with one cross-family member when code inspection and probes do not settle a genuine technical or architectural trade-off. Use `N = 2` only for an unresolved one-member consultation or a multi-module contract fork. Reserve `N = 3` for a rare major architectural fork. Never use council to decide I1, I2, or production deployment boundaries. Park those items for the owner (`orchestrator.md` §9.4). Implementation after council still requires CI plus dual sign-off under auto-pilot.

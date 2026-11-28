@@ -7,6 +7,7 @@ import { basename, delimiter, dirname, join } from "path";
 import { AGY_READONLY_COMMAND_PREFIXES, AGY_SEAT_AGENT_DIR_PATTERN, AGY_WORKER_COMMAND_PREFIXES, agySeatCommandRules, agySeatLimits, buildSeatLaunch } from "../../src/core/board/seat-launch";
 import { seatPaneName, seatTabName } from "../../src/core/board/seat-pane-name";
 import { agySeatAgentSpec } from "../../src/effects/board/seats-configuration";
+import { migrateSeatsConfiguration } from "../../src/effects/board/seats-migration";
 import { HANDOFF_SECTIONS, seatHandoffPath, seatResetReason, seatResetRelaunchPath, seatResetRequestPath, seatResetSteps } from "../../src/core/board/seat-reset";
 import { EDIT_GUARD_SCOPE_SECTION } from "../../src/cli/hook/session-context";
 import { SeatResetError, readSeatSession, recordSeatSession, runSeatReset, type SeatRelaunch, type SeatResetNotify, type SeatResetOptions } from "../../src/effects/board/seat-reset";
@@ -149,7 +150,7 @@ const AGY_WORKER = { runtime: "agy", model: "gemini-4-neon-high", advisor_model:
 const AGY_WORKER_NO_GH = { ...NATIVE_SEATS_PRESET["worker-light"]!, effort: "high", tools: ["edit", "net", "read", "shell"] } as const;
 const AGY_FALLBACK = { runtime: "agy", model: "gemini-4-hydrogen-high", advisor_model: null, effort: null, tools: ["net", "read", "shell"], fleet: [] } as const;
 /** A stored council seat whose runtime is `pi` selects the Pi route of each member that has one (#3644). */
-const PI_COUNCIL = { runtime: "pi", model: "magpie/agy-cli/gemini-4-carbon", advisor_model: null, effort: null, tools: ["net", "read", "shell"], fleet: [] } as const;
+const PI_COUNCIL = { runtime: "pi", model: "antigravity-acp/gemini-4-carbon", advisor_model: null, effort: null, tools: ["net", "read", "shell"], fleet: [] } as const;
 
 type AgyFixture = {
   home: string; cwd: string; agy: string; hooks: string; bundle: string; tab: string; env: NodeJS.ProcessEnv;
@@ -711,7 +712,7 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
     expect(piDry.status, piDry.stderr).toBe(0);
     expect(JSON.parse(piDry.stdout).members).toEqual([
       expect.objectContaining({ member: "fable", runtime: "claude", model: "fable" }),
-      expect.objectContaining({ member: "carbon", runtime: "pi", model: "magpie/agy-cli/gemini-4-carbon" }),
+      expect.objectContaining({ member: "carbon", runtime: "pi", model: "antigravity-acp/gemini-4-carbon" }),
       expect.objectContaining({ member: "astra", runtime: "pi", model: "magpie/codex/gpt-6.2-astra" }),
     ]);
 
@@ -1040,7 +1041,7 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
   test("advisor brief without gh keeps the no-GitHub-write text across Pi, Claude, Codex, and agy", () => {
     const agyInput = { executable: "/usr/local/bin/agy", agentName: "rh-advisor-0123456789ab", cwd: "/tmp/repo" };
     for (const config of [
-      { runtime: "pi", model: "magpie/agy-cli/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["mcp", "net", "read", "shell"], fleet: [] },
+      { runtime: "pi", model: "antigravity-acp/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["mcp", "net", "read", "shell"], fleet: [] },
       { runtime: "claude", model: "opus", advisor_model: null, effort: "high", tools: ["mcp", "net", "read", "shell"], fleet: [] },
       { runtime: "codex", model: "gpt-6.2-sol", advisor_model: null, effort: "high", tools: ["mcp", "net", "read", "shell"], fleet: [] },
       { runtime: "agy", model: "gemini-4-neon-high", advisor_model: null, effort: null, tools: AGY_ADVISOR_SEAT_TOOLS, fleet: [] },
@@ -1057,7 +1058,7 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
   test("advisor brief with gh allows only gh issue comment, gh pr comment, and gh issue create across Pi, Claude, Codex, and agy", () => {
     const agyInput = { executable: "/usr/local/bin/agy", agentName: "rh-advisor-0123456789ab", cwd: "/tmp/repo" };
     for (const config of [
-      { runtime: "pi", model: "magpie/agy-cli/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["gh", "mcp", "net", "read", "shell", "tasks"], fleet: [] },
+      { runtime: "pi", model: "antigravity-acp/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["gh", "mcp", "net", "read", "shell", "tasks"], fleet: [] },
       { runtime: "claude", model: "opus", advisor_model: null, effort: "high", tools: ["gh", "mcp", "net", "read", "shell", "tasks"], fleet: [] },
       { runtime: "codex", model: "gpt-6.2-sol", advisor_model: null, effort: "high", tools: ["gh", "mcp", "net", "read", "shell"], fleet: [] },
       { runtime: "agy", model: "gemini-4-neon-high", advisor_model: null, effort: null, tools: AGY_ADVISOR_ALLOWED_SEAT_TOOLS, fleet: [] },
@@ -1145,12 +1146,12 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
     for (const [seat, configs] of [
       ["orchestrator", [
         { runtime: "claude", model: "opus", advisor_model: null, effort: "high", tools: DEFAULT_SEATS_CONFIG.orchestrator.tools, fleet: ["explorer"] },
-        { runtime: "pi", model: "magpie/agy-cli/gemini-4-neon", advisor_model: null, effort: "high", tools: DEFAULT_SEATS_CONFIG.orchestrator.tools, fleet: ["explorer"] },
+        { runtime: "pi", model: "antigravity-acp/gemini-4-neon", advisor_model: null, effort: "high", tools: DEFAULT_SEATS_CONFIG.orchestrator.tools, fleet: ["explorer"] },
         AGY_ORCHESTRATOR,
       ]],
       ["advisor", [
         { runtime: "claude", model: "opus", advisor_model: null, effort: "high", tools: ["mcp", "net", "read", "shell"], fleet: ["explorer"] },
-        { runtime: "pi", model: "magpie/agy-cli/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["mcp", "net", "read", "shell"], fleet: ["explorer"] },
+        { runtime: "pi", model: "antigravity-acp/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["mcp", "net", "read", "shell"], fleet: ["explorer"] },
         AGY_ADVISOR,
       ]],
     ] as const) {
@@ -1379,7 +1380,7 @@ describe("rh seats argv", () => {
         expect(value.runtime).toBe(seats[seat]?.runtime);
         if (seat === 'worker-neon-deep') {
           const modelArgs = value.argv.indexOf('--provider');
-          expect(value.argv.slice(modelArgs, modelArgs + 6)).toEqual(['--provider', 'magpie', '--model', 'agy-cli/gemini-4-neon', '--thinking', 'xhigh']);
+          expect(value.argv.slice(modelArgs, modelArgs + 6)).toEqual(['--provider', 'antigravity-acp', '--model', 'gemini-4-neon', '--thinking', 'xhigh']);
         }
         expect(value.brief).toContain("You are a worker seat.");
         expect(value.labels).toContain(`repo-harness.seat=${seat}`);
@@ -1504,50 +1505,34 @@ describe("rh seats argv", () => {
     expect(formatSeatRoutes({ ...seats, routing: { ...seats.routing, simple_fast: ["worker"] as const } }, seatAccountQuotas([classifyQuotaReading(reading, Date.now())], seats.routing))).toContain("route simple_fast: none (chatgpt exhausted)");
   });
 
-  test("an exhausted or reserved agy Gemini group blocks workers while keeping advisor and Claude/GPT seats available", () => {
-    const gemini = { ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: "pi" as const, model: "magpie/agy-cli/gemini-4-neon" };
-    const other = { ...gemini, model: "magpie/agy-cli/claude-opus-5-5" };
-    withHome({ ...DEFAULT_SEATS_CONFIG, worker: gemini, 'worker-deep': other, gatekeeper: gemini, 'gatekeeper-fallback': other }, home => {
-      const agy = join(home, '.quota-bin', 'agy'), log = join(home, 'agy-calls');
-      const writeAgy = (weekly: number) => writeFileSync(agy, `#!${process.execPath}
-const args = process.argv.slice(2).join(' ');
-require('node:fs').appendFileSync(${JSON.stringify(log)}, args + '\\n');
-if (args === '--help') { console.log('Usage of agy: --conversation'); process.exit(0); }
-if (args === '--version') { console.log('1.5.12'); process.exit(0); }
-if (args === 'models') process.exit(0);
-if (args !== '-p /usage --output-format json') process.exit(9);
-const hour = 3_600_000;
-const bucket = (window, remaining_fraction, hours) => ({ id: window, name: window, window, remaining_fraction,
-  reset_time: new Date(Date.now() + hours * hour).toISOString() });
-const group = (name, weekly) => ({ name, buckets: [bucket('weekly', weekly, 84), bucket('5h', 0.9, 2)] });
-const groups = [group('Gemini Models', ${weekly}), group('Claude and GPT models', 0.62)];
-console.log(JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: { groups } } }));
+  test("direct ACP worker and advisor launches use the saved model and thinking with unknown quota", () => {
+    const advisor = { ...DEFAULT_SEATS_CONFIG.advisor, model: "antigravity-acp/gemini-4-carbon", effort: "medium" };
+    withHome({ ...DEFAULT_SEATS_CONFIG, advisor }, home => {
+      const log = join(home, "agy-calls");
+      writeFileSync(join(home, ".quota-bin", "agy"), `#!${process.execPath}
+require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
 `, { mode: 0o755 });
-      writeAgy(0);
-      const exhausted = argv(home, "worker", "--json");
-      expect(exhausted.status).toBe(1);
-      expect(JSON.parse(exhausted.stderr)).toMatchObject({ error: 'seat_quota_exhausted', message: expect.stringContaining('agy_gemini account is exhausted') });
-      expect(bare(launch(home, 'worker-deep').argv)).toContain('agy-cli/claude-opus-5-5');
-      const fallback = argv(home, "gatekeeper", "--pr", "3288", "--json");
-      expect(fallback.status, fallback.stderr).toBe(0);
-      expect(bare(JSON.parse(fallback.stdout).argv)).toContain('agy-cli/claude-opus-5-5');
-      expect(readFileSync(log, 'utf8').trim().split('\n')).toEqual(Array.from({ length: 3 }, () => ['--help', '--version', 'models', '-p /usage --output-format json']).flat());
-      writeAgy(0.24);
-      const reserved = argv(home, "worker-neon", "--json");
-      expect([reserved.status, JSON.parse(reserved.stderr).error]).toEqual([1, "seat_quota_reserved"]);
-      expect(argv(home, "advisor", "--json").status).toBe(0);
+      for (const [seat, model, thinking] of [["advisor", "gemini-4-carbon", "medium"], ["worker-neon", "gemini-4-neon", "high"]]) {
+        const result = argv(home, seat!, "--json");
+        expect(result.status, result.stderr).toBe(0);
+        const args = bare(JSON.parse(result.stdout).argv);
+        expect(args.slice(args.indexOf("--provider"), args.indexOf("--provider") + 6))
+          .toEqual(["--provider", "antigravity-acp", "--model", model, "--thinking", thinking]);
+        expect(args).not.toContain("--no-extensions");
+      }
+      expect(existsSync(log)).toBe(false);
     });
   });
 
   test("a Neon Pi advisor gets its own read-only roles on the default or overridden model", () => {
-    const advisor = { ...DEFAULT_SEATS_CONFIG.advisor, runtime: "pi" as const, model: "magpie/agy-cli/gemini-4-neon" };
+    const advisor = { ...DEFAULT_SEATS_CONFIG.advisor, runtime: "pi" as const, model: "antigravity-acp/gemini-4-neon" };
     const seats = { ...DEFAULT_SEATS_CONFIG, advisor };
     withHome(seats, home => {
       const neon = launch(home, "advisor");
       const [assignment, command, providerFlag, provider, modelFlag, model] = bare(neon.argv) as string[];
       const directory = assignment!.replace("PI_SUBAGENT_EXTRA_AGENT_DIRS=", "");
       expect(directory.startsWith(join(realpathSync(home), ".repo-harness", "seats", "pi-fleet"))).toBe(true);
-      expect([command, providerFlag, provider, modelFlag, model]).toEqual(["pi", "--provider", "magpie", "--model", "agy-cli/gemini-4-neon"]);
+      expect([command, providerFlag, provider, modelFlag, model]).toEqual(["pi", "--provider", "antigravity-acp", "--model", "gemini-4-neon"]);
       expect(readdirSync(directory).sort()).toEqual(["rh-deep-reasoner.md", "rh-explorer.md"]);
       const explorer = readFileSync(join(directory, "rh-explorer.md"), "utf8");
       expect(explorer).toContain("name: rh-explorer\n");
@@ -1570,11 +1555,11 @@ console.log(JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: 
   });
 
   test("Pi reset seats inject REPO_HARNESS_SEAT* only with repositoryId while Pi workers never inject them", () => {
-    const piOrchestrator = buildSeatLaunch("orchestrator", { runtime: "pi", model: "magpie/agy-cli/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["read", "shell", "net", "tasks", "gh"], fleet: [] }, "seats", [], { repositoryId: "12345" });
+    const piOrchestrator = buildSeatLaunch("orchestrator", { runtime: "pi", model: "antigravity-acp/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["read", "shell", "net", "tasks", "gh"], fleet: [] }, "seats", [], { repositoryId: "12345" });
     expect(bare([...piOrchestrator.argv]).slice(0, 5)).toEqual([
       "REPO_HARNESS_SEAT=orchestrator",
       "REPO_HARNESS_SEAT_REPOSITORY=12345",
-      "REPO_HARNESS_SEAT_MODEL=magpie/agy-cli/gemini-4-neon",
+      "REPO_HARNESS_SEAT_MODEL=antigravity-acp/gemini-4-neon",
       "REPO_HARNESS_SEAT_EFFORT=xhigh",
       "pi",
     ]);
@@ -1582,18 +1567,18 @@ console.log(JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: 
     expect(piOrchestrator.argv).not.toContain("--no-extensions");
     expect(piOrchestrator.brief).toContain("Do not call a blocking question tool");
 
-    const piAdvisor = buildSeatLaunch("advisor", { runtime: "pi", model: "magpie/agy-cli/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["read", "shell", "net"], fleet: [] }, "seats", [], { repositoryId: "12345" });
+    const piAdvisor = buildSeatLaunch("advisor", { runtime: "pi", model: "antigravity-acp/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["read", "shell", "net"], fleet: [] }, "seats", [], { repositoryId: "12345" });
     expect(bare([...piAdvisor.argv]).slice(0, 5)).toEqual([
       "REPO_HARNESS_SEAT=advisor",
       "REPO_HARNESS_SEAT_REPOSITORY=12345",
-      "REPO_HARNESS_SEAT_MODEL=magpie/agy-cli/gemini-4-neon",
+      "REPO_HARNESS_SEAT_MODEL=antigravity-acp/gemini-4-neon",
       "REPO_HARNESS_SEAT_EFFORT=xhigh",
       "pi",
     ]);
     expect(values([...piAdvisor.argv], "--exclude-tools")).toEqual([]);
-    const piAdvisorUnlabeled = buildSeatLaunch("advisor", { runtime: "pi", model: "magpie/agy-cli/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["read", "shell", "net"], fleet: [] }, "seats", []);
+    const piAdvisorUnlabeled = buildSeatLaunch("advisor", { runtime: "pi", model: "antigravity-acp/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["read", "shell", "net"], fleet: [] }, "seats", []);
     expect(bare([...piAdvisorUnlabeled.argv])[0]).toBe("pi");
-    const piWorker = buildSeatLaunch("worker", { runtime: "pi", model: "magpie/agy-cli/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["edit", "read", "shell"], fleet: [] }, "seats", [], { repositoryId: "12345" });
+    const piWorker = buildSeatLaunch("worker", { runtime: "pi", model: "antigravity-acp/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["edit", "read", "shell"], fleet: [] }, "seats", [], { repositoryId: "12345" });
     const workerBare = bare([...piWorker.argv]);
     expect(workerBare[0]).toBe("pi");
     expect(values([...piWorker.argv], "--exclude-tools")).toEqual([]);
@@ -1605,7 +1590,7 @@ console.log(JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: 
   });
 
   test.skipIf(process.platform === "win32")("Pi role overrides stay private under umask 022", () => {
-    const advisor = { ...DEFAULT_SEATS_CONFIG.advisor, runtime: "pi", model: "magpie/agy-cli/gemini-4-neon" };
+    const advisor = { ...DEFAULT_SEATS_CONFIG.advisor, runtime: "pi", model: "antigravity-acp/gemini-4-neon" };
     const override = "synthetic/example-private-model";
     withHome({ ...DEFAULT_SEATS_CONFIG, advisor, pi_sub_agent_models: { explorer: override } }, home => {
       const previousUmask = process.umask(0o022);
@@ -1765,7 +1750,7 @@ console.log(JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: 
       const advisor = launch(home, "advisor");
       expect(advisor.source).toBe("defaults");
       expect(advisor.brief).toContain("Collect evidence through your sub-agents: `rh-deep-reasoner`, `rh-explorer`.");
-      expect(bare(advisor.argv).slice(1, 6)).toEqual(["pi", "--provider", "magpie", "--model", "agy-cli/gemini-4-neon"]);
+      expect(bare(advisor.argv).slice(1, 6)).toEqual(["pi", "--provider", "antigravity-acp", "--model", "gemini-4-neon"]);
       expect(advisor.argv.at(-1)).toBe(advisor.brief);
       const claudeAdvisor = { ...DEFAULT_SEATS_CONFIG.advisor, runtime: "claude" as const, model: "opus", effort: "high", tools: ["mcp", "net", "read", "shell"] as const };
       withHome({ ...DEFAULT_SEATS_CONFIG, advisor: claudeAdvisor }, claudeHome => {
@@ -2188,7 +2173,7 @@ console.log(JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: 
 
   test("a council launch labels its issue and keeps the configured model on all three hosts", () => {
     expect([isWorkerSeat("council"), isReviewSeat("council"), isCouncilSeat("council")]).toEqual([false, false, true]);
-    for (const [runtime, model] of [["pi", "magpie/agy-cli/gemini-4-carbon"], ["codex", "gpt-6.2-astra"], ["claude", "fable"]] as const) {
+    for (const [runtime, model] of [["pi", "antigravity-acp/gemini-4-carbon"], ["codex", "gpt-6.2-astra"], ["claude", "fable"]] as const) {
       const council = { ...DEFAULT_SEATS_CONFIG.reviewer, runtime, model, fleet: ["explorer"] };
       withHome({ ...DEFAULT_SEATS_CONFIG, council }, home => withRepository(home, "rh", (_repo, worktree) => {
         writeFileSync(join(home, ".quota-bin", "agy"), "#!/bin/sh\nexit 2\n", { mode: 0o755 });
@@ -2202,7 +2187,7 @@ console.log(JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: 
         expect(value.brief).toContain("caller-provided scratch file outside every Git repository and worktree");
         const args = bare(agent(value)) as string[];
         if (runtime === "pi") {
-          expect(args.slice(1, 6)).toEqual(["pi", "--provider", "magpie", "--model", "agy-cli/gemini-4-carbon"]);
+          expect(args.slice(1, 6)).toEqual(["pi", "--provider", "antigravity-acp", "--model", "gemini-4-carbon"]);
           expect(values(args, "--exclude-tools")).toEqual(["edit,write"]);
           expect(args).not.toContain("--no-extensions");
           expect(value.brief).toContain("`rh-explorer` in parallel");
@@ -2316,7 +2301,7 @@ if (cmd === 'tab.new') {
         protocol: 1, kind: "repo-harness.seats.council", dry_run: true, seat: "council", issue: 42, parent: null,
         members: [
           { member: "fable", runtime: "claude", model: "fable", pane_name: "rh-cn-42-fable", tab: "council", out_path: join(councilDir, "issue-42-fable.md") },
-          { member: "carbon", runtime: "pi", model: "magpie/agy-cli/gemini-4-carbon", pane_name: "rh-cn-42-carbon", tab: "council", out_path: join(councilDir, "issue-42-carbon.md") },
+          { member: "carbon", runtime: "pi", model: "antigravity-acp/gemini-4-carbon", pane_name: "rh-cn-42-carbon", tab: "council", out_path: join(councilDir, "issue-42-carbon.md") },
         ],
       });
       expect(existsSync(join(scratch, "rh-council"))).toBe(false);
@@ -2621,7 +2606,7 @@ if (cmd === 'tab.new') {
 
     const seats = {
       ...DEFAULT_SEATS_CONFIG,
-      advisor: { ...DEFAULT_SEATS_CONFIG.advisor, runtime: "pi" as const, model: "magpie/agy-cli/gemini-4-neon", effort: "high" as const, tools: ["mcp", "net", "read", "shell"] as const, fleet: [] },
+      advisor: { ...DEFAULT_SEATS_CONFIG.advisor, runtime: "pi" as const, model: "antigravity-acp/gemini-4-neon", effort: "high" as const, tools: ["mcp", "net", "read", "shell"] as const, fleet: [] },
       council: { ...DEFAULT_SEATS_CONFIG.reviewer, runtime: "codex" as const, model: "gpt-6.2-astra", fleet: [] },
     };
     withHome(seats, (home) => withRepository(home, "rh", (_repo, worktree) => {
@@ -2719,9 +2704,9 @@ describe("rh seats handoff (#2175)", () => {
       const piTranscript = join(home, "pi-transcript.jsonl");
       writeFileSync(piTranscript, `${JSON.stringify({
         type: "message", id: "m1", parentId: null, timestamp: piNow.toISOString(),
-        message: { role: "assistant", content: [{ type: "text", text: "done" }], api: "openai-completions", provider: "magpie", model: "agy-cli/gemini-4-neon", stopReason: "stop", timestamp: piNow.getTime(), usage: { input: 200_000, output: 10, cacheRead: 190_000, cacheWrite: 0, totalTokens: 390_010 } },
+        message: { role: "assistant", content: [{ type: "text", text: "done" }], api: "openai-completions", provider: "antigravity-acp", model: "gemini-4-neon", stopReason: "stop", timestamp: piNow.getTime(), usage: { input: 200_000, output: 10, cacheRead: 190_000, cacheWrite: 0, totalTokens: 390_010 } },
       })}\n`);
-      recordSeatSession({ seat: "advisor", repository }, { sessionId: "pi-s", transcriptPath: piTranscript, source: "startup", host: "pi", model: "magpie/agy-cli/gemini-4-neon", effort: "xhigh" }, piNow);
+      recordSeatSession({ seat: "advisor", repository }, { sessionId: "pi-s", transcriptPath: piTranscript, source: "startup", host: "pi", model: "antigravity-acp/gemini-4-neon", effort: "xhigh" }, piNow);
       expect(readSeatSession({ seat: "advisor", repository })).toMatchObject({ host: "pi", sessionId: "pi-s", transcriptPath: piTranscript });
       expect(seatHandoff({ REPO_HARNESS_SEAT: "advisor", REPO_HARNESS_SEAT_REPOSITORY: repository })).toBe(seatResetSteps({ seat: "advisor", repository }, "compact", "pi"));
       expect(JSON.parse(readFileSync(join("/tmp/repo-harness-seats", repository, "advisor", "request.json"), "utf8")).host).toBe("pi");
@@ -3654,6 +3639,40 @@ ${prelude}
 });
 
 describe("rh seats overrides (#3641)", () => {
+  test("the ACP migration replaces base and override models in one write", () => {
+    const advisor = { ...DEFAULT_SEATS_CONFIG.advisor, model: "magpie/agy-cli/gemini-4-neon", fleet: [] };
+    withHome({ ...DEFAULT_SEATS_CONFIG, advisor }, home => {
+      const path = join(home, ".repo-harness", "config.json");
+      const override = {
+        runtime: "pi", model: "magpie/agy-cli/gemini-4-carbon", effort: "medium",
+        authorized_at: "2026-11-27T15:30:00.000Z", instruction: "Use Carbon for the advisor",
+      };
+      const seats = { ...DEFAULT_SEATS_CONFIG, advisor,
+        worker: { ...DEFAULT_SEATS_CONFIG.worker, model: "magpie/agy-cli/gemini-4-argon" },
+        'worker-deep': { ...DEFAULT_SEATS_CONFIG['worker-deep'], model: "magpie/agy-cli/gemini-4-hydrogen" },
+        pi_sub_agent_models: { explorer: "magpie/agy-cli/gemini-3.8-flash" },
+      };
+      const legacyConfig = (model: string) => JSON.stringify({ seats, seat_overrides: { advisor: { ...override, model } }, other: true }, null, 2);
+      const unsupported = legacyConfig("magpie/agy-cli/claude-opus-5-5");
+      writeFileSync(path, unsupported);
+      expect(() => migrateSeatsConfiguration({ HOME: home })).toThrow("No Antigravity ACP model maps to seat_overrides.advisor.model");
+      expect(readFileSync(path, "utf8")).toBe(unsupported);
+      writeFileSync(path, legacyConfig(override.model));
+      const refused = argv(home, "advisor", "--json");
+      expect([refused.status, JSON.parse(refused.stderr).next_action]).toEqual([1, "rh update"]);
+      expect(migrateSeatsConfiguration({ HOME: home })).toBe(true);
+      const migrated = readFileSync(path, "utf8");
+      expect(JSON.parse(migrated)).toEqual(JSON.parse(legacyConfig(override.model).replaceAll("magpie/agy-cli/", "antigravity-acp/")));
+      const launched = launch(home, "advisor");
+      expect(bare(launched.argv).slice(0, 7)).toEqual(["pi", "--provider", "antigravity-acp", "--model", "gemini-4-carbon", "--thinking", "medium"]);
+      expect(migrateSeatsConfiguration({ HOME: home })).toBe(false);
+      expect(readFileSync(path, "utf8")).toBe(migrated);
+      writeFileSync(path, JSON.stringify({ seat_overrides: { advisor: override } }));
+      const overrideOnly = argv(home, "advisor", "--json");
+      expect(JSON.parse(overrideOnly.stderr)).toMatchObject({ error: "seats_config_migration_required", message: expect.stringContaining("seat_overrides.advisor.model") });
+    });
+  });
+
   test("owner override changes seats argv launch, displays read-only in seats overrides, and restores catalog route on revoke (#3641)", () => {
     const outOfCatalog = { ...DEFAULT_SEATS_CONFIG['worker-opus'], runtime: 'pi' as const, model: 'example-provider/custom-model' };
     // Without an override record, an out-of-catalog route in seats still fails closed.

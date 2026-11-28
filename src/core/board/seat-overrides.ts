@@ -2,6 +2,7 @@
 // beside `seats`. Base catalog routes stay in `seats`; active overrides overlay runtime, model and effort
 // in the single seat resolver without widening tool or fleet authority.
 import { isRecord } from '../evidence/is-record';
+import { mapLegacyAgySeatModels, requireCurrentAgyRoute } from './seats-settings-migration';
 import {
   AGY_ADVISOR_ALLOWED_SEAT_TOOLS,
   AGY_WORKER_SEAT_TOOLS,
@@ -214,6 +215,7 @@ function decodeSeatOverrideEntry(id: SeatId, value: unknown, code: string): Seat
 export function decodeSeatOverrides(value: unknown, code = 'seat_overrides_invalid'): SeatOverridesV1 {
   if (value === undefined) return Object.freeze({});
   if (!isRecord(value)) invalid(code);
+  mapLegacyAgySeatModels(value, 'seat_overrides', SEAT_IDS, requireCurrentAgyRoute);
   const overrides: Partial<Record<SeatId, SeatRouteOverrideV1>> = {};
   for (const key of Object.keys(value)) {
     if (!isSeatId(key)) invalid(code, 'seat_overrides');

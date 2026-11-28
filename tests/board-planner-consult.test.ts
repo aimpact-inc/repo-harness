@@ -51,7 +51,7 @@ test('opens council tabs for fable and carbon in canonical scratch directory and
   const outputDir = `${repo}-outside`;
   mkdirSync(outputDir);
   symlinkSync(outputDir, outputAlias, 'dir');
-  const ports = councilPorts({ fable: { runtime: 'claude', model: 'fable' }, carbon: { runtime: 'pi', model: 'magpie/agy-cli/gemini-4-carbon' } });
+  const ports = councilPorts({ fable: { runtime: 'claude', model: 'fable' }, carbon: { runtime: 'pi', model: 'antigravity-acp/gemini-4-carbon' } });
   const result = await runCouncilConsult({
     cwd: linked, repositoryId: '19', issue: 42, parent: 7, qualifier: 'api', space: 'sp1',
     members: ['fable', 'carbon'], outDir: join(outputAlias, 'nested'), question: 'Which boundaries change?', dry_run: false,

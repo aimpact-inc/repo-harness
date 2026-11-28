@@ -5,7 +5,9 @@
 // the GET body carries them as `ranges`, and the browser renders only that.
 import { DEFAULT_EXHAUSTED_AT_OR_ABOVE_USED, EXHAUSTED_AT_OR_ABOVE_USED_RANGE } from './quota';
 import type { SeatPoolCacheV1 } from './seat-pool';
-import { SeatsConfigMigrationRequiredError } from './seats-settings-migration';
+import { isRecord } from '../evidence/is-record';
+import { PI_ANTIGRAVITY_ACP_MODELS } from './antigravity-acp-models';
+import { isRetiredAgyPiModel, mapLegacyAgySeatModels, requireCurrentAgyRoute, RETIRED_AGY_PI_PROVIDER, SeatsConfigMigrationRequiredError, type ReplaceLegacyAgyRoute } from './seats-settings-migration';
 
 export const WORKER_SEAT_IDS = ['worker', 'worker-deep', 'worker-opus', 'worker-neon', 'worker-neon-deep', 'worker-light'] as const;
 export type WorkerSeatId = typeof WORKER_SEAT_IDS[number];
@@ -117,11 +119,10 @@ export function isRetiredSeatModel(model: string | null | undefined): boolean {
 export const isPiCodexSeat = (seat: { readonly runtime: SeatRuntime; readonly model: string | null }): boolean =>
   seat.runtime === 'pi' && seat.model?.startsWith(PI_CODEX_MODEL_PREFIX) === true;
 
-export const PI_AGY_MODEL_PREFIX = 'magpie/agy-cli/';
 const AGY_NEON_MODEL = 'gemini-4-neon';
 export const AGY_NEON_XHIGH_MODEL = `${AGY_NEON_MODEL}-xhigh`;
 export const AGY_HYDROGEN_HIGH_MODEL = 'gemini-4-hydrogen-high';
-export const PI_NEON_MODEL = `${PI_AGY_MODEL_PREFIX}${AGY_NEON_MODEL}`;
+export const PI_NEON_MODEL = PI_ANTIGRAVITY_ACP_MODELS.neon;
 export const PI_GEMINI_APP_MODEL_PREFIX = 'gemini-app/';
 const PI_GEMINI_APP_NEON_MODEL = `${PI_GEMINI_APP_MODEL_PREFIX}gemini-neon`;
 
@@ -148,7 +149,7 @@ export type SeatRoutingV1 = { readonly [task in RoutingClass]: readonly WorkerSe
   readonly claude_saving_below_remaining: number;
   /** Claude hyper mode (#2633): weekly remaining at or above this percent. Saving wins below its own threshold. */
   readonly claude_hyper_at_or_above_remaining: number;
-  /** Google Ultra saving floor (#3366): weekly `agy_gemini` remaining below this percent reserves quota for `advisor`. */
+  /** Native agy saving floor: weekly `agy_gemini` remaining below this percent reserves quota for `advisor`. */
   readonly agy_saving_below_remaining: number;
   /**
    * A window at or above this percent used is `exhausted` (#2909). The default is the reading's own
@@ -223,7 +224,7 @@ export const COUNCIL_TOOLS: readonly SeatTool[] = Object.freeze(['net', 'read', 
 
 const COUNCIL_MODEL_ENTRIES = Object.freeze([
   Object.freeze({ runtime: 'claude' as const, model: 'fable' }),
-  Object.freeze({ runtime: 'pi' as const, model: `${PI_AGY_MODEL_PREFIX}gemini-4-carbon` }),
+  Object.freeze({ runtime: 'pi' as const, model: PI_ANTIGRAVITY_ACP_MODELS.carbon }),
   Object.freeze({ runtime: 'agy' as const, model: 'gemini-4-carbon-high' }),
   Object.freeze({ runtime: 'pi' as const, model: `${PI_CODEX_MODEL_PREFIX}gpt-6.2-astra` }),
   Object.freeze({ runtime: 'codex' as const, model: 'gpt-6.2-astra' }),
@@ -455,6 +456,7 @@ const isTool = (value: unknown): value is SeatTool => SEAT_TOOLS.includes(value 
 const isRole = (value: unknown): value is string => typeof value === 'string' && ROLE.test(value);
 const PI_PROVIDER = /^[a-z0-9][a-z0-9._-]{0,63}(?:\/[a-z0-9][a-z0-9._-]{0,63})*$/u;
 const isPiProvider = (value: unknown): value is string => typeof value === 'string' && PI_PROVIDER.test(value);
+const isRetiredAgyProvider = (value: unknown): boolean => value === RETIRED_AGY_PI_PROVIDER || isRetiredAgyPiModel(value);
 
 /**
  * Why a Pi seat may start a provider that the owner lists as unavailable, or null (#2769). A listed prefix matches the
@@ -474,7 +476,7 @@ export function unavailablePiSeat(seat: { readonly runtime: SeatRuntime; readonl
  * any other id is a lowercase token. The recommended lists in the ranges do not limit it; a wrong id fails at launch.
  */
 export function seatModelShapeValid(runtime: SeatRuntime, model: unknown): model is string {
-  return typeof model === 'string' && (runtime === 'pi' ? /^[^/]+\/.+$/u.test(model) : TOKEN.test(model));
+  return typeof model === 'string' && (runtime === 'pi' ? /^[^/]+\/.+$/u.test(model) && !isRetiredAgyPiModel(model) : TOKEN.test(model));
 }
 
 function decodeSeat(id: SeatId, value: unknown, code: string, fromSettingsRequest: boolean): SeatConfigV1 {
@@ -522,7 +524,31 @@ const LEGACY_SEAT_RENAMES = Object.freeze([
   ['worker-important', 'worker-opus'],
   ['worker-important-fast', 'worker-neon'],
 ] as const);
-const LEGACY_SECTION_KEYS = [...SECTION_KEYS, 'planner', 'worker-important', 'worker-important-fast', 'gatekeeper-deep'];
+const LEGACY_SEAT_IDS = [...LEGACY_SEAT_RENAMES.map(([id]) => id), 'gatekeeper-deep'];
+const LEGACY_SECTION_KEYS = [...SECTION_KEYS, ...LEGACY_SEAT_IDS];
+
+export function mapLegacyAgySeats(stored: Record<string, unknown>, replace: ReplaceLegacyAgyRoute): Record<string, unknown> {
+  let next = mapLegacyAgySeatModels(stored, 'seats', [...SEAT_IDS, ...LEGACY_SEAT_IDS], replace);
+  const subAgents = stored.pi_sub_agent_models;
+  if (isRecord(subAgents)) {
+    let updated: Record<string, unknown> | undefined;
+    for (const role of SEAT_SCAFFOLD_SUB_AGENTS) {
+      const model = subAgents[role];
+      if (!isRetiredAgyPiModel(model)) continue;
+      updated ??= { ...subAgents };
+      updated[role] = replace(model, `seats.pi_sub_agent_models.${role}`);
+    }
+    if (updated !== undefined) next = { ...next, pi_sub_agent_models: updated };
+  }
+  const routing = stored.routing;
+  if (isRecord(routing) && Array.isArray(routing.unavailable_pi_providers) && routing.unavailable_pi_providers.some(isRetiredAgyProvider)) {
+    const field = 'seats.routing.unavailable_pi_providers';
+    const providers = ascending(routing.unavailable_pi_providers, isPiProvider, `seats_config_invalid: ${field}`);
+    const updated = providers.map(provider => isRetiredAgyProvider(provider) ? replace(provider, field) : provider);
+    next = { ...next, routing: { ...routing, unavailable_pi_providers: [...new Set(updated)].sort() } };
+  }
+  return next;
+}
 
 function decodePiSubAgentModels(value: unknown, code: string): PiSubAgentModels {
   const record = object(value, SEAT_SCAFFOLD_SUB_AGENTS, code, []);
@@ -563,7 +589,7 @@ function decodeRouting(value: unknown, code: string): SeatRoutingV1 {
     codex_credit_floor: typeof record.codex_credit_floor === 'number' && Number.isFinite(record.codex_credit_floor) && record.codex_credit_floor >= 0
       ? record.codex_credit_floor : invalid(code),
     low_quota_explorer: decodeModel(record.low_quota_explorer, code),
-    unavailable_pi_providers: ascending(record.unavailable_pi_providers, isPiProvider, code) };
+    unavailable_pi_providers: ascending(record.unavailable_pi_providers, (value): value is string => isPiProvider(value) && !isRetiredAgyProvider(value), code) };
 }
 
 function decodeSeatsRecord(record: Record<string, unknown>, code: string, fromSettingsRequest = false): SeatsConfigV1 {
@@ -668,6 +694,7 @@ export function decodeSeatsConfig(value: unknown): SeatsConfigV1 {
   if (value === undefined) return DEFAULT_SEATS_CONFIG;
   const code = 'seats_config_invalid';
   const stored = object(value, LEGACY_SECTION_KEYS, code, ['orchestrator', 'advisor', 'worker']);
+  mapLegacyAgySeats(stored, requireCurrentAgyRoute);
   const { record: legacyMigrated, migrated: hadLegacySeats } = migrateLegacySeatsRecord(stored, code);
   const record = stripRetiredSeatFleetRoles(legacyMigrated);
   const routing = record.routing;

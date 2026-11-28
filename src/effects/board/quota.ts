@@ -40,7 +40,11 @@ export async function readQuotaReport(env: NodeJS.ProcessEnv, exhaustedAtOrAbove
     hasAgySeat(seats) ? readAgyQuota(env) : [],
   ]);
   const readings = [claude, codex, ...agy];
-  if (SEAT_IDS.some(id => seats[id] !== null && seatAccount(seats[id]) === 'gemini_app')) {
+  const accounts = new Set(SEAT_IDS.flatMap(id => seats[id] === null ? [] : [seatAccount(seats[id])]));
+  if (accounts.has('antigravity_acp')) {
+    readings.push(unknownQuotaReading('antigravity_acp', 'Pi provider quota is in-process only. Use /antigravity-acp quota in Pi.'));
+  }
+  if (accounts.has('gemini_app')) {
     readings.push(unknownQuotaReading('gemini_app', 'no Gemini App quota reader'));
   }
   return buildQuotaReport(readings, Date.now(), exhaustedAtOrAboveUsed);

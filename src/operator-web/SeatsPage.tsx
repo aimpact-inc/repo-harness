@@ -2,7 +2,7 @@ import { useRef, useState, type ReactNode } from 'react';
 import { Banner, Button, Empty, Loader, Switch, cn } from '@cloudflare/kumo';
 import { XIcon } from '@phosphor-icons/react';
 import { SEAT_OVERRIDE_INSTRUCTION_MAX_LENGTH, type SeatRouteOverrideV1 } from '../core/board/seat-overrides';
-import { effectiveSeatConfig, seatAccountQuotas, seatOnCredits } from '../core/board/seat-routing';
+import { effectiveSeatConfig, seatAccount, seatAccountQuotas, seatOnCredits } from '../core/board/seat-routing';
 import { EXHAUSTED_AT_OR_ABOVE_USED_RANGE } from '../core/board/quota';
 import { agySeatLimits, buildSeatLaunch, type SeatLimitLevel } from '../core/board/seat-launch';
 import { CODEX_CREDIT_MODES, MODEL_FAMILY_LABELS, PI_SUB_AGENT_DEFAULTS, SEAT_IDS, SEAT_SCAFFOLD_SUB_AGENTS, SEAT_TOOLS, decodeSeatsSettingsRequest, isAgyAllowedSeat, isClaudeOrNeonSeat, isCouncilSeat, isOptionalSeat, isRetiredSeatModel, isReviewSeat, isSeatScaffoldSubAgent, neonDeepSeatStarter, piSubAgentModel, retiredSeatModelField, seatHostId, type OptionalSeatId, type RoutingClass, type SeatConfigV1, type SeatId, type SeatRuntime, type SeatsConfigV1, type SeatsSettingsV1 } from '../core/board/seats-settings';
@@ -285,6 +285,9 @@ function SeatCard({ seat, form, agents, settings, setup, quota, locked, overridd
           <span className="font-mono text-xs text-kumo-strong [overflow-wrap:anywhere]" data-seat-launch-model>
             {advisorLaunch.model ?? t('seats.model.hostDefault')}
           </span>
+          {seatAccount(advisorLaunch) === 'antigravity_acp' && (
+            <span className="text-xs text-kumo-subtle">{t('seats.quota.antigravityAcp')}</span>
+          )}
         </Field>
       )}
 

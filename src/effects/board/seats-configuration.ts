@@ -113,7 +113,7 @@ function decodeSeatsSection(value: unknown): SeatsConfigV1 {
 
 function decodeSeatOverridesSection(value: unknown): SeatOverridesV1 {
   try { return decodeSeatOverrides(value); } catch (error) {
-    if (error instanceof AgySeatSettingsError) throw new SeatsConfigurationError(error.code, error.message);
+    if (error instanceof SeatsConfigMigrationRequiredError || error instanceof AgySeatSettingsError) throw new SeatsConfigurationError(error.code, error.message);
     throw new SeatsConfigurationError('config_invalid', seatOverridesInvalidMessage(error));
   }
 }

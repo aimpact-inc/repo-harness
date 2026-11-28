@@ -1,5 +1,6 @@
-import { AGY_HYDROGEN_HIGH_MODEL, AGY_NEON_XHIGH_MODEL, MODEL_FAMILY_LABELS, PI_AGY_MODEL_PREFIX, PI_CODEX_MODEL_PREFIX, PI_GEMINI_APP_MODEL_PREFIX, type SeatId, type SeatModelEntryV1, type SeatRuntime } from './seats-settings';
+import { AGY_HYDROGEN_HIGH_MODEL, AGY_NEON_XHIGH_MODEL, MODEL_FAMILY_LABELS, PI_CODEX_MODEL_PREFIX, PI_GEMINI_APP_MODEL_PREFIX, type SeatId, type SeatModelEntryV1, type SeatRuntime } from './seats-settings';
 import type { QuotaAccount } from './quota';
+import { PI_ANTIGRAVITY_ACP_MODELS, PI_ANTIGRAVITY_ACP_PREFIX } from './antigravity-acp-models';
 
 export const LOGICAL_MODEL_IDS = [
   'opus',
@@ -89,7 +90,7 @@ export const MODEL_CATALOG: Readonly<Record<LogicalModelId, LogicalModelEntry>> 
     id: 'carbon',
     family: 'google',
     account: 'agy_gemini',
-    magpie: route('pi', `${PI_AGY_MODEL_PREFIX}gemini-4-carbon`, 'high'),
+    magpie: route('pi', PI_ANTIGRAVITY_ACP_MODELS.carbon, 'high'),
     native: route('agy', 'gemini-4-carbon-high', null),
     planes: ['council', 'advisor'],
   }),
@@ -97,7 +98,7 @@ export const MODEL_CATALOG: Readonly<Record<LogicalModelId, LogicalModelEntry>> 
     id: 'neon',
     family: 'google',
     account: 'agy_gemini',
-    magpie: route('pi', `${PI_AGY_MODEL_PREFIX}gemini-4-neon`, 'xhigh'),
+    magpie: route('pi', PI_ANTIGRAVITY_ACP_MODELS.neon, 'xhigh'),
     native: route('agy', 'gemini-4-neon-high', null),
     planes: ['advisor', 'worker-neon', 'worker-neon-deep'],
   }),
@@ -105,7 +106,7 @@ export const MODEL_CATALOG: Readonly<Record<LogicalModelId, LogicalModelEntry>> 
     id: 'hydrogen',
     family: 'google',
     account: 'agy_gemini',
-    magpie: route('pi', `${PI_AGY_MODEL_PREFIX}gemini-4-hydrogen`, 'high'),
+    magpie: route('pi', PI_ANTIGRAVITY_ACP_MODELS.hydrogen, 'high'),
     native: route('agy', AGY_HYDROGEN_HIGH_MODEL, null),
     planes: ['worker-light', 'gatekeeper-fallback', 'explorer'],
   }),
@@ -221,7 +222,7 @@ export const CATALOG_AGENT_TARGET_OVERRIDES: Readonly<Record<string, AgentTarget
 
 /** Check whether a model ID matches a known logical model entry in the catalog. */
 export function catalogModelIds(): ReadonlySet<string> {
-  const ids = new Set<string>();
+  const ids = new Set<string>(Object.values(PI_ANTIGRAVITY_ACP_MODELS));
   for (const entry of Object.values(MODEL_CATALOG)) {
     if (entry.magpie !== null) ids.add(entry.magpie.model);
     if (entry.native !== null) ids.add(entry.native.model);
@@ -243,9 +244,7 @@ export function catalogSeatAccount(seat: { readonly runtime: SeatRuntime; readon
     return seat.model.startsWith('gemini-') ? 'agy_gemini' : 'agy_other';
   }
   if (seat.runtime === 'pi' && seat.model?.startsWith(PI_GEMINI_APP_MODEL_PREFIX)) return 'gemini_app';
-  if (seat.runtime === 'pi' && seat.model?.startsWith(PI_AGY_MODEL_PREFIX)) {
-    return seat.model.startsWith(`${PI_AGY_MODEL_PREFIX}gemini-`) ? 'agy_gemini' : 'agy_other';
-  }
+  if (seat.runtime === 'pi' && seat.model?.startsWith(PI_ANTIGRAVITY_ACP_PREFIX)) return 'antigravity_acp';
   if (seat.model !== null) {
     for (const entry of Object.values(MODEL_CATALOG)) {
       if (entry.account === 'flash_api') continue;
