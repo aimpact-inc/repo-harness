@@ -44,7 +44,7 @@ import { isCommandPlugin, ownerEnabled, PLUGIN_IDS, type PluginId, type PluginSe
 import { runTransactionalRuntimeRefresh } from '../src/cli/runtime-transaction';
 import { CANDIDATE_RECONCILE_STEP, type GlobalRuntimeOptions, type GlobalRuntimeResult } from '../src/cli/commands/global-runtime';
 import { CandidateRequestProtocolRetiredError, parseCandidateRequest } from '../src/cli/commands/candidate-reconciliation';
-import { installPiPackage, ownedPiPackages } from '../src/cli/installer/pi-package';
+import { PI_ANTIGRAVITY_SOURCE, installPiAntigravityPackage, installPiPackage, ownedPiPackages } from '../src/cli/installer/pi-package';
 import { migrateInstallState } from '../src/cli/installer/install-state-migration';
 import { bunGlobalPackageRoot } from '../src/cli/installer/skill-projection';
 import { hostSkillRoot, providerSkillLock } from '../src/effects/host-skill-roots';
@@ -122,7 +122,7 @@ function withPi(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
       "const save = (next) => { mkdirSync(dir, { recursive: true }); writeFileSync(file, JSON.stringify({ ...settings, packages: next }, null, 2) + '\\n'); };",
       "const [command, source] = process.argv.slice(2);",
       "if (command === 'list') { if (packages.length) { console.log('User packages:'); for (const entry of packages) console.log('  ' + entry); } else console.log('No packages installed.'); }",
-      "else if (command === 'install') save([...packages, relative(dir, resolve(source))]);",
+      "else if (command === 'install') save([...packages, source.startsWith('npm:') ? source : relative(dir, resolve(source))]);",
       "else if (command === 'remove') save(packages.filter((entry) => resolve(dir, entry) !== resolve(source)));",
       "else if (command === '--version') console.log('1.4.0');",
       '',
@@ -1872,6 +1872,20 @@ describe('skill projection ownership', () => {
       } finally { commitInstallHostTransaction(transaction); }
     }));
   }
+
+  test('switching away from Pi removes the provider entry it installed and leaves a user version', () => withHome(base => {
+    const env = withPi(base);
+    recordPluginSelection(env, ['pi']);
+    expect(installPiAntigravityPackage(true, env).created).toBe(true);
+    const settings = join(env.HOME!, '.pi/agent/settings.json');
+    const userSource = 'npm:pi-antigravity-acp-provider@0.0.1';
+    writePath(settings, JSON.stringify({ packages: [PI_ANTIGRAVITY_SOURCE, userSource] }));
+    const transaction = beginInstallHostTransaction(installProfileTransactionPaths(env), env);
+    expect(prepareInstallSelectionSwitch([], env, transaction.backup_root)).toContain(PI_ANTIGRAVITY_SOURCE);
+    commitInstallHostTransaction(transaction);
+    expect(JSON.parse(readFileSync(settings, 'utf8')).packages).toEqual([userSource]);
+    expect(ownedPiPackages(env)).toEqual([]);
+  }));
 
   test('global projection is idempotent and keeps current link ownership', () => withHome(base => {
     // The Pi skill root belongs to the pi plugin, so this selection runs with a fake pi.

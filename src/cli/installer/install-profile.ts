@@ -68,7 +68,7 @@ import { hashManagedTree } from '../../effects/managed-tree';
 import { readWorkflowPolicyDocument } from '../../effects/state/resolve-effective-state';
 import { POLICY_ABSENT, POLICY_PATH, isPolicyObject, policyValue } from '../../core/workflow/policy-schema';
 import { capabilitySourceModeOf } from '../../effects/architecture/capability-resolver';
-import { ownedPiPackages, piPackagePresent, piPackageRemoval, planPiPackage, recordedPiPackages, removePiPackage, type PiPackageStep } from './pi-package';
+import { ownedPiPackages, piPackagePresent, piPackageRemoval, planPiAntigravityPackage, planPiPackage, recordedPiPackages, removePiPackage, type PiPackageStep } from './pi-package';
 import { piExecutable } from '../../effects/pi-executable';
 import skillSurfaceManifest from '../../../assets/skill-commands/manifest.json';
 import { version as PACKAGE_VERSION } from '../../../package.json';
@@ -178,6 +178,7 @@ export interface InstallHostTransaction {
 export interface InstallPlan {
   readonly hosts: typeof INSTALL_HOSTS;
   readonly pi_package: PiPackageStep;
+  readonly pi_antigravity_package: PiPackageStep;
   readonly skill_projections: ReturnType<typeof expectedSkillProjections>;
   readonly protocol: typeof INSTALL_STATE_PROTOCOL;
   readonly selection: PluginSelection;
@@ -1313,6 +1314,7 @@ export function planInstallSelection(
   return {
     hosts: INSTALL_HOSTS,
     pi_package: planPiPackage(packageRoot, resolved.run.includes('pi'), env),
+    pi_antigravity_package: planPiAntigravityPackage(resolved.run.includes('pi'), env),
     skill_projections: expectedSkillProjections(loadSkillSurfaceCatalog(), packageRoot, requireHome(env), resolved.run, env),
     protocol: INSTALL_STATE_PROTOCOL,
     selection,

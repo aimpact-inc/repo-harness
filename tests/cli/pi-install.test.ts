@@ -4,7 +4,7 @@ import { delimiter, dirname, join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { copyPackageRuntimeFixture, tmpWorkspace, writeBunWrapper } from '../helpers/repo-fixture';
-import { installPiPackage, ownedPiPackages, piPackagePresent, piUserPackageSources, runPi, planPiPackage } from '../../src/cli/installer/pi-package';
+import { PI_ANTIGRAVITY_SOURCE, PI_ANTIGRAVITY_VERSION, installPiAntigravityPackage, installPiPackage, ownedPiPackages, piPackagePresent, piUserPackageSources, runPi, planPiPackage } from '../../src/cli/installer/pi-package';
 import { installStateStatus, prepareInstallSelectionSwitch, readInstallState, versions } from '../../src/cli/installer/install-profile';
 import { ownedPath } from '../../src/effects/host-config/path-records';
 import { openHostConfigGate } from '../../src/effects/host-config/gate';
@@ -97,12 +97,16 @@ switch(args[0]) {
 case '--version': console.log(process.env.PI_FIXTURE_VERSION); break;
 case 'list':
   if(process.env.PI_FIXTURE_BAD_LIST==='1') { console.log('invalid'); break; }
-  if(entries.length) { console.log('User packages:'); for(const p of entries) { const s=sourceOf(p); console.log('  '+s+(typeof p==='string'?'':' (filtered)')); if(!s.startsWith('npm:')) console.log('    '+localPath(s)); } }
+  if(entries.length) { console.log('User packages:'); for(const p of entries) {
+    const s=sourceOf(p); console.log('  '+s+(typeof p==='string'?'':' (filtered)'));
+    const installed=s.startsWith('git:')?root+'/git-checkout':s.startsWith('npm:')?agentDir+'/npm/node_modules/'+s.slice(4).split('@')[0]:localPath(s);
+    if(existsSync(installed)) console.log('    '+installed);
+  } }
   else console.log('No packages installed.');
   break;
 case 'install':
-  entries.push(relative(agentDir,args[1])); save(entries);
-  if(process.env.PI_FIXTURE_FAIL_INSTALL==='1') process.exit(1);
+  entries.push(args[1].startsWith('npm:') ? args[1] : relative(agentDir,args[1])); save(entries);
+  if(process.env.PI_FIXTURE_FAIL_INSTALL==='1' || process.env.PI_FIXTURE_FAIL_INSTALL===args[1]) process.exit(1);
   break;
 case 'remove':
   if(process.env.PI_FIXTURE_FAIL_REMOVE==='1') { console.error('PI_FIXTURE_REMOVE_FAILED'); process.exit(1); }
@@ -420,6 +424,15 @@ describe('Pi package and skill installation', () => {
     });
   });
 
+  test('uninstall releases an absent provider record and preserves another version', () => fixture(f => {
+    recordPiSelection(f.env);
+    expect(installPiAntigravityPackage(true, f.env).created).toBe(true);
+    const userSource = 'npm:pi-antigravity-acp-provider@0.0.1';
+    f.setPackages([userSource]);
+    expect(runUserUninstall({ target: 'both', env: f.env }).exitCode).toBe(0);
+    expect([f.packages(), ownedPiPackages(f.env)]).toEqual([[userSource], []]);
+  }));
+
   test('a failed staged write of the Pi settings keeps their bytes and the ownership record', () => fixture(f => {
     recordPiSelection(f.env);
     expect(installPiPackage(f.source, true, f.env).created).toBe(true);
@@ -480,18 +493,19 @@ describe('Pi package and skill installation', () => {
     const plan = JSON.parse(dry.stdout);
     expect(plan.hosts).toEqual(['claude', 'codex', 'pi']);
     expect(plan.pi_package.command).toEqual(['pi', 'install', f.source]);
+    expect(plan.pi_antigravity_package.command).toEqual(['pi', 'install', PI_ANTIGRAVITY_SOURCE]);
     expect(plan.skill_projections.some((p: { host: string; destination: string }) => p.host === 'pi' && p.destination === join(f.env.PI_CODING_AGENT_DIR, 'skills/repo-harness'))).toBe(true);
     expect(f.argv()).toEqual([]);
     const install = f.cli('install', '--plugins', 'pi', '--no-cli', '--no-external-skills', '--no-codegraph', '--json');
     expect(install.status, install.stderr + install.stdout).toBe(0);
-    expect(ownedPiPackages(f.env)).toEqual([f.source]);
+    expect(ownedPiPackages(f.env)).toEqual([f.source, PI_ANTIGRAVITY_SOURCE]);
     const piRoot = hostSkillRoot(f.home, 'pi', f.env);
     expect(ownedPath(f.env, join(piRoot, 'repo-harness'))).not.toBeNull();
     expect(existsSync(join(piRoot, 'repo-harness/SKILL.md'))).toBe(true);
     f.write(join(piRoot, 'user-skill/SKILL.md'), '# user\n');
     const update = f.cli('update', '--no-cli', '--no-codegraph', '--json');
     expect(update.status, update.stderr + update.stdout).toBe(0);
-    expect(f.argv().filter(args => args[0] === 'install')).toEqual([['install', f.source]]);
+    expect(f.argv().filter(args => args[0] === 'install')).toEqual([['install', f.source], ['install', PI_ANTIGRAVITY_SOURCE]]);
     const beforePreview = f.argv().filter(args => args[0] === 'remove').length;
     const preview = f.cli('uninstall', '--dry-run', '--json');
     expect(preview.status, preview.stderr + preview.stdout).toBe(0);
@@ -517,8 +531,8 @@ describe('Pi package and skill installation', () => {
     expect(piUserPackageSources(`Project packages:\n  ${f.source}`)).toEqual([]);
   }));
 
-  test('uninstall preserves a pre-existing Pi package and a changed owned skill', () => fixture(f => {
-    f.setPackages([f.source, 'npm:other-package']);
+  test('uninstall preserves both pre-existing Pi packages and a changed owned skill', () => fixture(f => {
+    f.setPackages([f.source, 'npm:other-package', PI_ANTIGRAVITY_SOURCE]);
     const install = f.cli('install', '--plugins', 'pi', '--no-cli', '--no-external-skills', '--no-codegraph', '--json');
     expect(install.status, install.stderr + install.stdout).toBe(0);
     expect(ownedPiPackages(f.env)).toEqual([]);
@@ -529,6 +543,7 @@ describe('Pi package and skill installation', () => {
     expect(uninstall.status).toBe(1);
     expect(readFileSync(join(skill, 'SKILL.md'), 'utf8')).toBe('# user change\n');
     expect(piPackagePresent(f.source, f.env)).toBe(true);
+    expect(f.packages()).toContain(PI_ANTIGRAVITY_SOURCE);
     expect(f.argv().some(args => args[0] === 'install' || args[0] === 'remove')).toBe(false);
   }));
 
@@ -537,9 +552,47 @@ describe('Pi package and skill installation', () => {
     expect([piPackagePresent(f.source, f.env), ownedPiPackages(f.env), f.argv().some(args => args[0] === 'remove')]).toEqual([true, [f.source], false]);
   }));
 
-  test('missing Pi and unselected Pi skip without executing commands', () => fixture(f => {
+  test('Antigravity package identity preserves versioned npm, unversioned npm, local and Git declarations', () => fixture(f => {
+    recordPiSelection(f.env);
+    const check = () => checkPiHost(f.env).find(entry => entry.id === 'pi-antigravity-package');
+    expect(check()).toMatchObject({ status: 'fail', detail: expect.stringContaining('missing') });
+    const npm = 'npm:pi-antigravity-acp-provider';
+    const local = join(f.root, 'local package');
+    const manifest = (version: string) => JSON.stringify({ name: 'pi-antigravity-acp-provider', version });
+    f.write(join(f.env.PI_CODING_AGENT_DIR, 'npm/node_modules/pi-antigravity-acp-provider/package.json'), manifest(PI_ANTIGRAVITY_VERSION));
+    f.write(join(local, 'package.json'), manifest('0.0.1'));
+    const cases = [
+      [PI_ANTIGRAVITY_SOURCE, 'ok'], [`${npm}@0.0.1`, 'warn'], [{ source: npm, skills: [] }, 'ok'],
+      [local, 'warn'], ['git:github.com/zacbemis/pi-antigravity-acp-provider@main', 'warn'],
+    ] as const;
+    for (const [source, status] of cases) {
+      f.setPackages([source]);
+      expect(installPiAntigravityPackage(true, f.env)).toMatchObject({ status: 'ok', created: false });
+      expect(check()?.status).toBe(status);
+      expect(f.packages()).toEqual([source]);
+    }
+    f.write(join(f.root, 'git-checkout/package.json'), manifest(PI_ANTIGRAVITY_VERSION));
+    f.setPackages(['git:github.com/example/fork']);
+    expect(installPiAntigravityPackage(true, f.env)).toMatchObject({ status: 'ok', created: false });
+    expect(check()?.status).toBe('ok');
+    expect(ownedPiPackages(f.env)).toEqual([]);
+    expect(f.argv().some(args => args[0] === 'install')).toBe(false);
+  }));
+
+  test('a failed provider install fails rh install and rolls back both package entries', () => fixture(f => {
+    const result = spawnSync(process.execPath, [CLI, 'install', '--plugins', 'pi', '--no-cli', '--no-external-skills', '--no-codegraph', '--json'], {
+      cwd: f.root, env: { ...f.env, PI_FIXTURE_FAIL_INSTALL: PI_ANTIGRAVITY_SOURCE }, encoding: 'utf8', timeout: 60_000,
+    });
+    expect(result.status, result.stderr + result.stdout).toBe(1);
+    expect(JSON.parse(result.stdout).steps).toContainEqual(expect.objectContaining({ step: 'install Pi Antigravity ACP provider', status: 'failed' }));
+    expect([f.packages(), ownedPiPackages(f.env)]).toEqual([['npm:other-package'], []]);
+  }), 60_000);
+
+  test('missing Pi and unselected Pi do not execute package commands', () => fixture(f => {
     expect(installPiPackage(f.source, true, { ...f.env, PATH: '' })).toMatchObject({ status: 'skipped', detail: 'pi not found on PATH' });
     expect(installPiPackage(f.source, false, f.env).status).toBe('skipped');
+    expect(installPiAntigravityPackage(true, { ...f.env, PATH: '' }).status).toBe('failed');
+    expect(installPiAntigravityPackage(false, f.env).status).toBe('skipped');
     expect(f.argv()).toEqual([]);
     expect(hostSkillRoot(f.home, 'pi', {})).toBe(join(f.home, '.pi/agent/skills'));
   }));
@@ -559,7 +612,7 @@ export function getPackageDir() { return ${JSON.stringify(f.host)}; }`);
 
   test('setup reports supported and unsupported versions, capability and package state', () => fixture(f => {
     expect(checkPiHost(f.env).map(c => [c.id, c.status])).toEqual([
-      ['pi-path', 'ok'], ['pi-cli-version', 'ok'], ['pi-capability', 'ok'], ['pi-package', 'warn'],
+      ['pi-path', 'ok'], ['pi-cli-version', 'ok'], ['pi-capability', 'ok'], ['pi-package', 'warn'], ['pi-antigravity-package', 'warn'],
     ]);
     expect(checkPiHost({ ...f.env, PI_FIXTURE_VERSION: '1.3.9' }).find(c => c.id === 'pi-cli-version')).toMatchObject({ status: 'fail', detail: expect.stringContaining('PI_HOST_UNSUPPORTED_VERSION') });
     expect(checkPiHost({ ...f.env, PI_FIXTURE_VERSION: '1.5.1' }).find(c => c.id === 'pi-cli-version')).toMatchObject({ status: 'fail', detail: expect.stringContaining('PI_HOST_UNSUPPORTED_VERSION: 1.5.1; minimum 1.5.2; upgrade the PATH pi') });
@@ -646,6 +699,7 @@ test('Windows pi.CMD shims resolve through resolveWindowsLaunchTarget without a 
       ['pi-cli-version', 'ok'],
       ['pi-capability', 'ok'],
       ['pi-package', 'ok'],
+      ['pi-antigravity-package', 'warn'],
     ]);
     expect(runPi(['list'], winEnv)).toContain(f.source);
     expect(piReviewLaunchBlocker(resolvedShim!, winEnv)).toBeNull();
@@ -674,6 +728,7 @@ test('Windows pi.CMD shims resolve through resolveWindowsLaunchTarget without a 
       ['pi-cli-version', 'ok'],
       ['pi-capability', 'ok'],
       ['pi-package', 'ok'],
+      ['pi-antigravity-package', 'warn'],
     ]);
 
     // 3. Fail-closed errors (missing interpreter, missing target, unsupported batch syntax; no shell fallback).
@@ -822,6 +877,7 @@ test('Windows Pi probes and CLI runs refuse checkout-supplied node_modules/.bin/
       ['pi-cli-version', 'ok'],
       ['pi-capability', 'ok'],
       ['pi-package', 'ok'],
+      ['pi-antigravity-package', 'warn'],
     ]);
     expect(runPi(['list'], checkoutPrependedEnv, { repoRoot: checkout })).toContain(f.source);
     expect(existsSync(sentinel)).toBe(false);

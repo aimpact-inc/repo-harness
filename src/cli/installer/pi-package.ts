@@ -1,6 +1,6 @@
 import { parseJsonText } from '../../core/evidence/file-syntax';
 import { existsSync, readFileSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { stripVTControlCharacters } from 'node:util';
 import { homedir } from 'node:os';
@@ -12,6 +12,18 @@ import { expectedOf, hostConfigPaths, observeFile, replaceTarget, resolveHostPat
 import { jsonFragment, removeJsonFragment } from '../../core/host-config/json-fragment';
 import { HostConfigError } from '../../core/host-config/types';
 import { MEASURED_INSTALLERS, type HostConfigFragmentDeclaration } from '../../effects/host-config/delegated';
+
+const PI_ANTIGRAVITY_PACKAGE = 'pi-antigravity-acp-provider';
+export const PI_ANTIGRAVITY_VERSION = '0.1.23';
+export const PI_ANTIGRAVITY_SOURCE = `npm:${PI_ANTIGRAVITY_PACKAGE}@${PI_ANTIGRAVITY_VERSION}`;
+
+const PACKAGE_VERSION = /^\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/;
+const ANTIGRAVITY_NPM_SPEC = new RegExp(`^${PI_ANTIGRAVITY_PACKAGE}(?:@(.+))?$`);
+
+/** Pi uses the npm package name as the identity, regardless of the version spec. */
+function antigravityNpmSpec(source: string): RegExpExecArray | null {
+  return source.startsWith('npm:') ? ANTIGRAVITY_NPM_SPEC.exec(source.slice(4).trim()) : null;
+}
 
 /** Package commands run at HOME so project settings cannot supply ownership. */
 export function runPi(
@@ -33,8 +45,13 @@ export function runPi(
   return stripVTControlCharacters(result.stdout).trim();
 }
 
-/** Pi 1.4 list prints sources at two spaces and resolved paths at four. */
-export function piUserPackageSources(output: string): readonly string[] {
+interface PiPackageEntry {
+  readonly source: string;
+  readonly installedPath?: string;
+}
+
+/** Pi list prints sources at two spaces and installed paths at four. */
+function piUserPackageEntries(output: string): readonly PiPackageEntry[] {
   if (output === 'No packages installed.') return [];
   const lines = output.split(/\r?\n/);
   const start = lines.lastIndexOf('User packages:');
@@ -43,9 +60,45 @@ export function piUserPackageSources(output: string): readonly string[] {
     throw new Error('PI_PACKAGE_LIST_INVALID');
   }
   const nextHeader = lines.findIndex((line, index) => index > start && (line === 'User packages:' || line === 'Project packages:'));
-  return lines.slice(start + 1, nextHeader < 0 ? undefined : nextHeader)
-    .filter(line => /^  \S/.test(line))
-    .map(line => line.slice(2).replace(/ \(filtered\)$/, ''));
+  return lines.slice(start + 1, nextHeader < 0 ? undefined : nextHeader).flatMap((line, index, section) => {
+    if (!/^  \S/.test(line)) return [];
+    const source = line.slice(2).replace(/ \(filtered\)$/, '');
+    const installedPath = /^    (\S.*)$/.exec(section[index + 1] ?? '')?.[1];
+    return [{ source, installedPath }];
+  });
+}
+
+export function piUserPackageSources(output: string): readonly string[] {
+  return piUserPackageEntries(output).map(entry => entry.source);
+}
+
+/** Detect the upstream Git declaration even when Pi has yet to clone it. Other Git packages must prove their name by manifest. */
+const ANTIGRAVITY_GIT_SOURCE = /^(?:git:\s*(?:github\.com\/|github:|git@github\.com:)|(?:git:\s*)?(?:https?|ssh|git):\/\/(?:git@)?github\.com\/)zacbemis\/pi-antigravity-acp-provider(?:\.git)?(?:[@#].+)?\/?$/i;
+
+function installedManifest(installedPath: string | undefined): { name?: unknown; version?: unknown } | null {
+  if (!installedPath || !isAbsolute(installedPath)) return null;
+  const manifestPath = join(installedPath, 'package.json');
+  try {
+    return parseJsonText(readFileSync(manifestPath, 'utf8'), manifestPath) as { name?: unknown; version?: unknown } | null;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+    throw error;
+  }
+}
+
+/** The version of each configured provider entry, or null for an entry whose version is unknown. */
+export function piAntigravityVersions(env: NodeJS.ProcessEnv, options?: PiResolutionOptions): readonly (string | null)[] {
+  return piUserPackageEntries(runPi(['list'], env, options)).flatMap(({ source, installedPath }) => {
+    const npm = antigravityNpmSpec(source);
+    if (!npm && source.startsWith('npm:')) return [];
+    const spec = npm?.[1];
+    if (spec && PACKAGE_VERSION.test(spec)) return [spec];
+    const manifest = installedManifest(installedPath);
+    if (!npm && manifest?.name !== PI_ANTIGRAVITY_PACKAGE && !ANTIGRAVITY_GIT_SOURCE.test(source)) return [];
+    const version = manifest?.name === PI_ANTIGRAVITY_PACKAGE ? manifest.version : null;
+    return [typeof version === 'string' && PACKAGE_VERSION.test(version) ? version : null];
+  });
 }
 
 export function piPackagePresent(
@@ -55,13 +108,14 @@ export function piPackagePresent(
 ): boolean {
   const sources = piUserPackageSources(runPi(['list'], env, options));
   if (sources.length === 0) return false;
+  if (antigravityNpmSpec(source)) return sources.includes(source);
   const expected = realPathOrResolved(source);
   const agentDir = piAgentDir(env.HOME ?? env.USERPROFILE ?? homedir(), env);
   return sources.some(entry => realPathOrResolved(resolve(agentDir, entry)) === expected);
 }
 
 export interface PiPackageStep {
-  readonly step: 'install Pi package';
+  readonly step: 'install Pi package' | 'install Pi Antigravity ACP provider';
   readonly status: 'ok' | 'skipped' | 'failed';
   readonly detail: string;
   readonly command?: readonly string[];
@@ -74,9 +128,10 @@ export function piSettingsPath(env: NodeJS.ProcessEnv = process.env): string {
   return join(piAgentDir(env.HOME ?? env.USERPROFILE ?? homedir(), env), 'settings.json');
 }
 
-/** The entry that `pi install <source>` writes in `packages[]`, by Pi's own rule (1.5.2 normalizePackageSourceForSettings). */
+/** Pi keeps npm sources verbatim and writes local sources relative to settings (normalizePackageSourceForSettings). */
 function piPackageSelector(source: string, env: NodeJS.ProcessEnv): string {
-  return `packages[${relative(dirname(piSettingsPath(env)), resolve(source)) || '.'}]`;
+  const entry = antigravityNpmSpec(source) ? source : relative(dirname(piSettingsPath(env)), resolve(source)) || '.';
+  return `packages[${entry}]`;
 }
 
 function piDeclaration(source: string, env: NodeJS.ProcessEnv): HostConfigFragmentDeclaration {
@@ -88,7 +143,7 @@ export function recordedPiPackages(env: NodeJS.ProcessEnv = process.env, gate: H
   const settings = piSettingsPath(env);
   return new Map(gate.recorded(settings).flatMap((record) => {
     const entry = record.owner === 'pi' ? /^packages\[(.+)\]$/.exec(record.selector)?.[1] : undefined;
-    return entry === undefined ? [] : [[resolve(dirname(settings), entry), record.inserted] as const];
+    return entry === undefined ? [] : [[antigravityNpmSpec(entry) ? entry : resolve(dirname(settings), entry), record.inserted] as const];
   }));
 }
 
@@ -141,10 +196,38 @@ export function planPiPackage(
   env: NodeJS.ProcessEnv = process.env,
   options?: PiResolutionOptions,
 ): PiPackageStep {
-  const base = { step: 'install Pi package' as const, source: resolve(source), created: false };
+  return planPackage('install Pi package', resolve(source), enabled, env, options);
+}
+
+export function planPiAntigravityPackage(enabled: boolean, env: NodeJS.ProcessEnv = process.env, options?: PiResolutionOptions): PiPackageStep {
+  return planPackage('install Pi Antigravity ACP provider', PI_ANTIGRAVITY_SOURCE, enabled, env, options);
+}
+
+function planPackage(step: PiPackageStep['step'], source: string, enabled: boolean, env: NodeJS.ProcessEnv, options?: PiResolutionOptions): PiPackageStep {
+  const base = { step, source, created: false };
   if (!enabled) return { ...base, status: 'skipped', detail: 'Pi host not selected' };
-  if (piExecutable(env, options) === null) return { ...base, status: 'skipped', detail: 'pi not found on PATH' };
-  return { ...base, status: 'ok', detail: 'Pi will check the user package entry before installation', command: ['pi', 'install', base.source] };
+  if (piExecutable(env, options) === null) return { ...base, status: step === 'install Pi package' ? 'skipped' : 'failed', detail: 'pi not found on PATH' };
+  return { ...base, status: 'ok', detail: 'Pi will check the user package entry before installation', command: ['pi', 'install', source] };
+}
+
+export function installPiPackage(
+  source: string,
+  enabled: boolean,
+  env: NodeJS.ProcessEnv = process.env,
+  options?: PiResolutionOptions,
+): PiPackageStep {
+  const plan = planPiPackage(source, enabled, env, options);
+  return installPlannedPiPackage(plan, () => piPackagePresent(plan.source, env, options), env, options, () => {
+    const manifestPath = join(plan.source, 'package.json');
+    const manifest = parseJsonText(readFileSync(manifestPath, 'utf8'), manifestPath) as { name?: unknown; pi?: { extensions?: unknown } };
+    if (manifest.name !== 'repo-harness' || !Array.isArray(manifest.pi?.extensions) || manifest.pi.extensions.length === 0) {
+      throw new Error('installed repo-harness package has no Pi extension declaration');
+    }
+  });
+}
+
+export function installPiAntigravityPackage(enabled: boolean, env: NodeJS.ProcessEnv = process.env, options?: PiResolutionOptions): PiPackageStep {
+  return installPlannedPiPackage(planPiAntigravityPackage(enabled, env, options), () => piAntigravityVersions(env, options).length > 0, env, options);
 }
 
 /**
@@ -153,21 +236,17 @@ export function planPiPackage(
  * An entry that was there before stays unowned. A failure keeps the record of
  * what the run created, so the runtime transaction rollback takes it out.
  */
-export function installPiPackage(
-  source: string,
-  enabled: boolean,
-  env: NodeJS.ProcessEnv = process.env,
+function installPlannedPiPackage(
+  plan: PiPackageStep,
+  present: () => boolean,
+  env: NodeJS.ProcessEnv,
   options?: PiResolutionOptions,
+  validate?: () => void,
 ): PiPackageStep {
-  const plan = planPiPackage(source, enabled, env, options);
-  if (plan.status === 'skipped') return plan;
+  if (plan.status !== 'ok') return plan;
   try {
-    if (piPackagePresent(plan.source, env, options)) return { ...plan, detail: 'Pi user package entry already present, unowned; no duplicate added' };
-    const manifestPath = join(plan.source, 'package.json');
-    const manifest = parseJsonText(readFileSync(manifestPath, 'utf8'), manifestPath) as { name?: unknown; pi?: { extensions?: unknown } };
-    if (manifest.name !== 'repo-harness' || !Array.isArray(manifest.pi?.extensions) || manifest.pi.extensions.length === 0) {
-      throw new Error('installed repo-harness package has no Pi extension declaration');
-    }
+    if (present()) return { ...plan, detail: 'Pi user package entry already present; no duplicate added' };
+    validate?.();
     const version = unmeasuredPiVersionLine(env, options);
     const declaration = piDeclaration(plan.source, env);
     const gate = openHostConfigGate({ env });

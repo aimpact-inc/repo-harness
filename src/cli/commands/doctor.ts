@@ -15,7 +15,7 @@ import { hashManagedTree, installedCopyTreeOptions } from '../../effects/managed
 import { parseSkillSurfaceCatalog } from '../../core/skill-surface/catalog';
 import type { SkillProjectionState } from '../../core/skill-surface/projection-state';
 import { MIN_PI_VERSION, PI_UPGRADE_HINT, piVersionSupported, type PiCapability, type PiHostUnavailableCode } from '../../pi/compat';
-import { piPackagePresent } from '../installer/pi-package';
+import { PI_ANTIGRAVITY_VERSION, piAntigravityVersions, piPackagePresent } from '../installer/pi-package';
 import { piExecutable, piExecutableIssue } from '../../effects/pi-executable';
 import { probeInstalledPi } from '../../effects/pi-host-probe';
 import { piAgentDir } from '../../effects/pi-agent-dir';
@@ -41,7 +41,7 @@ import { hcList } from '../../effects/terminal/herdr-core';
 import { readNotifyInstallRecord, relayIsLive } from '../../effects/terminal/notify-read';
 import { NOTIFY_INSTALL_COMMAND, NOTIFY_START_COMMAND } from '../../core/decision/notify-relay-record';
 import { CLI_NAME, RETIRED_CLI_NAME } from '../../core/skill-surface/cli-name';
-import { readRecordedSelection, recordedPlugins } from '../installer/architecture-selection';
+import { pluginSelected, readRecordedSelection, recordedPlugins } from '../installer/architecture-selection';
 import { decodeEffectiveSeats } from '../../core/board/seat-overrides';
 import { SEAT_IDS } from '../../core/board/seats-settings';
 import { MAGPIE_BASE_URL, MAGPIE_PORT, MAGPIE_PROVIDER } from '../../effects/review/magpie-endpoint';
@@ -157,8 +157,12 @@ export function checkPiHost(env: NodeJS.ProcessEnv = process.env, cwd: string = 
   const executable = piExecutable(env, piOptions);
   const resolutionError = executable ? null : piExecutableIssue(env, piOptions);
   const checks: DoctorCheckResult[] = [{ id: 'pi-path', describe: 'Pi on PATH', status: resolutionError ? 'fail' : executable ? 'ok' : 'na', detail: resolutionError ?? executable ?? 'pi not found on PATH' }];
+  const providerCheck = { id: 'pi-antigravity-package', describe: 'Pi Antigravity ACP provider entry' };
+  const selected = pluginSelected(readRecordedSelection(env), 'pi');
   if (!executable) {
-    for (const id of ['pi-cli-version', 'pi-capability', 'pi-package']) checks.push({ id, describe: id, status: 'na', detail: resolutionError ?? 'pi not found on PATH' });
+    const detail = resolutionError ?? 'pi not found on PATH';
+    for (const id of ['pi-cli-version', 'pi-capability', 'pi-package']) checks.push({ id, describe: id, status: 'na', detail });
+    checks.push({ ...providerCheck, status: selected ? 'fail' : 'na', detail });
     return checks;
   }
   try {
@@ -180,6 +184,18 @@ export function checkPiHost(env: NodeJS.ProcessEnv = process.env, cwd: string = 
         : present ? `present: ${source}` : 'missing; run: rh install' });
   } catch (error) {
     checks.push({ id: 'pi-package', describe: 'Pi repo-harness package entry', status: 'fail', detail: String((error as Error).message) });
+  }
+  try {
+    const versions = piAntigravityVersions(env, piOptions);
+    if (versions.length === 0) {
+      checks.push({ ...providerCheck, status: selected ? 'fail' : 'warn', detail: `missing (expected ${PI_ANTIGRAVITY_VERSION}); run rh update with Pi selected` });
+    } else {
+      const status = versions.every(version => version === PI_ANTIGRAVITY_VERSION) ? 'ok' : 'warn';
+      const detail = `present: ${versions.map(version => version ?? 'version unknown').join(', ')}`;
+      checks.push({ ...providerCheck, status, detail: status === 'ok' ? detail : `${detail}; expected ${PI_ANTIGRAVITY_VERSION}` });
+    }
+  } catch (error) {
+    checks.push({ ...providerCheck, status: 'fail', detail: (error as Error).message });
   }
   return checks;
 }
