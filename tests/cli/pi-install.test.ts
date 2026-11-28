@@ -579,6 +579,18 @@ describe('Pi package and skill installation', () => {
     expect(f.argv().some(args => args[0] === 'install')).toBe(false);
   }));
 
+  test('doctor warns on a user provider permission mode and install preserves it', () => fixture(f => {
+    const config = join(f.env.PI_CODING_AGENT_DIR, 'antigravity-acp-provider/config.json');
+    const userConfig = '{"permissions":"auto_edit","runtimeUpdates":"manual"}\n';
+    f.write(config, userConfig);
+    expect(installPiAntigravityPackage(true, f.env).created).toBe(true);
+    const check = () => checkPiHost(f.env).find(entry => entry.id === 'pi-antigravity-package');
+    expect(check()).toMatchObject({ status: 'warn', detail: expect.stringContaining('permission mode is auto_edit, expected yolo') });
+    expect(readFileSync(config, 'utf8')).toBe(userConfig);
+    f.write(config, '{"permissions":"yolo"}');
+    expect(check()?.status).toBe('ok');
+  }));
+
   test('a failed provider install fails rh install and rolls back both package entries', () => fixture(f => {
     const result = spawnSync(process.execPath, [CLI, 'install', '--plugins', 'pi', '--no-cli', '--no-external-skills', '--no-codegraph', '--json'], {
       cwd: f.root, env: { ...f.env, PI_FIXTURE_FAIL_INSTALL: PI_ANTIGRAVITY_SOURCE }, encoding: 'utf8', timeout: 60_000,

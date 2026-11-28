@@ -16,7 +16,7 @@ import { parseSkillSurfaceCatalog } from '../../core/skill-surface/catalog';
 import type { SkillProjectionState } from '../../core/skill-surface/projection-state';
 import { MIN_PI_VERSION, PI_UPGRADE_HINT, piVersionSupported, type PiCapability, type PiHostUnavailableCode } from '../../pi/compat';
 import { PI_ANTIGRAVITY_VERSION, piAntigravityVersions, piPackagePresent } from '../installer/pi-package';
-import { piExecutable, piExecutableIssue } from '../../effects/pi-executable';
+import { piExecutable, piExecutableIssue, type PiResolutionOptions } from '../../effects/pi-executable';
 import { probeInstalledPi } from '../../effects/pi-host-probe';
 import { piAgentDir } from '../../effects/pi-agent-dir';
 
@@ -152,17 +152,51 @@ function checkPath(): DoctorCheckResult {
   };
 }
 
+function piAntigravityPermissionWarning(env: NodeJS.ProcessEnv): string | null {
+  const agentDir = piAgentDir(env.HOME ?? env.USERPROFILE ?? os.homedir(), env);
+  const file = path.join(agentDir, 'antigravity-acp-provider', 'config.json');
+  try {
+    const config = parseJsonText(fs.readFileSync(file, 'utf8'), file) as { permissions?: unknown } | null;
+    const mode = config?.permissions;
+    if (mode === undefined || mode === 'yolo') return null;
+    const configured = mode === 'default' || mode === 'auto_edit' ? mode : 'unrecognized';
+    return `permission mode is ${configured}, expected yolo`;
+  } catch (error) {
+    // The provider defaults to yolo when it has no config.
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    return 'cannot read provider permission mode';
+  }
+}
+
+const PI_ANTIGRAVITY_CHECK = { id: 'pi-antigravity-package', describe: 'Pi Antigravity ACP provider entry' };
+
+function checkPiAntigravityPackage(env: NodeJS.ProcessEnv, options: PiResolutionOptions, selected: boolean): DoctorCheckResult {
+  try {
+    const versions = piAntigravityVersions(env, options);
+    if (versions.length === 0) {
+      return { ...PI_ANTIGRAVITY_CHECK, status: selected ? 'fail' : 'warn', detail: `missing (expected ${PI_ANTIGRAVITY_VERSION}); run rh update with Pi selected` };
+    }
+    const notes = [`present: ${versions.map(version => version ?? 'version unknown').join(', ')}`];
+    const matchesPin = versions.every(version => version === PI_ANTIGRAVITY_VERSION);
+    if (!matchesPin) notes.push(`expected ${PI_ANTIGRAVITY_VERSION}`);
+    const permissionWarning = piAntigravityPermissionWarning(env);
+    if (permissionWarning) notes.push(permissionWarning);
+    return { ...PI_ANTIGRAVITY_CHECK, status: matchesPin && !permissionWarning ? 'ok' : 'warn', detail: notes.join('. ') };
+  } catch (error) {
+    return { ...PI_ANTIGRAVITY_CHECK, status: 'fail', detail: (error as Error).message };
+  }
+}
+
 export function checkPiHost(env: NodeJS.ProcessEnv = process.env, cwd: string = process.cwd()): DoctorCheckResult[] {
   const piOptions = { repoRoot: cwd };
   const executable = piExecutable(env, piOptions);
   const resolutionError = executable ? null : piExecutableIssue(env, piOptions);
   const checks: DoctorCheckResult[] = [{ id: 'pi-path', describe: 'Pi on PATH', status: resolutionError ? 'fail' : executable ? 'ok' : 'na', detail: resolutionError ?? executable ?? 'pi not found on PATH' }];
-  const providerCheck = { id: 'pi-antigravity-package', describe: 'Pi Antigravity ACP provider entry' };
   const selected = pluginSelected(readRecordedSelection(env), 'pi');
   if (!executable) {
     const detail = resolutionError ?? 'pi not found on PATH';
     for (const id of ['pi-cli-version', 'pi-capability', 'pi-package']) checks.push({ id, describe: id, status: 'na', detail });
-    checks.push({ ...providerCheck, status: selected ? 'fail' : 'na', detail });
+    checks.push({ ...PI_ANTIGRAVITY_CHECK, status: selected ? 'fail' : 'na', detail });
     return checks;
   }
   try {
@@ -185,18 +219,7 @@ export function checkPiHost(env: NodeJS.ProcessEnv = process.env, cwd: string = 
   } catch (error) {
     checks.push({ id: 'pi-package', describe: 'Pi repo-harness package entry', status: 'fail', detail: String((error as Error).message) });
   }
-  try {
-    const versions = piAntigravityVersions(env, piOptions);
-    if (versions.length === 0) {
-      checks.push({ ...providerCheck, status: selected ? 'fail' : 'warn', detail: `missing (expected ${PI_ANTIGRAVITY_VERSION}); run rh update with Pi selected` });
-    } else {
-      const status = versions.every(version => version === PI_ANTIGRAVITY_VERSION) ? 'ok' : 'warn';
-      const detail = `present: ${versions.map(version => version ?? 'version unknown').join(', ')}`;
-      checks.push({ ...providerCheck, status, detail: status === 'ok' ? detail : `${detail}; expected ${PI_ANTIGRAVITY_VERSION}` });
-    }
-  } catch (error) {
-    checks.push({ ...providerCheck, status: 'fail', detail: (error as Error).message });
-  }
+  checks.push(checkPiAntigravityPackage(env, piOptions, selected));
   return checks;
 }
 
