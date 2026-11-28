@@ -1,16 +1,21 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { Window } from 'happy-dom';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { createOperatorAntigravityAcpAdapter } from '../../src/cli/commands/operator-actions';
 import {
   ANTIGRAVITY_ACP_LOGIN_COMMAND, ANTIGRAVITY_ACP_PACKAGE_URL, OPERATOR_SETTINGS_ANTIGRAVITY_ACP_PATH,
-  decodeAntigravityAcpStatus, type AntigravityAcpPermissionMode, type AntigravityAcpStatusV1,
+  decodeAntigravityAcpStatus, type AntigravityAcpPermissionMode, type AntigravityAcpStatusV1, type AntigravityAcpToolActivityMode,
 } from '../../src/core/operator/antigravity-acp';
+import { startOperatorServer } from '../../src/effects/operator/server';
 import { OperatorApp, type OperatorAppProps } from '../../src/operator-web/App';
-import { fetchAntigravityAcpStatus, postAntigravityAcpLogin } from '../../src/operator-web/antigravity-acp';
+import { fetchAntigravityAcpStatus, postAntigravityAcpLogin, postAntigravityAcpToolActivity } from '../../src/operator-web/antigravity-acp';
 import { fixtureProps } from '../../src/operator-web/fixtures';
 import { resolveInitialLocale } from '../../src/operator-web/i18n';
 import { DEFAULT_LOCATION, parseWorkspaceLocation, workspaceHash } from '../../src/operator-web/workspace-location';
+import { tmpWorkspace } from '../helpers/repo-fixture';
 
 const PATH = OPERATOR_SETTINGS_ANTIGRAVITY_ACP_PATH;
 const INSTALL = 'pi install npm:pi-antigravity-acp-provider@0.1.23';
@@ -77,11 +82,14 @@ const section = (name: string) => page().querySelector<HTMLElement>(`[aria-label
 const button = (label: string, scope: ParentNode = page()) => [...scope.querySelectorAll<HTMLButtonElement>('button')].find(element => element.textContent?.trim() === label)!;
 const click = (element: HTMLElement) => act(async () => element.click());
 const permission = () => section('permission').querySelector('select')!;
-async function saveMode(mode: AntigravityAcpPermissionMode) {
-  await act(async () => {
-    permission().value = mode;
-    permission().dispatchEvent(new Event('change', { bubbles: true }));
+function selectMode(select: HTMLSelectElement, mode: string) {
+  return act(async () => {
+    select.value = mode;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
   });
+}
+async function saveMode(mode: AntigravityAcpPermissionMode) {
+  await selectMode(permission(), mode);
   await click(button('Save', section('permission')));
 }
 
@@ -243,6 +251,121 @@ test('sends a new permission request when a successful save supersedes a lost re
   expect(permission().value).toBe('auto_edit');
 });
 
+test('saves full tool activity and retires pending IDs after a confirmed save', async () => {
+  const initial = { ...installed, tool_activity: { ...installed.tool_activity, configured: 'absent', effective: 'compact' } } as const;
+  const confirmed = Promise.withResolvers<Response>();
+  const requests: Array<{ request_id: string; mode: AntigravityAcpToolActivityMode }> = [];
+  let current: AntigravityAcpStatusV1 = initial;
+  let reads = 0;
+  serve((path, init) => {
+    if (path === PATH) {
+      reads++;
+      return json(current);
+    }
+    expect(path).toBe(`${PATH}/tool-activity`);
+    const request = JSON.parse(String(init?.body)) as typeof requests[number];
+    requests.push(request);
+    if (requests.length === 1) throw new Error('Connection lost');
+    if (requests.length === 2) return json({ error: {
+      code: 'reconcile_required', message: 'The result is unconfirmed.', next_action: 'Retry with the same request ID.',
+    } }, 409);
+    if (requests.length === 3) return json({ status: null });
+    current = { ...current, tool_activity: { ...current.tool_activity, configured: request.mode, effective: request.mode } };
+    return request.mode === 'full' ? confirmed.promise : json({ status: current });
+  });
+  await mount();
+  const activity = section('tool-activity');
+  const select = activity.querySelector('select')!;
+  const save = () => button('Save', activity);
+  expect(select.selectedOptions[0]?.textContent).toBe('Unset');
+  expect([...select.options].filter(option => !option.disabled).map(option => [option.value, option.textContent]))
+    .toEqual([['full', 'Full (recommended)'], ['compact', 'Compact'], ['off', 'Off']]);
+  expect(activity.textContent).toContain('Effective mode Compact');
+  expect(activity.textContent).toContain('/antigravity-acp tool-activity <mode>');
+
+  await selectMode(select, 'off');
+  await click(save());
+  expect(activity.textContent).toContain('No reply from the operator service.');
+  await click(save());
+  await click(save());
+  expect(requests.slice(0, 3)).toEqual(Array(3).fill(requests[0]));
+
+  await selectMode(select, 'full');
+  await click(save());
+  expect(requests[3]).toEqual({ request_id: expect.stringMatching(UUID), mode: 'full' });
+  expect(select.disabled).toBe(true);
+  expect(save().disabled).toBe(true);
+  await act(async () => confirmed.resolve(json({ status: current })));
+  expect(reads).toBe(2);
+  expect(select.value).toBe('full');
+  expect(select.disabled).toBe(false);
+  expect(save().disabled).toBe(true);
+  expect(activity.querySelector('[role="status"]')?.textContent).toBe('Tool activity saved.');
+
+  await selectMode(select, 'off');
+  await click(save());
+  expect(requests[4]).toEqual({ request_id: expect.stringMatching(UUID), mode: 'off' });
+  expect(requests[4]?.request_id).not.toBe(requests[0]?.request_id);
+  expect(select.value).toBe('off');
+});
+
+test('keeps the effective tool activity mode after a refused save', async () => {
+  serve(path => {
+    expect(path).toBe(`${PATH}/tool-activity`);
+    return json({ error: {
+      code: 'config_invalid', message: 'The provider config is invalid.', next_action: 'Repair the Pi configuration and retry.',
+    } }, 409);
+  });
+  await mount({ readAntigravityAcp: read(installed) });
+  const activity = section('tool-activity');
+  const select = activity.querySelector('select')!;
+  expect(select.value).toBe('full');
+  await selectMode(select, 'compact');
+  await click(button('Save', activity));
+  expect(activity.textContent).toContain('The provider config is invalid.');
+  expect(activity.textContent).toContain('Repair the Pi configuration and retry.');
+  expect(activity.textContent).toContain('Effective mode Full');
+});
+
+test('blocks tool activity edits when the service requires a reload', async () => {
+  serve(() => json({ error: { code: 'write_token_invalid', message: 'Page expired.', next_action: 'Reload the page.' } }, 403));
+  await mount({ readAntigravityAcp: read(installed) });
+  const activity = section('tool-activity');
+  const select = activity.querySelector('select')!;
+  const save = button('Save', activity);
+  await selectMode(select, 'off');
+  await click(save);
+  expect(page().querySelector('[data-write-reload]')).not.toBeNull();
+  expect(select.disabled).toBe(true);
+  expect(save.disabled).toBe(true);
+});
+
+test('saves tool activity through the real loopback operator route', async () => {
+  const home = tmpWorkspace('operator-acp-client-');
+  const env = { HOME: home, PATH: home };
+  writeFileSync(join(home, 'index.html'), '<!doctype html><main>Operator</main>');
+  const server = await startOperatorServer({ port: 0, static_root: home, env, antigravity_acp: createOperatorAntigravityAcpAdapter(env) });
+  try {
+    const cookie = (await originalFetch(server.url)).headers.get('set-cookie')!.split(';')[0]!;
+    // The browser adds these admission headers to the client request on the wire.
+    serve((path, init) => {
+      const headers = new Headers(init?.headers);
+      headers.set('origin', server.url);
+      headers.set('sec-fetch-site', 'same-origin');
+      if (init?.credentials === 'same-origin') headers.set('cookie', cookie);
+      return originalFetch(new URL(path, server.url), { ...init, headers });
+    });
+    expect(await postAntigravityAcpToolActivity({ request_id: crypto.randomUUID(), mode: 'full' })).toMatchObject({
+      state: 'ok', value: { status: { tool_activity: { configured: 'full', effective: 'full', recommended: 'full' } } },
+    });
+    expect(JSON.parse(readFileSync(join(home, '.pi', 'agent', 'antigravity-acp-provider', 'config.json'), 'utf8')))
+      .toEqual({ toolActivity: 'full' });
+  } finally {
+    await server.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test('rejects undeclared response fields at the client boundary', async () => {
   const signal = new AbortController().signal;
   serve(path => path === PATH ? json({ ...installed, extra: true }) : json({ launched: true, terminal: 't12', command: ANTIGRAVITY_ACP_LOGIN_COMMAND, extra: true }));
@@ -251,16 +374,20 @@ test('rejects undeclared response fields at the client boundary', async () => {
 });
 
 test.each([
-  { language: 'en', title: 'Antigravity ACP', jump: 'Configure Antigravity ACP', warning: 'The permission configuration is unreadable.' },
-  { language: 'zh-CN', title: 'Antigravity ACP 设置', jump: '配置 Antigravity ACP', warning: '无法读取权限配置。' },
-])('opens the localized setup workspace from Agents in $language', async ({ language, title, jump, warning }) => {
+  { language: 'en', title: 'Antigravity ACP', jump: 'Configure Antigravity ACP', warning: 'The permission configuration is unreadable.', activityWarning: 'The tool activity configuration is unreadable.', recommended: 'Full (recommended)' },
+  { language: 'zh-CN', title: 'Antigravity ACP 设置', jump: '配置 Antigravity ACP', warning: '无法读取权限配置。', activityWarning: '无法读取工具活动配置。', recommended: '完整（推荐）' },
+])('opens the localized setup workspace from Agents in $language', async ({ language, title, jump, warning, activityWarning, recommended }) => {
   const location = { workspace: 'antigravity-acp', module: null, item: null } as const;
   expect(parseWorkspaceLocation('#antigravity-acp')).toEqual(location);
   expect(parseWorkspaceLocation('#antigravity-acp/pi')).toEqual(DEFAULT_LOCATION);
   expect(workspaceHash(location)).toBe('#antigravity-acp');
   await mount({
     initialLocale: resolveInitialLocale({ stored: null, language }),
-    readAntigravityAcp: read({ ...installed, permission_mode: { configured: 'unreadable', effective: 'unknown', recommended: 'yolo' } }),
+    readAntigravityAcp: read({
+      ...installed,
+      permission_mode: { configured: 'unreadable', effective: 'unknown', recommended: 'yolo' },
+      tool_activity: { configured: 'unreadable', effective: 'unknown', recommended: 'full' },
+    }),
   }, '#agents');
   const link = document.querySelector<HTMLAnchorElement>('main a[href="#antigravity-acp"]')!;
   expect(link.textContent).toBe(jump);
@@ -269,4 +396,7 @@ test.each([
   expect(page().querySelector('h1')?.textContent).toBe(title);
   expect(document.querySelector('[aria-labelledby="nav-group-setup"] [aria-current="page"]')?.textContent).toBe(title);
   expect(section('permission').textContent).toContain(warning);
+  const activity = section('tool-activity');
+  expect(activity.textContent).toContain(activityWarning);
+  expect(activity.querySelector('option[value="full"]')?.textContent).toBe(recommended);
 });

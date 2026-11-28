@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { Banner, Button, Loader } from '@cloudflare/kumo';
 import { ArrowClockwiseIcon, TerminalWindowIcon } from '@phosphor-icons/react';
-import type { AntigravityAcpPermissionMode, AntigravityAcpStatusV1 } from '../core/operator/antigravity-acp';
+import type { AntigravityAcpPermissionMode, AntigravityAcpStatusV1, AntigravityAcpToolActivityMode } from '../core/operator/antigravity-acp';
 import type { useAntigravityAcp } from './antigravity-acp';
 import type { OperatorTranslate } from './i18n';
 import { WriteReloadBanner } from './operator-write';
@@ -10,6 +10,7 @@ import { CommandLine, ExternalLink, SectionTitle, StatusDot, type DotTone } from
 type Controller = ReturnType<typeof useAntigravityAcp>;
 type BlockProps = { readonly status: AntigravityAcpStatusV1; readonly controller: Controller; readonly t: OperatorTranslate };
 const PERMISSION_MODES = ['yolo', 'auto_edit', 'default'] as const satisfies readonly AntigravityAcpPermissionMode[];
+const TOOL_ACTIVITY_MODES = ['full', 'compact', 'off'] as const satisfies readonly AntigravityAcpToolActivityMode[];
 const AUTH_TONE: Record<AntigravityAcpStatusV1['auth']['status'], DotTone> = {
   authenticated: 'ok', unauthenticated: 'warn', unknown: 'unknown',
 };
@@ -37,9 +38,12 @@ function WriteFeedback({ operation, controller, t }: {
   }
   if (answer.state !== 'ok') return <Banner variant="error" title={t(`acp.write.${answer.state}`)} />;
   const result = answer.value;
-  if ('step' in result && result.step.status === 'failed') return <Banner variant="error" title={result.step.detail} />;
-  const message = 'terminal' in result ? t('acp.login.opened', { terminal: result.terminal })
-    : 'step' in result ? result.step.detail : t('acp.permission.saved');
+  let message: string;
+  if ('terminal' in result) message = t('acp.login.opened', { terminal: result.terminal });
+  else if ('step' in result) {
+    if (result.step.status === 'failed') return <Banner variant="error" title={result.step.detail} />;
+    message = result.step.detail;
+  } else message = t(operation === 'tool_activity' ? 'acp.toolActivity.saved' : 'acp.permission.saved');
   return <p role="status" className="text-sm text-kumo-success">{message}</p>;
 }
 
@@ -143,6 +147,40 @@ function PermissionBlock({ status, controller, t }: BlockProps) {
   );
 }
 
+function ToolActivityBlock({ status, controller, t }: BlockProps) {
+  const [draft, setDraft] = useState<AntigravityAcpToolActivityMode | null>(null);
+  const { configured, effective, recommended } = status.tool_activity;
+  const pending = controller.writeState?.answer === null;
+  const editable = !pending && !controller.reloadRequired;
+  const hasConfiguredMode = configured !== 'absent' && configured !== 'unreadable' && configured !== 'unrecognized';
+  const showEffective = effective !== configured || (draft !== null && effective !== draft);
+  return (
+    <Block id="acp-tool-activity" title={t('acp.toolActivity.title')}>
+      <div className="flex flex-wrap items-center gap-2">
+        <select aria-labelledby="acp-tool-activity" className="rounded-md border border-kumo-line bg-kumo-base px-2 py-1.5 text-sm"
+          value={draft ?? (hasConfiguredMode ? configured : '')} disabled={!editable}
+          onChange={event => setDraft(TOOL_ACTIVITY_MODES.find(mode => mode === event.currentTarget.value) ?? null)}>
+          {!hasConfiguredMode && <option value="" disabled hidden>{t(`acp.toolActivity.configured.${configured}`)}</option>}
+          {TOOL_ACTIVITY_MODES.map(mode => {
+            const label = t(`acp.toolActivity.mode.${mode}`);
+            return <option key={mode} value={mode}>{mode === recommended ? t('acp.toolActivity.recommended', { mode: label }) : label}</option>;
+          })}
+        </select>
+        <Button type="button" size="sm" variant="secondary" disabled={!editable || draft === null}
+          loading={pending && controller.writeState?.operation === 'tool_activity'} onClick={async () => {
+            if (draft !== null && await controller.submit({ operation: 'tool_activity', mode: draft })) setDraft(null);
+          }}>
+          {t('acp.toolActivity.save')}
+        </Button>
+      </div>
+      {showEffective && <p className="text-sm text-kumo-subtle">{t('acp.toolActivity.effective', { mode: t(`acp.toolActivity.mode.${effective}`) })}</p>}
+      {configured === 'unreadable' && <Banner variant="alert" title={t('acp.toolActivity.unreadable')} />}
+      <p className="text-sm text-kumo-subtle">{t('acp.toolActivity.scope', { command: '/antigravity-acp tool-activity <mode>' })}</p>
+      <WriteFeedback operation="tool_activity" controller={controller} t={t} />
+    </Block>
+  );
+}
+
 function RuntimeBlock({ status, t }: Pick<BlockProps, 'status' | 't'>) {
   const runtime = status.acp_runtime;
   return (
@@ -176,6 +214,7 @@ export function AntigravityAcpPage({ controller, t }: { readonly controller: Con
           <PluginBlock status={status} controller={controller} t={t} />
           <LoginBlock status={status} controller={controller} t={t} />
           <PermissionBlock status={status} controller={controller} t={t} />
+          <ToolActivityBlock status={status} controller={controller} t={t} />
           <RuntimeBlock status={status} t={t} />
         </div>
       ) : reading ? (
