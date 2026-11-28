@@ -1,6 +1,7 @@
 import { accessSync, closeSync, constants, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { sha256Hex, sha256Prefixed } from '../../core/evidence/sha256';
 import { isRecord } from '../../core/evidence/is-record';
 import { publishFileByRename, retryWindowsSharingRace, syncDirectoryDurably } from '../atomic-append';
@@ -340,7 +341,9 @@ export interface HostConfigGate {
    * releases edited created claims and keeps unresolved replaced claims with
    * their vault paths.
    */
-  revertPaths(paths: readonly string[], options?: HostConfigPathOptions & { readonly retire?: boolean }): readonly HostConfigRevertEntry[];
+  revertPaths(paths: readonly string[], options?: WholePathRevertOptions): readonly HostConfigRevertEntry[];
+  /** Prune recorded Antigravity agent directories in the caller's plan after its transaction commits. */
+  cleanupAntigravityAgentDirectories(directories: readonly string[]): void;
   /**
    * The user's word that they keep each file in `kept`: its record becomes
    * `user_managed` with the file's current hash. Every other `user_managed`
@@ -1778,7 +1781,12 @@ function resolveRevertLedgerKey(paths: HostConfigPaths, ledger: HostConfigLedger
   return Object.keys(ledger.paths).find(matchesAlias) ?? canonical;
 }
 
-function revertWholePaths(paths: HostConfigPaths, only: readonly string[], options: HostConfigPathOptions & { readonly retire?: boolean }, antigravity?: AntigravityGuardedPaths): HostConfigRevertEntry[] {
+type WholePathRevertOptions = HostConfigPathOptions & (
+  { readonly retire?: false; readonly expected?: readonly HostConfigRevertEntry[] }
+  | { readonly retire: true; readonly expected?: never }
+);
+
+function revertWholePaths(paths: HostConfigPaths, only: readonly string[], options: WholePathRevertOptions, antigravity?: AntigravityGuardedPaths): HostConfigRevertEntry[] {
   let ledger = readLedger(paths);
   const report: HostConfigRevertEntry[] = [];
   /** The entries of the dropped records: a created directory goes only with an entry inside it. */
@@ -1837,9 +1845,15 @@ function revertWholePaths(paths: HostConfigPaths, only: readonly string[], optio
       } else removePathEntry(entry);
     } });
   }
+  if (options.expected && !isDeepStrictEqual(options.expected, report)) {
+    throw new HostConfigError('host_config_target_changed', 'configuration changed after preview: ' + only.join(', '));
+  }
   const state = retireThenDestroy(paths, ledger, steps);
   const attempted = ledger.directories.filter((directory) =>
-    (!antigravity || !isAntigravityContainerDir(directory, antigravity)) && dropped.some((key) => isPathInside(directory, key)));
+    (!antigravity || (!isAntigravityContainerDir(directory, antigravity)
+      // Rollback needs the original parent for the restored agent file.
+      && !(options.transaction && isAntigravityAgentContainerDir(directory))))
+    && dropped.some((key) => isPathInside(directory, key)));
   cleanupCreatedDirectories(paths, state, attempted, antigravity);
   return report;
 }
@@ -2544,6 +2558,7 @@ export function openHostConfigGate(options: HostConfigGateOptions = {}): HostCon
   if (preview) {
     return {
       apply: refusePreview, planPaths, writePaths: refusePreview, delegate: refusePreview, revertPaths: refusePreview, addUserPathEntry: refusePreview,
+      cleanupAntigravityAgentDirectories: refusePreview,
       releaseAbsentTools: (port) => releaseAbsentTools(paths, port, true, read),
       keepUserPaths: refusePreview, adoptReplacedPath: refusePreview, adopt: refusePreview, removeUnrecordedText: refusePreview,
       revert: (only, revertOptions) => revertFiles(paths, only, { ...revertOptions, dryRun: true }, read, user),
@@ -2560,6 +2575,14 @@ export function openHostConfigGate(options: HostConfigGateOptions = {}): HostCon
     addUserPathEntry: (tool, entry, port) => addUserPathEntry(paths, tool, entry, port),
     releaseAbsentTools: (port, releaseOptions) => releaseAbsentTools(paths, port, releaseOptions?.dryRun === true, read),
     revertPaths: (only, revertOptions) => revertWholePaths(paths, only, revertOptions ?? {}, antigravity),
+    cleanupAntigravityAgentDirectories: (directories) => {
+      if (directories.length === 0) return;
+      checkAntigravityPath(antigravity.agentsDir, 'directory');
+      const ledger = readLedger(paths);
+      const attempted = ledger.directories.filter(directory => directories.includes(directory)
+        && (antigravityDirMatches(antigravity.agentsDir, directory) || antigravityDirMatches(antigravity.agentsDir, dirname(directory))));
+      cleanupCreatedDirectories(paths, ledger, attempted, antigravity);
+    },
     keepUserPaths: (owner, scope, kept) => keepUserPaths(env, paths, owner, scope, kept),
     adoptReplacedPath: (path, owner, backup, transaction) => adoptReplacedPath(env, paths, path, owner, backup, transaction),
     revert: (only, revertOptions) => revertFiles(paths, only, revertOptions ?? {}, read, user),

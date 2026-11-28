@@ -342,10 +342,17 @@ describe('host envelopes on the real hook entry (#678)', () => {
       };
       const seat = { REPO_HARNESS_SEAT: 'advisor', REPO_HARNESS_SEAT_TOOLS: tools.join(',') };
       expect(run(seat)).toContain(wanted);
-      const nonSeat = run({ REPO_HARNESS_SEAT_TOOLS: tools.join(',') });
-      expect(nonSeat).toContain('[EditGuardScope]');
-      expect(nonSeat).not.toContain('You are the advisor seat.');
-      for (const invalid of [{ ...seat, REPO_HARNESS_SEAT: 'gatekeeper-fallback' }, { ...seat, REPO_HARNESS_SEAT_TOOLS: 'read, gh' }]) {
+      for (const env of [{}, { REPO_HARNESS_SEAT_TOOLS: tools.join(',') }, { REPO_HARNESS_SEAT: 'advisor' }]) {
+        const context = run(env);
+        expect(context).toContain('[EditGuardScope]');
+        expect(context).not.toContain('You are the advisor seat.');
+        expect(context).not.toContain('[SeatBrief]');
+      }
+      for (const invalid of [
+        { ...seat, REPO_HARNESS_SEAT: 'gatekeeper-fallback' },
+        { ...seat, REPO_HARNESS_SEAT_TOOLS: 'read, gh' },
+        { ...seat, REPO_HARNESS_SEAT_TOOLS: '' },
+      ]) {
         const context = run(invalid);
         expect(context).toContain('[SeatBrief]');
         expect(context).not.toContain('You are the advisor seat.');

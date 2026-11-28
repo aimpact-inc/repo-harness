@@ -57,8 +57,9 @@ function seatSessionDiagnostic(context: HookHandlerContext): string {
   const source = payloadString(context.payload, 'source');
   if (identity === null || !isSeatSessionSource(source) || transcriptPath === '') return '';
   try {
+    const host = context.identity.host;
     recordSeatSession(identity, { sessionId: context.identity.sessionId, transcriptPath, source,
-      host: context.identity.host === 'antigravity' ? 'antigravity' : context.identity.host === 'pi' ? 'pi' : 'claude', ...seatLaunchModel(context.env) }, context.now);
+      host: host === 'antigravity' || host === 'pi' ? host : 'claude', ...seatLaunchModel(context.env) }, context.now);
     return '';
   } catch (error) {
     return `repo-harness: seat session not recorded: ${(error as Error).message}\n`;
@@ -67,13 +68,14 @@ function seatSessionDiagnostic(context: HookHandlerContext): string {
 
 function antigravitySeatBrief(context: HookHandlerContext): SessionContextSection | null {
   const seatValue = context.env[SEAT_ENV];
-  if (context.identity.host !== 'antigravity' || seatValue === undefined) return null;
+  const toolList = context.env.REPO_HARNESS_SEAT_TOOLS;
+  if (context.identity.host !== 'antigravity' || seatValue === undefined || toolList === undefined) return null;
   const seat = LAUNCH_SEAT_IDS.find(value => value === seatValue);
-  const tools = context.env.REPO_HARNESS_SEAT_TOOLS?.split(',');
+  const tools = toolList.split(',');
   const section = { id: 'agy-seat-brief', priority: 1, mandatory: true, source: 'rh seats argv' };
   if (seat === undefined) return { ...section, content: '[SeatBrief] Invalid REPO_HARNESS_SEAT. Start the seat with rh seats launch.' };
-  if (!tools?.every((tool): tool is SeatTool => SEAT_TOOLS.includes(tool as SeatTool))) {
-    return { ...section, content: '[SeatBrief] Missing or invalid REPO_HARNESS_SEAT_TOOLS. Start the seat with rh seats launch.' };
+  if (!tools.every((tool): tool is SeatTool => SEAT_TOOLS.includes(tool as SeatTool))) {
+    return { ...section, content: '[SeatBrief] Invalid REPO_HARNESS_SEAT_TOOLS. Start the seat with rh seats launch.' };
   }
   return { ...section, content: agySeatBrief(seat, {
     runtime: 'agy', advisor_model: null, ...seatLaunchModel(context.env), tools, fleet: [],

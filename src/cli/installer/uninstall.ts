@@ -5,11 +5,11 @@ import { basename, dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 import { createHash } from 'crypto';
 import { hostSkillRoot, providerSkillLock, type ProviderSkillLock } from '../../effects/host-skill-roots';
-import { isPathInside } from '../../effects/path-containment';
 import { piPackageEntry, piPackageRemoval, recordedPiPackages, removePiPackage } from './pi-package';
 import { globalContextPath, globalRuntimeContextHosts, inspectUnrecordedGlobalRules, previewGlobalRulesAdoptedRevert, type GlobalContextHost } from './global-context';
 import { legacyRepositoryExcludesPath } from './repository-excludes';
-import { antigravitySeatAgentRecords, isHistoricalRetiredAgentRecord, readInstallState, retiredAgentRecordCheck, unrecordedAntigravitySeatAgents } from './install-profile';
+import { isHistoricalRetiredAgentRecord, readInstallState, retiredAgentRecordCheck, withHostConfigTransaction } from './install-profile';
+import { applyAntigravitySeatAgentRetirement, planAntigravitySeatAgentRetirement } from './targets/antigravity';
 import { installStatePendingMigration, migrateInstallState, planInstallStateMigration } from './install-state-migration';
 import type { PathRecord } from '../../core/host-config/types';
 import { antigravityDirMatches, partitionPathRecords, pathRecordRoot, pathRecordsDigest, readPathRecords, writePathRecords, type PathRecords } from '../../effects/host-config/path-records';
@@ -41,9 +41,8 @@ import {
   type HostConfigToolRevertEntry,
 } from '../../effects/host-config/gate';
 import { hostConfigPaths, projectedLedgerPaths, readLedger, readProjectedLedger, repositoryLedgers } from '../../effects/host-config/store';
-import { observeEntryIdentity } from '../../effects/host-config/whole-path';
 import { planToolRemoval, removeTools, windowsPowershellPath, windowsUserPathPort, type ToolRemovalEntry } from '../../effects/host-config/tools';
-import { HostConfigError, type HostConfigLedger, type ToolId, type ToolRecord } from '../../core/host-config/types';
+import { HostConfigError, type ToolId, type ToolRecord } from '../../core/host-config/types';
 import { FileSyntaxError, parseJsonText, parseTomlText } from '../../core/evidence/file-syntax';
 import type { TargetId } from './types';
 
@@ -265,43 +264,26 @@ function uninstallResult(items: UninstallItem[], dryRun: boolean): UninstallResu
     lines: [...items.map((item) => `[${item.action}] ${item.path}: ${item.reason}`), `[uninstall] ${status}${dryRun ? ' (dry-run)' : ''}`] };
 }
 
-function findRecordedDirectory(directories: readonly string[], dir: string): string | undefined {
-  return directories.find((candidate) => candidate === dir || antigravityDirMatches(dir, candidate));
-}
-
-function collectKeptAntigravityAgentDirs(
-  ledger: HostConfigLedger,
-  removedSurfaces: ReadonlySet<string>,
-  records: PathRecords,
-  reported: Set<string>,
+function seatAgentUninstallItems(
+  plan: ReturnType<typeof planAntigravitySeatAgentRetirement>,
+  committed: boolean,
+  directoriesSettled: boolean,
 ): UninstallItem[] {
-  const kept: UninstallItem[] = [];
-  for (const key of removedSurfaces) {
-    const record = records[key];
-    if (!record || record.host !== 'antigravity' || record.committed.type !== 'file' || basename(key) !== 'agent.md') continue;
-    const agentDir = dirname(key);
-    const recordedAgentDir = findRecordedDirectory(ledger.directories, agentDir);
-    if (recordedAgentDir !== undefined && !reported.has(agentDir) && lstatSync(agentDir, { throwIfNoEntry: false })?.isDirectory()) {
-      const expectedId = ledger.directory_identities?.[recordedAgentDir];
-      if (expectedId === undefined || observeEntryIdentity(agentDir) !== expectedId) {
-        reported.add(agentDir);
-        kept.push({ path: agentDir, action: 'kept', reason: 'agent directory identity changed or unproved since rh created it; kept' });
-      } else if (readdirSync(agentDir).some((entry) => entry !== 'agent.md')) {
-        reported.add(agentDir);
-        kept.push({ path: agentDir, action: 'kept', reason: 'agent directory holds extra entries besides agent.md; kept' });
-      }
-    }
-    const agentsDir = dirname(agentDir);
-    const recordedAgentsDir = findRecordedDirectory(ledger.directories, agentsDir);
-    if (recordedAgentsDir !== undefined && !reported.has(agentsDir) && lstatSync(agentsDir, { throwIfNoEntry: false })?.isDirectory()) {
-      const expectedAgentsId = ledger.directory_identities?.[recordedAgentsDir];
-      if (expectedAgentsId === undefined || observeEntryIdentity(agentsDir) !== expectedAgentsId) {
-        reported.add(agentsDir);
-        kept.push({ path: agentsDir, action: 'kept', reason: 'agents directory identity changed or unproved since rh created it; kept' });
+  const items: UninstallItem[] = [];
+  if (committed) {
+    for (const { path, action } of plan.files) {
+      if (action === 'released') items.push({ path, action: 'note', reason: 'seat agent already absent; its ownership record goes' });
+      if (action === 'removed') {
+        const baseline = plan.records[path]!.baseline;
+        items.push({ path, action: baseline.state === 'known' && !baseline.existed ? 'restored' : 'reverted', reason: 'unchanged transaction-owned seat agent' });
       }
     }
   }
-  return kept;
+  const actions = { prune: 'restored', release_absent: 'note', release_changed: 'kept', kept: 'kept' } as const;
+  for (const { path, action, reason } of plan.directories) {
+    if (directoriesSettled || action === 'kept') items.push({ path, action: actions[action], reason });
+  }
+  return items;
 }
 
 function runUserUninstallLocked(opts: UninstallOptions): UninstallResult {
@@ -352,24 +334,16 @@ function runUserUninstallLocked(opts: UninstallOptions): UninstallResult {
   const includeAntigravityMcp = opts.target === 'antigravity' || (opts.target === 'both' && Boolean(currentLedger.files[antigravityMcp]));
   const antigravityChecks: [string, 'regular file' | 'directory'][] = [];
   if (includeAntigravityMcp) antigravityChecks.push([antigravityMcp, 'regular file']);
-  if (opts.target === 'antigravity' || opts.target === 'both') {
-    const antigravityPathEntries = Object.entries(currentLedger.paths).filter(([, record]) => record.host === 'antigravity');
-    const antigravitySkills = opts.target === 'antigravity' || antigravityPathEntries.length > 0
-      ? antigravitySkillsDirHostPath(env, paths)
-      : null;
-    const hasAntigravityAgentRecord = antigravitySkills !== null && antigravityPathEntries.some(([key]) =>
-      !isPathInside(antigravitySkills, key) && !antigravityDirMatches(antigravitySkills, dirname(key)));
-    if (hasAntigravityAgentRecord) antigravityChecks.push([antigravityAgentsDirHostPath(env, paths), 'directory']);
-    if (opts.target === 'antigravity') {
-      antigravityChecks.push(
-        [antigravityHostPath(env), 'regular file'],
-        [antigravityGlobalRulesHostPath(env), 'regular file'],
-        [antigravitySkills!, 'directory'],
-      );
-      hostPaths.push(antigravityHooksPath(env));
-    } else if (currentLedger.files[antigravityHostPath(env)]) {
-      hostPaths.push(antigravityHooksPath(env));
-    }
+  const includesAntigravity = opts.target === 'antigravity' || opts.target === 'both';
+  if (opts.target === 'antigravity') {
+    antigravityChecks.push(
+      [antigravityHostPath(env), 'regular file'],
+      [antigravityGlobalRulesHostPath(env), 'regular file'],
+      [antigravitySkillsDirHostPath(env, paths), 'directory'],
+    );
+    hostPaths.push(antigravityHooksPath(env));
+  } else if (includesAntigravity && currentLedger.files[antigravityHostPath(env)]) {
+    hostPaths.push(antigravityHooksPath(env));
   }
   for (const [entry, kind] of antigravityChecks) {
     try { checkAntigravityPath(entry, kind); }
@@ -378,17 +352,17 @@ function runUserUninstallLocked(opts: UninstallOptions): UninstallResult {
       return result();
     }
   }
-  if (opts.target === 'antigravity' || opts.target === 'both') {
-    const agentsDir = antigravityAgentsDirHostPath(env, paths);
-    try {
-      checkAntigravityPath(agentsDir, 'directory');
-      const agentRecords = antigravitySeatAgentRecords(agentsDir, records);
-      for (const path of unrecordedAntigravitySeatAgents(agentsDir, agentRecords)) {
-        items.push({ path, action: 'kept', reason: 'no removable core ownership record for this seat agent' });
-      }
-    } catch (error) {
-      items.push({ path: agentsDir, action: 'kept', reason: (error as Error).message });
+  let seatAgents: ReturnType<typeof planAntigravitySeatAgentRetirement> | undefined;
+  if (includesAntigravity) {
+    try { seatAgents = planAntigravitySeatAgentRetirement(env, currentLedger, records); }
+    catch (error) {
+      unresolved(antigravityAgentsDirHostPath(env, paths), (error as Error).message);
+      return result();
     }
+    for (const { path, reason, blocked } of seatAgents.preserved) {
+      items.push({ path, action: blocked ? 'unresolved' : 'kept', reason });
+    }
+    if (seatAgents.rootBlocked) return result();
   }
   if (includeAntigravityMcp) hostPaths.push(antigravityMcpConfigPath(env));
   // The Global Working Rules files go by the ledger too. Two host paths that name one file are one revert.
@@ -471,7 +445,7 @@ function runUserUninstallLocked(opts: UninstallOptions): UninstallResult {
   const isRetiredAgent = retiredAgentRecordCheck(env);
   for (const [key, record] of Object.entries(records) as [string, PathRecord][]) {
     // The host comes from the path as the install named it, so a linked ~/.claude still is `claude`.
-    if (opts.target !== 'both' && record.host !== opts.target) continue;
+    if ((opts.target !== 'both' && record.host !== opts.target) || seatAgents?.records[key]) continue;
     // The user keeps the file; the uninstall only releases the record.
     if (record.kind === 'user_managed') {
       if (opts.target === 'both') { removedSurfaces.add(key); pathReverts.set(key, { path: key, action: 'released' }); }
@@ -503,8 +477,7 @@ function runUserUninstallLocked(opts: UninstallOptions): UninstallResult {
     } catch (error) { unresolved(key, String((error as Error).message)); }
   }
 
-  const reportedKeptAgentDirs = new Set<string>();
-  items.push(...collectKeptAntigravityAgentDirs(currentLedger, removedSurfaces, records, reportedKeptAgentDirs));
+  const revertsSeatAgents = seatAgents?.files.some(entry => entry.action !== 'kept_edited') === true;
 
   if (opts.target === 'both') {
     const path = join(home, '.repo-harness/config.json');
@@ -534,6 +507,10 @@ function runUserUninstallLocked(opts: UninstallOptions): UninstallResult {
     }
   }
 
+  for (const entry of seatAgents?.files ?? []) {
+    if (entry.action === 'kept_edited') items.push(revertItem(entry));
+  }
+
   const statePath = installProfileStatePath(env);
   // A retired state drops every path record that the gate revert leaves (the preserved `bin` entries); a partial run keeps them for a retry or the other host.
   let retireRecords = false;
@@ -541,7 +518,8 @@ function runUserUninstallLocked(opts: UninstallOptions): UninstallResult {
   if (state) {
     const pendingPi = [...piPackages.keys()].filter((source) => !removedPi.has(source));
     if (opts.target === 'both' && !pendingPi.length && !blocking(items)) {
-      change(statePath, null, 'install state retired');
+      // The state and remaining claims go after the seat-agent file operations.
+      remember(statePath);
       retireRecords = true;
     }
   }
@@ -555,6 +533,8 @@ function runUserUninstallLocked(opts: UninstallOptions): UninstallResult {
     items.push({ path: hostConfigPaths(env).ledger, action: 'note', reason: `installer writes outside the declared sets are not verified, and rh claims nothing there: ${UNVERIFIED_INSTALLER_RANGES.join('; ')}` });
   }
 
+  let committed = opts.dryRun === true;
+  let directoriesSettled = committed;
   if (!opts.dryRun) {
     try {
       for (const [path, expected] of originals) {
@@ -564,7 +544,7 @@ function runUserUninstallLocked(opts: UninstallOptions): UninstallResult {
       // A failed Pi entry removal stops before the ownership ledger is written.
       for (const [source, recorded] of piRemovals) removePiPackage(source, recorded, env);
       const surfaces = [...removedSurfaces];
-      if ((surfaces.length || retireRecords) && pathRecordsDigest(selectUninstallRecords(state, readPathRecords(env))) !== recordsDigest) throw new Error(`configuration changed after preview: ${hostConfigPaths(env).ledger}`);
+      if ((surfaces.length || revertsSeatAgents || retireRecords) && pathRecordsDigest(selectUninstallRecords(state, readPathRecords(env))) !== recordsDigest) throw new Error(`configuration changed after preview: ${paths.ledger}`);
       // Hold retired recovery records even if a target disappears between preview and apply.
       const retired = surfaces.filter(key => isRetiredAgent(key, records[key]!));
       const active = surfaces.filter(key => !isRetiredAgent(key, records[key]!));
@@ -572,17 +552,6 @@ function runUserUninstallLocked(opts: UninstallOptions): UninstallResult {
         || (retired.length && !sameRevert(gate.revertPaths(retired, { retire: true }), retired.map(key => pathReverts.get(key)!)))) {
         throw new Error(`configuration changed after preview: ${surfaces.join(', ')}`);
       }
-      for (const key of active) {
-        const record = records[key];
-        if (!record || record.host !== 'antigravity' || record.committed.type !== 'file' || basename(key) !== 'agent.md') continue;
-        const agentDir = dirname(key);
-        if (!reportedKeptAgentDirs.has(agentDir) && findRecordedDirectory(currentLedger.directories, agentDir) !== undefined
-          && lstatSync(agentDir, { throwIfNoEntry: false })?.isDirectory()) {
-          reportedKeptAgentDirs.add(agentDir);
-          items.push({ path: agentDir, action: 'kept', reason: 'agent directory was not removed (extra entries or changed identity); kept' });
-        }
-      }
-      if (retireRecords) writePathRecords(env, {});
       for (const [path, content] of writes) {
         assertConfigurationPath(path, surfaceRoot(path));
         if (path === globalConfigurationPath(env)) {
@@ -622,8 +591,30 @@ function runUserUninstallLocked(opts: UninstallOptions): UninstallResult {
         // Never remove a host root or history tree; only now-empty managed leaf containers.
         if (['skills', 'rules', 'agents'].includes(parent.split('/').at(-1) ?? '') && lstatSync(parent, { throwIfNoEntry: false })?.isDirectory() && readdirSync(parent).length === 0) rmdirSync(parent);
       }
+      const finishUninstall = () => {
+        if (!retireRecords) return;
+        writePathRecords(env, {});
+        assertConfigurationPath(statePath, home);
+        if (existsSync(statePath)) unlinkSync(statePath);
+      };
+      if (seatAgents && revertsSeatAgents) {
+        const plan = seatAgents;
+        const cleanup = withHostConfigTransaction(env, undefined, transaction => {
+          const cleanup = applyAntigravitySeatAgentRetirement(plan, env, transaction);
+          finishUninstall();
+          return cleanup;
+        }, undefined, { runtimeLock: opts.runtimeLock!, snapshotPaths: retireRecords ? [paths.ledger, statePath] : [paths.ledger] });
+        committed = true;
+        cleanup();
+        directoriesSettled = true;
+      } else {
+        finishUninstall();
+        committed = true;
+      }
     } catch (error) { unresolved(home, `uninstall incomplete: ${String((error as Error).message)}`); }
   }
+  if (seatAgents) items.push(...seatAgentUninstallItems(seatAgents, committed, directoriesSettled));
+  if (committed && retireRecords) items.push({ path: statePath, action: 'reverted', reason: 'install state retired' });
   return result();
   function result(): UninstallResult { return uninstallResult(items, opts.dryRun === true); }
 }

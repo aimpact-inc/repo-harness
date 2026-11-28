@@ -1,5 +1,5 @@
 import { createHash } from 'crypto';
-import { prepareInstallSelectionSwitch, versions } from '../../src/cli/installer/install-profile';
+import { prepareInstallSelectionSwitch, versions, withHostConfigTransaction } from '../../src/cli/installer/install-profile';
 import { beforeAll, test, expect } from 'bun:test';
 import { installStateFixturePath, recordLegacyInstallOwnership, recordPluginSelection, seedGlobalPackageFixture, seedPathRecords, withTempHome } from '../helpers/install-ownership';
 import { runInstall } from '../../src/cli/commands/install';
@@ -13,12 +13,13 @@ import { pathRecordHost, pathRecordKey } from '../../src/effects/host-config/pat
 import { hashManagedTree } from '../../src/effects/managed-tree';
 import { appendFileSync, chmodSync, copyFileSync, cpSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, existsSync, readdirSync, symlinkSync, lstatSync } from 'fs';
 import { tmpdir } from 'os';
-import { join, relative } from 'path';
+import { dirname, join, relative } from 'path';
 import { spawnSync } from 'child_process';
 import { runUserUninstall } from '../../src/cli/installer/uninstall';
 import { configurationReceiptPath } from '../../src/cli/installer/configuration-ownership';
 import { migrateCodexConfigRecords, planCodexConfigMigration } from '../../src/cli/installer/codex-config-migration';
 import { requestUserInputFragment } from '../../src/cli/installer/targets/codex';
+import { applyAntigravitySeatAgentRetirement, planAntigravitySeatAgentRetirement } from '../../src/cli/installer/targets/antigravity';
 import { tomlFragment } from '../../src/core/host-config/toml-fragment';
 import { antigravityMcpConfigHostPath, antigravityMcpConfigPath, openHostConfigGate, rollbackHostConfigTransaction } from '../../src/effects/host-config/gate';
 import { hostConfigPathsAt } from '../../src/effects/host-config/store';
@@ -995,9 +996,36 @@ test.skipIf(process.platform === 'win32')('Antigravity uninstall reverts recorde
   writeFileSync(unrecordedSeat, agentBytes);
   writeFileSync(agentBFile, '# user edited rh agent\n');
 
+  const extra = join(agentsDir, 'rh-worker-111111111111', 'agent.md');
+  const absent = join(agentsDir, 'rh-worker-222222222222', 'agent.md');
+  const linked = join(agentsDir, 'rh-worker-333333333333', 'agent.md');
+  openHostConfigGate({ env }).writePaths([extra, absent, linked].map(path => ({
+    path, owner: 'core', entry: { type: 'file', bytes: agentBytes, mode: 0o600 },
+  })));
+  const notes = join(dirname(extra), 'user-notes.md');
+  writeFileSync(notes, '# User notes');
+  rmSync(absent);
+  rmSync(linked);
+  symlinkSync(agentBFile, linked);
+
+  const seatItems = (result: ReturnType<typeof runUserUninstall>) => result.items.filter(item => item.path.startsWith(agentsDir));
+  const preview = runUserUninstall({ target: 'both', env, dryRun: true });
+  expect(existsSync(agentAFile)).toBe(true);
+  expect(ledger(home).paths[absent]).toBeDefined();
   const partial = runUserUninstall({ target: 'both', env });
   expect(partial.status).toBe('partial');
+  expect(seatItems(partial)).toEqual(seatItems(preview));
+  expect(seatItems(preview)).toEqual(expect.arrayContaining([
+    expect.objectContaining({ path: agentADir, action: 'restored' }),
+    expect.objectContaining({ path: dirname(extra), action: 'kept' }),
+    expect.objectContaining({ path: absent, action: 'note' }),
+    expect.objectContaining({ path: linked, action: 'unresolved' }),
+  ]));
   expect(existsSync(agentADir)).toBe(false);
+  expect(existsSync(extra)).toBe(false);
+  expect(readFileSync(notes, 'utf8')).toBe('# User notes');
+  expect(ledger(home).paths[absent]).toBeUndefined();
+  expect(lstatSync(linked).isSymbolicLink()).toBe(true);
   expect(readFileSync(agentBFile, 'utf8')).toBe('# user edited rh agent\n');
   expect(readFileSync(join(userAgent, 'agent.md'), 'utf8')).toBe('# user agent\n');
   expect(readFileSync(unrecordedSeat)).toEqual(agentBytes);
@@ -1026,6 +1054,28 @@ test.skipIf(process.platform === 'win32')('Antigravity uninstall reverts recorde
   expect(withoutAgents.exitCode, withoutAgents.lines.join('\n')).toBe(0);
   expect(lstatSync(agentsDir).isSymbolicLink()).toBe(true);
  });
+});
+
+test.skipIf(process.platform === 'win32')('Antigravity agent retirement keeps the original parent through rollback', () => {
+  fixture((home, env) => {
+    const agentDir = join(home, '.gemini', 'config', 'agents', 'rh-advisor-0123456789ab');
+    const file = join(agentDir, 'agent.md');
+    const bytes = Buffer.from('# Legacy advisor agent');
+    const gate = openHostConfigGate({ env });
+    gate.writePaths([{ path: file, owner: 'core', entry: { type: 'file', bytes, mode: 0o600 } }]);
+    const plan = planAntigravitySeatAgentRetirement(env, ledger(home));
+    const identity = observeEntryIdentity(agentDir);
+    const failure = new Error('later host configuration step failed');
+    expect(() => withHostConfigTransaction(env, undefined, transaction => {
+      applyAntigravitySeatAgentRetirement(plan, env, transaction);
+      expect(existsSync(file)).toBe(false);
+      expect(observeEntryIdentity(agentDir)).toBe(identity);
+      throw failure;
+    })).toThrow(failure);
+    expect(readFileSync(file)).toEqual(bytes);
+    expect(observeEntryIdentity(agentDir)).toBe(identity);
+    expect(ledger(home).directory_identities?.[agentDir]).toBe(identity);
+  });
 });
 
 test.skipIf(process.platform === 'win32')('replacing an rh-created ~/.gemini/config/agents directory with a new empty directory is preserved and reported by Antigravity and full uninstall', () => {
