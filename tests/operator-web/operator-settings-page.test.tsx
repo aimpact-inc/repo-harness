@@ -203,12 +203,12 @@ describe('agents page seats section', () => {
     expect(allow('Edit files').disabled).toBe(true);
     expect(allow('GitHub writes').getAttribute('aria-checked')).toBe('true');
     expect(allow('GitHub writes').disabled).toBe(false);
-    expect(levels()).toEqual(['instructions_only', 'instructions_only', 'instructions_only', 'instructions_only']);
+    expect(levels()).toEqual(['instructions_only', 'instructions_only', 'common_commands', 'instructions_only']);
     await click(allow('GitHub writes'));
     expect(allow('GitHub writes').getAttribute('aria-checked')).toBe('false');
     // A writable worker keeps edit on without GitHub writes too: the launch refuses a read-only agy worker.
     expect(allow('Edit files').disabled).toBe(true);
-    expect(levels()).toEqual(['instructions_only', 'instructions_only', 'instructions_only', 'common_commands', 'instructions_only']);
+    expect(levels()).toEqual(['instructions_only', 'instructions_only', 'common_commands', 'common_commands', 'instructions_only']);
     await click(seatsSave());
     expect(posts[1]?.seats.worker).toEqual({ runtime: 'agy', model: 'gemini-4-neon-high', effort: null, advisor_model: null, fleet: [], tools: ['edit', 'net', 'read', 'shell'] });
 
