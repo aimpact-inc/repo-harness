@@ -66,7 +66,8 @@ export function useAntigravityAcp(read: AntigravityAcpReader, write: Antigravity
   const [writeState, setWriteState] = useState<{ operation: Action['operation']; answer: ActionAnswer | null } | null>(null);
   const activeRead = useRef<AbortController | null>(null);
   const writing = useRef(false);
-  const requestIds = useRef(new Map<string, string>());
+  const permissionRequestIds = useRef(new Map<string, string>());
+  const installAndLoginRequestIds = useRef(new Map<string, string>());
   const recheck = useCallback(() => refresh(count => count + 1), []);
 
   useEffect(() => {
@@ -92,9 +93,10 @@ export function useAntigravityAcp(read: AntigravityAcpReader, write: Antigravity
     if (writing.current || reloadRequired) return false;
     writing.current = true;
     const { operation } = action;
+    const pendingIds = operation === 'permissions' ? permissionRequestIds.current : installAndLoginRequestIds.current;
     const key = operation === 'permissions' ? action.mode : operation;
-    const request_id = requestIds.current.get(key) ?? crypto.randomUUID();
-    requestIds.current.set(key, request_id);
+    const request_id = pendingIds.get(key) ?? crypto.randomUUID();
+    pendingIds.set(key, request_id);
     setWriteState({ operation, answer: null });
     let answer: ActionAnswer;
     try {
@@ -110,7 +112,9 @@ export function useAntigravityAcp(read: AntigravityAcpReader, write: Antigravity
     // Keep the ID when the service could have acted or explicitly asks for the same ID.
     const keepId = answer.state === 'unreachable' || answer.state === 'unreadable'
       || (answer.state === 'refused' && RETRY_SAME_REQUEST.has(answer.error.code));
-    if (!keepId) requestIds.current.delete(key);
+    // A successful permission save supersedes every earlier pending choice.
+    if (operation === 'permissions' && answer.state === 'ok') pendingIds.clear();
+    else if (!keepId) pendingIds.delete(key);
     setWriteState({ operation, answer });
     if (answer.state === 'ok' && 'status' in answer.value) {
       // A GET that started before the write finished may contain the previous settings.

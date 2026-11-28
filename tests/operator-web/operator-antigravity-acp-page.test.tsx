@@ -215,6 +215,33 @@ test('renders authenticated models and saves permission mode without accepting a
   expect(section('permission').textContent).toContain('Other modes may pause Antigravity ACP for permission prompts.');
 });
 
+test('sends a new permission request when a successful save supersedes a lost reply', async () => {
+  let current = installed;
+  const requests: Array<{ request_id: string; mode: AntigravityAcpPermissionMode }> = [];
+  const recorded = new Map<string, AntigravityAcpStatusV1>();
+  serve((path, init) => {
+    if (path === PATH) return json(current);
+    expect(path).toBe(`${PATH}/permissions`);
+    const request = JSON.parse(String(init?.body)) as typeof requests[number];
+    requests.push(request);
+    const replay = recorded.get(request.request_id);
+    if (replay) return json({ status: replay });
+    current = { ...current, permission_mode: { ...current.permission_mode, configured: request.mode, effective: request.mode } };
+    recorded.set(request.request_id, current);
+    if (requests.length === 1) throw new Error('Connection lost after the save');
+    return json({ status: current });
+  });
+  await mount();
+  await saveMode('auto_edit');
+  expect(section('permission').textContent).toContain('No reply from the operator service.');
+  await saveMode('default');
+  expect(permission().value).toBe('default');
+  await saveMode('auto_edit');
+  expect(requests.map(request => request.mode)).toEqual(['auto_edit', 'default', 'auto_edit']);
+  expect(requests[2]?.request_id).not.toBe(requests[0]?.request_id);
+  expect(permission().value).toBe('auto_edit');
+});
+
 test('rejects undeclared response fields at the client boundary', async () => {
   const signal = new AbortController().signal;
   serve(path => path === PATH ? json({ ...installed, extra: true }) : json({ launched: true, terminal: 't12', command: ANTIGRAVITY_ACP_LOGIN_COMMAND, extra: true }));
