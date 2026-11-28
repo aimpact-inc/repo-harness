@@ -10,6 +10,7 @@ import { payloadString, type HookPayload } from './hook-input';
 const BLOCKING_QUESTION_TOOLS: ReadonlySet<string> = new Set([
   'AskUserQuestion',
   'ask_user_question',
+  'ask_question',
 ]);
 
 export const ORCHESTRATOR_QUESTION_DENIAL =

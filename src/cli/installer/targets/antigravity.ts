@@ -13,12 +13,14 @@ import type { PluginId, SurfaceOwner } from '../../../core/skill-surface/plugin-
 import {
   ANTIGRAVITY_HOOK_SELECTOR,
   AntigravityHooksPathError,
+  antigravityAgentsDirHostPath,
   antigravityGlobalRulesHostPath,
   antigravityGlobalRulesPath,
   antigravityHooksPath,
   antigravityHostPath,
   antigravitySkillsDirHostPath,
   checkAntigravityPath,
+  checkAntigravityRecordPath,
   decode,
   openHostConfigGate,
   ownsPathEntry,
@@ -26,6 +28,7 @@ import {
   resolveUserConfigFile,
   type HostConfigFileChange,
   type HostConfigPathWrite,
+  type HostConfigRevertEntry,
 } from '../../../effects/host-config/gate';
 import { antigravityDirMatches, partitionPathRecords, pathRecordKey } from '../../../effects/host-config/path-records';
 import { hostConfigPaths, observeFile, readLedger, readProjectedLedger } from '../../../effects/host-config/store';
@@ -40,7 +43,7 @@ import {
   inspectGlobalContext,
   preflightGlobalContextRefresh,
 } from '../global-context';
-import { defaultPluginSelection, readInstallState } from '../install-profile';
+import { antigravitySeatAgentRecords, defaultPluginSelection, readInstallState, unrecordedAntigravitySeatAgents } from '../install-profile';
 import { installStatePendingMigration, planInstallStateMigration } from '../install-state-migration';
 import { enabledPlugins } from '../install-state';
 import { buildAntigravityHooks } from '../managed-entries';
@@ -538,6 +541,53 @@ export function planAntigravitySkills(
   return { projections, writes, retiredKeys, actions, refusals: plannedWrites.refusals };
 }
 
+function keptAgent(path: string, reason: string): WriteResult['files'][number] {
+  return { path, action: 'kept', detail: `${path}: ${reason}` };
+}
+
+function planSeatAgentRetirement(env: NodeJS.ProcessEnv, preview: boolean) {
+  const paths = hostConfigPaths(env);
+  const agentsDir = antigravityAgentsDirHostPath(env, paths);
+  const reverts: HostConfigRevertEntry[] = [];
+  const kept: WriteResult['files'] = [];
+  const keep = (path: string, reason: string) => kept.push(keptAgent(path, reason));
+  try { checkAntigravityPath(agentsDir, 'directory'); }
+  catch (error) {
+    if (!(error instanceof AntigravityHooksPathError)) throw error;
+    keep(agentsDir, error.message);
+    return { reverts, kept };
+  }
+  const ledger = (preview ? readProjectedLedger : readLedger)(paths);
+  const records = antigravitySeatAgentRecords(agentsDir, ledger.paths);
+  for (const path of unrecordedAntigravitySeatAgents(agentsDir, records)) keep(path, 'no removable core ownership record for this seat agent');
+  for (const [path, record] of Object.entries(records)) {
+    try { checkAntigravityRecordPath(path, env, paths); }
+    catch (error) {
+      if (!(error instanceof AntigravityHooksPathError)) throw error;
+      keep(path, error.message);
+      continue;
+    }
+    const revert = planPathRevertEntry(paths, path, record);
+    if (revert.action === 'kept_edited') keep(path, revert.code ?? 'seat agent has user edits');
+    else reverts.push(revert);
+  }
+  return { reverts, kept };
+}
+
+function seatAgentRetirementResults(entries: readonly HostConfigRevertEntry[]): WriteResult['files'] {
+  const files: WriteResult['files'] = [];
+  for (const entry of entries) {
+    if (entry.action === 'kept_edited') {
+      files.push(keptAgent(entry.path, entry.code ?? 'seat agent has user edits'));
+      continue;
+    }
+    if (entry.action === 'removed') files.push({ path: entry.path, action: 'removed' });
+    const dir = dirname(entry.path);
+    if (lstatSync(dir, { throwIfNoEntry: false })) files.push(keptAgent(dir, 'agent directory holds other entries or its ownership is unproved'));
+  }
+  return files;
+}
+
 export const antigravityTarget: AgentTarget<'antigravity'> = {
   id: 'antigravity',
   displayName: 'Antigravity',
@@ -566,10 +616,15 @@ export const antigravityTarget: AgentTarget<'antigravity'> = {
   hostConfigPathPreview(_location, opts, env = process.env) {
     if (process.platform === 'win32') throw new Error(ANTIGRAVITY_WINDOWS_UNSUPPORTED);
     const plan = planAntigravitySkills(env, opts, true);
+    const retirements = opts.updateMode ? planSeatAgentRetirement(env, true).reverts : [];
     return {
-      items: plan.actions
-        .filter((item): item is AntigravitySkillAction & { action: 'create' | 'update' | 'remove' } => item.action !== 'unchanged')
-        .map((item) => ({ path: item.path, selector: 'symlink', action: item.action })),
+      items: [
+        ...plan.actions
+          .filter((item): item is AntigravitySkillAction & { action: 'create' | 'update' | 'remove' } => item.action !== 'unchanged')
+          .map((item) => ({ path: item.path, selector: 'symlink', action: item.action })),
+        ...retirements.filter(entry => entry.action === 'removed')
+          .map(entry => ({ path: entry.path, selector: 'agent.md', action: 'remove' as const })),
+      ],
       refusals: plan.refusals.map((error) => error.message),
     };
   },
@@ -583,7 +638,7 @@ export const antigravityTarget: AgentTarget<'antigravity'> = {
     const hasHooks = updateMode ? recordedAntigravityHooks(env, false) : true;
     const runHooks = opts.hooks !== false && hasHooks;
 
-    // Preflight all three surfaces (hooks, global rules, skills) before writing any of them.
+    // Preflight all surfaces before writing any of them.
     const hooksInfo = runHooks ? readHooks(env) : null;
     const builtHookChange = hooksInfo ? hookChange(hooksInfo.path, hooksInfo.content, env) : null;
     const rulesPlan = planAntigravityRules(env, opts, false);
@@ -591,7 +646,8 @@ export const antigravityTarget: AgentTarget<'antigravity'> = {
     if (skillPlan.refusals.length > 0) throw skillPlan.refusals[0]!;
 
     const gate = openHostConfigGate({ env });
-    const files: WriteResult['files'] = [];
+    const seatAgents = updateMode ? planSeatAgentRetirement(env, false) : null;
+    const files: WriteResult['files'] = seatAgents?.kept ?? [];
 
     if (hooksInfo && builtHookChange) {
       const hookResult = gate.apply([builtHookChange]);
@@ -630,6 +686,11 @@ export const antigravityTarget: AgentTarget<'antigravity'> = {
       for (const entry of retired) {
         if (entry.action === 'removed') files.push({ path: entry.path, action: 'removed' });
       }
+    }
+
+    if (seatAgents?.reverts.length) {
+      const retired = gate.revertPaths(seatAgents.reverts.map(entry => entry.path), { transaction: opts.transaction });
+      files.push(...seatAgentRetirementResults(retired));
     }
 
     return { files };

@@ -19,6 +19,7 @@ import { join } from 'path';
 import { resolveCompatibleNodeRuntime } from '../src/effects/architecture/archctx-provider';
 import { ANTIGRAVITY_GUARD_DENIAL, HOST_ADAPTERS } from '../src/cli/hook/host-adapter';
 import { runHook } from '../src/cli/hook/runtime';
+import { agySeatBrief } from '../src/core/board/seat-launch';
 import { buildTaskMessageEvent } from '../src/core/fleet/admitted-task-message';
 import { sendTaskMessage } from '../src/effects/fleet/task-inbox';
 
@@ -325,6 +326,31 @@ describe('host envelopes on the real hook entry (#678)', () => {
       expect(JSON.parse(first.stdout)).toEqual({ injectSteps: [{ systemMessage: { systemMessage: expect.stringContaining('[Archimap]') } }] });
       expect(telemetry(root).at(-1)).toMatchObject({ host: 'antigravity', event: 'UserPromptSubmit', session_id: 'agy-3409' });
       expect(invoke(1).stdout).not.toContain('[Archimap]');
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('Antigravity SessionStart injects the shared brief only for a valid seat and tool list', () => {
+    const root = fixture();
+    try {
+      const input = { cwd: root, conversationId: 'agy-seat' };
+      const tools = ['gh', 'net', 'read', 'shell'] as const;
+      const wanted = agySeatBrief('advisor', { runtime: 'agy', model: null, effort: null, advisor_model: null, tools, fleet: [] });
+      const run = (extraEnv: NodeJS.ProcessEnv) => {
+        const start = host(root, 'antigravity', 'SessionStart', 'default', input, extraEnv);
+        expect([start.status, start.stderr]).toEqual([0, '']);
+        return JSON.parse(start.stdout).injectSteps[0].systemMessage.systemMessage as string;
+      };
+      const seat = { REPO_HARNESS_SEAT: 'advisor', REPO_HARNESS_SEAT_TOOLS: tools.join(',') };
+      expect(run(seat)).toContain(wanted);
+      const nonSeat = run({ REPO_HARNESS_SEAT_TOOLS: tools.join(',') });
+      expect(nonSeat).toContain('[EditGuardScope]');
+      expect(nonSeat).not.toContain('You are the advisor seat.');
+      for (const invalid of [{ ...seat, REPO_HARNESS_SEAT: 'gatekeeper-fallback' }, { ...seat, REPO_HARNESS_SEAT_TOOLS: 'read, gh' }]) {
+        const context = run(invalid);
+        expect(context).toContain('[SeatBrief]');
+        expect(context).not.toContain('You are the advisor seat.');
+        expect(context).not.toContain('Perform a read-only review');
+      }
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 

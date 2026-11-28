@@ -53,7 +53,7 @@ describe('typed hook route registry', () => {
     expect(routeSupportsHost(getRoute('PreToolUse', 'question')!, 'claude')).toBe(true);
     expect(routeSupportsHost(getRoute('PreToolUse', 'question')!, 'pi')).toBe(true);
     expect(routeSupportsHost(getRoute('PreToolUse', 'question')!, 'codex')).toBe(false);
-    expect(routeSupportsHost(getRoute('PreToolUse', 'question')!, 'antigravity')).toBe(false);
+    expect(routeSupportsHost(getRoute('PreToolUse', 'question')!, 'antigravity')).toBe(true);
   });
 
   test('matcher partitions remain disjoint', () => {

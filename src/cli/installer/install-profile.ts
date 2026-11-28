@@ -423,6 +423,33 @@ export function installProfileHostMutationPaths(env: NodeJS.ProcessEnv = process
   return [...new Set(paths)];
 }
 
+function isAntigravitySeatAgentRecord(agentsDir: string, key: string, record: PathRecord): boolean {
+  const agentDir = dirname(key);
+  return record.host === 'antigravity' && record.owner === 'core' && record.kind === 'created'
+    && record.committed.type === 'file' && record.link_target === undefined
+    && basename(key) === 'agent.md' && AGY_SEAT_AGENT_DIR_PATTERN.test(basename(agentDir))
+    && antigravityDirMatches(agentsDir, dirname(agentDir));
+}
+
+export function antigravitySeatAgentRecords(agentsDir: string, records: PathRecords): PathRecords {
+  return Object.fromEntries(Object.entries(records).filter(([key, record]) => isAntigravitySeatAgentRecord(agentsDir, key, record)));
+}
+
+/** List legacy-looking agents without removal authority. Call after checking the agents root. */
+export function unrecordedAntigravitySeatAgents(agentsDir: string, records: PathRecords): string[] {
+  if (!lstatSync(agentsDir, { throwIfNoEntry: false })) return [];
+  const recorded = new Set(Object.keys(records).map(key => basename(dirname(key))));
+  const kept: string[] = [];
+  for (const entry of readdirSync(agentsDir, { withFileTypes: true })) {
+    if (!AGY_SEAT_AGENT_DIR_PATTERN.test(entry.name) || recorded.has(entry.name)) continue;
+    const dir = join(agentsDir, entry.name);
+    const file = join(dir, 'agent.md');
+    if (entry.isSymbolicLink()) kept.push(dir);
+    else if (entry.isDirectory() && lstatSync(file, { throwIfNoEntry: false })) kept.push(file);
+  }
+  return kept;
+}
+
 /**
  * The install surfaces that a path record may name: the host mutation paths,
  * a repo-harness-* facade in a host skill root, and the exact retired fleet
@@ -458,12 +485,7 @@ export function supportedPathRecord(env: NodeJS.ProcessEnv): (key: string, recor
       if (antigravityDirMatches(skills, dirname(key))) {
         return antigravitySkillNames.has(name) || name.startsWith(FACADE_NAME_PREFIX);
       }
-      const agentDir = dirname(key);
-      return name === 'agent.md'
-        && AGY_SEAT_AGENT_DIR_PATTERN.test(basename(agentDir))
-        && antigravityDirMatches(agents, dirname(agentDir))
-        && record.owner === 'core'
-        && record.committed.type === 'file';
+      return isAntigravitySeatAgentRecord(agents, key, record);
     }
     return record.kind === 'user_managed'
       ? fleet.has(key)

@@ -6,6 +6,7 @@ import { shellQuote } from '../../core/shell-quote';
 import { ANTIGRAVITY_BRAIN_ROOTS } from '../../effects/board/antigravity-transcript';
 import { HookPayloadError, parseHookPayload, payloadValue, type HookPayload } from './hook-input';
 import { HOST_RENDERERS, type HookOutcome, type HostOutput } from './hook-protocol';
+import { ORCHESTRATOR_QUESTION_DENIAL } from './question-guard';
 import type { HookEvent, Route, RouteHost, RouteId } from './route-registry';
 
 interface HostCapabilities {
@@ -37,6 +38,7 @@ export { ANTIGRAVITY_BRAIN_ROOTS };
 const ANTIGRAVITY_TOOLS = {
   bash: { run_command: 'Bash' },
   edit: { write_file: 'Write', edit_file: 'Edit' },
+  question: { ask_question: 'ask_question' },
 } as const;
 
 type AntigravityGuardRoute = keyof typeof ANTIGRAVITY_TOOLS;
@@ -74,6 +76,9 @@ function decodeAntigravity(input: string | Buffer | undefined, tuple: Pick<Route
       const path = payloadValue(wire, 'toolCall.args.Path');
       if (typeof path !== 'string' || !isAbsolute(path) || path.includes('\0')) throw new AntigravityToolInputError(tool);
       return { ...payload, tool_name: ANTIGRAVITY_TOOLS.edit[tool], tool_input: { file_path: path } };
+    }
+    if (tuple.routeId === 'question' && tool === 'ask_question') {
+      return { ...payload, tool_name: ANTIGRAVITY_TOOLS.question[tool] };
     }
     throw new HookPayloadError('tool does not match the route');
   }
@@ -151,12 +156,12 @@ function renderAntigravity(outcome: HookOutcome): ReturnType<HostAdapter['render
     return { stdout: '', stderr: 'repo-harness-hook: invalid Antigravity route\n', exitCode: outcome.exitCode };
   }
   if (isAntigravityGuard(outcome)) {
-    if (outcome.reason === 'invalid-payload' && outcome.permission?.decision === 'deny') {
+    if ((outcome.reason === 'invalid-payload' || outcome.reason === 'seat-edit-scope') && outcome.permission?.decision === 'deny') {
       return emit({ decision: 'deny', reason: outcome.permission.reason });
     }
     // agy 1.5.16 auto-approves force_ask without a prompt in always-proceed and auto file-write modes, so ask also denies.
     if (outcome.reason === 'blocked' || outcome.permission?.decision === 'deny' || outcome.permission?.decision === 'ask') {
-      return emit({ decision: 'deny', reason: ANTIGRAVITY_GUARD_DENIAL });
+      return emit({ decision: 'deny', reason: outcome.routeId === 'question' ? ORCHESTRATOR_QUESTION_DENIAL : ANTIGRAVITY_GUARD_DENIAL });
     }
     if (outcome.exitCode !== 0) return emit({ decision: 'deny', reason: `rh hook failed: ${outcome.routeId}; the call is refused` });
   }

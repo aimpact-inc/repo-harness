@@ -110,7 +110,7 @@ export const ROUTES: readonly Route[] = Object.freeze([
     event: 'PreToolUse' as const,
     routeId: 'question' as const,
     matcher: 'AskUserQuestion',
-    hosts: Object.freeze(['claude', 'pi'] as const),
+    hosts: Object.freeze(['claude', 'pi', 'antigravity'] as const),
     handler: 'question-guard',
   }),
   Object.freeze({

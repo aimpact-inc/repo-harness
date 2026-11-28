@@ -77,16 +77,19 @@ describe("Hook contracts", () => {
 
   test('Antigravity exposes explicit tuples and matches only the agreed guarded tools', () => {
     expect(routesForHost('antigravity').map(({ event, routeId }) => [event, routeId])).toEqual([
-      ['SessionStart', 'default'], ['PreToolUse', 'edit'], ['PreToolUse', 'bash'], ['UserPromptSubmit', 'inbox'], ['Stop', 'default'],
+      ['SessionStart', 'default'], ['PreToolUse', 'edit'], ['PreToolUse', 'bash'], ['PreToolUse', 'question'],
+      ['UserPromptSubmit', 'inbox'], ['Stop', 'default'],
     ]);
     expect(antigravityHookMatcher('bash')).toBe('run_command');
     expect(antigravityHookMatcher('edit')).toBe('write_file|edit_file');
+    expect(antigravityHookMatcher('question')).toBe('ask_question');
   });
 
   test('Antigravity bootstrap retains only the hook environment allowlist', () => {
     const allowed = {
       HOME: '/scratch/home', PATH: '/scratch/bin', TMPDIR: '/scratch/tmp', BUN_INSTALL: '/scratch/bun',
       HOOK_HOST: 'antigravity', REPO_HARNESS_SEAT: 'advisor', REPO_HARNESS_SEAT_REPOSITORY: '1',
+      REPO_HARNESS_SEAT_TOOLS: 'edit,net,read,shell', REPO_HARNESS_SEAT_EDIT_SCOPE: 'tmp_only',
     };
     expect(antigravityEnvironment({
       ...allowed, HOOK_REPO_ROOT: '/other', REPO_HARNESS_HOME: '/other', AMBIENT_SECRET: 'fake',

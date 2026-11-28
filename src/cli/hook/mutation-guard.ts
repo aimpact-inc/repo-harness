@@ -7,7 +7,9 @@
  */
 
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, realpathSync, writeFileSync } from 'fs';
-import { dirname, isAbsolute, join, posix, sep, win32 } from 'path';
+import { basename, dirname, isAbsolute, join, posix, sep, win32 } from 'path';
+import { tmpdir } from 'os';
+import { isPathInside } from '../../effects/path-containment';
 import { assertSafeRepoWritePath } from '../../effects/hook-state-file';
 import { canonicalRepoRelativePath, repoPath } from '../../effects/state/collect-state-inputs';
 import { parseStatusZ, splitNul } from '../../effects/review/diff-fingerprint';
@@ -20,7 +22,8 @@ import type { Denial } from './guard-denial';
 import type { HookPermission } from './handler-contract';
 import { ANTIGRAVITY_GUARD_DENIAL, HOST_ADAPTERS } from './host-adapter';
 import { payloadString, type HookIdentity, type HookPayload } from './hook-input';
-import { writeTargetDenial, type TargetKind, type WriteTarget } from './safety-hook';
+import { writeTargetDenial, type TargetKind } from './safety-hook';
+import { writeThroughPath } from './shell-words';
 import { gitExecFileSync } from '../../effects/git/runner';
 import { replaceSecrets } from '../../core/security/secret-patterns';
 
@@ -36,6 +39,7 @@ export interface MutationGuardResult {
   readonly stdout: string;
   readonly stderr: string;
   readonly permission?: HookPermission;
+  readonly reason?: string;
 }
 
 /**
@@ -58,6 +62,33 @@ const EDIT_SCOPE_DENIAL: Denial = {
 
 interface EditTarget { readonly kind: TargetKind; readonly raw: string }
 
+function inGitDirectory(path: string): boolean {
+  const has = (dir: string, name: string) => lstatSync(join(dir, name), { throwIfNoEntry: false }) !== undefined;
+  for (let dir = dirname(path); ; dir = dirname(dir)) {
+    // A worktree uses a .git file. Bare repositories and linked-worktree metadata have a Git directory here.
+    if (has(dir, '.git') || (has(dir, 'HEAD') && (has(dir, 'commondir') || (has(dir, 'objects') && has(dir, 'refs'))))) return true;
+    if (dirname(dir) === dir) return false;
+  }
+}
+
+function seatEditScopeDenial(scope: string | undefined, writes: readonly { readonly path: string }[]): string | null {
+  if (!scope || scope === 'workspace') return null;
+  if (scope === 'none') return 'rh hook: the seat edit scope forbids file edits';
+  if (scope !== 'tmp_only') return 'rh hook: invalid REPO_HARNESS_SEAT_EDIT_SCOPE';
+  const roots = [...new Set([tmpdir(), '/tmp'])].flatMap(root =>
+    lstatSync(root, { throwIfNoEntry: false }) ? [realpathSync(root)] : []);
+  const allowed = (path: string) => roots.some(root => path !== root && isPathInside(root, path)) && !inGitDirectory(path);
+  for (const write of writes) {
+    const destination = writeThroughPath(write.path);
+    // A tool can also replace the final link itself when it saves a file.
+    const entry = join(writeThroughPath(dirname(write.path)), basename(write.path));
+    if (!allowed(destination) || (entry !== destination && !allowed(entry))) {
+      return 'rh hook: the seat edit scope allows only temporary paths outside Git repositories';
+    }
+  }
+  return null;
+}
+
 export function runMutationGuard(opts: MutationGuardInput): MutationGuardResult {
   const { repoRoot, payload } = opts;
   const command = payloadString(payload, 'tool_input.command');
@@ -66,8 +97,16 @@ export function runMutationGuard(opts: MutationGuardInput): MutationGuardResult 
   const targets: readonly EditTarget[] = command ? extractApplyPatchTargets(command) : (filePath ? [{ kind: 'overwrite', raw: filePath }] : []);
   if (targets.length === 0) return runMutationDenial(opts, command ? APPLY_PATCH_SCOPE_DENIAL : EDIT_SCOPE_DENIAL);
   // The path keeps its `..` parts: the kernel follows each link before the `..` after it.
-  const writes: WriteTarget[] = targets.map(({ kind, raw }) => ({ kind, via: command ? 'apply_patch' : 'the edit', spelled: raw, path: isAbsolute(raw) ? raw : `${repoRoot}${sep}${raw}` }));
+  const writes = targets.map(({ kind, raw }) => ({ kind, via: command ? 'apply_patch' : 'the edit', spelled: raw, path: isAbsolute(raw) ? raw : `${repoRoot}${sep}${raw}` }));
   const userStep = (path: string) => `the user can edit ${path} themselves`;
+  if (opts.identity.host === 'antigravity') {
+    const reason = seatEditScopeDenial(opts.env.REPO_HARNESS_SEAT_EDIT_SCOPE, writes);
+    if (reason) return {
+      ...deny(repoRoot, { guard: 'SeatEditScopeGuard', reason, fix: 'Use a path and tool allowed for this seat.' }, opts.identity.runId),
+      reason: 'seat-edit-scope',
+      permission: { decision: 'deny', reason },
+    };
+  }
   const denial = writeTargetDenial(writes, { repoRoot, env: opts.env, host: opts.identity.host }, userStep);
   if (denial) return runMutationDenial(opts, denial);
   return { exitCode: 0, stdout: capabilityOwnerLines(repoRoot, targets.map(({ raw }) => normalizeFilePath(repoRoot, raw))), stderr: '' };

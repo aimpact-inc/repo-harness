@@ -9,7 +9,7 @@ import { isPathInside } from '../../effects/path-containment';
 import { piPackageEntry, piPackageRemoval, recordedPiPackages, removePiPackage } from './pi-package';
 import { globalContextPath, globalRuntimeContextHosts, inspectUnrecordedGlobalRules, previewGlobalRulesAdoptedRevert, type GlobalContextHost } from './global-context';
 import { legacyRepositoryExcludesPath } from './repository-excludes';
-import { isHistoricalRetiredAgentRecord, readInstallState, retiredAgentRecordCheck } from './install-profile';
+import { antigravitySeatAgentRecords, isHistoricalRetiredAgentRecord, readInstallState, retiredAgentRecordCheck, unrecordedAntigravitySeatAgents } from './install-profile';
 import { installStatePendingMigration, migrateInstallState, planInstallStateMigration } from './install-state-migration';
 import type { PathRecord } from '../../core/host-config/types';
 import { antigravityDirMatches, partitionPathRecords, pathRecordRoot, pathRecordsDigest, readPathRecords, writePathRecords, type PathRecords } from '../../effects/host-config/path-records';
@@ -376,6 +376,18 @@ function runUserUninstallLocked(opts: UninstallOptions): UninstallResult {
     catch (error) {
       unresolved(entry, String((error as Error).message));
       return result();
+    }
+  }
+  if (opts.target === 'antigravity' || opts.target === 'both') {
+    const agentsDir = antigravityAgentsDirHostPath(env, paths);
+    try {
+      checkAntigravityPath(agentsDir, 'directory');
+      const agentRecords = antigravitySeatAgentRecords(agentsDir, records);
+      for (const path of unrecordedAntigravitySeatAgents(agentsDir, agentRecords)) {
+        items.push({ path, action: 'kept', reason: 'no removable core ownership record for this seat agent' });
+      }
+    } catch (error) {
+      items.push({ path: agentsDir, action: 'kept', reason: (error as Error).message });
     }
   }
   if (includeAntigravityMcp) hostPaths.push(antigravityMcpConfigPath(env));

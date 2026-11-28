@@ -989,6 +989,10 @@ test.skipIf(process.platform === 'win32')('Antigravity uninstall reverts recorde
   const userAgent = join(agentsDir, 'my-custom-agent');
   mkdirSync(userAgent, { recursive: true });
   writeFileSync(join(userAgent, 'agent.md'), '# user agent\n');
+  const unrecordedSeatDir = join(agentsDir, 'rh-worker-0123456789ab');
+  const unrecordedSeat = join(unrecordedSeatDir, 'agent.md');
+  mkdirSync(unrecordedSeatDir);
+  writeFileSync(unrecordedSeat, agentBytes);
   writeFileSync(agentBFile, '# user edited rh agent\n');
 
   const partial = runUserUninstall({ target: 'both', env });
@@ -996,6 +1000,8 @@ test.skipIf(process.platform === 'win32')('Antigravity uninstall reverts recorde
   expect(existsSync(agentADir)).toBe(false);
   expect(readFileSync(agentBFile, 'utf8')).toBe('# user edited rh agent\n');
   expect(readFileSync(join(userAgent, 'agent.md'), 'utf8')).toBe('# user agent\n');
+  expect(readFileSync(unrecordedSeat)).toEqual(agentBytes);
+  expect(partial.items).toContainEqual(expect.objectContaining({ path: unrecordedSeat, action: 'kept' }));
   expect(lstatSync(agentsDir).isDirectory()).toBe(true);
   expect(lstatSync(configDir).isDirectory()).toBe(true);
 

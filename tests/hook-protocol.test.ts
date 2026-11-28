@@ -13,6 +13,7 @@ import { join } from "path";
 import { spawnSync } from "child_process";
 import { runMutationGuard } from "../src/cli/hook/mutation-guard";
 import { renderAntigravityHookCommand } from "../src/cli/hook/host-adapter";
+import { ORCHESTRATOR_QUESTION_DENIAL } from "../src/cli/hook/question-guard";
 import type { HookEvent, RouteId } from "../src/cli/hook/route-registry";
 import { hookIdentity } from "./helpers/hook-identity";
 import { tmpWorkspace } from "./helpers/repo-fixture";
@@ -324,6 +325,52 @@ describe.skipIf(process.platform === 'win32')('Antigravity hook protocol', () =>
     for (const name of ['write_file', 'edit_file']) {
       const toolCall = { name, args: { Path: '/etc/hosts' } };
       expectAntigravityDeny(f.run('PreToolUse', 'edit', { cwd: f.cwd, toolCall }), GUARD_DENIAL);
+    }
+  }));
+
+  test('Antigravity seat edit scopes restrict both file tools to allowed paths', () => withAntigravityFixture(f => {
+    const scratch = join(f.root, 'note.md');
+    const scratchLink = join(f.root, 'note-link');
+    const repoLink = join(f.root, 'repo-link');
+    const outsideLink = join(f.root, 'outside-link');
+    const worktree = join(f.root, 'worktree');
+    const bare = join(f.root, 'bare.git');
+    const repoFileLink = join(f.repo, 'scratch-link');
+    initGitRepo(f.repo);
+    const added = spawnSync('git', ['-C', f.repo, 'worktree', 'add', '--detach', worktree], { encoding: 'utf8' });
+    expect(added.status, added.stderr).toBe(0);
+    const bareInit = spawnSync('git', ['init', '--bare', bare], { encoding: 'utf8' });
+    expect(bareInit.status, bareInit.stderr).toBe(0);
+    writeFileSync(scratch, 'scratch');
+    symlinkSync(scratch, scratchLink);
+    symlinkSync(scratch, repoFileLink);
+    symlinkSync(f.repo, repoLink);
+    symlinkSync('/etc', outsideLink);
+    const run = (name: string, Path: string, scope: string) => f.run('PreToolUse', 'edit', {
+      cwd: f.cwd, toolCall: { name, args: { Path } },
+    }, [`REPO_HARNESS_SEAT_EDIT_SCOPE=${scope}`]);
+    for (const name of ['write_file', 'edit_file']) {
+      expectAntigravityDeny(run(name, scratch, 'none'), 'rh hook: the seat edit scope forbids file edits');
+      const allowed = run(name, scratchLink, 'tmp_only');
+      expect([allowed.status, allowed.stdout, allowed.stderr]).toEqual([0, '', '']);
+    }
+    const refused = [join(repoLink, 'new/note.md'), repoFileLink, join(worktree, 'note.md'), join(bare, 'config'), join(outsideLink, 'new/note.md')];
+    for (const Path of refused) {
+      expectAntigravityDeny(run('write_file', Path, 'tmp_only'), 'rh hook: the seat edit scope allows only temporary paths outside Git repositories');
+    }
+    expectAntigravityDeny(run('write_file', scratch, 'unknown'), 'rh hook: invalid REPO_HARNESS_SEAT_EDIT_SCOPE');
+    const workspace = run('write_file', join(f.repo, 'tracked.txt'), 'workspace');
+    expect([workspace.status, workspace.stdout, workspace.stderr]).toEqual([0, '', '']);
+    expectAntigravityDeny(run('write_file', '/etc/hosts', 'workspace'), GUARD_DENIAL);
+  }));
+
+  test('Antigravity question modals are denied only for the orchestrator seat', () => withAntigravityFixture(f => {
+    const input = { cwd: f.cwd, toolCall: { name: 'ask_question', args: {} } };
+    const run = (seat?: string) => f.run('PreToolUse', 'question', input, seat ? [`REPO_HARNESS_SEAT=${seat}`] : []);
+    expectAntigravityDeny(run('orchestrator'), ORCHESTRATOR_QUESTION_DENIAL);
+    for (const seat of [undefined, 'worker']) {
+      const allowed = run(seat);
+      expect([allowed.status, allowed.stdout, allowed.stderr]).toEqual([0, '', '']);
     }
   }));
 
