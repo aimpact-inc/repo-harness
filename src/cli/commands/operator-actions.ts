@@ -16,7 +16,8 @@ import { antigravityGlobalRulesPath, resolveUserConfigFile } from '../../effects
 import { OperatorWriteRefusal } from '../../effects/operator/write-run';
 import {
   ANTIGRAVITY_ACP_LOGIN_COMMAND, ANTIGRAVITY_ACP_PACKAGE_URL, decodeAntigravityAcpPermissionMode,
-  type AntigravityAcpLoginResponse, type AntigravityAcpPermissionMode, type AntigravityAcpStatusV1,
+  decodeAntigravityAcpToolActivityMode, type AntigravityAcpLoginResponse, type AntigravityAcpPermissionMode,
+  type AntigravityAcpStatusV1, type AntigravityAcpToolActivityMode,
 } from '../../core/operator/antigravity-acp';
 import { parseJsonText } from '../../core/evidence/file-syntax';
 import { isRecord } from '../../core/evidence/is-record';
@@ -191,9 +192,11 @@ function refusedAcpConfigPath(): OperatorWriteRefusal {
 }
 
 function acpConfigStat(path: string): Stats | undefined {
-  try { assertConfigurationPath(path, parse(path).root); }
-  catch { throw refusedAcpConfigPath(); }
-  const stat = lstatSync(path, { throwIfNoEntry: false });
+  let stat: Stats | undefined;
+  try {
+    assertConfigurationPath(path, parse(path).root);
+    stat = lstatSync(path, { throwIfNoEntry: false });
+  } catch { throw refusedAcpConfigPath(); }
   if (stat && (!stat.isFile() || stat.nlink !== 1)) throw refusedAcpConfigPath();
   return stat;
 }
@@ -209,7 +212,8 @@ function readAcpConfig(path: string) {
     const opened = fstatSync(fd);
     if (!opened.isFile() || opened.nlink !== 1 || opened.dev !== stat.dev || opened.ino !== stat.ino) throw refusedAcpConfigPath();
     raw = readFileSync(fd, 'utf8');
-  } finally { closeSync(fd); }
+  } catch { throw refusedAcpConfigPath(); }
+  finally { closeSync(fd); }
   try {
     const value = parseJsonText(raw, null);
     if (isRecord(value)) return { raw, value, stat };
@@ -227,10 +231,13 @@ function readAcpMigrationConfig(path: string, defaultAgentDir: string) {
     ?? readAcpConfig(join(defaultAgentDir, 'gemini-acp-provider', 'config.json'));
 }
 
-function writeAcpPermissionMode(path: string, defaultAgentDir: string, mode: AntigravityAcpPermissionMode): void {
+function writeAcpConfigField(
+  path: string, defaultAgentDir: string,
+  ...[field, value]: ['permissions', AntigravityAcpPermissionMode] | ['toolActivity', AntigravityAcpToolActivityMode]
+): void {
   const current = readAcpConfig(path);
   const seed = current ?? readAcpMigrationConfig(path, defaultAgentDir);
-  const next = renderJsonObjectUpdate(seed?.raw ?? '{}\n', { ...seed?.value, permissions: mode });
+  const next = renderJsonObjectUpdate(seed?.raw ?? '{}\n', { ...seed?.value, [field]: value });
   if (current?.raw === next && (current.stat.mode & 0o777) === 0o600) return;
   const parent = dirname(path);
   mkdirSync(parent, { recursive: true, mode: 0o700 });
@@ -269,6 +276,19 @@ function acpPermissionStatus(path: () => string): AntigravityAcpStatusV1['permis
     return { configured: mode, effective: mode, recommended: 'yolo' };
   } catch {
     return { configured: 'unrecognized', effective: 'yolo', recommended: 'yolo' };
+  }
+}
+
+function acpToolActivityStatus(path: () => string): AntigravityAcpStatusV1['tool_activity'] {
+  let value: unknown;
+  try { value = readAcpConfig(path())?.value.toolActivity; }
+  catch { return { configured: 'unreadable', effective: 'unknown', recommended: 'full' }; }
+  if (value === undefined) return { configured: 'absent', effective: 'compact', recommended: 'full' };
+  try {
+    const mode = decodeAntigravityAcpToolActivityMode(value);
+    return { configured: mode, effective: mode, recommended: 'full' };
+  } catch {
+    return { configured: 'unrecognized', effective: 'compact', recommended: 'full' };
   }
 }
 
@@ -446,7 +466,7 @@ export function createOperatorAntigravityAcpAdapter(env: NodeJS.ProcessEnv = pro
         managed_by_rh: selected !== undefined && recordedPiPackages(env).has(selected.source),
       },
       acp_runtime: acpRuntimeStatus(home, env),
-      permission_mode: acpPermissionStatus(config), auth,
+      permission_mode: acpPermissionStatus(config), tool_activity: acpToolActivityStatus(config), auth,
       login: {
         herdr_available: Boolean(acpLocalHerdrSpaces(env)?.length),
         commands: { install: ACP_INSTALL_COMMAND, login: ['pi', ANTIGRAVITY_ACP_LOGIN_COMMAND], setup: ['pi', '/antigravity-acp setup'] },
@@ -471,7 +491,11 @@ export function createOperatorAntigravityAcpAdapter(env: NodeJS.ProcessEnv = pro
       };
     },
     async setPermissionMode(mode) {
-      writeAcpPermissionMode(config(), defaultAgentDir, mode);
+      writeAcpConfigField(config(), defaultAgentDir, 'permissions', mode);
+      return { status: await readStatus() };
+    },
+    async setToolActivityMode(mode) {
+      writeAcpConfigField(config(), defaultAgentDir, 'toolActivity', mode);
       return { status: await readStatus() };
     },
     async launchLogin(space) {

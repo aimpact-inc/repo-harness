@@ -58,7 +58,7 @@ describe('operator structural write boundary', () => {
     const admittedWrites = [
       'worktrees_cleanup', 'worktrees_cleanup_plan', 'worktrees_cleanup_execute', 'worktrees_cleanup_investigation',
       'rules_promote', 'rules_reconcile', 'advisor_seat_messages', 'advisor_boss_commands', 'settings_report_language_write',
-      'settings_antigravity_acp_install', 'settings_antigravity_acp_permissions', 'settings_antigravity_acp_login',
+      'settings_antigravity_acp_install', 'settings_antigravity_acp_permissions', 'settings_antigravity_acp_tool_activity', 'settings_antigravity_acp_login',
       'repository_documentation_language_write', 'settings_agents_write', 'settings_seats_write',
       'settings_seat_overrides_write', 'settings_seat_overrides_revoke',
     ];
@@ -123,6 +123,7 @@ describe('operator structural write boundary', () => {
       'settings_antigravity_acp',
       'settings_antigravity_acp_install',
       'settings_antigravity_acp_permissions',
+      'settings_antigravity_acp_tool_activity',
       'settings_antigravity_acp_login',
       'repository_documentation_language',
       'repository_documentation_language_write',
