@@ -209,7 +209,7 @@ esac
     } finally { await f.close(); }
   });
 
-  test.skipIf(process.platform === 'win32')('Antigravity login places a Pi tab at HOME and types the slash command after Pi reports idle', async () => {
+  test.skipIf(process.platform === 'win32')('Antigravity login launches the resolved Pi with the configured agent directory and waits for idle', async () => {
     const f = await acpServer();
     try {
       setupPi(f, 'exit 2');
@@ -240,7 +240,10 @@ esac
       const response = await f.post('login', { space: 'sp1' });
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({ launched: true, terminal: 't1', command: ANTIGRAVITY_ACP_LOGIN_COMMAND });
-      expect(JSON.parse(readFileSync(join(f.home, 'placement'), 'utf8'))).toEqual({ folder: f.home, name: 'antigravity-acp-login', space: 'sp1', argv: ['pi'] });
+      expect(JSON.parse(readFileSync(join(f.home, 'placement'), 'utf8'))).toEqual({
+        folder: f.home, name: 'antigravity-acp-login', space: 'sp1',
+        argv: ['/usr/bin/env', `PI_CODING_AGENT_DIR=${f.agentDir}`, join(f.bin, 'pi')],
+      });
       expect(readFileSync(join(f.home, 'label'), 'utf8')).toBe('repo-harness.role=antigravity-acp-login');
       expect(readFileSync(join(f.home, 'keys'), 'utf8').trim().split('\n')).toEqual([
         'keys', '--json', '--', 't1', ...Array.from(ANTIGRAVITY_ACP_LOGIN_COMMAND, c => c === ' ' ? 'space' : c), 'enter',

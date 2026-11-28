@@ -167,19 +167,19 @@ export function createOperatorLanguageSettings(
     },
     parseReportingPreset: parseReportLanguageFlag,
     setReportingLanguage(preset) {
-      return withOperatorRuntimeLock(env, () => setReportingLanguage(home, sourceRoot, reportingHosts(), preset));
+      return withOperatorRuntimeLock(env, 'Wait for rh update or install to finish, then save again.',
+        () => setReportingLanguage(home, sourceRoot, reportingHosts(), preset));
     },
     assertPolicyPath: assertConfigurationPath,
   };
 }
 
-function withOperatorRuntimeLock<T>(env: NodeJS.ProcessEnv, action: () => T): T {
+function withOperatorRuntimeLock<T>(env: NodeJS.ProcessEnv, nextAction: string, action: () => T): T {
   let lock;
   try { lock = acquireRuntimeTransactionLock(globalRuntimeScope(env), { waitTimeoutMs: 1 }); }
   catch (error) {
     if (!(error instanceof ExclusiveLockContentionError)) throw error;
-    throw new OperatorWriteRefusal(409, 'runtime_busy', 'An install or update holds the runtime transaction lock.',
-      'Wait for rh update or install to finish, then try again.');
+    throw new OperatorWriteRefusal(409, 'runtime_busy', 'An install or update holds the runtime transaction lock.', nextAction);
   }
   try { return action(); }
   finally { lock.release(); }
@@ -346,12 +346,19 @@ function acpHerdrAvailable(env: NodeJS.ProcessEnv): boolean {
   } catch { return false; }
 }
 
-async function launchAcpLogin(home: string, env: NodeJS.ProcessEnv, space?: string): Promise<AntigravityAcpLoginResponse> {
+async function launchAcpLogin(
+  pi: NonNullable<ReturnType<typeof resolvePiPathTarget>>, home: string, env: NodeJS.ProcessEnv, space?: string,
+): Promise<AntigravityAcpLoginResponse> {
   if (!acpHerdrAvailable(env)) {
     throw new OperatorWriteRefusal(503, 'herdr_unavailable', 'Herdr.app or hc is unavailable.', 'Open Herdr.app and ensure hc is on PATH.');
   }
   const role = RH_ROLE.antigravityAcpLogin;
-  const placement = herdrAppDo('tab.new', { folder: home, name: role, argv: ['pi'], ...(space === undefined ? {} : { space }) }, { env });
+  const agentDir = env.PI_CODING_AGENT_DIR;
+  // The hc core supplies the terminal environment. Pass the adapter's override in argv.
+  const argv = agentDir === undefined
+    ? [pi.command, ...pi.args]
+    : ['/usr/bin/env', `PI_CODING_AGENT_DIR=${agentDir}`, pi.command, ...pi.args];
+  const placement = herdrAppDo('tab.new', { folder: home, name: role, argv, ...(space === undefined ? {} : { space }) }, { env });
   const terminal = placement.terminal;
   if (typeof terminal !== 'string' || !isHcAddress(terminal)) throw new Error('Herdr did not return a local login terminal.');
   const options = { env, timeoutMs: 1_000 };
@@ -375,8 +382,8 @@ const PI_ABSENT = 'Pi is not installed on PATH.';
 const ACP_PACKAGE_ABSENT = 'The Pi Antigravity ACP provider is not installed.';
 const ACP_INSTALL_COMMAND = `pi install ${PI_ANTIGRAVITY_SOURCE}`;
 
-function requireAcpPi(env: NodeJS.ProcessEnv): void {
-  if (!piExecutable(env)) throw new OperatorWriteRefusal(422, 'pi_not_installed', PI_ABSENT, 'Install Pi and restart the Operator server.');
+function acpPiNotInstalled(): OperatorWriteRefusal {
+  return new OperatorWriteRefusal(422, 'pi_not_installed', PI_ABSENT, 'Install Pi and restart the Operator server.');
 }
 
 function readAcpPackages(env: NodeJS.ProcessEnv) {
@@ -428,8 +435,8 @@ export function createOperatorAntigravityAcpAdapter(env: NodeJS.ProcessEnv = pro
   return {
     readStatus,
     async installPackage() {
-      const step = withOperatorRuntimeLock(env, () => {
-        requireAcpPi(env);
+      const step = withOperatorRuntimeLock(env, 'Wait for rh update or install to finish, then try again.', () => {
+        if (!piExecutable(env)) throw acpPiNotInstalled();
         return installPiAntigravityPackage(true, env);
       });
       if (step.status === 'failed') return null;
@@ -446,11 +453,12 @@ export function createOperatorAntigravityAcpAdapter(env: NodeJS.ProcessEnv = pro
       return { status: await readStatus() };
     },
     async launchLogin(space) {
-      requireAcpPi(env);
+      const pi = resolvePiPathTarget(env, { requireDirectLaunch: true });
+      if (pi === null) throw acpPiNotInstalled();
       const packages = readAcpPackages(env);
       if (packages === null) throw new OperatorWriteRefusal(503, 'antigravity_acp_unavailable', 'Pi could not list its user packages.', 'Check the Pi installation before trying again.');
       if (!packages.some(entry => entry.installed)) throw new OperatorWriteRefusal(422, 'package_not_installed', ACP_PACKAGE_ABSENT, 'Install the provider before opening the login tab.');
-      return launchAcpLogin(home, env, space);
+      return launchAcpLogin(pi, home, env, space);
     },
   };
 }
