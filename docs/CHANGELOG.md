@@ -2,26 +2,39 @@
 
 All notable changes to this skill are documented here.
 
-## [0.38.1] - 2026-11-28
+## [0.38.1] - 2026-11-29
 
 ### Added
 
-- Opt-in Pi Gemini App Neon route: a seat with `runtime: pi` and model `gemini-app/gemini-neon` starts on the Pi Gemini App provider, and the frontend seat rule accepts both Gemini App Neon and Magpie Neon. The new quota account `gemini_app` reports `unknown` with the reason `no Gemini App quota reader`, and the Antigravity quota reader runs only for Antigravity accounts, so a Gemini App seat causes no Antigravity read. The recommended defaults do not change: the catalog Pi route, the default seats and the recommended ranges stay on `magpie/agy-cli/gemini-4-neon`. (#3664, #3662)
+- Opt-in Pi Gemini App Neon route: a seat with `runtime: pi` and model `gemini-app/gemini-neon` starts on the Pi Gemini App provider, and the frontend seat rule accepts both Gemini App Neon and Magpie Neon. The new quota account `gemini_app` reports `unknown` with the reason `no Gemini App quota reader`, and the Antigravity quota reader runs only for Antigravity accounts, so a Gemini App seat causes no Antigravity read. (#3664, #3662)
+- Managed Pi Antigravity ACP provider: `rh install` and `rh update` install and verify `npm:pi-antigravity-acp-provider@0.1.23` when Pi is selected, repair a configured source whose installed manifest is missing, and remove only the entry that repo-harness recorded on uninstall or profile switch. `rh doctor` adds check `pi-antigravity-package` (`ok`, `fail`, or `na`) and warns when the provider version differs or permission mode differs from `yolo`. (#3669, #3667)
+- Hook-delivered native Antigravity seat guards and legacy agent retirement: `SessionStart` injects `agySeatBrief` on Antigravity when `REPO_HARNESS_SEAT` and `REPO_HARNESS_SEAT_TOOLS` are set; `PreToolUse.edit` enforces `none`, `tmp_only`, and `workspace` edit scopes; `PreToolUse.question` blocks `ask_question` on orchestrator seats; and an Antigravity-only `PreToolUse.seat-tools` route with an anchored matcher blocks native delegation tools (`invoke_subagent`, `define_subagent`, `manage_subagents`, `send_message`, `run_workflow`, `swarm`) for seat sessions and permits `schedule` only with a valid grant. `rh update` and `rh uninstall` retire unchanged core-owned legacy `~/.gemini/config/agents/rh-*` `agent.md` files inside a host-config transaction and prune empty owned directories after commit. (#3680, #3673, #3689, #3674)
+- Operator API and `rh-app` Antigravity ACP setup workspace (`#antigravity-acp`): add `GET /api/v1/settings/antigravity-acp` and guarded write routes `POST /api/v1/settings/antigravity-acp/{install,permissions,tool-activity,login}` backed by I1-safe `pi --offline --list-models antigravity-acp` probing (no reads of `acp_token.json` or `auth.json`), atomic I2-safe `config.json` writes, and Herdr interactive login tab launch. The bilingual (`en`/`zh-CN`) `rh-app` setup page shows provider health, offline-discovered models, 1x quota status, permission mode (`yolo` recommended / `auto_edit` / `default`), tool activity (`full` recommended / `compact` / `off`), and copyable manual commands. (#3681, #3675, #3690, #3683, #3691, #3676, #3692, #3684)
+
+### Changed
+
+- Pi Antigravity seat routes switch from retired `magpie/agy-cli/*` to `antigravity-acp/*` (`gemini-4-neon`, `gemini-4-carbon`, `gemini-4-argon`, `gemini-4-hydrogen`, `gemini-3.8-flash`) across defaults, presets, seat-pool probes, and Settings. `rh update` migrates stored base seats, active `seat_overrides`, and Pi fleet models in one atomic write with a pre-migration backup, and fails closed if a stored legacy model has no ACP equivalent. `rh quota` reports `antigravity_acp` as `unknown` and directs operators to `/antigravity-acp quota` in Pi. (#3671, #3668)
+- Upgrade Open Agent Runtime (`@botiverse/oar`) to `0.140.0`, aligning all eight installed Pi SDK packages at `1.7.0`. (#3678, #3670)
+- Pi `antigravity-acp/*` seat launches set `PI_ANTIGRAVITY_BINDING_IDLE_MS=1800000` (30 minutes) and include a concise launch brief that names permitted Pi tools and batches independent read-only probes; non-ACP launches unset the variable. (#3687, #3682)
+- Native `agy` seat launches require stable `agy` `1.5.8` or later so eager MCP tools and `/browser` Chrome DevTools honor `--settings.permissions.deny` `mcp(*)` rules. (#3689, #3674)
 
 ### Fixed
 
-- On native Windows, `rh update` reads the archctx launcher pair (`archctx.exe` and its `.bunx` record) before and after Bun installs the pinned package. The `.bunx` record must resolve to the `bin.archctx` target inside the managed package, and a partial, malformed or foreign entry fails before Bun runs. The step no longer reports `RH_ARCHCTX_BIN_READBACK` and rolls back, so a Windows host on Node 26 completes the update. macOS and Linux keep the symlink target proof. (#3663, #3661)
+- On native Windows, `rh update` reads the archctx launcher pair (`archctx.exe` and its `.bunx` record) before and after Bun installs the pinned package. The `.bunx` record must resolve to the `bin.archctx` target inside the managed package, and a partial, malformed or foreign entry fails before Bun runs. The step no longer reports `RH_ARCHCTX_BIN_READBACK` and rolls back, so a Windows host on Node 26 completes the update. macOS and Linux keep the symlink target proof. (#3663, #3661, #3567)
+- Default `rh seats council --members carbon` to `pi` + `antigravity-acp/gemini-4-carbon` (`high` effort, 1x quota) unless `seats.council.runtime` is explicitly set to `agy`. (#3679, #3677)
+- Launch native `agy` seats with the default agent instead of `--agent <name>` and delete custom `~/.gemini/config/agents/rh-*` `agent.md` generation so native Antigravity seats run at 1x default-agent Gemini quota under upstream `google-antigravity/antigravity-cli#1890`. Seat launches pass `REPO_HARNESS_SEAT`, `REPO_HARNESS_SEAT_TOOLS`, and `REPO_HARNESS_SEAT_EDIT_SCOPE` plus `--settings.permissions.deny` rules (`write_file(*)` when edit is off, `mcp(*)` when MCP is off) and clear inherited seat tool/edit-scope variables on nested launches. (#3689, #3674)
 
 ### Upgrade
 
-- Run `rh update` once on each host after installing 0.38.1.
-- A native Windows host on Node 26 needs this release. 0.38.0 fails its `rh update` with `RH_ARCHCTX_BIN_READBACK` and rolls back.
-- The Gemini App Neon route is opt-in. A seat that stays on `magpie/agy-cli/gemini-4-neon` changes nothing, and its quota row is unchanged.
+- Run `rh update` once on each host after installing `0.38.1`. When Pi is enabled, `rh update` installs `pi-antigravity-acp-provider@0.1.23` and runs the one-shot `magpie/agy-cli/*` -> `antigravity-acp/*` seats migration. If a stored legacy model has no ACP equivalent (for example `magpie/agy-cli/claude-opus-5-5`), update that seat field in `~/.repo-harness/config.json` (such as native `agy` `claude-opus-5-5-high` or `claude` `opus`) and rerun `rh update`.
+- Hosts that use Pi `antigravity-acp/*` seats must sign in once via `/login antigravity-acp` in Pi (or via the `rh-app` `#antigravity-acp` Trigger Login button).
+- Hosts that use native `agy` seats must have `agy` `1.5.8` or later and run `rh update --target antigravity` so `~/.gemini/config/hooks.json` installs `PreToolUse.seat-tools` and retires unchanged core-owned `rh-*` `agent.md` files.
+- Native Windows hosts on Node 26 need this release: `0.38.0` fails `rh update` with `RH_ARCHCTX_BIN_READBACK` and rolls back.
 
 ### Rollback
 
 - Before publication, close the prep PR or run `git revert <squash-commit>` after merge. After publication, keep the tag and release a corrective patch.
-- Version 0.38.0 fails a Windows `rh update` with `RH_ARCHCTX_BIN_READBACK` and rolls back, and it has no `gemini-app/` model prefix and no `gemini_app` quota account. Keep 0.38.1 on upgraded hosts; if you must return to 0.38.0, reinstall 0.38.0 and run `rh update` on a macOS or Linux host.
+- Version `0.38.0` fails a Windows `rh update` with `RH_ARCHCTX_BIN_READBACK`, still routes Pi Antigravity seats through `magpie/agy-cli/*` and native `agy` seats through `--agent` (4x quota), and has no `antigravity-acp/*` routes or `#antigravity-acp` console workspace. Keep `0.38.1` on upgraded hosts; if you must return to `0.38.0` on macOS or Linux, restore the pre-migration `~/.repo-harness/config.json.bak-*` backup, reinstall `0.38.0`, and run `rh update`.
 
 ## [0.38.0] - 2026-11-28
 
