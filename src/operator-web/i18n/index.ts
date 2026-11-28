@@ -9,6 +9,7 @@ import * as architectureHistory from './architecture-history';
 import * as docs from './docs';
 import * as tools from './tools';
 import * as setup from './setup';
+import * as antigravityAcp from './antigravity-acp';
 import * as cli from './cli';
 import * as home from './home';
 import * as tests from './tests';
@@ -44,6 +45,7 @@ const en = {
   ...docs.en,
   ...tools.en,
   ...setup.en,
+  ...antigravityAcp.en,
   ...cli.en,
   ...home.en,
   ...tests.en,
@@ -77,6 +79,7 @@ const zh: Readonly<Record<OperatorMessageKey, string>> = {
   ...docs.zh,
   ...tools.zh,
   ...setup.zh,
+  ...antigravityAcp.zh,
   ...cli.zh,
   ...home.zh,
   ...tests.zh,

@@ -60,6 +60,7 @@ export const en = {
   'nav.docs': 'Docs',
 
   'nav.agents': 'Agents',
+  'nav.antigravity-acp': 'Antigravity ACP',
   'nav.skills': 'Skills',
   'nav.hooks': 'Hooks',
   'nav.tools': 'Tools',
@@ -174,6 +175,7 @@ export const zh: Readonly<Record<keyof typeof en, string>> = {
   'nav.docs': '文档',
 
   'nav.agents': 'Agents',
+  'nav.antigravity-acp': 'Antigravity ACP 设置',
   'nav.skills': 'Skills',
   'nav.hooks': 'Hooks',
   'nav.tools': '工具',

@@ -7,6 +7,8 @@ import type { DevActivitySnapshotV2 } from '../core/dev-activity/types';
 import type { NotifyStatusV1 } from '../core/operator/notify-status';
 import type { RuntimeOverlay } from '../core/operator/runtime-status';
 import { BoardPage, boardListRepository } from './BoardPage';
+import { AntigravityAcpPage } from './AntigravityAcpPage';
+import { antigravityAcpWriter, fetchAntigravityAcpStatus, useAntigravityAcp, type AntigravityAcpReader, type AntigravityAcpWriter } from './antigravity-acp';
 import { postBossCommand, type BossCommandWriter } from './office-boss';
 import { fetchAdvisorTranscript, postAdvisorMessage, type AdvisorMessageWriter, type AdvisorTranscriptReader } from './OfficeAdvisorDialog';
 import { fetchBoard, fetchBoardParents, fetchBoardSeats, useBoard, useBoardParents, type BoardSeatsReader, type BoardParentsReader, type BoardReader, type BoardView } from './board-view';
@@ -144,6 +146,8 @@ export interface OperatorAppProps {
   /** The agents section and runtime probe behind the Agents page Hosts section, and its one write. */
   readonly readAgentsSettings?: AgentsSettingsReader;
   readonly writeAgentsSettings?: AgentsSettingsWriter;
+  readonly readAntigravityAcp?: AntigravityAcpReader;
+  readonly writeAntigravityAcp?: AntigravityAcpWriter;
   /** The user reporting language of the global rules files, beside the agent settings; separate from the console locale. */
   readonly readReportingLanguage?: LanguageReader<readonly ReportingHost[]>;
   readonly writeReportingLanguage?: LanguageWriter<ReportingPreset>;
@@ -366,6 +370,8 @@ export function OperatorApp({
   readBotReviews = fetchBotReviews,
   readAgentsSettings = fetchAgentsSettings,
   writeAgentsSettings = postAgentsSettings,
+  readAntigravityAcp = fetchAntigravityAcpStatus,
+  writeAntigravityAcp = antigravityAcpWriter,
   readReportingLanguage = fetchReportingLanguage,
   writeReportingLanguage = postReportingLanguage,
   readDocumentationLanguage = fetchDocumentationLanguage,
@@ -442,6 +448,7 @@ export function OperatorApp({
   // Agents, Skills and Hooks share one cached setup check result; it is read only while one of them shows.
   const setup = useSetup(readSetup, initialSetup, refreshGeneration, (SETUP_WORKSPACES as readonly Workspace[]).includes(workspace));
   const cliInventory = useCliInventory(readCliInventory, initialCliInventory, refreshGeneration, workspace === 'cli');
+  const antigravityAcp = useAntigravityAcp(readAntigravityAcp, writeAntigravityAcp, refreshGeneration, workspace === 'antigravity-acp');
   // One cached collector result feeds the Worktree page and Home's reclaimable row.
   const { view: worktrees, reload: reloadWorktrees } = useWorktrees(readWorktrees, initialWorktrees, refreshGeneration, workspace === 'worktrees' || workspace === 'home');
   const worktreeCleanup = useWorktreeCleanup(worktreesOf(worktrees), writeWorktreeCleanup, reloadWorktrees);
@@ -569,7 +576,7 @@ export function OperatorApp({
           <PageCrumb workspace={workspace} t={t} />
           {/* One freshness line, about the source of the page on screen. */}
           <span className="min-w-0 flex-1 truncate text-right text-xs text-kumo-subtle">
-            {workspace === 'cli' ? null : workspace === 'bots' ? <BotsFreshness view={botAccess} now={now} t={t} />
+            {workspace === 'cli' || workspace === 'antigravity-acp' ? null : workspace === 'bots' ? <BotsFreshness view={botAccess} now={now} t={t} />
               : workspace === 'architecture' ? <ArchitectureFreshness source={architectureSource} now={now} t={t} />
               : (SETUP_WORKSPACES as readonly Workspace[]).includes(workspace) ? <SetupFreshness view={setup} now={now} t={t} />
               : workspace === 'worktrees' ? <WorktreesFreshness view={worktrees} now={now} t={t} />
@@ -592,7 +599,8 @@ export function OperatorApp({
           {worktreesMounted && <div hidden={workspace !== 'worktrees'}>
             <WorktreesPage view={worktrees} cleanup={worktreeCleanup} plan={worktreeCleanupPlan} now={now} t={t} />
           </div>}
-          {workspace === 'agents' && <AgentsPage view={setup} agents={agentsSettings} seats={seatsSettings} seatOverrides={seatOverrides} quota={quota} readReportingLanguage={readReportingLanguage} writeReportingLanguage={writeReportingLanguage} generation={refreshGeneration} now={now} t={t} />}
+          {workspace === 'agents' && <AgentsPage view={setup} agents={agentsSettings} seats={seatsSettings} seatOverrides={seatOverrides} quota={quota} readReportingLanguage={readReportingLanguage} writeReportingLanguage={writeReportingLanguage} generation={refreshGeneration} now={now} onOpen={openPlace} t={t} />}
+          {workspace === 'antigravity-acp' && <AntigravityAcpPage controller={antigravityAcp} t={t} />}
           {workspace === 'skills' && <SkillsPage view={setup} now={now} t={t} onOpenTool={id => openPlace({ workspace: 'tools', module: null, item: id })} />}
           {workspace === 'hooks' && <HooksPage view={setup} now={now} t={t} />}
           {workspace === 'cli' && <CliPage view={cliInventory} now={now} t={t} onOpenTool={id => openPlace({ workspace: 'tools', module: null, item: id })} />}

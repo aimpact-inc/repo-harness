@@ -31,7 +31,8 @@ import {
   type SetupView,
   type SkillCell,
 } from './setup';
-import { CommandLine, SectionTitle, StatusDot, type DotTone } from './ui';
+import { CommandLine, PageLink, SectionTitle, StatusDot, type DotTone } from './ui';
+import type { WorkspaceLocation } from './workspace-location';
 import { ToolGroup } from './ToolsPage';
 import { AgentSettings, HostRuntimeControls } from './SettingsPage';
 import { ReportingLanguage } from './LanguageControls';
@@ -422,14 +423,19 @@ function QuotaSection({ quota, now, t }: { readonly quota: QuotaRead; readonly n
 }
 
 /** Hosts, then the sub-agents, then the seats that run on both: the order is the dependency order. Quota is per provider account, after them. */
-export function AgentsPage({ agents, seats, seatOverrides, quota, readReportingLanguage, writeReportingLanguage, generation, ...props }: PageProps & {
+export function AgentsPage({ agents, seats, seatOverrides, quota, readReportingLanguage, writeReportingLanguage, generation, onOpen, ...props }: PageProps & {
   readonly agents: AgentsSettingsForm; readonly seats: SeatsSettingsForm; readonly seatOverrides: SeatOverridesController; readonly quota: QuotaRead;
   readonly readReportingLanguage: LanguageReader<readonly ReportingHost[]>; readonly writeReportingLanguage: LanguageWriter<ReportingPreset>; readonly generation: number;
+  readonly onOpen: (place: WorkspaceLocation) => void;
 }) {
   return (
     <SetupFrame page="agents" {...props}>
       {snapshot => <>
         {snapshot && <AttentionSummary snapshot={snapshot} t={props.t} />}
+        <PageLink to={{ workspace: 'antigravity-acp', module: null, item: null }} onOpen={onOpen}
+          className="inline-flex items-center gap-1.5 self-start text-sm text-kumo-link hover:underline">
+          <PlanetIcon size={16} aria-hidden="true" />{props.t('acp.agents.link')}
+        </PageLink>
         <HostList snapshot={snapshot} agents={agents} now={props.now} t={props.t} />
         <Card labelledBy="setup-language-heading">
           <ReportingLanguage headingId="setup-language-heading" read={readReportingLanguage} write={writeReportingLanguage} generation={generation} t={props.t} />

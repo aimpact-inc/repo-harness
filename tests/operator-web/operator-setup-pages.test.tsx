@@ -216,8 +216,9 @@ describe('navigation', () => {
   });
 
   test('1-SHELL-N1 every page in the shell routes by its hash with one repository switch; later pages have no entry or route', async () => {
-    const pages = [['home', 'home'], ['board', 'board'], ['repositories', 'repositories'], ['worktrees', 'worktrees'], ['docs', 'docs'], ['agents', 'agents'], ['skills', 'skills'],
-      ['hooks', 'hooks'], ['cli', 'cli'], ['bots', 'bots'], ['architecture', 'architecture'], ['tests', 'tests'], ['rules', 'rules'], ['system', 'system'], ['tools', 'tools']] as const;
+    const pages = [['home', 'home'], ['board', 'board'], ['repositories', 'repositories'], ['worktrees', 'worktrees'], ['docs', 'docs'], ['agents', 'agents'],
+      ['antigravity-acp', 'antigravity-acp'], ['skills', 'skills'], ['hooks', 'hooks'], ['cli', 'cli'], ['bots', 'bots'], ['architecture', 'architecture'],
+      ['tests', 'tests'], ['rules', 'rules'], ['system', 'system'], ['tools', 'tools']] as const;
     for (const [workspace, entry] of pages) {
       if (root) {
         await act(async () => root?.unmount());
@@ -225,14 +226,17 @@ describe('navigation', () => {
         window.happyDOM.abort();
         installDom();
       }
-      await mount(`#${workspace}`, props(readySetup(NOW), { readCiRepairs: async () => ({ state: 'ok', issues: [] }) }));
+      await mount(`#${workspace}`, props(readySetup(NOW), {
+        readCiRepairs: async () => ({ state: 'ok', issues: [] }),
+        readAntigravityAcp: async () => ({ state: 'unavailable' }),
+      }));
       expect(document.querySelector('main')?.getAttribute('data-workspace')).toBe(workspace);
       expect(all('.workspace-nav a[aria-current="page"]').map(link => link.getAttribute('data-workspace'))).toEqual([entry]);
       expect(all('[data-repository-switch]')).toHaveLength(1);
       expect(document.querySelector('.operator-header [data-repository-switch], .operator-header select, main [data-repository-switch]')).toBeNull();
     }
     expect(all('.workspace-nav a[data-workspace]').map(link => link.getAttribute('data-workspace')))
-      .toEqual(['home', 'board', 'repositories', 'worktrees', 'docs', 'agents', 'skills', 'hooks', 'cli', 'bots', 'architecture', 'tests', 'rules', 'system', 'tools']);
+      .toEqual(['home', 'board', 'repositories', 'worktrees', 'docs', 'agents', 'antigravity-acp', 'skills', 'hooks', 'cli', 'bots', 'architecture', 'tests', 'rules', 'system', 'tools']);
     // The Settings page is gone, with no alias: its old fragments open the default page.
     for (const later of ['sessions', 'recent', 'settings', 'settings/seats']) {
       expect(parseWorkspaceLocation(`#${later}`)).toEqual(DEFAULT_LOCATION);

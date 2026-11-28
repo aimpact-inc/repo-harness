@@ -13,6 +13,7 @@ import {
   KanbanIcon,
   ListIcon,
   MoonIcon,
+  PlanetIcon,
   PlugsConnectedIcon,
   PuzzlePieceIcon,
   RobotIcon,
@@ -39,6 +40,7 @@ const NAV_ICON: Readonly<Record<NavWorkspace, ReactNode>> = {
   worktrees: <GitForkIcon size={16} />,
   docs: <BookOpenTextIcon size={16} />,
   agents: <RobotIcon size={16} />,
+  'antigravity-acp': <PlanetIcon size={16} />,
   skills: <PuzzlePieceIcon size={16} />,
   hooks: <PlugsConnectedIcon size={16} />,
   cli: <TerminalWindowIcon size={16} />,
@@ -391,7 +393,7 @@ export function NavRail({
             <span className={cn('min-w-0', collapsed && 'rail:sr-only')}>
               <span className="block truncate">{t(`rail.status.${status}`)}</span>
               {/* Protocol vocabulary: never translated. The full boundary lives on the System page. It wraps rather than truncates, so the exception stays visible. */}
-              <span className="block">{host && <><span className="font-mono">{host}</span> · </>}read-only except Agents and Worktrees</span>
+              <span className="block">{host && <><span className="font-mono">{host}</span> · </>}read-only except Agents, Worktrees and Antigravity ACP</span>
             </span>
           </div>
           <div className={cn('flex items-center gap-2', collapsed && 'rail:flex-col')}>

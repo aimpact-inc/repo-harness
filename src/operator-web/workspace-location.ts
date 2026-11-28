@@ -14,6 +14,7 @@ export const WORKSPACES = [
   { id: 'worktrees', group: 'work' },
   { id: 'docs', group: 'work' },
   { id: 'agents', group: 'setup' },
+  { id: 'antigravity-acp', group: 'setup' },
   { id: 'skills', group: 'setup' },
   { id: 'hooks', group: 'setup' },
   { id: 'cli', group: 'setup' },
@@ -142,9 +143,6 @@ export function parseWorkspaceLocation(hash: string): WorkspaceLocation {
     return candidate === null ? DEFAULT_LOCATION : rulesCandidateLocation(candidate);
   }
   if (rest.length > 0) return DEFAULT_LOCATION;
-  if (name === 'home' || name === 'repositories' || name === 'worktrees' || name === 'system' || name === 'agents' || name === 'skills' || name === 'hooks' || name === 'cli' || name === 'bots' || name === 'tests') {
-    return parameter === undefined ? { workspace: name, module: null, item: null } : DEFAULT_LOCATION;
-  }
   if (name === 'architecture') {
     if (parameter === undefined) return { workspace: 'architecture', module: null, item: null };
     return CAPABILITY_ID.test(parameter) ? { workspace: 'architecture', module: parameter, item: null } : DEFAULT_LOCATION;
@@ -154,7 +152,8 @@ export function parseWorkspaceLocation(hash: string): WorkspaceLocation {
     // Catalog ids already match the decoder's strict id pattern.
     return TOOL_CATALOG.tools.some(tool => tool.id === parameter) ? { workspace: 'tools', module: null, item: parameter } : DEFAULT_LOCATION;
   }
-  return DEFAULT_LOCATION;
+  const entry = WORKSPACES.find(workspace => workspace.id === name);
+  return entry && parameter === undefined ? { workspace: entry.id, module: null, item: null } : DEFAULT_LOCATION;
 }
 
 export function workspaceHash({ workspace, module, item }: WorkspaceLocation): string {
