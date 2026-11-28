@@ -25,6 +25,7 @@ const installed = decodeAntigravityAcpStatus({
   package: { installed: true, configured: true, version: '0.1.23', pinned_version: '0.1.23', source: 'npm:pi-antigravity-acp-provider@0.1.23', configured_source: 'npm:pi-antigravity-acp-provider@0.1.23', pin_matches: true, managed_by_rh: true },
   acp_runtime: { installed: true, version: '1.2.3', source: 'managed' },
   permission_mode: { configured: 'yolo', effective: 'yolo', recommended: 'yolo' },
+  tool_activity: { configured: 'full', effective: 'full', recommended: 'full' },
   auth: { status: 'unauthenticated', model_count: 0, models: [], detail: null },
   login: { herdr_available: true, commands: { install: INSTALL, login: ['pi', ANTIGRAVITY_ACP_LOGIN_COMMAND], setup: ['pi', '/antigravity-acp setup'] } },
 });
