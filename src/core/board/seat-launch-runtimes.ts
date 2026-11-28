@@ -1,6 +1,7 @@
 import { isCouncilSeat, isReviewSeat, seatTakesFleet, type LaunchSeatId, type SeatConfigV1, type SeatTool } from './seats-settings';
 import { SEAT_EFFORT_ENV, SEAT_ENV, SEAT_MODEL_ENV, SEAT_REPOSITORY_ENV, isResetSeat } from './seat-reset';
 import { brief, type RoleName } from './seat-launch-brief';
+import { isPiAntigravityAcpModel, PI_ANTIGRAVITY_BINDING_IDLE_MS_ENV, PI_ANTIGRAVITY_SEAT_BINDING_IDLE_MS } from './antigravity-acp-models';
 import type { SeatLaunchV1, SeatLimitLevel, SeatLimitV1 } from './seat-launch';
 
 type SeatGroup = Exclude<SeatTool, 'read'>;
@@ -62,10 +63,12 @@ const OFF_GROUPS = (config: SeatConfigV1): SeatGroup[] =>
 
 /**
  * Every launch starts with `env`: it unsets the seat identity that a seat parent passes down, so that only a reset
- * seat launch names a seat and its launch model to the hooks (#1972, #2633), and the Pi role directory, so that only a Pi seat with a fleet names one (#1977). `assignments` follow the unset options.
+ * seat launch names a seat and its launch model to the hooks (#1972, #2633). It also clears the inherited Pi role
+ * directory and ACP idle TTL so the child uses its own launch settings. `assignments` follow the unset options.
  */
 export function seatEnv(assignments: readonly string[], piExtraAgentDirsEnv: string): string[] {
-  return ['env', '-u', SEAT_ENV, '-u', SEAT_REPOSITORY_ENV, '-u', SEAT_MODEL_ENV, '-u', SEAT_EFFORT_ENV, '-u', piExtraAgentDirsEnv, ...assignments];
+  return ['env', '-u', SEAT_ENV, '-u', SEAT_REPOSITORY_ENV, '-u', SEAT_MODEL_ENV, '-u', SEAT_EFFORT_ENV,
+    '-u', piExtraAgentDirsEnv, '-u', PI_ANTIGRAVITY_BINDING_IDLE_MS_ENV, ...assignments];
 }
 
 export function claudeLaunch(
@@ -193,6 +196,7 @@ export function piLaunch(
       ...(config.effort === null ? [] : [`${SEAT_EFFORT_ENV}=${config.effort}`]),
     ] : []),
     ...(roleDirectory === undefined ? [] : [`${piExtraAgentDirsEnv}=${roleDirectory}`]),
+    ...(isPiAntigravityAcpModel(config.model) ? [`${PI_ANTIGRAVITY_BINDING_IDLE_MS_ENV}=${PI_ANTIGRAVITY_SEAT_BINDING_IDLE_MS}`] : []),
   ];
   return {
     argv: [...seatEnv(env, piExtraAgentDirsEnv), 'pi', ...(config.model === null ? [] : ['--provider', config.model.slice(0, slash), '--model', config.model.slice(slash + 1)]),

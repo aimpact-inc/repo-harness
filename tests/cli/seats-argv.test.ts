@@ -138,8 +138,9 @@ function withRepository(home: string, panePrefix: string | undefined, fn: (repo:
 }
 const denied = (args: string[]) => values(args, "--disallowedTools");
 const agent = (launch: { argv: string[] }) => launch.argv.slice(launch.argv.indexOf("env"));
-/** Every seat argv first unsets the seat identity that it inherits and the Pi role directory (#1975, #1977); `bare` checks that prefix and drops it. */
-const UNSET_SEAT = ["env", "-u", "REPO_HARNESS_SEAT", "-u", "REPO_HARNESS_SEAT_REPOSITORY", "-u", "REPO_HARNESS_SEAT_MODEL", "-u", "REPO_HARNESS_SEAT_EFFORT", "-u", "PI_SUBAGENT_EXTRA_AGENT_DIRS"];
+/** `bare` checks and drops the environment unset options shared by all seat launchers. */
+const UNSET_SEAT = ["env", "-u", "REPO_HARNESS_SEAT", "-u", "REPO_HARNESS_SEAT_REPOSITORY", "-u", "REPO_HARNESS_SEAT_MODEL", "-u", "REPO_HARNESS_SEAT_EFFORT", "-u", "PI_SUBAGENT_EXTRA_AGENT_DIRS", "-u", "PI_ANTIGRAVITY_BINDING_IDLE_MS"];
+const ACP_IDLE_ASSIGNMENT = "PI_ANTIGRAVITY_BINDING_IDLE_MS=1800000";
 function bare(args: string[]): unknown[] {
   expect(args.slice(0, UNSET_SEAT.length)).toEqual(UNSET_SEAT);
   return args.slice(UNSET_SEAT.length);
@@ -1536,10 +1537,10 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
     const seats = { ...DEFAULT_SEATS_CONFIG, advisor };
     withHome(seats, home => {
       const neon = launch(home, "advisor");
-      const [assignment, command, providerFlag, provider, modelFlag, model] = bare(neon.argv) as string[];
+      const [assignment, idle, command, providerFlag, provider, modelFlag, model] = bare(neon.argv) as string[];
       const directory = assignment!.replace("PI_SUBAGENT_EXTRA_AGENT_DIRS=", "");
       expect(directory.startsWith(join(realpathSync(home), ".repo-harness", "seats", "pi-fleet"))).toBe(true);
-      expect([command, providerFlag, provider, modelFlag, model]).toEqual(["pi", "--provider", "antigravity-acp", "--model", "gemini-4-neon"]);
+      expect([idle, command, providerFlag, provider, modelFlag, model]).toEqual([ACP_IDLE_ASSIGNMENT, "pi", "--provider", "antigravity-acp", "--model", "gemini-4-neon"]);
       expect(readdirSync(directory).sort()).toEqual(["rh-deep-reasoner.md", "rh-explorer.md"]);
       const explorer = readFileSync(join(directory, "rh-explorer.md"), "utf8");
       expect(explorer).toContain("name: rh-explorer\n");
@@ -1561,33 +1562,66 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
     });
   });
 
+  test.each([
+    ["writable worker", "worker", ["edit", "read", "shell"], "pi_read, pi_bash, pi_edit, pi_write"],
+    ["advisor without edit", "advisor", ["read", "shell"], "pi_read, pi_bash"],
+    ["council", "council", ["edit", "read", "shell"], "pi_read, pi_bash"],
+    ["reviewer", "reviewer", ["edit", "read", "shell"], "pi_read, pi_bash"],
+    ["shell-disabled worker", "worker", ["read"], "pi_read"],
+  ] as const)("ACP launch brief respects the tools of a %s", (_description, seat, tools, preferred) => {
+    const { argv, brief } = buildSeatLaunch(seat, { ...PI_COUNCIL, tools }, "seats", []);
+    expect(argv.slice(0, UNSET_SEAT.length + 2)).toEqual([...UNSET_SEAT, ACP_IDLE_ASSIGNMENT, "pi"]);
+    expect(brief).toContain(`Antigravity ACP runtime discipline: prefer Pi bridged tools (${preferred}, and any active Pi batch/code tools`);
+    expect(brief).toContain("batch independent read-only shell probes into one compound command");
+    expect(brief).toContain("do not re-read a file or rerun a probe whose output is already in context");
+  });
+
+  test.each([
+    ["Magpie", { ...PI_COUNCIL, model: "magpie/codex/gpt-6.2-sol" }],
+    ["Gemini App", { ...PI_COUNCIL, model: "gemini-app/gemini-neon" }],
+    ["Pi without a model", { ...PI_COUNCIL, model: null }],
+    ["Claude", { ...PI_COUNCIL, runtime: "claude", model: "opus" }],
+    ["Codex", { ...PI_COUNCIL, runtime: "codex", model: "gpt-6.2-sol" }],
+    ["agy", AGY_ADVISOR],
+  ] as const)("non-ACP %s launch clears the inherited idle TTL and omits ACP guidance", (_description, config) => {
+    const { argv, brief } = buildSeatLaunch("advisor", config, "seats", [], {
+      agy: { executable: "agy", agentName: "rh-advisor-0123456789ab", cwd: "/tmp/repo" },
+    });
+    expect(argv.slice(0, UNSET_SEAT.length)).toEqual(UNSET_SEAT);
+    expect(argv.some(arg => arg.startsWith("PI_ANTIGRAVITY_BINDING_IDLE_MS="))).toBe(false);
+    expect(brief).not.toContain("Antigravity ACP runtime discipline");
+  });
+
   test("Pi reset seats inject REPO_HARNESS_SEAT* only with repositoryId while Pi workers never inject them", () => {
     const piOrchestrator = buildSeatLaunch("orchestrator", { runtime: "pi", model: "antigravity-acp/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["read", "shell", "net", "tasks", "gh"], fleet: [] }, "seats", [], { repositoryId: "12345" });
-    expect(bare([...piOrchestrator.argv]).slice(0, 5)).toEqual([
+    expect(bare([...piOrchestrator.argv]).slice(0, 6)).toEqual([
       "REPO_HARNESS_SEAT=orchestrator",
       "REPO_HARNESS_SEAT_REPOSITORY=12345",
       "REPO_HARNESS_SEAT_MODEL=antigravity-acp/gemini-4-neon",
       "REPO_HARNESS_SEAT_EFFORT=xhigh",
+      ACP_IDLE_ASSIGNMENT,
       "pi",
     ]);
     expect(values([...piOrchestrator.argv], "--exclude-tools")).toEqual(["ask_user_question"]);
     expect(piOrchestrator.argv).not.toContain("--no-extensions");
     expect(piOrchestrator.brief).toContain("Do not call a blocking question tool");
 
-    const piAdvisor = buildSeatLaunch("advisor", { runtime: "pi", model: "antigravity-acp/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["read", "shell", "net"], fleet: [] }, "seats", [], { repositoryId: "12345" });
-    expect(bare([...piAdvisor.argv]).slice(0, 5)).toEqual([
+    const piAdvisor = buildSeatLaunch("advisor", { runtime: "pi", model: "antigravity-acp/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["read", "shell", "net"], fleet: [] }, "seats", [], { repositoryId: "12345", piRoleDirectory: "/tmp/pi-fleet" });
+    expect(bare([...piAdvisor.argv]).slice(0, 7)).toEqual([
       "REPO_HARNESS_SEAT=advisor",
       "REPO_HARNESS_SEAT_REPOSITORY=12345",
       "REPO_HARNESS_SEAT_MODEL=antigravity-acp/gemini-4-neon",
       "REPO_HARNESS_SEAT_EFFORT=xhigh",
+      "PI_SUBAGENT_EXTRA_AGENT_DIRS=/tmp/pi-fleet",
+      ACP_IDLE_ASSIGNMENT,
       "pi",
     ]);
     expect(values([...piAdvisor.argv], "--exclude-tools")).toEqual([]);
     const piAdvisorUnlabeled = buildSeatLaunch("advisor", { runtime: "pi", model: "antigravity-acp/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["read", "shell", "net"], fleet: [] }, "seats", []);
-    expect(bare([...piAdvisorUnlabeled.argv])[0]).toBe("pi");
+    expect(bare([...piAdvisorUnlabeled.argv]).slice(0, 2)).toEqual([ACP_IDLE_ASSIGNMENT, "pi"]);
     const piWorker = buildSeatLaunch("worker", { runtime: "pi", model: "antigravity-acp/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["edit", "read", "shell"], fleet: [] }, "seats", [], { repositoryId: "12345" });
     const workerBare = bare([...piWorker.argv]);
-    expect(workerBare[0]).toBe("pi");
+    expect(workerBare.slice(0, 2)).toEqual([ACP_IDLE_ASSIGNMENT, "pi"]);
     expect(values([...piWorker.argv], "--exclude-tools")).toEqual([]);
     expect(workerBare.some(arg => typeof arg === "string" && arg.startsWith("REPO_HARNESS_SEAT"))).toBe(false);
     expect(piWorker.argv.some(arg => arg.startsWith("REPO_HARNESS_SEAT") && arg.includes("="))).toBe(false);
@@ -1757,7 +1791,7 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
       const advisor = launch(home, "advisor");
       expect(advisor.source).toBe("defaults");
       expect(advisor.brief).toContain("Collect evidence through your sub-agents: `rh-deep-reasoner`, `rh-explorer`.");
-      expect(bare(advisor.argv).slice(1, 6)).toEqual(["pi", "--provider", "antigravity-acp", "--model", "gemini-4-neon"]);
+      expect(bare(advisor.argv).slice(1, 7)).toEqual([ACP_IDLE_ASSIGNMENT, "pi", "--provider", "antigravity-acp", "--model", "gemini-4-neon"]);
       expect(advisor.argv.at(-1)).toBe(advisor.brief);
       const claudeAdvisor = { ...DEFAULT_SEATS_CONFIG.advisor, runtime: "claude" as const, model: "opus", effort: "high", tools: ["mcp", "net", "read", "shell"] as const };
       withHome({ ...DEFAULT_SEATS_CONFIG, advisor: claudeAdvisor }, claudeHome => {
@@ -2136,11 +2170,11 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
         const named = (cwd: string, ...args: string[]) => JSON.parse(run(registryEnv(home), [...args, "--repository-id", "1186405141", "--json"], cwd).stdout);
         const orchestrator = named(repo, "orchestrator");
         expect([orchestrator.name, orchestrator.tab]).toEqual(["rh-orch", "orch"]);
-        expect(agent(orchestrator).slice(0, 19)).toEqual([...UNSET_SEAT, "CLAUDE_CODE_TASK_LIST_ID=repo-harness-orchestrator",
+        expect(agent(orchestrator).slice(0, 21)).toEqual([...UNSET_SEAT, "CLAUDE_CODE_TASK_LIST_ID=repo-harness-orchestrator",
           "REPO_HARNESS_SEAT=orchestrator", "REPO_HARNESS_SEAT_REPOSITORY=1186405141", "REPO_HARNESS_SEAT_MODEL=opus", "REPO_HARNESS_SEAT_EFFORT=high", "claude", "-n", "rh-orch"]);
         const advisor = named(repo, "advisor", "--parent", "1000");
         expect([advisor.name, advisor.tab]).toEqual(["rh-adv", "orch"]);
-        expect(agent(advisor).slice(0, 18)).toEqual([...UNSET_SEAT, "REPO_HARNESS_SEAT=advisor", "REPO_HARNESS_SEAT_REPOSITORY=1186405141",
+        expect(agent(advisor).slice(0, 20)).toEqual([...UNSET_SEAT, "REPO_HARNESS_SEAT=advisor", "REPO_HARNESS_SEAT_REPOSITORY=1186405141",
           "REPO_HARNESS_SEAT_MODEL=opus", "REPO_HARNESS_SEAT_EFFORT=high", "claude", "-n", "rh-adv"]);
         // A linked worktree resolves to its primary checkout; the Codex worker has no session name flag.
         const worker = named(worktree, "worker", "--parent", "1000", "--issue", "1508", "--pr", "1521", "--qualifier", "device");
@@ -2194,7 +2228,7 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
         expect(value.brief).toContain("caller-provided scratch file outside every Git repository and worktree");
         const args = bare(agent(value)) as string[];
         if (runtime === "pi") {
-          expect(args.slice(1, 6)).toEqual(["pi", "--provider", "antigravity-acp", "--model", "gemini-4-carbon"]);
+          expect(args.slice(1, 7)).toEqual([ACP_IDLE_ASSIGNMENT, "pi", "--provider", "antigravity-acp", "--model", "gemini-4-carbon"]);
           expect(values(args, "--exclude-tools")).toEqual(["edit,write"]);
           expect(args).not.toContain("--no-extensions");
           expect(value.brief).toContain("`rh-explorer` in parallel");
@@ -3671,7 +3705,7 @@ describe("rh seats overrides (#3641)", () => {
       const migrated = readFileSync(path, "utf8");
       expect(JSON.parse(migrated)).toEqual(JSON.parse(legacyConfig(override.model).replaceAll("magpie/agy-cli/", "antigravity-acp/")));
       const launched = launch(home, "advisor");
-      expect(bare(launched.argv).slice(0, 7)).toEqual(["pi", "--provider", "antigravity-acp", "--model", "gemini-4-carbon", "--thinking", "medium"]);
+      expect(bare(launched.argv).slice(0, 8)).toEqual([ACP_IDLE_ASSIGNMENT, "pi", "--provider", "antigravity-acp", "--model", "gemini-4-carbon", "--thinking", "medium"]);
       expect(migrateSeatsConfiguration({ HOME: home })).toBe(false);
       expect(readFileSync(path, "utf8")).toBe(migrated);
       writeFileSync(path, JSON.stringify({ seat_overrides: { advisor: override } }));
