@@ -143,7 +143,7 @@ export function buildSeatsCommand(loadNotify?: () => Promise<SeatResetNotify>): 
     });
   withSeatLabelOptions(seats
     .command('argv')
-    .description('Print the argv that starts a seat from ~/.repo-harness/config.json; materializes Pi fleet role files and agy seat agent directories under ~/.gemini/config/agents when needed'))
+    .description('Print the argv that starts a seat from ~/.repo-harness/config.json; prepares Pi fleet role files when needed'))
     .option('--json', 'Print the argv, the seat brief, the source, the limits, the labels, the pane name and the tab name as JSON')
     .action(async (seat: string, options: SeatLabelInput & { json?: boolean }) => {
       let launch: Awaited<ReturnType<typeof seatLaunch>>;

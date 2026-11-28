@@ -3,8 +3,6 @@ import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { decodeAgentsConfig } from '../../core/board/agents-settings';
-import { agySeatAgentName, agySeatBrief } from '../../core/board/seat-launch';
-import { agySeatAgentTools } from '../../core/board/seat-launch-agy-tools';
 import { MAGPIE_EXTENSION_PATH, SEAT_POOL_STALE_MS, buildSeatPool, catalogProbeModelIds, decodeSeatPool, decodeSeatPoolProbe, emptySeatPoolProbe, type SeatPoolCacheV1, type SeatPoolProbe, type SeatPoolV1 } from '../../core/board/seat-pool';
 import {
   SeatOverrideValidationError,
@@ -24,21 +22,15 @@ import {
 import {
   AgySeatSettingsError, FRONTEND_SEAT_IDS, ROUTING_CLASSES, SEAT_IDS, SEAT_RUNTIMES, SEAT_SCAFFOLD_SUB_AGENTS, WORKER_SEAT_IDS,
   agyEffortValid, decodeSeatsConfig, isAgyAllowedSeat, isRetiredSeatModel, retiredSeatModelField, seatHostId, seatModelShapeValid, seatTakesFleet, seatsConfigInvalidMessage,
-  type AgyCatalogModel, type LaunchSeatId, type SeatConfigV1, type SeatId, type SeatModelV1, type SeatRoutingV1, type SeatRuntime,
+  type AgyCatalogModel, type SeatConfigV1, type SeatId, type SeatModelV1, type SeatRoutingV1, type SeatRuntime,
   type SeatsConfigV1, type SeatsRangesV1, type SeatsSettingsResultV1,
 } from '../../core/board/seats-settings';
 import { SeatsConfigMigrationRequiredError } from '../../core/board/seats-settings-migration';
 import { isRecord } from '../../core/evidence/is-record';
 import { renderJsonObjectUpdate } from '../../core/evidence/json-object-update';
-import { sha256Hex, sha256Prefixed } from '../../core/evidence/sha256';
-import { HostConfigError } from '../../core/host-config/types';
 import { GlobalConfigurationError, mutateGlobalConfiguration, readGlobalConfiguration } from '../configuration/global-configuration';
-import { antigravityAgentsDirHostPath, checkAntigravityPath, openHostConfigGate } from '../host-config/gate';
-import { hostConfigPaths, hostPathKey, readLedger } from '../host-config/store';
-import { globalRuntimeScope, withRuntimeTransactionLock } from '../locking/runtime-transaction-lock';
 import { runProcess } from '../process-runner';
 import { EFFORT_LEVELS } from '../terminal/task-role-profiles';
-import { AGY_AGENT_DESCRIPTIONS, agySeatAgentRecordIsCurrent, findAgySeatAgentRecord, refuseExistingAgySeatAgent, renderAgySeatAgentMarkdown } from './agy-seat-agent-records';
 import {
   AGY_CATALOG_CHILD_ARG, AGY_CATALOG_CHILD_MS, CATALOG_RUNTIMES, SEAT_POOL_CHILD_MS, SEAT_POOL_MEMBER_MS,
   agyEnvironment, agyProbeEnv, isAgyCatalogModel, probeSeatCatalog, projectAgyCatalog, readAgyCatalogOffThread, type AgyProbe,
@@ -342,76 +334,6 @@ if (import.meta.main) {
     if (process.argv[2 + CATALOG_RUNTIMES.length] === 'agy') probes.push(await probeAgyPool());
     process.stdout.write(`${JSON.stringify(probes)}\n`, () => process.exit(0));
   }
-}
-
-export interface AgySeatAgentSpec {
-  readonly baseName: string;
-  /** Content-addressed agent directory and frontmatter name (`rh-<role>-<digest12>`). */
-  readonly name: string;
-  /** Full `agent.md` UTF-8 content with frontmatter `name: <name>`. */
-  readonly content: string;
-  /** Expected `sha256:<hex>` of the `agent.md` file bytes. */
-  readonly fileDigest: string;
-}
-
-/** Deterministic content-addressed agy agent spec (`rh-<role>-<digest12>`). */
-export function agySeatAgentSpec(seat: LaunchSeatId, config: SeatConfigV1): AgySeatAgentSpec {
-  const baseName = agySeatAgentName(seat);
-  const tools = agySeatAgentTools(seat, config);
-  const description = AGY_AGENT_DESCRIPTIONS[baseName] ?? `Repo-harness ${seat}`;
-  const inheritMcp = config.tools.includes('mcp');
-  const body = agySeatBrief(seat, config);
-  const canonical = renderAgySeatAgentMarkdown(baseName, description, tools, inheritMcp, body);
-  const digest12 = sha256Hex(Buffer.from(canonical, 'utf8')).slice(0, 12);
-  const name = `${baseName}-${digest12}`;
-  const content = renderAgySeatAgentMarkdown(name, description, tools, inheritMcp, body);
-  const fileDigest = sha256Prefixed(Buffer.from(content, 'utf8'));
-  return { baseName, name, content, fileDigest };
-}
-
-/**
- * Materialize the content-addressed agy seat agent under `~/.gemini/config/agents/rh-<role>-<digest12>/agent.md`
- * as a file `PathRecord` through `openHostConfigGate` (`owner: 'core'`). Cache hits verify the root guard,
- * on-disk `agent.md` identity/digest, agent directory identity, and that `agent.md` is the sole regular entry.
- */
-export function writeAgySeatAgent(seat: LaunchSeatId, config: SeatConfigV1, env: NodeJS.ProcessEnv): string {
-  const spec = agySeatAgentSpec(seat, config);
-  const paths = hostConfigPaths(env);
-
-  const checkHitOrRefusePresent = (): { readonly hit: boolean; readonly fileKey: string } => {
-    const agentsDir = antigravityAgentsDirHostPath(env, paths);
-    checkAntigravityPath(agentsDir, 'directory');
-    // Guarded canonical parent path before checking the agent directory or joining agent.md.
-    const agentDir = hostPathKey(paths, join(agentsDir, spec.name));
-    const dirStat = lstatSync(agentDir, { throwIfNoEntry: false });
-    if (dirStat !== undefined && !dirStat.isDirectory()) {
-      throw new HostConfigError('host_config_replacement_refused', `an existing non-directory entry blocks the agy agent directory: ${agentDir}`);
-    }
-    const fileKey = join(agentDir, 'agent.md');
-    const ledger = readLedger(paths);
-    const matched = findAgySeatAgentRecord(ledger, agentsDir, fileKey);
-    const recordedKey = matched?.key ?? fileKey;
-    const record = matched?.record;
-    if (agySeatAgentRecordIsCurrent(ledger, record, recordedKey, spec.fileDigest, agentDir)) return { hit: true, fileKey };
-    // Fail closed on any existing directory or file (edited, replaced, extra entry, symlinked, or unrecorded).
-    if (dirStat !== undefined || lstatSync(fileKey, { throwIfNoEntry: false }) !== undefined) {
-      refuseExistingAgySeatAgent(ledger, record, recordedKey, agentDir, spec.fileDigest);
-    }
-    return { hit: false, fileKey };
-  };
-
-  if (checkHitOrRefusePresent().hit) return spec.name;
-
-  return withRuntimeTransactionLock(globalRuntimeScope(env), () => {
-    const checked = checkHitOrRefusePresent();
-    if (checked.hit) return spec.name;
-    openHostConfigGate({ env }).writePaths([{
-      path: checked.fileKey,
-      owner: 'core',
-      entry: { type: 'file', bytes: Buffer.from(spec.content, 'utf8'), mode: 0o600 },
-    }]);
-    return spec.name;
-  });
 }
 
 function assertNoActiveOverrideCleared(next: SeatsConfigV1, overrides: SeatOverridesV1): void {

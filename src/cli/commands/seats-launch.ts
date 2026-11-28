@@ -25,8 +25,7 @@ import { PiShellError, assertPiShell } from '../../effects/board/pi-shell';
 import { MANAGED_AGENTS } from '../../effects/terminal/task-role-profiles';
 import { CouncilConsultError } from '../../core/board/planner-consult';
 import { seatModelBlock, seatPoolHint, seatRuntimeBlock } from '../../core/board/seat-pool';
-import { agySeatAgentSpec, collectSeatPoolProbes, magpieExtensionInstalled, resolveAgyInstallation, SeatsConfigurationError, writeAgySeatAgent } from '../../effects/board/seats-configuration';
-import { HostConfigError } from '../../core/host-config/types';
+import { collectSeatPoolProbes, magpieExtensionInstalled, resolveAgyInstallation, SeatsConfigurationError } from '../../effects/board/seats-configuration';
 import { AntigravityHooksPathError } from '../../effects/host-config/gate';
 import { SeatsCommandError, checkOwnerException, panePrefix, seatId, seatLabels, selfLabelingArgv, type SeatLabelInput } from './seats-labels';
 import { checkAgyLaunchTarget, checkedAgyRuntime, configuredSeats, installedPiExtension, plannedGatekeeper, quotaCheckedSeat } from './seats-runtime';
@@ -115,11 +114,9 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
     : [];
   const piRoleDirectory = prepareFleet && effective.runtime === 'pi' && effective.fleet.length > 0 ? writePiFleetRoles(effective.fleet, env, seats.pi_sub_agent_models) : undefined;
   const piHookExtension = effective.runtime === 'pi' && isReviewSeat(id) ? installedPiExtension(env) : undefined;
-  const agy = effective.runtime !== 'agy'
-    ? undefined
-    : prepareFleet
-      ? { executable: agyProbe!.installation.command, agentName: writeAgySeatAgent(id, effective, env), cwd }
-      : { executable: 'agy', agentName: agySeatAgentSpec(id, effective).name, cwd };
+  const agy = effective.runtime === 'agy'
+    ? { executable: prepareFleet ? agyProbe!.installation.command : 'agy', cwd }
+    : undefined;
   const launch = buildSeatLaunch(id, effective, config.seats === undefined ? 'defaults' : 'seats', agentTypes, {
     paneName: name ?? undefined, repositoryId: labels.repositoryId, piRoleDirectory, piHookExtension, claudeSaving, agy,
   });
@@ -278,7 +275,7 @@ export function writeLaunchError(error: unknown): void {
   const code = error instanceof SeatsCommandError || error instanceof ClaudeAgentTypesError || error instanceof PiFleetRolesError || error instanceof PiShellError || error instanceof SeatPaneNameError
     || error instanceof RepoHarnessRegistryStrictError || error instanceof SeatsConfigMigrationRequiredError || error instanceof CouncilConsultError
     || error instanceof SeatsConfigurationError || error instanceof AgySeatSettingsError
-    || error instanceof AntigravityHooksPathError || error instanceof HostConfigError ? error.code : 'seat_launch_failed';
+    || error instanceof AntigravityHooksPathError ? error.code : 'seat_launch_failed';
   process.stderr.write(`${JSON.stringify({ ok: false, error: code, message: (error as Error).message,
     ...(error instanceof SeatsConfigMigrationRequiredError ? { next_action: error.next_action } : {}) })}\n`);
   process.exitCode = 1;

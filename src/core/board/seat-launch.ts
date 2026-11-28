@@ -126,15 +126,6 @@ export const AGY_WORKER_DENIED_COMMANDS: readonly string[] = [
   'git reset --hard', 'git clean',
 ];
 
-export function agySeatAgentName(seat: LaunchSeatId): string {
-  if (seat === 'orchestrator') return 'rh-orchestrator';
-  if (seat === 'advisor') return 'rh-advisor';
-  if (seat === 'council') return 'rh-council';
-  if (seat === 'gatekeeper') return 'rh-gatekeeper-fallback';
-  if (isWorkerSeat(seat)) return 'rh-worker';
-  throw new Error(`agy is not supported on seat ${seat}.`);
-}
-
 export function agySeatCommandRules(seat: LaunchSeatId, config: SeatConfigV1): { readonly allow: readonly string[]; readonly deny: readonly string[] } {
   if (seat === 'orchestrator') return { allow: AGY_ORCHESTRATOR_COMMAND_PREFIXES, deny: AGY_ORCHESTRATOR_DENIED_COMMANDS };
   if (isWorkerSeat(seat)) {
@@ -165,16 +156,13 @@ export function agySeatCommandRules(seat: LaunchSeatId, config: SeatConfigV1): {
 const AGY_OFF_GROUPS = (config: SeatConfigV1): SeatGroup[] =>
   (['edit', 'shell', 'net', 'tasks', 'schedule', 'mcp', 'gh'] as const).filter(group => !config.tools.includes(group));
 
-// Under --dangerously-skip-permissions (agy 1.5.16, #3487/#3489) there is no in-session approval prompt:
-// --settings.permissions.deny still enforces denied command prefixes (edit/gh remain common_commands because
-// shell and MCP paths stay open), and PreToolUse hooks enforce I1 deny and I2 deny on guarded tools
-// (hook stays common_commands while read_file, MCP tools, and live disable remain outside the matcher per #3251 R1-R3).
-// MCP and fleet omission must still be confirmed in a native agy session before reporting enforcement.
+// Session settings deny direct tool actions. Shell commands can still reach the same effects.
+// PreToolUse hooks guard I1 and I2 on their matched tools (#3251 R1-R3).
 export function agySeatLimits(_seat: LaunchSeatId, config: SeatConfigV1): readonly SeatLimitV1[] {
   return [
     ...AGY_OFF_GROUPS(config).map((group): SeatLimitV1 => ({
       subject: group,
-      level: group === 'edit' || group === 'gh' ? 'common_commands' : 'instructions_only',
+      level: group === 'edit' || group === 'mcp' || group === 'gh' ? 'common_commands' : 'instructions_only',
     })),
     { subject: 'fleet', level: 'instructions_only' },
     { subject: 'hook', level: 'common_commands' },
@@ -197,12 +185,11 @@ export function agySeatBrief(seat: LaunchSeatId, config: SeatConfigV1): string {
   ].join('\n\n');
 }
 
-/** Allowed directory names under `~/.gemini/config/agents` for repo-harness seat definitions. */
+/** Legacy repo-harness seat directory names under `~/.gemini/config/agents`. */
 export const AGY_SEAT_AGENT_DIR_PATTERN = /^rh-(?:orchestrator|advisor|council|gatekeeper-fallback|worker)-[0-9a-f]{12}$/u;
 
 interface AgyLaunchInputs {
   readonly executable: string;
-  readonly agentName: string;
   readonly cwd: string;
 }
 
@@ -210,19 +197,32 @@ function agyLaunch(seat: LaunchSeatId, config: SeatConfigV1, repositoryId: strin
   const model = config.model;
   if (model === null) throw new Error('agy requires an explicit model.');
   if (!agyEffortValid(model, config.effort)) throw new AgySeatSettingsError('seat_effort_invalid', seat, 'effort');
-  if (isWorkerSeat(seat) && !config.tools.includes('edit')) {
+  const canEdit = config.tools.includes('edit');
+  const worker = isWorkerSeat(seat);
+  if (worker && !canEdit) {
     throw new Error(`The ${seat} agy worker seat is configured read-only (missing edit). Enable edit for seats.${seat}.tools in Settings before launching it.`);
   }
-  const env = isResetSeat(seat) && repositoryId !== undefined
-    ? [`${SEAT_ENV}=${seat}`, `${SEAT_REPOSITORY_ENV}=${repositoryId}`, `${SEAT_MODEL_ENV}=${model}`,
-      ...(config.effort === null ? [] : [`${SEAT_EFFORT_ENV}=${config.effort}`])]
-    : [];
+  let editScope = 'none';
+  if (canEdit) editScope = worker ? 'workspace' : 'tmp_only';
+  const env = [
+    `${SEAT_ENV}=${seat}`,
+    `REPO_HARNESS_SEAT_TOOLS=${config.tools.join(',')}`,
+    `REPO_HARNESS_SEAT_EDIT_SCOPE=${editScope}`,
+  ];
+  if (isResetSeat(seat) && repositoryId !== undefined) {
+    env.push(`${SEAT_REPOSITORY_ENV}=${repositoryId}`, `${SEAT_MODEL_ENV}=${model}`);
+    if (config.effort !== null) env.push(`${SEAT_EFFORT_ENV}=${config.effort}`);
+  }
   const rules = agySeatCommandRules(seat, config);
   const settings = JSON.stringify({
     trustedWorkspaces: [input.cwd],
     permissions: {
       allow: rules.allow.map(command => `command(${command})`),
-      deny: rules.deny.map(command => `command(${command})`),
+      deny: [
+        ...rules.deny.map(command => `command(${command})`),
+        ...(canEdit ? [] : ['write_file(*)']),
+        ...(config.tools.includes('mcp') ? [] : ['mcp(*)']),
+      ],
     },
   });
   const limits = agySeatLimits(seat, config);
@@ -230,7 +230,7 @@ function agyLaunch(seat: LaunchSeatId, config: SeatConfigV1, repositoryId: strin
     argv: [
       ...seatEnv(env, PI_EXTRA_AGENT_DIRS_ENV), input.executable, '--dangerously-skip-permissions', '--model', model,
       ...(config.effort === null ? [] : ['--effort', config.effort]),
-      '--agent', input.agentName, '--settings', settings,
+      '--settings', settings,
     ],
     brief: agySeatBrief(seat, config),
     limits,

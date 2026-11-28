@@ -50,7 +50,7 @@ import { installStatePendingMigration, planInstallStateMigration } from '../inst
 import { enabledPlugins } from '../install-state';
 import { buildAntigravityHooks } from '../managed-entries';
 import { bunGlobalPackageRoot, skillLinkMatches } from '../skill-projection';
-import type { AgentTarget, InstallOptions, WriteResult } from '../types';
+import type { AgentTarget, InstallOptions, TargetId, WriteResult } from '../types';
 
 export const ANTIGRAVITY_WINDOWS_UNSUPPORTED = 'Antigravity hooks are not supported on Windows. Antigravity uses cmd /c and rh renders POSIX sh hook commands.';
 
@@ -609,12 +609,37 @@ export function planAntigravitySeatAgentRetirement(
   return { records, files, directories, preserved, rootBlocked: false };
 }
 
+/** Agent retirement has its own selection. Agent records confer no adapter opt-in. */
+export function planAntigravitySeatAgentUpdate(target: TargetId | 'both', env: NodeJS.ProcessEnv, preview: boolean): SeatAgentRetirementPlan | undefined {
+  if (process.platform === 'win32' || (target !== 'both' && target !== 'antigravity')) return undefined;
+  const paths = hostConfigPaths(env);
+  const ledger = (preview ? readProjectedLedger : readLedger)(paths);
+  const migration = preview ? planInstallStateMigration(env) : null;
+  return planAntigravitySeatAgentRetirement(env, ledger, migration?.records);
+}
+
+export function antigravitySeatAgentUpdateItems(plan: SeatAgentRetirementPlan | undefined) {
+  if (!plan) return [];
+  const fileAction = (action: HostConfigRevertEntry['action']): 'remove' | 'record' | 'host_config_user_value_kept' => {
+    if (action === 'removed') return 'remove';
+    if (action === 'released') return 'record';
+    return 'host_config_user_value_kept';
+  };
+  const directoryActions = { prune: 'remove', release_absent: 'record', release_changed: 'record', kept: 'host_config_user_value_kept' } as const;
+  return [
+    ...plan.files.map(({ path, action }) => ({ path, action: fileAction(action), selector: 'seat-agent' })),
+    ...plan.directories.map(({ path, action }) => ({ path, action: directoryActions[action], selector: 'seat-agent-directory' })),
+    ...plan.preserved.map(({ path }) => ({ path, action: 'host_config_user_value_kept' as const, selector: 'seat-agent' })),
+  ];
+}
+
 /** Apply the file operations inside the transaction. Run the returned cleanup after commit. */
 export function applyAntigravitySeatAgentRetirement(plan: SeatAgentRetirementPlan, env: NodeJS.ProcessEnv, transaction: string): () => void {
-  const gate = openHostConfigGate({ env });
   const reverts = plan.files.filter(entry => entry.action !== 'kept_edited');
-  if (reverts.length) gate.revertPaths(reverts.map(entry => entry.path), { transaction, expected: reverts });
   const directories = plan.directories.filter(entry => entry.action !== 'kept').map(entry => entry.path);
+  if (reverts.length === 0 && directories.length === 0) return () => {};
+  const gate = openHostConfigGate({ env });
+  if (reverts.length) gate.revertPaths(reverts.map(entry => entry.path), { transaction, expected: reverts });
   return () => gate.cleanupAntigravityAgentDirectories(directories);
 }
 

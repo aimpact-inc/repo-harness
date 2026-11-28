@@ -1,12 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "child_process";
 import { createHash } from "crypto";
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, utimesSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { basename, delimiter, dirname, join } from "path";
-import { AGY_READONLY_COMMAND_PREFIXES, AGY_SEAT_AGENT_DIR_PATTERN, AGY_WORKER_COMMAND_PREFIXES, agySeatCommandRules, agySeatLimits, buildSeatLaunch } from "../../src/core/board/seat-launch";
+import { AGY_READONLY_COMMAND_PREFIXES, AGY_WORKER_COMMAND_PREFIXES, agySeatCommandRules, agySeatLimits, buildSeatLaunch } from "../../src/core/board/seat-launch";
 import { seatPaneName, seatTabName } from "../../src/core/board/seat-pane-name";
-import { agySeatAgentSpec } from "../../src/effects/board/seats-configuration";
 import { migrateSeatsConfiguration } from "../../src/effects/board/seats-migration";
 import { HANDOFF_SECTIONS, seatHandoffPath, seatResetReason, seatResetRelaunchPath, seatResetRequestPath, seatResetSteps } from "../../src/core/board/seat-reset";
 import { EDIT_GUARD_SCOPE_SECTION } from "../../src/cli/hook/session-context";
@@ -21,6 +20,7 @@ import { assertPiShell } from "../../src/effects/board/pi-shell";
 import { readClaudeQuota } from "../../src/effects/board/quota";
 import { buildAntigravityHooks } from "../../src/cli/installer/managed-entries";
 import { runUserUninstall } from "../../src/cli/installer/uninstall";
+import { openHostConfigGate } from "../../src/effects/host-config/gate";
 import { observeEntryIdentity } from "../../src/effects/host-config/whole-path";
 import { seedGlobalPackageFixture } from "../helpers/install-ownership";
 import { agyCatalogScript, type AgyCatalogFixture } from "../helpers/agy-cli-fixture";
@@ -239,12 +239,7 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
     const raw = f.run(["argv", "advisor", ...labels, "--json"]);
     expect(raw.status, raw.stderr).toBe(0);
     const labeled = JSON.parse(raw.stdout);
-    const expectedSpec = agySeatAgentSpec("advisor", AGY_ADVISOR);
-    const agentName = labeled.argv[labeled.argv.indexOf("--agent") + 1];
     expect(labeled.argv).not.toContain("--add-dir");
-    expect(agentName).toBe(expectedSpec.name);
-    expect(agentName).toMatch(AGY_SEAT_AGENT_DIR_PATTERN);
-    const agentDir = join(realpathSync(f.home), ".gemini", "config", "agents", agentName);
     expect(existsSync(join(f.home, ".repo-harness", "seats", "agy"))).toBe(false);
     const settings = { trustedWorkspaces: [f.cwd], permissions: {
       "allow": [
@@ -331,28 +326,18 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
     expect(AGY_READONLY_COMMAND_PREFIXES.some(prefix => ["git", "gh", "hc", "rh"].includes(prefix))).toBe(false);
     expect(settings.permissions.deny).toContain("command(rh board attention start)");
     const executable = [f.agy, "--dangerously-skip-permissions", "--model", "gemini-4-neon-high",
-      "--agent", agentName, "--settings", JSON.stringify(settings)];
-    expect(agent(labeled)).toEqual([...UNSET_SEAT, "REPO_HARNESS_SEAT=advisor", "REPO_HARNESS_SEAT_REPOSITORY=1186405141",
+      "--settings", JSON.stringify(settings)];
+    const seatEnv = ["REPO_HARNESS_SEAT=advisor", "REPO_HARNESS_SEAT_TOOLS=edit,mcp,net,read,schedule,shell", "REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only"];
+    expect(agent(labeled)).toEqual([...UNSET_SEAT, ...seatEnv, "REPO_HARNESS_SEAT_REPOSITORY=1186405141",
       "REPO_HARNESS_SEAT_MODEL=gemini-4-neon-high", ...executable]);
-    const profile = readFileSync(join(agentDir, "agent.md"), "utf8");
-    expect(profile).toContain(`name: ${agentName}\ndescription: Repo-harness advisor\nmainAgent: true\ntools: [view_file, write_file, edit_file, run_command, search_web, schedule]\ninheritMcp: true`);
-    const ledger = JSON.parse(readFileSync(join(f.home, ".repo-harness", "config", "ledger.json"), "utf8"));
-    const agentFile = join(agentDir, "agent.md");
-    expect(ledger.paths[agentFile]).toMatchObject({
-      host: "antigravity",
-      owner: "core",
-      kind: "created",
-      committed: { type: "file", sha256: expectedSpec.fileDigest },
-      identity: observeEntryIdentity(agentFile),
-    });
-    expect(ledger.directory_identities?.[agentDir]).toBe(observeEntryIdentity(agentDir));
-    expect(profile).toContain("Edit only your own files under /tmp/rh-triage/");
-    expect(profile).toContain("Never edit repository source.");
-    expect(profile).toContain("Never read auth or credential files.");
-    expect(profile).toContain("Follow the handoff steps printed by the Stop hook or rh seats handoff");
+    expect(labeled.brief).toContain("Edit only your own files under /tmp/rh-triage/");
+    expect(labeled.brief).toContain("Never edit repository source.");
+    expect(labeled.brief).toContain("Never read auth or credential files.");
+    expect(labeled.brief).toContain("Follow the handoff steps printed by the Stop hook or rh seats handoff");
     const unlabeled = f.run(["argv", "advisor", "--json"]);
     expect(unlabeled.status, unlabeled.stderr).toBe(0);
-    expect(JSON.parse(unlabeled.stdout).argv).toEqual([...UNSET_SEAT, ...executable]);
+    expect(JSON.parse(unlabeled.stdout).argv).toEqual([...UNSET_SEAT, ...seatEnv, ...executable]);
+    expect(existsSync(join(f.home, ".gemini", "config", "agents"))).toBe(false);
     const opened = f.run([...agyTabArgs(f.cwd, task), ...labels]);
     expect(opened.status, opened.stderr).toBe(0);
     expect(JSON.parse(readFileSync(f.tab, "utf8"))).toEqual({ name: labeled.tab, space: "sp1", folder: f.cwd,
@@ -361,21 +346,20 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
     expect(JSON.parse(opened.stdout).placement).toEqual({ tab: "tb1", terminal: "t9" });
   }));
 
-  test("renders the native orchestrator argv, command rules and read-only agent profile", withAgySeat(f => {
+  test("renders the native orchestrator argv, command rules and read-only edit scope", withAgySeat(f => {
     f.configure(AGY_ADVISOR, true, { orchestrator: AGY_ORCHESTRATOR });
     const raw = f.run(["argv", "orchestrator", "--repository-id", "1186405141", "--json"]);
     expect(raw.status, raw.stderr).toBe(0);
     const launch = JSON.parse(raw.stdout);
     expect(launch).toMatchObject({ seat: "orchestrator", runtime: "agy" });
     const argv = agent(launch);
-    expect(argv).toContain("REPO_HARNESS_SEAT=orchestrator");
-    const expectedAgent = agySeatAgentSpec("orchestrator", AGY_ORCHESTRATOR).name;
+    expect(argv).toEqual(expect.arrayContaining([
+      "REPO_HARNESS_SEAT=orchestrator", "REPO_HARNESS_SEAT_TOOLS=gh,mcp,net,read,shell,tasks", "REPO_HARNESS_SEAT_EDIT_SCOPE=none",
+    ]));
     expect(argv).not.toContain("--add-dir");
-    expect(argv[argv.indexOf("--agent") + 1]).toBe(expectedAgent);
-    const profile = readFileSync(join(f.home, ".gemini", "config", "agents", expectedAgent, "agent.md"), "utf8");
-    expect(profile).toContain("tools: [view_file, run_command, search_web]\ninheritMcp: true");
-    expect(profile).toContain("Never edit repository files.");
-    expect(profile).toContain("triage queue in your own scratch files under /tmp");
+    expect(argv).not.toContain("--agent");
+    expect(launch.brief).toContain("Never edit repository files.");
+    expect(launch.brief).toContain("triage queue in your own scratch files under /tmp");
     const { permissions } = JSON.parse(argv[argv.indexOf("--settings") + 1]);
     expect(permissions.allow).toEqual(expect.arrayContaining([
       "command(rh board attention)", "command(rh board dispatch)", "command(rh board review)",
@@ -384,11 +368,11 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
     ]));
     expect(permissions.deny).toEqual([
       "command(git reset --hard)", "command(git clean)", "command(gh release create)",
-      "command(npm publish)", "command(bun publish)",
+      "command(npm publish)", "command(bun publish)", "write_file(*)",
     ]);
   }));
 
-  test.each(["advisor", "orchestrator"] as const)("the generated agy %s profile can write and hash a handoff through its CLI", seat => withAgySeat(f => {
+  test.each(["advisor", "orchestrator"] as const)("the native agy %s can write and hash a handoff through its CLI", seat => withAgySeat(f => {
     const advisor = { ...AGY_ADVISOR, tools: AGY_ADVISOR.tools.filter(tool => tool !== "edit") };
     f.configure(advisor, true, { orchestrator: AGY_ORCHESTRATOR });
     const repository = String(9_400_000_000 + process.pid * 10 + Number(seat === "advisor"));
@@ -403,10 +387,8 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
       expect(permissions.allow).toContain("command(rh seats handoff)");
       expect(permissions.deny).not.toContain("command(rh seats handoff)");
       expect(argv).not.toContain("--add-dir");
-      const agentName = argv[argv.indexOf("--agent") + 1];
-      expect(agentName).toMatch(new RegExp(`^rh-${seat}-[0-9a-f]{12}$`, "u"));
-      const profile = readFileSync(join(f.home, ".gemini", "config", "agents", agentName, "agent.md"), "utf8");
-      expect(profile).not.toMatch(/^tools:.*\b(?:write_file|edit_file)\b/mu);
+      expect(argv).toContain("REPO_HARNESS_SEAT_EDIT_SCOPE=none");
+      expect(permissions.deny).toContain("write_file(*)");
       const env = { ...f.env, ...Object.fromEntries(argv.filter(value => /^REPO_HARNESS_SEAT(?:_REPOSITORY)?=/u.test(value)).map(value => value.split("="))) };
       const transcript = join(f.home, ".gemini", "antigravity-cli", "brain", "handoff-fixture", ".system_generated", "logs", "transcript.jsonl");
       mkdirSync(dirname(transcript), { recursive: true });
@@ -492,9 +474,11 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
     const args = JSON.parse(readFileSync(f.tab, "utf8")).argv;
     expect(args[args.indexOf("--model") + 1]).toBe(model);
     expect(args).not.toContain("--add-dir");
-    const agentName = args[args.indexOf("--agent") + 1];
-    expect(readFileSync(join(f.home, ".gemini", "config", "agents", agentName, "agent.md"), "utf8"))
-      .toContain("tools: [view_file, run_command, search_web]\ninheritMcp: false");
+    expect(args).not.toContain("--agent");
+    expect(args).toContain("REPO_HARNESS_SEAT_TOOLS=net,read,shell");
+    expect(args).toContain("REPO_HARNESS_SEAT_EDIT_SCOPE=none");
+    const { permissions } = JSON.parse(args[args.indexOf("--settings") + 1]);
+    expect(permissions.deny).toEqual(expect.arrayContaining(["write_file(*)", "mcp(*)"]));
     expect(readFileSync(cache, "utf8")).toBe(stale);
   }));
 
@@ -510,7 +494,8 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
     expect(model).toBe("gemini-4-neon-high");
     expect(argv.slice(0, 2)).toEqual(["/bin/sh", "-c"]);
     expect(argv).not.toContain("--add-dir");
-    expect(argv).toEqual(expect.arrayContaining([f.agy, agySeatAgentSpec("advisor", AGY_ADVISOR).name, `REPO_HARNESS_SEAT_REPOSITORY=${repository}`]));
+    expect(argv).not.toContain("--agent");
+    expect(argv).toEqual(expect.arrayContaining([f.agy, "REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only", `REPO_HARNESS_SEAT_REPOSITORY=${repository}`]));
     expect(existsSync(f.tab)).toBe(false);
   }));
 
@@ -583,27 +568,25 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
     })(),
   );
 
-  test("worker agy launches generate rh-worker with writable tools, zero REPO_HARNESS_SEAT* env vars, and gh-aware command rules", withAgySeat(f => {
+  test("native agy workers carry workspace edit scope and gh-aware command rules", withAgySeat(f => {
     f.configure(AGY_ADVISOR, true, { "worker-neon": AGY_WORKER, "worker-light": AGY_WORKER_NO_GH });
     const raw = f.run(["argv", "worker-neon", "--repository-id", "1186405141", "--issue", "3377", "--parent", "3375", "--json"]);
     expect(raw.status, raw.stderr).toBe(0);
     const worker = JSON.parse(raw.stdout);
     const workerAgentArgs = agent(worker);
     expect(workerAgentArgs.slice(0, UNSET_SEAT.length)).toEqual(UNSET_SEAT);
-    expect(workerAgentArgs[UNSET_SEAT.length]).toBe(f.agy);
-    expect(worker.argv.some((arg: string) => arg.startsWith("REPO_HARNESS_SEAT") && arg.includes("="))).toBe(false);
+    expect(workerAgentArgs.slice(UNSET_SEAT.length, UNSET_SEAT.length + 4)).toEqual([
+      "REPO_HARNESS_SEAT=worker-neon", "REPO_HARNESS_SEAT_TOOLS=edit,gh,net,read,shell", "REPO_HARNESS_SEAT_EDIT_SCOPE=workspace", f.agy,
+    ]);
     expect(worker.argv).toContain("--dangerously-skip-permissions");
     expect(worker.argv).not.toContain("--mode");
     expect(worker.argv).not.toContain("accept-edits");
     expect(worker.argv).not.toContain("--add-dir");
-    const expectedWorkerAgent = agySeatAgentSpec("worker-neon", AGY_WORKER).name;
-    expect(worker.argv[worker.argv.indexOf("--agent") + 1]).toBe(expectedWorkerAgent);
+    expect(worker.argv).not.toContain("--agent");
     expect(worker.brief).not.toContain("Do not edit files.");
     expect(worker.brief).not.toContain("Do not write to GitHub.");
-    const profile = readFileSync(join(f.home, ".gemini", "config", "agents", expectedWorkerAgent, "agent.md"), "utf8");
-    expect(profile).toContain(`name: ${expectedWorkerAgent}\ndescription: Repo-harness worker\nmainAgent: true\ntools: [view_file, write_file, edit_file, run_command, search_web]\ninheritMcp: false`);
-    expect(profile).toContain("Never read auth or credential files.");
-    expect(profile).not.toContain("When Stop requests a handoff");
+    expect(worker.brief).toContain("Never read auth or credential files.");
+    expect(worker.brief).not.toContain("When Stop requests a handoff");
     const parsedSettings = JSON.parse(worker.argv[worker.argv.indexOf("--settings") + 1]);
     expect(parsedSettings.permissions.allow).toEqual(expect.arrayContaining([
       "command(bun)", "command(git commit)", "command(git push)", "command(gh pr create)", "command(gh run rerun)",
@@ -616,6 +599,8 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
       ].map(command => `command(${command})`),
     ]));
     expect(parsedSettings.permissions.deny).not.toContain("command(git push)");
+    expect(parsedSettings.permissions.deny).not.toContain("write_file(*)");
+    expect(parsedSettings.permissions.deny).toContain("mcp(*)");
     expect(parsedSettings.permissions.deny).toEqual(expect.arrayContaining([
       "command(rh publication merge)", "command(rh board merge)", "command(gh pr merge)", "command(gh release create)",
       "command(gh issue close)", "command(git reset --hard)", "command(git clean)",
@@ -638,7 +623,7 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
     expect(noGh.limits.some((limit: { subject: string }) => limit.subject === "edit")).toBe(false);
   }));
 
-  test("gatekeeper-fallback on agy launches read-only rh-gatekeeper-fallback when primary gatekeeper is exhausted and fails closed when hooks are missing", withAgySeat(f => {
+  test("gatekeeper-fallback on agy carries the gatekeeper identity and denies edits when the primary gatekeeper is exhausted", withAgySeat(f => {
     f.configure(AGY_ADVISOR, true, {
       gatekeeper: { runtime: "codex", model: "gpt-6.2-sol", advisor_model: null, effort: "high", tools: ["net", "read", "shell"], fleet: [] },
       "gatekeeper-fallback": AGY_FALLBACK,
@@ -651,18 +636,16 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
     expect(gk.runtime).toBe("agy");
     expect(gk.argv[gk.argv.indexOf("--model") + 1]).toBe("gemini-4-hydrogen-high");
     expect(gk.argv).not.toContain("--add-dir");
-    const expectedGkAgent = agySeatAgentSpec("gatekeeper", AGY_FALLBACK).name;
-    expect(gk.argv[gk.argv.indexOf("--agent") + 1]).toBe(expectedGkAgent);
-    expect(gk.argv.some((arg: string) => arg.startsWith("REPO_HARNESS_SEAT") && arg.includes("="))).toBe(false);
+    expect(gk.argv).not.toContain("--agent");
+    expect(agent(gk)).toEqual(expect.arrayContaining([
+      "REPO_HARNESS_SEAT=gatekeeper", "REPO_HARNESS_SEAT_TOOLS=net,read,shell", "REPO_HARNESS_SEAT_EDIT_SCOPE=none",
+    ]));
     expect(gk.brief).toContain("Do not edit files.");
-    const profile = readFileSync(join(f.home, ".gemini", "config", "agents", expectedGkAgent, "agent.md"), "utf8");
-    expect(profile).toContain(`name: ${expectedGkAgent}\ndescription: Repo-harness gatekeeper fallback\nmainAgent: true\ntools: [view_file, run_command, search_web]\ninheritMcp: false`);
     const parsedSettings = JSON.parse(gk.argv[gk.argv.indexOf("--settings") + 1]);
     expect(parsedSettings.permissions.allow).not.toContain("command(rh seats council)");
     expect(parsedSettings.permissions.deny).toEqual(expect.arrayContaining(["command(rh publication merge)", "command(rh board merge)", "command(gh pr merge)", "command(git reset --hard)"]));
 
-    // Removing hooks fails closed before creating any agent dir or tab.
-    rmSync(join(f.home, ".gemini", "config", "agents"), { recursive: true, force: true });
+    // Removing hooks still blocks launch.
     rmSync(f.hooks);
     const refused = f.run(["argv", "gatekeeper", "--pr", "42", "--json"], extraPath);
     expect([refused.status, JSON.parse(refused.stderr).error]).toEqual([1, "antigravity_guard_unready"]);
@@ -670,7 +653,7 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
     expect(existsSync(join(f.home, ".repo-harness", "seats", "agy"))).toBe(false);
   }));
 
-  test("native agy council launches rh-council with -i <task>, zero seat env vars, dry-run without writes, and private task redaction", withAgySeat(f => {
+  test("native agy council carries the read-only seat environment and passes the private task once", withAgySeat(f => {
     f.configure(AGY_ADVISOR, true, { council: AGY_COUNCIL });
     const dry = f.run(["council", "--issue", "3377", "--members", "carbon", "--repository-id", "1186405141", "--dry-run", "--json"]);
     expect(dry.status, dry.stderr).toBe(0);
@@ -686,12 +669,12 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
     expect(tabArg.task).toBeUndefined();
     expect(tabArg.argv.at(-2)).toBe("-i");
     expect(tabArg.argv.at(-1)).toContain("Secret focus?");
-    expect(tabArg.argv.some((arg: string) => arg.startsWith("REPO_HARNESS_SEAT") && arg.includes("="))).toBe(false);
+    expect(tabArg.argv).toEqual(expect.arrayContaining([
+      "REPO_HARNESS_SEAT=council", "REPO_HARNESS_SEAT_TOOLS=net,read,shell", "REPO_HARNESS_SEAT_EDIT_SCOPE=none",
+    ]));
     expect(tabArg.argv).not.toContain("--add-dir");
-    const councilAgent = tabArg.argv[tabArg.argv.indexOf("--agent") + 1];
-    expect(councilAgent).toMatch(/^rh-council-[0-9a-f]{12}$/u);
-    const profile = readFileSync(join(f.home, ".gemini", "config", "agents", councilAgent, "agent.md"), "utf8");
-    expect(profile).toContain(`name: ${councilAgent}\ndescription: Repo-harness council\nmainAgent: true\ntools: [view_file, run_command, search_web]\ninheritMcp: false`);
+    expect(tabArg.argv).not.toContain("--agent");
+    expect(existsSync(join(f.home, ".gemini", "config", "agents"))).toBe(false);
     const parsedSettings = JSON.parse(tabArg.argv[tabArg.argv.indexOf("--settings") + 1]);
     expect(parsedSettings.permissions.allow).not.toContain("command(rh seats council)");
     expect(parsedSettings.permissions.deny).toEqual(expect.arrayContaining(["command(rh publication merge)", "command(rh board merge)", "command(gh pr merge)", "command(git reset --hard)"]));
@@ -744,205 +727,58 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
     expect(readFileSync(f.tab, "utf8").trimEnd().split("\n")).toHaveLength(1);
   }));
 
-  test("disk-verified cache hit reuses untouched agent file without rewriting, fails closed on edit/file-replacement/dir-replacement/digest-mismatch/unrecorded/symlink, and recreates after clean absence", withAgySeat(f => {
-    const argv = ["argv", "advisor", "--json"];
-    const first = f.run(argv);
-    expect(first.status, first.stderr).toBe(0);
-    const args = JSON.parse(first.stdout).argv;
-    const agentName = args[args.indexOf("--agent") + 1];
-    const agentsDir = join(realpathSync(f.home), ".gemini", "config", "agents");
-    const agentDir = join(agentsDir, agentName);
-    const file = join(agentDir, "agent.md");
-    const ledgerPath = join(f.home, ".repo-harness", "config", "ledger.json");
-    const originalContent = readFileSync(file, "utf8");
-    const fileIdentityBefore = observeEntryIdentity(file);
-    const dirIdentityBefore = observeEntryIdentity(agentDir);
-    const ledgerBefore = readFileSync(ledgerPath, "utf8");
-
-    // Cache hit: untouched disk file and dir are verified and reused without rewriting.
-    const second = f.run(argv);
-    expect(second.status, second.stderr).toBe(0);
-    expect(observeEntryIdentity(file)).toBe(fileIdentityBefore);
-    expect(observeEntryIdentity(agentDir)).toBe(dirIdentityBefore);
-    expect(readFileSync(ledgerPath, "utf8")).toBe(ledgerBefore);
-
-    // Edit between launches: fails closed and preserves user bytes.
-    writeFileSync(file, "user content");
-    const edited = f.run(argv);
-    expect([edited.status, JSON.parse(edited.stderr).error]).toEqual([1, "host_config_replacement_refused"]);
-    expect(readFileSync(file, "utf8")).toBe("user content");
-
-    // Same-bytes inode replacement of agent.md alone: fails closed and preserves the replacement inode.
-    const siblingCopy = join(f.home, "agent-sibling-copy.md");
-    writeFileSync(siblingCopy, originalContent);
-    renameSync(siblingCopy, file);
-    const replacedFileIdentity = observeEntryIdentity(file);
-    expect(replacedFileIdentity).not.toBe(fileIdentityBefore);
-    const replacedFile = f.run(argv);
-    expect([replacedFile.status, JSON.parse(replacedFile.stderr).error]).toEqual([1, "host_config_replacement_refused"]);
-    expect(observeEntryIdentity(file)).toBe(replacedFileIdentity);
-
-    // Replacement of agentDir with identical bytes (new dir + file identity): fails closed and preserves the replacement copy.
-    const replacedCopy = join(f.home, "replaced-agent");
-    mkdirSync(replacedCopy, { recursive: true });
-    writeFileSync(join(replacedCopy, "agent.md"), originalContent);
-    rmSync(agentDir, { recursive: true, force: true });
-    cpSync(replacedCopy, agentDir, { recursive: true });
-    const replacementDirIdentity = observeEntryIdentity(agentDir);
-    expect(replacementDirIdentity).not.toBe(dirIdentityBefore);
-    const replaced = f.run(argv);
-    expect([replaced.status, JSON.parse(replaced.stderr).error]).toEqual([1, "host_config_replacement_refused"]);
-    expect(observeEntryIdentity(agentDir)).toBe(replacementDirIdentity);
-
-    // Clean absence: recreates through host-config gate and updates ledger identities.
-    rmSync(agentDir, { recursive: true, force: true });
-    const recreated = f.run(argv);
-    expect(recreated.status, recreated.stderr).toBe(0);
-    expect(readFileSync(file, "utf8")).toBe(originalContent);
-    expect(observeEntryIdentity(agentDir)).not.toBe(replacementDirIdentity);
-
-    // Ledger committed digest mismatch while matching disk: fails closed.
-    const tamperedContent = `${originalContent}\n# different digest\n`;
-    writeFileSync(file, tamperedContent);
-    const ledger = JSON.parse(readFileSync(ledgerPath, "utf8"));
-    const mismatchHash = `sha256:${createHash("sha256").update(tamperedContent).digest("hex")}`;
-    ledger.paths[file].committed.sha256 = mismatchHash;
-    ledger.paths[file].identity = observeEntryIdentity(file);
-    writeFileSync(ledgerPath, JSON.stringify(ledger, null, 2));
-    const mismatch = f.run(argv);
-    expect([mismatch.status, JSON.parse(mismatch.stderr).error]).toEqual([1, "host_config_replacement_refused"]);
-    expect(readFileSync(file, "utf8")).toBe(tamperedContent);
-
-    // Pre-existing unrecorded file/directory at target key: fails closed without overwriting.
-    delete ledger.paths[file];
-    writeFileSync(ledgerPath, JSON.stringify(ledger, null, 2));
-    const unrecorded = f.run(argv);
-    expect([unrecorded.status, JSON.parse(unrecorded.stderr).error]).toEqual([1, "host_config_replacement_refused"]);
-    expect(readFileSync(file, "utf8")).toBe(tamperedContent);
-
-    // Symlinked ~/.gemini/config/agents fails closed with antigravity_hooks_path_linked.
-    const parkedAgents = join(f.home, "parked-agents");
-    renameSync(agentsDir, parkedAgents);
-    symlinkSync(parkedAgents, agentsDir, "dir");
-    const linked = f.run(argv);
-    expect([linked.status, JSON.parse(linked.stderr).error]).toEqual([1, "antigravity_hooks_path_linked"]);
-    expect(lstatSync(agentsDir).isSymbolicLink()).toBe(true);
+  test("native agy launch leaves existing agent directories and ownership untouched", withAgySeat(f => {
+    const agentsDir = join(f.home, ".gemini", "config", "agents");
+    const file = join(agentsDir, "rh-advisor-0123456789ab", "agent.md");
+    const gate = openHostConfigGate({ env: f.env });
+    gate.writePaths([{ path: file, owner: "core", entry: { type: "file", bytes: Buffer.from("# Legacy advisor"), mode: 0o600 } }]);
+    writeFileSync(file, "# User edits\n");
+    const identity = observeEntryIdentity(file);
+    const ledger = join(f.home, ".repo-harness", "config", "ledger.json");
+    const before = readFileSync(ledger);
+    const args = f.run(["argv", "advisor", "--json"]);
+    expect(args.status, args.stderr).toBe(0);
+    expect(JSON.parse(args.stdout).argv).not.toContain("--agent");
+    expect(readdirSync(agentsDir)).toEqual(["rh-advisor-0123456789ab"]);
+    expect(readFileSync(file, "utf8")).toBe("# User edits\n");
+    expect(observeEntryIdentity(file)).toBe(identity);
+    expect(readFileSync(ledger)).toEqual(before);
   }));
 
-  test("agy seat directory containing an extra regular .repo-harness-owner.json fails cache hit, and uninstall removes only agent.md while keeping and reporting the directory", () => {
-    for (const target of ["antigravity", "both"] as const) {
-      withAgySeat(f => {
-        const argv = ["argv", "advisor", "--json"];
-        const first = f.run(argv);
-        expect(first.status, first.stderr).toBe(0);
-        const args = JSON.parse(first.stdout).argv;
-        const agentName = args[args.indexOf("--agent") + 1];
-        const agentDir = join(realpathSync(f.home), ".gemini", "config", "agents", agentName);
-        const agentFile = join(agentDir, "agent.md");
-        const userMarker = join(agentDir, ".repo-harness-owner.json");
-        const userBytes = "{\"user\":\"keep\"}\n";
-        writeFileSync(userMarker, userBytes);
-
-        // Cache hit must reject the modified directory rather than ignoring .repo-harness-owner.json.
-        const second = f.run(argv);
-        expect([second.status, JSON.parse(second.stderr).error]).toEqual([1, "host_config_replacement_refused"]);
-        expect(readFileSync(userMarker, "utf8")).toBe(userBytes);
-
-        // Dry-run and apply remove only untouched agent.md, never recursively delete agentDir, keep .repo-harness-owner.json, and report agentDir as kept.
-        const dry = runUserUninstall({ target, dryRun: true, env: f.env });
-        expect(dry.items).toContainEqual(expect.objectContaining({ path: agentDir, action: "kept" }));
-
-        const result = runUserUninstall({ target, env: f.env });
-        expect(result.exitCode, result.lines.join("\n")).toBe(0);
-        expect(existsSync(agentFile)).toBe(false);
-        expect(readFileSync(userMarker, "utf8")).toBe(userBytes);
-        expect(lstatSync(agentDir).isDirectory()).toBe(true);
-        expect(result.items).toContainEqual(expect.objectContaining({ path: agentDir, action: "kept" }));
-      })();
-    }
-  });
-
-  test("pre-existing capitalized Agents directory and post-publish case-only rename use guarded canonical aliases across publish, cache hit, and uninstall", withAgySeat(f => {
+  test("uninstall recognizes legacy seat agents across canonical directory spellings", withAgySeat(f => {
     const configDir = join(realpathSync(f.home), ".gemini", "config");
     const capitalizedAgents = join(configDir, "Agents");
+    const lowercaseAgents = join(configDir, "agents");
+    const role = "rh-advisor-0123456789ab";
+    const entry = { type: "file", bytes: Buffer.from("# Legacy advisor"), mode: 0o600 } as const;
     mkdirSync(capitalizedAgents, { recursive: true });
+    const file = join(lowercaseAgents, role, "agent.md");
+    openHostConfigGate({ env: f.env }).writePaths([{ path: file, owner: "core", entry }]);
 
-    const argv = ["argv", "advisor", "--json"];
-    const first = f.run(argv);
-    expect(first.status, first.stderr).toBe(0);
-    const args = JSON.parse(first.stdout).argv;
-    const agentName = args[args.indexOf("--agent") + 1];
-    const ledgerPath = join(f.home, ".repo-harness", "config", "ledger.json");
-    const recordedKey = Object.keys(JSON.parse(readFileSync(ledgerPath, "utf8")).paths)
-      .find(key => basename(dirname(key)) === agentName && basename(key) === "agent.md")!;
-    expect(recordedKey).toBeDefined();
-    const identityBefore = observeEntryIdentity(recordedKey);
-    const ledgerBefore = readFileSync(ledgerPath, "utf8");
-
-    // Second launch must hit the cache using the same canonical key (including on case-insensitive macOS APFS).
-    const second = f.run(argv);
-    expect(second.status, second.stderr).toBe(0);
-    expect(observeEntryIdentity(recordedKey)).toBe(identityBefore);
-    expect(readFileSync(ledgerPath, "utf8")).toBe(ledgerBefore);
-
-    // Targeted Antigravity uninstall must recognize and remove the recorded agent file + dir while keeping the pre-existing Agents dir.
     const removed = runUserUninstall({ target: "antigravity", env: f.env });
     expect(removed.exitCode, removed.lines.join("\n")).toBe(0);
-    expect(existsSync(recordedKey)).toBe(false);
-    expect(existsSync(dirname(recordedKey))).toBe(false);
+    expect(existsSync(file)).toBe(false);
+    expect(existsSync(dirname(file))).toBe(false);
     expect(lstatSync(capitalizedAgents).isDirectory()).toBe(true);
 
-    // Case-only rename after publication on case-insensitive volumes (agents -> Agents) still hits cache and uninstalls cleanly.
-    rmSync(capitalizedAgents, { recursive: true, force: true });
-    const republished = f.run(argv);
-    expect(republished.status, republished.stderr).toBe(0);
-    const lowercaseAgents = join(configDir, "agents");
-    const lowercaseFile = join(lowercaseAgents, agentName, "agent.md");
-    const sameVolumeCaseInsensitive = lstatSync(capitalizedAgents, { throwIfNoEntry: false }) !== undefined;
-    if (sameVolumeCaseInsensitive) {
+    rmdirSync(capitalizedAgents);
+    openHostConfigGate({ env: f.env }).writePaths([{ path: file, owner: "core", entry }]);
+    // On a case-insensitive volume the renamed root still resolves under the recorded spelling.
+    if (existsSync(capitalizedAgents)) {
       renameSync(lowercaseAgents, capitalizedAgents);
-      expect(f.run(argv).status).toBe(0);
       const preview = runUserUninstall({ target: "antigravity", dryRun: true, env: f.env });
-      expect(preview.items).toContainEqual(expect.objectContaining({ path: lowercaseFile, action: "restored" }));
+      expect(preview.items).toContainEqual(expect.objectContaining({ path: file, action: "restored" }));
       const cleaned = runUserUninstall({ target: "antigravity", env: f.env });
       expect(cleaned.exitCode, cleaned.lines.join("\n")).toBe(0);
-      expect(existsSync(join(capitalizedAgents, agentName))).toBe(false);
       expect(existsSync(capitalizedAgents)).toBe(false);
     }
   }));
 
-  test("same-role agy candidates disambiguate by content-addressed name without colliding with each other or user rh-worker", withAgySeat(f => {
-    f.configure(AGY_ADVISOR, true, { "worker-neon": AGY_WORKER, "worker-light": AGY_WORKER_NO_GH });
-    const agentsDir = join(f.home, ".gemini", "config", "agents");
-    const userWorkerDir = join(agentsDir, "rh-worker");
-    mkdirSync(userWorkerDir, { recursive: true });
-    writeFileSync(join(userWorkerDir, "agent.md"), "---\nname: rh-worker\ndescription: User worker\nmainAgent: true\ntools: [view_file]\n---\n\n# User\n");
-
-    const withGh = JSON.parse(f.run(["argv", "worker-neon", "--json"]).stdout);
-    const withoutGh = JSON.parse(f.run(["argv", "worker-light", "--json"]).stdout);
-    const withGhName = withGh.argv[withGh.argv.indexOf("--agent") + 1];
-    const withoutGhName = withoutGh.argv[withoutGh.argv.indexOf("--agent") + 1];
-    expect(withGhName).not.toBe(withoutGhName);
-
-    // Simulate agy fs.ConfigDir agent discovery across ~/.gemini/config/agents/*/agent.md by directory + frontmatter name.
-    const discovered = new Map<string, string>();
-    for (const entry of readdirSync(agentsDir, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
-      const body = readFileSync(join(agentsDir, entry.name, "agent.md"), "utf8");
-      const frontmatterName = body.match(/^name:\s*(.+)$/mu)?.[1]?.trim();
-      expect(frontmatterName).toBe(entry.name);
-      discovered.set(frontmatterName!, body);
-    }
-    expect(discovered.get(withGhName)).not.toContain("Do not write to GitHub.");
-    expect(discovered.get(withoutGhName)).toContain("Do not write to GitHub.");
-    expect(discovered.get("rh-worker")).toContain("# User");
-  }));
-
-  test("rh seats argv --help states that it materializes Pi fleet roles and agy seat agent directories", withAgySeat(f => {
+  test("rh seats argv --help describes Pi fleet preparation without agy agent files", withAgySeat(f => {
     const help = f.run(["argv", "--help"]);
     expect(help.status, help.stderr).toBe(0);
-    expect(help.stdout).toContain("~/.gemini/config/agents");
-    expect(help.stdout).toContain("Pi fleet");
+    expect(help.stdout).not.toContain("~/.gemini/config/agents");
+    expect(help.stdout).toMatch(/Pi\s+fleet role files/u);
   }));
 
   test("stored main@76675c2 Native preset with read-only agy workers lets unrelated seats render argv while failing closed on read-only agy worker launch", withAgySeat(f => {
@@ -964,7 +800,6 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
     expect(adv.status, adv.stderr).toBe(0);
     expect(JSON.parse(adv.stdout).runtime).toBe("agy");
 
-    rmSync(join(f.home, ".gemini", "config", "agents"), { recursive: true, force: true });
     for (const workerSeat of ["worker-neon", "worker-light"] as const) {
       const refused = f.run(["argv", workerSeat, "--json"]);
       expect(refused.status).toBe(1);
@@ -1046,7 +881,7 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
   });
 
   test("advisor brief without gh keeps the no-GitHub-write text across Pi, Claude, Codex, and agy", () => {
-    const agyInput = { executable: "/usr/local/bin/agy", agentName: "rh-advisor-0123456789ab", cwd: "/tmp/repo" };
+    const agyInput = { executable: "/usr/local/bin/agy", cwd: "/tmp/repo" };
     for (const config of [
       { runtime: "pi", model: "antigravity-acp/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["mcp", "net", "read", "shell"], fleet: [] },
       { runtime: "claude", model: "opus", advisor_model: null, effort: "high", tools: ["mcp", "net", "read", "shell"], fleet: [] },
@@ -1063,7 +898,7 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
   });
 
   test("advisor brief with gh allows only gh issue comment, gh pr comment, and gh issue create across Pi, Claude, Codex, and agy", () => {
-    const agyInput = { executable: "/usr/local/bin/agy", agentName: "rh-advisor-0123456789ab", cwd: "/tmp/repo" };
+    const agyInput = { executable: "/usr/local/bin/agy", cwd: "/tmp/repo" };
     for (const config of [
       { runtime: "pi", model: "antigravity-acp/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["gh", "mcp", "net", "read", "shell", "tasks"], fleet: [] },
       { runtime: "claude", model: "opus", advisor_model: null, effort: "high", tools: ["gh", "mcp", "net", "read", "shell", "tasks"], fleet: [] },
@@ -1143,11 +978,7 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
   });
 
   test("orchestrator and advisor require the herdr skill and explicit pane placement across Claude, Pi, and agy while review seats keep --no-skills", () => {
-    const agyInput = (seat: "orchestrator" | "advisor") => ({
-      executable: "/usr/local/bin/agy",
-      agentName: `rh-${seat}-0123456789ab`,
-      cwd: "/tmp/repo",
-    });
+    const agyInput = { executable: "/usr/local/bin/agy", cwd: "/tmp/repo" };
     const herdrRequirement = "Load the `herdr` skill at session start before any `hc` or `herdr-app` read, send, or pane operation.";
 
     for (const [seat, configs] of [
@@ -1163,7 +994,7 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
       ]],
     ] as const) {
       for (const config of configs) {
-        const result = buildSeatLaunch(seat, config, "seats", [], config.runtime === "agy" ? { agy: agyInput(seat) } : {});
+        const result = buildSeatLaunch(seat, config, "seats", [], config.runtime === "agy" ? { agy: agyInput } : {});
         expect(result.brief, `${seat}:${config.runtime}`).toContain(herdrRequirement);
         if (seat === "orchestrator") {
           expect(result.brief, `${seat}:${config.runtime}`).toContain("`rh seats launch <seat>` or `rh board dispatch`");
@@ -1192,27 +1023,31 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
     }
   });
 
-  test("every agy seat launches with --dangerously-skip-permissions and preserves --settings trustedWorkspaces and command rules", () => {
+  test("every native agy seat launches the default agent with hook inputs and permission rules", () => {
     const cwd = "/tmp/repo";
-    for (const [seat, config, agentName] of [
-      ["orchestrator", AGY_ORCHESTRATOR, "rh-orchestrator-0123456789ab"],
-      ["advisor", AGY_ADVISOR, "rh-advisor-0123456789ab"],
-      ["worker-neon", AGY_WORKER, "rh-worker-0123456789ab"],
-      ["worker-light", AGY_WORKER_NO_GH, "rh-worker-0123456789ab"],
-      ["council", AGY_FALLBACK, "rh-council-0123456789ab"],
-      ["gatekeeper", AGY_FALLBACK, "rh-gatekeeper-fallback-0123456789ab"],
+    for (const [seat, config, scope, toolDenials] of [
+      ["orchestrator", AGY_ORCHESTRATOR, "none", ["write_file(*)"]],
+      ["advisor", AGY_ADVISOR, "tmp_only", []],
+      ["advisor", { ...AGY_ADVISOR, tools: ["net", "read", "shell"] }, "none", ["write_file(*)", "mcp(*)"]],
+      ...WORKER_SEAT_IDS.map(seat => [seat, AGY_WORKER, "workspace", ["mcp(*)"]] as const),
+      ["council", AGY_COUNCIL, "none", ["write_file(*)", "mcp(*)"]],
+      ["gatekeeper", AGY_FALLBACK, "none", ["write_file(*)", "mcp(*)"]],
     ] as const) {
-      const result = buildSeatLaunch(seat, config, "seats", [], { agy: { executable: "/usr/local/bin/agy", agentName, cwd } });
+      const result = buildSeatLaunch(seat, config, "seats", [], { agy: { executable: "/usr/local/bin/agy", cwd } });
       expect(result.argv, seat).toContain("--dangerously-skip-permissions");
       expect(result.argv, seat).not.toContain("--mode");
       expect(result.argv, seat).not.toContain("accept-edits");
+      expect(result.argv, seat).not.toContain("--agent");
+      expect(result.argv.slice(UNSET_SEAT.length, UNSET_SEAT.length + 3), seat).toEqual([
+        `REPO_HARNESS_SEAT=${seat}`, `REPO_HARNESS_SEAT_TOOLS=${config.tools.join(",")}`, `REPO_HARNESS_SEAT_EDIT_SCOPE=${scope}`,
+      ]);
       const settings = JSON.parse(result.argv[result.argv.indexOf("--settings") + 1]!);
       const rules = agySeatCommandRules(seat, config);
       expect(settings, seat).toEqual({
         trustedWorkspaces: [cwd],
         permissions: {
           allow: rules.allow.map(command => `command(${command})`),
-          deny: rules.deny.map(command => `command(${command})`),
+          deny: [...rules.deny.map(command => `command(${command})`), ...toolDenials],
         },
       });
     }
@@ -1228,7 +1063,7 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
     expect(agySeatLimits("worker-neon", AGY_WORKER)).toEqual([
       { subject: "tasks", level: "instructions_only" },
       { subject: "schedule", level: "instructions_only" },
-      { subject: "mcp", level: "instructions_only" },
+      { subject: "mcp", level: "common_commands" },
       { subject: "fleet", level: "instructions_only" },
       { subject: "hook", level: "common_commands" },
     ]);
@@ -1236,7 +1071,7 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
       { subject: "edit", level: "common_commands" },
       { subject: "tasks", level: "instructions_only" },
       { subject: "schedule", level: "instructions_only" },
-      { subject: "mcp", level: "instructions_only" },
+      { subject: "mcp", level: "common_commands" },
       { subject: "gh", level: "common_commands" },
       { subject: "fleet", level: "instructions_only" },
       { subject: "hook", level: "common_commands" },

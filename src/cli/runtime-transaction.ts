@@ -25,6 +25,7 @@ import type { AntigravityMcpUndo } from '../effects/host-config/gate';
 import { applyInstallSelection, assertArchitecturePolicySelection, beginInstallHostTransaction, commitInstallHostTransaction, planSkillSync, installProfileTransactionPaths, planInstallSelection, prepareInstallSelectionSwitch, readInstallState, requireInstallState, resolveRecordedSelection, rollbackInstallHostTransaction, type InstallState, type SelectionResolution } from './installer/install-profile';
 import { commandPluginRepairLines, keptPluginLine, notAddedPluginLine, skippedPluginLine } from './installer/selection-lines';
 import { enabledPlugins } from './installer/install-state';
+import { antigravitySeatAgentUpdateItems, applyAntigravitySeatAgentRetirement, planAntigravitySeatAgentUpdate } from './installer/targets/antigravity';
 import { type ExclusiveDirectoryLockHandle } from '../effects/locking/exclusive-directory-lock';
 import { assertTarget } from './commands/validators';
 
@@ -256,9 +257,12 @@ export function runTransactionalRuntimeRefresh(
     preflight?.(transactionEnv, plugins);
     if (options.hostAdapters !== false) migrateRuntimeHostConfig(transactionEnv);
     if (plugins.includes('architecture')) registerArchitecturePlugin();
+    const retirement = options.updateMode ? planAntigravitySeatAgentUpdate(options.target ?? 'both', transactionEnv, false) : undefined;
     const transaction = beginInstallHostTransaction(runtimeHostMutationPaths(transactionEnv), transactionEnv, { runtimeLock: lock });
     let result: GlobalRuntimeResult;
+    let cleanup: (() => void) | undefined;
     try {
+      cleanup = retirement && applyAntigravitySeatAgentRetirement(retirement, transactionEnv, transaction.backup_root);
       result = setup({ ...options, plugins, runtimeLock: lock, transaction: transaction.backup_root, candidateHandoff: candidateHandoffContext(transaction, lock), mcpLocalConfigCheck });
     } catch (error) {
       rollbackRuntimeTransaction(transaction, error);
@@ -287,12 +291,18 @@ export function runTransactionalRuntimeRefresh(
         migrateCodexConfigRecords(transactionEnv);
       }
       commitInstallHostTransaction(transaction);
-      return result;
     } catch (error) {
       if (byCandidate) restoreTransactionBytes(transaction, error);
       else rollbackRuntimeTransaction(transaction, error);
       throw error;
     }
+    cleanup?.();
+    const lines = formatHostConfigPreview({ items: antigravitySeatAgentUpdateItems(retirement), unplanned: [], notListed: [] });
+    return lines.length === 0 ? result : {
+      ...result,
+      lines: [...result.lines, ...lines],
+      stdout: [result.stdout, ...lines].filter(Boolean).join('\n'),
+    };
   });
 }
 
