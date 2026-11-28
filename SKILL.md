@@ -25,7 +25,6 @@ Discover panes by task path, then use explicit targets.
    [`repo-harness-architecture`](assets/skill-commands/repo-harness-architecture/SKILL.md)
    only when needed.
    Use `repo-harness-ship` for explicitly authorized publication.
-   Use `repo-harness-autopilot` for explicit owner-local auto-pilot start, stop, or status.
 4. **verify** — use `repo-harness-check` to assess recorded checks and risk.
    When a worker reports `done` with source changes, read the cheap diff-scoped architecture signals. The repository-wide refactor scan runs once per merge, not at `done`.
 5. **handoff** — read `references/handoff.md` only when work must resume later.
