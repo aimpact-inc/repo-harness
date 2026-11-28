@@ -580,6 +580,33 @@ describe('agents page seats section', () => {
     expect(posts[0]!.seats['worker-light']).toBeNull();
   });
 
+  test('unedited default native agy seats keep Save off when Antigravity is disabled under Hosts', async () => {
+    const posts: (SeatsSettingsRequestV1 & { readonly request_id: string })[] = [];
+    const stores = settingsStores(NOW, 'busy');
+    const read = await stores.seats.read();
+    if (read.state !== 'ok') throw new Error('fixture read failed');
+    const ranges = {
+      ...read.settings.ranges,
+      runtimes: read.settings.ranges.runtimes.map(runtime => ({ ...runtime, enabled: runtime.id !== 'agy' })),
+    };
+    const stored = {
+      ...read.settings,
+      config: { revision: read.settings.config.revision, ...DEFAULT_SEATS_CONFIG },
+      ranges,
+    };
+    await mount({
+      ...seatsProps(posts),
+      readAgentsSettings: stores.agents.read,
+      readSeatsSettings: async () => ({ state: 'ok', settings: stored }),
+    });
+    expect(seatsSave().disabled).toBe(true);
+    expect(document.querySelector('[data-save-blocked="advisor"]')?.textContent).toContain('Antigravity');
+    expect(document.querySelector('[data-save-blocked="worker-neon"]')).not.toBeNull();
+    expect(document.querySelector('[data-save-blocked="worker-neon-deep"]')).not.toBeNull();
+    await click(seatsSave());
+    expect(posts).toHaveLength(0);
+  });
+
   const pick = (seat: string) => buttonWithText(({ 'worker-light': 'Light worker', gatekeeper: 'Gatekeeper', 'gatekeeper-fallback': 'Gatekeeper fallback', reviewer: 'Reviewer' } as Record<string, string>)[seat] ?? seat);
   const routeSeats = (task: string) => all(`[data-route="${task}"] [data-route-seat]`).map(item => item.getAttribute('data-route-seat'));
   const mode = (account: string) => document.querySelector(`[data-account-mode="${account}"]`)!;

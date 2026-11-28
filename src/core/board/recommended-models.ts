@@ -39,14 +39,14 @@ export function agySeatStarter(seat: SeatId): SeatModelEntryV1 {
 
 const WORKER = Object.freeze([
   OPUS,
-  NEON,
   ...AGY_NEON_VARIANTS,
+  NEON,
   PI_SOL,
   SOL,
   GLM_FLASH,
   DEEPSEEK_FLASH,
-  PI_HYDROGEN,
   ...AGY_HYDROGEN_VARIANTS,
+  PI_HYDROGEN,
 ]);
 const REVIEW = Object.freeze([
   PI_SOL,
@@ -54,8 +54,8 @@ const REVIEW = Object.freeze([
   OPUS,
   GLM_FLASH,
   DEEPSEEK_FLASH,
-  PI_HYDROGEN,
   ...AGY_HYDROGEN_VARIANTS,
+  PI_HYDROGEN,
 ]);
 
 /**
@@ -65,8 +65,8 @@ const REVIEW = Object.freeze([
  */
 export const SEAT_RECOMMENDED_MODELS: Readonly<Record<SeatId, readonly SeatModelEntryV1[]>> = Object.freeze({
   orchestrator: Object.freeze([OPUS, NEON]),
-  advisor: Object.freeze([OPUS, NEON, FABLE, CARBON, ...AGY_NEON_VARIANTS]),
-  council: Object.freeze([FABLE, CARBON, AGY_COUNCIL_STARTER, PI_ASTRA, ASTRA]),
+  advisor: Object.freeze([OPUS, ...AGY_NEON_VARIANTS, NEON, FABLE, CARBON]),
+  council: Object.freeze([FABLE, AGY_COUNCIL_STARTER, CARBON, PI_ASTRA, ASTRA]),
   worker: WORKER,
   'worker-deep': WORKER,
   'worker-opus': WORKER,

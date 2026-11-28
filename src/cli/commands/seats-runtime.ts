@@ -155,13 +155,11 @@ export function installedPiExtension(env: NodeJS.ProcessEnv): string {
 }
 
 /**
- * Carbon uses Pi ACP unless the stored council runtime is `agy`. Fable uses Claude.
+ * Carbon uses native `agy` unless the stored council runtime is `pi`. Fable uses Claude.
  * Astra uses Codex unless the stored council runtime is `pi`.
  */
 function councilMemberRoute(member: CouncilMember, seats: SeatsConfigV1) {
   const runtime = seats.council?.runtime;
-  if (member === 'carbon') return resolveCatalogRoute(member, runtime === 'agy' ? 'native' : 'magpie')!;
-
   const nativeRoute = resolveCatalogRoute(member, 'native');
   const magpieRoute = resolveCatalogRoute(member, 'magpie');
   if (runtime === 'pi' && magpieRoute?.runtime === 'pi') return magpieRoute;

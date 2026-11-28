@@ -135,10 +135,18 @@ test('a live seat that carries the issue label blocks a second dispatch, with or
 test('work that touches credentials never routes to a Pi seat', () => {
   const saving: SeatAccountQuotas = { ...NORMAL, claude: { state: 'normal', remaining: 5, mode: 'saving' } };
   const parent = (labels: string[]) => read([issue(1, { labels })]);
+  // Default native agy worker-neon-deep is non-Pi and remains eligible for credentials work while Pi worker-deep is excluded.
   const plain = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: saving, terminals: [], parent: parent(['route:important_deep']) });
-  const secret = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: saving, terminals: [], parent: parent(['route:important_deep', 'touches:credentials']) });
+  const secretDefault = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: saving, terminals: [], parent: parent(['route:important_deep', 'touches:credentials']) });
   expect(plain.decisions[0]).toMatchObject({ action: 'dispatch', seat: 'worker-deep' });
-  expect(secret.decisions[0]).toMatchObject({ action: 'skip', reason: 'no_route' });
+  expect(secretDefault.decisions[0]).toMatchObject({ action: 'dispatch', seat: 'worker-neon-deep' });
+  // When worker-neon-deep is explicitly configured on Pi ACP, credentials work never routes to any Pi seat.
+  const piNeonDeepSeats = {
+    ...DEFAULT_SEATS_CONFIG,
+    'worker-neon-deep': { ...DEFAULT_SEATS_CONFIG.worker, runtime: 'pi' as const, model: 'antigravity-acp/gemini-4-neon', effort: 'xhigh' },
+  };
+  const secretPi = planDispatch({ seats: piNeonDeepSeats, quota: saving, terminals: [], parent: parent(['route:important_deep', 'touches:credentials']) });
+  expect(secretPi.decisions[0]).toMatchObject({ action: 'skip', reason: 'no_route' });
 });
 
 test('a parent without a plan comment fails closed', () => {

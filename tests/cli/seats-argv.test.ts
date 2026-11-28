@@ -152,14 +152,22 @@ const AGY_ORCHESTRATOR = { ...AGY_ADVISOR, tools: ["gh", "mcp", "net", "read", "
 const AGY_WORKER = { runtime: "agy", model: "gemini-4-neon-high", advisor_model: null, effort: null, tools: ["edit", "gh", "net", "read", "shell"], fleet: [] } as const;
 const AGY_WORKER_NO_GH = { ...NATIVE_SEATS_PRESET["worker-light"]!, effort: "high", tools: ["edit", "net", "read", "shell"] } as const;
 const AGY_FALLBACK = { runtime: "agy", model: "gemini-4-hydrogen-high", advisor_model: null, effort: null, tools: ["net", "read", "shell"], fleet: [] } as const;
+const PI_ACP_ADVISOR = { runtime: "pi", model: "antigravity-acp/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["mcp", "net", "read", "shell"], fleet: ["deep-reasoner", "explorer"] } as const;
+const PI_ACP_WORKER_NEON = { runtime: "pi", model: "antigravity-acp/gemini-4-neon", advisor_model: null, effort: "high", tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: ["explorer"] } as const;
+const PI_ACP_WORKER_NEON_DEEP = { runtime: "pi", model: "antigravity-acp/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: ["explorer"] } as const;
+const PI_ACP_SEATS = { ...DEFAULT_SEATS_CONFIG, advisor: PI_ACP_ADVISOR, "worker-neon": PI_ACP_WORKER_NEON, "worker-neon-deep": PI_ACP_WORKER_NEON_DEEP };
+const CLAUDE_ADVISOR = { runtime: "claude", model: "opus", advisor_model: null, effort: "high", tools: ["mcp", "net", "read", "shell"], fleet: ["deep-reasoner", "explorer"] } as const;
 /** A stored council seat whose runtime is `pi` selects the Pi route of each member that has one (#3644). */
 const PI_COUNCIL = { runtime: "pi", model: "antigravity-acp/gemini-4-carbon", advisor_model: null, effort: null, tools: ["net", "read", "shell"], fleet: [] } as const;
 const AGY_COUNCIL = { ...PI_COUNCIL, runtime: "agy", model: "gemini-4-carbon-high" } as const;
 
 test.each([
-  ["unset", null, { runtime: "pi", model: "antigravity-acp/gemini-4-carbon", effort: "high" }],
-  ["Codex", { ...PI_COUNCIL, runtime: "codex", model: "gpt-6.2-astra" }, { runtime: "pi", model: "antigravity-acp/gemini-4-carbon", effort: "high" }],
-  ["agy", AGY_COUNCIL, { runtime: "agy", model: "gemini-4-carbon-high" }],
+  ["unset", null, { runtime: "agy", model: "gemini-4-carbon-high", effort: null, tools: ["net", "read", "shell"], fleet: [] }],
+  ["agy", AGY_COUNCIL, { runtime: "agy", model: "gemini-4-carbon-high", effort: null, tools: ["net", "read", "shell"], fleet: [] }],
+  ["Claude", { ...PI_COUNCIL, runtime: "claude", model: "fable", effort: "high" }, { runtime: "agy", model: "gemini-4-carbon-high", effort: null, tools: ["net", "read", "shell"], fleet: [] }],
+  ["Codex", { ...PI_COUNCIL, runtime: "codex", model: "gpt-6.2-astra", effort: "high" }, { runtime: "agy", model: "gemini-4-carbon-high", effort: null, tools: ["net", "read", "shell"], fleet: [] }],
+  ["Pi (matching Carbon)", { ...PI_COUNCIL, effort: "medium" }, { runtime: "pi", model: "antigravity-acp/gemini-4-carbon", effort: "medium" }],
+  ["Pi (other model)", { ...PI_COUNCIL, model: "magpie/codex/gpt-6.2-astra", effort: "low" }, { runtime: "pi", model: "antigravity-acp/gemini-4-carbon", effort: "high" }],
 ] as const)("carbon resolves its catalog route with council runtime %s", (_runtime, council, route) => {
   expect(resolveCouncilMemberSeat("carbon", { ...DEFAULT_SEATS_CONFIG, council }, {})).toMatchObject(route);
 });
@@ -700,7 +708,7 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
     rmSync(dirname(out.members[0].out_path), { recursive: true, force: true });
   }));
 
-  test("seats council defaults Carbon to ACP and honors explicit Pi and agy council runtimes", withAgySeat(f => {
+  test("seats council defaults Carbon to native agy and honors explicit Pi and agy council runtimes", withAgySeat(f => {
     mkdirSync(join(f.home, ".pi", "agent", "extensions"), { recursive: true });
     writeFileSync(join(f.home, ".pi", "agent", "extensions", "magpie.ts"), "");
     writeFileSync(join(f.home, "bin", "pi"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
@@ -709,7 +717,7 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
     expect(defaultDry.status, defaultDry.stderr).toBe(0);
     expect(JSON.parse(defaultDry.stdout).members).toEqual([
       expect.objectContaining({ member: "fable", runtime: "claude", model: "fable" }),
-      expect.objectContaining({ member: "carbon", runtime: "pi", model: "antigravity-acp/gemini-4-carbon" }),
+      expect.objectContaining({ member: "carbon", runtime: "agy", model: "gemini-4-carbon-high" }),
       expect.objectContaining({ member: "astra", runtime: "codex", model: "gpt-6.2-astra" }),
     ]);
 
@@ -731,6 +739,26 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
       expect.objectContaining({ member: "carbon", runtime: "agy", model: "gemini-4-carbon-high" }),
       expect.objectContaining({ member: "astra", runtime: "codex", model: "gpt-6.2-astra" }),
     ]);
+
+    // With no stored seats section, Antigravity seats and council Carbon resolve from defaults to native agy without --agent.
+    f.catalog([
+      { id: "gemini-4-neon", efforts: ["high", "xhigh"] },
+      { id: "gemini-4-carbon", efforts: ["high"] },
+    ]);
+    writeFileSync(join(f.home, ".repo-harness", "config.json"), JSON.stringify({
+      agents: { enabled: ["antigravity", "claude", "codex", "pi"], uses: { docs: [], review: [] }, default_docs: null },
+    }));
+    for (const [seat, model] of [["advisor", "gemini-4-neon-high"], ["worker-neon", "gemini-4-neon-high"], ["worker-neon-deep", "gemini-4-neon-xhigh"]] as const) {
+      const res = f.run(["argv", seat, "--json"]);
+      expect(res.status, res.stderr).toBe(0);
+      const parsed = JSON.parse(res.stdout);
+      expect(parsed).toMatchObject({ source: "defaults", runtime: "agy" });
+      expect(parsed.argv.slice(parsed.argv.indexOf("--model"), parsed.argv.indexOf("--model") + 2)).toEqual(["--model", model]);
+      expect(parsed.argv).not.toContain("--agent");
+    }
+    const absentSeatsCouncil = f.run(["council", "--issue", "3694", "--members", "carbon", "--repository-id", "1186405141", "--dry-run", "--json"]);
+    expect(absentSeatsCouncil.status, absentSeatsCouncil.stderr).toBe(0);
+    expect(JSON.parse(absentSeatsCouncil.stdout).members[0]).toMatchObject({ member: "carbon", runtime: "agy", model: "gemini-4-carbon-high" });
   }));
 
   test("an uncertain tab request stays uncertain and keeps the first task private", withAgySeat(f => {
@@ -1111,8 +1139,8 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
 
 describe("rh seats argv", () => {
   test("a configured Gemini App Neon frontend seat builds its Pi argv without reading agy quota", () => {
-    const workerNeon = { ...DEFAULT_SEATS_CONFIG["worker-neon"], model: "gemini-app/gemini-neon" };
-    withHome({ ...DEFAULT_SEATS_CONFIG, "worker-neon": workerNeon }, home => {
+    const workerNeon = { ...PI_ACP_WORKER_NEON, model: "gemini-app/gemini-neon" };
+    withHome({ ...PI_ACP_SEATS, "worker-neon": workerNeon }, home => {
       const agyLog = join(home, "agy-calls");
       writeFileSync(join(home, ".quota-bin", "agy"), `#!/bin/sh\ntouch "${agyLog}"\n`, { mode: 0o755 });
       const result = argv(home, "worker-neon", "--json");
@@ -1227,7 +1255,7 @@ describe("rh seats argv", () => {
   });
 
   test("every configured worker seat keeps its brief, labels and issue pane naming", () => {
-    const seats = { ...DEFAULT_SEATS_CONFIG, 'worker-light': { runtime: 'pi', model: null, effort: null, tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: [] } };
+    const seats = { ...PI_ACP_SEATS, 'worker-light': { runtime: 'pi', model: null, effort: null, tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: [] } };
     withHome(seats, home => withRepository(home, "rh", repo => {
       for (const seat of WORKER_SEAT_IDS) {
         const result = run(registryEnv(home), [seat, "--repository-id", "1", "--issue", "1925", "--parent", "1924", "--json"], repo);
@@ -1362,8 +1390,8 @@ describe("rh seats argv", () => {
   });
 
   test("direct ACP worker and advisor launches use the saved model and thinking with unknown quota", () => {
-    const advisor = { ...DEFAULT_SEATS_CONFIG.advisor, model: "antigravity-acp/gemini-4-carbon", effort: "medium" };
-    withHome({ ...DEFAULT_SEATS_CONFIG, advisor }, home => {
+    const advisor = { ...PI_ACP_ADVISOR, model: "antigravity-acp/gemini-4-carbon", effort: "medium" };
+    withHome({ ...PI_ACP_SEATS, advisor }, home => {
       const log = join(home, "agy-calls");
       writeFileSync(join(home, ".quota-bin", "agy"), `#!${process.execPath}
 require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
@@ -1381,8 +1409,8 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
   });
 
   test("a Neon Pi advisor gets its own read-only roles on the default or overridden model", () => {
-    const advisor = { ...DEFAULT_SEATS_CONFIG.advisor, runtime: "pi" as const, model: "antigravity-acp/gemini-4-neon" };
-    const seats = { ...DEFAULT_SEATS_CONFIG, advisor };
+    const advisor = PI_ACP_ADVISOR;
+    const seats = { ...PI_ACP_SEATS, advisor };
     withHome(seats, home => {
       const neon = launch(home, "advisor");
       const [assignment, idle, command, providerFlag, provider, modelFlag, model] = bare(neon.argv) as string[];
@@ -1479,9 +1507,9 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
   });
 
   test.skipIf(process.platform === "win32")("Pi role overrides stay private under umask 022", () => {
-    const advisor = { ...DEFAULT_SEATS_CONFIG.advisor, runtime: "pi", model: "antigravity-acp/gemini-4-neon" };
+    const advisor = PI_ACP_ADVISOR;
     const override = "synthetic/example-private-model";
-    withHome({ ...DEFAULT_SEATS_CONFIG, advisor, pi_sub_agent_models: { explorer: override } }, home => {
+    withHome({ ...PI_ACP_SEATS, advisor, pi_sub_agent_models: { explorer: override } }, home => {
       const previousUmask = process.umask(0o022);
       try {
         const directory = String(bare(launch(home, "advisor").argv)[0]).replace("PI_SUBAGENT_EXTRA_AGENT_DIRS=", "");
@@ -1634,15 +1662,18 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
     }));
   });
 
-  test("without a seats section the advisor launch comes from the defaults and briefs the default fleet", () => {
+  test("without a seats section default agy advisor refuses when Antigravity is disabled; explicit Pi ACP and Claude advisors keep fleet and limits", () => {
     withHome(undefined, (home) => {
-      const advisor = launch(home, "advisor");
-      expect(advisor.source).toBe("defaults");
-      expect(advisor.brief).toContain("Collect evidence through your sub-agents: `rh-deep-reasoner`, `rh-explorer`.");
-      expect(bare(advisor.argv).slice(1, 7)).toEqual([ACP_IDLE_ASSIGNMENT, "pi", "--provider", "antigravity-acp", "--model", "gemini-4-neon"]);
-      expect(advisor.argv.at(-1)).toBe(advisor.brief);
-      const claudeAdvisor = { ...DEFAULT_SEATS_CONFIG.advisor, runtime: "claude" as const, model: "opus", effort: "high", tools: ["mcp", "net", "read", "shell"] as const };
-      withHome({ ...DEFAULT_SEATS_CONFIG, advisor: claudeAdvisor }, claudeHome => {
+      const refused = argv(home, "advisor", "--json");
+      expect([refused.status, JSON.parse(refused.stderr).error]).toEqual([1, "seat_runtime_not_enabled"]);
+      withHome(PI_ACP_SEATS, piHome => {
+        const advisor = launch(piHome, "advisor");
+        expect(advisor.source).toBe("seats");
+        expect(advisor.brief).toContain("Collect evidence through your sub-agents: `rh-deep-reasoner`, `rh-explorer`.");
+        expect(bare(advisor.argv).slice(1, 7)).toEqual([ACP_IDLE_ASSIGNMENT, "pi", "--provider", "antigravity-acp", "--model", "gemini-4-neon"]);
+        expect(advisor.argv.at(-1)).toBe(advisor.brief);
+      });
+      withHome({ ...DEFAULT_SEATS_CONFIG, advisor: CLAUDE_ADVISOR }, claudeHome => {
         const ca = launch(claudeHome, "advisor");
         expect(tools(ca.argv)).toEqual(["ToolSearch", "ListMcpResourcesTool", "ReadMcpResourceTool", "WebFetch", "WebSearch", "Read", "Glob", "Grep",
           "Bash", "Monitor", "TaskStop", "Agent", "Skill"]);
@@ -1722,7 +1753,7 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
       expect(out[1]).toEqual(out[0]);
     }
     // A config stored before the group existed lists no schedule and still launches.
-    const stored = { ...DEFAULT_SEATS_CONFIG, advisor: { ...DEFAULT_SEATS_CONFIG.advisor, tools: ["mcp", "net", "read", "shell"] } };
+    const stored = { ...PI_ACP_SEATS, advisor: { ...PI_ACP_ADVISOR, tools: ["mcp", "net", "read", "shell"] } };
     withHome(stored, home => expect(launch(home, "advisor").source).toBe("seats"));
   });
 
@@ -1846,8 +1877,7 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
   });
 
   test("the agent types come from CLAUDE_CONFIG_DIR when it is set", () => {
-    const claudeAdvisor = { ...DEFAULT_SEATS_CONFIG.advisor, runtime: "claude" as const, model: "opus", effort: "high", tools: ["mcp", "net", "read", "shell"] as const };
-    withHome({ ...DEFAULT_SEATS_CONFIG, advisor: claudeAdvisor }, (home) => {
+    withHome({ ...DEFAULT_SEATS_CONFIG, advisor: CLAUDE_ADVISOR }, (home) => {
       const root = join(home, "alternate");
       mkdirSync(join(root, "agents"), { recursive: true });
       writeFileSync(join(root, "agents", "other.md"), "---\nname: alternate-auditor\ndescription: Demo\n---\nBody\n");
@@ -1858,8 +1888,7 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
   });
 
   test("an agent file with list and nested frontmatter fields is read by its name", () => {
-    const claudeAdvisor = { ...DEFAULT_SEATS_CONFIG.advisor, runtime: "claude" as const, model: "opus", effort: "high", tools: ["mcp", "net", "read", "shell"] as const };
-    withHome({ ...DEFAULT_SEATS_CONFIG, advisor: claudeAdvisor }, (home) => {
+    withHome({ ...DEFAULT_SEATS_CONFIG, advisor: CLAUDE_ADVISOR }, (home) => {
       writeFileSync(join(home, ".claude", "agents", "api.md"),
         "---\nname: api-developer\ndescription: Builds APIs: REST and RPC\nskills:\n  - api-design\n  - testing\nhooks:\n  PreToolUse:\n    - matcher: Bash\n---\nBody\n");
       expect(denied(launch(home, "advisor").argv)).toContain("Agent(api-developer)");
@@ -1867,8 +1896,7 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
   });
 
   test("an empty CLAUDE_CONFIG_DIR fails closed", () => {
-    const claudeAdvisor = { ...DEFAULT_SEATS_CONFIG.advisor, runtime: "claude" as const, model: "opus", effort: "high", tools: ["mcp", "net", "read", "shell"] as const };
-    withHome({ ...DEFAULT_SEATS_CONFIG, advisor: claudeAdvisor }, (home) => {
+    withHome({ ...DEFAULT_SEATS_CONFIG, advisor: CLAUDE_ADVISOR }, (home) => {
       const result = run({ HOME: home, CLAUDE_CONFIG_DIR: "" }, ["advisor", "--json"]);
       expect(result.status).toBe(1);
       expect(result.stdout).toBe("");
@@ -1877,8 +1905,7 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
   });
 
   test("an agent name that does not parse fails closed", () => {
-    const claudeAdvisor = { ...DEFAULT_SEATS_CONFIG.advisor, runtime: "claude" as const, model: "opus", effort: "high", tools: ["mcp", "net", "read", "shell"] as const };
-    withHome({ ...DEFAULT_SEATS_CONFIG, advisor: claudeAdvisor }, (home) => {
+    withHome({ ...DEFAULT_SEATS_CONFIG, advisor: CLAUDE_ADVISOR }, (home) => {
       writeFileSync(join(home, "plugin", "agents", "bad.md"), "---\nname: [oops\ndescription: Demo\n---\nBody\n");
       const result = argv(home, "advisor", "--json");
       expect(result.status).toBe(1);
@@ -1888,8 +1915,7 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
   });
 
   test("an enabled plugin without a manifest uses its entry name even when marked orphaned", () => {
-    const claudeAdvisor = { ...DEFAULT_SEATS_CONFIG.advisor, runtime: "claude" as const, model: "opus", effort: "high", tools: ["mcp", "net", "read", "shell"] as const };
-    withHome({ ...DEFAULT_SEATS_CONFIG, advisor: claudeAdvisor }, (home) => {
+    withHome({ ...DEFAULT_SEATS_CONFIG, advisor: CLAUDE_ADVISOR }, (home) => {
       rmSync(join(home, "plugin", ".claude-plugin"), { recursive: true });
       writeFileSync(join(home, "plugin", ".orphaned_at"), "1793467681012");
       const result = argv(home, "advisor", "--json");
@@ -1899,9 +1925,8 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
   });
 
   test("a scoped npm plugin without a manifest fails closed with the missing name cause and repair", () => {
-    const claudeAdvisor = { ...DEFAULT_SEATS_CONFIG.advisor, runtime: "claude" as const, model: "opus", effort: "high", tools: ["mcp", "net", "read", "shell"] as const };
     const key = "@scope/pkg@npm";
-    withHome({ ...DEFAULT_SEATS_CONFIG, advisor: claudeAdvisor }, (home) => {
+    withHome({ ...DEFAULT_SEATS_CONFIG, advisor: CLAUDE_ADVISOR }, (home) => {
       rmSync(join(home, "plugin", ".claude-plugin"), { recursive: true });
       writeFileSync(join(home, ".claude", "settings.json"), JSON.stringify({ enabledPlugins: { [key]: true } }));
       writeFileSync(join(home, ".claude", "plugins", "installed_plugins.json"), JSON.stringify({ plugins: { [key]: [{ installPath: join(home, "plugin") }] } }));
@@ -1915,8 +1940,7 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
   });
 
   test("a present plugin manifest without a name fails closed with a repair", () => {
-    const claudeAdvisor = { ...DEFAULT_SEATS_CONFIG.advisor, runtime: "claude" as const, model: "opus", effort: "high", tools: ["mcp", "net", "read", "shell"] as const };
-    withHome({ ...DEFAULT_SEATS_CONFIG, advisor: claudeAdvisor }, (home) => {
+    withHome({ ...DEFAULT_SEATS_CONFIG, advisor: CLAUDE_ADVISOR }, (home) => {
       const manifestPath = join(home, "plugin", ".claude-plugin", "plugin.json");
       writeFileSync(manifestPath, "{}");
       const result = argv(home, "advisor", "--json");
@@ -1927,8 +1951,7 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
   });
 
   test("a present plugin manifest name takes precedence over its entry name", () => {
-    const claudeAdvisor = { ...DEFAULT_SEATS_CONFIG.advisor, runtime: "claude" as const, model: "opus", effort: "high", tools: ["mcp", "net", "read", "shell"] as const };
-    withHome({ ...DEFAULT_SEATS_CONFIG, advisor: claudeAdvisor }, (home) => {
+    withHome({ ...DEFAULT_SEATS_CONFIG, advisor: CLAUDE_ADVISOR }, (home) => {
       writeFileSync(join(home, "plugin", ".claude-plugin", "plugin.json"), JSON.stringify({ name: "manifest-name" }));
       const rules = denied(launch(home, "advisor").argv);
       expect(rules).toContain("Agent(manifest-name:helper)");
@@ -2539,8 +2562,11 @@ if (cmd === 'tab.new') {
       expect(JSON.parse(result.stderr).error).toBe("config_invalid");
     });
     // The refusal names the seat field, not its value (#3244).
-    withHome({ ...DEFAULT_SEATS_CONFIG, advisor: { ...DEFAULT_SEATS_CONFIG.advisor, model: "Claude Opus" } }, (home) => {
+    withHome({ ...DEFAULT_SEATS_CONFIG, advisor: { ...PI_ACP_ADVISOR, model: "Claude Opus" } }, (home) => {
       expect(JSON.parse(argv(home, "worker", "--json").stderr)).toMatchObject({ error: "config_invalid", message: "The seats section of the repo-harness configuration is not valid at seats.advisor.model." });
+    });
+    withHome({ ...DEFAULT_SEATS_CONFIG, advisor: { ...DEFAULT_SEATS_CONFIG.advisor, model: "Claude Opus" } }, (home) => {
+      expect(JSON.parse(argv(home, "worker", "--json").stderr)).toMatchObject({ error: "seat_model_invalid", message: "seat_model_invalid: seats.advisor.model" });
     });
   });
 });
@@ -3530,16 +3556,16 @@ ${prelude}
 
 describe("rh seats overrides (#3641)", () => {
   test("the ACP migration replaces base and override models in one write", () => {
-    const advisor = { ...DEFAULT_SEATS_CONFIG.advisor, model: "magpie/agy-cli/gemini-4-neon", fleet: [] };
-    withHome({ ...DEFAULT_SEATS_CONFIG, advisor }, home => {
+    const advisor = { ...PI_ACP_ADVISOR, model: "magpie/agy-cli/gemini-4-neon", fleet: [] };
+    withHome({ ...PI_ACP_SEATS, advisor }, home => {
       const path = join(home, ".repo-harness", "config.json");
       const override = {
         runtime: "pi", model: "magpie/agy-cli/gemini-4-carbon", effort: "medium",
         authorized_at: "2026-11-27T15:30:00.000Z", instruction: "Use Carbon for the advisor",
       };
-      const seats = { ...DEFAULT_SEATS_CONFIG, advisor,
-        worker: { ...DEFAULT_SEATS_CONFIG.worker, model: "magpie/agy-cli/gemini-4-argon" },
-        'worker-deep': { ...DEFAULT_SEATS_CONFIG['worker-deep'], model: "magpie/agy-cli/gemini-4-hydrogen" },
+      const seats = { ...PI_ACP_SEATS, advisor,
+        worker: { ...PI_ACP_SEATS.worker, model: "magpie/agy-cli/gemini-4-argon" },
+        'worker-deep': { ...PI_ACP_SEATS['worker-deep'], model: "magpie/agy-cli/gemini-4-hydrogen" },
         pi_sub_agent_models: { explorer: "magpie/agy-cli/gemini-3.8-flash" },
       };
       const legacyConfig = (model: string) => JSON.stringify({ seats, seat_overrides: { advisor: { ...override, model } }, other: true }, null, 2);

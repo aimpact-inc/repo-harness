@@ -35,7 +35,7 @@ function councilPorts(
 ) {
   return {
     launch: mock(async (member: 'fable' | 'carbon' | 'astra', labels: { qualifier?: string }) => {
-      const cfg = runtimes[member] ?? { runtime: member === 'fable' ? 'claude' : member === 'carbon' ? 'pi' : 'codex', shell: true };
+      const cfg = runtimes[member] ?? { runtime: member === 'fable' ? 'claude' : member === 'carbon' ? 'agy' : 'codex', shell: true };
       return {
         launch: { runtime: cfg.runtime, name: `rh-cn-42-${labels.qualifier ?? member}`, tab: 'council', argv: [`${member}-argv`] },
         model: cfg.model ?? null,
