@@ -177,7 +177,9 @@ export const RH_LABEL = {
 /** The keys that Herdr.app writes on a terminal that it shows in a pane: its space, its tab, and the `space / tab` text. hc projects `where` as a top-level field only in `ls`. */
 export const HERDR_APP_LABEL = { space: 'herdr.space', tab: 'herdr.tab', where: 'where' } as const;
 /** `repo-harness.role` values. A surface that needs a new role adds it here. */
-export const RH_ROLE = { notifyRelay: 'notify-relay', taskSession: 'task-session' } as const;
+export const RH_ROLE = {
+  notifyRelay: 'notify-relay', taskSession: 'task-session', antigravityAcpLogin: 'antigravity-acp-login',
+} as const;
 /** Terminals that carry this pair send blocked and done notices through the relay. */
 export const RH_NOTIFY_LABELS: HcLabels = { [RH_LABEL.notify]: 'on' };
 export const RH_NOTIFY_RELAY = { name: 'rh-notify-relay', labels: { [RH_LABEL.role]: RH_ROLE.notifyRelay } } as const;

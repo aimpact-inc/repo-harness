@@ -1,6 +1,7 @@
 import { isCouncilSeat, isReviewSeat, seatTakesFleet, type LaunchSeatId, type SeatConfigV1, type SeatTool } from './seats-settings';
 import { SEAT_EFFORT_ENV, SEAT_ENV, SEAT_MODEL_ENV, SEAT_REPOSITORY_ENV, isResetSeat } from './seat-reset';
 import { brief, type RoleName } from './seat-launch-brief';
+import { isPiAntigravityAcpModel, PI_ANTIGRAVITY_BINDING_IDLE_MS_ENV, PI_ANTIGRAVITY_SEAT_BINDING_IDLE_MS } from './antigravity-acp-models';
 import type { SeatLaunchV1, SeatLimitLevel, SeatLimitV1 } from './seat-launch';
 
 type SeatGroup = Exclude<SeatTool, 'read'>;
@@ -61,11 +62,12 @@ const OFF_GROUPS = (config: SeatConfigV1): SeatGroup[] =>
   (['edit', 'shell', 'net', 'tasks', 'schedule', 'mcp', 'gh'] as const).filter(group => !config.tools.includes(group) && (group !== 'schedule' || config.runtime === 'claude'));
 
 /**
- * Clear inherited seat context and the Pi role directory before assigning the new seat's environment.
+ * Clear inherited seat context, Pi role directories, and the ACP idle TTL before assigning the new seat's environment.
  */
 export function seatEnv(assignments: readonly string[], piExtraAgentDirsEnv: string): string[] {
   return ['env', '-u', SEAT_ENV, '-u', SEAT_REPOSITORY_ENV, '-u', SEAT_MODEL_ENV, '-u', SEAT_EFFORT_ENV,
-    '-u', 'REPO_HARNESS_SEAT_TOOLS', '-u', 'REPO_HARNESS_SEAT_EDIT_SCOPE', '-u', piExtraAgentDirsEnv, ...assignments];
+    '-u', 'REPO_HARNESS_SEAT_TOOLS', '-u', 'REPO_HARNESS_SEAT_EDIT_SCOPE', '-u', piExtraAgentDirsEnv,
+    '-u', PI_ANTIGRAVITY_BINDING_IDLE_MS_ENV, ...assignments];
 }
 
 export function claudeLaunch(
@@ -193,6 +195,7 @@ export function piLaunch(
       ...(config.effort === null ? [] : [`${SEAT_EFFORT_ENV}=${config.effort}`]),
     ] : []),
     ...(roleDirectory === undefined ? [] : [`${piExtraAgentDirsEnv}=${roleDirectory}`]),
+    ...(isPiAntigravityAcpModel(config.model) ? [`${PI_ANTIGRAVITY_BINDING_IDLE_MS_ENV}=${PI_ANTIGRAVITY_SEAT_BINDING_IDLE_MS}`] : []),
   ];
   return {
     argv: [...seatEnv(env, piExtraAgentDirsEnv), 'pi', ...(config.model === null ? [] : ['--provider', config.model.slice(0, slash), '--model', config.model.slice(slash + 1)]),
