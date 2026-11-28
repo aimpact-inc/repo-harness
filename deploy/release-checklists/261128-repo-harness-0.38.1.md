@@ -55,7 +55,13 @@ The amended prep branch `release/0.38.1` starts at `0daaf59b5`. Verification com
 
 ## Acceptance environment
 
-Upgrade rehearsal for the amended `release/0.38.1` head (`probe.yml`, lane `release-rehearsal`, `ubuntu-latest`) is pending and will be recorded on this branch before merge (superseding the earlier `231a21d36` rehearsal run `46118188312`).
+The upgrade rehearsal passed for the amended release set. Run: https://github.com/aimpact-inc/repo-harness/actions/runs/46180969380 (`probe.yml`, lane `release-rehearsal`, `ubuntu-latest`, ref `release/0.38.1` at `24ffdcfbd7a75a4ee6b602f40d3b9afecc174230`, conclusion `success`, superseding the initial `231a21d36` rehearsal run `46118188312`). The job log holds these lines:
+
+- `[probe] head 24ffdcfbd7a75a4ee6b602f40d3b9afecc174230`
+- `[rehearsal] parent 0.38.0 -> candidate 0.38.1 (archctx pin 0.18.5)`
+- `[rehearsal] OK: 0.38.0 -> 0.38.1`
+- `TARBALL SERVED repo-harness 0.38.1`
+- `TARBALL SERVED repo-harness-operator-web 0.38.1`
 
 Additional host-specific evidence recorded on the merged issues:
 
