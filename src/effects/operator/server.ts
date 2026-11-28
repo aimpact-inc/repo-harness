@@ -65,6 +65,7 @@ export type { OperatorLanguageSettingsAdapter } from './language-settings-route'
 import {
   OPERATOR_SETTINGS_ANTIGRAVITY_ACP_PATH, OPERATOR_SETTINGS_ANTIGRAVITY_ACP_INSTALL_ROUTE,
   OPERATOR_SETTINGS_ANTIGRAVITY_ACP_PERMISSIONS_ROUTE, OPERATOR_SETTINGS_ANTIGRAVITY_ACP_LOGIN_ROUTE,
+  OPERATOR_SETTINGS_ANTIGRAVITY_ACP_TOOL_ACTIVITY_ROUTE,
 } from '../../core/operator/antigravity-acp';
 import { antigravityAcpWriteRoutes, readAntigravityAcpStatus, type OperatorAntigravityAcpAdapter } from './antigravity-acp-route';
 import { OperatorWriteRefusal } from './write-run';
@@ -187,6 +188,7 @@ export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   Object.freeze({ id: 'settings_antigravity_acp', method: 'GET', pattern: OPERATOR_SETTINGS_ANTIGRAVITY_ACP_PATH, write: false }),
   Object.freeze({ id: 'settings_antigravity_acp_install', method: 'POST', pattern: OPERATOR_SETTINGS_ANTIGRAVITY_ACP_INSTALL_ROUTE.source, write: true }),
   Object.freeze({ id: 'settings_antigravity_acp_permissions', method: 'POST', pattern: OPERATOR_SETTINGS_ANTIGRAVITY_ACP_PERMISSIONS_ROUTE.source, write: true }),
+  Object.freeze({ id: 'settings_antigravity_acp_tool_activity', method: 'POST', pattern: OPERATOR_SETTINGS_ANTIGRAVITY_ACP_TOOL_ACTIVITY_ROUTE.source, write: true }),
   Object.freeze({ id: 'settings_antigravity_acp_login', method: 'POST', pattern: OPERATOR_SETTINGS_ANTIGRAVITY_ACP_LOGIN_ROUTE.source, write: true }),
   Object.freeze({ id: 'repository_documentation_language', method: 'GET', pattern: OPERATOR_DOCUMENTATION_LANGUAGE_ROUTE.source, write: false }),
   Object.freeze({ id: 'repository_documentation_language_write', method: 'POST', pattern: OPERATOR_DOCUMENTATION_LANGUAGE_ROUTE.source, write: true }),

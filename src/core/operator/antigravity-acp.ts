@@ -4,12 +4,15 @@ import { HC_LOCAL_ADDRESS } from '../terminal/hc-address';
 export const OPERATOR_SETTINGS_ANTIGRAVITY_ACP_PATH = '/api/v1/settings/antigravity-acp';
 export const OPERATOR_SETTINGS_ANTIGRAVITY_ACP_INSTALL_ROUTE = /^\/api\/v1\/settings\/antigravity-acp\/install$/u;
 export const OPERATOR_SETTINGS_ANTIGRAVITY_ACP_PERMISSIONS_ROUTE = /^\/api\/v1\/settings\/antigravity-acp\/permissions$/u;
+export const OPERATOR_SETTINGS_ANTIGRAVITY_ACP_TOOL_ACTIVITY_ROUTE = /^\/api\/v1\/settings\/antigravity-acp\/tool-activity$/u;
 export const OPERATOR_SETTINGS_ANTIGRAVITY_ACP_LOGIN_ROUTE = /^\/api\/v1\/settings\/antigravity-acp\/login$/u;
 
 export const ANTIGRAVITY_ACP_PACKAGE_URL = 'https://pi.dev/packages/pi-antigravity-acp-provider';
 export const ANTIGRAVITY_ACP_LOGIN_COMMAND = '/login antigravity-acp';
 const PERMISSION_MODES = ['yolo', 'auto_edit', 'default'] as const;
+const TOOL_ACTIVITY_MODES = ['off', 'compact', 'full'] as const;
 export type AntigravityAcpPermissionMode = typeof PERMISSION_MODES[number];
+export type AntigravityAcpToolActivityMode = typeof TOOL_ACTIVITY_MODES[number];
 
 function invalid(field: string): never {
   throw new Error(`Invalid Antigravity ACP ${field}.`);
@@ -45,12 +48,17 @@ export function decodeAntigravityAcpPermissionMode(value: unknown): AntigravityA
   return literal(value, ...PERMISSION_MODES);
 }
 
+export function decodeAntigravityAcpToolActivityMode(value: unknown): AntigravityAcpToolActivityMode {
+  return literal(value, ...TOOL_ACTIVITY_MODES);
+}
+
 export function decodeAntigravityAcpStatus(value: unknown) {
-  const status = closed(value, ['protocol', 'package_url', 'pi', 'package', 'acp_runtime', 'permission_mode', 'auth', 'login']);
+  const status = closed(value, ['protocol', 'package_url', 'pi', 'package', 'acp_runtime', 'permission_mode', 'tool_activity', 'auth', 'login']);
   const pi = closed(status.pi, ['installed', 'version']);
   const pkg = closed(status.package, ['installed', 'configured', 'version', 'pinned_version', 'source', 'configured_source', 'pin_matches', 'managed_by_rh']);
   const runtime = closed(status.acp_runtime, ['installed', 'version', 'source']);
   const permission = closed(status.permission_mode, ['configured', 'effective', 'recommended']);
+  const toolActivity = closed(status.tool_activity, ['configured', 'effective', 'recommended']);
   const auth = closed(status.auth, ['status', 'model_count', 'models', 'detail']);
   const login = closed(status.login, ['herdr_available', 'commands']);
   const commands = closed(login.commands, ['install', 'login', 'setup']);
@@ -71,6 +79,11 @@ export function decodeAntigravityAcpStatus(value: unknown) {
       effective: literal(permission.effective, ...PERMISSION_MODES, 'unknown'),
       recommended: literal(permission.recommended, 'yolo'),
     },
+    tool_activity: {
+      configured: literal(toolActivity.configured, ...TOOL_ACTIVITY_MODES, 'unrecognized', 'unreadable', 'absent'),
+      effective: literal(toolActivity.effective, ...TOOL_ACTIVITY_MODES, 'unknown'),
+      recommended: literal(toolActivity.recommended, 'full'),
+    },
     auth: { status: literal(auth.status, 'authenticated', 'unauthenticated', 'unknown'), model_count: models.length, models, detail: nullableText(auth.detail) },
     login: { herdr_available: flag(login.herdr_available), commands: { install: text(commands.install), login: textList(commands.login), setup: textList(commands.setup) } },
   };
@@ -85,6 +98,10 @@ export function decodeAntigravityAcpInstallRequest(value: unknown): Record<strin
 
 export function decodeAntigravityAcpPermissionsRequest(value: unknown) {
   return { mode: decodeAntigravityAcpPermissionMode(closed(value, ['mode']).mode) };
+}
+
+export function decodeAntigravityAcpToolActivityRequest(value: unknown) {
+  return { mode: decodeAntigravityAcpToolActivityMode(closed(value, ['mode']).mode) };
 }
 
 export function decodeAntigravityAcpLoginRequest(value: unknown): { space?: string } {
@@ -108,6 +125,10 @@ export function decodeAntigravityAcpPermissionsResponse(value: unknown) {
   return { status: decodeAntigravityAcpStatus(closed(value, ['status']).status) };
 }
 
+export function decodeAntigravityAcpToolActivityResponse(value: unknown) {
+  return { status: decodeAntigravityAcpStatus(closed(value, ['status']).status) };
+}
+
 export function decodeAntigravityAcpLoginResponse(value: unknown) {
   const body = closed(value, ['launched', 'terminal', 'command']);
   const terminal = text(body.terminal);
@@ -117,4 +138,5 @@ export function decodeAntigravityAcpLoginResponse(value: unknown) {
 
 export type AntigravityAcpInstallResponse = ReturnType<typeof decodeAntigravityAcpInstallResponse>;
 export type AntigravityAcpPermissionsResponse = ReturnType<typeof decodeAntigravityAcpPermissionsResponse>;
+export type AntigravityAcpToolActivityResponse = ReturnType<typeof decodeAntigravityAcpToolActivityResponse>;
 export type AntigravityAcpLoginResponse = ReturnType<typeof decodeAntigravityAcpLoginResponse>;

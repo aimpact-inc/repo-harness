@@ -1,11 +1,13 @@
 import {
   OPERATOR_SETTINGS_ANTIGRAVITY_ACP_INSTALL_ROUTE, OPERATOR_SETTINGS_ANTIGRAVITY_ACP_LOGIN_ROUTE,
-  OPERATOR_SETTINGS_ANTIGRAVITY_ACP_PERMISSIONS_ROUTE,
+  OPERATOR_SETTINGS_ANTIGRAVITY_ACP_PERMISSIONS_ROUTE, OPERATOR_SETTINGS_ANTIGRAVITY_ACP_TOOL_ACTIVITY_ROUTE,
   decodeAntigravityAcpInstallRequest, decodeAntigravityAcpInstallResponse,
   decodeAntigravityAcpLoginRequest, decodeAntigravityAcpLoginResponse,
   decodeAntigravityAcpPermissionsRequest, decodeAntigravityAcpPermissionsResponse, decodeAntigravityAcpStatus,
+  decodeAntigravityAcpToolActivityRequest, decodeAntigravityAcpToolActivityResponse,
   type AntigravityAcpInstallResponse, type AntigravityAcpLoginResponse, type AntigravityAcpPermissionMode,
   type AntigravityAcpPermissionsResponse, type AntigravityAcpStatusV1,
+  type AntigravityAcpToolActivityMode, type AntigravityAcpToolActivityResponse,
 } from '../../core/operator/antigravity-acp';
 import type { OperatorWriteRoute } from './write-channel';
 import { OperatorWriteRefusal, operatorWriteError } from './write-run';
@@ -14,6 +16,7 @@ export interface OperatorAntigravityAcpAdapter {
   readStatus(): Promise<AntigravityAcpStatusV1>;
   installPackage(): Promise<AntigravityAcpInstallResponse | null>;
   setPermissionMode(mode: AntigravityAcpPermissionMode): Promise<AntigravityAcpPermissionsResponse>;
+  setToolActivityMode(mode: AntigravityAcpToolActivityMode): Promise<AntigravityAcpToolActivityResponse>;
   launchLogin(space?: string): Promise<AntigravityAcpLoginResponse>;
 }
 
@@ -51,6 +54,16 @@ export function antigravityAcpWriteRoutes(adapter?: OperatorAntigravityAcpAdapte
         return {
           operation: 'settings_antigravity_acp_permissions', target: 'antigravity_acp', input,
           execute: async () => ({ status: 200, body: decodeAntigravityAcpPermissionsResponse(await requireAdapter(adapter).setPermissionMode(input.mode)) }),
+        };
+      },
+    },
+    {
+      id: 'settings_antigravity_acp_tool_activity', path: OPERATOR_SETTINGS_ANTIGRAVITY_ACP_TOOL_ACTIVITY_ROUTE,
+      decode(fields) {
+        const input = decodeAntigravityAcpToolActivityRequest(fields);
+        return {
+          operation: 'settings_antigravity_acp_tool_activity', target: 'antigravity_acp', input,
+          execute: async () => ({ status: 200, body: decodeAntigravityAcpToolActivityResponse(await requireAdapter(adapter).setToolActivityMode(input.mode)) }),
         };
       },
     },

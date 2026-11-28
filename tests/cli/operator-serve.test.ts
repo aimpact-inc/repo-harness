@@ -1,7 +1,7 @@
 import { version as PACKAGE_VERSION } from '../../package.json';
 import { installStateFixturePath, pluginSelectionEnv, recordPluginSelection } from '../helpers/install-ownership';
 import { describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -142,10 +142,114 @@ esac
     } finally { await f.close(); }
   });
 
+  test('Antigravity tool activity reports the saved mode and preserves other config on save', async () => {
+    const f = await acpServer();
+    const tokenPath = join(f.home, '.gemini', 'antigravity-acp', 'acp_token.json');
+    const authPath = join(f.agentDir, 'auth.json');
+    const open = spyOn(fs, 'openSync');
+    const read = spyOn(fs, 'readFileSync');
+    try {
+      mkdirSync(dirname(tokenPath), { recursive: true });
+      mkdirSync(dirname(f.config), { recursive: true });
+      for (const path of [tokenPath, authPath]) writeFileSync(path, 'synthetic credential fixture', { mode: 0o000 });
+      open.mockClear();
+      read.mockClear();
+      for (const [raw, configured, effective] of [
+        [null, 'absent', 'compact'],
+        ['{}', 'absent', 'compact'],
+        ['{"toolActivity":"off"}', 'off', 'off'],
+        ['{"toolActivity":"compact"}', 'compact', 'compact'],
+        ['{"toolActivity":"full"}', 'full', 'full'],
+        ['{"toolActivity":null}', 'unrecognized', 'compact'],
+        ['{"toolActivity":', 'unreadable', 'unknown'],
+      ] as const) {
+        if (raw !== null) writeFileSync(f.config, raw);
+        const response = await f.status();
+        expect(response.status).toBe(200);
+        expect(await response.json()).toMatchObject({ tool_activity: { configured, effective, recommended: 'full' } });
+      }
+      await expectRefusal(await f.post('tool-activity', { mode: 'full' }), 409, 'config_invalid');
+      expect(readFileSync(f.config, 'utf8')).toBe('{"toolActivity":');
+
+      writeFileSync(f.config, '{"toolActivity":"off","permissions":"auto_edit","future":{"number":9007199254740997}}\n');
+      const saved = await f.post('tool-activity', { mode: 'full' });
+      expect(saved.status).toBe(200);
+      expect(await saved.json()).toMatchObject({ status: {
+        tool_activity: { configured: 'full', effective: 'full', recommended: 'full' },
+        permission_mode: { configured: 'auto_edit', effective: 'auto_edit' },
+      } });
+      expect(readFileSync(f.config, 'utf8')).toBe('{"toolActivity":"full","permissions":"auto_edit","future":{"number":9007199254740997}}\n');
+      if (process.platform !== 'win32') expect(lstatSync(f.config).mode & 0o777).toBe(0o600);
+      const opened = [...open.mock.calls, ...read.mock.calls].map(([path]) => String(path));
+      expect(opened).not.toContain(tokenPath);
+      expect(opened).not.toContain(authPath);
+    } finally {
+      open.mockRestore();
+      read.mockRestore();
+      await f.close();
+    }
+  });
+
+  test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('Antigravity tool activity refuses an unreadable config', async () => {
+    const f = await acpServer();
+    const initial = '{"toolActivity":"off"}\n';
+    try {
+      mkdirSync(dirname(f.config), { recursive: true });
+      writeFileSync(f.config, initial, { mode: 0o000 });
+      await expectRefusal(await f.post('tool-activity', { mode: 'full' }), 409, 'config_path_refused');
+      expect(lstatSync(f.config).mode & 0o777).toBe(0o000);
+      chmodSync(f.config, 0o600);
+      expect(readFileSync(f.config, 'utf8')).toBe(initial);
+    } finally { await f.close(); }
+  });
+
+  test.each(['hardlink', 'directory'])('Antigravity tool activity refuses a config that is a %s', async kind => {
+    const f = await acpServer();
+    const target = join(f.home, 'user-config.json');
+    const initial = '{"toolActivity":"off"}\n';
+    try {
+      mkdirSync(dirname(f.config), { recursive: true });
+      if (kind === 'hardlink') {
+        writeFileSync(target, initial);
+        linkSync(target, f.config);
+      } else mkdirSync(f.config);
+      await expectRefusal(await f.post('tool-activity', { mode: 'full' }), 409, 'config_path_refused');
+      if (kind === 'hardlink') {
+        expect(lstatSync(f.config).nlink).toBe(2);
+        expect(readFileSync(target, 'utf8')).toBe(initial);
+      } else expect(lstatSync(f.config).isDirectory()).toBe(true);
+    } finally { await f.close(); }
+  });
+
+  test('Antigravity tool activity refuses a config replaced with the same bytes during save', async () => {
+    const f = await acpServer();
+    const initial = '{"toolActivity":"off"}\n';
+    const replacement = join(dirname(f.config), 'recreated.json');
+    const write = fs.writeFileSync;
+    const writeSpy = spyOn(fs, 'writeFileSync').mockImplementation((file, data, options) => {
+      write(file, data, options);
+      if (typeof file === 'number' && typeof data === 'string' && data.includes('"toolActivity"')) {
+        renameSync(replacement, f.config);
+      }
+    });
+    try {
+      mkdirSync(dirname(f.config), { recursive: true });
+      writeFileSync(f.config, initial);
+      writeFileSync(replacement, initial);
+      await expectRefusal(await f.post('tool-activity', { mode: 'full' }), 409, 'config_path_refused');
+      expect(readFileSync(f.config, 'utf8')).toBe(initial);
+      expect(readdirSync(dirname(f.config))).toEqual(['config.json']);
+    } finally {
+      writeSpy.mockRestore();
+      await f.close();
+    }
+  });
+
   test.each([
-    { profile: 'custom', expected: 'manual' },
-    { profile: 'default', expected: 'notify' },
-  ] as const)('Antigravity first permission save inherits the provider config for a $profile profile', async ({ profile, expected }) => {
+    { profile: 'custom', expected: 'manual', action: 'permissions', mode: 'default', saved: { permissions: 'default' } },
+    { profile: 'default', expected: 'notify', action: 'permissions', mode: 'default', saved: { permissions: 'default' } },
+    { profile: 'default', expected: 'notify', action: 'tool-activity', mode: 'full', saved: { permissions: 'yolo', toolActivity: 'full' } },
+  ] as const)('Antigravity first $action save inherits the provider config for a $profile profile', async ({ profile, expected, action, mode, saved }) => {
     const f = await acpServer(profile);
     try {
       const legacy = join(f.defaultAgentDir, 'gemini-acp-provider', 'config.json');
@@ -158,8 +262,8 @@ esac
         mkdirSync(dirname(defaultConfig), { recursive: true });
         writeFileSync(defaultConfig, defaultContent);
       }
-      expect((await f.post('permissions', { mode: 'default' })).status).toBe(200);
-      expect(JSON.parse(readFileSync(f.config, 'utf8'))).toEqual({ permissions: 'default', runtimeUpdates: expected, nativeWorkflows: true });
+      expect((await f.post(action, { mode })).status).toBe(200);
+      expect(JSON.parse(readFileSync(f.config, 'utf8'))).toEqual({ ...saved, runtimeUpdates: expected, nativeWorkflows: true });
       expect(readFileSync(legacy, 'utf8')).toBe(legacyContent);
       if (profile === 'custom') expect(readFileSync(defaultConfig, 'utf8')).toBe(defaultContent);
     } finally { await f.close(); }
@@ -189,6 +293,7 @@ esac
         symlinkSync(userFile, linkedPath);
       }
       await expectRefusal(await f.post('permissions', { mode: 'yolo' }), 409, 'config_path_refused');
+      await expectRefusal(await f.post('tool-activity', { mode: 'full' }), 409, 'config_path_refused');
       expect(readFileSync(userFile, 'utf8')).toBe('{"permissions":"default","user":true}\n');
       expect(lstatSync(linkedPath).isSymbolicLink()).toBe(true);
       if (kind === 'migration source') expect(existsSync(f.config)).toBe(false);
