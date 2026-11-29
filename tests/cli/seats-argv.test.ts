@@ -140,8 +140,11 @@ const denied = (args: string[]) => values(args, "--disallowedTools");
 const agent = (launch: { argv: string[] }) => launch.argv.slice(launch.argv.indexOf("env"));
 /** `bare` checks and drops the environment unset options shared by all seat launchers. */
 const UNSET_SEAT = ["env", "-u", "REPO_HARNESS_SEAT", "-u", "REPO_HARNESS_SEAT_REPOSITORY", "-u", "REPO_HARNESS_SEAT_MODEL", "-u", "REPO_HARNESS_SEAT_EFFORT",
-  "-u", "REPO_HARNESS_SEAT_TOOLS", "-u", "REPO_HARNESS_SEAT_EDIT_SCOPE", "-u", "PI_SUBAGENT_EXTRA_AGENT_DIRS", "-u", "PI_ANTIGRAVITY_BINDING_IDLE_MS"];
+  "-u", "REPO_HARNESS_SEAT_TOOLS", "-u", "REPO_HARNESS_SEAT_EDIT_SCOPE", "-u", "PI_SUBAGENT_EXTRA_AGENT_DIRS", "-u", "PI_ANTIGRAVITY_BINDING_IDLE_MS",
+  "-u", "AGY_CLI_DISABLE_AUTO_UPDATE"];
 const ACP_IDLE_ASSIGNMENT = "PI_ANTIGRAVITY_BINDING_IDLE_MS=1800000";
+/** Every native `agy` launch pins its own switch, so an exported `false` cannot leave the background updater running (#3705). */
+const AGY_NO_AUTO_UPDATE = "AGY_CLI_DISABLE_AUTO_UPDATE=true";
 function bare(args: string[]): unknown[] {
   expect(args.slice(0, UNSET_SEAT.length)).toEqual(UNSET_SEAT);
   return args.slice(UNSET_SEAT.length);
@@ -178,6 +181,7 @@ type AgyFixture = {
   configure: (advisor?: unknown, enabled?: boolean, overrides?: Record<string, unknown>) => void;
   catalog: (models: AgyCatalogFixture, version?: string) => void;
   agyInvocations: () => string[][];
+  agyAutoUpdateValues: () => (string | null)[];
 };
 
 function withAgySeat(callback: (fixture: AgyFixture) => void) {
@@ -200,13 +204,18 @@ function withAgySeat(callback: (fixture: AgyFixture) => void) {
     configure();
     const agy = join(bin, "agy");
     const agyLog = join(home, "agy-calls.jsonl");
+    const agyUpdateLog = join(home, "agy-auto-update.jsonl");
     const catalog = (models: AgyCatalogFixture, version?: string) => {
-      const logPrefix = `require('node:fs').appendFileSync(${JSON.stringify(agyLog)}, JSON.stringify(process.argv.slice(2)) + '\\n');\n`;
+      const logPrefix = `require('node:fs').appendFileSync(${JSON.stringify(agyLog)}, JSON.stringify(process.argv.slice(2)) + '\\n');\n`
+        + `require('node:fs').appendFileSync(${JSON.stringify(agyUpdateLog)}, JSON.stringify(process.env.AGY_CLI_DISABLE_AUTO_UPDATE ?? null) + '\\n');\n`;
       const extraScript = `if (command === 'models') process.exit(0);\nprocess.exit(93);\n`;
       writeFileSync(agy, `#!${process.execPath}\n${logPrefix}${agyCatalogScript(models, version, extraScript)}`, { mode: 0o755 });
     };
     const agyInvocations = () => existsSync(agyLog)
       ? readFileSync(agyLog, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line) as string[])
+      : [];
+    const agyAutoUpdateValues = () => existsSync(agyUpdateLog)
+      ? readFileSync(agyUpdateLog, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line) as string | null)
       : [];
     catalog([
       { id: "gemini-4-neon", efforts: ["high"] },
@@ -228,7 +237,7 @@ console.log(JSON.stringify({ tab: 'tb1', terminal: 't9', args }));
       const result = spawnSync(process.execPath, [CLI, "seats", ...args], { cwd, env: { ...setup, ...extra }, encoding: "utf8", timeout: 40_000 });
       return { status: result.status, stdout: result.stdout, stderr: result.stderr };
     };
-    callback({ home, cwd, agy, agyLog, hooks, bundle, tab, env: setup, run, configure, catalog, agyInvocations });
+    callback({ home, cwd, agy, agyLog, hooks, bundle, tab, env: setup, run, configure, catalog, agyInvocations, agyAutoUpdateValues });
   }));
 }
 
@@ -333,14 +342,14 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
       "--settings", JSON.stringify(settings)];
     const seatEnv = ["REPO_HARNESS_SEAT=advisor", "REPO_HARNESS_SEAT_TOOLS=edit,mcp,net,read,schedule,shell", "REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only"];
     expect(agent(labeled)).toEqual([...UNSET_SEAT, ...seatEnv, "REPO_HARNESS_SEAT_REPOSITORY=1186405141",
-      "REPO_HARNESS_SEAT_MODEL=gemini-4-neon-high", ...executable]);
+      "REPO_HARNESS_SEAT_MODEL=gemini-4-neon-high", AGY_NO_AUTO_UPDATE, ...executable]);
     expect(labeled.brief).toContain("Edit only your own files under /tmp/rh-triage/");
     expect(labeled.brief).toContain("Never edit repository source.");
     expect(labeled.brief).toContain("Never read auth or credential files.");
     expect(labeled.brief).toContain("Follow the handoff steps printed by the Stop hook or rh seats handoff");
     const unlabeled = f.run(["argv", "advisor", "--json"]);
     expect(unlabeled.status, unlabeled.stderr).toBe(0);
-    expect(JSON.parse(unlabeled.stdout).argv).toEqual([...UNSET_SEAT, ...seatEnv, ...executable]);
+    expect(JSON.parse(unlabeled.stdout).argv).toEqual([...UNSET_SEAT, ...seatEnv, AGY_NO_AUTO_UPDATE, ...executable]);
     expect(existsSync(join(f.home, ".gemini", "config", "agents"))).toBe(false);
     const opened = f.run([...agyTabArgs(f.cwd, task), ...labels]);
     expect(opened.status, opened.stderr).toBe(0);
@@ -349,6 +358,23 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
     expect(opened.stdout).not.toContain(task);
     expect(JSON.parse(opened.stdout).placement).toEqual({ tab: "tb1", terminal: "t9" });
   }));
+
+  test.each(["advisor", "worker-neon"] as const)("a native agy %s launch and its catalog probe force AGY_CLI_DISABLE_AUTO_UPDATE=true over a shell that exports false", seat => withAgySeat(f => {
+    f.configure(AGY_ADVISOR, true, { "worker-neon": AGY_WORKER });
+    const inherited = { AGY_CLI_DISABLE_AUTO_UPDATE: "false" };
+    const raw = f.run(["argv", seat, "--json"], inherited);
+    expect(raw.status, raw.stderr).toBe(0);
+    const argv = JSON.parse(raw.stdout).argv as string[];
+    expect(argv.slice(0, UNSET_SEAT.length)).toEqual(UNSET_SEAT);
+    expect(argv).toContain(AGY_NO_AUTO_UPDATE);
+    // The stub exits 93 for any argv other than its probe and catalog answers, and records the switch every time.
+    const launched = spawnSync(argv[0]!, argv.slice(1), { env: { ...f.env, ...inherited }, encoding: "utf8" });
+    expect(launched.status).toBe(93);
+    expect(f.agyInvocations().some(call => call[0] === "--dangerously-skip-permissions")).toBe(true);
+    const observed = f.agyAutoUpdateValues();
+    expect(observed.length).toBeGreaterThan(1);
+    expect(observed.every(value => value === "true")).toBe(true);
+  })());
 
   test("renders the native orchestrator argv, command rules and read-only edit scope", withAgySeat(f => {
     f.configure(AGY_ADVISOR, true, { orchestrator: AGY_ORCHESTRATOR });
@@ -611,8 +637,8 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
     const worker = JSON.parse(raw.stdout);
     const workerAgentArgs = agent(worker);
     expect(workerAgentArgs.slice(0, UNSET_SEAT.length)).toEqual(UNSET_SEAT);
-    expect(workerAgentArgs.slice(UNSET_SEAT.length, UNSET_SEAT.length + 4)).toEqual([
-      "REPO_HARNESS_SEAT=worker-neon", "REPO_HARNESS_SEAT_TOOLS=edit,gh,net,read,shell", "REPO_HARNESS_SEAT_EDIT_SCOPE=workspace", f.agy,
+    expect(workerAgentArgs.slice(UNSET_SEAT.length, UNSET_SEAT.length + 5)).toEqual([
+      "REPO_HARNESS_SEAT=worker-neon", "REPO_HARNESS_SEAT_TOOLS=edit,gh,net,read,shell", "REPO_HARNESS_SEAT_EDIT_SCOPE=workspace", AGY_NO_AUTO_UPDATE, f.agy,
     ]);
     expect(worker.argv).toContain("--dangerously-skip-permissions");
     expect(worker.argv).not.toContain("--mode");

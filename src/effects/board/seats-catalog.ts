@@ -2,6 +2,7 @@ import type { ExecutableInstallation } from '@botiverse/oar/browser';
 import type { antigravityRuntime } from '@botiverse/oar/runtimes/antigravity';
 import { homedir } from 'node:os';
 import { Worker } from 'node:worker_threads';
+import { AGY_DISABLE_AUTO_UPDATE_ENV } from '../../core/board/seat-launch-runtimes';
 import { catalogProbeModelIds, emptySeatPoolProbe, type SeatPoolProbe } from '../../core/board/seat-pool';
 import { seatModelShapeValid, type AgyCatalogModel } from '../../core/board/seats-settings';
 import { isRecord } from '../../core/evidence/is-record';
@@ -17,14 +18,66 @@ export type AgyProbe =
   | { readonly kind: 'available'; readonly installation: ExecutableInstallation; readonly models: readonly AgyCatalogModel[] }
   | { readonly kind: 'not_installed' | 'unsupported' | 'signed_out' | 'catalog_unknown' | 'unknown' };
 
-export function agyProbeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  return { HOME: env.HOME ?? homedir(), USERPROFILE: env.USERPROFILE, LOCALAPPDATA: env.LOCALAPPDATA, PATH: env.PATH ?? '',
-    TMPDIR: env.TMPDIR, OAR_ANTIGRAVITY_BIN: env.OAR_ANTIGRAVITY_BIN, OAR_CHILD_STDERR: 'ignore', NO_COLOR: '1', TERM: 'dumb' };
+/** The proxy spellings that undici and the Go child read, in both cases a shell may export. */
+const PROXY_ENV = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy'] as const;
+const PROXY_PROTOCOLS: ReadonlySet<string> = new Set(['http:', 'https:', 'socks5:', 'socks5h:']);
+const GATEWAY_ENV = 'AGY_LLM_GATEWAY_URL';
+const GATEWAY_PROTOCOLS: ReadonlySet<string> = new Set(['http:', 'https:']);
+const NO_PROXY_ENV = ['NO_PROXY', 'no_proxy'] as const;
+/** A CA, XDG or D-Bus location that the native CLI reads from the operator's session as written. */
+const LOCATION_ENV = ['NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME',
+  'XDG_CACHE_HOME', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS'] as const;
+
+/** The value as written only when the scheme is allowed and no user info, query or fragment can carry a token. */
+function credentialFreeUrl(value: string, protocols: ReadonlySet<string>, originOnly = false): string | undefined {
+  let url: URL;
+  try { url = new URL(value); } catch { return undefined; }
+  if (!protocols.has(url.protocol) || url.username !== '' || url.password !== '' || url.search !== '' || url.hash !== '') return undefined;
+  return originOnly && url.pathname !== '/' ? undefined : value;
 }
 
+/** `NO_PROXY` is a host list: an `@`, `?` or `#`, a whitespace or a control character means the value is some other URL. */
+const noProxyHosts = (value: string): string | undefined => value !== '' && !/[@?#\s\p{Cc}]/u.test(value) ? value : undefined;
+
+export function agyProbeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return {
+    HOME: env.HOME ?? homedir(), USERPROFILE: env.USERPROFILE, LOCALAPPDATA: env.LOCALAPPDATA, PATH: env.PATH ?? '',
+    TMPDIR: env.TMPDIR, OAR_ANTIGRAVITY_BIN: env.OAR_ANTIGRAVITY_BIN, OAR_CHILD_STDERR: 'ignore', NO_COLOR: '1', TERM: 'dumb',
+    // An inherited `false` re-enables agy's detached background updater, which then races the probe.
+    [AGY_DISABLE_AUTO_UPDATE_ENV]: 'true',
+    ...routingEnv(env),
+  };
+}
+
+/**
+ * Routing, TLS CA, XDG and D-Bus values that the native CLI needs from the operator's session. A vendor or gateway
+ * credential is not admitted here, so a probe never hands `agy` a key, and a proxy or gateway value that carries one
+ * stays out too.
+ */
+function routingEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const forwarded: NodeJS.ProcessEnv = {};
+  const admit = (names: readonly string[], accept: (value: string) => string | undefined): void => {
+    for (const name of names) {
+      const value = env[name];
+      const admitted = value === undefined ? undefined : accept(value);
+      if (admitted !== undefined) forwarded[name] = admitted;
+    }
+  };
+  admit(PROXY_ENV, value => credentialFreeUrl(value, PROXY_PROTOCOLS));
+  admit([GATEWAY_ENV], value => credentialFreeUrl(value, GATEWAY_PROTOCOLS, true));
+  admit(NO_PROXY_ENV, noProxyHosts);
+  admit(LOCATION_ENV, value => value === '' ? undefined : value);
+  return forwarded;
+}
+
+/**
+ * OAR merges this overlay into the inherited session and drops every `null`. The explicit credential nulls keep a
+ * key out even when the caller passes one that `process.env` does not hold.
+ */
 export function agyEnvironment(env: NodeJS.ProcessEnv): Record<string, string | null> {
   return { ...Object.fromEntries(Object.keys(process.env).map(key => [key, null])),
-    ...Object.fromEntries(Object.entries(agyProbeEnv(env)).map(([key, value]) => [key, value ?? null])) };
+    ...Object.fromEntries(Object.entries(agyProbeEnv(env)).map(([key, value]) => [key, value ?? null])),
+    GEMINI_API_KEY: null, GOOGLE_API_KEY: null, AGY_LLM_GATEWAY_API_KEY: null };
 }
 
 export function isAgyCatalogModel(row: unknown): row is AgyCatalogModel {

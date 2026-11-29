@@ -10,6 +10,12 @@ type RuntimeLaunch = Pick<SeatLaunchV1, 'argv' | 'brief' | 'limits'>;
 /** A Claude seat in saving mode disables the advisor tool, which overrides the user's persistent `advisorModel` setting (#3091). */
 const CLAUDE_DISABLE_ADVISOR_ENV = 'CLAUDE_CODE_DISABLE_ADVISOR_TOOL';
 
+/**
+ * Pinned `@botiverse/oar@0.140.0` exports no auto-update constant. An inherited `false` re-enables agy's detached
+ * `--bg-updater` child, which then races the seat launch, so every native agy launch and probe sets it itself (#3705).
+ */
+export const AGY_DISABLE_AUTO_UPDATE_ENV = 'AGY_CLI_DISABLE_AUTO_UPDATE';
+
 /** GitHub write commands that a missing `gh` group refuses. Other commands, such as `gh api`, still run. */
 export const GITHUB_WRITE_COMMANDS = [
   'gh issue close', 'gh issue comment', 'gh issue create', 'gh issue edit',
@@ -62,12 +68,13 @@ const OFF_GROUPS = (config: SeatConfigV1): SeatGroup[] =>
   (['edit', 'shell', 'net', 'tasks', 'schedule', 'mcp', 'gh'] as const).filter(group => !config.tools.includes(group) && (group !== 'schedule' || config.runtime === 'claude'));
 
 /**
- * Clear inherited seat context, Pi role directories, and the ACP idle TTL before assigning the new seat's environment.
+ * Clear inherited seat context, Pi role directories, the ACP idle TTL and agy's auto-update switch before assigning the
+ * new seat's environment. Only an `agy` launch sets the switch back, so a `claude`, `codex` or `pi` seat never inherits it.
  */
 export function seatEnv(assignments: readonly string[], piExtraAgentDirsEnv: string): string[] {
   return ['env', '-u', SEAT_ENV, '-u', SEAT_REPOSITORY_ENV, '-u', SEAT_MODEL_ENV, '-u', SEAT_EFFORT_ENV,
     '-u', 'REPO_HARNESS_SEAT_TOOLS', '-u', 'REPO_HARNESS_SEAT_EDIT_SCOPE', '-u', piExtraAgentDirsEnv,
-    '-u', PI_ANTIGRAVITY_BINDING_IDLE_MS_ENV, ...assignments];
+    '-u', PI_ANTIGRAVITY_BINDING_IDLE_MS_ENV, '-u', AGY_DISABLE_AUTO_UPDATE_ENV, ...assignments];
 }
 
 export function claudeLaunch(

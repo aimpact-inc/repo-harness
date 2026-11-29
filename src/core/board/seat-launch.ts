@@ -4,7 +4,7 @@
 import { AgySeatSettingsError, agyEffortValid, isWorkerSeat, type LaunchSeatId, type SeatConfigV1, type SeatTool } from './seats-settings';
 import { SEAT_EFFORT_ENV, SEAT_ENV, SEAT_MODEL_ENV, SEAT_REPOSITORY_ENV, isResetSeat } from './seat-reset';
 import { brief } from './seat-launch-brief';
-import { ADVISOR_GH_WRITE_COMMANDS, GITHUB_WRITE_COMMANDS, claudeLaunch, codexLaunch, piLaunch, seatEnv } from './seat-launch-runtimes';
+import { ADVISOR_GH_WRITE_COMMANDS, AGY_DISABLE_AUTO_UPDATE_ENV, GITHUB_WRITE_COMMANDS, claudeLaunch, codexLaunch, piLaunch, seatEnv } from './seat-launch-runtimes';
 
 /** `seats`: the stored section. `defaults`: no section, so `DEFAULT_SEATS_CONFIG`. */
 export type SeatLaunchSource = 'seats' | 'defaults';
@@ -213,6 +213,8 @@ function agyLaunch(seat: LaunchSeatId, config: SeatConfigV1, repositoryId: strin
     env.push(`${SEAT_REPOSITORY_ENV}=${repositoryId}`, `${SEAT_MODEL_ENV}=${model}`);
     if (config.effort !== null) env.push(`${SEAT_EFFORT_ENV}=${config.effort}`);
   }
+  // An exported `false` in the operator's shell would otherwise re-enable agy's detached background updater (#3705).
+  env.push(`${AGY_DISABLE_AUTO_UPDATE_ENV}=true`);
   const rules = agySeatCommandRules(seat, config);
   const settings = JSON.stringify({
     trustedWorkspaces: [input.cwd],
