@@ -48,7 +48,7 @@ const REVIEW_SEATS = new Set<string>(SEAT_IDS.filter(isReviewSeat));
 export const isA22TaskSeat = (seat: string): boolean => WORKER_SEATS.has(seat) || REVIEW_SEATS.has(seat);
 const RED_CONCLUSIONS = new Set(['failure', 'timed_out', 'startup_failure']);
 
-export type BoardRuleId = 'A1' | 'A3' | 'A4' | 'A5' | 'A6' | 'A7' | 'A8' | 'A9' | 'A10' | 'A11' | 'A12' | 'A13' | 'A14' | 'A15' | 'A16' | 'A17' | 'A18' | 'A19' | 'A20' | 'A21' | 'A22' | 'R1' | 'R2' | 'R3' | 'R4' | 'R5' | 'R7' | 'R8';
+export type BoardRuleId = 'A1' | 'A3' | 'A4' | 'A5' | 'A6' | 'A7' | 'A8' | 'A9' | 'A10' | 'A11' | 'A12' | 'A13' | 'A14' | 'A15' | 'A16' | 'A17' | 'A18' | 'A19' | 'A20' | 'A21' | 'A22' | 'A23' | 'R1' | 'R2' | 'R3' | 'R4' | 'R5' | 'R7' | 'R8';
 export type BoardAttentionRoute = 'orchestrator' | 'advisor';
 /** P0: a seat cannot continue. P1: a worker or an issue waits for the coordinator, or a High change has a lower tier. P2: a pull request or the plan waits. P3: housekeeping. */
 export type BoardPriority = 'P0' | 'P1' | 'P2' | 'P3';
@@ -62,7 +62,7 @@ export const BOARD_PRIORITY_ORDER: readonly BoardPriority[] = Object.freeze(['P0
  */
 export const BOARD_RULE_PRIORITY: Readonly<Record<BoardRuleId, BoardPriority>> = Object.freeze({
   A1: 'P2', A3: 'P0', A4: 'P1', A5: 'P1', A6: 'P1', A7: 'P2', A8: 'P3', A9: 'P3', A10: 'P2', A11: 'P2',
-  A12: 'P1', A13: 'P1', A14: 'P2', A15: 'P2', A16: 'P1', A17: 'P1', A18: 'P2', A19: 'P1', A20: 'P2', A21: 'P1', A22: 'P1',
+  A12: 'P1', A13: 'P1', A14: 'P2', A15: 'P2', A16: 'P1', A17: 'P1', A18: 'P2', A19: 'P1', A20: 'P2', A21: 'P1', A22: 'P1', A23: 'P1',
   R1: 'P2', R2: 'P2', R3: 'P1', R4: 'P2', R5: 'P1', R7: 'P2', R8: 'P2',
 });
 
@@ -73,7 +73,7 @@ export interface BoardFindingV1 {
   readonly issues: readonly number[];
   readonly pull_requests: readonly number[];
   readonly terminals: readonly string[];
-  /** The comment URLs the finding is about: an A16 finding names its question, so each question is its own finding. */
+  /** The finding's comment URLs, or the quota reset time that identifies an A23 finding. */
   readonly comments: readonly string[];
   readonly message: string;
 }
@@ -98,6 +98,7 @@ interface Context {
   /** The board read before this one, which A22 compares with; null for a single read. */
   readonly previous: BoardV1 | null;
   readonly now: number;
+  readonly seat_quota_resets_at?: ReadonlyMap<string, string>;
   readonly findings: BoardFindingV1[];
   readonly unevaluated: BoardUnevaluatedV1[];
 }
@@ -189,8 +190,14 @@ function seatTerminals(context: Context, rule: BoardRuleId, seats: ReadonlySet<s
   });
 }
 
+function waitingForQuota(context: Context, terminal: SeatTerminal): boolean {
+  const resetAt = context.seat_quota_resets_at?.get(terminal.seat);
+  return resetAt !== undefined && Date.parse(resetAt) > context.now;
+}
+
 function a3(context: Context): void {
   for (const terminal of workerTerminals(context, 'A3')) {
+    if (waitingForQuota(context, terminal)) continue;
     const word = hcStatusClass(terminal.status);
     if (word !== 'blocked' && word !== 'error') continue;
     if (terminal.status_ms === null) {
@@ -444,6 +451,7 @@ function a12(context: Context): void {
 /** A13: a worker seat is done or idle and no item of its bundle has an open or merged pull request; A4 reads the seat once a pull request is open. */
 function a13(context: Context): void {
   for (const terminal of workerTerminals(context, 'A13')) {
+    if (waitingForQuota(context, terminal)) continue;
     const word = hcStatusClass(terminal.status);
     if (word !== 'done' && word !== 'idle') continue;
     if (terminal.issue === null) {
@@ -466,12 +474,19 @@ function a13(context: Context): void {
   }
 }
 
+function reviewRecordedAfterStatus(terminal: SeatTerminal, pr: BoardPullRequestV1): boolean {
+  if (terminal.status_ms === null || pr.review_records.status !== 'observed') return false;
+  const recorded = pr.review_records[terminal.seat === 'reviewer' ? 'reviewer' : 'gatekeeper'];
+  return recorded !== null && Date.parse(recorded) > terminal.status_ms;
+}
+
 /**
  * A19: a review seat is done or idle on an open pull request that has no record of the seat's harness after the seat's status time.
  * A seat without the `net` tool cannot publish its row, and only the session that started it reads the pane (`acceptor.md`).
  */
 function a19(context: Context): void {
   for (const terminal of seatTerminals(context, 'A19', REVIEW_SEATS)) {
+    if (waitingForQuota(context, terminal)) continue;
     const word = hcStatusClass(terminal.status);
     if (word !== 'done' && word !== 'idle') continue;
     if (terminal.pr === null) {
@@ -493,10 +508,30 @@ function a19(context: Context): void {
       skip(context, 'A19', pr.review_records.reason, `#${pr.number}`);
       continue;
     }
-    const recorded = pr.review_records[terminal.seat === 'reviewer' ? 'reviewer' : 'gatekeeper'];
-    if (recorded !== null && Date.parse(recorded) > terminal.status_ms) continue;
+    if (reviewRecordedAfterStatus(terminal, pr)) continue;
     find(context, 'A19', { issues: itemsOf(context.board, pr), pull_requests: [pr.number], terminals: [terminal.address] },
       `review seat ${terminal.address} is ${terminal.status} for ${minutes(context.now - terminal.status_ms)} min and #${pr.number} has no record from it; read the pane and publish`);
+  }
+}
+
+/** A23: a task seat may be able to resume when its provider window resets. */
+function a23(context: Context): void {
+  const { board, seat_quota_resets_at: resets } = context;
+  if (resets === undefined || board.execution.status !== 'observed') return;
+  for (const terminal of liveSeats(board.execution.terminals)) {
+    if (!isA22TaskSeat(terminal.seat)) continue;
+    const resetAt = resets.get(terminal.seat);
+    if (resetAt === undefined || !(Date.parse(resetAt) <= context.now)) continue;
+    const status = hcStatusClass(terminal.status);
+    if (status !== 'blocked' && status !== 'error' && status !== 'done' && status !== 'idle') continue;
+    const item = seatItem(board, terminal);
+    const pr = seatPullRequest(board, terminal, item);
+    if (pr?.state === 'merged') continue;
+    if (REVIEW_SEATS.has(terminal.seat)) {
+      if (pr?.state !== 'open' || terminal.status_ms === null || pr.review_records.status !== 'observed' || reviewRecordedAfterStatus(terminal, pr)) continue;
+    } else if (item?.state !== 'open' && pr?.state !== 'open') continue;
+    find(context, 'A23', { issues: item === null ? [] : [item.number], pull_requests: pr === null ? [] : [pr.number], terminals: [terminal.address], comments: [resetAt] },
+      `${terminal.seat} ${terminal.address} is ${status} on unfinished work after the quota reset at ${resetAt}`);
   }
 }
 
@@ -764,9 +799,13 @@ export function renderAttentionText(attention: BoardAttentionV1): string {
 }
 
 /** `previous`: the board read before this one; A22 needs it, and a single read lists each candidate seat of A22 as unevaluated. */
-export function evaluateBoardAttention(board: BoardV1, previous: BoardV1 | null = null): BoardAttentionV1 {
-  const context: Context = { board, previous, now: Date.parse(board.observed_at), findings: [], unevaluated: [] };
-  for (const rule of [a1, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, r1, r2, r3, r4, r5, r7, r8]) rule(context);
+export function evaluateBoardAttention(
+  board: BoardV1,
+  previous: BoardV1 | null = null,
+  options?: { readonly seat_quota_resets_at?: ReadonlyMap<string, string> },
+): BoardAttentionV1 {
+  const context: Context = { board, previous, now: Date.parse(board.observed_at), seat_quota_resets_at: options?.seat_quota_resets_at, findings: [], unevaluated: [] };
+  for (const rule of [a1, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, r1, r2, r3, r4, r5, r7, r8]) rule(context);
   return Object.freeze({
     protocol: BOARD_ATTENTION_PROTOCOL,
     kind: BOARD_ATTENTION_KIND,

@@ -1,14 +1,17 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { evaluateBoardAttention } from '../../core/board/attention';
+import { evaluateBoardAttention, isA22TaskSeat } from '../../core/board/attention';
 import {
   ADVISOR_CAP_SPAN_MS, WINDOW_WITH_WORKERS_MS, attentionFindingKey, planAttentionDeliveries,
   type AttentionHostPortsV1, type AttentionSentEntryV1, type AttentionSentV1,
 } from '../../core/board/attention-delivery';
-import { AUTOPILOT_BUSY_RETRY_MS, autopilotQuotaProblem, planAutopilotAdvisorTick, type AutopilotBoardAuthorityV1 } from '../../core/board/autopilot';
+import { AUTOPILOT_BUSY_RETRY_MS, autopilotQuotaProblem, planAutopilotAdvisorTick, type AutopilotBoardAuthorityV1, type AutopilotQuotaAuthorityV1 } from '../../core/board/autopilot';
 import type { BoardHostPortsV1, BoardV1 } from '../../core/board/board';
-import type { QuotaReport } from '../../core/board/quota';
-import { isReviewSeat, type SeatId } from '../../core/board/seats-settings';
+import { liveSeats } from '../../core/board/desk';
+import { accountExhaustedResetAt, type QuotaReport } from '../../core/board/quota';
+import type { SeatOverridesV1 } from '../../core/board/seat-overrides';
+import { effectiveSeatConfig, seatAccount, seatAccountQuotas, seatOnCredits } from '../../core/board/seat-routing';
+import { SEAT_IDS, isReviewSeat, type SeatId, type SeatsConfigV1 } from '../../core/board/seats-settings';
 import { isBlockingSeverity, type ReviewSeverity } from '../../core/review/finding-severity';
 import { repoHarnessHome } from '../repo-harness-home';
 import { checkAutopilotSchedule, deliverAutopilotTick, readAutopilotQuotaAuthority, readAutopilotTickState } from './attention-autopilot';
@@ -154,16 +157,86 @@ export interface AttentionAutopilotTickResultV1 {
   readonly next_due_ms: number | null;
 }
 
+interface AttentionSeatConfiguration {
+  readonly seats: SeatsConfigV1;
+  readonly overrides: SeatOverridesV1;
+}
+
+interface AttentionQuotaPorts {
+  readonly readQuota: () => QuotaReport | Promise<QuotaReport>;
+  readonly readSeats: () => AttentionSeatConfiguration;
+}
+
+function seatQuotaResetLookup({ seats, overrides }: AttentionSeatConfiguration, report: QuotaReport, nowMs: number): (id: SeatId) => string | null {
+  const quota = seatAccountQuotas(report.accounts, seats.routing);
+  return id => {
+    const seat = effectiveSeatConfig(id, seats, quota, overrides);
+    if (seat === null || seatOnCredits(id, seat, quota)) return null;
+    const account = seatAccount(seat);
+    if (account === null || quota[account].state !== 'exhausted') return null;
+    return accountExhaustedResetAt(report.accounts.find(read => read.account === account), nowMs);
+  };
+}
+
+interface AttentionQuotaObservation {
+  readonly quota: AutopilotQuotaAuthorityV1;
+  readonly resets: ReadonlyMap<string, string>;
+  readonly wake_at_ms: number;
+}
+
+/** Carry a scheduled reset into the first board read at or after that reset. */
+export function attentionQuotaWatcher(ports: AttentionQuotaPorts): (board: BoardV1) => Promise<AttentionQuotaObservation | undefined> {
+  let pending = new Map<SeatId, string>();
+  let latestObservation = -Infinity;
+  return async board => {
+    if (board.execution.status !== 'observed') return undefined;
+    const live = new Set(liveSeats(board.execution.terminals).filter(terminal => isA22TaskSeat(terminal.seat)).map(terminal => terminal.seat));
+    if (live.size === 0) {
+      pending.clear();
+      return undefined;
+    }
+    const nowMs = Date.parse(board.observed_at);
+    // A backwards clock adjustment must not rearm a reset already observed.
+    latestObservation = Math.max(latestObservation, nowMs);
+    const quota = await readAutopilotQuotaAuthority(ports.readQuota);
+    const quotaReadAt = quota.status === 'observed' ? Date.parse(quota.report.read_at) : -Infinity;
+    const lookup = quota.status === 'observed'
+      ? seatQuotaResetLookup(ports.readSeats(), quota.report, latestObservation)
+      : (id: SeatId) => pending.get(id) ?? null;
+    const next = new Map<SeatId, string>();
+    const resets = new Map<string, string>();
+    let wakeAt = Infinity;
+    for (const id of SEAT_IDS) {
+      if (!live.has(id)) continue;
+      const previous = pending.get(id);
+      // A quota read can cross a reset before the board observation does.
+      const crossedDuringRead = previous !== undefined && Date.parse(previous) <= quotaReadAt;
+      const reset = lookup(id) ?? (crossedDuringRead ? previous : null);
+      const resetMs = reset === null ? -Infinity : Date.parse(reset);
+      if (reset !== null && resetMs > latestObservation) {
+        // A second exhausted window can keep the seat waiting after the first reset.
+        next.set(id, reset);
+        resets.set(id, reset);
+        wakeAt = Math.min(wakeAt, resetMs);
+      } else if (previous !== undefined && Date.parse(previous) <= nowMs) {
+        resets.set(id, previous);
+      }
+    }
+    pending = next;
+    return { quota, resets, wake_at_ms: wakeAt };
+  };
+}
+
 export interface AttentionAutopilotTickContextV1 {
   readonly board: AutopilotBoardAuthorityV1;
   /** True on mid-window periodic refreshes; false on the window's initial post-board check. */
   readonly mid_window?: boolean;
+  readonly quota?: AutopilotQuotaAuthorityV1;
 }
 
-export interface AttentionAutopilotPortsV1 {
+export interface AttentionAutopilotPortsV1 extends AttentionQuotaPorts {
   readonly readState: () => AutopilotStateReadV1;
   readonly recordTick: (now: Date) => AutopilotStateReadV1;
-  readonly readQuota: () => QuotaReport | Promise<QuotaReport>;
   readonly seatTerminals: (repositoryId: string) => ReturnType<BoardHostPortsV1['seatTerminals']>;
   readonly isAdvisorInReset: (repositoryId: number) => boolean;
 }
@@ -214,9 +287,10 @@ export function attentionAutopilotTicker(input: {
       return { outcome: 'skipped', terminal: null, reason: 'board_unavailable', detail: board.reason, next_due_ms: null };
     }
     const deferMs = Math.min(AUTOPILOT_BUSY_RETRY_MS, state.cadence_minutes * 60_000);
-    const quota = await readAutopilotQuotaAuthority(input.ports.readQuota);
+    const quota = context?.quota ?? await readAutopilotQuotaAuthority(input.ports.readQuota);
+    const advisorResetAt = quota.status === 'observed' ? seatQuotaResetLookup(input.ports.readSeats(), quota.report, nowMs)('advisor') : null;
     const quotaIssue = autopilotQuotaProblem(quota);
-    if (quotaIssue !== null) {
+    if (quotaIssue !== null && advisorResetAt === null) {
       quotaFailedReason = quotaIssue.reason;
       return { outcome: 'skipped', terminal: null, reason: quotaIssue.reason, detail: quotaIssue.detail, next_due_ms: null };
     }
@@ -229,6 +303,7 @@ export function attentionAutopilotTicker(input: {
       quota,
       terminals: input.ports.seatTerminals(String(input.repository_id)),
       advisor_in_reset: input.ports.isAdvisorInReset(input.repository_id),
+      advisor_quota_resets_at: advisorResetAt,
     });
     if (plan.action === 'skip') {
       const retryMs = plan.next_due_ms ?? deferMs;
@@ -253,6 +328,7 @@ export interface AttentionWindowInput {
     now: Date,
     context?: AttentionAutopilotTickContextV1,
   ) => AttentionAutopilotTickResultV1 | Promise<AttentionAutopilotTickResultV1>;
+  readonly observe_quota?: ReturnType<typeof attentionQuotaWatcher>;
   readonly log_path: string;
   /** The `sent` slots that the window before returned; empty for the first window. */
   readonly sent?: AttentionSentV1;
@@ -303,8 +379,9 @@ export async function runAttentionWindow(input: AttentionWindowInput): Promise<A
     await sleepThroughWindow(started.getTime() + WINDOW_WITH_WORKERS_MS, now, sleep, REVIEW_COLLECT_TICK_MS, reviewTick);
     return prior;
   }
-  await autopilotLoop?.tick({ status: 'observed' }, false);
-  const attention = evaluateBoardAttention(board, input.previous ?? null);
+  const quota = await input.observe_quota?.(board);
+  await autopilotLoop?.tick({ status: 'observed' }, false, quota?.quota);
+  const attention = evaluateBoardAttention(board, input.previous ?? null, { seat_quota_resets_at: quota?.resets });
   const open = new Set(attention.findings.map(attentionFindingKey));
   // A slot that keeps no open key leaves the map: a watcher that runs for days keeps no empty slot for each terminal.
   const next = new Map<string, Map<string, AttentionSentEntryV1>>();
@@ -315,9 +392,9 @@ export async function runAttentionWindow(input: AttentionWindowInput): Promise<A
   for (const finding of attention.findings) log({ kind: 'finding', rule: finding.rule, route: finding.route, message: finding.message });
   const reviewLines = input.review === undefined ? [] : await reviewWindow(input.review, log);
   const plan = planAttentionDeliveries(board, attention, advisorWakes(input.log_path, started), prior, started.getTime());
-  const end = started.getTime() + plan.window_ms;
+  const end = Math.min(started.getTime() + plan.window_ms, quota?.wake_at_ms ?? Infinity);
   if (!input.deliver) {
-    await sleep(end - now().getTime());
+    await sleep(Math.max(0, end - now().getTime()));
     return next;
   }
   await deliverAttentionWindow({ parent: input.parent, host: input.host, board, plan, next, now, sleep, end, reviewLines,

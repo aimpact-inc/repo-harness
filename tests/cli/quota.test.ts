@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import {
   AGY_QUOTA_UNAVAILABLE_REASON,
   buildQuotaReport,
+  accountExhaustedResetAt,
   classifyQuotaReading,
   decodeClaudeQuotaCapture,
   decodeCodexRateLimitsResult,
@@ -529,6 +530,31 @@ describe('quota classification', () => {
     expect(buildQuotaReport([decodeCodexRateLimitsResult({}, new Date(NOW).toISOString())], NOW).accounts[0]).toMatchObject({ state: 'unknown', reason: 'result.rateLimits is not an object' });
   });
 
+  test('staleness preserves only valid exhausted windows until their respective resets', () => {
+    const observed_at = new Date(NOW - 31 * 60_000).toISOString();
+    const at = (hours: number) => new Date(NOW + hours * HOUR).toISOString();
+    const reading = (used: number, reset: number) => decodeClaudeQuotaCapture({ observed_at, rate_limits: {
+      five_hour: week(used, reset), seven_day: week(100, 48),
+    } });
+    const account = classifyQuotaReading(reading(100, 2), NOW);
+    expect(accountExhaustedResetAt(account, NOW)).toBe(at(2));
+    expect(accountExhaustedResetAt(classifyQuotaReading(reading(100, 2), Date.parse(at(2))), Date.parse(at(2)))).toBe(at(48));
+    expect(classifyQuotaReading(reading(100, 2), Date.parse(at(48))).state).toBe('unknown');
+    for (const sample of [reading(94, 2), reading(100, 6)]) {
+      expect(classifyQuotaReading({ ...sample, windows: sample.windows.slice(0, 1) }, NOW)).toMatchObject({
+        state: 'unknown', reason: 'reading older than 30 min',
+        windows: [{ state: 'unknown', elapsed_percent: null, pace: null }],
+      });
+    }
+    const codex = classifyQuotaReading(decodeCodexRateLimitsResult({ rateLimits: {
+      rateLimitReachedType: 'rate_limit_reached',
+      primary: { windowDurationMins: 300, usedPercent: 10, resetsAt: (NOW + HOUR) / 1000 },
+      secondary: { windowDurationMins: 10080, usedPercent: 10, resetsAt: (NOW + 24 * HOUR) / 1000 },
+    } }, at(0)), NOW);
+    expect(accountExhaustedResetAt(codex, NOW)).toBe(at(1));
+    expect(accountExhaustedResetAt(codex, Date.parse(at(24)))).toBeNull();
+  });
+
   test('the weekly window decides the account and an absent non-weekly window is absent', () => {
     const stale = new Date(NOW - 31 * 60_000).toISOString();
     const codexWindow = (used: number, minutes: number, hours: number) => ({ usedPercent: used, windowDurationMins: minutes, resetsAt: (NOW + hours * HOUR) / 1000 });
@@ -624,13 +650,13 @@ process.exit(${exitCode});
   return log;
 }
 
-function magpieSubscription(nowMs: number) {
+function magpieSubscription(nowMs: number, used = 97) {
   return {
     provider: 'codex', kind: 'subscription', name: 'private-magpie-name', user: 'private-magpie-user@example.invalid',
     readAt: new Date(nowMs).toISOString().replace('Z', '+00:00'),
     balance: '12.50 credits',
     windows: [
-      { name: '7 days', used: 97, remaining: 3, resetsAt: new Date(nowMs + 84 * HOUR).toISOString().replace('Z', '+00:00') },
+      { name: '7 days', used, remaining: 100 - used, resetsAt: new Date(nowMs + 84 * HOUR).toISOString().replace('Z', '+00:00') },
       { name: 'Image generation', used: 0, remaining: 100, text: true, display: 'Unknown', lane: 'images' },
     ],
   };
@@ -979,6 +1005,24 @@ describe('rh seats launch availability', () => {
 });
 
 describe('rh quota', () => {
+  test('a stale exhausted Claude capture still routes past worker-opus', () => {
+    const f = fixture('90-left', true);
+    const now = Date.now();
+    writeFileSync(join(f.home, '.repo-harness', 'quota', 'claude.json'), JSON.stringify({
+      observed_at: new Date(now - 31 * 60_000).toISOString(),
+      rate_limits: {
+        five_hour: { used_percentage: 100, resets_at: Math.floor((now + 2 * HOUR) / 1000) },
+        seven_day: { used_percentage: 40, resets_at: Math.floor((now + 84 * HOUR) / 1000) },
+      },
+    }), { mode: 0o600 });
+    const result = quota([], f.env);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain('claude: exhausted | five_hour exhausted 100% used');
+    expect(result.stdout).toContain('seven_day unknown (reading older than 30 min)');
+    expect(result.stdout).toContain('skipped worker-opus: claude exhausted');
+    expect(result.stdout).toContain('route frontend: none (claude exhausted');
+  });
+
   test('DEFAULT_SEATS_CONFIG emits only agy_gemini as unavailable/unknown and makes zero agy invocations', () => {
     const f = fixture(null, true);
     const result = quota(['--json'], f.env);
@@ -1174,9 +1218,9 @@ describe('rh quota', () => {
     expect(result.stdout + result.stderr).not.toMatch(/private-magpie|Image generation/);
   });
 
-  test('Magpie supplies a valid weekly reset when it omits the credit balance', () => {
+  test('Magpie preserves a stale exhausted weekly window when it omits the credit balance', () => {
     const f = fixture(null);
-    const card = { ...magpieSubscription(Date.now()), balance: undefined };
+    const card = { ...magpieSubscription(Date.now() - HOUR), balance: undefined };
     fixtureMagpie(f.env, JSON.stringify([card]));
     const result = quota(['--json'], f.env);
     expect(result.status, result.stderr).toBe(0);
@@ -1189,7 +1233,7 @@ describe('rh quota', () => {
 
   test.each(['empty', 'malformed', 'ambiguous', 'stale', 'failed'] as const)('Magpie %s leaves ChatGPT unknown when Codex is absent', mode => {
     const f = fixture(null);
-    const card = magpieSubscription(Date.now() - (mode === 'stale' ? HOUR : 0));
+    const card = mode === 'stale' ? magpieSubscription(Date.now() - HOUR, 94) : magpieSubscription(Date.now());
     const output = mode === 'malformed' ? 'private-magpie-error'
       : JSON.stringify(mode === 'empty' ? [] : mode === 'ambiguous' ? [card, card] : [card]);
     fixtureMagpie(f.env, output, mode === 'failed' ? 2 : 0);

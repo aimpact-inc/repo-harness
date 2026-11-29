@@ -41,6 +41,7 @@ export function checkAutopilotTickDue(
   board: AutopilotBoardAuthorityV1,
   quota: AutopilotQuotaAuthorityV1,
   checkQuota: (q: AutopilotQuotaAuthorityV1) => { readonly reason: 'quota_unavailable' | 'quota_unknown'; readonly detail: string } | null,
+  advisorResetAt: string | null = null,
 ): AutopilotTickPlanV1 | null {
   if (dueAtMs === null) {
     return { action: 'skip', reason: 'disabled', terminal: null, detail: 'auto-pilot is off', next_due_ms: null };
@@ -57,6 +58,12 @@ export function checkAutopilotTickDue(
   }
   if (board.status === 'unavailable') {
     return { action: 'skip', reason: 'board_unavailable', terminal: null, detail: board.reason, next_due_ms: null };
+  }
+  if (advisorResetAt !== null && quota.status === 'observed') {
+    const resetMs = Date.parse(advisorResetAt);
+    if (resetMs > nowMs) {
+      return { action: 'skip', reason: 'advisor_quota_exhausted', terminal: null, detail: `advisor quota exhausted until ${advisorResetAt}`, next_due_ms: resetMs - nowMs };
+    }
   }
   const quotaIssue = checkQuota(quota);
   if (quotaIssue !== null) {

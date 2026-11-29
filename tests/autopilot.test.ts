@@ -16,6 +16,7 @@ import {
 } from '../src/core/board/autopilot';
 import { WINDOW_WITHOUT_WORKERS_MS, WINDOW_WITH_WORKERS_MS, type AttentionHostPortsV1 } from '../src/core/board/attention-delivery';
 import type { BoardSeatTerminalReadV1, BoardV1 } from '../src/core/board/board';
+import { DEFAULT_SEATS_CONFIG } from '../src/core/board/seats-settings';
 import {
   AGY_QUOTA_UNAVAILABLE_REASON,
   buildQuotaReport,
@@ -43,6 +44,7 @@ import {
 } from '../src/effects/board/autopilot-store';
 import { commitAll, initGitRepo, run, tmpWorkspace } from './helpers/repo-fixture';
 
+const readSeats = () => ({ seats: DEFAULT_SEATS_CONFIG, overrides: {} });
 const cleanupPaths: string[] = [];
 afterEach(() => {
   for (const path of cleanupPaths.splice(0)) rmSync(path, { recursive: true, force: true });
@@ -103,6 +105,49 @@ function healthyQuotaReport(nowMs: number): QuotaReport {
   }, observedAt);
   return buildQuotaReport([claude, chatgpt], nowMs);
 }
+
+test.each(['review', 'all'] as const)('advisor uses the quota reset unless Codex credits cover it (%s mode)', async creditMode => {
+  const repo = createTempGitRepo();
+  const sent: Array<{ readonly terminal: string; readonly text: string }> = [];
+  let clock = Date.parse('2026-11-27T10:00:00.000Z');
+  startAutopilot({ repo_root: repo, source: AUTOPILOT_LOCAL_AUTHORITY, cadence_minutes: 1, now: new Date(clock) });
+  clock += 60_000;
+  const resetMs = clock + 20_000;
+  const advisor = { ...DEFAULT_SEATS_CONFIG.advisor, runtime: 'codex' as const, model: 'gpt-6.2-sol', effort: 'high', advisor_model: null };
+  const seats = { ...DEFAULT_SEATS_CONFIG, advisor, routing: { ...DEFAULT_SEATS_CONFIG.routing, codex_credit_mode: creditMode } };
+  const ticker = attentionAutopilotTicker({
+    repository_id: 1186405141, parent: 3581, host: fakeAttentionHost(sent),
+    ports: {
+      readState: () => readAutopilotState(repo),
+      recordTick: now => recordAutopilotAdvisorTick({ repo_root: repo, now }),
+      readSeats: () => ({ seats, overrides: {} }),
+      readQuota: () => {
+        const report = healthyQuotaReport(clock);
+        if (clock >= resetMs) return report;
+        const chatgpt = buildQuotaReport([decodeCodexRateLimitsResult({ rateLimits: {
+          primary: { windowDurationMins: 300, usedPercent: 100, resetsAt: resetMs / 1000 },
+          secondary: { windowDurationMins: 10080, usedPercent: 20, resetsAt: (resetMs + 3_600_000) / 1000 },
+          credits: { hasCredits: true, unlimited: true, balance: null }, rateLimitReachedType: null,
+        } }, report.read_at)], clock).accounts[0]!;
+        return { ...report, accounts: [report.accounts[0]!, chatgpt] };
+      },
+      seatTerminals: () => ({ status: 'observed', terminals: [fakeAdvisorTerminal('t42', 'idle')] }),
+      isAdvisorInReset: () => false,
+    },
+  });
+  const first = await ticker(new Date(clock));
+  if (creditMode === 'review') {
+    expect(first).toMatchObject({ outcome: 'skipped', terminal: null, reason: 'advisor_quota_exhausted', next_due_ms: 20_000 });
+    expect(sent).toEqual([]);
+    expect(await ticker(new Date(resetMs - 1), { board: { status: 'observed' }, mid_window: true }))
+      .toMatchObject({ outcome: 'skipped', reason: 'not_due', next_due_ms: 1 });
+    clock = resetMs;
+    expect(await ticker(new Date(clock), { board: { status: 'observed' }, mid_window: true })).toMatchObject({ outcome: 'sent' });
+  } else {
+    expect(first).toMatchObject({ outcome: 'sent' });
+  }
+  expect(sent.map(entry => entry.terminal)).toEqual(['t42']);
+});
 
 function staleClaudeQuotaReport(nowMs: number): QuotaReport {
   const staleAt = new Date(nowMs - 45 * 60_000).toISOString();
@@ -278,6 +323,7 @@ test('attention watcher hourly advisor tick resolves advisor dynamically by labe
     ports: {
       readState: () => readAutopilotState(repo),
       recordTick: now => recordAutopilotAdvisorTick({ repo_root: repo, now }),
+      readSeats,
       readQuota: () => healthyQuotaReport(clock),
       seatTerminals: repoId => {
         queriedRepos.push(repoId);
@@ -407,6 +453,7 @@ test('shorter cadence fires mid-window with advancing clock and deliver=false ne
         tickTimes.push(now.toISOString());
         return recordAutopilotAdvisorTick({ repo_root: repo, now });
       },
+      readSeats,
       readQuota: () => healthyQuotaReport(clock),
       seatTerminals: () => ({ status: 'observed', terminals: [fakeAdvisorTerminal('t42', 'idle')] }),
       isAdvisorInReset: () => false,
@@ -469,6 +516,7 @@ test('shorter cadence fires mid-window with advancing clock and deliver=false ne
     ports: {
       readState: () => readAutopilotStateAtPath(deferStatePath),
       recordTick: now => recordAutopilotAdvisorTick({ repo_root: deferRepo, now }),
+      readSeats,
       readQuota: () => healthyQuotaReport(deferClock),
       seatTerminals: () => ({ status: 'observed', terminals: [fakeAdvisorTerminal('t77', advisorStatus)] }),
       isAdvisorInReset: () => false,
@@ -591,6 +639,7 @@ test('board read failure sends nothing across the failed window and keeps last_a
     ports: {
       readState: () => readAutopilotState(repo),
       recordTick: now => recordAutopilotAdvisorTick({ repo_root: repo, now }),
+      readSeats,
       readQuota: () => {
         quotaReads += 1;
         return healthyQuotaReport(clock);
@@ -665,6 +714,7 @@ test('unknown quota skips due tick without sending or stamping last_advisor_tick
     ports: {
       readState: () => readAutopilotState(repo),
       recordTick: now => recordAutopilotAdvisorTick({ repo_root: repo, now }),
+      readSeats,
       readQuota: () => (stale ? staleClaudeQuotaReport(clock) : healthyQuotaReport(clock)),
       seatTerminals: () => {
         seatQueries += 1;
@@ -736,6 +786,7 @@ test('unknown quota latches for the rest of the board window even when quota rec
     ports: {
       readState: () => readAutopilotStateAtPath(statePath),
       recordTick: now => recordAutopilotAdvisorTick({ repo_root: repo, now }),
+      readSeats,
       readQuota: () => {
         quotaReads += 1;
         return stale ? staleClaudeQuotaReport(clock) : healthyQuotaReport(clock);
@@ -823,6 +874,7 @@ test('already-due deadline passed during review work ticks before sleeping', asy
     ports: {
       readState: () => readAutopilotState(repo),
       recordTick: now => recordAutopilotAdvisorTick({ repo_root: repo, now }),
+      readSeats,
       readQuota: () => healthyQuotaReport(clock),
       seatTerminals: () => ({ status: 'observed', terminals: [fakeAdvisorTerminal('t71', 'idle')] }),
       isAdvisorInReset: () => false,
@@ -874,6 +926,7 @@ test('starting autopilot during an OFF no-worker window ticks without restarting
         tickTimes.push(now.toISOString());
         return recordAutopilotAdvisorTick({ repo_root: repo, now });
       },
+      readSeats,
       readQuota: () => healthyQuotaReport(clock),
       seatTerminals: () => ({ status: 'observed', terminals: [fakeAdvisorTerminal('t81', 'idle')] }),
       isAdvisorInReset: () => false,
@@ -951,6 +1004,7 @@ test('unavailable native agy quota accounts do not block due advisor ticks while
     ports: {
       readState: () => readAutopilotState(repo),
       recordTick: now => recordAutopilotAdvisorTick({ repo_root: repo, now }),
+      readSeats,
       readQuota: () => currentReport(clock),
       seatTerminals: () => ({ status: 'observed', terminals: [fakeAdvisorTerminal('t82', 'idle')] }),
       isAdvisorInReset: () => false,

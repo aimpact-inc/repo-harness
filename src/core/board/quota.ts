@@ -24,6 +24,7 @@ export const OPERATOR_QUOTA_PATH = '/api/v1/quota' as const;
 /** The Claude capture file, relative to HOME. Q1 reads it; the Q2 status line route writes it with mode 0600. */
 export const CLAUDE_QUOTA_CAPTURE_PATH = ['.repo-harness', 'quota', 'claude.json'] as const;
 export const QUOTA_STALE_MS = 30 * 60_000;
+const STALE_REASON = 'reading older than 30 min';
 const SURPLUS_RESET_MS = 24 * 3_600_000;
 /** The weekly window decides the account. Codex marks it only by this duration. */
 const WEEKLY_WINDOW_MINUTES = 10_080;
@@ -310,8 +311,13 @@ function codexCreditReason(reading: QuotaReading, reached: string | null): strin
 /** The worst window state wins unless all seats can use credits. A missing weekly window counts as unknown. */
 export function classifyQuotaReading(reading: QuotaReading, nowMs: number, exhaustedAtOrAboveUsed: number = DEFAULT_EXHAUSTED_AT_OR_ABOVE_USED): QuotaAccountReport {
   const stale = reading.reason === null && reading.observed_at !== null && nowMs - Date.parse(reading.observed_at) > QUOTA_STALE_MS;
-  const reason = stale ? 'reading older than 30 min' : reading.reason;
-  const windows = reading.windows.map(sample => classifyWindow(sample, nowMs, reason, exhaustedAtOrAboveUsed));
+  const windows = reading.windows.map<QuotaWindowReport>(sample => {
+    const window = classifyWindow(sample, nowMs, reading.reason, exhaustedAtOrAboveUsed);
+    return stale && window.state !== 'exhausted'
+      ? { ...window, state: 'unknown', reason: STALE_REASON, elapsed_percent: null, pace: null }
+      : window;
+  });
+  const reason = stale && !windows.some(window => window.state === 'exhausted') ? STALE_REASON : reading.reason;
   const reached = reason === null ? reading.codex?.rate_limit_reached_type ?? null : null;
   const weekly = reading.windows.some(sample => sample.window_minutes === WEEKLY_WINDOW_MINUTES);
   // A missing weekly reading is one more `unknown` candidate: exhausted or tight on another window still wins.
@@ -325,6 +331,22 @@ export function classifyQuotaReading(reading: QuotaReading, nowMs: number, exhau
     reason: accountReason, windows,
     ...(reading.codex ? { codex: reading.codex } : {}),
   };
+}
+
+/** The first scheduled reset of an exhausted window, or of a provider-reported Codex limit. */
+export function accountExhaustedResetAt(account: QuotaAccountReport | undefined, nowMs: number): string | null {
+  let resetAt: string | null = null;
+  let earliestMs = Infinity;
+  const reached = account?.codex?.rate_limit_reached_type != null;
+  for (const window of account?.windows ?? []) {
+    if (window.resets_at === null || (!reached && window.state !== 'exhausted') || !ISO_UTC.test(window.resets_at)) continue;
+    const resetMs = Date.parse(window.resets_at);
+    if (resetMs > nowMs && resetMs < earliestMs) {
+      resetAt = window.resets_at;
+      earliestMs = resetMs;
+    }
+  }
+  return resetAt;
 }
 
 export function buildQuotaReport(readings: readonly QuotaReading[], nowMs: number,

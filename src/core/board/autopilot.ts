@@ -122,6 +122,7 @@ export type AutopilotTickSkipReason =
   | 'board_unavailable'
   | 'quota_unavailable'
   | 'quota_unknown'
+  | 'advisor_quota_exhausted'
   | 'hc_unavailable'
   | 'advisor_seat_absent'
   | 'advisor_seat_ambiguous'
@@ -337,8 +338,9 @@ export function planAutopilotAdvisorTick(input: {
   readonly quota: AutopilotQuotaAuthorityV1;
   readonly terminals: ReturnType<BoardHostPortsV1['seatTerminals']>;
   readonly advisor_in_reset: boolean;
+  readonly advisor_quota_resets_at?: string | null;
 }): AutopilotTickPlanV1 {
-  const skipped = checkAutopilotTickDue(nextAutopilotAdvisorTickAtMs(input.state), input.now, input.board, input.quota, autopilotQuotaProblem);
+  const skipped = checkAutopilotTickDue(nextAutopilotAdvisorTickAtMs(input.state), input.now, input.board, input.quota, autopilotQuotaProblem, input.advisor_quota_resets_at);
   if (skipped !== null) return skipped;
   const deferMs = Math.min(AUTOPILOT_BUSY_RETRY_MS, input.state.cadence_minutes * 60_000);
   return planAdvisorSeatDelivery({ ...input, defer_ms: deferMs }, formatAutopilotAdvisorTickMessage);

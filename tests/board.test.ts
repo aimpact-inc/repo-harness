@@ -5,7 +5,7 @@ import { join } from 'path';
 import { initGitRepo, run, tmpWorkspace } from './helpers/repo-fixture';
 import { A12_NO_PR_MS, A13_IDLE_MS, A14_RED_MS, A15_FAIL_MS, A16_QUESTION_MS, A17_BLOCKED_MS, A20_STUCK_MS, STALLED_WORKING_MS, BOARD_PRIORITY_ORDER, BOARD_RULE_PRIORITY, evaluateBoardAttention, renderAttentionText, type BoardPriority, type BoardRuleId } from '../src/core/board/attention';
 import { ADVISOR_WAKES_PER_DAY, MAX_SENDS_PER_FINDING, RENUDGE_INTERVAL_MS, WINDOW_WITH_WORKERS_MS, WINDOW_WITHOUT_WORKERS_MS, attentionFindingKey, planAttentionDeliveries, type AttentionSentV1 } from '../src/core/board/attention-delivery';
-import { REVIEW_COLLECT_TICK_MS, attentionLogPath, attentionWatchDoctorCheck, collectFinishedReviews, runAttentionWindow, serviceTerminalRepository, startAttentionWatch, type ReviewCollectPorts } from '../src/effects/board/attention-watch';
+import { REVIEW_COLLECT_TICK_MS, attentionLogPath, attentionQuotaWatcher, attentionWatchDoctorCheck, collectFinishedReviews, runAttentionWindow, serviceTerminalRepository, startAttentionWatch, type ReviewCollectPorts } from '../src/effects/board/attention-watch';
 import { BOARD_PROTOCOL, decodeBoard, type BoardHostPortsV1, type BoardItemV1, type BoardPullRequestV1, type BoardTerminalV1, type BoardV1 } from '../src/core/board/board';
 import { decodePlanBlock, PlanBlockError, planOrderIssues, planOrderUnits } from '../src/core/board/plan-block';
 import { decodeReviewHazards, pathHazardHits, workflowEditAllowed } from '../src/core/board/hazards';
@@ -29,6 +29,7 @@ import { decodeBoardParents, decodeBoardSeats, projectBoardSeats, joinBoardParen
 import { BoardSourceError } from '../src/core/board/source';
 import { planDispatch } from '../src/core/board/dispatch';
 import { DEFAULT_SEATS_CONFIG, type SeatsConfigV1 } from '../src/core/board/seats-settings';
+import { buildQuotaReport, decodeClaudeQuotaCapture, unknownQuotaReading } from '../src/core/board/quota';
 import { HC_MIN_VERSION } from '../src/core/terminal/herdr-pin';
 import { BoardParentsError, collectBoardParents } from '../src/effects/board/parents';
 import { deskState, hasDesk, hcStatusClass, isQueued, ISSUE_FLOW_WORKER_LIMIT, liveSeats, seatItem, seatPullRequest, workerLimit } from '../src/core/board/desk';
@@ -1206,7 +1207,7 @@ test('each attention finding names its priority, and a delivery sorts the entrie
   // The priority has one source, and the record names every rule of the protocol.
   expect(BOARD_RULE_PRIORITY).toEqual({
     A1: 'P2', A3: 'P0', A4: 'P1', A5: 'P1', A6: 'P1', A7: 'P2', A8: 'P3', A9: 'P3', A10: 'P2', A11: 'P2',
-    A12: 'P1', A13: 'P1', A14: 'P2', A15: 'P2', A16: 'P1', A17: 'P1', A18: 'P2', A19: 'P1', A20: 'P2', A21: 'P1', A22: 'P1',
+    A12: 'P1', A13: 'P1', A14: 'P2', A15: 'P2', A16: 'P1', A17: 'P1', A18: 'P2', A19: 'P1', A20: 'P2', A21: 'P1', A22: 'P1', A23: 'P1',
     R1: 'P2', R2: 'P2', R3: 'P1', R4: 'P2', R5: 'P1', R7: 'P2', R8: 'P2',
   });
   expect(attention.findings.map(finding => [finding.rule, finding.priority])).toContainEqual(['A3', 'P0']);
@@ -2135,6 +2136,11 @@ test('A19 fires for a done review seat whose pull request has no record of that 
   expect(a19(board(seat({ pr: 9999 })))).toEqual([[], [['pr_off_board', 't9']]]);
   expect(a19(board(seat({ status_ms: null })))).toEqual([[], [['status_time_missing', 't9']]]);
   expect(a19(board(seat(), { status: 'unknown', reason: 'comments_truncated' }))).toEqual([[], [['comments_truncated', '#1494']]]);
+
+  const seat_quota_resets_at = new Map([['gatekeeper', iso(now)]]);
+  const a23 = (value: BoardV1) => evaluateBoardAttention(value, null, { seat_quota_resets_at }).findings.filter(finding => finding.rule === 'A23');
+  expect(a23(board(seat()))).toMatchObject([{ rule: 'A23', priority: 'P1', route: 'orchestrator', terminals: ['t9'], comments: [iso(now)] }]);
+  expect(a23(board(seat(), { ...none, gatekeeper: iso(done + MIN) }))).toEqual([]);
 });
 
 test('A20 fires for a required check that is pending or missing past the threshold after the head commit', () => {
@@ -2470,6 +2476,55 @@ test('watch window: persistent P0/P1 findings re-remind on same route up to MAX_
   // Unavailable execution never emits renudge_cap.
   const unavail: BoardV1 = { ...watched, execution: { status: 'unavailable', reason: 'no_seat_terminals' } };
   expect(planAttentionDeliveries(unavail, a3Only, 0, a3Count3, start + RENUDGE_INTERVAL_MS).skipped).toEqual([]);
+});
+
+test('watch window wakes once at the observed quota reset and suppresses stuck and idle findings until then', async () => {
+  const base = replay();
+  const start = Date.parse(base.observed_at);
+  const resetAt = start + 20_000;
+  const reset = new Date(resetAt).toISOString();
+  const workerItem = { ...base.items[0]!, state: 'open' as const, pull_requests: [] };
+  const reviewPr = { ...base.pull_requests.find(pr => pr.number === 1494)!, review_records: {
+    status: 'observed' as const, gatekeeper: null, reviewer: null, head: { gatekeeper: false, reviewer: false },
+  } };
+  const seat = (address: string, id: string, status: string, issue: number | null, pr: number | null = null): BoardTerminalV1 => ({
+    address, name: null, agent: null, state: 'live', status, status_kind: null, status_msg: null, status_ms: start - A13_IDLE_MS - 60_000,
+    turn: 1, where: 'repo-harness / #1474', branch: null, seat_status: 'observed', seat: id, issue, pr,
+  });
+  const hc = watchHc({ FAKE_TERMINALS: { t3: { status: { state: 'idle' } } } });
+  const log_path = attentionLogPath(1186405141, 1474, { REPO_HARNESS_HOME: hc.root });
+  const terminals = [seat('t1', 'worker-opus', 'blocked', workerItem.number), seat('t2', 'worker', 'idle', workerItem.number),
+    seat('t3', 'orchestrator', 'idle', null), seat('t4', 'reviewer', 'done', null, reviewPr.number), seat('t5', 'worker-neon', 'blocked', workerItem.number)];
+  const seats = { ...DEFAULT_SEATS_CONFIG, worker: DEFAULT_SEATS_CONFIG['worker-opus'] };
+  const capture = decodeClaudeQuotaCapture({ observed_at: new Date(start - 31 * 60_000).toISOString(), rate_limits: {
+    five_hour: { used_percentage: 100, resets_at: resetAt / 1000 },
+  } });
+  let clock = start;
+  const input = {
+    parent: 1474, deliver: true, log_path, host: hc.host,
+    now: () => new Date(clock), sleep: async (ms: number) => { clock += ms; },
+    collect: (): BoardV1 => ({ ...base, observed_at: new Date(clock).toISOString(), items: [workerItem], pull_requests: [reviewPr],
+      execution: { status: 'observed', terminals } }),
+    observe_quota: attentionQuotaWatcher({ readSeats: () => ({ seats, overrides: {} }),
+      readQuota: () => buildQuotaReport([capture, unknownQuotaReading('agy_gemini', 'unavailable')], clock) }),
+  };
+  const findings = (rule: string) => readFileSync(log_path, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+    .filter(entry => entry.kind === 'finding' && entry.rule === rule);
+  let sent = await runAttentionWindow(input);
+  expect(clock).toBe(resetAt);
+  expect(findings('A3')).toMatchObject([{ message: expect.stringContaining('worker t5') }]);
+  for (const rule of ['A13', 'A19', 'A23']) expect(findings(rule)).toEqual([]);
+  sent = await runAttentionWindow({ ...input, sent });
+  expect(findings('A23')).toMatchObject(['t1', 't2', 't4'].map(terminal => ({
+    at: reset, route: 'orchestrator', message: expect.stringContaining(`${terminal} is `),
+  })));
+  expect([...sent.get('orchestrator t3')!.keys()].filter(key => key.includes('A23'))).toHaveLength(3);
+  // An earlier wall-clock reading cannot schedule a reset that this watcher already handled.
+  clock = start;
+  sent = await runAttentionWindow({ ...input, sent });
+  expect(clock).toBe(start + WINDOW_WITH_WORKERS_MS);
+  await runAttentionWindow({ ...input, sent });
+  expect(findings('A23')).toHaveLength(3);
 });
 
 test('watch window: failed/blocked/ended re-reminders and collect failures keep counts intact, and disappearing findings reset to count 1', async () => {

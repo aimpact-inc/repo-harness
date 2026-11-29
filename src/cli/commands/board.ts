@@ -7,7 +7,7 @@ import { AutopilotError } from '../../core/board/autopilot';
 import { autopilotStatePath, isAdvisorSeatInReset, readAutopilotStateAtPath, recordAutopilotAdvisorTick } from '../../effects/board/autopilot-store';
 import { readQuotaReport } from '../../effects/board/quota';
 import { readSeatsConfiguration } from '../../effects/board/seats-configuration';
-import { AttentionWatchError, attentionAutopilotTicker, attentionLogPath, attentionReviewCollector, runAttentionWindow, serviceTerminalRepository, startAttentionWatch } from '../../effects/board/attention-watch';
+import { AttentionWatchError, attentionAutopilotTicker, attentionLogPath, attentionQuotaWatcher, attentionReviewCollector, runAttentionWindow, serviceTerminalRepository, startAttentionWatch } from '../../effects/board/attention-watch';
 import { evaluateBoardAttention, renderAttentionText } from '../../core/board/attention';
 import type { AttentionHostPortsV1, AttentionSentV1 } from '../../core/board/attention-delivery';
 import type { BoardHostPortsV1, BoardV1 } from '../../core/board/board';
@@ -622,6 +622,8 @@ async function watchAttention(options: AttentionOptions, host: BoardHostPortsV1,
       publish: (seat, prNumber, read) => publishSeatReceipt({ repoRoot, seat, prNumber }, read),
       errorCode: error => error instanceof ReviewPublishError ? error.code : null,
     });
+    const readSeats = () => readSeatsConfiguration(process.env);
+    const readQuota = () => readQuotaReport(process.env, readSeats().seats.routing.exhausted_at_or_above_used);
     let cachedAutopilotPath: string | null = null;
     const autopilotTick = options.deliver === true
       ? attentionAutopilotTicker({
@@ -631,10 +633,8 @@ async function watchAttention(options: AttentionOptions, host: BoardHostPortsV1,
         ports: {
           readState: () => readAutopilotStateAtPath(cachedAutopilotPath ??= autopilotStatePath(repoRoot)),
           recordTick: now => recordAutopilotAdvisorTick({ repo_root: repoRoot, now }),
-          readQuota: async () => {
-            const { seats } = readSeatsConfiguration(process.env);
-            return await readQuotaReport(process.env, seats.routing.exhausted_at_or_above_used);
-          },
+          readQuota,
+          readSeats,
           seatTerminals: repoId => host.seatTerminals(repoId),
           isAdvisorInReset: isAdvisorSeatInReset,
         },
@@ -646,6 +646,7 @@ async function watchAttention(options: AttentionOptions, host: BoardHostPortsV1,
       parent, deliver: options.deliver === true, review, log_path: attentionLogPath(repositoryId, parent),
       review_collect: reviewCollect,
       autopilot_tick: autopilotTick,
+      observe_quota: attentionQuotaWatcher({ readQuota, readSeats }),
       collect: () => collectBoardThrough({ repo_root: repoRoot, parent, host }, sources), host: attentionHost,
     };
     // The sent slots live in this process only: a new watcher sends each open finding once.

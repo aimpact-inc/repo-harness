@@ -1,7 +1,7 @@
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { attentionSentSlot, deliveryTiming, liveSeatTerminals, type AttentionDeliveryV1, type AttentionSentEntryV1, type planAttentionDeliveries } from '../../core/board/attention-delivery';
-import type { AutopilotBoardAuthorityV1 } from '../../core/board/autopilot';
+import type { AutopilotBoardAuthorityV1, AutopilotQuotaAuthorityV1 } from '../../core/board/autopilot';
 import type { BoardV1 } from '../../core/board/board';
 import type { AttentionAutopilotTickResultV1, AttentionLogRecordV1, AttentionSendOutcome, AttentionWindowInput, ReviewCollectLine } from './attention-watch';
 import type { ReviewObserver } from './review';
@@ -48,7 +48,7 @@ export async function sleepThroughWindow(
   autopilot?: AutopilotSleepController,
 ): Promise<void> {
   if (tick === undefined && autopilot === undefined) {
-    await sleep(end - now().getTime());
+    await sleep(Math.max(0, end - now().getTime()));
     return;
   }
   let lastAutopilotAt = Number.NEGATIVE_INFINITY;
@@ -111,7 +111,7 @@ function isQuotaAuthorityFailure(result: AttentionAutopilotTickResultV1): boolea
 
 interface AutopilotWindowLoop {
   readonly nextCheckAt: () => number | null;
-  readonly tick: (board: AutopilotBoardAuthorityV1, midWindow: boolean) => Promise<void>;
+  readonly tick: (board: AutopilotBoardAuthorityV1, midWindow: boolean, quota?: AutopilotQuotaAuthorityV1) => Promise<void>;
 }
 
 export function createAutopilotWindowLoop(
@@ -126,10 +126,10 @@ export function createAutopilotWindowLoop(
   let windowBlocked = false;
   return {
     nextCheckAt: () => nextCheckAt,
-    tick: async (board, midWindow) => {
+    tick: async (board, midWindow, quota) => {
       if (windowBlocked) return;
       const startedAt = now();
-      const result = await tick(startedAt, { board, mid_window: midWindow });
+      const result = await tick(startedAt, { board, mid_window: midWindow, quota });
       if (result.outcome !== 'skipped' || (result.reason !== 'disabled' && result.reason !== 'not_due')) {
         log({ kind: 'autopilot_tick', outcome: result.outcome, terminal: result.terminal, reason: result.reason, detail: result.detail });
       }
@@ -196,7 +196,11 @@ export async function deliverAttentionWindow(input: {
   for (const delivery of deliveries.filter(entry => entry.timing === 'now')) send(delivery);
   const stillBlocked: AttentionDeliveryV1[] = [];
   for (const delivery of deliveries.filter(entry => entry.timing === 'after_wait')) {
-    const seconds = Math.max(1, Math.floor((end - now().getTime()) / 1000));
+    const seconds = Math.floor((end - now().getTime()) / 1000);
+    if (seconds < 1) {
+      stillBlocked.push(delivery);
+      continue;
+    }
     const waited = input.host.wait(delivery.terminal, seconds);
     if (waited.status === 'failed') record(delivery, 'send_failed', waited.detail);
     else if (waited.ended) record(delivery, 'terminal_ended', waited.reason);

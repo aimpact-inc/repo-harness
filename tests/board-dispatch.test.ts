@@ -6,7 +6,8 @@ import { DispatchError, bundleRouteClass, planDispatch, type DispatchPlanV1 } fr
 import { WORKER_AUTHORITY, executeDispatch, runDispatch, type DispatchPorts } from '../src/effects/board/dispatch';
 import { withSeatLine } from '../src/core/board/seat-line';
 import { HerdrCoreError, seatLoginShell, type HerdrAppTab, type HerdrSeatPlacement } from '../src/effects/terminal/herdr-core';
-import type { SeatAccountQuotas } from '../src/core/board/seat-routing';
+import { classifyQuotaReading, decodeClaudeQuotaCapture } from '../src/core/board/quota';
+import { seatAccountQuotas, type SeatAccountQuotas } from '../src/core/board/seat-routing';
 import { emptySeatPoolProbe, seatModelBlock, type SeatPoolProbe } from '../src/core/board/seat-pool';
 import { DEFAULT_SEATS_CONFIG, NATIVE_SEATS_PRESET } from '../src/core/board/seats-settings';
 import type { BoardCommentV1, BoardParentReadV1, BoardSubIssueReadV1 } from '../src/core/board/source';
@@ -66,6 +67,22 @@ test('a ready issue dispatches to its route seat; every other state is skipped w
   });
   expect(reasons(plan)).toEqual(['1:dispatch', '2:held', '3:blocked', '4:claimed', '5:kind_label_invalid', '6:closed', '7:dispatch', '8:not_sub_issue']);
   expect(plan.decisions[0]).toMatchObject({ seat: 'worker-opus', route_class: 'important_deep' });
+});
+
+test('dispatch skips an exhausted Claude account from a stale capture until reset', () => {
+  const now = Date.parse('2026-11-09T12:00:00Z');
+  const reset = now + 2 * 3_600_000;
+  const reading = decodeClaudeQuotaCapture({ observed_at: new Date(now - 31 * 60_000).toISOString(), rate_limits: {
+    five_hour: { used_percentage: 100, resets_at: reset / 1000 },
+    seven_day: { used_percentage: 40, resets_at: (now + 24 * 3_600_000) / 1000 },
+  } });
+  const seats = DEFAULT_SEATS_CONFIG;
+  const parent = read([issue(1, { labels: ['route:frontend'] })]);
+  const route = (at: number) => planDispatch({ seats, parent, terminals: [],
+    quota: seatAccountQuotas([classifyQuotaReading(reading, at)], seats.routing),
+  }).decisions[0];
+  expect(route(now)).toMatchObject({ action: 'dispatch', seat: 'worker-neon' });
+  expect(route(reset)).toMatchObject({ action: 'dispatch', seat: 'worker-opus' });
 });
 
 test('early start dispatches an explicitly selected blocked bundle and records the override on each claim', async () => {
