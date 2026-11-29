@@ -3,7 +3,7 @@
 ## Release scope
 
 - Release date is 2026-11-29 (amends the 2026-11-28 prep from `#3666` before publication; no `v0.38.1` tag or npm package exists yet). The release includes `repo-harness` and `repo-harness-operator-web`.
-- The parent release is 0.38.0, tagged `v0.38.0` at `08e0d594f5de2b659359872fce10e3d223cc89a3`. The base source is `b053ad9d65d49723f72aa74f321d6e3bacc3d396` (before this amend/reset PR and the follow-up `0.38.1` cut PR). The range `v0.38.0..b053ad9d6` has 22 commits. Each commit below was read back from Git on 2026-11-29 and its PR number came from the commit's associated pull request.
+- The parent release is 0.38.0, tagged `v0.38.0` at `08e0d594f5de2b659359872fce10e3d223cc89a3`. The base source is `daeb4c36fe2c848f72463443dbef00d49ea30a68`. The range `v0.38.0..daeb4c36f` has 23 commits. Each commit below was read back from Git on 2026-11-29 and its PR number came from the commit's associated pull request.
 
 | PR | Commit | Change |
 |---|---|---|
@@ -29,6 +29,7 @@
 | [#3695](https://github.com/aimpact-inc/repo-harness/pull/3695) | `33fb34a3b` | Reset superseded `#3666` 0.38.1 version stamps before release cut (`#3665`) |
 | [#3696](https://github.com/aimpact-inc/repo-harness/pull/3696) | `c9f088f93` | Prior 0.38.1 release cut superseded by `#3694` hold (`#3665`) |
 | [#3697](https://github.com/aimpact-inc/repo-harness/pull/3697) | `b053ad9d6` | Prioritize native `agy` defaults for Antigravity seats and `council` Carbon, and enforce Antigravity Hosts enablement across `runDispatch`, `rh quota`, and `rh seats council --dry-run` (`#3694`) |
+| [#3699](https://github.com/aimpact-inc/repo-harness/pull/3699) | `daeb4c36f` | Amend `0.38.1` CHANGELOG and filing for `#3694` and `#3678`, consume `3694.changed.md`, and reset superseded `0.38.1` version stamps before final cut (`#3665`) |
 
 This prep PR changes no architecture document or product code. `docs/architecture/modules/**` and `docs/architecture/archimap.html` reflect `#3688` (`6d4d4dab8`), and any follow-up projection stays with the rolling `archctx/projection` PR.
 
