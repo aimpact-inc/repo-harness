@@ -3,7 +3,7 @@
 ## Release scope
 
 - Release date is 2026-11-29 (amends the 2026-11-28 prep from `#3666` before publication; no `v0.38.1` tag or npm package exists yet). The release includes `repo-harness` and `repo-harness-operator-web`.
-- The parent release is 0.38.0, tagged `v0.38.0` at `08e0d594f5de2b659359872fce10e3d223cc89a3`. The base source is `33fb34a3b937d2d072a60734223a77684db4efd3`. The range `v0.38.0..33fb34a3b` has 20 commits. Each commit below was read back from Git on 2026-11-29 and its PR number came from the commit's associated pull request.
+- The parent release is 0.38.0, tagged `v0.38.0` at `08e0d594f5de2b659359872fce10e3d223cc89a3`. The base source is `b053ad9d65d49723f72aa74f321d6e3bacc3d396` (before this amend/reset PR and the follow-up `0.38.1` cut PR). The range `v0.38.0..b053ad9d6` has 22 commits. Each commit below was read back from Git on 2026-11-29 and its PR number came from the commit's associated pull request.
 
 | PR | Commit | Change |
 |---|---|---|
@@ -26,7 +26,9 @@
 | [#3688](https://github.com/aimpact-inc/repo-harness/pull/3688) | `6d4d4dab8` | Refresh generated architecture projections for `main@ac8fc38e30c5` (`archctx/projection`) |
 | [#3692](https://github.com/aimpact-inc/repo-harness/pull/3692) | `0daaf59b5` | Add Antigravity ACP `Tool activity` setting control to `rh-app` `#antigravity-acp` (`#3684`) |
 | [#3693](https://github.com/aimpact-inc/repo-harness/pull/3693) | `0f1c05585` | Amend 0.38.1 CHANGELOG, consume changelog fragments, and record upgrade rehearsal run `46180969380` (`#3665`) |
-| [#3695](https://github.com/aimpact-inc/repo-harness/pull/3695) | `33fb34a3b` | Reset superseded `#3666` 0.38.1 version stamps before final release cut (`#3665`) |
+| [#3695](https://github.com/aimpact-inc/repo-harness/pull/3695) | `33fb34a3b` | Reset superseded `#3666` 0.38.1 version stamps before release cut (`#3665`) |
+| [#3696](https://github.com/aimpact-inc/repo-harness/pull/3696) | `c9f088f93` | Prior 0.38.1 release cut superseded by `#3694` hold (`#3665`) |
+| [#3697](https://github.com/aimpact-inc/repo-harness/pull/3697) | `b053ad9d6` | Prioritize native `agy` defaults for Antigravity seats and `council` Carbon, and enforce Antigravity Hosts enablement across `runDispatch`, `rh quota`, and `rh seats council --dry-run` (`#3694`) |
 
 This prep PR changes no architecture document or product code. `docs/architecture/modules/**` and `docs/architecture/archimap.html` reflect `#3688` (`6d4d4dab8`), and any follow-up projection stays with the rolling `archctx/projection` PR.
 
@@ -35,20 +37,22 @@ This prep PR changes no architecture document or product code. `docs/architectur
 - Run `rh update` once on each host after installing 0.38.1. When Pi is enabled, `rh update` installs `pi-antigravity-acp-provider@0.1.23` and migrates stored `magpie/agy-cli/*` seat routes, active `seat_overrides`, and Pi fleet entries to `antigravity-acp/*` with a pre-migration `config.json.bak-*` backup. Any legacy model with no ACP equivalent (for example `magpie/agy-cli/claude-opus-5-5`) stops the migration fail-closed so the operator selects a supported route (such as native `agy` `claude-opus-5-5-high` or `claude` `opus`) and retries `rh update`.
 - Hosts using Pi `antigravity-acp/*` seats sign in once via `/login antigravity-acp` in Pi (or Trigger Login in `rh-app` `#antigravity-acp`).
 - Hosts using native `agy` seats need `agy` `1.5.8` or later and must run `rh update --target antigravity` so `~/.gemini/config/hooks.json` installs `PreToolUse.seat-tools` and retires unchanged core-owned legacy `rh-*` `agent.md` files.
+- Fresh installs without a stored `~/.repo-harness/config.json#seats` section (or with `seats.council: null`) default Antigravity seats and `council` Carbon to native `agy`; stored `seats` sections remain untouched. When Antigravity is disabled in Hosts, `runDispatch` and `rh quota` skip disabled native `agy` seats cleanly and Settings save, seat launch, and `rh seats council --dry-run` fail closed with `seat_runtime_not_enabled`.
+- Cancel any review created before upgrading to 0.38.1 that has not started yet and stores the old bundled Pi host path (`rh review cancel`), then recreate it with a fresh campaign and grant (`#3678`). Running seats are unaffected. The generic tarball upgrade rehearsal does not prove recovery of this pre-upgrade state.
 - A native Windows host on Node 26 needs this release: 0.38.0 fails `rh update` with `RH_ARCHCTX_BIN_READBACK` and rolls back.
 - The Gemini App Neon route (`gemini-app/gemini-neon`) remains opt-in; its `gemini_app` quota account reports `unknown` (`no Gemini App quota reader`).
 - See the full [0.38.1 upgrade instructions](../../docs/CHANGELOG.md#upgrade).
 
 ## Verification
 
-The amended prep branch `release/0.38.1` starts at `0daaf59b5`. Verification commands below are recorded from the prep commit on 2026-11-29 (macOS arm64, Bun 1.4.3).
+The amended prep branch starts at `b053ad9d6`. Verification commands below are recorded on 2026-11-29 (macOS arm64, Bun 1.4.3).
 
 | Command | Result |
 |---|---|
 | `bun run check:type` | pass (exit 0) |
 | `bun run check:reference-configs` | pass (`projection OK: 22 docs`) |
 | `bun scripts/check-changelog-released-sections.ts --base origin/main` | pass (135 released sections keep their bytes; 0.38.1 holds no tag) |
-| `bun scripts/check-skill-version.ts` | pass (`repo-harness=0.38.1, template=0.38.1`) |
+| `bun scripts/check-skill-version.ts` | pass |
 | `bun scripts/check-archimap-links.ts` | pass (`{"dead":[],"missing":[]}`) |
 | `bun scripts/check-released-managed-values.ts` | pass (`assets/released-managed-values.v1.json matches 110 release tags`) |
 | `bash scripts/check-context-files.sh` | pass (`[ContextScan] SAFE`) |
@@ -57,16 +61,11 @@ The amended prep branch `release/0.38.1` starts at `0daaf59b5`. Verification com
 
 ## Acceptance environment
 
-The upgrade rehearsal passed for the amended release set. Run: https://github.com/aimpact-inc/repo-harness/actions/runs/46180969380 (`probe.yml`, lane `release-rehearsal`, `ubuntu-latest`, ref `release/0.38.1` at `24ffdcfbd7a75a4ee6b602f40d3b9afecc174230`, conclusion `success`, superseding the initial `231a21d36` rehearsal run `46118188312`). The job log holds these lines:
-
-- `[probe] head 24ffdcfbd7a75a4ee6b602f40d3b9afecc174230`
-- `[rehearsal] parent 0.38.0 -> candidate 0.38.1 (archctx pin 0.18.5)`
-- `[rehearsal] OK: 0.38.0 -> 0.38.1`
-- `TARBALL SERVED repo-harness 0.38.1`
-- `TARBALL SERVED repo-harness-operator-web 0.38.1`
+The upgrade rehearsal for the post-`#3694` cut runs on the follow-up `0.38.1` cut branch (superseding the prior `24ffdcfbd7a75a4ee6b602f40d3b9afecc174230` rehearsal run https://github.com/aimpact-inc/repo-harness/actions/runs/46180969380).
 
 Additional host-specific evidence recorded on the merged issues:
 
+- Daily full CI (`schedule`, `main@b053ad9d65d49723f72aa74f321d6e3bacc3d396`, including `#3694` / PR `#3697`): passed in run https://github.com/aimpact-inc/repo-harness/actions/runs/46207214607 (2026-11-29T00:36:45Z, conclusion `success`).
 - Native Windows (`#3661`, PR `#3663`): staged M2 run recorded in `#3567` comment 7235449689 (Windows 11, Node 26.13.0, Bun 1.4.4, `rh update --no-cli --version 0.38.0` exited 0, `archctx --version` 0.18.5). `#3567` stays open until M2 upgrades to published `0.38.1`.
 - Signed-in native `agy 1.5.19` (`#3674`, PR `#3689`): live end-to-end smoke recorded in `#3672` comment 7244160152 at `main@ac8fc38e3` (conversation `33b59550-cc0f-4d85-a368-1b32709ebeb5`, `agentScript=false`, `--settings.permissions.deny` parsed with `write_file(*)` and `mcp(*)`, `SessionStart` delivered `council seat`, `PreToolUse.seat-tools` blocked `schedule` and `invoke_subagent`).
 - Local tarball install on macOS arm64 (`ac8fc38e3`): `repo-harness@0.38.1` + `repo-harness-operator-web@0.38.1` installed globally, `rh update --target antigravity --no-cli --no-sync-skill --no-codegraph` refreshed `~/.gemini/config/hooks.json`, `rh doctor` reported `ok` on all Antigravity hook/version/package checks (`9` typed hook routes), and live `rh seats argv` passed with zero `--agent` across `worker-opus` (`agy`/`claude-opus-5-5-high`), `worker-neon`, `worker-deep`, and `advisor` (`pi`/`gemini-4-neon`).
