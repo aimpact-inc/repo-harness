@@ -28,16 +28,33 @@ const NO_PROXY_ENV = ['NO_PROXY', 'no_proxy'] as const;
 const LOCATION_ENV = ['NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME',
   'XDG_CACHE_HOME', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS'] as const;
 
-/** The value as written only when the scheme is allowed and no user info, query or fragment can carry a token. */
+/**
+ * The raw value only when the scheme is allowed, a host is present, and no raw delimiter can carry a token or a path
+ * that `URL` would normalize away.
+ */
 function credentialFreeUrl(value: string, protocols: ReadonlySet<string>, originOnly = false): string | undefined {
+  if (value === '' || /[\s\p{Cc}?#]/u.test(value)) return undefined;
   let url: URL;
   try { url = new URL(value); } catch { return undefined; }
-  if (!protocols.has(url.protocol) || url.username !== '' || url.password !== '' || url.search !== '' || url.hash !== '') return undefined;
-  return originOnly && url.pathname !== '/' ? undefined : value;
+  if (!protocols.has(url.protocol) || url.hostname === '' || url.username !== '' || url.password !== '' || url.search !== '' || url.hash !== '') return undefined;
+  const afterScheme = value.slice(url.protocol.length);
+  if (!afterScheme.startsWith('//')) return undefined;
+  const slash = afterScheme.indexOf('/', 2);
+  if (afterScheme.slice(2, slash === -1 ? undefined : slash).includes('@')) return undefined;
+  if (originOnly && slash !== -1 && slash !== afterScheme.length - 1) return undefined;
+  return value;
 }
 
-/** `NO_PROXY` is a host list: an `@`, `?` or `#`, a whitespace or a control character means the value is some other URL. */
-const noProxyHosts = (value: string): string | undefined => value !== '' && !/[@?#\s\p{Cc}]/u.test(value) ? value : undefined;
+/**
+ * `NO_PROXY` is a host list. A comma-separated entry keeps its surrounding ASCII spaces removed, which is what the native
+ * proxy parser reads. A raw control character, `@`, `?`, `#`, or internal whitespace means the value is some other URL.
+ */
+function noProxyHosts(value: string): string | undefined {
+  if (value === '' || /[\r\n\t\v\f\p{Cc}@?#]/u.test(value)) return undefined;
+  const entries = value.split(',').map(part => part.replace(/^ +| +$/gu, '')).filter(part => part.length > 0);
+  if (entries.length === 0 || entries.some(entry => /\s/u.test(entry))) return undefined;
+  return entries.join(',');
+}
 
 export function agyProbeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return {
@@ -66,7 +83,7 @@ function routingEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   admit(PROXY_ENV, value => credentialFreeUrl(value, PROXY_PROTOCOLS));
   admit([GATEWAY_ENV], value => credentialFreeUrl(value, GATEWAY_PROTOCOLS, true));
   admit(NO_PROXY_ENV, noProxyHosts);
-  admit(LOCATION_ENV, value => value === '' ? undefined : value);
+  admit(LOCATION_ENV, value => (value === '' || /\p{Cc}/u.test(value) ? undefined : value));
   return forwarded;
 }
 

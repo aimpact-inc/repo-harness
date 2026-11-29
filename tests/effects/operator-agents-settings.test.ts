@@ -18,7 +18,7 @@ import { SEAT_POOL_STALE_MS, buildSeatPool, emptySeatPoolProbe } from '../../src
 import { fetchSeatsSettings } from '../../src/operator-web/seats';
 import { readSeatsSettings, seatsSettingsWriteRoute, SEATS_CONFIGURATION_FAILURES } from '../../src/effects/operator/seats-settings-route';
 import { applySeatsSettings, probeAgySeat, readSeatsConfiguration, resolveAgyInstallation } from '../../src/effects/board/seats-configuration';
-import { readAgyCatalogOffThread } from '../../src/effects/board/seats-catalog';
+import { agyProbeEnv, readAgyCatalogOffThread } from '../../src/effects/board/seats-catalog';
 import { buildSeatLaunch } from '../../src/core/board/seat-launch';
 import { migrateSeatsConfiguration } from '../../src/effects/board/seats-migration';
 import { buildQuotaReport, OPERATOR_QUOTA_PATH, unknownQuotaReading } from '../../src/core/board/quota';
@@ -1223,7 +1223,42 @@ ${agyCatalogScript([{ id: 'gemini-4-hydrogen', efforts: ['high'] }])}`, { mode: 
         expect(row.routed).toEqual([]);
         expect(row.credentials).toEqual([]);
       }
+      // A bypass list that spaces its entries still holds: dropping it would send an internal host through the proxy.
+      const spaced = await observe('no-proxy-spaces', {
+        HTTPS_PROXY: 'http://proxy.example:3128', NO_PROXY: 'localhost, .googleapis.com', no_proxy: 'localhost, .corp.example',
+      });
+      expect(spaced.length).toBeGreaterThan(1);
+      for (const row of spaced) {
+        expect(row.update).toBe('true');
+        expect(Object.fromEntries(row.routed)).toEqual({
+          HTTPS_PROXY: 'http://proxy.example:3128', NO_PROXY: 'localhost,.googleapis.com', no_proxy: 'localhost,.corp.example',
+        });
+      }
     } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test.each([
+    ['NO_PROXY with spaces around its entries', { NO_PROXY: 'localhost, .googleapis.com' }, { NO_PROXY: 'localhost,.googleapis.com' }],
+    ['no_proxy with spaces around its entries', { no_proxy: 'localhost, .corp.example' }, { no_proxy: 'localhost,.corp.example' }],
+    ['NO_PROXY with internal whitespace', { NO_PROXY: 'local host' }, {}],
+    ['NO_PROXY with whitespace and commas only', { NO_PROXY: ' , ' }, {}],
+    ['NO_PROXY with a control character', { NO_PROXY: 'localhost,\n.corp' }, {}],
+    ['NO_PROXY with a user marker', { NO_PROXY: 'localhost,@corp' }, {}],
+    ['NO_PROXY with a query marker', { NO_PROXY: 'localhost,?token' }, {}],
+    ['NO_PROXY with a fragment marker', { NO_PROXY: 'localhost,#corp' }, {}],
+    ['a proxy URL with a trailing newline', { HTTPS_PROXY: 'http://proxy.example:3128\n' }, {}],
+    ['a proxy URL with an empty query', { HTTPS_PROXY: 'http://proxy.example:3128?' }, {}],
+    ['a proxy URL with an empty fragment', { HTTPS_PROXY: 'http://proxy.example:3128#' }, {}],
+    ['a hostless SOCKS URL', { ALL_PROXY: 'socks5://' }, {}],
+    ['a proxy URL with an empty user', { http_proxy: 'http://@proxy.example:3128' }, {}],
+    ['a gateway path normalized to the root', { AGY_LLM_GATEWAY_URL: 'https://gateway.example/tenant/../' }, {}],
+    ['an origin-only gateway on its default port', { AGY_LLM_GATEWAY_URL: 'https://gateway.example:443/' }, { AGY_LLM_GATEWAY_URL: 'https://gateway.example:443/' }],
+    ['a proxy URL with a path', { HTTP_PROXY: 'http://proxy.example:3128/some/path' }, { HTTP_PROXY: 'http://proxy.example:3128/some/path' }],
+    ['a CA path with a control character', { NODE_EXTRA_CA_CERTS: '/tmp/ca.pem\n' }, {}],
+    ['a CA path with an ASCII space', { NODE_EXTRA_CA_CERTS: '/tmp/My Certs/ca.pem' }, { NODE_EXTRA_CA_CERTS: '/tmp/My Certs/ca.pem' }],
+  ] as const)('agyProbeEnv admits %s only as a credential-free value', (label, shell, expected) => {
+    const probe = agyProbeEnv({ ...shell });
+    expect(Object.fromEntries(Object.keys(shell).flatMap(name => probe[name] === undefined ? [] : [[name, probe[name]]])), label).toEqual(expected);
   });
 
   test('an unreadable agy catalog keeps a stored agy effort, refuses a changed one and accepts the Default', async () => {
