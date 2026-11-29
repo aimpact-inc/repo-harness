@@ -21,7 +21,11 @@ export function checkQuotaReportAccounts(
   if (report.accounts.length === 0) {
     return { reason: 'quota_unknown', detail: 'quota report has no accounts' };
   }
-  const unknown = report.accounts.filter(account => account.state === 'unknown');
+  const readable = report.accounts.filter(account => account.source !== 'unavailable');
+  if (readable.length === 0) {
+    return { reason: 'quota_unknown', detail: 'quota report has no readable accounts' };
+  }
+  const unknown = readable.filter(account => account.state === 'unknown');
   if (unknown.length > 0) {
     const summary = unknown
       .map(account => account.reason === null ? `${account.account}: unknown` : `${account.account}: ${account.reason}`)
