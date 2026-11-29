@@ -28,6 +28,12 @@ const board = (prs: BoardPullRequestV1[], holds: { issue: number; reason: string
   ({ pull_requests: prs, parent: { number: 1 }, plan: { status: 'observed', block: { holds } } }) as unknown as BoardV1;
 const comment = (body: string, url = 'https://example.test/c'): BoardCommentV1 => ({ url, created_at: '2026-11-09T10:00:00Z', author_association: 'OWNER', body });
 const marker = (head: string, url = 'https://example.test/m1', seat = 'gatekeeper') => comment(`repo-harness review start\nSubject: ${head}\nSeat: ${seat}`, url);
+function releasedStarts(head: string, seat: ReviewSeat, count: number): BoardCommentV1[] {
+  return Array.from({ length: count }, (_, index) => {
+    const url = `https://example.test/start-${index}`;
+    return [marker(head, url, seat), comment(`repo-harness review start status\nClaim: ${url}\nStatus: released`, `https://example.test/release-${index}`)];
+  }).flat();
+}
 const record = (head: string, role = 'pi (gpt-6.1-sol)', verdict: 'PASS' | 'FAIL' = 'FAIL', seat?: 'gatekeeper' | 'reviewer') =>
   comment(`repo-harness acceptance record\n${seat === undefined ? '' : `Seat: ${seat}\n`}\n| Round | Role | Subject | Verdict |\n|---|---|---|---|\n| 1 | ${role} | \`${head}\` | ${verdict}: 1 P1 |`);
 const page = (...comments: BoardCommentV1[]): BoardCommentPageV1 => ({ truncated: false, comments });
@@ -112,6 +118,31 @@ test('a start marker covers its head; a truncated or missing comment page starts
 test('a released marker frees its head', () => {
   const released = comment('repo-harness review start status\nClaim: https://example.test/m1\nStatus: released', 'https://example.test/s');
   expect(label(plan([pr(1)], page(marker(SHA), released)))).toEqual(['1:start']);
+});
+
+test('two released review starts still allow a launch, and the third breaks the circuit', () => {
+  const medium = pr(1, { tier: 'medium', writer_family: 'anthropic' });
+  expect(seatsOf(plan([medium], page(...releasedStarts(SHA, 'gatekeeper', 2)))[0])).toEqual(['gatekeeper']);
+  const [decision] = plan([medium], page(...releasedStarts(SHA, 'gatekeeper', 3)));
+  expect(decision).toMatchObject({ action: 'skip', reason: 'launch_circuit_broken' });
+  expect(decision).toHaveProperty('detail', expect.stringContaining(SHA));
+  expect(decision).toHaveProperty('detail', expect.stringContaining('gatekeeper'));
+});
+
+test('released review starts on an earlier head do not count on the new head', () => {
+  const medium = pr(1, { tier: 'medium', writer_family: 'anthropic' });
+  expect(seatsOf(plan([medium], page(...releasedStarts(OLD, 'gatekeeper', 3)))[0])).toEqual(['gatekeeper']);
+});
+
+test('a High head still starts its gatekeeper when its reviewer has three released starts', () => {
+  const high = pr(1, { second_review: 'pending' });
+  expect(seatsOf(plan([high], page(...releasedStarts(SHA, 'reviewer', 3)))[0])).toEqual(['gatekeeper']);
+});
+
+test('a live marker takes precedence over three released review starts of the same seat and head', () => {
+  const medium = pr(1, { tier: 'medium', writer_family: 'anthropic' });
+  const live = { ...marker(SHA), created_at: '2026-11-09T11:00:00Z' };
+  expect(label(plan([medium], page(...releasedStarts(SHA, 'gatekeeper', 3), live)))).toEqual(['1:started']);
 });
 
 test('the delta base of a seat is an earlier head that the seat reviewed by Seat:, start marker, or legacy model family; otherwise the whole diff', () => {

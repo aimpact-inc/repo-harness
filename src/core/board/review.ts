@@ -16,6 +16,7 @@ import {
 import { claimStatusTarget, newestProtocolComment, parseAcceptanceRecord, parseClaimStatus, protocolComments, type BoardCommentPageV1, type BoardCommentV1 } from './source';
 
 export { REVIEW_START_HEADER, REVIEW_START_STATUS_HEADER };
+export const REVIEW_LAUNCH_BREAKER_LIMIT = 3;
 
 /**
  * Review start (#2002): which open pull requests need a review seat now, and which seats. It is a pure projection
@@ -24,7 +25,8 @@ export { REVIEW_START_HEADER, REVIEW_START_STATUS_HEADER };
  * A start marker is one `repo-harness review start` comment with `Subject: <head sha>` and `Seat: gatekeeper|reviewer`. It covers
  * that head for that seat until a `repo-harness review start status` comment with `Status: released` names it. The marker is the
  * one record that a seat started for a head, so a second run, or a seat that ended without a record, never starts a second seat
- * of the same role, and a seat that was not sent retries without restarting the other. Review records are attributed by
+ * of the same role. A released marker permits a retry without restarting the other seat. Three releases for one head and seat stop
+ * retries for that seat. Review records are attributed by
  * `acceptanceRowSeat` (explicit `Seat:` on record or claim, or an unambiguous single start marker) and `planReview` reads the
  * configured `reviewer` seat (`ReviewInputV1.reviewer`). A High head starts the gatekeeper, and the reviewer too while the board
  * reports `second_review: pending` (unless a carried seatless Round-1 PASS already covers one seat's family). A Medium head prefers
@@ -42,7 +44,7 @@ export { REVIEW_START_HEADER, REVIEW_START_STATUS_HEADER };
  * configured seats when two start markers existed), else the whole diff.
  */
 
-export type ReviewSkipReason = 'not_open' | 'draft' | 'ci_not_green' | 'accepted' | 'acceptance_unknown' | 'started' | 'writer_family_unknown' | 'review_family_unavailable' | 'plan_hold' | 'plan_unavailable';
+export type ReviewSkipReason = 'not_open' | 'draft' | 'ci_not_green' | 'accepted' | 'acceptance_unknown' | 'started' | 'launch_circuit_broken' | 'writer_family_unknown' | 'review_family_unavailable' | 'plan_hold' | 'plan_unavailable';
 
 export type ReviewSeat = 'gatekeeper' | 'reviewer';
 
@@ -93,12 +95,22 @@ const field = (comment: BoardCommentV1, name: string): string | null => {
   return line === undefined ? null : line.slice(name.length + 2).trim();
 };
 
-/** The live markers of one seat: those that no `released` status names. */
-function liveMarkers(page: BoardCommentPageV1, seat: ReviewSeat): BoardCommentV1[] {
-  const released = new Set(protocolComments(page, REVIEW_START_STATUS_HEADER)
+function releasedMarkerUrls(page: BoardCommentPageV1): ReadonlySet<string | null> {
+  return new Set(protocolComments(page, REVIEW_START_STATUS_HEADER)
     .filter(comment => parseClaimStatus(comment)?.status.startsWith('released') === true)
     .map(claimStatusTarget));
+}
+
+/** The live markers of one seat: those that no `released` status names. */
+function liveMarkers(page: BoardCommentPageV1, seat: ReviewSeat): BoardCommentV1[] {
+  const released = releasedMarkerUrls(page);
   return protocolComments(page, REVIEW_START_HEADER).filter(comment => field(comment, 'Seat') === seat && !released.has(comment.url));
+}
+
+function releasedMarkersForHead(page: BoardCommentPageV1, head: string, seat: ReviewSeat): number {
+  const released = releasedMarkerUrls(page);
+  return protocolComments(page, REVIEW_START_HEADER).filter(comment =>
+    released.has(comment.url) && field(comment, 'Subject') === head && field(comment, 'Seat') === seat).length;
 }
 
 /**
@@ -225,14 +237,20 @@ export function planReview(input: ReviewInputV1): readonly ReviewDecisionV1[] {
       : carriedReviewerOnly ? ['gatekeeper']
       : pr.gatekeeper_review === 'none' ? ['gatekeeper', 'reviewer']
       : ['gatekeeper'];
-    const seats = required.filter(seat => !liveMarkers(page, seat).some(marker => field(marker, 'Subject') === pr.head_sha))
-      .map((seat): ReviewSeatStartV1 => ({ seat, delta_from: deltaBase(page, pr.head_sha, seat, reviewer, gkFamily) }));
-    if (seats.length === 0) {
+    const pending = required.filter(seat => !liveMarkers(page, seat).some(marker => field(marker, 'Subject') === pr.head_sha));
+    if (pending.length === 0) {
       // A High head whose gatekeeper failed, or whose verdict is unknown, waits for the gatekeeper; the reviewer starts after a PASS.
       if (tier === 'high' && pr.second_review === 'pending' && !relayOpen && !carriedReviewerOnly && pr.gatekeeper_review !== 'none') {
         return skip('started', `the gatekeeper started for ${pr.head_sha} and recorded ${pr.gatekeeper_review}; the reviewer starts after a PASS`);
       }
       return skip('started', `a start marker of every required seat covers ${pr.head_sha}`);
+    }
+    const attempts = pending.map(seat => ({ seat, released: releasedMarkersForHead(page, pr.head_sha, seat) }));
+    const seats = attempts.filter(({ released }) => released < REVIEW_LAUNCH_BREAKER_LIMIT)
+      .map(({ seat }): ReviewSeatStartV1 => ({ seat, delta_from: deltaBase(page, pr.head_sha, seat, reviewer, gkFamily) }));
+    if (seats.length === 0) {
+      const counts = attempts.map(({ seat, released }) => `${seat} (${released})`).join(', ');
+      return skip('launch_circuit_broken', `${counts} reached the limit of ${REVIEW_LAUNCH_BREAKER_LIMIT} released review starts for ${pr.head_sha}. Inspect before retrying or push a new head.`);
     }
     // A High head that takes a reviewer row needs a gatekeeper of another family than the reviewer's, or the two rows are one family.
     const reviewerRow = tier === 'high' && pr.second_review !== 'not_required';
