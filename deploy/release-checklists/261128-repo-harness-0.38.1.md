@@ -46,14 +46,14 @@ This prep PR changes no architecture document or product code. `docs/architectur
 
 ## Verification
 
-The amended prep branch starts at `b053ad9d6`. Verification commands below are recorded on 2026-11-29 (macOS arm64, Bun 1.4.3).
+The amended prep branch `release/0.38.1-recut` starts at `daeb4c36f`. Verification commands below are recorded on 2026-11-29 (macOS arm64, Bun 1.4.3).
 
 | Command | Result |
 |---|---|
 | `bun run check:type` | pass (exit 0) |
 | `bun run check:reference-configs` | pass (`projection OK: 22 docs`) |
 | `bun scripts/check-changelog-released-sections.ts --base origin/main` | pass (135 released sections keep their bytes; 0.38.1 holds no tag) |
-| `bun scripts/check-skill-version.ts` | pass |
+| `bun scripts/check-skill-version.ts` | pass (`repo-harness=0.38.1, template=0.38.1`) |
 | `bun scripts/check-archimap-links.ts` | pass (`{"dead":[],"missing":[]}`) |
 | `bun scripts/check-released-managed-values.ts` | pass (`assets/released-managed-values.v1.json matches 110 release tags`) |
 | `bash scripts/check-context-files.sh` | pass (`[ContextScan] SAFE`) |
@@ -62,7 +62,13 @@ The amended prep branch starts at `b053ad9d6`. Verification commands below are r
 
 ## Acceptance environment
 
-The upgrade rehearsal for the post-`#3694` cut runs on the follow-up `0.38.1` cut branch (superseding the prior `24ffdcfbd7a75a4ee6b602f40d3b9afecc174230` rehearsal run https://github.com/aimpact-inc/repo-harness/actions/runs/46180969380).
+The upgrade rehearsal passed for the post-`#3694` release set. Run: https://github.com/aimpact-inc/repo-harness/actions/runs/46220238023 (`probe.yml`, lane `release-rehearsal`, `ubuntu-latest`, ref `release/0.38.1-recut` at `7b56240ba07777f3e98f5ee68ab1180b00477d9e`, conclusion `success`, superseding the pre-`#3694` rehearsal run `46180969380`). The job log holds these lines:
+
+- `[probe] head 7b56240ba07777f3e98f5ee68ab1180b00477d9e`
+- `[rehearsal] parent 0.38.0 -> candidate 0.38.1 (archctx pin 0.18.5)`
+- `[rehearsal] OK: 0.38.0 -> 0.38.1`
+- `TARBALL SERVED repo-harness 0.38.1`
+- `TARBALL SERVED repo-harness-operator-web 0.38.1`
 
 Additional host-specific evidence recorded on the merged issues:
 
