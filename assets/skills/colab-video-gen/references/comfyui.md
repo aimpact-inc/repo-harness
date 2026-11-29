@@ -27,11 +27,13 @@ tar czf /tmp/$TASK-in.tgz -C <dir> workflow.json models.txt input/
 colab --config $CFG upload -s $TASK /tmp/$TASK-in.tgz /content/in.tgz </dev/null
 colab --config $CFG upload -s "$TASK" "$V/scripts/comfy_setup.sh" /content/comfy_setup.sh </dev/null
 colab --config $CFG upload -s "$TASK" "$V/scripts/comfy_api.py" /content/comfy_api.py </dev/null
-colab --config $CFG ssh -s $TASK -- 'tar xzf /content/in.tgz -C /content && mkdir -p /content/ComfyUI/input && cp -r /content/input/. /content/ComfyUI/input/ 2>/dev/null; ls /content' </dev/null
+colab --config "$CFG" ssh -s "$TASK" -- 'tar xzf /content/in.tgz -C /content' </dev/null
 
 "$JOB" spawn "$CFG" "$TASK" /content/comfy_setup.sh /content/comfy.log \
   COMFY_REF=<tag-or-commit> "NODES=https://github.com/<org>/<custom-node>.git"
 "$JOB" tail "$CFG" "$TASK" /content/comfy.log 20   # wait for "To see the GUI go to" / "Starting server"
+# Copy the inputs after setup creates the ComfyUI checkout.
+colab --config "$CFG" ssh -s "$TASK" -- 'mkdir -p /content/ComfyUI/input && cp -R /content/input/. /content/ComfyUI/input/' </dev/null
 
 # Trial: shorten the run through OVERRIDES (node ids come from workflow.json)
 "$JOB" spawn "$CFG" "$TASK" /content/comfy_api.py /content/trial.log \

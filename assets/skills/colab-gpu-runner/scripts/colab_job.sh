@@ -126,13 +126,22 @@ tunnel)
   ;;
 
 teardown)
-  # Stop only this config's sessions, close its tunnels and fuse, then verify.
   for n in $(own_sessions); do "${C[@]}" stop -s "$n" </dev/null || echo "STOP_FAILED $n" >&2; done
-  for f in "$config".tunnel.*.pid "$config.fuse.pid"; do
+  for f in "$config".tunnel.*.pid; do
     [ -f "$f" ] && { kill "$(cat "$f")" 2>/dev/null || true; rm -f "$f"; }
   done
   "${C[@]}" sessions </dev/null
-  [ -z "$(own_sessions)" ] || { echo "TEARDOWN_INCOMPLETE: $(own_sessions | tr '\n' ' ')" >&2; exit 5; }
+  # Keep the fuse armed until the task config confirms that no sessions remain.
+  remaining=$(own_sessions) || { echo "TEARDOWN_INCOMPLETE: unable to read sessions" >&2; exit 5; }
+  if [ -n "$remaining" ]; then
+    printf 'TEARDOWN_INCOMPLETE: %s\n' "${remaining//$'\n'/ }" >&2
+    exit 5
+  fi
+  f="$config.fuse.pid"
+  if [ -f "$f" ]; then
+    kill "$(cat "$f")" 2>/dev/null || true
+    rm -f "$f"
+  fi
   echo "TEARDOWN_OK $(date -u +%FT%TZ) — recheck 'colab usage' in about 10 minutes; billing lags"
   ;;
 
