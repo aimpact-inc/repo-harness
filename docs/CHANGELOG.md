@@ -2,6 +2,31 @@
 
 All notable changes to this skill are documented here.
 
+## [0.38.2] - 2026-11-29
+
+### Added
+
+- Use the explicit-only `repo-harness-autopilot` skill in Claude, Codex, Pi, or Antigravity to start or stop auto-pilot, check its status, and check the board attention watcher. (#3698)
+- Add the optional `colab` plugin with `colab-gpu-runner` and `colab-video-gen`. Select it with `rh install --plugins colab`.
+
+### Changed
+
+- Combine `repo-harness-operator-web` and `repo-harness` publishing into one consecutive Step 2 command in `scripts/release-owner-steps.sh` (using `RELEASE_CONSOLE_PUBLISHED=<version>` in `scripts/check-npm-release.sh --prepublish` to skip waiting for npm CDN propagation between packages), keeping core-only resume fail-closed and updating `check published` / `check tagged` step output accordingly. (#3715)
+- Default `rh install` and `rh update` select runnable hard-dependency plugins. Select optional plugins with `rh install --plugins <ids>`. The Operator Tools and Skills pages show both tiers.
+
+### Fixed
+
+- Speed up the Pi checks in `rh doctor` by loading only Pi's metadata and path resolver. Report a probe timeout with its measured duration.
+
+### Upgrade
+
+- Run `rh update` once on each host after installing `0.38.2`.
+- To use the optional Colab skills, run `rh install --plugins colab`. The `all` selection installs hard-dependency plugins only.
+
+### Rollback
+
+- Before publication, close the prep PR or run `git revert <squash-commit>` after merge. After publication, keep the tag and release a corrective patch.
+
 ## [0.38.1] - 2026-11-29
 
 ### Added
