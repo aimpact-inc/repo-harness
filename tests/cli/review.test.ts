@@ -10,6 +10,7 @@ import { buildReviewCommand, pullRequestSelectionFromOptions } from '../../src/c
 import { renderAcceptanceClaim, validateReviewPublishReceipt } from '../../src/core/review/review-publish';
 import { parseReceipt } from '../../src/effects/review/review-publish';
 import { AGY_REVIEW_LAUNCH_LINE, AGY_REVIEW_PROMPT_OPTION, agyReviewSource, recordAgyReviewSession } from '../../src/effects/board/agy-review-session';
+import { readAntigravityTranscript, withAntigravityTranscript } from '../../src/effects/board/antigravity-transcript';
 import { createReviewAdmission, reviewCampaignKey, type ReviewAdmissionInput } from '../../src/core/review/authority-context';
 import { readReviewAdmission } from '../../src/effects/admission/admission-store';
 import { gatesDirectoryName } from '../../src/effects/git/repository-identity';
@@ -1032,4 +1033,57 @@ test('collect writes Seat: gatekeeper or Seat: reviewer into acceptance claim an
   expect(refused.status).toBe(2);
   expect(JSON.parse(refused.stdout)).toMatchObject({ ok: false, error: 'review_receipt_invalid', posted: [] });
   expect(JSON.parse(refused.stdout).message).toContain('non-review seat worker');
+});
+
+function agyTranscriptFixture() {
+  const root = tmpWorkspace('agy-transcript'), home = join(root, 'home');
+  roots.push(root);
+  const logs = join(home, '.gemini', 'antigravity-cli', 'brain', 'conversation', '.system_generated', 'logs');
+  mkdirSync(logs, { recursive: true });
+  const transcript = join(logs, 'transcript.jsonl'), full = join(logs, 'transcript_full.jsonl');
+  return { root, env: { HOME: home }, transcript, full };
+}
+
+const plannerLine = (input: number, cached: number) => JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens: input, cache_read_tokens: cached }) + '\n';
+
+/** The contract seat-reset-store.ts relies on: a missing transcript throws ENOENT rather than returning null. */
+const thrownCode = (run: () => unknown) => {
+  try { run(); return null; } catch (error) { return (error as NodeJS.ErrnoException).code ?? null; }
+};
+
+test('readAntigravityTranscript prefers the sibling transcript_full.jsonl over a compacted transcript.jsonl', () => {
+  const f = agyTranscriptFixture();
+  const full = plannerLine(10, 2990);
+  writeFileSync(f.transcript, plannerLine(10, 0));
+  writeFileSync(f.full, full);
+  expect(readAntigravityTranscript('conversation', f.transcript, f.env)).toEqual({ bytes: Buffer.byteLength(full), contextTokens: 3000 });
+  // A caller that already names the full transcript reads the same validated file.
+  expect(readAntigravityTranscript('conversation', f.full, f.env)).toEqual({ bytes: Buffer.byteLength(full), contextTokens: 3000 });
+});
+
+test('readAntigravityTranscript falls back to transcript.jsonl when the full sibling is absent', () => {
+  const f = agyTranscriptFixture();
+  const compacted = plannerLine(7, 3);
+  writeFileSync(f.transcript, compacted);
+  expect(readAntigravityTranscript('conversation', f.transcript, f.env)).toEqual({ bytes: Buffer.byteLength(compacted), contextTokens: 10 });
+});
+
+test.each([
+  ['a symlink to transcript.jsonl', (f: ReturnType<typeof agyTranscriptFixture>) => symlinkSync(f.transcript, f.full)],
+  ['a symlink outside the conversation logs', (f: ReturnType<typeof agyTranscriptFixture>) => {
+    const outside = join(f.root, 'outside.jsonl');
+    writeFileSync(outside, plannerLine(5, 5));
+    symlinkSync(outside, f.full);
+  }],
+  ['a directory', (f: ReturnType<typeof agyTranscriptFixture>) => mkdirSync(f.full)],
+])('withAntigravityTranscript fails closed when the full sibling is %s without a fallback', (_case, build) => {
+  const f = agyTranscriptFixture();
+  writeFileSync(f.transcript, plannerLine(1, 1));
+  build(f);
+  expect(withAntigravityTranscript('conversation', f.transcript, f.env, (fd) => readFileSync(fd, 'utf8'))).toBeNull();
+});
+
+test('withAntigravityTranscript propagates ENOENT when neither transcript exists', () => {
+  const f = agyTranscriptFixture();
+  expect(thrownCode(() => withAntigravityTranscript('conversation', f.transcript, f.env, () => 'read'))).toBe('ENOENT');
 });
