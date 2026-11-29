@@ -3,6 +3,7 @@ import { registerArchitecturePlugin } from '../../src/cli/runtime-transaction';
 import { ownerForInstallPath, versions } from '../../src/cli/installer/install-profile';
 import { installSelectionCommand, type PluginId } from '../../src/core/skill-surface/plugin-manifest';
 import { hashManagedTree } from '../../src/effects/managed-tree';
+import { sha256Prefixed } from '../../src/core/evidence/sha256';
 import { DEFAULT_SEATS_CONFIG } from '../../src/core/board/seats-settings';
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import * as fs from 'fs';
@@ -1002,6 +1003,38 @@ describe('doctor command (Phase 1C)', () => {
       expect(security.status).toBe('ok');
       expect(security.detail).toContain('no active findings');
       expect(security.detail).toContain('1 reviewed exception');
+    });
+  }, DOCTOR_CHECK_TIMEOUT_MS);
+
+  test('security-config shows the Antigravity group and checks the current command hash', () => {
+    withTempHome('repo-harness-doctor', (home) => {
+      const hooks = path.join(home, '.gemini/config/hooks.json');
+      const config = path.join(home, '.repo-harness/config.json');
+      const command = "/bin/sh -c '/fixture/antigravity-hook.sh'";
+      const group = 'orca-status';
+      fs.mkdirSync(path.dirname(hooks), { recursive: true });
+      fs.mkdirSync(path.dirname(config), { recursive: true });
+      const writeHook = (value: string) => fs.writeFileSync(hooks, JSON.stringify({
+        [group]: { PreInvocation: [{ type: 'command', command: value }] },
+      }));
+      const checkSecurity = () => runDoctor(CLI_PORTS.doctor).checks.find(check => check.id === 'security-config')!;
+
+      writeHook(command);
+      const warning = checkSecurity();
+      expect(warning.status).toBe('warn');
+      expect(warning.detail).toContain('first=inline-shell-exec (group orca-status)');
+      expect(warning.detail).not.toContain(command);
+
+      fs.writeFileSync(config, JSON.stringify({ security: { reviewed_findings: [{
+        filePath: '~/.gemini/config/hooks.json',
+        ruleId: 'inline-shell-exec',
+        commandSha256: sha256Prefixed(command),
+        reason: 'Reviewed local hook',
+      }] } }));
+      expect(checkSecurity().status).toBe('ok');
+
+      writeHook(command.replace('-hook.sh', '-book.sh'));
+      expect(checkSecurity().status).toBe('warn');
     });
   }, DOCTOR_CHECK_TIMEOUT_MS);
 

@@ -179,6 +179,23 @@ capture quota, set its command to:
 input=$(cat); printf '%s' "$input" | repo-harness-hook statusline >/dev/null; printf '%s' "$input" | <your status line command>
 ```
 
+## Reviewed security findings
+
+Run `rh security scan --json` to get the fields for a reviewed exception. Add an entry to the
+`security.reviewed_findings` array in `~/.repo-harness/config.json` or the repository's
+`.ai/harness/policy.json`. Each entry needs `filePath`, `ruleId`, and `reason`. Paths can be
+absolute, relative to the repository root, or start with `~/`. The fields `reviewedAt` and
+`reviewedBy` are optional.
+
+For a hook command, copy the `commandSha256` value or supply the exact `command` text. If
+you supply both, the scan uses `commandSha256`. Antigravity reports omit command text, so use
+`commandSha256` for these hooks. If you set `group`, it must match the reported group.
+A command edit invalidates its exception.
+Only `warn` findings can move to `reviewedFindings`. A shell wrapper such as `/bin/sh -c`
+warns in a user-level hook when no higher-risk pattern matches. Inline interpreter
+execution, higher-risk patterns, and suspicious commands in project-level hooks or
+VS Code tasks still fail the scan.
+
 ## Hook Failure Playbook
 
 When a hook blocks work:

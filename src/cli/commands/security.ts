@@ -9,6 +9,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { isRecord } from '../../core/evidence/is-record';
+import { sha256Prefixed } from '../../core/evidence/sha256';
 import { POLICY_ABSENT, isPolicyObject, policyValue } from '../../core/workflow/policy-schema';
 import { readWorkflowPolicyFile } from '../../effects/state/policy-file';
 import { buildAntigravityHooks, buildManagedHooks, type HookEntry, type HookHost } from '../installer/managed-entries';
@@ -26,7 +27,9 @@ export interface SecurityFinding {
   severity: SecuritySeverity;
   summary: string;
   recommendation: string;
+  group?: string;
   command?: string;
+  commandSha256?: string;
 }
 
 export type SecurityReviewedExceptionSource = 'repo-policy' | 'user-config';
@@ -86,7 +89,9 @@ interface SecurityReviewedException {
   filePath: string;
   ruleId: string;
   reason: string;
+  group?: string;
   command?: string;
+  commandSha256?: string;
   reviewedAt?: string;
   reviewedBy?: string;
 }
@@ -96,7 +101,12 @@ interface LoadedSecurityReviewedException extends SecurityReviewedException {
   source: SecurityReviewedExceptionSource;
 }
 
-const SUSPICIOUS_COMMAND_PATTERNS: Array<{ ruleId: string; regex: RegExp; summary: string }> = [
+const SUSPICIOUS_COMMAND_PATTERNS: Array<{
+  ruleId: string;
+  regex: RegExp;
+  summary: string;
+  userHookSeverity?: 'warn';
+}> = [
   {
     ruleId: 'remote-shell-pipe',
     regex: /\b(curl|wget)\b[\s\S]{0,240}\|\s*(bash|sh|zsh)\b/i,
@@ -123,9 +133,15 @@ const SUSPICIOUS_COMMAND_PATTERNS: Array<{ ruleId: string; regex: RegExp; summar
     summary: 'Command invokes netcat/ncat',
   },
   {
-    ruleId: 'inline-shell-exec',
-    regex: /\b(bash|sh|zsh|python|node)\s+-[ce]\b/i,
+    ruleId: 'inline-interpreter-exec',
+    regex: /\b(python|node)\s+-[ce]\b/i,
     summary: 'Command uses inline interpreter execution',
+  },
+  {
+    ruleId: 'inline-shell-exec',
+    regex: /\b(bash|sh|zsh)\s+-[ce]\b/i,
+    summary: 'Command wraps its work in an inline shell',
+    userHookSeverity: 'warn',
   },
 ];
 
@@ -152,13 +168,12 @@ function pushJsonFailure(findings: SecurityFinding[], filePath: string, err: unk
   });
 }
 
-function suspiciousMatch(command: string): { ruleId: string; summary: string } | null {
-  for (const pattern of SUSPICIOUS_COMMAND_PATTERNS) {
-    if (pattern.regex.test(command)) {
-      return { ruleId: pattern.ruleId, summary: pattern.summary };
-    }
-  }
-  return null;
+function suspiciousMatch(command: string) {
+  return SUSPICIOUS_COMMAND_PATTERNS.find(pattern => pattern.regex.test(command)) ?? null;
+}
+
+function sanitizeGroupName(name: string): string {
+  return /^[A-Za-z0-9._-]{1,64}$/u.test(name) ? name : '(redacted-group)';
 }
 
 function commandSnippet(command: string): string {
@@ -213,13 +228,19 @@ function loadReviewedExceptions(repoRoot: string, home: string): LoadedSecurityR
       const reason = asString(entry.reason);
       if (!filePath || !ruleId || !reason) continue;
       const command = asString(entry.command);
+      const commandSha256 = asString(entry.commandSha256);
+      const group = asString(entry.group);
+      if (entry.commandSha256 !== undefined && commandSha256 === undefined) continue;
+      if (entry.group !== undefined && group === undefined) continue;
       const reviewedAt = asString(entry.reviewedAt);
       const reviewedBy = asString(entry.reviewedBy);
       exceptions.push({
         filePath,
         ruleId,
         reason,
+        ...(group ? { group } : {}),
         ...(command ? { command } : {}),
+        ...(commandSha256 ? { commandSha256 } : {}),
         ...(reviewedAt ? { reviewedAt } : {}),
         ...(reviewedBy ? { reviewedBy } : {}),
         normalizedFilePath: normalizeConfigPath(filePath, repoRoot, home),
@@ -280,9 +301,12 @@ function scanHookConfig(
   }
 
   const commands = antigravity
-    ? Object.entries(isRecord(parsed) ? parsed : {}).flatMap(([name, group]) =>
-      antigravityHookCommands(group).map(({ event, command }) => ({ event, command, managedGroup: !project && name === ANTIGRAVITY_HOOK_SELECTOR })))
-    : hookBlocks(parsed as HookConfig).map(({ event, hook }) => ({ event, command: hook?.command, managedGroup: true }));
+    ? Object.entries(isRecord(parsed) ? parsed : {}).flatMap(([name, definition]) => {
+      const group = sanitizeGroupName(name);
+      const managedGroup = !project && name === ANTIGRAVITY_HOOK_SELECTOR;
+      return antigravityHookCommands(definition).map(hook => ({ ...hook, group, managedGroup }));
+    })
+    : hookBlocks(parsed as HookConfig).map(({ event, hook }) => ({ event, command: hook?.command, group: undefined, managedGroup: true }));
   const generated = generatedHookCommands(host);
   if (generated instanceof Error) {
     findings.push({
@@ -301,18 +325,20 @@ function scanHookConfig(
     });
   }
 
-  for (const { event, command, managedGroup } of commands) {
+  for (const { event, command, group, managedGroup } of commands) {
     if (typeof command !== 'string' || !command || (managedGroup && !(generated instanceof Error) && generated.has(command))) continue;
     const suspicious = suspiciousMatch(command);
+    const severity = suspicious === null ? 'warn' : project ? 'high' : (suspicious.userHookSeverity ?? 'high');
+    const label = `${hostLabel} ${event} hook${group ? ` (group ${group})` : ''}`;
     findings.push({
       filePath,
       ruleId: suspicious?.ruleId ?? 'unmanaged-hook-command',
-      severity: suspicious ? 'high' : 'warn',
-      summary: suspicious
-        ? `${hostLabel} ${event} hook looks risky: ${suspicious.summary}`
-        : `${hostLabel} ${event} hook is not managed by repo-harness`,
+      severity,
+      summary: suspicious ? `${label} looks risky: ${suspicious.summary}` : `${label} is not managed by repo-harness`,
       recommendation: antigravity ? 'Review the command in the hook file.' : `Review this command before trusting it: ${commandSnippet(command)}`,
+      ...(group ? { group } : {}),
       command,
+      commandSha256: sha256Prefixed(command),
     });
   }
 }
@@ -378,8 +404,9 @@ function matchingReviewedException(
   return exceptions.find((entry) => {
     if (entry.normalizedFilePath !== findingFilePath) return false;
     if (entry.ruleId !== finding.ruleId) return false;
-    if (finding.command) return entry.command === finding.command;
-    return entry.command === undefined;
+    if (entry.group !== undefined && entry.group !== finding.group) return false;
+    if (entry.commandSha256 !== undefined) return entry.commandSha256 === finding.commandSha256;
+    return entry.command === finding.command;
   });
 }
 
@@ -439,7 +466,7 @@ export function runSecurityScan(opts: SecurityScanOptions = {}): SecurityScanRep
 
   const reviewedExceptions = loadReviewedExceptions(repoRoot, home);
   const applied = applyReviewedExceptions(findings, reviewedExceptions);
-  // Exception matching uses the exact command. Reports for Antigravity keep command text in its source file.
+  // Reports for Antigravity use the digest to identify the command without exposing its text.
   const antigravityFiles = new Set([scannedFiles[5].filePath, scannedFiles[6].filePath]);
   const omitAntigravityCommand = <T extends SecurityFinding>(finding: T): T => {
     if (!antigravityFiles.has(finding.filePath)) return finding;
