@@ -492,11 +492,8 @@ when weekly remaining quota is at or above
 `routing.claude_hyper_at_or_above_remaining` (default 50); saving wins below its
 own threshold. Only in Claude hyper does a Claude `advisor` take its config
 entry; in every other Claude mode it uses `opus` high. Claude hyper changes no
-worker route and not the `orchestrator` entry. `routing.agy_saving_below_remaining`
-(default 25) reserves native `agy_gemini` for `advisor` below 25% remaining.
-A native Carbon advisor uses native Neon below 50% weekly remaining or when
-the reading is unknown. A Pi advisor on `antigravity-acp/` keeps its configured
-model and effort. A seat takes a new
+worker route and not the `orchestrator` entry. Native `agy` and Pi
+`antigravity-acp/` advisors keep their configured model and effort. A seat takes a new
 model only at a tier-2 reset (`/clear` on Claude, `/new` on Pi), where
 `seats reset` relaunches from argv; see Seat reset in `herdr-notify.md`.
 `pi` `magpie/codex/*` and native `codex` seats keep their configured model
@@ -534,12 +531,13 @@ does not write it, and a joint decision does not cover it.
 `tight` is a display state only; it does not reserve Claude or change routing.
 
 Claude seats use `claude`; native `codex` and `pi` `magpie/codex/*` seats use
-`chatgpt`. Native `agy` seats use `agy_gemini` or `agy_other`. Pi `antigravity-acp/*`
-seats use `antigravity_acp`. Run `/antigravity-acp quota` in Pi to read that
-account. The provider also exposes `antigravity-acp:quota:request` in process.
-`rh quota` reports `unknown` for ACP. Dispatch can select ACP after eligible
-known accounts and account-free API seats. Direct ACP launch does not reserve
-unknown quota. Flash API `worker-light` and `gatekeeper-fallback` seats have no
+`chatgpt`. Native `agy` seats use `agy_gemini` or `agy_other`; Antigravity quota
+is in-app only, so `rh quota` reports `unknown` without polling `agy`. Pi
+`antigravity-acp/*` seats use `antigravity_acp`. Run `/antigravity-acp quota` in
+Pi to read that account. The provider also exposes `antigravity-acp:quota:request`
+in process. `rh quota` reports `unknown` for ACP. Dispatch can select native `agy`
+or ACP after eligible known accounts and account-free API seats. Direct native
+`agy` and ACP launches do not reserve unknown quota. Flash API `worker-light` and `gatekeeper-fallback` seats have no
 account reading. Put the reading in the `Dispatch reading:` line of each claim.
 
 | Account state | Route rule | Coordinator action |

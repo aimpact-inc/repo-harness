@@ -716,7 +716,7 @@ describe('agents page seats section', () => {
     await click(document.querySelector<HTMLButtonElement>('[data-route="frontend"] [aria-label="Remove worker-opus"]')!);
     // worker-light is null in busy, so no list offers it.
     expect(all('[data-route="frontend"] ~ button').map(button => button.getAttribute('aria-label'))).toEqual(['Add worker-opus']);
-    expect(document.querySelector<HTMLInputElement>('[data-threshold="agy_saving_below_remaining"]')!.value).toBe('25');
+    expect(document.querySelector('[data-threshold="agy_saving_below_remaining"]')).toBeNull();
     await setNumber('[data-threshold="claude_hyper_at_or_above_remaining"]', '70');
     // The exhaustion line is a routing setting of its own (#2909): 100 typed over 95 passes through 1 and 10, and neither
     // intermediate text may be refused or snap back.
@@ -728,7 +728,7 @@ describe('agents page seats section', () => {
     await click(seatsSave());
     expect(posts[0]!.seats.routing).toMatchObject({
       important_deep: ['worker-opus', 'worker-deep', 'worker-neon'], simple_fast: ['worker-deep'], frontend: ['worker-neon'],
-      claude_saving_below_remaining: 20, claude_hyper_at_or_above_remaining: 70, agy_saving_below_remaining: 25, exhausted_at_or_above_used: 100,
+      claude_saving_below_remaining: 20, claude_hyper_at_or_above_remaining: 70, exhausted_at_or_above_used: 100,
       codex_credit_mode: 'review', codex_credit_floor: 2000,
     });
     // worker-light as the only seat of a route: setting it to not configured empties the route, and the decoder refusal keeps Save off.

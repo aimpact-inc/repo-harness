@@ -4,7 +4,6 @@
  * its window `unknown` with a named reason. No decoder fills a default or reads
  * a second source for the same field.
  */
-import type { AccountUsageWindow } from '@botiverse/oar/browser';
 import { isRecord } from '../evidence/is-record';
 import type { SeatRoutingV1 } from './seats-settings';
 
@@ -33,14 +32,14 @@ const FIVE_HOUR_WINDOW_MINUTES = 300;
 const QUOTA_ACCOUNT_SOURCES = {
   claude: 'claude_capture_file',
   chatgpt: 'codex_app_server',
-  agy_gemini: 'agy_account_usage',
-  agy_other: 'agy_account_usage',
+  agy_gemini: 'unavailable',
+  agy_other: 'unavailable',
   antigravity_acp: 'unavailable',
   gemini_app: 'unavailable',
 } as const;
 const MAGPIE_QUOTA_SOURCE = 'magpie_quota' as const;
 
-export const AGY_QUOTA_ACCOUNTS = ['agy_gemini', 'agy_other'] as const;
+export const AGY_QUOTA_UNAVAILABLE_REASON = 'Antigravity quota is in-app only; third-party usage polling is unsupported.' as const;
 export type QuotaAccount = keyof typeof QUOTA_ACCOUNT_SOURCES;
 export type QuotaState = 'exhausted' | 'tight' | 'normal' | 'surplus' | 'unknown';
 /** An absent non-weekly window is `absent`; it does not change the account state (#1741). */
@@ -169,51 +168,6 @@ const ISO_UTC = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,3})?Z$/;
 
 export function unknownQuotaReading(account: QuotaAccount, reason: string): QuotaReading {
   return { account, source: QUOTA_ACCOUNT_SOURCES[account], observed_at: null, reason, windows: [] };
-}
-
-export function unknownAgyQuota(reason: string): QuotaReading[] {
-  return AGY_QUOTA_ACCOUNTS.map(account => unknownQuotaReading(account, reason));
-}
-
-type AgyUsageWindow = Pick<AccountUsageWindow, 'scope' | 'durationMs' | 'usedRatio'> & { readonly resetsAt?: string };
-
-function agyWindow(window: string, minutes: number, sample: AgyUsageWindow): WindowSample {
-  const resets = sample.resetsAt === undefined ? NaN : Date.parse(sample.resetsAt);
-  const used = Math.round(sample.usedRatio * 1_000_000) / 10_000;
-  return { window, window_minutes: minutes, used_percent: used, absent: false,
-    resets_at: Number.isFinite(resets) ? resets / 1000 : null,
-    reason: Number.isFinite(resets) ? null : `${window} reset time unavailable` };
-}
-
-/** Project only the usage windows from OAR. Provider names, labels and IDs stay here. */
-export function projectAgyQuota(windows: readonly AgyUsageWindow[], observedAt: string): QuotaReading[] {
-  const groups = new Map<string, AgyUsageWindow[]>();
-  for (const window of windows) {
-    if (window.scope?.kind !== 'models') return unknownAgyQuota('agy quota window has no model group');
-    const name = window.scope.name;
-    const group = groups.get(name);
-    if (group) group.push(window);
-    else groups.set(name, [window]);
-  }
-  if (groups.size !== 2) return unknownAgyQuota(`agy quota expected 2 model groups, found ${groups.size}`);
-  const names = [...groups.keys()];
-  const gemini = names.find(name => name.toLowerCase().includes('gemini'));
-  const other = names.find(name => name.toLowerCase() === 'claude and gpt models');
-  if (gemini === undefined || other === undefined) return unknownAgyQuota('agy quota model groups are unrecognized');
-
-  const groupsByAccount = { agy_gemini: groups.get(gemini)!, agy_other: groups.get(other)! };
-  const readings: QuotaReading[] = [];
-  for (const account of AGY_QUOTA_ACCOUNTS) {
-    const group = groupsByAccount[account];
-    const short = group.find(window => window.durationMs === FIVE_HOUR_WINDOW_MINUTES * 60_000);
-    const weekly = group.find(window => window.durationMs === WEEKLY_WINDOW_MINUTES * 60_000);
-    if (group.length !== 2 || short === undefined || weekly === undefined) {
-      return unknownAgyQuota('agy quota expected a weekly and a 5h window for each model group');
-    }
-    readings.push({ account, source: QUOTA_ACCOUNT_SOURCES[account], observed_at: observedAt, reason: null,
-      windows: [agyWindow('5h', FIVE_HOUR_WINDOW_MINUTES, short), agyWindow('weekly', WEEKLY_WINDOW_MINUTES, weekly)] });
-  }
-  return readings;
 }
 
 function claudeWindow(rateLimits: Record<string, unknown>, window: 'five_hour' | 'seven_day', minutes: number): WindowSample {

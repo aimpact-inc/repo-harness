@@ -924,7 +924,7 @@ describe('seat settings contract without transport', () => {
         ...DEFAULT_SEATS_CONFIG, routing: { ...DEFAULT_SEATS_CONFIG.routing, [field]: value },
       } }, [])).toThrow('seats_settings_request_invalid');
     }
-    for (const field of ['mode', 'hyper', 'codex_hyper_at_or_above_remaining']) expect(() => route.decode({ expected_revision: 'absent', seats: {
+    for (const field of ['mode', 'hyper', 'codex_hyper_at_or_above_remaining', 'agy_saving_below_remaining']) expect(() => route.decode({ expected_revision: 'absent', seats: {
       ...DEFAULT_SEATS_CONFIG, routing: { ...DEFAULT_SEATS_CONFIG.routing, [field]: field === 'mode' ? 'hyper' : field === 'hyper' ? {} : 50 },
     } }, [])).toThrow('seats_settings_request_invalid');
   });

@@ -355,7 +355,7 @@ export function setOptionalSeat(draft: SeatsConfigV1, id: OptionalSeatId, seat: 
 
 export const setRoute = (draft: SeatsConfigV1, task: RoutingClass, seats: readonly WorkerSeatId[]): SeatsConfigV1 =>
   ({ ...draft, routing: { ...draft.routing, [task]: seats } });
-type RoutingValueField = 'claude_saving_below_remaining' | 'claude_hyper_at_or_above_remaining' | 'agy_saving_below_remaining' | 'exhausted_at_or_above_used' | 'codex_credit_mode' | 'codex_credit_floor';
+type RoutingValueField = 'claude_saving_below_remaining' | 'claude_hyper_at_or_above_remaining' | 'exhausted_at_or_above_used' | 'codex_credit_mode' | 'codex_credit_floor';
 export const setRoutingValue = <Field extends RoutingValueField>(draft: SeatsConfigV1, field: Field, value: SeatRoutingV1[Field]): SeatsConfigV1 =>
   ({ ...draft, routing: { ...draft.routing, [field]: value } });
 export const setExplorer = (draft: SeatsConfigV1, change: Partial<SeatModelV1>): SeatsConfigV1 =>

@@ -4,22 +4,23 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  AGY_QUOTA_UNAVAILABLE_REASON,
   buildQuotaReport,
   classifyQuotaReading,
   decodeClaudeQuotaCapture,
   decodeCodexRateLimitsResult,
   decodeQuotaReport,
   formatQuotaReport,
+  unknownQuotaReading,
   type QuotaReport,
 } from '../../src/core/board/quota';
 import { applySeatOverrides, type SeatOverridesV1 } from '../../src/core/board/seat-overrides';
-import { effectiveSeatConfig, formatSeatModes, formatSeatRoutes, hasAgySeat, seatAccount, seatAccountQuotas, selectSeatRoute } from '../../src/core/board/seat-routing';
+import { effectiveSeatConfig, formatSeatModes, formatSeatRoutes, seatAccount, seatAccountQuotas, selectSeatRoute } from '../../src/core/board/seat-routing';
 import { modelFamily } from '../../src/core/review/model-family';
 import { AGY_HYDROGEN_VARIANTS, LOGICAL_MODEL_IDS, MODEL_CATALOG, catalogEntry, catalogModelIds, isCatalogModelPermittedOnSeat, resolveCatalogRoute } from '../../src/core/board/model-catalog';
 import { SHIPPED_MODEL_IDS } from '../../src/core/board/recommended-models';
 import { decodeSeatPool, seatRuntimeBlock } from '../../src/core/board/seat-pool';
 import { DEFAULT_SEATS_CONFIG, NATIVE_SEATS_PRESET, type CodexCreditMode, type SeatConfigV1 } from '../../src/core/board/seats-settings';
-import { decodeAgyQuota } from '../../src/effects/board/quota';
 import { agyCatalogScript, type AgyCatalogFixture } from '../helpers/agy-cli-fixture';
 
 const ROOT = join(import.meta.dir, '../..');
@@ -69,49 +70,36 @@ describe('seat quota routing', () => {
     expect(lines.some(line => line.includes('fallback'))).toBe(false);
   });
 
-  test.each([81, 95])('native Antigravity reserves its workers while Claude is at %s%% used', used => {
+  test.each([81, 95])('native Antigravity stays unknown and unreserved while Claude is at %s%% used', used => {
     const seats = { ...DEFAULT_SEATS_CONFIG, advisor: NATIVE_SEATS_PRESET.advisor,
       'worker-neon': NATIVE_SEATS_PRESET['worker-neon'], 'worker-neon-deep': NATIVE_SEATS_PRESET['worker-neon-deep'] };
-    const agyReading = (remaining: number) => classifyQuotaReading({
-      account: 'agy_gemini', source: 'agy_account_usage', observed_at: new Date(NOW).toISOString(), reason: null,
-      windows: [{ window: 'weekly', window_minutes: 10080, used_percent: 100 - remaining, resets_at: (NOW + 84 * HOUR) / 1000, absent: false, reason: null }],
-    }, NOW);
+    const agyUnknown = classifyQuotaReading(unknownQuotaReading('agy_gemini', AGY_QUOTA_UNAVAILABLE_REASON), NOW);
     const codexNormal = classifyQuotaReading(decodeCodexRateLimitsResult({
       rateLimits: { primary: { usedPercent: 20, windowDurationMins: 10080, resetsAt: (NOW + 84 * HOUR) / 1000 } },
     }, new Date(NOW).toISOString()), NOW);
-    const quotaAt = (remaining: number) => seatAccountQuotas([claude({ seven_day: week(used, 84) }), agyReading(remaining), codexNormal], seats.routing);
-    const healthy = quotaAt(60);
-    expect(selectSeatRoute('important_deep', seats, healthy).id).toBe('worker-neon-deep');
-    expect(selectSeatRoute('important_fast', seats, healthy).id).toBe('worker-neon');
-    expect(selectSeatRoute('simple_deep', seats, healthy).id).toBe('worker-neon-deep');
-    expect(selectSeatRoute('frontend', seats, healthy).id).toBe('worker-neon');
-    const saving = quotaAt(24);
-    expect(saving.agy_gemini).toMatchObject({ mode: 'saving', state: 'tight', remaining: 24 });
-    expect(selectSeatRoute('important_deep', seats, saving).id).toBe('worker-deep');
-    expect(selectSeatRoute('important_fast', seats, saving).id).toBe('worker');
-    expect(selectSeatRoute('simple_deep', seats, saving).id).toBe('worker-deep');
-    expect(selectSeatRoute('frontend', seats, saving).id).toBeNull();
-    expect(effectiveSeatConfig('advisor', seats, saving)).toEqual(seats.advisor);
-    const atFloor = quotaAt(25);
-    expect(atFloor.agy_gemini.mode).toBe('normal');
-    expect(selectSeatRoute('frontend', seats, atFloor).id).toBe('worker-neon');
-    const exhausted = quotaAt(0);
-    expect(selectSeatRoute('important_deep', seats, exhausted).id).toBe('worker-deep');
-    expect(selectSeatRoute('important_fast', seats, exhausted).id).toBe('worker');
-    expect(selectSeatRoute('important_deep', seats, healthy, seat => seat !== seats['worker-neon-deep']).id).toBe('worker-deep');
-    expect(selectSeatRoute('important_deep', seats, healthy, undefined, id => id === 'worker-neon-deep' ? 'model unavailable' : null).id).toBe('worker-deep');
-    expect(selectSeatRoute('frontend', seats, exhausted).line).toEndWith('agy_gemini exhausted, reserved for advisor; frontend waits for claude or neon)');
-    const neonOnly = { ...seats, routing: { ...seats.routing, frontend: ['worker-neon'] as const } };
-    expect(selectSeatRoute('frontend', neonOnly, exhausted).line).toBe('route frontend: none (agy_gemini exhausted, reserved for advisor; frontend waits for neon)');
+    const codexExhausted = classifyQuotaReading(decodeCodexRateLimitsResult({
+      rateLimits: { primary: { usedPercent: 100, windowDurationMins: 10080, resetsAt: (NOW + 84 * HOUR) / 1000 } },
+    }, new Date(NOW).toISOString()), NOW);
+    const withCodex = seatAccountQuotas([claude({ seven_day: week(used, 84) }), agyUnknown, codexNormal], seats.routing);
+    expect(withCodex.agy_gemini).toEqual({ state: 'unknown', remaining: null });
+    // Known-state eligible seats precede unknown-state native agy seats; frontend has only Claude and Neon.
+    expect(selectSeatRoute('important_deep', seats, withCodex).id).toBe('worker-deep');
+    expect(selectSeatRoute('important_fast', seats, withCodex).id).toBe('worker');
+    expect(selectSeatRoute('simple_deep', seats, withCodex).id).toBe('worker-deep');
+    expect(selectSeatRoute('frontend', seats, withCodex).id).toBe('worker-neon');
+    expect(effectiveSeatConfig('advisor', seats, withCodex)).toEqual(seats.advisor);
+    const onlyAgyEligible = seatAccountQuotas([claude({ seven_day: week(used, 84) }), agyUnknown, codexExhausted], seats.routing);
+    expect(selectSeatRoute('important_deep', seats, onlyAgyEligible).id).toBe('worker-neon-deep');
+    expect(selectSeatRoute('important_deep', seats, onlyAgyEligible, seat => seat !== seats['worker-neon-deep']).id).toBeNull();
+    expect(selectSeatRoute('important_deep', seats, onlyAgyEligible, undefined, id => id === 'worker-neon-deep' ? 'model unavailable' : null).id).toBeNull();
+    expect(selectSeatRoute('simple_deep', seats, onlyAgyEligible).id).toBe('worker-neon-deep');
+    expect(selectSeatRoute('frontend', seats, onlyAgyEligible).id).toBe('worker-neon');
   });
 
-  test('ACP Neon waits behind eligible known accounts and stays eligible with native agy exhausted', () => {
+  test('ACP Neon waits behind eligible known accounts and stays eligible with native agy unknown', () => {
     const base = PI_ACP_SEATS;
     const seats = { ...base, routing: { ...base.routing, frontend: ['worker-neon', 'worker-opus'] as const } };
-    const nativeAgy = classifyQuotaReading({
-      account: 'agy_gemini', source: 'agy_account_usage', observed_at: new Date(NOW).toISOString(), reason: null,
-      windows: [{ window: 'weekly', window_minutes: 10080, used_percent: 100, resets_at: (NOW + 84 * HOUR) / 1000, absent: false, reason: null }],
-    }, NOW);
+    const nativeAgy = classifyQuotaReading(unknownQuotaReading('agy_gemini', AGY_QUOTA_UNAVAILABLE_REASON), NOW);
     const withClaude = (used: number) => seatAccountQuotas([nativeAgy, claude({ seven_day: week(used, 84) })], seats.routing);
     expect(selectSeatRoute('frontend', seats, withClaude(10)).id).toBe('worker-opus');
     expect(selectSeatRoute('frontend', seats, withClaude(95))).toMatchObject({ id: 'worker-neon', seat: seats['worker-neon'] });
@@ -122,7 +110,6 @@ describe('seat quota routing', () => {
   test('left-to-right routing evaluates routes without jumping to worker-light and reports missing seats', () => {
     const seats = { ...DEFAULT_SEATS_CONFIG, 'worker-light': null,
       routing: { ...DEFAULT_SEATS_CONFIG.routing, important_fast: ['worker-opus', 'worker-neon', 'worker'] as const, simple_fast: ['worker'] as const } };
-    expect(hasAgySeat(DEFAULT_SEATS_CONFIG)).toBe(true);
     const quota = seatAccountQuotas([claude({ seven_day: week(81, 84) })], seats.routing);
     const lines = formatSeatRoutes(seats, quota).split('\n');
     expect(lines).toContain('route important_deep: worker-neon-deep (agy gemini-4-neon-xhigh; agy_gemini unknown); skipped worker-opus: claude tight, reserved for advisor and orchestrator');
@@ -202,24 +189,18 @@ describe('seat quota routing', () => {
     expect(lines.find(line => line.startsWith('route important_deep:'))).toStartWith('route important_deep: worker-opus (claude opus high');
   });
 
-  test.each([
-    [50, 81, 'carbon'],
-    [49, 10, 'neon'],
-    [null, 10, 'neon'],
-  ] as const)('agy advisor with %s%% Gemini weekly remaining and %s%% Claude used runs %s', (remaining, claudeUsed, model) => {
+  test.each([10, 81])('native agy and ACP Carbon advisors keep their configured model when agy_gemini is unknown (Claude %s%% used)', (claudeUsed) => {
     const advisor = { ...DEFAULT_SEATS_CONFIG.advisor, runtime: 'pi' as const, model: 'antigravity-acp/gemini-4-carbon', effort: 'medium' };
     const seats = { ...DEFAULT_SEATS_CONFIG, advisor };
-    const gemini = classifyQuotaReading({ account: 'agy_gemini', source: 'agy_account_usage', observed_at: new Date(NOW).toISOString(), reason: null,
-      windows: remaining === null ? [] : [{ window: 'weekly', window_minutes: 10080, used_percent: 100 - remaining,
-        resets_at: (NOW + 84 * HOUR) / 1000, absent: false, reason: null }],
-    }, NOW);
+    const gemini = classifyQuotaReading(unknownQuotaReading('agy_gemini', AGY_QUOTA_UNAVAILABLE_REASON), NOW);
     const quota = seatAccountQuotas([gemini, claude({ seven_day: week(claudeUsed, 84) })], seats.routing);
     expect(effectiveSeatConfig('advisor', seats, quota)).toEqual(advisor);
     const other = { ...advisor, model: 'magpie/codex/gpt-6-astra' };
     expect(effectiveSeatConfig('advisor', { ...seats, advisor: other }, quota)).toEqual(other);
     const nativeCarbon = { ...NATIVE_SEATS_PRESET.advisor, model: 'gemini-4-carbon-high', effort: 'high' };
-    expect(effectiveSeatConfig('advisor', { ...seats, advisor: nativeCarbon }, quota)).toEqual(model === 'carbon'
-      ? nativeCarbon : { ...nativeCarbon, model: 'gemini-4-neon-high', effort: null });
+    expect(effectiveSeatConfig('advisor', { ...seats, advisor: nativeCarbon }, quota)).toEqual(nativeCarbon);
+    const nativeCarbonXhigh = { ...NATIVE_SEATS_PRESET.advisor, model: 'gemini-4-carbon-xhigh', effort: 'xhigh' };
+    expect(effectiveSeatConfig('advisor', { ...seats, advisor: nativeCarbonXhigh }, quota)).toEqual(nativeCarbonXhigh);
     const nativeOther = { ...nativeCarbon, model: 'claude-opus-5-5-high' };
     expect(effectiveSeatConfig('advisor', { ...seats, advisor: nativeOther }, quota)).toEqual(nativeOther);
   });
@@ -265,12 +246,9 @@ describe('seat quota routing', () => {
     const codexExhausted = classifyQuotaReading(decodeCodexRateLimitsResult({ rateLimits: {
       primary: { usedPercent: 97, windowDurationMins: 10080, resetsAt: (NOW + 84 * HOUR) / 1000 },
     } }, new Date(NOW).toISOString()), NOW);
-    const agyHealthy = classifyQuotaReading({
-      account: 'agy_gemini', source: 'agy_account_usage', observed_at: new Date(NOW).toISOString(), reason: null,
-      windows: [{ window: 'weekly', window_minutes: 10080, used_percent: 20, resets_at: (NOW + 84 * HOUR) / 1000, absent: false, reason: null }],
-    }, NOW);
+    const agyUnknown = classifyQuotaReading(unknownQuotaReading('agy_gemini', AGY_QUOTA_UNAVAILABLE_REASON), NOW);
 
-    // A native Antigravity override reads its own quota account.
+    // A native Antigravity override maps to agy_gemini (unavailable / unknown) rather than untracked.
     const mappedOverrides: SeatOverridesV1 = {
       'worker-opus': {
         runtime: 'agy', model: 'gemini-4-neon-high', effort: null,
@@ -279,9 +257,8 @@ describe('seat quota routing', () => {
     };
     const mappedSeats = applySeatOverrides(DEFAULT_SEATS_CONFIG, mappedOverrides);
     expect(seatAccount(mappedSeats['worker-opus'])).toBe('agy_gemini');
-    expect(hasAgySeat(mappedSeats)).toBe(true);
-    const mappedRoutes = formatSeatRoutes(mappedSeats, seatAccountQuotas([claudeExhausted, agyHealthy], mappedSeats.routing), mappedOverrides);
-    expect(mappedRoutes).toContain('route frontend: worker-opus (agy gemini-4-neon-high; owner override; agy_gemini normal)');
+    const mappedRoutes = formatSeatRoutes(mappedSeats, seatAccountQuotas([claudeExhausted, agyUnknown], mappedSeats.routing), mappedOverrides);
+    expect(mappedRoutes).toContain('route frontend: worker-opus (agy gemini-4-neon-high; owner override; agy_gemini unknown)');
 
     // Group B: unmapped custom provider reports quota untracked, borrows no other provider quota, and triggers no automatic fallback.
     const unmappedOverrides: SeatOverridesV1 = {
@@ -309,7 +286,7 @@ describe('seat quota routing', () => {
   test('unknown weekly quota has no derived mode; short-window exhaustion still stops Claude', () => {
     const quota = seatAccountQuotas([claude({ five_hour: week(97, 2) })], DEFAULT_SEATS_CONFIG.routing);
     expect(quota.claude).toMatchObject({ mode: 'unknown', state: 'exhausted', remaining: null });
-    expect(formatSeatModes(DEFAULT_SEATS_CONFIG, quota)).toBe('claude mode: unknown (weekly quota unavailable)\ncodex mode: unknown (weekly quota unavailable)\nagy_gemini weekly: weekly quota unavailable\nagy_other weekly: weekly quota unavailable');
+    expect(formatSeatModes(DEFAULT_SEATS_CONFIG, quota)).toBe('claude mode: unknown (weekly quota unavailable)\ncodex mode: unknown (weekly quota unavailable)');
     expect(formatSeatRoutes(DEFAULT_SEATS_CONFIG, quota)).toContain('route frontend: worker-neon (agy gemini-4-neon-high; agy_gemini unknown); skipped worker-opus: claude exhausted, reserved for advisor and orchestrator');
     const missing = seatAccountQuotas([], DEFAULT_SEATS_CONFIG.routing);
     expect(formatSeatRoutes(DEFAULT_SEATS_CONFIG, missing)).toContain('worker-opus (claude opus high; claude unknown)');
@@ -324,7 +301,7 @@ describe('seat quota routing', () => {
       } }, new Date(NOW).toISOString()), NOW)];
     const quota = seatAccountQuotas(accounts, seats.routing);
     // Saving wins below its own threshold, also at or above the Claude hyper threshold.
-    expect(formatSeatModes(seats, quota)).toBe('claude mode: saving (50% left < 60%)\ncodex mode: normal (60% left)\nagy_gemini weekly: weekly quota unavailable\nagy_other weekly: weekly quota unavailable');
+    expect(formatSeatModes(seats, quota)).toBe('claude mode: saving (50% left < 60%)\ncodex mode: normal (60% left)');
     expect(formatSeatRoutes(seats, quota)).toContain('route frontend: worker-neon (agy gemini-4-neon-high; agy_gemini unknown); skipped worker-opus: claude exhausted, reserved for advisor and orchestrator');
   });
 
@@ -610,46 +587,14 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
 });
 `;
 
-const fakeAgy = (log: string, mode: string) => `#!${process.execPath}
+const fakeAgyTrap = (log: string) => `#!${process.execPath}
 const args = process.argv.slice(2).join(' ');
 require('node:fs').appendFileSync(${JSON.stringify(log)}, args + '\\n');
-const mode = ${JSON.stringify(mode)};
-const email = ['agy-private-fixture', 'example.invalid'].join('@');
-if (args === '--help') { console.log('Usage of agy: --conversation'); process.exit(0); }
-if (args === '--version') { console.log('1.5.12'); process.exit(0); }
-if (args === 'models') {
-  if (mode === 'signed-out') {
-    process.stderr.write('Please sign in ' + email);
-    process.exit(1);
-  }
-  process.exit(0);
-}
-if (args !== '-p /usage --output-format json') process.exit(9);
-if (mode === 'api-key' || mode === 'error') {
-  process.stderr.write(email);
-  process.exit(mode === 'api-key' ? 2 : 3);
-}
-const hour = 3_600_000;
-const bucket = (window, remaining_fraction, hours) => ({
-  id: 'private-bucket-id', name: 'private-bucket-label', window, remaining_fraction,
-  reset_time: new Date(Date.now() + hours * hour).toISOString(),
-});
-const group = (name, remaining) => ({ name, description: email,
-  buckets: [bucket('weekly', remaining, 84), bucket('5h', 0.9, 2)],
-});
-const groups = [group('Claude and GPT models', 0.05), group('Gemini Models', 0.62)];
-if (mode === 'one') groups.shift();
-if (mode === 'three') groups.push(group('Third model group', 0.7));
-if (mode === 'unrecognized') groups[0].name = email;
-if (mode === 'missing-window') groups[0].buckets.pop();
-if (mode === 'gemini-exhausted') {
-  groups[0].buckets[0].remaining_fraction = 0.62;
-  groups[1].buckets[0].remaining_fraction = 0;
-}
-console.log(JSON.stringify({ status: 'SUCCESS', account: { email }, command: { name: 'usage', data: { groups } } }));
+process.stderr.write('unexpected agy invocation: ' + args + '\\n');
+process.exit(99);
 `;
 
-function fixture(codexMode: string | null, agyMode: string | null = null) {
+function fixture(codexMode: string | null, withAgyTrap = false) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'quota-')));
   fixtures.push(root);
   const home = join(root, 'home'), bin = join(root, 'bin'), log = join(root, 'codex.jsonl');
@@ -660,8 +605,8 @@ function fixture(codexMode: string | null, agyMode: string | null = null) {
     chmodSync(join(bin, 'codex'), 0o755);
   }
   const agyLog = join(root, 'agy.jsonl');
-  if (agyMode !== null) {
-    writeFileSync(join(bin, 'agy'), fakeAgy(agyLog, agyMode));
+  if (withAgyTrap) {
+    writeFileSync(join(bin, 'agy'), fakeAgyTrap(agyLog));
     chmodSync(join(bin, 'agy'), 0o755);
   }
   const env = { HOME: home, PATH: bin, TMPDIR: tmpdir(), BUN_INSTALL: join(home, '.bun'),
@@ -1034,79 +979,43 @@ describe('rh seats launch availability', () => {
 });
 
 describe('rh quota', () => {
-  test('the OAR quota boundary discards current and last account identity', () => {
-    const observedAt = new Date(NOW).toISOString();
-    const windows = ['Gemini Models', 'Claude and GPT models'].flatMap(name => [5, 168].map(hours => ({
-      label: 'quota', scope: { kind: 'models' as const, name }, durationMs: hours * HOUR, usedRatio: 0.25,
-    })));
-    const available = { kind: 'available', rateLimited: false, windows } as const;
-    const account = { email: 'account-identity@example.invalid', plan: 'private-plan' };
-    const withIdentity = { ...available, ...account, account };
-    const readings = decodeAgyQuota(withIdentity, observedAt);
-    expect(readings).toEqual(decodeAgyQuota(available, observedAt));
-    expect(readings.map(reading => reading.windows.map(window => window.used_percent))).toEqual([[25, 25], [25, 25]]);
-    const signedOut = decodeAgyQuota({ kind: 'reauth_required', lastAccount: account }, observedAt);
-    expect(signedOut.map(reading => reading.reason)).toEqual(['agy is signed out', 'agy is signed out']);
-    expect(JSON.stringify([readings, signedOut])).not.toMatch(/account-identity|private-plan|lastAccount/);
+  test('DEFAULT_SEATS_CONFIG emits only agy_gemini as unavailable/unknown and makes zero agy invocations', () => {
+    const f = fixture(null, true);
+    const result = quota(['--json'], f.env);
+    expect(result.status, result.stderr).toBe(0);
+    const report = decodeQuotaReport(JSON.parse(result.stdout));
+    expect(report.accounts.slice(2)).toEqual([
+      { account: 'agy_gemini', source: 'unavailable', state: 'unknown', reason: AGY_QUOTA_UNAVAILABLE_REASON, observed_at: null, windows: [] },
+    ]);
+    expect(existsSync(f.agyLog)).toBe(false);
   });
 
-  test('reads both agy groups once through OAR and publishes only the fixed accounts and windows', () => {
-    const f = fixture(null, 'two');
+  test('adding a non-Gemini agy seat emits both agy_gemini and agy_other as unavailable/unknown with zero agy invocations and preserves Carbon advisor', () => {
+    const f = fixture(null, true);
     configureAgySeats(f.home);
     const result = quota(['--json'], f.env);
     expect(result.status, result.stderr).toBe(0);
     const report = decodeQuotaReport(JSON.parse(result.stdout));
-    expect(report.accounts.slice(2)).toMatchObject([
-      { account: 'agy_gemini', source: 'agy_account_usage', state: 'normal', reason: null, windows: [
-        { window: '5h', window_minutes: 300, used_percent: 10 }, { window: 'weekly', window_minutes: 10080, used_percent: 38 },
-      ] },
-      { account: 'agy_other', source: 'agy_account_usage', state: 'exhausted', reason: null, windows: [
-        { window: '5h', window_minutes: 300, used_percent: 10 }, { window: 'weekly', window_minutes: 10080, used_percent: 95 },
-      ] },
+    expect(report.accounts.slice(2)).toEqual([
+      { account: 'agy_gemini', source: 'unavailable', state: 'unknown', reason: AGY_QUOTA_UNAVAILABLE_REASON, observed_at: null, windows: [] },
+      { account: 'agy_other', source: 'unavailable', state: 'unknown', reason: AGY_QUOTA_UNAVAILABLE_REASON, observed_at: null, windows: [] },
     ]);
-    expect(readFileSync(f.agyLog, 'utf8').trim().split('\n')).toEqual(['--help', '--version', 'models', '-p /usage --output-format json']);
     const text = quota([], f.env);
     expect(text.status, text.stderr).toBe(0);
-    expect(text.stdout).toContain('agy_gemini weekly: 62% left\nagy_other weekly: 5% left');
-    expect(text.stdout).toContain('route simple_fast: worker (agy gemini-4-neon-high; agy_gemini normal)');
-    expect(text.stdout).toContain('route simple_deep: worker-neon-deep (agy gemini-4-neon-xhigh; agy_gemini normal)');
-    expect(text.stdout).toContain('advisor: advisor (agy gemini-4-carbon-high; agy_gemini normal)');
-    expect(result.stdout + result.stderr + text.stdout + text.stderr).not.toMatch(/agy-private-fixture|private-bucket|Gemini Models|Claude and GPT models/);
-  });
-
-  test.each([
-    [null, 'agy not installed'],
-    ['signed-out', 'agy is signed out'],
-    ['api-key', 'agy /usage exited 2 without account quota'],
-    ['error', 'agy quota reader failed'],
-    ['one', 'agy quota expected 2 model groups, found 1'],
-    ['three', 'agy quota expected 2 model groups, found 3'],
-    ['unrecognized', 'agy quota model groups are unrecognized'],
-    ['missing-window', 'agy quota expected a weekly and a 5h window for each model group'],
-  ])('agy mode %p reports unknown for both accounts with its reason and exits 0', (mode, reason) => {
-    const f = fixture(null, mode);
-    configureAgySeats(f.home);
-    const result = quota([], f.env);
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout.split('\n').filter(line => /^agy_\w+:/.test(line))).toEqual([
-      `agy_gemini: unknown | ${reason}`, `agy_other: unknown | ${reason}`,
+    expect(text.stdout.split('\n').filter(line => /^agy_\w+:/.test(line))).toEqual([
+      `agy_gemini: unknown | ${AGY_QUOTA_UNAVAILABLE_REASON}`,
+      `agy_other: unknown | ${AGY_QUOTA_UNAVAILABLE_REASON}`,
     ]);
-    expect(result.stdout).toContain('advisor: advisor (agy gemini-4-neon-high; agy_gemini unknown)');
-    expect(result.stdout + result.stderr).not.toContain('agy-private-fixture');
-    if (mode === 'signed-out') expect(readFileSync(f.agyLog, 'utf8').trim().split('\n')).toEqual(['--help', '--version', 'models']);
-  });
-
-  test('routes past exhausted native Gemini for workers and stops the native advisor projected onto Neon', () => {
-    const f = fixture(null, 'gemini-exhausted');
-    configureAgySeats(f.home);
-    const result = quota([], f.env);
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout).toContain('route simple_fast: worker-deep (agy seats.worker-deep.model; agy_other normal); skipped worker: agy_gemini exhausted');
-    expect(result.stdout).toContain('advisor: none (agy_gemini exhausted)');
+    expect(text.stdout).not.toContain('agy_gemini weekly:');
+    expect(text.stdout).not.toContain('agy_other weekly:');
+    expect(text.stdout).toContain('route simple_fast: worker (agy gemini-4-neon-high; agy_gemini unknown)');
+    expect(text.stdout).toContain('route simple_deep: worker-neon-deep (agy gemini-4-neon-xhigh; agy_gemini unknown)');
+    expect(text.stdout).toContain('advisor: advisor (agy gemini-4-carbon-high; agy_gemini unknown)');
+    expect(existsSync(f.agyLog)).toBe(false);
   });
 
   test('skips default native agy seats in route preview and advisor when Antigravity is disabled in Hosts (#3694)', () => {
-    const f = fixture('90-left', 'two');
+    const f = fixture('90-left', true);
     writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({
       agents: { enabled: ['claude', 'codex', 'pi'], uses: { docs: [], review: [] }, default_docs: null },
     }));
@@ -1127,14 +1036,14 @@ describe('rh quota', () => {
     expect(result.stdout).toContain('advisor: none (Antigravity is disabled in Hosts)');
     const json = quota(['--json'], f.env);
     expect(json.status, json.stderr).toBe(0);
-    expect(decodeQuotaReport(JSON.parse(json.stdout)).accounts.slice(2)).toMatchObject([
-      { account: 'agy_gemini', state: 'normal' },
-      { account: 'agy_other', state: 'exhausted' },
+    expect(decodeQuotaReport(JSON.parse(json.stdout)).accounts.slice(2)).toEqual([
+      { account: 'agy_gemini', source: 'unavailable', state: 'unknown', reason: AGY_QUOTA_UNAVAILABLE_REASON, observed_at: null, windows: [] },
     ]);
+    expect(existsSync(f.agyLog)).toBe(false);
   });
 
   test('ACP reports unknown with Pi as the quota authority and does not query native agy', () => {
-    const f = fixture(null, 'gemini-exhausted');
+    const f = fixture(null, true);
     writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({ seats: PI_ACP_SEATS }));
     const result = quota(['--json'], f.env);
     expect(result.status, result.stderr).toBe(0);
@@ -1146,7 +1055,7 @@ describe('rh quota', () => {
   });
 
   test('Gemini App reports its own unknown quota without querying agy', () => {
-    const f = fixture(null, 'gemini-exhausted');
+    const f = fixture(null, true);
     const model = 'gemini-app/gemini-neon';
     const seats = { ...PI_ACP_SEATS,
       advisor: { ...PI_ACP_SEATS.advisor, model },
@@ -1164,7 +1073,7 @@ describe('rh quota', () => {
   });
 
   test('does not start agy when no configured seat uses it', () => {
-    const f = fixture(null, 'two');
+    const f = fixture(null, true);
     const seats = { ...DEFAULT_SEATS_CONFIG,
       advisor: { ...DEFAULT_SEATS_CONFIG.advisor, runtime: 'claude' as const, model: 'fable', effort: 'high' },
       'worker-neon': { ...DEFAULT_SEATS_CONFIG['worker-neon'], runtime: 'claude' as const, model: 'opus', effort: 'high' },
@@ -1318,8 +1227,7 @@ describe('rh quota', () => {
     const report = JSON.parse(result.stdout) as QuotaReport;
     expect(report.accounts.map(account => [account.account, account.state, account.reason])).toEqual([
       ['claude', 'unknown', 'no capture'], ['chatgpt', 'unknown', reason],
-      ['agy_gemini', 'unknown', 'agy not installed'],
-      ['agy_other', 'unknown', 'agy not installed'],
+      ['agy_gemini', 'unknown', AGY_QUOTA_UNAVAILABLE_REASON],
     ]);
   });
 });

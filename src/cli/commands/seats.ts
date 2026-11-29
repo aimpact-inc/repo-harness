@@ -5,7 +5,6 @@ import { SeatPaneNameError } from '../../core/board/seat-pane-name';
 import { SEAT_OVERRIDES_PROTOCOL, seatOverrideIds, type SeatLaunchOverrideV1 } from '../../core/board/seat-overrides';
 import { LAUNCH_SEAT_IDS, type LaunchSeatId } from '../../core/board/seats-settings';
 import { shownModel, type SeatRouteV1 } from '../../core/board/seat-routing';
-import { readAgyQuota } from '../../effects/board/quota';
 import { readAntigravityTranscript } from '../../effects/board/antigravity-transcript';
 import { setRepoHarnessPanePrefix } from '../../effects/repo-registry';
 import { HerdrCoreError, seatLoginShell } from '../../effects/terminal/herdr-core';
@@ -48,7 +47,7 @@ export function seatResetTarget(identity: SeatResetIdentity, env: NodeJS.Process
   return {
     runtime: configured.runtime,
     model: async () => {
-      const { seat, modeKnown } = await quotaCheckedSeat(identity.seat, seats, configured, env, undefined, () => readAgyQuota(env), overrides);
+      const { seat, modeKnown } = await quotaCheckedSeat(identity.seat, seats, configured, env, undefined, overrides);
       return { model: seat.model, effort: seat.effort, modeKnown };
     },
   };

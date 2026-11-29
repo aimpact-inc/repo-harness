@@ -1,15 +1,15 @@
-import { AGY_QUOTA_ACCOUNTS, weeklyRemainingPercent, type QuotaAccount, type QuotaAccountReport, type QuotaState } from './quota';
-import { catalogEntry, catalogSeatAccount } from './model-catalog';
+import { weeklyRemainingPercent, type QuotaAccount, type QuotaAccountReport, type QuotaState } from './quota';
+import { catalogSeatAccount } from './model-catalog';
 import { SHIPPED_MODEL_IDS } from './recommended-models';
 import type { SeatOverridesV1 } from './seat-overrides';
-import { ROUTING_CLASSES, SEAT_IDS, isCouncilSeat, isNeonSeat, isReviewSeat, seatHostId, unavailablePiSeat, type CodexCreditMode, type RoutingClass, type SeatConfigV1, type SeatId, type SeatRoutingV1, type SeatsConfigV1 } from './seats-settings';
+import { ROUTING_CLASSES, isCouncilSeat, isNeonSeat, isReviewSeat, seatHostId, unavailablePiSeat, type CodexCreditMode, type RoutingClass, type SeatConfigV1, type SeatId, type SeatRoutingV1, type SeatsConfigV1 } from './seats-settings';
 
 interface AccountQuota { readonly state: QuotaState; readonly remaining: number | null }
 export interface SeatAccountQuotas {
   readonly claude: AccountQuota & { readonly mode: 'hyper' | 'normal' | 'saving' | 'unknown' };
   /** `credits`: the owner's credit mode where it acts now (#2630); `off` unless the account is exhausted and has credits at or above the floor. */
   readonly chatgpt: AccountQuota & { readonly mode: 'normal' | 'unknown'; readonly credits: CodexCreditMode };
-  readonly agy_gemini: AccountQuota & { readonly mode: 'normal' | 'saving' | 'unknown' };
+  readonly agy_gemini: AccountQuota;
   readonly agy_other: AccountQuota;
   readonly antigravity_acp: AccountQuota;
   readonly gemini_app: AccountQuota;
@@ -35,14 +35,13 @@ export function seatAccountQuotas(accounts: readonly QuotaAccountReport[], routi
     const account = accounts.find(account => account.account === id);
     return { state: account?.state ?? 'unknown', remaining: weeklyRemainingPercent(account) };
   };
-  const claude = quota('claude'), chatgpt = quota('chatgpt'), agyGemini = quota('agy_gemini');
+  const claude = quota('claude'), chatgpt = quota('chatgpt');
   return {
     claude: { ...claude, mode: claude.remaining === null ? 'unknown' : claude.remaining < routing.claude_saving_below_remaining ? 'saving'
       : claude.remaining >= routing.claude_hyper_at_or_above_remaining ? 'hyper' : 'normal' },
     chatgpt: { ...chatgpt, credits: codexCreditMode(accounts.find(account => account.account === 'chatgpt'), routing),
       mode: chatgpt.remaining === null ? 'unknown' : 'normal' },
-    agy_gemini: { ...agyGemini, mode: agyGemini.remaining === null ? 'unknown'
-      : agyGemini.remaining < routing.agy_saving_below_remaining ? 'saving' : 'normal' },
+    agy_gemini: quota('agy_gemini'),
     agy_other: quota('agy_other'),
     antigravity_acp: quota('antigravity_acp'),
     gemini_app: quota('gemini_app'),
@@ -54,13 +53,8 @@ export const creditsCover = (id: SeatId | null, quota: SeatAccountQuotas): boole
   quota.chatgpt.credits === 'all' || quota.chatgpt.credits === 'review' && id !== null && isReviewSeat(id);
 
 export const claudeReserved = (quota: SeatAccountQuotas): boolean => quota.claude.mode === 'saving' || quota.claude.state === 'exhausted';
-export const agyReserved = (quota: SeatAccountQuotas): boolean => quota.agy_gemini.mode === 'saving' || quota.agy_gemini.state === 'exhausted';
 
-const AGY_ADVISOR_HYPER_MIN_REMAINING = 50;
-const CONTROL_MODELS = {
-  claude: { model: 'opus', effort: 'high' },
-  nativeAgy: { ...catalogEntry('neon', 'native'), effort: null },
-} as const;
+const CLAUDE_CONTROL_MODEL = { model: 'opus', effort: 'high' } as const;
 
 export function seatAccount(seat: Pick<SeatConfigV1, 'runtime' | 'model'>): QuotaAccount | null {
   return catalogSeatAccount(seat);
@@ -68,13 +62,6 @@ export function seatAccount(seat: Pick<SeatConfigV1, 'runtime' | 'model'>): Quot
 
 function isAgyAccount(account: QuotaAccount | null): boolean {
   return account === 'agy_gemini' || account === 'agy_other';
-}
-
-export function hasAgySeat(seats: SeatsConfigV1): boolean {
-  return SEAT_IDS.some(id => {
-    const seat = seats[id];
-    return seat !== null && isAgyAccount(seatAccount(seat));
-  });
 }
 
 /** Why a native `agy` seat is unavailable under `agents.enabled`, or null when allowed or unchecked. */
@@ -104,11 +91,8 @@ export function effectiveSeatConfig(id: SeatId, seats: SeatsConfigV1, quota: Sea
   if (seat.runtime === 'claude') {
     const reserved = claudeReserved(quota);
     if (id === 'orchestrator' ? reserved : id === 'advisor' && (reserved || quota.claude.mode !== 'hyper')) {
-      return { ...seat, ...CONTROL_MODELS.claude };
+      return { ...seat, ...CLAUDE_CONTROL_MODEL };
     }
-  } else if (id === 'advisor' && seat.runtime === 'agy' && seat.model?.startsWith('gemini-4-carbon')) {
-    const remaining = quota.agy_gemini.remaining;
-    if (remaining === null || remaining < AGY_ADVISOR_HYPER_MIN_REMAINING) return { ...seat, ...CONTROL_MODELS.nativeAgy };
   }
   return seat;
 }
@@ -129,11 +113,7 @@ const launchText = (id: SeatId, seat: SeatConfigV1, overrides?: SeatOverridesV1)
 function accountText(id: SeatId, seat: SeatConfigV1, quota: SeatAccountQuotas): string | null {
   const account = seatAccount(seat);
   const credits = seatOnCredits(id, seat, quota) ? ', on credits' : '';
-  const reserved = account === 'claude' && claudeReserved(quota)
-    ? ', reserved for advisor and orchestrator'
-    : account === 'agy_gemini' && id !== 'advisor' && !isCouncilSeat(id) && agyReserved(quota)
-      ? ', reserved for advisor'
-      : '';
+  const reserved = account === 'claude' && claudeReserved(quota) ? ', reserved for advisor and orchestrator' : '';
   return account === null ? null : `${account} ${quota[account].state}${credits}${reserved}`;
 }
 
@@ -146,14 +126,10 @@ export function formatSeatModes(seats: SeatsConfigV1, quota: SeatAccountQuotas):
   const { claude_saving_below_remaining: saving, claude_hyper_at_or_above_remaining: hyper } = seats.routing;
   const weekly = (account: AccountQuota): string => account.remaining === null ? 'weekly quota unavailable' : `${account.remaining}% left`;
   const bounds = { saving: ` < ${saving}%`, hyper: ` >= ${hyper}%`, normal: ` >= ${saving}% and < ${hyper}%`, unknown: '' }[quota.claude.mode];
-  const lines = [
+  return [
     `claude mode: ${quota.claude.mode} (${weekly(quota.claude)}${bounds})`,
     `codex mode: ${quota.chatgpt.mode} (${weekly(quota.chatgpt)})`,
-  ];
-  if (hasAgySeat(seats)) {
-    for (const account of AGY_QUOTA_ACCOUNTS) lines.push(`${account} weekly: ${weekly(quota[account])}`);
-  }
-  return lines.join('\n');
+  ].join('\n');
 }
 
 export type SeatRouteV1 =
@@ -169,7 +145,6 @@ export type SeatModelCheck = (id: SeatId, seat: SeatConfigV1) => string | null;
 export function selectSeatRoute(task: RoutingClass, seats: SeatsConfigV1, quota: SeatAccountQuotas, allow: (seat: SeatConfigV1) => boolean = () => true,
   modelBlock: SeatModelCheck = (_id, seat) => unavailablePiSeat(seat, seats.routing), overrides?: SeatOverridesV1): SeatRouteV1 {
   const reservedClaude = claudeReserved(quota);
-  const reservedAgy = agyReserved(quota);
   const ids = seats.routing[task];
   const hasClaude = ids.some(id => seats[id]!.runtime === 'claude');
   const hasNeon = ids.some(id => isNeonSeat(seats[id]!));
@@ -181,8 +156,7 @@ export function selectSeatRoute(task: RoutingClass, seats: SeatsConfigV1, quota:
     const account = seatAccount(seat);
     return modelBlock === null
       && seatState(id, seat, quota) !== 'exhausted'
-      && !(account === 'claude' && reservedClaude)
-      && !(account === 'agy_gemini' && reservedAgy);
+      && !(account === 'claude' && reservedClaude);
   };
   const available = candidates.filter(isAvailable);
   const reason = ({ id, seat, modelBlock }: typeof candidates[number]) => modelBlock ?? accountText(id, seat, quota);
@@ -202,7 +176,7 @@ export function selectSeatRoute(task: RoutingClass, seats: SeatsConfigV1, quota:
 }
 
 /**
- * A review seat waits while its account is exhausted and it is not on credits, while Claude or Google Ultra is
+ * A review seat waits while its account is exhausted and it is not on credits, while Claude is
  * reserved, or while the owner lists its Pi provider as unavailable.
  */
 function reviewSeatBlocked(id: SeatId, seat: SeatConfigV1, quota: SeatAccountQuotas, routing: SeatRoutingV1): boolean {
@@ -211,7 +185,6 @@ function reviewSeatBlocked(id: SeatId, seat: SeatConfigV1, quota: SeatAccountQuo
     || account !== null && (
       seatState(id, seat, quota) === 'exhausted'
       || account === 'claude' && claudeReserved(quota)
-      || account === 'agy_gemini' && agyReserved(quota)
     );
 }
 
@@ -251,7 +224,7 @@ function reviewSeatLine(id: 'reviewer', seats: SeatsConfigV1, quota: SeatAccount
 
 const EXPLORER_FIELD = 'seats.routing.low_quota_explorer.model';
 
-/** The saving threshold reserves Claude and Google Ultra; pace-based tight is only a display state. */
+/** The saving threshold reserves Claude; pace-based tight is only a display state. */
 export function formatSeatRoutes(seats: SeatsConfigV1, quota: SeatAccountQuotas, overrides?: SeatOverridesV1, enabledRuntimes?: readonly string[]): string {
   const reserved = claudeReserved(quota);
   const routeBlock: SeatModelCheck = (_id, seat) => disabledAgySeat(seat, enabledRuntimes) ?? unavailablePiSeat(seat, seats.routing);
@@ -262,11 +235,9 @@ export function formatSeatRoutes(seats: SeatsConfigV1, quota: SeatAccountQuotas,
   lines.push(effectiveGatekeeper(seats, quota, overrides).line);
   lines.push(reviewSeatLine('reviewer', seats, quota, overrides));
   const advisor = effectiveSeatConfig('advisor', seats, quota, overrides);
-  const agyAdvisor = isAgyAccount(seatAccount(advisor));
-  const advisorQuota = (agyAdvisor || overrides?.advisor !== undefined) ? accountSuffix('advisor', advisor, quota, overrides) : '';
+  const advisorQuota = (isAgyAccount(seatAccount(advisor)) || overrides?.advisor !== undefined) ? accountSuffix('advisor', advisor, quota, overrides) : '';
   const advisorBlock = disabledAgySeat(advisor, enabledRuntimes)
-    ?? unavailablePiSeat(advisor, seats.routing)
-    ?? (agyAdvisor && seatState('advisor', advisor, quota) === 'exhausted' ? accountText('advisor', advisor, quota) : null);
+    ?? unavailablePiSeat(advisor, seats.routing);
   lines.push(advisorBlock === null ? `advisor: advisor (${launchText('advisor', advisor, overrides)}${advisorQuota})` : `advisor: none (${advisorBlock})`);
   return lines.join('\n');
 }

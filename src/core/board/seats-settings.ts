@@ -149,8 +149,6 @@ export type SeatRoutingV1 = { readonly [task in RoutingClass]: readonly WorkerSe
   readonly claude_saving_below_remaining: number;
   /** Claude hyper mode (#2633): weekly remaining at or above this percent. Saving wins below its own threshold. */
   readonly claude_hyper_at_or_above_remaining: number;
-  /** Native agy saving floor: weekly `agy_gemini` remaining below this percent reserves quota for `advisor`. */
-  readonly agy_saving_below_remaining: number;
   /**
    * A window at or above this percent used is `exhausted` (#2909). The default is the reading's own
    * `DEFAULT_EXHAUSTED_AT_OR_ABOVE_USED`, so the quota classifier and the section keep one value. A
@@ -168,7 +166,7 @@ export type SeatRoutingV1 = { readonly [task in RoutingClass]: readonly WorkerSe
   readonly unavailable_pi_providers: readonly string[];
 };
 export const ROUTING_KEYS = [...ROUTING_CLASSES, 'claude_saving_below_remaining', 'claude_hyper_at_or_above_remaining',
-  'agy_saving_below_remaining', 'exhausted_at_or_above_used', 'codex_credit_mode', 'codex_credit_floor', 'low_quota_explorer', 'unavailable_pi_providers'] as const satisfies readonly (keyof SeatRoutingV1)[];
+  'exhausted_at_or_above_used', 'codex_credit_mode', 'codex_credit_floor', 'low_quota_explorer', 'unavailable_pi_providers'] as const satisfies readonly (keyof SeatRoutingV1)[];
 export type SeatsConfigV1 = { readonly [seat in Exclude<SeatId, OptionalSeatId>]: SeatConfigV1 } & {
   readonly [seat in OptionalSeatId]: SeatConfigV1 | null;
 } & {
@@ -244,7 +242,6 @@ const isAstraModelEntry = (runtime: SeatRuntime, model: string | null): boolean 
 const DEFAULT_ROUTING: SeatRoutingV1 = Object.freeze({
   claude_saving_below_remaining: 20,
   claude_hyper_at_or_above_remaining: 50,
-  agy_saving_below_remaining: 25,
   exhausted_at_or_above_used: DEFAULT_EXHAUSTED_AT_OR_ABOVE_USED,
   codex_credit_mode: 'off',
   codex_credit_floor: 0,
@@ -316,7 +313,6 @@ export const INTRODUCED_ROUTING_DEFAULTS = Object.freeze({
   codex_credit_mode: DEFAULT_SEATS_CONFIG.routing.codex_credit_mode,
   codex_credit_floor: DEFAULT_SEATS_CONFIG.routing.codex_credit_floor,
   claude_hyper_at_or_above_remaining: DEFAULT_SEATS_CONFIG.routing.claude_hyper_at_or_above_remaining,
-  agy_saving_below_remaining: DEFAULT_SEATS_CONFIG.routing.agy_saving_below_remaining,
   exhausted_at_or_above_used: DEFAULT_SEATS_CONFIG.routing.exhausted_at_or_above_used,
   unavailable_pi_providers: DEFAULT_SEATS_CONFIG.routing.unavailable_pi_providers,
 }) satisfies Partial<SeatRoutingV1>;
@@ -583,7 +579,6 @@ function decodeRouting(value: unknown, code: string): SeatRoutingV1 {
   })) as Pick<SeatRoutingV1, RoutingClass>;
   return { ...routes, claude_saving_below_remaining: percent(record.claude_saving_below_remaining),
     claude_hyper_at_or_above_remaining: percent(record.claude_hyper_at_or_above_remaining),
-    agy_saving_below_remaining: percent(record.agy_saving_below_remaining),
     exhausted_at_or_above_used: exhaustedAtOrAboveUsed,
     codex_credit_mode: CODEX_CREDIT_MODES.includes(record.codex_credit_mode as CodexCreditMode) ? record.codex_credit_mode as CodexCreditMode : invalid(code),
     codex_credit_floor: typeof record.codex_credit_floor === 'number' && Number.isFinite(record.codex_credit_floor) && record.codex_credit_floor >= 0
@@ -700,9 +695,15 @@ export function decodeSeatsConfig(value: unknown): SeatsConfigV1 {
   const routing = record.routing;
   if (typeof routing === 'object' && routing !== null && !Array.isArray(routing)) {
     if ('mode' in routing || 'hyper' in routing) throw new SeatsConfigMigrationRequiredError();
-    if ('codex_hyper_at_or_above_remaining' in routing) {
-      const { codex_hyper_at_or_above_remaining: retired, ...kept } = routing;
-      if (typeof retired !== 'number' || !Number.isFinite(retired) || retired < 0 || retired > 100) invalid(code);
+    const row = routing as Record<string, unknown>;
+    const retiredKeys = (['codex_hyper_at_or_above_remaining', 'agy_saving_below_remaining'] as const).filter(key => key in row);
+    if (retiredKeys.length > 0) {
+      const kept = { ...row };
+      for (const key of retiredKeys) {
+        const retired = kept[key];
+        if (typeof retired !== 'number' || !Number.isFinite(retired) || retired < 0 || retired > 100) invalid(code);
+        delete kept[key];
+      }
       decodeSeatsRecord({ ...record, routing: { ...INTRODUCED_ROUTING_DEFAULTS, ...kept } }, code);
       throw new SeatsConfigMigrationRequiredError();
     }

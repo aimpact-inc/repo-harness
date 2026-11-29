@@ -25,8 +25,8 @@ import {
 import { SeatsConfigMigrationRequiredError } from '../../core/board/seats-settings-migration';
 import { resolveCatalogRoute } from '../../core/board/model-catalog';
 import { AGY_MINIMUM_VERSION } from '../../core/board/seat-pool';
-import { agyReserved, claudeReserved, effectiveGatekeeper, effectiveSeatConfig, seatAccount, seatAccountQuotas, seatState, type SeatRouteV1 } from '../../core/board/seat-routing';
-import { AGY_QUOTA_ACCOUNTS, classifyQuotaReading, type QuotaAccount, type QuotaReading } from '../../core/board/quota';
+import { claudeReserved, effectiveGatekeeper, effectiveSeatConfig, seatAccount, seatAccountQuotas, seatState, type SeatRouteV1 } from '../../core/board/seat-routing';
+import { classifyQuotaReading, type QuotaAccount, type QuotaReading } from '../../core/board/quota';
 import { readClaudeQuota, readCodexQuota } from '../../effects/board/quota';
 import { version as PACKAGE_VERSION } from '../../../package.json';
 import { readGlobalConfiguration } from '../../effects/configuration/global-configuration';
@@ -50,7 +50,7 @@ export function plannedGatekeeper(route: SeatRouteV1): Exclude<SeatRouteV1, { id
  * account of the launched seat has no fresh weekly reading (missing, unreadable or stale capture), so its mode is unknown.
  */
 export async function quotaCheckedSeat(id: LaunchSeatId, seats: SeatsConfigV1, configured: SeatConfigV1, env: NodeJS.ProcessEnv,
-  ownerException: string | undefined, readAgy: () => Promise<QuotaReading[]>, overrides?: SeatOverridesV1): Promise<{
+  ownerException: string | undefined, overrides?: SeatOverridesV1): Promise<{
   readonly id: LaunchSeatId | 'gatekeeper-fallback'; readonly seat: SeatConfigV1; readonly modeKnown: boolean;
   /** The Claude mode that `effectiveSeatConfig` read for this launch (#3091). */
   readonly claudeSaving: boolean;
@@ -62,10 +62,6 @@ export async function quotaCheckedSeat(id: LaunchSeatId, seats: SeatsConfigV1, c
       done.add(account);
       if (account === 'claude') readings.push(readClaudeQuota(env));
       else if (account === 'chatgpt') readings.push(await readCodexQuota(env, PACKAGE_VERSION));
-      else if (AGY_QUOTA_ACCOUNTS.some(agyAccount => agyAccount === account)) {
-        for (const agyAccount of AGY_QUOTA_ACCOUNTS) done.add(agyAccount);
-        readings.push(...await readAgy());
-      }
     }
     return seatAccountQuotas(readings.map(reading => classifyQuotaReading(reading, Date.now(), seats.routing.exhausted_at_or_above_used)), seats.routing);
   };
@@ -85,15 +81,11 @@ export async function quotaCheckedSeat(id: LaunchSeatId, seats: SeatsConfigV1, c
   if (account !== null && seatState(launchedId, seat, quota) === 'exhausted') {
     throw new SeatsCommandError('seat_quota_exhausted', `The ${account} account is exhausted. Wait for quota before launching ${id}.${gatekeeper === null ? '' : ` Route ${gatekeeper.line}`}`);
   }
-  const reservedClaude = account === 'claude' && id !== 'advisor' && id !== 'orchestrator' && claudeReserved(quota);
-  const reservedAgy = account === 'agy_gemini' && id !== 'advisor' && !isCouncilSeat(id) && agyReserved(quota);
-  const reserved = reservedClaude || reservedAgy;
+  const reserved = account === 'claude' && id !== 'advisor' && id !== 'orchestrator' && claudeReserved(quota);
   if (reserved && ownerException === undefined) {
     throw new SeatsCommandError(
       'seat_quota_reserved',
-      reservedClaude
-        ? 'Claude is reserved for the advisor and the orchestrator. Use the quota routes, or pass --owner-exception <owner decision URL> for one launch.'
-        : 'Native Antigravity (agy_gemini) is reserved for the advisor below seats.routing.agy_saving_below_remaining. Use the quota routes, or pass --owner-exception <owner decision URL> for one launch.',
+      'Claude is reserved for the advisor and the orchestrator. Use the quota routes, or pass --owner-exception <owner decision URL> for one launch.',
     );
   }
   // The exception lifts only this refusal, so a launch without one has nothing to record.

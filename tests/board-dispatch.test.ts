@@ -16,7 +16,7 @@ import { run, withTempRepo } from './helpers/repo-fixture';
 const NORMAL: SeatAccountQuotas = {
   claude: { state: 'normal', remaining: 80, mode: 'normal' },
   chatgpt: { state: 'normal', remaining: 30, mode: 'normal', credits: 'off' },
-  agy_gemini: { state: 'unknown', remaining: null, mode: 'unknown' },
+  agy_gemini: { state: 'unknown', remaining: null },
   agy_other: { state: 'unknown', remaining: null },
   antigravity_acp: { state: 'unknown', remaining: null },
   gemini_app: { state: 'unknown', remaining: null },

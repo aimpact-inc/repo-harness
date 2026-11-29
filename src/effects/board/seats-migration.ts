@@ -43,7 +43,11 @@ function migrateSeatLayout(value: unknown): Record<string, unknown> | undefined 
     routing = { ...kept, claude_saving_below_remaining: DEFAULT_SEATS_CONFIG.routing.claude_saving_below_remaining };
   }
   if (typeof routing === 'object' && routing !== null && !Array.isArray(routing)) {
-    const { codex_hyper_at_or_above_remaining: _codexHyper, ...kept } = routing as Record<string, unknown>;
+    const {
+      codex_hyper_at_or_above_remaining: _codexHyper,
+      agy_saving_below_remaining: _agySaving,
+      ...kept
+    } = routing as Record<string, unknown>;
     routing = { ...INTRODUCED_ROUTING_DEFAULTS, ...kept };
   }
   const base = { ...introduced, 'worker-neon-deep': null, 'worker-light': null, ...stored };

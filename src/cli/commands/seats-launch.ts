@@ -15,7 +15,6 @@ import {
 } from '../../core/board/seats-settings';
 import { SeatsConfigMigrationRequiredError } from '../../core/board/seats-settings-migration';
 import { shownModel, type SeatRouteV1 } from '../../core/board/seat-routing';
-import { readAgyQuota } from '../../effects/board/quota';
 import { ClaudeAgentTypesError, claudeHostAgentTypes } from '../../effects/board/claude-agent-types';
 import { RepoHarnessRegistryStrictError } from '../../effects/repo-registry';
 import { HERDR_APP_NOT_SENT, HerdrCoreError, boardHostPorts, buildHerdrSeatPlacement, executeHerdrSeatPlacement, hcCallerSpace, hcLabelPairs, herdrAppSpaceTabs, recordPendingTabPlacement, seatLoginShell, withPendingTabPlacements, type HerdrAppTab } from '../../effects/terminal/herdr-core';
@@ -25,7 +24,7 @@ import { PiShellError, assertPiShell } from '../../effects/board/pi-shell';
 import { MANAGED_AGENTS } from '../../effects/terminal/task-role-profiles';
 import { CouncilConsultError } from '../../core/board/planner-consult';
 import { seatModelBlock, seatPoolHint, seatRuntimeBlock } from '../../core/board/seat-pool';
-import { collectSeatPoolProbes, magpieExtensionInstalled, resolveAgyInstallation, SeatsConfigurationError } from '../../effects/board/seats-configuration';
+import { collectSeatPoolProbes, magpieExtensionInstalled, SeatsConfigurationError } from '../../effects/board/seats-configuration';
 import { AntigravityHooksPathError } from '../../effects/host-config/gate';
 import { SeatsCommandError, checkOwnerException, panePrefix, seatId, seatLabels, selfLabelingArgv, type SeatLabelInput } from './seats-labels';
 import { checkAgyLaunchTarget, checkAgySeatConfig, checkedAgyRuntime, configuredSeats, installedPiExtension, plannedGatekeeper, quotaCheckedSeat } from './seats-runtime';
@@ -79,23 +78,13 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
     const reason = seatRuntimeBlock(runtimeSeat, initialCandidate.runtime, probes);
     if (reason !== null) unavailable(runtimeSeat, reason);
   }
-  let agyInstallation: ReturnType<typeof resolveAgyInstallation> | undefined;
-  const readAgy = () => {
-    agyInstallation ??= agyProbe === undefined ? resolveAgyInstallation(env) : Promise.resolve(agyProbe.installation);
-    return readAgyQuota(env, agyInstallation);
-  };
   // A planned gatekeeper route reserves no Claude seat while Claude is saving or exhausted.
   const { id: effectiveId, seat: effective, modeKnown, claudeSaving } = plannedSeat !== null
     ? { id: runtimeSeat, seat: plannedSeat.seat, modeKnown: true, claudeSaving: false }
-    : await quotaCheckedSeat(id, seats, configured, env, labels.ownerException, readAgy, overrides);
+    : await quotaCheckedSeat(id, seats, configured, env, labels.ownerException, overrides);
   if (effective.runtime === 'agy') {
     if (prepareFleet) {
-      if (agyProbe === undefined) {
-        const installation = await agyInstallation?.catch(() => undefined);
-        const probeEnv = installation?.kind === 'available' && installation.via === 'executable'
-          ? { ...env, OAR_ANTIGRAVITY_BIN: installation.command } : env;
-        agyProbe = checkedAgyRuntime(effectiveId, config, effective, probeEnv);
-      }
+      agyProbe ??= checkedAgyRuntime(effectiveId, config, effective, env);
       checkAgyLaunchTarget(effectiveId, effective, agyProbe.models, env, cwd);
     } else {
       checkAgySeatConfig(effectiveId, config, effective);

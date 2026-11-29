@@ -201,7 +201,7 @@ function nativeGatekeeperRoute() {
   const quotas = seatAccountQuotas([], seats.routing);
   return effectiveGatekeeper(seats, { ...quotas,
     chatgpt: { ...quotas.chatgpt, state: 'exhausted', remaining: 0 },
-    agy_gemini: { state: 'normal', remaining: 90, mode: 'normal' },
+    agy_gemini: { state: 'unknown', remaining: null },
   });
 }
 

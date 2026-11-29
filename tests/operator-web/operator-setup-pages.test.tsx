@@ -354,7 +354,7 @@ describe('Agents page quota section', () => {
   test('busy: each account shows its state and windows, and ChatGPT shows its plan and credits', async () => {
     await mount('#agents', props(readySetup(NOW), { readQuota: async () => ({ state: 'ok', settings: busyQuota(NOW) }) }));
     expect(all('[data-quota-account]').map(row => [row.getAttribute('data-quota-account'), row.getAttribute('data-quota-attention')]))
-      .toEqual([['claude', 'true'], ['chatgpt', 'false'], ['agy_gemini', 'false'], ['agy_other', 'true']]);
+      .toEqual([['claude', 'true'], ['chatgpt', 'false'], ['agy_gemini', 'true'], ['agy_other', 'true']]);
     expect(account('claude').querySelector('[data-quota-state]')!.getAttribute('data-quota-state')).toBe('tight');
     expect(account('claude').querySelector('[data-quota-state]')!.className).toContain('text-kumo-warning');
     expect(inAccount('claude', '[data-quota-window="seven_day"] [data-quota-used]')).toBe('88% used');
@@ -368,10 +368,12 @@ describe('Agents page quota section', () => {
     expect(inAccount('chatgpt', '[data-quota-codex]')).toBe('Plan plus · Credits 12.50');
     expect(account('chatgpt').querySelector('[data-quota-reason]')).toBeNull();
     expect(account('agy_gemini').textContent).toContain('Antigravity Gemini');
-    expect(inAccount('agy_gemini', '[data-quota-window="5h"] [data-quota-used]')).toBe('10% used');
-    expect(inAccount('agy_gemini', '[data-quota-window="weekly"] [data-quota-used]')).toBe('38% used');
+    expect(account('agy_gemini').querySelector('[data-quota-state]')!.getAttribute('data-quota-state')).toBe('unknown');
+    expect(inAccount('agy_gemini', '[data-quota-reason]')).toBe('Antigravity quota is in-app only; third-party usage polling is unsupported.');
+    expect(account('agy_gemini').querySelector('[data-quota-window]')).toBeNull();
     expect(account('agy_other').textContent).toContain('Antigravity Claude and GPT');
-    expect(account('agy_other').querySelector('[data-quota-state]')!.getAttribute('data-quota-state')).toBe('exhausted');
+    expect(account('agy_other').querySelector('[data-quota-state]')!.getAttribute('data-quota-state')).toBe('unknown');
+    expect(inAccount('agy_other', '[data-quota-reason]')).toBe('Antigravity quota is in-app only; third-party usage polling is unsupported.');
     expect(account('agy_other').querySelector('[data-quota-codex]')).toBeNull();
   });
 

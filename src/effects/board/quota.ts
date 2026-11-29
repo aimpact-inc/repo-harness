@@ -1,4 +1,3 @@
-import type { AccountUsageSnapshot, InstallationSnapshot } from '@botiverse/oar/browser';
 import { execFile, spawn } from 'node:child_process';
 import { retryWindowsSharingRace } from '../atomic-append';
 import { randomUUID } from 'node:crypto';
@@ -8,39 +7,40 @@ import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { version as PACKAGE_VERSION } from '../../../package.json';
 import {
+  AGY_QUOTA_UNAVAILABLE_REASON,
   buildQuotaReport,
   CLAUDE_QUOTA_CAPTURE_PATH,
   decodeClaudeQuotaCapture,
   decodeCodexRateLimitsResult,
   decodeMagpieCodexQuota,
-  projectAgyQuota,
-  unknownAgyQuota,
   unknownQuotaReading,
   type ClaudeQuotaCapture,
   type CodexCreditRouting,
   type QuotaReading,
   type QuotaReport,
 } from '../../core/board/quota';
-import { hasAgySeat, seatAccount } from '../../core/board/seat-routing';
+import { seatAccount } from '../../core/board/seat-routing';
 import { SEAT_IDS } from '../../core/board/seats-settings';
-import { readSeatsConfiguration, resolveAgyInstallation } from './seats-configuration';
+import { readSeatsConfiguration } from './seats-configuration';
 
 const CODEX_READ_TIMEOUT_MS = 20_000;
 const MAGPIE_READ_TIMEOUT_MS = 15_000;
-const AGY_READ_TIMEOUT_MS = 20_000;
 
 /**
- * Classify the provider readings at the caller's exhaustion line. The configured seats decide whether to query agy.
+ * Classify the provider readings at the caller's exhaustion line.
  */
 export async function readQuotaReport(env: NodeJS.ProcessEnv, exhaustedAtOrAboveUsed: number): Promise<QuotaReport> {
   const { seats } = readSeatsConfiguration(env);
   const claude = readClaudeQuota(env);
-  const [codex, agy] = await Promise.all([
-    readCodexQuota(env, PACKAGE_VERSION, CODEX_READ_TIMEOUT_MS, seats.routing),
-    hasAgySeat(seats) ? readAgyQuota(env) : [],
-  ]);
-  const readings = [claude, codex, ...agy];
+  const codex = await readCodexQuota(env, PACKAGE_VERSION, CODEX_READ_TIMEOUT_MS, seats.routing);
+  const readings = [claude, codex];
   const accounts = new Set(SEAT_IDS.flatMap(id => seats[id] === null ? [] : [seatAccount(seats[id])]));
+  if (accounts.has('agy_gemini')) {
+    readings.push(unknownQuotaReading('agy_gemini', AGY_QUOTA_UNAVAILABLE_REASON));
+  }
+  if (accounts.has('agy_other')) {
+    readings.push(unknownQuotaReading('agy_other', AGY_QUOTA_UNAVAILABLE_REASON));
+  }
   if (accounts.has('antigravity_acp')) {
     readings.push(unknownQuotaReading('antigravity_acp', 'Pi provider quota is in-process only. Use /antigravity-acp quota in Pi.'));
   }
@@ -48,32 +48,6 @@ export async function readQuotaReport(env: NodeJS.ProcessEnv, exhaustedAtOrAbove
     readings.push(unknownQuotaReading('gemini_app', 'no Gemini App quota reader'));
   }
   return buildQuotaReport(readings, Date.now(), exhaustedAtOrAboveUsed);
-}
-
-/** Discard OAR account identity at the boundary. Only model-group quota windows leave it. */
-export function decodeAgyQuota(snapshot: AccountUsageSnapshot, observedAt: string): QuotaReading[] {
-  if (snapshot.kind === 'reauth_required') return unknownAgyQuota('agy is signed out');
-  if (snapshot.kind !== 'available') return unknownAgyQuota('agy account quota is unavailable');
-  return projectAgyQuota(snapshot.windows, observedAt);
-}
-
-/** Read both model groups through agy's own sign-in. */
-export async function readAgyQuota(env: NodeJS.ProcessEnv, verified?: Promise<InstallationSnapshot>): Promise<QuotaReading[]> {
-  try {
-    const installation = await (verified ?? resolveAgyInstallation(env));
-    if (installation.kind === 'not_found') return unknownAgyQuota('agy not installed');
-    if (installation.kind !== 'available' || installation.via !== 'executable') return unknownAgyQuota('agy installation is unsupported');
-    const { antigravityRuntime } = await import('@botiverse/oar/runtimes/antigravity');
-    const environment = Object.fromEntries(Object.entries(env).map(([key, value]) => [key, value ?? null] as const));
-    const options = { env: environment, timeoutMs: AGY_READ_TIMEOUT_MS, allowPrintMode: true };
-    return decodeAgyQuota(await antigravityRuntime.accountUsage(installation, options), new Date().toISOString());
-  } catch (error) {
-    // Use fixed reasons. An executable or library error can include private text.
-    const message = error instanceof Error ? error.message : '';
-    if (message === 'Antigravity account usage timed out') return unknownAgyQuota('agy quota read timed out after 20 s');
-    if (message === 'Antigravity account usage: agy -p /usage failed (exit 2)') return unknownAgyQuota('agy /usage exited 2 without account quota');
-    return unknownAgyQuota('agy quota reader failed');
-  }
 }
 
 function claudeCapturePath(env: NodeJS.ProcessEnv): string {

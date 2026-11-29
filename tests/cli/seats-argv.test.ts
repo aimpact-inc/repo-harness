@@ -173,10 +173,11 @@ test.each([
 });
 
 type AgyFixture = {
-  home: string; cwd: string; agy: string; hooks: string; bundle: string; tab: string; env: NodeJS.ProcessEnv;
+  home: string; cwd: string; agy: string; agyLog: string; hooks: string; bundle: string; tab: string; env: NodeJS.ProcessEnv;
   run: (args: string[], extra?: Record<string, string>) => ReturnType<typeof run>;
   configure: (advisor?: unknown, enabled?: boolean, overrides?: Record<string, unknown>) => void;
-  catalog: (models: AgyCatalogFixture, version?: string, quota?: { gemini: number; other: number }) => void;
+  catalog: (models: AgyCatalogFixture, version?: string) => void;
+  agyInvocations: () => string[][];
 };
 
 function withAgySeat(callback: (fixture: AgyFixture) => void) {
@@ -198,22 +199,15 @@ function withAgySeat(callback: (fixture: AgyFixture) => void) {
     };
     configure();
     const agy = join(bin, "agy");
-    const catalog = (models: AgyCatalogFixture, version?: string, quota?: { gemini: number; other: number }) => {
-      const quotaScript = `
-if (command === 'models') process.exit(0);
-const quota = ${JSON.stringify(quota)};
-if (command === '-p' && process.argv[3] === '/usage' && quota) {
-  const bucket = (window, remaining_fraction, hours) => ({ window, remaining_fraction,
-    reset_time: new Date(Date.now() + hours * 3600000).toISOString() });
-  const group = (name, remaining) => ({ name, buckets: [bucket('weekly', remaining, 84), bucket('5h', 0.90, 2)] });
-  const groups = [group('Gemini Models', quota.gemini), group('Claude and GPT models', quota.other)];
-  console.log(JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: { groups } } }));
-  process.exit(0);
-}
-process.exit(93);
-`;
-      writeFileSync(agy, `#!${process.execPath}\n${agyCatalogScript(models, version, quotaScript)}`, { mode: 0o755 });
+    const agyLog = join(home, "agy-calls.jsonl");
+    const catalog = (models: AgyCatalogFixture, version?: string) => {
+      const logPrefix = `require('node:fs').appendFileSync(${JSON.stringify(agyLog)}, JSON.stringify(process.argv.slice(2)) + '\\n');\n`;
+      const extraScript = `if (command === 'models') process.exit(0);\nprocess.exit(93);\n`;
+      writeFileSync(agy, `#!${process.execPath}\n${logPrefix}${agyCatalogScript(models, version, extraScript)}`, { mode: 0o755 });
     };
+    const agyInvocations = () => existsSync(agyLog)
+      ? readFileSync(agyLog, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line) as string[])
+      : [];
     catalog([
       { id: "gemini-4-neon", efforts: ["high"] },
       { id: "gemini-4-carbon", efforts: ["high"] },
@@ -234,7 +228,7 @@ console.log(JSON.stringify({ tab: 'tb1', terminal: 't9', args }));
       const result = spawnSync(process.execPath, [CLI, "seats", ...args], { cwd, env: { ...setup, ...extra }, encoding: "utf8", timeout: 40_000 });
       return { status: result.status, stdout: result.stdout, stderr: result.stderr };
     };
-    callback({ home, cwd, agy, hooks, bundle, tab, env: setup, run, configure, catalog });
+    callback({ home, cwd, agy, agyLog, hooks, bundle, tab, env: setup, run, configure, catalog, agyInvocations });
   }));
 }
 
@@ -434,7 +428,7 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
       case "unsupported": f.catalog([], "1.4.9"); error = "seat_runtime_unsupported"; break;
       case "signed out":
         f.configure({ ...AGY_ADVISOR, model: "private-free-id" });
-        f.catalog("signed_out", undefined, { gemini: 0.01, other: 0.60 });
+        f.catalog("signed_out");
         error = "seat_runtime_signed_out";
         break;
       case "unknown": f.catalog("malformed"); error = "seat_runtime_unknown"; break;
@@ -521,25 +515,28 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
     expect(existsSync(f.tab)).toBe(false);
   }));
 
-  test("agy advisor checks the quota-selected model in its native catalog", withAgySeat(f => {
+  test("native agy Carbon advisor preserves its configured model and makes zero -p / /usage / /credits calls during argv and launch", withAgySeat(f => {
     f.configure({ ...AGY_ADVISOR, model: "gemini-4-carbon-xhigh", effort: "xhigh" });
+    const neonOnly = [{ id: "gemini-4-neon", efforts: ["high"] }];
     const carbon = [{ id: "gemini-4-carbon", efforts: ["xhigh"] }];
-    const neon = [{ id: "gemini-4-neon", efforts: ["high"] }];
-    f.catalog(carbon, undefined, { gemini: 0.49, other: 0.60 });
+    f.catalog(neonOnly);
     const missing = f.run(["argv", "advisor", "--json"]);
     expect([missing.status, JSON.parse(missing.stderr).error]).toEqual([1, "seat_model_unavailable"]);
-    f.catalog(neon, undefined, { gemini: 0.49, other: 0.60 });
-    const downgraded = f.run(["argv", "advisor", "--json"]);
-    expect(downgraded.status, downgraded.stderr).toBe(0);
-    const args = JSON.parse(downgraded.stdout).argv;
-    expect(args[args.indexOf("--model") + 1]).toBe("gemini-4-neon-high");
-    expect(args).not.toContain("--effort");
-    f.catalog(carbon, undefined, { gemini: 0.50, other: 0.60 });
+    f.catalog(carbon);
     const unchanged = f.run(["argv", "advisor", "--json"]);
     expect(unchanged.status, unchanged.stderr).toBe(0);
     const configured = JSON.parse(unchanged.stdout).argv;
     expect(configured[configured.indexOf("--model") + 1]).toBe("gemini-4-carbon-xhigh");
     expect(configured[configured.indexOf("--effort") + 1]).toBe("xhigh");
+    const launched = f.run(agyTabArgs(f.cwd));
+    expect(launched.status, launched.stderr).toBe(0);
+    const calls = f.agyInvocations();
+    expect(calls.length).toBeGreaterThan(0);
+    for (const argv of calls) {
+      expect(argv).not.toContain("-p");
+      expect(argv).not.toContain("/usage");
+      expect(argv).not.toContain("/credits");
+    }
   }));
 
   test('worker-neon-deep launches the native Neon xhigh preset', withAgySeat(f => {
@@ -552,13 +549,23 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
     expect(argv[argv.indexOf('--model') + 1]).toBe('gemini-4-neon-xhigh');
   }));
 
-  test("native agy worker without Gemini uses the agy_other account before launch", withAgySeat(f => {
+  test("native agy non-Gemini worker launches without quota polling and refuses --owner-exception", withAgySeat(f => {
     const model = "claude-opus-5-5-high";
+    git(f.cwd, "remote", "add", "origin", "https://github.com/o/r.git");
     f.configure(AGY_ADVISOR, true, { worker: { ...AGY_WORKER, model } });
-    f.catalog([model], undefined, { gemini: 0.60, other: 0.01 });
-    const refused = f.run(["argv", "worker", "--json"]);
-    expect([refused.status, JSON.parse(refused.stderr).error]).toEqual([1, "seat_quota_exhausted"]);
-    expect(JSON.parse(refused.stderr).message).toContain("agy_other");
+    f.catalog([model]);
+    const ok = f.run(["argv", "worker", "--json"]);
+    expect(ok.status, ok.stderr).toBe(0);
+    const args = JSON.parse(ok.stdout).argv;
+    expect(args[args.indexOf("--model") + 1]).toBe(model);
+    const refused = f.run(["argv", "worker", "--repository-id", "1186405141", "--issue", "3702", "--owner-exception", "https://github.com/o/r/issues/1#issuecomment-1", "--json"]);
+    expect(refused.status).toBe(1);
+    expect(JSON.parse(refused.stderr)).toMatchObject({ error: "owner_exception_invalid", message: expect.stringContaining("has no quota reservation to lift") });
+    for (const argv of f.agyInvocations()) {
+      expect(argv).not.toContain("-p");
+      expect(argv).not.toContain("/usage");
+      expect(argv).not.toContain("/credits");
+    }
   }));
 
   test("agy refuses an explicit effort outside the listed model's menu before writing a profile or opening a pane", withAgySeat(f => {
@@ -573,20 +580,27 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
   }));
 
   test.each(["explicit override with a different agy on PATH", "official install outside PATH"] as const)(
-    "agy quota and launch use the same executable for %s", (branch) => withAgySeat(f => {
+    "agy catalog check and launch use the same executable for %s", (branch) => withAgySeat(f => {
       const model = "claude-opus-5-5-high";
       f.configure(AGY_ADVISOR, true, { worker: { ...AGY_WORKER, model } });
       const explicit = branch.startsWith("explicit");
       const installation = join(f.home, explicit ? "override" : ".local/bin", "agy");
       mkdirSync(dirname(installation), { recursive: true });
-      f.catalog([model], undefined, { gemini: 0.60, other: 0.01 });
+      f.catalog([model]);
       writeFileSync(installation, readFileSync(f.agy), { mode: 0o755 });
-      if (explicit) f.catalog([model], undefined, { gemini: 0.60, other: 0.60 });
+      if (explicit) f.catalog(["gemini-4-neon"]);
       else rmSync(f.agy);
       const env: Record<string, string> = explicit ? { OAR_ANTIGRAVITY_BIN: installation } : {};
-      const refused = f.run(["argv", "worker", "--json"], env);
-      expect(refused.status, refused.stdout || refused.stderr).toBe(1);
-      expect(JSON.parse(refused.stderr)).toMatchObject({ error: "seat_quota_exhausted", message: expect.stringContaining("agy_other") });
+      const ok = f.run(["argv", "worker", "--json"], env);
+      expect(ok.status, ok.stderr).toBe(0);
+      const args = JSON.parse(ok.stdout).argv as string[];
+      expect(args).toContain(installation);
+      expect(args[args.indexOf("--model") + 1]).toBe(model);
+      for (const argv of f.agyInvocations()) {
+        expect(argv).not.toContain("-p");
+        expect(argv).not.toContain("/usage");
+        expect(argv).not.toContain("/credits");
+      }
     })(),
   );
 

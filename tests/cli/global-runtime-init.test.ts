@@ -123,7 +123,7 @@ test('update removes stored routing mode and hyper values once, keeps a null wor
   try {
     mkdirSync(join(home, '.repo-harness'));
     const path = join(home, '.repo-harness', 'config.json');
-    const { claude_saving_below_remaining: _claude, claude_hyper_at_or_above_remaining: _claudeHyper, agy_saving_below_remaining: _agy, exhausted_at_or_above_used: _exhausted, codex_credit_mode: _mode, codex_credit_floor: _floor, unavailable_pi_providers: _unavailable, ...routes } = DEFAULT_SEATS_CONFIG.routing;
+    const { claude_saving_below_remaining: _claude, claude_hyper_at_or_above_remaining: _claudeHyper, exhausted_at_or_above_used: _exhausted, codex_credit_mode: _mode, codex_credit_floor: _floor, unavailable_pi_providers: _unavailable, ...routes } = DEFAULT_SEATS_CONFIG.routing;
     const seats = { ...DEFAULT_SEATS_CONFIG, 'worker-light': null,
       routing: { ...routes, important_fast: ['worker-opus', 'worker-neon', 'worker'] as const, simple_fast: ['worker'] as const,
         mode: 'hyper', hyper: { claude: { model: 'opus', effort: 'high' }, advisor: { model: 'opus', effort: 'max' }, codex: { model: 'gpt-6-astra', effort: 'high' } } } };
@@ -174,7 +174,6 @@ test('update renames retired seats, remaps routing, strips disallowed fleet role
     const path = join(directory, 'config.json');
     const env = { HOME: home };
     const { council: _council, 'worker-opus': workerOpus, 'worker-neon': workerNeon, 'worker-neon-deep': _deep, routing, ...rest } = PI_ACP_SEATS;
-    const { agy_saving_below_remaining: _agy, ...legacyRouting } = routing;
     const legacySeats = {
       ...rest,
       planner: { runtime: 'claude', model: 'opus', advisor_model: null, effort: 'high', tools: ['net', 'read', 'shell'], fleet: ['deep-reasoner', 'explorer'] },
@@ -184,7 +183,7 @@ test('update renames retired seats, remaps routing, strips disallowed fleet role
       advisor: { ...rest.advisor, runtime: 'claude', model: 'sonnet', fleet: ['deep-reasoner', 'explorer'] },
       'worker-light': { ...rest['worker-light']!, fleet: ['explorer'] },
       routing: {
-        ...legacyRouting,
+        ...routing,
         important_deep: ['worker-important', 'worker-important-fast', 'worker-deep'],
         important_fast: ['worker-important', 'worker-important-fast', 'worker', 'worker-light'],
         simple_deep: ['worker-important-fast', 'worker-deep'],
@@ -231,7 +230,7 @@ test('update renames retired seats, remaps routing, strips disallowed fleet role
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
-test('update removes the Codex hyper threshold once, preserves other settings, and refuses malformed sections without writing', () => {
+test('update removes retired Codex hyper and agy saving thresholds once, preserves other settings, and refuses malformed sections without writing', () => {
   const home = mkdtempSync(join(tmpdir(), 'codex-hyper-migration-'));
   try {
     mkdirSync(join(home, '.repo-harness'));
@@ -240,21 +239,30 @@ test('update removes the Codex hyper threshold once, preserves other settings, a
       advisor: { ...DEFAULT_SEATS_CONFIG.advisor, runtime: 'pi', model: 'magpie/codex/gpt-6-astra', effort: null },
       routing: { ...DEFAULT_SEATS_CONFIG.routing, claude_saving_below_remaining: 30 } };
     for (const threshold of [0, 50, 100]) {
-      const stored = { ...seats, routing: { ...seats.routing, codex_hyper_at_or_above_remaining: threshold } };
-      expect(() => decodeSeatsConfig(stored)).toThrow(expect.objectContaining({ code: 'seats_config_migration_required' }));
-      writeFileSync(path, JSON.stringify({ seats: stored, security: { mode: 'strict' } }));
-      expect(migrateSeatsConfiguration({ HOME: home })).toBe(true);
-      const migrated = readFileSync(path, 'utf8');
-      expect(JSON.parse(migrated)).toEqual({ seats, security: { mode: 'strict' } });
-      expect(migrateSeatsConfiguration({ HOME: home })).toBe(false);
-      expect(readFileSync(path, 'utf8')).toBe(migrated);
+      for (const legacy of [
+        { codex_hyper_at_or_above_remaining: threshold },
+        { agy_saving_below_remaining: threshold },
+        { codex_hyper_at_or_above_remaining: threshold, agy_saving_below_remaining: 25 },
+      ]) {
+        const stored = { ...seats, routing: { ...seats.routing, ...legacy } };
+        expect(() => decodeSeatsConfig(stored)).toThrow(expect.objectContaining({ code: 'seats_config_migration_required' }));
+        writeFileSync(path, JSON.stringify({ seats: stored, security: { mode: 'strict' } }));
+        expect(migrateSeatsConfiguration({ HOME: home })).toBe(true);
+        const migrated = readFileSync(path, 'utf8');
+        expect(JSON.parse(migrated)).toEqual({ seats, security: { mode: 'strict' } });
+        expect(migrateSeatsConfiguration({ HOME: home })).toBe(false);
+        expect(readFileSync(path, 'utf8')).toBe(migrated);
+      }
     }
     for (const routing of [
       ...[-1, 101, null, '50'].map(value => ({ ...seats.routing, codex_hyper_at_or_above_remaining: value })),
-      { ...seats.routing, codex_hyper_at_or_above_remaining: 50, extra: true },
+      ...[-1, 101, null, '25'].map(value => ({ ...seats.routing, agy_saving_below_remaining: value })),
+      { ...seats.routing, codex_hyper_at_or_above_remaining: 50, agy_saving_below_remaining: '25' },
+      { ...seats.routing, agy_saving_below_remaining: 25, extra: true },
       { ...seats.routing, codex_hyper_at_or_above_remaining: 50, claude_saving_below_remaining: -1 },
     ]) {
       const original = JSON.stringify({ seats: { ...seats, routing } });
+      expect(() => decodeSeatsConfig({ ...seats, routing })).toThrow('seats_config_invalid');
       writeFileSync(path, original);
       expect(() => migrateSeatsConfiguration({ HOME: home })).toThrow('seats_config_invalid');
       expect(readFileSync(path, 'utf8')).toBe(original);
@@ -363,7 +371,7 @@ test('update keeps one exact configuration backup for both migrations, skips unc
   const timestamp = '2026-11-17T00:00:00.000Z';
   const clock = spyOn(Date.prototype, 'toISOString').mockReturnValue(timestamp);
   try {
-    for (const kind of ['both', 'threshold-only', 'brain-only', 'unchanged', 'backup-failure'] as const) {
+    for (const kind of ['both', 'threshold-only', 'brain-only', 'unchanged', 'backup-failure', 'malformed-agy-threshold'] as const) {
       const home = mkdtempSync(join(tmpdir(), 'update-config-backup-'));
       try {
         const directory = join(home, '.repo-harness');
@@ -371,24 +379,29 @@ test('update keeps one exact configuration backup for both migrations, skips unc
         const path = join(directory, 'config.json');
         const backup = `${path}.bak-${timestamp.replace(/[:.]/g, '-')}-update`;
         const routing = kind === 'brain-only' || kind === 'unchanged' ? PI_ACP_SEATS.routing
-          : { ...PI_ACP_SEATS.routing, codex_hyper_at_or_above_remaining: 70 };
+          : kind === 'malformed-agy-threshold' ? { ...PI_ACP_SEATS.routing, agy_saving_below_remaining: '25' }
+          : { ...PI_ACP_SEATS.routing, codex_hyper_at_or_above_remaining: 70, agy_saving_below_remaining: 25 };
         const seats = kind === 'both' || kind === 'backup-failure'
           ? { ...PI_ACP_SEATS, routing, 'gatekeeper-fallback': undefined } : { ...PI_ACP_SEATS, routing };
         const advisor = kind === 'both' ? { ...seats.advisor, model: 'magpie/agy-cli/gemini-4-neon' } : seats.advisor;
         const override = { runtime: 'pi', effort: 'medium', authorized_at: '2026-11-17T00:00:00.000Z', instruction: 'Use Carbon' };
         const original = Buffer.from(`${JSON.stringify({ seats: { ...seats, advisor },
           ...(kind === 'both' ? { seat_overrides: { advisor: { ...override, model: 'magpie/agy-cli/gemini-4-carbon' } } } : {}),
-          ...(kind === 'unchanged' || kind === 'threshold-only' ? {} : { brainRoot: '/old-vault' }), custom: '雪',
+          ...(kind === 'unchanged' || kind === 'threshold-only' || kind === 'malformed-agy-threshold' ? {} : { brainRoot: '/old-vault' }), custom: '雪',
         }, null, 4)}\r\n`);
         writeFileSync(path, original);
+        if (kind === 'malformed-agy-threshold') {
+          expect(() => decodeSeatsConfig(JSON.parse(original.toString('utf8')).seats)).toThrow('seats_config_invalid');
+        }
         if (kind === 'backup-failure') mkdirSync(backup);
         const bun = join(home, 'bun');
         writeExecutable(home, bun, '#!/bin/bash\nif [[ "$1" == "--version" ]]; then echo 1.4.0; fi\nexit 0\n');
-        const result = runGlobalRuntimeSetup({
+        const runUpdate = () => runGlobalRuntimeSetup({
           sourceRoot: ROOT, cwd: home, plugins: [], updateMode: true, installCli: false,
           syncSkill: false, hostAdapters: false, externalSkills: false, codegraph: false,
           env: { ...sanitizedChildEnv(home), HOME: home, REPO_HARNESS_HOME: directory, BUN_INSTALL: join(home, '.bun'), REPO_HARNESS_BUN_EXECUTABLE: bun },
         });
+        const result = runUpdate();
         const backups = readdirSync(directory).filter(name => name.startsWith('config.json.bak-'));
         if (kind === 'backup-failure') {
           expect(result.exitCode).toBe(1);
@@ -397,6 +410,13 @@ test('update keeps one exact configuration backup for both migrations, skips unc
           expect(result.steps.at(-1)?.detail).toContain('retry');
           expect(readFileSync(path)).toEqual(original);
           expect(lstatSync(backup).isDirectory()).toBe(true);
+          continue;
+        }
+        if (kind === 'malformed-agy-threshold') {
+          expect(result.exitCode).toBe(1);
+          expect(result.steps.at(-1)).toMatchObject({ step: 'migrate seats configuration', status: 'failed', detail: 'seats_config_invalid' });
+          expect(readFileSync(path)).toEqual(original);
+          expect(backups).toEqual([]);
           continue;
         }
         expect(result.steps.find(step => step.step === 'migrate seats configuration')?.status, result.stdout).toBe(kind === 'both' || kind === 'threshold-only' ? 'ok' : 'skipped');
@@ -409,6 +429,14 @@ test('update keeps one exact configuration backup for both migrations, skips unc
           expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ seats: PI_ACP_SEATS, custom: '雪',
             ...(kind === 'both' ? { seat_overrides: { advisor: { ...override, model: 'antigravity-acp/gemini-4-carbon' } } } : {}),
           });
+          if (kind === 'threshold-only') {
+            const migratedBytes = readFileSync(path);
+            const rerun = runUpdate();
+            expect(rerun.exitCode, rerun.stdout).toBe(0);
+            expect(rerun.steps.find(step => step.step === 'migrate seats configuration')?.status).toBe('skipped');
+            expect(readFileSync(path)).toEqual(migratedBytes);
+            expect(readdirSync(directory).filter(name => name.startsWith('config.json.bak-'))).toEqual(backups);
+          }
         }
       } finally { rmSync(home, { recursive: true, force: true }); }
     }
