@@ -1,4 +1,7 @@
 export const en = {
+  'skills.tier.hard-dependency': 'Hard dependency',
+  'skills.tier.optional': 'Optional',
+  'setup.skills.unknownTier': 'Tier unavailable',
   'setup.skills.title': 'State on each host',
   'setup.skills.skill': 'Skill',
   'setup.skills.summary': 'Summary',
@@ -9,7 +12,7 @@ export const en = {
   'setup.skills.check': 'Skill projection check',
   'setup.skills.repair': 'Installs repo-harness skills again with the recorded plugin selection: {selection}.',
   'setup.skills.noLedger': 'No install ledger, so rh update cannot run. The skill projection check gives the install command.',
-  'setup.skills.selectionAll': 'all plugins',
+  'setup.skills.selectionAll': 'hard-dependency plugins',
   'setup.skills.selectionCore': 'core only',
   'setup.skills.other': 'Other skills in host skill roots',
   'setup.skills.otherNote': 'Not managed by repo-harness. Shown read only.',
@@ -32,6 +35,9 @@ export const en = {
 } as const;
 
 export const zh: Readonly<Record<keyof typeof en, string>> = {
+  'skills.tier.hard-dependency': '硬依赖',
+  'skills.tier.optional': '可选',
+  'setup.skills.unknownTier': '层级未知',
   'setup.skills.title': '各宿主状态',
   'setup.skills.skill': 'Skill',
   'setup.skills.summary': '说明',
@@ -42,7 +48,7 @@ export const zh: Readonly<Record<keyof typeof en, string>> = {
   'setup.skills.check': 'Skill 投影检查',
   'setup.skills.repair': '按已记录的插件选择重新安装 repo-harness skill：{selection}。',
   'setup.skills.noLedger': '没有安装账本，rh update 不能运行。安装命令见 Skill 投影检查。',
-  'setup.skills.selectionAll': '全部插件',
+  'setup.skills.selectionAll': '硬依赖插件',
   'setup.skills.selectionCore': '仅核心',
   'setup.skills.other': '宿主 skill 目录里的其他 skill',
   'setup.skills.otherNote': '不归 repo-harness 管理，只读显示。',

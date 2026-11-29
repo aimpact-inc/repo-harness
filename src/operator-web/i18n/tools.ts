@@ -1,5 +1,6 @@
 export const en = {
   'tools.group.skill': 'Recommended skills',
+  'tools.skills.emptyTier': 'No skills in this group.',
   'tools.group.cli': 'Recommended CLIs',
   'tools.author': 'Author',
   'tools.tags': 'Tags',
@@ -34,6 +35,7 @@ export const en = {
 
 export const zh: Readonly<Record<keyof typeof en, string>> = {
   'tools.group.skill': '推荐 Skills',
+  'tools.skills.emptyTier': '此组没有 skill。',
   'tools.group.cli': '推荐 CLI',
   'tools.author': '作者',
   'tools.tags': '标签',

@@ -480,6 +480,13 @@ describe('Skills page', () => {
     expect(document.querySelector('[data-skill-repair]')).toBeNull();
   });
 
+  test('the Skills page groups host state and recommendations by tier in Chinese', async () => {
+    await mount('#skills', props(readySetup(NOW), { initialLocale: 'zh' }));
+    expect(text('#setup-skills-hard-dependency')).toBe('硬依赖');
+    expect(document.querySelector('[data-installed-skill-tier="hard-dependency"] [data-skill="herdr"]')).not.toBeNull();
+    expect(all('[data-tool-skill-tier] h3').map(heading => heading.textContent)).toEqual(['硬依赖', '可选']);
+  });
+
   test('host cells without a judgment follow the catalog hosts, and no ledger means no update command', async () => {
     const snapshot = degradedSetup(NOW);
     const skills = snapshot.skills.map(skill => skill.name === 'think' ? { ...skill, catalog_hosts: ['claude' as const, 'codex' as const] }
@@ -647,6 +654,10 @@ describe('Tools page', () => {
     expect(all('[data-tool-group]').map(group => group.getAttribute('data-tool-group'))).toEqual(['local_tool', 'skill', 'cli', 'resource']);
     expect(text('#tools-local_tool-heading')).toBe('Local tools1');
     expect(text('#tools-skill-heading')).toBe('Recommended skills3');
+    expect(all('[data-tool-skill-tier]').map(group => [
+      group.querySelector('h3')?.textContent,
+      Array.from(group.querySelectorAll('[data-tool]'), row => row.getAttribute('data-tool')),
+    ])).toEqual([['Hard dependency', ['waza', 'herdr-skill']], ['Optional', ['hai-stack']]]);
     expect(text('#tools-cli-heading')).toBe('Recommended CLIs1');
     expect(text('#tools-resource-heading')).toBe('Recommended resources3');
     const status = Object.fromEntries(all('[data-tool]').map(item => [item.getAttribute('data-tool'), item.querySelector('[data-tool-status]')!.getAttribute('data-tool-status')]));

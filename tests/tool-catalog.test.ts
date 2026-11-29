@@ -4,7 +4,7 @@ import { join } from "path";
 
 import catalogJson from "../assets/tool-catalog.v1.json";
 import { parseSkillSurfaceCatalog } from "../src/core/skill-surface/catalog";
-import type { SurfaceOwner } from "../src/core/skill-surface/plugin-manifest";
+import { PLUGIN_TIERS, type SurfaceOwner } from "../src/core/skill-surface/plugin-manifest";
 import { decodeToolCatalog, TOOL_CATALOG, toolStatus, type ToolCatalogEntry } from "../src/core/tools/catalog";
 import { renderToolCatalogRegion } from "../scripts/sync-reference-configs";
 
@@ -100,6 +100,8 @@ describe("tool install owners", () => {
   function expectedOwner(tool: ToolCatalogEntry): SurfaceOwner | null {
     const surfaceOwner = SURFACE_OWNED[tool.id];
     if (surfaceOwner !== undefined) return surfaceOwner;
+    // The runtime writes the hc manual directly as a core skill.
+    if (tool.id === "herdr-skill") return packages.find(pkg => pkg.name === "herdr")!.owner;
     const repo = new URL(tool.url).pathname.slice(1);
     const owners = new Set(packages
       .filter((pkg) => pkg.provider !== null && pkg.provider.split("@")[0] === repo && !pkg.explicitOnly)
@@ -112,6 +114,14 @@ describe("tool install owners", () => {
     for (const tool of TOOL_CATALOG.tools) expect([tool.id, tool.owner]).toEqual([tool.id, expectedOwner(tool)]);
     expect(TOOL_CATALOG.tools.find((tool) => tool.id === "waza")?.owner).toBe("core");
     expect(TOOL_CATALOG.tools.find((tool) => tool.id === "codegraph")?.owner).toBe("architecture");
+  });
+
+  test("skill tiers follow the skill-surface install owners", () => {
+    for (const tool of TOOL_CATALOG.tools) {
+      const owner = expectedOwner(tool);
+      const tier = owner === null ? "optional" : owner === "core" ? "hard-dependency" : PLUGIN_TIERS[owner];
+      expect([tool.id, tool.tier]).toEqual([tool.id, tool.kind === "skill" ? tier : null]);
+    }
   });
 });
 

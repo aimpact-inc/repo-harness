@@ -7,7 +7,7 @@
 
 import catalogJson from '../../../assets/tool-catalog.v1.json';
 import { decodeReaders } from '../evidence/decode-readers';
-import { SURFACE_OWNERS, type SurfaceOwner } from '../skill-surface/plugin-manifest';
+import { skillTierForOwner, SURFACE_OWNERS, type SkillTier, type SurfaceOwner } from '../skill-surface/plugin-manifest';
 
 export const TOOL_CATALOG_VERSION = 'repo-harness.tool-catalog.v1';
 export const TOOL_KINDS = ['resource', 'local_tool', 'skill', 'cli'] as const;
@@ -40,6 +40,8 @@ export interface ToolCatalogEntry {
    * manifest own the fact; the catalog tests fail when this copy drifts.
    */
   readonly owner: SurfaceOwner | null;
+  /** Derived from the install owner for skills. */
+  readonly tier: SkillTier | null;
   readonly summary: { readonly en: string; readonly zh: string };
   /** The detector's `tools.<key>`; always null for a resource. */
   readonly detector: string | null;
@@ -92,6 +94,7 @@ export function decodeToolCatalog(value: unknown): ToolCatalogV1 {
       license: nullable(t.license, x => match(x, /^[A-Za-z0-9][A-Za-z0-9.+-]{0,63}$/u, `${id} license`)),
       tags,
       owner,
+      tier: kind === 'skill' ? skillTierForOwner(owner) : null,
       summary: { en: cell(summary.en, 280, `${id} summary.en`), zh: cell(summary.zh, 280, `${id} summary.zh`) },
       detector,
       docs_anchor: nullable(t.docs_anchor, x => match(x, /^#[a-z0-9][a-z0-9-]{0,127}$/u, `${id} docs_anchor`)),

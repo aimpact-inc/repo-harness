@@ -86,9 +86,9 @@ helpers do not rediscover tools from a caller's `PATH`; rerun
 
 The global bootstrap: installs the npm package as the global CLI, refreshes
 repo-harness skill aliases, installs user-level hook adapters, and records the
-plugin selection. With no flag it installs core and every plugin that the host
-can run; `--plugins <ids>` selects exactly those plugins, and `--no-plugins`
-installs core only. It is idempotent and does not apply repo-local workflow
+plugin selection. With no flag it installs core and the hard-dependency plugins
+that the host can run. Select optional plugins with `--plugins <ids>` and include
+every plugin you want to keep. `--no-plugins` installs core only. It is idempotent and does not apply repo-local workflow
 files to the current directory. `--dry-run --json` lists the plugins to install,
 keep, remove and skip first. Plugins, the retired install-state protocols
 and their bridge releases, native Codex delegation authority, refresh commands, and the read-only `setup check`

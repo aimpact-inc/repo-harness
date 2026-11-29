@@ -56,7 +56,10 @@ curl -fsSL https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/insta
 irm https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/install.ps1 | iex
 ```
 
-Already have Bun? Use `bunx -p repo-harness@latest rh install` instead.
+Already have Bun? Use `bunx -p repo-harness@latest rh install`. The default
+install includes core and the hard-dependency plugins your host can run. To add
+an optional plugin, pass `--plugins <ids>` with the full list you want. `rh update`
+keeps that list. [Install profiles](docs/reference-configs/install-profiles.md)
 
 ```bash
 # 2. From the root of the repository you want to adopt: preview, then apply

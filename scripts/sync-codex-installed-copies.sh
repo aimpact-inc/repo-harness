@@ -36,9 +36,8 @@ SOURCE_ROOT="${SOURCE_ROOT%/}"
 SOURCE_ROOT="${SOURCE_ROOT%\\}"
 LINK_INSTALLED_COPIES="${REPO_HARNESS_LINK_INSTALLED_COPIES:-}"
 # REPO_HARNESS_INSTALL_PLUGINS is the comma-separated plugin selection; an
-# empty value selects core only. Unset, the sync projects every plugin, as a
-# fresh install with no --plugins does. skill-surface-select.ts rejects an
-# unknown id before any write.
+# empty value selects core only. Unset, the sync projects hard-dependency
+# plugins. skill-surface-select.ts rejects an unknown id before any write.
 if [[ -n "${REPO_HARNESS_INSTALL_PLUGINS+set}" ]]; then
   SELECTION_ARGS=(--plugins "$REPO_HARNESS_INSTALL_PLUGINS")
 else

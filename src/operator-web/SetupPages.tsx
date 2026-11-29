@@ -1,6 +1,8 @@
 import { useState, type ReactNode } from 'react';
 import { Banner, Button, Empty, Loader, cn } from '@cloudflare/kumo';
 import { ArrowClockwiseIcon, CaretDownIcon, CaretRightIcon, ChatCircleDotsIcon, CheckIcon, MinusIcon, PlanetIcon, TerminalWindowIcon, WarningCircleIcon, WarningIcon } from '@phosphor-icons/react';
+import skillManifest from '../../assets/skill-commands/manifest.json';
+import { isSurfaceOwner, SKILL_TIERS, skillTierForOwner, type SkillTier } from '../core/skill-surface/plugin-manifest';
 import {
   SETUP_HOSTS,
   type SetupCheck,
@@ -450,6 +452,8 @@ export function AgentsPage({ agents, seats, seatOverrides, quota, readReportingL
 
 // --- Skills ---
 
+const skillOwners = new Map(skillManifest.packages.map(pkg => [pkg.name, pkg.owner]));
+
 function SkillRow({ skill, t }: { readonly skill: SetupSkill; readonly t: OperatorTranslate }) {
   return (
     <li className={ROW} data-skill={skill.name} data-skill-abnormal={String(skillAbnormal(skill))}>
@@ -463,6 +467,33 @@ function SkillRow({ skill, t }: { readonly skill: SetupSkill; readonly t: Operat
         return <span className="inline-flex items-center gap-1.5" data-skill-state={cell}><StatusDot tone={tone} /><span className={tone === 'neutral' ? 'text-kumo-subtle' : undefined}>{t(key)}</span></span>;
       }} />
     </li>
+  );
+}
+
+function SkillRows({ skills, t }: { readonly skills: readonly SetupSkill[]; readonly t: OperatorTranslate }) {
+  const groups = new Map<SkillTier | null, SetupSkill[]>();
+  for (const skill of skills) {
+    const owner = skillOwners.get(skill.name);
+    const tier = isSurfaceOwner(owner) ? skillTierForOwner(owner) : null;
+    const group = groups.get(tier) ?? [];
+    group.push(skill);
+    groups.set(tier, group);
+  }
+  return (
+    <div className="flex min-w-0 flex-col">
+      <ColumnHeader t={t} lead={<><span className="w-56 shrink-0">{t('setup.skills.skill')}</span><span>{t('setup.skills.summary')}</span></>} />
+      {[...SKILL_TIERS, null].map(tier => {
+        const group = groups.get(tier);
+        if (!group) return null;
+        const id = `setup-skills-${tier ?? 'unknown'}`;
+        return (
+          <section key={id} aria-labelledby={id} data-installed-skill-tier={tier ?? 'unknown'}>
+            <h3 id={id} className="px-3 py-1 text-xs font-semibold text-kumo-strong">{t(tier === null ? 'setup.skills.unknownTier' : `skills.tier.${tier}`)}</h3>
+            <ul className="flex flex-col divide-y divide-kumo-hairline">{group.map(skill => <SkillRow key={skill.name} skill={skill} t={t} />)}</ul>
+          </section>
+        );
+      })}
+    </div>
   );
 }
 
@@ -543,10 +574,7 @@ export function SkillsPage(props: PageProps & { readonly onOpenTool: (id: string
             {projection && <ul className="rounded-lg border border-kumo-hairline" aria-label={t('setup.skills.check')}><CheckRow check={projection} t={t} /></ul>}
             {abnormal > 0 && <SkillRepair selection={snapshot.install_selection} t={t} />}
             {skills.length === 0 ? <p className="text-sm text-kumo-subtle">{t('setup.skills.empty')}</p> : (
-              <div className="flex min-w-0 flex-col">
-                <ColumnHeader t={t} lead={<><span className="w-56 shrink-0">{t('setup.skills.skill')}</span><span>{t('setup.skills.summary')}</span></>} />
-                <ul className="flex flex-col divide-y divide-kumo-hairline">{skills.map(skill => <SkillRow key={skill.name} skill={skill} t={t} />)}</ul>
-              </div>
+              <SkillRows skills={skills} t={t} />
             )}
           </Card>
           <OtherSkills roots={snapshot.skill_roots} t={t} />

@@ -51,6 +51,7 @@ import {
 } from '../../core/skill-surface/catalog';
 import {
   HOST_PROGRAM_PLUGINS,
+  hardDependencyPluginIds,
   installSelectionCommand,
   UPDATE_COMMAND,
   isCommandPlugin,
@@ -1260,9 +1261,8 @@ export function assertExplicitSelectionRunnable(plugins: readonly PluginId[], ta
 /**
  * The one resolver of a selection on this host, for install, update and the
  * candidate process. An explicit list runs and records exactly its ids or
- * fails closed. `all` runs and records every plugin of this version; a host
- * plugin whose program or target is absent is skipped, or kept in the record
- * when the state already records it (removal needs an explicit selection).
+ * fails closed. `all` considers only hard dependencies. An unavailable hard
+ * dependency is skipped, or kept in the record when it was already selected.
  */
 export function resolveRecordedSelection(
   state: Pick<InstallState, 'selection' | 'plugins'>,
@@ -1278,13 +1278,14 @@ export function resolveRecordedSelection(
   const run: PluginId[] = [];
   const keptReasons = new Map<PluginId, string>();
   const skipped: SkippedPlugin[] = [];
-  for (const id of PLUGIN_IDS) {
+  const defaults = hardDependencyPluginIds();
+  for (const id of defaults) {
     const absent = pluginUnavailable(id, target, env);
     if (absent === null) run.push(id);
     else if (recorded.includes(id)) keptReasons.set(id, absent.reason);
     else skipped.push({ id, ...absent });
   }
-  const grown = PLUGIN_IDS.filter(id => run.includes(id) || keptReasons.has(id));
+  const grown = defaults.filter(id => run.includes(id) || keptReasons.has(id));
   // A partial refresh (--no-sync-skill or --no-hooks) runs and records only the recorded set.
   const record = options.partial === true ? grown.filter(id => recorded.includes(id)) : grown;
   const kept = [...keptReasons].map(([id, reason]) => ({ id, reason, command: installSelectionCommand(record.filter(other => other !== id)) }));
@@ -1294,7 +1295,7 @@ export function resolveRecordedSelection(
   };
 }
 
-/** A fresh `all` selection: every plugin that the host can run. */
+/** A fresh `all` selection: hard-dependency plugins that the host can run. */
 export function defaultPluginSelection(target: InstallTarget, env: NodeJS.ProcessEnv = process.env): { readonly plugins: readonly PluginId[]; readonly skipped: readonly SkippedPlugin[] } {
   const { run, skipped } = resolveRecordedSelection({ selection: 'all', plugins: [] }, target, env);
   return { plugins: run, skipped };

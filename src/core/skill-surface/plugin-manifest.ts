@@ -19,15 +19,39 @@ export const PLUGIN_IDS = [
 ] as const;
 export type PluginId = (typeof PLUGIN_IDS)[number];
 
+export const SKILL_TIERS = ["hard-dependency", "optional"] as const;
+export type SkillTier = (typeof SKILL_TIERS)[number];
+
+export const PLUGIN_TIERS: Readonly<Record<PluginId, SkillTier>> = {
+  architecture: "hard-dependency",
+  "cross-review": "hard-dependency",
+  mcp: "hard-dependency",
+  operator: "hard-dependency",
+  "peer-runtime": "hard-dependency",
+  pi: "hard-dependency",
+  platform: "hard-dependency",
+  product: "hard-dependency",
+  "strategy-memory": "hard-dependency",
+};
+
+export function hardDependencyPluginIds(): readonly PluginId[] {
+  return PLUGIN_IDS.filter(id => PLUGIN_TIERS[id] === "hard-dependency");
+}
+
 /**
- * What the install state records beside its plugin set: `"all"` (every plugin
- * this version ships that the host can run, so `update` adds new ones), or an
- * explicit, sorted id list that never grows by itself (`[]` is core only).
+ * `"all"` selects the hard-dependency plugins that the host can run. An
+ * explicit, sorted id list never grows by itself (`[]` is core only).
  */
 export type PluginSelection = "all" | readonly PluginId[];
 
 export const SURFACE_OWNERS = ["core", ...PLUGIN_IDS] as const;
 export type SurfaceOwner = (typeof SURFACE_OWNERS)[number];
+
+/** Core skills are hard dependencies. Unowned recommendations are optional. */
+export function skillTierForOwner(owner: SurfaceOwner | null): SkillTier {
+  if (owner === null) return "optional";
+  return owner === "core" ? "hard-dependency" : PLUGIN_TIERS[owner];
+}
 
 /**
  * Plugins whose host program repo-harness does not install. The `all`
@@ -90,7 +114,7 @@ export function ownerEnabled(owner: SurfaceOwner, plugins: readonly PluginId[]):
   return owner === "core" || plugins.includes(owner);
 }
 
-/** Refreshes the recorded selection; a recorded `all` gains every plugin that this host can run. */
+/** Refreshes the recorded selection. `all` can gain runnable hard-dependency plugins. */
 export const UPDATE_COMMAND = "rh update";
 
 /**

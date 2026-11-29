@@ -1,6 +1,7 @@
 import { useRef, type ReactNode } from 'react';
 import { Badge } from '@cloudflare/kumo';
 import { XIcon } from '@phosphor-icons/react';
+import { SKILL_TIERS } from '../core/skill-surface/plugin-manifest';
 import {
   EXTERNAL_TOOLING_DOC_URL,
   TOOL_CATALOG,
@@ -56,15 +57,27 @@ export function ToolGroup({ kind, onOpen, t, buttonRef }: {
 }) {
   const tools = TOOL_CATALOG.tools.filter(tool => tool.kind === kind);
   const headingId = `tools-${kind}-heading`;
+  const rows = (entries: readonly ToolCatalogEntry[]) => (
+    <ul className="flex flex-col divide-y divide-kumo-hairline">
+      {entries.map(tool => <ToolRow key={tool.id} tool={tool} onOpen={onOpen} t={t} buttonRef={buttonRef?.(tool.id)} />)}
+    </ul>
+  );
   return (
     <section aria-labelledby={headingId} className="flex min-w-0 flex-col gap-3 rounded-xl border border-kumo-line bg-kumo-base p-4 sm:p-5" data-tool-group={kind}>
       <SectionTitle id={headingId} count={tools.length}>{t(`tools.group.${kind}`)}</SectionTitle>
       <div aria-hidden="true" className="hidden gap-3 border-b border-kumo-hairline px-3 pb-2 text-xs font-medium text-kumo-subtle md:grid md:grid-cols-[minmax(0,1fr)_10rem_7rem_7rem]">
         <span>{t('tools.column.name')}</span><span>{t('tools.column.category')}</span><span>{t('tools.column.status')}</span><span>{t('tools.column.license')}</span>
       </div>
-      <ul className="flex flex-col divide-y divide-kumo-hairline">
-        {tools.map(tool => <ToolRow key={tool.id} tool={tool} onOpen={onOpen} t={t} buttonRef={buttonRef?.(tool.id)} />)}
-      </ul>
+      {kind === 'skill' ? SKILL_TIERS.map(tier => {
+        const entries = tools.filter(tool => tool.tier === tier);
+        const id = `tools-skill-${tier}`;
+        return (
+          <section key={tier} aria-labelledby={id} data-tool-skill-tier={tier}>
+            <h3 id={id} className="px-3 py-1 text-xs font-semibold text-kumo-strong">{t(`skills.tier.${tier}`)}</h3>
+            {entries.length === 0 ? <p className="px-3 py-2 text-sm text-kumo-subtle">{t('tools.skills.emptyTier')}</p> : rows(entries)}
+          </section>
+        );
+      }) : rows(tools)}
     </section>
   );
 }

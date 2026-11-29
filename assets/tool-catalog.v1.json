@@ -54,7 +54,7 @@
         "terminal",
         "multi-agent"
       ],
-      "owner": null,
+      "owner": "core",
       "summary": {
         "en": "The hc manual from hc --skill. The repo-harness skill needs it to control herdr-core terminals on Claude and Codex.",
         "zh": "来自 hc --skill 的 hc 手册。repo-harness skill 在 Claude 和 Codex 上要用它控制 herdr-core 终端。"

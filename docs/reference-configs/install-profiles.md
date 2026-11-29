@@ -7,10 +7,11 @@ only when the selection includes it.
 
 ## Core and Plugins
 
-`src/core/skill-surface/plugin-manifest.ts` owns the plugin ids. Each skill
-package in `assets/skill-commands/manifest.json` names one `owner`: `core` or a
-plugin id. The installer maps the other surfaces through
-`ownerForInstallPath`.
+`src/core/skill-surface/plugin-manifest.ts` owns the plugin IDs and their tiers.
+Each skill package in `assets/skill-commands/manifest.json` names one `owner`,
+either `core` or a plugin ID. Core skills are hard dependencies. Other managed
+skills take their tier from their plugin. The installer maps the other surfaces
+through `ownerForInstallPath`.
 
 | Owner | Surfaces |
 |---|---|
@@ -49,12 +50,13 @@ settings.
 
 | Command | Recorded `selection` | Installed plugins |
 |---|---|---|
-| `rh install` | `"all"` | Every plugin that the host can run. |
+| `rh install` | `"all"` | Every hard-dependency plugin that the host can run. |
 | `rh install --plugins <ids>` | the sorted list, for example `["platform","product"]` | Exactly the listed ids. |
 | `rh install --no-plugins` | `[]` | None (core only). |
 
-With no flag, `install` skips each unavailable plugin and prints one line for
-it. A missing host program gives:
+Select an optional plugin with `--plugins <ids>`. Include every plugin you want to
+keep in that list. With no flag, `install` reports each unavailable hard
+dependency. A missing host program gives:
 
 ```text
 [plugins] skipped pi: pi is not on PATH; to add it later, install the host program, then run: rh update
@@ -100,11 +102,11 @@ which names each missing owner.
 
 `rh update` takes no selection. It reads the recorded selection.
 
-- `"all"`: update installs every plugin that this version ships and that
-  the host can run. A plugin that is new in this version is added. A host
-  plugin is added when its host program is now present. An unavailable plugin
-  that the state does not record gets a skip line.
-- An explicit list never grows. An unavailable plugin in the list fails closed
+- `"all"` adds runnable hard-dependency plugins. A hard dependency that is new
+  in this version or whose host program just became available can be added. An
+  unavailable hard dependency that the state does not record gets a skip line.
+- An explicit list keeps its selected plugins, including optional plugins. An
+  unavailable plugin in the list fails closed
   with `install_plugin_unavailable`. Update prints one line for the command
   plugins that the list omits, with one command that keeps the list and adds
   them:
@@ -113,15 +115,16 @@ which names each missing owner.
   [plugins] not selected mcp, operator, peer-runtime: an explicit list does not grow; to add them, run: rh install --plugins mcp,operator,peer-runtime,product
   ```
 
-- Under `"all"`, a recorded plugin that becomes unavailable (its host program
-  disappears, or the target has no host for it) stays in the record. Update
+- Under `"all"`, a recorded hard dependency that becomes unavailable (its host
+  program disappears, or the target has no host for it) stays in the record. Update
   does not run its setup and prints:
 
   ```text
   [plugins] kept pi: pi is not on PATH; update keeps the recorded plugin; to remove it, run: rh install --plugins <the other plugins>
   ```
 
-  Only an explicit selection or `uninstall` removes a plugin.
+  To remove a recorded hard dependency, select the plugins to keep explicitly
+  or run `rh uninstall`.
 - A partial refresh (`update --no-sync-skill` or `update --no-hooks`) never
   grows the set. It records only the recorded plugins and prints, for each
   plugin that a full update would add:

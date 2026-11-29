@@ -208,7 +208,7 @@ export function buildProgram(): Command {
     .command('install')
     .description('Install the global runtime or, for --location global or --target antigravity, only hook adapters')
     .option('--target <target>', `Target host: ${ADAPTER_TARGET_HELP}`, 'both')
-    .option('--plugins <ids>', `Enable exactly these comma-separated plugins (${PLUGIN_IDS.join('|')}); omitted, every plugin that this host can run`)
+    .option('--plugins <ids>', `Enable exactly these comma-separated plugins (${PLUGIN_IDS.join('|')}). By default, enable runnable hard-dependency plugins`)
     .option('--no-plugins', 'Enable core only')
     .option('--dry-run', 'Print the install/keep/remove plugin plan without writing')
     .option('--state', 'Print the effective install state without writing')

@@ -23,7 +23,7 @@ import {
   parseSkillSurfaceCatalog,
   type SkillSurfaceCatalog,
 } from "../src/core/skill-surface/catalog";
-import { parsePluginList, PLUGIN_IDS, type PluginId } from "../src/core/skill-surface/plugin-manifest";
+import { hardDependencyPluginIds, parsePluginList, type PluginId } from "../src/core/skill-surface/plugin-manifest";
 import { syncSkillRoots } from "../src/effects/host-skill-roots";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
@@ -36,7 +36,7 @@ function fail(message: string): never {
 
 /** `--plugins <ids>` (an empty value selects core only) or `--all-plugins`; undefined when neither is given. */
 function parseSelection(args: readonly string[]): readonly PluginId[] | undefined {
-  if (args.includes("--all-plugins")) return PLUGIN_IDS;
+  if (args.includes("--all-plugins")) return hardDependencyPluginIds();
   const index = args.indexOf("--plugins");
   if (index < 0) return undefined;
   const value = args[index + 1];

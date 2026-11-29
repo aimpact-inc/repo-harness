@@ -2,7 +2,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'nod
 import { dirname, join, resolve } from 'node:path';
 import { hashManagedTree, installedCopyTreeOptions, managedTreeEntries, OWNER_MARKER } from '../../effects/managed-tree';
 import { parseSkillSurfaceCatalog } from '../../core/skill-surface/catalog';
-import { parsePluginList, PLUGIN_IDS } from '../../core/skill-surface/plugin-manifest';
+import { hardDependencyPluginIds, parsePluginList } from '../../core/skill-surface/plugin-manifest';
 import { requireHome } from '../../effects/repo-harness-home';
 import { openHostConfigGate } from '../../effects/host-config/gate';
 import { runProcess } from '../../effects/process-runner';
@@ -31,7 +31,7 @@ export function syncInstalledSkillCopies(sourceRoot: string, env: NodeJS.Process
   // The planner and the shell writer build link targets from this one root string; an adopted link must be the link that the writer writes.
   const packageRoot = resolve(sourceRoot);
   const selection = env.REPO_HARNESS_INSTALL_PLUGINS;
-  const plugins = selection === undefined ? PLUGIN_IDS : selection === '' ? [] : parsePluginList(selection);
+  const plugins = selection === undefined ? hardDependencyPluginIds() : selection === '' ? [] : parsePluginList(selection);
   const manifest = join(packageRoot, 'assets/skill-commands/manifest.json');
   const catalog = parseSkillSurfaceCatalog(readFileSync(manifest, 'utf8'), { declared: true });
   if (catalog.status !== 'valid') throw new Error('invalid skill-surface catalog: ' + manifest);

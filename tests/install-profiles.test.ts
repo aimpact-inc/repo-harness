@@ -40,7 +40,7 @@ import {
   installProfileStatePath,
   InstallStateError,
 } from '../src/cli/installer/install-state';
-import { isCommandPlugin, ownerEnabled, PLUGIN_IDS, type PluginId, type PluginSelection, type SurfaceOwner } from '../src/core/skill-surface/plugin-manifest';
+import { isCommandPlugin, ownerEnabled, PLUGIN_IDS, PLUGIN_TIERS, type PluginId, type PluginSelection, type SurfaceOwner } from '../src/core/skill-surface/plugin-manifest';
 import { runTransactionalRuntimeRefresh } from '../src/cli/runtime-transaction';
 import { CANDIDATE_RECONCILE_STEP, type GlobalRuntimeOptions, type GlobalRuntimeResult } from '../src/cli/commands/global-runtime';
 import { CandidateRequestProtocolRetiredError, parseCandidateRequest } from '../src/cli/commands/candidate-reconciliation';
@@ -417,6 +417,40 @@ describe('install selection', () => {
       ['pi', 'rh update'],
     ]);
   }), 30_000);
+
+  test('a runnable optional plugin needs an explicit selection on install and update', () => withHome((base) => {
+    // Use the real Pi plugin as an optional fixture. A 0.38.1 host without Pi
+    // recorded the other plugins under all. Pi is now available on this host.
+    const env = withPi(base);
+    const originalTier = PLUGIN_TIERS.pi;
+    Object.defineProperty(PLUGIN_TIERS, 'pi', { value: 'optional' });
+    try {
+      const released = {
+        protocol: 5, core: { version: '0.38.1' },
+        plugins: ALL_PLUGINS.map(id => ({ id, version: '0.38.1' })),
+        selection: 'all', transaction_id: 'released', applied_at: '2026-11-29T00:00:00.000Z', previous: null,
+      };
+      const fresh = resolveRecordedSelection({ selection: 'all', plugins: [] }, 'both', env);
+      expect(fresh).toMatchObject({ run: ALL_PLUGINS, record: ALL_PLUGINS, skipped: [] });
+      writePath(installStateFixturePath(env), JSON.stringify(released));
+      const current = readInstallState(env)!;
+      const refreshed = resolveRecordedSelection(current, 'both', env);
+      expect(refreshed.record).toEqual(ALL_PLUGINS);
+      expect(resolveRecordedSelection(current, 'both', env, { partial: true }).notAdded).toEqual([]);
+
+      const explicit = resolveRecordedSelection({ selection: ['pi'], plugins: [] }, 'both', env);
+      const plan = planInstallSelection(['pi'], explicit, current, env);
+      expect(plan.install).toEqual(['pi']);
+      const installed = { ...released, plugins: [{ id: 'pi', version: '0.38.1' }], selection: ['pi'] };
+      writePath(installStateFixturePath(env), JSON.stringify(installed));
+      const recorded = readInstallState(env)!;
+      expect(resolveRecordedSelection(recorded, 'both', env)).toEqual(explicit);
+      const narrowed = resolveRecordedSelection({ selection: [], plugins: recorded.plugins }, 'both', env);
+      expect(planInstallSelection([], narrowed, recorded, env).remove).toEqual(['pi']);
+    } finally {
+      Object.defineProperty(PLUGIN_TIERS, 'pi', { value: originalTier });
+    }
+  }));
 
   test('dry-run plan is explicit and has no side effects', () => withHome((env) => {
     const plan = planInstallSelection('all', { run: ALL_PLUGINS, record: ALL_PLUGINS }, null, env);
