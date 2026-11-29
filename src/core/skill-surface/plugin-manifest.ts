@@ -8,6 +8,7 @@
 /** Sorted. Each id owns a real install surface (a skill, a host file or a guarded command) or a real host probe today (#1287 step 2). */
 export const PLUGIN_IDS = [
   "architecture",
+  "colab",
   "cross-review",
   "mcp",
   "operator",
@@ -24,6 +25,7 @@ export type SkillTier = (typeof SKILL_TIERS)[number];
 
 export const PLUGIN_TIERS: Readonly<Record<PluginId, SkillTier>> = {
   architecture: "hard-dependency",
+  colab: "optional",
   "cross-review": "hard-dependency",
   mcp: "hard-dependency",
   operator: "hard-dependency",

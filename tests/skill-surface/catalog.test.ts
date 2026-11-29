@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "fs";
 import { join } from "path";
 import {
+  dependencyClosureNames,
   externalSkillsForSelection,
   facadesForSelection,
   hostSkillPlacements,
@@ -315,11 +316,11 @@ describe("skill-surface catalog: the real manifest.json on disk", () => {
   });
 
   // Current closed catalog excludes the retired headless plan skill.
-  test("covers all 21 repo-owned entries plus the 8 external skills (29 packages)", () => {
+  test("covers all 23 repo-owned entries plus the 8 external skills (31 packages)", () => {
     if (resolution.status !== "valid") throw new Error("expected valid catalog");
-    expect(resolution.catalog.packages.length).toBe(29);
+    expect(resolution.catalog.packages.length).toBe(31);
     const repoOwned = resolution.catalog.packages.filter((p) => p.kind !== "external");
-    expect(repoOwned.length).toBe(21);
+    expect(repoOwned.length).toBe(23);
     expect(repoOwned.map(p => p.name)).not.toContain("claude-plan");
     const external = resolution.catalog.packages.filter((p) => p.kind === "external");
     expect(external.map((p) => p.name).sort()).toEqual([
@@ -390,7 +391,7 @@ describe("skill-surface catalog: target post-cutover discovery matrix", () => {
       "repo-harness-check", "repo-harness-test", "repo-harness-product", "repo-harness-issue-flow", "repo-harness-ship",
       "repo-harness-sharpen", "repo-harness-reframe", "repo-harness-autopilot",
       "repo-harness-architecture", "repo-harness-archimap", "obsidian-memory", "windows-python-first",
-      "repo-harness-orchestrator", "repo-harness-advisor", "repo-harness-seat-handoff",
+      "colab-gpu-runner", "colab-video-gen", "repo-harness-orchestrator", "repo-harness-advisor", "repo-harness-seat-handoff",
     ]);
   });
 
@@ -400,6 +401,8 @@ describe("skill-surface catalog: target post-cutover discovery matrix", () => {
     expect(facadesForSelection(catalog, ["architecture"])).toEqual([...core, "repo-harness-architecture", "repo-harness-archimap"]);
     expect(facadesForSelection(catalog, ["strategy-memory"])).toEqual([...core, "obsidian-memory"]);
     expect(facadesForSelection(catalog, ["platform"])).toEqual([...core, "windows-python-first"]);
+    expect(facadesForSelection(catalog, ["colab"])).toEqual([...core, "colab-gpu-runner", "colab-video-gen"]);
+    expect(dependencyClosureNames(catalog, "colab-video-gen")).toEqual(["colab-gpu-runner"]);
     expect(facadesForSelection(catalog, ["peer-runtime"])).toEqual([...core, "repo-harness-orchestrator", "repo-harness-advisor", "repo-harness-seat-handoff"]);
   });
 
@@ -495,7 +498,8 @@ describe("skill-surface catalog: target post-cutover discovery matrix", () => {
       "repo-harness", "repo-harness-check", "repo-harness-test", "repo-harness-product",
       "repo-harness-issue-flow", "repo-harness-ship", "repo-harness-sharpen", "repo-harness-reframe", "repo-harness-autopilot",
       "repo-harness-architecture", "repo-harness-archimap",
-      "obsidian-memory", "windows-python-first", "repo-harness-orchestrator", "repo-harness-advisor", "repo-harness-seat-handoff",
+      "obsidian-memory", "windows-python-first", "colab-gpu-runner", "colab-video-gen",
+      "repo-harness-orchestrator", "repo-harness-advisor", "repo-harness-seat-handoff",
     ]);
     expect(externalSkills).toEqual([
       "repo-harness-cross-review", "repo-harness-herdr-portal", "herdr", "think", "hunt", "check", "health", "mermaid",
@@ -609,6 +613,7 @@ test("audience source selection returns disjoint complete load groups and reject
   ]);
   expect(lines(worker.stdout).map((line) => line.split("\t")[0])).toEqual([
     "repo-harness-setup", "repo-harness-test", "repo-harness-architecture", "repo-harness-archimap", "windows-python-first",
+    "colab-gpu-runner", "colab-video-gen",
   ]);
   for (const line of [...lines(bot.stdout), ...lines(worker.stdout)]) {
     expect(existsSync(join(ROOT, line.split("\t")[1], "SKILL.md"))).toBe(true);

@@ -21,7 +21,7 @@ import { hashVerificationPlan } from '../../src/core/evidence/verification-plan'
 import { controlApprovalFixture } from '../helpers/control-approval-fixture';
 import { initGitRepo, tmpWorkspace } from '../helpers/repo-fixture';
 import { recordPluginSelection } from '../helpers/install-ownership';
-import { PLUGIN_IDS, type PluginId, type PluginSelection } from '../../src/core/skill-surface/plugin-manifest';
+import { hardDependencyPluginIds, type PluginId, type PluginSelection } from '../../src/core/skill-surface/plugin-manifest';
 import { HEAD as PUBLISH_HEAD, PR as PUBLISH_PR, REPOSITORY_ID as PUBLISH_REPOSITORY, installFakeGh, passingScenario } from '../helpers/publication-merge-fake-gh';
 
 const roots: string[] = [];
@@ -79,7 +79,7 @@ test('core commands and help load no peer-runtime modules; a selected action loa
     expect(result.stderr).not.toContain('install_plugin_unavailable: ');
     expect(result.loaded, args.join(' ')).toEqual([]);
   }
-  f.select(PLUGIN_IDS, 'all');
+  f.select(hardDependencyPluginIds(), 'all');
   const selected = f.run(['herdr', 'notify', 'start']);
   expect(selected.status).toBe(1); // A private HOME has no notify config and starts no terminal.
   expect(selected.stderr).not.toContain('install_plugin_unavailable: ');

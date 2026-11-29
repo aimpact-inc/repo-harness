@@ -16,7 +16,7 @@ import { readInstallState, withHostConfigTransaction } from '../../src/cli/insta
 import { stageInstalledSkillCopy } from '../../src/cli/installer/skill-sync';
 import { openHostConfigGate } from '../../src/effects/host-config/gate';
 import { observeEntryIdentity } from '../../src/effects/host-config/whole-path';
-import { PLUGIN_IDS } from '../../src/core/skill-surface/plugin-manifest';
+import { hardDependencyPluginIds } from '../../src/core/skill-surface/plugin-manifest';
 import { hashManagedTree } from '../../src/effects/managed-tree';
 import { applyGlobalContextRefresh, preflightGlobalContextRefresh } from '../../src/cli/installer/global-context';
 import expectedReleaseInventory from './upgrade.expected.json';
@@ -99,7 +99,7 @@ const CUSTOMIZED_HOOK = 'A repo-harness hook differs from every hook that a rele
 const ownership = (opts: { home: string }) => installOwnershipReader({ ...process.env, HOME: opts.home });
 /** A protocol 3 state written by an older package: every plugin record carries that older version. */
 function priorState(version: string) {
-  const plugins = PLUGIN_IDS.filter((id) => id !== 'pi');
+  const plugins = hardDependencyPluginIds().filter((id) => id !== 'pi');
   return { protocol: 5, core: { version }, plugins: plugins.map((id) => ({ id, version })), selection: 'all',
     transaction_id: 'prior-install', applied_at: '2026-09-30T00:00:00Z', previous: null };
 }

@@ -48,6 +48,8 @@ const TARGET_FACADE_KIND_PACKAGES = [
   // assets/skills/obsidian-memory, projected to both hosts by the strategy-memory plugin.
   "obsidian-memory",
   "windows-python-first",
+  "colab-gpu-runner",
+  "colab-video-gen",
   // Post-cutover addition: the testing router, sourced from
   // assets/skills/repo-harness-test, projected to both hosts by full only.
   "repo-harness-test",

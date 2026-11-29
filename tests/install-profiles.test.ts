@@ -47,7 +47,7 @@ import { CandidateRequestProtocolRetiredError, parseCandidateRequest } from '../
 import { PI_ANTIGRAVITY_SOURCE, PI_ANTIGRAVITY_VERSION, installPiAntigravityPackage, installPiPackage, ownedPiPackages } from '../src/cli/installer/pi-package';
 import { migrateInstallState } from '../src/cli/installer/install-state-migration';
 import { bunGlobalPackageRoot } from '../src/cli/installer/skill-projection';
-import { hostSkillRoot, providerSkillLock } from '../src/effects/host-skill-roots';
+import { antigravitySkillRoot, hostSkillRoot, providerSkillLock } from '../src/effects/host-skill-roots';
 import { MANAGED_AGENTS } from '../src/effects/terminal/task-role-profiles';
 import { installStateFixturePath, recordInstallOwnership, recordPluginSelection, seedGlobalPackageFixture, seedPathRecords } from './helpers/install-ownership';
 import { hashManagedTree } from '../src/effects/managed-tree';
@@ -362,7 +362,7 @@ describe('install selection', () => {
   }));
 
   test('install state protocol 5 names the plugins, and every hook route is core', () => withHome((env) => {
-    expect(PLUGIN_IDS).toEqual(['architecture', 'cross-review', 'mcp', 'operator', 'peer-runtime', 'pi', 'platform', 'product', 'strategy-memory']);
+    expect(PLUGIN_IDS).toEqual(['architecture', 'colab', 'cross-review', 'mcp', 'operator', 'peer-runtime', 'pi', 'platform', 'product', 'strategy-memory']);
     expect(Object.values(buildManagedHooks('codex', env)).flat()).toHaveLength(5);
     expect(Object.values(buildManagedHooks('claude', env)).flat()).toHaveLength(7);
     expect(planInstallSelection('all', { run: ALL_PLUGINS, record: ALL_PLUGINS }, null, env).protocol).toBe(5);
@@ -413,6 +413,7 @@ describe('install selection', () => {
     const plan = JSON.parse(result.stdout);
     expect(plan.selection).toBe('all');
     expect(plan.requested_plugins).toEqual([...ALL_PLUGINS]);
+    expect(plan.skill_projections.filter(({ name }: { name: string }) => name.startsWith('colab-'))).toEqual([]);
     expect(plan.skipped.map(({ id, command }: { id: string; command: string }) => [id, command])).toEqual([
       ['pi', 'rh update'],
     ]);
@@ -1196,8 +1197,9 @@ describe('install selection', () => {
   }, 60_000);
 
   /** withHome plus a fake `hc` and an `rh` link. The Git excludes file stays in the scratch HOME. */
-  function withCoreHome(run: (env: NodeJS.ProcessEnv, rh: (...args: string[]) => SpawnSyncReturns<string>) => void): void {
-    withHome((base) => {
+  function withCoreHome(run: (env: NodeJS.ProcessEnv, rh: (...args: string[]) => SpawnSyncReturns<string>) => void, includePi = false): void {
+    withHome((scratch) => {
+      const base = includePi ? withPi(scratch) : scratch;
       const bin = join(base.HOME!, 'tool-bin');
       writeFakeHc(bin);
       writePath(join(base.HOME!, '.bun', 'bin', 'rh'), '#!/bin/sh\n');
@@ -1206,6 +1208,38 @@ describe('install selection', () => {
     });
   }
   const CORE_INSTALL = ['install', '--no-plugins', '--target', 'both', '--no-cli', '--no-codegraph', '--no-external-skills'];
+
+  const COLAB_INSTALL = ['install', '--plugins', 'colab', '--no-cli', '--no-external-skills'];
+
+  test('install projects the two Colab skills into the selected host roots', () => withCoreHome((env, rh) => {
+    const install = rh(...COLAB_INSTALL);
+    expect(install.status, install.stdout + install.stderr).toBe(0);
+    const pi = rh('install', '--plugins', 'colab,pi', '--no-cli', '--no-external-skills');
+    expect(pi.status, pi.stdout + pi.stderr).toBe(0);
+    const antigravity = rh('install', '--target', 'antigravity', '--no-external-skills');
+    expect(antigravity.status, antigravity.stdout + antigravity.stderr).toBe(0);
+    const home = env.HOME!;
+    const roots = (['claude', 'codex', 'pi'] as const).map(host => hostSkillRoot(home, host, env));
+    for (const root of [...roots, antigravitySkillRoot(home)]) {
+      for (const skill of ['colab-gpu-runner', 'colab-video-gen']) {
+        const source = join(ROOT, 'assets', 'skills', skill);
+        expect(treeSnapshot(join(root, skill, 'scripts'))).toEqual(treeSnapshot(join(source, 'scripts')));
+        expect(readFileSync(join(root, skill, 'SKILL.md'))).toEqual(readFileSync(join(source, 'SKILL.md')));
+      }
+    }
+  }, true), 60_000);
+
+  test('install reports an unmanaged Colab runner and leaves the user tree untouched', () => withCoreHome((env, rh) => {
+    const runner = join(hostSkillRoot(env.HOME!, 'claude', env), 'colab-gpu-runner');
+    writePath(join(runner, 'SKILL.md'), '# Hand-made Colab runner\n');
+    writePath(join(runner, 'scripts', 'my-job.sh'), '# User job\n');
+    const before = treeSnapshot(runner);
+    const install = rh(...COLAB_INSTALL);
+    expect(install.status, install.stdout + install.stderr).toBe(1);
+    expect(install.stdout + install.stderr).toContain('Refusing to replace or remove ' + runner);
+    expect(treeSnapshot(runner)).toEqual(before);
+    expect(ownedPath(env, runner)).toBeNull();
+  }), 60_000);
 
   test('install owns the marked Herdr skill copies under core, and uninstall removes them with the emptied skill roots', () => {
     // `earlier copy`: an rh run before this install (a release that recorded no Herdr surface) left marked copies,

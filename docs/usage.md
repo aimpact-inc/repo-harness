@@ -455,6 +455,8 @@ control context loading. They do not add a host permission boundary.
 | `repo-harness-architecture` | Worker | Explicit-only model, projection or diagram work |
 | `repo-harness-archimap` | Worker | Draw or refresh the human-facing architecture map `docs/architecture/archimap.html` |
 | `windows-python-first` | Worker | Native Windows file, text and shell work through Python |
+| `colab-gpu-runner` | Worker | Optional `colab` plugin. Google Colab GPU jobs and compute-unit controls |
+| `colab-video-gen` | Worker | Optional `colab` plugin. Video generation, rendering and upscaling |
 
 Planning is merged into `repo-harness-check`. No separate planning alias remains.
 `repo-harness-ship`, `repo-harness-sharpen`, `repo-harness-reframe` and

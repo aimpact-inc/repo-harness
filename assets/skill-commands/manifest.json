@@ -290,6 +290,48 @@
       "audience": "worker"
     },
     {
+      "name": "colab-gpu-runner",
+      "kind": "facade",
+      "source": "assets/skills/colab-gpu-runner",
+      "provider": null,
+      "hosts": [
+        "claude",
+        "codex",
+        "pi",
+        "antigravity"
+      ],
+      "owner": "colab",
+      "explicitOnly": false,
+      "discoverability": "profile-facade",
+      "requires": [],
+      "mutatesRepoByDefault": false,
+      "summary": "Run GPU jobs on Google Colab. Provision runtimes, control compute-unit spending, run background jobs, open tunnels, and stop runtimes.",
+      "retirementCandidate": null,
+      "audience": "worker"
+    },
+    {
+      "name": "colab-video-gen",
+      "kind": "facade",
+      "source": "assets/skills/colab-video-gen",
+      "provider": null,
+      "hosts": [
+        "claude",
+        "codex",
+        "pi",
+        "antigravity"
+      ],
+      "owner": "colab",
+      "explicitOnly": false,
+      "discoverability": "profile-facade",
+      "requires": [
+        "colab-gpu-runner"
+      ],
+      "mutatesRepoByDefault": false,
+      "summary": "Generate and render video with ComfyUI, Blender and Google Flow. Upscale clips with Real-ESRGAN and assemble them with ffmpeg.",
+      "retirementCandidate": null,
+      "audience": "worker"
+    },
+    {
       "name": "repo-harness-cross-review",
       "kind": "provider-skill",
       "source": "assets/skills/repo-harness-cross-review",

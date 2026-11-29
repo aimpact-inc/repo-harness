@@ -545,7 +545,7 @@ describe("scripts/run-skill-routing-eval.ts provider mode (run subcommand, SSD-0
       expect(report.metrics.double_trigger).toEqual({ count: 0, denominator: 64, rate: 0 });
       expect(report.metrics.provider_error_count).toBe(0);
       expect(report.discovered_surface.map((d) => d.name).sort()).toEqual(
-        ["obsidian-memory", "repo-harness", "repo-harness-advisor", "repo-harness-archimap", "repo-harness-architecture", "repo-harness-autopilot", "repo-harness-check", "repo-harness-cross-review", "repo-harness-herdr-portal", "repo-harness-issue-flow", "repo-harness-orchestrator", "repo-harness-product", "repo-harness-reframe", "repo-harness-seat-handoff", "repo-harness-sharpen", "repo-harness-ship", "repo-harness-strategy", "repo-harness-test", "windows-python-first"].sort(),
+        ["colab-gpu-runner", "colab-video-gen", "obsidian-memory", "repo-harness", "repo-harness-advisor", "repo-harness-archimap", "repo-harness-architecture", "repo-harness-autopilot", "repo-harness-check", "repo-harness-cross-review", "repo-harness-herdr-portal", "repo-harness-issue-flow", "repo-harness-orchestrator", "repo-harness-product", "repo-harness-reframe", "repo-harness-seat-handoff", "repo-harness-sharpen", "repo-harness-ship", "repo-harness-strategy", "repo-harness-test", "windows-python-first"].sort(),
       );
     }, 30_000);
 

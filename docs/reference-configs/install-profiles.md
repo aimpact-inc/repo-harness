@@ -17,6 +17,7 @@ through `ownerForInstallPath`.
 |---|---|
 | `core` | The CLI, the Claude and Codex hook adapters with every hook route, the agent fleet files, the root router `repo-harness`, `repo-harness-check`, `repo-harness-test`, `repo-harness-issue-flow`, `repo-harness-ship`, `repo-harness-sharpen`, `repo-harness-reframe`, `repo-harness-autopilot`, the Herdr skill, Waza (`think`, `hunt`, `check`, `health` and the Waza rules files), and Mermaid. `repo-harness-setup`, `merge-gate` and `herdr` are explicit-only. |
 | `architecture` | `repo-harness-architecture`, `repo-harness-archimap`, and the CodeGraph CLI and MCP projection. |
+| `colab` | Optional. `colab-gpu-runner` and `colab-video-gen`. |
 | `cross-review` | `repo-harness-cross-review`. |
 | `mcp` | The guarded commands `mcp serve` and `mcp doctor`. No host file. |
 | `operator` | The guarded commands `operator`, `worktrees` and `catch-up`, and the `repo-harness-operator-web` console package. Checkout installs link the built console. No host file. |

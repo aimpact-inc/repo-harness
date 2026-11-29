@@ -432,7 +432,7 @@ describe('Skills page', () => {
 
   test('recommended skills remain separate from host projections and open catalog metadata', async () => {
     await mount('#skills', props(loadingSetup()));
-    expect(all('[data-tool]').map(row => row.dataset.tool)).toEqual(['waza', 'herdr-skill', 'hai-stack']);
+    expect(all('[data-tool]').map(row => row.dataset.tool)).toEqual(['waza', 'herdr-skill', 'colab', 'hai-stack']);
     expect(all('[data-skill]')).toHaveLength(0);
     await act(async () => document.querySelector<HTMLButtonElement>('[data-tool="waza"] button')!.click());
     expect(window.location.hash).toBe('#tools/waza');
@@ -440,7 +440,7 @@ describe('Skills page', () => {
     expect(text('[data-tool-drawer]')).toContain('planning · debugging · review');
     // The catalog records the install owner (core, a plugin id or none) in place of install profiles.
     expect(text('[data-tool-drawer]')).toContain('Installed bycore');
-    for (const id of ['herdr-skill', 'hai-stack']) {
+    for (const id of ['herdr-skill', 'colab', 'hai-stack']) {
       await act(async () => navLink('skills').click());
       await act(async () => document.querySelector<HTMLButtonElement>(`[data-tool="${id}"] > button`)!.click());
       expect(window.location.hash).toBe(`#tools/${id}`);
@@ -653,15 +653,15 @@ describe('Tools page', () => {
     await mount('#tools', props(readySetup(NOW)));
     expect(all('[data-tool-group]').map(group => group.getAttribute('data-tool-group'))).toEqual(['local_tool', 'skill', 'cli', 'resource']);
     expect(text('#tools-local_tool-heading')).toBe('Local tools1');
-    expect(text('#tools-skill-heading')).toBe('Recommended skills3');
+    expect(text('#tools-skill-heading')).toBe('Recommended skills4');
     expect(all('[data-tool-skill-tier]').map(group => [
       group.querySelector('h3')?.textContent,
       Array.from(group.querySelectorAll('[data-tool]'), row => row.getAttribute('data-tool')),
-    ])).toEqual([['Hard dependency', ['waza', 'herdr-skill']], ['Optional', ['hai-stack']]]);
+    ])).toEqual([['Hard dependency', ['waza', 'herdr-skill']], ['Optional', ['colab', 'hai-stack']]]);
     expect(text('#tools-cli-heading')).toBe('Recommended CLIs1');
     expect(text('#tools-resource-heading')).toBe('Recommended resources3');
     const status = Object.fromEntries(all('[data-tool]').map(item => [item.getAttribute('data-tool'), item.querySelector('[data-tool-status]')!.getAttribute('data-tool-status')]));
-    expect(status).toEqual({ waza: 'unknown', codegraph: 'unknown', 'herdr-skill': 'unknown', 'hai-stack': 'na', 'gemini-notebook-mcp-cli': 'na', shaders: 'na', 'awesome-design-md': 'na', 'claude-quickstarts': 'na' });
+    expect(status).toEqual({ waza: 'unknown', codegraph: 'unknown', 'herdr-skill': 'unknown', colab: 'na', 'hai-stack': 'na', 'gemini-notebook-mcp-cli': 'na', shaders: 'na', 'awesome-design-md': 'na', 'claude-quickstarts': 'na' });
     expect(text('[data-tool="hai-stack"] [data-tool-status]')).toBe('N/A');
     // hai-stack declares no SPDX license; the license cell says so.
     expect(text('[data-tool="hai-stack"]')).toContain('Unknown');

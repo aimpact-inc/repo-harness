@@ -63,6 +63,27 @@
       "docs_anchor": "#runtime-ownership-boundary"
     },
     {
+      "id": "colab",
+      "name": "Colab skill",
+      "kind": "skill",
+      "category": "agent_skills",
+      "url": "https://github.com/aimpact-inc/repo-harness/tree/main/assets/skills",
+      "author": "aimpact-inc",
+      "license": "MIT",
+      "tags": [
+        "colab",
+        "gpu",
+        "video"
+      ],
+      "owner": "colab",
+      "summary": {
+        "en": "Run GPU jobs on Google Colab with compute-unit controls. Generate, render, upscale and assemble video with ComfyUI, Blender, Google Flow, Real-ESRGAN and ffmpeg.",
+        "zh": "在 Google Colab 上运行 GPU 任务并控制计算单元用量。使用 ComfyUI、Blender、Google Flow、Real-ESRGAN 和 ffmpeg 生成、渲染、放大和剪辑视频。"
+      },
+      "detector": null,
+      "docs_anchor": null
+    },
+    {
       "id": "hai-stack",
       "name": "hai-stack",
       "kind": "skill",
