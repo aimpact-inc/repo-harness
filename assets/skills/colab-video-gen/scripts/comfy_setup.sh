@@ -24,9 +24,10 @@ git -C "$COMFY" rev-parse HEAD > /content/comfy.commit
 
 if [ -f "$MODELS" ]; then
   echo "[$(ts)] DOWNLOAD models from $MODELS"
-  # The input file sets dir= (under models/) and out= per URL, so file names are
-  # the ones the workflow expects, never Hugging Face hash names.
-  aria2c -q -x16 -s16 -j4 --continue=true --auto-file-renaming=false -d "$COMFY/models" -i "$MODELS"
+  [[ "$MODELS" = /* ]] || MODELS="$PWD/$MODELS"
+  mkdir -p "$COMFY/models"
+  # Per-entry dir= replaces --dir and resolves from the working directory.
+  (cd "$COMFY/models" && aria2c -q -x16 -s16 -j4 --continue=true --auto-file-renaming=false --dir=. -i "$MODELS")
   find "$COMFY/models" -type f -size +1M -printf '%s\t%P\n' | sort -k2
 fi
 

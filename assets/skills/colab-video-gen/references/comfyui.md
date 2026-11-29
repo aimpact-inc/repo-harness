@@ -16,7 +16,7 @@ https://huggingface.co/<org>/<repo>/resolve/<commit>/<path>/vae.safetensors
   out=vae.safetensors
 ```
 
-`dir` is relative to `ComfyUI/models/` (`checkpoints`, `diffusion_models`, `text_encoders`, `vae`, `loras`, `clip_vision`, `upscale_models`, ...). Use a commit sha instead of `main` in the URL so the run is reproducible. Gated models need a token: add `  header=Authorization: Bearer <token>` only from an env var the user provides, never written into a file you keep.
+`comfy_setup.sh` runs aria2 from `ComfyUI/models/`. Use the subdirectory that the workflow loader expects. For example, `dir=vae` saves the file in `ComfyUI/models/vae/`. Use a commit sha instead of `main` in the URL so the run is reproducible. Gated models need a token: add `  header=Authorization: Bearer <token>` only from an env var the user provides, never written into a file you keep.
 
 3. Input images or videos the workflow loads (they go to `/content/ComfyUI/input/`).
 
