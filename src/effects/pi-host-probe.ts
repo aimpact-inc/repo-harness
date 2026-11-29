@@ -31,12 +31,22 @@ function piPackageRoot(
   }
 }
 
+export class PiProbeTimeoutError extends Error {
+  constructor(elapsedMs: number) {
+    super(`PI_HOST_PROBE_TIMEOUT: Pi SDK probe timed out after ${elapsedMs} ms`);
+  }
+}
+
 /** Run one Bun child that loads the PATH installation's SDK. Throws when the child cannot run. */
 function runPiChild<T>(name: string, args: readonly string[], env: NodeJS.ProcessEnv): T {
   if (!process.versions.bun) throw new Error('PI_CAPABILITY_PROBE_REQUIRES_BUN');
   const child = fileURLToPath(new URL(name, import.meta.url));
+  const start = performance.now();
   const result = spawnSync(process.execPath, [child, ...args],
     { cwd: env.HOME ?? env.USERPROFILE, env, encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'pipe'] });
+  if ((result.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT') {
+    throw new PiProbeTimeoutError(Math.round(performance.now() - start));
+  }
   if (result.error || result.status !== 0) throw new Error(result.error?.message || result.stderr.trim() || 'Pi SDK probe failed');
   return JSON.parse(result.stdout) as T;
 }

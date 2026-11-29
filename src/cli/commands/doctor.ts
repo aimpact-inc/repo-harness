@@ -17,7 +17,7 @@ import type { SkillProjectionState } from '../../core/skill-surface/projection-s
 import { MIN_PI_VERSION, PI_UPGRADE_HINT, piVersionSupported, type PiCapability, type PiHostUnavailableCode } from '../../pi/compat';
 import { PI_ANTIGRAVITY_VERSION, piAntigravityPackages, piPackagePresent } from '../installer/pi-package';
 import { piExecutable, piExecutableIssue, type PiResolutionOptions } from '../../effects/pi-executable';
-import { probeInstalledPi } from '../../effects/pi-host-probe';
+import { PiProbeTimeoutError, probeInstalledPi } from '../../effects/pi-host-probe';
 import { piAgentDir } from '../../effects/pi-agent-dir';
 
 import * as fs from 'fs';
@@ -215,7 +215,10 @@ export function checkPiHost(env: NodeJS.ProcessEnv = process.env, cwd: string = 
     checks.push({ id: 'pi-capability', describe: 'Pi path resolver capability', status: capability.state === 'ready' ? 'ok' : 'fail',
       detail: capability.state === 'ready' ? capability.state : `${capability.state}: ${capability.code}`, capability });
   } catch (error) {
-    for (const id of ['pi-cli-version', 'pi-capability']) checks.push({ id, describe: id, status: 'fail', detail: (error as Error).message });
+    const timedOut = error instanceof PiProbeTimeoutError;
+    if (timedOut) checks.push({ id: 'pi-sdk-probe', describe: 'Pi SDK probe', status: 'fail', detail: error.message });
+    const detail = timedOut ? 'Pi SDK probe timed out' : (error as Error).message;
+    for (const id of ['pi-cli-version', 'pi-capability']) checks.push({ id, describe: id, status: timedOut ? 'na' : 'fail', detail });
   }
   try {
     const source = bunGlobalPackageRoot(env);

@@ -318,7 +318,7 @@ describe('state architecture boundary checker', () => {
     const path = 'src/effects/pi-capability-child.ts';
     const { result } = await checkWith((root) => {
       write(root, path, readFileSync(join(ROOT, path), 'utf8')
-        .replace("'dist/index.js'", "'../../cli/hook/state-snapshot.ts'"));
+        .replace("'dist/config.js'", "'../../cli/hook/state-snapshot.ts'"));
     });
     expect(result.violations.map(item => [item.code, item.file])).toEqual([
       ['EFFECTS_DYNAMIC_IMPORT_UNRESOLVED', path],

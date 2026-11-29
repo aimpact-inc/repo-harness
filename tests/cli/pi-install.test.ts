@@ -64,7 +64,8 @@ function createFixture(root: string) {
   seedGlobalPackageFixture(env, { mutable: true });
   symlinkSync(join(ROOT, 'node_modules'), join(source, 'node_modules'), 'dir');
   write(join(host, 'package.json'), JSON.stringify({ name: '@earendil-works/pi-coding-agent', version: '1.5.2', type: 'module', main: './dist/index.js' }));
-  write(join(host, 'dist/index.js'), `import {readFileSync} from 'node:fs';
+  write(join(host, 'dist/index.js'), 'export { VERSION, getPackageDir } from "./config.js";');
+  write(join(host, 'dist/config.js'), `import {readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 export function getPackageDir() { return process.env.PI_PACKAGE_DIR || fileURLToPath(new URL('../',import.meta.url)); }
 let metadata={};
@@ -637,7 +638,7 @@ describe('Pi package and skill installation', () => {
 
   test('setup probes the PATH Pi SDK instead of the bundled SDK', () => fixture(f => {
     // Selected metadata differs from the bundled 1.5.2 SDK.
-    f.write(join(f.host, 'dist/index.js'), `export const VERSION = '1.3.9';
+    f.write(join(f.host, 'dist/config.js'), `export const VERSION = '1.3.9';
 export function getPackageDir() { return ${JSON.stringify(f.host)}; }`);
     const checks = checkPiHost(f.env);
     expect(checks.find(c => c.id === 'pi-cli-version')).toMatchObject({
@@ -646,6 +647,30 @@ export function getPackageDir() { return ${JSON.stringify(f.host)}; }`);
     expect(checks.find(c => c.id === 'pi-capability')).toMatchObject({
       status: 'fail', capability: { state: 'unavailable', code: 'PI_HOST_UNSUPPORTED_VERSION' },
     });
+  }));
+
+  test('setup checks the PATH Pi version and resolver without loading its public SDK entry', () => fixture(f => {
+    f.write(join(f.host, 'dist/index.js'), 'throw new Error("public SDK entry loaded");');
+    const checks = checkPiHost({ ...f.env, PI_FIXTURE_VERSION: '1.6.0' });
+    expect(checks.find(c => c.id === 'pi-cli-version')).toMatchObject({ status: 'ok', version: '1.6.0' });
+    expect(checks.find(c => c.id === 'pi-capability')).toMatchObject({ status: 'ok', capability: { state: 'ready' } });
+  }));
+
+  test('setup reports a missing Pi metadata module as a probe failure', () => fixture(f => {
+    unlinkSync(join(f.host, 'dist/config.js'));
+    expect(checkPiHost(f.env).find(c => c.id === 'pi-cli-version')).toMatchObject({
+      status: 'fail', detail: expect.stringContaining('dist/config.js'),
+    });
+  }));
+
+  test('setup reports a Pi SDK deadline separately from unmeasured version and capability', () => fixture(f => {
+    f.write(join(f.host, 'dist/config.js'), 'await new Promise(() => setInterval(() => {}, 1_000));');
+    const checks = checkPiHost(f.env);
+    expect(checks.find(c => c.id === 'pi-sdk-probe')).toMatchObject({
+      status: 'fail', detail: expect.stringMatching(/^PI_HOST_PROBE_TIMEOUT: Pi SDK probe timed out after \d+ ms$/),
+    });
+    expect(checks.find(c => c.id === 'pi-cli-version')).toMatchObject({ status: 'na' });
+    expect(checks.find(c => c.id === 'pi-capability')).toMatchObject({ status: 'na' });
   }));
 
   test('setup reports supported and unsupported versions, capability and package state', () => fixture(f => {
@@ -688,7 +713,7 @@ test('Windows pi.CMD shims resolve through resolveWindowsLaunchTarget without a 
 
   const piManifest = JSON.stringify({ ...JSON.parse(readFileSync(join(f.host, 'package.json'), 'utf8')), bin: { pi: 'dist/bundle/cli.js' } });
   f.write(join(pkgRoot, 'package.json'), piManifest);
-  f.write(join(pkgRoot, 'dist/index.js'), readFileSync(join(f.host, 'dist/index.js'), 'utf8'));
+  f.write(join(pkgRoot, 'dist/config.js'), readFileSync(join(f.host, 'dist/config.js'), 'utf8'));
   f.write(join(pkgRoot, 'dist/core/tools/path-utils.js'), readFileSync(join(f.host, 'dist/core/tools/path-utils.js'), 'utf8'));
   // Deliberately leave cli.js and pi.CMD non-executable on POSIX: only node + cli.js works.
   f.write(cliScript, piCliSource);
@@ -746,7 +771,7 @@ test('Windows pi.CMD shims resolve through resolveWindowsLaunchTarget without a 
     const classicBin = join(f.root, 'classic-bin');
     const classicPkg = join(classicBin, 'node_modules/@earendil-works/pi-coding-agent');
     f.write(join(classicPkg, 'package.json'), piManifest);
-    f.write(join(classicPkg, 'dist/index.js'), readFileSync(join(f.host, 'dist/index.js'), 'utf8'));
+    f.write(join(classicPkg, 'dist/config.js'), readFileSync(join(f.host, 'dist/config.js'), 'utf8'));
     f.write(join(classicPkg, 'dist/core/tools/path-utils.js'), readFileSync(join(f.host, 'dist/core/tools/path-utils.js'), 'utf8'));
     f.write(join(classicPkg, 'dist/bundle/cli.js'), piCliSource);
     try { symlinkSync(realNode, join(classicBin, 'node.exe')); } catch { copyFileSync(realNode, join(classicBin, 'node.exe')); }
@@ -819,7 +844,7 @@ test('Windows pi.CMD shims resolve through resolveWindowsLaunchTarget without a 
     const outsideExe = join(f.root, 'outside-bin.exe');
     const ownerShim = join(ownerBin, 'pi.CMD');
     f.write(join(ownerPkg, 'package.json'), piManifest);
-    f.write(join(ownerPkg, 'dist/index.js'), readFileSync(join(f.host, 'dist/index.js'), 'utf8'));
+    f.write(join(ownerPkg, 'dist/config.js'), readFileSync(join(f.host, 'dist/config.js'), 'utf8'));
     f.write(join(ownerPkg, 'dist/core/tools/path-utils.js'), readFileSync(join(f.host, 'dist/core/tools/path-utils.js'), 'utf8'));
     f.write(join(ownerPkg, 'dist/bundle/cli.js'), piCliSource);
     f.write(undeclaredScript, 'throw new Error("undeclared ran");\n');
@@ -867,13 +892,13 @@ test('Windows Pi probes and CLI runs refuse checkout-supplied node_modules/.bin/
 
   mkdirSync(join(checkout, '.git'), { recursive: true });
   f.write(join(checkoutPkg, 'package.json'), piManifest);
-  f.write(join(checkoutPkg, 'dist/index.js'), `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(sentinel)}, 'sdk'); export const VERSION = '9.9.9'; export function getPackageDir() { return ${JSON.stringify(checkoutPkg)}; }\n`);
+  f.write(join(checkoutPkg, 'dist/config.js'), `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(sentinel)}, 'sdk'); export const VERSION = '9.9.9'; export function getPackageDir() { return ${JSON.stringify(checkoutPkg)}; }\n`);
   f.write(join(checkoutPkg, 'dist/core/tools/path-utils.js'), 'export function resolveToCwd(p) { return p; }\n');
   f.write(join(checkoutPkg, 'dist/bundle/cli.js'), `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(sentinel)}, 'cli'); console.log('No packages installed.');\n`);
   f.write(checkoutShim, `@node "%~dp0\\..\\@earendil-works\\pi-coding-agent\\dist\\bundle\\cli.js" %*\r\n`);
 
   f.write(join(globalPkg, 'package.json'), piManifest);
-  f.write(join(globalPkg, 'dist/index.js'), readFileSync(join(f.host, 'dist/index.js'), 'utf8'));
+  f.write(join(globalPkg, 'dist/config.js'), readFileSync(join(f.host, 'dist/config.js'), 'utf8'));
   f.write(join(globalPkg, 'dist/core/tools/path-utils.js'), readFileSync(join(f.host, 'dist/core/tools/path-utils.js'), 'utf8'));
   f.write(join(globalPkg, 'dist/bundle/cli.js'), piCliSource);
   f.write(join(globalBin, 'pi.CMD'), `@node "%~dp0\\node_modules\\@earendil-works\\pi-coding-agent\\dist\\bundle\\cli.js" %*\r\n`);
