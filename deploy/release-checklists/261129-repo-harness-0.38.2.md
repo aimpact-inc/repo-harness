@@ -28,6 +28,7 @@ Local checks ran on 2026-11-29 on macOS arm64 with Bun 1.4.3 and Node 24.22.1, o
 | `git diff --check` | Pass (exit 0) |
 | `bun run check:type` | Pass (exit 0) |
 | `bun scripts/check-skill-version.ts` | Pass (`repo-harness=0.38.2, template=0.38.2`) |
+| `bun scripts/check-changelog-released-sections.ts --base origin/main` | Pass on `eefdfda2a` (136 released sections keep their bytes) |
 | `bun scripts/check-archimap-links.ts` | Pass (`{"dead":[],"missing":[]}`) |
 | `bun scripts/check-released-managed-values.ts` | Pass (`assets/released-managed-values.v1.json matches 111 release tags`) |
 | `bash scripts/check-context-files.sh` | Pass (`[ContextScan] SAFE`) |
@@ -38,7 +39,13 @@ The npm registry returned HTTP 404 for both `0.38.2` package versions. The remot
 
 ## Acceptance environment
 
-The upgrade rehearsal on GitHub-hosted `ubuntu-latest` is pending.
+The upgrade rehearsal passed on GitHub-hosted `ubuntu-latest` (`probe.yml`, `release-rehearsal`, branch `release/0.38.2`, commit `eefdfda2a204eae37bafa2a2727d3f6e86f44f1a`). [Run 46273716939](https://github.com/aimpact-inc/repo-harness/actions/runs/46273716939)
+
+```text
+[rehearsal] OK: 0.38.1 -> 0.38.2
+TARBALL SERVED repo-harness 0.38.2
+TARBALL SERVED repo-harness-operator-web 0.38.2
+```
 
 - Consumer architecture smoke passed locally. The real hook entry test in `tests/hook-runtime.test.ts` verified the SessionStart notice and unowned path for a registry consumer with neither code facts nor a projection manifest (#850). One test passed with 14 assertions.
 - The Windows M2 evidence at the Pi doctor fix head reports `pi-cli-version: 1.6.0 >= 1.5.2` and `pi-capability: ready` on Windows 11. [PR #3723](https://github.com/aimpact-inc/repo-harness/pull/3723)
