@@ -69,9 +69,9 @@ The cut branch `release/0.38.1-recut-3701` starts at `e4858a8d5`. Verification c
 
 ## Acceptance environment
 
-The prior upgrade rehearsal passed for the pre-`#3701` release set (`#3700`, ref `release/0.38.1-recut` at `7b56240ba07777f3e98f5ee68ab1180b00477d9e`, run https://github.com/aimpact-inc/repo-harness/actions/runs/46220238023, superseding pre-`#3694` run `46180969380`). A fresh post-`#3701` `release-rehearsal` runs on the follow-up `0.38.1` cut PR (`release/0.38.1-recut-3701`). The prior job log holds these lines:
+The upgrade rehearsal passed for the post-`#3701` release set (`release/0.38.1-recut-3701` at `3da1e37a62ee9930717e5d0a300fee17ebc9c719`, run https://github.com/aimpact-inc/repo-harness/actions/runs/46237369408, `probe.yml`, lane `release-rehearsal`, `ubuntu-latest`, conclusion `success`, superseding pre-`#3701` run `46220238023` and pre-`#3694` run `46180969380`). The job log holds these lines:
 
-- `[probe] head 7b56240ba07777f3e98f5ee68ab1180b00477d9e`
+- `[probe] head 3da1e37a62ee9930717e5d0a300fee17ebc9c719`
 - `[rehearsal] parent 0.38.0 -> candidate 0.38.1 (archctx pin 0.18.5)`
 - `[rehearsal] OK: 0.38.0 -> 0.38.1`
 - `TARBALL SERVED repo-harness 0.38.1`
