@@ -26,16 +26,18 @@ Run commands from the target repository checkout:
 
 1. **Enable (`on` / `start`, optional `--cadence <minutes>`, optional `--parent <n>`)**
    - Run `rh autopilot start [--cadence <minutes>] --json`.
-   - Inspect watcher and seat readiness with `rh doctor --json` (check
-     `board-attention-watcher`) and `rh board seats --json` (check for a live
-     `advisor` seat of this repository).
-   - If the owner gave `--parent <n>` and no watcher is live for `#<n>`, run
-     `rh board attention start --parent <n>` (add `--review --space <id>` only
-     when the owner explicitly asks for it).
-   - Report the updated state, cadence, watcher status, and advisor status. If
-     no watcher or live `advisor` seat is running, state clearly that hourly
-     `[rh-autopilot]` ticks will not fire until the watcher (`rh board attention
-     start --parent <n>`) and `advisor` seat (`repo-harness-advisor`) are live.
+   - If the owner gave `--parent <n>`, run `rh board attention start --parent <n>`
+     directly. It starts or returns the live watcher for that repository and
+     parent. Add `--review --space <id>` only when the owner explicitly asks
+     for it.
+   - Use `rh doctor --json` (`board-attention-watcher`) for the repository-wide
+     watcher diagnostic. Use `rh board seats --json` to check for a live
+     `advisor` seat of this repository.
+   - Report the updated state, cadence, watcher status, and advisor status.
+     If the owner gave a parent, use the start command result for that parent's
+     watcher status. If no watcher or live `advisor` seat is running, state
+     that hourly `[rh-autopilot]` ticks require a live watcher (`rh board
+     attention start --parent <n>`) and `advisor` seat (`repo-harness-advisor`).
 
 2. **Disable (`off` / `stop`, optional `--reason <text>`)**
    - Run `rh autopilot stop [--reason <text>] --json` immediately. An explicit
@@ -44,7 +46,8 @@ Run commands from the target repository checkout:
 
 3. **Inspect (`status`, or no subcommand)**
    - Run `rh autopilot status` (or `--json`), then check `rh doctor --json`
-     (`board-attention-watcher`) and `rh board seats --json` (`advisor`).
+     (`board-attention-watcher`) for repository-wide watcher readiness and
+     `rh board seats --json` for the `advisor` seat.
    - Report ON/OFF state, activation time, cadence, last advisor tick,
      watcher/advisor readiness, and every `Parked (Needs Owner)` item.
 
