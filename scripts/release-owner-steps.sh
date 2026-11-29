@@ -187,25 +187,26 @@ Release GO: ${core_name} ${version} at ${sha}
 
 Owner steps. Run them in order. At the first failure, stop and report it; do not publish again.
 Keep this list and mark a step when its command exits 0. A marked step is done and never runs again. An unmarked step is unknown in a continued run. plan refuses once a package is on npm or the tag exists, so a continued run uses this list, not a new plan.
-Settle npm first: a continued run first runs bash scripts/release-owner-steps.sh wait <package> <version> for each package whose publish step has no mark, and only then reads the states of steps 1, 2 and 3. In this settle, a wait that ends without the version means the package is not published: its publish step runs, and this is not the stop at the first failure.
-A step whose result shows it is done (npm shows the version, the tag is at ${sha}, the GitHub Release exists) is skipped. A wait inside steps 3 and 4 follows a publish that exited 0: when it fails, run the same step again later; do not publish again.
+Settle npm first: a continued run first runs bash scripts/release-owner-steps.sh wait <package> <version> for each package whose publish step has no mark, and only then reads the states of steps 1 and 2. In this settle, a wait that ends without the version means the package is not published: its publish step runs, and this is not the stop at the first failure.
+A step whose result shows it is done (npm shows the version, the tag is at ${sha}, the GitHub Release exists) is skipped. A wait inside step 3 follows publishes that exited 0: when it fails, run the same step again later; do not publish again.
 1. git fetch ${REMOTE} && git worktree add --detach ${worktree} ${sha} && cd ${worktree} && bun install --frozen-lockfile && bun run check:release
    Done state: a package of ${version} is on npm. Step 1 passed on ${sha} before the first publish, so a continued run skips it and runs only: cd ${worktree}
    Not done: bun run check:release passes before the first publish. When ${worktree} exists at ${sha}, skip the worktree add.
-2. bash scripts/release-owner-steps.sh guard ${version} ${sha} && (cd ${CONSOLE_DIR} && npm publish --auth-type=web)
-3. bash scripts/release-owner-steps.sh wait ${console_name} ${version} && bash scripts/release-owner-steps.sh guard ${version} ${sha} && npm publish --auth-type=web
-4. bash scripts/release-owner-steps.sh wait ${core_name} ${version} && bash scripts/release-owner-steps.sh check published ${version}
-5. git tag -a v${version} ${sha} -m "${core_name} ${version}" && git push ${REMOTE} v${version}
-6. bash scripts/release-owner-steps.sh notes ${version} > ${worktree}.notes.md && gh release create v${version} --repo ${slug} --verify-tag --title "${core_name} ${version}" --notes-file ${worktree}.notes.md
-7. bash scripts/release-owner-steps.sh check tagged ${version}
-8. bun scripts/check-released-managed-values.ts --write
+2. bash scripts/release-owner-steps.sh guard ${version} ${sha} && (cd ${CONSOLE_DIR} && npm publish --auth-type=web) && bash scripts/release-owner-steps.sh guard ${version} ${sha} && RELEASE_CONSOLE_PUBLISHED=${version} npm publish --auth-type=web
+   Consecutive publish: both packages run back-to-back within npm's 5-minute web-auth window (keep "Remember me for 5 minutes" checked if prompted) so one publish authorization covers both.
+   Skip if ${console_name}@${version} and ${core_name}@${version} are already on npm. Resume if only ${console_name}@${version} is on npm after settle: bash scripts/release-owner-steps.sh guard ${version} ${sha} && npm publish --auth-type=web
+3. bash scripts/release-owner-steps.sh wait ${console_name} ${version} && bash scripts/release-owner-steps.sh wait ${core_name} ${version} && bash scripts/release-owner-steps.sh check published ${version}
+4. git tag -a v${version} ${sha} -m "${core_name} ${version}" && git push ${REMOTE} v${version}
+5. bash scripts/release-owner-steps.sh notes ${version} > ${worktree}.notes.md && gh release create v${version} --repo ${slug} --verify-tag --title "${core_name} ${version}" --notes-file ${worktree}.notes.md
+6. bash scripts/release-owner-steps.sh check tagged ${version}
+7. bun scripts/check-released-managed-values.ts --write
    It reads the release tags and writes one file, assets/released-managed-values.v1.json; it pushes nothing. Put that file in one Low PR (like PR #3014) and merge it: until it lands, every other PR fails "released managed values".
 
-Post-release steps, a joint decision of the orchestrator and the advisor after step 7 passes. Step 8 is a release follow-up and needs no decision:
-9. bun add -g ${core_name}@${version} --no-cache && rh update --version ${version}
-10. The upgrade steps of the release notes:
+Post-release steps, a joint decision of the orchestrator and the advisor after step 6 passes. Step 7 is a release follow-up and needs no decision:
+8. bun add -g ${core_name}@${version} --no-cache && rh update --version ${version}
+9. The upgrade steps of the release notes:
 ${upgrade:-   (the [${version}] section has no Upgrade part)}
-11. Each of the orchestrator and advisor seats writes its handoff. Close its old pane, then start it again:
+10. Each of the orchestrator and advisor seats writes its handoff. Close its old pane, then start it again:
    herdr-app do tab.new --name "\$(rh seats argv orchestrator --repository-id ${repository_id} --json | jq -r .tab)" --space <space> --folder <checkout> --argv "\$(rh seats argv orchestrator --repository-id ${repository_id})"
    herdr-app do pane.split --direction right --pane <orchestrator pane> --argv "\$(rh seats argv advisor --repository-id ${repository_id})"
 EOF
@@ -215,7 +216,7 @@ check_published() {
   local version="$1"
   release_commit "$version" >/dev/null
   bash scripts/check-release-published.sh "$version" --before-tag
-  echo "[release-owner] OK: step 4. Both packages read back at ${version}; create the tag next."
+  echo "[release-owner] OK: step 3. Both packages read back at ${version}; create the tag next."
 }
 
 check_tagged() {
@@ -231,7 +232,7 @@ check_tagged() {
   [[ "$(json_field tagName <<<"$release")" == "v${version}" ]] || fail "GitHub Release v${version} names another tag."
   [[ "$(json_field isDraft <<<"$release")" == "false" ]] || fail "GitHub Release v${version} is a draft."
   [[ "$(json_field isPrerelease <<<"$release")" == "false" ]] || fail "GitHub Release v${version} is a prerelease."
-  echo "[release-owner] OK: step 7. Tag v${version} and its GitHub Release are at ${sha}."
+  echo "[release-owner] OK: step 6. Tag v${version} and its GitHub Release are at ${sha}."
 }
 
 case "${1:-}" in

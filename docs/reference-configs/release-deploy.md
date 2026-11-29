@@ -29,10 +29,14 @@ A bare `bash scripts/check-ci.sh` defaults to `affected`; it is not a release ga
 
 The core and operator web packages use the same version. `check:release`
 requires both versions to be unpublished. Publish `repo-harness-operator-web`
-first, then publish `repo-harness`: each prepublish gate checks its own package,
-and the core gate requires the matching operator web version on npm. After both
-publishes, `check:release-published` verifies both registry tarballs and latest
-tags, the Git version tag, and the core runtime receipt.
+first, then publish `repo-harness` back-to-back in the same consecutive
+command (`RELEASE_CONSOLE_PUBLISHED=<version>`): one browser authorization
+covers both within npm's 5-minute web-auth window, and the core
+`prepublishOnly` gate skips waiting for CDN propagation of the web package. On
+a core-only resume without `RELEASE_CONSOLE_PUBLISHED`, the core gate still
+requires the matching operator web version on npm. After both publishes,
+`check:release-published` verifies both registry tarballs and latest tags, the
+Git version tag, and the core runtime receipt.
 
 ## Owner Release GO
 
@@ -53,10 +57,9 @@ npm provenance statement.
 
 Settle npm first. A continued run first runs
 `bash scripts/release-owner-steps.sh wait <package> <version>` for each package
-whose publish step has no mark, and only then reads the states of steps 1, 2
-and 3. In this settle, a wait that ends without the version means the package
-is not published: its publish step runs, and this is not the stop at the first
-failure.
+whose publish step has no mark, and only then reads the states of steps 1 and
+2. In this settle, a wait that ends without the version means the package is not
+published: its publish step runs, and this is not the stop at the first failure.
 
 1. Worktree: `git fetch origin && git worktree add --detach /tmp/repo-harness-wt-release-<version> <sha> && cd /tmp/repo-harness-wt-release-<version> && bun install --frozen-lockfile && bun run check:release`.
    `bun run check:release` passes before the first publish. Done state: a
@@ -64,23 +67,24 @@ failure.
    first publish, so a continued run skips it and runs only
    `cd /tmp/repo-harness-wt-release-<version>`. When step 1 is not done and
    the worktree exists at `<sha>`, skip the `git worktree add`.
-2. Console package: when `npm view repo-harness-operator-web@<version> version`
-   prints the version, skip this step. Otherwise run, from the worktree root:
-   `bash scripts/release-owner-steps.sh guard <version> <sha> && (cd packages/operator-web && npm publish --auth-type=web)`
-3. Core package: the `prepublishOnly` gate of the core package needs npm to
-   show the web version. When `npm view repo-harness@<version> version`
-   prints the version, skip this step. Otherwise run, from the worktree root:
-   `bash scripts/release-owner-steps.sh wait repo-harness-operator-web <version> && bash scripts/release-owner-steps.sh guard <version> <sha> && npm publish --auth-type=web`
-4. `bash scripts/release-owner-steps.sh wait repo-harness <version> && bash scripts/release-owner-steps.sh check published <version>`
-5. Tag: run `git ls-remote --tags origin "refs/tags/v<version>" "refs/tags/v<version>^{}"`.
+2. Consecutive publish: when `npm view repo-harness-operator-web@<version> version`
+   and `npm view repo-harness@<version> version` both print the version, skip
+   this step. When neither is published, run from the worktree root so one web
+   authorization ("Remember me for 5 minutes") covers both packages:
+   `bash scripts/release-owner-steps.sh guard <version> <sha> && (cd packages/operator-web && npm publish --auth-type=web) && bash scripts/release-owner-steps.sh guard <version> <sha> && RELEASE_CONSOLE_PUBLISHED=<version> npm publish --auth-type=web`
+   When only `repo-harness-operator-web@<version>` is on npm after settle,
+   resume core alone without `RELEASE_CONSOLE_PUBLISHED`:
+   `bash scripts/release-owner-steps.sh guard <version> <sha> && npm publish --auth-type=web`
+3. `bash scripts/release-owner-steps.sh wait repo-harness-operator-web <version> && bash scripts/release-owner-steps.sh wait repo-harness <version> && bash scripts/release-owner-steps.sh check published <version>`
+4. Tag: run `git ls-remote --tags origin "refs/tags/v<version>" "refs/tags/v<version>^{}"`.
    No output: run `git tag -a v<version> <sha> -m "repo-harness <version>" && git push origin v<version>`.
    A `^{}` line that names `<sha>`: the tag is done; skip.
    Any other output: stop and report.
-6. GitHub Release: run `gh release view v<version> --json tagName,isDraft,isPrerelease`.
+5. GitHub Release: run `gh release view v<version> --json tagName,isDraft,isPrerelease`.
    Not found: run `bash scripts/release-owner-steps.sh notes <version> > /tmp/repo-harness-wt-release-<version>.notes.md && gh release create v<version> --verify-tag --title "repo-harness <version>" --notes-file /tmp/repo-harness-wt-release-<version>.notes.md`.
-   Found: skip; step 7 checks it.
-7. `bash scripts/release-owner-steps.sh check tagged <version>`
-8. Rebuild the released managed values: `bun scripts/check-released-managed-values.ts --write`.
+   Found: skip; step 6 checks it.
+6. `bash scripts/release-owner-steps.sh check tagged <version>`
+7. Rebuild the released managed values: `bun scripts/check-released-managed-values.ts --write`.
    The command reads the release tags and writes
    `assets/released-managed-values.v1.json`; it pushes nothing. Put the rebuilt
    file in one Low PR (like PR #3014) and merge that PR: until it lands, every
@@ -88,14 +92,14 @@ failure.
    list from the release tags, so main fails until the file is updated.
 
 `wait` polls `npm view <name>@<version> version` every 10 s for 15 minutes. A
-wait that ends without the version fails with the package name. Inside steps 3
-and 4, the wait follows a publish that exited 0: run the same step again
-later; do not publish again. The settle above is the other case.
+wait that ends without the version fails with the package name. Inside step 3,
+the wait follows publishes that exited 0: run the same step again later; do not
+publish again. The settle above is the other case.
 
 `bash scripts/release-owner-steps.sh plan <version>` is a read-only preflight:
 it runs the guard checks for a version and prints the release commit, this
-command list and the host post-release steps. After step 7 passes, the tag and
-the GitHub Release exist, and step 8 reads them. Step 8 is a release follow-up,
+command list and the host post-release steps. After step 6 passes, the tag and
+the GitHub Release exist, and step 7 reads them. Step 7 is a release follow-up,
 not a post-release step. The projection PR (`archctx/projection`) merges by
 rule 3 on green CI.
 

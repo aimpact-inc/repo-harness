@@ -53,7 +53,9 @@ fi
 if [[ "$MODE" == "prepublish" ]]; then
   check_unpublished "$npm_package_name"
   if [[ "$npm_package_name" == "$PACKAGE_NAME" ]]; then
-    if ! npm view "${CONSOLE_NAME}@${PACKAGE_VERSION}" version --json --registry "$NPM_RELEASE_REGISTRY" >/dev/null 2>"$LOOKUP_STDERR"; then
+    if [[ "${RELEASE_CONSOLE_PUBLISHED:-}" == "$PACKAGE_VERSION" ]]; then
+      echo "[release] consecutive publish: skipping npm view for ${CONSOLE_NAME}@${PACKAGE_VERSION} (published immediately before in the same release command)."
+    elif ! npm view "${CONSOLE_NAME}@${PACKAGE_VERSION}" version --json --registry "$NPM_RELEASE_REGISTRY" >/dev/null 2>"$LOOKUP_STDERR"; then
       echo "[release] ERROR: unable to verify ${CONSOLE_NAME}@${PACKAGE_VERSION}, required before ${PACKAGE_NAME} publication." >&2
       cat "$LOOKUP_STDERR" >&2
       exit 1

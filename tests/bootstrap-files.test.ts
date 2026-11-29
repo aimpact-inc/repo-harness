@@ -237,6 +237,9 @@ describe("Bootstrap Script Contracts", () => {
       const consoleGate = runGate("check-npm-release.sh", ["--prepublish"], { npm_package_name: "repo-harness-operator-web", PUBLISHED: `repo-harness@${version}` });
       expect(consoleGate.status).toBe(0);
       expect(runGate("check-npm-release.sh", ["--prepublish"], { ...core, PUBLISHED: `repo-harness-operator-web@${version}` }).status).toBe(0);
+      expect(runGate("check-npm-release.sh", ["--prepublish"], { ...core, RELEASE_CONSOLE_PUBLISHED: version }).status).toBe(0);
+      expect(runGate("check-npm-release.sh", ["--prepublish"], { ...core, RELEASE_CONSOLE_PUBLISHED: version, PUBLISHED: `repo-harness@${version}` }).status).not.toBe(0);
+      expect(runGate("check-npm-release.sh", ["--prepublish"], { ...core, RELEASE_CONSOLE_PUBLISHED: "0.0.0" }).status).not.toBe(0);
       expect(runGate("check-npm-release.sh", [], {}).status).toBe(0);
       expect(runGate("check-npm-release.sh", [], { PUBLISHED: `repo-harness-operator-web@${version}` }).status).not.toBe(0);
       const verified = runGate("check-release-published.sh", [version], { PUBLISHED: "both" });
@@ -330,16 +333,17 @@ describe("Bootstrap Script Contracts", () => {
       expect(plan.stderr).toBe("");
       expect(plan.stdout).toContain(`Release GO: repo-harness ${planVersion} at ${third}`);
       expect(plan.stdout).toContain(`git worktree add --detach ${worktree} ${third}`);
-      expect(plan.stdout).toContain(`guard ${planVersion} ${third} && npm publish`);
+      expect(plan.stdout).toContain(`2. bash scripts/release-owner-steps.sh guard ${planVersion} ${third} && (cd packages/operator-web && npm publish --auth-type=web) && bash scripts/release-owner-steps.sh guard ${planVersion} ${third} && RELEASE_CONSOLE_PUBLISHED=${planVersion} npm publish --auth-type=web`);
+      expect(plan.stdout).toContain(`Resume if only repo-harness-operator-web@${planVersion} is on npm after settle: bash scripts/release-owner-steps.sh guard ${planVersion} ${third} && npm publish --auth-type=web`);
       expect(plan.stdout).toContain(`cd ${worktree} && bun install --frozen-lockfile && bun run check:release`);
       expect(plan.stdout).toContain("mark a step when its command exits 0. A marked step is done and never runs again. An unmarked step is unknown in a continued run.");
-      expect(plan.stdout).toContain("Settle npm first: a continued run first runs bash scripts/release-owner-steps.sh wait <package> <version> for each package whose publish step has no mark, and only then reads the states of steps 1, 2 and 3.");
+      expect(plan.stdout).toContain("Settle npm first: a continued run first runs bash scripts/release-owner-steps.sh wait <package> <version> for each package whose publish step has no mark, and only then reads the states of steps 1 and 2.");
       expect(plan.stdout).toContain(`Done state: a package of ${planVersion} is on npm. Step 1 passed on ${third} before the first publish, so a continued run skips it and runs only: cd ${worktree}`);
-      expect(plan.stdout).toContain(`wait repo-harness-operator-web ${planVersion} && bash scripts/release-owner-steps.sh guard`);
-      expect(plan.stdout).toContain(`git tag -a v${planVersion} ${third}`);
-      // #3062: the released-managed-values rebuild is step 8, before the post-release steps.
-      expect(plan.stdout).toContain("8. bun scripts/check-released-managed-values.ts --write\n   It reads the release tags and writes one file, assets/released-managed-values.v1.json; it pushes nothing. Put that file in one Low PR (like PR #3014) and merge it: until it lands, every other PR fails \"released managed values\".");
-      expect(plan.stdout).toContain(`9. bun add -g repo-harness@${planVersion} --no-cache && rh update --version ${planVersion}`);
+      expect(plan.stdout).toContain(`3. bash scripts/release-owner-steps.sh wait repo-harness-operator-web ${planVersion} && bash scripts/release-owner-steps.sh wait repo-harness ${planVersion} && bash scripts/release-owner-steps.sh check published ${planVersion}`);
+      expect(plan.stdout).toContain(`4. git tag -a v${planVersion} ${third}`);
+      // #3062/#3715: the released-managed-values rebuild follows check tagged (step 6), before the post-release steps.
+      expect(plan.stdout).toContain("7. bun scripts/check-released-managed-values.ts --write\n   It reads the release tags and writes one file, assets/released-managed-values.v1.json; it pushes nothing. Put that file in one Low PR (like PR #3014) and merge it: until it lands, every other PR fails \"released managed values\".");
+      expect(plan.stdout).toContain(`8. bun add -g repo-harness@${planVersion} --no-cache && rh update --version ${planVersion}`);
       expect(plan.stdout).toContain(`Run step ${planVersion}.`);
       expect(plan.stdout).toContain("--repository-id 42");
       // Each npm call saw an empty scratch npmrc outside HOME, never the owner's.
@@ -376,7 +380,7 @@ describe("Bootstrap Script Contracts", () => {
       expect(run("notes", "1.0.0").stdout).toBe("\nRelease 1.0.0.\n\n### Upgrade\n\nRun step 1.0.0.\n\n### Changed\n\n- Change.\n");
       expect(run("plan", "1.0.0").stderr).toContain("tag v1.0.0 already exists on origin");
 
-      expect(run("check", "tagged", "1.0.0").stdout).toContain(`Tag v1.0.0 and its GitHub Release are at ${first}`);
+      expect(run("check", "tagged", "1.0.0").stdout).toContain(`[release-owner] OK: step 6. Tag v1.0.0 and its GitHub Release are at ${first}`);
       const wrongTag = run("check", "tagged", "1.1.0");
       expect(wrongTag.status).toBe(1);
       expect(wrongTag.stderr).toContain(`tag v1.1.0 is at ${first}, not at the release commit ${second}`);
