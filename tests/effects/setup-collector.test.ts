@@ -25,6 +25,8 @@ import { appendSegmentedLog } from '../../src/effects/segmented-log';
 import { readHookUsage, readTailLines } from '../../src/effects/setup/hook-usage';
 import { FAILURE_LOG_FILE } from '../../src/effects/state/resolve-effective-state';
 import { parseSkillSurfaceCatalog } from '../../src/core/skill-surface/catalog';
+import { probeAgentRuntimes, registryRuntimes } from '../../src/effects/setup/agent-runtime-probe';
+import { agyCatalogScript } from '../helpers/agy-cli-fixture';
 
 function snapshot(collectedAt: string): SetupSnapshotV2 {
   return projectSetupSnapshot({
@@ -215,6 +217,37 @@ setInterval(() => {}, 1000);
       expect(collector.read()).toEqual(good);
       for (const value of [collector.read()]) expect(decodeSetupSnapshot(value)).toBe(value);
     } finally { await collector.close(); }
+  });
+
+  test('pins the agy probe to a disabled auto-updater and no API key, whatever the setup environment holds', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'repo-harness-agy-probe-'));
+    const observed = join(root, 'agy-env.json');
+    const apiKeys = ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'AGY_LLM_GATEWAY_API_KEY'] as const;
+    const saved = new Map<string, string | undefined>();
+    for (const name of ['OAR_ANTIGRAVITY_BIN', 'AGY_PROBE_OBSERVED', 'AGY_CLI_DISABLE_AUTO_UPDATE', ...apiKeys]) saved.set(name, process.env[name]);
+    try {
+      const agy = join(root, 'agy');
+      // The stub records env presence only, never a value, and answers the identity probe as the real CLI does.
+      writeFileSync(agy, `#!${process.execPath}
+require('node:fs').writeFileSync(process.env.AGY_PROBE_OBSERVED, JSON.stringify({
+  update: process.env.AGY_CLI_DISABLE_AUTO_UPDATE,
+  keys: ${JSON.stringify(apiKeys)}.filter(name => process.env[name] !== undefined),
+}));
+${agyCatalogScript([], '1.5.12')}`, { mode: 0o755 });
+      process.env.OAR_ANTIGRAVITY_BIN = agy;
+      process.env.AGY_PROBE_OBSERVED = observed;
+      process.env.AGY_CLI_DISABLE_AUTO_UPDATE = 'false';
+      for (const name of apiKeys) process.env[name] = `synthetic-${name}`;
+      const probe = await probeAgentRuntimes({
+        runtimes: registryRuntimes().filter(runtime => runtime.id === 'antigravity'),
+        host_dependencies: [],
+      });
+      expect(probe.entries).toEqual([{ id: 'antigravity', group: 'default', installation: { kind: 'available', via: 'executable', version: '1.5.12' } }]);
+      expect(JSON.parse(readFileSync(observed, 'utf8'))).toEqual({ update: 'true', keys: [] });
+    } finally {
+      for (const [name, value] of saved) { if (value === undefined) delete process.env[name]; else process.env[name] = value; }
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   test('reads every packaged fleet role through the shared frontmatter parser', () => {

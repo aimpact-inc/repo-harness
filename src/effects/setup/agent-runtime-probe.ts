@@ -48,9 +48,33 @@ export const HOST_DEPENDENCY_RUNTIMES: readonly HostDependencyRuntime[] = Object
   { id: 'pi-durable', package: '@earendil-works/pi-durable', installation: null },
 ]);
 
+/**
+ * Setup probes pin Antigravity's own environment: OAR keeps an inherited
+ * `AGY_CLI_DISABLE_AUTO_UPDATE` (an exported `false` re-enables agy's detached
+ * background updater), and a Setup child passes no vendor or gateway key to a
+ * runtime CLI.
+ */
+const ANTIGRAVITY_PROBE_ENV: Readonly<Record<string, string | null>> = {
+  AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
+  GEMINI_API_KEY: null,
+  GOOGLE_API_KEY: null,
+  AGY_LLM_GATEWAY_API_KEY: null,
+};
+
+/** The Antigravity entry: OAR's installation probe under the pinned setup environment. */
+function antigravityProbe(): ProbedRuntime {
+  const installation = antigravityRuntime.installation;
+  return {
+    id: antigravityRuntime.id,
+    group: 'default',
+    installation: options => installation({ ...options, env: { ...options?.env, ...ANTIGRAVITY_PROBE_ENV } }),
+  };
+}
+
 export function registryRuntimes(): readonly ProbedRuntime[] {
   return [
-    ...[antigravityRuntime, claudeRuntime, codexRuntime, codebuddyRuntime, devinRuntime, dshRuntime, factoryRuntime,
+    antigravityProbe(),
+    ...[claudeRuntime, codexRuntime, codebuddyRuntime, devinRuntime, dshRuntime, factoryRuntime,
       grokRuntime, kimiRuntime, opencodeRuntime, piRuntime, qwenRuntime, qoderRuntime]
       .map(runtime => ({ id: runtime.id, group: 'default' as const, installation: runtime.installation })),
     ...[createMorphRuntime()].map(runtime => ({ id: runtime.id, group: 'community' as const, installation: runtime.installation })),
