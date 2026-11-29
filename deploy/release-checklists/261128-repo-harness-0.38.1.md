@@ -3,7 +3,7 @@
 ## Release scope
 
 - Release date is 2026-11-29 (amends the 2026-11-28 prep from `#3666` before publication; no `v0.38.1` tag or npm package exists yet). The release includes `repo-harness` and `repo-harness-operator-web`.
-- The parent release is 0.38.0, tagged `v0.38.0` at `08e0d594f5de2b659359872fce10e3d223cc89a3`. The base source is `daeb4c36fe2c848f72463443dbef00d49ea30a68`. The range `v0.38.0..daeb4c36f` has 23 commits. Each commit below was read back from Git on 2026-11-29 and its PR number came from the commit's associated pull request.
+- The parent release is 0.38.0, tagged `v0.38.0` at `08e0d594f5de2b659359872fce10e3d223cc89a3`. The base source is `17dabb71b34a620cba364913b8d9e449ef990239`. The range `v0.38.0..17dabb71b` has 29 commits. Each commit below was read back from Git on 2026-11-29 and its PR number came from the commit's associated pull request.
 
 | PR | Commit | Change |
 |---|---|---|
@@ -30,14 +30,20 @@
 | [#3696](https://github.com/aimpact-inc/repo-harness/pull/3696) | `c9f088f93` | Prior 0.38.1 release cut superseded by `#3694` hold (`#3665`) |
 | [#3697](https://github.com/aimpact-inc/repo-harness/pull/3697) | `b053ad9d6` | Prioritize native `agy` defaults for Antigravity seats and `council` Carbon, and enforce Antigravity Hosts enablement across `runDispatch`, `rh quota`, and `rh seats council --dry-run` (`#3694`) |
 | [#3699](https://github.com/aimpact-inc/repo-harness/pull/3699) | `daeb4c36f` | Amend `0.38.1` CHANGELOG and filing for `#3694` and `#3678`, consume `3694.changed.md`, and reset superseded `0.38.1` version stamps before final cut (`#3665`) |
+| [#3700](https://github.com/aimpact-inc/repo-harness/pull/3700) | `ef38e002b` | Prior `0.38.1` release cut superseded by `#3701` native `agy` hardening (`#3665`) |
+| [#3707](https://github.com/aimpact-inc/repo-harness/pull/3707) | `1e18e03a5` | Guard Antigravity `Stop` hooks against `fullyIdle: false`, `ERROR`, and subagent lineage while preserving `/resume` and `/fork` (`#3703`) |
+| [#3709](https://github.com/aimpact-inc/repo-harness/pull/3709) | `2210a12fd` | Prefer validated sibling `transcript_full.jsonl` over compacted `transcript.jsonl` in `withAntigravityTranscript` (`#3704`) |
+| [#3710](https://github.com/aimpact-inc/repo-harness/pull/3710) | `6792bb787` | Enforce `AGY_CLI_DISABLE_AUTO_UPDATE=true` and strip API-key env vars in Setup `agent-runtime-probe.ts` (`#3706`) |
+| [#3708](https://github.com/aimpact-inc/repo-harness/pull/3708) | `64e94060f` | Retire `agy -p /usage` polling, `agy_saving_below_remaining` (`rh update` migration), `agyReserved`, and Carbon advisor auto-downgrade; exempt `unavailable` accounts from auto-pilot unknown-quota blocking (`#3702`) |
+| [#3711](https://github.com/aimpact-inc/repo-harness/pull/3711) | `17dabb71b` | Pin `AGY_DISABLE_AUTO_UPDATE_ENV=true` on Board native `agy` launches and probes, keep API keys stripped, and forward value-validated credential-free routing env in `agyProbeEnv` (`#3705`) |
 
 This prep PR changes no architecture document or product code. `docs/architecture/modules/**` and `docs/architecture/archimap.html` reflect `#3688` (`6d4d4dab8`), and any follow-up projection stays with the rolling `archctx/projection` PR.
 
 ## Upgrade
 
-- Run `rh update` once on each host after installing 0.38.1. When Pi is enabled, `rh update` installs `pi-antigravity-acp-provider@0.1.23` and migrates stored `magpie/agy-cli/*` seat routes, active `seat_overrides`, and Pi fleet entries to `antigravity-acp/*` with a pre-migration `config.json.bak-*` backup. Any legacy model with no ACP equivalent (for example `magpie/agy-cli/claude-opus-5-5`) stops the migration fail-closed so the operator selects a supported route (such as native `agy` `claude-opus-5-5-high` or `claude` `opus`) and retries `rh update`.
+- Run `rh update` once on each host after installing 0.38.1. When Pi is enabled, `rh update` installs `pi-antigravity-acp-provider@0.1.23` and migrates stored `magpie/agy-cli/*` seat routes, active `seat_overrides`, and Pi fleet entries to `antigravity-acp/*` with a pre-migration `config.json.bak-*` backup; across all hosts, `rh update` also atomically strips retired `codex_hyper_at_or_above_remaining` and `agy_saving_below_remaining` thresholds under the same backup transaction and fails closed with `seats_config_invalid` on malformed legacy values. Any legacy model with no ACP equivalent (for example `magpie/agy-cli/claude-opus-5-5`) stops the migration fail-closed so the operator selects a supported route (such as native `agy` `claude-opus-5-5-high` or `claude` `opus`) and retries `rh update`.
 - Hosts using Pi `antigravity-acp/*` seats sign in once via `/login antigravity-acp` in Pi (or Trigger Login in `rh-app` `#antigravity-acp`).
-- Hosts using native `agy` seats need `agy` `1.5.8` or later and must run `rh update --target antigravity` so `~/.gemini/config/hooks.json` installs `PreToolUse.seat-tools` and retires unchanged core-owned legacy `rh-*` `agent.md` files.
+- Hosts using native `agy` seats need `agy` `1.5.8` or later and must run `rh update --target antigravity` so `~/.gemini/config/hooks.json` installs `PreToolUse.seat-tools` plus the Antigravity `Stop` hook guards (`#3703`) and retires unchanged core-owned legacy `rh-*` `agent.md` files.
 - Fresh installs without a stored `~/.repo-harness/config.json#seats` section (or with `seats.council: null`) default Antigravity seats and `council` Carbon to native `agy`; stored `seats` sections remain untouched. When Antigravity is disabled in Hosts, `runDispatch` and `rh quota` skip disabled native `agy` seats cleanly and Settings save, seat launch, and `rh seats council --dry-run` fail closed with `seat_runtime_not_enabled`.
 - Cancel any review created before upgrading to 0.38.1 that has not started yet and stores the old bundled Pi host path (`rh review cancel`), then recreate it with a fresh campaign and grant (`#3678`). Running seats are unaffected. The generic tarball upgrade rehearsal does not prove recovery of this pre-upgrade state.
 - A native Windows host on Node 26 needs this release: 0.38.0 fails `rh update` with `RH_ARCHCTX_BIN_READBACK` and rolls back.
@@ -46,14 +52,14 @@ This prep PR changes no architecture document or product code. `docs/architectur
 
 ## Verification
 
-The amended prep branch `release/0.38.1-recut` starts at `daeb4c36f`. Verification commands below are recorded on 2026-11-29 (macOS arm64, Bun 1.4.3).
+The amended prep branch `chore/3665-amend-0-38-1-for-3701` starts at `17dabb71b`. Verification commands below are recorded on 2026-11-29 (macOS arm64, Bun 1.4.3).
 
 | Command | Result |
 |---|---|
 | `bun run check:type` | pass (exit 0) |
 | `bun run check:reference-configs` | pass (`projection OK: 22 docs`) |
 | `bun scripts/check-changelog-released-sections.ts --base origin/main` | pass (135 released sections keep their bytes; 0.38.1 holds no tag) |
-| `bun scripts/check-skill-version.ts` | pass (`repo-harness=0.38.1, template=0.38.1`) |
+| `bun scripts/check-skill-version.ts` | pass (`repo-harness=0.38.0, template=0.38.0` on stamp-reset PR before final `0.38.1` cut) |
 | `bun scripts/check-archimap-links.ts` | pass (`{"dead":[],"missing":[]}`) |
 | `bun scripts/check-released-managed-values.ts` | pass (`assets/released-managed-values.v1.json matches 110 release tags`) |
 | `bash scripts/check-context-files.sh` | pass (`[ContextScan] SAFE`) |
@@ -62,7 +68,7 @@ The amended prep branch `release/0.38.1-recut` starts at `daeb4c36f`. Verificati
 
 ## Acceptance environment
 
-The upgrade rehearsal passed for the post-`#3694` release set. Run: https://github.com/aimpact-inc/repo-harness/actions/runs/46220238023 (`probe.yml`, lane `release-rehearsal`, `ubuntu-latest`, ref `release/0.38.1-recut` at `7b56240ba07777f3e98f5ee68ab1180b00477d9e`, conclusion `success`, superseding the pre-`#3694` rehearsal run `46180969380`). The job log holds these lines:
+The prior upgrade rehearsal passed for the pre-`#3701` release set (`#3700`, ref `release/0.38.1-recut` at `7b56240ba07777f3e98f5ee68ab1180b00477d9e`, run https://github.com/aimpact-inc/repo-harness/actions/runs/46220238023, superseding pre-`#3694` run `46180969380`). A fresh post-`#3701` `release-rehearsal` runs on the follow-up `0.38.1` cut PR (`release/0.38.1-recut-3701`). The prior job log holds these lines:
 
 - `[probe] head 7b56240ba07777f3e98f5ee68ab1180b00477d9e`
 - `[rehearsal] parent 0.38.0 -> candidate 0.38.1 (archctx pin 0.18.5)`
