@@ -8,7 +8,7 @@ import type { StateInputCollector } from '../../effects/loop/state-input-collect
 import { resolveCapabilityOwnership } from '../../effects/state/resolve-effective-state';
 import { payloadString, payloadValue, type HookIdentity, type HookPayload } from './hook-input';
 import { SEAT_RESET_CONTEXT_TOKENS, seatResetAction, seatResetIdentity, seatResetReason } from '../../core/board/seat-reset';
-import { readSeatSession, readTranscriptUsage, seatResetRequestState, writeSeatResetRequest } from '../../effects/board/seat-reset';
+import { readTranscriptUsage, seatResetRequestState, writeSeatResetRequest } from '../../effects/board/seat-reset';
 
 export type StopCollector = Pick<StateInputCollector, 'getRepoRoot'>;
 
@@ -47,17 +47,13 @@ export function runStopHandler(opts: StopHandlerInput): StopHandlerResult {
     if (payloadValue(opts.payload, 'termination_reason') === 'ERROR') {
       return { exitCode: 0, stdout: '', stderr: '' };
     }
-    const resetIdentity = seatResetIdentity(env);
-    if (resetIdentity !== null) {
-      const session = readSeatSession(resetIdentity);
-      if (
-        session === null
-        || session.host !== 'antigravity'
-        || session.sessionId === ''
-        || session.sessionId !== payloadString(opts.payload, 'session_id')
-      ) {
-        return { exitCode: 0, stdout: '', stderr: '' };
-      }
+    const parentConversationId = payloadString(opts.payload, 'parent_conversation_id');
+    const rootConversationId = payloadString(opts.payload, 'root_conversation_id');
+    if (
+      parentConversationId !== ''
+      || (rootConversationId !== '' && rootConversationId !== payloadString(opts.payload, 'session_id'))
+    ) {
+      return { exitCode: 0, stdout: '', stderr: '' };
     }
   }
   const repoRoot = opts.collector.getRepoRoot();

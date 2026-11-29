@@ -59,7 +59,7 @@ export class AntigravityToolInputError extends HookPayloadError {
   }
 }
 
-function decodeOptionalStopField<T extends 'boolean' | 'string'>(
+function decodeOptionalField<T extends 'boolean' | 'string'>(
   wire: HookPayload,
   camel: string,
   snake: string,
@@ -81,11 +81,15 @@ function decodeOptionalStopField<T extends 'boolean' | 'string'>(
 
 function decodeAntigravity(input: string | Buffer | undefined, tuple: Pick<Route, 'event' | 'routeId'>): HookPayload {
   const wire = parseHookPayload(input);
+  const parentConversationId = decodeOptionalField(wire, 'parentConversationId', 'parent_conversation_id', 'string');
+  const rootConversationId = decodeOptionalField(wire, 'rootConversationId', 'root_conversation_id', 'string');
   const payload = {
     cwd: wire.cwd,
     ...(Object.hasOwn(wire, 'workspacePaths') ? { workspace_paths: wire.workspacePaths } : {}),
     session_id: wire.conversationId,
     transcript_path: wire.transcriptPath,
+    ...(parentConversationId !== undefined ? { parent_conversation_id: parentConversationId } : {}),
+    ...(rootConversationId !== undefined ? { root_conversation_id: rootConversationId } : {}),
   };
   if (isAntigravityGuard(tuple)) {
     const tool = payloadValue(wire, 'toolCall.name');
@@ -109,8 +113,8 @@ function decodeAntigravity(input: string | Buffer | undefined, tuple: Pick<Route
   }
   if (tuple.event === 'SessionStart') return { ...payload, source: 'startup' };
   if (tuple.event === 'Stop') {
-    const fullyIdle = decodeOptionalStopField(wire, 'fullyIdle', 'fully_idle', 'boolean');
-    const terminationReason = decodeOptionalStopField(wire, 'terminationReason', 'termination_reason', 'string');
+    const fullyIdle = decodeOptionalField(wire, 'fullyIdle', 'fully_idle', 'boolean');
+    const terminationReason = decodeOptionalField(wire, 'terminationReason', 'termination_reason', 'string');
     return {
       ...payload,
       stop_hook_active: wire.executionNum !== 0,

@@ -9,7 +9,7 @@ import { runMutationGuard } from '../src/cli/hook/mutation-guard';
 import { seatHandoffPath, seatResetDirectory, seatResetLogPath, seatResetReason, seatResetRequestPath, seatSessionPath } from '../src/core/board/seat-reset';
 import { HOST_ADAPTERS, renderAntigravityHookCommand } from '../src/cli/hook/host-adapter';
 import { HookPayloadError } from '../src/cli/hook/hook-input';
-import { readSeatSession, recordSeatSession } from '../src/effects/board/seat-reset';
+import { readSeatSession } from '../src/effects/board/seat-reset';
 import { resolveCheckpointMarkerPath, resolveLastPublishedCheckpoint } from '../src/effects/evidence/checkpoint-store';
 import { LEDGER_EPOCH_START_SHA } from '../src/effects/evidence/epoch';
 import { appendGenesisRecord } from '../src/effects/evidence/event-log';
@@ -296,43 +296,49 @@ describe.skipIf(process.platform === 'win32')('Antigravity Stop', () => {
     }
   });
 
-  test('suppresses non-idle, ERROR, unbound managed reset seat, and foreign conversationId without touching artifacts', () => {
+  test('suppresses non-idle, ERROR, and subagent lineage while preserving resumed/forked foreground Stop', () => {
     const root = tmpWorkspace('rh-agy-stop-guards');
     fixtures.push(root);
     const home = join(root, 'home');
     const bin = join(root, 'bin');
     const bunInstall = join(root, 'bun-install');
     const cwd = join(root, 'repo');
-    const conversationId = 'main-conversation';
-    const foreignId = 'foreign-subagent-conversation';
-    const mainLogs = join(home, '.gemini/antigravity-cli/brain', conversationId, '.system_generated/logs');
-    const foreignLogs = join(home, '.gemini/antigravity-cli/brain', foreignId, '.system_generated/logs');
-    for (const dir of [bin, bunInstall, cwd, mainLogs, foreignLogs]) mkdirSync(dir, { recursive: true });
+    const initialId = 'initial-conv';
+    const resumedId = 'resumed-conv';
+    const forkedId = 'forked-conv';
+    const childId = 'child-conv';
+    const transcriptFor = (id: string) => {
+      const dir = join(home, '.gemini/antigravity-cli/brain', id, '.system_generated/logs');
+      mkdirSync(dir, { recursive: true });
+      return join(dir, 'transcript_full.jsonl');
+    };
+    for (const dir of [bin, bunInstall, cwd]) mkdirSync(dir, { recursive: true });
+    const transcript = `${JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens: 10_000, cache_read_tokens: 370_000 })}\n`;
+    const initialTranscript = transcriptFor(initialId);
+    const resumedTranscript = transcriptFor(resumedId);
+    const forkedTranscript = transcriptFor(forkedId);
+    const childTranscript = transcriptFor(childId);
+    for (const path of [initialTranscript, resumedTranscript, forkedTranscript, childTranscript]) {
+      writeFileSync(path, transcript);
+    }
+
     const identity = { seat: 'advisor', repository: String(9_210_000_000 + process.pid) } as const;
     const seatDir = seatResetDirectory(identity);
     expect(existsSync(dirname(seatDir))).toBe(false);
     fixtures.push(dirname(seatDir));
     const request = seatResetRequestPath(identity);
     const sessionFile = seatSessionPath(identity);
-    const env = [
-      `HOME=${home}`, `PATH=${bin}`, `BUN_INSTALL=${bunInstall}`, `TMPDIR=${root}`,
-      `REPO_HARNESS_SEAT=${identity.seat}`, `REPO_HARNESS_SEAT_REPOSITORY=${identity.repository}`,
-    ];
+    const baseEnv = [`HOME=${home}`, `PATH=${bin}`, `BUN_INSTALL=${bunInstall}`, `TMPDIR=${root}`];
+    const seatEnv = [...baseEnv, `REPO_HARNESS_SEAT=${identity.seat}`, `REPO_HARNESS_SEAT_REPOSITORY=${identity.repository}`];
     const gitBin = Bun.which('git');
     if (!gitBin) throw new Error('git is required for the Antigravity fixture');
-    const init = spawnSync('/usr/bin/env', ['-i', ...env, gitBin, 'init', '-q', cwd], { cwd: root, env: {}, encoding: 'utf8' });
+    const init = spawnSync('/usr/bin/env', ['-i', ...seatEnv, gitBin, 'init', '-q', cwd], { cwd: root, env: {}, encoding: 'utf8' });
     expect(init.status, init.stderr).toBe(0);
     mkdirSync(join(cwd, '.ai/harness'), { recursive: true });
     writeFileSync(join(cwd, '.ai/harness/workflow-contract.json'), '{}\n');
     appendGenesisRecord(cwd, LEDGER_EPOCH_START_SHA, { worktreeId: 'agy-stop-guard' });
     const checkpointMarker = resolveCheckpointMarkerPath(cwd);
     expect(existsSync(checkpointMarker)).toBe(false);
-
-    const transcript = `${JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens: 10_000, cache_read_tokens: 370_000 })}\n`;
-    const mainTranscript = join(mainLogs, 'transcript_full.jsonl');
-    const foreignTranscript = join(foreignLogs, 'transcript_full.jsonl');
-    writeFileSync(mainTranscript, transcript);
-    writeFileSync(foreignTranscript, transcript);
 
     const entry = join(import.meta.dir, '../src/cli/hook-entry.ts');
     function invoke(
@@ -343,60 +349,71 @@ describe.skipIf(process.platform === 'win32')('Antigravity Stop', () => {
         conversationId?: string;
         fullyIdle?: boolean;
         terminationReason?: string;
+        parentConversationId?: string;
+        rootConversationId?: string;
       } = {},
+      hookEnv = seatEnv,
     ) {
       const command = renderAntigravityHookCommand(process.execPath, entry, event, 'default');
-      const result = spawnSync('/usr/bin/env', ['-i', ...env, '/bin/sh', '-c', command], {
+      const result = spawnSync('/usr/bin/env', ['-i', ...hookEnv, '/bin/sh', '-c', command], {
         cwd: root, env: {}, encoding: 'utf8',
-        input: JSON.stringify({ cwd, transcriptPath: mainTranscript, conversationId, ...options }),
+        input: JSON.stringify({ cwd, transcriptPath: initialTranscript, conversationId: initialId, ...options }),
       });
       expect(result.status, result.stderr).toBe(0);
       expect(result.stderr).toBe('');
       return result.stdout;
     }
 
-    // Unbound managed reset seat (missing session.json) suppresses Stop and touches no artifacts.
-    expect(invoke('Stop', { executionNum: 0, fullyIdle: true, terminationReason: 'END_TURN' })).toBe('');
-    expect(existsSync(checkpointMarker)).toBe(false);
-    expect(existsSync(request)).toBe(false);
-    expect(existsSync(sessionFile)).toBe(false);
-
-    // Bind the advisor seat session via SessionStart.
+    // Bind the advisor seat session via SessionStart on initial-conv.
     invoke('SessionStart');
     const sessionBefore = readFileSync(sessionFile, 'utf8');
 
-    // Non-idle turn, ERROR termination, and foreign/subagent conversationId (even with its own valid above-threshold transcript)
-    // each return empty output and leave checkpoint, request.json, and session.json untouched.
-    for (const payload of [
+    // Non-idle turn, ERROR termination, and subagent lineage (parentConversationId or differing rootConversationId)
+    // each return exit 0 with empty output and leave checkpoint, request.json, and session.json untouched
+    // for both managed reset seats and standalone sessions.
+    const suppressedCases = [
       { executionNum: 0, fullyIdle: false, terminationReason: 'END_TURN' },
       { executionNum: 0, fullyIdle: true, terminationReason: 'ERROR' },
-      { executionNum: 0, fullyIdle: true, terminationReason: 'END_TURN', conversationId: foreignId, transcriptPath: foreignTranscript },
-    ]) {
-      expect(invoke('Stop', payload)).toBe('');
-      expect(existsSync(checkpointMarker)).toBe(false);
-      expect(existsSync(request)).toBe(false);
-      expect(readFileSync(sessionFile, 'utf8')).toBe(sessionBefore);
+      { executionNum: 0, fullyIdle: true, terminationReason: 'END_TURN', conversationId: childId, transcriptPath: childTranscript, parentConversationId: 'root-conv' },
+      { executionNum: 0, fullyIdle: true, terminationReason: 'END_TURN', conversationId: childId, transcriptPath: childTranscript, rootConversationId: 'root-conv' },
+    ];
+    for (const hookEnv of [seatEnv, baseEnv]) {
+      for (const payload of suppressedCases) {
+        expect(invoke('Stop', payload, hookEnv)).toBe('');
+        expect(existsSync(checkpointMarker)).toBe(false);
+        expect(existsSync(request)).toBe(false);
+        expect(readFileSync(sessionFile, 'utf8')).toBe(sessionBefore);
+      }
     }
 
-    // Normal idle Stop (fullyIdle: true, non-ERROR, matching conversationId) publishes the checkpoint and writes request.json.
+    // P1-agy-foreground-conversation-switch: after SessionStart recorded initial-conv, a foreground resumed or forked
+    // Stop with a different conversationId (and no parentConversationId, rootConversationId absent or matching)
+    // still publishes the checkpoint and writes request.json.
     const expectedReason = seatResetReason(identity, 380_000, Buffer.byteLength(transcript), 'reset', 'antigravity');
-    expect(invoke('Stop', { executionNum: 0, fullyIdle: true, terminationReason: 'END_TURN' }))
-      .toBe(`${JSON.stringify({ decision: 'continue', reason: expectedReason })}\n`);
-    expect(resolveLastPublishedCheckpoint(cwd).found).toBe(true);
-    expect(JSON.parse(readFileSync(request, 'utf8'))).toMatchObject({
-      context_tokens: 380_000,
-      action: 'reset',
-      transcript_path: mainTranscript,
-      host: 'antigravity',
-    });
-    expect(readFileSync(sessionFile, 'utf8')).toBe(sessionBefore);
+    const expectedContinue = `${JSON.stringify({ decision: 'continue', reason: expectedReason })}\n`;
+    for (const foregroundCase of [
+      { conversationId: resumedId, transcriptPath: resumedTranscript },
+      { conversationId: forkedId, transcriptPath: forkedTranscript, parentConversationId: '', rootConversationId: forkedId },
+    ]) {
+      expect(invoke('Stop', { executionNum: 0, fullyIdle: true, terminationReason: 'END_TURN', ...foregroundCase }))
+        .toBe(expectedContinue);
+      expect(resolveLastPublishedCheckpoint(cwd).found).toBe(true);
+      expect(JSON.parse(readFileSync(request, 'utf8'))).toMatchObject({
+        context_tokens: 380_000,
+        action: 'reset',
+        transcript_path: foregroundCase.transcriptPath,
+        host: 'antigravity',
+      });
+      expect(readFileSync(sessionFile, 'utf8')).toBe(sessionBefore);
+    }
   });
 });
 
 describe('Antigravity Stop decoding and host scoping (#3703)', () => {
   const stopTuple = { event: 'Stop', routeId: 'default' } as const;
+  const sessionStartTuple = { event: 'SessionStart', routeId: 'default' } as const;
 
-  test('decodeAntigravity validates and projects optional fullyIdle and terminationReason fields', () => {
+  test('decodeAntigravity validates and projects optional fullyIdle, terminationReason, parentConversationId, and rootConversationId fields', () => {
     const base = { cwd: '/repo', conversationId: 'conv-1', transcriptPath: '/tmp/t.jsonl', executionNum: 0 };
     expect(HOST_ADAPTERS.antigravity.decode(JSON.stringify(base), stopTuple)).toEqual({
       cwd: '/repo',
@@ -404,13 +421,62 @@ describe('Antigravity Stop decoding and host scoping (#3703)', () => {
       transcript_path: '/tmp/t.jsonl',
       stop_hook_active: false,
     });
-    expect(HOST_ADAPTERS.antigravity.decode(JSON.stringify({ ...base, fullyIdle: false, terminationReason: 'ERROR' }), stopTuple))
-      .toMatchObject({ session_id: 'conv-1', stop_hook_active: false, fully_idle: false, termination_reason: 'ERROR' });
-    expect(HOST_ADAPTERS.antigravity.decode(JSON.stringify({ ...base, fully_idle: true, termination_reason: 'END_TURN' }), stopTuple))
-      .toMatchObject({ session_id: 'conv-1', stop_hook_active: false, fully_idle: true, termination_reason: 'END_TURN' });
     expect(HOST_ADAPTERS.antigravity.decode(JSON.stringify({
-      ...base, fullyIdle: false, fully_idle: false, terminationReason: 'ERROR', termination_reason: 'ERROR',
-    }), stopTuple)).toMatchObject({ fully_idle: false, termination_reason: 'ERROR' });
+      ...base,
+      fullyIdle: false,
+      terminationReason: 'ERROR',
+      parentConversationId: 'parent-1',
+      rootConversationId: 'root-1',
+    }), stopTuple)).toMatchObject({
+      session_id: 'conv-1',
+      stop_hook_active: false,
+      fully_idle: false,
+      termination_reason: 'ERROR',
+      parent_conversation_id: 'parent-1',
+      root_conversation_id: 'root-1',
+    });
+    expect(HOST_ADAPTERS.antigravity.decode(JSON.stringify({
+      ...base,
+      fully_idle: true,
+      termination_reason: 'END_TURN',
+      parent_conversation_id: 'parent-2',
+      root_conversation_id: 'root-2',
+    }), stopTuple)).toMatchObject({
+      session_id: 'conv-1',
+      stop_hook_active: false,
+      fully_idle: true,
+      termination_reason: 'END_TURN',
+      parent_conversation_id: 'parent-2',
+      root_conversation_id: 'root-2',
+    });
+    expect(HOST_ADAPTERS.antigravity.decode(JSON.stringify({
+      ...base,
+      fullyIdle: false,
+      fully_idle: false,
+      terminationReason: 'ERROR',
+      termination_reason: 'ERROR',
+      parentConversationId: 'parent-3',
+      parent_conversation_id: 'parent-3',
+      rootConversationId: 'root-3',
+      root_conversation_id: 'root-3',
+    }), stopTuple)).toMatchObject({
+      fully_idle: false,
+      termination_reason: 'ERROR',
+      parent_conversation_id: 'parent-3',
+      root_conversation_id: 'root-3',
+    });
+    expect(HOST_ADAPTERS.antigravity.decode(JSON.stringify({
+      cwd: '/repo',
+      conversationId: 'conv-1',
+      transcriptPath: '/tmp/t.jsonl',
+      parentConversationId: 'parent-1',
+      rootConversationId: 'root-1',
+    }), sessionStartTuple)).toMatchObject({
+      source: 'startup',
+      session_id: 'conv-1',
+      parent_conversation_id: 'parent-1',
+      root_conversation_id: 'root-1',
+    });
 
     for (const invalid of [
       { ...base, fullyIdle: 'false' },
@@ -425,78 +491,78 @@ describe('Antigravity Stop decoding and host scoping (#3703)', () => {
       { ...base, termination_reason: 456 },
       { ...base, termination_reason: null },
       { ...base, terminationReason: 'END_TURN', termination_reason: 'ERROR' },
+      { ...base, parentConversationId: 123 },
+      { ...base, parentConversationId: null },
+      { ...base, parentConversationId: false },
+      { ...base, parent_conversation_id: 456 },
+      { ...base, parent_conversation_id: null },
+      { ...base, parentConversationId: 'parent-a', parent_conversation_id: 'parent-b' },
+      { ...base, rootConversationId: 123 },
+      { ...base, rootConversationId: null },
+      { ...base, rootConversationId: true },
+      { ...base, root_conversation_id: 456 },
+      { ...base, root_conversation_id: null },
+      { ...base, rootConversationId: 'root-a', root_conversation_id: 'root-b' },
     ]) {
       expect(() => HOST_ADAPTERS.antigravity.decode(JSON.stringify(invalid), stopTuple)).toThrow(HookPayloadError);
     }
   });
 
-  test('non-Antigravity Claude and Codex Stop ignore fully_idle and termination_reason suppression', () => {
+  test('non-Antigravity Claude and Codex Stop ignore fully_idle, termination_reason, and subagent lineage suppression', () => {
     for (const host of ['claude', 'codex'] as const) {
       const cwd = fixture();
       appendGenesisRecord(cwd, LEDGER_EPOCH_START_SHA, { worktreeId: `stop-${host}` });
       const result = runStopHandler({
         collector: collector(cwd),
         identity: hookIdentity({ host }),
-        payload: { stop_hook_active: false, fully_idle: false, termination_reason: 'ERROR' },
+        payload: {
+          stop_hook_active: false,
+          fully_idle: false,
+          termination_reason: 'ERROR',
+          parent_conversation_id: 'root-conv',
+          root_conversation_id: 'root-conv',
+        },
       });
       expect(result).toEqual({ exitCode: 0, stdout: '', stderr: '' });
       expect(resolveLastPublishedCheckpoint(cwd).found).toBe(true);
     }
   });
 
-  test('standalone Antigravity enforces fully_idle and termination_reason without requiring session.json, while managed orchestrator requires matching antigravity session', () => {
+  test('standalone Antigravity Stop suppresses non-idle, ERROR, and subagent lineage and allows foreground Stop', () => {
     const cwd = fixture();
     appendGenesisRecord(cwd, LEDGER_EPOCH_START_SHA, { worktreeId: 'agy-standalone' });
     const marker = resolveCheckpointMarkerPath(cwd);
-
-    // Non-reset seat (worker -> resetIdentity === null) suppresses non-idle and ERROR turns.
     const workerEnv = { REPO_HARNESS_SEAT: 'worker', REPO_HARNESS_SEAT_REPOSITORY: String(9_220_000_000 + process.pid) };
+
     for (const payload of [
       { stop_hook_active: false, fully_idle: false, session_id: 'worker-conv' },
       { stop_hook_active: false, termination_reason: 'ERROR', session_id: 'worker-conv' },
+      { stop_hook_active: false, fully_idle: true, parent_conversation_id: 'root-conv', session_id: 'child-conv' },
+      { stop_hook_active: false, fully_idle: true, root_conversation_id: 'root-conv', session_id: 'child-conv' },
     ]) {
       expect(runStopHandler({
         collector: collector(cwd),
-        identity: hookIdentity({ host: 'antigravity', sessionId: 'worker-conv' }),
+        identity: hookIdentity({ host: 'antigravity', sessionId: payload.session_id }),
         payload,
         env: workerEnv,
       })).toEqual({ exitCode: 0, stdout: '', stderr: '' });
       expect(existsSync(marker)).toBe(false);
     }
 
-    // Managed orchestrator seat suppresses when session.json is missing, wrong host, or empty sessionId.
-    const orchIdentity = { seat: 'orchestrator', repository: String(9_220_000_000 + process.pid) } as const;
-    fixtures.push(dirname(seatResetDirectory(orchIdentity)));
-    const orchEnv = { REPO_HARNESS_SEAT: orchIdentity.seat, REPO_HARNESS_SEAT_REPOSITORY: orchIdentity.repository };
-    const orchStop = (sessionId: string) => runStopHandler({
-      collector: collector(cwd),
-      identity: hookIdentity({ host: 'antigravity', sessionId }),
-      payload: { stop_hook_active: false, fully_idle: true, termination_reason: 'END_TURN', session_id: sessionId },
-      env: orchEnv,
-    });
-    expect(orchStop('orch-conv')).toEqual({ exitCode: 0, stdout: '', stderr: '' });
-    expect(existsSync(marker)).toBe(false);
-
-    recordSeatSession(orchIdentity, {
-      host: 'claude', sessionId: 'orch-conv', transcriptPath: '/tmp/t.jsonl', source: 'startup', model: null, effort: null,
-    }, new Date('2026-11-29T00:00:00.000Z'));
-    expect(orchStop('orch-conv')).toEqual({ exitCode: 0, stdout: '', stderr: '' });
-    expect(existsSync(marker)).toBe(false);
-
-    recordSeatSession(orchIdentity, {
-      host: 'antigravity', sessionId: '', transcriptPath: '/tmp/t.jsonl', source: 'startup', model: null, effort: null,
-    }, new Date('2026-11-29T00:00:00.000Z'));
-    expect(orchStop('')).toEqual({ exitCode: 0, stdout: '', stderr: '' });
-    expect(existsSync(marker)).toBe(false);
-
-    // Non-reset worker seat proceeds without session.json on a normal idle Stop.
-    expect(runStopHandler({
-      collector: collector(cwd),
-      identity: hookIdentity({ host: 'antigravity', sessionId: 'worker-conv' }),
-      payload: { stop_hook_active: false, fully_idle: true, termination_reason: 'END_TURN', session_id: 'worker-conv' },
-      env: workerEnv,
-    })).toEqual({ exitCode: 0, stdout: '', stderr: '' });
-    expect(resolveLastPublishedCheckpoint(cwd).found).toBe(true);
+    for (const payload of [
+      { stop_hook_active: false, fully_idle: true, termination_reason: 'END_TURN', session_id: 'worker-conv' },
+      { stop_hook_active: false, fully_idle: true, termination_reason: 'END_TURN', parent_conversation_id: '', root_conversation_id: 'worker-conv', session_id: 'worker-conv' },
+    ]) {
+      const repo = fixture();
+      appendGenesisRecord(repo, LEDGER_EPOCH_START_SHA, { worktreeId: 'agy-foreground' });
+      expect(runStopHandler({
+        collector: collector(repo),
+        identity: hookIdentity({ host: 'antigravity', sessionId: payload.session_id }),
+        payload,
+        env: workerEnv,
+      })).toEqual({ exitCode: 0, stdout: '', stderr: '' });
+      expect(resolveLastPublishedCheckpoint(repo).found).toBe(true);
+    }
   });
 });
 
