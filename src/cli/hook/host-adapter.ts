@@ -59,6 +59,26 @@ export class AntigravityToolInputError extends HookPayloadError {
   }
 }
 
+function decodeOptionalStopField<T extends 'boolean' | 'string'>(
+  wire: HookPayload,
+  camel: string,
+  snake: string,
+  expectedType: T,
+): (T extends 'boolean' ? boolean : string) | undefined {
+  const camelValue = Object.hasOwn(wire, camel) ? wire[camel] : undefined;
+  const snakeValue = Object.hasOwn(wire, snake) ? wire[snake] : undefined;
+  if (camelValue !== undefined && typeof camelValue !== expectedType) {
+    throw new HookPayloadError(`${camel} must be a ${expectedType}`);
+  }
+  if (snakeValue !== undefined && typeof snakeValue !== expectedType) {
+    throw new HookPayloadError(`${snake} must be a ${expectedType}`);
+  }
+  if (camelValue !== undefined && snakeValue !== undefined && camelValue !== snakeValue) {
+    throw new HookPayloadError(`${camel} and ${snake} must match`);
+  }
+  return (camelValue ?? snakeValue) as (T extends 'boolean' ? boolean : string) | undefined;
+}
+
 function decodeAntigravity(input: string | Buffer | undefined, tuple: Pick<Route, 'event' | 'routeId'>): HookPayload {
   const wire = parseHookPayload(input);
   const payload = {
@@ -88,7 +108,16 @@ function decodeAntigravity(input: string | Buffer | undefined, tuple: Pick<Route
     throw new HookPayloadError('tool does not match the route');
   }
   if (tuple.event === 'SessionStart') return { ...payload, source: 'startup' };
-  if (tuple.event === 'Stop') return { ...payload, stop_hook_active: wire.executionNum !== 0 };
+  if (tuple.event === 'Stop') {
+    const fullyIdle = decodeOptionalStopField(wire, 'fullyIdle', 'fully_idle', 'boolean');
+    const terminationReason = decodeOptionalStopField(wire, 'terminationReason', 'termination_reason', 'string');
+    return {
+      ...payload,
+      stop_hook_active: wire.executionNum !== 0,
+      ...(fullyIdle !== undefined ? { fully_idle: fullyIdle } : {}),
+      ...(terminationReason !== undefined ? { termination_reason: terminationReason } : {}),
+    };
+  }
   // PreInvocation uses the common fields for the inbox route.
   return payload;
 }
