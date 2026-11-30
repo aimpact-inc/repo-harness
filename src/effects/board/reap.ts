@@ -16,7 +16,6 @@ import {
 } from '../../core/board/reap';
 import { githubRemoteRepository } from '../../core/board/source';
 import { isManagedWorktreePath, managedWorktreeRoot } from '../git/managed-worktree';
-import { withoutRepositorySelectingGitEnv } from '../git/runner';
 import { entries, protectsCwd } from '../state/coordination-worktree-topology';
 import { BoardCollectError, readLocalRepositoryIdAsync } from './collect';
 
@@ -155,7 +154,7 @@ function readExistingWorktrees(repoRoot: string, env: NodeJS.ProcessEnv, lstat: 
       const candidate = join(managedRoot, name);
       if (!isManagedWorktreePath(candidate, managedRoot, repoName)) continue;
       try {
-        lstat(candidate);
+        lstat(join(candidate, '.git'));
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
         if (isMissingCode(code)) continue;
@@ -265,12 +264,11 @@ async function resolveReapRepositoryId(
 ): Promise<string> {
   let id: number | null;
   try {
-    // Strip repository-selecting Git variables before readLocalRepositoryIdAsync runs git config.
     id = await readLocalRepositoryIdAsync(
       {
         repo_root: input.repo_root,
         gh_bin: input.gh_bin,
-        env: withoutRepositorySelectingGitEnv(env),
+        env,
         signal: new AbortController().signal,
       },
       url => githubRemoteRepository(url) !== null,

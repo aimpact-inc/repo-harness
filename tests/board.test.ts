@@ -39,6 +39,7 @@ import { renderAcceptanceClaim, renderAcceptanceRecord, reviewPayloadFromReceipt
 import { ReviewPublishError } from '../src/effects/review/review-publish';
 import type { ReviewObserver } from '../src/effects/board/review';
 import { BoardCollectError } from '../src/effects/board/collect';
+import { GitExecError } from '../src/effects/git/runner';
 import type { ModelRelation } from '../src/core/review/acceptance-receipt';
 import boardParentsFixture from '../src/operator-web/fixtures/board-parents.json';
 import boardSeatsFixture from '../src/operator-web/fixtures/board-seats.json';
@@ -4151,5 +4152,228 @@ else if (args[0] === 'kill') {
     expect(body.seats.map((s: { address: string; outcome: string; reason: string | null }) => [s.address, s.outcome, s.reason]))
       .toEqual([['t1', 'kept', 'hc_failed'], ['t2', 'closed', null]]);
     expect(body.close_failures).toEqual([{ address: 't1', reason: 'hc_failed' }]);
+  });
+
+  test('effective GitHub fetch remotes via insteadOf, partial-clone suffix, non-GitHub rewrites, push-only URLs and non-repo failures (#3746)', async () => {
+    const scratch = tmpWorkspace('board-effective-remotes'); roots.push(scratch);
+    const repo = join(scratch, 'demo');
+    const noRemoteRepo = join(scratch, 'no-remote');
+    const rewrittenAwayRepo = join(scratch, 'rewritten-away');
+    const pushOnlyRepo = join(scratch, 'push-only');
+    const nonRepo = join(scratch, 'not-a-repo');
+    const managed = join(scratch, 'wt-root');
+    const homeDir = join(scratch, 'home');
+    const bin = join(scratch, 'bin');
+    for (const dir of [repo, noRemoteRepo, rewrittenAwayRepo, pushOnlyRepo, nonRepo, managed, homeDir, bin]) mkdirSync(dir);
+    for (const dir of [repo, noRemoteRepo, rewrittenAwayRepo, pushOnlyRepo]) initGitRepo(dir);
+    expect(run('git', ['remote', 'add', 'origin', 'gh-work:owner/demo.git'], repo).status).toBe(0);
+    expect(run('git', ['remote', 'add', 'origin', 'https://github.com/blocked/demo.git'], rewrittenAwayRepo).status).toBe(0);
+    expect(run('git', ['remote', 'add', 'origin', 'https://gitlab.example.com/owner/demo.git'], pushOnlyRepo).status).toBe(0);
+    expect(run('git', ['remote', 'set-url', '--push', 'origin', 'https://github.com/owner/demo.git'], pushOnlyRepo).status).toBe(0);
+
+    const globalCfg = join(scratch, 'gitconfig');
+    writeFileSync(globalCfg, [
+      '[url "ssh://git@github.com/"]',
+      '\tinsteadOf = gh-work:',
+      '[url "https://gitlab.example.com/"]',
+      '\tinsteadOf = https://github.com/blocked/',
+      '',
+    ].join('\n'));
+
+    const ghLog = join(scratch, 'gh.log');
+    const ghPath = join(bin, 'gh');
+    writeFileSync(ghPath, `#!${process.execPath}
+const fs = require('fs');
+fs.appendFileSync(${JSON.stringify(ghLog)}, JSON.stringify(process.argv.slice(2)) + '\\n');
+process.stdout.write(JSON.stringify({ id: 1186405141 }));
+`);
+    chmodSync(ghPath, 0o755);
+
+    const isGitHubRemote = (url: string) => githubRemoteRepository(url) !== null;
+    const isolatedEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      HOME: homeDir,
+      GIT_CONFIG_GLOBAL: globalCfg,
+      GIT_CONFIG_NOSYSTEM: '1',
+      REPO_HARNESS_WORKTREE_ROOT: managed,
+    };
+    const ghLogCount = () => existsSync(ghLog) ? readFileSync(ghLog, 'utf8').trim().split('\n').filter(Boolean).length : 0;
+
+    let syncGhCalls = 0;
+    const syncGhRunner = () => { syncGhCalls += 1; return { status: 0, stdout: JSON.stringify({ id: 1186405141 }) }; };
+
+    const previousGlobal = process.env.GIT_CONFIG_GLOBAL;
+    const previousNosystem = process.env.GIT_CONFIG_NOSYSTEM;
+    process.env.GIT_CONFIG_GLOBAL = globalCfg;
+    process.env.GIT_CONFIG_NOSYSTEM = '1';
+    try {
+      // Stored gh-work:owner/demo.git rewritten by isolated global insteadOf to ssh://git@github.com/.
+      expect(readLocalRepositoryId({ repo_root: repo, gh_runner: syncGhRunner }, isGitHubRemote)).toBe(1186405141);
+      expect(syncGhCalls).toBe(1);
+      expect(await readLocalRepositoryIdAsync({ repo_root: repo, gh_bin: ghPath, env: isolatedEnv, signal: new AbortController().signal }, isGitHubRemote)).toBe(1186405141);
+      expect(ghLogCount()).toBe(1);
+
+      const preview = await runBoardReap({
+        repo_root: repo, apply: false, caller_terminal: null, env: isolatedEnv, now: () => new Date(NOW), gh_bin: ghPath,
+        host: {
+          seatTerminals: () => ({ status: 'observed', terminals: [] }),
+          liveChildParents: () => ({ status: 'observed', parents: new Set() }),
+          closeTerminal: () => { throw new Error('must not close in preview'); },
+        },
+      });
+      expect(preview.repository_id).toBe('1186405141');
+      expect(ghLogCount()).toBe(2);
+
+      // Partial-clone filter appends ` [blob:none]` after ` (fetch)` in `git remote -v`.
+      expect(run('git', ['config', 'remote.origin.promisor', 'true'], repo).status).toBe(0);
+      expect(run('git', ['config', 'remote.origin.partialclonefilter', 'blob:none'], repo).status).toBe(0);
+      expect(run('git', ['remote', '-v'], repo, isolatedEnv).stdout).toContain('(fetch) [blob:none]');
+      expect(readLocalRepositoryId({ repo_root: repo, gh_runner: syncGhRunner }, isGitHubRemote)).toBe(1186405141);
+      expect(syncGhCalls).toBe(2);
+      expect(await readLocalRepositoryIdAsync({ repo_root: repo, gh_bin: ghPath, env: isolatedEnv, signal: new AbortController().signal }, isGitHubRemote)).toBe(1186405141);
+      expect(ghLogCount()).toBe(3);
+
+      // Negative: no remote, stored GitHub URL rewritten to another host, and push-only GitHub URL return null without starting gh.
+      for (const target of [noRemoteRepo, rewrittenAwayRepo, pushOnlyRepo]) {
+        expect(readLocalRepositoryId({ repo_root: target, gh_runner: syncGhRunner }, isGitHubRemote)).toBeNull();
+        expect(await readLocalRepositoryIdAsync({ repo_root: target, gh_bin: ghPath, env: isolatedEnv, signal: new AbortController().signal }, isGitHubRemote)).toBeNull();
+      }
+      expect(syncGhCalls).toBe(2);
+      expect(ghLogCount()).toBe(3);
+
+      // Negative: outside a Git repository, both helpers fail and start no gh.
+      expect(() => readLocalRepositoryId({ repo_root: nonRepo, gh_runner: syncGhRunner }, isGitHubRemote)).toThrow(BoardCollectError);
+      await expect(readLocalRepositoryIdAsync({ repo_root: nonRepo, gh_bin: ghPath, env: isolatedEnv, signal: new AbortController().signal }, isGitHubRemote))
+        .rejects.toBeInstanceOf(GitExecError);
+      expect(syncGhCalls).toBe(2);
+      expect(ghLogCount()).toBe(3);
+    } finally {
+      if (previousGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+      else process.env.GIT_CONFIG_GLOBAL = previousGlobal;
+      if (previousNosystem === undefined) delete process.env.GIT_CONFIG_NOSYSTEM;
+      else process.env.GIT_CONFIG_NOSYSTEM = previousNosystem;
+    }
+  });
+
+  test('readLocalRepositoryIdAsync strips repository-selecting Git env and GH_REPO before its Git read (#3746)', async () => {
+    const scratch = tmpWorkspace('board-async-git-env'); roots.push(scratch);
+    const githubRepo = join(scratch, 'github-repo');
+    const noRemoteRepo = join(scratch, 'no-remote');
+    const homeDir = join(scratch, 'home');
+    const bin = join(scratch, 'bin');
+    for (const dir of [githubRepo, noRemoteRepo, homeDir, bin]) mkdirSync(dir);
+    for (const dir of [githubRepo, noRemoteRepo]) initGitRepo(dir);
+    expect(run('git', ['remote', 'add', 'origin', 'https://github.com/owner/demo.git'], githubRepo).status).toBe(0);
+
+    const ghLog = join(scratch, 'gh.log');
+    const ghPath = join(bin, 'gh');
+    writeFileSync(ghPath, `#!${process.execPath}
+const fs = require('fs');
+const forbidden = ['GH_REPO', 'GIT_DIR', 'GIT_COMMON_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES'];
+const present = forbidden.filter(key => key in process.env);
+if (present.length > 0) {
+  process.stderr.write('unexpected env: ' + present.join(','));
+  process.exit(1);
+}
+fs.appendFileSync(${JSON.stringify(ghLog)}, process.cwd() + '\\n');
+process.stdout.write(JSON.stringify({ id: 1186405141 }));
+`);
+    chmodSync(ghPath, 0o755);
+
+    const isGitHubRemote = (url: string) => githubRemoteRepository(url) !== null;
+    const poisonedToNoRemote: NodeJS.ProcessEnv = {
+      ...process.env,
+      HOME: homeDir,
+      GH_REPO: 'other/wrong',
+      GIT_DIR: join(noRemoteRepo, '.git'),
+      GIT_COMMON_DIR: join(noRemoteRepo, '.git'),
+      GIT_WORK_TREE: noRemoteRepo,
+    };
+    expect(await readLocalRepositoryIdAsync({ repo_root: githubRepo, gh_bin: ghPath, env: poisonedToNoRemote, signal: new AbortController().signal }, isGitHubRemote))
+      .toBe(1186405141);
+    expect(readFileSync(ghLog, 'utf8').trim().split('\n')).toEqual([realpathSync(githubRepo)]);
+
+    const poisonedToGithub: NodeJS.ProcessEnv = {
+      ...process.env,
+      HOME: homeDir,
+      GH_REPO: 'owner/demo',
+      GIT_DIR: join(githubRepo, '.git'),
+      GIT_COMMON_DIR: join(githubRepo, '.git'),
+      GIT_WORK_TREE: githubRepo,
+    };
+    expect(await readLocalRepositoryIdAsync({ repo_root: noRemoteRepo, gh_bin: ghPath, env: poisonedToGithub, signal: new AbortController().signal }, isGitHubRemote))
+      .toBeNull();
+    expect(readFileSync(ghLog, 'utf8').trim().split('\n')).toEqual([realpathSync(githubRepo)]);
+  });
+
+  test('runBoardReap managed-root scan counts only entries with .git and fails closed on lstat errors (#3746)', async () => {
+    const scratch = tmpWorkspace('board-reap-managed-git'); roots.push(scratch);
+    const repo = join(scratch, 'demo');
+    const managed = join(scratch, 'wt-root');
+    const externalCheckout = join(scratch, 'external-checkout');
+    const homeDir = join(scratch, 'home');
+    const bin = join(scratch, 'bin');
+    for (const dir of [repo, managed, externalCheckout, homeDir, bin]) mkdirSync(dir);
+    initGitRepo(repo);
+    expect(run('git', ['remote', 'add', 'origin', 'https://github.com/owner/demo.git'], repo).status).toBe(0);
+    writeFileSync(join(repo, 'README.md'), 'demo\n');
+    commitAll(repo, 'init');
+
+    const ghPath = join(bin, 'gh');
+    writeFileSync(ghPath, `#!/bin/sh\nprintf '{"id":1186405141}'\n`);
+    chmodSync(ghPath, 0o755);
+
+    const realManaged = realpathSync(managed);
+    // 401: regular file; 402: plain directory without .git; 403: directory with .git directory;
+    // 404: directory with unregistered .git file; 405: symlink to a checkout.
+    writeFileSync(join(realManaged, 'demo-wt-401-file'), 'not a checkout\n');
+    mkdirSync(join(realManaged, 'demo-wt-402-dir'));
+    writeFileSync(join(realManaged, 'demo-wt-402-dir', 'notes.txt'), 'plain dir\n');
+    mkdirSync(join(realManaged, 'demo-wt-403-clone', '.git'), { recursive: true });
+    mkdirSync(join(realManaged, 'demo-wt-404-unreg'));
+    writeFileSync(join(realManaged, 'demo-wt-404-unreg', '.git'), 'gitdir: /nonexistent/worktree\n');
+    mkdirSync(join(externalCheckout, '.git'));
+    symlinkSync(externalCheckout, join(realManaged, 'demo-wt-405-link'));
+
+    const seats = [401, 402, 403, 404, 405, 406].map(issue => seatRead(`t${issue}`, {
+      cwd: homeDir,
+      foreground_cwd: join(realManaged, `demo-wt-${issue}-gone`),
+      labels: { seat: 'worker', issue: String(issue) },
+    }));
+    const env: NodeJS.ProcessEnv = { ...process.env, HOME: homeDir, REPO_HARNESS_WORKTREE_ROOT: managed };
+    const preview = await runBoardReap({
+      repo_root: repo, apply: false, caller_terminal: null, env, now: () => new Date(NOW), gh_bin: ghPath,
+      host: {
+        seatTerminals: () => ({ status: 'observed', terminals: seats }),
+        liveChildParents: () => ({ status: 'observed', parents: new Set() }),
+        closeTerminal: () => { throw new Error('must not close in preview'); },
+      },
+    });
+    expect(preview.seats.map(seat => [seat.address, seat.outcome, seat.reason])).toEqual([
+      ['t401', 'would_close', null],
+      ['t402', 'would_close', null],
+      ['t403', 'kept', 'issue_worktree_exists'],
+      ['t404', 'kept', 'issue_worktree_exists'],
+      ['t405', 'kept', 'issue_worktree_exists'],
+      ['t406', 'would_close', null],
+    ]);
+
+    const unreadableGitPath = join(realManaged, 'demo-wt-402-dir', '.git');
+    const eaccesPreview = await runBoardReap({
+      repo_root: repo, apply: false, caller_terminal: null, env, now: () => new Date(NOW), gh_bin: ghPath,
+      lstat: (target) => {
+        if (target === unreadableGitPath) throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+        return lstatSync(target);
+      },
+      host: {
+        seatTerminals: () => ({ status: 'observed', terminals: [seats[1]!, seats[5]!] }),
+        liveChildParents: () => { throw new Error('must not read children when worktrees are unreadable'); },
+        closeTerminal: () => { throw new Error('must not close in preview'); },
+      },
+    });
+    expect(eaccesPreview.seats.map(seat => [seat.address, seat.outcome, seat.reason])).toEqual([
+      ['t402', 'kept', 'worktrees_unreadable'],
+      ['t406', 'kept', 'worktrees_unreadable'],
+    ]);
   });
 });
