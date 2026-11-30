@@ -1,23 +1,29 @@
 import { lstatSync, readdirSync, realpathSync, type Stats } from 'fs';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'path';
-import type { BoardHostPortsV1, BoardSeatTerminalReadV1 } from '../../core/board/board';
+import type { BoardLiveChildParentsResultV1, BoardReapHostPortsV1, BoardSeatTerminalReadV1 } from '../../core/board/board';
 import {
   BOARD_REAP_KIND,
   evaluateReapSeat,
   type BoardReapCloseFailureV1,
   type BoardReapResultV1,
+  type BoardReapSeatInputV1,
   type BoardReapSeatResultV1,
   type BoardReapSelectionV1,
+  type ReapChildrenObservationV1,
   type ReapForegroundObservationV1,
   type ReapLaunchCwdObservationV1,
   type ReapWorktreesObservationV1,
 } from '../../core/board/reap';
+import { githubRemoteRepository } from '../../core/board/source';
 import { isManagedWorktreePath, managedWorktreeRoot } from '../git/managed-worktree';
+import { withoutRepositorySelectingGitEnv } from '../git/runner';
 import { entries, protectsCwd } from '../state/coordination-worktree-topology';
-import { BoardCollectError, readRepositoryId, type GhInput } from './collect';
+import { BoardCollectError, readLocalRepositoryIdAsync } from './collect';
 
-export interface BoardReapInput extends GhInput {
-  readonly host: Pick<BoardHostPortsV1, 'seatTerminals' | 'closeTerminal'>;
+export interface BoardReapInput {
+  readonly repo_root: string;
+  readonly gh_bin?: string;
+  readonly host: Pick<BoardReapHostPortsV1, 'seatTerminals' | 'liveChildParents' | 'closeTerminal'>;
   readonly apply: boolean;
   /** `HC_TERMINAL_ID` of the caller: reap never closes its own terminal. */
   readonly caller_terminal: string | null;
@@ -218,43 +224,93 @@ function observeLaunchCwd(
   };
 }
 
-function selectTerminal(
+type PreparedSeat = {
+  readonly input: BoardReapSeatInputV1;
+  readonly precheck: BoardReapSelectionV1;
+};
+
+function prepareSeat(
   terminal: BoardSeatTerminalReadV1,
   nowMs: number,
   callerTerminal: string | null,
   worktrees: ObservedWorktrees,
   lstat: (path: string) => Stats,
-): BoardReapSelectionV1 {
+): PreparedSeat {
   const foreground = observeForeground(terminal, worktrees, lstat);
   const launchCwd = observeLaunchCwd(terminal, foreground, worktrees, lstat);
-  return evaluateReapSeat({
+  const input: BoardReapSeatInputV1 = {
     terminal,
     now_ms: nowMs,
     caller_terminal: callerTerminal,
     worktrees: worktrees.observation,
     foreground,
     launch_cwd: launchCwd,
-  });
+  };
+  return { input, precheck: evaluateReapSeat(input) };
+}
+
+function resolveWithChildren(
+  prepared: PreparedSeat,
+  childRead: BoardLiveChildParentsResultV1,
+): BoardReapSelectionV1 {
+  const children: ReapChildrenObservationV1 = childRead.status === 'observed'
+    ? { status: 'observed', has_live_child: childRead.parents.has(prepared.input.terminal.address) }
+    : childRead;
+  return evaluateReapSeat({ ...prepared.input, children });
+}
+
+async function resolveReapRepositoryId(
+  input: Pick<BoardReapInput, 'repo_root' | 'gh_bin'>,
+  env: NodeJS.ProcessEnv,
+): Promise<string> {
+  let id: number | null;
+  try {
+    // Strip repository-selecting Git variables before readLocalRepositoryIdAsync runs git config.
+    id = await readLocalRepositoryIdAsync(
+      {
+        repo_root: input.repo_root,
+        gh_bin: input.gh_bin,
+        env: withoutRepositorySelectingGitEnv(env),
+        signal: new AbortController().signal,
+      },
+      url => githubRemoteRepository(url) !== null,
+    );
+  } catch (error) {
+    if (error instanceof BoardCollectError) throw error;
+    throw new BoardCollectError(error instanceof Error ? error.message : String(error));
+  }
+  if (id === null) {
+    throw new BoardCollectError('the local checkout has no GitHub remote');
+  }
+  return String(id);
 }
 
 /**
  * Plan or apply `rh board reap` for the current repository. Without `apply`, nothing closes.
- * With `apply`, each selected seat is read again immediately before `closeTerminal` and closed
- * only when the same pure selection rule still passes.
+ * With `apply`, each selected seat and its live `die_with_parent` children are read again immediately
+ * before `closeTerminal` and closed only when the same pure selection rule still passes.
  */
-export function runBoardReap(input: BoardReapInput): BoardReapResultV1 {
+export async function runBoardReap(input: BoardReapInput): Promise<BoardReapResultV1> {
   const env = input.env ?? process.env;
   const now = input.now ?? (() => new Date());
   const lstat = input.lstat ?? lstatSync;
-  const repositoryId = String(readRepositoryId(input));
+  const repositoryId = await resolveReapRepositoryId(input, env);
   const initialRead = input.host.seatTerminals(repositoryId);
   if (initialRead.status === 'unavailable') {
     throw new BoardCollectError(`the seat terminals are unavailable: ${initialRead.reason}`);
   }
   const observedAt = now();
   const initialWorktrees = readExistingWorktrees(input.repo_root, env, lstat);
-  const planned = initialRead.terminals.map(terminal =>
-    selectTerminal(terminal, observedAt.getTime(), input.caller_terminal, initialWorktrees, lstat));
+  const prepared = initialRead.terminals.map(terminal =>
+    prepareSeat(terminal, observedAt.getTime(), input.caller_terminal, initialWorktrees, lstat));
+  const candidates = prepared.filter(entry => entry.precheck.reason === 'child_terminals_unreadable');
+  const initialChildren = candidates.length === 0
+    ? null
+    : input.host.liveChildParents(candidates.map(entry => entry.input.terminal.address));
+  const planned = prepared.map(entry =>
+    initialChildren !== null && entry.precheck.reason === 'child_terminals_unreadable'
+      ? resolveWithChildren(entry, initialChildren)
+      : entry.precheck);
 
   if (!input.apply) {
     return Object.freeze({
@@ -318,7 +374,10 @@ export function runBoardReap(input: BoardReapInput): BoardReapResultV1 {
       continue;
     }
     const freshWorktrees = readExistingWorktrees(input.repo_root, env, lstat);
-    const rechecked = selectTerminal(freshTerminal, now().getTime(), input.caller_terminal, freshWorktrees, lstat);
+    const freshPrepared = prepareSeat(freshTerminal, now().getTime(), input.caller_terminal, freshWorktrees, lstat);
+    const rechecked = freshPrepared.precheck.reason === 'child_terminals_unreadable'
+      ? resolveWithChildren(freshPrepared, input.host.liveChildParents([freshTerminal.address]))
+      : freshPrepared.precheck;
     if (!rechecked.selected) {
       seats.push(Object.freeze({
         address: rechecked.address,

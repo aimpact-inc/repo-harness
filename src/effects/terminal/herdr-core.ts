@@ -1,7 +1,7 @@
 import { execFile, spawn, spawnSync, type ExecFileException, type SpawnSyncReturns } from 'child_process';
 import { createInterface } from 'readline';
 import type { AttentionHostFailureV1, AttentionHostPortsV1, AttentionWatcherV1 } from '../../core/board/attention-delivery';
-import type { BoardHostPortsV1, BoardSeatTerminalReadV1 } from '../../core/board/board';
+import type { BoardHostPortsV1, BoardLiveChildParentsResultV1, BoardReapHostPortsV1, BoardSeatTerminalReadV1 } from '../../core/board/board';
 import { isRecord } from '../../core/evidence/is-record';
 import { NOTIFY_SECRET_KEYS } from '../../core/decision/notify-secret-keys';
 import { HC_LOCAL_ADDRESS, isRemoteHcAddress } from '../../core/terminal/hc-address';
@@ -884,8 +884,75 @@ function readRepositorySeats(repositoryId: string, all: boolean, options: HerdrC
   }
 }
 
-/** The board host port (#1505): the seat terminals of one repository with their parent labels (#1780), the hc version, and the advisor seat send and read (#1756). */
-export function boardHostPorts(options: HerdrCoreOptions = {}): BoardHostPortsV1 {
+/** Local `t<n>` address, or remote `<machine>/.../t<n>` with non-empty parts, no whitespace/control bytes, and a valid local tail. */
+function isLocalOrRemoteHcAddress(value: string): boolean {
+  if (isHcAddress(value)) return true;
+  if (!isRemoteHcAddress(value) || /[\x00-\x1f\x7f\s]/u.test(value)) return false;
+  const parts = value.split('/');
+  return parts.length >= 2 && parts.every(part => part.length > 0) && isHcAddress(parts[parts.length - 1]!);
+}
+
+/**
+ * Narrow read-only child lookup for `rh board reap` (#3738): lists all terminals with `hc ls --json`, fails closed if
+ * any configured machine is not connected, and calls `hc get` only on live rows whose exact `parent` is a candidate.
+ * Skips the repo-harness ownership check because a child terminal may carry no repo-harness label, and returns only
+ * the candidate parent addresses that have a live child with `die_with_parent: true`.
+ */
+function readLiveChildParents(candidates: readonly string[], options: HerdrCoreOptions): BoardLiveChildParentsResultV1 {
+  try {
+    const candidateSet = new Set(candidates.map(address));
+    if (candidateSet.size === 0) return { status: 'observed', parents: new Set<string>() };
+    const list = hc('ls', [], options);
+    if (list.machines !== undefined) {
+      if (!Array.isArray(list.machines)) throw invalidResponse('ls has an invalid machines array');
+      for (const entry of list.machines) {
+        if (!isRecord(entry) || !isString(entry.state)) throw invalidResponse('ls machine entry has an invalid state');
+        if (entry.state !== 'connected') return { status: 'unavailable', reason: 'hc_machine_disconnected' };
+      }
+    }
+    if (!Array.isArray(list.terminals)) throw invalidResponse('ls has no terminals array');
+    const liveMatches: string[] = [];
+    for (const row of list.terminals) {
+      if (!isRecord(row) || !isString(row.address) || !isLocalOrRemoteHcAddress(row.address)
+        || (row.state !== 'live' && row.state !== 'finished')) {
+        throw invalidResponse('ls terminal is missing a valid address or state');
+      }
+      const parent = row.parent;
+      if (parent !== undefined && parent !== null && (!isString(parent) || !isLocalOrRemoteHcAddress(parent))) {
+        throw invalidResponse(`ls terminal ${row.address} has an invalid parent`);
+      }
+      if (row.state === 'live' && isString(parent) && candidateSet.has(parent)) {
+        liveMatches.push(row.address);
+      }
+    }
+    const parents = new Set<string>();
+    for (const childAddress of liveMatches) {
+      const detail = hc('get', ['--', childAddress], options);
+      if (!isString(detail.address) || detail.address !== childAddress) {
+        throw invalidResponse(`get returned a mismatched address for ${childAddress}`);
+      }
+      if (detail.state !== 'live' && detail.state !== 'finished') {
+        throw invalidResponse(`terminal ${childAddress} has an invalid state`);
+      }
+      if (detail.parent === undefined || (detail.parent !== null && (!isString(detail.parent) || !isLocalOrRemoteHcAddress(detail.parent)))) {
+        throw invalidResponse(`terminal ${childAddress} is missing or has an invalid parent`);
+      }
+      if (typeof detail.die_with_parent !== 'boolean') {
+        throw invalidResponse(`terminal ${childAddress} is missing or has an invalid die_with_parent`);
+      }
+      if (detail.state === 'live' && detail.die_with_parent && detail.parent !== null && candidateSet.has(detail.parent)) {
+        parents.add(detail.parent);
+      }
+    }
+    return { status: 'observed', parents };
+  } catch (error) {
+    if (error instanceof HerdrCoreError) return { status: 'unavailable', reason: `hc_${error.reason}` };
+    throw error;
+  }
+}
+
+/** The board host port (#1505): the seat terminals of one repository with their parent labels (#1780), the hc version, the live-child check (#3738), and the advisor seat send and read (#1756). */
+export function boardHostPorts(options: HerdrCoreOptions = {}): BoardReapHostPortsV1 {
   const unavailable = (error: unknown) => {
     if (error instanceof HerdrCoreError) return { status: 'unavailable', reason: `hc_${error.reason}` } as const;
     throw error;
@@ -894,6 +961,7 @@ export function boardHostPorts(options: HerdrCoreOptions = {}): BoardHostPortsV1
   return {
     seatTerminals: (repositoryId) => readSeatTerminals(repositoryId, false),
     closeoutTerminals: (repositoryId) => readSeatTerminals(repositoryId, true),
+    liveChildParents: (candidates) => readLiveChildParents(candidates, options),
     hcVersion: () => {
       try {
         return { status: 'observed', version: hcVersion(options) };

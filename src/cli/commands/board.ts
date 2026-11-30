@@ -10,7 +10,7 @@ import { readSeatsConfiguration } from '../../effects/board/seats-configuration'
 import { AttentionWatchError, attentionAutopilotTicker, attentionLogPath, attentionQuotaWatcher, attentionReviewCollector, runAttentionWindow, serviceTerminalRepository, startAttentionWatch } from '../../effects/board/attention-watch';
 import { evaluateBoardAttention, renderAttentionText } from '../../core/board/attention';
 import type { AttentionHostPortsV1, AttentionSentV1 } from '../../core/board/attention-delivery';
-import type { BoardHostPortsV1, BoardV1 } from '../../core/board/board';
+import type { BoardHostPortsV1, BoardReapHostPortsV1, BoardV1 } from '../../core/board/board';
 import { BoardSourceError } from '../../core/board/source';
 import { BoardCollectError, collectBoard, collectBoardThrough, readGhJson, readParent, readPullRequests, readRepositoryId } from '../../effects/board/collect';
 import { createKeyedSources } from '../../effects/board/keyed-sources';
@@ -334,7 +334,7 @@ function triageApplyText(result: TriageApplyResultV1): string {
   return `${lines.join('\n')}\n`;
 }
 
-export function buildBoardCommand(host: BoardHostPortsV1, attentionHost: AttentionHostPortsV1,
+export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: AttentionHostPortsV1,
   postPorts: (repo_root: string) => BoardPostPorts = gitHubPostPorts,
   triagePorts: (repo_root: string) => TriageApplyPorts = repoRoot => gitHubTriageApplyPorts(repoRoot)): Command {
   const board = new Command('board')
@@ -528,10 +528,10 @@ export function buildBoardCommand(host: BoardHostPortsV1, attentionHost: Attenti
   board.command('reap')
     .description('Plan or close finished worker and review seats of this repository whose managed worktree root is gone (takes --apply and --json)')
     .option('--apply', 'Re-check each selected seat immediately before closing it; without --apply only print the plan')
-    .action((_options: { apply?: boolean }, command: Command) => {
+    .action(async (_options: { apply?: boolean }, command: Command) => {
       const options = command.optsWithGlobals<BoardOptions & { readonly apply?: boolean }>();
       try {
-        const result = runBoardReap({
+        const result = await runBoardReap({
           repo_root: process.cwd(),
           host,
           apply: options.apply === true,

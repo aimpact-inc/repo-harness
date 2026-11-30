@@ -28,6 +28,8 @@ export type BoardReapKeepReason =
   | 'launch_cwd_unknown'
   | 'launch_cwd_in_existing_checkout'
   | 'issue_worktree_exists'
+  | 'live_child_terminal'
+  | 'child_terminals_unreadable'
   | 'terminal_gone';
 
 export type ReapForegroundObservationV1 =
@@ -63,6 +65,10 @@ export type ReapWorktreesObservationV1 =
     }
   | { readonly status: 'unavailable'; readonly reason: string };
 
+export type ReapChildrenObservationV1 =
+  | { readonly status: 'observed'; readonly has_live_child: boolean }
+  | { readonly status: 'unavailable'; readonly reason: string };
+
 export interface BoardReapSeatInputV1 {
   readonly terminal: BoardSeatTerminalReadV1;
   readonly now_ms: number;
@@ -70,6 +76,8 @@ export interface BoardReapSeatInputV1 {
   readonly worktrees: ReapWorktreesObservationV1;
   readonly foreground: ReapForegroundObservationV1;
   readonly launch_cwd: ReapLaunchCwdObservationV1;
+  /** Checked last: a missing or unavailable observation keeps the seat with `child_terminals_unreadable`. */
+  readonly children?: ReapChildrenObservationV1;
 }
 
 export type BoardReapSelectionV1 =
@@ -129,7 +137,7 @@ function isReapableSeat(seat: string): boolean {
 
 /** Pure selection rule for one repository seat. Every unreadable, unbound or ambiguous condition keeps the seat. */
 export function evaluateReapSeat(input: BoardReapSeatInputV1): BoardReapSelectionV1 {
-  const { terminal, now_ms, caller_terminal, worktrees, foreground, launch_cwd } = input;
+  const { terminal, now_ms, caller_terminal, worktrees, foreground, launch_cwd, children } = input;
   const rawSeat = terminal.labels.seat;
   const seat = rawSeat !== undefined && rawSeat !== '' ? rawSeat : null;
   const rawIssue = terminal.labels.issue;
@@ -170,6 +178,8 @@ export function evaluateReapSeat(input: BoardReapSeatInputV1): BoardReapSelectio
   if (launch_cwd.in_other_existing_checkout) return keep('launch_cwd_in_existing_checkout');
   if (launch_cwd.in_primary_checkout && !boundByIssue) return keep('launch_cwd_in_existing_checkout');
   if (issue !== null && worktrees.slugs.some(slug => slug.startsWith(`${issue}-`))) return keep('issue_worktree_exists');
+  if (children === undefined || children.status === 'unavailable') return keep('child_terminals_unreadable');
+  if (children.has_live_child) return keep('live_child_terminal');
 
   return Object.freeze({
     address: terminal.address,

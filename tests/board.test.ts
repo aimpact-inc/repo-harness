@@ -3643,6 +3643,7 @@ describe('board reap (#3738)', () => {
     worktrees: { status: 'observed', primary: '/Users/dev/Projects/demo', linked: [], slugs: [] },
     foreground: { status: 'managed_worktree', root: '/private/tmp/demo-wt-3738-gone', slug: '3738-gone', root_state: 'missing' },
     launch_cwd: { status: 'observed', in_worktree_root: false, in_primary_checkout: false, in_other_existing_checkout: false },
+    children: { status: 'observed', has_live_child: false },
     ...overrides,
   });
 
@@ -3687,25 +3688,39 @@ describe('board reap (#3738)', () => {
       ['PR-only seat launched outside worktree', { terminal: seatRead('t1', { labels: { seat: 'reviewer', pr: '42' } }) }, 'checkout_unbound'],
       ['launch cwd in another existing linked worktree', { launch_cwd: { status: 'observed', in_worktree_root: false, in_primary_checkout: false, in_other_existing_checkout: true } }, 'launch_cwd_in_existing_checkout'],
       ['another existing worktree of the same issue', { worktrees: { status: 'observed', primary: '/Users/dev/Projects/demo', linked: ['/private/tmp/demo-wt-3738-new'], slugs: ['3738-new'] } }, 'issue_worktree_exists'],
+      ['live child terminal with die_with_parent', { children: { status: 'observed', has_live_child: true } }, 'live_child_terminal'],
+      ['child terminals unreadable', { children: { status: 'unavailable', reason: 'hc_machine_disconnected' } }, 'child_terminals_unreadable'],
+      ['missing child observation', { children: undefined }, 'child_terminals_unreadable'],
     ];
     for (const [label, patch, expectedReason] of negatives) {
       expect(evaluateReapSeat(pureInput(patch)), label).toMatchObject({ selected: false, reason: expectedReason });
     }
+    // Child check runs last: an earlier rule keeps its own reason even when a live child exists or children are omitted.
+    expect(evaluateReapSeat(pureInput({
+      foreground: { status: 'managed_worktree', root: '/private/tmp/demo-wt-3738-gone', slug: '3738-gone', root_state: 'exists' },
+      children: { status: 'observed', has_live_child: true },
+    }))).toMatchObject({ selected: false, reason: 'worktree_exists' });
 
     // ADR-0002: foreground_cwd never leaks onto BoardTerminalV1 through seatTerminal.
     const projected = seatTerminal(seatTerminalsWithBranches([seatRead('t1', { cwd: null, foreground_cwd: '/private/tmp/demo-wt-3738-gone' })])[0]!);
     expect('foreground_cwd' in projected).toBe(false);
   });
 
-  test('runBoardReap resolves real temp worktrees, symlink aliases, lstat errors, re-read race and close failures', () => {
+  test('runBoardReap resolves real temp worktrees, symlink aliases, lstat errors, re-read race and close failures', async () => {
     const scratch = tmpWorkspace('board-reap'); roots.push(scratch);
     const repo = join(scratch, 'demo');
     mkdirSync(repo);
     initGitRepo(repo);
+    expect(run('git', ['remote', 'add', 'origin', 'https://github.com/owner/demo.git'], repo).status).toBe(0);
     writeFileSync(join(repo, 'README.md'), 'demo\n');
     commitAll(repo, 'init');
     const homeDir = join(scratch, 'home');
     mkdirSync(homeDir);
+    const bin = join(scratch, 'bin');
+    mkdirSync(bin);
+    const ghPath = join(bin, 'gh');
+    writeFileSync(ghPath, `#!/bin/sh\nprintf '{"id":1186405141}'\n`);
+    chmodSync(ghPath, 0o755);
     // Real symlink alias modeling macOS /tmp -> /private/tmp on both macOS and Linux CI.
     const realRoot = join(scratch, 'private', 'tmp');
     const aliasRoot = join(scratch, 'tmp');
@@ -3771,19 +3786,21 @@ describe('board reap (#3738)', () => {
       return lstatSync(target);
     };
     const closed: string[] = [];
-    const gh_runner = () => ({ status: 0, stdout: JSON.stringify({ id: 1186405141 }) });
+    const planChildCalls: string[][] = [];
 
     // Dry-run plan: selects t1, t2, t3 and closes nothing.
-    const plan = runBoardReap({
-      repo_root: repo, apply: false, caller_terminal: 't17', env, now: () => new Date(NOW), gh_runner, lstat: customLstat,
+    const plan = await runBoardReap({
+      repo_root: repo, apply: false, caller_terminal: 't17', env, now: () => new Date(NOW), gh_bin: ghPath, lstat: customLstat,
       host: {
         seatTerminals: () => ({ status: 'observed', terminals }),
+        liveChildParents: (candidates) => { planChildCalls.push([...candidates]); return { status: 'observed', parents: new Set() }; },
         closeTerminal: (address) => { closed.push(address); return { status: 'closed' }; },
       },
     });
     expect(plan.kind).toBe(BOARD_REAP_KIND);
     expect(plan.apply).toBe(false);
     expect(closed).toEqual([]);
+    expect(planChildCalls).toEqual([['t1', 't2', 't3']]);
     expect(plan.seats.filter(seat => seat.outcome === 'would_close').map(seat => [seat.address, seat.binding]))
       .toEqual([['t1', 'issue_label'], ['t2', 'launch_cwd'], ['t3', 'issue_label']]);
     expect(Object.fromEntries(plan.seats.filter(seat => seat.outcome === 'kept').map(seat => [seat.address, seat.reason]))).toEqual({
@@ -3795,8 +3812,9 @@ describe('board reap (#3738)', () => {
 
     // --apply: t2 returns to working between plan and close; t1 close fails; t3 still closes.
     let reads = 0;
-    const applied = runBoardReap({
-      repo_root: repo, apply: true, caller_terminal: 't17', env, now: () => new Date(NOW), gh_runner, lstat: customLstat,
+    const applyChildCalls: string[][] = [];
+    const applied = await runBoardReap({
+      repo_root: repo, apply: true, caller_terminal: 't17', env, now: () => new Date(NOW), gh_bin: ghPath, lstat: customLstat,
       host: {
         seatTerminals: () => {
           reads += 1;
@@ -3804,6 +3822,7 @@ describe('board reap (#3738)', () => {
           const current = reads === 1 ? terminals : terminals.map(row => row.address === 't2' ? { ...row, status: 'working' } : row);
           return { status: 'observed', terminals: current };
         },
+        liveChildParents: (candidates) => { applyChildCalls.push([...candidates]); return { status: 'observed', parents: new Set() }; },
         closeTerminal: (address) => {
           if (address === 't1') return { status: 'unavailable', reason: 'hc_failed' };
           closed.push(address);
@@ -3812,19 +3831,21 @@ describe('board reap (#3738)', () => {
       },
     });
     expect(reads).toBe(4); // 1 initial plan + 3 per-seat re-reads before closing.
+    // Child check runs once for plan candidates, then immediately before each close only when other rules pass (t2 skipped).
+    expect(applyChildCalls).toEqual([['t1', 't2', 't3'], ['t1'], ['t3']]);
     expect(closed).toEqual(['t3']);
     expect(applied.close_failures).toEqual([{ address: 't1', reason: 'hc_failed' }]);
     expect(applied.seats.filter(seat => ['t1', 't2', 't3'].includes(seat.address)).map(seat => [seat.address, seat.outcome, seat.reason]))
       .toEqual([['t1', 'kept', 'hc_failed'], ['t2', 'kept', 'status_not_reapable'], ['t3', 'closed', null]]);
     expect(formatBoardReapText(applied)).toContain('t3 (worker-deep) closed:');
 
-    // Failed worktree list read keeps every seat rather than closing.
-    const nonGit = join(scratch, 'not-a-repo');
-    mkdirSync(nonGit);
-    const failedRead = runBoardReap({
-      repo_root: nonGit, apply: true, caller_terminal: null, env, now: () => new Date(NOW), gh_runner,
+    // Failed worktree list read keeps every seat rather than closing, and skips the child check.
+    const failedRead = await runBoardReap({
+      repo_root: repo, apply: true, caller_terminal: null, env: { ...env, REPO_HARNESS_WORKTREE_ROOT: join(scratch, 'missing-wt-root') },
+      now: () => new Date(NOW), gh_bin: ghPath,
       host: {
         seatTerminals: () => ({ status: 'observed', terminals: [terminals[0]!] }),
+        liveChildParents: () => { throw new Error('must not read children when no seat passes earlier rules'); },
         closeTerminal: () => { throw new Error('must not close when worktrees are unreadable'); },
       },
     });
@@ -3834,15 +3855,243 @@ describe('board reap (#3738)', () => {
     // On macOS, verify the real /tmp -> /private/tmp alias directly for a missing root.
     if (process.platform === 'darwin') {
       const macMissing = `/tmp/demo-wt-3738-mac-alias-${process.pid}-${Date.now()}`;
-      const macPlan = runBoardReap({
+      const macPlan = await runBoardReap({
         repo_root: repo, apply: false, caller_terminal: null, env: { ...process.env, REPO_HARNESS_WORKTREE_ROOT: undefined },
-        now: () => new Date(NOW), gh_runner,
+        now: () => new Date(NOW), gh_bin: ghPath,
         host: {
           seatTerminals: () => ({ status: 'observed', terminals: [seatRead('t20', { cwd: homeDir, foreground_cwd: macMissing, labels: { seat: 'worker', issue: '3738' } })] }),
+          liveChildParents: () => ({ status: 'observed', parents: new Set() }),
           closeTerminal: () => { throw new Error('must not close in plan'); },
         },
       });
       expect(macPlan.seats[0]).toMatchObject({ address: 't20', outcome: 'would_close', binding: 'issue_label', worktree_root: realpathSync('/tmp') + macMissing.slice('/tmp'.length) });
+    }
+  });
+
+  test('runBoardReap ignores GH_REPO and repository-selecting Git env, and fails with BoardCollectError without a GitHub remote or on gh failure', async () => {
+    const scratch = tmpWorkspace('board-reap-gh-repo'); roots.push(scratch);
+    const repo = join(scratch, 'demo');
+    const otherRepo = join(scratch, 'other');
+    const noRemoteRepo = join(scratch, 'no-remote');
+    const nonGitHubRepo = join(scratch, 'gitlab-remote');
+    const managed = join(scratch, 'wt-root');
+    const bin = join(scratch, 'bin');
+    for (const dir of [repo, otherRepo, noRemoteRepo, nonGitHubRepo, managed, bin]) mkdirSync(dir);
+    for (const dir of [repo, otherRepo, noRemoteRepo, nonGitHubRepo]) initGitRepo(dir);
+    expect(run('git', ['remote', 'add', 'origin', 'https://github.com/owner/demo.git'], repo).status).toBe(0);
+    expect(run('git', ['remote', 'add', 'origin', 'https://github.com/other/wrong.git'], otherRepo).status).toBe(0);
+    expect(run('git', ['remote', 'add', 'origin', 'https://gitlab.com/owner/demo.git'], nonGitHubRepo).status).toBe(0);
+
+    const envLog = join(scratch, 'gh-env.json');
+    const ghPath = join(bin, 'gh');
+    writeFileSync(ghPath, `#!${process.execPath}
+const fs = require('fs');
+const { execFileSync } = require('child_process');
+const forbidden = ['GH_REPO', 'GIT_DIR', 'GIT_COMMON_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES'];
+const present = forbidden.filter(key => key in process.env);
+fs.writeFileSync(${JSON.stringify(envLog)}, JSON.stringify({ cwd: process.cwd(), present, host: process.env.GH_HOST ?? null }));
+if (present.length > 0) {
+  process.stderr.write('unexpected env: ' + present.join(','));
+  process.exit(1);
+}
+if (process.env.FAIL_GH === '1') {
+  process.stderr.write('gh failed');
+  process.exit(1);
+}
+const remote = execFileSync('git', ['config', '--local', '--get', 'remote.origin.url'], { encoding: 'utf8' }).trim();
+if (remote === 'https://github.com/owner/demo.git') process.stdout.write(JSON.stringify({ id: 1186405141 }));
+else process.stdout.write(JSON.stringify({ id: 999999 }));
+`);
+    chmodSync(ghPath, 0o755);
+
+    const observedRepoIds: string[] = [];
+    const poisonedEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      REPO_HARNESS_WORKTREE_ROOT: managed,
+      GH_REPO: 'other/wrong',
+      GIT_DIR: join(otherRepo, '.git'),
+      GIT_WORK_TREE: otherRepo,
+      GIT_COMMON_DIR: join(otherRepo, '.git'),
+    };
+    const result = await runBoardReap({
+      repo_root: repo, apply: false, caller_terminal: null, env: poisonedEnv, now: () => new Date(NOW), gh_bin: ghPath,
+      host: {
+        seatTerminals: (repositoryId) => { observedRepoIds.push(repositoryId); return { status: 'observed', terminals: [] }; },
+        liveChildParents: () => ({ status: 'observed', parents: new Set() }),
+        closeTerminal: () => { throw new Error('must not close'); },
+      },
+    });
+    expect(result.repository_id).toBe('1186405141');
+    expect(observedRepoIds).toEqual(['1186405141']);
+    expect(JSON.parse(readFileSync(envLog, 'utf8'))).toEqual({
+      cwd: realpathSync(repo),
+      present: [],
+      host: 'github.com',
+    });
+
+    // CLI inherits GH_REPO and GIT_DIR in real process.env and must strip both before git/gh.
+    const hcPath = join(bin, 'hc');
+    writeFileSync(hcPath, `#!/bin/sh\nprintf '{"terminals":[]}'\n`);
+    chmodSync(hcPath, 0o755);
+    const cli = join(import.meta.dir, '../src/cli/index.ts');
+    const cliPreview = run(process.execPath, [cli, 'board', 'reap', '--json'], repo, {
+      PATH: `${bin}:/usr/bin:/bin`,
+      HOME: scratch,
+      REPO_HARNESS_GH_BIN: ghPath,
+      REPO_HARNESS_WORKTREE_ROOT: managed,
+      GH_REPO: 'other/wrong',
+      GIT_DIR: join(otherRepo, '.git'),
+      GIT_WORK_TREE: otherRepo,
+      GIT_COMMON_DIR: join(otherRepo, '.git'),
+    });
+    expect([cliPreview.status, cliPreview.stderr]).toEqual([0, '']);
+    expect(JSON.parse(cliPreview.stdout).repository_id).toBe('1186405141');
+    expect(JSON.parse(readFileSync(envLog, 'utf8'))).toEqual({
+      cwd: realpathSync(repo),
+      present: [],
+      host: 'github.com',
+    });
+
+    const neverClose = {
+      seatTerminals: () => { throw new Error('must not read seats when repository lookup fails'); },
+      liveChildParents: () => { throw new Error('must not read children when repository lookup fails'); },
+      closeTerminal: () => { throw new Error('must not close when repository lookup fails'); },
+    };
+    for (const [label, targetRoot, extraEnv, binPath] of [
+      ['no remote', noRemoteRepo, poisonedEnv, ghPath],
+      ['non-GitHub remote', nonGitHubRepo, poisonedEnv, ghPath],
+      ['failed gh exit', repo, { ...poisonedEnv, FAIL_GH: '1' }, ghPath],
+      ['missing gh binary', repo, poisonedEnv, join(scratch, 'no-such-gh')],
+      ['not a git repository', scratch, poisonedEnv, ghPath],
+    ] as const) {
+      let caught: unknown;
+      try {
+        await runBoardReap({ repo_root: targetRoot, apply: true, caller_terminal: null, env: extraEnv, now: () => new Date(NOW), gh_bin: binPath, host: neverClose });
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught, label).toBeInstanceOf(BoardCollectError);
+    }
+  });
+
+  test('runBoardReap and CLI keep seats with live die_with_parent children, re-check before close, and keep unreadable child checks with exit 0', async () => {
+    const scratch = tmpWorkspace('board-reap-children'); roots.push(scratch);
+    const repo = join(scratch, 'demo');
+    const managed = join(scratch, 'wt-root');
+    const homeDir = join(scratch, 'home');
+    const bin = join(scratch, 'bin');
+    for (const dir of [repo, managed, homeDir, bin]) mkdirSync(dir);
+    initGitRepo(repo);
+    expect(run('git', ['remote', 'add', 'origin', 'https://github.com/owner/demo.git'], repo).status).toBe(0);
+
+    const ghPath = join(bin, 'gh');
+    writeFileSync(ghPath, `#!/bin/sh\nprintf '{"id":1186405141}'\n`);
+    chmodSync(ghPath, 0o755);
+
+    const missing1 = join(realpathSync(managed), 'demo-wt-3738-a');
+    const missing2 = join(realpathSync(managed), 'demo-wt-3739-b');
+    const missing3 = join(realpathSync(managed), 'demo-wt-3740-c');
+    const env: NodeJS.ProcessEnv = { ...process.env, REPO_HARNESS_WORKTREE_ROOT: managed };
+    const t1 = seatRead('t1', { cwd: homeDir, foreground_cwd: missing1, labels: { seat: 'worker', issue: '3738' } });
+    const t2 = seatRead('t2', { cwd: homeDir, foreground_cwd: missing2, labels: { seat: 'worker', issue: '3739' } });
+
+    // A child starting between plan and close keeps the seat in --apply and adds no close failure.
+    let childReadCount = 0;
+    const closedInRace: string[] = [];
+    const raced = await runBoardReap({
+      repo_root: repo, apply: true, caller_terminal: null, env, now: () => new Date(NOW), gh_bin: ghPath,
+      host: {
+        seatTerminals: () => ({ status: 'observed', terminals: [t1, t2] }),
+        liveChildParents: () => {
+          childReadCount += 1;
+          if (childReadCount === 1) return { status: 'observed', parents: new Set(['t1']) };
+          return { status: 'observed', parents: new Set(['t2']) };
+        },
+        closeTerminal: (address) => { closedInRace.push(address); return { status: 'closed' }; },
+      },
+    });
+    expect(closedInRace).toEqual([]);
+    expect(raced.close_failures).toEqual([]);
+    expect(raced.seats.map(seat => [seat.address, seat.outcome, seat.reason])).toEqual([
+      ['t1', 'kept', 'live_child_terminal'],
+      ['t2', 'kept', 'live_child_terminal'],
+    ]);
+
+    // CLI with real boardHostPorts and fake hc: live local & remote children keep t1/t2; die_with_parent=false, finished, and peer/t3 do not keep t3.
+    const hcPath = join(bin, 'hc');
+    writeFileSync(hcPath, `#!${process.execPath}
+const args = process.argv.slice(2);
+const mode = process.env.CHILD_HC_MODE || 'normal';
+const seats = {
+  t1: { address: 't1', name: 'w1', state: 'live', labels: { 'repo-harness.repository': '1186405141', 'repo-harness.seat': 'worker', 'repo-harness.issue': '3738' },
+    status: { state: 'done' }, status_ms: 1000, turn: 1, cwd: ${JSON.stringify(homeDir)}, pid: 10, foreground: { pid: 10, name: 'zsh', argv: ['zsh'], cwd: ${JSON.stringify(missing1)} }, reason: null, parent: null, die_with_parent: false },
+  t2: { address: 't2', name: 'w2', state: 'live', labels: { 'repo-harness.repository': '1186405141', 'repo-harness.seat': 'worker', 'repo-harness.issue': '3739' },
+    status: { state: 'done' }, status_ms: 1000, turn: 1, cwd: ${JSON.stringify(homeDir)}, pid: 11, foreground: { pid: 11, name: 'zsh', argv: ['zsh'], cwd: ${JSON.stringify(missing2)} }, reason: null, parent: null, die_with_parent: false },
+  t3: { address: 't3', name: 'w3', state: 'live', labels: { 'repo-harness.repository': '1186405141', 'repo-harness.seat': 'worker', 'repo-harness.issue': '3740' },
+    status: { state: 'done' }, status_ms: 1000, turn: 1, cwd: ${JSON.stringify(homeDir)}, pid: 12, foreground: { pid: 12, name: 'zsh', argv: ['zsh'], cwd: ${JSON.stringify(missing3)} }, reason: null, parent: null, die_with_parent: false },
+};
+const children = {
+  t20: { address: 't20', state: 'live', parent: 't1', die_with_parent: true, labels: {} },
+  'mini-cf/t7': { address: 'mini-cf/t7', state: 'live', parent: 't2', die_with_parent: true, labels: {} },
+  t21: { address: 't21', state: 'live', parent: 't3', die_with_parent: false, labels: {} },
+  t22: { address: 't22', state: 'finished', parent: 't3', die_with_parent: true, labels: {} },
+};
+if (args[0] === 'ls') {
+  if (args.includes('--label')) {
+    process.stdout.write(JSON.stringify({ terminals: [{ address: 't1', state: 'live', agent: 'claude' }, { address: 't2', state: 'live', agent: 'claude' }, { address: 't3', state: 'live', agent: 'claude' }] }));
+  } else {
+    const machines = mode === 'disconnected' ? [{ name: 'mini-cf', state: 'disconnected' }] : [{ name: 'mini-cf', state: 'connected' }];
+    process.stdout.write(JSON.stringify({
+      machines,
+      terminals: [
+        { address: 't1', state: 'live' }, { address: 't2', state: 'live' }, { address: 't3', state: 'live' },
+        { address: 't20', state: 'live', parent: 't1' },
+        { address: 'mini-cf/t7', state: 'live', parent: 't2' },
+        { address: 't21', state: 'live', parent: 't3' },
+        { address: 't22', state: 'live', parent: 't3' },
+        { address: 't23', state: 'finished', parent: 't3' },
+        { address: 'mini-cf/t9', state: 'live', parent: 'peer/t3' },
+      ],
+    }));
+  }
+} else if (args[0] === 'get') {
+  const addr = args.at(-1);
+  if (addr === 't20' && mode === 'fail-get') { process.stderr.write(JSON.stringify({ error: { kind: 'failed', message: 'boom' } })); process.exit(1); }
+  if (addr === 't20' && mode === 'invalid-get') { process.stdout.write(JSON.stringify({ address: 't20', state: 'live', parent: 't1' })); process.exit(0); }
+  process.stdout.write(JSON.stringify(seats[addr] ?? children[addr]));
+} else if (args[0] === 'kill') {
+  process.stdout.write(JSON.stringify({ ...seats[args.at(-1)], state: 'finished', foreground: null, reason: 'killed' }));
+} else if (args[0] === 'rm') {
+  process.stdout.write(JSON.stringify({ removed: args.at(-1) }));
+}
+`);
+    chmodSync(hcPath, 0o755);
+
+    const cli = join(import.meta.dir, '../src/cli/index.ts');
+    const cliEnv: NodeJS.ProcessEnv = {
+      PATH: `${bin}:/usr/bin:/bin`, HOME: homeDir, REPO_HARNESS_GH_BIN: ghPath,
+      REPO_HARNESS_WORKTREE_ROOT: managed, HC_TERMINAL_ID: 't99',
+    };
+    const applied = run(process.execPath, [cli, 'board', 'reap', '--apply', '--json'], repo, { ...cliEnv, CHILD_HC_MODE: 'normal' });
+    expect([applied.status, applied.stderr]).toEqual([0, '']);
+    const body = JSON.parse(applied.stdout);
+    expect(body.close_failures).toEqual([]);
+    expect(body.seats.map((s: { address: string; outcome: string; reason: string | null }) => [s.address, s.outcome, s.reason])).toEqual([
+      ['t1', 'kept', 'live_child_terminal'],
+      ['t2', 'kept', 'live_child_terminal'],
+      ['t3', 'closed', null],
+    ]);
+
+    for (const mode of ['disconnected', 'fail-get', 'invalid-get'] as const) {
+      const res = run(process.execPath, [cli, 'board', 'reap', '--apply', '--json'], repo, { ...cliEnv, CHILD_HC_MODE: mode });
+      expect([res.status, res.stderr], mode).toEqual([0, '']);
+      const doc = JSON.parse(res.stdout);
+      expect(doc.close_failures, mode).toEqual([]);
+      expect(doc.seats.map((s: { address: string; outcome: string; reason: string | null }) => [s.address, s.outcome, s.reason]), mode).toEqual([
+        ['t1', 'kept', 'child_terminals_unreadable'],
+        ['t2', 'kept', 'child_terminals_unreadable'],
+        ['t3', 'kept', 'child_terminals_unreadable'],
+      ]);
     }
   });
 
@@ -3854,6 +4103,7 @@ describe('board reap (#3738)', () => {
     const bin = join(scratch, 'bin');
     mkdirSync(repo); mkdirSync(managed); mkdirSync(homeDir); mkdirSync(bin);
     initGitRepo(repo);
+    expect(run('git', ['remote', 'add', 'origin', 'https://github.com/owner/demo.git'], repo).status).toBe(0);
 
     const ghPath = join(bin, 'gh');
     writeFileSync(ghPath, `#!/bin/sh\nprintf '{"id":1186405141}'\n`);

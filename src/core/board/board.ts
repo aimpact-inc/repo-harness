@@ -228,6 +228,19 @@ export interface BoardHostPortsV1 {
     | { readonly status: 'unavailable'; readonly reason: string };
 }
 
+export type BoardLiveChildParentsResultV1 =
+  | { readonly status: 'observed'; readonly parents: ReadonlySet<string> }
+  | { readonly status: 'unavailable'; readonly reason: string };
+
+/**
+ * Host port for `rh board reap` (#3738): extends `BoardHostPortsV1` with a read-only check for live child
+ * terminals that end with their parent (`die_with_parent: true`) on this machine or on connected remote machines.
+ */
+export interface BoardReapHostPortsV1 extends BoardHostPortsV1 {
+  /** Candidate local parent addresses that currently have a live child terminal with `die_with_parent: true`. */
+  readonly liveChildParents: (candidates: readonly string[]) => BoardLiveChildParentsResultV1;
+}
+
 export type BoardExecutionV1 =
   | { readonly status: 'observed'; readonly terminals: readonly BoardTerminalV1[] }
   | { readonly status: 'unavailable'; readonly reason: string };
