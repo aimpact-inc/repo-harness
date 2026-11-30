@@ -16,7 +16,6 @@ Use the model when the claim names it. Otherwise use the harness kind, for examp
 
 | Producer | Named review check | Evidence (PR/SHA, date) | Last seen | Better since |
 | --- | --- | --- | --- | --- |
-| DeepSeek Harness | 1. Trace each GitHub write path to the one registry grant resolver. Require an explicit `read_write` row; `allowedRoots` alone is not a grant.<br>2. For a failed or rerun required check, keep every failed child of a summary job. Revalidate a rerun only with test-level evidence that executed the original failed test ids. | #1240 (2026-10-31): `review_publish` accepted `allowedRoots` as write authority (P1).<br>#1255 (2026-10-31): the evidence did not keep a summary job's failed children and accepted job scope as revalidation. | 2026-10-31 | #1252 (2026-10-31), #1271 (2026-10-31) |
 
 ## Row rules
 
