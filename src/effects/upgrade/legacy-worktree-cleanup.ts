@@ -4,15 +4,16 @@ import { configuredGitBinary, resolveGitCommonDirectory } from '../git/common-di
 import { isManagedWorktreePath, managedWorktreeRoot } from '../git/managed-worktree';
 import { gitExecFileSync } from '../git/runner';
 import type { WorktreeEntry } from '../git/worktree-topology';
+import { worktreeProcesses, type WorktreeProcess } from '../git/worktree-processes';
 import {
   assertBranchHasCommits,
+  assertCloseoutWorktreeSafe,
   assertNoOwner,
   assertNoSubmodules,
+  branchRemovalProof,
   checkoutPath,
   entries,
-  localMergeMode,
   mergeBackTarget,
-  mergeProof,
   protectsCwd,
   removeExactWorktree,
   type ExactWorktreeCleanup,
@@ -46,6 +47,8 @@ export interface LegacyWorktreeCleanupOptions {
   readonly ghBin?: string;
   /** Runs before each removal, so the rebuild data is out before any deletion. */
   readonly beforeRemove?: (candidate: LegacyWorktreeCandidate) => void;
+  /** Optional process reader for occupancy checks; null means occupancy is unknown. */
+  readonly processes?: (deadline: number) => WorktreeProcess[] | null;
 }
 
 type Limits = { readonly gitBin: string; readonly ghBin?: string };
@@ -113,6 +116,14 @@ function plan(cwd: string, callerCwd: string, env: NodeJS.ProcessEnv, apply: boo
   let target: ReturnType<typeof mergeBackTarget> | undefined;
   let targetError = '';
   try { target = mergeBackTarget(main, limits); } catch (error) { targetError = message(error); }
+  let scannedProcesses: WorktreeProcess[] | null | undefined;
+  const planCloseoutLimits = {
+    ...limits,
+    closeoutProcesses: (deadline: number): WorktreeProcess[] | null => {
+      if (scannedProcesses === undefined) scannedProcesses = (options.processes ?? worktreeProcesses)(deadline);
+      return scannedProcesses;
+    },
+  };
   const planned = candidates.map(({ entry, path }): PlannedCandidate => {
     const branch = entry.branch?.startsWith('refs/heads/') ? entry.branch.slice('refs/heads/'.length) : null;
     const head = entry.head;
@@ -139,12 +150,14 @@ function plan(cwd: string, callerCwd: string, env: NodeJS.ProcessEnv, apply: boo
       if (protectsIntegrationBranch(main, target.targetRef, branch, limits)) return keep('integration branch');
       const rebuild = `git worktree add -b ${shellQuote(branch)} ${shellQuote(path)} ${head}`;
       // Preview runs on every `rh update`, so it uses only the local proof.
+      const { proof } = branchRemovalProof(main, branch, head, target, limits, apply);
       if (!apply) {
-        const mode = localMergeMode(main, head, target.target, limits);
-        if (mode === 'unmerged') return { candidate: { path, branch, head, verdict: 'deferred', reason: LEGACY_WORKTREE_PROVIDER_DEFERRED, rebuild } };
+        assertCloseoutWorktreeSafe(path, planCloseoutLimits);
+        if (!proof) return { candidate: { path, branch, head, verdict: 'deferred', reason: LEGACY_WORKTREE_PROVIDER_DEFERRED, rebuild } };
         return { candidate: { path, branch, head, verdict: 'remove', reason: `merged into ${target.targetRef}`, rebuild } };
       }
-      const proof = mergeProof(main, branch, head, target.targetRef, target.target, limits);
+      if (!proof) return keep('cleanup merge is unproven');
+      assertCloseoutWorktreeSafe(path, planCloseoutLimits);
       return {
         candidate: {
           path, branch, head, verdict: 'remove',
@@ -178,13 +191,19 @@ export function runLegacyWorktreeCleanup(
   catch (error) { return { candidates: [], error: message(error) }; }
   const { main, common, limits, planned } = result;
   if (!apply) return { candidates: planned.map((item) => item.candidate) };
+  const applyLimits = {
+    ...limits,
+    closeout: true,
+    ...(options.processes ? { closeoutProcesses: options.processes } : {}),
+  };
   const failures: string[] = [];
   const candidates = planned.map(({ candidate, expected }): LegacyWorktreeCandidate => {
     if (!expected) return candidate;
     options.beforeRemove?.(candidate);
     const progress = { removing: false };
     try {
-      removeExactWorktree(main, expected, limits, () => {
+      removeExactWorktree(main, expected, applyLimits, () => {
+        assertNoOwner(main, expected.worktree, limits);
         assertBranchHasCommits(main, expected.branch, limits);
         if (protectsIntegrationBranch(main, expected.target_ref, expected.branch, limits)) throw new Error('integration branch');
         assertNoSubmodules({ main, limits }, expected.worktree);
@@ -208,7 +227,7 @@ export function formatLegacyWorktreeOutcome(outcome: LegacyWorktreeOutcome): str
     if (item.rebuild) lines.push(`    rebuild: ${item.rebuild}`);
   }
   if (outcome.candidates.some((item) => item.verdict === 'remove' || item.verdict === 'deferred')) {
-    lines.push('  note: removal also deletes ignored files in the checkout (for example .env); commit or copy anything you need first.');
+    lines.push('  note: a checkout with ignored data that cannot be regenerated is kept; removal deletes regenerable ignored files.');
   }
   if (outcome.error) lines.push(`  error: ${outcome.error}`);
   return lines;

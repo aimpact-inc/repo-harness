@@ -144,7 +144,10 @@ function inspectIgnoredWorktreeEntries(worktree: string, limits: Limits = {}): {
 
 export function assertCloseoutWorktreeSafe(worktree: string, limits: Limits = {}): void {
   assertNoBlockedIgnoredEntries(inspectIgnoredWorktreeEntries(worktree, limits).blockedPaths);
-  const occupancy = inspectWorktreeOccupancy(checkoutPath(worktree), limits);
+  const processes = limits.closeoutProcesses
+    ? limits.closeoutProcesses(Math.min(limits.deadline ?? Infinity, Date.now() + 5_000))
+    : undefined;
+  const occupancy = inspectWorktreeOccupancy(checkoutPath(worktree), limits, processes);
   if (occupancy.reason) throw new WorktreeNotGreenError([occupancy.reason]);
 }
 
@@ -284,7 +287,7 @@ function providerMergeProof(root: string, head: string, { targetRef, target }: M
   return { provider: true, merge_commit_sha: merge };
 }
 
-function branchRemovalProof(root: string, branch: string, head: string, target: MergeTarget, limits: Limits, allowProvider: boolean, verifiedMerge?: MergeProof): {
+export function branchRemovalProof(root: string, branch: string, head: string, target: MergeTarget, limits: Limits, allowProvider: boolean, verifiedMerge?: MergeProof): {
   merge: WorktreeInspection['merge']; unpushed: number; proof: MergeProof | null;
 } {
   if (verifiedMerge) return { merge: 'provider', unpushed: 0, proof: verifiedMerge };

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'child_process';
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'fs';
+import { appendFileSync, chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { basename, dirname, join, relative } from 'path';
 import { formatUpgradeResult, installOwnershipReader, runUpgrade, runUpgradeDecide, UPGRADE_AUDIT_MAX_RECORDS } from '../../src/cli/commands/upgrade';
@@ -25,7 +25,8 @@ import { copyUpgradeFixture, readUpgradeFixture, upgradeFixtureProvenance as pro
 import { formatRegisteredUpgradeResult, runRegisteredUpgrade, type RegisteredRepoResult } from '../../src/cli/commands/upgrade-registered';
 import { adoptedRepo, commitAll, git, registeredReposFixture, worktreeSnapshot, writeRegistry, type RegisteredReposFixture } from '../helpers/registered-repos';
 // The sweep's process inventory is a fixture input: Linux CI cannot prove that /proc lists every process.
-import '../helpers/controlled-worktree-processes';
+import { setControlledWorktreeProcesses } from '../helpers/controlled-worktree-processes';
+import type { WorktreeProcess } from '../../src/effects/git/worktree-processes';
 import { installStateFixturePath, recordLegacyInstallOwnership, RETIRED_CLI_LINES, seedPathRecords } from '../helpers/install-ownership';
 import type { PathRecord } from '../../src/core/host-config/types';
 import { ownedPath, pathRecordHost, pathRecordKey, readPathRecords } from '../../src/effects/host-config/path-records';
@@ -1466,7 +1467,7 @@ interface LegacyWorktreeFixture {
 
 // Real `git worktree add` checkouts beside a primary checkout, with an
 // isolated HOME and managed root. The provider stub knows no merged PR.
-function legacyWorktreeSandbox(run: (f: LegacyWorktreeFixture) => void): void {
+function createLegacyWorktreeFixture(): { readonly fixture: LegacyWorktreeFixture; readonly cleanup: () => void } {
   const parent = realpathSync(mkdtempSync(join(tmpdir(), 'upgrade-legacy-worktrees-')));
   const projects = join(parent, 'projects');
   const main = join(projects, 'repo');
@@ -1502,8 +1503,68 @@ function legacyWorktreeSandbox(run: (f: LegacyWorktreeFixture) => void): void {
     }
     return path;
   };
-  try { run({ main, projects, managed, home, ghBin, env, git, worktree }); }
-  finally { rmSync(parent, { recursive: true, force: true }); }
+  return {
+    fixture: { main, projects, managed, home, ghBin, env, git, worktree },
+    cleanup: () => rmSync(parent, { recursive: true, force: true }),
+  };
+}
+
+function legacyWorktreeSandbox(run: (f: LegacyWorktreeFixture) => void): void {
+  const { fixture, cleanup } = createLegacyWorktreeFixture();
+  try { run(fixture); }
+  finally { cleanup(); }
+}
+
+async function legacyWorktreeSandboxAsync(run: (f: LegacyWorktreeFixture) => Promise<void>): Promise<void> {
+  const { fixture, cleanup } = createLegacyWorktreeFixture();
+  try { await run(fixture); }
+  finally { cleanup(); }
+}
+
+function observeRealChildProcess(pid: number): WorktreeProcess[] {
+  if (process.platform === 'linux') {
+    try { return [{ pid, cwd: readlinkSync(`/proc/${pid}/cwd`) }]; }
+    catch { return []; }
+  }
+  if (process.platform === 'darwin') {
+    const result = spawnSync('/usr/sbin/lsof', ['-a', '-p', String(pid), '-d', 'cwd', '-Fpn0'], {
+      cwd: '/', encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    if (result.error || result.status !== 0) return [];
+    const rows: WorktreeProcess[] = [];
+    let currentPid: number | null = null;
+    for (const field of result.stdout.split('\0').map((part) => part.replace(/^\n/u, ''))) {
+      if (/^p\d+$/u.test(field)) currentPid = Number(field.slice(1));
+      else if (field.startsWith('n') && currentPid !== null) rows.push({ pid: currentPid, cwd: field.slice(1) });
+    }
+    return rows;
+  }
+  return [];
+}
+
+async function withRealChildInDir(
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  run: (child: { readonly pid: number; readonly stop: () => Promise<void> }) => Promise<void>,
+): Promise<void> {
+  const child = Bun.spawn([process.execPath, '-e', 'console.log("ready"); setInterval(() => {}, 1000)'], {
+    cwd, env, stdout: 'pipe', stderr: 'ignore',
+  });
+  let stopped = false;
+  const stop = async () => {
+    if (stopped) return;
+    stopped = true;
+    child.kill();
+    await child.exited;
+  };
+  try {
+    const reader = (child.stdout as ReadableStream<Uint8Array>).getReader();
+    try { expect(new TextDecoder().decode((await reader.read()).value)).toBe('ready\n'); }
+    finally { reader.releaseLock(); }
+    await run({ pid: child.pid, stop });
+  } finally {
+    await stop();
+  }
 }
 
 describe('legacy sibling worktree cleanup', () => {
@@ -1710,7 +1771,7 @@ describe('legacy sibling worktree cleanup', () => {
     expect(text).toContain('project legacy-worktree:');
     expect(text).toContain(`  ${merged}: branch=feat/merged; head=${head}; remove; merged into refs/remotes/origin/main`);
     expect(text).toContain(`    rebuild: git worktree add -b feat/merged ${merged} ${head}`);
-    expect(text).toContain('  note: removal also deletes ignored files in the checkout (for example .env); commit or copy anything you need first.');
+    expect(text).toContain('  note: a checkout with ignored data that cannot be regenerated is kept; removal deletes regenerable ignored files.');
     const json = JSON.parse(formatUpgradeResult(preview, true));
     expect(json.legacyWorktrees.candidates).toEqual([expect.objectContaining({ path: merged, branch: 'feat/merged', head, verdict: 'remove' })]);
     expect(existsSync(merged)).toBe(true);
@@ -1739,7 +1800,7 @@ describe('legacy sibling worktree cleanup', () => {
     f.git(f.main, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
     const log = join(dirname(f.ghBin), 'gh-merged.log');
     const gh = join(dirname(f.ghBin), 'gh-merged');
-    const pulls = [{ number: 7, state: 'closed', merged_at: '2026-10-01T00:00:00Z', base: { ref: 'main' }, merge_commit_sha: squash }];
+    const pulls = [{ number: 7, state: 'closed', merged_at: '2026-10-01T00:00:00Z', base: { ref: 'main' }, head: { sha: head }, merge_commit_sha: squash }];
     writeFileSync(gh, `#!/bin/sh\necho "$*" >> '${log}'\necho '${JSON.stringify(pulls)}'\n`);
     chmodSync(gh, 0o755);
 
@@ -1753,7 +1814,7 @@ describe('legacy sibling worktree cleanup', () => {
     const text = formatUpgradeResult(upgradePreview);
     expect(text).toContain(`  ${squashed}: branch=feat/squashed; head=${head}; deferred; ${LEGACY_WORKTREE_PROVIDER_DEFERRED}`);
     expect(text).toContain(`    rebuild: ${rebuild}`);
-    expect(text).toContain('  note: removal also deletes ignored files in the checkout (for example .env); commit or copy anything you need first.');
+    expect(text).toContain('  note: a checkout with ignored data that cannot be regenerated is kept; removal deletes regenerable ignored files.');
     expect(existsSync(log)).toBe(false);
     expect(existsSync(squashed)).toBe(true);
 
@@ -1763,6 +1824,280 @@ describe('legacy sibling worktree cleanup', () => {
     expect(readFileSync(log, 'utf8')).toContain(`commits/${head}/pulls`);
     expect(existsSync(squashed)).toBe(false);
     expect(f.git(f.main, 'branch', '--list', 'feat/squashed')).toBe('');
+  }));
+
+  test.each(['root', 'nested'] as const)('a real child process in a merged sibling (%s) keeps it in preview and apply, then apply removes it after exit', (where) => legacyWorktreeSandboxAsync(async (f) => {
+    const merged = f.worktree(join(f.projects, 'merged'), 'feat/merged', false);
+    const sub = join(merged, 'sub');
+    if (where === 'nested') {
+      put(join(sub, 'nested.txt'), 'nested\n');
+      f.git(merged, 'add', '.');
+      f.git(merged, 'commit', '-qm', 'nested');
+    }
+    f.git(f.main, 'merge', '-q', '--no-ff', '-m', 'merge feat/merged', 'feat/merged');
+    f.git(f.main, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+    const targetDir = where === 'nested' ? sub : merged;
+    await withRealChildInDir(targetDir, f.env, async (child) => {
+      const processes = () => observeRealChildProcess(child.pid);
+      const preview = runLegacyWorktreeCleanup(f.main, f.main, f.env, false, { ghBin: f.ghBin, processes });
+      expect(preview.error).toBeUndefined();
+      expect(preview.candidates).toEqual([expect.objectContaining({ path: merged, verdict: 'keep', reason: 'process_in_use', rebuild: null })]);
+      expect(existsSync(merged)).toBe(true);
+
+      const announced: string[] = [];
+      const applied = runLegacyWorktreeCleanup(f.main, f.main, f.env, true, {
+        ghBin: f.ghBin, processes, beforeRemove: (item) => announced.push(item.path),
+      });
+      expect(applied.error).toBeUndefined();
+      expect(announced).toEqual([]);
+      expect(applied.candidates).toEqual([expect.objectContaining({ path: merged, verdict: 'keep', reason: 'process_in_use', rebuild: null })]);
+      expect(existsSync(merged)).toBe(true);
+      expect(f.git(f.main, 'branch', '--list', 'feat/merged')).not.toBe('');
+      expect(readFileSync(join(merged, 'feat-merged.txt'), 'utf8')).toBe('feat/merged\n');
+
+      await child.stop();
+      const afterExit = runLegacyWorktreeCleanup(f.main, f.main, f.env, true, { ghBin: f.ghBin, processes });
+      expect(afterExit.error).toBeUndefined();
+      expect(afterExit.candidates).toEqual([expect.objectContaining({ path: merged, verdict: 'removed' })]);
+      expect(existsSync(merged)).toBe(false);
+      expect(f.git(f.main, 'branch', '--list', 'feat/merged')).toBe('');
+    });
+  }));
+
+  test('a null process reader keeps siblings with process_unknown and plan scans at most once per repository', () => legacyWorktreeSandbox((f) => {
+    const dirty = f.worktree(join(f.projects, 'dirty'), 'feat/dirty', true);
+    writeFileSync(join(dirty, 'dirty.txt'), 'dirty\n');
+    let scans = 0;
+    const countNull = () => { scans += 1; return null; };
+    expect(runLegacyWorktreeCleanup(f.main, f.main, f.env, false, { ghBin: f.ghBin, processes: countNull }).candidates)
+      .toEqual([expect.objectContaining({ path: dirty, verdict: 'keep', reason: 'dirty worktree' })]);
+    expect(runLegacyWorktreeCleanup(f.main, f.main, f.env, true, { ghBin: f.ghBin, processes: countNull }).candidates)
+      .toEqual([expect.objectContaining({ path: dirty, verdict: 'keep', reason: 'dirty worktree' })]);
+    expect(scans).toBe(0);
+
+    const first = f.worktree(join(f.projects, 'first'), 'feat/first', true);
+    const second = f.worktree(join(f.projects, 'second'), 'feat/second', true);
+    const preview = runLegacyWorktreeCleanup(f.main, f.main, f.env, false, { ghBin: f.ghBin, processes: countNull });
+    expect(scans).toBe(1);
+    expect(preview.error).toBeUndefined();
+    for (const path of [first, second]) {
+      expect(preview.candidates.find((item) => item.path === path)).toEqual(expect.objectContaining({ verdict: 'keep', reason: 'process_unknown', rebuild: null }));
+    }
+
+    scans = 0;
+    const announced: string[] = [];
+    const applied = runLegacyWorktreeCleanup(f.main, f.main, f.env, true, {
+      ghBin: f.ghBin, processes: countNull, beforeRemove: (item) => announced.push(item.path),
+    });
+    expect(scans).toBe(1);
+    expect(announced).toEqual([]);
+    expect(applied.error).toBeUndefined();
+    for (const path of [first, second]) {
+      expect(applied.candidates.find((item) => item.path === path)).toEqual(expect.objectContaining({ verdict: 'keep', reason: 'process_unknown', rebuild: null }));
+      expect(existsSync(path)).toBe(true);
+    }
+
+    // Without options.processes, the default worktreeProcesses reader applies.
+    try {
+      setControlledWorktreeProcesses(() => null);
+      for (const apply of [false, true]) {
+        const outcome = runLegacyWorktreeCleanup(f.main, f.main, f.env, apply, { ghBin: f.ghBin });
+        for (const path of [first, second]) {
+          expect(outcome.candidates.find((item) => item.path === path)).toEqual(expect.objectContaining({ verdict: 'keep', reason: 'process_unknown' }));
+        }
+      }
+    } finally {
+      setControlledWorktreeProcesses([]);
+    }
+
+    // Apply scans once in plan and makes a fresh barrier scan for each removal.
+    scans = 0;
+    const removed = runLegacyWorktreeCleanup(f.main, f.main, f.env, true, {
+      ghBin: f.ghBin, processes: () => { scans += 1; return []; },
+    });
+    expect(removed.error).toBeUndefined();
+    expect(scans).toBe(3);
+    for (const path of [first, second]) expect(existsSync(path)).toBe(false);
+    expect(existsSync(dirty)).toBe(true);
+  }));
+
+  test('a process entering after plan keeps the sibling via the locked barrier', () => legacyWorktreeSandboxAsync(async (f) => {
+    const merged = f.worktree(join(f.projects, 'merged'), 'feat/merged', true);
+    await withRealChildInDir(merged, f.env, async (child) => {
+      let entered = false;
+      let scans = 0;
+      const processes = () => {
+        scans += 1;
+        return entered ? observeRealChildProcess(child.pid) : [];
+      };
+      const applied = runLegacyWorktreeCleanup(f.main, f.main, f.env, true, {
+        ghBin: f.ghBin,
+        processes,
+        beforeRemove: () => { entered = true; },
+      });
+      expect(applied.error).toBeUndefined();
+      expect(scans).toBe(2);
+      expect(applied.candidates).toEqual([expect.objectContaining({ path: merged, verdict: 'keep', reason: 'changed before removal: process_in_use' })]);
+      expect(existsSync(merged)).toBe(true);
+      expect(f.git(f.main, 'branch', '--list', 'feat/merged')).not.toBe('');
+      expect(readFileSync(join(merged, 'feat-merged.txt'), 'utf8')).toBe('feat/merged\n');
+    });
+  }));
+
+  test('ignored unregenerable data (.env) keeps the sibling in preview, apply and after plan without changing bytes', () => legacyWorktreeSandbox((f) => {
+    appendFileSync(join(f.main, '.git/info/exclude'), '.env\n');
+    const merged = f.worktree(join(f.projects, 'merged'), 'feat/merged', true);
+    const unmerged = f.worktree(join(f.projects, 'unmerged'), 'feat/unmerged', false);
+    const envBytes = 'SECRET=keep-me\n';
+    writeFileSync(join(merged, '.env'), envBytes);
+    writeFileSync(join(unmerged, '.env'), envBytes);
+
+    const preview = runLegacyWorktreeCleanup(f.main, f.main, f.env, false, { ghBin: f.ghBin });
+    expect(preview.error).toBeUndefined();
+    for (const path of [merged, unmerged]) {
+      expect(preview.candidates.find((item) => item.path === path)).toEqual(expect.objectContaining({
+        verdict: 'keep', reason: expect.stringContaining('cleanup blocked by ignored worktree data: ".env"'), rebuild: null,
+      }));
+      expect(readFileSync(join(path, '.env'), 'utf8')).toBe(envBytes);
+    }
+
+    const announced: string[] = [];
+    const applied = runLegacyWorktreeCleanup(f.main, f.main, f.env, true, {
+      ghBin: f.ghBin, beforeRemove: (item) => announced.push(item.path),
+    });
+    expect(applied.error).toBeUndefined();
+    expect(announced).toEqual([]);
+    expect(applied.candidates.find((item) => item.path === merged)).toEqual(expect.objectContaining({
+      verdict: 'keep', reason: expect.stringContaining('cleanup blocked by ignored worktree data: ".env"'), rebuild: null,
+    }));
+    expect(readFileSync(join(merged, '.env'), 'utf8')).toBe(envBytes);
+    expect(f.git(f.main, 'branch', '--list', 'feat/merged')).not.toBe('');
+
+    const late = f.worktree(join(f.projects, 'late'), 'feat/late', true);
+    const lateBytes = 'SECRET=after-plan\n';
+    const lateApplied = runLegacyWorktreeCleanup(f.main, f.main, f.env, true, {
+      ghBin: f.ghBin,
+      beforeRemove: (item) => { if (item.path === late) writeFileSync(join(late, '.env'), lateBytes); },
+    });
+    expect(lateApplied.error).toBeUndefined();
+    expect(lateApplied.candidates.find((item) => item.path === late)).toEqual(expect.objectContaining({
+      verdict: 'keep', reason: expect.stringMatching(/^changed before removal: cleanup blocked by ignored worktree data: "\.env"/),
+    }));
+    expect(readFileSync(join(late, '.env'), 'utf8')).toBe(lateBytes);
+    expect(f.git(f.main, 'branch', '--list', 'feat/late')).not.toBe('');
+  }));
+
+  test('regenerable ignored output accepted by closeout does not block removal', () => legacyWorktreeSandbox((f) => {
+    appendFileSync(join(f.main, '.git/info/exclude'), 'node_modules/\n');
+    const merged = f.worktree(join(f.projects, 'merged'), 'feat/merged', true);
+    put(join(merged, 'node_modules/pkg/index.js'), 'export {};\n');
+    put(join(merged, '.ai/harness/runs/hook-events.jsonl'), '{}\n');
+
+    const preview = runLegacyWorktreeCleanup(f.main, f.main, f.env, false, { ghBin: f.ghBin });
+    expect(preview.error).toBeUndefined();
+    expect(preview.candidates).toEqual([expect.objectContaining({ path: merged, verdict: 'remove' })]);
+
+    const applied = runLegacyWorktreeCleanup(f.main, f.main, f.env, true, { ghBin: f.ghBin });
+    expect(applied.error).toBeUndefined();
+    expect(applied.candidates).toEqual([expect.objectContaining({ path: merged, verdict: 'removed' })]);
+    expect(existsSync(merged)).toBe(false);
+    expect(f.git(f.main, 'branch', '--list', 'feat/merged')).toBe('');
+  }));
+
+  test('a worktree own active-worktree marker appearing after plan keeps the sibling', () => legacyWorktreeSandbox((f) => {
+    const merged = f.worktree(join(f.projects, 'merged'), 'feat/merged', true);
+    const applied = runLegacyWorktreeCleanup(f.main, f.main, f.env, true, {
+      ghBin: f.ghBin,
+      beforeRemove: () => put(join(merged, '.ai/harness/active-worktree'), `${merged}\n`),
+    });
+    expect(applied.error).toBeUndefined();
+    expect(applied.candidates).toEqual([expect.objectContaining({
+      path: merged, verdict: 'keep', reason: 'changed before removal: cleanup has an active-worktree marker reference',
+    })]);
+    expect(existsSync(merged)).toBe(true);
+    expect(readFileSync(join(merged, '.ai/harness/active-worktree'), 'utf8')).toBe(`${merged}\n`);
+    expect(f.git(f.main, 'branch', '--list', 'feat/merged')).not.toBe('');
+  }));
+
+  test('one occupied sibling and one free sibling in the same run removes only the free sibling', () => legacyWorktreeSandboxAsync(async (f) => {
+    const occupied = f.worktree(join(f.projects, 'occupied'), 'feat/occupied', true);
+    const free = f.worktree(join(f.projects, 'free'), 'feat/free', true);
+    await withRealChildInDir(occupied, f.env, async (child) => {
+      const processes = () => observeRealChildProcess(child.pid);
+      const preview = runLegacyWorktreeCleanup(f.main, f.main, f.env, false, { ghBin: f.ghBin, processes });
+      expect(preview.error).toBeUndefined();
+      expect(preview.candidates.find((item) => item.path === occupied)).toEqual(expect.objectContaining({ verdict: 'keep', reason: 'process_in_use', rebuild: null }));
+      expect(preview.candidates.find((item) => item.path === free)).toEqual(expect.objectContaining({ verdict: 'remove' }));
+
+      const applied = runLegacyWorktreeCleanup(f.main, f.main, f.env, true, { ghBin: f.ghBin, processes });
+      expect(applied.error).toBeUndefined();
+      expect(applied.candidates.find((item) => item.path === occupied)).toEqual(expect.objectContaining({ verdict: 'keep', reason: 'process_in_use', rebuild: null }));
+      expect(applied.candidates.find((item) => item.path === free)).toEqual(expect.objectContaining({ verdict: 'removed' }));
+      expect(existsSync(occupied)).toBe(true);
+      expect(f.git(f.main, 'branch', '--list', 'feat/occupied')).not.toBe('');
+      expect(readFileSync(join(occupied, 'feat-occupied.txt'), 'utf8')).toBe('feat/occupied\n');
+      expect(existsSync(free)).toBe(false);
+      expect(f.git(f.main, 'branch', '--list', 'feat/free')).toBe('');
+    });
+  }));
+
+  test.each(['wrong-head', 'missing-head'] as const)('squash-merged sibling with %s in provider answer is kept and beforeRemove does not run', (kind) => legacyWorktreeSandbox((f) => {
+    const squashed = f.worktree(join(f.projects, 'squashed'), 'feat/squashed', false);
+    f.git(f.main, 'merge', '-q', '--squash', 'feat/squashed');
+    f.git(f.main, 'commit', '-qm', 'squash feat/squashed');
+    const squash = f.git(f.main, 'rev-parse', 'HEAD');
+    writeFileSync(join(f.main, 'feat-squashed.txt'), 'later\n');
+    f.git(f.main, 'commit', '-qam', 'later conflicting edit');
+    f.git(f.main, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+    const gh = join(dirname(f.ghBin), `gh-${kind}`);
+    const pull = kind === 'wrong-head'
+      ? { number: 7, state: 'closed', merged_at: '2026-10-01T00:00:00Z', base: { ref: 'main' }, head: { sha: '0'.repeat(40) }, merge_commit_sha: squash }
+      : { number: 7, state: 'closed', merged_at: '2026-10-01T00:00:00Z', base: { ref: 'main' }, merge_commit_sha: squash };
+    writeFileSync(gh, `#!/bin/sh\necho '${JSON.stringify([pull])}'\n`);
+    chmodSync(gh, 0o755);
+
+    const announced: string[] = [];
+    const applied = runLegacyWorktreeCleanup(f.main, f.main, f.env, true, {
+      ghBin: gh, beforeRemove: (item) => announced.push(item.path),
+    });
+    expect(applied.error).toBeUndefined();
+    expect(announced).toEqual([]);
+    expect(applied.candidates).toEqual([expect.objectContaining({
+      path: squashed, verdict: 'keep', reason: 'cleanup merge is unproven', rebuild: null,
+    })]);
+    expect(existsSync(squashed)).toBe(true);
+    expect(f.git(f.main, 'branch', '--list', 'feat/squashed')).not.toBe('');
+  }));
+
+  test('an absorbed branch with an unpushed commit defers in preview without querying the provider and is kept in apply without exact-head proof', () => legacyWorktreeSandbox((f) => {
+    const absorbed = f.worktree(join(f.projects, 'absorbed'), 'feat/absorbed', false);
+    const head = f.git(f.main, 'rev-parse', 'refs/heads/feat/absorbed');
+    f.git(f.main, 'merge', '-q', '--squash', 'feat/absorbed');
+    f.git(f.main, 'commit', '-qm', 'squash feat/absorbed');
+    f.git(f.main, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+    const log = join(dirname(f.ghBin), 'gh-absorbed.log');
+    const gh = join(dirname(f.ghBin), 'gh-absorbed');
+    writeFileSync(gh, `#!/bin/sh\necho "$*" >> '${log}'\necho '[]'\n`);
+    chmodSync(gh, 0o755);
+
+    const preview = runLegacyWorktreeCleanup(f.main, f.main, f.env, false, { ghBin: gh });
+    expect(preview.error).toBeUndefined();
+    expect(preview.candidates).toEqual([expect.objectContaining({
+      path: absorbed, branch: 'feat/absorbed', head, verdict: 'deferred', reason: LEGACY_WORKTREE_PROVIDER_DEFERRED,
+    })]);
+    expect(existsSync(log)).toBe(false);
+
+    const announced: string[] = [];
+    const applied = runLegacyWorktreeCleanup(f.main, f.main, f.env, true, {
+      ghBin: gh, beforeRemove: (item) => announced.push(item.path),
+    });
+    expect(applied.error).toBeUndefined();
+    expect(announced).toEqual([]);
+    expect(applied.candidates).toEqual([expect.objectContaining({
+      path: absorbed, verdict: 'keep', reason: 'cleanup merge is unproven', rebuild: null,
+    })]);
+    expect(existsSync(absorbed)).toBe(true);
+    expect(f.git(f.main, 'branch', '--list', 'feat/absorbed')).not.toBe('');
   }));
 });
 
