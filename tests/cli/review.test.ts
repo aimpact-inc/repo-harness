@@ -649,6 +649,8 @@ test('the optional PR selection is all-or-none and admission identity alone is n
 });
 
 const seatPacket = (seat = 'gatekeeper', head = PUBLISH_HEAD, round = 1) => `Task: review PR #${PUBLISH_PR} at head ${head} (tier high, round ${round}), as the ${seat} of repo-harness-issue-flow. Review.`;
+const piLaunchArgv = (head = PUBLISH_HEAD) => ['/bin/zsh', '-lic', 'exec "$@"', '--', 'pi', '--model', 'm', seatPacket('gatekeeper', head)];
+const PI_FOREGROUND_ARGV = ['pi', '', ''];
 
 function seatFixture(texts: readonly string[] | null, options: { agentDir?: string; symlinkCwd?: boolean; seat?: string; head?: string } = {}) {
   const fixture = publishFixture();
@@ -669,9 +671,13 @@ function seatFixture(texts: readonly string[] | null, options: { agentDir?: stri
   return { ...fixture, home, cwd, directory };
 }
 
-async function runCollect(fixture: ReturnType<typeof seatFixture>, agentDir?: string, seat = 'gatekeeper', terminal: { repository?: string; pr?: string; status?: string; name?: string; argv?: string[]; agyBinding?: string; closed?: string[] } = {}) {
+async function runCollect(fixture: ReturnType<typeof seatFixture>, agentDir?: string, seat = 'gatekeeper', terminal: {
+  repository?: string; pr?: string; status?: string; name?: string;
+  argv?: readonly string[]; foregroundArgv?: readonly string[]; agyBinding?: string; closed?: string[];
+} = {}) {
   const hc = spyOn(herdrCore, 'hcGet').mockReturnValue({ address: 't9', cwd: fixture.cwd, status: terminal.status === undefined ? null : { state: terminal.status },
-    foreground: terminal.argv === undefined ? null : { pid: 1, name: terminal.name ?? 'pi', argv: terminal.argv, cwd: fixture.cwd },
+    ...(terminal.argv === undefined ? {} : { argv: terminal.argv }),
+    foreground: terminal.foregroundArgv === undefined ? null : { pid: 1, name: terminal.name ?? 'pi', argv: terminal.foregroundArgv, cwd: fixture.cwd },
     labels: { 'repo-harness.seat': seat, 'repo-harness.repository': terminal.repository, 'repo-harness.pr': terminal.pr,
       [herdrCore.RH_LABEL.agyReview]: terminal.agyBinding } } as never);
   const ports = spyOn(herdrCore, 'boardHostPorts').mockReturnValue({ closeTerminal: (address: string) => { terminal.closed?.push(address); return { status: 'closed' }; } } as never);
@@ -703,7 +709,7 @@ function agySeatFixture(decoyPi: string | null = null) {
   const packet = (head = PUBLISH_HEAD, round = 1) => seatPacket('gatekeeper', head, round) + AGY_REVIEW_LAUNCH_LINE + launch;
   const record = (path = ownTranscript) => recordAgyReviewSession(launch, { sessionId, transcriptPath: path }, { HOME: fixture.home });
   const collect = (head = PUBLISH_HEAD, seat = 'gatekeeper', repository = PUBLISH_REPOSITORY, round = 1) => runCollect(fixture, undefined, seat, {
-    repository, pr: String(PUBLISH_PR), name: 'agy', argv: ['agy', AGY_REVIEW_PROMPT_OPTION, packet(head, round)],
+    repository, pr: String(PUBLISH_PR), name: 'agy', foregroundArgv: ['agy', AGY_REVIEW_PROMPT_OPTION, packet(head, round)],
     agyBinding: `${launch} ${seatPacket('gatekeeper', head, round)}`,
   });
   return { ...fixture, launch, transcript, ownTranscript, packet, record, collect };
@@ -773,7 +779,7 @@ test('collect routes a shell foreground by its agy review binding before any Pi 
   writeFileSync(f.ownTranscript, agyLine('PLANNER_RESPONSE', receiptBlock(publishReceipt({ reviewer: AGY_REVIEWER }))));
   f.record();
   const collectFromShell = (agyBinding: string) => observeFileOpens(() => runCollect(f, undefined, 'gatekeeper', {
-    repository: PUBLISH_REPOSITORY, pr: String(PUBLISH_PR), name: 'zsh', argv: ['zsh', '-li'], agyBinding,
+    repository: PUBLISH_REPOSITORY, pr: String(PUBLISH_PR), name: 'zsh', foregroundArgv: ['zsh', '-li'], agyBinding,
   }));
   const incomplete = await collectFromShell(f.launch);
   expect(incomplete.result.status, incomplete.result.stdout).toBe(2);
@@ -868,11 +874,14 @@ test('watcher receipt reading uses the local launch head and publication still r
   const fixture = seatFixture([receiptBlock(publishReceipt({ subject_sha: launchHead }))], { head: launchHead });
   const repositoryId = 1001;
   const home = spyOn(accountHome, 'osAccountHome').mockReturnValue(fixture.home);
-  const hc = spyOn(herdrCore, 'hcGet').mockReturnValue({
+  const terminal = {
     address: 't9', name: null, state: 'live', turn: 1, pid: 1, cwd: fixture.cwd, status: { state: 'done' }, reason: null,
-    foreground: { pid: 1, name: 'pi', argv: ['pi', seatPacket('gatekeeper', launchHead)], cwd: fixture.cwd },
+    argv: piLaunchArgv(launchHead),
+    foreground: { pid: 1, name: 'pi', argv: PI_FOREGROUND_ARGV, cwd: fixture.cwd },
     labels: { 'repo-harness.seat': 'gatekeeper', 'repo-harness.pr': String(PUBLISH_PR), 'repo-harness.repository': String(repositoryId) },
-  });
+  } satisfies herdrCore.HcTerminal;
+  const unboundTerminal = { ...terminal, argv: ['/bin/zsh'], foreground: { ...terminal.foreground, argv: ['pi', seatPacket('gatekeeper', launchHead)] } };
+  const hc = spyOn(herdrCore, 'hcGet').mockReturnValueOnce(terminal).mockReturnValueOnce(unboundTerminal);
   try {
     const input = { seat: 't9', prNumber: PUBLISH_PR, repoRoot: fixture.root, ghBin: fixture.gh.bin };
     const read = readSeatReceipt(input, agyReviewSource, repositoryId);
@@ -880,6 +889,8 @@ test('watcher receipt reading uses the local launch head and publication still r
     expect(fixture.gh.calls()).toEqual([]);
     expect(() => publishSeatReceipt(input, read)).toThrow(/is not the PR head/);
     expect(fixture.gh.calls().some(args => args.includes('POST'))).toBe(false);
+
+    expect(() => readSeatReceipt(input, agyReviewSource, repositoryId)).toThrow('the terminal has no launch packet for this review seat and PR');
   } finally {
     hc.mockRestore();
     home.mockRestore();
@@ -893,18 +904,21 @@ test('collect publishes the last RECEIPT-JSON block of the seat session', async 
   expect(JSON.parse(result.stdout)).toMatchObject({ ok: true, pr: PUBLISH_PR, head_sha: PUBLISH_HEAD, round: 1, threads: 1, seat_close: { outcome: 'kept', reason: 'other_pr' } });
 });
 
-test('collect closes only the done review seat whose launch packet names the published head, and keeps a seat that still works', async () => {
+test.each([
+  { name: 'done with a matching packet', status: 'done', argv: piLaunchArgv(), reason: null },
+  { name: 'done with an earlier head', status: 'done', argv: piLaunchArgv('b'.repeat(40)), reason: 'launch_unbound' },
+  { name: 'done with a foreground-only packet', status: 'done', argv: ['/bin/zsh'], foregroundArgv: ['pi', seatPacket()], reason: 'launch_unbound' },
+  { name: 'done without launch argv', status: 'done', reason: 'launch_unbound' },
+  { name: 'working with a matching packet', status: 'working', argv: piLaunchArgv(), reason: 'seat_not_done' },
+])('collect binds a Pi seat to its launch argv when $name', async ({ status, argv, foregroundArgv, reason }) => {
   const closed: string[] = [];
-  const current = ['pi', '--model', 'm', seatPacket()];
-  const done = await runCollect(seatFixture([receiptBlock(publishReceipt())]), undefined, 'gatekeeper', { pr: String(PUBLISH_PR), status: 'done', argv: current, closed });
-  expect(done.status, done.stderr).toBe(0);
-  expect([JSON.parse(done.stdout).seat_close, closed]).toEqual([{ outcome: 'closed' }, ['t9']]);
-  // An earlier-head pane shares the worktree, PR and seat labels: collecting the current head through its address leaves it open.
-  const earlier = await runCollect(seatFixture([receiptBlock(publishReceipt())]), undefined, 'gatekeeper', { pr: String(PUBLISH_PR), status: 'done', argv: ['pi', seatPacket('gatekeeper', 'b'.repeat(40))], closed });
-  expect(earlier.status, earlier.stderr).toBe(0);
-  expect([JSON.parse(earlier.stdout).seat_close, closed]).toEqual([{ outcome: 'kept', reason: 'launch_unbound' }, ['t9']]);
-  const working = await runCollect(seatFixture([receiptBlock(publishReceipt())]), undefined, 'gatekeeper', { pr: String(PUBLISH_PR), status: 'working', argv: current, closed });
-  expect([JSON.parse(working.stdout).seat_close, closed]).toEqual([{ outcome: 'kept', reason: 'seat_not_done' }, ['t9']]);
+  const fixture = seatFixture([receiptBlock(publishReceipt())]);
+  const result = await runCollect(fixture, undefined, 'gatekeeper', {
+    pr: String(PUBLISH_PR), status, argv, foregroundArgv: foregroundArgv ?? PI_FOREGROUND_ARGV, closed,
+  });
+  expect(result.status, result.stderr).toBe(0);
+  expect(JSON.parse(result.stdout).seat_close).toEqual(reason === null ? { outcome: 'closed' } : { outcome: 'kept', reason });
+  expect(closed).toEqual(reason === null ? ['t9'] : []);
 });
 
 test('collect fails closed on a missing record, block, bad JSON, invalid receipt and stale subject', async () => {

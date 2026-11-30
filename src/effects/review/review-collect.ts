@@ -50,11 +50,18 @@ export interface SeatReceipt {
   readonly receipt: ReviewPublishReceipt;
 }
 
+function findLaunchPacket(terminal: HcTerminal, pr: number, seat: string, head?: string): ReviewPacketBinding | null {
+  for (const arg of terminal.argv ?? []) {
+    const packet = parseReviewPacket(arg);
+    if (packet !== null && packet.pr === pr && packet.seat === seat && (head === undefined || packet.head_sha === head)) return packet;
+  }
+  return null;
+}
+
 /**
- * Close a done review seat of this pull request once its record is out (#3190), with the kill and remove of the board closeout.
- * Another seat, a seat of another pull request, a seat that still works and the caller's own terminal stay open. Launches for
- * different heads can share the worktree and the labels, so the seat closes only when its own launch packet (the task text in the
- * argv of its agent) names this seat, this pull request and the head of the published receipt.
+ * Close a done review seat of this pull request after publication (#3190), using board closeout.
+ * Launches for different heads can share a worktree and labels. The packet in the launch argv
+ * must name this seat, this pull request and the head of the published receipt.
  */
 function closeReviewSeat(terminal: HcTerminal, seat: string, pr: number, head: string): ReviewSeatCloseV1 {
   if (!isReviewSeat(seat as SeatId)) return { outcome: 'kept', reason: 'not_review_seat' };
@@ -62,11 +69,7 @@ function closeReviewSeat(terminal: HcTerminal, seat: string, pr: number, head: s
   if (terminal.address === process.env.HC_TERMINAL_ID) return { outcome: 'kept', reason: 'caller_terminal' };
   const status = hcStatusClass(terminal.status?.state ?? null);
   if (status !== 'done' && status !== 'idle') return { outcome: 'kept', reason: 'seat_not_done' };
-  const launched = (terminal.foreground?.argv ?? []).some((arg) => {
-    const packet = parseReviewPacket(arg);
-    return packet !== null && packet.pr === pr && packet.seat === seat && packet.head_sha === head;
-  });
-  if (!launched) return { outcome: 'kept', reason: 'launch_unbound' };
+  if (findLaunchPacket(terminal, pr, seat, head) === null) return { outcome: 'kept', reason: 'launch_unbound' };
   const closed = boardHostPorts().closeTerminal(terminal.address);
   return closed.status === 'closed' ? { outcome: 'closed' } : { outcome: 'kept', reason: closed.reason };
 }
@@ -283,11 +286,9 @@ function watcherSeatTerminal(address: string, pr: number, repositoryId: number):
 }
 
 function launchHead(terminal: HcTerminal, pr: number, seat: string): string {
-  for (const arg of terminal.foreground?.argv ?? []) {
-    const packet = parseReviewPacket(arg);
-    if (packet !== null && packet.pr === pr && packet.seat === seat) return packet.head_sha;
-  }
-  throw invalid('the terminal has no launch packet for this review seat and PR');
+  const packet = findLaunchPacket(terminal, pr, seat);
+  if (packet === null) throw invalid('the terminal has no launch packet for this review seat and PR');
+  return packet.head_sha;
 }
 
 /**

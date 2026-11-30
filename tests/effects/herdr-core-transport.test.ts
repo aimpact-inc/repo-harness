@@ -110,6 +110,15 @@ test('success: labels go in on run and list, and come back out of get', async ()
   expect(label.argv()).toEqual(['label', '--json', '--', 't4', 'repo-harness.task=1475']);
 });
 
+test('hc get decodes launch argv separately from foreground argv', () => {
+  const argv = ['/bin/zsh', '-lic', 'exec "$@"', '--', 'pi', 'review task'];
+  const foreground = { pid: 9, name: 'pi', argv: ['pi', '', ''], cwd: '/w' };
+  for (const launch of [argv, null]) {
+    const get = fake('ok', { ...TERMINAL, argv: launch, foreground });
+    expect(hcGet('t4', { env: get.env })).toMatchObject({ argv: launch, foreground });
+  }
+});
+
 test('acting on one terminal: send, keys, read, wait, kill and rm check it with get first', () => {
   const { foreground: _, ...finished } = TERMINAL;
   const act = fake('ok', TERMINAL, {
@@ -155,7 +164,7 @@ test('hc error: the exit code and hc error kind are kept; malformed replies fail
     expect((await asyncFailure(() => hcListAsync(RH_NOTIFY_LABELS, { env: bad.env }))).reason).toBe('invalid_response');
   }
   for (const invalid of [{ labels: { n: 1 } }, { pid: 0 }, { foreground: { pid: 9, name: 'claude', argv: ['claude'] } }, { reason: 1 },
-    { status: { state: 'idle', app: 23 } }, { status: { state: 'idle', kind: [] } }, { status: { state: 'idle', msg: {} } }]) {
+    { argv: 'pi' }, { argv: ['pi', 1] }, { status: { state: 'idle', app: 23 } }, { status: { state: 'idle', kind: [] } }, { status: { state: 'idle', msg: {} } }]) {
     expect(failure(() => hcGet('t4', { env: fake('ok', { ...TERMINAL, ...invalid }).env })).reason).toBe('invalid_response');
   }
   expect(failure(() => hcRm('t4', { env: fake('ok', TERMINAL, { rm: { gone: 't4' } }).env })).reason).toBe('invalid_response');

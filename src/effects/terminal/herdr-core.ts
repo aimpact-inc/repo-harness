@@ -55,6 +55,8 @@ export interface HcTerminal extends HcTerminalSummary {
   readonly turn: number;
   /** The terminal's working directory; absent when hc omits it. */
   readonly cwd?: string | null;
+  /** The argument vector used to launch the terminal program. */
+  readonly argv?: readonly string[] | null;
   /** The program's pid (it leads its own process group), not the holder's. */
   readonly pid: number | null;
   /** What runs in the terminal now; null once it has finished. */
@@ -318,9 +320,12 @@ function optional<T>(record: Readonly<Record<string, unknown>>, key: string, val
   return value;
 }
 
+function isArgv(value: unknown): value is readonly string[] {
+  return Array.isArray(value) && value.every(isString);
+}
+
 function isForeground(value: unknown): value is HcForeground {
-  return isRecord(value) && isPid(value.pid) && isString(value.name) && isString(value.cwd)
-    && Array.isArray(value.argv) && value.argv.every(isString);
+  return isRecord(value) && isPid(value.pid) && isString(value.name) && isString(value.cwd) && isArgv(value.argv);
 }
 
 function status(value: unknown, where: string): HcStatus | null {
@@ -350,9 +355,11 @@ function terminal(value: unknown): HcTerminal {
   const current = optional(record, 'foreground', orNull(isForeground), where) ?? null;
   const statusMs = optional(record, 'status_ms', orNull(isMs), where);
   const cwd = optional(record, 'cwd', orNull(isString), where);
+  const argv = optional(record, 'argv', orNull(isArgv), where);
   return {
     ...summary, labels: labels as HcLabels, status: status(record.status ?? null, where),
     ...(statusMs === undefined ? {} : { status_ms: statusMs }), ...(cwd === undefined ? {} : { cwd }), turn: record.turn as number,
+    ...(argv === undefined ? {} : { argv }),
     pid: optional(record, 'pid', orNull(isPid), where) ?? null,
     foreground: current === null ? null : { pid: current.pid, name: current.name, argv: [...current.argv], cwd: current.cwd },
     reason: optional(record, 'reason', orNull(isString), where) ?? null,
