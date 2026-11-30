@@ -182,15 +182,36 @@ export async function withWorktreeTopologyLockAsync<T>(root: string, action: () 
 }
 
 
-/** Canonicalize a missing checkout through its existing parent. Never follow its leaf. */
+/** Canonicalize a missing checkout through its nearest existing ancestor. Never follow its leaf. */
 export function checkoutPath(path: string): string {
+  let target = path;
+  while (target.length > 1 && (target.endsWith('/') || (sep === '\\' && target.endsWith('\\'))) && dirname(target) !== target) {
+    target = target.slice(0, -1);
+  }
   try {
-    const entry = lstatSync(path);
+    const entry = lstatSync(target);
     if (!entry.isDirectory() || entry.isSymbolicLink()) throw new Error('worktree path is not a real directory');
-    return realpathSync(path);
+    return realpathSync(target);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    return join(realpathSync(dirname(path)), basename(path));
+    const missing: string[] = [];
+    let current = target;
+    while (true) {
+      const parent = dirname(current);
+      const part = basename(current);
+      if (parent === current || part === '.' || part === '..') throw error;
+      missing.push(part);
+      current = parent;
+      try {
+        lstatSync(current);
+        break;
+      } catch (ancestorError) {
+        if ((ancestorError as NodeJS.ErrnoException).code !== 'ENOENT') throw ancestorError;
+      }
+    }
+    const resolved = realpathSync(current);
+    if (!lstatSync(resolved).isDirectory()) throw new Error('worktree path ancestor is not a directory');
+    return join(resolved, ...missing.reverse());
   }
 }
 export function entries(root: string, limits: Limits = {}) {
@@ -1007,11 +1028,37 @@ function liveStep(action: 'prune' | 'remove', entry: ReturnType<typeof entries>[
   return { action, path: checkoutPath(entry.path), branch: entry.branch?.replace(/^refs\/heads\//, ''), head: entry.head ?? undefined,
     registration: registered.get(entry.path) || undefined };
 }
+/**
+ * Git prune drops every missing registration of the clone. Returns the first
+ * blocking registration path that `approval` does not cover, or null when the
+ * whole prune scope is approved.
+ */
+function pruneScopeBlocker(
+  context: SweepContext,
+  approval: SweepApproval,
+  observed?: {
+    readonly topology: ReturnType<typeof entries>;
+    readonly intents: readonly PrunedWorktreeIntent[];
+    readonly registered: Map<string, string>;
+  },
+): string | null {
+  const registered = observed?.registered ?? registrations(context.common);
+  const topology = observed?.topology ?? entries(context.main, context.limits);
+  for (const item of topology) {
+    if (!item.prunable || item.locked) continue;
+    const step = liveStep('prune', item, registered);
+    if (!approval.allows(step)) return step.path;
+  }
+  const intents = observed?.intents ?? readPrunedWorktreeIntents(context.common);
+  for (const intent of intents) {
+    if (pathExists(intent.git_directory) && !intentApproved(approval, intent)) return intent.worktree;
+  }
+  return null;
+}
+
 /** Git prune drops every missing registration of the clone. An approved run prunes only when each one is a planned step. */
 function pruneScopeApproved(context: SweepContext, approval: SweepApproval): boolean {
-  const registered = registrations(context.common);
-  return entries(context.main, context.limits).filter(item => item.prunable && !item.locked).every(item => approval.allows(liveStep('prune', item, registered)))
-    && readPrunedWorktreeIntents(context.common).filter(intent => pathExists(intent.git_directory)).every(intent => intentApproved(approval, intent));
+  return pruneScopeBlocker(context, approval) === null;
 }
 
 /** Recovery precedes live selection, so an interrupted registration is not mistaken for reboot loss. */
@@ -1179,19 +1226,24 @@ export function planManagedWorktreeSweep(root: string, callerCwd: string, env: N
     try { items.push(trashStep(context, directory)); }
     catch (error) { items.push({ action: 'keep', path: directory, reason: reasonOf(error) }); }
   }
-  const live = entries(main, limits).slice(1).filter(entry => managed(checkoutPath(entry.path)));
+  const topology = entries(main, limits);
+  const live = topology.slice(1).filter(entry => managed(checkoutPath(entry.path)));
   const intents = readPrunedWorktreeIntents(common);
   if (!live.length && !intents.length) return items.length ? { target_oid: null, items } : null;
   const target = mergeBackTarget(main, limits);
+  const pendingAdminIntents = new Set<string>();
   for (const intent of intents) {
     const step = intentStep(intent);
     if (ignoredTrash) items.push({ ...step, action: 'keep', reason: 'missing entry retained while trash ownership is unknown' });
     else if (!managed(intent.worktree) || protectsCwd(intent.worktree, context.cwd)) items.push({ ...step, action: 'keep', reason: 'pruned intent is outside the managed scope' });
     else if (pathExists(intent.worktree)) items.push({ ...step, action: 'keep', reason: 'pruned worktree path or registration reappeared' });
-    else items.push(step);
+    else {
+      if (pathExists(intent.git_directory)) pendingAdminIntents.add(stepKey(step));
+      items.push(step);
+    }
   }
+  const registered = registrations(common);
   if (live.length) {
-    const registered = registrations(common);
     const processes = worktreeProcesses(limits.deadline);
     const alternates = git(main, ['rev-parse', '--path-format=absolute', '--git-path', 'objects'], limits);
     const directory = mkdtempSync(join(tmpdir(), 'rh-worktree-merge-'));
@@ -1215,7 +1267,19 @@ export function planManagedWorktreeSweep(root: string, callerCwd: string, env: N
       }
     } finally { rmSync(directory, { recursive: true, force: true }); }
   }
-  return { target_oid: target.target, items };
+  const plan: WorktreeSweepPlan = { target_oid: target.target, items };
+  const blocker = pruneScopeBlocker(context, sweepApproval(plan), { topology, intents, registered });
+  if (blocker === null) return plan;
+  const reason = `prune blocked by unapproved registration: ${blocker}`;
+  return {
+    target_oid: target.target,
+    items: items.map(item =>
+      item.action === 'prune'
+      || (item.action === 'remove' && item.branch !== undefined)
+      || (item.action === 'cleanup_pruned' && pendingAdminIntents.has(stepKey(item)))
+        ? { ...item, action: 'keep', reason }
+        : item),
+  };
 }
 
 function sweepBatch<T>(items: readonly T[], keyOf: (item: T) => string, after: string, size: number) {

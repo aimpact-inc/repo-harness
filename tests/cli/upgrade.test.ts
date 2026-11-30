@@ -2498,4 +2498,79 @@ describe('upgrade --registered', () => {
     expect(existsSync(rebuilt)).toBe(true);
     expect(git(f, repo, 'worktree', 'list', '--porcelain')).toContain(`worktree ${fresh}`);
   }), 120_000);
+
+  test('preview matches apply prune scope across missing checkouts, present checkouts, and pending intents', () => registeredSandbox((f) => {
+    // 1. Only missing managed branch checkouts: preview plans prune, approved apply prunes and cleans up.
+    const onlyBranches = adoptedRepo(f, 'prune-only');
+    mergedBranch(f, onlyBranches, 'gone-branch');
+    const goneBranch = managedCheckout(f, onlyBranches, 'gone-branch');
+    rmSync(goneBranch, { recursive: true });
+    const prunePlan = planManagedWorktreeSweep(onlyBranches, f.root, f.env, { deadlineMs: 30_000 })!;
+    expect(prunePlan.items).toEqual([expect.objectContaining({ action: 'prune', path: goneBranch, branch: 'gone-branch' })]);
+    const pruneReport = sweepManagedWorktrees(onlyBranches, f.root, f.env, { deadlineMs: 30_000, approved: prunePlan })!;
+    expect(pruneReport).toContain('pruned=1');
+    expect(git(f, onlyBranches, 'worktree', 'list', '--porcelain')).not.toContain(`worktree ${goneBranch}`);
+    expect(git(f, onlyBranches, 'branch', '--list', 'gone-branch')).toBe('');
+
+    // 2. Missing managed branch + missing detached: no prune item, branch item names detached blocker, apply keeps both.
+    const blockedPrune = adoptedRepo(f, 'prune-blocked');
+    mergedBranch(f, blockedPrune, 'missing-branch');
+    const missingBranch = managedCheckout(f, blockedPrune, 'missing-branch');
+    const missingDetached = join(f.env.REPO_HARNESS_WORKTREE_ROOT!, `${basename(blockedPrune)}-wt-missing-detached`);
+    git(f, blockedPrune, 'worktree', 'add', '-q', '--detach', missingDetached, 'HEAD');
+    rmSync(missingBranch, { recursive: true });
+    rmSync(missingDetached, { recursive: true });
+    const blockedPlan = planManagedWorktreeSweep(blockedPrune, f.root, f.env, { deadlineMs: 30_000 })!;
+    expect(blockedPlan.items.some((item) => item.action === 'prune')).toBe(false);
+    expect(blockedPlan.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ action: 'keep', path: missingBranch, branch: 'missing-branch', reason: expect.stringContaining(missingDetached) }),
+      expect.objectContaining({ action: 'keep', path: missingDetached, reason: 'no local branch' }),
+    ]));
+    sweepManagedWorktrees(blockedPrune, f.root, f.env, { deadlineMs: 30_000, approved: blockedPlan });
+    const blockedList = git(f, blockedPrune, 'worktree', 'list', '--porcelain');
+    expect(blockedList).toContain(`worktree ${missingBranch}`);
+    expect(blockedList).toContain(`worktree ${missingDetached}`);
+
+    // 3. Mixed: missing detached + green branch + green detached + pending/cleared cleanup_pruned intents.
+    const mixed = adoptedRepo(f, 'prune-mixed');
+    for (const branch of ['green-branch', 'cleared-intent', 'live-admin-intent']) mergedBranch(f, mixed, branch);
+    const clearedIntent = managedCheckout(f, mixed, 'cleared-intent');
+    rmSync(clearedIntent, { recursive: true });
+    sweepManagedWorktrees(mixed, f.root, f.env, {
+      deadlineMs: 30_000,
+      afterRemovalStep(step) { if (step === 'pruned-registrations') throw new Error('stop after prune'); },
+    });
+    const liveAdminIntent = managedCheckout(f, mixed, 'live-admin-intent');
+    rmSync(liveAdminIntent, { recursive: true });
+    sweepManagedWorktrees(mixed, f.root, f.env, {
+      deadlineMs: 30_000,
+      afterRemovalStep(step) { if (step === 'prune-intent') throw new Error('stop before prune'); },
+    });
+    const greenBranch = managedCheckout(f, mixed, 'green-branch');
+    const greenDetached = join(f.env.REPO_HARNESS_WORKTREE_ROOT!, `${basename(mixed)}-wt-green-detached`);
+    git(f, mixed, 'worktree', 'add', '-q', '--detach', greenDetached, 'HEAD');
+    const blockerDetached = join(f.env.REPO_HARNESS_WORKTREE_ROOT!, `${basename(mixed)}-wt-blocker-detached`);
+    git(f, mixed, 'worktree', 'add', '-q', '--detach', blockerDetached, 'HEAD');
+    rmSync(blockerDetached, { recursive: true });
+
+    const mixedPlan = planManagedWorktreeSweep(mixed, f.root, f.env, { deadlineMs: 30_000 })!;
+    expect(mixedPlan.items.some((item) => item.action === 'prune')).toBe(false);
+    expect(mixedPlan.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ action: 'keep', path: greenBranch, branch: 'green-branch', reason: expect.stringContaining(blockerDetached) }),
+      expect.objectContaining({ action: 'remove', path: greenDetached }),
+      expect.objectContaining({ action: 'cleanup_pruned', path: clearedIntent, branch: 'cleared-intent' }),
+      expect.objectContaining({ action: 'keep', path: liveAdminIntent, branch: 'live-admin-intent', reason: expect.stringContaining(blockerDetached) }),
+    ]));
+    expect(mixedPlan.items.filter((item) => item.path === liveAdminIntent).every((item) => item.action === 'keep')).toBe(true);
+
+    const mixedReport = sweepManagedWorktrees(mixed, f.root, f.env, { deadlineMs: 30_000, approved: mixedPlan })!;
+    expect(mixedReport).toContain(`${greenDetached}: removed`);
+    expect(mixedReport).toContain(`${clearedIntent}: removed`);
+    expect(existsSync(greenDetached)).toBe(false);
+    expect(existsSync(greenBranch)).toBe(true);
+    expect(git(f, mixed, 'branch', '--list', 'cleared-intent')).toBe('');
+    expect(git(f, mixed, 'branch', '--list', 'live-admin-intent')).toContain('live-admin-intent');
+    expect(git(f, mixed, 'worktree', 'list', '--porcelain')).toContain(`worktree ${blockerDetached}`);
+    expect(git(f, mixed, 'worktree', 'list', '--porcelain')).toContain(`worktree ${liveAdminIntent}`);
+  }), 120_000);
 });

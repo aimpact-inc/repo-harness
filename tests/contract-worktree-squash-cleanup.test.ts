@@ -20,7 +20,7 @@ import { executeAdmittedVerification } from "../src/effects/evidence/verificatio
 import { seedReviewAdmissionFixture } from './helpers/review-admission-fixture';
 import { parseVerificationPlanFromContractText } from '../src/core/evidence/verification-plan';
 import { nativeVerificationPlan } from "./state/effective-state-fixture";
-import { boundSweepSteps, planManagedWorktreeSweep, removeExactWorktree, removeGreenWorktrees, sweepManagedWorktrees } from "../src/effects/state/coordination-worktree-topology";
+import { boundSweepSteps, checkoutPath, planManagedWorktreeSweep, removeExactWorktree, removeGreenWorktrees, sweepManagedWorktrees } from "../src/effects/state/coordination-worktree-topology";
 import { readPrunedWorktreeIntents } from "../src/effects/state/pruned-worktree-intents";
 import { listHelperFiles } from "../src/effects/runtime/helper-runner";
 import { workspaceDirectory } from '../src/effects/terminal/task-session-record';
@@ -773,6 +773,57 @@ exec ${quote(process.execPath)} --preload ${quote(controlledWorktreeProcessPrelo
       expect(f.git(f.root, "branch", "--list", "fix/fresh")).toContain("fix/fresh");
       expect(f.calls().some(call => call.includes(freshHead))).toBe(false);
     } finally { f.cleanup(); }
+  });
+
+  test("a nested missing detached registration does not stop the sweep plan and still allows detached removal", () => {
+    const f = squashFixture(mergedPr);
+    try {
+      const nestedRoot = join(f.managed, "repo-wt-nested-root");
+      const nestedLeaf = join(nestedRoot, "grandparent", "parent", "leaf");
+      mkdirSync(dirname(nestedLeaf), { recursive: true });
+      f.git(f.root, "worktree", "add", "-q", "--detach", nestedLeaf, f.squash);
+      rmSync(nestedRoot, { recursive: true });
+
+      const detached = join(f.managed, "repo-wt-green-detached");
+      f.git(f.root, "worktree", "add", "-q", "--detach", detached, f.squash);
+
+      const plan = f.plan();
+      expect(plan.items).toEqual(expect.arrayContaining([
+        expect.objectContaining({ action: "remove", path: detached, head: f.squash }),
+      ]));
+      const report = f.sweep(plan)!;
+      expect(report).toContain(`${detached}: removed`);
+      expect(existsSync(detached)).toBe(false);
+      expect(f.git(f.root, "worktree", "list", "--porcelain")).toContain(`worktree ${nestedLeaf}`);
+    } finally { f.cleanup(); }
+  });
+
+  test("checkoutPath resolves missing nested ancestors and rejects dangling symlinks, non-directory ancestors, and symlink leaves", () => {
+    const parent = realpathSync(mkdtempSync(join(tmpdir(), "checkout-path-")));
+    try {
+      const realDir = join(parent, "real-dir");
+      mkdirSync(realDir);
+      const validDirLink = join(parent, "dir-link");
+      symlinkSync(realDir, validDirLink);
+      const dangling = join(parent, "dangling");
+      symlinkSync(join(parent, "nowhere"), dangling);
+      const regularFile = join(parent, "file.txt");
+      writeFileSync(regularFile, "data\n");
+
+      expect(checkoutPath(join(parent, "missing-gp", "missing-p", "missing-leaf"))).toBe(join(parent, "missing-gp", "missing-p", "missing-leaf"));
+      expect(checkoutPath(join(validDirLink, "missing-p", "missing-leaf"))).toBe(join(realDir, "missing-p", "missing-leaf"));
+
+      expect(() => checkoutPath(join(dangling, "missing-leaf"))).toThrow();
+      expect(() => checkoutPath(join(dangling, "missing-p", "missing-leaf"))).toThrow();
+      expect(() => checkoutPath(join(regularFile, "missing-p", "missing-leaf"))).toThrow();
+      expect(() => checkoutPath(validDirLink)).toThrow("worktree path is not a real directory");
+      expect(() => checkoutPath(dangling)).toThrow("worktree path is not a real directory");
+      expect(() => checkoutPath(`${validDirLink}/`)).toThrow("worktree path is not a real directory");
+      expect(() => checkoutPath(`${dangling}/`)).toThrow("worktree path is not a real directory");
+      expect(() => checkoutPath(`${parent}/missing-p/../file.txt`)).toThrow();
+    } finally {
+      rmSync(parent, { recursive: true, force: true });
+    }
   });
 });
 
