@@ -2478,10 +2478,12 @@ test('watch window: persistent P0/P1 findings re-remind on same route up to MAX_
   expect(planAttentionDeliveries(unavail, a3Only, 0, a3Count3, start + RENUDGE_INTERVAL_MS).skipped).toEqual([]);
 });
 
-test('watch window wakes once at the observed quota reset and suppresses stuck and idle findings until then', async () => {
+test.each(['read succeeds', 'reader throws', 'provider unavailable'] as const)('watch window wakes once at the observed quota reset (%s)', async firstRead => {
+  const failAtFirstReset = firstRead !== 'read succeeds';
   const base = replay();
   const start = Date.parse(base.observed_at);
-  const resetAt = start + 20_000;
+  const firstResetAt = start + 20_000;
+  const resetAt = failAtFirstReset ? firstResetAt + WINDOW_WITH_WORKERS_MS + 20_000 : firstResetAt;
   const reset = new Date(resetAt).toISOString();
   const workerItem = { ...base.items[0]!, state: 'open' as const, pull_requests: [] };
   const reviewPr = { ...base.pull_requests.find(pr => pr.number === 1494)!, review_records: {
@@ -2497,7 +2499,8 @@ test('watch window wakes once at the observed quota reset and suppresses stuck a
     seat('t3', 'orchestrator', 'idle', null), seat('t4', 'reviewer', 'done', null, reviewPr.number), seat('t5', 'worker-neon', 'blocked', workerItem.number)];
   const seats = { ...DEFAULT_SEATS_CONFIG, worker: DEFAULT_SEATS_CONFIG['worker-opus'] };
   const capture = decodeClaudeQuotaCapture({ observed_at: new Date(start - 31 * 60_000).toISOString(), rate_limits: {
-    five_hour: { used_percentage: 100, resets_at: resetAt / 1000 },
+    five_hour: { used_percentage: 100, resets_at: firstResetAt / 1000 },
+    ...(failAtFirstReset ? { seven_day: { used_percentage: 100, resets_at: resetAt / 1000 } } : {}),
   } });
   let clock = start;
   const input = {
@@ -2505,15 +2508,27 @@ test('watch window wakes once at the observed quota reset and suppresses stuck a
     now: () => new Date(clock), sleep: async (ms: number) => { clock += ms; },
     collect: (): BoardV1 => ({ ...base, observed_at: new Date(clock).toISOString(), items: [workerItem], pull_requests: [reviewPr],
       execution: { status: 'observed', terminals } }),
-    observe_quota: attentionQuotaWatcher({ readSeats: () => ({ seats, overrides: {} }),
-      readQuota: () => buildQuotaReport([capture, unknownQuotaReading('agy_gemini', 'unavailable')], clock) }),
+    observe_quota: attentionQuotaWatcher({ readSeats: () => ({ seats, overrides: {} }), readQuota: () => {
+      if (clock === firstResetAt && firstRead === 'reader throws') throw new Error('quota read failed');
+      const claude = clock === firstResetAt && firstRead === 'provider unavailable'
+        ? unknownQuotaReading('claude', 'capture unreadable') : capture;
+      return buildQuotaReport([claude, unknownQuotaReading('agy_gemini', 'unavailable')], clock);
+    } }),
   };
   const findings = (rule: string) => readFileSync(log_path, 'utf8').trim().split('\n').map(line => JSON.parse(line))
     .filter(entry => entry.kind === 'finding' && entry.rule === rule);
   let sent = await runAttentionWindow(input);
-  expect(clock).toBe(resetAt);
+  expect(clock).toBe(firstResetAt);
   expect(findings('A3')).toMatchObject([{ message: expect.stringContaining('worker t5') }]);
   for (const rule of ['A13', 'A19', 'A23']) expect(findings(rule)).toEqual([]);
+  if (failAtFirstReset) {
+    sent = await runAttentionWindow({ ...input, sent });
+    expect(clock).toBe(firstResetAt + WINDOW_WITH_WORKERS_MS);
+    expect(findings('A23')).toEqual([]);
+    sent = await runAttentionWindow({ ...input, sent });
+    expect(clock).toBe(resetAt);
+    expect(findings('A23')).toEqual([]);
+  }
   sent = await runAttentionWindow({ ...input, sent });
   expect(findings('A23')).toMatchObject(['t1', 't2', 't4'].map(terminal => ({
     at: reset, route: 'orchestrator', message: expect.stringContaining(`${terminal} is `),

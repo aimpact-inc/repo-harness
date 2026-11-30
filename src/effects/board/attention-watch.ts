@@ -167,14 +167,18 @@ interface AttentionQuotaPorts {
   readonly readSeats: () => AttentionSeatConfiguration;
 }
 
-function seatQuotaResetLookup({ seats, overrides }: AttentionSeatConfiguration, report: QuotaReport, nowMs: number): (id: SeatId) => string | null {
+/** `undefined` means the account read cannot confirm whether a quota wait has ended. */
+function seatQuotaResetLookup({ seats, overrides }: AttentionSeatConfiguration, report: QuotaReport, nowMs: number): (id: SeatId) => string | null | undefined {
   const quota = seatAccountQuotas(report.accounts, seats.routing);
   return id => {
     const seat = effectiveSeatConfig(id, seats, quota, overrides);
     if (seat === null || seatOnCredits(id, seat, quota)) return null;
-    const account = seatAccount(seat);
-    if (account === null || quota[account].state !== 'exhausted') return null;
-    return accountExhaustedResetAt(report.accounts.find(read => read.account === account), nowMs);
+    const accountId = seatAccount(seat);
+    if (accountId === null) return null;
+    const account = report.accounts.find(read => read.account === accountId);
+    if (account === undefined || account.windows.length === 0) return undefined;
+    if (account.state !== 'exhausted') return null;
+    return accountExhaustedResetAt(account, nowMs) ?? undefined;
   };
 }
 
@@ -202,24 +206,29 @@ export function attentionQuotaWatcher(ports: AttentionQuotaPorts): (board: Board
     const quotaReadAt = quota.status === 'observed' ? Date.parse(quota.report.read_at) : -Infinity;
     const lookup = quota.status === 'observed'
       ? seatQuotaResetLookup(ports.readSeats(), quota.report, latestObservation)
-      : (id: SeatId) => pending.get(id) ?? null;
+      : undefined;
     const next = new Map<SeatId, string>();
     const resets = new Map<string, string>();
     let wakeAt = Infinity;
     for (const id of SEAT_IDS) {
       if (!live.has(id)) continue;
       const previous = pending.get(id);
+      const observedReset = lookup?.(id);
       // A quota read can cross a reset before the board observation does.
       const crossedDuringRead = previous !== undefined && Date.parse(previous) <= quotaReadAt;
-      const reset = lookup(id) ?? (crossedDuringRead ? previous : null);
-      const resetMs = reset === null ? -Infinity : Date.parse(reset);
-      if (reset !== null && resetMs > latestObservation) {
+      const reset = observedReset ?? (observedReset === undefined || crossedDuringRead ? previous : undefined);
+      if (reset === undefined) continue;
+      const resetMs = Date.parse(reset);
+      if (resetMs > latestObservation) {
         // A second exhausted window can keep the seat waiting after the first reset.
         next.set(id, reset);
         resets.set(id, reset);
         wakeAt = Math.min(wakeAt, resetMs);
-      } else if (previous !== undefined && Date.parse(previous) <= nowMs) {
-        resets.set(id, previous);
+      } else if (observedReset === undefined) {
+        // Keep an unconfirmed reset for the normal window retry without scheduling it again.
+        next.set(id, reset);
+      } else if (resetMs <= nowMs) {
+        resets.set(id, reset);
       }
     }
     pending = next;
@@ -288,7 +297,7 @@ export function attentionAutopilotTicker(input: {
     }
     const deferMs = Math.min(AUTOPILOT_BUSY_RETRY_MS, state.cadence_minutes * 60_000);
     const quota = context?.quota ?? await readAutopilotQuotaAuthority(input.ports.readQuota);
-    const advisorResetAt = quota.status === 'observed' ? seatQuotaResetLookup(input.ports.readSeats(), quota.report, nowMs)('advisor') : null;
+    const advisorResetAt = quota.status === 'observed' ? seatQuotaResetLookup(input.ports.readSeats(), quota.report, nowMs)('advisor') ?? null : null;
     const quotaIssue = autopilotQuotaProblem(quota);
     if (quotaIssue !== null && advisorResetAt === null) {
       quotaFailedReason = quotaIssue.reason;
