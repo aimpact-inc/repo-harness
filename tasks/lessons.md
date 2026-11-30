@@ -456,16 +456,16 @@ reviewed-through: ac37cd44fbc1312c24e02be1c5f91f7b8756e855
 - Name: Split a known pane
 - Mistake pattern: split-an-explicit-pane-id
 - Prevention rule: Put a seat in an existing tab with `pane.split --direction right --pane <pane id>` from a placement lookup. Never rely on focus or an untargeted split.
-- Enforced by: src/effects/terminal/herdr-core.ts
+- Enforced by: judgment
 - Missed by: unknown
-- Why: `docs/reference-configs/herdr-notify.md` described up to three panes per tab, but no production code called `pane.split`, and both dispatch paths opened a new tab for every seat. A manual split without an explicit pane id landed in the focused space. Live multi-issue work produced duplicate `#<parent>` worker tabs and `review` tabs (#3494). No test ran a split. PR #3497 (`dc09e4c3c`) later closed #3494, added `planHerdrPlacement`, and made `herdrAppCommand` fail closed on untargeted `pane.split`; its review (`P2-split-placement-pane-id`) noted `seats launch --json` does not forward the split pane id on join.
+- Why: `docs/reference-configs/herdr-notify.md` described up to three panes per tab, but no production code called `pane.split`, and both dispatch paths opened a new tab for every seat. A manual split without an explicit pane id landed in the focused space. Live multi-issue work produced duplicate `#<parent>` worker tabs and `review` tabs (#3494). No test ran a split. PR #3497 (`dc09e4c3c`) later closed #3494, added `planHerdrPlacement`, and made `herdrAppCommand` fail closed on untargeted `pane.split`, but that code guard covers only `rh`'s own placement calls and does not intercept a direct manual `herdr-app do pane.split`; its review (`P2-split-placement-pane-id`) also noted `seats launch --json` does not forward the split pane id on join.
 - Triggered by correction: #3494, dc09e4c3c, #3497
 - Seen: 1×
 
 - Date: 2026-11-30
 - Name: Judge worktrees before sizing
 - Mistake pattern: judge-worktrees-before-sizing-under-budget
-- Prevention rule: Finish mandatory worktree judgment probes before running `du` directory sizing under a shared deadline. Skip new size probes after the deadline expires.
+- Prevention rule: In `collectRepositoryWorktrees`, finish registered worktree judgment probes before running `du` directory sizing under the shared 20-second deadline, and skip further size probes after the deadline expires.
 - Enforced by: tests/effects/operator-worktrees.test.ts
 - Missed by: unknown
 - Why: `worktree-collector-worker.ts` ran `du` inside the same 20-second deadline as worktree judgment, spending 13.5 s on sizing and marking 42 of 55 repo-harness rows `probe_failed` (`merge: unknown`) so cleanup removed nothing (#3500). PR #1134 had no acceptance record and does not show budget-exhaustion or large-worktree-count tests, so the missed layer is unknown. PR #3517 review (`P3-orphan-sizing-order`) noted `worktree-orphans-worker.ts` still sizes orphans before inspection.
@@ -476,16 +476,16 @@ reviewed-through: ac37cd44fbc1312c24e02be1c5f91f7b8756e855
 - Name: Bound e2e cases under load
 - Mistake pattern: bound-e2e-test-cases-under-ci-load
 - Prevention rule: Split independent end-to-end subprocess workflows into separate test cases instead of packing them under one 60-second timeout, and report the terminating signal when a child is killed.
-- Enforced by: tests/refactor-archctx-provider.test.ts
+- Enforced by: judgment
 - Missed by: unknown
-- Why: PR #3443 packed 15 sequential refactor scenarios (~75 real subprocesses) into one `test(...)` block in `tests/refactor-archctx-provider.test.ts`; it ran 20–25 s on unloaded macOS but timed out at 60 s across four CI runs under `BUN_TEST_JOBS=8`, and `runCodeGraph` printed a bare `exit null` (#3516). PR #3443 has no recorded acceptance row or CI timing check under shard load, so the missed layer is unknown.
+- Why: PR #3443 packed 15 sequential refactor scenarios (~75 real subprocesses) into one `test(...)` block in `tests/refactor-archctx-provider.test.ts`; it ran 20–25 s on unloaded macOS but timed out at 60 s across four CI runs under `BUN_TEST_JOBS=8`, and `runCodeGraph` printed a bare `exit null` (#3516). PR #3443 has no recorded acceptance row or CI timing check under shard load, so the missed layer is unknown. PR #3519 split `tests/refactor-archctx-provider.test.ts` and unit-tested its local `formatSubprocessFailure` helper, but no check fails when another test packs too many subprocesses into one 60-second case.
 - Triggered by correction: c132cce48, #3519
 - Seen: 1×
 
 - Date: 2026-11-30
 - Name: Skip hooks on refresh commits
 - Mistake pattern: skip-repo-hooks-on-refresh-commits
-- Prevention rule: Pass `--no-verify` on machine-authored `git commit` calls inside dependency-free linked worktrees so inherited repository hooks cannot fail on missing local packages.
+- Prevention rule: Pass `--no-verify` on the machine-authored refresh commit in `rh upgrade --registered --apply --pr` inside its dependency-free linked worktree so inherited `pre-commit` and `commit-msg` hooks cannot fail on missing local packages.
 - Enforced by: tests/cli/upgrade.test.ts
 - Missed by: unknown
 - Why: `upgrade-registered.ts` committed refresh PRs without `--no-verify` in a dependency-free linked worktree, so inherited `simple-git-hooks` `commit-msg` hooks crashed with `MODULE_NOT_FOUND` on `Ancienttwo/finmodel` even though `generated-artifacts.ts` already used `--no-verify` (#3543). PR #2829 had five review rounds (round 4 tested `post-checkout` on `worktree add`), but neither its verification nor review records show a failing `pre-commit` or `commit-msg` hook check, so the missed layer is unknown.
@@ -496,39 +496,39 @@ reviewed-through: ac37cd44fbc1312c24e02be1c5f91f7b8756e855
 - Name: Remove legacy seeds at cutover
 - Mistake pattern: remove-legacy-seeds-on-authority-cutover
 - Prevention rule: Delete obsolete scaffold seeds and `workflow-contract.v1.json` required-file entries in the same cutover PR that replaces them with a new single entry.
-- Enforced by: tests/cli/adoption-plan.test.ts
+- Enforced by: judgment
 - Missed by: unknown
-- Why: PR #1258 retired `docs/architecture/index.md` for `archimap.html`, but `planStandardAdoption()` and `assets/workflow-contract.v1.json` kept seeding a 7-line placeholder, injecting it into `Ancienttwo/arch-context#654` (bot P1) and `Ancienttwo/fortune-algo#279` during the 0.37.3 refresh (#3547). PR #1258 had no acceptance record and does not show testing `rh init` or `rh upgrade --registered` on a checkout without `index.md`, so the missed layer is unknown.
+- Why: PR #1258 retired `docs/architecture/index.md` for `archimap.html`, but `planStandardAdoption()` and `assets/workflow-contract.v1.json` kept seeding a 7-line placeholder, injecting it into `Ancienttwo/arch-context#654` (bot P1) and `Ancienttwo/fortune-algo#279` during the 0.37.3 refresh (#3547). PR #1258 had no acceptance record and does not show testing `rh init` or `rh upgrade --registered` on a checkout without `index.md`, so the missed layer is unknown. `tests/cli/adoption-plan.test.ts` and `tests/bootstrap-files.test.ts` assert only that `docs/architecture/index.md` stays absent; no test catches a future cutover leaving behind a different legacy seed.
 - Triggered by correction: 6bd7b4d0d, #3548
 - Seen: 1×
 
 - Date: 2026-11-30
 - Name: Share sweep and closeout proof
 - Mistake pattern: share-sweep-and-closeout-removal-proof
-- Prevention rule: Evaluate worktree merge coverage, allowed runtime outputs, and closed-workspace markers through one shared removal proof for both sweep and closeout.
+- Prevention rule: In `sweepManagedWorktrees` and closeout `removeExactWorktree`, evaluate exact-head provider merge proof, closed-workspace `.ai/harness/active-worktree` self-marker release, and protected-path retention (foreign markers, open runtimes, `.env`, ArchContext outputs, evidence logs) through one shared removal proof.
 - Enforced by: tests/contract-worktree-squash-cleanup.test.ts
 - Missed by: unknown
-- Why: Sweep ignored `ghBin` before provider `mergeProof`, used a narrower ignored-file allowlist than closeout (from #3351), and hit stale `.ai/harness/active-worktree` markers left by `closeTaskAgent`, keeping 38 of 51 clean merged worktrees on disk (#3542). PR #3351 intentionally restricted sweep to `BUILD_OUTPUTS` per #3338, and earlier records do not show sweeping post-hook checkouts, post-edit squash merges, or closed-agent markers together, so the missed layer is unknown.
+- Why: Sweep ignored `ghBin` before provider `mergeProof`, used a narrower ignored-file allowlist than closeout (from #3351), and hit stale `.ai/harness/active-worktree` markers left by `closeTaskAgent`, keeping 38 of 51 clean merged worktrees on disk (#3542). PR #3351 intentionally restricted sweep to `BUILD_OUTPUTS` per #3338, and earlier records do not show sweeping post-hook checkouts, post-edit squash merges, or closed-agent markers together, so the missed layer is unknown. `tests/contract-worktree.test.ts` separately covers allowed harness and CodeGraph outputs on slug cleanup; `tests/contract-worktree-squash-cleanup.test.ts` covers exact-head provider proof, self-marker release, and protected-path retention across sweep and closeout, without a positive sweep case containing only allowed harness/CodeGraph outputs absent `.archcontext/`.
 - Triggered by correction: c78949009, #3545
 - Seen: 1×
 
 - Date: 2026-11-30
 - Name: Rotate bounded sweep batches
 - Mistake pattern: rotate-bounded-sweep-batches
-- Prevention rule: Advance a persisted queue cursor across bounded sweep batches so kept entries at the head of the inventory cannot starve removable checkouts behind them.
+- Prevention rule: In `sweepManagedWorktrees` on POSIX, advance a persisted queue cursor across bounded 8-entry sweep batches so kept live checkouts and pruned intents at the front cannot starve removable entries behind them.
 - Enforced by: tests/coordination-lease-store.test.ts
 - Missed by: unknown
-- Why: `sweepManagedWorktrees` always sliced the first 8 entries in Git inventory order; on 0.37.4 right after #3545, 8 kept entries filled the batch on every run (`removed=0 kept=8 deferred=52`), stranding 21 removable checkouts behind them (#3555). Neither #3545 nor earlier sweep verification records show multi-run convergence with more kept entries than the batch cap, so the missed layer is unknown.
+- Why: `sweepManagedWorktrees` always sliced the first 8 entries in Git inventory order; on 0.37.4 right after #3545, 8 kept entries filled the batch on every run (`removed=0 kept=8 deferred=52`), stranding 21 removable checkouts behind them (#3555). Neither #3545 nor earlier sweep verification records show multi-run convergence with more kept entries than the batch cap, so the missed layer is unknown. Native Windows still inspects from the start of each queue because cursor persistence requires POSIX ownership (#3556 P3-3).
 - Triggered by correction: 2202569a2, #3556
 - Seen: 1×
 
 - Date: 2026-11-30
-- Name: Unwrap Windows shims via launcher
+- Name: Unwrap Windows Pi shims
 - Mistake pattern: route-windows-shims-through-shared-launcher
-- Prevention rule: Route every Windows command spawn and package-root lookup through `resolveWindowsLaunchTarget()` instead of calling `spawnSync` or `realpathSync` directly on `.CMD` or `.BAT` shims.
-- Enforced by: src/effects/process-windows-launcher.mjs
+- Prevention rule: Route Windows Pi CLI runs (`runPi`) and Pi host/package-root probes (`checkPiHost`, `piPackageRoot`, `piReviewLaunchBlocker`) through `resolveWindowsLaunchTarget()` instead of calling `spawnSync` or `realpathSync` directly on `pi.CMD` shims.
+- Enforced by: tests/cli/pi-install.test.ts
 - Missed by: unknown
-- Why: `runPi` passed npm's `pi.CMD` straight to `spawnSync` without a shell (`EINVAL`) and `piPackageRoot` walked up from `realpathSync(pi.CMD)`, failing three `rh doctor` checks on Windows 11 (0.37.5) even after #3562 wrote `resolveWindowsLaunchTarget()` inline in `scripts/check-agent-tooling.sh` (#3568). Earlier `pi-package.ts` and `pi-host-probe.ts` records do not show a native Windows `.CMD` shim test, so the missed layer is unknown. PR #3570 review (`P2-pi-relative-posix-path`) noted relative POSIX PATH resolution remains open.
+- Why: `runPi` passed npm's `pi.CMD` straight to `spawnSync` without a shell (`EINVAL`) and `piPackageRoot` walked up from `realpathSync(pi.CMD)`, failing three `rh doctor` checks on Windows 11 (0.37.5) even after #3562 wrote `resolveWindowsLaunchTarget()` inline in `scripts/check-agent-tooling.sh` (#3568). Earlier `pi-package.ts` and `pi-host-probe.ts` records do not show a native Windows `.CMD` shim test, so the missed layer is unknown. `tests/cli/pi-install.test.ts` covers the Pi paths only and does not stop direct `spawnSync` calls elsewhere (for example `src/cli/commands/doctor.ts:281`); PR #3570 review (`P2-pi-relative-posix-path`) also noted relative POSIX PATH resolution remains open.
 - Triggered by correction: b1785cbc3, #3570
 - Seen: 1×
 
@@ -546,17 +546,17 @@ reviewed-through: ac37cd44fbc1312c24e02be1c5f91f7b8756e855
 - Name: Exclude probe setup from clock
 - Mistake pattern: exclude-runtime-setup-from-timeout-fixture-clock
 - Prevention rule: Keep runtime-selection probes out of timeout fixture budgets by checking whether the product's cache-reuse threshold disables caching for short caller deadlines.
-- Enforced by: tests/architecture-projection-provider.test.ts
+- Enforced by: judgment
 - Missed by: self-verify
-- Why: PR #3312 (#3294, Low, no acceptance record) tried to fix the Windows `RH_ARCHCTX_TIMEOUT` before Node runtime selection flake by starting the 2000 ms clock after `runtime_ready`, without noticing that `runArchctxProcess` sets `cacheable = false` for any deadline at or below 5 s. Loaded Windows runners still spent up to 913 ms on the supervised probe and timed out (PR #3602, run 45976481643), requiring #3614 (#3603) to derive a 6 s cache-eligible budget from `runtimeReuseWindowMs`. The records do not show an earlier check of `callerLimitsProbe`.
+- Why: PR #3312 (#3294, Low, no acceptance record) tried to fix the Windows `RH_ARCHCTX_TIMEOUT` before Node runtime selection flake by starting the 2000 ms clock after `runtime_ready`, without noticing that `runArchctxProcess` sets `cacheable = false` for any deadline at or below 5 s. Loaded Windows runners still spent up to 913 ms on the supervised probe and timed out (PR #3602, run 45976481643), requiring #3614 (#3603) to derive a 6 s cache-eligible budget from `runtimeReuseWindowMs`. The records do not show an earlier check of `callerLimitsProbe`. `tests/architecture-projection-provider.test.ts` does not assert zero probes inside the clock, passes on idle hosts even with a 2 s deadline, and cannot guard future timeout fixtures, so no structural enforcer covers this class.
 - Triggered by correction: 142d57005, #3312, 00f94655f, #3614
 - Seen: 2×
 
 - Date: 2026-11-30
 - Name: Gate changelog sections by tag
 - Mistake pattern: count-changelog-section-released-only-when-tagged
-- Prevention rule: Treat the newest `docs/CHANGELOG.md` version heading as released only when `refs/tags/v<version>` exists, so an unpublished release prep can be reverted or amended before publish.
-- Enforced by: scripts/check-changelog-released-sections.ts
+- Prevention rule: In `checkReleasedSections`, treat the newest base `docs/CHANGELOG.md` version heading as released only when `refs/tags/v<version>` exists, keep every older section guarded, and fail closed when no release tag exists.
+- Enforced by: tests/check-ci-job-split.test.ts
 - Missed by: unknown
 - Why: When the owner halted 0.38.0 before publish (#3581 decision 7221854010) and #3642 reverted #3639 (`c5dd7df08`), `check-changelog-released-sections.ts` treated every base version heading as immutable regardless of Git tags. PR #2638 (and #2668, #2698) records show tests for `[Unreleased]` drift and fragment assembly, not reverting or amending an untagged release section, so the missed layer is unknown. PR #3642 review (`P2-tag-list-columns`) noted `column.tag=always` can still break tag parsing.
 - Triggered by correction: a139d717e, #3642
@@ -565,7 +565,7 @@ reviewed-through: ac37cd44fbc1312c24e02be1c5f91f7b8756e855
 - Date: 2026-11-30
 - Name: Bind issue seats by branch
 - Mistake pattern: bind-issue-seats-by-branch-not-any-merged-pr
-- Prevention rule: Match issue-labeled seats with an observed branch only to pull requests on that `head_ref`, and never bind a branchless issue seat to a `Refs`-only merged pull request.
+- Prevention rule: In `seatPullRequest` and board attention `A9`, match an issue-labeled seat with an observed branch only to pull requests on that `head_ref`, and never bind a branchless issue seat to a `Refs`-only merged pull request.
 - Enforced by: tests/board.test.ts
 - Missed by: unknown
 - Why: `seatPullRequest` bound live working seats (`t580`, `t584` in batch #3581) to earlier merged `Refs`-only partial-split PRs (#3627, #3636) on different branches, causing false `A9` closeout alerts and wrong desk links while `workerA22PullRequest` already filtered by branch (#3645). PR #1817 verification and review records do not show an open issue with an earlier merged `Refs`-only PR, so the missed layer is unknown. PR #3647 review (`gk3647-branch-rule-reuse`) noted closeout `paneBinding` still keeps a separate branch comparison.
@@ -575,7 +575,7 @@ reviewed-through: ac37cd44fbc1312c24e02be1c5f91f7b8756e855
 - Date: 2026-11-30
 - Name: Read Windows Bun launcher pairs
 - Mistake pattern: verify-windows-bun-launcher-pair-readback
-- Prevention rule: On Windows, verify Bun's managed global tool install through its `.exe` and `.bunx` pair instead of probing a POSIX symlink path.
+- Prevention rule: In `reconcileManagedArchctx` on Windows, verify Bun's managed `archctx` install through its `.exe` and `.bunx` launcher pair instead of probing a POSIX symlink path, and refuse partial, malformed, or foreign records.
 - Enforced by: tests/cli/global-runtime-init.test.ts
 - Missed by: self-verify
 - Why: `global-runtime.ts` checked `lstatSync` and `realpathSync` on `<bun>/bin/archctx` even though the same file already noted Bun writes `.exe` and `.bunx` pairs on Windows; `rh update --version 0.38.0` failed on M2 Windows 11 with `RH_ARCHCTX_BIN_READBACK` (`ENOENT`) and rolled back to 0.37.5 (#3661). PR #1952 round-1 gatekeeper review flagged Windows symlink mode as a P3 note before merge, and #1952 had no Windows readback test. PR #3663 review (`archctx-upgrade-path-untested`) noted the new test covers a fresh machine, not a pin-bump upgrade over an existing managed pair.
@@ -596,16 +596,16 @@ reviewed-through: ac37cd44fbc1312c24e02be1c5f91f7b8756e855
 - Name: Pin agy probe env cleanly
 - Mistake pattern: pin-antigravity-probe-env-and-strip-api-keys
 - Prevention rule: Pin `AGY_CLI_DISABLE_AUTO_UPDATE=true` explicitly, strip `GEMINI_API_KEY`, `GOOGLE_API_KEY`, and `AGY_LLM_GATEWAY_API_KEY`, and allowlist validated non-secret routing vars on every Antigravity launch and probe.
-- Enforced by: tests/effects/setup-collector.test.ts
+- Enforced by: judgment
 - Missed by: unknown
-- Why: Setup's `agent-runtime-probe.ts` relied on OAR's default-only overlay, letting an exported `AGY_CLI_DISABLE_AUTO_UPDATE=false` and three API-key env vars reach the `agy` probe child (#3706), while Board launches and `agyProbeEnv` did not pin auto-update off and dropped credential-free proxy, CA, and XDG vars (#3705; also tested in `tests/effects/operator-agents-settings.test.ts`). Earlier PR #3420 records do not show probing `agent-runtime-probe.ts` with API keys or `AGY_CLI_DISABLE_AUTO_UPDATE=false`, so the missed layer is unknown. PR #3710 review (`P3-existing-doctor-probe-env`) noted `src/cli/commands/doctor.ts:278` still runs `agy --version` with the inherited environment, and `setup-collector.test.ts` uses a POSIX shebang fixture.
+- Why: Setup's `agent-runtime-probe.ts` relied on OAR's default-only overlay, letting an exported `AGY_CLI_DISABLE_AUTO_UPDATE=false` and three API-key env vars reach the `agy` probe child (#3706), while Board launches and `agyProbeEnv` did not pin auto-update off and dropped credential-free proxy, CA, and XDG vars (#3705). Earlier PR #3420 records do not show probing `agent-runtime-probe.ts` with API keys or `AGY_CLI_DISABLE_AUTO_UPDATE=false`, so the missed layer is unknown. No single test covers all Antigravity surfaces: `tests/effects/setup-collector.test.ts` (POSIX shebang fixture), `tests/effects/operator-agents-settings.test.ts`, and `tests/cli/seats-argv.test.ts` cover separate paths, and PR #3710 review (`P3-existing-doctor-probe-env`) noted `src/cli/commands/doctor.ts:278` still runs `agy --version` with the inherited environment.
 - Triggered by correction: 6792bb787, #3710, 17dabb71b, #3711
 - Seen: 1×
 
 - Date: 2026-11-30
 - Name: Probe Pi metadata without SDK
 - Mistake pattern: load-lightweight-config-in-pi-metadata-probe
-- Prevention rule: Import only Pi's lightweight `dist/config.js` when probing version and package-dir metadata, and report a probe deadline timeout as its own diagnostic rather than as a version failure.
+- Prevention rule: In `checkPiHost` and `probeInstalledPi`, import only Pi's `dist/config.js` (not `dist/index.js`) for version and package-dir metadata, and report a probe deadline timeout separately as `pi-sdk-probe` (`PI_HOST_PROBE_TIMEOUT`) with dependent checks unmeasured.
 - Enforced by: tests/cli/pi-install.test.ts
 - Missed by: self-verify
 - Why: `probeInstalledPi` loaded Pi's full public SDK entry (`dist/index.js`) to read `VERSION` and `getPackageDir`, hitting the 10–15 s `ETIMEDOUT` ceiling on Windows 11 M2 and failing `rh doctor` on 0.38.1 (#3717). PR #3570 readbacks and round-2 gatekeeper review (`P3-m2-cold-probe-timeout`) observed the 10 s timeout on M2 and treated a passing warm rerun as sufficient without isolating the import cost; #3723 cut warm probe time from 349–354 ms to 49–50 ms, while OS file-cache and Defender impact remain unmeasured.
@@ -615,7 +615,7 @@ reviewed-through: ac37cd44fbc1312c24e02be1c5f91f7b8756e855
 - Date: 2026-11-30
 - Name: Keep versioned interpreters high
 - Mistake pattern: keep-versioned-interpreters-high-on-shell-downgrade
-- Prevention rule: When downgrading a broad shell-wrapper security rule to `warn`, test versioned interpreter binaries (`python3 -c`, `python3.12 -c`) inside user-level wrappers so they still match the `high` interpreter rule first.
+- Prevention rule: Keep `inline-interpreter-exec` matching `python3 -c` and versioned `python3.<minor> -c` (as well as `python -c`) ahead of `inline-shell-exec` so user-level `/bin/sh -c` hook wrappers stay `high` and un-waivable.
 - Enforced by: tests/cli/security.test.ts
 - Missed by: self-verify
 - Why: PR #3731 (#3729) split `inline-shell-exec` to downgrade user-level `sh -c` hooks to `warn`, but its `inline-interpreter-exec` regex matched only `python` and `node`, letting `/bin/sh -c 'python3 -c ...'` drop from `high` to waivable `warn` (#3733). PR #3731 reviewer caught the gap as P2 (`inline-interpreter-python3-gap`) before merge, and owner approved follow-up #3733 (#3735); PR #3731 tests had not covered `python3` or `python3.12`. PR #3735 review noted `python3 -E` still triggers a false `high` (P2) and `.exe` or `python3.13t` names remain uncovered (P3).
