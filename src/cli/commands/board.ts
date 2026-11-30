@@ -33,6 +33,8 @@ import { ReviewPublishError } from '../../effects/review/review-publish';
 import { runBoardMerge, type BoardMergeResultV1 } from '../../effects/board/merge';
 import { seatLaunch, SeatProviderUnavailableError } from './seats';
 import { runBoardCloseout, stopCodegraphServers } from '../../effects/board/closeout';
+import { formatBoardReapText } from '../../core/board/reap';
+import { runBoardReap } from '../../effects/board/reap';
 import { worktreeProcesses } from '../../effects/git/worktree-processes';
 import { LIFECYCLE_EVENT_PROTOCOL, lifecycleIndexPath, recordLifecycleEvents, sanitized, summarizeWorktreeHooks, type CliFrictionEvent, type LifecycleEvent } from '../../effects/board/lifecycle-index';
 import { bodyLinks, linkedPullRequests } from '../../core/board/board';
@@ -517,6 +519,27 @@ export function buildBoardCommand(host: BoardHostPortsV1, attentionHost: Attenti
         process.stdout.write(`${JSON.stringify(result)}\n`);
         recordLifecycleEvents(() => readRepositoryId({ repo_root }), closeoutEvents(result), process.env);
         if (result.panes.some(pane => pane.outcome === 'kept') || result.worktree.outcome !== 'removed' || result.codegraph_stop_failures.length > 0) process.exitCode = 1;
+      } catch (error) {
+        if (!(error instanceof BoardCollectError)) throw error;
+        process.stderr.write(`${JSON.stringify({ ok: false, error: error.name, message: error.message })}\n`);
+        process.exitCode = 1;
+      }
+    });
+  board.command('reap')
+    .description('Plan or close finished worker and review seats of this repository whose managed worktree root is gone (takes --apply and --json)')
+    .option('--apply', 'Re-check each selected seat immediately before closing it; without --apply only print the plan')
+    .action((_options: { apply?: boolean }, command: Command) => {
+      const options = command.optsWithGlobals<BoardOptions & { readonly apply?: boolean }>();
+      try {
+        const result = runBoardReap({
+          repo_root: process.cwd(),
+          host,
+          apply: options.apply === true,
+          caller_terminal: process.env.HC_TERMINAL_ID ?? null,
+          env: process.env,
+        });
+        process.stdout.write(options.json === true ? `${JSON.stringify(result)}\n` : formatBoardReapText(result));
+        if (result.close_failures.length > 0) process.exitCode = 1;
       } catch (error) {
         if (!(error instanceof BoardCollectError)) throw error;
         process.stderr.write(`${JSON.stringify({ ok: false, error: error.name, message: error.message })}\n`);

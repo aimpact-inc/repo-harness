@@ -5,7 +5,7 @@ import { join } from 'path';
 import { tmpWorkspace } from '../helpers/repo-fixture';
 import {
   HERDR_APP_NOT_SENT, HerdrCoreError, MAX_PANES_PER_TAB, RH_LABEL, RH_NOTIFY_LABELS, RH_NOTIFY_RELAY,
-  buildHerdrSeatPlacement, executeHerdrSeatPlacement, hcEvents, hcGet, hcKill, hcLabel, hcList, hcListAsync,
+  boardHostPorts, boardSeatTerminals, buildHerdrSeatPlacement, executeHerdrSeatPlacement, hcEvents, hcGet, hcKill, hcLabel, hcList, hcListAsync,
   hcRead, hcRm, hcRun, hcKeys, hcSend, hcServerStatusAsync, hcWait, herdrAppCommand, herdrAppDo,
   herdrAppList, herdrAppSpaceTabs, planHerdrPlacement, prepareSplitArgv, recordPendingTabPlacement,
   seatLoginShell, withPendingTabPlacements, type HcLabels, type HcStreamItem, type HerdrAppTab,
@@ -117,6 +117,25 @@ test('hc get decodes launch argv separately from foreground argv', () => {
     const get = fake('ok', { ...TERMINAL, argv: launch, foreground });
     expect(hcGet('t4', { env: get.env })).toMatchObject({ argv: launch, foreground });
   }
+});
+
+test('boardSeatTerminals and boardHostPorts expose foreground_cwd separately from launch cwd', () => {
+  const seatLabels = { [RH_LABEL.repository]: '1186405141', [RH_LABEL.seat]: 'worker', [RH_LABEL.issue]: '3738' };
+  const withForeground = { ...TERMINAL, state: 'live' as const, address: 't4', cwd: '/Users/dev', labels: seatLabels,
+    foreground: { pid: 9, name: 'claude', argv: ['claude'], cwd: '/private/tmp/repo-harness-wt-3738-reap' } };
+  const withoutForeground = { ...TERMINAL, state: 'live' as const, address: 't5', cwd: '/Users/dev', labels: seatLabels, foreground: null };
+  expect(boardSeatTerminals([
+    { ...withForeground, agent: 'claude' },
+    { ...withoutForeground, agent: 'claude' },
+  ]).map(row => ({ address: row.address, cwd: row.cwd, foreground_cwd: row.foreground_cwd }))).toEqual([
+    { address: 't4', cwd: '/Users/dev', foreground_cwd: '/private/tmp/repo-harness-wt-3738-reap' },
+    { address: 't5', cwd: '/Users/dev', foreground_cwd: null },
+  ]);
+
+  const host = fake('ok', withForeground, { ls: { hidden_finished: 0, terminals: [{ address: 't4', agent: 'claude', state: 'live', turn: 2 }] }, get: withForeground });
+  const observed = boardHostPorts({ env: host.env }).seatTerminals('1186405141');
+  expect(observed.status === 'observed' && observed.terminals.map(row => ({ address: row.address, cwd: row.cwd, foreground_cwd: row.foreground_cwd })))
+    .toEqual([{ address: 't4', cwd: '/Users/dev', foreground_cwd: '/private/tmp/repo-harness-wt-3738-reap' }]);
 });
 
 test('acting on one terminal: send, keys, read, wait, kill and rm check it with get first', () => {

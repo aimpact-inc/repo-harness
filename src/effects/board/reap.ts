@@ -1,0 +1,366 @@
+import { lstatSync, readdirSync, realpathSync, type Stats } from 'fs';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'path';
+import type { BoardHostPortsV1, BoardSeatTerminalReadV1 } from '../../core/board/board';
+import {
+  BOARD_REAP_KIND,
+  evaluateReapSeat,
+  type BoardReapCloseFailureV1,
+  type BoardReapResultV1,
+  type BoardReapSeatResultV1,
+  type BoardReapSelectionV1,
+  type ReapForegroundObservationV1,
+  type ReapLaunchCwdObservationV1,
+  type ReapWorktreesObservationV1,
+} from '../../core/board/reap';
+import { isManagedWorktreePath, managedWorktreeRoot } from '../git/managed-worktree';
+import { entries, protectsCwd } from '../state/coordination-worktree-topology';
+import { BoardCollectError, readRepositoryId, type GhInput } from './collect';
+
+export interface BoardReapInput extends GhInput {
+  readonly host: Pick<BoardHostPortsV1, 'seatTerminals' | 'closeTerminal'>;
+  readonly apply: boolean;
+  /** `HC_TERMINAL_ID` of the caller: reap never closes its own terminal. */
+  readonly caller_terminal: string | null;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly now?: () => Date;
+  /** Test seam for `lstat` error branches (such as `ENOTDIR` or `EACCES`). */
+  readonly lstat?: (path: string) => Stats;
+}
+
+type PathResolution =
+  | { readonly status: 'resolved'; readonly path: string }
+  | { readonly status: 'lstat_error'; readonly code: string }
+  | { readonly status: 'invalid' };
+
+type ObservedWorktrees = {
+  readonly observation: ReapWorktreesObservationV1;
+  readonly managed_root: string | null;
+  readonly repo_name: string | null;
+};
+
+const isMissingCode = (code: string | undefined): boolean => code === 'ENOENT' || code === 'ENOTDIR';
+
+function stripTrailingSeparators(rawPath: string): string {
+  let target = rawPath;
+  while (target.length > 1 && (target.endsWith('/') || (sep === '\\' && target.endsWith('\\'))) && dirname(target) !== target) {
+    target = target.slice(0, -1);
+  }
+  return target;
+}
+
+function hasRelativeSegments(path: string): boolean {
+  const parts = sep === '\\' ? path.split(/[\\/]/u) : path.split('/');
+  return parts.some(part => part === '.' || part === '..');
+}
+
+/**
+ * Resolve `rawPath` through its nearest existing ancestor so symlinked roots
+ * (such as macOS `/tmp` -> `/private/tmp`) compare canonically for missing checkouts.
+ * Any `lstat` error other than `ENOENT` or `ENOTDIR`, or a dangling symlink, fails closed.
+ */
+function canonicalizePath(rawPath: string, lstat: (path: string) => Stats): PathResolution {
+  if (rawPath === '' || rawPath.includes('\0') || !isAbsolute(rawPath)) return { status: 'invalid' };
+  const target = stripTrailingSeparators(rawPath);
+  if (hasRelativeSegments(target)) return { status: 'invalid' };
+  const missing: string[] = [];
+  let current = target;
+  for (;;) {
+    try {
+      lstat(current);
+      break;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? 'UNKNOWN';
+      if (!isMissingCode(code)) return { status: 'lstat_error', code };
+      const parent = dirname(current);
+      const part = basename(current);
+      if (parent === current || part === '' || part === '.' || part === '..') return { status: 'lstat_error', code };
+      missing.push(part);
+      current = parent;
+    }
+  }
+  let resolvedAncestor: string;
+  try {
+    resolvedAncestor = realpathSync(current);
+  } catch (error) {
+    return { status: 'lstat_error', code: (error as NodeJS.ErrnoException).code ?? 'UNKNOWN' };
+  }
+  return { status: 'resolved', path: missing.length === 0 ? resolvedAncestor : join(resolvedAncestor, ...missing.reverse()) };
+}
+
+function managedWorktreeOf(canonicalPath: string, managedRoot: string, repoName: string): { readonly root: string; readonly slug: string } | null {
+  const rel = relative(managedRoot, canonicalPath);
+  if (rel === '' || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return null;
+  const firstSegment = rel.split(sep)[0]!;
+  const root = join(managedRoot, firstSegment);
+  if (!isManagedWorktreePath(root, managedRoot, repoName)) return null;
+  const prefix = `${repoName}-wt-`;
+  return { root, slug: firstSegment.slice(prefix.length) };
+}
+
+function readExistingWorktrees(repoRoot: string, env: NodeJS.ProcessEnv, lstat: (path: string) => Stats): ObservedWorktrees {
+  const fail = (reason: string): ObservedWorktrees => ({
+    observation: { status: 'unavailable', reason },
+    managed_root: null,
+    repo_name: null,
+  });
+  let managedRoot: string;
+  try {
+    managedRoot = managedWorktreeRoot(env);
+  } catch (error) {
+    return fail(error instanceof Error ? error.message : String(error));
+  }
+  let topology: ReturnType<typeof entries>;
+  try {
+    topology = entries(repoRoot);
+  } catch (error) {
+    return fail(error instanceof Error ? error.message : String(error));
+  }
+  if (topology.length === 0) return fail('worktree topology is empty');
+  let primary: string;
+  try {
+    lstat(topology[0]!.path);
+    primary = realpathSync(topology[0]!.path);
+  } catch (error) {
+    return fail(error instanceof Error ? error.message : String(error));
+  }
+  const repoName = basename(primary);
+  const prefix = `${repoName}-wt-`;
+  const linked: string[] = [];
+  const slugs = new Set<string>();
+  for (const entry of topology.slice(1)) {
+    try {
+      lstat(entry.path);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (isMissingCode(code)) continue;
+      return fail(error instanceof Error ? error.message : String(error));
+    }
+    let resolved: string;
+    try {
+      resolved = realpathSync(entry.path);
+    } catch (error) {
+      return fail(error instanceof Error ? error.message : String(error));
+    }
+    linked.push(resolved);
+    if (isManagedWorktreePath(resolved, managedRoot, repoName)) slugs.add(basename(resolved).slice(prefix.length));
+  }
+  try {
+    for (const name of readdirSync(managedRoot)) {
+      const candidate = join(managedRoot, name);
+      if (!isManagedWorktreePath(candidate, managedRoot, repoName)) continue;
+      try {
+        lstat(candidate);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (isMissingCode(code)) continue;
+        return fail(error instanceof Error ? error.message : String(error));
+      }
+      slugs.add(name.slice(prefix.length));
+    }
+  } catch (error) {
+    return fail(error instanceof Error ? error.message : String(error));
+  }
+  return {
+    observation: {
+      status: 'observed',
+      primary,
+      linked: Object.freeze(linked),
+      slugs: Object.freeze([...slugs]),
+    },
+    managed_root: managedRoot,
+    repo_name: repoName,
+  };
+}
+
+function observeForeground(
+  terminal: BoardSeatTerminalReadV1,
+  worktrees: ObservedWorktrees,
+  lstat: (path: string) => Stats,
+): ReapForegroundObservationV1 {
+  const raw = terminal.foreground_cwd;
+  if (raw === undefined || raw === null || raw === '') return { status: 'unknown' };
+  const resolved = canonicalizePath(raw, lstat);
+  if (resolved.status === 'invalid') return { status: 'unknown' };
+  if (resolved.status === 'lstat_error') return { status: 'lstat_error', code: resolved.code };
+  if (worktrees.observation.status === 'unavailable' || worktrees.managed_root === null || worktrees.repo_name === null) {
+    return { status: 'outside_managed_worktree' };
+  }
+  const managed = managedWorktreeOf(resolved.path, worktrees.managed_root, worktrees.repo_name);
+  if (managed === null) return { status: 'outside_managed_worktree' };
+  try {
+    lstat(managed.root);
+    return { status: 'managed_worktree', root: managed.root, slug: managed.slug, root_state: 'exists' };
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code ?? 'UNKNOWN';
+    if (isMissingCode(code)) {
+      return { status: 'managed_worktree', root: managed.root, slug: managed.slug, root_state: 'missing' };
+    }
+    return { status: 'managed_worktree', root: managed.root, slug: managed.slug, root_state: 'lstat_error', lstat_code: code };
+  }
+}
+
+function observeLaunchCwd(
+  terminal: BoardSeatTerminalReadV1,
+  foreground: ReapForegroundObservationV1,
+  worktrees: ObservedWorktrees,
+  lstat: (path: string) => Stats,
+): ReapLaunchCwdObservationV1 {
+  if (terminal.cwd === null || terminal.cwd === '') return { status: 'unknown' };
+  const resolved = canonicalizePath(terminal.cwd, lstat);
+  if (resolved.status !== 'resolved') return { status: 'unknown' };
+  if (worktrees.observation.status === 'unavailable') return { status: 'unknown' };
+  const worktreeRoot = foreground.status === 'managed_worktree' ? foreground.root : null;
+  return {
+    status: 'observed',
+    in_worktree_root: worktreeRoot !== null && protectsCwd(worktreeRoot, resolved.path),
+    in_primary_checkout: protectsCwd(worktrees.observation.primary, resolved.path),
+    in_other_existing_checkout: worktrees.observation.linked.some(checkout => protectsCwd(checkout, resolved.path)),
+  };
+}
+
+function selectTerminal(
+  terminal: BoardSeatTerminalReadV1,
+  nowMs: number,
+  callerTerminal: string | null,
+  worktrees: ObservedWorktrees,
+  lstat: (path: string) => Stats,
+): BoardReapSelectionV1 {
+  const foreground = observeForeground(terminal, worktrees, lstat);
+  const launchCwd = observeLaunchCwd(terminal, foreground, worktrees, lstat);
+  return evaluateReapSeat({
+    terminal,
+    now_ms: nowMs,
+    caller_terminal: callerTerminal,
+    worktrees: worktrees.observation,
+    foreground,
+    launch_cwd: launchCwd,
+  });
+}
+
+/**
+ * Plan or apply `rh board reap` for the current repository. Without `apply`, nothing closes.
+ * With `apply`, each selected seat is read again immediately before `closeTerminal` and closed
+ * only when the same pure selection rule still passes.
+ */
+export function runBoardReap(input: BoardReapInput): BoardReapResultV1 {
+  const env = input.env ?? process.env;
+  const now = input.now ?? (() => new Date());
+  const lstat = input.lstat ?? lstatSync;
+  const repositoryId = String(readRepositoryId(input));
+  const initialRead = input.host.seatTerminals(repositoryId);
+  if (initialRead.status === 'unavailable') {
+    throw new BoardCollectError(`the seat terminals are unavailable: ${initialRead.reason}`);
+  }
+  const observedAt = now();
+  const initialWorktrees = readExistingWorktrees(input.repo_root, env, lstat);
+  const planned = initialRead.terminals.map(terminal =>
+    selectTerminal(terminal, observedAt.getTime(), input.caller_terminal, initialWorktrees, lstat));
+
+  if (!input.apply) {
+    return Object.freeze({
+      kind: BOARD_REAP_KIND,
+      repository_id: repositoryId,
+      apply: false,
+      observed_at: observedAt.toISOString(),
+      seats: Object.freeze(planned.map((decision): BoardReapSeatResultV1 => Object.freeze({
+        address: decision.address,
+        seat: decision.seat,
+        issue: decision.issue,
+        outcome: decision.selected ? 'would_close' : 'kept',
+        reason: decision.reason,
+        binding: decision.binding,
+        worktree_root: decision.worktree_root,
+      }))),
+      close_failures: Object.freeze([]),
+    });
+  }
+
+  const seats: BoardReapSeatResultV1[] = [];
+  const closeFailures: BoardReapCloseFailureV1[] = [];
+  for (const decision of planned) {
+    if (!decision.selected) {
+      seats.push(Object.freeze({
+        address: decision.address,
+        seat: decision.seat,
+        issue: decision.issue,
+        outcome: 'kept',
+        reason: decision.reason,
+        binding: null,
+        worktree_root: null,
+      }));
+      continue;
+    }
+    const reread = input.host.seatTerminals(repositoryId);
+    if (reread.status === 'unavailable') {
+      closeFailures.push(Object.freeze({ address: decision.address, reason: reread.reason }));
+      seats.push(Object.freeze({
+        address: decision.address,
+        seat: decision.seat,
+        issue: decision.issue,
+        outcome: 'kept',
+        reason: reread.reason,
+        binding: null,
+        worktree_root: null,
+      }));
+      continue;
+    }
+    const freshTerminal = reread.terminals.find(row => row.address === decision.address);
+    if (freshTerminal === undefined) {
+      seats.push(Object.freeze({
+        address: decision.address,
+        seat: decision.seat,
+        issue: decision.issue,
+        outcome: 'kept',
+        reason: 'terminal_gone',
+        binding: null,
+        worktree_root: null,
+      }));
+      continue;
+    }
+    const freshWorktrees = readExistingWorktrees(input.repo_root, env, lstat);
+    const rechecked = selectTerminal(freshTerminal, now().getTime(), input.caller_terminal, freshWorktrees, lstat);
+    if (!rechecked.selected) {
+      seats.push(Object.freeze({
+        address: rechecked.address,
+        seat: rechecked.seat,
+        issue: rechecked.issue,
+        outcome: 'kept',
+        reason: rechecked.reason,
+        binding: null,
+        worktree_root: null,
+      }));
+      continue;
+    }
+    const closed = input.host.closeTerminal(rechecked.address);
+    if (closed.status === 'closed') {
+      seats.push(Object.freeze({
+        address: rechecked.address,
+        seat: rechecked.seat,
+        issue: rechecked.issue,
+        outcome: 'closed',
+        reason: null,
+        binding: rechecked.binding,
+        worktree_root: rechecked.worktree_root,
+      }));
+    } else {
+      closeFailures.push(Object.freeze({ address: rechecked.address, reason: closed.reason }));
+      seats.push(Object.freeze({
+        address: rechecked.address,
+        seat: rechecked.seat,
+        issue: rechecked.issue,
+        outcome: 'kept',
+        reason: closed.reason,
+        binding: null,
+        worktree_root: null,
+      }));
+    }
+  }
+  return Object.freeze({
+    kind: BOARD_REAP_KIND,
+    repository_id: repositoryId,
+    apply: true,
+    observed_at: observedAt.toISOString(),
+    seats: Object.freeze(seats),
+    close_failures: Object.freeze(closeFailures),
+  });
+}
