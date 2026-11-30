@@ -134,7 +134,7 @@ const SUSPICIOUS_COMMAND_PATTERNS: Array<{
   },
   {
     ruleId: 'inline-interpreter-exec',
-    regex: /\b(python|node)\s+-[ce]\b/i,
+    regex: /\b(python(?:3(?:\.\d+)?)?|node)\s+-[ce]\b/i,
     summary: 'Command uses inline interpreter execution',
   },
   {
