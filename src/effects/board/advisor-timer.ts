@@ -59,7 +59,7 @@ export function advisorTimerLogPath(repositoryId: number, env: NodeJS.ProcessEnv
 export interface AdvisorTimerLogRecordV1 {
   readonly at: string;
   readonly repository_id: number;
-  readonly outcome: 'sent' | 'skipped' | 'send_failed' | 'error';
+  readonly outcome: 'sent' | 'skipped' | 'send_failed' | 'unknown' | 'error';
   readonly terminal: string | null;
   readonly reason: string | null;
   readonly detail: string | null;

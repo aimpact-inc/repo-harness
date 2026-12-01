@@ -25,7 +25,7 @@ export interface AttentionQuotaPorts {
 }
 
 export interface AdvisorTimerTickResultV1 {
-  readonly outcome: 'sent' | 'skipped' | 'send_failed' | 'error';
+  readonly outcome: 'sent' | 'skipped' | 'send_failed' | 'unknown' | 'error';
   readonly terminal: string | null;
   readonly reason: string | null;
   readonly detail: string | null;
@@ -68,13 +68,16 @@ export function deliverAutopilotTick(
   plan: Extract<ReturnType<typeof planAdvisorTimerTick>, { readonly action: 'send' }>,
   now: Date,
   deferMs: number,
-  onSendConfirmed?: () => void,
+  onSendAttempted?: () => void,
 ): AdvisorTimerTickResultV1 {
   const sent = host.send(plan.terminal, plan.text);
-  if (sent.status !== 'sent') {
+  if (sent.status === 'failed') {
     return { outcome: 'send_failed', terminal: plan.terminal, reason: sent.reason, detail: sent.detail, next_due_ms: deferMs };
   }
-  onSendConfirmed?.();
+  onSendAttempted?.();
+  if (sent.status === 'unknown') {
+    return { outcome: 'unknown', terminal: plan.terminal, reason: sent.reason, detail: sent.detail, next_due_ms: plan.next_due_ms };
+  }
   try {
     recordTick(now);
   } catch (error) {

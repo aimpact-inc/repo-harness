@@ -343,6 +343,57 @@ process.exit(1);
     } finally { f.cleanup(); }
   }, 30_000);
 
+  test.skipIf(process.platform === "win32")("shared test runner strips an inherited orchestrator identity before SessionStart runs, so no timer starts (#3762)", () => {
+    const f = fixture("session-runner-strips-orchestrator");
+    try {
+      const repoRoot = join(import.meta.dir, "..");
+      const bin = join(f.home, "bin");
+      mkdirSync(bin, { recursive: true });
+      const hcInvoked = join(f.home, "hc-invoked.log");
+      writeFileSync(join(bin, "hc"), `#!/bin/sh\necho "$@" >> '${hcInvoked}'\nexit 1\n`);
+      chmodSync(join(bin, "hc"), 0o755);
+      const probe = join(f.home, "inherited-orchestrator.test.ts");
+      writeFileSync(probe, `import { expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+test("inherited orchestrator env is absent on SessionStart", () => {
+  for (const key of ["REPO_HARNESS_SEAT", "REPO_HARNESS_SEAT_REPOSITORY", "HC_TERMINAL_ID", "HC_SOCKET", "HC_SESSION", "HC_SCOPE", "HERDR_ENV"]) {
+    expect(process.env[key], key).toBeUndefined();
+  }
+  const res = spawnSync(process.execPath, [${JSON.stringify(HOOK_ENTRY)}, "SessionStart", "--route", "default"], {
+    cwd: ${JSON.stringify(f.root)},
+    encoding: "utf8",
+    input: JSON.stringify({ session_id: "runner-isolated", source: "resume" }),
+    env: { ...process.env, HOOK_REPO_ROOT: ${JSON.stringify(f.root)}, HOOK_HOST: "claude" },
+  });
+  expect(res.status, res.stderr).toBe(0);
+  expect(res.stdout).toContain(${JSON.stringify(EDIT_GUARD_SCOPE)});
+});
+`);
+      const result = spawnSync(
+        "bash",
+        ["--noprofile", "--norc", "-c", 'source "$1"; run_bun_test_file "$2"', "test-home", join(repoRoot, "scripts/lib/ci-run-tests.sh"), probe],
+        {
+          cwd: repoRoot,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            HOME: f.home,
+            PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`,
+            REPO_HARNESS_SEAT: "orchestrator",
+            REPO_HARNESS_SEAT_REPOSITORY: "999999999",
+            HC_TERMINAL_ID: "t999",
+            HC_SOCKET: join(f.home, "fake-hc.sock"),
+            HC_SESSION: "fake-session",
+            HC_SCOPE: "fake-scope",
+            HERDR_ENV: "1",
+          },
+        },
+      );
+      expect(result.status, `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`).toBe(0);
+      expect(existsSync(hcInvoked)).toBe(false);
+    } finally { f.cleanup(); }
+  }, 30_000);
+
   test("a resume file adds no resume text and no resume pointer", () => {
     const f = fixture("session-resume-only");
     try {

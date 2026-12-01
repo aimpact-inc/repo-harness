@@ -572,7 +572,7 @@ export function buildProgram(): Command {
   program.addCommand(buildStateCommand());
   program.addCommand(buildPublicationCommand());
   program.addCommand(buildAutopilotCommand());
-  program.addCommand(buildBoardCommand(boardHostPorts(), attentionHostPorts(), advisorTimerHostPorts({ timeoutMs: ADVISOR_TIMER_START_TIMEOUT_MS })));
+  program.addCommand(buildBoardCommand(boardHostPorts(), attentionHostPorts(), advisorTimerHostPorts({ startTimeoutMs: ADVISOR_TIMER_START_TIMEOUT_MS })));
   program.addCommand(buildFleetCommand());
   program.addCommand(buildBotsCommand());
   const operator = buildOperatorCommand(loadReviewRunner);

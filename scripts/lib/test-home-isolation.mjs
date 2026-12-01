@@ -29,6 +29,23 @@ function isGitConfigInjection(name) {
     || /^GIT_CONFIG_(KEY|VALUE)_\d+$/.test(key);
 }
 
+const SEAT_AND_HERDR_ENV = [
+  "REPO_HARNESS_SEAT",
+  "REPO_HARNESS_AGY_REVIEW_BINDING",
+  "HC_TERMINAL_ID",
+  "HC_TERMINAL_SOCKET",
+  "HC_SOCKET",
+  "HC_SESSION",
+  "HC_SCOPE",
+  "HERDR_ENV",
+];
+
+// Ambient seat and herdr-core variables can route hook or board tests into a live seat or core.
+function isSeatOrHerdrEnvironment(name) {
+  const key = name.toUpperCase();
+  return SEAT_AND_HERDR_ENV.includes(key) || key.startsWith("REPO_HARNESS_SEAT_");
+}
+
 export function temporaryPath(value, directory = false) {
   if (!value || !isAbsolute(value)) return null;
   if (value.split(/[\\/]/).some((part) => part === "." || part === "..")) return null;
@@ -68,7 +85,7 @@ export function unsafeTestToolRoot(env) {
     if (value === undefined) continue;
     const key = name.toUpperCase();
     if (process.platform === "win32" && (key === "HOMEDRIVE" || key === "HOMEPATH")) continue;
-    if (isGitConfigInjection(name)) return name;
+    if (isGitConfigInjection(name) || isSeatOrHerdrEnvironment(name)) return name;
     if (!isTestToolRoot(name) && key !== "REPO_HARNESS_HOME") continue;
     const paths = key === "KUBECONFIG" || key.endsWith("_DIRS") ? value.split(delimiter) : [value];
     if (paths.some((path) => !temporaryPath(path))) return name;
@@ -103,7 +120,7 @@ export function createTemporaryTestEnvironment(inherited) {
   const temp = mkdtempSync(join(canonical, "rh-test-tmp-"));
   const env = { ...inherited };
   for (const name of Object.keys(env)) {
-    if (isTestToolRoot(name) || isGitConfigInjection(name)
+    if (isTestToolRoot(name) || isGitConfigInjection(name) || isSeatOrHerdrEnvironment(name)
       || ["HOME", "TMPDIR", "REPO_HARNESS_HOME"].includes(name.toUpperCase())) delete env[name];
   }
   if (keptRegistry !== null) {

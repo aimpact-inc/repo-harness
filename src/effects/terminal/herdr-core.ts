@@ -19,6 +19,8 @@ import { HC_LOCAL_ADDRESS, isRemoteHcAddress } from '../../core/terminal/hc-addr
  * hc (floor 0.1.22) reports no API generation in its CLI output; the shape validation below is the only guard.
  */
 export const HERDR_CORE_TIMEOUT_MS = 10_000;
+/** Default timeout for `hc send` in `rh board advisor-timer --watch` (exceeds hc's 60 s wait while input is typed). */
+export const ADVISOR_TIMER_SEND_TIMEOUT_MS = 60_000 + HERDR_CORE_TIMEOUT_MS;
 const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 
 export type HerdrCoreProgram = 'hc' | 'herdr-app';
@@ -487,14 +489,18 @@ export function hcLabel(terminalAddress: string, labels: HcLabels, options: Herd
   return ownedTerminal(hc('label', ['--', address(terminalAddress), ...hcLabelPairs(labels)], options));
 }
 
-/** `hc send`: paste text into a repo-harness terminal and press Enter. hc refuses a blocked program (exit 9). */
-export function hcSend(terminalAddress: string, text: string, options: HerdrCoreOptions = {}): HcSendResult {
-  const target = hcGet(terminalAddress, options).address;
+function sendToOwnedTerminal(target: string, text: string, options: HerdrCoreOptions): HcSendResult {
   const result = hc('send', ['--', target, text], options);
   if (!(result.started === null || typeof result.started === 'boolean') || !Number.isSafeInteger(result.turn)) {
     throw invalidResponse('send has an invalid started or turn');
   }
   return { started: result.started, turn: result.turn as number };
+}
+
+/** `hc send`: paste text into a repo-harness terminal and press Enter. hc refuses a blocked program (exit 9). */
+export function hcSend(terminalAddress: string, text: string, options: HerdrCoreOptions = {}): HcSendResult {
+  const target = hcGet(terminalAddress, options).address;
+  return sendToOwnedTerminal(target, text, options);
 }
 
 /**
@@ -1078,8 +1084,19 @@ export function attentionHostPorts(options: HerdrCoreOptions = {}): AttentionHos
   };
 }
 
+export interface AdvisorTimerHostPortsOptions extends HerdrCoreOptions {
+  /** Short timeout applied only to `advisor-timer start` (`timers(repository)` and `startTimer`). */
+  readonly startTimeoutMs?: number;
+  /** Timeout for `hc send` in `advisor-timer --watch` (defaults to `ADVISOR_TIMER_SEND_TIMEOUT_MS`, > 60 s). */
+  readonly sendTimeoutMs?: number;
+}
+
 /** The repository advisor timer host port (#3762): advisor-timer terminals by service label, live orchestrators, and hc send. */
-export function advisorTimerHostPorts(options: HerdrCoreOptions = {}): AdvisorTimerHostPortsV1 {
+export function advisorTimerHostPorts(options: AdvisorTimerHostPortsOptions = {}): AdvisorTimerHostPortsV1 {
+  const startOptions: HerdrCoreOptions = options.startTimeoutMs === undefined
+    ? options
+    : { ...options, timeoutMs: options.startTimeoutMs };
+  const sendTimeoutMs = options.sendTimeoutMs ?? ADVISOR_TIMER_SEND_TIMEOUT_MS;
   const failed = (error: unknown): AttentionHostFailureV1 => {
     if (error instanceof HerdrCoreError) return { status: 'failed', reason: `hc_${error.reason}`, detail: error.message };
     throw error;
@@ -1104,9 +1121,10 @@ export function advisorTimerHostPorts(options: HerdrCoreOptions = {}): AdvisorTi
       } catch (error) { return failed(error); }
     },
     timers: (repository) => {
+      const timerOptions = repository === undefined ? options : startOptions;
       try {
-        const rows = hcList(repository === undefined ? RH_ADVISOR_TIMER_SERVICE_LABELS : scoped(repository), { ...options, all: true });
-        return { status: 'observed', timers: rows.map(({ address }) => timer(hcGet(address, options))) };
+        const rows = hcList(repository === undefined ? RH_ADVISOR_TIMER_SERVICE_LABELS : scoped(repository), { ...timerOptions, all: true });
+        return { status: 'observed', timers: rows.map(({ address }) => timer(hcGet(address, timerOptions))) };
       } catch (error) { return failed(error); }
     },
     liveOrchestratorRepositories: () => {
@@ -1124,17 +1142,32 @@ export function advisorTimerHostPorts(options: HerdrCoreOptions = {}): AdvisorTi
     },
     startTimer: (repository, cwd, argv) => {
       // One live orchestrator is the hc parent (with --outlive-parent so the timer survives resets and notifies on exit).
-      const seats = readRepositorySeats(String(repository), false, options);
+      const seats = readRepositorySeats(String(repository), false, startOptions);
       if (seats.status === 'unavailable') return { status: 'failed', reason: seats.reason, detail: 'hc did not list the seat terminals' };
       const orchestrators = seats.terminals.filter(terminal => terminal.labels.seat === 'orchestrator' && terminal.state === 'live');
       const parent = orchestrators.length === 1 ? orchestrators[0]!.address : undefined;
       try {
         const run = parent === undefined ? { noParent: true } : { parent, outliveParent: true };
-        return { status: 'started', address: hcRun({ argv: [...argv], labels: scoped(repository), cwd, ...run }, options).address };
+        return { status: 'started', address: hcRun({ argv: [...argv], labels: scoped(repository), cwd, ...run }, startOptions).address };
       } catch (error) { return failed(error); }
     },
     send: (terminal, text) => {
-      try { hcSend(terminal, text, options); return { status: 'sent' }; } catch (error) { return failed(error); }
+      let target: string;
+      try {
+        target = hcGet(terminal, options).address;
+      } catch (error) {
+        // hcGet failed or timed out before hc send ran: nothing was sent.
+        return failed(error);
+      }
+      try {
+        sendToOwnedTerminal(target, text, { ...options, timeoutMs: sendTimeoutMs });
+        return { status: 'sent' };
+      } catch (error) {
+        if (error instanceof HerdrCoreError && error.reason === 'timeout') {
+          return { status: 'unknown', reason: 'hc_send_timeout', detail: error.message };
+        }
+        return failed(error);
+      }
     },
   };
 }

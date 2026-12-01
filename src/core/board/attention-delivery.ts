@@ -220,6 +220,11 @@ export interface AdvisorTimerTerminalV1 {
   readonly repository: string | null;
 }
 
+export type AdvisorTimerSendResultV1 =
+  | { readonly status: 'sent' }
+  | { readonly status: 'unknown'; readonly reason: string; readonly detail: string }
+  | AttentionHostFailureV1;
+
 /**
  * The terminal host calls of the repository advisor timer (`rh board advisor-timer`), as a core contract.
  * Only the composition root (`src/cli/index.ts`) passes its hc implementation in.
@@ -236,6 +241,6 @@ export interface AdvisorTimerHostPortsV1 {
   /** Start argv in a new advisor-timer terminal of one repository id that outlives the caller. */
   readonly startTimer: (repository: number, cwd: string, argv: readonly [string, ...string[]]) =>
     { readonly status: 'started'; readonly address: string } | AttentionHostFailureV1;
-  readonly send: (terminal: string, text: string) => { readonly status: 'sent' } | AttentionHostFailureV1;
+  readonly send: (terminal: string, text: string) => AdvisorTimerSendResultV1;
 }
 

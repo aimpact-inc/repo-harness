@@ -5,7 +5,7 @@ import { ISSUE_FLOW_WORKER_LIMIT } from './desk';
 import { decodeQuotaReport, type QuotaReport } from './quota';
 
 /**
- * Local auto-pilot control state, hourly advisor tick planner and status projection (#3574).
+ * Local auto-pilot control state, advisor timer tick planner and status projection (#3574, #3762).
  * Pure domain logic only: file I/O lives in `src/effects/board/autopilot-store.ts`, and
  * no GitHub comment, webhook, PR body or issue text can ever flip `enabled` to true.
  */

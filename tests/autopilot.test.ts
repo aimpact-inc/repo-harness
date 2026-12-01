@@ -30,6 +30,7 @@ import {
 import { attentionLogPath, runAttentionWindow } from '../src/effects/board/attention-watch';
 import {
   ADVISOR_TIMER_SEND_LOCK_RELATIVE_PATH,
+  ADVISOR_TIMER_START_TIMEOUT_MS,
   AUTOPILOT_STATE_REFRESH_MS,
   AdvisorTimerError,
   advisorTimerLogPath,
@@ -38,6 +39,11 @@ import {
   runAdvisorTimerCycle,
   startAdvisorTimer,
 } from '../src/effects/board/advisor-timer';
+import {
+  ADVISOR_TIMER_SEND_TIMEOUT_MS,
+  HERDR_CORE_TIMEOUT_MS,
+  advisorTimerHostPorts,
+} from '../src/effects/terminal/herdr-core';
 import { resolveGitCommonDirectory } from '../src/effects/git/common-directory';
 import { BoardParentsError } from '../src/effects/board/parents';
 import { readParkedItems } from '../src/effects/board/post';
@@ -1214,4 +1220,208 @@ test('advisor timer prevents double sends across concurrent timers, reclaims a d
     ['error', 'autopilot_store_failed'],
     ['sent', null],
   ]);
+});
+
+test('advisor timer separates start/watch/send hc timeouts, treats send timeout as unknown with no resend or stamp, and retries clear failures (#3762)', async () => {
+  // Default limits: 5 s for start, 10 s default for other hc calls, > 60 s for --watch send.
+  expect(ADVISOR_TIMER_START_TIMEOUT_MS).toBe(5_000);
+  expect(HERDR_CORE_TIMEOUT_MS).toBe(10_000);
+  expect(ADVISOR_TIMER_SEND_TIMEOUT_MS).toBeGreaterThan(60_000);
+
+  // 1. Ticker with fake ports: send timeout (`unknown`) logs unknown, writes no stamp, and suppresses resend in the same interval.
+  const repo = createTempGitRepo('rh-advisor-timer-timeout-');
+  const home = tmpWorkspace('rh-advisor-timer-timeout-home-');
+  cleanupPaths.push(home);
+  const logPath = advisorTimerLogPath(1186405141, { REPO_HARNESS_HOME: home });
+  const now = Date.parse('2026-11-27T10:00:00.000Z');
+  let clock = now;
+  let sendCalls = 0;
+  let sendOutcome: ReturnType<AdvisorTimerHostPortsV1['send']> = {
+    status: 'unknown',
+    reason: 'hc_send_timeout',
+    detail: 'hc_timeout',
+  };
+  const ticker = advisorTimerTicker({
+    repository_id: 1186405141,
+    repo_root: repo,
+    host: {
+      send: () => {
+        sendCalls += 1;
+        return sendOutcome;
+      },
+    },
+    ports: {
+      readState: () => readAutopilotState(repo),
+      recordTick: at => recordAutopilotAdvisorTick({ repo_root: repo, now: at }),
+      readParents: () => fakeParents([], clock),
+      readSeats,
+      readQuota: () => healthyQuotaReport(clock),
+      seatTerminals: () => ({ status: 'observed', terminals: [fakeAdvisorTerminal('t10', 'idle')] }),
+      isAdvisorInReset: () => false,
+    },
+  });
+  const step = () => runAdvisorTimerCycle({
+    repository_id: 1186405141,
+    tick: ticker,
+    log_path: logPath,
+    now: () => new Date(clock),
+    sleep: async () => {},
+  });
+
+  expect(await step()).toMatchObject({ outcome: 'unknown', terminal: 't10', reason: 'hc_send_timeout' });
+  expect(sendCalls).toBe(1);
+  expect(readAutopilotState(repo).state.last_advisor_tick_at).toBeNull();
+  // Same 120m OFF interval (+30s, +15m, +119m): lastSentAtMs prevents any second send.
+  for (const offsetMs of [30_000, 15 * 60_000, 119 * 60_000]) {
+    clock = now + offsetMs;
+    expect(await step()).toMatchObject({ outcome: 'skipped', reason: 'not_due' });
+  }
+  expect(sendCalls).toBe(1);
+  expect(readAutopilotState(repo).state.last_advisor_tick_at).toBeNull();
+  // After the 120m interval elapses, the next due tick sends normally and stamps.
+  sendOutcome = { status: 'sent' };
+  clock = now + 120 * 60_000;
+  expect(await step()).toMatchObject({ outcome: 'sent', terminal: 't10' });
+  expect(sendCalls).toBe(2);
+  expect(readAutopilotState(repo).state.last_advisor_tick_at).toBe('2026-11-27T12:00:00.000Z');
+
+  const logEntries = readFileSync(logPath, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
+  expect(logEntries.map(record => [record.outcome, record.reason, record.terminal])).toEqual([
+    ['unknown', 'hc_send_timeout', 't10'],
+    ['sent', null, 't10'],
+  ]);
+
+  // 2. Clear failures (hcGet timeout before send, or hc send refusal) keep the normal 15m retry.
+  const retryRepo = createTempGitRepo('rh-advisor-timer-retry-');
+  let retryClock = now;
+  let retryCalls = 0;
+  let retryOutcome: ReturnType<AdvisorTimerHostPortsV1['send']> = {
+    status: 'failed',
+    reason: 'hc_timeout',
+    detail: 'hc_timeout',
+  };
+  const retryTicker = advisorTimerTicker({
+    repository_id: 1186405141,
+    repo_root: retryRepo,
+    host: {
+      send: () => {
+        retryCalls += 1;
+        return retryOutcome;
+      },
+    },
+    ports: {
+      readState: () => readAutopilotState(retryRepo),
+      recordTick: at => recordAutopilotAdvisorTick({ repo_root: retryRepo, now: at }),
+      readParents: () => fakeParents([], retryClock),
+      readSeats,
+      readQuota: () => healthyQuotaReport(retryClock),
+      seatTerminals: () => ({ status: 'observed', terminals: [fakeAdvisorTerminal('t10', 'idle')] }),
+      isAdvisorInReset: () => false,
+    },
+  });
+  expect(await retryTicker(new Date(retryClock))).toMatchObject({ outcome: 'send_failed', reason: 'hc_timeout' });
+  expect(readAutopilotState(retryRepo).state.last_advisor_tick_at).toBeNull();
+  retryClock = now + 30_000;
+  expect(await retryTicker(new Date(retryClock))).toMatchObject({ outcome: 'skipped', reason: 'not_due' });
+  retryOutcome = { status: 'failed', reason: 'hc_failed', detail: 'hc_failed (exit 9): blocked' };
+  retryClock = now + 15 * 60_000;
+  expect(await retryTicker(new Date(retryClock))).toMatchObject({ outcome: 'send_failed', reason: 'hc_failed' });
+  retryOutcome = { status: 'sent' };
+  retryClock = now + 30 * 60_000;
+  expect(await retryTicker(new Date(retryClock))).toMatchObject({ outcome: 'sent', terminal: 't10' });
+  expect(retryCalls).toBe(3);
+  expect(readAutopilotState(retryRepo).state.last_advisor_tick_at).toBe('2026-11-27T10:30:00.000Z');
+
+  // 3. Transport port timeout separation with fake hc and injected small limits (no multi-second wait).
+  if (process.platform !== 'win32') {
+    const bin = join(home, 'fake-hc-bin');
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, 'hc'), `#!${process.execPath}
+const sub = process.argv[2];
+const sleep = (ms: number) => {
+  if (ms > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+};
+if (sub === 'ls') {
+  console.log(JSON.stringify({ terminals: [] }));
+  process.exit(0);
+}
+if (sub === 'get') {
+  sleep(Number(process.env.FAKE_HC_GET_DELAY_MS ?? '0'));
+  console.log(JSON.stringify({
+    address: 't10', name: null, state: 'live', turn: 1, pid: 1, foreground: null, reason: null,
+    status: { state: 'idle' },
+    labels: { 'repo-harness.repository': '1186405141', 'repo-harness.seat': 'advisor' },
+  }));
+  process.exit(0);
+}
+if (sub === 'send') {
+  sleep(Number(process.env.FAKE_HC_SEND_DELAY_MS ?? '0'));
+  const code = Number(process.env.FAKE_HC_SEND_EXIT ?? '0');
+  if (code !== 0) {
+    console.error(JSON.stringify({ error: { kind: 'blocked', message: 'program is blocked' } }));
+    process.exit(code);
+  }
+  console.log(JSON.stringify({ started: true, turn: 2 }));
+  process.exit(0);
+}
+if (sub === 'run') {
+  sleep(Number(process.env.FAKE_HC_RUN_DELAY_MS ?? '0'));
+  console.log(JSON.stringify({ address: 't501', name: null, state: 'live' }));
+  process.exit(0);
+}
+process.exit(1);
+`);
+    chmodSync(join(bin, 'hc'), 0o755);
+
+    // Send slower than startTimeoutMs still counts as sent for --watch, while startTimer honors startTimeoutMs.
+    const slowSendPorts = advisorTimerHostPorts({
+      env: { PATH: bin, FAKE_HC_SEND_DELAY_MS: '450' },
+      startTimeoutMs: 300,
+      timeoutMs: 2_000,
+      sendTimeoutMs: 5_000,
+    });
+    expect(slowSendPorts.send('t10', 'tick')).toEqual({ status: 'sent' });
+
+    const slowStartPorts = advisorTimerHostPorts({
+      env: { PATH: bin, FAKE_HC_RUN_DELAY_MS: '1500' },
+      startTimeoutMs: 250,
+      timeoutMs: 5_000,
+      sendTimeoutMs: 5_000,
+    });
+    expect(slowStartPorts.startTimer(1186405141, repo, ['bun', 'cli.ts'])).toMatchObject({
+      status: 'failed',
+      reason: 'hc_timeout',
+    });
+
+    // Timeout during hc send itself returns unknown; timeout during pre-send hcGet returns failed; clear send exit 9 returns failed.
+    const sendTimeoutPorts = advisorTimerHostPorts({
+      env: { PATH: bin, FAKE_HC_SEND_DELAY_MS: '1500' },
+      timeoutMs: 2_000,
+      sendTimeoutMs: 250,
+    });
+    expect(sendTimeoutPorts.send('t10', 'tick')).toMatchObject({
+      status: 'unknown',
+      reason: 'hc_send_timeout',
+    });
+
+    const getTimeoutPorts = advisorTimerHostPorts({
+      env: { PATH: bin, FAKE_HC_GET_DELAY_MS: '1500' },
+      timeoutMs: 250,
+      sendTimeoutMs: 5_000,
+    });
+    expect(getTimeoutPorts.send('t10', 'tick')).toMatchObject({
+      status: 'failed',
+      reason: 'hc_timeout',
+    });
+
+    const sendRefusedPorts = advisorTimerHostPorts({
+      env: { PATH: bin, FAKE_HC_SEND_EXIT: '9' },
+      timeoutMs: 2_000,
+      sendTimeoutMs: 5_000,
+    });
+    expect(sendRefusedPorts.send('t10', 'tick')).toMatchObject({
+      status: 'failed',
+      reason: 'hc_failed',
+    });
+  }
 });

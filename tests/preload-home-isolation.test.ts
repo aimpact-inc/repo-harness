@@ -44,7 +44,22 @@ const toolFamilies = [
   ["shell config", ["BASH_ENV", "ENV", "ZDOTDIR"]],
   ["other tool state", ["ORACLE_HOME_DIR", "HERDR_CONFIG_PATH", "REPO_HARNESS_MCP_WORKTREE_ROOT"]],
   ["registry", ["REPO_HARNESS_HOME"]],
-  ["mixed-case roots", ["Bun_Install", "Codex_Home", "Xdg_Config_Home", "Git_Config_Global", "repo_harness_home"]],
+  ["seat and herdr identity", [
+    "REPO_HARNESS_SEAT",
+    "REPO_HARNESS_SEAT_REPOSITORY",
+    "REPO_HARNESS_SEAT_AGY_REVIEW_LAUNCH",
+    "REPO_HARNESS_AGY_REVIEW_BINDING",
+    "HC_TERMINAL_ID",
+    "HC_TERMINAL_SOCKET",
+    "HC_SOCKET",
+    "HC_SESSION",
+    "HC_SCOPE",
+    "HERDR_ENV",
+  ]],
+  ["mixed-case roots", [
+    "Bun_Install", "Codex_Home", "Xdg_Config_Home", "Git_Config_Global", "repo_harness_home",
+    "Repo_Harness_Seat", "repo_harness_seat_repository", "hc_socket", "herdr_env",
+  ]],
 ] as const;
 
 describe("test HOME and TMPDIR isolation", () => {
@@ -277,6 +292,55 @@ describe("test HOME and TMPDIR isolation", () => {
       });
       expect(result.status, result.stdout + result.stderr).toBe(0);
       expect(readFileSync(marker, "utf8")).toBe("null");
+    } finally { f.close(); }
+  });
+
+  test("refuses and clears seat and herdr variables even when their value is below /tmp", () => {
+    const f = fixture();
+    try {
+      const underTmp = join(f.temp, "hc.sock");
+      const names = [
+        "REPO_HARNESS_SEAT",
+        "REPO_HARNESS_SEAT_REPOSITORY",
+        "REPO_HARNESS_SEAT_AGY_REVIEW_LAUNCH",
+        "REPO_HARNESS_AGY_REVIEW_BINDING",
+        "HC_TERMINAL_ID",
+        "HC_TERMINAL_SOCKET",
+        "HC_SOCKET",
+        "HC_SESSION",
+        "HC_SCOPE",
+        "HERDR_ENV",
+        "hc_socket",
+      ];
+      for (const name of names) {
+        const env = { ...f.env };
+        for (const key of Object.keys(env)) {
+          if (key.toUpperCase() === name.toUpperCase()) delete env[key];
+        }
+        env[name] = underTmp;
+        const code = "await import(" + JSON.stringify(PRELOAD) + "); console.log('TEST_BODY_RAN');";
+        const result = Bun.spawnSync([process.execPath, "-e", code], { env, stdout: "pipe", stderr: "pipe" });
+        expect(result.exitCode, name).not.toBe(0);
+        expect(result.stderr.toString(), name).toContain("Unsafe Bun test startup environment");
+        expect(result.stdout.toString(), name).not.toContain("TEST_BODY_RAN");
+      }
+      const marker = join(f.temp, "seat-herdr-tmp.json");
+      const probe = join(f.temp, "seat-herdr-tmp.test.ts");
+      writeFileSync(probe, 'import {test} from "bun:test";test("dropped",async()=>{await Bun.write('
+        + JSON.stringify(marker) + ',JSON.stringify(process.env));});\n');
+      const injected: NodeJS.ProcessEnv = { ...f.env };
+      for (const name of names) {
+        for (const key of Object.keys(injected)) {
+          if (key.toUpperCase() === name.toUpperCase()) delete injected[key];
+        }
+        injected[name] = underTmp;
+      }
+      const result = spawnSync("bash", ["--noprofile", "--norc", "-c", 'source "$1"; run_bun_test_file "$2"', "test-home", join(ROOT, "scripts/lib/ci-run-tests.sh"), probe], {
+        cwd: ROOT, env: injected, encoding: "utf8",
+      });
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      const observed = JSON.parse(readFileSync(marker, "utf8")) as Record<string, string | undefined>;
+      for (const name of names) expect(observed[name], name).toBeUndefined();
     } finally { f.close(); }
   });
 
