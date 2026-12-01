@@ -37,6 +37,23 @@ function authorityFor(root: string) {
   if (!fixture) throw new Error('missing explicit test admission');
   return fixture.source;
 }
+function cloneAdmissionFixture(
+  saved: ReturnType<typeof seedReviewAdmissionFixture>,
+): ReturnType<typeof seedReviewAdmissionFixture> {
+  const issue = structuredClone(saved.issue);
+  const admission = structuredClone(saved.admission);
+  const policy = structuredClone(saved.policy);
+  const repo = {
+    id: saved.source.repository_id, node_id: saved.source.repository_id,
+    full_name: 'acme/widgets', html_url: 'https://github.com/acme/widgets',
+  };
+  const issuePath = `repos/acme/widgets/issues/${issue.number}`;
+  const runner: typeof saved.source.runner = args => ({
+    stdout: JSON.stringify(args.includes(issuePath) ? issue : repo),
+  });
+  const source = { ...saved.source, issuePolicy: policy, runner };
+  return { source, admission, directory: saved.directory, grant: saved.grant, issue, policy };
+}
 // Explicit separate upstream decision fixture. This is not authentication proof.
 function recordFixtureUserWaiverGrant(args: Parameters<typeof recordUserWaiverGrant>[0]) {
   const active = observeActiveReviewAdmission(args.authority), admission = active.admission;
@@ -61,23 +78,34 @@ function approveFixture(root: string, home: string, options: Parameters<typeof s
   return fixture;
 }
 
-test('provider expected-context fence rejects each stale identity without overwriting acceptance', async () => {
-  const { root, home } = makeFixture();
-  await externalPass(root, home);
+type ExpectedContextField = 'admission_sha256' | 'goal_sha256' | 'subject_sha256' | 'verification_evidence_sha256' | 'target_revision';
+async function assertStaleExpectedContextRejected(fields: readonly ExpectedContextField[]) {
+  const { root, home, receipt } = await acceptedFixture();
   const before = readFileSync(acceptanceReceiptPath(root, home), 'utf8');
-  const context = await acceptanceContext({ root, authority: authorityFor(root), verification: '.ai/harness/runs/acceptance.report.json' });
   const expected = {
-    admission_sha256: context.admission.admission_sha256, goal_sha256: context.goal.revision,
-    subject_sha256: context.subject.review_subject_sha256, verification_evidence_sha256: context.evidence.fingerprint,
-    target_revision: context.subject.target_rev,
+    admission_sha256: receipt.admission_sha256, goal_sha256: receipt.goal_sha256,
+    subject_sha256: receipt.subject_sha256, verification_evidence_sha256: receipt.verification_evidence_sha256,
+    target_revision: receipt.target_revision,
   };
-  for (const field of Object.keys(expected)) {
-    await expect(recordFixtureAcceptance({ root, authority: authorityFor(root), authorityHome: home,
-      verification: '.ai/harness/runs/acceptance.report.json', disposition: 'external_pass', reviewer: 'Claude', source: 'generic-review',
-      actor: null, summary: 'Real provider opinion for a different context', findings: [], expectedContext: { ...expected, [field]: 'stale' },
-    })).rejects.toThrow(`reviewed acceptance context is stale: ${field}`);
+  const baseInput = { root, authority: authorityFor(root), authorityHome: home,
+    verification: '.ai/harness/runs/acceptance.report.json', disposition: 'external_pass' as const,
+    reviewer: 'Claude', source: 'generic-review', actor: null,
+    summary: 'Real provider opinion for a different context', findings: [] };
+  // Repository, admission and verification evidence stay unchanged across these rejected calls.
+  const reviewResult = await fixtureReviewResult(baseInput);
+  for (const field of fields) {
+    await expect(recordFixtureAcceptance({ ...baseInput, reviewResult, expectedContext: { ...expected, [field]: 'stale' } }))
+      .rejects.toThrow(`reviewed acceptance context is stale: ${field}`);
     expect(readFileSync(acceptanceReceiptPath(root, home), 'utf8')).toBe(before);
   }
+}
+
+test('provider expected-context fence rejects stale admission and goal identities without overwriting acceptance', async () => {
+  await assertStaleExpectedContextRejected(['admission_sha256', 'goal_sha256']);
+});
+
+test('provider expected-context fence rejects stale subject, verification and target identities without overwriting acceptance', async () => {
+  await assertStaleExpectedContextRejected(['subject_sha256', 'verification_evidence_sha256', 'target_revision']);
 });
 
 test('model family ignores routing providers and the relation fails closed', () => {
@@ -95,7 +123,7 @@ test('model family ignores routing providers and the relation fails closed', () 
   expect(modelRelation([], 'claude-sonnet-5')).toBe('unknown');
 });
 
-test('generic review Receipt is launcher-independent and rejects every added binding tamper', async () => {
+test('generic review Receipt is launcher-independent and omits launcher fields', async () => {
   const { root, home } = makeFixture();
   const input = { root, authority: authorityFor(root), authorityHome: home,
     verification: '.ai/harness/runs/acceptance.report.json', disposition: 'external_pass' as const,
@@ -114,27 +142,48 @@ test('generic review Receipt is launcher-independent and rejects every added bin
   expect(bytes[0]).toBe(bytes[1]);
   const valid = JSON.parse(bytes[0]!);
   for (const field of ['pane_id','herdr_session','pid','process_proof','host_launch_mode','provider_log_path']) expect(Object.hasOwn(valid,field)).toBe(false);
+});
+
+test('generic review Receipt rejects tampered request, context, harness, role and model bindings', async () => {
+  const { root, home } = await acceptedFixture();
+  const valid = JSON.parse(readFileSync(acceptanceReceiptPath(root, home), 'utf8'));
   const mutations = { request_id: 'other-request', context_sha256: `sha256:${'a'.repeat(64)}`,
     actual_harness: 'codex', actual_role: 'fast-worker', actual_model: 'other-model' };
-  for (const [field,value] of Object.entries(mutations)) {
-    writeFileSync(acceptanceReceiptPath(root,home),JSON.stringify({ ...valid,[field]:value }));
-    await expect(verifyAcceptance({root, authority: authorityFor(root),authorityHome:home})).rejects.toThrow(`AcceptanceReceipt generic-review ${field} mismatch`);
+  for (const [field, value] of Object.entries(mutations)) {
+    writeFileSync(acceptanceReceiptPath(root, home), JSON.stringify({ ...valid, [field]: value }));
+    await expect(verifyAcceptance({ root, authority: authorityFor(root), authorityHome: home }))
+      .rejects.toThrow(`AcceptanceReceipt generic-review ${field} mismatch`);
   }
+});
+
+test('generic review Receipt rejects missing or tampered Result records and invalid actual_model values', async () => {
+  const { root, home } = await acceptedFixture();
+  const receiptBytes = readFileSync(acceptanceReceiptPath(root, home), 'utf8');
+  const valid = JSON.parse(receiptBytes);
   writeFileSync(acceptanceReceiptPath(root, home), JSON.stringify({ ...valid, result_sha256: `sha256:${'b'.repeat(64)}` }));
   await expect(verifyAcceptance({ root, authority: authorityFor(root), authorityHome: home }))
     .rejects.toThrow('generic-review result record is missing');
-  writeFileSync(acceptanceReceiptPath(root, home), bytes[0]!);
+  writeFileSync(acceptanceReceiptPath(root, home), receiptBytes);
   const resultPath = reviewResultPath(root, home, valid.result_sha256);
   const resultBytes = readFileSync(resultPath);
-  writeFileSync(resultPath, JSON.stringify({ ...reviewResult, request_id: 'wrong-result' }));
+  const storedResult = JSON.parse(resultBytes.toString('utf8'));
+  writeFileSync(resultPath, JSON.stringify({ ...storedResult, request_id: 'wrong-result' }));
   await expect(verifyAcceptance({ root, authority: authorityFor(root), authorityHome: home }))
     .rejects.toThrow('AcceptanceReceipt generic-review result_sha256 mismatch');
   writeFileSync(resultPath, resultBytes);
   // Null is a valid unobserved model, so a null tamper fails the Result join.
-  writeFileSync(acceptanceReceiptPath(root,home),JSON.stringify({ ...valid,actual_model:null }));
-  await expect(verifyAcceptance({root, authority:authorityFor(root),authorityHome:home})).rejects.toThrow('AcceptanceReceipt generic-review actual_model mismatch');
-  writeFileSync(acceptanceReceiptPath(root,home),JSON.stringify({ ...valid,actual_model:'' }));
-  await expect(verifyAcceptance({root, authority:authorityFor(root),authorityHome:home})).rejects.toThrow('actual_model is invalid');
+  writeFileSync(acceptanceReceiptPath(root, home), JSON.stringify({ ...valid, actual_model: null }));
+  await expect(verifyAcceptance({ root, authority: authorityFor(root), authorityHome: home }))
+    .rejects.toThrow('AcceptanceReceipt generic-review actual_model mismatch');
+  writeFileSync(acceptanceReceiptPath(root, home), JSON.stringify({ ...valid, actual_model: '' }));
+  await expect(verifyAcceptance({ root, authority: authorityFor(root), authorityHome: home }))
+    .rejects.toThrow('actual_model is invalid');
+});
+
+test('generic review Receipt rejects invalid author-model bindings, protocol versions and retired sources', async () => {
+  const { root, home } = await acceptedFixture();
+  const receiptBytes = readFileSync(acceptanceReceiptPath(root, home), 'utf8');
+  const valid = JSON.parse(receiptBytes);
   expect([valid.author_session_binding_sha256, valid.author_actual_models, valid.model_relation]).toEqual([null, null, 'unknown']);
   for (const [patch, error] of [
     [{ model_relation: 'different-family' }, 'model_relation must be unknown without both models'],
@@ -143,18 +192,24 @@ test('generic review Receipt is launcher-independent and rejects every added bin
     [{ author_session_binding_sha256: 'not-a-digest' }, 'author_session_binding_sha256 is invalid'],
     [{ author_session_binding_sha256: `sha256:${'c'.repeat(64)}`, author_actual_models: ['b', 'a'] }, 'author_actual_models must be sorted unique model strings'],
   ] as const) {
-    writeFileSync(acceptanceReceiptPath(root,home),JSON.stringify({ ...valid,...patch }));
-    await expect(verifyAcceptance({root, authority:authorityFor(root),authorityHome:home})).rejects.toThrow(error);
+    writeFileSync(acceptanceReceiptPath(root, home), JSON.stringify({ ...valid, ...patch }));
+    await expect(verifyAcceptance({ root, authority: authorityFor(root), authorityHome: home })).rejects.toThrow(error);
   }
-  writeFileSync(acceptanceReceiptPath(root,home),JSON.stringify({ ...valid,protocol:3 }));
-  await expect(verifyAcceptance({root, authority:authorityFor(root),authorityHome:home})).rejects.toThrow('AcceptanceReceipt kind/protocol is invalid');
-  writeFileSync(acceptanceReceiptPath(root,home),bytes[0]!);
-  for (const source of ['claude-review','codex-review']) {
-    await expect(recordAcceptance({ ...input,reviewResult,source })).rejects.toThrow('approved reviewer policy');
-    writeFileSync(acceptanceReceiptPath(root,home),JSON.stringify({ ...valid,source }));
-    await expect(verifyAcceptance({root, authority: authorityFor(root),authorityHome:home})).rejects.toThrow('AcceptanceReceipt source is invalid');
+  writeFileSync(acceptanceReceiptPath(root, home), JSON.stringify({ ...valid, protocol: 3 }));
+  await expect(verifyAcceptance({ root, authority: authorityFor(root), authorityHome: home })).rejects.toThrow('AcceptanceReceipt kind/protocol is invalid');
+  writeFileSync(acceptanceReceiptPath(root, home), receiptBytes);
+  const input = { root, authority: authorityFor(root), authorityHome: home,
+    verification: '.ai/harness/runs/acceptance.report.json', disposition: 'external_pass' as const,
+    reviewer: 'Claude', source: 'generic-review', actor: null, author: null,
+    summary: '[fixture opinion] candidate accepted; no real model verdict', findings: [],
+    now: () => new Date('2026-10-02T00:00:00.000Z') };
+  const reviewResult = await fixtureReviewResult(input);
+  for (const source of ['claude-review', 'codex-review']) {
+    await expect(recordAcceptance({ ...input, reviewResult, source })).rejects.toThrow('approved reviewer policy');
+    writeFileSync(acceptanceReceiptPath(root, home), JSON.stringify({ ...valid, source }));
+    await expect(verifyAcceptance({ root, authority: authorityFor(root), authorityHome: home })).rejects.toThrow('AcceptanceReceipt source is invalid');
   }
-  writeFileSync(acceptanceReceiptPath(root,home),bytes[0]!);
+  writeFileSync(acceptanceReceiptPath(root, home), receiptBytes);
 });
 
 test('a reject acceptance needs a P0 or P1 finding; a P2 is a follow-up, not a reject reason', async () => {
@@ -163,14 +218,16 @@ test('a reject acceptance needs a P0 or P1 finding; a P2 is a follow-up, not a r
     verification: '.ai/harness/runs/acceptance.report.json', disposition: 'reject' as const,
     reviewer: 'Claude', source: 'generic-review', actor: null, author: null,
     summary: '[fixture opinion] candidate refused', now: () => new Date('2026-10-02T00:00:00.000Z') };
+  // Repository, admission and verification evidence stay unchanged across all three calls.
+  const baseReviewResult = await fixtureReviewResult({ ...input, findings: [] });
   // No finding at all, and a P2-only finding, both refuse: neither blocks a merge (#2936).
   for (const findings of [[], [{ severity: 'P2' as const, message: '[fixture opinion] small defect' }]]) {
-    await expect(recordAcceptance({ ...input, findings, reviewResult: await fixtureReviewResult({ ...input, findings }) }))
+    await expect(recordAcceptance({ ...input, findings, reviewResult: { ...baseReviewResult, findings } }))
       .rejects.toThrow('reject requires at least one P0 or P1 finding');
   }
   // One P1 finding records the reject.
   const findings = [{ severity: 'P1' as const, message: '[fixture opinion] wrong boundary' }];
-  const receipt = await recordAcceptance({ ...input, findings, reviewResult: await fixtureReviewResult({ ...input, findings }) });
+  const receipt = await recordAcceptance({ ...input, findings, reviewResult: { ...baseReviewResult, findings } });
   expect(receipt.disposition).toBe('reject');
   expect(receipt.findings).toEqual(findings);
 }, 60_000);
@@ -255,10 +312,12 @@ function writePassingChecks(root: string): void {
   replaceChangeAssessment(root, changeAssessmentEnvelope(prepared.assessment, prepared.packet));
 }
 
-function makeFixture(waiver: 'allowed' | 'forbidden' = 'allowed', options: { readonly coverage?: boolean } = {}) {
+function buildBaseFixture(
+  waiver: 'allowed' | 'forbidden' = 'allowed',
+  options: { readonly coverage?: boolean; readonly reviewer?: 'Claude' | 'Codex' } = {},
+) {
   const root = mkdtempSync(join(tmpdir(), 'repo-harness-acceptance-repo-'));
   const home = mkdtempSync(join(tmpdir(), 'repo-harness-acceptance-home-'));
-  tempDirs.push(root, home);
   git(root, 'init', '-b', 'main');
   git(root, 'config', 'user.name', 'Acceptance Test');
   git(root, 'config', 'user.email', 'acceptance@test.local');
@@ -280,12 +339,75 @@ function makeFixture(waiver: 'allowed' | 'forbidden' = 'allowed', options: { rea
   git(root, 'checkout', '-b', 'codex/demo');
   writeFileSync(join(root, 'feature.txt'), 'candidate\n');
   writeFileSync(join(root, 'plans', 'plan-demo.md'), '# Plan: demo\n\n> **Status**: Executing\n');
-  writeFileSync(join(root, 'tasks', 'contracts', 'demo.contract.md'), contract(waiver));
+  const contractBody = options.reviewer === 'Codex'
+    ? contract(waiver).replace(
+        `{"protocol":1,"reviewer":"Claude","user_waiver":"${waiver}"}`,
+        `{"protocol":2,"reviewer":"Codex","source":"generic-review","user_waiver":"${waiver}"}`,
+      )
+    : contract(waiver);
+  writeFileSync(join(root, 'tasks', 'contracts', 'demo.contract.md'), contractBody);
   writeFileSync(join(root, 'tasks', 'reviews', 'demo.review.md'), '# Review\n\n> **Recommendation**: pass\n');
   commit(root, 'candidate');
-  approveFixture(root, home, { userWaiver: waiver });
+  const admissionFixture = approveFixture(root, home, {
+    userWaiver: waiver,
+    ...(options.reviewer ? { reviewer: options.reviewer } : {}),
+  });
   writePassingChecks(root);
-  return { root, home };
+  return { root, home, admissionFixture };
+}
+
+const baseFixtureTemplate = fixtureTemplate(
+  (waiver: 'allowed' | 'forbidden', coverage: boolean, reviewer: 'Claude' | 'Codex') =>
+    buildBaseFixture(waiver, { coverage, reviewer }),
+  fixture => [fixture.root, fixture.home],
+);
+const acceptedFixtureTemplate = fixtureTemplate(async () => {
+  const base = buildBaseFixture('allowed', {});
+  const receipt = await externalPass(base.root, base.home);
+  return { ...base, receipt };
+});
+const waivedFixtureTemplate = fixtureTemplate(async () => {
+  const base = buildBaseFixture('allowed', {});
+  const grant = recordFixtureUserWaiverGrant({
+    root: base.root, authority: authorityFor(base.root), authorityHome: base.home,
+    actor: 'kito', summary: 'one bounded owner decision',
+  });
+  const receipt = await recordUserWaiverAcceptance({
+    root: base.root, authority: authorityFor(base.root), authorityHome: base.home,
+    verification: '.ai/harness/runs/acceptance.report.json',
+  });
+  return { ...base, grant, receipt };
+});
+afterAll(() => {
+  baseFixtureTemplate.dispose();
+  acceptedFixtureTemplate.dispose();
+  waivedFixtureTemplate.dispose();
+});
+
+function makeFixture(
+  waiver: 'allowed' | 'forbidden' = 'allowed',
+  options: { readonly coverage?: boolean; readonly reviewer?: 'Claude' | 'Codex' } = {},
+) {
+  const { admissionFixture, ...fixture } = baseFixtureTemplate.materialize(
+    waiver, Boolean(options.coverage), options.reviewer ?? 'Claude',
+  );
+  tempDirs.push(fixture.root, fixture.home);
+  admissions.set(fixture.root, cloneAdmissionFixture(admissionFixture));
+  return fixture;
+}
+
+async function acceptedFixture() {
+  const { admissionFixture, receipt, ...fixture } = await acceptedFixtureTemplate.materialize();
+  tempDirs.push(fixture.root, fixture.home);
+  admissions.set(fixture.root, cloneAdmissionFixture(admissionFixture));
+  return { ...fixture, receipt: structuredClone(receipt) };
+}
+
+async function waivedFixture() {
+  const { admissionFixture, grant, receipt, ...fixture } = await waivedFixtureTemplate.materialize();
+  tempDirs.push(fixture.root, fixture.home);
+  admissions.set(fixture.root, cloneAdmissionFixture(admissionFixture));
+  return { ...fixture, grant: structuredClone(grant), receipt: structuredClone(receipt) };
 }
 
 async function externalPass(root: string, home: string) {
@@ -303,8 +425,7 @@ async function externalPass(root: string, home: string) {
 }
 
 async function verifyReceiptAfterWriteFault(fault: 'observation' | 'writer exit') {
-  const { root, home } = makeFixture();
-  const prior = await externalPass(root, home);
+  const { root, home, receipt: prior } = await acceptedFixture();
   const fixture = admissions.get(root)!;
   const receiptPath = acceptanceReceiptPath(root, home);
   const observationDirectory = join(dirname(receiptPath), 'acceptance-observations');
@@ -402,17 +523,8 @@ describe('AcceptanceReceipt', () => {
     expect(Object.keys(JSON.parse(canonicalize({ '\uE000': 3, '\uDFFF': 2, '\uD800': 1 })))).toEqual(['\uD800', '\uDFFF', '\uE000']);
   });
 
-  test('protocol 2 binds Codex review to generic domain source and rejects retired labels', async () => {
-    const { root, home } = makeFixture();
-    const contractPath = join(root, 'tasks', 'contracts', 'demo.contract.md');
-    writeFileSync(contractPath, contract().replace(
-      '{"protocol":1,"reviewer":"Claude","user_waiver":"allowed"}',
-      '{"protocol":2,"reviewer":"Codex","source":"generic-review","user_waiver":"allowed"}',
-    ));
-    commit(root, 'freeze Codex acceptance policy');
-    approveFixture(root, home, { reviewer: 'Codex' });
-    writePassingChecks(root);
-
+  test('protocol 2 rejects retired claude-review label for Codex', async () => {
+    const { root, home } = makeFixture('allowed', { reviewer: 'Codex' });
     await expect(recordFixtureAcceptance({
       root, authority: authorityFor(root),
       authorityHome: home,
@@ -424,7 +536,10 @@ describe('AcceptanceReceipt', () => {
       summary: 'wrong transport',
       findings: [],
     })).rejects.toThrow('approved reviewer policy');
+  }, 30_000);
 
+  test('protocol 2 binds Codex review to generic domain source and rejects retired codex-plugin label', async () => {
+    const { root, home } = makeFixture('allowed', { reviewer: 'Codex' });
     const receipt = await recordFixtureAcceptance({
       root, authority: authorityFor(root),
       authorityHome: home,
@@ -438,13 +553,12 @@ describe('AcceptanceReceipt', () => {
     });
     expect(receipt).toMatchObject({ reviewer: 'Codex', source: 'generic-review', expected_reviewer: 'Codex' });
     expect((await verifyAcceptance({ root, authority: authorityFor(root), authorityHome: home })).source).toBe('generic-review');
-    writeFileSync(acceptanceReceiptPath(root,home),JSON.stringify({...receipt,source:'codex-plugin'}));
-    await expect(verifyAcceptance({root, authority: authorityFor(root),authorityHome:home})).rejects.toThrow('source is invalid');
+    writeFileSync(acceptanceReceiptPath(root, home), JSON.stringify({ ...receipt, source: 'codex-plugin' }));
+    await expect(verifyAcceptance({ root, authority: authorityFor(root), authorityHome: home })).rejects.toThrow('source is invalid');
   }, 30_000);
 
   test('review projections preserve semantic subject but require fresh full-tree execution', async () => {
-    const { root, home } = makeFixture();
-    const receipt = await externalPass(root, home);
+    const { root, home, receipt } = await acceptedFixture();
     const reviewPath = join(root, 'tasks', 'reviews', 'demo.review.md');
     writeFileSync(reviewPath, [
       '# Review',
@@ -472,8 +586,7 @@ describe('AcceptanceReceipt', () => {
   }, 30_000);
 
   test('projection overwrites review-binding headers from the receipt for every disposition', async () => {
-    const { root, home } = makeFixture();
-    const receipt = await externalPass(root, home);
+    const { root, home, receipt } = await acceptedFixture();
     const reviewPath = join(root, 'tasks', 'reviews', 'demo.review.md');
     const header = (status: string, recommendation: string, subject: string, target: string): string => [
       '# Task Review: demo',
@@ -543,7 +656,7 @@ describe('AcceptanceReceipt', () => {
     }
   }, 30_000);
 
-  test('rejects a self-consistent forged Change Assessment and invalidates a receipt when a disagreement overlay changes canonical evidence', async () => {
+  test('rejects a self-consistent forged Change Assessment', async () => {
     const { root, home } = makeFixture();
     const subject = buildReviewSubject(root, { targetRef: 'main' });
     expect(subject.status).toBe('ok');
@@ -559,20 +672,30 @@ describe('AcceptanceReceipt', () => {
     expect(forgedAssessment.assessment_sha256).not.toBe(actual.assessment_sha256);
     replaceChangeAssessment(root, changeAssessmentEnvelope(forgedAssessment, buildReviewSelectionPacket(forgedAssessment)));
     await expect(externalPass(root, home)).rejects.toThrow('does not match current base assessment');
+  }, 30_000);
 
-    writePassingChecks(root);
-    const baseReceipt = await externalPass(root, home);
+  function applyFixtureDisagreementOverlay(root: string, review_subject_sha256: string, target_revision: string) {
     const checks = JSON.parse(readFileSync(join(root, '.ai/harness/checks/change-assessment.latest.json'), 'utf-8')) as {
       assessment: unknown; selection_packet: Parameters<typeof applyReviewerDisagreement>[0];
     };
     const overlay = applyReviewerDisagreement(checks.selection_packet, {
-      review_subject_sha256: subject.review_subject_sha256,
-      target_revision: subject.target_rev,
+      review_subject_sha256,
+      target_revision,
       paths: ['feature.txt'],
       summary: 'independent reviewer requires targeted human review',
     });
     replaceChangeAssessment(root, changeAssessmentEnvelope(checks.assessment, overlay));
+  }
+
+  test('invalidates a receipt when a disagreement overlay changes canonical evidence', async () => {
+    const { root, home, receipt: baseReceipt } = await acceptedFixture();
+    applyFixtureDisagreementOverlay(root, baseReceipt.subject_sha256, baseReceipt.target_revision);
     await expect(verifyAcceptance({ root, authority: authorityFor(root), authorityHome: home })).rejects.toThrow('verification evidence is stale');
+  }, 30_000);
+
+  test('records and verifies acceptance after a disagreement overlay changes canonical evidence', async () => {
+    const { root, home, receipt: baseReceipt } = await acceptedFixture();
+    applyFixtureDisagreementOverlay(root, baseReceipt.subject_sha256, baseReceipt.target_revision);
     const overlayReceipt = await externalPass(root, home);
     expect(overlayReceipt.verification_evidence_sha256).not.toBe(baseReceipt.verification_evidence_sha256);
     expect((await verifyAcceptance({ root, authority: authorityFor(root), authorityHome: home })).verification_evidence_sha256)
@@ -622,18 +745,7 @@ describe('AcceptanceReceipt', () => {
   }, 30_000);
 
   test('reuses one owner grant after semantic correction while every receipt stays exact', async () => {
-    const { root, home } = makeFixture();
-    const grant = recordFixtureUserWaiverGrant({
-      root, authority: authorityFor(root),
-      authorityHome: home,
-      actor: 'kito',
-      summary: 'one bounded owner decision',
-    });
-    const first = await recordUserWaiverAcceptance({
-      root, authority: authorityFor(root),
-      authorityHome: home,
-      verification: '.ai/harness/runs/acceptance.report.json',
-    });
+    const { root, home, grant, receipt: first } = await waivedFixture();
 
     writeFileSync(join(root, 'feature.txt'), 'corrective semantic change\n');
     await expect(verifyAcceptance({ root, authority: authorityFor(root), authorityHome: home })).rejects.toThrow('semantic subject is stale');
@@ -666,30 +778,20 @@ describe('AcceptanceReceipt', () => {
     expect(() => verifyUserWaiverGrant({ root: goalChanged.root, authorityHome: goalChanged.home, authority: authorityFor(goalChanged.root) })).toThrow('goal_or_actor_changed');
   }, 30_000);
 
-  test('revocation invalidates a user-waiver receipt and external pass never binds a grant', async () => {
-    const waived = makeFixture();
-    recordFixtureUserWaiverGrant({
-      root: waived.root, authority: authorityFor(waived.root),
-      authorityHome: waived.home,
-      actor: 'kito',
-      summary: 'revocable decision',
-    });
-    await recordUserWaiverAcceptance({
-      root: waived.root, authority: authorityFor(waived.root),
-      authorityHome: waived.home,
-      verification: '.ai/harness/runs/acceptance.report.json',
-    });
-    revokeUserWaiverGrant({ root: waived.root, authorityHome: waived.home });
-    await expect(verifyAcceptance({ root: waived.root, authority: authorityFor(waived.root), authorityHome: waived.home })).rejects.toThrow('UserWaiverGrant is missing');
+  test('revocation invalidates a user-waiver receipt', async () => {
+    const { root, home } = await waivedFixture();
+    revokeUserWaiverGrant({ root, authorityHome: home });
+    await expect(verifyAcceptance({ root, authority: authorityFor(root), authorityHome: home })).rejects.toThrow('UserWaiverGrant is missing');
+  }, 30_000);
 
+  test('external pass never binds a user-waiver grant', async () => {
     const external = makeFixture();
     const externalReceipt = await externalPass(external.root, external.home);
     expect(externalReceipt.waiver_grant_sha256).toBeNull();
   }, 30_000);
 
   test('archived authoring text cannot replace a revoked protected approval', async () => {
-    const { root, home } = makeFixture();
-    await externalPass(root, home);
+    const { root, home } = await acceptedFixture();
     const fixture = admissions.get(root)!;
     mkdirSync(join(root, 'tasks/archive'), { recursive: true });
     writeFileSync(join(root, 'tasks/archive/demo.md'), readFileSync(join(root, 'tasks/contracts/demo.contract.md')));
@@ -698,8 +800,7 @@ describe('AcceptanceReceipt', () => {
   }, 30_000);
 
   test('historical acceptance stays bound to its recorded target through unrelated and overlapping target movement', async () => {
-    const { root, home } = makeFixture();
-    await externalPass(root, home);
+    const { root, home } = await acceptedFixture();
     git(root, 'checkout', 'main');
     writeFileSync(join(root, 'other.txt'), 'unrelated target change\n');
     commit(root, 'advance target without overlap');
@@ -721,18 +822,18 @@ describe('AcceptanceReceipt', () => {
 // Domain integration reuses this file's real acceptanceContext/Verification Plan fixture.
 // Only provider/task-agent effects are deterministic; this is a fixture opinion, not model evidence.
 const reviewRepositoryTemplate = fixtureTemplate(() => {
-  const fixture = makeFixture();
-  writeFileSync(join(fixture.root, '.gitignore'), '.ai/harness/checks/\n.ai/harness/runs/\n.ai/harness/evidence/\n');
-  git(fixture.root, 'worktree', 'add', '-qb', 'fixture-reviewer', join(fixture.home, 'reviewer'));
-  writePassingChecks(fixture.root);
-  return { ...fixture, admissionFixture: admissions.get(fixture.root)! };
+  const base = buildBaseFixture('allowed', {});
+  writeFileSync(join(base.root, '.gitignore'), '.ai/harness/checks/\n.ai/harness/runs/\n.ai/harness/evidence/\n');
+  git(base.root, 'worktree', 'add', '-qb', 'fixture-reviewer', join(base.home, 'reviewer'));
+  writePassingChecks(base.root);
+  return base;
 }, fixture => [fixture.root, fixture.home]);
 afterAll(() => reviewRepositoryTemplate.dispose());
 
 function reviewFixture() {
   const { admissionFixture, ...fixture } = reviewRepositoryTemplate.materialize();
   tempDirs.push(fixture.root, fixture.home);
-  admissions.set(fixture.root, { ...admissionFixture, source: { ...admissionFixture.source } });
+  admissions.set(fixture.root, cloneAdmissionFixture(admissionFixture));
   const endpointHome = realpathSync(mkdtempSync('/tmp/as-')); tempDirs.push(endpointHome);
 
   const reviewerRepo = join(fixture.home, 'reviewer');
@@ -860,11 +961,15 @@ darwinTest('generic review allows explicit same-harness and only preflight-missi
   expect((await closeReview(failed.root, failed.options.authority, true, failed.home, effects)).status).toBe('closed');
 }, 120_000);
 
-darwinTest('generic review unknown owner, explicit missing provider and timeout fail closed without history acceptance', async () => {
+darwinTest('generic review unknown owner and explicit missing provider fail closed without sending', async () => {
   const f = reviewFixture();
   await expect(runReviewRound(f.options, { ...f.effects, owner: () => null })).rejects.toThrow('owner_unknown');
   expect(f.sent()).toBe(0);
   await expect(runReviewRound({ ...f.options, harness: 'claude' }, { ...f.effects, installation: async () => ({ kind: 'not_found' }) })).rejects.toThrow('executable_missing');
+});
+
+darwinTest('generic review missing result after observed turn fails closed without history acceptance', async () => {
+  const f = reviewFixture();
   // The fixture host has observed the turn, and no Result exists.
   await expect(runReviewRound({ ...f.options, timeoutMs: 1 }, { ...f.effects, collect: async () => null })).rejects.toThrow('review_result_missing');
   const { dir } = reviewLocation(f.root, f.options.authority);
@@ -872,6 +977,9 @@ darwinTest('generic review unknown owner, explicit missing provider and timeout 
   await expect(runReviewRound(f.options, f.effects)).rejects.toThrow('ambiguous_round');
   expect(f.sent()).toBe(1);
   expect((await closeReview(f.root, f.options.authority, true, f.home, f.effects)).status).toBe('closed');
+});
+
+darwinTest('generic review timeout without observed turn fails closed without history acceptance', async () => {
   // No observed turn: the round waits and ends at the deadline.
   const pending = reviewFixture();
   await expect(runReviewRound({ ...pending.options, timeoutMs: 1 }, pendingTurnEffects(pending, async () => null))).rejects.toThrow('review_round_timeout');
@@ -1046,9 +1154,7 @@ test('semantic admission retains scope and required benchmark refusal', async ()
 }, 30000);
 
 test('synchronous binding inspection rejects missing observations and revoked waivers', async () => {
-  const { root, home } = makeFixture();
-  recordFixtureUserWaiverGrant({ root, authority: authorityFor(root), authorityHome: home, actor: 'kito', summary: 'Bound waiver.' });
-  const receipt = await recordUserWaiverAcceptance({ root, authority: authorityFor(root), authorityHome: home, verification: '.ai/harness/runs/acceptance.report.json' });
+  const { root, home, receipt } = await waivedFixture();
   const subject = buildReviewSubject(root, { targetRef: 'main' });
   const report = evaluateAdmittedVerification({ repoRoot: root, authority: authorityFor(root) });
   const evidence = inspectAcceptanceEvidence({ root, authority: authorityFor(root), report: materializeVerificationExecutionReport(report), subject, current: true });
@@ -1090,8 +1196,7 @@ test('benchmark applicability refuses inline overwrite and anchored scalar forms
 
 
 test('external acceptance and current inspection survive HEAD-only provenance changes', async () => {
-  const { root, home } = makeFixture();
-  const receipt = await externalPass(root, home);
+  const { root, home, receipt } = await acceptedFixture();
   const oldHead = git(root, 'rev-parse', 'HEAD');
   git(root, 'commit', '--allow-empty', '-m', 'provenance only');
   expect(git(root, 'rev-parse', 'HEAD')).not.toBe(oldHead);
@@ -1245,7 +1350,9 @@ test('protocol 4 acceptance record durably stores check failures and projects th
     disposition: 'external_pass' as const, reviewer: 'Claude', source: 'generic-review', actor: null,
     summary: 'candidate accepted with recorded check failures', findings: [], failures,
   };
-  const receipt = await recordFixtureAcceptance(input);
+  // Repository, admission and verification evidence stay unchanged across both record calls.
+  const reviewResult = await fixtureReviewResult(input);
+  const receipt = await recordFixtureAcceptance({ ...input, reviewResult });
   expect(receipt.failures).toEqual(failures);
   expect(receipt.failures.map((failure) => failure.observed_result)).toEqual(['failed_then_passed', 'failed']);
 
@@ -1256,7 +1363,10 @@ test('protocol 4 acceptance record durably stores check failures and projects th
   expect((await verifyAcceptance({ root, authority: authorityFor(root), authorityHome: home })).failures).toEqual(failures);
 
   // The failure array extends the record body; protocol 4 identity fields do not move.
-  const plain = await recordFixtureAcceptance({ ...input, summary: 'same candidate without check failures', failures: [] });
+  const plainSummary = 'same candidate without check failures';
+  const plain = await recordFixtureAcceptance({
+    ...input, summary: plainSummary, failures: [], reviewResult: { ...reviewResult, summary: plainSummary },
+  });
   for (const field of ['protocol', 'kind', 'repository_root', 'campaign_sha256', 'admission_sha256', 'grant_sha256',
     'goal_sha256', 'verification_file', 'verification_evidence_sha256', 'benchmark_evidence_sha256',
     'subject_sha256', 'subject_scope', 'target_ref', 'target_revision', 'reviewed_paths'] as const) {
@@ -1318,7 +1428,9 @@ test('the record path reads required-check coverage from the bound PR readiness'
       summary: 'candidate accepted with recorded coverage evidence', findings: [], failures: [],
       pull_request: { repository: REPOSITORY, provider_repository_id: REPOSITORY_ID, pr_number: PR, expected_base_sha: base },
     };
-    const receipt = await recordFixtureAcceptance(input);
+    // Repository, admission and verification evidence stay unchanged across these record checks.
+    const reviewResult = await fixtureReviewResult(input);
+    const receipt = await recordFixtureAcceptance({ ...input, reviewResult });
     expect(receipt.required_check_coverage?.head_sha).toBe(head);
     expect(receipt.required_check_coverage?.base_sha).toBe(target);
     expect(receipt.required_check_coverage?.protected_paths).toEqual(['api-surface/entries.json']);
@@ -1332,18 +1444,18 @@ test('the record path reads required-check coverage from the bound PR readiness'
       .toEqual(receipt.required_check_coverage);
 
     // An active block without a PR selection fails closed instead of recording null.
-    await expect(recordFixtureAcceptance({ ...input, pull_request: undefined, summary: 'no selection' }))
+    await expect(recordFixtureAcceptance({ ...input, pull_request: undefined, summary: 'no selection', reviewResult: { ...reviewResult, summary: 'no selection' } }))
       .rejects.toThrow('an active required-check coverage policy requires an explicit pull request selection');
 
     // A base that is not the reviewed target is refused, not recorded.
-    await expect(recordFixtureAcceptance({ ...input, summary: 'wrong base',
+    await expect(recordFixtureAcceptance({ ...input, summary: 'wrong base', reviewResult: { ...reviewResult, summary: 'wrong base' },
       pull_request: { ...input.pull_request, expected_base_sha: 'c'.repeat(40) } }))
       .rejects.toThrow('the pull request base is not the reviewed target revision');
 
     // A head that moved after the reviewed head is refused.
     const restoreMoved = installCoverageProvider('d'.repeat(40), base);
     try {
-      await expect(recordFixtureAcceptance({ ...input, summary: 'moved head' }))
+      await expect(recordFixtureAcceptance({ ...input, summary: 'moved head', reviewResult: { ...reviewResult, summary: 'moved head' } }))
         .rejects.toThrow('required-check coverage does not bind the reviewed head');
     } finally { restoreMoved(); }
 
