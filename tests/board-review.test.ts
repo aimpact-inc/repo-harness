@@ -7,7 +7,7 @@ import { parseReviewPacket, planReview, reviewPacket, type ReviewDecisionV1, typ
 import { executeReview, matchingWorkerTerminals, withReviewLock, type ReviewPorts } from '../src/effects/board/review';
 import { AGY_REVIEW_LAUNCH_ENV, AGY_REVIEW_LAUNCH_LINE, AGY_REVIEW_PROMPT_OPTION } from '../src/effects/board/agy-review-session';
 import { effectiveGatekeeper, seatAccountQuotas } from '../src/core/board/seat-routing';
-import { HerdrCoreError, RH_LABEL, seatLoginShell, type HerdrAppTab, type HerdrSeatPlacement } from '../src/effects/terminal/herdr-core';
+import { HerdrCoreError, RH_LABEL, seatLoginShell, type HcTerminal, type HerdrAppTab, type HerdrSeatPlacement } from '../src/effects/terminal/herdr-core';
 import type { BoardPullRequestV1, BoardSeatTerminalReadV1, BoardV1 } from '../src/core/board/board';
 import type { BoardCommentPageV1, BoardCommentV1, BoardPullRequestReadV1 } from '../src/core/board/source';
 import { parseAcceptanceRecord, renderAcceptanceDispositionComment } from '../src/core/board/protocol-comments';
@@ -771,4 +771,117 @@ console.log(JSON.stringify({ address, state: 'live', turn: 0, labels }));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('executeReview checks Pi review startup after placement: fails closed on early exit, keeps marker, and continues on started or unknown (#3759)', async () => {
+  const labels = { [RH_LABEL.repository]: '1', [RH_LABEL.seat]: 'gatekeeper', [RH_LABEL.pr]: '1' };
+  const mkTerm = (overrides: Partial<HcTerminal> = {}): HcTerminal => ({
+    address: 't9', name: null, state: 'live', turn: 0, status: null, pid: 100, reason: null,
+    labels, foreground: { pid: 101, name: 'zsh', argv: ['/bin/zsh', '-li'], cwd: '/tmp/w' },
+    ...overrides,
+  });
+  const withClock = (reads: readonly (() => HcTerminal)[]) => {
+    let clock = 0;
+    let calls = 0;
+    const waits: number[] = [];
+    return {
+      get calls() { return calls; },
+      get waits() { return waits; },
+      piStartup: {
+        now: () => clock,
+        wait: async (ms: number) => { waits.push(ms); clock += ms; },
+        readTerminal: () => {
+          const fn = reads[Math.min(calls, reads.length - 1)]!;
+          calls += 1;
+          return fn();
+        },
+      },
+    };
+  };
+
+  // Early exit (zsh -li, finished, and unowned -> zsh -li): throws launch_failed, keeps marker, emits no started event, hides secret model and packet text.
+  const secretModel = 'custom-provider/sk-review-secret-9999';
+  const piFallbackGatekeeper: SeatRouteV1 = {
+    id: 'gatekeeper-fallback',
+    seat: { ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: 'pi', model: secretModel },
+    line: 'gatekeeper: gatekeeper-fallback',
+  };
+  for (const [reads, gatekeeper, expectedField] of [
+    [[() => mkTerm()], GATEKEEPER, 'seats.gatekeeper.model'],
+    [[() => mkTerm({ state: 'finished', foreground: null, reason: 'exited' })], GATEKEEPER, 'seats.gatekeeper.model'],
+    [[() => { throw new HerdrCoreError('hc', 'unowned'); }, () => mkTerm()], piFallbackGatekeeper, 'seats.gatekeeper-fallback.model'],
+  ] as const) {
+    const check = withClock(reads);
+    const events: string[] = [];
+    const p = ports({
+      launch: async seat => ({ argv: [seat], tab: seat, runtime: 'pi' }),
+      placePane: () => ({ tab: 'tb1', terminal: 't9' }),
+      piStartup: check.piStartup,
+    });
+    const error = await executeReview(high, { ...context, gatekeeper, observe: ({ kind }) => events.push(kind) }, p).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(Error);
+    const message = (error as Error).message;
+    expect(message).toContain('launch_failed for the gatekeeper of PR #1');
+    expect(message).toContain('t9');
+    expect(message).toContain(expectedField);
+    expect(message).toContain('hc read t9');
+    expect(message).toContain('close the pane');
+    expect(message).toContain('release the claim or marker if there is one');
+    expect(message).not.toContain(secretModel);
+    expect(message).not.toContain('sk-review-secret');
+    expect(message).not.toContain('RECEIPT-JSON');
+    expect(p.comments).toHaveLength(1);
+    expect(events).toEqual([]);
+  }
+
+  // status.app=pi succeeds with zero wait; first shell without seat label then status.app=pi succeeds.
+  const startedCheck = withClock([() => mkTerm({ status: { state: 'idle', app: 'pi' } })]);
+  const startedPorts = ports({
+    launch: async seat => ({ argv: [seat], tab: seat, runtime: 'pi' }),
+    placePane: () => ({ tab: 'tb1', terminal: 't9' }),
+    piStartup: startedCheck.piStartup,
+  });
+  expect(await executeReview(high, context, startedPorts)).toMatchObject({ started: [{ pr: 1, seat: 'gatekeeper' }] });
+  expect([startedCheck.calls, startedCheck.waits]).toEqual([1, []]);
+
+  const firstShellCheck = withClock([
+    () => { throw new HerdrCoreError('hc', 'unowned'); },
+    () => mkTerm({ labels: { [RH_LABEL.role]: 'task-session' } }),
+    () => mkTerm({ status: { state: 'working', app: 'pi' } }),
+  ]);
+  const firstShellPorts = ports({
+    launch: async seat => ({ argv: [seat], tab: seat, runtime: 'pi' }),
+    placePane: () => ({ tab: 'tb1', terminal: 't9' }),
+    piStartup: firstShellCheck.piStartup,
+  });
+  expect(await executeReview(high, context, firstShellPorts)).toMatchObject({ started: [{ pr: 1, seat: 'gatekeeper' }] });
+  expect(firstShellCheck.calls).toBe(3);
+
+  // Unknown outcomes (unowned until limit, zsh -lic, wrong PR label, other hc error, remote address) continue as on main.
+  for (const [reads, placement, expectZeroCalls] of [
+    [[() => { throw new HerdrCoreError('hc', 'unowned'); }], { tab: 'tb1', terminal: 't9' }, false],
+    [[() => mkTerm({ foreground: { pid: 101, name: 'zsh', argv: ['/bin/zsh', '-lic', 'pi'], cwd: '/tmp/w' } })], { tab: 'tb1', terminal: 't9' }, false],
+    [[() => mkTerm({ labels: { [RH_LABEL.repository]: '1', [RH_LABEL.seat]: 'gatekeeper', [RH_LABEL.pr]: '999' } })], { tab: 'tb1', terminal: 't9' }, false],
+    [[() => { throw new HerdrCoreError('hc', 'timeout'); }], { tab: 'tb1', terminal: 't9' }, false],
+    [[() => mkTerm()], { tab: 'tb1', terminal: 'remote/t9' }, true],
+  ] as const) {
+    const check = withClock(reads);
+    const p = ports({
+      launch: async seat => ({ argv: [seat], tab: seat, runtime: 'pi' }),
+      placePane: () => placement,
+      piStartup: check.piStartup,
+    });
+    expect(await executeReview(high, context, p)).toMatchObject({ started: [{ pr: 1, seat: 'gatekeeper' }] });
+    if (expectZeroCalls) expect(check.calls).toBe(0);
+  }
+
+  // Non-Pi runtime skips the check completely.
+  const nonPiCheck = withClock([() => mkTerm()]);
+  const nonPiPorts = ports({
+    launch: async seat => ({ argv: [seat], tab: seat, runtime: 'codex' }),
+    placePane: () => ({ tab: 'tb1', terminal: 't9' }),
+    piStartup: nonPiCheck.piStartup,
+  });
+  expect(await executeReview(high, context, nonPiPorts)).toMatchObject({ started: [{ pr: 1, seat: 'gatekeeper' }] });
+  expect(nonPiCheck.calls).toBe(0);
 });

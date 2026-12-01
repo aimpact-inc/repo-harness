@@ -1,4 +1,5 @@
 import { DispatchError, planDispatch, type DispatchDecisionV1, type DispatchPlanV1 } from '../../core/board/dispatch';
+import { piSeatStartupFailedMessage } from '../../core/board/pi-seat-startup';
 import type { BoardHostPortsV1 } from '../../core/board/board';
 import { disabledAgySeat, effectiveSeatConfig, seatAccountQuotas, shownModel } from '../../core/board/seat-routing';
 import { seatModelBlock } from '../../core/board/seat-pool';
@@ -12,6 +13,7 @@ import {
 } from '../terminal/herdr-core';
 import { runInternalHelper } from '../runtime/helper-runner';
 import { readQuotaReport } from './quota';
+import { waitForPiSeatStartup, type PiSeatStartupOptions } from './pi-seat-startup';
 import { collectSeatPoolProbes, magpieExtensionInstalled, readSeatsConfiguration } from './seats-configuration';
 import { BoardCollectError, readParent, readRepositoryId, runGhText, type BoardCollectInput } from './collect';
 
@@ -49,6 +51,8 @@ export interface DispatchPorts {
   /** Place one seat via `herdr-app do tab.new` or `hc run --keep --no-parent --cwd` tab adoption. */
   readonly placePane: (placement: HerdrSeatPlacement) => Record<string, unknown> | void;
   readonly launch: DispatchLaunch;
+  /** Optional post-placement Pi startup check overrides. */
+  readonly piStartup?: PiSeatStartupOptions;
 }
 
 export interface DispatchResultV1 {
@@ -158,6 +162,7 @@ export async function executeDispatch(plan: DispatchPlanV1, context: { readonly 
       throw error;
     }
     const task = packet(unit, worktree.path, claims.map(claim => claim.url));
+    let placed: Record<string, unknown> | void;
     try {
       const placement = buildHerdrSeatPlacement({
         space: context.space,
@@ -166,13 +171,29 @@ export async function executeDispatch(plan: DispatchPlanV1, context: { readonly 
         tabs,
         ...(launch.runtime === 'agy' ? { argv: [...launch.argv, '-i', task] } : { argv: launch.argv, task }),
       });
-      recordPendingTabPlacement(pendingByTab, placement, ports.placePane(placement));
+      placed = ports.placePane(placement);
+      recordPendingTabPlacement(pendingByTab, placement, placed);
     } catch (error) {
       if (error instanceof HerdrCoreError && HERDR_APP_NOT_SENT.has(error.reason)) {
         releaseClaims(ports, claims);
         throw error;
       }
       throw new DispatchError(`launch_unknown for ${issueList(unit)}: ${(error as Error).message}. The claims ${claims.map(claim => claim.url).join(' ')} stay; check hc ls for the tab before a retry`);
+    }
+    if (launch.runtime === 'pi') {
+      const startup = await waitForPiSeatStartup({
+        placement: placed,
+        expected: { repository: context.repositoryId, seat: lead.seat, issue: String(lead.issue) },
+      }, ports.piStartup);
+      if (startup.status === 'exited') {
+        throw new DispatchError(
+          `launch_failed for ${issueList(unit)}: ${piSeatStartupFailedMessage({
+            seat: lead.seat,
+            terminal: startup.terminal!,
+            keep: `The claims ${claims.map(claim => claim.url).join(' ')} stay.`,
+          })}`,
+        );
+      }
     }
     started.push(...unit.map((decision, index) => ({ issue: decision.issue, seat: decision.seat, worktree: worktree.path, claim_url: claims[index]!.url })));
   }
@@ -207,6 +228,7 @@ export async function runDispatch(input: DispatchInput): Promise<DispatchResultV
     listSpaceTabs: space => herdrAppSpaceTabs(space, { env }),
     placePane: placement => executeHerdrSeatPlacement(placement, { env }),
     launch: input.launch,
+    piStartup: { env },
   });
   return { plan, started };
 }

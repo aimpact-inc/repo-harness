@@ -1,5 +1,6 @@
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, unlinkSync, writeFileSync } from 'fs';
 import { basename } from 'path';
+import { isWaitingShellForeground } from '../../core/board/pi-seat-startup';
 import {
   RESET_SEATS, seatExitCommand, seatNoResetMessage, seatResetCommand, SEAT_RESET_RETRIES, handoffIdentity, seatResetClaimPath,
   seatResetLogPath, seatResetRequestPath, seatResetDirectory, seatResetRelaunchPath, seatResumePrompt, seatRewriteMessage,
@@ -27,12 +28,6 @@ export type SeatResetCode = 'handoff_path_invalid' | 'handoff_missing' | 'reques
   | 'seat_reset_runtime_unsupported' | 'seat_reset_destination_unavailable' | 'seat_reset_runtime_changed' | 'seat_reset_session_unconfirmed';
 
 const RESET_FOREGROUNDS: Readonly<Record<InteractiveResetHost, string>> = { claude: 'claude', pi: 'pi', antigravity: 'agy' };
-const WAITING_SHELLS: ReadonlySet<string> = new Set(['sh', 'zsh', 'bash', 'dash', 'ksh', 'ash']);
-const INTERACTIVE_SHELL_ARG = /^(?:-[il]+|--login|--interactive)$/u;
-
-function shellBasename(value: string): string {
-  return basename(value).replace(/^-/u, '');
-}
 
 /** True when the terminal returned to its root shell or a waiting interactive shell after the seat exited. */
 function isShellReady(terminal: HcTerminal, parentPid: number, agentPid: number): boolean {
@@ -40,10 +35,7 @@ function isShellReady(terminal: HcTerminal, parentPid: number, agentPid: number)
   if (foreground === null) return false;
   if (foreground.pid === parentPid) return true;
   if (foreground.pid === agentPid) return false;
-  const command = foreground.argv[0];
-  if (command === undefined) return false;
-  if (!WAITING_SHELLS.has(shellBasename(command)) || !WAITING_SHELLS.has(shellBasename(foreground.name))) return false;
-  return foreground.argv.slice(1).every(arg => INTERACTIVE_SHELL_ARG.test(arg));
+  return isWaitingShellForeground(foreground);
 }
 
 export class SeatResetError extends Error {

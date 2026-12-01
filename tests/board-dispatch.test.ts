@@ -5,7 +5,7 @@ import { delimiter, join } from 'node:path';
 import { DispatchError, bundleRouteClass, planDispatch, type DispatchPlanV1 } from '../src/core/board/dispatch';
 import { WORKER_AUTHORITY, executeDispatch, runDispatch, type DispatchPorts } from '../src/effects/board/dispatch';
 import { withSeatLine } from '../src/core/board/seat-line';
-import { HerdrCoreError, seatLoginShell, type HerdrAppTab, type HerdrSeatPlacement } from '../src/effects/terminal/herdr-core';
+import { HerdrCoreError, RH_LABEL, seatLoginShell, type HcTerminal, type HerdrAppTab, type HerdrSeatPlacement } from '../src/effects/terminal/herdr-core';
 import { classifyQuotaReading, decodeClaudeQuotaCapture } from '../src/core/board/quota';
 import { seatAccountQuotas, type SeatAccountQuotas } from '../src/core/board/seat-routing';
 import { emptySeatPoolProbe, seatModelBlock, type SeatPoolProbe } from '../src/core/board/seat-pool';
@@ -821,4 +821,112 @@ ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high', 'xhigh'] }], undefi
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+test('executeDispatch checks Pi worker startup after placement: fails closed on early exit, keeps claims, and continues on started or unknown (#3759)', async () => {
+  const labels = { [RH_LABEL.repository]: '9', [RH_LABEL.seat]: 'worker-opus', [RH_LABEL.issue]: '1' };
+  const mkTerm = (overrides: Partial<HcTerminal> = {}): HcTerminal => ({
+    address: 't9', name: null, state: 'live', turn: 0, status: null, pid: 100, reason: null,
+    labels, foreground: { pid: 101, name: 'zsh', argv: ['/bin/zsh', '-li'], cwd: '/tmp/wt-1' },
+    ...overrides,
+  });
+  const secretModel = 'custom-provider/sk-dispatch-secret-9999';
+  const withClock = (reads: readonly (() => HcTerminal)[]) => {
+    let clock = 0;
+    let calls = 0;
+    const waits: number[] = [];
+    return {
+      get calls() { return calls; },
+      get waits() { return waits; },
+      get elapsed() { return clock; },
+      piStartup: {
+        now: () => clock,
+        wait: async (ms: number) => { waits.push(ms); clock += ms; },
+        readTerminal: () => {
+          const fn = reads[Math.min(calls, reads.length - 1)]!;
+          calls += 1;
+          return fn();
+        },
+      },
+    };
+  };
+
+  // Early exit (zsh -li, finished, and unowned -> zsh -li): throws launch_failed, keeps claims, hides secret model and task text.
+  for (const reads of [
+    [() => mkTerm()],
+    [() => mkTerm({ state: 'finished', foreground: null, reason: 'exited' })],
+    [() => { throw new HerdrCoreError('hc', 'unowned'); }, () => mkTerm()],
+  ]) {
+    const check = withClock(reads);
+    const run = ports({
+      launch: async () => ({ argv: ['pi'], tab: '#1', runtime: 'pi' }),
+      placePane: () => ({ tab: 'tb1', terminal: 't9' }),
+      piStartup: check.piStartup,
+    });
+    const error = await executeDispatch(planOf(['route:important_deep']), { ...context, model: () => secretModel }, run.base).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(DispatchError);
+    const message = (error as Error).message;
+    expect(message).toContain('launch_failed for #1');
+    expect(message).toContain('worker-opus');
+    expect(message).toContain('t9');
+    expect(message).toContain('seats.worker-opus.model');
+    expect(message).toContain('hc read t9');
+    expect(message).toContain('close the pane');
+    expect(message).toContain('release the claim or marker if there is one');
+    expect(message).not.toContain(secretModel);
+    expect(message).not.toContain('sk-dispatch-secret');
+    expect(message).not.toContain('Work as the writer');
+    expect(run.calls.some(call => call.includes('released'))).toBe(false);
+  }
+
+  // status.app=pi succeeds with zero wait; first shell without seat label then status.app=pi succeeds.
+  const startedCheck = withClock([() => mkTerm({ status: { state: 'idle', app: 'pi' } })]);
+  const startedRun = ports({
+    launch: async () => ({ argv: ['pi'], tab: '#1', runtime: 'pi' }),
+    placePane: () => ({ tab: 'tb1', terminal: 't9' }),
+    piStartup: startedCheck.piStartup,
+  });
+  expect((await executeDispatch(planOf(['route:important_deep']), context, startedRun.base)).map(entry => entry.issue)).toEqual([1]);
+  expect([startedCheck.calls, startedCheck.waits]).toEqual([1, []]);
+
+  const firstShellCheck = withClock([
+    () => { throw new HerdrCoreError('hc', 'unowned'); },
+    () => mkTerm({ labels: { [RH_LABEL.role]: 'task-session' } }),
+    () => mkTerm({ status: { state: 'working', app: 'pi' } }),
+  ]);
+  const firstShellRun = ports({
+    launch: async () => ({ argv: ['pi'], tab: '#1', runtime: 'pi' }),
+    placePane: () => ({ tab: 'tb1', terminal: 't9' }),
+    piStartup: firstShellCheck.piStartup,
+  });
+  expect((await executeDispatch(planOf(['route:important_deep']), context, firstShellRun.base)).map(entry => entry.issue)).toEqual([1]);
+  expect(firstShellCheck.calls).toBe(3);
+
+  // Unknown outcomes (unowned until limit, zsh -lic, wrong labels, other hc error, remote address) continue as on main.
+  for (const [reads, placement, expectZeroCalls] of [
+    [[() => { throw new HerdrCoreError('hc', 'unowned'); }], { tab: 'tb1', terminal: 't9' }, false],
+    [[() => mkTerm({ foreground: { pid: 101, name: 'zsh', argv: ['/bin/zsh', '-lic', 'pi'], cwd: '/tmp/wt-1' } })], { tab: 'tb1', terminal: 't9' }, false],
+    [[() => mkTerm({ labels: { [RH_LABEL.repository]: '9', [RH_LABEL.seat]: 'worker-opus', [RH_LABEL.issue]: '999' } })], { tab: 'tb1', terminal: 't9' }, false],
+    [[() => { throw new HerdrCoreError('hc', 'failed', 1); }], { tab: 'tb1', terminal: 't9' }, false],
+    [[() => mkTerm()], { tab: 'tb1', terminal: 'remote/t9' }, true],
+  ] as const) {
+    const check = withClock(reads);
+    const run = ports({
+      launch: async () => ({ argv: ['pi'], tab: '#1', runtime: 'pi' }),
+      placePane: () => placement,
+      piStartup: check.piStartup,
+    });
+    expect((await executeDispatch(planOf(['route:important_deep']), context, run.base)).map(entry => entry.issue)).toEqual([1]);
+    if (expectZeroCalls) expect(check.calls).toBe(0);
+  }
+
+  // Non-Pi runtime skips the check completely.
+  const nonPiCheck = withClock([() => mkTerm()]);
+  const nonPiRun = ports({
+    launch: async () => ({ argv: ['claude'], tab: '#1', runtime: 'claude' }),
+    placePane: () => ({ tab: 'tb1', terminal: 't9' }),
+    piStartup: nonPiCheck.piStartup,
+  });
+  expect((await executeDispatch(planOf(['route:important_deep']), context, nonPiRun.base)).map(entry => entry.issue)).toEqual([1]);
+  expect(nonPiCheck.calls).toBe(0);
 });

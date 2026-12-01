@@ -2,7 +2,15 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
+import { repoHarnessRepoIdFor } from '../../src/effects/repo-registry';
+import { lifecycleIndexPath } from '../../src/effects/board/lifecycle-index';
+import { isWaitingShellForeground, PI_SEAT_STARTUP_TIMEOUT_MS } from '../../src/core/board/pi-seat-startup';
+import { waitForPiSeatStartup } from '../../src/effects/board/pi-seat-startup';
+import { HerdrCoreError, RH_LABEL, type HcTerminal } from '../../src/effects/terminal/herdr-core';
+import { seatTabLaunch } from '../../src/cli/commands/seats-launch';
+import { SeatProviderUnavailableError, seatResetLaunch } from '../../src/cli/commands/seats';
+import { commitAll, initGitRepo } from '../helpers/repo-fixture';
 import {
   AGY_QUOTA_UNAVAILABLE_REASON,
   buildQuotaReport,
@@ -1001,6 +1009,251 @@ describe('rh seats launch availability', () => {
     expect(result.status, result.stderr).toBe(0);
     expect(JSON.parse(readFileSync(tab, 'utf8')).argv).toContain('magpie');
     expect(existsSync(f.env.SEAT_POOL_LOG)).toBe(false);
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('rh seats launch Pi early exit check (#3759)', () => {
+  function setupLabeledPiFixture(options: {
+    readonly hcScript: string;
+    readonly placement?: Record<string, unknown>;
+    readonly config?: Record<string, unknown>;
+    readonly runtimes?: readonly string[];
+  }) {
+    const f = poolFixture(...(options.runtimes ?? ['pi']));
+    const repo = realpathSync(mkdtempSync(join(tmpdir(), 'quota-pi-repo-')));
+    fixtures.push(repo);
+    initGitRepo(repo);
+    writeFileSync(join(repo, 'README.md'), 'init\n');
+    commitAll(repo, 'init');
+    const at = '2026-12-01T00:00:00.000Z';
+    writeFileSync(join(f.home, '.repo-harness', 'registered-repos.json'), JSON.stringify({
+      version: 1, authorizationRevision: 0,
+      repos: [{ id: repoHarnessRepoIdFor(repo), path: repo, accessMode: 'read_only', source: 'manual', registeredAt: at, lastSeenAt: at, panePrefix: 'rh' }],
+    }));
+    if (options.config !== undefined) {
+      writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify(options.config));
+    }
+    const piExtDir = join(f.env.BUN_INSTALL, 'install', 'global', 'node_modules', 'repo-harness', 'src', 'pi');
+    mkdirSync(piExtDir, { recursive: true });
+    writeFileSync(join(piExtDir, 'extension.ts'), '');
+    mkdirSync(join(f.home, '.pi', 'agent', 'extensions'), { recursive: true });
+    writeFileSync(join(f.home, '.pi', 'agent', 'extensions', 'magpie.ts'), '');
+    const shell = join(f.home, 'shell');
+    writeFileSync(shell, "#!/bin/sh\nprintf '%s\\n' 'RESULT[a smile :)' 'then a span `echo INJECTED-BY-BACKTICK`]'\n", { mode: 0o755 });
+    writeFileSync(join(f.home, '.pi', 'agent', 'settings.json'), JSON.stringify({ shellPath: shell }));
+    const herdrLog = join(f.home, 'herdr.jsonl');
+    const placement = options.placement ?? { tab: 'tb1', terminal: 't9' };
+    writeFileSync(join(f.env.PATH, 'herdr-app'), `#!${process.execPath}
+const { appendFileSync } = require('node:fs');
+appendFileSync(${JSON.stringify(herdrLog)}, JSON.stringify(process.argv.slice(2)) + '\\n');
+if (process.argv[2] === 'ls') {
+  console.log(JSON.stringify({ spaces: [{ id: 'sp1', name: 'sp1', folder: null, active: true, tabs: [] }] }));
+  process.exit(0);
+}
+console.log(JSON.stringify(${JSON.stringify(placement)}));
+`, { mode: 0o755 });
+    const hcLog = join(f.home, 'hc.jsonl');
+    writeFileSync(join(f.env.PATH, 'hc'), `#!${process.execPath}
+const { appendFileSync } = require('node:fs');
+appendFileSync(${JSON.stringify(hcLog)}, JSON.stringify(process.argv.slice(2)) + '\\n');
+if (process.argv[2] === 'ls') {
+  console.log(JSON.stringify({ terminals: [] }));
+  process.exit(0);
+}
+${options.hcScript}
+`, { mode: 0o755 });
+    const env = { ...f.env, REPO_HARNESS_HOME: join(f.home, '.repo-harness'), PATH: [f.env.PATH, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter) };
+    const readLog = (path: string) => existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as string[]) : [];
+    const runLaunch = (args: string[]) => spawnSync(process.execPath, [CLI, 'seats', 'launch', ...args], { cwd: repo, env, encoding: 'utf8', timeout: 40_000 });
+    return { ...f, repo, env, hcLog, herdrLog, readLog, runLaunch };
+  }
+
+  test.each(['shell', 'finished'] as const)('labeled Pi seats launch fails closed with seat_startup_failed on %s, keeps pane open, writes no launch event and leaks no secret model', (mode) => {
+    const secretModel = 'custom-provider/sk-placeholder-secret-9999';
+    const f = setupLabeledPiFixture({
+      config: {
+        seats: DEFAULT_SEATS_CONFIG,
+        seat_overrides: {
+          gatekeeper: { runtime: 'pi', model: secretModel, effort: 'high', authorized_at: '2026-12-01T00:00:00.000Z', instruction: 'Test secret override' },
+        },
+      },
+      hcScript: `console.log(JSON.stringify(${JSON.stringify({
+        address: 't9', name: null, state: mode === 'finished' ? 'finished' : 'live', turn: 0, status: null, pid: 100, reason: mode === 'finished' ? 'exited' : null,
+        labels: { [RH_LABEL.repository]: '1', [RH_LABEL.seat]: 'gatekeeper', [RH_LABEL.pr]: '12' },
+        foreground: mode === 'finished' ? null : { pid: 101, name: 'zsh', argv: ['/bin/zsh', '-li'], cwd: '/tmp' },
+      })}));`,
+    });
+    const result = f.runLaunch(['gatekeeper', '--repository-id', '1', '--pr', '12', '--space', 'sp1', '--cwd', f.repo, '--task', 'Private task text', '--json']);
+    expect([result.status, result.stdout]).toEqual([1, '']);
+    const body = JSON.parse(result.stderr);
+    expect(body).toMatchObject({ ok: false, error: 'seat_startup_failed' });
+    expect(body.message).toContain('gatekeeper');
+    expect(body.message).toContain('t9');
+    expect(body.message).toContain('seats.gatekeeper.model');
+    expect(body.message).toContain('hc read t9');
+    expect(body.message).toContain('close the pane');
+    expect(body.message).toContain('release the claim or marker if there is one');
+    for (const leaked of [secretModel, 'custom-provider', 'sk-placeholder-secret', 'Private task text']) {
+      expect(result.stderr).not.toContain(leaked);
+    }
+    expect(existsSync(lifecycleIndexPath(1, f.env))).toBe(false);
+    expect(existsSync(f.env.SEAT_POOL_LOG)).toBe(false);
+    const hcSubcommands = f.readLog(f.hcLog).map(call => call[0]);
+    expect(hcSubcommands.filter(sub => sub === 'get')).toEqual(['get']);
+    expect(hcSubcommands.some(sub => ['kill', 'rm', 'send', 'read'].includes(sub!))).toBe(false);
+    expect(f.readLog(f.herdrLog).some(call => call[1] === 'pane.close')).toBe(false);
+  });
+
+  test('labeled Pi seats launch succeeds immediately on status.app=pi, and skips checks for unlabeled launches, non-Pi runtimes and existing-terminal reset', async () => {
+    const f = setupLabeledPiFixture({
+      runtimes: ['pi', 'claude'],
+      hcScript: `console.log(JSON.stringify(${JSON.stringify({
+        address: 't9', name: null, state: 'live', turn: 0, status: { state: 'idle', app: 'pi' }, pid: 100, reason: null,
+        labels: { [RH_LABEL.repository]: '1', [RH_LABEL.seat]: 'gatekeeper', [RH_LABEL.pr]: '12' },
+        foreground: { pid: 101, name: 'pi', argv: ['pi'], cwd: '/tmp' },
+      })}));`,
+    });
+    const piCalls = () => existsSync(f.env.SEAT_POOL_LOG)
+      ? readFileSync(f.env.SEAT_POOL_LOG, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as { id: string }).filter(entry => entry.id === 'pi')
+      : [];
+    const started = f.runLaunch(['gatekeeper', '--repository-id', '1', '--pr', '12', '--space', 'sp1', '--cwd', f.repo, '--task', 'Review PR', '--json']);
+    expect(started.status, started.stderr).toBe(0);
+    expect(JSON.parse(started.stdout)).toMatchObject({ ok: true, placement: { tab: 'tb1', terminal: 't9' } });
+    const startedHc = f.readLog(f.hcLog).map(call => call[0]);
+    expect(startedHc.filter(sub => sub === 'get')).toEqual(['get']);
+    expect(startedHc.some(sub => ['kill', 'rm', 'send', 'read'].includes(sub!))).toBe(false);
+    expect(existsSync(lifecycleIndexPath(1, f.env))).toBe(true);
+    expect(piCalls()).toEqual([]);
+
+    // Unlabeled Pi launch: no hc get check.
+    writeFileSync(f.hcLog, '');
+    const unlabeled = f.runLaunch(['worker', '--space', 'sp1', '--cwd', f.repo, '--task', 'No labels', '--json']);
+    expect(unlabeled.status, unlabeled.stderr).toBe(0);
+    expect(f.readLog(f.hcLog)).toEqual([]);
+
+    // Non-Pi labeled launch (reviewer defaults to claude): no hc get check (only reviewPreferredWorkers hc ls).
+    writeFileSync(f.hcLog, '');
+    const claudeLaunch = f.runLaunch(['reviewer', '--repository-id', '1', '--pr', '12', '--space', 'sp1', '--cwd', f.repo, '--task', 'Claude review', '--json']);
+    expect(claudeLaunch.status, claudeLaunch.stderr).toBe(0);
+    expect(f.readLog(f.hcLog).filter(call => call[0] === 'get')).toEqual([]);
+
+    // Reset in an existing terminal: no hc check and zero Pi calls.
+    writeFileSync(f.hcLog, '');
+    writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({
+      seats: { ...DEFAULT_SEATS_CONFIG, advisor: { ...DEFAULT_SEATS_CONFIG.advisor, runtime: 'pi', model: 'magpie/codex/gpt-6.2-sol', effort: 'high' } },
+    }));
+    const resetLaunch = await seatResetLaunch({ seat: 'advisor', repository: '1' }, f.env, f.repo, false);
+    expect(resetLaunch.runtime).toBe('pi');
+    expect(f.readLog(f.hcLog)).toEqual([]);
+    expect(piCalls()).toEqual([]);
+  });
+
+  test('waitForPiSeatStartup and seatTabLaunch handle unowned retries, first shell, -lic, wrong labels, hc errors, remote/missing addresses and 10 s limit with zero real wait', async () => {
+    const expected = { repository: '1', seat: 'gatekeeper', pr: '12' };
+    const matchingLabels = { [RH_LABEL.repository]: '1', [RH_LABEL.seat]: 'gatekeeper', [RH_LABEL.pr]: '12' };
+    const mkTerm = (overrides: Partial<HcTerminal> = {}): HcTerminal => ({
+      address: 't9', name: null, state: 'live', turn: 0, status: null, pid: 100, reason: null,
+      labels: matchingLabels, foreground: { pid: 101, name: 'zsh', argv: ['/bin/zsh', '-li'], cwd: '/tmp' },
+      ...overrides,
+    });
+    const runCheck = async (
+      reads: readonly (() => HcTerminal)[],
+      placement: Record<string, unknown> | undefined | null = { tab: 'tb1', terminal: 't9' },
+    ) => {
+      let clock = 0;
+      let calls = 0;
+      const waits: number[] = [];
+      const result = await waitForPiSeatStartup({ placement: placement === null ? undefined : placement, expected }, {
+        now: () => clock,
+        wait: async ms => { waits.push(ms); clock += ms; },
+        readTerminal: () => {
+          const fn = reads[Math.min(calls, reads.length - 1)]!;
+          calls += 1;
+          return fn();
+        },
+      });
+      return { result, calls, waits, elapsed: clock };
+    };
+
+    // Waiting-shell rule edge cases.
+    expect(isWaitingShellForeground({ name: 'zsh', argv: ['/bin/zsh', '-li'] })).toBe(true);
+    expect(isWaitingShellForeground({ name: '-sh', argv: ['-sh', '--login', '--interactive'] })).toBe(true);
+    expect(isWaitingShellForeground({ name: 'zsh', argv: ['/bin/zsh', '-lic', 'pi'] })).toBe(false);
+    expect(isWaitingShellForeground({ name: 'pi', argv: ['pi'] })).toBe(false);
+    expect(isWaitingShellForeground(null)).toBe(false);
+
+    // status.app=pi ends at once with zero wait.
+    const immediate = await runCheck([() => mkTerm({ status: { state: 'idle', app: 'pi' } })]);
+    expect(immediate).toEqual({ result: { status: 'started', terminal: 't9' }, calls: 1, waits: [], elapsed: 0 });
+
+    // First shell of tab.new with no seat label (unowned, then non-seat repo-harness label with zsh -li), then status.app=pi -> started.
+    const firstShell = await runCheck([
+      () => { throw new HerdrCoreError('hc', 'unowned'); },
+      () => mkTerm({ labels: { [RH_LABEL.role]: 'task-session' } }),
+      () => mkTerm({ status: { state: 'working', app: 'pi' } }),
+    ]);
+    expect(firstShell.result).toEqual({ status: 'started', terminal: 't9' });
+    expect(firstShell.calls).toBe(3);
+
+    // unowned first, then matching labels + null status + zsh -li -> exited.
+    const unownedThenExited = await runCheck([
+      () => { throw new HerdrCoreError('hc', 'unowned'); },
+      () => mkTerm(),
+    ]);
+    expect(unownedThenExited.result).toEqual({ status: 'exited', terminal: 't9' });
+    expect(unownedThenExited.calls).toBe(2);
+
+    // Finished terminal even with stale status.app=pi -> exited.
+    const finishedStale = await runCheck([() => mkTerm({ state: 'finished', status: { state: 'error', app: 'pi' }, foreground: null })]);
+    expect(finishedStale.result).toEqual({ status: 'exited', terminal: 't9' });
+
+    // unowned until limit, zsh -lic <cmd>, wrong labels -> unknown at exact 10 s limit.
+    for (const reader of [
+      () => { throw new HerdrCoreError('hc', 'unowned'); },
+      () => mkTerm({ foreground: { pid: 101, name: 'zsh', argv: ['/bin/zsh', '-lic', '"$@"; exec "$0" -li', '/bin/zsh', 'pi'], cwd: '/tmp' } }),
+      () => mkTerm({ labels: { [RH_LABEL.repository]: '1', [RH_LABEL.seat]: 'gatekeeper', [RH_LABEL.pr]: '99' } }),
+      () => mkTerm({ labels: { [RH_LABEL.repository]: '1', [RH_LABEL.seat]: 'worker', [RH_LABEL.pr]: '12' } }),
+    ]) {
+      const timedOut = await runCheck([reader]);
+      expect(timedOut.result).toEqual({ status: 'unknown', terminal: 't9' });
+      expect(timedOut.elapsed).toBe(PI_SEAT_STARTUP_TIMEOUT_MS);
+    }
+
+    // Non-unowned hc error -> unknown at once with zero wait.
+    const hcFailed = await runCheck([() => { throw new HerdrCoreError('hc', 'failed', 1); }]);
+    expect(hcFailed).toEqual({ result: { status: 'unknown', terminal: 't9' }, calls: 1, waits: [], elapsed: 0 });
+
+    // Missing or remote address -> unknown at once with zero reads and zero wait.
+    for (const badPlacement of [null, { tab: 'tb1' }, { tab: 'tb1', terminal: 'remote/t9' }]) {
+      const skipped = await runCheck([() => mkTerm()], badPlacement);
+      expect(skipped).toEqual({ result: { status: 'unknown', terminal: null }, calls: 0, waits: [], elapsed: 0 });
+    }
+
+    // seatTabLaunch with injected clock/wait: unowned until limit continues as on main; unowned then zsh -li throws seat_startup_failed.
+    const f = setupLabeledPiFixture({ hcScript: 'process.exit(99);' });
+    const providerUnavailable = (message: string) => new SeatProviderUnavailableError(message);
+    let clock = 0;
+    const continued = await seatTabLaunch('gatekeeper', { repositoryId: '1', pr: '12' }, { cwd: f.repo, task: 'Private task', space: 'sp1', focus: false }, providerUnavailable, f.env, {
+      now: () => clock,
+      wait: async ms => { clock += ms; },
+      readTerminal: () => { throw new HerdrCoreError('hc', 'unowned'); },
+    });
+    expect(continued.placement).toEqual({ tab: 'tb1', terminal: 't9' });
+    expect(clock).toBe(PI_SEAT_STARTUP_TIMEOUT_MS);
+
+    let step = 0;
+    clock = 0;
+    await expect(seatTabLaunch('gatekeeper', { repositoryId: '1', pr: '12' }, { cwd: f.repo, task: 'Private task', space: 'sp1', focus: false }, providerUnavailable, f.env, {
+      now: () => clock,
+      wait: async ms => { clock += ms; },
+      readTerminal: () => {
+        step += 1;
+        if (step === 1) throw new HerdrCoreError('hc', 'unowned');
+        return mkTerm();
+      },
+    })).rejects.toMatchObject({ code: 'seat_startup_failed', message: expect.stringContaining('seats.gatekeeper.model') });
+    expect(existsSync(f.env.SEAT_POOL_LOG)).toBe(false);
+    expect(f.readLog(f.hcLog).every(call => call[0] === 'ls')).toBe(true);
   });
 });
 

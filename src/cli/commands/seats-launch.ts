@@ -23,7 +23,9 @@ import { PiFleetRolesError, writePiFleetRoles } from '../../effects/board/pi-fle
 import { PiShellError, assertPiShell } from '../../effects/board/pi-shell';
 import { MANAGED_AGENTS } from '../../effects/terminal/task-role-profiles';
 import { CouncilConsultError } from '../../core/board/planner-consult';
+import { piSeatStartupFailedMessage } from '../../core/board/pi-seat-startup';
 import { seatModelBlock, seatPoolHint, seatRuntimeBlock } from '../../core/board/seat-pool';
+import { waitForPiSeatStartup, type PiSeatStartupOptions } from '../../effects/board/pi-seat-startup';
 import { collectSeatPoolProbes, magpieExtensionInstalled, SeatsConfigurationError } from '../../effects/board/seats-configuration';
 import { AntigravityHooksPathError } from '../../effects/host-config/gate';
 import { SeatsCommandError, checkOwnerException, panePrefix, seatId, seatLabels, selfLabelingArgv, type SeatLabelInput } from './seats-labels';
@@ -177,6 +179,7 @@ export async function seatTabLaunch(
   input: SeatTabInput,
   providerUnavailable: (message: string) => Error,
   env: NodeJS.ProcessEnv = process.env,
+  startupOptions?: PiSeatStartupOptions,
 ): Promise<{
   readonly launch: Omit<SeatLaunchResult, 'argv'> & { readonly argv?: readonly string[] }; readonly model: string | null;
   readonly modelField: string | null; readonly space: string; readonly placement: Record<string, unknown>;
@@ -200,6 +203,24 @@ export async function seatTabLaunch(
     ...(preferredTerminals === undefined ? {} : { preferredTerminals }),
     ...(agy ? { argv: [...launch.argv, '-i', input.task] } : { argv: launch.argv, task: input.task }),
   }, env, modelField, agy);
+  if (launch.runtime === 'pi' && labels.repositoryId !== undefined) {
+    const startup = await waitForPiSeatStartup({
+      placement,
+      expected: {
+        repository: labels.repositoryId,
+        seat: launch.seat,
+        ...(labels.issue === undefined ? {} : { issue: labels.issue }),
+        ...(labels.pr === undefined ? {} : { pr: labels.pr }),
+      },
+    }, { env, ...startupOptions });
+    if (startup.status === 'exited') {
+      throw new SeatsCommandError('seat_startup_failed', piSeatStartupFailedMessage({
+        seat: launch.seat,
+        modelSeat: effectiveId,
+        terminal: startup.terminal!,
+      }));
+    }
+  }
   const updatedLaunch = { ...launch, tab: tabName };
   const { argv: _argv, ...summary } = updatedLaunch;
   return { launch: modelField === null ? updatedLaunch : summary, model: modelField ?? effective.model, modelField, space, placement };

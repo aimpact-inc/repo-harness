@@ -3,6 +3,7 @@ import { mkdirSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { BoardSeatTerminalReadV1 } from '../../core/board/board';
 import { collectBoard, type BoardCollectInput, BoardCollectError, readRepositoryId, runGhText } from './collect';
+import { piSeatStartupFailedMessage } from '../../core/board/pi-seat-startup';
 import { planReview, reviewPacket, reviewPacketHeader, REVIEW_START_HEADER, REVIEW_START_STATUS_HEADER, type ReviewDecisionV1, type ReviewSeatStartV1 } from '../../core/board/review';
 import type { BoardCommentPageV1 } from '../../core/board/source';
 import { isWorkerSeat, type SeatConfigV1, type SeatId } from '../../core/board/seats-settings';
@@ -19,6 +20,7 @@ import { repoHarnessHome } from '../repo-harness-home';
 import { effectiveGatekeeper, seatAccountQuotas } from '../../core/board/seat-routing';
 import { readSeatsConfiguration } from './seats-configuration';
 import { readQuotaReport } from './quota';
+import { waitForPiSeatStartup, type PiSeatStartupOptions } from './pi-seat-startup';
 
 type StartDecision = Extract<ReviewDecisionV1, { action: 'start' }>;
 
@@ -59,6 +61,8 @@ export interface ReviewPorts {
   readonly placePane: (placement: HerdrSeatPlacement) => Record<string, unknown> | void;
   readonly launch: ReviewLaunch;
   readonly agy?: { readonly hc: string | null; readonly env: NodeJS.ProcessEnv };
+  /** Optional post-placement Pi startup check overrides. */
+  readonly piStartup?: PiSeatStartupOptions;
 }
 
 export interface WorkerTerminalLookupInput {
@@ -159,6 +163,7 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
     }
     const launches: Array<{
       readonly start: ReviewSeatStartV1;
+      readonly runtime: SeatConfigV1['runtime'];
       readonly argv: readonly string[];
       readonly task?: string;
       readonly baseTabName: string | null;
@@ -177,9 +182,9 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
         if (native === undefined) throw new BoardCollectError('agy review launches require the effective gatekeeper-fallback seat.');
         const { launchId, startup } = native;
         const nativeArgv = ['/usr/bin/env', `${AGY_REVIEW_LAUNCH_ENV}=${launchId}`, ...argv, AGY_REVIEW_PROMPT_OPTION, packet + AGY_REVIEW_LAUNCH_LINE + launchId];
-        launches.push({ start, argv: nativeArgv, baseTabName: tab, startup });
+        launches.push({ start, runtime, argv: nativeArgv, baseTabName: tab, startup });
       } else {
-        launches.push({ start, argv, task: packet, baseTabName: tab });
+        launches.push({ start, runtime, argv, task: packet, baseTabName: tab });
       }
     }
     const preferredTerminals = matchingWorkerTerminals({
@@ -188,12 +193,13 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
       pr: String(decision.pr),
       cwd: worktree.path,
     });
-    for (const { start, argv, task, baseTabName, startup } of launches) {
+    for (const { start, runtime, argv, task, baseTabName, startup } of launches) {
       // Read the current space layout before posting the marker so a failing `herdr-app ls` posts no orphaned marker,
       // and merge pending `hc.run` placements so a second seat in the same run counts the first before async adoption.
       const tabs = withPendingTabPlacements(ports.listSpaceTabs(context.space), pendingByTab);
       const markerUrl = ports.comment(decision.pr, markerBody(decision, start));
       const release = () => ports.comment(decision.pr, `${REVIEW_START_STATUS_HEADER}\nClaim: ${markerUrl}\nStatus: released`);
+      let placed: Record<string, unknown> | void;
       try {
         const placement = buildHerdrSeatPlacement({
           space: context.space,
@@ -204,13 +210,31 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
           tabs,
           preferredTerminals,
         });
-        recordPendingTabPlacement(pendingByTab, placement, ports.placePane(placement));
+        placed = ports.placePane(placement);
+        recordPendingTabPlacement(pendingByTab, placement, placed);
       } catch (error) {
         if (!(error instanceof HerdrCoreError) || HERDR_APP_NOT_SENT.has(error.reason)) {
           release();
           throw error;
         }
         throw new BoardCollectError(`launch_unknown for the ${start.seat} of PR #${decision.pr}: ${error.message}. The marker ${markerUrl} stays; check hc ls for the tab before a retry`);
+      }
+      if (runtime === 'pi') {
+        const piStartup = await waitForPiSeatStartup({
+          placement: placed,
+          expected: { repository: context.repositoryId, seat: start.seat, pr: String(decision.pr) },
+        }, ports.piStartup);
+        if (piStartup.status === 'exited') {
+          const modelSeat = start.seat === 'gatekeeper' && context.gatekeeper.id !== null ? context.gatekeeper.id : start.seat;
+          throw new BoardCollectError(
+            `launch_failed for the ${start.seat} of PR #${decision.pr}: ${piSeatStartupFailedMessage({
+              seat: start.seat,
+              modelSeat,
+              terminal: piStartup.terminal!,
+              keep: `The marker ${markerUrl} stays.`,
+            })}`,
+          );
+        }
       }
       if (startup !== undefined) {
         const binding = await waitForAgyReviewBinding(startup);
@@ -273,6 +297,7 @@ export async function runReview(input: ReviewInput): Promise<ReviewResultV1> {
       placePane: placement => executeHerdrSeatPlacement(placement),
       agy: { hc: Bun.which('hc'), env: process.env },
       launch: input.launch,
+      piStartup: { env: process.env },
     }) };
   });
   if (result === null) throw new BoardCollectError('another board review run holds the lock of this repository; nothing was started');
