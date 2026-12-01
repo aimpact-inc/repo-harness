@@ -763,7 +763,7 @@ test('CLI rh autopilot start|stop|status handles cadence, stop reason, JSON/text
     stop_reason: 'manual check',
   });
 
-  // Single formatter check: single line, repo/parents/plan path, 4 parts, [rh-notice] advisor-plan <repoId> <path>, OFF omits auto-pilot targets.
+  // Single formatter check: single line, repo/parents/plan path, 4 parts, file and inline delivery forms, OFF omits auto-pilot targets.
   const offMsg = formatAdvisorTimerTickMessage({
     repository_id: 42,
     repository: 'aimpact-inc/repo-harness',
@@ -774,7 +774,10 @@ test('CLI rh autopilot start|stop|status handles cadence, stop reason, JSON/text
   expect(offMsg).not.toContain('\n');
   expect(offMsg).toContain('parents=none');
   expect(offMsg).toContain('repo-harness.repository=42');
+  expect(offMsg).toContain('with `edit`, write the plan to /tmp/repo-harness-advisor/plans/42-20261127-1300.md');
   expect(offMsg).toContain('[rh-notice] advisor-plan 42 /tmp/repo-harness-advisor/plans/42-20261127-1300.md');
+  expect(offMsg).toContain('without `edit`, write no file');
+  expect(offMsg).toContain('[rh-notice] advisor-plan 42 inline');
   expect(offMsg).toContain('Ready to dispatch');
   expect(offMsg).toContain('owner approval needed');
   expect(offMsg).toContain('Blocked');
@@ -797,7 +800,10 @@ test('CLI rh autopilot start|stop|status handles cadence, stop reason, JSON/text
   expect(onMsg).toContain('cadence=45m');
   expect(onMsg).toContain('target_workers=5');
   expect(onMsg).toContain('council default max 1');
+  expect(onMsg).toContain('with `edit`, write the plan to /tmp/repo-harness-advisor/plans/42-20261127-1300.md');
   expect(onMsg).toContain('[rh-notice] advisor-plan 42 /tmp/repo-harness-advisor/plans/42-20261127-1300.md');
+  expect(onMsg).toContain('without `edit`, write no file');
+  expect(onMsg).toContain('[rh-notice] advisor-plan 42 inline');
 });
 
 test('failed board parents, quota, or state read does not stop the advisor timer, sleeps boundedly, sends nothing, and a later good read sends (#3762)', async () => {

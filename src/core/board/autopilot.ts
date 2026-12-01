@@ -296,7 +296,8 @@ export function nextAdvisorTickAtMs(state: AutopilotStateV1, lastSentAtMs: numbe
 /**
  * Single-line timer trigger sent to the label-resolved live advisor terminal.
  * Names the repository, open parents (or "none") and plan path, requires the four plan parts
- * and the `[rh-notice] advisor-plan <repository id> <path>` notice to the live orchestrator,
+ * and delivery to the live orchestrator (`[rh-notice] advisor-plan <repository id> <path>` with `edit`,
+ * or `[rh-notice] advisor-plan <repository id> inline` with the full plan without `edit`),
  * and emits auto-pilot targets and council limits only while auto-pilot is on.
  */
 export function formatAdvisorTimerTickMessage(input: {
@@ -315,13 +316,15 @@ export function formatAdvisorTimerTickMessage(input: {
     ? `[rh-autopilot] tick repository=${input.repository} (${input.repository_id}) parents=${openParents} cadence=${cadence}m target_workers=${input.state.target_parallel_workers} target_ci=${input.state.target_parallel_ci}: `
     : `[rh-advisor-timer] tick repository=${input.repository} (${input.repository_id}) parents=${openParents} cadence=${cadence}m: `;
   const body = `Read open issues (batch parents and standalone open issues), open PRs, CI/review state, \`rh quota\`, read-only archctx refactor recommendations, and parked items. `
-    + `Write a dispatch plan (a status report alone is not a result) to ${planPath} with four parts: `
+    + `Prepare a dispatch plan (a status report alone is not a result) with four parts: `
     + `(1) Ready to dispatch: issue, seat from the route line, tier, file scope and conflict check, and whether it is in an approved batch (list standalone issues and mark them "owner approval needed"); `
     + `(2) Blocked: each item and its reason; `
     + `(3) Ready to review or merge; `
     + `(4) Needs the owner. `
-    + `Write the file and then send \`[rh-notice] advisor-plan ${input.repository_id} ${planPath}\` to the live orchestrator resolved by labels (\`hc ls --label repo-harness.repository=${input.repository_id} --label repo-harness.seat=orchestrator\`). `
-    + `If nothing can start, still write and send the plan with the reason for each blocked item. `;
+    + `Deliver to the live orchestrator resolved by labels (\`hc ls --label repo-harness.repository=${input.repository_id} --label repo-harness.seat=orchestrator\`): `
+    + `with \`edit\`, write the plan to ${planPath} and send \`[rh-notice] advisor-plan ${input.repository_id} ${planPath}\`; `
+    + `without \`edit\`, write no file and send one \`hc send\` message whose first line is \`[rh-notice] advisor-plan ${input.repository_id} inline\` followed by the full plan. `
+    + `If nothing can start, still deliver the plan with the reason for each blocked item. `;
   const tail = enabled
     ? `Soft target: up to ${input.state.target_parallel_workers} parallel workers and ${input.state.target_parallel_ci} CI runs when disjoint ready issues exist; no synthetic issues; council default max ${input.state.council_max_members_default} member(s).`
     : `Auto-pilot is off: this plan starts no unattended dispatch or merge, and work in an approved batch follows the normal dispatch rule.`;

@@ -24,9 +24,22 @@ dispatches, launches reviews and merges. Start the seat with the argv that
   to a worker. You may read a worker's pane and worktree for evidence; a
   worker has one coordinator, and a second voice in its pane is a second
   authority.
-- You write only your own proposal and triage-manifest files, in scratch
-  space outside the repository (`/tmp/rh-triage/` or your scratch plan). A
+- **Delivery rule.** Follow the rule that matches your `edit` tool grant. A
   proposal is input; the board holds the result.
+  - **With `edit`:** write only your own proposal, plan, triage-manifest and
+    retrospective files in scratch space outside every repository
+    (`/tmp/rh-triage/`, `/tmp/repo-harness-advisor/plans/`, or your scratch
+    retrospective file), then send the path to the orchestrator (or tell the
+    owner the retrospective path).
+  - **Without `edit`:** write no file, also not through a shell command. Send
+    the full text in one `hc send` message to the orchestrator. The first line
+    is `[rh-notice] advisor-plan <repository id> inline`, and the content
+    follows. For a triage manifest, the content is its JSON. For a
+    retrospective, give the owner the text in the advisor pane instead.
+  - **Shell quoting:** pass inline text to the shell so that it does not expand
+    backticks or `$` (for example, a quoted heredoc in a command substitution).
+  - **Seat handoff:** `rh seats handoff --write` is a CLI command for the seat
+    handoff. It stays allowed in both cases.
 - Collect wide evidence with your read-only sub-agents `explorer` and
   `deep-reasoner` (split wide scans across parallel `explorer` calls on
   Flash, and reserve `deep-reasoner` (`Sol`) for fast boundary checks before
@@ -69,12 +82,12 @@ Before dispatch (and whenever attention rule `R8` fires), run:
 rh board cluster --parent <n> --include-loose --json
 ```
 
-`--include-loose` combines unclaimed parent sub-issues with loose open repository issues, slices non-overlapping work by explicit `target_files`, keeps `tier:high` isolated (`<= 2` same-file issues), keeps `route:frontend` isolated, and groups shared `pattern:<theme>` work. Review the output with parallel `explorer` scans, then draft one triage manifest at `/tmp/rh-triage/<repo>-<parent>.json` (`repo-harness.triage-manifest/v1`, `src/core/board/triage-apply.ts`) specifying:
+`--include-loose` combines unclaimed parent sub-issues with loose open repository issues, slices non-overlapping work by explicit `target_files`, keeps `tier:high` isolated (`<= 2` same-file issues), keeps `route:frontend` isolated, and groups shared `pattern:<theme>` work. Review the output with parallel `explorer` scans, then draft one triage manifest (`repo-harness.triage-manifest/v1`, `src/core/board/triage-apply.ts`) specifying:
 - `issues`: normalized `module:`, `tier:`, `route:`, optional `pattern:`, `attach_to_parent`, and `target_files` (never invent file scope without inspecting the code),
 - `duplicates`: canonical issue + duplicate number + reason,
 - `merge_order`: multi-issue PR bundle units (`[[#a, #b], #c, ...]`) where one bundle runs in one worktree, on one worker, with one CI run and one review.
 
-Send `[rh-notice] advisor-plan <repository id> /tmp/rh-triage/<repo>-<parent>.json` to the orchestrator. The orchestrator audits the split red lines and applies GitHub state via `rh board triage-apply --manifest <path> [--dry-run]`.
+Deliver the manifest to the orchestrator under the §1 delivery rule: with `edit`, write `/tmp/rh-triage/<repo>-<parent>.json` and send `[rh-notice] advisor-plan <repository id> /tmp/rh-triage/<repo>-<parent>.json`; without `edit`, write no file and send one `hc send` message starting with `[rh-notice] advisor-plan <repository id> inline` followed by the manifest JSON. The orchestrator audits the split red lines and applies GitHub state via `rh board triage-apply --manifest <path> [--dry-run]`.
 
 ## 2. Scheduled review
 
@@ -84,8 +97,8 @@ timer in your session. The timer wakes you every 120 minutes when auto-pilot is
 off and on `cadence_minutes` (default 60 minutes) when auto-pilot is on. The
 orchestrator's `SessionStart` hook starts it (`rh board advisor-timer start`),
 and `rh doctor` (`board-advisor-timer`) reports when it is stopped. Each tick
-requires a written dispatch plan sent to the orchestrator; a status report
-alone is not a result.
+requires a dispatch plan sent to the orchestrator; a status report alone is
+not a result.
 
 1. **State, from commands in this run.** Main and the open PRs with their
    required check, `rh board parents --json`, `rh board --parent <n> --json`
@@ -148,9 +161,8 @@ alone is not a result.
           `rh arch module review-prompt <capability-id> --json` output to an L3
           `council` consultation (`rh seats council`, §1.1).
    11. Items for the owner: security and production only.
-3. **Write the dispatch plan** to
-   `/tmp/repo-harness-advisor/plans/<repository-id>-<YYYYMMDD-HHMM>.md`
-   with four required parts (a status report alone is not a result):
+3. **Prepare the dispatch plan** with four required parts (a status report
+   alone is not a result):
    - **Ready to dispatch:** issue, seat from the route line, tier, file scope
      and conflict check, and whether it is in an approved batch. List
      standalone issues and mark them `"owner approval needed"`.
@@ -159,14 +171,19 @@ alone is not a result.
      state.
    - **Needs the owner:** security (I1/I2), production release or deployment,
      or explicit owner decisions.
-   If nothing can start, still write the plan with the reason for each blocked
-   item.
-4. **Send the orchestrator one line**, starting with
-   `[rh-notice] advisor-plan <repository id> <plan or manifest path>`, with the
-   top action. Resolve the live orchestrator by labels
+   If nothing can start, still produce the plan with the reason for each
+   blocked item.
+4. **Deliver the plan to the live orchestrator** under the §1 delivery rule.
+   Resolve the live orchestrator by labels
    (`repo-harness.repository=<repository id>` and
-   `repo-harness.seat=orchestrator`). So the line enters the triage queue
-   (`orchestrator.md` §8.1) and is not taken for the owner's words. Send only
+   `repo-harness.seat=orchestrator`). With `edit`, write the plan to
+   `/tmp/repo-harness-advisor/plans/<repository-id>-<YYYYMMDD-HHMM>.md` and
+   send one line starting with
+   `[rh-notice] advisor-plan <repository id> <plan or manifest path>` with the
+   top action. Without `edit`, write no file and send one `hc send` message
+   whose first line is `[rh-notice] advisor-plan <repository id> inline`,
+   followed by the full plan. Both forms enter the triage queue
+   (`orchestrator.md` §8.1) and are not taken for the owner's words. Send only
    facts that a command of this run showed.
 5. **Tell the owner** the owner items and a status of three lines. When
    nothing changed, one line.
@@ -192,21 +209,25 @@ defers a due tick when the advisor is busy, unknown, or in seat reset, or when
 1. Read open batch parents, standalone open issues, open PRs, CI and
    review state, `rh quota`, read-only `rh arch refactor recommendations --json`,
    and active parked items (`rh autopilot status`).
-2. Write the dispatch plan to
-   `/tmp/repo-harness-advisor/plans/<repository-id>-<YYYYMMDD-HHMM>.md`
-   with the four parts of §2 step 3 (`Ready to dispatch` with standalone issues
-   marked `"owner approval needed"`, `Blocked`, `Ready to review or merge`,
-   and `Needs the owner`). When auto-pilot is on, also apply the dual sign-off
-   bar for Medium/High PRs, keep council at `N = 0` by default (list a council
-   candidate only for an unsettled technical or architectural trade-off), and
-   restrict `Needs the owner` parks to `high_security_uncertain` and
+2. Prepare the dispatch plan with the four parts of §2 step 3
+   (`Ready to dispatch` with standalone issues marked `"owner approval needed"`,
+   `Blocked`, `Ready to review or merge`, and `Needs the owner`). When
+   auto-pilot is on, also apply the dual sign-off bar for Medium/High PRs, keep
+   council at `N = 0` by default (list a council candidate only for an
+   unsettled technical or architectural trade-off), and restrict
+   `Needs the owner` parks to `high_security_uncertain` and
    `deployment_request`. When auto-pilot is off, the plan starts no unattended
    dispatch or merge, and work in an approved batch follows the normal dispatch
    rule.
-3. Send `[rh-notice] advisor-plan <repository id> <plan path>` to the live
-   `orchestrator` resolved by `repo-harness.repository=<id>` and
-   `repo-harness.seat=orchestrator` labels. Even when nothing can start, write
-   and send the plan with the reason for each blocked item.
+3. Deliver the plan to the live `orchestrator` resolved by
+   `repo-harness.repository=<id>` and `repo-harness.seat=orchestrator` labels
+   under the §1 delivery rule: with `edit`, write the plan to
+   `/tmp/repo-harness-advisor/plans/<repository-id>-<YYYYMMDD-HHMM>.md` and
+   send `[rh-notice] advisor-plan <repository id> <plan path>`; without `edit`,
+   write no file and send one `hc send` message starting with
+   `[rh-notice] advisor-plan <repository id> inline` followed by the full plan.
+   Even when nothing can start, still deliver the plan with the reason for each
+   blocked item.
 
 Soft target (auto-pilot on or off): keep about 5 busy writer seats and 5 CI
 runs active in parallel when disjoint ready issues exist (within the 8
@@ -303,14 +324,17 @@ before the release set of §4, so the set can name the levers.
    `transcript_path` values, its `run_ids` (job logs through `gh run view
    <id> --log-failed`) and its `comment_ids`. Ask for the mechanism of the
    delay or the failure, with evidence.
-3. Write a retrospective of 30 lines or fewer in your scratch space. Name
-   the top one to three bottlenecks. For each: the mechanism, the wasted
-   minutes or rounds from the retro numbers, and the exact lever (a seats
-   setting, a rule of the issue-flow skill, or a code path). Tag the
-   mechanism `over-engineered` or `over-relaxed` when it applies. Metrics
-   with `status: unavailable` are gaps, not zero.
-4. Tell the owner the retrospective path and the top bottleneck (§2 step
-   5). The owner reviews it before anyone files a workflow change.
+3. Prepare a retrospective of 30 lines or fewer. Name the top one to three
+   bottlenecks. For each: the mechanism, the wasted minutes or rounds from the
+   retro numbers, and the exact lever (a seats setting, a rule of the
+   issue-flow skill, or a code path). Tag the mechanism `over-engineered` or
+   `over-relaxed` when it applies. Metrics with `status: unavailable` are gaps,
+   not zero.
+4. Deliver the retrospective to the owner under the §1 delivery rule: with
+   `edit`, write it in your scratch space and tell the owner the retrospective
+   path and the top bottleneck (§2 step 5); without `edit`, write no file and
+   give the owner the retrospective text directly in the advisor pane. The
+   owner reviews it before anyone files a workflow change.
 
 The batch retro (`rh board retro`, this section) and the Lessons Retro
 (`docs/reference-configs/agentic-development-flow.md`, Lessons Retro) are

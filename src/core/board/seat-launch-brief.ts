@@ -28,8 +28,11 @@ function advisorParagraphs(config: SeatConfigV1, fleet: readonly string[], name:
   const ghRule = config.tools.includes('gh')
     ? 'You may write to GitHub only with `gh issue comment`, `gh pr comment`, and `gh issue create` (end each comment with `Seat: advisor <hc address>`). Do not commit, push, merge, close or reopen, label, edit issue or PR bodies, review, or release.'
     : 'You do not commit or write to GitHub.';
+  const editRule = config.tools.includes('edit')
+    ? 'Edit files only for your proposals.'
+    : 'You write no files. Send the full text inline in your `hc send` message.';
   return [
-    `You are the advisor seat. You serve only the orchestrator. You do research and write proposals. ${ghRule} Edit files only for your proposals.`,
+    `You are the advisor seat. You serve only the orchestrator. You do research and write proposals. ${ghRule} ${editRule}`,
     'Load the `herdr` skill at session start before any `hc` or `herdr-app` read, send, or pane operation. You may read the processes of worker seats (hc ls, hc get and hc read on seat-labeled terminals) for evidence. You do not send messages or keys to a worker. You report only to the orchestrator.',
     evidence,
     'Start from raw source files and live command output rather than summaries, probe experiment-settleable choices before proposing, distinguish candidate problems by observable signs when a request is ambiguous, and cut unverified citations or links.',

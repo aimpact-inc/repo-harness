@@ -178,7 +178,9 @@ export function agySeatBrief(seat: LaunchSeatId, config: SeatConfigV1): string {
       'Write only your own scratch files under /tmp and outside every repository and worktree. Never edit repository files.',
     ] : []),
     ...(seat === 'advisor' ? [
-      'Edit only your own files under /tmp/rh-triage/ and your scratch proposal or retro files outside every repository. Never edit repository source.',
+      ...(config.tools.includes('edit') ? [
+        'Edit only your own files under /tmp/rh-triage/, /tmp/repo-harness-advisor/plans/, and your scratch proposal or retro files outside every repository. Never edit repository source.',
+      ] : []),
       'Record a refactor decision only after the owner gives it.',
       'Follow the handoff steps printed by the Stop hook or rh seats handoff to request an in-pane relaunch from the orchestrator.',
     ] : []),

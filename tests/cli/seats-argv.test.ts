@@ -344,6 +344,7 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
     expect(agent(labeled)).toEqual([...UNSET_SEAT, ...seatEnv, "REPO_HARNESS_SEAT_REPOSITORY=1186405141",
       "REPO_HARNESS_SEAT_MODEL=gemini-4-neon-high", AGY_NO_AUTO_UPDATE, ...executable]);
     expect(labeled.brief).toContain("Edit only your own files under /tmp/rh-triage/");
+    expect(labeled.brief).toContain("/tmp/repo-harness-advisor/plans/");
     expect(labeled.brief).toContain("Never edit repository source.");
     expect(labeled.brief).toContain("Never read auth or credential files.");
     expect(labeled.brief).toContain("Follow the handoff steps printed by the Stop hook or rh seats handoff");
@@ -1192,6 +1193,37 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
 });
 
 describe("rh seats argv", () => {
+  test("advisor brief matches edit grant across shared and native agy runtimes (#3767)", () => {
+    const sharedWithoutEdit = buildSeatLaunch("advisor", CLAUDE_ADVISOR, "seats", []);
+    expect(sharedWithoutEdit.brief).toContain("You write no files. Send the full text inline in your `hc send` message.");
+    expect(sharedWithoutEdit.brief).not.toContain("Edit files only for your proposals.");
+    expect(sharedWithoutEdit.brief).not.toContain("/tmp/rh-triage/");
+    expect(sharedWithoutEdit.brief).not.toContain("/tmp/repo-harness-advisor/plans/");
+
+    const sharedWithEdit = buildSeatLaunch("advisor", { ...CLAUDE_ADVISOR, tools: ["edit", ...CLAUDE_ADVISOR.tools] }, "seats", []);
+    expect(sharedWithEdit.brief).toContain("Edit files only for your proposals.");
+    expect(sharedWithEdit.brief).not.toContain("You write no files.");
+
+    const agyOptions = { agy: { executable: "/usr/local/bin/agy", cwd: "/tmp/repo" } };
+    const agyWithoutEdit = buildSeatLaunch("advisor", { ...AGY_ADVISOR, tools: ["net", "read", "shell"] }, "seats", [], agyOptions);
+    expect(agyWithoutEdit.brief).toContain("You write no files. Send the full text inline in your `hc send` message.");
+    expect(agyWithoutEdit.brief).not.toContain("Edit files only for your proposals.");
+    expect(agyWithoutEdit.brief).not.toContain("Edit only your own files");
+    expect(agyWithoutEdit.brief).not.toContain("/tmp/rh-triage/");
+    expect(agyWithoutEdit.brief).not.toContain("/tmp/repo-harness-advisor/plans/");
+    expect(agyWithoutEdit.argv).toContain("REPO_HARNESS_SEAT_EDIT_SCOPE=none");
+    expect(JSON.parse(agyWithoutEdit.argv[agyWithoutEdit.argv.indexOf("--settings") + 1]!).permissions.deny).toContain("write_file(*)");
+
+    const agyWithEdit = buildSeatLaunch("advisor", AGY_ADVISOR, "seats", [], agyOptions);
+    expect(agyWithEdit.brief).toContain("Edit files only for your proposals.");
+    expect(agyWithEdit.brief).toContain("/tmp/rh-triage/");
+    expect(agyWithEdit.brief).toContain("/tmp/repo-harness-advisor/plans/");
+    expect(agyWithEdit.brief).toContain("Never edit repository source.");
+    expect(agyWithEdit.brief).not.toContain("You write no files.");
+    expect(agyWithEdit.argv).toContain("REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only");
+    expect(JSON.parse(agyWithEdit.argv[agyWithEdit.argv.indexOf("--settings") + 1]!).permissions.deny).not.toContain("write_file(*)");
+  });
+
   test("a configured Gemini App Neon frontend seat builds its Pi argv without reading agy quota", () => {
     const workerNeon = { ...PI_ACP_WORKER_NEON, model: "gemini-app/gemini-neon" };
     withHome({ ...PI_ACP_SEATS, "worker-neon": workerNeon }, home => {

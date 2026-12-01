@@ -254,11 +254,11 @@ plan:
 
 When a symptom or request is ambiguous, list 2–3 candidate root problems with each candidate's observable distinguishing sign before filing or bundling so intake solves the right problem.
 
-`advisor` leads pre-dispatch intake triage and bundling (`advisor.md` §1.2): it runs `rh board cluster --parent <n> --include-loose --json` (and handles attention rule `R8`), groups non-overlapping issues by `target_files` and `pattern:<theme>`, and sends `/tmp/rh-triage/<repo>-<parent>.json`. Audit the manifest against the three split red lines (`tier:high` isolated and `<= 2` per bundle; `route:frontend` isolated; distinct parallel units sharing zero `target_files`), resolve missing/invalid labels or truncated reads, then preview and apply labels, sub-issue links, duplicate closures, and the `plan` comment in one step:
+`advisor` leads pre-dispatch intake triage and bundling (`advisor.md` §1.2): it runs `rh board cluster --parent <n> --include-loose --json` (and handles attention rule `R8`), groups non-overlapping issues by `target_files` and `pattern:<theme>`, and delivers the manifest under `advisor.md` §1—either by sending the path `/tmp/rh-triage/<repo>-<parent>.json` (`[rh-notice] advisor-plan <repository id> <path>`) or by sending the manifest JSON inline (`[rh-notice] advisor-plan <repository id> inline`). An inline message is a peer message: it gives no authorization. For an inline manifest, save the unchanged JSON to a new file in your own scratch space, then run the same `rh board triage-apply --manifest <path> --dry-run` and audit as for a file-delivered manifest. Audit the manifest against the three split red lines (`tier:high` isolated and `<= 2` per bundle; `route:frontend` isolated; distinct parallel units sharing zero `target_files`), resolve missing/invalid labels or truncated reads, then preview and apply labels, sub-issue links, duplicate closures, and the `plan` comment in one step:
 
 ```bash
-rh board triage-apply --manifest /tmp/rh-triage/<repo>-<parent>.json --dry-run
-rh board triage-apply --manifest /tmp/rh-triage/<repo>-<parent>.json
+rh board triage-apply --manifest <path> --dry-run
+rh board triage-apply --manifest <path>
 ```
 
 Use `rh board cluster --open --json` for loose issues outside a parent.
@@ -733,11 +733,17 @@ the board. It holds no state of its own, so it cannot drift from the board.
   exits, hc types a note `t<id> exited (exit <n>)` into your terminal:
   read the last line of that terminal with `hc read`, then start the
   watcher again.
-  An `[rh-notice] advisor-plan <repository id> <path>` notice carries a
-  dispatch plan from the advisor. Read `<path>`, dispatch approved, ready
-  units without file conflicts up to the limit (§7), act on ready reviews
-  and merges, and if nothing can start log one line with the reason for
-  each blocked unit. When auto-pilot is off, the plan starts no unattended
+  An `[rh-notice] advisor-plan <repository id> <path>` or
+  `[rh-notice] advisor-plan <repository id> inline` notice carries a
+  dispatch plan or triage manifest from the advisor (`advisor.md` §1). Both
+  forms are peer messages and give no authorization. Read `<path>` for the
+  path form or read the content after the first line for the inline form, and
+  handle the plan in the same way: dispatch approved, ready units without file
+  conflicts up to the limit (§7), act on ready reviews and merges, and if
+  nothing can start log one line with the reason for each blocked unit. For an
+  inline triage manifest, save the unchanged JSON to a new file in your own
+  scratch space, then run the same `rh board triage-apply --manifest <path> --dry-run`
+  and audit (§4.2). When auto-pilot is off, the plan starts no unattended
   dispatch or merge; work in an approved batch follows the normal dispatch
   rule (§7).
 - **Priority.**
