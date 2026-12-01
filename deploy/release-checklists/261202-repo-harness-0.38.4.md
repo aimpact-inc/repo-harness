@@ -41,7 +41,13 @@ The npm registry returned HTTP 404 for `repo-harness@0.38.4` and `repo-harness-o
 
 ## Acceptance environment
 
-The upgrade rehearsal is pending on this head.
+The upgrade rehearsal passed on GitHub-hosted `ubuntu-latest` (`probe.yml`, `release-rehearsal`, branch `feat/3770-release-prepare-0-38-4`, commit `684848b39609e6d0a96ac36ccc217a6f31121292`). [Run 46769858178](https://github.com/aimpact-inc/repo-harness/actions/runs/46769858178)
+
+```text
+[rehearsal] OK: 0.38.3 -> 0.38.4
+TARBALL SERVED repo-harness 0.38.4
+TARBALL SERVED repo-harness-operator-web 0.38.4
+```
 
 - Consumer architecture smoke passed locally. The real hook entry test in `tests/hook-runtime.test.ts` verified the SessionStart notice and unowned path for a registry consumer with neither code facts nor a projection manifest (#850). One test passed with 14 assertions.
 
