@@ -43,14 +43,10 @@ function cloneAdmissionFixture(
   const issue = structuredClone(saved.issue);
   const admission = structuredClone(saved.admission);
   const policy = structuredClone(saved.policy);
-  const repo = {
-    id: saved.source.repository_id, node_id: saved.source.repository_id,
-    full_name: 'acme/widgets', html_url: 'https://github.com/acme/widgets',
-  };
-  const issuePath = `repos/acme/widgets/issues/${issue.number}`;
-  const runner: typeof saved.source.runner = args => ({
-    stdout: JSON.stringify(args.includes(issuePath) ? issue : repo),
-  });
+  const issuePath = `repos${new URL(issue.html_url).pathname}`;
+  const savedRunner = saved.source.runner!;
+  const runner: typeof saved.source.runner = (args, options) =>
+    args.includes(issuePath) ? { stdout: JSON.stringify(issue) } : savedRunner(args, options);
   const source = { ...saved.source, issuePolicy: policy, runner };
   return { source, admission, directory: saved.directory, grant: saved.grant, issue, policy };
 }
@@ -314,7 +310,7 @@ function writePassingChecks(root: string): void {
 
 function buildBaseFixture(
   waiver: 'allowed' | 'forbidden' = 'allowed',
-  options: { readonly coverage?: boolean; readonly reviewer?: 'Claude' | 'Codex' } = {},
+  options: { readonly coverage?: boolean } = {},
 ) {
   const root = mkdtempSync(join(tmpdir(), 'repo-harness-acceptance-repo-'));
   const home = mkdtempSync(join(tmpdir(), 'repo-harness-acceptance-home-'));
@@ -339,28 +335,30 @@ function buildBaseFixture(
   git(root, 'checkout', '-b', 'codex/demo');
   writeFileSync(join(root, 'feature.txt'), 'candidate\n');
   writeFileSync(join(root, 'plans', 'plan-demo.md'), '# Plan: demo\n\n> **Status**: Executing\n');
-  const contractBody = options.reviewer === 'Codex'
-    ? contract(waiver).replace(
-        `{"protocol":1,"reviewer":"Claude","user_waiver":"${waiver}"}`,
-        `{"protocol":2,"reviewer":"Codex","source":"generic-review","user_waiver":"${waiver}"}`,
-      )
-    : contract(waiver);
-  writeFileSync(join(root, 'tasks', 'contracts', 'demo.contract.md'), contractBody);
+  writeFileSync(join(root, 'tasks', 'contracts', 'demo.contract.md'), contract(waiver));
   writeFileSync(join(root, 'tasks', 'reviews', 'demo.review.md'), '# Review\n\n> **Recommendation**: pass\n');
   commit(root, 'candidate');
-  const admissionFixture = approveFixture(root, home, {
-    userWaiver: waiver,
-    ...(options.reviewer ? { reviewer: options.reviewer } : {}),
-  });
+  const admissionFixture = approveFixture(root, home, { userWaiver: waiver });
   writePassingChecks(root);
   return { root, home, admissionFixture };
 }
 
 const baseFixtureTemplate = fixtureTemplate(
-  (waiver: 'allowed' | 'forbidden', coverage: boolean, reviewer: 'Claude' | 'Codex') =>
-    buildBaseFixture(waiver, { coverage, reviewer }),
+  (waiver: 'allowed' | 'forbidden', coverage: boolean) => buildBaseFixture(waiver, { coverage }),
   fixture => [fixture.root, fixture.home],
 );
+const codexProtocol2FixtureTemplate = fixtureTemplate(() => {
+  const base = buildBaseFixture('allowed', {});
+  const contractPath = join(base.root, 'tasks', 'contracts', 'demo.contract.md');
+  writeFileSync(contractPath, contract().replace(
+    '{"protocol":1,"reviewer":"Claude","user_waiver":"allowed"}',
+    '{"protocol":2,"reviewer":"Codex","source":"generic-review","user_waiver":"allowed"}',
+  ));
+  commit(base.root, 'freeze Codex acceptance policy');
+  const admissionFixture = approveFixture(base.root, base.home, { reviewer: 'Codex' });
+  writePassingChecks(base.root);
+  return { root: base.root, home: base.home, admissionFixture };
+}, fixture => [fixture.root, fixture.home]);
 const acceptedFixtureTemplate = fixtureTemplate(async () => {
   const base = buildBaseFixture('allowed', {});
   const receipt = await externalPass(base.root, base.home);
@@ -380,17 +378,23 @@ const waivedFixtureTemplate = fixtureTemplate(async () => {
 });
 afterAll(() => {
   baseFixtureTemplate.dispose();
+  codexProtocol2FixtureTemplate.dispose();
   acceptedFixtureTemplate.dispose();
   waivedFixtureTemplate.dispose();
 });
 
 function makeFixture(
   waiver: 'allowed' | 'forbidden' = 'allowed',
-  options: { readonly coverage?: boolean; readonly reviewer?: 'Claude' | 'Codex' } = {},
+  options: { readonly coverage?: boolean } = {},
 ) {
-  const { admissionFixture, ...fixture } = baseFixtureTemplate.materialize(
-    waiver, Boolean(options.coverage), options.reviewer ?? 'Claude',
-  );
+  const { admissionFixture, ...fixture } = baseFixtureTemplate.materialize(waiver, Boolean(options.coverage));
+  tempDirs.push(fixture.root, fixture.home);
+  admissions.set(fixture.root, cloneAdmissionFixture(admissionFixture));
+  return fixture;
+}
+
+function codexProtocol2Fixture() {
+  const { admissionFixture, ...fixture } = codexProtocol2FixtureTemplate.materialize();
   tempDirs.push(fixture.root, fixture.home);
   admissions.set(fixture.root, cloneAdmissionFixture(admissionFixture));
   return fixture;
@@ -524,7 +528,7 @@ describe('AcceptanceReceipt', () => {
   });
 
   test('protocol 2 rejects retired claude-review label for Codex', async () => {
-    const { root, home } = makeFixture('allowed', { reviewer: 'Codex' });
+    const { root, home } = codexProtocol2Fixture();
     await expect(recordFixtureAcceptance({
       root, authority: authorityFor(root),
       authorityHome: home,
@@ -536,10 +540,11 @@ describe('AcceptanceReceipt', () => {
       summary: 'wrong transport',
       findings: [],
     })).rejects.toThrow('approved reviewer policy');
+    expect(existsSync(acceptanceReceiptPath(root, home))).toBe(false);
   }, 30_000);
 
   test('protocol 2 binds Codex review to generic domain source and rejects retired codex-plugin label', async () => {
-    const { root, home } = makeFixture('allowed', { reviewer: 'Codex' });
+    const { root, home } = codexProtocol2Fixture();
     const receipt = await recordFixtureAcceptance({
       root, authority: authorityFor(root),
       authorityHome: home,
@@ -656,7 +661,7 @@ describe('AcceptanceReceipt', () => {
     }
   }, 30_000);
 
-  test('rejects a self-consistent forged Change Assessment', async () => {
+  test('rejects a self-consistent forged Change Assessment and accepts once real checks are restored', async () => {
     const { root, home } = makeFixture();
     const subject = buildReviewSubject(root, { targetRef: 'main' });
     expect(subject.status).toBe('ok');
@@ -672,30 +677,25 @@ describe('AcceptanceReceipt', () => {
     expect(forgedAssessment.assessment_sha256).not.toBe(actual.assessment_sha256);
     replaceChangeAssessment(root, changeAssessmentEnvelope(forgedAssessment, buildReviewSelectionPacket(forgedAssessment)));
     await expect(externalPass(root, home)).rejects.toThrow('does not match current base assessment');
+
+    writePassingChecks(root);
+    const restoredReceipt = await externalPass(root, home);
+    expect(restoredReceipt.disposition).toBe('external_pass');
   }, 30_000);
 
-  function applyFixtureDisagreementOverlay(root: string, review_subject_sha256: string, target_revision: string) {
+  test('invalidates a receipt when a disagreement overlay changes canonical evidence', async () => {
+    const { root, home, receipt: baseReceipt } = await acceptedFixture();
     const checks = JSON.parse(readFileSync(join(root, '.ai/harness/checks/change-assessment.latest.json'), 'utf-8')) as {
       assessment: unknown; selection_packet: Parameters<typeof applyReviewerDisagreement>[0];
     };
     const overlay = applyReviewerDisagreement(checks.selection_packet, {
-      review_subject_sha256,
-      target_revision,
+      review_subject_sha256: baseReceipt.subject_sha256,
+      target_revision: baseReceipt.target_revision,
       paths: ['feature.txt'],
       summary: 'independent reviewer requires targeted human review',
     });
     replaceChangeAssessment(root, changeAssessmentEnvelope(checks.assessment, overlay));
-  }
-
-  test('invalidates a receipt when a disagreement overlay changes canonical evidence', async () => {
-    const { root, home, receipt: baseReceipt } = await acceptedFixture();
-    applyFixtureDisagreementOverlay(root, baseReceipt.subject_sha256, baseReceipt.target_revision);
     await expect(verifyAcceptance({ root, authority: authorityFor(root), authorityHome: home })).rejects.toThrow('verification evidence is stale');
-  }, 30_000);
-
-  test('records and verifies acceptance after a disagreement overlay changes canonical evidence', async () => {
-    const { root, home, receipt: baseReceipt } = await acceptedFixture();
-    applyFixtureDisagreementOverlay(root, baseReceipt.subject_sha256, baseReceipt.target_revision);
     const overlayReceipt = await externalPass(root, home);
     expect(overlayReceipt.verification_evidence_sha256).not.toBe(baseReceipt.verification_evidence_sha256);
     expect((await verifyAcceptance({ root, authority: authorityFor(root), authorityHome: home })).verification_evidence_sha256)
@@ -966,6 +966,9 @@ darwinTest('generic review unknown owner and explicit missing provider fail clos
   await expect(runReviewRound(f.options, { ...f.effects, owner: () => null })).rejects.toThrow('owner_unknown');
   expect(f.sent()).toBe(0);
   await expect(runReviewRound({ ...f.options, harness: 'claude' }, { ...f.effects, installation: async () => ({ kind: 'not_found' }) })).rejects.toThrow('executable_missing');
+  expect(f.sent()).toBe(0);
+  const { dir } = reviewLocation(f.root, f.options.authority);
+  expect(existsSync(join(dir, 'request-1.json'))).toBe(false);
 });
 
 darwinTest('generic review missing result after observed turn fails closed without history acceptance', async () => {
