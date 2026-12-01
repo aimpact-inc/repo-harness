@@ -14,8 +14,8 @@ import {
 } from './seat-reset-store';
 
 export {
-  readTranscriptUsage, writeSeatHandoff, writeSeatResetRequest, seatResetRequestState, recordSeatSession, readSeatSession,
-  type TranscriptUsage, type SeatResetRequestRecord, type SeatSessionRecord,
+  readTranscriptBytes, writeSeatHandoff, writeSeatResetRequest, seatResetRequestState, recordSeatSession, readSeatSession,
+  type SeatResetRequestRecord, type SeatSessionRecord,
 } from './seat-reset-store';
 
 /** `nothing_sent`: no terminal got a message. `uncertain`: the requester may already be cleared, or got part of a message. */
@@ -73,14 +73,12 @@ function shellQuote(value: string): string {
 
 export interface SeatResetTimeouts {
   readonly signalMs: number;
-  /** The signal budget after `/compact`: a compaction in this repository took 71 s median and 237 s max. */
-  readonly compactSignalMs: number;
   readonly evidenceMs: number;
   readonly exitMs: number;
   readonly pollMs: number;
 }
 
-const TIMEOUTS: SeatResetTimeouts = { signalMs: 60_000, compactSignalMs: 300_000, evidenceMs: 120_000, exitMs: 60_000, pollMs: 1_000 };
+const TIMEOUTS: SeatResetTimeouts = { signalMs: 60_000, evidenceMs: 120_000, exitMs: 60_000, pollMs: 1_000 };
 const WAIT_SECONDS = 600;
 
 /** The notice port of the reset: one bot event to the configured notify channels; a failure is a result. */
@@ -130,11 +128,11 @@ const NOTICE_SETTLE_MS = 5_000;
 /**
  * The peer seat runs this on a `RESET-REQUEST`. It finds the requester by its seat labels. A failed handoff check
  * asks for a rewrite, at most 3 times per request, and then tells the requester to continue without a reset. A
- * valid handoff gets the recorded action, `/compact` or `/clear`; the resume prompt goes out only after the
- * new-session signal. A missing signal after `/clear` types `/clear` again; a missing signal after `/compact` ends
- * the run, and auto-compaction stays as the net. A missing answer to the prompt sends it again. After 3 retries in
- * total the requester starts again from its seat argv in the same terminal. Antigravity and a `reset` that changes
- * the model or effort relaunch directly. A runtime change relaunches only with destination startup evidence.
+ * valid handoff resets the seat (`/clear` for Claude, `/new` for Pi, relaunch for Antigravity); the resume prompt goes
+ * out only after the new-session signal. A missing signal after `/clear` or `/new` types it again. A missing answer to
+ * the prompt sends it again. After 3 retries in total the requester starts again from its seat argv in the same
+ * terminal. Antigravity and a reset that changes the model or effort relaunch directly. A runtime change relaunches
+ * only with destination startup evidence.
  */
 export async function runSeatReset(path: string, sha256: string, options: SeatResetOptions): Promise<SeatResetResult> {
   const identity = handoffIdentity(path);
@@ -214,8 +212,8 @@ class SeatResetRun {
         throw this.refuse('request_missing', 'nothing_sent', `${requestPath} is missing: the Stop hook did not ask for this reset.`);
       }
       if (this.request === null) {
-        // An old request without an action, or a damaged one: no action is invented. The Stop hook does not count it
-        // as open, so the next crossing writes a fresh request.
+        // An old request with a removed or missing action, or a damaged one: no action is invented. The Stop hook does
+        // not count it as open, so the next crossing writes a fresh request.
         this.findRequester();
         throw this.release('request_invalid', `${requestPath} has no valid time or action, so nothing was typed`);
       }
@@ -224,7 +222,7 @@ class SeatResetRun {
       if (existsSync(claim)) throw this.alreadyClaimed();
       this.findRequester();
       this.requireResettableRequester(this.trackedRequester());
-      this.prompt = seatResumePrompt(this.identity, this.caller, this.request.action);
+      this.prompt = seatResumePrompt(this.identity, this.caller);
       this.claim(claim);
       claimed = claim;
       this.checkHandoff(sha256);
@@ -326,13 +324,9 @@ class SeatResetRun {
     this.record(kind, detail);
   }
 
-  private interactiveHost(): InteractiveResetHost {
-    return this.request?.host ?? 'claude';
-  }
-
   /** Releases the requester with NO-RESET: it continues, and no slash command is typed. */
   private release(code: 'request_invalid' | 'request_closed', reason: string): SeatResetError {
-    this.tell('no_reset', seatNoResetMessage(reason, this.interactiveHost()), code, `${reason}.`);
+    this.tell('no_reset', seatNoResetMessage(reason, this.request?.host), code, `${reason}.`);
     return new SeatResetError(code, 'no_reset', `${reason}. No reset: the requester continues.`);
   }
 
@@ -341,10 +335,11 @@ class SeatResetRun {
     this.requireOpenRequest();
     const problem = handoffProblem(this.path, sha256, this.request!);
     if (problem === null) return;
+    const host = this.request!.host;
     const rewrites = this.count('rewrite');
     const [kind, message, outcome, result] = rewrites < SEAT_RESET_RETRIES
-      ? ['rewrite', seatRewriteMessage(this.identity, problem.message, rewrites + 1, this.interactiveHost()), 'rewrite_requested' as const, `Rewrite ${rewrites + 1}/${SEAT_RESET_RETRIES} asked.`]
-      : ['no_reset', seatNoResetMessage('the handoff failed every rewrite', this.interactiveHost()), 'no_reset' as const, 'The rewrites are used up: no reset; the requester continues.'];
+      ? ['rewrite', seatRewriteMessage(this.identity, problem.message, rewrites + 1, host), 'rewrite_requested' as const, `Rewrite ${rewrites + 1}/${SEAT_RESET_RETRIES} asked.`]
+      : ['no_reset', seatNoResetMessage('the handoff failed every rewrite', host), 'no_reset' as const, 'The rewrites are used up: no reset; the requester continues.'];
     this.tell(kind, message, problem.code, problem.message);
     throw new SeatResetError(problem.code, outcome, `${problem.message} ${result}`);
   }
@@ -401,8 +396,7 @@ class SeatResetRun {
   }
 
   private waitForSession(since: number, action: SeatResetAction | 'startup', host: InteractiveResetHost): Promise<NewSession | null> {
-    const ms = action === 'compact' ? this.timeouts.compactSignalMs : this.timeouts.signalMs;
-    return this.poll(() => newSession(this.identity, since, this.request!.transcriptPath, host, action), ms);
+    return this.poll(() => newSession(this.identity, since, this.request!.transcriptPath, host, action), this.timeouts.signalMs);
   }
 
   /** Sends the prompt unless launch already passed it; true when RESUMED succeeds in the new transcript. */
@@ -412,7 +406,7 @@ class SeatResetRun {
     return await this.poll(() => (sentResumed(read(), this.prompt, this.caller, session.host) ? true : null), this.timeouts.evidenceMs) !== null;
   }
 
-  private done(session: NewSession, detail: 'compacted' | 'cleared' | 'relaunched' | 'restarted'): Omit<SeatResetResult, 'logErrors'> {
+  private done(session: NewSession, detail: 'cleared' | 'relaunched' | 'restarted'): Omit<SeatResetResult, 'logErrors'> {
     this.record('reset', detail, { session_id: session.sessionId });
     return { requester: this.requester, seat: this.identity.seat, relaunched: detail === 'relaunched' || detail === 'restarted' };
   }
@@ -429,9 +423,9 @@ class SeatResetRun {
   }
 
   /** A model check can fail and still leave the current runtime available for an in-process reset. */
-  private async modelChanged(action: SeatResetAction, target: SeatResetTarget): Promise<boolean> {
+  private async modelChanged(target: SeatResetTarget): Promise<boolean> {
     const session = readSeatSession(this.identity);
-    if (action !== 'reset' || session?.model == null) return false;
+    if (session?.model == null) return false;
     try {
       const model = await target.model();
       if (!model.modeKnown) {
@@ -446,29 +440,24 @@ class SeatResetRun {
   }
 
   /**
-   * Types the recorded action once. No signal after `/clear` types it again; no signal after `/compact` ends the run
-   * (a second `/compact` would compact a summary). No answer sends the prompt again. After 3 retries the requester is
-   * relaunched.
+   * Types the reset command once. No signal after `/clear` or `/new` types it again. No answer sends the prompt again.
+   * After 3 retries the requester is relaunched.
    */
   private async resetAndResume(turn: HcWaitResult, sha256: string): Promise<Omit<SeatResetResult, 'logErrors'>> {
-    const { action, host, transcriptPath } = this.request!;
+    const { host, transcriptPath } = this.request!;
     const target = this.options.resolveLaunch(this.identity);
     if (host === 'antigravity' || seatHostId(target.runtime) !== host) {
       return this.relaunch(turn, sha256, 'relaunched', transcriptPath, target.runtime);
     }
-    if (await this.modelChanged(action, target)) return this.relaunch(turn, sha256, 'restarted', transcriptPath, target.runtime);
-    let { since } = this.typeResetCommand(seatResetCommand(action, host), turn, sha256, target.runtime);
+    if (await this.modelChanged(target)) return this.relaunch(turn, sha256, 'restarted', transcriptPath, target.runtime);
+    let { since } = this.typeResetCommand(seatResetCommand(host), turn, sha256, target.runtime);
     let session: NewSession | null = null;
     // The log counts across runs; the run counts too, so an unwritable log still ends the retries.
     for (let failures = 1; ; failures += 1) {
-      session ??= await this.waitForSession(since, action, host);
+      session ??= await this.waitForSession(since, 'reset', host);
       const failure = session === null ? 'no_signal' : await this.promptAnswered(session) ? null : 'no_evidence';
-      if (failure === null) return this.done(session!, action === 'compact' ? 'compacted' : 'cleared');
+      if (failure === null) return this.done(session!, 'cleared');
       this.record('resume', failure);
-      if (failure === 'no_signal' && action === 'compact') {
-        const autoHost = host === 'pi' ? 'Pi' : 'Claude Code';
-        throw new SeatResetError('resume_not_sent', 'uncertain', `${this.requester} got /compact, but no compact session record came in ${this.timeouts.compactSignalMs / 1000} s. No second /compact: the seat continues and ${autoHost} auto-compaction stays as the net. If it compacts later, send: ${this.prompt}`);
-      }
       if (failures > SEAT_RESET_RETRIES || this.count('resume') > SEAT_RESET_RETRIES) {
         return this.relaunch(this.wait(), sha256, 'relaunched', session?.transcript ?? transcriptPath, target.runtime);
       }
@@ -477,7 +466,7 @@ class SeatResetRun {
         const terminal = hcGet(this.requester, this.options);
         this.requireLiveRequester(terminal);
         this.requireResettableRequester(terminal);
-        this.type(seatResetCommand('reset', host));
+        this.type(seatResetCommand(host));
       }
     }
   }
@@ -558,7 +547,6 @@ class SeatResetRun {
   private async relaunch(turn: HcWaitResult, sha256: string, detail: 'relaunched' | 'restarted', transcriptPath: string | null,
     runtime: SeatRuntime): Promise<Omit<SeatResetResult, 'logErrors'>> {
     const host = this.request!.host;
-    this.prompt = seatResumePrompt(this.identity, this.caller, 'reset');
     const prepared = await this.prepareRelaunch(runtime);
     const { launch } = this.typeResetCommand(seatExitCommand(host), turn, sha256, runtime, { transcriptPath, launch: prepared });
     const { script, host: destination, parentPid, agentPid } = launch!;

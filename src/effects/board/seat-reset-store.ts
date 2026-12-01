@@ -6,36 +6,14 @@ import {
   type InteractiveResetHost, type SeatLaunchModel, type SeatResetAction, type SeatResetIdentity, type SeatSessionSource,
 } from '../../core/board/seat-reset';
 import { withAntigravityTranscript } from './antigravity-transcript';
-import { entryContext } from './seat-reset-transcript-usage';
 
-const TAIL_BYTES = 1024 * 1024;
-
-export interface TranscriptUsage {
-  /** The context tokens of the last assistant entry, or null when the transcript has none. */
-  readonly contextTokens: number | null;
-  /** The transcript file size: the measure of the reset action (#2625). */
-  readonly bytes: number;
-}
-
-/**
- * The context tokens of the last assistant entry of a Claude transcript and the file size. Transcripts grow to tens
- * of MB, so it reads the tail and doubles the window until it holds a complete assistant line.
- */
-export function readTranscriptUsage(path: string): TranscriptUsage {
+/** Byte size of a readable regular transcript file. */
+export function readTranscriptBytes(path: string): number {
   const fd = openSync(path, 'r');
   try {
-    const size = fstatSync(fd).size;
-    for (let window = Math.min(TAIL_BYTES, size); ; window = Math.min(window * 2, size)) {
-      const buffer = Buffer.alloc(window);
-      readSync(fd, buffer, 0, window, size - window);
-      const lines = buffer.toString('utf8').split('\n');
-      // The first line of a partial window can be cut.
-      for (let index = lines.length - 1; index >= (window < size ? 1 : 0); index -= 1) {
-        const context = entryContext(lines[index]!);
-        if (context !== null) return { contextTokens: context, bytes: size };
-      }
-      if (window === size) return { contextTokens: null, bytes: size };
-    }
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) throw new Error(`${path} is not a regular file`);
+    return stat.size;
   } finally {
     closeSync(fd);
   }
@@ -46,21 +24,20 @@ const isResetHost = (host: unknown): host is InteractiveResetHost => RESET_HOSTS
 
 export interface SeatResetRequestRecord {
   readonly host?: InteractiveResetHost;
-  readonly contextTokens: number;
   readonly transcriptPath: string;
   readonly transcriptBytes: number;
   readonly action: SeatResetAction;
 }
 
 /**
- * The Stop hook records when it asked for the reset, for which transcript and with which action; the reset command
- * refuses a handoff older than this and carries out the recorded action without a second measurement.
+ * The Stop hook records when it asked for the reset and for which transcript; the reset command
+ * refuses a handoff older than this and carries out the recorded reset without a second measurement.
  */
 export function writeSeatResetRequest(identity: SeatResetIdentity, now: Date, request: SeatResetRequestRecord): void {
   const path = seatResetRequestPath(identity);
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   writeFileSync(path, `${JSON.stringify({
-    requested_at: now.toISOString(), context_tokens: request.contextTokens, transcript_path: request.transcriptPath,
+    requested_at: now.toISOString(), transcript_path: request.transcriptPath,
     action: request.action, transcript_bytes: request.transcriptBytes, host: request.host ?? 'claude',
   })}\n`);
 }
@@ -117,8 +94,8 @@ export function seatResetRequestState(identity: SeatResetIdentity, expected: str
 
 /**
  * The SessionStart hook records each new session segment of a reset seat (`source` startup, clear or compact): the
- * reset command sends the resume prompt only after this signal. The launch model of the session lets a tier-2 reset
- * see a mode change (#2633).
+ * reset command sends the resume prompt only after a new transcript signal, and any newer segment closes an open
+ * request. The launch model of the session lets a reset see a mode change (#2633).
  */
 export function recordSeatSession(identity: SeatResetIdentity, session: SeatLaunchModel & { readonly sessionId: string | null; readonly transcriptPath: string; readonly source: SeatSessionSource; readonly host?: InteractiveResetHost }, now: Date): void {
   const path = seatSessionPath(identity);
@@ -167,8 +144,8 @@ export interface SeatRequest {
 
 /**
  * The one boundary validator of request.json for the Stop hook and `seats reset`. It returns a typed request only for
- * an object with a valid time and a recorded action; for any other content it returns null and never throws, so both
- * readers take their invalid-request path. Nothing chooses the action again.
+ * an object with a valid time and `action: "reset"`; for any other content (including an older `action: "compact"`) it
+ * returns null and never throws, so both readers take their invalid-request path.
  */
 export function readRequest(identity: SeatResetIdentity): SeatRequest | null {
   let value: unknown;
@@ -177,7 +154,6 @@ export function readRequest(identity: SeatResetIdentity): SeatRequest | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
   const { requested_at: requestedAt, transcript_path: transcriptPath, action, host = 'claude' } = value as Record<string, unknown>;
   if (!isResetHost(host) || typeof requestedAt !== 'string' || !Number.isFinite(Date.parse(requestedAt)) || !isSeatResetAction(action)) return null;
-  if (host === 'antigravity' && action !== 'reset') return null;
   return { requestedAt, transcriptPath: typeof transcriptPath === 'string' ? transcriptPath : null, action, host };
 }
 
@@ -198,17 +174,14 @@ export type NewSession = { readonly transcript: string } & (
 );
 
 /**
- * The segment must match the expected host. Compaction keeps the transcript. A reset needs a different transcript,
+ * The segment must match the expected host. A reset needs a different transcript,
  * and a process relaunch also needs a startup record.
  */
 export function newSession(identity: SeatResetIdentity, since: number, previousTranscript: string | null, expectedHost: InteractiveResetHost, action: SeatResetAction | 'startup'): NewSession | null {
   const session = readSeatSession(identity);
   if (session === null || session.host !== expectedHost || Date.parse(session.startedAt) < since) return null;
   if (action === 'startup' && session.source !== 'startup') return null;
-  const segment = action === 'compact'
-    ? session.source === 'compact' && session.transcriptPath === previousTranscript
-    : session.transcriptPath !== previousTranscript;
-  if (!segment) return null;
+  if (session.transcriptPath === previousTranscript) return null;
   const { host, sessionId, transcriptPath: transcript } = session;
   if (host !== 'antigravity') return { host, sessionId, transcript };
   return session.source === 'startup' && sessionId ? { host, sessionId, transcript } : null;

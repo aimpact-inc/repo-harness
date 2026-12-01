@@ -10,7 +10,7 @@ import { buildReviewCommand, pullRequestSelectionFromOptions } from '../../src/c
 import { renderAcceptanceClaim, validateReviewPublishReceipt } from '../../src/core/review/review-publish';
 import { parseReceipt } from '../../src/effects/review/review-publish';
 import { AGY_REVIEW_LAUNCH_LINE, AGY_REVIEW_PROMPT_OPTION, agyReviewSource, recordAgyReviewSession } from '../../src/effects/board/agy-review-session';
-import { readAntigravityTranscript, withAntigravityTranscript } from '../../src/effects/board/antigravity-transcript';
+import { readAntigravityTranscriptBytes, withAntigravityTranscript } from '../../src/effects/board/antigravity-transcript';
 import { createReviewAdmission, reviewCampaignKey, type ReviewAdmissionInput } from '../../src/core/review/authority-context';
 import { readReviewAdmission } from '../../src/effects/admission/admission-store';
 import { gatesDirectoryName } from '../../src/effects/git/repository-identity';
@@ -1065,21 +1065,21 @@ const thrownCode = (run: () => unknown) => {
   try { run(); return null; } catch (error) { return (error as NodeJS.ErrnoException).code ?? null; }
 };
 
-test('readAntigravityTranscript prefers the sibling transcript_full.jsonl over a compacted transcript.jsonl', () => {
+test('readAntigravityTranscriptBytes prefers the sibling transcript_full.jsonl over a compacted transcript.jsonl', () => {
   const f = agyTranscriptFixture();
   const full = plannerLine(10, 2990);
   writeFileSync(f.transcript, plannerLine(10, 0));
   writeFileSync(f.full, full);
-  expect(readAntigravityTranscript('conversation', f.transcript, f.env)).toEqual({ bytes: Buffer.byteLength(full), contextTokens: 3000 });
+  expect(readAntigravityTranscriptBytes('conversation', f.transcript, f.env)).toBe(Buffer.byteLength(full));
   // A caller that already names the full transcript reads the same validated file.
-  expect(readAntigravityTranscript('conversation', f.full, f.env)).toEqual({ bytes: Buffer.byteLength(full), contextTokens: 3000 });
+  expect(readAntigravityTranscriptBytes('conversation', f.full, f.env)).toBe(Buffer.byteLength(full));
 });
 
-test('readAntigravityTranscript falls back to transcript.jsonl when the full sibling is absent', () => {
+test('readAntigravityTranscriptBytes falls back to transcript.jsonl when the full sibling is absent', () => {
   const f = agyTranscriptFixture();
   const compacted = plannerLine(7, 3);
   writeFileSync(f.transcript, compacted);
-  expect(readAntigravityTranscript('conversation', f.transcript, f.env)).toEqual({ bytes: Buffer.byteLength(compacted), contextTokens: 10 });
+  expect(readAntigravityTranscriptBytes('conversation', f.transcript, f.env)).toBe(Buffer.byteLength(compacted));
 });
 
 test.each([

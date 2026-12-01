@@ -113,6 +113,17 @@ describe('Stop writes no recovery views', () => {
   });
 });
 
+function writeSparseTranscript(path: string, line: string, size: number): void {
+  const payload = Buffer.from(`\n${line}`, 'utf8');
+  if (payload.length > size) throw new Error(`Line (${payload.length} bytes) exceeds target size (${size} bytes)`);
+  const fd = openSync(path, 'w');
+  try {
+    writeSync(fd, payload, 0, payload.length, size - payload.length);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 describe('Stop seat reset (#1972)', () => {
   // The request path is fixed under /tmp; a repository id per run keeps the runs apart.
   const repository = String(9_100_000_000 + process.pid);
@@ -120,12 +131,17 @@ describe('Stop seat reset (#1972)', () => {
   // both come from it. A node:path join of the same parts gives the other separator form on Windows.
   const identity = { seat: 'orchestrator', repository } as const;
   const dir = seatResetDirectory(identity);
-  const assistant = (input: number) => JSON.stringify({ type: 'assistant', message: { usage: { input_tokens: input, cache_read_input_tokens: 370_000, cache_creation_input_tokens: 2_000 } } });
+  const bound = 32 * 1024 * 1024;
+  const assistant = (input: number, cacheRead = 370_000, cacheCreate = 2_000) =>
+    JSON.stringify({ type: 'assistant', message: { usage: { input_tokens: input, cache_read_input_tokens: cacheRead, cache_creation_input_tokens: cacheCreate } } });
+  const piAssistant = (input: number, cacheRead: number) =>
+    JSON.stringify({ type: 'message', message: { role: 'assistant', stopReason: 'stop', usage: { input, cacheRead, cacheWrite: 0 } } });
   const user = (size: number) => JSON.stringify({ type: 'user', message: { content: 'x'.repeat(size) } });
   const now = new Date('2026-11-08T08:00:00.000Z');
-  function seatStop(cwd: string, transcript: string, active = false) {
+  function seatStop(cwd: string, transcript: string, active = false, host: 'claude' | 'pi' = 'claude') {
     return runStopHandler({
-      collector: collector(cwd), payload: { stop_hook_active: active, transcript_path: transcript }, dependencies: { now: () => now },
+      collector: collector(cwd), identity: hookIdentity({ host }),
+      payload: { stop_hook_active: active, transcript_path: transcript }, dependencies: { now: () => now },
       env: { REPO_HARNESS_SEAT: 'orchestrator', REPO_HARNESS_SEAT_REPOSITORY: repository },
     });
   }
@@ -133,78 +149,134 @@ describe('Stop seat reset (#1972)', () => {
     rmSync(join('/tmp/repo-harness-seats', repository), { recursive: true, force: true });
   });
 
-  test('a reset seat below the threshold stops; at the threshold it blocks once per session segment and records the request with its action', () => {
+  test('Claude Stop ignores 500,000 context tokens when transcript is one byte below 32 MiB (#3757)', () => {
+    const cwd = fixture();
+    const transcript = join(cwd, 'claude-below.jsonl');
+    writeSparseTranscript(transcript, `${assistant(128_000)}\n`, bound - 1);
+    expect(statSync(transcript).size).toBe(bound - 1);
+    expect(seatStop(cwd, transcript)).toEqual({ exitCode: 0, stdout: '', stderr: '' });
+    expect(existsSync(seatResetRequestPath(identity))).toBe(false);
+  });
+
+  test('Pi Stop ignores 500,000 context tokens below 32 MiB and asks for /new at 32 MiB with small or missing tokens (#3757)', () => {
+    const cwd = fixture();
+    const below = join(cwd, 'pi-below.jsonl');
+    writeSparseTranscript(below, `${piAssistant(200_000, 300_000)}\n`, bound - 1);
+    expect(seatStop(cwd, below, false, 'pi')).toEqual({ exitCode: 0, stdout: '', stderr: '' });
+    expect(existsSync(seatResetRequestPath(identity))).toBe(false);
+
+    const smallContext = join(cwd, 'pi-small.jsonl');
+    writeSparseTranscript(smallContext, `${piAssistant(100, 0)}\n`, bound);
+    const blocked = seatStop(cwd, smallContext, false, 'pi');
+    expect([blocked.exitCode, blocked.stdout]).toEqual([2, '']);
+    expect(blocked.stderr).toContain(`the orchestrator seat transcript is ${bound} bytes, at or above ${bound}. The reset types /new.`);
+    expect(blocked.stderr).toContain('When the advisor seat is missing or does not answer, continue without a reset: Pi handles its context.');
+    expect(blocked.stderr).not.toContain('/compact');
+    expect(JSON.parse(readFileSync(join(dir, 'request.json'), 'utf8'))).toEqual({
+      requested_at: now.toISOString(), transcript_path: smallContext, action: 'reset', transcript_bytes: bound, host: 'pi',
+    });
+
+    const noTokens = join(cwd, 'pi-no-tokens.jsonl');
+    writeSparseTranscript(noTokens, `${user(10)}\n`, bound);
+    const blockedNoTokens = seatStop(cwd, noTokens, false, 'pi');
+    expect([blockedNoTokens.exitCode, JSON.parse(readFileSync(join(dir, 'request.json'), 'utf8')).action]).toEqual([2, 'reset']);
+  });
+
+  test('a reset seat below 32 MiB stops; at 32 MiB it blocks once per session segment and records a reset request', () => {
     const cwd = fixture();
     const transcript = join(cwd, 'transcript.jsonl');
     const stop = (active: boolean, path = transcript) => seatStop(cwd, path, active);
     writeFileSync(transcript, `${assistant(7_999)}\n${JSON.stringify({ type: 'system', subtype: 'turn_duration' })}\n`);
     expect([stop(false), existsSync(dir)]).toEqual([{ exitCode: 0, stdout: '', stderr: '' }, false]);
-    writeFileSync(transcript, `${assistant(7_999)}\n${assistant(8_000)}\n`);
+
+    // At 32 MiB with a small context, Stop blocks once per session segment and records action: reset without context_tokens.
+    writeSparseTranscript(transcript, `${assistant(100, 0, 0)}\n`, bound);
     const blocked = stop(false);
     expect([blocked.exitCode, blocked.stdout]).toEqual([2, '']);
-    expect(blocked.stderr).toContain('the orchestrator seat context is 380000 tokens');
+    expect(blocked.stderr).toContain(`the orchestrator seat transcript is ${bound} bytes, at or above ${bound}. The reset types /clear.`);
     expect(blocked.stderr).toContain(`Send \`RESET-REQUEST ${seatHandoffPath(identity)} <sha256>\` to the advisor seat`);
     expect(blocked.stderr).toContain('0. Finish the planning and the dispatch that you have in hand. Start nothing new. Then write the handoff.');
-    const bytes = statSync(transcript).size;
-    expect(blocked.stderr).toContain(`The transcript is ${bytes} bytes, below 33554432, so the reset types /compact.`);
-    expect(JSON.parse(readFileSync(join(dir, 'request.json'), 'utf8'))).toEqual({ requested_at: now.toISOString(), context_tokens: 380_000, transcript_path: transcript, action: 'compact', transcript_bytes: bytes, host: 'claude' });
+    expect(blocked.stderr).toContain('When the advisor seat is missing or does not answer, continue without a reset: Claude Code handles its context.');
+    expect(blocked.stderr).not.toContain('/compact');
+    expect(JSON.parse(readFileSync(join(dir, 'request.json'), 'utf8'))).toEqual({
+      requested_at: now.toISOString(), transcript_path: transcript, action: 'reset', transcript_bytes: bound, host: 'claude',
+    });
     expect(stop(true)).toEqual({ exitCode: 0, stdout: '', stderr: '' });
     // A later turn of the same segment does not ask again, so the first handoff stays newer than the request.
     expect(stop(false)).toEqual({ exitCode: 0, stdout: '', stderr: '' });
-    // A compact record newer than the request starts a new segment of the same transcript, so the next crossing blocks.
+    // A host compact record newer than the request starts a new segment of the same transcript, so the next Stop asks again.
     const session = (startedAt: string) => writeFileSync(join(dir, 'session.json'), JSON.stringify({ session_id: 's', transcript_path: transcript, source: 'compact', started_at: startedAt }));
     session(new Date(now.getTime() - 1).toISOString());
     expect(stop(false)).toEqual({ exitCode: 0, stdout: '', stderr: '' });
     session(new Date(now.getTime() + 1).toISOString());
     expect(stop(false).exitCode).toBe(2);
-    // A request of the old code (no action) for the same transcript fails the one request validator, so it is not open.
+    // An older request with action: "compact", no action, or non-object JSON fails the request validator, so it is not open.
     rmSync(join(dir, 'session.json'));
-    writeFileSync(join(dir, 'request.json'), JSON.stringify({ requested_at: now.toISOString(), context_tokens: 380_000, transcript_path: transcript }));
-    expect(stop(false).exitCode).toBe(2);
-    expect(JSON.parse(readFileSync(join(dir, 'request.json'), 'utf8')).action).toBe('compact');
-    // A JSON value that is not an object is not a request either: the hook blocks and writes a fresh one, no skip notice.
-    writeFileSync(join(dir, 'request.json'), 'null');
-    expect([stop(false).exitCode, JSON.parse(readFileSync(join(dir, 'request.json'), 'utf8')).action]).toEqual([2, 'compact']);
-    // At or above the bound the request records /clear; a sparse file keeps the 32 MiB transcript cheap.
-    const big = join(cwd, 'big.jsonl');
-    const fd = openSync(big, 'w');
-    writeSync(fd, `\n${assistant(8_000)}\n`, 32 * 1024 * 1024);
-    closeSync(fd);
-    const cleared = stop(false, big);
+    for (const invalid of [
+      JSON.stringify({ requested_at: now.toISOString(), transcript_path: transcript, action: 'compact', transcript_bytes: bound, host: 'claude' }),
+      JSON.stringify({ requested_at: now.toISOString(), transcript_path: transcript }),
+      'null',
+    ]) {
+      writeFileSync(join(dir, 'request.json'), invalid);
+      expect([stop(false).exitCode, JSON.parse(readFileSync(join(dir, 'request.json'), 'utf8')).action]).toEqual([2, 'reset']);
+    }
+    // At 32 MiB with no readable token count, Stop still asks for a reset.
+    const noTokens = join(cwd, 'no-tokens.jsonl');
+    writeSparseTranscript(noTokens, `${user(10)}\n`, bound);
+    const cleared = stop(false, noTokens);
     expect([cleared.exitCode, JSON.parse(readFileSync(join(dir, 'request.json'), 'utf8')).action]).toEqual([2, 'reset']);
-    expect(cleared.stderr).toContain(`bytes, at or above 33554432, so the reset types /clear.`);
+    expect(cleared.stderr).toContain(`transcript is ${bound} bytes, at or above ${bound}. The reset types /clear.`);
     // A failed read or request write resets nothing, names the failure and keeps exit 0.
     const missing = join(cwd, 'missing.jsonl');
     expect(stop(false, missing)).toMatchObject({ exitCode: 0, systemMessage: expect.stringContaining(`seat reset skipped: ENOENT: no such file or directory, open '${missing}'`) });
     const next = join(cwd, 'next.jsonl');
-    writeFileSync(next, `${assistant(8_000)}\n`);
+    writeSparseTranscript(next, `${user(10)}\n`, bound);
     chmodSync(join(dir, 'request.json'), 0o400);
     // The read-only request file fails the write. Windows reports EPERM where POSIX reports EACCES.
     const denied = process.platform === 'win32' ? 'EPERM: operation not permitted' : 'EACCES: permission denied';
     expect(stop(false, next)).toMatchObject({ exitCode: 0, systemMessage: expect.stringContaining(`seat reset skipped: ${denied}, open '${seatResetRequestPath(identity)}'`) });
   });
-
-  test('the tail reader finds the last assistant entry past a cut window line and without a final newline', () => {
-    const cwd = fixture();
-    const cases = [
-      // A 1.5 MB line after the entry: the first 1 MB window starts inside it, so the reader doubles the window.
-      ['long.jsonl', `${assistant(8_000)}\n${user(1_500_000)}\n`, 2],
-      ['open.jsonl', `${user(10)}\n${assistant(8_000)}`, 2],
-      // About 2.6 MB without an assistant entry: the window doubles to the whole file and finds none.
-      ['none.jsonl', `${user(1_300_000)}\n${user(1_300_000)}\n`, 0],
-    ] as const;
-    const results = cases.map(([name, text]) => {
-      writeFileSync(join(cwd, name), text);
-      return seatStop(cwd, join(cwd, name));
-    });
-    expect(results.map(result => result.exitCode)).toEqual(cases.map(([, , exitCode]) => exitCode));
-    // A reader that threw would also exit 0: the no-assistant row gives no reset message and leaves the last request.
-    expect(results[2]!.systemMessage ?? '').not.toContain('seat reset');
-    expect(JSON.parse(readFileSync(join(dir, 'request.json'), 'utf8')).transcript_path).toBe(join(cwd, 'open.jsonl'));
-  });
 });
 
 describe.skipIf(process.platform === 'win32')('Antigravity Stop', () => {
+  const agyBound = 8 * 1024 * 1024;
+
+  test('Antigravity Stop ignores 500,000 context tokens below 8 MiB and requests reset at 8 MiB with small or missing tokens (#3757)', () => {
+    const cwd = fixture();
+    const home = join(cwd, '.ai/harness/test-home');
+    const conversationId = 'agy-below-bound';
+    const logs = join(home, '.gemini/antigravity-cli/brain', conversationId, '.system_generated/logs');
+    mkdirSync(logs, { recursive: true });
+    const transcriptPath = join(logs, 'transcript_full.jsonl');
+    const identity = { seat: 'advisor', repository: String(9_230_000_000 + process.pid) } as const;
+    fixtures.push(dirname(seatResetDirectory(identity)));
+    const stopAgy = () => runStopHandler({
+      collector: collector(cwd),
+      identity: hookIdentity({ host: 'antigravity', sessionId: conversationId }),
+      payload: { stop_hook_active: false, session_id: conversationId, transcript_path: transcriptPath },
+      env: { HOME: home, REPO_HARNESS_SEAT: identity.seat, REPO_HARNESS_SEAT_REPOSITORY: identity.repository },
+    });
+
+    writeSparseTranscript(transcriptPath, `${JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens: 130_000, cache_read_tokens: 370_000 })}\n`, agyBound - 1);
+    expect(statSync(transcriptPath).size).toBe(agyBound - 1);
+    expect(stopAgy()).toEqual({ exitCode: 0, stdout: '', stderr: '' });
+    expect(existsSync(seatResetRequestPath(identity))).toBe(false);
+
+    writeSparseTranscript(transcriptPath, `${JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens: 100, cache_read_tokens: 0 })}\n`, agyBound);
+    const blocked = stopAgy();
+    expect([blocked.exitCode, blocked.stdout]).toEqual([2, '']);
+    expect(blocked.stderr).toContain(`the advisor seat transcript is ${agyBound} bytes, at or above ${agyBound}. Antigravity resets by relaunching in the same pane.`);
+    expect(blocked.stderr).toContain('When the orchestrator seat is missing or does not answer, continue without a reset: Antigravity handles its context.');
+    const recorded = JSON.parse(readFileSync(seatResetRequestPath(identity), 'utf8'));
+    expect(recorded).toMatchObject({ transcript_path: transcriptPath, transcript_bytes: agyBound, action: 'reset', host: 'antigravity' });
+    expect('context_tokens' in recorded).toBe(false);
+
+    rmSync(seatResetRequestPath(identity));
+    writeSparseTranscript(transcriptPath, `${JSON.stringify({ type: 'USER_INPUT', content: 'no tokens' })}\n`, agyBound);
+    expect(stopAgy().exitCode).toBe(2);
+    expect(JSON.parse(readFileSync(seatResetRequestPath(identity), 'utf8'))).toMatchObject({ action: 'reset', transcript_bytes: agyBound, host: 'antigravity' });
+  });
+
   test('records startup, reads only the conversation transcript, and continues once per turn for relaunch', () => {
     const root = tmpWorkspace('rh-agy-stop');
     fixtures.push(root);
@@ -231,12 +303,12 @@ describe.skipIf(process.platform === 'win32')('Antigravity Stop', () => {
     const transcriptPath = join(logs, 'transcript_full.jsonl');
     const marker = 'FAKE-SECRET-3251';
     const planner = (input_tokens: number) => JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens, cache_read_tokens: 370_000, content: marker });
-    const transcript = `${planner(10_000)}\n${JSON.stringify({ type: 'SYSTEM_MESSAGE', input_tokens: 500_000, content: marker })}\n`;
-    writeFileSync(transcriptPath, transcript);
+    const transcriptLine = `${planner(10_000)}\n${JSON.stringify({ type: 'SYSTEM_MESSAGE', input_tokens: 500_000, content: marker })}\n`;
+    writeSparseTranscript(transcriptPath, transcriptLine, agyBound);
     const outside = join(root, 'outside.jsonl');
     const leafLink = join(logs, 'link.jsonl');
     const parentLink = join(logs, 'other-logs');
-    writeFileSync(outside, transcript);
+    writeSparseTranscript(outside, transcriptLine, agyBound);
     symlinkSync(transcriptPath, leafLink);
     symlinkSync(root, parentLink);
     const entry = join(import.meta.dir, '../src/cli/hook-entry.ts');
@@ -265,21 +337,23 @@ describe.skipIf(process.platform === 'win32')('Antigravity Stop', () => {
     expect(invoke('Stop', { executionNum: 0, conversationId: 'another-conversation' })).toBe('');
     expect(existsSync(request)).toBe(false);
 
-    // An older planner row and a later system row cannot determine usage.
-    writeFileSync(transcriptPath, `${planner(30_000)}\n${planner(9_999)}\n${transcript.split('\n')[1]}\n`);
+    // Below 8 MiB, even a large context token count does not ask for a reset.
+    writeSparseTranscript(transcriptPath, `${planner(130_000)}\n`, agyBound - 1);
     expect(invoke('Stop', { executionNum: 0 })).toBe('');
     expect(existsSync(request)).toBe(false);
-    writeFileSync(transcriptPath, transcript);
+    writeSparseTranscript(transcriptPath, transcriptLine, agyBound);
     expect(invoke('Stop')).toBe('');
-    const reason = seatResetReason(identity, 380_000, Buffer.byteLength(transcript), 'reset', 'antigravity');
+    const reason = seatResetReason(identity, agyBound, 'antigravity');
     const continuation = `${JSON.stringify({ decision: 'continue', reason })}\n`;
     expect([0, 1, 0, 1].map(executionNum => invoke('Stop', { executionNum }))).toEqual([continuation, '', continuation, '']);
     expect(reason).toContain(`RESET-REQUEST ${seatHandoffPath(identity)} <sha256>`);
     expect(reason).toContain('types /exit and relaunches this seat in the same pane');
     const record = readFileSync(request, 'utf8');
-    expect(JSON.parse(record)).toMatchObject({ context_tokens: 380_000, action: 'reset', transcript_path: transcriptPath, host: 'antigravity' });
+    const parsedRecord = JSON.parse(record);
+    expect(parsedRecord).toMatchObject({ action: 'reset', transcript_path: transcriptPath, transcript_bytes: agyBound, host: 'antigravity' });
+    expect('context_tokens' in parsedRecord).toBe(false);
     expect(record).not.toContain(marker);
-    const { requested_at } = JSON.parse(record);
+    const { requested_at } = parsedRecord;
     writeFileSync(seatResetLogPath(identity), `${JSON.stringify({ requested_at, kind: 'no_reset', detail: 'handoff_sections_missing' })}\n`);
     expect(invoke('Stop', { executionNum: 0 })).toBe('');
     expect(readFileSync(request, 'utf8')).toBe(record);
@@ -290,7 +364,7 @@ describe.skipIf(process.platform === 'win32')('Antigravity Stop', () => {
       const dir = join(home, '.gemini', surface, 'brain', conversationId, '.system_generated/logs');
       mkdirSync(dir, { recursive: true });
       const path = join(dir, 'transcript_full.jsonl');
-      writeFileSync(path, transcript);
+      writeSparseTranscript(path, transcriptLine, agyBound);
       expect(invoke('Stop', { executionNum: 0, transcriptPath: path })).toBe(continuation);
       expect(JSON.parse(readFileSync(request, 'utf8')).transcript_path).toBe(path);
     }
@@ -313,13 +387,13 @@ describe.skipIf(process.platform === 'win32')('Antigravity Stop', () => {
       return join(dir, 'transcript_full.jsonl');
     };
     for (const dir of [bin, bunInstall, cwd]) mkdirSync(dir, { recursive: true });
-    const transcript = `${JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens: 10_000, cache_read_tokens: 370_000 })}\n`;
+    const transcript = `${JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens: 100, cache_read_tokens: 0 })}\n`;
     const initialTranscript = transcriptFor(initialId);
     const resumedTranscript = transcriptFor(resumedId);
     const forkedTranscript = transcriptFor(forkedId);
     const childTranscript = transcriptFor(childId);
     for (const path of [initialTranscript, resumedTranscript, forkedTranscript, childTranscript]) {
-      writeFileSync(path, transcript);
+      writeSparseTranscript(path, transcript, agyBound);
     }
 
     const identity = { seat: 'advisor', repository: String(9_210_000_000 + process.pid) } as const;
@@ -389,7 +463,7 @@ describe.skipIf(process.platform === 'win32')('Antigravity Stop', () => {
     // P1-agy-foreground-conversation-switch: after SessionStart recorded initial-conv, a foreground resumed or forked
     // Stop with a different conversationId (and no parentConversationId, rootConversationId absent or matching)
     // still publishes the checkpoint and writes request.json.
-    const expectedReason = seatResetReason(identity, 380_000, Buffer.byteLength(transcript), 'reset', 'antigravity');
+    const expectedReason = seatResetReason(identity, agyBound, 'antigravity');
     const expectedContinue = `${JSON.stringify({ decision: 'continue', reason: expectedReason })}\n`;
     for (const foregroundCase of [
       { conversationId: resumedId, transcriptPath: resumedTranscript },
@@ -398,12 +472,14 @@ describe.skipIf(process.platform === 'win32')('Antigravity Stop', () => {
       expect(invoke('Stop', { executionNum: 0, fullyIdle: true, terminationReason: 'END_TURN', ...foregroundCase }))
         .toBe(expectedContinue);
       expect(resolveLastPublishedCheckpoint(cwd).found).toBe(true);
-      expect(JSON.parse(readFileSync(request, 'utf8'))).toMatchObject({
-        context_tokens: 380_000,
+      const parsed = JSON.parse(readFileSync(request, 'utf8'));
+      expect(parsed).toMatchObject({
         action: 'reset',
         transcript_path: foregroundCase.transcriptPath,
+        transcript_bytes: agyBound,
         host: 'antigravity',
       });
+      expect('context_tokens' in parsed).toBe(false);
       expect(readFileSync(sessionFile, 'utf8')).toBe(sessionBefore);
     }
   });

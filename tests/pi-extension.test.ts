@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, spyOn, test } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import {
   createAgentSession, createCodemodeExtension, DefaultResourceLoader, getPackageDir,
@@ -326,35 +326,45 @@ describe('Pi real SDK with scripted provider fixture', () => {
       const highUsageMessage: AssistantMessage = {
         ...assistant([{ type: 'text', text: 'first answer' }]),
         usage: {
-          input: 200_000, output: 10, cacheRead: 190_000, cacheWrite: 0, totalTokens: 390_010,
+          input: 200_000, output: 10, cacheRead: 300_000, cacheWrite: 0, totalTokens: 500_010,
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
         },
       };
       f.script.push(highUsageMessage);
+      await f.session.prompt('High context below transcript bound.', { expandPromptTemplates: false });
+      const requestPath = seatResetRequestPath(identity);
+      expect(existsSync(requestPath)).toBe(false);
+
+      // Grow the session transcript sparsely to 32 MiB; Stop now blocks once with /new and does not loop.
+      truncateSync(sessionFile!, 32 * 1024 * 1024);
+      f.script.push(assistant([{ type: 'text', text: 'at bound' }]));
       f.script.push(assistant([{ type: 'text', text: 'handoff done' }]));
 
-      await f.session.prompt('Reach the context threshold.', { expandPromptTemplates: false });
+      await f.session.prompt('Reach the transcript bound.', { expandPromptTemplates: false });
 
-      const requestPath = seatResetRequestPath(identity);
       expect(existsSync(requestPath)).toBe(true);
-      expect(JSON.parse(readFileSync(requestPath, 'utf8'))).toMatchObject({
+      const recordedRequest = JSON.parse(readFileSync(requestPath, 'utf8'));
+      expect(recordedRequest).toMatchObject({
         host: 'pi',
-        action: 'compact',
-        context_tokens: 390_000,
+        action: 'reset',
         transcript_path: sessionFile,
       });
+      expect(recordedRequest.transcript_bytes).toBeGreaterThanOrEqual(32 * 1024 * 1024);
+      expect('context_tokens' in recordedRequest).toBe(false);
 
       const stops = f.bridges.flatMap(bridge => bridge.requests).filter(request => request.event === 'Stop');
-      expect(stops).toHaveLength(2);
-      expect(stops.map(request => request.payload.stop_hook_active)).toEqual([false, true]);
+      expect(stops).toHaveLength(3);
+      expect(stops.map(request => request.payload.stop_hook_active)).toEqual([false, false, true]);
       const stopOutputs = f.bridges.flatMap(bridge => bridge.outputs).filter(output => output.event === 'Stop');
-      expect(stopOutputs.map(output => output.decision)).toEqual(['block', 'none']);
+      expect(stopOutputs.map(output => output.decision)).toEqual(['none', 'block', 'none']);
 
       const messages = customMessages(f.session);
       const handoffMsg = messages.find(message => message.role === 'custom' && typeof message.content === 'string' && message.content.includes('RESET-REQUEST'));
       expect(handoffMsg).toBeDefined();
-      expect(handoffMsg!.role === 'custom' ? handoffMsg!.content : '').toContain('/compact');
-      expect(f.providerContexts.length).toBe(2);
+      const handoffText = handoffMsg!.role === 'custom' ? handoffMsg!.content : '';
+      expect(handoffText).toContain('/new');
+      expect(handoffText).not.toContain('/compact');
+      expect(f.providerContexts.length).toBe(3);
     } finally {
       rmSync(seatResetDirectory(identity), { recursive: true, force: true });
       await f.close();

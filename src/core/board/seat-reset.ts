@@ -1,5 +1,5 @@
-// The handoff reset of the orchestrator and advisor seats (#1972, #2625). Each Opus auto-compaction on Max started at
-// 461k-467k context tokens, and a resumed seat uses about 94k. A reset at 380k leaves room for the handoff turn.
+// The handoff reset of the orchestrator and advisor seats (#1972, #2625, #3757). Each host compacts its own context;
+// repo-harness asks for a handoff reset only when the transcript reaches the host size bound.
 
 /** The seats that reset through a handoff. The `rh seats argv` env names one of them. */
 export const RESET_SEATS = ['orchestrator', 'advisor'] as const;
@@ -22,33 +22,27 @@ export function seatLaunchModel(env: NodeJS.ProcessEnv): SeatLaunchModel {
   return { model: env[SEAT_MODEL_ENV] || null, effort: env[SEAT_EFFORT_ENV] || null };
 }
 
-export const SEAT_RESET_CONTEXT_TOKENS = 380_000;
-
-/**
- * Owner bound (#2625): below it the peer types `/compact`, at or above it `/clear`. `/compact` keeps the transcript
- * file, so the file grows by 3.4-4.7 MB per cycle; 32 MiB gives 6 to 9 compactions before a `/clear` starts a new file
- * and the seat checks its state against git and gh again.
- */
-export const SEAT_RESET_TRANSCRIPT_BYTES = 32 * 1024 * 1024;
-
-/** The action that the Stop hook records in the request and `seats reset` carries out. */
-export type SeatResetAction = 'compact' | 'reset';
-
-export function isSeatResetAction(value: unknown): value is SeatResetAction {
-  return value === 'compact' || value === 'reset';
-}
-
 /** The interactive hosts that support automated peer-typed reset commands. */
 export type InteractiveResetHost = 'claude' | 'pi' | 'antigravity';
 
-export const seatResetAction = (transcriptBytes: number, host: InteractiveResetHost = 'claude'): SeatResetAction =>
-  host === 'antigravity' || transcriptBytes >= SEAT_RESET_TRANSCRIPT_BYTES ? 'reset' : 'compact';
+/**
+ * Transcript size bounds that trigger a handoff reset (#2625, #3757). Claude and Pi use 32 MiB; Antigravity uses
+ * 8 MiB of the validated transcript (~6 host compactions before starting a fresh session).
+ */
+export const SEAT_RESET_TRANSCRIPT_BYTES: Readonly<Record<InteractiveResetHost, number>> = {
+  claude: 32 * 1024 * 1024,
+  pi: 32 * 1024 * 1024,
+  antigravity: 8 * 1024 * 1024,
+};
 
-/** The slash command that the peer types for a reset that keeps the same process. */
-export const SEAT_RESET_COMMAND: Readonly<Record<SeatResetAction, '/compact' | '/clear'>> = { compact: '/compact', reset: '/clear' };
+/** The one action that the Stop hook records in the request and `seats reset` carries out. */
+export type SeatResetAction = 'reset';
 
-export function seatResetCommand(action: SeatResetAction, host: Exclude<InteractiveResetHost, 'antigravity'> = 'claude'): '/compact' | '/clear' | '/new' {
-  if (action === 'compact') return '/compact';
+export function isSeatResetAction(value: unknown): value is SeatResetAction {
+  return value === 'reset';
+}
+
+export function seatResetCommand(host: Exclude<InteractiveResetHost, 'antigravity'> = 'claude'): '/clear' | '/new' {
   return host === 'pi' ? '/new' : '/clear';
 }
 
@@ -56,7 +50,7 @@ export function seatExitCommand(host: InteractiveResetHost = 'claude'): '/exit' 
   return host === 'pi' ? '/quit' : '/exit';
 }
 
-/** The issue fixes this path; a resumed seat reads it after `/compact` or `/clear`. */
+/** The issue fixes this path; a resumed seat reads it after `/clear`, `/new` or relaunch. */
 const SEATS_ROOT = '/tmp/repo-harness-seats';
 const POSITIVE = /^[1-9][0-9]*$/u;
 
@@ -137,21 +131,24 @@ export function missingHandoffSections(text: string): string[] {
 
 const PEER: Readonly<Record<ResetSeat, ResetSeat>> = { orchestrator: 'advisor', advisor: 'orchestrator' };
 
-const autoCompactionNotice = (host: Exclude<InteractiveResetHost, 'antigravity'>): string =>
-  host === 'pi' ? 'Pi auto-compaction handles the context.' : 'Claude Code auto-compaction handles the context.';
+const hostContextNotice = (host?: InteractiveResetHost): string => {
+  if (host === 'claude') return 'Claude Code handles its context.';
+  if (host === 'pi') return 'Pi handles its context.';
+  if (host === 'antigravity') return 'Antigravity handles its context.';
+  return 'The host handles its context.';
+};
 
 /**
  * The handoff steps: the model finishes the work in hand, writes the handoff, then asks its peer seat for the reset.
  * The Stop hook and `seats handoff` print them. Step 0 is the joint decision of #2625 (owner word 2026-11-12): no hard
- * stop, but no new work after the threshold.
+ * stop, but no new work after the bound.
  */
-export function seatResetSteps(identity: SeatResetIdentity, action: SeatResetAction, host: InteractiveResetHost = 'claude'): string {
+export function seatResetSteps(identity: SeatResetIdentity, host: InteractiveResetHost = 'claude'): string {
   const path = seatHandoffPath(identity);
   const peer = PEER[identity.seat];
   const reset = host === 'antigravity'
     ? `types ${seatExitCommand(host)} and relaunches this seat in the same pane.`
-    : `types ${seatResetCommand(action, host)} in this session.`;
-  const noPeer = host === 'antigravity' ? '.' : `: ${autoCompactionNotice(host)}`;
+    : `types ${seatResetCommand(host)} in this session.`;
   const write = host === 'antigravity'
     ? [
       `1. Fill in the sections below. Pass the completed Markdown to \`${SEAT_HANDOFF_WRITE_COMMAND}\` using a quoted heredoc.`,
@@ -169,28 +166,24 @@ export function seatResetSteps(identity: SeatResetIdentity, action: SeatResetAct
     '0. Finish the planning and the dispatch that you have in hand. Start nothing new. Then write the handoff.',
     ...write,
     `3. Send \`RESET-REQUEST ${path} <sha256>\` to the ${peer} seat (repo-harness.seat=${peer}) with hc send, then end your turn. The ${peer} seat ${reset}`,
-    `On REWRITE, write the handoff again and send RESET-REQUEST again. On NO-RESET, continue.`,
-    `When the ${peer} seat is missing or does not answer, continue without a reset${noPeer}`,
+    'On REWRITE, write the handoff again and send RESET-REQUEST again. On NO-RESET, continue.',
+    `When the ${peer} seat is missing or does not answer, continue without a reset: ${hostContextNotice(host)}`,
   ].join('\n');
 }
 
-/** The block reason of the Stop hook: the token reason and the action, then the handoff steps. */
-export function seatResetReason(identity: SeatResetIdentity, contextTokens: number, transcriptBytes: number, action: SeatResetAction, host: InteractiveResetHost = 'claude'): string {
-  const threshold = `repo-harness: the ${identity.seat} seat context is ${contextTokens} tokens, at or above ${SEAT_RESET_CONTEXT_TOKENS}.`;
-  const size = `The transcript is ${transcriptBytes} bytes`;
+/** The block reason of the Stop hook: the transcript size and host bound, then the handoff steps. */
+export function seatResetReason(identity: SeatResetIdentity, transcriptBytes: number, host: InteractiveResetHost = 'claude'): string {
+  const bound = SEAT_RESET_TRANSCRIPT_BYTES[host];
+  const header = `repo-harness: the ${identity.seat} seat transcript is ${transcriptBytes} bytes, at or above ${bound}.`;
   const reset = host === 'antigravity'
-    ? `${size}. Antigravity resets by relaunching in the same pane.`
-    : `Reset before auto-compaction. ${size}, ${action === 'compact' ? 'below' : 'at or above'} ${SEAT_RESET_TRANSCRIPT_BYTES}, so the reset types ${seatResetCommand(action, host)}.`;
-  return `${threshold} ${reset}\n${seatResetSteps(identity, action, host)}`;
+    ? 'Antigravity resets by relaunching in the same pane.'
+    : `The reset types ${seatResetCommand(host)}.`;
+  return `${header} ${reset}\n${seatResetSteps(identity, host)}`;
 }
 
-/**
- * The prompt that the peer sends after the new-session signal. RESUMED comes first, so its hc send is the resume
- * evidence. After `/compact` the summary holds the live state, so only `/clear` or `/new` asks for the git and gh check.
- */
-export function seatResumePrompt(identity: SeatResetIdentity, peerAddress: string, action: SeatResetAction): string {
-  const next = action === 'compact' ? 'then continue.' : 'then check the current state with git/gh and continue.';
-  return `You are ${identity.seat}. Read ${seatHandoffPath(identity)}, then run the Bash command \`hc send ${peerAddress} RESUMED\` alone, ${next}`;
+/** The prompt that the peer sends after the new-session signal. RESUMED comes first, so its hc send is the resume evidence. */
+export function seatResumePrompt(identity: SeatResetIdentity, peerAddress: string): string {
+  return `You are ${identity.seat}. Read ${seatHandoffPath(identity)}, then run the Bash command \`hc send ${peerAddress} RESUMED\` alone, then check the current state with git/gh and continue.`;
 }
 
 /** The message to the requester when its handoff fails a check. */
@@ -199,8 +192,7 @@ export function seatRewriteMessage(identity: SeatResetIdentity, problem: string,
   return `REWRITE ${attempt}/${SEAT_RESET_RETRIES}: ${problem} ${write} Send RESET-REQUEST again.`;
 }
 
-/** The message that releases the requester with no reset: it continues, and auto-compaction handles the context. */
-export function seatNoResetMessage(reason: string, host: InteractiveResetHost = 'claude'): string {
-  const next = host === 'antigravity' ? '.' : `; ${autoCompactionNotice(host)}`;
-  return `NO-RESET: ${reason}. Continue your work${next}`;
+/** The message that releases the requester with no reset: it continues, and its host handles its context. */
+export function seatNoResetMessage(reason: string, host?: InteractiveResetHost): string {
+  return `NO-RESET: ${reason}. Continue your work; ${hostContextNotice(host)}`;
 }

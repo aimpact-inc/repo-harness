@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync, type Stats } from 'fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, realpathSync, type Stats } from 'fs';
 import { basename, dirname, isAbsolute, join, normalize, relative, sep } from 'path';
 import { requireHome } from '../repo-harness-home';
 
@@ -64,30 +64,7 @@ export function withAntigravityTranscript<T>(sessionId: string, transcriptPath: 
   }
 }
 
-export function readAntigravityTranscript(sessionId: string, transcriptPath: string, env: NodeJS.ProcessEnv) {
-  return withAntigravityTranscript(sessionId, transcriptPath, env, (fd, bytes) => {
-    for (let window = Math.min(1024 * 1024, bytes); ; window = Math.min(window * 2, bytes)) {
-      const buffer = Buffer.alloc(window);
-      if (readSync(fd, buffer, 0, window, bytes - window) !== window) return null;
-      const lines = buffer.toString('utf8').split('\n');
-      // A partial tail can begin inside a JSON line.
-      for (let index = lines.length - 1; index >= (window < bytes ? 1 : 0); index -= 1) {
-        const contextTokens = plannerContext(lines[index]!);
-        if (contextTokens !== undefined) return { bytes, contextTokens };
-      }
-      if (window === bytes) return { bytes, contextTokens: null };
-    }
-  });
-}
-
-/** Undefined skips other lines. Null means the latest planner entry has invalid counts. */
-function plannerContext(line: string): number | null | undefined {
-  let entry: unknown;
-  try { entry = JSON.parse(line); } catch { return undefined; }
-  if (typeof entry !== 'object' || entry === null || !('type' in entry) || entry.type !== 'PLANNER_RESPONSE') return undefined;
-  const input = 'input_tokens' in entry ? entry.input_tokens : 0;
-  const cached = 'cache_read_tokens' in entry ? entry.cache_read_tokens : 0;
-  if (typeof input !== 'number' || typeof cached !== 'number' || !Number.isSafeInteger(input) || !Number.isSafeInteger(cached) || input < 0 || cached < 0) return null;
-  const total = input + cached;
-  return Number.isSafeInteger(total) ? total : null;
+/** Byte size of the validated Antigravity transcript, preferring the full sibling when present. */
+export function readAntigravityTranscriptBytes(sessionId: string, transcriptPath: string, env: NodeJS.ProcessEnv): number | null {
+  return withAntigravityTranscript(sessionId, transcriptPath, env, (_fd, bytes) => bytes);
 }

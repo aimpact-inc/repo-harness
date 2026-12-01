@@ -2626,7 +2626,7 @@ if (cmd === 'tab.new') {
 });
 
 describe("rh seats handoff (#2175)", () => {
-  test("it fails closed without a seat identity, a session record or a context, else records the request and prints the hook steps", () => {
+  test("it fails closed without a seat identity, a session record or a readable transcript, else records a reset request and prints the hook steps", () => {
     const home = mkdtempSync(join(tmpdir(), "seats-handoff-"));
     // The seat directory is fixed under /tmp; a repository id per run keeps the runs apart.
     const repository = String(8_000_000_000 + process.pid);
@@ -2651,7 +2651,7 @@ describe("rh seats handoff (#2175)", () => {
         failures.push(handoff(seat));
       }
       writeFileSync(join(dir, "session.json"), JSON.stringify(record));
-      writeFileSync(transcript, `${JSON.stringify({ type: "user", message: { role: "user", content: "hi" } })}\n`);
+      rmSync(transcript);
       failures.push(handoff(seat));
       expect(failures).toEqual([
         { status: 1, stdout: "", error: "seat_identity_missing" }, { status: 1, stdout: "", error: "seat_identity_missing" },
@@ -2661,25 +2661,27 @@ describe("rh seats handoff (#2175)", () => {
       ]);
       expect(existsSync(join(dir, "request.json"))).toBe(false);
 
-      writeFileSync(transcript, `${JSON.stringify({ type: "assistant", message: { usage: { input_tokens: 10, cache_read_input_tokens: 200_000, cache_creation_input_tokens: 5 } } })}\n`, { flag: "a" });
+      // A readable transcript below 32 MiB and without any assistant token count still records a reset request.
+      writeFileSync(transcript, `${JSON.stringify({ type: "user", message: { role: "user", content: "hi" } })}\n`);
       const identity = { seat: "orchestrator", repository } as const;
-      expect(handoff(seat)).toEqual({ status: 0, stdout: `${seatResetSteps(identity, "compact")}\n`, error: null });
-      // The Stop hook prints the same steps after its token line.
-      expect(seatResetReason(identity, 1, 1, "compact").split("\n").slice(1).join("\n")).toBe(seatResetSteps(identity, "compact"));
+      expect(handoff(seat)).toEqual({ status: 0, stdout: `${seatResetSteps(identity)}\n`, error: null });
+      expect(seatResetSteps(identity)).toContain("types /clear in this session.");
+      expect(seatResetSteps(identity)).not.toContain("/compact");
+      // The Stop hook prints the same steps after its size line.
+      expect(seatResetReason(identity, 1).split("\n").slice(1).join("\n")).toBe(seatResetSteps(identity));
       const request = JSON.parse(readFileSync(join(dir, "request.json"), "utf8"));
-      expect([request.context_tokens, request.transcript_path, Number.isFinite(Date.parse(request.requested_at)), request.action, request.transcript_bytes])
-        .toEqual([200_015, transcript, true, "compact", statSync(transcript).size]);
+      expect([request.transcript_path, Number.isFinite(Date.parse(request.requested_at)), request.action, request.transcript_bytes, "context_tokens" in request])
+        .toEqual([transcript, true, "reset", statSync(transcript).size, false]);
 
       const piNow = new Date();
       const piTranscript = join(home, "pi-transcript.jsonl");
-      writeFileSync(piTranscript, `${JSON.stringify({
-        type: "message", id: "m1", parentId: null, timestamp: piNow.toISOString(),
-        message: { role: "assistant", content: [{ type: "text", text: "done" }], api: "openai-completions", provider: "antigravity-acp", model: "gemini-4-neon", stopReason: "stop", timestamp: piNow.getTime(), usage: { input: 200_000, output: 10, cacheRead: 190_000, cacheWrite: 0, totalTokens: 390_010 } },
-      })}\n`);
+      writeFileSync(piTranscript, `${JSON.stringify({ type: "message", id: "u1", parentId: null, timestamp: piNow.toISOString(), message: { role: "user", content: [{ type: "text", text: "hi" }] } })}\n`);
       recordSeatSession({ seat: "advisor", repository }, { sessionId: "pi-s", transcriptPath: piTranscript, source: "startup", host: "pi", model: "antigravity-acp/gemini-4-neon", effort: "xhigh" }, piNow);
       expect(readSeatSession({ seat: "advisor", repository })).toMatchObject({ host: "pi", sessionId: "pi-s", transcriptPath: piTranscript });
-      expect(seatHandoff({ REPO_HARNESS_SEAT: "advisor", REPO_HARNESS_SEAT_REPOSITORY: repository })).toBe(seatResetSteps({ seat: "advisor", repository }, "compact", "pi"));
-      expect(JSON.parse(readFileSync(join("/tmp/repo-harness-seats", repository, "advisor", "request.json"), "utf8")).host).toBe("pi");
+      expect(seatHandoff({ REPO_HARNESS_SEAT: "advisor", REPO_HARNESS_SEAT_REPOSITORY: repository })).toBe(seatResetSteps({ seat: "advisor", repository }, "pi"));
+      const piRequest = JSON.parse(readFileSync(join("/tmp/repo-harness-seats", repository, "advisor", "request.json"), "utf8"));
+      expect(piRequest).toMatchObject({ host: "pi", action: "reset", transcript_path: piTranscript, transcript_bytes: statSync(piTranscript).size });
+      expect("context_tokens" in piRequest).toBe(false);
     } finally {
       rmSync(join("/tmp/repo-harness-seats", repository), { recursive: true, force: true });
       rmSync(home, { recursive: true, force: true });
@@ -2690,7 +2692,7 @@ describe("rh seats handoff (#2175)", () => {
 describe("rh seats reset (#1972)", () => {
   let runs = 0;
   const ended = { ended: true, reason: "status", turn: 3, status: "idle" };
-  const timeouts = { signalMs: 300, compactSignalMs: 300, evidenceMs: 300, exitMs: 300, pollMs: 20 };
+  const timeouts = { signalMs: 300, evidenceMs: 300, exitMs: 300, pollMs: 20 };
   type ResetInput = { path?: string; text?: string; sha256?: string; caller?: string; request?: boolean; fresh?: boolean; stale?: boolean; handoff?: boolean;
     resolveLaunch?: SeatResetOptions["resolveLaunch"]; relaunch?: SeatResetOptions["relaunch"]; before?: () => void;
     notify?: SeatResetNotify; action?: "compact" | "reset" | null; host?: "claude" | "pi" | "antigravity" };
@@ -2757,7 +2759,6 @@ if (cmd === "keys") {
   const line = rest.slice(2).filter(key => key !== "enter").map(key => (key === "space" ? " " : key)).join("");
   if ((line === "/clear" || line === "/new") && st.signal) session("${home}/cleared.jsonl");
   if ((line === "/clear" || line === "/new") && st.untrackOnClear) st.status = null;
-  if (line === "/compact" && st.signal) session("${home}/old.jsonl", "compact");
   if (line === "/exit" || line === "/quit") {
     if (!fs.readdirSync("${dir}").some(name => name.startsWith("claim-"))) process.exit(1);
     if (st.exit) {
@@ -2859,8 +2860,8 @@ fs.writeFileSync("${home}/state.json", JSON.stringify(st));
           if (input.handoff === false) rmSync(handoff);
           if (input.stale === true) utimesSync(handoff, new Date(Date.now() - 120_000), new Date(Date.now() - 120_000));
           rmSync(join(dir, "request.json"), { force: true });
-          if (input.request !== false) writeFileSync(join(dir, "request.json"), JSON.stringify({ requested_at: new Date(requestedAt).toISOString(), context_tokens: 400000, transcript_path: join(home, "old.jsonl"), transcript_bytes: 1,
-            // null writes the request of the old code, which has no action.
+          if (input.request !== false) writeFileSync(join(dir, "request.json"), JSON.stringify({ requested_at: new Date(requestedAt).toISOString(), transcript_path: join(home, "old.jsonl"), transcript_bytes: 1,
+            // null writes a request without an action; "compact" writes an older compact request.
             ...(input.action === null ? {} : { action: input.action ?? "reset" }), ...(input.host === undefined ? {} : { host: input.host }) }));
           const host = input.host ?? (current.host === "pi" ? "pi" : "claude");
           if (!existsSync(join(dir, "session.json"))) {
@@ -2903,7 +2904,7 @@ fs.writeFileSync("${home}/state.json", JSON.stringify(st));
     const model = () => { throw new Error("Unexpected model probe"); };
     let preparations = 0;
     const relaunch = () => { preparations++; throw new Error("Unexpected destination probe"); };
-    expect(await reset({ action: "compact", resolveLaunch: () => ({ runtime, model }), relaunch })).toEqual({
+    expect(await reset({ resolveLaunch: () => ({ runtime, model }), relaunch })).toEqual({
       error: "seat_reset_destination_unavailable", outcome: "nothing_sent",
     });
     expect(preparations).toBe(0);
@@ -3187,15 +3188,17 @@ write({ type: "GENERIC", source: "MODEL", status: "DONE", step_index: 2,
       const env = { HOME: home, REPO_HARNESS_SEAT: seat, REPO_HARNESS_SEAT_REPOSITORY: repository };
       const transcript = join(home, ".gemini", surface, "brain/test/.system_generated/logs/transcript.jsonl");
       mkdirSync(dirname(transcript), { recursive: true });
-      writeFileSync(transcript, `${JSON.stringify({ type: "PLANNER_RESPONSE", input_tokens: 100, cache_read_tokens: 20 })}\n`);
+      writeFileSync(transcript, `${JSON.stringify({ type: "USER_INPUT", content: "below bound, no tokens" })}\n`);
       const session = { host: "antigravity", transcriptPath: transcript, source: "startup", model: null, effort: null } as const;
       recordSeatSession(identity, { ...session, sessionId: null }, new Date(0));
       expect(() => seatHandoff(env)).toThrow(expect.objectContaining({ code: "seat_context_unknown" }));
       const request = join(directory, "request.json");
       expect(existsSync(request)).toBe(false);
       recordSeatSession(identity, { ...session, sessionId: "test" }, new Date(0));
-      expect(seatHandoff(env)).toBe(seatResetSteps(identity, "reset", "antigravity"));
-      expect(JSON.parse(readFileSync(request, "utf8"))).toMatchObject({ host: "antigravity", action: "reset", context_tokens: 120, transcript_path: transcript });
+      expect(seatHandoff(env)).toBe(seatResetSteps(identity, "antigravity"));
+      const parsed = JSON.parse(readFileSync(request, "utf8"));
+      expect(parsed).toMatchObject({ host: "antigravity", action: "reset", transcript_path: transcript, transcript_bytes: statSync(transcript).size });
+      expect("context_tokens" in parsed).toBe(false);
     }, seat)());
 
   test("a Pi advisor with foreground name node and argv[0] pi resets with /new and relaunches with /quit", withReset(async ({ home, handoff, reset, state, calls, sends, log, relaunchPath }) => {
@@ -3353,23 +3356,18 @@ write({ type: "GENERIC", source: "MODEL", status: "DONE", step_index: 2,
     expect(log().map(({ kind, detail }) => [kind, detail])).toEqual([["reset", "cleared"], ["already_claimed", "The reset request of " + log()[0]!.requested_at + " is already claimed by an earlier run."]]);
   }));
 
-  const compactPrompt = (handoff: string) => `You are advisor. Read ${handoff}, then run the Bash command \`hc send t2 RESUMED\` alone, then continue.`;
+  test.each(["claude", "pi", "antigravity"] as const)("an older %s request with action compact types nothing and releases the requester with NO-RESET (#3757)", host => withReset(async ({ reset, state, calls, log }) => {
+    const foreground = host === "antigravity" ? "agy" : host;
+    const status = host === "antigravity" ? agyStatus : { state: "done", app: host === "pi" ? "pi" : "claude-code" };
+    state({ foreground, host, status });
+    expect(await reset({ action: "compact", host })).toEqual({ error: "request_invalid", outcome: "no_reset" });
+    expect(calls()).toEqual([expect.stringMatching(/^send -- t5 NO-RESET: \/tmp\/repo-harness-seats\/.*\/request\.json has no valid time or action, so nothing was typed\. Continue your work; The host handles its context\.$/u)]);
+    expect(log().map(({ kind, detail }) => [kind, detail])).toEqual([["no_reset", "request_invalid"]]);
+  })());
 
-  test("a compact request types /compact once and sends the compact prompt after the compact record of the same transcript (#2625)", withReset(async ({ handoff, reset, calls, log }) => {
-    expect(await reset({ action: "compact" })).toEqual({ requester: "t5", seat: "advisor", relaunched: false, logErrors: [] });
-    expect(calls()).toEqual(["wait --timeout 600 -- t5", "keys -- t5 / c o m p a c t enter", `send -- t5 ${compactPrompt(handoff)}`]);
-    expect(log().map(({ kind, detail }) => [kind, detail])).toEqual([["reset", "compacted"]]);
-  }));
-
-  test("no compact record types no second /compact: one log entry and an uncertain result that names the prompt (#2625)", withReset(async ({ reset, state, sends, log }) => {
-    state({ signal: false });
-    expect(await reset({ action: "compact" })).toEqual({ error: "resume_not_sent", outcome: "uncertain" });
-    expect([sends(), log().map(({ kind, detail }) => [kind, detail])]).toEqual([["/compact"], [["resume", "no_signal"]]]);
-  }));
-
-  test("a session segment newer than the request sends NO-RESET before any key", withReset(async ({ home, handoff, reset, calls, log }) => {
+  test("a host compact session segment newer than the request sends NO-RESET before any key", withReset(async ({ home, handoff, reset, calls, log }) => {
     const segment = () => writeFileSync(join(dirname(handoff), "session.json"), JSON.stringify({ session_id: "s", transcript_path: join(home, "old.jsonl"), source: "compact", started_at: new Date().toISOString() }));
-    expect(await reset({ action: "compact", before: segment })).toEqual({ error: "request_closed", outcome: "no_reset" });
+    expect(await reset({ before: segment })).toEqual({ error: "request_closed", outcome: "no_reset" });
     expect(calls()).toEqual([expect.stringMatching(/^send -- t5 NO-RESET: a session segment started/u)]);
     expect(log().map(({ kind, detail }) => [kind, detail])).toEqual([["no_reset", "request_closed"]]);
   }));
@@ -3382,13 +3380,6 @@ write({ type: "GENERIC", source: "MODEL", status: "DONE", step_index: 2,
     // A request.json that holds JSON null takes the same path: no hc_failed, the requester gets NO-RESET.
     expect(await reset({ before: () => writeFileSync(join(dirname(handoff), "request.json"), "null") })).toEqual({ error: "request_invalid", outcome: "no_reset" });
     expect(log().at(-1)).toMatchObject({ kind: "no_reset", detail: "request_invalid" });
-  }));
-
-  test("an unanswered compact prompt is sent 3 more times, then the relaunch sends the prompt with the state check (#2625)", withReset(async ({ handoff, reset, state, sends, log, relaunchPath }) => {
-    state({ evidenceFrom: 5 });
-    expect(await reset({ action: "compact" })).toEqual({ requester: "t5", seat: "advisor", relaunched: true, logErrors: [] });
-    expect(sends()).toEqual(["/compact", ...Array(4).fill(compactPrompt(handoff)), "/exit", `sh ${relaunchPath()}`, prompt(handoff)]);
-    expect(log().map(({ kind, detail }) => [kind, detail])).toEqual([...Array(4).fill(["resume", "no_evidence"]), ["reset", "relaunched"]]);
   }));
 
   test("a claim that cannot be created types nothing", withReset(async ({ handoff, reset, calls }) => {
@@ -3586,13 +3577,11 @@ ${prelude}
     expect(await reset({ before: recorded("opus"), fresh: true, resolveLaunch: failed, relaunch })).toEqual(cleared);
     capture(31);
     expect(await reset({ before: recorded("fable"), fresh: true, resolveLaunch, relaunch })).toEqual(cleared);
-    expect(await reset({ before: recorded("opus"), fresh: true, action: "compact" })).toEqual(cleared);
     expect(sends()).toEqual(["/clear", prompt(handoff), "/exit", `sh ${script}`, prompt(handoff), "/clear", prompt(handoff),
-      "/clear", prompt(handoff), "/compact", compactPrompt(handoff)]);
+      "/clear", prompt(handoff)]);
     expect(log().map(({ kind, detail }) => [kind, detail])).toEqual([["reset", "cleared"], ["reset", "restarted"],
       ["model_check_failed", "relaunch_argv_failed: The seat account is exhausted"], ["reset", "cleared"],
-      ["model_check_failed", "quota_unknown: the seat account has no fresh weekly quota reading, so the seat keeps its model"], ["reset", "cleared"],
-      ["reset", "compacted"]]);
+      ["model_check_failed", "quota_unknown: the seat account has no fresh weekly quota reading, so the seat keeps its model"], ["reset", "cleared"]]);
   }));
 
   test("a tracked agent that owns the terminal PID is left running after reset retries", withReset(async ({ reset, state, sends, log }) => {

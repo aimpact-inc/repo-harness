@@ -5,11 +5,11 @@ import { SeatPaneNameError } from '../../core/board/seat-pane-name';
 import { SEAT_OVERRIDES_PROTOCOL, seatOverrideIds, type SeatLaunchOverrideV1 } from '../../core/board/seat-overrides';
 import { LAUNCH_SEAT_IDS, type LaunchSeatId } from '../../core/board/seats-settings';
 import { shownModel, type SeatRouteV1 } from '../../core/board/seat-routing';
-import { readAntigravityTranscript } from '../../effects/board/antigravity-transcript';
+import { readAntigravityTranscriptBytes } from '../../effects/board/antigravity-transcript';
 import { setRepoHarnessPanePrefix } from '../../effects/repo-registry';
 import { HerdrCoreError, seatLoginShell } from '../../effects/terminal/herdr-core';
-import { SeatResetError, readSeatSession, readTranscriptUsage, runSeatReset, seatResetRequestState, writeSeatHandoff, writeSeatResetRequest, type SeatRelaunch, type SeatResetNotify, type SeatResetTarget, type TranscriptUsage } from '../../effects/board/seat-reset';
-import { handoffIdentity, seatResetAction, seatResetIdentity, seatResetSteps, type SeatResetIdentity } from '../../core/board/seat-reset';
+import { SeatResetError, readSeatSession, readTranscriptBytes, runSeatReset, seatResetRequestState, writeSeatHandoff, writeSeatResetRequest, type SeatRelaunch, type SeatResetNotify, type SeatResetTarget } from '../../effects/board/seat-reset';
+import { handoffIdentity, seatResetIdentity, seatResetSteps, type SeatResetIdentity } from '../../core/board/seat-reset';
 import { recordLifecycleEvents } from '../../effects/board/lifecycle-index';
 import { COUNCIL_MEMBERS, parseCouncilMembers } from '../../core/board/planner-consult';
 import { runCouncilConsult } from '../../effects/board/planner-consult';
@@ -69,8 +69,8 @@ export async function seatResetLaunch(identity: SeatResetIdentity, env: NodeJS.P
 }
 
 /**
- * `seats handoff`: an on-demand reset. It records a reset request for the current session, as the Stop hook does at
- * the threshold, so the peer's `seats reset` accepts the handoff, and returns the steps that the hook prints.
+ * `seats handoff`: an on-demand reset. It records a reset request for the current session at any transcript size,
+ * so the peer's `seats reset` accepts the handoff, and returns the steps that the hook prints.
  */
 export function seatHandoff(env: NodeJS.ProcessEnv = process.env, now = new Date(), markdown?: Buffer): string {
   const identity = seatResetIdentity(env);
@@ -88,18 +88,16 @@ export function seatHandoff(env: NodeJS.ProcessEnv = process.env, now = new Date
       throw new SeatsCommandError('seat_handoff_write_failed', (error as Error).message);
     }
   }
-  let usage: TranscriptUsage | null = null;
+  let bytes: number | null = null;
   try {
-    if (host !== 'antigravity') usage = readTranscriptUsage(transcript);
-    else if (sessionId !== null) usage = readAntigravityTranscript(sessionId, transcript, env);
+    if (host !== 'antigravity') bytes = readTranscriptBytes(transcript);
+    else if (sessionId !== null) bytes = readAntigravityTranscriptBytes(sessionId, transcript, env);
   } catch (error) {
     throw new SeatsCommandError('seat_context_unknown', `The transcript ${transcript} cannot be read: ${(error as Error).message}`);
   }
-  if (usage === null || usage.contextTokens === null) throw new SeatsCommandError('seat_context_unknown', `The transcript ${transcript} has no assistant entry with a context size.`);
-  const { contextTokens, bytes } = usage;
-  const action = seatResetAction(bytes, host);
-  writeSeatResetRequest(identity, now, { contextTokens, transcriptPath: transcript, transcriptBytes: bytes, action, host });
-  return seatResetSteps(identity, action, host);
+  if (bytes === null) throw new SeatsCommandError('seat_context_unknown', `The transcript ${transcript} is not a valid session transcript.`);
+  writeSeatResetRequest(identity, now, { transcriptPath: transcript, transcriptBytes: bytes, action: 'reset', host });
+  return seatResetSteps(identity, host);
 }
 
 function formatOwnerOverrideLine(override: SeatLaunchOverrideV1): string {
