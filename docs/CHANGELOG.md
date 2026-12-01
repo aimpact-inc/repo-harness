@@ -2,6 +2,36 @@
 
 All notable changes to this skill are documented here.
 
+## [0.38.4] - 2026-12-02
+
+### Changed
+
+- Trigger `orchestrator` and `advisor` handoff resets only by transcript size (32 MiB for Claude, Pi, and Antigravity, using the validated transcript for Antigravity) and remove managed `/compact` resets so each host compacts its own context. `rh seats handoff` now prepares a `reset` at any transcript size without reading token counts, and `rh seats reset` rejects older `action: "compact"` requests with `NO-RESET` without typing keys.
+- Raise the default parallel writer limit in `rh board triage-apply` from 3 to 5 (using `target_parallel_workers` up to `ISSUE_FLOW_WORKER_LIMIT` when auto-pilot is on for the same repository, and removing unit-count scaling), count only busy worker seats (hc status other than `done` or `idle`; missing or unknown counts as busy) against `seat_limits.worker` while keeping the 8 live-worker parent cap in `planDispatch` and the Operator Office view (`busy_workers` and `live_workers` for the active parent's worker seats only), and update issue-flow rules (5-writer dispatch target and removal of the current-main tip requirement in `agentic-development-flow.md` item 5).
+- Move scheduled advisor dispatch-plan ticks out of `rh board attention` into one resident per-repository `rh board advisor-timer --watch` service (`rh board advisor-timer start`, lock-serialized in the git common directory, auto-started by the orchestrator `SessionStart` hook including Antigravity hooks when `HC_TERMINAL_ID` is set with `HC_SOCKET`, `HC_SESSION`, `HC_TERMINAL_ID`, and `REPO_HARNESS_HOME` kept in `antigravityEnvironment`, and checked by `rh doctor` as `board-advisor-timer`). The timer runs on `cadence_minutes` with auto-pilot on and every 120 minutes with auto-pilot off, holds a per-repository send lock across state read through stamp write plus in-memory `lastSentAtMs` to prevent double sends, stamps `last_advisor_tick_at` without changing auto-pilot activation fields, reads `board parents` once per due tick, and sends the four-part dispatch plan prompt using `[rh-notice] advisor-plan <repository id> <path>`. Update `/repo-harness-autopilot` without a subcommand to enable auto-pilot (and start the advisor timer) when off or inspect when on, unify the seat-reset transcript bound at 32 MiB across Claude, Pi, and Antigravity, and record the one-time owner instruction rule across orchestrator and advisor panes.
+
+### Fixed
+
+- Fail closed in `rh seats launch` (`seat_startup_failed`, no launch event), `rh board dispatch` (`launch_failed`, claims kept) and `rh board review` (`launch_failed`, marker kept) when a newly placed labeled Pi seat exits right after launch (state `finished`, or live with `status: null` and a waiting interactive shell foreground matching the shared `isWaitingShellForeground` rule), observed through `hcGet` only up to 10 s without starting Pi an extra time, closing panes or printing model values, task text or screen text.
+- `rh publication readiness` and `rh publication merge` name the base that GitHub records for the PR (`baseRefOid`) in `--base`, not the current main tip. A wrong `--base` is still refused with `base_moved_since_verification`, and its detail now gives the passed and the recorded SHA and says that a base behind main is no reason for a rebase.
+- The operator-web labels for `base_moved_since_verification` in English and Chinese say that the given base is not the base the pull request records. `docs/usage.md` no longer requires strict required checks for a Bot merge.
+- Align `advisor` seat launch briefs, the advisor timer message, and the issue-flow and reference-config documents with the seat's `edit` tool grant without changing tool grants, edit scopes, or permissions. An `advisor` without `edit` writes no files, runs the `hc get` target check (`state` is `live`, `status.app` is set, and the foreground is not a shell; sends nothing when it fails) before each inline send, and delivers plans and triage manifests inline in one `hc send` message starting with `[rh-notice] advisor-plan <repository id> inline` (and gives retrospectives in the advisor pane), while an `advisor` with `edit` keeps the file handoff under `/tmp/rh-triage/` and `/tmp/repo-harness-advisor/plans/`.
+
+### Tests
+
+- Prepend a temporary `hc` stub to `PATH` in `scripts/check-tarball-install-smoke.sh` so the smoke starts no `herdr-core` process. The stub forwards only `hc --skill` to the resolved `hc` binary for the Antigravity skill check and exits 1 with one stderr line for every other call.
+- Reuse `fixtureTemplate` for base, protocol-2 Codex, accepted and waived setup fixtures in `tests/acceptance-receipt.test.ts`, reuse single-case `fixtureReviewResult` values while fixture state is unchanged, and split the six heaviest multi-scenario cases into independent cases while keeping every assertion and timeout limit.
+
+### Upgrade
+
+- Run `rh update` once on each host after installing `0.38.4`.
+- End or restart a `rh board attention --watch --deliver` process that started before the update. It keeps the old code and can send the old advisor ticks. End it before the advisor timer starts. The timer starts with the next orchestrator `SessionStart`, or with `rh board advisor-timer start`.
+
+### Rollback
+
+- Before publication, close the prep PR or run `git revert <squash-commit>` after merge. After publication, keep the tag and release a corrective patch.
+- After a rollback of the installed version, also end each live advisor-timer hc terminal.
+
 ## [0.38.3] - 2026-12-01
 
 ### Changed
