@@ -2,6 +2,31 @@
 
 All notable changes to this skill are documented here.
 
+## [0.38.3] - 2026-12-01
+
+### Changed
+
+- Split the inline execution rule into `inline-interpreter-exec` and `inline-shell-exec`. A user-level shell hook wrapper that no earlier rule matches is now `warn` in `rh doctor` and `rh security scan`, while inline interpreters stay `high` also inside a user-level shell wrapper, as do behavioral patterns and suspicious project hooks and VS Code tasks. Scan JSON shows the sanitized Antigravity group and the SHA-256 of the exact hook command without raw command text, and `security.reviewed_findings` matches a warning by digest or exact command with an optional group. (#3729)
+
+### Fixed
+
+- Keep a valid exhausted quota window active through `resets_at`, and treat a stale window below the exhaustion threshold as unknown, so dispatch skips an exhausted seat without treating its other windows as current. The watcher suppresses `A3`, `A13` and `A19` during a quota wait, ends the window at the nearest scheduled reset, and emits `A23` once for each live seat with unfinished work when its account has no other exhausted window. A failed quota read keeps the reset pending for the next normal window, and a due advisor tick waits for its account reset when Codex credits cannot cover it. (#3727)
+- Stop `rh board review` and the attention watcher from retrying a failing review launch on one PR head. A third released start for the same head and seat blocks further launches for that seat, a new head starts its own count, and the other required seats stay eligible. When the limit leaves no seat to launch, the report names the head, the seats and their counts, and `launch_circuit_broken` joins the review friction that `rh board retro` reads. (#3728)
+- Report inline Python execution as `inline-interpreter-exec` at `high` for `python3` and versioned binaries such as `python3.12`, also inside a user-level shell wrapper. A matching `security.reviewed_findings` entry no longer waives these commands, and a bare `python3 -c` hook is now `high` instead of `warn`.
+- Align `planManagedWorktreeSweep` with apply's shared prune-scope predicate so blocked `prune`, branch `remove`, and pending-admin `cleanup_pruned` steps render as `keep` with a blocking registration path, while detached `remove` steps remain eligible. Resolve missing nested checkout paths in `checkoutPath` through their nearest existing directory ancestor while still rejecting dangling symlinks and non-directory ancestors.
+- Use the terminal launch arguments to bind review seats to their review packets. `rh review collect` can close a finished Pi review seat after publishing its receipt, and the attention watcher can read the receipt after Pi rewrites its foreground arguments.
+- Add `rh board reap [--apply] [--json]` to preview and close live `done` or `idle` worker and review seats of the current repository whose bound managed task worktree root is gone when PR closeout cannot reach them. Read the repository id from the checkout without `GH_REPO` or repository-selecting Git variables, expose `foreground_cwd` separately from launch `cwd` on seat reads, re-verify every selection condition and live `die_with_parent` child terminals immediately before each `closeTerminal`, and keep any seat with an existing, unbound, or unreadable checkout, a live child terminal, or an unreadable child-terminal or disconnected-machine check.
+- Keep legacy sibling worktrees in `rh upgrade` preview and apply when a process uses the checkout, process occupancy is unknown, or the checkout holds ignored data that cannot be regenerated. Reuse the closeout removal barrier and `branchRemovalProof` so plan and locked removal require exact-head provider proof or zero unpushed local commits, while still refusing a worktree's own active-worktree marker.
+- Read effective GitHub remote fetch URLs from `git remote -v` (including `url.<base>.insteadOf` rewrites and partial-clone filters) in `readLocalRepositoryId` and `readLocalRepositoryIdAsync`, strip repository-selecting Git variables before the async Git read, and count only managed-root entries with a `.git` entry during `rh board reap`.
+
+### Upgrade
+
+- Run `rh update` once on each host after installing `0.38.3`.
+
+### Rollback
+
+- Before publication, close the prep PR or run `git revert <squash-commit>` after merge. After publication, keep the tag and release a corrective patch.
+
 ## [0.38.2] - 2026-11-29
 
 ### Added

@@ -337,6 +337,6 @@ None of these are bundled dependencies; see
 
 ## Release & license
 
-- npm: `repo-harness@0.38.2` · workflow stamp `repo-harness@0.38.2+template@0.38.2`
+- npm: `repo-harness@0.38.3` · workflow stamp `repo-harness@0.38.3+template@0.38.3`
 - History: [`docs/CHANGELOG.md`](docs/CHANGELOG.md)
 - License: MIT — see [`LICENSE`](LICENSE)
