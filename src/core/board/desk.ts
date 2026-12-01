@@ -1,5 +1,6 @@
 import type { BoardItemV1, BoardPullRequestV1, BoardTerminalV1, BoardV1 } from './board';
 import { branchPullRequests, itemPullRequests, newestActivePullRequest } from './pull-requests';
+import { isWorkerSeat, type SeatId } from './seats-settings';
 
 /**
  * The room rules of one board: which seats have a desk, the state of a desk,
@@ -25,6 +26,43 @@ export type HcStatusClass = typeof HC_STATUS_WORDS[number] | 'unreported' | 'oth
 export function hcStatusClass(status: string | null): HcStatusClass {
   if (status === null) return 'unreported';
   return (HC_STATUS_WORDS as readonly string[]).includes(status) ? status as HcStatusClass : 'other';
+}
+
+/** True when a live worker's hc status uses a busy writer slot: every status except `done` and `idle` (missing or unknown counts as busy). */
+export function isBusyWorkerStatus(status: string | null | undefined): boolean {
+  const word = hcStatusClass(status ?? null);
+  return word !== 'done' && word !== 'idle';
+}
+
+export interface ParentWorkerSeatInput {
+  readonly state: 'live' | 'finished';
+  readonly seat?: string;
+  readonly status?: string | null;
+  readonly parent?: string | null;
+}
+
+export interface ParentWorkerCounts {
+  readonly busy: number;
+  readonly live: number;
+}
+
+/**
+ * Busy and live worker seat counts for one parent: live worker seats carrying `parent`.
+ * Shared by `planDispatch` and the Office room view so slot limits cannot drift.
+ */
+export function parentWorkerCounts(
+  terminals: readonly ParentWorkerSeatInput[],
+  parent: string | null,
+): ParentWorkerCounts {
+  if (parent === null) return { busy: 0, live: 0 };
+  let busy = 0;
+  let live = 0;
+  for (const terminal of terminals) {
+    if (terminal.state !== 'live' || terminal.parent !== parent || terminal.seat === undefined || !isWorkerSeat(terminal.seat as SeatId)) continue;
+    live += 1;
+    if (isBusyWorkerStatus(terminal.status)) busy += 1;
+  }
+  return { busy, live };
 }
 
 export function liveSeats(terminals: readonly BoardTerminalV1[]): readonly BoardSeatTerminal[] {

@@ -98,6 +98,8 @@ export interface BoardCollectInput {
   readonly repository?: string;
   readonly parent: number;
   readonly gh_bin?: string;
+  /** Optional per-call gh timeout in ms; defaults to `GH_TIMEOUT_MS`. */
+  readonly timeout_ms?: number;
   /** Effect seam for tests: answers each gh argument list, as spawnSync reports one: no exit status with the signal, the timeout error or the launch error. */
   readonly gh_runner?: (args: readonly string[]) => GhCallResult;
   /** Effect seam for tests: the single-PR readiness projection. */
@@ -108,7 +110,7 @@ export interface BoardCollectInput {
   readonly now?: () => Date;
 }
 
-export type GhInput = Pick<BoardCollectInput, 'repo_root' | 'gh_bin' | 'gh_runner'>;
+export type GhInput = Pick<BoardCollectInput, 'repo_root' | 'gh_bin' | 'gh_runner' | 'timeout_ms'>;
 
 function bufferLimitError(args: readonly string[]): GhOutputLimitError {
   return new GhOutputLimitError(`gh ${args.slice(0, 2).join(' ')} printed more than the ${GH_MAX_BUFFER_BYTES}-byte maxBuffer limit`);
@@ -117,7 +119,7 @@ function bufferLimitError(args: readonly string[]): GhOutputLimitError {
 /** A gh call killed at `GH_MAX_BUFFER_BYTES` is a `BoardCollectError` that names the limit: its signal is no short availability. */
 export function runGh(input: GhInput, args: readonly string[]): GhCallResult {
   const result = input.gh_runner?.(args) ?? spawnSync(input.gh_bin ?? process.env.REPO_HARNESS_GH_BIN ?? 'gh', [...args], {
-    cwd: input.repo_root, env: { ...process.env, GH_HOST: 'github.com' }, encoding: 'utf-8', timeout: GH_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: GH_MAX_BUFFER_BYTES,
+    cwd: input.repo_root, env: { ...process.env, GH_HOST: 'github.com' }, encoding: 'utf-8', timeout: input.timeout_ms ?? GH_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: GH_MAX_BUFFER_BYTES,
   });
   if ((result.error as NodeJS.ErrnoException | undefined)?.code === 'ENOBUFS') throw bufferLimitError(args);
   return result;

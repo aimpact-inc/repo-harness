@@ -92,11 +92,12 @@ describe("Hook contracts", () => {
   test('Antigravity bootstrap retains only the hook environment allowlist', () => {
     const allowed = {
       HOME: '/scratch/home', PATH: '/scratch/bin', TMPDIR: '/scratch/tmp', BUN_INSTALL: '/scratch/bun',
-      HOOK_HOST: 'antigravity', REPO_HARNESS_SEAT: 'advisor', REPO_HARNESS_SEAT_REPOSITORY: '1',
+      HOOK_HOST: 'antigravity', HC_SOCKET: '/scratch/hc.sock', HC_SESSION: 'sess-1', HC_TERMINAL_ID: 't1',
+      REPO_HARNESS_HOME: '/scratch/rh', REPO_HARNESS_SEAT: 'advisor', REPO_HARNESS_SEAT_REPOSITORY: '1',
       REPO_HARNESS_SEAT_TOOLS: 'edit,net,read,shell', REPO_HARNESS_SEAT_EDIT_SCOPE: 'tmp_only',
     };
     expect(antigravityEnvironment({
-      ...allowed, HOOK_REPO_ROOT: '/other', REPO_HARNESS_HOME: '/other', AMBIENT_SECRET: 'fake',
+      ...allowed, HOOK_REPO_ROOT: '/other', HC_SCOPE: 'nope', HERDR_ENV: '1', REPO_HARNESS_DEBUG: '1', AMBIENT_SECRET: 'fake',
     })).toEqual(allowed);
   });
 

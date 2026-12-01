@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { evaluateBoardAttention, type BoardAttentionV1 } from '../core/board/attention';
 import type { BoardAcceptanceMergeV1, BoardItemV1, BoardV1 } from '../core/board/board';
 import {
-  deskState, hasDesk, isQueued, liveSeats, seatItem, seatPullRequest, workerLimit,
+  deskState, hasDesk, isQueued, liveSeats, parentWorkerCounts, seatItem, seatPullRequest, workerLimit,
   type BoardSeatTerminal, type DeskState,
 } from '../core/board/desk';
 import { joinBoardParents, type BoardParentsV1, type BoardSeatsV1 } from '../core/board/parents';
@@ -89,6 +89,10 @@ export interface OfficeRoom {
   readonly advisor: OfficeLead | null;
   /** One desk per live seat outside the stage, in hc list order. */
   readonly desks: readonly OfficeDesk[];
+  /** Live worker seats of the active parent holding a busy slot against `limit` (status other than `done` or `idle`). */
+  readonly busy_workers: number;
+  /** All live worker seats of the active parent (compared against `ISSUE_FLOW_WORKER_LIMIT`). */
+  readonly live_workers: number;
   /** The plan worker limit, else the issue-flow limit. */
   readonly limit: number;
   readonly queue: readonly OfficeQueueEntry[];
@@ -150,6 +154,10 @@ function mines(attention: BoardAttentionV1, desks: readonly OfficeDesk[]): Reado
 export function officeRoom(document: BoardSeatsV1, active: { readonly board: BoardV1; readonly attention: BoardAttentionV1 } | null): OfficeRoom {
   const seats = liveSeats(document.seats);
   const board = active?.board ?? null;
+  const workerCounts = parentWorkerCounts(
+    document.seats.filter(seat => seat.seat_status === 'observed'),
+    board === null ? null : String(board.parent.number),
+  );
   const desks = seats.filter(hasDesk).map(seat => desk(board, seat));
   const plan = board?.plan.status === 'observed' ? board.plan : null;
   const open = board?.items.filter(item => item.state === 'open') ?? [];
@@ -165,6 +173,8 @@ export function officeRoom(document: BoardSeatsV1, active: { readonly board: Boa
     orchestrator: lead(seats, 'orchestrator'),
     advisor: lead(seats, 'advisor'),
     desks,
+    busy_workers: workerCounts.busy,
+    live_workers: workerCounts.live,
     limit: workerLimit(board),
     queue: (board?.pull_requests ?? []).filter(isQueued).map((pr) => {
       const item = board!.items.find(entry => entry.pull_requests.includes(pr.number)) ?? null;

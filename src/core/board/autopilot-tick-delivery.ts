@@ -1,7 +1,7 @@
 import { AdvisorSeatError, resolveAdvisorSeat } from './advisor-seat';
 import { advisorTurnState } from './advisor-turn-state';
 import type {
-  AutopilotBoardAuthorityV1,
+  AdvisorParentsAuthorityV1,
   AutopilotQuotaAuthorityV1,
   AutopilotStateV1,
   AutopilotStatusDocumentV1,
@@ -36,16 +36,13 @@ export function checkQuotaReportAccounts(
 }
 
 export function checkAutopilotTickDue(
-  dueAtMs: number | null,
+  dueAtMs: number,
   now: Date,
-  board: AutopilotBoardAuthorityV1,
+  parents: AdvisorParentsAuthorityV1,
   quota: AutopilotQuotaAuthorityV1,
   checkQuota: (q: AutopilotQuotaAuthorityV1) => { readonly reason: 'quota_unavailable' | 'quota_unknown'; readonly detail: string } | null,
   advisorResetAt: string | null = null,
 ): AutopilotTickPlanV1 | null {
-  if (dueAtMs === null) {
-    return { action: 'skip', reason: 'disabled', terminal: null, detail: 'auto-pilot is off', next_due_ms: null };
-  }
   const nowMs = now.getTime();
   if (nowMs < dueAtMs) {
     return {
@@ -56,8 +53,8 @@ export function checkAutopilotTickDue(
       next_due_ms: dueAtMs - nowMs,
     };
   }
-  if (board.status === 'unavailable') {
-    return { action: 'skip', reason: 'board_unavailable', terminal: null, detail: board.reason, next_due_ms: null };
+  if (parents.status === 'unavailable') {
+    return { action: 'skip', reason: 'board_unavailable', terminal: null, detail: parents.reason, next_due_ms: null };
   }
   if (advisorResetAt !== null && quota.status === 'observed') {
     const resetMs = Date.parse(advisorResetAt);
@@ -76,13 +73,21 @@ export function planAdvisorSeatDelivery(
   input: {
     readonly state: AutopilotStateV1;
     readonly repository_id: number;
-    readonly parent: number;
+    readonly repository: string;
+    readonly parents: readonly number[];
     readonly now: Date;
     readonly terminals: ReturnType<BoardHostPortsV1['seatTerminals']>;
     readonly advisor_in_reset: boolean;
     readonly defer_ms: number;
+    readonly cadence_ms: number;
   },
-  formatMessage: (args: { readonly repository_id: number; readonly parent: number; readonly now: Date; readonly state: AutopilotStateV1 }) => string,
+  formatMessage: (args: {
+    readonly repository_id: number;
+    readonly repository: string;
+    readonly parents: readonly number[];
+    readonly now: Date;
+    readonly state: AutopilotStateV1;
+  }) => string,
 ): AutopilotTickPlanV1 {
   if (input.terminals.status === 'unavailable') {
     return { action: 'skip', reason: 'hc_unavailable', terminal: null, detail: `hc did not list seat terminals: ${input.terminals.reason}`, next_due_ms: input.defer_ms };
@@ -111,11 +116,12 @@ export function planAdvisorSeatDelivery(
     terminal: advisor.address,
     text: formatMessage({
       repository_id: input.repository_id,
-      parent: input.parent,
+      repository: input.repository,
+      parents: input.parents,
       now: input.now,
       state: input.state,
     }),
-    next_due_ms: input.state.cadence_minutes * 60_000,
+    next_due_ms: input.cadence_ms,
   };
 }
 

@@ -190,7 +190,9 @@ export async function runDispatch(input: DispatchInput): Promise<DispatchResultV
   const agyEnabled = enabled_runtimes.includes(seatHostId('agy'));
   const probes = collectSeatPoolProbes(env, agyEnabled && SEAT_IDS.some(id => seats[id]?.runtime === 'agy'));
   const quota = seatAccountQuotas((await readQuotaReport(env, seats.routing.exhausted_at_or_above_used)).accounts, seats.routing);
-  const plan = planDispatch({ parent, terminals: terminals.terminals, seats, quota, earlyStart: input.earlyStart,
+  const plan = planDispatch({ parent,
+    terminals: terminals.terminals.map(({ state, status, labels }) => ({ state, status, labels })),
+    seats, quota, earlyStart: input.earlyStart,
     modelBlock: (id, seat) => disabledAgySeat(seat, enabled_runtimes)
       ?? (isWorkerSeat(id) && seat.runtime === 'agy' && !seat.tools.includes('edit')
         ? `agy: ${id} is configured read-only (missing edit). Enable edit for seats.${id}.tools in Settings.`

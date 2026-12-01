@@ -1,11 +1,59 @@
-import type { AttentionHostPortsV1 } from '../../core/board/attention-delivery';
-import { AutopilotError, nextAutopilotAdvisorTickAtMs, type AutopilotQuotaAuthorityV1, type AutopilotStateV1, type planAutopilotAdvisorTick } from '../../core/board/autopilot';
-import { decodeQuotaReport } from '../../core/board/quota';
+import type { AdvisorTimerHostPortsV1 } from '../../core/board/attention-delivery';
+import {
+  AutopilotError,
+  advisorTickCadenceMinutes,
+  isAutopilotEnabled,
+  nextAdvisorTickAtMs,
+  type AutopilotQuotaAuthorityV1,
+  type AutopilotStateV1,
+  type planAdvisorTimerTick,
+} from '../../core/board/autopilot';
+import { accountExhaustedResetAt, decodeQuotaReport, type QuotaReport } from '../../core/board/quota';
+import type { SeatOverridesV1 } from '../../core/board/seat-overrides';
+import { effectiveSeatConfig, seatAccount, seatAccountQuotas, seatOnCredits } from '../../core/board/seat-routing';
+import type { SeatId, SeatsConfigV1 } from '../../core/board/seats-settings';
 import type { AutopilotStateReadV1 } from './autopilot-store';
-import type { AttentionAutopilotPortsV1, AttentionAutopilotTickResultV1 } from './attention-watch';
+
+export interface AttentionSeatConfiguration {
+  readonly seats: SeatsConfigV1;
+  readonly overrides: SeatOverridesV1;
+}
+
+export interface AttentionQuotaPorts {
+  readonly readQuota: () => QuotaReport | Promise<QuotaReport>;
+  readonly readSeats: () => AttentionSeatConfiguration;
+}
+
+export interface AdvisorTimerTickResultV1 {
+  readonly outcome: 'sent' | 'skipped' | 'send_failed' | 'error';
+  readonly terminal: string | null;
+  readonly reason: string | null;
+  readonly detail: string | null;
+  /** Relative ms until the next scheduled tick or retry; null when only the state-refresh interval applies. */
+  readonly next_due_ms: number | null;
+}
+
+/** `undefined` means the account read cannot confirm whether a quota wait has ended. */
+export function seatQuotaResetLookup(
+  { seats, overrides }: AttentionSeatConfiguration,
+  report: QuotaReport,
+  nowMs: number,
+): (id: SeatId) => string | null | undefined {
+  const quota = seatAccountQuotas(report.accounts, seats.routing);
+  return id => {
+    const seat = effectiveSeatConfig(id, seats, quota, overrides);
+    if (seat === null || seatOnCredits(id, seat, quota)) return null;
+    const accountId = seatAccount(seat);
+    if (accountId === null) return null;
+    const account = report.accounts.find(read => read.account === accountId);
+    if (account === undefined || account.windows.length === 0) return undefined;
+    if (account.state !== 'exhausted') return null;
+    return accountExhaustedResetAt(account, nowMs) ?? undefined;
+  };
+}
 
 export async function readAutopilotQuotaAuthority(
-  readQuota: AttentionAutopilotPortsV1['readQuota'],
+  readQuota: AttentionQuotaPorts['readQuota'],
 ): Promise<AutopilotQuotaAuthorityV1> {
   try {
     return { status: 'observed', report: decodeQuotaReport(await readQuota()) };
@@ -15,30 +63,35 @@ export async function readAutopilotQuotaAuthority(
 }
 
 export function deliverAutopilotTick(
-  host: Pick<AttentionHostPortsV1, 'send'>,
-  recordTick: AttentionAutopilotPortsV1['recordTick'],
-  plan: Extract<ReturnType<typeof planAutopilotAdvisorTick>, { readonly action: 'send' }>,
+  host: Pick<AdvisorTimerHostPortsV1, 'send'>,
+  recordTick: (now: Date) => AutopilotStateReadV1,
+  plan: Extract<ReturnType<typeof planAdvisorTimerTick>, { readonly action: 'send' }>,
   now: Date,
   deferMs: number,
-): AttentionAutopilotTickResultV1 {
+  onSendConfirmed?: () => void,
+): AdvisorTimerTickResultV1 {
   const sent = host.send(plan.terminal, plan.text);
   if (sent.status !== 'sent') {
     return { outcome: 'send_failed', terminal: plan.terminal, reason: sent.reason, detail: sent.detail, next_due_ms: deferMs };
   }
+  onSendConfirmed?.();
   try {
     recordTick(now);
   } catch (error) {
-    if (error instanceof AutopilotError) {
-      return { outcome: 'error', terminal: plan.terminal, reason: error.code, detail: error.message, next_due_ms: deferMs };
-    }
-    throw error;
+    return {
+      outcome: 'error',
+      terminal: plan.terminal,
+      reason: error instanceof AutopilotError ? error.code : 'autopilot_store_failed',
+      detail: error instanceof Error ? error.message : String(error),
+      next_due_ms: plan.next_due_ms,
+    };
   }
   return { outcome: 'sent', terminal: plan.terminal, reason: null, detail: null, next_due_ms: plan.next_due_ms };
 }
 
 export function readAutopilotTickState(
-  readState: AttentionAutopilotPortsV1['readState'],
-): { readonly ok: true; readonly read: AutopilotStateReadV1 } | { readonly ok: false; readonly result: AttentionAutopilotTickResultV1 } {
+  readState: () => AutopilotStateReadV1,
+): { readonly ok: true; readonly read: AutopilotStateReadV1 } | { readonly ok: false; readonly result: AdvisorTimerTickResultV1 } {
   try {
     return { ok: true, read: readState() };
   } catch (error) {
@@ -49,23 +102,29 @@ export function readAutopilotTickState(
   }
 }
 
-export function checkAutopilotSchedule(
+export function checkAdvisorTimerSchedule(
   state: AutopilotStateV1,
   nowMs: number,
-  midWindow: boolean,
   deferred: { readonly scheduleKey: string; readonly retryAtMs: number } | null,
-): { readonly ready: true; readonly scheduleKey: string }
-  | { readonly ready: false; readonly clearDeferred: boolean; readonly result: AttentionAutopilotTickResultV1 } {
-  const dueAtMs = nextAutopilotAdvisorTickAtMs(state);
-  if (dueAtMs === null) {
-    return { ready: false, clearDeferred: true, result: { outcome: 'skipped', terminal: null, reason: 'disabled', detail: 'auto-pilot is off', next_due_ms: null } };
-  }
-  const scheduleKey = `${state.enabled}:${state.activated_at ?? ''}:${state.cadence_minutes}:${state.last_advisor_tick_at ?? ''}`;
-  if (midWindow && deferred !== null && deferred.scheduleKey === scheduleKey && nowMs < deferred.retryAtMs) {
-    return { ready: false, clearDeferred: false, result: { outcome: 'skipped', terminal: null, reason: 'not_due', detail: null, next_due_ms: deferred.retryAtMs - nowMs } };
+  lastSentAtMs: number | null = null,
+): { readonly ready: true; readonly scheduleKey: string; readonly cadenceMs: number }
+  | { readonly ready: false; readonly clearDeferred: boolean; readonly result: AdvisorTimerTickResultV1 } {
+  const cadenceMs = advisorTickCadenceMinutes(state) * 60_000;
+  const dueAtMs = nextAdvisorTickAtMs(state, lastSentAtMs);
+  const scheduleKey = `${isAutopilotEnabled(state)}:${cadenceMs}:${state.last_advisor_tick_at ?? ''}:${lastSentAtMs ?? ''}`;
+  if (deferred !== null && deferred.scheduleKey === scheduleKey && nowMs < deferred.retryAtMs) {
+    return {
+      ready: false,
+      clearDeferred: false,
+      result: { outcome: 'skipped', terminal: null, reason: 'not_due', detail: null, next_due_ms: deferred.retryAtMs - nowMs },
+    };
   }
   if (nowMs < dueAtMs) {
-    return { ready: false, clearDeferred: true, result: { outcome: 'skipped', terminal: null, reason: 'not_due', detail: null, next_due_ms: dueAtMs - nowMs } };
+    return {
+      ready: false,
+      clearDeferred: true,
+      result: { outcome: 'skipped', terminal: null, reason: 'not_due', detail: null, next_due_ms: dueAtMs - nowMs },
+    };
   }
-  return { ready: true, scheduleKey };
+  return { ready: true, scheduleKey, cadenceMs };
 }

@@ -614,6 +614,8 @@ describe('doctor command (Phase 1C)', () => {
       expect(ids).toContain('codegraph-index');
       expect(ids).toContain('security-config');
       expect(ids).toContain('typed-hook-routes');
+      expect(ids).toContain('board-attention-watcher');
+      expect(ids).toContain('board-advisor-timer');
     });
   }, DOCTOR_CHECK_TIMEOUT_MS);
 

@@ -6,6 +6,8 @@ import { commitAll, initGitRepo, run, tmpWorkspace } from './helpers/repo-fixtur
 import { A12_NO_PR_MS, A13_IDLE_MS, A14_RED_MS, A15_FAIL_MS, A16_QUESTION_MS, A17_BLOCKED_MS, A20_STUCK_MS, STALLED_WORKING_MS, BOARD_PRIORITY_ORDER, BOARD_RULE_PRIORITY, evaluateBoardAttention, renderAttentionText, type BoardPriority, type BoardRuleId } from '../src/core/board/attention';
 import { ADVISOR_WAKES_PER_DAY, MAX_SENDS_PER_FINDING, RENUDGE_INTERVAL_MS, WINDOW_WITH_WORKERS_MS, WINDOW_WITHOUT_WORKERS_MS, attentionFindingKey, planAttentionDeliveries, type AttentionSentV1 } from '../src/core/board/attention-delivery';
 import { REVIEW_COLLECT_TICK_MS, attentionLogPath, attentionQuotaWatcher, attentionWatchDoctorCheck, collectFinishedReviews, runAttentionWindow, serviceTerminalRepository, startAttentionWatch, type ReviewCollectPorts } from '../src/effects/board/attention-watch';
+import { ADVISOR_TIMER_START_COMMAND, advisorTimerDoctorCheck } from '../src/effects/board/advisor-timer';
+import { isBusyWorkerStatus, parentWorkerCounts } from '../src/core/board/desk';
 import { BOARD_PROTOCOL, decodeBoard, seatTerminal, type BoardHostPortsV1, type BoardItemV1, type BoardPullRequestV1, type BoardSeatTerminalReadV1, type BoardTerminalV1, type BoardV1 } from '../src/core/board/board';
 import { BOARD_REAP_KIND, evaluateReapSeat, formatBoardReapText, type BoardReapSeatInputV1 } from '../src/core/board/reap';
 import { runBoardReap } from '../src/effects/board/reap';
@@ -24,7 +26,7 @@ import type { RunArchctxProcess } from '../src/core/architecture/contracts';
 import { githubRemoteRepository, parseRecordFindings, parseRefs } from '../src/core/board/source';
 import { renderDependencyMigrationPlan } from '../src/core/board/dependency-migration';
 import { applyDependencyMigration, planDependencyMigration, runDependencyMigration } from '../src/effects/board/dependency-migration';
-import { attentionHostPorts, boardHostPorts } from '../src/effects/terminal/herdr-core';
+import { advisorTimerHostPorts, attentionHostPorts, boardHostPorts } from '../src/effects/terminal/herdr-core';
 import { ADVISOR_TRANSCRIPT_LINE_WITHHELD, AdvisorSeatError, advisorSeatSendFailure, advisorTranscriptLines, decodeAdvisorSeatTranscript, readAdvisorSeat, seatStatusMessage, SEAT_STATUS_MESSAGE_MAX_CHARS, sendToAdvisorSeat } from '../src/core/board/advisor-seat';
 import { advisorTurnState } from '../src/core/board/advisor-turn-state';
 import { decodeBoardParents, decodeBoardSeats, projectBoardSeats, joinBoardParents, type BoardParentsV1 } from '../src/core/board/parents';
@@ -2793,6 +2795,115 @@ test('watch service: --watch refuses a terminal without the service labels; star
   expect(local()).toMatchObject({ status: 'na', detail: 'This checkout has no GitHub remote, so it has no attention watcher.' });
   expect(run('git', ['remote', 'add', 'origin', 'git@github.com:Ancienttwo/repo-harness.git'], checkout).status).toBe(0);
   expect(local()).toMatchObject({ status: 'ok' });
+});
+
+test('board-advisor-timer doctor check asks hc first, avoids GitHub calls when idle, and reports every state (#3762)', () => {
+  type FakeHost = Parameters<typeof advisorTimerDoctorCheck>[0];
+  const makeHost = (
+    timers: ReturnType<FakeHost['timers']>,
+    orchestrators: ReturnType<FakeHost['liveOrchestratorRepositories']>,
+  ): FakeHost => ({
+    ownTerminal: () => ({ status: 'failed', reason: 'not_advisor_timer', detail: 'unused' }),
+    timers: () => timers,
+    liveOrchestratorRepositories: () => orchestrators,
+    startTimer: () => ({ status: 'failed', reason: 'unused', detail: 'unused' }),
+    send: () => ({ status: 'failed', reason: 'unused', detail: 'unused' }),
+  });
+
+  // 1. hc missing -> na without calling repositoryId.
+  let repoIdCalls = 0;
+  const countedRepoId = (value: number | null = 1186405141) => () => { repoIdCalls += 1; return value; };
+  expect(advisorTimerDoctorCheck(advisorTimerHostPorts({ env: { PATH: '/nonexistent' } }), countedRepoId())).toMatchObject({
+    id: 'board-advisor-timer', status: 'na', detail: 'hc is not installed.',
+  });
+  expect(repoIdCalls).toBe(0);
+
+  // 2. hc unavailable on timers or orchestrators -> warn with hc_unavailable, without calling repositoryId.
+  expect(advisorTimerDoctorCheck(makeHost(
+    { status: 'failed', reason: 'hc_timeout', detail: 'timed out' },
+    { status: 'observed', repositories: [] },
+  ), countedRepoId())).toMatchObject({
+    id: 'board-advisor-timer', status: 'warn', detail: expect.stringContaining('hc_unavailable'),
+  });
+  expect(advisorTimerDoctorCheck(makeHost(
+    { status: 'observed', timers: [] },
+    { status: 'failed', reason: 'hc_failed', detail: 'exit 1' },
+  ), countedRepoId())).toMatchObject({
+    id: 'board-advisor-timer', status: 'warn', detail: expect.stringContaining('hc_unavailable'),
+  });
+  expect(repoIdCalls).toBe(0);
+
+  // 3. No live timer and no live orchestrator -> na WITHOUT calling repositoryId (zero GitHub calls).
+  expect(advisorTimerDoctorCheck(makeHost(
+    { status: 'observed', timers: [{ address: 't9', state: 'finished', repository: '1186405141' }] },
+    { status: 'observed', repositories: [] },
+  ), countedRepoId())).toMatchObject({
+    id: 'board-advisor-timer', status: 'na',
+  });
+  expect(repoIdCalls).toBe(0);
+
+  // 4. Live timer for this repository -> ok.
+  expect(advisorTimerDoctorCheck(makeHost(
+    { status: 'observed', timers: [{ address: 't22', state: 'live', repository: '1186405141' }] },
+    { status: 'observed', repositories: ['1186405141'] },
+  ), countedRepoId(1186405141))).toMatchObject({
+    id: 'board-advisor-timer', status: 'ok', detail: expect.stringContaining('1186405141'),
+  });
+  expect(repoIdCalls).toBe(1);
+
+  // 5. Live orchestrator for this repository and no live timer (only finished or another repo's timer) -> warn with start command.
+  expect(advisorTimerDoctorCheck(makeHost(
+    { status: 'observed', timers: [{ address: 't9', state: 'finished', repository: '1186405141' }, { address: 't10', state: 'live', repository: '987654321' }] },
+    { status: 'observed', repositories: ['1186405141'] },
+  ), countedRepoId(1186405141))).toMatchObject({
+    id: 'board-advisor-timer',
+    status: 'warn',
+    detail: expect.stringContaining(ADVISOR_TIMER_START_COMMAND),
+  });
+
+  // 6. Live orchestrator only for another repository -> na for this repository.
+  expect(advisorTimerDoctorCheck(makeHost(
+    { status: 'observed', timers: [] },
+    { status: 'observed', repositories: ['987654321'] },
+  ), countedRepoId(1186405141))).toMatchObject({
+    id: 'board-advisor-timer', status: 'na',
+  });
+
+  // 7. No GitHub remote -> na; failed repository id read -> warn with repository_unknown.
+  expect(advisorTimerDoctorCheck(makeHost(
+    { status: 'observed', timers: [] },
+    { status: 'observed', repositories: ['1186405141'] },
+  ), () => null)).toMatchObject({
+    id: 'board-advisor-timer', status: 'na',
+  });
+  expect(advisorTimerDoctorCheck(makeHost(
+    { status: 'observed', timers: [] },
+    { status: 'observed', repositories: ['1186405141'] },
+  ), () => { throw new BoardCollectError('gh offline'); })).toMatchObject({
+    id: 'board-advisor-timer', status: 'warn', detail: expect.stringContaining('repository_unknown'),
+  });
+
+  // Shared busy/live worker counter rules (#3761).
+  expect([
+    isBusyWorkerStatus('working'),
+    isBusyWorkerStatus('blocked'),
+    isBusyWorkerStatus('error'),
+    isBusyWorkerStatus(null),
+    isBusyWorkerStatus(undefined),
+    isBusyWorkerStatus('other-word'),
+    isBusyWorkerStatus('done'),
+    isBusyWorkerStatus('idle'),
+  ]).toEqual([true, true, true, true, true, true, false, false]);
+  expect(parentWorkerCounts([
+    { state: 'live', seat: 'worker', status: 'working', parent: '100' },
+    { state: 'live', seat: 'worker-opus', status: 'done', parent: '100' },
+    { state: 'live', seat: 'worker-deep', status: 'idle', parent: '100' },
+    { state: 'live', seat: 'worker-light', status: null, parent: '100' },
+    { state: 'live', seat: 'gatekeeper', status: 'working', parent: '100' },
+    { state: 'live', seat: 'worker', status: 'working', parent: '200' },
+    { state: 'finished', seat: 'worker', status: 'working', parent: '100' },
+  ], '100')).toEqual({ busy: 2, live: 4 });
+  expect(parentWorkerCounts([{ state: 'live', seat: 'worker', status: 'working', parent: '100' }], null)).toEqual({ busy: 0, live: 0 });
 });
 
 // #2492: a seat started with no parent label belongs to the board whose items hold its issue label or whose pull

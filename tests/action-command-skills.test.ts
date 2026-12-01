@@ -668,10 +668,13 @@ describe("repo-harness action command skills", () => {
     expect(frontmatter).toContain("disable-model-invocation: true");
     expect(skill).toContain("Bot entrypoint. Explicit invoke only.");
     expect(skill).toContain("Only the owner's explicit local instruction");
+    expect(skill).toContain("orchestrator's pane or in the advisor's pane");
+    expect(skill).toContain("hc read <seat>");
+    expect(skill).toContain("Default (no subcommand)");
     expect(skill).toContain("rh autopilot start");
     expect(skill).toContain("rh autopilot stop");
     expect(skill).toContain("rh autopilot status");
-    expect(skill).toContain("rh board attention start --parent <n>");
+    expect(skill).toContain("rh board advisor-timer start");
     expect(skill).toContain("Never call `rh publication merge`");
   });
 });

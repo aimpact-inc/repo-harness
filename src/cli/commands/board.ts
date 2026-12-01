@@ -5,11 +5,20 @@ import { fileURLToPath } from 'url';
 import { AdvisorSeatError, advisorSeatSendFailure, readAdvisorSeat, sendToAdvisorSeat } from '../../core/board/advisor-seat';
 import { AutopilotError } from '../../core/board/autopilot';
 import { autopilotStatePath, isAdvisorSeatInReset, readAutopilotStateAtPath, recordAutopilotAdvisorTick } from '../../effects/board/autopilot-store';
+import {
+  ADVISOR_TIMER_START_TIMEOUT_MS,
+  AdvisorTimerError,
+  advisorTimerLogPath,
+  advisorTimerTerminalRepository,
+  advisorTimerTicker,
+  runAdvisorTimerCycle,
+  startAdvisorTimer,
+} from '../../effects/board/advisor-timer';
 import { readQuotaReport } from '../../effects/board/quota';
 import { readSeatsConfiguration } from '../../effects/board/seats-configuration';
-import { AttentionWatchError, attentionAutopilotTicker, attentionLogPath, attentionQuotaWatcher, attentionReviewCollector, runAttentionWindow, serviceTerminalRepository, startAttentionWatch } from '../../effects/board/attention-watch';
+import { AttentionWatchError, attentionLogPath, attentionQuotaWatcher, attentionReviewCollector, runAttentionWindow, serviceTerminalRepository, startAttentionWatch } from '../../effects/board/attention-watch';
 import { evaluateBoardAttention, renderAttentionText } from '../../core/board/attention';
-import type { AttentionHostPortsV1, AttentionSentV1 } from '../../core/board/attention-delivery';
+import type { AdvisorTimerHostPortsV1, AttentionHostPortsV1, AttentionSentV1 } from '../../core/board/attention-delivery';
 import type { BoardHostPortsV1, BoardReapHostPortsV1, BoardV1 } from '../../core/board/board';
 import { BoardSourceError } from '../../core/board/source';
 import { BoardCollectError, collectBoard, collectBoardThrough, readGhJson, readParent, readPullRequests, readRepositoryId } from '../../effects/board/collect';
@@ -123,7 +132,7 @@ function guarded<T extends BoardOptions>(action: (options: T) => void): (options
     try {
       action(options);
     } catch (error) {
-      if (!(error instanceof BoardCollectError || error instanceof BoardSourceError || error instanceof AttentionWatchError || error instanceof AutopilotError)) throw error;
+      if (!(error instanceof BoardCollectError || error instanceof BoardSourceError || error instanceof AttentionWatchError || error instanceof AdvisorTimerError || error instanceof AutopilotError)) throw error;
       process.stderr.write(`${JSON.stringify({ ok: false, error: error.name, message: error.message })}\n`);
       process.exitCode = 1;
     }
@@ -334,7 +343,7 @@ function triageApplyText(result: TriageApplyResultV1): string {
   return `${lines.join('\n')}\n`;
 }
 
-export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: AttentionHostPortsV1,
+export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: AttentionHostPortsV1, advisorTimerHost: AdvisorTimerHostPortsV1,
   postPorts: (repo_root: string) => BoardPostPorts = gitHubPostPorts,
   triagePorts: (repo_root: string) => TriageApplyPorts = repoRoot => gitHubTriageApplyPorts(repoRoot)): Command {
   const board = new Command('board')
@@ -371,6 +380,30 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
       const result = startAttentionWatch({ parent, repository_id: readRepositoryId({ repo_root: process.cwd() }), repo_root: process.cwd(), cli: [process.execPath, CLI_ENTRY], host: attentionHost, ...(options.review === true ? { review_space: options.space } : {}) });
       process.stdout.write(`${result.started ? 'Started' : 'Already live:'} the attention watcher of #${parent} in hc terminal ${result.address}.\n`);
     })(command.optsWithGlobals<AttentionOptions>()));
+  const advisorTimer = board.command('advisor-timer')
+    .description('Resident per-repository timer that asks the live advisor for a dispatch plan (cadence_minutes when auto-pilot is on, 120 minutes when off)')
+    .option('--watch', 'Stay resident inside the hc terminal that `advisor-timer start` opens')
+    .action(async (options: { watch?: boolean }) => {
+      if (options.watch === true) return watchAdvisorTimer(host, advisorTimerHost);
+      guarded(() => {
+        throw new AdvisorTimerError('pass --watch (inside an advisor-timer hc terminal) or run `rh board advisor-timer start`');
+      })({});
+    });
+  advisorTimer.command('start')
+    .description('Start the resident advisor timer (--watch) of this repository in a new hc terminal, unless one is live')
+    .option('--repository <id>', 'Numeric GitHub repository id (skip the GitHub read when already known)')
+    .action((options: { repository?: string }) => guarded(() => {
+      const repoRoot = process.cwd();
+      let repositoryId: number;
+      if (options.repository !== undefined) {
+        if (!/^[1-9][0-9]*$/u.test(options.repository)) throw new AdvisorTimerError('--repository must be a positive integer GitHub repository id');
+        repositoryId = Number(options.repository);
+      } else {
+        repositoryId = readRepositoryId({ repo_root: repoRoot, timeout_ms: ADVISOR_TIMER_START_TIMEOUT_MS });
+      }
+      const result = startAdvisorTimer({ repository_id: repositoryId, repo_root: repoRoot, cli: [process.execPath, CLI_ENTRY], host: advisorTimerHost });
+      process.stdout.write(`${result.started ? 'Started' : 'Already live:'} the advisor timer of repository ${repositoryId} in hc terminal ${result.address}.\n`);
+    })({}));
   board.command('parents')
     .description('List the open parent issues of this repository: open issues with sub-issues, their progress and live hc seat count (takes --json)')
     .action((_options: BoardOptions, command: Command) => {
@@ -647,28 +680,11 @@ async function watchAttention(options: AttentionOptions, host: BoardHostPortsV1,
     });
     const readSeats = () => readSeatsConfiguration(process.env);
     const readQuota = () => readQuotaReport(process.env, readSeats().seats.routing.exhausted_at_or_above_used);
-    let cachedAutopilotPath: string | null = null;
-    const autopilotTick = options.deliver === true
-      ? attentionAutopilotTicker({
-        repository_id: repositoryId,
-        parent,
-        host: attentionHost,
-        ports: {
-          readState: () => readAutopilotStateAtPath(cachedAutopilotPath ??= autopilotStatePath(repoRoot)),
-          recordTick: now => recordAutopilotAdvisorTick({ repo_root: repoRoot, now }),
-          readQuota,
-          readSeats,
-          seatTerminals: repoId => host.seatTerminals(repoId),
-          isAdvisorInReset: isAdvisorSeatInReset,
-        },
-      })
-      : undefined;
     // The watcher keeps one keyed source store for its process lifetime; its review run reads its own board through a fresh one.
     const sources = createKeyedSources();
     const input = {
       parent, deliver: options.deliver === true, review, log_path: attentionLogPath(repositoryId, parent),
       review_collect: reviewCollect,
-      autopilot_tick: autopilotTick,
       observe_quota: attentionQuotaWatcher({ readQuota, readSeats }),
       collect: () => collectBoardThrough({ repo_root: repoRoot, parent, host }, sources), host: attentionHost,
     };
@@ -683,6 +699,39 @@ async function watchAttention(options: AttentionOptions, host: BoardHostPortsV1,
     }
   } catch (error) {
     if (!(error instanceof BoardCollectError || error instanceof BoardSourceError || error instanceof AttentionWatchError)) throw error;
+    process.stderr.write(`${JSON.stringify({ ok: false, error: error.name, message: error.message })}\n`);
+    process.exitCode = 1;
+  }
+}
+
+/** Resident per-repository advisor dispatch-plan timer loop (#3762). Handles transient board, quota and state errors and continues. */
+async function watchAdvisorTimer(host: BoardHostPortsV1, advisorTimerHost: AdvisorTimerHostPortsV1): Promise<void> {
+  try {
+    const repositoryId = advisorTimerTerminalRepository(advisorTimerHost);
+    const repoRoot = process.cwd();
+    const readSeats = () => readSeatsConfiguration(process.env);
+    const readQuota = () => readQuotaReport(process.env, readSeats().seats.routing.exhausted_at_or_above_used);
+    let cachedAutopilotPath: string | null = null;
+    const tick = advisorTimerTicker({
+      repository_id: repositoryId,
+      repo_root: repoRoot,
+      host: advisorTimerHost,
+      ports: {
+        readState: () => readAutopilotStateAtPath(cachedAutopilotPath ??= autopilotStatePath(repoRoot)),
+        recordTick: now => recordAutopilotAdvisorTick({ repo_root: repoRoot, now }),
+        readParents: () => collectBoardParents({ repo_root: repoRoot, host }),
+        readQuota,
+        readSeats,
+        seatTerminals: repoId => host.seatTerminals(repoId),
+        isAdvisorInReset: isAdvisorSeatInReset,
+      },
+    });
+    const logPath = advisorTimerLogPath(repositoryId);
+    for (;;) {
+      await runAdvisorTimerCycle({ repository_id: repositoryId, tick, log_path: logPath });
+    }
+  } catch (error) {
+    if (!(error instanceof AdvisorTimerError || error instanceof BoardCollectError || error instanceof BoardSourceError || error instanceof AutopilotError)) throw error;
     process.stderr.write(`${JSON.stringify({ ok: false, error: error.name, message: error.message })}\n`);
     process.exitCode = 1;
   }

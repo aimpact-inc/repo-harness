@@ -1,3 +1,4 @@
+import { ISSUE_FLOW_WORKER_LIMIT, parentWorkerCounts } from './desk';
 import { PlanBlockError, decodePlanBlock, planOrderUnits, type PlanBlockV3 } from './plan-block';
 import { tierOf } from './review-rules';
 import { selectSeatRoute, type SeatAccountQuotas, type SeatModelCheck } from './seat-routing';
@@ -29,9 +30,10 @@ export type DispatchDecisionV1 =
   | { readonly issue: number; readonly action: 'dispatch'; readonly title: string; readonly route_class: RoutingClass; readonly credentials: boolean; readonly seat: SeatId; readonly route_line: string }
   | { readonly issue: number; readonly action: 'skip'; readonly reason: DispatchSkipReason; readonly detail: string };
 
-/** A live terminal with its raw labels, as the board host reads it. */
+/** A live terminal with its hc status and raw labels, as the board host reads it. */
 export interface DispatchTerminalV1 {
   readonly state: 'live' | 'finished';
+  readonly status?: string | null;
   readonly labels: { readonly seat?: string; readonly issue?: string; readonly parent?: string };
 }
 
@@ -148,8 +150,10 @@ export function planDispatch(input: DispatchInputV1): DispatchPlanV1 {
   const coordinator = claims.filter(claim => !closed.has(claim.url) && !claims.some(next =>
     field(next.body, 'Prior claim') === claim.url && claimOrder(claim, next) < 0)).sort(claimOrder)[0];
   const parentLabel = String(parent.parent.number);
-  const liveWorkers = input.terminals.filter(({ state, labels }) => state === 'live' && labels.parent === parentLabel
-    && labels.seat !== undefined && isWorkerSeat(labels.seat as SeatId));
+  const counts = parentWorkerCounts(
+    input.terminals.map(({ state, status, labels }) => ({ state, status, seat: labels.seat, parent: labels.parent ?? null })),
+    parentLabel,
+  );
   // A seat started without a parent label still occupies its issue, so occupancy reads every live worker of the repository.
   const liveIssues = new Set(input.terminals.filter(({ state, labels }) => state === 'live' && labels.seat !== undefined && isWorkerSeat(labels.seat as SeatId))
     .map(({ labels }) => labels.issue));
@@ -163,7 +167,8 @@ export function planDispatch(input: DispatchInputV1): DispatchPlanV1 {
     if (unit === undefined || wanted.size !== bundle.length) throw new DispatchError(NOT_A_PLAN_UNIT);
     selected = [unit];
   }
-  let running = liveWorkers.length;
+  let busy = counts.busy;
+  let live = counts.live;
   const decisions: DispatchDecisionV1[] = [];
   const ready: (readonly number[])[] = [];
   for (const unit of selected) {
@@ -219,11 +224,16 @@ export function planDispatch(input: DispatchInputV1): DispatchPlanV1 {
       skipAll({ reason: 'no_route', detail: route.line });
       continue;
     }
-    if (running >= plan.seat_limits.worker) {
-      skipAll({ reason: 'over_limit', detail: `${running} of ${plan.seat_limits.worker} worker seats run` });
+    if (busy >= plan.seat_limits.worker) {
+      skipAll({ reason: 'over_limit', detail: `${busy} of ${plan.seat_limits.worker} busy worker seats run (plan limit)` });
       continue;
     }
-    running += 1;
+    if (live >= ISSUE_FLOW_WORKER_LIMIT) {
+      skipAll({ reason: 'over_limit', detail: `${live} of ${ISSUE_FLOW_WORKER_LIMIT} live worker seats run (ISSUE_FLOW_WORKER_LIMIT)` });
+      continue;
+    }
+    busy += 1;
+    live += 1;
     const route_line = earlyStart ? `${route.line} (early start)` : route.line;
     for (const entry of checked) {
       decisions.push('issue' in entry
@@ -232,5 +242,5 @@ export function planDispatch(input: DispatchInputV1): DispatchPlanV1 {
     }
     ready.push(Object.freeze(open.map(entry => entry.number)));
   }
-  return Object.freeze({ plan, bundle, units: Object.freeze(ready), live_workers: liveWorkers.length, coordinator: coordinator?.url ?? null, parent_comments_truncated: comments.truncated, decisions: Object.freeze(decisions) });
+  return Object.freeze({ plan, bundle, units: Object.freeze(ready), live_workers: counts.live, coordinator: coordinator?.url ?? null, parent_comments_truncated: comments.truncated, decisions: Object.freeze(decisions) });
 }

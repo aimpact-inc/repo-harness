@@ -239,9 +239,9 @@ describe('Stop seat reset (#1972)', () => {
 });
 
 describe.skipIf(process.platform === 'win32')('Antigravity Stop', () => {
-  const agyBound = 8 * 1024 * 1024;
+  const agyBound = 32 * 1024 * 1024;
 
-  test('Antigravity Stop ignores 500,000 context tokens below 8 MiB and requests reset at 8 MiB with small or missing tokens (#3757)', () => {
+  test('Antigravity Stop ignores 500,000 context tokens below 32 MiB and requests reset at 32 MiB with small or missing tokens (#3757, #3762)', () => {
     const cwd = fixture();
     const home = join(cwd, '.ai/harness/test-home');
     const conversationId = 'agy-below-bound';
@@ -337,7 +337,7 @@ describe.skipIf(process.platform === 'win32')('Antigravity Stop', () => {
     expect(invoke('Stop', { executionNum: 0, conversationId: 'another-conversation' })).toBe('');
     expect(existsSync(request)).toBe(false);
 
-    // Below 8 MiB, even a large context token count does not ask for a reset.
+    // Below 32 MiB, even a large context token count does not ask for a reset.
     writeSparseTranscript(transcriptPath, `${planner(130_000)}\n`, agyBound - 1);
     expect(invoke('Stop', { executionNum: 0 })).toBe('');
     expect(existsSync(request)).toBe(false);

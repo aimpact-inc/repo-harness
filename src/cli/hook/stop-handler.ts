@@ -79,7 +79,7 @@ interface StopNotice {
 }
 
 /**
- * A reset seat whose transcript reaches the host size bound records a request and asks for a handoff.
+ * A reset seat whose transcript reaches the size bound records a request and asks for a handoff.
  * Claude and Pi ask once per session segment. Antigravity repeats an open request once per user turn
  * until the peer releases it or the seat starts a new segment.
  */
@@ -94,7 +94,7 @@ function seatReset(payload: HookPayload, env: NodeJS.ProcessEnv, now: Date, rela
     const bytes = relaunch
       ? readAntigravityTranscriptBytes(payloadString(payload, 'session_id'), transcript, env)
       : readTranscriptBytes(transcript);
-    if (bytes === null || bytes < SEAT_RESET_TRANSCRIPT_BYTES[resetHost]) return { notices: [] };
+    if (bytes === null || bytes < SEAT_RESET_TRANSCRIPT_BYTES) return { notices: [] };
     if (state === 'closed') writeSeatResetRequest(identity, now, { transcriptPath: transcript, transcriptBytes: bytes, action: 'reset', host: resetHost });
     const message = seatResetReason(identity, bytes, resetHost);
     return { block: { exitCode: 2, stdout: '', stderr: `${message}\n` } };

@@ -212,3 +212,30 @@ export interface AttentionHostPortsV1 {
     { readonly status: 'observed'; readonly ended: boolean; readonly reason: string; readonly state: string | null } | AttentionHostFailureV1;
 }
 
+/** One repository advisor timer terminal, as the host reads it from its labels (#3762). */
+export interface AdvisorTimerTerminalV1 {
+  readonly address: string;
+  readonly state: 'live' | 'finished';
+  /** The raw `repo-harness.repository` label value; null when the label is absent. */
+  readonly repository: string | null;
+}
+
+/**
+ * The terminal host calls of the repository advisor timer (`rh board advisor-timer`), as a core contract.
+ * Only the composition root (`src/cli/index.ts`) passes its hc implementation in.
+ */
+export interface AdvisorTimerHostPortsV1 {
+  /** The terminal that runs this process; `not_advisor_timer` when it does not carry the advisor-timer service label. */
+  readonly ownTerminal: () => ({ readonly status: 'observed' } & AdvisorTimerTerminalV1) | AttentionHostFailureV1;
+  /** Advisor timer terminals, finished ones too; with `repository`, only those of that repository id. Reason `hc_missing`: no hc on PATH. */
+  readonly timers: (repository?: number) =>
+    { readonly status: 'observed'; readonly timers: readonly AdvisorTimerTerminalV1[] } | AttentionHostFailureV1;
+  /** Repository id strings of live orchestrator seat terminals on this core (read-only). */
+  readonly liveOrchestratorRepositories: () =>
+    { readonly status: 'observed'; readonly repositories: readonly string[] } | AttentionHostFailureV1;
+  /** Start argv in a new advisor-timer terminal of one repository id that outlives the caller. */
+  readonly startTimer: (repository: number, cwd: string, argv: readonly [string, ...string[]]) =>
+    { readonly status: 'started'; readonly address: string } | AttentionHostFailureV1;
+  readonly send: (terminal: string, text: string) => { readonly status: 'sent' } | AttentionHostFailureV1;
+}
+

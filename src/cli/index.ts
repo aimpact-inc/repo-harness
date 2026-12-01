@@ -36,10 +36,11 @@ import { buildStateCommand } from './commands/state';
 import { buildPublicationCommand } from './commands/publication';
 import { buildAutopilotCommand } from './commands/autopilot';
 import { buildBoardCommand } from './commands/board';
+import { ADVISOR_TIMER_START_TIMEOUT_MS, advisorTimerDoctorCheck } from '../effects/board/advisor-timer';
 import { attentionWatchDoctorCheck } from '../effects/board/attention-watch';
 import { readLocalRepositoryId } from '../effects/board/collect';
 import { githubRemoteRepository } from '../core/board/source';
-import { attentionHostPorts, boardHostPorts } from '../effects/terminal/herdr-core';
+import { advisorTimerHostPorts, attentionHostPorts, boardHostPorts } from '../effects/terminal/herdr-core';
 import { buildFleetCommand } from './commands/fleet';
 import { buildBotsCommand } from './commands/bots';
 import { buildOperatorCommand } from './commands/operator';
@@ -96,7 +97,10 @@ export const CLI_PORTS: {
   readonly doctor: DoctorPorts;
   readonly retention: RetentionPorts;
 } = {
-  doctor: { attentionWatchCheck: (cwd) => attentionWatchDoctorCheck(attentionHostPorts(), () => readLocalRepositoryId({ repo_root: cwd }, url => githubRemoteRepository(url) !== null)) },
+  doctor: {
+    attentionWatchCheck: (cwd) => attentionWatchDoctorCheck(attentionHostPorts(), () => readLocalRepositoryId({ repo_root: cwd }, url => githubRemoteRepository(url) !== null)),
+    advisorTimerCheck: (cwd) => advisorTimerDoctorCheck(advisorTimerHostPorts(), () => readLocalRepositoryId({ repo_root: cwd }, url => githubRemoteRepository(url) !== null)),
+  },
   retention: {
     rotatingLogs: selectedMcpLogs(),
     commonProtocolRoots: [TASK_INBOX_V2_RELATIVE_PATH],
@@ -568,7 +572,7 @@ export function buildProgram(): Command {
   program.addCommand(buildStateCommand());
   program.addCommand(buildPublicationCommand());
   program.addCommand(buildAutopilotCommand());
-  program.addCommand(buildBoardCommand(boardHostPorts(), attentionHostPorts()));
+  program.addCommand(buildBoardCommand(boardHostPorts(), attentionHostPorts(), advisorTimerHostPorts({ timeoutMs: ADVISOR_TIMER_START_TIMEOUT_MS })));
   program.addCommand(buildFleetCommand());
   program.addCommand(buildBotsCommand());
   const operator = buildOperatorCommand(loadReviewRunner);

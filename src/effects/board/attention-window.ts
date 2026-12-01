@@ -1,9 +1,8 @@
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { attentionSentSlot, deliveryTiming, liveSeatTerminals, type AttentionDeliveryV1, type AttentionSentEntryV1, type planAttentionDeliveries } from '../../core/board/attention-delivery';
-import type { AutopilotBoardAuthorityV1, AutopilotQuotaAuthorityV1 } from '../../core/board/autopilot';
 import type { BoardV1 } from '../../core/board/board';
-import type { AttentionAutopilotTickResultV1, AttentionLogRecordV1, AttentionSendOutcome, AttentionWindowInput, ReviewCollectLine } from './attention-watch';
+import type { AttentionLogRecordV1, AttentionSendOutcome, AttentionWindowInput, ReviewCollectLine } from './attention-watch';
 import type { ReviewObserver } from './review';
 
 export function appendAttentionLog(path: string, record: AttentionLogRecordV1): void {
@@ -21,54 +20,22 @@ function reviewCollectMessage(line: ReviewCollectLine): string {
 
 export const sleepFor = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, Math.max(0, ms)));
 
-interface AutopilotSleepController {
-  readonly nextCheckAt: () => number | null;
-  readonly tick: () => Promise<void>;
-}
-
-function nextWindowSleepMs(
-  current: number,
-  end: number,
-  reviewIntervalMs: number | undefined,
-  autopilot: AutopilotSleepController | undefined,
-): number {
-  const remaining = end - current;
-  const checkAt = autopilot?.nextCheckAt() ?? null;
-  const autopilotStep = checkAt !== null && checkAt > current && checkAt < end ? checkAt - current : remaining;
-  const reviewStep = reviewIntervalMs ?? remaining;
-  return Math.min(remaining, reviewStep, autopilotStep);
-}
-
 export async function sleepThroughWindow(
   end: number,
   now: () => Date,
   sleep: (ms: number) => Promise<void>,
   reviewIntervalMs: number,
   tick?: () => void,
-  autopilot?: AutopilotSleepController,
 ): Promise<void> {
-  if (tick === undefined && autopilot === undefined) {
+  if (tick === undefined) {
     await sleep(Math.max(0, end - now().getTime()));
     return;
   }
-  let lastAutopilotAt = Number.NEGATIVE_INFINITY;
-  const checkAutopilot = async (at: number): Promise<void> => {
-    const checkAt = autopilot?.nextCheckAt() ?? null;
-    if (autopilot === undefined || checkAt === null || checkAt > at || at <= lastAutopilotAt) return;
-    lastAutopilotAt = at;
-    await autopilot.tick();
-  };
   for (let current = now().getTime(); current < end; current = now().getTime()) {
-    await checkAutopilot(current);
-    current = now().getTime();
-    if (current >= end) break;
-    await sleep(nextWindowSleepMs(current, end, tick === undefined ? undefined : reviewIntervalMs, autopilot));
+    await sleep(Math.min(reviewIntervalMs, end - current));
     const after = now().getTime();
     if (after <= current) break;
-    if (after < end) {
-      tick?.();
-      await checkAutopilot(after);
-    }
+    if (after < end) tick();
   }
 }
 
@@ -105,51 +72,6 @@ export async function reviewWindow(review: (observe: ReviewObserver) => Promise<
   return lines;
 }
 
-function isQuotaAuthorityFailure(result: AttentionAutopilotTickResultV1): boolean {
-  return result.outcome === 'skipped' && (result.reason === 'quota_unknown' || result.reason === 'quota_unavailable');
-}
-
-interface AutopilotWindowLoop {
-  readonly nextCheckAt: () => number | null;
-  readonly tick: (board: AutopilotBoardAuthorityV1, midWindow: boolean, quota?: AutopilotQuotaAuthorityV1) => Promise<void>;
-}
-
-export function createAutopilotWindowLoop(
-  deliver: boolean,
-  tick: AttentionWindowInput['autopilot_tick'],
-  now: () => Date,
-  log: (record: Record<string, unknown>) => void,
-  refreshIntervalMs: number,
-): AutopilotWindowLoop | undefined {
-  if (!deliver || tick === undefined) return undefined;
-  let nextCheckAt: number | null = null;
-  let windowBlocked = false;
-  return {
-    nextCheckAt: () => nextCheckAt,
-    tick: async (board, midWindow, quota) => {
-      if (windowBlocked) return;
-      const startedAt = now();
-      const result = await tick(startedAt, { board, mid_window: midWindow, quota });
-      if (result.outcome !== 'skipped' || (result.reason !== 'disabled' && result.reason !== 'not_due')) {
-        log({ kind: 'autopilot_tick', outcome: result.outcome, terminal: result.terminal, reason: result.reason, detail: result.detail });
-      }
-      if (board.status === 'unavailable' || isQuotaAuthorityFailure(result)) {
-        windowBlocked = true;
-        nextCheckAt = null;
-        return;
-      }
-      const completedMs = now().getTime();
-      const refreshAt = completedMs + refreshIntervalMs;
-      const dueAt = result.next_due_ms !== null && result.next_due_ms > 0
-        ? startedAt.getTime() + result.next_due_ms
-        : null;
-      nextCheckAt = dueAt !== null && dueAt < refreshAt
-        ? Math.max(dueAt, completedMs + 1)
-        : refreshAt;
-    },
-  };
-}
-
 export async function deliverAttentionWindow(input: {
   readonly parent: number;
   readonly host: AttentionWindowInput['host'];
@@ -162,10 +84,9 @@ export async function deliverAttentionWindow(input: {
   readonly reviewLines: readonly string[];
   readonly reviewTick?: () => void;
   readonly reviewIntervalMs: number;
-  readonly autopilotLoop: AutopilotWindowLoop | undefined;
   readonly log: (record: Record<string, unknown>) => void;
 }): Promise<void> {
-  const { board, plan, next, now, sleep, end, reviewLines, reviewTick, reviewIntervalMs, autopilotLoop, log } = input;
+  const { board, plan, next, now, sleep, end, reviewLines, reviewTick, reviewIntervalMs, log } = input;
   for (const skip of plan.skipped) log({ kind: 'skip', route: skip.route, reason: skip.reason });
   const record = (delivery: AttentionDeliveryV1, outcome: AttentionSendOutcome, detail: string | null = null) =>
     log({ kind: 'send', route: delivery.route, terminal: delivery.terminal, rules: delivery.rules, outcome, detail });
@@ -207,10 +128,7 @@ export async function deliverAttentionWindow(input: {
     else if (waited.state === 'blocked') stillBlocked.push(delivery);
     else send(delivery);
   }
-  const autopilotSleep = autopilotLoop === undefined
-    ? undefined
-    : { nextCheckAt: autopilotLoop.nextCheckAt, tick: () => autopilotLoop.tick({ status: 'observed' }, true) };
-  await sleepThroughWindow(end, now, sleep, reviewIntervalMs, reviewTick, autopilotSleep);
+  await sleepThroughWindow(end, now, sleep, reviewIntervalMs, reviewTick);
   for (const delivery of stillBlocked) {
     const current = input.host.state(delivery.terminal);
     if (current.status === 'failed') record(delivery, 'send_failed', current.detail);

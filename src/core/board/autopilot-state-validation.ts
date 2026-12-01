@@ -107,9 +107,6 @@ function decodeAutopilotAuthority(
   if (input.stopped_at === null && input.stop_reason !== null) {
     fail('autopilot_invalid_state', 'autopilot state stop_reason requires stopped_at');
   }
-  if (input.activated_at === null && input.last_advisor_tick_at !== null) {
-    fail('autopilot_invalid_state', 'autopilot state last_advisor_tick_at requires activated_at');
-  }
   return activated_by;
 }
 

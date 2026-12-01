@@ -18,6 +18,8 @@ export const AUTOPILOT_LOCAL_AUTHORITY = 'owner_local' as const;
 export const AUTOPILOT_MERGE_POLICY = 'ci_plus_dual_signoff' as const;
 
 export const DEFAULT_AUTOPILOT_CADENCE_MINUTES = 60;
+/** Advisor timer interval when auto-pilot is off (`advisor.md` §2). */
+export const DEFAULT_ADVISOR_OFF_CADENCE_MINUTES = 120;
 export const MIN_AUTOPILOT_CADENCE_MINUTES = 1;
 export const MAX_AUTOPILOT_CADENCE_MINUTES = 1440;
 export const DEFAULT_AUTOPILOT_LOW_TIER_SKIP = true;
@@ -108,8 +110,8 @@ export interface AutopilotStatusDocumentV1 {
   readonly parked_unavailable?: string;
 }
 
-export type AutopilotBoardAuthorityV1 =
-  | { readonly status: 'observed' }
+export type AdvisorParentsAuthorityV1 =
+  | { readonly status: 'observed'; readonly repository: string; readonly parents: readonly number[] }
   | { readonly status: 'unavailable'; readonly reason: string };
 
 export type AutopilotQuotaAuthorityV1 =
@@ -117,7 +119,6 @@ export type AutopilotQuotaAuthorityV1 =
   | { readonly status: 'unavailable'; readonly reason: string };
 
 export type AutopilotTickSkipReason =
-  | 'disabled'
   | 'not_due'
   | 'board_unavailable'
   | 'quota_unavailable'
@@ -267,44 +268,68 @@ export function stopAutopilotState(
   });
 }
 
-/** Stamps `last_advisor_tick_at` without ever re-enabling a stopped state. */
+/** Stamps `last_advisor_tick_at` without changing `enabled`, `activated_at`, `activated_by`, or the stop fields. */
 export function recordAdvisorTickState(current: AutopilotStateV1, now: Date): AutopilotStateV1 {
-  if (!isAutopilotEnabled(current)) return current;
   return Object.freeze({
     ...current,
     last_advisor_tick_at: assertValidDate(now, 'now', failAutopilot),
   });
 }
 
-/** Next epoch-ms instant when the advisor tick becomes due, or null while auto-pilot is off. */
-export function nextAutopilotAdvisorTickAtMs(state: AutopilotStateV1): number | null {
-  if (!isAutopilotEnabled(state) || state.activated_at === null) return null;
-  const activatedMs = Date.parse(state.activated_at);
-  const lastTickMs = state.last_advisor_tick_at === null ? activatedMs : Date.parse(state.last_advisor_tick_at);
-  return Math.max(activatedMs, lastTickMs) + state.cadence_minutes * 60_000;
+/** Active advisor timer cadence: `cadence_minutes` when auto-pilot is on, 120 minutes when off. */
+export function advisorTickCadenceMinutes(state: AutopilotStateV1): number {
+  return isAutopilotEnabled(state) ? state.cadence_minutes : DEFAULT_ADVISOR_OFF_CADENCE_MINUTES;
+}
+
+/** Next epoch-ms instant when the advisor tick becomes due (0 when no tick has been stamped or sent yet). */
+export function nextAdvisorTickAtMs(state: AutopilotStateV1, lastSentAtMs: number | null = null): number {
+  const stampedMs = state.last_advisor_tick_at === null ? null : Date.parse(state.last_advisor_tick_at);
+  const lastMs = stampedMs === null
+    ? lastSentAtMs
+    : lastSentAtMs === null
+      ? stampedMs
+      : Math.max(stampedMs, lastSentAtMs);
+  if (lastMs === null) return 0;
+  return lastMs + advisorTickCadenceMinutes(state) * 60_000;
 }
 
 /**
- * Single-line hourly trigger sent to the label-resolved live advisor terminal.
- * Covers both batch parents and standalone open issues, uses the existing advisor handoff envelope,
- * scopes the plan path by repository ID, and resolves the orchestrator by labels only.
+ * Single-line timer trigger sent to the label-resolved live advisor terminal.
+ * Names the repository, open parents (or "none") and plan path, requires the four plan parts
+ * and the `[rh-notice] advisor-plan <repository id> <path>` notice to the live orchestrator,
+ * and emits auto-pilot targets and council limits only while auto-pilot is on.
  */
-export function formatAutopilotAdvisorTickMessage(input: {
+export function formatAdvisorTimerTickMessage(input: {
   readonly repository_id: number;
-  readonly parent: number;
+  readonly repository: string;
+  readonly parents: readonly number[];
   readonly now: Date;
   readonly state: AutopilotStateV1;
 }): string {
   assertValidDate(input.now, 'now', failAutopilot);
   const planPath = `/tmp/repo-harness-advisor/plans/${input.repository_id}-${utcPlanStamp(input.now)}.md`;
-  return `[rh-autopilot] tick repository=${input.repository_id} parent=#${input.parent} cadence=${input.state.cadence_minutes}m target_workers=${input.state.target_parallel_workers} target_ci=${input.state.target_parallel_ci}: `
-    + `Read open issues (batch parents and standalone open issues), open PRs, CI/review state, \`rh quota\`, read-only archctx refactor recommendations, and parked items. `
-    + `Write the plan (Ready to dispatch, Ready to review / merge, Council candidates, Parked (Needs Owner)) to ${planPath} and send \`[rh-notice] advisor-plan #${input.parent} ${planPath}\` to the live orchestrator resolved by labels (\`hc ls --label repo-harness.repository=${input.repository_id} --label repo-harness.seat=orchestrator\`). `
-    + `Soft target: up to ${input.state.target_parallel_workers} parallel workers and ${input.state.target_parallel_ci} CI runs when disjoint ready issues exist; no synthetic issues; council default max ${input.state.council_max_members_default} member(s).`;
+  const openParents = input.parents.length === 0 ? 'none' : input.parents.map(num => `#${num}`).join(', ');
+  const enabled = isAutopilotEnabled(input.state);
+  const cadence = advisorTickCadenceMinutes(input.state);
+  const header = enabled
+    ? `[rh-autopilot] tick repository=${input.repository} (${input.repository_id}) parents=${openParents} cadence=${cadence}m target_workers=${input.state.target_parallel_workers} target_ci=${input.state.target_parallel_ci}: `
+    : `[rh-advisor-timer] tick repository=${input.repository} (${input.repository_id}) parents=${openParents} cadence=${cadence}m: `;
+  const body = `Read open issues (batch parents and standalone open issues), open PRs, CI/review state, \`rh quota\`, read-only archctx refactor recommendations, and parked items. `
+    + `Write a dispatch plan (a status report alone is not a result) to ${planPath} with four parts: `
+    + `(1) Ready to dispatch: issue, seat from the route line, tier, file scope and conflict check, and whether it is in an approved batch (list standalone issues and mark them "owner approval needed"); `
+    + `(2) Blocked: each item and its reason; `
+    + `(3) Ready to review or merge; `
+    + `(4) Needs the owner. `
+    + `Write the file and then send \`[rh-notice] advisor-plan ${input.repository_id} ${planPath}\` to the live orchestrator resolved by labels (\`hc ls --label repo-harness.repository=${input.repository_id} --label repo-harness.seat=orchestrator\`). `
+    + `If nothing can start, still write and send the plan with the reason for each blocked item. `;
+  const tail = enabled
+    ? `Soft target: up to ${input.state.target_parallel_workers} parallel workers and ${input.state.target_parallel_ci} CI runs when disjoint ready issues exist; no synthetic issues; council default max ${input.state.council_max_members_default} member(s).`
+    : `Auto-pilot is off: this plan starts no unattended dispatch or merge, and work in an approved batch follows the normal dispatch rule.`;
+  return `${header}${body}${tail}`;
 }
 
 /**
- * Fail-closed quota authority check for an auto-pilot advisor tick.
+ * Fail-closed quota authority check for an advisor timer tick.
  * Reuses the canonical `decodeQuotaReport` decoder (no second parser) and refuses when the read
  * failed, has no accounts, or any required provider account reports `unknown`.
  */
@@ -324,42 +349,47 @@ export function autopilotQuotaProblem(
 }
 
 /**
- * Pure decision for one watcher check of the hourly advisor tick.
- * Requires observed board and non-unknown quota authorities, resolves the advisor strictly from
+ * Pure decision for one check of the repository advisor timer.
+ * Requires observed `board parents` and non-unknown quota authorities, resolves the advisor strictly from
  * `repo-harness.repository` + `repo-harness.seat=advisor` labels, and skips while working,
  * blocked, unknown, or in an open seat reset.
  */
-export function planAutopilotAdvisorTick(input: {
+export function planAdvisorTimerTick(input: {
   readonly state: AutopilotStateV1;
   readonly repository_id: number;
-  readonly parent: number;
   readonly now: Date;
-  readonly board: AutopilotBoardAuthorityV1;
+  readonly parents: AdvisorParentsAuthorityV1;
   readonly quota: AutopilotQuotaAuthorityV1;
   readonly terminals: ReturnType<BoardHostPortsV1['seatTerminals']>;
   readonly advisor_in_reset: boolean;
   readonly advisor_quota_resets_at?: string | null;
+  readonly last_sent_at_ms?: number | null;
 }): AutopilotTickPlanV1 {
-  const skipped = checkAutopilotTickDue(nextAutopilotAdvisorTickAtMs(input.state), input.now, input.board, input.quota, autopilotQuotaProblem, input.advisor_quota_resets_at);
+  const cadenceMs = advisorTickCadenceMinutes(input.state) * 60_000;
+  const skipped = checkAutopilotTickDue(
+    nextAdvisorTickAtMs(input.state, input.last_sent_at_ms ?? null),
+    input.now,
+    input.parents,
+    input.quota,
+    autopilotQuotaProblem,
+    input.advisor_quota_resets_at,
+  );
   if (skipped !== null) return skipped;
-  const deferMs = Math.min(AUTOPILOT_BUSY_RETRY_MS, input.state.cadence_minutes * 60_000);
-  return planAdvisorSeatDelivery({ ...input, defer_ms: deferMs }, formatAutopilotAdvisorTickMessage);
-}
-
-/**
- * Effective default `seat_limits.worker` for triage plans when the manifest omits `max_parallel_writers`.
- * Scales from `defaultWriters` up to `target_parallel_workers` (within `ISSUE_FLOW_WORKER_LIMIT`) only
- * for the disjoint units present in `merge_order`; never creates synthetic issues.
- */
-export function autopilotTriageWriterLimit(
-  disjointUnits: number,
-  defaultWriters: number,
-  state: AutopilotStateV1 | null | undefined,
-): number {
-  if (!state || !isAutopilotEnabled(state)) return defaultWriters;
-  const softCap = Math.min(state.target_parallel_workers, ISSUE_FLOW_WORKER_LIMIT);
-  if (disjointUnits <= 0) return Math.min(defaultWriters, softCap);
-  return Math.min(softCap, Math.max(defaultWriters, disjointUnits));
+  if (input.parents.status !== 'observed') {
+    return { action: 'skip', reason: 'board_unavailable', terminal: null, detail: input.parents.reason, next_due_ms: null };
+  }
+  const deferMs = Math.min(AUTOPILOT_BUSY_RETRY_MS, cadenceMs);
+  return planAdvisorSeatDelivery({
+    state: input.state,
+    repository_id: input.repository_id,
+    repository: input.parents.repository,
+    parents: input.parents.parents,
+    now: input.now,
+    terminals: input.terminals,
+    advisor_in_reset: input.advisor_in_reset,
+    defer_ms: deferMs,
+    cadence_ms: cadenceMs,
+  }, formatAdvisorTimerTickMessage);
 }
 
 export function buildAutopilotStatusDocument(input: {

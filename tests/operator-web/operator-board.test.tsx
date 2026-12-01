@@ -1223,9 +1223,9 @@ describe('board office (#1755)', () => {
     const idle = { ...PARENTS, parents: [] };
     const ok = (board: BoardV1): BoardRead => ({ state: 'ok', board });
     const cases: readonly { readonly id: string; readonly list: BoardParentsRead; readonly read: () => BoardRead; readonly chips: readonly string[]; readonly name?: string }[] = [
-      { id: 'repo_1000000000000001', list: { state: 'ok', list: PARENTS }, read: () => ok(countedBoard({ limit: 8 })), chips: ['2/8'], name: 'parent #1474' },
+      { id: 'repo_1000000000000001', list: { state: 'ok', list: PARENTS }, read: () => ok(countedBoard({ limit: 8 })), chips: ['1/8'], name: 'parent #1474' },
       { id: 'repo_1000000000000002', list: { state: 'ok', list: PARENTS }, read: () => ok(countedBoard({ queue: 2, ci: 1 })), chips: ['worker 2 · no plan', 'queue 2', 'CI ✗ 1'] },
-      { id: 'repo_1000000000000003', list: { state: 'ok', list: PARENTS }, read: () => ok(countedBoard({ queue: 1, ci: 1, accepted: 2, limit: 8, needsYou: true })), chips: ['needs you 1', '2/8', 'queue 1', 'CI ✗ 1'] },
+      { id: 'repo_1000000000000003', list: { state: 'ok', list: PARENTS }, read: () => ok(countedBoard({ queue: 1, ci: 1, accepted: 2, limit: 8, needsYou: true })), chips: ['needs you 1', '1/8', 'queue 1', 'CI ✗ 1'] },
       { id: 'repo_1000000000000004', list: { state: 'ok', list: PARENTS }, read: () => ({ state: 'unavailable', reason: 'board_pending' }), chips: ['worker 2', 'board not read'] },
       { id: 'repo_1000000000000005', list: { state: 'ok', list: PARENTS }, read: () => ({ state: 'unavailable', reason: 'board_collect_failed' }), chips: ['worker 2', 'board: board_collect_failed'] },
       { id: 'repo_1000000000000006', list: { state: 'ok', list: PARENTS }, read: () => ({ state: 'unavailable', reason: 'unreachable' }), chips: ['worker 2', 'board: unreachable'] },
@@ -1253,7 +1253,7 @@ describe('board office (#1755)', () => {
     expect(rows('[data-office-card]').map(card => card.getAttribute('data-repository')!.at(-1))).toEqual(['3', '2', '1', '4', '5', '6', '7', '8']);
     expect(rows('[data-repository$="3"]')[0]!.hasAttribute('data-waiting')).toBe(true);
     expect(rows('[data-office-total]').map(chip => chip.textContent)).toEqual(['rooms: 8', 'on seat: 14', 'queued for acceptance: 3', 'CI failed: 2', 'waiting for you: 1', 'rooms not read: 3']);
-    expect(rows('[data-repository$="3"]')[0]!.getAttribute('aria-label')).toBe('service-3: needs you 1, 2/8, queue 1, CI ✗ 1. Open the office.');
+    expect(rows('[data-repository$="3"]')[0]!.getAttribute('aria-label')).toBe('service-3: needs you 1, 1/8, queue 1, CI ✗ 1. Open the office.');
     expect(document.querySelector('.board-office__mascot')?.getAttribute('aria-label')).toBe('Boss (you): calm');
   });
 
@@ -1263,9 +1263,9 @@ describe('board office (#1755)', () => {
     await settle();
     const chips = (name: string) => Array.from(rows('[data-office-card]').find(card => card.querySelector('strong')?.textContent === name)!.querySelectorAll<HTMLElement>('[data-office-chip]')).map(chip => [chip.textContent, chip.getAttribute('data-tone')]);
     // A14: a failed required check of 60 min or more (#1295, the aiphabee ci_failed desk) needs the orchestrator.
-    expect(chips('repo-harness')).toEqual([['needs you 1', 'accent'], ['6/6 full', 'warn'], ['queue 2', 'warn'], ['CI ✗ 1', 'danger'], ['no status 1', 'warn']]);
+    expect(chips('repo-harness')).toEqual([['needs you 1', 'accent'], ['3/6', 'subtle'], ['queue 2', 'warn'], ['CI ✗ 1', 'danger'], ['no status 1', 'warn']]);
     expect(chips('aiphabee')).toEqual([['needs you 1', 'accent'], ['3/4', 'subtle'], ['CI ✗ 1', 'danger']]);
-    expect(chips('AstroZi')).toEqual([['3/3 full', 'warn'], ['queue 1', 'warn'], ['no status 1', 'warn']]);
+    expect(chips('AstroZi')).toEqual([['0/3', 'subtle'], ['queue 1', 'warn'], ['no status 1', 'warn']]);
     expect(chips('arch-context')).toEqual([['worker 1 · no plan', 'subtle']]);
   });
 
@@ -1288,11 +1288,64 @@ describe('board office (#1755)', () => {
     })} />);
     await settle();
     const office = rows(`[data-office-card="room"][data-repository="${HARNESS_ID}"]`)[0]!;
-    expect(Array.from(office.querySelectorAll('[data-office-chip]')).map(chip => chip.textContent)).toEqual(['needs you 1', '2/2 full', 'queue 1', 'CI ✗ 1']);
+    expect(Array.from(office.querySelectorAll('[data-office-chip]')).map(chip => chip.textContent)).toEqual(['needs you 1', '1/2', 'queue 1', 'CI ✗ 1']);
     await act(async () => office.click());
     await settle();
-    expect(document.querySelector('[data-seat-meter]')?.getAttribute('data-seat-meter')).toBe('2/2');
+    expect(document.querySelector('[data-seat-meter]')?.getAttribute('data-seat-meter')).toBe('1/2');
     expect(document.querySelector('.board-office__scene svg')?.getAttribute('aria-label')).toContain('2 worker desks, 1 pull requests in the acceptance queue');
+  });
+
+  test('Office slot count excludes review seats, other-parent workers and idle workers, and marks 8 live workers full (#3761)', async () => {
+    const templateSeat = SEATS.seats[0]!;
+    const mkSeat = (address: string, seat: string, status: string | null, parent: string | null) => ({
+      ...templateSeat, address, seat, status, parent, issue: null, pr: null,
+    });
+    const planned = countedBoard({ limit: 5 });
+
+    // 1 working + 1 idle on active parent #1474, plus review seat on #1474 and working workers on another parent / no parent.
+    const mixedSeats = {
+      ...SEATS,
+      seats: [
+        mkSeat('t1', 'worker', 'working', '1474'),
+        mkSeat('t2', 'worker', 'idle', '1474'),
+        mkSeat('t3', 'gatekeeper', 'working', '1474'),
+        mkSeat('t4', 'reviewer', 'working', '1474'),
+        mkSeat('t5', 'worker', 'working', '9999'),
+        mkSeat('t6', 'worker', 'working', null),
+      ],
+    };
+    const mixedRoom = officeRoom(mixedSeats, { board: planned, attention: evaluateBoardAttention(planned) });
+    expect(mixedRoom.busy_workers).toBe(1);
+    expect(mixedRoom.live_workers).toBe(2);
+    // Desks keep every live non-stage seat unchanged.
+    expect(mixedRoom.desks).toHaveLength(6);
+
+    // Eight live done workers on active parent #1474 with plan limit 5: busy is 0, live is 8 -> card chip and SeatMeter both show full.
+    const eightDoneSeats = {
+      ...SEATS,
+      seats: Array.from({ length: 8 }, (_, idx) => mkSeat(`t${idx + 1}`, 'worker', 'done', '1474')),
+    };
+    const eightRoom = officeRoom(eightDoneSeats, { board: planned, attention: evaluateBoardAttention(planned) });
+    expect(eightRoom.busy_workers).toBe(0);
+    expect(eightRoom.live_workers).toBe(8);
+
+    officeAt();
+    const one = fiveRegistered([HARNESS_ID]);
+    await mount(<OperatorApp {...props(busy(), {
+      initialRepositories: one, readRepositories: async () => one,
+      readBoardParents: async () => ({ state: 'ok', list: PARENTS }),
+      readBoardSeats: async () => ({ state: 'ok', seats: eightDoneSeats }),
+      readBoard: async () => ({ state: 'ok', board: planned }),
+    })} />);
+    await settle();
+    const office = rows(`[data-office-card="room"][data-repository="${HARNESS_ID}"]`)[0]!;
+    expect(Array.from(office.querySelectorAll<HTMLElement>('[data-office-chip]')).map(chip => [chip.textContent, chip.getAttribute('data-tone')])).toEqual([['0/5 full', 'warn']]);
+    await act(async () => office.click());
+    await settle();
+    const meter = document.querySelector('[data-seat-meter]')!;
+    expect(meter.getAttribute('data-seat-meter')).toBe('0/5');
+    expect(meter.hasAttribute('data-full')).toBe(true);
+    expect(meter.textContent).toContain('0/5');
   });
 
   test('a hidden tab drops every kept observation: with a parents read, a board read or no read in flight, the resumed cycle shows nothing old', async () => {
@@ -1541,7 +1594,7 @@ describe('board office (#1755)', () => {
     await settle();
     expect(document.querySelector('[data-plan]')?.getAttribute('data-plan')).toBe('observed');
     expect(document.querySelector('[data-plan]')?.textContent).toBe('plan r1');
-    expect(document.querySelector('[data-seat-meter]')?.getAttribute('data-seat-meter')).toBe('2/3');
+    expect(document.querySelector('[data-seat-meter]')?.getAttribute('data-seat-meter')).toBe('1/3');
     const panel = (hit: string) => {
       rows(`[data-office-hit="${hit}"]`)[0]!.click();
     };

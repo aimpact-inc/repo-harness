@@ -86,6 +86,8 @@ export interface DoctorCheck {
 export interface DoctorPorts {
   /** The board attention watcher check of the repository at `cwd` (read-only: `hc ls` and `hc get` of the watcher terminals, then `gh api` for the repository id only when a watcher terminal exists). */
   readonly attentionWatchCheck: (cwd: string) => DoctorCheckResult;
+  /** The per-repository advisor timer check at `cwd` (read-only: checks hc timers and live orchestrators first, then GitHub repo id only when needed). */
+  readonly advisorTimerCheck: (cwd: string) => DoctorCheckResult;
 }
 
 export interface DoctorReport {
@@ -742,6 +744,7 @@ export function runDoctor(ports: DoctorPorts, cwd: string = process.cwd(), targe
   checks.push(checkCapabilityRegistry(cwd));
   checks.push(notifyRelayDoctorCheck());
   checks.push(ports.attentionWatchCheck(cwd));
+  checks.push(ports.advisorTimerCheck(cwd));
   for (const plugin of REGISTERED_CHECKS) {
     const r = plugin.run();
     checks.push({ id: plugin.id, describe: plugin.describe, ...r });

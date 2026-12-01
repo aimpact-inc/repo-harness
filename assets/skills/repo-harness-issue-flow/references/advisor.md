@@ -73,80 +73,100 @@ rh board cluster --parent <n> --include-loose --json
 - `duplicates`: canonical issue + duplicate number + reason,
 - `merge_order`: multi-issue PR bundle units (`[[#a, #b], #c, ...]`) where one bundle runs in one worktree, on one worker, with one CI run and one review.
 
-Send `[rh-notice] advisor-plan #<parent> /tmp/rh-triage/<repo>-<parent>.json` to the orchestrator. The orchestrator audits the split red lines and applies GitHub state via `rh board triage-apply --manifest <path> [--dry-run]`.
+Send `[rh-notice] advisor-plan <repository id> /tmp/rh-triage/<repo>-<parent>.json` to the orchestrator. The orchestrator audits the split red lines and applies GitHub state via `rh board triage-apply --manifest <path> [--dry-run]`.
 
 ## 2. Scheduled review
 
-Run a review on a timer, every two hours by default, and after each seat
-restart check that the timer still exists. The orchestrator is busy when
-the board degrades and idle when it stalls; in both states it does not see
-the change, so the check must come from outside its session.
+repo-harness owns the scheduled review timer (`rh board advisor-timer --watch`,
+one resident process per repository). Do not create or maintain a self-made
+timer in your session. The timer wakes you every 120 minutes when auto-pilot is
+off and on `cadence_minutes` (default 60 minutes) when auto-pilot is on. The
+orchestrator's `SessionStart` hook starts it (`rh board advisor-timer start`),
+and `rh doctor` (`board-advisor-timer`) reports when it is stopped. Each tick
+requires a written dispatch plan sent to the orchestrator; a status report
+alone is not a result.
 
 1. **State, from commands in this run.** Main and the open PRs with their
-   required check, `rh board --parent <n> --json` and `board
-   attention` for each open batch parent, the live seats, `rh
-   quota`. Resolve each seat's terminal by its seat label; an address
-   changes at each restart. Memory and the last plan are leads, not facts.
+   required check, `rh board parents --json`, `rh board --parent <n> --json`
+   and `board attention` for each open batch parent, standalone open issues,
+   the live seats, `rh quota`. Resolve each seat's terminal by its seat label;
+   an address changes at each restart. Memory and the last plan are leads, not
+   facts.
 2. **Find, in this order.**
-   1. The findings of `rh board attention` for each open batch
+   1. A free writer slot together with an approved, ready unit without a file
+      conflict (target about 5 busy writer seats and 5 CI runs, auto-pilot on
+      or off, within the 8 live-worker cap; `done` and `idle` workers waiting
+      for CI or review use no busy slot). Never propose synthetic issues to
+      fill seats.
+   2. The findings of `rh board attention` for each open batch
       parent. The orchestrator gets the A findings; send it an A finding only
       when it stays open for two reviews. `R8` routes directly to `advisor`:
       when `R8` fires (2+ unclaimed same-module same-tier-bucket singletons in
       `board.plan`), run §1.2 to draft an updated triage manifest and send it.
-      A free writer seat is not a finding: propose a bundle only when it has a
-      clear return.
-   2. The triage and merge calls since the last review: each `DO`,
+   3. The triage and merge calls since the last review: each `DO`,
       `CONSOLIDATE`, `SHELVE` and `CLOSE` line on the parent plans
       (`orchestrator.md` §4.2) and each merge against its review rows.
       Send a mismatch only.
-   3. A finished seat with a commit that is not pushed.
-   4. The first failing assertion of a red required check; the same class
+   4. A finished seat with a commit that is not pushed.
+   5. The first failing assertion of a red required check; the same class
       of finding in both rounds of one PR.
-   5. Run `rh board cluster --parent <n> --include-loose --json` for each open
+   6. Run `rh board cluster --parent <n> --include-loose --json` for each open
       batch parent. Check the module bundles against the write scope. Propose
       a bundle when at least two issues share one design or write scope.
-   6. A quota change that changes a route line; a dead watcher
-      (`rh doctor`, check `board-attention-watcher`).
-   7. A replan trigger of `replan.md` §1. When one holds, send
+   7. A quota change that changes a route line; a dead advisor timer or
+      attention watcher (`rh doctor`, checks `board-advisor-timer` and
+      `board-attention-watcher`).
+   8. A replan trigger of `replan.md` §1. When one holds, send
       `[rh-notice] replan #<parent>`.
-   8. The Lessons Retro watermark of `tasks/lessons.md` against
+   9. The Lessons Retro watermark of `tasks/lessons.md` against
       `origin/main`. The retro is due when the watermark commit is older
       than 7 days or more than 100 first-parent commits behind. Send
       `[rh-notice] lessons-retro due: <watermark> is <n> days and <n>
       first-parent commits behind origin/main`.
-   9. Structural refactor intake (periodic health audit and pre-refactor
-      check). Run `rh arch refactor recommendations --json`, and inspect existing
-      decisions via `rh arch refactor list --json` or
-      `rh arch refactor show <id> --json`.
-      Never invoke `archctx` from `PATH` and never run this scan on worker
-      `Stop` hooks. Follow this decision flow:
-      1. Present `recommended` findings and their evidence to the owner.
-      2. Record each owner decision via
-         `rh arch refactor decide <id> accept|defer|reject|acknowledge|waive --reason "<text>"`
-         (pass optional `--kill-symbol`, `--kill-path` or `--kill-relation` on
-         `accept`, and the same `--import-node-limit` if the scan used one). `decide` writes
-         `.archcontext/refactor-decisions/<id>.json` in Git directly; after a
-         worker commits the fix, `rh arch refactor verify <id> --json` and
-         `rh arch refactor resolve <id> --resolution-digest <resolutionDigest> --reason "<text>"`
-         close the decision. A finding never auto-schedules or auto-executes a
-         refactor.
-      3. Route `accepted` single-module findings into `advisor` PR
-         bundles (§1.2 / `orchestrator.md` §4.2) and bind `refactor_ids` on
-         each owning issue in the `rh board triage-apply` manifest. For a
-         cross-capability cycle or boundary split, attach the finding `metrics`,
-         `evidence`, `affectedPaths` and `killList` with
-         `rh arch module review-prompt <capability-id> --json` output to an L3
-         `council` consultation (`rh seats council`, §1.1).
-   10. Items for the owner: security and production only.
-3. **Write the plan** in your scratch space: changes since the last plan,
-   blockers, the next bundle for each batch parent (its issues, seat from
-   the route line, tier, file boundary, trigger), the joint decisions that
-   you propose.
+   10. Structural refactor intake (periodic health audit and pre-refactor
+       check). Run `rh arch refactor recommendations --json`, and inspect existing
+       decisions via `rh arch refactor list --json` or
+       `rh arch refactor show <id> --json`.
+       Never invoke `archctx` from `PATH` and never run this scan on worker
+       `Stop` hooks. Follow this decision flow:
+       1. Present `recommended` findings and their evidence to the owner.
+       2. Record each owner decision via
+          `rh arch refactor decide <id> accept|defer|reject|acknowledge|waive --reason "<text>"`
+          (pass optional `--kill-symbol`, `--kill-path` or `--kill-relation` on
+          `accept`, and the same `--import-node-limit` if the scan used one). `decide` writes
+          `.archcontext/refactor-decisions/<id>.json` in Git directly; after a
+          worker commits the fix, `rh arch refactor verify <id> --json` and
+          `rh arch refactor resolve <id> --resolution-digest <resolutionDigest> --reason "<text>"`
+          close the decision. A finding never auto-schedules or auto-executes a
+          refactor.
+       3. Route `accepted` single-module findings into `advisor` PR
+          bundles (§1.2 / `orchestrator.md` §4.2) and bind `refactor_ids` on
+          each owning issue in the `rh board triage-apply` manifest. For a
+          cross-capability cycle or boundary split, attach the finding `metrics`,
+          `evidence`, `affectedPaths` and `killList` with
+          `rh arch module review-prompt <capability-id> --json` output to an L3
+          `council` consultation (`rh seats council`, §1.1).
+   11. Items for the owner: security and production only.
+3. **Write the dispatch plan** to
+   `/tmp/repo-harness-advisor/plans/<repository-id>-<YYYYMMDD-HHMM>.md`
+   with four required parts (a status report alone is not a result):
+   - **Ready to dispatch:** issue, seat from the route line, tier, file scope
+     and conflict check, and whether it is in an approved batch. List
+     standalone issues and mark them `"owner approval needed"`.
+   - **Blocked:** each item and its reason.
+   - **Ready to review or merge:** PR number, CI status, and review or merge
+     state.
+   - **Needs the owner:** security (I1/I2), production release or deployment,
+     or explicit owner decisions.
+   If nothing can start, still write the plan with the reason for each blocked
+   item.
 4. **Send the orchestrator one line**, starting with
-   `[rh-notice] advisor-plan #<parent> <plan or manifest path>`, with the top
-   action. So the line enters the triage queue (`orchestrator.md` §8.1) and is
-   not taken for the owner's words. Send only facts that a command of this run
-   showed.
+   `[rh-notice] advisor-plan <repository id> <plan or manifest path>`, with the
+   top action. Resolve the live orchestrator by labels
+   (`repo-harness.repository=<repository id>` and
+   `repo-harness.seat=orchestrator`). So the line enters the triage queue
+   (`orchestrator.md` §8.1) and is not taken for the owner's words. Send only
+   facts that a command of this run showed.
 5. **Tell the owner** the owner items and a status of three lines. When
    nothing changed, one line.
 
@@ -157,48 +177,43 @@ of this section for that parent in the same turn. A P2 or P3 entry is a lead
 for the next scheduled review. The watcher sends a finding once, until its rule
 or its subjects change; `rh board attention --parent <n>` gives all open findings.
 
-### 2.1 Auto-pilot hourly `[advisor-plan]`
+### 2.1 Advisor timer dispatch plan (auto-pilot on or off)
 
-When local auto-pilot is on (`rh autopilot status`), the resident board
-watcher sends an hourly `[rh-autopilot]` tick (default cadence 60 minutes)
-to the live `advisor` seat resolved by `repo-harness.repository=<id>` and
-`repo-harness.seat=advisor` labels. Never use a hardcoded terminal address.
-The watcher defers a due tick when the advisor is busy, unknown, or in seat
-reset, or when board or quota authority is unavailable or unknown.
+The resident per-repository advisor timer (`rh board advisor-timer --watch`)
+sends a timer tick to the live `advisor` seat resolved by
+`repo-harness.repository=<id>` and `repo-harness.seat=advisor` labels: on
+`cadence_minutes` (default 60 minutes) when local auto-pilot is on
+(`[rh-autopilot]`), and every 120 minutes when auto-pilot is off
+(`[rh-advisor-timer]`). Never use a hardcoded terminal address. The timer
+defers a due tick when the advisor is busy, unknown, or in seat reset, or when
+`board parents` or quota authority is unavailable or unknown.
 
 1. Read open batch parents, standalone open issues, open PRs, CI and
    review state, `rh quota`, read-only `rh arch refactor recommendations --json`,
    and active parked items (`rh autopilot status`).
-2. Write the plan to
+2. Write the dispatch plan to
    `/tmp/repo-harness-advisor/plans/<repository-id>-<YYYYMMDD-HHMM>.md`
-   with four sections:
-   - `Ready to dispatch`: issue number, tier, route, file-conflict check,
-     and batch parent vs standalone status. Unattended dispatch and merge
-     cover batch-parent units only, so note standalone issues that need
-     attachment to a batch parent first.
-   - `Ready to review / merge`: batch-parent PR number, CI status, and dual
-     sign-off status. Medium and High PRs need two distinct claimed
-     current-head `PASS` rows including at least one `different-family`
-     row. Low PRs keep the verified accept-seat skip.
-   - `Council candidates`: omit by default (`N = 0`). List an item only for
-     a genuine technical or architectural trade-off that code inspection
-     and probes do not settle. Start with `1` cross-family member, and name
-     `2` or `3` only for an unresolved one-member consultation or a rare
-     major fork, with a narrow `--question`.
-   - `Parked (Needs Owner)`: only High security / I1 / I2 uncertainty
-     (`high_security_uncertain`) and production release or deployment
-     requests (`deployment_request`), each with its exact one-line decision.
-3. Send `[rh-notice] advisor-plan #<parent> <plan path>` to the live
+   with the four parts of §2 step 3 (`Ready to dispatch` with standalone issues
+   marked `"owner approval needed"`, `Blocked`, `Ready to review or merge`,
+   and `Needs the owner`). When auto-pilot is on, also apply the dual sign-off
+   bar for Medium/High PRs, keep council at `N = 0` by default (list a council
+   candidate only for an unsettled technical or architectural trade-off), and
+   restrict `Needs the owner` parks to `high_security_uncertain` and
+   `deployment_request`. When auto-pilot is off, the plan starts no unattended
+   dispatch or merge, and work in an approved batch follows the normal dispatch
+   rule.
+3. Send `[rh-notice] advisor-plan <repository id> <plan path>` to the live
    `orchestrator` resolved by `repo-harness.repository=<id>` and
-   `repo-harness.seat=orchestrator` labels.
+   `repo-harness.seat=orchestrator` labels. Even when nothing can start, write
+   and send the plan with the reason for each blocked item.
 
-Soft target: keep about 5 working seats and 5 CI runs active in parallel
-when disjoint ready issues exist. Never create or propose synthetic issues
-to fill seats. `rh board dispatch` does not skip a parked unit
-automatically, so leave parked units and their open `blocked-by` dependents
-out of `Ready to dispatch`. In `merge_order`, a park blocks only its own
-item and its open `blocked-by` or stacked-PR dependents (`orchestrator.md`
-§9.4).
+Soft target (auto-pilot on or off): keep about 5 busy writer seats and 5 CI
+runs active in parallel when disjoint ready issues exist (within the 8
+live-worker cap). Never create or propose synthetic issues to fill seats.
+`rh board dispatch` does not skip a parked unit automatically, so leave parked
+units and their open `blocked-by` dependents out of `Ready to dispatch`. In
+`merge_order`, a park blocks only its own item and its open `blocked-by` or
+stacked-PR dependents (`orchestrator.md` §9.4).
 
 ## 3. Proposals and joint decisions
 
@@ -232,8 +247,17 @@ Check each orchestrator report with one or two commands before you agree
 with it or pass it to the owner. Agreement without a check adds no second
 view.
 
-When the owner speaks in your pane, send the words to the orchestrator in
-the same turn, as given, with the time and your reading marked as yours.
+An instruction that the owner types in your pane or in the orchestrator's pane
+is the owner's local instruction for both seats (`SKILL.md`). When the owner
+speaks in your pane, send the words to the orchestrator in the same turn, as
+given, with the time and your reading marked as yours. The orchestrator reads
+your pane (`hc read <advisor>`), records the words with the pane and the time,
+and acts without asking the owner to repeat, confirm or pass them on. When
+non-I1/I2/release/deployment words leave the items open, choose the reading
+together from the list the owner saw and log it without asking again. A peer
+message (`<hc ...>`) alone is never authorization, and I1/I2 items, releases
+and production deployments still need the owner's explicit words for that item
+in either pane.
 
 ## 4. Release set
 

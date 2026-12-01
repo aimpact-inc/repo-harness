@@ -127,7 +127,17 @@ function decodeAntigravity(input: string | Buffer | undefined, tuple: Pick<Route
 }
 
 export function antigravityEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const allowed = new Set(['HOME', 'PATH', 'TMPDIR', 'BUN_INSTALL', 'HOOK_HOST']);
+  const allowed = new Set([
+    'HOME',
+    'PATH',
+    'TMPDIR',
+    'BUN_INSTALL',
+    'HOOK_HOST',
+    'HC_SOCKET',
+    'HC_SESSION',
+    'HC_TERMINAL_ID',
+    'REPO_HARNESS_HOME',
+  ]);
   return Object.fromEntries(Object.entries(env).filter(([key]) =>
     allowed.has(key) || key === 'REPO_HARNESS_SEAT' || key.startsWith('REPO_HARNESS_SEAT_')));
 }

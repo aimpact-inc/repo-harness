@@ -10,7 +10,7 @@ import { decodePlanBlock } from '../src/core/board/plan-block';
 import { decodeTriageManifest, DEFAULT_MAX_PARALLEL_WRITERS, planTriageApply, TRIAGE_MANIFEST_SCHEMA_VERSION, TriageApplyValidationError } from '../src/core/board/triage-apply';
 import { startAutopilot } from '../src/effects/board/autopilot-store';
 import { gitHubTriageApplyPorts, runTriageApply, type TriageApplyPorts } from '../src/effects/board/triage-apply';
-import { attentionHostPorts, boardHostPorts } from '../src/effects/terminal/herdr-core';
+import { advisorTimerHostPorts, attentionHostPorts, boardHostPorts } from '../src/effects/terminal/herdr-core';
 import { commitAll, initGitRepo, run, tmpWorkspace } from './helpers/repo-fixture';
 
 const COORDINATOR = 'https://github.com/aimpact-inc/repo-harness/issues/3343#issuecomment-1';
@@ -208,7 +208,7 @@ test('CLI rh board triage-apply --manifest --dry-run --json validates red lines 
     stdout.length = 0;
     stderr.length = 0;
     const program = new Command().name('rh');
-    program.addCommand(buildBoardCommand(boardHostPorts(), attentionHostPorts(), undefined, () => ports));
+    program.addCommand(buildBoardCommand(boardHostPorts(), attentionHostPorts(), advisorTimerHostPorts(), undefined, () => ports));
     const out = spyOn(process.stdout, 'write').mockImplementation((chunk: unknown) => { stdout.push(String(chunk)); return true; });
     const err = spyOn(process.stderr, 'write').mockImplementation((chunk: unknown) => { stderr.push(String(chunk)); return true; });
     const prev = process.exitCode;
@@ -285,7 +285,7 @@ test('triage-apply validates refactor_ids format, blocks cross-unit refactor_ids
   expect(boundCalls[0]).toContain('Seat: advisor t1ad');
 });
 
-test('triage under auto-pilot scales omitted max_parallel_writers up to target_parallel_workers only for matching repository', () => {
+test('triage defaults max_parallel_writers to 5 and uses auto-pilot target_parallel_workers only for matching repository', () => {
   const repo = tmpWorkspace('rh-triage-autopilot-');
   roots.push(repo);
   initGitRepo(repo);
@@ -314,26 +314,34 @@ test('triage under auto-pilot scales omitted max_parallel_writers up to target_p
     return raw;
   };
 
-  // Auto-pilot OFF: keeps DEFAULT_MAX_PARALLEL_WRITERS (3) even with 6 disjoint units.
-  const offRun = runTriageApply({ repo_root: repo, manifest: disjointManifest(6), dry_run: true, env: {} });
-  expect(decodePlanBlock(offRun.rendered_plan).seat_limits.worker).toBe(DEFAULT_MAX_PARALLEL_WRITERS);
+  // Auto-pilot OFF: uses DEFAULT_MAX_PARALLEL_WRITERS (5) for any number of units.
+  expect(DEFAULT_MAX_PARALLEL_WRITERS).toBe(5);
+  const offSix = runTriageApply({ repo_root: repo, manifest: disjointManifest(6), dry_run: true, env: {} });
+  expect(decodePlanBlock(offSix.rendered_plan).seat_limits.worker).toBe(5);
+  const offTwo = runTriageApply({ repo_root: repo, manifest: disjointManifest(2), dry_run: true, env: {} });
+  expect(decodePlanBlock(offTwo.rendered_plan).seat_limits.worker).toBe(5);
 
-  // Auto-pilot ON (default target_parallel_workers = 5): scales smoothly with disjoint units up to 5 for matching repo.
-  startAutopilot({ repo_root: repo, source: AUTOPILOT_LOCAL_AUTHORITY, now: new Date('2026-11-27T10:00:00.000Z') });
+  // Auto-pilot ON (default target_parallel_workers = 5): uses target_parallel_workers directly without unit-count scaling.
+  const started = startAutopilot({ repo_root: repo, source: AUTOPILOT_LOCAL_AUTHORITY, now: new Date('2026-11-27T10:00:00.000Z') });
 
   const sixUnits = runTriageApply({ repo_root: repo, manifest: disjointManifest(6), dry_run: true, env: {} });
   expect(decodePlanBlock(sixUnits.rendered_plan).seat_limits.worker).toBe(5);
   expect(decodePlanBlock(sixUnits.rendered_plan).merge_order).toHaveLength(6);
 
   const fourUnits = runTriageApply({ repo_root: repo, manifest: disjointManifest(4), dry_run: true, env: {} });
-  expect(decodePlanBlock(fourUnits.rendered_plan).seat_limits.worker).toBe(4);
+  expect(decodePlanBlock(fourUnits.rendered_plan).seat_limits.worker).toBe(5);
   expect(decodePlanBlock(fourUnits.rendered_plan).merge_order).toHaveLength(4);
 
   const twoUnits = runTriageApply({ repo_root: repo, manifest: disjointManifest(2), dry_run: true, env: {} });
-  expect(decodePlanBlock(twoUnits.rendered_plan).seat_limits.worker).toBe(DEFAULT_MAX_PARALLEL_WRITERS);
+  expect(decodePlanBlock(twoUnits.rendered_plan).seat_limits.worker).toBe(5);
   expect(decodePlanBlock(twoUnits.rendered_plan).merge_order).toHaveLength(2);
 
-  // Cross-repository manifest from the same enabled checkout keeps DEFAULT_MAX_PARALLEL_WRITERS (3).
+  // Custom auto-pilot target_parallel_workers (7) applies to matching repo only, not cross-repo manifests.
+  writeFileSync(started.path, `${JSON.stringify({ ...started.state, target_parallel_workers: 7 }, null, 2)}\n`, { mode: 0o600 });
+  const customTarget = runTriageApply({ repo_root: repo, manifest: disjointManifest(2), dry_run: true, env: {} });
+  expect(decodePlanBlock(customTarget.rendered_plan).seat_limits.worker).toBe(7);
+
+  // Cross-repository manifest from the same enabled checkout keeps DEFAULT_MAX_PARALLEL_WRITERS (5).
   const foreignRun = runTriageApply({
     repo_root: repo,
     manifest: disjointManifest(6, undefined, 'other-org/other-repo'),

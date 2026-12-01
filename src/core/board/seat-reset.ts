@@ -1,5 +1,5 @@
-// The handoff reset of the orchestrator and advisor seats (#1972, #2625, #3757). Each host compacts its own context;
-// repo-harness asks for a handoff reset only when the transcript reaches the host size bound.
+// The handoff reset of the orchestrator and advisor seats (#1972, #2625, #3757, #3762). Each host compacts its own context;
+// repo-harness asks for a handoff reset only when the transcript reaches the size bound.
 
 /** The seats that reset through a handoff. The `rh seats argv` env names one of them. */
 export const RESET_SEATS = ['orchestrator', 'advisor'] as const;
@@ -26,14 +26,10 @@ export function seatLaunchModel(env: NodeJS.ProcessEnv): SeatLaunchModel {
 export type InteractiveResetHost = 'claude' | 'pi' | 'antigravity';
 
 /**
- * Transcript size bounds that trigger a handoff reset (#2625, #3757). Claude and Pi use 32 MiB; Antigravity uses
- * 8 MiB of the validated transcript (~6 host compactions before starting a fresh session).
+ * Transcript size bound that triggers a handoff reset (#2625, #3757, #3762):
+ * 32 MiB of the transcript for Claude, Pi, and Antigravity.
  */
-export const SEAT_RESET_TRANSCRIPT_BYTES: Readonly<Record<InteractiveResetHost, number>> = {
-  claude: 32 * 1024 * 1024,
-  pi: 32 * 1024 * 1024,
-  antigravity: 8 * 1024 * 1024,
-};
+export const SEAT_RESET_TRANSCRIPT_BYTES = 32 * 1024 * 1024;
 
 /** The one action that the Stop hook records in the request and `seats reset` carries out. */
 export type SeatResetAction = 'reset';
@@ -171,10 +167,9 @@ export function seatResetSteps(identity: SeatResetIdentity, host: InteractiveRes
   ].join('\n');
 }
 
-/** The block reason of the Stop hook: the transcript size and host bound, then the handoff steps. */
+/** The block reason of the Stop hook: the transcript size and bound, then the handoff steps. */
 export function seatResetReason(identity: SeatResetIdentity, transcriptBytes: number, host: InteractiveResetHost = 'claude'): string {
-  const bound = SEAT_RESET_TRANSCRIPT_BYTES[host];
-  const header = `repo-harness: the ${identity.seat} seat transcript is ${transcriptBytes} bytes, at or above ${bound}.`;
+  const header = `repo-harness: the ${identity.seat} seat transcript is ${transcriptBytes} bytes, at or above ${SEAT_RESET_TRANSCRIPT_BYTES}.`;
   const reset = host === 'antigravity'
     ? 'Antigravity resets by relaunching in the same pane.'
     : `The reset types ${seatResetCommand(host)}.`;

@@ -7,7 +7,6 @@ import {
   AutopilotError,
   decodeAutopilotState,
   defaultAutopilotState,
-  isAutopilotEnabled,
   recordAdvisorTickState,
   startAutopilotState,
   stopAutopilotState,
@@ -150,7 +149,8 @@ export function stopAutopilot(input: {
 }
 
 /**
- * Record `last_advisor_tick_at` after a confirmed advisor tick send.
+ * Record `last_advisor_tick_at` after a confirmed advisor tick send, with auto-pilot on or off
+ * (including from the default state when `autopilot.json` does not exist yet).
  * Re-reads under lock so a concurrent local `stop` is never overwritten back to `enabled: true`.
  */
 export function recordAutopilotAdvisorTick(input: {
@@ -161,7 +161,6 @@ export function recordAutopilotAdvisorTick(input: {
   const target = join(commonDir, AUTOPILOT_STATE_RELATIVE_PATH);
   return withExclusiveDirectoryLock(commonDir, AUTOPILOT_LOCK_RELATIVE_PATH, () => {
     const current = readAutopilotStateAtPath(target);
-    if (!current.exists || !isAutopilotEnabled(current.state)) return current;
     const next = recordAdvisorTickState(current.state, input.now);
     writeAutopilotStateAtomically(target, next);
     return { path: target, exists: true, state: next };

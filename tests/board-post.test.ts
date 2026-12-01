@@ -12,7 +12,7 @@ import { ACCEPTANCE_DISPOSITION_HEADER, BOUNDARY_QUESTION_HEADER, openQuestions,
 import { BoardCollectError } from '../src/effects/board/collect';
 import { runBoardPost, type BoardPostPorts } from '../src/effects/board/post';
 import { buildBoardCommand } from '../src/cli/commands/board';
-import { attentionHostPorts, boardHostPorts } from '../src/effects/terminal/herdr-core';
+import { advisorTimerHostPorts, attentionHostPorts, boardHostPorts } from '../src/effects/terminal/herdr-core';
 
 const SHA = 'a'.repeat(40);
 const COORDINATOR = 'https://github.com/o/r/issues/100#issuecomment-1';
@@ -229,7 +229,7 @@ describe('rh board post', () => {
   const run = async (args: readonly string[], ports: BoardPostPorts) => {
     const stdout: string[] = [], stderr: string[] = [];
     const program = new Command().name('rh');
-    program.addCommand(buildBoardCommand(boardHostPorts(), attentionHostPorts(), () => ports));
+    program.addCommand(buildBoardCommand(boardHostPorts(), attentionHostPorts(), advisorTimerHostPorts(), () => ports));
     const out = spyOn(process.stdout, 'write').mockImplementation((chunk: unknown) => { stdout.push(String(chunk)); return true; });
     const err = spyOn(process.stderr, 'write').mockImplementation((chunk: unknown) => { stderr.push(String(chunk)); return true; });
     const previous = process.exitCode;

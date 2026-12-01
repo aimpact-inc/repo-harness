@@ -141,6 +141,80 @@ test('the worker limit counts live seats of the parent and stops further dispatc
   expect(reasons(plan).slice(0, 4)).toEqual(['1:dispatch', '2:not_sub_issue', '3:over_limit', '4:over_limit']);
 });
 
+test('planDispatch counts busy workers against seat_limits.worker and all live workers against ISSUE_FLOW_WORKER_LIMIT (#3761)', () => {
+  const worker = (issueNumber: string, status?: string | null, parent = '100') =>
+    ({ state: 'live' as const, ...(status === undefined ? {} : { status }), labels: { seat: 'worker', issue: issueNumber, parent } });
+
+  // Plan limit 3 with three done/idle live workers: ready units start (and live_workers keeps all 3).
+  const idleWaiting = planDispatch({
+    seats: DEFAULT_SEATS_CONFIG, quota: NORMAL,
+    terminals: [
+      worker('50', 'done'),
+      worker('51', 'idle'),
+      worker('52', 'done'),
+      // Review seats and other-parent workers count toward neither busy nor live.
+      { state: 'live', status: 'working', labels: { seat: 'gatekeeper', parent: '100' } },
+      worker('60', 'working', '999'),
+    ],
+    parent: read([issue(1), issue(3), issue(4), issue(5)], 3),
+  });
+  expect(idleWaiting.live_workers).toBe(3);
+  expect(reasons(idleWaiting).slice(0, 5)).toEqual(['1:dispatch', '2:not_sub_issue', '3:dispatch', '4:dispatch', '5:over_limit']);
+  expect(idleWaiting.decisions.find(d => d.issue === 5)).toMatchObject({
+    action: 'skip', reason: 'over_limit', detail: '3 of 3 busy worker seats run (plan limit)',
+  });
+
+  // Plan limit 3 with three working workers -> over_limit naming plan limit.
+  const allWorking = planDispatch({
+    seats: DEFAULT_SEATS_CONFIG, quota: NORMAL,
+    terminals: [worker('50', 'working'), worker('51', 'working'), worker('52', 'working')],
+    parent: read([issue(1)], 3),
+  });
+  expect(allWorking.decisions[0]).toMatchObject({
+    action: 'skip', reason: 'over_limit', detail: '3 of 3 busy worker seats run (plan limit)',
+  });
+
+  // Missing, null, unknown, blocked and error statuses all count as busy.
+  const nonIdleBusy = planDispatch({
+    seats: DEFAULT_SEATS_CONFIG, quota: NORMAL,
+    terminals: [worker('50'), worker('51', null), worker('52', 'custom_word'), worker('53', 'blocked'), worker('54', 'error')],
+    parent: read([issue(1)], 5),
+  });
+  expect(nonIdleBusy.decisions[0]).toMatchObject({
+    action: 'skip', reason: 'over_limit', detail: '5 of 5 busy worker seats run (plan limit)',
+  });
+
+  // Eight live workers, all done -> over_limit naming ISSUE_FLOW_WORKER_LIMIT.
+  const eightDone = planDispatch({
+    seats: DEFAULT_SEATS_CONFIG, quota: NORMAL,
+    terminals: Array.from({ length: 8 }, (_, idx) => worker(String(50 + idx), 'done')),
+    parent: read([issue(1)], 5),
+  });
+  expect(eightDone.live_workers).toBe(8);
+  expect(eightDone.decisions[0]).toMatchObject({
+    action: 'skip', reason: 'over_limit', detail: '8 of 8 live worker seats run (ISSUE_FLOW_WORKER_LIMIT)',
+  });
+
+  // Each new dispatch increments both busy and live: 6 done live workers with plan limit 5 allows 2 dispatches (live 6 -> 8), then stops on ISSUE_FLOW_WORKER_LIMIT.
+  const sixDone = planDispatch({
+    seats: DEFAULT_SEATS_CONFIG, quota: NORMAL,
+    terminals: Array.from({ length: 6 }, (_, idx) => worker(String(50 + idx), 'done')),
+    parent: read([issue(1), issue(3), issue(4)], 5),
+  });
+  expect(reasons(sixDone).slice(0, 4)).toEqual(['1:dispatch', '2:not_sub_issue', '3:dispatch', '4:over_limit']);
+  expect(sixDone.decisions.find(d => d.issue === 4)).toMatchObject({
+    action: 'skip', reason: 'over_limit', detail: '8 of 8 live worker seats run (ISSUE_FLOW_WORKER_LIMIT)',
+  });
+
+  // An issue with a live done worker is still skipped as claimed.
+  const doneClaimed = planDispatch({
+    seats: DEFAULT_SEATS_CONFIG, quota: NORMAL,
+    terminals: [worker('1', 'done')],
+    parent: read([issue(1)], 5),
+  });
+  expect(reasons(doneClaimed)[0]).toBe('1:claimed');
+});
+
 test('a live seat that carries the issue label blocks a second dispatch, with or without the parent label', () => {
   const plan = planDispatch({
     seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [{ state: 'live', labels: { seat: 'worker', issue: '1' } }],
@@ -557,6 +631,23 @@ ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high'] }, { id: 'gemini-4-
     }));
     const writable = await runDispatch(baseInput);
     expect(writable.plan.decisions[0]).toMatchObject({ action: 'dispatch', issue: 1, seat: 'worker-neon', route_class: 'simple_deep' });
+
+    // runDispatch passes hc status through to planDispatch: done workers use no busy slot, while working workers hit seat_limits.worker.
+    const terminalWithStatus = (issueNumber: string, status: string) => ({
+      address: `t${issueNumber}`, name: null, agent: 'claude', state: 'live' as const, status,
+      status_kind: null, status_msg: null, status_ms: null, turn: 1, cwd: null, where: null, agent_pid: null,
+      labels: { seat: 'worker', issue: issueNumber, parent: '100' },
+    });
+    const doneHost = {
+      seatTerminals: () => ({ status: 'observed' as const, terminals: ['50', '51', '52', '53'].map(n => terminalWithStatus(n, 'done')) }),
+    } as unknown as Parameters<typeof runDispatch>[0]['host'];
+    const workingHost = {
+      seatTerminals: () => ({ status: 'observed' as const, terminals: ['50', '51', '52', '53'].map(n => terminalWithStatus(n, 'working')) }),
+    } as unknown as Parameters<typeof runDispatch>[0]['host'];
+    expect((await runDispatch({ ...baseInput, host: doneHost })).plan.decisions[0]).toMatchObject({ action: 'dispatch', issue: 1 });
+    expect((await runDispatch({ ...baseInput, host: workingHost })).plan.decisions[0]).toMatchObject({
+      action: 'skip', issue: 1, reason: 'over_limit', detail: '4 of 4 busy worker seats run (plan limit)',
+    });
 
     // Legacy read-only agy worker-neon (main@76675c2 shape) is skipped cleanly with actionable guidance.
     const readonlyLegacy = {

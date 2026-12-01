@@ -120,13 +120,14 @@ function cardChips({ room, lit, board }: OfficeCard, t: OperatorTranslate): read
   if (board.status === 'not_read') return [seats, ['not-read', 'subtle', t('board.office.card.notRead')]];
   if (board.status === 'unavailable') return [seats, ['unavailable', 'warn', t('board.office.card.boardUnavailable', { reason: board.reason })]];
   if (board.status !== 'observed') return [seats];
-  const full = workers >= room.limit;
+  const busy = room.busy_workers;
+  const full = busy >= room.limit || room.live_workers >= ISSUE_FLOW_WORKER_LIMIT;
   const queue = room.queue.length;
   const stalled = room.desks.filter(desk => desk.state === 'no_claim_status').length;
   return [
     ...(board.needs_you > 0 ? [['needs-you', 'accent', t('board.office.card.needsYou', { count: board.needs_you })] as const] : []),
     room.plan.status === 'none' ? ['workers', 'subtle', t('board.office.meter.noPlan', { count: workers })] as const
-      : ['workers', full ? 'warn' : 'subtle', t(full ? 'board.office.card.full' : 'board.office.card.limit', { count: workers, limit: room.limit })] as const,
+      : ['workers', full ? 'warn' : 'subtle', t(full ? 'board.office.card.full' : 'board.office.card.limit', { count: busy, limit: room.limit })] as const,
     ...(queue > 0 ? [['queue', 'warn', t('board.office.card.queue', { count: queue })] as const] : []),
     ...(board.ci_failures > 0 ? [['ci', 'danger', t('board.office.card.ci', { count: board.ci_failures })] as const] : []),
     ...(stalled > 0 ? [['stalled', 'warn', t('board.office.card.stalled', { count: stalled })] as const] : []),  ];
@@ -265,9 +266,9 @@ const deskKey = (desk: OfficeDesk): string => (desk.queued !== null ? `queue:${d
 const deskStateName = (desk: OfficeDesk, t: OperatorTranslate) => (desk.state === 'acceptance_queue' ? t('board.office.desk.away') : stateName(desk.state, t));
 
 function SeatMeter({ room, idle, t }: { readonly room: OfficeRoom; readonly idle: boolean; readonly t: OperatorTranslate }) {
-  const count = room.desks.length;
   const planned = room.plan.status === 'observed';
-  const full = planned && count >= room.limit;
+  const count = planned ? room.busy_workers : room.desks.length;
+  const full = planned && (count >= room.limit || room.live_workers >= ISSUE_FLOW_WORKER_LIMIT);
   const text = idle ? '—' : !planned ? t('board.office.meter.noPlan', { count }) : t(full ? 'board.office.meter.full' : 'board.office.meter', { count, limit: room.limit });
   return (
     <span className="board-office__meter" data-seat-meter={planned ? `${count}/${room.limit}` : 'none'} data-full={full ? '' : undefined}>

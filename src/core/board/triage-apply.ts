@@ -1,4 +1,4 @@
-import { autopilotTriageWriterLimit, type AutopilotStateV1 } from './autopilot';
+import { isAutopilotEnabled, type AutopilotStateV1 } from './autopilot';
 import { ISSUE_FLOW_WORKER_LIMIT } from './desk';
 import { GITHUB_REPOSITORY } from './github-repository';
 import { decodePlanBlock, decodePlanBlockValue, PLAN_BLOCK_KIND, PLAN_BLOCK_PROTOCOL, renderPlanComment, type PlanBlockV3, type PlanOrderEntryV3 } from './plan-block';
@@ -17,7 +17,7 @@ import {
 } from './triage-manifest-validation';
 
 export const TRIAGE_MANIFEST_SCHEMA_VERSION = 'repo-harness.triage-manifest/v1' as const;
-export const DEFAULT_MAX_PARALLEL_WRITERS = 3;
+export const DEFAULT_MAX_PARALLEL_WRITERS = 5;
 
 export interface TriageManifestIssue {
   readonly number: number;
@@ -191,8 +191,10 @@ export function planTriageApply(
   options: { readonly thread?: BoardCommentPageV1; readonly autopilot?: AutopilotStateV1 | null } = {},
 ): TriageApplyPlanV1 {
   const manifest = decodeTriageManifest(rawManifest);
-  const workerLimit = manifest.max_parallel_writers
-    ?? autopilotTriageWriterLimit(manifest.merge_order.length, DEFAULT_MAX_PARALLEL_WRITERS, options.autopilot);
+  const autopilotLimit = options.autopilot && isAutopilotEnabled(options.autopilot)
+    ? Math.min(options.autopilot.target_parallel_workers, ISSUE_FLOW_WORKER_LIMIT)
+    : null;
+  const workerLimit = manifest.max_parallel_writers ?? autopilotLimit ?? DEFAULT_MAX_PARALLEL_WRITERS;
   const block: PlanBlockV3 = {
     protocol: PLAN_BLOCK_PROTOCOL,
     kind: PLAN_BLOCK_KIND,

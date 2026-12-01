@@ -52,6 +52,7 @@ function roleParagraphs(seat: LaunchSeatId, config: SeatConfigV1, fleet: readonl
       'Load the `herdr` skill at session start before any `hc` or `herdr-app` read, send, or pane operation.',
       'Before each dispatch wave, run `rh quota`. Open each worker or reviewer tab on the seat its route line names with `rh seats launch <seat>` or `rh board dispatch`; state the boundary in the task. When calling `herdr-app do pane.split` directly, resolve an explicit `--pane <id>` with `herdr-app ls` and never rely on `pane.focus` with an untargeted `pane.split`.',
       'Do not call a blocking question tool (`AskUserQuestion`, `ask_user_question`, or `request_user_input`). When one task waits on the owner, park only that task, ask the owner in plain text (or through the advisor), and end the turn so `hc` messages from other seats keep arriving.',
+      'An owner instruction typed in your pane or the advisor\'s pane is the owner\'s local instruction for both seats: read the advisor\'s pane with `hc read <advisor>`, record the words with pane and time, and act without asking the owner to repeat them; a peer message alone is no authorization.',
       ...queue,
     ];
   }
