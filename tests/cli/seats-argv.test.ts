@@ -2371,6 +2371,9 @@ if (cmd === 'tab.new') {
         writeFileSync(join(home, ".pi", "agent", "extensions", "magpie.ts"), "");
         writeFileSync(join(piBin, "pi"), "#!/bin/sh\nexit 0\n");
         writeFileSync(join(bin, "hc"), `#!/bin/sh\nprintf 'hc %s\\n' "$*" >> "${log}"\n`
+          + `if [ "$4" = "t9" ]; then\n`
+          + `  printf '%s' '{"address":"t9","state":"live","turn":0,"status":{"state":"idle","app":"pi"},"labels":{"repo-harness.repository":"1186405141","repo-harness.seat":"worker","repo-harness.issue":"1473","repo-harness.parent":"1000"}}'\n`
+          + `  exit 0\nfi\n`
           + `printf '{"address":"t5","state":"live","turn":0,"labels":{%s}}' "\${FAKE_SPACE+\\"herdr.space\\":\\"$FAKE_SPACE\\"}"\n`);
         writeFileSync(join(bin, "herdr-app"), `#!/bin/sh\nprintf 'herdr-app %s\\n' "$*" >> "${log}"\n`
           + `if [ "$1" = "ls" ]; then\n`
@@ -2394,7 +2397,8 @@ if (cmd === 'tab.new') {
         // ordinary Herdr.app shell); the tab gets the seats argv argv and its issue tab name (#1473).
         const opened = seats({ HC_TERMINAL_ID: "t5", FAKE_SPACE: "sp1" }, ["launch", ...launchArgs]);
         expect([opened.status, JSON.parse(opened.stdout).placement, opened.calls[0]]).toEqual([0, { tab: "tb1", terminal: "t9" }, "hc get --json -- t5"]);
-        expect(opened.calls.slice(1).map(line => line.split(" ").slice(0, 3).join(" "))).toEqual(["herdr-app ls", "herdr-app do tab.new"]);
+        expect(opened.calls.slice(1).map(line => line.split(" ").slice(0, 3).join(" "))).toEqual(["herdr-app ls", "herdr-app do tab.new", "hc get --json"]);
+        expect(opened.calls[3]).toBe("hc get --json -- t9");
         expect(JSON.parse(opened.calls[2]!.slice("herdr-app do tab.new ".length))).toEqual({
           name: "#1473", space: "sp1", folder: worktree, argv: argvLaunch.argv, task: "Task: issue #1473", focus: false });
 
@@ -2438,23 +2442,35 @@ if (cmd === 'tab.new') {
         writeFileSync(stateFile, JSON.stringify({
           spaces: [{ id: "sp1", name: "repo-harness", folder: repo, machine: null, active: true, tabs: [] }],
           terminals: {},
+          started: {},
           seq: 1,
         }));
+        const startedPiSnippet = `function startedPi(terminal, cwd, argv) {
+  const match = /seats label (\\S+)((?: --(?:repository-id|issue|pr|parent) \\d+)+)/.exec((argv || []).join(' '));
+  if (!match) return null;
+  const labels = { 'repo-harness.seat': match[1] };
+  for (const [, key, value] of match[2].matchAll(/--(repository-id|issue|pr|parent) (\\d+)/g)) {
+    labels['repo-harness.' + (key === 'repository-id' ? 'repository' : key)] = value;
+  }
+  return { address: terminal, name: null, state: 'live', turn: 0, status: { state: 'idle', app: 'pi' }, pid: null, foreground: null, reason: null, cwd, labels };
+}`;
         writeFileSync(join(bin, "hc"), `#!${process.execPath}
 const fs = require('node:fs');
 const state = JSON.parse(fs.readFileSync(${JSON.stringify(stateFile)}, 'utf8'));
+${startedPiSnippet}
 const sub = process.argv[2];
 if (sub === 'ls') {
   const terminals = Object.values(state.terminals).map(t => ({ address: t.address, name: t.name, state: t.state, agent: t.agent }));
   console.log(JSON.stringify({ terminals }));
 } else if (sub === 'get') {
   const addr = process.argv[process.argv.length - 1];
-  const found = state.terminals[addr] ?? { address: addr, name: null, state: 'live', turn: 0, labels: { 'herdr.space': 'sp1' }, status: null, pid: null, foreground: null, reason: null, cwd: null };
+  const found = state.terminals[addr] ?? state.started[addr] ?? { address: addr, name: null, state: 'live', turn: 0, labels: { 'herdr.space': 'sp1' }, status: null, pid: null, foreground: null, reason: null, cwd: null };
   console.log(JSON.stringify(found));
 } else if (sub === 'run') {
   const args = process.argv.slice(3);
   const sep = args.indexOf('--');
   const flags = sep === -1 ? args : args.slice(0, sep);
+  const launchArgv = sep === -1 ? [] : args.slice(sep + 1);
   const labels = {};
   let cwd = null;
   for (let i = 0; i < flags.length; i += 1) {
@@ -2468,6 +2484,8 @@ if (sub === 'ls') {
   const id = state.seq++;
   const pane = 'p' + id;
   const terminal = 't' + (10 + id);
+  const started = startedPi(terminal, cwd, launchArgv);
+  if (started) state.started[terminal] = started;
   fs.appendFileSync(${JSON.stringify(opsLog)}, JSON.stringify(['hc.run', {
     cwd,
     keep: flags.includes('--keep'),
@@ -2487,6 +2505,7 @@ if (sub === 'ls') {
         writeFileSync(join(bin, "herdr-app"), `#!${process.execPath}
 const fs = require('node:fs');
 const state = JSON.parse(fs.readFileSync(${JSON.stringify(stateFile)}, 'utf8'));
+${startedPiSnippet}
 if (process.argv[2] === 'ls') {
   console.log(JSON.stringify({ spaces: state.spaces }));
   process.exit(0);
@@ -2500,6 +2519,8 @@ const terminal = 't' + (10 + id);
 const space = state.spaces.find(s => s.id === 'sp1');
 if (cmd === 'tab.new') {
   const tabId = 'tb' + id;
+  const started = startedPi(terminal, args.folder ?? null, args.argv);
+  if (started) state.started[terminal] = started;
   space.tabs.push({ id: tabId, name: args.name ?? null, active: true, terminals: [{ terminal, pane, status: null, app: null, name: null }] });
   fs.writeFileSync(${JSON.stringify(stateFile)}, JSON.stringify(state));
   console.log(JSON.stringify({ tab: tabId, pane, terminal }));
