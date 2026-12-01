@@ -46,7 +46,9 @@ export async function waitForPiSeatStartup(
   const deadline = now() + timeoutMs;
 
   for (;;) {
-    const readTimeoutMs = Math.min(HERDR_CORE_TIMEOUT_MS, Math.max(1_000, Math.ceil(deadline - now())));
+    const remaining = Math.floor(deadline - now());
+    if (remaining < 1) return { status: 'unknown', terminal: terminalAddress };
+    const readTimeoutMs = Math.min(HERDR_CORE_TIMEOUT_MS, remaining);
     const hcOptions: HerdrCoreOptions = options.env === undefined ? { timeoutMs: readTimeoutMs } : { env: options.env, timeoutMs: readTimeoutMs };
     let terminal: HcTerminal | null = null;
     try {
@@ -72,8 +74,8 @@ export async function waitForPiSeatStartup(
       }, input.expected);
       if (outcome !== 'pending') return { status: outcome, terminal: terminalAddress };
     }
-    const remaining = deadline - now();
-    if (remaining <= 0) return { status: 'unknown', terminal: terminalAddress };
-    await wait(Math.min(pollMs, remaining));
+    const left = deadline - now();
+    if (left < 1) return { status: 'unknown', terminal: terminalAddress };
+    await wait(Math.min(pollMs, left));
   }
 }

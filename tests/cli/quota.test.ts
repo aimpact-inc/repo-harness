@@ -7,7 +7,7 @@ import { repoHarnessRepoIdFor } from '../../src/effects/repo-registry';
 import { lifecycleIndexPath } from '../../src/effects/board/lifecycle-index';
 import { isWaitingShellForeground, PI_SEAT_STARTUP_TIMEOUT_MS } from '../../src/core/board/pi-seat-startup';
 import { waitForPiSeatStartup } from '../../src/effects/board/pi-seat-startup';
-import { HerdrCoreError, RH_LABEL, type HcTerminal } from '../../src/effects/terminal/herdr-core';
+import { HERDR_CORE_TIMEOUT_MS, HerdrCoreError, RH_LABEL, type HcTerminal } from '../../src/effects/terminal/herdr-core';
 import { seatTabLaunch } from '../../src/cli/commands/seats-launch';
 import { SeatProviderUnavailableError, seatResetLaunch } from '../../src/cli/commands/seats';
 import { commitAll, initGitRepo } from '../helpers/repo-fixture';
@@ -1157,22 +1157,31 @@ ${options.hcScript}
       ...overrides,
     });
     const runCheck = async (
-      reads: readonly (() => HcTerminal)[],
+      reads: readonly ((timeoutMs: number | undefined) => HcTerminal)[],
       placement: Record<string, unknown> | undefined | null = { tab: 'tb1', terminal: 't9' },
+      timeoutMs = PI_SEAT_STARTUP_TIMEOUT_MS,
     ) => {
       let clock = 0;
       let calls = 0;
       const waits: number[] = [];
+      const readTimeouts: Array<{ readonly timeoutMs: number | undefined; readonly left: number }> = [];
       const result = await waitForPiSeatStartup({ placement: placement === null ? undefined : placement, expected }, {
+        timeoutMs,
         now: () => clock,
         wait: async ms => { waits.push(ms); clock += ms; },
-        readTerminal: () => {
+        readTerminal: (_address, opts) => {
+          const left = timeoutMs - clock;
+          readTimeouts.push({ timeoutMs: opts.timeoutMs, left });
+          expect(Number.isSafeInteger(opts.timeoutMs)).toBe(true);
+          expect(opts.timeoutMs!).toBeGreaterThanOrEqual(1);
+          expect(opts.timeoutMs!).toBeLessThanOrEqual(HERDR_CORE_TIMEOUT_MS);
+          expect(opts.timeoutMs!).toBeLessThanOrEqual(left);
           const fn = reads[Math.min(calls, reads.length - 1)]!;
           calls += 1;
-          return fn();
+          return fn(opts.timeoutMs);
         },
       });
-      return { result, calls, waits, elapsed: clock };
+      return { result, calls, waits, elapsed: clock, readTimeouts };
     };
 
     // Waiting-shell rule edge cases.
@@ -1184,7 +1193,9 @@ ${options.hcScript}
 
     // status.app=pi ends at once with zero wait.
     const immediate = await runCheck([() => mkTerm({ status: { state: 'idle', app: 'pi' } })]);
-    expect(immediate).toEqual({ result: { status: 'started', terminal: 't9' }, calls: 1, waits: [], elapsed: 0 });
+    expect({ result: immediate.result, calls: immediate.calls, waits: immediate.waits, elapsed: immediate.elapsed })
+      .toEqual({ result: { status: 'started', terminal: 't9' }, calls: 1, waits: [], elapsed: 0 });
+    expect(immediate.readTimeouts).toEqual([{ timeoutMs: PI_SEAT_STARTUP_TIMEOUT_MS, left: PI_SEAT_STARTUP_TIMEOUT_MS }]);
 
     // First shell of tab.new with no seat label (unowned, then non-seat repo-harness label with zsh -li), then status.app=pi -> started.
     const firstShell = await runCheck([
@@ -1221,12 +1232,21 @@ ${options.hcScript}
 
     // Non-unowned hc error -> unknown at once with zero wait.
     const hcFailed = await runCheck([() => { throw new HerdrCoreError('hc', 'failed', 1); }]);
-    expect(hcFailed).toEqual({ result: { status: 'unknown', terminal: 't9' }, calls: 1, waits: [], elapsed: 0 });
+    expect({ result: hcFailed.result, calls: hcFailed.calls, waits: hcFailed.waits, elapsed: hcFailed.elapsed })
+      .toEqual({ result: { status: 'unknown', terminal: 't9' }, calls: 1, waits: [], elapsed: 0 });
+
+    // Every read timeout stays bounded by remaining time and HERDR_CORE_TIMEOUT_MS (including short remainder and >10 s budget).
+    const bounded = await runCheck([() => { throw new HerdrCoreError('hc', 'unowned'); }], { tab: 'tb1', terminal: 't9' }, 250);
+    expect(bounded.result).toEqual({ status: 'unknown', terminal: 't9' });
+    expect(bounded.readTimeouts.map(entry => entry.timeoutMs)).toEqual([250, 150, 50]);
+    const capped = await runCheck([() => mkTerm({ status: { state: 'idle', app: 'pi' } })], { tab: 'tb1', terminal: 't9' }, HERDR_CORE_TIMEOUT_MS + 5_000);
+    expect(capped.readTimeouts[0]!.timeoutMs).toBe(HERDR_CORE_TIMEOUT_MS);
 
     // Missing or remote address -> unknown at once with zero reads and zero wait.
     for (const badPlacement of [null, { tab: 'tb1' }, { tab: 'tb1', terminal: 'remote/t9' }]) {
       const skipped = await runCheck([() => mkTerm()], badPlacement);
-      expect(skipped).toEqual({ result: { status: 'unknown', terminal: null }, calls: 0, waits: [], elapsed: 0 });
+      expect({ result: skipped.result, calls: skipped.calls, waits: skipped.waits, elapsed: skipped.elapsed })
+        .toEqual({ result: { status: 'unknown', terminal: null }, calls: 0, waits: [], elapsed: 0 });
     }
 
     // seatTabLaunch with injected clock/wait: unowned until limit continues as on main; unowned then zsh -li throws seat_startup_failed.
