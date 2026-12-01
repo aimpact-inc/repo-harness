@@ -35,7 +35,7 @@ import { planDispatch } from '../src/core/board/dispatch';
 import { DEFAULT_SEATS_CONFIG, type SeatsConfigV1 } from '../src/core/board/seats-settings';
 import { buildQuotaReport, decodeClaudeQuotaCapture, unknownQuotaReading } from '../src/core/board/quota';
 import { HC_MIN_VERSION } from '../src/core/terminal/herdr-pin';
-import { BoardParentsError, collectBoardParents } from '../src/effects/board/parents';
+import { BoardParentsError, collectBoardParents, collectBoardParentsWithRepository } from '../src/effects/board/parents';
 import { deskState, hasDesk, hcStatusClass, isQueued, ISSUE_FLOW_WORKER_LIMIT, liveSeats, seatItem, seatPullRequest, workerLimit } from '../src/core/board/desk';
 import { renderAcceptanceClaim, renderAcceptanceRecord, reviewPayloadFromReceipt, type ReviewPublishReceipt } from '../src/core/review/review-publish';
 import { ReviewPublishError } from '../src/effects/review/review-publish';
@@ -1542,6 +1542,17 @@ test('parent list: one paginated issue read and one hc list give the open parent
   const answer = (value: unknown) => (args: readonly string[]): GhAnswer => { calls.push(args); return { status: 0, stdout: JSON.stringify(value) }; };
   const list = replayParents(answer(pages));
   expect(decodeBoardParents(JSON.parse(JSON.stringify(list)))).toEqual(list);
+  const withRepoRoot = tmpWorkspace('board-parents-repo'); roots.push(withRepoRoot);
+  const withRepoCalls: (readonly string[])[] = [];
+  const withRepo = collectBoardParentsWithRepository({
+    repo_root: withRepoRoot,
+    now: () => REPLAY_NOW,
+    gh_runner: (args) => { withRepoCalls.push(args); return { status: 0, stdout: JSON.stringify(pages) }; },
+    host: boardHostPorts({ env: { PATH: '/bin:/usr/bin', FIXTURES } }),
+  });
+  expect(withRepo).toEqual({ repository_id: repository.databaseId, parents: list });
+  expect(withRepoCalls).toHaveLength(1);
+  expect('repository_id' in list).toBe(false);
   // The operator-web fixture is this list.
   expect(list).toEqual(decodeBoardParents(boardParentsFixture));
   expect(list.repository).toBe('Ancienttwo/repo-harness');

@@ -1,5 +1,6 @@
 import { Command } from 'commander';
 import { readFileSync } from 'fs';
+import { devNull } from 'os';
 import { basename } from 'path';
 import { fileURLToPath } from 'url';
 import { AdvisorSeatError, advisorSeatSendFailure, readAdvisorSeat, sendToAdvisorSeat } from '../../core/board/advisor-seat';
@@ -25,7 +26,7 @@ import { BoardCollectError, collectBoard, collectBoardThrough, readGhJson, readP
 import { createKeyedSources } from '../../effects/board/keyed-sources';
 import { renderDependencyMigrationPlan } from '../../core/board/dependency-migration';
 import { DependencyMigrationError, runDependencyMigration, type DependencyMigrationResultV1 } from '../../effects/board/dependency-migration';
-import { BoardParentsError, collectBoardParents } from '../../effects/board/parents';
+import { BoardParentsError, collectBoardParents, collectBoardParentsWithRepository } from '../../effects/board/parents';
 import { DEFAULT_CLUSTER_MAX_SIZE } from '../../core/board/cluster';
 import { collectBoardCluster } from '../../effects/board/cluster';
 import { BoardSeatsError, collectBoardSeats } from '../../effects/board/seats';
@@ -401,7 +402,13 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
       } else {
         repositoryId = readRepositoryId({ repo_root: repoRoot, timeout_ms: ADVISOR_TIMER_START_TIMEOUT_MS });
       }
-      const result = startAdvisorTimer({ repository_id: repositoryId, repo_root: repoRoot, cli: [process.execPath, CLI_ENTRY], host: advisorTimerHost });
+      // Isolate the resident Bun process from checkout `.env` and `bunfig.toml` preloads (same form as `board-read.ts`).
+      const result = startAdvisorTimer({
+        repository_id: repositoryId,
+        repo_root: repoRoot,
+        cli: [process.execPath, '--no-env-file', `--config=${devNull}`, CLI_ENTRY],
+        host: advisorTimerHost,
+      });
       process.stdout.write(`${result.started ? 'Started' : 'Already live:'} the advisor timer of repository ${repositoryId} in hc terminal ${result.address}.\n`);
     })({}));
   board.command('parents')
@@ -719,7 +726,7 @@ async function watchAdvisorTimer(host: BoardHostPortsV1, advisorTimerHost: Advis
       ports: {
         readState: () => readAutopilotStateAtPath(cachedAutopilotPath ??= autopilotStatePath(repoRoot)),
         recordTick: now => recordAutopilotAdvisorTick({ repo_root: repoRoot, now }),
-        readParents: () => collectBoardParents({ repo_root: repoRoot, host }),
+        readParents: () => collectBoardParentsWithRepository({ repo_root: repoRoot, host }),
         readQuota,
         readSeats,
         seatTerminals: repoId => host.seatTerminals(repoId),

@@ -1,5 +1,6 @@
 import { afterEach, expect, spyOn, test } from 'bun:test';
-import { chmodSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { devNull } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { Command } from 'commander';
 import { buildAutopilotCommand, type AutopilotCommandPorts } from '../src/cli/commands/autopilot';
@@ -17,7 +18,7 @@ import {
 } from '../src/core/board/autopilot';
 import type { AdvisorTimerHostPortsV1, AttentionHostPortsV1 } from '../src/core/board/attention-delivery';
 import type { BoardSeatTerminalReadV1, BoardV1 } from '../src/core/board/board';
-import { BOARD_PARENTS_KIND, BOARD_PARENTS_PROTOCOL, type BoardParentsV1 } from '../src/core/board/parents';
+import { BOARD_PARENTS_KIND, BOARD_PARENTS_PROTOCOL } from '../src/core/board/parents';
 import { DEFAULT_SEATS_CONFIG } from '../src/core/board/seats-settings';
 import {
   AGY_QUOTA_UNAVAILABLE_REASON,
@@ -45,7 +46,7 @@ import {
   advisorTimerHostPorts,
 } from '../src/effects/terminal/herdr-core';
 import { resolveGitCommonDirectory } from '../src/effects/git/common-directory';
-import { BoardParentsError } from '../src/effects/board/parents';
+import { BoardParentsError, type BoardParentsReadWithRepositoryV1 } from '../src/effects/board/parents';
 import { readParkedItems } from '../src/effects/board/post';
 import { renderMergeHoldComment, renderMergeHoldReleaseComment } from '../src/core/board/merge';
 import {
@@ -73,20 +74,28 @@ function createTempGitRepo(prefix = 'rh-autopilot-'): string {
   return dir;
 }
 
-function fakeParents(numbers: readonly number[], nowMs: number, repository = 'aimpact-inc/repo-harness'): BoardParentsV1 {
+function fakeParents(
+  numbers: readonly number[],
+  nowMs: number,
+  repository = 'aimpact-inc/repo-harness',
+  repositoryId = 1186405141,
+): BoardParentsReadWithRepositoryV1 {
   const iso = new Date(nowMs).toISOString();
   return {
-    protocol: BOARD_PARENTS_PROTOCOL,
-    kind: BOARD_PARENTS_KIND,
-    observed_at: iso,
-    repository,
-    parents: numbers.map(number => ({
-      number,
-      title: `Parent #${number}`,
-      url: `https://github.com/${repository}/issues/${number}`,
-      updated_at: iso,
-      sub_issues: { total: 4, completed: 1 },
-    })),
+    repository_id: repositoryId,
+    parents: {
+      protocol: BOARD_PARENTS_PROTOCOL,
+      kind: BOARD_PARENTS_KIND,
+      observed_at: iso,
+      repository,
+      parents: numbers.map(number => ({
+        number,
+        title: `Parent #${number}`,
+        url: `https://github.com/${repository}/issues/${number}`,
+        updated_at: iso,
+        sub_issues: { total: 4, completed: 1 },
+      })),
+    },
   };
 }
 
@@ -1061,7 +1070,7 @@ process.exit(1);
   expect(runLines).toHaveLength(1);
   expect(runLines[0]).toContain('repo-harness.service=advisor-timer');
   expect(runLines[0]).toContain('repo-harness.repository=1186405141');
-  expect(runLines[0]).toContain('advisor-timer --watch');
+  expect(runLines[0]).toContain(`${process.execPath} --no-env-file --config=${devNull} ${cli} board advisor-timer --watch`);
   const outputs = [first.stdout.trim(), second.stdout.trim()].sort();
   expect(outputs).toEqual([
     'Already live: the advisor timer of repository 1186405141 in hc terminal t501.',
@@ -1424,4 +1433,160 @@ process.exit(1);
       reason: 'hc_failed',
     });
   }
+});
+
+test.skipIf(process.platform === 'win32')('advisor-timer --watch exits nonzero without sending or stamping on checkout repository ID mismatch, releases send lock, and sends when IDs match (#3762)', async () => {
+  const repo = createTempGitRepo('rh-advisor-timer-mismatch-');
+  const home = tmpWorkspace('rh-advisor-timer-mismatch-home-');
+  cleanupPaths.push(home);
+  const bin = join(home, 'bin');
+  mkdirSync(bin, { recursive: true });
+  const sendLog = join(home, 'hc-sends.log');
+  const ghCalls = join(home, 'gh-calls.log');
+
+  writeFileSync(join(bin, 'hc'), `#!${process.execPath}
+import { appendFileSync } from 'node:fs';
+const sub = process.argv[2];
+const args = process.argv.slice(3);
+if (sub === 'get') {
+  const target = args.at(-1);
+  if (target === 't701') {
+    console.log(JSON.stringify({
+      address: 't701', name: null, state: 'live', turn: 0, pid: 1, foreground: null, reason: null, status: null,
+      labels: { 'repo-harness.service': 'advisor-timer', 'repo-harness.repository': '222222222' },
+    }));
+    process.exit(0);
+  }
+  if (target === 't801') {
+    console.log(JSON.stringify({
+      address: 't801', name: null, state: 'live', turn: 1, pid: 2, foreground: null, reason: null,
+      status: { state: 'idle' },
+      labels: { 'repo-harness.seat': 'advisor', 'repo-harness.repository': '222222222' },
+    }));
+    process.exit(0);
+  }
+}
+if (sub === 'ls') {
+  console.log(JSON.stringify({ terminals: [{ address: 't801', name: null, state: 'live', agent: null }] }));
+  process.exit(0);
+}
+if (sub === 'send') {
+  appendFileSync(${JSON.stringify(sendLog)}, args.join(' ') + '\\n');
+  console.log(JSON.stringify({ started: true, turn: 2 }));
+  process.exit(0);
+}
+process.exit(1);
+`);
+  chmodSync(join(bin, 'hc'), 0o755);
+
+  writeFileSync(join(bin, 'gh'), `#!${process.execPath}
+import { appendFileSync } from 'node:fs';
+appendFileSync(${JSON.stringify(ghCalls)}, JSON.stringify(process.argv.slice(2)) + '\\n');
+console.log(JSON.stringify([{
+  data: {
+    repository: {
+      databaseId: 111111111,
+      nameWithOwner: 'aimpact-inc/repo-a',
+      issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+    },
+  },
+}]));
+`);
+  chmodSync(join(bin, 'gh'), 0o755);
+
+  const cli = join(import.meta.dir, '../src/cli/index.ts');
+  const watchRun = Bun.spawnSync(
+    [process.execPath, '--no-env-file', `--config=${devNull}`, cli, 'board', 'advisor-timer', '--watch'],
+    {
+      cwd: repo,
+      env: {
+        HOME: home,
+        REPO_HARNESS_HOME: home,
+        TMPDIR: home,
+        PATH: `${bin}${delimiter}/usr/bin${delimiter}/bin`,
+        REPO_HARNESS_GH_BIN: join(bin, 'gh'),
+        HC_TERMINAL_ID: 't701',
+      },
+      timeout: 5_000,
+      stdout: 'pipe',
+      stderr: 'pipe',
+    },
+  );
+  // Process must end with nonzero exit code (not hang in the loop), 0 sends, 0 stamps, logged reason, released send lock.
+  expect(watchRun.exitCode, `stdout:\n${watchRun.stdout.toString()}\nstderr:\n${watchRun.stderr.toString()}`).toBe(1);
+  expect(watchRun.stderr.toString()).toContain('AdvisorTimerError');
+  expect(watchRun.stderr.toString()).toContain('222222222');
+  expect(watchRun.stderr.toString()).toContain('111111111');
+  expect(existsSync(sendLog)).toBe(false);
+  expect(readAutopilotState(repo).state.last_advisor_tick_at).toBeNull();
+  expect(readFileSync(ghCalls, 'utf8').trim().split('\n')).toHaveLength(1);
+  const logPath = advisorTimerLogPath(222222222, { REPO_HARNESS_HOME: home });
+  const records = readFileSync(logPath, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
+  expect(records).toHaveLength(1);
+  expect(records[0]).toMatchObject({
+    repository_id: 222222222,
+    outcome: 'error',
+    terminal: null,
+    reason: 'repository_mismatch',
+  });
+  // Send lock was released before exit so another start/timer is not blocked.
+  const sendLockPath = join(resolveGitCommonDirectory(repo), ADVISOR_TIMER_SEND_LOCK_RELATIVE_PATH);
+  expect(existsSync(sendLockPath)).toBe(false);
+
+  // Unit proof: mismatch exits before quota/hc/send/stamp without sleeping, while matching ID sends 1 message and stamps.
+  const now = Date.parse('2026-11-27T10:00:00.000Z');
+  let quotaCalls = 0;
+  let seatCalls = 0;
+  const mismatchSent: Array<{ readonly terminal: string; readonly text: string }> = [];
+  let slept = 0;
+  const mismatchTick = advisorTimerTicker({
+    repository_id: 222222222,
+    repo_root: repo,
+    host: fakeTimerHost(mismatchSent),
+    ports: {
+      readState: () => readAutopilotState(repo),
+      recordTick: at => recordAutopilotAdvisorTick({ repo_root: repo, now: at }),
+      readParents: () => fakeParents([3581], now, 'aimpact-inc/repo-a', 111111111),
+      readSeats,
+      readQuota: () => { quotaCalls += 1; return healthyQuotaReport(now); },
+      seatTerminals: () => { seatCalls += 1; return { status: 'observed', terminals: [fakeAdvisorTerminal('t801', 'idle')] }; },
+      isAdvisorInReset: () => false,
+    },
+  });
+  await expect(runAdvisorTimerCycle({
+    repository_id: 222222222,
+    tick: mismatchTick,
+    log_path: advisorTimerLogPath(222222222, { REPO_HARNESS_HOME: home }),
+    now: () => new Date(now),
+    sleep: async () => { slept += 1; },
+  })).rejects.toThrow(AdvisorTimerError);
+  expect([quotaCalls, seatCalls, mismatchSent.length, slept]).toEqual([0, 0, 0, 0]);
+  expect(existsSync(sendLockPath)).toBe(false);
+  expect(readAutopilotState(repo).state.last_advisor_tick_at).toBeNull();
+
+  // Same ID (111111111 === 111111111): sends 1 message and stamps normally.
+  const matchSent: Array<{ readonly terminal: string; readonly text: string }> = [];
+  const matchTick = advisorTimerTicker({
+    repository_id: 111111111,
+    repo_root: repo,
+    host: fakeTimerHost(matchSent),
+    ports: {
+      readState: () => readAutopilotState(repo),
+      recordTick: at => recordAutopilotAdvisorTick({ repo_root: repo, now: at }),
+      readParents: () => fakeParents([3581], now, 'aimpact-inc/repo-a', 111111111),
+      readSeats,
+      readQuota: () => healthyQuotaReport(now),
+      seatTerminals: () => ({ status: 'observed', terminals: [fakeAdvisorTerminal('t801', 'idle')] }),
+      isAdvisorInReset: () => false,
+    },
+  });
+  expect(await runAdvisorTimerCycle({
+    repository_id: 111111111,
+    tick: matchTick,
+    log_path: advisorTimerLogPath(111111111, { REPO_HARNESS_HOME: home }),
+    now: () => new Date(now),
+    sleep: async () => {},
+  })).toMatchObject({ outcome: 'sent', terminal: 't801' });
+  expect(matchSent).toHaveLength(1);
+  expect(readAutopilotState(repo).state.last_advisor_tick_at).toBe('2026-11-27T10:00:00.000Z');
 });

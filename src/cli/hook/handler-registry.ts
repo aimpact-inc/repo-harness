@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { devNull } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildSessionStartSections, EDIT_GUARD_SCOPE_SECTION } from './session-context';
@@ -120,9 +121,10 @@ function startOrchestratorAdvisorTimer(context: HookHandlerContext): void {
   const identity = seatResetIdentity(context.env);
   if (identity === null || identity.seat !== 'orchestrator') return;
   try {
+    // Isolate Bun from checkout `.env` and `bunfig.toml` preloads (same form as `src/effects/operator/board-read.ts`).
     const child = spawn(
       process.execPath,
-      [BOARD_CLI_ENTRY, 'board', 'advisor-timer', 'start', '--repository', identity.repository],
+      ['--no-env-file', `--config=${devNull}`, BOARD_CLI_ENTRY, 'board', 'advisor-timer', 'start', '--repository', identity.repository],
       { cwd: context.repoRoot, env: context.env, detached: true, stdio: 'ignore' },
     );
     child.on('error', () => {});

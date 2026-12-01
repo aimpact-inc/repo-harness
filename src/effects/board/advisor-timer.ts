@@ -8,7 +8,7 @@ import {
   type AdvisorParentsAuthorityV1,
 } from '../../core/board/autopilot';
 import type { BoardHostPortsV1 } from '../../core/board/board';
-import type { BoardParentsV1 } from '../../core/board/parents';
+import type { BoardParentsReadWithRepositoryV1 } from './parents';
 import { resolveGitCommonDirectory } from '../git/common-directory';
 import {
   acquireExclusiveDirectoryLock,
@@ -73,15 +73,24 @@ export function appendAdvisorTimerLog(path: string, record: AdvisorTimerLogRecor
 export interface AdvisorTimerPortsV1 extends AttentionQuotaPorts {
   readonly readState: () => AutopilotStateReadV1;
   readonly recordTick: (now: Date) => AutopilotStateReadV1;
-  readonly readParents: () => BoardParentsV1;
+  readonly readParents: () => BoardParentsReadWithRepositoryV1;
   readonly seatTerminals: (repositoryId: string) => ReturnType<BoardHostPortsV1['seatTerminals']>;
   readonly isAdvisorInReset: (repositoryId: number) => boolean;
 }
 
-function readAdvisorParentsAuthority(readParents: AdvisorTimerPortsV1['readParents']): AdvisorParentsAuthorityV1 {
+type AdvisorTimerParentsAuthorityV1 =
+  | { readonly status: 'observed'; readonly repository_id: number; readonly repository: string; readonly parents: readonly number[] }
+  | { readonly status: 'unavailable'; readonly reason: string };
+
+function readAdvisorParentsAuthority(readParents: AdvisorTimerPortsV1['readParents']): AdvisorTimerParentsAuthorityV1 {
   try {
-    const doc = readParents();
-    return { status: 'observed', repository: doc.repository, parents: doc.parents.map(parent => parent.number) };
+    const read = readParents();
+    return {
+      status: 'observed',
+      repository_id: read.repository_id,
+      repository: read.parents.repository,
+      parents: read.parents.parents.map(parent => parent.number),
+    };
   } catch (error) {
     return { status: 'unavailable', reason: (error instanceof Error ? error.message : String(error)).slice(0, 300) };
   }
@@ -162,6 +171,20 @@ export function advisorTimerTicker(input: {
         deferred = { scheduleKey, retryAtMs: nowMs + deferMs };
         return { outcome: 'skipped', terminal: null, reason: 'board_unavailable', detail: parents.reason, next_due_ms: deferMs };
       }
+      if (parents.repository_id !== input.repository_id) {
+        return {
+          outcome: 'error',
+          terminal: null,
+          reason: 'repository_mismatch',
+          detail: `advisor timer repository label ${input.repository_id} does not match checkout repository ${parents.repository_id} (${parents.repository})`,
+          next_due_ms: null,
+        };
+      }
+      const parentsAuthority: AdvisorParentsAuthorityV1 = {
+        status: 'observed',
+        repository: parents.repository,
+        parents: parents.parents,
+      };
 
       const quota = await readAutopilotQuotaAuthority(input.ports.readQuota);
       const advisorResetAt = quota.status === 'observed'
@@ -177,7 +200,7 @@ export function advisorTimerTicker(input: {
         state,
         repository_id: input.repository_id,
         now,
-        parents,
+        parents: parentsAuthority,
         quota,
         terminals: input.ports.seatTerminals(String(input.repository_id)),
         advisor_in_reset: input.ports.isAdvisorInReset(input.repository_id),
@@ -240,6 +263,9 @@ export async function runAdvisorTimerCycle(input: AdvisorTimerCycleInput): Promi
       reason: result.reason,
       detail: result.detail,
     });
+  }
+  if (result.outcome === 'error' && result.reason === 'repository_mismatch') {
+    throw new AdvisorTimerError(result.detail ?? 'advisor timer repository label does not match checkout repository');
   }
   const completedMs = now().getTime();
   const refreshAt = completedMs + refreshMs;

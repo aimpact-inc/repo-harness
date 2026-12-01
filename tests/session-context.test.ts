@@ -3,7 +3,7 @@ import { fixtureWrite, fixtureGit, fixtureCommit } from './helpers/module-reposi
 import { describe, expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, watch, writeFileSync } from "fs";
-import { tmpdir } from "os";
+import { devNull, tmpdir } from "os";
 import { delimiter, dirname, join } from "path";
 import { buildSessionStartSections } from "../src/cli/hook/session-context";
 import { budgetSessionContext } from "../src/cli/hook/session-context-budget";
@@ -392,6 +392,99 @@ test("inherited orchestrator env is absent on SessionStart", () => {
       expect(result.status, `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`).toBe(0);
       expect(existsSync(hcInvoked)).toBe(false);
     } finally { f.cleanup(); }
+  }, 30_000);
+
+  test.skipIf(process.platform === "win32")("orchestrator SessionStart detached start and launched --watch argv pass --no-env-file and --config=<devNull>, ignoring checkout bunfig.toml and .env (#3762)", async () => {
+    const waitForFile = (filePath: string, timeoutMs = 4_000): Promise<string> => new Promise((resolve, reject) => {
+      if (existsSync(filePath)) { resolve(readFileSync(filePath, "utf8")); return; }
+      const dir = dirname(filePath);
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        watcher.close();
+        reject(new Error(`timed out waiting for ${filePath}`));
+      }, timeoutMs);
+      const check = () => {
+        if (settled || !existsSync(filePath)) return;
+        const content = readFileSync(filePath, "utf8");
+        if (content.length === 0) return;
+        settled = true;
+        clearTimeout(timer);
+        watcher.close();
+        resolve(content);
+      };
+      const watcher = watch(dir, () => check());
+      check();
+    });
+
+    expect(existsSync(HOOK_BUNDLE), "dist/hook-entry.js must be built before this test").toBe(true);
+    for (const [label, entry, host] of [
+      ["source-claude", HOOK_ENTRY, "claude"],
+      ["bundle-claude", HOOK_BUNDLE, "claude"],
+      ["source-antigravity", HOOK_ENTRY, "antigravity"],
+      ["bundle-antigravity", HOOK_BUNDLE, "antigravity"],
+    ] as const) {
+      const f = fixture(`session-advisor-bun-isolation-${label}`);
+      try {
+        const poisonMarker = join(f.home, "checkout-bunfig-preload-ran");
+        f.write("poison-preload.ts", `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(poisonMarker)}, "ran"); process.exit(77);\n`);
+        f.write("bunfig.toml", `preload = ["./poison-preload.ts"]\n`);
+        f.write(".env", "CHECKOUT_ENV_LEAK=leaked\n");
+
+        const bin = join(f.home, "bin");
+        mkdirSync(bin, { recursive: true });
+        const marker = join(f.home, "hc-run.log");
+        const hcScript = join(bin, "hc.mjs");
+        writeFileSync(hcScript, `import { renameSync, writeFileSync } from 'node:fs';
+const sub = process.argv[2];
+const args = process.argv.slice(3);
+if (sub === 'ls') { console.log(JSON.stringify({ terminals: [] })); process.exit(0); }
+if (sub === 'run') {
+  const tmp = ${JSON.stringify(`${marker}.tmp`)};
+  writeFileSync(tmp, JSON.stringify({ args, leak: process.env.CHECKOUT_ENV_LEAK ?? null }));
+  renameSync(tmp, ${JSON.stringify(marker)});
+  console.log(JSON.stringify({ address: 't702', name: null, state: 'live' }));
+  process.exit(0);
+}
+process.exit(1);
+`);
+        // Native hc does not read bunfig.toml or .env; isolate the Bun-backed fake binary so only the detached launcher is tested.
+        writeFileSync(join(bin, "hc"), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} --no-env-file --config=${JSON.stringify(devNull)} ${JSON.stringify(hcScript)} "$@"\n`);
+        chmodSync(join(bin, "hc"), 0o755);
+
+        const cleanParentEnv = Object.fromEntries(
+          Object.entries(process.env).filter(([k, v]) => v !== undefined && k !== "HERDR_ENV" && k !== "CHECKOUT_ENV_LEAK"),
+        ) as Record<string, string>;
+        const isAgy = host === "antigravity";
+        const result = spawnSync(process.execPath, ["--no-env-file", `--config=${devNull}`, entry, "SessionStart", "--route", "default"], {
+          cwd: f.root,
+          encoding: "utf8",
+          input: JSON.stringify(isAgy ? { cwd: f.root, conversationId: `bun-iso-${label}` } : { session_id: `bun-iso-${label}`, source: "resume" }),
+          env: {
+            ...cleanParentEnv,
+            HOME: f.home,
+            PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`,
+            HOOK_REPO_ROOT: f.root,
+            HOOK_HOST: host,
+            HC_SOCKET: join(f.home, "fake-hc.sock"),
+            HC_SESSION: "seat-session-1",
+            HC_TERMINAL_ID: "t901",
+            REPO_HARNESS_SEAT: "orchestrator",
+            REPO_HARNESS_SEAT_REPOSITORY: "1186405141",
+          },
+        });
+        expect(result.status, result.stderr).toBe(0);
+        const observed = JSON.parse(await waitForFile(marker)) as { args: string[]; leak: string | null };
+        expect(existsSync(poisonMarker), label).toBe(false);
+        expect(observed.leak, label).toBeNull();
+        const dashDash = observed.args.indexOf("--");
+        expect(dashDash).toBeGreaterThan(-1);
+        const watchArgv = observed.args.slice(dashDash + 1);
+        expect(watchArgv.slice(0, 3)).toEqual([process.execPath, "--no-env-file", `--config=${devNull}`]);
+        expect(watchArgv.slice(-3)).toEqual(["board", "advisor-timer", "--watch"]);
+      } finally { f.cleanup(); }
+    }
   }, 30_000);
 
   test("a resume file adds no resume text and no resume pointer", () => {

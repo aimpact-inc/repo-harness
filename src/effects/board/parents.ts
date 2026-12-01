@@ -1,7 +1,7 @@
 import { spawnSync } from 'child_process';
 import type { BoardHostPortsV1 } from '../../core/board/board';
 import { projectBoardParents, type BoardParentsV1 } from '../../core/board/parents';
-import { decodeOpenIssuesRead } from '../../core/board/source';
+import { decodeOpenIssuesRead, type BoardOpenIssuesReadV1 } from '../../core/board/source';
 
 const GH_TIMEOUT_MS = 60_000;
 
@@ -33,8 +33,16 @@ export interface BoardParentsCollectInput {
   readonly now?: () => Date;
 }
 
-/** One paginated GitHub read. gh resolves the repository from the checkout. */
-export function collectBoardParents(input: BoardParentsCollectInput): BoardParentsV1 {
+export interface BoardParentsReadWithRepositoryV1 {
+  readonly repository_id: number;
+  readonly parents: BoardParentsV1;
+}
+
+/** One paginated GitHub read returning the decoded open-issues document (including `repository.database_id`). */
+function readBoardOpenIssues(input: BoardParentsCollectInput): {
+  readonly observed_at: string;
+  readonly issues: BoardOpenIssuesReadV1;
+} {
   const observedAt = (input.now?.() ?? new Date()).toISOString();
   const args = ['api', 'graphql', '--hostname', 'github.com', '--paginate', '--slurp', '-f', `query=${OPEN_ISSUES_QUERY}`, '-F', 'owner={owner}', '-F', 'name={repo}'];
   const result = input.gh_runner?.(args) ?? spawnSync(process.env.REPO_HARNESS_GH_BIN ?? 'gh', args, {
@@ -47,6 +55,16 @@ export function collectBoardParents(input: BoardParentsCollectInput): BoardParen
   } catch {
     throw new BoardParentsError('parents_github_failed', 'gh api graphql returned invalid JSON');
   }
-  const issues = decodeOpenIssuesRead(pages);
-  return projectBoardParents({ observed_at: observedAt, issues });
+  return { observed_at: observedAt, issues: decodeOpenIssuesRead(pages) };
+}
+
+/** One paginated GitHub read. gh resolves the repository from the checkout. */
+export function collectBoardParents(input: BoardParentsCollectInput): BoardParentsV1 {
+  return projectBoardParents(readBoardOpenIssues(input));
+}
+
+/** Same single GitHub read as `collectBoardParents`, carrying `repository.database_id` for the advisor timer (#3762). */
+export function collectBoardParentsWithRepository(input: BoardParentsCollectInput): BoardParentsReadWithRepositoryV1 {
+  const read = readBoardOpenIssues(input);
+  return { repository_id: read.issues.repository.database_id, parents: projectBoardParents(read) };
 }
