@@ -57,8 +57,9 @@ export interface MergeReadinessBlockerV1 {
   readonly code: MergeReadinessBlockerCode;
   readonly attention_owner: MergeReadinessAttentionOwner;
   /**
-   * Action text for a coverage or generated-artifact blocker, or the provider
-   * field or entry that failed for `provider_data_incomplete`. Absent for every other code.
+   * Action text for a coverage or generated-artifact blocker, the provider field
+   * or entry that failed for `provider_data_incomplete`, or the passed and the
+   * recorded base SHA for `base_moved_since_verification`. Absent for every other code.
    */
   readonly detail?: string;
 }
@@ -327,7 +328,12 @@ export function projectPullRequestMergeReadiness(input: PullRequestMergeReadines
     if (provider.state !== 'OPEN') push(blockers, 'pr_not_open');
     if (provider.is_draft) push(blockers, 'draft');
     if (provider.head_sha !== input.expected_head_sha) push(blockers, 'head_moved');
-    if (provider.base_sha !== input.expected_base_sha) push(blockers, 'base_moved_since_verification');
+    // The base is the PR's own baseRefOid, not the current default-branch tip: a
+    // retarget or a new head moves it, while a base behind main needs no rebase.
+    if (provider.base_sha !== input.expected_base_sha) {
+      push(blockers, 'base_moved_since_verification',
+        `--base ${input.expected_base_sha} is not the base the PR records (${provider.base_sha}); read baseRefOid again. If the PR was retargeted or its head changed, review that change. A base behind main is no reason for a rebase.`);
+    }
     if (!isValidRollbackBoundary(provider.rollback_boundary, provider.base_sha, input.expected_base_sha)) {
       push(blockers, 'provider_data_incomplete', 'provider rollback_boundary is invalid or does not bind the expected base');
     }

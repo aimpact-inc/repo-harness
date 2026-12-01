@@ -20,7 +20,7 @@ function withSelection(command: Command, json: string): Command {
     .requiredOption('--repository-id <id>', 'Canonical GitHub REST repository id')
     .requiredOption('--pr <number>', 'Provider PR number')
     .requiredOption('--head <sha>', 'Exact expected PR head')
-    .requiredOption('--base <sha>', 'Exact expected main base')
+    .requiredOption('--base <sha>', 'Base SHA that GitHub records for the PR (baseRefOid), not the current main tip')
     .requiredOption('--json', json);
 }
 

@@ -217,6 +217,10 @@ test.each(['head_sha','base_sha'] as const)('an otherwise green pull request los
   const verdict=projectPullRequestMergeReadiness({...input,provider:{...input.provider!,[field]:'9'.repeat(40)}});
   expect(verdict.ready).toBe(false);
   expect(verdict.blockers.map(b=>b.code)).toEqual([field==='head_sha'?'head_moved':'base_moved_since_verification']);
+  if (field === 'base_sha') {
+    expect(verdict.blockers[0].detail).toContain(BASE);
+    expect(verdict.blockers[0].detail).toContain('9'.repeat(40));
+  }
 });
 test('ordinary PR readiness needs no receipt, lease or acceptance artifact', () => {
   const { provider, integration_mode, observation, stack } = readyInput();
