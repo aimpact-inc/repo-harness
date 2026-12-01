@@ -777,6 +777,9 @@ test('CLI rh autopilot start|stop|status handles cadence, stop reason, JSON/text
   expect(offMsg).toContain('with `edit`, write the plan to /tmp/repo-harness-advisor/plans/42-20261127-1300.md');
   expect(offMsg).toContain('[rh-notice] advisor-plan 42 /tmp/repo-harness-advisor/plans/42-20261127-1300.md');
   expect(offMsg).toContain('without `edit`, write no file');
+  expect(offMsg).toContain('target check of `advisor.md` §1');
+  expect(offMsg).toContain('send nothing when it fails');
+  expect(offMsg).not.toContain('--if idle');
   expect(offMsg).toContain('[rh-notice] advisor-plan 42 inline');
   expect(offMsg).toContain('Ready to dispatch');
   expect(offMsg).toContain('owner approval needed');
@@ -803,6 +806,9 @@ test('CLI rh autopilot start|stop|status handles cadence, stop reason, JSON/text
   expect(onMsg).toContain('with `edit`, write the plan to /tmp/repo-harness-advisor/plans/42-20261127-1300.md');
   expect(onMsg).toContain('[rh-notice] advisor-plan 42 /tmp/repo-harness-advisor/plans/42-20261127-1300.md');
   expect(onMsg).toContain('without `edit`, write no file');
+  expect(onMsg).toContain('target check of `advisor.md` §1');
+  expect(onMsg).toContain('send nothing when it fails');
+  expect(onMsg).not.toContain('--if idle');
   expect(onMsg).toContain('[rh-notice] advisor-plan 42 inline');
 });
 

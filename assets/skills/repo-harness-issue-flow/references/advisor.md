@@ -30,7 +30,8 @@ dispatches, launches reviews and merges. Start the seat with the argv that
     retrospective files in scratch space outside every repository
     (`/tmp/rh-triage/`, `/tmp/repo-harness-advisor/plans/`, or your scratch
     retrospective file), then send the path to the orchestrator (or tell the
-    owner the retrospective path).
+    owner the retrospective path). The one-line path notice of the `edit` form
+    does not change.
   - **Without `edit`:** write no file, also not through a shell command. Send
     the full text in one `hc send` message to the orchestrator. The first line
     is `[rh-notice] advisor-plan <repository id> inline`, and the content
@@ -38,6 +39,17 @@ dispatches, launches reviews and merges. Start the seat with the argv that
     retrospective, give the owner the text in the advisor pane instead.
   - **Shell quoting:** pass inline text to the shell so that it does not expand
     backticks or `$` (for example, a quoted heredoc in a command substitution).
+  - **Target check before each inline send:** labels are not enough—after a
+    normal exit of the agent, the pane stays live with its labels as a shell,
+    and `hc send` pastes the text there and presses Enter. Right before each
+    inline send, read `hc get` of the resolved orchestrator terminal and use
+    only `state`, `status.app`, and `foreground.name`. Send only when `state`
+    is `live`, `status.app` is set, and the foreground is not a shell (`sh`,
+    `zsh`, `bash`, `dash`, `ksh`, or `ash`, also with a leading `-`).
+    Otherwise, or when the read fails, send nothing: keep the text in the
+    advisor pane, tell the owner the reason there, and check again at the next
+    tick. Do not use `hc send --if idle`: it refuses `done`, the normal state
+    after a turn.
   - **Seat handoff:** `rh seats handoff --write` is a CLI command for the seat
     handoff. It stays allowed in both cases.
 - Collect wide evidence with your read-only sub-agents `explorer` and
@@ -87,7 +99,7 @@ rh board cluster --parent <n> --include-loose --json
 - `duplicates`: canonical issue + duplicate number + reason,
 - `merge_order`: multi-issue PR bundle units (`[[#a, #b], #c, ...]`) where one bundle runs in one worktree, on one worker, with one CI run and one review.
 
-Deliver the manifest to the orchestrator under the §1 delivery rule: with `edit`, write `/tmp/rh-triage/<repo>-<parent>.json` and send `[rh-notice] advisor-plan <repository id> /tmp/rh-triage/<repo>-<parent>.json`; without `edit`, write no file and send one `hc send` message starting with `[rh-notice] advisor-plan <repository id> inline` followed by the manifest JSON. The orchestrator audits the split red lines and applies GitHub state via `rh board triage-apply --manifest <path> [--dry-run]`.
+Deliver the manifest to the orchestrator under the §1 delivery rule: with `edit`, write `/tmp/rh-triage/<repo>-<parent>.json` and send `[rh-notice] advisor-plan <repository id> /tmp/rh-triage/<repo>-<parent>.json`; without `edit`, write no file, run the §1 target check first (send nothing if it fails), and send one `hc send` message starting with `[rh-notice] advisor-plan <repository id> inline` followed by the manifest JSON. The orchestrator audits the split red lines and applies GitHub state via `rh board triage-apply --manifest <path> [--dry-run]`.
 
 ## 2. Scheduled review
 
@@ -180,11 +192,12 @@ not a result.
    `/tmp/repo-harness-advisor/plans/<repository-id>-<YYYYMMDD-HHMM>.md` and
    send one line starting with
    `[rh-notice] advisor-plan <repository id> <plan or manifest path>` with the
-   top action. Without `edit`, write no file and send one `hc send` message
-   whose first line is `[rh-notice] advisor-plan <repository id> inline`,
-   followed by the full plan. Both forms enter the triage queue
-   (`orchestrator.md` §8.1) and are not taken for the owner's words. Send only
-   facts that a command of this run showed.
+   top action. Without `edit`, write no file, run the §1 target check first
+   (send nothing if it fails), and send one `hc send` message whose first line
+   is `[rh-notice] advisor-plan <repository id> inline`, followed by the full
+   plan. Both forms enter the triage queue (`orchestrator.md` §8.1) and are
+   not taken for the owner's words. Send only facts that a command of this run
+   showed.
 5. **Tell the owner** the owner items and a status of three lines. When
    nothing changed, one line.
 
@@ -224,10 +237,11 @@ defers a due tick when the advisor is busy, unknown, or in seat reset, or when
    under the §1 delivery rule: with `edit`, write the plan to
    `/tmp/repo-harness-advisor/plans/<repository-id>-<YYYYMMDD-HHMM>.md` and
    send `[rh-notice] advisor-plan <repository id> <plan path>`; without `edit`,
-   write no file and send one `hc send` message starting with
+   write no file, run the §1 target check first (send nothing if it fails),
+   and send one `hc send` message starting with
    `[rh-notice] advisor-plan <repository id> inline` followed by the full plan.
    Even when nothing can start, still deliver the plan with the reason for each
-   blocked item.
+   blocked item (subject to the §1 target check for inline sends).
 
 Soft target (auto-pilot on or off): keep about 5 busy writer seats and 5 CI
 runs active in parallel when disjoint ready issues exist (within the 8

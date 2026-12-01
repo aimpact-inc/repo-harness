@@ -297,7 +297,7 @@ export function nextAdvisorTickAtMs(state: AutopilotStateV1, lastSentAtMs: numbe
  * Single-line timer trigger sent to the label-resolved live advisor terminal.
  * Names the repository, open parents (or "none") and plan path, requires the four plan parts
  * and delivery to the live orchestrator (`[rh-notice] advisor-plan <repository id> <path>` with `edit`,
- * or `[rh-notice] advisor-plan <repository id> inline` with the full plan without `edit`),
+ * or `[rh-notice] advisor-plan <repository id> inline` with the full plan after the `advisor.md` §1 target check without `edit`),
  * and emits auto-pilot targets and council limits only while auto-pilot is on.
  */
 export function formatAdvisorTimerTickMessage(input: {
@@ -323,8 +323,8 @@ export function formatAdvisorTimerTickMessage(input: {
     + `(4) Needs the owner. `
     + `Deliver to the live orchestrator resolved by labels (\`hc ls --label repo-harness.repository=${input.repository_id} --label repo-harness.seat=orchestrator\`): `
     + `with \`edit\`, write the plan to ${planPath} and send \`[rh-notice] advisor-plan ${input.repository_id} ${planPath}\`; `
-    + `without \`edit\`, write no file and send one \`hc send\` message whose first line is \`[rh-notice] advisor-plan ${input.repository_id} inline\` followed by the full plan. `
-    + `If nothing can start, still deliver the plan with the reason for each blocked item. `;
+    + `without \`edit\`, write no file, run the target check of \`advisor.md\` §1 first (send nothing when it fails), and send one \`hc send\` message whose first line is \`[rh-notice] advisor-plan ${input.repository_id} inline\` followed by the full plan. `
+    + `If nothing can start, still deliver the plan with the reason for each blocked item (subject to the target check for inline sends). `;
   const tail = enabled
     ? `Soft target: up to ${input.state.target_parallel_workers} parallel workers and ${input.state.target_parallel_ci} CI runs when disjoint ready issues exist; no synthetic issues; council default max ${input.state.council_max_members_default} member(s).`
     : `Auto-pilot is off: this plan starts no unattended dispatch or merge, and work in an approved batch follows the normal dispatch rule.`;
