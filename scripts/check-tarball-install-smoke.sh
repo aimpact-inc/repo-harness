@@ -19,6 +19,28 @@ mkdir -p "$SMOKE_HOME"
 export HOME="$SMOKE_HOME" REPO_HARNESS_HOME="$TMP_DIR/registry"
 # Use Pi settings under $SMOKE_HOME/.pi/agent instead of the caller's Pi config.
 unset PI_CODING_AGENT_DIR
+# An hc call can start a herdr-core process that outlives the smoke. Forward
+# only `hc --skill` to the real binary for the Antigravity skill check; refuse
+# every other call without starting a core.
+HC_STUB_BIN="$TMP_DIR/hc-stub-bin"
+mkdir -p "$HC_STUB_BIN"
+REAL_HC="$(type -P hc 2>/dev/null || true)"
+if [[ -n "$REAL_HC" && "$REAL_HC" != /* ]]; then
+  REAL_HC="$PWD/$REAL_HC"
+fi
+{
+  printf '#!/usr/bin/env bash\n'
+  if [[ -n "$REAL_HC" ]]; then
+    printf -v REAL_HC_QUOTED '%q' "$REAL_HC"
+    printf 'if [[ "$#" -eq 1 && "$1" == "--skill" ]]; then\n'
+    printf '  exec -- %s --skill\n' "$REAL_HC_QUOTED"
+    printf 'fi\n'
+  fi
+  printf 'echo "[tarball-smoke] hc is disabled during tarball smoke" >&2\n'
+  printf 'exit 1\n'
+} >"$HC_STUB_BIN/hc"
+chmod +x "$HC_STUB_BIN/hc"
+export PATH="$HC_STUB_BIN:$PATH"
 
 cleanup() {
   local exit_code=$?
