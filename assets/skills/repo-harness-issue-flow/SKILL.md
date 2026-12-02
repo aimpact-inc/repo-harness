@@ -270,10 +270,12 @@ map ─▶ split ─▶ gap review ─▶ publish ─▶ dispatch ─▶ worker 
   `publication.acceptance_merge` is `on`, `rh board merge` enforces the
   auto-pilot merge bar for batch-parent PRs and calls `rh publication merge`
   as its executor. The orchestrator never calls `rh publication merge`
-  directly to skip that bar. Under that bar, Medium and High PRs require
-  `Required / CI`, answered review-bot comments, a rollback line, and two
-  distinct claimed current-head `PASS` rows including at least one
-  `different-family` row. Low PRs keep the verified accept-seat skip
+  directly to skip that bar. Under that bar, every PR requires `Required / CI`,
+  zero unresolved human review threads, answered review-bot comments, and a
+  rollback line; Medium PRs keep one claimed `different-family` `PASS` row plus
+  round-1 carry across fix or conflict delta checks, while High and
+  unknown-tier PRs require two distinct claimed current-head `PASS` rows
+  including at least one `different-family` row, with no round-1 carry. Low PRs keep the verified accept-seat skip
   (`Required / CI`, executed verification commands in the PR body, and a
   rollback line). While auto-pilot is on, keep `rh seats council` at zero
   members by default, start with one cross-family member when needed, and
