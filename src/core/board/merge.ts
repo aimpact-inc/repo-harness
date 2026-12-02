@@ -5,7 +5,7 @@ import { isAutopilotParkCategory, type AutopilotParkCategory, type AutopilotPark
 import type { BoardPullRequestV1, BoardRequiredCheckV1, BoardV1 } from './board';
 import { commentHoldRefusal, mergeOrderRefusal, prHoldThreads } from './merge-order';
 import { planOrderUnits } from './plan-block';
-import { field, newestProtocolComment, protocolComments, type BoardCommentPageV1, type BoardIssueDependencyV1 } from './source';
+import { commentId, DECISION_HEADER, field, newestProtocolComment, protocolComments, WRITE_ACCESS, type BoardCommentPageV1, type BoardIssueDependencyV1 } from './source';
 
 /**
  * `rh board merge` eligibility. A GitHub comment is a record, never
@@ -171,15 +171,17 @@ function parseParkFields(body: string): BoardMergeHoldParkV1 | undefined {
   const nonBlocking = field(body, 'Non-blocking');
   const reason = field(body, 'Reason');
   if (!isAutopilotParkCategory(category) || nonBlocking !== 'true' || reason === null || reason === '') return undefined;
-  const lines = body.replace(/\r\n/gu, '\n').split('\n').slice(1);
-  const defaultField = uniqueField(lines, 'Default');
-  const afterField = uniqueField(lines, 'After');
-  if (!defaultField.present && !afterField.present) return Object.freeze({ category, reason });
-  if (category !== 'owner_question' || !defaultField.present || !afterField.present
-    || defaultField.value === null || afterField.value === null || parseHoldDurationMs(afterField.value) === null) {
-    return undefined;
+  if (category === 'owner_question') {
+    const lines = body.replace(/\r\n/gu, '\n').split('\n').slice(1);
+    const defaultField = uniqueField(lines, 'Default');
+    const afterField = uniqueField(lines, 'After');
+    if (defaultField.present && afterField.present
+      && defaultField.value !== null && afterField.value !== null
+      && parseHoldDurationMs(afterField.value) !== null) {
+      return Object.freeze({ category, reason, default_action: defaultField.value, after: afterField.value });
+    }
   }
-  return Object.freeze({ category, reason, default_action: defaultField.value, after: afterField.value });
+  return Object.freeze({ category, reason });
 }
 
 function activeMergeHolds(page: BoardCommentPageV1, released: string | undefined) {
@@ -478,21 +480,36 @@ export interface ExpiredOwnerQuestionDefaultV1 {
   readonly reason: string;
 }
 
-/**
- * Pure projection of active `owner_question` holds whose `After:` timeout has elapsed at `nowIso`.
- * Never returns `high_security_uncertain`, `deployment_request`, non-parked holds, unknown holds,
- * or entries with missing or invalid timestamps or durations.
- */
-export function expiredOwnerQuestionDefaults(board: BoardV1, nowIso: string): readonly ExpiredOwnerQuestionDefaultV1[] {
-  const nowMs = Date.parse(nowIso);
-  if (Number.isNaN(nowMs)) throw new Error(`invalid nowIso timestamp: ${String(nowIso)}`);
-  const threads: { readonly target_kind: ExpiredOwnerQuestionDefaultV1['target_kind']; readonly target_number: number; readonly hold: BoardMergeHoldV1 }[] = [
+function openBoardHoldThreads(board: BoardV1): readonly {
+  readonly target_kind: ExpiredOwnerQuestionDefaultV1['target_kind'];
+  readonly target_number: number;
+  readonly hold: BoardMergeHoldV1;
+}[] {
+  return [
     ...(board.parent.state === 'open' ? [{ target_kind: 'parent' as const, target_number: board.parent.number, hold: board.merge_hold }] : []),
     ...board.items.filter(item => item.state === 'open').map(item => ({ target_kind: 'issue' as const, target_number: item.number, hold: item.merge_hold })),
     ...board.pull_requests.filter(pr => pr.state === 'open').map(pr => ({ target_kind: 'pull_request' as const, target_number: pr.number, hold: pr.merge_hold })),
   ];
+}
+
+function isSupersededByNewerPark(holds: readonly BoardMergeHoldRecordV1[], record: BoardMergeHoldRecordV1, createdMs: number): boolean {
+  return holds.some((other) => {
+    if (other === record || other.park === undefined || typeof other.created_at !== 'string') return false;
+    const otherMs = Date.parse(other.created_at);
+    return !Number.isNaN(otherMs) && otherMs > createdMs;
+  });
+}
+
+/**
+ * Pure projection of active `owner_question` holds whose `After:` timeout has elapsed at `nowIso`.
+ * Never returns `high_security_uncertain`, `deployment_request`, non-parked holds, unknown holds,
+ * holds superseded by a strictly newer park on the same thread, or entries with missing/invalid timestamps or durations.
+ */
+export function expiredOwnerQuestionDefaults(board: BoardV1, nowIso: string): readonly ExpiredOwnerQuestionDefaultV1[] {
+  const nowMs = Date.parse(nowIso);
+  if (Number.isNaN(nowMs)) throw new Error(`invalid nowIso timestamp: ${String(nowIso)}`);
   const expired: ExpiredOwnerQuestionDefaultV1[] = [];
-  for (const thread of threads) {
+  for (const thread of openBoardHoldThreads(board)) {
     if (thread.hold.status !== 'held') continue;
     for (const record of thread.hold.holds) {
       const park = record.park;
@@ -501,6 +518,7 @@ export function expiredOwnerQuestionDefaults(board: BoardV1, nowIso: string): re
       const durationMs = parseHoldDurationMs(park.after);
       const createdMs = typeof record.created_at === 'string' ? Date.parse(record.created_at) : Number.NaN;
       if (defaultAction === '' || durationMs === null || Number.isNaN(createdMs)) continue;
+      if (isSupersededByNewerPark(thread.hold.holds, record, createdMs)) continue;
       const dueMs = createdMs + durationMs;
       if (nowMs < dueMs) continue;
       expired.push(Object.freeze({
@@ -519,6 +537,201 @@ export function expiredOwnerQuestionDefaults(board: BoardV1, nowIso: string): re
     || left.target_kind.localeCompare(right.target_kind)
     || left.target_number - right.target_number
     || left.comment_url.localeCompare(right.comment_url)));
+}
+
+/** Earliest strictly-future `due_at` epoch ms among active non-superseded `owner_question` defaults on `board`, or null. */
+export function nextOwnerQuestionDefaultDueMs(board: BoardV1, nowMs: number): number | null {
+  let earliest: number | null = null;
+  for (const thread of openBoardHoldThreads(board)) {
+    if (thread.hold.status !== 'held') continue;
+    for (const record of thread.hold.holds) {
+      const park = record.park;
+      if (park === undefined || park.category !== 'owner_question') continue;
+      const defaultAction = typeof park.default_action === 'string' && !/[\r\n]/u.test(park.default_action) ? park.default_action.trim() : '';
+      const durationMs = parseHoldDurationMs(park.after);
+      const createdMs = typeof record.created_at === 'string' ? Date.parse(record.created_at) : Number.NaN;
+      if (defaultAction === '' || durationMs === null || Number.isNaN(createdMs)) continue;
+      if (isSupersededByNewerPark(thread.hold.holds, record, createdMs)) continue;
+      const dueMs = createdMs + durationMs;
+      if (dueMs > nowMs && (earliest === null || dueMs < earliest)) earliest = dueMs;
+    }
+  }
+  return earliest;
+}
+
+const OWNER_QUESTION_RELEASE_VERBS = new Set(['proceed', 'continue', 'resume', 'release', 'keep', 'adopt', 'use', 'option']);
+const OWNER_QUESTION_DECISION_VERBS = new Set(['defer', 'shelve', 'skip', 'hold', 'keep_held']);
+const UNSAFE_DEFAULT_CHARS = /[\r\n\u0000-\u001f`$|;&<>]/u;
+
+export type OwnerQuestionDefaultActionClassV1 =
+  | { readonly kind: 'release_hold' }
+  | { readonly kind: 'record_decision' }
+  | { readonly kind: 'unsupported'; readonly reason: 'unsafe_or_unrecognized_default_action' };
+
+/**
+ * Bounded classifier for `owner_question` default actions (#3820).
+ * Accepts only safe board-protocol verbs without shell metacharacters; never permits free-form shell execution.
+ */
+export function classifyOwnerQuestionDefaultAction(action: string): OwnerQuestionDefaultActionClassV1 {
+  const trimmed = action.trim();
+  if (trimmed === '' || UNSAFE_DEFAULT_CHARS.test(trimmed)) {
+    return Object.freeze({ kind: 'unsupported', reason: 'unsafe_or_unrecognized_default_action' });
+  }
+  const verb = trimmed.split(/[\s:]+/u, 1)[0]!.toLowerCase();
+  if (OWNER_QUESTION_RELEASE_VERBS.has(verb)) return Object.freeze({ kind: 'release_hold' });
+  if (OWNER_QUESTION_DECISION_VERBS.has(verb)) return Object.freeze({ kind: 'record_decision' });
+  return Object.freeze({ kind: 'unsupported', reason: 'unsafe_or_unrecognized_default_action' });
+}
+
+export type OwnerQuestionDefaultSkipReasonV1 =
+  | 'already_executed'
+  | 'comments_truncated'
+  | 'hold_not_found'
+  | 'already_released'
+  | 'hold_not_due'
+  | 'protected_or_blocking_hold_active'
+  | 'superseded_by_newer_park'
+  | 'owner_replied'
+  | 'unsupported_default_action'
+  | 'pr_head_sha_unavailable';
+
+export type OwnerQuestionDefaultDecisionV1 =
+  | {
+    readonly execute: true;
+    readonly kind: 'release_hold';
+    readonly post_kind: 'release';
+    readonly fields: { readonly category?: 'owner_question'; readonly subject?: string; readonly reason: string };
+  }
+  | {
+    readonly execute: true;
+    readonly kind: 'record_decision';
+    readonly post_kind: 'decision';
+    readonly fields: { readonly re: string; readonly decision: string; readonly why: string; readonly applies_to: readonly [number] };
+  }
+  | { readonly execute: false; readonly reason: OwnerQuestionDefaultSkipReasonV1 };
+
+const AUTOMATED_PROTOCOL_HEADERS: ReadonlySet<string> = new Set([
+  'repo-harness plan',
+  'repo-harness advisor-plan',
+  'repo-harness issue claim',
+  'repo-harness issue claim status',
+  'repo-harness boundary question',
+  MERGE_HOLD_HEADER,
+  MERGE_HOLD_RELEASED_HEADER,
+  'repo-harness review start',
+  'repo-harness review start status',
+  'repo-harness acceptance claim',
+  'repo-harness acceptance record',
+  'repo-harness acceptance disposition',
+]);
+
+/**
+ * Pure live-thread guard for executing one expired `owner_question` default (#3820).
+ * Re-checks the freshly read thread so owner replies, releases, blocking holds, I1/I2/deployment parks,
+ * newer parks, truncated reads, duplicate runs, and unsupported actions fail closed without writing.
+ */
+export function evaluateOwnerQuestionDefaultExecution(input: {
+  readonly candidate: ExpiredOwnerQuestionDefaultV1;
+  readonly thread: BoardCommentPageV1;
+  readonly now_iso: string;
+  readonly head_sha?: string | null;
+  readonly executed_hold_urls?: ReadonlySet<string>;
+}): OwnerQuestionDefaultDecisionV1 {
+  const { candidate, thread } = input;
+  const nowMs = Date.parse(input.now_iso);
+  if (Number.isNaN(nowMs)) throw new Error(`invalid nowIso timestamp: ${String(input.now_iso)}`);
+  if (input.executed_hold_urls?.has(candidate.comment_url) === true) {
+    return Object.freeze({ execute: false, reason: 'already_executed' });
+  }
+  if (thread.truncated) return Object.freeze({ execute: false, reason: 'comments_truncated' });
+  const holdComment = protocolComments(thread, MERGE_HOLD_HEADER).find(comment => comment.url === candidate.comment_url);
+  if (holdComment === undefined) return Object.freeze({ execute: false, reason: 'hold_not_found' });
+  const holdMs = Date.parse(holdComment.created_at);
+  if (Number.isNaN(holdMs)) return Object.freeze({ execute: false, reason: 'hold_not_due' });
+  const normalizedHeadSha = candidate.target_kind === 'pull_request' ? normalizeFullSha(input.head_sha ?? null) : null;
+  const liveHold = readMergeHold(thread, candidate.target_kind === 'parent', normalizedHeadSha);
+  if (liveHold.status === 'unknown') return Object.freeze({ execute: false, reason: 'comments_truncated' });
+  if (liveHold.status !== 'held') return Object.freeze({ execute: false, reason: 'already_released' });
+  const liveRecord = liveHold.holds.find(record => record.comment_url === candidate.comment_url);
+  if (liveRecord === undefined) return Object.freeze({ execute: false, reason: 'already_released' });
+  const livePark = liveRecord.park;
+  const durationMs = livePark === undefined ? null : parseHoldDurationMs(livePark.after);
+  if (livePark === undefined || livePark.category !== 'owner_question'
+    || livePark.default_action !== candidate.default_action
+    || livePark.after !== candidate.after
+    || durationMs === null
+    || nowMs < holdMs + durationMs) {
+    return Object.freeze({ execute: false, reason: 'hold_not_due' });
+  }
+  if (liveHold.holds.some(record => record.park === undefined
+    || record.park.category === 'high_security_uncertain'
+    || record.park.category === 'deployment_request')) {
+    return Object.freeze({ execute: false, reason: 'protected_or_blocking_hold_active' });
+  }
+  if (isSupersededByNewerPark(liveHold.holds, liveRecord, holdMs)) {
+    return Object.freeze({ execute: false, reason: 'superseded_by_newer_park' });
+  }
+  const holdIndex = thread.comments.findIndex(comment => comment.url === candidate.comment_url);
+  const holdId = commentId(candidate.comment_url);
+  for (let index = 0; index < thread.comments.length; index += 1) {
+    const comment = thread.comments[index]!;
+    if (comment.url === candidate.comment_url || !WRITE_ACCESS.has(comment.author_association)) continue;
+    const atMs = Date.parse(comment.created_at);
+    if (Number.isNaN(atMs) || atMs < holdMs || (atMs === holdMs && index <= holdIndex)) continue;
+    const header = comment.body.replace(/\r\n/gu, '\n').split('\n', 1)[0]!.trim();
+    if (header === DECISION_HEADER) {
+      const reValue = field(comment.body, 'Re');
+      if (reValue === candidate.comment_url || (holdId !== null && reValue !== null && commentId(reValue) === holdId)) {
+        return Object.freeze({ execute: false, reason: 'already_executed' });
+      }
+      // Unrelated parent-level intake/triage decisions do not answer a distinct parent owner_question.
+      if (candidate.target_kind === 'parent') continue;
+      return Object.freeze({ execute: false, reason: 'owner_replied' });
+    }
+    if (header === MERGE_HOLD_RELEASED_HEADER) {
+      const reasonValue = field(comment.body, 'Reason') ?? '';
+      if (reasonValue.includes(candidate.comment_url) || (holdId !== null && reasonValue.includes(`#issuecomment-${holdId}`))) {
+        return Object.freeze({ execute: false, reason: 'already_executed' });
+      }
+      continue;
+    }
+    // Routine automated protocol comments (advisor-plan, plan, claims, review records) do not answer an owner_question.
+    if (AUTOMATED_PROTOCOL_HEADERS.has(header)) continue;
+    return Object.freeze({ execute: false, reason: 'owner_replied' });
+  }
+  const action = classifyOwnerQuestionDefaultAction(candidate.default_action);
+  if (action.kind === 'unsupported') {
+    return Object.freeze({ execute: false, reason: 'unsupported_default_action' });
+  }
+  if (action.kind === 'release_hold') {
+    const reason = `owner_question default (${candidate.after}) executed for ${candidate.comment_url}: ${candidate.default_action}`;
+    if (candidate.target_kind === 'pull_request') {
+      if (normalizedHeadSha === null) return Object.freeze({ execute: false, reason: 'pr_head_sha_unavailable' });
+      return Object.freeze({
+        execute: true,
+        kind: 'release_hold',
+        post_kind: 'release',
+        fields: Object.freeze({ category: 'owner_question', subject: normalizedHeadSha, reason }),
+      });
+    }
+    return Object.freeze({
+      execute: true,
+      kind: 'release_hold',
+      post_kind: 'release',
+      fields: Object.freeze({ reason }),
+    });
+  }
+  return Object.freeze({
+    execute: true,
+    kind: 'record_decision',
+    post_kind: 'decision',
+    fields: Object.freeze({
+      re: candidate.comment_url,
+      decision: `Execute timed owner_question default: ${candidate.default_action}`,
+      why: `No owner reply arrived within ${candidate.after} (due ${candidate.due_at}) for ${candidate.comment_url}.`,
+      applies_to: Object.freeze([candidate.target_number] as const),
+    }),
+  });
 }
 
 /** The newest active park on this thread, using the same release and write-access rules as merge. */

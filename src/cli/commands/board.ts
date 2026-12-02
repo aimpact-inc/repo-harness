@@ -45,6 +45,7 @@ import { BoardSeatsError, collectBoardSeats } from '../../effects/board/seats';
 import { SEAT_ENV } from '../../core/board/seat-reset';
 import { SEAT_TOOLS_ENV } from '../../core/board/seat-launch-runtimes';
 import { gitHubPostPorts, runBoardPost, type AdvisorPlanPostContextV1, type BoardPostPorts } from '../../effects/board/post';
+import { createOwnerQuestionDefaultRunner, gitHubOwnerQuestionDefaultPorts } from '../../effects/board/owner-question-defaults';
 import { BoardPostFieldsError, BoardPostRoundtripError, BoardPostSupersedesError, BOARD_POST_KINDS, decodePostFields } from '../../core/board/post';
 import { decodeTriageManifest, TriageApplyValidationError, type TriageManifestV1 } from '../../core/board/triage-apply';
 import { gitHubTriageApplyPorts, readDefaultGitHubRepository, readTriageManifestFile, runTriageApply, type TriageApplyPorts, type TriageApplyResultV1 } from '../../effects/board/triage-apply';
@@ -339,10 +340,20 @@ function collectRetro(options: BoardOptions & { readonly since?: string }, env: 
   const now = new Date();
   const repositoryId = readRepositoryId({ repo_root });
   const events = readLifecycleIndex(repositoryId, env);
-  const pullRequests = (repository: string, reads: readonly BoardPullRequestReadV1[], scope: (issue: number) => boolean): RetroPullRequestInputV1[] =>
+  const pullRequests = (
+    repository: string,
+    reads: readonly BoardPullRequestReadV1[],
+    scope: (issue: number) => boolean,
+    closedScope: (issue: number) => boolean,
+  ): RetroPullRequestInputV1[] =>
     reads.filter(read => read.state === 'merged').map((read) => {
       const { closes, refs } = bodyLinks(repository, read.body);
-      return { read, issues: [...new Set([...closes, ...refs])].filter(scope), runs: readRetroRuns(repo_root, repository, read) };
+      return {
+        read,
+        issues: [...new Set([...closes, ...refs])].filter(scope),
+        closed_issues: [...new Set(closes)].filter(closedScope),
+        runs: readRetroRuns(repo_root, repository, read),
+      };
     });
   if (options.since === undefined) {
     const { parent } = readParent({ repo_root, parent: parentNumber(options) });
@@ -350,13 +361,15 @@ function collectRetro(options: BoardOptions & { readonly since?: string }, env: 
     const candidates = [...new Set(parent.sub_issues.flatMap(issue => issue.pull_request_candidates))].sort((left, right) => left - right);
     const linked = linkedPullRequests(parent, readPullRequests({ repo_root }, owner, name, candidates));
     const issues = new Set(parent.sub_issues.map(issue => issue.number));
+    const closedSubIssues = new Set(parent.sub_issues.filter(issue => issue.state === 'closed').map(issue => issue.number));
     const prs = new Set(linked.map(read => read.number));
     const related = (event: IndexedEvent): boolean => event.kind === 'seat.lifecycle' ? (event.pr !== null && prs.has(event.pr)) || event.issues.some(issue => issues.has(issue))
       : event.kind === 'cli.friction' ? (event.pr !== null && prs.has(event.pr)) || (event.issue !== null && issues.has(event.issue)) : prs.has(event.pr);
     return projectBoardRetro({
       observed_at: now.toISOString(), repository_id: repositoryId, scope: { parent: parent.parent.number },
-      closed_issues: parent.sub_issues.filter(issue => issue.state === 'closed').length,
-      pull_requests: pullRequests(parent.repository.name_with_owner, linked, issue => issues.has(issue)), events: events.filter(related) satisfies RetroEventV1[],
+      closed_issues: closedSubIssues.size,
+      pull_requests: pullRequests(parent.repository.name_with_owner, linked, issue => issues.has(issue), issue => closedSubIssues.has(issue)),
+      events: events.filter(related) satisfies RetroEventV1[],
     });
   }
   const since = sinceStart(options.since, now);
@@ -364,10 +377,13 @@ function collectRetro(options: BoardOptions & { readonly since?: string }, env: 
   if (typeof repository !== 'string' || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u.test(repository)) throw new BoardCollectError('the local GitHub repository is unknown');
   const [owner, name] = repository.split('/') as [string, string];
   const merged = listedNumbers(repo_root, 'pr', `merged:>=${since}`);
+  const closedListed = listedNumbers(repo_root, 'issue', `closed:>=${since}`);
+  const closedSet = new Set(closedListed);
   return projectBoardRetro({
     observed_at: now.toISOString(), repository_id: repositoryId, scope: { since },
-    closed_issues: listedNumbers(repo_root, 'issue', `closed:>=${since}`).length,
-    pull_requests: pullRequests(repository, readPullRequests({ repo_root }, owner, name, merged), () => true), events: events.filter(event => Date.parse(event.at) >= Date.parse(since)),
+    closed_issues: closedListed.length,
+    pull_requests: pullRequests(repository, readPullRequests({ repo_root }, owner, name, merged), () => true, issue => closedSet.has(issue)),
+    events: events.filter(event => Date.parse(event.at) >= Date.parse(since)),
   });
 }
 
@@ -903,9 +919,13 @@ async function watchAttention(options: AttentionOptions, host: BoardHostPortsV1,
     const readQuota = () => readQuotaReport(process.env, readSeats().seats.routing.exhausted_at_or_above_used);
     // The watcher keeps one keyed source store for its process lifetime; its review run reads its own board through a fresh one.
     const sources = createKeyedSources();
+    const runOwnerQuestionDefaults = options.deliver === true
+      ? createOwnerQuestionDefaultRunner(gitHubOwnerQuestionDefaultPorts(repoRoot))
+      : undefined;
     const input = {
       parent, deliver: options.deliver === true, review, log_path: attentionLogPath(repositoryId, parent),
       review_collect: reviewCollect,
+      run_owner_question_defaults: runOwnerQuestionDefaults,
       observe_quota: attentionQuotaWatcher({ readQuota, readSeats }),
       collect: () => collectBoardThrough({ repo_root: repoRoot, parent, host }, sources), host: attentionHost,
     };

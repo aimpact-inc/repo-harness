@@ -1093,7 +1093,12 @@ non-blocking parking rules.
   `rh board post hold --target <item> --park owner_question --default <action> --after <duration> --reason "<one-line decision>"`
   (`<duration>` is `<n>m`, `<n>h`, or `<n>d`). Passing `--default` or
   `--after` on `high_security_uncertain`, `deployment_request`, or a
-  non-parked hold fails closed before any comment posts.
+  non-parked hold fails closed before any comment posts. On each
+  `rh board attention --watch --deliver` cycle, expired `owner_question`
+  defaults execute at most once after live non-truncated thread verification
+  (posting a bounded `release` or `decision` comment when no owner reply,
+  newer park, or blocking/I1/I2/deployment hold exists, and never running
+  unrecognized or destructive defaults).
 
   Distinguish the two release forms by thread type:
   - **PR park / path-required PR park (`--target <pr>`):** clear on that PR's

@@ -306,11 +306,10 @@ map ─▶ split ─▶ gap review ─▶ publish ─▶ dispatch ─▶ worker 
   (including escalations and `watcher-collect-error`) and auto-pilot `R8`/`R9`
   wakes from `ADVISOR_WAKES_PER_DAY = 8`. `R9` (`batch_merge_opportunity` /
   `Batch-mergeable PRs`) notifies `advisor` when `>= 2` accepted file-disjoint
-  same-base PRs qualify; consolidate into one `batch/*` integration merge PR
-  only when targeting `main` and backed by an authorized writer claim with a
-  known model on `Branch: batch/<slug>` before review, keeping constituent
-  per-PR merges otherwise (`references/board.md`, `references/orchestrator.md`
-  §9.1). Closed-parent batch retros go inline via `hc send` to the orchestrator
+  same-base PRs qualify; direct sequential merge in plan merge order via
+  `rh board merge` / `rh publication merge` with no `batch/*` integration
+  branch, no new PR, and no new CI run (`references/board.md`,
+  `references/orchestrator.md` §9.1). Closed-parent batch retros go inline via `hc send` to the orchestrator
   for GitHub posting on the closed parent (`references/advisor.md` §5; zero
   `/tmp` shadow plan or retro files). Soft target (auto-pilot on or off): keep
   about

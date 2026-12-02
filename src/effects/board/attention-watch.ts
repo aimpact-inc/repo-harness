@@ -8,6 +8,7 @@ import {
 import type { AutopilotQuotaAuthorityV1 } from '../../core/board/autopilot';
 import type { BoardHostPortsV1, BoardV1 } from '../../core/board/board';
 import { liveSeats } from '../../core/board/desk';
+import { nextOwnerQuestionDefaultDueMs } from '../../core/board/merge';
 import { SEAT_IDS, isReviewSeat, type SeatId } from '../../core/board/seats-settings';
 import { BoardSourceError } from '../../core/board/source';
 import { isBlockingSeverity, type ReviewSeverity } from '../../core/review/finding-severity';
@@ -25,6 +26,7 @@ import {
   type ReviewWindowNoticeV1,
 } from './attention-window';
 import { BoardCollectError, GhOutputLimitError } from './collect';
+import type { OwnerQuestionDefaultOutcomeV1 } from './owner-question-defaults';
 import type { ReviewObserver } from './review';
 
 /**
@@ -59,6 +61,7 @@ export type AttentionLogRecordV1 = { readonly at: string; readonly window: strin
   | { readonly kind: 'finding'; readonly rule: string; readonly route: string; readonly message: string }
   | { readonly kind: 'review'; readonly pr: number | null; readonly seat: string | null; readonly outcome: 'started' | 'refused'; readonly detail: string | null }
   | { readonly kind: 'review_collect'; readonly line: ReviewCollectLine }
+  | { readonly kind: 'owner_question_default'; readonly outcome: OwnerQuestionDefaultOutcomeV1 }
   | { readonly kind: 'skip'; readonly route: string; readonly reason: string }
   | { readonly kind: 'send'; readonly route: string; readonly terminal: string; readonly rules: readonly string[]; readonly outcome: AttentionSendOutcome; readonly detail: string | null }
 );
@@ -292,6 +295,8 @@ export interface AttentionWindowInput {
   readonly review?: (observe: ReviewObserver) => Promise<unknown>;
   /** The local receipt collector, retained across windows when --review is on. */
   readonly review_collect?: () => AttentionReviewTick;
+  /** Optional runtime executor for expired `owner_question` defaults (#3820), invoked only when `deliver` is true. */
+  readonly run_owner_question_defaults?: (board: BoardV1, nowIso: string) => readonly OwnerQuestionDefaultOutcomeV1[];
   readonly observe_quota?: ReturnType<typeof attentionQuotaWatcher>;
   readonly log_path: string;
   /** The `sent` slots that the window before returned; empty for the first window. */
@@ -439,6 +444,11 @@ export async function runAttentionWindow(input: AttentionWindowInput): Promise<A
   }
   for (const finding of attention.findings) log({ kind: 'finding', rule: finding.rule, route: finding.route, message: finding.message });
   const nowMs = started.getTime();
+  if (input.deliver && input.run_owner_question_defaults !== undefined) {
+    for (const outcome of input.run_owner_question_defaults(board, window)) {
+      log({ kind: 'owner_question_default', outcome });
+    }
+  }
   const rawCarry = deferredWindowCarries.get(input.log_path);
   const carry = rawCarry !== undefined && nowMs >= rawCarry.started_ms ? rawCarry : undefined;
   const newReviewNotices = input.review === undefined ? [] : await reviewWindow(input.review, log);
@@ -468,7 +478,10 @@ export async function runAttentionWindow(input: AttentionWindowInput): Promise<A
   }
   const plan = planAttentionDeliveries(board, attention, advisorWakes(input.log_path, started), prior, nowMs);
   const pollingDeadlineMs = nowMs + plan.window_ms;
-  const naturalEnd = Math.min(pollingDeadlineMs, quota?.wake_at_ms ?? Infinity);
+  const nextDefaultDueMs = input.deliver && input.run_owner_question_defaults !== undefined
+    ? nextOwnerQuestionDefaultDueMs(board, nowMs)
+    : null;
+  const naturalEnd = Math.min(pollingDeadlineMs, quota?.wake_at_ms ?? Infinity, nextDefaultDueMs ?? Infinity);
   const hasDeferredWork = input.deliver && (
     plan.deliveries.some(entry => entry.timing !== 'now')
     || liveOrchestrators.some(terminal => (reviewNoticesByTerminal.get(terminal.address)?.length ?? 0) > 0 && deliveryTiming(terminal.status) !== 'now')

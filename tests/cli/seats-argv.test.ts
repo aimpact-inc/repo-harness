@@ -1069,7 +1069,9 @@ try {
       expect(result.brief).toContain("Do not write to GitHub.");
       expect(result.brief).toContain("Without `gh`, do not run `rh board post`; send structured dispatch plans, triage proposals, decisions, and batch retros inline via `hc send` to the orchestrator for posting on GitHub.");
       expect(result.brief).toContain("`[[#a, #b]]` batch execution via `rh board cluster`");
-      expect(result.brief).toContain("`batch/*` integration merge branch");
+      expect(result.brief).toContain("direct sequential merge in plan merge order via `rh board merge` / `rh publication merge`");
+      expect(result.brief).toContain("with no `batch/*` integration branch, no new PR, and no new CI run");
+      expect(result.brief).not.toContain("recommend a `batch/*` integration merge branch");
       expect(result.brief).toContain("`bundle_audit`, `merge_strategy`, and `source_verified` in every structured dispatch plan sent inline via `hc send`");
       expect(result.brief).toContain("start the advisor timer when needed (`rh board advisor-timer start`)");
       expect(result.brief).not.toContain("rh board attention start");
@@ -1092,7 +1094,9 @@ try {
       const result = buildSeatLaunch("advisor", config, "seats", [], config.runtime === "agy" ? { agy: agyInput } : {});
       expect(result.brief).toContain("You may write to GitHub only with `rh board post advisor-plan`, `rh board post decision`, `rh board post hold`, and `gh issue create` (never run raw `gh api`, `gh issue comment`, `gh pr comment`");
       expect(result.brief).toContain("`[[#a, #b]]` batch execution via `rh board cluster`");
-      expect(result.brief).toContain("`batch/*` integration merge branch");
+      expect(result.brief).toContain("direct sequential merge in plan merge order via `rh board merge` / `rh publication merge`");
+      expect(result.brief).toContain("with no `batch/*` integration branch, no new PR, and no new CI run");
+      expect(result.brief).not.toContain("recommend a `batch/*` integration merge branch");
       expect(result.brief).toContain("`bundle_audit`, `merge_strategy`, and `source_verified`");
       expect(result.brief).toContain("Deliver closed-parent batch retros inline via `hc send` to the orchestrator for posting on the closed parent issue instead of local files.");
       expect(result.brief).toContain("Send only pointer-only notices via `hc send` to the orchestrator");

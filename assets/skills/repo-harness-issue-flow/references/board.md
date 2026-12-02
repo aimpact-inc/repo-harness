@@ -332,13 +332,11 @@ in a sleep loop.
   `acceptance: accepted`, `required_check: success`, zero active or unknown
   holds or required owner parks on the PR or its linked issues, and non-empty
   pairwise-disjoint `files` (checked for exact paths and path-component
-  prefixes). Proposes one `batch/*` integration merge PR only when the target
-  base is the default branch (`main`) and the coordinator posts an authorized
-  writer `repo-harness issue claim` with a known model on `Branch: batch/<slug>`
-  before `rh board review` (else `writer_family_unknown`); keep constituent
-  per-PR merges when either prerequisite is absent (`orchestrator.md` §9.1).
-  When `pr.files === null`, `R9` fails closed (`files_unavailable`) and
-  excludes that PR.
+  prefixes). Directs sequential merge in plan merge order via `rh board merge` /
+  `rh publication merge` with no `batch/*` integration branch, no new PR, and
+  no new CI run (combining N already-tested PRs onto a `batch/*` PR costs N+1
+  CI runs instead of N; `orchestrator.md` §9.1). When `pr.files === null`,
+  `R9` fails closed (`files_unavailable`) and excludes that PR.
 - **Wake caps and escalation:** P0/P1 findings on `advisor` (including
   escalations and `[rh-attention] P1 watcher-collect-error #<parent>`) and
   auto-pilot `R8`/`R9` wakes bypass `ADVISOR_WAKES_PER_DAY = 8`. Under

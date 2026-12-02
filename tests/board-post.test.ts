@@ -478,11 +478,21 @@ describe('rh board post', () => {
     }
     expect(() => renderMergeHoldComment({ issues: null, park: 'high_security_uncertain', default_action: 'merge', after: '24h', reason: 'I1' })).toThrow(/owner_question/);
     expect(() => renderMergeHoldComment({ issues: null, default_action: 'merge', after: '24h', reason: 'stop' })).toThrow(/owner_question/);
-    // A forged Default:/After: on high_security_uncertain stays held without park metadata (fail closed).
-    const forged = `${MERGE_HOLD_HEADER}\nCategory: high_security_uncertain\nNon-blocking: true\nDefault: merge\nAfter: 24h\nReason: I1`;
-    expect(readMergeHold(page([{ url: PLAN_URL, body: forged }]), false)).toEqual({
+    // Forged or invalid Default:/After: lines strip timeout metadata while preserving the park record (never dropping park protection).
+    const forgedSecurity = `${MERGE_HOLD_HEADER}\nCategory: high_security_uncertain\nNon-blocking: true\nDefault: merge\nAfter: 24h\nReason: I1`;
+    expect(readMergeHold(page([{ url: PLAN_URL, created_at: '2026-11-16T10:00:00Z', body: forgedSecurity }]), false)).toEqual({
       status: 'held',
-      holds: [{ comment_url: PLAN_URL, issues: null }],
+      holds: [{ comment_url: PLAN_URL, issues: null, created_at: '2026-11-16T10:00:00Z', park: { category: 'high_security_uncertain', reason: 'I1' } }],
+    });
+    const malformedDeploy = `${MERGE_HOLD_HEADER}\nCategory: deployment_request\nNon-blocking: true\nAfter: 0h\nReason: SQL deploy`;
+    expect(readMergeHold(page([{ url: PLAN_URL, created_at: '2026-11-16T10:00:00Z', body: malformedDeploy }]), false)).toEqual({
+      status: 'held',
+      holds: [{ comment_url: PLAN_URL, issues: null, created_at: '2026-11-16T10:00:00Z', park: { category: 'deployment_request', reason: 'SQL deploy' } }],
+    });
+    const malformedQuestion = `${MERGE_HOLD_HEADER}\nCategory: owner_question\nNon-blocking: true\nDefault: proceed\nAfter: 0h\nReason: Pick A or B?`;
+    expect(readMergeHold(page([{ url: PLAN_URL, created_at: '2026-11-16T10:00:00Z', body: malformedQuestion }]), false)).toEqual({
+      status: 'held',
+      holds: [{ comment_url: PLAN_URL, issues: null, created_at: '2026-11-16T10:00:00Z', park: { category: 'owner_question', reason: 'Pick A or B?' } }],
     });
   });
 

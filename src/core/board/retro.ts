@@ -31,8 +31,10 @@ export interface RetroRunV1 {
 
 export interface RetroPullRequestInputV1 {
   readonly read: BoardPullRequestReadV1;
-  /** The issues of the scope that the pull request body names. */
+  /** The issues of the scope that the pull request body names (closes and refs; used for lifecycle event correlation). */
   readonly issues: readonly number[];
+  /** Distinct in-scope closed issues explicitly closed by this merged pull request (excludes `Refs #...` and unclosed issues). */
+  readonly closed_issues: readonly number[];
   readonly runs: readonly RetroRunV1[];
 }
 
@@ -82,7 +84,7 @@ export interface BoardRetroV1 {
   readonly closed_issues: number;
   readonly merged_prs: number;
   readonly consolidation_ratio: number | null;
-  /** Distinct issues linked across merged PRs divided by `merged_prs`; null when no PR merged (#3823). */
+  /** Distinct in-scope closed issues explicitly closed across merged PRs divided by `merged_prs`; null when no PR merged (#3823). */
   readonly issues_per_merged_pr: number | null;
   readonly spawned_issues_per_pr: RetroUnavailableMetricV1<'no_spawn_link'>;
   readonly ci_runs_per_pr: number | null;
@@ -218,7 +220,7 @@ export function projectBoardRetro(input: RetroInputV1): BoardRetroV1 {
   for (const run of prs.flatMap(entry => entry.pr.runs.filter(failed))) checks.set(run.name, [...(checks.get(run.name) ?? []), run.id]);
   const reviewed = prs.filter(entry => !entry.truncated);
   const phaseValues = (name: keyof BoardRetroV1['phase_median_ms']): number[] => prs.flatMap(entry => entry.phases[name]);
-  const linkedIssues = new Set(prs.flatMap(entry => entry.pr.issues));
+  const closedByPrs = new Set(prs.flatMap(entry => entry.pr.closed_issues));
   const allRuns = prs.flatMap(entry => entry.pr.runs);
   return {
     protocol: BOARD_RETRO_PROTOCOL,
@@ -228,7 +230,7 @@ export function projectBoardRetro(input: RetroInputV1): BoardRetroV1 {
     closed_issues: input.closed_issues,
     merged_prs: prs.length,
     consolidation_ratio: ratio(input.closed_issues, prs.length),
-    issues_per_merged_pr: ratio(linkedIssues.size, prs.length),
+    issues_per_merged_pr: ratio(closedByPrs.size, prs.length),
     spawned_issues_per_pr: { status: 'unavailable', reason: 'no_spawn_link' },
     ci_runs_per_pr: ratio(allRuns.length, prs.length),
     ci_jobs_per_closed_issue: ciJobsPerClosedIssue(input.closed_issues, allRuns),
