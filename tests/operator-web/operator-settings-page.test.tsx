@@ -188,12 +188,12 @@ describe('agents page seats section', () => {
     expect(buttonWithText('gemini-4-neon-xhigh').getAttribute('aria-pressed')).toBe('true');
     expect(allow('Shell').getAttribute('aria-checked')).toBe('true');
     expect(allow('Shell').disabled).toBe(true);
-    // The agy advisor rule keeps gh off on runtime switch unless already granted, makes edit/gh/MCP/schedule optional, and keeps Task list out.
-    expect(allow('GitHub writes').getAttribute('aria-checked')).toBe('false');
-    expect(['Edit files', 'GitHub writes', 'MCP · repo-harness', 'Scheduled jobs', 'Task list'].map(tool => allow(tool).disabled)).toEqual([false, false, false, false, true]);
+    // The agy advisor default turns gh on, makes edit/gh/MCP optional, and keeps Scheduled jobs and Task list disabled.
+    expect(allow('GitHub writes').getAttribute('aria-checked')).toBe('true');
+    expect(['Edit files', 'GitHub writes', 'MCP · repo-harness', 'Scheduled jobs', 'Task list'].map(tool => allow(tool).disabled)).toEqual([false, false, false, true, true]);
     await click(allow('MCP · repo-harness'));
     await click(seatsSave());
-    expect(posts[0]?.seats.advisor).toEqual({ runtime: 'agy', model: 'gemini-4-neon-xhigh', effort: null, advisor_model: null, fleet: [], tools: ['edit', 'net', 'read', 'schedule', 'shell'] });
+    expect(posts[0]?.seats.advisor).toEqual({ runtime: 'agy', model: 'gemini-4-neon-xhigh', effort: null, advisor_model: null, fleet: [], tools: ['edit', 'gh', 'net', 'read', 'shell'] });
 
     // Worker seat gets Neon High + writable agy worker tools, unlocked gh toggle, and dynamic limits (no edit limit).
     await click(pane('worker'));
@@ -286,14 +286,15 @@ describe('agents page seats section', () => {
     await click(buttonWithText('Antigravity (agy)'));
     expect(allow('GitHub writes').getAttribute('aria-checked')).toBe('true');
     expect(allow('GitHub writes').disabled).toBe(false);
+    expect(allow('Scheduled jobs').disabled).toBe(true);
     expect(allow('Task list').disabled).toBe(true);
     await click(seatsSave());
-    expect(posts[0]?.seats.advisor.tools).toEqual(['edit', 'gh', 'mcp', 'net', 'read', 'schedule', 'shell']);
+    expect(posts[0]?.seats.advisor.tools).toEqual(['edit', 'gh', 'mcp', 'net', 'read', 'shell']);
 
     await click(allow('GitHub writes'));
     expect(allow('GitHub writes').getAttribute('aria-checked')).toBe('false');
     await click(seatsSave());
-    expect(posts[1]?.seats.advisor.tools).toEqual(['edit', 'mcp', 'net', 'read', 'schedule', 'shell']);
+    expect(posts[1]?.seats.advisor.tools).toEqual(['edit', 'mcp', 'net', 'read', 'shell']);
   });
 
   test('a stored read-only agy worker allows explicitly enabling edit in Settings UI and unlocks gh afterwards', async () => {

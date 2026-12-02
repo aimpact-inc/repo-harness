@@ -1025,8 +1025,15 @@ describe('seat settings routes', () => {
   test('saves agy on orchestrator, advisor, council, all workers (with gh on/off), gatekeeper, and gatekeeper-fallback, and refuses to disable its host while in use', async () => {
     const harness = await startHarness({ agents: { ...PANE_AGENTS, enabled: ['antigravity', ...PANE_AGENTS.enabled] } });
     installAgy(harness.home, [{ id: 'gemini-4-neon', efforts: ['high'] }, { id: 'gemini-4-hydrogen', efforts: ['high'] }]);
-    const advisor = { runtime: 'agy', model: 'gemini-4-neon-high', effort: 'high', advisor_model: null, fleet: [], tools: ['edit', 'gh', 'mcp', 'net', 'read', 'schedule', 'shell'] } as const;
+    const advisor = { runtime: 'agy', model: 'gemini-4-neon-high', effort: 'high', advisor_model: null, fleet: [], tools: ['edit', 'gh', 'mcp', 'net', 'read', 'shell'] } as const;
     expect((await seats(harness)).ranges.runtimes.find(range => range.id === 'agy')).toMatchObject({ enabled: true, effort: true, fleet: false });
+    expect((await seats(harness)).ranges.seats.advisor.tools).toEqual(['read', 'edit', 'shell', 'net', 'mcp', 'gh']);
+    for (const retiredTool of ['schedule', 'tasks'] as const) {
+      const { revision, ...section } = (await seats(harness)).config;
+      const refused = await post(harness, { expected_revision: revision, seats: { ...section, advisor: { ...advisor, tools: [...advisor.tools, retiredTool].sort() } } }, 'seats');
+      expect(refused.status).toBe(422);
+      expect((await refused.json()).error.code).toBe('seat_tool_not_allowed');
+    }
     for (const [model, effort] of [['gemini-4-neon-high', 'high'], ['well-shaped-free-model', null]] as const) {
       const { revision, ...section } = (await seats(harness)).config;
       const next = { ...advisor, model, effort };
