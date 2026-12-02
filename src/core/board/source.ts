@@ -416,7 +416,7 @@ export function parseDecisionComment(comment: BoardCommentV1): DecisionCommentV1
   if (re === null) return null;
   if (!DECISION_APPLIES_TO_LINE.test(rawAppliesTo)) return null;
   const appliesTo = rawAppliesTo.split(/,\s*/u).map(entry => Number(entry.slice(1)));
-  if (new Set(appliesTo).size !== appliesTo.length) return null;
+  if (appliesTo.some(number => !Number.isSafeInteger(number) || number <= 0) || new Set(appliesTo).size !== appliesTo.length) return null;
   return Object.freeze({
     url: comment.url,
     created_at: comment.created_at,

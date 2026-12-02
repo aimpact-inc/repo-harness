@@ -23,7 +23,7 @@ import { AUTOPILOT_LOCAL_AUTHORITY } from '../src/core/board/autopilot';
 import { startAutopilot } from '../src/effects/board/autopilot-store';
 import { runBoardCloseout, stopCodegraphServers } from '../src/effects/board/closeout';
 import type { RunArchctxProcess } from '../src/core/architecture/contracts';
-import { githubRemoteRepository, parseRecordFindings, parseRefs } from '../src/core/board/source';
+import { githubRemoteRepository, parseDecisionComment, parseRecordFindings, parseRefs } from '../src/core/board/source';
 import { renderDependencyMigrationPlan } from '../src/core/board/dependency-migration';
 import { applyDependencyMigration, planDependencyMigration, runDependencyMigration } from '../src/effects/board/dependency-migration';
 import { advisorTimerHostPorts, attentionHostPorts, boardHostPorts } from '../src/effects/terminal/herdr-core';
@@ -983,6 +983,26 @@ test('projectBoard projects optional advisor_plan and decisions from parent comm
     comment_url: malformed.url,
     reason: 'invalid advisor-plan comment',
   });
+
+  const unsafeAppliesToBody = [
+    'repo-harness decision',
+    'Re: parent',
+    'Decision: Ignore unsafe issue numbers',
+    'Why: exceeds Number.MAX_SAFE_INTEGER',
+    'Applies to: #9007199254740992',
+  ].join('\n');
+  const unsafeDecisionComment = comment(unsafeAppliesToBody, '2026-11-02T22:15:00Z');
+  expect(parseDecisionComment({
+    url: unsafeDecisionComment.url as string,
+    created_at: unsafeDecisionComment.createdAt as string,
+    author_association: 'OWNER',
+    body: unsafeAppliesToBody,
+  })).toBeNull();
+  const withUnsafeDecision = replay({
+    parent: (data) => { data.repository.issue.comments.nodes.push(unsafeDecisionComment); },
+  });
+  expect('decisions' in withUnsafeDecision).toBe(false);
+  expect(decodeBoard(JSON.parse(JSON.stringify(withUnsafeDecision)))).toEqual(withUnsafeDecision);
 });
 
 test('plan revision: the ordinal of the newest plan comment among the write-access plan comments of every parent comment page', () => {
