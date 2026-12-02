@@ -119,8 +119,9 @@ function renderSeatOverridesText(env: NodeJS.ProcessEnv): string {
   }).join('\n');
 }
 
-function resetHandoffTarget(target: string, sha256: string | undefined, reset: boolean, command: Command): string {
+function resetHandoffTarget(target: string, sha256: string | undefined, { reset, requestedAt }: ResetCommandOptions, command: Command): string {
   if (reset) {
+    if (requestedAt !== undefined) command.error('--requested-at requires --no-reset.');
     if (sha256 === undefined) command.error("error: missing required argument 'sha256'");
     return target;
   }
@@ -130,14 +131,18 @@ function resetHandoffTarget(target: string, sha256: string | undefined, reset: b
   return seatHandoffPath({ seat: target, repository: caller.repository });
 }
 
-async function runResetCommand(target: string, sha256: string | undefined, reset: boolean, command: Command, loadNotify?: () => Promise<SeatResetNotify>): Promise<void> {
-  const handoff = resetHandoffTarget(target, sha256, reset, command);
+type ResetCommandOptions = { reset: boolean; requestedAt?: string };
+
+async function runResetCommand(target: string, sha256: string | undefined, options: ResetCommandOptions, command: Command, loadNotify?: () => Promise<SeatResetNotify>): Promise<void> {
+  const { reset, requestedAt } = options;
+  const handoff = resetHandoffTarget(target, sha256, options, command);
   try {
     // Only a reset ends the session and replaces its SessionStart record.
     const identity = reset ? handoffIdentity(handoff) : null;
     const ending = identity === null ? null : readSeatSession(identity);
     const result = await runSeatReset(handoff, sha256 ?? null, {
       ...(reset && loadNotify !== undefined ? { notify: await loadNotify() } : {}),
+      expectedRequestedAt: requestedAt,
       resolveLaunch: identity => seatResetTarget(identity, process.env),
       relaunch: (identity, checkout, crossRuntime) => seatResetLaunch(identity, process.env, checkout, crossRuntime),
     });
@@ -361,11 +366,12 @@ export function buildSeatsCommand(loadNotify?: () => Promise<SeatResetNotify>): 
   seats
     .command('reset')
     .description('Carry out a RESET-REQUEST in the background or record NO-RESET for the peer seat')
-    .usage('<handoff> <sha256> | <seat> --no-reset')
+    .usage('<handoff> <sha256> | <seat> --no-reset [--requested-at <time>]')
     .argument('<target>', 'The handoff path, or the requesting seat with --no-reset')
     .argument('[sha256]', 'The handoff sha256 of the RESET-REQUEST')
     .option('--no-reset', 'Release the open request of the advisor or orchestrator in this repository')
-    .action((target: string, sha256: string | undefined, { reset }: { reset: boolean }, command: Command) =>
-      runResetCommand(target, sha256, reset, command, loadNotify));
+    .option('--requested-at <time>', 'Only release the request with this requested_at value')
+    .action((target: string, sha256: string | undefined, options: ResetCommandOptions, command: Command) =>
+      runResetCommand(target, sha256, options, command, loadNotify));
   return seats;
 }

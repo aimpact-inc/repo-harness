@@ -506,7 +506,9 @@ worker route and not the `orchestrator` entry. Native `agy` and Pi
 `antigravity-acp/` advisors keep their configured model and effort. A seat takes a new
 model only at a tier-2 reset (`/clear` on Claude, `/new` on Pi), where
 `seats reset` relaunches from argv. To decline an open advisor reset request,
-run `rh seats reset advisor --no-reset`. See Seat reset in `herdr-notify.md`.
+run `rh seats reset advisor --no-reset`. For a handoff reply, add
+`--requested-at` with the timestamp in the request message. See Seat reset in
+`herdr-notify.md`.
 `pi` `magpie/codex/*` and native `codex` seats keep their configured model
 and effort at every quota level. Quota modes are derived, never stored.
 

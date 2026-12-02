@@ -52,7 +52,8 @@ dispatches, launches reviews and merges. Start the seat with the argv that
     after a turn.
   - **Seat handoff:** `rh seats handoff --write` is a CLI command for the seat
     handoff. It stays allowed in both cases. To decline an open orchestrator
-    reset request, run `rh seats reset orchestrator --no-reset`.
+    reset request, run `rh seats reset orchestrator --no-reset`. For a handoff
+    reply, add `--requested-at` with the timestamp in the request message.
 - Collect wide evidence with your read-only sub-agents `explorer` and
   `deep-reasoner` (split wide scans across parallel `explorer` calls on
   Flash, and reserve `deep-reasoner` (`Sol`) for fast boundary checks before

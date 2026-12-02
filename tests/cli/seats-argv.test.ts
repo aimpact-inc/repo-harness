@@ -4,6 +4,9 @@ import { createHash } from "crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, utimesSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { basename, delimiter, dirname, join } from "path";
+import { defaultAutopilotState } from "../../src/core/board/autopilot";
+import { planAdvisorSeatDelivery } from "../../src/core/board/autopilot-tick-delivery";
+import { isAdvisorSeatInReset } from "../../src/effects/board/autopilot-store";
 import { AGY_READONLY_COMMAND_PREFIXES, AGY_WORKER_COMMAND_PREFIXES, agySeatCommandRules, agySeatLimits, buildSeatLaunch } from "../../src/core/board/seat-launch";
 import { seatPaneName, seatTabName } from "../../src/core/board/seat-pane-name";
 import { migrateSeatsConfiguration } from "../../src/effects/board/seats-migration";
@@ -2759,7 +2762,7 @@ describe("rh seats reset (#1972)", () => {
    */
   function withReset(fn: (f: { handoff: string; body: string; sha: (text: string) => string; state: (patch: Record<string, unknown>) => void;
     reset: (input?: ResetInput) => Promise<unknown>;
-    noReset: (caller?: string) => SpawnSyncReturns<string>;
+    noReset: (caller?: string, requestedAt?: string) => SpawnSyncReturns<string>;
     home: string; relaunchPath: () => string; sends: () => string[]; calls: () => string[]; log: () => { kind: string; detail: string; notice: string; requested_at: string }[] }) => Promise<void>, seat: "advisor" | "orchestrator" = "advisor") {
     return async () => {
       const home = mkdtempSync(join(tmpdir(), "seats-reset-"));
@@ -2909,9 +2912,11 @@ fs.writeFileSync("${home}/state.json", JSON.stringify(st));
         const { HERDR_ENV: _nested, ...base } = process.env;
         const seatEnv = (caller: string) => ({ ...base, ...registryEnv(home), HC_TERMINAL_ID: caller, REPO_HARNESS_SEAT: caller === "t5" ? seat : callerLabels["repo-harness.seat"],
           REPO_HARNESS_SEAT_REPOSITORY: repository, PATH: `${join(home, "bin")}:/bin:/usr/bin` });
-        const noReset = (caller = "t2") => spawnSync(process.execPath, [CLI, "seats", "reset", seat, "--no-reset"], {
-          env: seatEnv(caller), encoding: "utf8",
-        });
+        const noReset = (caller = "t2", expectedRequestedAt?: string) => {
+          const args = [CLI, "seats", "reset", seat, "--no-reset"];
+          if (expectedRequestedAt !== undefined) args.push("--requested-at", expectedRequestedAt);
+          return spawnSync(process.execPath, args, { env: seatEnv(caller), encoding: "utf8" });
+        };
         let requestedAt = Date.now() - 60_000;
         const reset = async (input: ResetInput = {}) => {
           if (input.fresh) requestedAt += 1;
@@ -3388,13 +3393,20 @@ write({ type: "GENERIC", source: "MODEL", status: "DONE", step_index: 2,
     const identity = handoffIdentity(handoff)!;
     const transcriptPath = join(home, "old.jsonl");
     const requestedAt = new Date(1_000);
+    const requestData = { transcriptPath, transcriptBytes: 1, action: "reset" } as const;
     recordSeatSession(identity, { sessionId: "current", transcriptPath, source: "startup", model: null, effort: null }, new Date(0));
-    writeSeatResetRequest(identity, requestedAt, { transcriptPath, transcriptBytes: 1, action: "reset" });
+    if (error === null) writeSeatResetRequest(identity, new Date(0), requestData);
+    writeSeatResetRequest(identity, requestedAt, requestData);
     const requestPath = seatResetRequestPath(identity);
     const request = readFileSync(requestPath, "utf8");
     expect(seatResetRequestState(identity, transcriptPath).state).toBe("open");
 
-    const result = noReset(caller);
+    if (error === null) {
+      const delayed = noReset(caller, new Date(0).toISOString());
+      expect(JSON.parse(delayed.stderr)).toMatchObject({ error: "request_closed" });
+      expect(seatResetRequestState(identity, transcriptPath).state).toBe("open");
+    }
+    const result = noReset(caller, requestedAt.toISOString());
     expect(result.status).toBe(error === null ? 0 : 1);
     if (error === null) {
       expect(JSON.parse(result.stdout)).toMatchObject({ ok: true, released: true });
@@ -3409,6 +3421,25 @@ write({ type: "GENERIC", source: "MODEL", status: "DONE", step_index: 2,
     expect(readFileSync(requestPath, "utf8")).toBe(request);
     expect(calls()).toEqual([]);
   })());
+
+  test("a peer can release a failed reset after a key attempt and unblock the advisor timer (#3779)", withReset(async ({ handoff, state, reset, noReset, sends, log }) => {
+    const identity = handoffIdentity(handoff)!;
+    const repo = Number(identity.repository);
+    const plan = () => planAdvisorSeatDelivery({ state: defaultAutopilotState(), repository_id: repo, repository: "test/repo", parents: [],
+      now: new Date(), advisor_in_reset: isAdvisorSeatInReset(repo), defer_ms: 900_000, cadence_ms: 900_000,
+      terminals: { status: "observed", terminals: [{ address: "t5", name: null, agent: "antigravity", state: "live", status: "done", status_kind: null,
+        status_msg: null, status_ms: null, turn: 3, cwd: null, where: null, agent_pid: null, labels: { seat: "advisor" } }] },
+    }, () => "advisor tick");
+    state({ foreground: "agy", host: "antigravity", status: agyStatus, exit: false });
+    expect(await reset({ host: "antigravity" })).toEqual({ error: "resume_not_sent", outcome: "uncertain" });
+    expect(plan()).toMatchObject({ action: "skip", reason: "advisor_in_reset" });
+    expect(await reset({ host: "antigravity" })).toEqual({ error: "already_claimed", outcome: "nothing_sent" });
+    const declined = noReset();
+    expect(JSON.parse(declined.stdout || declined.stderr)).toMatchObject({ ok: true, released: true });
+    expect(plan()).toMatchObject({ action: "send", terminal: "t5" });
+    expect(log().filter(event => event.kind === "no_reset")).toHaveLength(1);
+    expect(sends()).toEqual(["/exit"]);
+  }));
 
   test("a release recorded during agy launch preparation stops the first key", withReset(async ({ handoff, reset, state, sends }) => {
     state({ foreground: "agy", host: "antigravity", status: agyStatus });
@@ -3607,11 +3638,15 @@ ${prelude}
     const foreground = host === "pi" ? "node" : "agy";
     const status = host === "pi" ? { state: "done", app: "pi" } : agyStatus;
     state({ cwd: repo, foreground, host, status, destinationHost: "claude" });
+    const seatState = () => readdirSync(seatDirectory, { recursive: true, withFileTypes: true }).map(entry => {
+      const path = join(entry.parentPath, entry.name);
+      return [path, entry.isDirectory() ? null : readFileSync(path, "utf8")];
+    });
     const result = await reset({ host, resolveLaunch: identity => seatResetTarget(identity, env),
       relaunch: async (identity, cwd, crossRuntime) => {
-        const before = readdirSync(seatDirectory).map(name => [name, readFileSync(join(seatDirectory, name), "utf8")]);
+        const before = seatState();
         const launch = await seatResetLaunch(identity, env, cwd, crossRuntime);
-        expect(readdirSync(seatDirectory).map(name => [name, readFileSync(join(seatDirectory, name), "utf8")])).toEqual(before);
+        expect(seatState()).toEqual(before);
         if (outcome === "checkout changed") state({ cwd: join(repo, "other") });
         return launch;
       },

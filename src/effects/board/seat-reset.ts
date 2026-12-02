@@ -1,5 +1,5 @@
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, unlinkSync, writeFileSync } from 'fs';
-import { basename } from 'path';
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, realpathSync, writeFileSync } from 'fs';
+import { basename, relative } from 'path';
 import { isWaitingShellForeground } from '../../core/board/pi-seat-startup';
 import {
   RESET_SEATS, seatExitCommand, seatNoResetMessage, seatResetCommand, SEAT_RESET_RETRIES, handoffIdentity, seatResetClaimPath,
@@ -7,6 +7,7 @@ import {
   type InteractiveResetHost, type SeatLaunchModel, type SeatResetAction, type SeatResetIdentity,
 } from '../../core/board/seat-reset';
 import { seatHostId, type SeatRuntime } from '../../core/board/seats-settings';
+import { acquireExclusiveDirectoryLock, ExclusiveLockContentionError } from '../locking/exclusive-directory-lock';
 import { HerdrCoreError, RH_LABEL, hcGet, hcKeys, hcList, hcSend, hcWait, type HcLabels, type HcTerminal, type HcWaitResult, type HerdrCoreOptions } from '../terminal/herdr-core';
 import { readNotifyConfig } from '../terminal/notify-read';
 import {
@@ -103,6 +104,8 @@ export interface SeatResetOptions extends HerdrCoreOptions {
   readonly timeouts?: SeatResetTimeouts;
   /** Posts one notice. Only the peer-runtime plugin supplies it; without it every failure records `not_configured`. */
   readonly notify?: SeatResetNotify;
+  /** Request timestamp supplied by the peer when declining a specific handoff. */
+  readonly expectedRequestedAt?: string;
 }
 
 type PreparedRelaunch = { readonly runtime: SeatRuntime; readonly host: InteractiveResetHost; readonly script: string } | { readonly problem: string };
@@ -208,35 +211,36 @@ class SeatResetRun {
 
   async reset(sha256: string | null): Promise<Omit<SeatResetResult, 'logErrors'>> {
     if (sha256 !== null) mkdirSync(seatResetDirectory(this.identity), { recursive: true, mode: 0o700 });
-    let claimed: string | null = null;
     try {
       this.request = this.loadRequest(sha256 === null ? 'release' : 'reset');
-      // A claimed request gets no message at all, not even REWRITE or NO-RESET.
       const claim = seatResetClaimPath(this.identity, this.request.requestedAt);
-      if (existsSync(claim)) throw this.alreadyClaimed();
+      if (sha256 !== null && existsSync(claim)) throw this.alreadyClaimed();
       this.findRequester();
       if (sha256 !== null) this.requireResettableRequester(this.trackedRequester());
-      this.claim(claim);
-      claimed = claim;
-      if (sha256 === null) return this.recordRelease();
-      this.prompt = seatResumePrompt(this.identity, this.caller);
-      this.checkHandoff(sha256);
-      const turn = this.wait();
-      return await this.resetAndResume(turn, sha256);
+      const active = this.claim(`${claim}.active`);
+      try {
+        active.assertOwned();
+        if (sha256 === null) return this.recordRelease();
+        if (existsSync(claim)) throw this.alreadyClaimed();
+        this.prompt = seatResumePrompt(this.identity, this.caller);
+        this.checkHandoff(sha256);
+        const turn = this.wait();
+        return await this.resetAndResume(turn, sha256);
+      } finally {
+        active.release();
+      }
     } catch (error) {
       if (error instanceof SeatResetError) throw error;
       if (!this.attemptedKeys) throw this.refuse('hc_failed', 'nothing_sent', `Reset failed before the first typed command: ${sentence(error)}.`);
       throw this.refuse('resume_not_sent', 'uncertain', `${this.requester} may have been reset: ${sentence(error)}. Send the resume prompt by hand: ${this.prompt}`);
-    } finally {
-      if (claimed !== null && !this.attemptedKeys) {
-        try { unlinkSync(claimed); } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') this.logErrors.push(`Remove the unused claim ${claimed} before retrying: ${sentence(error)}`);
-        }
-      }
     }
   }
 
   private recordRelease(): Omit<SeatResetResult, 'logErrors'> {
+    const { expectedRequestedAt } = this.options;
+    if (expectedRequestedAt !== undefined && expectedRequestedAt !== this.request!.requestedAt) {
+      throw this.refuse('request_closed', 'nothing_sent', `The reset request of ${expectedRequestedAt} is no longer current.`);
+    }
     this.requireOpenRequest(readSeatSession(this.identity), 'release');
     this.record('no_reset', 'peer_declined');
     if (this.logErrors.length > 0) throw new SeatResetError('no_reset_log_failed', 'nothing_sent', 'Could not record NO-RESET for the open request.');
@@ -248,8 +252,17 @@ class SeatResetRun {
   }
 
   private type(line: string): void {
-    // hc may fail after delivering part of the line. Keep the claim once a key command has been attempted.
-    this.attemptedKeys = true;
+    // hc can report failure after delivering keys. Keep a fence for later reset runs before the first send.
+    if (!this.attemptedKeys) {
+      const path = seatResetClaimPath(this.identity, this.request!.requestedAt);
+      try {
+        closeSync(openSync(path, 'wx', 0o600));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw this.alreadyClaimed();
+        throw this.refuse('claim_failed', 'nothing_sent', `${path} could not be created: ${sentence(error)}.`);
+      }
+      this.attemptedKeys = true;
+    }
     typeLine(this.requester, line, this.options);
   }
 
@@ -272,13 +285,13 @@ class SeatResetRun {
     return this.refuse('already_claimed', 'nothing_sent', `The reset request of ${this.request!.requestedAt} is already claimed by an earlier run.`);
   }
 
-  /** The exclusive create is the claim: a concurrent run gets EEXIST. Any other failure types nothing. */
-  private claim(path: string): void {
+  /** A reset and a decline of the same request share this lock until the operation finishes. */
+  private claim(path: string) {
     try {
-      closeSync(openSync(path, 'wx', 0o600));
+      return acquireExclusiveDirectoryLock(realpathSync('/tmp'), relative('/tmp', path), { waitTimeoutMs: 1, reclaimStaleOwner: true });
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw this.alreadyClaimed();
-      throw this.refuse('claim_failed', 'nothing_sent', `${path} could not be created: ${sentence(error)}.`);
+      if (error instanceof ExclusiveLockContentionError) throw this.alreadyClaimed();
+      throw this.refuse('claim_failed', 'nothing_sent', `${path} could not be claimed: ${sentence(error)}.`);
     }
   }
 

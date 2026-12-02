@@ -85,7 +85,7 @@ export const seatSessionPath = (identity: SeatResetIdentity): string => `${seatR
 export const seatResetLogPath = (identity: SeatResetIdentity): string => `${seatResetDirectory(identity)}/reset-log.jsonl`;
 const requestTimestamp = (requestedAt: string): string => requestedAt.replace(/\D/gu, '');
 
-/** Created once with an exclusive create before processing the handoff. */
+/** A retained key-attempt fence. The reset command holds a separate lock while the request is active. */
 export const seatResetClaimPath = (identity: SeatResetIdentity, requestedAt: string): string => `${seatResetDirectory(identity)}/claim-${requestTimestamp(requestedAt)}`;
 export const seatResetRelaunchPath = (identity: SeatResetIdentity, requestedAt: string): string => `${seatResetDirectory(identity)}/relaunch-${requestTimestamp(requestedAt)}.sh`;
 
@@ -161,9 +161,9 @@ export function seatResetSteps(identity: SeatResetIdentity, host: InteractiveRes
   return [
     '0. Finish the planning and the dispatch that you have in hand. Start nothing new. Then write the handoff.',
     ...write,
-    `3. Send \`RESET-REQUEST ${path} <sha256>\` to the ${peer} seat (repo-harness.seat=${peer}) with hc send, then end your turn. The ${peer} seat ${reset}`,
-    `If the peer declines the reset, it runs \`rh seats reset ${identity.seat} --no-reset\` to record NO-RESET.`,
-    'On REWRITE, write the handoff again and send RESET-REQUEST again. On NO-RESET, continue.',
+    `3. Send \`RESET-REQUEST ${path} <sha256>\` to the ${peer} seat (repo-harness.seat=${peer}) with hc send. Include the \`requested_at\` value from \`${seatResetRequestPath(identity)}\` on a separate line, then end your turn. The ${peer} seat ${reset}`,
+    `If the peer declines this request, it runs \`rh seats reset ${identity.seat} --no-reset --requested-at <requested_at>\` with that value.`,
+    'On REWRITE, write the handoff again and repeat step 3. On NO-RESET, continue.',
     `When the ${peer} seat is missing or does not answer, continue without a reset: ${hostContextNotice(host)}`,
   ].join('\n');
 }
