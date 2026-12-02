@@ -218,26 +218,34 @@ needed), then run again.
 A release costs the owner an approval and each user an update. Plan its
 content before the work, not after the merges.
 
+- **Cadence.** Ship one scheduled release set per week under one weekly
+  milestone. An urgent fix that users need before that cut is the one reason
+  for an earlier patch release.
 - **Train.** A train is a blocked-by chain of issues that delivers one
   result, for example one contract issue and its consumers. Read the trains
   from the blocked-by links and the file overlaps of the open issues, across
   every batch parent.
-- **Set.** The release set is the list of trains that the next release
-  ships. Each issue of the set carries the milestone of that release; an
-  issue without the milestone is not in the set. A train with an external
-  blocker or an owner hold is in no set until the blocker goes, so that it
-  cannot hold the release.
+- **Set.** The release set is the list of trains that the week's milestone
+  ships. Each issue of the set carries that milestone; an issue without the
+  milestone is not in the set. A train with an external blocker or an owner
+  hold is in no set until the blocker goes, so that it cannot hold the
+  release.
 - **Critical path.** Name the longest serial chain of the set. Dispatch its
   head first and give it the scarce seats: the release date is its end.
-- **Record.** The advisor proposes the set (`advisor.md` §4). When you
+- **Record.** The advisor proposes the weekly set (`advisor.md` §4). When you
   accept it, post one `decision` comment on each batch parent with the
-  train table: train, result, order, state. Update it when a train changes.
-- **Release run.** Propose the release when every issue of the set is closed
-  and the daily full run is green. A fix that users need before that is the
-  one reason for an earlier patch release. A change that the seats
-  themselves need ships with the set: the seats run the installed release,
-  so a merged change does not change the host before a release, and an
-  unreleased build is not installed as the host CLI.
+  weekly milestone and the train table: train, result, order, state. Update
+  it when a train changes.
+- **Release run.** Propose the release when every issue of the weekly set is
+  closed and the daily full run is green, or when an urgent user fix needs an
+  earlier patch release. After the release PR merges and the owner gives
+  explicit authorization for that release, run
+  `bash scripts/release-owner-steps.sh run <version>`: it prints the bound
+  `plan`, asks for one interactive owner confirmation, and runs steps 1 to 6
+  in order, stopping at the first failure. A change that the seats themselves
+  need ships with the set: the seats run the installed release, so a merged
+  change does not change the host before a release, and an unreleased build
+  is not installed as the host CLI.
 
 ### 4.2 Intake triage
 

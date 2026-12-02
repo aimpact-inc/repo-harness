@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# The release steps (#2006, #2641). The life cycle stops at the merged release PR. This script only reads git, npm
-# and GitHub: `plan` prints the command list bound to one release commit, `guard` runs before each publish from the
-# release worktree, `wait` polls npm for a published version, and `check` reads back each step.
+# The release steps (#2006, #2641, #3821). The life cycle stops at the merged release PR. `plan`, `notes`, `guard`,
+# `wait` and `check` only read git, npm and GitHub; `run` prints the bound plan, asks for one owner confirmation, and
+# executes steps 1-6 in order from the release worktree.
 
 CALLER_DIR="$(pwd -P)"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -12,6 +12,17 @@ cd "$ROOT"
 REMOTE="${RELEASE_REMOTE:-origin}"
 NPM_RELEASE_REGISTRY="${NPM_RELEASE_REGISTRY:-https://registry.npmjs.org/}"
 CONSOLE_DIR="packages/operator-web"
+
+# Save caller npm config variables before isolating public registry reads so `run` can restore the owner's npm auth
+# environment exclusively for `npm publish --auth-type=web`.
+ORIG_NPM_USERCONFIG_SET="${npm_config_userconfig+1}"
+ORIG_NPM_USERCONFIG="${npm_config_userconfig-}"
+ORIG_NPM_GLOBALCONFIG_SET="${npm_config_globalconfig+1}"
+ORIG_NPM_GLOBALCONFIG="${npm_config_globalconfig-}"
+ORIG_NPM_CACHE_SET="${npm_config_cache+1}"
+ORIG_NPM_CACHE="${npm_config_cache-}"
+ORIG_NPM_LOGS_DIR_SET="${npm_config_logs_dir+1}"
+ORIG_NPM_LOGS_DIR="${npm_config_logs_dir-}"
 
 # npm view, pack and install read config and write a cache and logs. Public registry reads need no auth, so npm
 # gets empty scratch config files and never reads the owner's npmrc or writes under the owner HOME.
@@ -24,7 +35,7 @@ export npm_config_userconfig="$NPM_SCRATCH/user-npmrc" npm_config_globalconfig="
 export npm_config_cache="$NPM_SCRATCH/cache" npm_config_logs_dir="$NPM_SCRATCH/logs"
 
 usage() {
-  echo "usage: $0 plan <version> | notes <version> | guard <version> <sha> | wait <package> <version> | check published <version> | check tagged <version>" >&2
+  echo "usage: $0 plan <version> | run <version> | notes <version> | guard <version> <sha> | wait <package> <version> | check published <version> | check tagged <version>" >&2
   exit 2
 }
 
@@ -181,6 +192,11 @@ plan() {
   repository_id="$(gh api "repos/$slug" --jq .id)" || fail "gh api repos/$slug failed."
   upgrade="$(release_notes "$version" "$sha" | awk '/^### Upgrade/ { found = 1; next } /^### / { found = 0 } found { print }')"
   worktree="$(release_worktree "$version")"
+  PLAN_SHA="$sha"
+  PLAN_CONSOLE_NAME="$console_name"
+  PLAN_CORE_NAME="$core_name"
+  PLAN_SLUG="$slug"
+  PLAN_WORKTREE="$worktree"
 
   cat <<EOF
 Release GO: ${core_name} ${version} at ${sha}
@@ -235,8 +251,119 @@ check_tagged() {
   echo "[release-owner] OK: step 6. Tag v${version} and its GitHub Release are at ${sha}."
 }
 
+run_with_caller_npm_env() {
+  (
+    if [[ -n "$ORIG_NPM_USERCONFIG_SET" ]]; then export npm_config_userconfig="$ORIG_NPM_USERCONFIG"; else unset npm_config_userconfig; fi
+    if [[ -n "$ORIG_NPM_GLOBALCONFIG_SET" ]]; then export npm_config_globalconfig="$ORIG_NPM_GLOBALCONFIG"; else unset npm_config_globalconfig; fi
+    if [[ -n "$ORIG_NPM_CACHE_SET" ]]; then export npm_config_cache="$ORIG_NPM_CACHE"; else unset npm_config_cache; fi
+    if [[ -n "$ORIG_NPM_LOGS_DIR_SET" ]]; then export npm_config_logs_dir="$ORIG_NPM_LOGS_DIR"; else unset npm_config_logs_dir; fi
+    exec "$@"
+  )
+}
+
+# Ask for one explicit interactive owner confirmation before mutating anything. Fails closed on non-"yes", empty, or EOF.
+confirm_release() {
+  local version="$1" sha="$2" console_name="$3" core_name="$4" prompt answer=""
+  prompt="Confirm release of ${console_name}@${version} and ${core_name}@${version} at ${sha}? Type 'yes' to continue: "
+  if [[ -t 0 ]] && (: <>/dev/tty) 2>/dev/null; then
+    printf '\n%s' "$prompt" >/dev/tty
+    IFS= read -r answer </dev/tty || answer=""
+  else
+    printf '\n%s' "$prompt" >&2
+    IFS= read -r answer || answer=""
+  fi
+  [[ "$answer" == "yes" ]] || fail "release ${version} at ${sha} not confirmed; nothing was published."
+}
+
+# Every caller passes one atomic command so `if !` never suppresses `set -e` across multi-command steps.
+run_step() {
+  local label="$1"
+  shift
+  echo "[release-owner] step: ${label}"
+  if ! "$@"; then
+    fail "step failed (${label}); stopping without running later steps."
+  fi
+}
+
+ensure_release_worktree() {
+  local worktree="$1" sha="$2" repo_common wt_real wt_top wt_common wt_head wt_status
+  if [[ -e "$worktree" || -L "$worktree" ]]; then
+    [[ ! -L "$worktree" && -d "$worktree" ]] || fail "release worktree path $worktree exists and is not a real directory."
+    wt_real="$(cd "$worktree" && pwd -P)" || fail "unable to enter $worktree."
+    wt_top="$(git -C "$worktree" rev-parse --show-toplevel 2>/dev/null)" || fail "$worktree exists and is not a git worktree."
+    wt_top="$(cd "$wt_top" && pwd -P)" || fail "unable to resolve git top-level of $worktree."
+    [[ "$wt_top" == "$wt_real" ]] || fail "$worktree is not a standalone git worktree root."
+    repo_common="$(cd "$ROOT" && cd "$(git rev-parse --git-common-dir)" && pwd -P)" || fail "unable to resolve repository git common dir."
+    wt_common="$(cd "$worktree" && cd "$(git rev-parse --git-common-dir)" && pwd -P)" || fail "unable to resolve git common dir of $worktree."
+    [[ "$wt_common" == "$repo_common" ]] || fail "$worktree is not a worktree of this repository."
+    wt_head="$(git -C "$worktree" rev-parse HEAD 2>/dev/null)" || fail "unable to read HEAD in $worktree."
+    [[ "$wt_head" == "$sha" ]] || fail "$worktree already exists at $wt_head, not $sha."
+    wt_status="$(GIT_OPTIONAL_LOCKS=0 git -C "$worktree" status --porcelain)" || fail "git status failed in $worktree."
+    [[ -z "$wt_status" ]] || fail "$worktree already exists with uncommitted changes; clean or remove it before running."
+    echo "[release-owner] step: reuse worktree ${worktree} at ${sha}"
+  else
+    run_step "create worktree ${worktree}" git worktree add --detach "$worktree" "$sha"
+  fi
+}
+
+run_publish_console() {
+  (unset RELEASE_CONSOLE_PUBLISHED && cd "$CONSOLE_DIR" && run_with_caller_npm_env npm publish --auth-type=web)
+}
+
+write_release_notes() {
+  local version="$1" out="$2"
+  bash scripts/release-owner-steps.sh notes "$version" > "$out"
+}
+
+run_release() {
+  local version="$1" sha console_name core_name slug worktree notes_file
+  PLAN_SHA=""
+  PLAN_CONSOLE_NAME=""
+  PLAN_CORE_NAME=""
+  PLAN_SLUG=""
+  PLAN_WORKTREE=""
+
+  plan "$version"
+  sha="$PLAN_SHA"
+  console_name="$PLAN_CONSOLE_NAME"
+  core_name="$PLAN_CORE_NAME"
+  slug="$PLAN_SLUG"
+  worktree="$PLAN_WORKTREE"
+  [[ -n "$sha" && -n "$console_name" && -n "$core_name" && -n "$slug" && -n "$worktree" ]] || fail "plan did not bind release metadata for ${version}."
+
+  confirm_release "$version" "$sha" "$console_name" "$core_name"
+
+  run_step "fetch ${REMOTE}" git fetch "$REMOTE"
+  ensure_release_worktree "$worktree" "$sha"
+  cd "$worktree"
+
+  run_step "bun install --frozen-lockfile" bun install --frozen-lockfile
+  run_step "bun run check:release" bun run check:release
+
+  run_step "guard before ${console_name} publish" bash scripts/release-owner-steps.sh guard "$version" "$sha"
+  run_step "publish ${console_name}@${version}" run_publish_console
+  run_step "guard before ${core_name} publish" bash scripts/release-owner-steps.sh guard "$version" "$sha"
+  run_step "publish ${core_name}@${version}" run_with_caller_npm_env env "RELEASE_CONSOLE_PUBLISHED=${version}" npm publish --auth-type=web
+
+  run_step "wait ${console_name}@${version}" bash scripts/release-owner-steps.sh wait "$console_name" "$version"
+  run_step "wait ${core_name}@${version}" bash scripts/release-owner-steps.sh wait "$core_name" "$version"
+  run_step "check published ${version}" bash scripts/release-owner-steps.sh check published "$version"
+
+  run_step "git tag v${version}" git tag -a "v${version}" "$sha" -m "${core_name} ${version}"
+  run_step "git push ${REMOTE} v${version}" git push "$REMOTE" "v${version}"
+
+  notes_file="$NPM_SCRATCH/release-${version}.notes.md"
+  run_step "release notes ${version}" write_release_notes "$version" "$notes_file"
+  run_step "gh release create v${version}" gh release create "v${version}" --repo "$slug" --verify-tag --title "${core_name} ${version}" --notes-file "$notes_file"
+
+  run_step "check tagged ${version}" bash scripts/release-owner-steps.sh check tagged "$version"
+
+  echo "[release-owner] OK: release ${core_name} ${version} at ${sha} is published, tagged, and verified. Next: run step 7 (bun scripts/check-released-managed-values.ts --write) and post-release steps 8-10."
+}
+
 case "${1:-}" in
   plan) [[ $# -eq 2 ]] || usage; plan "$2" ;;
+  run) [[ $# -eq 2 ]] || usage; run_release "$2" ;;
   notes)
     [[ $# -eq 2 ]] || usage
     sha="$(release_commit "$2")"

@@ -299,8 +299,10 @@ in either pane.
 
 ## 4. Release set
 
-Propose the release set (`orchestrator.md` §4.1) when a release has
-shipped, when a batch parent closes, and when the owner asks.
+Propose the weekly release set (`orchestrator.md` §4.1) when a weekly release
+has shipped, when a batch parent closes, and when the owner asks. Name one
+week's milestone and its trains; reserve an earlier patch proposal for an
+urgent fix that users need before the weekly cut.
 
 1. List every open issue with its parent, tier, blocked-by links, PR state
    and hold: `rh board --parent <n> --json` for each batch
@@ -317,8 +319,9 @@ shipped, when a batch parent closes, and when the owner asks.
    release after the parent closes.
 4. Name the critical path and what blocks it now. Name the seats that the
    scarce account must serve first.
-5. Give the table: train, result, order, tier and route, state. Give an
-   estimate only with its basis, and mark it as an estimate.
+5. Name the weekly milestone and give the table: train, result, order, tier
+   and route, state. Give an estimate only with its basis, and mark it as an
+   estimate.
 
 | Shape | Use when | Plan |
 |---|---|---|

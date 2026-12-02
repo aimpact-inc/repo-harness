@@ -432,6 +432,214 @@ describe("Bootstrap Script Contracts", () => {
     }
   });
 
+  function withReleaseRunFixture(
+    slot: number,
+    fn: (ctx: {
+      dir: string;
+      repo: string;
+      version: string;
+      sha: string;
+      priorSha: string;
+      worktree: string;
+      calls: string;
+      git: (...args: string[]) => string;
+      runRelease: (input: string, env?: Record<string, string>) => ReturnType<typeof spawnSync>;
+      readCalls: () => string[];
+    }) => void,
+  ) {
+    const dir = mkdtempSync(join(tmpdir(), "release-owner-run-"));
+    const version = `2.${slot}.${process.pid}`;
+    const worktree = `/tmp/repo-harness-wt-release-${version}`;
+    try {
+      const repo = join(dir, "repo");
+      const calls = join(dir, "calls");
+      writeFileSync(calls, "");
+      const git = (...args: string[]) => {
+        const result = spawnSync("git", args, { cwd: repo, encoding: "utf8", env: { ...process.env, HOME: dir, GIT_CONFIG_GLOBAL: "/dev/null" } });
+        expect(result.status).toBe(0);
+        return result.stdout.trim();
+      };
+      mkdirSync(join(repo, "scripts"), { recursive: true });
+      mkdirSync(join(repo, "packages/operator-web"), { recursive: true });
+      mkdirSync(join(repo, "docs"));
+      copyFileSync(join(ROOT, "scripts/release-owner-steps.sh"), join(repo, "scripts/release-owner-steps.sh"));
+      writeFileSync(
+        join(repo, "scripts/check-release-published.sh"),
+        "#!/bin/bash\necho \"check-release-published $*\" >> \"$CALLS\"\nif [[ \"${FAIL_STEP:-}\" == check-published ]]; then echo 'FAIL_CHECK_PUBLISHED_OUTPUT' >&2; exit 1; fi\nexit 0\n",
+        { mode: 0o755 },
+      );
+      const commitVersion = (ver: string) => {
+        writeFileSync(join(repo, "package.json"), `{\n  "name": "repo-harness",\n  "version": "${ver}"\n}\n`);
+        writeFileSync(join(repo, "packages/operator-web/package.json"), `{\n  "name": "repo-harness-operator-web",\n  "version": "${ver}"\n}\n`);
+        writeFileSync(join(repo, "docs/CHANGELOG.md"), `# Changelog\n\n## [${ver}] - 2026-12-03\n\nRelease ${ver}.\n\n### Upgrade\n\nRun step ${ver}.\n\n## [0.0.1]\n\nOld.\n`);
+        git("add", "-A");
+        git("commit", "-qm", `release ${ver}`);
+        return git("rev-parse", "HEAD");
+      };
+      git("init", "-q", "-b", "main");
+      git("config", "user.email", "t@example.com");
+      git("config", "user.name", "t");
+      const priorSha = commitVersion("1.0.0");
+      const sha = commitVersion(version);
+      git("init", "-q", "--bare", join(dir, "remote.git"));
+      git("remote", "add", "origin", join(dir, "remote.git"));
+      git("push", "-q", "origin", "main");
+      git("fetch", "-q", "origin");
+
+      mkdirSync(join(dir, "bin"));
+      const realBun = Bun.which("bun")!;
+      writeFileSync(
+        join(dir, "bin/bun"),
+        `#!/bin/bash\nif [[ "\${1:-}" == install && "\${2:-}" == --frozen-lockfile ]]; then\n  echo "bun $*" >> "$CALLS"\n  exit 0\nfi\nif [[ "\${1:-}" == run && "\${2:-}" == check:release ]]; then\n  echo "bun $*" >> "$CALLS"\n  if [[ -n "\${DIRTY_ON_CHECK_RELEASE:-}" ]]; then touch dirty-from-check; fi\n  if [[ "\${FAIL_STEP:-}" == check-release ]]; then echo 'SIMULATED_CHECK_RELEASE_FAIL' >&2; exit 1; fi\n  exit 0\nfi\nexec "${realBun}" "$@"\n`,
+        { mode: 0o755 },
+      );
+      writeFileSync(
+        join(dir, "bin/npm"),
+        `#!/bin/bash\nif [[ "\${1:-}" == view ]]; then\n  if [[ ! -f "\${npm_config_userconfig:-}" || -s "\${npm_config_userconfig:-}" ]]; then echo 'VIEW_NOT_ISOLATED' >&2; exit 1; fi\n  if [[ -f "$HOME/published" ]] && grep -Fxq "$2" "$HOME/published"; then echo "\${2##*@}"; exit 0; fi\n  echo 'npm error code E404 not in this registry' >&2; exit 1\nfi\nif [[ "\${1:-}" == publish ]]; then\n  pkg="$(grep -o '"name": "[^"]*"' package.json | cut -d'"' -f4)"\n  if [[ -n "\${EXPECTED_CALLER_NPMRC:-}" && "\${npm_config_userconfig:-}" != "$EXPECTED_CALLER_NPMRC" ]]; then echo 'CALLER_NPMRC_NOT_RESTORED' >&2; exit 1; fi\n  if [[ -z "\${EXPECTED_CALLER_NPMRC:-}" && -n "\${npm_config_userconfig:-}" ]]; then echo 'SCRATCH_NPMRC_LEAKED_TO_PUBLISH' >&2; exit 1; fi\n  echo "npm publish \${pkg} $* RELEASE_CONSOLE_PUBLISHED=\${RELEASE_CONSOLE_PUBLISHED:-}" >> "$CALLS"\n  if [[ "\${FAIL_STEP:-}" == "publish-\${pkg}" ]]; then echo "SIMULATED_PUBLISH_FAIL_\${pkg}" >&2; exit 1; fi\n  echo "\${pkg}@${version}" >> "$HOME/published"\n  exit 0\nfi\nexit 1\n`,
+        { mode: 0o755 },
+      );
+      writeFileSync(
+        join(dir, "bin/gh"),
+        `#!/bin/bash\ncase "$1 $2" in\n  "repo view") echo owner/repo ;;\n  "api repos/owner/repo") echo 42 ;;\n  "release create")\n    echo "gh $*" >> "$CALLS"\n    prev=""\n    for arg in "$@"; do\n      if [[ "$prev" == --notes-file ]]; then cp "$arg" "$HOME/release-notes.txt"; fi\n      prev="$arg"\n    done\n    if [[ "\${FAIL_STEP:-}" == gh-release ]]; then echo 'SIMULATED_GH_RELEASE_FAIL' >&2; exit 1; fi\n    : >"$HOME/release-created"\n    exit 0\n    ;;\n  "release view")\n    [[ -f "$HOME/release-created" ]] || exit 1\n    echo "{\\"tagName\\":\\"$3\\",\\"isDraft\\":false,\\"isPrerelease\\":false}"\n    ;;\n  *) exit 1 ;;\nesac\n`,
+        { mode: 0o755 },
+      );
+
+      const runRelease = (input: string, env: Record<string, string> = {}) => {
+        const childEnv: Record<string, string | undefined> = {
+          ...process.env,
+          HOME: dir,
+          GIT_CONFIG_GLOBAL: "/dev/null",
+          PATH: `${join(dir, "bin")}:${process.env.PATH}`,
+          CALLS: calls,
+          RELEASE_WAIT_INTERVAL: "0",
+          RELEASE_WAIT_POLLS: "2",
+        };
+        delete childEnv.npm_config_userconfig;
+        delete childEnv.npm_config_globalconfig;
+        delete childEnv.npm_config_cache;
+        delete childEnv.npm_config_logs_dir;
+        delete childEnv.RELEASE_CONSOLE_PUBLISHED;
+        return spawnSync("bash", ["scripts/release-owner-steps.sh", "run", version], {
+          cwd: repo,
+          encoding: "utf8",
+          input,
+          env: { ...childEnv, ...env },
+        });
+      };
+      const readCalls = () => readFileSync(calls, "utf8").trim().split("\n").filter(Boolean);
+
+      fn({ dir, repo, version, sha, priorSha, worktree, calls, git, runRelease, readCalls });
+    } finally {
+      rmSync(worktree, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  test("release owner run fails closed on declined, non-yes, empty, or EOF confirmation (#3821)", () => {
+    withReleaseRunFixture(1, ({ version, sha, worktree, git, runRelease, readCalls }) => {
+      for (const reply of ["no\n", "y\n", "YES\n", "\n", ""]) {
+        const res = runRelease(reply);
+        expect(res.status).toBe(1);
+        expect(res.stdout).toContain(`Release GO: repo-harness ${version} at ${sha}`);
+        expect(res.stderr).toContain(`release ${version} at ${sha} not confirmed; nothing was published.`);
+        expect(readCalls()).toEqual([]);
+        expect(existsSync(worktree)).toBe(false);
+        expect(git("tag", "-l", `v${version}`)).toBe("");
+        expect(git("ls-remote", "--tags", "origin", `refs/tags/v${version}`)).toBe("");
+      }
+    });
+  });
+
+  test("release owner run stops on guard or wrong-sha worktree failure without publishing or tagging (#3821)", () => {
+    withReleaseRunFixture(2, ({ version, sha, priorSha, worktree, git, runRelease, readCalls }) => {
+      // Pre-existing worktree at the wrong commit fails closed before install or publish.
+      git("worktree", "add", "-q", "--detach", worktree, priorSha);
+      const wrongWt = runRelease("yes\n");
+      expect(wrongWt.status).toBe(1);
+      expect(wrongWt.stderr).toContain(`${worktree} already exists at ${priorSha}, not ${sha}`);
+      expect(readCalls()).toEqual([]);
+      git("worktree", "remove", "--force", worktree);
+
+      // Dirty worktree introduced before publish is caught by guard before any npm publish, tag, or release.
+      const dirtyGuard = runRelease("yes\n", { DIRTY_ON_CHECK_RELEASE: "1" });
+      expect(dirtyGuard.status).toBe(1);
+      expect(dirtyGuard.stderr).toContain("the checkout has changes; publish only the release commit.");
+      expect(dirtyGuard.stderr).toContain("step failed (guard before repo-harness-operator-web publish)");
+      expect(readCalls()).toEqual(["bun install --frozen-lockfile", "bun run check:release"]);
+      expect(git("tag", "-l", `v${version}`)).toBe("");
+      expect(git("ls-remote", "--tags", "origin", `refs/tags/v${version}`)).toBe("");
+    });
+  });
+
+  test("release owner run executes all steps in order when confirmed and reuses a clean worktree (#3821)", () => {
+    withReleaseRunFixture(3, ({ dir, version, sha, git, runRelease, readCalls }) => {
+      const callerNpmrc = join(dir, "caller-npmrc");
+      writeFileSync(callerNpmrc, "//registry.npmjs.org/:_authToken=stub\n");
+      const res = runRelease("yes\n", { npm_config_userconfig: callerNpmrc, EXPECTED_CALLER_NPMRC: callerNpmrc });
+      expect(res.stderr).toContain(`Confirm release of repo-harness-operator-web@${version} and repo-harness@${version} at ${sha}?`);
+      expect(res.status).toBe(0);
+      expect(res.stdout).toContain(`Release GO: repo-harness ${version} at ${sha}`);
+      expect(res.stdout).toContain(`[release-owner] OK: guard.`);
+      expect(res.stdout).toContain(`[release-owner] OK: npm shows repo-harness-operator-web@${version}.`);
+      expect(res.stdout).toContain(`[release-owner] OK: npm shows repo-harness@${version}.`);
+      expect(res.stdout).toContain(`[release-owner] OK: step 3.`);
+      expect(res.stdout).toContain(`[release-owner] OK: step 6. Tag v${version} and its GitHub Release are at ${sha}.`);
+      const callList = readCalls();
+      expect(callList.slice(0, 5)).toEqual([
+        "bun install --frozen-lockfile",
+        "bun run check:release",
+        "npm publish repo-harness-operator-web publish --auth-type=web RELEASE_CONSOLE_PUBLISHED=",
+        `npm publish repo-harness publish --auth-type=web RELEASE_CONSOLE_PUBLISHED=${version}`,
+        `check-release-published ${version} --before-tag`,
+      ]);
+      expect(callList).toHaveLength(6);
+      expect(callList[5]).toContain(`gh release create v${version} --repo owner/repo --verify-tag --title repo-harness ${version} --notes-file `);
+      expect(readFileSync(join(dir, "release-notes.txt"), "utf8")).toContain(`Run step ${version}.`);
+      expect(git("ls-remote", "--tags", "origin", `refs/tags/v${version}^{}`)).toBe(`${sha}\trefs/tags/v${version}^{}`);
+    });
+
+    withReleaseRunFixture(4, ({ version, sha, worktree, git, runRelease, readCalls }) => {
+      git("worktree", "add", "-q", "--detach", worktree, sha);
+      const res = runRelease("yes\n");
+      expect(res.status).toBe(0);
+      expect(res.stdout).toContain(`[release-owner] step: reuse worktree ${worktree} at ${sha}`);
+      expect(readCalls()).toHaveLength(6);
+      expect(git("ls-remote", "--tags", "origin", `refs/tags/v${version}^{}`)).toBe(`${sha}\trefs/tags/v${version}^{}`);
+    });
+  });
+
+  test("release owner run stops immediately on mid-pipeline failure and prints failing step output (#3821)", () => {
+    withReleaseRunFixture(5, ({ version, git, runRelease, readCalls }) => {
+      const failPublish = runRelease("yes\n", { FAIL_STEP: "publish-repo-harness-operator-web" });
+      expect(failPublish.status).toBe(1);
+      expect(failPublish.stderr).toContain("SIMULATED_PUBLISH_FAIL_repo-harness-operator-web");
+      expect(failPublish.stderr).toContain(`step failed (publish repo-harness-operator-web@${version})`);
+      expect(readCalls()).toEqual([
+        "bun install --frozen-lockfile",
+        "bun run check:release",
+        "npm publish repo-harness-operator-web publish --auth-type=web RELEASE_CONSOLE_PUBLISHED=",
+      ]);
+      expect(git("tag", "-l", `v${version}`)).toBe("");
+      expect(git("ls-remote", "--tags", "origin", `refs/tags/v${version}`)).toBe("");
+    });
+
+    withReleaseRunFixture(6, ({ version, git, runRelease, readCalls }) => {
+      const failCheck = runRelease("yes\n", { FAIL_STEP: "check-published" });
+      expect(failCheck.status).toBe(1);
+      expect(failCheck.stderr).toContain("FAIL_CHECK_PUBLISHED_OUTPUT");
+      expect(failCheck.stderr).toContain(`step failed (check published ${version})`);
+      expect(readCalls()).toEqual([
+        "bun install --frozen-lockfile",
+        "bun run check:release",
+        "npm publish repo-harness-operator-web publish --auth-type=web RELEASE_CONSOLE_PUBLISHED=",
+        `npm publish repo-harness publish --auth-type=web RELEASE_CONSOLE_PUBLISHED=${version}`,
+        `check-release-published ${version} --before-tag`,
+      ]);
+      expect(git("tag", "-l", `v${version}`)).toBe("");
+      expect(git("ls-remote", "--tags", "origin", `refs/tags/v${version}`)).toBe("");
+    });
+  });
+
   test("create-project-dirs should create tasks primary files", () => {
     const content = read("scripts/create-project-dirs.sh");
     const sharedLib = read("scripts/lib/project-init-lib.sh");
