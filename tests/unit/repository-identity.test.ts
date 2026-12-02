@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 import { acceptanceReceiptPath } from '../../scripts/acceptance-receipt';
@@ -58,11 +58,91 @@ describe('repository identity', () => {
     expect(resolveRepositoryIdentity(join(base, 'alias'))).toEqual(resolveRepositoryIdentity(linkedA));
   });
 
-  test('the task repository record is built from the same two ids', () => {
-    const { primary, linkedA } = clone();
-    const identity = resolveRepositoryIdentity(linkedA);
+  test('the task repository record agrees with repository identity across primary, subdir, symlink and linked worktrees', () => {
+    const { base, primary, linkedA } = clone();
+    const primarySub = join(primary, 'src/deep');
+    const linkedSub = join(linkedA, 'src/deep');
+    mkdirSync(primarySub, { recursive: true });
+    mkdirSync(linkedSub, { recursive: true });
+    const primaryAlias = join(base, 'primary-alias');
+    const primarySubAlias = join(base, 'primary-sub-alias');
+    const linkedAlias = join(base, 'linked-alias');
+    symlinkSync(primary, primaryAlias);
+    symlinkSync(primarySub, primarySubAlias);
+    symlinkSync(linkedA, linkedAlias);
 
-    expect(taskRepository(linkedA)).toEqual({ repository_id: identity.repositoryId, primary_root: primary, execution_root: identity.worktreeId });
+    const primaryId = resolveRepositoryIdentity(primary);
+    for (const candidate of [primary, primarySub, primaryAlias, primarySubAlias]) {
+      expect(resolveRepositoryIdentity(candidate)).toEqual(primaryId);
+      const repo = taskRepository(candidate);
+      expect(repo).toEqual({ repository_id: primaryId.repositoryId, primary_root: primary, execution_root: primary });
+      expect(repo.primary_root).toBe(repo.execution_root);
+    }
+
+    const linkedId = resolveRepositoryIdentity(linkedA);
+    for (const candidate of [linkedA, linkedSub, linkedAlias]) {
+      expect(resolveRepositoryIdentity(candidate)).toEqual(linkedId);
+      expect(taskRepository(candidate)).toEqual({
+        repository_id: linkedId.repositoryId,
+        primary_root: primary,
+        execution_root: linkedId.worktreeId,
+      });
+    }
+  });
+
+  test('rejects bare repositories and gitdir paths without a worktree', () => {
+    const { base, primary } = clone();
+    const bare = join(base, 'bare.git');
+    git(base, ['init', '-q', '--bare', bare]);
+
+    expect(() => resolveRepositoryIdentity(bare)).toThrow();
+    expect(() => taskRepository(bare)).toThrow();
+    expect(() => resolveRepositoryIdentity(join(primary, '.git'))).toThrow();
+    expect(() => taskRepository(join(primary, '.git'))).toThrow();
+  });
+
+  test.skipIf(process.platform === 'win32')('deduplicates git spawns and fails closed on unavailable primary or malformed rev-parse output', () => {
+    const { base, primary, linkedA } = clone();
+    const writeGit = (name: string, body: string): string => {
+      const bin = join(base, name);
+      writeFileSync(bin, body, { mode: 0o755 });
+      chmodSync(bin, 0o755);
+      return bin;
+    };
+
+    const logPath = join(base, 'git-calls.log');
+    const countingGit = writeGit('counting-git', `#!/bin/sh\nprintf '%s\\t%s\\n' "$PWD" "$*" >> ${JSON.stringify(logPath)}\nexec git "$@"\n`);
+    const readCalls = (): string[] => {
+      const lines = readFileSync(logPath, 'utf8').trim().split('\n').filter(Boolean);
+      writeFileSync(logPath, '');
+      return lines;
+    };
+
+    expect(resolveRepositoryIdentity(primary, countingGit)).toEqual({ repositoryId: join(primary, '.git'), worktreeId: primary });
+    expect(readCalls()).toHaveLength(1);
+
+    expect(taskRepository(primary, countingGit)).toEqual({ repository_id: join(primary, '.git'), primary_root: primary, execution_root: primary });
+    expect(readCalls()).toHaveLength(1);
+
+    expect(taskRepository(linkedA, countingGit)).toEqual({ repository_id: join(primary, '.git'), primary_root: primary, execution_root: linkedA });
+    const linkedCalls = readCalls();
+    // 1 combined rev-parse + 1 worktree list + 2 rev-parse --git-dir (primary and linkedB; execution_root linkedA is skipped)
+    expect(linkedCalls).toHaveLength(4);
+    expect(linkedCalls.filter((line) => line.endsWith('\trev-parse --git-dir') && line.startsWith(`${linkedA}\t`))).toHaveLength(0);
+
+    const missingPrimary = join(base, 'deleted-primary');
+    const unavailablePrimaryGit = writeGit(
+      'unavailable-primary-git',
+      `#!/bin/sh\nif [ "$1" = "worktree" ]; then\n  printf 'worktree %s\\nHEAD 0000000000000000000000000000000000000000\\n\\nworktree %s\\nHEAD 0000000000000000000000000000000000000000\\n' ${JSON.stringify(missingPrimary)} ${JSON.stringify(linkedA)}\n  exit 0\nfi\nexec git "$@"\n`,
+    );
+    expect(() => taskRepository(linkedA, unavailablePrimaryGit)).toThrow('task_agent_primary_root_unavailable');
+
+    const truncatedGit = writeGit('truncated-git', '#!/bin/sh\nprintf ".git\\n"\n');
+    expect(() => resolveRepositoryIdentity(primary, truncatedGit)).toThrow();
+    expect(() => taskRepository(primary, truncatedGit)).toThrow();
+
+    const blankLineGit = writeGit('blank-line-git', '#!/bin/sh\nprintf ".git\\n\\n"\n');
+    expect(() => resolveRepositoryIdentity(primary, blankLineGit)).toThrow('Git worktree top level is empty');
   });
 
   test('the gates directory of an acceptance receipt is the worktree projection', () => {

@@ -28,12 +28,36 @@
  */
 import { sha256Hex } from '../../core/evidence/sha256';
 import { realpathSync } from 'fs';
+import { isAbsolute, resolve } from 'path';
 import { configuredGitBinary, resolveGitCommonDirectory } from './common-directory';
 import { gitExecFileSync } from './runner';
 
 export interface RepositoryIdentity {
   readonly repositoryId: string;
   readonly worktreeId: string;
+}
+
+/** Resolve one Git path output against `cwd` (physical path when relative) and canonicalize symlinks. */
+export function canonicalGitPath(cwd: string, raw: string, label: string): string {
+  const value = raw.trim();
+  if (!value) throw new Error(`${label} is empty for ${cwd}`);
+  return realpathSync(isAbsolute(value) ? value : resolve(realpathSync(cwd), value));
+}
+
+/** Run `git rev-parse` with `args` and return the exact expected number of lines. */
+export function revParseLines(cwd: string, args: readonly string[], expected: number, gitBin = configuredGitBinary()): string[] {
+  const output = gitExecFileSync(['rev-parse', ...args], {
+    cwd,
+    gitBin,
+    encoding: 'utf-8',
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  const lines = output.split(/\r?\n/u);
+  if (lines.at(-1) === '') lines.pop();
+  if (lines.length !== expected) {
+    throw new Error(`Unexpected git rev-parse output for ${cwd}: expected ${expected} lines, got ${lines.length}`);
+  }
+  return lines;
 }
 
 export function resolveRepoIdentity(cwd: string, gitBin = configuredGitBinary()): string {
@@ -46,13 +70,16 @@ export function resolveWorktreeId(cwd: string, gitBin = configuredGitBinary()): 
     gitBin,
     encoding: 'utf-8',
     stdio: ['ignore', 'pipe', 'ignore'],
-  }).trim();
-  if (!topLevel) throw new Error(`Git worktree top level is empty for ${cwd}`);
-  return realpathSync(topLevel);
+  });
+  return canonicalGitPath(cwd, topLevel, 'Git worktree top level');
 }
 
 export function resolveRepositoryIdentity(cwd: string, gitBin = configuredGitBinary()): RepositoryIdentity {
-  return { repositoryId: resolveRepoIdentity(cwd, gitBin), worktreeId: resolveWorktreeId(cwd, gitBin) };
+  const [commonRaw, topLevelRaw] = revParseLines(cwd, ['--git-common-dir', '--show-toplevel'], 2, gitBin);
+  return {
+    repositoryId: canonicalGitPath(cwd, commonRaw!, 'Git common directory'),
+    worktreeId: canonicalGitPath(cwd, topLevelRaw!, 'Git worktree top level'),
+  };
 }
 
 export function worktreeTrashPrefix(repositoryId: string): string {

@@ -9,7 +9,7 @@ import { sha256Prefixed } from '../../core/evidence/sha256';
 import type { JsonValue } from '../../core/evidence/types';
 import { createReviewAdmission, validateReviewAdmission, reviewCampaignKey, bindReviewAdmission, type ReviewAdmission, type ReviewAdmissionInput, type ReviewAuthorityInput } from '../../core/review/authority-context';
 import { taskRepository } from '../git/task-repository';
-import { gatesDirectoryName, resolveRepositoryIdentity } from '../git/repository-identity';
+import { gatesDirectoryName } from '../git/repository-identity';
 import { withExclusiveDirectoryLock } from '../locking/exclusive-directory-lock';
 import { createFileExclusiveDurably, publishFileByRename, syncDirectoryDurably } from '../atomic-append';
 import { assertObservationPath, currentReadonlyObservation, rejectObservation, observationReadFileSync } from '../readonly-observation';
@@ -34,12 +34,12 @@ function safeStat(path: string, directory: boolean): void {
     || !directory && stat.nlink !== 1) fail('unsafe_authority');
 }
 function location(input: StoreInput, identity: CampaignIdentity, create: boolean) {
-  const repository = resolveRepositoryIdentity(input.repoRoot);
+  const repository = taskRepository(input.repoRoot);
   const home = realpathSync(input.authorityHome ?? osAccountHome());
   const state = join(home, '.repo-harness');
   safeStat(home, true);
-  if (inside(repository.worktreeId, state) || inside(repository.repositoryId, state) || inside(taskRepository(input.repoRoot).primary_root, state)) fail('authority_inside_candidate');
-  const parts = ['.repo-harness', 'gates', gatesDirectoryName(repository.worktreeId), 'review-admissions', reviewCampaignKey(identity).slice(7)];
+  if (inside(repository.execution_root, state) || inside(repository.repository_id, state) || inside(repository.primary_root, state)) fail('authority_inside_candidate');
+  const parts = ['.repo-harness', 'gates', gatesDirectoryName(repository.execution_root), 'review-admissions', reviewCampaignKey(identity).slice(7)];
   let path = home;
   for (const part of parts) {
     path = join(path, part);
@@ -50,7 +50,7 @@ function location(input: StoreInput, identity: CampaignIdentity, create: boolean
     }
     safeStat(path, true);
   }
-  return { root: repository.worktreeId, directory: path, active: join(path, 'active.json') };
+  return { root: repository.execution_root, directory: path, active: join(path, 'active.json') };
 }
 function readProtected(path: string): Buffer {
   safeStat(path, false);
