@@ -123,7 +123,7 @@ describe("SessionStart host envelope", () => {
     } finally { f.cleanup(); }
   });
 
-  test("a cleared, compacted or new Claude reset seat session writes the new-session signal; another source writes nothing (#1972, #2625)", () => {
+  test("a cleared or new Claude reset seat session writes the new-session signal; resume and compact write nothing (#1972, #2625, #3797)", () => {
     const f = fixture("session-seat-signal");
     const bin = join(f.home, "bin");
     mkdirSync(bin, { recursive: true });
@@ -145,7 +145,7 @@ describe("SessionStart host envelope", () => {
       // The record holds the launch model of the seat env (#2633).
       expect(JSON.parse(readFileSync(signal, "utf8"))).toEqual({ session_id: "s-1", transcript_path: "/x/new.jsonl", source: "clear", started_at: now.toISOString(), model: "fable", effort: "high", host: "claude" });
       start("compact");
-      expect(JSON.parse(readFileSync(signal, "utf8")).source).toBe("compact");
+      expect(JSON.parse(readFileSync(signal, "utf8")).source).toBe("clear");
       expect(start("startup").diagnostics ?? "").toBe("");
       expect(JSON.parse(readFileSync(signal, "utf8")).source).toBe("startup");
       // A seat directory that is a regular file: one diagnostic line, and the context does not change.

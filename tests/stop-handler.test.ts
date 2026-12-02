@@ -208,11 +208,14 @@ describe('Stop seat reset (#1972)', () => {
     expect(stop(true)).toEqual({ exitCode: 0, stdout: '', stderr: '' });
     // A later turn of the same segment does not ask again, so the first handoff stays newer than the request.
     expect(stop(false)).toEqual({ exitCode: 0, stdout: '', stderr: '' });
-    // A host compact record newer than the request starts a new segment of the same transcript, so the next Stop asks again.
-    const session = (startedAt: string) => writeFileSync(join(dir, 'session.json'), JSON.stringify({ session_id: 's', transcript_path: transcript, source: 'compact', started_at: startedAt }));
-    session(new Date(now.getTime() - 1).toISOString());
+    // Only startup and clear open a new segment; a newer host compact record is ignored (#3797).
+    const session = (startedAt: string, source: 'clear' | 'compact' = 'clear') =>
+      writeFileSync(join(dir, 'session.json'), JSON.stringify({ session_id: 's', transcript_path: transcript, source, started_at: startedAt }));
+    session(new Date(now.getTime() + 1).toISOString(), 'compact');
     expect(stop(false)).toEqual({ exitCode: 0, stdout: '', stderr: '' });
-    session(new Date(now.getTime() + 1).toISOString());
+    session(new Date(now.getTime() - 1).toISOString(), 'clear');
+    expect(stop(false)).toEqual({ exitCode: 0, stdout: '', stderr: '' });
+    session(new Date(now.getTime() + 1).toISOString(), 'clear');
     expect(stop(false).exitCode).toBe(2);
     // An older request with action: "compact", no action, or non-object JSON fails the request validator, so it is not open.
     rmSync(join(dir, 'session.json'));
