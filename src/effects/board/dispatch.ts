@@ -213,7 +213,7 @@ export async function runDispatch(input: DispatchInput): Promise<DispatchResultV
   const quota = seatAccountQuotas((await readQuotaReport(env, seats.routing.exhausted_at_or_above_used)).accounts, seats.routing);
   const plan = planDispatch({ parent,
     terminals: terminals.terminals.map(({ state, status, labels }) => ({ state, status, labels })),
-    seats, quota, earlyStart: input.earlyStart,
+    seats, overrides, quota, earlyStart: input.earlyStart,
     readIssueThread: (repository, number) => readIssueComments(input, repository, number),
     modelBlock: (id, seat) => disabledAgySeat(seat, enabled_runtimes)
       ?? (isWorkerSeat(id) && seat.runtime === 'agy' && !seat.tools.includes('edit')

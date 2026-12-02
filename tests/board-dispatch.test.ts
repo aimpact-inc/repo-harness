@@ -624,7 +624,7 @@ ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high'] }, { id: 'gemini-4-
       TMPDIR: home,
       OAR_ANTIGRAVITY_BIN: agy,
     };
-    const ghRunner = (args: readonly string[]) => {
+    const ghRunnerFor = (routeLabel: string) => (args: readonly string[]) => {
       if (args.includes('repos/{owner}/{repo}')) return { status: 0, stdout: JSON.stringify({ id: 1 }), stderr: '' };
       return {
         status: 0,
@@ -656,7 +656,7 @@ ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high'] }, { id: 'gemini-4-
                     title: 'issue 1',
                     url: 'https://github.com/o/r/issues/1',
                     state: 'OPEN',
-                    labels: { pageInfo: { hasNextPage: false }, nodes: [{ name: 'route:simple_deep' }] },
+                    labels: { pageInfo: { hasNextPage: false }, nodes: [{ name: routeLabel }] },
                     milestone: null,
                     comments: { pageInfo: { hasPreviousPage: false }, nodes: [] },
                     blockedBy: { pageInfo: { hasNextPage: false }, nodes: [] },
@@ -682,7 +682,7 @@ ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high'] }, { id: 'gemini-4-
       launch: async () => ({ argv: ['agy'], tab: '#100', runtime: 'agy' as const }),
       dry_run: true,
       bundle: null,
-      gh_runner: ghRunner,
+      gh_runner: ghRunnerFor('route:simple_deep'),
       env,
     };
 
@@ -691,10 +691,9 @@ ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high'] }, { id: 'gemini-4-
       ...NATIVE_SEATS_PRESET,
       routing: { ...NATIVE_SEATS_PRESET.routing, simple_deep: ['worker-neon'] as const },
     };
-    writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({
-      agents: { enabled: ['antigravity', 'claude', 'codex'], uses: { docs: [], review: [] }, default_docs: null },
-      seats: nativeOnly,
-    }));
+    const agents = { enabled: ['antigravity', 'claude', 'codex'], uses: { docs: [], review: [] }, default_docs: null };
+    const configPath = join(home, '.repo-harness', 'config.json');
+    writeFileSync(configPath, JSON.stringify({ agents, seats: nativeOnly }));
     const writable = await runDispatch(baseInput);
     expect(writable.plan.decisions[0]).toMatchObject({ action: 'dispatch', issue: 1, seat: 'worker-neon', route_class: 'simple_deep' });
 
@@ -720,16 +719,29 @@ ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high'] }, { id: 'gemini-4-
       ...nativeOnly,
       'worker-neon': { ...nativeOnly['worker-neon'], tools: ['net', 'read', 'shell'] as const },
     };
-    writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({
-      agents: { enabled: ['antigravity', 'claude', 'codex'], uses: { docs: [], review: [] }, default_docs: null },
-      seats: readonlyLegacy,
-    }));
+    writeFileSync(configPath, JSON.stringify({ agents, seats: readonlyLegacy }));
     const skipped = await runDispatch(baseInput);
     expect(skipped.plan.decisions[0]).toMatchObject({
       action: 'skip',
       issue: 1,
       reason: 'no_route',
       detail: expect.stringContaining('worker-neon is configured read-only (missing edit)'),
+    });
+
+    writeFileSync(configPath, JSON.stringify({
+      agents,
+      seats: { ...nativeOnly, routing: { ...nativeOnly.routing, frontend: ['worker-neon'] } },
+      seat_overrides: {
+        'worker-neon': {
+          runtime: 'agy', model: 'gemini-4-hydrogen-high', effort: null,
+          authorized_at: '2026-11-27T15:30:00.000Z', instruction: 'Owner authorized Hydrogen for frontend',
+        },
+      },
+    }));
+    const overridden = await runDispatch({ ...baseInput, gh_runner: ghRunnerFor('route:frontend') });
+    expect(overridden.plan.decisions[0]).toMatchObject({
+      action: 'dispatch', issue: 1, seat: 'worker-neon', route_class: 'frontend',
+      route_line: expect.stringContaining('agy gemini-4-hydrogen-high; owner override'),
     });
   } finally {
     rmSync(home, { recursive: true, force: true });
