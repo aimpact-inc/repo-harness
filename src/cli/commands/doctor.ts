@@ -47,6 +47,7 @@ import { SEAT_IDS, seatRequiresEnabledHost } from '../../core/board/seats-settin
 import { MAGPIE_BASE_URL, MAGPIE_PORT, MAGPIE_PROVIDER } from '../../effects/review/magpie-endpoint';
 import { checkAntigravityGlobalRules, checkAntigravityHooks, checkAntigravitySkills } from '../installer/targets/antigravity';
 import { advisorTimerLogPath, type AdvisorTimerLogRecordV1 } from '../../effects/board/advisor-timer';
+import { ADVISOR_STALL_THRESHOLD, isAdvisorStallSkipReason } from '../../core/board/autopilot-tick-delivery';
 import { isRecord } from '../../core/evidence/is-record';
 
 const TRUST_STATE_LINE = /^\[hooks\.state\."[^"]+\/\.codex\/hooks\.json:/;
@@ -726,8 +727,6 @@ export function checkMagpie(port = MAGPIE_PORT): DoctorCheckResult {
   return { ...result, status: 'warn', detail: `${detail}. See ${guide}.` };
 }
 
-const ADVISOR_TIMER_STALL_REASONS = new Set(['advisor_in_reset', 'advisor_busy', 'advisor_status_unknown']);
-const ADVISOR_TIMER_STALL_THRESHOLD = 2;
 const ADVISOR_TIMER_LOG_REPOSITORY = /The advisor timer of repository ([1-9][0-9]*) is live\b/u;
 
 export interface AdvisorTimerStallSummary {
@@ -764,12 +763,12 @@ export function checkAdvisorTimerLogStall(
     }
     if (!isRecord(parsed)) break;
     const record = parsed as Partial<AdvisorTimerLogRecordV1>;
-    if (record.outcome !== 'skipped' || typeof record.reason !== 'string' || !ADVISOR_TIMER_STALL_REASONS.has(record.reason)) {
+    if (record.outcome !== 'skipped' || typeof record.reason !== 'string' || !isAdvisorStallSkipReason(record.reason)) {
       break;
     }
     reasons.push(record.reason);
   }
-  if (reasons.length < ADVISOR_TIMER_STALL_THRESHOLD) return null;
+  if (reasons.length < ADVISOR_STALL_THRESHOLD) return null;
   return {
     consecutiveSkips: reasons.length,
     reasons: reasons.reverse(),
