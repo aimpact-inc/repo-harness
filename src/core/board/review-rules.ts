@@ -188,7 +188,7 @@ export function gatekeeperReview(read: BoardPullRequestReadV1, carry = true): Bo
 const otherFamily = (family: string | null, than: string | null): boolean => family !== null && family !== than;
 
 /**
- * The round-1 PASS rows that count for the head under the High rule (#3187): in a fix round only the seat that returned FAIL reviews
+ * The round-1 PASS rows that count for the head under the ordinary High and Medium rules (#3187, #3827): in a fix round only the seat that returned FAIL reviews
  * again. Only claimed rows (`claimedRows`) take part, so publication order and unclaimed rows change nothing. The carry needs one
  * round-1 subject with a claimed PASS of one model family and a claimed FAIL of another family and claim. The PASS carries only to the
  * fix head: the one subject of the failing family's claimed round-2 rows, or the head while that family has no round-2 row. It never reaches a later head, and
@@ -247,8 +247,8 @@ export function acceptance(read: BoardPullRequestReadV1, check: BoardRequiredChe
   if (!failed && passes.length > 0) {
     // An older comment outside the read can hold a FAIL on the head.
     if (read.comments.truncated) return { status: 'unknown', reason: 'comments_truncated', evidence_url: null };
-    if (rule === 'none' || (rule === 'medium' ? mediumRuleMet(read, head)
-      : highRuleMet(read, rule === 'high' ? [...head, ...carriedPasses(read)] : head))) {
+    const rows = rule === 'high' || rule === 'medium' ? [...head, ...carriedPasses(read)] : head;
+    if (rule === 'none' || (rule === 'medium' ? mediumRuleMet(read, rows) : highRuleMet(read, rows))) {
       const newest = passes.reduce((latest, record) => (record.created_at >= latest.created_at ? record : latest));
       return { status: 'accepted', via: 'record', accepted_at: newest.created_at, evidence_url: newest.url };
     }
@@ -264,10 +264,13 @@ export function acceptance(read: BoardPullRequestReadV1, check: BoardRequiredChe
 
 type ReviewRule = 'high' | 'medium' | 'none' | 'dual' | 'verified_low';
 
-/** Auto-pilot requires both PASS rows on the current head. The ordinary High rule permits a round-1 carry. */
+/** Auto-pilot keeps the ordinary Medium rule (one different-family review and round-1 carry) and verified Low skip; High and unknown tiers require dual current-head sign-off. */
 export function reviewRule(read: Pick<BoardPullRequestReadV1, 'state'>, tier: BoardTier | null, autopilot?: AutopilotMergeGateV1): ReviewRule {
   if (read.state !== 'open') return 'none';
-  if (autopilot !== undefined) return tier === 'low' && autopilot.low_tier_skip ? 'verified_low' : 'dual';
+  if (autopilot !== undefined) {
+    if (tier === 'medium') return 'medium';
+    return tier === 'low' && autopilot.low_tier_skip ? 'verified_low' : 'dual';
+  }
   if (tier === null || tier === 'high') return 'high';
   return tier === 'medium' ? 'medium' : 'none';
 }

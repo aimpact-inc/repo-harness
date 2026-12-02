@@ -73,9 +73,19 @@ test('a Medium head prefers the gatekeeper unless the writer shares its family; 
   expect(medium('deepseek')[0]).toMatchObject({ action: 'start', seats: [{ seat: 'gatekeeper' }] });
   expect(medium('openai')[0]).toMatchObject({ action: 'start', seats: [{ seat: 'reviewer' }] });
   expect(label(medium(null))).toEqual(['1:writer_family_unknown']);
-  const pull = pr(1, { tier: 'medium', writer_family: 'anthropic', second_review: 'pending' });
-  const active = { ...board([pull]), autopilot: { low_tier_skip: true } };
-  expect(seatsOf(planReview({ board: active, comments: new Map([[1, page()]]), gatekeeper: GATEKEEPER })[0])).toEqual(['gatekeeper', 'reviewer']);
+  const autopilot = { low_tier_skip: true };
+  const mediumAuto = (writer_family: BoardPullRequestV1['writer_family'], comments = page(), head = SHA) =>
+    planReview({ board: { ...board([pr(1, { tier: 'medium', writer_family, head_sha: head })]), autopilot }, comments: new Map([[1, comments]]), gatekeeper: GATEKEEPER });
+  expect(mediumAuto('anthropic')[0]).toMatchObject({ action: 'start', tier: 'medium', round: 1, seats: [{ seat: 'gatekeeper', delta_from: null }] });
+  expect(mediumAuto('openai')[0]).toMatchObject({ action: 'start', tier: 'medium', round: 1, seats: [{ seat: 'reviewer', delta_from: null }] });
+  // Medium fix and conflict heads under auto-pilot start one cross-family seat with delta_from on the earlier reviewed head.
+  expect(mediumAuto('anthropic', page(marker(OLD), record(OLD, undefined, 'FAIL', 'gatekeeper')))[0])
+    .toMatchObject({ action: 'start', tier: 'medium', round: 2, seats: [{ seat: 'gatekeeper', delta_from: OLD }] });
+  expect(mediumAuto('anthropic', page(marker(OLD), record(OLD, undefined, 'PASS', 'gatekeeper')))[0])
+    .toMatchObject({ action: 'start', tier: 'medium', round: 2, seats: [{ seat: 'gatekeeper', delta_from: OLD }] });
+  // High and unknown tiers under auto-pilot keep dual seats.
+  expect(seatsOf(planReview({ board: { ...board([pr(1, { tier: 'high', writer_family: 'anthropic', second_review: 'pending' })]), autopilot }, comments: new Map([[1, page()]]), gatekeeper: GATEKEEPER })[0])).toEqual(['gatekeeper', 'reviewer']);
+  expect(seatsOf(planReview({ board: { ...board([pr(1, { tier: null, writer_family: 'anthropic', second_review: 'pending' })]), autopilot }, comments: new Map([[1, page()]]), gatekeeper: GATEKEEPER })[0])).toEqual(['gatekeeper', 'reviewer']);
 });
 
 test('a pull request that links a plan-held issue is skipped; the others still start', () => {
@@ -489,12 +499,12 @@ test('a round-1 PASS carries only to the fix head of the claimed FAIL, in either
   const LATER = 'd'.repeat(40);
   // `custom` is a Pi seat on a user-set model id with no known family (#3250).
   const models = { pi: 'magpie/codex/gpt-6.1-sol', claude: 'claude-opus-5-5', agy: 'gemini-4-hydrogen-high', custom: 'acme/mystery-1' } as const;
-  type Row = readonly [harness: keyof typeof models, subject: string, round: number, verdict: 'PASS' | 'FAIL', claimed?: boolean];
+  type Row = readonly [harness: keyof typeof models, subject: string, round: number, verdict: 'PASS' | 'FAIL', claimed?: boolean, relation?: ReviewPublishReceipt['model_relation']];
   const read = (head: string, rows: readonly Row[]) => {
-    const comments = rows.flatMap(([harness, subject, round, verdict, claimed = true], at) => {
+    const comments = rows.flatMap(([harness, subject, round, verdict, claimed = true, model_relation = 'different-family'], at) => {
       const seat = harness === 'claude' ? 'reviewer' : 'gatekeeper';
       const receipt: ReviewPublishReceipt = { protocol: 3, kind: 'repo-harness-review-publish-receipt', confirmed_fixed: [], round, subject_sha: subject, risk_tier: 'high',
-        reviewer: { harness: harness === 'custom' ? 'pi' : harness, actual_model: models[harness] }, verdict, model_relation: 'different-family', summary: 'Reviewed.', findings: [] };
+        reviewer: { harness: harness === 'custom' ? 'pi' : harness, actual_model: models[harness] }, verdict, model_relation, summary: 'Reviewed.', findings: [] };
       const claimUrl = `https://github.com/example/repo/pull/1#issuecomment-${100 + at}`;
       const made = (body: string, url: string, minute: number): BoardCommentV1 => ({ url, created_at: `2026-11-18T10:${String(minute).padStart(2, '0')}:00Z`, author_association: 'OWNER', body });
       return [
@@ -527,7 +537,20 @@ test('a round-1 PASS carries only to the fix head of the claimed FAIL, in either
   expect(view(FIX, [...failThenPass, ['claude', FIX, 2, 'PASS']])).toEqual(['pass', 'recorded', 'accepted']);
   const fixed = read(FIX, [...failThenPass, ['claude', FIX, 2, 'PASS']]);
   const dual = reviewRule(fixed, 'high', { low_tier_skip: true });
+  expect(dual).toBe('dual');
   expect(acceptance(fixed, { status: 'pending', contexts: [] }, ['high'], dual).status).toBe('not_accepted');
+  const highCarryPending = read(FIX, passThenFail);
+  const highDualPr = pr(1, { head_sha: FIX, tier: 'high', writer_family: 'anthropic', gatekeeper_review: gatekeeperReview(highCarryPending, false), second_review: secondReview(highCarryPending, 'high', { low_tier_skip: true }) });
+  expect(seatsOf(planReview({ board: { ...board([highDualPr]), autopilot: { low_tier_skip: true } }, comments: new Map([[1, highCarryPending.comments]]), gatekeeper: GATEKEEPER })[0])).toEqual(['gatekeeper', 'reviewer']);
+  // Under auto-pilot, Medium keeps rule 'medium' and preserves round-1 carry across the fix head; Low keeps exact Low behavior.
+  const mediumFixed = read(FIX, [['claude', OLD, 1, 'FAIL', true, 'same-family'], ['pi', OLD, 1, 'PASS', true, 'different-family'], ['claude', FIX, 2, 'PASS', true, 'same-family']]);
+  const mediumRule = reviewRule(mediumFixed, 'medium', { low_tier_skip: true });
+  expect(mediumRule).toBe('medium');
+  expect(secondReview(mediumFixed, 'medium', { low_tier_skip: true })).toBe('not_required');
+  expect(gatekeeperReview(mediumFixed, mediumRule !== 'dual')).toBe('pass');
+  expect(acceptance(mediumFixed, { status: 'pending', contexts: [] }, ['medium'], mediumRule).status).toBe('accepted');
+  expect(reviewRule(fixed, 'low', { low_tier_skip: true })).toBe('verified_low');
+  expect(reviewRule(fixed, 'low', { low_tier_skip: false })).toBe('dual');
   // A later head after round 2 gets no carry: both seats review it.
   expect(view(LATER, [...passThenFail, ['claude', FIX, 2, 'PASS']])).toEqual(['none', 'pending', 'not_accepted']);
   // Unclaimed rows carry nothing.

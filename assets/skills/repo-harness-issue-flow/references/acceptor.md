@@ -107,6 +107,14 @@ PR changes.
    records `Model relation: different-family`, and no `FAIL` row. A
    `same-family` or `unknown` row does not count for Medium.
 
+   **Auto-pilot.** When local auto-pilot is on (`orchestrator.md` §9.4), a
+   Medium head keeps this ordinary Medium rule (one cross-family seat, delta
+   check only on a fix or conflict head, and carried round-1 `PASS` rows).
+   A High or unknown-tier head requires two distinct claimed `PASS` rows on
+   the current head (at least one `different-family`), with no round-1
+   carry. A Low head uses the verified accept-seat skip when `low_tier_skip`
+   is on, or dual current-head sign-off when `low_tier_skip` is off.
+
    The full-review packet groups findings by bug family. List every sibling
    case in one finding. The High second review packet limits the reviewer
    to I1 and I2 defects and defects on a configured I3 path.

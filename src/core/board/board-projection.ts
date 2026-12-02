@@ -153,7 +153,7 @@ function projectBoardPullRequest(
     merge_readiness_observed_at: readiness?.observed_at ?? null,
     tier,
     second_review: second,
-    gatekeeper_review: gatekeeperReview(read, autopilot === undefined),
+    gatekeeper_review: gatekeeperReview(read, rule !== 'dual'),
     ...writerAttribution(read, closes, refs, input.parent),
     merge_hold: readMergeHold(prComments, false, read.head_sha),
     ...(notes === null ? {} : { autopilot_merge: Object.freeze({ required_park: requiredPark, rollback: notes.rollback }) }),

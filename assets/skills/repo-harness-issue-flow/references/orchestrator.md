@@ -1023,14 +1023,19 @@ non-blocking parking rules.
   and merge execute batch-parent units once attached. Never call
   `rh publication merge` directly to skip the auto-pilot merge bar. When
   `publication.acceptance_merge` is `on`, `rh board merge` enforces:
-  - Medium and High PRs require two distinct claimed `PASS` acceptance rows
-    on the current head, including at least one
+  - Medium PRs keep the ordinary Medium rule (`acceptor.md` §2.2): one
+    claimed `PASS` acceptance row recorded `Model relation: different-family`
+    (including a carried round-1 `PASS` on a fix head), with a delta check
+    only on a fix or conflict head and no `FAIL` row.
+  - High and unknown-tier PRs require two distinct claimed `PASS` acceptance
+    rows on the current head, including at least one
     `Model relation: different-family` row. Round-1 carry does not satisfy
-    auto-pilot dual sign-off.
+    auto-pilot dual sign-off for High or unknown tiers.
   - Low PRs keep the verified accept-seat skip when `low_tier_skip` is on
     (default): `Required / CI` passed on the head and the PR body records
     executed verification commands with passing outcomes, with no
-    acceptance record needed.
+    acceptance record needed (when `low_tier_skip` is off, dual sign-off
+    applies).
   - Every PR also requires `Required / CI` `SUCCESS` on the head, a
     `Rollback:` instruction in the PR body, zero unresolved human review
     threads, and answered review-bot comments.

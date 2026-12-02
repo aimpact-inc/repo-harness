@@ -1132,10 +1132,62 @@ test('parked dependency of an earlier unit lets an independent PR merge', () => 
   });
 });
 
-test('auto-pilot requires two distinct current-head claims for a Medium merge', () => {
+test('auto-pilot accepts Medium on one claimed cross-family PASS (with round-1 carry) while High requires two current-head claims', () => {
   expect(mergeReason()).toBe('eligible');
-  expect(mergeReason({}, AUTOPILOT_ON)).toBe('not_accepted');
-  expect(mergeReason({ pulls: secondPass }, AUTOPILOT_ON)).toBe('eligible');
+  expect(mergeReason({}, AUTOPILOT_ON)).toBe('eligible');
+  const setTier = (tierLabel: 'tier:medium' | 'tier:high') => (data: Json) => {
+    const labels = issueNode(data, 1475).labels.nodes;
+    labels[labels.length - 1] = { name: tierLabel };
+  };
+  const highParent = setTier('tier:high');
+  expect(mergeReason({ parent: highParent }, AUTOPILOT_ON)).toBe('not_accepted');
+  expect(mergeReason({ parent: highParent, pulls: secondPass }, AUTOPILOT_ON)).toBe('eligible');
+
+  // Round-1 carry across a fix head: Medium accepts with auto-pilot on, while High still requires both rows on the current head.
+  const OLD = 'e'.repeat(40);
+  const carryFix = (tierLabel: 'tier:medium' | 'tier:high') => ({
+    parent: setTier(tierLabel),
+    pulls: (data: Json) => {
+      const { pr1491 } = data.repository;
+      const fixSha = pr1491.headRefOid as string;
+      const gkPass: ReviewPublishReceipt = {
+        protocol: 3, kind: 'repo-harness-review-publish-receipt', confirmed_fixed: [], round: 1,
+        subject_sha: OLD, risk_tier: 'high', reviewer: { harness: 'codex', actual_model: 'gpt-6.2-sol' },
+        verdict: 'PASS', model_relation: 'different-family', summary: 'Gatekeeper passed.', findings: [],
+      };
+      const rvFail: ReviewPublishReceipt = {
+        protocol: 3, kind: 'repo-harness-review-publish-receipt', confirmed_fixed: [], round: 1,
+        subject_sha: OLD, risk_tier: 'high', reviewer: { harness: 'claude', actual_model: 'claude-opus-5-5' },
+        verdict: 'FAIL', model_relation: 'same-family', summary: 'Reviewer failed.',
+        findings: [{ id: 'R1-1', severity: 'P1', path: 'src/a.ts', line: 1, trigger: 'Run it.', evidence: 'Broken.', fix: 'Fix it.' }],
+      };
+      const rvFixPass: ReviewPublishReceipt = {
+        protocol: 3, kind: 'repo-harness-review-publish-receipt', confirmed_fixed: [], round: 2,
+        subject_sha: fixSha, risk_tier: tierLabel === 'tier:medium' ? 'medium' : 'high',
+        reviewer: { harness: 'claude', actual_model: 'claude-opus-5-5' },
+        verdict: 'PASS', model_relation: 'same-family', summary: 'Fixed.', findings: [],
+      };
+      const claimUrl = (at: string) => `https://github.com/Ancienttwo/repo-harness/pull/1491#issuecomment-${Date.parse(at)}`;
+      pr1491.comments.nodes = [
+        comment(renderAcceptanceClaim(gkPass, undefined, 'gatekeeper'), '2026-11-02T20:00:00Z'),
+        comment(renderAcceptanceRecord(gkPass, claimUrl('2026-11-02T20:00:00Z'), undefined, 'gatekeeper'), '2026-11-02T20:01:00Z'),
+        comment(renderAcceptanceClaim(rvFail, undefined, 'reviewer'), '2026-11-02T20:02:00Z'),
+        comment(renderAcceptanceRecord(rvFail, claimUrl('2026-11-02T20:02:00Z'), undefined, 'reviewer'), '2026-11-02T20:03:00Z'),
+        comment(renderAcceptanceClaim(rvFixPass, undefined, 'reviewer'), '2026-11-02T20:04:00Z'),
+        comment(renderAcceptanceRecord(rvFixPass, claimUrl('2026-11-02T20:04:00Z'), undefined, 'reviewer'), '2026-11-02T20:05:00Z'),
+      ];
+    },
+  });
+  const mediumBoard = replay(mergeReplay(carryFix('tier:medium'), AUTOPILOT_ON));
+  expect(mediumBoard.pull_requests.find(pr => pr.number === 1491)).toMatchObject({
+    tier: 'medium',
+    second_review: 'not_required',
+    gatekeeper_review: 'pass',
+    acceptance: { status: 'accepted', via: 'record' },
+  });
+  expect(boardMergeDecisions(mediumBoard).find(entry => entry.pr === 1491)).toEqual({ pr: 1491, eligible: true });
+  expect(mergeReason(carryFix('tier:high'), {})).toBe('eligible');
+  expect(mergeReason(carryFix('tier:high'), AUTOPILOT_ON)).toBe('not_accepted');
 });
 
 test('auto-pilot Low skip requires verification in the PR body and the active skip setting', () => {

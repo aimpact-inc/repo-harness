@@ -293,7 +293,7 @@ export function planReview(input: ReviewInputV1): readonly ReviewDecisionV1[] {
     if (pr.required_check.status !== 'success') return skip('ci_not_green', requiredCheckDetail(pr.required_check));
     if (pr.acceptance.status === 'accepted') return skip('accepted', `an acceptance covers ${pr.head_sha}`);
     if (pr.acceptance.status === 'unknown') return skip('acceptance_unknown', pr.acceptance.reason);
-    // Dual sign-off uses both seats. Unknown tiers also take the High route.
+    // Dual sign-off uses both seats for High/unknown tiers (and Low without skip); Medium keeps its single cross-family seat.
     const rule = reviewRule(pr, pr.tier, board.autopilot);
     const tier = rule === 'dual' ? 'high' : pr.tier ?? 'high';
     if (tier === 'low') return skip('accepted', 'a Low pull request takes no review seat');
