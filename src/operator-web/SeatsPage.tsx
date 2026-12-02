@@ -5,7 +5,7 @@ import { SEAT_OVERRIDE_INSTRUCTION_MAX_LENGTH, type SeatRouteOverrideV1 } from '
 import { effectiveSeatConfig, seatAccount, seatAccountQuotas, seatOnCredits } from '../core/board/seat-routing';
 import { EXHAUSTED_AT_OR_ABOVE_USED_RANGE } from '../core/board/quota';
 import { agySeatLimits, buildSeatLaunch, type SeatLimitLevel } from '../core/board/seat-launch';
-import { CODEX_CREDIT_MODES, MODEL_FAMILY_LABELS, PI_SUB_AGENT_DEFAULTS, SEAT_IDS, SEAT_SCAFFOLD_SUB_AGENTS, SEAT_TOOLS, decodeSeatsSettingsRequest, isClaudeOrNeonSeat, isCouncilSeat, isFrontendSeatModel, isOptionalSeat, isRetiredSeatModel, isReviewSeat, isSeatScaffoldSubAgent, neonDeepSeatStarter, piSubAgentModel, retiredSeatModelField, seatHostId, seatRequiresEnabledHost, type OptionalSeatId, type RoutingClass, type SeatConfigV1, type SeatId, type SeatRuntime, type SeatsConfigV1, type SeatsSettingsV1 } from '../core/board/seats-settings';
+import { CODEX_CREDIT_MODES, MODEL_FAMILY_LABELS, PI_SUB_AGENT_DEFAULTS, SEAT_IDS, SEAT_SCAFFOLD_SUB_AGENTS, SEAT_TOOLS, decodeSeatsSettingsRequest, frontendSeatModelFamily, isClaudeOrNeonSeat, isCouncilSeat, isOptionalSeat, isRetiredSeatModel, isReviewSeat, isSeatScaffoldSubAgent, neonDeepSeatStarter, piSubAgentModel, retiredSeatModelField, seatHostId, seatRequiresEnabledHost, type OptionalSeatId, type RoutingClass, type SeatConfigV1, type SeatId, type SeatRuntime, type SeatsConfigV1, type SeatsSettingsV1 } from '../core/board/seats-settings';
 import type { SetupSnapshotV2 } from '../core/setup/types';
 import { useModalFocus } from './Drawer';
 import type { OperatorTranslate } from './i18n';
@@ -33,10 +33,13 @@ export const ARGV: Readonly<Record<FormSeatId, string>> = {
   advisor: 'rh seats argv advisor --repository-id <repository-id>',
   worker: 'rh seats argv worker --repository-id <repository-id> --parent <n> --issue <n>',
 };
-function launchOf(seat: SeatId): string {
+function launchOf(seat: SeatId, runtime: SeatRuntime): string {
   if (seat === 'orchestrator') return `herdr-app do tab.new --name "$(${ARGV.orchestrator} --json | jq -r .tab)" --space <id> --folder <repo> --argv "$(${ARGV.orchestrator})"`;
   if (seat === 'advisor') return `herdr-app do pane.split --direction right --pane <orchestrator-pane> --argv "$(${ARGV.advisor})"`;
   if (isCouncilSeat(seat)) return 'rh seats council --issue <n> --members fable,carbon';
+  const reviewCommand = 'rh board review --parent <n> --pr <n> --space <id>';
+  if (seat === 'gatekeeper-light') return `${reviewCommand} --gatekeeper-light`;
+  if (runtime === 'agy' && isReviewSeat(seat) && seat !== 'gatekeeper-fallback') return reviewCommand;
   // The fallback launches as the effective gatekeeper, so its card shows the gatekeeper command.
   const argv = isReviewSeat(seat)
     ? `rh seats argv ${seat === 'gatekeeper-fallback' ? 'gatekeeper' : seat} --repository-id <repository-id> --pr <n>`
@@ -358,7 +361,7 @@ function SeatCard({ seat, form, agents, settings, setup, quota, locked, overridd
 
       <div className="flex flex-col gap-2 border-t border-kumo-hairline px-4 py-4 sm:px-5" data-seat-launch>
         <span className="text-sm font-medium text-kumo-strong">{t('seats.launch.title')}</span>
-        <CommandLine command={launchOf(seat)} t={t} />
+        <CommandLine command={launchOf(seat, draft.runtime)} t={t} />
         <pre aria-label={t('seats.launch.config')} className="m-0 rounded-md bg-kumo-recessed px-3 py-2 font-mono text-xs whitespace-pre-wrap [overflow-wrap:anywhere]">{JSON.stringify(draft)}</pre>
       </div>
     </section>
@@ -377,7 +380,7 @@ function RouteRow({ task, draft, settings, locked, edit, t }: {
   const { routing } = settings.ranges;
   const candidates = (task === 'frontend' ? routing.frontend_seats : routing.worker_seats).filter(id => {
     const seat = draft[id];
-    return seat !== null && !route.includes(id) && (task !== 'frontend' || isFrontendSeatModel(seat));
+    return seat !== null && !route.includes(id) && (task !== 'frontend' || frontendSeatModelFamily(seat) !== null);
   });
   const moved = (from: number, to: number) => route.map((id, index) => (index === from ? route[to]! : index === to ? route[from]! : id));
   return (

@@ -253,7 +253,7 @@ describe('agents page seats section', () => {
     await click(buttonWithText('Gatekeeper'));
     expect(document.querySelector('[data-seat-card]')?.getAttribute('data-seat-card')).toBe('gatekeeper');
     await click(buttonWithText('Antigravity (agy)'));
-    expect(buttonWithText('gemini-4-carbon-high').getAttribute('aria-pressed')).toBe('true');
+    await click(buttonWithText('gemini-4-carbon-high'));
     expect(allow('Shell').disabled).toBe(true);
     await click(seatsSave());
     expect(posts[4]?.seats.gatekeeper).toEqual({
@@ -674,10 +674,9 @@ describe('agents page seats section', () => {
     await click(pick('worker-light'));
     expect([document.querySelector('[aria-label="Configured"]')?.getAttribute('aria-checked'), document.querySelector('[data-seat-tools]')]).toEqual(['false', null]);
     expect(mode('claude').getAttribute('data-mode')).toBe('unknown');
-    // A frontend route seat on Codex: the request decoder refuses the section, so Save stays off with its code.
     await click(pick('Opus worker'));
     await click(buttonWithText('Codex'));
-    expect([document.querySelector('[data-save-refused]')?.textContent, seatsSave().disabled]).toEqual(['The section is not valid: seats_settings_request_invalid', true]);
+    expect(seatsSave().disabled).toBe(false);
   });
 
   const configured = () => document.querySelector<HTMLButtonElement>('[aria-label="Configured"]')!;

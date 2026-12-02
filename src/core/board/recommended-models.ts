@@ -31,9 +31,9 @@ const GLM_5_4 = catalogEntry('glm-5.4', 'magpie');
 const DEEPSEEK_FLASH = catalogEntry('deepseek-v4.1-flash', 'magpie');
 
 export function agySeatStarter(seat: SeatId): SeatModelEntryV1 {
-  if (seat === 'council' || seat === 'gatekeeper') return AGY_COUNCIL_STARTER;
+  if (seat === 'council') return AGY_COUNCIL_STARTER;
   if (seat === 'worker-neon-deep') return AGY_NEON_XHIGH_ENTRY;
-  if (seat === 'worker-light' || isReviewSeat(seat)) return AGY_HYDROGEN_ENTRY;
+  if (seat === 'worker-light' || (isReviewSeat(seat) && seat !== 'gatekeeper')) return AGY_HYDROGEN_ENTRY;
   return AGY_ADVISOR_STARTER;
 }
 

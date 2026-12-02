@@ -131,8 +131,11 @@ export const isNeonSeat = (seat: Pick<SeatConfigV1, 'runtime' | 'model'>): boole
 export const isClaudeOrNeonSeat = (seat: Pick<SeatConfigV1, 'runtime' | 'model'>): boolean =>
   seat.runtime === 'claude' || isNeonSeat(seat);
 
-export const isFrontendSeatModel = (seat: Pick<SeatConfigV1, 'runtime' | 'model'>): boolean =>
-  isClaudeOrNeonSeat(seat) || (seat.runtime === 'agy' && seat.model === AGY_OPUS_HIGH_MODEL);
+export function frontendSeatModelFamily(seat: Pick<SeatConfigV1, 'runtime' | 'model'>): 'claude' | 'neon' | 'agy opus' | null {
+  if (seat.runtime === 'claude') return 'claude';
+  if (isNeonSeat(seat)) return 'neon';
+  return seat.runtime === 'agy' && seat.model === AGY_OPUS_HIGH_MODEL ? 'agy opus' : null;
+}
 
 /** Fleet access depends on the seat's role range, independent of the model that the runtime runs. */
 export const seatTakesFleet = (seat: { readonly runtime: SeatRuntime }): boolean => seat.runtime !== 'agy';
@@ -609,7 +612,6 @@ function decodeSeatsRecord(record: Record<string, unknown>, code: string, fromSe
   if (routing !== undefined) {
     if (!fromSettingsRequest && routing.low_quota_explorer.model === null) invalid(code);
     if (ROUTING_CLASSES.some(task => routing[task].some(id => seats[id] === null))) invalid(code);
-    if (routing.frontend.some(id => seats[id] !== undefined && !isFrontendSeatModel(seats[id]!))) invalid(code);
   }
   if (REQUIRED_SECTION_KEYS.some(key => !(key in record))) throw new SeatsConfigMigrationRequiredError();
   const piModels = 'pi_sub_agent_models' in record ? decodePiSubAgentModels(record.pi_sub_agent_models, code) : undefined;

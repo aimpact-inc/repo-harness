@@ -88,8 +88,8 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
     ? { id: runtimeSeat, seat: plannedSeat.seat, modeKnown: true, claudeSaving: false }
     : await quotaCheckedSeat(id, seats, configured, env, labels.ownerException, overrides);
   if (effective.runtime === 'agy') {
-    if (effectiveId === 'gatekeeper' && (labels.agyReview === undefined || labelSet === undefined)) {
-      throw new SeatsCommandError('seat_runtime_unsupported', 'Use rh board review to launch an agy primary gatekeeper with a bound review session.');
+    if (isReviewSeat(effectiveId) && effectiveId !== 'gatekeeper-fallback' && (labels.agyReview === undefined || labelSet === undefined)) {
+      throw new SeatsCommandError('seat_runtime_unsupported', 'Use rh board review to launch this agy review seat with a bound review session.');
     }
     if (prepareFleet) {
       agyProbe ??= checkedAgyRuntime(effectiveId, config, effective, env);

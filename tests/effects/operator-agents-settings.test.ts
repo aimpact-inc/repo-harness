@@ -20,6 +20,7 @@ import { readSeatsSettings, seatsSettingsWriteRoute, SEATS_CONFIGURATION_FAILURE
 import { applySeatsSettings, probeAgySeat, readSeatsConfiguration, resolveAgyInstallation } from '../../src/effects/board/seats-configuration';
 import { agyProbeEnv, readAgyCatalogOffThread } from '../../src/effects/board/seats-catalog';
 import { buildSeatLaunch } from '../../src/core/board/seat-launch';
+import { seatAccountQuotas, selectSeatRoute } from '../../src/core/board/seat-routing';
 import { migrateSeatsConfiguration } from '../../src/effects/board/seats-migration';
 import { buildQuotaReport, OPERATOR_QUOTA_PATH, unknownQuotaReading } from '../../src/core/board/quota';
 import { probeAgentRuntimes, registryRuntimes } from '../../src/effects/setup/agent-runtime-probe';
@@ -937,7 +938,7 @@ describe('seat settings contract without transport', () => {
     } }, [])).toThrow('seats_settings_request_invalid');
   });
 
-  test('routing refuses unknown, duplicate, empty and non-worker routes and Codex frontend seats', async () => {
+  test('routing refuses unknown, duplicate, empty and non-worker routes', async () => {
     const home = mkdtempSync(join(tmpdir(), 'seats-contract-'));
     cleanups.push(() => rmSync(home, { recursive: true, force: true }));
     mkdirSync(join(home, '.repo-harness'));
@@ -956,24 +957,23 @@ describe('seat settings contract without transport', () => {
     expect(() => route.decode({ expected_revision: settings.config.revision, seats: {
       ...settings.defaults, 'worker-light': null, routing: { ...settings.defaults.routing, simple_fast: ['worker-light'] },
     } }, [])).toThrow('seats_settings_request_invalid');
-    const changedRuntime = { ...settings.defaults, 'worker-opus': { ...settings.defaults['worker-opus'], runtime: 'codex', model: 'gpt-6.1-terra' } };
-    expect(() => route.decode({ expected_revision: settings.config.revision, seats: changedRuntime }, []))
-      .toThrow('seats_settings_request_invalid');
     expect(readFileSync(path, 'utf8')).toBe(original);
   });
 
-  test('a save refuses a frontend route to a Pi DeepSeek seat as the read path does and writes nothing', async () => {
+  test('saving a seat with a Pi DeepSeek model preserves the configuration and frontend skips it', async () => {
     const home = mkdtempSync(join(tmpdir(), 'seats-save-decoder-')), dir = join(home, '.repo-harness'), path = join(dir, 'config.json'), env = { HOME: home };
     cleanups.push(() => rmSync(home, { recursive: true, force: true }));
     const written = JSON.stringify({ agents: PANE_AGENTS, seats: { ...PI_ACP_SEATS, routing: { ...PI_ACP_SEATS.routing, frontend: ['worker-opus'] },
       'worker-neon': { ...PI_ACP_SEATS['worker-neon'], runtime: 'pi', model: 'magpie/cursor/deepseek-v41-flash-1017', effort: null, fleet: [] } } });
     mkdirSync(dir); writeFileSync(path, written);
     const { revision, seats } = readSeatsConfiguration(env);
-    // The request decoder takes this section; the read decoder refuses it, so the save refuses it with the read path's code.
-    await expect(applySeatsSettings({ expected_revision: revision, seats: { ...seats, routing: { ...seats.routing, frontend: ['worker-neon'] } } }, env))
-      .rejects.toMatchObject({ code: 'config_invalid' });
-    expect(readFileSync(path, 'utf8')).toBe(written);
-    expect([(await applySeatsSettings({ expected_revision: revision, seats: { ...seats, advisor: { ...seats.advisor, effort: 'medium' } } }, env)).changed_keys,
+    const saved = await applySeatsSettings({ expected_revision: revision, seats: { ...seats, routing: { ...seats.routing, frontend: ['worker-neon'] } } }, env);
+    const { seats: stored } = readSeatsConfiguration(env);
+    expect(stored['worker-neon']).toEqual(seats['worker-neon']);
+    expect(selectSeatRoute('frontend', stored, seatAccountQuotas([], stored.routing))).toMatchObject({
+      id: null, line: expect.stringContaining('model is not eligible for frontend routing'),
+    });
+    expect([(await applySeatsSettings({ expected_revision: saved.config_revision, seats: { ...stored, advisor: { ...stored.advisor, effort: 'medium' } } }, env)).changed_keys,
       JSON.parse(readFileSync(path, 'utf8')).seats.advisor.effort]).toEqual([['seats.advisor.effort'], 'medium']);
   });
 });
@@ -1552,14 +1552,7 @@ ${agyCatalogScript([{ id: 'gemini-4-hydrogen', efforts: ['high'] }])}`, { mode: 
         body: JSON.stringify({ request_id: randomUUID(), ...body }),
       });
 
-    // Without an override, an out-of-catalog route on worker-opus in frontend routing still fails closed.
-    const initial = await seats(harness);
-    const { revision: baseRev, ...baseSection } = initial.config;
-    const directOutOfCatalog = await post(harness, {
-      expected_revision: baseRev,
-      seats: { ...baseSection, 'worker-opus': { ...baseSection['worker-opus'], runtime: 'pi', model: overrideModel } },
-    }, 'seats');
-    expect(directOutOfCatalog.status).toBe(400);
+    const { revision: baseRev, ...baseSection } = (await seats(harness)).config;
 
     // GET /api/v1/settings/seats/overrides starts empty.
     const emptyGet = await fetch(`${harness.server.url}/api/v1/settings/seats/overrides`);

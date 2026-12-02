@@ -2,7 +2,7 @@ import { weeklyRemainingPercent, type QuotaAccount, type QuotaAccountReport, typ
 import { catalogSeatAccount } from './model-catalog';
 import { SHIPPED_MODEL_IDS } from './recommended-models';
 import type { SeatOverridesV1 } from './seat-overrides';
-import { ROUTING_CLASSES, isCouncilSeat, isNeonSeat, isReviewSeat, seatHostId, unavailablePiSeat, type CodexCreditMode, type RoutingClass, type SeatConfigV1, type SeatId, type SeatRoutingV1, type SeatsConfigV1 } from './seats-settings';
+import { ROUTING_CLASSES, frontendSeatModelFamily, isCouncilSeat, isReviewSeat, seatHostId, unavailablePiSeat, type CodexCreditMode, type RoutingClass, type SeatConfigV1, type SeatId, type SeatRoutingV1, type SeatsConfigV1 } from './seats-settings';
 
 interface AccountQuota { readonly state: QuotaState; readonly remaining: number | null }
 export interface SeatAccountQuotas {
@@ -146,12 +146,11 @@ export function selectSeatRoute(task: RoutingClass, seats: SeatsConfigV1, quota:
   modelBlock: SeatModelCheck = (_id, seat) => unavailablePiSeat(seat, seats.routing), overrides?: SeatOverridesV1): SeatRouteV1 {
   const reservedClaude = claudeReserved(quota);
   const ids = seats.routing[task];
-  const hasClaude = ids.some(id => seats[id]!.runtime === 'claude');
-  const hasNeon = ids.some(id => isNeonSeat(seats[id]!));
-  const onlyClaudeOrNeon = ids.every(id => seats[id]!.runtime === 'claude' || isNeonSeat(seats[id]!));
   const candidates = ids
     .map(id => ({ id, seat: effectiveSeatConfig(id, seats, quota, overrides)! })).filter(({ seat }) => allow(seat))
-    .map(candidate => ({ ...candidate, modelBlock: modelBlock(candidate.id, candidate.seat) }));
+    .map(({ id, seat }) => ({ id, seat, modelBlock: task === 'frontend' && overrides?.[id] === undefined && frontendSeatModelFamily(seat) === null
+      ? 'model is not eligible for frontend routing'
+      : modelBlock(id, seat) }));
   if (candidates.length === 0) return { id: null, line: `route ${task}: none (no seat in the route may take this task)` };
   const isAvailable = ({ id, seat, modelBlock }: typeof candidates[number]) => {
     const account = seatAccount(seat);
@@ -165,8 +164,10 @@ export function selectSeatRoute(task: RoutingClass, seats: SeatsConfigV1, quota:
     ?? available.find(({ id, seat }) => seatState(id, seat, quota) === 'unknown');
   if (selected === undefined) {
     const reasons = [...new Set(candidates.map(reason))].join('; ');
-    const waitingFor = hasNeon ? (hasClaude ? 'claude or neon' : 'neon') : (hasClaude ? 'claude' : 'configured frontend seats');
-    return { id: null, line: `route ${task}: none (${reasons}${task === 'frontend' && onlyClaudeOrNeon ? `; frontend waits for ${waitingFor}` : ''})` };
+    const frontendModels = ['claude', 'neon', 'agy opus'].filter(family =>
+      candidates.some(({ seat }) => frontendSeatModelFamily(seat) === family));
+    const waiting = task === 'frontend' && frontendModels.length > 0 ? `; frontend waits for ${frontendModels.join(' or ')}` : '';
+    return { id: null, line: `route ${task}: none (${reasons}${waiting})` };
   }
   const selectedState = seatState(selected.id, selected.seat, quota);
   const isOverridden = overrides?.[selected.id] !== undefined;

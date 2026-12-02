@@ -563,20 +563,13 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
     }
   }));
 
-  test.each([
-    ['worker', 'claude-opus-5-5-high', AGY_WORKER.tools],
-    ['worker', 'gemini-4-neon-high', AGY_WORKER.tools],
-    ['worker', 'gemini-4-neon-xhigh', AGY_WORKER.tools],
-    ['gatekeeper', 'gemini-4-carbon-high', AGY_FALLBACK.tools],
-    ['reviewer', 'gemini-4-hydrogen-high', AGY_FALLBACK.tools],
-  ] as const)('launches %s on agy with %s', (seat, model, tools) => withAgySeat(f => {
-    f.configure(AGY_ADVISOR, true, { [seat]: { ...AGY_WORKER, model, tools } });
+  test.each(['claude-opus-5-5-high', 'gemini-4-neon-high', 'gemini-4-neon-xhigh'])('launches worker on agy with %s', model => withAgySeat(f => {
+    f.configure(AGY_ADVISOR, true, { worker: { ...AGY_WORKER, model } });
     f.catalog([model]);
-    const labels = isReviewSeat(seat) ? ['--pr', '42'] : [];
-    const result = f.run(['argv', seat, ...labels, '--json']);
+    const result = f.run(['argv', 'worker', '--json']);
     expect(result.status, result.stderr).toBe(0);
     expect(JSON.parse(result.stdout)).toMatchObject({ runtime: 'agy', argv: expect.arrayContaining([
-      f.agy, '--model', model, `REPO_HARNESS_SEAT_TOOLS=${tools.join(',')}`,
+      f.agy, '--model', model, `REPO_HARNESS_SEAT_TOOLS=${AGY_WORKER.tools.join(',')}`,
     ]) });
   })());
 
@@ -721,10 +714,13 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
 
   test.each([
     ["gatekeeper", "gemini-4-neon-xhigh"],
+    ["gatekeeper", "gemini-4-carbon-high"],
     ["gatekeeper-fallback", "gemini-4-hydrogen-high"],
-  ] as const)("%s on agy carries the gatekeeper identity and denies edits", (configured, model) => withAgySeat(f => {
+    ["reviewer", "gemini-4-hydrogen-high"],
+  ] as const)("%s on agy with %s carries its review identity and denies edits", (configured, model) => withAgySeat(f => {
+    const reviewSeat = configured === 'reviewer' ? 'reviewer' : 'gatekeeper';
     const labels = { repositoryId: "1186405141", pr: "42" };
-    const launchGatekeeper = (() => {
+    const launchReview = (() => {
       if (configured === "gatekeeper-fallback") {
         f.configure(AGY_ADVISOR, true, {
           gatekeeper: { runtime: "codex", model: "gpt-6.2-sol", advisor_model: null, effort: "high", tools: ["net", "read", "shell"], fleet: [] },
@@ -735,20 +731,20 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
         return () => f.run(["argv", "gatekeeper", "--repository-id", labels.repositoryId, "--pr", labels.pr, "--json"], { PATH });
       }
       const seat = { ...AGY_FALLBACK, model };
-      f.configure(AGY_ADVISOR, true, { gatekeeper: seat });
-      f.catalog([{ id: "gemini-4-neon", efforts: ["high", "xhigh"] }]);
+      f.configure(AGY_ADVISOR, true, { [configured]: seat });
+      f.catalog([model]);
       const seatsSource = join(import.meta.dir, "../../src/cli/commands/seats.ts");
       const launchSource = join(import.meta.dir, "../../src/cli/commands/seats-launch.ts");
       const boundLabels = { ...labels, agyReview: { label: "fixture-binding", startup: join(f.home, "review-startup") } };
-      const planned = { id: configured, seat, line: "gatekeeper fixture route" };
+      const planned = { id: configured, seat, line: "review fixture route" };
       const script = `import { seatLaunch } from ${JSON.stringify(seatsSource)};
 import { writeLaunchError } from ${JSON.stringify(launchSource)};
 try {
-  console.log(JSON.stringify(await seatLaunch("gatekeeper", ${JSON.stringify(boundLabels)}, process.env, process.cwd(), ${JSON.stringify(planned)})));
+  console.log(JSON.stringify(await seatLaunch(${JSON.stringify(reviewSeat)}, ${JSON.stringify(boundLabels)}, process.env, process.cwd(), ${JSON.stringify(planned)})));
 } catch (error) { writeLaunchError(error); }`;
       return () => spawnSync(process.execPath, ["--eval", script], { cwd: f.cwd, env: f.env, encoding: "utf8" });
     })();
-    const raw = launchGatekeeper();
+    const raw = launchReview();
     expect(raw.status, raw.stderr).toBe(0);
     const gk = JSON.parse(raw.stdout);
     expect(gk.runtime).toBe("agy");
@@ -756,7 +752,7 @@ try {
     expect(gk.argv).not.toContain("--add-dir");
     expect(gk.argv).not.toContain("--agent");
     expect(agent(gk)).toEqual(expect.arrayContaining([
-      "REPO_HARNESS_SEAT=gatekeeper", "REPO_HARNESS_SEAT_TOOLS=net,read,shell", "REPO_HARNESS_SEAT_EDIT_SCOPE=none",
+      `REPO_HARNESS_SEAT=${reviewSeat}`, "REPO_HARNESS_SEAT_TOOLS=net,read,shell", "REPO_HARNESS_SEAT_EDIT_SCOPE=none",
     ]));
     expect(gk.brief).toContain("Do not edit files.");
     const parsedSettings = JSON.parse(gk.argv[gk.argv.indexOf("--settings") + 1]);
@@ -765,7 +761,7 @@ try {
 
     // Removing hooks still blocks the launch.
     rmSync(f.hooks);
-    const refused = launchGatekeeper();
+    const refused = launchReview();
     expect([refused.status, JSON.parse(refused.stderr).error]).toEqual([1, "antigravity_guard_unready"]);
     expect(existsSync(join(f.home, ".gemini", "config", "agents"))).toBe(false);
     expect(existsSync(join(f.home, ".repo-harness", "seats", "agy"))).toBe(false);
@@ -3826,10 +3822,10 @@ describe("rh seats overrides (#3641)", () => {
 
   test("owner override changes seats argv launch, displays read-only in seats overrides, and restores catalog route on revoke (#3641)", () => {
     const outOfCatalog = { ...DEFAULT_SEATS_CONFIG['worker-opus'], runtime: 'pi' as const, model: 'example-provider/custom-model' };
-    // Without an override record, an out-of-catalog route in seats still fails closed.
     withHome({ ...DEFAULT_SEATS_CONFIG, 'worker-opus': outOfCatalog }, home => {
-      const refused = argv(home, "worker-opus", "--json");
-      expect([refused.status, JSON.parse(refused.stderr).error]).toEqual([1, "config_invalid"]);
+      const direct = argv(home, 'worker-opus', '--json');
+      expect(direct.status, direct.stderr).toBe(0);
+      expect(JSON.parse(direct.stdout)).toMatchObject({ runtime: 'pi', argv: expect.arrayContaining(['--provider', 'example-provider', '--model', 'custom-model']) });
     });
 
     // With an active owner override record, argv honors the override and surfaces read-only metadata.
