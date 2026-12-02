@@ -50,12 +50,17 @@ export type ReviewSeat = 'gatekeeper' | 'reviewer';
 
 export interface ReviewSeatStartV1 {
   readonly seat: ReviewSeat;
+  readonly reviewer_family: string | null;
   /** The earlier head that this seat's own review finished; null gives the seat the whole diff. */
   readonly delta_from: string | null;
 }
 
 export type ReviewDecisionV1 =
-  | { readonly pr: number; readonly action: 'start'; readonly head_ref: string; readonly head_sha: string; readonly tier: 'medium' | 'high'; readonly round: number; readonly seats: readonly ReviewSeatStartV1[] }
+  | {
+    readonly pr: number; readonly action: 'start'; readonly head_ref: string; readonly head_sha: string;
+    readonly tier: 'medium' | 'high'; readonly round: number; readonly seats: readonly ReviewSeatStartV1[];
+    readonly writer_models: readonly string[]; readonly writer_family: string | null;
+  }
   | { readonly pr: number; readonly action: 'skip'; readonly reason: ReviewSkipReason; readonly detail: string };
 
 export interface ReviewInputV1 {
@@ -185,6 +190,8 @@ export function reviewPacket(decision: Extract<ReviewDecisionV1, { action: 'star
     reviewPacketHeader(decision, start),
     `The worktree is at that head. ${reviewScope(decision.tier, start.seat, start.delta_from)}`,
     `Read the PR body, the issue and the recorded evidence first: gh pr view ${decision.pr} --comments. You are read-only.`,
+    `Writer models from the head branch claims: ${JSON.stringify(decision.writer_models)}. Writer model family: ${decision.writer_family ?? 'unknown'}.`,
+    `Planned reviewer model family: ${start.reviewer_family ?? 'unknown'}. Set model_relation using the writer family above and the family of the model you actually used. When you ran as planned, use the planned reviewer family. Use same-family when both families are known and equal, different-family when both are known and differ, and unknown when either family is unknown.`,
     'Grade only the lines that the PR changes; a defect that main already has is a P3.',
     REVIEW_SEVERITY_BAR,
     'In each P0 or P1 finding, "trigger" holds that command or input, or those steps in order, and "fix" names the smallest change that removes the trigger. Do not ask for a guard that the trigger does not need.',
@@ -247,7 +254,10 @@ export function planReview(input: ReviewInputV1): readonly ReviewDecisionV1[] {
     }
     const attempts = pending.map(seat => ({ seat, released: releasedMarkersForHead(page, pr.head_sha, seat) }));
     const seats = attempts.filter(({ released }) => released < REVIEW_LAUNCH_BREAKER_LIMIT)
-      .map(({ seat }): ReviewSeatStartV1 => ({ seat, delta_from: deltaBase(page, pr.head_sha, seat, reviewer, gkFamily) }));
+      .map(({ seat }): ReviewSeatStartV1 => ({
+        seat, reviewer_family: seat === 'gatekeeper' ? gkFamily : reviewer,
+        delta_from: deltaBase(page, pr.head_sha, seat, reviewer, gkFamily),
+      }));
     if (seats.length === 0) {
       const counts = attempts.map(({ seat, released }) => `${seat} (${released})`).join(', ');
       return skip('launch_circuit_broken', `${counts} reached the limit of ${REVIEW_LAUNCH_BREAKER_LIMIT} released review starts for ${pr.head_sha}. Inspect before retrying or push a new head.`);
@@ -268,6 +278,9 @@ export function planReview(input: ReviewInputV1): readonly ReviewDecisionV1[] {
       const gap = reviewerFamilyGap(reviewer, pr.writer_family, families, tier);
       if (gap !== null) return skip('review_family_unavailable', gap);
     }
-    return { pr: pr.number, action: 'start', head_ref: pr.head_ref, head_sha: pr.head_sha, tier, round: roundOf(page, pr.head_sha), seats };
+    return {
+      pr: pr.number, action: 'start', head_ref: pr.head_ref, head_sha: pr.head_sha, tier, round: roundOf(page, pr.head_sha), seats,
+      writer_models: pr.writer_models, writer_family: pr.writer_family,
+    };
   });
 }

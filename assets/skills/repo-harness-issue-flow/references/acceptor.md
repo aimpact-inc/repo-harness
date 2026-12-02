@@ -284,9 +284,10 @@ seat the sandbox limits files only.
 
 A read-only review seat of any runtime (Pi, Claude, Codex) cannot write a
 receipt file. Its packet states the round, `risk_tier`, `subject_sha` and
-the one `reviewer.harness` value of its runtime. The seat ends its reply
-with a `RECEIPT-JSON` marker and the receipt as one JSON object, and does
-not publish.
+`reviewer.harness`. It also gives the head branch's claimed writer models,
+their board-derived family and the planned reviewer family. The seat uses
+this data to record `model_relation`. It ends its reply with a `RECEIPT-JSON`
+marker and the receipt as one JSON object.
 
 The attention watcher (`rh board attention --watch --review`) publishes each PASS receipt when its seat is
 done. A FAIL receipt stays unpublished until the coordinator runs `rh review collect`. No merge reads an
@@ -299,18 +300,14 @@ is `gatekeeper` or `gatekeeper-fallback`, and `Seat: reviewer` when it is
 `reviewer`. The command reads the session records of the seat's worktree: Pi under
 `~/.pi/agent/sessions`, Claude Code under `~/.claude/projects` (or
 `CLAUDE_CONFIG_DIR`), and Codex rollout files under `~/.codex/sessions` (or
-`CODEX_HOME`) whose `session_meta` names that worktree. It binds a session
-to the seat by the packet that the session received: the seat label of the
-terminal, the PR number and the PR head now. File age is never evidence,
-because review seats and rounds of one PR share a worktree. A session whose
-packet names an earlier head is not a candidate. The seat label comes from
-`rh seats argv <seat> --repository-id <id> --pr <n>`, which the review launch
-uses; a terminal without it is refused. The command takes the last
-`RECEIPT-JSON` block, requires its `subject_sha` to equal the packet head,
-validates it with the `review publish` validator and publishes it the same
-way. It fails closed when the record, the block, the JSON, the receipt or
-the PR head subject is missing or wrong, or when two sessions hold a packet
-for the head, and it does not read pane text.
+`CODEX_HOME`) whose `session_meta` names that worktree. Each launch puts a
+unique packet in the terminal's launch arguments. Collection requires that
+packet in one session and checks that it names the terminal's seat label,
+the requested PR and its current head. Antigravity collection uses the
+native session record bound to the terminal when it starts. The command
+takes the last `RECEIPT-JSON` block, checks its subject against the packet
+head, validates the receipt and publishes it. Collection refuses a missing
+or ambiguous binding, an invalid receipt or a stale subject.
 
 Every review round publishes its claim and record through this publication path.
 Do not post a claim or a record by hand, and do not write the verdict in

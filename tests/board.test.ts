@@ -458,9 +458,13 @@ test('High acceptance: PASS rows of the head from two distinct claims, one recor
   // The writer claim bound to the head branch gives the family that the Medium review seat differs from; #1494 links an issue outside the board.
   expect(board.pull_requests.map(pr => pr.writer_family)).toEqual(['anthropic', null, 'openai']);
   // A claim without a Model line names no family (Runtime is not read), a Pi writer takes the family of its model, and linked issues whose claims of the branch disagree give none; agreeing issues keep it.
-  const family = (edit: (data: Json) => void, pulls?: (data: Json) => void) => pr1491(replay({ parent: (data) => { parent(data); edit(data); }, pulls })).writer_family;
+  const projectWriter = (edit: (data: Json) => void, pulls?: (data: Json) => void) => pr1491(replay({ parent: (data) => { parent(data); edit(data); }, pulls }));
+  const family = (edit: (data: Json) => void, pulls?: (data: Json) => void) => projectWriter(edit, pulls).writer_family;
   const refs1479 = (data: Json) => { data.repository.pr1491.body += '\nRefs #1479\n'; };
-  const second = (runtime: string) => (data: Json) => { issueNode(data, 1479).comments.nodes.push(claim(runtime, 'feat/1475-hc-transport')); };
+  const second = (model: string) => (data: Json) => { issueNode(data, 1479).comments.nodes.push(claim(model, 'feat/1475-hc-transport')); };
+  expect(projectWriter(second('claude-opus-5-5'), refs1479)).toMatchObject({
+    writer_models: ['claude-sonnet-5-5', 'claude-opus-5-5'], writer_family: 'anthropic',
+  });
   expect(['gpt-6.1-terra', 'magpie/codex/gpt-6.1-terra'].map(model => family(second(model), data => {
     data.repository.pr1491.body = 'Closes #1479';
   }))).toEqual(['openai', 'openai']);

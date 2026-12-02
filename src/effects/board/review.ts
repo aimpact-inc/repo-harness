@@ -11,7 +11,7 @@ import type { SeatRouteV1 } from '../../core/board/seat-routing';
 import { gitSpawnSync, withoutRepositorySelectingGitEnv } from '../git/runner';
 import {
   HERDR_APP_NOT_SENT, HerdrCoreError, buildHerdrSeatPlacement, executeHerdrSeatPlacement, herdrAppSpaceTabs,
-  recordPendingTabPlacement, withPendingTabPlacements,
+  prepareSplitArgv, recordPendingTabPlacement, withPendingTabPlacements,
   type HerdrAppTab, type HerdrSeatPlacement,
 } from '../terminal/herdr-core';
 import { AGY_REVIEW_LAUNCH_ENV, AGY_REVIEW_LAUNCH_LINE, AGY_REVIEW_PROMPT_OPTION, prepareAgyReviewStartup, waitForAgyReviewBinding, type AgyReviewBinding } from './agy-review-session';
@@ -167,7 +167,6 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
       readonly start: ReviewSeatStartV1;
       readonly runtime: SeatConfigV1['runtime'];
       readonly argv: readonly string[];
-      readonly task?: string;
       readonly baseTabName: string | null;
       readonly startup?: AgyReviewBinding['startup'];
     }> = [];
@@ -186,7 +185,8 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
         const nativeArgv = ['/usr/bin/env', `${AGY_REVIEW_LAUNCH_ENV}=${launchId}`, ...argv, AGY_REVIEW_PROMPT_OPTION, packet + AGY_REVIEW_LAUNCH_LINE + launchId];
         launches.push({ start, runtime, argv: nativeArgv, baseTabName: tab, startup });
       } else {
-        launches.push({ start, runtime, argv, task: packet, baseTabName: tab });
+        // Keep the unique packet in hc's launch argv for both new tabs and splits.
+        launches.push({ start, runtime, argv: prepareSplitArgv(argv, `${packet}\nReview launch: ${randomUUID()}`), baseTabName: tab });
       }
     }
     const preferredTerminals = matchingWorkerTerminals({
@@ -195,7 +195,7 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
       pr: String(decision.pr),
       cwd: worktree.path,
     });
-    for (const { start, runtime, argv, task, baseTabName, startup } of launches) {
+    for (const { start, runtime, argv, baseTabName, startup } of launches) {
       // Read the current space layout before posting the marker so a failing `herdr-app ls` posts no orphaned marker,
       // and merge pending `hc.run` placements so a second seat in the same run counts the first before async adoption.
       const tabs = withPendingTabPlacements(ports.listSpaceTabs(context.space), pendingByTab);
@@ -207,7 +207,6 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
           space: context.space,
           folder: worktree.path,
           argv,
-          ...(task === undefined ? {} : { task }),
           baseTabName,
           tabs,
           preferredTerminals,

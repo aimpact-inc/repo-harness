@@ -347,24 +347,35 @@ export function secondReview(read: BoardPullRequestReadV1, tier: BoardTier | nul
 }
 
 /**
- * The writer family of a pull request (`BoardPullRequestV1.writer_family`): the one model family of the newest writer claims of the head
- * branch on its linked issues. A bundle links issues without their own claim, so an unclaimed linked issue is ignored. Null when no linked
- * issue has such a claim, when a claim names no known family, when two claims disagree, or when a linked issue is off the board.
+ * The writer attribution of a pull request comes from the newest writer claims of the head branch on its linked issues.
+ * An unclaimed issue in a bundle is ignored. The family is null when no claim names a known family, claims disagree,
+ * a matching claim has no known family, or a linked issue is off the board.
  */
-export function writerFamily(read: BoardPullRequestReadV1, closes: readonly number[], refs: readonly number[], parent: BoardParentReadV1): BoardWriterFamily | null {
+export function writerAttribution(read: BoardPullRequestReadV1, closes: readonly number[], refs: readonly number[], parent: BoardParentReadV1): {
+  readonly writer_models: readonly string[];
+  readonly writer_family: BoardWriterFamily | null;
+} {
   const issues = new Map(parent.sub_issues.map(issue => [issue.number, issue]));
   const linked = [...new Set([...closes, ...refs])].filter(number => number !== parent.parent.number);
+  const models = new Set<string>();
   const families = new Set<string | null>();
   for (const number of linked) {
     const issue = issues.get(number);
-    if (issue === undefined) return null;
+    if (issue === undefined) {
+      families.add(null);
+      continue;
+    }
     const claims = protocolComments(issue.comments, CLAIM_HEADER).filter(claim => field(claim.body, 'Role') === 'writer' && field(claim.body, 'Branch') === read.head_ref);
-    if (claims.length === 0) continue;
-    const model = field(newestProtocolComment({ ...issue.comments, comments: claims }, CLAIM_HEADER)!.body, 'Model');
+    const claim = newestProtocolComment({ ...issue.comments, comments: claims }, CLAIM_HEADER);
+    if (claim === null) continue;
+    const model = field(claim.body, 'Model');
+    if (model !== null) models.add(model);
     families.add(model === null ? null : modelFamily(model));
   }
-  const [family] = families;
-  return families.size === 1 && family !== undefined ? family : null;
+  return {
+    writer_models: Object.freeze([...models]),
+    writer_family: families.size === 1 ? ([...families][0] ?? null) : null,
+  };
 }
 
 export function tierOf(labels: readonly string[]): BoardTier | null {

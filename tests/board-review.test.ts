@@ -22,7 +22,7 @@ const OLD = 'b'.repeat(40);
 const pr = (number: number, extra: Partial<BoardPullRequestV1> = {}): BoardPullRequestV1 => ({
   number, url: '', state: 'open', is_draft: false, base_ref: 'main', base_sha: SHA, head_ref: `feat/${number}`, head_sha: SHA, head_committed_at: '', merged_at: null,
   closes: [number * 10], refs: [], files: [], cleared_hazard_paths: [], required_check: { status: 'success', completed_at: '', contexts: [] }, acceptance: { status: 'not_accepted' }, merge_readiness: null, merge_readiness_observed_at: null,
-  tier: 'high', second_review: 'not_required', gatekeeper_review: 'none', writer_family: null, merge_hold: { status: 'none' }, review_fail: null, review_records: { status: 'observed', gatekeeper: null, reviewer: null, head: { gatekeeper: false, reviewer: false } }, open_questions: { status: 'observed', questions: [] }, ...extra,
+  tier: 'high', second_review: 'not_required', gatekeeper_review: 'none', writer_models: [], writer_family: null, merge_hold: { status: 'none' }, review_fail: null, review_records: { status: 'observed', gatekeeper: null, reviewer: null, head: { gatekeeper: false, reviewer: false } }, open_questions: { status: 'observed', questions: [] }, ...extra,
 });
 const board = (prs: BoardPullRequestV1[], holds: { issue: number; reason: string }[] = []): BoardV1 =>
   ({ pull_requests: prs, parent: { number: 1 }, plan: { status: 'observed', block: { holds } } }) as unknown as BoardV1;
@@ -197,7 +197,10 @@ test('each required seat opens its tab with its launch argv in the writer worktr
   expect(routes[0]).toBe(GATEKEEPER);
   expect(p.comments[0]).toContain(`Subject: ${SHA}\nSeat: gatekeeper`);
   expect(p.comments[1]).toContain('Seat: reviewer');
-  expect(p.tabs[1]).toMatchObject({ argv: ['reviewer'], folder: '/tmp/w', name: 'reviewer', space: 's' });
+  expect(p.tabs[1]).toMatchObject({ folder: '/tmp/w', name: 'reviewer', space: 's' });
+  const argv = p.tabs[1]!.argv as string[];
+  expect(argv.slice(0, -1)).toEqual(seatLoginShell(['reviewer', '--']));
+  expect(parseReviewPacket(argv.at(-1)!)).toMatchObject({ pr: 1, head_sha: SHA, seat: 'reviewer' });
 });
 
 test('the light route starts the gatekeeper row on Pi DeepSeek Flash', async () => {
@@ -340,9 +343,13 @@ test('a launch that sent nothing releases the marker; an ambiguous one keeps it'
 test('a reviewer seat on Pi starts after its marker and gets a packet for its own harness', async () => {
   const p = ports({ launch: async seat => ({ argv: [seat], tab: seat, runtime: 'pi' }) });
   const deepseekReviewer: SeatConfigV1 = { ...DEFAULT_SEATS_CONFIG.reviewer, runtime: 'pi', model: 'magpie/cursor/deepseek-v41-flash-1017', effort: null };
-  const result = await executeReview(plan([pr(1, { second_review: 'pending', gatekeeper_review: 'pass' })], page(marker(SHA), record(SHA, 'pi (gpt-6.1-sol)', 'PASS', 'gatekeeper')), [], GATEKEEPER, deepseekReviewer), context, p);
+  const decisions = plan([pr(1, { second_review: 'pending', gatekeeper_review: 'pass' })], page(marker(SHA), record(SHA, 'pi (gpt-6.1-sol)', 'PASS', 'gatekeeper')), [], GATEKEEPER, deepseekReviewer);
+  const result = await executeReview(decisions, context, p);
   expect(result.started).toMatchObject([{ seat: 'reviewer' }]);
-  expect(p.tabs[0]!.task).toContain('"reviewer":{"harness":"pi"');
+  const packet = (p.tabs[0]!.argv as string[]).at(-1)!;
+  expect(packet).toContain('"reviewer":{"harness":"pi"');
+  await executeReview(decisions, context, p);
+  expect((p.tabs[1]!.argv as string[]).at(-1)).not.toBe(packet);
 });
 
 test('the gatekeeper starts only when the effective gatekeeper is of another known family than the writer, and not Claude where the head needs that', () => {
@@ -448,13 +455,27 @@ test('the packet names the round, tier, head, harness and the RECEIPT-JSON hand-
   expect(start(page(comment(`repo-harness acceptance claim\nRound: 2\nSubject: ${OLD}`))).round).toBe(3);
 });
 
+test('review packet gives each seat the writer claim models and the planned families', () => {
+  const writer_models = ['gemini-4-neon-xhigh', 'antigravity-acp/gemini-4-neon'];
+  const pull = pr(1, { second_review: 'pending', writer_family: 'google', writer_models });
+  const [decision] = plan([pull]);
+  if (decision?.action !== 'start') throw new Error('expected a review launch');
+  const packets = decision.seats.map(start => reviewPacket(decision, start, 'pi'));
+  for (const packet of packets) {
+    expect(packet).toContain(`Writer models from the head branch claims: ${JSON.stringify(writer_models)}`);
+    expect(packet).toContain('Writer model family: google');
+  }
+  expect(packets[0]).toContain('Planned reviewer model family: openai');
+  expect(packets[1]).toContain('Planned reviewer model family: anthropic');
+});
+
 test.each([
   ['full review', 'medium', 'reviewer', null, 1, 'Review the whole diff. Group findings by bug family: one finding lists every sibling case.'],
   ['High second review', 'high', 'reviewer', null, 1, 'You are the second review of a High head. Report only I1 and I2 defects, and defects on a configured I3 path. The gatekeeper reviews the rest.'],
   ['fix check', 'high', 'reviewer', OLD, 2, `This is a fix check. Confirm the fix of each earlier blocking finding at this head. An earlier finding stays open only when its own case still fails. Review the hunks that changed since ${OLD}. A new finding blocks only when it is in those hunks and the fix introduced the defect: the trigger reaches the defect at this head and does not reach it at ${OLD}. Every other new finding is at most a P2, also when the fix moved or rewrote the lines of a defect that ${OLD} already had. The exceptions are a P0, and an I1 or I2 finding with a trigger.`],
 ] as const)('packet scope for %s', (_label, tier, seat, delta_from, round, scope) => {
-  const start = { seat, delta_from };
-  const decision = { pr: 1, action: 'start', head_ref: 'feat/1', head_sha: SHA, tier, round, seats: [start] } as const;
+  const start = { seat, delta_from, reviewer_family: 'anthropic' };
+  const decision = { pr: 1, action: 'start', head_ref: 'feat/1', head_sha: SHA, tier, round, seats: [start], writer_models: [], writer_family: null } as const;
   const packet = reviewPacket(decision, start, 'pi');
   expect(packet.split('\n').slice(0, 2)).toEqual([
     `Task: review PR #1 at head ${SHA} (tier ${tier}, round ${round}), as the ${seat} of repo-harness-issue-flow.`,
@@ -591,7 +612,7 @@ test.each([
   expect(acceptance(fixRead, { status: 'pending', contexts: [] }, ['high'], 'high').status).toBe('not_accepted');
   const fixPr = pr(1, { head_sha: SHA, tier: 'high', writer_family: 'anthropic', gatekeeper_review: gatekeeperReview(fixRead), second_review: secondReview(fixRead, 'high') });
   expect(plan([fixPr], fixRead.comments, [], gkConfig, deepseekReviewer)).toEqual([
-    { pr: 1, action: 'start', head_ref: 'feat/1', head_sha: SHA, tier: 'high', round: 2, seats: [{ seat: 'gatekeeper', delta_from: OLD }] },
+    { pr: 1, action: 'start', head_ref: 'feat/1', head_sha: SHA, tier: 'high', round: 2, writer_models: [], writer_family: 'anthropic', seats: [{ seat: 'gatekeeper', reviewer_family: 'openai', delta_from: OLD }] },
   ]);
   // The Round-2 gatekeeper PASS completes acceptance with the carried reviewer PASS.
   const solPass: ReviewPublishReceipt = {

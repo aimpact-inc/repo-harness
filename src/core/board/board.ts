@@ -98,11 +98,9 @@ export interface BoardPullRequestV1 {
   readonly second_review: BoardSecondReviewV1;
   /** `gatekeeperReview`: the verdict of the rows of the head that belong to the gatekeeper, which opens the relay of the second review. */
   readonly gatekeeper_review: BoardGatekeeperReviewV1;
-  /**
-   * The family of the `Runtime:` that the newest writer claim bound to the head branch names, the same on every linked issue (the parent
-   * excluded); null when a linked issue has no such claim, a runtime names no family, or the issues disagree. It selects the Medium review
-   * seat only: the record's `Model relation:` line stays the authority of acceptance.
-   */
+  /** The `Model:` values published by the newest branch-matched writer claims. */
+  readonly writer_models: readonly string[];
+  /** The shared model family of those claims when the board can establish it. */
   readonly writer_family: BoardWriterFamily | null;
   readonly merge_hold: BoardMergeHoldV1;
   /** Evidence for the enabled auto-pilot merge gate, derived from this PR read. */
