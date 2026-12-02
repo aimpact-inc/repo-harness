@@ -9,7 +9,7 @@ import { readAntigravityTranscriptBytes } from '../../effects/board/antigravity-
 import { setRepoHarnessPanePrefix } from '../../effects/repo-registry';
 import { HerdrCoreError, seatLoginShell } from '../../effects/terminal/herdr-core';
 import { SeatResetError, readSeatSession, readTranscriptBytes, runSeatReset, seatResetRequestState, writeSeatHandoff, writeSeatResetRequest, type SeatRelaunch, type SeatResetNotify, type SeatResetTarget } from '../../effects/board/seat-reset';
-import { handoffIdentity, seatResetIdentity, seatResetSteps, type SeatResetIdentity } from '../../core/board/seat-reset';
+import { handoffIdentity, isResetSeat, seatHandoffPath, seatResetIdentity, seatResetSteps, type SeatResetIdentity } from '../../core/board/seat-reset';
 import { recordLifecycleEvents } from '../../effects/board/lifecycle-index';
 import { COUNCIL_MEMBERS, parseCouncilMembers } from '../../core/board/planner-consult';
 import { runCouncilConsult } from '../../effects/board/planner-consult';
@@ -117,6 +117,41 @@ function renderSeatOverridesText(env: NodeJS.ProcessEnv): string {
     const baseText = base === null ? 'unconfigured' : `${base.runtime} ${shownModel(`seats.${id}.model`, base.model)}`;
     return `${id}: ${override.runtime} ${model}${effort} (owner override; authorized ${override.authorized_at}; catalog ${baseText})`;
   }).join('\n');
+}
+
+function resetHandoffTarget(target: string, sha256: string | undefined, reset: boolean, command: Command): string {
+  if (reset) {
+    if (sha256 === undefined) command.error("error: missing required argument 'sha256'");
+    return target;
+  }
+  if (!isResetSeat(target) || sha256 !== undefined) command.error('Usage: rh seats reset <advisor|orchestrator> --no-reset');
+  const caller = seatResetIdentity(process.env);
+  if (caller === null) command.error('Run --no-reset from the peer seat started with rh seats argv <seat> --repository-id <id>.');
+  return seatHandoffPath({ seat: target, repository: caller.repository });
+}
+
+async function runResetCommand(target: string, sha256: string | undefined, reset: boolean, command: Command, loadNotify?: () => Promise<SeatResetNotify>): Promise<void> {
+  const handoff = resetHandoffTarget(target, sha256, reset, command);
+  try {
+    // Only a reset ends the session and replaces its SessionStart record.
+    const identity = reset ? handoffIdentity(handoff) : null;
+    const ending = identity === null ? null : readSeatSession(identity);
+    const result = await runSeatReset(handoff, sha256 ?? null, {
+      ...(reset && loadNotify !== undefined ? { notify: await loadNotify() } : {}),
+      resolveLaunch: identity => seatResetTarget(identity, process.env),
+      relaunch: (identity, checkout, crossRuntime) => seatResetLaunch(identity, process.env, checkout, crossRuntime),
+    });
+    process.stdout.write(`${JSON.stringify({ ok: true, ...result, ...(!reset ? { released: true } : {}) })}\n`);
+    if (identity !== null) {
+      recordLifecycleEvents(() => Number(identity.repository), [{ kind: 'seat.lifecycle', phase: 'reset', seat: identity.seat, terminal: result.requester || null,
+        issues: [], pr: null, model: ending?.model ?? null, duration_ms: ending === null ? null : Date.now() - Date.parse(ending.startedAt),
+        transcript_path: ending?.transcriptPath ?? null }], process.env);
+    }
+  } catch (error) {
+    if (!(error instanceof SeatResetError)) throw error;
+    process.stderr.write(`${JSON.stringify({ ok: false, error: error.code, outcome: error.outcome, message: error.message, logErrors: error.logErrors })}\n`);
+    process.exitCode = 1;
+  }
 }
 
 /** `loadNotify` comes from the composition root, only when peer-runtime is selected. */
@@ -325,30 +360,12 @@ export function buildSeatsCommand(loadNotify?: () => Promise<SeatResetNotify>): 
     });
   seats
     .command('reset')
-    .description('Check and carry out a RESET-REQUEST from the peer seat, then send the resume prompt. Run in the background.')
-    .argument('<handoff>', 'The handoff path of the RESET-REQUEST')
-    .argument('<sha256>', 'The handoff sha256 of the RESET-REQUEST')
-    .action(async (handoff: string, sha256: string) => {
-      try {
-        // The session that the reset ends; its record is replaced when the new session starts.
-        const identity = handoffIdentity(handoff);
-        const ending = identity === null ? null : readSeatSession(identity);
-        const result = await runSeatReset(handoff, sha256, {
-          ...(loadNotify === undefined ? {} : { notify: await loadNotify() }),
-          resolveLaunch: identity => seatResetTarget(identity, process.env),
-          relaunch: (identity, checkout, crossRuntime) => seatResetLaunch(identity, process.env, checkout, crossRuntime),
-        });
-        process.stdout.write(`${JSON.stringify({ ok: true, ...result })}\n`);
-        if (identity !== null) {
-          recordLifecycleEvents(() => Number(identity.repository), [{ kind: 'seat.lifecycle', phase: 'reset', seat: identity.seat, terminal: result.requester || null,
-            issues: [], pr: null, model: ending?.model ?? null, duration_ms: ending === null ? null : Date.now() - Date.parse(ending.startedAt),
-            transcript_path: ending?.transcriptPath ?? null }], process.env);
-        }
-      } catch (error) {
-        if (!(error instanceof SeatResetError)) throw error;
-        process.stderr.write(`${JSON.stringify({ ok: false, error: error.code, outcome: error.outcome, message: error.message, logErrors: error.logErrors })}\n`);
-        process.exitCode = 1;
-      }
-    });
+    .description('Carry out a RESET-REQUEST in the background or record NO-RESET for the peer seat')
+    .usage('<handoff> <sha256> | <seat> --no-reset')
+    .argument('<target>', 'The handoff path, or the requesting seat with --no-reset')
+    .argument('[sha256]', 'The handoff sha256 of the RESET-REQUEST')
+    .option('--no-reset', 'Release the open request of the advisor or orchestrator in this repository')
+    .action((target: string, sha256: string | undefined, { reset }: { reset: boolean }, command: Command) =>
+      runResetCommand(target, sha256, reset, command, loadNotify));
   return seats;
 }

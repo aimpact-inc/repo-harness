@@ -25,7 +25,8 @@ export type SeatResetOutcome = 'nothing_sent' | 'rewrite_requested' | 'no_reset'
 export type SeatResetCode = 'handoff_path_invalid' | 'handoff_missing' | 'request_missing' | 'handoff_stale' | 'handoff_sha256_mismatch'
   | 'handoff_sections_missing' | 'already_claimed' | 'claim_failed' | 'caller_unknown' | 'requester_not_found' | 'requester_busy' | 'message_not_sent'
   | 'hc_failed' | 'requester_status_untracked' | 'requester_exited' | 'resume_not_sent' | 'request_invalid' | 'request_closed' | 'request_released'
-  | 'seat_reset_runtime_unsupported' | 'seat_reset_destination_unavailable' | 'seat_reset_runtime_changed' | 'seat_reset_session_unconfirmed';
+  | 'seat_reset_runtime_unsupported' | 'seat_reset_destination_unavailable' | 'seat_reset_runtime_changed' | 'seat_reset_session_unconfirmed'
+  | 'no_reset_log_failed';
 
 const RESET_FOREGROUNDS: Readonly<Record<InteractiveResetHost, string>> = { claude: 'claude', pi: 'pi', antigravity: 'agy' };
 
@@ -124,9 +125,9 @@ const NOTICE_SETTLE_MS = 5_000;
  * out only after the new-session signal. A missing signal after `/clear` or `/new` types it again. A missing answer to
  * the prompt sends it again. After 3 retries in total the requester starts again from its seat argv in the same
  * terminal. Antigravity and a reset that changes the model or effort relaunch directly. A runtime change relaunches
- * only with destination startup evidence.
+ * only with destination startup evidence. A null digest records a release under the same request claim.
  */
-export async function runSeatReset(path: string, sha256: string, options: SeatResetOptions): Promise<SeatResetResult> {
+export async function runSeatReset(path: string, sha256: string | null, options: SeatResetOptions): Promise<SeatResetResult> {
   const identity = handoffIdentity(path);
   if (identity === null) throw new SeatResetError('handoff_path_invalid', 'nothing_sent', `${path} is not the handoff path of the orchestrator or advisor seat.`);
   const run = new SeatResetRun(identity, path, options);
@@ -194,29 +195,31 @@ class SeatResetRun {
     await Promise.race([Promise.allSettled(this.notices), new Promise(resolve => setTimeout(resolve, NOTICE_SETTLE_MS).unref())]);
   }
 
-  async reset(sha256: string): Promise<Omit<SeatResetResult, 'logErrors'>> {
-    mkdirSync(seatResetDirectory(this.identity), { recursive: true, mode: 0o700 });
+  private loadRequest(operation: 'reset' | 'release'): SeatRequest {
+    const request = readRequest(this.identity);
+    if (request !== null) return request;
+    const path = seatResetRequestPath(this.identity);
+    if (!existsSync(path)) throw this.refuse('request_missing', 'nothing_sent', `${path} is missing: the Stop hook did not ask for this reset.`);
+    // An old or damaged request cannot be acted on. The next Stop may write a valid request.
+    this.findRequester();
+    if (operation === 'release') throw this.refuse('request_invalid', 'nothing_sent', `${path} has no valid time or action.`);
+    throw this.release('request_invalid', `${path} has no valid time or action, so nothing was typed`);
+  }
+
+  async reset(sha256: string | null): Promise<Omit<SeatResetResult, 'logErrors'>> {
+    if (sha256 !== null) mkdirSync(seatResetDirectory(this.identity), { recursive: true, mode: 0o700 });
     let claimed: string | null = null;
     try {
-      const requestPath = seatResetRequestPath(this.identity);
-      this.request = readRequest(this.identity);
-      if (this.request === null && !existsSync(requestPath)) {
-        throw this.refuse('request_missing', 'nothing_sent', `${requestPath} is missing: the Stop hook did not ask for this reset.`);
-      }
-      if (this.request === null) {
-        // An old request with a removed or missing action, or a damaged one: no action is invented. The Stop hook does
-        // not count it as open, so the next crossing writes a fresh request.
-        this.findRequester();
-        throw this.release('request_invalid', `${requestPath} has no valid time or action, so nothing was typed`);
-      }
+      this.request = this.loadRequest(sha256 === null ? 'release' : 'reset');
       // A claimed request gets no message at all, not even REWRITE or NO-RESET.
       const claim = seatResetClaimPath(this.identity, this.request.requestedAt);
       if (existsSync(claim)) throw this.alreadyClaimed();
       this.findRequester();
-      this.requireResettableRequester(this.trackedRequester());
-      this.prompt = seatResumePrompt(this.identity, this.caller);
+      if (sha256 !== null) this.requireResettableRequester(this.trackedRequester());
       this.claim(claim);
       claimed = claim;
+      if (sha256 === null) return this.recordRelease();
+      this.prompt = seatResumePrompt(this.identity, this.caller);
       this.checkHandoff(sha256);
       const turn = this.wait();
       return await this.resetAndResume(turn, sha256);
@@ -233,6 +236,13 @@ class SeatResetRun {
     }
   }
 
+  private recordRelease(): Omit<SeatResetResult, 'logErrors'> {
+    this.requireOpenRequest(readSeatSession(this.identity), 'release');
+    this.record('no_reset', 'peer_declined');
+    if (this.logErrors.length > 0) throw new SeatResetError('no_reset_log_failed', 'nothing_sent', 'Could not record NO-RESET for the open request.');
+    return { requester: this.requester, seat: this.identity.seat, relaunched: false };
+  }
+
   private get keyOutcome(): 'nothing_sent' | 'uncertain' {
     return this.attemptedKeys ? 'uncertain' : 'nothing_sent';
   }
@@ -243,14 +253,14 @@ class SeatResetRun {
     typeLine(this.requester, line, this.options);
   }
 
-  private requireOpenRequest(session = readSeatSession(this.identity)): void {
+  private requireOpenRequest(session = readSeatSession(this.identity), operation: 'reset' | 'release' = 'reset'): void {
     const request = this.request!;
     const status = seatResetRequestState(this.identity, request, session);
     if (status.state === 'open') return;
     if (status.state === 'released') {
-      throw this.refuse('request_released', this.keyOutcome, `The peer already sent NO-RESET for the request of ${request.requestedAt}.`);
+      throw this.refuse('request_released', this.keyOutcome, `The peer already released the request of ${request.requestedAt} with NO-RESET.`);
     }
-    if (status.reason === 'session_started') {
+    if (status.reason === 'session_started' && operation === 'reset') {
       // A recovery relaunch can use the segment created by this run's earlier keys.
       if (this.attemptedKeys) return;
       throw this.release('request_closed', `a session segment started after the reset request of ${request.requestedAt}, so nothing was typed`);

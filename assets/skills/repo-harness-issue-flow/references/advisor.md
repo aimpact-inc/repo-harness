@@ -51,7 +51,8 @@ dispatches, launches reviews and merges. Start the seat with the argv that
     tick. Do not use `hc send --if idle`: it refuses `done`, the normal state
     after a turn.
   - **Seat handoff:** `rh seats handoff --write` is a CLI command for the seat
-    handoff. It stays allowed in both cases.
+    handoff. It stays allowed in both cases. To decline an open orchestrator
+    reset request, run `rh seats reset orchestrator --no-reset`.
 - Collect wide evidence with your read-only sub-agents `explorer` and
   `deep-reasoner` (split wide scans across parallel `explorer` calls on
   Flash, and reserve `deep-reasoner` (`Sol`) for fast boundary checks before

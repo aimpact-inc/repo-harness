@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { spawnSync } from "child_process";
+import { spawnSync, type SpawnSyncReturns } from "child_process";
 import { createHash } from "crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, utimesSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
@@ -7,9 +7,9 @@ import { basename, delimiter, dirname, join } from "path";
 import { AGY_READONLY_COMMAND_PREFIXES, AGY_WORKER_COMMAND_PREFIXES, agySeatCommandRules, agySeatLimits, buildSeatLaunch } from "../../src/core/board/seat-launch";
 import { seatPaneName, seatTabName } from "../../src/core/board/seat-pane-name";
 import { migrateSeatsConfiguration } from "../../src/effects/board/seats-migration";
-import { HANDOFF_SECTIONS, seatHandoffPath, seatResetReason, seatResetRelaunchPath, seatResetRequestPath, seatResetSteps } from "../../src/core/board/seat-reset";
+import { HANDOFF_SECTIONS, handoffIdentity, seatHandoffPath, seatResetReason, seatResetRelaunchPath, seatResetRequestPath, seatResetSteps } from "../../src/core/board/seat-reset";
 import { EDIT_GUARD_SCOPE_SECTION } from "../../src/cli/hook/session-context";
-import { SeatResetError, readSeatSession, recordSeatSession, runSeatReset, type SeatRelaunch, type SeatResetNotify, type SeatResetOptions } from "../../src/effects/board/seat-reset";
+import { SeatResetError, readSeatSession, recordSeatSession, runSeatReset, seatResetRequestState, writeSeatResetRequest, type SeatRelaunch, type SeatResetNotify, type SeatResetOptions } from "../../src/effects/board/seat-reset";
 import { seatHandoff, seatResetLaunch, seatResetTarget } from "../../src/cli/commands/seats";
 import { resolveCouncilMemberSeat } from "../../src/cli/commands/seats-runtime";
 import { AGY_ADVISOR_ALLOWED_SEAT_TOOLS, AGY_ADVISOR_SEAT_TOOLS, DEFAULT_SEATS_CONFIG, LAUNCH_SEAT_IDS, NATIVE_SEATS_PRESET, WORKER_SEAT_IDS, isCouncilSeat, isReviewSeat, isWorkerSeat } from "../../src/core/board/seats-settings";
@@ -2759,6 +2759,7 @@ describe("rh seats reset (#1972)", () => {
    */
   function withReset(fn: (f: { handoff: string; body: string; sha: (text: string) => string; state: (patch: Record<string, unknown>) => void;
     reset: (input?: ResetInput) => Promise<unknown>;
+    noReset: (caller?: string) => SpawnSyncReturns<string>;
     home: string; relaunchPath: () => string; sends: () => string[]; calls: () => string[]; log: () => { kind: string; detail: string; notice: string; requested_at: string }[] }) => Promise<void>, seat: "advisor" | "orchestrator" = "advisor") {
     return async () => {
       const home = mkdtempSync(join(tmpdir(), "seats-reset-"));
@@ -2905,6 +2906,12 @@ fs.writeFileSync("${home}/state.json", JSON.stringify(st));
         writeFileSync(join(home, "calls.log"), "");
         const body = HANDOFF_SECTIONS.map(section => `## ${section}\n\nstate\n`).join("\n");
         const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+        const { HERDR_ENV: _nested, ...base } = process.env;
+        const seatEnv = (caller: string) => ({ ...base, ...registryEnv(home), HC_TERMINAL_ID: caller, REPO_HARNESS_SEAT: caller === "t5" ? seat : callerLabels["repo-harness.seat"],
+          REPO_HARNESS_SEAT_REPOSITORY: repository, PATH: `${join(home, "bin")}:/bin:/usr/bin` });
+        const noReset = (caller = "t2") => spawnSync(process.execPath, [CLI, "seats", "reset", seat, "--no-reset"], {
+          env: seatEnv(caller), encoding: "utf8",
+        });
         let requestedAt = Date.now() - 60_000;
         const reset = async (input: ResetInput = {}) => {
           if (input.fresh) requestedAt += 1;
@@ -2921,12 +2928,11 @@ fs.writeFileSync("${home}/state.json", JSON.stringify(st));
             recordSeatSession({ seat, repository }, { host, sessionId: "old", transcriptPath: join(home, "old.jsonl"),
               source: "startup", model: null, effort: null }, new Date(0));
           }
-          const { HERDR_ENV: _nested, ...base } = process.env;
           input.before?.();
           const runtime = host === "antigravity" ? "agy" : host;
           try {
             return await runSeatReset(input.path ?? handoff, input.sha256 ?? sha(text), {
-              env: { ...base, HOME: home, REPO_HARNESS_HOME: join(home, ".repo-harness"), HC_TERMINAL_ID: input.caller ?? "t2", PATH: `${join(home, "bin")}:/bin:/usr/bin` },
+              env: seatEnv(input.caller ?? "t2"),
               timeouts, notify: input.notify,
               resolveLaunch: input.resolveLaunch ?? (() => ({ runtime, model: async () => ({ model: "fable", effort: "high", modeKnown: true }) })),
               relaunch: input.relaunch ?? (async () => ({ argv: ["/bin/sh", "-c", `exec ${runtime}`, "x y"], runtime, model: "fable", effort: "high", modeKnown: true })),
@@ -2942,7 +2948,7 @@ fs.writeFileSync("${home}/state.json", JSON.stringify(st));
         const log = () => existsSync(join(dir, "reset-log.jsonl"))
           ? readFileSync(join(dir, "reset-log.jsonl"), "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
         const relaunchPath = () => seatResetRelaunchPath({ seat, repository }, new Date(requestedAt).toISOString());
-        await fn({ home, handoff, body, sha, state, reset, sends, calls, log, relaunchPath });
+        await fn({ home, handoff, body, sha, state, reset, noReset, sends, calls, log, relaunchPath });
       } finally {
         chmodSync(dir, 0o700);
         rmSync(join("/tmp/repo-harness-seats", repository), { recursive: true, force: true });
@@ -3374,6 +3380,35 @@ write({ type: "GENERIC", source: "MODEL", status: "DONE", step_index: 2,
     expect(sends()).toEqual(beforeRetry);
     expect(readdirSync(dirname(handoff)).some(name => name.startsWith("claim-"))).toBe(false);
   }));
+
+  test.each([
+    { who: "the peer", caller: "t2", error: null },
+    { who: "the requesting seat", caller: "t5", error: "caller_unknown" },
+  ])("--no-reset from $who records only a permitted release (#3779)", ({ caller, error }) => withReset(async ({ home, handoff, calls, log, noReset }) => {
+    const identity = handoffIdentity(handoff)!;
+    const transcriptPath = join(home, "old.jsonl");
+    const requestedAt = new Date(1_000);
+    recordSeatSession(identity, { sessionId: "current", transcriptPath, source: "startup", model: null, effort: null }, new Date(0));
+    writeSeatResetRequest(identity, requestedAt, { transcriptPath, transcriptBytes: 1, action: "reset" });
+    const requestPath = seatResetRequestPath(identity);
+    const request = readFileSync(requestPath, "utf8");
+    expect(seatResetRequestState(identity, transcriptPath).state).toBe("open");
+
+    const result = noReset(caller);
+    expect(result.status).toBe(error === null ? 0 : 1);
+    if (error === null) {
+      expect(JSON.parse(result.stdout)).toMatchObject({ ok: true, released: true });
+      expect(seatResetRequestState(identity, transcriptPath).state).toBe("released");
+      expect(JSON.parse(noReset(caller).stderr)).toMatchObject({ error: "request_released" });
+    } else {
+      expect(JSON.parse(result.stderr)).toMatchObject({ error });
+      expect(seatResetRequestState(identity, transcriptPath).state).toBe("open");
+    }
+    expect(log().filter(event => event.kind === "no_reset").map(event => event.requested_at))
+      .toEqual(error === null ? [requestedAt.toISOString()] : []);
+    expect(readFileSync(requestPath, "utf8")).toBe(request);
+    expect(calls()).toEqual([]);
+  })());
 
   test("a release recorded during agy launch preparation stops the first key", withReset(async ({ handoff, reset, state, sends }) => {
     state({ foreground: "agy", host: "antigravity", status: agyStatus });
