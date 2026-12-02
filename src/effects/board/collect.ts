@@ -80,7 +80,7 @@ export class BoardCollectError extends Error {
 }
 
 /** A gh stdout that reached `GH_MAX_BUFFER_BYTES`: the product cannot take the answer in full, so no read reports it as an unavailable provider. */
-class GhOutputLimitError extends BoardCollectError {}
+export class GhOutputLimitError extends BoardCollectError {}
 
 /** Whether one failed board read is short provider availability: a provider 5xx, or a gh call that ended with no exit status. */
 export function boardAvailabilityFailure(error: unknown): error is BoardCollectError {

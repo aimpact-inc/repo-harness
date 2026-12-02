@@ -1,10 +1,38 @@
 import { ADVISOR_SEAT } from '../../core/board/advisor-seat';
-import { isA22TaskSeat, STALLED_WORKING_MS } from '../../core/board/attention';
+import { isA22ObservedSeat, STALLED_WORKING_MS } from '../../core/board/attention';
 import { seatTerminal, type BoardExecutionV1, type BoardHostPortsV1, type BoardSeatLivenessV1, type BoardSeatTerminalInputV1, type BoardSeatTerminalReadV1, type BoardToolingV1 } from '../../core/board/board';
+import { isResetSeat } from '../../core/board/seat-reset';
+import { sha256Hex } from '../../core/evidence/sha256';
 import { HC_MIN_VERSION } from '../../core/terminal/herdr-pin';
 import { gitSpawnSync, withoutRepositorySelectingGitEnv } from '../git/runner';
+import { readAntigravityTranscriptBytes } from './antigravity-transcript';
+import { readSeatSession, readTranscriptBytes } from './seat-reset-store';
 
 const SEAT_GIT_TIMEOUT_MS = 10_000;
+
+/** Deterministic SHA-256 hex digest of sorted unique direct child PIDs. */
+export function childPidsDigest(pids: readonly number[]): string {
+  const sorted = [...new Set(pids)].sort((left, right) => left - right);
+  return sha256Hex(sorted.join(','));
+}
+
+function readStageSeatTranscriptBytes(repositoryId: number, seat: string, env: NodeJS.ProcessEnv = process.env): number | null {
+  if (!isResetSeat(seat)) return null;
+  const session = readSeatSession({ seat, repository: String(repositoryId) });
+  if (session === null) return null;
+  try {
+    if (session.host === 'antigravity') {
+      if (session.sessionId === null || (!env.HOME && !env.USERPROFILE)) return null;
+      return readAntigravityTranscriptBytes(session.sessionId, session.transcriptPath, env);
+    }
+    return readTranscriptBytes(session.transcriptPath);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EACCES') return null;
+    if (error instanceof Error && error.message.endsWith('is not a regular file')) return null;
+    throw error;
+  }
+}
 
 export function tooling(host: BoardHostPortsV1): BoardToolingV1 {
   const herdrApp = { status: 'not_pinned' } as const;
@@ -56,17 +84,23 @@ export function execution(
   }
   return {
     execution: { status: 'observed', terminals: Object.freeze(seatTerminalsWithBranches(terminals).map(seatTerminal)) },
-    seat_liveness: seatLiveness(host, terminals, Date.parse(observedAt), seatScreenHash),
+    seat_liveness: seatLiveness(host, repositoryId, terminals, Date.parse(observedAt), seatScreenHash),
   };
 }
 
 /** The screen lines that a liveness probe reads. */
 const SEAT_SCREEN_LINES = 40;
-/** Probe working seats past the bound and task seats with no reported status. Read the process table once. */
-function seatLiveness(host: BoardHostPortsV1, terminals: readonly BoardSeatTerminalReadV1[], now: number, seatScreenHash: (text: string) => string): BoardSeatLivenessV1 {
+/** Probe working seats past the bound and monitored seats (including orchestrator and advisor) with no reported status. Read the process table once. */
+function seatLiveness(
+  host: BoardHostPortsV1,
+  repositoryId: number,
+  terminals: readonly BoardSeatTerminalReadV1[],
+  now: number,
+  seatScreenHash: (text: string) => string,
+): BoardSeatLivenessV1 {
   const candidates = terminals.filter(({ state, status, status_ms, labels }) => {
     if (state !== 'live' || labels.seat === undefined) return false;
-    if (status === null) return isA22TaskSeat(labels.seat);
+    if (status === null) return isA22ObservedSeat(labels.seat);
     return status === 'working' && status_ms !== null && now - status_ms > STALLED_WORKING_MS;
   });
   if (candidates.length === 0) return { status: 'observed', probes: [] };
@@ -78,8 +112,23 @@ function seatLiveness(host: BoardHostPortsV1, terminals: readonly BoardSeatTermi
       if (terminal.agent_pid === null) return [];
       const screen = host.seatRead(terminal.address, SEAT_SCREEN_LINES);
       const usable = screen.status === 'observed' && screen.text.trim() !== '';
-      return [Object.freeze({ address: terminal.address, status_ms: terminal.status === null ? null : terminal.status_ms, turn: terminal.turn,
-        children: table.counts.get(terminal.agent_pid) ?? 0, screen_hash: usable ? seatScreenHash(screen.text) : null })];
+      const children = table.counts.get(terminal.agent_pid) ?? 0;
+      const pids = table.child_pids?.get(terminal.agent_pid);
+      const digest = pids !== undefined
+        ? childPidsDigest(pids)
+        : (table.child_pids !== undefined || children === 0) ? childPidsDigest([]) : null;
+      const transcriptBytes = terminal.labels.seat === undefined
+        ? null
+        : readStageSeatTranscriptBytes(repositoryId, terminal.labels.seat);
+      return [Object.freeze({
+        address: terminal.address,
+        status_ms: terminal.status === null ? null : terminal.status_ms,
+        turn: terminal.turn,
+        children,
+        screen_hash: usable ? seatScreenHash(screen.text) : null,
+        child_pids_digest: digest,
+        transcript_bytes: transcriptBytes,
+      })];
     })),
   };
 }

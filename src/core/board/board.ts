@@ -29,7 +29,7 @@ export type {
  * It is a read model. GitHub and hc stay the authorities; the board keeps
  * their observation time and never writes back.
  */
-export const BOARD_PROTOCOL = 15 as const;
+export const BOARD_PROTOCOL = 16 as const;
 export const BOARD_KIND = 'repo-harness.board' as const;
 
 export type BoardPlanV1 =
@@ -156,8 +156,9 @@ export interface BoardSeatTerminalReadV1 {
 export type BoardSeatTerminalInputV1 = Omit<BoardSeatTerminalReadV1, 'cwd' | 'foreground_cwd' | 'agent_pid'> & { readonly branch: string | null };
 
 /**
- * One liveness probe of a seat that has worked past the stalled bound or a task seat that reports no status.
- * `status_ms` is the start of the working status or null for an unreported seat. A22 compares probes of the same status and turn.
+ * One liveness probe of a seat that has worked past the stalled bound or a monitored seat that reports no status.
+ * `status_ms` is the start of the working status or null for an unreported seat. A22 compares probes of the same status and turn
+ * using the progress fingerprint `(screen_hash, child_pids_digest, transcript_bytes)`.
  * `screen_hash` is the digest of the screen tail and is null when that tail is empty or unavailable. A working seat can report
  * the tail as incomplete.
  */
@@ -167,6 +168,10 @@ export interface BoardSeatProbeV1 {
   readonly turn: number;
   readonly children: number;
   readonly screen_hash: string | null;
+  /** SHA-256 hex digest of sorted direct child PIDs of the seat's agent process; null when child PIDs were not observed. */
+  readonly child_pids_digest: string | null;
+  /** Observed transcript size in bytes for a stage seat (`orchestrator` / `advisor`), or null when unavailable or non-stage seat. */
+  readonly transcript_bytes: number | null;
 }
 
 export type BoardSeatLivenessV1 =
@@ -216,9 +221,9 @@ export interface BoardHostPortsV1 {
   readonly seatRead: (address: string, lines: number) =>
     | { readonly status: 'observed'; readonly text: string; readonly complete: boolean; readonly why: string | null }
     | { readonly status: 'unavailable'; readonly reason: string };
-  /** The number of child processes of each process with children, from one process table read; unavailable where no `ps` runs. */
+  /** The number of child processes (and direct child PIDs) of each process with children, from one process table read; unavailable where no `ps` runs. */
   readonly childProcessCounts: () =>
-    | { readonly status: 'observed'; readonly counts: ReadonlyMap<number, number> }
+    | { readonly status: 'observed'; readonly counts: ReadonlyMap<number, number>; readonly child_pids?: ReadonlyMap<number, readonly number[]> }
     | { readonly status: 'unavailable'; readonly reason: string };
   /** `hc kill`, then `hc rm`, of a seat terminal that the post-merge closeout resolved from `closeoutTerminals` (#2005). */
   readonly closeTerminal: (address: string) =>

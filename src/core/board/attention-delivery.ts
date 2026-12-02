@@ -1,4 +1,4 @@
-import { BOARD_PRIORITY_ORDER, type BoardAttentionRoute, type BoardAttentionV1 } from './attention';
+import { BOARD_PRIORITY_ORDER, type BoardAttentionRoute, type BoardAttentionV1, type BoardRuleId } from './attention';
 import type { BoardV1 } from './board';
 import { SEAT_IDS, isReviewSeat, isWorkerSeat } from './seats-settings';
 
@@ -100,27 +100,70 @@ function deliveryText(parent: number, findings: readonly BoardFinding[]): string
   return `[rh-attention] #${parent} ${ordered.map(finding => `${finding.priority} ${finding.rule}: ${finding.message}`).join('; ')}`;
 }
 
-const isRenudgePriority = (finding: BoardFinding): boolean => finding.priority === 'P0' || finding.priority === 'P1';
+export const RENUDGE_CAP_ESCALATION_PREFIX = 'renudge_cap_escalated:';
 
-function isDeliveryEligible(finding: BoardFinding, entry: AttentionSentEntryV1 | undefined, nowMs: number): boolean {
-  if (entry === undefined) return true;
-  return isRenudgePriority(finding) && entry.count < MAX_SENDS_PER_FINDING && nowMs - entry.last_sent_ms >= RENUDGE_INTERVAL_MS;
+/** One-shot escalation key recorded on the opposite stage seat once a finding hits `renudge_cap`. */
+export function attentionEscalationKey(findingKey: string): string {
+  return `${RENUDGE_CAP_ESCALATION_PREFIX}${findingKey}`;
 }
 
-function isFindingCappedAndDue(finding: BoardFinding, entry: AttentionSentEntryV1 | undefined, nowMs: number): boolean {
-  return isRenudgePriority(finding) && entry !== undefined && entry.count >= MAX_SENDS_PER_FINDING && nowMs - entry.last_sent_ms >= RENUDGE_INTERVAL_MS;
+/** Underlying finding key for both normal and escalated entries so retention prunes both when the finding clears. */
+export function attentionBaseFindingKey(key: string): string {
+  return key.startsWith(RENUDGE_CAP_ESCALATION_PREFIX) ? key.slice(RENUDGE_CAP_ESCALATION_PREFIX.length) : key;
+}
+
+const OPPOSITE_ROUTE: Readonly<Record<BoardAttentionRoute, BoardAttentionRoute>> = {
+  orchestrator: 'advisor',
+  advisor: 'orchestrator',
+};
+
+const AUTOPILOT_RENUDGE_RULES: ReadonlySet<BoardRuleId> = new Set(['A11', 'A14', 'A18', 'A20']);
+const AUTOPILOT_CAP_EXEMPT_ADVISOR_RULES: ReadonlySet<BoardRuleId> = new Set(['R8', 'R9']);
+
+function isRenudgeEligible(finding: BoardFinding, autopilotActive: boolean): boolean {
+  return finding.priority === 'P0' || finding.priority === 'P1'
+    || (autopilotActive && AUTOPILOT_RENUDGE_RULES.has(finding.rule));
+}
+
+function isAdvisorDailyCapExempt(finding: BoardFinding, autopilotActive: boolean): boolean {
+  return finding.priority === 'P0' || finding.priority === 'P1'
+    || (autopilotActive && AUTOPILOT_CAP_EXEMPT_ADVISOR_RULES.has(finding.rule));
+}
+
+function isDeliveryEligible(finding: BoardFinding, entry: AttentionSentEntryV1 | undefined, nowMs: number, autopilotActive: boolean): boolean {
+  if (entry === undefined) return true;
+  return isRenudgeEligible(finding, autopilotActive) && entry.count < MAX_SENDS_PER_FINDING && nowMs - entry.last_sent_ms >= RENUDGE_INTERVAL_MS;
+}
+
+function isFindingCappedAndDue(finding: BoardFinding, entry: AttentionSentEntryV1 | undefined, nowMs: number, autopilotActive: boolean): boolean {
+  return isRenudgeEligible(finding, autopilotActive) && entry !== undefined && entry.count >= MAX_SENDS_PER_FINDING && nowMs - entry.last_sent_ms >= RENUDGE_INTERVAL_MS;
+}
+
+function hasBeenEscalated(sent: AttentionSentV1, findingKey: string): boolean {
+  const escKey = attentionEscalationKey(findingKey);
+  for (const entries of sent.values()) {
+    if (entries.has(escKey)) return true;
+  }
+  return false;
+}
+
+function escalationDeliveryText(parent: number, fromRoute: BoardAttentionRoute, findings: readonly BoardFinding[]): string {
+  const rank = (finding: BoardFinding): number => BOARD_PRIORITY_ORDER.indexOf(finding.priority);
+  const ordered = [...findings].sort((left, right) => rank(left) - rank(right));
+  const detail = ordered.map(finding => `${finding.priority} ${finding.rule}: ${finding.message}`).join('; ');
+  return `[rh-attention] P1 renudge-cap-escalated #${parent} (${fromRoute} hit ${MAX_SENDS_PER_FINDING} sends): ${detail}`;
 }
 
 /**
  * One message per live seat terminal of each route that has eligible findings.
- * A route names its seat: A findings stay on orchestrator, R findings stay on
- * advisor (no cross-route escalation). P2 and P3 findings send once per
- * terminal slot; persistent P0/P1 findings re-remind up to
- * `MAX_SENDS_PER_FINDING` after `RENUDGE_INTERVAL_MS`. With no live seat
- * terminal, `no_seat_terminal` is emitted while any finding on the route is
- * fresh or due for a P0/P1 re-reminder. When live terminals exist and no
- * delivery is queued, `renudge_cap` is emitted once per route if any P0/P1
- * finding on a live terminal reached `MAX_SENDS_PER_FINDING` with cooldown elapsed.
+ * P2 and P3 findings send once per terminal slot (except A11/A14/A18/A20 while
+ * auto-pilot is active); renudge-eligible findings re-remind up to
+ * `MAX_SENDS_PER_FINDING` after `RENUDGE_INTERVAL_MS`. When a finding hits
+ * `renudge_cap` on a live stage seat and has not already escalated, it
+ * escalates once to the opposite stage seat (`orchestrator` <-> `advisor`)
+ * with `[rh-attention] P1 renudge-cap-escalated` (never oscillating back).
+ * P0/P1 findings on `advisor` and auto-pilot `R8`/`R9` wakes bypass
+ * `ADVISOR_WAKES_PER_DAY`.
  */
 export function planAttentionDeliveries(
   board: BoardV1,
@@ -131,44 +174,106 @@ export function planAttentionDeliveries(
 ): AttentionDeliveryPlanV1 {
   const deliveries: AttentionDeliveryV1[] = [];
   const skipped: AttentionSkipV1[] = [];
+  const autopilotActive = board.autopilot !== undefined;
+  const advisorCapped = advisorWakesLastDay >= ADVISOR_WAKES_PER_DAY;
+
   for (const route of ['orchestrator', 'advisor'] as const) {
     const findings = attention.findings.filter(finding => finding.route === route);
     if (findings.length === 0) continue;
     const terminals = liveSeatTerminals(board, route);
-    const pending = terminals.map((terminal) => {
+    const pendingRaw = terminals.map((terminal) => {
       const slotSent = sent.get(attentionSentSlot(route, terminal.address));
       return {
         terminal,
-        findings: findings.filter(finding => isDeliveryEligible(finding, slotSent?.get(attentionFindingKey(finding)), nowMs)),
+        findings: findings.filter(finding => isDeliveryEligible(finding, slotSent?.get(attentionFindingKey(finding)), nowMs, autopilotActive)),
       };
     }).filter(entry => entry.findings.length > 0);
-    const routePrefix = attentionSentSlot(route, '');
-    const slots = [...sent.keys()].filter(slot => slot.startsWith(routePrefix));
-    const fresh = terminals.length === 0
-      ? findings.some((finding) => {
+
+    let pending = pendingRaw;
+    let suppressedByAdvisorCap = false;
+    if (route === 'advisor' && advisorCapped) {
+      const filtered = pendingRaw.map(entry => ({
+        terminal: entry.terminal,
+        findings: entry.findings.filter(finding => isAdvisorDailyCapExempt(finding, autopilotActive)),
+      }));
+      suppressedByAdvisorCap = filtered.some((entry, index) => entry.findings.length < pendingRaw[index]!.findings.length);
+      pending = filtered.filter(entry => entry.findings.length > 0);
+    }
+
+    const eligibleKeys = new Set(pendingRaw.flatMap(entry => entry.findings.map(attentionFindingKey)));
+    const toEscalate: BoardFinding[] = [];
+    const seenEscalate = new Set<string>();
+    let hasAlreadyEscalatedCapped = false;
+    if (board.execution.status === 'observed' && terminals.length > 0) {
+      for (const finding of findings) {
+        const key = attentionFindingKey(finding);
+        if (eligibleKeys.has(key) || seenEscalate.has(key)) continue;
+        const cappedHere = terminals.some((terminal) => {
+          const slotSent = sent.get(attentionSentSlot(route, terminal.address));
+          return isFindingCappedAndDue(finding, slotSent?.get(key), nowMs, autopilotActive);
+        });
+        if (!cappedHere) continue;
+        if (hasBeenEscalated(sent, key)) {
+          hasAlreadyEscalatedCapped = true;
+        } else {
+          seenEscalate.add(key);
+          toEscalate.push(finding);
+        }
+      }
+    }
+
+    let escalated = false;
+    if (toEscalate.length > 0) {
+      const oppositeRoute = OPPOSITE_ROUTE[route];
+      const oppositeTerminals = liveSeatTerminals(board, oppositeRoute);
+      if (oppositeTerminals.length > 0) {
+        const text = escalationDeliveryText(attention.parent, route, toEscalate);
+        const keys = toEscalate.map(finding => attentionEscalationKey(attentionFindingKey(finding)));
+        for (const terminal of oppositeTerminals) {
+          deliveries.push({
+            route: oppositeRoute,
+            terminal: terminal.address,
+            timing: deliveryTiming(terminal.status),
+            rules: ['renudge-cap-escalated'],
+            keys,
+            text,
+          });
+        }
+        escalated = true;
+      }
+    }
+
+    if (terminals.length === 0) {
+      const routePrefix = attentionSentSlot(route, '');
+      const slots = [...sent.keys()].filter(slot => slot.startsWith(routePrefix));
+      const freshFindings = findings.filter((finding) => {
         const key = attentionFindingKey(finding);
         const entries = slots.map(slot => sent.get(slot)?.get(key)).filter((entry): entry is AttentionSentEntryV1 => entry !== undefined);
-        return entries.length === 0 || entries.some(entry => isDeliveryEligible(finding, entry, nowMs));
-      })
-      : pending.length > 0;
-    if (!fresh) {
-      if (terminals.length > 0 && terminals.some((terminal) => {
-        const slotSent = sent.get(attentionSentSlot(route, terminal.address));
-        return findings.some(finding => isFindingCappedAndDue(finding, slotSent?.get(attentionFindingKey(finding)), nowMs));
-      })) {
+        return entries.length === 0 || entries.some(entry => isDeliveryEligible(finding, entry, nowMs, autopilotActive));
+      });
+      if (freshFindings.length === 0) continue;
+      if (route === 'advisor' && advisorCapped) {
+        const exemptFresh = freshFindings.filter(finding => isAdvisorDailyCapExempt(finding, autopilotActive));
+        if (exemptFresh.length === 0) {
+          skipped.push({ route, reason: 'advisor_daily_cap' });
+          continue;
+        }
+      }
+      if (board.execution.status === 'unavailable') {
+        skipped.push({ route, reason: board.execution.reason });
+      } else {
+        skipped.push({ route, reason: 'no_seat_terminal' });
+      }
+      continue;
+    }
+
+    if (suppressedByAdvisorCap) skipped.push({ route, reason: 'advisor_daily_cap' });
+    if (pending.length === 0) {
+      if (!escalated && !suppressedByAdvisorCap && (toEscalate.length > 0 || hasAlreadyEscalatedCapped)) {
         skipped.push({ route, reason: 'renudge_cap' });
       }
       continue;
     }
-    if (route === 'advisor' && advisorWakesLastDay >= ADVISOR_WAKES_PER_DAY) {
-      skipped.push({ route, reason: 'advisor_daily_cap' });
-      continue;
-    }
-    if (board.execution.status === 'unavailable') {
-      skipped.push({ route, reason: board.execution.reason });
-      continue;
-    }
-    if (terminals.length === 0) skipped.push({ route, reason: 'no_seat_terminal' });
     for (const entry of pending) {
       deliveries.push({
         route, terminal: entry.terminal.address, timing: deliveryTiming(entry.terminal.status),

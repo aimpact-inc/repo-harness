@@ -21,7 +21,7 @@ import {
   isAutopilotEnabled,
 } from '../src/core/board/autopilot';
 import type { AdvisorTimerHostPortsV1, AttentionHostPortsV1 } from '../src/core/board/attention-delivery';
-import type { BoardSeatTerminalReadV1, BoardV1 } from '../src/core/board/board';
+import { BOARD_PROTOCOL, type BoardSeatTerminalReadV1, type BoardV1 } from '../src/core/board/board';
 import { BOARD_PARENTS_KIND, BOARD_PARENTS_PROTOCOL } from '../src/core/board/parents';
 import { SEAT_RESET_TRANSCRIPT_BYTES, seatResetClaimPath, seatResetDirectory } from '../src/core/board/seat-reset';
 import { DEFAULT_SEATS_CONFIG } from '../src/core/board/seats-settings';
@@ -111,7 +111,7 @@ function fakeParents(
 
 function minimalBoard(now: Date, execution: BoardV1['execution'] = { status: 'observed', terminals: [] }): BoardV1 {
   return {
-    protocol: 15,
+    protocol: BOARD_PROTOCOL,
     kind: 'repo-harness.board',
     observed_at: now.toISOString(),
     repository: 'aimpact-inc/repo-harness',

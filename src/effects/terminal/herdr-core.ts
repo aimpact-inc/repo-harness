@@ -1002,11 +1002,18 @@ export function boardHostPorts(options: HerdrCoreOptions = {}): BoardReapHostPor
       const ps = spawnSync('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8', env: { ...(options.env ?? process.env), LC_ALL: 'C' }, timeout: timeoutOf(options), maxBuffer: MAX_OUTPUT_BYTES });
       if (ps.error !== undefined || ps.status !== 0) return { status: 'unavailable', reason: 'ps_unavailable' };
       const counts = new Map<number, number>();
+      const childPids = new Map<number, number[]>();
       for (const line of ps.stdout.split('\n')) {
         const match = /^\s*(\d+)\s+(\d+)\s*$/u.exec(line);
-        if (match !== null) counts.set(Number(match[2]), (counts.get(Number(match[2])) ?? 0) + 1);
+        if (match === null) continue;
+        const pid = Number(match[1]);
+        const ppid = Number(match[2]);
+        counts.set(ppid, (counts.get(ppid) ?? 0) + 1);
+        const list = childPids.get(ppid);
+        if (list === undefined) childPids.set(ppid, [pid]);
+        else list.push(pid);
       }
-      return { status: 'observed', counts };
+      return { status: 'observed', counts, child_pids: childPids };
     },
     closeTerminal: (address) => {
       try {

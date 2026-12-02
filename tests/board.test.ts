@@ -4,8 +4,11 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { commitAll, initGitRepo, run, tmpWorkspace } from './helpers/repo-fixture';
 import { A12_NO_PR_MS, A13_IDLE_MS, A14_RED_MS, A15_FAIL_MS, A16_QUESTION_MS, A17_BLOCKED_MS, A20_STUCK_MS, STALLED_WORKING_MS, BOARD_PRIORITY_ORDER, BOARD_RULE_PRIORITY, evaluateBoardAttention, renderAttentionText, type BoardPriority, type BoardRuleId } from '../src/core/board/attention';
-import { ADVISOR_WAKES_PER_DAY, MAX_SENDS_PER_FINDING, RENUDGE_INTERVAL_MS, WINDOW_WITH_WORKERS_MS, WINDOW_WITHOUT_WORKERS_MS, attentionFindingKey, planAttentionDeliveries, type AttentionSentV1 } from '../src/core/board/attention-delivery';
-import { REVIEW_COLLECT_TICK_MS, attentionLogPath, attentionQuotaWatcher, attentionWatchDoctorCheck, collectFinishedReviews, runAttentionWindow, serviceTerminalRepository, startAttentionWatch, type ReviewCollectPorts } from '../src/effects/board/attention-watch';
+import { ADVISOR_WAKES_PER_DAY, MAX_SENDS_PER_FINDING, RENUDGE_INTERVAL_MS, WINDOW_WITH_WORKERS_MS, WINDOW_WITHOUT_WORKERS_MS, attentionEscalationKey, attentionFindingKey, planAttentionDeliveries, type AttentionSentV1 } from '../src/core/board/attention-delivery';
+import { REVIEW_COLLECT_TICK_MS, WATCHER_COLLECT_BACKOFF_MS, attentionLogPath, attentionQuotaWatcher, attentionWatchDoctorCheck, collectFinishedReviews, runAttentionWindow, serviceTerminalRepository, startAttentionWatch, type ReviewCollectPorts } from '../src/effects/board/attention-watch';
+import { sleepUntilHcEventOrDeadline } from '../src/effects/board/attention-window';
+import { childPidsDigest } from '../src/effects/board/collect-seat-observations';
+import { recordSeatSession } from '../src/effects/board/seat-reset-store';
 import { ADVISOR_TIMER_START_COMMAND, advisorTimerDoctorCheck } from '../src/effects/board/advisor-timer';
 import { isBusyWorkerStatus, parentWorkerCounts } from '../src/core/board/desk';
 import { BOARD_PROTOCOL, decodeBoard, seatTerminal, type BoardHostPortsV1, type BoardItemV1, type BoardPullRequestV1, type BoardSeatTerminalReadV1, type BoardTerminalV1, type BoardV1 } from '../src/core/board/board';
@@ -26,7 +29,7 @@ import type { RunArchctxProcess } from '../src/core/architecture/contracts';
 import { githubRemoteRepository, parseRecordFindings, parseRefs } from '../src/core/board/source';
 import { renderDependencyMigrationPlan } from '../src/core/board/dependency-migration';
 import { applyDependencyMigration, planDependencyMigration, runDependencyMigration } from '../src/effects/board/dependency-migration';
-import { advisorTimerHostPorts, attentionHostPorts, boardHostPorts } from '../src/effects/terminal/herdr-core';
+import { advisorTimerHostPorts, attentionHostPorts, boardHostPorts, HerdrCoreError, type HcEventStream, type HcLabels, type HcStreamItem } from '../src/effects/terminal/herdr-core';
 import { ADVISOR_TRANSCRIPT_LINE_WITHHELD, AdvisorSeatError, advisorSeatSendFailure, advisorTranscriptLines, decodeAdvisorSeatTranscript, readAdvisorSeat, seatStatusMessage, SEAT_STATUS_MESSAGE_MAX_CHARS, sendToAdvisorSeat } from '../src/core/board/advisor-seat';
 import { advisorTurnState } from '../src/core/board/advisor-turn-state';
 import { decodeBoardParents, decodeBoardSeats, projectBoardSeats, joinBoardParents, type BoardParentsV1 } from '../src/core/board/parents';
@@ -40,7 +43,7 @@ import { deskState, hasDesk, hcStatusClass, isQueued, ISSUE_FLOW_WORKER_LIMIT, l
 import { renderAcceptanceClaim, renderAcceptanceRecord, reviewPayloadFromReceipt, type ReviewPublishReceipt } from '../src/core/review/review-publish';
 import { ReviewPublishError } from '../src/effects/review/review-publish';
 import type { ReviewObserver } from '../src/effects/board/review';
-import { BoardCollectError } from '../src/effects/board/collect';
+import { BoardCollectError, GhOutputLimitError } from '../src/effects/board/collect';
 import { GitExecError } from '../src/effects/git/runner';
 import type { ModelRelation } from '../src/core/review/acceptance-receipt';
 import boardParentsFixture from '../src/operator-web/fixtures/board-parents.json';
@@ -815,6 +818,7 @@ test('decoders refuse an unknown protocol or kind', () => {
   expect(() => decodeBoard({ protocol: 12, kind: 'repo-harness.board' })).toThrow('unsupported board protocol: 12');
   expect(() => decodeBoard({ protocol: 13, kind: 'repo-harness.board' })).toThrow('unsupported board protocol: 13');
   expect(() => decodeBoard({ protocol: 14, kind: 'repo-harness.board' })).toThrow('unsupported board protocol: 14');
+  expect(() => decodeBoard({ protocol: 15, kind: 'repo-harness.board' })).toThrow('unsupported board protocol: 15');
   expect(() => decodeBoard({ protocol: BOARD_PROTOCOL, kind: 'fleet_board_snapshot' })).toThrow('unsupported board kind: fleet_board_snapshot');
   const block = (value: Json) => `repo-harness plan\n\n\`\`\`json\n${JSON.stringify(value)}\n\`\`\`\n`;
   const valid = { protocol: 3, kind: 'repo-harness.plan', merge_order: [1475], holds: [], seat_limits: { worker: 3 } } as const;
@@ -847,10 +851,18 @@ test('decoders refuse a missing or invalid plan revision, merge policy or seat b
     pull({ review_records: undefined }), pull({ review_records: { status: 'observed', gatekeeper: 'x', reviewer: null, head: { gatekeeper: false, reviewer: false } } }),
     pull({ review_records: { status: 'observed', gatekeeper: null, reviewer: null } }), pull({ review_records: { status: 'observed', claude: null, codex: null, pi: null } }),
     pull({ second_review: undefined }), pull({ second_review: 'maybe' }), pull({ gatekeeper_review: undefined }), pull({ gatekeeper_review: 'maybe' }),
-    { ...recorded, seat_liveness: undefined }, { ...recorded, seat_liveness: { status: 'observed', probes: [{ address: 't1', status_ms: 1, turn: 1, children: -1, screen_hash: null }] } }]) {
+    { ...recorded, seat_liveness: undefined },
+    { ...recorded, seat_liveness: { status: 'observed', probes: [{ address: 't1', status_ms: 1, turn: 1, children: -1, screen_hash: null, child_pids_digest: null, transcript_bytes: null }] } },
+    { ...recorded, seat_liveness: { status: 'observed', probes: [{ address: 't1', status_ms: 1, turn: 1, children: 0, screen_hash: null }] } },
+    { ...recorded, seat_liveness: { status: 'observed', probes: [{ address: 't1', status_ms: 1, turn: 1, children: 0, screen_hash: null, child_pids_digest: 'bad', transcript_bytes: null }] } },
+    { ...recorded, seat_liveness: { status: 'observed', probes: [{ address: 't1', status_ms: 1, turn: 1, children: 0, screen_hash: null, child_pids_digest: null, transcript_bytes: -1 }] } },
+    { ...recorded, seat_liveness: { status: 'observed', probes: [{ address: 't1', status_ms: 1, turn: 1, children: 0, screen_hash: null, child_pids_digest: null, transcript_bytes: 1.5 }] } }]) {
     expect(() => decodeBoard(invalid)).toThrow('invalid board');
   }
-  for (const valid of [plan(null), plan(7), { ...recorded, acceptance_merge: 'unknown' }, board(null), board('main')]) expect(decodeBoard(valid)).toEqual(valid);
+  const validProbe = { address: 't1', status_ms: 1, turn: 1, children: 1, screen_hash: 'a'.repeat(64), child_pids_digest: 'b'.repeat(64), transcript_bytes: 4096 };
+  const nullProbe = { address: 't2', status_ms: null, turn: 1, children: 0, screen_hash: null, child_pids_digest: null, transcript_bytes: null };
+  for (const valid of [plan(null), plan(7), { ...recorded, acceptance_merge: 'unknown' }, board(null), board('main'),
+    { ...recorded, seat_liveness: { status: 'observed', probes: [validProbe, nullProbe] } }]) expect(decodeBoard(valid)).toEqual(valid);
   for (const invalid of [parents(undefined), parents(''), { ...parents(null), seats: undefined }]) expect(() => decodeBoardSeats(invalid)).toThrow('board seat');
   expect(decodeBoardSeats(parents('main')).seats[0]!.branch).toBe('main');
   // A status message that leaves the server is one redacted line within the limit, and null is no message.
@@ -1524,7 +1536,7 @@ test('each attention finding names its priority, and a delivery sorts the entrie
   expect(BOARD_RULE_PRIORITY).toEqual({
     A1: 'P2', A3: 'P0', A4: 'P1', A5: 'P1', A6: 'P1', A7: 'P2', A8: 'P3', A9: 'P3', A10: 'P2', A11: 'P2',
     A12: 'P1', A13: 'P1', A14: 'P2', A15: 'P2', A16: 'P1', A17: 'P1', A18: 'P2', A19: 'P1', A20: 'P2', A21: 'P1', A22: 'P1', A23: 'P1',
-    R1: 'P2', R2: 'P2', R3: 'P1', R4: 'P2', R5: 'P1', R7: 'P2', R8: 'P2',
+    R1: 'P2', R2: 'P2', R3: 'P1', R4: 'P2', R5: 'P1', R7: 'P2', R8: 'P2', R9: 'P2',
   });
   expect(attention.findings.map(finding => [finding.rule, finding.priority])).toContainEqual(['A3', 'P0']);
   expect(attention.findings.map(finding => [finding.rule, finding.priority])).toContainEqual(['A11', 'P2']);
@@ -2307,14 +2319,20 @@ test('rules A12 to A18 fire past their threshold with their message, not at it, 
   expect(a4(statusOn1479(bundled(idle), new Date(Date.parse(headAt) + MIN).toISOString()))).toEqual([]);
 });
 
-test('A22 flags a seat that works past the bound with no child process and the same screen as the read before; the collector probes only such seats', () => {
+test('A22 flags a seat with unchanged progress fingerprint (including stage seats with active children) and suppresses when fingerprint advances', () => {
   const recorded = replay();
   const since = Date.parse(recorded.observed_at) - STALLED_WORKING_MS - 60_000;
-  const seat = { address: 't7', name: null, agent: 'pi', state: 'live', status: 'working', status_kind: null, status_msg: null, status_ms: since, turn: 3, where: 'repo-harness / 1',
-    branch: null, seat_status: 'observed', seat: 'worker', issue: 1477, pr: null } as BoardTerminalV1;
+  const makeSeat = (address: string, seatName: string, extra: Partial<BoardTerminalV1> = {}) =>
+    ({ address, name: null, agent: 'pi', state: 'live', status: 'working', status_kind: null, status_msg: null, status_ms: since, turn: 3, where: 'repo-harness / 1',
+      branch: null, seat_status: 'observed', seat: seatName, issue: null, pr: null, ...extra }) as BoardTerminalV1;
+  const seat = makeSeat('t7', 'worker', { issue: 1477 });
   const screen = (text: string) => seatScreenHash(text);
-  const probe = (patch: Json = {}) => ({ address: 't7', status_ms: since, turn: 3, children: 0, screen_hash: screen('\u280b Working (5m 12s \u00b7 \u2193 2.1k tokens)'), ...patch });
-  const board = (probes: Json[]): BoardV1 => ({ ...recorded, execution: { status: 'observed', terminals: [seat] }, seat_liveness: { status: 'observed', probes: probes as never } });
+  const probe = (patch: Json = {}) => ({
+    address: 't7', status_ms: since, turn: 3, children: 0, screen_hash: screen('\u280b Working (5m 12s \u00b7 \u2193 2.1k tokens)'),
+    child_pids_digest: childPidsDigest([]), transcript_bytes: null, ...patch,
+  });
+  const board = (probes: Json[], terminals: BoardTerminalV1[] = [seat]): BoardV1 =>
+    ({ ...recorded, execution: { status: 'observed', terminals }, seat_liveness: { status: 'observed', probes: probes as never } });
   const a22 = (current: BoardV1, previous: BoardV1 | null) => {
     const attention = evaluateBoardAttention(current, previous);
     return [attention.findings.filter(finding => finding.rule === 'A22').map(finding => [finding.route, finding.issues, finding.message]),
@@ -2324,20 +2342,73 @@ test('A22 flags a seat that works past the bound with no child process and the s
   const later = probe({ screen_hash: screen('\u2819 Working (6m 40s \u00b7 \u2193 2.1k tokens)') });
   expect(a22(board([probe()]), board([later]))).toEqual([[['orchestrator', [1477], 'worker t7 is working for 6 min with no child process and an unchanged screen since the read before; read the pane, it may be a stalled stream']], []]);
   expect(a22(board([probe()]), board([probe({ screen_hash: screen('\u2819 Working (6m 40s \u00b7 \u2193 2.3k tokens)') })]))).toEqual([[], []]);
-  expect(a22(board([probe({ children: 1 })]), board([probe()]))).toEqual([[], []]);
+  expect(a22(board([probe({ children: 1, child_pids_digest: childPidsDigest([9001]) })]), board([probe()]))).toEqual([[], []]);
   expect(a22(board([probe()]), board([probe({ turn: 2 })]))).toEqual([[], []]);
   expect(a22(board([probe()]), null)).toEqual([[], [['previous_read_missing', 't7']]]);
   expect(a22(board([probe({ screen_hash: null })]), board([probe()]))).toEqual([[], [['screen_unavailable', 't7']]]);
 
-  // The collector reads the process table once and the screen of each seat past the bound only.
-  const read = (address: string, status_ms: number, pid: number) => ({ address, name: null, agent: 'pi', state: 'live', status: 'working', status_kind: null, status_msg: null,
-    status_ms, turn: 3, cwd: null, where: 'repo-harness / 1', agent_pid: pid, labels: { seat: 'worker', issue: '1477' } }) as const;
+  // Stalled orchestrator with probe.children === 1 and unchanged (screen_hash, child_pids_digest, transcript_bytes) routes to advisor;
+  // stalled advisor routes to orchestrator. Advancing transcript_bytes, screen_hash, or child_pids_digest suppresses A22.
+  const orch = makeSeat('t3', 'orchestrator');
+  const adv = makeSeat('t9', 'advisor');
+  const orchProbe = (patch: Json = {}) => probe({ address: 't3', children: 1, child_pids_digest: childPidsDigest([5001]), transcript_bytes: 8192, ...patch });
+  const advProbe = (patch: Json = {}) => probe({ address: 't9', children: 1, child_pids_digest: childPidsDigest([6001]), transcript_bytes: 4096, ...patch });
+  expect(a22(board([orchProbe()], [orch]), board([orchProbe()], [orch]))).toEqual([[
+    ['advisor', [], 'orchestrator t3 is working for 6 min with 1 unchanged child process and an unchanged screen since the read before; read the pane, it may be a stalled stream'],
+  ], []]);
+  expect(a22(board([advProbe()], [adv]), board([advProbe()], [adv]))).toEqual([[
+    ['orchestrator', [], 'advisor t9 is working for 6 min with 1 unchanged child process and an unchanged screen since the read before; read the pane, it may be a stalled stream'],
+  ], []]);
+  // Negative: advancing transcript_bytes, child_pids_digest, or screen_hash suppresses A22.
+  expect(a22(board([orchProbe({ transcript_bytes: 8500 })], [orch]), board([orchProbe()], [orch]))).toEqual([[], []]);
+  expect(a22(board([orchProbe({ child_pids_digest: childPidsDigest([5002]) })], [orch]), board([orchProbe()], [orch]))).toEqual([[], []]);
+  expect(a22(board([orchProbe({ screen_hash: screen('Progress: 2.3k tokens') })], [orch]), board([orchProbe()], [orch]))).toEqual([[], []]);
+
+  // boardHostPorts().childProcessCounts() returns both counts and direct child_pids from one `ps` read.
+  const psBin = tmpWorkspace('a22-ps-bin');
+  roots.push(psBin);
+  writeFileSync(join(psBin, 'ps'), `#!/bin/sh\nprintf '  5001 4444\\n  5002 4444\\n  9001 4242\\n'\n`);
+  chmodSync(join(psBin, 'ps'), 0o755);
+  const psRead = boardHostPorts({ env: { PATH: `${psBin}:/bin:/usr/bin` } }).childProcessCounts();
+  expect(psRead).toEqual({ status: 'observed', counts: new Map([[4444, 2], [4242, 1]]), child_pids: new Map([[4444, [5001, 5002]], [4242, [9001]]]) });
+
+  // The collector reads the process table once, computes child_pids_digest from child_pids, and reads stage-seat transcript_bytes.
+  const repoId = 990_000_000 + process.pid;
+  const seatSessionDir = join('/tmp/repo-harness-seats', String(repoId));
+  const transcriptDir = tmpWorkspace('a22-transcript');
+  roots.push(transcriptDir, seatSessionDir);
+  const transcriptPath = join(transcriptDir, 'orch.jsonl');
+  writeFileSync(transcriptPath, '{"line":1}\n');
+  recordSeatSession(
+    { seat: 'orchestrator', repository: String(repoId) },
+    { host: 'claude', sessionId: 's1', transcriptPath, source: 'startup', model: 'opus', effort: 'high' },
+    REPLAY_NOW,
+  );
+  const read = (address: string, seatName: string, status_ms: number, pid: number, extraLabels: Record<string, string> = {}) =>
+    ({ address, name: null, agent: 'pi', state: 'live', status: 'working', status_kind: null, status_msg: null,
+      status_ms, turn: 3, cwd: null, where: 'repo-harness / 1', agent_pid: pid, labels: { seat: seatName, ...extraLabels } }) as const;
   const screens: string[] = [];
   const host: BoardHostPortsV1 = { ...boardHostPorts({ env: { PATH: '/nonexistent' } }),
-    seatTerminals: () => ({ status: 'observed', terminals: [read('t7', since, 4242), read('t8', Date.parse(recorded.observed_at) - 60_000, 4343)] }),
-    childProcessCounts: () => ({ status: 'observed', counts: new Map([[4343, 2]]) }),
+    seatTerminals: () => ({ status: 'observed', terminals: [
+      read('t7', 'worker', since, 4242, { issue: '1477' }),
+      read('t3', 'orchestrator', since, 4444),
+      read('t8', 'worker', Date.parse(recorded.observed_at) - 60_000, 4343, { issue: '1477' }),
+    ] }),
+    childProcessCounts: () => ({ status: 'observed', counts: new Map([[4343, 2], [4444, 1]]), child_pids: new Map([[4343, [10, 11]], [4444, [5001]]]) }),
     seatRead: (address) => { screens.push(address); return { status: 'observed', text: '\u280b Working (5m 12s)', complete: false, why: 'working' }; } };
-  expect([replay({ host }).seat_liveness, screens]).toEqual([{ status: 'observed', probes: [{ address: 't7', status_ms: since, turn: 3, children: 0, screen_hash: screen('\u2819 Working (9m 1s)') }] }, ['t7']]);
+  const firstRead = replay({ host, parent: (data) => { data.repository.databaseId = repoId; } });
+  expect([firstRead.seat_liveness, screens]).toEqual([{
+    status: 'observed',
+    probes: [
+      { address: 't7', status_ms: since, turn: 3, children: 0, screen_hash: screen('\u2819 Working (9m 1s)'), child_pids_digest: childPidsDigest([]), transcript_bytes: null },
+      { address: 't3', status_ms: since, turn: 3, children: 1, screen_hash: screen('\u2819 Working (9m 1s)'), child_pids_digest: childPidsDigest([5001]), transcript_bytes: 11 },
+    ],
+  }, ['t7', 't3']]);
+  // Appending bytes to the orchestrator transcript advances transcript_bytes and suppresses A22 on the next poll.
+  writeFileSync(transcriptPath, '{"line":1}\n{"line":2}\n');
+  const secondRead = replay({ host, parent: (data) => { data.repository.databaseId = repoId; } });
+  expect(evaluateBoardAttention(secondRead, firstRead).findings.filter(finding => finding.rule === 'A22').map(finding => [finding.route, finding.terminals]))
+    .toEqual([['orchestrator', ['t7']]]);
 });
 
 describe('A22 task seats with unreported status', () => {
@@ -2371,6 +2442,8 @@ describe('A22 task seats with unreported status', () => {
       seatRead: () => ({ status: 'observed', text: 'Waiting for output', complete: true, why: null }),
     };
     return replay({ host, parent: (data) => {
+      // Isolate from any live host `/tmp/repo-harness-seats/1186405141/` session files.
+      data.repository.databaseId = 900_000_001;
       issueNode(data, 1479).comments.nodes = [oldClaim, ...(options.replacement ? [currentClaim] : []), ...(options.statuses ?? [])];
     }, pulls: (data) => {
       const { pr1491, pr1494 } = data.repository;
@@ -2384,15 +2457,19 @@ describe('A22 task seats with unreported status', () => {
       }
     } });
   };
-  const findings = (board: BoardV1, minutesAgo = 6) => evaluateBoardAttention(board, { ...board, observed_at: at(minutesAgo) })
+  const allFindings = (board: BoardV1, minutesAgo = 6) => evaluateBoardAttention(board, { ...board, observed_at: at(minutesAgo) })
     .findings.filter(finding => finding.rule === 'A22');
+  const findings = (board: BoardV1, minutesAgo = 6) => allFindings(board, minutesAgo).filter(finding => finding.terminals.includes('t7'));
 
-  test('resolves a branch without letting an older merge hide an open assignment', () => {
+  test('resolves a branch without letting an older merge hide an open assignment, and monitors orchestrator too', () => {
     const worker = { seat: 'worker' };
-    expect(findings(setup(worker))).toHaveLength(1);
+    const workerBoard = setup(worker);
+    expect(findings(workerBoard)).toHaveLength(1);
+    // Unreported orchestrator t8 is also monitored by A22 and routed to advisor (#3796).
+    expect(allFindings(workerBoard).filter(finding => finding.terminals.includes('t8'))).toMatchObject([{ rule: 'A22', route: 'advisor', terminals: ['t8'] }]);
     const reused = setup(worker, { historical: 'same-branch' });
-    const probe = { address: 't7', status_ms: null, turn: 1, children: 0, screen_hash: seatScreenHash('Waiting for output') };
-    expect(decodeBoard(reused).seat_liveness).toEqual({ status: 'observed', probes: [probe] });
+    const probe = (address: string) => ({ address, status_ms: null, turn: 1, children: 0, screen_hash: seatScreenHash('Waiting for output'), child_pids_digest: childPidsDigest([]), transcript_bytes: null });
+    expect(decodeBoard(reused).seat_liveness).toEqual({ status: 'observed', probes: [probe('t7'), probe('t8')] });
     expect(findings(reused)).toMatchObject([{ pull_requests: [1494], terminals: ['t7'] }]);
     expect(findings(reused, 5)).toHaveLength(0);
     const labeled = { seat: 'worker', issue: '1479' };
@@ -2700,7 +2777,7 @@ test('watch window sends a finding once to each seat terminal until its subject 
   expect([...sent.values()].every(keys => keys.size > 0)).toBe(true);
 });
 
-test('watch window: persistent P0/P1 findings re-remind on same route up to MAX_SENDS_PER_FINDING, P2/P3 send once, and orchestrator findings never escalate to advisor', async () => {
+test('watch window: persistent P0/P1 findings re-remind up to MAX_SENDS_PER_FINDING, escalate once on renudge_cap without oscillating, and exempt P0/P1 R* from ADVISOR_WAKES_PER_DAY', async () => {
   const base = replay({ hcVersion: '0.1.15' });
   const start = REPLAY_NOW.getTime();
   const seat = (address: string, seatName: string, status: string | null, extra: Partial<BoardTerminalV1> = {}): BoardTerminalV1 =>
@@ -2753,41 +2830,67 @@ test('watch window: persistent P0/P1 findings re-remind on same route up to MAX_
   expect(third.sends).toEqual([['orchestrator', 't3', 'sent', ['A3', 'A16', 'A16', 'A16']]]);
   expect(third.skips).toEqual([]);
 
-  // t = 75m: capped at count 3, but cooldown has not elapsed -> no renudge_cap yet.
+  // t = 75m: capped at count 3, but cooldown has not elapsed -> no escalation or renudge_cap yet.
   expect(await step()).toEqual({ sends: [], skips: [] });
 
-  // t = 90m: 4th due window sends nothing, never escalates to advisor, and logs renudge_cap once for orchestrator.
+  // t = 90m: 4th due window escalates once to advisor with `[rh-attention] P1 renudge-cap-escalated`.
   const fourth = await step();
-  expect(fourth.sends).toEqual([]);
-  expect(fourth.skips).toEqual([{ route: 'orchestrator', reason: 'renudge_cap' }]);
-  expect(hc.calls().filter(args => args[0] === 'send' && args.at(-2) === 't9')).toHaveLength(1);
+  expect(fourth.sends).toEqual([['advisor', 't9', 'sent', ['renudge-cap-escalated']]]);
+  expect(fourth.skips).toEqual([]);
+  const advisorSends = hc.calls().filter(args => args[0] === 'send' && args.at(-2) === 't9');
+  expect(advisorSends).toHaveLength(2);
+  expect(advisorSends[1]!.at(-1)).toMatch(/^\[rh-attention\] P1 renudge-cap-escalated #1474 \(orchestrator hit 3 sends\): P0 A3: /u);
 
-  // Advisor P1 (R3) re-reminds on advisor up to MAX_SENDS_PER_FINDING and still honors ADVISOR_WAKES_PER_DAY.
+  // t = 105m and t = 120m: already escalated -> never re-escalates or oscillates back to orchestrator; logs renudge_cap.
+  const fifth = await step();
+  expect(fifth.sends).toEqual([]);
+  expect(fifth.skips).toEqual([{ route: 'orchestrator', reason: 'renudge_cap' }]);
+  const sixth = await step();
+  expect(sixth.sends).toEqual([]);
+  expect(sixth.skips).toEqual([{ route: 'orchestrator', reason: 'renudge_cap' }]);
+  expect(hc.calls().filter(args => args[0] === 'send' && args.at(-2) === 't9')).toHaveLength(2);
+
+  // Advisor P1 (R3/R5) re-reminds on advisor and bypasses ADVISOR_WAKES_PER_DAY; P2 R2 stays subject to ADVISOR_WAKES_PER_DAY.
   const advisorP1Board = replay({ parent: data => { issueNode(data, 1479).labels.nodes.push({ name: 'tier:medium' }); } });
   const advisorOnly: BoardV1 = { ...advisorP1Board, execution: { status: 'observed', terminals: [advisor] } };
+  const advisorWithOrch: BoardV1 = { ...advisorP1Board, execution: { status: 'observed', terminals: [orch, advisor] } };
   const fullAdvisorAtt = evaluateBoardAttention(advisorOnly);
   const advisorAtt = { ...fullAdvisorAtt, findings: fullAdvisorAtt.findings.filter(finding => finding.route === 'advisor') };
   const r3 = advisorAtt.findings.find(finding => finding.rule === 'R3')!;
   const r2 = advisorAtt.findings.find(finding => finding.rule === 'R2')!;
-  let advSent: AttentionSentV1 = new Map([['advisor t9', new Map([
+  const advSent: AttentionSentV1 = new Map([['advisor t9', new Map([
     [attentionFindingKey(r3), { count: 1, last_sent_ms: start }],
     [attentionFindingKey(r2), { count: 1, last_sent_ms: start }],
   ])]]);
   // Before cooldown: no R3 delivery, no skip.
   expect(planAttentionDeliveries(advisorOnly, advisorAtt, 0, advSent, start + RENUDGE_INTERVAL_MS - 1)).toMatchObject({ deliveries: [], skipped: [] });
-  // After cooldown with daily wakes < 8: R3 re-reminds on advisor (R2 does not).
-  const advDue = planAttentionDeliveries(advisorOnly, advisorAtt, ADVISOR_WAKES_PER_DAY - 1, advSent, start + RENUDGE_INTERVAL_MS);
+  // After cooldown even at daily cap (8): P1 R3 bypasses ADVISOR_WAKES_PER_DAY (R2 does not re-remind).
+  const advDue = planAttentionDeliveries(advisorOnly, advisorAtt, ADVISOR_WAKES_PER_DAY, advSent, start + RENUDGE_INTERVAL_MS);
   expect(advDue.deliveries.map(delivery => [delivery.route, delivery.terminal, delivery.rules])).toEqual([['advisor', 't9', ['R3']]]);
   expect(advDue.skipped).toEqual([]);
-  // At advisor daily cap (8) when R5 is eligible: advisor_daily_cap fires and renudge_cap does NOT fire (even when R3 is capped).
+  // At advisor daily cap (8) when P1 R5 is fresh and P2 R2 is fresh: R5 delivers while R2 logs advisor_daily_cap.
   const r3Capped = new Map([['advisor t9', new Map([
     [attentionFindingKey(r3), { count: MAX_SENDS_PER_FINDING, last_sent_ms: start }],
     [attentionFindingKey(r2), { count: 1, last_sent_ms: start }],
   ])]]);
-  const withAlsoFresh = { ...advisorAtt, findings: [...advisorAtt.findings, { ...r3, rule: 'R5' as const }] };
-  expect(planAttentionDeliveries(advisorOnly, withAlsoFresh, ADVISOR_WAKES_PER_DAY, r3Capped, start + RENUDGE_INTERVAL_MS))
+  const withAlsoFreshP1 = { ...advisorAtt, findings: [...advisorAtt.findings, { ...r3, rule: 'R5' as const }] };
+  expect(planAttentionDeliveries(advisorOnly, withAlsoFreshP1, ADVISOR_WAKES_PER_DAY, r3Capped, start + RENUDGE_INTERVAL_MS))
+    .toMatchObject({ deliveries: [{ route: 'advisor', terminal: 't9', rules: ['R5'] }], skipped: [] });
+  const r3CappedFreshR2 = new Map([['advisor t9', new Map([
+    [attentionFindingKey(r3), { count: MAX_SENDS_PER_FINDING, last_sent_ms: start }],
+  ])]]);
+  expect(planAttentionDeliveries(advisorOnly, advisorAtt, ADVISOR_WAKES_PER_DAY, r3CappedFreshR2, start + RENUDGE_INTERVAL_MS))
     .toMatchObject({ deliveries: [], skipped: [{ route: 'advisor', reason: 'advisor_daily_cap' }] });
-  // At renudge cap when no advisor delivery is eligible: renudge_cap fires on advisor.
+  // At renudge cap on advisor: with live orchestrator, escalates once to orchestrator; without live orchestrator (or after escalation), logs renudge_cap.
+  const advEsc = planAttentionDeliveries(advisorWithOrch, advisorAtt, 0, r3Capped, start + RENUDGE_INTERVAL_MS);
+  expect(advEsc.deliveries).toMatchObject([{ route: 'orchestrator', terminal: 't3', rules: ['renudge-cap-escalated'] }]);
+  expect(advEsc.deliveries[0]!.text).toContain('[rh-attention] P1 renudge-cap-escalated #1474 (advisor hit 3 sends):');
+  const r3AlreadyEsc = new Map([
+    ...r3Capped,
+    ['orchestrator t3', new Map([[attentionEscalationKey(attentionFindingKey(r3)), { count: 1, last_sent_ms: start + RENUDGE_INTERVAL_MS }]])],
+  ]);
+  expect(planAttentionDeliveries(advisorWithOrch, advisorAtt, 0, r3AlreadyEsc, start + 2 * RENUDGE_INTERVAL_MS))
+    .toMatchObject({ deliveries: [], skipped: [{ route: 'advisor', reason: 'renudge_cap' }] });
   expect(planAttentionDeliveries(advisorOnly, advisorAtt, 0, r3Capped, start + RENUDGE_INTERVAL_MS))
     .toMatchObject({ deliveries: [], skipped: [{ route: 'advisor', reason: 'renudge_cap' }] });
 
@@ -2803,6 +2906,39 @@ test('watch window: persistent P0/P1 findings re-remind on same route up to MAX_
   // Unavailable execution never emits renudge_cap.
   const unavail: BoardV1 = { ...watched, execution: { status: 'unavailable', reason: 'no_seat_terminals' } };
   expect(planAttentionDeliveries(unavail, a3Only, 0, a3Count3, start + RENUDGE_INTERVAL_MS).skipped).toEqual([]);
+});
+
+test('auto-pilot enables renudge for A11/A14/A18/A20 and exempts R8/R9 and P1 advisor alerts from ADVISOR_WAKES_PER_DAY', () => {
+  const base = replay();
+  const start = REPLAY_NOW.getTime();
+  const seat = (address: string, seatName: string): BoardTerminalV1 =>
+    ({ address, name: null, agent: null, state: 'live', status: 'idle', status_kind: null, status_msg: null, status_ms: null, turn: 1, where: 'repo-harness / #1474', branch: null, seat_status: 'observed', seat: seatName, issue: null, pr: null });
+  const offBoard: BoardV1 = { ...base, execution: { status: 'observed', terminals: [seat('t3', 'orchestrator'), seat('t9', 'advisor')] } };
+  const autoBoard: BoardV1 = { ...offBoard, autopilot: { low_tier_skip: true } };
+  const mkFinding = (rule: BoardRuleId, route: 'orchestrator' | 'advisor', pr: number) => ({
+    rule, priority: BOARD_RULE_PRIORITY[rule], route, issues: [], pull_requests: [pr], terminals: [], comments: [], message: `${rule} on #${pr}`,
+  });
+  const apFindings = (['A11', 'A14', 'A18', 'A20'] as const).map((rule, index) => mkFinding(rule, 'orchestrator', 1491 + index));
+  const orchAttention = { protocol: 2 as const, kind: 'repo-harness.board-attention' as const, parent: 1474, observed_at: base.observed_at, findings: apFindings, unevaluated: [] };
+  const sentOnce: AttentionSentV1 = new Map([['orchestrator t3', new Map(apFindings.map(finding => [attentionFindingKey(finding), { count: 1, last_sent_ms: start }]))]]);
+  const sentCapped: AttentionSentV1 = new Map([['orchestrator t3', new Map(apFindings.map(finding => [attentionFindingKey(finding), { count: MAX_SENDS_PER_FINDING, last_sent_ms: start }]))]]);
+  // With auto-pilot off, P2 rules A11/A14/A18/A20 do not renudge or escalate.
+  expect(planAttentionDeliveries(offBoard, orchAttention, 0, sentOnce, start + RENUDGE_INTERVAL_MS)).toMatchObject({ deliveries: [], skipped: [] });
+  expect(planAttentionDeliveries(offBoard, orchAttention, 0, sentCapped, start + RENUDGE_INTERVAL_MS)).toMatchObject({ deliveries: [], skipped: [] });
+  // With auto-pilot on, A11/A14/A18/A20 renudge after cooldown and escalate once to advisor on renudge_cap (even at ADVISOR_WAKES_PER_DAY).
+  expect(planAttentionDeliveries(autoBoard, orchAttention, 0, sentOnce, start + RENUDGE_INTERVAL_MS).deliveries)
+    .toMatchObject([{ route: 'orchestrator', terminal: 't3', rules: ['A11', 'A14', 'A18', 'A20'] }]);
+  expect(planAttentionDeliveries(autoBoard, orchAttention, ADVISOR_WAKES_PER_DAY, sentCapped, start + RENUDGE_INTERVAL_MS).deliveries)
+    .toMatchObject([{ route: 'advisor', terminal: 't9', rules: ['renudge-cap-escalated'] }]);
+
+  // Auto-pilot exempts R8 and R9 (plus P1 advisor findings) from ADVISOR_WAKES_PER_DAY; with auto-pilot off, R8/R9 stay capped.
+  const r8r9 = [mkFinding('R8', 'advisor', 1491), mkFinding('R9', 'advisor', 1494)];
+  const r2 = mkFinding('R2', 'advisor', 1499);
+  const advAttention = { protocol: 2 as const, kind: 'repo-harness.board-attention' as const, parent: 1474, observed_at: base.observed_at, findings: [...r8r9, r2], unevaluated: [] };
+  expect(planAttentionDeliveries(offBoard, advAttention, ADVISOR_WAKES_PER_DAY, new Map(), start))
+    .toMatchObject({ deliveries: [], skipped: [{ route: 'advisor', reason: 'advisor_daily_cap' }] });
+  expect(planAttentionDeliveries(autoBoard, advAttention, ADVISOR_WAKES_PER_DAY, new Map(), start))
+    .toMatchObject({ deliveries: [{ route: 'advisor', terminal: 't9', rules: ['R8', 'R9'] }], skipped: [{ route: 'advisor', reason: 'advisor_daily_cap' }] });
 });
 
 test.each(['read succeeds', 'reader throws', 'provider unavailable'] as const)('watch window wakes once at the observed quota reset (%s)', async firstRead => {
@@ -2949,71 +3085,130 @@ test('watch window: failed/blocked/ended re-reminders and collect failures keep 
   expect(sent.get('orchestrator t3')?.get(a3Key)).toEqual({ count: 1, last_sent_ms: reappearAt });
 });
 
-test('watch window skips a provider 5xx and resumes at the next window', async () => {
-  const hc = watchHc({});
+test('watch window backs off 1m -> 5m -> 15m on recoverable collect/source errors, emits one P1 notice on attempt 3, resets on recovery, and keeps GhOutputLimitError fatal', async () => {
+  const hc = watchHc({ FAKE_TERMINALS: { t3: {} } });
   const logPath = attentionLogPath(1186405141, 1474, { REPO_HARNESS_HOME: hc.root });
   const stderr = spyOn(process.stderr, 'write').mockImplementation(() => true);
   const delays: number[] = [];
   let reads = 0;
   const longMessage = `gh: ${'x'.repeat(350)} (HTTP 504)`;
-  const input = { parent: 1474, deliver: false, log_path: logPath, host: hc.host, now: () => REPLAY_NOW,
-    sleep: async (ms: number) => { delays.push(ms); }, collect: () => {
+  const baseBoard = replay();
+  const previousWithOrch: BoardV1 = {
+    ...baseBoard,
+    execution: {
+      status: 'observed',
+      terminals: [{ address: 't3', name: null, agent: null, state: 'live', status: 'idle', status_kind: null, status_msg: null, status_ms: null, turn: 1, where: 'repo-harness / #1474', branch: null, seat_status: 'observed', seat: 'orchestrator', issue: null, pr: null }],
+    },
+  };
+  const input = {
+    parent: 1474, deliver: true, log_path: logPath, host: hc.host, previous: previousWithOrch, now: () => REPLAY_NOW,
+    sleep: async (ms: number) => { delays.push(ms); },
+    collect: () => {
       if (reads++ === 0) readGhJson({ repo_root: hc.root, gh_runner: () => ({ status: 1, stdout: '', stderr: longMessage }) }, ['api', 'graphql']);
-      return replay();
-    } };
+      return previousWithOrch;
+    },
+  };
+  const allLog = () => readFileSync(logPath, 'utf8').trim().split('\n').map(line => JSON.parse(line));
   try {
+    // Attempt 1 (504): backs off 1m, no P1 notice yet.
     await runAttentionWindow(input);
     expect(stderr).toHaveBeenCalledTimes(1);
     const expectedMessage = `gh api graphql failed: ${longMessage}`.slice(0, 300);
     expect(JSON.parse(String(stderr.mock.calls[0]?.[0])).message).toBe(expectedMessage);
-    const logLines = readFileSync(logPath, 'utf8').trim().split('\n');
-    expect(logLines).toHaveLength(1);
-    expect(JSON.parse(logLines[0]!).message).toBe(expectedMessage);
+    expect(delays[0]).toBe(WATCHER_COLLECT_BACKOFF_MS[0]);
+    expect(allLog().filter(record => record.kind === 'error')).toHaveLength(1);
+    expect(allLog().filter(record => record.kind === 'finding' && record.rule === 'watcher-collect-error')).toEqual([]);
+
+    // Recovery resets consecutive failure backoff to 0.
     await runAttentionWindow(input);
     expect(reads).toBe(2);
-    expect(delays[0]).toBe(WINDOW_WITH_WORKERS_MS);
-    await runAttentionWindow({ ...input, collect: () => readGhJson({ repo_root: hc.root, gh_runner: () => ({ status: 1, stdout: '', stderr: 'gh: HTTP 504' }) }, ['api', 'graphql']) as BoardV1 });
-    expect(JSON.parse(String(stderr.mock.calls[1]?.[0])).message).toContain('gh: HTTP 504');
-    // A gh call that a signal or the call timeout ended has no exit status: it is short availability and skips the window.
-    const endedWith = (extra: { readonly signal?: NodeJS.Signals; readonly error?: Error }) => () =>
-      readGhJson({ repo_root: hc.root, gh_runner: () => ({ status: null, stdout: '', stderr: '', ...extra }) }, ['api', 'graphql']) as BoardV1;
-    const timedOut = Object.assign(new Error('ETIMEDOUT'), { code: 'ETIMEDOUT' });
-    for (const extra of [{ signal: 'SIGKILL' as const }, { error: timedOut }]) {
-      try { endedWith(extra)(); throw new Error('expected failure'); } catch (error) {
-        expect(error).toBeInstanceOf(BoardCollectError);
-        expect((error as BoardCollectError).httpStatus).toBeNull();
-        expect((error as BoardCollectError).endedWithoutExit).toBe(true);
-      }
-    }
-    const ended = endedWith({ signal: 'SIGKILL' });
-    await runAttentionWindow({ ...input, collect: ended });
-    expect(stderr).toHaveBeenCalledTimes(3);
-    expect(JSON.parse(String(stderr.mock.calls[2]?.[0])).message).toContain('exit null');
-    const errors = readFileSync(logPath, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line)).filter(record => record.kind === 'error');
-    expect(errors).toHaveLength(3);
-    expect(errors[2]!.message).toContain('exit null');
-    expect(delays.at(-1)).toBe(WINDOW_WITH_WORKERS_MS);
-    // gh that never started (a launch error such as ENOENT) has no exit status and no signal: the loop still ends with exit 1.
-    const launch = endedWith({ error: Object.assign(new Error('spawnSync /nonexistent/gh ENOENT'), { code: 'ENOENT' }) });
-    try { launch(); throw new Error('expected failure'); } catch (error) {
-      expect(error).toBeInstanceOf(BoardCollectError);
-      expect((error as BoardCollectError).endedWithoutExit).toBe(false);
-    }
-    const skips = delays.length;
-    await expect(runAttentionWindow({ ...input, collect: launch })).rejects.toBeInstanceOf(BoardCollectError);
-    expect(delays).toHaveLength(skips);
-    expect(stderr).toHaveBeenCalledTimes(3);
-    for (const [message, status] of [['gh: HTTP 403', 403], ['gh: server says HTTP 503 (HTTP 403)', 403], ['HTTP 403: forbidden', 403], ['gh: server says HTTP 503', null], ['gh failed', null]] as const) {
-      const collect = () => readGhJson({ repo_root: hc.root, gh_runner: () => ({ status: 1, stdout: '', stderr: message }) }, ['api', 'graphql']) as BoardV1;
-      try { collect(); throw new Error('expected failure'); } catch (error) {
-        expect(error).toBeInstanceOf(BoardCollectError);
-        expect((error as BoardCollectError).httpStatus).toBe(status);
-        expect((error as BoardCollectError).endedWithoutExit).toBe(false);
-      }
-      await expect(runAttentionWindow({ ...input, collect })).rejects.toBeInstanceOf(BoardCollectError);
-    }
-    expect(stderr).toHaveBeenCalledTimes(3);
+
+    // Consecutive non-5xx BoardCollectError + BoardSourceError streak: backs off 1m -> 5m -> 15m -> 15m and emits ONE P1 notice on attempt 3.
+    const fail403 = () => readGhJson({ repo_root: hc.root, gh_runner: () => ({ status: 1, stdout: '', stderr: 'gh: HTTP 403' }) }, ['api', 'graphql']) as BoardV1;
+    const failEnoent = () => readGhJson({ repo_root: hc.root, gh_runner: () => ({ status: null, stdout: '', stderr: '', error: Object.assign(new Error('spawnSync /nonexistent/gh ENOENT'), { code: 'ENOENT' }) }) }, ['api', 'graphql']) as BoardV1;
+    const failSource = (): BoardV1 => { throw new BoardSourceError('missing pullRequest field'); };
+
+    const streakStart = delays.length;
+    await runAttentionWindow({ ...input, collect: fail403 });
+    await runAttentionWindow({ ...input, collect: failEnoent });
+    await runAttentionWindow({ ...input, collect: failSource });
+    await runAttentionWindow({ ...input, collect: fail403 });
+    expect(delays.slice(streakStart)).toEqual([
+      WATCHER_COLLECT_BACKOFF_MS[0],
+      WATCHER_COLLECT_BACKOFF_MS[1],
+      WATCHER_COLLECT_BACKOFF_MS[2],
+      WATCHER_COLLECT_BACKOFF_MS[2],
+    ]);
+    const alertFindings = allLog().filter(record => record.kind === 'finding' && record.rule === 'watcher-collect-error');
+    expect(alertFindings).toHaveLength(1);
+    expect(alertFindings[0]!.message).toContain('[rh-attention] P1 watcher-collect-error #1474: 3 consecutive board read failures');
+    const alertSends = hc.calls().filter(args => args[0] === 'send' && args.at(-2) === 't3' && args.at(-1)!.includes('watcher-collect-error'));
+    expect(alertSends).toHaveLength(1);
+    expect(alertSends[0]!.at(-1)).toMatch(/^\[rh-attention\] P1 watcher-collect-error #1474:/u);
+
+    // Recovery resets backoff back to 1m on a later failure.
+    await runAttentionWindow({ ...input, collect: () => previousWithOrch });
+    const afterRecoveryStart = delays.length;
+    await runAttentionWindow({ ...input, collect: fail403 });
+    expect(delays.slice(afterRecoveryStart)).toEqual([WATCHER_COLLECT_BACKOFF_MS[0]]);
+
+    // GhOutputLimitError (ENOBUFS) stays fatal and rethrows without backing off.
+    const enobufs = () => readGhJson({ repo_root: hc.root, gh_runner: () => ({ status: null, stdout: '', error: Object.assign(new Error('ENOBUFS'), { code: 'ENOBUFS' }) }) }, ['api', 'graphql']) as BoardV1;
+    const beforeFatal = delays.length;
+    await expect(runAttentionWindow({ ...input, collect: enobufs })).rejects.toBeInstanceOf(GhOutputLimitError);
+    expect(delays).toHaveLength(beforeFatal);
   } finally { stderr.mockRestore(); }
+});
+
+test('sleepUntilHcEventOrDeadline wakes immediately on repository seat status transitions, ignores service/noise events, and preserves polling deadline', async () => {
+  const subscribed: HcLabels[] = [];
+  let closedCount = 0;
+  let emit!: (item: HcStreamItem) => void;
+  const subscribeEvents = (labels: HcLabels, onItem: (item: HcStreamItem) => void): HcEventStream => {
+    subscribed.push(labels);
+    emit = onItem;
+    let resolveDone!: () => void;
+    const done = new Promise<void>(resolve => { resolveDone = resolve; });
+    return {
+      close: () => { closedCount += 1; resolveDone(); },
+      done,
+    };
+  };
+
+  // 1. Seat status transition wakes immediately before the 60s deadline and closes the stream.
+  const startedAt = Date.now();
+  const wait = sleepUntilHcEventOrDeadline({
+    repositoryId: 1186405141,
+    end: startedAt + 60_000,
+    now: () => new Date(),
+    subscribeEvents,
+  });
+  expect(subscribed).toEqual([{ 'repo-harness.repository': '1186405141' }]);
+  emit({
+    type: 'snapshot',
+    seq: 10,
+    terminals: [
+      { address: 't1', name: null, state: 'live', labels: { 'repo-harness.repository': '1186405141', 'repo-harness.seat': 'worker' }, status: { state: 'working' }, turn: 1, pid: 100, foreground: null, reason: null },
+      { address: 't99', name: null, state: 'live', labels: { 'repo-harness.repository': '1186405141', 'repo-harness.service': 'attention' }, status: null, turn: 0, pid: 200, foreground: null, reason: null },
+    ],
+  });
+  // Service terminal and foreground noise must not wake; seat status transition must wake immediately.
+  emit({ type: 'event', seq: 11, terminal: 't99', event: 'status', data: { status: 'done' } });
+  emit({ type: 'event', seq: 12, terminal: 't1', event: 'foreground', data: null });
+  emit({ type: 'event', seq: 13, terminal: 't1', event: 'status', data: { status: 'done' } });
+  await wait;
+  expect(Date.now() - startedAt).toBeLessThan(5_000);
+  expect(closedCount).toBe(1);
+
+  // 2. When hcEvents throws HerdrCoreError, falls back cleanly to the polling deadline.
+  const fallbackStart = Date.now();
+  await sleepUntilHcEventOrDeadline({
+    repositoryId: 1186405141,
+    end: fallbackStart + 25,
+    now: () => new Date(),
+    subscribeEvents: () => { throw new HerdrCoreError('hc', 'missing'); },
+  });
+  expect(Date.now() - fallbackStart).toBeGreaterThanOrEqual(15);
 });
 
 test('watch service: --watch refuses a terminal without the service labels; start runs one watcher; doctor reads the labels', () => {
@@ -3870,6 +4065,50 @@ describe('rule R7', () => {
     const r8Findings = evaluateBoardAttention(r8Board).findings.filter(finding => finding.rule === 'R8');
     expect(r8Findings).toHaveLength(1);
     expect(r8Findings[0]).toMatchObject({ rule: 'R8', priority: 'P2', route: 'advisor', issues: [1477, 1478] });
+  });
+
+  test('R9 emits for >= 2 accepted, check-passing, disjoint same-base PRs without holds; excludes overlaps and skips files_unavailable', () => {
+    const basePr = recorded.pull_requests.find(pr => pr.number === 1491)!;
+    const readyPr = (number: number, files: readonly string[] | null, overrides: Partial<BoardPullRequestV1> = {}): BoardPullRequestV1 => ({
+      ...basePr,
+      number,
+      state: 'open',
+      is_draft: false,
+      base_ref: 'main',
+      closes: [1475],
+      refs: [],
+      files,
+      required_check: { status: 'success', completed_at: at, contexts: [{ name: 'Required / CI', status: 'success' }] },
+      acceptance: { status: 'accepted', via: 'record', accepted_at: at, evidence_url: 'https://github.com/acceptance' },
+      merge_hold: { status: 'none' },
+      ...overrides,
+    });
+    const boardWith = (pull_requests: BoardPullRequestV1[]): BoardV1 => ({ ...recorded, pull_requests });
+
+    // >= 2 disjoint accepted same-base PRs emit R9 routed to advisor proposing a batch/* integration branch.
+    const disjoint = evaluateBoardAttention(boardWith([
+      readyPr(2001, ['src/a.ts'], { closes: [1475] }),
+      readyPr(2002, ['src/b.ts'], { closes: [1476] }),
+      readyPr(2003, ['src/a.ts', 'src/c.ts'], { closes: [1477] }), // overlaps #2001 -> deterministically excluded
+      readyPr(2004, null, { closes: [1478] }), // files_unavailable -> skipped and excluded
+      readyPr(2005, ['src/d.ts'], { is_draft: true }),
+      readyPr(2006, ['src/e.ts'], { required_check: { status: 'failure', completed_at: at, contexts: [{ name: 'Required / CI', status: 'failure' }] } }),
+      readyPr(2007, ['src/f.ts'], { merge_hold: { status: 'held', holds: [{ comment_url: 'https://github.com/hold', issues: null }] } }),
+      readyPr(2008, ['src/g.ts'], { base_ref: 'release/1.0' }),
+      readyPr(2009, [], { closes: [1479] }),
+    ]));
+    const r9Findings = disjoint.findings.filter(finding => finding.rule === 'R9');
+    expect(r9Findings).toHaveLength(1);
+    expect(r9Findings[0]).toMatchObject({ rule: 'R9', priority: 'P2', route: 'advisor', pull_requests: [2001, 2002], issues: [1475, 1476] });
+    expect(r9Findings[0]!.message).toContain('batch/*');
+    expect(disjoint.unevaluated.filter(entry => entry.rule === 'R9').map(entry => [entry.reason, entry.subject])).toEqual([['files_unavailable', '#2004']]);
+
+    // Negative: two overlapping PRs alone do not combine into R9.
+    const overlapOnly = evaluateBoardAttention(boardWith([
+      readyPr(2010, ['src/shared.ts']),
+      readyPr(2011, ['src/shared.ts', 'src/other.ts']),
+    ]));
+    expect(overlapOnly.findings.filter(finding => finding.rule === 'R9')).toEqual([]);
   });
 });
 

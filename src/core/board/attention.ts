@@ -1,6 +1,7 @@
 import { planIssues, planOrderIssues, planOrderUnits } from './plan-block';
 import { boardMergeDecisions, planSkipReason, prHasCommentHold } from './merge';
-import type { BoardItemV1, BoardPullRequestV1, BoardTerminalV1, BoardV1 } from './board';
+import type { BoardItemV1, BoardPullRequestV1, BoardSeatProbeV1, BoardTerminalV1, BoardV1 } from './board';
+import { ADVISOR_SEAT } from './advisor-seat';
 import { moduleOf } from './cluster';
 import { hcStatusClass, liveSeats, seatItem, seatPullRequest } from './desk';
 import { branchPullRequests } from './pull-requests';
@@ -36,7 +37,7 @@ export const A15_FAIL_MS = 60 * MINUTE;
 export const A16_QUESTION_MS = 15 * MINUTE;
 /** A17: a blocked claim status is this old. */
 export const A17_BLOCKED_MS = 15 * MINUTE;
-/** A22 uses this window for working status and for two matching probes of an unreported task seat. */
+/** A22 uses this window for working status and for two matching probes of an unreported monitored seat. */
 export const STALLED_WORKING_MS = 5 * MINUTE;
 /** R1: this many open items are not in the latest plan. */
 export const R1_UNPLANNED_ITEMS = 3;
@@ -45,10 +46,14 @@ export const R4_STALLED_MS = 4 * 60 * MINUTE;
 const WORKER_SEATS = new Set<string>(WORKER_SEAT_IDS);
 /** The review seat ids of the seats config; the gatekeeper-fallback seat launches under the gatekeeper label (#2253). */
 const REVIEW_SEATS = new Set<string>(SEAT_IDS.filter(isReviewSeat));
-export const isA22TaskSeat = (seat: string): boolean => WORKER_SEATS.has(seat) || REVIEW_SEATS.has(seat);
+const STAGE_SEATS: ReadonlySet<string> = new Set(['orchestrator', ADVISOR_SEAT]);
+/** Worker and review task seats monitored for quota reset recovery (A23). */
+export const isTaskSeat = (seat: string): boolean => WORKER_SEATS.has(seat) || REVIEW_SEATS.has(seat);
+/** Every seat observed by A22 liveness monitoring, including `orchestrator` and `advisor` (#3796). */
+export const isA22ObservedSeat = (seat: string): boolean => isTaskSeat(seat) || STAGE_SEATS.has(seat);
 const RED_CONCLUSIONS = new Set(['failure', 'timed_out', 'startup_failure']);
 
-export type BoardRuleId = 'A1' | 'A3' | 'A4' | 'A5' | 'A6' | 'A7' | 'A8' | 'A9' | 'A10' | 'A11' | 'A12' | 'A13' | 'A14' | 'A15' | 'A16' | 'A17' | 'A18' | 'A19' | 'A20' | 'A21' | 'A22' | 'A23' | 'R1' | 'R2' | 'R3' | 'R4' | 'R5' | 'R7' | 'R8';
+export type BoardRuleId = 'A1' | 'A3' | 'A4' | 'A5' | 'A6' | 'A7' | 'A8' | 'A9' | 'A10' | 'A11' | 'A12' | 'A13' | 'A14' | 'A15' | 'A16' | 'A17' | 'A18' | 'A19' | 'A20' | 'A21' | 'A22' | 'A23' | 'R1' | 'R2' | 'R3' | 'R4' | 'R5' | 'R7' | 'R8' | 'R9';
 export type BoardAttentionRoute = 'orchestrator' | 'advisor';
 /** P0: a seat cannot continue. P1: a worker or an issue waits for the coordinator, or a High change has a lower tier. P2: a pull request or the plan waits. P3: housekeeping. */
 export type BoardPriority = 'P0' | 'P1' | 'P2' | 'P3';
@@ -63,7 +68,7 @@ export const BOARD_PRIORITY_ORDER: readonly BoardPriority[] = Object.freeze(['P0
 export const BOARD_RULE_PRIORITY: Readonly<Record<BoardRuleId, BoardPriority>> = Object.freeze({
   A1: 'P2', A3: 'P0', A4: 'P1', A5: 'P1', A6: 'P1', A7: 'P2', A8: 'P3', A9: 'P3', A10: 'P2', A11: 'P2',
   A12: 'P1', A13: 'P1', A14: 'P2', A15: 'P2', A16: 'P1', A17: 'P1', A18: 'P2', A19: 'P1', A20: 'P2', A21: 'P1', A22: 'P1', A23: 'P1',
-  R1: 'P2', R2: 'P2', R3: 'P1', R4: 'P2', R5: 'P1', R7: 'P2', R8: 'P2',
+  R1: 'P2', R2: 'P2', R3: 'P1', R4: 'P2', R5: 'P1', R7: 'P2', R8: 'P2', R9: 'P2',
 });
 
 export interface BoardFindingV1 {
@@ -103,11 +108,17 @@ interface Context {
   readonly unevaluated: BoardUnevaluatedV1[];
 }
 
-function find(context: Context, rule: BoardRuleId, subject: { issues?: number[]; pull_requests?: number[]; terminals?: string[]; comments?: string[] }, message: string): void {
+function find(
+  context: Context,
+  rule: BoardRuleId,
+  subject: { issues?: number[]; pull_requests?: number[]; terminals?: string[]; comments?: string[] },
+  message: string,
+  route: BoardAttentionRoute = rule.startsWith('A') ? 'orchestrator' : 'advisor',
+): void {
   context.findings.push(Object.freeze({
     rule,
     priority: BOARD_RULE_PRIORITY[rule],
-    route: rule.startsWith('A') ? 'orchestrator' : 'advisor',
+    route,
     issues: Object.freeze(subject.issues ?? []),
     pull_requests: Object.freeze(subject.pull_requests ?? []),
     terminals: Object.freeze(subject.terminals ?? []),
@@ -364,12 +375,30 @@ function workerA22Completed(board: BoardV1, seat: SeatTerminal, pr: BoardPullReq
     && (completion.branch === pr.head_ref || (seat.pr !== null && completion.branch === null));
 }
 
-function unreportedA22(context: Context, seat: SeatTerminal, elapsed: number): void {
+function a22Route(seat: string | undefined): BoardAttentionRoute {
+  if (seat === 'orchestrator') return 'advisor';
+  if (seat === ADVISOR_SEAT) return 'orchestrator';
+  return 'orchestrator';
+}
+
+function probeFingerprintUnchanged(prior: BoardSeatProbeV1, current: BoardSeatProbeV1): boolean {
+  return prior.screen_hash === current.screen_hash
+    && prior.children === current.children
+    && prior.child_pids_digest === current.child_pids_digest
+    && prior.transcript_bytes === current.transcript_bytes;
+}
+
+function probeChildNote(children: number): string {
+  return children === 0 ? 'no child process' : `${children} unchanged child process${children === 1 ? '' : 'es'}`;
+}
+
+function unreportedA22(context: Context, seat: SeatTerminal, probe: BoardSeatProbeV1, elapsed: number, route: BoardAttentionRoute): void {
   const { board } = context;
-  const item = board.items.find(entry => entry.number === seat.issue);
+  const stageSeat = STAGE_SEATS.has(seat.seat);
+  const item = stageSeat ? undefined : board.items.find(entry => entry.number === seat.issue);
   const review = REVIEW_SEATS.has(seat.seat);
-  const pr = review ? board.pull_requests.find(entry => entry.number === seat.pr) : workerA22PullRequest(board, seat, item);
-  if (pr !== undefined) {
+  const pr = stageSeat ? undefined : (review ? board.pull_requests.find(entry => entry.number === seat.pr) : workerA22PullRequest(board, seat, item));
+  if (!stageSeat && pr !== undefined) {
     if (review) {
       const records = pr.review_records;
       const role = seat.seat === 'reviewer' ? 'reviewer' : 'gatekeeper';
@@ -377,10 +406,11 @@ function unreportedA22(context: Context, seat: SeatTerminal, elapsed: number): v
     } else if (workerA22Completed(board, seat, pr, item)) return;
   }
   find(context, 'A22', { issues: seat.issue === null ? [] : [seat.issue], pull_requests: pr === undefined ? [] : [pr.number], terminals: [seat.address] },
-    `${seat.seat} ${seat.address} has no reported status, no child process, and the same screen as ${minutes(elapsed)} min ago; read the pane, it may be stalled`);
+    `${seat.seat} ${seat.address} has no reported status, ${probeChildNote(probe.children)}, and the same screen as ${minutes(elapsed)} min ago; read the pane, it may be stalled`,
+    route);
 }
 
-/** A22 compares the screen and child count of two probes in the same turn after the stalled window. */
+/** A22 compares the progress fingerprint `(screen_hash, child_pids_digest, transcript_bytes)` of two probes in the same turn after the stalled window. */
 function a22(context: Context): void {
   const liveness = context.board.seat_liveness;
   if (liveness.status === 'unavailable') return skip(context, 'A22', liveness.reason);
@@ -388,7 +418,7 @@ function a22(context: Context): void {
   const before = context.previous?.seat_liveness;
   for (const probe of liveness.probes) {
     const workingSince = probe.status_ms;
-    if (probe.children > 0 || (workingSince !== null && context.now - workingSince <= STALLED_WORKING_MS)) continue;
+    if (workingSince !== null && context.now - workingSince <= STALLED_WORKING_MS) continue;
     if (probe.screen_hash === null) {
       skip(context, 'A22', 'screen_unavailable', probe.address);
       continue;
@@ -398,16 +428,18 @@ function a22(context: Context): void {
       continue;
     }
     const prior = before.probes.find(entry => entry.address === probe.address && entry.status_ms === workingSince && entry.turn === probe.turn);
-    if (prior === undefined || prior.children > 0 || prior.screen_hash !== probe.screen_hash) continue;
+    if (prior === undefined || !probeFingerprintUnchanged(prior, probe)) continue;
     const terminal = execution.status === 'observed' ? execution.terminals.find(entry => entry.address === probe.address) : undefined;
     const seat = terminal?.seat_status === 'observed' ? terminal : null;
+    const route = a22Route(seat?.seat);
     if (workingSince === null) {
       const elapsed = context.now - Date.parse(context.previous.observed_at);
-      if (seat !== null && isA22TaskSeat(seat.seat) && elapsed > STALLED_WORKING_MS) unreportedA22(context, seat, elapsed);
+      if (seat !== null && isA22ObservedSeat(seat.seat) && elapsed > STALLED_WORKING_MS) unreportedA22(context, seat, probe, elapsed, route);
       continue;
     }
     find(context, 'A22', { issues: seat?.issue == null ? [] : [seat.issue], pull_requests: seat?.pr == null ? [] : [seat.pr], terminals: [probe.address] },
-      `${seat?.seat ?? 'seat'} ${probe.address} is working for ${minutes(context.now - workingSince)} min with no child process and an unchanged screen since the read before; read the pane, it may be a stalled stream`);
+      `${seat?.seat ?? 'seat'} ${probe.address} is working for ${minutes(context.now - workingSince)} min with ${probeChildNote(probe.children)} and an unchanged screen since the read before; read the pane, it may be a stalled stream`,
+      route);
   }
 }
 
@@ -519,7 +551,7 @@ function a23(context: Context): void {
   const { board, seat_quota_resets_at: resets } = context;
   if (resets === undefined || board.execution.status !== 'observed') return;
   for (const terminal of liveSeats(board.execution.terminals)) {
-    if (!isA22TaskSeat(terminal.seat)) continue;
+    if (!isTaskSeat(terminal.seat)) continue;
     const resetAt = resets.get(terminal.seat);
     if (resetAt === undefined || !(Date.parse(resetAt) <= context.now)) continue;
     const status = hcStatusClass(terminal.status);
@@ -785,6 +817,50 @@ function r8(context: Context): void {
   }
 }
 
+function hasUnknownMergeHold(board: BoardV1, pr: BoardPullRequestV1): boolean {
+  if (board.merge_hold.status === 'unknown' || pr.merge_hold.status === 'unknown') return true;
+  const linked = new Set([...pr.closes, ...pr.refs]);
+  return board.items.some(item => linked.has(item.number) && item.merge_hold.status === 'unknown');
+}
+
+/**
+ * R9 (`batch_merge_opportunity`): two or more open non-draft PRs on the same `base_ref` that are accepted
+ * with passing `required_check`, have no active or unknown `merge_hold` on the PR or linked issues, and have
+ * observed non-empty pairwise-disjoint `pr.files`. Fails closed with `files_unavailable` when `pr.files === null`.
+ */
+function r9(context: Context): void {
+  const { board } = context;
+  const byBase = new Map<string, BoardPullRequestV1[]>();
+  for (const pr of unheld(board)) {
+    if (pr.is_draft || hasUnknownMergeHold(board, pr)) continue;
+    if (pr.acceptance.status !== 'accepted' || pr.required_check.status !== 'success') continue;
+    if (pr.files === null) {
+      skip(context, 'R9', 'files_unavailable', `#${pr.number}`);
+      continue;
+    }
+    if (pr.files.length === 0) continue;
+    const list = byBase.get(pr.base_ref);
+    if (list === undefined) byBase.set(pr.base_ref, [pr]);
+    else list.push(pr);
+  }
+  for (const baseRef of [...byBase.keys()].sort()) {
+    const candidates = byBase.get(baseRef)!.sort((left, right) => left.number - right.number);
+    const selected: BoardPullRequestV1[] = [];
+    const claimedFiles = new Set<string>();
+    for (const pr of candidates) {
+      const files = pr.files!;
+      if (files.some(path => claimedFiles.has(path))) continue;
+      selected.push(pr);
+      for (const path of files) claimedFiles.add(path);
+    }
+    if (selected.length < 2) continue;
+    const issues = [...new Set(selected.flatMap(pr => itemsOf(board, pr)))].sort((left, right) => left - right);
+    const pull_requests = selected.map(pr => pr.number);
+    find(context, 'R9', { issues, pull_requests },
+      `${selected.length} accepted disjoint PRs on ${baseRef} can batch-merge via a batch/* integration branch: ${pull_requests.map(number => `#${number}`).join(' ')}`);
+  }
+}
+
 /** One finding line of `rh board attention`: the priority first, so no line is without one. */
 export function attentionFindingLine(finding: BoardFindingV1): string {
   return `${finding.priority} ${finding.rule} ${finding.route}: ${finding.message}`;
@@ -805,7 +881,7 @@ export function evaluateBoardAttention(
   options?: { readonly seat_quota_resets_at?: ReadonlyMap<string, string> },
 ): BoardAttentionV1 {
   const context: Context = { board, previous, now: Date.parse(board.observed_at), seat_quota_resets_at: options?.seat_quota_resets_at, findings: [], unevaluated: [] };
-  for (const rule of [a1, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, r1, r2, r3, r4, r5, r7, r8]) rule(context);
+  for (const rule of [a1, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, r1, r2, r3, r4, r5, r7, r8, r9]) rule(context);
   return Object.freeze({
     protocol: BOARD_ATTENTION_PROTOCOL,
     kind: BOARD_ATTENTION_KIND,
