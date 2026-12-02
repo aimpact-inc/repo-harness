@@ -84,6 +84,14 @@ interface PatternGroup {
   readonly tier_buckets: readonly TierBucket[];
 }
 
+export interface UnbundledCandidate {
+  readonly module: string;
+  readonly tier_bucket: TierBucket;
+  readonly issues: readonly number[];
+  readonly shared_files: readonly string[];
+  readonly shared_patterns: readonly string[];
+}
+
 export interface BoardClusterV1 {
   readonly protocol: typeof BOARD_CLUSTER_PROTOCOL;
   readonly kind: typeof BOARD_CLUSTER_KIND;
@@ -96,6 +104,8 @@ export interface BoardClusterV1 {
   readonly orphans: readonly Orphan[];
   readonly cycles: readonly number[];
   readonly pattern_groups: readonly PatternGroup[];
+  /** Ready same-module compatible issues sharing `target_files` or `pattern:` that landed in distinct plan units (#3823). */
+  readonly unbundled_candidates: readonly UnbundledCandidate[];
   readonly suggested_merge_order: readonly PlanOrderEntryV3[];
 }
 
@@ -677,6 +687,240 @@ export function clusterIssues(input: {
     orphans: orphans.sort((left, right) => byNumber(left.issue, right.issue)),
     cycles: distinctNumbers([...cycles, ...stalled]),
     pattern_groups: patterns,
+    unbundled_candidates: unbundledCandidates(classified, units),
     suggested_merge_order: plan.merge_order,
   };
+}
+
+function unbundledCandidates(
+  classified: readonly ClassifiedIssue[],
+  units: ReadonlyMap<number, readonly ClassifiedIssue[]>,
+): UnbundledCandidate[] {
+  const unitByIssue = new Map<number, number>();
+  for (const [unitKey, members] of units) {
+    for (const member of members) unitByIssue.set(member.number, unitKey);
+  }
+  const ready = classified.filter(
+    issue => issue.blocked_by.length === 0 && issue.cross_capability === null && unitByIssue.has(issue.number),
+  );
+  const groups = groupBy(ready, issue => `${issue.module}:${issue.tier_bucket}:${issue.route === 'frontend' ? 'frontend' : 'backend'}`);
+  const candidates: UnbundledCandidate[] = [];
+  for (const members of groups.values()) {
+    if (members.length < 2) continue;
+    const filesByIssue = new Map(members.map(issue => [issue.number, new Set(issue.resolved_target_files)] as const));
+    const adj = new Map<number, Set<number>>(members.map(issue => [issue.number, new Set<number>()]));
+    const edgeFiles = new Map<string, string[]>();
+    const edgePatterns = new Map<string, string>();
+    const edgeKey = (a: number, b: number): string => (a < b ? `${a}:${b}` : `${b}:${a}`);
+    for (let i = 0; i < members.length; i += 1) {
+      const a = members[i]!;
+      const aUnit = unitByIssue.get(a.number)!;
+      const aFiles = filesByIssue.get(a.number)!;
+      for (let j = i + 1; j < members.length; j += 1) {
+        const b = members[j]!;
+        if (aUnit === unitByIssue.get(b.number)!) continue;
+        const shared: string[] = [];
+        const bFiles = filesByIssue.get(b.number)!;
+        for (const file of aFiles) {
+          if (bFiles.has(file)) shared.push(file);
+        }
+        const sharedPattern = a.pattern !== null && a.pattern === b.pattern ? a.pattern : null;
+        if (shared.length === 0 && sharedPattern === null) continue;
+        adj.get(a.number)!.add(b.number);
+        adj.get(b.number)!.add(a.number);
+        const key = edgeKey(a.number, b.number);
+        if (shared.length > 0) edgeFiles.set(key, shared);
+        if (sharedPattern !== null) edgePatterns.set(key, sharedPattern);
+      }
+    }
+    const visited = new Set<number>();
+    for (const start of members) {
+      if (visited.has(start.number) || adj.get(start.number)!.size === 0) continue;
+      const comp: number[] = [];
+      const queue = [start.number];
+      visited.add(start.number);
+      const compFiles = new Set<string>();
+      const compPatterns = new Set<string>();
+      while (queue.length > 0) {
+        const current = queue.shift()!;
+        comp.push(current);
+        for (const next of adj.get(current)!) {
+          const key = edgeKey(current, next);
+          for (const file of edgeFiles.get(key) ?? []) compFiles.add(file);
+          const pattern = edgePatterns.get(key);
+          if (pattern !== undefined) compPatterns.add(pattern);
+          if (!visited.has(next)) {
+            visited.add(next);
+            queue.push(next);
+          }
+        }
+      }
+      candidates.push({
+        module: start.module,
+        tier_bucket: start.tier_bucket,
+        issues: comp.sort(byNumber),
+        shared_files: [...compFiles].sort(),
+        shared_patterns: [...compPatterns].sort(),
+      });
+    }
+  }
+  return candidates.sort((left, right) => left.module.localeCompare(right.module)
+    || left.tier_bucket.localeCompare(right.tier_bucket)
+    || left.issues[0]! - right.issues[0]!);
+}
+
+export const MAX_ABSORB_POST_PR_PRODUCT_LINES = 500;
+
+export interface SingleIssueHoldInputV1 {
+  readonly issue: {
+    readonly number: number;
+    readonly module: string;
+    readonly priority?: 'P0' | 'P1' | 'P2' | 'P3' | null;
+    readonly release_set_blocker?: boolean;
+    readonly owner_named?: boolean;
+    readonly created_at: string;
+    readonly target_files?: readonly string[];
+  };
+  readonly same_module_siblings: readonly {
+    readonly number: number;
+    readonly created_at: string;
+    readonly target_files?: readonly string[];
+  }[];
+  readonly advisor_cadence_minutes: number;
+  readonly now: string;
+  readonly free_writer_seats: number;
+  readonly other_ready_units: number;
+}
+
+export type SingleIssueHoldDecisionV1 =
+  | { readonly hold: false; readonly reason: 'urgent_or_pinned' | 'free_seat_no_other_unit' | 'cadence_elapsed' | 'no_sibling_signal' }
+  | { readonly hold: true; readonly reason: 'recent_same_module_sibling' | 'sibling_missing_target_files'; readonly hold_until: string; readonly sibling_issues: readonly number[] };
+
+/**
+ * Pure single-issue dispatch hold rule (#3823): holds at most one advisor cadence when another same-module
+ * issue entered within the last cadence or lacks `target_files`. Never holds P0/P1, release-set blockers,
+ * owner-named items, or when a writer seat is free with no other ready unit.
+ */
+export function shouldHoldSingleIssueUnit(input: SingleIssueHoldInputV1): SingleIssueHoldDecisionV1 {
+  const nowMs = Date.parse(input.now);
+  const issueCreatedMs = Date.parse(input.issue.created_at);
+  if (Number.isNaN(nowMs)) throw new BoardSourceError(`invalid now timestamp: ${String(input.now)}`);
+  if (Number.isNaN(issueCreatedMs)) throw new BoardSourceError(`invalid issue created_at timestamp: ${String(input.issue.created_at)}`);
+  if (!Number.isFinite(input.advisor_cadence_minutes) || input.advisor_cadence_minutes <= 0) {
+    throw new BoardSourceError('advisor_cadence_minutes must be a positive number');
+  }
+  if (input.issue.priority === 'P0' || input.issue.priority === 'P1'
+    || input.issue.release_set_blocker === true || input.issue.owner_named === true) {
+    return Object.freeze({ hold: false, reason: 'urgent_or_pinned' });
+  }
+  if (input.free_writer_seats > 0 && input.other_ready_units === 0) {
+    return Object.freeze({ hold: false, reason: 'free_seat_no_other_unit' });
+  }
+  const cadenceMs = input.advisor_cadence_minutes * 60_000;
+  const holdUntilMs = issueCreatedMs + cadenceMs;
+  if (nowMs >= holdUntilMs) {
+    return Object.freeze({ hold: false, reason: 'cadence_elapsed' });
+  }
+  const siblings = input.same_module_siblings.filter(sibling => sibling.number !== input.issue.number);
+  const recentSiblings = siblings.filter((sibling) => {
+    const enteredMs = Date.parse(sibling.created_at);
+    return !Number.isNaN(enteredMs) && enteredMs <= nowMs && nowMs - enteredMs <= cadenceMs;
+  });
+  if (recentSiblings.length > 0) {
+    return Object.freeze({
+      hold: true,
+      reason: 'recent_same_module_sibling',
+      hold_until: new Date(holdUntilMs).toISOString(),
+      sibling_issues: Object.freeze(distinctNumbers(recentSiblings.map(sibling => sibling.number))),
+    });
+  }
+  const missingTargetSiblings = siblings.filter(sibling => (sibling.target_files ?? []).length === 0);
+  if (missingTargetSiblings.length > 0) {
+    return Object.freeze({
+      hold: true,
+      reason: 'sibling_missing_target_files',
+      hold_until: new Date(holdUntilMs).toISOString(),
+      sibling_issues: Object.freeze(distinctNumbers(missingTargetSiblings.map(sibling => sibling.number))),
+    });
+  }
+  return Object.freeze({ hold: false, reason: 'no_sibling_signal' });
+}
+
+export interface AbsorbIntoRunningUnitInputV1 {
+  readonly stage: 'pre_pr' | 'post_pr_before_round_1' | 'in_or_after_round_1';
+  readonly unit_tier: 'low' | 'medium' | 'high';
+  readonly candidate_tier: 'low' | 'medium' | 'high';
+  readonly unit_route?: RoutingClass;
+  readonly candidate_route?: RoutingClass;
+  readonly claimed_write_scope: readonly string[];
+  readonly candidate_target_files: readonly string[];
+  readonly combined_product_lines?: number | null;
+  readonly dual_signoff?: boolean;
+}
+
+export type AbsorbIntoRunningUnitDecisionV1 =
+  | { readonly absorb: true; readonly mode: 'pre_pr_in_scope' | 'post_pr_dual_signoff' }
+  | {
+    readonly absorb: false;
+    readonly reason:
+      | 'after_review_round_1'
+      | 'tier_high_mix_forbidden'
+      | 'tier_high_post_pr_forbidden'
+      | 'route_frontend_mix_forbidden'
+      | 'outside_claimed_write_scope'
+      | 'missing_target_files'
+      | 'exceeds_product_line_cap'
+      | 'dual_signoff_required';
+  };
+
+function normalizeScopePath(raw: string): string | null {
+  const normalized = raw.trim().replaceAll('\\', '/').replace(/^\.\//u, '').replace(/\/+$/u, '');
+  if (normalized === '' || normalized.includes('..') || normalized.includes('://')) return null;
+  return normalized;
+}
+
+function isPathWithinScope(target: string, scope: readonly string[]): boolean {
+  return scope.some(entry => target === entry || target.startsWith(`${entry}/`));
+}
+
+/**
+ * Pure running-unit absorption gate (#3823):
+ * - Pre-PR: absorbs when candidate targets lie within the unit's claimed write scope.
+ * - Post-PR before review round 1: absorbs Low/Medium work up to 500 combined product lines with dual sign-off.
+ * - Never absorbs during or after review round 1, never mixes `tier:high` with Low/Medium, and never mixes `route:frontend` with backend.
+ */
+export function canAbsorbIntoRunningUnit(input: AbsorbIntoRunningUnitInputV1): AbsorbIntoRunningUnitDecisionV1 {
+  if (input.stage === 'in_or_after_round_1') {
+    return Object.freeze({ absorb: false, reason: 'after_review_round_1' });
+  }
+  if ((input.unit_tier === 'high') !== (input.candidate_tier === 'high')) {
+    return Object.freeze({ absorb: false, reason: 'tier_high_mix_forbidden' });
+  }
+  if (input.unit_route !== undefined && input.candidate_route !== undefined
+    && (input.unit_route === 'frontend') !== (input.candidate_route === 'frontend')) {
+    return Object.freeze({ absorb: false, reason: 'route_frontend_mix_forbidden' });
+  }
+  if (input.stage === 'pre_pr') {
+    const scope = input.claimed_write_scope.map(normalizeScopePath).filter((path): path is string => path !== null);
+    const targets = input.candidate_target_files.map(normalizeScopePath).filter((path): path is string => path !== null);
+    if (scope.length === 0 || targets.length === 0 || targets.length !== input.candidate_target_files.length) {
+      return Object.freeze({ absorb: false, reason: 'missing_target_files' });
+    }
+    return targets.every(target => isPathWithinScope(target, scope))
+      ? Object.freeze({ absorb: true, mode: 'pre_pr_in_scope' })
+      : Object.freeze({ absorb: false, reason: 'outside_claimed_write_scope' });
+  }
+  if (input.unit_tier === 'high' || input.candidate_tier === 'high') {
+    return Object.freeze({ absorb: false, reason: 'tier_high_post_pr_forbidden' });
+  }
+  if (typeof input.combined_product_lines !== 'number'
+    || !Number.isFinite(input.combined_product_lines)
+    || input.combined_product_lines < 0
+    || input.combined_product_lines > MAX_ABSORB_POST_PR_PRODUCT_LINES) {
+    return Object.freeze({ absorb: false, reason: 'exceeds_product_line_cap' });
+  }
+  if (input.dual_signoff !== true) {
+    return Object.freeze({ absorb: false, reason: 'dual_signoff_required' });
+  }
+  return Object.freeze({ absorb: true, mode: 'post_pr_dual_signoff' });
 }

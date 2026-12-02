@@ -22,8 +22,44 @@ export interface MergeHoldCommentFieldsV1 {
   readonly issues: readonly number[] | null;
   /** Optional typed non-blocking park category; absent or null renders a regular blocking hold. */
   readonly park?: AutopilotParkCategory | null;
+  /** Optional default action executed after `after` elapses; allowed only when `park === 'owner_question'`. */
+  readonly default_action?: string | null;
+  /** Optional relative timeout duration (`<n>m`, `<n>h`, `<n>d`) paired with `default_action`; allowed only when `park === 'owner_question'`. */
+  readonly after?: string | null;
   /** The stop decision, or the one-line owner decision needed when parked. */
   readonly reason: string;
+}
+
+const HOLD_DURATION_MS = { m: 60_000, h: 3_600_000, d: 86_400_000 } as const;
+
+/** Parse a relative hold timeout duration (`<n>m`, `<n>h`, or `<n>d`); returns null on invalid values. */
+export function parseHoldDurationMs(raw: unknown): number | null {
+  if (typeof raw !== 'string' || /[\r\n]/u.test(raw)) return null;
+  const match = /^([1-9][0-9]{0,4})([mhd])$/u.exec(raw.trim());
+  return match === null ? null : Number(match[1]) * HOLD_DURATION_MS[match[2] as keyof typeof HOLD_DURATION_MS];
+}
+
+function validateHoldDefaultPair(
+  park: AutopilotParkCategory | null | undefined,
+  defaultAction: unknown,
+  after: unknown,
+): { readonly default_action: string; readonly after: string } | null {
+  const hasDefault = defaultAction !== undefined && defaultAction !== null;
+  const hasAfter = after !== undefined && after !== null;
+  if (!hasDefault && !hasAfter) return null;
+  if (park !== 'owner_question') {
+    throw new Error('default_action and after are allowed only when park is owner_question');
+  }
+  if (!hasDefault || !hasAfter) {
+    throw new Error('default_action and after must be provided together');
+  }
+  if (typeof defaultAction !== 'string' || /[\r\n]/u.test(defaultAction) || defaultAction.trim() === '') {
+    throw new Error('default_action must be a non-empty single-line string');
+  }
+  if (typeof after !== 'string' || parseHoldDurationMs(after) === null) {
+    throw new Error('after must be a relative duration such as 30m, 24h or 7d');
+  }
+  return { default_action: defaultAction.trim(), after: after.trim() };
 }
 
 /** The fields of one `merge hold released` comment. `rh board post release` renders them. */
@@ -54,12 +90,14 @@ function uniqueField(lines: readonly string[], name: string): { readonly present
   return { present: true, value: trimmed === '' ? null : trimmed };
 }
 
-/** One `merge hold` comment: the header, optional `Issues:`, optional park lines, then the reason. */
+/** One `merge hold` comment: the header, optional `Issues:`, optional park lines, optional owner-question default/after lines, then the reason. */
 export function renderMergeHoldComment(fields: MergeHoldCommentFieldsV1): string {
+  const defaultPair = validateHoldDefaultPair(fields.park, fields.default_action, fields.after);
   return [
     MERGE_HOLD_HEADER,
     ...(fields.issues === null ? [] : [`Issues: ${fields.issues.map(issue => `#${issue}`).join(' ')}`]),
     ...(fields.park != null ? [`Category: ${fields.park}`, 'Non-blocking: true'] : []),
+    ...(defaultPair === null ? [] : [`Default: ${defaultPair.default_action}`, `After: ${defaultPair.after}`]),
     `Reason: ${fields.reason}`,
   ].join('\n');
 }
@@ -96,16 +134,28 @@ export function requiredCheckDetail(check: BoardRequiredCheckV1): string {
 export interface BoardMergeHoldParkV1 {
   readonly category: AutopilotParkCategory;
   readonly reason: string;
+  readonly default_action?: string | null;
+  readonly after?: string | null;
 }
 
 export function isMergePark(value: unknown): value is BoardMergeHoldParkV1 {
-  return isRecord(value) && isAutopilotParkCategory(value.category) && typeof value.reason === 'string' && value.reason.trim() !== '';
+  if (!isRecord(value) || !isAutopilotParkCategory(value.category) || typeof value.reason !== 'string' || value.reason.trim() === '') {
+    return false;
+  }
+  const hasDefault = value.default_action !== undefined && value.default_action !== null;
+  const hasAfter = value.after !== undefined && value.after !== null;
+  if (!hasDefault && !hasAfter) return true;
+  return value.category === 'owner_question'
+    && typeof value.default_action === 'string' && value.default_action.trim() !== '' && !/[\r\n]/u.test(value.default_action)
+    && parseHoldDurationMs(value.after) !== null;
 }
 
 export interface BoardMergeHoldRecordV1 {
   readonly comment_url: string;
   /** The `Issues:` line of a parent hold; null holds every item of the thread. Always null on an issue or a PR thread. */
   readonly issues: readonly number[] | null;
+  /** Comment creation timestamp (ISO 8601), populated on parked hold records for timeout evaluation. */
+  readonly created_at?: string;
   /** Present only when the hold is a valid typed non-blocking park (`Category:` + `Non-blocking: true` + `Reason:`). */
   readonly park?: BoardMergeHoldParkV1;
 }
@@ -121,7 +171,15 @@ function parseParkFields(body: string): BoardMergeHoldParkV1 | undefined {
   const nonBlocking = field(body, 'Non-blocking');
   const reason = field(body, 'Reason');
   if (!isAutopilotParkCategory(category) || nonBlocking !== 'true' || reason === null || reason === '') return undefined;
-  return Object.freeze({ category, reason });
+  const lines = body.replace(/\r\n/gu, '\n').split('\n').slice(1);
+  const defaultField = uniqueField(lines, 'Default');
+  const afterField = uniqueField(lines, 'After');
+  if (!defaultField.present && !afterField.present) return Object.freeze({ category, reason });
+  if (category !== 'owner_question' || !defaultField.present || !afterField.present
+    || defaultField.value === null || afterField.value === null || parseHoldDurationMs(afterField.value) === null) {
+    return undefined;
+  }
+  return Object.freeze({ category, reason, default_action: defaultField.value, after: afterField.value });
 }
 
 function activeMergeHolds(page: BoardCommentPageV1, released: string | undefined) {
@@ -179,7 +237,7 @@ export function readMergeHold(page: BoardCommentPageV1, scoped: boolean, headSha
       return [Object.freeze({
         comment_url: record.url,
         issues: issues.length === 0 ? null : Object.freeze(issues),
-        ...(park === undefined ? {} : { park }),
+        ...(park === undefined ? {} : { created_at: record.created_at, park }),
       })];
     });
   return holds.length === 0 ? { status: 'none' } : { status: 'held', holds: Object.freeze(holds) };
@@ -407,6 +465,60 @@ function refusal(board: BoardV1, pr: BoardPullRequestV1): { readonly reason: Boa
     return { reason: 'not_ready', detail: `readiness blockers: ${pr.merge_readiness?.blockers.map(blocker => blocker.code).join(', ') || 'none observed'}` };
   }
   return null;
+}
+
+export interface ExpiredOwnerQuestionDefaultV1 {
+  readonly target_kind: 'parent' | 'issue' | 'pull_request';
+  readonly target_number: number;
+  readonly comment_url: string;
+  readonly created_at: string;
+  readonly due_at: string;
+  readonly default_action: string;
+  readonly after: string;
+  readonly reason: string;
+}
+
+/**
+ * Pure projection of active `owner_question` holds whose `After:` timeout has elapsed at `nowIso`.
+ * Never returns `high_security_uncertain`, `deployment_request`, non-parked holds, unknown holds,
+ * or entries with missing or invalid timestamps or durations.
+ */
+export function expiredOwnerQuestionDefaults(board: BoardV1, nowIso: string): readonly ExpiredOwnerQuestionDefaultV1[] {
+  const nowMs = Date.parse(nowIso);
+  if (Number.isNaN(nowMs)) throw new Error(`invalid nowIso timestamp: ${String(nowIso)}`);
+  const threads: { readonly target_kind: ExpiredOwnerQuestionDefaultV1['target_kind']; readonly target_number: number; readonly hold: BoardMergeHoldV1 }[] = [
+    ...(board.parent.state === 'open' ? [{ target_kind: 'parent' as const, target_number: board.parent.number, hold: board.merge_hold }] : []),
+    ...board.items.filter(item => item.state === 'open').map(item => ({ target_kind: 'issue' as const, target_number: item.number, hold: item.merge_hold })),
+    ...board.pull_requests.filter(pr => pr.state === 'open').map(pr => ({ target_kind: 'pull_request' as const, target_number: pr.number, hold: pr.merge_hold })),
+  ];
+  const expired: ExpiredOwnerQuestionDefaultV1[] = [];
+  for (const thread of threads) {
+    if (thread.hold.status !== 'held') continue;
+    for (const record of thread.hold.holds) {
+      const park = record.park;
+      if (park === undefined || park.category !== 'owner_question') continue;
+      const defaultAction = typeof park.default_action === 'string' && !/[\r\n]/u.test(park.default_action) ? park.default_action.trim() : '';
+      const durationMs = parseHoldDurationMs(park.after);
+      const createdMs = typeof record.created_at === 'string' ? Date.parse(record.created_at) : Number.NaN;
+      if (defaultAction === '' || durationMs === null || Number.isNaN(createdMs)) continue;
+      const dueMs = createdMs + durationMs;
+      if (nowMs < dueMs) continue;
+      expired.push(Object.freeze({
+        target_kind: thread.target_kind,
+        target_number: thread.target_number,
+        comment_url: record.comment_url,
+        created_at: record.created_at!,
+        due_at: new Date(dueMs).toISOString(),
+        default_action: defaultAction,
+        after: park.after!.trim(),
+        reason: park.reason,
+      }));
+    }
+  }
+  return Object.freeze(expired.sort((left, right) => left.due_at.localeCompare(right.due_at)
+    || left.target_kind.localeCompare(right.target_kind)
+    || left.target_number - right.target_number
+    || left.comment_url.localeCompare(right.comment_url)));
 }
 
 /** The newest active park on this thread, using the same release and write-access rules as merge. */

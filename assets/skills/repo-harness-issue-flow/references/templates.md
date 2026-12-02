@@ -219,10 +219,14 @@ rh board post <plan|advisor-plan|decision|hold|release|disposition|question> --t
 `--fields-file` holds one JSON object. Its keys are the field names of the
 matching template, in lower snake case (`coordinator`, `baseline`,
 `supersedes`, `summary`, `bundle_audit`, `merge_strategy`, `source_verified`,
-`issues`, `park`, `category`, `reason`, `record`, `subject`, `findings`, `re`,
-`decision`, `why`, `applies_to`, `to`, `claim`, `blocker`, `evidence`,
-`options`, `holding`); `plan` and `advisor-plan` also take `block`, the
-matching JSON block object. `assertBoardPostSeat` restricts
+`issues`, `park`, `default_action`, `after`, `category`, `reason`, `record`,
+`subject`, `findings`, `re`, `decision`, `why`, `applies_to`, `to`, `claim`,
+`blocker`, `evidence`, `options`, `holding`); `plan` and `advisor-plan` also
+take `block`, the matching JSON block object. For a parked `hold`, you may
+pass CLI flags instead of `--fields-file`:
+`rh board post hold --target <issue-or-pr-number> --park <category> --reason "<text>"`
+(plus optional `--default <action> --after <duration>` only when
+`--park owner_question`). `assertBoardPostSeat` restricts
 `REPO_HARNESS_SEAT=advisor` to `advisor-plan`, `decision`, and `hold` only when
 `REPO_HARNESS_SEAT_TOOLS` includes `gh`; `plan`, `release`, `disposition`,
 `question`, or any `rh board post` from `advisor` without `gh`, fails closed
@@ -361,7 +365,7 @@ Board with `rh board post advisor-plan --target <n> --fields-file <path>`
 the structured fields, `block`, and any validated manifest JSON inline via
 `hc send` to the orchestrator for GitHub posting). JSON fields:
 `baseline` (`<branch>@<sha>`), `summary`, `bundle_audit` (`[[#a, #b]]` bundling
-audit), `merge_strategy` (`batch/*` vs per-PR merge evaluation),
+audit), `merge_strategy` (sequential direct merge via `R9` vs per-PR merge evaluation),
 `source_verified` (raw-source verification evidence), optional `supersedes`
 (previous `advisor-plan` URL or `null`), and `block` (`protocol: 1`,
 `kind: "repo-harness.advisor-plan"`, and string arrays `ready_to_dispatch`,
@@ -379,14 +383,14 @@ repo-harness advisor-plan
 Baseline: main@<sha>
 Summary: <one-line dispatch or triage summary>
 Bundle audit: <verified [[#a, #b]] units or reason singletons stay separate>
-Merge strategy: <batch/* consolidation vs per-PR merge plan>
+Merge strategy: <R9 sequential direct merge vs per-PR merge plan>
 Source verified: <checked source paths and symbols>
 Supersedes: <previous advisor-plan URL>   # omit when absent
 Unavailable scopes: <comma-separated scopes>   # auto-emitted when context reads degrade; omit when absent
 ```
 
 ```json
-{"protocol": 1, "kind": "repo-harness.advisor-plan", "ready_to_dispatch": ["#101 [tier:medium]: <unit>"], "blocked": ["#102: <reason>"], "ready_to_review_or_merge": ["PR #201: <state or batch/* opportunity>"], "needs_owner": ["<I1/I2/deployment item or none>"]}
+{"protocol": 1, "kind": "repo-harness.advisor-plan", "ready_to_dispatch": ["#101 [tier:medium]: <unit>"], "blocked": ["#102: <reason>"], "ready_to_review_or_merge": ["PR #201: <state or R9 sequential merge order>"], "needs_owner": ["<I1/I2/deployment item or none>"]}
 ```
 
 ### Batch retro (on the closed parent issue)
@@ -578,8 +582,9 @@ Next: run `git merge-tree --write-tree origin/main <head>`. Clean: retarget to m
 
 ### merge hold (on the parent, an issue or a PR)
 
-Post a hold with `rh board post hold`. Never combine `issues` and `park` in one
-`--fields-file` (that fails closed with `board_post_fields_invalid`).
+Post a hold with `rh board post hold`; the fields are `issues`, `park`,
+`default_action`, `after`, and `reason`. Never combine `issues` and `park`
+in one `--fields-file` (that fails closed with `board_post_fields_invalid`).
 
 1. **Scoped parent hold or ordinary stop hold** (`issues` optional on parent,
    omitted on an issue or PR; `reason` required):
@@ -593,7 +598,11 @@ Reason: <the stop decision, and who made it>
 2. **Non-blocking auto-pilot park on one PR or issue** (`park`:
    `high_security_uncertain`, `deployment_request`, or `owner_question`, plus
    `reason`; or CLI shorthand `--park <category> --reason "<text>"`; never sets
-   `Issues:`):
+   `Issues:`). When `park` is `owner_question`, you may also pass paired
+   `default_action` and `after` (or `--default <action> --after <duration>`,
+   such as `30m`, `24h`, `7d`) to render `Default:` and `After:`; both fields
+   are required together and fail closed on `high_security_uncertain`,
+   `deployment_request`, or non-parked holds:
 
 ```text
 repo-harness merge hold

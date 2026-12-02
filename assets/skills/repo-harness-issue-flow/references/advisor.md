@@ -59,7 +59,7 @@ dispatches, launches reviews and merges. Start the seat with the argv that
     posting on the closed parent issue.
   - Without `gh` granted: send structured dispatch plans (including
     `bundle_audit`, `merge_strategy`, `source_verified`, `[[#a, #b]]`, and
-    `batch/*`), triage proposals, decisions, and closed-parent batch retros
+    `R9` sequential merge order), triage proposals, decisions, and closed-parent batch retros
     inline via `hc send` to the orchestrator for posting on GitHub.
   - With `edit` (`tmp_only`), write scratch triage manifests under
     `/tmp/rh-triage/` (never `/tmp` plan or retro shadow files) and validate them
@@ -136,13 +136,17 @@ Before dispatch (and whenever attention rule `R8` fires), run:
 rh board cluster --parent <n> --include-loose --json
 ```
 
-`--include-loose` combines unclaimed parent sub-issues with loose open repository issues, slices non-overlapping work by explicit `target_files`, keeps `tier:high` isolated (`<= 2` same-file issues), keeps `route:frontend` isolated, and groups shared `pattern:<theme>` work. Verify raw target source files directly (using parallel `explorer` or `research` scans) before drafting any split, ADR proposal, or `target_files` boundary—never infer module ownership or file scope from issue prose alone. Draft one triage manifest (`repo-harness.triage-manifest/v1`, `src/core/board/triage-apply.ts`) specifying:
+`--include-loose` combines unclaimed parent sub-issues with loose open repository issues, slices non-overlapping work by explicit `target_files`, keeps `tier:high` isolated (`<= 2` same-file issues), keeps `route:frontend` isolated, groups shared `pattern:<theme>` work, and reports `unbundled_candidates` for ready same-module issues sharing `target_files` or `pattern:` that would otherwise split. Verify raw target source files directly (using parallel `explorer` or `research` scans) before drafting any split, ADR proposal, or `target_files` boundary—never infer module ownership or file scope from issue prose alone. Bundle related same-module issues by default:
+- Check `unbundled_candidates` before keeping any single-issue unit. Hold a single-issue unit for at most one advisor cadence when another same-module issue entered within the last cadence or lacks `target_files`; never hold P0, P1, a release-set blocker, an owner-named item, or a unit when a writer seat is free with no other ready unit.
+- Before opening a second unit, check running-unit absorption: pre-PR absorbs within the claimed write scope; post-PR before review round 1 absorbs Low/Medium work up to 500 combined product lines with a joint decision; never absorb during or after round 1 and never mix `tier:high` with Low/Medium.
+
+Draft one triage manifest (`repo-harness.triage-manifest/v1`, `src/core/board/triage-apply.ts`) specifying:
 - `issues`: normalized `module:`, `tier:`, `route:`, optional `pattern:`, `attach_to_parent`, and source-verified `target_files`,
 - `duplicates`: canonical issue + duplicate number + reason,
 - `merge_order`: mandatory `[[#a, #b]]` batch execution units whenever `>= 2` non-conflicting issues share a module, design, or rule change (one worktree, one worker, one CI run, and one review) instead of splitting into micro-PRs,
 - optional `adopts`: `<advisor-plan URL>` when adopting a parent-thread `advisor-plan` (so `triage-apply` emits `Adopts: <advisor-plan URL>` and `rh board dispatch --parent <n>` honors that `advisor-plan`'s `ready_to_dispatch` order across initial `plan v1` or superseding `plan v2`; without `Adopts:`, `plan.merge_order` governs).
 
-When `>= 2` accepted, `Required / CI`-passing, hold-free PRs target the **default branch (`main`)** and touch pairwise-disjoint files (`R9`), propose consolidating them into one `batch/*` integration merge PR (`orchestrator.md` §9.1) only when the coordinator will post an authorized writer `repo-harness issue claim` (with a known model/runtime on `Branch: batch/<slug>`) before review; keep constituent sequential/direct per-PR merges when either prerequisite is absent. Deliver the triage proposal under the §1 delivery rule:
+When `>= 2` accepted, `Required / CI`-passing, hold-free PRs target the same base and touch pairwise-disjoint files (`R9`), direct sequential direct merge in plan merge order via `rh board merge` / `rh publication merge` with no `batch/*` integration branch, no new PR, and no new CI run (`orchestrator.md` §9.1; combining N tested PRs onto a `batch/*` PR costs N+1 CI runs instead of N). Deliver the triage proposal under the §1 delivery rule:
 - With `edit` (`tmp_only`), write `/tmp/rh-triage/<repo>-<parent>.json` and validate it offline with `rh board triage-check --manifest <path>`; without `edit`, keep the exact validated manifest JSON ready for inline handoff.
 - With `gh` granted, post the typed `advisor-plan` (mandatory `bundle_audit`, `merge_strategy`, and `source_verified` fields, naming the exact validated `/tmp/rh-triage/<repo>-<parent>.json` path — plus an intake `decision` proposal with `Re: parent` when applicable) via `rh board post advisor-plan` / `rh board post decision`, run the §1 target check, and send pointer-only `[rh-notice] advisor-plan <repository id> <comment-url>` to the orchestrator. Without `gh` (or without `edit` for a manifest file), send the structured `advisor-plan` and exact manifest JSON inline via `hc send` to the orchestrator for GitHub posting and `/tmp/rh-triage/<repo>-<parent>.json` handoff. The orchestrator audits the split red lines and applies GitHub state via `rh board triage-apply --manifest <path> [--dry-run]`.
 
@@ -181,13 +185,12 @@ are forbidden whenever dispatchable work exists.
       when it stays open for two reviews. `R8` and `R9` route directly to
       `advisor`: when `R8` fires (2+ unclaimed same-module same-tier-bucket
       singletons in `board.plan`), run §1.2 to consolidate `[[#a, #b]]` units;
-      when `R9` (`batch_merge_opportunity` / `Batch-mergeable PRs`) fires (`>= 2`
-      open non-draft, accepted, check-passing, hold-free, same-base PRs with
-      non-empty pairwise-disjoint `files`), propose one `batch/*` integration
-      merge PR only when the shared base is the default branch (`main`) and an
-      authorized writer claim with a known model will bind `Branch: batch/<slug>`
-      before review; otherwise keep constituent per-PR merges (`orchestrator.md`
-      §9.1).
+      when `R9` fires (`>= 2` open non-draft, accepted, check-passing,
+      hold-free, same-base PRs with non-empty pairwise-disjoint `files`),
+      direct sequential direct merge in plan merge order via `rh board merge` /
+      `rh publication merge` with no `batch/*` integration branch, no new PR,
+      and no new CI run (combining N tested PRs onto a `batch/*` PR costs N+1
+      CI runs instead of N; `orchestrator.md` §9.1).
    3. The triage and merge calls since the last review: each `DO`,
       `CONSOLIDATE`, `SHELVE` and `CLOSE` line on the parent plans
       (`orchestrator.md` §4.2) and each merge against its review rows.
@@ -197,10 +200,12 @@ are forbidden whenever dispatchable work exists.
       of finding in both rounds of one PR.
    6. Run `rh board cluster --parent <n> --include-loose --json` for each open
       batch parent and verify raw target source files directly before proposing
-      splits, bundles, or ADRs. Audit `[[#a, #b]]` execution bundling and
-      check whether `>= 2` accepted file-disjoint PRs targeting `main` can merge
-      together as one `batch/*` integration PR (with an authorized writer claim
-      on `Branch: batch/<slug>`, else keep constituent per-PR merges).
+      splits, bundles, or ADRs. Check `module_bundles` and
+      `unbundled_candidates` against the write scope, audit `[[#a, #b]]`
+      execution bundling by default when compatible issues share `target_files`,
+      `pattern:`, or write scope, and direct sequential direct merge in plan
+      merge order when `R9` fires (`>= 2` accepted file-disjoint PRs on the
+      same base) with no `batch/*` branch or new CI run.
    7. A quota change that changes a route line; a dead advisor timer or
       attention watcher (`rh doctor`, checks `board-advisor-timer` and
       `board-attention-watcher`).
@@ -210,30 +215,36 @@ are forbidden whenever dispatchable work exists.
       `origin/main`. The retro is due when the watermark commit is older
       than 7 days or more than 100 first-parent commits behind. Send
       `[rh-notice] lessons-retro due: <watermark> is <n> days and <n>
-      first-parent commits behind origin/main`.
+      first-parent commits behind origin/main`. The orchestrator ships the
+      ledger update as a Low docs-only PR without waiting for a separate
+      owner GO.
    10. Structural refactor intake (periodic health audit and pre-refactor
        check). Run `rh arch refactor recommendations --json`, and inspect existing
        decisions via `rh arch refactor list --json` or
        `rh arch refactor show <id> --json`.
        Never invoke `archctx` from `PATH` and never run this scan on worker
        `Stop` hooks. Follow this decision flow:
-       1. Present `recommended` findings and their evidence to the owner.
-       2. Record each owner decision via
+       1. Single-module `recommended` findings: decide by orchestrator +
+          advisor joint decision without blocking on the owner. Record each
+          decision via
           `rh arch refactor decide <id> accept|defer|reject|acknowledge|waive --reason "<text>"`
           (pass optional `--kill-symbol`, `--kill-path` or `--kill-relation` on
-          `accept`, and the same `--import-node-limit` if the scan used one). `decide` writes
-          `.archcontext/refactor-decisions/<id>.json` in Git directly; after a
-          worker commits the fix, `rh arch refactor verify <id> --json` and
+          `accept`, and the same `--import-node-limit` if the scan used one).
+          `decide` writes `.archcontext/refactor-decisions/<id>.json` in Git
+          directly; after a worker commits the fix,
+          `rh arch refactor verify <id> --json` and
           `rh arch refactor resolve <id> --resolution-digest <resolutionDigest> --reason "<text>"`
-          close the decision. A finding never auto-schedules or auto-executes a
-          refactor.
-       3. Route `accepted` single-module findings into `advisor` PR
-          bundles (§1.2 / `orchestrator.md` §4.2) and bind `refactor_ids` on
-          each owning issue in the `rh board triage-apply` manifest. For a
-          cross-capability cycle or boundary split, attach the finding `metrics`,
-          `evidence`, `affectedPaths` and `killList` with
+          close the decision. Route `accepted` single-module findings into
+          `advisor` PR bundles (§1.2 / `orchestrator.md` §4.2) and bind
+          `refactor_ids` on each owning issue in the `rh board triage-apply`
+          manifest.
+       2. Cross-capability cycles or boundary splits: attach the finding
+          `metrics`, `evidence`, `affectedPaths` and `killList` with
           `rh arch module review-prompt <capability-id> --json` output to an L3
-          `council` consultation (`rh seats council`, §1.1).
+          `council` consultation (`rh seats council`, §1.1), then place the
+          synthesized proposal in the weekly owner inbox instead of interrupting
+          immediately. A finding never auto-schedules or auto-executes a
+          refactor.
    11. Items for the owner: security and production only.
 3. **Prepare the dispatch plan** with four required parts. Status-only plans are
    forbidden whenever any dispatchable work exists; carry an explicit dispatch
@@ -247,10 +258,9 @@ are forbidden whenever dispatchable work exists.
    - **Blocked:** each item and its reason. When free worker slots exist and
      `Ready to dispatch` is empty, list for EVERY open issue why it cannot start.
    - **Ready to review or merge:** PR number, CI status, review or merge
-     state, and any `batch/*` integration merge opportunity (`R9`) when `>= 2`
-     accepted file-disjoint PRs target `main` and an authorized writer claim on
-     `Branch: batch/<slug>` will precede review (else keep constituent per-PR
-     merges).
+     state, and any `R9` sequential direct merge order when `>= 2` accepted
+     file-disjoint PRs share a base (no `batch/*` branch, no new PR, no new CI
+     run).
    - **Needs the owner:** strictly I1 credentials/secrets
      (`high_security_uncertain`), I2 irreversible deletion
      (`high_security_uncertain`), production release or deployment
@@ -285,7 +295,7 @@ An `[rh-attention]` message is a finding of the attention watcher (or
 `[rh-attention] P1 advisor-stall` from `advisor-timer`), not the owner's
 words. Its entries carry the priority of the finding (`orchestrator.md`
 §8.1). A P0 or P1 entry (and `R8` / `R9` for `advisor` bundling or
-`batch/*` integration merge planning) starts steps 1 to 4
+sequential direct merge ordering) starts steps 1 to 4
 of this section for that parent in the same turn. A P2 or P3 entry is a lead
 for the next scheduled review. The watcher wakes via `hcEvents` alongside its
 window deadline, backs off `1m -> 5m -> 15m` on transient collect/source
@@ -440,7 +450,7 @@ urgent fix that users need before the weekly cut.
 | Shape | Use when | Plan |
 |---|---|---|
 | Same-module bundle (`[[#a, #b]]`) | Two or more issues share a module, design, or rule change without conflicting write scope, and tier/route rules permit bundling | Group them into one `[[#a, #b]]` unit in `merge_order` for one worker, one worktree, one CI run, and one review |
-| `batch/*` integration merge | Two or more accepted, check-passing, hold-free PRs target the default branch (`main`), touch pairwise-disjoint files (`R9`), and the coordinator posts an authorized writer claim with a known model on `Branch: batch/<slug>` before review | Combine them into one `batch/*` integration PR (`orchestrator.md` §9.1) for one CI pass and one squash merge; keep constituent per-PR merges when either prerequisite is absent |
+| `R9` sequential direct merge | Two or more accepted, check-passing, hold-free PRs share a base and touch pairwise-disjoint files (`R9`) | Merge them sequentially in plan merge order via `rh board merge` / `rh publication merge` with no `batch/*` branch, no new PR, and no new CI run (`orchestrator.md` §9.1) |
 | Mechanical batch or rule train | One established rule needs the same fix in several modules | Use a mechanical batch for independent fixes. Use a train when blocked-by links set the order |
 | Rule-first train | The issues share a pattern and need a new or changed rule | Put the rule issue first. Use blocked-by links to order the applications after it |
 
@@ -459,11 +469,13 @@ before the release set of §4, so the set can name the levers.
    <id> --log-failed`) and its `comment_ids`. Ask for the mechanism of the
    delay or the failure, with evidence.
 3. Prepare a retrospective of 30 lines or fewer. Name the top one to three
-   bottlenecks. For each: the mechanism, the wasted minutes or rounds from the
-   retro numbers, and the exact lever (a seats setting, a rule of the
-   issue-flow skill, or a code path). Tag the mechanism `over-engineered` or
-   `over-relaxed` when it applies. Metrics with `status: unavailable` are gaps,
-   not zero.
+   bottlenecks. Report the bundling and autonomy guardrails from the retro
+   document (`issues_per_merged_pr`, `ci_jobs_per_closed_issue`,
+   `weekly_revert_count`, and `owner_touch_count`). For each bottleneck: the
+   mechanism, the wasted minutes or rounds from the retro numbers, and the
+   exact lever (a seats setting, a rule of the issue-flow skill, or a code
+   path). Tag the mechanism `over-engineered` or `over-relaxed` when it
+   applies. Metrics with `status: unavailable` are gaps, not zero.
 4. Run the §1 target check and send the retrospective (`<= 30` lines) inline
    via `hc send` to the orchestrator for GitHub posting on the closed batch
    parent issue (`templates.md`, Batch retro). Never write local `/tmp`

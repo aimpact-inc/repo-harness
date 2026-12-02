@@ -100,6 +100,8 @@ interface PostOptions extends BoardOptions {
   readonly target: string;
   readonly fieldsFile?: string;
   readonly park?: string;
+  readonly default?: string;
+  readonly after?: string;
   readonly reason?: string;
   readonly dryRun?: boolean;
 }
@@ -782,6 +784,8 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
     .requiredOption('--target <number>', 'The issue or pull request number that receives the comment')
     .option('--fields-file <path>', 'A JSON object of the fields for the comment')
     .option('--park <category>', 'Park one issue or pull request with a hold comment')
+    .option('--default <action>', 'Default action if the owner does not reply within --after (only with hold --park owner_question)')
+    .option('--after <duration>', 'Relative timeout duration such as 30m, 24h or 7d (only with hold --park owner_question)')
     .option('--reason <text>', 'The one-line decision needed on a parked item')
     .option('--dry-run', 'Print the checked comment and post nothing')
     .action(async (kind: string, _options: PostOptions, command: Command) => {
@@ -790,11 +794,23 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
         assertBoardPostSeat(kind, process.env);
         if (!/^[1-9][0-9]*$/u.test(options.target)) throw new BoardPostFieldsError('target', 'not an issue or pull request number');
         let fields: Readonly<Record<string, unknown>>;
-        if (options.park !== undefined || options.reason !== undefined) {
-          if (kind !== 'hold' || options.park === undefined || options.fieldsFile !== undefined) {
+        const hasHoldFlags = options.park !== undefined || options.reason !== undefined || options.default !== undefined || options.after !== undefined;
+        if (hasHoldFlags) {
+          if (kind !== 'hold' || options.fieldsFile !== undefined) {
             throw new BoardPostFieldsError('park', 'use hold --park <category> --reason <text> with one --target');
           }
-          fields = { park: options.park, reason: options.reason };
+          if (options.park === undefined) {
+            if (options.default !== undefined || options.after !== undefined) {
+              throw new BoardPostFieldsError(options.default !== undefined ? 'default_action' : 'after', 'allowed only with park=owner_question');
+            }
+            throw new BoardPostFieldsError('park', 'use hold --park <category> --reason <text> with one --target');
+          }
+          fields = {
+            park: options.park,
+            reason: options.reason,
+            ...(options.default === undefined ? {} : { default_action: options.default }),
+            ...(options.after === undefined ? {} : { after: options.after }),
+          };
         } else {
           if (options.fieldsFile === undefined) throw new BoardPostFieldsError('fields-file', 'required');
           fields = readFieldsFile(options.fieldsFile);

@@ -5,6 +5,7 @@ import {
   isAutopilotParkReleased,
   MERGE_HOLD_HEADER,
   MERGE_HOLD_RELEASED_HEADER,
+  parseHoldDurationMs,
   parseMergeHoldRelease,
   readMergeHold,
   renderMergeHoldComment,
@@ -120,6 +121,8 @@ const KINDS: Readonly<Record<BoardPostKind, Readonly<Record<string, FieldSpec>>>
   hold: {
     issues: { required: false, refuse: issueNumberList }, reason: { required: true },
     park: { required: false, refuse: parkCategory },
+    default_action: { required: false },
+    after: { required: false },
   },
   release: {
     category: { required: false, refuse: parkCategory },
@@ -242,8 +245,24 @@ export function decodePostFields(kindName: string, value: unknown): BoardPostFie
     case 'hold': {
       const issues = optional<readonly number[]>(value, 'issues', specs.issues!);
       const park = optional<AutopilotParkCategory>(value, 'park', specs.park!);
+      const hasDefault = value.default_action !== undefined && value.default_action !== null;
+      const hasAfter = value.after !== undefined && value.after !== null;
+      let default_action: string | null = null;
+      let after: string | null = null;
+      if (hasDefault || hasAfter) {
+        if (park !== 'owner_question') {
+          throw new BoardPostFieldsError(hasDefault ? 'default_action' : 'after', 'allowed only with park=owner_question');
+        }
+        if (!hasDefault) throw new BoardPostFieldsError('default_action', 'default_action and after must be provided together');
+        if (!hasAfter) throw new BoardPostFieldsError('after', 'default_action and after must be provided together');
+        default_action = text(value, 'default_action', specs.default_action!);
+        after = text(value, 'after', {
+          required: true,
+          refuse: raw => (parseHoldDurationMs(raw) === null ? 'not a duration such as 30m, 24h or 7d' : null),
+        });
+      }
       if (park !== null && issues !== null) throw new BoardPostFieldsError('issues', 'park one item by its target number');
-      return { kind, fields: Object.freeze({ issues, park, reason: text(value, 'reason', specs.reason!) }) };
+      return { kind, fields: Object.freeze({ issues, park, default_action, after, reason: text(value, 'reason', specs.reason!) }) };
     }
     case 'release': {
       const category = optional<AutopilotParkCategory>(value, 'category', specs.category!);
@@ -334,7 +353,10 @@ export function checkPostBody(post: BoardPostFieldsV1, body: string): void {
       if (hold.status !== 'held' || hold.holds.length !== 1) return disagree('the hold');
       const { issues, park } = hold.holds[0]!;
       if (post.fields.issues !== null && (issues === null || issues.join(',') !== post.fields.issues.join(','))) return disagree('the `Issues:` line');
-      if ((park?.category ?? null) !== (post.fields.park ?? null) || (park !== undefined && park.reason !== post.fields.reason)) return disagree('the park');
+      if ((park?.category ?? null) !== (post.fields.park ?? null)
+        || (park !== undefined && park.reason !== post.fields.reason)
+        || (park?.default_action ?? null) !== (post.fields.default_action ?? null)
+        || (park?.after ?? null) !== (post.fields.after ?? null)) return disagree('the park');
       return;
     }
     case 'release': {

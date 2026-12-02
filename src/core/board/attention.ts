@@ -985,7 +985,7 @@ function r9(context: Context): void {
     const issues = [...new Set(selected.flatMap(pr => itemsOf(board, pr)))].sort((left, right) => left - right);
     const pull_requests = selected.map(pr => pr.number);
     find(context, 'R9', { issues, pull_requests },
-      `${selected.length} accepted disjoint PRs on ${baseRef} can batch-merge via a batch/* integration branch: ${pull_requests.map(number => `#${number}`).join(' ')}`);
+      `${selected.length} accepted disjoint PRs on ${baseRef} can merge sequentially in plan merge order via rh board merge / rh publication merge with no integration branch, no new PR, and no new CI run: ${pull_requests.map(number => `#${number}`).join(' ')}`);
   }
 }
 

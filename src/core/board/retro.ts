@@ -25,6 +25,8 @@ export interface RetroRunV1 {
   readonly started_at: string;
   readonly updated_at: string;
   readonly completed: boolean;
+  /** Observed Actions job count for this workflow run; omitted or null keeps job metrics unavailable (never estimated). */
+  readonly job_count?: number | null;
 }
 
 export interface RetroPullRequestInputV1 {
@@ -43,7 +45,16 @@ export interface RetroInputV1 {
   readonly pull_requests: readonly RetroPullRequestInputV1[];
   /** The index events of the scope. */
   readonly events: readonly RetroEventV1[];
+  /** Observed weekly revert count (#3820 guardrail); omitted or null reports unavailable. */
+  readonly weekly_revert_count?: number | null;
+  /** Observed owner-touch count (#3820 guardrail); omitted or null reports unavailable. */
+  readonly owner_touch_count?: number | null;
 }
+
+export type RetroUnavailableMetricV1<Reason extends string = string> = {
+  readonly status: 'unavailable';
+  readonly reason: Reason;
+};
 
 export interface RetroMedianV1 {
   readonly median_ms: number | null;
@@ -71,8 +82,16 @@ export interface BoardRetroV1 {
   readonly closed_issues: number;
   readonly merged_prs: number;
   readonly consolidation_ratio: number | null;
-  readonly spawned_issues_per_pr: { readonly status: 'unavailable'; readonly reason: 'no_spawn_link' };
+  /** Distinct issues linked across merged PRs divided by `merged_prs`; null when no PR merged (#3823). */
+  readonly issues_per_merged_pr: number | null;
+  readonly spawned_issues_per_pr: RetroUnavailableMetricV1<'no_spawn_link'>;
   readonly ci_runs_per_pr: number | null;
+  /** Observed CI jobs per closed issue (#3823); unavailable whenever closed issues are zero or any run lacks observed `job_count`. */
+  readonly ci_jobs_per_closed_issue: number | RetroUnavailableMetricV1;
+  /** Observed weekly revert count guardrail (#3820); unavailable without an observed source. */
+  readonly weekly_revert_count: number | RetroUnavailableMetricV1;
+  /** Observed owner-touch count guardrail (#3820); unavailable without an observed source. */
+  readonly owner_touch_count: number | RetroUnavailableMetricV1;
   readonly top_failing_checks: readonly { readonly name: string | null; readonly failures: number; readonly run_ids: readonly number[] }[];
   readonly review_rounds_per_pr: number | null;
   readonly p1_fixed: { readonly status: 'unavailable'; readonly reason: 'record_findings_have_no_severity' };
@@ -95,6 +114,25 @@ function median(values: readonly number[]): RetroMedianV1 {
 
 const ms = (time: string): number => Date.parse(time);
 const ratio = (numerator: number, denominator: number): number | null => (denominator === 0 ? null : numerator / denominator);
+
+function ciJobsPerClosedIssue(closedIssues: number, runs: readonly RetroRunV1[]): number | RetroUnavailableMetricV1 {
+  if (closedIssues <= 0) return { status: 'unavailable', reason: 'no_closed_issues' };
+  if (runs.length === 0) return { status: 'unavailable', reason: 'no_observed_ci_jobs' };
+  let totalJobs = 0;
+  for (const run of runs) {
+    if (typeof run.job_count !== 'number' || !Number.isSafeInteger(run.job_count) || run.job_count < 0) {
+      return { status: 'unavailable', reason: 'run_job_counts_unavailable' };
+    }
+    totalJobs += run.job_count;
+  }
+  return totalJobs / closedIssues;
+}
+
+function observedCount(value: number | null | undefined, reason: string): number | RetroUnavailableMetricV1 {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+    ? value
+    : { status: 'unavailable', reason };
+}
 // A cancelled run is left out: `cancel-in-progress` cancels each run that a newer push supersedes, and it has no failed log.
 const FAILED_CONCLUSIONS: ReadonlySet<string | null> = new Set(['failure', 'timed_out', 'startup_failure']);
 const failed = (run: RetroRunV1): boolean => run.completed && FAILED_CONCLUSIONS.has(run.conclusion);
@@ -180,6 +218,8 @@ export function projectBoardRetro(input: RetroInputV1): BoardRetroV1 {
   for (const run of prs.flatMap(entry => entry.pr.runs.filter(failed))) checks.set(run.name, [...(checks.get(run.name) ?? []), run.id]);
   const reviewed = prs.filter(entry => !entry.truncated);
   const phaseValues = (name: keyof BoardRetroV1['phase_median_ms']): number[] => prs.flatMap(entry => entry.phases[name]);
+  const linkedIssues = new Set(prs.flatMap(entry => entry.pr.issues));
+  const allRuns = prs.flatMap(entry => entry.pr.runs);
   return {
     protocol: BOARD_RETRO_PROTOCOL,
     observed_at: input.observed_at,
@@ -188,8 +228,12 @@ export function projectBoardRetro(input: RetroInputV1): BoardRetroV1 {
     closed_issues: input.closed_issues,
     merged_prs: prs.length,
     consolidation_ratio: ratio(input.closed_issues, prs.length),
+    issues_per_merged_pr: ratio(linkedIssues.size, prs.length),
     spawned_issues_per_pr: { status: 'unavailable', reason: 'no_spawn_link' },
-    ci_runs_per_pr: ratio(prs.reduce((sum, entry) => sum + entry.pr.runs.length, 0), prs.length),
+    ci_runs_per_pr: ratio(allRuns.length, prs.length),
+    ci_jobs_per_closed_issue: ciJobsPerClosedIssue(input.closed_issues, allRuns),
+    weekly_revert_count: observedCount(input.weekly_revert_count, 'no_revert_source'),
+    owner_touch_count: observedCount(input.owner_touch_count, 'no_owner_touch_source'),
     top_failing_checks: [...checks].map(([name, ids]) => ({ name, failures: ids.length, run_ids: ids }))
       .sort((left, right) => right.failures - left.failures || String(left.name).localeCompare(String(right.name))).slice(0, TOP_CODES),
     review_rounds_per_pr: ratio(reviewed.reduce((sum, entry) => sum + entry.rounds, 0), reviewed.length),

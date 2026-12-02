@@ -7,7 +7,7 @@ import {
   BoardPostFieldsError, BoardPostSupersedesError, advisorPlanCommentUrls, checkPlanAdopts, checkPlanSupersedes, checkPostBody, decodePostFields, renderPostBody, BOARD_POST_KINDS,
 } from '../src/core/board/post';
 import { decodePlanBlock, PLAN_COMMENT_HEADER } from '../src/core/board/plan-block';
-import { isAutopilotParkReleased, MERGE_HOLD_HEADER, MERGE_HOLD_RELEASED_HEADER, parseMergeHoldRelease, readMergeHold } from '../src/core/board/merge';
+import { isAutopilotParkReleased, MERGE_HOLD_HEADER, MERGE_HOLD_RELEASED_HEADER, parseHoldDurationMs, parseMergeHoldRelease, readMergeHold, renderMergeHoldComment } from '../src/core/board/merge';
 import {
   ACCEPTANCE_DISPOSITION_HEADER,
   ADVISOR_PLAN_HEADER,
@@ -432,6 +432,58 @@ describe('rh board post', () => {
     expect(result.exitCode).toBe(0);
     const read = readMergeHold(page([{ url: 'https://github.com/o/r/issues/100#issuecomment-99', body: fake.writes[0]! }]), false);
     expect(read).toMatchObject({ status: 'held', holds: [{ issues: null, park: { category: 'owner_question', reason: 'Approve the next step?' } }] });
+  });
+
+  test('owner_question supports --default/--after roundtrip and fails closed on non-owner_question or invalid durations (#3820)', async () => {
+    expect([parseHoldDurationMs('30m'), parseHoldDurationMs('24h'), parseHoldDurationMs('7d')]).toEqual([1_800_000, 86_400_000, 604_800_000]);
+    expect([parseHoldDurationMs('0h'), parseHoldDurationMs('-5m'), parseHoldDurationMs('2w'), parseHoldDurationMs('24h\n'), parseHoldDurationMs('')])
+      .toEqual([null, null, null, null, null]);
+
+    const fake = fakePorts();
+    const ok = await run([
+      'board', 'post', 'hold', '--target', '100', '--park', 'owner_question',
+      '--default', 'proceed with option A', '--after', '24h', '--reason', 'Pick option A or B?',
+    ], fake.ports);
+    expect(ok.exitCode).toBe(0);
+    expect(fake.writes).toHaveLength(1);
+    expect(fake.writes[0]).toContain('Default: proceed with option A\nAfter: 24h\nReason: Pick option A or B?');
+    const parsed = readMergeHold(page([{ url: 'https://github.com/o/r/issues/100#issuecomment-99', created_at: '2026-11-16T10:00:00Z', body: fake.writes[0]! }]), false);
+    expect(parsed).toEqual({
+      status: 'held',
+      holds: [{
+        comment_url: 'https://github.com/o/r/issues/100#issuecomment-99',
+        issues: null,
+        created_at: '2026-11-16T10:00:00Z',
+        park: { category: 'owner_question', reason: 'Pick option A or B?', default_action: 'proceed with option A', after: '24h' },
+      }],
+    });
+    const post = decodePostFields('hold', { park: 'owner_question', default_action: 'proceed with option A', after: '24h', reason: 'Pick option A or B?' });
+    expect(() => checkPostBody(post, renderPostBody(post).replace('After: 24h', 'After: 12h'))).toThrow(/the park reads back with another value/);
+
+    // Negative: high_security_uncertain, deployment_request, non-parked hold, half-paired, and bad duration fail closed with exit 2 and zero writes.
+    const refusals: readonly (readonly string[])[] = [
+      ['board', 'post', 'hold', '--target', '100', '--park', 'high_security_uncertain', '--default', 'merge', '--after', '24h', '--reason', 'Confirm I1'],
+      ['board', 'post', 'hold', '--target', '100', '--park', 'deployment_request', '--default', 'deploy', '--after', '24h', '--reason', 'Confirm SQL'],
+      ['board', 'post', 'hold', '--target', '100', '--default', 'merge', '--after', '24h', '--reason', 'Unparked hold'],
+      ['board', 'post', 'hold', '--target', '100', '--park', 'owner_question', '--default', 'merge', '--reason', 'Missing after'],
+      ['board', 'post', 'hold', '--target', '100', '--park', 'owner_question', '--after', '24h', '--reason', 'Missing default'],
+      ['board', 'post', 'hold', '--target', '100', '--park', 'owner_question', '--default', 'merge', '--after', '0h', '--reason', 'Bad duration'],
+    ];
+    for (const args of refusals) {
+      const denied = fakePorts();
+      const res = await run(args, denied.ports);
+      expect(res.exitCode).toBe(2);
+      expect(JSON.parse(res.stderr).error).toBe('board_post_fields_invalid');
+      expect(denied.writes).toEqual([]);
+    }
+    expect(() => renderMergeHoldComment({ issues: null, park: 'high_security_uncertain', default_action: 'merge', after: '24h', reason: 'I1' })).toThrow(/owner_question/);
+    expect(() => renderMergeHoldComment({ issues: null, default_action: 'merge', after: '24h', reason: 'stop' })).toThrow(/owner_question/);
+    // A forged Default:/After: on high_security_uncertain stays held without park metadata (fail closed).
+    const forged = `${MERGE_HOLD_HEADER}\nCategory: high_security_uncertain\nNon-blocking: true\nDefault: merge\nAfter: 24h\nReason: I1`;
+    expect(readMergeHold(page([{ url: PLAN_URL, body: forged }]), false)).toEqual({
+      status: 'held',
+      holds: [{ comment_url: PLAN_URL, issues: null }],
+    });
   });
 
   test('a post prints the comment URL, and --json prints the document', async () => {

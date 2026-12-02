@@ -74,17 +74,18 @@ Make one child issue for each pair of module and observable outcome.
 - **Order.** Contract and types → core logic → effects and adapters →
   CLI or server → UI → docs and map. Deletion of the old path goes with
   the change that replaces it, never as "cleanup later".
-- **Bundles.** Fine child issues stay requirement units. In the plan,
-  group the open issues of one module and write scope into one bundle
-  unit, an array entry of `merge_order` (`templates.md`, plan): one
-  worker, one worktree, one PR, one CI run, one review. The plan block is
-  the only record of bundle membership. A `tier:high` issue never shares
-  a unit with a Low or Medium issue; Low and Medium may combine. A High
-  unit holds only issues of one file and one rule, two at most: in the
-  #2841 retro 30 of 38 High PRs failed round 1, a High PR can close after
-  round 2, and a larger High diff makes that close more probable and then
-  costs the whole unit. A P2 or P3 review finding stays in the review
-  record and gets no issue.
+- **Bundles.** Fine child issues stay requirement units. Bundle related
+  issues of one module and write scope by default into one bundle unit, an
+  array entry of `merge_order` (`templates.md`, plan): one worker, one
+  worktree, one PR, one CI run, one review. Keep a single-issue unit only
+  when no compatible sibling shares `target_files`, `pattern:`, or write
+  scope, or when a split red line requires it. The plan block is the only
+  record of bundle membership. A `tier:high` issue never shares a unit with
+  a Low or Medium issue; Low and Medium may combine. A High unit holds only
+  issues of one file and one rule, two at most: in the #2841 retro 30 of 38
+  High PRs failed round 1, a High PR can close after round 2, and a larger
+  High diff makes that close more probable and then costs the whole unit. A
+  P2 or P3 review finding stays in the review record and gets no issue.
 
 ## 3. Write the boundaries
 
@@ -274,6 +275,19 @@ Use `rh board cluster --open --json` for loose issues outside a parent. Non-I1/I
 A defect of one rule in one file costs one PR, one CI run and one review.
 Three rules keep it that way:
 
+- **Single-issue hold window.** Before dispatching a single-issue unit,
+  check `unbundled_candidates` from `rh board cluster`. Hold a single-issue
+  unit for at most one advisor cadence when another same-module issue
+  entered within the last cadence or lacks `target_files`. Never hold a P0,
+  P1, release-set blocker, owner-named item, or a single-issue unit when a
+  writer seat is free with no other ready unit.
+- **Absorb into a running unit.** Pre-PR, absorb a compatible sibling issue
+  directly when its `target_files` lie inside the unit's claimed write
+  scope. Post-PR before review round 1, absorb a compatible Low or Medium
+  issue only when the combined diff stays at or below 500 product lines and
+  both orchestrator and advisor sign off (`Joint decision`). Never absorb
+  during or after review round 1, and never mix `tier:high` with Low or
+  Medium.
 - **Same-rule sibling.** A writer sends `[rh-question] sibling <file:line>
   <size>` before PUSHED (`worker.md` §3). Answer `CONSOLIDATE` when the
   sibling is in the same file or function, has the same tier, and the
@@ -601,8 +615,10 @@ host's PR events or check when the worker reports.
   log excerpt to that worker, because it has the context. Allow one rerun
   for a known flake. A second identical failure is not a flake. Classify
   it once, as the diff, the infrastructure or the main side, and act on
-  that class: the worker fixes the diff, the owner gets the infrastructure
-  failure, and a main-side cause is fixed on main once, in one PR. No PR
+  that class: the worker fixes the diff, an infrastructure failure reruns
+  once and then opens a tracking issue without blocking on the owner unless
+  it blocks the release set, and a main-side cause is fixed on main once,
+  in one PR. No PR
   merges main for this class: that merge makes a new head, a new CI run
   and new delta rows on every open PR. After the main fix lands, only the
   PR that is next to merge gets a CI re-trigger on its unchanged head, so
@@ -612,8 +628,9 @@ host's PR events or check when the worker reports.
   run gets one same-tree amend push (`git diff` is empty) and one
   confirmation row that records the tree identity. A job that was
   cancelled or timed out with no failed assertion is infrastructure: it
-  starts no fix round. Rerun the failed job once on the same head. A
-  second identical cancel goes to the owner.
+  starts no fix round. Rerun the failed job once on the same head. On a
+  second identical infrastructure cancel or timeout, file a tracking issue
+  and escalate to the owner only when it blocks the release set.
 - **Uncovered path.** A CI selection failure `Affected coverage is unknown
   for: <paths>` is a map bug. The worker fixes the consumer edge
   (`scripts/ci-path-consumers.ts`) or the test import. Never widen to the
@@ -696,7 +713,10 @@ host's PR events or check when the worker reports.
   workers and the advisor. When one task waits on the owner, park only
   that task. Under auto-pilot, record the wait only as a typed park with
   `rh board post hold --target <item> --park <category> --reason "<decision>"`.
-  Ask the owner in plain text (or through the advisor). Under auto-pilot,
+  For an `owner_question` with a safe timed default, add `--default <action> --after <duration>`
+  (`rh board post hold --target <item> --park owner_question --default <action> --after <duration> --reason "<decision>"`);
+  never pass `--default` or `--after` for `high_security_uncertain` or
+  `deployment_request`. Ask the owner in plain text (or through the advisor). Under auto-pilot,
   run `rh board dispatch` and `rh board merge` for the other ready units
   in the same turn. End the turn so `hc` messages keep arriving. A seat
   started by hand without seat identity (`REPO_HARNESS_SEAT=orchestrator`)
@@ -878,9 +898,9 @@ Act on the exit code. Post every result as `integration status` on the PR.
 |---|---|---|
 | 0 | Merged | Post the merge SHA, the parent SHA and the revert command. Post `unblocked` on each dependent PR |
 | 3 | Switch is off (`acceptance_merge_off`) | Post `To: owner`: the PR is ready, the owner merges. Do not merge another way |
-| 4 | Refused before any merge request | For `base_protection_insufficient`, `publication_policy_invalid` (base policy) and `provider_unavailable`, hand it to the owner. For any other blocker, hand the PR to its head owner with the `blockers` |
+| 4 | Refused before any merge request | Diagnose the blocker first. Resolve fixable blockers or hand the PR to its head owner with the `blockers`. Escalate to the owner only when the cause needs owner authority (`base_protection_insufficient`, `publication_policy_invalid`, or unresolved `provider_unavailable` after diagnosis) |
 | 5 | `merge_outcome_unknown` | Stop. Report to the owner. Never retry |
-| 6 | `provider_rejected` | Post the GitHub error as it is. Hand it to the owner |
+| 6 | `provider_rejected` | Post the GitHub error as it is and diagnose the cause first (stale base, required check, or branch conflict goes to the head owner). Escalate to the owner only for an owner-only repository restriction or an unresolved provider error |
 
 - Use `Closes #N` only in the PR that finishes the issue. Earlier PRs of a
   multi-PR issue use `Refs #N`. Before merge, check
@@ -891,36 +911,18 @@ Act on the exit code. Post every result as `integration status` on the PR.
 
 ### 9.1 Eligible PRs
 
-Merge each eligible PR on its own, in the order of §9.2, or consolidate
-`>= 2` accepted disjoint same-base PRs into one `batch/*` integration PR.
-Do not sync a single PR with main for publication: a sync makes a new head,
-and each new head needs its own CI run and its own review rows (`acceptor.md`
-§2.2). Only a conflict with main needs a merge of main; the head owner makes it.
-
-- **Batch integration merge (`batch/*`, rule `R9`).** Whenever `>= 2` open
-  non-draft PRs target the **default branch (`main`)** (never an arbitrary
-  non-default shared base, which `rh publication merge` refuses), are accepted,
-  pass `Required / CI`, have zero active or unknown holds or required owner
-  parks, and have non-empty pairwise-disjoint `files` (checked for exact paths
-  and path-component prefixes; `R9`, `batch_merge_opportunity` /
-  `Batch-mergeable PRs`, fires to `advisor`), you may consolidate them into one
-  `batch/<slug>` integration PR over `main` rather than running `N` serial
-  squash merges and CI waits. Before running `rh board review` on the
-  consolidated `batch/*` PR, you MUST post an authorized writer
-  `repo-harness issue claim` with a known model/runtime and
-  `Branch: batch/<slug>` on the consolidated unit (writer attribution matches
-  `Branch:` to the PR head branch; without that claim, `rh board review` skips
-  with `writer_family_unknown` and High or auto-pilot dual acceptance cannot
-  establish `different-family`). Assemble the clean `batch/<slug>` branch in
-  one worktree, verify affected checks and run `Required / CI` + required
-  tier acceptance on the consolidated head, list every included `Closes #<n>`
-  (updating the parent `plan` unit when needed so `rh board merge` accepts the
-  consolidated unit), merge the single `batch/*` PR, and close the superseded
-  constituent PRs with links to the landed integration commit. **Keep the
-  constituent sequential/direct per-PR merge procedure whenever either
-  prerequisite (default-branch base `main` or an authorized writer claim with a
-  known model on `batch/<slug>`) is absent.** When `pr.files` is `null`, `R9`
-  fails closed (`files_unavailable`) and excludes that PR.
+Merge each eligible PR on its own, in the order of §9.2. When attention rule
+`R9` reports two or more open non-draft, accepted, `Required / CI`-passing,
+hold-free PRs on the same base with non-empty pairwise-disjoint `files`
+(checked for exact paths and path-component prefixes), merge them
+sequentially in plan merge order through `rh board merge` /
+`rh publication merge` with no `batch/*` integration branch, no new PR, and
+no new CI run (combining N already-tested PRs onto a `batch/*` PR costs N+1
+CI runs instead of N). When `pr.files` is `null`, `R9` fails closed
+(`files_unavailable`) and excludes that PR. Do not sync a
+PR with main for publication. A sync makes a new head, and each new head
+needs its own CI run and its own review rows (`acceptor.md` §2.2). Only a
+conflict with main needs a merge of main; the head owner makes it.
 
 A PR is eligible when all of these are true:
 
@@ -1087,6 +1089,12 @@ non-blocking parking rules.
   rh board post hold --target <item> --park <category> --reason "<one-line decision>"
   ```
 
+  For `owner_question` only, you may attach a timed default action with
+  `rh board post hold --target <item> --park owner_question --default <action> --after <duration> --reason "<one-line decision>"`
+  (`<duration>` is `<n>m`, `<n>h`, or `<n>d`). Passing `--default` or
+  `--after` on `high_security_uncertain`, `deployment_request`, or a
+  non-parked hold fails closed before any comment posts.
+
   Distinguish the two release forms by thread type:
   - **PR park / path-required PR park (`--target <pr>`):** clear on that PR's
     non-truncated thread (`truncated: false`) with a strictly newer
@@ -1125,8 +1133,9 @@ non-blocking parking rules.
 2. When module boundaries, APIs or flows changed, the architecture model
    and `docs/architecture/archimap.html` are current (`repo-harness-archimap`).
 3. Post a closing comment on the parent: merged PRs, shelved issues,
-   remaining risk. Then close it, when the owner's instruction covers
-   closing.
+   remaining risk. When all children are closed or shelved (`status:deferred`)
+   and no active hold keeps the parent open, close the parent automatically
+   without waiting for a separate owner close-parent approval.
 4. Close each finished worker pane after its PR merges, with
    `rh board closeout --pr <n>`. It confirms that the checkout is
    clean and pushed, closes each seat terminal of the PR, then removes the
@@ -1137,7 +1146,9 @@ non-blocking parking rules.
    `git log --first-parent <watermark>..origin/main`. The retro is also due
    when the watermark commit is older than 7 days or more than 100
    first-parent commits behind `origin/main`. Add an entry only for a
-   mistake that repeated or that a rule would have prevented. Dispatch a
-   worker for the ledger PR and wait for the owner GO for that head.
+   mistake that repeated or that a rule would have prevented. Ship the
+   ledger update as a Low docs-only PR (`tasks/lessons.md`) through the
+   normal Low PR path (with verification evidence in the PR body), without
+   waiting for a separate owner GO on the head.
 
 Rigor rules in §3, §4.2, and §5 are adapted from pstack (`cursor/plugins`, MIT): `pstack/skills/sharpen/SKILL.md` (`bf0c7cd80abd`) and `pstack/skills/reframe/SKILL.md` (`9e278fe4d4ec`).
