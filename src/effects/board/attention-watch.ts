@@ -2,7 +2,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { advanceA22ProbeObservations, evaluateBoardAttention, isTaskSeat, type A22ProbeObservationV1 } from '../../core/board/attention';
 import {
-  ADVISOR_CAP_SPAN_MS, attentionBaseFindingKey, attentionFindingKey, liveSeatTerminals, planAttentionDeliveries,
+  ADVISOR_CAP_SPAN_MS, attentionBaseFindingKey, attentionFindingKey, deliveryTiming, liveSeatTerminals, planAttentionDeliveries,
   type AttentionHostPortsV1, type AttentionSentEntryV1, type AttentionSentV1,
 } from '../../core/board/attention-delivery';
 import type { AutopilotQuotaAuthorityV1 } from '../../core/board/autopilot';
@@ -228,6 +228,13 @@ interface A22WindowTracker {
 }
 const a22ProbeTrackers = new Map<string, A22WindowTracker>();
 
+interface DeferredWindowCarry {
+  readonly started_ms: number;
+  readonly deadline_ms: number | null;
+  readonly review_lines: readonly string[];
+}
+const deferredWindowCarries = new Map<string, DeferredWindowCarry>();
+
 function repositoryIdFromLogPath(path: string): number | null {
   const match = ATTENTION_LOG_NAME.exec(basename(path));
   return match === null ? null : Number(match[1]);
@@ -429,10 +436,23 @@ export async function runAttentionWindow(input: AttentionWindowInput): Promise<A
     if (held.length > 0) next.set(slot, new Map(held));
   }
   for (const finding of attention.findings) log({ kind: 'finding', rule: finding.rule, route: finding.route, message: finding.message });
-  const reviewLines = input.review === undefined ? [] : await reviewWindow(input.review, log);
+  const rawCarry = deferredWindowCarries.get(input.log_path);
+  const carry = rawCarry !== undefined && started.getTime() >= rawCarry.started_ms ? rawCarry : undefined;
+  const newReviewLines = input.review === undefined ? [] : await reviewWindow(input.review, log);
+  const reviewLines = carry === undefined || carry.review_lines.length === 0
+    ? newReviewLines
+    : [...new Set([...carry.review_lines, ...newReviewLines])];
   const plan = planAttentionDeliveries(board, attention, advisorWakes(input.log_path, started), prior, started.getTime());
-  const end = Math.min(started.getTime() + plan.window_ms, quota?.wake_at_ms ?? Infinity);
+  const naturalEnd = Math.min(started.getTime() + plan.window_ms, quota?.wake_at_ms ?? Infinity);
+  const hasDeferredWork = input.deliver && (
+    plan.deliveries.some(entry => entry.timing !== 'now')
+    || (reviewLines.length > 0 && liveSeatTerminals(board, 'orchestrator').some(terminal => deliveryTiming(terminal.status) !== 'now'))
+  );
+  const end = hasDeferredWork && carry?.deadline_ms != null
+    ? Math.min(naturalEnd, carry.deadline_ms)
+    : naturalEnd;
   if (!input.deliver) {
+    deferredWindowCarries.delete(input.log_path);
     await waitForAttentionWindow({
       repositoryId,
       end,
@@ -445,7 +465,7 @@ export async function runAttentionWindow(input: AttentionWindowInput): Promise<A
     });
     return next;
   }
-  await deliverAttentionWindow({
+  const deliveryResult = await deliverAttentionWindow({
     parent: input.parent,
     repositoryId,
     host: input.host,
@@ -462,6 +482,15 @@ export async function runAttentionWindow(input: AttentionWindowInput): Promise<A
     reviewTick,
     log,
   });
+  if (deliveryResult.wake_reason === 'event' && (deliveryResult.deferred_pending || deliveryResult.pending_review_lines.length > 0)) {
+    deferredWindowCarries.set(input.log_path, {
+      started_ms: carry?.started_ms ?? started.getTime(),
+      deadline_ms: deliveryResult.deferred_pending ? end : null,
+      review_lines: deliveryResult.pending_review_lines,
+    });
+  } else {
+    deferredWindowCarries.delete(input.log_path);
+  }
   return next;
 }
 

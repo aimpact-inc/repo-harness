@@ -253,6 +253,12 @@ export async function reviewWindow(review: (observe: ReviewObserver) => Promise<
   return lines;
 }
 
+export interface DeliverAttentionWindowResult {
+  readonly wake_reason: AttentionWaitWakeReason;
+  readonly deferred_pending: boolean;
+  readonly pending_review_lines: readonly string[];
+}
+
 export async function deliverAttentionWindow(input: {
   readonly parent: number;
   readonly repositoryId: number | null;
@@ -269,13 +275,16 @@ export async function deliverAttentionWindow(input: {
   readonly reviewTick?: () => void;
   readonly reviewIntervalMs: number;
   readonly log: (record: Record<string, unknown>) => void;
-}): Promise<void> {
+}): Promise<DeliverAttentionWindowResult> {
   const { repositoryId, board, plan, next, now, sleep, subscribeEvents, signal, end, reviewLines, reviewTick, reviewIntervalMs, log } = input;
   for (const skip of plan.skipped) log({ kind: 'skip', route: skip.route, reason: skip.reason });
   const record = (delivery: AttentionDeliveryV1, outcome: AttentionSendOutcome, detail: string | null = null) =>
     log({ kind: 'send', route: delivery.route, terminal: delivery.terminal, rules: delivery.rules, outcome, detail });
   // A failed host call is one failed send: the log keeps the host's message, and the other seats still get theirs.
+  let reviewAttempted = false;
+  const isReviewDelivery = (delivery: AttentionDeliveryV1): boolean => delivery.keys.length === 0 && delivery.rules.includes('review');
   const send = (delivery: AttentionDeliveryV1) => {
+    if (isReviewDelivery(delivery)) reviewAttempted = true;
     const sent = input.host.send(delivery.terminal, delivery.text);
     if (sent.status === 'sent') {
       record(delivery, 'sent');
@@ -307,13 +316,24 @@ export async function deliverAttentionWindow(input: {
       continue;
     }
     const waited = input.host.wait(delivery.terminal, seconds);
-    if (waited.status === 'failed') record(delivery, 'send_failed', waited.detail);
-    else if (waited.ended) record(delivery, 'terminal_ended', waited.reason);
-    else if (waited.state === 'blocked') stillBlocked.push(delivery);
+    if (waited.status === 'failed') {
+      if (isReviewDelivery(delivery)) reviewAttempted = true;
+      record(delivery, 'send_failed', waited.detail);
+    } else if (waited.ended) {
+      if (isReviewDelivery(delivery)) reviewAttempted = true;
+      record(delivery, 'terminal_ended', waited.reason);
+    } else if (waited.state === 'blocked') stillBlocked.push(delivery);
     else send(delivery);
   }
+  const windowEndDeliveries = deliveries.filter(entry => entry.timing === 'window_end');
   const wakeReason = await waitForAttentionWindow({ repositoryId, end, now, sleep, subscribeEvents, signal, reviewIntervalMs, tick: reviewTick });
-  if (wakeReason !== 'deadline') return;
+  if (wakeReason !== 'deadline') {
+    return {
+      wake_reason: wakeReason,
+      deferred_pending: wakeReason === 'event' && (stillBlocked.length > 0 || windowEndDeliveries.length > 0),
+      pending_review_lines: wakeReason === 'event' && reviewLines.length > 0 && !reviewAttempted ? reviewLines : [],
+    };
+  }
   for (const delivery of stillBlocked) {
     const current = input.host.state(delivery.terminal);
     if (current.status === 'failed') record(delivery, 'send_failed', current.detail);
@@ -321,5 +341,6 @@ export async function deliverAttentionWindow(input: {
     else if (current.state === 'blocked') record(delivery, 'skipped_blocked', 'blocked at the window end');
     else send(delivery);
   }
-  for (const delivery of deliveries.filter(entry => entry.timing === 'window_end')) send(delivery);
+  for (const delivery of windowEndDeliveries) send(delivery);
+  return { wake_reason: 'deadline', deferred_pending: false, pending_review_lines: [] };
 }

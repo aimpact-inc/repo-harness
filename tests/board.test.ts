@@ -3530,6 +3530,238 @@ test('sleepUntilHcEventOrDeadline returns wake reason and seat events skip defer
   expect(sentAfterDeadline.has('advisor t9')).toBe(true);
 });
 
+test('recurring 4m worker status events preserve the original delivery deadline so deferred reported-working A22 still flushes from the latest board', async () => {
+  const baseBoard = replay();
+  const min = 60_000;
+  const startMs = Date.parse(baseBoard.observed_at);
+  const workingSince = startMs - STALLED_WORKING_MS - min;
+  const stalledScreen = seatScreenHash('\u280b Working (6m 00s · ↓ 1.2k tokens)');
+  const digest = childPidsDigest([5001]);
+
+  const cleanBase: BoardV1 = {
+    ...baseBoard,
+    items: [],
+    pull_requests: [],
+    daily_run: { status: 'unavailable', reason: 'test' },
+  };
+  const makeBoard = (offsetMin: number, recovered = false): BoardV1 => ({
+    ...cleanBase,
+    observed_at: new Date(startMs + offsetMin * min).toISOString(),
+    execution: {
+      status: 'observed',
+      terminals: [
+        { address: 't1', name: null, agent: 'pi', state: 'live', status: 'working', status_kind: null, status_msg: null, status_ms: startMs + offsetMin * min, turn: offsetMin + 1, where: 'repo-harness / #1474', branch: null, seat_status: 'observed', seat: 'worker', issue: 1477, pr: null },
+        { address: 't3', name: null, agent: 'claude', state: 'live', status: 'working', status_kind: null, status_msg: null, status_ms: workingSince, turn: 3, where: 'repo-harness / #1474', branch: null, seat_status: 'observed', seat: 'orchestrator', issue: null, pr: null },
+        { address: 't9', name: null, agent: 'claude', state: 'live', status: 'working', status_kind: null, status_msg: null, status_ms: startMs, turn: 2, where: 'repo-harness / #1474', branch: null, seat_status: 'observed', seat: 'advisor', issue: null, pr: null },
+      ],
+    },
+    seat_liveness: {
+      status: 'observed',
+      probes: [
+        { address: 't3', status_ms: workingSince, turn: 3, children: 1, screen_hash: recovered ? seatScreenHash('Progress 9.9k tokens') : stalledScreen, child_pids_digest: digest, transcript_bytes: recovered ? 9999 : 4096 },
+      ],
+    },
+  });
+
+  const makeDriver = (logName: string) => {
+    const root = tmpWorkspace(logName);
+    roots.push(root);
+    const logPath = attentionLogPath(1186405141, 1474, { REPO_HARNESS_HOME: root });
+    const sentMessages: Array<{ readonly terminal: string; readonly text: string; readonly atMin: number }> = [];
+    let clock = startMs;
+    const host: AttentionHostPortsV1 = {
+      ownTerminal: () => ({ status: 'failed', reason: 'not_watcher', detail: 'unused' }),
+      watchers: () => ({ status: 'observed', watchers: [] }),
+      startWatcher: () => ({ status: 'failed', reason: 'unused', detail: 'unused' }),
+      send: (terminal, text) => {
+        sentMessages.push({ terminal, text, atMin: Math.round((clock - startMs) / min) });
+        return { status: 'sent' };
+      },
+      state: () => ({ status: 'observed', ended: false, state: 'working' }),
+      wait: () => ({ status: 'observed', ended: false, reason: 'timeout', state: 'working' }),
+    };
+    let seq = 1;
+    let previous: BoardV1 | null = null;
+    let sent: AttentionSentV1 = new Map();
+    const runStep = async (offsetMin: number, nextEventOffsetMin: number | null, recovered = false) => {
+      clock = startMs + offsetMin * min;
+      const current = makeBoard(offsetMin, recovered);
+      let markSubscribed!: (emit: (item: HcStreamItem) => void) => void;
+      const subscribed = new Promise<(item: HcStreamItem) => void>(resolve => { markSubscribed = resolve; });
+      let didSubscribe = false;
+      const runPromise = runAttentionWindow({
+        parent: 1474,
+        repository_id: 1186405141,
+        deliver: true,
+        log_path: logPath,
+        previous,
+        sent,
+        collect: () => current,
+        host,
+        now: () => new Date(clock),
+        subscribe_events: (_labels, onItem) => {
+          didSubscribe = true;
+          markSubscribed(onItem);
+          let closeResolve!: () => void;
+          return { close: () => { closeResolve(); }, done: new Promise<void>(resolve => { closeResolve = resolve; }) };
+        },
+      });
+      if (nextEventOffsetMin !== null) {
+        const emit = await Promise.race([subscribed, runPromise.then(() => null)]);
+        if (emit !== null) {
+          clock = startMs + nextEventOffsetMin * min;
+          emit({
+            type: 'snapshot',
+            seq: seq++,
+            terminals: [
+              { address: 't1', name: null, state: 'live', labels: { 'repo-harness.repository': '1186405141', 'repo-harness.seat': 'worker' }, status: { state: 'working' }, turn: 1, pid: 100, foreground: null, reason: null },
+            ],
+          });
+          emit({ type: 'event', seq: seq++, terminal: 't1', event: 'status', data: { status: 'done' } });
+        }
+      }
+      sent = await runPromise;
+      previous = current;
+      return { didSubscribe, sent };
+    };
+    return { sentMessages, runStep };
+  };
+
+  // 1. Worker status events every 4 minutes (0 -> 4 -> 8 -> 12 -> 16 -> 20): A22 first queues at 4m with deadline 19m,
+  // stays deferred through 8m/12m/16m without starving, and flushes immediately from the fresh 20m board once 19m expires.
+  const stalled = makeDriver('a22-4m-events-flush');
+  await stalled.runStep(0, 4);
+  await stalled.runStep(4, 8);
+  await stalled.runStep(8, 12);
+  await stalled.runStep(12, 16);
+  await stalled.runStep(16, 20);
+  expect(stalled.sentMessages.filter(entry => entry.text.includes('P1 A22:'))).toEqual([]);
+  const expired = await stalled.runStep(20, null);
+  expect(expired.didSubscribe).toBe(false);
+  const a22Sends = stalled.sentMessages.filter(entry => entry.terminal === 't9' && entry.text.includes('P1 A22: orchestrator t3'));
+  expect(a22Sends).toHaveLength(1);
+  expect(a22Sends[0]!.atMin).toBe(20);
+
+  // 2. Negative: if the orchestrator recovers on the latest board at deadline expiry, replanning suppresses the stale A22 send.
+  const recovered = makeDriver('a22-4m-events-recovered');
+  await recovered.runStep(0, 4);
+  await recovered.runStep(4, 8);
+  await recovered.runStep(8, 12);
+  await recovered.runStep(12, 16);
+  await recovered.runStep(16, 20);
+  await recovered.runStep(20, 24, true);
+  expect(recovered.sentMessages.filter(entry => entry.text.includes('P1 A22:'))).toEqual([]);
+});
+
+test('unsent review-start notice on a working orchestrator carries across an unrelated worker event wake and delivers once when idle or at deadline', async () => {
+  const baseBoard = replay();
+  const min = 60_000;
+  const startMs = Date.parse(baseBoard.observed_at);
+
+  const cleanBase: BoardV1 = {
+    ...baseBoard,
+    items: [],
+    pull_requests: [],
+    daily_run: { status: 'unavailable', reason: 'test' },
+  };
+  const makeBoard = (offsetMin: number, orchestratorStatus: string): BoardV1 => ({
+    ...cleanBase,
+    observed_at: new Date(startMs + offsetMin * min).toISOString(),
+    execution: {
+      status: 'observed',
+      terminals: [
+        { address: 't1', name: null, agent: 'pi', state: 'live', status: 'working', status_kind: null, status_msg: null, status_ms: startMs, turn: 1, where: 'repo-harness / #1474', branch: null, seat_status: 'observed', seat: 'worker', issue: 1477, pr: null },
+        { address: 't3', name: null, agent: 'claude', state: 'live', status: orchestratorStatus, status_kind: null, status_msg: null, status_ms: startMs, turn: 1, where: 'repo-harness / #1474', branch: null, seat_status: 'observed', seat: 'orchestrator', issue: null, pr: null },
+      ],
+    },
+    seat_liveness: { status: 'observed', probes: [] },
+  });
+
+  const runScenario = async (name: string) => {
+    const root = tmpWorkspace(name);
+    roots.push(root);
+    const logPath = attentionLogPath(1186405141, 1474, { REPO_HARNESS_HOME: root });
+    const sentMessages: Array<{ readonly terminal: string; readonly text: string }> = [];
+    const host: AttentionHostPortsV1 = {
+      ownTerminal: () => ({ status: 'failed', reason: 'not_watcher', detail: 'unused' }),
+      watchers: () => ({ status: 'observed', watchers: [] }),
+      startWatcher: () => ({ status: 'failed', reason: 'unused', detail: 'unused' }),
+      send: (terminal, text) => { sentMessages.push({ terminal, text }); return { status: 'sent' }; },
+      state: () => ({ status: 'observed', ended: false, state: 'working' }),
+      wait: () => ({ status: 'observed', ended: false, reason: 'timeout', state: 'working' }),
+    };
+    let launched = false;
+    const review: NonNullable<Parameters<typeof runAttentionWindow>[0]['review']> = async (observe) => {
+      if (launched) return;
+      launched = true;
+      observe({ kind: 'started', pr: 1494, seat: 'gatekeeper', marker_url: 'https://github.com/aimpact-inc/repo-harness/pull/1494#issuecomment-1' });
+    };
+    let seq = 1;
+    let clock = startMs;
+    let previous: BoardV1 | null = null;
+    let sent: AttentionSentV1 = new Map();
+    const step = async (offsetMin: number, orchestratorStatus: string, nextEventMin: number | null) => {
+      clock = startMs + offsetMin * min;
+      const board = makeBoard(offsetMin, orchestratorStatus);
+      let markSubscribed!: (emit: (item: HcStreamItem) => void) => void;
+      const subscribed = new Promise<(item: HcStreamItem) => void>(resolve => { markSubscribed = resolve; });
+      const runPromise = runAttentionWindow({
+        parent: 1474,
+        repository_id: 1186405141,
+        deliver: true,
+        review,
+        log_path: logPath,
+        previous,
+        sent,
+        collect: () => board,
+        host,
+        now: () => new Date(clock),
+        subscribe_events: (_labels, onItem) => {
+          markSubscribed(onItem);
+          let closeResolve!: () => void;
+          return { close: () => { closeResolve(); }, done: new Promise<void>(resolve => { closeResolve = resolve; }) };
+        },
+      });
+      if (nextEventMin !== null) {
+        const emit = await Promise.race([subscribed, runPromise.then(() => null)]);
+        if (emit !== null) {
+          clock = startMs + nextEventMin * min;
+          emit({
+            type: 'snapshot',
+            seq: seq++,
+            terminals: [
+              { address: 't1', name: null, state: 'live', labels: { 'repo-harness.repository': '1186405141', 'repo-harness.seat': 'worker' }, status: { state: 'working' }, turn: 1, pid: 100, foreground: null, reason: null },
+            ],
+          });
+          emit({ type: 'event', seq: seq++, terminal: 't1', event: 'status', data: { status: 'done' } });
+        }
+      }
+      sent = await runPromise;
+      previous = board;
+    };
+    return { sentMessages, step };
+  };
+
+  // 1. Working orchestrator wakes early on unrelated worker event -> review notice carries to the next pass and delivers once when orchestrator becomes idle.
+  const toIdle = await runScenario('review-carry-to-idle');
+  await toIdle.step(0, 'working', 4);
+  expect(toIdle.sentMessages.filter(entry => entry.text.includes('P3 review:'))).toEqual([]);
+  await toIdle.step(4, 'idle', 8);
+  expect(toIdle.sentMessages.filter(entry => entry.terminal === 't3' && entry.text.includes('P3 review: PR #1494 started on gatekeeper'))).toHaveLength(1);
+  await toIdle.step(8, 'idle', 12);
+  expect(toIdle.sentMessages.filter(entry => entry.terminal === 't3' && entry.text.includes('P3 review:'))).toHaveLength(1);
+
+  // 2. Orchestrator stays working across recurring 4m worker events -> carried review notice flushes once when the original 15m deadline expires.
+  const toDeadline = await runScenario('review-carry-to-deadline');
+  await toDeadline.step(0, 'working', 4);
+  await toDeadline.step(4, 'working', 8);
+  await toDeadline.step(8, 'working', 12);
+  await toDeadline.step(12, 'working', 16);
+  expect(toDeadline.sentMessages.filter(entry => entry.text.includes('P3 review:'))).toEqual([]);
+  await toDeadline.step(16, 'working', null);
+  expect(toDeadline.sentMessages.filter(entry => entry.terminal === 't3' && entry.text.includes('P3 review: PR #1494 started on gatekeeper'))).toHaveLength(1);
+});
+
 test('watch service: --watch refuses a terminal without the service labels; start runs one watcher; doctor reads the labels', () => {
   const labels = { 'repo-harness.service': 'attention', 'repo-harness.repository': '1186405141', 'repo-harness.parent': '1503' };
   const inside = watchHc({ HC_TERMINAL_ID: 't5', FAKE_TERMINALS: { t5: { labels } } });

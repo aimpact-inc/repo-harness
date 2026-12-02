@@ -1270,6 +1270,7 @@ test('auto-pilot attention watcher preserves unreported A22 age across <5m wakes
     second_review: 'not_required',
     gatekeeper_review: 'none',
     writer_family: null,
+    writer_models: [],
     merge_hold: { status: 'none' },
   });
   const boardWith = (offsetMin: number, advisorStatus: string, pullRequests: readonly BoardPullRequestV1[] = []): BoardV1 => {
