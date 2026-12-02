@@ -12,10 +12,11 @@ import { seatTabLaunch } from '../../src/cli/commands/seats-launch';
 import { SeatProviderUnavailableError, seatResetLaunch } from '../../src/cli/commands/seats';
 import { commitAll, initGitRepo } from '../helpers/repo-fixture';
 import {
-  AGY_QUOTA_UNAVAILABLE_REASON,
+  AGY_QUOTA_DISABLED_REASON,
   buildQuotaReport,
   accountExhaustedResetAt,
   classifyQuotaReading,
+  decodeAgyUsage,
   decodeClaudeQuotaCapture,
   decodeCodexRateLimitsResult,
   decodeQuotaReport,
@@ -24,7 +25,7 @@ import {
   type QuotaReport,
 } from '../../src/core/board/quota';
 import { applySeatOverrides, type SeatOverridesV1 } from '../../src/core/board/seat-overrides';
-import { effectiveSeatConfig, formatSeatModes, formatSeatRoutes, seatAccount, seatAccountQuotas, selectSeatRoute } from '../../src/core/board/seat-routing';
+import { effectiveSeatConfig, formatSeatModes, formatSeatRoutes, seatAccount, seatAccountQuotas, seatState, selectSeatRoute } from '../../src/core/board/seat-routing';
 import { modelFamily } from '../../src/core/review/model-family';
 import { AGY_HYDROGEN_VARIANTS, LOGICAL_MODEL_IDS, MODEL_CATALOG, catalogEntry, catalogModelIds, isCatalogModelPermittedOnSeat, resolveCatalogRoute } from '../../src/core/board/model-catalog';
 import { SHIPPED_MODEL_IDS } from '../../src/core/board/recommended-models';
@@ -57,6 +58,30 @@ const PI_ACP_SEATS = {
 };
 
 describe('seat quota routing', () => {
+  test('classifies the native agy usage pools and routes a Claude-model seat on agy_other', () => {
+    const observedAt = '2026-12-02T05:45:00Z';
+    const usage = [
+      'Gemini Models\tWeekly Limit Remaining\t88%\t2026-12-08T06:06:03Z',
+      'Gemini Models\tFive Hour Limit Remaining\t95%\t2026-12-02T08:28:02Z',
+      'Claude and GPT models\tWeekly Limit Remaining\t22%\t2026-12-06T09:02:27Z',
+      'Claude and GPT models\tFive Hour Limit Remaining\t100%\t1970-01-01T00:00:00Z',
+    ].join('\n');
+    const readings = decodeAgyUsage(usage, observedAt);
+    expect(readings).not.toBeNull();
+    const report = decodeQuotaReport(buildQuotaReport(Object.values(readings!), Date.parse(observedAt)));
+    expect(report.accounts).toMatchObject([
+      { account: 'agy_gemini', source: 'agy_usage', state: 'normal' },
+      { account: 'agy_other', source: 'agy_usage', windows: [
+        { window: 'weekly', used_percent: 78, resets_at: '2026-12-06T09:02:27.000Z' },
+        { window: '5h', used_percent: 0, resets_at: null, pace: null, state: 'normal' },
+      ] },
+    ]);
+    const seat = { ...NATIVE_SEATS_PRESET['worker-neon'], model: 'claude-opus-5-5-high' };
+    const quota = seatAccountQuotas(report.accounts, NATIVE_SEATS_PRESET.routing);
+    expect(seatAccount(seat)).toBe('agy_other');
+    expect(quota.agy_other.remaining).toBe(22);
+    expect(seatState('worker-deep', seat, quota)).toBe(quota.agy_other.state);
+  });
   test.each([
     [80, 'normal', 'worker-opus', false],
     [81, 'saving', 'worker-neon', true],
@@ -82,7 +107,7 @@ describe('seat quota routing', () => {
   test.each([81, 95])('native Antigravity stays unknown and unreserved while Claude is at %s%% used', used => {
     const seats = { ...DEFAULT_SEATS_CONFIG, advisor: NATIVE_SEATS_PRESET.advisor,
       'worker-neon': NATIVE_SEATS_PRESET['worker-neon'], 'worker-neon-deep': NATIVE_SEATS_PRESET['worker-neon-deep'] };
-    const agyUnknown = classifyQuotaReading(unknownQuotaReading('agy_gemini', AGY_QUOTA_UNAVAILABLE_REASON), NOW);
+    const agyUnknown = classifyQuotaReading(unknownQuotaReading('agy_gemini', AGY_QUOTA_DISABLED_REASON), NOW);
     const codexNormal = classifyQuotaReading(decodeCodexRateLimitsResult({
       rateLimits: { primary: { usedPercent: 20, windowDurationMins: 10080, resetsAt: (NOW + 84 * HOUR) / 1000 } },
     }, new Date(NOW).toISOString()), NOW);
@@ -108,7 +133,7 @@ describe('seat quota routing', () => {
   test('ACP Neon waits behind eligible known accounts and stays eligible with native agy unknown', () => {
     const base = PI_ACP_SEATS;
     const seats = { ...base, routing: { ...base.routing, frontend: ['worker-neon', 'worker-opus'] as const } };
-    const nativeAgy = classifyQuotaReading(unknownQuotaReading('agy_gemini', AGY_QUOTA_UNAVAILABLE_REASON), NOW);
+    const nativeAgy = classifyQuotaReading(unknownQuotaReading('agy_gemini', AGY_QUOTA_DISABLED_REASON), NOW);
     const withClaude = (used: number) => seatAccountQuotas([nativeAgy, claude({ seven_day: week(used, 84) })], seats.routing);
     expect(selectSeatRoute('frontend', seats, withClaude(10)).id).toBe('worker-opus');
     expect(selectSeatRoute('frontend', seats, withClaude(95))).toMatchObject({ id: 'worker-neon', seat: seats['worker-neon'] });
@@ -201,7 +226,7 @@ describe('seat quota routing', () => {
   test.each([10, 81])('native agy and ACP Carbon advisors keep their configured model when agy_gemini is unknown (Claude %s%% used)', (claudeUsed) => {
     const advisor = { ...DEFAULT_SEATS_CONFIG.advisor, runtime: 'pi' as const, model: 'antigravity-acp/gemini-4-carbon', effort: 'medium' };
     const seats = { ...DEFAULT_SEATS_CONFIG, advisor };
-    const gemini = classifyQuotaReading(unknownQuotaReading('agy_gemini', AGY_QUOTA_UNAVAILABLE_REASON), NOW);
+    const gemini = classifyQuotaReading(unknownQuotaReading('agy_gemini', AGY_QUOTA_DISABLED_REASON), NOW);
     const quota = seatAccountQuotas([gemini, claude({ seven_day: week(claudeUsed, 84) })], seats.routing);
     expect(effectiveSeatConfig('advisor', seats, quota)).toEqual(advisor);
     const other = { ...advisor, model: 'magpie/codex/gpt-6-astra' };
@@ -255,7 +280,7 @@ describe('seat quota routing', () => {
     const codexExhausted = classifyQuotaReading(decodeCodexRateLimitsResult({ rateLimits: {
       primary: { usedPercent: 97, windowDurationMins: 10080, resetsAt: (NOW + 84 * HOUR) / 1000 },
     } }, new Date(NOW).toISOString()), NOW);
-    const agyUnknown = classifyQuotaReading(unknownQuotaReading('agy_gemini', AGY_QUOTA_UNAVAILABLE_REASON), NOW);
+    const agyUnknown = classifyQuotaReading(unknownQuotaReading('agy_gemini', AGY_QUOTA_DISABLED_REASON), NOW);
 
     // A native Antigravity override maps to agy_gemini (unavailable / unknown) rather than untracked.
     const mappedOverrides: SeatOverridesV1 = {
@@ -1296,39 +1321,47 @@ describe('rh quota', () => {
     expect(result.stdout).toContain('route frontend: none (claude exhausted');
   });
 
-  test('DEFAULT_SEATS_CONFIG emits only agy_gemini as unavailable/unknown and makes zero agy invocations', () => {
+  test('DEFAULT_SEATS_CONFIG emits only agy_gemini and skips the probe with Hosts unset', () => {
     const f = fixture(null, true);
     const result = quota(['--json'], f.env);
     expect(result.status, result.stderr).toBe(0);
     const report = decodeQuotaReport(JSON.parse(result.stdout));
     expect(report.accounts.slice(2)).toEqual([
-      { account: 'agy_gemini', source: 'unavailable', state: 'unknown', reason: AGY_QUOTA_UNAVAILABLE_REASON, observed_at: null, windows: [] },
+      { account: 'agy_gemini', source: 'agy_usage', state: 'unknown', reason: AGY_QUOTA_DISABLED_REASON, observed_at: null, windows: [] },
     ]);
     expect(existsSync(f.agyLog)).toBe(false);
   });
 
-  test('adding a non-Gemini agy seat emits both agy_gemini and agy_other as unavailable/unknown with zero agy invocations and preserves Carbon advisor', () => {
+  test('agy exit 2 leaves both configured pools unknown and does not print stderr', () => {
     const f = fixture(null, true);
     configureAgySeats(f.home);
+    const agy = join(f.env.PATH, 'agy');
+    writeFileSync(agy, `#!${process.execPath}\n${agyCatalogScript([], '1.5.21', `
+      const { appendFileSync, readdirSync } = require('node:fs');
+      appendFileSync(${JSON.stringify(f.agyLog)}, JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), files: readdirSync('.') }) + '\\n');
+      console.error('private-agy-stderr');
+      process.exit(2);
+    `)}`);
     const result = quota(['--json'], f.env);
     expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout + result.stderr).not.toContain('private-agy-stderr');
     const report = decodeQuotaReport(JSON.parse(result.stdout));
-    expect(report.accounts.slice(2)).toEqual([
-      { account: 'agy_gemini', source: 'unavailable', state: 'unknown', reason: AGY_QUOTA_UNAVAILABLE_REASON, observed_at: null, windows: [] },
-      { account: 'agy_other', source: 'unavailable', state: 'unknown', reason: AGY_QUOTA_UNAVAILABLE_REASON, observed_at: null, windows: [] },
-    ]);
+    expect(report.accounts.slice(2)).toEqual((['agy_gemini', 'agy_other'] as const).map(account => ({
+      account, source: 'agy_usage', state: 'unknown', reason: 'agy API-key login has no account quota', observed_at: null, windows: [],
+    })));
     const text = quota([], f.env);
     expect(text.status, text.stderr).toBe(0);
     expect(text.stdout.split('\n').filter(line => /^agy_\w+:/.test(line))).toEqual([
-      `agy_gemini: unknown | ${AGY_QUOTA_UNAVAILABLE_REASON}`,
-      `agy_other: unknown | ${AGY_QUOTA_UNAVAILABLE_REASON}`,
+      'agy_gemini: unknown | agy API-key login has no account quota',
+      'agy_other: unknown | agy API-key login has no account quota',
     ]);
     expect(text.stdout).not.toContain('agy_gemini weekly:');
     expect(text.stdout).not.toContain('agy_other weekly:');
     expect(text.stdout).toContain('route simple_fast: worker (agy gemini-4-neon-high; agy_gemini unknown)');
     expect(text.stdout).toContain('route simple_deep: worker-neon-deep (agy gemini-4-neon-xhigh; agy_gemini unknown)');
     expect(text.stdout).toContain('advisor: advisor (agy gemini-4-carbon-high; agy_gemini unknown)');
-    expect(existsSync(f.agyLog)).toBe(false);
+    const calls = readFileSync(f.agyLog, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    expect(calls).toEqual(Array.from({ length: 2 }, () => ({ args: ['-p', '/usage'], cwd: expect.stringContaining('rh-agy-quota-'), files: [] })));
   });
 
   test('skips default native agy seats in route preview and advisor when Antigravity is disabled in Hosts (#3694)', () => {
@@ -1354,7 +1387,7 @@ describe('rh quota', () => {
     const json = quota(['--json'], f.env);
     expect(json.status, json.stderr).toBe(0);
     expect(decodeQuotaReport(JSON.parse(json.stdout)).accounts.slice(2)).toEqual([
-      { account: 'agy_gemini', source: 'unavailable', state: 'unknown', reason: AGY_QUOTA_UNAVAILABLE_REASON, observed_at: null, windows: [] },
+      { account: 'agy_gemini', source: 'agy_usage', state: 'unknown', reason: AGY_QUOTA_DISABLED_REASON, observed_at: null, windows: [] },
     ]);
     expect(existsSync(f.agyLog)).toBe(false);
   });
@@ -1544,7 +1577,7 @@ describe('rh quota', () => {
     const report = JSON.parse(result.stdout) as QuotaReport;
     expect(report.accounts.map(account => [account.account, account.state, account.reason])).toEqual([
       ['claude', 'unknown', 'no capture'], ['chatgpt', 'unknown', reason],
-      ['agy_gemini', 'unknown', AGY_QUOTA_UNAVAILABLE_REASON],
+      ['agy_gemini', 'unknown', AGY_QUOTA_DISABLED_REASON],
     ]);
   });
 });

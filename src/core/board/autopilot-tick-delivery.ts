@@ -21,7 +21,9 @@ export function checkQuotaReportAccounts(
   if (report.accounts.length === 0) {
     return { reason: 'quota_unknown', detail: 'quota report has no accounts' };
   }
-  const readable = report.accounts.filter(account => account.source !== 'unavailable');
+  // A failed native Antigravity probe does not make it a required account for advisor ticks.
+  const readable = report.accounts.filter(account => account.source !== 'unavailable'
+    && !(account.source === 'agy_usage' && account.state === 'unknown'));
   if (readable.length === 0) {
     return { reason: 'quota_unknown', detail: 'quota report has no readable accounts' };
   }

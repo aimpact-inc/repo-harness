@@ -369,11 +369,11 @@ describe('Agents page quota section', () => {
     expect(account('chatgpt').querySelector('[data-quota-reason]')).toBeNull();
     expect(account('agy_gemini').textContent).toContain('Antigravity Gemini');
     expect(account('agy_gemini').querySelector('[data-quota-state]')!.getAttribute('data-quota-state')).toBe('unknown');
-    expect(inAccount('agy_gemini', '[data-quota-reason]')).toBe('Antigravity quota is in-app only; third-party usage polling is unsupported.');
+    expect(inAccount('agy_gemini', '[data-quota-reason]')).toBe('Antigravity is disabled in Hosts');
     expect(account('agy_gemini').querySelector('[data-quota-window]')).toBeNull();
     expect(account('agy_other').textContent).toContain('Antigravity Claude and GPT');
     expect(account('agy_other').querySelector('[data-quota-state]')!.getAttribute('data-quota-state')).toBe('unknown');
-    expect(inAccount('agy_other', '[data-quota-reason]')).toBe('Antigravity quota is in-app only; third-party usage polling is unsupported.');
+    expect(inAccount('agy_other', '[data-quota-reason]')).toBe('Antigravity is disabled in Hosts');
     expect(account('agy_other').querySelector('[data-quota-codex]')).toBeNull();
   });
 

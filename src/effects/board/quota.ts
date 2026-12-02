@@ -1,46 +1,50 @@
-import { execFile, spawn } from 'node:child_process';
+import { execFile, spawn, type ExecFileException } from 'node:child_process';
 import { retryWindowsSharingRace } from '../atomic-append';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { promisify } from 'node:util';
 import { version as PACKAGE_VERSION } from '../../../package.json';
 import {
-  AGY_QUOTA_UNAVAILABLE_REASON,
+  AGY_QUOTA_DISABLED_REASON,
   buildQuotaReport,
   CLAUDE_QUOTA_CAPTURE_PATH,
+  decodeAgyUsage,
   decodeClaudeQuotaCapture,
   decodeCodexRateLimitsResult,
   decodeMagpieCodexQuota,
   unknownQuotaReading,
+  type AgyQuotaAccount,
   type ClaudeQuotaCapture,
   type CodexCreditRouting,
   type QuotaReading,
   type QuotaReport,
 } from '../../core/board/quota';
 import { seatAccount } from '../../core/board/seat-routing';
-import { SEAT_IDS } from '../../core/board/seats-settings';
-import { readSeatsConfiguration } from './seats-configuration';
+import { SEAT_IDS, seatHostId } from '../../core/board/seats-settings';
+import { agyProbeEnv } from './seats-catalog';
+import { readSeatsConfiguration, resolveAgyInstallation } from './seats-configuration';
 
 const CODEX_READ_TIMEOUT_MS = 20_000;
 const MAGPIE_READ_TIMEOUT_MS = 15_000;
+const AGY_USAGE_TIMEOUT_MS = 10_000;
+const execAgyUsage = promisify(execFile);
 
 /**
  * Classify the provider readings at the caller's exhaustion line.
  */
 export async function readQuotaReport(env: NodeJS.ProcessEnv, exhaustedAtOrAboveUsed: number): Promise<QuotaReport> {
-  const { seats } = readSeatsConfiguration(env);
+  const { seats, enabled_runtimes } = readSeatsConfiguration(env);
   const claude = readClaudeQuota(env);
-  const codex = await readCodexQuota(env, PACKAGE_VERSION, CODEX_READ_TIMEOUT_MS, seats.routing);
-  const readings = [claude, codex];
   const accounts = new Set(SEAT_IDS.flatMap(id => seats[id] === null ? [] : [seatAccount(seats[id])]));
-  if (accounts.has('agy_gemini')) {
-    readings.push(unknownQuotaReading('agy_gemini', AGY_QUOTA_UNAVAILABLE_REASON));
-  }
-  if (accounts.has('agy_other')) {
-    readings.push(unknownQuotaReading('agy_other', AGY_QUOTA_UNAVAILABLE_REASON));
-  }
+  const agyAccounts = (['agy_gemini', 'agy_other'] as const).filter(account => accounts.has(account));
+  const [codex, agy] = await Promise.all([
+    readCodexQuota(env, PACKAGE_VERSION, CODEX_READ_TIMEOUT_MS, seats.routing),
+    readAgyQuota(env, agyAccounts, enabled_runtimes.includes(seatHostId('agy'))),
+  ]);
+  const readings = [claude, codex, ...agy];
   if (accounts.has('antigravity_acp')) {
     readings.push(unknownQuotaReading('antigravity_acp', 'Pi provider quota is in-process only. Use /antigravity-acp quota in Pi.'));
   }
@@ -48,6 +52,35 @@ export async function readQuotaReport(env: NodeJS.ProcessEnv, exhaustedAtOrAbove
     readings.push(unknownQuotaReading('gemini_app', 'no Gemini App quota reader'));
   }
   return buildQuotaReport(readings, Date.now(), exhaustedAtOrAboveUsed);
+}
+
+async function readAgyQuota(env: NodeJS.ProcessEnv, accounts: readonly AgyQuotaAccount[], enabled: boolean): Promise<QuotaReading[]> {
+  if (accounts.length === 0) return [];
+  const unknown = (reason: string) => accounts.map(account => unknownQuotaReading(account, reason));
+  if (!enabled) return unknown(AGY_QUOTA_DISABLED_REASON);
+  try {
+    const installation = await resolveAgyInstallation(env);
+    if (installation.kind === 'not_found') return unknown('agy is not installed');
+    if (installation.kind !== 'available' || installation.via !== 'executable') return unknown('agy installation is unsupported');
+    const cwd = mkdtempSync(join(tmpdir(), 'rh-agy-quota-'));
+    try {
+      const usage = execAgyUsage(installation.command, ['-p', '/usage'], {
+        cwd, env: agyProbeEnv(env), timeout: AGY_USAGE_TIMEOUT_MS, killSignal: 'SIGKILL',
+      });
+      usage.child.stdin?.end();
+      const { stdout } = await usage;
+      const readings = decodeAgyUsage(stdout, new Date().toISOString());
+      return readings === null ? unknown('agy /usage returned invalid quota rows') : accounts.map(account => readings[account]);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  } catch (error) {
+    // Child output and error objects can contain account information.
+    const failure = error as ExecFileException;
+    if (failure.code === 2) return unknown('agy API-key login has no account quota');
+    if (failure.killed && failure.code === null && failure.signal === 'SIGKILL') return unknown('agy /usage timed out');
+    return unknown('agy quota probe failed');
+  }
 }
 
 function claudeCapturePath(env: NodeJS.ProcessEnv): string {

@@ -21,7 +21,7 @@ import type { BoardSeatTerminalReadV1, BoardV1 } from '../src/core/board/board';
 import { BOARD_PARENTS_KIND, BOARD_PARENTS_PROTOCOL } from '../src/core/board/parents';
 import { DEFAULT_SEATS_CONFIG } from '../src/core/board/seats-settings';
 import {
-  AGY_QUOTA_UNAVAILABLE_REASON,
+  AGY_QUOTA_DISABLED_REASON,
   buildQuotaReport,
   decodeClaudeQuotaCapture,
   decodeCodexRateLimitsResult,
@@ -914,9 +914,9 @@ test('failed board parents, quota, or state read does not stop the advisor timer
   ]);
 });
 
-test('unavailable native agy quota accounts do not block due advisor ticks while unavailable-only and unknown readable accounts fail closed', async () => {
-  const repo = createTempGitRepo('rh-autopilot-agy-unavailable-');
-  const home = tmpWorkspace('rh-autopilot-agy-unavailable-home-');
+test('unknown native agy quota permits advisor ticks when Claude and ChatGPT quotas are known', async () => {
+  const repo = createTempGitRepo('rh-autopilot-agy-unknown-');
+  const home = tmpWorkspace('rh-autopilot-agy-unknown-home-');
   cleanupPaths.push(home);
   const logPath = advisorTimerLogPath(1186405141, { REPO_HARNESS_HOME: home });
   const sent: Array<{ readonly terminal: string; readonly text: string }> = [];
@@ -925,29 +925,28 @@ test('unavailable native agy quota accounts do not block due advisor ticks while
   startAutopilot({ repo_root: repo, source: AUTOPILOT_LOCAL_AUTHORITY, cadence_minutes: 1, now: new Date(clock) });
   clock += 60_000;
 
-  const agyUnavailable = [
-    unknownQuotaReading('agy_gemini', AGY_QUOTA_UNAVAILABLE_REASON),
-    unknownQuotaReading('agy_other', AGY_QUOTA_UNAVAILABLE_REASON),
+  const agyUnknown = [
+    unknownQuotaReading('agy_gemini', AGY_QUOTA_DISABLED_REASON),
+    unknownQuotaReading('agy_other', AGY_QUOTA_DISABLED_REASON),
   ];
   const healthyWithAgy = (nowMs: number): QuotaReport => {
     const base = healthyQuotaReport(nowMs);
-    const agy = buildQuotaReport(agyUnavailable, nowMs).accounts;
+    const agy = buildQuotaReport(agyUnknown, nowMs).accounts;
     return { ...base, accounts: [...base.accounts, ...agy] };
   };
-  const unavailableOnly = (nowMs: number): QuotaReport => buildQuotaReport(agyUnavailable, nowMs);
   const unknownChatgptWithAgy = (nowMs: number): QuotaReport => {
     const base = healthyQuotaReport(nowMs);
     const unknownChatgpt = buildQuotaReport([unknownQuotaReading('chatgpt', 'codex not on PATH')], nowMs).accounts[0]!;
-    const agy = buildQuotaReport(agyUnavailable, nowMs).accounts;
+    const agy = buildQuotaReport(agyUnknown, nowMs).accounts;
     return { ...base, accounts: [base.accounts[0]!, unknownChatgpt, ...agy] };
   };
   const unknownClaudeWithAgy = (nowMs: number): QuotaReport => {
     const base = staleClaudeQuotaReport(nowMs);
-    const agy = buildQuotaReport(agyUnavailable, nowMs).accounts;
+    const agy = buildQuotaReport(agyUnknown, nowMs).accounts;
     return { ...base, accounts: [...base.accounts, ...agy] };
   };
 
-  let currentReport: (nowMs: number) => QuotaReport = unavailableOnly;
+  let currentReport: (nowMs: number) => QuotaReport = nowMs => buildQuotaReport(agyUnknown, nowMs);
   const ticker = advisorTimerTicker({
     repository_id: 1186405141,
     repo_root: repo,
@@ -971,12 +970,12 @@ test('unavailable native agy quota accounts do not block due advisor ticks while
     sleep: async () => {},
   });
 
-  // 1. Report with only source:'unavailable' accounts fails closed with quota_unknown.
+  // 1. A report with only unknown agy accounts has no readable accounts.
   await runOnce();
   expect(sent).toEqual([]);
   expect(readAutopilotState(repo).state.last_advisor_tick_at).toBeNull();
 
-  // 2. Unknown readable accounts (claude, chatgpt) still fail closed even when unavailable agy accounts are present.
+  // 2. An unknown required account still stops the tick.
   currentReport = unknownClaudeWithAgy;
   clock += 60_000;
   await runOnce();
@@ -986,7 +985,7 @@ test('unavailable native agy quota accounts do not block due advisor ticks while
   expect(sent).toEqual([]);
   expect(readAutopilotState(repo).state.last_advisor_tick_at).toBeNull();
 
-  // 3. Healthy readable accounts accompanied by unavailable agy_gemini and agy_other deliver the due advisor tick.
+  // 3. Known Claude and ChatGPT quotas allow the tick while both agy accounts are unknown.
   currentReport = healthyWithAgy;
   clock += 60_000;
   await runOnce();

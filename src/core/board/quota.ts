@@ -33,14 +33,14 @@ const FIVE_HOUR_WINDOW_MINUTES = 300;
 const QUOTA_ACCOUNT_SOURCES = {
   claude: 'claude_capture_file',
   chatgpt: 'codex_app_server',
-  agy_gemini: 'unavailable',
-  agy_other: 'unavailable',
+  agy_gemini: 'agy_usage',
+  agy_other: 'agy_usage',
   antigravity_acp: 'unavailable',
   gemini_app: 'unavailable',
 } as const;
 const MAGPIE_QUOTA_SOURCE = 'magpie_quota' as const;
 
-export const AGY_QUOTA_UNAVAILABLE_REASON = 'Antigravity quota is in-app only; third-party usage polling is unsupported.' as const;
+export const AGY_QUOTA_DISABLED_REASON = 'Antigravity is disabled in Hosts' as const;
 export type QuotaAccount = keyof typeof QUOTA_ACCOUNT_SOURCES;
 export type QuotaState = 'exhausted' | 'tight' | 'normal' | 'surplus' | 'unknown';
 /** An absent non-weekly window is `absent`; it does not change the account state (#1741). */
@@ -276,6 +276,38 @@ export function decodeMagpieCodexQuota(value: unknown): QuotaReading | null {
   };
 }
 
+export type AgyQuotaAccount = 'agy_gemini' | 'agy_other';
+
+const AGY_USAGE_POOLS = new Map<string, AgyQuotaAccount>([
+  ['Gemini Models', 'agy_gemini'],
+  ['Claude and GPT models', 'agy_other'],
+]);
+const AGY_USAGE_WINDOWS = new Map([
+  ['Weekly Limit Remaining', { window: 'weekly', window_minutes: WEEKLY_WINDOW_MINUTES }],
+  ['Five Hour Limit Remaining', { window: '5h', window_minutes: FIVE_HOUR_WINDOW_MINUTES }],
+]);
+
+/** Decodes the tab-separated output of one `agy -p /usage` call. */
+export function decodeAgyUsage(stdout: string, observedAt: string): Record<AgyQuotaAccount, QuotaReading> | null {
+  const samples: Record<AgyQuotaAccount, WindowSample[]> = { agy_gemini: [], agy_other: [] };
+  for (const line of stdout.replace(/\r?\n$/u, '').split(/\r?\n/u)) {
+    const columns = line.split('\t');
+    if (columns.length !== 4) return null;
+    const [pool, label, remaining, reset] = columns;
+    const account = AGY_USAGE_POOLS.get(pool), window = AGY_USAGE_WINDOWS.get(label);
+    if (account === undefined || window === undefined || !/^\d+(?:\.\d+)?%$/u.test(remaining) || !ISO_UTC.test(reset)) return null;
+    const percent = Number(remaining.slice(0, -1)), resetMs = Date.parse(reset);
+    if (percent > 100 || !Number.isFinite(resetMs) || resetMs < 0 || new Date(resetMs).toISOString().slice(0, 19) !== reset.slice(0, 19)) return null;
+    if (samples[account].some(sample => sample.window === window.window)) return null;
+    // agy reports the Unix epoch when the window has no scheduled reset.
+    samples[account].push({ ...window, used_percent: 100 - percent, resets_at: resetMs === 0 ? null : resetMs / 1000, absent: false, reason: null });
+  }
+  const reading = (account: AgyQuotaAccount): QuotaReading => samples[account].some(window => window.window_minutes === WEEKLY_WINDOW_MINUTES)
+    ? { account, source: QUOTA_ACCOUNT_SOURCES[account], observed_at: observedAt, reason: null, windows: samples[account] }
+    : unknownQuotaReading(account, 'agy /usage did not report a weekly limit');
+  return { agy_gemini: reading('agy_gemini'), agy_other: reading('agy_other') };
+}
+
 const round = (value: number) => Math.round(value * 10) / 10;
 
 function classifyWindow(sample: WindowSample, nowMs: number, readingReason: string | null, exhaustedAtOrAboveUsed: number): QuotaWindowReport {
@@ -286,16 +318,16 @@ function classifyWindow(sample: WindowSample, nowMs: number, readingReason: stri
   };
   // An absent Codex window has no duration, so it is never the weekly window.
   if (readingReason === null && sample.absent && sample.window_minutes !== WEEKLY_WINDOW_MINUTES) return { ...report, state: 'absent' };
-  if (report.reason !== null || sample.used_percent === null || sample.resets_at === null || sample.window_minutes === null) return report;
+  if (report.reason !== null || sample.used_percent === null || sample.window_minutes === null) return report;
+  const used = sample.used_percent;
+  const usageState = used >= exhaustedAtOrAboveUsed ? 'exhausted' : 100 - used < 15 ? 'tight' : 'normal';
+  if (sample.resets_at === null) return { ...report, state: usageState };
   const remainingMs = sample.resets_at * 1000 - nowMs, windowMs = sample.window_minutes * 60_000;
   if (remainingMs <= 0) return { ...report, reason: 'window reset after the reading' };
   if (remainingMs > windowMs) return { ...report, reason: 'resets_at is beyond the window length' };
-  const used = sample.used_percent;
   const elapsed = 100 * (1 - remainingMs / windowMs), pace = used - elapsed;
-  const state: QuotaState = used >= exhaustedAtOrAboveUsed ? 'exhausted'
-    : 100 - used < 15 || pace > 15 ? 'tight'
-      : pace < -25 && remainingMs < SURPLUS_RESET_MS ? 'surplus'
-        : 'normal';
+  const state = usageState !== 'normal' ? usageState
+    : pace > 15 ? 'tight' : pace < -25 && remainingMs < SURPLUS_RESET_MS ? 'surplus' : 'normal';
   return { ...report, elapsed_percent: round(elapsed), pace: round(pace), state };
 }
 
@@ -358,8 +390,10 @@ export function buildQuotaReport(readings: readonly QuotaReading[], nowMs: numbe
 function formatWindow(window: QuotaWindowReport, nowMs: number): string {
   if (window.state === 'absent') return `${window.window} absent`;
   if (window.state === 'unknown') return `${window.window} unknown (${window.reason})`;
-  const hours = round((Date.parse(window.resets_at!) - nowMs) / 3_600_000);
-  return `${window.window} ${window.state} ${window.used_percent}% used, pace ${window.pace! > 0 ? '+' : ''}${window.pace}, resets ${window.resets_at} (${hours} h)`;
+  const usage = `${window.window} ${window.state} ${window.used_percent}% used`;
+  if (window.resets_at === null) return usage;
+  const hours = round((Date.parse(window.resets_at) - nowMs) / 3_600_000);
+  return `${usage}, pace ${window.pace! > 0 ? '+' : ''}${window.pace}, resets ${window.resets_at} (${hours} h)`;
 }
 
 /** One line per account. */

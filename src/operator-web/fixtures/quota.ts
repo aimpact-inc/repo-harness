@@ -1,5 +1,5 @@
 import {
-  AGY_QUOTA_UNAVAILABLE_REASON,
+  AGY_QUOTA_DISABLED_REASON,
   buildQuotaReport,
   decodeClaudeQuotaCapture,
   decodeCodexRateLimitsResult,
@@ -15,7 +15,7 @@ const HOUR = 3_600_000;
 /**
  * The report goes through the producer's own source decoders and classifier,
  * then the wire decoder, as `GET /api/v1/quota` serves it.
- * busy: Claude tight, ChatGPT normal with credits, native Antigravity accounts unknown (unavailable).
+ * busy: Claude tight, ChatGPT normal with credits, native Antigravity disabled in Hosts.
  */
 export function busyQuota(now: number): QuotaReport {
   const claude = decodeClaudeQuotaCapture({
@@ -35,8 +35,8 @@ export function busyQuota(now: number): QuotaReport {
     },
   }, iso(now - 60_000));
   const agy = [
-    unknownQuotaReading('agy_gemini', AGY_QUOTA_UNAVAILABLE_REASON),
-    unknownQuotaReading('agy_other', AGY_QUOTA_UNAVAILABLE_REASON),
+    unknownQuotaReading('agy_gemini', AGY_QUOTA_DISABLED_REASON),
+    unknownQuotaReading('agy_other', AGY_QUOTA_DISABLED_REASON),
   ];
   return decodeQuotaReport(buildQuotaReport([claude, chatgpt, ...agy], now));
 }
