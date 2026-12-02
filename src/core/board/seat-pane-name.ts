@@ -1,7 +1,7 @@
 import { PANE_PREFIX } from '../terminal/pane-prefix';
 import { isCouncilSeat, isReviewSeat, isWorkerSeat, type LaunchSeatId } from './seats-settings';
 
-const PANE_ROLE = { orchestrator: 'orch', advisor: 'adv', council: 'cn', worker: 'w', 'worker-deep': 'w', 'worker-opus': 'w', 'worker-neon': 'w', 'worker-neon-deep': 'w', 'worker-light': 'w', gatekeeper: 'gk', reviewer: 'rv' } as const;
+const PANE_ROLE = { orchestrator: 'orch', advisor: 'adv', council: 'cn', worker: 'w', 'worker-deep': 'w', 'worker-opus': 'w', 'worker-neon': 'w', 'worker-neon-deep': 'w', 'worker-light': 'w', gatekeeper: 'gk', 'gatekeeper-light': 'gkl', reviewer: 'rv' } as const;
 const PANE_NAME_MAX = 32;
 const POSITIVE = /^[1-9][0-9]*$/u;
 const WORD = /^[a-z][a-z0-9]*$/u;

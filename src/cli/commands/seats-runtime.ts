@@ -12,7 +12,6 @@ import {
   ALLOWED_SEAT_FLEET_ROLES,
   AgySeatSettingsError,
   COUNCIL_TOOLS,
-  isAgyAllowedSeat,
   isCouncilSeat,
   isWorkerSeat,
   seatHostId,
@@ -190,9 +189,6 @@ export function configuredSeats(env: NodeJS.ProcessEnv): {
 }
 
 export function checkAgySeatConfig(id: SeatId, config: Record<string, unknown>, seat: SeatConfigV1): void {
-  if (!isAgyAllowedSeat(id)) {
-    throw new SeatsCommandError('seat_runtime_unsupported', `Direct agy launch is not supported on the ${id} seat.`);
-  }
   if (isWorkerSeat(id) && !seat.tools.includes('edit')) {
     throw new SeatsConfigurationError(
       'seat_tool_not_allowed',

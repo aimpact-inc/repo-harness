@@ -143,12 +143,13 @@ export function selfLabelingArgv(seat: LaunchSeatId, input: SeatLabelInput, agen
 
 /** `seats label`: set the seat labels on the calling hc terminal. The seat argv runs it before the agent starts. */
 export function labelOwnTerminal(seat: string, input: SeatLabelInput, env: NodeJS.ProcessEnv = process.env): void {
-  const labels = seatLabels(seatId(seat), input);
+  const id = seatId(seat);
+  const labels = seatLabels(id, input);
   if (labels === undefined) throw new SeatsCommandError('repository_id_required', 'seats label needs --repository-id.');
   const terminal = env.HC_TERMINAL_ID;
   if (!terminal) throw new SeatsCommandError('terminal_unknown', 'HC_TERMINAL_ID is not set: start the seat argv with herdr-app do tab.new or pane.split.');
   const { [AGY_REVIEW_BINDING_ENV]: binding, [AGY_REVIEW_LAUNCH_ENV]: _launchId, ...hcEnv } = env;
-  const boundLabels = seat === 'gatekeeper' && binding !== undefined ? { ...labels, [RH_LABEL.agyReview]: binding } : labels;
+  const boundLabels = isReviewSeat(id) && binding !== undefined ? { ...labels, [RH_LABEL.agyReview]: binding } : labels;
   hcLabel(terminal, boundLabels, { env: hcEnv });
 }
 

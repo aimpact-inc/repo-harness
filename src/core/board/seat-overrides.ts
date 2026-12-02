@@ -12,7 +12,6 @@ import {
   agyEffortValid,
   agySeatTools,
   decodeSeatsConfig,
-  isAgyAllowedSeat,
   isAgyToolsValid,
   isCouncilSeat,
   isRetiredSeatModel,
@@ -89,7 +88,6 @@ export interface SeatLaunchOverrideV1 {
 export type SeatOverrideValidationCode =
   | 'owner_approval_required'
   | 'seat_override_instruction_invalid'
-  | 'seat_runtime_not_allowed'
   | 'seat_model_invalid'
   | 'seat_model_retired'
   | 'seat_effort_invalid'
@@ -192,9 +190,6 @@ function decodeSeatOverrideEntry(id: SeatId, value: unknown, code: string): Seat
   const record = exactObject(value, OVERRIDE_KEYS, code, prefix);
   if (!isSeatRuntime(record.runtime)) invalid(code, `${prefix}.runtime`);
   const runtime = record.runtime;
-  if (runtime === 'agy' && !isAgyAllowedSeat(id)) {
-    throw new AgySeatSettingsError('seat_runtime_not_allowed', id, 'runtime');
-  }
   const model = decodeOverrideModel(id, runtime, record.model, code, prefix);
   const effort = decodeOverrideEffort(id, runtime, model, record.effort, code, prefix);
   if (!isValidIsoUtc(record.authorized_at)) invalid(code, `${prefix}.authorized_at`);
@@ -267,13 +262,6 @@ export function decodeSeatOverrideSetRequest(fields: Readonly<Record<string, unk
       'seat_override_instruction_invalid',
       'instruction',
       `Provide a single-line owner instruction between 1 and ${SEAT_OVERRIDE_INSTRUCTION_MAX_LENGTH} characters.`,
-    );
-  }
-  if (runtime === 'agy' && !isAgyAllowedSeat(seat)) {
-    throw new SeatOverrideValidationError(
-      'seat_runtime_not_allowed',
-      `seat_overrides.${seat}.runtime`,
-      `The ${seat} seat cannot use the agy runtime.`,
     );
   }
   if (runtime === 'agy' ? !seatModelShapeValid('agy', record.model) : (record.model !== null && !seatModelShapeValid(runtime, record.model))) {
@@ -464,6 +452,7 @@ export function applySeatOverrides(seats: SeatsConfigV1, overrides: SeatOverride
     'worker-light': resolveOptionalSeat('worker-light', seats, overrides),
     gatekeeper: resolveRequiredSeat('gatekeeper', seats, overrides),
     'gatekeeper-fallback': resolveOptionalSeat('gatekeeper-fallback', seats, overrides),
+    'gatekeeper-light': resolveRequiredSeat('gatekeeper-light', seats, overrides),
     reviewer: resolveRequiredSeat('reviewer', seats, overrides),
   });
 }

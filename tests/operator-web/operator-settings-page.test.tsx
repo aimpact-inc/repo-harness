@@ -381,7 +381,7 @@ describe('agents page seats section', () => {
     expect(request_id).toMatch(UUID);
     expect(expected_revision).toMatch(/^sha256:/u);
     expect(seats.advisor.fleet).toEqual(['explorer']);
-    expect(Object.keys(seats)).toEqual(['orchestrator', 'advisor', 'council', 'worker', 'worker-deep', 'worker-opus', 'worker-neon', 'worker-neon-deep', 'worker-light', 'gatekeeper', 'gatekeeper-fallback', 'reviewer', 'routing']);
+    expect(Object.keys(seats)).toEqual(['orchestrator', 'advisor', 'council', 'worker', 'worker-deep', 'worker-opus', 'worker-neon', 'worker-neon-deep', 'worker-light', 'gatekeeper', 'gatekeeper-fallback', 'gatekeeper-light', 'reviewer', 'routing']);
     expect(document.querySelector('[data-seats-saved]')?.textContent).toContain('Running panes do not change');
 
     await click(pane('orchestrator'));
@@ -663,7 +663,7 @@ describe('agents page seats section', () => {
 
   test('every seat has a card; a review seat shows only its read, shell and network groups and no fleet; Claude mode stays unknown while quota is not read', async () => {
     await mount(seatsProps([]));
-    expect(all('[role="group"][aria-label="Seat"] button')).toHaveLength(12);
+    expect(all('[role="group"][aria-label="Seat"] button')).toHaveLength(13);
     await click(pick('gatekeeper'));
     expect(document.querySelector('[data-seat-card]')?.getAttribute('data-seat-card')).toBe('gatekeeper');
     expect(all('[data-seat-tools] [role="switch"]').map(node => node.getAttribute('aria-label'))).toEqual(['Allow Read code', 'Allow Shell', 'Allow Network']);
@@ -673,10 +673,11 @@ describe('agents page seats section', () => {
     await click(pick('worker-light'));
     expect([document.querySelector('[aria-label="Configured"]')?.getAttribute('aria-checked'), document.querySelector('[data-seat-tools]')]).toEqual(['false', null]);
     expect(mode('claude').getAttribute('data-mode')).toBe('unknown');
-    // A frontend route seat on Codex: the request decoder refuses the section, so Save stays off with its code.
+    // A frontend seat can change runtime while keeping its route membership.
     await click(pick('Opus worker'));
     await click(buttonWithText('Codex'));
-    expect([document.querySelector('[data-save-refused]')?.textContent, seatsSave().disabled]).toEqual(['The section is not valid: seats_settings_request_invalid', true]);
+    expect(document.querySelector('[data-save-refused]')).toBeNull();
+    expect(seatsSave().disabled).toBe(false);
   });
 
   const configured = () => document.querySelector<HTMLButtonElement>('[aria-label="Configured"]')!;

@@ -491,13 +491,14 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
     .description('Start the review seat of each ready, green pull request with no start marker for its head (takes --parent): marker comment and review tab in the writer worktree')
     .requiredOption('--space <id>', 'Herdr space that receives the review tabs')
     .option('--pr <number>', 'Review this pull request only')
+    .option('--gatekeeper-light', 'Use gatekeeper-light for the gatekeeper review row')
     .option('--dry-run', 'Print the decision for each pull request and start nothing')
-    .action(async (options: { space: string; pr?: string; dryRun?: boolean }, command: Command) => {
+    .action(async (options: { space: string; pr?: string; gatekeeperLight?: boolean; dryRun?: boolean }, command: Command) => {
       try {
         if (options.pr !== undefined && !/^[1-9][0-9]*$/u.test(options.pr)) throw new BoardCollectError('--pr must be a pull request number');
         const result = await runReview({
           repo_root: process.cwd(), parent: parentNumber(command.optsWithGlobals<BoardOptions>()), space: options.space, host, dry_run: options.dryRun === true,
-          ...(options.pr === undefined ? {} : { pr: Number(options.pr) }),
+          ...(options.pr === undefined ? {} : { pr: Number(options.pr) }), gatekeeper_light: options.gatekeeperLight === true,
           launch: (seat, labels, cwd, gatekeeper) => seatLaunch(seat, labels, process.env, cwd, gatekeeper),
         });
         process.stdout.write(reviewText(result));

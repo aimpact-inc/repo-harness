@@ -21,7 +21,7 @@ import {
 } from '../../core/board/seat-overrides';
 import {
   AgySeatSettingsError, FRONTEND_SEAT_IDS, ROUTING_CLASSES, SEAT_IDS, SEAT_RUNTIMES, SEAT_SCAFFOLD_SUB_AGENTS, WORKER_SEAT_IDS,
-  agyEffortValid, decodeSeatsConfig, isAgyAllowedSeat, isRetiredSeatModel, retiredSeatModelField, seatHostId, seatModelShapeValid, seatTakesFleet, seatsConfigInvalidMessage,
+  agyEffortValid, decodeSeatsConfig, isRetiredSeatModel, retiredSeatModelField, seatHostId, seatModelShapeValid, seatRequiresEnabledHost, seatTakesFleet, seatsConfigInvalidMessage,
   type AgyCatalogModel, type SeatConfigV1, type SeatId, type SeatModelV1, type SeatRoutingV1, type SeatRuntime,
   type SeatsConfigV1, type SeatsRangesV1, type SeatsSettingsResultV1,
 } from '../../core/board/seats-settings';
@@ -50,6 +50,7 @@ export type SeatsConfigurationErrorCode =
   | 'seat_not_configured'
   | 'seat_override_not_found'
   | 'seat_override_active'
+  | 'seat_runtime_not_allowed'
   | 'seat_runtime_not_enabled'
   | 'seat_model_invalid'
   | 'seat_model_retired'
@@ -158,7 +159,7 @@ export function checkSeatRoutingModels(routing: SeatRoutingV1): void {
 function checkSeat(id: SeatId, seat: SeatConfigV1, enabledRuntimes: readonly string[]): void {
   const runtime = RUNTIME_RANGES[seat.runtime];
   const range = SEAT_RANGES[id];
-  if (!enabledRuntimes.includes(seatHostId(seat.runtime))) {
+  if (seatRequiresEnabledHost(id, seat) && !enabledRuntimes.includes(seatHostId(seat.runtime))) {
     throw new SeatsConfigurationError('seat_runtime_not_enabled', `Fix the ${id} seat before saving. Its runtime ${seat.runtime} is disabled under Hosts.`);
   }
   checkEffort(`seats.${id}.effort`, seat, seat.runtime);
@@ -402,9 +403,6 @@ function validateOverrideRouteInput(request: SeatOverrideSetRequestV1): string {
   const instruction = normalizeOverrideInstruction(request.instruction);
   if (instruction === null) {
     throw new SeatsConfigurationError('seat_override_instruction_invalid', 'Provide a single-line owner instruction between 1 and 280 characters.');
-  }
-  if (request.runtime === 'agy' && !isAgyAllowedSeat(request.seat)) {
-    throw new SeatsConfigurationError('seat_runtime_not_allowed', `The ${request.seat} seat cannot use the agy runtime.`);
   }
   const modelValid = request.runtime === 'agy'
     ? seatModelShapeValid('agy', request.model)

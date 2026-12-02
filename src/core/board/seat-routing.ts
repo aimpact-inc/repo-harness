@@ -148,6 +148,7 @@ export function selectSeatRoute(task: RoutingClass, seats: SeatsConfigV1, quota:
   const ids = seats.routing[task];
   const hasClaude = ids.some(id => seats[id]!.runtime === 'claude');
   const hasNeon = ids.some(id => isNeonSeat(seats[id]!));
+  const onlyClaudeOrNeon = ids.every(id => seats[id]!.runtime === 'claude' || isNeonSeat(seats[id]!));
   const candidates = ids
     .map(id => ({ id, seat: effectiveSeatConfig(id, seats, quota, overrides)! })).filter(({ seat }) => allow(seat))
     .map(candidate => ({ ...candidate, modelBlock: modelBlock(candidate.id, candidate.seat) }));
@@ -165,7 +166,7 @@ export function selectSeatRoute(task: RoutingClass, seats: SeatsConfigV1, quota:
   if (selected === undefined) {
     const reasons = [...new Set(candidates.map(reason))].join('; ');
     const waitingFor = hasNeon ? (hasClaude ? 'claude or neon' : 'neon') : (hasClaude ? 'claude' : 'configured frontend seats');
-    return { id: null, line: `route ${task}: none (${reasons}${task === 'frontend' ? `; frontend waits for ${waitingFor}` : ''})` };
+    return { id: null, line: `route ${task}: none (${reasons}${task === 'frontend' && onlyClaudeOrNeon ? `; frontend waits for ${waitingFor}` : ''})` };
   }
   const selectedState = seatState(selected.id, selected.seat, quota);
   const isOverridden = overrides?.[selected.id] !== undefined;
@@ -214,12 +215,15 @@ export function effectiveGatekeeper(seats: SeatsConfigV1, quota: SeatAccountQuot
     line: `gatekeeper: gatekeeper-fallback (${launchText('gatekeeper-fallback', fallback, overrides)}${accountSuffix('gatekeeper-fallback', fallback, quota, overrides)}; gatekeeper: ${cause})` };
 }
 
-/** The route line of a review seat that has no fallback. */
-function reviewSeatLine(id: 'reviewer', seats: SeatsConfigV1, quota: SeatAccountQuotas, overrides?: SeatOverridesV1): string {
+/** The route of a review seat that has no fallback. */
+export function reviewSeatRoute(id: 'gatekeeper-light' | 'reviewer', seats: SeatsConfigV1, quota: SeatAccountQuotas, overrides?: SeatOverridesV1, enabledRuntimes?: readonly string[]): SeatRouteV1 {
   const seat = effectiveSeatConfig(id, seats, quota, overrides);
+  if (enabledRuntimes !== undefined && !enabledRuntimes.includes(seatHostId(seat.runtime))) {
+    return { id: null, line: `${id}: none (${seatHostId(seat.runtime)} is disabled in Hosts)` };
+  }
   return reviewSeatBlocked(id, seat, quota, seats.routing)
-    ? `${id}: none (${blockText(id, seat, quota, seats.routing)})`
-    : `${id}: ${id} (${launchText(id, seat, overrides)}${accountSuffix(id, seat, quota, overrides)})`;
+    ? { id: null, line: `${id}: none (${blockText(id, seat, quota, seats.routing)})` }
+    : { id, seat, line: `${id}: ${id} (${launchText(id, seat, overrides)}${accountSuffix(id, seat, quota, overrides)})` };
 }
 
 const EXPLORER_FIELD = 'seats.routing.low_quota_explorer.model';
@@ -233,7 +237,8 @@ export function formatSeatRoutes(seats: SeatsConfigV1, quota: SeatAccountQuotas,
     ? `explorer: ${modelText(EXPLORER_FIELD, seats.routing.low_quota_explorer)} (claude ${quota.claude.state === 'exhausted' ? 'exhausted' : quota.claude.mode}; pass model ${shownModel(EXPLORER_FIELD, seats.routing.low_quota_explorer.model)} when you call the explorer)`
     : 'explorer: default');
   lines.push(effectiveGatekeeper(seats, quota, overrides).line);
-  lines.push(reviewSeatLine('reviewer', seats, quota, overrides));
+  lines.push(reviewSeatRoute('gatekeeper-light', seats, quota, overrides, enabledRuntimes).line);
+  lines.push(reviewSeatRoute('reviewer', seats, quota, overrides).line);
   const advisor = effectiveSeatConfig('advisor', seats, quota, overrides);
   const advisorQuota = (isAgyAccount(seatAccount(advisor)) || overrides?.advisor !== undefined) ? accountSuffix('advisor', advisor, quota, overrides) : '';
   const advisorBlock = disabledAgySeat(advisor, enabledRuntimes)

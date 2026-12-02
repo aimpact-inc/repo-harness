@@ -53,9 +53,9 @@ State at `main@8d7017ea6682ca840a84163f1d96c75675c80b54` exhibits seven structur
 - **Native `agy` default priority**: `seatAccount` maps native `agy` `gemini-*` (`carbon`, `neon`, `hydrogen`) to `agy_gemini`; `effectiveSeatConfig` keeps the configured native `agy` advisor model unchanged; `AGY_COMMAND_PREFIXES` adds read-only `rh board`, `rh quota`, `rh seats pool`, and `rh seats council` commands. After `#3674` shipped 1× default-agent native `agy` launches, Magpie-First defaults `advisor`, `worker-neon`, `worker-neon-deep`, and `council/carbon` to native `agy`, while retaining official `pi-antigravity-acp-provider` (`antigravity-acp/*`) as the Pi fallback (`#3694`).
 - **Quota rules**: `sonnet` is retired so `2 × Claude Max` (optionally split by seat profile between Control/Review Max #1 and Execution Max #2) serves `opus` and `fable` only. Native `agy` accounts (`agy_gemini`, `agy_other`) report `source: 'unavailable'` (`unknown`) with zero third-party usage polling; `agy_saving_below_remaining` is retired via one-shot `rh update` migration ([#3702](https://github.com/aimpact-inc/repo-harness/issues/3702)). Pi’s ACP provider is the authority for `antigravity_acp`. Its quota command and event run inside Pi. `rh quota` reports this account as `unknown`. Dispatch selects an eligible native `agy` or ACP seat when no eligible seat has a known account state or needs no account. Direct launch uses the configured model and effort. [#3668](https://github.com/aimpact-inc/repo-harness/issues/3668)
 
-### 2. Twelve-seat topology and routing chains
+### 2. Thirteen-seat topology and routing chains
 
-`SEAT_IDS` holds 12 seats. `rh update` adds `worker-neon-deep` to saved configurations.
+`SEAT_IDS` holds 13 seats. `rh update` adds `worker-neon-deep` to saved configurations. A stored section with no `gatekeeper-light` key reads the light seat default.
 
 | Plane | Seat ID | Magpie-First preset | Native-First preset | Role boundary |
 |---|---|---|---|---|
@@ -70,6 +70,7 @@ State at `main@8d7017ea6682ca840a84163f1d96c75675c80b54` exhibits seven structur
 | Execution (Tier B) | `worker-light` | `pi` / `zai/glm-5.3-flash` (also `deepseek-v4.1-flash` and `glm-5.4`) | `agy` / `gemini-4-hydrogen` (or `null`) | Fast bounded execution (`simple_fast` #1, <=10 files, non-credential) |
 | Acceptance | `gatekeeper` | `pi` / `magpie/codex/gpt-6.2-sol` (`high`) | `codex` / `gpt-6.2-sol` (`high`) (or `agy` / `gemini-4-neon-xhigh`) | Default Medium acceptor for non-OpenAI writers; High parallel acceptor #1 |
 | Acceptance | `gatekeeper-fallback` | `pi` / `zai/glm-5.3-flash` | `null` (or `agy` / `gemini-4-hydrogen`) | Replaces `gatekeeper` only while `chatgpt` is exhausted |
+| Acceptance | `gatekeeper-light` | `pi` / `magpie/group/deepseek-v4.1-flash` (`high`) | `pi` / `magpie/group/deepseek-v4.1-flash` (`high`) | Runs the gatekeeper row with `rh board review --gatekeeper-light` |
 | Acceptance | `reviewer` | `claude` / `opus` (`high`) | `claude` / `opus` (`high`) | Medium acceptor for OpenAI writers; High parallel acceptor #2 (0% Google Ultra review spend) |
 
 Default `seats.routing` order (evaluated strictly left-to-right after filtering reserved or exhausted accounts, with `savingRoute` removed and `FRONTEND_SEAT_IDS = ['worker-opus', 'worker-neon']`):
@@ -101,7 +102,7 @@ Per-seat `fleet` grants (`SEAT_ACCESS` and `DEFAULT_SEATS_CONFIG`):
 | `advisor` | `['explorer', 'deep-reasoner']` | Uses parallel Flash `rh-explorer` for repo-wide triage/bundling and `rh-deep-reasoner` (`Sol`) for fast boundary checks before `council` escalation |
 | `orchestrator`, `council` | `['explorer']` | Offloads file/symbol discovery to `haiku`/Flash while keeping architectural judgment in the primary model |
 | `worker-opus`, `worker-neon`, `worker-neon-deep`, `worker-deep`, `worker` | `['explorer']` | Locates code and runs pre-round-2 sibling checks; revoking `deep-reasoner` forces open boundary questions back to `orchestrator` |
-| `worker-light`, `gatekeeper`, `gatekeeper-fallback`, `reviewer` | `[]` | Bounded <=10-file tasks and diff-scoped reviews run without sub-agent fan-out; Pi review seats enforce `--no-extensions -e src/pi/extension.ts` |
+| `worker-light`, `gatekeeper`, `gatekeeper-fallback`, `gatekeeper-light`, `reviewer` | `[]` | Bounded <=10-file tasks and diff-scoped reviews run without sub-agent fan-out; Pi review seats enforce `--no-extensions -e src/pi/extension.ts` |
 
 ### 4. Planning tiers and `advisor`-controlled `council` (`N = 0..3`)
 
@@ -115,8 +116,8 @@ Per-seat `fleet` grants (`SEAT_ACCESS` and `DEFAULT_SEATS_CONFIG`):
 
 ### 5. Seat-decoupled acceptance projection
 
-- `rh review collect` writes `Seat: <gatekeeper | reviewer>` from the terminal's `repo-harness.seat` label into `acceptance claim` and `acceptance record`. `gatekeeper` launches of `gatekeeper-fallback` carry `Seat: gatekeeper`.
-- Native `agy` runs on `gatekeeper` and on `gatekeeper-fallback` with the same read-only tools (`net`, `read`, `shell`), command rules and launch checks. `rh board review` binds the agy review session when the effective gatekeeper, primary or fallback, runs on `agy` ([#3782](https://github.com/aimpact-inc/repo-harness/issues/3782)). `planReview` applies the same model-family rule to it: a Gemini gatekeeper gives no different-family row for a Gemini writer. `reviewer` stays off `agy`.
+- `rh review collect` writes `Seat: <gatekeeper | reviewer>` from the terminal's `repo-harness.seat` label into `acceptance claim` and `acceptance record`. Both `gatekeeper-fallback` and `gatekeeper-light` use `Seat: gatekeeper` for the acceptance row.
+- Native `agy` runs on review seats with the same read-only tools (`net`, `read`, `shell`), command rules and launch checks. `rh board review` binds the agy review session when the selected review seat uses `agy`. `planReview` applies the same model-family rule to it: a Gemini gatekeeper gives no different-family row for a Gemini writer.
 - `BoardV1` removes `reviewer_family` and `collect.ts#reviewerFamily`; `reviewRecords` and `gatekeeperReviewEvidence` attribute rows by `Seat:` while `acceptance` continues to check `Model relation: different-family` from `modelFamily`.
 - `planReview` selects `gatekeeper` (`Sol`) for Medium PRs whenever `gatekeeperFamily !== writer_family` (covering `Opus`, `Neon`, and Flash writers) and selects `reviewer` (`Opus`) when `writer_family === 'openai'`. High PRs start `gatekeeper` (`Sol`) and `reviewer` (`Opus`) in parallel.
 - Review briefs enforce the `AGENTS.md` severity bar: only defects reachable in ordinary use or touching I1/I2/I3 are P0/P1; adversarial-only assumptions and unrequested defensive fallbacks are P3 notes.

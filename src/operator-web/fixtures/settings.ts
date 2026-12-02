@@ -90,6 +90,7 @@ function seatsRanges(enabled: readonly string[]) {
       'worker-light': { models: SEAT_RECOMMENDED_MODELS['worker-light'], fleet: ALLOWED_SEAT_FLEET_ROLES['worker-light'], tools: all },
       gatekeeper: { models: SEAT_RECOMMENDED_MODELS.gatekeeper, fleet: ALLOWED_SEAT_FLEET_ROLES.gatekeeper, tools: ['net', 'read', 'shell'] },
       'gatekeeper-fallback': { models: SEAT_RECOMMENDED_MODELS['gatekeeper-fallback'], fleet: ALLOWED_SEAT_FLEET_ROLES['gatekeeper-fallback'], tools: ['net', 'read', 'shell'] },
+      'gatekeeper-light': { models: SEAT_RECOMMENDED_MODELS['gatekeeper-light'], fleet: ALLOWED_SEAT_FLEET_ROLES['gatekeeper-light'], tools: ['net', 'read', 'shell'] },
       reviewer: { models: SEAT_RECOMMENDED_MODELS.reviewer, fleet: ALLOWED_SEAT_FLEET_ROLES.reviewer, tools: ['net', 'read', 'shell'] },
     },
     routing: { classes: ROUTING_CLASSES, worker_seats: WORKER_SEAT_IDS, frontend_seats: FRONTEND_SEAT_IDS },

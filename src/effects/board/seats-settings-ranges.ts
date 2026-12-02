@@ -1,6 +1,6 @@
 import { SEAT_RECOMMENDED_MODELS } from '../../core/board/recommended-models';
 import {
-  ALLOWED_SEAT_FLEET_ROLES, COUNCIL_TOOLS, ROUTING_KEYS, SEAT_IDS, SEAT_SCAFFOLD_SUB_AGENTS, SEAT_TOOLS,
+  ALLOWED_SEAT_FLEET_ROLES, COUNCIL_TOOLS, REVIEW_TOOLS, ROUTING_KEYS, SEAT_IDS, SEAT_SCAFFOLD_SUB_AGENTS, SEAT_TOOLS,
   type SeatId, type SeatRangeV1, type SeatRuntime, type SeatRuntimeRangeV1, type SeatsConfigV1, type SeatsRangesV1, type SeatTool,
 } from '../../core/board/seats-settings';
 
@@ -20,9 +20,10 @@ const SEAT_ACCESS: { readonly [seat in SeatId]: Omit<SeatRangeV1, 'models'> } = 
   'worker-neon': { fleet: ALLOWED_SEAT_FLEET_ROLES['worker-neon'], tools: SEAT_TOOLS },
   'worker-neon-deep': { fleet: ALLOWED_SEAT_FLEET_ROLES['worker-neon-deep'], tools: SEAT_TOOLS },
   'worker-light': { fleet: ALLOWED_SEAT_FLEET_ROLES['worker-light'], tools: SEAT_TOOLS },
-  gatekeeper: { fleet: ALLOWED_SEAT_FLEET_ROLES.gatekeeper, tools: ['net', 'read', 'shell'] },
-  'gatekeeper-fallback': { fleet: ALLOWED_SEAT_FLEET_ROLES['gatekeeper-fallback'], tools: ['net', 'read', 'shell'] },
-  reviewer: { fleet: ALLOWED_SEAT_FLEET_ROLES.reviewer, tools: ['net', 'read', 'shell'] },
+  gatekeeper: { fleet: ALLOWED_SEAT_FLEET_ROLES.gatekeeper, tools: REVIEW_TOOLS },
+  'gatekeeper-fallback': { fleet: ALLOWED_SEAT_FLEET_ROLES['gatekeeper-fallback'], tools: REVIEW_TOOLS },
+  'gatekeeper-light': { fleet: ALLOWED_SEAT_FLEET_ROLES['gatekeeper-light'], tools: REVIEW_TOOLS },
+  reviewer: { fleet: ALLOWED_SEAT_FLEET_ROLES.reviewer, tools: REVIEW_TOOLS },
 };
 export const SEAT_RANGES = Object.fromEntries(SEAT_IDS.map(id => [id, { models: SEAT_RECOMMENDED_MODELS[id], ...SEAT_ACCESS[id] }])) as SeatsRangesV1['seats'];
 

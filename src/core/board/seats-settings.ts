@@ -14,7 +14,7 @@ export type WorkerSeatId = typeof WORKER_SEAT_IDS[number];
 export const FRONTEND_SEAT_IDS = ['worker-opus', 'worker-neon'] as const;
 export const ROUTING_CLASSES = ['important_deep', 'important_fast', 'simple_deep', 'simple_fast', 'frontend'] as const;
 export type RoutingClass = typeof ROUTING_CLASSES[number];
-export const SEAT_IDS = ['orchestrator', 'advisor', 'council', ...WORKER_SEAT_IDS, 'gatekeeper', 'gatekeeper-fallback', 'reviewer'] as const;
+export const SEAT_IDS = ['orchestrator', 'advisor', 'council', ...WORKER_SEAT_IDS, 'gatekeeper', 'gatekeeper-fallback', 'gatekeeper-light', 'reviewer'] as const;
 export type SeatId = typeof SEAT_IDS[number];
 /** The gatekeeper-fallback seat launches only as the effective gatekeeper (#2253), under the gatekeeper label and brief. */
 export type LaunchSeatId = Exclude<SeatId, 'gatekeeper-fallback'>;
@@ -23,15 +23,12 @@ export const LAUNCH_SEAT_IDS = SEAT_IDS.filter((id): id is LaunchSeatId => id !=
 export type OptionalSeatId = 'worker-neon-deep' | 'worker-light' | 'gatekeeper-fallback' | 'council';
 export const isCouncilSeat = (id: SeatId): boolean => id === 'council';
 export const isOptionalSeat = (id: SeatId): id is OptionalSeatId => id === 'worker-neon-deep' || id === 'worker-light' || id === 'gatekeeper-fallback' || isCouncilSeat(id);
-export const isReviewSeat = (id: SeatId): boolean => id === 'gatekeeper' || id === 'gatekeeper-fallback' || id === 'reviewer';
+export const isReviewSeat = (id: SeatId): boolean => id === 'gatekeeper' || id === 'gatekeeper-fallback' || id === 'gatekeeper-light' || id === 'reviewer';
 export const isWorkerSeat = (seat: SeatId): seat is WorkerSeatId => WORKER_SEAT_IDS.includes(seat as WorkerSeatId);
 
 /** The runtimes that run in a Herdr pane. */
 export const SEAT_RUNTIMES = ['claude', 'codex', 'pi', 'agy'] as const;
 export type SeatRuntime = typeof SEAT_RUNTIMES[number];
-
-export const ALLOWED_AGY_SEAT_IDS = ['orchestrator', 'advisor', 'council', ...WORKER_SEAT_IDS, 'gatekeeper', 'gatekeeper-fallback'] as const satisfies readonly SeatId[];
-export const isAgyAllowedSeat = (id: SeatId): boolean => (ALLOWED_AGY_SEAT_IDS as readonly SeatId[]).includes(id);
 
 export const seatHostId = (runtime: SeatRuntime): string => runtime === 'agy' ? 'antigravity' : runtime;
 
@@ -208,6 +205,7 @@ export const ALLOWED_SEAT_FLEET_ROLES: Readonly<Record<SeatId, readonly SeatScaf
   'worker-light': EMPTY_FLEET,
   gatekeeper: EMPTY_FLEET,
   'gatekeeper-fallback': EMPTY_FLEET,
+  'gatekeeper-light': EMPTY_FLEET,
   reviewer: EMPTY_FLEET,
 });
 
@@ -217,7 +215,20 @@ const isRetiredFleetRole = (id: SeatId, role: unknown): boolean =>
   RETIRED_SEAT_FLEET_ROLES.some(retired => retired === role)
   || (role === 'harness-evaluator' && isWorkerSeat(id))
   || (!isReviewSeat(id) && typeof role === 'string' && isSeatScaffoldSubAgent(role) && !(ALLOWED_SEAT_FLEET_ROLES[id] as readonly string[]).includes(role));
-const REVIEW_TOOLS: readonly SeatTool[] = Object.freeze(['net', 'read', 'shell'] as const);
+export const REVIEW_TOOLS: readonly SeatTool[] = Object.freeze(['net', 'read', 'shell'] as const);
+export const MAGPIE_DEEPSEEK_FLASH_MODEL = 'magpie/group/deepseek-v4.1-flash';
+const GATEKEEPER_LIGHT_DEFAULT = Object.freeze({
+  runtime: 'pi', model: MAGPIE_DEEPSEEK_FLASH_MODEL, advisor_model: null, effort: 'high', tools: REVIEW_TOOLS, fleet: EMPTY_FLEET,
+} as const satisfies SeatConfigV1);
+
+/** The light seat is only used when selected for a launch. The shipped choice does not reserve a host. */
+export function seatRequiresEnabledHost(id: SeatId, seat: SeatConfigV1): boolean {
+  const starter = GATEKEEPER_LIGHT_DEFAULT;
+  return id !== 'gatekeeper-light' || seat.runtime !== starter.runtime || seat.model !== starter.model
+    || seat.effort !== starter.effort || seat.advisor_model !== null || seat.fleet.length !== 0
+    || seat.tools.length !== starter.tools.length || !starter.tools.every(tool => seat.tools.includes(tool));
+}
+
 export const COUNCIL_TOOLS: readonly SeatTool[] = Object.freeze(['net', 'read', 'shell'] as const);
 
 const COUNCIL_MODEL_ENTRIES = Object.freeze([
@@ -280,6 +291,7 @@ export function defaultSeatsConfig(preset: 'magpie' | 'native' = 'magpie'): Seat
       'worker-light': Object.freeze({ runtime: 'agy', model: AGY_HYDROGEN_HIGH_MODEL, advisor_model: null, effort: null, tools: AGY_WORKER_SEAT_TOOLS, fleet: EMPTY_FLEET }),
       gatekeeper: Object.freeze({ runtime: 'codex', model: 'gpt-6.2-sol', advisor_model: null, effort: 'high', tools: REVIEW_TOOLS, fleet: EMPTY_FLEET }),
       'gatekeeper-fallback': null,
+      'gatekeeper-light': GATEKEEPER_LIGHT_DEFAULT,
       reviewer: Object.freeze({ runtime: 'claude', model: 'opus', advisor_model: null, effort: 'high', tools: REVIEW_TOOLS, fleet: EMPTY_FLEET }),
       routing: DEFAULT_ROUTING,
     });
@@ -296,6 +308,7 @@ export function defaultSeatsConfig(preset: 'magpie' | 'native' = 'magpie'): Seat
     'worker-light': Object.freeze({ runtime: 'pi', model: WORKER_LIGHT_MODEL, advisor_model: null, effort: null, tools: WORKER_TOOLS, fleet: EMPTY_FLEET }),
     gatekeeper: Object.freeze({ runtime: 'pi', model: `${PI_CODEX_MODEL_PREFIX}gpt-6.2-sol`, advisor_model: null, effort: 'high', tools: REVIEW_TOOLS, fleet: EMPTY_FLEET }),
     'gatekeeper-fallback': null,
+    'gatekeeper-light': GATEKEEPER_LIGHT_DEFAULT,
     reviewer: Object.freeze({ runtime: 'claude', model: 'opus', advisor_model: null, effort: 'high', tools: REVIEW_TOOLS, fleet: EMPTY_FLEET }),
     routing: DEFAULT_ROUTING,
   });
@@ -394,7 +407,7 @@ class SeatsDecodeError extends Error {
   }
 }
 
-type AgySeatErrorCode = 'seat_runtime_not_allowed' | 'seat_model_invalid' | 'seat_effort_invalid' | 'seat_tool_not_allowed' | 'seat_fleet_not_allowed';
+type AgySeatErrorCode = 'seat_model_invalid' | 'seat_effort_invalid' | 'seat_tool_not_allowed' | 'seat_fleet_not_allowed';
 
 export class AgySeatSettingsError extends SeatsDecodeError {
   constructor(readonly code: AgySeatErrorCode, id: SeatId, field: string) {
@@ -403,7 +416,6 @@ export class AgySeatSettingsError extends SeatsDecodeError {
 }
 
 function checkAgySeat(id: SeatId, seat: SeatConfigV1): void {
-  if (!isAgyAllowedSeat(id)) throw new AgySeatSettingsError('seat_runtime_not_allowed', id, 'runtime');
   if (!seatModelShapeValid('agy', seat.model)) throw new AgySeatSettingsError('seat_model_invalid', id, 'model');
   if (isCouncilSeat(id) && !isCouncilModelEntry('agy', seat.model)) throw new AgySeatSettingsError('seat_model_invalid', id, 'model');
   if (!agyEffortValid(seat.model, seat.effort)) throw new AgySeatSettingsError('seat_effort_invalid', id, 'effort');
@@ -482,7 +494,6 @@ function decodeSeat(id: SeatId, value: unknown, code: string, fromSettingsReques
   const record = field(null, () => object(value, ['runtime', 'model', 'advisor_model', 'effort', 'tools', 'fleet'], code, ['runtime', 'model', 'effort', 'tools', 'fleet']));
   if (!SEAT_RUNTIMES.includes(record.runtime as SeatRuntime)) at('runtime');
   const runtime = record.runtime as SeatRuntime;
-  if (runtime === 'agy' && !isAgyAllowedSeat(id)) throw new AgySeatSettingsError('seat_runtime_not_allowed', id, 'runtime');
   const advisor = record.advisor_model === undefined ? null : field('advisor_model', () => nullableToken(record.advisor_model, code));
   if (advisor !== null && runtime !== 'agy' && (runtime !== 'claude' || !Object.hasOwn(MODEL_FAMILY_LABELS, advisor))) at('advisor_model');
   const tools = field('tools', () => ascending(record.tools, isTool, code));
@@ -594,7 +605,6 @@ function decodeSeatsRecord(record: Record<string, unknown>, code: string, fromSe
   if (routing !== undefined) {
     if (!fromSettingsRequest && routing.low_quota_explorer.model === null) invalid(code);
     if (ROUTING_CLASSES.some(task => routing[task].some(id => seats[id] === null))) invalid(code);
-    if (routing.frontend.some(id => seats[id] !== undefined && !isClaudeOrNeonSeat(seats[id]!))) invalid(code);
   }
   if (REQUIRED_SECTION_KEYS.some(key => !(key in record))) throw new SeatsConfigMigrationRequiredError();
   const piModels = 'pi_sub_agent_models' in record ? decodePiSubAgentModels(record.pi_sub_agent_models, code) : undefined;
@@ -691,7 +701,9 @@ export function decodeSeatsConfig(value: unknown): SeatsConfigV1 {
   const stored = object(value, LEGACY_SECTION_KEYS, code, ['orchestrator', 'advisor', 'worker']);
   mapLegacyAgySeats(stored, requireCurrentAgyRoute);
   const { record: legacyMigrated, migrated: hadLegacySeats } = migrateLegacySeatsRecord(stored, code);
-  const record = stripRetiredSeatFleetRoles(legacyMigrated);
+  const current = stripRetiredSeatFleetRoles(legacyMigrated);
+  // Stored sections may predate this seat. Supply the default in memory so a read never requires a file update.
+  const record: Record<string, unknown> = { 'gatekeeper-light': GATEKEEPER_LIGHT_DEFAULT, ...current };
   const routing = record.routing;
   if (typeof routing === 'object' && routing !== null && !Array.isArray(routing)) {
     if ('mode' in routing || 'hyper' in routing) throw new SeatsConfigMigrationRequiredError();
@@ -714,7 +726,7 @@ export function decodeSeatsConfig(value: unknown): SeatsConfigV1 {
     }
   }
   const seats = decodeSeatsRecord(record, code);
-  if (hadLegacySeats || record !== legacyMigrated) throw new SeatsConfigMigrationRequiredError();
+  if (hadLegacySeats || current !== legacyMigrated) throw new SeatsConfigMigrationRequiredError();
   return seats;
 }
 

@@ -147,10 +147,7 @@ export function agySeatCommandRules(seat: LaunchSeatId, config: SeatConfigV1): {
         command !== 'rh seats reset' && (!hasGh || !ADVISOR_GH_WRITE_COMMANDS.includes(command))),
     };
   }
-  if (seat === 'council' || seat === 'gatekeeper') {
-    return { allow: AGY_READONLY_COMMAND_PREFIXES, deny: [...AGY_READONLY_DENIED_COMMANDS, 'rh arch refactor decide'] };
-  }
-  throw new Error(`agy is not supported on seat ${seat}.`);
+  return { allow: AGY_READONLY_COMMAND_PREFIXES, deny: [...AGY_READONLY_DENIED_COMMANDS, 'rh arch refactor decide'] };
 }
 
 const AGY_OFF_GROUPS = (config: SeatConfigV1): SeatGroup[] =>

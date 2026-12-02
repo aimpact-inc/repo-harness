@@ -13,6 +13,7 @@ import {
   SEAT_IDS,
   SEAT_RUNTIMES,
   seatHostId,
+  seatRequiresEnabledHost,
 } from '../../core/board/seats-settings';
 import { SeatsConfigMigrationRequiredError } from '../../core/board/seats-settings-migration';
 import { isDocsHostRuntimeId } from '../../core/operator/docs-host-runtimes';
@@ -126,8 +127,9 @@ function checkSeatRuntimes(config: Record<string, unknown>, before: readonly str
     throw new AgentsConfigurationError('seats_config_invalid', effectiveSeatsInvalidMessage(error));
   }
   const affected = SEAT_IDS.flatMap(id => {
-    const runtimes = new Set([resolved.base_seats[id]?.runtime, resolved.seats[id]?.runtime]
-      .filter((runtime): runtime is typeof SEAT_RUNTIMES[number] => runtime !== undefined && disabled.includes(runtime)));
+    const runtimes = new Set([resolved.base_seats[id], resolved.seats[id]].flatMap(seat =>
+      seat !== null && disabled.includes(seat.runtime) && (resolved.overrides[id] !== undefined || seatRequiresEnabledHost(id, seat))
+        ? [seat.runtime] : []));
     return [...runtimes].map(runtime => `${id} (${runtime})`);
   });
   if (affected.length > 0) {

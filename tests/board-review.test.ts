@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { parseReviewPacket, planReview, reviewPacket, type ReviewDecisionV1, type ReviewSeat } from '../src/core/board/review';
 import { executeReview, matchingWorkerTerminals, withReviewLock, type ReviewPorts } from '../src/effects/board/review';
 import { AGY_REVIEW_LAUNCH_ENV, AGY_REVIEW_LAUNCH_LINE, AGY_REVIEW_PROMPT_OPTION } from '../src/effects/board/agy-review-session';
-import { effectiveGatekeeper, seatAccountQuotas } from '../src/core/board/seat-routing';
+import { effectiveGatekeeper, reviewSeatRoute, seatAccountQuotas } from '../src/core/board/seat-routing';
 import { HerdrCoreError, RH_LABEL, seatLoginShell, type HcTerminal, type HerdrAppTab, type HerdrSeatPlacement } from '../src/effects/terminal/herdr-core';
 import type { BoardPullRequestV1, BoardSeatTerminalReadV1, BoardV1 } from '../src/core/board/board';
 import type { BoardCommentPageV1, BoardCommentV1, BoardPullRequestReadV1 } from '../src/core/board/source';
@@ -184,7 +184,7 @@ function ports(overrides: Partial<ReviewPorts> = {}): ReviewPorts & { comments: 
   };
 }
 const high = plan([pr(1)]);
-const context = { repositoryId: '1', parent: 100, space: 's', dry_run: false, gatekeeper: GATEKEEPER };
+const context = { repositoryId: '1', parent: 100, space: 's', dry_run: false, gatekeeper: GATEKEEPER, reviewer: DEFAULT_SEATS_CONFIG.reviewer };
 
 test('each required seat opens its tab with its launch argv in the writer worktree, after its own marker; the launch gets the planned gatekeeper', async () => {
   const seats: string[] = [];
@@ -198,6 +198,20 @@ test('each required seat opens its tab with its launch argv in the writer worktr
   expect(p.comments[0]).toContain(`Subject: ${SHA}\nSeat: gatekeeper`);
   expect(p.comments[1]).toContain('Seat: reviewer');
   expect(p.tabs[1]).toMatchObject({ argv: ['reviewer'], folder: '/tmp/w', name: 'reviewer', space: 's' });
+});
+
+test('the light route starts the gatekeeper row on Pi DeepSeek Flash', async () => {
+  const seats = DEFAULT_SEATS_CONFIG;
+  const gatekeeper = reviewSeatRoute('gatekeeper-light', seats, seatAccountQuotas([], seats.routing));
+  const launch = async (seat: ReviewSeat, _labels: unknown, _cwd: string, route: SeatRouteV1) => {
+    expect(seat).toBe('gatekeeper');
+    expect(route).toMatchObject({ id: 'gatekeeper-light', seat: { model: 'magpie/group/deepseek-v4.1-flash', effort: 'high' } });
+    return { argv: ['pi'], tab: 'review', runtime: 'pi' as const };
+  };
+  const p = ports({ launch });
+  const decisions = plan([pr(1, { tier: 'medium', writer_family: 'openai' })], page(), [], gatekeeper);
+  expect(await executeReview(decisions, { ...context, gatekeeper }, p)).toMatchObject({ started: [{ pr: 1, seat: 'gatekeeper' }] });
+  expect(p.comments[0]).toContain('Seat: gatekeeper');
 });
 
 test('a signed-out reviewer leaves the whole High start decision without markers or tabs', async () => {
@@ -214,9 +228,8 @@ test('a signed-out reviewer leaves the whole High start decision without markers
   expect([p.comments, p.tabs]).toEqual([[], []]);
 });
 
-// Native gatekeeper launch (#3448, #3782).
-test('agy refuses a reviewer, or a gatekeeper whose planned route is not agy, before the marker or tab', async () => {
-  const expectedMessage = 'agy review launches require an effective gatekeeper seat on agy.';
+test('a review launch that unexpectedly returns agy stops before a marker or tab', async () => {
+  const expectedMessage = 'The review launch returned agy for a seat planned on another runtime.';
   const decisions = plan([pr(1, { second_review: 'pending' })]);
   for (const agySeat of ['gatekeeper', 'reviewer']) {
     const p = ports({ launch: async seat => ({ argv: [seat], tab: seat, runtime: seat === agySeat ? 'agy' : 'codex' }) });

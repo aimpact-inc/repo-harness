@@ -17,7 +17,7 @@ import {
 import { AGY_REVIEW_LAUNCH_ENV, AGY_REVIEW_LAUNCH_LINE, AGY_REVIEW_PROMPT_OPTION, prepareAgyReviewStartup, waitForAgyReviewBinding, type AgyReviewBinding } from './agy-review-session';
 import { acquireExclusiveDirectoryLock, ExclusiveLockContentionError } from '../locking/exclusive-directory-lock';
 import { repoHarnessHome } from '../repo-harness-home';
-import { effectiveGatekeeper, seatAccountQuotas } from '../../core/board/seat-routing';
+import { effectiveGatekeeper, reviewSeatRoute, seatAccountQuotas } from '../../core/board/seat-routing';
 import { readSeatsConfiguration } from './seats-configuration';
 import { readQuotaReport } from './quota';
 import { waitForPiSeatStartup, type PiSeatStartupOptions } from './pi-seat-startup';
@@ -39,6 +39,8 @@ export interface ReviewInput extends Pick<BoardCollectInput, 'repo_root' | 'pare
   readonly dry_run: boolean;
   /** Review this pull request only. */
   readonly pr?: number;
+  /** Select the light seat for the gatekeeper row. */
+  readonly gatekeeper_light?: boolean;
   /** Called at each start and refusal as it happens, so a caller keeps the completed ones when a later step throws. */
   readonly observe?: ReviewObserver;
 }
@@ -148,7 +150,7 @@ function agyBinding(header: string, ports: ReviewPorts): AgyReviewBinding & { re
  * without a second one of the other. A launch that may have created the tab keeps its marker and stops, because a retry could
  * start a second seat of that role for the head.
  */
-export async function executeReview(decisions: readonly ReviewDecisionV1[], context: { readonly repositoryId: string; readonly parent: number; readonly space: string; readonly dry_run: boolean; readonly gatekeeper: SeatRouteV1; readonly observe?: ReviewObserver }, ports: ReviewPorts): Promise<Omit<ReviewResultV1, 'decisions'>> {
+export async function executeReview(decisions: readonly ReviewDecisionV1[], context: { readonly repositoryId: string; readonly parent: number; readonly space: string; readonly dry_run: boolean; readonly gatekeeper: SeatRouteV1; readonly reviewer: SeatConfigV1; readonly observe?: ReviewObserver }, ports: ReviewPorts): Promise<Omit<ReviewResultV1, 'decisions'>> {
   const started: Array<ReviewResultV1['started'][number]> = [];
   const refused: Array<ReviewResultV1['refused'][number]> = [];
   if (context.dry_run) return { started, refused };
@@ -172,15 +174,14 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
     const labels = { repositoryId: context.repositoryId, pr: String(decision.pr), parent: String(context.parent) };
     for (const start of decision.seats) {
       const gatekeeper = context.gatekeeper;
-      // The planned route names the seat that launches, primary or fallback; an agy launch outside it gets no binding and refuses.
-      const native = start.seat === 'gatekeeper' && gatekeeper.id !== null && gatekeeper.seat.runtime === 'agy'
-        ? agyBinding(reviewPacketHeader(decision, start), ports)
-        : undefined;
+      const gatekeeperConfig = gatekeeper.id === null ? null : gatekeeper.seat;
+      const configured = start.seat === 'reviewer' ? context.reviewer : gatekeeperConfig;
+      const native = configured?.runtime === 'agy' ? agyBinding(reviewPacketHeader(decision, start), ports) : undefined;
       const launchLabels = native === undefined ? labels : { ...labels, agyReview: native };
       const { runtime, argv, tab } = await ports.launch(start.seat, launchLabels, worktree.path, gatekeeper);
       const packet = reviewPacket(decision, start, runtime);
       if (runtime === 'agy') {
-        if (native === undefined) throw new BoardCollectError('agy review launches require an effective gatekeeper seat on agy.');
+        if (native === undefined) throw new BoardCollectError('The review launch returned agy for a seat planned on another runtime.');
         const { launchId, startup } = native;
         const nativeArgv = ['/usr/bin/env', `${AGY_REVIEW_LAUNCH_ENV}=${launchId}`, ...argv, AGY_REVIEW_PROMPT_OPTION, packet + AGY_REVIEW_LAUNCH_LINE + launchId];
         launches.push({ start, runtime, argv: nativeArgv, baseTabName: tab, startup });
@@ -282,14 +283,16 @@ export async function runReview(input: ReviewInput): Promise<ReviewResultV1> {
     if (input.pr !== undefined && !board.pull_requests.some(pr => pr.number === input.pr)) throw new BoardCollectError(`#${input.pr} is not a pull request of #${input.parent}`);
     const open = board.pull_requests.filter(pr => (input.pr === undefined || pr.number === input.pr) && pr.state === 'open' && !pr.is_draft && pr.required_check.status === 'success' && pr.acceptance.status === 'not_accepted');
     const comments = new Map(open.map(pr => [pr.number, readComments(input, pr.number)]));
-    const { seats, overrides } = readSeatsConfiguration(process.env);
-    // The same projection that `seatLaunch` uses for `seats argv gatekeeper`, so the family check names the seat that launches.
-    const gatekeeper = effectiveGatekeeper(seats, seatAccountQuotas((await readQuotaReport(process.env, seats.routing.exhausted_at_or_above_used)).accounts, seats.routing), overrides);
+    const { seats, overrides, enabled_runtimes } = readSeatsConfiguration(process.env);
+    const quota = seatAccountQuotas((await readQuotaReport(process.env, seats.routing.exhausted_at_or_above_used)).accounts, seats.routing);
+    const gatekeeper = input.gatekeeper_light
+      ? reviewSeatRoute('gatekeeper-light', seats, quota, overrides, enabled_runtimes)
+      : effectiveGatekeeper(seats, quota, overrides);
     const decisions = planReview({ board, comments, gatekeeper, reviewer: seats.reviewer }).filter(decision => input.pr === undefined || decision.pr === input.pr);
     const terminalsRead = input.host.seatTerminals(repositoryId);
     const seatTerminals = terminalsRead.status === 'observed' ? terminalsRead.terminals : [];
     const closingIssues = new Map(board.pull_requests.map(pr => [pr.number, pr.closes]));
-    return { decisions, ...await executeReview(decisions, { repositoryId, parent: input.parent, space: input.space, dry_run: input.dry_run, gatekeeper, observe: input.observe }, {
+    return { decisions, ...await executeReview(decisions, { repositoryId, parent: input.parent, space: input.space, dry_run: input.dry_run, gatekeeper, reviewer: seats.reviewer, observe: input.observe }, {
       worktree: (ref, sha) => worktreeAt(input, ref, sha),
       comment: (pr, body) => runGhText(input, ['pr', 'comment', String(pr), '--body-file', '-'], body),
       listSpaceTabs: space => herdrAppSpaceTabs(space),

@@ -8,7 +8,7 @@ import {
   catalogModelIds,
   type AgentTargetOverride,
 } from './model-catalog';
-import { DEFAULT_SEATS_CONFIG, PI_CODEX_MODEL_PREFIX, RETIRED_SEAT_MODELS, SEAT_IDS, type SeatId, type SeatModelEntryV1 } from './seats-settings';
+import { DEFAULT_SEATS_CONFIG, PI_CODEX_MODEL_PREFIX, RETIRED_SEAT_MODELS, SEAT_IDS, isReviewSeat, type SeatId, type SeatModelEntryV1 } from './seats-settings';
 
 // Per-agent Codex target overrides — the only model/effort remaps in the fleet.
 // Every role carries an explicit target so Codex model/effort never drift with
@@ -31,14 +31,15 @@ const GLM_5_4 = catalogEntry('glm-5.4', 'magpie');
 const DEEPSEEK_FLASH = catalogEntry('deepseek-v4.1-flash', 'magpie');
 
 export function agySeatStarter(seat: SeatId): SeatModelEntryV1 {
-  if (seat === 'council') return AGY_COUNCIL_STARTER;
+  if (seat === 'council' || seat === 'gatekeeper') return AGY_COUNCIL_STARTER;
   if (seat === 'worker-neon-deep') return AGY_NEON_XHIGH_ENTRY;
-  if (seat === 'worker-light' || seat === 'gatekeeper-fallback') return AGY_HYDROGEN_ENTRY;
+  if (seat === 'worker-light' || isReviewSeat(seat)) return AGY_HYDROGEN_ENTRY;
   return AGY_ADVISOR_STARTER;
 }
 
 const WORKER = Object.freeze([
   OPUS,
+  catalogEntry('agy-opus', 'native'),
   ...AGY_NEON_VARIANTS,
   NEON,
   PI_SOL,
@@ -73,8 +74,9 @@ export const SEAT_RECOMMENDED_MODELS: Readonly<Record<SeatId, readonly SeatModel
   'worker-neon': WORKER,
   'worker-neon-deep': WORKER,
   'worker-light': Object.freeze([...WORKER, GLM_5_4]),
-  gatekeeper: REVIEW,
+  gatekeeper: Object.freeze([...REVIEW, AGY_COUNCIL_STARTER]),
   'gatekeeper-fallback': REVIEW,
+  'gatekeeper-light': REVIEW,
   reviewer: Object.freeze([...REVIEW, GLM_5_4]),
 });
 

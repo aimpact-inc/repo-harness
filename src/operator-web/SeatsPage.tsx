@@ -5,7 +5,7 @@ import { SEAT_OVERRIDE_INSTRUCTION_MAX_LENGTH, type SeatRouteOverrideV1 } from '
 import { effectiveSeatConfig, seatAccount, seatAccountQuotas, seatOnCredits } from '../core/board/seat-routing';
 import { EXHAUSTED_AT_OR_ABOVE_USED_RANGE } from '../core/board/quota';
 import { agySeatLimits, buildSeatLaunch, type SeatLimitLevel } from '../core/board/seat-launch';
-import { CODEX_CREDIT_MODES, MODEL_FAMILY_LABELS, PI_SUB_AGENT_DEFAULTS, SEAT_IDS, SEAT_SCAFFOLD_SUB_AGENTS, SEAT_TOOLS, decodeSeatsSettingsRequest, isAgyAllowedSeat, isClaudeOrNeonSeat, isCouncilSeat, isOptionalSeat, isRetiredSeatModel, isReviewSeat, isSeatScaffoldSubAgent, neonDeepSeatStarter, piSubAgentModel, retiredSeatModelField, seatHostId, type OptionalSeatId, type RoutingClass, type SeatConfigV1, type SeatId, type SeatRuntime, type SeatsConfigV1, type SeatsSettingsV1 } from '../core/board/seats-settings';
+import { CODEX_CREDIT_MODES, MODEL_FAMILY_LABELS, PI_SUB_AGENT_DEFAULTS, SEAT_IDS, SEAT_SCAFFOLD_SUB_AGENTS, SEAT_TOOLS, decodeSeatsSettingsRequest, isClaudeOrNeonSeat, isCouncilSeat, isOptionalSeat, isRetiredSeatModel, isReviewSeat, isSeatScaffoldSubAgent, neonDeepSeatStarter, piSubAgentModel, retiredSeatModelField, seatHostId, seatRequiresEnabledHost, type OptionalSeatId, type RoutingClass, type SeatConfigV1, type SeatId, type SeatRuntime, type SeatsConfigV1, type SeatsSettingsV1 } from '../core/board/seats-settings';
 import type { SetupSnapshotV2 } from '../core/setup/types';
 import { useModalFocus } from './Drawer';
 import type { OperatorTranslate } from './i18n';
@@ -215,7 +215,7 @@ function SeatCard({ seat, form, agents, settings, setup, quota, locked, overridd
   )) : null;
   const { ranges, defaults } = settings;
   const runtime = ranges.runtimes.find(entry => entry.id === draft.runtime)!;
-  const runtimeChoices = ranges.runtimes.filter(entry => entry.id !== 'agy' || isAgyAllowedSeat(seat));
+  const runtimeChoices = ranges.runtimes;
   const agy = draft.runtime === 'agy';
   const range = ranges.seats[seat];
   const recommended = seat !== 'worker' && defaults[seat]?.runtime === draft.runtime ? defaults[seat] : null;
@@ -376,8 +376,7 @@ function RouteRow({ task, draft, settings, locked, edit, t }: {
   const route = draft.routing[task];
   const { routing } = settings.ranges;
   const candidates = (task === 'frontend' ? routing.frontend_seats : routing.worker_seats).filter(id => {
-    const seat = draft[id];
-    return seat !== null && !route.includes(id) && (task !== 'frontend' || isClaudeOrNeonSeat(seat));
+    return draft[id] !== null && !route.includes(id);
   });
   const moved = (from: number, to: number) => route.map((id, index) => (index === from ? route[to]! : index === to ? route[from]! : id));
   return (
@@ -553,7 +552,7 @@ function SeatOverrideDialog({ seat, base, current, settings, expectedRevision, o
   useModalFocus({ dialogRef, closeRef, identity: `override:${seat}`, onClose: () => { if (!submitting) onClose(); } });
 
   const { ranges } = settings;
-  const runtimeChoices = ranges.runtimes.filter(entry => entry.id !== 'agy' || isAgyAllowedSeat(seat));
+  const runtimeChoices = ranges.runtimes;
   const suggested = ranges.seats[seat].models.filter(entry => entry.runtime === runtime).map(entry => entry.model);
   const trimmedModel = model.trim() === '' ? null : model.trim();
   const agyMenu = runtime === 'agy' ? agyEffortMenu(trimmedModel, ranges.agy_models) : null;
@@ -925,7 +924,8 @@ function SeatsBody({ form, overrides, agents, setup, quota, t }: {
   const changes = base !== null && draft !== null ? seatChanges(base, draft) : 0;
   const notEnabled = draft === null ? [] : SEAT_IDS.flatMap((id) => {
     const seat = draft[id];
-    return seat !== null && !settings.ranges.runtimes.find(entry => entry.id === seat.runtime)!.enabled ? [{ id, runtime: seat.runtime }] : [];
+    return seat !== null && seatRequiresEnabledHost(id, seat) && !settings.ranges.runtimes.find(entry => entry.id === seat.runtime)!.enabled
+      ? [{ id, runtime: seat.runtime }] : [];
   });
   const refused = draft === null ? null : sectionRefusal(settings.config.revision, draft);
   const retiredField = draft === null ? null : retiredSeatModelField(draft);

@@ -1,9 +1,10 @@
-import { AGY_HYDROGEN_HIGH_MODEL, AGY_NEON_XHIGH_MODEL, MODEL_FAMILY_LABELS, PI_CODEX_MODEL_PREFIX, PI_GEMINI_APP_MODEL_PREFIX, type SeatId, type SeatModelEntryV1, type SeatRuntime } from './seats-settings';
+import { AGY_HYDROGEN_HIGH_MODEL, AGY_NEON_XHIGH_MODEL, MAGPIE_DEEPSEEK_FLASH_MODEL, MODEL_FAMILY_LABELS, PI_CODEX_MODEL_PREFIX, PI_GEMINI_APP_MODEL_PREFIX, WORKER_SEAT_IDS, type SeatId, type SeatModelEntryV1, type SeatRuntime } from './seats-settings';
 import type { QuotaAccount } from './quota';
 import { PI_ANTIGRAVITY_ACP_MODELS, PI_ANTIGRAVITY_ACP_PREFIX } from './antigravity-acp-models';
 
 export const LOGICAL_MODEL_IDS = [
   'opus',
+  'agy-opus',
   'fable',
   'haiku',
   'carbon',
@@ -35,6 +36,7 @@ export type LogicalModelPlane =
   | 'worker-light'
   | 'gatekeeper'
   | 'gatekeeper-fallback'
+  | 'gatekeeper-light'
   | 'reviewer'
   | 'explorer'
   | 'deep-reasoner'
@@ -70,6 +72,14 @@ export const MODEL_CATALOG: Readonly<Record<LogicalModelId, LogicalModelEntry>> 
     native: route('claude', 'opus', 'high'),
     planes: ['orchestrator', 'worker-opus', 'reviewer'],
   }),
+  'agy-opus': defineModel({
+    id: 'agy-opus',
+    family: 'anthropic',
+    account: 'agy_other',
+    magpie: null,
+    native: route('agy', 'claude-opus-5-5-high', null),
+    planes: WORKER_SEAT_IDS,
+  }),
   fable: defineModel({
     id: 'fable',
     family: 'anthropic',
@@ -92,7 +102,7 @@ export const MODEL_CATALOG: Readonly<Record<LogicalModelId, LogicalModelEntry>> 
     account: 'agy_gemini',
     magpie: route('pi', PI_ANTIGRAVITY_ACP_MODELS.carbon, 'high'),
     native: route('agy', 'gemini-4-carbon-high', null),
-    planes: ['council', 'advisor'],
+    planes: ['council', 'advisor', 'gatekeeper'],
   }),
   neon: defineModel({
     id: 'neon',
@@ -154,9 +164,9 @@ export const MODEL_CATALOG: Readonly<Record<LogicalModelId, LogicalModelEntry>> 
     id: 'deepseek-v4.1-flash',
     family: 'deepseek',
     account: 'flash_api',
-    magpie: route('pi', 'magpie/group/deepseek-v4.1-flash', null),
+    magpie: route('pi', MAGPIE_DEEPSEEK_FLASH_MODEL, null),
     native: null,
-    planes: ['worker-light', 'gatekeeper-fallback'],
+    planes: ['worker-light', 'gatekeeper-fallback', 'gatekeeper-light'],
   }),
 });
 

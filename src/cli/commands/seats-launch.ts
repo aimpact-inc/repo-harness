@@ -8,8 +8,8 @@ import {
   isCouncilSeat,
   isReviewSeat,
   isWorkerSeat,
+  seatHostId,
   unavailablePiSeat,
-  type LaunchSeatId,
   type SeatConfigV1,
   type SeatId,
 } from '../../core/board/seats-settings';
@@ -26,7 +26,7 @@ import { CouncilConsultError } from '../../core/board/planner-consult';
 import { piSeatStartupFailedMessage } from '../../core/board/pi-seat-startup';
 import { seatModelBlock, seatPoolHint, seatRuntimeBlock } from '../../core/board/seat-pool';
 import { waitForPiSeatStartup, type PiSeatStartupOptions } from '../../effects/board/pi-seat-startup';
-import { collectSeatPoolProbes, magpieExtensionInstalled, SeatsConfigurationError } from '../../effects/board/seats-configuration';
+import { collectSeatPoolProbes, enabledRuntimesOf, magpieExtensionInstalled, SeatsConfigurationError } from '../../effects/board/seats-configuration';
 import { AntigravityHooksPathError } from '../../effects/host-config/gate';
 import { SeatsCommandError, checkOwnerException, panePrefix, seatId, seatLabels, selfLabelingArgv, type SeatLabelInput } from './seats-labels';
 import { checkAgyLaunchTarget, checkAgySeatConfig, checkedAgyRuntime, configuredSeats, installedPiExtension, plannedGatekeeper, quotaCheckedSeat } from './seats-runtime';
@@ -50,7 +50,7 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
     readonly configuredOverride?: SeatConfigV1; readonly providerUnavailable: (message: string) => Error;
   }): Promise<{
   readonly launch: SeatLaunchResult; readonly agentArgv: readonly string[];
-  readonly effective: SeatConfigV1; readonly effectiveId: LaunchSeatId | 'gatekeeper-fallback'; readonly modeKnown: boolean;
+  readonly effective: SeatConfigV1; readonly effectiveId: SeatId; readonly modeKnown: boolean;
 }> {
   const id = seatId(seat);
   const { config, seats, overrides } = configuredSeats(env);
@@ -64,8 +64,11 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
   }
   const labelSet = seatLabels(id, labels);
   const plannedSeat = id === 'gatekeeper' && planned !== undefined ? plannedGatekeeper(planned) : null;
-  const runtimeSeat: SeatId = plannedSeat?.id === 'gatekeeper-fallback' ? plannedSeat.id : id;
+  const runtimeSeat = plannedSeat?.id ?? id;
   const initialCandidate = plannedSeat?.seat ?? configured;
+  if (runtimeSeat === 'gatekeeper-light' && initialCandidate.runtime !== 'agy' && !enabledRuntimesOf(config).includes(seatHostId(initialCandidate.runtime))) {
+    throw new SeatsConfigurationError('seat_runtime_not_enabled', `Enable ${initialCandidate.runtime} in Hosts before launching gatekeeper-light.`);
+  }
   let agyProbe: ReturnType<typeof checkedAgyRuntime> | undefined;
   if (initialCandidate.runtime === 'agy') {
     if (prepareFleet) agyProbe = checkedAgyRuntime(runtimeSeat, config, initialCandidate, env);

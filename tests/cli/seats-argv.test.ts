@@ -448,11 +448,9 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
     }
   })());
 
-  test.each(["missing", "unsupported", "signed out", "unknown", "model absent", "effort mismatch", "outside opt-in", "guard absent", "guard force_ask", "host disabled", "reviewer"])("agy refuses %s before any agent projection or tab", (branch) => withAgySeat(f => {
+  test.each(["missing", "unsupported", "signed out", "unknown", "model absent", "effort mismatch", "outside opt-in", "guard absent", "guard force_ask", "host disabled"])("agy refuses %s before any agent projection or tab", (branch) => withAgySeat(f => {
     let cwd = f.cwd;
-    let seat = "advisor";
     let error: string;
-    const extraArgs: string[] = [];
     switch (branch) {
       case "missing": rmSync(f.agy); error = "seat_runtime_missing"; break;
       case "unsupported": f.catalog([], "1.4.9"); error = "seat_runtime_unsupported"; break;
@@ -478,11 +476,8 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
         error = "antigravity_guard_unready";
         break;
       case "host disabled": f.configure(AGY_ADVISOR, false); error = "seat_runtime_not_enabled"; break;
-      default: seat = "reviewer"; extraArgs.push("--pr", "3377"); f.configure(AGY_ADVISOR, true, { reviewer: AGY_ADVISOR }); error = "seat_runtime_not_allowed"; break;
     }
-    const args = [...agyTabArgs(cwd), ...extraArgs];
-    args[1] = seat;
-    const result = f.run(args);
+    const result = f.run(agyTabArgs(cwd));
     expect([result.status, result.stdout, JSON.parse(result.stderr).error]).toEqual([1, "", error]);
     expect(result.stderr).not.toContain("private");
     expect(existsSync(join(f.home, ".gemini", "config", "agents"))).toBe(false);
@@ -567,6 +562,23 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
       expect(argv).not.toContain("/credits");
     }
   }));
+
+  test.each([
+    ['worker', 'claude-opus-5-5-high', AGY_WORKER.tools],
+    ['worker', 'gemini-4-neon-high', AGY_WORKER.tools],
+    ['worker', 'gemini-4-neon-xhigh', AGY_WORKER.tools],
+    ['gatekeeper', 'gemini-4-carbon-high', AGY_FALLBACK.tools],
+    ['reviewer', 'gemini-4-hydrogen-high', AGY_FALLBACK.tools],
+  ] as const)('launches %s on agy with %s', (seat, model, tools) => withAgySeat(f => {
+    f.configure(AGY_ADVISOR, true, { [seat]: { ...AGY_WORKER, model, tools } });
+    f.catalog([model]);
+    const labels = isReviewSeat(seat) ? ['--pr', '42'] : [];
+    const result = f.run(['argv', seat, ...labels, '--json']);
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({ runtime: 'agy', argv: expect.arrayContaining([
+      f.agy, '--model', model, `REPO_HARNESS_SEAT_TOOLS=${tools.join(',')}`,
+    ]) });
+  })());
 
   test('worker-neon-deep launches the native Neon xhigh preset', withAgySeat(f => {
     f.configure(AGY_ADVISOR, true, { 'worker-neon-deep': NATIVE_SEATS_PRESET['worker-neon-deep'] });
@@ -1324,6 +1336,23 @@ describe("rh seats argv", () => {
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
+  });
+
+  test.each(['defaults', 'stored section'] as const)('gatekeeper-light builds the default Pi review argv from %s', source => {
+    const { 'gatekeeper-light': light, ...existing } = DEFAULT_SEATS_CONFIG;
+    expect(light).toMatchObject({ runtime: 'pi', model: 'magpie/group/deepseek-v4.1-flash', effort: 'high', tools: ['net', 'read', 'shell'], fleet: [] });
+    withHome(undefined, home => {
+      const path = join(home, '.repo-harness', 'config.json');
+      mkdirSync(dirname(path), { recursive: true });
+      const bytes = JSON.stringify({ agents: { enabled: ['pi'], uses: { docs: [], review: [] }, default_docs: null }, ...(source === 'stored section' ? { seats: existing } : {}) });
+      writeFileSync(path, bytes);
+      const result = argv(home, 'gatekeeper-light', '--pr', '42', '--json');
+      expect(result.status, result.stderr).toBe(0);
+      const launch = JSON.parse(result.stdout);
+      expect(launch).toMatchObject({ seat: 'gatekeeper-light', runtime: 'pi' });
+      expect(bare(launch.argv).slice(0, 9)).toEqual(['pi', '--provider', 'magpie', '--model', 'group/deepseek-v4.1-flash', '--thinking', 'high', '--exclude-tools', 'edit,write']);
+      expect(readFileSync(path, 'utf8')).toBe(bytes);
+    });
   });
 
   test("an old seats section fails closed with the update action", () => {

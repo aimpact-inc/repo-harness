@@ -816,7 +816,7 @@ test('collect refuses malformed, unbound and unsafe agy transcripts before publi
     { label: 'retired receipt protocol', contents: agyLine('PLANNER_RESPONSE', receiptBlock(publishReceipt({ reviewer: AGY_REVIEWER, protocol: 1 }))), message: 'protocol must be 3' },
     { label: 'other harness', contents: agyLine('PLANNER_RESPONSE', receiptBlock(publishReceipt())), message: 'must name reviewer.harness agy' },
     { label: 'other subject', contents: agyLine('PLANNER_RESPONSE', receiptBlock(publishReceipt({ reviewer: AGY_REVIEWER, subject_sha: 'b'.repeat(40) }))), message: 'not the packet head' },
-    { label: 'other seat', seat: 'reviewer', message: 'no complete agy gatekeeper launch packet' },
+    { label: 'other seat', seat: 'reviewer', message: 'no complete agy review launch packet' },
     { label: 'other repository', repository: '987', message: 'belongs to a different repository' },
     { label: 'earlier head', head: 'b'.repeat(40), code: 'review_subject_stale', message: 'the agy launch packet is for' },
     { label: 'credential path', path: 'token', message: 'must name a native transcript' },
@@ -1034,7 +1034,7 @@ test('collect skips a RECEIPT-JSON marker inside a string and takes the last rec
 test('collect writes Seat: gatekeeper or Seat: reviewer into acceptance claim and record, mapping gatekeeper-fallback to gatekeeper and refusing non-review seats', async () => {
   const posted = (fixture: ReturnType<typeof seatFixture>) =>
     fixture.gh.inputs().filter((entry) => entry.input !== '').map((entry) => JSON.parse(entry.input).body as string);
-  for (const [seatLabel, expectedSeat] of [['gatekeeper', 'gatekeeper'], ['gatekeeper-fallback', 'gatekeeper'], ['reviewer', 'reviewer']] as const) {
+  for (const [seatLabel, expectedSeat] of [['gatekeeper', 'gatekeeper'], ['gatekeeper-fallback', 'gatekeeper'], ['gatekeeper-light', 'gatekeeper'], ['reviewer', 'reviewer']] as const) {
     const fixture = seatFixture([receiptBlock(publishReceipt())], { seat: seatLabel });
     const result = await runCollect(fixture, undefined, seatLabel);
     expect(result.status, result.stderr).toBe(0);
