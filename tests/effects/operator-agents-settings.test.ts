@@ -665,7 +665,7 @@ describe('seat settings contract without transport', () => {
     cleanups.push(() => rmSync(home, { recursive: true, force: true }));
     mkdirSync(join(home, '.repo-harness'));
     writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({ agents: PANE_AGENTS, seats: { ...PI_ACP_SEATS, worker } }));
-    const env = { HOME: home }, before = (await readSeatsSettings(env)), route = seatsSettingsWriteRoute(env);
+    const env = { HOME: home }, before = decodeSeatsSettings(await readSeatsSettings(env)), route = seatsSettingsWriteRoute(env);
     const addedModels = ['magpie/opencode-go/deepseek-v4.1-flash', 'magpie/group/deepseek-v4.1-flash', 'magpie/zcode/GLM-5.3', 'magpie/zcode/GLM-5.3-Flash'];
     // The seat ranges recommend models in the owner's order. Other valid Pi ids still save.
     const opus = { runtime: 'claude', model: 'opus' } as const;
@@ -685,6 +685,7 @@ describe('seat settings contract without transport', () => {
       { runtime: 'pi', model: 'zai/glm-5.3-flash' }, { runtime: 'pi', model: 'magpie/group/deepseek-v4.1-flash' },
       ...['low', 'medium', 'high', 'xhigh'].map(effort => ({ runtime: 'agy' as const, model: `gemini-4-hydrogen-${effort}` })),
       { runtime: 'pi', model: 'antigravity-acp/gemini-4-hydrogen' },
+      ...(id === 'worker' || id === 'worker-deep' ? [{ runtime: 'codex' as const, model: 'gpt-6.2-astra', effort: 'medium' }] : []),
       ...(id === 'worker-light' ? [{ runtime: 'pi' as const, model: 'magpie/zcode/GLM-5.4' }] : []),
     ]);
     const { revision, ...section } = before.config;
@@ -709,18 +710,20 @@ describe('seat settings contract without transport', () => {
   });
 
   test.each([
-    ['advisor', 'pi', 'antigravity-acp/gemini-4-carbon', ['pi', '--provider', 'antigravity-acp', '--model', 'gemini-4-carbon', '--thinking', 'high']],
-    ['advisor', 'pi', 'antigravity-acp/gemini-4-neon', ['pi', '--provider', 'antigravity-acp', '--model', 'gemini-4-neon', '--thinking', 'high']],
-    ['advisor', 'pi', 'magpie/codex/gpt-6.2-sol', ['pi', '--provider', 'magpie', '--model', 'codex/gpt-6.2-sol', '--thinking', 'high']],
-    ['council', 'pi', 'magpie/codex/gpt-6.2-astra', ['pi', '--provider', 'magpie', '--model', 'codex/gpt-6.2-astra', '--thinking', 'high']],
-    ['advisor', 'codex', 'gpt-6.2-sol', ['codex', '-m', 'gpt-6.2-sol', '-c', 'model_reasoning_effort="high"']],
-    ['council', 'codex', 'gpt-6.2-astra', ['codex', '-m', 'gpt-6.2-astra', '-c', 'model_reasoning_effort="high"']],
-  ] as const)('saves a %s on %s/%s and builds its launch argv', async (seatId, runtime, model, expectedArgv) => {
+    ['advisor', 'pi', 'antigravity-acp/gemini-4-carbon', 'high', ['pi', '--provider', 'antigravity-acp', '--model', 'gemini-4-carbon', '--thinking', 'high']],
+    ['advisor', 'pi', 'antigravity-acp/gemini-4-neon', 'high', ['pi', '--provider', 'antigravity-acp', '--model', 'gemini-4-neon', '--thinking', 'high']],
+    ['advisor', 'pi', 'magpie/codex/gpt-6.2-sol', 'high', ['pi', '--provider', 'magpie', '--model', 'codex/gpt-6.2-sol', '--thinking', 'high']],
+    ['council', 'pi', 'magpie/codex/gpt-6.2-astra', 'high', ['pi', '--provider', 'magpie', '--model', 'codex/gpt-6.2-astra', '--thinking', 'high']],
+    ['advisor', 'codex', 'gpt-6.2-sol', 'high', ['codex', '-m', 'gpt-6.2-sol', '-c', 'model_reasoning_effort="high"']],
+    ['council', 'codex', 'gpt-6.2-astra', 'high', ['codex', '-m', 'gpt-6.2-astra', '-c', 'model_reasoning_effort="high"']],
+    ['worker', 'codex', 'gpt-6.2-astra', 'medium', ['codex', '-m', 'gpt-6.2-astra', '-c', 'model_reasoning_effort="medium"']],
+    ['worker-deep', 'codex', 'gpt-6.2-astra', 'medium', ['codex', '-m', 'gpt-6.2-astra', '-c', 'model_reasoning_effort="medium"']],
+  ] as const)('saves a %s on %s/%s at %s and builds its launch argv', async (seatId, runtime, model, effort, expectedArgv) => {
     const seatConfig = {
-      ...(seatId === 'council' ? PI_ACP_SEATS.gatekeeper : PI_ACP_SEATS.advisor),
+      ...(PI_ACP_SEATS[seatId] ?? PI_ACP_SEATS.gatekeeper),
       runtime,
       model,
-      effort: 'high',
+      effort,
       fleet: [],
     };
     const home = mkdtempSync(join(tmpdir(), 'seats-model-launch-'));
@@ -736,15 +739,23 @@ describe('seat settings contract without transport', () => {
     const storedConfig = (await readSeatsSettings(env)).config;
     const stored = storedConfig[seatId]!;
     expect(storedConfig['gatekeeper-fallback']?.model).toBe('gpt-6-astra');
-    expect(stored).toMatchObject({ runtime, model, effort: 'high', fleet: [] });
+    expect(stored).toMatchObject({ runtime, model, effort, fleet: [] });
     const launch = buildSeatLaunch(seatId, stored, 'seats', []);
     expect(launch.runtime).toBe(runtime);
     const start = launch.argv.indexOf(runtime);
     expect(launch.argv.slice(start, start + expectedArgv.length)).toEqual([...expectedArgv]);
-    for (const [badRuntime, badModel] of [['pi', 'magpie/codex/gpt-6.2-astra'], ['codex', 'gpt-6.2-astra']] as const) {
-      expect(() => route.decode({ expected_revision: storedConfig.revision, seats: { ...section, advisor: { ...PI_ACP_SEATS.advisor, runtime: badRuntime, model: badModel, effort: 'high', fleet: [] } } }, []))
-        .toThrow('seats_settings_request_invalid: seats.advisor.model');
-    }
+  });
+
+  test.each([
+    ['advisor', 'pi', 'magpie/codex/gpt-6.2-astra'],
+    ['advisor', 'codex', 'gpt-6.2-astra'],
+    ['worker', 'pi', 'magpie/codex/gpt-6.2-astra'],
+    ['worker-deep', 'pi', 'magpie/codex/gpt-6.2-astra'],
+  ] as const)('refuses a %s on %s/%s at save', (seat, runtime, model) => {
+    const config = { ...PI_ACP_SEATS[seat], runtime, model, effort: 'medium', fleet: [] };
+    const route = seatsSettingsWriteRoute();
+    expect(() => route.decode({ expected_revision: 'absent', seats: { ...PI_ACP_SEATS, [seat]: config } }, []))
+      .toThrow(`seats_settings_request_invalid: seats.${seat}.model`);
   });
 
   test('saves both scaffold roles for a Neon advisor and persists independent Pi role model overrides', async () => {
@@ -810,6 +821,9 @@ describe('seat settings contract without transport', () => {
     cleanups.push(() => rmSync(home, { recursive: true, force: true }));
     const settings = (await readSeatsSettings({ HOME: home }));
     expect(Object.keys(settings.defaults)).toEqual([...SEAT_IDS, 'routing']);
+    for (const advisor of [settings.defaults.advisor, NATIVE_SEATS_PRESET.advisor]) {
+      expect(advisor).toMatchObject({ runtime: 'agy', model: 'gemini-4-neon-xhigh', effort: null });
+    }
     expect(settings.ranges.routing).toEqual({ classes: ROUTING_CLASSES, worker_seats: ['worker', 'worker-deep', 'worker-opus', 'worker-neon', 'worker-neon-deep', 'worker-light'],
       frontend_seats: ['worker-opus', 'worker-neon'] });
     for (const id of ['gatekeeper', 'gatekeeper-fallback', 'gatekeeper-light', 'reviewer'] as const) expect(settings.ranges.seats[id]).toEqual({ tools: ['net', 'read', 'shell'], fleet: [],

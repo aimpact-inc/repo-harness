@@ -41,7 +41,7 @@ State at `main@8d7017ea6682ca840a84163f1d96c75675c80b54` exhibits seven structur
 | `carbon` | `google` | `antigravity_acp` (Pi), `agy_gemini` (native) | `pi` / `antigravity-acp/gemini-4-carbon` | `agy` / `gemini-4-carbon-high` | `council` and `advisor` |
 | `neon` | `google` | `antigravity_acp` (Pi), `agy_gemini` (native) | `pi` / `antigravity-acp/gemini-4-neon` | `agy` / `gemini-4-neon-high` | `advisor`, `worker-neon` (high), `worker-neon-deep` (xhigh) |
 | `hydrogen` | `google` | `antigravity_acp` (Pi), `agy_gemini` (native) | `pi` / `antigravity-acp/gemini-4-hydrogen` | `agy` / `gemini-4-hydrogen` | Pre-paved `agy` light worker & explorer |
-| `astra` | `openai` | `chatgpt` | `pi` / `magpie/codex/gpt-6.2-astra` | `codex` / `gpt-6.2-astra` (via host `-o` write) | **`council` only** (banned from coding, review, sub-agents) |
+| `astra` | `openai` | `chatgpt` | `pi` / `magpie/codex/gpt-6.2-astra` | `codex` / `gpt-6.2-astra` (via host `-o` write) | `council` on Pi or native Codex. `worker` and `worker-deep` on native Codex only. |
 | `sol` | `openai` | `chatgpt` | `pi` / `magpie/codex/gpt-6.2-sol` | `codex` / `gpt-6.2-sol` | `worker-deep`, `gatekeeper`, `deep-reasoner`, `harness-evaluator` |
 | `terra` | `openai` | `chatgpt` | `pi` / `magpie/codex/gpt-6.1-terra` | `codex` / `gpt-6.1-terra` | `worker` (native `codex` kept for `touches:credentials` fast tasks) |
 | `luna` | `openai` | `chatgpt` | `pi` / `magpie/codex/gpt-6-luna` | `codex` / `gpt-6-luna` | Codex `explorer` sub-agent |
@@ -60,13 +60,13 @@ State at `main@8d7017ea6682ca840a84163f1d96c75675c80b54` exhibits seven structur
 | Plane | Seat ID | Magpie-First preset | Native-First preset | Role boundary |
 |---|---|---|---|---|
 | Control | `orchestrator` | `claude` / `opus` (`high`) | `claude` / `opus` (`high`) | Coordinator and integrator; owns L1 plans, plan publication, and merges |
-| Control | `advisor` | `agy` / `gemini-4-neon-high` (Pi fallback: `pi` / `antigravity-acp/gemini-4-neon`, `xhigh`) | `agy` / `gemini-4-neon-high` (or `claude/opus`) | Owner interface, pre-dispatch triage and bundling, L2 plans, `council` (`N=0..3`), 2 h audit |
+| Control | `advisor` | `agy` / `gemini-4-neon-xhigh` (Pi fallback: `pi` / `antigravity-acp/gemini-4-neon`, `xhigh`) | `agy` / `gemini-4-neon-xhigh` (or `claude/opus`) | Owner interface, pre-dispatch triage and bundling, L2 plans, `council` (`N=0..3`), 2 h audit |
 | Council | `council` | `{claude:fable, agy:gemini-4-carbon-high, codex:gpt-6.2-astra}` (set `seats.council.runtime` to `pi` for ACP Carbon and Magpie Astra) | `{claude:fable, agy:gemini-4-carbon-high, codex:gpt-6.2-astra}` | Read-only L3 competing proposals under `/tmp/rh-council/<repo>/issue-<n>-<member>.md` |
 | Execution (Tier S) | `worker-opus` | `claude` / `opus` (`high`) | `claude` / `opus` (`high`) | UI/UX #1 (`frontend`), cross-module contracts #1 (`important_deep`), `touches:credentials` #1 |
 | Execution (Tier S) | `worker-neon` | `agy` / `gemini-4-neon-high` (Pi fallback: `pi` / `antigravity-acp/gemini-4-neon`, `high`) | `agy` / `gemini-4-neon-high` (when enabled) | `frontend` and `important_fast` |
 | Execution (Tier S) | `worker-neon-deep` | `agy` / `gemini-4-neon-xhigh` (Pi fallback: `pi` / `antigravity-acp/gemini-4-neon`, `xhigh`) | `agy` / `gemini-4-neon-xhigh` (when enabled) | `important_deep` and `simple_deep` |
-| Execution (Tier A) | `worker-deep` | `pi` / `magpie/codex/gpt-6.2-sol` (`high`) | `codex` / `gpt-6.2-sol` (`high`) | GPT workhorse for boundary-locked backend, CLI, and state-machine work |
-| Execution (Tier B) | `worker` | `pi` / `magpie/codex/gpt-6.1-terra` (`high`) | `codex` / `gpt-6.1-terra` (`high`) | Fast GPT execution (`important_fast` #3, `simple_fast` fallback) |
+| Execution (Tier A) | `worker-deep` | `pi` / `magpie/codex/gpt-6.2-sol` (`high`) | `codex` / `gpt-6.2-sol` (`high`) | GPT workhorse for boundary-locked backend, CLI, and state-machine work. Settings also offers native Codex `gpt-6.2-astra` (`medium`). |
+| Execution (Tier B) | `worker` | `pi` / `magpie/codex/gpt-6.1-terra` (`high`) | `codex` / `gpt-6.1-terra` (`high`) | Fast GPT execution (`important_fast` #3, `simple_fast` fallback). Settings also offers native Codex `gpt-6.2-astra` (`medium`). |
 | Execution (Tier B) | `worker-light` | `pi` / `zai/glm-5.3-flash` (also `deepseek-v4.1-flash` and `glm-5.4`) | `agy` / `gemini-4-hydrogen` (or `null`) | Fast bounded execution (`simple_fast` #1, <=10 files, non-credential) |
 | Acceptance | `gatekeeper` | `pi` / `magpie/codex/gpt-6.2-sol` (`high`) | `codex` / `gpt-6.2-sol` (`high`) (or `agy` / `gemini-4-neon-xhigh`) | Default Medium acceptor for non-OpenAI writers; High parallel acceptor #1 |
 | Acceptance | `gatekeeper-fallback` | `pi` / `zai/glm-5.3-flash` | `null` (or `agy` / `gemini-4-hydrogen`) | Replaces `gatekeeper` only while `chatgpt` is exhausted |
@@ -134,6 +134,6 @@ Per-seat `fleet` grants (`SEAT_ACCESS` and `DEFAULT_SEATS_CONFIG`):
 - Environments with Magpie run GPT (`Sol`/`Terra`/`Astra`) and Gemini (`Neon`/`Carbon`) through `pi` with unified hooks, prompt caching, and direct worktree git operations, while environments without Magpie run native `claude`, `codex`, and pre-paved `agy` (`gemini-4-hydrogen` included) from the same logical catalog.
 - Claude Max quota is preserved for `orchestrator` (`Opus`), `worker-opus` (UI/UX #1 and core contracts), `reviewer` (`Opus`), and `council` (`Fable`); routine non-OpenAI Medium reviews spend zero Claude tokens.
 - Review routes use no Antigravity models. Native Antigravity accounts report `unknown` (in-app only) and apply no third-party usage polling or saving floor ([#3702](https://github.com/aimpact-inc/repo-harness/issues/3702)).
-- `gpt-6.2-astra` spend drops to zero outside explicit `advisor`-triggered L3 `council` runs.
+- `gpt-6.2-astra` spend is limited to explicit L3 `council` runs and backend workers configured to use native Codex Astra.
 - Stored `~/.repo-harness/config.json#seats` sections require a one-shot `rh update` migration (`SeatsConfigMigrationRequiredError`) to rename `planner` → `council`, `worker-important` → `worker-opus`, `worker-important-fast` → `worker-neon`, retire `gatekeeper-deep`, and remove retired routing keys (`codex_hyper_at_or_above_remaining`, `agy_saving_below_remaining`). The migration adds a missing `worker-neon-deep` key with a null value and preserves the saved routes. Use Settings > Seats to enable the seat and add it to a saved route.
 - Rollback before code slices land: `git revert` of the ADR commit. Each implementation slice (#3343 children) carries its own `git revert <squash-commit>` rollback.

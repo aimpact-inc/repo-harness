@@ -295,8 +295,9 @@ export function agyEffortMenu(model: string | null, agyModels: SeatsSettingsV1['
   return listed.efforts === null ? null : listed.efforts.filter(effort => agyEffortValid(model, effort));
 }
 
-/** An agy seat keeps its explicit effort across a model change only when the new model's menu offers it. */
-export function setSeatModel(draft: SeatsConfigV1, seat: SeatId, model: string | null, agyModels: SeatsSettingsV1['ranges']['agy_models']): SeatsConfigV1 {
+/** Apply the selected model's recommended effort. For agy, otherwise keep an explicit effort only if the new model offers it. */
+export function setSeatModel(draft: SeatsConfigV1, seat: SeatId, model: string | null, agyModels: SeatsSettingsV1['ranges']['agy_models'], recommendedEffort?: string): SeatsConfigV1 {
+  if (recommendedEffort !== undefined) return patch(draft, seat, { model, effort: recommendedEffort });
   const current = draft[seat]!;
   if (current.runtime !== 'agy' || current.effort === null || current.model === model) return patch(draft, seat, { model });
   return patch(draft, seat, { model, effort: agyEffortMenu(model, agyModels)?.includes(current.effort) ? current.effort : null });

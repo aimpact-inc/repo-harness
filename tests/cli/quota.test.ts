@@ -279,7 +279,9 @@ describe('seat quota routing', () => {
     expect(seatAccount({ runtime: 'pi', model: 'antigravity-acp/gemini-4-hydrogen' })).toBe('antigravity_acp');
     expect(SHIPPED_MODEL_IDS.has('gemini-4-hydrogen-high')).toBe(true);
     expect(SHIPPED_MODEL_IDS.has('antigravity-acp/gemini-4-hydrogen')).toBe(true);
-    expect(isCatalogModelPermittedOnSeat('worker', catalogEntry('astra', 'native'))).toBe(false);
+    expect(isCatalogModelPermittedOnSeat('worker', catalogEntry('astra', 'native'))).toBe(true);
+    expect(isCatalogModelPermittedOnSeat('worker-deep', catalogEntry('astra', 'native'))).toBe(true);
+    expect(isCatalogModelPermittedOnSeat('worker', catalogEntry('astra', 'magpie'))).toBe(false);
     expect(isCatalogModelPermittedOnSeat('council', catalogEntry('astra', 'native'))).toBe(true);
     expect(isCatalogModelPermittedOnSeat('council', catalogEntry('fable', 'native'))).toBe(true);
     expect(isCatalogModelPermittedOnSeat('council', catalogEntry('carbon', 'magpie'))).toBe(true);
@@ -871,6 +873,7 @@ ${agyCatalogScript(catalogs[branch], branch === 'unsupported' ? '1.4.9' : undefi
       ['zai/glm-5.3-flash', 'not_installed'], ['magpie/group/deepseek-v4.1-flash', 'not_installed'],
       ...['low', 'medium', 'high', 'xhigh'].map(effort => [`gemini-4-hydrogen-${effort}`, 'not_installed']),
       ['antigravity-acp/gemini-4-hydrogen', 'not_installed'],
+      ['gpt-6.2-astra', 'not_listed'],
     ]);
     expect(row.configured).toEqual({ field: 'seats.worker.model', table_entry: false, in_pool: false, reason: 'outside_recommendations' });
     const calls = readFileSync(f.env.SEAT_POOL_LOG, 'utf8').trim().split('\n').map(line => JSON.parse(line));

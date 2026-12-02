@@ -840,7 +840,7 @@ try {
     writeFileSync(join(f.home, ".repo-harness", "config.json"), JSON.stringify({
       agents: { enabled: ["antigravity", "claude", "codex", "pi"], uses: { docs: [], review: [] }, default_docs: null },
     }));
-    for (const [seat, model] of [["advisor", "gemini-4-neon-high"], ["worker-neon", "gemini-4-neon-high"], ["worker-neon-deep", "gemini-4-neon-xhigh"]] as const) {
+    for (const [seat, model] of [["advisor", "gemini-4-neon-xhigh"], ["worker-neon", "gemini-4-neon-high"], ["worker-neon-deep", "gemini-4-neon-xhigh"]] as const) {
       const res = f.run(["argv", seat, "--json"]);
       expect(res.status, res.stderr).toBe(0);
       const parsed = JSON.parse(res.stdout);
@@ -932,6 +932,7 @@ try {
   test("stored main@76675c2 Native preset with read-only agy workers lets unrelated seats render argv while failing closed on read-only agy worker launch", withAgySeat(f => {
     const legacyNativeSeats = {
       ...NATIVE_SEATS_PRESET,
+      advisor: AGY_ADVISOR,
       "worker-neon": { ...NATIVE_SEATS_PRESET["worker-neon"], tools: ["net", "read", "shell"] as const },
       "worker-light": { ...NATIVE_SEATS_PRESET["worker-light"]!, tools: ["net", "read", "shell"] as const },
     };
@@ -946,7 +947,10 @@ try {
 
     const adv = f.run(["argv", "advisor", "--json"]);
     expect(adv.status, adv.stderr).toBe(0);
-    expect(JSON.parse(adv.stdout).runtime).toBe("agy");
+    const launch = JSON.parse(adv.stdout);
+    expect(launch.runtime).toBe("agy");
+    const modelFlag = launch.argv.indexOf("--model");
+    expect(launch.argv.slice(modelFlag, modelFlag + 2)).toEqual(["--model", AGY_ADVISOR.model]);
 
     for (const workerSeat of ["worker-neon", "worker-light"] as const) {
       const refused = f.run(["argv", workerSeat, "--json"]);
