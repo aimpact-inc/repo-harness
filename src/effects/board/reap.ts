@@ -413,7 +413,7 @@ export async function runBoardReap(input: BoardReapInput): Promise<BoardReapResu
       }));
     }
   }
-  const capacity = readBoardWorkerCapacity(input.repo_root, repositoryId, input.host.seatTerminals);
+  const capacity = readBoardWorkerCapacity(input.repo_root, repositoryId, input.host.seatTerminals, env);
   return Object.freeze({
     kind: BOARD_REAP_KIND,
     repository_id: repositoryId,

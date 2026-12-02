@@ -183,21 +183,25 @@ export function advisorTimerTicker(input: {
       const { state } = loaded.read;
       const nowMs = now.getTime();
       const enabled = isAutopilotEnabled(state);
-      let dueAtMs = nextAdvisorTickAtMs(state, lastSentAtMs);
-      if (!enabled) {
-        previousBusy = null;
+      const regularDueAtMs = nextAdvisorTickAtMs(state, lastSentAtMs);
+      let earlyDueAtMs: number | null = null;
+      if (!enabled || nowMs >= regularDueAtMs) {
+        if (!enabled) previousBusy = null;
         earlyTickAtMs = null;
-      } else if (nowMs < dueAtMs) {
-        dueAtMs = observeEarlyTick(state, nowMs) ?? dueAtMs;
+      } else {
+        earlyDueAtMs = observeEarlyTick(state, nowMs);
       }
-      const schedule = checkAdvisorTimerSchedule(state, nowMs, deferred, dueAtMs, lastSentAtMs);
+      const dueAtMs = earlyDueAtMs ?? regularDueAtMs;
+      const tickKind = earlyDueAtMs === null ? 'regular' : 'early';
+      const schedule = checkAdvisorTimerSchedule(state, nowMs, deferred, dueAtMs, lastSentAtMs, tickKind);
       if (!schedule.ready) {
         if (schedule.clearDeferred) deferred = null;
         return schedule.result;
       }
       const { scheduleKey, cadenceMs } = schedule;
       deferred = null;
-      const deferMs = Math.min(AUTOPILOT_BUSY_RETRY_MS, cadenceMs);
+      const retryLimitMs = tickKind === 'early' ? regularDueAtMs - nowMs : Infinity;
+      const deferMs = Math.min(AUTOPILOT_BUSY_RETRY_MS, cadenceMs, retryLimitMs);
 
       const parents = readAdvisorParentsAuthority(input.ports.readParents);
       if (parents.status === 'unavailable') {
@@ -230,7 +234,13 @@ export function advisorTimerTicker(input: {
       }
 
       const terminals = readTerminals();
-      if (enabled && terminals.status === 'observed') previousBusy = busyRepositoryWorkerCount(terminals.terminals);
+      if (enabled && terminals.status === 'observed') {
+        previousBusy = busyRepositoryWorkerCount(terminals.terminals);
+        if (tickKind === 'early' && previousBusy >= state.target_parallel_workers) {
+          earlyTickAtMs = null;
+          return { outcome: 'skipped', terminal: null, reason: 'not_due', detail: null, next_due_ms: regularDueAtMs - nowMs };
+        }
+      }
       const plan = planAdvisorTimerTick({
         state,
         repository_id: input.repository_id,
@@ -243,7 +253,7 @@ export function advisorTimerTicker(input: {
         due_at_ms: dueAtMs,
       });
       if (plan.action === 'skip') {
-        const retryMs = plan.next_due_ms ?? deferMs;
+        const retryMs = Math.min(plan.next_due_ms ?? deferMs, retryLimitMs);
         deferred = { scheduleKey, retryAtMs: nowMs + retryMs };
         return { outcome: 'skipped', terminal: plan.terminal, reason: plan.reason, detail: plan.detail, next_due_ms: retryMs };
       }

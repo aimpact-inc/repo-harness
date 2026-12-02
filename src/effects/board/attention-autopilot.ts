@@ -1,7 +1,9 @@
 import { readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import type { AdvisorTimerHostPortsV1 } from '../../core/board/attention-delivery';
 import {
   ADVISOR_PLAN_DIRECTORY,
+  AUTOPILOT_STATE_RELATIVE_PATH,
   AutopilotError,
   advisorTickCadenceMinutes,
   isAutopilotEnabled,
@@ -16,7 +18,9 @@ import { accountExhaustedResetAt, decodeQuotaReport, type QuotaReport } from '..
 import type { SeatOverridesV1 } from '../../core/board/seat-overrides';
 import { effectiveSeatConfig, seatAccount, seatAccountQuotas, seatOnCredits } from '../../core/board/seat-routing';
 import type { SeatId, SeatsConfigV1 } from '../../core/board/seats-settings';
-import { readAutopilotState, type AutopilotStateReadV1 } from './autopilot-store';
+import { resolveGitCommonDirectory } from '../git/common-directory';
+import { configuredGitBinary, withoutRepositorySelectingGitEnv } from '../git/runner';
+import { readAutopilotStateAtPath, type AutopilotStateReadV1 } from './autopilot-store';
 
 export interface AttentionSeatConfiguration {
   readonly seats: SeatsConfigV1;
@@ -115,10 +119,11 @@ export function checkAdvisorTimerSchedule(
   deferred: { readonly scheduleKey: string; readonly retryAtMs: number } | null,
   dueAtMs: number,
   lastSentAtMs: number | null,
+  tickKind: 'early' | 'regular',
 ): { readonly ready: true; readonly scheduleKey: string; readonly cadenceMs: number }
   | { readonly ready: false; readonly clearDeferred: boolean; readonly result: AdvisorTimerTickResultV1 } {
   const cadenceMs = advisorTickCadenceMinutes(state) * 60_000;
-  const scheduleKey = `${isAutopilotEnabled(state)}:${cadenceMs}:${state.last_advisor_tick_at ?? ''}:${lastSentAtMs ?? ''}`;
+  const scheduleKey = `${tickKind}:${isAutopilotEnabled(state)}:${cadenceMs}:${state.last_advisor_tick_at ?? ''}:${lastSentAtMs ?? ''}`;
   if (deferred !== null && deferred.scheduleKey === scheduleKey && nowMs < deferred.retryAtMs) {
     return {
       ready: false,
@@ -141,13 +146,23 @@ export function readBoardWorkerCapacity(
   repoRoot: string,
   repositoryId: string,
   readTerminals: BoardHostPortsV1['seatTerminals'],
+  env: NodeJS.ProcessEnv = process.env,
 ): BoardWorkerCapacityV1 | undefined {
-  const loaded = readAutopilotTickState(() => readAutopilotState(repoRoot));
-  if (!loaded.ok || !isAutopilotEnabled(loaded.read.state)) return undefined;
+  let state: AutopilotStateV1;
+  try {
+    const gitEnv = withoutRepositorySelectingGitEnv(env);
+    const commonDir = resolveGitCommonDirectory(repoRoot, configuredGitBinary(gitEnv), undefined, gitEnv);
+    state = readAutopilotStateAtPath(join(commonDir, AUTOPILOT_STATE_RELATIVE_PATH)).state;
+  } catch (error) {
+    // Capacity is optional after cleanup. State decode errors and filesystem failures omit it.
+    if (error instanceof AutopilotError || (error instanceof Error && 'code' in error)) return undefined;
+    throw error;
+  }
+  if (!isAutopilotEnabled(state)) return undefined;
   const read = readTerminals(repositoryId);
   if (read.status === 'unavailable') return undefined;
   const busy = busyRepositoryWorkerCount(read.terminals);
-  const target = loaded.read.state.target_parallel_workers;
+  const target = state.target_parallel_workers;
   if (busy >= target) return undefined;
   return { busy, target, free_slots: target - busy, latest_advisor_plan: latestAdvisorPlan(repositoryId) };
 }
