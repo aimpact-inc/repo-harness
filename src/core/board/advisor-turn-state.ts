@@ -29,24 +29,29 @@ export interface AdvisorResetActiveInput {
 }
 
 /**
- * Bound `advisor_in_reset` so a stale or below-threshold open request never stalls `advisor-timer` (#3794).
- * Only an open request with `transcriptBytes >= SEAT_RESET_TRANSCRIPT_BYTES` (32 MiB) for the live seat transcript
- * blocks, and an unclaimed request expires once `nowMs - requestedAtMs > SEAT_RESET_UNCLAIMED_TTL_MS` (20 minutes)
- * unless its `claim-<ts>.active` lock holds a live owner PID.
+ * Bound `advisor_in_reset` so a stale or below-threshold unclaimed request never stalls `advisor-timer` (#3794, #3814).
+ * An open request with no live-session transcript mismatch blocks while a live `claim-<ts>.active` owner holds the
+ * reset lock (including on-demand `seats handoff` resets below 32 MiB).
+ * An unclaimed open request blocks only when `transcriptBytes >= SEAT_RESET_TRANSCRIPT_BYTES` (32 MiB),
+ * `requestTranscriptPath` is recorded and matches `sessionTranscriptPath` (when present), and
+ * `nowMs - requestedAtMs <= SEAT_RESET_UNCLAIMED_TTL_MS` (20 minutes).
  */
 export function isAdvisorResetActive(input: AdvisorResetActiveInput): boolean {
   if (input.requestState !== 'open') return false;
+  if (
+    input.requestTranscriptPath !== null
+    && input.sessionTranscriptPath !== null
+    && input.sessionTranscriptPath !== input.requestTranscriptPath
+  ) {
+    return false;
+  }
+  if (input.hasLiveClaimLock) return true;
   if (input.transcriptBytes === null || !Number.isFinite(input.transcriptBytes) || input.transcriptBytes < SEAT_RESET_TRANSCRIPT_BYTES) {
     return false;
   }
   if (input.requestTranscriptPath === null) return false;
-  if (input.sessionTranscriptPath !== null && input.sessionTranscriptPath !== input.requestTranscriptPath) {
+  if (!Number.isFinite(input.requestedAtMs) || input.nowMs - input.requestedAtMs > SEAT_RESET_UNCLAIMED_TTL_MS) {
     return false;
-  }
-  if (!input.hasLiveClaimLock) {
-    if (!Number.isFinite(input.requestedAtMs) || input.nowMs - input.requestedAtMs > SEAT_RESET_UNCLAIMED_TTL_MS) {
-      return false;
-    }
   }
   return true;
 }

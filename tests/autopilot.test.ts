@@ -1907,7 +1907,7 @@ test('advisor_in_reset enforces 32 MiB transcript threshold, session transcript 
     effort: null,
   }, new Date(baseMs - 60_000));
 
-  // 1. Open request below 32 MiB decodes transcriptBytes/transcriptPath and never blocks advisor-timer.
+  // 1. Open request below 32 MiB blocks only while a live claim lock is held; unclaimed never blocks advisor-timer.
   writeSeatResetRequest(identity, new Date(baseMs), {
     host: 'antigravity',
     transcriptPath: liveTranscript,
@@ -1919,6 +1919,14 @@ test('advisor_in_reset enforces 32 MiB transcript threshold, session transcript 
     transcriptPath: liveTranscript,
     transcriptBytes: SEAT_RESET_TRANSCRIPT_BYTES - 1,
   });
+  expect(isAdvisorSeatInReset(repoId, baseMs + 60_000)).toBe(false);
+  const manualLockPath = `${seatResetClaimPath(identity, new Date(baseMs).toISOString())}.active`;
+  const manualLock = acquireExclusiveDirectoryLock(realpathSync('/tmp'), relative('/tmp', manualLockPath));
+  try {
+    expect(isAdvisorSeatInReset(repoId, baseMs + 60_000)).toBe(true);
+  } finally {
+    manualLock.release();
+  }
   expect(isAdvisorSeatInReset(repoId, baseMs + 60_000)).toBe(false);
 
   // Verify advisorTimerTicker delivers normally when a stale < 32 MiB request.json sits on disk.
@@ -1982,6 +1990,33 @@ test('advisor_in_reset enforces 32 MiB transcript threshold, session transcript 
     hasLiveClaimLock: false,
     nowMs: requestedAt.getTime() + 1_000,
   })).toBe(false);
+});
+
+test('isAdvisorResetActive honors claimed manual handoffs below 32 MiB while enforcing open state and transcript match (#3814)', () => {
+  const requestedAtMs = Date.parse('2026-12-02T10:00:00.000Z');
+  const base = {
+    requestState: 'open' as const,
+    requestedAtMs,
+    transcriptBytes: SEAT_RESET_TRANSCRIPT_BYTES - 1,
+    requestTranscriptPath: '/tmp/live.jsonl',
+    sessionTranscriptPath: '/tmp/live.jsonl',
+    hasLiveClaimLock: true,
+    nowMs: requestedAtMs + 60_000,
+  };
+
+  // (a) Open claimed manual handoff below 32 MiB (or with null transcriptBytes) blocks when transcripts match or session transcript is null.
+  expect(isAdvisorResetActive(base)).toBe(true);
+  expect(isAdvisorResetActive({ ...base, transcriptBytes: null })).toBe(true);
+  expect(isAdvisorResetActive({ ...base, sessionTranscriptPath: null })).toBe(true);
+  expect(isAdvisorResetActive({ ...base, transcriptBytes: null, sessionTranscriptPath: null })).toBe(true);
+
+  // (b) Non-open request state or mismatched live session transcript stays inactive even with a live claim lock.
+  expect(isAdvisorResetActive({ ...base, requestState: 'released' })).toBe(false);
+  expect(isAdvisorResetActive({ ...base, requestState: 'closed' })).toBe(false);
+  expect(isAdvisorResetActive({ ...base, sessionTranscriptPath: '/tmp/other.jsonl' })).toBe(false);
+
+  // (c) Unclaimed request below 32 MiB still returns false.
+  expect(isAdvisorResetActive({ ...base, hasLiveClaimLock: false })).toBe(false);
 });
 
 test('advisor timer escalates [rh-attention] P1 advisor-stall once after 2 consecutive busy/reset skips and resets on recovery (#3794)', async () => {

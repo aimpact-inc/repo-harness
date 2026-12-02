@@ -21,7 +21,7 @@ import { collectPullRequestMergeReadiness } from '../src/effects/publication/mer
 import { collectBoard, collectBoardThrough, GH_MAX_BUFFER_BYTES, readGhJson, readParent, readLocalRepositoryId, readLocalRepositoryIdAsync, seatScreenHash, seatTerminalsWithBranches, type BoardCollectInput } from '../src/effects/board/collect';
 import { createKeyedSources, KEYED_SOURCE_MAX_AGE_MS } from '../src/effects/board/keyed-sources';
 import { runBoardMerge } from '../src/effects/board/merge';
-import { autopilotParkRequirement, boardMergeDecisions, isAutopilotParkReleased, mergeHoldNeedsFullThread, prMergeNotes, readMergeHold, renderMergeHoldComment, renderMergeHoldReleaseComment } from '../src/core/board/merge';
+import { autopilotParkRequirement, autopilotParkRequirements, boardMergeDecisions, isAutopilotParkReleased, mergeHoldNeedsFullThread, prMergeNotes, readMergeHold, renderMergeHoldComment, renderMergeHoldReleaseComment } from '../src/core/board/merge';
 import { AUTOPILOT_LOCAL_AUTHORITY } from '../src/core/board/autopilot';
 import { startAutopilot } from '../src/effects/board/autopilot-store';
 import { runBoardCloseout, stopCodegraphServers } from '../src/effects/board/closeout';
@@ -1042,6 +1042,14 @@ test('auto-pilot does not owner-park non-I1/I2 review-high-list paths while pres
     } }, { ...AUTOPILOT_ON, owners: results => { results.push({ path, matched: false, ambiguous: false, owningCapabilityId: null }); } }));
     expect(board.pull_requests.find(pr => pr.number === 1491)).toMatchObject({ tier: expectedTier, acceptance: { status: 'accepted', via: 'record' } });
     expect(boardMergeDecisions(board).find(entry => entry.pr === 1491)).toEqual({ pr: 1491, eligible: true });
+  }
+});
+
+test('auto-pilot requires high_security_uncertain parking for I2 worktree removal helpers (#3813)', () => {
+  for (const path of ['scripts/ship-worktrees.sh', 'scripts/worktree-merge-lib.sh']) {
+    expect(autopilotParkRequirements([path], false)).toEqual([
+      { category: 'high_security_uncertain', reason: `Decide the I1/I2 scope for ${path}.` },
+    ]);
   }
 });
 

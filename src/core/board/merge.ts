@@ -315,6 +315,7 @@ export const AUTOPILOT_OWNER_PARK_PATHS = Object.freeze({
   high_security_uncertain: Object.freeze([
     'src/core/security/**', 'src/effects/evidence/secret-env.ts', 'src/effects/host-config/gate.ts',
     'src/cli/installer/uninstall.ts', 'src/effects/operator/worktree-cleanup-removal.ts',
+    'scripts/ship-worktrees.sh', 'scripts/worktree-merge-lib.sh',
   ]),
   deployment_request: Object.freeze(['scripts/release-owner-steps.sh', 'deploy/sql/**']),
 } as const);
