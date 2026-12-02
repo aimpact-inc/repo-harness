@@ -1,4 +1,5 @@
 import { ISSUE_FLOW_WORKER_LIMIT, parentWorkerCounts } from './desk';
+import { readParkedItem } from './merge';
 import { PlanBlockError, decodePlanBlock, planOrderUnits, type PlanBlockV3 } from './plan-block';
 import { tierOf } from './review-rules';
 import { selectSeatRoute, type SeatAccountQuotas, type SeatModelCheck } from './seat-routing';
@@ -24,7 +25,7 @@ export class DispatchError extends Error {
   }
 }
 
-export type DispatchSkipReason = 'not_sub_issue' | 'closed' | 'held' | 'blocked' | 'claimed' | 'kind_label_invalid' | 'tier_invalid' | 'tier_mixed' | 'route_conflict' | 'no_route' | 'over_limit';
+export type DispatchSkipReason = 'not_sub_issue' | 'closed' | 'held' | 'parked' | 'blocked' | 'claimed' | 'kind_label_invalid' | 'tier_invalid' | 'tier_mixed' | 'route_conflict' | 'no_route' | 'over_limit';
 
 export type DispatchDecisionV1 =
   | { readonly issue: number; readonly action: 'dispatch'; readonly title: string; readonly route_class: RoutingClass; readonly credentials: boolean; readonly seat: SeatId; readonly route_line: string }
@@ -186,6 +187,8 @@ export function planDispatch(input: DispatchInputV1): DispatchPlanV1 {
       if (open.length > 0) return { number, failure: { reason: 'blocked', detail: `blocked by ${open.join(', ')}` } };
       const claim = claimHolder(issueClaim(issue.comments, number)) ?? (liveIssues.has(String(number)) ? 'a live worker seat carries the issue label' : null);
       if (claim !== null) return { number, failure: { reason: 'claimed', detail: claim } };
+      const park = readParkedItem('issue', number, issue.comments);
+      if (park !== null) return { number, failure: { reason: 'parked', detail: `[${park.category}] ${park.reason}` } };
       const kind = routeClass(issue.labels);
       if ('error' in kind) return { number, failure: { reason: 'kind_label_invalid', detail: kind.error } };
       return { number, issue, kind: kind.kind };

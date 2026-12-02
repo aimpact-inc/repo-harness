@@ -69,6 +69,16 @@ test('a ready issue dispatches to its route seat; every other state is skipped w
   expect(plan.decisions[0]).toMatchObject({ seat: 'worker-opus', route_class: 'important_deep' });
 });
 
+test('a typed park skips its unit and dispatch continues to the next ready unit', () => {
+  const park = comment('repo-harness merge hold\nCategory: deployment_request\nNon-blocking: true\nReason: Approve production deployment.');
+  const plan = planDispatch({
+    seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [],
+    parent: read([issue(1, withComments(park)), issue(3)], 4, [1, 3]),
+  });
+  expect(plan.decisions[0]).toEqual({ issue: 1, action: 'skip', reason: 'parked', detail: '[deployment_request] Approve production deployment.' });
+  expect(plan.units).toEqual([[3]]);
+});
+
 test('dispatch skips an exhausted Claude account from a stale capture until reset', () => {
   const now = Date.parse('2026-11-09T12:00:00Z');
   const reset = now + 2 * 3_600_000;

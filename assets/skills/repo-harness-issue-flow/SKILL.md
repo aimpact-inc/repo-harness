@@ -262,9 +262,9 @@ map ─▶ split ─▶ gap review ─▶ publish ─▶ dispatch ─▶ worker 
   (`high_security_uncertain`) and production release or deployment requests
   (`deployment_request`) ask the owner through
   `rh board post hold --target <item> --park <category> --reason "<decision>"`.
-  `rh board dispatch` does not skip a parked unit, so the orchestrator
-  does not dispatch a parked unit or its open `blocked-by` dependents. In
-  `merge_order`, a park blocks only its own item and its open `blocked-by`
-  or stacked-PR dependents. Soft target (auto-pilot on or off): keep about 5
-  busy writer seats and 5 CI runs active in parallel when disjoint ready
-  issues exist (within the 8 live-worker cap). Never create synthetic issues.
+  `rh board dispatch` skips a parked unit (`parked`) and its open
+  `blocked-by` dependents (`blocked`). In `merge_order`, a park blocks only
+  its own item and its open `blocked-by` or stacked-PR dependents. Soft
+  target (auto-pilot on or off): keep about 5 busy writer seats and 5 CI runs
+  active in parallel when disjoint ready issues exist (within the 8
+  live-worker cap). Never create synthetic issues.
