@@ -1,8 +1,9 @@
 import { execFile, spawnSync, type ExecFileException } from 'child_process';
 import { architecturePort, isArchitectureUnavailable, type ArchctxProviderOptions } from '../../core/architecture/contracts';
-import { linkedPullRequests, planFromComments, projectBoard, type BoardDailyRunInputV1, type BoardHostPortsV1,
+import { bodyLinks, linkedPullRequests, planFromComments, projectBoard, type BoardDailyRunInputV1, type BoardHostPortsV1,
   type BoardPathOwnerV1, type BoardPathOwnersV1, type BoardRequiredContextsV1, type BoardSeatTerminalInputV1, type BoardSeatTerminalReadV1, type BoardV1,
 } from '../../core/board/board';
+import { prAutopilotParkRequirements } from '../../core/board/board-projection';
 import { isAutopilotEnabled } from '../../core/board/autopilot';
 import { sha256Hex } from '../../core/evidence/sha256';
 import { mergeHoldNeedsFullThread } from '../../core/board/merge';
@@ -375,6 +376,22 @@ export function collectBoardThrough(input: BoardCollectInput, sources: KeyedSour
   const policy = defaultBranchPolicy(gh, repository, parent.repository.default_branch);
   const i3 = i3Paths(policy);
   const evidence = new Map(open.map(read => [read.number, tierEvidence(gh, repository, read, i3, autopilotEnabled)] as const));
+  if (autopilotEnabled) {
+    for (const read of open) {
+      const current = holdComments.get(read.number) ?? read.comments;
+      if (!current.truncated) continue;
+      if (prAutopilotParkRequirements(read, bodyLinks(repository, read.body), parent.sub_issues, evidence.get(read.number)?.rename_sources).length === 0) continue;
+      try {
+        holdComments.set(read.number, readIssueComments(input, repository, read.number));
+      } catch (error) {
+        if (!(error instanceof BoardCollectError || error instanceof BoardSourceError)) throw error;
+      }
+    }
+  }
+  const pullRequests = reads.map((read) => {
+    const full = read.state === 'open' ? holdComments.get(read.number) : undefined;
+    return full === undefined || full.truncated ? read : Object.freeze({ ...read, comments: full });
+  });
   const seats = execution(input.host, String(input.parent), parent.repository.database_id, new Set(parent.sub_issues.map(issue => String(issue.number))),
     new Set(linked.map(read => String(read.number))), observedAt, seatTerminalsWithBranches, seatScreenHash);
   return projectBoard({
@@ -385,7 +402,7 @@ export function collectBoardThrough(input: BoardCollectInput, sources: KeyedSour
     hold_comments: holdComments,
     ...(externalBlockers.length === 0 ? {} : { autopilot_external_blockers: externalBlockers }),
     review_evidence: { i3_paths: i3, pull_requests: evidence },
-    pull_requests: reads,
+    pull_requests: pullRequests,
     readiness,
     required_contexts: new Map([...new Set(linked.map(read => read.base_ref))].map(base => [base, requiredContexts(input, repository, base)] as const)),
     path_owners: pathOwners(input, linked),

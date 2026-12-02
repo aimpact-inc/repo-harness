@@ -3,7 +3,6 @@ import { fromMarkdown } from 'mdast-util-from-markdown';
 import { isRecord } from '../evidence/is-record';
 import { isAutopilotParkCategory, type AutopilotParkCategory, type AutopilotParkedItemV1 } from './autopilot';
 import type { BoardPullRequestV1, BoardRequiredCheckV1, BoardV1 } from './board';
-import { pathHighHits } from './hazards';
 import { commentHoldRefusal, mergeOrderRefusal, prHoldThreads } from './merge-order';
 import { planOrderUnits } from './plan-block';
 import { field, newestProtocolComment, protocolComments, type BoardCommentPageV1, type BoardIssueDependencyV1 } from './source';
@@ -29,8 +28,30 @@ export interface MergeHoldCommentFieldsV1 {
 
 /** The fields of one `merge hold released` comment. `rh board post release` renders them. */
 export interface MergeHoldReleaseCommentFieldsV1 {
+  /** Optional park category cleared by this release; must be paired with `subject`. */
+  readonly category?: AutopilotParkCategory | null;
+  /** Optional 40-hex PR head SHA bound to this park release; must be paired with `category`. */
+  readonly subject?: string | null;
   /** The release decision, and who made it. */
   readonly reason: string;
+}
+
+export interface ParsedMergeHoldReleaseV1 {
+  readonly category: AutopilotParkCategory | null;
+  readonly subject: string | null;
+  readonly reason: string;
+}
+
+const FULL_SHA = /^[0-9a-f]{40}$/iu;
+const normalizeFullSha = (value: string | null): string | null =>
+  (value !== null && FULL_SHA.test(value.trim()) ? value.trim().toLowerCase() : null);
+
+function uniqueField(lines: readonly string[], name: string): { readonly present: boolean; readonly value: string | null } {
+  const matches = lines.filter(line => line.startsWith(`${name}:`));
+  if (matches.length === 0) return { present: false, value: null };
+  if (matches.length > 1 || !matches[0]!.startsWith(`${name}: `)) return { present: true, value: null };
+  const trimmed = matches[0]!.slice(name.length + 2).trim();
+  return { present: true, value: trimmed === '' ? null : trimmed };
 }
 
 /** One `merge hold` comment: the header, optional `Issues:`, optional park lines, then the reason. */
@@ -45,7 +66,25 @@ export function renderMergeHoldComment(fields: MergeHoldCommentFieldsV1): string
 
 /** One `merge hold released` comment. It ends every older hold on the same thread that it is strictly newer than. */
 export function renderMergeHoldReleaseComment(fields: MergeHoldReleaseCommentFieldsV1): string {
-  return [MERGE_HOLD_RELEASED_HEADER, `Reason: ${fields.reason}`].join('\n');
+  return [
+    MERGE_HOLD_RELEASED_HEADER,
+    ...(fields.category != null ? [`Category: ${fields.category}`] : []),
+    ...(fields.subject != null ? [`Subject: ${fields.subject.toLowerCase()}`] : []),
+    `Reason: ${fields.reason}`,
+  ].join('\n');
+}
+
+/** Parse one `repo-harness merge hold released` body; returns null on header/field errors, duplicates, or half-bound category/subject. */
+export function parseMergeHoldRelease(body: string): ParsedMergeHoldReleaseV1 | null {
+  const [header, ...fields] = body.replace(/\r\n/gu, '\n').split('\n');
+  if (header!.trim() !== MERGE_HOLD_RELEASED_HEADER) return null;
+  const reason = uniqueField(fields, 'Reason');
+  if (!reason.present || reason.value === null) return null;
+  const category = uniqueField(fields, 'Category');
+  const subject = uniqueField(fields, 'Subject');
+  if (!category.present && !subject.present) return Object.freeze({ category: null, subject: null, reason: reason.value });
+  const normalizedSubject = category.present && subject.present && isAutopilotParkCategory(category.value) ? normalizeFullSha(subject.value) : null;
+  return normalizedSubject === null ? null : Object.freeze({ category: category.value as AutopilotParkCategory, subject: normalizedSubject, reason: reason.value });
 }
 
 /** The refusal detail of a required check that is not `success`: the reason of an unavailable read, or each context that is not `success`. */
@@ -247,33 +286,66 @@ export function prMergeNotes(body: string): { readonly rollback: boolean; readon
   return { rollback, verification };
 }
 
-const AUTOPILOT_OWNER_PATHS = new Map([
-  ['src/effects/evidence/secret-env.ts', 'secrets'],
-  ['src/effects/operator/worktree-cleanup-removal.ts', 'deletion'],
-  ['scripts/release-owner-steps.sh', 'release'],
-]);
+/** Explicit auto-pilot owner-park boundary: strictly I1 credentials, I2 irreversible deletion, and production deployment. */
+export const AUTOPILOT_OWNER_PARK_PATHS = Object.freeze({
+  high_security_uncertain: Object.freeze([
+    'src/core/security/**', 'src/effects/evidence/secret-env.ts', 'src/effects/host-config/gate.ts',
+    'src/cli/installer/uninstall.ts', 'src/effects/operator/worktree-cleanup-removal.ts',
+  ]),
+  deployment_request: Object.freeze(['scripts/release-owner-steps.sh', 'deploy/sql/**']),
+} as const);
 
-/** Auto-pilot parking reads both sides of renames and applies its owner paths alongside the shared High list. */
-export function autopilotParkRequirement(
-  paths: readonly string[] | null,
-  touchesCredentials: boolean,
-): BoardMergeHoldParkV1 | null {
-  if (touchesCredentials) return { category: 'high_security_uncertain', reason: 'Decide the I1 scope for this credential item.' };
-  if (paths === null) return { category: 'high_security_uncertain', reason: 'Confirm the changed paths and their owner boundary.' };
-  const hits = pathHighHits(paths);
-  for (const path of paths) {
-    const signal = AUTOPILOT_OWNER_PATHS.get(path);
-    if (signal !== undefined) hits.push({ path, signal });
+const matchesOwnerParkPath = (path: string, pattern: string): boolean => (pattern.endsWith('/**')
+  ? path.startsWith(pattern.slice(0, -2)) && path.length > pattern.length - 2 : path === pattern);
+const matchedOwnerParkPaths = (paths: readonly string[], patterns: readonly string[]): string[] =>
+  [...new Set(paths.filter(path => patterns.some(pattern => matchesOwnerParkPath(path, pattern))))];
+
+/** All distinct owner-park categories required by a PR's changed/renamed paths and credential label. */
+export function autopilotParkRequirements(paths: readonly string[] | null, touchesCredentials: boolean): readonly BoardMergeHoldParkV1[] {
+  const parks: BoardMergeHoldParkV1[] = [];
+  if (touchesCredentials) parks.push({ category: 'high_security_uncertain', reason: 'Decide the I1 scope for this credential item.' });
+  else if (paths === null) parks.push({ category: 'high_security_uncertain', reason: 'Confirm the changed paths and their owner boundary.' });
+  else {
+    const security = matchedOwnerParkPaths(paths, AUTOPILOT_OWNER_PARK_PATHS.high_security_uncertain);
+    if (security.length > 0) parks.push({ category: 'high_security_uncertain', reason: `Decide the I1/I2 scope for ${security.join(', ')}.` });
   }
-  const security = hits.filter(hit => hit.signal === 'secrets' || hit.signal === 'deletion');
-  if (security.length > 0) {
-    const affected = security.map(hit => `${hit.path} (${hit.signal})`).join(', ');
-    return { category: 'high_security_uncertain', reason: `Decide the I1/I2 scope for ${affected}.` };
+  const deployment = paths === null ? [] : matchedOwnerParkPaths(paths, AUTOPILOT_OWNER_PARK_PATHS.deployment_request);
+  if (deployment.length > 0) parks.push({ category: 'deployment_request', reason: `Decide production publication for ${deployment.join(', ')}.` });
+  return parks;
+}
+
+/** Auto-pilot parking reads both sides of renames and applies only `AUTOPILOT_OWNER_PARK_PATHS`, `touches:credentials`, and incomplete paths. */
+export function autopilotParkRequirement(paths: readonly string[] | null, touchesCredentials: boolean): BoardMergeHoldParkV1 | null {
+  return autopilotParkRequirements(paths, touchesCredentials)[0] ?? null;
+}
+
+const commentSecond = (createdAt: string): number | null => {
+  const ms = Date.parse(createdAt);
+  return Number.isNaN(ms) ? null : Math.floor(ms / 1000);
+};
+
+/**
+ * True only when the thread is complete (`truncated === false`), a prior valid write-access park hold matching `category` exists,
+ * and a strictly newer (`releaseTime > parkTime`, never same-second) write-access release matches `Category:` and normalized 40-hex `Subject: <headSha>`.
+ */
+export function isAutopilotParkReleased(page: BoardCommentPageV1, category: AutopilotParkCategory, headSha: string): boolean {
+  const normalizedHeadSha = page.truncated || !isAutopilotParkCategory(category) ? null : normalizeFullSha(headSha);
+  if (normalizedHeadSha === null) return false;
+  let latestParkSec: number | null = null;
+  for (const record of protocolComments(page, MERGE_HOLD_HEADER)) {
+    if (record.body.replace(/\r\n/gu, '\n').split('\n').some(entry => entry.startsWith('Issues: '))
+      || parseParkFields(record.body)?.category !== category) continue;
+    const parkSec = commentSecond(record.created_at);
+    if (parkSec === null) return false;
+    if (latestParkSec === null || parkSec > latestParkSec) latestParkSec = parkSec;
   }
-  const release = hits.filter(hit => hit.signal === 'release');
-  return release.length === 0 ? null : {
-    category: 'deployment_request', reason: `Decide production publication for ${release.map(hit => hit.path).join(', ')}.`,
-  };
+  if (latestParkSec === null) return false;
+  return protocolComments(page, MERGE_HOLD_RELEASED_HEADER).some((record) => {
+    const releaseSec = commentSecond(record.created_at);
+    if (releaseSec === null || releaseSec <= latestParkSec) return false;
+    const parsed = parseMergeHoldRelease(record.body);
+    return parsed !== null && parsed.category === category && parsed.subject === normalizedHeadSha;
+  });
 }
 
 function refusal(board: BoardV1, pr: BoardPullRequestV1): { readonly reason: BoardMergeRefusalV1; readonly detail: string } | null {
