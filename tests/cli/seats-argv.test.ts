@@ -10,7 +10,7 @@ import { isAdvisorSeatInReset } from "../../src/effects/board/autopilot-store";
 import { AGY_READONLY_COMMAND_PREFIXES, AGY_WORKER_COMMAND_PREFIXES, agySeatCommandRules, agySeatLimits, buildSeatLaunch } from "../../src/core/board/seat-launch";
 import { seatPaneName, seatTabName } from "../../src/core/board/seat-pane-name";
 import { migrateSeatsConfiguration } from "../../src/effects/board/seats-migration";
-import { HANDOFF_SECTIONS, handoffIdentity, seatHandoffPath, seatResetReason, seatResetRelaunchPath, seatResetRequestPath, seatResetSteps } from "../../src/core/board/seat-reset";
+import { HANDOFF_SECTIONS, SEAT_RESET_TRANSCRIPT_BYTES, handoffIdentity, seatHandoffPath, seatResetReason, seatResetRelaunchPath, seatResetRequestPath, seatResetSteps } from "../../src/core/board/seat-reset";
 import { EDIT_GUARD_SCOPE_SECTION } from "../../src/cli/hook/session-context";
 import { SeatResetError, readSeatSession, recordSeatSession, runSeatReset, seatResetRequestState, writeSeatResetRequest, type SeatRelaunch, type SeatResetNotify, type SeatResetOptions } from "../../src/effects/board/seat-reset";
 import { seatHandoff, seatResetLaunch, seatResetTarget } from "../../src/cli/commands/seats";
@@ -2990,7 +2990,7 @@ fs.writeFileSync("${home}/state.json", JSON.stringify(st));
           if (input.handoff === false) rmSync(handoff);
           if (input.stale === true) utimesSync(handoff, new Date(Date.now() - 120_000), new Date(Date.now() - 120_000));
           rmSync(join(dir, "request.json"), { force: true });
-          if (input.request !== false) writeFileSync(join(dir, "request.json"), JSON.stringify({ requested_at: new Date(requestedAt).toISOString(), transcript_path: join(home, "old.jsonl"), transcript_bytes: 1,
+          if (input.request !== false) writeFileSync(join(dir, "request.json"), JSON.stringify({ requested_at: new Date(requestedAt).toISOString(), transcript_path: join(home, "old.jsonl"), transcript_bytes: SEAT_RESET_TRANSCRIPT_BYTES,
             // null writes a request without an action; "compact" writes an older compact request.
             ...(input.action === null ? {} : { action: input.action ?? "reset" }), ...(input.host === undefined ? {} : { host: input.host }) }));
           const host = input.host ?? (current.host === "pi" ? "pi" : "claude");

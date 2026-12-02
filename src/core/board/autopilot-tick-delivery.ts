@@ -6,13 +6,79 @@ import type {
   AutopilotStateV1,
   AutopilotStatusDocumentV1,
   AutopilotTickPlanV1,
+  AutopilotTickSkipReason,
 } from './autopilot';
 import type { BoardHostPortsV1, BoardSeatTerminalReadV1 } from './board';
 import type { QuotaReport } from './quota';
+import { isWorkerSeat, type SeatId } from './seats-settings';
 
-export function utcPlanStamp(now: Date): string {
-  const pad = (value: number) => String(value).padStart(2, '0');
-  return `${now.getUTCFullYear()}${pad(now.getUTCMonth() + 1)}${pad(now.getUTCDate())}-${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}`;
+export type AdvisorStallSkipReason = 'advisor_busy' | 'advisor_status_unknown' | 'advisor_in_reset';
+
+export const ADVISOR_STALL_SKIP_REASONS: ReadonlySet<AutopilotTickSkipReason> = new Set<AdvisorStallSkipReason>([
+  'advisor_busy',
+  'advisor_status_unknown',
+  'advisor_in_reset',
+]);
+
+/** Escalate `[rh-attention] P1 advisor-stall` once this many consecutive ticks skip on advisor stall/reset. */
+export const ADVISOR_STALL_THRESHOLD = 2;
+
+export type AdvisorTimerWakeKind = 'advisor_ready' | 'worker_changed' | 'orchestrator_ready' | 'missed';
+
+export function isAdvisorStallSkipReason(reason: string | null): reason is AdvisorStallSkipReason {
+  return reason !== null && ADVISOR_STALL_SKIP_REASONS.has(reason as AutopilotTickSkipReason);
+}
+
+/** Exactly one live orchestrator terminal for the repository, or null when absent or ambiguous. */
+export function resolveLiveOrchestratorSeat(terminals: readonly BoardSeatTerminalReadV1[]): BoardSeatTerminalReadV1 | null {
+  const orchestrators = terminals.filter(terminal => terminal.state === 'live' && terminal.labels.seat === 'orchestrator');
+  return orchestrators.length === 1 ? orchestrators[0]! : null;
+}
+
+/** True when the terminal is a live orchestrator whose turn has ended (`idle` or `done`). */
+export function isOrchestratorSettled(terminal: BoardSeatTerminalReadV1): boolean {
+  return terminal.state === 'live' && terminal.labels.seat === 'orchestrator' && advisorTurnState(terminal.status) === 'over';
+}
+
+/** Zero-token wakeup pointer sent to a settled orchestrator when worker slots free up on an active parent with ready units. */
+export function formatCapacityReadyNotice(input: {
+  readonly repository_id: number;
+  readonly parent: number;
+  readonly busy: number;
+  readonly target: number;
+  readonly ready_units: number;
+}): string {
+  const free = Math.max(0, input.target - input.busy);
+  return `[rh-notice] capacity-ready #${input.parent} repository=${input.repository_id} workers=${input.busy}/${input.target} free=${free} ready=${input.ready_units}: run \`rh board dispatch --parent ${input.parent} --space <space>\`.`;
+}
+
+/** P1 stall notice escalated to the live orchestrator after consecutive advisor-timer skips. */
+export function formatAdvisorStallNotice(input: {
+  readonly repository_id: number;
+  readonly consecutive_skips: number;
+  readonly reason: AdvisorStallSkipReason;
+  readonly terminal: string | null;
+  readonly detail: string;
+}): string {
+  const seat = input.terminal === null ? 'advisor' : `advisor ${input.terminal}`;
+  return `[rh-attention] P1 advisor-stall repository=${input.repository_id}: ${input.consecutive_skips} consecutive skipped ticks (${input.reason}) on ${seat} — ${input.detail}`;
+}
+
+/** Classify one `hc events` terminal transition into an advisor-timer wakeup trigger, or null when irrelevant. */
+export function classifyAdvisorTimerSeatEvent(
+  seat: string | undefined,
+  event: string,
+  statusState: string | null,
+): Exclude<AdvisorTimerWakeKind, 'missed'> | null {
+  if (seat === undefined || seat === '') return null;
+  const settled = (event === 'turn' || event === 'status') && (statusState === 'done' || statusState === 'idle');
+  if (seat === 'advisor') return settled ? 'advisor_ready' : null;
+  if (seat === 'orchestrator') return settled ? 'orchestrator_ready' : null;
+  if (isWorkerSeat(seat as SeatId)) {
+    if (event === 'exited' || event === 'finished' || event === 'removed') return 'worker_changed';
+    if (settled || (event === 'status' && statusState === 'finished')) return 'worker_changed';
+  }
+  return null;
 }
 
 export function checkQuotaReportAccounts(

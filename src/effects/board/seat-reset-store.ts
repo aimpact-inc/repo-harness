@@ -1,10 +1,12 @@
 import { sha256Hex } from '../../core/evidence/sha256';
 import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'fs';
 import { dirname, join, relative } from 'path';
+import { isAdvisorResetActive } from '../../core/board/advisor-turn-state';
 import {
-  isSeatResetAction, missingHandoffSections, seatHandoffPath, seatResetLogPath, seatResetRequestPath, isSeatSessionSource, seatSessionPath,
+  isSeatResetAction, missingHandoffSections, seatHandoffPath, seatResetClaimPath, seatResetLogPath, seatResetRequestPath, isSeatSessionSource, seatSessionPath,
   type InteractiveResetHost, type SeatLaunchModel, type SeatResetAction, type SeatResetIdentity, type SeatSessionSource,
 } from '../../core/board/seat-reset';
+import { exclusiveDirectoryLockOwnerLiveness, readExclusiveDirectoryLockOwner } from '../locking/exclusive-directory-lock';
 import { withAntigravityTranscript } from './antigravity-transcript';
 
 /** Byte size of a readable regular transcript file. */
@@ -139,6 +141,7 @@ export interface SeatRequest {
   readonly host: InteractiveResetHost;
   readonly requestedAt: string;
   readonly transcriptPath: string | null;
+  readonly transcriptBytes: number | null;
   readonly action: SeatResetAction;
 }
 
@@ -152,9 +155,57 @@ export function readRequest(identity: SeatResetIdentity): SeatRequest | null {
   try { value = JSON.parse(readFileSync(seatResetRequestPath(identity), 'utf8')); } catch { return null; }
   // Any JSON value that is not a plain object (null, an array, a number, a string, a boolean) is not a request.
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
-  const { requested_at: requestedAt, transcript_path: transcriptPath, action, host = 'claude' } = value as Record<string, unknown>;
+  const {
+    requested_at: requestedAt,
+    transcript_path: transcriptPath,
+    transcript_bytes: transcriptBytes,
+    action,
+    host = 'claude',
+  } = value as Record<string, unknown>;
   if (!isResetHost(host) || typeof requestedAt !== 'string' || !Number.isFinite(Date.parse(requestedAt)) || !isSeatResetAction(action)) return null;
-  return { requestedAt, transcriptPath: typeof transcriptPath === 'string' ? transcriptPath : null, action, host };
+  return {
+    requestedAt,
+    transcriptPath: typeof transcriptPath === 'string' && transcriptPath !== '' ? transcriptPath : null,
+    transcriptBytes: typeof transcriptBytes === 'number' && Number.isFinite(transcriptBytes) && transcriptBytes >= 0 ? transcriptBytes : null,
+    action,
+    host,
+  };
+}
+
+/** True when `claim-<ts>.active` holds an exclusive directory lock owned by a verified live process PID. */
+export function hasLiveSeatResetClaimLock(identity: SeatResetIdentity, requestedAt: string): boolean {
+  const activePath = `${seatResetClaimPath(identity, requestedAt)}.active`;
+  const stat = lstatSync(activePath, { throwIfNoEntry: false });
+  if (stat === undefined || !stat.isDirectory()) return false;
+  try {
+    const owner = readExclusiveDirectoryLockOwner(realpathSync('/tmp'), relative('/tmp', activePath));
+    return owner !== null && exclusiveDirectoryLockOwnerLiveness(owner) === 'live';
+  } catch {
+    // A non-directory replacement, removed ancestor, or unreadable lock proves no live claim owner.
+    return false;
+  }
+}
+
+/**
+ * True when the seat has an active blocking reset request (#3794).
+ * Ignores requests below `SEAT_RESET_TRANSCRIPT_BYTES` (32 MiB), requests whose transcript no longer matches
+ * `session.json`, and unclaimed requests older than `SEAT_RESET_UNCLAIMED_TTL_MS` (20 minutes).
+ */
+export function isSeatResetActive(identity: SeatResetIdentity, nowMs: number = Date.now()): boolean {
+  const request = readRequest(identity);
+  if (request === null) return false;
+  const session = readSeatSession(identity);
+  const { state } = seatResetRequestState(identity, request, session);
+  if (state !== 'open') return false;
+  return isAdvisorResetActive({
+    requestState: state,
+    requestedAtMs: Date.parse(request.requestedAt),
+    transcriptBytes: request.transcriptBytes,
+    requestTranscriptPath: request.transcriptPath,
+    sessionTranscriptPath: session?.transcriptPath ?? null,
+    hasLiveClaimLock: hasLiveSeatResetClaimLock(identity, request.requestedAt),
+    nowMs,
+  });
 }
 
 /** The first failed check of the handoff of a `RESET-REQUEST`, or null when it passes. */

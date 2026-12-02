@@ -1,4 +1,5 @@
 import { hcStatusClass, type HcStatusClass } from './desk';
+import { SEAT_RESET_TRANSCRIPT_BYTES } from './seat-reset';
 
 /**
  * The advisor turn as the read-back `status` (the hc status word) proves it.
@@ -12,4 +13,40 @@ const ADVISOR_TURN: Readonly<Record<HcStatusClass, 'over' | 'running' | 'unknown
 
 export function advisorTurnState(status: string | null): 'over' | 'running' | 'unknown' {
   return ADVISOR_TURN[hcStatusClass(status)];
+}
+
+/** Maximum age of an unclaimed open seat reset request before it stops blocking `advisor-timer` (#3794). */
+export const SEAT_RESET_UNCLAIMED_TTL_MS = 20 * 60_000;
+
+export interface AdvisorResetActiveInput {
+  readonly requestState: 'open' | 'released' | 'closed';
+  readonly requestedAtMs: number;
+  readonly transcriptBytes: number | null;
+  readonly requestTranscriptPath: string | null;
+  readonly sessionTranscriptPath: string | null;
+  readonly hasLiveClaimLock: boolean;
+  readonly nowMs: number;
+}
+
+/**
+ * Bound `advisor_in_reset` so a stale or below-threshold open request never stalls `advisor-timer` (#3794).
+ * Only an open request with `transcriptBytes >= SEAT_RESET_TRANSCRIPT_BYTES` (32 MiB) for the live seat transcript
+ * blocks, and an unclaimed request expires once `nowMs - requestedAtMs > SEAT_RESET_UNCLAIMED_TTL_MS` (20 minutes)
+ * unless its `claim-<ts>.active` lock holds a live owner PID.
+ */
+export function isAdvisorResetActive(input: AdvisorResetActiveInput): boolean {
+  if (input.requestState !== 'open') return false;
+  if (input.transcriptBytes === null || !Number.isFinite(input.transcriptBytes) || input.transcriptBytes < SEAT_RESET_TRANSCRIPT_BYTES) {
+    return false;
+  }
+  if (input.requestTranscriptPath === null) return false;
+  if (input.sessionTranscriptPath !== null && input.sessionTranscriptPath !== input.requestTranscriptPath) {
+    return false;
+  }
+  if (!input.hasLiveClaimLock) {
+    if (!Number.isFinite(input.requestedAtMs) || input.nowMs - input.requestedAtMs > SEAT_RESET_UNCLAIMED_TTL_MS) {
+      return false;
+    }
+  }
+  return true;
 }

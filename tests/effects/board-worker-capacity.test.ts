@@ -56,8 +56,10 @@ test.each([4, 5])('closeout reports capacity with %i busy workers remaining', as
 
     expect(result.panes).toEqual([{ address: 't10', seat: 'worker', outcome: 'closed', reason: null }]);
     if (remaining < 5) {
-      expect(result.capacity).toEqual({ busy: 4, target: 5, free_slots: 1, latest_advisor_plan: null });
-      expect(formatBoardWorkerCapacity(result.capacity!)).toContain('4/5 busy, 1 free');
+      expect(result.capacity).toEqual({ busy: 4, target: 5, free_slots: 1 });
+      const formatted = formatBoardWorkerCapacity(result.capacity!);
+      expect(formatted).toBe('Worker capacity 4/5 busy, 1 free.\n');
+      expect(formatted).not.toContain('/tmp/repo-harness-advisor/plans/');
     } else {
       expect(result).not.toHaveProperty('capacity');
     }
