@@ -858,6 +858,131 @@ test('decoders refuse a missing or invalid plan revision, merge policy or seat b
   for (const invalid of [undefined, 7, 'a\nb', 'c'.repeat(SEAT_STATUS_MESSAGE_MAX_CHARS + 1), `ghp_${'a'.repeat(30)}`]) expect(() => decodeBoardSeats(message(invalid))).toThrow('invalid board seat status message on t1');
   for (const valid of [null, 'c'.repeat(SEAT_STATUS_MESSAGE_MAX_CHARS)]) expect(decodeBoardSeats(message(valid)).seats[0]!.status_msg).toBe(valid);
   expect(() => decodeBoard({ ...recorded, execution: { status: 'observed', terminals: message('a\nb').seats } })).toThrow('invalid board seat status message on t1');
+
+  const advisorBlock = {
+    protocol: 1,
+    kind: 'repo-harness.advisor-plan',
+    ready_to_dispatch: ['[#1475, #1479]'],
+    blocked: [],
+    ready_to_review_or_merge: ['#1491'],
+    needs_owner: [],
+  };
+  const validAdvisorPlan = {
+    status: 'observed',
+    comment_url: 'https://github.com/Ancienttwo/repo-harness/issues/1474#issuecomment-10',
+    created_at: '2026-11-02T21:00:00Z',
+    baseline: 'main@abc1234',
+    summary: 'Dispatch bundle #1475+#1479; merge #1491',
+    bundle_audit: 'Checked #1475 and #1479 disjointness',
+    merge_strategy: 'batch/* when >= 2 accepted',
+    source_verified: 'Read src/core/board/board.ts directly',
+    supersedes: null,
+    block: advisorBlock,
+  };
+  const validDecision = {
+    url: 'https://github.com/Ancienttwo/repo-harness/issues/1474#issuecomment-11',
+    created_at: '2026-11-02T21:05:00Z',
+    re: 'parent',
+    decision: 'Hold #1476 pending owner clarification',
+    why: 'Avoids dual authority edits',
+    applies_to: [1476],
+  };
+  expect(decodeBoard({ ...recorded, advisor_plan: validAdvisorPlan, decisions: [validDecision] })).toMatchObject({
+    advisor_plan: validAdvisorPlan,
+    decisions: [validDecision],
+  });
+  expect(decodeBoard({ ...recorded, advisor_plan: { status: 'unavailable', comment_url: validAdvisorPlan.comment_url, reason: 'invalid advisor-plan comment' } })).toMatchObject({
+    advisor_plan: { status: 'unavailable', comment_url: validAdvisorPlan.comment_url },
+  });
+  for (const invalidAdvisorPlan of [
+    { status: 'absent' },
+    { status: 'unavailable', comment_url: validAdvisorPlan.comment_url, reason: ' ' },
+    { ...validAdvisorPlan, created_at: 'not a time' },
+    { ...validAdvisorPlan, baseline: '' },
+    { ...validAdvisorPlan, supersedes: '' },
+    { ...validAdvisorPlan, block: { ...advisorBlock, protocol: 2 } },
+  ]) {
+    expect(() => decodeBoard({ ...recorded, advisor_plan: invalidAdvisorPlan })).toThrow('invalid board advisor_plan');
+  }
+  for (const invalidDecisions of [
+    [],
+    [{ ...validDecision, re: 'not-an-id' }],
+    [{ ...validDecision, applies_to: [1476, 1476] }],
+    [{ ...validDecision, decision: ' ' }],
+  ]) {
+    expect(() => decodeBoard({ ...recorded, decisions: invalidDecisions })).toThrow('invalid board decisions');
+  }
+});
+
+test('projectBoard projects optional advisor_plan and decisions from parent comments while keeping plan for orchestrator plan comments (#3797)', () => {
+  const advisorBlock = {
+    protocol: 1,
+    kind: 'repo-harness.advisor-plan',
+    ready_to_dispatch: ['[#1475]'],
+    blocked: [],
+    ready_to_review_or_merge: [],
+    needs_owner: [],
+  } as const;
+  const validAdvisorComment = comment([
+    'repo-harness advisor-plan',
+    'Baseline: main@abc1234',
+    'Summary: Dispatch #1475 next',
+    'Bundle audit: #1475 standalone',
+    'Merge strategy: single PR fast-path',
+    'Source verified: inspected src/core/board/board.ts',
+    '',
+    '```json',
+    JSON.stringify(advisorBlock),
+    '```',
+  ].join('\n'), '2026-11-02T22:00:00Z');
+  const decisionComment = comment([
+    'repo-harness decision',
+    'Re: parent',
+    'Decision: Keep #1476 held',
+    'Why: avoids write overlap with #1475',
+    'Applies to: #1476',
+  ].join('\n'), '2026-11-02T22:05:00Z');
+
+  const withoutExtras = replay();
+  expect('advisor_plan' in withoutExtras).toBe(false);
+  expect('decisions' in withoutExtras).toBe(false);
+
+  const populated = replay({
+    parent: (data) => { data.repository.issue.comments.nodes.push(validAdvisorComment, decisionComment); },
+  });
+  expect(decodeBoard(JSON.parse(JSON.stringify(populated)))).toEqual(populated);
+  expect(populated.plan).toMatchObject({ status: 'unavailable' });
+  expect(populated.advisor_plan).toEqual({
+    status: 'observed',
+    comment_url: validAdvisorComment.url,
+    created_at: validAdvisorComment.createdAt,
+    baseline: 'main@abc1234',
+    summary: 'Dispatch #1475 next',
+    bundle_audit: '#1475 standalone',
+    merge_strategy: 'single PR fast-path',
+    source_verified: 'inspected src/core/board/board.ts',
+    supersedes: null,
+    block: advisorBlock,
+  });
+  expect(populated.decisions).toEqual([{
+    url: decisionComment.url,
+    created_at: decisionComment.createdAt,
+    re: 'parent',
+    decision: 'Keep #1476 held',
+    why: 'avoids write overlap with #1475',
+    applies_to: [1476],
+  }]);
+
+  const malformed = comment('repo-harness advisor-plan\nBaseline: main@abc1234\nSummary: bad\n', '2026-11-02T22:10:00Z');
+  const invalid = replay({
+    parent: (data) => { data.repository.issue.comments.nodes.push(malformed); },
+  });
+  expect(decodeBoard(JSON.parse(JSON.stringify(invalid)))).toEqual(invalid);
+  expect(invalid.advisor_plan).toEqual({
+    status: 'unavailable',
+    comment_url: malformed.url,
+    reason: 'invalid advisor-plan comment',
+  });
 });
 
 test('plan revision: the ordinal of the newest plan comment among the write-access plan comments of every parent comment page', () => {

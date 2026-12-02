@@ -8,7 +8,8 @@ import { SWITCH_VALUES, validateBoardEnvelope, validateBoardItems, validateBoard
 import { readMergeHold, type BoardExternalBlockerV1, type BoardMergeHoldParkV1, type BoardMergeHoldV1 } from './merge';
 import { decodePlanBlock, PlanBlockError, PLAN_COMMENT_HEADER, type PlanBlockV3 } from './plan-block';
 import {
-  newestProtocolComment, parseRefs, protocolComments, type WriterCompletionV1,
+  ADVISOR_PLAN_HEADER, DECISION_HEADER, newestProtocolComment, parseAdvisorPlanComment, parseDecisionComment, parseRefs, protocolComments,
+  type AdvisorPlanCommentV1, type DecisionCommentV1, type WriterCompletionV1,
   type BoardCommentPageV1, type BoardParentReadV1, type BoardPullRequestReadV1, type BoardSubIssueReadV1,
   type ClaimStatusV1, type IssueClaimV1, type OpenQuestionsV1,
 } from './source';
@@ -36,6 +37,10 @@ export type BoardPlanV1 =
   /** `revision`: the ordinal of this comment among the parent's plan comments (r1 is the first); null when the comment read is truncated. */
   | { readonly status: 'observed'; readonly comment_url: string; readonly created_at: string; readonly revision: number | null; readonly block: PlanBlockV3 }
   | { readonly status: 'absent'; readonly truncated: boolean }
+  | { readonly status: 'unavailable'; readonly comment_url: string; readonly reason: string };
+
+export type BoardAdvisorPlanV1 =
+  | ({ readonly status: 'observed'; readonly comment_url: string } & Omit<AdvisorPlanCommentV1, 'url'>)
   | { readonly status: 'unavailable'; readonly comment_url: string; readonly reason: string };
 
 export type BoardClaimStatusV1 =
@@ -288,6 +293,8 @@ export interface BoardV1 {
   /** Present only while local auto-pilot is enabled; omitted when off so the board document stays unchanged. */
   readonly autopilot?: AutopilotMergeGateV1;
   readonly autopilot_external_blockers?: readonly BoardExternalBlockerV1[];
+  readonly advisor_plan?: BoardAdvisorPlanV1;
+  readonly decisions?: readonly DecisionCommentV1[];
 }
 
 export type BoardDailyRunInputV1 =
@@ -361,6 +368,25 @@ export function planFromComments(comments: BoardCommentPageV1): BoardPlanV1 {
   }
 }
 
+/** The newest `repo-harness advisor-plan` comment on the thread, or undefined when none was posted. */
+export function advisorPlanFromComments(comments: BoardCommentPageV1): BoardAdvisorPlanV1 | undefined {
+  const comment = newestProtocolComment(comments, ADVISOR_PLAN_HEADER);
+  if (comment === null) return undefined;
+  const parsed = parseAdvisorPlanComment(comment);
+  if (parsed === null) {
+    return Object.freeze({ status: 'unavailable', comment_url: comment.url, reason: 'invalid advisor-plan comment' });
+  }
+  const { url: comment_url, ...rest } = parsed;
+  return Object.freeze({ status: 'observed', comment_url, ...rest });
+}
+
+/** Valid `repo-harness decision` comments on the parent thread, in read order. */
+export function decisionsFromComments(comments: BoardCommentPageV1): readonly DecisionCommentV1[] {
+  return Object.freeze(protocolComments(comments, DECISION_HEADER)
+    .map(parseDecisionComment)
+    .filter((entry): entry is DecisionCommentV1 => entry !== null));
+}
+
 export function bodyLinks(repository: string, body: string): { readonly closes: number[]; readonly refs: number[] } {
   const prefix = `${repository.toLowerCase()}#`;
   const closes = parseClosingReferences(repository, body).references
@@ -384,6 +410,8 @@ export function projectBoard(input: BoardInputV1): BoardV1 {
     input, linkedPullRequests(input.parent, input.pull_requests), read => bodyLinks(repository, read.body),
   );
   const parent = input.parent.parent;
+  const advisorPlan = advisorPlanFromComments(parent.comments);
+  const decisions = decisionsFromComments(parent.comments);
   return Object.freeze({
     protocol: BOARD_PROTOCOL,
     kind: BOARD_KIND,
@@ -403,5 +431,7 @@ export function projectBoard(input: BoardInputV1): BoardV1 {
     tooling: input.tooling,
     ...(autopilot === undefined ? {} : { autopilot }),
     ...(input.autopilot_external_blockers === undefined ? {} : { autopilot_external_blockers: input.autopilot_external_blockers }),
+    ...(advisorPlan === undefined ? {} : { advisor_plan: advisorPlan }),
+    ...(decisions.length === 0 ? {} : { decisions }),
   });
 }

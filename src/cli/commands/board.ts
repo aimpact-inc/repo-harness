@@ -373,9 +373,23 @@ function renderBoardText(boardRead: BoardV1): string {
   const planSummary = boardRead.plan.status === 'observed'
     ? `observed (r${boardRead.plan.revision ?? '?'}): ${boardRead.plan.comment_url}`
     : boardRead.plan.status;
+  const advisorPlanSummary = boardRead.advisor_plan === undefined
+    ? 'absent'
+    : boardRead.advisor_plan.status === 'observed'
+      ? `observed (${boardRead.advisor_plan.baseline}): ${boardRead.advisor_plan.comment_url}`
+      : `unavailable: ${boardRead.advisor_plan.comment_url}`;
+  const decisions = boardRead.decisions ?? [];
+  const decisionLines = decisions.length === 0
+    ? ['Decisions: none']
+    : [
+      `Decisions (${decisions.length}):`,
+      ...decisions.map(decision => `- ${decision.url} (${decision.applies_to.map(n => `#${n}`).join(', ')}): ${decision.decision}`),
+    ];
   const lines = [
     `Parent #${boardRead.parent.number} [${boardRead.parent.state}]: ${boardRead.parent.title}`,
     `Plan: ${planSummary}`,
+    `Advisor plan: ${advisorPlanSummary}`,
+    ...decisionLines,
     `Items (${boardRead.items.length}):`,
     ...boardRead.items.map(item =>
       `- #${item.number} [${item.state}${item.tier === null ? '' : `/${item.tier}`}] claim=${item.claim.status} prs=${item.pull_requests.map(pr => `#${pr}`).join(',') || 'none'}: ${item.title}`),
@@ -454,12 +468,24 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
     .description('Start the resident watcher (--watch --deliver) of one parent issue in a new hc terminal, unless one is live (takes --parent)')
     .option('--review', 'Start the watcher with --review (needs --space)')
     .option('--space <id>', 'With --review: the Herdr space that receives the review tabs')
-    .action((_options: AttentionOptions, command: Command) => guarded((options: AttentionOptions) => {
-      if (options.review === true && options.space === undefined) throw new AttentionWatchError('--review needs --space');
-      const parent = parentNumber(options);
-      const result = startAttentionWatch({ parent, repository_id: readRepositoryId({ repo_root: process.cwd() }), repo_root: process.cwd(), cli: [process.execPath, CLI_ENTRY], host: attentionHost, ...(options.review === true ? { review_space: options.space } : {}) });
-      process.stdout.write(`${result.started ? 'Started' : 'Already live:'} the attention watcher of #${parent} in hc terminal ${result.address}.\n`);
-    })(command.optsWithGlobals<AttentionOptions>()));
+    .action((_options: AttentionOptions, command: Command) => {
+      try {
+        assertBoardWriteSeat(process.env, 'board attention start');
+        const options = command.optsWithGlobals<AttentionOptions>();
+        if (options.review === true && options.space === undefined) throw new AttentionWatchError('--review needs --space');
+        const parent = parentNumber(options);
+        const result = startAttentionWatch({ parent, repository_id: readRepositoryId({ repo_root: process.cwd() }), repo_root: process.cwd(), cli: [process.execPath, CLI_ENTRY], host: attentionHost, ...(options.review === true ? { review_space: options.space } : {}) });
+        process.stdout.write(`${result.started ? 'Started' : 'Already live:'} the attention watcher of #${parent} in hc terminal ${result.address}.\n`);
+      } catch (error) {
+        if (error instanceof BoardWriteSeatError) {
+          writeBoardWriteSeatRefusal(error);
+          return;
+        }
+        if (!(error instanceof BoardCollectError || error instanceof BoardSourceError || error instanceof AttentionWatchError || error instanceof AdvisorTimerError || error instanceof AutopilotError)) throw error;
+        process.stderr.write(`${JSON.stringify({ ok: false, error: error.name, message: error.message })}\n`);
+        process.exitCode = 1;
+      }
+    });
   const advisorTimer = board.command('advisor-timer')
     .description('Resident per-repository timer that asks the live advisor for a dispatch plan (cadence_minutes when auto-pilot is on, 120 minutes when off)')
     .option('--watch', 'Stay resident inside the hc terminal that `advisor-timer start` opens')

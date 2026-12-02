@@ -2,6 +2,7 @@ import { GITHUB_REPOSITORY } from './github-repository';
 import { isMergePark } from './merge';
 import type { BoardGatekeeperReviewV1, BoardSecondReviewV1 } from './review-rules';
 import type { BoardAcceptanceMergeV1, BoardItemV1, BoardPullRequestV1, BoardV1 } from './board';
+import { AdvisorPlanBlockError, decodeAdvisorPlanBlockValue } from './source';
 
 const SECOND_REVIEWS: ReadonlySet<unknown> = new Set<BoardSecondReviewV1>(['not_required', 'pending', 'recorded']);
 
@@ -9,7 +10,9 @@ const GATEKEEPER_REVIEWS: ReadonlySet<unknown> = new Set<BoardGatekeeperReviewV1
 
 export const SWITCH_VALUES: ReadonlySet<unknown> = new Set<BoardAcceptanceMergeV1>(['off', 'on', 'unknown']);
 
+const DECISION_COMMENT_ID = /^[1-9][0-9]*$/u;
 const isBoardRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null;
+const isNonEmptyString = (value: unknown): value is string => typeof value === 'string' && value.trim() !== '';
 const isTime = (value: unknown): boolean => typeof value === 'string' && !Number.isNaN(Date.parse(value));
 
 function isIssueClaim(value: unknown): boolean {
@@ -59,6 +62,36 @@ function isExternalBlocker(value: unknown): boolean {
     && Array.isArray(value.blocked_by) && value.blocked_by.every(isBlockerEdge);
 }
 
+function isAdvisorPlan(value: unknown): boolean {
+  if (!isBoardRecord(value) || Array.isArray(value)) return false;
+  if (!isNonEmptyString(value.comment_url)) return false;
+  if (value.status === 'unavailable') return isNonEmptyString(value.reason);
+  if (value.status !== 'observed') return false;
+  if (!isTime(value.created_at)) return false;
+  for (const key of ['baseline', 'summary', 'bundle_audit', 'merge_strategy', 'source_verified'] as const) {
+    if (!isNonEmptyString(value[key])) return false;
+  }
+  if (value.supersedes !== null && !isNonEmptyString(value.supersedes)) return false;
+  try {
+    decodeAdvisorPlanBlockValue(value.block);
+    return true;
+  } catch (error) {
+    if (error instanceof AdvisorPlanBlockError) return false;
+    throw error;
+  }
+}
+
+function isDecisionComment(value: unknown): boolean {
+  if (!isBoardRecord(value) || Array.isArray(value)) return false;
+  if (!isNonEmptyString(value.url) || !isTime(value.created_at)) return false;
+  if (value.re !== 'parent' && (typeof value.re !== 'string' || !DECISION_COMMENT_ID.test(value.re))) return false;
+  if (!isNonEmptyString(value.decision) || !isNonEmptyString(value.why)) return false;
+  return Array.isArray(value.applies_to)
+    && value.applies_to.length > 0
+    && value.applies_to.every(number => typeof number === 'number' && Number.isSafeInteger(number) && number > 0)
+    && new Set(value.applies_to).size === value.applies_to.length;
+}
+
 export function validateBoardEnvelope(board: Partial<BoardV1>): void {
   if (board.plan?.status === 'observed') {
     const { revision } = board.plan;
@@ -68,6 +101,11 @@ export function validateBoardEnvelope(board: Partial<BoardV1>): void {
   if (board.autopilot !== undefined && (!isBoardRecord(board.autopilot) || typeof board.autopilot.low_tier_skip !== 'boolean')) throw new Error('invalid board autopilot');
   const external: unknown = board.autopilot_external_blockers;
   if (external !== undefined && (!Array.isArray(external) || !external.every(isExternalBlocker))) throw new Error('invalid board autopilot_external_blockers');
+  if (board.advisor_plan !== undefined && !isAdvisorPlan(board.advisor_plan)) throw new Error('invalid board advisor_plan');
+  const decisions: unknown = board.decisions;
+  if (decisions !== undefined && (!Array.isArray(decisions) || decisions.length === 0 || !decisions.every(isDecisionComment))) {
+    throw new Error('invalid board decisions');
+  }
 }
 
 export function validateBoardItems(items: readonly BoardItemV1[]): void {

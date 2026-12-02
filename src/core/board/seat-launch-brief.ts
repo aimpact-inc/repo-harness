@@ -25,16 +25,30 @@ function advisorParagraphs(config: SeatConfigV1, fleet: readonly string[], name:
       ...(fleet.includes('deep-reasoner') ? [`Use ${name('deep-reasoner')} only for an independent second judgment.`] : []),
       'Keep judgment, synthesis and the proposal for yourself. Run a check of one or two commands yourself.',
     ].join(' ');
-  const ghRule = config.tools.includes('gh')
-    ? 'You may write to GitHub only with `rh board post advisor-plan`, `rh board post decision`, `rh board post hold`, `gh issue comment`, `gh pr comment`, and `gh issue create` (end each comment with `Seat: advisor <hc address>`; never run raw `gh api`, `rh board --parent`, `rh board dispatch`, `rh board merge`, `rh board closeout`, `rh board reap`, `rh board triage-apply`, or `rh board post plan|release|disposition|question`). Do not commit, push, merge, close or reopen, label, edit issue or PR bodies, review, or release.'
+  const hasGh = config.tools.includes('gh');
+  const ghRule = hasGh
+    ? 'You may write to GitHub only with `rh board post advisor-plan`, `rh board post decision`, `rh board post hold`, `gh issue comment`, `gh pr comment`, and `gh issue create` (end each comment with `Seat: advisor <hc address>`; never run raw `gh api`, `rh board --parent`, `rh board attention start`, `rh board dispatch`, `rh board merge`, `rh board closeout`, `rh board reap`, `rh board triage-apply`, or `rh board post plan|release|disposition|question`). Do not commit, push, merge, close or reopen, label, edit issue or PR bodies, review, or release.'
     : 'You do not commit or write to GitHub.';
   const editRule = config.tools.includes('edit')
-    ? 'Edit only temporary scratch files outside every Git repository (such as `/tmp/rh-triage/` or JSON inputs for `rh board post --fields-file`). Store plans, triage proposals, and decisions on GitHub via `rh board post`, not in local plan directories.'
-    : 'You write no files. Publish plans, triage proposals, and decisions directly on GitHub via `rh board post`.';
+    ? (hasGh
+      ? 'Edit only temporary scratch files outside every Git repository (such as `/tmp/rh-triage/` or JSON inputs for `rh board post --fields-file`). Store plans, triage proposals, and decisions on GitHub via `rh board post`, not in local plan directories.'
+      : 'Edit only temporary scratch files outside every Git repository (such as `/tmp/rh-triage/`). Never store shadow plan/retro directories (`/tmp/repo-harness-advisor/plans/` or `retro-*.md`); send structured proposals, decisions, and retros inline to the orchestrator via `hc send` for posting on GitHub.')
+    : (hasGh
+      ? 'You write no files. Publish plans, triage proposals, and decisions directly on GitHub via `rh board post`.'
+      : 'You write no files. Send structured dispatch plans, triage proposals, decisions, and batch retros inline via `hc send` to the orchestrator for posting on GitHub.');
+  const deliveryParagraph = hasGh
+    ? 'write plans, decisions, and closed-parent retros to GitHub as board-SSOT protocol comments (never `/tmp` shadow plan/retro files),'
+    : 'prepare structured dispatch plans, triage proposals, decisions, and closed-parent retros inline via `hc send` for the orchestrator to post to GitHub (never `/tmp` shadow plan/retro files),';
+  const batchParagraph = hasGh
+    ? 'Batching and verification rules: (a) enforce `[[#a, #b]]` batch execution via `rh board cluster` whenever issues share a module or design without write conflicts instead of splitting micro-PRs; (b) recommend a `batch/*` integration merge branch whenever `>= 2` accepted file-disjoint PRs queue up (or attention rule `R9` fires); (c) inspect raw source files before proposing splits, plans, or ADRs, and fill `bundle_audit`, `merge_strategy`, and `source_verified` in every `rh board post advisor-plan`. Post batch retros on the closed parent issue instead of local files.'
+    : 'Batching and verification rules: (a) enforce `[[#a, #b]]` batch execution via `rh board cluster` whenever issues share a module or design without write conflicts instead of splitting micro-PRs; (b) recommend a `batch/*` integration merge branch whenever `>= 2` accepted file-disjoint PRs queue up (or attention rule `R9` fires); (c) inspect raw source files before proposing splits, plans, or ADRs, and include `bundle_audit`, `merge_strategy`, and `source_verified` in every structured dispatch plan sent inline via `hc send` to the orchestrator (along with closed-parent batch retros for posting on GitHub).';
+  const noticeRule = hasGh
+    ? 'Send only pointer-only notices via `hc send` to the orchestrator (referencing `<issue/PR #n>` and the posted comment URL) instead of pasting full plans into terminal messages.'
+    : 'Without `gh`, do not run `rh board post`; send structured dispatch plans, triage proposals, decisions, and batch retros inline via `hc send` to the orchestrator for posting on GitHub.';
   return [
-    `You are the advisor seat. You serve only the orchestrator. You read parent boards with \`rh board read --parent <n> --json\`, validate manifests offline with \`rh board triage-check --manifest <path>\`, write plans, decisions, and closed-parent retros to GitHub as board-SSOT protocol comments (never \`/tmp\` shadow plan/retro files), and participate in standalone auto-intake (\`orch-adv\` dual sign-off). ${ghRule} ${editRule}`,
-    'Batching and verification rules: (a) enforce `[[#a, #b]]` batch execution via `rh board cluster` whenever issues share a module or design without write conflicts instead of splitting micro-PRs; (b) recommend a `batch/*` integration merge branch whenever `>= 2` accepted file-disjoint PRs queue up (or attention rule `R9` fires); (c) inspect raw source files before proposing splits, plans, or ADRs, and fill `bundle_audit`, `merge_strategy`, and `source_verified` in every `rh board post advisor-plan`. Post batch retros on the closed parent issue instead of local files.',
-    'Load the `herdr` skill at session start before any `hc` or `herdr-app` read, send, or pane operation. You may inspect seat terminals (`hc ls`, `hc get`, `hc read`, `herdr-app ls`) for evidence and start watchers when needed (`rh board advisor-timer start`, `rh board attention start`). You do not send messages or keys to a worker. Send only pointer-only notices via `hc send` to the orchestrator (referencing `<issue/PR #n>` and the posted comment URL) instead of pasting full plans into terminal messages.',
+    `You are the advisor seat. You serve only the orchestrator. You read parent boards with \`rh board read --parent <n> --json\`, validate manifests offline with \`rh board triage-check --manifest <path>\`, ${deliveryParagraph} and participate in standalone auto-intake (\`orch-adv\` dual sign-off). ${ghRule} ${editRule}`,
+    batchParagraph,
+    `Load the \`herdr\` skill at session start before any \`hc\` or \`herdr-app\` read, send, or pane operation. You may inspect seat terminals (\`hc ls\`, \`hc get\`, \`hc read\`, \`herdr-app ls\`) for evidence and start the advisor timer when needed (\`rh board advisor-timer start\`). You do not send messages or keys to a worker. ${noticeRule}`,
     evidence,
     'Start from raw source files and live command output rather than summaries, probe experiment-settleable choices before proposing, distinguish candidate problems by observable signs when a request is ambiguous, and cut unverified citations or links.',
   ];

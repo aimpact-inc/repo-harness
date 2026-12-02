@@ -304,7 +304,6 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
         "command(cat)",
         "command(rh board triage-check)",
         "command(rh board advisor-timer start)",
-        "command(rh board attention start)",
         "command(rh autopilot status)",
         "command(herdr-app ls)",
         "command(rh seats council)",
@@ -329,6 +328,7 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
         "command(gh release create)",
         "command(git push)",
         "command(rh board --parent)",
+        "command(rh board attention start)",
         "command(rh board merge)",
         "command(rh board dispatch)",
         "command(rh board review)",
@@ -350,7 +350,7 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
         "command(gh api)"
       ]
     } };
-    for (const mutating of ["rh board --parent", "rh board dispatch", "rh board review", "rh board merge", "rh board closeout", "rh board reap", "rh board post", "rh board post plan", "rh board migrate-dependencies", "rh seats launch", "rh seats consult", "gh api"]) {
+    for (const mutating of ["rh board --parent", "rh board attention start", "rh board dispatch", "rh board review", "rh board merge", "rh board closeout", "rh board reap", "rh board post", "rh board post plan", "rh board migrate-dependencies", "rh seats launch", "rh seats consult", "gh api"]) {
       expect(settings.permissions.allow).not.toContain(`command(${mutating})`);
     }
     expect(AGY_READONLY_COMMAND_PREFIXES.some(prefix => "rh board --parent 123 merge".startsWith(prefix))).toBe(false);
@@ -359,9 +359,9 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
     expect(settings.permissions.allow).toEqual(expect.arrayContaining([
       "command(rh board read)", "command(rh board triage-check)", "command(rh board post decision)",
       "command(rh board post advisor-plan)", "command(rh board post hold)", "command(rh board advisor-timer start)",
-      "command(rh board attention start)", "command(rh autopilot status)", "command(herdr-app ls)",
+      "command(rh autopilot status)", "command(herdr-app ls)",
     ]));
-    expect(settings.permissions.deny).toEqual(expect.arrayContaining(["command(rh board --parent)", "command(gh api)"]));
+    expect(settings.permissions.deny).toEqual(expect.arrayContaining(["command(rh board --parent)", "command(rh board attention start)", "command(gh api)"]));
     const executable = [f.agy, "--dangerously-skip-permissions", "--model", "gemini-4-neon-high",
       "--settings", JSON.stringify(settings)];
     const seatEnv = ["REPO_HARNESS_SEAT=advisor", "REPO_HARNESS_SEAT_TOOLS=edit,gh,mcp,net,read,shell", "REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only"];
@@ -1053,7 +1053,7 @@ try {
     }
   });
 
-  test("advisor brief without gh keeps the no-GitHub-write text across Pi, Claude, Codex, and agy", () => {
+  test("advisor brief without gh routes proposals, decisions, and retros inline via hc send without GitHub writes across Pi, Claude, Codex, and agy", () => {
     const agyInput = { executable: "/usr/local/bin/agy", cwd: "/tmp/repo" };
     for (const config of [
       { runtime: "pi", model: "antigravity-acp/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["mcp", "net", "read", "shell"], fleet: [] },
@@ -1064,9 +1064,17 @@ try {
       const result = buildSeatLaunch("advisor", config, "seats", [], config.runtime === "agy" ? { agy: agyInput } : {});
       expect(result.brief).toContain("You do not commit or write to GitHub.");
       expect(result.brief).toContain("Do not write to GitHub.");
+      expect(result.brief).toContain("Without `gh`, do not run `rh board post`; send structured dispatch plans, triage proposals, decisions, and batch retros inline via `hc send` to the orchestrator for posting on GitHub.");
+      expect(result.brief).toContain("`[[#a, #b]]` batch execution via `rh board cluster`");
+      expect(result.brief).toContain("`batch/*` integration merge branch");
+      expect(result.brief).toContain("`bundle_audit`, `merge_strategy`, and `source_verified` in every structured dispatch plan sent inline via `hc send`");
+      expect(result.brief).toContain("start the advisor timer when needed (`rh board advisor-timer start`)");
+      expect(result.brief).not.toContain("rh board attention start");
       expect(result.brief).not.toContain("gh issue comment");
       expect(result.brief).not.toContain("gh pr comment");
       expect(result.brief).not.toContain("gh issue create");
+      expect(result.brief).not.toContain("pointer-only notices via `hc send`");
+      expect(result.brief).not.toContain("Publish plans, triage proposals, and decisions directly on GitHub via `rh board post`.");
     }
   });
 
@@ -1083,10 +1091,13 @@ try {
       expect(result.brief).toContain("`[[#a, #b]]` batch execution via `rh board cluster`");
       expect(result.brief).toContain("`batch/*` integration merge branch");
       expect(result.brief).toContain("`bundle_audit`, `merge_strategy`, and `source_verified`");
+      expect(result.brief).toContain("Send only pointer-only notices via `hc send` to the orchestrator");
+      expect(result.brief).toContain("start the advisor timer when needed (`rh board advisor-timer start`)");
       expect(result.brief).toContain("Do not commit, push, merge, close or reopen, label, edit issue or PR bodies, review, or release.");
       expect(result.brief).not.toContain("/tmp/repo-harness-advisor/plans/");
       expect(result.brief).not.toContain("You do not commit or write to GitHub.");
       expect(result.brief).not.toContain("Do not write to GitHub.");
+      expect(result.brief).not.toContain("start watchers when needed (`rh board advisor-timer start`, `rh board attention start`)");
     }
   });
 
@@ -1106,7 +1117,7 @@ try {
       "Bash(rh board post disposition *)", "Bash(rh board post question *)",
     ];
     const alwaysDenied = [
-      "Bash(gh api *)", "Bash(rh board --parent *)",
+      "Bash(gh api *)", "Bash(rh board --parent *)", "Bash(rh board attention start *)",
       "Bash(rh board dispatch *)", "Bash(rh board review *)", "Bash(rh board merge *)",
       "Bash(rh board closeout *)", "Bash(rh board reap *)", "Bash(rh board triage-apply *)",
       "Bash(rh board migrate-dependencies *)", "Bash(rh publication merge *)",
@@ -1140,26 +1151,26 @@ try {
     expect(NATIVE_SEATS_PRESET.advisor.tools).not.toContain("schedule");
     expect(NATIVE_SEATS_PRESET.advisor.tools).not.toContain("tasks");
     const withoutGh = agySeatCommandRules("advisor", { ...AGY_ADVISOR, tools: ["edit", "mcp", "net", "read", "shell"] });
-    for (const allowed of ["gh issue comment", "gh pr comment", "gh issue create", "rh board post"]) {
+    for (const allowed of ["gh issue comment", "gh pr comment", "gh issue create", "rh board post", "rh board attention start"]) {
       expect(withoutGh.allow).not.toContain(allowed);
       expect(withoutGh.deny).toContain(allowed);
     }
     expect(withoutGh.allow).toEqual(expect.arrayContaining([
       "rh board read", "rh board triage-check", "rh board advisor-timer start",
-      "rh board attention start", "rh autopilot status", "herdr-app ls",
+      "rh autopilot status", "herdr-app ls",
     ]));
 
     const withGh = agySeatCommandRules("advisor", { ...AGY_ADVISOR, tools: AGY_ADVISOR_ALLOWED_SEAT_TOOLS });
     expect(withGh.allow).toEqual(expect.arrayContaining([
       "rh board read", "rh board triage-check", "rh board post decision", "rh board post advisor-plan", "rh board post hold",
-      "rh board advisor-timer start", "rh board attention start", "rh autopilot status", "herdr-app ls",
+      "rh board advisor-timer start", "rh autopilot status", "herdr-app ls",
       "gh issue comment", "gh pr comment", "gh issue create",
     ]));
-    for (const allowed of ["gh issue comment", "gh pr comment", "gh issue create", "rh board attention start"]) {
+    for (const allowed of ["gh issue comment", "gh pr comment", "gh issue create", "rh board advisor-timer start"]) {
       expect(withGh.deny).not.toContain(allowed);
     }
     expect(withGh.deny).toEqual(expect.arrayContaining([
-      "gh api", "rh board --parent", "rh board reap",
+      "gh api", "rh board --parent", "rh board attention start", "rh board reap",
       "rh board post plan", "rh board post release", "rh board post disposition", "rh board post question",
       "gh issue close", "gh issue edit", "gh pr close", "gh pr create",
       "gh pr edit", "gh pr merge", "gh pr review", "gh release create", "git push", "gh run rerun",
@@ -1169,7 +1180,7 @@ try {
       "gh issue delete 3468 --yes", "gh pr close 3467", "gh pr reopen 3467", "gh pr create --title x",
       "gh pr edit 3467 --body x", "gh pr merge 3467 --squash", "gh pr review 3467 --approve",
       "gh release create v0.37.0", "gh label create foo", "gh api repos/org/repo/issues/1/comments",
-      "rh board --parent 3799 merge", "rh board post plan --target 3799",
+      "rh board --parent 3799 merge", "rh board attention start --parent 3799", "rh board post plan --target 3799",
       "gh run rerun 123", "git commit -m test", "git push origin main",
     ]) {
       expect(withGh.allow.find(prefix => forbidden.startsWith(prefix)), forbidden).toBeUndefined();
@@ -1295,21 +1306,29 @@ try {
 });
 
 describe("rh seats argv", () => {
-  test("advisor brief matches edit grant across shared and native agy runtimes (#3767)", () => {
-    const sharedWithoutEdit = buildSeatLaunch("advisor", CLAUDE_ADVISOR, "seats", []);
-    expect(sharedWithoutEdit.brief).toContain("You write no files. Publish plans, triage proposals, and decisions directly on GitHub via `rh board post`.");
-    expect(sharedWithoutEdit.brief).not.toContain("Edit only temporary scratch files outside every Git repository");
-    expect(sharedWithoutEdit.brief).not.toContain("/tmp/rh-triage/");
-    expect(sharedWithoutEdit.brief).not.toContain("/tmp/repo-harness-advisor/plans/");
+  test("advisor brief matches edit and gh grants across shared and native agy runtimes (#3767, #3797)", () => {
+    const sharedWithoutEditNoGh = buildSeatLaunch("advisor", CLAUDE_ADVISOR, "seats", []);
+    expect(sharedWithoutEditNoGh.brief).toContain("You write no files. Send structured dispatch plans, triage proposals, decisions, and batch retros inline via `hc send` to the orchestrator for posting on GitHub.");
+    expect(sharedWithoutEditNoGh.brief).not.toContain("Edit only temporary scratch files outside every Git repository");
+    expect(sharedWithoutEditNoGh.brief).not.toContain("/tmp/rh-triage/");
+    expect(sharedWithoutEditNoGh.brief).not.toContain("/tmp/repo-harness-advisor/plans/");
 
-    const sharedWithEdit = buildSeatLaunch("advisor", { ...CLAUDE_ADVISOR, tools: ["edit", ...CLAUDE_ADVISOR.tools] }, "seats", []);
-    expect(sharedWithEdit.brief).toContain("Edit only temporary scratch files outside every Git repository");
-    expect(sharedWithEdit.brief).not.toContain("You write no files.");
-    expect(sharedWithEdit.brief).not.toContain("/tmp/repo-harness-advisor/plans/");
+    const sharedWithoutEditWithGh = buildSeatLaunch("advisor", { ...CLAUDE_ADVISOR, tools: ["gh", ...CLAUDE_ADVISOR.tools] }, "seats", []);
+    expect(sharedWithoutEditWithGh.brief).toContain("You write no files. Publish plans, triage proposals, and decisions directly on GitHub via `rh board post`.");
+
+    const sharedWithEditWithGh = buildSeatLaunch("advisor", { ...CLAUDE_ADVISOR, tools: ["edit", "gh", ...CLAUDE_ADVISOR.tools] }, "seats", []);
+    expect(sharedWithEditWithGh.brief).toContain("Edit only temporary scratch files outside every Git repository");
+    expect(sharedWithEditWithGh.brief).toContain("Store plans, triage proposals, and decisions on GitHub via `rh board post`");
+    expect(sharedWithEditWithGh.brief).not.toContain("You write no files.");
+    expect(sharedWithEditWithGh.brief).not.toContain("/tmp/repo-harness-advisor/plans/");
+
+    const sharedWithEditNoGh = buildSeatLaunch("advisor", { ...CLAUDE_ADVISOR, tools: ["edit", ...CLAUDE_ADVISOR.tools] }, "seats", []);
+    expect(sharedWithEditNoGh.brief).toContain("Edit only temporary scratch files outside every Git repository");
+    expect(sharedWithEditNoGh.brief).toContain("send structured proposals, decisions, and retros inline to the orchestrator via `hc send` for posting on GitHub.");
 
     const agyOptions = { agy: { executable: "/usr/local/bin/agy", cwd: "/tmp/repo" } };
     const agyWithoutEdit = buildSeatLaunch("advisor", { ...AGY_ADVISOR, tools: ["net", "read", "shell"] }, "seats", [], agyOptions);
-    expect(agyWithoutEdit.brief).toContain("You write no files. Publish plans, triage proposals, and decisions directly on GitHub via `rh board post`.");
+    expect(agyWithoutEdit.brief).toContain("You write no files. Send structured dispatch plans, triage proposals, decisions, and batch retros inline via `hc send` to the orchestrator for posting on GitHub.");
     expect(agyWithoutEdit.brief).not.toContain("Edit only temporary scratch files outside every Git repository");
     expect(agyWithoutEdit.brief).not.toContain("Edit only your own temporary scratch files");
     expect(agyWithoutEdit.brief).not.toContain("/tmp/rh-triage/");

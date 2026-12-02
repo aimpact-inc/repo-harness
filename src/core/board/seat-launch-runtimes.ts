@@ -31,6 +31,7 @@ export const ADVISOR_GH_WRITE_COMMANDS: readonly string[] = [
 const ADVISOR_ALWAYS_DENIED_COMMANDS: readonly string[] = [
   'gh api',
   'rh board --parent',
+  'rh board attention start',
   'rh board dispatch',
   'rh board review',
   'rh board merge',

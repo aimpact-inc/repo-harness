@@ -492,6 +492,7 @@ describe('rh board post', () => {
     for (const mutatingArgs of [
       ['board', '--parent', '3799', 'dispatch', '--space', 'sp1', '--dry-run'],
       ['board', '--parent', '3799', 'merge', '--dry-run'],
+      ['board', '--parent', '1474', 'attention', 'start'],
       ['board', 'closeout', '--pr', '100'],
       ['board', 'reap'],
       ['board', 'triage-apply', '--manifest', manifestPath, '--dry-run'],
@@ -528,8 +529,8 @@ describe('rh board post', () => {
     expect(allowedFake.writes).toHaveLength(2);
   });
 
-  test('rh board read accepts --parent <n> with or without --json and requires --parent', async () => {
-    const sampleBoard = {
+  test('rh board read accepts --parent <n> with or without --json, renders advisor_plan and decisions, and requires --parent', async () => {
+    const baseBoard = {
       protocol: 15,
       kind: 'repo-harness.board',
       observed_at: '2026-12-02T10:00:00Z',
@@ -548,7 +549,8 @@ describe('rh board post', () => {
       tooling: { hc: { status: 'observed', version: '0.1.17', min_version: '0.1.17' }, herdr_app: { status: 'not_pinned' } },
     } as unknown as BoardV1;
 
-    const collectSpy = spyOn(collectModule, 'collectBoard').mockImplementation(() => sampleBoard);
+    let currentBoard: BoardV1 = baseBoard;
+    const collectSpy = spyOn(collectModule, 'collectBoard').mockImplementation(() => currentBoard);
     try {
       const runRead = async (args: readonly string[]) => {
         const stdout: string[] = [];
@@ -577,6 +579,35 @@ describe('rh board post', () => {
       expect(textRes.exitCode, textRes.stderr).toBe(0);
       expect(textRes.stdout).toContain('Parent #3799 [open]: Lifecycle parent');
       expect(textRes.stdout).toContain(`Plan: observed (r1): ${PLAN_URL}`);
+      expect(textRes.stdout).toContain('Advisor plan: absent');
+      expect(textRes.stdout).toContain('Decisions: none');
+
+      const advisorPlanUrl = 'https://github.com/o/r/issues/3799#issuecomment-10';
+      const decisionUrl = 'https://github.com/o/r/issues/3799#issuecomment-11';
+      currentBoard = {
+        ...baseBoard,
+        advisor_plan: { status: 'observed', comment_url: advisorPlanUrl, created_at: '2026-12-02T09:10:00Z', supersedes: null, ...ADVISOR_PLAN_FIELDS },
+        decisions: [{ url: decisionUrl, created_at: '2026-12-02T09:15:00Z', re: '5', decision: DECISION_FIELDS.decision, why: DECISION_FIELDS.why, applies_to: DECISION_FIELDS.applies_to }],
+      } as unknown as BoardV1;
+      const populatedJson = await runRead(['board', 'read', '--parent', '3799', '--json']);
+      expect(populatedJson.exitCode, populatedJson.stderr).toBe(0);
+      expect(JSON.parse(populatedJson.stdout)).toMatchObject({
+        advisor_plan: { status: 'observed', comment_url: advisorPlanUrl, baseline: 'main@abc1234' },
+        decisions: [{ url: decisionUrl, applies_to: [2864, 2865], decision: DECISION_FIELDS.decision }],
+      });
+      const populatedText = await runRead(['board', 'read', '--parent', '3799']);
+      expect(populatedText.exitCode, populatedText.stderr).toBe(0);
+      expect(populatedText.stdout).toContain(`Advisor plan: observed (main@abc1234): ${advisorPlanUrl}`);
+      expect(populatedText.stdout).toContain('Decisions (1):');
+      expect(populatedText.stdout).toContain(`- ${decisionUrl} (#2864, #2865): ${DECISION_FIELDS.decision}`);
+
+      currentBoard = {
+        ...baseBoard,
+        advisor_plan: { status: 'unavailable', comment_url: advisorPlanUrl, reason: 'invalid advisor-plan comment' },
+      } as unknown as BoardV1;
+      const invalidText = await runRead(['board', 'read', '--parent', '3799']);
+      expect(invalidText.exitCode, invalidText.stderr).toBe(0);
+      expect(invalidText.stdout).toContain(`Advisor plan: unavailable: ${advisorPlanUrl}`);
 
       const missingParent = await runRead(['board', 'read', '--json']);
       expect(missingParent.exitCode).toBe(1);

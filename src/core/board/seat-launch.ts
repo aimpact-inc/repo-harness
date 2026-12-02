@@ -130,7 +130,6 @@ export const AGY_WORKER_DENIED_COMMANDS: readonly string[] = [
 const ADVISOR_SAFE_COMMAND_PREFIXES: readonly string[] = [
   'rh board triage-check',
   'rh board advisor-timer start',
-  'rh board attention start',
   'rh autopilot status',
   'herdr-app ls',
   'rh seats council',
@@ -165,7 +164,6 @@ export function agySeatCommandRules(seat: LaunchSeatId, config: SeatConfigV1): {
     const hasGh = config.tools.includes('gh');
     const denyBase = AGY_READONLY_DENIED_COMMANDS.filter(command =>
       command !== 'rh seats reset'
-      && command !== 'rh board attention start'
       && (!hasGh || (!ADVISOR_GH_WRITE_COMMANDS.includes(command) && command !== 'rh board post')));
     return {
       allow: [
