@@ -15,7 +15,7 @@ import { runInternalHelper } from '../runtime/helper-runner';
 import { readQuotaReport } from './quota';
 import { waitForPiSeatStartup, type PiSeatStartupOptions } from './pi-seat-startup';
 import { collectSeatPoolProbes, magpieExtensionInstalled, readSeatsConfiguration } from './seats-configuration';
-import { BoardCollectError, readParent, readRepositoryId, runGhText, type BoardCollectInput } from './collect';
+import { BoardCollectError, readIssueComments, readParent, readRepositoryId, runGhText, type BoardCollectInput } from './collect';
 
 type DispatchedV1 = Extract<DispatchDecisionV1, { action: 'dispatch' }>;
 type SkippedV1 = Extract<DispatchDecisionV1, { action: 'skip' }>;
@@ -214,6 +214,7 @@ export async function runDispatch(input: DispatchInput): Promise<DispatchResultV
   const plan = planDispatch({ parent,
     terminals: terminals.terminals.map(({ state, status, labels }) => ({ state, status, labels })),
     seats, quota, earlyStart: input.earlyStart,
+    readIssueThread: (repository, number) => readIssueComments(input, repository, number),
     modelBlock: (id, seat) => disabledAgySeat(seat, enabled_runtimes)
       ?? (isWorkerSeat(id) && seat.runtime === 'agy' && !seat.tools.includes('edit')
         ? `agy: ${id} is configured read-only (missing edit). Enable edit for seats.${id}.tools in Settings.`

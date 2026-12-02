@@ -246,10 +246,10 @@ defers a due tick when the advisor is busy, unknown, or in seat reset, or when
 Soft target (auto-pilot on or off): keep about 5 busy writer seats and 5 CI
 runs active in parallel when disjoint ready issues exist (within the 8
 live-worker cap). Never create or propose synthetic issues to fill seats.
-`rh board dispatch` skips a parked unit (`parked`) and its open `blocked-by`
-dependents (`blocked`). Leave these units out of `Ready to dispatch`. In
-`merge_order`, a park blocks only its own item and its open `blocked-by` or
-stacked-PR dependents (`orchestrator.md` §9.4).
+`rh board dispatch` skips a parked unit (`parked`). Ordinary dispatch also
+skips its open `blocked-by` dependents (`blocked`). Leave these units out of
+`Ready to dispatch`. In `merge_order`, a park blocks only its own item
+and its open `blocked-by` or stacked-PR dependents (`orchestrator.md` §9.4).
 
 ## 3. Proposals and joint decisions
 

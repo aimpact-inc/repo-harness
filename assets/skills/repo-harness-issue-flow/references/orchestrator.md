@@ -358,8 +358,10 @@ module is in the title so that a list view shows the write scopes.
   claim is on each issue of the bundle.
 - When a worker seat is free and a bundle skips only as `blocked`, use
   `rh board dispatch --issues <unit> --early-start` if the bundle can be
-  written and tested before the blocker merges. Log the decision in one
-  line on the parent issue. Use the dependency rule in §3.
+  written and tested before the blocker merges. Check active parks in
+  `rh autopilot status` first. Use early start only when the bundle and its
+  open blockers have no active park. Log the decision in one line on the
+  parent issue. Use the dependency rule in §3.
 - Each parallel worker gets its own worktree from a clean base.
 - Run `git fetch` in the main checkout before `rh worktrees start`. The
   helper bases the worktree on the upstream of the base branch and does not
@@ -392,7 +394,8 @@ module is in the title so that a list view shows the write scopes.
   approval. Unattended dispatch and merge cover batch-parent units only,
   never standalone issues. Attach a standalone issue to a batch parent
   before unattended dispatch or merge. `rh board dispatch` skips a parked
-  unit (`parked`) and its open `blocked-by` dependents (`blocked`).
+  unit (`parked`). Ordinary dispatch also skips its open `blocked-by`
+  dependents (`blocked`).
   `rh board triage-apply` defaults an omitted `max_parallel_writers` to 5,
   or `target_parallel_workers` (up to 8) while auto-pilot is on for the
   same repository. Never create synthetic issues to fill seats.
@@ -980,8 +983,9 @@ non-blocking parking rules.
   `<file>` is a JSON object that holds the release `reason` (for example
   `{"reason": "Owner approved"}`). Parked PRs silence attention rules A1,
   A14, A15, and A20, and appear in `rh autopilot status`.
-  `rh board dispatch` skips a parked unit (`parked`) and its open
-  `blocked-by` dependents (`blocked`). In `merge_order`, a park blocks
+  `rh board dispatch` skips a parked unit (`parked`). Ordinary dispatch also
+  skips its open `blocked-by` dependents (`blocked`). Check active parks
+  before using `--early-start` (§7). In `merge_order`, a park blocks
   only its own item and items with an open `blocked-by` path or stacked-PR
   dependency on it. Ordinary non-park holds keep their place in
   `merge_order`. Worked dependency case: `merge_order` is `[A, C, B]`,

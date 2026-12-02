@@ -4,12 +4,9 @@ import { PlanBlockError, decodePlanBlock, planOrderUnits, type PlanBlockV3 } fro
 import { tierOf } from './review-rules';
 import { selectSeatRoute, type SeatAccountQuotas, type SeatModelCheck } from './seat-routing';
 import { ROUTING_CLASSES, isWorkerSeat, type RoutingClass, type SeatId, type SeatsConfigV1 } from './seats-settings';
-import { closedClaimUrls, commentId, field, issueClaim, newestProtocolComment, protocolComments, type BoardCommentV1, type BoardParentReadV1, type BoardSubIssueReadV1, type IssueClaimV1 } from './source';
+import { closedClaimUrls, commentId, field, issueClaim, newestProtocolComment, protocolComments, type BoardCommentPageV1, type BoardCommentV1, type BoardParentReadV1, type BoardSubIssueReadV1, type IssueClaimV1 } from './source';
 
-/**
- * Dispatch (#2004): which sub-issues of a parent are ready, and which seat each one gets. It is a pure
- * projection of the plan block, the sub-issues, the live seat labels and the quota route. It writes nothing.
- */
+/** Dispatch (#2004): which sub-issues are ready and which seat each one gets. Planning writes nothing. */
 const PLAN_HEADER = 'repo-harness plan';
 const CLAIM_HEADER = 'repo-harness issue claim';
 
@@ -46,8 +43,10 @@ export interface DispatchInputV1 {
   readonly modelBlock?: SeatModelCheck;
   /** `--issues`: the member set of one plan unit; absent dispatches every unit of the plan. */
   readonly bundle?: readonly number[];
-  /** Allow the selected bundle to start before its blockers close. */
+  /** Allow the selected bundle to start before its unparked blockers close. */
   readonly earlyStart?: boolean;
+  /** Read the full thread when the parent snapshot cannot establish an issue's park state. */
+  readonly readIssueThread?: (repository: string, number: number) => BoardCommentPageV1;
 }
 
 export interface DispatchPlanV1 {
@@ -112,6 +111,20 @@ export function bundleRouteClass(classes: readonly RoutingClass[]): { readonly k
 }
 
 type Failure = { readonly reason: DispatchSkipReason; readonly detail: string };
+
+function earlyStartBlockerFailure(
+  blockers: BoardSubIssueReadV1['blocked_by'],
+  issueThread: (number: number, repository?: string) => BoardCommentPageV1 | undefined,
+): Failure | null {
+  for (const { number, repository } of blockers) {
+    const name = `${repository ?? ''}#${number}`;
+    const page = issueThread(number, repository);
+    if (page === undefined) return { reason: 'blocked', detail: `could not determine whether blocker ${name} is parked` };
+    if (readParkedItem('issue', number, page) !== null) return { reason: 'blocked', detail: `blocked by parked issue ${name}` };
+  }
+  return null;
+}
+
 const CLOSED: Failure = { reason: 'closed', detail: 'the issue is closed' };
 /** One member of a unit after the per-issue checks. */
 type CheckedMember =
@@ -160,6 +173,11 @@ export function planDispatch(input: DispatchInputV1): DispatchPlanV1 {
     .map(({ labels }) => labels.issue));
   const held = new Map(plan.holds.map(hold => [hold.issue, hold.reason]));
   const issues = new Map(parent.sub_issues.map(issue => [issue.number, issue]));
+  const issueThread = (number: number, repository?: string): BoardCommentPageV1 | undefined => {
+    const local = repository === undefined ? issues.get(number)?.comments : undefined;
+    const page = local?.truncated === false ? local : input.readIssueThread?.(repository ?? parent.repository.name_with_owner, number);
+    return page?.truncated === false ? page : undefined;
+  };
   const planned = planOrderUnits(plan);
   let selected = planned;
   if (bundle !== null) {
@@ -181,14 +199,22 @@ export function planDispatch(input: DispatchInputV1): DispatchPlanV1 {
       if (issue.state === 'closed') return { number, closed: true };
       const hold = held.get(number);
       if (hold !== undefined) return { number, failure: { reason: 'held', detail: hold } };
-      // A blocker inside the unit lands in the same pull request, so it does not block.
-      const open = earlyStart ? [] : issue.blocked_by
-        .filter(blocker => blocker.state === 'open' && !members.has(blocker.number)).map(blocker => `#${blocker.number}`);
-      if (open.length > 0) return { number, failure: { reason: 'blocked', detail: `blocked by ${open.join(', ')}` } };
+      // A local blocker inside the unit lands in the same pull request. Its park is checked as a member.
+      const blockers = issue.blocked_by.filter(blocker => blocker.state === 'open'
+        && (blocker.repository !== undefined || !members.has(blocker.number)));
+      if (!earlyStart && blockers.length > 0) {
+        return { number, failure: { reason: 'blocked', detail: `blocked by ${blockers.map(blocker => `#${blocker.number}`).join(', ')}` } };
+      }
       const claim = claimHolder(issueClaim(issue.comments, number)) ?? (liveIssues.has(String(number)) ? 'a live worker seat carries the issue label' : null);
       if (claim !== null) return { number, failure: { reason: 'claimed', detail: claim } };
-      const park = readParkedItem('issue', number, issue.comments);
+      const thread = issueThread(number);
+      if (thread === undefined) return { number, failure: { reason: 'claimed', detail: 'older issue comments were not read, so a park cannot be ruled out' } };
+      const park = readParkedItem('issue', number, thread);
       if (park !== null) return { number, failure: { reason: 'parked', detail: `[${park.category}] ${park.reason}` } };
+      if (earlyStart) {
+        const blocker = earlyStartBlockerFailure(blockers, issueThread);
+        if (blocker !== null) return { number, failure: blocker };
+      }
       const kind = routeClass(issue.labels);
       if ('error' in kind) return { number, failure: { reason: 'kind_label_invalid', detail: kind.error } };
       return { number, issue, kind: kind.kind };

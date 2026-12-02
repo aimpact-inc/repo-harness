@@ -11,6 +11,7 @@ import { seatAccountQuotas, type SeatAccountQuotas } from '../src/core/board/sea
 import { emptySeatPoolProbe, seatModelBlock, type SeatPoolProbe } from '../src/core/board/seat-pool';
 import { DEFAULT_SEATS_CONFIG, NATIVE_SEATS_PRESET } from '../src/core/board/seats-settings';
 import type { BoardCommentV1, BoardParentReadV1, BoardSubIssueReadV1 } from '../src/core/board/source';
+import parentFixture from './fixtures/board/parent-1474.graphql.json';
 import { agyCatalogScript } from './helpers/agy-cli-fixture';
 import { run, withTempRepo } from './helpers/repo-fixture';
 
@@ -79,6 +80,48 @@ test('a typed park skips its unit and dispatch continues to the next ready unit'
   expect(plan.units).toEqual([[3]]);
 });
 
+test('dispatch reads the full issue thread when a released claim is visible on a truncated page', async () => {
+  const { repository, repairs } = parentFixture.data;
+  const parent = repository.issue;
+  const [candidate] = parent.subIssues.nodes;
+  const number = candidate!.number;
+  const park = comment('repo-harness merge hold\nCategory: deployment_request\nNon-blocking: true\nReason: Approve production deployment.');
+  const claim = comment('repo-harness issue claim\nStatus: active', '2026-11-09T11:00:00Z');
+  const release = comment(`repo-harness issue claim status\nClaim: ${claim.url}\nStatus: released`, '2026-11-09T12:00:00Z');
+  const graphComment = ({ url, created_at, author_association, body }: BoardCommentV1) =>
+    ({ url, createdAt: created_at, authorAssociation: author_association, body });
+  const subIssue = {
+    ...candidate,
+    labels: { pageInfo: { hasNextPage: false }, nodes: [{ name: 'route:important_deep' }] },
+    blockedBy: { pageInfo: { hasNextPage: false }, nodes: [] },
+    comments: { pageInfo: { hasPreviousPage: true }, nodes: [claim, release].map(graphComment) },
+  };
+  const parentNode = {
+    ...parent,
+    comments: { ...parent.comments, nodes: [coordinator, comment(planBody(4, [number]))].map(graphComment) },
+    subIssues: { ...parent.subIssues, nodes: [subIssue] },
+  };
+  const graph = { data: { repairs, repository: { ...repository, issue: parentNode } } };
+  const thread = [park, claim, release].map(record => ({ ...record, html_url: record.url }));
+  const home = mkdtempSync(join(tmpdir(), 'dispatch-park-thread-'));
+  try {
+    const { plan } = await runDispatch({
+      repo_root: home, repository: repository.nameWithOwner, parent: parent.number, space: 's1',
+      host: { seatTerminals: () => ({ status: 'observed', terminals: [] }) } as unknown as Parameters<typeof runDispatch>[0]['host'],
+      launch: async () => { throw new Error('dry run tried to launch a seat'); },
+      dry_run: true, bundle: null, env: { HOME: home, PATH: home },
+      gh_runner: args => {
+        const value = args.includes(`repos/${repository.nameWithOwner}/issues/${number}/comments?per_page=20&page=1`) ? thread
+          : args.includes('repos/{owner}/{repo}') ? { id: repository.databaseId } : graph;
+        return { status: 0, stdout: JSON.stringify(value), stderr: '' };
+      },
+    });
+    expect(plan.decisions[0]).toMatchObject({ issue: number, action: 'skip', reason: 'parked' });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test('dispatch skips an exhausted Claude account from a stale capture until reset', () => {
   const now = Date.parse('2026-11-09T12:00:00Z');
   const reset = now + 2 * 3_600_000;
@@ -97,7 +140,7 @@ test('dispatch skips an exhausted Claude account from a stale capture until rese
 
 test('early start dispatches an explicitly selected blocked bundle and records the override on each claim', async () => {
   const labels = ['route:important_deep', 'tier:medium'];
-  const parent = read([issue(1, { labels }), issue(3, { labels, blocked_by: [{ number: 9, state: 'open' }] })], 4, [[3, 1]]);
+  const parent = read([issue(1, { labels }), issue(3, { labels, blocked_by: [{ number: 9, state: 'open' }] }), issue(9)], 4, [[3, 1]]);
   const input = { seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent };
   expect(reasons(planDispatch({ ...input, bundle: [1, 3] }))).toEqual(['3:blocked', '1:blocked']);
   expect(reasons(planDispatch({ ...input, earlyStart: true }))).toEqual(['3:blocked', '1:blocked']);
@@ -106,6 +149,19 @@ test('early start dispatches an explicitly selected blocked bundle and records t
   const dispatch = ports({ comment: (number, body) => { claims.push(body); return `claim-${number}`; } });
   expect((await executeDispatch(plan, context, dispatch.base)).map(entry => entry.issue)).toEqual([3, 1]);
   for (const claim of claims) expect(claim).toMatch(/^Dispatch reading: .+\(early start\)$/m);
+});
+
+test('early start skips an entire bundle when an open blocker is parked', () => {
+  const labels = ['route:important_deep', 'tier:medium'];
+  const park = comment('repo-harness merge hold\nCategory: deployment_request\nNon-blocking: true\nReason: Approve production deployment.');
+  const parent = read([
+    issue(1, withComments(park)),
+    issue(3, { labels, blocked_by: [{ number: 1, state: 'open' }] }),
+    issue(4, { labels }),
+  ], 4, [1, [3, 4]]);
+  const plan = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent, bundle: [3, 4], earlyStart: true });
+  expect(reasons(plan)).toEqual(['3:blocked', '4:blocked']);
+  expect(plan.decisions[0]).toMatchObject({ detail: 'blocked by parked issue #1' });
 });
 
 test('the CLI refuses early start without --issues', () => {
