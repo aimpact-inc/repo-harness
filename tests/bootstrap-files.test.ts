@@ -1,6 +1,6 @@
 import { describe, test, expect } from "bun:test";
-import { readFileSync, existsSync, lstatSync, mkdtempSync, mkdirSync, copyFileSync, writeFileSync, rmSync } from "fs";
-import { join } from "path";
+import { readFileSync, existsSync, lstatSync, mkdtempSync, mkdirSync, copyFileSync, writeFileSync, rmSync, realpathSync, openSync, closeSync } from "fs";
+import { basename, join } from "path";
 import { tmpdir } from "os";
 import { spawnSync } from "child_process";
 import { buildProgram } from "../src/cli/index";
@@ -432,6 +432,61 @@ describe("Bootstrap Script Contracts", () => {
     }
   });
 
+  type ReleaseRunResult = { status: number | null; stdout: string; stderr: string; tty?: string };
+
+  const PTY_DRIVER = `
+import json, os, pty, select, sys, termios, time
+mode, reply = sys.argv[1], sys.argv[2]
+cmd = sys.argv[3:]
+out_r, out_w = os.pipe()
+err_r, err_w = os.pipe()
+pid, master = pty.fork()
+if pid == 0:
+    os.close(out_r); os.close(err_r)
+    os.dup2(out_w, 1); os.dup2(err_w, 2)
+    os.close(out_w); os.close(err_w)
+    os.execvp(cmd[0], cmd)
+os.close(out_w); os.close(err_w)
+try:
+    v = termios.tcgetattr(master)[6][termios.VEOF]
+    eof_b = v if isinstance(v, bytes) else bytes([v])
+except Exception:
+    eof_b = b"\\x04"
+tty_buf, out_buf, err_buf = bytearray(), bytearray(), bytearray()
+bufs = {master: tty_buf, out_r: out_buf, err_r: err_buf}
+sent = False
+deadline = time.monotonic() + 30.0
+while bufs:
+    rem = max(0.05, deadline - time.monotonic())
+    rlist, _, _ = select.select(list(bufs), [], [], min(1.0, rem))
+    if not rlist and time.monotonic() >= deadline:
+        os.kill(pid, 9)
+        break
+    for fd in rlist:
+        try:
+            chunk = os.read(fd, 4096)
+        except OSError:
+            chunk = b""
+        if not chunk:
+            os.close(fd)
+            del bufs[fd]
+            continue
+        bufs[fd].extend(chunk)
+        if fd == master and not sent and b"Type 'yes' to continue:" in tty_buf:
+            os.write(master, eof_b if mode == "eof" else (reply + "\\n").encode("utf-8"))
+            sent = True
+for fd in list(bufs):
+    os.close(fd)
+_, st = os.waitpid(pid, 0)
+code = os.WEXITSTATUS(st) if os.WIFEXITED(st) else 128 + os.WTERMSIG(st)
+print(json.dumps({
+    "status": code,
+    "stdout": out_buf.decode("utf-8", "replace"),
+    "stderr": err_buf.decode("utf-8", "replace"),
+    "tty": tty_buf.decode("utf-8", "replace"),
+}))
+`;
+
   function withReleaseRunFixture(
     slot: number,
     fn: (ctx: {
@@ -443,15 +498,19 @@ describe("Bootstrap Script Contracts", () => {
       worktree: string;
       calls: string;
       git: (...args: string[]) => string;
-      runRelease: (input: string, env?: Record<string, string>) => ReturnType<typeof spawnSync>;
+      runReleasePiped: (input: string, env?: Record<string, string>) => ReleaseRunResult;
+      runReleaseFromFile: (filePath: string, env?: Record<string, string>) => ReleaseRunResult;
+      runReleaseTty: (reply: string | null, env?: Record<string, string>) => ReleaseRunResult;
       readCalls: () => string[];
     }) => void,
   ) {
     const dir = mkdtempSync(join(tmpdir(), "release-owner-run-"));
-    const version = `2.${slot}.${process.pid}`;
+    const nonce = basename(dir).replace(/[^A-Za-z0-9]/g, "");
+    const version = `2.${slot}.${process.pid}-${nonce}`;
     const worktree = `/tmp/repo-harness-wt-release-${version}`;
+    const repo = join(dir, "repo");
+    expect(existsSync(worktree)).toBe(false);
     try {
-      const repo = join(dir, "repo");
       const calls = join(dir, "calls");
       writeFileSync(calls, "");
       const git = (...args: string[]) => {
@@ -504,7 +563,7 @@ describe("Bootstrap Script Contracts", () => {
         { mode: 0o755 },
       );
 
-      const runRelease = (input: string, env: Record<string, string> = {}) => {
+      const baseEnv = (env: Record<string, string> = {}) => {
         const childEnv: Record<string, string | undefined> = {
           ...process.env,
           HOME: dir,
@@ -519,28 +578,87 @@ describe("Bootstrap Script Contracts", () => {
         delete childEnv.npm_config_cache;
         delete childEnv.npm_config_logs_dir;
         delete childEnv.RELEASE_CONSOLE_PUBLISHED;
-        return spawnSync("bash", ["scripts/release-owner-steps.sh", "run", version], {
+        return { ...childEnv, ...env };
+      };
+      const runReleasePiped = (input: string, env: Record<string, string> = {}): ReleaseRunResult =>
+        spawnSync("bash", ["scripts/release-owner-steps.sh", "run", version], {
           cwd: repo,
           encoding: "utf8",
           input,
-          env: { ...childEnv, ...env },
+          env: baseEnv(env),
         });
+      const runReleaseFromFile = (filePath: string, env: Record<string, string> = {}): ReleaseRunResult => {
+        const fd = openSync(filePath, "r");
+        try {
+          return spawnSync("bash", ["scripts/release-owner-steps.sh", "run", version], {
+            cwd: repo,
+            encoding: "utf8",
+            stdio: [fd, "pipe", "pipe"],
+            env: baseEnv(env),
+          });
+        } finally {
+          closeSync(fd);
+        }
+      };
+      const runReleaseTty = (reply: string | null, env: Record<string, string> = {}): ReleaseRunResult => {
+        const driver = spawnSync(
+          "python3",
+          [
+            "-c",
+            PTY_DRIVER,
+            reply === null ? "eof" : "line",
+            reply ?? "",
+            "bash",
+            "scripts/release-owner-steps.sh",
+            "run",
+            version,
+          ],
+          { cwd: repo, encoding: "utf8", env: baseEnv(env) },
+        );
+        expect(driver.status).toBe(0);
+        return JSON.parse(driver.stdout) as ReleaseRunResult;
       };
       const readCalls = () => readFileSync(calls, "utf8").trim().split("\n").filter(Boolean);
 
-      fn({ dir, repo, version, sha, priorSha, worktree, calls, git, runRelease, readCalls });
+      fn({ dir, repo, version, sha, priorSha, worktree, calls, git, runReleasePiped, runReleaseFromFile, runReleaseTty, readCalls });
     } finally {
-      rmSync(worktree, { recursive: true, force: true });
+      if (existsSync(worktree) && existsSync(repo)) {
+        const gitEnv = { ...process.env, HOME: dir, GIT_CONFIG_GLOBAL: "/dev/null" };
+        const repoCommon = spawnSync("git", ["-C", repo, "rev-parse", "--path-format=absolute", "--git-common-dir"], { encoding: "utf8", env: gitEnv });
+        const wtCommon = spawnSync("git", ["-C", worktree, "rev-parse", "--path-format=absolute", "--git-common-dir"], { encoding: "utf8", env: gitEnv });
+        if (
+          repoCommon.status === 0 &&
+          wtCommon.status === 0 &&
+          realpathSync(wtCommon.stdout.trim()) === realpathSync(repoCommon.stdout.trim())
+        ) {
+          rmSync(worktree, { recursive: true, force: true });
+        }
+      }
       rmSync(dir, { recursive: true, force: true });
     }
   }
 
-  test("release owner run fails closed on declined, non-yes, empty, or EOF confirmation (#3821)", () => {
-    withReleaseRunFixture(1, ({ version, sha, worktree, git, runRelease, readCalls }) => {
-      for (const reply of ["no\n", "y\n", "YES\n", "\n", ""]) {
-        const res = runRelease(reply);
+  test("release owner run refuses non-TTY stdin and fails closed on declined, non-yes, empty, or EOF TTY confirmation (#3821)", () => {
+    withReleaseRunFixture(1, ({ dir, version, sha, worktree, git, runReleasePiped, runReleaseFromFile, runReleaseTty, readCalls }) => {
+      // Piped or file-redirected "yes" must never trigger publication.
+      const answerFile = join(dir, "previous-answer.txt");
+      writeFileSync(answerFile, "yes\n");
+      for (const res of [runReleasePiped("yes\n"), runReleasePiped(""), runReleaseFromFile(answerFile)]) {
         expect(res.status).toBe(1);
         expect(res.stdout).toContain(`Release GO: repo-harness ${version} at ${sha}`);
+        expect(res.stderr).toContain(`release ${version} at ${sha} requires an interactive terminal for owner confirmation; nothing was published.`);
+        expect(readCalls()).toEqual([]);
+        expect(existsSync(worktree)).toBe(false);
+        expect(git("tag", "-l", `v${version}`)).toBe("");
+        expect(git("ls-remote", "--tags", "origin", `refs/tags/v${version}`)).toBe("");
+      }
+
+      // On an interactive PTY, anything other than exact "yes" fails closed.
+      for (const reply of ["no", "y", "YES", "", null]) {
+        const res = runReleaseTty(reply);
+        expect(res.status).toBe(1);
+        expect(res.stdout).toContain(`Release GO: repo-harness ${version} at ${sha}`);
+        expect(res.tty).toContain(`Confirm release of repo-harness-operator-web@${version} and repo-harness@${version} at ${sha}? Type 'yes' to continue: `);
         expect(res.stderr).toContain(`release ${version} at ${sha} not confirmed; nothing was published.`);
         expect(readCalls()).toEqual([]);
         expect(existsSync(worktree)).toBe(false);
@@ -551,17 +669,17 @@ describe("Bootstrap Script Contracts", () => {
   });
 
   test("release owner run stops on guard or wrong-sha worktree failure without publishing or tagging (#3821)", () => {
-    withReleaseRunFixture(2, ({ version, sha, priorSha, worktree, git, runRelease, readCalls }) => {
+    withReleaseRunFixture(2, ({ version, sha, priorSha, worktree, git, runReleaseTty, readCalls }) => {
       // Pre-existing worktree at the wrong commit fails closed before install or publish.
       git("worktree", "add", "-q", "--detach", worktree, priorSha);
-      const wrongWt = runRelease("yes\n");
+      const wrongWt = runReleaseTty("yes");
       expect(wrongWt.status).toBe(1);
       expect(wrongWt.stderr).toContain(`${worktree} already exists at ${priorSha}, not ${sha}`);
       expect(readCalls()).toEqual([]);
       git("worktree", "remove", "--force", worktree);
 
       // Dirty worktree introduced before publish is caught by guard before any npm publish, tag, or release.
-      const dirtyGuard = runRelease("yes\n", { DIRTY_ON_CHECK_RELEASE: "1" });
+      const dirtyGuard = runReleaseTty("yes", { DIRTY_ON_CHECK_RELEASE: "1" });
       expect(dirtyGuard.status).toBe(1);
       expect(dirtyGuard.stderr).toContain("the checkout has changes; publish only the release commit.");
       expect(dirtyGuard.stderr).toContain("step failed (guard before repo-harness-operator-web publish)");
@@ -572,11 +690,11 @@ describe("Bootstrap Script Contracts", () => {
   });
 
   test("release owner run executes all steps in order when confirmed and reuses a clean worktree (#3821)", () => {
-    withReleaseRunFixture(3, ({ dir, version, sha, git, runRelease, readCalls }) => {
+    withReleaseRunFixture(3, ({ dir, version, sha, git, runReleaseTty, readCalls }) => {
       const callerNpmrc = join(dir, "caller-npmrc");
       writeFileSync(callerNpmrc, "//registry.npmjs.org/:_authToken=stub\n");
-      const res = runRelease("yes\n", { npm_config_userconfig: callerNpmrc, EXPECTED_CALLER_NPMRC: callerNpmrc });
-      expect(res.stderr).toContain(`Confirm release of repo-harness-operator-web@${version} and repo-harness@${version} at ${sha}?`);
+      const res = runReleaseTty("yes", { npm_config_userconfig: callerNpmrc, EXPECTED_CALLER_NPMRC: callerNpmrc });
+      expect(res.tty).toContain(`Confirm release of repo-harness-operator-web@${version} and repo-harness@${version} at ${sha}?`);
       expect(res.status).toBe(0);
       expect(res.stdout).toContain(`Release GO: repo-harness ${version} at ${sha}`);
       expect(res.stdout).toContain(`[release-owner] OK: guard.`);
@@ -598,9 +716,9 @@ describe("Bootstrap Script Contracts", () => {
       expect(git("ls-remote", "--tags", "origin", `refs/tags/v${version}^{}`)).toBe(`${sha}\trefs/tags/v${version}^{}`);
     });
 
-    withReleaseRunFixture(4, ({ version, sha, worktree, git, runRelease, readCalls }) => {
+    withReleaseRunFixture(4, ({ version, sha, worktree, git, runReleaseTty, readCalls }) => {
       git("worktree", "add", "-q", "--detach", worktree, sha);
-      const res = runRelease("yes\n");
+      const res = runReleaseTty("yes");
       expect(res.status).toBe(0);
       expect(res.stdout).toContain(`[release-owner] step: reuse worktree ${worktree} at ${sha}`);
       expect(readCalls()).toHaveLength(6);
@@ -609,8 +727,8 @@ describe("Bootstrap Script Contracts", () => {
   });
 
   test("release owner run stops immediately on mid-pipeline failure and prints failing step output (#3821)", () => {
-    withReleaseRunFixture(5, ({ version, git, runRelease, readCalls }) => {
-      const failPublish = runRelease("yes\n", { FAIL_STEP: "publish-repo-harness-operator-web" });
+    withReleaseRunFixture(5, ({ version, git, runReleaseTty, readCalls }) => {
+      const failPublish = runReleaseTty("yes", { FAIL_STEP: "publish-repo-harness-operator-web" });
       expect(failPublish.status).toBe(1);
       expect(failPublish.stderr).toContain("SIMULATED_PUBLISH_FAIL_repo-harness-operator-web");
       expect(failPublish.stderr).toContain(`step failed (publish repo-harness-operator-web@${version})`);
@@ -623,8 +741,8 @@ describe("Bootstrap Script Contracts", () => {
       expect(git("ls-remote", "--tags", "origin", `refs/tags/v${version}`)).toBe("");
     });
 
-    withReleaseRunFixture(6, ({ version, git, runRelease, readCalls }) => {
-      const failCheck = runRelease("yes\n", { FAIL_STEP: "check-published" });
+    withReleaseRunFixture(6, ({ version, git, runReleaseTty, readCalls }) => {
+      const failCheck = runReleaseTty("yes", { FAIL_STEP: "check-published" });
       expect(failCheck.status).toBe(1);
       expect(failCheck.stderr).toContain("FAIL_CHECK_PUBLISHED_OUTPUT");
       expect(failCheck.stderr).toContain(`step failed (check published ${version})`);

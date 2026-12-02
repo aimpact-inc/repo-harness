@@ -261,17 +261,16 @@ run_with_caller_npm_env() {
   )
 }
 
-# Ask for one explicit interactive owner confirmation before mutating anything. Fails closed on non-"yes", empty, or EOF.
+# Ask for one explicit interactive owner confirmation before mutating anything. Requires an interactive terminal
+# and fails closed on non-TTY stdin, non-"yes", empty, or EOF.
 confirm_release() {
   local version="$1" sha="$2" console_name="$3" core_name="$4" prompt answer=""
   prompt="Confirm release of ${console_name}@${version} and ${core_name}@${version} at ${sha}? Type 'yes' to continue: "
-  if [[ -t 0 ]] && (: <>/dev/tty) 2>/dev/null; then
-    printf '\n%s' "$prompt" >/dev/tty
-    IFS= read -r answer </dev/tty || answer=""
-  else
-    printf '\n%s' "$prompt" >&2
-    IFS= read -r answer || answer=""
+  if [[ ! -t 0 ]] || ! (: <>/dev/tty) 2>/dev/null; then
+    fail "release ${version} at ${sha} requires an interactive terminal for owner confirmation; nothing was published."
   fi
+  printf '\n%s' "$prompt" >/dev/tty
+  IFS= read -r answer </dev/tty || answer=""
   [[ "$answer" == "yes" ]] || fail "release ${version} at ${sha} not confirmed; nothing was published."
 }
 
