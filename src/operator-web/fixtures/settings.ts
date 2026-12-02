@@ -13,7 +13,7 @@ import {
   type SeatOverridesV1,
 } from '../../core/board/seat-overrides';
 import { isReviewRuntimeId } from '../../core/review/review-runtimes';
-import { ALLOWED_SEAT_FLEET_ROLES, COUNCIL_TOOLS, DEFAULT_SEATS_CONFIG, FRONTEND_SEAT_IDS, ROUTING_CLASSES, SEAT_IDS, SEAT_SCAFFOLD_SUB_AGENTS, WORKER_SEAT_IDS, decodeSeatsSettings, seatHostId, type SeatsConfigV1, type SeatsSettingsRequestV1, type SeatsSettingsV1 } from '../../core/board/seats-settings';
+import { ALLOWED_SEAT_FLEET_ROLES, COUNCIL_TOOLS, DEFAULT_SEATS_CONFIG, FRONTEND_SEAT_IDS, ROUTING_CLASSES, SEAT_IDS, SEAT_SCAFFOLD_SUB_AGENTS, WORKER_SEAT_IDS, decodeSeatsSettings, seatHostId, seatRequiresEnabledHost, type SeatsConfigV1, type SeatsSettingsRequestV1, type SeatsSettingsV1 } from '../../core/board/seats-settings';
 import { SEAT_RECOMMENDED_MODELS } from '../../core/board/recommended-models';
 import type { DocumentationLanguage, DocumentationLanguageReader, DocumentationLanguageWriter, LanguageRead, LanguageReader, LanguageWriter, ReportingHost, ReportingPreset } from '../language-settings';
 import type { OperatorApiErrorV1 } from '../operator-api-error';
@@ -289,7 +289,9 @@ export function settingsStores(now: number, fixture: 'busy' | 'empty' | 'degrade
       }
     }
     const affected = SEAT_IDS.flatMap(id => {
-      const runtimes = [seats[id]?.runtime, overrides[id]?.runtime].filter((value): value is NonNullable<typeof value> => value !== undefined);
+      const seat = seats[id];
+      const baseRuntime = seat !== null && seatRequiresEnabledHost(id, seat) ? seat.runtime : undefined;
+      const runtimes = [baseRuntime, overrides[id]?.runtime].filter((value): value is NonNullable<typeof value> => value !== undefined);
       return [...new Set(runtimes)].flatMap(runtime => config.enabled.includes(seatHostId(runtime)) && !enabled.has(seatHostId(runtime)) ? [`${id} (${runtime})`] : []);
     });
     if (affected.length > 0) {
@@ -319,7 +321,7 @@ export function settingsStores(now: number, fixture: 'busy' | 'empty' | 'degrade
     // The route checks every seat against agents.enabled before it writes.
     const off = SEAT_IDS.find(id => {
       const seat = body.seats[id];
-      return seat !== null && !agents.config.enabled.includes(seatHostId(seat.runtime));
+      return seat !== null && seatRequiresEnabledHost(id, seat) && !agents.config.enabled.includes(seatHostId(seat.runtime));
     });
     if (off !== undefined) {
       return Promise.resolve({ state: 'refused', status: 422, error: {

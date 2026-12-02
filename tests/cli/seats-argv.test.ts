@@ -1454,7 +1454,7 @@ describe("rh seats argv", () => {
       }
       const retired = argv(home, "gatekeeper-deep", "--pr", "1925", "--json");
       expect([retired.status, JSON.parse(retired.stderr).error]).toEqual([1, "seat_unknown"]);
-      expect(LAUNCH_SEAT_IDS).toEqual(["orchestrator", "advisor", "council", "worker", "worker-deep", "worker-opus", "worker-neon", "worker-neon-deep", "worker-light", "gatekeeper", "reviewer"]);
+      expect(LAUNCH_SEAT_IDS).toEqual(["orchestrator", "advisor", "council", "worker", "worker-deep", "worker-opus", "worker-neon", "worker-neon-deep", "worker-light", "gatekeeper", "gatekeeper-light", "reviewer"]);
     }));
   });
 

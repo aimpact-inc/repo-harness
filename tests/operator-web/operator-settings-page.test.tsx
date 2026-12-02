@@ -176,7 +176,7 @@ describe('agents page seats section', () => {
   const pane = (seat: string) => document.querySelector<HTMLButtonElement>(`[data-pane="${seat}"]`)!;
   const levels = () => [...document.querySelectorAll('[data-seat-card] [data-limit]')].map(node => node.getAttribute('data-limit'));
 
-  test('eligible seats offer agy and save their starter tools, while the reviewer hides it', async () => {
+  test('seats offer agy with role-specific starter models and tools', async () => {
     const posts: (SeatsSettingsRequestV1 & { readonly request_id: string })[] = [];
     const read = await settingsStores(NOW, 'busy').seats.read();
     if (read.state !== 'ok') throw new Error('fixture read failed');
@@ -250,20 +250,21 @@ describe('agents page seats section', () => {
       tools: ['gh', 'mcp', 'net', 'read', 'shell', 'tasks'],
     });
 
-    // The primary gatekeeper gets the read-only review tools.
     await click(buttonWithText('Gatekeeper'));
     expect(document.querySelector('[data-seat-card]')?.getAttribute('data-seat-card')).toBe('gatekeeper');
     await click(buttonWithText('Antigravity (agy)'));
-    expect(buttonWithText('gemini-4-neon-high').getAttribute('aria-pressed')).toBe('true');
+    expect(buttonWithText('gemini-4-carbon-high').getAttribute('aria-pressed')).toBe('true');
     expect(allow('Shell').disabled).toBe(true);
     await click(seatsSave());
     expect(posts[4]?.seats.gatekeeper).toEqual({
-      runtime: 'agy', model: 'gemini-4-neon-high', effort: null, advisor_model: null, fleet: [], tools: ['net', 'read', 'shell'],
+      runtime: 'agy', model: 'gemini-4-carbon-high', effort: null, advisor_model: null, fleet: [], tools: ['net', 'read', 'shell'],
     });
 
     await click(buttonWithText('Reviewer'));
     expect(document.querySelector('[data-seat-card]')?.getAttribute('data-seat-card')).toBe('reviewer');
-    expect(Boolean(buttonWithText('Antigravity (agy)')), 'Reviewer').toBe(false);
+    await click(buttonWithText('Antigravity (agy)'));
+    expect(buttonWithText('gemini-4-hydrogen-high').getAttribute('aria-pressed')).toBe('true');
+    expect(all('[data-seat-tools] [role="switch"]').map(node => node.getAttribute('aria-label'))).toEqual(['Allow Read code', 'Allow Shell', 'Allow Network']);
   });
 
   test('switching the advisor to agy preserves an existing gh grant and allows toggling gh separately', async () => {
@@ -673,11 +674,10 @@ describe('agents page seats section', () => {
     await click(pick('worker-light'));
     expect([document.querySelector('[aria-label="Configured"]')?.getAttribute('aria-checked'), document.querySelector('[data-seat-tools]')]).toEqual(['false', null]);
     expect(mode('claude').getAttribute('data-mode')).toBe('unknown');
-    // A frontend seat can change runtime while keeping its route membership.
+    // A frontend route seat on Codex: the request decoder refuses the section, so Save stays off with its code.
     await click(pick('Opus worker'));
     await click(buttonWithText('Codex'));
-    expect(document.querySelector('[data-save-refused]')).toBeNull();
-    expect(seatsSave().disabled).toBe(false);
+    expect([document.querySelector('[data-save-refused]')?.textContent, seatsSave().disabled]).toEqual(['The section is not valid: seats_settings_request_invalid', true]);
   });
 
   const configured = () => document.querySelector<HTMLButtonElement>('[aria-label="Configured"]')!;

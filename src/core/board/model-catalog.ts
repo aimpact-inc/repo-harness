@@ -1,4 +1,4 @@
-import { AGY_HYDROGEN_HIGH_MODEL, AGY_NEON_XHIGH_MODEL, MAGPIE_DEEPSEEK_FLASH_MODEL, MODEL_FAMILY_LABELS, PI_CODEX_MODEL_PREFIX, PI_GEMINI_APP_MODEL_PREFIX, WORKER_SEAT_IDS, type SeatId, type SeatModelEntryV1, type SeatRuntime } from './seats-settings';
+import { AGY_HYDROGEN_HIGH_MODEL, AGY_NEON_XHIGH_MODEL, AGY_OPUS_HIGH_MODEL, MAGPIE_DEEPSEEK_FLASH_MODEL, MODEL_FAMILY_LABELS, PI_CODEX_MODEL_PREFIX, PI_GEMINI_APP_MODEL_PREFIX, WORKER_SEAT_IDS, type SeatId, type SeatModelEntryV1, type SeatRuntime } from './seats-settings';
 import type { QuotaAccount } from './quota';
 import { PI_ANTIGRAVITY_ACP_MODELS, PI_ANTIGRAVITY_ACP_PREFIX } from './antigravity-acp-models';
 
@@ -77,7 +77,7 @@ export const MODEL_CATALOG: Readonly<Record<LogicalModelId, LogicalModelEntry>> 
     family: 'anthropic',
     account: 'agy_other',
     magpie: null,
-    native: route('agy', 'claude-opus-5-5-high', null),
+    native: route('agy', AGY_OPUS_HIGH_MODEL, null),
     planes: WORKER_SEAT_IDS,
   }),
   fable: defineModel({

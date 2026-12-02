@@ -677,7 +677,7 @@ describe('seat settings contract without transport', () => {
       { runtime: 'claude', model: 'fable' }, { runtime: 'pi', model: 'antigravity-acp/gemini-4-carbon' },
     ]);
     for (const id of WORKER_SEAT_IDS) expect(before.ranges.seats[id].models).toEqual([
-      opus,
+      opus, { runtime: 'agy', model: 'claude-opus-5-5-high' },
       ...['low', 'medium', 'high', 'xhigh'].map(effort => ({ runtime: 'agy' as const, model: `gemini-4-neon-${effort}` })),
       neon,
       { runtime: 'pi', model: 'magpie/codex/gpt-6.2-sol' }, { runtime: 'codex', model: 'gpt-6.2-sol' },
@@ -1313,9 +1313,9 @@ ${agyCatalogScript([{ id: 'gemini-4-hydrogen', efforts: ['high'] }])}`, { mode: 
     const route = { runtime: 'agy', model } as const;
     for (const id of WORKER_SEAT_IDS) expect(ranges.seats[id].models).toContainEqual(route);
     const worker = { ...route, effort: null, advisor_model: null, tools: ['edit', 'gh', 'net', 'read', 'shell'], fleet: [] } as const;
-    const response = await post(harness, { expected_revision: revision, seats: { ...section, worker } }, 'seats');
+    const response = await post(harness, { expected_revision: revision, seats: { ...section, worker, 'worker-opus': worker } }, 'seats');
     expect(response.status).toBe(200);
-    expect((await seats(harness)).config.worker).toEqual(worker);
+    expect((await seats(harness)).config).toMatchObject({ worker, 'worker-opus': worker });
   });
 
   test('saves Codex on orchestrator and advisor and applies each seat’s sandbox mode', async () => {

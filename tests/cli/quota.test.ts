@@ -863,6 +863,7 @@ ${agyCatalogScript(catalogs[branch], branch === 'unsupported' ? '1.4.9' : undefi
       ['claude', 'opus', 'claude'], ['codex', 'gpt-6.2-sol', 'chatgpt'],
     ]);
     expect(row.excluded.map(entry => [entry.model, entry.status])).toEqual([
+      ['claude-opus-5-5-high', 'not_installed'],
       ['gemini-4-neon-low', 'not_installed'], ['gemini-4-neon-medium', 'not_installed'],
       ['gemini-4-neon-high', 'not_installed'], ['gemini-4-neon-xhigh', 'not_installed'],
       ['antigravity-acp/gemini-4-neon', 'not_installed'],
@@ -1530,7 +1531,7 @@ ${agyCatalogScript('signed_out', '1.5.21')}`);
       'route simple_deep: worker-deep (pi magpie/codex/gpt-6.2-sol medium',
       'gatekeeper: gatekeeper (pi magpie/codex/gpt-6.2-sol high',
       'advisor: advisor (pi magpie/codex/gpt-6.2-sol)']) expect(text.stdout).toContain(expected);
-    expect(lines.slice(4).map(line => line.split(':')[0])).toEqual(['route important_deep', 'route important_fast', 'route simple_deep', 'route simple_fast', 'route frontend', 'explorer', 'gatekeeper', 'reviewer', 'advisor']);
+    expect(lines.slice(4).map(line => line.split(':')[0])).toEqual(['route important_deep', 'route important_fast', 'route simple_deep', 'route simple_fast', 'route frontend', 'explorer', 'gatekeeper', 'gatekeeper-light', 'reviewer', 'advisor']);
   });
 
   test('the stored all credit mode reports ChatGPT normal above the primary window threshold', () => {
