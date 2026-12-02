@@ -7,6 +7,7 @@ import { acceptanceReceiptPath } from '../../scripts/acceptance-receipt';
 import {
   gatesDirectoryName,
   resolveRepositoryIdentity,
+  resolveWorktreeId,
   taskSessionKey,
   taskWorkspaceKey,
   worktreeTrashPrefix,
@@ -143,6 +144,89 @@ describe('repository identity', () => {
 
     const blankLineGit = writeGit('blank-line-git', '#!/bin/sh\nprintf ".git\\n\\n"\n');
     expect(() => resolveRepositoryIdentity(primary, blankLineGit)).toThrow('Git worktree top level is empty');
+  });
+
+  test.skipIf(process.platform === 'win32')('handles checkout and linked worktree paths containing embedded newlines', () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), 'repository-identity-nl-')));
+    roots.push(base);
+    const primary = join(base, 'rh-review\ncheckout');
+    const sub = join(primary, 'sub/deep');
+    mkdirSync(sub, { recursive: true });
+    git(primary, ['init', '-q', '-b', 'main']);
+    writeFileSync(join(primary, 'README.md'), 'x\n');
+    git(primary, ['add', 'README.md']);
+    git(primary, ['commit', '-qm', 'seed']);
+
+    const expectedIdentity = { repositoryId: join(primary, '.git'), worktreeId: primary };
+    const expectedRepo = { repository_id: join(primary, '.git'), primary_root: primary, execution_root: primary };
+    for (const candidate of [primary, sub]) {
+      expect(resolveWorktreeId(candidate)).toBe(primary);
+      expect(resolveRepositoryIdentity(candidate)).toEqual(expectedIdentity);
+      expect(taskRepository(candidate)).toEqual(expectedRepo);
+    }
+
+    const plainPrimary = join(base, 'plain-primary');
+    mkdirSync(plainPrimary);
+    git(plainPrimary, ['init', '-q', '-b', 'main']);
+    writeFileSync(join(plainPrimary, 'README.md'), 'x\n');
+    git(plainPrimary, ['add', 'README.md']);
+    git(plainPrimary, ['commit', '-qm', 'seed']);
+    const newlineLinked = join(base, 'rh-review\nlinked');
+    git(plainPrimary, ['worktree', 'add', '-qb', 'nl', newlineLinked]);
+
+    expect(resolveRepositoryIdentity(newlineLinked)).toEqual({
+      repositoryId: join(plainPrimary, '.git'),
+      worktreeId: newlineLinked,
+    });
+    expect(taskRepository(newlineLinked)).toEqual({
+      repository_id: join(plainPrimary, '.git'),
+      primary_root: plainPrimary,
+      execution_root: newlineLinked,
+    });
+  });
+
+  test('preserves topology primary_root for separate-git-dir checkouts and absorbed submodules', () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), 'repository-identity-sep-')));
+    roots.push(base);
+
+    const metadata = join(base, 'metadata');
+    mkdirSync(metadata);
+    const sepGitDir = join(metadata, '.git');
+    const checkout = join(base, 'checkout');
+    mkdirSync(checkout);
+    git(checkout, ['init', '-q', '-b', 'main', '--separate-git-dir', sepGitDir]);
+    writeFileSync(join(checkout, 'README.md'), 'x\n');
+    git(checkout, ['add', 'README.md']);
+    git(checkout, ['commit', '-qm', 'seed']);
+
+    expect(resolveRepositoryIdentity(checkout)).toEqual({ repositoryId: sepGitDir, worktreeId: checkout });
+    expect(taskRepository(checkout)).toEqual({
+      repository_id: sepGitDir,
+      primary_root: metadata,
+      execution_root: checkout,
+    });
+
+    const subOrigin = join(base, 'sub-origin');
+    mkdirSync(subOrigin);
+    git(subOrigin, ['init', '-q', '-b', 'main']);
+    writeFileSync(join(subOrigin, 'README.md'), 'sub\n');
+    git(subOrigin, ['add', 'README.md']);
+    git(subOrigin, ['commit', '-qm', 'sub']);
+
+    const parent = join(base, 'parent');
+    mkdirSync(parent);
+    git(parent, ['init', '-q', '-b', 'main']);
+    git(parent, ['-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', subOrigin, 'sub']);
+    git(parent, ['commit', '-qm', 'add sub']);
+    const submodule = join(parent, 'sub');
+    const moduleGitDir = join(parent, '.git/modules/sub');
+
+    expect(resolveRepositoryIdentity(submodule)).toEqual({ repositoryId: moduleGitDir, worktreeId: submodule });
+    expect(taskRepository(submodule)).toEqual({
+      repository_id: moduleGitDir,
+      primary_root: moduleGitDir,
+      execution_root: submodule,
+    });
   });
 
   test('the gates directory of an acceptance receipt is the worktree projection', () => {
