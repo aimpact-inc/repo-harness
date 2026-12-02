@@ -10,7 +10,7 @@ import { ORCHESTRATOR_QUESTION_DENIAL } from './question-guard';
 import type { HookEvent, Route, RouteHost, RouteId } from './route-registry';
 
 interface HostCapabilities {
-  readonly handoff: 'compact-or-clear' | 'relaunch' | false;
+  readonly handoff: 'clear' | 'relaunch' | false;
   readonly sessionRecord: boolean;
   readonly ask: boolean;
   readonly inbox: boolean;
@@ -107,7 +107,14 @@ function decodeAntigravity(input: string | Buffer | undefined, tuple: Pick<Route
       return { ...payload, tool_name: ANTIGRAVITY_TOOLS.question[tool] };
     }
     if (tuple.routeId === 'seat-tools' && typeof tool === 'string' && ANTIGRAVITY_SEAT_TOOL_MATCHER.test(tool)) {
-      return { ...payload, tool_name: tool };
+      const typeName = payloadValue(wire, 'toolCall.args.TypeName');
+      const workspace = payloadValue(wire, 'toolCall.args.Workspace');
+      const toolInput: Record<string, unknown> = {};
+      if (typeName !== undefined) toolInput.TypeName = typeName;
+      if (workspace !== undefined) toolInput.Workspace = workspace;
+      return Object.keys(toolInput).length > 0
+        ? { ...payload, tool_name: tool, tool_input: toolInput }
+        : { ...payload, tool_name: tool };
     }
     throw new HookPayloadError('tool does not match the route');
   }
@@ -225,9 +232,9 @@ function renderAntigravity(outcome: HookOutcome): ReturnType<HostAdapter['render
 }
 
 export const HOST_ADAPTERS: Readonly<Record<RouteHost, HostAdapter>> = Object.freeze({
-  claude: legacyAdapter('claude', { handoff: 'compact-or-clear', sessionRecord: true, ask: true }),
+  claude: legacyAdapter('claude', { handoff: 'clear', sessionRecord: true, ask: true }),
   codex: legacyAdapter('codex', { inbox: true }),
-  pi: legacyAdapter('pi', { handoff: 'compact-or-clear', sessionRecord: true, inbox: true }),
+  pi: legacyAdapter('pi', { handoff: 'clear', sessionRecord: true, inbox: true }),
   antigravity: {
     decode: decodeAntigravity,
     render: renderAntigravity,

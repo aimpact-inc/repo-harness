@@ -374,19 +374,29 @@ describe.skipIf(process.platform === 'win32')('Antigravity hook protocol', () =>
     }
   }));
 
-  test('Antigravity seat tool scope denies native delegation and requires a valid schedule grant', () => withAntigravityFixture(f => {
-    const run = (name: string, ...env: string[]) => f.run('PreToolUse', 'seat-tools', {
-      cwd: f.cwd, toolCall: { name, args: { prompt: 'opaque-payload' } },
+  test('Antigravity seat tool scope denies schedule and native delegation while allowing research subagent', () => withAntigravityFixture(f => {
+    const run = (name: string, args: Record<string, unknown>, ...env: string[]) => f.run('PreToolUse', 'seat-tools', {
+      cwd: f.cwd, toolCall: { name, args },
     }, env);
     const denial = 'rh hook: the native seat tool scope forbids this tool';
     for (const name of ['invoke_subagent', 'define_subagent', 'manage_subagents', 'send_message', 'run_workflow', 'swarm']) {
-      expectAntigravityDeny(run(name, 'REPO_HARNESS_SEAT=worker', 'REPO_HARNESS_SEAT_TOOLS=read,schedule'), denial);
+      expectAntigravityDeny(run(name, { prompt: 'opaque-payload' }, 'REPO_HARNESS_SEAT=worker', 'REPO_HARNESS_SEAT_TOOLS=read,schedule'), denial);
     }
-    expectAntigravityDeny(run('invoke_subagent', 'REPO_HARNESS_SEAT='), denial);
-    for (const tools of [[], ['REPO_HARNESS_SEAT_TOOLS='], ['REPO_HARNESS_SEAT_TOOLS=read,schedule,opaque-invalid'], ['REPO_HARNESS_SEAT_TOOLS=read,shell']]) {
-      expectAntigravityDeny(run('schedule', 'REPO_HARNESS_SEAT=advisor', ...tools), denial);
+    expectAntigravityDeny(run('invoke_subagent', { TypeName: 'research' }, 'REPO_HARNESS_SEAT='), denial);
+    for (const tools of [[], ['REPO_HARNESS_SEAT_TOOLS='], ['REPO_HARNESS_SEAT_TOOLS=read,schedule,opaque-invalid'], ['REPO_HARNESS_SEAT_TOOLS=read,shell'], ['REPO_HARNESS_SEAT_TOOLS=read,schedule']]) {
+      expectAntigravityDeny(run('schedule', {}, 'REPO_HARNESS_SEAT=advisor', ...tools), denial);
     }
-    for (const allowed of [run('run_workflow'), run('schedule'), run('schedule', 'REPO_HARNESS_SEAT=advisor', 'REPO_HARNESS_SEAT_TOOLS=read,schedule')]) {
+    for (const args of [{ TypeName: 'self' }, { TypeName: 'browser' }, { TypeName: 'research', Workspace: 'branch' }, { TypeName: 'research', Workspace: 'share' }]) {
+      expectAntigravityDeny(run('invoke_subagent', args, 'REPO_HARNESS_SEAT=advisor'), denial);
+    }
+    expectAntigravityDeny(run('invoke_subagent', { TypeName: 'research' }, 'REPO_HARNESS_SEAT=worker-light'), denial);
+    for (const allowed of [
+      run('run_workflow', {}),
+      run('schedule', {}),
+      run('invoke_subagent', { TypeName: 'research' }, 'REPO_HARNESS_SEAT=advisor'),
+      run('invoke_subagent', { TypeName: 'research', Workspace: 'inherit' }, 'REPO_HARNESS_SEAT=orchestrator'),
+      run('invoke_subagent', { TypeName: 'research', Workspace: 'inherit' }, 'REPO_HARNESS_SEAT=worker-deep'),
+    ]) {
       expect([allowed.status, allowed.stdout, allowed.stderr]).toEqual([0, '', '']);
     }
   }));

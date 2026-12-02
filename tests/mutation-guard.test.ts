@@ -537,6 +537,74 @@ describe('safety hook: edit route', () => {
     }
   });
 
+  posixOnly('REPO_HARNESS_SEAT_EDIT_SCOPE enforces none, tmp_only, and invalid values across claude, pi, codex, and antigravity (#3795)', () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'seat-edit-scope-cross-host-')));
+    const [cwd, home, scratchDir] = ['repo', 'home', 'scratch'].map(name => join(root, name)) as [string, string, string];
+    try {
+      for (const dir of [cwd, home, scratchDir]) mkdirSync(dir, { recursive: true });
+      initRepo(cwd);
+      const scratchFile = join(scratchDir, 'note.md');
+      const repoFile = join(cwd, 'README.md');
+      const check = (
+        host: 'claude' | 'pi' | 'codex' | 'antigravity',
+        scope: string | undefined,
+        payload: Record<string, unknown>,
+      ) => runMutationGuard({
+        repoRoot: cwd,
+        payload,
+        identity: hookIdentity({ host }),
+        env: { HOME: home, ...(scope === undefined ? {} : { REPO_HARNESS_SEAT_EDIT_SCOPE: scope }) },
+      });
+
+      const tmpOnlyReason = 'rh hook: the seat edit scope allows only temporary paths outside Git repositories';
+      const noneReason = 'rh hook: the seat edit scope forbids file edits';
+      const invalidReason = 'rh hook: invalid REPO_HARNESS_SEAT_EDIT_SCOPE';
+
+      for (const host of ['claude', 'pi', 'codex', 'antigravity'] as const) {
+        const makePayload = (path: string) => host === 'codex'
+          ? { tool_input: { command: `*** Begin Patch\n*** Update File: ${path}\n@@\n-a\n+b\n*** End Patch` } }
+          : { permission_mode: 'default', tool_input: { file_path: path } };
+
+        // tmp_only denies repository files and non-tmp paths (even with Claude permission_mode: default), and allows tmpdir scratch files.
+        const deniedRepo = check(host, 'tmp_only', makePayload(repoFile));
+        expect({ host, exitCode: deniedRepo.exitCode, reason: deniedRepo.reason, permission: deniedRepo.permission }).toEqual({
+          host, exitCode: 2, reason: 'seat-edit-scope', permission: { decision: 'deny', reason: tmpOnlyReason },
+        });
+        expect(deniedRepo.stderr).toContain(`[SeatEditScopeGuard] ${tmpOnlyReason}`);
+
+        const deniedOutside = check(host, 'tmp_only', makePayload(OUTSIDE));
+        expect({ host, exitCode: deniedOutside.exitCode, reason: deniedOutside.reason }).toEqual({
+          host, exitCode: 2, reason: 'seat-edit-scope',
+        });
+
+        const allowedTmp = check(host, 'tmp_only', makePayload(scratchFile));
+        expect({ host, exitCode: allowedTmp.exitCode, stderr: allowedTmp.stderr }).toEqual({
+          host, exitCode: 0, stderr: '',
+        });
+
+        // none denies even tmpdir scratch files.
+        const deniedNone = check(host, 'none', makePayload(scratchFile));
+        expect({ host, exitCode: deniedNone.exitCode, reason: deniedNone.reason, permission: deniedNone.permission }).toEqual({
+          host, exitCode: 2, reason: 'seat-edit-scope', permission: { decision: 'deny', reason: noneReason },
+        });
+
+        // invalid scope fails closed.
+        const deniedInvalid = check(host, 'bogus', makePayload(scratchFile));
+        expect({ host, exitCode: deniedInvalid.exitCode, reason: deniedInvalid.reason, permission: deniedInvalid.permission }).toEqual({
+          host, exitCode: 2, reason: 'seat-edit-scope', permission: { decision: 'deny', reason: invalidReason },
+        });
+
+        // workspace allows repo file edits.
+        const allowedWorkspace = check(host, 'workspace', makePayload(repoFile));
+        expect({ host, exitCode: allowedWorkspace.exitCode, stderr: allowedWorkspace.stderr }).toEqual({
+          host, exitCode: 0, stderr: '',
+        });
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test('a missing edit target fails closed and legacy path aliases are not read', () => {
     const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'mutation-missing-path-')));
     try {

@@ -99,14 +99,12 @@ export function runMutationGuard(opts: MutationGuardInput): MutationGuardResult 
   // The path keeps its `..` parts: the kernel follows each link before the `..` after it.
   const writes = targets.map(({ kind, raw }) => ({ kind, via: command ? 'apply_patch' : 'the edit', spelled: raw, path: isAbsolute(raw) ? raw : `${repoRoot}${sep}${raw}` }));
   const userStep = (path: string) => `the user can edit ${path} themselves`;
-  if (opts.identity.host === 'antigravity') {
-    const reason = seatEditScopeDenial(opts.env.REPO_HARNESS_SEAT_EDIT_SCOPE, writes);
-    if (reason) return {
-      ...deny(repoRoot, { guard: 'SeatEditScopeGuard', reason, fix: 'Use a path and tool allowed for this seat.' }, opts.identity.runId),
-      reason: 'seat-edit-scope',
-      permission: { decision: 'deny', reason },
-    };
-  }
+  const seatScopeReason = seatEditScopeDenial(opts.env.REPO_HARNESS_SEAT_EDIT_SCOPE, writes);
+  if (seatScopeReason) return {
+    ...deny(repoRoot, { guard: 'SeatEditScopeGuard', reason: seatScopeReason, fix: 'Use a path and tool allowed for this seat.' }, opts.identity.runId),
+    reason: 'seat-edit-scope',
+    permission: { decision: 'deny', reason: seatScopeReason },
+  };
   const denial = writeTargetDenial(writes, { repoRoot, env: opts.env, host: opts.identity.host }, userStep);
   if (denial) return runMutationDenial(opts, denial);
   return { exitCode: 0, stdout: capabilityOwnerLines(repoRoot, targets.map(({ raw }) => normalizeFilePath(repoRoot, raw))), stderr: '' };

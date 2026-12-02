@@ -150,6 +150,10 @@ describe('Stop seat reset (#1972)', () => {
   });
 
   test('Claude Stop ignores 500,000 context tokens when transcript is one byte below 32 MiB (#3757)', () => {
+    expect(HOST_ADAPTERS.claude.capabilities.handoff).toBe('clear');
+    expect(HOST_ADAPTERS.pi.capabilities.handoff).toBe('clear');
+    expect(HOST_ADAPTERS.antigravity.capabilities.handoff).toBe('relaunch');
+    expect(HOST_ADAPTERS.codex.capabilities.handoff).toBe(false);
     const cwd = fixture();
     const transcript = join(cwd, 'claude-below.jsonl');
     writeSparseTranscript(transcript, `${assistant(128_000)}\n`, bound - 1);

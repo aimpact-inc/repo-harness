@@ -15,10 +15,10 @@ import type { HookHandlerContext, HookHandlerResult, HookPermission, TypedHookHa
 import type { SessionContextSection } from './session-context-budget';
 import { collectArchitectureNotice } from './hook-protocol';
 import { resolveCapabilityOwnership } from '../../effects/state/resolve-effective-state';
-import { payloadString } from './hook-input';
+import { payloadString, payloadValue } from './hook-input';
 import { isSeatSessionSource, SEAT_ENV, seatLaunchModel, seatResetIdentity } from '../../core/board/seat-reset';
 import { agySeatBrief } from '../../core/board/seat-launch';
-import { LAUNCH_SEAT_IDS, SEAT_TOOLS, type SeatTool } from '../../core/board/seats-settings';
+import { LAUNCH_SEAT_IDS, SEAT_TOOLS, WORKER_SEAT_IDS, type SeatTool } from '../../core/board/seats-settings';
 import { recordSeatSession } from '../../effects/board/seat-reset';
 import { AGY_REVIEW_LAUNCH_ENV, recordAgyReviewSession } from '../../effects/board/agy-review-session';
 
@@ -76,10 +76,24 @@ function parseAntigravitySeatTools(value: string | undefined): readonly SeatTool
   return tools.every((tool): tool is SeatTool => SEAT_TOOLS.includes(tool as SeatTool)) ? tools : null;
 }
 
+const ANTIGRAVITY_RESEARCH_SUBAGENT_SEATS: ReadonlySet<string> = new Set([
+  'advisor',
+  'orchestrator',
+  ...WORKER_SEAT_IDS.filter(seat => seat !== 'worker-light'),
+]);
+
+function isAllowedAntigravityResearchSubagent(seat: string, payload: HookHandlerContext['payload']): boolean {
+  if (!ANTIGRAVITY_RESEARCH_SUBAGENT_SEATS.has(seat)) return false;
+  if (payloadString(payload, 'tool_name') !== 'invoke_subagent') return false;
+  if (payloadValue(payload, 'tool_input.TypeName') !== 'research') return false;
+  const workspace = payloadValue(payload, 'tool_input.Workspace');
+  return workspace === undefined || workspace === 'inherit';
+}
+
 function runAntigravitySeatTools({ env, payload }: HookHandlerContext): HookHandlerResult {
-  if (env[SEAT_ENV] === undefined) return { exitCode: 0 };
-  if (payloadString(payload, 'tool_name') === 'schedule'
-    && parseAntigravitySeatTools(env.REPO_HARNESS_SEAT_TOOLS)?.includes('schedule')) return { exitCode: 0 };
+  const seat = env[SEAT_ENV];
+  if (seat === undefined) return { exitCode: 0 };
+  if (isAllowedAntigravityResearchSubagent(seat, payload)) return { exitCode: 0 };
   return {
     exitCode: 2,
     reason: 'seat-tool-scope',
@@ -110,16 +124,16 @@ const BOARD_CLI_ENTRY = IS_SINGLE_FILE_HOOK_BUNDLE
   : resolve(dirname(fileURLToPath(import.meta.url)), '../index.ts');
 
 /**
- * Ensure the repository advisor timer runs when the orchestrator seat starts or resumes (#3762).
+ * Ensure the repository advisor timer runs when a reset seat (`orchestrator` or `advisor`) starts or resumes (#3762, #3795).
  * Runs before sessionRecord, source, and transcript_path checks so `resume` also starts it.
- * Antigravity orchestrator hooks run it when `HC_TERMINAL_ID` is present so the child reaches
+ * Antigravity seat hooks run it when `HC_TERMINAL_ID` is present so the child reaches
  * the seat's hc core; without `HC_TERMINAL_ID`, Antigravity hooks start nothing.
  * Passes the repository id from the seat identity so the detached child makes no GitHub call.
  */
-function startOrchestratorAdvisorTimer(context: HookHandlerContext): void {
+function ensureAdvisorTimerStarted(context: HookHandlerContext): void {
   if (context.identity.host === 'antigravity' && !context.env.HC_TERMINAL_ID?.trim()) return;
   const identity = seatResetIdentity(context.env);
-  if (identity === null || identity.seat !== 'orchestrator') return;
+  if (identity === null) return;
   try {
     // Isolate Bun from checkout `.env` and `bunfig.toml` preloads (same form as `src/effects/operator/board-read.ts`).
     const child = spawn(
@@ -135,7 +149,7 @@ function startOrchestratorAdvisorTimer(context: HookHandlerContext): void {
 }
 
 function runSessionContext(context: HookHandlerContext): HookHandlerResult {
-  startOrchestratorAdvisorTimer(context);
+  ensureAdvisorTimerStarted(context);
   const seatDiagnostic = seatSessionDiagnostic(context);
   const resolution = context.collector.getEffectiveState();
   const sections: SessionContextSection[] = [...buildSessionStartSections(resolution), EDIT_GUARD_SCOPE_SECTION];
