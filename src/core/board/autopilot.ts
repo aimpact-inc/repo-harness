@@ -20,6 +20,9 @@ export const AUTOPILOT_MERGE_POLICY = 'ci_plus_dual_signoff' as const;
 export const DEFAULT_AUTOPILOT_CADENCE_MINUTES = 60;
 /** Advisor timer interval when auto-pilot is off (`advisor.md` §2). */
 export const DEFAULT_ADVISOR_OFF_CADENCE_MINUTES = 120;
+/** A capacity drop can advance a tick only this long after the last send. */
+export const ADVISOR_EARLY_TICK_INTERVAL_MS = 15 * 60_000;
+export const ADVISOR_PLAN_DIRECTORY = '/tmp/repo-harness-advisor/plans';
 export const MIN_AUTOPILOT_CADENCE_MINUTES = 1;
 export const MAX_AUTOPILOT_CADENCE_MINUTES = 1440;
 export const DEFAULT_AUTOPILOT_LOW_TIER_SKIP = true;
@@ -282,7 +285,11 @@ export function advisorTickCadenceMinutes(state: AutopilotStateV1): number {
 }
 
 /** Next epoch-ms instant when the advisor tick becomes due (0 when no tick has been stamped or sent yet). */
-export function nextAdvisorTickAtMs(state: AutopilotStateV1, lastSentAtMs: number | null = null): number {
+export function nextAdvisorTickAtMs(
+  state: AutopilotStateV1,
+  lastSentAtMs: number | null = null,
+  intervalMs = advisorTickCadenceMinutes(state) * 60_000,
+): number {
   const stampedMs = state.last_advisor_tick_at === null ? null : Date.parse(state.last_advisor_tick_at);
   const lastMs = stampedMs === null
     ? lastSentAtMs
@@ -290,7 +297,22 @@ export function nextAdvisorTickAtMs(state: AutopilotStateV1, lastSentAtMs: numbe
       ? stampedMs
       : Math.max(stampedMs, lastSentAtMs);
   if (lastMs === null) return 0;
-  return lastMs + advisorTickCadenceMinutes(state) * 60_000;
+  return lastMs + intervalMs;
+}
+
+export interface BoardWorkerCapacityV1 {
+  readonly busy: number;
+  readonly target: number;
+  readonly free_slots: number;
+  readonly latest_advisor_plan: string | null;
+}
+
+export function formatBoardWorkerCapacity(capacity: BoardWorkerCapacityV1): string {
+  return `Worker capacity ${capacity.busy}/${capacity.target} busy, ${capacity.free_slots} free. Latest advisor plan ${capacity.latest_advisor_plan ?? 'unavailable'}.\n`;
+}
+
+export function advisorPlanPath(repositoryId: number, now: Date): string {
+  return `${ADVISOR_PLAN_DIRECTORY}/${repositoryId}-${utcPlanStamp(now)}.md`;
 }
 
 /**
@@ -308,7 +330,7 @@ export function formatAdvisorTimerTickMessage(input: {
   readonly state: AutopilotStateV1;
 }): string {
   assertValidDate(input.now, 'now', failAutopilot);
-  const planPath = `/tmp/repo-harness-advisor/plans/${input.repository_id}-${utcPlanStamp(input.now)}.md`;
+  const planPath = advisorPlanPath(input.repository_id, input.now);
   const openParents = input.parents.length === 0 ? 'none' : input.parents.map(num => `#${num}`).join(', ');
   const enabled = isAutopilotEnabled(input.state);
   const cadence = advisorTickCadenceMinutes(input.state);
@@ -366,11 +388,11 @@ export function planAdvisorTimerTick(input: {
   readonly terminals: ReturnType<BoardHostPortsV1['seatTerminals']>;
   readonly advisor_in_reset: boolean;
   readonly advisor_quota_resets_at?: string | null;
-  readonly last_sent_at_ms?: number | null;
+  readonly due_at_ms?: number;
 }): AutopilotTickPlanV1 {
   const cadenceMs = advisorTickCadenceMinutes(input.state) * 60_000;
   const skipped = checkAutopilotTickDue(
-    nextAdvisorTickAtMs(input.state, input.last_sent_at_ms ?? null),
+    input.due_at_ms ?? nextAdvisorTickAtMs(input.state),
     input.now,
     input.parents,
     input.quota,

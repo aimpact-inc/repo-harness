@@ -1,6 +1,7 @@
 import { execFileSync } from 'child_process';
 import { lstatSync, readdirSync, readlinkSync, realpathSync } from 'fs';
 import { parseRefs } from '../../core/board/source';
+import type { BoardWorkerCapacityV1 } from '../../core/board/autopilot';
 import type { BoardHostPortsV1, BoardSeatTerminalReadV1 } from '../../core/board/board';
 import { gitSpawnSync, withoutRepositorySelectingGitEnv } from '../git/runner';
 import type { WorktreeProcess } from '../git/worktree-processes';
@@ -8,6 +9,7 @@ import { assertNoOwner, checkoutPath, entries, protectsCwd, releaseClosedWorktre
 import { cleanupTaskWorktree } from '../terminal/runtime-closeout';
 import { BoardCollectError, readGhJson, readRepositoryId, type GhInput } from './collect';
 import type { WorktreeHookCounts } from './lifecycle-index';
+import { readBoardWorkerCapacity } from './attention-autopilot';
 
 /**
  * The post-merge closeout of one pull request (#2005). Every merge and worktree proof comes first; a missing one stops
@@ -28,6 +30,7 @@ export interface BoardCloseoutV1 {
   readonly kind: typeof BOARD_CLOSEOUT_KIND;
   readonly pr: number;
   readonly merge_commit: string;
+  readonly capacity?: BoardWorkerCapacityV1;
   readonly panes: readonly BoardCloseoutPaneV1[];
   /**
    * The finished seat terminals of other pull requests whose cwd directory is gone (#2675): `closed` when the pass removed
@@ -206,8 +209,8 @@ function staleTerminal(terminal: BoardSeatTerminalReadV1, removed: ReturnType<Bo
   return removed.status === 'closed' ? { ...base, outcome: 'closed', reason: null } : { ...base, outcome: 'kept', reason: removed.reason };
 }
 
-function closePanes(input: BoardCloseoutInput, pr: MergedPullRequest, proof: CloseoutProof): Pick<BoardCloseoutV1, 'panes' | 'stale_terminals'> {
-  const read = input.host.closeoutTerminals(String(readRepositoryId(input)));
+function closePanes(input: BoardCloseoutInput, pr: MergedPullRequest, proof: CloseoutProof, repositoryId: string): Pick<BoardCloseoutV1, 'panes' | 'stale_terminals'> {
+  const read = input.host.closeoutTerminals(repositoryId);
   if (read.status === 'unavailable') throw new BoardCollectError(`the seat terminals are unavailable: ${read.reason}`);
   const stale_terminals: BoardCloseoutPaneV1[] = [];
   const panes = read.terminals.flatMap((terminal): BoardCloseoutPaneV1[] => {
@@ -288,11 +291,14 @@ function observed(proof: CloseoutProof, pr: MergedPullRequest, reason: string | 
 export async function runBoardCloseout(input: BoardCloseoutInput): Promise<BoardCloseoutV1> {
   const pr = readMergedPullRequest(input);
   const proof = proveCloseout(input, pr);
-  const { panes, stale_terminals } = closePanes(input, pr, proof);
+  const repositoryId = String(readRepositoryId(input));
+  const { panes, stale_terminals } = closePanes(input, pr, proof, repositoryId);
   // The hook log lives in the worktree, so it is read before the removal.
   const counts = input.summarizeHooks(proof.path);
   const hook_summary = counts === null ? null : { branch: pr.head_ref, counts_by_code: counts };
-  return { kind: BOARD_CLOSEOUT_KIND, pr: pr.number, merge_commit: pr.merge_commit, panes, stale_terminals, hook_summary, ...await removeWorktree(input, pr, proof, panes) };
+  const worktree = await removeWorktree(input, pr, proof, panes);
+  const capacity = readBoardWorkerCapacity(input.repo_root, repositoryId, input.host.closeoutTerminals);
+  return { kind: BOARD_CLOSEOUT_KIND, pr: pr.number, merge_commit: pr.merge_commit, panes, stale_terminals, hook_summary, ...worktree, ...(capacity === undefined ? {} : { capacity }) };
 }
 
 /** The paths that process `pid` holds open; null when the platform probe cannot prove them. */

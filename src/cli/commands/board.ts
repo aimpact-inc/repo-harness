@@ -4,7 +4,7 @@ import { devNull } from 'os';
 import { basename } from 'path';
 import { fileURLToPath } from 'url';
 import { AdvisorSeatError, advisorSeatSendFailure, readAdvisorSeat, sendToAdvisorSeat } from '../../core/board/advisor-seat';
-import { AutopilotError } from '../../core/board/autopilot';
+import { AutopilotError, formatBoardWorkerCapacity } from '../../core/board/autopilot';
 import { autopilotStatePath, isAdvisorSeatInReset, readAutopilotStateAtPath, recordAutopilotAdvisorTick } from '../../effects/board/autopilot-store';
 import {
   ADVISOR_TIMER_START_TIMEOUT_MS,
@@ -557,6 +557,7 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
           processes: worktreeProcesses, stopCodegraphServers,
           summarizeHooks: worktree => summarizeWorktreeHooks(worktree, { path: HOOK_EVENT_TELEMETRY_PATH, protocol: HOOK_EVENT_TELEMETRY_PROTOCOL, routes: ROUTES }) });
         process.stdout.write(`${JSON.stringify(result)}\n`);
+        if (result.capacity !== undefined) process.stderr.write(formatBoardWorkerCapacity(result.capacity));
         recordLifecycleEvents(() => readRepositoryId({ repo_root }), closeoutEvents(result), process.env);
         if (result.panes.some(pane => pane.outcome === 'kept') || result.worktree.outcome !== 'removed' || result.codegraph_stop_failures.length > 0) process.exitCode = 1;
       } catch (error) {

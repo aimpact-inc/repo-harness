@@ -18,6 +18,7 @@ import { githubRemoteRepository } from '../../core/board/source';
 import { isManagedWorktreePath, managedWorktreeRoot } from '../git/managed-worktree';
 import { entries, protectsCwd } from '../state/coordination-worktree-topology';
 import { BoardCollectError, readLocalRepositoryIdAsync } from './collect';
+import { readBoardWorkerCapacity } from './attention-autopilot';
 
 export interface BoardReapInput {
   readonly repo_root: string;
@@ -412,10 +413,12 @@ export async function runBoardReap(input: BoardReapInput): Promise<BoardReapResu
       }));
     }
   }
+  const capacity = readBoardWorkerCapacity(input.repo_root, repositoryId, input.host.seatTerminals);
   return Object.freeze({
     kind: BOARD_REAP_KIND,
     repository_id: repositoryId,
     apply: true,
+    ...(capacity === undefined ? {} : { capacity }),
     observed_at: observedAt.toISOString(),
     seats: Object.freeze(seats),
     close_failures: Object.freeze(closeFailures),

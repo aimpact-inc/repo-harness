@@ -1,4 +1,4 @@
-import type { BoardItemV1, BoardPullRequestV1, BoardTerminalV1, BoardV1 } from './board';
+import type { BoardItemV1, BoardPullRequestV1, BoardSeatTerminalReadV1, BoardTerminalV1, BoardV1 } from './board';
 import { branchPullRequests, itemPullRequests, newestActivePullRequest } from './pull-requests';
 import { isWorkerSeat, type SeatId } from './seats-settings';
 
@@ -34,6 +34,11 @@ export function isBusyWorkerStatus(status: string | null | undefined): boolean {
   return word !== 'done' && word !== 'idle';
 }
 
+/** Busy slots across the live terminals returned by a repository-scoped seat read. */
+export function busyRepositoryWorkerCount(terminals: readonly BoardSeatTerminalReadV1[]): number {
+  return workerCounts(terminals.map(({ state, status, labels }) => ({ state, status, seat: labels.seat }))).busy;
+}
+
 export interface ParentWorkerSeatInput {
   readonly state: 'live' | 'finished';
   readonly seat?: string;
@@ -54,11 +59,14 @@ export function parentWorkerCounts(
   terminals: readonly ParentWorkerSeatInput[],
   parent: string | null,
 ): ParentWorkerCounts {
-  if (parent === null) return { busy: 0, live: 0 };
+  return workerCounts(parent === null ? [] : terminals.filter(terminal => terminal.parent === parent));
+}
+
+function workerCounts(terminals: readonly Omit<ParentWorkerSeatInput, 'parent'>[]): ParentWorkerCounts {
   let busy = 0;
   let live = 0;
   for (const terminal of terminals) {
-    if (terminal.state !== 'live' || terminal.parent !== parent || terminal.seat === undefined || !isWorkerSeat(terminal.seat as SeatId)) continue;
+    if (terminal.state !== 'live' || terminal.seat === undefined || !isWorkerSeat(terminal.seat as SeatId)) continue;
     live += 1;
     if (isBusyWorkerStatus(terminal.status)) busy += 1;
   }

@@ -1,4 +1,5 @@
 import { A13_IDLE_MS } from './attention';
+import { formatBoardWorkerCapacity, type BoardWorkerCapacityV1 } from './autopilot';
 import type { BoardSeatTerminalReadV1 } from './board';
 import { SEAT_IDS, isReviewSeat, isWorkerSeat, type SeatId } from './seats-settings';
 
@@ -122,6 +123,7 @@ export interface BoardReapResultV1 {
   readonly repository_id: string;
   readonly apply: boolean;
   readonly observed_at: string;
+  readonly capacity?: BoardWorkerCapacityV1;
   readonly seats: readonly BoardReapSeatResultV1[];
   readonly close_failures: readonly BoardReapCloseFailureV1[];
 }
@@ -194,12 +196,13 @@ export function evaluateReapSeat(input: BoardReapSeatInputV1): BoardReapSelectio
 }
 
 export function formatBoardReapText(result: BoardReapResultV1): string {
-  if (result.seats.length === 0) return 'no seats in repository\n';
+  const capacity = result.capacity === undefined ? '' : formatBoardWorkerCapacity(result.capacity);
+  if (result.seats.length === 0) return `no seats in repository\n${capacity}`;
   return `${result.seats.map((seat) => {
     const label = seat.seat ?? 'unlabeled';
     if (seat.outcome === 'would_close' || seat.outcome === 'closed') {
       return `${seat.address} (${label}) ${seat.outcome}: ${seat.worktree_root} (${seat.binding})`;
     }
     return `${seat.address} (${label}) kept (${seat.reason ?? 'unknown'})`;
-  }).join('\n')}\n`;
+  }).join('\n')}\n${capacity}`;
 }

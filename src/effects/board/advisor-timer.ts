@@ -2,12 +2,17 @@ import { appendFileSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { AdvisorTimerHostPortsV1 } from '../../core/board/attention-delivery';
 import {
+  ADVISOR_EARLY_TICK_INTERVAL_MS,
   AUTOPILOT_BUSY_RETRY_MS,
   autopilotQuotaProblem,
+  isAutopilotEnabled,
+  nextAdvisorTickAtMs,
   planAdvisorTimerTick,
   type AdvisorParentsAuthorityV1,
+  type AutopilotStateV1,
 } from '../../core/board/autopilot';
 import type { BoardHostPortsV1 } from '../../core/board/board';
+import { busyRepositoryWorkerCount } from '../../core/board/desk';
 import type { BoardParentsReadWithRepositoryV1 } from './parents';
 import { resolveGitCommonDirectory } from '../git/common-directory';
 import {
@@ -110,7 +115,27 @@ export function advisorTimerTicker(input: {
 }): (now: Date) => Promise<AdvisorTimerTickResultV1> {
   let deferred: { readonly scheduleKey: string; readonly retryAtMs: number } | null = null;
   let lastSentAtMs: number | null = null;
+  let previousBusy: number | null = null;
+  let earlyTickAtMs: number | null = null;
   let commonDir: string | null = null;
+  const readTerminals = () => input.ports.seatTerminals(String(input.repository_id));
+
+  const observeEarlyTick = (state: AutopilotStateV1, nowMs: number): number | null => {
+    const terminals = readTerminals();
+    if (terminals.status !== 'observed') return null;
+    const busy = busyRepositoryWorkerCount(terminals.terminals);
+    const dropped = previousBusy !== null && previousBusy > busy;
+    previousBusy = busy;
+    if (busy >= state.target_parallel_workers) {
+      earlyTickAtMs = null;
+      return null;
+    }
+    const earliest = nextAdvisorTickAtMs(state, lastSentAtMs, ADVISOR_EARLY_TICK_INTERVAL_MS);
+    if (earlyTickAtMs !== null && earlyTickAtMs < earliest) earlyTickAtMs = null;
+    // Keep eligible drops through the planner's usual retries while capacity is still free.
+    if (dropped && nowMs >= earliest) earlyTickAtMs = nowMs;
+    return earlyTickAtMs;
+  };
 
   return async (now) => {
     if (commonDir === null) {
@@ -157,7 +182,15 @@ export function advisorTimerTicker(input: {
       if (!loaded.ok) return loaded.result;
       const { state } = loaded.read;
       const nowMs = now.getTime();
-      const schedule = checkAdvisorTimerSchedule(state, nowMs, deferred, lastSentAtMs);
+      const enabled = isAutopilotEnabled(state);
+      let dueAtMs = nextAdvisorTickAtMs(state, lastSentAtMs);
+      if (!enabled) {
+        previousBusy = null;
+        earlyTickAtMs = null;
+      } else if (nowMs < dueAtMs) {
+        dueAtMs = observeEarlyTick(state, nowMs) ?? dueAtMs;
+      }
+      const schedule = checkAdvisorTimerSchedule(state, nowMs, deferred, dueAtMs, lastSentAtMs);
       if (!schedule.ready) {
         if (schedule.clearDeferred) deferred = null;
         return schedule.result;
@@ -196,16 +229,18 @@ export function advisorTimerTicker(input: {
         return { outcome: 'skipped', terminal: null, reason: quotaIssue.reason, detail: quotaIssue.detail, next_due_ms: deferMs };
       }
 
+      const terminals = readTerminals();
+      if (enabled && terminals.status === 'observed') previousBusy = busyRepositoryWorkerCount(terminals.terminals);
       const plan = planAdvisorTimerTick({
         state,
         repository_id: input.repository_id,
         now,
         parents: parentsAuthority,
         quota,
-        terminals: input.ports.seatTerminals(String(input.repository_id)),
+        terminals,
         advisor_in_reset: input.ports.isAdvisorInReset(input.repository_id),
         advisor_quota_resets_at: advisorResetAt,
-        last_sent_at_ms: lastSentAtMs,
+        due_at_ms: dueAtMs,
       });
       if (plan.action === 'skip') {
         const retryMs = plan.next_due_ms ?? deferMs;
@@ -215,6 +250,7 @@ export function advisorTimerTicker(input: {
       lock.assertOwned();
       const delivered = deliverAutopilotTick(input.host, input.ports.recordTick, plan, now, deferMs, () => {
         lastSentAtMs = nowMs;
+        earlyTickAtMs = null;
       });
       if (delivered.outcome === 'send_failed') deferred = { scheduleKey, retryAtMs: nowMs + deferMs };
       return delivered;
