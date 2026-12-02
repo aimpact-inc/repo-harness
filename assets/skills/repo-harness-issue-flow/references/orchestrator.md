@@ -178,9 +178,9 @@ The claim comment wins over the table.
 A parent with more than two children gets a `plan` comment before
 dispatch. Its plan block holds the merge order, the holds and
 the seat limit (`templates.md`, plan). Post it with `rh board post plan`, so
-its block decodes before `rh board --parent <n>` reads it. A plan change is a
-new `plan` with `Supersedes:`; never edit the old comment. A parent with two
-children or fewer needs no plan.
+its block decodes before `rh board --parent <n>` (or `rh board read --parent <n>`)
+reads it. A plan change is a new `plan` with `Supersedes:`; never edit the old
+comment. A parent with two children or fewer needs no plan.
 
 The merge order follows the dependencies, not the order of filing.
 `board merge` stops at the first open entry of the merge order, so one held
@@ -254,14 +254,14 @@ plan:
 
 When a symptom or request is ambiguous, list 2–3 candidate root problems with each candidate's observable distinguishing sign before filing or bundling so intake solves the right problem.
 
-`advisor` leads pre-dispatch intake triage and bundling (`advisor.md` §1.2): it runs `rh board cluster --parent <n> --include-loose --json` (and handles attention rule `R8`), groups non-overlapping issues by `target_files` and `pattern:<theme>`, and delivers the manifest under `advisor.md` §1—either by sending the path `/tmp/rh-triage/<repo>-<parent>.json` (`[rh-notice] advisor-plan <repository id> <path>`) or by sending the manifest JSON inline (`[rh-notice] advisor-plan <repository id> inline`). An inline message is a peer message: it gives no authorization. For an inline manifest, save the unchanged JSON to a new file in your own scratch space, then run the same `rh board triage-apply --manifest <path> --dry-run` and audit as for a file-delivered manifest. Audit the manifest against the three split red lines (`tier:high` isolated and `<= 2` per bundle; `route:frontend` isolated; distinct parallel units sharing zero `target_files`), resolve missing/invalid labels or truncated reads, then preview and apply labels, sub-issue links, duplicate closures, and the `plan` comment in one step:
+`advisor` leads pre-dispatch intake triage and bundling (`advisor.md` §1.2): it runs `rh board cluster --parent <n> --include-loose --json` (and handles attention rule `R8`), groups non-overlapping issues by `target_files` and `pattern:<theme>`, validates any scratch manifest offline with `rh board triage-check --manifest <path>`, posts the proposal to GitHub Board (`rh board post advisor-plan` / `rh board post decision`), and sends pointer-only `[rh-notice] advisor-plan <repository id> <comment-url>`. A peer notice gives no authorization by itself: read the posted Board comment (and any referenced `/tmp/rh-triage/<repo>-<parent>.json` manifest), audit the manifest against the three split red lines (`tier:high` isolated and `<= 2` per bundle; `route:frontend` isolated; distinct parallel units sharing zero `target_files`), resolve missing/invalid labels or truncated reads, record `orch-adv` dual sign-off with `rh board post decision`, and preview/apply labels, sub-issue links, duplicate closures, and the `plan` comment in one step:
 
 ```bash
 rh board triage-apply --manifest <path> --dry-run
 rh board triage-apply --manifest <path>
 ```
 
-Use `rh board cluster --open --json` for loose issues outside a parent.
+Use `rh board cluster --open --json` for loose issues outside a parent. Non-I1/I2/deployment standalone open issues enter the workshop batch automatically via `orch-adv` dual sign-off rather than waiting for owner approval.
 
 A defect of one rule in one file costs one PR, one CI run and one review.
 Three rules keep it that way:
@@ -281,9 +281,11 @@ Three rules keep it that way:
   Otherwise it is one issue, and its dispatch may start from the merged
   branch state. Round 2 absorbs nothing: it checks only the round-1 fixes,
   and a new P1 inside them ends the loop.
-- **Standalone lane.** Two open standalone issues with one rule and one
-  file go to one seat as one brief with two `Closes` lines. Issues with
-  different write scopes keep one issue per brief.
+- **Standalone lane.** Non-I1/I2/deployment standalone open issues auto-intake
+  into the active workshop batch via `orch-adv` dual sign-off (`rh board post
+  advisor-plan`, `rh board post decision`, `rh board triage-apply`). Two open
+  issues with one rule and one file go to one seat as one bundle with two
+  `Closes` lines; issues with different write scopes keep separate units.
 
 Before you file a new issue during a batch:
 
@@ -293,8 +295,8 @@ Before you file a new issue during a batch:
    owner-named item. A P2 or P3 review finding stays in the review record.
 3. Give it its parent, its `module:`, `tier:` and `route:` labels, its
    blocked-by links and its milestone at once. Add a `pattern:` label
-   when the defect matches a known theme key. An issue without a parent
-   is in no plan and no seat takes it.
+   when the defect matches a known theme key. Attach standalone issues to
+   the workshop batch parent via `orch-adv` dual sign-off before dispatch.
 4. Read an owner instruction at the scope of its words before it becomes an
    issue. A one-time authorization is an operation for now, not a product
    change; ask for the standing rule when the product needs one.
@@ -388,11 +390,14 @@ module is in the title so that a list view shows the write scopes.
   (within the 8 live-worker cap). `tight` is no reason to wait. For an
   exhausted account, use the seat that the route names. If nothing can
   start, log one line with the reason for each blocked unit. Never create
-  issues to fill seats. Standalone issues are not dispatched automatically.
+  issues to fill seats. Non-I1/I2/deployment standalone issues auto-intake
+  into the workshop batch via `orch-adv` dual sign-off; once attached,
+  `rh board dispatch` and `rh board merge` handle them as batch units.
 - Under auto-pilot (§9.4), execute each `[advisor-plan]` for ready
   batch-parent units without waiting for per-batch or per-PR owner
-  approval. Unattended dispatch and merge cover batch-parent units only,
-  never standalone issues. Attach a standalone issue to a batch parent
+  approval. Unattended dispatch and merge cover batch-parent units only;
+  attach standalone issues via `orch-adv` dual sign-off (`rh board post
+  advisor-plan` + `rh board post decision` + `rh board triage-apply`)
   before unattended dispatch or merge. `rh board dispatch` skips a parked
   unit (`parked`). Ordinary dispatch also skips its open `blocked-by`
   dependents (`blocked`).
@@ -417,8 +422,12 @@ module is in the title so that a list view shows the write scopes.
 - Use the host's dispatch mechanism (an hc terminal in a Herdr.app pane,
   or a top-level host session). A dispatched agent has its own process. A
   sub-agent runs inside a seat process and is not a dispatch target.
-  `orchestrator` may call only the read-only sub-agent `explorer` (use
-  `advisor` for `deep-reasoner` boundary checks).
+  `orchestrator` runs with `REPO_HARNESS_SEAT_EDIT_SCOPE=none` across Claude,
+  Pi, Codex, and Antigravity, and may call only the read-only sub-agent `explorer`
+  (or `research` with `Workspace: 'inherit'` / omitted on Antigravity, where
+  `schedule`, `swarm`, `run_workflow`, `define_subagent`, `send_message`,
+  and non-`inherit` workspaces are denied; use `advisor` for `deep-reasoner`
+  boundary checks).
   Every write, `gatekeeper` review, and `reviewer` review run in a
   seat, for worktree isolation and one writer per file. You do not review
   a PR yourself; route each review of it to another seat. A dispatch does
@@ -452,12 +461,14 @@ module is in the title so that a list view shows the write scopes.
   `herdr.tab` from an open window): that terminal has no pane. Attention
   rule A21 names each live seat that no pane shows; give it a pane with
   `herdr-app do terminal.keep`, or close and relaunch it.
-- Attention rule A22 names a stalled seat: it reports `working` for more
-  than 300 s, its agent has no child process, and its screen without
-  spinner frames and elapsed-time counters did not change between two
-  watcher reads. Read the pane; when the stream hangs, close the seat and
-  dispatch the work again. Nothing closes the seat for you. A seat with
-  resident child processes (a Claude seat's MCP servers) does not show it.
+- Attention rule A22 names a stalled seat across task seats,
+  `orchestrator`, and `advisor`: it reports `working` for more than 300 s and
+  its progress fingerprint `(screen_hash, child_pids_digest, transcript_bytes)`
+  did not change between two watcher reads (even when child PIDs exist).
+  `orchestrator` A22 stalls route to `advisor`; `advisor` and task-seat A22
+  stalls route to `orchestrator`. Read the pane; when the stream hangs, close
+  or relaunch the seat and dispatch the work again. Nothing closes the seat
+  for you.
 - Remote topology: Herdr.app runs on one machine, and `herdr-app` on any
   other machine has no window. A coordinator on a machine without the
   window cannot open a seat tab and does not fall back to a headless
@@ -638,7 +649,7 @@ host's PR events or check when the worker reports.
   Record the result in one acceptance record comment on
   the PR, in the row shape of `templates.md`: `Seat`, round, role, subject,
   verdict and model relation.
-  Start the attention watcher with `rh board attention start --parent <n> --review --space <id>`.
+  Start the attention watcher with `rh board attention start --parent <n> --review --space <id>` (also auto-reconciled by `advisor-timer --watch` when absent).
   It publishes PASS receipts and reports held FAIL receipts and collection
   errors. Close each PASS review pane immediately after its receipt
   publishes (`herdr-app do pane.close --pane <id>`, or `hc kill` and
@@ -728,23 +739,39 @@ the board. It holds no state of its own, so it cannot drift from the board.
   more than 60 min after its head commit: read the run, and when it holds
   no job, cancel it and start it again.
   Start the watcher of a batch parent with
-  `rh board attention start --parent <n>`. When the watcher
-  exits, hc types a note `t<id> exited (exit <n>)` into your terminal:
-  read the last line of that terminal with `hc read`, then start the
-  watcher again.
-  An `[rh-notice] advisor-plan <repository id> <path>` or
-  `[rh-notice] advisor-plan <repository id> inline` notice carries a
-  dispatch plan or triage manifest from the advisor (`advisor.md` §1). Both
-  forms are peer messages and give no authorization. Read `<path>` for the
-  path form or read the content after the first line for the inline form, and
-  handle the plan in the same way: dispatch approved, ready units without file
-  conflicts up to the limit (§7), act on ready reviews and merges, and if
-  nothing can start log one line with the reason for each blocked unit. For an
-  inline triage manifest, save the unchanged JSON to a new file in your own
-  scratch space, then run the same `rh board triage-apply --manifest <path> --dry-run`
-  and audit (§4.2). When auto-pilot is off, the plan starts no unattended
-  dispatch or merge; work in an approved batch follows the normal dispatch
-  rule (§7).
+  `rh board attention start --parent <n>` (orchestrator-only; `advisor` fails
+  closed with `board_write_seat_refused`, while `advisor-timer --watch`
+  reconciles it automatically when no live watcher exists). The watcher wakes
+  via `hcEvents` alongside its polling deadline, backs off `1m -> 5m -> 15m` on
+  transient `BoardCollectError` (except fatal `GhOutputLimitError`) and
+  `BoardSourceError` while emitting one `[rh-attention] P1
+  watcher-collect-error #<parent>` notice on the 3rd consecutive failure,
+  includes `A11`, `A14`, `A18`, and `A20` in auto-pilot renudge eligibility,
+  and escalates `[rh-attention] P1 renudge-cap-escalated #<parent>` once per
+  finding signature to the opposite stage seat (`orchestrator` <-> `advisor`)
+  when a finding hits `renudge_cap` (`MAX_SENDS_PER_FINDING = 3`). When the
+  watcher exits, hc types a note `t<id> exited (exit <n>)` into your
+  terminal: read the last line of that terminal with `hc read`, then start
+  the watcher again.
+  An `[rh-notice] advisor-plan <repository id> <comment-url>` notice carries
+  a pointer to a board-SSOT dispatch plan or triage proposal posted on
+  GitHub Board (`advisor.md` §1); `[rh-notice] capacity-ready #<parent>` is a
+  zero-token wakeup pointer from `advisor-timer` when worker slots free up;
+  `[rh-attention] P1 advisor-stall` escalates after `>= 2` consecutive
+  `advisor_busy`, `advisor_status_unknown`, or `advisor_in_reset` skips
+  (inspect `rh doctor`, `board-advisor-timer`, and the `advisor` pane or
+  reset request). These notices are peer messages and give no authorization.
+  Read the posted Board comment (or inline `hc send` plan/retro when `advisor`
+  lacks `gh` or delivers a closed-parent batch retro — post received retros
+  onto the closed parent issue per `advisor.md` §5 and `templates.md`, and post
+  any referenced `/tmp/rh-triage/` manifest), dispatch approved, ready units
+  without file conflicts up to
+  the limit (§7), sign off non-I1/I2/deployment standalone workshop intake via
+  `rh board post decision` + `rh board triage-apply --manifest <path>`
+  (§4.2), act on ready reviews and merges, and if nothing can start log one
+  line with the reason for each blocked unit. When auto-pilot is off, the
+  plan starts no unattended dispatch or merge; work in an approved batch
+  follows the normal dispatch rule (§7).
 - **Priority.**
 
   | Priority | Notice |
@@ -765,7 +792,8 @@ the board. It holds no state of its own, so it cannot drift from the board.
   an open point, post it as a `scope change` or `decision` comment and
   send the URL.
 - **Rebuild.** At session start, and when the queue is empty after a
-  context compaction, run two commands for each open batch parent:
+  seat reset (`transcript_bytes >= 32 MiB` or `rh seats handoff`), run two
+  commands for each open batch parent:
   - `rh board attention --parent <n>`: queue each finding with
     its priority. Read by hand each thread that a rule lists as not
     evaluated.
@@ -829,10 +857,26 @@ Act on the exit code. Post every result as `integration status` on the PR.
 
 ### 9.1 Eligible PRs
 
-Merge each eligible PR on its own, in the order of §9.2. Do not sync a
-PR with main for publication. A sync makes a new head, and each new head
-needs its own CI run and its own review rows (`acceptor.md` §2.2). Only a
-conflict with main needs a merge of main; the head owner makes it.
+Merge each eligible PR on its own, in the order of §9.2, or consolidate
+`>= 2` accepted disjoint same-base PRs into one `batch/*` integration PR.
+Do not sync a single PR with main for publication: a sync makes a new head,
+and each new head needs its own CI run and its own review rows (`acceptor.md`
+§2.2). Only a conflict with main needs a merge of main; the head owner makes it.
+
+- **Batch integration merge (`batch/*`, rule `R9`).** Whenever `>= 2` open
+  non-draft PRs on the same `base_ref` are accepted, pass `Required / CI`,
+  have zero active or unknown holds or required owner parks, and have non-empty
+  pairwise-disjoint `files` (checked for exact paths and path-component
+  prefixes; `R9`, `batch_merge_opportunity` / `Batch-mergeable PRs`, fires to
+  `advisor`), prefer merging them through one `batch/<slug>` integration PR
+  over `base_ref` rather than running `N` serial squash merges and CI waits.
+  Assemble the clean `batch/<slug>` branch from those constituent commits in
+  one worktree, verify affected checks and run `Required / CI` + required
+  tier acceptance on the consolidated head, list every included `Closes #<n>`
+  (updating the parent `plan` unit when needed so `rh board merge` accepts the
+  consolidated unit), merge the single `batch/*` PR, and close the superseded
+  constituent PRs with links to the landed integration commit. When `pr.files`
+  is `null`, `R9` fails closed (`files_unavailable`) and excludes that PR.
 
 A PR is eligible when all of these are true:
 
@@ -915,7 +959,9 @@ action. A hold on the parent holds the whole batch, or only
 the issues of its `Issues:` line. A hold on an issue or a PR holds that
 issue or PR. Each hold stays in force until a `merge hold released` on the
 same thread that is strictly newer than the hold; post that one with
-`rh board post release`. A release with the same time does not end the hold.
+`rh board post release` (adding paired `category` and 40-hex `subject`
+fields when clearing a path-required auto-pilot park; §9.4). A release with
+the same time does not end the hold.
 When the newest 50 comments of a thread hold no release and older comments
 exist, the command refuses with `hold_unknown`. Before you post a release to
 clear it, read the full thread: a release ends every older hold on that
@@ -932,25 +978,32 @@ non-blocking parking rules.
   when off, shows status without changes when on, and reports an error
   without changes when the state cannot be read. Run
   `rh autopilot start [--cadence <minutes>]` (default 60 minutes) to write
-  local state (`<git-common-dir>/repo-harness/autopilot.json`), and run
-  `rh board advisor-timer start` so the repository advisor timer runs. Run
-  `rh autopilot stop [--reason <text>]` to stop auto-pilot at once. Run
-  `rh autopilot status [--json]` to inspect state and active parked items.
-  An explicit local stop or no-merge instruction always wins. The resident
-  per-repository advisor timer (`rh board advisor-timer --watch`) wakes the
-  label-resolved `advisor` on `cadence_minutes` while auto-pilot is on and
-  every 120 minutes while auto-pilot is off (`advisor.md` §2, §2.1). Your
-  `SessionStart` hook starts it automatically (on Antigravity, when
-  `HC_TERMINAL_ID` is set); run `rh board advisor-timer start` if
-  `rh doctor` (`board-advisor-timer`) reports it stopped. `rh autopilot stop`
+  local state (`<git-common-dir>/repo-harness/autopilot.json`) and ensure the
+  repository advisor timer runs; run `rh board advisor-timer start` directly
+  when needed. Run `rh autopilot stop [--reason <text>]` to stop auto-pilot
+  at once. Run `rh autopilot status [--json]` to inspect state and active
+  parked items. An explicit local stop or no-merge instruction always wins.
+  The resident per-repository advisor timer (`rh board advisor-timer --watch`)
+  wakes the label-resolved `advisor` via `hcEvents` plus `cadence_minutes`
+  while auto-pilot is on and every 120 minutes while auto-pilot is off
+  (`advisor.md` §2, §2.1), auto-reconciles per-parent `attention-watch`
+  (`--deliver --review`), emits `[rh-notice] capacity-ready #<parent>` on freed
+  slots, and escalates `[rh-attention] P1 advisor-stall` after `>= 2` consecutive
+  `advisor_busy`, `advisor_status_unknown`, or `advisor_in_reset` skips.
+  `SessionStart` on both `orchestrator` and `advisor` starts it automatically
+  (on Antigravity, when `HC_TERMINAL_ID` is set); run
+  `rh board advisor-timer start` if `rh doctor` (`board-advisor-timer`)
+  reports it stopped or warns of consecutive skips. `rh autopilot stop`
   stops auto-pilot and keeps the advisor timer running on the 120-minute
-  interval. `rh board attention start --parent <n>` remains for per-parent
-  attention findings and reviews, not advisor ticks.
+  interval. `rh board attention start --parent <n>` remains orchestrator-only
+  for per-parent attention findings and reviews, not advisor ticks.
 - **Merge bar while auto-pilot is on.** `rh board merge` enforces the
   auto-pilot merge bar for batch-parent PRs only and calls
-  `rh publication merge` as its executor. Unattended dispatch and merge
-  cover batch-parent units only, never standalone issues. Attach a
-  standalone issue to a batch parent before automatic merge. Never call
+  `rh publication merge` as its executor. Non-I1/I2/deployment standalone open
+  issues enter the workshop batch automatically via `orch-adv` dual sign-off
+  (`rh board post advisor-plan`, `rh board post decision`,
+  `rh board triage-apply`) with no owner approval gate; unattended dispatch
+  and merge execute batch-parent units once attached. Never call
   `rh publication merge` directly to skip the auto-pilot merge bar. When
   `publication.acceptance_merge` is `on`, `rh board merge` enforces:
   - Medium and High PRs require two distinct claimed `PASS` acceptance rows
@@ -964,10 +1017,18 @@ non-blocking parking rules.
   - Every PR also requires `Required / CI` `SUCCESS` on the head, a
     `Rollback:` instruction in the PR body, zero unresolved human review
     threads, and answered review-bot comments.
-  - Hard owner boundaries fail closed (`autopilot_park_required`). Any hit
-    on I1 (credentials/secrets or linked `touches:credentials`), I2
-    (irreversible deletion), production release or deployment paths, or
-    incomplete path evidence requires parking instead of merging.
+  - Hard owner boundaries fail closed (`autopilot_park_required`). Only
+    explicit I1 (`touches:credentials`, `paths === null`,
+    `src/core/security/**`, `src/effects/evidence/secret-env.ts`), I2
+    (`src/effects/host-config/gate.ts`, `src/cli/installer/uninstall.ts`,
+    `src/effects/operator/worktree-cleanup-removal.ts`,
+    `scripts/ship-worktrees.sh`, `scripts/worktree-merge-lib.sh`), and production
+    release/deployment paths (`scripts/release-owner-steps.sh`,
+    `deploy/sql/**`) require owner parking. Non-I1/I2
+    `assets/review-high-list.v1.json` paths (such as `closeout.ts`,
+    `src/core/release/**`, `src/effects/release/**`, and CI scripts) keep
+    High-tier review and CI + cross-family dual sign-off without owner
+    parking.
 - **Non-blocking parking.** Only High security / I1 / I2 uncertainty
   (`high_security_uncertain`) and production release or deployment requests
   (`deployment_request`) ask the owner. The hold protocol also accepts
@@ -977,15 +1038,19 @@ non-blocking parking rules.
   rh board post hold --target <item> --park <category> --reason "<one-line decision>"
   ```
 
-  Clear a park with a strictly newer release on the same thread:
+  Clear a path-required park with a strictly newer write-access release on
+  the same non-truncated thread (`truncated: false`) carrying matching
+  `category` and exact normalized 40-hex `subject` (`head_sha`):
 
   ```bash
   rh board post release --target <item> --fields-file <file>
   ```
 
-  `<file>` is a JSON object that holds the release `reason` (for example
-  `{"reason": "Owner approved"}`). Parked PRs silence attention rules A1,
-  A14, A15, and A20, and appear in `rh autopilot status`.
+  `<file>` holds `{"reason": "Owner approved", "category": "<high_security_uncertain|deployment_request|owner_question>", "subject": "<40-hex head_sha>"}`
+  (passing only one of `category` or `subject` fails closed with
+  `board_post_fields_invalid`; a plain `Reason:`-only release never clears a
+  path-required park). Parked PRs silence attention rules A1, A14, A15, and
+  A20, and appear in `rh autopilot status`.
   `rh board dispatch` skips a parked unit (`parked`). Ordinary dispatch also
   skips its open `blocked-by` dependents (`blocked`). Check active parks
   before using `--early-start` (§7). In `merge_order`, a park blocks

@@ -26,13 +26,13 @@ executes them or stops and asks.
 ## Seats, sub-agents and claim roles
 
 A **seat** is a Herdr process seat (the 13-seat topology of `docs/adr/ADR-0006-issue-flow-seat-model-decoupling.md`: `orchestrator`, `advisor`, `council`, `worker-opus`, `worker-neon`, `worker-neon-deep`, `worker-deep`, `worker`, `worker-light`, `gatekeeper`, `gatekeeper-fallback`, `gatekeeper-light`, `reviewer`). A **sub-agent** is an `agents/fleet/` role that runs inside a seat process.
-`advisor` calls `explorer` and `deep-reasoner`; `orchestrator`, `council`, and non-light workers (`worker-opus`, `worker-neon`, `worker-neon-deep`, `worker-deep`, `worker`) on fleet-capable hosts call `explorer` only; `worker-light` and review seats (`gatekeeper`, `gatekeeper-fallback`, `gatekeeper-light`, `reviewer`) call no sub-agents (`[]`). The gatekeeper, reviewer, council members, and every writer run in Herdr seats.
+`advisor` calls `explorer` and `deep-reasoner`; `orchestrator`, `council`, and non-light workers (`worker-opus`, `worker-neon`, `worker-neon-deep`, `worker-deep`, `worker`) on fleet-capable hosts call `explorer` only; on Antigravity (`agy`), `advisor`, `orchestrator`, and non-light workers allow read-only `invoke_subagent` with `TypeName: 'research'` and `Workspace: 'inherit'` (or omitted) while `schedule`, `swarm`, `run_workflow`, `define_subagent`, `send_message`, and non-`inherit` workspaces stay denied. `worker-light` and review seats (`gatekeeper`, `gatekeeper-fallback`, `gatekeeper-light`, `reviewer`) call no sub-agents (`[]`). The gatekeeper, reviewer, council members, and every writer run in Herdr seats.
 A **claim role** is the GitHub role that a claim gives: coordinator, writer, head owner, integrator or acceptor.
 
 | Agent | Suggested model | Claim roles it holds | Never does |
 |---|---|---|---|
-| Orchestrator | `claude` / `opus` (`high`) in a long-lived session with network access, started from `rh seats argv orchestrator` | Coordinator of the parent issue; integrator. It runs L1 plans directly, audits and applies `advisor` triage manifests (`rh board triage-apply`), dispatches bundles, launches reviews and merges | Implements a child issue in its own sub-tree; calls a writer sub-agent or runs a PR review as a sub-agent |
-| Advisor | `agy` / `gemini-4-neon-xhigh` (Pi fallback: `pi` / `antigravity-acp/gemini-4-neon` `xhigh`, or `claude` / `opus`) in the pane beside `orchestrator`, started from `rh seats argv advisor` | None. It is the owner interface, leads pre-dispatch intake triage and multi-issue bundling (`rh board cluster --include-loose`, `/tmp/rh-triage/`), writes L2 plans/skeletons and triggers L3 `rh seats council` (`{fable, carbon, astra}`), audits triage and merges every 2 h, and gives its half of a joint decision (`references/advisor.md`). With `gh` granted, it may write to GitHub only with `gh issue comment`, `gh pr comment` (ending each comment with `Seat: advisor <hc address>`), and `gh issue create`; any owner decision it logs still reaches the orchestrator locally (a comment never starts an action) | Commits, pushes, merges, closes or reopens, labels, edits issue or PR bodies, reviews, releases, sends a message to a worker, or decides alone |
+| Orchestrator | `claude` / `opus` (`high`) in a long-lived session with network access, started from `rh seats argv orchestrator` | Coordinator of the parent issue; integrator (`REPO_HARNESS_SEAT_EDIT_SCOPE=none` across Claude, Pi, Codex, and Antigravity). It runs L1 plans directly, audits and applies `advisor` triage manifests (`rh board triage-apply`), signs off standalone workshop intake (`rh board post decision`), dispatches bundles, launches reviews and merges | Implements a child issue in its own sub-tree; edits repo files; calls a writer sub-agent or runs a PR review as a sub-agent |
+| Advisor | `agy` / `gemini-4-neon-xhigh` (Pi fallback: `pi` / `antigravity-acp/gemini-4-neon` `xhigh`, or `claude` / `opus`) in the pane beside `orchestrator`, started from `rh seats argv advisor` | None. It is the owner interface (`REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only`, `REPO_HARNESS_SEAT=advisor`, and `REPO_HARNESS_SEAT_TOOLS` across Claude, Pi, Codex, and Antigravity; `gh` in defaults; `schedule` and `tasks` removed), leads pre-dispatch intake triage and multi-issue bundling (`rh board cluster --include-loose`, `rh board triage-check --manifest <path>`), posts board-SSOT dispatch plans and governance proposals (`rh board post advisor-plan`, `rh board post decision`, `rh board post hold`), writes L2 plans/skeletons and triggers L3 `rh seats council` (`{fable, carbon, astra}`), audits triage and merges on the event-driven advisor timer, and gives its half of a joint decision (`references/advisor.md`). With `gh` granted, it reads via `rh board read --parent <n>` and writes to GitHub only with `rh board post advisor-plan|decision|hold` and `gh issue create`, sending closed-parent batch retros inline via `hc send` to the orchestrator for GitHub posting (without `gh`, plans, decisions, and retros all go inline via `hc send`); any owner decision it logs still reaches the orchestrator locally (a comment never starts an action) | Uses `schedule`/`tasks`, runs raw `gh issue comment`, `gh pr comment`, `gh api`, `rh board --parent`, `rh board attention start`, or mutating `rh board` / `rh board post plan|release|disposition|question` commands (`board_write_seat_refused`), commits, pushes, merges, closes or reopens, labels, edits issue or PR bodies, reviews, releases, sends a message to a worker, or decides alone |
 | Council | `advisor`-triggered L3 consultation (`rh seats council --issue <n> --members <csv>`) across `{fable, carbon, astra}` | None. Writes read-only competing proposals to `/tmp/rh-council/<repo>/issue-<n>-<member>.md` | Edits source, commits, writes to GitHub, or talks to workers |
 | Gap reviewer | A different model family from the orchestrator, when one is available | None. Comments on the drafts | Rewrites the split or decides scope |
 | Worker | `worker-opus` (`opus` `high`), `worker-neon` (`neon` `high`), `worker-neon-deep` (`neon` `xhigh`), `worker-deep` (`sol` `high`), `worker` (`terra` `high`), `worker-light` (`glm-5.3-flash` / `deepseek-v4.1-flash` / `glm-5.4`) | Writer of one bundle or PR slot, dispatched by the coordinator; head owner of its PR (except native `codex` sandbox workers, where the coordinator pushes) | Posts its own claim, widens scope, merges, pushes to another owner's branch |
@@ -67,6 +67,7 @@ every other decision by the rules below and the root life-cycle rules
 | Requirement, scope, boundaries, acceptance | Child issue body |
 | Parent membership, dependencies, release window, plan tier | GitHub sub-issue, blocked-by link, milestone, `tier:` label (`references/templates.md`, Plan data) |
 | Merge order, holds, seat limit | The plan block in the parent's newest `plan` comment |
+| Dispatch plans and triage proposals | Typed `advisor-plan` and `decision` comments on GitHub Board (`rh board post advisor-plan`, `rh board post decision`); pointer-only `hc send` notices |
 | Release set: the issues that the next release ships | The milestone of each issue. A train is a blocked-by chain inside the set (`references/orchestrator.md` §4.1) |
 | Claim, status, handoff, scope changes, decisions | Issue comments |
 | Change, verification, risk, rollback | PR body |
@@ -94,7 +95,7 @@ copy an issue into a local file, and do not keep plan, task, review or
 notes files. A copy drifts, and the next agent cannot tell which version
 is current.
 
-Every comment that a seat writes ends with one line `Seat: <seat id> <hc address>`, for example `Seat: advisor t5`. The line tells a reader which seat wrote the comment. It is not authentication: no command refuses or accepts a comment by it, and the runtime authority stays local. `rh board dispatch` adds the line to its claim and release comments when `REPO_HARNESS_SEAT` and `HC_TERMINAL_ID` are set. The `review start` marker stays unsigned because it has its own `Seat:` field. A seat that posts any other comment by hand writes the line.
+Every comment that a seat writes ends with one line `Seat: <seat id> <hc address>`, for example `Seat: orchestrator t5`. The line tells a reader which seat wrote the comment. It is not authentication: no command refuses or accepts a comment by it, and the runtime authority stays local. `rh board dispatch` adds the line to its claim and release comments when `REPO_HARNESS_SEAT` and `HC_TERMINAL_ID` are set. The `review start` marker stays unsigned because it has its own `Seat:` field. A seat that posts any other comment by hand writes the line.
 
 ## Mode selection
 
@@ -190,7 +191,11 @@ map ─▶ split ─▶ gap review ─▶ publish ─▶ dispatch ─▶ worker 
   (dispatch it in a bundle), `CONSOLIDATE` (close a duplicate into the older
   issue, or add a distinct issue of the same write scope to an open
   bundle) or `SHELVE` (label `status:deferred`, keep it open, off
-  the dispatch board). Shelve owner roadmap items and items that a vendor
+  the dispatch board). Non-I1/I2/deployment standalone open issues auto-intake
+  into the active workshop batch via `orchestrator` + `advisor` (`orch-adv`)
+  dual sign-off (`rh board post advisor-plan`, `rh board post decision`,
+  `rh board triage-check`, `rh board triage-apply`) with no owner approval
+  gate. Shelve owner roadmap items and items that a vendor
   or upstream blocks; they close only on the owner's word. Close an
   agent-spawned P2 or P3 issue as not planned. During a batch, file a new
   issue only for a P0 or P1 defect, a blocker of the release set or an
@@ -239,33 +244,68 @@ map ─▶ split ─▶ gap review ─▶ publish ─▶ dispatch ─▶ worker 
   auto-pilot on (and runs `rh board advisor-timer start`) when off, shows
   status without changes when on, and reports an error without changes when
   state cannot be read. The orchestrator runs
-  `rh autopilot start [--cadence <minutes>]`, `rh autopilot stop [--reason <text>]`,
-  and `rh autopilot status`. An explicit local stop always wins. The resident
-  per-repository advisor timer (`rh board advisor-timer --watch`, started at
-  orchestrator `SessionStart` or via `rh board advisor-timer start`) wakes the
-  live `advisor` for a dispatch plan on `cadence_minutes` while auto-pilot is
-  on and every 120 minutes while auto-pilot is off (`references/advisor.md`
-  §2.1). Stopping auto-pilot leaves the advisor timer running. Unattended
-  dispatch and merge cover batch-parent units only, never standalone issues
-  (`references/orchestrator.md` §9.4). When `publication.acceptance_merge`
-  is `on`, `rh board merge` enforces the auto-pilot merge bar for
-  batch-parent PRs and calls `rh publication merge` as its executor. The
-  orchestrator never calls `rh publication merge` directly to skip that
-  bar. Under that bar, Medium and High PRs require `Required / CI`,
-  answered review-bot comments, a rollback line, and two distinct claimed
-  current-head `PASS` rows including at least one `different-family` row.
-  Low PRs keep the verified accept-seat skip (`Required / CI`, executed
-  verification commands in the PR body, and a rollback line). While
-  auto-pilot is on, keep `rh seats council` at zero members by default,
-  start with one cross-family member when needed, and use two or three only
-  for a rare major fork. Only High security / I1 / I2 uncertainty
-  (`high_security_uncertain`) and production release or deployment requests
-  (`deployment_request`) ask the owner through
-  `rh board post hold --target <item> --park <category> --reason "<decision>"`.
-  `rh board dispatch` skips a parked unit (`parked`). Ordinary dispatch also
-  skips its open `blocked-by` dependents (`blocked`). In `merge_order`, a
-  park blocks only its own item and its open `blocked-by` or stacked-PR
-  dependents. Soft target (auto-pilot on or off): keep about 5 busy writer
-  seats and 5 CI runs
-  active in parallel when disjoint ready issues exist (within the 8
-  live-worker cap). Never create synthetic issues.
+  `rh autopilot start [--cadence <minutes>]` (also starting `advisor-timer`),
+  `rh autopilot stop [--reason <text>]`, and `rh autopilot status`. An explicit
+  local stop always wins. The resident per-repository advisor timer
+  (`rh board advisor-timer --watch`, started at `SessionStart` for both
+  `orchestrator` and `advisor`, or via `rh board advisor-timer start`) wakes
+  on `hcEvents` plus `cadence_minutes` while auto-pilot is on and every 120
+  minutes while auto-pilot is off (`references/advisor.md` §2.1),
+  auto-reconciles per-parent `attention-watch`, emits `[rh-notice]
+  capacity-ready #<parent>` when worker slots open, and escalates
+  `[rh-attention] P1 advisor-stall` after `>= 2` consecutive skips
+  (`advisor_busy`, `advisor_status_unknown`, or `advisor_in_reset`; active
+  while a live claim PID holds a matching open request, or when unclaimed with
+  `transcript_bytes >= 32 MiB`, matching transcript, and age `<= 20m`). Stopping
+  auto-pilot leaves the advisor timer running. Non-I1/I2/deployment standalone
+  open issues auto-intake into the workshop batch via `orch-adv` dual sign-off
+  (`rh board post advisor-plan`, `rh board post decision`,
+  `rh board triage-apply`); unattended dispatch and merge execute batch-parent
+  units once attached (`references/orchestrator.md` §9.4). Dispatch plans
+  and triage proposals live on GitHub Board with pointer-only `hc send`
+  notices (`[rh-notice] advisor-plan <repoId> <comment-url>`), zero `/tmp`
+  plan shadow files, and `transcript_bytes >= 32 MiB`-only handoff reset
+  with minimal board-pointer `handoff.md` (`## Board pointers`,
+  `## Open blockers`, `## Resume checklist`) and zero proactive `compact`. When
+  `publication.acceptance_merge` is `on`, `rh board merge` enforces the
+  auto-pilot merge bar for batch-parent PRs and calls `rh publication merge`
+  as its executor. The orchestrator never calls `rh publication merge`
+  directly to skip that bar. Under that bar, Medium and High PRs require
+  `Required / CI`, answered review-bot comments, a rollback line, and two
+  distinct claimed current-head `PASS` rows including at least one
+  `different-family` row. Low PRs keep the verified accept-seat skip
+  (`Required / CI`, executed verification commands in the PR body, and a
+  rollback line). While auto-pilot is on, keep `rh seats council` at zero
+  members by default, start with one cross-family member when needed, and
+  use two or three only for a rare major fork. Only High security / I1 / I2
+  uncertainty (`high_security_uncertain`: `touches:credentials`,
+  `paths === null`, `src/core/security/**`, `src/effects/evidence/secret-env.ts`,
+  `src/effects/host-config/gate.ts`, `src/cli/installer/uninstall.ts`,
+  `src/effects/operator/worktree-cleanup-removal.ts`,
+  `scripts/ship-worktrees.sh`, `scripts/worktree-merge-lib.sh`) and production release
+  or deployment requests (`deployment_request`: `scripts/release-owner-steps.sh`,
+  `deploy/sql/**`) ask the owner through
+  `rh board post hold --target <item> --park <category> --reason "<decision>"`;
+  non-I1/I2 `review-high-list.v1.json` paths keep High-tier review without
+  owner parking. Clearing a path-required park requires a strictly newer
+  write-access `rh board post release` matching `Category:` and exact 40-hex
+  `Subject: <head_sha>` on a non-truncated thread. `rh board dispatch` skips
+  a parked unit (`parked`). Ordinary dispatch also skips its open
+  `blocked-by` dependents (`blocked`). In `merge_order`, a park blocks only
+  its own item and its open `blocked-by` or stacked-PR dependents.
+  `attention-watch` backs off `1m -> 5m -> 15m` on transient collect/source
+  errors (`[rh-attention] P1 watcher-collect-error #<parent>` on failure 3),
+  wakes on `hcEvents`, monitors `orchestrator` <-> `advisor` A22 progress
+  fingerprints `(screen_hash, child_pids_digest, transcript_bytes)` (`> 5m`),
+  escalates once per signature on `renudge_cap` (`[rh-attention] P1
+  renudge-cap-escalated #<parent>`), and exempts P0/P1 findings on `advisor`
+  (including escalations and `watcher-collect-error`) and auto-pilot `R8`/`R9`
+  wakes from `ADVISOR_WAKES_PER_DAY = 8`. `R9` (`batch_merge_opportunity` /
+  `Batch-mergeable PRs`) notifies `advisor` to consolidate `>= 2` accepted
+  file-disjoint same-base PRs into one `batch/*` integration merge PR
+  (`references/board.md`), while closed-parent batch retros go inline via
+  `hc send` to the orchestrator for GitHub posting on the closed parent
+  (`references/advisor.md` §5; zero `/tmp` shadow plan or retro files). Soft
+  target (auto-pilot on or off): keep about
+  5 busy writer seats and 5 CI runs active in parallel when disjoint ready
+  issues exist (within the 8 live-worker cap). Never create synthetic issues.

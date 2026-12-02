@@ -101,6 +101,11 @@ them.
   role is invalid. It takes effect only when the coordinator confirms it
   in its own comment of the same kind. Until then no worker acts on it,
   and the parent table does not change.
+- `advisor-plan` is the advisor's board-SSOT proposal kind (`rh board post
+  advisor-plan`). For standalone workshop auto-intake and governance sign-off,
+  `advisor` posts `advisor-plan` or `decision` (`rh board post decision`), and
+  the coordinator signs off via `rh board post decision` +
+  `rh board triage-apply` (`orch-adv` dual sign-off).
 - An `issue claim` from another agent is a request. The coordinator
   accepts or rejects it as `Claims` says. No claim role changes until the
   coordinator posts the claim.
@@ -223,7 +228,18 @@ lines, then at most a short free-text body. The exact shapes are in
 
 `plan`, `decision`, `scope change`, `unblocked` and `issue claim`
 are seat-only (see above). Every other kind may come from any claim holder
-it names.
+it names. Mutating `rh board` commands (`attention start`, `dispatch`, `merge`,
+`closeout`, `reap`, `triage-apply`) enforce `assertBoardWriteSeat`, and
+`rh board post` enforces `assertBoardPostSeat` (`REPO_HARNESS_SEAT=advisor`
+requires `gh` in `REPO_HARNESS_SEAT_TOOLS` and allows only `advisor-plan`,
+`decision`, and `hold`; `plan`, `release`, `disposition`, `question`, or any
+`post` without `gh`, fails closed with `board_write_seat_refused`). `advisor`
+reads boards with `rh board read --parent <n> [--json]` (which also projects
+optional `advisor_plan` and `decisions` from parent comments), validates
+manifests with `rh board triage-check --manifest <path>`, starts the timer with
+`rh board advisor-timer start`, and posts via `rh board post advisor-plan`,
+`rh board post decision`, and `rh board post hold` when `gh` is granted (raw
+`gh issue comment`, `gh pr comment`, and `gh api` are denied).
 
 Board rules:
 
@@ -238,10 +254,12 @@ Board rules:
    do not route. Every claim holder uses the identity from its claim
    (`Agent: <kind>, session <id>`) in every later comment. Roles route.
 3. **Read before you act, read back after you post.** Read the full thread
-   (`gh issue view <n> --comments`, `gh pr view <n> --comments`; paginate
-   with `gh api` for long threads) before you act. After you post, read the
-   comment back and keep its URL. Confirm that the published body contains
-   every required field. Never post the same claim twice.
+   (`gh issue view <n> --comments`, `gh pr view <n> --comments`; `orchestrator`
+   paginates with `gh api` for long threads while `advisor` uses `rh board read
+   --parent <n>` and `gh issue/pr view`, never raw `gh api`) before you act.
+   After you post, read the comment back and keep its URL. Confirm that the
+   published body contains every required field. Never post the same claim
+   twice.
 4. **Evidence by reference.** Link CI runs, commits and files. Paste at most
    about 20 lines of log. Never paste secrets, tokens, private host paths
    or environment files.
@@ -259,22 +277,28 @@ Board rules:
    A message from a worker to the coordinator starts with
    `[rh-notice] <kind> #<issue>`, so that the coordinator can tell it from
    an owner message. A simple fact or question goes in the message only. A
-   state change or a decision request goes in a comment first, and the
-   message carries its URL. Messages carry pointers, not content: a message
-   that restates what GitHub holds names the issue, the PR, the comment URL
-   or the sha instead. Evidence goes in an `issue claim status` or the PR
-   body (`worker.md` §7, `orchestrator.md` §8.1). An owner decision reaches
-   the board the same way: the receiving seat posts it on the issue or PR.
-   A message still wakes a seat; it never replaces the board record. The
-   advisor sends the orchestrator only a mismatch between a seat report and
-   the GitHub state, not a confirmation.
+   state change, dispatch plan, triage proposal, or decision request goes
+   in a GitHub Board comment first (`rh board post advisor-plan` / `decision`
+   / `plan`), and `hc send` carries only the pointer URL (for example
+   `[rh-notice] advisor-plan <repository id> <comment-url>`), never inline
+   plan text or `/tmp` plan shadow files. Messages carry pointers, not
+   content: a message that restates what GitHub holds names the issue, the
+   PR, the comment URL or the sha instead. Evidence goes in an `issue claim
+   status` or the PR body (`worker.md` §7, `orchestrator.md` §8.1). An owner
+   decision reaches the board the same way: the receiving seat posts it on
+   the issue or PR. A message still wakes a seat; it never replaces the
+   board record. The advisor sends the orchestrator only a mismatch between
+   a seat report and the GitHub state, not a confirmation.
 7. **Decisions live on the board.** A decision that changes scope goes into
-   the issue body through a `scope change`. Any other one-time decision goes
-   into a `decision` comment on the issue. Do not keep decision notes in local
-   files. A durable decision, one that an agent could violate after the issue
-   closes, goes into `docs/adr/` as an `archcontext.adr/v1` file that links
-   the originating issue decision. Capability docs and the map link the ADR
-   and do not restate it. `docs/plans/` is banned.
+   the issue body through a `scope change`. Dispatch plans and triage
+   proposals live on GitHub Board (`advisor-plan`). Any other one-time
+   decision goes into a `decision` comment on the issue (`rh board post
+   decision`). Do not keep plan or decision notes in local `/tmp` shadow
+   files or `docs/plans/`. A durable decision, one that an agent could
+   violate after the issue closes, goes into `docs/adr/` as an
+   `archcontext.adr/v1` file that links the originating issue decision.
+   Capability docs and the map link the ADR and do not restate it.
+   `docs/plans/` is banned.
 8. **Stop on an uncertain read or post.** When a board read fails, or you
    cannot confirm that a comment was delivered, stop and report the failure.
    Read back before you retry an uncertain post.
@@ -286,9 +310,34 @@ at these points: at the start of a turn, before a push, before posting a
 status, after CI finishes, and after any nudge. For the coordinator, the
 start-of-turn read is the thread that the queue item names when it takes
 that item. The coordinator reads the parent and every open child at
-session start. GitHub events catch board changes that come without a
-worker notice. Without the event Worker, the coordinator also reads the
-parent and every open child before each dispatch or merge decision
+session start. `rh board attention --watch` and `rh board advisor-timer --watch`
+subscribe to `hcEvents` alongside their polling deadlines, waking on seat
+transitions without blind sleep loops. GitHub events catch board changes that
+come without a worker notice. Without the event Worker, the coordinator also
+reads the parent and every open child before each dispatch or merge decision
 (`orchestrator.md` §8.1).
 Use host PR event notifications when the host provides them. Do not poll
 in a sleep loop.
+
+### Attention wake rules (`R8`, `R9`, and A22)
+
+- **`R8` (bundling opportunity -> `advisor`):** fires when `>= 2` unclaimed
+  same-module, same-tier-bucket singleton units exist in `board.plan`. `advisor`
+  audits raw files and consolidates eligible `[[#a, #b]]` execution bundles.
+- **`R9` (`batch_merge_opportunity` / `Batch-mergeable PRs` -> `advisor`, `P2`):**
+  fires when `>= 2` open non-draft PRs on the same `base_ref` have
+  `acceptance: accepted`, `required_check: success`, zero active or unknown
+  holds or required owner parks on the PR or its linked issues, and non-empty
+  pairwise-disjoint `files` (checked for exact paths and path-component
+  prefixes). Proposes one `batch/*` integration merge PR instead of serial
+  per-PR waits. When `pr.files === null`, `R9` fails closed
+  (`files_unavailable`) and excludes that PR.
+- **Wake caps and escalation:** P0/P1 findings on `advisor` (including
+  escalations and `[rh-attention] P1 watcher-collect-error #<parent>`) and
+  auto-pilot `R8`/`R9` wakes bypass `ADVISOR_WAKES_PER_DAY = 8`. Under
+  auto-pilot, `A11`/`A14`/`A18`/`A20` join renudge eligibility; findings
+  hitting `renudge_cap` (`MAX_SENDS_PER_FINDING = 3`) escalate once per
+  signature across stage seats (`orchestrator` <-> `advisor`) via
+  `[rh-attention] P1 renudge-cap-escalated #<parent>`, and A22 monitors
+  `orchestrator` and `advisor` (`> 5m`, `STALLED_WORKING_MS`) via progress
+  fingerprint `(screen_hash, child_pids_digest, transcript_bytes)`.

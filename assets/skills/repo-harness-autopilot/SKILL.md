@@ -39,12 +39,15 @@ Run commands from the target repository checkout:
      change nothing.
 
 2. **Enable (`on` / `start`, optional `--cadence <minutes>`)**
-   - Run `rh autopilot start [--cadence <minutes>] --json`.
-   - Run `rh board advisor-timer start` so the repository advisor timer runs, and
-     report its result. The attention watcher (`rh board attention`) is no
-     longer needed for advisor ticks.
+   - Run `rh autopilot start [--cadence <minutes>] --json` (which also ensures
+     the repository `advisor-timer` is running).
+   - Run `rh board advisor-timer start` as needed so the event-driven
+     repository advisor timer (`hcEvents` + periodic cadence) runs and
+     reconciles per-parent `attention-watch` (`rh board attention`).
    - Use `rh doctor --json` (`board-advisor-timer`) and `rh board seats --json`
-     to check for a live advisor timer and `advisor` seat of this repository.
+     to check for a live advisor timer (warns on `>= 2` consecutive
+     `advisor_in_reset`, `advisor_busy`, or `advisor_status_unknown` skips) and
+     `advisor` seat of this repository.
    - Report the updated state, cadence, advisor timer status, and `advisor`
      seat status. If no live advisor timer or `advisor` seat is running, state
      that `[rh-autopilot]` ticks require the repository advisor timer
@@ -63,12 +66,19 @@ Run commands from the target repository checkout:
      (`board-advisor-timer`) and `rh board seats --json` for the `advisor` seat.
    - Report ON/OFF state, activation time, cadence, last advisor tick,
      advisor timer and `advisor` readiness, and every `Parked (Needs Owner)`
-     item.
+     item (strictly `high_security_uncertain` for I1/I2 and
+     `deployment_request` for production release/deployment).
 
 ## Boundaries
 
 - Never call `rh publication merge`, merge PRs directly, or bypass
   `rh board merge`.
-- Never approve production releases, deployments, or I1/I2 owner decisions.
+- Non-I1/I2/deployment standalone issues auto-intake into the workshop batch via
+  `orchestrator` + `advisor` (`orch-adv`) dual sign-off on GitHub Board
+  (`rh board post advisor-plan`, `rh board post decision`,
+  `rh board triage-apply`) without holding for owner approval.
+- Never approve production releases, deployments, or I1/I2 owner decisions;
+  clearing a path-required park needs a strictly newer category- and
+  40-hex `Subject:`-bound `rh board post release` on a non-truncated thread.
 - Never read, print, or copy credentials, tokens, or `.env` files.
 - Never mutate tracked repository files or post GitHub comments on its own.

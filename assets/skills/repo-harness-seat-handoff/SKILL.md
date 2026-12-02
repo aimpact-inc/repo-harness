@@ -1,6 +1,6 @@
 ---
 name: repo-harness-seat-handoff
-description: Reset the current orchestrator or advisor seat on demand (project switch, long break) through the same handoff that the Stop hook starts at the context threshold.
+description: Reset the current orchestrator or advisor seat on demand (project switch, long break) through the same minimal board-pointer handoff that the Stop hook starts at transcript_bytes >= 32 MiB (no proactive compact).
 when_to_use: "repo-harness-seat-handoff"
 disable-model-invocation: true
 ---
@@ -8,18 +8,25 @@ disable-model-invocation: true
 # repo-harness-seat-handoff
 
 Bot entrypoint. Explicit invoke only, inside the orchestrator or advisor seat that
-resets. `rh seats handoff` owns the steps and the handoff template; this
-skill copies neither.
+resets. `rh seats handoff` owns the steps and the minimal board-pointer
+`handoff.md` template; this skill copies neither.
 
 1. Run `rh seats handoff`. It reads the seat from `REPO_HARNESS_SEAT` and
-   `REPO_HARNESS_SEAT_REPOSITORY`, records a reset request for the current session and
-   prints the steps.
+   `REPO_HARNESS_SEAT_REPOSITORY`, records a reset request for the current session
+   (Stop triggers reset strictly at `transcript_bytes >= 32 MiB` with zero
+   proactive `compact`, and `SEAT_SESSION_SOURCES` accepts only `startup` and
+   `clear`), and prints the steps.
 2. A non-zero exit resets nothing. Report its `error` and `message` and stop:
    - `seat_identity_missing`: this session was not started by
      `rh seats argv <seat> --repository-id <id>`. Start the seat with
      `repo-harness-orchestrator` or `repo-harness-advisor`.
    - `seat_session_unknown` or `seat_context_unknown`: the SessionStart record or the
      transcript is not readable.
-3. Follow the printed steps in order, then end your turn. The peer seat runs
-   `rh seats reset` to check the handoff, carry out the action in the printed steps,
-   and send the resume prompt.
+3. Fill the minimal board-pointer sections in `handoff.md` (`## Board pointers`,
+   `## Open blockers`, and `## Resume checklist` — without duplicating issue or
+   PR board state), follow the printed steps in order, and end your turn. The
+   peer seat runs `rh seats reset` to check the handoff (an open request blocks
+   `advisor-timer` while a live claim PID holds the reset lock without a
+   transcript mismatch, or when unclaimed with `transcript_bytes >= 32 MiB`,
+   matching `transcript_path`, and age `<= 20` minutes), carries out the action (`/clear` on Claude, `/new` on Pi, or `/exit` +
+   relaunch on Antigravity), and sends the resume prompt.
