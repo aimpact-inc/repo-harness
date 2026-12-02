@@ -31,6 +31,7 @@ import { DEFAULT_CLUSTER_MAX_SIZE } from '../../core/board/cluster';
 import { collectBoardCluster } from '../../effects/board/cluster';
 import { BoardSeatsError, collectBoardSeats } from '../../effects/board/seats';
 import { SEAT_ENV } from '../../core/board/seat-reset';
+import { SEAT_TOOLS_ENV } from '../../core/board/seat-launch-runtimes';
 import { gitHubPostPorts, runBoardPost, type BoardPostPorts } from '../../effects/board/post';
 import { BoardPostFieldsError, BoardPostRoundtripError, BoardPostSupersedesError, BOARD_POST_KINDS } from '../../core/board/post';
 import { TriageApplyValidationError } from '../../core/board/triage-apply';
@@ -113,7 +114,18 @@ export function assertBoardWriteSeat(env: NodeJS.ProcessEnv = process.env, comma
   }
 }
 
-const ADVISOR_DENIED_POST_KINDS: ReadonlySet<string> = new Set(['plan', 'release', 'disposition']);
+const ADVISOR_ALLOWED_POST_KINDS: ReadonlySet<string> = new Set(['decision', 'advisor-plan', 'hold']);
+
+export function assertBoardPostSeat(kind: string, env: NodeJS.ProcessEnv = process.env): void {
+  if (env[SEAT_ENV] !== 'advisor') return;
+  if (!ADVISOR_ALLOWED_POST_KINDS.has(kind)) {
+    throw new BoardWriteSeatError(`the advisor seat cannot run mutating rh board post ${kind}`);
+  }
+  const tools = (env[SEAT_TOOLS_ENV] ?? '').split(',').map(tool => tool.trim());
+  if (!tools.includes('gh')) {
+    throw new BoardWriteSeatError(`the advisor seat cannot run rh board post ${kind} without the gh tool grant`);
+  }
+}
 
 function writeBoardWriteSeatRefusal(error: BoardWriteSeatError): void {
   process.stderr.write(`${JSON.stringify({ ok: false, error: error.code, message: `${error.code}: ${error.message}` })}\n`);
@@ -739,7 +751,7 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
     .action((kind: string, _options: PostOptions, command: Command) => {
       const options = command.optsWithGlobals<PostOptions>();
       try {
-        if (ADVISOR_DENIED_POST_KINDS.has(kind)) assertBoardWriteSeat(process.env, `board post ${kind}`);
+        assertBoardPostSeat(kind, process.env);
         if (!/^[1-9][0-9]*$/u.test(options.target)) throw new BoardPostFieldsError('target', 'not an issue or pull request number');
         let fields: Readonly<Record<string, unknown>>;
         if (options.park !== undefined || options.reason !== undefined) {

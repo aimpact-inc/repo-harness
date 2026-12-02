@@ -313,14 +313,14 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
         "command(rh board post decision)",
         "command(rh board post advisor-plan)",
         "command(rh board post hold)",
-        "command(gh issue comment)",
-        "command(gh pr comment)",
         "command(gh issue create)"
       ],
       "deny": [
         "command(gh issue close)",
+        "command(gh issue comment)",
         "command(gh issue edit)",
         "command(gh pr close)",
+        "command(gh pr comment)",
         "command(gh pr create)",
         "command(gh pr edit)",
         "command(gh pr merge)",
@@ -350,7 +350,7 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
         "command(gh api)"
       ]
     } };
-    for (const mutating of ["rh board --parent", "rh board attention start", "rh board dispatch", "rh board review", "rh board merge", "rh board closeout", "rh board reap", "rh board post", "rh board post plan", "rh board migrate-dependencies", "rh seats launch", "rh seats consult", "gh api"]) {
+    for (const mutating of ["rh board --parent", "rh board attention start", "rh board dispatch", "rh board review", "rh board merge", "rh board closeout", "rh board reap", "rh board post", "rh board post plan", "rh board migrate-dependencies", "rh seats launch", "rh seats consult", "gh api", "gh issue comment", "gh pr comment"]) {
       expect(settings.permissions.allow).not.toContain(`command(${mutating})`);
     }
     expect(AGY_READONLY_COMMAND_PREFIXES.some(prefix => "rh board --parent 123 merge".startsWith(prefix))).toBe(false);
@@ -359,9 +359,12 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
     expect(settings.permissions.allow).toEqual(expect.arrayContaining([
       "command(rh board read)", "command(rh board triage-check)", "command(rh board post decision)",
       "command(rh board post advisor-plan)", "command(rh board post hold)", "command(rh board advisor-timer start)",
-      "command(rh autopilot status)", "command(herdr-app ls)",
+      "command(rh autopilot status)", "command(herdr-app ls)", "command(gh issue create)",
     ]));
-    expect(settings.permissions.deny).toEqual(expect.arrayContaining(["command(rh board --parent)", "command(rh board attention start)", "command(gh api)"]));
+    expect(settings.permissions.deny).toEqual(expect.arrayContaining([
+      "command(rh board --parent)", "command(rh board attention start)", "command(gh api)",
+      "command(gh issue comment)", "command(gh pr comment)",
+    ]));
     const executable = [f.agy, "--dangerously-skip-permissions", "--model", "gemini-4-neon-high",
       "--settings", JSON.stringify(settings)];
     const seatEnv = ["REPO_HARNESS_SEAT=advisor", "REPO_HARNESS_SEAT_TOOLS=edit,gh,mcp,net,read,shell", "REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only"];
@@ -1087,10 +1090,11 @@ try {
       { runtime: "agy", model: "gemini-4-neon-high", advisor_model: null, effort: null, tools: AGY_ADVISOR_ALLOWED_SEAT_TOOLS, fleet: [] },
     ] as const) {
       const result = buildSeatLaunch("advisor", config, "seats", [], config.runtime === "agy" ? { agy: agyInput } : {});
-      expect(result.brief).toContain("You may write to GitHub only with `rh board post advisor-plan`, `rh board post decision`, `rh board post hold`, `gh issue comment`, `gh pr comment`, and `gh issue create` (end each comment with `Seat: advisor <hc address>`");
+      expect(result.brief).toContain("You may write to GitHub only with `rh board post advisor-plan`, `rh board post decision`, `rh board post hold`, and `gh issue create` (never run raw `gh api`, `gh issue comment`, `gh pr comment`");
       expect(result.brief).toContain("`[[#a, #b]]` batch execution via `rh board cluster`");
       expect(result.brief).toContain("`batch/*` integration merge branch");
       expect(result.brief).toContain("`bundle_audit`, `merge_strategy`, and `source_verified`");
+      expect(result.brief).toContain("Deliver closed-parent batch retros inline via `hc send` to the orchestrator for posting on the closed parent issue instead of local files.");
       expect(result.brief).toContain("Send only pointer-only notices via `hc send` to the orchestrator");
       expect(result.brief).toContain("start the advisor timer when needed (`rh board advisor-timer start`)");
       expect(result.brief).toContain("Do not commit, push, merge, close or reopen, label, edit issue or PR bodies, review, or release.");
@@ -1101,7 +1105,7 @@ try {
     }
   });
 
-  test("Claude advisor with gh keeps raw gh api and mutating rh board denials while allowing safe commands and dropping gh denials on siblings", () => {
+  test("Claude advisor with gh keeps raw gh api, gh issue/pr comment, and mutating rh board denials while allowing gh issue create and dropping gh denials on siblings", () => {
     const disallowed = (argv: readonly string[]): readonly string[] => {
       const start = argv.indexOf("--disallowedTools");
       if (start === -1) return [];
@@ -1109,7 +1113,8 @@ try {
       return argv.slice(start + 1, end === -1 ? argv.length : end);
     };
     const nonAllowed = [
-      "Bash(gh issue close *)", "Bash(gh issue edit *)", "Bash(gh pr close *)", "Bash(gh pr create *)",
+      "Bash(gh issue close *)", "Bash(gh issue comment *)", "Bash(gh issue edit *)",
+      "Bash(gh pr close *)", "Bash(gh pr comment *)", "Bash(gh pr create *)",
       "Bash(gh pr edit *)", "Bash(gh pr merge *)", "Bash(gh pr review *)", "Bash(gh release create *)", "Bash(git push *)",
     ];
     const postDenied = [
@@ -1122,7 +1127,7 @@ try {
       "Bash(rh board closeout *)", "Bash(rh board reap *)", "Bash(rh board triage-apply *)",
       "Bash(rh board migrate-dependencies *)", "Bash(rh publication merge *)",
     ];
-    const allowed = ["Bash(gh issue comment *)", "Bash(gh pr comment *)", "Bash(gh issue create *)"];
+    const allowed = ["Bash(gh issue create *)"];
 
     const withoutGh = buildSeatLaunch("advisor", { runtime: "claude", model: "opus", advisor_model: null, effort: "high", tools: ["mcp", "net", "read", "shell"], fleet: [] }, "seats", []);
     expect(disallowed(withoutGh.argv)).toEqual(expect.arrayContaining([...nonAllowed, ...allowed, "Bash(rh board post *)", ...alwaysDenied]));
@@ -1146,14 +1151,14 @@ try {
     }
   });
 
-  test("agy advisor includes gh and excludes schedule and tasks in the Native preset while denying gh api and rh board --parent", () => {
+  test("agy advisor includes gh and excludes schedule and tasks in the Native preset while denying gh api, raw comments, and rh board --parent", () => {
     expect(NATIVE_SEATS_PRESET.advisor.tools).toContain("gh");
     expect(NATIVE_SEATS_PRESET.advisor.tools).not.toContain("schedule");
     expect(NATIVE_SEATS_PRESET.advisor.tools).not.toContain("tasks");
     const withoutGh = agySeatCommandRules("advisor", { ...AGY_ADVISOR, tools: ["edit", "mcp", "net", "read", "shell"] });
-    for (const allowed of ["gh issue comment", "gh pr comment", "gh issue create", "rh board post", "rh board attention start"]) {
-      expect(withoutGh.allow).not.toContain(allowed);
-      expect(withoutGh.deny).toContain(allowed);
+    for (const deniedCommand of ["gh issue comment", "gh pr comment", "gh issue create", "rh board post", "rh board attention start"]) {
+      expect(withoutGh.allow).not.toContain(deniedCommand);
+      expect(withoutGh.deny).toContain(deniedCommand);
     }
     expect(withoutGh.allow).toEqual(expect.arrayContaining([
       "rh board read", "rh board triage-check", "rh board advisor-timer start",
@@ -1164,19 +1169,24 @@ try {
     expect(withGh.allow).toEqual(expect.arrayContaining([
       "rh board read", "rh board triage-check", "rh board post decision", "rh board post advisor-plan", "rh board post hold",
       "rh board advisor-timer start", "rh autopilot status", "herdr-app ls",
-      "gh issue comment", "gh pr comment", "gh issue create",
+      "gh issue create",
     ]));
-    for (const allowed of ["gh issue comment", "gh pr comment", "gh issue create", "rh board advisor-timer start"]) {
+    for (const allowed of ["gh issue create", "rh board advisor-timer start"]) {
       expect(withGh.deny).not.toContain(allowed);
     }
+    for (const disallowedComment of ["gh issue comment", "gh pr comment"]) {
+      expect(withGh.allow).not.toContain(disallowedComment);
+      expect(withGh.deny).toContain(disallowedComment);
+    }
     expect(withGh.deny).toEqual(expect.arrayContaining([
-      "gh api", "rh board --parent", "rh board attention start", "rh board reap",
+      "gh api", "gh issue comment", "gh pr comment", "rh board --parent", "rh board attention start", "rh board reap",
       "rh board post plan", "rh board post release", "rh board post disposition", "rh board post question",
       "gh issue close", "gh issue edit", "gh pr close", "gh pr create",
       "gh pr edit", "gh pr merge", "gh pr review", "gh release create", "git push", "gh run rerun",
     ]));
     for (const forbidden of [
       "gh issue close 3468", "gh issue reopen 3468", "gh issue edit 3468 --add-label tier:medium",
+      "gh issue comment 3799 --edit-last --body 'Advisor update'", "gh pr comment 3815 --delete-last",
       "gh issue delete 3468 --yes", "gh pr close 3467", "gh pr reopen 3467", "gh pr create --title x",
       "gh pr edit 3467 --body x", "gh pr merge 3467 --squash", "gh pr review 3467 --approve",
       "gh release create v0.37.0", "gh label create foo", "gh api repos/org/repo/issues/1/comments",
@@ -1638,8 +1648,12 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
     const seats = { ...PI_ACP_SEATS, advisor };
     withHome(seats, home => {
       const neon = launch(home, "advisor");
-      const [editScope, assignment, idle, command, providerFlag, provider, modelFlag, model] = bare(neon.argv) as string[];
-      expect(editScope).toBe("REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only");
+      const [editScope, seatArg, toolsArg, assignment, idle, command, providerFlag, provider, modelFlag, model] = bare(neon.argv) as string[];
+      expect([editScope, seatArg, toolsArg]).toEqual([
+        "REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only",
+        "REPO_HARNESS_SEAT=advisor",
+        `REPO_HARNESS_SEAT_TOOLS=${advisor.tools.join(",")}`,
+      ]);
       const directory = assignment!.replace("PI_SUBAGENT_EXTRA_AGENT_DIRS=", "");
       expect(directory.startsWith(join(realpathSync(home), ".repo-harness", "seats", "pi-fleet"))).toBe(true);
       expect([idle, command, providerFlag, provider, modelFlag, model]).toEqual([ACP_IDLE_ASSIGNMENT, "pi", "--provider", "antigravity-acp", "--model", "gemini-4-neon"]);
@@ -1654,7 +1668,7 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
 
       const override = "magpie/group/deepseek-v4.1-flash";
       writeFileSync(join(home, ".repo-harness", "config.json"), JSON.stringify({ seats: { ...seats, pi_sub_agent_models: { explorer: override } } }));
-      const overridden = String(bare(launch(home, "advisor").argv)[1]).replace("PI_SUBAGENT_EXTRA_AGENT_DIRS=", "");
+      const overridden = String(bare(launch(home, "advisor").argv)[3]).replace("PI_SUBAGENT_EXTRA_AGENT_DIRS=", "");
       expect(overridden).not.toBe(directory);
       expect(readFileSync(join(overridden, "rh-explorer.md"), "utf8")).toContain(`model: ${JSON.stringify(override)}\n`);
       expect(readFileSync(join(overridden, "rh-deep-reasoner.md"), "utf8")).toBe(reasoner);
@@ -1672,7 +1686,7 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
     ["shell-disabled worker", "worker", ["read"], "pi_read"],
   ] as const)("ACP launch brief respects the tools of a %s", (_description, seat, tools, preferred) => {
     const { argv, brief } = buildSeatLaunch(seat, { ...PI_COUNCIL, tools }, "seats", []);
-    const scope = seat === "advisor" ? ["REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only"] : [];
+    const scope = seat === "advisor" ? ["REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only", "REPO_HARNESS_SEAT=advisor", `REPO_HARNESS_SEAT_TOOLS=${tools.join(",")}`] : [];
     expect(argv.slice(0, UNSET_SEAT.length + scope.length + 2)).toEqual([...UNSET_SEAT, ...scope, ACP_IDLE_ASSIGNMENT, "pi"]);
     expect(brief).toContain(`Antigravity ACP runtime discipline: prefer Pi bridged tools (${preferred}, and any active Pi batch/code tools`);
     expect(brief).toContain("batch independent read-only shell probes into one compound command");
@@ -1711,9 +1725,10 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
     expect(piOrchestrator.brief).toContain("Do not call a blocking question tool");
 
     const piAdvisor = buildSeatLaunch("advisor", { runtime: "pi", model: "antigravity-acp/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["read", "shell", "net"], fleet: [] }, "seats", [], { repositoryId: "12345", piRoleDirectory: "/tmp/pi-fleet" });
-    expect(bare([...piAdvisor.argv]).slice(0, 8)).toEqual([
+    expect(bare([...piAdvisor.argv]).slice(0, 9)).toEqual([
       "REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only",
       "REPO_HARNESS_SEAT=advisor",
+      "REPO_HARNESS_SEAT_TOOLS=read,shell,net",
       "REPO_HARNESS_SEAT_REPOSITORY=12345",
       "REPO_HARNESS_SEAT_MODEL=antigravity-acp/gemini-4-neon",
       "REPO_HARNESS_SEAT_EFFORT=xhigh",
@@ -1721,9 +1736,17 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
       ACP_IDLE_ASSIGNMENT,
       "pi",
     ]);
+    expect(piAdvisor.argv.filter(arg => arg === "REPO_HARNESS_SEAT=advisor")).toHaveLength(1);
     expect(values([...piAdvisor.argv], "--exclude-tools")).toEqual([]);
     const piAdvisorUnlabeled = buildSeatLaunch("advisor", { runtime: "pi", model: "antigravity-acp/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["read", "shell", "net"], fleet: [] }, "seats", []);
-    expect(bare([...piAdvisorUnlabeled.argv]).slice(0, 3)).toEqual(["REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only", ACP_IDLE_ASSIGNMENT, "pi"]);
+    expect(bare([...piAdvisorUnlabeled.argv]).slice(0, 5)).toEqual([
+      "REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only",
+      "REPO_HARNESS_SEAT=advisor",
+      "REPO_HARNESS_SEAT_TOOLS=read,shell,net",
+      ACP_IDLE_ASSIGNMENT,
+      "pi",
+    ]);
+    expect(piAdvisorUnlabeled.argv.some(arg => arg.startsWith("REPO_HARNESS_SEAT_REPOSITORY="))).toBe(false);
     const piWorker = buildSeatLaunch("worker", { runtime: "pi", model: "antigravity-acp/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["edit", "read", "shell"], fleet: [] }, "seats", [], { repositoryId: "12345" });
     const workerBare = bare([...piWorker.argv]);
     expect(workerBare.slice(0, 2)).toEqual([ACP_IDLE_ASSIGNMENT, "pi"]);
@@ -1732,6 +1755,7 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
     expect(piWorker.argv.some(arg => arg.startsWith("REPO_HARNESS_SEAT") && arg.includes("="))).toBe(false);
 
     const codexOrchestrator = buildSeatLaunch("orchestrator", { runtime: "codex", model: "gpt-6.2-sol", advisor_model: null, effort: "high", tools: ["read", "shell", "net", "gh"], fleet: [] }, "seats", [], { repositoryId: "12345" });
+    expect(bare([...codexOrchestrator.argv]).slice(0, 2)).toEqual(["REPO_HARNESS_SEAT_EDIT_SCOPE=none", "codex"]);
     expect(codexOrchestrator.brief).toContain("Do not call a blocking question tool");
   });
 
@@ -1741,7 +1765,7 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
     withHome({ ...PI_ACP_SEATS, advisor, pi_sub_agent_models: { explorer: override } }, home => {
       const previousUmask = process.umask(0o022);
       try {
-        const directory = String(bare(launch(home, "advisor").argv)[1]).replace("PI_SUBAGENT_EXTRA_AGENT_DIRS=", "");
+        const directory = String(bare(launch(home, "advisor").argv)[3]).replace("PI_SUBAGENT_EXTRA_AGENT_DIRS=", "");
         const explorer = join(directory, "rh-explorer.md");
         expect(readFileSync(explorer, "utf8")).toContain(`model: ${JSON.stringify(override)}\n`);
         expect(statSync(directory).mode & 0o777).toBe(0o700);
@@ -1750,7 +1774,7 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
 
         chmodSync(directory, 0o755);
         chmodSync(explorer, 0o644);
-        expect(bare(launch(home, "advisor").argv)[1]).toBe(`PI_SUBAGENT_EXTRA_AGENT_DIRS=${directory}`);
+        expect(bare(launch(home, "advisor").argv)[3]).toBe(`PI_SUBAGENT_EXTRA_AGENT_DIRS=${directory}`);
         expect(statSync(directory).mode & 0o777).toBe(0o700);
         expect(statSync(explorer).mode & 0o777).toBe(0o600);
       } finally {
@@ -1819,7 +1843,12 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
       // #2633: the advisor takes its config entry only in Claude hyper (50% or more left); normal gives opus high.
       for (const [used, model] of [[50, "fable"], [51, "opus"]] as const) {
         claudeUsed(used);
-        expect(bare(launch(home, "advisor").argv).slice(0, 6)).toEqual(["REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only", "claude", "--model", model, "--effort", "high"]);
+        expect(bare(launch(home, "advisor").argv).slice(0, 8)).toEqual([
+          "REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only",
+          "REPO_HARNESS_SEAT=advisor",
+          `REPO_HARNESS_SEAT_TOOLS=${seats.advisor.tools.join(",")}`,
+          "claude", "--model", model, "--effort", "high",
+        ]);
       }
       for (const used of [81, 95]) {
         claudeUsed(used);
@@ -1899,8 +1928,10 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
         const advisor = launch(piHome, "advisor");
         expect(advisor.source).toBe("seats");
         expect(advisor.brief).toContain("Collect evidence through your sub-agents: `rh-deep-reasoner`, `rh-explorer`.");
-        expect(bare(advisor.argv).slice(0, 8)).toEqual([
+        expect(bare(advisor.argv).slice(0, 10)).toEqual([
           "REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only",
+          "REPO_HARNESS_SEAT=advisor",
+          `REPO_HARNESS_SEAT_TOOLS=${PI_ACP_ADVISOR.tools.join(",")}`,
           expect.stringMatching(/^PI_SUBAGENT_EXTRA_AGENT_DIRS=/u),
           ACP_IDLE_ASSIGNMENT, "pi", "--provider", "antigravity-acp", "--model", "gemini-4-neon",
         ]);
@@ -2062,7 +2093,12 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
       expect(worker.limits).toContainEqual({ subject: "net", level: "common_commands" });
       expect(worker.brief).toContain("The host refuses only common commands for these limits. Keep them yourself. Do not use the network.");
       const advisor = launch(home, "advisor");
-      expect(bare(advisor.argv).slice(0, 5)).toEqual(["codex", "-s", "read-only", "-c", 'web_search="disabled"']);
+      expect(bare(advisor.argv).slice(0, 8)).toEqual([
+        "REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only",
+        "REPO_HARNESS_SEAT=advisor",
+        "REPO_HARNESS_SEAT_TOOLS=mcp,read,shell",
+        "codex", "-s", "read-only", "-c", 'web_search="disabled"',
+      ]);
       expect(advisor.limits).toContainEqual({ subject: "net", level: "common_commands" });
       expect(advisor.limits).toContainEqual({ subject: "edit", level: "common_commands" });
       expect(advisor.limits).toContainEqual({ subject: "fleet", level: "instructions_only" });
@@ -2088,7 +2124,12 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
     };
     withHome(seats, (home) => {
       const advisor = launch(home, "advisor").argv;
-      expect(bare(advisor).slice(0, 3)).toEqual(["codex", "-s", "read-only"]);
+      expect(bare(advisor).slice(0, 6)).toEqual([
+        "REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only",
+        "REPO_HARNESS_SEAT=advisor",
+        "REPO_HARNESS_SEAT_TOOLS=net,read",
+        "codex", "-s", "read-only",
+      ]);
       expect(advisor.join(" ")).not.toContain("network_access");
       expect(advisor).not.toContain('web_search="disabled"');
       expect(tools(launch(home, "worker").argv)).toEqual(expect.arrayContaining(["Edit", "WebFetch"]));
@@ -2290,7 +2331,7 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
           "REPO_HARNESS_SEAT_EDIT_SCOPE=none", "REPO_HARNESS_SEAT=orchestrator", "REPO_HARNESS_SEAT_REPOSITORY=1186405141", "REPO_HARNESS_SEAT_MODEL=opus", "REPO_HARNESS_SEAT_EFFORT=high", "claude", "-n", "rh-orch"]);
         const advisor = named(repo, "advisor", "--parent", "1000");
         expect([advisor.name, advisor.tab]).toEqual(["rh-adv", "orch"]);
-        expect(agent(advisor).slice(0, UNSET_SEAT.length + 8)).toEqual([...UNSET_SEAT, "REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only", "REPO_HARNESS_SEAT=advisor", "REPO_HARNESS_SEAT_REPOSITORY=1186405141",
+        expect(agent(advisor).slice(0, UNSET_SEAT.length + 9)).toEqual([...UNSET_SEAT, "REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only", "REPO_HARNESS_SEAT=advisor", "REPO_HARNESS_SEAT_TOOLS=mcp,net,read,shell", "REPO_HARNESS_SEAT_REPOSITORY=1186405141",
           "REPO_HARNESS_SEAT_MODEL=opus", "REPO_HARNESS_SEAT_EFFORT=high", "claude", "-n", "rh-adv"]);
         // A linked worktree resolves to its primary checkout; the Codex worker has no session name flag.
         const worker = named(worktree, "worker", "--parent", "1000", "--issue", "1508", "--pr", "1521", "--qualifier", "device");
@@ -3909,8 +3950,10 @@ describe("rh seats overrides (#3641)", () => {
       const migrated = readFileSync(path, "utf8");
       expect(JSON.parse(migrated)).toEqual(JSON.parse(legacyConfig(override.model).replaceAll("magpie/agy-cli/", "antigravity-acp/")));
       const launched = launch(home, "advisor");
-      expect(bare(launched.argv).slice(0, 9)).toEqual([
+      expect(bare(launched.argv).slice(0, 11)).toEqual([
         "REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only",
+        "REPO_HARNESS_SEAT=advisor",
+        `REPO_HARNESS_SEAT_TOOLS=${advisor.tools.join(",")}`,
         ACP_IDLE_ASSIGNMENT, "pi", "--provider", "antigravity-acp", "--model", "gemini-4-carbon", "--thinking", "medium",
       ]);
       expect(migrateSeatsConfiguration({ HOME: home })).toBe(false);
@@ -4122,21 +4165,36 @@ describe("advisor tool migration, cross-host edit scope, pointer handoff, and br
     });
   });
 
-  test("Claude, Pi, and Antigravity launches set REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only on advisor and none on orchestrator", () => {
+  test("Claude, Pi, Codex, and Antigravity launches set REPO_HARNESS_SEAT_EDIT_SCOPE and advisor guard env (REPO_HARNESS_SEAT + REPO_HARNESS_SEAT_TOOLS)", () => {
     const agyOptions = { agy: { executable: "/usr/local/bin/agy", cwd: "/tmp/repo" } };
     for (const [seat, expected] of [["advisor", "REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only"], ["orchestrator", "REPO_HARNESS_SEAT_EDIT_SCOPE=none"]] as const) {
       const claudeConfig = seat === "advisor"
         ? { runtime: "claude" as const, model: "opus", advisor_model: null, effort: "high", tools: ["gh", "mcp", "net", "read", "shell"] as const, fleet: [] as const }
         : DEFAULT_SEATS_CONFIG.orchestrator;
       const piConfig = { ...claudeConfig, runtime: "pi" as const, model: "antigravity-acp/gemini-4-neon", effort: "xhigh" };
+      const codexConfig = { ...claudeConfig, runtime: "codex" as const, model: "gpt-6.2-sol", effort: "high", fleet: [] as const };
       const agyConfig = seat === "advisor" ? AGY_ADVISOR : AGY_ORCHESTRATOR;
 
-      expect(buildSeatLaunch(seat, claudeConfig, "seats", []).argv, `claude unlabeled ${seat}`).toContain(expected);
-      expect(buildSeatLaunch(seat, claudeConfig, "seats", [], { repositoryId: "99" }).argv, `claude labeled ${seat}`).toContain(expected);
-      expect(buildSeatLaunch(seat, piConfig, "seats", []).argv, `pi unlabeled ${seat}`).toContain(expected);
-      expect(buildSeatLaunch(seat, piConfig, "seats", [], { repositoryId: "99" }).argv, `pi labeled ${seat}`).toContain(expected);
-      expect(buildSeatLaunch(seat, agyConfig, "seats", [], agyOptions).argv, `agy unlabeled ${seat}`).toContain(expected);
-      expect(buildSeatLaunch(seat, agyConfig, "seats", [], { ...agyOptions, repositoryId: "99" }).argv, `agy labeled ${seat}`).toContain(expected);
+      for (const [label, config, options] of [
+        ["claude", claudeConfig, {}],
+        ["pi", piConfig, {}],
+        ["codex", codexConfig, {}],
+        ["agy", agyConfig, agyOptions],
+      ] as const) {
+        const unlabeled = buildSeatLaunch(seat, config, "seats", [], options).argv;
+        const labeled = buildSeatLaunch(seat, config, "seats", [], { ...options, repositoryId: "99" }).argv;
+        expect(unlabeled, `${label} unlabeled ${seat}`).toContain(expected);
+        expect(labeled, `${label} labeled ${seat}`).toContain(expected);
+        if (seat === "advisor") {
+          const expectedTools = `REPO_HARNESS_SEAT_TOOLS=${config.tools.join(",")}`;
+          for (const [kind, argv] of [["unlabeled", unlabeled], ["labeled", labeled]] as const) {
+            expect(argv.filter(arg => arg === "REPO_HARNESS_SEAT=advisor"), `${label} ${kind}`).toHaveLength(1);
+            expect(argv, `${label} ${kind}`).toContain(expectedTools);
+          }
+          expect(unlabeled.some(arg => arg.startsWith("REPO_HARNESS_SEAT_REPOSITORY=")), `${label} unlabeled`).toBe(false);
+          expect(labeled.includes("REPO_HARNESS_SEAT_REPOSITORY=99"), `${label} labeled`).toBe(label !== "codex");
+        }
+      }
     }
   });
 
@@ -4160,7 +4218,7 @@ describe("advisor tool migration, cross-host edit scope, pointer handoff, and br
     expect(advBrief).toContain("`rh board triage-check --manifest <path>`");
     expect(advBrief).toContain("`orch-adv` dual sign-off");
     expect(advBrief).toContain("pointer-only notices via `hc send`");
-    expect(advBrief).toContain("closed-parent retros");
+    expect(advBrief).toContain("closed-parent batch retros");
     expect(advBrief).not.toContain("/tmp/repo-harness-advisor/plans/");
   });
 });

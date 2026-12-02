@@ -16,6 +16,9 @@ const CLAUDE_DISABLE_ADVISOR_ENV = 'CLAUDE_CODE_DISABLE_ADVISOR_TOOL';
  */
 export const AGY_DISABLE_AUTO_UPDATE_ENV = 'AGY_CLI_DISABLE_AUTO_UPDATE';
 
+/** Env carrying the comma-separated granted seat tool groups for hook and CLI write guards. */
+export const SEAT_TOOLS_ENV = 'REPO_HARNESS_SEAT_TOOLS';
+
 /** GitHub write commands that a missing `gh` group refuses. Other commands, such as `gh api`, still run. */
 export const GITHUB_WRITE_COMMANDS = [
   'gh issue close', 'gh issue comment', 'gh issue create', 'gh issue edit',
@@ -23,9 +26,9 @@ export const GITHUB_WRITE_COMMANDS = [
   'gh release create', 'git push',
 ];
 
-/** The only GitHub write commands that an advisor with `gh` granted may run (#3468). */
+/** The only raw GitHub write command that an advisor with `gh` granted may run (#3468, #3797). */
 export const ADVISOR_GH_WRITE_COMMANDS: readonly string[] = [
-  'gh issue comment', 'gh pr comment', 'gh issue create',
+  'gh issue create',
 ];
 
 const ADVISOR_ALWAYS_DENIED_COMMANDS: readonly string[] = [
@@ -42,7 +45,7 @@ const ADVISOR_ALWAYS_DENIED_COMMANDS: readonly string[] = [
   'rh publication merge',
 ];
 
-const ADVISOR_DENIED_POST_COMMANDS: readonly string[] = [
+export const ADVISOR_DENIED_POST_COMMANDS: readonly string[] = [
   'rh board post plan',
   'rh board post release',
   'rh board post disposition',
@@ -63,6 +66,10 @@ function seatEditScopeEnv(seat: LaunchSeatId): readonly string[] {
   if (seat === 'advisor') return ['REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only'];
   if (seat === 'orchestrator') return ['REPO_HARNESS_SEAT_EDIT_SCOPE=none'];
   return [];
+}
+
+function advisorGuardEnv(seat: LaunchSeatId, config: SeatConfigV1): readonly string[] {
+  return seat === 'advisor' ? [`${SEAT_ENV}=advisor`, `${SEAT_TOOLS_ENV}=${config.tools.join(',')}`] : [];
 }
 
 /**
@@ -103,7 +110,7 @@ const OFF_GROUPS = (config: SeatConfigV1): SeatGroup[] =>
  */
 export function seatEnv(assignments: readonly string[], piExtraAgentDirsEnv: string): string[] {
   return ['env', '-u', SEAT_ENV, '-u', SEAT_REPOSITORY_ENV, '-u', SEAT_MODEL_ENV, '-u', SEAT_EFFORT_ENV,
-    '-u', 'REPO_HARNESS_SEAT_TOOLS', '-u', 'REPO_HARNESS_SEAT_EDIT_SCOPE', '-u', piExtraAgentDirsEnv,
+    '-u', SEAT_TOOLS_ENV, '-u', 'REPO_HARNESS_SEAT_EDIT_SCOPE', '-u', piExtraAgentDirsEnv,
     '-u', PI_ANTIGRAVITY_BINDING_IDLE_MS_ENV, '-u', AGY_DISABLE_AUTO_UPDATE_ENV, ...assignments];
 }
 
@@ -147,8 +154,13 @@ export function claudeLaunch(
     ...(claudeSaving ? [`${CLAUDE_DISABLE_ADVISOR_ENV}=1`] : []),
     ...(seat === 'orchestrator' && on('tasks') ? [`CLAUDE_CODE_TASK_LIST_ID=${orchestratorTaskListId}`] : []),
     ...seatEditScopeEnv(seat),
-    ...(isResetSeat(seat) && repositoryId !== undefined ? [`${SEAT_ENV}=${seat}`, `${SEAT_REPOSITORY_ENV}=${repositoryId}`,
-      ...(config.model === null ? [] : [`${SEAT_MODEL_ENV}=${config.model}`]), ...(config.effort === null ? [] : [`${SEAT_EFFORT_ENV}=${config.effort}`])] : []),
+    ...advisorGuardEnv(seat, config),
+    ...(isResetSeat(seat) && repositoryId !== undefined ? [
+      ...(seat === 'advisor' ? [] : [`${SEAT_ENV}=${seat}`]),
+      `${SEAT_REPOSITORY_ENV}=${repositoryId}`,
+      ...(config.model === null ? [] : [`${SEAT_MODEL_ENV}=${config.model}`]),
+      ...(config.effort === null ? [] : [`${SEAT_EFFORT_ENV}=${config.effort}`]),
+    ] : []),
   ];
   return {
     argv: [
@@ -183,7 +195,7 @@ export function codexLaunch(seat: LaunchSeatId, config: SeatConfigV1, piExtraAge
   const text = brief(seat, config, config.fleet, limits);
   return {
     argv: [
-      ...seatEnv([], piExtraAgentDirsEnv),
+      ...seatEnv([...seatEditScopeEnv(seat), ...advisorGuardEnv(seat, config)], piExtraAgentDirsEnv),
       'codex',
       ...(config.model === null ? [] : ['-m', config.model]),
       ...(config.effort === null ? [] : ['-c', `model_reasoning_effort=${JSON.stringify(config.effort)}`]),
@@ -227,8 +239,9 @@ export function piLaunch(
   const slash = config.model?.indexOf('/') ?? -1;
   const env = [
     ...seatEditScopeEnv(seat),
+    ...advisorGuardEnv(seat, config),
     ...(isResetSeat(seat) && repositoryId !== undefined ? [
-      `${SEAT_ENV}=${seat}`,
+      ...(seat === 'advisor' ? [] : [`${SEAT_ENV}=${seat}`]),
       `${SEAT_REPOSITORY_ENV}=${repositoryId}`,
       ...(config.model === null ? [] : [`${SEAT_MODEL_ENV}=${config.model}`]),
       ...(config.effort === null ? [] : [`${SEAT_EFFORT_ENV}=${config.effort}`]),

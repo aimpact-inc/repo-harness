@@ -4,7 +4,7 @@
 import { AgySeatSettingsError, agyEffortValid, isWorkerSeat, type LaunchSeatId, type SeatConfigV1, type SeatTool } from './seats-settings';
 import { SEAT_EFFORT_ENV, SEAT_ENV, SEAT_MODEL_ENV, SEAT_REPOSITORY_ENV, isResetSeat } from './seat-reset';
 import { brief } from './seat-launch-brief';
-import { ADVISOR_GH_WRITE_COMMANDS, AGY_DISABLE_AUTO_UPDATE_ENV, GITHUB_WRITE_COMMANDS, claudeLaunch, codexLaunch, piLaunch, seatEnv } from './seat-launch-runtimes';
+import { ADVISOR_DENIED_POST_COMMANDS, ADVISOR_GH_WRITE_COMMANDS, AGY_DISABLE_AUTO_UPDATE_ENV, GITHUB_WRITE_COMMANDS, SEAT_TOOLS_ENV, claudeLaunch, codexLaunch, piLaunch, seatEnv } from './seat-launch-runtimes';
 
 /** `seats`: the stored section. `defaults`: no section, so `DEFAULT_SEATS_CONFIG`. */
 export type SeatLaunchSource = 'seats' | 'defaults';
@@ -144,13 +144,6 @@ const ADVISOR_POST_COMMAND_PREFIXES: readonly string[] = [
   'rh board post hold',
 ];
 
-const ADVISOR_DENIED_POST_COMMANDS: readonly string[] = [
-  'rh board post plan',
-  'rh board post release',
-  'rh board post disposition',
-  'rh board post question',
-];
-
 export function agySeatCommandRules(seat: LaunchSeatId, config: SeatConfigV1): { readonly allow: readonly string[]; readonly deny: readonly string[] } {
   if (seat === 'orchestrator') return { allow: AGY_ORCHESTRATOR_COMMAND_PREFIXES, deny: AGY_ORCHESTRATOR_DENIED_COMMANDS };
   if (isWorkerSeat(seat)) {
@@ -236,7 +229,7 @@ function agyLaunch(seat: LaunchSeatId, config: SeatConfigV1, repositoryId: strin
   if (canEdit) editScope = worker ? 'workspace' : 'tmp_only';
   const env = [
     `${SEAT_ENV}=${seat}`,
-    `REPO_HARNESS_SEAT_TOOLS=${config.tools.join(',')}`,
+    `${SEAT_TOOLS_ENV}=${config.tools.join(',')}`,
     `REPO_HARNESS_SEAT_EDIT_SCOPE=${editScope}`,
   ];
   if (isResetSeat(seat) && repositoryId !== undefined) {

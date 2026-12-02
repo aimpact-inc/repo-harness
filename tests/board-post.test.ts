@@ -25,7 +25,7 @@ import type { BoardV1 } from '../src/core/board/board';
 import { runBoardPost, type BoardPostPorts } from '../src/effects/board/post';
 import { TRIAGE_MANIFEST_SCHEMA_VERSION } from '../src/core/board/triage-apply';
 import type { TriageApplyPorts } from '../src/effects/board/triage-apply';
-import { assertBoardWriteSeat, BoardWriteSeatError, buildBoardCommand } from '../src/cli/commands/board';
+import { assertBoardPostSeat, assertBoardWriteSeat, BoardWriteSeatError, buildBoardCommand } from '../src/cli/commands/board';
 import { advisorTimerHostPorts, attentionHostPorts, boardHostPorts } from '../src/effects/terminal/herdr-core';
 
 const SHA = 'a'.repeat(40);
@@ -439,11 +439,15 @@ describe('rh board post', () => {
     expect(JSON.parse(missing.stderr).message).toContain('cannot be read');
   });
 
-  test('assertBoardWriteSeat refuses advisor across mutating board subcommands while allowing decision, advisor-plan, hold, and triage-check', async () => {
+  test('assertBoardWriteSeat and assertBoardPostSeat refuse advisor mutations and require gh grant for decision, advisor-plan, and hold while allowing triage-check', async () => {
     expect(() => assertBoardWriteSeat({ REPO_HARNESS_SEAT: 'advisor' }, 'board merge')).toThrow(BoardWriteSeatError);
     expect(() => assertBoardWriteSeat({ REPO_HARNESS_SEAT: 'orchestrator' }, 'board merge')).not.toThrow();
+    expect(() => assertBoardPostSeat('question', { REPO_HARNESS_SEAT: 'advisor', REPO_HARNESS_SEAT_TOOLS: 'edit,gh,mcp,net,read,shell' })).toThrow(BoardWriteSeatError);
+    expect(() => assertBoardPostSeat('decision', { REPO_HARNESS_SEAT: 'advisor' })).toThrow(BoardWriteSeatError);
+    expect(() => assertBoardPostSeat('decision', { REPO_HARNESS_SEAT: 'advisor', REPO_HARNESS_SEAT_TOOLS: 'edit,mcp,net,read,shell' })).toThrow(BoardWriteSeatError);
+    expect(() => assertBoardPostSeat('decision', { REPO_HARNESS_SEAT: 'advisor', REPO_HARNESS_SEAT_TOOLS: 'edit,gh,mcp,net,read,shell' })).not.toThrow();
 
-    const runWithTriage = async (args: readonly string[], seat: string | undefined, post = fakePorts().ports) => {
+    const runWithTriage = async (args: readonly string[], seat: string | undefined, post = fakePorts().ports, tools?: string) => {
       const stdout: string[] = [];
       const stderr: string[] = [];
       const triageCalls: string[] = [];
@@ -461,9 +465,12 @@ describe('rh board post', () => {
       const err = spyOn(process.stderr, 'write').mockImplementation((chunk: unknown) => { stderr.push(String(chunk)); return true; });
       const prevExit = process.exitCode;
       const prevSeat = process.env.REPO_HARNESS_SEAT;
+      const prevTools = process.env.REPO_HARNESS_SEAT_TOOLS;
       process.exitCode = 0;
       if (seat === undefined) delete process.env.REPO_HARNESS_SEAT;
       else process.env.REPO_HARNESS_SEAT = seat;
+      if (tools === undefined) delete process.env.REPO_HARNESS_SEAT_TOOLS;
+      else process.env.REPO_HARNESS_SEAT_TOOLS = tools;
       try {
         await program.parseAsync([...args], { from: 'user' });
         return { exitCode: process.exitCode, stdout: stdout.join(''), stderr: stderr.join(''), triageCalls };
@@ -473,6 +480,8 @@ describe('rh board post', () => {
         process.exitCode = prevExit;
         if (prevSeat === undefined) delete process.env.REPO_HARNESS_SEAT;
         else process.env.REPO_HARNESS_SEAT = prevSeat;
+        if (prevTools === undefined) delete process.env.REPO_HARNESS_SEAT_TOOLS;
+        else process.env.REPO_HARNESS_SEAT_TOOLS = prevTools;
       }
     };
 
@@ -489,6 +498,9 @@ describe('rh board post', () => {
       max_parallel_writers: 5,
     });
 
+    const advisorWithGh = 'edit,gh,mcp,net,read,shell';
+    const advisorWithoutGh = 'edit,mcp,net,read,shell';
+
     for (const mutatingArgs of [
       ['board', '--parent', '3799', 'dispatch', '--space', 'sp1', '--dry-run'],
       ['board', '--parent', '3799', 'merge', '--dry-run'],
@@ -499,13 +511,29 @@ describe('rh board post', () => {
       ['board', 'post', 'plan', '--target', '3799', '--fields-file', fieldsFile(PLAN_FIELDS)],
       ['board', 'post', 'release', '--target', '3799', '--fields-file', fieldsFile({ reason: 'go' })],
       ['board', 'post', 'disposition', '--target', '9', '--fields-file', fieldsFile(DISPOSITION_FIELDS)],
+      ['board', 'post', 'question', '--target', '3799', '--fields-file', fieldsFile(QUESTION_FIELDS)],
     ] as const) {
       const fake = fakePorts();
-      const refused = await runWithTriage(mutatingArgs, 'advisor', fake.ports);
+      const refused = await runWithTriage(mutatingArgs, 'advisor', fake.ports, advisorWithGh);
       expect(refused.exitCode, mutatingArgs.join(' ')).toBe(1);
       expect(JSON.parse(refused.stderr)).toMatchObject({ ok: false, error: 'board_write_seat_refused' });
       expect(fake.writes).toEqual([]);
       expect(refused.triageCalls).toEqual([]);
+    }
+
+    for (const tools of [undefined, advisorWithoutGh] as const) {
+      for (const postArgs of [
+        ['board', 'post', 'decision', '--target', '3799', '--fields-file', fieldsFile(DECISION_FIELDS), '--json'],
+        ['board', 'post', 'advisor-plan', '--target', '3799', '--fields-file', fieldsFile(ADVISOR_PLAN_FIELDS), '--json'],
+        ['board', 'post', 'hold', '--target', '3799', '--park', 'deployment_request', '--reason', 'needs owner approval', '--json'],
+        ['board', 'post', 'question', '--target', '3799', '--fields-file', fieldsFile(QUESTION_FIELDS), '--json'],
+      ] as const) {
+        const fake = fakePorts();
+        const refused = await runWithTriage(postArgs, 'advisor', fake.ports, tools);
+        expect(refused.exitCode, `${String(tools)} ${postArgs.join(' ')}`).toBe(1);
+        expect(JSON.parse(refused.stderr)).toMatchObject({ ok: false, error: 'board_write_seat_refused' });
+        expect(fake.writes).toEqual([]);
+      }
     }
 
     const triageOk = await runWithTriage(['board', 'triage-check', '--manifest', manifestPath, '--json'], 'advisor');
@@ -519,14 +547,18 @@ describe('rh board post', () => {
     expect(JSON.parse(triageBad.stderr)).toMatchObject({ ok: false, error: 'triage_apply_validation_failed' });
 
     const allowedFake = fakePorts();
-    const postedDecision = await runWithTriage(['board', 'post', 'decision', '--target', '3799', '--fields-file', fieldsFile(DECISION_FIELDS), '--json'], 'advisor', allowedFake.ports);
+    const postedDecision = await runWithTriage(['board', 'post', 'decision', '--target', '3799', '--fields-file', fieldsFile(DECISION_FIELDS), '--json'], 'advisor', allowedFake.ports, advisorWithGh);
     expect(postedDecision.exitCode, postedDecision.stderr).toBe(0);
     expect(JSON.parse(postedDecision.stdout)).toMatchObject({ ok: true, kind: 'decision' });
 
-    const postedAdvisorPlan = await runWithTriage(['board', 'post', 'advisor-plan', '--target', '3799', '--fields-file', fieldsFile(ADVISOR_PLAN_FIELDS), '--json'], 'advisor', allowedFake.ports);
+    const postedAdvisorPlan = await runWithTriage(['board', 'post', 'advisor-plan', '--target', '3799', '--fields-file', fieldsFile(ADVISOR_PLAN_FIELDS), '--json'], 'advisor', allowedFake.ports, advisorWithGh);
     expect(postedAdvisorPlan.exitCode, postedAdvisorPlan.stderr).toBe(0);
     expect(JSON.parse(postedAdvisorPlan.stdout)).toMatchObject({ ok: true, kind: 'advisor-plan' });
-    expect(allowedFake.writes).toHaveLength(2);
+
+    const postedHold = await runWithTriage(['board', 'post', 'hold', '--target', '3799', '--park', 'deployment_request', '--reason', 'needs owner approval', '--json'], 'advisor', allowedFake.ports, advisorWithGh);
+    expect(postedHold.exitCode, postedHold.stderr).toBe(0);
+    expect(JSON.parse(postedHold.stdout)).toMatchObject({ ok: true, kind: 'hold' });
+    expect(allowedFake.writes).toHaveLength(3);
   });
 
   test('rh board read accepts --parent <n> with or without --json, renders advisor_plan and decisions, and requires --parent', async () => {
