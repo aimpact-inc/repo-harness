@@ -125,13 +125,17 @@ describe("SessionStart host envelope", () => {
 
   test("a cleared, compacted or new Claude reset seat session writes the new-session signal; another source writes nothing (#1972, #2625)", () => {
     const f = fixture("session-seat-signal");
+    const bin = join(f.home, "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "hc"), "#!/bin/sh\nexit 1\n");
+    if (process.platform !== "win32") chmodSync(join(bin, "hc"), 0o755);
     // The signal path is fixed under /tmp; a repository id per run keeps the runs apart.
     const repository = String(9_200_000_000 + process.pid);
     const signal = join("/tmp/repo-harness-seats", repository, "advisor", "session.json");
     const now = new Date("2026-11-08T09:00:00.000Z");
     const start = (source: string) => getHandlerForRoute(getRoute("SessionStart", "default")!).run({
       event: "SessionStart", repoRoot: f.root, payload: { source, transcript_path: "/x/new.jsonl" }, identity: hookIdentity({ sessionId: "s-1" }),
-      env: { ...process.env, HOME: f.home, REPO_HARNESS_SEAT: "advisor", REPO_HARNESS_SEAT_REPOSITORY: repository, REPO_HARNESS_SEAT_MODEL: "fable", REPO_HARNESS_SEAT_EFFORT: "high" }, now,
+      env: { ...process.env, HOME: f.home, PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`, REPO_HARNESS_SEAT: "advisor", REPO_HARNESS_SEAT_REPOSITORY: repository, REPO_HARNESS_SEAT_MODEL: "fable", REPO_HARNESS_SEAT_EFFORT: "high" }, now,
       collector: createStateInputCollector({ repoRoot: f.root, resolveEffectiveState: () => ({ ok: true, state: resolveEffectiveState(f.root) }) }),
     });
     try {
@@ -157,7 +161,7 @@ describe("SessionStart host envelope", () => {
     }
   });
 
-  test.skipIf(process.platform === "win32")("orchestrator SessionStart (including resume and Antigravity with HC_TERMINAL_ID) starts the advisor timer from source and bundle without GitHub calls, skips other seats and Antigravity without HC_TERMINAL_ID, and never fails the hook (#3762)", async () => {
+  test.skipIf(process.platform === "win32")("orchestrator and advisor SessionStart (including resume and Antigravity with HC_TERMINAL_ID) start the advisor timer from source and bundle without GitHub calls, skip other seats and Antigravity without HC_TERMINAL_ID, and never fail the hook (#3762, #3795)", async () => {
     // Event-driven file wait (zero arbitrary sleep polling).
     const waitForFile = (filePath: string, timeoutMs = 5_000): Promise<string> => new Promise((resolve, reject) => {
       if (existsSync(filePath)) { resolve(readFileSync(filePath, "utf8")); return; }
@@ -184,12 +188,15 @@ describe("SessionStart host envelope", () => {
 
     // Source tree and bundled dist/hook-entry.js (built by test:files when hook-entry.js is referenced).
     expect(existsSync(HOOK_BUNDLE), "dist/hook-entry.js must be built before this test").toBe(true);
-    for (const [label, entry, host, source] of [
-      ["source-resume", HOOK_ENTRY, "claude", "resume"],
-      ["bundle-resume", HOOK_BUNDLE, "claude", "resume"],
-      ["source-codex", HOOK_ENTRY, "codex", "startup"],
-      ["source-antigravity", HOOK_ENTRY, "antigravity", "startup"],
-      ["bundle-antigravity", HOOK_BUNDLE, "antigravity", "startup"],
+    for (const [label, entry, host, source, seat] of [
+      ["source-resume", HOOK_ENTRY, "claude", "resume", "orchestrator"],
+      ["bundle-resume", HOOK_BUNDLE, "claude", "resume", "orchestrator"],
+      ["source-codex", HOOK_ENTRY, "codex", "startup", "orchestrator"],
+      ["source-antigravity", HOOK_ENTRY, "antigravity", "startup", "orchestrator"],
+      ["bundle-antigravity", HOOK_BUNDLE, "antigravity", "startup", "orchestrator"],
+      ["source-advisor-claude", HOOK_ENTRY, "claude", "resume", "advisor"],
+      ["source-advisor-antigravity", HOOK_ENTRY, "antigravity", "startup", "advisor"],
+      ["bundle-advisor-antigravity", HOOK_BUNDLE, "antigravity", "startup", "advisor"],
     ] as const) {
       const f = fixture(`session-advisor-timer-${label}`);
       try {
@@ -230,9 +237,9 @@ process.exit(1);
 
         const isAgy = host === "antigravity";
         const payload = isAgy
-          ? { cwd: f.root, conversationId: `orch-${label}` }
+          ? { cwd: f.root, conversationId: `${seat}-${label}` }
           // Omit transcript_path and use resume to prove start runs before seatSessionDiagnostic checks.
-          : { session_id: `orch-${label}`, source };
+          : { session_id: `${seat}-${label}`, source };
         const cleanParentEnv = Object.fromEntries(
           Object.entries(process.env).filter(([k, v]) => v !== undefined && k !== "HERDR_ENV"),
         ) as Record<string, string>;
@@ -253,7 +260,7 @@ process.exit(1);
             HC_SCOPE: "should-strip",
             ...(isAgy ? { HERDR_ENV: "1" } : {}),
             AMBIENT_SECRET: "should-strip",
-            REPO_HARNESS_SEAT: "orchestrator",
+            REPO_HARNESS_SEAT: seat,
             REPO_HARNESS_SEAT_REPOSITORY: "1186405141",
           },
         });
@@ -283,7 +290,7 @@ process.exit(1);
       } finally { f.cleanup(); }
     }
 
-    // Negative cases: advisor seat, worker seat, unset seat, and Antigravity hook without HC_TERMINAL_ID never start the timer; failed hc start never fails the hook.
+    // Negative cases: non-reset seats, unset seat, and Antigravity hook without HC_TERMINAL_ID never start the timer; failed hc start never fails the hook.
     const f = fixture("session-advisor-timer-negative");
     try {
       const bin = join(f.home, "bin");
@@ -303,12 +310,13 @@ process.exit(1);
         env: { ...baseEnv, HOOK_HOST: "claude" },
       }));
 
-      // Non-orchestrator seats and Antigravity without HC_TERMINAL_ID never invoke hc (direct handler + real Antigravity hook).
+      // Non-reset seats and Antigravity without HC_TERMINAL_ID never invoke hc (direct handler + real Antigravity hook).
       for (const [host, seat, extraEnv] of [
-        ["claude", "advisor", { HC_TERMINAL_ID: "t901" }],
         ["claude", "worker", { HC_TERMINAL_ID: "t901" }],
-        ["antigravity", "advisor", { HC_TERMINAL_ID: "t901" }],
+        ["claude", "council", { HC_TERMINAL_ID: "t901" }],
+        ["antigravity", "gatekeeper", { HC_TERMINAL_ID: "t901" }],
         ["antigravity", "orchestrator", { HC_SOCKET: "/tmp/seat-hc.sock", HC_SESSION: "seat-session-1" }],
+        ["antigravity", "advisor", { HC_SOCKET: "/tmp/seat-hc.sock", HC_SESSION: "seat-session-1" }],
       ] as const) {
         const res = getHandlerForRoute(getRoute("SessionStart", "default")!).run({
           event: "SessionStart", repoRoot: f.root, payload: { source: "resume" },
@@ -319,11 +327,13 @@ process.exit(1);
         });
         expect(res.exitCode).toBe(0);
       }
-      const agyWithoutTerminal = spawnSync(process.execPath, [HOOK_ENTRY, "SessionStart", "--route", "default"], {
-        cwd: f.root, encoding: "utf8", input: JSON.stringify({ cwd: f.root, conversationId: "agy-no-tid" }),
-        env: { ...baseEnv, HOOK_HOST: "antigravity", HC_SOCKET: "/tmp/seat-hc.sock", HC_SESSION: "seat-session-1", REPO_HARNESS_SEAT: "orchestrator", REPO_HARNESS_SEAT_REPOSITORY: "1186405141" },
-      });
-      expect(agyWithoutTerminal.status, agyWithoutTerminal.stderr).toBe(0);
+      for (const seat of ["orchestrator", "advisor"] as const) {
+        const agyWithoutTerminal = spawnSync(process.execPath, [HOOK_ENTRY, "SessionStart", "--route", "default"], {
+          cwd: f.root, encoding: "utf8", input: JSON.stringify({ cwd: f.root, conversationId: `agy-no-tid-${seat}` }),
+          env: { ...baseEnv, HOOK_HOST: "antigravity", HC_SOCKET: "/tmp/seat-hc.sock", HC_SESSION: "seat-session-1", REPO_HARNESS_SEAT: seat, REPO_HARNESS_SEAT_REPOSITORY: "1186405141" },
+        });
+        expect(agyWithoutTerminal.status, agyWithoutTerminal.stderr).toBe(0);
+      }
       expect(existsSync(hcInvoked)).toBe(false);
 
       // Failed hc start on orchestrator still exits 0 with identical SessionStart sections and empty stderr.

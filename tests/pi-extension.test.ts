@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, spyOn, test } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
-import { delimiter, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import {
   createAgentSession, createCodemodeExtension, DefaultResourceLoader, getPackageDir,
   ModelRuntime, SessionManager, SettingsManager, VERSION,
@@ -93,6 +93,8 @@ async function fixture(options: {
   mkdirSync(bin);
   writeFileSync(join(bin, 'repo-harness-hook'), '#!/bin/sh\n: > "$HOME/decoy-ran"\nexit 99\n');
   chmodSync(join(bin, 'repo-harness-hook'), 0o755);
+  writeFileSync(join(bin, 'hc'), '#!/bin/sh\nexit 1\n');
+  chmodSync(join(bin, 'hc'), 0o755);
   const env = { ...process.env, HOME: home, PI_CODING_AGENT_DIR: agentDir,
     PATH: `${bin}${delimiter}${process.env.PATH}`, HOOK_HOST: 'codex', HOOK_REPO_ROOT: '/stale-root', REPO_HARNESS_RUN_ID: 'stale-run',
     TMPDIR: join(workspace, 'tmp'), REPO_HARNESS_WORKTREE_ROOT: join(workspace, 'managed'), ...options.extraEnv };
@@ -367,6 +369,31 @@ describe('Pi real SDK with scripted provider fixture', () => {
       expect(f.providerContexts.length).toBe(3);
     } finally {
       rmSync(seatResetDirectory(identity), { recursive: true, force: true });
+      await f.close();
+    }
+  });
+
+  test('Pi extension registers no session_compact listener and enforces REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only (#3795)', async () => {
+    const registeredEvents: string[] = [];
+    registerPiHooks({
+      on(event: string) { registeredEvents.push(event); },
+    } as unknown as ExtensionAPI);
+    expect(registeredEvents).not.toContain('session_compact');
+    expect(registeredEvents).toContain('session_start');
+
+    const f = await fixture({ extraEnv: { REPO_HARNESS_SEAT_EDIT_SCOPE: 'tmp_only' } });
+    try {
+      expect(f.session.extensionRunner.hasHandlers('session_compact')).toBe(false);
+      const repoWrite = await f.tool('write', { path: 'normal.txt', content: 'blocked' });
+      expect(repoWrite.isError).toBe(true);
+      expect(JSON.stringify(repoWrite)).toContain('SeatEditScopeGuard');
+      expect(readFileSync(join(f.root, 'normal.txt'), 'utf8')).toBe('original\n');
+
+      const scratchFile = join(dirname(f.root), 'tmp', 'note.md');
+      const tmpWrite = await f.tool('write', { path: scratchFile, content: 'allowed tmp write\n' });
+      expect(tmpWrite.isError, JSON.stringify(tmpWrite)).toBe(false);
+      expect(readFileSync(scratchFile, 'utf8')).toBe('allowed tmp write\n');
+    } finally {
       await f.close();
     }
   });

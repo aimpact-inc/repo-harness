@@ -10,7 +10,7 @@ import { isAdvisorSeatInReset } from "../../src/effects/board/autopilot-store";
 import { AGY_READONLY_COMMAND_PREFIXES, AGY_WORKER_COMMAND_PREFIXES, agySeatCommandRules, agySeatLimits, buildSeatLaunch } from "../../src/core/board/seat-launch";
 import { seatPaneName, seatTabName } from "../../src/core/board/seat-pane-name";
 import { migrateSeatsConfiguration } from "../../src/effects/board/seats-migration";
-import { HANDOFF_SECTIONS, handoffIdentity, seatHandoffPath, seatResetReason, seatResetRelaunchPath, seatResetRequestPath, seatResetSteps } from "../../src/core/board/seat-reset";
+import { HANDOFF_SECTIONS, SEAT_RESET_TRANSCRIPT_BYTES, handoffIdentity, seatHandoffPath, seatResetReason, seatResetRelaunchPath, seatResetRequestPath, seatResetSteps } from "../../src/core/board/seat-reset";
 import { EDIT_GUARD_SCOPE_SECTION } from "../../src/cli/hook/session-context";
 import { SeatResetError, readSeatSession, recordSeatSession, runSeatReset, seatResetRequestState, writeSeatResetRequest, type SeatRelaunch, type SeatResetNotify, type SeatResetOptions } from "../../src/effects/board/seat-reset";
 import { seatHandoff, seatResetLaunch, seatResetTarget } from "../../src/cli/commands/seats";
@@ -840,7 +840,7 @@ try {
     writeFileSync(join(f.home, ".repo-harness", "config.json"), JSON.stringify({
       agents: { enabled: ["antigravity", "claude", "codex", "pi"], uses: { docs: [], review: [] }, default_docs: null },
     }));
-    for (const [seat, model] of [["advisor", "gemini-4-neon-high"], ["worker-neon", "gemini-4-neon-high"], ["worker-neon-deep", "gemini-4-neon-xhigh"]] as const) {
+    for (const [seat, model] of [["advisor", "gemini-4-neon-xhigh"], ["worker-neon", "gemini-4-neon-high"], ["worker-neon-deep", "gemini-4-neon-xhigh"]] as const) {
       const res = f.run(["argv", seat, "--json"]);
       expect(res.status, res.stderr).toBe(0);
       const parsed = JSON.parse(res.stdout);
@@ -932,6 +932,7 @@ try {
   test("stored main@76675c2 Native preset with read-only agy workers lets unrelated seats render argv while failing closed on read-only agy worker launch", withAgySeat(f => {
     const legacyNativeSeats = {
       ...NATIVE_SEATS_PRESET,
+      advisor: AGY_ADVISOR,
       "worker-neon": { ...NATIVE_SEATS_PRESET["worker-neon"], tools: ["net", "read", "shell"] as const },
       "worker-light": { ...NATIVE_SEATS_PRESET["worker-light"]!, tools: ["net", "read", "shell"] as const },
     };
@@ -946,7 +947,10 @@ try {
 
     const adv = f.run(["argv", "advisor", "--json"]);
     expect(adv.status, adv.stderr).toBe(0);
-    expect(JSON.parse(adv.stdout).runtime).toBe("agy");
+    const launch = JSON.parse(adv.stdout);
+    expect(launch.runtime).toBe("agy");
+    const modelFlag = launch.argv.indexOf("--model");
+    expect(launch.argv.slice(modelFlag, modelFlag + 2)).toEqual(["--model", AGY_ADVISOR.model]);
 
     for (const workerSeat of ["worker-neon", "worker-light"] as const) {
       const refused = f.run(["argv", workerSeat, "--json"]);
@@ -2556,6 +2560,7 @@ if (sub === 'ls') {
   if (started) state.started[terminal] = started;
   fs.appendFileSync(${JSON.stringify(opsLog)}, JSON.stringify(['hc.run', {
     cwd,
+    argv: launchArgv,
     keep: flags.includes('--keep'),
     noParent: flags.includes('--no-parent'),
     space: labels['herdr.space'] ?? null,
@@ -2638,6 +2643,9 @@ if (cmd === 'tab.new') {
         runSeats(["council", "--issue", "44", "--members", "fable,carbon,astra", "--repository-id", "1", "--space", "sp1", "--out-dir", join(scratch, "c3")], { DELAY_ADOPTION: "1" });
 
         const ops = readOps();
+        const reviewerLaunch = (ops[3]![1].argv as string[]).at(-1);
+        expect(reviewerLaunch).toMatch(/^Review PR#2485 rv\nReview launch: [a-f0-9-]{36}$/u);
+        expect((ops[4]![1].argv as string[]).at(-1)).toMatch(/^Fallback 1\nReview launch: [a-f0-9-]{36}$/u);
         expect(ops.map(([cmd, args]) => cmd === "tab.new"
           ? [cmd, args.name]
           : [cmd, args.space, args.tab, args.cwd, args.keep, args.noParent])).toEqual([
@@ -2990,7 +2998,7 @@ fs.writeFileSync("${home}/state.json", JSON.stringify(st));
           if (input.handoff === false) rmSync(handoff);
           if (input.stale === true) utimesSync(handoff, new Date(Date.now() - 120_000), new Date(Date.now() - 120_000));
           rmSync(join(dir, "request.json"), { force: true });
-          if (input.request !== false) writeFileSync(join(dir, "request.json"), JSON.stringify({ requested_at: new Date(requestedAt).toISOString(), transcript_path: join(home, "old.jsonl"), transcript_bytes: 1,
+          if (input.request !== false) writeFileSync(join(dir, "request.json"), JSON.stringify({ requested_at: new Date(requestedAt).toISOString(), transcript_path: join(home, "old.jsonl"), transcript_bytes: SEAT_RESET_TRANSCRIPT_BYTES,
             // null writes a request without an action; "compact" writes an older compact request.
             ...(input.action === null ? {} : { action: input.action ?? "reset" }), ...(input.host === undefined ? {} : { host: input.host }) }));
           const host = input.host ?? (current.host === "pi" ? "pi" : "claude");

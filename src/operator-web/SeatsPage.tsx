@@ -225,13 +225,15 @@ function SeatCard({ seat, form, agents, settings, setup, quota, locked, overridd
   const review = isReviewSeat(seat);
   const council = isCouncilSeat(seat);
   const check = (on: boolean) => (on ? ' ✓' : '');
-  const suggested = range.models.filter(entry => entry.runtime === draft.runtime).map(entry => entry.model);
+  const suggested = range.models.filter(entry => entry.runtime === draft.runtime);
+  const selected = suggested.find(entry => entry.model === draft.model);
+  const recommendedEffort = selected?.effort ?? recommended?.effort;
   const retired = isRetiredSeatModel(draft.model);
   const models = [
     ...(agy || council ? [] : [{ value: null, label: t('seats.model.hostDefault') }]),
-    ...suggested.map(model => ({ value: model as string | null, label: model })),
+    ...suggested.map(({ model }) => ({ value: model as string | null, label: model })),
     // Keep the current value visible even when it is outside the recommendations.
-    ...(draft.model !== null && !suggested.includes(draft.model) ? [{
+    ...(draft.model !== null && selected === undefined ? [{
       value: draft.model as string | null,
       label: retired ? t('seats.model.retired', { model: draft.model }) : draft.model,
       off: retired,
@@ -275,7 +277,8 @@ function SeatCard({ seat, form, agents, settings, setup, quota, locked, overridd
 
       <Field label={t('seats.field.model')}>
         <Segmented label={t('seats.field.model')} disabled={locked} value={draft.model} options={models}
-          onPick={value => form.edit(current => setSeatModel(current, seat, value, ranges.agy_models))} />
+          onPick={value => form.edit(current => setSeatModel(current, seat, value, ranges.agy_models,
+            suggested.find(entry => entry.model === value)?.effort))} />
         {!council && <ModelInput label={t('seats.model.custom')} disabled={locked} commit={value => form.edit(current => setSeatModel(current, seat, value, ranges.agy_models))} />}
         <span className="text-xs text-kumo-brand">
           {council ? t('seats.rec.council') : seat === 'worker' ? t('seats.rec.worker')
@@ -305,7 +308,7 @@ function SeatCard({ seat, form, agents, settings, setup, quota, locked, overridd
       <Field label={t('seats.field.effort')}>
         <Segmented label={t('seats.field.effort')} disabled={locked} value={draft.effort} options={efforts}
           onPick={value => form.edit(current => setSeatEffort(current, seat, value))} />
-        {recommended?.effort && <span className="text-xs text-kumo-brand">{t('seats.rec.effort', { effort: recommended.effort }) + check(draft.effort === recommended.effort)}</span>}
+        {recommendedEffort && <span className="text-xs text-kumo-brand">{t('seats.rec.effort', { effort: recommendedEffort }) + check(draft.effort === recommendedEffort)}</span>}
       </Field>
 
       <ul aria-label={t('seats.tools.title')} data-seat-tools>

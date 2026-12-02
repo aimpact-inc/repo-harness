@@ -1,8 +1,6 @@
-import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AdvisorTimerHostPortsV1 } from '../../core/board/attention-delivery';
 import {
-  ADVISOR_PLAN_DIRECTORY,
   AUTOPILOT_STATE_RELATIVE_PATH,
   AutopilotError,
   advisorTickCadenceMinutes,
@@ -164,21 +162,5 @@ export function readBoardWorkerCapacity(
   const busy = busyRepositoryWorkerCount(read.terminals);
   const target = state.target_parallel_workers;
   if (busy >= target) return undefined;
-  return { busy, target, free_slots: target - busy, latest_advisor_plan: latestAdvisorPlan(repositoryId) };
-}
-
-function latestAdvisorPlan(repositoryId: string): string | null {
-  const prefix = `${repositoryId}-`;
-  try {
-    const latest = readdirSync(ADVISOR_PLAN_DIRECTORY, { withFileTypes: true })
-      .filter(entry => entry.isFile() && entry.name.startsWith(prefix) && /^\d{8}-\d{4}\.md$/u.test(entry.name.slice(prefix.length)))
-      .map(entry => entry.name)
-      .sort()
-      .at(-1);
-    return latest === undefined ? null : `${ADVISOR_PLAN_DIRECTORY}/${latest}`;
-  } catch (error) {
-    // Plan files are optional, and an unreadable directory cannot establish a path.
-    if ((error as NodeJS.ErrnoException).code === undefined) throw error;
-    return null;
-  }
+  return { busy, target, free_slots: target - busy };
 }

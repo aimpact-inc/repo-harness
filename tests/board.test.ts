@@ -18,7 +18,7 @@ import { collectPullRequestMergeReadiness } from '../src/effects/publication/mer
 import { collectBoard, collectBoardThrough, GH_MAX_BUFFER_BYTES, readGhJson, readParent, readLocalRepositoryId, readLocalRepositoryIdAsync, seatScreenHash, seatTerminalsWithBranches, type BoardCollectInput } from '../src/effects/board/collect';
 import { createKeyedSources, KEYED_SOURCE_MAX_AGE_MS } from '../src/effects/board/keyed-sources';
 import { runBoardMerge } from '../src/effects/board/merge';
-import { boardMergeDecisions, prMergeNotes, renderMergeHoldComment } from '../src/core/board/merge';
+import { autopilotParkRequirement, boardMergeDecisions, isAutopilotParkReleased, mergeHoldNeedsFullThread, prMergeNotes, readMergeHold, renderMergeHoldComment, renderMergeHoldReleaseComment } from '../src/core/board/merge';
 import { AUTOPILOT_LOCAL_AUTHORITY } from '../src/core/board/autopilot';
 import { startAutopilot } from '../src/effects/board/autopilot-store';
 import { runBoardCloseout, stopCodegraphServers } from '../src/effects/board/closeout';
@@ -1000,8 +1000,9 @@ test('auto-pilot Low skip requires verification in the PR body and the active sk
 
 test.each([
   ['src/core/security/credentials.ts', 'high_security_uncertain'],
-  ['src/effects/board/closeout.ts', 'high_security_uncertain'],
-  ['src/core/release/publish.ts', 'deployment_request'],
+  ['src/effects/host-config/gate.ts', 'high_security_uncertain'],
+  ['src/cli/installer/uninstall.ts', 'high_security_uncertain'],
+  ['deploy/sql/0001.sql', 'deployment_request'],
 ])('auto-pilot requires parking for %s even after dual sign-off', (previousPath, category) => {
   const board = replay(mergeReplay({ pulls: secondPass }, { ...AUTOPILOT_ON,
     renamed: path => path.startsWith('.archcontext/model/') ? previousPath : undefined,
@@ -1010,6 +1011,265 @@ test.each([
   expect(boardMergeDecisions(board).find(entry => entry.pr === 1491)).toMatchObject({
     eligible: false, reason: 'autopilot_park_required', detail: expect.stringContaining(`[${category}]`),
   });
+});
+
+test('auto-pilot does not owner-park non-I1/I2 review-high-list paths while preserving review tiering', () => {
+  expect(autopilotParkRequirement(['src/effects/board/closeout.ts', 'src/core/release/version.ts', 'src/core/release/publish.ts',
+    'src/effects/release/publish.ts', 'scripts/check-npm-release.sh'], false)).toBeNull();
+  expect(autopilotParkRequirement([], true)?.category).toBe('high_security_uncertain');
+  expect(autopilotParkRequirement(null, false)?.category).toBe('high_security_uncertain');
+  for (const [path, expectedTier] of [
+    ['src/effects/board/closeout.ts', 'high'],
+    ['src/core/release/version.ts', 'medium'],
+  ] as const) {
+    const board = replay(mergeReplay({ pulls: (data) => {
+      secondPass(data);
+      const { pr1491 } = data.repository;
+      pr1491.changedFiles = 1;
+      pr1491.files = { totalCount: 1, nodes: [{ path, additions: 1, deletions: 1 }] };
+    } }, { ...AUTOPILOT_ON, owners: results => { results.push({ path, matched: false, ambiguous: false, owningCapabilityId: null }); } }));
+    expect(board.pull_requests.find(pr => pr.number === 1491)).toMatchObject({ tier: expectedTier, acceptance: { status: 'accepted', via: 'record' } });
+    expect(boardMergeDecisions(board).find(entry => entry.pr === 1491)).toEqual({ pr: 1491, eligible: true });
+  }
+});
+
+test('isAutopilotParkReleased requires non-truncated write-access park + strictly newer category/SHA release', () => {
+  const sha = 'a'.repeat(40);
+  const oldSha = 'b'.repeat(40);
+  const c = (body: string, created_at: string, author_association = 'OWNER') => ({
+    url: `https://github.com/o/r/pull/1#issuecomment-${Date.parse(created_at)}`, created_at, author_association, body,
+  });
+  const park = renderMergeHoldComment({ issues: null, park: 'high_security_uncertain', reason: 'Decide I1' });
+  const release = (fields: Parameters<typeof renderMergeHoldReleaseComment>[0]) => renderMergeHoldReleaseComment(fields);
+  const validRelease = release({ category: 'high_security_uncertain', subject: sha, reason: 'Owner approved' });
+
+  expect(isAutopilotParkReleased({ truncated: false, comments: [
+    c(park, '2026-11-02T21:00:00Z', 'MEMBER'),
+    c(release({ category: 'high_security_uncertain', subject: sha.toUpperCase(), reason: 'Owner approved' }), '2026-11-02T21:00:01Z', 'COLLABORATOR'),
+  ] }, 'high_security_uncertain', sha)).toBe(true);
+  // Negative matrix: no prior park, plain release, half-bound, Subject: none, mismatched category, stale SHA, same-second, re-parked, non-write, truncated.
+  expect(isAutopilotParkReleased({ truncated: false, comments: [c(validRelease, '2026-11-02T21:01:00Z')] }, 'high_security_uncertain', sha)).toBe(false);
+  expect(isAutopilotParkReleased({ truncated: false, comments: [c(park, '2026-11-02T21:00:00Z'), c(release({ reason: 'go' }), '2026-11-02T21:01:00Z')] }, 'high_security_uncertain', sha)).toBe(false);
+  expect(isAutopilotParkReleased({ truncated: false, comments: [c(park, '2026-11-02T21:00:00Z'), c('repo-harness merge hold released\nCategory: high_security_uncertain\nReason: no sha', '2026-11-02T21:01:00Z')] }, 'high_security_uncertain', sha)).toBe(false);
+  expect(isAutopilotParkReleased({ truncated: false, comments: [c(park, '2026-11-02T21:00:00Z'), c('repo-harness merge hold released\nCategory: high_security_uncertain\nSubject: none\nReason: bad sha', '2026-11-02T21:01:00Z')] }, 'high_security_uncertain', sha)).toBe(false);
+  expect(isAutopilotParkReleased({ truncated: false, comments: [c(park, '2026-11-02T21:00:00Z'), c(release({ category: 'deployment_request', subject: sha, reason: 'wrong cat' }), '2026-11-02T21:01:00Z')] }, 'high_security_uncertain', sha)).toBe(false);
+  expect(isAutopilotParkReleased({ truncated: false, comments: [c(park, '2026-11-02T21:00:00Z'), c(release({ category: 'high_security_uncertain', subject: oldSha, reason: 'stale sha' }), '2026-11-02T21:01:00Z')] }, 'high_security_uncertain', sha)).toBe(false);
+  expect(isAutopilotParkReleased({ truncated: false, comments: [c(park, '2026-11-02T21:00:00Z'), c(validRelease, '2026-11-02T21:00:00Z')] }, 'high_security_uncertain', sha)).toBe(false);
+  expect(isAutopilotParkReleased({ truncated: false, comments: [c(park, '2026-11-02T21:00:00Z'), c(validRelease, '2026-11-02T21:00:00.500Z')] }, 'high_security_uncertain', sha)).toBe(false);
+  expect(isAutopilotParkReleased({ truncated: false, comments: [
+    c(park, '2026-11-02T21:00:00Z'), c(validRelease, '2026-11-02T21:01:00Z'),
+    c(park, '2026-11-02T21:02:00Z'), c(release({ reason: 'plain' }), '2026-11-02T21:03:00Z'),
+  ] }, 'high_security_uncertain', sha)).toBe(false);
+  expect(isAutopilotParkReleased({ truncated: false, comments: [c(park, '2026-11-02T21:00:00Z', 'CONTRIBUTOR'), c(validRelease, '2026-11-02T21:01:00Z')] }, 'high_security_uncertain', sha)).toBe(false);
+  expect(isAutopilotParkReleased({ truncated: false, comments: [c(park, '2026-11-02T21:00:00Z'), c(validRelease, '2026-11-02T21:01:00Z', 'NONE')] }, 'high_security_uncertain', sha)).toBe(false);
+  expect(isAutopilotParkReleased({ truncated: true, comments: [c(park, '2026-11-02T21:00:00Z'), c(validRelease, '2026-11-02T21:01:00Z')] }, 'high_security_uncertain', sha)).toBe(false);
+});
+
+test('auto-pilot owner-park clears only on strictly newer write-access category+head_sha release', () => {
+  for (const [path, category] of [
+    ['src/core/security/credentials.ts', 'high_security_uncertain'],
+    ['deploy/sql/0001.sql', 'deployment_request'],
+  ] as const) {
+    const decisionWith = (releaseEdit: (head: string) => readonly Json[]) => {
+      const board = replay(mergeReplay({ pulls: (data) => {
+        secondPass(data);
+        const { pr1491 } = data.repository;
+        const head = pr1491.headRefOid as string;
+        pr1491.comments.nodes.push(
+          comment(renderMergeHoldComment({ issues: null, park: category, reason: 'Owner review' }), '2026-11-02T21:05:00Z'),
+          ...releaseEdit(head),
+        );
+      } }, { ...AUTOPILOT_ON, renamed: file => file.startsWith('.archcontext/model/') ? path : undefined }));
+      return boardMergeDecisions(board).find(entry => entry.pr === 1491);
+    };
+    expect(decisionWith(head => [comment(renderMergeHoldReleaseComment({ category, subject: head, reason: 'Owner approved' }), '2026-11-02T21:06:00Z')]))
+      .toEqual({ pr: 1491, eligible: true });
+    expect(decisionWith(() => [comment(renderMergeHoldReleaseComment({ reason: 'Plain release' }), '2026-11-02T21:06:00Z')]))
+      .toMatchObject({ eligible: false, reason: 'autopilot_park_required' });
+    expect(decisionWith(() => [comment(renderMergeHoldReleaseComment({ category, subject: 'f'.repeat(40), reason: 'Stale head' }), '2026-11-02T21:06:00Z')]))
+      .toMatchObject({ eligible: false, reason: 'held' });
+    expect(decisionWith(head => [comment(renderMergeHoldReleaseComment({ category: category === 'deployment_request' ? 'high_security_uncertain' : 'deployment_request', subject: head, reason: 'Wrong category' }), '2026-11-02T21:06:00Z')]))
+      .toMatchObject({ eligible: false, reason: 'held' });
+    expect(decisionWith(head => [{ ...comment(renderMergeHoldReleaseComment({ category, subject: head, reason: 'Non-write' }), '2026-11-02T21:06:00Z'), authorAssociation: 'NONE' }]))
+      .toMatchObject({ eligible: false, reason: 'held' });
+    expect(decisionWith(head => [comment(renderMergeHoldReleaseComment({ category, subject: head, reason: 'Same second' }), '2026-11-02T21:05:00Z')]))
+      .toMatchObject({ eligible: false, reason: 'held' });
+  }
+  // Dual-category PR: releasing only high_security_uncertain keeps deployment_request parked until both are released.
+  const dualDecision = (releaseDeploy: boolean) => {
+    const board = replay(mergeReplay({ pulls: (data) => {
+      secondPass(data);
+      const { pr1491 } = data.repository;
+      const head = pr1491.headRefOid as string;
+      pr1491.changedFiles = 2;
+      pr1491.files = { totalCount: 2, nodes: [{ path: 'src/core/security/credentials.ts', additions: 1, deletions: 1 }, { path: 'deploy/sql/0001.sql', additions: 1, deletions: 0 }] };
+      pr1491.comments.nodes.push(
+        comment(renderMergeHoldComment({ issues: null, park: 'high_security_uncertain', reason: 'I1' }), '2026-11-02T21:05:00Z'),
+        comment(renderMergeHoldReleaseComment({ category: 'high_security_uncertain', subject: head, reason: 'I1 ok' }), '2026-11-02T21:06:00Z'),
+        ...(releaseDeploy ? [
+          comment(renderMergeHoldComment({ issues: null, park: 'deployment_request', reason: 'SQL' }), '2026-11-02T21:07:00Z'),
+          comment(renderMergeHoldReleaseComment({ category: 'deployment_request', subject: head, reason: 'SQL ok' }), '2026-11-02T21:08:00Z'),
+        ] : []),
+      );
+    } }, { ...AUTOPILOT_ON, owners: results => {
+      results.push({ path: 'src/core/security/credentials.ts', matched: false, ambiguous: false, owningCapabilityId: null });
+      results.push({ path: 'deploy/sql/0001.sql', matched: false, ambiguous: false, owningCapabilityId: null });
+    } }));
+    return boardMergeDecisions(board).find(entry => entry.pr === 1491);
+  };
+  expect(dualDecision(false)).toMatchObject({ eligible: false, reason: 'autopilot_park_required', detail: expect.stringContaining('[deployment_request]') });
+  expect(dualDecision(true)).toEqual({ pr: 1491, eligible: true });
+});
+
+test('bound release clears only its matching current-head PR park and never unrelated stops, other categories, issue/parent holds, or truncated threads', () => {
+  const sha = 'a'.repeat(40);
+  const oldSha = 'b'.repeat(40);
+  const c = (body: string, created_at: string) => ({
+    url: `https://github.com/o/r/pull/1#issuecomment-${Date.parse(created_at)}`, created_at, author_association: 'OWNER', body,
+  });
+  const secPark = renderMergeHoldComment({ issues: null, park: 'high_security_uncertain', reason: 'I1' });
+  const qPark = renderMergeHoldComment({ issues: null, park: 'owner_question', reason: 'Question' });
+  const stop = renderMergeHoldComment({ issues: null, reason: 'Independent stop' });
+  const secRelease = renderMergeHoldReleaseComment({ category: 'high_security_uncertain', subject: sha, reason: 'I1 ok' });
+  const staleRelease = renderMergeHoldReleaseComment({ category: 'owner_question', subject: oldSha, reason: 'Old head' });
+
+  // Unit cases: ordinary stop, other park category, stale SHA, issue/parent (headless), and truncated thread.
+  expect(readMergeHold({ truncated: false, comments: [c(secPark, '2026-11-02T21:00:00Z'), c(stop, '2026-11-02T21:01:00Z'), c(secRelease, '2026-11-02T21:02:00Z')] }, false, sha))
+    .toMatchObject({ status: 'held', holds: [{ issues: null }] });
+  expect(readMergeHold({ truncated: false, comments: [c(secPark, '2026-11-02T21:00:00Z'), c(qPark, '2026-11-02T21:01:00Z'), c(secRelease, '2026-11-02T21:02:00Z')] }, false, sha))
+    .toMatchObject({ status: 'held', holds: [{ park: { category: 'owner_question' } }] });
+  expect(readMergeHold({ truncated: false, comments: [c(qPark, '2026-11-02T21:00:00Z'), c(staleRelease, '2026-11-02T21:02:00Z')] }, false, sha))
+    .toMatchObject({ status: 'held', holds: [{ park: { category: 'owner_question' } }] });
+  expect(readMergeHold({ truncated: false, comments: [c(secPark, '2026-11-02T21:00:00Z'), c(secRelease, '2026-11-02T21:02:00Z')] }, false))
+    .toMatchObject({ status: 'held' });
+  expect(readMergeHold({ truncated: false, comments: [c(secPark, '2026-11-02T21:00:00Z'), c(secRelease, '2026-11-02T21:02:00Z')] }, true, sha))
+    .toMatchObject({ status: 'held' });
+  expect(readMergeHold({ truncated: true, comments: [c('older', '2026-11-02T21:00:00Z'), c(secRelease, '2026-11-02T21:02:00Z')] }, false, sha))
+    .toEqual({ status: 'unknown', reason: 'comments_truncated' });
+  expect(mergeHoldNeedsFullThread({ truncated: true, comments: [c(secPark, '2026-11-02T21:00:00Z'), c(secRelease, '2026-11-02T21:02:00Z')] })).toBe(true);
+
+  // Replay trigger: security park + ordinary stop + valid current-head security release stays refused on the stop.
+  const board = replay(mergeReplay({ pulls: (data) => {
+    secondPass(data);
+    const { pr1491 } = data.repository;
+    pr1491.comments.nodes.push(
+      comment(secPark, '2026-11-02T21:05:00Z'),
+      comment(stop, '2026-11-02T21:05:30Z'),
+      comment(renderMergeHoldReleaseComment({ category: 'high_security_uncertain', subject: pr1491.headRefOid, reason: 'I1 ok' }), '2026-11-02T21:06:00Z'),
+    );
+  } }, AUTOPILOT_ON));
+  expect(boardMergeDecisions(board).find(entry => entry.pr === 1491)).toMatchObject({ eligible: false, reason: 'held' });
+});
+
+test('incomplete file evidence blocks merge independent of category releases and >100-file PRs page REST files', () => {
+  const securityPath = 'src/core/security/secret-patterns.ts';
+  const deployPath = 'scripts/release-owner-steps.sh';
+  const secPark = renderMergeHoldComment({ issues: null, park: 'high_security_uncertain', reason: 'I1' });
+  const depPark = renderMergeHoldComment({ issues: null, park: 'deployment_request', reason: 'Deploy' });
+
+  // Trigger A: HTTP 500 on REST file-list read yields null rename_sources; existing security release cannot waive it.
+  const http500Input = replayInput(mergeReplay({ pulls: (data) => {
+    secondPass(data);
+    const { pr1491 } = data.repository;
+    pr1491.changedFiles = 2;
+    pr1491.files = { totalCount: 2, nodes: [{ path: securityPath, additions: 1, deletions: 1 }, { path: deployPath, additions: 1, deletions: 0 }] };
+    pr1491.comments.nodes.push(
+      comment(secPark, '2026-11-02T21:05:00Z'),
+      comment(renderMergeHoldReleaseComment({ category: 'high_security_uncertain', subject: pr1491.headRefOid, reason: 'I1 ok' }), '2026-11-02T21:06:00Z'),
+    );
+  } }, { ...AUTOPILOT_ON, owners: results => {
+    results.push({ path: securityPath, matched: false, ambiguous: false, owningCapabilityId: null });
+    results.push({ path: deployPath, matched: false, ambiguous: false, owningCapabilityId: null });
+  } }));
+  const http500Board = collectBoard({
+    ...http500Input,
+    gh_runner: args => ((args.at(-1) ?? '').includes('/pulls/1491/files?') ? { status: 1, stdout: '', stderr: 'gh: HTTP 500' } : http500Input.gh_runner!(args)),
+  });
+  expect(boardMergeDecisions(http500Board).find(entry => entry.pr === 1491)).toMatchObject({
+    eligible: false, reason: 'autopilot_park_required', detail: expect.stringContaining('Confirm the changed paths'),
+  });
+
+  // Trigger B: >100-file PR pages REST files so page-2 deployment path still requires deployment_request approval;
+  // once both categories are released it becomes eligible, and if REST paging fails it stays blocked even with both releases.
+  const fillerPaths = Array.from({ length: 103 }, (_, index) => `filler/${index + 1}.ts`);
+  const all105 = [securityPath, ...fillerPaths, deployPath];
+  const makeLargeInput = (releaseDeploy: boolean) => replayInput(mergeReplay({ pulls: (data) => {
+    secondPass(data);
+    const { pr1491 } = data.repository;
+    pr1491.changedFiles = all105.length;
+    pr1491.files = { totalCount: all105.length, nodes: all105.slice(0, 100).map(path => ({ path, additions: 1, deletions: 0 })) };
+    pr1491.comments.nodes.push(
+      comment(secPark, '2026-11-02T21:05:00Z'),
+      comment(renderMergeHoldReleaseComment({ category: 'high_security_uncertain', subject: pr1491.headRefOid, reason: 'I1 ok' }), '2026-11-02T21:06:00Z'),
+      ...(releaseDeploy ? [
+        comment(depPark, '2026-11-02T21:07:00Z'),
+        comment(renderMergeHoldReleaseComment({ category: 'deployment_request', subject: pr1491.headRefOid, reason: 'Deploy ok' }), '2026-11-02T21:08:00Z'),
+      ] : []),
+    );
+  } }, { ...AUTOPILOT_ON, owners: results => {
+    for (const path of all105) results.push({ path, matched: false, ambiguous: false, owningCapabilityId: null });
+  } }));
+  const pagedRunner = (base: BoardCollectInput, failPage2 = false): BoardCollectInput['gh_runner'] => (args) => {
+    const match = /\/pulls\/1491\/files\?per_page=(\d+)&page=(\d+)$/u.exec(args.at(-1) ?? '');
+    if (match === null) return base.gh_runner!(args);
+    const size = Number(match[1]), page = Number(match[2]);
+    if (failPage2 && page === 2) return { status: 1, stdout: '', stderr: 'gh: HTTP 500' };
+    return { status: 0, stdout: JSON.stringify(all105.slice((page - 1) * size, page * size).map(filename => ({ filename, status: 'modified' }))) };
+  };
+  const largePending = makeLargeInput(false);
+  expect(boardMergeDecisions(collectBoard({ ...largePending, gh_runner: pagedRunner(largePending) })).find(entry => entry.pr === 1491))
+    .toMatchObject({ eligible: false, reason: 'autopilot_park_required', detail: expect.stringContaining('[deployment_request]') });
+  const largeApproved = makeLargeInput(true);
+  expect(boardMergeDecisions(collectBoard({ ...largeApproved, gh_runner: pagedRunner(largeApproved) })).find(entry => entry.pr === 1491))
+    .toEqual({ pr: 1491, eligible: true });
+  expect(boardMergeDecisions(collectBoard({ ...largeApproved, gh_runner: pagedRunner(largeApproved, true) })).find(entry => entry.pr === 1491))
+    .toMatchObject({ eligible: false, reason: 'autopilot_park_required', detail: expect.stringContaining('Confirm the changed paths') });
+});
+
+test('auto-pilot paginates truncated PR comments for owner-park releases and fails closed when unavailable', () => {
+  const parkAt = '2026-11-02T21:00:00Z';
+  const releaseAt = '2026-11-02T21:10:00Z';
+  const parkComment = comment(renderMergeHoldComment({ issues: null, park: 'high_security_uncertain', reason: 'Decide I1' }), parkAt);
+  const filler = Array.from({ length: 24 }, (_, index) => comment(`update ${index}`, new Date(Date.parse(parkAt) + (index + 1) * 1000).toISOString()));
+  let fullThread: Json[] = [];
+  const input = replayInput(mergeReplay({
+    pulls: (data) => {
+      secondPass(data);
+      const { pr1491 } = data.repository;
+      const existing = [...pr1491.comments.nodes];
+      const releaseComment = comment(renderMergeHoldReleaseComment({ category: 'high_security_uncertain', subject: pr1491.headRefOid, reason: 'Owner approved' }), releaseAt);
+      fullThread = [parkComment, ...filler, ...existing, releaseComment];
+      // Truncated GraphQL window hides page-1 park comment while showing the newer release after the boundary.
+      pr1491.comments = { pageInfo: { hasPreviousPage: true }, nodes: [...filler.slice(5), ...existing, releaseComment] };
+    },
+  }, { ...AUTOPILOT_ON, renamed: file => file.startsWith('.archcontext/model/') ? 'src/core/security/credentials.ts' : undefined }));
+
+  const pagesRead: number[] = [];
+  const paginated = collectBoard({
+    ...input,
+    gh_runner: (args) => {
+      const match = /\/issues\/1491\/comments\?per_page=(\d+)&page=(\d+)$/u.exec(args.at(-1) ?? '');
+      if (match === null) return input.gh_runner!(args);
+      const size = Number(match[1]), page = Number(match[2]);
+      pagesRead.push(page);
+      const slice = fullThread.slice((page - 1) * size, page * size)
+        .map(({ url, createdAt, authorAssociation, body }) => ({ html_url: url, created_at: createdAt, author_association: authorAssociation, body }));
+      return { status: 0, stdout: JSON.stringify(slice) };
+    },
+  });
+  expect(pagesRead.length).toBeGreaterThan(1);
+  expect(pagesRead).toEqual(Array.from({ length: Math.floor(fullThread.length / 20) + 1 }, (_, index) => index + 1));
+  expect(boardMergeDecisions(paginated).find(entry => entry.pr === 1491)).toEqual({ pr: 1491, eligible: true });
+
+  const unavailable = collectBoard({
+    ...input,
+    gh_runner: (args) => {
+      if ((args.at(-1) ?? '').includes('/issues/1491/comments?')) return { status: 1, stdout: '', stderr: 'gh: HTTP 500' };
+      return input.gh_runner!(args);
+    },
+  });
+  expect(unavailable.pull_requests.find(pr => pr.number === 1491)?.autopilot_merge?.required_park?.category).toBe('high_security_uncertain');
+  expect(boardMergeDecisions(unavailable).find(entry => entry.pr === 1491)).toMatchObject({ eligible: false, reason: 'hold_unknown' });
 });
 
 test('round 1 PR body evidence accepts the shipped rollback and executed verification', () => {

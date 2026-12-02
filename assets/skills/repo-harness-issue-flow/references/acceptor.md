@@ -301,10 +301,12 @@ is `gatekeeper` or `gatekeeper-fallback`, and `Seat: reviewer` when it is
 `~/.pi/agent/sessions`, Claude Code under `~/.claude/projects` (or
 `CLAUDE_CONFIG_DIR`), and Codex rollout files under `~/.codex/sessions` (or
 `CODEX_HOME`) whose `session_meta` names that worktree. Each launch puts a
-unique packet in the terminal's launch arguments. Collection requires that
-packet in one session and checks that it names the terminal's seat label,
-the requested PR and its current head. Antigravity collection uses the
-native session record bound to the terminal when it starts. The command
+unique initial prompt in the terminal's arguments. Collection finds the
+session that received that prompt, then uses the review packet from that
+session. `rh seats launch` can start a seat before the operator sends the
+packet. The packet must name the terminal's seat label, the requested PR,
+and its current head. Antigravity collection uses the native session record
+bound to the terminal when it starts. The command
 takes the last `RECEIPT-JSON` block, checks its subject against the packet
 head, validates the receipt and publishes it. Collection refuses a missing
 or ambiguous binding, an invalid receipt or a stale subject.

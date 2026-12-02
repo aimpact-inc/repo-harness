@@ -1,7 +1,7 @@
 import { isCiRepairIssueBody } from '../ci/test-report';
 import { isAutopilotEnabled, type AutopilotMergeGateV1 } from './autopilot';
 import { CREDENTIALS_LABEL } from './dispatch';
-import { autopilotParkRequirement, prMergeNotes, readMergeHold } from './merge';
+import { autopilotParkRequirement, autopilotParkRequirements, isAutopilotParkReleased, prMergeNotes, readMergeHold, type BoardMergeHoldParkV1 } from './merge';
 import {
   acceptance,
   clearedHazardPaths,
@@ -90,6 +90,20 @@ function projectBoardItems(
     .sort((left, right) => left.number - right.number);
 }
 
+/** Required auto-pilot owner-park categories from complete file/rename evidence; `complete: false` blocks merge independent of category releases. */
+export function prAutopilotParkRequirements(
+  read: Pick<BoardPullRequestReadV1, 'files'>,
+  links: { readonly closes: readonly number[]; readonly refs: readonly number[] },
+  subIssues: readonly Pick<BoardSubIssueReadV1, 'number' | 'labels'>[],
+  renameSources: readonly string[] | null | undefined,
+): { readonly complete: boolean; readonly parks: readonly BoardMergeHoldParkV1[] } {
+  if (read.files === null || renameSources == null) return { complete: false, parks: [] };
+  const touchesCredentials = subIssues.some(
+    issue => (links.closes.includes(issue.number) || links.refs.includes(issue.number)) && issue.labels.includes(CREDENTIALS_LABEL),
+  );
+  return { complete: true, parks: autopilotParkRequirements([...read.files, ...renameSources], touchesCredentials) };
+}
+
 function projectBoardPullRequest(
   read: BoardPullRequestReadV1,
   links: { readonly closes: number[]; readonly refs: number[] },
@@ -104,12 +118,14 @@ function projectBoardPullRequest(
   const tier = effectiveTier(read, closes, refs, input.parent, tiers, input.review_evidence);
   const rule = reviewRule(read, tier, autopilot);
   const second = secondReview(read, tier, autopilot);
+  const prComments = input.hold_comments?.get(read.number) ?? read.comments;
   const notes = autopilot === undefined || read.state !== 'open' ? null : prMergeNotes(read.body);
   const renameSources = input.review_evidence.pull_requests.get(read.number)?.rename_sources;
-  const requiredPark = notes === null ? null : autopilotParkRequirement(
-    read.files === null || renameSources == null ? null : [...read.files, ...renameSources],
-    input.parent.sub_issues.some(issue => (closes.includes(issue.number) || refs.includes(issue.number)) && issue.labels.includes(CREDENTIALS_LABEL)),
-  );
+  const parkCheck = notes === null ? null : prAutopilotParkRequirements(read, links, input.parent.sub_issues, renameSources);
+  const requiredPark = parkCheck === null ? null
+    : !parkCheck.complete
+      ? autopilotParkRequirement(null, false)
+      : parkCheck.parks.find(park => !isAutopilotParkReleased(prComments, park.category, read.head_sha)) ?? null;
   const readiness = read.state === 'open' ? input.readiness.find(entry => entry.readiness.pr_number === read.number) : undefined;
   if (read.state === 'open' && readiness === undefined) throw new Error(`board input has no merge readiness for open PR #${read.number}`);
   return Object.freeze({
@@ -139,7 +155,7 @@ function projectBoardPullRequest(
     second_review: second,
     gatekeeper_review: gatekeeperReview(read, autopilot === undefined),
     ...writerAttribution(read, closes, refs, input.parent),
-    merge_hold: readMergeHold(input.hold_comments?.get(read.number) ?? read.comments, false),
+    merge_hold: readMergeHold(prComments, false, read.head_sha),
     ...(notes === null ? {} : { autopilot_merge: Object.freeze({ required_park: requiredPark, rollback: notes.rollback }) }),
   });
 }

@@ -361,6 +361,93 @@ describe('host envelopes on the real hook entry (#678)', () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
+  test('HostCapabilities.handoff advertises clear/relaunch/false and never compact-or-clear (#3795)', () => {
+    expect({
+      claude: HOST_ADAPTERS.claude.capabilities.handoff,
+      codex: HOST_ADAPTERS.codex.capabilities.handoff,
+      pi: HOST_ADAPTERS.pi.capabilities.handoff,
+      antigravity: HOST_ADAPTERS.antigravity.capabilities.handoff,
+    }).toEqual({
+      claude: 'clear',
+      codex: false,
+      pi: 'clear',
+      antigravity: 'relaunch',
+    });
+    for (const adapter of Object.values(HOST_ADAPTERS)) {
+      expect(adapter.capabilities.handoff as string | boolean).not.toBe('compact-or-clear');
+    }
+  });
+
+  test('Antigravity seat-tools unconditionally denies schedule and permits research subagent with inherit workspace on eligible seats (#3795)', () => {
+    const root = fixture();
+    try {
+      const seatToolsTuple = { event: 'PreToolUse', routeId: 'seat-tools' } as const;
+      // decodeAntigravity forwards only TypeName and Workspace, dropping opaque prompt text.
+      expect(HOST_ADAPTERS.antigravity.decode(JSON.stringify({
+        cwd: root,
+        toolCall: { name: 'invoke_subagent', args: { TypeName: 'research', Workspace: 'inherit', Prompt: 'OPAQUE-PROMPT-3795', Role: 'Explorer' } },
+      }), seatToolsTuple)).toEqual({
+        cwd: root,
+        session_id: undefined,
+        transcript_path: undefined,
+        tool_name: 'invoke_subagent',
+        tool_input: { TypeName: 'research', Workspace: 'inherit' },
+      });
+      expect(HOST_ADAPTERS.antigravity.decode(JSON.stringify({
+        cwd: root,
+        toolCall: { name: 'invoke_subagent', args: { TypeName: 'research' } },
+      }), seatToolsTuple)).toMatchObject({
+        tool_name: 'invoke_subagent',
+        tool_input: { TypeName: 'research' },
+      });
+
+      const run = (name: string, args: Record<string, unknown>, extraEnv: NodeJS.ProcessEnv = {}) =>
+        host(root, 'antigravity', 'PreToolUse', 'seat-tools', { cwd: root, toolCall: { name, args } }, extraEnv);
+      const denied = `${JSON.stringify({ decision: 'deny', reason: 'rh hook: the native seat tool scope forbids this tool' })}\n`;
+
+      // Eligible seats allow research with absent or inherit Workspace.
+      for (const seat of ['advisor', 'orchestrator', 'worker', 'worker-deep', 'worker-opus', 'worker-neon', 'worker-neon-deep']) {
+        for (const args of [{ TypeName: 'research' }, { TypeName: 'research', Workspace: 'inherit' }]) {
+          const allowed = run('invoke_subagent', args, { REPO_HARNESS_SEAT: seat });
+          expect([seat, args, allowed.status, allowed.stdout, allowed.stderr]).toEqual([seat, args, 0, '', '']);
+        }
+      }
+
+      // Ineligible seats and empty seat name deny even read-only research subagent.
+      for (const seat of ['worker-light', 'gatekeeper', 'gatekeeper-fallback', 'reviewer', 'council', '']) {
+        const res = run('invoke_subagent', { TypeName: 'research', Workspace: 'inherit' }, { REPO_HARNESS_SEAT: seat });
+        expect([seat, res.status, res.stdout, res.stderr]).toEqual([seat, 0, denied, '']);
+      }
+
+      // schedule is denied unconditionally on managed seats even when REPO_HARNESS_SEAT_TOOLS includes schedule.
+      for (const seat of ['advisor', 'orchestrator', 'worker']) {
+        const res = run('schedule', { DurationSeconds: 60 }, { REPO_HARNESS_SEAT: seat, REPO_HARNESS_SEAT_TOOLS: 'edit,gh,mcp,net,read,schedule,shell' });
+        expect([seat, res.status, res.stdout, res.stderr]).toEqual([seat, 0, denied, '']);
+      }
+
+      // Non-research subagent types, non-inherit workspaces, and other native delegation tools stay denied.
+      for (const [name, args] of [
+        ['invoke_subagent', {}],
+        ['invoke_subagent', { TypeName: 'self' }],
+        ['invoke_subagent', { TypeName: 'browser' }],
+        ['invoke_subagent', { TypeName: 'research', Workspace: 'branch' }],
+        ['invoke_subagent', { TypeName: 'research', Workspace: 'share' }],
+        ['invoke_subagent', { TypeName: 'research', Workspace: '' }],
+        ['invoke_subagent', { TypeName: 'research', Workspace: null }],
+        ['define_subagent', {}],
+        ['manage_subagents', {}],
+        ['send_message', {}],
+        ['run_workflow', {}],
+        ['swarm', {}],
+      ] as const) {
+        for (const seat of ['advisor', 'orchestrator', 'worker']) {
+          const res = run(name, args, { REPO_HARNESS_SEAT: seat, REPO_HARNESS_SEAT_TOOLS: 'edit,gh,mcp,net,read,schedule,shell' });
+          expect([seat, name, args, res.status, res.stdout, res.stderr]).toEqual([seat, name, args, 0, denied, '']);
+        }
+      }
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
   test('Antigravity tool and Stop advisories emit no decision', () => {
     const outcome = { exitCode: 0, reason: 'ok', repoRoot: null, diagnostics: '' };
     const render = HOST_ADAPTERS.antigravity.render;

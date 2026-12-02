@@ -238,24 +238,25 @@ export function seatRequiresEnabledHost(id: SeatId, seat: SeatConfigV1): boolean
 
 export const COUNCIL_TOOLS: readonly SeatTool[] = Object.freeze(['net', 'read', 'shell'] as const);
 
+export const ASTRA_MODEL = 'gpt-6.2-astra';
+export const PI_ASTRA_MODEL = `${PI_CODEX_MODEL_PREFIX}${ASTRA_MODEL}`;
+
 const COUNCIL_MODEL_ENTRIES = Object.freeze([
   Object.freeze({ runtime: 'claude' as const, model: 'fable' }),
   Object.freeze({ runtime: 'pi' as const, model: PI_ANTIGRAVITY_ACP_MODELS.carbon }),
   Object.freeze({ runtime: 'agy' as const, model: 'gemini-4-carbon-high' }),
-  Object.freeze({ runtime: 'pi' as const, model: `${PI_CODEX_MODEL_PREFIX}gpt-6.2-astra` }),
-  Object.freeze({ runtime: 'codex' as const, model: 'gpt-6.2-astra' }),
-]);
-
-const ASTRA_MODEL_ENTRIES = Object.freeze([
-  Object.freeze({ runtime: 'pi' as const, model: `${PI_CODEX_MODEL_PREFIX}gpt-6.2-astra` }),
-  Object.freeze({ runtime: 'codex' as const, model: 'gpt-6.2-astra' }),
+  Object.freeze({ runtime: 'pi' as const, model: PI_ASTRA_MODEL }),
+  Object.freeze({ runtime: 'codex' as const, model: ASTRA_MODEL }),
 ]);
 
 export const isCouncilModelEntry = (runtime: SeatRuntime, model: string | null): boolean =>
   model !== null && COUNCIL_MODEL_ENTRIES.some(entry => entry.runtime === runtime && entry.model === model);
 
 const isAstraModelEntry = (runtime: SeatRuntime, model: string | null): boolean =>
-  model !== null && ASTRA_MODEL_ENTRIES.some(entry => entry.runtime === runtime && entry.model === model);
+  (runtime === 'pi' && model === PI_ASTRA_MODEL) || (runtime === 'codex' && model === ASTRA_MODEL);
+
+export const isAstraModelPermittedOnSeat = (id: SeatId, runtime: SeatRuntime): boolean =>
+  isCouncilSeat(id) || (runtime === 'codex' && (id === 'worker' || id === 'worker-deep'));
 
 const DEFAULT_ROUTING: SeatRoutingV1 = Object.freeze({
   claude_saving_below_remaining: 20,
@@ -288,7 +289,7 @@ export function defaultSeatsConfig(preset: 'magpie' | 'native' = 'magpie'): Seat
   if (preset === 'native') {
     return Object.freeze({
       orchestrator: Object.freeze({ runtime: 'claude', model: 'opus', advisor_model: null, effort: 'high', tools: ORCHESTRATOR_TOOLS, fleet: EXPLORER_ONLY_FLEET }),
-      advisor: Object.freeze({ runtime: 'agy', model: 'gemini-4-neon-high', advisor_model: null, effort: null, tools: AGY_ADVISOR_SEAT_TOOLS, fleet: EMPTY_FLEET }),
+      advisor: Object.freeze({ runtime: 'agy', model: AGY_NEON_XHIGH_MODEL, advisor_model: null, effort: null, tools: AGY_ADVISOR_SEAT_TOOLS, fleet: EMPTY_FLEET }),
       council: null,
       worker: Object.freeze({ runtime: 'codex', model: 'gpt-6.2-sol', advisor_model: null, effort: 'high', tools: WORKER_TOOLS, fleet: EXPLORER_ONLY_FLEET }),
       'worker-deep': Object.freeze({ runtime: 'codex', model: 'gpt-6.2-sol', advisor_model: null, effort: 'high', tools: WORKER_TOOLS, fleet: EXPLORER_ONLY_FLEET }),
@@ -305,7 +306,7 @@ export function defaultSeatsConfig(preset: 'magpie' | 'native' = 'magpie'): Seat
   }
   return Object.freeze({
     orchestrator: Object.freeze({ runtime: 'claude', model: 'opus', advisor_model: null, effort: 'high', tools: ORCHESTRATOR_TOOLS, fleet: EXPLORER_ONLY_FLEET }),
-    advisor: Object.freeze({ runtime: 'agy', model: 'gemini-4-neon-high', advisor_model: null, effort: null, tools: AGY_ADVISOR_SEAT_TOOLS, fleet: EMPTY_FLEET }),
+    advisor: Object.freeze({ runtime: 'agy', model: AGY_NEON_XHIGH_MODEL, advisor_model: null, effort: null, tools: AGY_ADVISOR_SEAT_TOOLS, fleet: EMPTY_FLEET }),
     council: null,
     worker: Object.freeze({ runtime: 'pi', model: `${PI_CODEX_MODEL_PREFIX}gpt-6.2-sol`, advisor_model: null, effort: 'high', tools: WORKER_TOOLS, fleet: EXPLORER_ONLY_FLEET }),
     'worker-deep': Object.freeze({ runtime: 'pi', model: `${PI_CODEX_MODEL_PREFIX}gpt-6.2-sol`, advisor_model: null, effort: 'high', tools: WORKER_TOOLS, fleet: EXPLORER_ONLY_FLEET }),
@@ -351,10 +352,11 @@ export interface SeatRoleV1 {
   readonly writable: boolean;
 }
 
-/** One recommended model of a seat: the runtime that runs it and its model id. */
+/** One recommended model and any effort to apply when selected. */
 export interface SeatModelEntryV1 {
   readonly runtime: SeatRuntime;
   readonly model: string;
+  readonly effort?: string;
 }
 
 /** What one seat may select: the fleet roles and the tool groups. `models` only recommends (#3252); the model id is the user's. */
@@ -513,7 +515,7 @@ function decodeSeat(id: SeatId, value: unknown, code: string, fromSettingsReques
       : runtime === 'agy' ? null : at('model');
   if (runtime !== 'agy') {
     if (isCouncilSeat(id) && !isCouncilModelEntry(runtime, model)) at('model');
-    if (!isCouncilSeat(id) && isAstraModelEntry(runtime, model)) at('model');
+    if (isAstraModelEntry(runtime, model) && !isAstraModelPermittedOnSeat(id, runtime)) at('model');
   }
   // Let the Settings save return its typed fleet refusal when the request contains a retired role.
   const retiredFleetRequest = fromSettingsRequest && fleet.some(role => isRetiredFleetRole(id, role));
@@ -775,8 +777,11 @@ function decodeRanges(value: unknown, code: string): SeatsRangesV1 {
     const range = object(seats[id], ['models', 'fleet', 'tools'], code);
     if (!Array.isArray(range.models) || !Array.isArray(range.fleet) || !Array.isArray(range.tools)) invalid(code);
     const models = range.models.map((item) => {
-      const entry = object(item, ['runtime', 'model'], code);
-      return SEAT_RUNTIMES.includes(entry.runtime as SeatRuntime) ? { runtime: entry.runtime as SeatRuntime, model: text(entry.model, code) } : invalid(code);
+      const entry = object(item, ['runtime', 'model', 'effort'], code, ['runtime', 'model']);
+      const runtime = entry.runtime as SeatRuntime;
+      if (!SEAT_RUNTIMES.includes(runtime)) invalid(code);
+      const model = text(entry.model, code);
+      return entry.effort === undefined ? { runtime, model } : { runtime, model, effort: text(entry.effort, code) };
     });
     return { models, fleet: range.fleet.map(name => (isRole(name) ? name : invalid(code))), tools: range.tools.map(tool => (isTool(tool) ? tool : invalid(code))) };
   };

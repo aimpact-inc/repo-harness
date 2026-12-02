@@ -106,16 +106,6 @@ export function registerPiHooks(pi: ExtensionAPI, options: {
     await state.start;
   });
 
-  pi.on('session_compact', async (_event, ctx) => {
-    const state = current;
-    if (!state || !active(state, ctx) || state.capability.state !== 'ready') return;
-    const sessionFile = ctx.sessionManager.getSessionFile();
-    await call(state, ctx, 'SessionStart', 'default', {
-      source: 'compact',
-      ...(sessionFile ? { transcript_path: sessionFile } : {}),
-    }).catch(() => null);
-  });
-
   pi.on('before_agent_start', async (_event, ctx) => {
     const state = current;
     if (!state || !active(state, ctx) || state.capability.state === 'inactive') return;

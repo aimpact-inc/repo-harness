@@ -2,8 +2,10 @@ import { AUTOPILOT_PARK_CATEGORIES, isAutopilotParkCategory, type AutopilotParkC
 import { planFromComments } from './board';
 import { decodePlanBlock, decodePlanBlockValue, PLAN_COMMENT_HEADER, renderPlanComment, type PlanBlockV3, type PlanCommentFieldsV1 } from './plan-block';
 import {
+  isAutopilotParkReleased,
   MERGE_HOLD_HEADER,
   MERGE_HOLD_RELEASED_HEADER,
+  parseMergeHoldRelease,
   readMergeHold,
   renderMergeHoldComment,
   renderMergeHoldReleaseComment,
@@ -84,14 +86,23 @@ const findingList = (value: unknown): string | null => Array.isArray(value) && v
 const baseline = (value: unknown): string | null => typeof value === 'string' && /^\S+@[0-9a-f]{7,40}$/u.test(value) ? null : 'not <branch>@<sha>';
 const commentUrl = (value: unknown): string | null => (typeof value === 'string' && commentId(value) !== null ? null : 'not a comment URL');
 
+const parkCategory = (value: unknown): string | null =>
+  (isAutopilotParkCategory(value) ? null : `expected one of ${AUTOPILOT_PARK_CATEGORIES.join(', ')}`);
+const releaseSubjectSha = (value: unknown): string | null =>
+  (typeof value === 'string' && /^[0-9a-f]{40}$/iu.test(value) ? null : 'not a 40-hex subject sha');
+
 /** Every field of each kind, keyed as `templates.md` names them. `plan` adds `block`, the plan block object. */
 const KINDS: Readonly<Record<BoardPostKind, Readonly<Record<string, FieldSpec>>>> = {
   plan: { coordinator: { required: true, refuse: commentUrl }, baseline: { required: true, refuse: baseline }, supersedes: { required: false, refuse: commentUrl }, block: { required: true } },
   hold: {
     issues: { required: false, refuse: issueNumberList }, reason: { required: true },
-    park: { required: false, refuse: value => isAutopilotParkCategory(value) ? null : `expected one of ${AUTOPILOT_PARK_CATEGORIES.join(', ')}` },
+    park: { required: false, refuse: parkCategory },
   },
-  release: { reason: { required: true } },
+  release: {
+    category: { required: false, refuse: parkCategory },
+    subject: { required: false, refuse: releaseSubjectSha },
+    reason: { required: true },
+  },
   disposition: {
     record: { required: true, refuse: commentUrl },
     subject: { required: true, refuse: value => (typeof value === 'string' && /^[0-9a-f]{40}$/u.test(value) ? null : 'not a 40-hex subject sha') },
@@ -179,8 +190,16 @@ export function decodePostFields(kindName: string, value: unknown): BoardPostFie
       if (park !== null && issues !== null) throw new BoardPostFieldsError('issues', 'park one item by its target number');
       return { kind, fields: Object.freeze({ issues, park, reason: text(value, 'reason', specs.reason!) }) };
     }
-    case 'release':
-      return { kind, fields: Object.freeze({ reason: text(value, 'reason', specs.reason!) }) };
+    case 'release': {
+      const category = optional<AutopilotParkCategory>(value, 'category', specs.category!);
+      const rawSubject = optional<string>(value, 'subject', specs.subject!);
+      const subject = rawSubject === null ? null : rawSubject.toLowerCase();
+      if ((category === null) !== (subject === null)) {
+        const missing = category === null ? 'category' : 'subject';
+        throw new BoardPostFieldsError(missing, 'category and subject must be provided together');
+      }
+      return { kind, fields: Object.freeze({ category, subject, reason: text(value, 'reason', specs.reason!) }) };
+    }
     case 'disposition':
       return { kind, fields: Object.freeze({
         record: text(value, 'record', specs.record!), subject: text(value, 'subject', specs.subject!),
@@ -235,7 +254,20 @@ export function checkPostBody(post: BoardPostFieldsV1, body: string): void {
       return;
     }
     case 'release': {
-      // The release ends a hold that it is strictly newer than; the parser is the judge of the two comment times.
+      const parsed = parseMergeHoldRelease(body);
+      if (parsed === null || parsed.reason !== post.fields.reason
+        || parsed.category !== (post.fields.category ?? null)
+        || parsed.subject !== (post.fields.subject?.toLowerCase() ?? null)) return disagree('the release');
+      if (post.fields.category != null && post.fields.subject != null) {
+        const priorPark = renderMergeHoldComment({ issues: null, park: post.fields.category, reason: 'earlier' });
+        const parkThread = page([posted(priorPark, '2026-01-01T00:00:00Z'), posted(body, '2026-01-02T00:00:00Z')]);
+        if (readMergeHold(parkThread, false, post.fields.subject).status !== 'none'
+          || !isAutopilotParkReleased(parkThread, post.fields.category, post.fields.subject)) return disagree('the park release');
+        const stopThread = page([posted('repo-harness merge hold\nReason: stop', '2026-01-01T00:00:00Z'), posted(body, '2026-01-02T00:00:00Z')]);
+        if (readMergeHold(stopThread, false, post.fields.subject).status !== 'held') return disagree('the park release');
+        return;
+      }
+      // A plain release ends every older hold on the same thread that it is strictly newer than.
       const released = readMergeHold(page([posted('repo-harness merge hold\nReason: earlier', '2026-01-01T00:00:00Z'), posted(body, '2026-01-02T00:00:00Z')]), true);
       if (released.status !== 'none') return disagree('the release');
       return;

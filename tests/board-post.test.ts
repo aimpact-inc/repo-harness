@@ -7,7 +7,7 @@ import {
   BoardPostFieldsError, BoardPostSupersedesError, checkPlanSupersedes, checkPostBody, decodePostFields, renderPostBody, BOARD_POST_KINDS,
 } from '../src/core/board/post';
 import { decodePlanBlock, PLAN_COMMENT_HEADER } from '../src/core/board/plan-block';
-import { MERGE_HOLD_HEADER, MERGE_HOLD_RELEASED_HEADER, readMergeHold } from '../src/core/board/merge';
+import { isAutopilotParkReleased, MERGE_HOLD_HEADER, MERGE_HOLD_RELEASED_HEADER, parseMergeHoldRelease, readMergeHold } from '../src/core/board/merge';
 import { ACCEPTANCE_DISPOSITION_HEADER, BOUNDARY_QUESTION_HEADER, openQuestions, parseAcceptanceDisposition, type BoardCommentPageV1 } from '../src/core/board/source';
 import { BoardCollectError } from '../src/effects/board/collect';
 import { runBoardPost, type BoardPostPorts } from '../src/effects/board/post';
@@ -60,7 +60,28 @@ describe('each kind renders one comment that its own parser reads back with the 
     expect(readMergeHold(page([{ url: PLAN_URL, body: all }]), true)).toEqual({ status: 'held', holds: [{ comment_url: PLAN_URL, issues: null }] });
     const release = renderPostBody(decodePostFields('release', { reason: 'joint decision: go' }));
     expect(release).toBe(`${MERGE_HOLD_RELEASED_HEADER}\nReason: joint decision: go`);
+    expect(parseMergeHoldRelease(release)).toEqual({ category: null, subject: null, reason: 'joint decision: go' });
     expect(readMergeHold(page([{ url: PLAN_URL, body: all, created_at: '2026-11-16T09:00:00Z' }, { url: DECISION, body: release }]), true)).toEqual({ status: 'none' });
+  });
+
+  test('release with category and subject renders normalized SHA and clears only the matching park', () => {
+    const post = decodePostFields('release', { category: 'high_security_uncertain', subject: SHA.toUpperCase(), reason: 'owner approved head' });
+    const body = renderPostBody(post);
+    expect(body).toBe(`${MERGE_HOLD_RELEASED_HEADER}\nCategory: high_security_uncertain\nSubject: ${SHA}\nReason: owner approved head`);
+    expect(parseMergeHoldRelease(body)).toEqual({ category: 'high_security_uncertain', subject: SHA, reason: 'owner approved head' });
+    expect(() => checkPostBody(post, body)).not.toThrow();
+    expect(() => checkPostBody(post, body.replace(`Subject: ${SHA}`, `Subject: ${'b'.repeat(40)}`)))
+      .toThrow(/the release reads back with another value/);
+    const park = renderPostBody(decodePostFields('hold', { park: 'high_security_uncertain', reason: 'confirm I1' }));
+    const stop = renderPostBody(decodePostFields('hold', { reason: 'independent stop' }));
+    const parkThread = page([
+      { url: PLAN_URL, body: park, created_at: '2026-11-16T09:00:00Z' },
+      { url: DECISION, body, created_at: '2026-11-16T10:00:00Z' },
+    ]);
+    expect(isAutopilotParkReleased(parkThread, 'high_security_uncertain', SHA)).toBe(true);
+    expect(readMergeHold(parkThread, false, SHA)).toEqual({ status: 'none' });
+    expect(readMergeHold(parkThread, true, SHA).status).toBe('held');
+    expect(readMergeHold(page([{ url: PLAN_URL, body: stop, created_at: '2026-11-16T09:00:00Z' }, { url: DECISION, body, created_at: '2026-11-16T10:00:00Z' }]), false, SHA).status).toBe('held');
   });
 
   test('disposition: the parser returns the record, subject and findings of the fields', () => {
@@ -99,6 +120,11 @@ describe('a field that the template does not name, a missing field and a wrong t
   test('an unknown key, a missing required field and a wrong type each name the key and the reason', () => {
     expect(refusal('hold', { reason: 'stop', priority: 'high' })).toBe('board_post_fields_invalid: priority: not a field of this kind');
     expect(refusal('release', {})).toBe('board_post_fields_invalid: reason: required');
+    expect(refusal('release', { reason: 'go', category: 'high_security_uncertain' })).toBe('board_post_fields_invalid: subject: category and subject must be provided together');
+    expect(refusal('release', { reason: 'go', subject: SHA })).toBe('board_post_fields_invalid: category: category and subject must be provided together');
+    expect(refusal('release', { reason: 'go', category: 'invalid_park', subject: SHA })).toBe('board_post_fields_invalid: category: expected one of high_security_uncertain, deployment_request, owner_question');
+    expect(refusal('release', { reason: 'go', category: 'deployment_request', subject: 'none' })).toBe('board_post_fields_invalid: subject: not a 40-hex subject sha');
+    expect(refusal('release', { reason: 'go', category: 'deployment_request', subject: 'abc1234' })).toBe('board_post_fields_invalid: subject: not a 40-hex subject sha');
     expect(refusal('hold', { reason: 7 })).toBe('board_post_fields_invalid: reason: not a string');
     expect(refusal('hold', { reason: 'two\nlines' })).toBe('board_post_fields_invalid: reason: holds a line break; each field is one line');
     expect(refusal('hold', { reason: 'stop', issues: [0] })).toBe('board_post_fields_invalid: issues: not a list of issue numbers');
@@ -286,6 +312,21 @@ describe('rh board post', () => {
     const result = await run(['board', 'post', 'plan', '--target', '100', '--fields-file', fieldsFile(PLAN_FIELDS)], fake.ports);
     expect(result.exitCode).toBe(2);
     expect(JSON.parse(result.stderr).error).toBe('board_post_supersedes_required');
+    expect(fake.writes).toEqual([]);
+  });
+
+  test('release --fields-file supports category+subject and refuses half-bound fields', async () => {
+    const fake = fakePorts();
+    const ok = await run(['board', 'post', 'release', '--target', '100', '--fields-file',
+      fieldsFile({ category: 'deployment_request', subject: SHA, reason: 'owner approved SQL' }), '--dry-run'], fake.ports);
+    expect(ok.exitCode).toBe(0);
+    expect(ok.stdout).toBe(`${MERGE_HOLD_RELEASED_HEADER}\nCategory: deployment_request\nSubject: ${SHA}\nReason: owner approved SQL\n`);
+    const bad = await run(['board', 'post', 'release', '--target', '100', '--fields-file',
+      fieldsFile({ category: 'deployment_request', reason: 'missing subject' })], fake.ports);
+    expect(bad.exitCode).toBe(2);
+    expect(JSON.parse(bad.stderr)).toEqual({
+      ok: false, error: 'board_post_fields_invalid', message: 'board_post_fields_invalid: subject: category and subject must be provided together',
+    });
     expect(fake.writes).toEqual([]);
   });
 

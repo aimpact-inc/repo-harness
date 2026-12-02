@@ -18,7 +18,7 @@ import { shownModel, type SeatRouteV1 } from '../../core/board/seat-routing';
 import { ClaudeAgentTypesError, claudeHostAgentTypes } from '../../effects/board/claude-agent-types';
 import { RepoHarnessRegistryStrictError } from '../../effects/repo-registry';
 import { HERDR_APP_NOT_SENT, HerdrCoreError, boardHostPorts, buildHerdrSeatPlacement, executeHerdrSeatPlacement, hcCallerSpace, hcLabelPairs, herdrAppSpaceTabs, recordPendingTabPlacement, seatLoginShell, withPendingTabPlacements, type HerdrAppTab } from '../../effects/terminal/herdr-core';
-import { matchingWorkerTerminals } from '../../effects/board/review';
+import { jsonlReviewLaunchArgv, matchingWorkerTerminals } from '../../effects/board/review';
 import { PiFleetRolesError, writePiFleetRoles } from '../../effects/board/pi-fleet-roles';
 import { PiShellError, assertPiShell } from '../../effects/board/pi-shell';
 import { MANAGED_AGENTS } from '../../effects/terminal/task-role-profiles';
@@ -198,7 +198,8 @@ export async function seatTabLaunch(
   const field = `seats.${effectiveId}.model`;
   const modelField = shownModel(field, effective.model) === field ? field : null;
   const agy = launch.runtime === 'agy';
-  const preferredTerminals = isReviewSeat(launch.seat) && labels.repositoryId !== undefined
+  const review = isReviewSeat(launch.seat);
+  const preferredTerminals = review && labels.repositoryId !== undefined
     ? reviewPreferredWorkers(labels, input.cwd, env)
     : undefined;
   const { placement, tabName } = openSeatTab({
@@ -207,7 +208,9 @@ export async function seatTabLaunch(
     folder: input.cwd,
     focus: input.focus,
     ...(preferredTerminals === undefined ? {} : { preferredTerminals }),
-    ...(agy ? { argv: [...launch.argv, '-i', input.task] } : { argv: launch.argv, task: input.task }),
+    ...(agy ? { argv: [...launch.argv, '-i', input.task] }
+      : review ? { argv: jsonlReviewLaunchArgv(launch.argv, input.task) }
+      : { argv: launch.argv, task: input.task }),
   }, env, modelField, agy);
   if (launch.runtime === 'pi' && labels.repositoryId !== undefined) {
     const startup = await waitForPiSeatStartup({

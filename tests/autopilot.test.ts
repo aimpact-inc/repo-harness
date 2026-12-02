@@ -1,9 +1,13 @@
 import { afterEach, expect, spyOn, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { devNull } from 'node:os';
-import { delimiter, dirname, join } from 'node:path';
+import { delimiter, dirname, join, relative } from 'node:path';
 import { Command } from 'commander';
 import { buildAutopilotCommand, type AutopilotCommandPorts } from '../src/cli/commands/autopilot';
+import {
+  SEAT_RESET_UNCLAIMED_TTL_MS,
+  isAdvisorResetActive,
+} from '../src/core/board/advisor-turn-state';
 import {
   AUTOPILOT_LOCAL_AUTHORITY,
   AUTOPILOT_MERGE_POLICY,
@@ -19,6 +23,7 @@ import {
 import type { AdvisorTimerHostPortsV1, AttentionHostPortsV1 } from '../src/core/board/attention-delivery';
 import type { BoardSeatTerminalReadV1, BoardV1 } from '../src/core/board/board';
 import { BOARD_PARENTS_KIND, BOARD_PARENTS_PROTOCOL } from '../src/core/board/parents';
+import { SEAT_RESET_TRANSCRIPT_BYTES, seatResetClaimPath, seatResetDirectory } from '../src/core/board/seat-reset';
 import { DEFAULT_SEATS_CONFIG } from '../src/core/board/seats-settings';
 import {
   AGY_QUOTA_DISABLED_REASON,
@@ -43,14 +48,19 @@ import {
 import {
   ADVISOR_TIMER_SEND_TIMEOUT_MS,
   HERDR_CORE_TIMEOUT_MS,
+  RH_LABEL,
   advisorTimerHostPorts,
+  type HcStreamItem,
 } from '../src/effects/terminal/herdr-core';
 import { resolveGitCommonDirectory } from '../src/effects/git/common-directory';
+import { acquireExclusiveDirectoryLock } from '../src/effects/locking/exclusive-directory-lock';
 import { BoardParentsError, type BoardParentsReadWithRepositoryV1 } from '../src/effects/board/parents';
 import { readParkedItems } from '../src/effects/board/post';
+import { readRequest, recordSeatSession, writeSeatResetRequest } from '../src/effects/board/seat-reset-store';
 import { renderMergeHoldComment, renderMergeHoldReleaseComment } from '../src/core/board/merge';
 import {
   autopilotStatePath,
+  isAdvisorSeatInReset,
   readAutopilotState,
   readAutopilotStateAtPath,
   recordAutopilotAdvisorTick,
@@ -409,8 +419,16 @@ test.each([20, 14])('advisor timer handles a worker drop %i minutes after the la
 
   clock += elapsed * 60_000;
   workers = workers.slice(1);
-  expect((await tick(new Date(clock))).outcome).toBe(elapsed < 15 ? 'skipped' : 'sent');
+  const duringCooldown = await tick(new Date(clock));
+  expect(duringCooldown.outcome).toBe(elapsed < 15 ? 'skipped' : 'sent');
   expect(sent).toHaveLength(elapsed < 15 ? 1 : 2);
+  if (elapsed < 15) {
+    // Worker drop during cooldown preserves earlyTickAtMs = earliest and triggers once cooldown expires (#3794).
+    expect(duringCooldown).toMatchObject({ reason: 'not_due', next_due_ms: (15 - elapsed) * 60_000 });
+    clock += (15 - elapsed) * 60_000;
+    expect(await tick(new Date(clock))).toMatchObject({ outcome: 'sent', terminal: 't10' });
+    expect(sent).toHaveLength(2);
+  }
 });
 
 test('advisor timer rechecks quota and seat settings at the regular deadline after a deferred early tick', async () => {
@@ -496,11 +514,13 @@ test('advisor timer runs with auto-pilot off (120m, no parent) and on (cadence_m
   expect(sent[0]!.text).toContain('[rh-advisor-timer]');
   expect(sent[0]!.text).toContain('parents=none');
   expect(sent[0]!.text).toContain('Ready to dispatch');
-  expect(sent[0]!.text).toContain('owner approval needed');
+  expect(sent[0]!.text).toContain('orch-adv dual sign-off');
+  expect(sent[0]!.text).not.toContain('owner approval needed');
+  expect(sent[0]!.text).not.toContain('/tmp/repo-harness-advisor/plans/');
   expect(sent[0]!.text).toContain('Blocked');
   expect(sent[0]!.text).toContain('Ready to review or merge');
   expect(sent[0]!.text).toContain('Needs the owner');
-  expect(sent[0]!.text).toContain('[rh-notice] advisor-plan 1186405141 /tmp/repo-harness-advisor/plans/1186405141-20261127-1000.md');
+  expect(sent[0]!.text).toContain('[rh-notice] advisor-plan 1186405141 <comment-url>');
   expect(sent[0]!.text).toContain('If nothing can start');
   expect(sent[0]!.text).toContain('starts no unattended dispatch or merge');
   expect(sent[0]!.text).not.toContain('target_workers');
@@ -592,7 +612,8 @@ test('advisor timer runs with auto-pilot off (120m, no parent) and on (cadence_m
   expect(sent[1]!.text).toContain('parents=#3581');
   expect(sent[1]!.text).toContain('target_workers=5');
   expect(sent[1]!.text).toContain('council default max 1');
-  expect(sent[1]!.text).toContain('[rh-notice] advisor-plan 1186405141 /tmp/repo-harness-advisor/plans/1186405141-20261127-1230.md');
+  expect(sent[1]!.text).toContain('[rh-notice] advisor-plan 1186405141 <comment-url>');
+  expect(sent[1]!.text).not.toContain('/tmp/repo-harness-advisor/plans/');
   expect(sent[1]!.text).not.toContain('advisor-plan #3581');
   expect(readAutopilotState(repo).state.last_advisor_tick_at).toBe('2026-11-27T12:30:00.000Z');
 
@@ -778,7 +799,15 @@ test('CLI rh autopilot start|stop|status handles cadence, stop reason, JSON/text
     created_at: at, author_association: 'OWNER', body });
   const hold = entry(parked, '2026-11-27T12:01:00Z');
   const release = entry(renderMergeHoldReleaseComment({ reason: 'Decided' }), '2026-11-27T12:02:00Z');
-  const ports: AutopilotCommandPorts = { cwd: () => repo, now: () => clock, readParked: repo_root => readParkedItems({ repo_root, gh_runner: args => {
+  const ensureCalls: string[] = [];
+  const ports: AutopilotCommandPorts = {
+    cwd: () => repo,
+    now: () => clock,
+    ensureAdvisorTimer: root => {
+      ensureCalls.push(root);
+      return { address: 't91', started: true };
+    },
+    readParked: repo_root => readParkedItems({ repo_root, gh_runner: args => {
     const path = args.at(-1);
     if (path === 'repos/{owner}/{repo}/issues?state=open&per_page=100') return { status: 0, stdout: JSON.stringify([openItems]) };
     if (/^repos\/\{owner\}\/\{repo\}\/issues\/3590\/comments\?per_page=\d+&page=1$/u.test(path ?? '')) return { status: 0, stdout: JSON.stringify([hold]) };
@@ -788,6 +817,7 @@ test('CLI rh autopilot start|stop|status handles cadence, stop reason, JSON/text
 
   const initialJson = await runAutopilotCli(['autopilot', 'status', '--json'], ports);
   expect(initialJson.exitCode).toBe(0);
+  expect(ensureCalls).toEqual([]);
   expect(JSON.parse(initialJson.stdout)).toMatchObject({
     protocol: AUTOPILOT_PROTOCOL,
     kind: AUTOPILOT_STATUS_KIND,
@@ -800,10 +830,12 @@ test('CLI rh autopilot start|stop|status handles cadence, stop reason, JSON/text
 
   const badCadence = await runAutopilotCli(['autopilot', 'start', '--cadence', '0'], ports);
   expect(badCadence.exitCode).toBe(2);
+  expect(ensureCalls).toEqual([]);
   expect(JSON.parse(badCadence.stderr)).toMatchObject({ ok: false, error: 'autopilot_invalid_option' });
 
   const started = await runAutopilotCli(['autopilot', 'start', '--cadence', '45', '--json'], ports);
   expect(started.exitCode).toBe(0);
+  expect(ensureCalls).toEqual([repo]);
   expect(JSON.parse(started.stdout)).toMatchObject({
     enabled: true,
     activated_at: '2026-11-27T12:00:00.000Z',
@@ -831,13 +863,14 @@ test('CLI rh autopilot start|stop|status handles cadence, stop reason, JSON/text
   clock = new Date('2026-11-27T13:00:00.000Z');
   const stopped = await runAutopilotCli(['autopilot', 'stop', '--reason', 'manual check', '--json'], ports);
   expect(stopped.exitCode).toBe(0);
+  expect(ensureCalls).toEqual([repo]);
   expect(JSON.parse(stopped.stdout)).toMatchObject({
     enabled: false,
     stopped_at: '2026-11-27T13:00:00.000Z',
     stop_reason: 'manual check',
   });
 
-  // Single formatter check: single line, repo/parents/plan path, 4 parts, file and inline delivery forms, OFF omits auto-pilot targets.
+  // Single formatter check: board-SSOT plan comments + pointer notices + standalone auto-intake without /tmp plan files or "owner approval needed".
   const offMsg = formatAdvisorTimerTickMessage({
     repository_id: 42,
     repository: 'aimpact-inc/repo-harness',
@@ -848,15 +881,17 @@ test('CLI rh autopilot start|stop|status handles cadence, stop reason, JSON/text
   expect(offMsg).not.toContain('\n');
   expect(offMsg).toContain('parents=none');
   expect(offMsg).toContain('repo-harness.repository=42');
-  expect(offMsg).toContain('with `edit`, write the plan to /tmp/repo-harness-advisor/plans/42-20261127-1300.md');
-  expect(offMsg).toContain('[rh-notice] advisor-plan 42 /tmp/repo-harness-advisor/plans/42-20261127-1300.md');
-  expect(offMsg).toContain('without `edit`, write no file');
+  expect(offMsg).toContain('GitHub Board is the single source of truth');
+  expect(offMsg).toContain('typed comments');
+  expect(offMsg).toContain('write no local plan file');
+  expect(offMsg).toContain('[rh-notice] advisor-plan 42 <comment-url>');
+  expect(offMsg).toContain('orch-adv dual sign-off');
   expect(offMsg).toContain('target check of `advisor.md` §1');
   expect(offMsg).toContain('send nothing when it fails');
   expect(offMsg).not.toContain('--if idle');
-  expect(offMsg).toContain('[rh-notice] advisor-plan 42 inline');
+  expect(offMsg).not.toContain('/tmp/repo-harness-advisor/plans/');
+  expect(offMsg).not.toContain('owner approval needed');
   expect(offMsg).toContain('Ready to dispatch');
-  expect(offMsg).toContain('owner approval needed');
   expect(offMsg).toContain('Blocked');
   expect(offMsg).toContain('Ready to review or merge');
   expect(offMsg).toContain('Needs the owner');
@@ -877,13 +912,14 @@ test('CLI rh autopilot start|stop|status handles cadence, stop reason, JSON/text
   expect(onMsg).toContain('cadence=45m');
   expect(onMsg).toContain('target_workers=5');
   expect(onMsg).toContain('council default max 1');
-  expect(onMsg).toContain('with `edit`, write the plan to /tmp/repo-harness-advisor/plans/42-20261127-1300.md');
-  expect(onMsg).toContain('[rh-notice] advisor-plan 42 /tmp/repo-harness-advisor/plans/42-20261127-1300.md');
-  expect(onMsg).toContain('without `edit`, write no file');
+  expect(onMsg).toContain('GitHub Board is the single source of truth');
+  expect(onMsg).toContain('[rh-notice] advisor-plan 42 <comment-url>');
+  expect(onMsg).toContain('orch-adv dual sign-off');
   expect(onMsg).toContain('target check of `advisor.md` §1');
   expect(onMsg).toContain('send nothing when it fails');
   expect(onMsg).not.toContain('--if idle');
-  expect(onMsg).toContain('[rh-notice] advisor-plan 42 inline');
+  expect(onMsg).not.toContain('/tmp/repo-harness-advisor/plans/');
+  expect(onMsg).not.toContain('owner approval needed');
 });
 
 test('failed board parents, quota, or state read does not stop the advisor timer, sleeps boundedly, sends nothing, and a later good read sends (#3762)', async () => {
@@ -1674,4 +1710,380 @@ console.log(JSON.stringify([{
   })).toMatchObject({ outcome: 'sent', terminal: 't801' });
   expect(matchSent).toHaveLength(1);
   expect(readAutopilotState(repo).state.last_advisor_tick_at).toBe('2026-11-27T10:00:00.000Z');
+});
+
+test('advisor_in_reset enforces 32 MiB transcript threshold, session transcript match, and 20-minute unclaimed TTL with live claim lock (#3794)', async () => {
+  const repoId = 8_000_000_000 + process.pid * 10 + 1;
+  const identity = { seat: 'advisor' as const, repository: String(repoId) };
+  const resetDir = seatResetDirectory(identity);
+  cleanupPaths.push(dirname(resetDir));
+  const baseMs = Date.parse('2026-12-02T10:00:00.000Z');
+  const liveTranscript = join(resetDir, 'live.jsonl');
+
+  recordSeatSession(identity, {
+    host: 'antigravity',
+    sessionId: 'sess-1',
+    transcriptPath: liveTranscript,
+    source: 'startup',
+    model: null,
+    effort: null,
+  }, new Date(baseMs - 60_000));
+
+  // 1. Open request below 32 MiB decodes transcriptBytes/transcriptPath and never blocks advisor-timer.
+  writeSeatResetRequest(identity, new Date(baseMs), {
+    host: 'antigravity',
+    transcriptPath: liveTranscript,
+    transcriptBytes: SEAT_RESET_TRANSCRIPT_BYTES - 1,
+    action: 'reset',
+  });
+  expect(readRequest(identity)).toMatchObject({
+    requestedAt: new Date(baseMs).toISOString(),
+    transcriptPath: liveTranscript,
+    transcriptBytes: SEAT_RESET_TRANSCRIPT_BYTES - 1,
+  });
+  expect(isAdvisorSeatInReset(repoId, baseMs + 60_000)).toBe(false);
+
+  // Verify advisorTimerTicker delivers normally when a stale < 32 MiB request.json sits on disk.
+  const repo = createTempGitRepo('rh-autopilot-reset-below-');
+  const sent: Array<{ readonly terminal: string; readonly text: string }> = [];
+  const tick = advisorTimerTicker({
+    repository_id: repoId,
+    repo_root: repo,
+    host: fakeTimerHost(sent),
+    ports: {
+      readState: () => readAutopilotState(repo),
+      recordTick: now => recordAutopilotAdvisorTick({ repo_root: repo, now }),
+      readParents: () => fakeParents([], baseMs + 60_000, 'aimpact-inc/repo-harness', repoId),
+      readSeats,
+      readQuota: () => healthyQuotaReport(baseMs + 60_000),
+      seatTerminals: () => ({ status: 'observed', terminals: [fakeAdvisorTerminal('t10', 'idle')] }),
+      isAdvisorInReset: isAdvisorSeatInReset,
+    },
+  });
+  expect(await tick(new Date(baseMs + 60_000))).toMatchObject({ outcome: 'sent', terminal: 't10' });
+  expect(sent).toHaveLength(1);
+
+  // 2. Open request >= 32 MiB blocks within 20 minutes, expires past 20 minutes without a live claim lock, and stays active while a live claim lock is held.
+  const requestedAt = new Date(baseMs + 120_000);
+  writeSeatResetRequest(identity, requestedAt, {
+    host: 'antigravity',
+    transcriptPath: liveTranscript,
+    transcriptBytes: SEAT_RESET_TRANSCRIPT_BYTES,
+    action: 'reset',
+  });
+  expect(isAdvisorSeatInReset(repoId, requestedAt.getTime() + SEAT_RESET_UNCLAIMED_TTL_MS)).toBe(true);
+  expect(isAdvisorSeatInReset(repoId, requestedAt.getTime() + SEAT_RESET_UNCLAIMED_TTL_MS + 1)).toBe(false);
+
+  const activeLockPath = `${seatResetClaimPath(identity, requestedAt.toISOString())}.active`;
+  const lockHandle = acquireExclusiveDirectoryLock(realpathSync('/tmp'), relative('/tmp', activeLockPath));
+  try {
+    expect(isAdvisorSeatInReset(repoId, requestedAt.getTime() + SEAT_RESET_UNCLAIMED_TTL_MS + 60_000)).toBe(true);
+  } finally {
+    lockHandle.release();
+  }
+  expect(isAdvisorSeatInReset(repoId, requestedAt.getTime() + SEAT_RESET_UNCLAIMED_TTL_MS + 60_000)).toBe(false);
+
+  // Dead-PID claim-<ts>.active lock left behind past 20 minutes does not block advisor-timer.
+  const lockModule = join(import.meta.dir, '../src/effects/locking/exclusive-directory-lock.ts');
+  const deadOwner = Bun.spawnSync([
+    process.execPath,
+    '-e',
+    `import { acquireExclusiveDirectoryLock } from ${JSON.stringify(lockModule)};
+     acquireExclusiveDirectoryLock(${JSON.stringify(realpathSync('/tmp'))}, ${JSON.stringify(relative('/tmp', activeLockPath))});`,
+  ]);
+  expect(deadOwner.exitCode, deadOwner.stderr.toString()).toBe(0);
+  expect(isAdvisorSeatInReset(repoId, requestedAt.getTime() + SEAT_RESET_UNCLAIMED_TTL_MS + 60_000)).toBe(false);
+
+  // 3. Mismatched live session transcriptPath makes even a fresh >= 32 MiB open request inactive.
+  expect(isAdvisorResetActive({
+    requestState: 'open',
+    requestedAtMs: requestedAt.getTime(),
+    transcriptBytes: SEAT_RESET_TRANSCRIPT_BYTES,
+    requestTranscriptPath: liveTranscript,
+    sessionTranscriptPath: join(resetDir, 'other.jsonl'),
+    hasLiveClaimLock: false,
+    nowMs: requestedAt.getTime() + 1_000,
+  })).toBe(false);
+});
+
+test('advisor timer escalates [rh-attention] P1 advisor-stall once after 2 consecutive busy/reset skips and resets on recovery (#3794)', async () => {
+  const repo = createTempGitRepo('rh-autopilot-stall-');
+  const sent: Array<{ readonly terminal: string; readonly text: string }> = [];
+  let clock = Date.parse('2026-12-02T10:00:00.000Z');
+  startAutopilot({ repo_root: repo, source: AUTOPILOT_LOCAL_AUTHORITY, cadence_minutes: 60, now: new Date(clock) });
+  let advisorStatus: string | null = 'working';
+  let advisorInReset = false;
+
+  const tick = advisorTimerTicker({
+    repository_id: 1186405141,
+    repo_root: repo,
+    host: fakeTimerHost(sent),
+    ports: {
+      readState: () => readAutopilotState(repo),
+      recordTick: now => recordAutopilotAdvisorTick({ repo_root: repo, now }),
+      readParents: () => fakeParents([3799], clock),
+      readSeats,
+      readQuota: () => healthyQuotaReport(clock),
+      seatTerminals: () => ({
+        status: 'observed',
+        terminals: [
+          fakeAdvisorTerminal('t10', advisorStatus, 'advisor'),
+          fakeAdvisorTerminal('t61s', 'idle', 'orchestrator'),
+        ],
+      }),
+      isAdvisorInReset: () => advisorInReset,
+    },
+  });
+
+  // Skip #1 (advisor_busy): no stall notice yet; intermediate not_due does not clear streak.
+  expect(await tick(new Date(clock))).toMatchObject({ outcome: 'skipped', reason: 'advisor_busy' });
+  expect(sent).toEqual([]);
+  clock += 30_000;
+  expect(await tick(new Date(clock))).toMatchObject({ outcome: 'skipped', reason: 'not_due' });
+  expect(sent).toEqual([]);
+
+  // Skip #2 (advisor_in_reset after 15m defer): escalates one P1 advisor-stall notice to orchestrator.
+  clock += 15 * 60_000;
+  advisorStatus = 'idle';
+  advisorInReset = true;
+  expect(await tick(new Date(clock))).toMatchObject({ outcome: 'skipped', reason: 'advisor_in_reset' });
+  expect(sent).toHaveLength(1);
+  expect(sent[0]!.terminal).toBe('t61s');
+  expect(sent[0]!.text).toContain('[rh-attention] P1 advisor-stall');
+  expect(sent[0]!.text).toContain('advisor_in_reset');
+
+  // Skip #3 (advisor_status_unknown): already alerted, no duplicate spam.
+  clock += 15 * 60_000;
+  advisorInReset = false;
+  advisorStatus = null;
+  expect(await tick(new Date(clock))).toMatchObject({ outcome: 'skipped', reason: 'advisor_status_unknown' });
+  expect(sent).toHaveLength(1);
+
+  // Recovery sends the advisor tick and resets the streak so a later 2-skip stall escalates again.
+  clock += 15 * 60_000;
+  advisorStatus = 'idle';
+  expect(await tick(new Date(clock))).toMatchObject({ outcome: 'sent', terminal: 't10' });
+  expect(sent).toHaveLength(2);
+  clock += 60 * 60_000;
+  advisorStatus = 'working';
+  expect(await tick(new Date(clock))).toMatchObject({ outcome: 'skipped', reason: 'advisor_busy' });
+  expect(sent).toHaveLength(2);
+  clock += 15 * 60_000;
+  expect(await tick(new Date(clock))).toMatchObject({ outcome: 'skipped', reason: 'advisor_busy' });
+  expect(sent).toHaveLength(3);
+  expect(sent[2]!.terminal).toBe('t61s');
+  expect(sent[2]!.text).toContain('[rh-attention] P1 advisor-stall');
+});
+
+test('advisor-timer wakes <1s from hcEvents with reconnect/fallback, emits capacity-ready to settled orchestrator, and reconciles attention-watch (#3794)', async () => {
+  const repo = createTempGitRepo('rh-autopilot-events-');
+  const home = tmpWorkspace('rh-autopilot-events-home-');
+  cleanupPaths.push(home);
+  const logPath = advisorTimerLogPath(1186405141, { REPO_HARNESS_HOME: home });
+  const sent: Array<{ readonly terminal: string; readonly text: string }> = [];
+  const reconciled: Array<{ readonly parent: number; readonly review_space: string }> = [];
+
+  let clock = Date.parse('2026-12-02T10:00:00.000Z');
+  startAutopilot({ repo_root: repo, source: AUTOPILOT_LOCAL_AUTHORITY, cadence_minutes: 60, now: new Date(clock) });
+  let advisorStatus = 'working';
+  let orchStatus = 'working';
+  let workers = Array.from({ length: 5 }, (_, index) => fakeAdvisorTerminal(`t2${index}`, 'working', 'worker'));
+  let readyUnits: readonly (readonly number[])[] = [[3794]];
+
+  let onFirstSend!: () => void;
+  const firstSent = new Promise<void>(resolve => { onFirstSend = resolve; });
+  let onCycle3Terminals: (() => void) | null = null;
+  const baseHost = fakeTimerHost(sent);
+  const host: Pick<AdvisorTimerHostPortsV1, 'send'> = {
+    send(terminal, text) {
+      const result = baseHost.send(terminal, text);
+      if (sent.length === 1) onFirstSend();
+      return result;
+    },
+  };
+
+  const tick = advisorTimerTicker({
+    repository_id: 1186405141,
+    repo_root: repo,
+    host,
+    ports: {
+      readState: () => readAutopilotState(repo),
+      recordTick: now => recordAutopilotAdvisorTick({ repo_root: repo, now }),
+      readParents: () => ({
+        ...fakeParents([3799], clock),
+        parents: {
+          ...fakeParents([3799], clock).parents,
+          parents: [
+            ...fakeParents([3799], clock).parents.parents,
+            {
+              number: 3700,
+              title: 'Completed parent #3700',
+              url: 'https://github.com/aimpact-inc/repo-harness/issues/3700',
+              updated_at: new Date(clock).toISOString(),
+              sub_issues: { total: 2, completed: 2 },
+            },
+          ],
+        },
+      }),
+      readSeats,
+      readQuota: () => healthyQuotaReport(clock),
+      seatTerminals: () => {
+        onCycle3Terminals?.();
+        onCycle3Terminals = null;
+        return {
+          status: 'observed',
+          terminals: [
+            fakeAdvisorTerminal('t10', advisorStatus, 'advisor'),
+            fakeAdvisorTerminal('t61s', orchStatus, 'orchestrator'),
+            ...workers,
+          ],
+        };
+      },
+      isAdvisorInReset: () => false,
+      readReadyUnits: () => readyUnits,
+      readOrchestratorSpace: address => address === 't61s' ? 'sp-orch' : null,
+      reconcileAttentionWatch: ({ parent, review_space }) => {
+        reconciled.push({ parent, review_space });
+        return { address: `tw-${parent}`, started: true };
+      },
+    },
+  });
+
+  const subscribers: Array<{
+    readonly labels: Readonly<Record<string, string>>;
+    readonly emit: (item: HcStreamItem) => void;
+    readonly end: () => void;
+  }> = [];
+  let onFirstSubscribe!: () => void;
+  const firstSubscribed = new Promise<void>(resolve => { onFirstSubscribe = resolve; });
+  const abort = new AbortController();
+  const subscribeEvents = (labels: Readonly<Record<string, string>>, onItem: (item: HcStreamItem) => void) => {
+    let finish!: () => void;
+    const done = new Promise<void>(resolve => { finish = resolve; });
+    subscribers.push({ labels, emit: onItem, end: finish });
+    if (subscribers.length === 1) onFirstSubscribe();
+    return { close: finish, done };
+  };
+
+  try {
+    // 1. First cycle skips on advisor_busy (15m defer) and reconciles attention-watch only for active open parent #3799 (not completed #3700).
+    const cycle1 = runAdvisorTimerCycle({
+      repository_id: 1186405141,
+      tick,
+      log_path: logPath,
+      refresh_ms: 10_000,
+      reconnect_ms: 20,
+      now: () => new Date(clock),
+      subscribeEvents,
+      signal: abort.signal,
+    });
+    await firstSubscribed;
+    expect(subscribers[0]!.labels).toEqual({ [RH_LABEL.repository]: '1186405141' });
+    expect(reconciled).toEqual([{ parent: 3799, review_space: 'sp-orch' }]);
+
+    // Emit initial snapshot then advisor turn completion -> wakes cycle1 in <1s and clears advisor_busy defer on cycle2.
+    const tStart = Date.now();
+    subscribers[0]!.emit({
+      type: 'snapshot',
+      seq: 1,
+      terminals: [
+        { address: 't10', name: 'rh-advisor', state: 'live', labels: { [RH_LABEL.seat]: 'advisor' }, status: { state: 'working' }, turn: 1, pid: 1, foreground: null, reason: null },
+        { address: 't61s', name: 'rh-orch', state: 'live', labels: { [RH_LABEL.seat]: 'orchestrator' }, status: { state: 'working' }, turn: 1, pid: 2, foreground: null, reason: null },
+        { address: 't20', name: 'rh-worker', state: 'live', labels: { [RH_LABEL.seat]: 'worker' }, status: { state: 'working' }, turn: 1, pid: 3, foreground: null, reason: null },
+      ],
+    });
+    advisorStatus = 'idle';
+    clock += 1_000;
+    subscribers[0]!.emit({ type: 'event', seq: 2, terminal: 't10', event: 'turn', data: { state: 'idle', turn: 2 } });
+    expect(await cycle1).toMatchObject({ outcome: 'skipped', reason: 'advisor_busy' });
+    expect(Date.now() - tStart).toBeLessThan(1_000);
+
+    // 2. Cycle 2 runs immediately with advisor_ready wake -> sends advisor tick despite 15m defer, then sleeps.
+    const cycle2 = runAdvisorTimerCycle({
+      repository_id: 1186405141,
+      tick,
+      log_path: logPath,
+      refresh_ms: 10_000,
+      reconnect_ms: 20,
+      now: () => new Date(clock),
+      subscribeEvents,
+      signal: abort.signal,
+    });
+    // Worker finishes during cooldown while orchestrator is still working -> wakes cycle2 in <1s.
+    await firstSent;
+    expect(sent[0]!.terminal).toBe('t10');
+    workers = workers.slice(1);
+    clock += 2 * 60_000;
+    subscribers[0]!.emit({ type: 'event', seq: 3, terminal: 't20', event: 'turn', data: { state: 'done', turn: 2 } });
+    expect(await cycle2).toMatchObject({ outcome: 'sent', terminal: 't10' });
+
+    // 3. Cycle 3 observes worker drop during cooldown (orchestrator still working -> holds pulse), then orchestrator settles -> wakes cycle3 and sends capacity-ready on cycle4.
+    const cycle3Observed = new Promise<void>(resolve => { onCycle3Terminals = resolve; });
+    const cycle3 = runAdvisorTimerCycle({
+      repository_id: 1186405141,
+      tick,
+      log_path: logPath,
+      refresh_ms: 10_000,
+      reconnect_ms: 20,
+      now: () => new Date(clock),
+      subscribeEvents,
+      signal: abort.signal,
+    });
+    await cycle3Observed;
+    expect(sent).toHaveLength(1);
+    orchStatus = 'idle';
+    clock += 1_000;
+    subscribers[0]!.emit({ type: 'event', seq: 4, terminal: 't61s', event: 'status', data: { status: { state: 'idle' } } });
+    expect(await cycle3).toMatchObject({ outcome: 'skipped', reason: 'not_due' });
+
+    // 4. Close stream to verify reconnect + interval fallback while cycle4 runs and emits capacity-ready.
+    subscribers[0]!.end();
+    const cycle4Start = Date.now();
+    expect(await runAdvisorTimerCycle({
+      repository_id: 1186405141,
+      tick,
+      log_path: logPath,
+      refresh_ms: 60,
+      reconnect_ms: 20,
+      now: () => new Date(clock),
+      subscribeEvents,
+      signal: abort.signal,
+    })).toMatchObject({ outcome: 'skipped', reason: 'not_due' });
+    expect(Date.now() - cycle4Start).toBeGreaterThanOrEqual(40);
+    expect(subscribers.length).toBeGreaterThanOrEqual(2);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]!.terminal).toBe('t61s');
+    expect(sent[1]!.text).toContain('[rh-notice] capacity-ready #3799');
+    expect(sent[1]!.text).toContain('workers=4/5 free=1 ready=1');
+    readyUnits = [];
+
+    // 5. Fresh ticker startup reconciles active attention-watch even when the initial tick is not_due.
+    const startupReconciled: Array<{ readonly parent: number; readonly review_space: string }> = [];
+    const startupTick = advisorTimerTicker({
+      repository_id: 1186405141,
+      repo_root: repo,
+      host: fakeTimerHost([]),
+      ports: {
+        readState: () => readAutopilotState(repo),
+        recordTick: now => recordAutopilotAdvisorTick({ repo_root: repo, now }),
+        readParents: () => fakeParents([3799], clock),
+        readSeats,
+        readQuota: () => healthyQuotaReport(clock),
+        seatTerminals: () => ({
+          status: 'observed',
+          terminals: [fakeAdvisorTerminal('t61s', 'idle', 'orchestrator')],
+        }),
+        isAdvisorInReset: () => false,
+        readOrchestratorSpace: () => 'sp-orch',
+        reconcileAttentionWatch: ({ parent, review_space }) => {
+          startupReconciled.push({ parent, review_space });
+          return { address: `tw-${parent}`, started: true };
+        },
+      },
+    });
+    expect(await startupTick(new Date(clock))).toMatchObject({ outcome: 'skipped', reason: 'not_due' });
+    expect(startupReconciled).toEqual([{ parent: 3799, review_space: 'sp-orch' }]);
+  } finally {
+    abort.abort();
+  }
 });

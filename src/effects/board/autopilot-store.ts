@@ -15,7 +15,7 @@ import {
 import { publishFileByRename } from '../atomic-append';
 import { resolveGitCommonDirectory } from '../git/common-directory';
 import { withExclusiveDirectoryLock } from '../locking/exclusive-directory-lock';
-import { readRequest, seatResetRequestState } from './seat-reset-store';
+import { isSeatResetActive } from './seat-reset-store';
 
 export interface AutopilotStateReadV1 {
   readonly path: string;
@@ -167,9 +167,7 @@ export function recordAutopilotAdvisorTick(input: {
   });
 }
 
-/** True when the repository's advisor seat has an open handoff/reset request. */
-export function isAdvisorSeatInReset(repositoryId: number): boolean {
-  const identity = { seat: 'advisor' as const, repository: String(repositoryId) };
-  const request = readRequest(identity);
-  return request !== null && seatResetRequestState(identity, request).state === 'open';
+/** True when the repository's advisor seat has an active bounded handoff/reset request (#3794). */
+export function isAdvisorSeatInReset(repositoryId: number, nowMs: number = Date.now()): boolean {
+  return isSeatResetActive({ seat: 'advisor' as const, repository: String(repositoryId) }, nowMs);
 }

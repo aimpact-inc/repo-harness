@@ -157,7 +157,15 @@ export interface ReviewPacketBinding {
   readonly round: number;
 }
 
-/** The first sentence binds the session to the review subject and round. */
+export const REVIEW_LAUNCH_LINE = '\nReview launch: ';
+const REVIEW_LAUNCH_ID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u;
+
+export function isJsonlReviewLaunch(prompt: string): boolean {
+  const at = prompt.lastIndexOf(REVIEW_LAUNCH_LINE);
+  return at !== -1 && REVIEW_LAUNCH_ID.test(prompt.slice(at + REVIEW_LAUNCH_LINE.length));
+}
+
+/** The packet header binds the review to its subject and round. */
 const PACKET_HEAD = /Task: review PR #(?<pr>[1-9][0-9]*) at head (?<head>[0-9a-f]{40}|[0-9a-f]{64}) \(tier (?<tier>medium|high), round (?<round>[1-9][0-9]*)\), as the (?<seat>[a-z]+(?:-[a-z]+)*) of repo-harness-issue-flow\./u;
 
 export function parseReviewPacket(text: string): ReviewPacketBinding | null {

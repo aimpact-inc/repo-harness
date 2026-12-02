@@ -185,7 +185,7 @@ describe('agents page seats section', () => {
     await mount({ ...seatsProps(posts), readSeatsSettings: async () => ({ state: 'ok', settings: { ...initial, ranges } }) });
     await click(buttonWithText('Antigravity (agy)'));
     expect(Boolean(buttonWithText('Host default'))).toBe(false);
-    expect(buttonWithText('gemini-4-neon-high').getAttribute('aria-pressed')).toBe('true');
+    expect(buttonWithText('gemini-4-neon-xhigh').getAttribute('aria-pressed')).toBe('true');
     expect(allow('Shell').getAttribute('aria-checked')).toBe('true');
     expect(allow('Shell').disabled).toBe(true);
     // The agy advisor rule keeps gh off on runtime switch unless already granted, makes edit/gh/MCP/schedule optional, and keeps Task list out.
@@ -193,7 +193,7 @@ describe('agents page seats section', () => {
     expect(['Edit files', 'GitHub writes', 'MCP · repo-harness', 'Scheduled jobs', 'Task list'].map(tool => allow(tool).disabled)).toEqual([false, false, false, false, true]);
     await click(allow('MCP · repo-harness'));
     await click(seatsSave());
-    expect(posts[0]?.seats.advisor).toEqual({ runtime: 'agy', model: 'gemini-4-neon-high', effort: null, advisor_model: null, fleet: [], tools: ['edit', 'net', 'read', 'schedule', 'shell'] });
+    expect(posts[0]?.seats.advisor).toEqual({ runtime: 'agy', model: 'gemini-4-neon-xhigh', effort: null, advisor_model: null, fleet: [], tools: ['edit', 'net', 'read', 'schedule', 'shell'] });
 
     // Worker seat gets Neon High + writable agy worker tools, unlocked gh toggle, and dynamic limits (no edit limit).
     await click(pane('worker'));
@@ -320,6 +320,19 @@ describe('agents page seats section', () => {
     expect(allow('GitHub writes').disabled).toBe(false);
     await click(seatsSave());
     expect(posts[0]?.seats['worker-neon']).toEqual({ runtime: 'agy', model: 'gemini-4-neon-high', effort: null, advisor_model: null, fleet: [], tools: ['edit', 'net', 'read', 'shell'] });
+  });
+
+  test('selecting native Astra on a backend worker applies medium effort and leaves it editable', async () => {
+    const posts: (SeatsSettingsRequestV1 & { readonly request_id: string })[] = [];
+    await mount(seatsProps(posts));
+    await click(pane('worker'));
+    await click(buttonWithText('Codex'));
+    await click(buttonWithText('gpt-6.2-astra'));
+    expect(buttonWithText('medium').getAttribute('aria-pressed')).toBe('true');
+    expect(document.querySelector('[data-seat-card="worker"]')?.textContent).toContain('Default medium · adjustable');
+    await click(buttonWithText('high'));
+    await click(seatsSave());
+    expect(posts[0]?.seats.worker).toMatchObject({ runtime: 'codex', model: 'gpt-6.2-astra', effort: 'high' });
   });
 
   test('an agy seat offers its model catalog effort menu and keeps an effort across a model change only when the new menu has it', async () => {

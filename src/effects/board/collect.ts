@@ -1,9 +1,11 @@
 import { execFile, spawnSync, type ExecFileException } from 'child_process';
 import { architecturePort, isArchitectureUnavailable, type ArchctxProviderOptions } from '../../core/architecture/contracts';
-import { linkedPullRequests, planFromComments, projectBoard, type BoardDailyRunInputV1, type BoardHostPortsV1,
+import { bodyLinks, linkedPullRequests, planFromComments, projectBoard, type BoardDailyRunInputV1, type BoardHostPortsV1,
   type BoardPathOwnerV1, type BoardPathOwnersV1, type BoardRequiredContextsV1, type BoardSeatTerminalInputV1, type BoardSeatTerminalReadV1, type BoardV1,
 } from '../../core/board/board';
+import { prAutopilotParkRequirements } from '../../core/board/board-projection';
 import { isAutopilotEnabled } from '../../core/board/autopilot';
+import { isAllowedEditPath } from '../../core/board/hazards';
 import { sha256Hex } from '../../core/evidence/sha256';
 import { mergeHoldNeedsFullThread } from '../../core/board/merge';
 import {
@@ -343,6 +345,34 @@ export function collectBoard(input: BoardCollectInput): BoardV1 {
   return collectBoardThrough(input, createKeyedSources());
 }
 
+const PULL_REQUEST_FILE_PAGE = 100;
+const PULL_REQUEST_FILE_LIMIT = 3000;
+
+/** Complete paged REST files and rename sources when GraphQL's 100-file window truncated; null if >3000 files or read fails. */
+function pagedPullRequestFiles(
+  runGh: (args: readonly string[]) => GhCallResult,
+  repository: string,
+  read: BoardPullRequestReadV1,
+): { readonly files: readonly string[]; readonly rename_sources: readonly string[] } | null {
+  const count = read.readiness_inputs.changed_files;
+  if (!Number.isSafeInteger(count) || count < 1 || count > PULL_REQUEST_FILE_LIMIT) return null;
+  const files: string[] = [];
+  const renameSources: string[] = [];
+  for (let page = 1; page <= Math.ceil(count / PULL_REQUEST_FILE_PAGE); page += 1) {
+    const result = runGh(['api', '--hostname', 'github.com', `repos/${repository}/pulls/${read.number}/files?per_page=${PULL_REQUEST_FILE_PAGE}&page=${page}`]);
+    let entries: unknown;
+    try { entries = result.status === 0 ? JSON.parse(result.stdout) : null; } catch { return null; }
+    if (!Array.isArray(entries)) return null;
+    for (const entry of entries as { filename?: unknown; status?: unknown; previous_filename?: unknown }[]) {
+      if (typeof entry?.filename !== 'string' || entry.filename === '') return null;
+      if (entry.status === 'renamed' && (typeof entry.previous_filename !== 'string' || entry.previous_filename === '')) return null;
+      files.push(entry.filename);
+      if (typeof entry.previous_filename === 'string' && entry.previous_filename !== '') renameSources.push(entry.previous_filename);
+    }
+  }
+  return files.length === count ? { files: Object.freeze(files), rename_sources: Object.freeze(renameSources) } : null;
+}
+
 /** One board read through `sources`. Only the attention watcher keeps a store across reads. */
 export function collectBoardThrough(input: BoardCollectInput, sources: KeyedSources): BoardV1 {
   const autopilot = readAutopilotStateIfGitRepo(input.repo_root)?.state ?? null;
@@ -374,7 +404,41 @@ export function collectBoardThrough(input: BoardCollectInput, sources: KeyedSour
   });
   const policy = defaultBranchPolicy(gh, repository, parent.repository.default_branch);
   const i3 = i3Paths(policy);
-  const evidence = new Map(open.map(read => [read.number, tierEvidence(gh, repository, read, i3, autopilotEnabled)] as const));
+  const pagedFiles = new Map<number, BoardPullRequestReadV1>();
+  const evidence = new Map(open.map((read) => {
+    if (autopilotEnabled && read.files === null) {
+      const paged = pagedPullRequestFiles(gh, repository, read);
+      if (paged !== null) {
+        const resolved = Object.freeze({ ...read, files: paged.files });
+        pagedFiles.set(read.number, resolved);
+        return [read.number, paged.files.some(isAllowedEditPath)
+          ? tierEvidence(gh, repository, resolved, i3, autopilotEnabled)
+          : { rename_sources: paged.rename_sources, cleared_paths: [] }] as const;
+      }
+      return [read.number, { rename_sources: null, cleared_paths: [] }] as const;
+    }
+    return [read.number, tierEvidence(gh, repository, read, i3, autopilotEnabled)] as const;
+  }));
+  if (autopilotEnabled) {
+    for (const raw of open) {
+      const read = pagedFiles.get(raw.number) ?? raw;
+      const current = holdComments.get(read.number) ?? read.comments;
+      if (!current.truncated) continue;
+      const parkCheck = prAutopilotParkRequirements(read, bodyLinks(repository, read.body), parent.sub_issues, evidence.get(read.number)?.rename_sources);
+      if (!parkCheck.complete || parkCheck.parks.length === 0) continue;
+      try {
+        holdComments.set(read.number, readIssueComments(input, repository, read.number));
+      } catch (error) {
+        if (!(error instanceof BoardCollectError || error instanceof BoardSourceError)) throw error;
+      }
+    }
+  }
+  const resolvedLinked = linked.map(read => pagedFiles.get(read.number) ?? read);
+  const pullRequests = reads.map((raw) => {
+    const read = pagedFiles.get(raw.number) ?? raw;
+    const full = read.state === 'open' ? holdComments.get(read.number) : undefined;
+    return full === undefined || full.truncated ? read : Object.freeze({ ...read, comments: full });
+  });
   const seats = execution(input.host, String(input.parent), parent.repository.database_id, new Set(parent.sub_issues.map(issue => String(issue.number))),
     new Set(linked.map(read => String(read.number))), observedAt, seatTerminalsWithBranches, seatScreenHash);
   return projectBoard({
@@ -385,10 +449,10 @@ export function collectBoardThrough(input: BoardCollectInput, sources: KeyedSour
     hold_comments: holdComments,
     ...(externalBlockers.length === 0 ? {} : { autopilot_external_blockers: externalBlockers }),
     review_evidence: { i3_paths: i3, pull_requests: evidence },
-    pull_requests: reads,
+    pull_requests: pullRequests,
     readiness,
     required_contexts: new Map([...new Set(linked.map(read => read.base_ref))].map(base => [base, requiredContexts(input, repository, base)] as const)),
-    path_owners: pathOwners(input, linked),
+    path_owners: pathOwners(input, resolvedLinked),
     ...seats,
     daily_run: dailyRun(input, repository, parent.repository.default_branch),
     tooling: tooling(input.host),

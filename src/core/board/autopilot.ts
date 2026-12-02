@@ -1,5 +1,5 @@
 import { assertValidDate, CONTROL_OR_NEWLINE, decodeAutopilotStateFields, decodeBoundedInt, validateAutopilotStateRecord } from './autopilot-state-validation';
-import { checkAutopilotTickDue, checkQuotaReportAccounts, formatAutopilotParkedLines, planAdvisorSeatDelivery, utcPlanStamp } from './autopilot-tick-delivery';
+import { checkAutopilotTickDue, checkQuotaReportAccounts, formatAutopilotParkedLines, planAdvisorSeatDelivery } from './autopilot-tick-delivery';
 import type { BoardHostPortsV1 } from './board';
 import { ISSUE_FLOW_WORKER_LIMIT } from './desk';
 import { decodeQuotaReport, type QuotaReport } from './quota';
@@ -22,7 +22,6 @@ export const DEFAULT_AUTOPILOT_CADENCE_MINUTES = 60;
 export const DEFAULT_ADVISOR_OFF_CADENCE_MINUTES = 120;
 /** A capacity drop can advance a tick only this long after the last send. */
 export const ADVISOR_EARLY_TICK_INTERVAL_MS = 15 * 60_000;
-export const ADVISOR_PLAN_DIRECTORY = '/tmp/repo-harness-advisor/plans';
 export const MIN_AUTOPILOT_CADENCE_MINUTES = 1;
 export const MAX_AUTOPILOT_CADENCE_MINUTES = 1440;
 export const DEFAULT_AUTOPILOT_LOW_TIER_SKIP = true;
@@ -304,23 +303,19 @@ export interface BoardWorkerCapacityV1 {
   readonly busy: number;
   readonly target: number;
   readonly free_slots: number;
-  readonly latest_advisor_plan: string | null;
 }
 
 export function formatBoardWorkerCapacity(capacity: BoardWorkerCapacityV1): string {
-  return `Worker capacity ${capacity.busy}/${capacity.target} busy, ${capacity.free_slots} free. Latest advisor plan ${capacity.latest_advisor_plan ?? 'unavailable'}.\n`;
-}
-
-export function advisorPlanPath(repositoryId: number, now: Date): string {
-  return `${ADVISOR_PLAN_DIRECTORY}/${repositoryId}-${utcPlanStamp(now)}.md`;
+  return `Worker capacity ${capacity.busy}/${capacity.target} busy, ${capacity.free_slots} free.\n`;
 }
 
 /**
  * Single-line timer trigger sent to the label-resolved live advisor terminal.
- * Names the repository, open parents (or "none") and plan path, requires the four plan parts
- * and delivery to the live orchestrator (`[rh-notice] advisor-plan <repository id> <path>` with `edit`,
- * or `[rh-notice] advisor-plan <repository id> inline` with the full plan after the `advisor.md` §1 target check without `edit`),
- * and emits auto-pilot targets and council limits only while auto-pilot is on.
+ * Names the repository and open parents (or "none"), requires the four plan parts with GitHub Board as
+ * the single source of truth (typed comments on the active parent or owning issue, zero local plan files),
+ * routes non-I1/I2/deployment standalone issues into the workshop pool via orch-adv dual sign-off,
+ * sends pointer-only `[rh-notice] advisor-plan <repository id> <comment-url>` to the live orchestrator
+ * after the `advisor.md` §1 target check, and emits auto-pilot targets and council limits only while auto-pilot is on.
  */
 export function formatAdvisorTimerTickMessage(input: {
   readonly repository_id: number;
@@ -330,7 +325,6 @@ export function formatAdvisorTimerTickMessage(input: {
   readonly state: AutopilotStateV1;
 }): string {
   assertValidDate(input.now, 'now', failAutopilot);
-  const planPath = advisorPlanPath(input.repository_id, input.now);
   const openParents = input.parents.length === 0 ? 'none' : input.parents.map(num => `#${num}`).join(', ');
   const enabled = isAutopilotEnabled(input.state);
   const cadence = advisorTickCadenceMinutes(input.state);
@@ -339,14 +333,12 @@ export function formatAdvisorTimerTickMessage(input: {
     : `[rh-advisor-timer] tick repository=${input.repository} (${input.repository_id}) parents=${openParents} cadence=${cadence}m: `;
   const body = `Read open issues (batch parents and standalone open issues), open PRs, CI/review state, \`rh quota\`, read-only archctx refactor recommendations, and parked items. `
     + `Prepare a dispatch plan (a status report alone is not a result) with four parts: `
-    + `(1) Ready to dispatch: issue, seat from the route line, tier, file scope and conflict check, and whether it is in an approved batch (list standalone issues and mark them "owner approval needed"); `
+    + `(1) Ready to dispatch: issue, seat from the route line, tier, file scope and conflict check, and batch or standalone intake status (route non-I1/I2/deployment open standalone issues into the workshop pool via orch-adv dual sign-off); `
     + `(2) Blocked: each item and its reason; `
     + `(3) Ready to review or merge; `
-    + `(4) Needs the owner. `
-    + `Deliver to the live orchestrator resolved by labels (\`hc ls --label repo-harness.repository=${input.repository_id} --label repo-harness.seat=orchestrator\`): `
-    + `with \`edit\`, write the plan to ${planPath} and send \`[rh-notice] advisor-plan ${input.repository_id} ${planPath}\`; `
-    + `without \`edit\`, write no file, run the target check of \`advisor.md\` §1 first (send nothing when it fails), and send one \`hc send\` message whose first line is \`[rh-notice] advisor-plan ${input.repository_id} inline\` followed by the full plan. `
-    + `If nothing can start, still deliver the plan with the reason for each blocked item (subject to the target check for inline sends). `;
+    + `(4) Needs the owner (I1 credentials, I2 irreversible deletion, or production deployment only). `
+    + `GitHub Board is the single source of truth: post or update the dispatch plan and triage proposals as typed comments on the active parent or owning issue (write no local plan file), then resolve the live orchestrator by labels (\`hc ls --label repo-harness.repository=${input.repository_id} --label repo-harness.seat=orchestrator\`), run the target check of \`advisor.md\` §1 first (send nothing when it fails), and send pointer-only \`[rh-notice] advisor-plan ${input.repository_id} <comment-url>\`. `
+    + `If nothing can start, still post the board comment with the reason for each blocked item and send its pointer notice (subject to the target check). `;
   const tail = enabled
     ? `Soft target: up to ${input.state.target_parallel_workers} parallel workers and ${input.state.target_parallel_ci} CI runs when disjoint ready issues exist; no synthetic issues; council default max ${input.state.council_max_members_default} member(s).`
     : `Auto-pilot is off: this plan starts no unattended dispatch or merge, and work in an approved batch follows the normal dispatch rule.`;
