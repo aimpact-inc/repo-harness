@@ -91,7 +91,7 @@ export interface OfficeRoom {
   readonly desks: readonly OfficeDesk[];
   /** Live worker seats of the active parent holding a busy slot against `limit` (status other than `done` or `idle`). */
   readonly busy_workers: number;
-  /** All live worker seats of the active parent (compared against `ISSUE_FLOW_WORKER_LIMIT`). */
+  /** All live worker seats of the active parent (compared against `ISSUE_FLOW_LIVE_WORKER_LIMIT`). */
   readonly live_workers: number;
   /** The plan worker limit, else the issue-flow limit. */
   readonly limit: number;

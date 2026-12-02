@@ -3,7 +3,7 @@ import { cn } from '@cloudflare/kumo';
 import { XIcon } from '@phosphor-icons/react';
 import { ADVISOR_BOSS_COMMAND_TABLE, ADVISOR_BOSS_COMMANDS, advisorBossCommandText, type AdvisorBossCommand } from '../core/board/advisor-boss-commands';
 import { advisorTurnState } from '../core/board/advisor-turn-state';
-import { DESK_STATES, ISSUE_FLOW_WORKER_LIMIT, type DeskState } from '../core/board/desk';
+import { DESK_STATES, ISSUE_FLOW_LIVE_WORKER_LIMIT, ISSUE_FLOW_WORKER_LIMIT, type DeskState } from '../core/board/desk';
 import {
   officeCard, officeCardRank, officeLit, officeRepositoryView, officeTotals, useOfficeOverview,
   type OfficeCard, type OfficeDesk, type OfficeFeedEvent, type OfficeLead, type OfficeRepositoryView, type OfficeRoom, type OfficeTotals,
@@ -121,7 +121,7 @@ function cardChips({ room, lit, board }: OfficeCard, t: OperatorTranslate): read
   if (board.status === 'unavailable') return [seats, ['unavailable', 'warn', t('board.office.card.boardUnavailable', { reason: board.reason })]];
   if (board.status !== 'observed') return [seats];
   const busy = room.busy_workers;
-  const full = busy >= room.limit || room.live_workers >= ISSUE_FLOW_WORKER_LIMIT;
+  const full = busy >= room.limit || room.live_workers >= ISSUE_FLOW_LIVE_WORKER_LIMIT;
   const queue = room.queue.length;
   const stalled = room.desks.filter(desk => desk.state === 'no_claim_status').length;
   return [
@@ -268,7 +268,7 @@ const deskStateName = (desk: OfficeDesk, t: OperatorTranslate) => (desk.state ==
 function SeatMeter({ room, idle, t }: { readonly room: OfficeRoom; readonly idle: boolean; readonly t: OperatorTranslate }) {
   const planned = room.plan.status === 'observed';
   const count = planned ? room.busy_workers : room.desks.length;
-  const full = planned && (count >= room.limit || room.live_workers >= ISSUE_FLOW_WORKER_LIMIT);
+  const full = planned && (count >= room.limit || room.live_workers >= ISSUE_FLOW_LIVE_WORKER_LIMIT);
   const text = idle ? '—' : !planned ? t('board.office.meter.noPlan', { count }) : t(full ? 'board.office.meter.full' : 'board.office.meter', { count, limit: room.limit });
   return (
     <span className="board-office__meter" data-seat-meter={planned ? `${count}/${room.limit}` : 'none'} data-full={full ? '' : undefined}>

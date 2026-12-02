@@ -46,7 +46,7 @@ import { OPERATOR_THEME_STORAGE_KEY, resolveThemeMode } from '../../src/operator
 import { decodeOperatorRepositories, type OperatorRepositoriesV1 } from '../../src/core/operator/repositories';
 import { fetchRepositories, useRepositories, type RepositoriesReader } from '../../src/operator-web/repositories';
 import { boardLayout, boardPlace, boardRoom, DEFAULT_LOCATION, parseWorkspaceLocation, workspaceHash } from '../../src/operator-web/workspace-location';
-import { DESK_STATES, ISSUE_FLOW_WORKER_LIMIT, type DeskState } from '../../src/core/board/desk';
+import { DESK_STATES, ISSUE_FLOW_LIVE_WORKER_LIMIT, ISSUE_FLOW_WORKER_LIMIT, type DeskState } from '../../src/core/board/desk';
 import { activeParent, officeCard, officeRoom, useOfficeOverview } from '../../src/operator-web/board-office';
 import { OFFICE_DOOR_POLICIES, OFFICE_PARENT, officeBoard, officeParents, officeSeats } from '../../src/operator-web/fixtures/office';
 import { busyBotAccess, degradedBotAccess } from '../../src/operator-web/fixtures/bots';
@@ -1295,7 +1295,7 @@ describe('board office (#1755)', () => {
     expect(document.querySelector('.board-office__scene svg')?.getAttribute('aria-label')).toContain('2 worker desks, 1 pull requests in the acceptance queue');
   });
 
-  test('Office slot count excludes review seats, other-parent workers and idle workers, and marks 8 live workers full (#3761)', async () => {
+  test('Office slot count excludes review seats, other-parent workers and idle workers, and marks 2x live workers full (#3761, #3831)', async () => {
     const templateSeat = SEATS.seats[0]!;
     const mkSeat = (address: string, seat: string, status: string | null, parent: string | null) => ({
       ...templateSeat, address, seat, status, parent, issue: null, pr: null,
@@ -1320,14 +1320,14 @@ describe('board office (#1755)', () => {
     // Desks keep every live non-stage seat unchanged.
     expect(mixedRoom.desks).toHaveLength(6);
 
-    // Eight live done workers on active parent #1474 with plan limit 5: busy is 0, live is 8 -> card chip and SeatMeter both show full.
+    // Eight live done workers on active parent #1474 with plan limit 5: busy is 0, live is 8 (< 16) -> card chip and SeatMeter are not full.
     const eightDoneSeats = {
       ...SEATS,
-      seats: Array.from({ length: 8 }, (_, idx) => mkSeat(`t${idx + 1}`, 'worker', 'done', '1474')),
+      seats: Array.from({ length: ISSUE_FLOW_WORKER_LIMIT }, (_, idx) => mkSeat(`t${idx + 1}`, 'worker', 'done', '1474')),
     };
     const eightRoom = officeRoom(eightDoneSeats, { board: planned, attention: evaluateBoardAttention(planned) });
     expect(eightRoom.busy_workers).toBe(0);
-    expect(eightRoom.live_workers).toBe(8);
+    expect(eightRoom.live_workers).toBe(ISSUE_FLOW_WORKER_LIMIT);
 
     officeAt();
     const one = fiveRegistered([HARNESS_ID]);
@@ -1335,6 +1335,32 @@ describe('board office (#1755)', () => {
       initialRepositories: one, readRepositories: async () => one,
       readBoardParents: async () => ({ state: 'ok', list: PARENTS }),
       readBoardSeats: async () => ({ state: 'ok', seats: eightDoneSeats }),
+      readBoard: async () => ({ state: 'ok', board: planned }),
+    })} />);
+    await settle();
+    const openOffice = rows(`[data-office-card="room"][data-repository="${HARNESS_ID}"]`)[0]!;
+    expect(Array.from(openOffice.querySelectorAll<HTMLElement>('[data-office-chip]')).map(chip => [chip.textContent, chip.getAttribute('data-tone')])).toEqual([['0/5', 'subtle']]);
+    await act(async () => openOffice.click());
+    await settle();
+    const openMeter = document.querySelector('[data-seat-meter]')!;
+    expect(openMeter.getAttribute('data-seat-meter')).toBe('0/5');
+    expect(openMeter.hasAttribute('data-full')).toBe(false);
+    await act(async () => root?.unmount());
+
+    // Sixteen live done workers on active parent #1474 with plan limit 5: busy is 0, live is 16 -> card chip and SeatMeter both show full.
+    const sixteenDoneSeats = {
+      ...SEATS,
+      seats: Array.from({ length: ISSUE_FLOW_LIVE_WORKER_LIMIT }, (_, idx) => mkSeat(`t${idx + 1}`, 'worker', 'done', '1474')),
+    };
+    const sixteenRoom = officeRoom(sixteenDoneSeats, { board: planned, attention: evaluateBoardAttention(planned) });
+    expect(sixteenRoom.busy_workers).toBe(0);
+    expect(sixteenRoom.live_workers).toBe(ISSUE_FLOW_LIVE_WORKER_LIMIT);
+
+    officeAt();
+    await mount(<OperatorApp {...props(busy(), {
+      initialRepositories: one, readRepositories: async () => one,
+      readBoardParents: async () => ({ state: 'ok', list: PARENTS }),
+      readBoardSeats: async () => ({ state: 'ok', seats: sixteenDoneSeats }),
       readBoard: async () => ({ state: 'ok', board: planned }),
     })} />);
     await settle();

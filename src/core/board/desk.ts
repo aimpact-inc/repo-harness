@@ -13,6 +13,8 @@ export type BoardSeatTerminal = Extract<BoardTerminalV1, { readonly seat_status:
 
 /** The seat limit without a plan: at most 8 active writer seats (`orchestrator.md`, seat limits). */
 export const ISSUE_FLOW_WORKER_LIMIT = 8;
+/** Total live worker seats per parent: twice the busy target so waiting (`done`/`idle`) workers can coexist up to 16. */
+export const ISSUE_FLOW_LIVE_WORKER_LIMIT = ISSUE_FLOW_WORKER_LIMIT * 2;
 const STAGE_SEATS: readonly string[] = ['orchestrator', 'advisor'];
 
 /** The desk states in legend order; `unknown` is a seat with no issue and no pull request. `deskState` holds the rule order. */

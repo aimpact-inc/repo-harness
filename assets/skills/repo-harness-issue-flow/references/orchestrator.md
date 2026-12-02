@@ -368,18 +368,19 @@ module is in the title so that a list view shows the write scopes.
 - Run `git fetch` in the main checkout before `rh worktrees start`. The
   helper bases the worktree on the upstream of the base branch and does not
   fetch.
-- Keep at most 8 live worker seats per parent under one coordinator
-  (`ISSUE_FLOW_WORKER_LIMIT = 8`). `rh board dispatch` tracks two counts on
-  the parent's live worker terminals: **busy** workers (every `hc` status
-  except `done` and `idle`; missing or unknown status counts as busy)
+- Keep at most 8 busy worker seats (`ISSUE_FLOW_WORKER_LIMIT = 8`) and 16
+  live worker seats (`ISSUE_FLOW_LIVE_WORKER_LIMIT = 16`, twice the busy
+  limit) per parent under one coordinator. `rh board dispatch` tracks two
+  counts on the parent's live worker terminals: **busy** workers (every `hc`
+  status except `done` and `idle`; missing or unknown status counts as busy)
   compared with `seat_limits.worker` (default 5; with auto-pilot on for the
   same repository, `target_parallel_workers` up to 8; an explicit
   `max_parallel_writers` still wins), and **live** workers (all live worker
-  terminals of the parent) compared with 8. A worker that only waits for CI
+  terminals of the parent) compared with 16. A worker that only waits for CI
   or review (`done` or `idle`) uses no busy slot, while each new dispatch
   adds one to both counts and either limit gives `over_limit`. Each active
-  worker adds notices to your queue (§8.1), and more than 8 makes the owner
-  wait.
+  worker adds notices to your queue (§8.1), and more than 8 busy seats or 16
+  live seats makes the owner wait.
 - Default model preference: no role is bound to one vendor. At dispatch,
   prefer the deepest available model for architecture and contract issues,
   and the execution model for bounded single-module issues. With one model
@@ -387,7 +388,7 @@ module is in the title so that a list view shows the write scopes.
 - After each merge, `DONE`, closeout and `advisor-plan`, dispatch each
   approved, ready unit without a file conflict until the limit. The target
   is about 5 busy writer seats (and 5 CI runs), with auto-pilot on or off
-  (within the 8 live-worker cap). `tight` is no reason to wait. For an
+  (within the 16 live-worker cap). `tight` is no reason to wait. For an
   exhausted account, use the seat that the route names. If nothing can
   start, log one line with the reason for each blocked unit. Never create
   issues to fill seats. Non-I1/I2/deployment standalone issues auto-intake

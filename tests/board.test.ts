@@ -10,7 +10,7 @@ import { sleepUntilHcEventOrDeadline } from '../src/effects/board/attention-wind
 import { childPidsDigest } from '../src/effects/board/collect-seat-observations';
 import { recordSeatSession } from '../src/effects/board/seat-reset-store';
 import { ADVISOR_TIMER_START_COMMAND, advisorTimerDoctorCheck } from '../src/effects/board/advisor-timer';
-import { isBusyWorkerStatus, parentWorkerCounts } from '../src/core/board/desk';
+import { busyRepositoryWorkerCount, isBusyWorkerStatus, parentWorkerCounts } from '../src/core/board/desk';
 import { BOARD_PROTOCOL, decodeBoard, seatTerminal, type BoardHostPortsV1, type BoardItemV1, type BoardPullRequestV1, type BoardSeatTerminalReadV1, type BoardTerminalV1, type BoardV1 } from '../src/core/board/board';
 import { BOARD_REAP_KIND, evaluateReapSeat, formatBoardReapText, type BoardReapSeatInputV1 } from '../src/core/board/reap';
 import { runBoardReap } from '../src/effects/board/reap';
@@ -4216,6 +4216,17 @@ test('board-advisor-timer doctor check asks hc first, avoids GitHub calls when i
     { state: 'finished', seat: 'worker', status: 'working', parent: '100' },
   ], '100')).toEqual({ busy: 2, live: 4 });
   expect(parentWorkerCounts([{ state: 'live', seat: 'worker', status: 'working', parent: '100' }], null)).toEqual({ busy: 0, live: 0 });
+  const repoSeat = (seat: string, status: string | null, state: 'live' | 'finished' = 'live'): BoardSeatTerminalReadV1 => ({
+    address: 't1', name: null, agent: 'claude-code', state, status, status_kind: null, status_msg: null, status_ms: null,
+    turn: 1, cwd: null, foreground_cwd: null, where: null, agent_pid: null, labels: { seat },
+  });
+  expect(busyRepositoryWorkerCount([
+    repoSeat('worker', 'working'),
+    repoSeat('worker-opus', 'done'),
+    repoSeat('worker-deep', 'idle'),
+    repoSeat('gatekeeper', 'working'),
+    repoSeat('worker-light', 'working', 'finished'),
+  ])).toBe(1);
 });
 
 // #2492: a seat started with no parent label belongs to the board whose items hold its issue label or whose pull

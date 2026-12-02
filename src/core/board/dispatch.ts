@@ -1,4 +1,4 @@
-import { ISSUE_FLOW_WORKER_LIMIT, parentWorkerCounts } from './desk';
+import { ISSUE_FLOW_LIVE_WORKER_LIMIT, parentWorkerCounts } from './desk';
 import { readParkedItem } from './merge';
 import { PlanBlockError, decodePlanBlock, planOrderUnits, type PlanBlockV3 } from './plan-block';
 import { tierOf } from './review-rules';
@@ -259,8 +259,8 @@ export function planDispatch(input: DispatchInputV1): DispatchPlanV1 {
       skipAll({ reason: 'over_limit', detail: `${busy} of ${plan.seat_limits.worker} busy worker seats run (plan limit)` });
       continue;
     }
-    if (live >= ISSUE_FLOW_WORKER_LIMIT) {
-      skipAll({ reason: 'over_limit', detail: `${live} of ${ISSUE_FLOW_WORKER_LIMIT} live worker seats run (ISSUE_FLOW_WORKER_LIMIT)` });
+    if (live >= ISSUE_FLOW_LIVE_WORKER_LIMIT) {
+      skipAll({ reason: 'over_limit', detail: `${live} of ${ISSUE_FLOW_LIVE_WORKER_LIMIT} live worker seats run (ISSUE_FLOW_LIVE_WORKER_LIMIT)` });
       continue;
     }
     busy += 1;
