@@ -73,10 +73,15 @@ describe('each kind renders one comment that its own parser reads back with the 
     expect(() => checkPostBody(post, body.replace(`Subject: ${SHA}`, `Subject: ${'b'.repeat(40)}`)))
       .toThrow(/the release reads back with another value/);
     const park = renderPostBody(decodePostFields('hold', { park: 'high_security_uncertain', reason: 'confirm I1' }));
-    expect(isAutopilotParkReleased(page([
+    const stop = renderPostBody(decodePostFields('hold', { reason: 'independent stop' }));
+    const parkThread = page([
       { url: PLAN_URL, body: park, created_at: '2026-11-16T09:00:00Z' },
       { url: DECISION, body, created_at: '2026-11-16T10:00:00Z' },
-    ]), 'high_security_uncertain', SHA)).toBe(true);
+    ]);
+    expect(isAutopilotParkReleased(parkThread, 'high_security_uncertain', SHA)).toBe(true);
+    expect(readMergeHold(parkThread, false, SHA)).toEqual({ status: 'none' });
+    expect(readMergeHold(parkThread, true, SHA).status).toBe('held');
+    expect(readMergeHold(page([{ url: PLAN_URL, body: stop, created_at: '2026-11-16T09:00:00Z' }, { url: DECISION, body, created_at: '2026-11-16T10:00:00Z' }]), false, SHA).status).toBe('held');
   });
 
   test('disposition: the parser returns the record, subject and findings of the fields', () => {

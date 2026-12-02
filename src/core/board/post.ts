@@ -258,15 +258,18 @@ export function checkPostBody(post: BoardPostFieldsV1, body: string): void {
       if (parsed === null || parsed.reason !== post.fields.reason
         || parsed.category !== (post.fields.category ?? null)
         || parsed.subject !== (post.fields.subject?.toLowerCase() ?? null)) return disagree('the release');
-      // The release ends a hold that it is strictly newer than; the parser is the judge of the two comment times.
-      const priorHold = post.fields.category != null
-        ? renderMergeHoldComment({ issues: null, park: post.fields.category, reason: 'earlier' })
-        : 'repo-harness merge hold\nReason: earlier';
-      const thread = page([posted(priorHold, '2026-01-01T00:00:00Z'), posted(body, '2026-01-02T00:00:00Z')]);
-      const released = readMergeHold(thread, true);
+      if (post.fields.category != null && post.fields.subject != null) {
+        const priorPark = renderMergeHoldComment({ issues: null, park: post.fields.category, reason: 'earlier' });
+        const parkThread = page([posted(priorPark, '2026-01-01T00:00:00Z'), posted(body, '2026-01-02T00:00:00Z')]);
+        if (readMergeHold(parkThread, false, post.fields.subject).status !== 'none'
+          || !isAutopilotParkReleased(parkThread, post.fields.category, post.fields.subject)) return disagree('the park release');
+        const stopThread = page([posted('repo-harness merge hold\nReason: stop', '2026-01-01T00:00:00Z'), posted(body, '2026-01-02T00:00:00Z')]);
+        if (readMergeHold(stopThread, false, post.fields.subject).status !== 'held') return disagree('the park release');
+        return;
+      }
+      // A plain release ends every older hold on the same thread that it is strictly newer than.
+      const released = readMergeHold(page([posted('repo-harness merge hold\nReason: earlier', '2026-01-01T00:00:00Z'), posted(body, '2026-01-02T00:00:00Z')]), true);
       if (released.status !== 'none') return disagree('the release');
-      if (post.fields.category != null && post.fields.subject != null
-        && !isAutopilotParkReleased(thread, post.fields.category, post.fields.subject)) return disagree('the park release');
       return;
     }
     case 'disposition': {

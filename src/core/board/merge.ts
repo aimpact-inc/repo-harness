@@ -128,35 +128,59 @@ function activeMergeHolds(page: BoardCommentPageV1, released: string | undefined
   return protocolComments(page, MERGE_HOLD_HEADER).filter(record => released === undefined || record.created_at >= released);
 }
 
+const hasBoundReleaseField = (body: string): boolean => body.replace(/\r\n/gu, '\n').split('\n').slice(1)
+  .some(line => line.startsWith('Category:') || line.startsWith('Subject:'));
+
+const newestPlainReleaseTime = (page: BoardCommentPageV1): string | undefined =>
+  newestProtocolComment(page, MERGE_HOLD_RELEASED_HEADER, comment => !hasBoundReleaseField(comment.body))?.created_at;
+
+function boundParkReleaseTimes(page: BoardCommentPageV1, headSha: string | null): ReadonlyMap<AutopilotParkCategory, number> {
+  const times = new Map<AutopilotParkCategory, number>();
+  if (page.truncated || headSha === null) return times;
+  for (const record of protocolComments(page, MERGE_HOLD_RELEASED_HEADER)) {
+    const parsed = parseMergeHoldRelease(record.body);
+    if (parsed === null || parsed.category === null || parsed.subject !== headSha) continue;
+    const sec = commentSecond(record.created_at);
+    if (sec === null) continue;
+    const prior = times.get(parsed.category);
+    if (prior === undefined || sec > prior) times.set(parsed.category, sec);
+  }
+  return times;
+}
+
 /** A visible active hold needs the older page to rule out another hold on the same thread. */
 export function mergeHoldNeedsFullThread(page: BoardCommentPageV1): boolean {
   if (!page.truncated) return false;
-  const released = newestProtocolComment(page, MERGE_HOLD_RELEASED_HEADER)?.created_at;
-  return activeMergeHolds(page, released).length > 0;
+  return activeMergeHolds(page, newestPlainReleaseTime(page)).length > 0;
 }
 
 /**
- * Every hold of one thread stays in force until a strictly newer release on
- * that thread. A release with the same time as a hold does not end it, so an
- * unknown order fails closed. On a truncated read, every omitted comment is
- * at or before the oldest comment read, so only a release strictly after
- * that boundary ends the omitted holds. `scoped` reads the `Issues:` line
- * (the parent).
+ * Every hold of one thread stays in force until a strictly newer plain release on
+ * that thread. A bound release (`Category:` + `Subject:`) applies only to a matching
+ * park on a complete PR thread at the current `headSha` (never an ordinary stop,
+ * another park category, an issue/parent hold, or a truncated thread). `scoped`
+ * reads the `Issues:` line (the parent).
  */
-export function readMergeHold(page: BoardCommentPageV1, scoped: boolean): BoardMergeHoldV1 {
-  const released = newestProtocolComment(page, MERGE_HOLD_RELEASED_HEADER)?.created_at;
+export function readMergeHold(page: BoardCommentPageV1, scoped: boolean, headSha?: string | null): BoardMergeHoldV1 {
+  const released = newestPlainReleaseTime(page);
   const boundary = page.comments.map(comment => comment.created_at).sort()[0];
   if (page.truncated && (released === undefined || boundary === undefined || released <= boundary)) return { status: 'unknown', reason: 'comments_truncated' };
+  const boundTimes = scoped ? new Map<AutopilotParkCategory, number>() : boundParkReleaseTimes(page, normalizeFullSha(headSha ?? null));
   const holds = activeMergeHolds(page, released)
-    .map((record) => {
+    .flatMap((record) => {
       const line = record.body.replace(/\r\n/gu, '\n').split('\n').find(entry => entry.startsWith('Issues: '));
       const issues = !scoped || line === undefined ? [] : [...line.matchAll(/#([1-9][0-9]*)/gu)].map(match => Number(match[1]));
       const park = line === undefined ? parseParkFields(record.body) : undefined;
-      return Object.freeze({
+      if (park !== undefined) {
+        const boundSec = boundTimes.get(park.category);
+        const holdSec = commentSecond(record.created_at);
+        if (boundSec !== undefined && holdSec !== null && boundSec > holdSec) return [];
+      }
+      return [Object.freeze({
         comment_url: record.url,
         issues: issues.length === 0 ? null : Object.freeze(issues),
         ...(park === undefined ? {} : { park }),
-      });
+      })];
     });
   return holds.length === 0 ? { status: 'none' } : { status: 'held', holds: Object.freeze(holds) };
 }
