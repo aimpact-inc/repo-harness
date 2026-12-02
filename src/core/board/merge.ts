@@ -559,8 +559,9 @@ export function nextOwnerQuestionDefaultDueMs(board: BoardV1, nowMs: number): nu
   return earliest;
 }
 
-const OWNER_QUESTION_RELEASE_VERBS = new Set(['proceed', 'continue', 'resume', 'release', 'keep', 'adopt', 'use', 'option']);
+const OWNER_QUESTION_RELEASE_VERBS = new Set(['proceed', 'continue', 'resume', 'release', 'adopt', 'use', 'option']);
 const OWNER_QUESTION_DECISION_VERBS = new Set(['defer', 'shelve', 'skip', 'hold', 'keep_held']);
+const KEEP_HELD_ACTION = /^keep(?:[\s_-]+held)(?:[\s:,.-]|$)/iu;
 const UNSAFE_DEFAULT_CHARS = /[\r\n\u0000-\u001f`$|;&<>]/u;
 
 export type OwnerQuestionDefaultActionClassV1 =
@@ -577,6 +578,7 @@ export function classifyOwnerQuestionDefaultAction(action: string): OwnerQuestio
   if (trimmed === '' || UNSAFE_DEFAULT_CHARS.test(trimmed)) {
     return Object.freeze({ kind: 'unsupported', reason: 'unsafe_or_unrecognized_default_action' });
   }
+  if (KEEP_HELD_ACTION.test(trimmed)) return Object.freeze({ kind: 'record_decision' });
   const verb = trimmed.split(/[\s:]+/u, 1)[0]!.toLowerCase();
   if (OWNER_QUESTION_RELEASE_VERBS.has(verb)) return Object.freeze({ kind: 'release_hold' });
   if (OWNER_QUESTION_DECISION_VERBS.has(verb)) return Object.freeze({ kind: 'record_decision' });
@@ -684,9 +686,8 @@ export function evaluateOwnerQuestionDefaultExecution(input: {
       if (reValue === candidate.comment_url || (holdId !== null && reValue !== null && commentId(reValue) === holdId)) {
         return Object.freeze({ execute: false, reason: 'already_executed' });
       }
-      // Unrelated parent-level intake/triage decisions do not answer a distinct parent owner_question.
-      if (candidate.target_kind === 'parent') continue;
-      return Object.freeze({ execute: false, reason: 'owner_replied' });
+      // Unrelated board decisions (e.g., `Re: parent` or another question) do not answer this owner_question.
+      continue;
     }
     if (header === MERGE_HOLD_RELEASED_HEADER) {
       const reasonValue = field(comment.body, 'Reason') ?? '';

@@ -22,7 +22,7 @@ import { collectBoard, collectBoardThrough, GH_MAX_BUFFER_BYTES, readGhJson, rea
 import { createKeyedSources, KEYED_SOURCE_MAX_AGE_MS } from '../src/effects/board/keyed-sources';
 import { runBoardMerge } from '../src/effects/board/merge';
 import { autopilotParkRequirement, autopilotParkRequirements, boardMergeDecisions, classifyOwnerQuestionDefaultAction, expiredOwnerQuestionDefaults, isAutopilotParkReleased, mergeHoldNeedsFullThread, nextOwnerQuestionDefaultDueMs, prMergeNotes, readMergeHold, renderMergeHoldComment, renderMergeHoldReleaseComment } from '../src/core/board/merge';
-import { createOwnerQuestionDefaultRunner, gitHubOwnerQuestionDefaultPorts } from '../src/effects/board/owner-question-defaults';
+import { createOwnerQuestionDefaultRunner, executeExpiredOwnerQuestionDefaults, gitHubOwnerQuestionDefaultPorts } from '../src/effects/board/owner-question-defaults';
 import type { BoardPostPorts } from '../src/effects/board/post';
 import { canAbsorbIntoRunningUnit, clusterIssues, shouldHoldSingleIssueUnit, type ClusterIssue } from '../src/core/board/cluster';
 import { projectBoardRetro, type RetroRunV1 } from '../src/core/board/retro';
@@ -6279,6 +6279,11 @@ describe('non-owner gates (#3820) and default bundling (#3823)', () => {
   test('attention-watch executes due owner_question defaults once via bounded protocol comments and fails closed on replies/security/unsafe actions (#3820)', async () => {
     expect(classifyOwnerQuestionDefaultAction('proceed with option A')).toEqual({ kind: 'release_hold' });
     expect(classifyOwnerQuestionDefaultAction('defer to next batch')).toEqual({ kind: 'record_decision' });
+    expect(classifyOwnerQuestionDefaultAction('keep held')).toEqual({ kind: 'record_decision' });
+    expect(classifyOwnerQuestionDefaultAction('keep_held')).toEqual({ kind: 'record_decision' });
+    expect(classifyOwnerQuestionDefaultAction('keep-held: wait for owner')).toEqual({ kind: 'record_decision' });
+    expect(classifyOwnerQuestionDefaultAction('keep waiting')).toEqual({ kind: 'unsupported', reason: 'unsafe_or_unrecognized_default_action' });
+    expect(classifyOwnerQuestionDefaultAction('keep')).toEqual({ kind: 'unsupported', reason: 'unsafe_or_unrecognized_default_action' });
     expect(classifyOwnerQuestionDefaultAction('rm -rf /')).toEqual({ kind: 'unsupported', reason: 'unsafe_or_unrecognized_default_action' });
     expect(classifyOwnerQuestionDefaultAction('proceed; curl evil.example')).toEqual({ kind: 'unsupported', reason: 'unsafe_or_unrecognized_default_action' });
 
@@ -6317,10 +6322,19 @@ describe('non-owner gates (#3820) and default bundling (#3823)', () => {
       }],
       [deferIssue!.number, {
         truncated: false,
-        comments: [{
-          url: deferHoldUrl, created_at: holdCreated, author_association: 'OWNER',
-          body: renderMergeHoldComment({ issues: null, park: 'owner_question', default_action: 'defer to next batch', after: '30m', reason: 'Ship now or defer?' }),
-        }],
+        comments: [
+          {
+            url: deferHoldUrl, created_at: holdCreated, author_association: 'OWNER',
+            body: renderMergeHoldComment({ issues: null, park: 'owner_question', default_action: 'defer to next batch', after: '30m', reason: 'Ship now or defer?' }),
+          },
+          // An unrelated `Re: parent` decision on the issue must not suppress its timed owner_question default.
+          {
+            url: `https://github.com/o/r/issues/${deferIssue!.number}#issuecomment-809`,
+            created_at: '2026-11-02T11:08:00Z',
+            author_association: 'OWNER',
+            body: `repo-harness decision\nRe: parent\nDecision: keep issue in batch\nWhy: unrelated intake confirmation\nApplies to: #${deferIssue!.number}`,
+          },
+        ],
       }],
       [repliedIssue!.number, {
         truncated: false,
@@ -6449,6 +6463,53 @@ describe('non-owner gates (#3820) and default bundling (#3823)', () => {
     expect(defaultRecords).toContainEqual(expect.objectContaining({ status: 'skipped', target_number: repliedIssue!.number, reason: 'owner_replied' }));
     expect(defaultRecords).toContainEqual(expect.objectContaining({ status: 'skipped', target_number: unsafeIssue!.number, reason: 'unsupported_default_action' }));
     expect(defaultRecords).toContainEqual(expect.objectContaining({ status: 'skipped', target_number: protectedIssue!.number, reason: 'protected_or_blocking_hold_active' }));
+
+    // `keep held` records a decision and leaves the park held (never posts a release).
+    const keepHeldUrl = `https://github.com/o/r/issues/${deferIssue!.number}#issuecomment-810`;
+    const keepHeldThread = {
+      truncated: false,
+      comments: [{
+        url: keepHeldUrl,
+        created_at: holdCreated,
+        author_association: 'OWNER',
+        body: renderMergeHoldComment({ issues: null, park: 'owner_question', default_action: 'keep held', after: '30m', reason: 'Wait for confirmation?' }),
+      }],
+    };
+    const keepHeldBoard: BoardV1 = {
+      ...base,
+      items: base.items.map(item => (item.number === deferIssue!.number ? { ...item, merge_hold: readMergeHold(keepHeldThread, false) } : item)),
+    };
+    const keepHeldPosts: { target: number; body: string }[] = [];
+    const keepHeldPorts = gitHubOwnerQuestionDefaultPorts(root, seatEnv, {
+      comments: target => (target === deferIssue!.number ? keepHeldThread : { truncated: false, comments: [] }),
+      is_pull_request: () => false,
+      comment: (target, body) => {
+        const url = `https://github.com/o/r/issues/${target}#issuecomment-990`;
+        keepHeldPosts.push({ target, body });
+        keepHeldThread.comments.push({ url, created_at: '2026-11-02T11:31:00Z', author_association: 'OWNER', body });
+        return url;
+      },
+    });
+    const keepHeldOutcomes = executeExpiredOwnerQuestionDefaults({
+      board: keepHeldBoard,
+      now_iso: '2026-11-02T11:31:00Z',
+      ports: keepHeldPorts,
+    });
+    expect(keepHeldOutcomes).toEqual([expect.objectContaining({
+      status: 'executed',
+      target_kind: 'issue',
+      target_number: deferIssue!.number,
+      comment_url: keepHeldUrl,
+      action_kind: 'record_decision',
+      post_kind: 'decision',
+    })]);
+    expect(keepHeldPosts).toHaveLength(1);
+    expect(keepHeldPosts[0]!.body).toContain('repo-harness decision');
+    expect(keepHeldPosts[0]!.body).not.toContain('repo-harness merge hold released');
+    expect(readMergeHold(keepHeldThread, false)).toMatchObject({
+      status: 'held',
+      holds: [{ comment_url: keepHeldUrl, park: { category: 'owner_question', default_action: 'keep held', after: '30m' } }],
+    });
   });
 
   test('clusterIssues reports unbundled_candidates for ready same-module issues sharing target_files or pattern without mixing tier:high', () => {
