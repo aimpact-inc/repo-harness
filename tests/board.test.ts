@@ -1056,6 +1056,33 @@ test('round 1 planned PR waits for a park reached through an external blocker', 
   expect(result.decisions.find(entry => entry.pr === 1491)).toMatchObject({ reason: 'merge_order', detail: expect.stringContaining('Other/project#1501') });
 });
 
+test('an external blocker with a regular hold and a park keeps the earlier unit in merge order', () => {
+  const repository = { nameWithOwner: 'Ancienttwo/repo-harness' };
+  const edge = { number: 1500, state: 'OPEN', repository };
+  const input = replayInput(mergeReplay({
+    order: [1479, 1475],
+    parent: data => { issueNode(data, 1479).blockedBy.nodes.push(edge); },
+    pulls: secondPass,
+  }, AUTOPILOT_ON));
+  const gh_runner: BoardCollectInput['gh_runner'] = args => {
+    if (!args.some(arg => arg.startsWith('query=query ExternalBlocker'))) return input.gh_runner!(args);
+    expect(args).toContain('number=1500');
+    const issue = {
+      ...edge,
+      comments: { pageInfo: { hasPreviousPage: false }, nodes: [
+        comment(renderMergeHoldComment({ issues: null, reason: 'Wait for a decision' }), '2026-11-02T20:59:00Z'),
+        comment(PARK, '2026-11-02T21:00:00Z'),
+      ] },
+      blockedBy: { pageInfo: { hasNextPage: false }, nodes: [] },
+    };
+    return { status: 0, stdout: JSON.stringify({ data: { repository: { issue } } }) };
+  };
+  const result = runBoardMerge({ ...input, gh_runner, pr: 1491, dry_run: true });
+  expect(result.decisions.find(entry => entry.pr === 1491)).toMatchObject({
+    eligible: false, reason: 'merge_order', detail: 'earlier in merge_order and not closed: #1479',
+  });
+});
+
 test('round 1 completes truncated holds for both merge order and attention', () => {
   const at = '2026-11-02T21:00:00Z';
   const park = comment(PARK, at);

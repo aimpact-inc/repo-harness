@@ -101,24 +101,36 @@ export function mergeOrderRefusal(
     const blockers = board.autopilot === undefined ? null : deps.reachableOpenBlockers(board.repository, blockerSeeds, lookup);
     const parkOnly = new Map<string, boolean>();
     const waitsOnlyOnPark = (ref: BoardBlockerRefV1): boolean => {
-      const key = deps.blockerKey(ref);
-      const known = parkOnly.get(key);
-      if (known !== undefined) return known;
-      // A path that revisits an unparked issue never reaches a park on that path.
-      parkOnly.set(key, false);
-      const item = local(ref);
-      const observed = external.get(key);
-      const node = item ?? observed;
-      if (node?.state !== 'open') return false;
-      const hold = item === undefined ? undefined : issueHoldState(board, item, deps.planRefusal);
-      if (hold === 'held') return false;
-      const parked = item === undefined ? observed?.parked === true : hold === 'parked';
-      const next = node.blocked_by.filter(edge => edge.state === 'open')
-        .map(edge => ({ repository: edge.repository ?? ref.repository, number: edge.number }))
-        .filter(blocker => lookup(blocker)?.state !== 'closed');
-      const waits = parked || (next.length > 0 && next.every(waitsOnlyOnPark));
-      parkOnly.set(key, waits);
-      return waits;
+      const pending: { ref: BoardBlockerRefV1; childrenChecked: boolean }[] = [{ ref, childrenChecked: false }];
+      while (pending.length > 0) {
+        const { ref, childrenChecked } = pending.pop()!;
+        const key = deps.blockerKey(ref);
+        if (childrenChecked) {
+          parkOnly.set(key, true);
+          continue;
+        }
+        const known = parkOnly.get(key);
+        if (known === true) continue;
+        if (known === false) return false;
+        // Revisiting an unfinished path means it has a cycle without an intervening park.
+        parkOnly.set(key, false);
+        const item = local(ref);
+        // External blocker records show a park but do not show regular holds.
+        if (item?.state !== 'open') return false;
+        const hold = issueHoldState(board, item, deps.planRefusal);
+        if (hold === 'held') return false;
+        if (hold === 'parked') {
+          parkOnly.set(key, true);
+          continue;
+        }
+        const next = item.blocked_by.filter(edge => edge.state === 'open')
+          .map(edge => ({ repository: edge.repository ?? ref.repository, number: edge.number }))
+          .filter(blocker => lookup(blocker)?.state !== 'closed');
+        if (next.length === 0) return false;
+        pending.push({ ref, childrenChecked: true });
+        for (const blocker of next) pending.push({ ref: blocker, childrenChecked: false });
+      }
+      return true;
     };
     const earlier = units.slice(0, prUnit).flatMap(unit => {
       const pending = unit.filter(number => onBoard.get(number)?.state !== 'closed');
