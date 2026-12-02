@@ -12,16 +12,20 @@ import * as os from 'os';
 import { fileURLToPath } from 'url';
 import { execFileSync, execSync, spawnSync } from 'child_process';
 import {
+  checkAdvisorTimerLogStall,
   checkAgyHost,
   checkRetiredPiExtension,
   checkSkillProjection,
   clearRegisteredChecks,
+  decorateAdvisorTimerDoctorCheck,
   formatDoctor,
   notifyRelayDoctorCheck,
   registerCheck,
   runDoctor,
   type CheckStatus,
+  type DoctorPorts,
 } from '../../src/cli/commands/doctor';
+import { advisorTimerLogPath, appendAdvisorTimerLog } from '../../src/effects/board/advisor-timer';
 import { compareVersions, readLatestPackageVersion } from '../../src/cli/commands/package-version';
 import { writeShellExecutableFixture } from '../helpers/repo-fixture';
 import { writeFakeHc } from '../helpers/fake-hc';
@@ -1452,4 +1456,88 @@ test('pi-retired-extension warns with a runnable mv -n only for a loaded extensi
   expect(fs.readFileSync(archive, 'utf8')).toBe(content);
   expect(checkRetiredPiExtension(env, now).status).toBe('ok');
 }));
+
+describe('board-advisor-timer consecutive skip detection', () => {
+  const REPO_ID = 90421;
+  const writeEntries = (
+    env: NodeJS.ProcessEnv,
+    entries: readonly { outcome: 'sent' | 'skipped' | 'send_failed'; reason: string | null }[],
+  ) => {
+    const logPath = advisorTimerLogPath(REPO_ID, env);
+    for (const [index, entry] of entries.entries()) {
+      appendAdvisorTimerLog(logPath, {
+        at: `2026-12-02T10:${String(index).padStart(2, '0')}:00.000Z`,
+        repository_id: REPO_ID,
+        outcome: entry.outcome,
+        terminal: 't7',
+        reason: entry.reason,
+        detail: entry.reason,
+      });
+    }
+  };
+
+  test('warns only when the latest 2+ consecutive logged cycles skipped for advisor_in_reset, advisor_busy, or advisor_status_unknown', () => withTempHome('repo-harness-doctor', home => {
+    const rhHome = path.join(home, '.repo-harness');
+    const env = { ...process.env, REPO_HARNESS_HOME: rhHome };
+    const liveOk = { id: 'board-advisor-timer', describe: 'Board advisor timer', status: 'ok' as const, detail: `The advisor timer of repository ${REPO_ID} is live (t9).` };
+
+    // Missing log or single trailing skip keeps ok.
+    expect(checkAdvisorTimerLogStall(REPO_ID, env)).toBeNull();
+    expect(decorateAdvisorTimerDoctorCheck(liveOk, env).status).toBe('ok');
+
+    writeEntries(env, [{ outcome: 'skipped', reason: 'advisor_in_reset' }]);
+    expect(checkAdvisorTimerLogStall(REPO_ID, env)).toBeNull();
+    expect(decorateAdvisorTimerDoctorCheck(liveOk, env).status).toBe('ok');
+
+    // A non-stall entry (`sent`) breaks an earlier streak, leaving ok while trailing skips < 2.
+    writeEntries(env, [
+      { outcome: 'skipped', reason: 'advisor_busy' },
+      { outcome: 'sent', reason: 'autopilot_tick' },
+      { outcome: 'skipped', reason: 'advisor_status_unknown' },
+    ]);
+    expect(checkAdvisorTimerLogStall(REPO_ID, env)).toBeNull();
+    expect(decorateAdvisorTimerDoctorCheck(liveOk, env).status).toBe('ok');
+
+    // Extending the trailing streak across distinct stall reasons crosses the >= 2 threshold.
+    writeEntries(env, [{ outcome: 'skipped', reason: 'advisor_in_reset' }]);
+    expect(checkAdvisorTimerLogStall(REPO_ID, env)).toMatchObject({
+      consecutiveSkips: 2,
+      reasons: ['advisor_status_unknown', 'advisor_in_reset'],
+    });
+    expect(decorateAdvisorTimerDoctorCheck(liveOk, env)).toMatchObject({
+      status: 'warn',
+      detail: expect.stringContaining('Latest 2 consecutive cycles skipped (advisor_status_unknown, advisor_in_reset)'),
+    });
+
+    // Already non-ok timer results stay unchanged even if trailing skips exist.
+    const alreadyStopped = { id: 'board-advisor-timer', describe: 'Board advisor timer', status: 'warn' as const, detail: 'The advisor timer is not live (advisor_timer_stopped).' };
+    expect(decorateAdvisorTimerDoctorCheck(alreadyStopped, env)).toEqual(alreadyStopped);
+  }));
+
+  test('runDoctor integrates advisor-timer stall warnings when the live timer log records 2+ skips', () => withTempHome('repo-harness-doctor', home => {
+    const rhHome = path.join(home, '.repo-harness');
+    const env = { ...process.env, REPO_HARNESS_HOME: rhHome };
+    writeEntries(env, [
+      { outcome: 'skipped', reason: 'advisor_busy' },
+      { outcome: 'skipped', reason: 'advisor_in_reset' },
+    ]);
+    const ports: DoctorPorts = {
+      attentionWatchCheck: () => ({ id: 'board-attention-watcher', describe: 'Board attention watcher', status: 'na', detail: 'No watcher.' }),
+      advisorTimerCheck: () => ({ id: 'board-advisor-timer', describe: 'Board advisor timer', status: 'ok', detail: `The advisor timer of repository ${REPO_ID} is live (t9).` }),
+    };
+    const prev = process.env.REPO_HARNESS_HOME;
+    process.env.REPO_HARNESS_HOME = rhHome;
+    try {
+      const report = runDoctor(ports, home, 'codex');
+      const timerCheck = report.checks.find(check => check.id === 'board-advisor-timer');
+      expect(timerCheck).toMatchObject({
+        status: 'warn',
+        detail: expect.stringContaining('Latest 2 consecutive cycles skipped (advisor_busy, advisor_in_reset)'),
+      });
+    } finally {
+      if (prev === undefined) delete process.env.REPO_HARNESS_HOME;
+      else process.env.REPO_HARNESS_HOME = prev;
+    }
+  }), DOCTOR_CHECK_TIMEOUT_MS);
+});
 

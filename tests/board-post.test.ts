@@ -8,10 +8,24 @@ import {
 } from '../src/core/board/post';
 import { decodePlanBlock, PLAN_COMMENT_HEADER } from '../src/core/board/plan-block';
 import { isAutopilotParkReleased, MERGE_HOLD_HEADER, MERGE_HOLD_RELEASED_HEADER, parseMergeHoldRelease, readMergeHold } from '../src/core/board/merge';
-import { ACCEPTANCE_DISPOSITION_HEADER, BOUNDARY_QUESTION_HEADER, openQuestions, parseAcceptanceDisposition, type BoardCommentPageV1 } from '../src/core/board/source';
+import {
+  ACCEPTANCE_DISPOSITION_HEADER,
+  ADVISOR_PLAN_HEADER,
+  BOUNDARY_QUESTION_HEADER,
+  DECISION_HEADER,
+  openQuestions,
+  parseAcceptanceDisposition,
+  parseAdvisorPlanComment,
+  parseDecisionComment,
+  type BoardCommentPageV1,
+} from '../src/core/board/source';
+import * as collectModule from '../src/effects/board/collect';
 import { BoardCollectError } from '../src/effects/board/collect';
+import type { BoardV1 } from '../src/core/board/board';
 import { runBoardPost, type BoardPostPorts } from '../src/effects/board/post';
-import { buildBoardCommand } from '../src/cli/commands/board';
+import { TRIAGE_MANIFEST_SCHEMA_VERSION } from '../src/core/board/triage-apply';
+import type { TriageApplyPorts } from '../src/effects/board/triage-apply';
+import { assertBoardWriteSeat, BoardWriteSeatError, buildBoardCommand } from '../src/cli/commands/board';
 import { advisorTimerHostPorts, attentionHostPorts, boardHostPorts } from '../src/effects/terminal/herdr-core';
 
 const SHA = 'a'.repeat(40);
@@ -23,7 +37,30 @@ const BLOCK = { protocol: 3, kind: 'repo-harness.plan', merge_order: [[2862, 286
 const PLAN_FIELDS = { coordinator: COORDINATOR, baseline: 'main@abc1234', block: BLOCK };
 const HOLD_FIELDS = { issues: [2864, 2865], reason: 'owner said stop' };
 const DISPOSITION_FIELDS = { record: RECORD, subject: SHA, findings: ['r1-01', 'r1-02'], decision: DECISION };
+const QUESTION_URL = 'https://github.com/o/r/issues/100#issuecomment-5';
 const QUESTION_FIELDS = { to: 'coordinator', claim: COORDINATOR, blocker: 'the contract file belongs to #2866', evidence: 'src/core/x.ts:12', options: 'A extend here | B wait for #2866', holding: 'no code outside the boundary' } as const;
+const DECISION_FIELDS = {
+  re: QUESTION_URL,
+  decision: 'Wait for #2866 before modifying source.ts',
+  why: 'keeps single writer ownership per file',
+  applies_to: [2864, 2865],
+} as const;
+const ADVISOR_PLAN_BLOCK = {
+  protocol: 1,
+  kind: 'repo-harness.advisor-plan',
+  ready_to_dispatch: ['[#2862, #2863]'],
+  blocked: ['#2864 on #2863'],
+  ready_to_review_or_merge: ['#19'],
+  needs_owner: [],
+} as const;
+const ADVISOR_PLAN_FIELDS = {
+  baseline: 'main@abc1234',
+  summary: 'Batch #2862 and #2863; hold #2864',
+  bundle_audit: '[[#2862, #2863]] share post.ts with non-overlapping tests',
+  merge_strategy: 'batch/* integration PR once #2862+#2863 and #19 pass',
+  source_verified: 'checked src/core/board/post.ts and src/core/board/source.ts',
+  block: ADVISOR_PLAN_BLOCK,
+} as const;
 
 const page = (comments: readonly { url: string; body: string; created_at?: string }[]): BoardCommentPageV1 => ({
   truncated: false,
@@ -32,8 +69,8 @@ const page = (comments: readonly { url: string; body: string; created_at?: strin
 const planBody = () => renderPostBody(decodePostFields('plan', PLAN_FIELDS));
 
 describe('each kind renders one comment that its own parser reads back with the same values', () => {
-  test('the five kinds are the ones the board parses', () => {
-    expect([...BOARD_POST_KINDS]).toEqual(['plan', 'hold', 'release', 'disposition', 'question']);
+  test('the seven kinds are the ones the board parses', () => {
+    expect([...BOARD_POST_KINDS]).toEqual(['plan', 'hold', 'release', 'disposition', 'question', 'decision', 'advisor-plan']);
   });
 
   test('plan: the block decodes to the same merge order, holds and seat limit', () => {
@@ -97,8 +134,65 @@ describe('each kind renders one comment that its own parser reads back with the 
     expect(openQuestions(page([{ url: PLAN_URL, body }]))).toEqual({ status: 'observed', questions: [{ url: PLAN_URL, created_at: '2026-11-16T10:00:00Z' }] });
   });
 
+  test('decision: round-trips through parseDecisionComment and closes the referenced boundary question', () => {
+    const questionBody = renderPostBody(decodePostFields('question', QUESTION_FIELDS));
+    const decisionBody = renderPostBody(decodePostFields('decision', DECISION_FIELDS));
+    expect(decisionBody.split('\n')).toEqual([
+      DECISION_HEADER,
+      `Re: ${QUESTION_URL}`,
+      'Decision: Wait for #2866 before modifying source.ts',
+      'Why: keeps single writer ownership per file',
+      'Applies to: #2864, #2865',
+    ]);
+    expect(parseDecisionComment({ url: DECISION, created_at: '2026-11-16T10:05:00Z', author_association: 'OWNER', body: decisionBody }))
+      .toEqual({
+        url: DECISION,
+        created_at: '2026-11-16T10:05:00Z',
+        re: '5',
+        decision: 'Wait for #2866 before modifying source.ts',
+        why: 'keeps single writer ownership per file',
+        applies_to: [2864, 2865],
+      });
+    expect(openQuestions(page([
+      { url: QUESTION_URL, body: questionBody, created_at: '2026-11-16T10:00:00Z' },
+      { url: DECISION, body: decisionBody, created_at: '2026-11-16T10:05:00Z' },
+    ]))).toEqual({ status: 'observed', questions: [] });
+  });
+
+  test('advisor-plan: renders mandatory audit lines and fenced block cleanly with optional supersedes', () => {
+    const body = renderPostBody(decodePostFields('advisor-plan', { ...ADVISOR_PLAN_FIELDS, supersedes: PLAN_URL }));
+    expect(body.split('\n').slice(0, 7)).toEqual([
+      ADVISOR_PLAN_HEADER,
+      'Baseline: main@abc1234',
+      'Summary: Batch #2862 and #2863; hold #2864',
+      'Bundle audit: [[#2862, #2863]] share post.ts with non-overlapping tests',
+      'Merge strategy: batch/* integration PR once #2862+#2863 and #19 pass',
+      'Source verified: checked src/core/board/post.ts and src/core/board/source.ts',
+      `Supersedes: ${PLAN_URL}`,
+    ]);
+    expect(parseAdvisorPlanComment({ url: DECISION, created_at: '2026-11-16T10:10:00Z', author_association: 'OWNER', body })).toEqual({
+      url: DECISION,
+      created_at: '2026-11-16T10:10:00Z',
+      baseline: 'main@abc1234',
+      summary: 'Batch #2862 and #2863; hold #2864',
+      bundle_audit: '[[#2862, #2863]] share post.ts with non-overlapping tests',
+      merge_strategy: 'batch/* integration PR once #2862+#2863 and #19 pass',
+      source_verified: 'checked src/core/board/post.ts and src/core/board/source.ts',
+      supersedes: '2',
+      block: ADVISOR_PLAN_BLOCK,
+    });
+  });
+
   test('every kind passes the roundtrip check of the posting path', () => {
-    const cases = [['plan', PLAN_FIELDS], ['hold', HOLD_FIELDS], ['release', { reason: 'go' }], ['disposition', DISPOSITION_FIELDS], ['question', QUESTION_FIELDS]] as const;
+    const cases = [
+      ['plan', PLAN_FIELDS],
+      ['hold', HOLD_FIELDS],
+      ['release', { reason: 'go' }],
+      ['disposition', DISPOSITION_FIELDS],
+      ['question', QUESTION_FIELDS],
+      ['decision', { ...DECISION_FIELDS, re: 'parent' }],
+      ['advisor-plan', ADVISOR_PLAN_FIELDS],
+    ] as const;
     for (const [kind, fields] of cases) {
       const post = decodePostFields(kind, fields);
       expect(() => checkPostBody(post, renderPostBody(post))).not.toThrow();
@@ -136,7 +230,15 @@ describe('a field that the template does not name, a missing field and a wrong t
     expect(refusal('question', { ...QUESTION_FIELDS, to: 'owner' })).toBe('board_post_fields_invalid: to: not coordinator');
     expect(refusal('plan', { ...PLAN_FIELDS, coordinator: 'not a url' })).toBe('board_post_fields_invalid: coordinator: not a comment URL');
     expect(refusal('plan', { ...PLAN_FIELDS, baseline: 'abc1234' })).toBe('board_post_fields_invalid: baseline: not <branch>@<sha>');
-    expect(refusal('nope', {})).toBe('board_post_fields_invalid: kind: not one of plan, hold, release, disposition, question');
+    expect(refusal('decision', { ...DECISION_FIELDS, re: 'not-url' })).toBe("board_post_fields_invalid: re: not 'parent' or a comment URL");
+    expect(refusal('decision', { ...DECISION_FIELDS, applies_to: [] })).toBe('board_post_fields_invalid: applies_to: empty');
+    expect(refusal('decision', { ...DECISION_FIELDS, applies_to: [1, 1] })).toBe('board_post_fields_invalid: applies_to: contains duplicate issue numbers');
+    expect(refusal('advisor-plan', { ...ADVISOR_PLAN_FIELDS, bundle_audit: '   ' })).toBe('board_post_fields_invalid: bundle_audit: empty');
+    const withoutMergeStrategy = { baseline: ADVISOR_PLAN_FIELDS.baseline, summary: ADVISOR_PLAN_FIELDS.summary, bundle_audit: ADVISOR_PLAN_FIELDS.bundle_audit, source_verified: ADVISOR_PLAN_FIELDS.source_verified, block: ADVISOR_PLAN_BLOCK };
+    expect(refusal('advisor-plan', withoutMergeStrategy)).toBe('board_post_fields_invalid: merge_strategy: required');
+    expect(refusal('advisor-plan', { ...ADVISOR_PLAN_FIELDS, source_verified: '' })).toBe('board_post_fields_invalid: source_verified: empty');
+    expect(refusal('advisor-plan', { ...ADVISOR_PLAN_FIELDS, block: { ...ADVISOR_PLAN_BLOCK, protocol: 2 } })).toStartWith('board_post_fields_invalid: block: advisor-plan block invalid: ');
+    expect(refusal('nope', {})).toBe('board_post_fields_invalid: kind: not one of plan, hold, release, disposition, question, decision, advisor-plan');
   });
 
   test('a plan block with an unknown key is refused with the block decoder reason', () => {
@@ -335,5 +437,152 @@ describe('rh board post', () => {
     const missing = await run(['board', 'post', 'hold', '--target', '100', '--fields-file', join(tmpdir(), 'rh-board-post-absent.json')], fakePorts().ports);
     expect(missing.exitCode).toBe(2);
     expect(JSON.parse(missing.stderr).message).toContain('cannot be read');
+  });
+
+  test('assertBoardWriteSeat refuses advisor across mutating board subcommands while allowing decision, advisor-plan, hold, and triage-check', async () => {
+    expect(() => assertBoardWriteSeat({ REPO_HARNESS_SEAT: 'advisor' }, 'board merge')).toThrow(BoardWriteSeatError);
+    expect(() => assertBoardWriteSeat({ REPO_HARNESS_SEAT: 'orchestrator' }, 'board merge')).not.toThrow();
+
+    const runWithTriage = async (args: readonly string[], seat: string | undefined, post = fakePorts().ports) => {
+      const stdout: string[] = [];
+      const stderr: string[] = [];
+      const triageCalls: string[] = [];
+      const triagePorts: TriageApplyPorts = {
+        comments: () => { triageCalls.push('comments'); return { truncated: false, comments: [] }; },
+        read_issue_metadata: () => { triageCalls.push('read_issue_metadata'); return new Map(); },
+        set_labels: () => { triageCalls.push('set_labels'); },
+        add_sub_issue: () => { triageCalls.push('add_sub_issue'); },
+        close_duplicate: () => { triageCalls.push('close_duplicate'); },
+        post_plan: () => { triageCalls.push('post_plan'); return PLAN_URL; },
+      };
+      const program = new Command().name('rh');
+      program.addCommand(buildBoardCommand(boardHostPorts(), attentionHostPorts(), advisorTimerHostPorts(), () => post, () => triagePorts));
+      const out = spyOn(process.stdout, 'write').mockImplementation((chunk: unknown) => { stdout.push(String(chunk)); return true; });
+      const err = spyOn(process.stderr, 'write').mockImplementation((chunk: unknown) => { stderr.push(String(chunk)); return true; });
+      const prevExit = process.exitCode;
+      const prevSeat = process.env.REPO_HARNESS_SEAT;
+      process.exitCode = 0;
+      if (seat === undefined) delete process.env.REPO_HARNESS_SEAT;
+      else process.env.REPO_HARNESS_SEAT = seat;
+      try {
+        await program.parseAsync([...args], { from: 'user' });
+        return { exitCode: process.exitCode, stdout: stdout.join(''), stderr: stderr.join(''), triageCalls };
+      } finally {
+        out.mockRestore();
+        err.mockRestore();
+        process.exitCode = prevExit;
+        if (prevSeat === undefined) delete process.env.REPO_HARNESS_SEAT;
+        else process.env.REPO_HARNESS_SEAT = prevSeat;
+      }
+    };
+
+    const manifestPath = fieldsFile({
+      schemaVersion: TRIAGE_MANIFEST_SCHEMA_VERSION,
+      repository: 'o/r',
+      parent: 3799,
+      coordinator: COORDINATOR,
+      baseline: 'main@abc1234',
+      supersedes: null,
+      issues: [{ number: 3797, module: 'organization/board', tier: 'high', route: 'important_deep', target_files: ['src/cli/commands/board.ts'], attach_to_parent: true }],
+      duplicates: [],
+      merge_order: [3797],
+      max_parallel_writers: 5,
+    });
+
+    for (const mutatingArgs of [
+      ['board', '--parent', '3799', 'dispatch', '--space', 'sp1', '--dry-run'],
+      ['board', '--parent', '3799', 'merge', '--dry-run'],
+      ['board', 'closeout', '--pr', '100'],
+      ['board', 'reap'],
+      ['board', 'triage-apply', '--manifest', manifestPath, '--dry-run'],
+      ['board', 'post', 'plan', '--target', '3799', '--fields-file', fieldsFile(PLAN_FIELDS)],
+      ['board', 'post', 'release', '--target', '3799', '--fields-file', fieldsFile({ reason: 'go' })],
+      ['board', 'post', 'disposition', '--target', '9', '--fields-file', fieldsFile(DISPOSITION_FIELDS)],
+    ] as const) {
+      const fake = fakePorts();
+      const refused = await runWithTriage(mutatingArgs, 'advisor', fake.ports);
+      expect(refused.exitCode, mutatingArgs.join(' ')).toBe(1);
+      expect(JSON.parse(refused.stderr)).toMatchObject({ ok: false, error: 'board_write_seat_refused' });
+      expect(fake.writes).toEqual([]);
+      expect(refused.triageCalls).toEqual([]);
+    }
+
+    const triageOk = await runWithTriage(['board', 'triage-check', '--manifest', manifestPath, '--json'], 'advisor');
+    expect(triageOk.exitCode, triageOk.stderr).toBe(0);
+    expect(JSON.parse(triageOk.stdout)).toMatchObject({ dry_run: true, plan_comment_url: null });
+    expect(triageOk.triageCalls).toEqual([]);
+
+    const badManifest = fieldsFile({ schemaVersion: TRIAGE_MANIFEST_SCHEMA_VERSION, repository: 'o/r', parent: 3799, coordinator: COORDINATOR, baseline: 'main@abc1234', supersedes: null, issues: [], duplicates: [], merge_order: [101], max_parallel_writers: 5 });
+    const triageBad = await runWithTriage(['board', 'triage-check', '--manifest', badManifest, '--json'], 'advisor');
+    expect(triageBad.exitCode).toBe(2);
+    expect(JSON.parse(triageBad.stderr)).toMatchObject({ ok: false, error: 'triage_apply_validation_failed' });
+
+    const allowedFake = fakePorts();
+    const postedDecision = await runWithTriage(['board', 'post', 'decision', '--target', '3799', '--fields-file', fieldsFile(DECISION_FIELDS), '--json'], 'advisor', allowedFake.ports);
+    expect(postedDecision.exitCode, postedDecision.stderr).toBe(0);
+    expect(JSON.parse(postedDecision.stdout)).toMatchObject({ ok: true, kind: 'decision' });
+
+    const postedAdvisorPlan = await runWithTriage(['board', 'post', 'advisor-plan', '--target', '3799', '--fields-file', fieldsFile(ADVISOR_PLAN_FIELDS), '--json'], 'advisor', allowedFake.ports);
+    expect(postedAdvisorPlan.exitCode, postedAdvisorPlan.stderr).toBe(0);
+    expect(JSON.parse(postedAdvisorPlan.stdout)).toMatchObject({ ok: true, kind: 'advisor-plan' });
+    expect(allowedFake.writes).toHaveLength(2);
+  });
+
+  test('rh board read accepts --parent <n> with or without --json and requires --parent', async () => {
+    const sampleBoard = {
+      protocol: 15,
+      kind: 'repo-harness.board',
+      observed_at: '2026-12-02T10:00:00Z',
+      repository: 'o/r',
+      default_branch: 'main',
+      acceptance_merge: 'on',
+      parent: { number: 3799, title: 'Lifecycle parent', url: 'https://github.com/o/r/issues/3799', state: 'open', labels: [], milestone: null },
+      plan: { status: 'observed', comment_url: PLAN_URL, created_at: '2026-12-02T09:00:00Z', revision: 1, block: BLOCK },
+      merge_hold: { status: 'clear' },
+      items: [],
+      pull_requests: [],
+      path_owners: { status: 'observed', owners: [] },
+      execution: { status: 'observed', terminals: [] },
+      seat_liveness: { status: 'observed', probes: [] },
+      daily_run: { status: 'unavailable', reason: 'not_checked' },
+      tooling: { hc: { status: 'observed', version: '0.1.17', min_version: '0.1.17' }, herdr_app: { status: 'not_pinned' } },
+    } as unknown as BoardV1;
+
+    const collectSpy = spyOn(collectModule, 'collectBoard').mockImplementation(() => sampleBoard);
+    try {
+      const runRead = async (args: readonly string[]) => {
+        const stdout: string[] = [];
+        const stderr: string[] = [];
+        const program = new Command().name('rh');
+        program.addCommand(buildBoardCommand(boardHostPorts(), attentionHostPorts(), advisorTimerHostPorts()));
+        const out = spyOn(process.stdout, 'write').mockImplementation((chunk: unknown) => { stdout.push(String(chunk)); return true; });
+        const err = spyOn(process.stderr, 'write').mockImplementation((chunk: unknown) => { stderr.push(String(chunk)); return true; });
+        const prev = process.exitCode;
+        process.exitCode = 0;
+        try {
+          await program.parseAsync([...args], { from: 'user' });
+          return { exitCode: process.exitCode, stdout: stdout.join(''), stderr: stderr.join('') };
+        } finally {
+          out.mockRestore();
+          err.mockRestore();
+          process.exitCode = prev;
+        }
+      };
+
+      const jsonRes = await runRead(['board', 'read', '--parent', '3799', '--json']);
+      expect(jsonRes.exitCode, jsonRes.stderr).toBe(0);
+      expect(JSON.parse(jsonRes.stdout)).toMatchObject({ kind: 'repo-harness.board', parent: { number: 3799 } });
+
+      const textRes = await runRead(['board', 'read', '--parent', '3799']);
+      expect(textRes.exitCode, textRes.stderr).toBe(0);
+      expect(textRes.stdout).toContain('Parent #3799 [open]: Lifecycle parent');
+      expect(textRes.stdout).toContain(`Plan: observed (r1): ${PLAN_URL}`);
+
+      const missingParent = await runRead(['board', 'read', '--json']);
+      expect(missingParent.exitCode).toBe(1);
+      expect(JSON.parse(missingParent.stderr)).toMatchObject({ ok: false, error: 'BoardCollectError' });
+    } finally {
+      collectSpy.mockRestore();
+    }
   });
 });

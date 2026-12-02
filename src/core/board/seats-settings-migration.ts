@@ -29,6 +29,52 @@ export function migrateAgyPiRoute(model: string, field: string): string {
 
 export type ReplaceLegacyAgyRoute = (model: string, field: string) => string;
 
+export const RETIRED_ADVISOR_TOOLS = ['schedule', 'tasks'] as const;
+export type RetiredAdvisorTool = typeof RETIRED_ADVISOR_TOOLS[number];
+
+export function isRetiredAdvisorTool(tool: unknown): tool is RetiredAdvisorTool {
+  return typeof tool === 'string' && (RETIRED_ADVISOR_TOOLS as readonly string[]).includes(tool);
+}
+
+export type ReplaceRetiredAdvisorTools = (tools: readonly unknown[], field: string) => readonly string[];
+
+export const requireCurrentAdvisorTools: ReplaceRetiredAdvisorTools = (_tools, field) => {
+  throw new SeatsConfigMigrationRequiredError(field);
+};
+
+/**
+ * Strip retired advisor tool grants (`schedule`, `tasks`) during `rh update`.
+ * Fails closed when the stored list is malformed, unsorted, or becomes empty.
+ */
+export function migrateAdvisorTools(tools: readonly unknown[], field: string): readonly string[] {
+  const items = tools.map((tool) => {
+    if (typeof tool !== 'string' || tool.length === 0) {
+      throw new Error(`seats_config_invalid: ${field}`);
+    }
+    return tool;
+  });
+  if (items.some((tool, index) => index > 0 && items[index - 1]! >= tool)) {
+    throw new Error(`seats_config_invalid: ${field}`);
+  }
+  const kept = items.filter(tool => !isRetiredAdvisorTool(tool));
+  if (kept.length === 0) {
+    throw new Error(`seats_config_invalid: ${field}`);
+  }
+  return kept;
+}
+
+export function stripRetiredAdvisorTools(
+  record: Record<string, unknown>,
+  field = 'seats.advisor.tools',
+  replace: ReplaceRetiredAdvisorTools = migrateAdvisorTools,
+): Record<string, unknown> {
+  const advisor = record.advisor;
+  if (!isRecord(advisor) || !Array.isArray(advisor.tools) || !advisor.tools.some(isRetiredAdvisorTool)) {
+    return record;
+  }
+  return { ...record, advisor: { ...advisor, tools: replace(advisor.tools, field) } };
+}
+
 export const requireCurrentAgyRoute: ReplaceLegacyAgyRoute = (_model, field) => {
   throw new SeatsConfigMigrationRequiredError(field);
 };

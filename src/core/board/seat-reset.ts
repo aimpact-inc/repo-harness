@@ -72,7 +72,7 @@ export const seatHandoffPath = (identity: SeatResetIdentity): string => `${seatR
 export const seatResetRequestPath = (identity: SeatResetIdentity): string => `${seatResetDirectory(identity)}/request.json`;
 
 /** The SessionStart sources that record a new session segment of the seat. */
-export const SEAT_SESSION_SOURCES = ['startup', 'clear', 'compact'] as const;
+export const SEAT_SESSION_SOURCES = ['startup', 'clear'] as const;
 export type SeatSessionSource = typeof SEAT_SESSION_SOURCES[number];
 
 export function isSeatSessionSource(value: unknown): value is SeatSessionSource {
@@ -101,22 +101,33 @@ export function handoffIdentity(path: string): SeatResetIdentity | null {
 }
 
 export const HANDOFF_SECTIONS = [
-  'Role', 'Hard rules', 'Current state', 'In progress', 'Owner decisions pending', 'Next actions', 'Resume checklist',
+  'Board pointers', 'Open blockers', 'Resume checklist',
 ] as const;
 
 const RESUME_CHECKLIST = [
-  'Recent merged PRs: `gh pr list --state merged --limit 10`.',
-  'Open PRs with CI: `gh pr list --state open` and `gh pr checks <n>`.',
-  'Parent-issue progress: `gh issue view <parent>`.',
-  'Seats: `hc ls --label repo-harness.repository=<repository-id>`, read the `repo-harness.seat` labels.',
+  'Board state: `rh board read --parent <n> --json` (or `rh board parents --json`).',
+  'Seats: `hc ls --label repo-harness.repository=<repository-id>` and `herdr-app ls`.',
   'Quota: `rh quota`.',
 ];
 
-/** The fixed handoff template. Every section heading must stay; the resume checklist is fixed. */
+/** Minimal board-pointer handoff template (do not duplicate issue/PR board state). */
 export function seatHandoffTemplate(): string {
-  return HANDOFF_SECTIONS.map(section => section === 'Resume checklist'
-    ? `## ${section}\n\n${RESUME_CHECKLIST.map(item => `- ${item}`).join('\n')}\n`
-    : `## ${section}\n\n<fill in>\n`).join('\n');
+  return [
+    '## Board pointers',
+    '',
+    '- Active parent: #<n>',
+    '- Newest plan / advisor-plan URL: <comment-url or none>',
+    '- Open PRs / pending decision URLs: <urls or none>',
+    '',
+    '## Open blockers',
+    '',
+    '- <owner hold / stall / none>',
+    '',
+    '## Resume checklist',
+    '',
+    ...RESUME_CHECKLIST.map(item => `- ${item}`),
+    '',
+  ].join('\n');
 }
 
 /** The sections that the handoff text does not have as a `## <section>` line. */

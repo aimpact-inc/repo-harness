@@ -30,6 +30,7 @@ import { BoardParentsError, collectBoardParents, collectBoardParentsWithReposito
 import { DEFAULT_CLUSTER_MAX_SIZE } from '../../core/board/cluster';
 import { collectBoardCluster } from '../../effects/board/cluster';
 import { BoardSeatsError, collectBoardSeats } from '../../effects/board/seats';
+import { SEAT_ENV } from '../../core/board/seat-reset';
 import { gitHubPostPorts, runBoardPost, type BoardPostPorts } from '../../effects/board/post';
 import { BoardPostFieldsError, BoardPostRoundtripError, BoardPostSupersedesError, BOARD_POST_KINDS } from '../../core/board/post';
 import { TriageApplyValidationError } from '../../core/board/triage-apply';
@@ -90,9 +91,33 @@ interface PostOptions extends BoardOptions {
   readonly dryRun?: boolean;
 }
 
-interface TriageApplyOptions extends BoardOptions {
+interface TriageCheckOptions extends BoardOptions {
   readonly manifest: string;
+}
+
+interface TriageApplyOptions extends TriageCheckOptions {
   readonly dryRun?: boolean;
+}
+
+export class BoardWriteSeatError extends Error {
+  readonly code = 'board_write_seat_refused' as const;
+  constructor(message: string) {
+    super(message);
+    this.name = 'BoardWriteSeatError';
+  }
+}
+
+export function assertBoardWriteSeat(env: NodeJS.ProcessEnv = process.env, command = 'board'): void {
+  if (env[SEAT_ENV] === 'advisor') {
+    throw new BoardWriteSeatError(`the advisor seat cannot run mutating rh ${command}`);
+  }
+}
+
+const ADVISOR_DENIED_POST_KINDS: ReadonlySet<string> = new Set(['plan', 'release', 'disposition']);
+
+function writeBoardWriteSeatRefusal(error: BoardWriteSeatError): void {
+  process.stderr.write(`${JSON.stringify({ ok: false, error: error.code, message: `${error.code}: ${error.message}` })}\n`);
+  process.exitCode = 1;
 }
 
 function parentNumber(options: BoardOptions): number {
@@ -344,6 +369,54 @@ function triageApplyText(result: TriageApplyResultV1): string {
   return `${lines.join('\n')}\n`;
 }
 
+function renderBoardText(boardRead: BoardV1): string {
+  const planSummary = boardRead.plan.status === 'observed'
+    ? `observed (r${boardRead.plan.revision ?? '?'}): ${boardRead.plan.comment_url}`
+    : boardRead.plan.status;
+  const lines = [
+    `Parent #${boardRead.parent.number} [${boardRead.parent.state}]: ${boardRead.parent.title}`,
+    `Plan: ${planSummary}`,
+    `Items (${boardRead.items.length}):`,
+    ...boardRead.items.map(item =>
+      `- #${item.number} [${item.state}${item.tier === null ? '' : `/${item.tier}`}] claim=${item.claim.status} prs=${item.pull_requests.map(pr => `#${pr}`).join(',') || 'none'}: ${item.title}`),
+    `Pull requests (${boardRead.pull_requests.length}):`,
+    ...boardRead.pull_requests.map(pr =>
+      `- PR #${pr.number} [${pr.state}] check=${pr.required_check.status} acceptance=${pr.acceptance.status}: ${pr.url}`),
+    `Seats: ${boardRead.execution.status === 'observed' ? `${boardRead.execution.terminals.length} live` : `unavailable (${boardRead.execution.reason})`}`,
+  ];
+  return `${lines.join('\n')}\n`;
+}
+
+function runTriageCommand(
+  options: TriageCheckOptions,
+  apply: boolean,
+  triagePorts: (repo_root: string) => TriageApplyPorts,
+  mutatingCommand?: string,
+): void {
+  try {
+    if (mutatingCommand !== undefined) assertBoardWriteSeat(process.env, mutatingCommand);
+    const repo_root = process.cwd();
+    const manifest = readTriageManifestFile(options.manifest);
+    const result = runTriageApply({
+      repo_root,
+      manifest,
+      dry_run: !apply,
+      ...(apply ? { ports: triagePorts(repo_root) } : {}),
+    });
+    process.stdout.write(options.json === true ? `${JSON.stringify(result)}\n` : triageApplyText(result));
+  } catch (error) {
+    if (error instanceof BoardWriteSeatError) {
+      writeBoardWriteSeatRefusal(error);
+      return;
+    }
+    if (!(error instanceof TriageApplyValidationError || error instanceof BoardPostFieldsError || error instanceof BoardPostRoundtripError
+      || error instanceof BoardPostSupersedesError || error instanceof BoardCollectError || error instanceof AutopilotError)) throw error;
+    const code = error instanceof BoardCollectError ? null : error.code;
+    process.stderr.write(`${JSON.stringify({ ok: false, error: code ?? error.name, message: code === null ? error.message : `${code}: ${error.message}` })}\n`);
+    process.exitCode = error instanceof TriageApplyValidationError || error instanceof BoardPostFieldsError || error instanceof BoardPostSupersedesError ? 2 : 1;
+  }
+}
+
 export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: AttentionHostPortsV1, advisorTimerHost: AdvisorTimerHostPortsV1,
   postPorts: (repo_root: string) => BoardPostPorts = gitHubPostPorts,
   triagePorts: (repo_root: string) => TriageApplyPorts = repoRoot => gitHubTriageApplyPorts(repoRoot)): Command {
@@ -355,6 +428,12 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
       if (options.json !== true) throw new BoardCollectError('board prints JSON only; pass --json');
       process.stdout.write(`${JSON.stringify(collectBoard({ repo_root: process.cwd(), parent: parentNumber(options), host }))}\n`);
     }));
+  board.command('read')
+    .description('Read one parent issue board without mutating state (takes --parent and --json)')
+    .action((_options: BoardOptions, command: Command) => guarded((options: BoardOptions) => {
+      const boardRead = collectBoard({ repo_root: process.cwd(), parent: parentNumber(options), host });
+      process.stdout.write(options.json === true ? `${JSON.stringify(boardRead)}\n` : renderBoardText(boardRead));
+    })(command.optsWithGlobals<BoardOptions>()));
   const attention = board.command('attention')
     .description('Run the attention rules on the board of one parent issue (takes the board options --parent and --json)')
     .option('--watch', 'Stay resident: one board read per window (15 min while a worker seat runs, else 60 min); runs only in the terminal that `attention start` opens')
@@ -439,29 +518,19 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
       if (parent !== null && !Number.isSafeInteger(parent)) throw new BoardCollectError('--parent must be an issue number');
       process.stdout.write(`${JSON.stringify(collectBoardCluster({ repo_root: process.cwd(), parent, max_size, include_loose: options.includeLoose === true }))}\n`);
     })(command.optsWithGlobals<ClusterOptions>()));
+  board.command('triage-check')
+    .description('Validate a triage bundle manifest offline against ADR-0006 §6 split red lines without writing to GitHub')
+    .requiredOption('--manifest <path>', 'Path to the repo-harness.triage-manifest/v1 JSON file')
+    .action((_options: TriageCheckOptions, command: Command) => {
+      runTriageCommand(command.optsWithGlobals<TriageCheckOptions>(), false, triagePorts);
+    });
   board.command('triage-apply')
     .description('Validate a triage bundle manifest against ADR-0006 §6 split red lines and apply labels, sub-issue links, duplicate closures, and the plan comment')
     .requiredOption('--manifest <path>', 'Path to the repo-harness.triage-manifest/v1 JSON file')
     .option('--dry-run', 'Validate manifest and print the planned operations without writing to GitHub')
     .action((_options: TriageApplyOptions, command: Command) => {
       const options = command.optsWithGlobals<TriageApplyOptions>();
-      try {
-        const repo_root = process.cwd();
-        const manifest = readTriageManifestFile(options.manifest);
-        const result = runTriageApply({
-          repo_root,
-          manifest,
-          dry_run: options.dryRun === true,
-          ...(options.dryRun === true ? {} : { ports: triagePorts(repo_root) }),
-        });
-        process.stdout.write(options.json === true ? `${JSON.stringify(result)}\n` : triageApplyText(result));
-      } catch (error) {
-        if (!(error instanceof TriageApplyValidationError || error instanceof BoardPostFieldsError || error instanceof BoardPostRoundtripError
-          || error instanceof BoardPostSupersedesError || error instanceof BoardCollectError || error instanceof AutopilotError)) throw error;
-        const code = error instanceof BoardCollectError ? null : error.code;
-        process.stderr.write(`${JSON.stringify({ ok: false, error: code ?? error.name, message: code === null ? error.message : `${code}: ${error.message}` })}\n`);
-        process.exitCode = error instanceof TriageApplyValidationError || error instanceof BoardPostFieldsError || error instanceof BoardPostSupersedesError ? 2 : 1;
-      }
+      runTriageCommand(options, options.dryRun !== true, triagePorts, 'board triage-apply');
     });
   board.command('dispatch')
     .description('Start a seat for each ready unit of the plan (takes --parent): worktree, claim comment on each open issue of the unit and worker tab, on the seat that the quota route names')
@@ -472,6 +541,7 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
     .action(async (options: { space: string; dryRun?: boolean; issues?: string; earlyStart?: boolean }, command: Command) => {
       if (options.earlyStart && options.issues === undefined) command.error('--early-start requires --issues');
       try {
+        assertBoardWriteSeat(process.env, 'board dispatch');
         const parent = parentNumber(command.optsWithGlobals<BoardOptions>());
         const result = await runDispatch({
           repo_root: process.cwd(), parent, space: options.space, host, dry_run: options.dryRun === true,
@@ -481,6 +551,10 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
         process.stdout.write(dispatchText(result.plan, result.started.map(entry => entry.issue)));
         if (options.dryRun !== true) recordLifecycleEvents(() => readRepositoryId({ repo_root: process.cwd() }), dispatchEvents(result), process.env);
       } catch (error) {
+        if (error instanceof BoardWriteSeatError) {
+          writeBoardWriteSeatRefusal(error);
+          return;
+        }
         if (!(error instanceof BoardCollectError || error instanceof BoardSourceError || error instanceof DispatchError || error instanceof SeatProviderUnavailableError)) throw error;
         recordLifecycleEvents(() => readRepositoryId({ repo_root: process.cwd() }), [friction('board_dispatch', { error_code: boardErrorCode(error) })], process.env);
         process.stderr.write(`${JSON.stringify({ ok: false, error: error instanceof SeatProviderUnavailableError ? error.code : error.name, message: error.message })}\n`);
@@ -516,12 +590,17 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
     .option('--dry-run', 'Print the decision for each pull request and merge nothing')
     .action((options: { pr?: string; dryRun?: boolean }, command: Command) => {
       try {
+        assertBoardWriteSeat(process.env, 'board merge');
         if (options.pr !== undefined && !/^[1-9][0-9]*$/u.test(options.pr)) throw new BoardCollectError('--pr must be a pull request number');
         const pr = options.pr === undefined ? null : Number(options.pr);
         const result = runBoardMerge({ repo_root: process.cwd(), parent: parentNumber(command.optsWithGlobals<BoardOptions>()), host, pr, dry_run: options.dryRun === true });
         process.stdout.write(mergeText(result, pr, options.dryRun === true));
         process.exitCode = result.exit_code;
       } catch (error) {
+        if (error instanceof BoardWriteSeatError) {
+          writeBoardWriteSeatRefusal(error);
+          return;
+        }
         if (!(error instanceof BoardCollectError || error instanceof BoardSourceError || error instanceof AutopilotError)) throw error;
         process.stderr.write(`${JSON.stringify({ ok: false, error: error.name, message: error.message })}\n`);
         process.exitCode = 1;
@@ -552,6 +631,7 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
     .requiredOption('--pr <number>', 'The merged pull request')
     .action(async (options: { pr: string }) => {
       try {
+        assertBoardWriteSeat(process.env, 'board closeout');
         if (!/^[1-9][0-9]*$/u.test(options.pr)) throw new BoardCollectError('--pr must be a pull request number');
         const repo_root = process.cwd();
         const result = await runBoardCloseout({ repo_root, pr: Number(options.pr), host, caller_terminal: process.env.HC_TERMINAL_ID ?? null,
@@ -562,6 +642,10 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
         recordLifecycleEvents(() => readRepositoryId({ repo_root }), closeoutEvents(result), process.env);
         if (result.panes.some(pane => pane.outcome === 'kept') || result.worktree.outcome !== 'removed' || result.codegraph_stop_failures.length > 0) process.exitCode = 1;
       } catch (error) {
+        if (error instanceof BoardWriteSeatError) {
+          writeBoardWriteSeatRefusal(error);
+          return;
+        }
         if (!(error instanceof BoardCollectError)) throw error;
         process.stderr.write(`${JSON.stringify({ ok: false, error: error.name, message: error.message })}\n`);
         process.exitCode = 1;
@@ -573,6 +657,7 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
     .action(async (_options: { apply?: boolean }, command: Command) => {
       const options = command.optsWithGlobals<BoardOptions & { readonly apply?: boolean }>();
       try {
+        assertBoardWriteSeat(process.env, 'board reap');
         const result = await runBoardReap({
           repo_root: process.cwd(),
           host,
@@ -583,6 +668,10 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
         process.stdout.write(options.json === true ? `${JSON.stringify(result)}\n` : formatBoardReapText(result));
         if (result.close_failures.length > 0) process.exitCode = 1;
       } catch (error) {
+        if (error instanceof BoardWriteSeatError) {
+          writeBoardWriteSeatRefusal(error);
+          return;
+        }
         if (!(error instanceof BoardCollectError)) throw error;
         process.stderr.write(`${JSON.stringify({ ok: false, error: error.name, message: error.message })}\n`);
         process.exitCode = 1;
@@ -624,6 +713,7 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
     .action((kind: string, _options: PostOptions, command: Command) => {
       const options = command.optsWithGlobals<PostOptions>();
       try {
+        if (ADVISOR_DENIED_POST_KINDS.has(kind)) assertBoardWriteSeat(process.env, `board post ${kind}`);
         if (!/^[1-9][0-9]*$/u.test(options.target)) throw new BoardPostFieldsError('target', 'not an issue or pull request number');
         let fields: Readonly<Record<string, unknown>>;
         if (options.park !== undefined || options.reason !== undefined) {
@@ -639,6 +729,10 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
         if (options.json === true) process.stdout.write(`${JSON.stringify({ ok: true, kind: result.kind, url: result.url })}\n`);
         else process.stdout.write(result.url === null ? `${result.body}\n` : `${result.url}\n`);
       } catch (error) {
+        if (error instanceof BoardWriteSeatError) {
+          writeBoardWriteSeatRefusal(error);
+          return;
+        }
         if (!(error instanceof BoardPostFieldsError || error instanceof BoardPostRoundtripError || error instanceof BoardPostSupersedesError
           || error instanceof BoardCollectError || error instanceof BoardSourceError)) throw error;
         // Refused fields and a plan without supersedes are refused input (exit 2); a parser that refuses the rendered text, or a failed

@@ -28,11 +28,40 @@ export const ADVISOR_GH_WRITE_COMMANDS: readonly string[] = [
   'gh issue comment', 'gh pr comment', 'gh issue create',
 ];
 
+const ADVISOR_ALWAYS_DENIED_COMMANDS: readonly string[] = [
+  'gh api',
+  'rh board --parent',
+  'rh board dispatch',
+  'rh board review',
+  'rh board merge',
+  'rh board closeout',
+  'rh board reap',
+  'rh board triage-apply',
+  'rh board migrate-dependencies',
+  'rh publication merge',
+];
+
+const ADVISOR_DENIED_POST_COMMANDS: readonly string[] = [
+  'rh board post plan',
+  'rh board post release',
+  'rh board post disposition',
+  'rh board post question',
+];
+
 function claudeDeniedGithubCommands(seat: LaunchSeatId, hasGh: boolean): readonly string[] {
-  if (!hasGh) return GITHUB_WRITE_COMMANDS;
-  return seat === 'advisor'
-    ? GITHUB_WRITE_COMMANDS.filter(command => !ADVISOR_GH_WRITE_COMMANDS.includes(command))
-    : [];
+  if (seat === 'advisor') {
+    const ghDenied = hasGh
+      ? [...GITHUB_WRITE_COMMANDS.filter(command => !ADVISOR_GH_WRITE_COMMANDS.includes(command)), ...ADVISOR_DENIED_POST_COMMANDS]
+      : [...GITHUB_WRITE_COMMANDS, 'rh board post'];
+    return [...ghDenied, ...ADVISOR_ALWAYS_DENIED_COMMANDS];
+  }
+  return hasGh ? [] : GITHUB_WRITE_COMMANDS;
+}
+
+function seatEditScopeEnv(seat: LaunchSeatId): readonly string[] {
+  if (seat === 'advisor') return ['REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only'];
+  if (seat === 'orchestrator') return ['REPO_HARNESS_SEAT_EDIT_SCOPE=none'];
+  return [];
 }
 
 /**
@@ -116,6 +145,7 @@ export function claudeLaunch(
     // flag leaves that setting in effect (#3091).
     ...(claudeSaving ? [`${CLAUDE_DISABLE_ADVISOR_ENV}=1`] : []),
     ...(seat === 'orchestrator' && on('tasks') ? [`CLAUDE_CODE_TASK_LIST_ID=${orchestratorTaskListId}`] : []),
+    ...seatEditScopeEnv(seat),
     ...(isResetSeat(seat) && repositoryId !== undefined ? [`${SEAT_ENV}=${seat}`, `${SEAT_REPOSITORY_ENV}=${repositoryId}`,
       ...(config.model === null ? [] : [`${SEAT_MODEL_ENV}=${config.model}`]), ...(config.effort === null ? [] : [`${SEAT_EFFORT_ENV}=${config.effort}`])] : []),
   ];
@@ -195,6 +225,7 @@ export function piLaunch(
   const text = brief(seat, config, config.fleet, limits, roleName);
   const slash = config.model?.indexOf('/') ?? -1;
   const env = [
+    ...seatEditScopeEnv(seat),
     ...(isResetSeat(seat) && repositoryId !== undefined ? [
       `${SEAT_ENV}=${seat}`,
       `${SEAT_REPOSITORY_ENV}=${repositoryId}`,

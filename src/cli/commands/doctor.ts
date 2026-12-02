@@ -46,6 +46,8 @@ import { decodeEffectiveSeats } from '../../core/board/seat-overrides';
 import { SEAT_IDS, seatRequiresEnabledHost } from '../../core/board/seats-settings';
 import { MAGPIE_BASE_URL, MAGPIE_PORT, MAGPIE_PROVIDER } from '../../effects/review/magpie-endpoint';
 import { checkAntigravityGlobalRules, checkAntigravityHooks, checkAntigravitySkills } from '../installer/targets/antigravity';
+import { advisorTimerLogPath, type AdvisorTimerLogRecordV1 } from '../../effects/board/advisor-timer';
+import { isRecord } from '../../core/evidence/is-record';
 
 const TRUST_STATE_LINE = /^\[hooks\.state\."[^"]+\/\.codex\/hooks\.json:/;
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
@@ -724,6 +726,73 @@ export function checkMagpie(port = MAGPIE_PORT): DoctorCheckResult {
   return { ...result, status: 'warn', detail: `${detail}. See ${guide}.` };
 }
 
+const ADVISOR_TIMER_STALL_REASONS = new Set(['advisor_in_reset', 'advisor_busy', 'advisor_status_unknown']);
+const ADVISOR_TIMER_STALL_THRESHOLD = 2;
+const ADVISOR_TIMER_LOG_REPOSITORY = /The advisor timer of repository ([1-9][0-9]*) is live\b/u;
+
+export interface AdvisorTimerStallSummary {
+  readonly consecutiveSkips: number;
+  readonly reasons: readonly string[];
+  readonly logPath: string;
+}
+
+/**
+ * Count trailing consecutive advisor-timer log skips caused by `advisor_in_reset`, `advisor_busy`,
+ * or `advisor_status_unknown`. `not_due` ticks are not appended to this JSONL log.
+ */
+export function checkAdvisorTimerLogStall(
+  repositoryId: number,
+  env: NodeJS.ProcessEnv = process.env,
+): AdvisorTimerStallSummary | null {
+  const logPath = advisorTimerLogPath(repositoryId, env);
+  if (!fs.existsSync(logPath)) return null;
+  let content: string;
+  try {
+    content = fs.readFileSync(logPath, 'utf8');
+  } catch {
+    return null;
+  }
+  const lines = content.split('\n').map(line => line.trim()).filter(Boolean);
+  if (lines.length === 0) return null;
+  const reasons: string[] = [];
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(lines[index]!);
+    } catch {
+      break;
+    }
+    if (!isRecord(parsed)) break;
+    const record = parsed as Partial<AdvisorTimerLogRecordV1>;
+    if (record.outcome !== 'skipped' || typeof record.reason !== 'string' || !ADVISOR_TIMER_STALL_REASONS.has(record.reason)) {
+      break;
+    }
+    reasons.push(record.reason);
+  }
+  if (reasons.length < ADVISOR_TIMER_STALL_THRESHOLD) return null;
+  return {
+    consecutiveSkips: reasons.length,
+    reasons: reasons.reverse(),
+    logPath,
+  };
+}
+
+export function decorateAdvisorTimerDoctorCheck(
+  check: DoctorCheckResult,
+  env: NodeJS.ProcessEnv = process.env,
+): DoctorCheckResult {
+  if (check.status !== 'ok') return check;
+  const match = ADVISOR_TIMER_LOG_REPOSITORY.exec(check.detail);
+  if (match === null) return check;
+  const stall = checkAdvisorTimerLogStall(Number(match[1]), env);
+  if (stall === null) return check;
+  return {
+    ...check,
+    status: 'warn',
+    detail: `${check.detail} Latest ${stall.consecutiveSkips} consecutive cycles skipped (${stall.reasons.join(', ')}); inspect advisor seat status.`,
+  };
+}
+
 export function runDoctor(ports: DoctorPorts, cwd: string = process.cwd(), target: DoctorTarget = 'both'): DoctorReport {
   const checks: DoctorCheckResult[] = [];
   const codegraphChecks = codegraphDoctorChecks(cwd);
@@ -748,7 +817,7 @@ export function runDoctor(ports: DoctorPorts, cwd: string = process.cwd(), targe
   checks.push(checkCapabilityRegistry(cwd));
   checks.push(notifyRelayDoctorCheck());
   checks.push(ports.attentionWatchCheck(cwd));
-  checks.push(ports.advisorTimerCheck(cwd));
+  checks.push(decorateAdvisorTimerDoctorCheck(ports.advisorTimerCheck(cwd), process.env));
   for (const plugin of REGISTERED_CHECKS) {
     const r = plugin.run();
     checks.push({ id: plugin.id, describe: plugin.describe, ...r });

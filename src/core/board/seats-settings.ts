@@ -7,7 +7,18 @@ import { DEFAULT_EXHAUSTED_AT_OR_ABOVE_USED, EXHAUSTED_AT_OR_ABOVE_USED_RANGE } 
 import type { SeatPoolCacheV1 } from './seat-pool';
 import { isRecord } from '../evidence/is-record';
 import { PI_ANTIGRAVITY_ACP_MODELS } from './antigravity-acp-models';
-import { isRetiredAgyPiModel, mapLegacyAgySeatModels, requireCurrentAgyRoute, RETIRED_AGY_PI_PROVIDER, SeatsConfigMigrationRequiredError, type ReplaceLegacyAgyRoute } from './seats-settings-migration';
+import {
+  isRetiredAdvisorTool,
+  isRetiredAgyPiModel,
+  mapLegacyAgySeatModels,
+  migrateAdvisorTools,
+  requireCurrentAgyRoute,
+  RETIRED_AGY_PI_PROVIDER,
+  SeatsConfigMigrationRequiredError,
+  stripRetiredAdvisorTools,
+  type ReplaceLegacyAgyRoute,
+  type ReplaceRetiredAdvisorTools,
+} from './seats-settings-migration';
 
 export const WORKER_SEAT_IDS = ['worker', 'worker-deep', 'worker-opus', 'worker-neon', 'worker-neon-deep', 'worker-light'] as const;
 export type WorkerSeatId = typeof WORKER_SEAT_IDS[number];
@@ -44,17 +55,17 @@ export const MODEL_FAMILY_LABELS: Readonly<Record<string, string>> = Object.free
 export const SEAT_TOOLS = ['read', 'edit', 'shell', 'net', 'tasks', 'schedule', 'mcp', 'gh'] as const;
 export type SeatTool = typeof SEAT_TOOLS[number];
 export const AGY_READONLY_SEAT_TOOLS = ['net', 'read', 'shell'] as const satisfies readonly SeatTool[];
-/** Starter and preset tools for an Antigravity advisor; `gh` stays off until granted (#3468). */
-export const AGY_ADVISOR_SEAT_TOOLS = ['edit', 'mcp', 'net', 'read', 'schedule', 'shell'] as const satisfies readonly SeatTool[];
-/** Allowed tools for an Antigravity advisor; `gh` is an explicit opt-in and `tasks` stays out (no agy task-list tool). */
-export const AGY_ADVISOR_ALLOWED_SEAT_TOOLS = ['edit', 'gh', 'mcp', 'net', 'read', 'schedule', 'shell'] as const satisfies readonly SeatTool[];
+/** Starter and preset tools for an Antigravity advisor; `gh` stays on for board protocol posts. */
+export const AGY_ADVISOR_SEAT_TOOLS = ['edit', 'gh', 'mcp', 'net', 'read', 'shell'] as const satisfies readonly SeatTool[];
+/** Allowed tools for an Antigravity advisor; `schedule` and `tasks` stay out. */
+export const AGY_ADVISOR_ALLOWED_SEAT_TOOLS = ['edit', 'gh', 'mcp', 'net', 'read', 'shell'] as const satisfies readonly SeatTool[];
 export const AGY_WORKER_SEAT_TOOLS = ['edit', 'gh', 'net', 'read', 'shell'] as const satisfies readonly SeatTool[];
 const AGY_WORKER_REQUIRED_TOOLS = ['edit', 'net', 'read', 'shell'] as const satisfies readonly SeatTool[];
 const ORCHESTRATOR_TOOLS = Object.freeze(['gh', 'mcp', 'net', 'read', 'shell', 'tasks'] as const satisfies readonly SeatTool[]);
 
-export function agySeatTools(id: SeatId, currentTools: readonly SeatTool[] = []): readonly SeatTool[] {
+export function agySeatTools(id: SeatId, _currentTools: readonly SeatTool[] = []): readonly SeatTool[] {
   if (id === 'orchestrator') return ORCHESTRATOR_TOOLS;
-  if (id === 'advisor') return currentTools.includes('gh') ? AGY_ADVISOR_ALLOWED_SEAT_TOOLS : AGY_ADVISOR_SEAT_TOOLS;
+  if (id === 'advisor') return AGY_ADVISOR_SEAT_TOOLS;
   return isWorkerSeat(id) ? AGY_WORKER_SEAT_TOOLS : AGY_READONLY_SEAT_TOOLS;
 }
 
@@ -510,6 +521,7 @@ function decodeSeat(id: SeatId, value: unknown, code: string, fromSettingsReques
   const fleet = field('fleet', () => ascending(record.fleet, isRole, code));
   if (runtime !== 'agy' && isReviewSeat(id) && tools.some(tool => !REVIEW_TOOLS.includes(tool))) at('tools');
   if (runtime !== 'agy' && isCouncilSeat(id) && tools.some(tool => !COUNCIL_TOOLS.includes(tool))) at('tools');
+  if (runtime !== 'agy' && id === 'advisor' && !fromSettingsRequest && tools.some(tool => isRetiredAdvisorTool(tool))) at('tools');
   const model = record.model === null ? null
     : seatModelShapeValid(runtime, record.model) ? record.model
       : runtime === 'agy' ? null : at('model');
@@ -543,7 +555,11 @@ const LEGACY_SEAT_RENAMES = Object.freeze([
 const LEGACY_SEAT_IDS = [...LEGACY_SEAT_RENAMES.map(([id]) => id), 'gatekeeper-deep'];
 const LEGACY_SECTION_KEYS = [...SECTION_KEYS, ...LEGACY_SEAT_IDS];
 
-export function mapLegacyAgySeats(stored: Record<string, unknown>, replace: ReplaceLegacyAgyRoute): Record<string, unknown> {
+export function mapLegacyAgySeats(
+  stored: Record<string, unknown>,
+  replace: ReplaceLegacyAgyRoute,
+  replaceAdvisorTools: ReplaceRetiredAdvisorTools = migrateAdvisorTools,
+): Record<string, unknown> {
   let next = mapLegacyAgySeatModels(stored, 'seats', [...SEAT_IDS, ...LEGACY_SEAT_IDS], replace);
   const subAgents = stored.pi_sub_agent_models;
   if (isRecord(subAgents)) {
@@ -563,7 +579,7 @@ export function mapLegacyAgySeats(stored: Record<string, unknown>, replace: Repl
     const updated = providers.map(provider => isRetiredAgyProvider(provider) ? replace(provider, field) : provider);
     next = { ...next, routing: { ...routing, unavailable_pi_providers: [...new Set(updated)].sort() } };
   }
-  return next;
+  return stripRetiredAdvisorTools(next, 'seats.advisor.tools', replaceAdvisorTools);
 }
 
 function decodePiSubAgentModels(value: unknown, code: string): PiSubAgentModels {
@@ -708,8 +724,16 @@ export function decodeSeatsConfig(value: unknown): SeatsConfigV1 {
   if (value === undefined) return DEFAULT_SEATS_CONFIG;
   const code = 'seats_config_invalid';
   const stored = object(value, LEGACY_SECTION_KEYS, code, ['orchestrator', 'advisor', 'worker']);
-  mapLegacyAgySeats(stored, requireCurrentAgyRoute);
-  const { record: legacyMigrated, migrated: hadLegacySeats } = migrateLegacySeatsRecord(stored, code);
+  let stripped: Record<string, unknown>;
+  try {
+    stripped = mapLegacyAgySeats(stored, requireCurrentAgyRoute);
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith('seats_config_invalid: ')) {
+      invalid(code, error.message.slice('seats_config_invalid: '.length));
+    }
+    throw error;
+  }
+  const { record: legacyMigrated, migrated: hadLegacySeats } = migrateLegacySeatsRecord(stripped, code);
   const current = stripRetiredSeatFleetRoles(legacyMigrated);
   // Stored sections may predate this seat. Supply the default in memory so a read never requires a file update.
   const record: Record<string, unknown> = { 'gatekeeper-light': GATEKEEPER_LIGHT_DEFAULT, ...current };
@@ -735,7 +759,7 @@ export function decodeSeatsConfig(value: unknown): SeatsConfigV1 {
     }
   }
   const seats = decodeSeatsRecord(record, code);
-  if (hadLegacySeats || current !== legacyMigrated) throw new SeatsConfigMigrationRequiredError();
+  if (hadLegacySeats || current !== legacyMigrated || stripped !== stored) throw new SeatsConfigMigrationRequiredError();
   return seats;
 }
 
