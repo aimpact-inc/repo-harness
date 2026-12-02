@@ -232,17 +232,25 @@ export function notifyReviewReceipts(input: AttentionWindowInput, tick: ReturnTy
   }
 }
 
+export interface ReviewWindowNoticeV1 {
+  readonly outcome: 'started' | 'refused';
+  readonly text: string;
+}
+
 /**
  * One review pass: one log line and one message line per start or refusal. A
  * refused run (the lock, `gh`, an unknown launch) is a line too, so it never
  * ends the watcher; the marker of a started seat keeps the next window from a
  * second start for the same head.
  */
-export async function reviewWindow(review: (observe: ReviewObserver) => Promise<unknown>, log: (record: Record<string, unknown>) => void): Promise<string[]> {
-  const lines: string[] = [];
+export async function reviewWindow(review: (observe: ReviewObserver) => Promise<unknown>, log: (record: Record<string, unknown>) => void): Promise<ReviewWindowNoticeV1[]> {
+  const notices: ReviewWindowNoticeV1[] = [];
   const note = (pr: number | null, seat: string | null, outcome: 'started' | 'refused', detail: string | null) => {
     log({ kind: 'review', pr, seat, outcome, detail });
-    lines.push(pr === null ? `refused: ${detail}` : `PR #${pr} ${outcome}${seat === null ? '' : ` on ${seat}`}${detail === null ? '' : `: ${detail}`}`);
+    notices.push({
+      outcome,
+      text: pr === null ? `refused: ${detail}` : `PR #${pr} ${outcome}${seat === null ? '' : ` on ${seat}`}${detail === null ? '' : `: ${detail}`}`,
+    });
   };
   try {
     // Each event is noted as it happens: a later throw keeps every start that completed before it.
@@ -250,13 +258,16 @@ export async function reviewWindow(review: (observe: ReviewObserver) => Promise<
   } catch (error) {
     note(null, null, 'refused', error instanceof Error ? error.message : String(error));
   }
-  return lines;
+  return notices;
 }
 
 export interface DeliverAttentionWindowResult {
   readonly wake_reason: AttentionWaitWakeReason;
   readonly deferred_pending: boolean;
-  readonly pending_review_lines: readonly string[];
+  /** Unsent review notices carried per destination orchestrator terminal after an early event wake. */
+  readonly pending_review_by_terminal: ReadonlyMap<string, readonly ReviewWindowNoticeV1[]>;
+  /** Refusal notice texts attempted per destination orchestrator terminal before an early event wake. */
+  readonly attempted_refusals_by_terminal: ReadonlyMap<string, readonly string[]>;
 }
 
 export async function deliverAttentionWindow(input: {
@@ -271,20 +282,20 @@ export async function deliverAttentionWindow(input: {
   readonly subscribeEvents?: AttentionEventSubscriber;
   readonly signal?: AbortSignal;
   readonly end: number;
-  readonly reviewLines: readonly string[];
+  readonly reviewNoticesByTerminal: ReadonlyMap<string, readonly ReviewWindowNoticeV1[]>;
   readonly reviewTick?: () => void;
   readonly reviewIntervalMs: number;
   readonly log: (record: Record<string, unknown>) => void;
 }): Promise<DeliverAttentionWindowResult> {
-  const { repositoryId, board, plan, next, now, sleep, subscribeEvents, signal, end, reviewLines, reviewTick, reviewIntervalMs, log } = input;
+  const { repositoryId, board, plan, next, now, sleep, subscribeEvents, signal, end, reviewNoticesByTerminal, reviewTick, reviewIntervalMs, log } = input;
   for (const skip of plan.skipped) log({ kind: 'skip', route: skip.route, reason: skip.reason });
   const record = (delivery: AttentionDeliveryV1, outcome: AttentionSendOutcome, detail: string | null = null) =>
     log({ kind: 'send', route: delivery.route, terminal: delivery.terminal, rules: delivery.rules, outcome, detail });
   // A failed host call is one failed send: the log keeps the host's message, and the other seats still get theirs.
-  let reviewAttempted = false;
+  const attemptedReviewTerminals = new Set<string>();
   const isReviewDelivery = (delivery: AttentionDeliveryV1): boolean => delivery.keys.length === 0 && delivery.rules.includes('review');
   const send = (delivery: AttentionDeliveryV1) => {
-    if (isReviewDelivery(delivery)) reviewAttempted = true;
+    if (isReviewDelivery(delivery)) attemptedReviewTerminals.add(delivery.terminal);
     const sent = input.host.send(delivery.terminal, delivery.text);
     if (sent.status === 'sent') {
       record(delivery, 'sent');
@@ -304,9 +315,20 @@ export async function deliverAttentionWindow(input: {
   // The review message takes the delivery path of a finding: a blocked orchestrator gets `hc wait`, a working one the window end.
   // A review start or refusal is housekeeping: the entry carries P3, the priority of the A8 and A9 rules.
   // The message is one entry whatever the number of starts: its lines join with ` · `, not the `; ` of a finding entry.
-  const reviewText = `[rh-attention] #${input.parent} P3 review: ${reviewLines.join(' · ')}`;
-  const deliveries = [...plan.deliveries, ...(reviewLines.length === 0 ? [] : liveSeatTerminals(board, 'orchestrator').map((terminal): AttentionDeliveryV1 =>
-    ({ route: 'orchestrator', terminal: terminal.address, timing: deliveryTiming(terminal.status), rules: ['review'], keys: [], text: reviewText })))];
+  const reviewDeliveries: AttentionDeliveryV1[] = [];
+  for (const terminal of liveSeatTerminals(board, 'orchestrator')) {
+    const notices = reviewNoticesByTerminal.get(terminal.address);
+    if (notices === undefined || notices.length === 0) continue;
+    reviewDeliveries.push({
+      route: 'orchestrator',
+      terminal: terminal.address,
+      timing: deliveryTiming(terminal.status),
+      rules: ['review'],
+      keys: [],
+      text: `[rh-attention] #${input.parent} P3 review: ${notices.map(notice => notice.text).join(' · ')}`,
+    });
+  }
+  const deliveries = [...plan.deliveries, ...reviewDeliveries];
   for (const delivery of deliveries.filter(entry => entry.timing === 'now')) send(delivery);
   const stillBlocked: AttentionDeliveryV1[] = [];
   for (const delivery of deliveries.filter(entry => entry.timing === 'after_wait')) {
@@ -317,30 +339,57 @@ export async function deliverAttentionWindow(input: {
     }
     const waited = input.host.wait(delivery.terminal, seconds);
     if (waited.status === 'failed') {
-      if (isReviewDelivery(delivery)) reviewAttempted = true;
+      if (isReviewDelivery(delivery)) attemptedReviewTerminals.add(delivery.terminal);
       record(delivery, 'send_failed', waited.detail);
     } else if (waited.ended) {
-      if (isReviewDelivery(delivery)) reviewAttempted = true;
+      if (isReviewDelivery(delivery)) attemptedReviewTerminals.add(delivery.terminal);
       record(delivery, 'terminal_ended', waited.reason);
     } else if (waited.state === 'blocked') stillBlocked.push(delivery);
     else send(delivery);
   }
+  const collectAttemptedRefusals = (): Map<string, readonly string[]> => {
+    const map = new Map<string, readonly string[]>();
+    for (const [terminal, notices] of reviewNoticesByTerminal) {
+      if (!attemptedReviewTerminals.has(terminal)) continue;
+      const refusals = notices.filter(notice => notice.outcome === 'refused').map(notice => notice.text);
+      if (refusals.length > 0) map.set(terminal, refusals);
+    }
+    return map;
+  };
   const windowEndDeliveries = deliveries.filter(entry => entry.timing === 'window_end');
   const wakeReason = await waitForAttentionWindow({ repositoryId, end, now, sleep, subscribeEvents, signal, reviewIntervalMs, tick: reviewTick });
   if (wakeReason !== 'deadline') {
+    const pendingReviewByTerminal = new Map<string, readonly ReviewWindowNoticeV1[]>();
+    if (wakeReason === 'event') {
+      for (const [terminal, notices] of reviewNoticesByTerminal) {
+        if (!attemptedReviewTerminals.has(terminal)) pendingReviewByTerminal.set(terminal, notices);
+      }
+    }
     return {
       wake_reason: wakeReason,
       deferred_pending: wakeReason === 'event' && (stillBlocked.length > 0 || windowEndDeliveries.length > 0),
-      pending_review_lines: wakeReason === 'event' && reviewLines.length > 0 && !reviewAttempted ? reviewLines : [],
+      pending_review_by_terminal: pendingReviewByTerminal,
+      attempted_refusals_by_terminal: wakeReason === 'event' ? collectAttemptedRefusals() : new Map(),
     };
   }
   for (const delivery of stillBlocked) {
     const current = input.host.state(delivery.terminal);
-    if (current.status === 'failed') record(delivery, 'send_failed', current.detail);
-    else if (current.ended) record(delivery, 'terminal_ended', 'ended before the window end');
-    else if (current.state === 'blocked') record(delivery, 'skipped_blocked', 'blocked at the window end');
-    else send(delivery);
+    if (current.status === 'failed') {
+      if (isReviewDelivery(delivery)) attemptedReviewTerminals.add(delivery.terminal);
+      record(delivery, 'send_failed', current.detail);
+    } else if (current.ended) {
+      if (isReviewDelivery(delivery)) attemptedReviewTerminals.add(delivery.terminal);
+      record(delivery, 'terminal_ended', 'ended before the window end');
+    } else if (current.state === 'blocked') {
+      if (isReviewDelivery(delivery)) attemptedReviewTerminals.add(delivery.terminal);
+      record(delivery, 'skipped_blocked', 'blocked at the window end');
+    } else send(delivery);
   }
   for (const delivery of windowEndDeliveries) send(delivery);
-  return { wake_reason: 'deadline', deferred_pending: false, pending_review_lines: [] };
+  return {
+    wake_reason: 'deadline',
+    deferred_pending: false,
+    pending_review_by_terminal: new Map(),
+    attempted_refusals_by_terminal: collectAttemptedRefusals(),
+  };
 }

@@ -1291,7 +1291,7 @@ test('auto-pilot attention watcher preserves unreported A22 age across <5m wakes
     };
   };
 
-  // 1. R9 seeds the disjoint pair {a.ts}+{b.ts} even with an older overlapping PR {a.ts,b.ts}.
+  // 1. R9 seeds the disjoint pair {a.ts}+{b.ts} even with an older overlapping PR {a.ts,b.ts}, and rejects path-component prefix conflicts.
   const r9Board = boardWith(0, 'working', [
     makePr(4001, ['src/a.ts', 'src/b.ts']),
     makePr(4002, ['src/a.ts']),
@@ -1299,6 +1299,34 @@ test('auto-pilot attention watcher preserves unreported A22 age across <5m wakes
   ]);
   expect(evaluateBoardAttention(r9Board).findings.filter(finding => finding.rule === 'R9'))
     .toMatchObject([{ rule: 'R9', route: 'advisor', pull_requests: [4002, 4003] }]);
+  const r9PrefixConflict = boardWith(0, 'working', [
+    makePr(4004, ['docs/topic']),
+    makePr(4005, ['docs/topic/chapter.md']),
+  ]);
+  expect(evaluateBoardAttention(r9PrefixConflict).findings.filter(finding => finding.rule === 'R9')).toEqual([]);
+
+  // 1b. Reported-working A22 requires >5m unchanged observation age even when status_ms is already >5m old (1s apart does not fire).
+  const workingSince = startMs - 6 * min;
+  const workingOrchBoard = (offsetMs: number): BoardV1 => {
+    const base = boardWith(0, 'idle');
+    return {
+      ...base,
+      observed_at: new Date(startMs + offsetMs).toISOString(),
+      execution: base.execution.status === 'observed'
+        ? {
+            status: 'observed',
+            terminals: base.execution.terminals.map(t => t.address === 't3' ? { ...t, status: 'working', status_ms: workingSince } : t),
+          }
+        : base.execution,
+      seat_liveness: {
+        status: 'observed',
+        probes: [{ address: 't3', status_ms: workingSince, turn: 1, children: 1, screen_hash: screenHash, child_pids_digest: digest, transcript_bytes: 128 }],
+      },
+    };
+  };
+  expect(evaluateBoardAttention(workingOrchBoard(1_000), workingOrchBoard(0)).findings.filter(finding => finding.rule === 'A22')).toEqual([]);
+  expect(evaluateBoardAttention(workingOrchBoard(6 * min), workingOrchBoard(0)).findings.filter(finding => finding.rule === 'A22'))
+    .toMatchObject([{ rule: 'A22', route: 'advisor', terminals: ['t3'] }]);
 
   // 2. Unrelated worker event wakes early without flushing queued R9 to working advisor t9; fresh read when advisor is idle delivers.
   const sent: Array<{ readonly terminal: string; readonly text: string }> = [];
@@ -1348,14 +1376,24 @@ test('auto-pilot attention watcher preserves unreported A22 age across <5m wakes
   previous = b9;
   expect(sentSlots.get('advisor t9')?.size).toBe(1);
 
-  // 4. Consecutive collect failures at attempt 3 with no live seats stay unnotified until live advisor t9 appears on attempt 4, then deliver once without spamming on attempt 5.
+  // 4. Consecutive collect failures at attempt 3 with no live seats stay unnotified until live advisor t9 appears on attempt 4, then deliver once without spamming on attempt 5,
+  // and measure backoff from post-failure handling time even when collect takes >1m.
   const stderr = spyOn(process.stderr, 'write').mockImplementation(() => true);
   try {
-    const fail = (): BoardV1 => { throw new BoardSourceError('transient source fault'); };
-    const runFail = () => runAttentionWindow({ parent: 3581, deliver: true, log_path: logPath, previous, sent: sentSlots, collect: fail, host, now: () => new Date(startMs + 12 * min), sleep: async () => {} });
+    let failClock = startMs + 12 * min;
+    const backoffDelays: number[] = [];
+    const fail = (): BoardV1 => {
+      failClock += 90_000;
+      throw new BoardSourceError('transient source fault');
+    };
+    const runFail = () => runAttentionWindow({
+      parent: 3581, deliver: true, log_path: logPath, previous, sent: sentSlots, collect: fail, host,
+      now: () => new Date(failClock), sleep: async (ms: number) => { backoffDelays.push(ms); failClock += ms; },
+    });
     await runFail(); // 1
     await runFail(); // 2
     await runFail(); // 3: no live seats yet -> does not target stale t3
+    expect(backoffDelays).toEqual([60_000, 300_000, 900_000]);
     expect(sent).toHaveLength(1);
     liveSeats = [fakeAdvisorTerminal('t9', 'idle', 'advisor')];
     await runFail(); // 4: live advisor t9 available -> delivers once

@@ -22,6 +22,7 @@ import {
   sleepThroughWindow,
   waitForAttentionWindow,
   type AttentionEventSubscriber,
+  type ReviewWindowNoticeV1,
 } from './attention-window';
 import { BoardCollectError, GhOutputLimitError } from './collect';
 import type { ReviewObserver } from './review';
@@ -231,7 +232,8 @@ const a22ProbeTrackers = new Map<string, A22WindowTracker>();
 interface DeferredWindowCarry {
   readonly started_ms: number;
   readonly deadline_ms: number | null;
-  readonly review_lines: readonly string[];
+  readonly pending_review_by_terminal: ReadonlyMap<string, readonly ReviewWindowNoticeV1[]>;
+  readonly suppressed_refusals_by_terminal: ReadonlyMap<string, ReadonlyMap<string, number>>;
 }
 const deferredWindowCarries = new Map<string, DeferredWindowCarry>();
 
@@ -408,7 +410,7 @@ export async function runAttentionWindow(input: AttentionWindowInput): Promise<A
       }
     }
     collectFailureStates.set(input.log_path, { failures, notified, finding_logged: findingLogged });
-    await sleepThroughWindow(started.getTime() + backoffMs, now, sleep, REVIEW_COLLECT_TICK_MS, reviewTick);
+    await sleepThroughWindow(now().getTime() + backoffMs, now, sleep, REVIEW_COLLECT_TICK_MS, reviewTick);
     return prior;
   }
   const quota = await input.observe_quota?.(board);
@@ -436,17 +438,40 @@ export async function runAttentionWindow(input: AttentionWindowInput): Promise<A
     if (held.length > 0) next.set(slot, new Map(held));
   }
   for (const finding of attention.findings) log({ kind: 'finding', rule: finding.rule, route: finding.route, message: finding.message });
+  const nowMs = started.getTime();
   const rawCarry = deferredWindowCarries.get(input.log_path);
-  const carry = rawCarry !== undefined && started.getTime() >= rawCarry.started_ms ? rawCarry : undefined;
-  const newReviewLines = input.review === undefined ? [] : await reviewWindow(input.review, log);
-  const reviewLines = carry === undefined || carry.review_lines.length === 0
-    ? newReviewLines
-    : [...new Set([...carry.review_lines, ...newReviewLines])];
-  const plan = planAttentionDeliveries(board, attention, advisorWakes(input.log_path, started), prior, started.getTime());
-  const naturalEnd = Math.min(started.getTime() + plan.window_ms, quota?.wake_at_ms ?? Infinity);
+  const carry = rawCarry !== undefined && nowMs >= rawCarry.started_ms ? rawCarry : undefined;
+  const newReviewNotices = input.review === undefined ? [] : await reviewWindow(input.review, log);
+  const liveOrchestrators = liveSeatTerminals(board, 'orchestrator');
+  const reviewNoticesByTerminal = new Map<string, readonly ReviewWindowNoticeV1[]>();
+  for (const terminal of liveOrchestrators) {
+    const address = terminal.address;
+    const suppressed = carry?.suppressed_refusals_by_terminal.get(address);
+    const carried = carry?.pending_review_by_terminal.get(address) ?? [];
+    const merged: ReviewWindowNoticeV1[] = [];
+    const seen = new Set<string>();
+    for (const notice of carried) {
+      if (seen.has(notice.text)) continue;
+      seen.add(notice.text);
+      merged.push(notice);
+    }
+    for (const notice of newReviewNotices) {
+      if (seen.has(notice.text)) continue;
+      if (notice.outcome === 'refused') {
+        const suppressUntil = suppressed?.get(notice.text);
+        if (suppressUntil !== undefined && nowMs < suppressUntil) continue;
+      }
+      seen.add(notice.text);
+      merged.push(notice);
+    }
+    if (merged.length > 0) reviewNoticesByTerminal.set(address, merged);
+  }
+  const plan = planAttentionDeliveries(board, attention, advisorWakes(input.log_path, started), prior, nowMs);
+  const pollingDeadlineMs = nowMs + plan.window_ms;
+  const naturalEnd = Math.min(pollingDeadlineMs, quota?.wake_at_ms ?? Infinity);
   const hasDeferredWork = input.deliver && (
     plan.deliveries.some(entry => entry.timing !== 'now')
-    || (reviewLines.length > 0 && liveSeatTerminals(board, 'orchestrator').some(terminal => deliveryTiming(terminal.status) !== 'now'))
+    || liveOrchestrators.some(terminal => (reviewNoticesByTerminal.get(terminal.address)?.length ?? 0) > 0 && deliveryTiming(terminal.status) !== 'now')
   );
   const end = hasDeferredWork && carry?.deadline_ms != null
     ? Math.min(naturalEnd, carry.deadline_ms)
@@ -477,17 +502,42 @@ export async function runAttentionWindow(input: AttentionWindowInput): Promise<A
     subscribeEvents: input.subscribe_events,
     signal: input.signal,
     end,
-    reviewLines,
+    reviewNoticesByTerminal,
     reviewIntervalMs: REVIEW_COLLECT_TICK_MS,
     reviewTick,
     log,
   });
-  if (deliveryResult.wake_reason === 'event' && (deliveryResult.deferred_pending || deliveryResult.pending_review_lines.length > 0)) {
-    deferredWindowCarries.set(input.log_path, {
-      started_ms: carry?.started_ms ?? started.getTime(),
-      deadline_ms: deliveryResult.deferred_pending ? end : null,
-      review_lines: deliveryResult.pending_review_lines,
-    });
+  const keepSuppressed = deliveryResult.wake_reason === 'event'
+    || (deliveryResult.wake_reason === 'deadline' && end < pollingDeadlineMs);
+  if (keepSuppressed) {
+    const cutoffMs = deliveryResult.wake_reason === 'deadline' ? Math.max(nowMs, now().getTime()) : nowMs;
+    const nextSuppressed = new Map<string, Map<string, number>>();
+    if (carry !== undefined) {
+      for (const [address, entries] of carry.suppressed_refusals_by_terminal) {
+        const kept = new Map<string, number>();
+        for (const [text, untilMs] of entries) {
+          if (untilMs > cutoffMs) kept.set(text, untilMs);
+        }
+        if (kept.size > 0) nextSuppressed.set(address, kept);
+      }
+    }
+    for (const [address, texts] of deliveryResult.attempted_refusals_by_terminal) {
+      const existing = nextSuppressed.get(address) ?? new Map<string, number>();
+      for (const text of texts) {
+        if (!existing.has(text) && pollingDeadlineMs > cutoffMs) existing.set(text, pollingDeadlineMs);
+      }
+      if (existing.size > 0) nextSuppressed.set(address, existing);
+    }
+    if (deliveryResult.deferred_pending || deliveryResult.pending_review_by_terminal.size > 0 || nextSuppressed.size > 0) {
+      deferredWindowCarries.set(input.log_path, {
+        started_ms: carry?.started_ms ?? nowMs,
+        deadline_ms: deliveryResult.deferred_pending ? end : null,
+        pending_review_by_terminal: deliveryResult.pending_review_by_terminal,
+        suppressed_refusals_by_terminal: nextSuppressed,
+      });
+    } else {
+      deferredWindowCarries.delete(input.log_path);
+    }
   } else {
     deferredWindowCarries.delete(input.log_path);
   }

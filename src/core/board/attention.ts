@@ -37,7 +37,7 @@ export const A15_FAIL_MS = 60 * MINUTE;
 export const A16_QUESTION_MS = 15 * MINUTE;
 /** A17: a blocked claim status is this old. */
 export const A17_BLOCKED_MS = 15 * MINUTE;
-/** A22 uses this window for working status and for two matching probes of an unreported monitored seat. */
+/** A22 uses this window for working status and for minimum unchanged observation age of reported-working and unreported probes. */
 export const STALLED_WORKING_MS = 5 * MINUTE;
 /** R1: this many open items are not in the latest plan. */
 export const R1_UNPLANNED_ITEMS = 3;
@@ -497,11 +497,12 @@ function a22(context: Context): void {
     const terminalStatus = terminal?.status ?? null;
     const prior = priorProbes.get(probe.address);
     if (prior === undefined || !sameA22ProbeState(prior, probe, terminalStatus)) continue;
+    const elapsed = context.now - prior.first_observed_ms;
+    if (elapsed <= STALLED_WORKING_MS) continue;
     const seat = terminal?.seat_status === 'observed' ? terminal : null;
     const route = a22Route(seat?.seat);
     if (workingSince === null) {
-      const elapsed = context.now - prior.first_observed_ms;
-      if (seat !== null && isA22ObservedSeat(seat.seat) && elapsed > STALLED_WORKING_MS) unreportedA22(context, seat, probe, elapsed, route);
+      if (seat !== null && isA22ObservedSeat(seat.seat)) unreportedA22(context, seat, probe, elapsed, route);
       continue;
     }
     find(context, 'A22', { issues: seat?.issue == null ? [] : [seat.issue], pull_requests: seat?.pr == null ? [] : [seat.pr], terminals: [probe.address] },
@@ -890,10 +891,56 @@ function hasUnknownMergeHold(board: BoardV1, pr: BoardPullRequestV1): boolean {
   return board.items.some(item => linked.has(item.number) && item.merge_hold.status === 'unknown');
 }
 
+interface R9PathIndex {
+  readonly exact: Set<string>;
+  readonly ancestors: Set<string>;
+}
+
+function normalizeRepoPath(path: string): string {
+  return path.replace(/\\/gu, '/').replace(/^(?:\.\/)+/u, '').replace(/\/+$/u, '');
+}
+
+function repoPathAncestors(normalized: string): string[] {
+  const result: string[] = [];
+  for (let slash = normalized.indexOf('/'); slash !== -1; slash = normalized.indexOf('/', slash + 1)) {
+    if (slash > 0) result.push(normalized.slice(0, slash));
+  }
+  return result;
+}
+
+function addPathsToR9Index(index: R9PathIndex, paths: readonly string[]): void {
+  for (const raw of paths) {
+    const normalized = normalizeRepoPath(raw);
+    if (normalized.length === 0) continue;
+    index.exact.add(normalized);
+    for (const ancestor of repoPathAncestors(normalized)) index.ancestors.add(ancestor);
+  }
+}
+
+function createR9PathIndex(paths: readonly string[]): R9PathIndex {
+  const index: R9PathIndex = { exact: new Set(), ancestors: new Set() };
+  addPathsToR9Index(index, paths);
+  return index;
+}
+
+/** Shared exact-path and path-component prefix overlap check for R9 pair seeding and greedy extension. */
+function r9PathsOverlap(index: R9PathIndex, candidatePaths: readonly string[]): boolean {
+  for (const raw of candidatePaths) {
+    const normalized = normalizeRepoPath(raw);
+    if (normalized.length === 0) continue;
+    if (index.exact.has(normalized) || index.ancestors.has(normalized)) return true;
+    for (const ancestor of repoPathAncestors(normalized)) {
+      if (index.exact.has(ancestor)) return true;
+    }
+  }
+  return false;
+}
+
 /**
  * R9 (`batch_merge_opportunity`): two or more open non-draft PRs on the same `base_ref` that are accepted
  * with passing `required_check`, have no active or unknown `merge_hold` on the PR or linked issues, and have
- * observed non-empty pairwise-disjoint `pr.files`. Fails closed with `files_unavailable` when `pr.files === null`.
+ * observed non-empty pairwise-disjoint `pr.files` (exact paths and path-component prefixes). Fails closed with
+ * `files_unavailable` when `pr.files === null`.
  */
 function r9(context: Context): void {
   const { board } = context;
@@ -912,13 +959,13 @@ function r9(context: Context): void {
   }
   for (const baseRef of [...byBase.keys()].sort()) {
     const candidates = byBase.get(baseRef)!.sort((left, right) => left.number - right.number);
-    const fileSets = candidates.map(pr => new Set(pr.files!));
+    const pathIndexes = candidates.map(pr => createR9PathIndex(pr.files!));
     // Seed with the first deterministic disjoint pair in ascending PR-number order so an older overlapping PR cannot hide a valid batch.
     let seed: readonly [number, number] | null = null;
     for (let i = 0; i < candidates.length && seed === null; i++) {
-      const firstFiles = fileSets[i]!;
+      const firstIndex = pathIndexes[i]!;
       for (let j = i + 1; j < candidates.length; j++) {
-        if (!candidates[j]!.files!.some(path => firstFiles.has(path))) {
+        if (!r9PathsOverlap(firstIndex, candidates[j]!.files!)) {
           seed = [i, j];
           break;
         }
@@ -927,13 +974,13 @@ function r9(context: Context): void {
     if (seed === null) continue;
     const [firstIndex, secondIndex] = seed;
     const selected: BoardPullRequestV1[] = [candidates[firstIndex]!, candidates[secondIndex]!];
-    const claimedFiles = new Set<string>([...candidates[firstIndex]!.files!, ...candidates[secondIndex]!.files!]);
+    const claimedPaths = createR9PathIndex([...candidates[firstIndex]!.files!, ...candidates[secondIndex]!.files!]);
     for (let k = secondIndex + 1; k < candidates.length; k++) {
       const pr = candidates[k]!;
       const files = pr.files!;
-      if (files.some(path => claimedFiles.has(path))) continue;
+      if (r9PathsOverlap(claimedPaths, files)) continue;
       selected.push(pr);
-      for (const path of files) claimedFiles.add(path);
+      addPathsToR9Index(claimedPaths, files);
     }
     const issues = [...new Set(selected.flatMap(pr => itemsOf(board, pr)))].sort((left, right) => left - right);
     const pull_requests = selected.map(pr => pr.number);

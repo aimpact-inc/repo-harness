@@ -2331,8 +2331,12 @@ test('A22 flags a seat with unchanged progress fingerprint (including stage seat
     address: 't7', status_ms: since, turn: 3, children: 0, screen_hash: screen('\u280b Working (5m 12s \u00b7 \u2193 2.1k tokens)'),
     child_pids_digest: childPidsDigest([]), transcript_bytes: null, ...patch,
   });
-  const board = (probes: Json[], terminals: BoardTerminalV1[] = [seat]): BoardV1 =>
-    ({ ...recorded, execution: { status: 'observed', terminals }, seat_liveness: { status: 'observed', probes: probes as never } });
+  const board = (probes: Json[], terminals: BoardTerminalV1[] = [seat], observedAt = recorded.observed_at): BoardV1 =>
+    ({ ...recorded, observed_at: observedAt, execution: { status: 'observed', terminals }, seat_liveness: { status: 'observed', probes: probes as never } });
+  const priorAt = new Date(Date.parse(recorded.observed_at) - STALLED_WORKING_MS - 60_000).toISOString();
+  const oneSecondAgo = new Date(Date.parse(recorded.observed_at) - 1_000).toISOString();
+  const prevBoard = (probes: Json[], terminals: BoardTerminalV1[] = [seat], observedAt = priorAt): BoardV1 =>
+    board(probes, terminals, observedAt);
   const a22 = (current: BoardV1, previous: BoardV1 | null) => {
     const attention = evaluateBoardAttention(current, previous);
     return [attention.findings.filter(finding => finding.rule === 'A22').map(finding => [finding.route, finding.issues, finding.message]),
@@ -2340,12 +2344,14 @@ test('A22 flags a seat with unchanged progress fingerprint (including stage seat
   };
   // Another spinner frame and elapsed time is the same screen; another token count is progress.
   const later = probe({ screen_hash: screen('\u2819 Working (6m 40s \u00b7 \u2193 2.1k tokens)') });
-  expect(a22(board([probe()]), board([later]))).toEqual([[['orchestrator', [1477], 'worker t7 is working for 6 min with no child process and an unchanged screen since the read before; read the pane, it may be a stalled stream']], []]);
-  expect(a22(board([probe()]), board([probe({ screen_hash: screen('\u2819 Working (6m 40s \u00b7 \u2193 2.3k tokens)') })]))).toEqual([[], []]);
-  expect(a22(board([probe({ children: 1, child_pids_digest: childPidsDigest([9001]) })]), board([probe()]))).toEqual([[], []]);
-  expect(a22(board([probe()]), board([probe({ turn: 2 })]))).toEqual([[], []]);
+  // Reported-working probes must stay unchanged for > STALLED_WORKING_MS; observations 1s apart do not fire A22.
+  expect(a22(board([probe()]), prevBoard([later], [seat], oneSecondAgo))).toEqual([[], []]);
+  expect(a22(board([probe()]), prevBoard([later]))).toEqual([[['orchestrator', [1477], 'worker t7 is working for 6 min with no child process and an unchanged screen since the read before; read the pane, it may be a stalled stream']], []]);
+  expect(a22(board([probe()]), prevBoard([probe({ screen_hash: screen('\u2819 Working (6m 40s \u00b7 \u2193 2.3k tokens)') })]))).toEqual([[], []]);
+  expect(a22(board([probe({ children: 1, child_pids_digest: childPidsDigest([9001]) })]), prevBoard([probe()]))).toEqual([[], []]);
+  expect(a22(board([probe()]), prevBoard([probe({ turn: 2 })]))).toEqual([[], []]);
   expect(a22(board([probe()]), null)).toEqual([[], [['previous_read_missing', 't7']]]);
-  expect(a22(board([probe({ screen_hash: null })]), board([probe()]))).toEqual([[], [['screen_unavailable', 't7']]]);
+  expect(a22(board([probe({ screen_hash: null })]), prevBoard([probe()]))).toEqual([[], [['screen_unavailable', 't7']]]);
 
   // Stalled orchestrator with probe.children === 1 and unchanged (screen_hash, child_pids_digest, transcript_bytes) routes to advisor;
   // stalled advisor routes to orchestrator. Advancing transcript_bytes, screen_hash, or child_pids_digest suppresses A22.
@@ -2353,16 +2359,18 @@ test('A22 flags a seat with unchanged progress fingerprint (including stage seat
   const adv = makeSeat('t9', 'advisor');
   const orchProbe = (patch: Json = {}) => probe({ address: 't3', children: 1, child_pids_digest: childPidsDigest([5001]), transcript_bytes: 8192, ...patch });
   const advProbe = (patch: Json = {}) => probe({ address: 't9', children: 1, child_pids_digest: childPidsDigest([6001]), transcript_bytes: 4096, ...patch });
-  expect(a22(board([orchProbe()], [orch]), board([orchProbe()], [orch]))).toEqual([[
+  expect(a22(board([orchProbe()], [orch]), prevBoard([orchProbe()], [orch], oneSecondAgo))).toEqual([[], []]);
+  expect(a22(board([advProbe()], [adv]), prevBoard([advProbe()], [adv], oneSecondAgo))).toEqual([[], []]);
+  expect(a22(board([orchProbe()], [orch]), prevBoard([orchProbe()], [orch]))).toEqual([[
     ['advisor', [], 'orchestrator t3 is working for 6 min with 1 unchanged child process and an unchanged screen since the read before; read the pane, it may be a stalled stream'],
   ], []]);
-  expect(a22(board([advProbe()], [adv]), board([advProbe()], [adv]))).toEqual([[
+  expect(a22(board([advProbe()], [adv]), prevBoard([advProbe()], [adv]))).toEqual([[
     ['orchestrator', [], 'advisor t9 is working for 6 min with 1 unchanged child process and an unchanged screen since the read before; read the pane, it may be a stalled stream'],
   ], []]);
   // Negative: advancing transcript_bytes, child_pids_digest, or screen_hash suppresses A22.
-  expect(a22(board([orchProbe({ transcript_bytes: 8500 })], [orch]), board([orchProbe()], [orch]))).toEqual([[], []]);
-  expect(a22(board([orchProbe({ child_pids_digest: childPidsDigest([5002]) })], [orch]), board([orchProbe()], [orch]))).toEqual([[], []]);
-  expect(a22(board([orchProbe({ screen_hash: screen('Progress: 2.3k tokens') })], [orch]), board([orchProbe()], [orch]))).toEqual([[], []]);
+  expect(a22(board([orchProbe({ transcript_bytes: 8500 })], [orch]), prevBoard([orchProbe()], [orch]))).toEqual([[], []]);
+  expect(a22(board([orchProbe({ child_pids_digest: childPidsDigest([5002]) })], [orch]), prevBoard([orchProbe()], [orch]))).toEqual([[], []]);
+  expect(a22(board([orchProbe({ screen_hash: screen('Progress: 2.3k tokens') })], [orch]), prevBoard([orchProbe()], [orch]))).toEqual([[], []]);
 
   // boardHostPorts().childProcessCounts() returns both counts and direct child_pids from one `ps` read.
   const psBin = tmpWorkspace('a22-ps-bin');
@@ -2404,10 +2412,12 @@ test('A22 flags a seat with unchanged progress fingerprint (including stage seat
       { address: 't3', status_ms: since, turn: 3, children: 1, screen_hash: screen('\u2819 Working (9m 1s)'), child_pids_digest: childPidsDigest([5001]), transcript_bytes: 11 },
     ],
   }, ['t7', 't3']]);
-  // Appending bytes to the orchestrator transcript advances transcript_bytes and suppresses A22 on the next poll.
+  // Appending bytes to the orchestrator transcript advances transcript_bytes and suppresses A22 on the next poll (>5m later), while 1s apart emits no A22.
   writeFileSync(transcriptPath, '{"line":1}\n{"line":2}\n');
   const secondRead = replay({ host, parent: (data) => { data.repository.databaseId = repoId; } });
-  expect(evaluateBoardAttention(secondRead, firstRead).findings.filter(finding => finding.rule === 'A22').map(finding => [finding.route, finding.terminals]))
+  expect(evaluateBoardAttention({ ...secondRead, observed_at: new Date(REPLAY_NOW.getTime() + 1_000).toISOString() }, firstRead).findings.filter(finding => finding.rule === 'A22'))
+    .toEqual([]);
+  expect(evaluateBoardAttention({ ...secondRead, observed_at: new Date(REPLAY_NOW.getTime() + STALLED_WORKING_MS + 60_000).toISOString() }, firstRead).findings.filter(finding => finding.rule === 'A22').map(finding => [finding.route, finding.terminals]))
     .toEqual([['orchestrator', ['t7']]]);
 });
 
@@ -3256,6 +3266,28 @@ test('watch window backs off 1m -> 5m -> 15m on recoverable collect/source error
     await runAttentionWindow({ ...input, collect: fail403 });
     expect(delays.slice(afterRecoveryStart)).toEqual([WATCHER_COLLECT_BACKOFF_MS[0]]);
 
+    // Slow recoverable collect (>1m duration) still backs off the full 1m/5m delay measured from post-failure handling time.
+    await runAttentionWindow({ ...input, collect: () => previousWithOrch });
+    let slowClock = REPLAY_NOW.getTime();
+    const slowDelays: number[] = [];
+    const slowFail = (): BoardV1 => {
+      slowClock += 90_000;
+      throw new BoardSourceError('slow timeout');
+    };
+    await runAttentionWindow({
+      ...input,
+      collect: slowFail,
+      now: () => new Date(slowClock),
+      sleep: async (ms: number) => { slowDelays.push(ms); slowClock += ms; },
+    });
+    await runAttentionWindow({
+      ...input,
+      collect: slowFail,
+      now: () => new Date(slowClock),
+      sleep: async (ms: number) => { slowDelays.push(ms); slowClock += ms; },
+    });
+    expect(slowDelays).toEqual([WATCHER_COLLECT_BACKOFF_MS[0], WATCHER_COLLECT_BACKOFF_MS[1]]);
+
     // GhOutputLimitError (ENOBUFS) stays fatal and rethrows without backing off.
     const enobufs = () => readGhJson({ repo_root: hc.root, gh_runner: () => ({ status: null, stdout: '', error: Object.assign(new Error('ENOBUFS'), { code: 'ENOBUFS' }) }) }, ['api', 'graphql']) as BoardV1;
     const beforeFatal = delays.length;
@@ -3627,20 +3659,22 @@ test('recurring 4m worker status events preserve the original delivery deadline 
     return { sentMessages, runStep };
   };
 
-  // 1. Worker status events every 4 minutes (0 -> 4 -> 8 -> 12 -> 16 -> 20): A22 first queues at 4m with deadline 19m,
-  // stays deferred through 8m/12m/16m without starving, and flushes immediately from the fresh 20m board once 19m expires.
+  // 1. Worker status events every 4 minutes (0 -> 4 -> 8 -> 12 -> 16 -> 20 -> 24):
+  // At 4m elapsed is 4m <= 5m (no A22 yet); at 8m elapsed is 8m > 5m so A22 first queues with deadline 23m,
+  // stays deferred through 12m/16m/20m without starving, and flushes immediately from the fresh 24m board once 23m expires.
   const stalled = makeDriver('a22-4m-events-flush');
   await stalled.runStep(0, 4);
   await stalled.runStep(4, 8);
   await stalled.runStep(8, 12);
   await stalled.runStep(12, 16);
   await stalled.runStep(16, 20);
+  await stalled.runStep(20, 24);
   expect(stalled.sentMessages.filter(entry => entry.text.includes('P1 A22:'))).toEqual([]);
-  const expired = await stalled.runStep(20, null);
+  const expired = await stalled.runStep(24, null);
   expect(expired.didSubscribe).toBe(false);
   const a22Sends = stalled.sentMessages.filter(entry => entry.terminal === 't9' && entry.text.includes('P1 A22: orchestrator t3'));
   expect(a22Sends).toHaveLength(1);
-  expect(a22Sends[0]!.atMin).toBe(20);
+  expect(a22Sends[0]!.atMin).toBe(24);
 
   // 2. Negative: if the orchestrator recovers on the latest board at deadline expiry, replanning suppresses the stale A22 send.
   const recovered = makeDriver('a22-4m-events-recovered');
@@ -3649,11 +3683,12 @@ test('recurring 4m worker status events preserve the original delivery deadline 
   await recovered.runStep(8, 12);
   await recovered.runStep(12, 16);
   await recovered.runStep(16, 20);
-  await recovered.runStep(20, 24, true);
+  await recovered.runStep(20, 24);
+  await recovered.runStep(24, 28, true);
   expect(recovered.sentMessages.filter(entry => entry.text.includes('P1 A22:'))).toEqual([]);
 });
 
-test('unsent review-start notice on a working orchestrator carries across an unrelated worker event wake and delivers once when idle or at deadline', async () => {
+test('review notices carry per destination terminal across event wakes and suppress identical refusals until normal polling deadline', async () => {
   const baseBoard = replay();
   const min = 60_000;
   const startMs = Date.parse(baseBoard.observed_at);
@@ -3664,45 +3699,54 @@ test('unsent review-start notice on a working orchestrator carries across an unr
     pull_requests: [],
     daily_run: { status: 'unavailable', reason: 'test' },
   };
-  const makeBoard = (offsetMin: number, orchestratorStatus: string): BoardV1 => ({
+  const makeBoard = (offsetMin: number, orchestrators: readonly { readonly address: string; readonly status: string }[]): BoardV1 => ({
     ...cleanBase,
     observed_at: new Date(startMs + offsetMin * min).toISOString(),
     execution: {
       status: 'observed',
       terminals: [
         { address: 't1', name: null, agent: 'pi', state: 'live', status: 'working', status_kind: null, status_msg: null, status_ms: startMs, turn: 1, where: 'repo-harness / #1474', branch: null, seat_status: 'observed', seat: 'worker', issue: 1477, pr: null },
-        { address: 't3', name: null, agent: 'claude', state: 'live', status: orchestratorStatus, status_kind: null, status_msg: null, status_ms: startMs, turn: 1, where: 'repo-harness / #1474', branch: null, seat_status: 'observed', seat: 'orchestrator', issue: null, pr: null },
+        ...orchestrators.map(orch => ({
+          address: orch.address, name: null, agent: 'claude', state: 'live' as const, status: orch.status,
+          status_kind: null, status_msg: null, status_ms: startMs, turn: 1, where: 'repo-harness / #1474',
+          branch: null, seat_status: 'observed' as const, seat: 'orchestrator', issue: null, pr: null,
+        })),
       ],
     },
     seat_liveness: { status: 'observed', probes: [] },
   });
 
-  const runScenario = async (name: string) => {
+  const runScenario = (
+    name: string,
+    review: NonNullable<Parameters<typeof runAttentionWindow>[0]['review']>,
+  ) => {
     const root = tmpWorkspace(name);
     roots.push(root);
     const logPath = attentionLogPath(1186405141, 1474, { REPO_HARNESS_HOME: root });
-    const sentMessages: Array<{ readonly terminal: string; readonly text: string }> = [];
+    const sentMessages: Array<{ readonly terminal: string; readonly text: string; readonly atMin: number }> = [];
+    let clock = startMs;
     const host: AttentionHostPortsV1 = {
       ownTerminal: () => ({ status: 'failed', reason: 'not_watcher', detail: 'unused' }),
       watchers: () => ({ status: 'observed', watchers: [] }),
       startWatcher: () => ({ status: 'failed', reason: 'unused', detail: 'unused' }),
-      send: (terminal, text) => { sentMessages.push({ terminal, text }); return { status: 'sent' }; },
+      send: (terminal, text) => {
+        sentMessages.push({ terminal, text, atMin: Math.round((clock - startMs) / min) });
+        return { status: 'sent' };
+      },
       state: () => ({ status: 'observed', ended: false, state: 'working' }),
       wait: () => ({ status: 'observed', ended: false, reason: 'timeout', state: 'working' }),
     };
-    let launched = false;
-    const review: NonNullable<Parameters<typeof runAttentionWindow>[0]['review']> = async (observe) => {
-      if (launched) return;
-      launched = true;
-      observe({ kind: 'started', pr: 1494, seat: 'gatekeeper', marker_url: 'https://github.com/aimpact-inc/repo-harness/pull/1494#issuecomment-1' });
-    };
     let seq = 1;
-    let clock = startMs;
     let previous: BoardV1 | null = null;
     let sent: AttentionSentV1 = new Map();
-    const step = async (offsetMin: number, orchestratorStatus: string, nextEventMin: number | null) => {
+    const step = async (
+      offsetMin: number,
+      orchestrators: readonly { readonly address: string; readonly status: string }[],
+      nextEventMin: number | null,
+      eventTerminal = 't1',
+    ) => {
       clock = startMs + offsetMin * min;
-      const board = makeBoard(offsetMin, orchestratorStatus);
+      const board = makeBoard(offsetMin, orchestrators);
       let markSubscribed!: (emit: (item: HcStreamItem) => void) => void;
       const subscribed = new Promise<(item: HcStreamItem) => void>(resolve => { markSubscribed = resolve; });
       const runPromise = runAttentionWindow({
@@ -3731,9 +3775,14 @@ test('unsent review-start notice on a working orchestrator carries across an unr
             seq: seq++,
             terminals: [
               { address: 't1', name: null, state: 'live', labels: { 'repo-harness.repository': '1186405141', 'repo-harness.seat': 'worker' }, status: { state: 'working' }, turn: 1, pid: 100, foreground: null, reason: null },
+              ...orchestrators.map((orch, idx) => ({
+                address: orch.address, name: null, state: 'live' as const,
+                labels: { 'repo-harness.repository': '1186405141', 'repo-harness.seat': 'orchestrator' },
+                status: { state: orch.status }, turn: 1, pid: 200 + idx, foreground: null, reason: null,
+              })),
             ],
           });
-          emit({ type: 'event', seq: seq++, terminal: 't1', event: 'status', data: { status: 'done' } });
+          emit({ type: 'event', seq: seq++, terminal: eventTerminal, event: 'status', data: { status: 'done' } });
         }
       }
       sent = await runPromise;
@@ -3742,24 +3791,66 @@ test('unsent review-start notice on a working orchestrator carries across an unr
     return { sentMessages, step };
   };
 
-  // 1. Working orchestrator wakes early on unrelated worker event -> review notice carries to the next pass and delivers once when orchestrator becomes idle.
-  const toIdle = await runScenario('review-carry-to-idle');
-  await toIdle.step(0, 'working', 4);
+  const oneShotStart = () => {
+    let launched = false;
+    const review: NonNullable<Parameters<typeof runAttentionWindow>[0]['review']> = async (observe) => {
+      if (launched) return;
+      launched = true;
+      observe({ kind: 'started', pr: 1494, seat: 'gatekeeper', marker_url: 'https://github.com/aimpact-inc/repo-harness/pull/1494#issuecomment-1' });
+    };
+    return review;
+  };
+
+  // 1. Working orchestrator wakes early on unrelated worker event -> review notice carries and delivers once when orchestrator becomes idle.
+  const toIdle = runScenario('review-carry-to-idle', oneShotStart());
+  await toIdle.step(0, [{ address: 't3', status: 'working' }], 4);
   expect(toIdle.sentMessages.filter(entry => entry.text.includes('P3 review:'))).toEqual([]);
-  await toIdle.step(4, 'idle', 8);
+  await toIdle.step(4, [{ address: 't3', status: 'idle' }], 8);
   expect(toIdle.sentMessages.filter(entry => entry.terminal === 't3' && entry.text.includes('P3 review: PR #1494 started on gatekeeper'))).toHaveLength(1);
-  await toIdle.step(8, 'idle', 12);
+  await toIdle.step(8, [{ address: 't3', status: 'idle' }], 12);
   expect(toIdle.sentMessages.filter(entry => entry.terminal === 't3' && entry.text.includes('P3 review:'))).toHaveLength(1);
 
   // 2. Orchestrator stays working across recurring 4m worker events -> carried review notice flushes once when the original 15m deadline expires.
-  const toDeadline = await runScenario('review-carry-to-deadline');
-  await toDeadline.step(0, 'working', 4);
-  await toDeadline.step(4, 'working', 8);
-  await toDeadline.step(8, 'working', 12);
-  await toDeadline.step(12, 'working', 16);
+  const toDeadline = runScenario('review-carry-to-deadline', oneShotStart());
+  await toDeadline.step(0, [{ address: 't3', status: 'working' }], 4);
+  await toDeadline.step(4, [{ address: 't3', status: 'working' }], 8);
+  await toDeadline.step(8, [{ address: 't3', status: 'working' }], 12);
+  await toDeadline.step(12, [{ address: 't3', status: 'working' }], 16);
   expect(toDeadline.sentMessages.filter(entry => entry.text.includes('P3 review:'))).toEqual([]);
-  await toDeadline.step(16, 'working', null);
+  await toDeadline.step(16, [{ address: 't3', status: 'working' }], null);
   expect(toDeadline.sentMessages.filter(entry => entry.terminal === 't3' && entry.text.includes('P3 review: PR #1494 started on gatekeeper'))).toHaveLength(1);
+
+  // 3. Per-destination carry: with two orchestrators (t3 idle, t8 working), immediate send to t3 must not discard t8's deferred notice on an early event wake.
+  const dualOrch = runScenario('review-carry-per-recipient', oneShotStart());
+  await dualOrch.step(0, [{ address: 't3', status: 'idle' }, { address: 't8', status: 'working' }], 4);
+  expect(dualOrch.sentMessages.map(entry => entry.terminal)).toEqual(['t3']);
+  await dualOrch.step(4, [{ address: 't3', status: 'idle' }, { address: 't8', status: 'idle' }], 8);
+  expect(dualOrch.sentMessages.filter(entry => entry.text.includes('PR #1494 started on gatekeeper')).map(entry => entry.terminal)).toEqual(['t3', 't8']);
+  await dualOrch.step(8, [{ address: 't3', status: 'idle' }, { address: 't8', status: 'idle' }], 12);
+  expect(dualOrch.sentMessages.filter(entry => entry.text.includes('PR #1494 started on gatekeeper')).map(entry => entry.terminal)).toEqual(['t3', 't8']);
+
+  // 4. Refusal feedback suppression: identical refusal is sent once at 0m, suppressed across orchestrator done (1m) and worker events (4m/8m),
+  // while a new review start at 4m still delivers immediately, and the refusal re-emits once after the normal 15m polling deadline (16m).
+  let pass = 0;
+  const persistentRefusal: NonNullable<Parameters<typeof runAttentionWindow>[0]['review']> = async (observe) => {
+    pass += 1;
+    observe({ kind: 'refused', pr: 1494, reason: 'no local worktree' });
+    if (pass === 3) {
+      observe({ kind: 'started', pr: 1495, seat: 'gatekeeper', marker_url: 'https://github.com/aimpact-inc/repo-harness/pull/1495#issuecomment-2' });
+    }
+  };
+  const refusalLoop = runScenario('review-refusal-suppress', persistentRefusal);
+  await refusalLoop.step(0, [{ address: 't3', status: 'idle' }], 1, 't3'); // pass 1: sends refusal to t3, t3's done event wakes at 1m
+  await refusalLoop.step(1, [{ address: 't3', status: 'idle' }], 4, 't1'); // pass 2: identical refusal suppressed (1m < 15m)
+  await refusalLoop.step(4, [{ address: 't3', status: 'idle' }], 8, 't1'); // pass 3: refusal suppressed, new PR #1495 start delivered
+  await refusalLoop.step(8, [{ address: 't3', status: 'idle' }], 16, 't1'); // pass 4: refusal still suppressed (8m < 15m)
+  await refusalLoop.step(16, [{ address: 't3', status: 'idle' }], 17, 't3'); // pass 5: past 15m deadline -> refusal delivers once again
+  await refusalLoop.step(17, [{ address: 't3', status: 'idle' }], 18, 't1'); // pass 6: suppressed again until 31m
+  expect(refusalLoop.sentMessages.map(entry => [entry.atMin, entry.text])).toEqual([
+    [0, '[rh-attention] #1474 P3 review: PR #1494 refused: no local worktree'],
+    [4, '[rh-attention] #1474 P3 review: PR #1495 started on gatekeeper: https://github.com/aimpact-inc/repo-harness/pull/1495#issuecomment-2'],
+    [16, '[rh-attention] #1474 P3 review: PR #1494 refused: no local worktree'],
+  ]);
 });
 
 test('watch service: --watch refuses a terminal without the service labels; start runs one watcher; doctor reads the labels', () => {
@@ -4671,6 +4762,24 @@ describe('rule R7', () => {
     ]));
     expect(extendedSeed.findings.filter(finding => finding.rule === 'R9'))
       .toMatchObject([{ rule: 'R9', route: 'advisor', pull_requests: [2031, 2032, 2033], issues: [1476, 1477, 1478] }]);
+
+    // Path-component prefix conflict (file vs directory: docs/topic vs docs/topic/chapter.md) is excluded in both seeding and extension,
+    // while sibling prefixes (docs/topic vs docs/topic2/chapter.md) and sibling files (docs/topic/a.md vs docs/topic/b.md) stay disjoint.
+    const prefixConflictPair = evaluateBoardAttention(boardWith([
+      readyPr(2040, ['docs/topic'], { closes: [1475] }),
+      readyPr(2041, ['docs/topic/chapter.md'], { closes: [1476] }),
+    ]));
+    expect(prefixConflictPair.findings.filter(finding => finding.rule === 'R9')).toEqual([]);
+
+    const prefixConflictExtend = evaluateBoardAttention(boardWith([
+      readyPr(2042, ['docs/topic/chapter.md'], { closes: [1475] }),
+      readyPr(2043, ['src/independent.ts'], { closes: [1476] }),
+      readyPr(2044, ['docs/topic'], { closes: [1477] }), // prefix conflict with #2042 -> excluded on extension
+      readyPr(2045, ['docs/topic2/chapter.md'], { closes: [1478] }), // sibling prefix -> allowed
+      readyPr(2046, ['docs/topic/other.md'], { closes: [1479] }), // sibling file in same dir -> allowed
+    ]));
+    expect(prefixConflictExtend.findings.filter(finding => finding.rule === 'R9'))
+      .toMatchObject([{ rule: 'R9', route: 'advisor', pull_requests: [2042, 2043, 2045, 2046], issues: [1475, 1476, 1478, 1479] }]);
 
     // Negative: pairwise-overlapping PRs alone do not combine into R9.
     const overlapOnly = evaluateBoardAttention(boardWith([
