@@ -227,7 +227,7 @@ function agyLaunchBinding(terminal: HcTerminal, pr: number, source: AgyReviewSou
   const packet = parseReviewPacket(binding.slice(separator + 1));
   if (separator < 0 || !source.isLaunchId(launchId) || terminal.labels[RH_LABEL.seat] !== 'gatekeeper'
     || terminal.labels[RH_LABEL.pr] !== String(pr) || packet?.seat !== 'gatekeeper' || packet.pr !== pr) {
-    throw invalid('the terminal has no complete agy gatekeeper-fallback launch packet for this PR');
+    throw invalid('the terminal has no complete agy gatekeeper launch packet for this PR');
   }
   return { ...packet, launchId };
 }
@@ -342,7 +342,7 @@ function jsonlReceipt(pr: number, seat: string, realCwd: string, home: string, r
   if (finished.length > 1) throw invalid(finished.length + ' sessions of the ' + seat + ' for PR #' + pr + ' end with a receipt for the PR head ' + head + ': ' + finished.map(({ session }) => session.path).join(', '));
   // The one session at the head reports its own error when it holds no valid receipt.
   const receipt = finished.length === 1 ? finished[0]!.receipt : parseReceipt(lastReceiptValue(atHead[0]!.assistant));
-  if (receipt.reviewer.harness === 'agy') throw invalid('an agy review receipt requires an agy gatekeeper-fallback launch');
+  if (receipt.reviewer.harness === 'agy') throw invalid('an agy review receipt requires an agy gatekeeper launch');
   if (receipt.subject_sha !== head) throw invalid('the receipt names ' + receipt.subject_sha + ', not the packet head ' + head);
   return receipt;
 }

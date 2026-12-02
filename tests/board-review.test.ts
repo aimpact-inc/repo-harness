@@ -214,9 +214,9 @@ test('a signed-out reviewer leaves the whole High start decision without markers
   expect([p.comments, p.tabs]).toEqual([[], []]);
 });
 
-// Native gatekeeper-fallback launch (#3448).
-test('agy still refuses a primary gatekeeper or reviewer before the marker or tab', async () => {
-  const expectedMessage = 'agy review launches require the effective gatekeeper-fallback seat.';
+// Native gatekeeper launch (#3448, #3782).
+test('agy refuses a reviewer, or a gatekeeper whose planned route is not agy, before the marker or tab', async () => {
+  const expectedMessage = 'agy review launches require an effective gatekeeper seat on agy.';
   const decisions = plan([pr(1, { second_review: 'pending' })]);
   for (const agySeat of ['gatekeeper', 'reviewer']) {
     const p = ports({ launch: async seat => ({ argv: [seat], tab: seat, runtime: seat === agySeat ? 'agy' : 'codex' }) });
@@ -225,20 +225,23 @@ test('agy still refuses a primary gatekeeper or reviewer before the marker or ta
   }
 });
 
-function nativeGatekeeperRoute() {
-  const seats = { ...DEFAULT_SEATS_CONFIG, 'gatekeeper-fallback': {
-    ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: 'agy', model: 'gemini-4-hydrogen-high', effort: null,
-  } } as const;
+function nativeGatekeeperRoute(seat: 'gatekeeper' | 'gatekeeper-fallback' = 'gatekeeper-fallback') {
+  const agy = { ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: 'agy', effort: null } as const;
+  const seats = seat === 'gatekeeper'
+    ? { ...DEFAULT_SEATS_CONFIG, gatekeeper: { ...agy, model: 'gemini-4-neon-xhigh' } }
+    : { ...DEFAULT_SEATS_CONFIG, 'gatekeeper-fallback': { ...agy, model: 'gemini-4-hydrogen-high' } };
   const quotas = seatAccountQuotas([], seats.routing);
   return effectiveGatekeeper(seats, { ...quotas,
-    chatgpt: { ...quotas.chatgpt, state: 'exhausted', remaining: 0 },
+    chatgpt: seat === 'gatekeeper' ? quotas.chatgpt : { ...quotas.chatgpt, state: 'exhausted', remaining: 0 },
     agy_gemini: { state: 'unknown', remaining: null },
   });
 }
 
-test.skipIf(process.platform === 'win32').each([0, 1])('an agy launch reports the production seat labeling result (hc exit %i)', async (bindExit) => {
-  const gatekeeper = nativeGatekeeperRoute();
-  expect(gatekeeper.id).toBe('gatekeeper-fallback');
+test.skipIf(process.platform === 'win32').each([
+  ['gatekeeper-fallback', 0], ['gatekeeper-fallback', 1], ['gatekeeper', 0],
+] as const)('an agy %s launch reports the production seat labeling result (hc exit %i)', async (seat, bindExit) => {
+  const gatekeeper = nativeGatekeeperRoute(seat);
+  expect(gatekeeper.id).toBe(seat);
   const root = mkdtempSync(join(tmpdir(), 'rh-agy-review-'));
   const hc = join(root, 'hc');
   const agy = join(root, 'agy');

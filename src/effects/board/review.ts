@@ -172,14 +172,15 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
     const labels = { repositoryId: context.repositoryId, pr: String(decision.pr), parent: String(context.parent) };
     for (const start of decision.seats) {
       const gatekeeper = context.gatekeeper;
-      const native = start.seat === 'gatekeeper' && gatekeeper.id === 'gatekeeper-fallback' && gatekeeper.seat.runtime === 'agy'
+      // The planned route names the seat that launches, primary or fallback; an agy launch outside it gets no binding and refuses.
+      const native = start.seat === 'gatekeeper' && gatekeeper.id !== null && gatekeeper.seat.runtime === 'agy'
         ? agyBinding(reviewPacketHeader(decision, start), ports)
         : undefined;
       const launchLabels = native === undefined ? labels : { ...labels, agyReview: native };
       const { runtime, argv, tab } = await ports.launch(start.seat, launchLabels, worktree.path, gatekeeper);
       const packet = reviewPacket(decision, start, runtime);
       if (runtime === 'agy') {
-        if (native === undefined) throw new BoardCollectError('agy review launches require the effective gatekeeper-fallback seat.');
+        if (native === undefined) throw new BoardCollectError('agy review launches require an effective gatekeeper seat on agy.');
         const { launchId, startup } = native;
         const nativeArgv = ['/usr/bin/env', `${AGY_REVIEW_LAUNCH_ENV}=${launchId}`, ...argv, AGY_REVIEW_PROMPT_OPTION, packet + AGY_REVIEW_LAUNCH_LINE + launchId];
         launches.push({ start, runtime, argv: nativeArgv, baseTabName: tab, startup });

@@ -51,7 +51,7 @@ export const SEATS_CONFIGURATION_FAILURES: Readonly<Record<SeatsConfigurationErr
   seat_override_not_found: { status: 404, next_action: 'Reload the seat overrides and verify the seat has an active override.' },
   seat_override_active: { status: 422, next_action: 'Revoke the active owner override on the seat before turning it off.' },
   seat_runtime_not_enabled: { status: 422, next_action: 'Change the named seat to an enabled runtime, or enable its runtime under Hosts and save.' },
-  seat_runtime_not_allowed: { status: 422, next_action: 'Use agy only on orchestrator, advisor, council, worker seats, or gatekeeper-fallback.' },
+  seat_runtime_not_allowed: { status: 422, next_action: 'Use agy only on orchestrator, advisor, council, worker seats, gatekeeper, or gatekeeper-fallback.' },
   seat_model_invalid: { status: 422, next_action: 'Choose or type a model for the named field, then save again.' },
   seat_model_retired: { status: 422, next_action: 'Replace the retired model in the named field, then save again.' },
   seat_effort_invalid: { status: 422, next_action: CHOOSE_FROM_RANGES },

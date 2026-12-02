@@ -816,7 +816,7 @@ test('collect refuses malformed, unbound and unsafe agy transcripts before publi
     { label: 'retired receipt protocol', contents: agyLine('PLANNER_RESPONSE', receiptBlock(publishReceipt({ reviewer: AGY_REVIEWER, protocol: 1 }))), message: 'protocol must be 3' },
     { label: 'other harness', contents: agyLine('PLANNER_RESPONSE', receiptBlock(publishReceipt())), message: 'must name reviewer.harness agy' },
     { label: 'other subject', contents: agyLine('PLANNER_RESPONSE', receiptBlock(publishReceipt({ reviewer: AGY_REVIEWER, subject_sha: 'b'.repeat(40) }))), message: 'not the packet head' },
-    { label: 'other seat', seat: 'reviewer', message: 'no complete agy gatekeeper-fallback launch packet' },
+    { label: 'other seat', seat: 'reviewer', message: 'no complete agy gatekeeper launch packet' },
     { label: 'other repository', repository: '987', message: 'belongs to a different repository' },
     { label: 'earlier head', head: 'b'.repeat(40), code: 'review_subject_stale', message: 'the agy launch packet is for' },
     { label: 'credential path', path: 'token', message: 'must name a native transcript' },

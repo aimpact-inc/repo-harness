@@ -30,7 +30,7 @@ export const isWorkerSeat = (seat: SeatId): seat is WorkerSeatId => WORKER_SEAT_
 export const SEAT_RUNTIMES = ['claude', 'codex', 'pi', 'agy'] as const;
 export type SeatRuntime = typeof SEAT_RUNTIMES[number];
 
-export const ALLOWED_AGY_SEAT_IDS = ['orchestrator', 'advisor', 'council', ...WORKER_SEAT_IDS, 'gatekeeper-fallback'] as const satisfies readonly SeatId[];
+export const ALLOWED_AGY_SEAT_IDS = ['orchestrator', 'advisor', 'council', ...WORKER_SEAT_IDS, 'gatekeeper', 'gatekeeper-fallback'] as const satisfies readonly SeatId[];
 export const isAgyAllowedSeat = (id: SeatId): boolean => (ALLOWED_AGY_SEAT_IDS as readonly SeatId[]).includes(id);
 
 export const seatHostId = (runtime: SeatRuntime): string => runtime === 'agy' ? 'antigravity' : runtime;

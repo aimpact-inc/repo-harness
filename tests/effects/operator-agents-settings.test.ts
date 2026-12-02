@@ -1007,7 +1007,7 @@ describe('seat settings routes', () => {
     expect((await seats(harness)).config.worker).toEqual(replacement);
   });
 
-  test('saves agy on orchestrator, advisor, council, all workers (with gh on/off), and gatekeeper-fallback, and refuses to disable its host while in use', async () => {
+  test('saves agy on orchestrator, advisor, council, all workers (with gh on/off), gatekeeper, and gatekeeper-fallback, and refuses to disable its host while in use', async () => {
     const harness = await startHarness({ agents: { ...PANE_AGENTS, enabled: ['antigravity', ...PANE_AGENTS.enabled] } });
     installAgy(harness.home, [{ id: 'gemini-4-neon', efforts: ['high'] }, { id: 'gemini-4-hydrogen', efforts: ['high'] }]);
     const advisor = { runtime: 'agy', model: 'gemini-4-neon-high', effort: 'high', advisor_model: null, fleet: [], tools: ['edit', 'gh', 'mcp', 'net', 'read', 'schedule', 'shell'] } as const;
@@ -1024,6 +1024,7 @@ describe('seat settings routes', () => {
     const workerGhOn = { runtime: 'agy', model: 'gemini-4-neon-high', effort: null, advisor_model: null, fleet: [], tools: ['edit', 'gh', 'net', 'read', 'shell'] } as const;
     const workerGhOff = { runtime: 'agy', model: 'gemini-4-hydrogen-high', effort: 'high', advisor_model: null, fleet: [], tools: ['edit', 'net', 'read', 'shell'] } as const;
     const fallback = { runtime: 'agy', model: 'gemini-4-hydrogen-high', effort: null, advisor_model: null, fleet: [], tools: ['net', 'read', 'shell'] } as const;
+    const gatekeeper = { ...fallback, model: 'gemini-4-neon-xhigh' } as const;
     {
       const { revision, ...section } = (await seats(harness)).config;
       const response = await post(harness, { expected_revision: revision, seats: {
@@ -1035,6 +1036,7 @@ describe('seat settings routes', () => {
         'worker-opus': { ...workerGhOn, model: 'gemini-4-neon-xhigh' },
         'worker-neon': workerGhOn,
         'worker-light': workerGhOff,
+        gatekeeper,
         'gatekeeper-fallback': fallback,
       } }, 'seats');
       expect(response.status).toBe(200);
@@ -1043,6 +1045,7 @@ describe('seat settings routes', () => {
       expect(updated.council).toEqual(council);
       expect(updated.worker).toEqual(workerGhOn);
       expect(updated['worker-light']).toEqual(workerGhOff);
+      expect(updated.gatekeeper).toEqual(gatekeeper);
       expect(updated['gatekeeper-fallback']).toEqual(fallback);
     }
     const { config: { revision } } = await settings(harness);
@@ -1053,7 +1056,6 @@ describe('seat settings routes', () => {
 
   test.each([
     ['orchestrator', { tools: ['edit', 'gh', 'mcp', 'net', 'read', 'shell', 'tasks'] }, 'seat_tool_not_allowed'],
-    ['gatekeeper', {}, 'seat_runtime_not_allowed'],
     ['reviewer', {}, 'seat_runtime_not_allowed'],
     ['advisor', { model: null }, 'seat_model_invalid'],
     ['advisor', { model: 'Malformed model' }, 'seat_model_invalid'],
@@ -1063,6 +1065,7 @@ describe('seat settings routes', () => {
     ['advisor', { tools: ['gh', 'read'] }, 'seat_tool_not_allowed'],
     ['advisor', { tools: ['edit', 'mcp', 'net', 'read', 'schedule', 'shell', 'tasks'] }, 'seat_tool_not_allowed'],
     ['council', { model: 'gemini-4-carbon-high', tools: ['net', 'read', 'schedule', 'shell'] }, 'seat_tool_not_allowed'],
+    ['gatekeeper', { tools: ['edit', 'net', 'read', 'shell'] }, 'seat_tool_not_allowed'],
     ['gatekeeper-fallback', { tools: ['edit', 'net', 'read', 'shell'] }, 'seat_tool_not_allowed'],
     ['worker', { tools: ['gh', 'net', 'read', 'shell'] }, 'seat_tool_not_allowed'],
     ['worker', { tools: ['edit', 'gh', 'mcp', 'net', 'read', 'shell'] }, 'seat_tool_not_allowed'],
@@ -1079,7 +1082,7 @@ describe('seat settings routes', () => {
     const body = await response.json();
     expect(body.error.code).toBe(code);
     if (code === 'seat_runtime_not_allowed') {
-      expect(body.error.next_action).toBe('Use agy only on orchestrator, advisor, council, worker seats, or gatekeeper-fallback.');
+      expect(body.error.next_action).toBe('Use agy only on orchestrator, advisor, council, worker seats, gatekeeper, or gatekeeper-fallback.');
     }
     expect(sha256(harness.configPath)).toBe(revision);
   });
@@ -1290,21 +1293,19 @@ ${agyCatalogScript([{ id: 'gemini-4-hydrogen', efforts: ['high'] }])}`, { mode: 
     expect((await response.json()).error.code).toBe('seat_runtime_not_enabled');
   });
 
-  test('saves agy gemini-4-hydrogen-high on worker-light and gatekeeper-fallback with role tools, and rejects it on disallowed seats', async () => {
+  test('saves agy gemini-4-hydrogen-high on worker-light, gatekeeper, and gatekeeper-fallback with role tools, and rejects it on the reviewer', async () => {
     const harness = await startHarness({ agents: { ...PANE_AGENTS, enabled: ['antigravity', ...PANE_AGENTS.enabled] } });
     const workerHydrogen = { runtime: 'agy', model: 'gemini-4-hydrogen-high', effort: null, advisor_model: null, fleet: [], tools: ['edit', 'gh', 'net', 'read', 'shell'] } as const;
     const fallbackHydrogen = { runtime: 'agy', model: 'gemini-4-hydrogen-high', effort: null, advisor_model: null, fleet: [], tools: ['net', 'read', 'shell'] } as const;
-    for (const [id, entry] of [['worker-light', workerHydrogen], ['gatekeeper-fallback', fallbackHydrogen]] as const) {
+    for (const [id, entry] of [['worker-light', workerHydrogen], ['gatekeeper', fallbackHydrogen], ['gatekeeper-fallback', fallbackHydrogen]] as const) {
       const { revision, ...section } = (await seats(harness)).config;
       const response = await post(harness, { expected_revision: revision, seats: { ...section, [id]: entry } }, 'seats');
       expect(response.status).toBe(200);
       expect((await seats(harness)).config[id]).toEqual(entry);
     }
     const { revision, ...section } = (await seats(harness)).config;
-    for (const id of ['gatekeeper', 'reviewer'] as const) {
-      const response = await post(harness, { expected_revision: revision, seats: { ...section, [id]: fallbackHydrogen } }, 'seats');
-      expect([id, response.status, (await response.json()).error.code]).toEqual([id, 422, 'seat_runtime_not_allowed']);
-    }
+    const response = await post(harness, { expected_revision: revision, seats: { ...section, reviewer: fallbackHydrogen } }, 'seats');
+    expect([response.status, (await response.json()).error.code]).toEqual([422, 'seat_runtime_not_allowed']);
   });
 
   test('settings GET and the browser decoder serve the cached pool, with a stale mark and no free model id in the pool', async () => {

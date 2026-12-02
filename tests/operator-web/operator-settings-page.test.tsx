@@ -176,7 +176,7 @@ describe('agents page seats section', () => {
   const pane = (seat: string) => document.querySelector<HTMLButtonElement>(`[data-pane="${seat}"]`)!;
   const levels = () => [...document.querySelectorAll('[data-seat-card] [data-limit]')].map(node => node.getAttribute('data-limit'));
 
-  test('eligible seats offer agy and save their starter tools, while the primary review seats hide it', async () => {
+  test('eligible seats offer agy and save their starter tools, while the reviewer hides it', async () => {
     const posts: (SeatsSettingsRequestV1 & { readonly request_id: string })[] = [];
     const read = await settingsStores(NOW, 'busy').seats.read();
     if (read.state !== 'ok') throw new Error('fixture read failed');
@@ -250,11 +250,20 @@ describe('agents page seats section', () => {
       tools: ['gh', 'mcp', 'net', 'read', 'shell', 'tasks'],
     });
 
-    for (const [id, label] of [['gatekeeper', 'Gatekeeper'], ['reviewer', 'Reviewer']] as const) {
-      await click(buttonWithText(label));
-      expect(document.querySelector('[data-seat-card]')?.getAttribute('data-seat-card')).toBe(id);
-      expect(Boolean(buttonWithText('Antigravity (agy)')), label).toBe(false);
-    }
+    // The primary gatekeeper gets the read-only review tools.
+    await click(buttonWithText('Gatekeeper'));
+    expect(document.querySelector('[data-seat-card]')?.getAttribute('data-seat-card')).toBe('gatekeeper');
+    await click(buttonWithText('Antigravity (agy)'));
+    expect(buttonWithText('gemini-4-neon-high').getAttribute('aria-pressed')).toBe('true');
+    expect(allow('Shell').disabled).toBe(true);
+    await click(seatsSave());
+    expect(posts[4]?.seats.gatekeeper).toEqual({
+      runtime: 'agy', model: 'gemini-4-neon-high', effort: null, advisor_model: null, fleet: [], tools: ['net', 'read', 'shell'],
+    });
+
+    await click(buttonWithText('Reviewer'));
+    expect(document.querySelector('[data-seat-card]')?.getAttribute('data-seat-card')).toBe('reviewer');
+    expect(Boolean(buttonWithText('Antigravity (agy)')), 'Reviewer').toBe(false);
   });
 
   test('switching the advisor to agy preserves an existing gh grant and allows toggling gh separately', async () => {

@@ -68,7 +68,7 @@ State at `main@8d7017ea6682ca840a84163f1d96c75675c80b54` exhibits seven structur
 | Execution (Tier A) | `worker-deep` | `pi` / `magpie/codex/gpt-6.2-sol` (`high`) | `codex` / `gpt-6.2-sol` (`high`) | GPT workhorse for boundary-locked backend, CLI, and state-machine work |
 | Execution (Tier B) | `worker` | `pi` / `magpie/codex/gpt-6.1-terra` (`high`) | `codex` / `gpt-6.1-terra` (`high`) | Fast GPT execution (`important_fast` #3, `simple_fast` fallback) |
 | Execution (Tier B) | `worker-light` | `pi` / `zai/glm-5.3-flash` (also `deepseek-v4.1-flash` and `glm-5.4`) | `agy` / `gemini-4-hydrogen` (or `null`) | Fast bounded execution (`simple_fast` #1, <=10 files, non-credential) |
-| Acceptance | `gatekeeper` | `pi` / `magpie/codex/gpt-6.2-sol` (`high`) | `codex` / `gpt-6.2-sol` (`high`) | Default Medium acceptor for non-OpenAI writers; High parallel acceptor #1 |
+| Acceptance | `gatekeeper` | `pi` / `magpie/codex/gpt-6.2-sol` (`high`) | `codex` / `gpt-6.2-sol` (`high`) (or `agy` / `gemini-4-neon-xhigh`) | Default Medium acceptor for non-OpenAI writers; High parallel acceptor #1 |
 | Acceptance | `gatekeeper-fallback` | `pi` / `zai/glm-5.3-flash` | `null` (or `agy` / `gemini-4-hydrogen`) | Replaces `gatekeeper` only while `chatgpt` is exhausted |
 | Acceptance | `reviewer` | `claude` / `opus` (`high`) | `claude` / `opus` (`high`) | Medium acceptor for OpenAI writers; High parallel acceptor #2 (0% Google Ultra review spend) |
 
@@ -116,6 +116,7 @@ Per-seat `fleet` grants (`SEAT_ACCESS` and `DEFAULT_SEATS_CONFIG`):
 ### 5. Seat-decoupled acceptance projection
 
 - `rh review collect` writes `Seat: <gatekeeper | reviewer>` from the terminal's `repo-harness.seat` label into `acceptance claim` and `acceptance record`. `gatekeeper` launches of `gatekeeper-fallback` carry `Seat: gatekeeper`.
+- Native `agy` runs on `gatekeeper` and on `gatekeeper-fallback` with the same read-only tools (`net`, `read`, `shell`), command rules and launch checks. `rh board review` binds the agy review session when the effective gatekeeper, primary or fallback, runs on `agy` ([#3782](https://github.com/aimpact-inc/repo-harness/issues/3782)). `planReview` applies the same model-family rule to it: a Gemini gatekeeper gives no different-family row for a Gemini writer. `reviewer` stays off `agy`.
 - `BoardV1` removes `reviewer_family` and `collect.ts#reviewerFamily`; `reviewRecords` and `gatekeeperReviewEvidence` attribute rows by `Seat:` while `acceptance` continues to check `Model relation: different-family` from `modelFamily`.
 - `planReview` selects `gatekeeper` (`Sol`) for Medium PRs whenever `gatekeeperFamily !== writer_family` (covering `Opus`, `Neon`, and Flash writers) and selects `reviewer` (`Opus`) when `writer_family === 'openai'`. High PRs start `gatekeeper` (`Sol`) and `reviewer` (`Opus`) in parallel.
 - Review briefs enforce the `AGENTS.md` severity bar: only defects reachable in ordinary use or touching I1/I2/I3 are P0/P1; adversarial-only assumptions and unrequested defensive fallbacks are P3 notes.
