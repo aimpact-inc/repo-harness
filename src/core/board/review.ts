@@ -2,9 +2,10 @@ import { ACCEPTANCE_RECORD_HEADER, type BoardV1 } from './board';
 import { planRefusal, requiredCheckDetail } from './merge';
 import type { SeatRouteV1 } from './seat-routing';
 import { DEFAULT_SEATS_CONFIG, isReviewSeat, SEAT_IDS, type SeatConfigV1, type SeatId } from './seats-settings';
+import { isRecord } from '../evidence/is-record';
 import { REVIEW_SEVERITY_BAR } from '../review/finding-severity';
 import { modelFamily } from '../review/model-family';
-import { receiptSkeleton, type SeatReviewHarness } from '../review/review-publish';
+import { acceptanceReviewRound, receiptSkeleton, type SeatReviewHarness } from '../review/review-publish';
 import {
   acceptanceRowSeat,
   carriedPasses,
@@ -13,7 +14,7 @@ import {
   REVIEW_START_HEADER,
   REVIEW_START_STATUS_HEADER,
 } from './review-rules';
-import { claimStatusTarget, newestProtocolComment, parseAcceptanceRecord, parseClaimStatus, protocolComments, type BoardCommentPageV1, type BoardCommentV1 } from './source';
+import { claimStatusTarget, newestProtocolComment, parseAcceptanceRecord, parseClaimStatus, protocolComments, WRITE_ACCESS, type BoardCommentPageV1, type BoardCommentV1 } from './source';
 
 export { REVIEW_START_HEADER, REVIEW_START_STATUS_HEADER };
 export const REVIEW_LAUNCH_BREAKER_LIMIT = 3;
@@ -191,8 +192,79 @@ function reviewScope(tier: 'medium' | 'high', seat: ReviewSeat, deltaFrom: strin
   return 'Review the whole diff. Group findings by bug family: one finding lists every sibling case.';
 }
 
+export interface ReviewOpenThreadV1 {
+  readonly id: string;
+  readonly round: number;
+  readonly finding: string | null;
+  readonly url: string | null;
+}
+
+export type ReviewOpenThreadsStateV1 =
+  | { readonly status: 'observed'; readonly threads: readonly ReviewOpenThreadV1[] }
+  | { readonly status: 'unavailable'; readonly reason: string };
+
+const REVIEW_THREAD_ID = /^PRRT_[A-Za-z0-9_=-]+$/u;
+const REVIEW_THREAD_FINDING = /^\*\*(P[0-2]\s+[^*\r\n]+)\*\*/u;
+
+/**
+ * Open earlier-round `review publish` threads eligible for `confirmed_fixed`:
+ * unresolved `PRRT_...` threads whose first comment belongs to a write-access
+ * acceptance review from a round strictly before `beforeRound`. Duplicate
+ * finding headers remain separate entries under their distinct thread IDs.
+ */
+export function extractOpenReviewPublishThreads(rawThreads: readonly unknown[], beforeRound: number): ReviewOpenThreadV1[] {
+  if (!Number.isSafeInteger(beforeRound) || beforeRound < 1) return [];
+  const threads: ReviewOpenThreadV1[] = [];
+  const seenIds = new Set<string>();
+  for (const node of rawThreads) {
+    if (!isRecord(node) || node.isResolved !== false) continue;
+    const id = node.id;
+    if (typeof id !== 'string' || id.length > 256 || !REVIEW_THREAD_ID.test(id) || seenIds.has(id)) continue;
+    const comments = isRecord(node.comments) && Array.isArray(node.comments.nodes) ? node.comments.nodes : null;
+    const first = comments !== null && comments.length > 0 && isRecord(comments[0]) ? comments[0] : null;
+    if (first === null) continue;
+    const review = isRecord(first.pullRequestReview) ? first.pullRequestReview : null;
+    if (review === null) continue;
+    const reviewBody = review.body;
+    const association = review.authorAssociation;
+    if (typeof reviewBody !== 'string' || typeof association !== 'string' || !WRITE_ACCESS.has(association)) continue;
+    const round = acceptanceReviewRound(reviewBody);
+    if (round === null || !Number.isSafeInteger(round) || round < 1 || round >= beforeRound) continue;
+    const firstLine = typeof first.body === 'string'
+      ? (first.body.split(/\r?\n/u).find(line => line.trim() !== '')?.trim() ?? '')
+      : '';
+    const findingMatch = REVIEW_THREAD_FINDING.exec(firstLine);
+    const finding = findingMatch === null ? null : findingMatch[1]!.trim();
+    const rawUrl = typeof first.url === 'string' ? first.url.trim() : '';
+    const url = rawUrl !== '' && !/[\r\n]/u.test(rawUrl) ? rawUrl : null;
+    seenIds.add(id);
+    threads.push(Object.freeze({ id, round, finding, url }));
+  }
+  return threads.sort((left, right) => left.round - right.round || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
+}
+
+function deltaOpenThreadsLines(pr: number, deltaFrom: string | null, openThreads?: ReviewOpenThreadsStateV1): readonly string[] {
+  if (deltaFrom === null) return [];
+  if (openThreads?.status === 'observed') {
+    if (openThreads.threads.length === 0) {
+      return ['Open review-publish threads eligible for confirmed_fixed: none (use []).'];
+    }
+    return [
+      'Open review-publish threads eligible for confirmed_fixed (copy exact PRRT_... thread IDs below; never use PRRC_... comment IDs, finding names, or bot threads):',
+      ...openThreads.threads.map(thread => `- ${thread.id} | ${thread.finding ?? '(no finding header)'} (round ${thread.round})${thread.url === null ? '' : ` | ${thread.url}`}`),
+    ];
+  }
+  const reason = openThreads?.reason ?? 'thread list not queried';
+  return [`Open review-publish threads eligible for confirmed_fixed: unavailable (${reason}); inspect open PRRT_... review-publish threads on PR #${pr} before setting confirmed_fixed.`];
+}
+
 /** The task text and receipt format for a read-only review seat. */
-export function reviewPacket(decision: Extract<ReviewDecisionV1, { action: 'start' }>, start: ReviewSeatStartV1, harness: SeatReviewHarness): string {
+export function reviewPacket(
+  decision: Extract<ReviewDecisionV1, { action: 'start' }>,
+  start: ReviewSeatStartV1,
+  harness: SeatReviewHarness,
+  openThreads?: ReviewOpenThreadsStateV1,
+): string {
   const receipt = receiptSkeleton({ round: decision.round, subject_sha: decision.head_sha, risk_tier: decision.tier, harness });
   return [
     reviewPacketHeader(decision, start),
@@ -204,6 +276,7 @@ export function reviewPacket(decision: Extract<ReviewDecisionV1, { action: 'star
     REVIEW_SEVERITY_BAR,
     'In each P0 or P1 finding, "trigger" holds that command or input, or those steps in order, and "fix" names the smallest change that removes the trigger. Do not ask for a guard that the trigger does not need.',
     'Write at most five P3 notes, one line each.',
+    ...deltaOpenThreadsLines(decision.pr, start.delta_from, openThreads),
     'Do not publish. End your last reply with the line RECEIPT-JSON and then this receipt as one JSON object, with your values in place of each <...>. Include only your findings and write each line number as an integer.',
     receipt,
   ].join('\n');

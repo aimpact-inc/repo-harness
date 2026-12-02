@@ -4,8 +4,21 @@ import { join, resolve } from 'node:path';
 import type { BoardSeatTerminalReadV1 } from '../../core/board/board';
 import { collectBoard, type BoardCollectInput, BoardCollectError, readRepositoryId, runGhText } from './collect';
 import { piSeatStartupFailedMessage } from '../../core/board/pi-seat-startup';
-import { planReview, reviewPacket, reviewPacketHeader, REVIEW_LAUNCH_LINE, REVIEW_START_HEADER, REVIEW_START_STATUS_HEADER, type ReviewDecisionV1, type ReviewSeatStartV1 } from '../../core/board/review';
+import {
+  extractOpenReviewPublishThreads,
+  planReview,
+  reviewPacket,
+  reviewPacketHeader,
+  REVIEW_LAUNCH_LINE,
+  REVIEW_START_HEADER,
+  REVIEW_START_STATUS_HEADER,
+  type ReviewDecisionV1,
+  type ReviewOpenThreadsStateV1,
+  type ReviewSeatStartV1,
+} from '../../core/board/review';
 import type { BoardCommentPageV1 } from '../../core/board/source';
+import { errorMessage } from '../../core/evidence/error-message';
+import { isRecord } from '../../core/evidence/is-record';
 import { isWorkerSeat, type SeatConfigV1, type SeatId } from '../../core/board/seats-settings';
 import type { SeatRouteV1 } from '../../core/board/seat-routing';
 import { gitSpawnSync, withoutRepositorySelectingGitEnv } from '../git/runner';
@@ -58,6 +71,8 @@ export interface ReviewPorts {
   readonly worktree: (head_ref: string, head_sha: string) => { readonly path: string } | { readonly refusal: string };
   /** Posts a pull request comment and returns its URL. */
   readonly comment: (pr: number, body: string) => string;
+  /** Read open earlier-round `review publish` threads for a delta review packet. */
+  readonly openReviewThreads?: (pr: number, beforeRound: number) => ReviewOpenThreadsStateV1;
   /** Read the current tabs of `space` from `herdr-app ls`. */
   readonly listSpaceTabs: (space: string) => readonly HerdrAppTab[];
   /** Live seat terminals of this repository, used to locate a PR's existing worker tab. */
@@ -126,6 +141,139 @@ function readComments(input: Pick<ReviewInput, 'repo_root'>, pr: number): BoardC
   return { truncated: false, comments: pages.flat().map(({ html_url, created_at, author_association, body }) => ({ url: html_url, created_at, author_association, body })) };
 }
 
+export const OPEN_REVIEW_THREADS_PAGE_CAP = 20;
+
+const OPEN_REVIEW_THREADS_QUERY = `query($owner: String!, $name: String!, $pr: Int!, $cursor: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $pr) {
+      reviewThreads(first: 100, after: $cursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id
+          isResolved
+          comments(first: 1) {
+            nodes {
+              url
+              body
+              pullRequestReview {
+                body
+                authorAssociation
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}`;
+
+function unavailableOpenThreads(reason: string): ReviewOpenThreadsStateV1 {
+  const normalized = reason.replace(/\s+/gu, ' ').trim().slice(0, 300);
+  return { status: 'unavailable', reason: normalized === '' ? 'gh api graphql failed' : normalized };
+}
+
+function validateReviewThreadNode(node: unknown, pr: number, index: number): string | null {
+  if (!isRecord(node)) return `PR #${pr} reviewThreads.nodes[${index}] is not an object`;
+  if (typeof node.id !== 'string' || node.id === '') return `PR #${pr} reviewThreads.nodes[${index}].id is missing`;
+  if (typeof node.isResolved !== 'boolean') return `PR #${pr} reviewThreads.nodes[${index}].isResolved is not a boolean`;
+  if (!isRecord(node.comments) || !Array.isArray(node.comments.nodes)) return `PR #${pr} reviewThreads.nodes[${index}].comments.nodes is missing`;
+  if (node.comments.nodes.length === 0) return null;
+  const first = node.comments.nodes[0];
+  if (!isRecord(first)) return `PR #${pr} reviewThreads.nodes[${index}].comments.nodes[0] is not an object`;
+  if (typeof first.body !== 'string') return `PR #${pr} reviewThreads.nodes[${index}].comments.nodes[0].body is not a string`;
+  if (first.url !== undefined && first.url !== null && typeof first.url !== 'string') {
+    return `PR #${pr} reviewThreads.nodes[${index}].comments.nodes[0].url is not a string`;
+  }
+  if (first.pullRequestReview !== undefined && first.pullRequestReview !== null) {
+    if (!isRecord(first.pullRequestReview)) {
+      return `PR #${pr} reviewThreads.nodes[${index}].comments.nodes[0].pullRequestReview is not an object`;
+    }
+    if (typeof first.pullRequestReview.body !== 'string') {
+      return `PR #${pr} reviewThreads.nodes[${index}].comments.nodes[0].pullRequestReview.body is not a string`;
+    }
+    if (typeof first.pullRequestReview.authorAssociation !== 'string') {
+      return `PR #${pr} reviewThreads.nodes[${index}].comments.nodes[0].pullRequestReview.authorAssociation is not a string`;
+    }
+  }
+  return null;
+}
+
+/**
+ * Paginated GraphQL read of open earlier-round `review publish` threads for a delta review packet.
+ * Any gh error, invalid JSON, GraphQL error, missing connection, malformed node, or incomplete pagination
+ * fails closed as `unavailable` instead of collapsing into `observed: []`.
+ */
+export function readOpenReviewThreads(
+  input: Pick<ReviewInput, 'repo_root'>,
+  pr: number,
+  beforeRound: number,
+  runGh: (args: readonly string[]) => string = args => runGhText(input, args),
+): ReviewOpenThreadsStateV1 {
+  if (!Number.isSafeInteger(pr) || pr < 1) return unavailableOpenThreads('invalid PR number');
+  if (!Number.isSafeInteger(beforeRound) || beforeRound < 1) return unavailableOpenThreads('invalid review round');
+  const allNodes: unknown[] = [];
+  const seenCursors = new Set<string>();
+  let cursor: string | null = null;
+  for (let page = 0; page < OPEN_REVIEW_THREADS_PAGE_CAP; page += 1) {
+    const args = [
+      'api', 'graphql', '--hostname', 'github.com',
+      '-f', `query=${OPEN_REVIEW_THREADS_QUERY}`,
+      '-F', 'owner={owner}',
+      '-F', 'name={repo}',
+      '-F', `pr=${pr}`,
+      ...(cursor === null ? [] : ['-f', `cursor=${cursor}`]),
+    ];
+    let raw: string;
+    try {
+      raw = runGh(args);
+    } catch (error) {
+      return unavailableOpenThreads(errorMessage(error));
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return unavailableOpenThreads('gh api graphql returned invalid JSON');
+    }
+    if (!isRecord(parsed)) return unavailableOpenThreads('gh api graphql returned a non-object response');
+    if (parsed.errors !== undefined) {
+      return unavailableOpenThreads(`GitHub GraphQL returned errors: ${JSON.stringify(parsed.errors).slice(0, 200)}`);
+    }
+    const data = isRecord(parsed.data) ? parsed.data : null;
+    const repository = data !== null && isRecord(data.repository) ? data.repository : null;
+    const pullRequest = repository !== null && isRecord(repository.pullRequest) ? repository.pullRequest : null;
+    const reviewThreads = pullRequest !== null && isRecord(pullRequest.reviewThreads) ? pullRequest.reviewThreads : null;
+    if (reviewThreads === null) return unavailableOpenThreads(`PR #${pr} reviewThreads missing from GraphQL response`);
+    const pageInfo = isRecord(reviewThreads.pageInfo) ? reviewThreads.pageInfo : null;
+    if (pageInfo === null || typeof pageInfo.hasNextPage !== 'boolean') {
+      return unavailableOpenThreads(`PR #${pr} reviewThreads.pageInfo is malformed`);
+    }
+    if (!Array.isArray(reviewThreads.nodes)) {
+      return unavailableOpenThreads(`PR #${pr} reviewThreads.nodes is not an array`);
+    }
+    for (let index = 0; index < reviewThreads.nodes.length; index += 1) {
+      const nodeError = validateReviewThreadNode(reviewThreads.nodes[index], pr, allNodes.length + index);
+      if (nodeError !== null) return unavailableOpenThreads(nodeError);
+    }
+    allNodes.push(...reviewThreads.nodes);
+    if (!pageInfo.hasNextPage) {
+      return { status: 'observed', threads: extractOpenReviewPublishThreads(allNodes, beforeRound) };
+    }
+    if (page + 1 >= OPEN_REVIEW_THREADS_PAGE_CAP) {
+      return unavailableOpenThreads(`PR #${pr} has more than ${OPEN_REVIEW_THREADS_PAGE_CAP} pages of review threads`);
+    }
+    if (typeof pageInfo.endCursor !== 'string' || pageInfo.endCursor === '') {
+      return unavailableOpenThreads(`PR #${pr} reviewThreads.pageInfo.endCursor is missing`);
+    }
+    if (seenCursors.has(pageInfo.endCursor)) {
+      return unavailableOpenThreads(`PR #${pr} reviewThreads cursor repeated`);
+    }
+    seenCursors.add(pageInfo.endCursor);
+    cursor = pageInfo.endCursor;
+  }
+  return unavailableOpenThreads(`PR #${pr} has more than ${OPEN_REVIEW_THREADS_PAGE_CAP} pages of review threads`);
+}
+
 function worktreeAt(input: Pick<ReviewInput, 'repo_root'>, headRef: string, headSha: string): { readonly path: string } | { readonly refusal: string } {
   const run = gitSpawnSync(['worktree', 'list', '--porcelain'], { cwd: input.repo_root, env: withoutRepositorySelectingGitEnv(), encoding: 'utf8' });
   if (run.error !== undefined || run.status !== 0) return { refusal: 'git did not list the worktrees' };
@@ -168,6 +316,9 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
       refuse(decision.pr, worktree.refusal);
       continue;
     }
+    const openThreads = decision.seats.some(seat => seat.delta_from !== null) && ports.openReviewThreads !== undefined
+      ? ports.openReviewThreads(decision.pr, decision.round)
+      : undefined;
     const launches: Array<{
       readonly start: ReviewSeatStartV1;
       readonly runtime: SeatConfigV1['runtime'];
@@ -183,7 +334,7 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
       const native = configured?.runtime === 'agy' ? agyBinding(reviewPacketHeader(decision, start), ports) : undefined;
       const launchLabels = native === undefined ? labels : { ...labels, agyReview: native };
       const { runtime, argv, tab } = await ports.launch(start.seat, launchLabels, worktree.path, gatekeeper);
-      const packet = reviewPacket(decision, start, runtime);
+      const packet = reviewPacket(decision, start, runtime, openThreads);
       if (runtime === 'agy') {
         if (native === undefined) throw new BoardCollectError('The review launch returned agy for a seat planned on another runtime.');
         const { launchId, startup } = native;
@@ -298,6 +449,7 @@ export async function runReview(input: ReviewInput): Promise<ReviewResultV1> {
     return { decisions, ...await executeReview(decisions, { repositoryId, parent: input.parent, space: input.space, dry_run: input.dry_run, gatekeeper, reviewer: seats.reviewer, observe: input.observe }, {
       worktree: (ref, sha) => worktreeAt(input, ref, sha),
       comment: (pr, body) => runGhText(input, ['pr', 'comment', String(pr), '--body-file', '-'], body),
+      openReviewThreads: (pr, beforeRound) => readOpenReviewThreads(input, pr, beforeRound),
       listSpaceTabs: space => herdrAppSpaceTabs(space),
       seatTerminals: () => seatTerminals,
       closingIssues,
