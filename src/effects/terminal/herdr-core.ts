@@ -1088,6 +1088,7 @@ export function attentionHostPorts(options: HerdrCoreOptions = {}): AttentionHos
         return { status: 'observed', ended, reason: result.reason, state: result.status?.state ?? null };
       } catch (error) { return failed(error); }
     },
+    seatTerminals: (repositoryId) => readRepositorySeats(repositoryId, false, options),
   };
 }
 

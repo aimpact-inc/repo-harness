@@ -1,6 +1,6 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { evaluateBoardAttention, isTaskSeat } from '../../core/board/attention';
+import { advanceA22ProbeObservations, evaluateBoardAttention, isTaskSeat, type A22ProbeObservationV1 } from '../../core/board/attention';
 import {
   ADVISOR_CAP_SPAN_MS, attentionBaseFindingKey, attentionFindingKey, liveSeatTerminals, planAttentionDeliveries,
   type AttentionHostPortsV1, type AttentionSentEntryV1, type AttentionSentV1,
@@ -12,7 +12,6 @@ import { SEAT_IDS, isReviewSeat, type SeatId } from '../../core/board/seats-sett
 import { BoardSourceError } from '../../core/board/source';
 import { isBlockingSeverity, type ReviewSeverity } from '../../core/review/finding-severity';
 import { repoHarnessHome } from '../repo-harness-home';
-import { boardHostPorts } from '../terminal/herdr-core';
 import { readAutopilotQuotaAuthority, seatQuotaResetLookup, type AttentionQuotaPorts } from './attention-autopilot';
 import {
   appendAttentionLog,
@@ -215,7 +214,19 @@ export const WATCHER_COLLECT_BACKOFF_MS: readonly [number, number, number] = Obj
 export const WATCHER_COLLECT_ALERT_ATTEMPT = 3;
 
 const ATTENTION_LOG_NAME = /^attention-([1-9][0-9]*)-[1-9][0-9]*\.jsonl$/u;
-const collectFailureCounts = new Map<string, number>();
+
+interface CollectFailureState {
+  readonly failures: number;
+  readonly notified: boolean;
+  readonly finding_logged: boolean;
+}
+const collectFailureStates = new Map<string, CollectFailureState>();
+
+interface A22WindowTracker {
+  readonly board: BoardV1;
+  readonly probes: ReadonlyMap<string, A22ProbeObservationV1>;
+}
+const a22ProbeTrackers = new Map<string, A22WindowTracker>();
 
 function repositoryIdFromLogPath(path: string): number | null {
   const match = ATTENTION_LOG_NAME.exec(basename(path));
@@ -228,32 +239,39 @@ export function isRecoverableCollectError(error: unknown): error is BoardCollect
   return error instanceof BoardCollectError || error instanceof BoardSourceError;
 }
 
-function resolveCollectErrorTargets(
+interface CollectErrorStageTargets {
+  readonly orchestrators: readonly string[];
+  readonly advisors: readonly string[];
+}
+
+function resolveCollectErrorStageTargets(
   input: AttentionWindowInput,
   repositoryId: number | null,
-): { readonly route: 'orchestrator' | 'advisor'; readonly terminals: readonly string[] } {
-  if (input.previous != null) {
-    const orchestrators = liveSeatTerminals(input.previous, 'orchestrator').map(terminal => terminal.address);
-    if (orchestrators.length > 0) return { route: 'orchestrator', terminals: orchestrators };
-    const advisors = liveSeatTerminals(input.previous, 'advisor').map(terminal => terminal.address);
-    if (advisors.length > 0) return { route: 'advisor', terminals: advisors };
-  }
+): CollectErrorStageTargets {
   const readTerminals = input.seat_terminals
-    ?? (repositoryId !== null && input.sleep === undefined ? () => boardHostPorts().seatTerminals(String(repositoryId)) : undefined);
+    ?? (repositoryId !== null && input.host.seatTerminals !== undefined
+      ? () => input.host.seatTerminals!(String(repositoryId))
+      : undefined);
   if (readTerminals !== undefined) {
     const read = readTerminals();
     if (read.status === 'observed') {
-      const orchestrators = read.terminals
-        .filter(terminal => terminal.state === 'live' && terminal.labels.seat === 'orchestrator')
-        .map(terminal => terminal.address);
-      if (orchestrators.length > 0) return { route: 'orchestrator', terminals: orchestrators };
-      const advisors = read.terminals
-        .filter(terminal => terminal.state === 'live' && terminal.labels.seat === 'advisor')
-        .map(terminal => terminal.address);
-      if (advisors.length > 0) return { route: 'advisor', terminals: advisors };
+      return {
+        orchestrators: read.terminals
+          .filter(terminal => terminal.state === 'live' && terminal.labels.seat === 'orchestrator')
+          .map(terminal => terminal.address),
+        advisors: read.terminals
+          .filter(terminal => terminal.state === 'live' && terminal.labels.seat === 'advisor')
+          .map(terminal => terminal.address),
+      };
     }
   }
-  return { route: 'orchestrator', terminals: [] };
+  if (input.previous != null) {
+    return {
+      orchestrators: liveSeatTerminals(input.previous, 'orchestrator').map(terminal => terminal.address),
+      advisors: liveSeatTerminals(input.previous, 'advisor').map(terminal => terminal.address),
+    };
+  }
+  return { orchestrators: [], advisors: [] };
 }
 
 export interface AttentionWindowInput {
@@ -311,38 +329,98 @@ export async function runAttentionWindow(input: AttentionWindowInput): Promise<A
   let board: BoardV1;
   try {
     board = input.collect();
-    collectFailureCounts.delete(input.log_path);
+    collectFailureStates.delete(input.log_path);
   } catch (error) {
     if (!isRecoverableCollectError(error)) throw error;
     const message = error.message.slice(0, 300);
-    const failures = (collectFailureCounts.get(input.log_path) ?? 0) + 1;
-    collectFailureCounts.set(input.log_path, failures);
+    const prevFailure = collectFailureStates.get(input.log_path);
+    const failures = (prevFailure?.failures ?? 0) + 1;
+    const alreadyNotified = prevFailure?.notified ?? false;
+    let findingLogged = prevFailure?.finding_logged ?? false;
+    let notified = alreadyNotified;
     const backoffMs = WATCHER_COLLECT_BACKOFF_MS[Math.min(failures - 1, WATCHER_COLLECT_BACKOFF_MS.length - 1)]!;
     process.stderr.write(`${JSON.stringify({ ok: false, error: error.name, message })}\n`);
     log({ kind: 'error', message });
-    if (failures === WATCHER_COLLECT_ALERT_ATTEMPT) {
+    if (failures >= WATCHER_COLLECT_ALERT_ATTEMPT && !alreadyNotified) {
       const notice = `[rh-attention] P1 watcher-collect-error #${input.parent}: ${failures} consecutive board read failures (${error.name}): ${message}`;
-      const targets = resolveCollectErrorTargets(input, repositoryId);
-      log({ kind: 'finding', rule: 'watcher-collect-error', route: targets.route, message: notice });
-      if (input.deliver) {
-        for (const terminal of targets.terminals) {
+      const targets = resolveCollectErrorStageTargets(input, repositoryId);
+      const fallbackRoute: 'orchestrator' | 'advisor' = targets.orchestrators.length > 0
+        ? 'orchestrator'
+        : targets.advisors.length > 0 ? 'advisor' : 'orchestrator';
+      if (!input.deliver) {
+        if (!findingLogged) {
+          log({ kind: 'finding', rule: 'watcher-collect-error', route: fallbackRoute, message: notice });
+          findingLogged = true;
+        }
+        notified = true;
+      } else {
+        const sendRecords: { readonly route: 'orchestrator' | 'advisor'; readonly terminal: string; readonly outcome: 'sent' | 'send_failed'; readonly detail: string | null }[] = [];
+        let deliveredRoute: 'orchestrator' | 'advisor' | null = null;
+        for (const terminal of targets.orchestrators) {
           const result = input.host.send(terminal, notice);
-          log({
-            kind: 'send',
-            route: targets.route,
+          sendRecords.push({
+            route: 'orchestrator',
             terminal,
-            rules: ['watcher-collect-error'],
             outcome: result.status === 'sent' ? 'sent' : 'send_failed',
             detail: result.status === 'sent' ? null : result.detail,
+          });
+          if (result.status === 'sent') {
+            notified = true;
+            deliveredRoute = 'orchestrator';
+          }
+        }
+        if (!notified) {
+          for (const terminal of targets.advisors) {
+            const result = input.host.send(terminal, notice);
+            sendRecords.push({
+              route: 'advisor',
+              terminal,
+              outcome: result.status === 'sent' ? 'sent' : 'send_failed',
+              detail: result.status === 'sent' ? null : result.detail,
+            });
+            if (result.status === 'sent') {
+              notified = true;
+              deliveredRoute = 'advisor';
+            }
+          }
+        }
+        if (!findingLogged) {
+          log({ kind: 'finding', rule: 'watcher-collect-error', route: deliveredRoute ?? fallbackRoute, message: notice });
+          findingLogged = true;
+        }
+        for (const entry of sendRecords) {
+          log({
+            kind: 'send',
+            route: entry.route,
+            terminal: entry.terminal,
+            rules: ['watcher-collect-error'],
+            outcome: entry.outcome,
+            detail: entry.detail,
           });
         }
       }
     }
+    collectFailureStates.set(input.log_path, { failures, notified, finding_logged: findingLogged });
     await sleepThroughWindow(started.getTime() + backoffMs, now, sleep, REVIEW_COLLECT_TICK_MS, reviewTick);
     return prior;
   }
   const quota = await input.observe_quota?.(board);
-  const attention = evaluateBoardAttention(board, input.previous ?? null, { seat_quota_resets_at: quota?.resets });
+  const previousObserved = input.previous != null && input.previous.seat_liveness.status === 'observed';
+  const tracker = previousObserved ? a22ProbeTrackers.get(input.log_path) : undefined;
+  const trackerMatchesPrevious = tracker !== undefined && input.previous != null
+    && (tracker.board === input.previous
+      || (tracker.board.observed_at === input.previous.observed_at && tracker.board.seat_liveness === input.previous.seat_liveness));
+  const priorA22 = previousObserved
+    ? (trackerMatchesPrevious ? tracker.probes : advanceA22ProbeObservations(new Map(), input.previous!))
+    : undefined;
+  const attention = evaluateBoardAttention(board, input.previous ?? null, {
+    seat_quota_resets_at: quota?.resets,
+    a22_probes: priorA22,
+  });
+  a22ProbeTrackers.set(input.log_path, {
+    board,
+    probes: advanceA22ProbeObservations(priorA22 ?? new Map(), board),
+  });
   const open = new Set(attention.findings.map(attentionFindingKey));
   // A slot that keeps no open key leaves the map: a watcher that runs for days keeps no empty slot for each terminal.
   const next = new Map<string, Map<string, AttentionSentEntryV1>>();

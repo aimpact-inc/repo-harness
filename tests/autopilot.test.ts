@@ -20,8 +20,10 @@ import {
   formatAdvisorTimerTickMessage,
   isAutopilotEnabled,
 } from '../src/core/board/autopilot';
-import type { AdvisorTimerHostPortsV1, AttentionHostPortsV1 } from '../src/core/board/attention-delivery';
-import { BOARD_PROTOCOL, type BoardSeatTerminalReadV1, type BoardV1 } from '../src/core/board/board';
+import { evaluateBoardAttention } from '../src/core/board/attention';
+import type { AdvisorTimerHostPortsV1, AttentionHostPortsV1, AttentionSentV1 } from '../src/core/board/attention-delivery';
+import { BOARD_PROTOCOL, type BoardPullRequestV1, type BoardSeatTerminalReadV1, type BoardTerminalV1, type BoardV1 } from '../src/core/board/board';
+import { BoardSourceError } from '../src/core/board/source';
 import { BOARD_PARENTS_KIND, BOARD_PARENTS_PROTOCOL } from '../src/core/board/parents';
 import { SEAT_RESET_TRANSCRIPT_BYTES, seatResetClaimPath, seatResetDirectory } from '../src/core/board/seat-reset';
 import { DEFAULT_SEATS_CONFIG } from '../src/core/board/seats-settings';
@@ -50,8 +52,12 @@ import {
   HERDR_CORE_TIMEOUT_MS,
   RH_LABEL,
   advisorTimerHostPorts,
+  type HcEventStream,
+  type HcLabels,
   type HcStreamItem,
 } from '../src/effects/terminal/herdr-core';
+import { childPidsDigest } from '../src/effects/board/collect-seat-observations';
+import { seatScreenHash } from '../src/effects/board/collect';
 import { resolveGitCommonDirectory } from '../src/effects/git/common-directory';
 import { acquireExclusiveDirectoryLock } from '../src/effects/locking/exclusive-directory-lock';
 import { BoardParentsError, type BoardParentsReadWithRepositoryV1 } from '../src/effects/board/parents';
@@ -1227,6 +1233,139 @@ test('attention watcher sends no advisor tick (#3762)', async () => {
 
   expect(sent).toEqual([]);
   expect(readAutopilotState(repo).state.last_advisor_tick_at).toBeNull();
+});
+
+test('auto-pilot attention watcher preserves unreported A22 age across <5m wakes, retries live collect alerts, seeds disjoint R9, and does not flush working advisor on worker events (#3796)', async () => {
+  const home = tmpWorkspace('rh-autopilot-3796-');
+  cleanupPaths.push(home);
+  const logPath = attentionLogPath(1186405141, 3581, { REPO_HARNESS_HOME: home });
+  const startMs = Date.parse('2026-11-27T11:00:00.000Z');
+  const min = 60_000;
+  const autopilotState = { ...defaultAutopilotState(), enabled: true };
+  const screenHash = seatScreenHash('Waiting for prompt');
+  const digest = childPidsDigest([]);
+  const makePr = (number: number, files: readonly string[]): BoardPullRequestV1 => ({
+    number,
+    url: `https://github.com/aimpact-inc/repo-harness/pull/${number}`,
+    state: 'open',
+    is_draft: false,
+    base_ref: 'main',
+    base_sha: 'b'.repeat(40),
+    head_ref: `feat/${number}`,
+    head_sha: `${String(number).padStart(40, 'a')}`,
+    head_committed_at: new Date(startMs - 10 * min).toISOString(),
+    merged_at: null,
+    closes: [],
+    refs: [],
+    files,
+    cleared_hazard_paths: [],
+    tier: 'low',
+    required_check: { status: 'success', completed_at: new Date(startMs - 5 * min).toISOString(), contexts: [{ name: 'Required / CI', status: 'success' }] },
+    review_fail: null,
+    review_records: { status: 'observed', gatekeeper: null, reviewer: null, head: { gatekeeper: false, reviewer: false } },
+    open_questions: { status: 'observed', questions: [] },
+    merge_readiness: null,
+    merge_readiness_observed_at: null,
+    acceptance: { status: 'accepted', via: 'tier_low', accepted_at: new Date(startMs - 5 * min).toISOString(), evidence_url: `https://github.com/aimpact-inc/repo-harness/pull/${number}` },
+    second_review: 'not_required',
+    gatekeeper_review: 'none',
+    writer_family: null,
+    merge_hold: { status: 'none' },
+  });
+  const boardWith = (offsetMin: number, advisorStatus: string, pullRequests: readonly BoardPullRequestV1[] = []): BoardV1 => {
+    const at = new Date(startMs + offsetMin * min);
+    const terminals: BoardTerminalV1[] = [
+      { address: 't1', name: null, agent: 'claude', state: 'live', status: 'working', status_kind: null, status_msg: null, status_ms: startMs, turn: 1, where: 'repo-harness / #3581', branch: null, seat_status: 'observed', seat: 'worker', issue: null, pr: null },
+      { address: 't3', name: null, agent: 'claude', state: 'live', status: null, status_kind: null, status_msg: null, status_ms: null, turn: 1, where: 'repo-harness / #3581', branch: null, seat_status: 'observed', seat: 'orchestrator', issue: null, pr: null },
+      { address: 't9', name: null, agent: 'claude', state: 'live', status: advisorStatus, status_kind: null, status_msg: null, status_ms: null, turn: 1, where: 'repo-harness / #3581', branch: null, seat_status: 'observed', seat: 'advisor', issue: null, pr: null },
+    ];
+    return {
+      ...minimalBoard(at, { status: 'observed', terminals }),
+      autopilot: autopilotState,
+      pull_requests: pullRequests,
+      seat_liveness: {
+        status: 'observed',
+        probes: [{ address: 't3', status_ms: null, turn: 1, children: 0, screen_hash: screenHash, child_pids_digest: digest, transcript_bytes: null }],
+      },
+    };
+  };
+
+  // 1. R9 seeds the disjoint pair {a.ts}+{b.ts} even with an older overlapping PR {a.ts,b.ts}.
+  const r9Board = boardWith(0, 'working', [
+    makePr(4001, ['src/a.ts', 'src/b.ts']),
+    makePr(4002, ['src/a.ts']),
+    makePr(4003, ['src/b.ts']),
+  ]);
+  expect(evaluateBoardAttention(r9Board).findings.filter(finding => finding.rule === 'R9'))
+    .toMatchObject([{ rule: 'R9', route: 'advisor', pull_requests: [4002, 4003] }]);
+
+  // 2. Unrelated worker event wakes early without flushing queued R9 to working advisor t9; fresh read when advisor is idle delivers.
+  const sent: Array<{ readonly terminal: string; readonly text: string }> = [];
+  let emit!: (item: HcStreamItem) => void;
+  let onSubscribed!: () => void;
+  const subscribed = new Promise<void>(resolve => { onSubscribed = resolve; });
+  const subscribeEvents = (_labels: HcLabels, onItem: (item: HcStreamItem) => void): HcEventStream => {
+    emit = onItem;
+    onSubscribed();
+    let doneResolve!: () => void;
+    return { close: () => { doneResolve(); }, done: new Promise<void>(resolve => { doneResolve = resolve; }) };
+  };
+  let liveSeats: BoardSeatTerminalReadV1[] = [];
+  const host: AttentionHostPortsV1 = {
+    ...fakeAttentionHost(sent),
+    seatTerminals: () => ({ status: 'observed', terminals: liveSeats }),
+  };
+
+  let previous: BoardV1 | null = null;
+  let sentSlots: AttentionSentV1 = new Map();
+  const workingRun = runAttentionWindow({
+    parent: 3581, repository_id: 1186405141, deliver: true, log_path: logPath,
+    previous, sent: sentSlots, collect: () => r9Board, host, now: () => new Date(), subscribe_events: subscribeEvents,
+  });
+  await subscribed;
+  emit({ type: 'snapshot', seq: 1, terminals: [{ address: 't1', name: null, state: 'live', labels: { 'repo-harness.repository': '1186405141', 'repo-harness.seat': 'worker' }, status: { state: 'working' }, turn: 1, pid: 100, foreground: null, reason: null }] });
+  emit({ type: 'event', seq: 2, terminal: 't1', event: 'status', data: { status: 'done' } });
+  sentSlots = await workingRun;
+  previous = r9Board;
+  expect(sent).toEqual([]);
+
+  // 3. Frequent 3m polls preserve unreported orchestrator A22 age from t=0m so A22 delivers to idle advisor t9 at 6m and persists at 9m.
+  const b3 = boardWith(3, 'idle');
+  sentSlots = await runAttentionWindow({ parent: 3581, deliver: true, log_path: logPath, previous, sent: sentSlots, collect: () => b3, host, now: () => new Date(startMs + 3 * min), sleep: async () => {} });
+  previous = b3;
+  expect(sent).toEqual([]);
+
+  const b6 = boardWith(6, 'idle');
+  sentSlots = await runAttentionWindow({ parent: 3581, deliver: true, log_path: logPath, previous, sent: sentSlots, collect: () => b6, host, now: () => new Date(startMs + 6 * min), sleep: async () => {} });
+  previous = b6;
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toMatchObject({ terminal: 't9' });
+  expect(sent[0]!.text).toContain('P1 A22: orchestrator t3');
+
+  const b9 = boardWith(9, 'idle');
+  sentSlots = await runAttentionWindow({ parent: 3581, deliver: true, log_path: logPath, previous, sent: sentSlots, collect: () => b9, host, now: () => new Date(startMs + 9 * min), sleep: async () => {} });
+  previous = b9;
+  expect(sentSlots.get('advisor t9')?.size).toBe(1);
+
+  // 4. Consecutive collect failures at attempt 3 with no live seats stay unnotified until live advisor t9 appears on attempt 4, then deliver once without spamming on attempt 5.
+  const stderr = spyOn(process.stderr, 'write').mockImplementation(() => true);
+  try {
+    const fail = (): BoardV1 => { throw new BoardSourceError('transient source fault'); };
+    const runFail = () => runAttentionWindow({ parent: 3581, deliver: true, log_path: logPath, previous, sent: sentSlots, collect: fail, host, now: () => new Date(startMs + 12 * min), sleep: async () => {} });
+    await runFail(); // 1
+    await runFail(); // 2
+    await runFail(); // 3: no live seats yet -> does not target stale t3
+    expect(sent).toHaveLength(1);
+    liveSeats = [fakeAdvisorTerminal('t9', 'idle', 'advisor')];
+    await runFail(); // 4: live advisor t9 available -> delivers once
+    expect(sent).toHaveLength(2);
+    expect(sent[1]!.terminal).toBe('t9');
+    expect(sent[1]!.text).toContain('P1 watcher-collect-error #3581');
+    await runFail(); // 5: already notified -> no duplicate send
+    expect(sent).toHaveLength(2);
+  } finally {
+    stderr.mockRestore();
+  }
 });
 
 test('advisor timer prevents double sends across concurrent timers, reclaims a dead-process send lock, and remembers confirmed sends on stamp failure (#3762)', async () => {

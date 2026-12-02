@@ -44,6 +44,8 @@ function isTrackedSeatLabel(labels: unknown): { readonly service: boolean; reado
   };
 }
 
+export type AttentionWaitWakeReason = 'event' | 'deadline' | 'aborted';
+
 export interface SleepUntilHcEventOptions {
   readonly repositoryId: number;
   readonly end: number;
@@ -56,22 +58,34 @@ export interface SleepUntilHcEventOptions {
 
 /**
  * Wait until either a seat status/lifecycle transition arrives on `hcEvents({ 'repo-harness.repository': String(repositoryId) })`
- * or the polling deadline `end` elapses. Runs `tick` on `reviewIntervalMs` while waiting. If the event stream cannot start or
- * closes early, preserves the polling deadline instead of tight-looping.
+ * or the polling deadline `end` elapses. Returns `'event'` on a seat/missed wake so callers refresh and replan without flushing
+ * deferred `window_end` deliveries, `'deadline'` when `end` expires, or `'aborted'` when `signal` aborts. Runs `tick` on
+ * `reviewIntervalMs` while waiting. If the event stream cannot start or closes early, preserves the polling deadline instead of
+ * tight-looping.
  */
-export function sleepUntilHcEventOrDeadline(options: SleepUntilHcEventOptions): Promise<void> {
+export function sleepUntilHcEventOrDeadline(options: SleepUntilHcEventOptions): Promise<AttentionWaitWakeReason> {
   const { repositoryId, end, now, reviewIntervalMs, tick, signal } = options;
+  if (signal?.aborted) return Promise.resolve('aborted');
   const remainingInitial = end - now().getTime();
-  if (remainingInitial <= 0 || signal?.aborted) return Promise.resolve();
+  if (remainingInitial <= 0) return Promise.resolve('deadline');
 
   const subscribe = options.subscribeEvents ?? ((labels, onItem) => hcEvents(labels, onItem));
-  return new Promise<void>((resolve, reject) => {
+  return new Promise<AttentionWaitWakeReason>((resolve, reject) => {
     let settled = false;
     let stream: HcEventStream | null = null;
     let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
     let tickTimer: ReturnType<typeof setTimeout> | null = null;
     let snapshotSeq = -1;
     const seatTerminals = new Set<string>();
+
+    const finish = (reason: AttentionWaitWakeReason): void => {
+      if (settled) return;
+      cleanup();
+      resolve(reason);
+    };
+
+    const onAbort = (): void => finish('aborted');
+    const onDeadline = (): void => finish('deadline');
 
     const cleanup = (): void => {
       settled = true;
@@ -83,16 +97,10 @@ export function sleepUntilHcEventOrDeadline(options: SleepUntilHcEventOptions): 
         clearTimeout(tickTimer);
         tickTimer = null;
       }
-      signal?.removeEventListener('abort', finish);
+      signal?.removeEventListener('abort', onAbort);
       const active = stream;
       stream = null;
       active?.close();
-    };
-
-    const finish = (): void => {
-      if (settled) return;
-      cleanup();
-      resolve();
     };
 
     const scheduleTick = (): void => {
@@ -123,7 +131,7 @@ export function sleepUntilHcEventOrDeadline(options: SleepUntilHcEventOptions): 
       }
       if (item.type === 'missed') {
         snapshotSeq = item.seq;
-        finish();
+        finish('event');
         return;
       }
       if (item.seq <= snapshotSeq) return;
@@ -141,11 +149,11 @@ export function sleepUntilHcEventOrDeadline(options: SleepUntilHcEventOptions): 
       }
       const tracked = seatTerminals.has(address);
       if (event === 'removed') seatTerminals.delete(address);
-      if (tracked && SEAT_WAKE_EVENTS.has(event)) finish();
+      if (tracked && SEAT_WAKE_EVENTS.has(event)) finish('event');
     };
 
-    signal?.addEventListener('abort', finish, { once: true });
-    deadlineTimer = setTimeout(finish, Math.max(1, remainingInitial));
+    signal?.addEventListener('abort', onAbort, { once: true });
+    deadlineTimer = setTimeout(onDeadline, Math.max(1, remainingInitial));
     scheduleTick();
 
     try {
@@ -195,7 +203,8 @@ export function waitForAttentionWindow(input: {
   readonly signal?: AbortSignal;
   readonly reviewIntervalMs: number;
   readonly tick?: () => void;
-}): Promise<void> {
+}): Promise<AttentionWaitWakeReason> {
+  if (input.signal?.aborted) return Promise.resolve('aborted');
   if (input.repositoryId !== null && (input.subscribeEvents !== undefined || input.sleep === undefined)) {
     return sleepUntilHcEventOrDeadline({
       repositoryId: input.repositoryId,
@@ -207,7 +216,8 @@ export function waitForAttentionWindow(input: {
       signal: input.signal,
     });
   }
-  return sleepThroughWindow(input.end, input.now, input.sleep ?? sleepFor, input.reviewIntervalMs, input.tick);
+  return sleepThroughWindow(input.end, input.now, input.sleep ?? sleepFor, input.reviewIntervalMs, input.tick)
+    .then(() => (input.signal?.aborted ? 'aborted' : 'deadline'));
 }
 
 export function notifyReviewReceipts(input: AttentionWindowInput, tick: ReturnType<NonNullable<AttentionWindowInput['review_collect']>>, log: (record: Record<string, unknown>) => void): void {
@@ -302,7 +312,8 @@ export async function deliverAttentionWindow(input: {
     else if (waited.state === 'blocked') stillBlocked.push(delivery);
     else send(delivery);
   }
-  await waitForAttentionWindow({ repositoryId, end, now, sleep, subscribeEvents, signal, reviewIntervalMs, tick: reviewTick });
+  const wakeReason = await waitForAttentionWindow({ repositoryId, end, now, sleep, subscribeEvents, signal, reviewIntervalMs, tick: reviewTick });
+  if (wakeReason !== 'deadline') return;
   for (const delivery of stillBlocked) {
     const current = input.host.state(delivery.terminal);
     if (current.status === 'failed') record(delivery, 'send_failed', current.detail);

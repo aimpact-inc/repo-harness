@@ -98,12 +98,25 @@ export interface BoardAttentionV1 {
   readonly unevaluated: readonly BoardUnevaluatedV1[];
 }
 
+/** First unchanged observation of one probed seat across successive board reads (#3796). */
+export interface A22ProbeObservationV1 {
+  readonly status: string | null;
+  readonly status_ms: number | null;
+  readonly turn: number | null;
+  readonly children: number;
+  readonly screen_hash: string;
+  readonly child_pids_digest: string | null;
+  readonly transcript_bytes: number | null;
+  readonly first_observed_ms: number;
+}
+
 interface Context {
   readonly board: BoardV1;
   /** The board read before this one, which A22 compares with; null for a single read. */
   readonly previous: BoardV1 | null;
   readonly now: number;
   readonly seat_quota_resets_at?: ReadonlyMap<string, string>;
+  readonly a22_probes?: ReadonlyMap<string, A22ProbeObservationV1>;
   readonly findings: BoardFindingV1[];
   readonly unevaluated: BoardUnevaluatedV1[];
 }
@@ -381,11 +394,61 @@ function a22Route(seat: string | undefined): BoardAttentionRoute {
   return 'orchestrator';
 }
 
-function probeFingerprintUnchanged(prior: BoardSeatProbeV1, current: BoardSeatProbeV1): boolean {
+function probeFingerprintUnchanged(
+  prior: Pick<BoardSeatProbeV1, 'screen_hash' | 'children' | 'child_pids_digest' | 'transcript_bytes'>,
+  current: Pick<BoardSeatProbeV1, 'screen_hash' | 'children' | 'child_pids_digest' | 'transcript_bytes'>,
+): boolean {
   return prior.screen_hash === current.screen_hash
     && prior.children === current.children
     && prior.child_pids_digest === current.child_pids_digest
     && prior.transcript_bytes === current.transcript_bytes;
+}
+
+function probeTerminalStatus(board: BoardV1, address: string): string | null {
+  if (board.execution.status !== 'observed') return null;
+  return board.execution.terminals.find(entry => entry.address === address)?.status ?? null;
+}
+
+function sameA22ProbeState(
+  prior: A22ProbeObservationV1,
+  probe: BoardSeatProbeV1,
+  terminalStatus: string | null,
+): boolean {
+  return prior.status === terminalStatus
+    && prior.status_ms === probe.status_ms
+    && prior.turn === probe.turn
+    && probeFingerprintUnchanged(prior, probe);
+}
+
+/**
+ * Carry forward the first observation timestamp of each unchanged per-seat probe across successive
+ * board reads, resetting whenever the fingerprint, turn, or terminal status changes (#3796).
+ */
+export function advanceA22ProbeObservations(
+  previous: ReadonlyMap<string, A22ProbeObservationV1>,
+  board: BoardV1,
+): ReadonlyMap<string, A22ProbeObservationV1> {
+  if (board.seat_liveness.status !== 'observed') return new Map();
+  const observedMs = Date.parse(board.observed_at);
+  const next = new Map<string, A22ProbeObservationV1>();
+  for (const probe of board.seat_liveness.probes) {
+    if (probe.screen_hash === null) continue;
+    const status = probeTerminalStatus(board, probe.address);
+    const prior = previous.get(probe.address);
+    const unchanged = prior !== undefined && sameA22ProbeState(prior, probe, status);
+    const firstObservedMs = unchanged && observedMs >= prior.first_observed_ms ? prior.first_observed_ms : observedMs;
+    next.set(probe.address, Object.freeze({
+      status,
+      status_ms: probe.status_ms,
+      turn: probe.turn,
+      children: probe.children,
+      screen_hash: probe.screen_hash,
+      child_pids_digest: probe.child_pids_digest,
+      transcript_bytes: probe.transcript_bytes,
+      first_observed_ms: firstObservedMs,
+    }));
+  }
+  return next;
 }
 
 function probeChildNote(children: number): string {
@@ -415,7 +478,10 @@ function a22(context: Context): void {
   const liveness = context.board.seat_liveness;
   if (liveness.status === 'unavailable') return skip(context, 'A22', liveness.reason);
   const execution = context.board.execution;
-  const before = context.previous?.seat_liveness;
+  const priorProbes = context.a22_probes
+    ?? (context.previous !== null && context.previous.seat_liveness.status === 'observed'
+      ? advanceA22ProbeObservations(new Map(), context.previous)
+      : null);
   for (const probe of liveness.probes) {
     const workingSince = probe.status_ms;
     if (workingSince !== null && context.now - workingSince <= STALLED_WORKING_MS) continue;
@@ -423,17 +489,18 @@ function a22(context: Context): void {
       skip(context, 'A22', 'screen_unavailable', probe.address);
       continue;
     }
-    if (context.previous === null || before?.status !== 'observed') {
+    if (priorProbes === null) {
       skip(context, 'A22', 'previous_read_missing', probe.address);
       continue;
     }
-    const prior = before.probes.find(entry => entry.address === probe.address && entry.status_ms === workingSince && entry.turn === probe.turn);
-    if (prior === undefined || !probeFingerprintUnchanged(prior, probe)) continue;
     const terminal = execution.status === 'observed' ? execution.terminals.find(entry => entry.address === probe.address) : undefined;
+    const terminalStatus = terminal?.status ?? null;
+    const prior = priorProbes.get(probe.address);
+    if (prior === undefined || !sameA22ProbeState(prior, probe, terminalStatus)) continue;
     const seat = terminal?.seat_status === 'observed' ? terminal : null;
     const route = a22Route(seat?.seat);
     if (workingSince === null) {
-      const elapsed = context.now - Date.parse(context.previous.observed_at);
+      const elapsed = context.now - prior.first_observed_ms;
       if (seat !== null && isA22ObservedSeat(seat.seat) && elapsed > STALLED_WORKING_MS) unreportedA22(context, seat, probe, elapsed, route);
       continue;
     }
@@ -845,15 +912,29 @@ function r9(context: Context): void {
   }
   for (const baseRef of [...byBase.keys()].sort()) {
     const candidates = byBase.get(baseRef)!.sort((left, right) => left.number - right.number);
-    const selected: BoardPullRequestV1[] = [];
-    const claimedFiles = new Set<string>();
-    for (const pr of candidates) {
+    const fileSets = candidates.map(pr => new Set(pr.files!));
+    // Seed with the first deterministic disjoint pair in ascending PR-number order so an older overlapping PR cannot hide a valid batch.
+    let seed: readonly [number, number] | null = null;
+    for (let i = 0; i < candidates.length && seed === null; i++) {
+      const firstFiles = fileSets[i]!;
+      for (let j = i + 1; j < candidates.length; j++) {
+        if (!candidates[j]!.files!.some(path => firstFiles.has(path))) {
+          seed = [i, j];
+          break;
+        }
+      }
+    }
+    if (seed === null) continue;
+    const [firstIndex, secondIndex] = seed;
+    const selected: BoardPullRequestV1[] = [candidates[firstIndex]!, candidates[secondIndex]!];
+    const claimedFiles = new Set<string>([...candidates[firstIndex]!.files!, ...candidates[secondIndex]!.files!]);
+    for (let k = secondIndex + 1; k < candidates.length; k++) {
+      const pr = candidates[k]!;
       const files = pr.files!;
       if (files.some(path => claimedFiles.has(path))) continue;
       selected.push(pr);
       for (const path of files) claimedFiles.add(path);
     }
-    if (selected.length < 2) continue;
     const issues = [...new Set(selected.flatMap(pr => itemsOf(board, pr)))].sort((left, right) => left - right);
     const pull_requests = selected.map(pr => pr.number);
     find(context, 'R9', { issues, pull_requests },
@@ -878,9 +959,20 @@ export function renderAttentionText(attention: BoardAttentionV1): string {
 export function evaluateBoardAttention(
   board: BoardV1,
   previous: BoardV1 | null = null,
-  options?: { readonly seat_quota_resets_at?: ReadonlyMap<string, string> },
+  options?: {
+    readonly seat_quota_resets_at?: ReadonlyMap<string, string>;
+    readonly a22_probes?: ReadonlyMap<string, A22ProbeObservationV1>;
+  },
 ): BoardAttentionV1 {
-  const context: Context = { board, previous, now: Date.parse(board.observed_at), seat_quota_resets_at: options?.seat_quota_resets_at, findings: [], unevaluated: [] };
+  const context: Context = {
+    board,
+    previous,
+    now: Date.parse(board.observed_at),
+    seat_quota_resets_at: options?.seat_quota_resets_at,
+    a22_probes: options?.a22_probes,
+    findings: [],
+    unevaluated: [],
+  };
   for (const rule of [a1, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18, a19, a20, a21, a22, a23, r1, r2, r3, r4, r5, r7, r8, r9]) rule(context);
   return Object.freeze({
     protocol: BOARD_ATTENTION_PROTOCOL,

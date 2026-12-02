@@ -1,5 +1,5 @@
 import { BOARD_PRIORITY_ORDER, type BoardAttentionRoute, type BoardAttentionV1, type BoardRuleId } from './attention';
-import type { BoardV1 } from './board';
+import type { BoardHostPortsV1, BoardV1 } from './board';
 import { SEAT_IDS, isReviewSeat, isWorkerSeat } from './seats-settings';
 
 /**
@@ -315,6 +315,8 @@ export interface AttentionHostPortsV1 {
   /** Wait at most `seconds` until the terminal stops working. `ended`: its program ended. `state`: its status word when the wait ended. */
   readonly wait: (terminal: string, seconds: number) =>
     { readonly status: 'observed'; readonly ended: boolean; readonly reason: string; readonly state: string | null } | AttentionHostFailureV1;
+  /** Optional live seat terminal lookup for this repository (`hc ls` + `hc get`), used when board collection fails repeatedly (#3796). */
+  readonly seatTerminals?: BoardHostPortsV1['seatTerminals'];
 }
 
 /** One repository advisor timer terminal, as the host reads it from its labels (#3762). */

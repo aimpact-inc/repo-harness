@@ -3,8 +3,8 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, 
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { commitAll, initGitRepo, run, tmpWorkspace } from './helpers/repo-fixture';
-import { A12_NO_PR_MS, A13_IDLE_MS, A14_RED_MS, A15_FAIL_MS, A16_QUESTION_MS, A17_BLOCKED_MS, A20_STUCK_MS, STALLED_WORKING_MS, BOARD_PRIORITY_ORDER, BOARD_RULE_PRIORITY, evaluateBoardAttention, renderAttentionText, type BoardPriority, type BoardRuleId } from '../src/core/board/attention';
-import { ADVISOR_WAKES_PER_DAY, MAX_SENDS_PER_FINDING, RENUDGE_INTERVAL_MS, WINDOW_WITH_WORKERS_MS, WINDOW_WITHOUT_WORKERS_MS, attentionEscalationKey, attentionFindingKey, planAttentionDeliveries, type AttentionSentV1 } from '../src/core/board/attention-delivery';
+import { A12_NO_PR_MS, A13_IDLE_MS, A14_RED_MS, A15_FAIL_MS, A16_QUESTION_MS, A17_BLOCKED_MS, A20_STUCK_MS, STALLED_WORKING_MS, BOARD_PRIORITY_ORDER, BOARD_RULE_PRIORITY, advanceA22ProbeObservations, evaluateBoardAttention, renderAttentionText, type BoardPriority, type BoardRuleId } from '../src/core/board/attention';
+import { ADVISOR_WAKES_PER_DAY, MAX_SENDS_PER_FINDING, RENUDGE_INTERVAL_MS, WINDOW_WITH_WORKERS_MS, WINDOW_WITHOUT_WORKERS_MS, attentionEscalationKey, attentionFindingKey, planAttentionDeliveries, type AttentionHostPortsV1, type AttentionSentV1 } from '../src/core/board/attention-delivery';
 import { REVIEW_COLLECT_TICK_MS, WATCHER_COLLECT_BACKOFF_MS, attentionLogPath, attentionQuotaWatcher, attentionWatchDoctorCheck, collectFinishedReviews, runAttentionWindow, serviceTerminalRepository, startAttentionWatch, type ReviewCollectPorts } from '../src/effects/board/attention-watch';
 import { sleepUntilHcEventOrDeadline } from '../src/effects/board/attention-window';
 import { childPidsDigest } from '../src/effects/board/collect-seat-observations';
@@ -2502,6 +2502,107 @@ describe('A22 task seats with unreported status', () => {
       expect(findings(setup(labels, { records: [reviewRecord(role, head)] }))).toHaveLength(0);
     }
   });
+
+  test('preserves first unchanged observation across <5m event-driven polls and resets on fingerprint, turn, or status change', async () => {
+    const base = setup({ seat: 'worker' });
+    const advisorSeat = {
+      address: 't9', name: null, agent: 'claude', state: 'live', status: 'idle', status_kind: null, status_msg: null,
+      status_ms: null, turn: 1, where: 'repo-harness / 1', branch: null, seat_status: 'observed', seat: 'advisor', issue: null, pr: null,
+    } as const;
+    const baseWithAdvisor: BoardV1 = {
+      ...base,
+      execution: base.execution.status === 'observed'
+        ? { status: 'observed', terminals: [...base.execution.terminals, advisorSeat] }
+        : base.execution,
+    };
+    const boardAt = (offsetMinutes: number, patch?: {
+      readonly screen?: string;
+      readonly turn?: number;
+      readonly status?: string | null;
+    }): BoardV1 => {
+      const observedAt = new Date(now + offsetMinutes * minute).toISOString();
+      const execution = baseWithAdvisor.execution.status === 'observed'
+        ? {
+            status: 'observed' as const,
+            terminals: baseWithAdvisor.execution.terminals.map(terminal => terminal.address !== 't8'
+              ? terminal
+              : {
+                  ...terminal,
+                  turn: patch?.turn ?? terminal.turn,
+                  status: patch?.status !== undefined ? patch.status : terminal.status,
+                }),
+          }
+        : baseWithAdvisor.execution;
+      const seat_liveness = baseWithAdvisor.seat_liveness.status === 'observed'
+        ? {
+            status: 'observed' as const,
+            probes: baseWithAdvisor.seat_liveness.probes.map(probe => probe.address !== 't8'
+              ? probe
+              : {
+                  ...probe,
+                  turn: patch?.turn ?? probe.turn,
+                  screen_hash: patch?.screen === undefined ? probe.screen_hash : seatScreenHash(patch.screen),
+                }),
+          }
+        : baseWithAdvisor.seat_liveness;
+      return { ...baseWithAdvisor, observed_at: observedAt, execution, seat_liveness };
+    };
+
+    const hc = watchHc({ FAKE_TERMINALS: { t8: {}, t9: {} } });
+    const logPath = attentionLogPath(900_000_001, 1474, { REPO_HARNESS_HOME: hc.root });
+    let clock = now;
+    let previous: BoardV1 | null = null;
+    let sent: AttentionSentV1 = new Map();
+    const runRead = async (board: BoardV1) => {
+      clock = Date.parse(board.observed_at);
+      sent = await runAttentionWindow({
+        parent: 1474,
+        deliver: true,
+        log_path: logPath,
+        previous,
+        sent,
+        collect: () => board,
+        host: hc.host,
+        now: () => new Date(clock),
+        sleep: async () => {},
+      });
+      previous = board;
+    };
+
+    const b0 = boardAt(0);
+    const b3 = boardAt(3);
+    const b6 = boardAt(6);
+    const b9 = boardAt(9);
+    const a22OrchKey = attentionFindingKey(evaluateBoardAttention(b6, b0).findings.find(finding => finding.rule === 'A22' && finding.terminals.includes('t8'))!);
+
+    // 0m and 3m polls (<5m): no A22 yet, but first_observed_ms stays anchored at 0m.
+    await runRead(b0);
+    await runRead(b3);
+    expect(sent.get('advisor t9')?.has(a22OrchKey)).toBeFalsy();
+
+    // 6m poll (only 3m after b3): crosses >5m from b0 -> emits A22 for t8 (routed to advisor t9) and records sent state.
+    await runRead(b6);
+    expect(sent.get('advisor t9')?.get(a22OrchKey)).toEqual({ count: 1, last_sent_ms: now + 6 * minute });
+
+    // 9m poll (only 3m after b6): A22 stays open and retains renudge state instead of dropping and resetting count.
+    await runRead(b9);
+    expect(sent.get('advisor t9')?.get(a22OrchKey)).toEqual({ count: 1, last_sent_ms: now + 6 * minute });
+
+    // Changing screen fingerprint resets first_observed_ms to 12m, clears A22, and prevents re-firing at 15m (3m later).
+    await runRead(boardAt(12, { screen: 'New progress output' }));
+    expect(sent.get('advisor t9')?.has(a22OrchKey)).toBeFalsy();
+    await runRead(boardAt(15, { screen: 'New progress output' }));
+    expect(sent.get('advisor t9')?.has(a22OrchKey)).toBeFalsy();
+
+    // Pure tracker resets first_observed_ms on turn or status change as well.
+    let obs = advanceA22ProbeObservations(new Map(), b0);
+    obs = advanceA22ProbeObservations(obs, b3);
+    expect(obs.get('t8')?.first_observed_ms).toBe(now);
+    const turnReset = advanceA22ProbeObservations(obs, boardAt(6, { turn: 2 }));
+    expect(turnReset.get('t8')?.first_observed_ms).toBe(now + 6 * minute);
+    const statusReset = advanceA22ProbeObservations(obs, boardAt(6, { status: 'working' }));
+    expect(statusReset.get('t8')?.first_observed_ms).toBe(now + 6 * minute);
+  });
 });
 
 test('A19 fires for a done review seat whose pull request has no record of that seat after the seat status time', () => {
@@ -3086,7 +3187,10 @@ test('watch window: failed/blocked/ended re-reminders and collect failures keep 
 });
 
 test('watch window backs off 1m -> 5m -> 15m on recoverable collect/source errors, emits one P1 notice on attempt 3, resets on recovery, and keeps GhOutputLimitError fatal', async () => {
-  const hc = watchHc({ FAKE_TERMINALS: { t3: {} } });
+  const hc = watchHc({
+    FAKE_LS: [{ address: 't3', state: 'live' }],
+    FAKE_TERMINALS: { t3: { labels: { 'repo-harness.repository': '1186405141', 'repo-harness.seat': 'orchestrator' } } },
+  });
   const logPath = attentionLogPath(1186405141, 1474, { REPO_HARNESS_HOME: hc.root });
   const stderr = spyOn(process.stderr, 'write').mockImplementation(() => true);
   const delays: number[] = [];
@@ -3160,7 +3264,128 @@ test('watch window backs off 1m -> 5m -> 15m on recoverable collect/source error
   } finally { stderr.mockRestore(); }
 });
 
-test('sleepUntilHcEventOrDeadline wakes immediately on repository seat status transitions, ignores service/noise events, and preserves polling deadline', async () => {
+test('collect-error alert resolves live stage seats before previous board, falls back to live advisor on closed/blocked orchestrator, and retries until one send succeeds without spamming', async () => {
+  const root = tmpWorkspace('collect-alert-live');
+  roots.push(root);
+  const stderr = spyOn(process.stderr, 'write').mockImplementation(() => true);
+  const baseBoard = replay();
+  const makeBoardSeat = (address: string, seat: string): BoardTerminalV1 => ({
+    address, name: null, agent: null, state: 'live', status: 'idle', status_kind: null, status_msg: null,
+    status_ms: null, turn: 1, where: 'repo-harness / #1474', branch: null, seat_status: 'observed', seat, issue: null, pr: null,
+  });
+  const makeLiveSeat = (address: string, seat: string): BoardSeatTerminalReadV1 => ({
+    address, name: null, agent: 'claude', state: 'live', status: 'idle', status_kind: null, status_msg: null,
+    status_ms: null, turn: 1, cwd: null, where: 'repo-harness / #1474', agent_pid: 1000,
+    labels: { seat },
+  });
+  const failSource = (): BoardV1 => { throw new BoardSourceError('duplicate tier label'); };
+  const makeMockHost = (
+    sendImpl: (terminal: string, text: string) => ReturnType<AttentionHostPortsV1['send']>,
+    seatTerminalsImpl: BoardHostPortsV1['seatTerminals'],
+  ): AttentionHostPortsV1 => ({
+    ownTerminal: () => ({ status: 'failed', reason: 'not_watcher', detail: 'unused' }),
+    watchers: () => ({ status: 'observed', watchers: [] }),
+    startWatcher: () => ({ status: 'failed', reason: 'unused', detail: 'unused' }),
+    send: sendImpl,
+    state: () => ({ status: 'observed', ended: false, state: 'idle' }),
+    wait: () => ({ status: 'observed', ended: false, reason: 'timeout', state: 'idle' }),
+    seatTerminals: seatTerminalsImpl,
+  });
+
+  try {
+    // 1. Stale previous has orchestrator t1; live seats closed t1 and kept advisor t9 -> alerts live t9, never closed t1.
+    const sent1: string[] = [];
+    const log1 = attentionLogPath(1186405141, 1474, { REPO_HARNESS_HOME: join(root, 'case1') });
+    const prevBoth: BoardV1 = { ...baseBoard, execution: { status: 'observed', terminals: [makeBoardSeat('t1', 'orchestrator'), makeBoardSeat('t9', 'advisor')] } };
+    const host1 = makeMockHost(
+      (terminal) => { sent1.push(terminal); return { status: 'sent' }; },
+      () => ({ status: 'observed', terminals: [makeLiveSeat('t9', 'advisor')] }),
+    );
+    for (let i = 0; i < 4; i++) {
+      await runAttentionWindow({ parent: 1474, deliver: true, log_path: log1, previous: prevBoth, host: host1, collect: failSource, now: () => REPLAY_NOW, sleep: async () => {} });
+    }
+    expect(sent1).toEqual(['t9']);
+
+    // 2. Stale previous has t1 (orchestrator) or only t9 (advisor), while live seats have restarted orchestrator t2 -> sends to live t2, not stale t1/t9.
+    const sent2: string[] = [];
+    const log2 = attentionLogPath(1186405141, 1474, { REPO_HARNESS_HOME: join(root, 'case2') });
+    const prevAdvisorOnly: BoardV1 = { ...baseBoard, execution: { status: 'observed', terminals: [makeBoardSeat('t9', 'advisor')] } };
+    const host2 = makeMockHost(
+      (terminal) => { sent2.push(terminal); return { status: 'sent' }; },
+      () => ({ status: 'observed', terminals: [makeLiveSeat('t2', 'orchestrator'), makeLiveSeat('t9', 'advisor')] }),
+    );
+    for (let i = 0; i < 4; i++) {
+      await runAttentionWindow({ parent: 1474, deliver: true, log_path: log2, previous: prevAdvisorOnly, host: host2, collect: failSource, now: () => REPLAY_NOW, sleep: async () => {} });
+    }
+    expect(sent2).toEqual(['t2']);
+
+    // 3. Live orchestrator t1 refuses send (blocked) while live advisor t9 accepts -> tries t1 then falls back to t9 and stops spamming.
+    const attempts3: string[] = [];
+    const log3 = attentionLogPath(1186405141, 1474, { REPO_HARNESS_HOME: join(root, 'case3') });
+    const host3 = makeMockHost(
+      (terminal) => {
+        attempts3.push(terminal);
+        return terminal === 't1'
+          ? { status: 'failed', reason: 'hc_blocked', detail: 'blocked' }
+          : { status: 'sent' };
+      },
+      () => ({ status: 'observed', terminals: [makeLiveSeat('t1', 'orchestrator'), makeLiveSeat('t9', 'advisor')] }),
+    );
+    for (let i = 0; i < 4; i++) {
+      await runAttentionWindow({ parent: 1474, deliver: true, log_path: log3, previous: prevBoth, host: host3, collect: failSource, now: () => REPLAY_NOW, sleep: async () => {} });
+    }
+    expect(attempts3).toEqual(['t1', 't9']);
+    const log3Records = readFileSync(log3, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    expect(log3Records.filter(r => r.kind === 'finding' && r.rule === 'watcher-collect-error')).toMatchObject([{ route: 'advisor' }]);
+
+    // 4. Attempt 3 has no live target, attempt 4 send fails on t2, attempt 5 succeeds on t2 -> retries until one send succeeds, attempt 6 stays silent, recovery re-arms.
+    const attempts4: string[] = [];
+    const log4 = attentionLogPath(1186405141, 1474, { REPO_HARNESS_HOME: join(root, 'case4') });
+    let liveSeats4: BoardSeatTerminalReadV1[] = [];
+    let allowSend4 = false;
+    const host4 = makeMockHost(
+      (terminal, text) => {
+        if (text.includes('watcher-collect-error')) attempts4.push(terminal);
+        return allowSend4 ? { status: 'sent' } : { status: 'failed', reason: 'hc_blocked', detail: 'busy' };
+      },
+      () => ({ status: 'observed', terminals: liveSeats4 }),
+    );
+    const run4 = (collect: () => BoardV1) => runAttentionWindow({
+      parent: 1474, deliver: true, log_path: log4, previous: prevBoth, host: host4, collect, now: () => REPLAY_NOW, sleep: async () => {},
+    });
+    await run4(failSource); // 1
+    await run4(failSource); // 2
+    await run4(failSource); // 3: liveSeats4 empty -> does not send to stale t1, stays unnotified
+    expect(attempts4).toEqual([]);
+    liveSeats4 = [makeLiveSeat('t2', 'orchestrator')];
+    await run4(failSource); // 4: tries live t2 -> fails, stays unnotified
+    expect(attempts4).toEqual(['t2']);
+    allowSend4 = true;
+    await run4(failSource); // 5: tries live t2 -> succeeds, marks notified
+    expect(attempts4).toEqual(['t2', 't2']);
+    await run4(failSource); // 6: already notified -> no duplicate send
+    expect(attempts4).toEqual(['t2', 't2']);
+    await run4(() => prevBoth); // recovery resets failure + notified state
+    await run4(failSource); // 1
+    await run4(failSource); // 2
+    await run4(failSource); // 3: fresh outage sends once to live t2
+    expect(attempts4).toEqual(['t2', 't2', 't2']);
+
+    // 5. When live lookup is unavailable, falls back to previous board stage seats.
+    const attempts5: string[] = [];
+    const log5 = attentionLogPath(1186405141, 1474, { REPO_HARNESS_HOME: join(root, 'case5') });
+    const host5 = makeMockHost(
+      (terminal) => { attempts5.push(terminal); return { status: 'sent' }; },
+      () => ({ status: 'unavailable', reason: 'hc_unavailable' }),
+    );
+    for (let i = 0; i < 3; i++) {
+      await runAttentionWindow({ parent: 1474, deliver: true, log_path: log5, previous: prevBoth, host: host5, collect: failSource, now: () => REPLAY_NOW, sleep: async () => {} });
+    }
+    expect(attempts5).toEqual(['t1']);
+  } finally { stderr.mockRestore(); }
+});
+
+test('sleepUntilHcEventOrDeadline returns wake reason and seat events skip deferred window_end and blocked deadline flushes until deadline expires', async () => {
   const subscribed: HcLabels[] = [];
   let closedCount = 0;
   let emit!: (item: HcStreamItem) => void;
@@ -3175,7 +3400,7 @@ test('sleepUntilHcEventOrDeadline wakes immediately on repository seat status tr
     };
   };
 
-  // 1. Seat status transition wakes immediately before the 60s deadline and closes the stream.
+  // 1. Seat status transition wakes immediately with 'event' and closes the stream.
   const startedAt = Date.now();
   const wait = sleepUntilHcEventOrDeadline({
     repositoryId: 1186405141,
@@ -3196,19 +3421,113 @@ test('sleepUntilHcEventOrDeadline wakes immediately on repository seat status tr
   emit({ type: 'event', seq: 11, terminal: 't99', event: 'status', data: { status: 'done' } });
   emit({ type: 'event', seq: 12, terminal: 't1', event: 'foreground', data: null });
   emit({ type: 'event', seq: 13, terminal: 't1', event: 'status', data: { status: 'done' } });
-  await wait;
+  expect(await wait).toBe('event');
   expect(Date.now() - startedAt).toBeLessThan(5_000);
   expect(closedCount).toBe(1);
 
-  // 2. When hcEvents throws HerdrCoreError, falls back cleanly to the polling deadline.
+  // 2. When hcEvents throws HerdrCoreError, falls back cleanly to the polling deadline and returns 'deadline'.
   const fallbackStart = Date.now();
-  await sleepUntilHcEventOrDeadline({
+  expect(await sleepUntilHcEventOrDeadline({
     repositoryId: 1186405141,
     end: fallbackStart + 25,
     now: () => new Date(),
     subscribeEvents: () => { throw new HerdrCoreError('hc', 'missing'); },
-  });
+  })).toBe('deadline');
   expect(Date.now() - fallbackStart).toBeGreaterThanOrEqual(15);
+
+  // 3. Aborting signal resolves with 'aborted'.
+  const abort = new AbortController();
+  const abortWait = sleepUntilHcEventOrDeadline({
+    repositoryId: 1186405141,
+    end: Date.now() + 60_000,
+    now: () => new Date(),
+    subscribeEvents,
+    signal: abort.signal,
+  });
+  abort.abort();
+  expect(await abortWait).toBe('aborted');
+
+  // 4. An unrelated worker status event wakes runAttentionWindow early WITHOUT flushing a queued window_end advisor delivery
+  // or running the deadline check on a blocked orchestrator; the deadline path flushes only when the deadline expires.
+  const baseBoard = replay();
+  const seat = (address: string, seatName: string, status: string | null): BoardTerminalV1 => ({
+    address, name: null, agent: null, state: 'live', status, status_kind: null, status_msg: null,
+    status_ms: null, turn: 1, where: 'repo-harness / #1474', branch: null, seat_status: 'observed', seat: seatName, issue: null, pr: null,
+  });
+  const watched: BoardV1 = {
+    ...baseBoard,
+    execution: {
+      status: 'observed',
+      terminals: [seat('t1', 'worker', 'working'), seat('t6', 'orchestrator', 'blocked'), seat('t9', 'advisor', 'working')],
+    },
+  };
+  const sentDeliveries: string[] = [];
+  let stateChecks = 0;
+  const mockHost: AttentionHostPortsV1 = {
+    ownTerminal: () => ({ status: 'failed', reason: 'not_watcher', detail: 'unused' }),
+    watchers: () => ({ status: 'observed', watchers: [] }),
+    startWatcher: () => ({ status: 'failed', reason: 'unused', detail: 'unused' }),
+    send: (terminal) => { sentDeliveries.push(terminal); return { status: 'sent' }; },
+    state: () => { stateChecks += 1; return { status: 'observed', ended: false, state: 'blocked' }; },
+    wait: () => ({ status: 'observed', ended: false, reason: 'status', state: 'blocked' }),
+  };
+  const root = tmpWorkspace('event-wake-no-flush');
+  roots.push(root);
+  const logPath = attentionLogPath(1186405141, 1474, { REPO_HARNESS_HOME: root });
+
+  let eventEmit!: (item: HcStreamItem) => void;
+  let onEventSubscribed!: () => void;
+  const eventSubscribed = new Promise<void>(resolve => { onEventSubscribed = resolve; });
+  const subscribeWindowEvents = (labels: HcLabels, onItem: (item: HcStreamItem) => void): HcEventStream => {
+    subscribed.push(labels);
+    eventEmit = onItem;
+    onEventSubscribed();
+    let resolveDone!: () => void;
+    return {
+      close: () => { closedCount += 1; resolveDone(); },
+      done: new Promise<void>(resolve => { resolveDone = resolve; }),
+    };
+  };
+  const eventRun = runAttentionWindow({
+    parent: 1474,
+    repository_id: 1186405141,
+    deliver: true,
+    log_path: logPath,
+    collect: () => watched,
+    host: mockHost,
+    now: () => new Date(),
+    subscribe_events: subscribeWindowEvents,
+  });
+  await eventSubscribed;
+  eventEmit({
+    type: 'snapshot',
+    seq: 20,
+    terminals: [
+      { address: 't1', name: null, state: 'live', labels: { 'repo-harness.repository': '1186405141', 'repo-harness.seat': 'worker' }, status: { state: 'working' }, turn: 1, pid: 100, foreground: null, reason: null },
+    ],
+  });
+  eventEmit({ type: 'event', seq: 21, terminal: 't1', event: 'status', data: { status: 'done' } });
+  const sentAfterEvent = await eventRun;
+  expect(sentDeliveries).toEqual([]);
+  expect(stateChecks).toBe(0);
+  expect(sentAfterEvent.size).toBe(0);
+
+  // When the deadline actually expires, the blocked check and deferred window_end delivery execute.
+  let clock = REPLAY_NOW.getTime();
+  const sentAfterDeadline = await runAttentionWindow({
+    parent: 1474,
+    repository_id: 1186405141,
+    deliver: true,
+    log_path: logPath,
+    sent: sentAfterEvent,
+    collect: () => watched,
+    host: mockHost,
+    now: () => new Date(clock),
+    sleep: async (ms) => { clock += ms; },
+  });
+  expect(stateChecks).toBe(1);
+  expect(sentDeliveries).toEqual(['t9']);
+  expect(sentAfterDeadline.has('advisor t9')).toBe(true);
 });
 
 test('watch service: --watch refuses a terminal without the service labels; start runs one watcher; doctor reads the labels', () => {
@@ -4103,10 +4422,29 @@ describe('rule R7', () => {
     expect(r9Findings[0]!.message).toContain('batch/*');
     expect(disjoint.unevaluated.filter(entry => entry.rule === 'R9').map(entry => [entry.reason, entry.subject])).toEqual([['files_unavailable', '#2004']]);
 
-    // Negative: two overlapping PRs alone do not combine into R9.
+    // Older overlapping PR {a.ts, b.ts} must not hide a later disjoint pair {a.ts} + {b.ts}, and greedy extension adds {c.ts}.
+    const olderOverlap = evaluateBoardAttention(boardWith([
+      readyPr(2020, ['src/a.ts', 'src/b.ts'], { closes: [1475] }),
+      readyPr(2021, ['src/a.ts'], { closes: [1476] }),
+      readyPr(2022, ['src/b.ts'], { closes: [1477] }),
+    ]));
+    expect(olderOverlap.findings.filter(finding => finding.rule === 'R9'))
+      .toMatchObject([{ rule: 'R9', route: 'advisor', pull_requests: [2021, 2022], issues: [1476, 1477] }]);
+
+    const extendedSeed = evaluateBoardAttention(boardWith([
+      readyPr(2030, ['src/a.ts', 'src/b.ts', 'src/c.ts'], { closes: [1475] }),
+      readyPr(2031, ['src/a.ts'], { closes: [1476] }),
+      readyPr(2032, ['src/b.ts'], { closes: [1477] }),
+      readyPr(2033, ['src/c.ts'], { closes: [1478] }),
+    ]));
+    expect(extendedSeed.findings.filter(finding => finding.rule === 'R9'))
+      .toMatchObject([{ rule: 'R9', route: 'advisor', pull_requests: [2031, 2032, 2033], issues: [1476, 1477, 1478] }]);
+
+    // Negative: pairwise-overlapping PRs alone do not combine into R9.
     const overlapOnly = evaluateBoardAttention(boardWith([
       readyPr(2010, ['src/shared.ts']),
       readyPr(2011, ['src/shared.ts', 'src/other.ts']),
+      readyPr(2012, ['src/shared.ts', 'src/other.ts']),
     ]));
     expect(overlapOnly.findings.filter(finding => finding.rule === 'R9')).toEqual([]);
   });
