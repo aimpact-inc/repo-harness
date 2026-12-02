@@ -82,6 +82,25 @@ describe('seat quota routing', () => {
     expect(quota.agy_other.remaining).toBe(22);
     expect(seatState('worker-deep', seat, quota)).toBe(quota.agy_other.state);
   });
+  test('an exhausted agy five-hour window keeps its reset when its weekly row is missing', () => {
+    const observedAt = new Date(NOW).toISOString();
+    const resetsAt = new Date(NOW + 2 * HOUR).toISOString();
+    const usage = ['Gemini Models', 'Claude and GPT models']
+      .map(pool => `${pool}\tFive Hour Limit Remaining\t0%\t${resetsAt}`).join('\n');
+    const report = buildQuotaReport(Object.values(decodeAgyUsage(usage, observedAt)!), NOW);
+    expect(report.accounts.map(account => account.account)).toEqual(['agy_gemini', 'agy_other']);
+    for (const account of report.accounts) {
+      expect(account).toMatchObject({ state: 'exhausted', windows: [
+        { window: '5h', used_percent: 100, state: 'exhausted', resets_at: resetsAt },
+        { window: 'weekly', state: 'unknown', used_percent: null, resets_at: null },
+      ] });
+      expect(accountExhaustedResetAt(account, NOW)).toBe(resetsAt);
+    }
+    const seats = DEFAULT_SEATS_CONFIG;
+    const quota = seatAccountQuotas([claude({ seven_day: week(90, 84) }), ...report.accounts], seats.routing);
+    expect(selectSeatRoute('frontend', seats, quota).id).toBeNull();
+  });
+
   test.each([
     [80, 'normal', 'worker-opus', false],
     [81, 'saving', 'worker-neon', true],
@@ -1332,13 +1351,32 @@ describe('rh quota', () => {
     expect(existsSync(f.agyLog)).toBe(false);
   });
 
+  test('a signed-out agy reports unknown without starting /usage', () => {
+    const f = fixture(null, true);
+    configureAgySeats(f.home);
+    writeFileSync(join(f.env.PATH, 'agy'), `#!${process.execPath}
+require('node:fs').appendFileSync(${JSON.stringify(f.agyLog)}, JSON.stringify(process.argv.slice(2)) + '\\n');
+${agyCatalogScript('signed_out', '1.5.21')}`);
+    const result = quota(['--json'], f.env);
+    expect(result.status, result.stderr).toBe(0);
+    const calls = readFileSync(f.agyLog, 'utf8').trim().split('\n').map(line => JSON.parse(line)[0]);
+    expect(calls.filter(command => command !== '--help' && command !== '--version')).toEqual(['acp']);
+    const report = decodeQuotaReport(JSON.parse(result.stdout));
+    expect(report.accounts.slice(2)).toMatchObject([
+      { account: 'agy_gemini', state: 'unknown', reason: 'agy is signed out' },
+      { account: 'agy_other', state: 'unknown', reason: 'agy is signed out' },
+    ]);
+    expect(result.stdout + result.stderr).not.toContain('private-catalog-text');
+  });
+
   test('agy exit 2 leaves both configured pools unknown and does not print stderr', () => {
     const f = fixture(null, true);
     configureAgySeats(f.home);
     const agy = join(f.env.PATH, 'agy');
-    writeFileSync(agy, `#!${process.execPath}\n${agyCatalogScript([], '1.5.21', `
-      const { appendFileSync, readdirSync } = require('node:fs');
-      appendFileSync(${JSON.stringify(f.agyLog)}, JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), files: readdirSync('.') }) + '\\n');
+    writeFileSync(agy, `#!${process.execPath}\n${agyCatalogScript(['gemini-4-neon'], '1.5.21', `
+      const { appendFileSync, fstatSync, readdirSync } = require('node:fs');
+      appendFileSync(${JSON.stringify(f.agyLog)}, JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), files: readdirSync('.'),
+        stdinIgnored: process.platform === 'win32' || fstatSync(0).isCharacterDevice() }) + '\\n');
       console.error('private-agy-stderr');
       process.exit(2);
     `)}`);
@@ -1361,7 +1399,9 @@ describe('rh quota', () => {
     expect(text.stdout).toContain('route simple_deep: worker-neon-deep (agy gemini-4-neon-xhigh; agy_gemini unknown)');
     expect(text.stdout).toContain('advisor: advisor (agy gemini-4-carbon-high; agy_gemini unknown)');
     const calls = readFileSync(f.agyLog, 'utf8').trim().split('\n').map(line => JSON.parse(line));
-    expect(calls).toEqual(Array.from({ length: 2 }, () => ({ args: ['-p', '/usage'], cwd: expect.stringContaining('rh-agy-quota-'), files: [] })));
+    expect(calls).toEqual(Array.from({ length: 2 }, () => ({
+      args: ['-p', '/usage'], cwd: expect.stringContaining('rh-agy-quota-'), files: [], stdinIgnored: true,
+    })));
   });
 
   test('skips default native agy seats in route preview and advisor when Antigravity is disabled in Hosts (#3694)', () => {

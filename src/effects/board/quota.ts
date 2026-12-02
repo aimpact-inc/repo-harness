@@ -1,11 +1,10 @@
-import { execFile, spawn, type ExecFileException } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { retryWindowsSharingRace } from '../atomic-append';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { promisify } from 'node:util';
 import { version as PACKAGE_VERSION } from '../../../package.json';
 import {
   AGY_QUOTA_DISABLED_REASON,
@@ -24,13 +23,13 @@ import {
 } from '../../core/board/quota';
 import { seatAccount } from '../../core/board/seat-routing';
 import { SEAT_IDS, seatHostId } from '../../core/board/seats-settings';
-import { agyProbeEnv } from './seats-catalog';
+import { SEAT_POOL_MEMBER_MS, agyEnvironment, agyProbeEnv } from './seats-catalog';
 import { readSeatsConfiguration, resolveAgyInstallation } from './seats-configuration';
 
 const CODEX_READ_TIMEOUT_MS = 20_000;
 const MAGPIE_READ_TIMEOUT_MS = 15_000;
 const AGY_USAGE_TIMEOUT_MS = 10_000;
-const execAgyUsage = promisify(execFile);
+const AGY_USAGE_MAX_BYTES = 1024 * 1024;
 
 /**
  * Classify the provider readings at the caller's exhaustion line.
@@ -64,23 +63,52 @@ async function readAgyQuota(env: NodeJS.ProcessEnv, accounts: readonly AgyQuotaA
     if (installation.kind !== 'available' || installation.via !== 'executable') return unknown('agy installation is unsupported');
     const cwd = mkdtempSync(join(tmpdir(), 'rh-agy-quota-'));
     try {
-      const usage = execAgyUsage(installation.command, ['-p', '/usage'], {
-        cwd, env: agyProbeEnv(env), timeout: AGY_USAGE_TIMEOUT_MS, killSignal: 'SIGKILL',
-      });
-      usage.child.stdin?.end();
-      const { stdout } = await usage;
-      const readings = decodeAgyUsage(stdout, new Date().toISOString());
+      // The seat catalog uses this ACP query to check sign-in without starting OAuth or reading account identity.
+      const { antigravityRuntime } = await import('@botiverse/oar/runtimes/antigravity');
+      const catalog = await antigravityRuntime.listModels(installation, { cwd, env: agyEnvironment(env), timeoutMs: SEAT_POOL_MEMBER_MS });
+      if (catalog.kind === 'unauthenticated') return unknown('agy is signed out');
+      if (catalog.kind !== 'ok') return unknown('agy sign-in could not be verified');
+      const usage = await runAgyUsage(installation.command, cwd, agyProbeEnv(env));
+      if (!usage.ok) return unknown(usage.reason);
+      const readings = decodeAgyUsage(usage.stdout, new Date().toISOString());
       return readings === null ? unknown('agy /usage returned invalid quota rows') : accounts.map(account => readings[account]);
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }
-  } catch (error) {
-    // Child output and error objects can contain account information.
-    const failure = error as ExecFileException;
-    if (failure.code === 2) return unknown('agy API-key login has no account quota');
-    if (failure.killed && failure.code === null && failure.signal === 'SIGKILL') return unknown('agy /usage timed out');
+  } catch {
     return unknown('agy quota probe failed');
   }
+}
+
+function runAgyUsage(command: string, cwd: string, env: NodeJS.ProcessEnv): Promise<
+  { ok: true; stdout: string } | { ok: false; reason: string }
+> {
+  return new Promise(resolve => {
+    // agy can open the controlling terminal even when stdin is closed.
+    const child = spawn(command, ['-p', '/usage'], { cwd, env, stdio: ['ignore', 'pipe', 'ignore'], detached: true, windowsHide: true });
+    const chunks: Buffer[] = [];
+    let size = 0;
+    const finish = (result: { ok: true; stdout: string } | { ok: false; reason: string }) => {
+      clearTimeout(timer);
+      resolve(result);
+    };
+    const stop = (reason: string) => {
+      finish({ ok: false, reason });
+      child.stdout.destroy();
+      child.kill('SIGKILL');
+    };
+    const timer = setTimeout(() => stop('agy /usage timed out'), AGY_USAGE_TIMEOUT_MS);
+    child.stdout.on('data', (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > AGY_USAGE_MAX_BYTES) stop('agy /usage output is too large');
+      else chunks.push(chunk);
+    });
+    child.once('error', () => finish({ ok: false, reason: 'agy quota probe failed' }));
+    child.once('close', code => {
+      if (code === 0) finish({ ok: true, stdout: Buffer.concat(chunks).toString('utf8') });
+      else finish({ ok: false, reason: code === 2 ? 'agy API-key login has no account quota' : 'agy quota probe failed' });
+    });
+  });
 }
 
 function claudeCapturePath(env: NodeJS.ProcessEnv): string {

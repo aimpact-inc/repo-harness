@@ -282,8 +282,9 @@ const AGY_USAGE_POOLS = new Map<string, AgyQuotaAccount>([
   ['Gemini Models', 'agy_gemini'],
   ['Claude and GPT models', 'agy_other'],
 ]);
+const AGY_WEEKLY_WINDOW = { window: 'weekly', window_minutes: WEEKLY_WINDOW_MINUTES };
 const AGY_USAGE_WINDOWS = new Map([
-  ['Weekly Limit Remaining', { window: 'weekly', window_minutes: WEEKLY_WINDOW_MINUTES }],
+  ['Weekly Limit Remaining', AGY_WEEKLY_WINDOW],
   ['Five Hour Limit Remaining', { window: '5h', window_minutes: FIVE_HOUR_WINDOW_MINUTES }],
 ]);
 
@@ -302,9 +303,13 @@ export function decodeAgyUsage(stdout: string, observedAt: string): Record<AgyQu
     // agy reports the Unix epoch when the window has no scheduled reset.
     samples[account].push({ ...window, used_percent: 100 - percent, resets_at: resetMs === 0 ? null : resetMs / 1000, absent: false, reason: null });
   }
-  const reading = (account: AgyQuotaAccount): QuotaReading => samples[account].some(window => window.window_minutes === WEEKLY_WINDOW_MINUTES)
-    ? { account, source: QUOTA_ACCOUNT_SOURCES[account], observed_at: observedAt, reason: null, windows: samples[account] }
-    : unknownQuotaReading(account, 'agy /usage did not report a weekly limit');
+  const reading = (account: AgyQuotaAccount): QuotaReading => {
+    const windows = samples[account];
+    if (!windows.some(window => window.window_minutes === WEEKLY_WINDOW_MINUTES)) {
+      windows.push({ ...AGY_WEEKLY_WINDOW, used_percent: null, resets_at: null, absent: true, reason: 'agy /usage did not report a weekly limit' });
+    }
+    return { account, source: QUOTA_ACCOUNT_SOURCES[account], observed_at: observedAt, reason: null, windows };
+  };
   return { agy_gemini: reading('agy_gemini'), agy_other: reading('agy_other') };
 }
 
