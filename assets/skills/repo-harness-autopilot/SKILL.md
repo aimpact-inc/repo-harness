@@ -78,7 +78,8 @@ Run commands from the target repository checkout:
   (`rh board post advisor-plan`, `rh board post decision`,
   `rh board triage-apply`) without holding for owner approval.
 - Never approve production releases, deployments, or I1/I2 owner decisions;
-  clearing a path-required park needs a strictly newer category- and
-  40-hex `Subject:`-bound `rh board post release` on a non-truncated thread.
+  clearing a path-required PR park needs a strictly newer category- and
+  40-hex `Subject:`-bound `rh board post release` on that non-truncated PR
+  thread (issue and parent holds clear with a plain `Reason:`-only release).
 - Never read, print, or copy credentials, tokens, or `.env` files.
 - Never mutate tracked repository files or post GitHub comments on its own.

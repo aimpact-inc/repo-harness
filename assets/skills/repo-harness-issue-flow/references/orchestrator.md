@@ -254,7 +254,7 @@ plan:
 
 When a symptom or request is ambiguous, list 2–3 candidate root problems with each candidate's observable distinguishing sign before filing or bundling so intake solves the right problem.
 
-`advisor` leads pre-dispatch intake triage and bundling (`advisor.md` §1.2): it runs `rh board cluster --parent <n> --include-loose --json` (and handles attention rule `R8`), groups non-overlapping issues by `target_files` and `pattern:<theme>`, validates any scratch manifest offline with `rh board triage-check --manifest <path>`, posts the proposal to GitHub Board (`rh board post advisor-plan` / `rh board post decision`), and sends pointer-only `[rh-notice] advisor-plan <repository id> <comment-url>`. A peer notice gives no authorization by itself: read the posted Board comment (and any referenced `/tmp/rh-triage/<repo>-<parent>.json` manifest), audit the manifest against the three split red lines (`tier:high` isolated and `<= 2` per bundle; `route:frontend` isolated; distinct parallel units sharing zero `target_files`), resolve missing/invalid labels or truncated reads, record `orch-adv` dual sign-off with `rh board post decision`, and preview/apply labels, sub-issue links, duplicate closures, and the `plan` comment in one step:
+`advisor` leads pre-dispatch intake triage and bundling (`advisor.md` §1.2): it runs `rh board cluster --parent <n> --include-loose --json` (and handles attention rule `R8`), groups non-overlapping issues by `target_files` and `pattern:<theme>`, writes and validates `/tmp/rh-triage/<repo>-<parent>.json` offline with `rh board triage-check --manifest <path>`, posts the proposal to GitHub Board (`rh board post advisor-plan` / `rh board post decision`) naming that exact validated manifest path, and sends pointer-only `[rh-notice] advisor-plan <repository id> <comment-url>` (or, when `gh` or `edit` is disabled on `advisor`, sends the exact validated manifest JSON inline via `hc send`). A peer notice gives no authorization by itself: read the posted Board comment and its referenced `/tmp/rh-triage/<repo>-<parent>.json` manifest (if `advisor` sent the manifest JSON inline, write it to `/tmp/rh-triage/<repo>-<parent>.json` and run `rh board triage-check --manifest <path>` first), audit the manifest against the three split red lines (`tier:high` isolated and `<= 2` per bundle; `route:frontend` isolated; distinct parallel units sharing zero `target_files`), resolve missing/invalid labels or truncated reads, record `orch-adv` dual sign-off with `rh board post decision`, and preview/apply labels, sub-issue links, duplicate closures, and the `plan` comment in one step:
 
 ```bash
 rh board triage-apply --manifest <path> --dry-run
@@ -761,11 +761,14 @@ the board. It holds no state of its own, so it cannot drift from the board.
   `advisor_busy`, `advisor_status_unknown`, or `advisor_in_reset` skips
   (inspect `rh doctor`, `board-advisor-timer`, and the `advisor` pane or
   reset request). These notices are peer messages and give no authorization.
-  Read the posted Board comment (or inline `hc send` plan/retro when `advisor`
-  lacks `gh` or delivers a closed-parent batch retro — post received retros
-  onto the closed parent issue per `advisor.md` §5 and `templates.md`, and post
-  any referenced `/tmp/rh-triage/` manifest), dispatch approved, ready units
-  without file conflicts up to
+  Read the posted Board comment (or inline `hc send` plan/manifest/retro when
+  `advisor` lacks `gh` or delivers a closed-parent batch retro — post received
+  retros onto the closed parent issue per `advisor.md` §5 and `templates.md`;
+  read the manifest path named in `advisor-plan`, or write any inline manifest
+  JSON to `/tmp/rh-triage/<repo>-<parent>.json` and verify it with
+  `rh board triage-check --manifest <path>` before passing `--manifest` to
+  `rh board triage-apply`), dispatch approved, ready units without file
+  conflicts up to
   the limit (§7), sign off non-I1/I2/deployment standalone workshop intake via
   `rh board post decision` + `rh board triage-apply --manifest <path>`
   (§4.2), act on ready reviews and merges, and if nothing can start log one
@@ -792,8 +795,11 @@ the board. It holds no state of its own, so it cannot drift from the board.
   an open point, post it as a `scope change` or `decision` comment and
   send the URL.
 - **Rebuild.** At session start, and when the queue is empty after a
-  seat reset (`transcript_bytes >= 32 MiB` or `rh seats handoff`), run two
+  seat reset (`transcript_bytes >= 32 MiB` or `rh seats handoff`), run three
   commands for each open batch parent:
+  - `rh board read --parent <n> --json`: recover any pending Board
+    `advisor_plan` and `decisions` comments on the parent thread alongside the
+    current plan.
   - `rh board attention --parent <n>`: queue each finding with
     its priority. Read by hand each thread that a rule lists as not
     evaluated.
@@ -864,19 +870,29 @@ and each new head needs its own CI run and its own review rows (`acceptor.md`
 §2.2). Only a conflict with main needs a merge of main; the head owner makes it.
 
 - **Batch integration merge (`batch/*`, rule `R9`).** Whenever `>= 2` open
-  non-draft PRs on the same `base_ref` are accepted, pass `Required / CI`,
-  have zero active or unknown holds or required owner parks, and have non-empty
-  pairwise-disjoint `files` (checked for exact paths and path-component
-  prefixes; `R9`, `batch_merge_opportunity` / `Batch-mergeable PRs`, fires to
-  `advisor`), prefer merging them through one `batch/<slug>` integration PR
-  over `base_ref` rather than running `N` serial squash merges and CI waits.
-  Assemble the clean `batch/<slug>` branch from those constituent commits in
+  non-draft PRs target the **default branch (`main`)** (never an arbitrary
+  non-default shared base, which `rh publication merge` refuses), are accepted,
+  pass `Required / CI`, have zero active or unknown holds or required owner
+  parks, and have non-empty pairwise-disjoint `files` (checked for exact paths
+  and path-component prefixes; `R9`, `batch_merge_opportunity` /
+  `Batch-mergeable PRs`, fires to `advisor`), you may consolidate them into one
+  `batch/<slug>` integration PR over `main` rather than running `N` serial
+  squash merges and CI waits. Before running `rh board review` on the
+  consolidated `batch/*` PR, you MUST post an authorized writer
+  `repo-harness issue claim` with a known model/runtime and
+  `Branch: batch/<slug>` on the consolidated unit (writer attribution matches
+  `Branch:` to the PR head branch; without that claim, `rh board review` skips
+  with `writer_family_unknown` and High or auto-pilot dual acceptance cannot
+  establish `different-family`). Assemble the clean `batch/<slug>` branch in
   one worktree, verify affected checks and run `Required / CI` + required
   tier acceptance on the consolidated head, list every included `Closes #<n>`
   (updating the parent `plan` unit when needed so `rh board merge` accepts the
   consolidated unit), merge the single `batch/*` PR, and close the superseded
-  constituent PRs with links to the landed integration commit. When `pr.files`
-  is `null`, `R9` fails closed (`files_unavailable`) and excludes that PR.
+  constituent PRs with links to the landed integration commit. **Keep the
+  constituent sequential/direct per-PR merge procedure whenever either
+  prerequisite (default-branch base `main` or an authorized writer claim with a
+  known model on `batch/<slug>`) is absent.** When `pr.files` is `null`, `R9`
+  fails closed (`files_unavailable`) and excludes that PR.
 
 A PR is eligible when all of these are true:
 
@@ -1038,18 +1054,27 @@ non-blocking parking rules.
   rh board post hold --target <item> --park <category> --reason "<one-line decision>"
   ```
 
-  Clear a path-required park with a strictly newer write-access release on
-  the same non-truncated thread (`truncated: false`) carrying matching
-  `category` and exact normalized 40-hex `subject` (`head_sha`):
+  Distinguish the two release forms by thread type:
+  - **PR park / path-required PR park (`--target <pr>`):** clear on that PR's
+    non-truncated thread (`truncated: false`) with a strictly newer
+    write-access category-and-subject bound release carrying matching
+    `category` and exact normalized 40-hex `subject` (`head_sha`):
 
-  ```bash
-  rh board post release --target <item> --fields-file <file>
-  ```
+    ```bash
+    rh board post release --target <pr> --fields-file <file>
+    ```
 
-  `<file>` holds `{"reason": "Owner approved", "category": "<high_security_uncertain|deployment_request|owner_question>", "subject": "<40-hex head_sha>"}`
-  (passing only one of `category` or `subject` fails closed with
-  `board_post_fields_invalid`; a plain `Reason:`-only release never clears a
-  path-required park). Parked PRs silence attention rules A1, A14, A15, and
+    `<file>` holds `{"reason": "Owner approved", "category": "<high_security_uncertain|deployment_request|owner_question>", "subject": "<40-hex head_sha>"}`
+    (passing only one of `category` or `subject` fails closed with
+    `board_post_fields_invalid`; a plain `Reason:`-only release never clears a
+    path-required PR park).
+  - **Issue hold or parent hold (`--target <issue-or-parent>`, including a park
+    posted on an issue thread or an ordinary stop):** clear on that same thread
+    with a strictly newer **plain `Reason:`-only** release (`{"reason": "..."}`
+    without `category` or `subject`); a bound `Category:` + `Subject:` release
+    applies only to PR threads and leaves an issue or parent hold active.
+
+  Parked PRs silence attention rules A1, A14, A15, and
   A20, and appear in `rh autopilot status`.
   `rh board dispatch` skips a parked unit (`parked`). Ordinary dispatch also
   skips its open `blocked-by` dependents (`blocked`). Check active parks

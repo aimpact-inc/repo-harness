@@ -324,7 +324,11 @@ Affects: #<n>, #<m>   # every issue whose boundary or dependency moved
 
 Post it with `rh board post decision`. In JSON, `re` is `'parent'` or a
 comment URL and `applies_to` is a non-empty list of unique positive issue
-numbers (resolving open questions when `Re:` names a question comment URL).
+numbers. Reserve `Re: <question comment URL>` strictly for the **coordinator's**
+confirming `repo-harness decision`, because any `Re:` matching a question URL
+immediately resolves that question in `openQuestions` and silences `A16`.
+Advisor decision proposals MUST set `Re: parent` and cite any question URL
+inside `Why:` until the coordinator confirms.
 
 ```text
 repo-harness decision
@@ -351,17 +355,23 @@ Challenge for <ids>: <sentence>. Write the trigger again for a default environme
 
 ### advisor-plan
 
-Post dispatch plans and triage proposals directly to GitHub Board with
-`rh board post advisor-plan --target <n> --fields-file <path>` (never write
-`/tmp` plan shadow files or inline `hc send` plan bodies). JSON fields:
+With `gh` granted, post dispatch plans and triage proposals directly to GitHub
+Board with `rh board post advisor-plan --target <n> --fields-file <path>`
+(never write `/tmp` plan shadow files; when `gh` is disabled on `advisor`, send
+the structured fields, `block`, and any validated manifest JSON inline via
+`hc send` to the orchestrator for GitHub posting). JSON fields:
 `baseline` (`<branch>@<sha>`), `summary`, `bundle_audit` (`[[#a, #b]]` bundling
 audit), `merge_strategy` (`batch/*` vs per-PR merge evaluation),
 `source_verified` (raw-source verification evidence), optional `supersedes`
 (previous `advisor-plan` URL or `null`), and `block` (`protocol: 1`,
 `kind: "repo-harness.advisor-plan"`, and string arrays `ready_to_dispatch`,
-`blocked`, `ready_to_review_or_merge`, `needs_owner`). Missing or blank
-`bundle_audit`, `merge_strategy`, or `source_verified` fails closed with
-`board_post_fields_invalid`. After posting, send pointer-only
+`blocked`, `ready_to_review_or_merge`, `needs_owner`). Whenever triage changes
+are proposed for `rh board triage-apply --manifest <path>`, name the exact
+`rh board triage-check`-validated `/tmp/rh-triage/<repo>-<parent>.json` path
+in `Summary:` or `Bundle audit:` (or send the exact manifest JSON inline via
+`hc send` when `edit` or `gh` is disabled). Missing or blank `bundle_audit`,
+`merge_strategy`, or `source_verified` fails closed with
+`board_post_fields_invalid`. After posting with `gh`, send pointer-only
 `[rh-notice] advisor-plan <repository id> <comment-url>` to the orchestrator.
 
 ```text
@@ -562,29 +572,52 @@ Next: run `git merge-tree --write-tree origin/main <head>`. Clean: retarget to m
 
 ### merge hold (on the parent, an issue or a PR)
 
-Post it with `rh board post hold`; the fields are `issues`, `park`
-(`high_security_uncertain`, `deployment_request`, or `owner_question`), and
-`reason` (or `--park <category> --reason "<text>"`).
-Post a release with `rh board post release` and the field `reason`, plus
-optional paired `category` (`AutopilotParkCategory`) and `subject` (40-hex
-`head_sha`). Providing only one of `category` or `subject` fails closed with
-`board_post_fields_invalid`. Clearing a path-required auto-pilot park
-requires a strictly newer write-access `merge hold released` with matching
-`Category:` and exact 40-hex `Subject:` on a non-truncated thread; a plain
-`Reason:`-only release never clears a path-required park.
+Post a hold with `rh board post hold`. Never combine `issues` and `park` in one
+`--fields-file` (that fails closed with `board_post_fields_invalid`).
+
+1. **Scoped parent hold or ordinary stop hold** (`issues` optional on parent,
+   omitted on an issue or PR; `reason` required):
 
 ```text
 repo-harness merge hold
 Issues: #<a> #<b>
+Reason: <the stop decision, and who made it>
+```
+
+2. **Non-blocking auto-pilot park on one PR or issue** (`park`:
+   `high_security_uncertain`, `deployment_request`, or `owner_question`, plus
+   `reason`; or CLI shorthand `--park <category> --reason "<text>"`; never sets
+   `Issues:`):
+
+```text
+repo-harness merge hold
 Category: high_security_uncertain
 Non-blocking: true
 Reason: <the stop decision, and who made it>
 ```
 
-`Issues:` is for the parent only; without it, the hold covers every item
-of the batch. `Category:` and `Non-blocking: true` appear when `park` is set
-(without `Issues:`). A hold on an issue or a PR covers that issue or PR.
-`rh board merge` reads it (`orchestrator.md` §9.3, §9.4).
+`Issues:` is for the parent only; without it, the hold covers every item of the
+thread. `rh board merge` reads it (`orchestrator.md` §9.3, §9.4).
+
+Post a release with `rh board post release` using the form that matches the
+thread:
+
+1. **Plain release (parent holds, ordinary stops, and issue holds including
+   parks posted on an issue thread)** (`reason` only; omitting `category` and
+   `subject`):
+
+```text
+repo-harness merge hold released
+Reason: <the release decision, and who made it>
+```
+
+2. **Category-and-subject bound PR park release (PR threads only)** (required
+   to clear a path-required auto-pilot PR park on a complete, non-truncated PR
+   thread; requires paired `category` and 40-hex `subject` `head_sha` plus
+   `reason` — passing only one of `category` or `subject` fails closed with
+   `board_post_fields_invalid`, a plain `Reason:`-only release never clears a
+   path-required PR park, and a bound release posted on an issue thread leaves
+   the issue hold active):
 
 ```text
 repo-harness merge hold released

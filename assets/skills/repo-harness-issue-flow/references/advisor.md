@@ -141,7 +141,9 @@ rh board cluster --parent <n> --include-loose --json
 - `duplicates`: canonical issue + duplicate number + reason,
 - `merge_order`: mandatory `[[#a, #b]]` batch execution units whenever `>= 2` non-conflicting issues share a module, design, or rule change (one worktree, one worker, one CI run, and one review) instead of splitting into micro-PRs.
 
-When `>= 2` accepted, `Required / CI`-passing, hold-free, same-base PRs are already open and touch pairwise-disjoint files (`R9`), propose consolidating them into one `batch/*` integration merge PR (`orchestrator.md` §9) instead of serial per-PR CI waits. Deliver the triage proposal on GitHub Board under the §1 delivery rule: validate any `/tmp/rh-triage/<repo>-<parent>.json` manifest offline with `rh board triage-check --manifest <path>`, post the typed `advisor-plan` (with mandatory `bundle_audit`, `merge_strategy`, and `source_verified` fields, plus intake `decision` when applicable) via `rh board post advisor-plan` / `rh board post decision`, run the §1 target check, and send pointer-only `[rh-notice] advisor-plan <repository id> <comment-url>` to the orchestrator. The orchestrator audits the split red lines and applies GitHub state via `rh board triage-apply --manifest <path> [--dry-run]`.
+When `>= 2` accepted, `Required / CI`-passing, hold-free PRs target the **default branch (`main`)** and touch pairwise-disjoint files (`R9`), propose consolidating them into one `batch/*` integration merge PR (`orchestrator.md` §9.1) only when the coordinator will post an authorized writer `repo-harness issue claim` (with a known model/runtime on `Branch: batch/<slug>`) before review; keep constituent sequential/direct per-PR merges when either prerequisite is absent. Deliver the triage proposal under the §1 delivery rule:
+- With `edit` (`tmp_only`), write `/tmp/rh-triage/<repo>-<parent>.json` and validate it offline with `rh board triage-check --manifest <path>`; without `edit`, keep the exact validated manifest JSON ready for inline handoff.
+- With `gh` granted, post the typed `advisor-plan` (mandatory `bundle_audit`, `merge_strategy`, and `source_verified` fields, naming the exact validated `/tmp/rh-triage/<repo>-<parent>.json` path — plus an intake `decision` proposal with `Re: parent` when applicable) via `rh board post advisor-plan` / `rh board post decision`, run the §1 target check, and send pointer-only `[rh-notice] advisor-plan <repository id> <comment-url>` to the orchestrator. Without `gh` (or without `edit` for a manifest file), send the structured `advisor-plan` and exact manifest JSON inline via `hc send` to the orchestrator for GitHub posting and `/tmp/rh-triage/<repo>-<parent>.json` handoff. The orchestrator audits the split red lines and applies GitHub state via `rh board triage-apply --manifest <path> [--dry-run]`.
 
 ## 2. Scheduled review
 
@@ -178,7 +180,10 @@ alone is not a result.
       when `R9` (`batch_merge_opportunity` / `Batch-mergeable PRs`) fires (`>= 2`
       open non-draft, accepted, check-passing, hold-free, same-base PRs with
       non-empty pairwise-disjoint `files`), propose one `batch/*` integration
-      merge PR.
+      merge PR only when the shared base is the default branch (`main`) and an
+      authorized writer claim with a known model will bind `Branch: batch/<slug>`
+      before review; otherwise keep constituent per-PR merges (`orchestrator.md`
+      §9.1).
    3. The triage and merge calls since the last review: each `DO`,
       `CONSOLIDATE`, `SHELVE` and `CLOSE` line on the parent plans
       (`orchestrator.md` §4.2) and each merge against its review rows.
@@ -189,8 +194,9 @@ alone is not a result.
    6. Run `rh board cluster --parent <n> --include-loose --json` for each open
       batch parent and verify raw target source files directly before proposing
       splits, bundles, or ADRs. Audit `[[#a, #b]]` execution bundling and
-      check whether `>= 2` accepted file-disjoint PRs on the same base can merge
-      together as one `batch/*` integration PR.
+      check whether `>= 2` accepted file-disjoint PRs targeting `main` can merge
+      together as one `batch/*` integration PR (with an authorized writer claim
+      on `Branch: batch/<slug>`, else keep constituent per-PR merges).
    7. A quota change that changes a route line; a dead advisor timer or
       attention watcher (`rh doctor`, checks `board-advisor-timer` and
       `board-attention-watcher`).
@@ -234,27 +240,34 @@ alone is not a result.
    - **Blocked:** each item and its reason.
    - **Ready to review or merge:** PR number, CI status, review or merge
      state, and any `batch/*` integration merge opportunity (`R9`) when `>= 2`
-     accepted file-disjoint PRs share the same base.
+     accepted file-disjoint PRs target `main` and an authorized writer claim on
+     `Branch: batch/<slug>` will precede review (else keep constituent per-PR
+     merges).
    - **Needs the owner:** strictly I1 credentials/secrets
      (`high_security_uncertain`), I2 irreversible deletion
      (`high_security_uncertain`), production release or deployment
      (`deployment_request`), or explicit owner decisions.
    If nothing can start, still post the plan with the reason for each
    blocked item.
-4. **Deliver the plan via GitHub Board and pointer-only `hc send`** under the
-   §1 delivery rule. Post or update the plan on GitHub Board using
-   `rh board post advisor-plan --target <n> --fields-file <path>` (or
-   `rh board post decision` for intake/governance sign-off), validate any
-   triage manifest offline with `rh board triage-check --manifest <path>`,
-   resolve the live orchestrator by labels
-   (`repo-harness.repository=<repository id>` and
-   `repo-harness.seat=orchestrator`), run the §1 target check, and send one
-   pointer-only line:
-   `[rh-notice] advisor-plan <repository id> <comment-url>`.
-   Never create `/tmp` plan shadow files and never send inline plan bodies;
-   the notice enters the triage queue (`orchestrator.md` §8.1) and is not
-   taken for the owner's words. Send only facts that a command of this run
-   showed.
+4. **Deliver the plan under the §1 delivery rule.**
+   - With `gh` granted: validate any `/tmp/rh-triage/<repo>-<parent>.json`
+     manifest offline with `rh board triage-check --manifest <path>`, post or
+     update the plan on GitHub Board using
+     `rh board post advisor-plan --target <n> --fields-file <path>` (naming the
+     exact validated manifest path whenever triage applies, or posting an intake
+     `decision` proposal with `Re: parent`), resolve the live orchestrator by
+     labels (`repo-harness.repository=<repository id>` and
+     `repo-harness.seat=orchestrator`), run the §1 target check, and send one
+     pointer-only line:
+     `[rh-notice] advisor-plan <repository id> <comment-url>` (no inline
+     full-plan dump when `gh` is on).
+   - Without `gh` granted: resolve the live orchestrator, run the §1 target
+     check, and send the structured `advisor-plan` fields/block and any
+     validated manifest JSON inline via `hc send` for the orchestrator to post
+     on GitHub and pass to `rh board triage-apply --manifest <path>`.
+   Never create `/tmp` plan shadow files; the notice enters the triage queue
+   (`orchestrator.md` §8.1) and is not taken for the owner's words. Send only
+   facts that a command of this run showed.
 5. **Tell the owner** the owner items and a status of three lines. When
    nothing changed, one line.
 
@@ -302,7 +315,9 @@ quota authority is unavailable or unknown, and escalates
    workshop auto-intake via `orch-adv` dual sign-off and mandatory `[[#a, #b]]`
    batch units whenever issues share module/design without conflict,
    `Blocked`, `Ready to review or merge` including `batch/*` integration merge
-   proposals on `R9` or `>= 2` accepted disjoint PRs, and `Needs the owner`).
+   proposals on `R9` when PRs target `main` and an authorized writer claim on
+   `Branch: batch/<slug>` precedes review — else keep constituent per-PR
+   merges — and `Needs the owner`).
    When auto-pilot is on, also apply the dual sign-off bar for Medium/High PRs,
    keep council at `N = 0` by default (list a council candidate only for an
    unsettled technical or architectural trade-off), and restrict
@@ -310,15 +325,17 @@ quota authority is unavailable or unknown, and escalates
    `deployment_request` (production release/deployment). When auto-pilot is
    off, the plan starts no unattended dispatch or merge, and work in an
    approved batch follows the normal dispatch rule.
-3. Deliver the plan via GitHub Board and pointer-only `hc send` under the §1
-   delivery rule: post the typed comment (`rh board post advisor-plan` with
-   mandatory `bundle_audit`, `merge_strategy`, and `source_verified` fields,
-   or `rh board post decision`), resolve the live `orchestrator` by
+3. Deliver the plan under the §1 delivery rule: with `gh` granted, post the
+   typed comment (`rh board post advisor-plan` with mandatory `bundle_audit`,
+   `merge_strategy`, and `source_verified` fields — naming the validated
+   `/tmp/rh-triage/<repo>-<parent>.json` path when triage applies — or
+   `rh board post decision`), resolve the live `orchestrator` by
    `repo-harness.repository=<id>` and `repo-harness.seat=orchestrator` labels,
    run the §1 target check, and send one pointer-only notice
-   `[rh-notice] advisor-plan <repository id> <comment-url>`. Even when nothing
-   can start, still post the plan on the board with the reason for each
-   blocked item and send the pointer notice (subject to the §1 target check).
+   `[rh-notice] advisor-plan <repository id> <comment-url>`. Without `gh`,
+   send the structured plan and any manifest JSON inline via `hc send` to the
+   label-resolved `orchestrator` after the §1 target check. Even when nothing
+   can start, still deliver the plan with the reason for each blocked item.
 
 Soft target (auto-pilot on or off): keep about 5 busy writer seats and 5 CI
 runs active in parallel when disjoint ready issues exist (within the 8
@@ -398,7 +415,7 @@ shipped, when a batch parent closes, and when the owner asks.
 | Shape | Use when | Plan |
 |---|---|---|
 | Same-module bundle (`[[#a, #b]]`) | Two or more issues share a module, design, or rule change without conflicting write scope, and tier/route rules permit bundling | Group them into one `[[#a, #b]]` unit in `merge_order` for one worker, one worktree, one CI run, and one review |
-| `batch/*` integration merge | Two or more accepted, check-passing, hold-free PRs on the same `base_ref` touch pairwise-disjoint files (`R9`) | Combine them into one `batch/*` integration PR (`orchestrator.md` §9) for one CI pass and one squash merge instead of serial per-PR waits |
+| `batch/*` integration merge | Two or more accepted, check-passing, hold-free PRs target the default branch (`main`), touch pairwise-disjoint files (`R9`), and the coordinator posts an authorized writer claim with a known model on `Branch: batch/<slug>` before review | Combine them into one `batch/*` integration PR (`orchestrator.md` §9.1) for one CI pass and one squash merge; keep constituent per-PR merges when either prerequisite is absent |
 | Mechanical batch or rule train | One established rule needs the same fix in several modules | Use a mechanical batch for independent fixes. Use a train when blocked-by links set the order |
 | Rule-first train | The issues share a pattern and need a new or changed rule | Put the rule issue first. Use blocked-by links to order the applications after it |
 

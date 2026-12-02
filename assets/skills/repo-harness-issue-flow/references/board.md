@@ -279,9 +279,12 @@ Board rules:
    an owner message. A simple fact or question goes in the message only. A
    state change, dispatch plan, triage proposal, or decision request goes
    in a GitHub Board comment first (`rh board post advisor-plan` / `decision`
-   / `plan`), and `hc send` carries only the pointer URL (for example
-   `[rh-notice] advisor-plan <repository id> <comment-url>`), never inline
-   plan text or `/tmp` plan shadow files. Messages carry pointers, not
+   / `plan`) when `gh` is granted, and `hc send` carries only the pointer URL
+   (for example `[rh-notice] advisor-plan <repository id> <comment-url>`),
+   never `/tmp` plan shadow files (when `advisor` lacks `gh`, or delivers a
+   closed-parent batch retro, it sends the structured plan/manifest/decision
+   JSON or retro inline via `hc send` to the orchestrator for Board posting;
+   `advisor.md` §1). Messages carry pointers, not
    content: a message that restates what GitHub holds names the issue, the
    PR, the comment URL or the sha instead. Evidence goes in an `issue claim
    status` or the PR body (`worker.md` §7, `orchestrator.md` §8.1). An owner
@@ -329,9 +332,13 @@ in a sleep loop.
   `acceptance: accepted`, `required_check: success`, zero active or unknown
   holds or required owner parks on the PR or its linked issues, and non-empty
   pairwise-disjoint `files` (checked for exact paths and path-component
-  prefixes). Proposes one `batch/*` integration merge PR instead of serial
-  per-PR waits. When `pr.files === null`, `R9` fails closed
-  (`files_unavailable`) and excludes that PR.
+  prefixes). Proposes one `batch/*` integration merge PR only when the target
+  base is the default branch (`main`) and the coordinator posts an authorized
+  writer `repo-harness issue claim` with a known model on `Branch: batch/<slug>`
+  before `rh board review` (else `writer_family_unknown`); keep constituent
+  per-PR merges when either prerequisite is absent (`orchestrator.md` §9.1).
+  When `pr.files === null`, `R9` fails closed (`files_unavailable`) and
+  excludes that PR.
 - **Wake caps and escalation:** P0/P1 findings on `advisor` (including
   escalations and `[rh-attention] P1 watcher-collect-error #<parent>`) and
   auto-pilot `R8`/`R9` wakes bypass `ADVISOR_WAKES_PER_DAY = 8`. Under

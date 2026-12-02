@@ -286,10 +286,12 @@ map ─▶ split ─▶ gap review ─▶ publish ─▶ dispatch ─▶ worker 
   or deployment requests (`deployment_request`: `scripts/release-owner-steps.sh`,
   `deploy/sql/**`) ask the owner through
   `rh board post hold --target <item> --park <category> --reason "<decision>"`;
-  non-I1/I2 `review-high-list.v1.json` paths keep High-tier review without
-  owner parking. Clearing a path-required park requires a strictly newer
-  write-access `rh board post release` matching `Category:` and exact 40-hex
-  `Subject: <head_sha>` on a non-truncated thread. `rh board dispatch` skips
+  non-I1/I2 `assets/review-high-list.v1.json` paths keep High-tier review
+  without owner parking. Clearing a path-required PR park requires a strictly
+  newer write-access `rh board post release` matching `Category:` and exact
+  40-hex `Subject: <head_sha>` on that non-truncated PR thread (issue and
+  parent holds, including parks on an issue thread, clear with a plain
+  `Reason:`-only release). `rh board dispatch` skips
   a parked unit (`parked`). Ordinary dispatch also skips its open
   `blocked-by` dependents (`blocked`). In `merge_order`, a park blocks only
   its own item and its open `blocked-by` or stacked-PR dependents.
@@ -301,11 +303,14 @@ map ─▶ split ─▶ gap review ─▶ publish ─▶ dispatch ─▶ worker 
   renudge-cap-escalated #<parent>`), and exempts P0/P1 findings on `advisor`
   (including escalations and `watcher-collect-error`) and auto-pilot `R8`/`R9`
   wakes from `ADVISOR_WAKES_PER_DAY = 8`. `R9` (`batch_merge_opportunity` /
-  `Batch-mergeable PRs`) notifies `advisor` to consolidate `>= 2` accepted
-  file-disjoint same-base PRs into one `batch/*` integration merge PR
-  (`references/board.md`), while closed-parent batch retros go inline via
-  `hc send` to the orchestrator for GitHub posting on the closed parent
-  (`references/advisor.md` §5; zero `/tmp` shadow plan or retro files). Soft
-  target (auto-pilot on or off): keep about
+  `Batch-mergeable PRs`) notifies `advisor` when `>= 2` accepted file-disjoint
+  same-base PRs qualify; consolidate into one `batch/*` integration merge PR
+  only when targeting `main` and backed by an authorized writer claim with a
+  known model on `Branch: batch/<slug>` before review, keeping constituent
+  per-PR merges otherwise (`references/board.md`, `references/orchestrator.md`
+  §9.1). Closed-parent batch retros go inline via `hc send` to the orchestrator
+  for GitHub posting on the closed parent (`references/advisor.md` §5; zero
+  `/tmp` shadow plan or retro files). Soft target (auto-pilot on or off): keep
+  about
   5 busy writer seats and 5 CI runs active in parallel when disjoint ready
   issues exist (within the 8 live-worker cap). Never create synthetic issues.
