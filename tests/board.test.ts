@@ -951,6 +951,26 @@ test.each([
   expect(decisions.find(entry => entry.pr === 1491)).toMatchObject(result === 'eligible' ? { eligible: true } : { eligible: false, reason: result });
 });
 
+test('parked dependency of an earlier unit lets an independent PR merge', () => {
+  const edit = {
+    order: [1477, 1479, 1475],
+    parent: (data: Json) => {
+      issueNode(data, 1477).comments.nodes.push(comment(PARK, '2026-11-02T21:00:00Z'));
+      issueNode(data, 1479).blockedBy.nodes.push({ number: 1477, state: 'OPEN' });
+    },
+    pulls: (data: Json) => {
+      secondPass(data);
+      data.repository.pr1494.isDraft = false;
+    },
+  };
+  const result = runBoardMerge({ ...replayInput(mergeReplay(edit, AUTOPILOT_ON)), pr: 1491, dry_run: true });
+  expect(result.decisions.find(entry => entry.pr === 1491)).toMatchObject({ eligible: true });
+  expect(result.target).toBe(1491);
+  expect(result.decisions.find(entry => entry.pr === 1494)).toMatchObject({
+    eligible: false, reason: 'merge_order', detail: 'blocked by parked issue #1477',
+  });
+});
+
 test('auto-pilot requires two distinct current-head claims for a Medium merge', () => {
   expect(mergeReason()).toBe('eligible');
   expect(mergeReason({}, AUTOPILOT_ON)).toBe('not_accepted');
