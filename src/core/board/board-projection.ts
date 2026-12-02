@@ -4,9 +4,11 @@ import { CREDENTIALS_LABEL } from './dispatch';
 import { autopilotParkRequirement, autopilotParkRequirements, isAutopilotParkReleased, prMergeNotes, readMergeHold, type BoardMergeHoldParkV1 } from './merge';
 import {
   acceptance,
+  carriedPassContext,
   clearedHazardPaths,
   effectiveTier,
   gatekeeperReview,
+  mediumCarriedPasses,
   requiredCheck,
   reviewFail,
   reviewRecords,
@@ -118,6 +120,12 @@ function projectBoardPullRequest(
   const tier = effectiveTier(read, closes, refs, input.parent, tiers, input.review_evidence);
   const rule = reviewRule(read, tier, autopilot);
   const second = secondReview(read, tier, autopilot);
+  const fixDeltaFiles = input.review_evidence.pull_requests.get(read.number)?.fix_delta_files;
+  const carrySubject = carriedPassContext(read).subject_sha;
+  const mediumCarried = rule === 'medium' ? mediumCarriedPasses(read, fixDeltaFiles) : [];
+  const carriedFixConfined = read.state === 'open' && rule === 'medium' && carrySubject !== null
+    ? mediumCarried.length > 0
+    : undefined;
   const prComments = input.hold_comments?.get(read.number) ?? read.comments;
   const notes = autopilot === undefined || read.state !== 'open' ? null : prMergeNotes(read.body);
   const renameSources = input.review_evidence.pull_requests.get(read.number)?.rename_sources;
@@ -145,7 +153,7 @@ function projectBoardPullRequest(
     cleared_hazard_paths: Object.freeze([...clearedHazardPaths(read, input.review_evidence)]),
     required_check: check,
     // An issue outside this board has no observed tier, so it withholds the Low path; so does any non-Low linked issue.
-    acceptance: acceptance(read, check, [tier], rule, notes?.verification),
+    acceptance: acceptance(read, check, [tier], rule, notes?.verification, fixDeltaFiles),
     review_fail: reviewFail(read),
     review_records: reviewRecords(read),
     open_questions: openQuestions(read.comments),
@@ -153,7 +161,8 @@ function projectBoardPullRequest(
     merge_readiness_observed_at: readiness?.observed_at ?? null,
     tier,
     second_review: second,
-    gatekeeper_review: gatekeeperReview(read, rule !== 'dual'),
+    gatekeeper_review: gatekeeperReview(read, rule === 'high' || (rule === 'medium' && mediumCarried.length > 0)),
+    ...(carriedFixConfined === undefined ? {} : { carried_fix_confined: carriedFixConfined }),
     ...writerAttribution(read, closes, refs, input.parent),
     merge_hold: readMergeHold(prComments, false, read.head_sha),
     ...(notes === null ? {} : { autopilot_merge: Object.freeze({ required_park: requiredPark, rollback: notes.rollback }) }),

@@ -16,6 +16,7 @@ import {
   parseAcceptanceRecord,
   parseClaimStatus,
   protocolComments,
+  recordBlockingFindingPaths,
   type BoardCommentPageV1,
   type BoardCommentV1,
   type BoardParentReadV1,
@@ -187,28 +188,85 @@ export function gatekeeperReview(read: BoardPullRequestReadV1, carry = true): Bo
 /** Only a known family differs from another family: an unknown family, such as a custom model id (#3250), is never the other family. */
 const otherFamily = (family: string | null, than: string | null): boolean => family !== null && family !== than;
 
+/** Resolved round-1 carry context of a PR head (`carriedPasses`, failing rows, and P0/P1 blocking finding paths). */
+export interface CarriedPassContextV1 {
+  readonly subject_sha: string | null;
+  readonly rows: readonly AcceptanceRowV1[];
+  readonly fail_rows: readonly AcceptanceRowV1[];
+  readonly blocking_paths: readonly string[] | null;
+}
+
+const NO_CARRY_CONTEXT: CarriedPassContextV1 = Object.freeze({
+  subject_sha: null,
+  rows: Object.freeze([]),
+  fail_rows: Object.freeze([]),
+  blocking_paths: null,
+});
+
 /**
- * The round-1 PASS rows that count for the head under the ordinary High and Medium rules (#3187, #3827): in a fix round only the seat that returned FAIL reviews
+ * The round-1 PASS rows and failing context for the head (#3187, #3827): in a fix round only the seat that returned FAIL reviews
  * again. Only claimed rows (`claimedRows`) take part, so publication order and unclaimed rows change nothing. The carry needs one
  * round-1 subject with a claimed PASS of one model family and a claimed FAIL of another family and claim. The PASS carries only to the
  * fix head: the one subject of the failing family's claimed round-2 rows, or the head while that family has no round-2 row. It never reaches a later head, and
- * a family with a row of the head carries nothing. Whether the fix stays inside the findings is the orchestrator's scope call.
+ * a family with a row of the head carries nothing.
  */
-export function carriedPasses(read: Pick<BoardPullRequestReadV1, 'head_sha' | 'comments'>): AcceptanceRowV1[] {
-  const rows = claimedRows(read, protocolComments(read.comments, ACCEPTANCE_RECORD_HEADER).flatMap(record => parseAcceptanceRecord(record) ?? []));
+export function carriedPassContext(read: Pick<BoardPullRequestReadV1, 'head_sha' | 'comments'>): CarriedPassContextV1 {
+  if (read.comments.truncated) return NO_CARRY_CONTEXT;
+  const parsed = protocolComments(read.comments, ACCEPTANCE_RECORD_HEADER).flatMap(record => (parseAcceptanceRecord(record) ?? []).map(row => ({ record, row })));
   const family = (row: AcceptanceRowV1): string | null => (row.model === null ? null : modelFamily(row.model));
-  const round1 = rows.filter(row => row.round === 1);
+  const claimedSet = new Set(claimedRows(read, parsed.map(item => item.row)));
+  const rows = parsed.filter(item => claimedSet.has(item.row));
+  const round1 = rows.filter(item => item.row.round === 1);
   const answered = (pass: AcceptanceRowV1): boolean => pass.verdict === 'PASS' && family(pass) !== null
-    && round1.some(fail => fail.subject_sha === pass.subject_sha && fail.verdict === 'FAIL' && otherFamily(family(fail), family(pass)) && fail.claim !== pass.claim);
-  const subjects = [...new Set(round1.filter(answered).map(row => row.subject_sha))];
-  if (subjects.length !== 1) return [];
-  const failing = new Set(round1.filter(row => row.subject_sha === subjects[0] && row.verdict === 'FAIL').map(family));
-  const fixes = [...new Set(rows.filter(row => row.round === 2 && failing.has(family(row))).map(row => row.subject_sha))];
+    && round1.some(fail => fail.row.subject_sha === pass.subject_sha && fail.row.verdict === 'FAIL' && otherFamily(family(fail.row), family(pass)) && fail.row.claim !== pass.claim);
+  const subjects = [...new Set(round1.filter(item => answered(item.row)).map(item => item.row.subject_sha))];
+  if (subjects.length !== 1) return NO_CARRY_CONTEXT;
+  const subjectSha = subjects[0]!;
+  const failing = new Set(round1.filter(item => item.row.subject_sha === subjectSha && item.row.verdict === 'FAIL').map(item => family(item.row)));
+  const fixes = [...new Set(rows.filter(item => item.row.round === 2 && failing.has(family(item.row))).map(item => item.row.subject_sha))];
   const fix = fixes.length === 0 ? read.head_sha : fixes.length === 1 ? fixes[0] : null;
-  if (fix !== read.head_sha || fix === subjects[0]) return [];
-  const onHead = new Set(protocolComments(read.comments, ACCEPTANCE_RECORD_HEADER).flatMap(record => parseAcceptanceRecord(record) ?? [])
-    .filter(row => row.subject_sha === read.head_sha).map(family));
-  return round1.filter(row => row.subject_sha === subjects[0] && answered(row) && !onHead.has(family(row)));
+  if (fix !== read.head_sha || fix === subjectSha) return NO_CARRY_CONTEXT;
+  const onHead = new Set(parsed.filter(item => item.row.subject_sha === read.head_sha).map(item => family(item.row)));
+  const carried = round1.filter(item => item.row.subject_sha === subjectSha && answered(item.row) && !onHead.has(family(item.row))).map(item => item.row);
+  if (carried.length === 0) return NO_CARRY_CONTEXT;
+  const dispositions = protocolComments(read.comments, ACCEPTANCE_DISPOSITION_HEADER).flatMap(comment => parseAcceptanceDisposition(comment) ?? []);
+  const failItems = round1.filter(item => item.row.subject_sha === subjectSha && item.row.verdict === 'FAIL' && !resolvedFail(item.record, item.row, dispositions));
+  let blockingPaths: string[] | null = failItems.length === 0 ? null : [];
+  for (const item of failItems) {
+    const paths = recordBlockingFindingPaths(item.record);
+    if (paths === null || paths.length === 0) {
+      blockingPaths = null;
+      break;
+    }
+    blockingPaths!.push(...paths);
+  }
+  return Object.freeze({
+    subject_sha: subjectSha,
+    rows: Object.freeze(carried),
+    fail_rows: Object.freeze(failItems.map(item => item.row)),
+    blocking_paths: blockingPaths === null ? null : Object.freeze([...new Set(blockingPaths)]),
+  });
+}
+
+/** Carried round-1 PASS rows under the High rule (#3187). */
+export function carriedPasses(read: Pick<BoardPullRequestReadV1, 'head_sha' | 'comments'>): readonly AcceptanceRowV1[] {
+  return carriedPassContext(read).rows;
+}
+
+/**
+ * Carried round-1 `different-family` PASS rows eligible under the Medium rule: requires observed fix-delta paths (`fixDeltaFiles`)
+ * confined strictly to the P0/P1 finding files named in the active round-1 blocking FAIL records.
+ */
+export function mediumCarriedPasses(
+  read: Pick<BoardPullRequestReadV1, 'head_sha' | 'comments'>,
+  fixDeltaFiles: readonly string[] | null | undefined,
+): readonly AcceptanceRowV1[] {
+  if (fixDeltaFiles == null) return [];
+  const ctx = carriedPassContext(read);
+  if (ctx.blocking_paths === null || ctx.blocking_paths.length === 0) return [];
+  const allowed = new Set(ctx.blocking_paths);
+  if (!fixDeltaFiles.every(path => allowed.has(path))) return [];
+  return ctx.rows.filter(row => row.different_family);
 }
 
 /** The newest acceptance record and current-head record presence of each review seat (`BoardPullRequestV1.review_records`). */
@@ -229,7 +287,14 @@ export function reviewRecords(read: BoardPullRequestReadV1): BoardReviewRecordsV
   return Object.freeze({ status: 'observed', gatekeeper: newest.gatekeeper || null, reviewer: newest.reviewer || null, head: Object.freeze(head) });
 }
 
-export function acceptance(read: BoardPullRequestReadV1, check: BoardRequiredCheckV1, closedTiers: readonly (BoardTier | null)[], rule: ReviewRule, verified = false): BoardAcceptanceV1 {
+export function acceptance(
+  read: BoardPullRequestReadV1,
+  check: BoardRequiredCheckV1,
+  closedTiers: readonly (BoardTier | null)[],
+  rule: ReviewRule,
+  verified = false,
+  fixDeltaFiles?: readonly string[] | null,
+): BoardAcceptanceV1 {
   // One round is one subject SHA, and a High round has two reviews of it (`acceptor.md`, section 2): every record counts.
   const records = protocolComments(read.comments, ACCEPTANCE_RECORD_HEADER);
   const passes: BoardCommentV1[] = [];
@@ -247,7 +312,8 @@ export function acceptance(read: BoardPullRequestReadV1, check: BoardRequiredChe
   if (!failed && passes.length > 0) {
     // An older comment outside the read can hold a FAIL on the head.
     if (read.comments.truncated) return { status: 'unknown', reason: 'comments_truncated', evidence_url: null };
-    const rows = rule === 'high' || rule === 'medium' ? [...head, ...carriedPasses(read)] : head;
+    const carried = rule === 'high' ? carriedPasses(read) : rule === 'medium' ? mediumCarriedPasses(read, fixDeltaFiles) : [];
+    const rows = [...head, ...carried];
     if (rule === 'none' || (rule === 'medium' ? mediumRuleMet(read, rows) : highRuleMet(read, rows))) {
       const newest = passes.reduce((latest, record) => (record.created_at >= latest.created_at ? record : latest));
       return { status: 'accepted', via: 'record', accepted_at: newest.created_at, evidence_url: newest.url };
@@ -292,6 +358,11 @@ export interface BoardPullRequestTierEvidenceV1 {
    * (`workflowEditAllowed`). A failed or incomplete read proves no file, so its `.github/**` hit stays.
    */
   readonly cleared_paths: readonly string[];
+  /**
+   * Files touched between a candidate round-1 carry subject and `read.head_sha`, when a round-1 carry candidate exists;
+   * null when compare failed, diverged, or truncated, and undefined when the PR has no carry candidate.
+   */
+  readonly fix_delta_files?: readonly string[] | null;
 }
 
 /** The review evidence of a board read: the I3 globs of the default-branch policy and the diff evidence of each open pull request. */

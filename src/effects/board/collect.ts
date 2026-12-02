@@ -18,7 +18,8 @@ import { gitExecFile, gitSpawnSync, withoutRepositorySelectingGitEnv } from '../
 import { collectPullRequestMergeReadiness } from '../publication/merge-readiness';
 import { readAutopilotStateIfGitRepo } from './autopilot-store';
 import { BLOCKED_BY, COMMENTS, ISSUE_FIELDS, PULL_REQUEST_FIELDS, decodeDailyRun, decodeRequiredContexts, followCursor, parentComments, readExternalBlockers } from './collect-github';
-import { acceptanceMerge, boardReadinessTransport, defaultBranchPolicy, i3Paths, tierEvidence } from './collect-review-evidence';
+import { acceptanceMerge, boardReadinessTransport, defaultBranchPolicy, fixDeltaFiles, i3Paths, tierEvidence } from './collect-review-evidence';
+import { carriedPassContext } from '../../core/board/review-rules';
 import { execution, seatBranch, tooling } from './collect-seat-observations';
 import { createKeyedSources, readinessKey, type KeyedSources } from './keyed-sources';
 
@@ -439,6 +440,13 @@ export function collectBoardThrough(input: BoardCollectInput, sources: KeyedSour
     const full = read.state === 'open' ? holdComments.get(read.number) : undefined;
     return full === undefined || full.truncated ? read : Object.freeze({ ...read, comments: full });
   });
+  for (const read of pullRequests) {
+    if (read.state !== 'open') continue;
+    const subject = carriedPassContext(read).subject_sha;
+    if (subject === null) continue;
+    const current = evidence.get(read.number);
+    if (current !== undefined) evidence.set(read.number, { ...current, fix_delta_files: fixDeltaFiles(gh, repository, subject, read.head_sha) });
+  }
   const seats = execution(input.host, String(input.parent), parent.repository.database_id, new Set(parent.sub_issues.map(issue => String(issue.number))),
     new Set(linked.map(read => String(read.number))), observedAt, seatTerminalsWithBranches, seatScreenHash);
   return projectBoard({

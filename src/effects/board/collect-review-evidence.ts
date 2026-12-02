@@ -46,6 +46,8 @@ export function i3Paths(file: PolicyFileAtRef | null): readonly string[] | null 
 const PULL_REQUEST_FILE_PAGE = 100;
 /** The REST pull request files list stops at 3000 files. */
 const PULL_REQUEST_FILE_LIMIT = 3000;
+/** GitHub REST compare endpoints return at most 300 changed files per call. */
+const COMPARE_FILE_LIMIT = 300;
 
 interface PullRequestFile {
   readonly path: string;
@@ -87,7 +89,36 @@ function yamlAt(runGh: RunGh, repository: string, path: string, sha: string): { 
   }
 }
 
-/** The merge base of a pull request's base and head commits, the old side of its REST file diff; null when the compare read fails. */
+/**
+ * Changed paths between `baseSha` and `headSha` (`baseSha...headSha`) from GitHub's compare API.
+ * Fails closed (returns null) on API errors, non-linear history (`diverged`/`behind`), malformed entries, or 300+ file truncation.
+ */
+export function fixDeltaFiles(runGh: RunGh, repository: string, baseSha: string, headSha: string): readonly string[] | null {
+  const result = runGh(['api', '--hostname', 'github.com', `repos/${repository}/compare/${baseSha}...${headSha}`]);
+  let body: unknown;
+  try {
+    body = result.status === 0 ? JSON.parse(result.stdout) : null;
+  } catch {
+    return null;
+  }
+  if (body === null || typeof body !== 'object') return null;
+  const { status, behind_by, files } = body as { status?: unknown; behind_by?: unknown; files?: unknown };
+  if ((status !== 'ahead' && status !== 'identical') || behind_by !== 0 || !Array.isArray(files) || files.length >= COMPARE_FILE_LIMIT) {
+    return null;
+  }
+  const paths = new Set<string>();
+  for (const entry of files as { filename?: unknown; status?: unknown; previous_filename?: unknown }[]) {
+    if (typeof entry?.filename !== 'string' || entry.filename === '') return null;
+    if (entry.status === 'renamed' && (typeof entry.previous_filename !== 'string' || entry.previous_filename === '')) return null;
+    paths.add(entry.filename);
+    if (typeof entry.previous_filename === 'string' && entry.previous_filename !== '') paths.add(entry.previous_filename);
+  }
+  return Object.freeze([...paths]);
+}
+
+/**
+ * The merge base of a pull request's base and head commits, the old side of its REST file diff; null when the compare read fails.
+ */
 function mergeBase(runGh: RunGh, repository: string, read: BoardPullRequestReadV1): string | null {
   const result = runGh(['api', '--hostname', 'github.com', `repos/${repository}/compare/${read.base_sha}...${read.head_sha}?per_page=1`]);
   try {

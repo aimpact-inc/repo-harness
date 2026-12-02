@@ -318,7 +318,9 @@ quota authority is unavailable or unknown, and escalates
    proposals on `R9` when PRs target `main` and an authorized writer claim on
    `Branch: batch/<slug>` precedes review — else keep constituent per-PR
    merges — and `Needs the owner`).
-   When auto-pilot is on, also apply the dual sign-off bar for Medium/High PRs,
+   When auto-pilot is on, apply the auto-pilot merge bar (single cross-family
+   sign-off with confined round-1 carry for Medium PRs; current-head dual
+   sign-off for High and unknown-tier PRs),
    keep council at `N = 0` by default (list a council candidate only for an
    unsettled technical or architectural trade-off), and restrict
    `Needs the owner` parks strictly to `high_security_uncertain` (I1/I2) and

@@ -254,8 +254,38 @@ export function parseAcceptanceRecord(comment: BoardCommentV1): readonly Accepta
   return rows.length === 0 ? null : Object.freeze(rows);
 }
 
+export interface AcceptanceRecordFindingV1 {
+  readonly severity: 'P0' | 'P1' | 'P2' | 'P3';
+  readonly id: string;
+  readonly path: string | null;
+}
+
 // A finding bullet of `review publish`: `- <severity> <id> at <path>:<line>: ...`, or `- P3 <id>: ...` for a NIT.
-const RECORD_FINDING = /^- P[0-3] ([^\s:]+)(?: at |: )/u;
+const RECORD_FINDING = /^- (P[0-3]) ([^\s:]+)(?: at (.+?):([1-9][0-9]*): | at |: )/u;
+
+/**
+ * Parse every non-empty line after `Findings:` in an `acceptance record` using one shared shape.
+ * A missing section, no line, or any malformed line returns null so callers fail closed.
+ */
+function parseRecordFindingEntries(comment: BoardCommentV1): readonly AcceptanceRecordFindingV1[] | null {
+  const lines = comment.body.replace(/\r\n/gu, '\n').split('\n');
+  const start = lines.findIndex(line => line.trim() === 'Findings:');
+  if (start < 0) return null;
+  const entries: AcceptanceRecordFindingV1[] = [];
+  for (const line of lines.slice(start + 1)) {
+    if (line.trim() === '') continue;
+    const match = RECORD_FINDING.exec(line);
+    if (match === null) return null;
+    const rawPath = match[3] ?? null;
+    if (rawPath !== null && (rawPath.trim() === '' || rawPath !== rawPath.trim())) return null;
+    entries.push(Object.freeze({
+      severity: match[1] as AcceptanceRecordFindingV1['severity'],
+      id: match[2]!,
+      path: rawPath,
+    }));
+  }
+  return entries.length === 0 ? null : Object.freeze(entries);
+}
 
 /**
  * The finding IDs of an `acceptance record`, from the lines after its `Findings:` line. Every non-empty line must be a finding bullet
@@ -263,11 +293,20 @@ const RECORD_FINDING = /^- P[0-3] ([^\s:]+)(?: at |: )/u;
  * returns null: a finding that cannot be read cannot be named by a disposition, so the record stays unresolvable.
  */
 export function parseRecordFindings(comment: BoardCommentV1): readonly string[] | null {
-  const lines = comment.body.replace(/\r\n/gu, '\n').split('\n');
-  const start = lines.findIndex(line => line.trim() === 'Findings:');
-  if (start < 0) return null;
-  const ids = lines.slice(start + 1).filter(line => line.trim() !== '').map(line => RECORD_FINDING.exec(line)?.[1]);
-  return ids.length === 0 || ids.some(id => id === undefined) ? null : Object.freeze(ids as string[]);
+  const entries = parseRecordFindingEntries(comment);
+  return entries === null ? null : Object.freeze(entries.map(entry => entry.id));
+}
+
+/**
+ * Unique repo-relative file paths named by P0/P1 blocking findings in an `acceptance record`.
+ * Returns null if `Findings:` cannot be parsed or any blocking finding omits `at <path>:<line>: `.
+ */
+export function recordBlockingFindingPaths(comment: BoardCommentV1): readonly string[] | null {
+  const entries = parseRecordFindingEntries(comment);
+  if (entries === null) return null;
+  const blocking = entries.filter(entry => entry.severity === 'P0' || entry.severity === 'P1');
+  if (blocking.some(entry => entry.path === null)) return null;
+  return Object.freeze([...new Set(blocking.map(entry => entry.path!))]);
 }
 
 export interface AcceptanceDispositionV1 {

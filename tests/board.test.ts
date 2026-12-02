@@ -42,6 +42,7 @@ import { BoardParentsError, collectBoardParents, collectBoardParentsWithReposito
 import { deskState, hasDesk, hcStatusClass, isQueued, ISSUE_FLOW_WORKER_LIMIT, liveSeats, seatItem, seatPullRequest, workerLimit } from '../src/core/board/desk';
 import { renderAcceptanceClaim, renderAcceptanceRecord, reviewPayloadFromReceipt, type ReviewPublishReceipt } from '../src/core/review/review-publish';
 import { ReviewPublishError } from '../src/effects/review/review-publish';
+import { planReview } from '../src/core/board/review';
 import type { ReviewObserver } from '../src/effects/board/review';
 import { BoardCollectError, GhOutputLimitError } from '../src/effects/board/collect';
 import { GitExecError } from '../src/effects/git/runner';
@@ -97,6 +98,8 @@ interface Replay {
   readonly renamed?: (path: string) => string | undefined;
   /** The merge base that the compare read answers; the default is the base commit (the base tip has not moved). */
   readonly merge_base?: string;
+  /** The full compare answer (`repos/<owner>/<repo>/compare/<base>...<head>` without `per_page=1`). */
+  readonly compare?: (base: string, head: string) => GhAnswer;
   /**
    * The text of a file at the merge base, the base or the head commit of its pull request, for the contents read; undefined answers a
    * 404. A stacked head can be another PR's base, so a base commit of any PR reads as `base`.
@@ -189,6 +192,8 @@ function replayInput(options: Replay): BoardCollectInput {
       }
       const compare = args.map(arg => /^repos\/Ancienttwo\/repo-harness\/compare\/([0-9a-f]{40})\.\.\.[0-9a-f]{40}\?per_page=1$/u.exec(arg)).find(match => match !== null);
       if (compare) return answer({ merge_base_commit: { sha: options.merge_base ?? compare[1] } });
+      const fullCompare = args.map(arg => /^repos\/Ancienttwo\/repo-harness\/compare\/([0-9a-f]{40})\.\.\.([0-9a-f]{40})$/u.exec(arg)).find(match => match !== null);
+      if (fullCompare) return options.compare ? options.compare(fullCompare[1]!, fullCompare[2]!) : answer({ status: 'ahead', behind_by: 0, files: [] });
       const contents = args.map(arg => /^repos\/Ancienttwo\/repo-harness\/contents\/(.+)\?ref=([0-9a-f]{40})$/u.exec(arg)).find(match => match !== null);
       if (contents) {
         const prs = Object.values(pulls.data.repository) as Json[];
@@ -1143,51 +1148,112 @@ test('auto-pilot accepts Medium on one claimed cross-family PASS (with round-1 c
   expect(mergeReason({ parent: highParent }, AUTOPILOT_ON)).toBe('not_accepted');
   expect(mergeReason({ parent: highParent, pulls: secondPass }, AUTOPILOT_ON)).toBe('eligible');
 
-  // Round-1 carry across a fix head: Medium accepts with auto-pilot on, while High still requires both rows on the current head.
+  // Round-1 carry across a fix head: Medium accepts only when the fix delta stays within round-1 blocking finding files (both seat orientations).
   const OLD = 'e'.repeat(40);
-  const carryFix = (tierLabel: 'tier:medium' | 'tier:high') => ({
-    parent: setTier(tierLabel),
+  const compareAnswer = (files: Json[], status = 'ahead', behind_by = 0) => ({ status: 0, stdout: JSON.stringify({ status, behind_by, files }) });
+  const insideCompare = () => compareAnswer([{ filename: 'src/a.ts', status: 'modified' }]);
+  const outsideCompare = () => compareAnswer([{ filename: 'src/a.ts', status: 'modified' }, { filename: 'src/b.ts', status: 'modified' }]);
+  const carryFix = (
+    tierLabel: 'tier:medium' | 'tier:high',
+    options: {
+      readonly orientation?: 'gatekeeper_pass' | 'reviewer_pass';
+      readonly includeR2Pass?: boolean;
+    } = {},
+  ) => ({
+    parent: (data: Json) => {
+      setTier(tierLabel)(data);
+      const model = options.orientation === 'reviewer_pass' ? 'gpt-6.2-sol' : 'claude-sonnet-5-5';
+      issueNode(data, 1475).comments.nodes.push(comment(
+        `repo-harness issue claim\nStatus: active\nRole: writer\nBranch: feat/1475-hc-transport\nRuntime: pi\nModel: ${model}`,
+        '2026-11-02T21:15:00Z',
+      ));
+    },
     pulls: (data: Json) => {
       const { pr1491 } = data.repository;
       const fixSha = pr1491.headRefOid as string;
-      const gkPass: ReviewPublishReceipt = {
+      const gkPass = options.orientation !== 'reviewer_pass';
+      const passSeat: 'gatekeeper' | 'reviewer' = gkPass ? 'gatekeeper' : 'reviewer';
+      const failSeat: 'gatekeeper' | 'reviewer' = gkPass ? 'reviewer' : 'gatekeeper';
+      const passReceipt: ReviewPublishReceipt = {
         protocol: 3, kind: 'repo-harness-review-publish-receipt', confirmed_fixed: [], round: 1,
-        subject_sha: OLD, risk_tier: 'high', reviewer: { harness: 'codex', actual_model: 'gpt-6.2-sol' },
-        verdict: 'PASS', model_relation: 'different-family', summary: 'Gatekeeper passed.', findings: [],
+        subject_sha: OLD, risk_tier: 'high',
+        reviewer: gkPass ? { harness: 'codex', actual_model: 'gpt-6.2-sol' } : { harness: 'pi', actual_model: 'magpie/group/deepseek-v4.1-flash' },
+        verdict: 'PASS', model_relation: 'different-family', summary: 'Cross-family passed.', findings: [],
       };
-      const rvFail: ReviewPublishReceipt = {
+      const failReceipt: ReviewPublishReceipt = {
         protocol: 3, kind: 'repo-harness-review-publish-receipt', confirmed_fixed: [], round: 1,
-        subject_sha: OLD, risk_tier: 'high', reviewer: { harness: 'claude', actual_model: 'claude-opus-5-5' },
-        verdict: 'FAIL', model_relation: 'same-family', summary: 'Reviewer failed.',
+        subject_sha: OLD, risk_tier: 'high',
+        reviewer: gkPass ? { harness: 'claude', actual_model: 'claude-opus-5-5' } : { harness: 'codex', actual_model: 'gpt-6.2-sol' },
+        verdict: 'FAIL', model_relation: 'same-family', summary: 'Failing seat raised P1.',
         findings: [{ id: 'R1-1', severity: 'P1', path: 'src/a.ts', line: 1, trigger: 'Run it.', evidence: 'Broken.', fix: 'Fix it.' }],
       };
-      const rvFixPass: ReviewPublishReceipt = {
+      const r2PassReceipt: ReviewPublishReceipt = {
         protocol: 3, kind: 'repo-harness-review-publish-receipt', confirmed_fixed: [], round: 2,
         subject_sha: fixSha, risk_tier: tierLabel === 'tier:medium' ? 'medium' : 'high',
-        reviewer: { harness: 'claude', actual_model: 'claude-opus-5-5' },
+        reviewer: failReceipt.reviewer,
         verdict: 'PASS', model_relation: 'same-family', summary: 'Fixed.', findings: [],
       };
       const claimUrl = (at: string) => `https://github.com/Ancienttwo/repo-harness/pull/1491#issuecomment-${Date.parse(at)}`;
       pr1491.comments.nodes = [
-        comment(renderAcceptanceClaim(gkPass, undefined, 'gatekeeper'), '2026-11-02T20:00:00Z'),
-        comment(renderAcceptanceRecord(gkPass, claimUrl('2026-11-02T20:00:00Z'), undefined, 'gatekeeper'), '2026-11-02T20:01:00Z'),
-        comment(renderAcceptanceClaim(rvFail, undefined, 'reviewer'), '2026-11-02T20:02:00Z'),
-        comment(renderAcceptanceRecord(rvFail, claimUrl('2026-11-02T20:02:00Z'), undefined, 'reviewer'), '2026-11-02T20:03:00Z'),
-        comment(renderAcceptanceClaim(rvFixPass, undefined, 'reviewer'), '2026-11-02T20:04:00Z'),
-        comment(renderAcceptanceRecord(rvFixPass, claimUrl('2026-11-02T20:04:00Z'), undefined, 'reviewer'), '2026-11-02T20:05:00Z'),
+        comment(`repo-harness review start\nSubject: ${OLD}\nSeat: gatekeeper`, '2026-11-02T19:58:00Z'),
+        comment(`repo-harness review start\nSubject: ${OLD}\nSeat: reviewer`, '2026-11-02T19:59:00Z'),
+        comment(renderAcceptanceClaim(passReceipt, undefined, passSeat), '2026-11-02T20:00:00Z'),
+        comment(renderAcceptanceRecord(passReceipt, claimUrl('2026-11-02T20:00:00Z'), undefined, passSeat), '2026-11-02T20:01:00Z'),
+        comment(renderAcceptanceClaim(failReceipt, undefined, failSeat), '2026-11-02T20:02:00Z'),
+        comment(renderAcceptanceRecord(failReceipt, claimUrl('2026-11-02T20:02:00Z'), undefined, failSeat), '2026-11-02T20:03:00Z'),
+        ...(options.includeR2Pass === false ? [] : [
+          comment(renderAcceptanceClaim(r2PassReceipt, undefined, failSeat), '2026-11-02T20:04:00Z'),
+          comment(renderAcceptanceRecord(r2PassReceipt, claimUrl('2026-11-02T20:04:00Z'), undefined, failSeat), '2026-11-02T20:05:00Z'),
+        ]),
       ];
     },
   });
-  const mediumBoard = replay(mergeReplay(carryFix('tier:medium'), AUTOPILOT_ON));
+  const mediumBoard = replay(mergeReplay(carryFix('tier:medium'), { ...AUTOPILOT_ON, compare: insideCompare }));
+  expect(decodeBoard(JSON.parse(JSON.stringify(mediumBoard)))).toEqual(mediumBoard);
   expect(mediumBoard.pull_requests.find(pr => pr.number === 1491)).toMatchObject({
     tier: 'medium',
     second_review: 'not_required',
     gatekeeper_review: 'pass',
+    carried_fix_confined: true,
     acceptance: { status: 'accepted', via: 'record' },
   });
   expect(boardMergeDecisions(mediumBoard).find(entry => entry.pr === 1491)).toEqual({ pr: 1491, eligible: true });
-  expect(mergeReason(carryFix('tier:high'), {})).toBe('eligible');
-  expect(mergeReason(carryFix('tier:high'), AUTOPILOT_ON)).toBe('not_accepted');
+  expect(mergeReason(carryFix('tier:medium', { orientation: 'reviewer_pass' }), { ...AUTOPILOT_ON, compare: insideCompare })).toBe('eligible');
+
+  // Modifying a file outside round-1 blocking finding paths blocks same-family R2 PASS from accepting Medium in both seat orientations.
+  for (const orientation of ['gatekeeper_pass', 'reviewer_pass'] as const) {
+    const unconfinedBoard = replay(mergeReplay(carryFix('tier:medium', { orientation }), { ...AUTOPILOT_ON, compare: outsideCompare }));
+    expect(unconfinedBoard.pull_requests.find(pr => pr.number === 1491)).toMatchObject({
+      tier: 'medium',
+      gatekeeper_review: orientation === 'gatekeeper_pass' ? 'none' : 'pass',
+      carried_fix_confined: false,
+      acceptance: { status: 'not_accepted' },
+    });
+    expect(boardMergeDecisions(unconfinedBoard).find(entry => entry.pr === 1491)).toMatchObject({ eligible: false, reason: 'not_accepted' });
+  }
+  // Diverged history, failed compare API, or rename outside blocking paths also fail closed.
+  expect(mergeReason(carryFix('tier:medium'), { ...AUTOPILOT_ON, compare: () => compareAnswer([{ filename: 'src/a.ts', status: 'modified' }], 'diverged', 1) })).toBe('not_accepted');
+  expect(mergeReason(carryFix('tier:medium'), { ...AUTOPILOT_ON, compare: () => ({ status: 1, stdout: '', stderr: 'not found' }) })).toBe('not_accepted');
+  expect(mergeReason(carryFix('tier:medium'), { ...AUTOPILOT_ON, compare: () => compareAnswer([{ filename: 'src/b.ts', status: 'renamed', previous_filename: 'src/a.ts' }]) })).toBe('not_accepted');
+
+  // Pending Medium fix-head planning through collectBoard -> planReview routes confined fixes to the failing seat and unconfined fixes to cross-family delta review.
+  const gkRoute = { id: 'gatekeeper' as const, seat: { ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: 'codex' as const, model: 'gpt-6.2-sol' }, line: 'gatekeeper: gatekeeper (codex gpt-6.2-sol high)' };
+  const deepseekReviewer = { ...DEFAULT_SEATS_CONFIG.reviewer, runtime: 'pi' as const, model: 'magpie/group/deepseek-v4.1-flash', effort: null };
+  const planFor = (edit: ReturnType<typeof carryFix>, compare: Replay['compare'], reviewerSeat = DEFAULT_SEATS_CONFIG.reviewer) => {
+    const input = replayInput(mergeReplay(edit, { ...AUTOPILOT_ON, compare }));
+    const collected = collectBoard(input);
+    const pullsData = JSON.parse(fixture('pull-requests-1474.graphql.json'));
+    edit.pulls(pullsData.data);
+    const commentsMap = new Map([[1491, { truncated: false, comments: pullsData.data.repository.pr1491.comments.nodes.map((n: Json) => ({ url: n.url, created_at: n.createdAt, author_association: n.authorAssociation, body: n.body })) }]]);
+    return planReview({ board: collected, comments: commentsMap, gatekeeper: gkRoute, reviewer: reviewerSeat }).find(entry => entry.pr === 1491);
+  };
+  expect(planFor(carryFix('tier:medium', { orientation: 'gatekeeper_pass', includeR2Pass: false }), insideCompare)).toMatchObject({ action: 'start', seats: [{ seat: 'reviewer', reviewer_family: 'anthropic', delta_from: OLD }] });
+  expect(planFor(carryFix('tier:medium', { orientation: 'gatekeeper_pass', includeR2Pass: false }), outsideCompare)).toMatchObject({ action: 'start', seats: [{ seat: 'gatekeeper', reviewer_family: 'openai', delta_from: OLD }] });
+  expect(planFor(carryFix('tier:medium', { orientation: 'reviewer_pass', includeR2Pass: false }), insideCompare, deepseekReviewer)).toMatchObject({ action: 'start', seats: [{ seat: 'gatekeeper', reviewer_family: 'openai', delta_from: OLD }] });
+  expect(planFor(carryFix('tier:medium', { orientation: 'reviewer_pass', includeR2Pass: false }), outsideCompare, deepseekReviewer)).toMatchObject({ action: 'start', seats: [{ seat: 'reviewer', reviewer_family: 'deepseek', delta_from: OLD }] });
+
+  expect(mergeReason(carryFix('tier:high'), { compare: insideCompare })).toBe('eligible');
+  expect(mergeReason(carryFix('tier:high'), { ...AUTOPILOT_ON, compare: insideCompare })).toBe('not_accepted');
 });
 
 test('auto-pilot Low skip requires verification in the PR body and the active skip setting', () => {
