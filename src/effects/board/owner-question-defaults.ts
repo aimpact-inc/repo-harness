@@ -86,6 +86,7 @@ export function executeExpiredOwnerQuestionDefaults(input: {
   readonly ports: OwnerQuestionDefaultPortsV1;
   readonly executed?: Set<string>;
 }): readonly OwnerQuestionDefaultOutcomeV1[] {
+  if (input.board.autopilot === undefined) return Object.freeze([]);
   const executed = input.executed ?? new Set<string>();
   const candidates = expiredOwnerQuestionDefaults(input.board, input.now_iso);
   const outcomes: OwnerQuestionDefaultOutcomeV1[] = [];

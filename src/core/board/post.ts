@@ -3,8 +3,10 @@ import { planFromComments } from './board';
 import { decodePlanBlock, decodePlanBlockValue, PLAN_COMMENT_HEADER, renderPlanComment, type PlanBlockV3, type PlanCommentFieldsV1 } from './plan-block';
 import {
   isAutopilotParkReleased,
+  isOwnerQuestionDefaultAction,
   MERGE_HOLD_HEADER,
   MERGE_HOLD_RELEASED_HEADER,
+  OWNER_QUESTION_DEFAULT_ACTIONS,
   parseHoldDurationMs,
   parseMergeHoldRelease,
   readMergeHold,
@@ -255,7 +257,10 @@ export function decodePostFields(kindName: string, value: unknown): BoardPostFie
         }
         if (!hasDefault) throw new BoardPostFieldsError('default_action', 'default_action and after must be provided together');
         if (!hasAfter) throw new BoardPostFieldsError('after', 'default_action and after must be provided together');
-        default_action = text(value, 'default_action', specs.default_action!);
+        default_action = text(value, 'default_action', {
+          required: true,
+          refuse: raw => (isOwnerQuestionDefaultAction(raw) ? null : `expected one of ${OWNER_QUESTION_DEFAULT_ACTIONS.join(', ')}`),
+        });
         after = text(value, 'after', {
           required: true,
           refuse: raw => (parseHoldDurationMs(raw) === null ? 'not a duration such as 30m, 24h or 7d' : null),

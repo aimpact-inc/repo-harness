@@ -444,7 +444,7 @@ export async function runAttentionWindow(input: AttentionWindowInput): Promise<A
   }
   for (const finding of attention.findings) log({ kind: 'finding', rule: finding.rule, route: finding.route, message: finding.message });
   const nowMs = started.getTime();
-  if (input.deliver && input.run_owner_question_defaults !== undefined) {
+  if (input.deliver && board.autopilot !== undefined && input.run_owner_question_defaults !== undefined) {
     for (const outcome of input.run_owner_question_defaults(board, window)) {
       log({ kind: 'owner_question_default', outcome });
     }
@@ -478,7 +478,7 @@ export async function runAttentionWindow(input: AttentionWindowInput): Promise<A
   }
   const plan = planAttentionDeliveries(board, attention, advisorWakes(input.log_path, started), prior, nowMs);
   const pollingDeadlineMs = nowMs + plan.window_ms;
-  const nextDefaultDueMs = input.deliver && input.run_owner_question_defaults !== undefined
+  const nextDefaultDueMs = input.deliver && board.autopilot !== undefined && input.run_owner_question_defaults !== undefined
     ? nextOwnerQuestionDefaultDueMs(board, nowMs)
     : null;
   const naturalEnd = Math.min(pollingDeadlineMs, quota?.wake_at_ms ?? Infinity, nextDefaultDueMs ?? Infinity);

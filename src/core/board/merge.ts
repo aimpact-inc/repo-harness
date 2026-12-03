@@ -32,6 +32,26 @@ export interface MergeHoldCommentFieldsV1 {
 
 const HOLD_DURATION_MS = { m: 60_000, h: 3_600_000, d: 86_400_000 } as const;
 
+const OWNER_QUESTION_RELEASE_ACTIONS: ReadonlySet<string> = new Set(['proceed', 'release']);
+const OWNER_QUESTION_DECISION_ACTIONS: ReadonlySet<string> = new Set(['defer', 'shelve', 'keep_held']);
+
+/** Closed set of canonical `owner_question` default action tokens (#3820). Free-form prose belongs in `Reason:`. */
+export const OWNER_QUESTION_DEFAULT_ACTIONS = Object.freeze([
+  'proceed',
+  'release',
+  'defer',
+  'shelve',
+  'keep_held',
+] as const);
+export type OwnerQuestionDefaultActionV1 = typeof OWNER_QUESTION_DEFAULT_ACTIONS[number];
+
+/** True only for an exact canonical `owner_question` default action token (single source of truth across post/parse/runtime). */
+export function isOwnerQuestionDefaultAction(raw: unknown): raw is OwnerQuestionDefaultActionV1 {
+  if (typeof raw !== 'string' || /[\r\n]/u.test(raw)) return false;
+  const trimmed = raw.trim();
+  return OWNER_QUESTION_RELEASE_ACTIONS.has(trimmed) || OWNER_QUESTION_DECISION_ACTIONS.has(trimmed);
+}
+
 /** Parse a relative hold timeout duration (`<n>m`, `<n>h`, or `<n>d`); returns null on invalid values. */
 export function parseHoldDurationMs(raw: unknown): number | null {
   if (typeof raw !== 'string' || /[\r\n]/u.test(raw)) return null;
@@ -43,7 +63,7 @@ function validateHoldDefaultPair(
   park: AutopilotParkCategory | null | undefined,
   defaultAction: unknown,
   after: unknown,
-): { readonly default_action: string; readonly after: string } | null {
+): { readonly default_action: OwnerQuestionDefaultActionV1; readonly after: string } | null {
   const hasDefault = defaultAction !== undefined && defaultAction !== null;
   const hasAfter = after !== undefined && after !== null;
   if (!hasDefault && !hasAfter) return null;
@@ -53,13 +73,13 @@ function validateHoldDefaultPair(
   if (!hasDefault || !hasAfter) {
     throw new Error('default_action and after must be provided together');
   }
-  if (typeof defaultAction !== 'string' || /[\r\n]/u.test(defaultAction) || defaultAction.trim() === '') {
-    throw new Error('default_action must be a non-empty single-line string');
+  if (!isOwnerQuestionDefaultAction(defaultAction)) {
+    throw new Error(`default_action must be one of ${OWNER_QUESTION_DEFAULT_ACTIONS.join(', ')}`);
   }
   if (typeof after !== 'string' || parseHoldDurationMs(after) === null) {
     throw new Error('after must be a relative duration such as 30m, 24h or 7d');
   }
-  return { default_action: defaultAction.trim(), after: after.trim() };
+  return { default_action: defaultAction.trim() as OwnerQuestionDefaultActionV1, after: after.trim() };
 }
 
 /** The fields of one `merge hold released` comment. `rh board post release` renders them. */
@@ -146,7 +166,7 @@ export function isMergePark(value: unknown): value is BoardMergeHoldParkV1 {
   const hasAfter = value.after !== undefined && value.after !== null;
   if (!hasDefault && !hasAfter) return true;
   return value.category === 'owner_question'
-    && typeof value.default_action === 'string' && value.default_action.trim() !== '' && !/[\r\n]/u.test(value.default_action)
+    && isOwnerQuestionDefaultAction(value.default_action)
     && parseHoldDurationMs(value.after) !== null;
 }
 
@@ -177,6 +197,7 @@ function parseParkFields(body: string): BoardMergeHoldParkV1 | undefined {
     const afterField = uniqueField(lines, 'After');
     if (defaultField.present && afterField.present
       && defaultField.value !== null && afterField.value !== null
+      && isOwnerQuestionDefaultAction(defaultField.value)
       && parseHoldDurationMs(afterField.value) !== null) {
       return Object.freeze({ category, reason, default_action: defaultField.value, after: afterField.value });
     }
@@ -539,7 +560,7 @@ export function expiredOwnerQuestionDefaults(board: BoardV1, nowIso: string): re
     || left.comment_url.localeCompare(right.comment_url)));
 }
 
-/** Earliest strictly-future `due_at` epoch ms among active non-superseded `owner_question` defaults on `board`, or null. */
+/** Earliest strictly-future `due_at` epoch ms among active non-superseded canonical `owner_question` defaults on `board`, or null. */
 export function nextOwnerQuestionDefaultDueMs(board: BoardV1, nowMs: number): number | null {
   let earliest: number | null = null;
   for (const thread of openBoardHoldThreads(board)) {
@@ -550,7 +571,7 @@ export function nextOwnerQuestionDefaultDueMs(board: BoardV1, nowMs: number): nu
       const defaultAction = typeof park.default_action === 'string' && !/[\r\n]/u.test(park.default_action) ? park.default_action.trim() : '';
       const durationMs = parseHoldDurationMs(park.after);
       const createdMs = typeof record.created_at === 'string' ? Date.parse(record.created_at) : Number.NaN;
-      if (defaultAction === '' || durationMs === null || Number.isNaN(createdMs)) continue;
+      if (!isOwnerQuestionDefaultAction(defaultAction) || durationMs === null || Number.isNaN(createdMs)) continue;
       if (isSupersededByNewerPark(thread.hold.holds, record, createdMs)) continue;
       const dueMs = createdMs + durationMs;
       if (dueMs > nowMs && (earliest === null || dueMs < earliest)) earliest = dueMs;
@@ -559,11 +580,6 @@ export function nextOwnerQuestionDefaultDueMs(board: BoardV1, nowMs: number): nu
   return earliest;
 }
 
-const OWNER_QUESTION_RELEASE_VERBS = new Set(['proceed', 'continue', 'resume', 'release', 'adopt', 'use', 'option']);
-const OWNER_QUESTION_DECISION_VERBS = new Set(['defer', 'shelve', 'skip', 'hold', 'keep_held']);
-const KEEP_HELD_ACTION = /^keep(?:[\s_-]+held)(?:[\s:,.-]|$)/iu;
-const UNSAFE_DEFAULT_CHARS = /[\r\n\u0000-\u001f`$|;&<>]/u;
-
 export type OwnerQuestionDefaultActionClassV1 =
   | { readonly kind: 'release_hold' }
   | { readonly kind: 'record_decision' }
@@ -571,17 +587,16 @@ export type OwnerQuestionDefaultActionClassV1 =
 
 /**
  * Bounded classifier for `owner_question` default actions (#3820).
- * Accepts only safe board-protocol verbs without shell metacharacters; never permits free-form shell execution.
+ * Accepts only exact canonical tokens (`proceed`, `release`, `defer`, `shelve`, `keep_held`);
+ * rejects free-form phrases, negated wording, shell metacharacters, and unknown tokens.
  */
 export function classifyOwnerQuestionDefaultAction(action: string): OwnerQuestionDefaultActionClassV1 {
-  const trimmed = action.trim();
-  if (trimmed === '' || UNSAFE_DEFAULT_CHARS.test(trimmed)) {
+  if (typeof action !== 'string' || /[\r\n]/u.test(action)) {
     return Object.freeze({ kind: 'unsupported', reason: 'unsafe_or_unrecognized_default_action' });
   }
-  if (KEEP_HELD_ACTION.test(trimmed)) return Object.freeze({ kind: 'record_decision' });
-  const verb = trimmed.split(/[\s:]+/u, 1)[0]!.toLowerCase();
-  if (OWNER_QUESTION_RELEASE_VERBS.has(verb)) return Object.freeze({ kind: 'release_hold' });
-  if (OWNER_QUESTION_DECISION_VERBS.has(verb)) return Object.freeze({ kind: 'record_decision' });
+  const trimmed = action.trim();
+  if (OWNER_QUESTION_RELEASE_ACTIONS.has(trimmed)) return Object.freeze({ kind: 'release_hold' });
+  if (OWNER_QUESTION_DECISION_ACTIONS.has(trimmed)) return Object.freeze({ kind: 'record_decision' });
   return Object.freeze({ kind: 'unsupported', reason: 'unsafe_or_unrecognized_default_action' });
 }
 
@@ -618,6 +633,12 @@ const AUTOMATED_PROTOCOL_HEADERS: ReadonlySet<string> = new Set([
   'repo-harness issue claim',
   'repo-harness issue claim status',
   'repo-harness boundary question',
+  'repo-harness scope change',
+  'repo-harness handoff',
+  'repo-harness unblocked',
+  'repo-harness integration status',
+  'repo-harness refactor binding',
+  'repo-harness review reply',
   MERGE_HOLD_HEADER,
   MERGE_HOLD_RELEASED_HEADER,
   'repo-harness review start',
@@ -644,6 +665,10 @@ export function evaluateOwnerQuestionDefaultExecution(input: {
   if (Number.isNaN(nowMs)) throw new Error(`invalid nowIso timestamp: ${String(input.now_iso)}`);
   if (input.executed_hold_urls?.has(candidate.comment_url) === true) {
     return Object.freeze({ execute: false, reason: 'already_executed' });
+  }
+  const action = classifyOwnerQuestionDefaultAction(candidate.default_action);
+  if (action.kind === 'unsupported') {
+    return Object.freeze({ execute: false, reason: 'unsupported_default_action' });
   }
   if (thread.truncated) return Object.freeze({ execute: false, reason: 'comments_truncated' });
   const holdComment = protocolComments(thread, MERGE_HOLD_HEADER).find(comment => comment.url === candidate.comment_url);
@@ -696,13 +721,9 @@ export function evaluateOwnerQuestionDefaultExecution(input: {
       }
       continue;
     }
-    // Routine automated protocol comments (advisor-plan, plan, claims, review records) do not answer an owner_question.
+    // Routine automated bookkeeping/protocol comments do not answer an owner_question.
     if (AUTOMATED_PROTOCOL_HEADERS.has(header)) continue;
     return Object.freeze({ execute: false, reason: 'owner_replied' });
-  }
-  const action = classifyOwnerQuestionDefaultAction(candidate.default_action);
-  if (action.kind === 'unsupported') {
-    return Object.freeze({ execute: false, reason: 'unsupported_default_action' });
   }
   if (action.kind === 'release_hold') {
     const reason = `owner_question default (${candidate.after}) executed for ${candidate.comment_url}: ${candidate.default_action}`;
