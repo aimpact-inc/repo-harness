@@ -349,6 +349,10 @@ export function planReview(input: ReviewInputV1): readonly ReviewDecisionV1[] {
     const page = input.comments.get(pr.number);
     if (page === undefined) return skip('started', 'the comments of the pull request were not read');
     if (page.truncated) return skip('started', 'older comments were not read, so a start marker cannot be ruled out');
+    const round = roundOf(page, pr.head_sha);
+    if (pr.is_draft && round >= 2) {
+      return skip('draft', 'round 2 and later reviews require a ready pull request with green Required / CI');
+    }
     const reviewerSeat = input.reviewer ?? DEFAULT_SEATS_CONFIG.reviewer;
     const reviewer = reviewerSeat.model === null ? null : modelFamily(reviewerSeat.model);
     const gkFamily = gatekeeperFamily(input.gatekeeper);
@@ -417,7 +421,7 @@ export function planReview(input: ReviewInputV1): readonly ReviewDecisionV1[] {
       if (gap !== null) return skip('review_family_unavailable', gap);
     }
     return {
-      pr: pr.number, action: 'start', head_ref: pr.head_ref, head_sha: pr.head_sha, tier, round: roundOf(page, pr.head_sha), seats,
+      pr: pr.number, action: 'start', head_ref: pr.head_ref, head_sha: pr.head_sha, tier, round, seats,
       writer_models: pr.writer_models, writer_family: pr.writer_family,
     };
   });

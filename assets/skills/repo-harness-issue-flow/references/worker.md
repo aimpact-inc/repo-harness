@@ -175,7 +175,9 @@ code that you will push. Before each push on a **Medium** or **High** PR, also
 run the packet's fast test command (`Test:`): draft pushes run only fast CI
 checks (`Select test coverage`, `State boundaries`, `Typecheck`,
 `LedgerEnforcement`), so local fast tests provide the behavioral check until full
-`Required / CI` runs after review. Record the commit SHA, the commands, the pass
+`Required / CI` runs (after Round 1 `PASS` marks the PR ready, or on the
+Round-1 `FAIL` fix head once marked ready before Round 2 starts; `orchestrator.md`
+§8). Record the commit SHA, the commands, the pass
 counts and the platform. When an issue names no command, use the repository's
 documented typecheck and the affected test files, and say so. This record and
 CI on the head are the review evidence. Reviewers read them and do not rerun a

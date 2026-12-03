@@ -1319,3 +1319,33 @@ test('non-stacked unheld Medium/High draft PRs start review only when fast check
     rollupCheck('LedgerEnforcement', 'SUCCESS'),
   ])).status).toBe('pending');
 });
+
+test('draft PRs allow Round 1 on passing fast checks and skip Round 2+ until marked ready with green Required / CI (#3825)', () => {
+  const fastSuccess = { status: 'success', completed_at: '2026-12-03T00:00:00Z', contexts: [] } as const;
+  const redRequired = { status: 'failure', completed_at: '2026-12-03T00:00:00Z', contexts: [{ name: 'Required / CI', status: 'failure' }] } as const;
+  const greenRequired = { status: 'success', completed_at: '2026-12-03T00:05:00Z', contexts: [{ name: 'Required / CI', status: 'success' }] } as const;
+
+  // Round 1 on draft with passing fast checks starts Round 1.
+  expect(plan([
+    pr(11, { is_draft: true, base_ref: 'main', tier: 'medium', writer_family: 'anthropic', draft_fast_check: fastSuccess, required_check: redRequired }),
+  ])[0]).toMatchObject({ pr: 11, action: 'start', round: 1 });
+
+  // Round 2+ on draft skips with reason 'draft' even when fast checks or Required / CI pass (prior Round-1 record or claim on an earlier head).
+  const priorRecord = page(record(OLD, 'codex (gpt-6.2-sol)', 'FAIL', 'gatekeeper'));
+  const priorClaim = page(comment(`repo-harness acceptance claim\nSeat: gatekeeper\nRound: 1\nSubject: ${OLD}\nTier: medium`, 'https://example.test/claim-r1'));
+  for (const commentsPage of [priorRecord, priorClaim]) {
+    for (const required of [redRequired, greenRequired]) {
+      expect(plan([
+        pr(11, { is_draft: true, base_ref: 'main', tier: 'medium', writer_family: 'anthropic', draft_fast_check: fastSuccess, required_check: required }),
+      ], commentsPage)[0]).toMatchObject({ pr: 11, action: 'skip', reason: 'draft' });
+    }
+  }
+
+  // Round 2 on ready PR skips as ci_not_green until Required / CI succeeds, then starts Round 2.
+  expect(plan([
+    pr(11, { is_draft: false, base_ref: 'main', tier: 'medium', writer_family: 'anthropic', draft_fast_check: fastSuccess, required_check: redRequired }),
+  ], priorRecord)[0]).toMatchObject({ pr: 11, action: 'skip', reason: 'ci_not_green' });
+  expect(plan([
+    pr(11, { is_draft: false, base_ref: 'main', tier: 'medium', writer_family: 'anthropic', draft_fast_check: fastSuccess, required_check: greenRequired }),
+  ], priorRecord)[0]).toMatchObject({ pr: 11, action: 'start', round: 2 });
+});
