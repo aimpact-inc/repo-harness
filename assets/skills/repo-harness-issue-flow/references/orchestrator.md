@@ -520,7 +520,7 @@ route line names the fallback seat, and `rh seats launch gatekeeper
 Never start a seat with an argv that `rh seats argv` did not print, and
 never outside a Herdr.app tab.
 `rh board dispatch --parent <n> --space <id>` applies this step to every ready issue of the plan: it reads the `route:<class>` label of each issue (and `touches:credentials`), starts the worktree, posts the claim and opens the worker tab. `--dry-run` prints the decisions only. An issue without one `route:<class>` label is reported and not dispatched.
-`rh board review --parent <n> --space <id>` starts the `gatekeeper` (`Sol`) and/or `reviewer` (`Opus`) seats for ready pull requests with green `Required / CI` and for non-stacked, unheld Medium/High draft pull requests whose current head passes fast CI checks (`Select test coverage`, `State boundaries`, `Typecheck`, `LedgerEnforcement`). Stacked consumer draft PRs stay skipped as `draft` until their producer merges. For a High PR with no start marker for its head, `gatekeeper` and `reviewer` start in parallel on the same head; each carries its own `Seat: gatekeeper | reviewer` marker, so one missed seat retries without restarting the other. In round 2, only the seat that raised a blocking finding restarts (and the passing seat runs a delta check only when the fix leaves the failing reviewer's files; `acceptor.md` §2.2). A Medium PR prefers `gatekeeper` (`Sol`) whenever `gatekeeperFamily !== writer_family` (covering `Opus`, `Neon`, and Flash writers) and selects `reviewer` (`Opus`) when `writer_family === 'openai'` (or when `gatekeeper` cannot launch and `reviewer` differs from `writer_family`). An unknown writer family (no claim `Model:` line, an unmatched model, or linked issues that disagree) skips as `writer_family_unknown`; start one different-family reviewer seat by hand and record its `Model relation:`. `--pr <n>` reviews that pull request only. A pull request that links a plan-held issue skips as `plan_hold`. `--dry-run` prints the decisions only.
+`rh board review --parent <n> --space <id>` starts the `gatekeeper` (`Sol`) and/or `reviewer` (`Opus`) seats for ready pull requests with green `Required / CI` and for non-stacked, unheld Medium/High draft pull requests targeting the default branch (`main`) whose current head passes the four fast CI checks (`Select test coverage`, `State boundaries`, `Typecheck`, `LedgerEnforcement`). Ready-first PRs in downstream repositories lacking those four fast checks and `ready_for_review` handling, and non-stacked PRs targeting non-default maintenance/release branches (`base_ref !== default_branch`, which `reviewGateSkip` classifies as stacked drafts), require green `Required / CI` on a ready PR. Stacked consumer draft PRs stay skipped as `draft` until their producer merges. For a High PR with no start marker for its head, `gatekeeper` and `reviewer` start in parallel on the same head; each carries its own `Seat: gatekeeper | reviewer` marker, so one missed seat retries without restarting the other. In round 2, only the seat that raised a blocking finding restarts (and the passing seat runs a delta check only when the fix leaves the failing reviewer's files; `acceptor.md` §2.2). A Medium PR prefers `gatekeeper` (`Sol`) whenever `gatekeeperFamily !== writer_family` (covering `Opus`, `Neon`, and Flash writers) and selects `reviewer` (`Opus`) when `writer_family === 'openai'` (or when `gatekeeper` cannot launch and `reviewer` differs from `writer_family`). An unknown writer family (no claim `Model:` line, an unmatched model, or linked issues that disagree) skips as `writer_family_unknown`; start one different-family reviewer seat by hand and record its `Model relation:`. `--pr <n>` reviews that pull request only. A pull request that links a plan-held issue skips as `plan_hold`. `--dry-run` prints the decisions only.
 Apply the `explorer` line through the sub-agent call when Claude is reserved (`routing.low_quota_explorer`, default `haiku` high).
 
 Claude saving mode applies when weekly remaining quota is below
@@ -602,9 +602,15 @@ host's PR events or check when the worker reports.
   review`. A worker reports to you only `DONE <PR> <head>` or
   `BLOCKED <one question>`.
 - **Draft PR and `ready_for_review` handoff.** Low PRs open ready as today and
-  run full `Required / CI` directly. Unblocked Medium/High PRs open as draft
-  with only fast CI checks (`Select test coverage`, `State boundaries`,
-  `Typecheck`, `LedgerEnforcement`); acceptors run Round 1 on that draft head
+  run full `Required / CI` directly. Keep the ready-first workflow (open ready
+  and pass full `Required / CI` before review) in downstream repositories that
+  lack the four draft fast checks (`Select test coverage`, `State boundaries`,
+  `Typecheck`, `LedgerEnforcement`) and `ready_for_review` trigger, and for
+  non-stacked PRs targeting a non-default maintenance/release branch (where
+  `reviewGateSkip` treats `base_ref !== default_branch` as a stacked draft).
+  For unblocked Medium/High PRs targeting the repository's default branch
+  (`main`) in repositories with those four draft fast checks and
+  `ready_for_review`, open as draft; acceptors run Round 1 on that draft head
   once fast checks pass (`rh board review`). If Round 1 returns `PASS` on the
   draft head (with zero unresolved human threads blocking), mark the PR ready
   with `gh pr ready <pr>` (`ready_for_review`) on that same head so full
@@ -942,7 +948,7 @@ conflict with main needs a merge of main; the head owner makes it.
 
 A PR is eligible when all of these are true:
 
-- It is open and not draft (for Medium/High PRs, mark ready with `gh pr ready <p>` on Round 1 `PASS` or on the Round-1 `FAIL` fix head before Round 2 starts so full `Required / CI` runs on that head).
+- It is open and not draft (for draft-first Medium/High PRs targeting `main` with draft fast checks enabled, mark ready with `gh pr ready <p>` on Round 1 `PASS` or on the Round-1 `FAIL` fix head before Round 2 starts; downstream repos without draft fast checks and non-default target branches stay ready-first).
 - Its required checks are SUCCESS on its own head.
 - Its tier review passed on a subject SHA. A review that returns `PASS`
   with a P2 needs no fix round: the P2 stays in the review record. A Low PR needs no review, but
