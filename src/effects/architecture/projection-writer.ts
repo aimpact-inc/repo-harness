@@ -27,6 +27,7 @@ import {
   summarizeArchitectureRender,
   summarizeProjectionPublishEnvelope,
   type ArchitectureFreshness,
+  type ProjectionPublishEnvelopeSummary,
   type ProjectionPublishWindowConfig,
   type ProjectionPublishWindowStateV1,
   type ProjectionVerifiedPublishStateV1,
@@ -182,6 +183,8 @@ export interface FollowWriterPorts {
   readonly verifiedStatePath?: string;
   readonly checkFreshness?: (now: Date) => Promise<FreshnessGateEvaluation> | FreshnessGateEvaluation;
   readonly revalidateCoverage?: ProjectionRevalidator;
+  /** Recovers missing or partial writer CodeGraph state before retrying one publication. */
+  readonly recoverCodeGraph?: (input: { readonly baseSha: string | null }) => Promise<boolean> | boolean;
 }
 
 function assertSafeWriterStatePath(target: string, label: string): void {
@@ -329,9 +332,26 @@ function syncMultiValuedLocalConfig(
   }
 }
 
+function resolveRelativeRemoteBase(sourceRepoDir: string, commonDir: string): string {
+  if (basename(commonDir) === '.git') return dirname(commonDir);
+  const coreWorktree = tryReadLocalSingleConfig(sourceRepoDir, 'core.worktree');
+  if (coreWorktree !== null && coreWorktree.length > 0) {
+    return realpathSync(resolve(commonDir, coreWorktree));
+  }
+  const topLevelRes = gitSpawnSync(['-C', sourceRepoDir, 'rev-parse', '--show-toplevel'], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (topLevelRes.status === 0) {
+    const topLevel = topLevelRes.stdout.trim();
+    if (topLevel.length > 0) return realpathSync(topLevel);
+  }
+  return commonDir;
+}
+
 function syncWriterGitConfig(sourceRepoDir: string, commonDir: string, writerRepoDir: string): void {
   const runWriterGit = (args: string[]) => gitExecFileSync(['-C', writerRepoDir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-  const relativeBase = basename(commonDir) === '.git' ? dirname(commonDir) : commonDir;
+  const relativeBase = resolveRelativeRemoteBase(sourceRepoDir, commonDir);
   const sourceFetch = tryReadRemoteUrls(sourceRepoDir, WRITER_DEFAULT_REMOTE, false);
   const writerFetch = tryReadRemoteUrls(writerRepoDir, WRITER_DEFAULT_REMOTE, false);
 
@@ -674,6 +694,29 @@ export interface ReleaseProjectionPublishInspectionResult {
   readonly summary: string;
 }
 
+function publishOutcomeNeedsCodeGraphRecovery(
+  outcome: WriterPublishOutcome,
+  stderr = '',
+  summary?: ProjectionPublishEnvelopeSummary,
+): boolean {
+  if (typeof outcome === 'number') return false;
+  const envelope = summary ?? summarizeProjectionPublishEnvelope(outcome.stdout);
+  if (
+    envelope.valid
+    && envelope.ok
+    && (envelope.result === 'published' || envelope.result === 'up-to-date')
+    && envelope.projectionStatus === 'applied-partial'
+  ) {
+    return true;
+  }
+  if (envelope.errorCode === 'AC_CODE_FACTS_UNAVAILABLE' || envelope.errorCode === 'AC_CODE_FACTS_NOT_READY') {
+    return true;
+  }
+  if (outcome.exitCode === 0) return false;
+  const combined = stderr ? `${outcome.stdout}\n${stderr}` : outcome.stdout;
+  return /AC_CODE_FACTS_UNAVAILABLE|AC_CODE_FACTS_NOT_READY|codegraph init/i.test(combined);
+}
+
 /**
  * Inspect `rh arch projection publish once --base-sha <sha>` output using the same envelope,
  * pre-status coverage, and verified-publish SSOT logic as `runArchitectureWriter`, recording
@@ -683,19 +726,10 @@ export async function inspectReleaseProjectionPublish(
   input: ReleaseProjectionPublishInspectionInput,
 ): Promise<ReleaseProjectionPublishInspectionResult> {
   const envelopeSummary = summarizeProjectionPublishEnvelope(input.stdout);
-  const combined = `${input.stdout}\n${input.stderr}`;
-  const needsCodegraph = (
-    envelopeSummary.valid
-    && envelopeSummary.ok
-    && (envelopeSummary.result === 'published' || envelopeSummary.result === 'up-to-date')
-    && envelopeSummary.projectionStatus === 'applied-partial'
-  ) || (
-    input.exitCode !== 0
-    && (
-      envelopeSummary.errorCode === 'AC_CODE_FACTS_UNAVAILABLE'
-      || envelopeSummary.errorCode === 'AC_CODE_FACTS_NOT_READY'
-      || /AC_CODE_FACTS_UNAVAILABLE|AC_CODE_FACTS_NOT_READY|codegraph init/i.test(combined)
-    )
+  const needsCodegraph = publishOutcomeNeedsCodeGraphRecovery(
+    { exitCode: input.exitCode, stdout: input.stdout },
+    input.stderr,
+    envelopeSummary,
   );
 
   const verifiedPath = projectionVerifiedPublishStatePath(input.stateDir, input.cliRoot);
@@ -1037,6 +1071,43 @@ export function evaluateRepositoryFreshnessGate(
  * every iteration and the same line to stderr once per distinct error, and skips publication:
  * the running code may be older than the archctx that main pins.
  */
+async function publishOnceWithCodeGraphRecovery<T extends WriterPublishOutcome>(params: {
+  readonly publishOnce: () => Promise<T>;
+  readonly readPublishStatus?: () => Promise<WriterPublishOutcome>;
+  readonly recoverCodeGraph?: (input: { readonly baseSha: string | null }) => Promise<boolean> | boolean;
+  readonly onRecoveryError: (error: unknown, baseSha: string | null) => void;
+}): Promise<{ readonly outcome: T; readonly preStatusOutcome: WriterPublishOutcome | undefined }> {
+  let preStatusOutcome = params.readPublishStatus ? await params.readPublishStatus() : undefined;
+  let outcome = await params.publishOnce();
+  if (params.recoverCodeGraph === undefined) {
+    return { outcome, preStatusOutcome };
+  }
+  const envelope = typeof outcome === 'number' ? null : summarizeProjectionPublishEnvelope(outcome.stdout);
+  const baseSha = envelope?.baseSha ?? null;
+  const partialReplay = preStatusOutcome !== undefined
+    && typeof preStatusOutcome !== 'number'
+    && preStatusOutcome.exitCode === 0
+    && baseSha !== null
+    && statusShowsAppliedPartialForBase(preStatusOutcome.stdout, baseSha)
+    && envelope?.result === 'already-processed';
+  if (!publishOutcomeNeedsCodeGraphRecovery(outcome, '', envelope ?? undefined) && !partialReplay) {
+    return { outcome, preStatusOutcome };
+  }
+  let recovered = false;
+  try {
+    recovered = Boolean(await params.recoverCodeGraph({ baseSha }));
+  } catch (error) {
+    params.onRecoveryError(error, baseSha);
+  }
+  if (recovered) {
+    if (params.readPublishStatus) {
+      preStatusOutcome = await params.readPublishStatus();
+    }
+    outcome = await params.publishOnce();
+  }
+  return { outcome, preStatusOutcome };
+}
+
 export async function followArchitectureWriter(checkoutRoot: string, runningHead: string, bun: string, ports: FollowWriterPorts): Promise<number> {
   const windowConfig = ports.windowConfig ?? resolveProjectionPublishWindowConfig();
   const readNow = ports.now ?? (() => new Date());
@@ -1093,10 +1164,20 @@ export async function followArchitectureWriter(checkoutRoot: string, runningHead
         const verifiedState = ports.verifiedStatePath
           ? readProjectionVerifiedPublishState(ports.verifiedStatePath)
           : inMemoryVerifiedState!;
-        const preStatusOutcome = ports.readPublishStatus
-          ? await ports.readPublishStatus()
-          : undefined;
-        const outcome = await ports.publishOnce();
+        const { outcome, preStatusOutcome } = await publishOnceWithCodeGraphRecovery({
+          publishOnce: ports.publishOnce,
+          readPublishStatus: ports.readPublishStatus,
+          recoverCodeGraph: ports.recoverCodeGraph,
+          onRecoveryError: (error, baseSha) => {
+            ports.stderr(JSON.stringify({
+              schemaVersion: UPDATE_SCHEMA_VERSION,
+              result: 'codegraph-recovery-failed',
+              ...(baseSha !== null ? { baseSha } : {}),
+              error: error instanceof Error ? error.message : String(error),
+              at: now.toISOString(),
+            }));
+          },
+        });
         const evaluation = await verifyPublishOutcome(outcome, preStatusOutcome, verifiedState, {
           revalidateCoverage,
         });
@@ -1148,6 +1229,7 @@ export async function runArchitectureWriter(
   const archctxRepoRoot = ensureIsolatedWriterRepository(env.ARCHCONTEXT_STATE_DIR!, repoRoot);
   if (mode === 'status') return runArchctx(archctxRepoRoot, args, env);
   const verifiedStatePath = projectionVerifiedPublishStatePath(env.ARCHCONTEXT_STATE_DIR!, repoRoot);
+  const packageRoot = realpathSync(fileURLToPath(new URL('../../..', import.meta.url)));
   const revalidateCoverage = options.revalidateCoverage
     ?? ((target: ProjectionRevalidationTarget) => revalidateProjectionBaseCoverage(repoRoot, target, env));
   const readStatus = () => runArchctxProcess(
@@ -1157,10 +1239,27 @@ export async function runArchitectureWriter(
     true,
     false,
   );
+  const recoverIsolatedWriterCodeGraph = async ({ baseSha }: { readonly baseSha: string | null }): Promise<boolean> => {
+    const status = await readStatus();
+    if (status.exitCode !== 0) return false;
+    return recoverReleaseProjectionCodeGraph({
+      stateDir: env.ARCHCONTEXT_STATE_DIR!,
+      statusStdout: status.stdout,
+      expectedBaseSha: baseSha ?? '',
+      consumerRoot: packageRoot,
+      env,
+    }).recovered;
+  };
   if (mode === 'once') {
     const existingVerified = readProjectionVerifiedPublishState(verifiedStatePath);
-    const preStatusOutcome = await readStatus();
-    const outcome = await runArchctxWithStdout(archctxRepoRoot, args, env);
+    const { outcome, preStatusOutcome } = await publishOnceWithCodeGraphRecovery({
+      publishOnce: () => runArchctxWithStdout(archctxRepoRoot, args, env),
+      readPublishStatus: readStatus,
+      recoverCodeGraph: recoverIsolatedWriterCodeGraph,
+      onRecoveryError: (error) => {
+        process.stderr.write(`rh arch projection publish once codegraph recovery failed: ${error instanceof Error ? error.message : String(error)}\n`);
+      },
+    });
     const evaluation = await verifyPublishOutcome(outcome, preStatusOutcome, existingVerified, {
       expectedBaseSha: options.baseSha,
       revalidateCoverage,
@@ -1182,7 +1281,7 @@ export async function runArchitectureWriter(
   }
   const windowConfig = resolveProjectionPublishWindowConfig(env);
   const windowStatePath = projectionPublishWindowStatePath(env.ARCHCONTEXT_STATE_DIR!, repoRoot);
-  const checkoutRoot = realpathSync(fileURLToPath(new URL('../../..', import.meta.url)));
+  const checkoutRoot = packageRoot;
   const git = (args: string[]) => gitExecFileSync(['-C', checkoutRoot, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   const topLevel = (() => { try { return realpathSync(git(['rev-parse', '--show-toplevel'])); } catch { return null; } })();
   if (!process.versions.bun || topLevel !== checkoutRoot || !isRepoHarnessSourceCheckout(checkoutRoot)) {
@@ -1205,6 +1304,7 @@ export async function runArchitectureWriter(
       verifiedStatePath,
       checkFreshness: (at) => evaluateRepositoryFreshnessGate(repoRoot, checkoutRoot, env, at),
       revalidateCoverage,
+      recoverCodeGraph: recoverIsolatedWriterCodeGraph,
     });
   } finally {
     process.off('SIGINT', stop);
