@@ -113,53 +113,53 @@ const byNumber = (left: number, right: number): number => left - right;
 const distinctNumbers = (values: readonly number[]): number[] => [...new Set(values)].sort(byNumber);
 
 const REPO_PATH_PREFIXES = ['src/', 'scripts/', 'assets/', 'agents/'] as const;
+const INLINE_PATH = /(?:^|[\s([{"'`])((?:\.\/)?(?:src|scripts|assets|agents)\/[A-Za-z0-9._/-]+(?:(?::\d+(?:(?:-\d+)|(?:,\d+))?)|(?:#L\d+(?:-L?\d+)?))?)/gu;
+const SCOPE_PATH_TOKEN = /[A-Za-z0-9._*/-]+(?:(?::\d+(?:(?:-\d+)|(?:,\d+))?)|(?:#L\d+(?:-L?\d+)?))?/gu;
 
-function escapePrefix(prefix: string): string {
-  return prefix.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
-}
-
-function normalizeCitedPath(raw: string, prefixes: readonly string[]): string | null {
-  const stripped = raw.trim()
+function stripCitedSuffix(raw: string): string {
+  return raw.trim()
     .replace(/^\.\//u, '')
     .replace(/(?::\d+(?:-\d+|,\d+)*|#L\d+(?:-L?\d+)?)$/u, '')
     .replace(/[.,;:!?)'"`]+$/u, '')
     .replace(/\/+$/u, '');
-  if (!prefixes.some(prefix => stripped.startsWith(prefix))) return null;
+}
+
+function normalizeCitedPath(raw: string): string | null {
+  const stripped = stripCitedSuffix(raw);
+  if (!REPO_PATH_PREFIXES.some(prefix => stripped.startsWith(prefix))) return null;
   if (stripped.includes('*') || stripped.includes('..') || stripped.includes('{') || stripped.includes('}') || stripped.includes('://')) return null;
   const parts = stripped.split('/').filter(Boolean);
   if (parts.length < 2 || parts.some(part => part === '.' || part === '..')) return null;
   return parts.join('/');
 }
 
-/** Extracts normalized repo-relative paths (`src/`, `scripts/`, `assets/`, `agents/`, plus optional extra prefixes) cited in an issue body. */
-export function extractIssueTargetPaths(body: string, extraPrefixes: readonly string[] = []): string[] {
-  if (body.trim() === '') return [];
-  const prefixes = extraPrefixes.length === 0 ? REPO_PATH_PREFIXES : [...REPO_PATH_PREFIXES, ...extraPrefixes];
-  const inlinePath = new RegExp(
-    `(?:^|[\\s([{"'\`])((?:\\.\\/)?(?:${prefixes.map(escapePrefix).join('|')})[A-Za-z0-9._/-]+(?:(?::\\d+(?:(?:-\\d+)|(?:,\\d+))?)|(?:#L\\d+(?:-L?\\d+)?))?)`,
-    'gu',
-  );
-  const found = new Set<string>();
-  const addCandidate = (value: string): void => {
-    const normalized = normalizeCitedPath(value, prefixes);
-    if (normalized !== null) found.add(normalized);
-  };
-  const scanText = (text: string): void => {
-    for (const match of text.matchAll(inlinePath)) addCandidate(match[1]!);
-  };
+function normalizeDeclaredScopePath(raw: string): string | null {
+  const stripped = stripCitedSuffix(raw);
+  if (stripped === '' || stripped.includes('..') || stripped.includes('{') || stripped.includes('}') || stripped.includes('://')) return null;
+  const parts = stripped.split('/').filter(Boolean);
+  if (parts.length === 0 || parts.some(part => part === '.' || part === '..')) return null;
+  return parts.join('/');
+}
+
+function walkIssueScopedMarkdown(
+  body: string,
+  onInline: (value: string) => void,
+  onText: (text: string) => void,
+): void {
+  if (body.trim() === '') return;
   let skipSection = false;
   let skipDepth = 0;
   const visit = (node: Nodes): void => {
     if (node.type === 'code' || node.type === 'blockquote') return;
     if (node.type === 'inlineCode') {
-      if (!skipSection) addCandidate(node.value);
+      if (!skipSection) onInline(node.value);
       return;
     }
     if (node.type === 'link') {
-      if (!skipSection) addCandidate(node.url);
+      if (!skipSection) onInline(node.url);
     }
     if (node.type === 'text') {
-      if (!skipSection) scanText(node.value);
+      if (!skipSection) onText(node.value);
       return;
     }
     if ('children' in node) {
@@ -184,6 +184,41 @@ export function extractIssueTargetPaths(body: string, extraPrefixes: readonly st
     }
     visit(top);
   }
+}
+
+/** Extracts normalized repo-relative paths (`src/`, `scripts/`, `assets/`, `agents/`) cited in an issue body. */
+export function extractIssueTargetPaths(body: string): string[] {
+  const found = new Set<string>();
+  const add = (value: string): void => {
+    const normalized = normalizeCitedPath(value);
+    if (normalized !== null) found.add(normalized);
+  };
+  walkIssueScopedMarkdown(
+    body,
+    add,
+    (text) => { for (const match of text.matchAll(INLINE_PATH)) add(match[1]!); },
+  );
+  return [...found].sort();
+}
+
+/** Extracts all repo-relative path or root-filename citations (outside `Out of scope`, code blocks, and quotes) for scope admission checks. */
+export function extractIssueScopePaths(body: string): string[] {
+  const found = new Set<string>();
+  const addTokens = (text: string): void => {
+    for (const match of text.matchAll(SCOPE_PATH_TOKEN)) {
+      const normalized = normalizeDeclaredScopePath(match[0]);
+      if (normalized !== null) found.add(normalized);
+    }
+  };
+  walkIssueScopedMarkdown(
+    body,
+    (value) => {
+      const whole = normalizeDeclaredScopePath(value);
+      if (whole !== null) found.add(whole);
+      else addTokens(value);
+    },
+    addTokens,
+  );
   return [...found].sort();
 }
 
@@ -220,7 +255,7 @@ export function patternOf(labels: readonly string[]): string | null {
 function issueTargetPaths(issue: ClusterIssue): string[] {
   const explicit = issue.target_files ?? [];
   const extracted = issue.body === undefined ? [] : extractIssueTargetPaths(issue.body);
-  return [...new Set([...explicit, ...extracted].map(path => normalizeCitedPath(path, REPO_PATH_PREFIXES)).filter((path): path is string => path !== null))].sort();
+  return [...new Set([...explicit, ...extracted].map(normalizeCitedPath).filter((path): path is string => path !== null))].sort();
 }
 
 function resolveIssueOwnership(

@@ -1,7 +1,7 @@
 import type { Nodes, PhrasingContent, RootContent } from 'mdast';
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import { ACCEPTANCE_RECORD_HEADER, type BoardPathOwnerV1, type BoardPullRequestV1, type BoardRequiredCheckV1, type BoardV1 } from './board';
-import { capabilityModuleId, extractIssueTargetPaths, MODULE_LABEL_PREFIX } from './cluster';
+import { capabilityModuleId, extractIssueScopePaths, MODULE_LABEL_PREFIX } from './cluster';
 import { DEFAULT_REVIEW_SCOPE_LINE_LIMIT, pathHighHits, pathSecondReviewHits } from './hazards';
 import { planRefusal, prHasCommentHold, requiredCheckDetail } from './merge';
 import type { SeatRouteV1 } from './seat-routing';
@@ -1865,13 +1865,12 @@ const CAPABILITY_ID_IN_TEXT = /\bcapability\.[a-z0-9-]+\.[a-z0-9-]+\b/gu;
 const MODULE_DOC_IN_TEXT = /\bdocs\/architecture\/modules\/([a-z0-9-]+)\/([a-z0-9-]+)\.md\b/gu;
 const MODULE_LINE_IN_TEXT = /^\s*(?:-\s*)?module\s*:\s*`?([^\s`,;]+)`?/gimu;
 const CHECKLIST_ITEM_PREFIX = /^\[\s*([xX ])\s*\]\s+(.+)$/su;
-const CHECKLIST_SEPARATOR = /\s+(?:—|–|--)\s+|\s+(?:—|–)\s*$/gu;
+const CHECKLIST_SEPARATOR = /\s+(?:—|–|--|-)\s+|\s+(?:—|–|--|-)\s*$/gu;
 const DEFERRED_PREFIX = /\bdeferred\s*:/iu;
 const OWNING_ISSUE_REF = /#[1-9][0-9]*/u;
 const VERIFY_BULLET_PREFIX = /^(?:verify|验证)\s*:/iu;
 const JOINT_DECISION_MARKER = /joint\s+decision\s*\(\s*orchestrator\s*\+\s*advisor\s*\)/iu;
 const JOINT_DECISION_LINES = /\b(?:lines?|scope_line_limit|line[_ -]?limit|additions?)\b|\+\s*\d+/iu;
-const HIGH_RISK_ISSUE_PREFIXES = ['deploy/', '.github/'] as const;
 const MODULE_EXEMPT_ROOTS = ['tests/', 'docs/', '.archcontext/', 'dist/'] as const;
 const GENERATED_FILE_SUFFIX = /\.generated\.[^/]+$/u;
 
@@ -2021,11 +2020,17 @@ function checkAcceptanceChecklist(board: BoardV1, pr: BoardPullRequestV1): { rea
   const knownNormalized = new Set(requiredBullets.map(entry => entry.normalized));
   const checklist = parsePrChecklistItems(pr.body ?? '', knownNormalized);
   if (checklist !== null) {
-    const invalidUnchecked = checklist.find(item => !item.checked && (!DEFERRED_PREFIX.test(item.suffix) || !OWNING_ISSUE_REF.test(item.suffix)));
-    if (invalidUnchecked !== undefined) {
+    const invalidItem = checklist.find(item => (
+      item.checked
+        ? item.suffix.trim() === ''
+        : !DEFERRED_PREFIX.test(item.suffix) || !OWNING_ISSUE_REF.test(item.suffix)
+    ));
+    if (invalidItem !== undefined) {
       return {
         reason: 'acceptance_check_missing',
-        detail: `PR ## Acceptance check has an unchecked bullet without "deferred: <reason> #<n>" (${invalidUnchecked.bulletText})`,
+        detail: invalidItem.checked
+          ? `PR ## Acceptance check has a checked bullet without supporting evidence (${invalidItem.bulletText})`
+          : `PR ## Acceptance check has an unchecked bullet without "deferred: <reason> #<n>" (${invalidItem.bulletText})`,
       };
     }
   }
@@ -2166,7 +2171,7 @@ function checkScopeGrowth(
     }
     if (bodyState?.status === 'observed') {
       for (const mod of extractIssueDeclaredModules(bodyState.body)) declaredModules.add(mod);
-      for (const cited of extractIssueTargetPaths(bodyState.body, HIGH_RISK_ISSUE_PREFIXES)) namedPaths.add(cited);
+      for (const cited of extractIssueScopePaths(bodyState.body)) namedPaths.add(cited);
     }
   }
 
@@ -2205,8 +2210,9 @@ function checkScopeGrowth(
     set.add(hit.signal);
     hitSignalsByPath.set(hit.path, set);
   }
+  const namedGlobs = [...namedPaths].filter(entry => entry.includes('*') && entry.includes('/'));
   for (const [hitPath, signals] of hitSignalsByPath) {
-    if (!namedPaths.has(hitPath)) {
+    if (!namedPaths.has(hitPath) && !namedGlobs.some(glob => protectedPathMatches(glob, hitPath))) {
       violations.push({ kind: 'high_risk', path: hitPath, signals: [...signals] });
     }
   }

@@ -2147,6 +2147,27 @@ test('planReview enforces ## Acceptance check identity matching and fails closed
     '11': { status: 'observed', body: issue11 },
   })).toMatchObject({ action: 'skip', reason: 'acceptance_check_missing' });
 
+  // Checked line without supporting evidence skips with acceptance_check_missing (Codex #4788260396); `-` and `--` separators with non-empty evidence pass.
+  for (const checkedNoEvidence of [
+    '- [x] Second bullet works.',
+    '- [x] Second bullet works. — ',
+    '- [x] Second bullet works. -   ',
+  ]) {
+    expect(planWith({
+      body: ['## Acceptance check', '- [x] First bullet works. — tests/a.ts:1', checkedNoEvidence].join('\n'),
+    }, { '10': { status: 'observed', body: issue10 } }))
+      .toMatchObject({ action: 'skip', reason: 'acceptance_check_missing' });
+  }
+  for (const checkedWithEvidence of [
+    '- [x] Second bullet works. - tests/a.ts:2',
+    '- [x] Second bullet works. -- bun test',
+  ]) {
+    expect(planWith({
+      body: ['## Acceptance check', '- [x] First bullet works. — tests/a.ts:1', checkedWithEvidence].join('\n'),
+    }, { '10': { status: 'observed', body: issue10 } }))
+      .toMatchObject({ action: 'start' });
+  }
+
   // Unchecked line without deferred: and owning issue (#<n>).
   for (const line of [
     '- [ ] Second bullet works. — TODO later (#3900)',
@@ -2373,4 +2394,25 @@ test('planReview flags scope_growth for unlisted archctx modules, unlisted high-
   // Incomplete file_additions fails closed with scope_growth.
   expect(runPlan({ files: ['src/core/board/review.ts'], file_additions: null }, { owners: [owner('src/core/board/review.ts', 'capability.organization.board')] }))
     .toMatchObject({ action: 'skip', reason: 'scope_growth' });
+
+  // Declared I3 paths outside fixed prefixes (e.g. package.json, .ai/harness/policy.json) pass when named in issue body and skip when unlisted or only in Out of scope (Codex #4788260378).
+  for (const i3Path of ['package.json', '.ai/harness/policy.json']) {
+    expect(runPlan({
+      files: [i3Path],
+      file_additions: { [i3Path]: 5 },
+    }, {
+      review_i3_paths: [i3Path],
+      owners: [owner(i3Path, null)],
+      issue_bodies: { '10': { status: 'observed', body: `## Do\nUpdate \`${i3Path}\`.` } },
+    })).toMatchObject({ action: 'start' });
+
+    expect(runPlan({
+      files: [i3Path],
+      file_additions: { [i3Path]: 5 },
+    }, {
+      review_i3_paths: [i3Path],
+      owners: [owner(i3Path, null)],
+      issue_bodies: { '10': { status: 'observed', body: `## Out of scope\n- \`${i3Path}\`` } },
+    })).toMatchObject({ action: 'skip', reason: 'scope_growth' });
+  }
 });
