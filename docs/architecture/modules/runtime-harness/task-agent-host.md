@@ -1,6 +1,6 @@
 # runtime-harness/task-agent-host 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-task-agent-host" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:390956bcd47dac820843c4aa12ced4b05a4c315275f47aaf70498c69268442a7" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-task-agent-host" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:65db15a10e454209526b42a08c923171a842954c3f23b09a03c1a2bcc5e54947" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.runtime-harness.task-agent-host`(kind `capability`)
 > **Matched Prefixes**:`src/effects/terminal/task-session.ts`、`src/effects/terminal/task-runtime-observation.ts`、`assets/herdr/**`、`src/effects/terminal/native-task-session.ts`、`src/effects/review-runner/**`
@@ -102,7 +102,7 @@ flowchart LR
 | 組件 | 名稱 | 規模量級 | 宣告入口 |
 | --- | --- | --- | --- |
 | `component.task-agent-host.events-cli` | Bot Events Command (cli) | `1–2` 個文件 / `100–200` 行 | 未宣告 |
-| `component.task-agent-host.primary` | Herdr Task Session Host | `2–5` 個文件 / `500–1000` 行 | 未宣告 |
+| `component.task-agent-host.primary` | Herdr Task Session Host | `2–5` 個文件 / `1000–2000` 行 | 未宣告 |
 | `component.task-agent-host.primary-assets` | Herdr Task Session Host (assets) | `5–10` 個文件 / `200–500` 行 | 未宣告 |
 | `component.task-agent-host.primary-cli` | Herdr Task Session Host (cli) | `1–2` 個文件 / `100–200` 行 | 未宣告 |
 | `component.task-agent-host.review-runner` | Reviewer Runner | `2–5` 個文件 / `500–1000` 行 | 未宣告 |
