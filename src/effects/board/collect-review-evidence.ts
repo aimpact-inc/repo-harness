@@ -1,9 +1,10 @@
 import type { BoardAcceptanceMergeV1 } from '../../core/board/board';
-import { isAllowedEditPath, readReviewI3Paths, workflowEditAllowed } from '../../core/board/hazards';
+import { isAllowedEditPath, readReviewI3Paths, readReviewScopeLineLimit, workflowEditAllowed } from '../../core/board/hazards';
 import type { BoardPullRequestTierEvidenceV1 } from '../../core/board/review-rules';
 import type { BoardPullRequestReadV1 } from '../../core/board/source';
 import { parsePublicationPolicy, policyFileFromContents, PUBLICATION_POLICY_PATH, type PolicyFileAtRef } from '../../core/publication/acceptance-merge-policy';
-import { decodeWorkflowPolicy } from '../../core/workflow/policy-schema';
+import { parseGeneratedArtifactsBlock } from '../../core/publication/generated-artifacts';
+import { POLICY_ABSENT, decodeWorkflowPolicy, policyValue } from '../../core/workflow/policy-schema';
 import type { GhCallResult } from './collect';
 import type { GhRunner } from './keyed-sources';
 
@@ -40,6 +41,30 @@ export function i3Paths(file: PolicyFileAtRef | null): readonly string[] | null 
     return read.status === 'present' ? read.paths : null;
   } catch {
     return null;
+  }
+}
+
+/** `review.scope_line_limit`; defaults to 1500 when absent, null for an unread file or an invalid value. */
+export function reviewScopeLineLimit(file: PolicyFileAtRef | null): number | null {
+  if (file === null) return null;
+  try {
+    const read = readReviewScopeLineLimit(decodeWorkflowPolicy(file.status === 'present' ? file.text : null));
+    return read.status === 'present' ? read.limit : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Declared `publication.generated_artifacts.paths` globs; empty when absent or unreadable. */
+export function generatedArtifactPaths(file: PolicyFileAtRef | null): readonly string[] {
+  if (file === null || file.status === 'missing') return [];
+  try {
+    const raw = policyValue(decodeWorkflowPolicy(file.text), 'publication.generated_artifacts');
+    if (raw === POLICY_ABSENT) return [];
+    const parsed = parseGeneratedArtifactsBlock(raw);
+    return parsed.ok && parsed.policy !== null ? parsed.policy.paths : [];
+  } catch {
+    return [];
   }
 }
 

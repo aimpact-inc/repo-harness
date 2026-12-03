@@ -3,7 +3,9 @@ import { spawnSync } from 'child_process';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { dirname, join } from 'path';
 import { runTestBudgetCheck } from '../src/cli/commands/rules';
-import { renderTestBudgetSummary } from '../src/core/ci/test-budget';
+import { readReviewScopeLineLimit } from '../src/core/board/hazards';
+import { isScopeProductPath, renderTestBudgetSummary, sumScopeProductAdditions, TEST_BUDGET_IMPLEMENTATION_VERSION } from '../src/core/ci/test-budget';
+import { decodeWorkflowPolicy } from '../src/core/workflow/policy-schema';
 import { tmpWorkspace } from './helpers/repo-fixture';
 
 const ROOT = join(import.meta.dir, '..');
@@ -197,4 +199,65 @@ test('the CLI prints the document as a one-line notice, appends the summary and 
   const summary = readFileSync(summaryFile, 'utf8');
   expect(summary).toStartWith('### TestBudget: over budget (report only)');
   expect(summary).toContain('| Measured | 30 | 3 | 1 |');
+});
+
+describe('board review scope product-path classification and scope_line_limit policy (#3864)', () => {
+  test('classifies src/ and scripts/ as product paths while excluding generated outputs, docs, changelog, and tests', () => {
+    expect(TEST_BUDGET_IMPLEMENTATION_VERSION).toBe(1);
+    expect(isScopeProductPath('src/core/board/review.ts')).toBe(true);
+    expect(isScopeProductPath('scripts/check-state-boundaries.ts')).toBe(true);
+    for (const excluded of [
+      'tests/board-review.test.ts',
+      'docs/reference-configs/agentic-development-flow.md',
+      'docs/changelog.d/3864.md',
+      'docs/architecture/modules/organization/board.md',
+      'README.md',
+      'dist/index.js',
+      '.archcontext/model/nodes/capability.organization.board.yaml',
+      'src/core/board/table.generated.ts',
+    ]) {
+      expect(isScopeProductPath(excluded)).toBe(false);
+    }
+    expect(isScopeProductPath('src/generated/index.ts', ['src/generated/**'])).toBe(false);
+    expect(isScopeProductPath('src/generated/index.ts')).toBe(true);
+
+    expect(sumScopeProductAdditions(
+      [
+        'src/core/board/review.ts',
+        'scripts/helper.ts',
+        'tests/board-review.test.ts',
+        'docs/changelog.d/3864.md',
+        'docs/guide.md',
+        'src/generated/index.ts',
+      ],
+      {
+        'src/core/board/review.ts': 120,
+        'scripts/helper.ts': 30,
+        'tests/board-review.test.ts': 500,
+        'docs/changelog.d/3864.md': 10,
+        'docs/guide.md': 200,
+        'src/generated/index.ts': 4000,
+      },
+      ['src/generated/**'],
+    )).toBe(150);
+
+    // Missing or invalid per-file additions fail closed (null).
+    expect(sumScopeProductAdditions(['src/core/board/review.ts'], {})).toBeNull();
+    expect(sumScopeProductAdditions(['src/core/board/review.ts'], { 'src/core/board/review.ts': -1 })).toBeNull();
+  });
+
+  test('readReviewScopeLineLimit defaults to 1500 and rejects non-positive or non-integer values', () => {
+    expect(readReviewScopeLineLimit(decodeWorkflowPolicy(null))).toEqual({ status: 'present', limit: 1500 });
+    expect(readReviewScopeLineLimit(decodeWorkflowPolicy('{}'))).toEqual({ status: 'present', limit: 1500 });
+    expect(readReviewScopeLineLimit(decodeWorkflowPolicy('{"review":{"scope_line_limit":900}}'))).toEqual({ status: 'present', limit: 900 });
+    for (const invalid of [
+      '{"review":{"scope_line_limit":0}}',
+      '{"review":{"scope_line_limit":-50}}',
+      '{"review":{"scope_line_limit":12.5}}',
+      '{"review":{"scope_line_limit":"1500"}}',
+      '[]',
+    ]) {
+      expect(readReviewScopeLineLimit(decodeWorkflowPolicy(invalid)).status).toBe('invalid');
+    }
+  });
 });

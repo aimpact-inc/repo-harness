@@ -114,6 +114,8 @@ interface Replay {
   readonly now?: Date;
   /** The open pull requests whose readiness is ready; the default is #1491. */
   readonly ready?: readonly number[];
+  /** Optional REST answers for closed-issue body reads (`repos/<owner>/<repo>/issues/<n>`). */
+  readonly issue_bodies?: Readonly<Record<number, GhAnswer>>;
   readonly autopilot?: { readonly low_tier_skip: boolean };
 }
 
@@ -184,6 +186,18 @@ function replayInput(options: Replay): BoardCollectInput {
         return options.protection?.(base) ?? answer({ required_status_checks: { contexts: ['Required / CI'] } });
       }
       if (args.includes('repos/{owner}/{repo}')) return answer({ id: 1_000_001 });
+      const issueRead = args.map(arg => /^repos\/Ancienttwo\/repo-harness\/issues\/(\d+)$/u.exec(arg)).find(match => match !== null);
+      if (issueRead) {
+        const number = Number(issueRead[1]);
+        const override = options.issue_bodies?.[number];
+        if (override !== undefined) return override;
+        const node = parentPages.flatMap(page => page.data.repository.issue.subIssues.nodes).find((entry: Json) => entry.number === number);
+        return answer({
+          number,
+          body: typeof node?.body === 'string' ? node.body : '',
+          labels: (node?.labels?.nodes ?? []).map((entry: Json) => ({ name: entry.name })),
+        });
+      }
       const filesPage = args.map(arg => /^repos\/Ancienttwo\/repo-harness\/pulls\/(\d+)\/files\?per_page=100&page=(\d+)$/u.exec(arg)).find(match => match !== null);
       if (filesPage) {
         const pr = pulls.data.repository[`pr${filesPage[1]}`];
@@ -633,9 +647,11 @@ test('board read: the readiness reads of one board share one answer for the repo
   };
   const count = (calls: readonly string[], prefix: string) => calls.filter(call => call.startsWith(prefix)).length;
   const { board, calls, readiness } = run(() => false);
-  // One page of parent comments (no older page): 7 board reads (2 of them the protection of the two base refs), 22 readiness reads and,
+  // One page of parent comments (no older page): 7 board reads (2 of them the protection of the two base refs), 22 readiness reads,
+  // 3 closed-issue body reads (#1475, #1476, #1479 for the 3 open non-Low unaccepted PRs) and,
   // for #1494 and #1499, which change `.github/workflows/ci.yml`, one REST files page, the merge base and the old text (absent, so no head read).
-  expect(calls).toHaveLength(35);
+  expect(calls).toHaveLength(38);
+  expect(count(calls, 'api --hostname github.com repos/Ancienttwo/repo-harness/issues/')).toBe(3);
   expect(count(calls, 'api repos/Ancienttwo/repo-harness/branches/main/protection ')).toBe(1);
   expect(count(calls, 'repo view github.com/Ancienttwo/repo-harness --json id,nameWithOwner')).toBe(1);
   expect(count(calls, 'api repos/Ancienttwo/repo-harness --hostname')).toBe(1);
@@ -7383,4 +7399,199 @@ describe('non-owner gates (#3820) and default bundling (#3823)', () => {
     });
     expect(truncated.post_review_failure_rate).toBeNull();
   });
+});
+
+test('collectBoard reads closed-issue bodies only for open non-Low unaccepted PRs and fails closed when unavailable (#3863)', () => {
+  const green = { name: 'Required / CI', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: '2026-11-02T21:30:00Z', detailsUrl: null, startedAt: null, checkSuite: { workflowRun: null } };
+  const validPlanBlock = { protocol: 3, kind: 'repo-harness.plan', merge_order: [1475, 1476, 1479], holds: [], seat_limits: { worker: 4 } };
+  const issueCalls: number[] = [];
+  const input = replayInput({
+    parent: (data) => {
+      data.repository.issue.comments.nodes.push(comment(`repo-harness plan\n\n\`\`\`json\n${JSON.stringify(validPlanBlock)}\n\`\`\``, '2026-11-02T22:00:00Z'));
+      issueNode(data, 1475).labels.nodes.push({ name: 'tier:medium' });
+      issueNode(data, 1479).labels.nodes.push({ name: 'tier:low' });
+      issueNode(data, 1476).labels.nodes.push({ name: 'tier:medium' });
+      issueNode(data, 1476).comments.nodes.push(comment('repo-harness issue claim\nStatus: active\nRole: writer\nBranch: feat/1476-sessions-herdr-core\nModel: claude-opus-5-5', '2026-11-02T20:00:00Z'));
+    },
+    pulls: (data) => {
+      const { pr1491, pr1494, pr1499 } = data.repository;
+      const claimAt = '2026-11-02T21:00:00Z';
+      const receipt: ReviewPublishReceipt = {
+        protocol: 3, kind: 'repo-harness-review-publish-receipt', confirmed_fixed: [], round: 1,
+        subject_sha: pr1491.headRefOid, risk_tier: 'medium', reviewer: { harness: 'codex', actual_model: 'gpt-6.2-sol' },
+        verdict: 'PASS', model_relation: 'different-family', summary: 'Passed.', findings: [],
+      };
+      pr1491.comments.nodes = [
+        comment(renderAcceptanceClaim(receipt, undefined, 'gatekeeper'), claimAt),
+        comment(renderAcceptanceRecord(receipt, `https://github.com/Ancienttwo/repo-harness/pull/1491#issuecomment-${Date.parse(claimAt)}`, undefined, 'gatekeeper'), '2026-11-02T21:01:00Z'),
+      ];
+      asSmallFix(pr1494);
+      pr1494.commits.nodes[0].commit.statusCheckRollup.contexts.nodes = [green];
+      pr1499.isDraft = false;
+      pr1499.changedFiles = 1;
+      pr1499.files = { totalCount: 1, nodes: [{ path: 'src/effects/terminal/herdr-core.ts', additions: 20, deletions: 0 }] };
+      pr1499.commits.nodes[0].commit.statusCheckRollup.contexts.nodes = [green];
+      pr1499.comments.nodes = [];
+    },
+    owners: (results) => {
+      if (!results.some((entry: Json) => entry.path === 'src/effects/terminal/herdr-core.ts')) {
+        results.push({
+          path: 'src/effects/terminal/herdr-core.ts', matched: true, ambiguous: false,
+          stableId: 'component.task-agent-host.primary', kind: 'component', name: 'Task Agent Host',
+          owningCapabilityId: 'capability.runtime-harness.task-agent-host', source: { include: ['src/effects/terminal/**'] },
+        });
+      }
+    },
+  });
+  const baseGh = input.gh_runner!;
+  const trackingGh = (issueAnswer: (number: number) => GhAnswer): BoardCollectInput['gh_runner'] => (args) => {
+    const match = /^repos\/Ancienttwo\/repo-harness\/issues\/(\d+)$/u.exec(args.at(-1) ?? '');
+    if (match !== null) {
+      const num = Number(match[1]);
+      issueCalls.push(num);
+      return issueAnswer(num);
+    }
+    return baseGh(args);
+  };
+  const boardOk = collectBoard({
+    ...input,
+    gh_runner: trackingGh(num => ({ status: 0, stdout: JSON.stringify({ number: num, body: '## Acceptance\n- Must pass.', labels: [] }) })),
+  });
+  // Only #1476 (closed by open non-Low unaccepted #1499) is read; accepted #1491 (#1475), Low #1494 (#1479), and merged #1462 (#1460) are skipped.
+  expect(issueCalls).toEqual([1476]);
+  expect(boardOk.issue_bodies?.['1476']).toMatchObject({ status: 'observed', body: '## Acceptance\n- Must pass.' });
+
+  const boardUnavailable = collectBoard({
+    ...input,
+    gh_runner: trackingGh(() => ({ status: 1, stdout: '', stderr: 'gh: HTTP 500' })),
+  });
+  expect(boardUnavailable.issue_bodies?.['1476']).toMatchObject({ status: 'unavailable' });
+  const commentsMap = new Map([[1499, { truncated: false, comments: [] }]]);
+  const gkRoute = { id: 'gatekeeper' as const, seat: { ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: 'codex' as const, model: 'gpt-6.2-sol' }, line: 'gatekeeper: gatekeeper (codex gpt-6.2-sol high)' };
+  expect(planReview({ board: boardUnavailable, comments: commentsMap, gatekeeper: gkRoute, reviewer: DEFAULT_SEATS_CONFIG.reviewer })
+    .find(entry => entry.pr === 1499)).toMatchObject({ action: 'skip', reason: 'acceptance_check_missing' });
+});
+
+test('101-file PR paginates files + additions in both manual and auto-pilot modes and fails closed on page-2 read failure (#3864)', () => {
+  const green = { name: 'Required / CI', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: '2026-11-02T21:30:00Z', detailsUrl: null, startedAt: null, checkSuite: { workflowRun: null } };
+  const validPlanBlock = { protocol: 3, kind: 'repo-harness.plan', merge_order: [1475, 1476, 1479], holds: [], seat_limits: { worker: 4 } };
+  const filler = Array.from({ length: 100 }, (_, i) => `src/core/board/filler-${i}.ts`);
+  const page2File = 'src/effects/terminal/unlisted-mod.ts';
+  const highRiskPage2File = 'src/core/security/secret-patterns.ts';
+  const gkRoute = { id: 'gatekeeper' as const, seat: { ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: 'codex' as const, model: 'gpt-6.2-sol' }, line: 'gatekeeper: gatekeeper (codex gpt-6.2-sol high)' };
+  const ownerEntry = (path: string, capability: string) => ({
+    path,
+    matched: true,
+    ambiguous: false,
+    stableId: capability === 'capability.organization.board' ? 'component.board.core' : 'component.task-agent-host.primary',
+    kind: 'component',
+    name: capability === 'capability.organization.board' ? 'Board (core)' : 'Task Agent Host',
+    owningCapabilityId: capability,
+    source: { include: [path] },
+  });
+
+  const build101Input = (tailPath: string, autopilot?: typeof AUTOPILOT_ON, policy?: GhAnswer) => {
+    const all101 = [...filler, tailPath];
+    const input = replayInput({
+      ...(autopilot ?? {}),
+      ...(policy === undefined ? {} : { policy }),
+      parent: (data) => {
+        data.repository.issue.comments.nodes.push(comment(`repo-harness plan\n\n\`\`\`json\n${JSON.stringify(validPlanBlock)}\n\`\`\``, '2026-11-02T22:00:00Z'));
+        const issue = issueNode(data, 1475);
+        issue.labels.nodes = [{ name: 'tier:medium' }, { name: 'module:capability.organization.board' }];
+        issue.comments.nodes.push(comment('repo-harness issue claim\nStatus: active\nRole: writer\nBranch: feat/1475-hc-transport\nModel: claude-opus-5-5', '2026-11-02T20:00:00Z'));
+      },
+      pulls: (data) => {
+        const { pr1491 } = data.repository;
+        pr1491.isDraft = false;
+        pr1491.changedFiles = all101.length;
+        pr1491.files = { totalCount: all101.length, nodes: all101.slice(0, 100).map(path => ({ path, additions: 1, deletions: 0 })) };
+        pr1491.commits.nodes[0].commit.statusCheckRollup.contexts.nodes = [green];
+        pr1491.comments.nodes = [];
+      },
+      owners: (results) => {
+        for (const path of filler) results.push(ownerEntry(path, 'capability.organization.board'));
+        results.push(ownerEntry(tailPath, tailPath === highRiskPage2File ? 'capability.organization.board' : 'capability.runtime-harness.task-agent-host'));
+      },
+    });
+    return { input, all101 };
+  };
+
+  for (const autopilot of [undefined, AUTOPILOT_ON] as const) {
+    for (const tailPath of [page2File, highRiskPage2File]) {
+      const { input, all101 } = build101Input(tailPath, autopilot);
+      const baseGh = input.gh_runner!;
+      const collected = collectBoard({
+        ...input,
+        gh_runner: (args) => {
+          const match = /\/pulls\/1491\/files\?per_page=(\d+)&page=(\d+)$/u.exec(args.at(-1) ?? '');
+          if (match === null) return baseGh(args);
+          const size = Number(match[1]), pageNum = Number(match[2]);
+          return {
+            status: 0,
+            stdout: JSON.stringify(all101.slice((pageNum - 1) * size, pageNum * size).map(filename => ({ filename, status: 'modified', additions: 5 }))),
+          };
+        },
+      });
+      const pr1491 = collected.pull_requests.find(entry => entry.number === 1491)!;
+      expect(pr1491.files).toHaveLength(101);
+      expect(pr1491.file_additions?.[tailPath]).toBe(5);
+      const decision = planReview({
+        board: collected,
+        comments: new Map([[1491, { truncated: false, comments: [] }]]),
+        gatekeeper: gkRoute,
+        reviewer: DEFAULT_SEATS_CONFIG.reviewer,
+      }).find(entry => entry.pr === 1491)!;
+      expect(decision).toMatchObject({ action: 'skip', reason: 'scope_growth' });
+    }
+
+    const { input: failedInput, all101 } = build101Input(page2File, autopilot);
+    const failedBaseGh = failedInput.gh_runner!;
+    const failedBoard = collectBoard({
+      ...failedInput,
+      gh_runner: (args) => {
+        const match = /\/pulls\/1491\/files\?per_page=(\d+)&page=(\d+)$/u.exec(args.at(-1) ?? '');
+        if (match === null) return failedBaseGh(args);
+        const size = Number(match[1]), pageNum = Number(match[2]);
+        if (pageNum === 2) return { status: 1, stdout: '', stderr: 'gh: HTTP 500' };
+        return {
+          status: 0,
+          stdout: JSON.stringify(all101.slice((pageNum - 1) * size, pageNum * size).map(filename => ({ filename, status: 'modified', additions: 5 }))),
+        };
+      },
+    });
+    expect(failedBoard.pull_requests.find(entry => entry.number === 1491)?.files).toBeNull();
+    expect(planReview({
+      board: failedBoard,
+      comments: new Map([[1491, { truncated: false, comments: [] }]]),
+      gatekeeper: gkRoute,
+      reviewer: DEFAULT_SEATS_CONFIG.reviewer,
+    }).find(entry => entry.pr === 1491)).toMatchObject({ action: 'skip', reason: 'scope_growth' });
+  }
+
+  const invalidPolicy: GhAnswer = {
+    status: 0,
+    stdout: JSON.stringify({ type: 'file', path: '.ai/harness/policy.json', encoding: 'base64', content: Buffer.from('{"review":{"scope_line_limit":0}}').toString('base64') }),
+  };
+  const { input: invalidPolicyInput, all101: files101 } = build101Input('src/core/board/in-module-101.ts', undefined, invalidPolicy);
+  const invalidBaseGh = invalidPolicyInput.gh_runner!;
+  const invalidPolicyBoard = collectBoard({
+    ...invalidPolicyInput,
+    gh_runner: (args) => {
+      const match = /\/pulls\/1491\/files\?per_page=(\d+)&page=(\d+)$/u.exec(args.at(-1) ?? '');
+      if (match === null) return invalidBaseGh(args);
+      const size = Number(match[1]), pageNum = Number(match[2]);
+      return {
+        status: 0,
+        stdout: JSON.stringify(files101.slice((pageNum - 1) * size, pageNum * size).map(filename => ({ filename, status: 'modified', additions: 1 }))),
+      };
+    },
+  });
+  expect(invalidPolicyBoard.review_scope_line_limit).toBeNull();
+  expect(planReview({
+    board: invalidPolicyBoard,
+    comments: new Map([[1491, { truncated: false, comments: [] }]]),
+    gatekeeper: gkRoute,
+    reviewer: DEFAULT_SEATS_CONFIG.reviewer,
+  }).find(entry => entry.pr === 1491)).toMatchObject({ action: 'skip', reason: 'scope_growth' });
 });

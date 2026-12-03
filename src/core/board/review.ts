@@ -1,11 +1,16 @@
-import type { Nodes } from 'mdast';
+import type { Nodes, PhrasingContent, RootContent } from 'mdast';
 import { fromMarkdown } from 'mdast-util-from-markdown';
-import { ACCEPTANCE_RECORD_HEADER, type BoardPullRequestV1, type BoardRequiredCheckV1, type BoardV1 } from './board';
+import { ACCEPTANCE_RECORD_HEADER, type BoardPathOwnerV1, type BoardPullRequestV1, type BoardRequiredCheckV1, type BoardV1 } from './board';
+import { capabilityModuleId, extractIssueTargetPaths, MODULE_LABEL_PREFIX } from './cluster';
+import { DEFAULT_REVIEW_SCOPE_LINE_LIMIT, pathHighHits, pathSecondReviewHits } from './hazards';
 import { planRefusal, prHasCommentHold, requiredCheckDetail } from './merge';
 import type { SeatRouteV1 } from './seat-routing';
 import { DEFAULT_SEATS_CONFIG, isReviewSeat, SEAT_IDS, type SeatConfigV1, type SeatId } from './seats-settings';
+import { isDocumentationPath } from '../ci/documentation-path';
+import { sumScopeProductAdditions } from '../ci/test-budget';
 import { isRecord } from '../evidence/is-record';
 import { sha256Hex } from '../evidence/sha256';
+import { protectedPathMatches } from '../publication/required-check-coverage';
 import { REVIEW_SEVERITY_BAR } from '../review/finding-severity';
 import { modelFamily } from '../review/model-family';
 import { acceptanceReviewRound, receiptSkeleton, type SeatReviewHarness } from '../review/review-publish';
@@ -66,7 +71,7 @@ export const REVIEW_LAUNCH_BREAKER_LIMIT = 3;
  * configured seats when two start markers existed), else the whole diff.
  */
 
-export type ReviewSkipReason = 'not_open' | 'draft' | 'ci_not_green' | 'accepted' | 'acceptance_unknown' | 'started' | 'launch_circuit_broken' | 'writer_family_unknown' | 'review_family_unavailable' | 'plan_hold' | 'plan_unavailable' | 'merge_hold' | 'review_round_cap';
+export type ReviewSkipReason = 'not_open' | 'draft' | 'ci_not_green' | 'accepted' | 'acceptance_unknown' | 'acceptance_check_missing' | 'scope_growth' | 'started' | 'launch_circuit_broken' | 'writer_family_unknown' | 'review_family_unavailable' | 'plan_hold' | 'plan_unavailable' | 'merge_hold' | 'review_round_cap';
 
 export type ReviewSeat = 'gatekeeper' | 'reviewer';
 
@@ -1852,6 +1857,383 @@ export function reviewPacket(
   ].join('\n');
 }
 
+const ACCEPTANCE_HEADINGS: ReadonlySet<string> = new Set(['acceptance', '验收']);
+const ACCEPTANCE_CHECK_HEADING = 'acceptance check';
+const MODULE_SECTION_HEADING = /^(?:module(?:\s+and\s+files)?|architecture\s+slice|模块|架构切片)$/iu;
+const SHORT_MODULE_ID = /^[a-z0-9][a-z0-9-]{0,63}$/u;
+const CAPABILITY_ID_IN_TEXT = /\bcapability\.[a-z0-9-]+\.[a-z0-9-]+\b/gu;
+const MODULE_DOC_IN_TEXT = /\bdocs\/architecture\/modules\/([a-z0-9-]+)\/([a-z0-9-]+)\.md\b/gu;
+const MODULE_LINE_IN_TEXT = /^\s*(?:-\s*)?module\s*:\s*`?([^\s`,;]+)`?/gimu;
+const CHECKLIST_ITEM_PREFIX = /^\[\s*([xX ])\s*\]\s+(.+)$/su;
+const CHECKLIST_SEPARATOR = /\s+(?:—|–|--)\s+|\s+(?:—|–)\s*$/gu;
+const DEFERRED_PREFIX = /\bdeferred\s*:/iu;
+const OWNING_ISSUE_REF = /#[1-9][0-9]*/u;
+const VERIFY_BULLET_PREFIX = /^(?:verify|验证)\s*:/iu;
+const JOINT_DECISION_MARKER = /joint\s+decision\s*\(\s*orchestrator\s*\+\s*advisor\s*\)/iu;
+const JOINT_DECISION_LINES = /\b(?:lines?|scope_line_limit|line[_ -]?limit|additions?)\b|\+\s*\d+/iu;
+const HIGH_RISK_ISSUE_PREFIXES = ['deploy/', '.github/'] as const;
+const MODULE_EXEMPT_ROOTS = ['tests/', 'docs/', '.archcontext/', 'dist/'] as const;
+const GENERATED_FILE_SUFFIX = /\.generated\.[^/]+$/u;
+
+function inlineMarkdownText(nodes: readonly (PhrasingContent | Nodes)[]): string {
+  const parts: string[] = [];
+  const visit = (node: Nodes): void => {
+    if ('value' in node && typeof node.value === 'string') {
+      parts.push(node.value);
+      return;
+    }
+    if ('children' in node) {
+      for (const child of node.children) visit(child);
+    }
+  };
+  for (const node of nodes) visit(node);
+  return parts.join('').replace(/\s+/gu, ' ').trim();
+}
+
+function sectionContentNodes(markdown: string, matchesHeading: (heading: string) => boolean): RootContent[] | null {
+  const tree = fromMarkdown(markdown);
+  let collectingDepth: number | null = null;
+  const collected: RootContent[] = [];
+  for (const node of tree.children) {
+    if (node.type === 'heading') {
+      const text = inlineMarkdownText(node.children).toLowerCase();
+      if (collectingDepth !== null) {
+        if (node.depth <= collectingDepth) break;
+        collected.push(node);
+        continue;
+      }
+      if (matchesHeading(text)) collectingDepth = node.depth;
+      continue;
+    }
+    if (collectingDepth !== null) collected.push(node);
+  }
+  return collectingDepth === null ? null : collected;
+}
+
+function listItemPrimaryText(item: RootContent): string {
+  if (item.type !== 'listItem') return '';
+  return item.children
+    .filter(child => child.type !== 'list')
+    .map(child => inlineMarkdownText([child]))
+    .filter(Boolean)
+    .join(' ')
+    .replace(/\s+/gu, ' ')
+    .trim();
+}
+
+function topLevelUnorderedListItems(nodes: readonly RootContent[]): string[] {
+  const items: string[] = [];
+  for (const node of nodes) {
+    if (node.type !== 'list' || node.ordered) continue;
+    for (const item of node.children) {
+      const text = listItemPrimaryText(item);
+      if (text !== '') items.push(text);
+    }
+  }
+  return items;
+}
+
+const normalizeAcceptanceBullet = (text: string): string => text.replace(/\s+/gu, ' ').trim().toLowerCase();
+
+/** Extract top-level acceptance bullets from an issue body; returns null when no `## Acceptance` heading exists. */
+function extractIssueAcceptanceBullets(body: string): readonly { readonly raw: string; readonly normalized: string }[] | null {
+  const nodes = sectionContentNodes(body, heading => ACCEPTANCE_HEADINGS.has(heading));
+  if (nodes === null) return null;
+  return topLevelUnorderedListItems(nodes)
+    .filter(text => !VERIFY_BULLET_PREFIX.test(text))
+    .map(raw => ({ raw, normalized: normalizeAcceptanceBullet(raw) }));
+}
+
+interface ParsedChecklistItem {
+  readonly checked: boolean;
+  readonly bulletText: string;
+  readonly normalizedBullet: string;
+  readonly suffix: string;
+}
+
+function parsePrChecklistItems(
+  prBody: string,
+  knownBullets: ReadonlySet<string>,
+): readonly ParsedChecklistItem[] | null {
+  const nodes = sectionContentNodes(prBody, heading => heading === ACCEPTANCE_CHECK_HEADING);
+  if (nodes === null) return null;
+  const parsed: ParsedChecklistItem[] = [];
+  for (const rawItem of topLevelUnorderedListItems(nodes)) {
+    const match = CHECKLIST_ITEM_PREFIX.exec(rawItem);
+    if (match === null) continue;
+    const checked = match[1]!.toLowerCase() === 'x';
+    const rest = match[2]!.trim();
+    const separators = [...rest.matchAll(CHECKLIST_SEPARATOR)];
+    let splitIndex: number | null = null;
+    let splitLength = 0;
+    for (let idx = separators.length - 1; idx >= 0; idx -= 1) {
+      const sep = separators[idx]!;
+      const left = rest.slice(0, sep.index!).trim();
+      const normLeft = normalizeAcceptanceBullet(left).replace(/^#\d+\s*(?:[:—–-]\s*|\s+)/u, '');
+      if (knownBullets.has(normalizeAcceptanceBullet(left)) || knownBullets.has(normLeft)) {
+        splitIndex = sep.index!;
+        splitLength = sep[0].length;
+        break;
+      }
+    }
+    if (splitIndex === null && separators.length > 0 && !knownBullets.has(normalizeAcceptanceBullet(rest))) {
+      const last = separators.at(-1)!;
+      splitIndex = last.index!;
+      splitLength = last[0].length;
+    }
+    const bulletText = (splitIndex === null ? rest : rest.slice(0, splitIndex)).trim();
+    const suffix = (splitIndex === null ? '' : rest.slice(splitIndex + splitLength)).trim();
+    parsed.push({
+      checked,
+      bulletText,
+      normalizedBullet: normalizeAcceptanceBullet(bulletText),
+      suffix,
+    });
+  }
+  return parsed;
+}
+
+function checklistMatchesBullet(entry: ParsedChecklistItem, issueNumber: number, normalizedBullet: string): boolean {
+  if (entry.normalizedBullet === normalizedBullet) return true;
+  const prefixMatch = new RegExp(`^#${issueNumber}\\s*(?:[:—–-]\\s*|\\s+)(.+)$`, 'u').exec(entry.normalizedBullet);
+  return prefixMatch !== null && prefixMatch[1]!.trim() === normalizedBullet;
+}
+
+/**
+ * Part A (#3863): enforce `## Acceptance check` coverage before review starts.
+ * Fails closed if any closed issue body is `unavailable`. Issues without `## Acceptance` are exempt.
+ */
+function checkAcceptanceChecklist(board: BoardV1, pr: BoardPullRequestV1): { readonly reason: ReviewSkipReason; readonly detail: string } | null {
+  if (board.issue_bodies === undefined || pr.closes.length === 0) return null;
+  const requiredBullets: { readonly issueNumber: number; readonly raw: string; readonly normalized: string }[] = [];
+  for (const issueNumber of pr.closes) {
+    const state = board.issue_bodies[String(issueNumber)];
+    if (state === undefined || state.status !== 'observed') {
+      return {
+        reason: 'acceptance_check_missing',
+        detail: `closed issue #${issueNumber} body is unavailable (${state?.reason ?? 'missing'})`,
+      };
+    }
+    const bullets = extractIssueAcceptanceBullets(state.body);
+    if (bullets === null) continue;
+    for (const bullet of bullets) requiredBullets.push({ issueNumber, ...bullet });
+  }
+  const knownNormalized = new Set(requiredBullets.map(entry => entry.normalized));
+  const checklist = parsePrChecklistItems(pr.body ?? '', knownNormalized);
+  if (checklist !== null) {
+    const invalidUnchecked = checklist.find(item => !item.checked && (!DEFERRED_PREFIX.test(item.suffix) || !OWNING_ISSUE_REF.test(item.suffix)));
+    if (invalidUnchecked !== undefined) {
+      return {
+        reason: 'acceptance_check_missing',
+        detail: `PR ## Acceptance check has an unchecked bullet without "deferred: <reason> #<n>" (${invalidUnchecked.bulletText})`,
+      };
+    }
+  }
+  if (requiredBullets.length === 0) return null;
+  if (checklist === null) {
+    return {
+      reason: 'acceptance_check_missing',
+      detail: 'PR body omits ## Acceptance check required by closed issue acceptance criteria',
+    };
+  }
+  const consumed = new Set<number>();
+  for (const req of requiredBullets) {
+    const matchIndex = checklist.findIndex((item, index) => !consumed.has(index) && checklistMatchesBullet(item, req.issueNumber, req.normalized));
+    if (matchIndex === -1) {
+      return {
+        reason: 'acceptance_check_missing',
+        detail: `PR ## Acceptance check does not cover #${req.issueNumber} acceptance bullet: ${req.raw}`,
+      };
+    }
+    consumed.add(matchIndex);
+  }
+  return null;
+}
+
+function normalizeDeclaredModule(raw: string): string | null {
+  const trimmed = raw.trim().replace(/^docs\/architecture\/modules\//u, '').replace(/\.md$/u, '');
+  if (trimmed === '') return null;
+  const fromCap = capabilityModuleId(trimmed);
+  if (fromCap !== null) return fromCap;
+  return SHORT_MODULE_ID.test(trimmed) ? trimmed : null;
+}
+
+function extractIssueDeclaredModules(body: string): readonly string[] {
+  const modules = new Set<string>();
+  const nodes = sectionContentNodes(body, heading => MODULE_SECTION_HEADING.test(heading));
+  const scanSection = (text: string): void => {
+    for (const match of text.matchAll(CAPABILITY_ID_IN_TEXT)) {
+      const mod = normalizeDeclaredModule(match[0]);
+      if (mod !== null) modules.add(mod);
+    }
+    for (const match of text.matchAll(MODULE_DOC_IN_TEXT)) {
+      modules.add(`${match[1]}/${match[2]}`);
+    }
+    for (const match of text.matchAll(MODULE_LINE_IN_TEXT)) {
+      const mod = normalizeDeclaredModule(match[1]!);
+      if (mod !== null) modules.add(mod);
+    }
+  };
+  if (nodes !== null) {
+    for (const node of nodes) {
+      if (node.type === 'code' || node.type === 'blockquote') continue;
+      scanSection(inlineMarkdownText([node]));
+    }
+  }
+  for (const match of body.matchAll(MODULE_LINE_IN_TEXT)) {
+    const mod = normalizeDeclaredModule(match[1]!);
+    if (mod !== null) modules.add(mod);
+  }
+  return [...modules];
+}
+
+function isExemptFromModuleCheck(path: string, generatedPaths: readonly string[]): boolean {
+  if (path === 'tests' || path === 'docs' || MODULE_EXEMPT_ROOTS.some(prefix => path.startsWith(prefix))) return true;
+  if (isDocumentationPath(path) || GENERATED_FILE_SUFFIX.test(path)) return true;
+  return generatedPaths.some(pattern => protectedPathMatches(pattern, path));
+}
+
+function matchesDeclaredModule(resolvedModule: string, declaredModules: ReadonlySet<string>): boolean {
+  if (declaredModules.has(resolvedModule)) return true;
+  const short = resolvedModule.split('/').at(-1);
+  return short !== undefined && [...declaredModules].some(mod => !mod.includes('/') && mod === short);
+}
+
+type ScopeViolation =
+  | { readonly kind: 'module'; readonly path: string; readonly module: string }
+  | { readonly kind: 'high_risk'; readonly path: string; readonly signals: readonly string[] }
+  | { readonly kind: 'line_limit'; readonly additions: number; readonly limit: number };
+
+const escapeRegex = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+
+function mentionsToken(text: string, token: string): boolean {
+  return new RegExp(`(?<![A-Za-z0-9_./-])${escapeRegex(token)}(?![A-Za-z0-9_./-])`, 'iu').test(text);
+}
+
+function jointDecisionClears(page: BoardCommentPageV1, violations: readonly ScopeViolation[]): boolean {
+  const comments = page.comments.filter(comment => WRITE_ACCESS.has(comment.author_association) && JOINT_DECISION_MARKER.test(comment.body));
+  if (comments.length === 0) return false;
+  return violations.every((violation) => comments.some((comment) => {
+    if (violation.kind === 'module') {
+      const capability = violation.module.includes('/') ? `capability.${violation.module.replace('/', '.')}` : violation.module;
+      return mentionsToken(comment.body, violation.path) || mentionsToken(comment.body, violation.module) || mentionsToken(comment.body, capability);
+    }
+    if (violation.kind === 'high_risk') {
+      return mentionsToken(comment.body, violation.path);
+    }
+    return JOINT_DECISION_LINES.test(comment.body);
+  }));
+}
+
+/**
+ * Part B (#3864): enforce module boundaries, unlisted high-risk paths, and product-line additions limit
+ * before review starts unless cleared by a write-access `Joint decision (orchestrator + advisor)` comment.
+ */
+function checkScopeGrowth(
+  board: BoardV1,
+  pr: BoardPullRequestV1,
+  page: BoardCommentPageV1,
+): { readonly reason: ReviewSkipReason; readonly detail: string } | null {
+  if (pr.files === null) {
+    return { reason: 'scope_growth', detail: 'PR file list is incomplete, so scope boundaries cannot be verified' };
+  }
+  if (pr.file_additions === null || (pr.files.length > 0 && pr.file_additions === undefined)) {
+    return { reason: 'scope_growth', detail: 'PR per-file additions could not be observed, so review.scope_line_limit cannot be verified' };
+  }
+  if (board.review_scope_line_limit === null) {
+    return { reason: 'scope_growth', detail: 'review.scope_line_limit policy is unreadable or invalid' };
+  }
+  if (board.review_i3_paths === null) {
+    return { reason: 'scope_growth', detail: 'review.i3_paths policy is unreadable or invalid' };
+  }
+
+  const generatedPaths = board.generated_artifact_paths ?? [];
+  const declaredModules = new Set<string>();
+  const namedPaths = new Set<string>();
+  let unavailableBody = false;
+
+  for (const issueNumber of pr.closes) {
+    const item = board.items.find(entry => entry.number === issueNumber);
+    const bodyState = board.issue_bodies?.[String(issueNumber)];
+    if (board.issue_bodies !== undefined && (bodyState === undefined || bodyState.status !== 'observed')) {
+      unavailableBody = true;
+    }
+    const labels = [...(item?.labels ?? []), ...(bodyState?.status === 'observed' ? bodyState.labels ?? [] : [])];
+    for (const label of labels) {
+      if (!label.startsWith(MODULE_LABEL_PREFIX)) continue;
+      const mod = normalizeDeclaredModule(label.slice(MODULE_LABEL_PREFIX.length));
+      if (mod !== null) declaredModules.add(mod);
+    }
+    if (bodyState?.status === 'observed') {
+      for (const mod of extractIssueDeclaredModules(bodyState.body)) declaredModules.add(mod);
+      for (const cited of extractIssueTargetPaths(bodyState.body, HIGH_RISK_ISSUE_PREFIXES)) namedPaths.add(cited);
+    }
+  }
+
+  const violations: ScopeViolation[] = [];
+  const nonExemptFiles = pr.files.filter(path => !isExemptFromModuleCheck(path, generatedPaths));
+  if (declaredModules.size > 0 && nonExemptFiles.length > 0) {
+    if (board.path_owners === undefined || board.path_owners.status !== 'observed') {
+      return { reason: 'scope_growth', detail: 'archctx path ownership is unavailable to verify PR module boundaries' };
+    }
+    const ownerByPath = new Map<string, BoardPathOwnerV1>(board.path_owners.owners.map(owner => [owner.path, owner]));
+    for (const path of nonExemptFiles) {
+      const owner = ownerByPath.get(path);
+      if (owner === undefined) {
+        return { reason: 'scope_growth', detail: `archctx path ownership is missing for ${path}` };
+      }
+      if (owner.status === 'ambiguous') {
+        return { reason: 'scope_growth', detail: `archctx path ownership is ambiguous for ${path}` };
+      }
+      if (owner.status !== 'owned') continue;
+      const moduleId = normalizeDeclaredModule(owner.capability) ?? owner.capability;
+      if (!matchesDeclaredModule(moduleId, declaredModules)) {
+        violations.push({ kind: 'module', path, module: moduleId });
+      }
+    }
+  }
+
+  const allPaths = [...new Set([...pr.files, ...(pr.rename_sources ?? [])])];
+  const i3 = board.review_i3_paths ?? [];
+  const highHits = [...pathHighHits(allPaths), ...pathSecondReviewHits(allPaths, i3, pr.cleared_hazard_paths)];
+  if (highHits.length > 0 && unavailableBody) {
+    return { reason: 'scope_growth', detail: `cannot verify high-risk path ${highHits[0]!.path} against unavailable closed issue body` };
+  }
+  const hitSignalsByPath = new Map<string, Set<string>>();
+  for (const hit of highHits) {
+    const set = hitSignalsByPath.get(hit.path) ?? new Set<string>();
+    set.add(hit.signal);
+    hitSignalsByPath.set(hit.path, set);
+  }
+  for (const [hitPath, signals] of hitSignalsByPath) {
+    if (!namedPaths.has(hitPath)) {
+      violations.push({ kind: 'high_risk', path: hitPath, signals: [...signals] });
+    }
+  }
+
+  const additions = pr.files.length === 0 ? 0 : sumScopeProductAdditions(pr.files, pr.file_additions ?? {}, generatedPaths);
+  if (additions === null) {
+    return { reason: 'scope_growth', detail: 'PR per-file additions are incomplete, so review.scope_line_limit cannot be verified' };
+  }
+  const baseLimit = board.review_scope_line_limit ?? DEFAULT_REVIEW_SCOPE_LINE_LIMIT;
+  const limit = baseLimit * Math.max(1, pr.closes.length);
+  if (additions > limit) {
+    violations.push({ kind: 'line_limit', additions, limit });
+  }
+
+  if (violations.length === 0 || jointDecisionClears(page, violations)) return null;
+
+  const summary = violations.map((v) => {
+    if (v.kind === 'module') return `${v.path} belongs to unlisted module ${v.module}`;
+    if (v.kind === 'high_risk') return `unlisted high-risk path ${v.path} (${v.signals.join(', ')})`;
+    return `product additions ${v.additions} exceed scope_line_limit ${v.limit}`;
+  }).join('; ');
+  return {
+    reason: 'scope_growth',
+    detail: `PR scope exceeds closed issue boundaries without Joint decision (orchestrator + advisor): ${summary}`,
+  };
+}
+
 /** Pre-comment gate for review eligibility: shared by `runReview` (to avoid wasted comment reads) and `planReview`. */
 export function reviewGateSkip(board: BoardV1, pr: BoardPullRequestV1): { readonly reason: ReviewSkipReason; readonly detail: string } | null {
   if (pr.state !== 'open') return { reason: 'not_open', detail: `the pull request is ${pr.state}` };
@@ -1921,6 +2303,10 @@ export function planReview(input: ReviewInputV1): readonly ReviewDecisionV1[] {
     if (round === 3 && (pr.review_fail !== null || hasBlockingRound3Fail(page, pr.head_sha))) {
       return skip('review_round_cap', `${pr.head_sha} already has a blocking round-3 FAIL; close/narrow and redispatch`);
     }
+    const checklistSkip = checkAcceptanceChecklist(board, pr);
+    if (checklistSkip !== null) return skip(checklistSkip.reason, checklistSkip.detail);
+    const scopeSkip = checkScopeGrowth(board, pr, page);
+    if (scopeSkip !== null) return skip(scopeSkip.reason, scopeSkip.detail);
     const reviewerSeat = input.reviewer ?? DEFAULT_SEATS_CONFIG.reviewer;
     const reviewer = reviewerSeat.model === null ? null : modelFamily(reviewerSeat.model);
     const gkFamily = gatekeeperFamily(input.gatekeeper);

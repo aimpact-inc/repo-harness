@@ -200,7 +200,13 @@ recorded at write time does.
 - Title: `<type>(<scope>): <outcome> (#<issue>)`.
 - Body: use the PR template. One `Closes #<issue>` line for each bundle
   issue that this PR finishes. Otherwise use `Refs #<issue>`. A PR stacked on a producer PR has
-  the producer's branch as its base.
+  the producer's branch as its base. Before marking ready or requesting review,
+  populate `## Acceptance check` with one line per top-level `- ` bullet under
+  `## Acceptance` across all closed issues (excluding `Verify:` command lines and
+  nested sub-bullets): `- [x] <bullet> — <test name, command or file:line>` or
+  `- [ ] <bullet> — deferred: <reason and owning issue #<n>>`. Keep diffs within
+  your closed issues' declared modules, named high-risk paths, and
+  `review.scope_line_limit`.
 - Open **Medium** and **High** PRs as **draft** (`gh pr create --draft`) when
   targeting the repository's default branch (`main`) and the repository's CI
   provides the four draft fast checks (`Select test coverage`, `State boundaries`,
@@ -281,7 +287,12 @@ You are the head owner. Only you push to this branch.
   `acceptor.md` §2.2 sets the rounds. The coordinator starts each review
   with `rh board review`; you do not start one.
 - **Review threads.** Fix each P0 and P1 in this branch. Reply in the
-  thread with the fix SHA. Do not resolve another reviewer's thread. A P2
+  thread with the fix SHA. Do not resolve another reviewer's thread. When a
+  reviewer finding requires changes in an unlisted architecture module or an
+  unlisted high-risk (`I1`/`I2`/`assets/review-high-list.v1.json`) path, ask
+  the coordinator to open a follow-up issue instead of expanding the PR silently
+  (unless a logged `Joint decision (orchestrator + advisor)` approves the extra
+  scope on the PR). A P2
   stays in the review record, with no fix round and no issue: the
   coordinator resolves its thread. For a P3 or a finding that you dispute, reply with
   your reason and leave the disposition to the coordinator.

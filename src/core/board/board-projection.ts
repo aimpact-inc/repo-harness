@@ -98,7 +98,7 @@ function projectBoardItems(
 }
 
 /** True when any linked issue on this board PR carries the `touches:credentials` label. */
-function linksTouchCredentials(
+export function linksTouchCredentials(
   links: { readonly closes: readonly number[]; readonly refs: readonly number[] },
   subIssues: readonly Pick<BoardSubIssueReadV1, 'number' | 'labels'>[],
 ): boolean {
@@ -176,6 +176,11 @@ function projectBoardPullRequest(
     closes: Object.freeze(closes),
     refs: Object.freeze(refs),
     files: read.files,
+    ...(read.state === 'open' ? {
+      body: read.body,
+      file_additions: read.files === null ? null : (read.file_additions ?? null),
+      ...(renameSources != null && renameSources.length > 0 ? { rename_sources: Object.freeze([...renameSources]) } : {}),
+    } : {}),
     cleared_hazard_paths: Object.freeze(cleared),
     required_check: check,
     ...(read.state === 'open' && read.is_draft ? { draft_fast_check: draftFastCheck(read) } : {}),

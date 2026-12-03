@@ -96,6 +96,18 @@ function isDecisionComment(value: unknown): boolean {
     && new Set(value.applies_to).size === value.applies_to.length;
 }
 
+function isIssueBodyState(value: unknown): boolean {
+  if (!isBoardRecord(value) || Array.isArray(value)) return false;
+  if (value.status === 'unavailable') return isNonEmptyString(value.reason);
+  if (value.status !== 'observed' || typeof value.body !== 'string') return false;
+  return value.labels === undefined || (Array.isArray(value.labels) && value.labels.every(label => typeof label === 'string'));
+}
+
+function isFileAdditionsMap(value: unknown): boolean {
+  if (!isBoardRecord(value) || Array.isArray(value)) return false;
+  return Object.values(value).every(count => typeof count === 'number' && Number.isSafeInteger(count) && count >= 0);
+}
+
 export function validateBoardEnvelope(board: Partial<BoardV1>): void {
   if (board.plan?.status === 'observed') {
     const { revision } = board.plan;
@@ -109,6 +121,22 @@ export function validateBoardEnvelope(board: Partial<BoardV1>): void {
   const decisions: unknown = board.decisions;
   if (decisions !== undefined && (!Array.isArray(decisions) || decisions.length === 0 || !decisions.every(isDecisionComment))) {
     throw new Error('invalid board decisions');
+  }
+  const limit: unknown = board.review_scope_line_limit;
+  if (limit !== undefined && limit !== null && (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1)) {
+    throw new Error('invalid board review_scope_line_limit');
+  }
+  const i3: unknown = board.review_i3_paths;
+  if (i3 !== undefined && i3 !== null && (!Array.isArray(i3) || !i3.every(path => typeof path === 'string'))) {
+    throw new Error('invalid board review_i3_paths');
+  }
+  const generated: unknown = board.generated_artifact_paths;
+  if (generated !== undefined && (!Array.isArray(generated) || !generated.every(path => typeof path === 'string'))) {
+    throw new Error('invalid board generated_artifact_paths');
+  }
+  const issueBodies: unknown = board.issue_bodies;
+  if (issueBodies !== undefined && (!isBoardRecord(issueBodies) || Array.isArray(issueBodies) || !Object.values(issueBodies).every(isIssueBodyState))) {
+    throw new Error('invalid board issue_bodies');
   }
 }
 
@@ -154,6 +182,14 @@ export function validateBoardPullRequests(pullRequests: readonly BoardPullReques
       throw new Error(`invalid board round3_fix_confined on PR #${pr.number}`);
     }
     if (!isReviewRecords(pr.review_records)) throw new Error(`invalid board review_records on PR #${pr.number}`);
+    if (pr.body !== undefined && typeof pr.body !== 'string') throw new Error(`invalid board body on PR #${pr.number}`);
+    if (pr.file_additions !== undefined && pr.file_additions !== null && !isFileAdditionsMap(pr.file_additions)) {
+      throw new Error(`invalid board file_additions on PR #${pr.number}`);
+    }
+    const renameSources: unknown = pr.rename_sources;
+    if (renameSources !== undefined && renameSources !== null && (!Array.isArray(renameSources) || !renameSources.every(path => typeof path === 'string'))) {
+      throw new Error(`invalid board rename_sources on PR #${pr.number}`);
+    }
     const observedAt: unknown = pr.merge_readiness_observed_at;
     if (pr.merge_readiness === null ? observedAt !== null : typeof observedAt !== 'string' || Number.isNaN(Date.parse(observedAt))) {
       throw new Error(`invalid board merge_readiness_observed_at on PR #${pr.number}: ${String(observedAt)}`);

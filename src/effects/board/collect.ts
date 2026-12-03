@@ -1,13 +1,13 @@
 import { execFile, spawnSync, type ExecFileException } from 'child_process';
 import { architecturePort, isArchitectureUnavailable, type ArchctxProviderOptions } from '../../core/architecture/contracts';
 import { bodyLinks, linkedPullRequests, planFromComments, projectBoard, type BoardDailyRunInputV1, type BoardHostPortsV1,
-  type BoardPathOwnerV1, type BoardPathOwnersV1, type BoardRequiredContextsV1, type BoardSeatTerminalInputV1, type BoardSeatTerminalReadV1, type BoardV1,
+  type BoardIssueBodyStateV1, type BoardPathOwnerV1, type BoardPathOwnersV1, type BoardRequiredContextsV1, type BoardSeatTerminalInputV1, type BoardSeatTerminalReadV1, type BoardV1,
 } from '../../core/board/board';
-import { prAutopilotParkRequirements } from '../../core/board/board-projection';
-import { isAutopilotEnabled } from '../../core/board/autopilot';
+import { linksTouchCredentials, prAutopilotParkRequirements } from '../../core/board/board-projection';
+import { isAutopilotEnabled, type AutopilotMergeGateV1 } from '../../core/board/autopilot';
 import { isAllowedEditPath } from '../../core/board/hazards';
 import { sha256Hex } from '../../core/evidence/sha256';
-import { mergeHoldNeedsFullThread } from '../../core/board/merge';
+import { mergeHoldNeedsFullThread, prMergeNotes } from '../../core/board/merge';
 import {
   BOARD_PAGE, BOARD_PARENT_COMMENT_PAGES, BOARD_SUB_ISSUE_PAGES, BoardSourceError, decodeIssueComments, decodeParentRead,
   decodePullRequestsRead, parentCommentsPreviousCursor, parentReadNextCursor, type BoardCommentPageV1, type BoardCommentV1, type BoardParentReadV1, type BoardPullRequestReadV1,
@@ -18,8 +18,8 @@ import { gitExecFile, gitSpawnSync, withoutRepositorySelectingGitEnv } from '../
 import { collectPullRequestMergeReadiness } from '../publication/merge-readiness';
 import { readAutopilotStateIfGitRepo } from './autopilot-store';
 import { BLOCKED_BY, COMMENTS, ISSUE_FIELDS, PULL_REQUEST_FIELDS, decodeDailyRun, decodeRequiredContexts, followCursor, parentComments, readExternalBlockers } from './collect-github';
-import { acceptanceMerge, boardReadinessTransport, defaultBranchPolicy, fixDeltaFiles, i3Paths, tierEvidence } from './collect-review-evidence';
-import { carriedPassContext, round3FixCheckContext } from '../../core/board/review-rules';
+import { acceptanceMerge, boardReadinessTransport, defaultBranchPolicy, fixDeltaFiles, generatedArtifactPaths, i3Paths, reviewScopeLineLimit, tierEvidence } from './collect-review-evidence';
+import { acceptance, carriedPassContext, effectiveTier, requiredCheck, reviewRule, round3FixCheckContext, tierOf, type BoardReviewEvidenceV1, type FixDeltaInputV1 } from '../../core/board/review-rules';
 import type { RetroRunV1 } from '../../core/board/retro';
 import { execution, seatBranch, tooling } from './collect-seat-observations';
 import { createKeyedSources, readinessKey, type KeyedSources } from './keyed-sources';
@@ -403,29 +403,76 @@ export function collectBoard(input: BoardCollectInput): BoardV1 {
 const PULL_REQUEST_FILE_PAGE = 100;
 const PULL_REQUEST_FILE_LIMIT = 3000;
 
-/** Complete paged REST files and rename sources when GraphQL's 100-file window truncated; null if >3000 files or read fails. */
+/** Complete paged REST files, rename sources, and per-file additions when GraphQL's 100-file window truncated; null if >3000 files or read fails. */
 function pagedPullRequestFiles(
   runGh: (args: readonly string[]) => GhCallResult,
   repository: string,
   read: BoardPullRequestReadV1,
-): { readonly files: readonly string[]; readonly rename_sources: readonly string[] } | null {
+): {
+  readonly files: readonly string[];
+  readonly rename_sources: readonly string[];
+  readonly file_additions: Readonly<Record<string, number>> | null;
+} | null {
   const count = read.readiness_inputs.changed_files;
   if (!Number.isSafeInteger(count) || count < 1 || count > PULL_REQUEST_FILE_LIMIT) return null;
   const files: string[] = [];
   const renameSources: string[] = [];
+  const additions: Record<string, number> = {};
+  let hasAllAdditions = true;
   for (let page = 1; page <= Math.ceil(count / PULL_REQUEST_FILE_PAGE); page += 1) {
     const result = runGh(['api', '--hostname', 'github.com', `repos/${repository}/pulls/${read.number}/files?per_page=${PULL_REQUEST_FILE_PAGE}&page=${page}`]);
     let entries: unknown;
     try { entries = result.status === 0 ? JSON.parse(result.stdout) : null; } catch { return null; }
     if (!Array.isArray(entries)) return null;
-    for (const entry of entries as { filename?: unknown; status?: unknown; previous_filename?: unknown }[]) {
+    for (const entry of entries as { filename?: unknown; status?: unknown; previous_filename?: unknown; additions?: unknown }[]) {
       if (typeof entry?.filename !== 'string' || entry.filename === '') return null;
       if (entry.status === 'renamed' && (typeof entry.previous_filename !== 'string' || entry.previous_filename === '')) return null;
       files.push(entry.filename);
       if (typeof entry.previous_filename === 'string' && entry.previous_filename !== '') renameSources.push(entry.previous_filename);
+      if (typeof entry.additions === 'number' && Number.isSafeInteger(entry.additions) && entry.additions >= 0) {
+        const prev = Object.hasOwn(additions, entry.filename) ? additions[entry.filename]! : 0;
+        Object.defineProperty(additions, entry.filename, { value: prev + entry.additions, enumerable: true, configurable: true, writable: true });
+      } else {
+        hasAllAdditions = false;
+      }
     }
   }
-  return files.length === count ? { files: Object.freeze(files), rename_sources: Object.freeze(renameSources) } : null;
+  return files.length === count
+    ? { files: Object.freeze(files), rename_sources: Object.freeze(renameSources), file_additions: hasAllAdditions ? Object.freeze(additions) : null }
+    : null;
+}
+
+/** Read one closed issue body via REST; any HTTP, parse, or field failure records `unavailable` explicitly. */
+function readIssueBody(
+  runGh: (args: readonly string[]) => GhCallResult,
+  repository: string,
+  number: number,
+): BoardIssueBodyStateV1 {
+  const result = runGh(['api', '--hostname', 'github.com', `repos/${repository}/issues/${number}`]);
+  if (result.status !== 0) {
+    return Object.freeze({ status: 'unavailable', reason: `gh api issue #${number} failed (exit ${result.status ?? 'signal'})` });
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(result.stdout);
+  } catch {
+    return Object.freeze({ status: 'unavailable', reason: `gh api issue #${number} returned invalid JSON` });
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return Object.freeze({ status: 'unavailable', reason: `gh api issue #${number} returned non-object JSON` });
+  }
+  const record = parsed as { number?: unknown; body?: unknown; labels?: unknown };
+  if (record.number !== number || !Object.hasOwn(record, 'body') || (record.body !== null && typeof record.body !== 'string')) {
+    return Object.freeze({ status: 'unavailable', reason: `gh api issue #${number} has an unreadable body field` });
+  }
+  const labels = Array.isArray(record.labels)
+    ? Object.freeze(record.labels.map(entry => (entry as { name?: unknown } | null)?.name).filter((label): label is string => typeof label === 'string' && label !== ''))
+    : undefined;
+  return Object.freeze({
+    status: 'observed',
+    body: record.body ?? '',
+    ...(labels === undefined ? {} : { labels }),
+  });
 }
 
 /** One board read through `sources`. Only the attention watcher keeps a store across reads. */
@@ -459,12 +506,14 @@ export function collectBoardThrough(input: BoardCollectInput, sources: KeyedSour
   });
   const policy = defaultBranchPolicy(gh, repository, parent.repository.default_branch);
   const i3 = i3Paths(policy);
+  const scopeLineLimit = reviewScopeLineLimit(policy);
+  const generatedPaths = generatedArtifactPaths(policy);
   const pagedFiles = new Map<number, BoardPullRequestReadV1>();
   const evidence = new Map(open.map((read) => {
-    if (autopilotEnabled && read.files === null) {
+    if (read.files === null && read.readiness_inputs.changed_files > BOARD_PAGE.files) {
       const paged = pagedPullRequestFiles(gh, repository, read);
       if (paged !== null) {
-        const resolved = Object.freeze({ ...read, files: paged.files });
+        const resolved = Object.freeze({ ...read, files: paged.files, file_additions: paged.file_additions });
         pagedFiles.set(read.number, resolved);
         return [read.number, paged.files.some(isAllowedEditPath)
           ? tierEvidence(gh, repository, resolved, i3, autopilotEnabled)
@@ -511,6 +560,40 @@ export function collectBoardThrough(input: BoardCollectInput, sources: KeyedSour
       fix_delta_hops: collectedHops,
     });
   }
+  const requiredContextsMap = new Map([...new Set(linked.map(read => read.base_ref))].map(base => [base, requiredContexts(input, repository, base)] as const));
+  const reviewEvidence: BoardReviewEvidenceV1 = { i3_paths: i3, pull_requests: evidence };
+  const tiers = new Map(parent.sub_issues.map(issue => [issue.number, tierOf(issue.labels)] as const));
+  const autopilotGate: AutopilotMergeGateV1 | undefined = autopilotEnabled && autopilot !== null ? { low_tier_skip: autopilot.low_tier_skip } : undefined;
+  const neededIssueNumbers = new Set<number>();
+  for (const raw of open) {
+    const resolved = pagedFiles.get(raw.number) ?? raw;
+    const read = pullRequests.find(entry => entry.number === resolved.number) ?? resolved;
+    const { closes, refs } = bodyLinks(repository, read.body);
+    if (closes.length === 0) continue;
+    const required = requiredContextsMap.get(read.base_ref);
+    if (required === undefined) continue;
+    const check = requiredCheck(read, required);
+    const tier = effectiveTier(read, closes, refs, parent, tiers, reviewEvidence);
+    const rule = reviewRule(read, tier, autopilotGate);
+    const effective = rule === 'dual' ? 'high' : tier ?? 'high';
+    if (effective === 'low') continue;
+    const notes = autopilotGate === undefined ? null : prMergeNotes(read.body);
+    const prEvidence = evidence.get(read.number);
+    const fixDelta: FixDeltaInputV1 = prEvidence?.fix_delta_hops ?? prEvidence?.fix_delta_files;
+    const carryOptions = { touches_credentials: linksTouchCredentials({ closes, refs }, parent.sub_issues) };
+    const acc = acceptance(read, check, [tier], rule, notes?.verification, fixDelta, carryOptions);
+    if (acc.status !== 'not_accepted') continue;
+    for (const number of closes) neededIssueNumbers.add(number);
+  }
+  const issueBodies: Record<string, BoardIssueBodyStateV1> = {};
+  for (const issueNumber of [...neededIssueNumbers].sort((left, right) => left - right)) {
+    Object.defineProperty(issueBodies, String(issueNumber), {
+      value: readIssueBody(gh, repository, issueNumber),
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+  }
   const seats = execution(input.host, String(input.parent), parent.repository.database_id, new Set(parent.sub_issues.map(issue => String(issue.number))),
     new Set(linked.map(read => String(read.number))), observedAt, seatTerminalsWithBranches, seatScreenHash);
   return projectBoard({
@@ -520,10 +603,14 @@ export function collectBoardThrough(input: BoardCollectInput, sources: KeyedSour
     autopilot,
     hold_comments: holdComments,
     ...(externalBlockers.length === 0 ? {} : { autopilot_external_blockers: externalBlockers }),
-    review_evidence: { i3_paths: i3, pull_requests: evidence },
+    review_evidence: reviewEvidence,
+    review_scope_line_limit: scopeLineLimit,
+    review_i3_paths: i3,
+    generated_artifact_paths: generatedPaths,
+    issue_bodies: Object.freeze(issueBodies),
     pull_requests: pullRequests,
     readiness,
-    required_contexts: new Map([...new Set(linked.map(read => read.base_ref))].map(base => [base, requiredContexts(input, repository, base)] as const)),
+    required_contexts: requiredContextsMap,
     path_owners: pathOwners(input, resolvedLinked),
     ...seats,
     daily_run: dailyRun(input, repository, parent.repository.default_branch),

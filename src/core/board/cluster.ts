@@ -113,31 +113,39 @@ const byNumber = (left: number, right: number): number => left - right;
 const distinctNumbers = (values: readonly number[]): number[] => [...new Set(values)].sort(byNumber);
 
 const REPO_PATH_PREFIXES = ['src/', 'scripts/', 'assets/', 'agents/'] as const;
-const INLINE_PATH = /(?:^|[\s([{"'`])((?:\.\/)?(?:src|scripts|assets|agents)\/[A-Za-z0-9._/-]+(?:(?::\d+(?:(?:-\d+)|(?:,\d+))?)|(?:#L\d+(?:-L?\d+)?))?)/gu;
 
-function normalizeCitedPath(raw: string): string | null {
+function escapePrefix(prefix: string): string {
+  return prefix.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+}
+
+function normalizeCitedPath(raw: string, prefixes: readonly string[]): string | null {
   const stripped = raw.trim()
     .replace(/^\.\//u, '')
     .replace(/(?::\d+(?:-\d+|,\d+)*|#L\d+(?:-L?\d+)?)$/u, '')
     .replace(/[.,;:!?)'"`]+$/u, '')
     .replace(/\/+$/u, '');
-  if (!REPO_PATH_PREFIXES.some(prefix => stripped.startsWith(prefix))) return null;
+  if (!prefixes.some(prefix => stripped.startsWith(prefix))) return null;
   if (stripped.includes('*') || stripped.includes('..') || stripped.includes('{') || stripped.includes('}') || stripped.includes('://')) return null;
   const parts = stripped.split('/').filter(Boolean);
   if (parts.length < 2 || parts.some(part => part === '.' || part === '..')) return null;
   return parts.join('/');
 }
 
-/** Extracts normalized repo-relative paths (`src/`, `scripts/`, `assets/`, `agents/`) cited in an issue body. */
-export function extractIssueTargetPaths(body: string): string[] {
+/** Extracts normalized repo-relative paths (`src/`, `scripts/`, `assets/`, `agents/`, plus optional extra prefixes) cited in an issue body. */
+export function extractIssueTargetPaths(body: string, extraPrefixes: readonly string[] = []): string[] {
   if (body.trim() === '') return [];
+  const prefixes = extraPrefixes.length === 0 ? REPO_PATH_PREFIXES : [...REPO_PATH_PREFIXES, ...extraPrefixes];
+  const inlinePath = new RegExp(
+    `(?:^|[\\s([{"'\`])((?:\\.\\/)?(?:${prefixes.map(escapePrefix).join('|')})[A-Za-z0-9._/-]+(?:(?::\\d+(?:(?:-\\d+)|(?:,\\d+))?)|(?:#L\\d+(?:-L?\\d+)?))?)`,
+    'gu',
+  );
   const found = new Set<string>();
   const addCandidate = (value: string): void => {
-    const normalized = normalizeCitedPath(value);
+    const normalized = normalizeCitedPath(value, prefixes);
     if (normalized !== null) found.add(normalized);
   };
   const scanText = (text: string): void => {
-    for (const match of text.matchAll(INLINE_PATH)) addCandidate(match[1]!);
+    for (const match of text.matchAll(inlinePath)) addCandidate(match[1]!);
   };
   let skipSection = false;
   let skipDepth = 0;
@@ -212,7 +220,7 @@ export function patternOf(labels: readonly string[]): string | null {
 function issueTargetPaths(issue: ClusterIssue): string[] {
   const explicit = issue.target_files ?? [];
   const extracted = issue.body === undefined ? [] : extractIssueTargetPaths(issue.body);
-  return [...new Set([...explicit, ...extracted].map(normalizeCitedPath).filter((path): path is string => path !== null))].sort();
+  return [...new Set([...explicit, ...extracted].map(path => normalizeCitedPath(path, REPO_PATH_PREFIXES)).filter((path): path is string => path !== null))].sort();
 }
 
 function resolveIssueOwnership(

@@ -162,6 +162,10 @@ Source: [<domain>/<capability>.md @ <base sha>](https://github.com/<owner>/<repo
 Run on `<sha>` (<os>, <runtime version>):
 - `<command>` — <N pass, 0 fail>
 
+## Acceptance check
+- [x] <top-level acceptance bullet> — <test name, command or file:line>
+- [ ] <top-level acceptance bullet> — deferred: <reason and owning issue #<n>>
+
 ## Test changes
 <each changed or removed assertion and why; "none" when none>
 
@@ -191,6 +195,13 @@ writer, not from this PR.
 
 A PR stacked on a producer PR sets its base to the producer's branch. The
 body names no PR dependency.
+
+Populate `## Acceptance check` whenever any closed issue includes a
+`## Acceptance` section: include one line per top-level `- ` bullet across all
+closed issues (excluding `Verify:` command lines and nested sub-bullets),
+formatted `- [x] <bullet> — <test name, command or file:line>` or
+`- [ ] <bullet> — deferred: <reason and owning issue #<n>>`. Omit the section
+only when no closed issue defines `## Acceptance`.
 
 Write a closing keyword (`Closes`, `Fixes`, `Resolves`) followed by an
 issue number only for the issues that the PR closes, and never in a code

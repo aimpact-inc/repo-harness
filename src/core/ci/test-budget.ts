@@ -5,8 +5,10 @@
  * The result document is the contract of ADR-0004
  * (`docs/adr/ADR-0004-test-budget-result-contract.md`).
  */
+import { isDocumentationPath } from './documentation-path';
 import { canonicalize } from '../evidence/canonical-json';
 import { sha256Prefixed } from '../evidence/sha256';
+import { protectedPathMatches } from '../publication/required-check-coverage';
 import {
   POLICY_ABSENT,
   WORKFLOW_POLICY_KEYS,
@@ -127,6 +129,41 @@ export interface TestBudgetMeasured {
 
 function under(path: string, prefixes: readonly string[]): boolean {
   return prefixes.some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
+}
+
+const SCOPE_PRODUCT_ROOTS = ['src', 'scripts'] as const;
+const SCOPE_EXCLUDED_ROOTS = ['tests', 'docs', 'dist', '.archcontext'] as const;
+const SCOPE_GENERATED_SUFFIX = /\.generated\.[^/]+$/u;
+
+/**
+ * Pure product-path classifier shared by PR scope checks (`src/` and `scripts/`,
+ * excluding `tests/`, `docs/`, `docs/changelog.d/`, and generated outputs).
+ */
+export function isScopeProductPath(path: string, generatedPaths: readonly string[] = []): boolean {
+  if (!path || path.split('/').some(part => !part || part === '.' || part === '..')) return false;
+  if (under(path, SCOPE_EXCLUDED_ROOTS) || isDocumentationPath(path)) return false;
+  if (SCOPE_GENERATED_SUFFIX.test(path)) return false;
+  if (generatedPaths.some(pattern => protectedPathMatches(pattern, path))) return false;
+  return under(path, SCOPE_PRODUCT_ROOTS);
+}
+
+/**
+ * Sum per-file additions over classified product paths from a complete PR file list.
+ * Returns `null` when any file entry lacks a valid non-negative integer addition count.
+ */
+export function sumScopeProductAdditions(
+  files: readonly string[],
+  fileAdditions: Readonly<Record<string, number>>,
+  generatedPaths: readonly string[] = [],
+): number | null {
+  let total = 0;
+  for (const path of new Set(files)) {
+    if (!Object.hasOwn(fileAdditions, path)) return null;
+    const count = fileAdditions[path];
+    if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) return null;
+    if (isScopeProductPath(path, generatedPaths)) total += count;
+  }
+  return total;
 }
 
 /**

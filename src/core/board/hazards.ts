@@ -233,6 +233,30 @@ export function pathInvariantHits(paths: readonly string[]): PathHighHitV1[] {
   return pathHits(INVARIANT_SIGNALS, paths).map(hit => ({ signal: hit.id, path: hit.path }));
 }
 
+export const DEFAULT_REVIEW_SCOPE_LINE_LIMIT = 1500;
+
+export type ReviewScopeLineLimitRead =
+  | { readonly status: 'present'; readonly limit: number }
+  | { readonly status: 'invalid'; readonly message: string };
+
+/**
+ * `review.scope_line_limit` of a decoded policy: maximum product-line additions
+ * per single-issue PR before `planReview` flags `scope_growth`. Defaults to 1500 when absent.
+ */
+export function readReviewScopeLineLimit(document: DecodedWorkflowPolicy): ReviewScopeLineLimitRead {
+  let value: unknown;
+  try {
+    value = policyValue(document, 'review.scope_line_limit');
+  } catch (error) {
+    return { status: 'invalid', message: (error as Error).message };
+  }
+  if (value === POLICY_ABSENT) return { status: 'present', limit: DEFAULT_REVIEW_SCOPE_LINE_LIMIT };
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) {
+    return { status: 'invalid', message: 'review.scope_line_limit must be a positive integer' };
+  }
+  return { status: 'present', limit: value };
+}
+
 /**
  * Hits of repository-relative paths that take a second review row: the I1/I2 High-list signals, the path-visible change hazards
  * (`.github/**`, except the `cleared` paths) and the I3 globs (id `i3`).

@@ -662,7 +662,11 @@ host's PR events or check when the worker reports.
 - **Boundary question.** Decide fast. Either amend the issue (edit the body
   and post a `scope change` comment that says what changed and why), or
   open a new issue for the extra work and keep the PR narrow. Never let the
-  worker widen the PR without an issue change.
+  worker widen the PR without an issue change or a logged
+  `Joint decision (orchestrator + advisor)` naming the extra scope on the PR.
+  When a reviewer finding requires changes in an unlisted architecture module or
+  an unlisted high-risk (`I1`/`I2`/`assets/review-high-list.v1.json`) path, open
+  a follow-up issue instead of expanding the PR silently.
 - **Review.** Select the review depth by the diff's risk tier. A Low PR
   that meets the Low accept-seat skip opens ready and gets no Codex, Herdr or
   OAR accept seat (`docs/reference-configs/agentic-development-flow.md`, Review by

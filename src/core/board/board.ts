@@ -82,6 +82,12 @@ export interface BoardPullRequestV1 {
   readonly closes: readonly number[];
   readonly refs: readonly number[];
   readonly files: readonly string[] | null;
+  /** Pull request markdown body projected for open PR review-admission checks. */
+  readonly body?: string;
+  /** Per-file added lines for `files`; null when `files` is null or any entry lacks an addition count. */
+  readonly file_additions?: Readonly<Record<string, number>> | null;
+  /** Source paths of renamed files in the diff when observed. */
+  readonly rename_sources?: readonly string[] | null;
   /** The changed `.github/workflows/` files that the workflow edit allowlist cleared (#3187): no change hazard hit for the tier or R3. */
   readonly cleared_hazard_paths: readonly string[];
   readonly required_check: BoardRequiredCheckV1;
@@ -282,6 +288,10 @@ export interface BoardToolingV1 {
   readonly herdr_app: { readonly status: 'not_pinned' };
 }
 
+export type BoardIssueBodyStateV1 =
+  | { readonly status: 'observed'; readonly body: string; readonly labels?: readonly string[] }
+  | { readonly status: 'unavailable'; readonly reason: string };
+
 export interface BoardV1 {
   readonly protocol: typeof BOARD_PROTOCOL;
   readonly kind: typeof BOARD_KIND;
@@ -306,6 +316,14 @@ export interface BoardV1 {
   readonly autopilot_external_blockers?: readonly BoardExternalBlockerV1[];
   readonly advisor_plan?: BoardAdvisorPlanV1;
   readonly decisions?: readonly DecisionCommentV1[];
+  /** `review.scope_line_limit` on the default branch (default 1500); null when unreadable or invalid. */
+  readonly review_scope_line_limit?: number | null;
+  /** `review.i3_paths` on the default branch; null when unreadable or invalid. */
+  readonly review_i3_paths?: readonly string[] | null;
+  /** Declared `publication.generated_artifacts.paths` globs excluded from product-line counts. */
+  readonly generated_artifact_paths?: readonly string[];
+  /** Closed-issue bodies read on demand for open non-Low PRs without current-head acceptance. */
+  readonly issue_bodies?: Readonly<Record<string, BoardIssueBodyStateV1>>;
 }
 
 export type BoardDailyRunInputV1 =
@@ -338,6 +356,10 @@ export interface BoardInputV1 {
   readonly autopilot_external_blockers?: readonly BoardExternalBlockerV1[];
   /** Complete thread reads when the short window cannot establish a visible merge hold. */
   readonly hold_comments?: ReadonlyMap<number, BoardCommentPageV1>;
+  readonly review_scope_line_limit?: number | null;
+  readonly review_i3_paths?: readonly string[] | null;
+  readonly generated_artifact_paths?: readonly string[];
+  readonly issue_bodies?: Readonly<Record<string, BoardIssueBodyStateV1>>;
 }
 
 /** The `branch`, `where` and `status_msg` checks of the board and the parent list decoders: an absent value is a refusal, and null is the explicit none. The error never repeats a refused message. */
@@ -444,5 +466,9 @@ export function projectBoard(input: BoardInputV1): BoardV1 {
     ...(input.autopilot_external_blockers === undefined ? {} : { autopilot_external_blockers: input.autopilot_external_blockers }),
     ...(advisorPlan === undefined ? {} : { advisor_plan: advisorPlan }),
     ...(decisions.length === 0 ? {} : { decisions }),
+    ...(input.review_scope_line_limit === undefined ? {} : { review_scope_line_limit: input.review_scope_line_limit }),
+    ...(input.review_i3_paths === undefined ? {} : { review_i3_paths: input.review_i3_paths }),
+    ...(input.generated_artifact_paths === undefined || input.generated_artifact_paths.length === 0 ? {} : { generated_artifact_paths: input.generated_artifact_paths }),
+    ...(input.issue_bodies === undefined ? {} : { issue_bodies: input.issue_bodies }),
   });
 }
