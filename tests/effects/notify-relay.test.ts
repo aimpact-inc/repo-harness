@@ -691,11 +691,6 @@ describe('notify relay', () => {
         'Owner inbox: rotate PASSWORD=none#S3cret! and PASSWORD=foo\\ #bar',
         'Use PASSWORD="my secret pass"; TOKEN=\'my #secret pass\'',
         "Escaped PASSWORD='parents\\' house password'",
-        "Suffix PASSWORD='correct horse',shell-suffix-9",
-        'Exprs PASSWORD = "%s" % "correct horse battery staple"',
-        'Ps PASSWORD = "{0}" -f "ps secret pass"',
-        'Py PASSWORD = "" or "py or secret"',
-        'Fmt PASSWORD = "{}".format("fmt secret pass")',
         'Tpl PASSWORD = `tpl #secret pass`',
         'Empty TPL_PASSWORD = ``',
         `DB ${longPgCredUrl} and ${longPgBareUrl} and ${longHostTokenUrl}`,
@@ -729,6 +724,11 @@ describe('notify relay', () => {
         '*My API key:* multiWordKey3',
         'PASSWORD="mlQuote1\nmlQuote2"',
         'password: |-\n  yamlBlockSecret1\n  yamlBlockSecret2\nvisible_after_yaml: ok',
+        "Suffix PASSWORD='correct horse',shell-suffix-9",
+        'Exprs PASSWORD = "%s" % "correct horse battery staple"',
+        'Ps PASSWORD = "{0}" -f "ps secret pass"',
+        'Py PASSWORD = "" or "py or secret"',
+        'Fmt PASSWORD = "{}".format("fmt secret pass")',
         '   Question: password: |-\n  digestBlockSecret1\n  digestBlockSecret2\n   Recommendation: none',
         '   Question: PASSWORD =\n  digestNextSecret3\n  digestNextSecret4\n   Recommendation: none',
         '1. [owner_question] issue #101 (parent #3800)\n   Question: PASSWORD="digestUnclosed1\ndigestUnclosed2\n   Recommendation: none\n2. [owner_question] issue #102 (parent #3800)\n   Question: Choose "A" or "B"',
@@ -850,14 +850,53 @@ describe('notify relay', () => {
         .toBe('PASSWORD=[REDACTED]\n   Recommendation: approve');
       expect(redactSecretAssignments('PASSWORD="first\n  "middle"\n  demo_multi_val"\n   Recommendation: approve', { caseInsensitiveKeys: true, allowQuotedKeys: true, notificationProse: true }))
         .toBe('PASSWORD=[REDACTED]\n   Recommendation: approve');
-      expect(redactSecretAssignments('PASSWORD="first" extra\n  demo_indent_val"\nother: safe', { caseInsensitiveKeys: true, allowQuotedKeys: true, notificationProse: true }))
-        .toBe('PASSWORD=[REDACTED]\nother: safe');
-      expect(redactSecretAssignments('PASSWORD="first" "line1\n  demo_second_val"\nother: safe', { caseInsensitiveKeys: true, allowQuotedKeys: true, notificationProse: true }))
-        .toBe('PASSWORD=[REDACTED]\nother: safe');
+      expect(redactSecretAssignments('PASSWORD="first" extra\n  demo_indent_val"\n   Recommendation: approve', { caseInsensitiveKeys: true, allowQuotedKeys: true, notificationProse: true }))
+        .toBe('PASSWORD=[REDACTED]\n   Recommendation: approve');
+      expect(redactSecretAssignments('PASSWORD="first" "line1\n  demo_second_val"\n   Recommendation: approve', { caseInsensitiveKeys: true, allowQuotedKeys: true, notificationProse: true }))
+        .toBe('PASSWORD=[REDACTED]\n   Recommendation: approve');
+      expect(redactSecretAssignments('   Question: PASSWORD="prod" rotate\ndemo_dedent_secret\n   Recommendation: safe', { caseInsensitiveKeys: true, allowQuotedKeys: true, notificationProse: true }))
+        .toBe('   Question: PASSWORD=[REDACTED]\n   Recommendation: safe');
       expect(redactSecretAssignments('PASSWORD="line1\n  line2"\nother: safe', { caseInsensitiveKeys: true, allowQuotedKeys: true, notificationProse: true }))
         .toBe('PASSWORD=[REDACTED]\nother: safe');
 
-      // End-to-end formatted owner digest through postNotifyEventDetailed for backslash-newline curl and multiline quotes.
+      // Cookie / Set-Cookie headers, curl -b/--cookie flags, and single-quoted multiline curl arguments.
+      const cookieHeaderCmd = 'curl -H "Cookie: session=demo_cookie_val1" https://api.example.com';
+      expect(containsSecret(cookieHeaderCmd)).toBe(true);
+      const redactedCookieCmd = replaceSecrets(cookieHeaderCmd);
+      expect(redactedCookieCmd).toBe('curl -H "Cookie: [REDACTED]" https://api.example.com');
+      expect(hasUnredactedSecret(redactedCookieCmd)).toBe(false);
+      expect(containsSecret('Cookie:  [REDACTED]')).toBe(false);
+      expect(containsSecret('Cookie: ')).toBe(false);
+      expect(replaceSecrets('Cookie: [REDACTED] session=demo_cookie_tail')).toBe('Cookie: [REDACTED]');
+      expect(replaceSecrets('Cookie: [REDACTED]; session=demo_cookie_semi')).toBe('Cookie: [REDACTED]');
+
+      const setCookieLine = 'Set-Cookie: sid=demo_cookie_val2; HttpOnly';
+      expect(containsSecret(setCookieLine)).toBe(true);
+      const redactedSetCookie = replaceSecrets(setCookieLine);
+      expect(redactedSetCookie).toBe('Set-Cookie: [REDACTED]');
+      expect(hasUnredactedSecret(redactedSetCookie)).toBe(false);
+
+      for (const [raw, expected] of [
+        ['curl -b "session=demo_cookie_val3" https://api.example.com', 'curl -b [REDACTED] https://api.example.com'],
+        ['curl -b session=demo_cookie_val4 https://api.example.com', 'curl -b [REDACTED] https://api.example.com'],
+        ['curl --cookie "session=demo_cookie_val5" https://api.example.com', 'curl --cookie [REDACTED] https://api.example.com'],
+        ['curl --cookie=session=demo_cookie_val6 https://api.example.com', 'curl --cookie=[REDACTED] https://api.example.com'],
+        ['curl -b \\\nsession=demo_cookie_val7 https://api.example.com', 'curl -b \\\n[REDACTED] https://api.example.com'],
+        ["curl -u 'alice:\ndemo_sq_secret' https://svc.example/", 'curl -u [REDACTED] https://svc.example/'],
+        ["curl -u 'alice:\n   Recommendation: approve", 'curl -u [REDACTED]\n   Recommendation: approve'],
+      ] as const) {
+        expect(containsSecret(raw)).toBe(true);
+        const redacted = replaceSecrets(raw);
+        expect(redacted).toBe(expected);
+        expect(hasUnredactedSecret(redacted)).toBe(false);
+      }
+      expect(isSecretFieldName('cookie')).toBe(true);
+      expect(isSecretFieldName('session_cookie')).toBe(true);
+      expect(redactSecretAssignments('cookie: sid=demo_cookie_val8\nsession_cookie=demo_cookie_val9\n{"cookie": "sid=demo_cookie_val10"}', { caseInsensitiveKeys: true, allowQuotedKeys: true, notificationProse: true }))
+        .toBe('cookie: [REDACTED]\nsession_cookie=[REDACTED]\n{"cookie": [REDACTED]}');
+
+      // End-to-end formatted owner digest through postNotifyEventDetailed for backslash-newline curl,
+      // dedented early-quote continuation, Cookie/Set-Cookie/curl -b, and single-quoted multiline curl.
       const beforeContDigest = f.calls.length;
       const contDigestText = formatOwnerInboxDigest({
         protocol: OWNER_INBOX_PROTOCOL,
@@ -871,12 +910,32 @@ describe('notify relay', () => {
             target_kind: 'issue',
             target_number: 3819,
             category: 'high_security_uncertain',
-            question: 'Run:\ncurl --user alice:\\\ndemo_cont_secret https://svc.example/\nPASSWORD="\nTOKEN="line1\ndemo_leak6_val"',
-            recommendation: 'approve',
+            question: [
+              'Run:',
+              'curl --user alice:\\\ndemo_cont_secret https://svc.example/',
+              "curl -u 'alice:\ndemo_sq_digest_secret' https://svc.example/",
+              'curl -H "Cookie: session=demo_cookie_digest1" https://api.example.com',
+              'Set-Cookie: sid=demo_cookie_digest2; HttpOnly',
+              'curl -b "session=demo_cookie_digest3" https://api.example.com',
+              'PASSWORD="prod" rotate\ndemo_dedent_digest_val',
+            ].join('\n'),
+            recommendation: 'safe',
             default_action: null,
             deadline: null,
             url: 'https://github.com/aimpact-inc/repo-harness/issues/3819#issuecomment-7001',
             created_at: '2026-12-03T09:00:00.000Z',
+          },
+          {
+            parent: 3800,
+            target_kind: 'issue',
+            target_number: 3820,
+            category: 'high_security_uncertain',
+            question: 'PASSWORD="\nTOKEN="line1\ndemo_leak6_val"',
+            recommendation: 'approve',
+            default_action: null,
+            deadline: null,
+            url: 'https://github.com/aimpact-inc/repo-harness/issues/3820#issuecomment-7002',
+            created_at: '2026-12-03T09:01:00.000Z',
           },
         ],
       })!;
@@ -885,15 +944,29 @@ describe('notify relay', () => {
         kind: 'owner.digest',
         data: {
           slot: '2026-12-03@18:00',
-          item_count: 1,
+          item_count: 2,
+          cookie: 'sid=demo_cookie_struct',
           text: contDigestText,
         },
         text: contDigestText,
       }, send);
       expect(contDigest.status).toBe('sent');
-      const contWire = JSON.stringify(f.calls.slice(beforeContDigest).map(call => call.body));
-      expect(contWire).not.toContain('demo_cont_secret');
-      expect(contWire).not.toContain('demo_leak6_val');
+      const contCalls = f.calls.slice(beforeContDigest);
+      const contWire = JSON.stringify(contCalls.map(call => call.body));
+      for (const leaked of [
+        'demo_cont_secret',
+        'demo_sq_digest_secret',
+        'demo_cookie_digest1',
+        'demo_cookie_digest2',
+        'demo_cookie_digest3',
+        'demo_cookie_struct',
+        'demo_dedent_digest_val',
+        'demo_leak6_val',
+      ]) {
+        expect(contWire).not.toContain(leaked);
+      }
+      expect((contCalls[0]!.body.data as { cookie: string }).cookie).toBe('[REDACTED]');
+      expect(contWire).toContain('Recommendation: safe');
       expect(contWire).toContain('Recommendation: approve');
 
       // Linear-time redaction guard on 64 KiB adversarial runs (no super-linear backtracking in assignment or bare-userinfo patterns).
@@ -921,6 +994,9 @@ describe('notify relay', () => {
           'curl ' + '"a" '.repeat(16384),
           'curl -H "' + 'a'.repeat(65536),
           'curl ' + 'foo:\\"bar '.repeat(6554),
+          "curl -s 'unclosed\n".repeat(4000),
+          'Cookie: [REDACTED]\n'.repeat(3200),
+          'Cookie:' + ' '.repeat(65536),
           '*a '.repeat(20000),
           'https://example.com/?' + 'a_'.repeat(20000),
         ]) {
@@ -963,6 +1039,7 @@ describe('notify relay', () => {
           'PASSWORD=' + 'a\\\n'.repeat(16384),
           'PASSWORD="a" "b\n' + 'visible=ok\n'.repeat(5000),
           'PASSWORD="a" x; '.repeat(4096),
+          'Cookie: [REDACTED] '.repeat(3200),
         ]) {
           const tLarge = performance.now();
           redactSecretAssignments(largeProse, { caseInsensitiveKeys: true, allowQuotedKeys: true, notificationProse: true });
