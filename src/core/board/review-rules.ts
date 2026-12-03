@@ -116,23 +116,25 @@ export function requiredCheck(read: BoardPullRequestReadV1, required: BoardRequi
 
 /**
  * The join of the CI fast checks (`Select test coverage`, `State boundaries`, `Typecheck`, `LedgerEnforcement`) on a PR head.
- * Documentation-only diffs skip `State boundaries` and `Typecheck`, so their `SKIPPED` completion counts as passing there.
+ * Documentation-only diffs (and docs/manifest runs where CI `Select test coverage` succeeded and skipped downstream code checks)
+ * treat `SKIPPED` on `State boundaries` and `Typecheck` as passing.
  */
 export function draftFastCheck(read: BoardPullRequestReadV1): BoardRequiredCheckV1 {
+  const ciReports = (name: string): readonly BoardRollupContextV1[] => contextReports(read, name).filter(
+    report => report.type === 'CheckRun' && (report.workflow === null || (report.workflow.name === 'CI' && report.workflow.event === 'pull_request')),
+  );
   const docOnly = read.files !== null && documentationOnly(read.files);
+  const selectionPassed = ciReports('Select test coverage').some(
+    report => report.type === 'CheckRun' && report.status === 'COMPLETED' && report.completed_at !== null && report.conclusion === 'SUCCESS',
+  );
   const statusOf = (name: string, report: BoardRollupContextV1): 'success' | 'failure' | 'pending' | 'missing' => {
     if (report.type === 'StatusContext') return 'failure';
     if (report.status !== 'COMPLETED' || report.completed_at === null) return 'pending';
     if (report.conclusion === 'SUCCESS') return 'success';
-    if (docOnly && DOC_SKIPPABLE_FAST_CHECKS.has(name) && report.conclusion === 'SKIPPED') return 'success';
+    if ((docOnly || selectionPassed) && DOC_SKIPPABLE_FAST_CHECKS.has(name) && report.conclusion === 'SKIPPED') return 'success';
     return 'failure';
   };
-  const named = DRAFT_FAST_CHECK_NAMES.map(name => ({
-    name,
-    reports: contextReports(read, name).filter(
-      report => report.type === 'CheckRun' && (report.workflow === null || (report.workflow.name === 'CI' && report.workflow.event === 'pull_request')),
-    ),
-  }));
+  const named = DRAFT_FAST_CHECK_NAMES.map(name => ({ name, reports: ciReports(name) }));
   return summarizeContextChecks(named, statusOf);
 }
 

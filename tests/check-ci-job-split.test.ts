@@ -775,12 +775,15 @@ describe('single affected verification and daily fallback', () => {
     expect(workerDoc).toContain('Keep **Low** PRs **ready**');
     expect(workerDoc).toContain('fast test command');
     expect(workerDoc).toContain('stacked consumer PR');
-    expect(acceptorDoc).toContain('reviewed on their **draft** head');
+    expect(workerDoc).toContain('Round 1 returns `FAIL` on a Medium or High draft, push the Round-1 fix once and mark the PR ready');
+    expect(acceptorDoc).toContain('Round 1 on Medium and High PRs runs on their **draft** head');
     expect(acceptorDoc).toContain('`ready_for_review`');
     expect(acceptorDoc).toContain('without resetting the PR to Round 1');
+    expect(acceptorDoc).toContain('When Round 1 returns `FAIL` on a draft PR, mark it ready on the Round-1 fix head so full `Required / CI` runs before Round 2 starts');
     expect(orchestratorDoc).toContain('gh pr ready <pr>');
     expect(orchestratorDoc).toContain('non-stacked, unheld Medium/High draft pull requests');
     expect(orchestratorDoc).toContain('without resetting to Round 1');
+    expect(orchestratorDoc).toContain('If Round 1 returns `FAIL` on a Medium or High draft PR, mark the PR ready (`gh pr ready <pr>`) on the Round-1 fix head so full `Required / CI` runs **before** Round 2 starts');
     expect(orchestratorDoc).toContain('Stacked consumer draft PRs keep their existing draft rule');
   });
 

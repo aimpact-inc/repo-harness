@@ -182,9 +182,9 @@ export function readPrCiRuns(
       || !isValidRunTime(created_at) || !isValidRunTime(run_started_at) || !isValidRunTime(updated_at)) {
       throw new BoardCollectError(`an Actions run of PR #${pr.number} has an invalid field`);
     }
-    if (typeof path === 'string' ? path !== CI_WORKFLOW_PATH : name === 'Test budget') continue;
+    const ci_workflow = typeof path === 'string' ? path === CI_WORKFLOW_PATH : name !== 'Test budget';
     const title = typeof display_title === 'string' ? display_title : null;
-    const ci_kind = (typeof name === 'string' && name.includes('(draft-fast)')) || (title !== null && title.includes('(draft-fast)'))
+    const ci_kind = ci_workflow && ((typeof name === 'string' && name.includes('(draft-fast)')) || (title !== null && title.includes('(draft-fast)')))
       ? 'draft_fast'
       : 'full';
     parsed.push({
@@ -195,7 +195,8 @@ export function readPrCiRuns(
       started_at: run_started_at,
       updated_at,
       completed: status === 'completed',
-      ci_kind,
+      ci_workflow,
+      ...(ci_workflow ? { ci_kind } : {}),
     });
   }
   return parsed;

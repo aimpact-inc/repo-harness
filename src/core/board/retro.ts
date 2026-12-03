@@ -36,6 +36,8 @@ export interface RetroRunV1 {
   /** Observed Actions job count for this workflow run; omitted or null keeps job metrics unavailable (never estimated). */
   readonly job_count?: number | null;
   readonly ci_kind?: RetroCiRunKind;
+  /** True for `.github/workflows/ci.yml` runs (omitted defaults to true); false keeps non-CI workflows in legacy run totals while excluding them from `pr_ci_runs` and `post_review_failure_rate`. */
+  readonly ci_workflow?: boolean;
 }
 
 export interface RetroPullRequestInputV1 {
@@ -158,10 +160,11 @@ export function retroRunKind(run: Pick<RetroRunV1, 'name' | 'ci_kind'>): RetroCi
   return typeof run.name === 'string' && run.name.includes('(draft-fast)') ? 'draft_fast' : 'full';
 }
 
-export function summarizePrCiRuns(pr: number, runs: readonly Pick<RetroRunV1, 'name' | 'ci_kind'>[]): RetroPrCiRunsV1 {
+export function summarizePrCiRuns(pr: number, runs: readonly Pick<RetroRunV1, 'name' | 'ci_kind' | 'ci_workflow'>[]): RetroPrCiRunsV1 {
   let full_ci_runs = 0;
   let draft_fast_runs = 0;
   for (const run of runs) {
+    if (run.ci_workflow === false) continue;
     if (retroRunKind(run) === 'draft_fast') draft_fast_runs += 1;
     else full_ci_runs += 1;
   }
@@ -259,7 +262,8 @@ export function projectBoardRetro(input: RetroInputV1): BoardRetroV1 {
   const postReviewRuns = reviewed.flatMap(entry => (entry.first_pass_ms === null
     ? []
     : entry.pr.runs.filter(run =>
-      retroRunKind(run) === 'full'
+      run.ci_workflow !== false
+      && retroRunKind(run) === 'full'
       && run.completed
       && run.conclusion !== 'cancelled'
       && ms(run.created_at) >= entry.first_pass_ms!,

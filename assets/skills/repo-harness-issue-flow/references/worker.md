@@ -201,9 +201,12 @@ recorded at write time does.
   consumer PR (or any PR with an unmerged dependency) draft until its producer
   merges (`board.md`, Topology).
 - Commit, push the branch and open the PR yourself as soon as your fast checks
-  pass (§5). Do not call `gh pr ready` on a Medium/High draft PR before review:
-  the coordinator marks the PR ready after the last review round passes so full
-  `Required / CI` runs once on that reviewed head (`orchestrator.md` §8). (`pi`
+  pass (§5). Do not call `gh pr ready` before Round 1 review: Round 1 reviews
+  the draft head once fast checks pass. If Round 1 returns `PASS`, the
+  coordinator marks the PR ready (`gh pr ready <pr>`) so full `Required / CI`
+  runs once on that reviewed head (`orchestrator.md` §8); if Round 1 returns
+  `FAIL`, mark the PR ready on the Round-1 fix head (unless waiting on an
+  unmerged stacked producer) so full `Required / CI` runs before Round 2 starts. (`pi`
   workers on `magpie/codex/*` commit and push directly too.) A native
   `codex` worker in a linked contract worktree does not push: the coordinator
   pushes for it (`board.md`, One pusher per PR).
@@ -242,11 +245,15 @@ You are the head owner. Only you push to this branch.
   starts no CI run. A late retarget leaves the head with no run at all.
 
 - **CI red.** Read the failing job log. Fix the cause, not the symptom. On a
-  draft PR, run the packet's fast test command again before pushing the fix so
-  draft fast checks turn green before review. When full `Required / CI` fails
-  after the coordinator marks the PR ready, push the fix onto the ready branch
-  once; existing R2/delta-check rules apply (`acceptor.md` §2.2) without
-  resetting to Round 1.
+  draft PR before Round 1 `FAIL`, run the packet's fast test command again
+  before pushing so draft fast checks turn green before review. When Round 1
+  returns `FAIL` on a Medium or High draft, push the Round-1 fix once and mark
+  the PR ready (`gh pr ready <pr>`, unless waiting on an unmerged stacked
+  producer) so full `Required / CI` runs before Round 2 starts and Round 2
+  covers any affected-test issues alongside the R1 fixes inside the 2-round
+  cap. When full `Required / CI` fails after Round 1 `PASS` promoted the PR
+  ready, push the fix onto the ready branch once; existing R2/delta-check rules
+  apply (`acceptor.md` §2.2) without resetting to Round 1.
   Rerun a job once only for a failure that the log shows is unrelated to
   your diff (a network timeout, a runner fault), and say so on the board.
   After three failed fix rounds, post `Status: blocked` with the evidence

@@ -1261,14 +1261,14 @@ test('non-stacked unheld Medium/High draft PRs start review only when fast check
   } as unknown as BoardV1;
   expect(planReview({ board: heldItemBoard, comments: new Map([[9, page()]]), gatekeeper: GATEKEEPER, reviewer: DEFAULT_SEATS_CONFIG.reviewer })[0]).toMatchObject({ action: 'skip', reason: 'merge_hold' });
 
-  // draftFastCheck requires all 4 fast checks on code PRs, and treats SKIPPED State boundaries/Typecheck as passing only on docs-only PRs.
-  const rollupCheck = (name: string, conclusion: string, workflowName = 'CI') => ({
+  // draftFastCheck requires all 4 fast checks on code PRs, and accepts SKIPPED State boundaries/Typecheck when documentationOnly or CI Select test coverage passed.
+  const rollupCheck = (name: string, conclusion: string | null, workflowName = 'CI', status: 'COMPLETED' | 'IN_PROGRESS' = 'COMPLETED') => ({
     type: 'CheckRun' as const,
     name,
-    status: 'COMPLETED',
+    status,
     conclusion,
     started_at: '2026-12-03T00:00:00Z',
-    completed_at: '2026-12-03T00:01:00Z',
+    completed_at: status === 'COMPLETED' ? '2026-12-03T00:01:00Z' : null,
     details_url: null,
     workflow: { name: workflowName, event: 'pull_request' },
   });
@@ -1277,7 +1277,7 @@ test('non-stacked unheld Medium/High draft PRs start review only when fast check
     head_committed_at: '2026-12-03T00:00:00Z', merged_at: null, body: 'Closes #10', changed_lines: 10,
     files: ['src/a.ts'], comments: page(),
   } as unknown as BoardPullRequestReadV1;
-  const readWithRollup = (files: readonly string[], rollup: readonly ReturnType<typeof rollupCheck>[]) => ({
+  const readWithRollup = (files: readonly string[] | null, rollup: readonly ReturnType<typeof rollupCheck>[]) => ({
     ...baseRead,
     files,
     readiness_inputs: { rollup },
@@ -1289,16 +1289,33 @@ test('non-stacked unheld Medium/High draft PRs start review only when fast check
     rollupCheck('LedgerEnforcement', 'SUCCESS'),
     rollupCheck('Required / CI', 'FAILURE'),
   ])).status).toBe('success');
-  expect(draftFastCheck(readWithRollup(['src/a.ts'], [
+  // Architecture manifest/diagram diffs and null/truncated file lists pass when CI Select test coverage succeeded and downstream doc-skippable checks were SKIPPED.
+  const skippedWithSelectionPass = [
     rollupCheck('Select test coverage', 'SUCCESS'),
+    rollupCheck('State boundaries', 'SKIPPED'),
+    rollupCheck('Typecheck', 'SKIPPED'),
+    rollupCheck('LedgerEnforcement', 'SUCCESS'),
+  ];
+  const manifestFast = draftFastCheck(readWithRollup(
+    ['docs/architecture/.projection-manifest.json', 'docs/architecture/diagrams/runtime-topology.mmd'],
+    skippedWithSelectionPass,
+  ));
+  expect(manifestFast.status).toBe('success');
+  expect(reviewGateSkip(board([pr(10, { is_draft: true, required_check: redRequired, draft_fast_check: manifestFast })]), pr(10, { is_draft: true, required_check: redRequired, draft_fast_check: manifestFast }))).toBeNull();
+  expect(draftFastCheck(readWithRollup(null, skippedWithSelectionPass)).status).toBe('success');
+  expect(draftFastCheck(readWithRollup(['docs/guide.md'], skippedWithSelectionPass)).status).toBe('success');
+
+  // Negative: SKIPPED State boundaries/Typecheck must still fail/block when Select test coverage did not pass.
+  expect(draftFastCheck(readWithRollup(['src/a.ts'], [
+    rollupCheck('Select test coverage', 'FAILURE'),
     rollupCheck('State boundaries', 'SKIPPED'),
     rollupCheck('Typecheck', 'SKIPPED'),
     rollupCheck('LedgerEnforcement', 'SUCCESS'),
   ])).status).toBe('failure');
-  expect(draftFastCheck(readWithRollup(['docs/guide.md'], [
-    rollupCheck('Select test coverage', 'SUCCESS'),
+  expect(draftFastCheck(readWithRollup(['src/a.ts'], [
+    rollupCheck('Select test coverage', null, 'CI', 'IN_PROGRESS'),
     rollupCheck('State boundaries', 'SKIPPED'),
     rollupCheck('Typecheck', 'SKIPPED'),
     rollupCheck('LedgerEnforcement', 'SUCCESS'),
-  ])).status).toBe('success');
+  ])).status).toBe('pending');
 });

@@ -5491,12 +5491,12 @@ else process.exit(2);
       .toEqual([2, 1, 2, 1, [], { median_ms: null, n: 0 }]);
   });
 
-  test('reports full CI runs separately from draft fast runs per merged PR, post-review failure rate, and excludes test-budget runs (#3825)', () => {
+  test('reports full CI runs separately from draft fast runs per merged PR, post-review failure rate, and excludes test-budget runs from pr_ci_runs while keeping legacy run totals (#3825)', () => {
     const customRuns = [
       { ...run_(31, 'failure', '2026-11-02T19:45:00Z', '2026-11-02T19:48:00Z'), name: 'CI (draft-fast)', display_title: 'CI (draft-fast)', path: '.github/workflows/ci.yml' },
       { ...run_(32, 'failure', '2026-11-02T20:00:00Z', '2026-11-02T20:03:00Z'), name: 'CI (draft-fast)', display_title: 'CI (draft-fast)', path: '.github/workflows/ci.yml' },
       { ...run_(33, 'success', '2026-11-02T21:15:00Z', '2026-11-02T21:40:00Z'), name: 'CI (full)', display_title: 'CI (full)', path: '.github/workflows/ci.yml' },
-      { ...run_(34, 'success', '2026-11-02T21:16:00Z', '2026-11-02T21:18:00Z'), name: 'Test budget', display_title: 'PR title', path: '.github/workflows/test-budget.yml' },
+      { ...run_(34, 'failure', '2026-11-02T21:16:00Z', '2026-11-02T21:18:00Z'), name: 'Test budget', display_title: 'PR title', path: '.github/workflows/test-budget.yml' },
     ];
     const passRecord = comment(
       'repo-harness acceptance record\nSeat: gatekeeper\n\n| Round | Role | Subject | Verdict |\n|---|---|---|---|\n| 2 | gatekeeper | e15f6930741fc71954090b9e44ec0924c1c6fdde | PASS |',
@@ -5511,23 +5511,26 @@ else process.exit(2);
     const document = JSON.parse(result.stdout);
     expect(document).toMatchObject({
       merged_prs: 1,
-      ci_runs_per_pr: 3,
+      ci_runs_per_pr: 4,
       full_ci_runs_per_pr: 1,
       draft_fast_runs_per_pr: 2,
       post_review_failure_rate: 0,
       pr_ci_runs: [{ pr: 1494, full_ci_runs: 1, draft_fast_runs: 2 }],
+      top_failing_checks: expect.arrayContaining([{ name: 'Test budget', failures: 1, run_ids: [34] }]),
     });
 
-    // Post-review failure rate counts completed non-cancelled full CI runs after the first PASS record (ignoring cancelled and draft-fast runs): 1/2 = 0.5.
+    // Post-review failure rate counts completed non-cancelled full CI runs after the first PASS record (ignoring cancelled, draft-fast, and non-CI runs): 1/2 = 0.5.
     const withPostReviewFail = retro(['--parent', '1474', '--json'], EVENTS, 0, [
       ...customRuns.slice(0, 2),
       { ...run_(35, 'failure', '2026-11-02T21:12:00Z', '2026-11-02T21:13:00Z'), name: 'CI (full)', display_title: 'CI (full)', path: '.github/workflows/ci.yml' },
       { ...run_(36, 'cancelled', '2026-11-02T21:14:00Z', '2026-11-02T21:14:30Z'), name: 'CI (full)', display_title: 'CI (full)', path: '.github/workflows/ci.yml' },
       { ...run_(37, 'failure', '2026-11-02T21:14:30Z', '2026-11-02T21:14:45Z'), name: 'CI (draft-fast)', display_title: 'CI (draft-fast)', path: '.github/workflows/ci.yml' },
       customRuns[2]!,
+      customRuns[3]!,
     ], [passRecord]);
     expect(withPostReviewFail.result.status).toBe(0);
     expect(JSON.parse(withPostReviewFail.result.stdout)).toMatchObject({
+      ci_runs_per_pr: 7,
       full_ci_runs_per_pr: 3,
       draft_fast_runs_per_pr: 3,
       post_review_failure_rate: 0.5,

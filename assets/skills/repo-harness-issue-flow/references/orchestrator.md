@@ -604,17 +604,21 @@ host's PR events or check when the worker reports.
 - **Draft PR and `ready_for_review` handoff.** Low PRs open ready as today and
   run full `Required / CI` directly. Unblocked Medium/High PRs open as draft
   with only fast CI checks (`Select test coverage`, `State boundaries`,
-  `Typecheck`, `LedgerEnforcement`); acceptors review on that draft head once
-  fast checks pass (`rh board review`). After the last required review round
-  passes on the draft head (with zero unresolved human threads blocking), mark
-  the PR ready with `gh pr ready <pr>` (`ready_for_review`) so full
-  `Required / CI` runs once on that same reviewed head. If full `Required / CI`
-  fails on that reviewed head (`CI red`), dispatch the fix to the worker and
-  run existing Round 2 / delta-check rules (`acceptor.md` §2.2) on the fix head
-  without resetting to Round 1. Stacked consumer draft PRs keep their existing
-  draft rule until their producer merges (wait for producer merge and base
-  retarget to `main` before review or `gh pr ready`). Act on the worker's
-  `ready for review` notice (§8.1).
+  `Typecheck`, `LedgerEnforcement`); acceptors run Round 1 on that draft head
+  once fast checks pass (`rh board review`). If Round 1 returns `PASS` on the
+  draft head (with zero unresolved human threads blocking), mark the PR ready
+  with `gh pr ready <pr>` (`ready_for_review`) on that same head so full
+  `Required / CI` runs once after review; if that full run later fails
+  (`CI red`), dispatch the fix and run Round 2 / delta-check rules
+  (`acceptor.md` §2.2) on the fix head without resetting to Round 1. If Round 1
+  returns `FAIL` on a Medium or High draft PR, mark the PR ready
+  (`gh pr ready <pr>`) on the Round-1 fix head so full `Required / CI` runs
+  **before** Round 2 starts (covering any full-CI affected-test issues alongside
+  Round 1 fixes inside the 2-round cap without spending Round 2 on a draft).
+  Stacked consumer draft PRs keep their existing draft rule until their
+  producer merges (wait for producer merge and base retarget to `main` before
+  review or `gh pr ready`). Act on the worker's `ready for review` notice
+  (§8.1).
 - **Frontier.** Work on the lowest unmerged PR in the plan block's merge
   order first. Do not spend fix or review rounds on a PR above a red PR in the
   same chain.
@@ -938,7 +942,7 @@ conflict with main needs a merge of main; the head owner makes it.
 
 A PR is eligible when all of these are true:
 
-- It is open and not draft (for Medium/High PRs, mark ready with `gh pr ready <p>` after the last review round passes on the draft head so full `Required / CI` runs once on that same reviewed head).
+- It is open and not draft (for Medium/High PRs, mark ready with `gh pr ready <p>` on Round 1 `PASS` or on the Round-1 `FAIL` fix head before Round 2 starts so full `Required / CI` runs on that head).
 - Its required checks are SUCCESS on its own head.
 - Its tier review passed on a subject SHA. A review that returns `PASS`
   with a P2 needs no fix round: the P2 stays in the review record. A Low PR needs no review, but
