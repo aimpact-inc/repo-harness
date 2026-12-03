@@ -120,9 +120,24 @@ export function validateBoardItems(items: readonly BoardItemV1[]): void {
   }
 }
 
+const CONTEXT_STATUSES: ReadonlySet<unknown> = new Set(['success', 'failure', 'pending', 'missing']);
+
+function isRequiredCheckValue(value: unknown): boolean {
+  if (!isBoardRecord(value)) return false;
+  if (value.status === 'unavailable') return typeof value.reason === 'string';
+  if (!Array.isArray(value.contexts) || !value.contexts.every(context => isBoardRecord(context) && typeof context.name === 'string' && CONTEXT_STATUSES.has(context.status))) {
+    return false;
+  }
+  if (value.status === 'pending' || value.status === 'missing') return true;
+  return (value.status === 'success' || value.status === 'failure') && isTime(value.completed_at);
+}
+
 export function validateBoardPullRequests(pullRequests: readonly BoardPullRequestV1[], autopilotEnabled: boolean): void {
   for (const pr of pullRequests) {
     if (!isOpenQuestions(pr.open_questions)) throw new Error(`invalid board open_questions on PR #${pr.number}`);
+    if (pr.draft_fast_check !== undefined && !isRequiredCheckValue(pr.draft_fast_check)) {
+      throw new Error(`invalid board draft_fast_check on PR #${pr.number}`);
+    }
     const merge: unknown = pr.autopilot_merge;
     if (autopilotEnabled && pr.state === 'open' && !(isBoardRecord(merge) && typeof merge.rollback === 'boolean'
       && (merge.required_park === null || isMergePark(merge.required_park)))) throw new Error(`invalid board autopilot_merge on PR #${pr.number}`);

@@ -171,11 +171,14 @@ judgment. The PR then contains a decision that nobody approved.
 ## 5. Verify
 
 Run the commands that the issue's acceptance section names, once, on the
-code that you will push. Typically this is the typecheck plus the affected
-tests. Record the commit SHA, the commands, the pass counts and the
-platform. When an issue names no command, use the repository's documented
-typecheck and the affected test files, and say so. This record and CI on
-the head are the review evidence. Reviewers read them and do not rerun a
+code that you will push. Before each push on a **Medium** or **High** PR, also
+run the packet's fast test command (`Test:`): draft pushes run only fast CI
+checks (`Select test coverage`, `State boundaries`, `Typecheck`,
+`LedgerEnforcement`), so local fast tests provide the behavioral check until full
+`Required / CI` runs after review. Record the commit SHA, the commands, the pass
+counts and the platform. When an issue names no command, use the repository's
+documented typecheck and the affected test files, and say so. This record and
+CI on the head are the review evidence. Reviewers read them and do not rerun a
 passing check (`acceptor.md` §2.1).
 
 A High-tier change that can delete or overwrite a user file (I2) needs one
@@ -192,15 +195,22 @@ recorded at write time does.
 - Body: use the PR template. One `Closes #<issue>` line for each bundle
   issue that this PR finishes. Otherwise use `Refs #<issue>`. A PR stacked on a producer PR has
   the producer's branch as its base.
-- Open as draft while a dependency is unmerged, otherwise ready.
-- Commit, push the branch and open the PR yourself as soon as your checks
-  pass (§5). Do not wait for a push or PR go from the coordinator. (`pi`
+- Open **Medium** and **High** PRs as **draft** (`gh pr create --draft`). Keep
+  **Low** PRs **ready** as before (unless a dependency is unmerged), so Low PRs
+  run full `Required / CI` once without waiting on draft review. Keep a stacked
+  consumer PR (or any PR with an unmerged dependency) draft until its producer
+  merges (`board.md`, Topology).
+- Commit, push the branch and open the PR yourself as soon as your fast checks
+  pass (§5). Do not call `gh pr ready` on a Medium/High draft PR before review:
+  the coordinator marks the PR ready after the last review round passes so full
+  `Required / CI` runs once on that reviewed head (`orchestrator.md` §8). (`pi`
   workers on `magpie/codex/*` commit and push directly too.) A native
   `codex` worker in a linked contract worktree does not push: the coordinator
   pushes for it (`board.md`, One pusher per PR).
 - Post `issue claim status` with `Status: ready for review; claim remains
-  active`, the PR URL, the head SHA and the CI state, in the shape of
-  `templates.md` § issue claim status: not wrapped in a fence, header first.
+  active`, the PR URL, the head SHA and the fast-check / verification state, in
+  the shape of `templates.md` § issue claim status: not wrapped in a fence,
+  header first.
 
 Add the optional `## Rule opportunity` section (`templates.md`) when CI or
 a review corrected the work, when you copied an old path, or when one
@@ -231,7 +241,12 @@ You are the head owner. Only you push to this branch.
   retarget is an `edited` event, and a push to a PR whose base conflicts
   starts no CI run. A late retarget leaves the head with no run at all.
 
-- **CI red.** Read the failing job log. Fix the cause, not the symptom.
+- **CI red.** Read the failing job log. Fix the cause, not the symptom. On a
+  draft PR, run the packet's fast test command again before pushing the fix so
+  draft fast checks turn green before review. When full `Required / CI` fails
+  after the coordinator marks the PR ready, push the fix onto the ready branch
+  once; existing R2/delta-check rules apply (`acceptor.md` §2.2) without
+  resetting to Round 1.
   Rerun a job once only for a failure that the log shows is unrelated to
   your diff (a network timeout, a runner fault), and say so on the board.
   After three failed fix rounds, post `Status: blocked` with the evidence

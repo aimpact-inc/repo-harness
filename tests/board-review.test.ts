@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { extractOpenReviewPublishThreads, parseReviewPacket, planReview, reviewPacket, type ReviewDecisionV1, type ReviewOpenThreadsStateV1, type ReviewSeat } from '../src/core/board/review';
+import { extractOpenReviewPublishThreads, parseReviewPacket, planReview, reviewGateSkip, reviewPacket, type ReviewDecisionV1, type ReviewOpenThreadsStateV1, type ReviewSeat } from '../src/core/board/review';
 import { executeReview, matchingWorkerTerminals, OPEN_REVIEW_THREADS_PAGE_CAP, readOpenReviewThreads, withReviewLock, type ReviewPorts } from '../src/effects/board/review';
 import { AGY_REVIEW_LAUNCH_ENV, AGY_REVIEW_LAUNCH_LINE, AGY_REVIEW_PROMPT_OPTION } from '../src/effects/board/agy-review-session';
 import { effectiveGatekeeper, reviewSeatRoute, seatAccountQuotas } from '../src/core/board/seat-routing';
@@ -14,7 +14,7 @@ import { parseAcceptanceRecord, renderAcceptanceDispositionComment } from '../sr
 import { labeledSeatArgv, SeatProviderUnavailableError } from '../src/cli/commands/seats';
 import type { SeatRouteV1 } from '../src/core/board/seat-routing';
 import { DEFAULT_SEATS_CONFIG, type SeatConfigV1, type SeatId } from '../src/core/board/seats-settings';
-import { acceptance, gatekeeperReview, mediumCarriedPasses, reviewRule, secondReview } from '../src/core/board/review-rules';
+import { acceptance, draftFastCheck, gatekeeperReview, mediumCarriedPasses, reviewRule, secondReview } from '../src/core/board/review-rules';
 import { renderAcceptanceClaim, renderAcceptanceRecord, type ReviewPublishReceipt } from '../src/core/review/review-publish';
 
 const SHA = 'a'.repeat(40);
@@ -25,7 +25,7 @@ const pr = (number: number, extra: Partial<BoardPullRequestV1> = {}): BoardPullR
   tier: 'high', second_review: 'not_required', gatekeeper_review: 'none', writer_models: [], writer_family: null, merge_hold: { status: 'none' }, review_fail: null, review_records: { status: 'observed', gatekeeper: null, reviewer: null, head: { gatekeeper: false, reviewer: false } }, open_questions: { status: 'observed', questions: [] }, ...extra,
 });
 const board = (prs: BoardPullRequestV1[], holds: { issue: number; reason: string }[] = []): BoardV1 =>
-  ({ pull_requests: prs, parent: { number: 1 }, plan: { status: 'observed', block: { holds } } }) as unknown as BoardV1;
+  ({ default_branch: 'main', items: [], merge_hold: { status: 'none' }, pull_requests: prs, parent: { number: 1 }, plan: { status: 'observed', block: { holds } } }) as unknown as BoardV1;
 const comment = (body: string, url = 'https://example.test/c'): BoardCommentV1 => ({ url, created_at: '2026-11-09T10:00:00Z', author_association: 'OWNER', body });
 const marker = (head: string, url = 'https://example.test/m1', seat = 'gatekeeper') => comment(`repo-harness review start\nSubject: ${head}\nSeat: ${seat}`, url);
 function releasedStarts(head: string, seat: ReviewSeat, count: number): BoardCommentV1[] {
@@ -93,7 +93,7 @@ test('a pull request that links a plan-held issue is skipped; the others still s
 });
 
 test('an absent plan skips every pull request of a parent with more than two children and none of a smaller parent', () => {
-  const unplanned = (children: number) => ({ ...board([pr(1), pr(2)]), items: Array.from({ length: children }, (_, at) => ({ number: 10 + at })), plan: { status: 'absent', truncated: false } }) as unknown as BoardV1;
+  const unplanned = (children: number) => ({ ...board([pr(1), pr(2)]), items: Array.from({ length: children }, (_, at) => ({ number: 10 + at, merge_hold: { status: 'none' } })), plan: { status: 'absent', truncated: false } }) as unknown as BoardV1;
   const comments = new Map([[1, page()], [2, page()]]);
   expect(label(planReview({ board: unplanned(3), comments, gatekeeper: GATEKEEPER }))).toEqual(['1:plan_unavailable', '2:plan_unavailable']);
   expect(planReview({ board: unplanned(3), comments, gatekeeper: GATEKEEPER })[0])
@@ -1230,4 +1230,75 @@ test('readOpenReviewThreads paginates GraphQL reviewThreads and fails closed as 
     status: 'unavailable',
     reason: `PR #99 has more than ${OPEN_REVIEW_THREADS_PAGE_CAP} pages of review threads`,
   });
+});
+
+test('non-stacked unheld Medium/High draft PRs start review only when fast checks pass on the head (#3825)', () => {
+  const fastSuccess = { status: 'success', completed_at: '2026-12-03T00:00:00Z', contexts: [] } as const;
+  const fastFail = { status: 'failure', completed_at: '2026-12-03T00:00:00Z', contexts: [{ name: 'Typecheck', status: 'failure' }] } as const;
+  const fastPending = { status: 'pending', contexts: [{ name: 'Typecheck', status: 'pending' }] } as const;
+  const redRequired = { status: 'failure', completed_at: '2026-12-03T00:00:00Z', contexts: [{ name: 'Required / CI', status: 'failure' }] } as const;
+
+  const decisions = plan([
+    pr(1, { is_draft: true, required_check: redRequired, draft_fast_check: fastSuccess, tier: 'high', writer_family: 'anthropic' }),
+    pr(2, { is_draft: true, required_check: redRequired, draft_fast_check: fastSuccess, tier: 'medium', writer_family: 'anthropic' }),
+    pr(3, { is_draft: true, required_check: redRequired, draft_fast_check: fastFail }),
+    pr(4, { is_draft: true, required_check: redRequired, draft_fast_check: fastPending }),
+    pr(5, { is_draft: true, required_check: redRequired }),
+    pr(6, { is_draft: true, base_ref: 'feat/producer', required_check: redRequired, draft_fast_check: fastSuccess }),
+    pr(7, { is_draft: true, required_check: redRequired, draft_fast_check: fastSuccess, merge_hold: { status: 'held', holds: [{ comment_url: 'https://example.test/h', issues: null }] } }),
+    pr(8, { is_draft: true, required_check: redRequired, draft_fast_check: fastSuccess, tier: 'low' }),
+  ]);
+  expect(label(decisions)).toEqual([
+    '1:start', '2:start', '3:ci_not_green', '4:ci_not_green', '5:draft', '6:draft', '7:merge_hold', '8:accepted',
+  ]);
+  expect(reviewGateSkip(board([decisions[0] as never]), pr(1, { is_draft: true, required_check: redRequired, draft_fast_check: fastSuccess }))).toBeNull();
+  expect(reviewGateSkip(board([pr(6, { is_draft: true, base_ref: 'feat/producer', required_check: redRequired, draft_fast_check: fastSuccess })]), pr(6, { is_draft: true, base_ref: 'feat/producer', required_check: redRequired, draft_fast_check: fastSuccess }))?.reason).toBe('draft');
+
+  // Linked item merge hold blocks draft review even when fast checks passed.
+  const heldItemBoard = {
+    ...board([pr(9, { is_draft: true, closes: [90], required_check: redRequired, draft_fast_check: fastSuccess })]),
+    items: [{ number: 90, merge_hold: { status: 'held', holds: [{ comment_url: 'https://example.test/ih', issues: null }] } }],
+  } as unknown as BoardV1;
+  expect(planReview({ board: heldItemBoard, comments: new Map([[9, page()]]), gatekeeper: GATEKEEPER, reviewer: DEFAULT_SEATS_CONFIG.reviewer })[0]).toMatchObject({ action: 'skip', reason: 'merge_hold' });
+
+  // draftFastCheck requires all 4 fast checks on code PRs, and treats SKIPPED State boundaries/Typecheck as passing only on docs-only PRs.
+  const rollupCheck = (name: string, conclusion: string, workflowName = 'CI') => ({
+    type: 'CheckRun' as const,
+    name,
+    status: 'COMPLETED',
+    conclusion,
+    started_at: '2026-12-03T00:00:00Z',
+    completed_at: '2026-12-03T00:01:00Z',
+    details_url: null,
+    workflow: { name: workflowName, event: 'pull_request' },
+  });
+  const baseRead = {
+    number: 10, url: '', state: 'open', is_draft: true, base_ref: 'main', base_sha: SHA, head_ref: 'feat/10', head_sha: SHA,
+    head_committed_at: '2026-12-03T00:00:00Z', merged_at: null, body: 'Closes #10', changed_lines: 10,
+    files: ['src/a.ts'], comments: page(),
+  } as unknown as BoardPullRequestReadV1;
+  const readWithRollup = (files: readonly string[], rollup: readonly ReturnType<typeof rollupCheck>[]) => ({
+    ...baseRead,
+    files,
+    readiness_inputs: { rollup },
+  }) as unknown as BoardPullRequestReadV1;
+  expect(draftFastCheck(readWithRollup(['src/a.ts'], [
+    rollupCheck('Select test coverage', 'SUCCESS'),
+    rollupCheck('State boundaries', 'SUCCESS'),
+    rollupCheck('Typecheck', 'SUCCESS'),
+    rollupCheck('LedgerEnforcement', 'SUCCESS'),
+    rollupCheck('Required / CI', 'FAILURE'),
+  ])).status).toBe('success');
+  expect(draftFastCheck(readWithRollup(['src/a.ts'], [
+    rollupCheck('Select test coverage', 'SUCCESS'),
+    rollupCheck('State boundaries', 'SKIPPED'),
+    rollupCheck('Typecheck', 'SKIPPED'),
+    rollupCheck('LedgerEnforcement', 'SUCCESS'),
+  ])).status).toBe('failure');
+  expect(draftFastCheck(readWithRollup(['docs/guide.md'], [
+    rollupCheck('Select test coverage', 'SUCCESS'),
+    rollupCheck('State boundaries', 'SKIPPED'),
+    rollupCheck('Typecheck', 'SKIPPED'),
+    rollupCheck('LedgerEnforcement', 'SUCCESS'),
+  ])).status).toBe('success');
 });

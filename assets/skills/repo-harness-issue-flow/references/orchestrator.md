@@ -520,7 +520,7 @@ route line names the fallback seat, and `rh seats launch gatekeeper
 Never start a seat with an argv that `rh seats argv` did not print, and
 never outside a Herdr.app tab.
 `rh board dispatch --parent <n> --space <id>` applies this step to every ready issue of the plan: it reads the `route:<class>` label of each issue (and `touches:credentials`), starts the worktree, posts the claim and opens the worker tab. `--dry-run` prints the decisions only. An issue without one `route:<class>` label is reported and not dispatched.
-`rh board review --parent <n> --space <id>` starts the `gatekeeper` (`Sol`) and/or `reviewer` (`Opus`) seats for ready, green pull requests. For a High PR with no start marker for its head, `gatekeeper` and `reviewer` start in parallel on the same head; each carries its own `Seat: gatekeeper | reviewer` marker, so one missed seat retries without restarting the other. In round 2, only the seat that raised a blocking finding restarts (and the passing seat runs a delta check only when the fix leaves the failing reviewer's files; `acceptor.md` §2.2). A Medium PR prefers `gatekeeper` (`Sol`) whenever `gatekeeperFamily !== writer_family` (covering `Opus`, `Neon`, and Flash writers) and selects `reviewer` (`Opus`) when `writer_family === 'openai'` (or when `gatekeeper` cannot launch and `reviewer` differs from `writer_family`). An unknown writer family (no claim `Model:` line, an unmatched model, or linked issues that disagree) skips as `writer_family_unknown`; start one different-family reviewer seat by hand and record its `Model relation:`. `--pr <n>` reviews that pull request only. A pull request that links a plan-held issue skips as `plan_hold`. `--dry-run` prints the decisions only.
+`rh board review --parent <n> --space <id>` starts the `gatekeeper` (`Sol`) and/or `reviewer` (`Opus`) seats for ready pull requests with green `Required / CI` and for non-stacked, unheld Medium/High draft pull requests whose current head passes fast CI checks (`Select test coverage`, `State boundaries`, `Typecheck`, `LedgerEnforcement`). Stacked consumer draft PRs stay skipped as `draft` until their producer merges. For a High PR with no start marker for its head, `gatekeeper` and `reviewer` start in parallel on the same head; each carries its own `Seat: gatekeeper | reviewer` marker, so one missed seat retries without restarting the other. In round 2, only the seat that raised a blocking finding restarts (and the passing seat runs a delta check only when the fix leaves the failing reviewer's files; `acceptor.md` §2.2). A Medium PR prefers `gatekeeper` (`Sol`) whenever `gatekeeperFamily !== writer_family` (covering `Opus`, `Neon`, and Flash writers) and selects `reviewer` (`Opus`) when `writer_family === 'openai'` (or when `gatekeeper` cannot launch and `reviewer` differs from `writer_family`). An unknown writer family (no claim `Model:` line, an unmatched model, or linked issues that disagree) skips as `writer_family_unknown`; start one different-family reviewer seat by hand and record its `Model relation:`. `--pr <n>` reviews that pull request only. A pull request that links a plan-held issue skips as `plan_hold`. `--dry-run` prints the decisions only.
 Apply the `explorer` line through the sub-agent call when Claude is reserved (`routing.low_quota_explorer`, default `haiku` high).
 
 Claude saving mode applies when weekly remaining quota is below
@@ -601,9 +601,20 @@ host's PR events or check when the worker reports.
   decisions, the merge, and the review start with `rh board
   review`. A worker reports to you only `DONE <PR> <head>` or
   `BLOCKED <one question>`.
-- **Draft PR.** A writer keeps its PR draft until its verification
-  evidence exists. Do not follow CI on a draft push by push. Act on the
-  worker's `ready for review` notice (§8.1).
+- **Draft PR and `ready_for_review` handoff.** Low PRs open ready as today and
+  run full `Required / CI` directly. Unblocked Medium/High PRs open as draft
+  with only fast CI checks (`Select test coverage`, `State boundaries`,
+  `Typecheck`, `LedgerEnforcement`); acceptors review on that draft head once
+  fast checks pass (`rh board review`). After the last required review round
+  passes on the draft head (with zero unresolved human threads blocking), mark
+  the PR ready with `gh pr ready <pr>` (`ready_for_review`) so full
+  `Required / CI` runs once on that same reviewed head. If full `Required / CI`
+  fails on that reviewed head (`CI red`), dispatch the fix to the worker and
+  run existing Round 2 / delta-check rules (`acceptor.md` §2.2) on the fix head
+  without resetting to Round 1. Stacked consumer draft PRs keep their existing
+  draft rule until their producer merges (wait for producer merge and base
+  retarget to `main` before review or `gh pr ready`). Act on the worker's
+  `ready for review` notice (§8.1).
 - **Frontier.** Work on the lowest unmerged PR in the plan block's merge
   order first. Do not spend fix or review rounds on a PR above a red PR in the
   same chain.
@@ -643,9 +654,11 @@ host's PR events or check when the worker reports.
   open a new issue for the extra work and keep the PR narrow. Never let the
   worker widen the PR without an issue change.
 - **Review.** Select the review depth by the diff's risk tier. A Low PR
-  that meets the Low accept-seat skip gets no Codex, Herdr or OAR accept
-  seat (`docs/reference-configs/agentic-development-flow.md`, Review by
-  risk). Give each ready PR that needs review its own review seat at once.
+  that meets the Low accept-seat skip opens ready and gets no Codex, Herdr or
+  OAR accept seat (`docs/reference-configs/agentic-development-flow.md`, Review by
+  risk). Give each unheld Medium/High PR whose review gate passes (non-stacked
+  draft with passing fast checks, or ready with green `Required / CI`) its own
+  review seat at once.
   A Medium PR takes one reviewer (`gatekeeper` for non-OpenAI writers,
   `reviewer` for OpenAI writers). A High PR takes `gatekeeper` and `reviewer`
   in parallel on the same head. In round 2 the reviewer that raised a
@@ -925,7 +938,7 @@ conflict with main needs a merge of main; the head owner makes it.
 
 A PR is eligible when all of these are true:
 
-- It is open and not draft.
+- It is open and not draft (for Medium/High PRs, mark ready with `gh pr ready <p>` after the last review round passes on the draft head so full `Required / CI` runs once on that same reviewed head).
 - Its required checks are SUCCESS on its own head.
 - Its tier review passed on a subject SHA. A review that returns `PASS`
   with a P2 needs no fix round: the P2 stays in the review record. A Low PR needs no review, but

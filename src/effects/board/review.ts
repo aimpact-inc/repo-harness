@@ -7,6 +7,7 @@ import { piSeatStartupFailedMessage } from '../../core/board/pi-seat-startup';
 import {
   extractOpenReviewPublishThreads,
   planReview,
+  reviewGateSkip,
   reviewPacket,
   reviewPacketHeader,
   REVIEW_LAUNCH_LINE,
@@ -435,7 +436,7 @@ export async function runReview(input: ReviewInput): Promise<ReviewResultV1> {
   const result = await withReviewLock(repositoryId, async () => {
     const board = collectBoard({ repo_root: input.repo_root, parent: input.parent, host: input.host });
     if (input.pr !== undefined && !board.pull_requests.some(pr => pr.number === input.pr)) throw new BoardCollectError(`#${input.pr} is not a pull request of #${input.parent}`);
-    const open = board.pull_requests.filter(pr => (input.pr === undefined || pr.number === input.pr) && pr.state === 'open' && !pr.is_draft && pr.required_check.status === 'success' && pr.acceptance.status === 'not_accepted');
+    const open = board.pull_requests.filter(pr => (input.pr === undefined || pr.number === input.pr) && reviewGateSkip(board, pr) === null);
     const comments = new Map(open.map(pr => [pr.number, readComments(input, pr.number)]));
     const { seats, overrides, enabled_runtimes } = readSeatsConfiguration(process.env);
     const quota = seatAccountQuotas((await readQuotaReport(process.env, seats.routing.exhausted_at_or_above_used)).accounts, seats.routing);

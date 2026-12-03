@@ -6,6 +6,7 @@ import {
   acceptance,
   carriedPassContext,
   clearedHazardPaths,
+  draftFastCheck,
   effectiveTier,
   gatekeeperReview,
   mediumCarriedPasses,
@@ -152,6 +153,7 @@ function projectBoardPullRequest(
     files: read.files,
     cleared_hazard_paths: Object.freeze([...clearedHazardPaths(read, input.review_evidence)]),
     required_check: check,
+    ...(read.state === 'open' && read.is_draft ? { draft_fast_check: draftFastCheck(read) } : {}),
     // An issue outside this board has no observed tier, so it withholds the Low path; so does any non-Low linked issue.
     acceptance: acceptance(read, check, [tier], rule, notes?.verification, fixDeltaFiles),
     review_fail: reviewFail(read),

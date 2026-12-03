@@ -1,5 +1,5 @@
-import { ACCEPTANCE_RECORD_HEADER, type BoardV1 } from './board';
-import { planRefusal, requiredCheckDetail } from './merge';
+import { ACCEPTANCE_RECORD_HEADER, type BoardPullRequestV1, type BoardV1 } from './board';
+import { planRefusal, prHasCommentHold, requiredCheckDetail } from './merge';
 import type { SeatRouteV1 } from './seat-routing';
 import { DEFAULT_SEATS_CONFIG, isReviewSeat, SEAT_IDS, type SeatConfigV1, type SeatId } from './seats-settings';
 import { isRecord } from '../evidence/is-record';
@@ -45,7 +45,7 @@ export const REVIEW_LAUNCH_BREAKER_LIMIT = 3;
  * configured seats when two start markers existed), else the whole diff.
  */
 
-export type ReviewSkipReason = 'not_open' | 'draft' | 'ci_not_green' | 'accepted' | 'acceptance_unknown' | 'started' | 'launch_circuit_broken' | 'writer_family_unknown' | 'review_family_unavailable' | 'plan_hold' | 'plan_unavailable';
+export type ReviewSkipReason = 'not_open' | 'draft' | 'ci_not_green' | 'accepted' | 'acceptance_unknown' | 'started' | 'launch_circuit_broken' | 'writer_family_unknown' | 'review_family_unavailable' | 'plan_hold' | 'plan_unavailable' | 'merge_hold';
 
 export type ReviewSeat = 'gatekeeper' | 'reviewer';
 
@@ -310,17 +310,37 @@ export function reviewPacket(
   ].join('\n');
 }
 
+/** Pre-comment gate for review eligibility: shared by `runReview` (to avoid wasted comment reads) and `planReview`. */
+export function reviewGateSkip(board: BoardV1, pr: BoardPullRequestV1): { readonly reason: ReviewSkipReason; readonly detail: string } | null {
+  if (pr.state !== 'open') return { reason: 'not_open', detail: `the pull request is ${pr.state}` };
+  const refused = planRefusal(board, pr);
+  if (refused !== null) return refused;
+  if (prHasCommentHold(board, pr)) return { reason: 'merge_hold', detail: 'the pull request or a linked issue has a merge hold' };
+  if (pr.acceptance.status === 'accepted') return { reason: 'accepted', detail: `an acceptance covers ${pr.head_sha}` };
+  if (pr.acceptance.status === 'unknown') return { reason: 'acceptance_unknown', detail: pr.acceptance.reason };
+  if (pr.is_draft) {
+    if (pr.base_ref !== board.default_branch) {
+      return { reason: 'draft', detail: `the pull request is a stacked draft on ${pr.base_ref}` };
+    }
+    const fastCheck = pr.draft_fast_check;
+    if (fastCheck === undefined || fastCheck.status === 'missing') {
+      return { reason: 'draft', detail: 'the pull request is a draft without passing fast checks' };
+    }
+    if (fastCheck.status !== 'success') {
+      return { reason: 'ci_not_green', detail: requiredCheckDetail(fastCheck) };
+    }
+  } else if (pr.required_check.status !== 'success') {
+    return { reason: 'ci_not_green', detail: requiredCheckDetail(pr.required_check) };
+  }
+  return null;
+}
+
 export function planReview(input: ReviewInputV1): readonly ReviewDecisionV1[] {
   const { board } = input;
   return board.pull_requests.map((pr): ReviewDecisionV1 => {
     const skip = (reason: ReviewSkipReason, detail: string): ReviewDecisionV1 => ({ pr: pr.number, action: 'skip', reason, detail });
-    if (pr.state !== 'open') return skip('not_open', `the pull request is ${pr.state}`);
-    if (pr.is_draft) return skip('draft', 'the pull request is a draft');
-    const refused = planRefusal(board, pr);
-    if (refused !== null) return skip(refused.reason, refused.detail);
-    if (pr.required_check.status !== 'success') return skip('ci_not_green', requiredCheckDetail(pr.required_check));
-    if (pr.acceptance.status === 'accepted') return skip('accepted', `an acceptance covers ${pr.head_sha}`);
-    if (pr.acceptance.status === 'unknown') return skip('acceptance_unknown', pr.acceptance.reason);
+    const gated = reviewGateSkip(board, pr);
+    if (gated !== null) return skip(gated.reason, gated.detail);
     // Dual sign-off uses both seats for High/unknown tiers (and Low without skip); Medium keeps its single cross-family seat.
     const rule = reviewRule(pr, pr.tier, board.autopilot);
     const tier = rule === 'dual' ? 'high' : pr.tier ?? 'high';

@@ -593,17 +593,18 @@ describe('single affected verification and daily fallback', () => {
     const { jobs } = workflow;
     expect(workflow.on.schedule).toEqual([{ cron: '17 19 * * *' }]);
     expect(jobs.required.name).toBe('Required / CI');
-    expect(jobs.required.needs).toEqual(['selection', 'state-boundaries', 'verify', 'home-isolation', 'native-oar', 'architecture-advisory', 'ledger-enforcement']);
+    expect(jobs.required.needs).toEqual(['selection', 'state-boundaries', 'typecheck', 'verify', 'home-isolation', 'native-oar', 'architecture-advisory', 'ledger-enforcement']);
     // LedgerEnforcement runs on each PR, a documentation-only PR included.
     expect(jobs['ledger-enforcement'].if).toBe("github.event_name == 'pull_request'");
     expect(jobs['ledger-enforcement'].steps.at(-1).run).toBe('bash scripts/check-ci.sh ledger --base "$BASE_SHA"');
-    // State boundaries run on every event except a push to main and a documentation-only diff, and Required / CI requires them.
+    // State boundaries and typecheck run on draft and ready non-documentation PRs, and Required / CI requires them.
     expect(jobs['state-boundaries'].needs).toBe('selection');
     expect(jobs['state-boundaries'].if).toBe("github.event_name != 'push' && needs.selection.outputs.mode != 'documentation'");
+    expect(jobs.typecheck.needs).toBe('selection');
+    expect(jobs.typecheck.if).toBe("github.event_name != 'push' && needs.selection.outputs.mode != 'documentation'");
     expect(workflow.on.merge_group).toBeUndefined();
-    // A reopen re-runs the unchanged head. No edit event starts CI, so the job that
-    // every other job needs carries no event gate of its own.
-    expect(workflow.on.pull_request.types).toEqual(['opened', 'synchronize', 'reopened']);
+    // A reopen re-runs the unchanged head; ready_for_review promotes a draft PR to full CI.
+    expect(workflow.on.pull_request.types).toEqual(['opened', 'synchronize', 'reopened', 'ready_for_review']);
     expect(jobs.selection.if).toBeUndefined();
     expect(jobs.required.if).toBe("always() && github.event_name == 'pull_request'");
     const pushJobs = Object.entries(jobs).filter(([, job]: [string, any]) => !job.needs && job.if !== "github.event_name != 'push'").map(([id]) => id);
@@ -621,7 +622,7 @@ describe('single affected verification and daily fallback', () => {
     const referenceCache = jobs.selection.steps.find((step: any) => step.uses === 'actions/cache@v4' && step.with.path === select.env.CI_PATH_REFERENCE_CACHE);
     expect(referenceCache.with).toEqual({ path: '${{ runner.temp }}/ci-path-references.json', key: 'ci-path-references-${{ github.sha }}', 'restore-keys': 'ci-path-references-' });
     expect(jobs.selection.steps.indexOf(referenceCache)).toBeLessThan(jobs.selection.steps.indexOf(select));
-    expect(jobs.verify.if).toBe("needs.selection.outputs.mode == 'affected'");
+    expect(jobs.verify.if).toBe("needs.selection.outputs.mode == 'affected' && github.event.pull_request.draft != true");
     const affected = jobs.verify.steps.find((step: any) => step.run === 'bash scripts/check-ci.sh affected');
     const total = Number(/^\$\{\{ matrix\.shard \}\}\/(\d+)$/.exec(affected.env.CI_SHARD)![1]);
     expect(jobs.verify.strategy).toEqual({ 'fail-fast': false, matrix: { shard: Array.from({ length: total }, (_, index) => index) } });
@@ -682,14 +683,32 @@ describe('single affected verification and daily fallback', () => {
     }
   });
 
-  test('real aggregate shell rejects failure, cancellation, omission and invalid coverage', () => {
+  test('real aggregate shell rejects failure, cancellation, omission, draft PRs and invalid coverage', () => {
     const command = workflow.jobs.required.steps[0].run;
-    const run = (selection: string, verification: string, mode: string, home: string, native: string, homeFlag: string, nativeFlag: string, boundaries = 'success', architecture = 'success', ledger = 'success') =>
+    const run = (
+      selection: string,
+      verification: string,
+      mode: string,
+      home: string,
+      native: string,
+      homeFlag: string,
+      nativeFlag: string,
+      boundaries = 'success',
+      architecture = 'success',
+      ledger = 'success',
+      typecheck = mode === 'documentation' ? 'skipped' : 'success',
+      draft = 'false',
+    ) =>
       spawnSync('/bin/bash', ['-c', command], { encoding: 'utf8', env: { ...process.env,
-        SELECTION_RESULT: selection, STATE_BOUNDARIES_RESULT: boundaries, COVERAGE_MODE: mode, VERIFY_RESULT: verification,
+        PR_DRAFT: draft,
+        SELECTION_RESULT: selection, STATE_BOUNDARIES_RESULT: boundaries, TYPECHECK_RESULT: typecheck, COVERAGE_MODE: mode, VERIFY_RESULT: verification,
         HOME_ISOLATION_RESULT: home, NATIVE_OAR_RESULT: native, HOME_ISOLATION: homeFlag, NATIVE_OAR: nativeFlag, ARCHITECTURE_RESULT: architecture,
         LEDGER_RESULT: ledger,
       } }).status;
+    // Negative assertion: Required / CI never passes while the PR is draft (code or docs-only).
+    expect(run('success', 'success', 'affected', 'success', 'success', 'true', 'true', 'success', 'success', 'success', 'success', 'true')).not.toBe(0);
+    expect(run('success', 'skipped', 'affected', 'skipped', 'skipped', 'true', 'true', 'success', 'skipped', 'success', 'success', 'true')).not.toBe(0);
+    expect(run('success', 'skipped', 'documentation', 'skipped', 'skipped', 'false', 'false', 'skipped', 'skipped', 'success', 'skipped', 'true')).not.toBe(0);
     for (const selection of ['success', 'failure', 'cancelled', 'skipped']) {
       for (const verification of ['success', 'failure', 'cancelled', 'skipped']) {
         for (const mode of ['affected', 'documentation', 'daily', 'invalid', '']) {
@@ -703,6 +722,10 @@ describe('single affected verification and daily fallback', () => {
     for (const boundaries of ['success', 'failure', 'cancelled', 'skipped', '']) {
       expect(run('success', 'success', 'affected', 'success', 'success', 'true', 'true', boundaries) === 0).toBe(boundaries === 'success');
       expect(run('success', 'skipped', 'documentation', 'skipped', 'skipped', 'false', 'false', boundaries) === 0).toBe(boundaries === 'success' || boundaries === 'skipped');
+    }
+    for (const typecheck of ['success', 'failure', 'cancelled', 'skipped', '']) {
+      expect(run('success', 'success', 'affected', 'success', 'success', 'true', 'true', 'success', 'success', 'success', typecheck) === 0).toBe(typecheck === 'success');
+      expect(run('success', 'skipped', 'documentation', 'skipped', 'skipped', 'false', 'false', 'skipped', 'skipped', 'success', typecheck) === 0).toBe(typecheck === 'success' || typecheck === 'skipped');
     }
     // Mode affected needs both check jobs to succeed; mode documentation also passes with them skipped.
     for (const architecture of ['success', 'failure', 'cancelled', 'skipped', '']) {
@@ -725,6 +748,40 @@ describe('single affected verification and daily fallback', () => {
         }
       }
     }
+  });
+
+  test('draft PR workflow gates and issue-flow docs stay aligned (#3825)', () => {
+    const { jobs } = workflow;
+    expect(workflow['run-name']).toContain('CI (draft-fast)');
+    expect(workflow['run-name']).toContain('CI (full)');
+    // Draft PRs keep only fast jobs and skip heavy affected jobs.
+    expect(jobs.selection.if).toBeUndefined();
+    expect(jobs['state-boundaries'].if).not.toContain('draft');
+    expect(jobs.typecheck.if).not.toContain('draft');
+    expect(jobs['ledger-enforcement'].if).not.toContain('draft');
+    expect(jobs.typecheck.steps.at(-1).run).toBe('bun run check:type');
+    expect(jobs['projection-provider-windows'].if).toBe("github.event_name != 'push' && needs.selection.outputs.mode != 'documentation' && github.event.pull_request.draft != true");
+    expect(jobs['test-projection'].if).toBe("(needs.selection.outputs.mode == 'affected' && github.event.pull_request.draft != true) || needs.selection.outputs.mode == 'daily'");
+
+    const testBudget = Bun.YAML.parse(readFileSync(join(ROOT, '.github/workflows/test-budget.yml'), 'utf8')) as any;
+    expect(testBudget.on.pull_request.types).toEqual(['opened', 'synchronize', 'ready_for_review']);
+    expect(testBudget.jobs['test-budget'].if).toBe('github.event.pull_request.draft != true');
+
+    const norm = (text: string) => text.replace(/\s+/g, ' ');
+    const workerDoc = norm(readFileSync(join(ROOT, 'assets/skills/repo-harness-issue-flow/references/worker.md'), 'utf8'));
+    const acceptorDoc = norm(readFileSync(join(ROOT, 'assets/skills/repo-harness-issue-flow/references/acceptor.md'), 'utf8'));
+    const orchestratorDoc = norm(readFileSync(join(ROOT, 'assets/skills/repo-harness-issue-flow/references/orchestrator.md'), 'utf8'));
+    expect(workerDoc).toContain('Open **Medium** and **High** PRs as **draft**');
+    expect(workerDoc).toContain('Keep **Low** PRs **ready**');
+    expect(workerDoc).toContain('fast test command');
+    expect(workerDoc).toContain('stacked consumer PR');
+    expect(acceptorDoc).toContain('reviewed on their **draft** head');
+    expect(acceptorDoc).toContain('`ready_for_review`');
+    expect(acceptorDoc).toContain('without resetting the PR to Round 1');
+    expect(orchestratorDoc).toContain('gh pr ready <pr>');
+    expect(orchestratorDoc).toContain('non-stacked, unheld Medium/High draft pull requests');
+    expect(orchestratorDoc).toContain('without resetting to Round 1');
+    expect(orchestratorDoc).toContain('Stacked consumer draft PRs keep their existing draft rule');
   });
 
   test('platform triggers use bundle inputs, full test import closures and configured preloads', async () => {
@@ -788,14 +845,14 @@ describe('single affected verification and daily fallback', () => {
 
   test('separate platform jobs run on their trigger flags and keep exact candidate checks', () => {
     const home = workflow.jobs['home-isolation'];
-    expect(home.if).toBe("needs.selection.outputs.mode == 'daily' || (needs.selection.outputs.mode == 'affected' && needs.selection.outputs.home_isolation != 'false')");
+    expect(home.if).toBe("needs.selection.outputs.mode == 'daily' || (needs.selection.outputs.mode == 'affected' && github.event.pull_request.draft != true && needs.selection.outputs.home_isolation != 'false')");
     expect(home['runs-on']).toBe('${{ matrix.os }}');
     expect(home.strategy.matrix.os).toEqual(['ubuntu-latest', 'macos-15-intel', 'windows-latest']);
     expect(home.steps.some((step: any) => step.name === 'Run native OAR acceptance tests')).toBe(false);
     expect(home.steps.some((step: any) => step.name === 'Run the isolation tests')).toBe(true);
     const job = workflow.jobs['native-oar'];
     expect(job.needs).toBe('selection');
-    expect(job.if).toBe("needs.selection.outputs.mode == 'daily' || (needs.selection.outputs.mode == 'affected' && needs.selection.outputs.native_oar != 'false')");
+    expect(job.if).toBe("needs.selection.outputs.mode == 'daily' || (needs.selection.outputs.mode == 'affected' && github.event.pull_request.draft != true && needs.selection.outputs.native_oar != 'false')");
     expect(workflow.jobs.selection.outputs.native_oar).toBe('${{ steps.select.outputs.native_oar }}');
     expect(workflow.jobs.selection.outputs.home_isolation).toBe('${{ steps.select.outputs.home_isolation }}');
     expect(workflow.jobs.selection.outputs.documentation).toBeUndefined();
@@ -1042,7 +1099,7 @@ describe('single affected verification and daily fallback', () => {
     expect(reporter.jobs.report.permissions).toEqual({ actions: 'read', contents: 'read', issues: 'write' });
 
     const advisory = jobs['architecture-advisory'];
-    expect(advisory.if).toBe("needs.selection.outputs.mode == 'affected'");
+    expect(advisory.if).toBe("needs.selection.outputs.mode == 'affected' && github.event.pull_request.draft != true");
     expect(advisory.permissions).toBeUndefined();
     expect(jobs.required.steps[0].env.ARCHITECTURE_RESULT).toBe('${{ needs.architecture-advisory.result }}');
     expect(advisory.steps.some((step: any) => step.with?.path === '.git/repo-harness/cache/arch-debt')).toBe(false);

@@ -5,7 +5,7 @@ name: Test budget
 # cancelling the CI workflow.
 on:
   pull_request:
-    types: [opened, synchronize]
+    types: [opened, synchronize, ready_for_review]
 
 permissions:
   contents: read
@@ -17,6 +17,7 @@ concurrency:
 jobs:
   test-budget:
     name: Test budget
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

@@ -43,7 +43,12 @@ One round has one subject SHA and one risk tier.
 
 ### 2.1 Evidence
 
-`Required / CI` on the exact head runs the checks. The review packet
+Medium and High PRs are reviewed on their **draft** head after fast CI checks
+(`Select test coverage`, `State boundaries`, `Typecheck`, `LedgerEnforcement`)
+pass on that head (`Required / CI` stays failing on `draft == true` until the
+orchestrator marks the PR ready). When reviewing a ready PR (for example, a
+delta check after post-review `Required / CI` failed), `Required / CI` on the
+exact head runs the checks. The review packet
 carries the acceptance contract, the diff scope, the head SHA, the CI
 status of that head and the author's recorded evidence (the commands, the
 results, the revision and the environment). The packet names no command
@@ -120,7 +125,12 @@ PR changes.
    to I1 and I2 defects and defects on a configured I3 path.
 
    **New head.** The rows of a record count for their subject SHA only,
-   except the round-1 `PASS` row that rule 2 carries to the fix head. A PR
+   except the round-1 `PASS` row that rule 2 carries to the fix head. Marking
+   a reviewed draft PR ready (`ready_for_review`) on the **same** head SHA
+   runs full `Required / CI` once on that SHA and needs no new review: existing
+   acceptance rows on that exact SHA already cover it. If full `Required / CI`
+   then fails and a fix commit produces a new head, follow the existing Round 2 /
+   delta-check rule below without resetting the PR to Round 1. A PR
    whose base is behind main merges with no sync (`orchestrator.md` §9),
    so do not merge main into a PR that has no conflict. A merge of main is
    for a conflict with main only: a stale base takes a CI re-trigger on

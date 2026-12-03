@@ -16,6 +16,14 @@ export type RetroEventV1 = { readonly at: string } & (
   | { readonly kind: 'cli.friction'; readonly command: string; readonly issue: number | null; readonly pr: number | null; readonly error_code: string; readonly blocker_codes: readonly string[] }
   | { readonly kind: 'worktree.hook_summary'; readonly pr: number; readonly counts_by_code: Readonly<Record<string, number>> });
 
+export type RetroCiRunKind = 'full' | 'draft_fast';
+
+export interface RetroPrCiRunsV1 {
+  readonly pr: number;
+  readonly full_ci_runs: number;
+  readonly draft_fast_runs: number;
+}
+
 /** One Actions workflow run of a pull request branch. `name` is null when the workflow name has another shape. */
 export interface RetroRunV1 {
   readonly id: number;
@@ -27,6 +35,7 @@ export interface RetroRunV1 {
   readonly completed: boolean;
   /** Observed Actions job count for this workflow run; omitted or null keeps job metrics unavailable (never estimated). */
   readonly job_count?: number | null;
+  readonly ci_kind?: RetroCiRunKind;
 }
 
 export interface RetroPullRequestInputV1 {
@@ -94,6 +103,11 @@ export interface BoardRetroV1 {
   readonly weekly_revert_count: number | RetroUnavailableMetricV1;
   /** Observed owner-touch count guardrail (#3820); unavailable without an observed source. */
   readonly owner_touch_count: number | RetroUnavailableMetricV1;
+  readonly full_ci_runs_per_pr: number | null;
+  readonly draft_fast_runs_per_pr: number | null;
+  /** Failed share among completed, non-cancelled full CI runs created at or after the first PASS acceptance record on non-truncated merged PRs; null when none observed (#3825). */
+  readonly post_review_failure_rate: number | null;
+  readonly pr_ci_runs: readonly RetroPrCiRunsV1[];
   readonly top_failing_checks: readonly { readonly name: string | null; readonly failures: number; readonly run_ids: readonly number[] }[];
   readonly review_rounds_per_pr: number | null;
   readonly p1_fixed: { readonly status: 'unavailable'; readonly reason: 'record_findings_have_no_severity' };
@@ -138,6 +152,21 @@ function observedCount(value: number | null | undefined, reason: string): number
 // A cancelled run is left out: `cancel-in-progress` cancels each run that a newer push supersedes, and it has no failed log.
 const FAILED_CONCLUSIONS: ReadonlySet<string | null> = new Set(['failure', 'timed_out', 'startup_failure']);
 const failed = (run: RetroRunV1): boolean => run.completed && FAILED_CONCLUSIONS.has(run.conclusion);
+
+export function retroRunKind(run: Pick<RetroRunV1, 'name' | 'ci_kind'>): RetroCiRunKind {
+  if (run.ci_kind === 'draft_fast' || run.ci_kind === 'full') return run.ci_kind;
+  return typeof run.name === 'string' && run.name.includes('(draft-fast)') ? 'draft_fast' : 'full';
+}
+
+export function summarizePrCiRuns(pr: number, runs: readonly Pick<RetroRunV1, 'name' | 'ci_kind'>[]): RetroPrCiRunsV1 {
+  let full_ci_runs = 0;
+  let draft_fast_runs = 0;
+  for (const run of runs) {
+    if (retroRunKind(run) === 'draft_fast') draft_fast_runs += 1;
+    else full_ci_runs += 1;
+  }
+  return Object.freeze({ pr, full_ci_runs, draft_fast_runs });
+}
 
 /** The newest time of `times` before `limit`; null when there is none. */
 function lastBefore(times: readonly number[], limit: number): number | null {
@@ -194,10 +223,12 @@ export function projectBoardRetro(input: RetroInputV1): BoardRetroV1 {
     const firstEvent = events.map(event => ms(event.at));
     const firstRun = pr.runs.map(run => ms(run.created_at));
     const start = [...firstEvent, ...firstRun];
+    const passTimes = records.filter(({ rows }) => rows.some(row => row.verdict === 'PASS')).map(({ comment }) => ms(comment.created_at));
     return {
       pr, events, truncated,
       phases: phases(pr, events, truncated),
       rounds: records.flatMap(({ rows }) => rows.map(row => row.round)).reduce((top, round) => Math.max(top, round), 0),
+      first_pass_ms: passTimes.length === 0 ? null : Math.min(...passTimes),
       fail_comment_ids: records.filter(({ rows }) => rows.some(row => row.verdict === 'FAIL')).flatMap(({ comment }) => { const id = commentId(comment.url); return id === null ? [] : [id]; }),
       friction: events.flatMap(frictionCodes),
       wall_clock_ms: pr.read.merged_at === null || start.length === 0 ? null : ms(pr.read.merged_at) - Math.min(...start),
@@ -222,6 +253,17 @@ export function projectBoardRetro(input: RetroInputV1): BoardRetroV1 {
   const phaseValues = (name: keyof BoardRetroV1['phase_median_ms']): number[] => prs.flatMap(entry => entry.phases[name]);
   const closedByPrs = new Set(prs.flatMap(entry => entry.pr.closed_issues));
   const allRuns = prs.flatMap(entry => entry.pr.runs);
+  const prCiRuns = prs
+    .map(entry => summarizePrCiRuns(entry.pr.read.number, entry.pr.runs))
+    .sort((left, right) => left.pr - right.pr);
+  const postReviewRuns = reviewed.flatMap(entry => (entry.first_pass_ms === null
+    ? []
+    : entry.pr.runs.filter(run =>
+      retroRunKind(run) === 'full'
+      && run.completed
+      && run.conclusion !== 'cancelled'
+      && ms(run.created_at) >= entry.first_pass_ms!,
+    )));
   return {
     protocol: BOARD_RETRO_PROTOCOL,
     observed_at: input.observed_at,
@@ -236,6 +278,10 @@ export function projectBoardRetro(input: RetroInputV1): BoardRetroV1 {
     ci_jobs_per_closed_issue: ciJobsPerClosedIssue(input.closed_issues, allRuns),
     weekly_revert_count: observedCount(input.weekly_revert_count, 'no_revert_source'),
     owner_touch_count: observedCount(input.owner_touch_count, 'no_owner_touch_source'),
+    full_ci_runs_per_pr: ratio(prCiRuns.reduce((sum, entry) => sum + entry.full_ci_runs, 0), prs.length),
+    draft_fast_runs_per_pr: ratio(prCiRuns.reduce((sum, entry) => sum + entry.draft_fast_runs, 0), prs.length),
+    post_review_failure_rate: ratio(postReviewRuns.filter(failed).length, postReviewRuns.length),
+    pr_ci_runs: Object.freeze(prCiRuns),
     top_failing_checks: [...checks].map(([name, ids]) => ({ name, failures: ids.length, run_ids: ids }))
       .sort((left, right) => right.failures - left.failures || String(left.name).localeCompare(String(right.name))).slice(0, TOP_CODES),
     review_rounds_per_pr: ratio(reviewed.reduce((sum, entry) => sum + entry.rounds, 0), reviewed.length),

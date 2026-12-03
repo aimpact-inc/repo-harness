@@ -46,7 +46,7 @@ import { BoardParentsError, collectBoardParents, collectBoardParentsWithReposito
 import { deskState, hasDesk, hcStatusClass, isQueued, ISSUE_FLOW_WORKER_LIMIT, liveSeats, seatItem, seatPullRequest, workerLimit } from '../src/core/board/desk';
 import { renderAcceptanceClaim, renderAcceptanceRecord, reviewPayloadFromReceipt, type ReviewPublishReceipt } from '../src/core/review/review-publish';
 import { ReviewPublishError } from '../src/effects/review/review-publish';
-import { planReview } from '../src/core/board/review';
+import { planReview, reviewGateSkip } from '../src/core/board/review';
 import type { ReviewObserver } from '../src/effects/board/review';
 import { BoardCollectError, GhOutputLimitError } from '../src/effects/board/collect';
 import { GitExecError } from '../src/effects/git/runner';
@@ -1258,6 +1258,128 @@ test('auto-pilot accepts Medium on one claimed cross-family PASS (with round-1 c
 
   expect(mergeReason(carryFix('tier:high'), { compare: insideCompare })).toBe('eligible');
   expect(mergeReason(carryFix('tier:high'), { ...AUTOPILOT_ON, compare: insideCompare })).toBe('not_accepted');
+});
+
+test('draft fast-CI review lifecycle: draft fast pass starts review, same head marked ready queues full CI, full Required / CI enables merge (#3825)', () => {
+  const setTier = (tierLabel: 'tier:low' | 'tier:medium' | 'tier:high') => (data: Json) => {
+    const labels = issueNode(data, 1475).labels.nodes;
+    labels[labels.length - 1] = { name: tierLabel };
+  };
+  const gkRoute = { id: 'gatekeeper' as const, seat: { ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: 'codex' as const, model: 'gpt-6.2-sol' }, line: 'gatekeeper: gatekeeper (codex gpt-6.2-sol high)' };
+  const makeCheck = (name: string, status: 'COMPLETED' | 'IN_PROGRESS', conclusion: string | null) => ({
+    name,
+    status,
+    conclusion,
+    startedAt: '2026-11-02T20:00:00Z',
+    completedAt: status === 'COMPLETED' ? '2026-11-02T20:02:00Z' : null,
+    detailsUrl: null,
+    checkSuite: { workflowRun: { event: 'pull_request', workflow: { name: 'CI' } } },
+  });
+  const fastGreen = [
+    makeCheck('Select test coverage', 'COMPLETED', 'SUCCESS'),
+    makeCheck('State boundaries', 'COMPLETED', 'SUCCESS'),
+    makeCheck('Typecheck', 'COMPLETED', 'SUCCESS'),
+    makeCheck('LedgerEnforcement', 'COMPLETED', 'SUCCESS'),
+  ];
+  const prData = (isDraft: boolean, requiredStatus: 'COMPLETED' | 'IN_PROGRESS', requiredConclusion: string | null, passed: boolean) => ({
+    parent: (data: Json) => {
+      setTier('tier:medium')(data);
+      issueNode(data, 1475).comments.nodes.push(comment(
+        'repo-harness issue claim\nStatus: active\nRole: writer\nBranch: feat/1475-hc-transport\nRuntime: pi\nModel: claude-sonnet-5-5',
+        '2026-11-02T20:00:00Z',
+      ));
+    },
+    pulls: (data: Json) => {
+      const { pr1491 } = data.repository;
+      const headSha = pr1491.headRefOid as string;
+      pr1491.isDraft = isDraft;
+      pr1491.commits.nodes[0].commit.statusCheckRollup.contexts.nodes = [
+        ...fastGreen,
+        makeCheck('Required / CI', requiredStatus, requiredConclusion),
+      ];
+      if (passed) {
+        const receipt: ReviewPublishReceipt = {
+          protocol: 3, kind: 'repo-harness-review-publish-receipt', confirmed_fixed: [], round: 1,
+          subject_sha: headSha, risk_tier: 'medium',
+          reviewer: { harness: 'codex', actual_model: 'gpt-6.2-sol' },
+          verdict: 'PASS', model_relation: 'different-family', summary: 'Passed on draft head.', findings: [],
+        };
+        const claimUrl = `https://github.com/Ancienttwo/repo-harness/pull/1491#issuecomment-${Date.parse('2026-11-02T20:10:00Z')}`;
+        pr1491.comments.nodes = [
+          comment(`repo-harness review start\nSubject: ${headSha}\nSeat: gatekeeper`, '2026-11-02T20:05:00Z'),
+          comment(renderAcceptanceClaim(receipt, undefined, 'gatekeeper'), '2026-11-02T20:10:00Z'),
+          comment(renderAcceptanceRecord(receipt, claimUrl, undefined, 'gatekeeper'), '2026-11-02T20:11:00Z'),
+        ];
+      } else {
+        pr1491.comments.nodes = [];
+      }
+    },
+  });
+  const evaluate = (isDraft: boolean, requiredStatus: 'COMPLETED' | 'IN_PROGRESS', requiredConclusion: string | null, passed: boolean) => {
+    const scenario = prData(isDraft, requiredStatus, requiredConclusion, passed);
+    const board = replay(mergeReplay(scenario, { ...AUTOPILOT_ON, ready: [1491] }));
+    const pr = board.pull_requests.find(entry => entry.number === 1491)!;
+    const pullsData = JSON.parse(fixture('pull-requests-1474.graphql.json'));
+    scenario.pulls(pullsData.data);
+    const commentsMap = new Map([[1491, {
+      truncated: false,
+      comments: pullsData.data.repository.pr1491.comments.nodes.map((n: Json) => ({ url: n.url, created_at: n.createdAt, author_association: n.authorAssociation, body: n.body })),
+    }]]);
+    const reviewDecision = planReview({ board, comments: commentsMap, gatekeeper: gkRoute, reviewer: DEFAULT_SEATS_CONFIG.reviewer }).find(entry => entry.pr === 1491)!;
+    const mergeDecision = boardMergeDecisions(board).find(entry => entry.pr === 1491)!;
+    return { board, pr, reviewDecision, mergeDecision };
+  };
+
+  // 1) Draft with fast checks green & Required / CI red: starts review, stays blocked from merge as draft.
+  const step1 = evaluate(true, 'COMPLETED', 'FAILURE', false);
+  expect(step1.pr.draft_fast_check?.status).toBe('success');
+  expect(step1.pr.required_check.status).toBe('failure');
+  expect(reviewGateSkip(step1.board, step1.pr)).toBeNull();
+  expect(step1.reviewDecision).toMatchObject({ action: 'start', tier: 'medium', round: 1, seats: [{ seat: 'gatekeeper', delta_from: null }] });
+  expect(step1.mergeDecision).toMatchObject({ eligible: false, reason: 'draft' });
+
+  // 2) Draft head accepted by gatekeeper: still blocked from merge until marked ready.
+  const step2 = evaluate(true, 'COMPLETED', 'FAILURE', true);
+  expect(step2.pr.acceptance.status).toBe('accepted');
+  expect(step2.reviewDecision).toMatchObject({ action: 'skip', reason: 'accepted' });
+  expect(step2.mergeDecision).toMatchObject({ eligible: false, reason: 'draft' });
+
+  // 3) Same head marked ready while full Required / CI is pending: no re-review, merge waits for Required / CI.
+  const step3 = evaluate(false, 'IN_PROGRESS', null, true);
+  expect(step3.pr.is_draft).toBe(false);
+  expect(step3.pr.acceptance.status).toBe('accepted');
+  expect(step3.pr.required_check.status).toBe('pending');
+  expect(step3.reviewDecision).toMatchObject({ action: 'skip', reason: 'accepted' });
+  expect(step3.mergeDecision).toMatchObject({ eligible: false, reason: 'required_check' });
+
+  // 4) Full Required / CI passes on that exact reviewed head: eligible to merge without a second review.
+  const step4 = evaluate(false, 'COMPLETED', 'SUCCESS', true);
+  expect(step4.pr.required_check.status).toBe('success');
+  expect(step4.pr.acceptance.status).toBe('accepted');
+  expect(step4.mergeDecision).toEqual({ pr: 1491, eligible: true });
+
+  // Negative: Low PR opens ready with no acceptance record and merges directly via tier_low without draft review.
+  const lowBoard = replay(mergeReplay({
+    order: [1479, 1475],
+    parent: (data) => { issueNode(data, 1479).labels.nodes.push({ name: 'tier:low' }); },
+    pulls: (data) => {
+      const { pr1494 } = data.repository;
+      asSmallFix(pr1494);
+      pr1494.isDraft = false;
+      pr1494.comments.nodes = [];
+      pr1494.commits.nodes[0].commit.statusCheckRollup.contexts.nodes.push({
+        name: 'Required / CI', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: '2026-11-02T21:30:00Z',
+        detailsUrl: null, startedAt: null, checkSuite: { workflowRun: null },
+      });
+      pr1494.body = 'Closes #1479\n\nRollback: Revert the squash commit.\n\n## Verification\n- `bun run check:type` passed.';
+    },
+  }, { ...AUTOPILOT_ON, ready: [1494] }));
+  const lowPr = lowBoard.pull_requests.find(entry => entry.number === 1494)!;
+  expect(lowPr.is_draft).toBe(false);
+  expect(lowPr.acceptance).toMatchObject({ status: 'accepted', via: 'tier_low' });
+  expect(planReview({ board: lowBoard, comments: new Map([[1494, { truncated: false, comments: [] }]]), gatekeeper: gkRoute, reviewer: DEFAULT_SEATS_CONFIG.reviewer }).find(entry => entry.pr === 1494))
+    .toMatchObject({ action: 'skip', reason: 'accepted' });
+  expect(boardMergeDecisions(lowBoard).find(entry => entry.pr === 1494)).toEqual({ pr: 1494, eligible: true });
 });
 
 test('auto-pilot Low skip requires verification in the PR body and the active skip setting', () => {
@@ -5284,7 +5406,13 @@ else process.exit(2);
   ];
 
   /** A reused branch with three runs during PR #1494, a full page from earlier PRs, and one run after the merge. */
-  function retro(args: readonly string[], index: readonly unknown[] | null, additionalRuns = 0) {
+  function retro(
+    args: readonly string[],
+    index: readonly unknown[] | null,
+    additionalRuns = 0,
+    customPrRuns?: readonly Record<string, unknown>[],
+    extraComments: readonly ReturnType<typeof comment>[] = [],
+  ) {
     const root = tmpWorkspace('board-retro'); roots.push(root);
     const home = join(root, 'rh-home');
     const gh = join(root, 'gh'); mkdirSync(gh);
@@ -5294,13 +5422,18 @@ else process.exit(2);
     const pulls = JSON.parse(fixture('pull-requests-1474.graphql.json'));
     Object.assign(pulls.data.repository.pr1494, { state: 'MERGED', isDraft: false, mergedAt: '2026-11-02T22:00:00Z' });
     pulls.data.repository.pr1494.comments.nodes.unshift(comment('repo-harness review start\nSeat: gatekeeper', '2026-11-02T21:10:00Z'));
+    pulls.data.repository.pr1494.comments.nodes.push(...extraComments);
+    const defaultRuns = [
+      run_(11, 'failure', '2026-11-02T20:00:00Z', '2026-11-02T20:10:00Z'),
+      run_(14, 'cancelled', '2026-11-02T20:15:00Z', '2026-11-02T20:20:00Z'),
+      run_(12, 'success', '2026-11-02T20:30:00Z', '2026-11-02T20:45:00Z'),
+    ];
     const files: Record<string, unknown> = {
       'repo.json': { nameWithOwner: 'Ancienttwo/repo-harness' }, 'parent.json': parent, 'pulls.json': pulls,
       'prs.json': [{ number: 1494 }], 'issues.json': [{ number: 1479 }, { number: 1480 }],
       'pr1494.json': { created_at: '2026-11-02T19:30:00Z' },
       // Run 14 was cancelled by a newer push: it counts as a run, not as a failure.
-      'runs.json': [run_(11, 'failure', '2026-11-02T20:00:00Z', '2026-11-02T20:10:00Z'), run_(14, 'cancelled', '2026-11-02T20:15:00Z', '2026-11-02T20:20:00Z'),
-        run_(12, 'success', '2026-11-02T20:30:00Z', '2026-11-02T20:45:00Z'), run_(13, 'success', '2026-11-02T22:30:00Z', '2026-11-02T22:40:00Z'),
+      'runs.json': [...(customPrRuns ?? defaultRuns), run_(13, 'success', '2026-11-02T22:30:00Z', '2026-11-02T22:40:00Z'),
         ...Array.from({ length: 100 }, (_, i) => run_(100 + i, 'failure', '2026-11-02T19:29:59Z', '2026-11-02T19:40:00Z')),
         ...Array.from({ length: additionalRuns }, (_, i) => run_(200 + i, 'success', '2026-11-02T21:00:00Z', '2026-11-02T21:10:00Z'))],
     };
@@ -5322,7 +5455,8 @@ else process.exit(2);
     const document = JSON.parse(result.stdout);
     expect(document).toMatchObject({
       protocol: 'repo-harness.board-retro/v1', repository_id: REPOSITORY_ID, scope: { parent: 1474 },
-      closed_issues: 1, merged_prs: 1, consolidation_ratio: 1, issues_per_merged_pr: 1, ci_runs_per_pr: 3, review_rounds_per_pr: 2, comments_truncated: [],
+      closed_issues: 1, merged_prs: 1, consolidation_ratio: 1, issues_per_merged_pr: 1, ci_runs_per_pr: 3, full_ci_runs_per_pr: 3, draft_fast_runs_per_pr: 0,
+      post_review_failure_rate: null, pr_ci_runs: [{ pr: 1494, full_ci_runs: 3, draft_fast_runs: 0 }], review_rounds_per_pr: 2, comments_truncated: [],
       ci_jobs_per_closed_issue: { status: 'unavailable', reason: 'run_job_counts_unavailable' },
       weekly_revert_count: { status: 'unavailable', reason: 'no_revert_source' },
       owner_touch_count: { status: 'unavailable', reason: 'no_owner_touch_source' },
@@ -5355,6 +5489,49 @@ else process.exit(2);
     // PR #1494 body has `Refs #1474` and `Closes #1479`; issues_per_merged_pr counts only in-scope closed `Closes` (#1479), not `Refs #1474`.
     expect([document.closed_issues, document.merged_prs, document.consolidation_ratio, document.issues_per_merged_pr, document.top_friction_codes, document.phase_median_ms.write])
       .toEqual([2, 1, 2, 1, [], { median_ms: null, n: 0 }]);
+  });
+
+  test('reports full CI runs separately from draft fast runs per merged PR, post-review failure rate, and excludes test-budget runs (#3825)', () => {
+    const customRuns = [
+      { ...run_(31, 'failure', '2026-11-02T19:45:00Z', '2026-11-02T19:48:00Z'), name: 'CI (draft-fast)', display_title: 'CI (draft-fast)', path: '.github/workflows/ci.yml' },
+      { ...run_(32, 'failure', '2026-11-02T20:00:00Z', '2026-11-02T20:03:00Z'), name: 'CI (draft-fast)', display_title: 'CI (draft-fast)', path: '.github/workflows/ci.yml' },
+      { ...run_(33, 'success', '2026-11-02T21:15:00Z', '2026-11-02T21:40:00Z'), name: 'CI (full)', display_title: 'CI (full)', path: '.github/workflows/ci.yml' },
+      { ...run_(34, 'success', '2026-11-02T21:16:00Z', '2026-11-02T21:18:00Z'), name: 'Test budget', display_title: 'PR title', path: '.github/workflows/test-budget.yml' },
+    ];
+    const passRecord = comment(
+      'repo-harness acceptance record\nSeat: gatekeeper\n\n| Round | Role | Subject | Verdict |\n|---|---|---|---|\n| 2 | gatekeeper | e15f6930741fc71954090b9e44ec0924c1c6fdde | PASS |',
+      '2026-11-02T21:11:30Z',
+    );
+    const noPass = retro(['--parent', '1474', '--json'], EVENTS, 0, customRuns);
+    expect([noPass.result.status, JSON.parse(noPass.result.stdout).post_review_failure_rate]).toEqual([0, null]);
+
+    const { result } = retro(['--parent', '1474', '--json'], EVENTS, 0, customRuns, [passRecord]);
+    expect(result.stderr).toBe('');
+    expect(result.status).toBe(0);
+    const document = JSON.parse(result.stdout);
+    expect(document).toMatchObject({
+      merged_prs: 1,
+      ci_runs_per_pr: 3,
+      full_ci_runs_per_pr: 1,
+      draft_fast_runs_per_pr: 2,
+      post_review_failure_rate: 0,
+      pr_ci_runs: [{ pr: 1494, full_ci_runs: 1, draft_fast_runs: 2 }],
+    });
+
+    // Post-review failure rate counts completed non-cancelled full CI runs after the first PASS record (ignoring cancelled and draft-fast runs): 1/2 = 0.5.
+    const withPostReviewFail = retro(['--parent', '1474', '--json'], EVENTS, 0, [
+      ...customRuns.slice(0, 2),
+      { ...run_(35, 'failure', '2026-11-02T21:12:00Z', '2026-11-02T21:13:00Z'), name: 'CI (full)', display_title: 'CI (full)', path: '.github/workflows/ci.yml' },
+      { ...run_(36, 'cancelled', '2026-11-02T21:14:00Z', '2026-11-02T21:14:30Z'), name: 'CI (full)', display_title: 'CI (full)', path: '.github/workflows/ci.yml' },
+      { ...run_(37, 'failure', '2026-11-02T21:14:30Z', '2026-11-02T21:14:45Z'), name: 'CI (draft-fast)', display_title: 'CI (draft-fast)', path: '.github/workflows/ci.yml' },
+      customRuns[2]!,
+    ], [passRecord]);
+    expect(withPostReviewFail.result.status).toBe(0);
+    expect(JSON.parse(withPostReviewFail.result.stdout)).toMatchObject({
+      full_ci_runs_per_pr: 3,
+      draft_fast_runs_per_pr: 3,
+      post_review_failure_rate: 0.5,
+    });
   });
 
   test('a PR with more than one page of its own runs ends the retro with no document', () => {
@@ -6790,6 +6967,33 @@ describe('non-owner gates (#3820) and default bundling (#3823)', () => {
       closed_issues: 0, pull_requests: [], events: [],
     });
     expect(empty.issues_per_merged_pr).toBeNull();
+    expect(empty.post_review_failure_rate).toBeNull();
     expect(empty.ci_jobs_per_closed_issue).toEqual({ status: 'unavailable', reason: 'no_closed_issues' });
+
+    // Truncated comment threads are excluded from post_review_failure_rate just like review rounds.
+    const truncated = projectBoardRetro({
+      observed_at: '2026-11-02T22:00:00Z', repository_id: 1, scope: { parent: 100 },
+      closed_issues: 1,
+      pull_requests: [{
+        ...mkPr(3, [20], [20], [{
+          id: 9, name: 'CI (full)', conclusion: 'failure',
+          created_at: '2026-11-02T20:30:00Z', started_at: '2026-11-02T20:30:00Z', updated_at: '2026-11-02T20:35:00Z', completed: true,
+        }]),
+        read: {
+          ...mkPr(3, [20], [20], []).read,
+          comments: {
+            truncated: true,
+            comments: [{
+              url: 'https://github.com/o/r/pull/3#issuecomment-1',
+              created_at: '2026-11-02T20:00:00Z',
+              author_association: 'OWNER',
+              body: `repo-harness acceptance record\nSeat: gatekeeper\n\n| Round | Role | Subject | Verdict |\n|---|---|---|---|\n| 1 | gatekeeper | ${'b'.repeat(40)} | PASS |`,
+            }],
+          },
+        },
+      }],
+      events: [],
+    });
+    expect(truncated.post_review_failure_rate).toBeNull();
   });
 });

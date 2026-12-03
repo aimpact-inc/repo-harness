@@ -1,10 +1,12 @@
 name: CI
+run-name: ${{ github.event_name == 'pull_request' && (github.event.pull_request.draft && 'CI (draft-fast)' || 'CI (full)') || 'CI' }}
 
 on:
   pull_request:
     # `reopened` re-runs the unchanged head: a close and reopen repairs a head
-    # whose push met a closed or conflicting base. No edit event starts CI.
-    types: [opened, synchronize, reopened]
+    # whose push met a closed or conflicting base. `ready_for_review` runs the
+    # full PR suite once after a draft passes review. No edit event starts CI.
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   schedule:
@@ -97,10 +99,30 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run check:state-boundaries
 
+  typecheck:
+    name: Typecheck
+    needs: selection
+    if: github.event_name != 'push' && needs.selection.outputs.mode != 'documentation'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.selection.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile
+      - run: bun run check:type
+
   home-isolation:
     name: Test HOME isolation (${{ matrix.os }})
     needs: selection
-    if: needs.selection.outputs.mode == 'daily' || (needs.selection.outputs.mode == 'affected' && needs.selection.outputs.home_isolation != 'false')
+    if: needs.selection.outputs.mode == 'daily' || (needs.selection.outputs.mode == 'affected' && github.event.pull_request.draft != true && needs.selection.outputs.home_isolation != 'false')
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     strategy:
@@ -133,7 +155,7 @@ jobs:
   projection-provider-windows:
     name: Projection provider (windows-latest)
     needs: selection
-    if: github.event_name != 'push' && needs.selection.outputs.mode != 'documentation'
+    if: github.event_name != 'push' && needs.selection.outputs.mode != 'documentation' && github.event.pull_request.draft != true
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
@@ -157,7 +179,7 @@ jobs:
   native-oar:
     name: Native OAR acceptance (macOS)
     needs: selection
-    if: needs.selection.outputs.mode == 'daily' || (needs.selection.outputs.mode == 'affected' && needs.selection.outputs.native_oar != 'false')
+    if: needs.selection.outputs.mode == 'daily' || (needs.selection.outputs.mode == 'affected' && github.event.pull_request.draft != true && needs.selection.outputs.native_oar != 'false')
     runs-on: macos-15-intel
     # Slow macos-15-intel hosts take 2.4 to 2.8 times as long for setup
     # and tests (#3152).
@@ -217,7 +239,7 @@ jobs:
   verify:
     name: Affected tests (shard ${{ matrix.shard }}/3)
     needs: selection
-    if: needs.selection.outputs.mode == 'affected'
+    if: needs.selection.outputs.mode == 'affected' && github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
@@ -270,7 +292,7 @@ jobs:
   test-projection:
     name: Test capability projection
     needs: selection
-    if: needs.selection.outputs.mode == 'affected' || needs.selection.outputs.mode == 'daily'
+    if: (needs.selection.outputs.mode == 'affected' && github.event.pull_request.draft != true) || needs.selection.outputs.mode == 'daily'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -299,7 +321,7 @@ jobs:
   architecture-advisory:
     name: PR architecture constraint and freshness
     needs: selection
-    if: needs.selection.outputs.mode == 'affected'
+    if: needs.selection.outputs.mode == 'affected' && github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -525,13 +547,15 @@ jobs:
   required:
     name: Required / CI
     if: always() && github.event_name == 'pull_request'
-    needs: [selection, state-boundaries, verify, home-isolation, native-oar, architecture-advisory, ledger-enforcement]
+    needs: [selection, state-boundaries, typecheck, verify, home-isolation, native-oar, architecture-advisory, ledger-enforcement]
     runs-on: ubuntu-latest
     steps:
       - name: Consume the single candidate verification
         env:
+          PR_DRAFT: ${{ github.event.pull_request.draft }}
           SELECTION_RESULT: ${{ needs.selection.result }}
           STATE_BOUNDARIES_RESULT: ${{ needs.state-boundaries.result }}
+          TYPECHECK_RESULT: ${{ needs.typecheck.result }}
           COVERAGE_MODE: ${{ needs.selection.outputs.mode }}
           VERIFY_RESULT: ${{ needs.verify.result }}
           HOME_ISOLATION_RESULT: ${{ needs.home-isolation.result }}
@@ -541,10 +565,13 @@ jobs:
           ARCHITECTURE_RESULT: ${{ needs.architecture-advisory.result }}
           LEDGER_RESULT: ${{ needs.ledger-enforcement.result }}
         run: |
-          # A documentation-only diff selects no build, test or check job.
+          # Draft PRs run only fast checks and never pass Required / CI.
+          # A documentation-only ready diff selects no build, test or check job.
           # LedgerEnforcement runs on each PR.
-          [ "$SELECTION_RESULT" = success ] \
+          [ "$PR_DRAFT" != true ] \
+            && [ "$SELECTION_RESULT" = success ] \
             && { [ "$STATE_BOUNDARIES_RESULT" = success ] || { [ "$COVERAGE_MODE" = documentation ] && [ "$STATE_BOUNDARIES_RESULT" = skipped ]; }; } \
+            && { [ "$TYPECHECK_RESULT" = success ] || { [ "$COVERAGE_MODE" = documentation ] && [ "$TYPECHECK_RESULT" = skipped ]; }; } \
             && { { [ "$COVERAGE_MODE" = affected ] && [ "$VERIFY_RESULT" = success ]; } || { [ "$COVERAGE_MODE" = documentation ] && [ "$VERIFY_RESULT" = skipped ]; }; } \
             && { [ "$HOME_ISOLATION_RESULT" = success ] || { [ "$HOME_ISOLATION" = false ] && [ "$HOME_ISOLATION_RESULT" = skipped ]; }; } \
             && { [ "$NATIVE_OAR_RESULT" = success ] || { [ "$NATIVE_OAR" = false ] && [ "$NATIVE_OAR_RESULT" = skipped ]; }; } \

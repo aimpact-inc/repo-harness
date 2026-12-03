@@ -20,6 +20,7 @@ import { readAutopilotStateIfGitRepo } from './autopilot-store';
 import { BLOCKED_BY, COMMENTS, ISSUE_FIELDS, PULL_REQUEST_FIELDS, decodeDailyRun, decodeRequiredContexts, followCursor, parentComments, readExternalBlockers } from './collect-github';
 import { acceptanceMerge, boardReadinessTransport, defaultBranchPolicy, fixDeltaFiles, i3Paths, tierEvidence } from './collect-review-evidence';
 import { carriedPassContext } from '../../core/board/review-rules';
+import type { RetroRunV1 } from '../../core/board/retro';
 import { execution, seatBranch, tooling } from './collect-seat-observations';
 import { createKeyedSources, readinessKey, type KeyedSources } from './keyed-sources';
 
@@ -146,6 +147,58 @@ export function readIssueComments(input: GhInput, repository: string, number: nu
     comments.push(...batch);
     if (batch.length < ISSUE_COMMENT_PAGE_SIZE) return { truncated: false, comments };
   }
+}
+
+const RETRO_RUN_PAGE = 100;
+const CI_RUN_NAME = /^[A-Za-z0-9][A-Za-z0-9 ._:/()-]{0,127}$/u;
+const CI_WORKFLOW_PATH = '.github/workflows/ci.yml';
+const isValidRunTime = (value: unknown): value is string => typeof value === 'string' && !Number.isNaN(Date.parse(value));
+
+/** Read Actions workflow runs for one merged PR within its lifetime, classified as full vs draft fast runs. */
+export function readPrCiRuns(
+  input: GhInput,
+  repository: string,
+  pr: { readonly number: number; readonly head_ref: string; readonly merged_at: string | null },
+): RetroRunV1[] {
+  const pull = readGhJson(input, ['api', '--hostname', 'github.com', `repos/${repository}/pulls/${pr.number}`]) as { created_at?: unknown } | null;
+  if (!isValidRunTime(pull?.created_at) || pr.merged_at === null) {
+    throw new BoardCollectError(`the lifetime of PR #${pr.number} is unavailable`);
+  }
+  const created = encodeURIComponent(`${pull.created_at}..${pr.merged_at}`);
+  const body = readGhJson(input, ['api', '--hostname', 'github.com',
+    `repos/${repository}/actions/runs?branch=${encodeURIComponent(pr.head_ref)}&event=pull_request&created=${created}&per_page=${RETRO_RUN_PAGE}`]) as { total_count?: unknown; workflow_runs?: unknown } | null;
+  const runs = body?.workflow_runs;
+  if (!Array.isArray(runs) || typeof body?.total_count !== 'number') {
+    throw new BoardCollectError(`the Actions runs of PR #${pr.number} are not a run list`);
+  }
+  if (body.total_count > runs.length) {
+    throw new BoardCollectError(`PR #${pr.number} has more than ${RETRO_RUN_PAGE} Actions runs`);
+  }
+  const parsed: RetroRunV1[] = [];
+  for (const entry of runs) {
+    const value = entry as Record<string, unknown> | null;
+    const { id, name, display_title, path, status, conclusion, created_at, run_started_at, updated_at } = value ?? {};
+    if (!Number.isSafeInteger(id) || typeof status !== 'string' || (conclusion !== null && typeof conclusion !== 'string')
+      || !isValidRunTime(created_at) || !isValidRunTime(run_started_at) || !isValidRunTime(updated_at)) {
+      throw new BoardCollectError(`an Actions run of PR #${pr.number} has an invalid field`);
+    }
+    if (typeof path === 'string' ? path !== CI_WORKFLOW_PATH : name === 'Test budget') continue;
+    const title = typeof display_title === 'string' ? display_title : null;
+    const ci_kind = (typeof name === 'string' && name.includes('(draft-fast)')) || (title !== null && title.includes('(draft-fast)'))
+      ? 'draft_fast'
+      : 'full';
+    parsed.push({
+      id: id as number,
+      name: typeof name === 'string' && CI_RUN_NAME.test(name) ? name : null,
+      conclusion,
+      created_at,
+      started_at: run_started_at,
+      updated_at,
+      completed: status === 'completed',
+      ci_kind,
+    });
+  }
+  return parsed;
 }
 
 /** One gh call that prints text; the board review and the board dispatch post their comments with it. A failed call is a `BoardCollectError`. */

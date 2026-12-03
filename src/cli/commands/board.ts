@@ -34,7 +34,7 @@ import type { AdvisorTimerHostPortsV1, AttentionHostPortsV1, AttentionSentV1 } f
 import type { BoardHostPortsV1, BoardReapHostPortsV1, BoardSeatTerminalReadV1, BoardV1 } from '../../core/board/board';
 import { BoardSourceError, newestProtocolComment, type AdvisorPlanCommentFieldsV1, type BoardCommentPageV1, type BoardOpenIssueSummaryV1, type BoardParentReadV1 } from '../../core/board/source';
 import { decodePlanBlock, PLAN_COMMENT_HEADER, PlanBlockError, planOrderUnits } from '../../core/board/plan-block';
-import { BoardCollectError, collectBoard, collectBoardThrough, readGhJson, readIssueComments, readParent, readPullRequests, readRepositoryId, type GhCallResult } from '../../effects/board/collect';
+import { BoardCollectError, collectBoard, collectBoardThrough, readGhJson, readIssueComments, readParent, readPrCiRuns, readPullRequests, readRepositoryId, type GhCallResult } from '../../effects/board/collect';
 import { createKeyedSources } from '../../effects/board/keyed-sources';
 import { renderDependencyMigrationPlan } from '../../core/board/dependency-migration';
 import { DependencyMigrationError, runDependencyMigration, type DependencyMigrationResultV1 } from '../../effects/board/dependency-migration';
@@ -63,7 +63,7 @@ import { runBoardReap } from '../../effects/board/reap';
 import { worktreeProcesses } from '../../effects/git/worktree-processes';
 import { LIFECYCLE_EVENT_PROTOCOL, lifecycleIndexPath, recordLifecycleEvents, sanitized, summarizeWorktreeHooks, type CliFrictionEvent, type LifecycleEvent } from '../../effects/board/lifecycle-index';
 import { bodyLinks, linkedPullRequests } from '../../core/board/board';
-import { projectBoardRetro, type RetroEventV1, type RetroPullRequestInputV1, type RetroRunV1 } from '../../core/board/retro';
+import { projectBoardRetro, type RetroEventV1, type RetroPullRequestInputV1 } from '../../core/board/retro';
 import type { BoardPullRequestReadV1 } from '../../core/board/source';
 import { HOOK_EVENT_TELEMETRY_PATH, HOOK_EVENT_TELEMETRY_PROTOCOL } from '../hook/event-telemetry';
 import { ROUTES } from '../hook/route-registry';
@@ -289,31 +289,8 @@ function readLifecycleIndex(repositoryId: number, env: NodeJS.ProcessEnv): Index
   });
 }
 
-/** The most Actions runs that one read returns for a pull request. */
-const RETRO_RUN_PAGE = 100;
 /** The most merged pull requests or closed issues of one `--since` window. */
 const RETRO_LIST_LIMIT = 500;
-const CHECK_NAME = /^[A-Za-z0-9][A-Za-z0-9 ._:/()-]{0,127}$/u;
-const isTime = (value: unknown): value is string => typeof value === 'string' && !Number.isNaN(Date.parse(value));
-
-/** Scope the Actions page and its count to the lifetime of the merged pull request. */
-function readRetroRuns(repo_root: string, repository: string, read: BoardPullRequestReadV1): RetroRunV1[] {
-  const pull = readGhJson({ repo_root }, ['api', '--hostname', 'github.com', `repos/${repository}/pulls/${read.number}`]) as { created_at?: unknown } | null;
-  if (!isTime(pull?.created_at) || read.merged_at === null) throw new BoardCollectError(`the lifetime of PR #${read.number} is unavailable`);
-  const created = encodeURIComponent(`${pull.created_at}..${read.merged_at}`);
-  const body = readGhJson({ repo_root }, ['api', '--hostname', 'github.com',
-    `repos/${repository}/actions/runs?branch=${encodeURIComponent(read.head_ref)}&event=pull_request&created=${created}&per_page=${RETRO_RUN_PAGE}`]) as { total_count?: unknown; workflow_runs?: unknown } | null;
-  const runs = body?.workflow_runs;
-  if (!Array.isArray(runs) || typeof body?.total_count !== 'number') throw new BoardCollectError(`the Actions runs of PR #${read.number} are not a run list`);
-  if (body.total_count > runs.length) throw new BoardCollectError(`PR #${read.number} has more than ${RETRO_RUN_PAGE} Actions runs`);
-  return runs.map((value: Record<string, unknown>) => {
-    const { id, name, status, conclusion, created_at, run_started_at, updated_at } = value ?? {};
-    if (!Number.isSafeInteger(id) || typeof status !== 'string' || (conclusion !== null && typeof conclusion !== 'string') || !isTime(created_at) || !isTime(run_started_at) || !isTime(updated_at)) {
-      throw new BoardCollectError(`an Actions run of PR #${read.number} has an invalid field`);
-    }
-    return { id: id as number, name: typeof name === 'string' && CHECK_NAME.test(name) ? name : null, conclusion, created_at, started_at: run_started_at, updated_at, completed: status === 'completed' };
-  });
-}
 
 /** The numbers of a `gh pr list` or `gh issue list` answer; a full page refuses the window, because a count would be short. */
 function listedNumbers(repo_root: string, kind: 'pr' | 'issue', search: string): number[] {
@@ -352,7 +329,7 @@ function collectRetro(options: BoardOptions & { readonly since?: string }, env: 
         read,
         issues: [...new Set([...closes, ...refs])].filter(scope),
         closed_issues: [...new Set(closes)].filter(closedScope),
-        runs: readRetroRuns(repo_root, repository, read),
+        runs: readPrCiRuns({ repo_root }, repository, read),
       };
     });
   if (options.since === undefined) {
