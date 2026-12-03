@@ -1202,8 +1202,14 @@ refuses a checkout with local changes, fast-forwards, runs
 exits with status 75. A missing install record also triggers the install and
 the restart. The supervisor restarts the process on that non-zero exit, so the
 next process runs the new code and the archctx that main pins. When the
-checkout, the install record and the running code all match main, `follow` runs
-one archctx `once` publication. When the fetch, the fast-forward or the install
+checkout, the install record and the running code all match main, `follow` checks
+its publish window (default once per day at `02:00` local time, configured via
+`REPO_HARNESS_PROJECTION_PUBLISH_TIME` or
+`REPO_HARNESS_PROJECTION_PUBLISH_INTERVAL`) and runs one archctx `once`
+publication when due or when the architecture freshness gate would fail,
+skipping intermediate `main` commits inside the window.
+`rh arch projection publish once` remains immediate with no window gate. When the fetch, the
+fast-forward or the install
 fails, `follow` writes an `update-failed` JSON line with code
 `writer_update_failed`, the checkout HEAD and the `origin/main` commit to stdout
 on each try, and the same line to stderr once per distinct error. It does not

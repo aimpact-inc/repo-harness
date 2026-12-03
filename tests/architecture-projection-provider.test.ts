@@ -23,7 +23,30 @@ import {
   type ProjectionRequestV1,
   type ProjectionResultV3,
 } from 'archctx-contracts';
-import { ARCHCTX_REQUIRED_VERSION, ArchctxClientError, classifyArchitectureFreshness, decodeNativeContextExport, firstRenderChangeCommit, summarizeArchitectureRender, decodeArchitectureHandEdits, type NativeContextSource } from '../src/core/architecture/projection';
+import {
+  ARCHCTX_REQUIRED_VERSION,
+  ArchctxClientError,
+  DEFAULT_PROJECTION_PUBLISH_TIME,
+  MAX_PROJECTION_PUBLISH_INTERVAL_MS,
+  PROJECTION_PUBLISH_INTERVAL_ENV_KEY,
+  PROJECTION_PUBLISH_TIME_ENV_KEY,
+  classifyArchitectureFreshness,
+  decodeArchitectureHandEdits,
+  decodeNativeContextExport,
+  defaultProjectionPublishWindowState,
+  evaluateProjectionPublishWindow,
+  firstRenderChangeCommit,
+  parseProjectionPublishIntervalMs,
+  parseProjectionPublishRunCompletion,
+  parseProjectionPublishStatusCoverage,
+  parseProjectionPublishTimes,
+  readArchitectureProjectionPolicy,
+  recordProjectionPublishWindowSuccess,
+  resolveProjectionPublishWindowConfig,
+  shouldBypassPublishWindowForFreshness,
+  summarizeArchitectureRender,
+  type NativeContextSource,
+} from '../src/core/architecture/projection';
 import type { ArchctxProcessResult, ArchitectureProjectionPolicy, RunArchctxProcess } from '../src/core/architecture/contracts';
 import {
   ArchctxClient,
@@ -33,6 +56,7 @@ import {
   assertSafeCodeGraphDestination,
   bootstrapWorktreeCodeGraph,
   effectiveCodeGraphDirName,
+  indexPackageLocalCodeGraph,
   inspectArchitectureProjectionReadiness,
   readArchitectureProjectionSnapshot,
   resolveCompatibleNodeRuntime,
@@ -44,6 +68,7 @@ import {
   syncPackageLocalCodeGraph,
   usesArchctxLocalStore,
 } from '../src/effects/architecture/archctx-provider';
+import { DEFAULT_GLOBAL_ARCHITECTURE } from '../src/effects/architecture/projection-config';
 import { architectureModelReady, readArchitectureNativeContext, readArchitectureHandEdits } from '../src/effects/architecture/architecture-read';
 import { trustedNodeCandidates } from '../src/effects/runtime/node-candidates';
 import { selectCompatibleNode } from '../src/effects/runtime/node-runtime';
@@ -53,7 +78,19 @@ import { buildArchitectureProjectionCommand } from '../src/cli/commands/architec
 import { ARCHITECTURE_SETUP_PROVIDER } from '../src/cli/commands/architecture-setup';
 import { architectureProjectionExitCode, humanActionLine } from '../src/cli/commands/architecture-projection-actions';
 import { applyArchitectureProjection } from '../src/effects/architecture/projection-apply';
-import { architectureWriterArgs, followArchitectureWriter, WRITER_RESTART_EXIT_CODE } from '../src/effects/architecture/projection-writer';
+import {
+  WRITER_RESTART_EXIT_CODE,
+  architectureWriterArgs,
+  clearPartialProjectionWriterCache,
+  evaluateRepositoryFreshnessGate,
+  followArchitectureWriter,
+  projectionPublishWindowStatePath,
+  projectionVerifiedPublishStatePath,
+  readProjectionPublishWindowState,
+  readProjectionVerifiedPublishState,
+  revalidateProjectionBaseCoverage,
+  runArchitectureWriter,
+} from '../src/effects/architecture/projection-writer';
 import { recordPluginSelection } from './helpers/install-ownership';
 import { compileNativeTestExecutable } from './helpers/native-executable';
 
@@ -1126,8 +1163,10 @@ describe('package-local ArchContext projection provider', () => {
       expect(subcommand!.options.map((option) => option.long)).not.toContain('--accepted-change-set-id');
       expect(subcommand!.options.map((option) => option.long)).not.toContain('--approval-reference');
     }
-    // The rolling target and the acceptance flag are fixed in architectureWriterArgs.
-    expect(command.commands.find((candidate) => candidate.name() === 'publish')!.options).toEqual([]);
+    // The rolling target and the acceptance flag are fixed in architectureWriterArgs; publish only exposes --base-sha.
+    expect(
+      command.commands.find((candidate) => candidate.name() === 'publish')!.options.map((option) => option.long),
+    ).toEqual(['--base-sha']);
   });
 
   test('writer delegates a fixed rolling target to archctx with explicit state; follow runs once per iteration', () => {
@@ -1136,7 +1175,12 @@ describe('package-local ArchContext projection provider', () => {
     expect(status).not.toContain('--accept-observed-major-change');
     const once = architectureWriterArgs('once', '/tmp/writer-state');
     expect(once).toEqual(['projection', 'publish', '--remote', 'origin', '--base', 'main', '--branch', 'archctx/projection', '--publisher', 'gh', '--accept-observed-major-change', '--json']);
+    const sha = 'a'.repeat(40);
+    expect(architectureWriterArgs('once', '/tmp/writer-state', { baseSha: sha })).toEqual([...once, '--base-sha', sha]);
     expect(architectureWriterArgs('follow', '/tmp/writer-state')).toEqual(once);
+    expect(() => architectureWriterArgs('status', '/tmp/writer-state', { baseSha: sha })).toThrow('once mode');
+    expect(() => architectureWriterArgs('follow', '/tmp/writer-state', { baseSha: sha })).toThrow('once mode');
+    expect(() => architectureWriterArgs('once', '/tmp/writer-state', { baseSha: 'not-a-sha' })).toThrow('40-character');
     expect(() => architectureWriterArgs('once', undefined)).toThrow('ARCHCONTEXT_STATE_DIR');
     expect(() => architectureWriterArgs('once', 'relative')).toThrow('absolute');
     expect(() => architectureWriterArgs('push-main', '/tmp/writer-state')).toThrow('Usage');
@@ -2028,6 +2072,1131 @@ test('memoizes node --version probes across repeated ArchctxClient calls with ma
   expect(readFileSync(countFile, 'utf8').trim().split('\n')).toHaveLength(beforeEvict + 1);
 });
 
+describe('rolling projection publish window', () => {
+  test('defaults to a fixed daily local time and validates window overrides fail-closed', () => {
+    expect(DEFAULT_PROJECTION_PUBLISH_TIME).toBe('02:00');
+    expect(resolveProjectionPublishWindowConfig({})).toEqual({
+      kind: 'daily_time',
+      times: ['02:00'],
+    });
+    expect(resolveProjectionPublishWindowConfig({
+      [PROJECTION_PUBLISH_TIME_ENV_KEY]: '18:30, 02:00',
+    })).toEqual({
+      kind: 'daily_time',
+      times: ['02:00', '18:30'],
+    });
+    expect(resolveProjectionPublishWindowConfig({
+      [PROJECTION_PUBLISH_INTERVAL_ENV_KEY]: '12h',
+    })).toEqual({
+      kind: 'interval',
+      intervalMs: 12 * 3_600_000,
+      spec: '12h',
+    });
+
+    expect(() => parseProjectionPublishTimes('24:00')).toThrow('HH:MM');
+    expect(() => parseProjectionPublishTimes('02:00,02:00')).toThrow('distinct');
+    expect(() => parseProjectionPublishIntervalMs('0h')).toThrow('positive duration');
+    expect(MAX_PROJECTION_PUBLISH_INTERVAL_MS).toBe(365 * 24 * 60 * 60 * 1000);
+    expect(parseProjectionPublishIntervalMs('365d')).toEqual({ intervalMs: MAX_PROJECTION_PUBLISH_INTERVAL_MS, spec: '365d' });
+    expect(() => parseProjectionPublishIntervalMs('100000000d')).toThrow('out of range');
+    expect(() => parseProjectionPublishIntervalMs('366d')).toThrow('out of range');
+    expect(() => evaluateProjectionPublishWindow(
+      { kind: 'interval', intervalMs: 8_640_000_000_000_000, spec: 'huge' },
+      { protocol: 1, last_published_slot: null, last_published_at: '2026-12-03T02:00:00.000Z', last_published_sha: null },
+      new Date('2026-12-04T02:00:00.000Z'),
+    )).toThrow('out of Date range');
+    expect(() => resolveProjectionPublishWindowConfig({
+      [PROJECTION_PUBLISH_TIME_ENV_KEY]: '02:00',
+      [PROJECTION_PUBLISH_INTERVAL_ENV_KEY]: '24h',
+    })).toThrow('Set only one of');
+  });
+
+  test('skips intermediate commits inside the daily window and bypasses only when freshness would fail', () => {
+    const config = resolveProjectionPublishWindowConfig({});
+    let state = defaultProjectionPublishWindowState();
+
+    const beforeWindow = evaluateProjectionPublishWindow(config, state, new Date(2026, 11, 3, 1, 59, 0));
+    expect(beforeWindow.due).toBe(false);
+    if (!beforeWindow.due) expect(beforeWindow.reason).toBe('before_daily_window');
+
+    const atWindow = evaluateProjectionPublishWindow(config, state, new Date(2026, 11, 3, 2, 0, 0));
+    expect(atWindow).toEqual({ due: true, slot: '2026-12-03@02:00' });
+
+    const sha = 'a'.repeat(40);
+    state = recordProjectionPublishWindowSuccess(config, state, new Date(2026, 11, 3, 2, 0, 0), sha);
+
+    for (const hour of [3, 6, 12, 18, 23]) {
+      const skipped = evaluateProjectionPublishWindow(config, state, new Date(2026, 11, 3, hour, 30, 0));
+      expect(skipped.due).toBe(false);
+      if (!skipped.due) expect(skipped.reason).toBe('already_published_in_window');
+    }
+
+    const nextEarly = evaluateProjectionPublishWindow(config, state, new Date(2026, 11, 4, 1, 59, 0));
+    expect(nextEarly.due).toBe(false);
+    if (!nextEarly.due) expect(nextEarly.reason).toBe('before_daily_window');
+
+    const nextDue = evaluateProjectionPublishWindow(config, state, new Date(2026, 11, 4, 2, 0, 0));
+    expect(nextDue).toEqual({ due: true, slot: '2026-12-04@02:00' });
+
+    expect(shouldBypassPublishWindowForFreshness('fresh')).toBe(false);
+    expect(shouldBypassPublishWindowForFreshness('lag')).toBe(false);
+    expect(shouldBypassPublishWindowForFreshness('stale')).toBe(true);
+    expect(shouldBypassPublishWindowForFreshness('human-action')).toBe(true);
+    expect(shouldBypassPublishWindowForFreshness('incomplete')).toBe(true);
+  });
+
+  test('followArchitectureWriter skips intermediate main commits inside one window across restarts and bypasses when freshness fails', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'rh-follow-window-'));
+    roots.push(root);
+    const origin = join(root, 'origin.git');
+    const upstream = join(root, 'upstream');
+    const checkout = join(root, 'checkout');
+    const stateDir = join(root, 'state');
+    const git = (cwd: string | undefined, args: string[]) => execFileSync(
+      'git',
+      cwd ? ['-C', cwd, ...args] : args,
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+    ).trim();
+
+    git(undefined, ['init', '--bare', origin]);
+    git(undefined, ['clone', '--quiet', origin, upstream]);
+    git(upstream, ['checkout', '-b', 'main']);
+    git(upstream, ['config', 'user.email', 'test@example.com']);
+    git(upstream, ['config', 'user.name', 'Test']);
+    writeFileSync(join(upstream, '.gitignore'), 'node_modules/\n');
+    writeFileSync(join(upstream, 'src.ts'), 'export const step = 0;\n');
+    git(upstream, ['add', '.gitignore', 'src.ts']);
+    git(upstream, ['commit', '-m', 'init']);
+    git(upstream, ['push', '-u', 'origin', 'main']);
+    git(origin, ['symbolic-ref', 'HEAD', 'refs/heads/main']);
+
+    git(undefined, ['clone', '--quiet', '--branch', 'main', origin, checkout]);
+    git(checkout, ['config', 'user.email', 'test@example.com']);
+    git(checkout, ['config', 'user.name', 'Test']);
+    let head = git(checkout, ['rev-parse', 'HEAD']);
+    mkdirSync(join(checkout, 'node_modules'), { recursive: true });
+    const marker = join(checkout, 'node_modules', '.repo-harness-writer-install');
+    writeFileSync(marker, `${head}\n`);
+
+    const windowStatePath = projectionPublishWindowStatePath(stateDir, checkout);
+    const windowConfig = resolveProjectionPublishWindowConfig({});
+    const outputs: Array<Record<string, unknown>> = [];
+    let publishCount = 0;
+
+    const publishEnvelope = (data: Record<string, unknown>, ok = true) => JSON.stringify({
+      schemaVersion: 'archcontext.envelope/v1',
+      ok,
+      requestId: 'projection.publish',
+      data,
+    });
+
+    // Commit 1 at 02:05 local time: due -> publishes once and records slot only after validated completion.
+    let now = new Date(2026, 11, 3, 2, 5, 0);
+    const firstExit = await followArchitectureWriter(checkout, head, process.execPath, {
+      windowConfig,
+      windowStatePath,
+      now: () => now,
+      checkFreshness: () => ({ wouldFail: false, freshness: 'fresh', baseSha: head }),
+      publishOnce: async () => {
+        publishCount += 1;
+        return {
+          exitCode: 0,
+          stdout: publishEnvelope({ result: 'published', projectionStatus: 'applied', error: null, baseSha: head }),
+        };
+      },
+      wait: async () => true,
+      stdout: (line) => { outputs.push(JSON.parse(line) as Record<string, unknown>); },
+      stderr: () => {},
+    });
+    expect(firstExit).toBe(0);
+    expect(publishCount).toBe(1);
+
+    // Commits 2..9 across the rest of the same day: checkout stays fast-forwarded cleanly and skips intermediate commits.
+    for (let i = 2; i <= 9; i += 1) {
+      writeFileSync(join(upstream, 'src.ts'), `export const step = ${i};\n`);
+      git(upstream, ['add', 'src.ts']);
+      git(upstream, ['commit', '-m', `step ${i}`]);
+      git(upstream, ['push', '--quiet', 'origin', 'main']);
+      head = git(upstream, ['rev-parse', 'HEAD']);
+      git(checkout, ['fetch', '--quiet', 'origin', 'main']);
+      git(checkout, ['merge', '--ff-only', '--quiet', head]);
+      writeFileSync(marker, `${head}\n`);
+
+      now = new Date(2026, 11, 3, 2 + i, 0, 0);
+      const freshness = i % 2 === 0 ? 'fresh' : 'lag';
+      const exit = await followArchitectureWriter(checkout, head, process.execPath, {
+        windowConfig,
+        windowStatePath,
+        now: () => now,
+        checkFreshness: () => ({ wouldFail: false, freshness, baseSha: head }),
+        publishOnce: async () => { publishCount += 1; return { exitCode: 0, stdout: publishEnvelope({ result: 'up-to-date', projectionStatus: null, error: null, baseSha: head }) }; },
+        wait: async () => true,
+        stdout: (line) => { outputs.push(JSON.parse(line) as Record<string, unknown>); },
+        stderr: () => {},
+      });
+      expect(exit).toBe(0);
+    }
+    expect(publishCount).toBe(1);
+    expect(outputs.filter((entry) => entry.result === 'skipped')).toHaveLength(8);
+    expect(outputs.find((entry) => entry.result === 'skipped')).toMatchObject({
+      result: 'skipped',
+      reason: 'already_published_in_window',
+    });
+
+    // Commit 10 within the same day when the freshness gate would fail -> bypasses window and publishes immediately.
+    writeFileSync(join(upstream, 'src.ts'), 'export const step = 10;\n');
+    git(upstream, ['add', 'src.ts']);
+    git(upstream, ['commit', '-m', 'step 10']);
+    git(upstream, ['push', '--quiet', 'origin', 'main']);
+    head = git(upstream, ['rev-parse', 'HEAD']);
+    git(checkout, ['fetch', '--quiet', 'origin', 'main']);
+    git(checkout, ['merge', '--ff-only', '--quiet', head]);
+    writeFileSync(marker, `${head}\n`);
+
+    now = new Date(2026, 11, 3, 14, 0, 0);
+    const bypassExit = await followArchitectureWriter(checkout, head, process.execPath, {
+      windowConfig,
+      windowStatePath,
+      now: () => now,
+      checkFreshness: () => ({ wouldFail: true, freshness: 'stale', baseSha: head }),
+      publishOnce: async () => {
+        publishCount += 1;
+        return { exitCode: 0, stdout: publishEnvelope({ result: 'published', projectionStatus: 'applied', error: null, baseSha: head }) };
+      },
+      wait: async () => true,
+      stdout: (line) => { outputs.push(JSON.parse(line) as Record<string, unknown>); },
+      stderr: () => {},
+    });
+    expect(bypassExit).toBe(0);
+    expect(publishCount).toBe(2);
+    expect(readProjectionPublishWindowState(windowStatePath).last_published_sha).toBe(head);
+  });
+
+  test('followArchitectureWriter does not consume window slot on busy, human-action-required, applied-partial, or invalid outputs', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'rh-follow-incomplete-'));
+    roots.push(root);
+    const origin = join(root, 'origin.git');
+    const upstream = join(root, 'upstream');
+    const checkout = join(root, 'checkout');
+    const stateDir = join(root, 'state');
+    const git = (cwd: string | undefined, args: string[]) => execFileSync(
+      'git',
+      cwd ? ['-C', cwd, ...args] : args,
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+    ).trim();
+
+    git(undefined, ['init', '--bare', origin]);
+    git(undefined, ['clone', '--quiet', origin, upstream]);
+    git(upstream, ['checkout', '-b', 'main']);
+    git(upstream, ['config', 'user.email', 'test@example.com']);
+    git(upstream, ['config', 'user.name', 'Test']);
+    writeFileSync(join(upstream, '.gitignore'), 'node_modules/\n');
+    writeFileSync(join(upstream, 'src.ts'), 'export const v = 1;\n');
+    git(upstream, ['add', '.gitignore', 'src.ts']);
+    git(upstream, ['commit', '-m', 'init']);
+    git(upstream, ['push', '-u', 'origin', 'main']);
+    git(origin, ['symbolic-ref', 'HEAD', 'refs/heads/main']);
+
+    git(undefined, ['clone', '--quiet', '--branch', 'main', origin, checkout]);
+    const head = git(checkout, ['rev-parse', 'HEAD']);
+    mkdirSync(join(checkout, 'node_modules'), { recursive: true });
+    writeFileSync(join(checkout, 'node_modules', '.repo-harness-writer-install'), `${head}\n`);
+
+    const envJson = (data: Record<string, unknown>, ok = true) => JSON.stringify({ schemaVersion: 'archcontext.envelope/v1', ok, data });
+    const commitSha = '5'.repeat(40);
+    expect(parseProjectionPublishRunCompletion(envJson({ result: 'up-to-date', projectionStatus: null, error: null, baseSha: head }))).toEqual({
+      complete: true,
+      needsStatusVerification: false,
+      result: 'up-to-date',
+      baseSha: head,
+      publishedCommit: null,
+    });
+    expect(parseProjectionPublishRunCompletion(envJson({ result: 'up-to-date', projectionStatus: null, baseSha: head }))).toEqual({
+      complete: true,
+      needsStatusVerification: false,
+      result: 'up-to-date',
+      baseSha: head,
+      publishedCommit: null,
+    });
+    expect(parseProjectionPublishRunCompletion(envJson({ result: 'already-processed', projectionStatus: null, error: null, baseSha: head }))).toEqual({
+      complete: false,
+      needsStatusVerification: true,
+      result: 'already-processed',
+      baseSha: head,
+      publishedCommit: null,
+    });
+    expect(parseProjectionPublishRunCompletion(envJson({ result: 'published', projectionStatus: null, publishedCommit: commitSha, error: null, baseSha: head }))).toEqual({
+      complete: false,
+      needsStatusVerification: true,
+      result: 'published',
+      baseSha: head,
+      publishedCommit: commitSha,
+    });
+    expect(parseProjectionPublishRunCompletion(envJson({ result: 'published', projectionStatus: 'applied', error: null, baseSha: head, publishedCommit: commitSha }))).toEqual({
+      complete: true,
+      needsStatusVerification: false,
+      result: 'published',
+      baseSha: head,
+      publishedCommit: commitSha,
+    });
+    for (const incompleteStdout of [
+      envJson({ result: 'busy', projectionStatus: null, error: null, baseSha: null }),
+      envJson({ result: 'human-action-required', projectionStatus: null, error: null, baseSha: head }),
+      envJson({ result: 'published', projectionStatus: 'applied-partial', error: null, baseSha: head }),
+      envJson({ result: 'up-to-date', projectionStatus: 'applied-partial', error: null, baseSha: head }),
+      envJson({ result: 'published', projectionStatus: null, error: null, baseSha: head }),
+      envJson({ result: 'failed', projectionStatus: null, error: { code: 'AC_FAILED', message: 'fail' }, baseSha: head }, false),
+      'not-json',
+    ]) {
+      expect(parseProjectionPublishRunCompletion(incompleteStdout)).toEqual({
+        complete: false,
+        needsStatusVerification: false,
+      });
+    }
+
+    const windowStatePath = projectionPublishWindowStatePath(stateDir, checkout);
+    const verifiedStatePath = projectionVerifiedPublishStatePath(stateDir, checkout);
+    const windowConfig = resolveProjectionPublishWindowConfig({});
+    const now = new Date(2026, 11, 3, 2, 10, 0);
+
+    for (const incomplete of [
+      { exitCode: 0, stdout: envJson({ result: 'busy', projectionStatus: null, error: null, baseSha: null }) },
+      { exitCode: 0, stdout: envJson({ result: 'human-action-required', projectionStatus: null, error: null, baseSha: head }) },
+      { exitCode: 0, stdout: envJson({ result: 'published', projectionStatus: 'applied-partial', error: null, baseSha: head }) },
+      { exitCode: 0, stdout: envJson({ result: 'up-to-date', projectionStatus: 'applied-partial', error: null, baseSha: head }) },
+    ]) {
+      await expect(followArchitectureWriter(checkout, head, process.execPath, {
+        windowConfig,
+        windowStatePath,
+        verifiedStatePath,
+        now: () => now,
+        publishOnce: async () => incomplete,
+        wait: async () => true,
+        stdout: () => {},
+        stderr: () => {},
+      })).resolves.toBe(0);
+      expect(existsSync(windowStatePath)).toBe(false);
+      expect(existsSync(verifiedStatePath)).toBe(false);
+    }
+
+    await expect(followArchitectureWriter(checkout, head, process.execPath, {
+      windowConfig,
+      windowStatePath,
+      verifiedStatePath,
+      now: () => now,
+      readPublishStatus: async () => ({
+        exitCode: 0,
+        stdout: envJson({
+          lastSuccessfulSha: head,
+          lastRun: { result: 'published', projectionStatus: 'applied-partial', error: null, baseSha: head },
+        }),
+      }),
+      publishOnce: async () => ({
+        exitCode: 0,
+        stdout: envJson({ result: 'already-processed', projectionStatus: null, error: null, baseSha: head }),
+      }),
+      wait: async () => true,
+      stdout: () => {},
+      stderr: () => {},
+    })).resolves.toBe(0);
+    expect(existsSync(windowStatePath)).toBe(false);
+    expect(existsSync(verifiedStatePath)).toBe(false);
+
+    await expect(followArchitectureWriter(checkout, head, process.execPath, {
+      windowConfig,
+      windowStatePath,
+      now: () => now,
+      publishOnce: async () => ({
+        exitCode: 0,
+        stdout: envJson({ result: 'published', projectionStatus: 'applied', error: null, baseSha: head }),
+      }),
+      wait: async () => true,
+      stdout: () => {},
+      stderr: () => {},
+    })).resolves.toBe(0);
+    expect(readProjectionPublishWindowState(windowStatePath)).toMatchObject({
+      last_published_slot: '2026-12-03@02:00',
+      last_published_sha: head,
+    });
+  });
+
+  test('evaluateRepositoryFreshnessGate bypasses stale lastSuccessfulSha and keeps repoRoot .codegraph/.gitignore read-only', () => {
+    if (process.platform === 'win32') return;
+    const root = mkdtempSync(join(tmpdir(), 'rh-freshness-gate-'));
+    roots.push(root);
+    const remote = join(root, 'origin.git');
+    const repo = join(root, 'repo');
+    const stateDir = join(root, 'state');
+    const git = (cwd: string | undefined, args: string[], env?: NodeJS.ProcessEnv) => execFileSync(
+      'git',
+      cwd ? ['-C', cwd, ...args] : args,
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...(env ? { env } : {}) },
+    ).trim();
+
+    git(undefined, ['init', '--bare', remote]);
+    git(undefined, ['clone', '--quiet', remote, repo]);
+    git(repo, ['checkout', '-b', 'main']);
+    git(repo, ['config', 'user.email', 'test@example.com']);
+    git(repo, ['config', 'user.name', 'Test']);
+
+    const legacyGitignore = '# CodeGraph data files\n*.db\n# custom keep rule\n';
+    mkdirSync(join(repo, '.archcontext', 'model', 'nodes'), { recursive: true });
+    mkdirSync(join(repo, '.ai', 'harness'), { recursive: true });
+    mkdirSync(join(repo, 'docs', 'architecture'), { recursive: true });
+    mkdirSync(join(repo, '.codegraph'), { recursive: true });
+    writeFileSync(join(repo, '.ai', 'harness', 'policy.json'), `${JSON.stringify({
+      context: { capability_source: 'archcontext' },
+      architecture: { projection_provider: 'archctx', projection_apply: 'manual', projection_version: ARCHCTX_REQUIRED_VERSION, projection_timeout_ms: 120_000 },
+    })}\n`);
+    writeFileSync(join(repo, 'package.json'), `${JSON.stringify({ name: 'freshness-test', version: '1.0.0', dependencies: { archctx: ARCHCTX_REQUIRED_VERSION } })}\n`);
+    writeFileSync(join(repo, '.archcontext', 'manifest.yaml'), 'schemaVersion: archcontext.manifest/v1\n');
+    copyFileSync(join(PACKAGE_ROOT, 'node_modules', 'archctx-contracts', 'fixtures', 'valid', 'projection-manifest.json'), join(repo, 'docs', 'architecture', '.projection-manifest.json'));
+    writeFileSync(join(repo, 'docs', 'architecture', 'index.md'), 'old\n');
+    writeFileSync(join(repo, '.codegraph', '.gitignore'), legacyGitignore);
+    writeFileSync(join(repo, 'src.ts'), 'export const a = 1;\n');
+    const oldCommitEnv = { ...process.env, GIT_AUTHOR_DATE: '2026-12-03T06:00:00Z', GIT_COMMITTER_DATE: '2026-12-03T06:00:00Z' };
+    git(repo, ['add', '.'], oldCommitEnv);
+    git(repo, ['commit', '-m', 'manifest baseline'], oldCommitEnv);
+
+    writeFileSync(join(repo, 'src.ts'), 'export const a = 2;\n');
+    git(repo, ['add', 'src.ts'], oldCommitEnv);
+    git(repo, ['commit', '-m', 'change after manifest'], oldCommitEnv);
+    git(repo, ['push', '-u', 'origin', 'main']);
+    git(remote, ['symbolic-ref', 'HEAD', 'refs/heads/main']);
+    const head = git(repo, ['rev-parse', 'HEAD']);
+
+    // Even with a dummy codegraph.db + legacy .gitignore on repoRoot, syncPackageLocalCodeGraph rejects in-place sync.
+    writeFileSync(join(repo, '.codegraph', 'codegraph.db'), 'SQLite format 3\0'.padEnd(128, '\0'));
+    expect(() => syncPackageLocalCodeGraph(repo, { env: { ...process.env, ARCHCONTEXT_STATE_DIR: stateDir } })).toThrow('stale-default pattern');
+    expect(readFileSync(join(repo, '.codegraph', '.gitignore'), 'utf8')).toBe(legacyGitignore);
+
+    const symlinkRepo = join(root, 'symlink-repo');
+    const externalCodegraph = join(root, 'external-codegraph');
+    mkdirSync(symlinkRepo, { recursive: true });
+    mkdirSync(externalCodegraph, { recursive: true });
+    git(symlinkRepo, ['init', '-q']);
+    symlinkSync(externalCodegraph, join(symlinkRepo, '.codegraph'));
+    expect(() => syncPackageLocalCodeGraph(symlinkRepo, { env: { ...process.env, ARCHCONTEXT_STATE_DIR: stateDir } })).toThrow('regular directory, not a symlink');
+
+    const handlerJs = join(root, 'fake-archctx-handler.cjs');
+    const stubNode = join(root, 'fake-node');
+    writeFileSync(handlerJs, `
+const { createRequire } = require('node:module');
+const reqFromPkg = createRequire(${JSON.stringify(join(PACKAGE_ROOT, 'package.json'))});
+const { ARCHCTX_CAPABILITIES_SCHEMA_VERSION, projectionResultReceiptDigest } = reqFromPkg('archctx-contracts');
+const args = process.argv.slice(3);
+const envelope = (requestId, data) => console.log(JSON.stringify({ schemaVersion: 'archcontext.envelope/v1', ok: true, requestId, data }));
+if (args[0] === 'capabilities') {
+  console.log(JSON.stringify({
+    schemaVersion: ARCHCTX_CAPABILITIES_SCHEMA_VERSION,
+    package: { name: 'archctx', version: ${JSON.stringify(ARCHCTX_REQUIRED_VERSION)} },
+    protocol: { wire: 'v1' },
+    schemas: {},
+    renderers: {},
+    features: [],
+  }));
+} else if (args[0] === 'projection' && args[1] === 'publish-status') {
+  envelope('projection.publish-status', {
+    schemaVersion: 'archcontext.projection-publish-status/v1',
+    remote: 'origin',
+    base: 'main',
+    branch: 'archctx/projection',
+    worktreePath: ${JSON.stringify(join(stateDir, 'missing-writer-wt'))},
+    running: null,
+    lastProcessedSha: ${JSON.stringify(head)},
+    lastSuccessfulSha: ${JSON.stringify(head)},
+    lastRun: null,
+  });
+} else if (args[0] === 'projection' && args[1] === 'snapshot') {
+  envelope('projection.snapshot', {
+    expected: {
+      repositoryId: 'repo.0123456789abcdef',
+      workspaceId: 'workspace.0123456789abcdef',
+      headSha: ${JSON.stringify(head)},
+      worktreeDigest: ${JSON.stringify(digest('1'))},
+    },
+  });
+} else if (args[0] === 'export' && args[1] === 'native') {
+  const nativeFixture = JSON.parse(require('node:fs').readFileSync(${JSON.stringify(join(PACKAGE_ROOT, 'node_modules', 'archctx-contracts', 'fixtures', 'valid', 'native-context-export.json'))}, 'utf8'));
+  envelope('export.native', {
+    ...nativeFixture,
+    snapshot: { source: 'worktree', headSha: ${JSON.stringify(head)}, headTreeOid: 'b'.repeat(40), validation: 'stable-read' },
+  });
+} else if (args[0] === 'resolve') {
+  const idx = args.indexOf('--paths-from');
+  const paths = require('node:fs').readFileSync(args[idx + 1], 'utf8').split('\\n').filter(Boolean);
+  envelope('resolve', {
+    results: paths.map((p) => ({ path: p, matched: false, ambiguous: false, owningCapabilityId: null })),
+  });
+} else if (args[0] === 'projection' && args[1] === 'run') {
+  const idx = args.indexOf('--request-json');
+  const req = JSON.parse(args[idx + 1]);
+  const resFixture = JSON.parse(require('node:fs').readFileSync(${JSON.stringify(join(PACKAGE_ROOT, 'node_modules', 'archctx-contracts', 'fixtures', 'valid', 'projection-result.json'))}, 'utf8'));
+  const snap = { ...resFixture.inputSnapshot, repositoryId: req.expected.repositoryId, workspaceId: req.expected.workspaceId, headSha: req.expected.headSha, baseHeadSha: req.expected.headSha, worktreeDigest: req.expected.worktreeDigest };
+  const withoutReceipt = {
+    schemaVersion: 'archcontext.projection-result/v3',
+    requestId: req.requestId,
+    status: 'planned',
+    inputSnapshot: snap,
+    outputSnapshot: snap,
+    affectedNodeIds: [],
+    files: [{ path: 'docs/architecture/index.md', action: 'update', preimageDigest: ${JSON.stringify(digest('6'))}, outputDigest: ${JSON.stringify(digest('7'))} }],
+    changes: [{
+      targetId: 'projection_target.architecture.index',
+      path: 'docs/architecture/index.md',
+      affectedCapabilityIds: [],
+      outputChanged: true,
+      semanticChanged: false,
+      proofChanged: false,
+      plannedAction: 'update',
+      classification: 'output-change',
+      reasonCodes: ['rendered-output-changed'],
+    }],
+    humanActions: [],
+    refreshSignals: [],
+  };
+  envelope('projection.run', { ...withoutReceipt, receiptDigest: projectionResultReceiptDigest(withoutReceipt) });
+} else {
+  process.exit(1);
+}
+`);
+    writeFileSync(stubNode, [
+      '#!/bin/sh',
+      'if [ "$1" = "--version" ]; then echo v24.18.0; exit 0; fi',
+      `exec ${JSON.stringify(process.execPath)} ${JSON.stringify(handlerJs)} "$@"`,
+      '',
+    ].join('\n'));
+    chmodSync(stubNode, 0o755);
+
+    const evaluation = evaluateRepositoryFreshnessGate(
+      repo,
+      repo,
+      { ...process.env, ARCHCONTEXT_STATE_DIR: stateDir, REPO_HARNESS_NODE_BIN: stubNode },
+      new Date('2026-12-03T10:30:00Z'),
+    );
+    expect(evaluation).toEqual({
+      wouldFail: true,
+      freshness: 'stale',
+      baseSha: head,
+    });
+    expect(readFileSync(join(repo, '.codegraph', '.gitignore'), 'utf8')).toBe(legacyGitignore);
+
+    // When repoRoot itself has a valid private .codegraph index, evaluateRepositoryFreshnessGate still keeps it read-only (skipPrimaryRefresh).
+    const safeRemote = join(root, 'safe-origin.git');
+    const safeRepo = join(root, 'safe-repo');
+    git(undefined, ['init', '--bare', safeRemote]);
+    git(undefined, ['clone', '--quiet', safeRemote, safeRepo]);
+    git(safeRepo, ['checkout', '-b', 'main']);
+    git(safeRepo, ['config', 'user.email', 'test@example.com']);
+    git(safeRepo, ['config', 'user.name', 'Test']);
+    mkdirSync(join(safeRepo, '.archcontext', 'model', 'nodes'), { recursive: true });
+    mkdirSync(join(safeRepo, '.ai', 'harness'), { recursive: true });
+    mkdirSync(join(safeRepo, 'docs', 'architecture'), { recursive: true });
+    writeFileSync(join(safeRepo, '.ai', 'harness', 'policy.json'), `${JSON.stringify({
+      context: { capability_source: 'archcontext' },
+      architecture: { projection_provider: 'archctx', projection_apply: 'manual', projection_version: ARCHCTX_REQUIRED_VERSION, projection_timeout_ms: 120_000 },
+    })}\n`);
+    writeFileSync(join(safeRepo, 'package.json'), `${JSON.stringify({ name: 'freshness-safe-test', version: '1.0.0', dependencies: { archctx: ARCHCTX_REQUIRED_VERSION } })}\n`);
+    writeFileSync(join(safeRepo, '.archcontext', 'manifest.yaml'), 'schemaVersion: archcontext.manifest/v1\n');
+    copyFileSync(join(PACKAGE_ROOT, 'node_modules', 'archctx-contracts', 'fixtures', 'valid', 'projection-manifest.json'), join(safeRepo, 'docs', 'architecture', '.projection-manifest.json'));
+    writeFileSync(join(safeRepo, 'docs', 'architecture', 'index.md'), 'old\n');
+    writeFileSync(join(safeRepo, '.gitignore'), '.codegraph/\n');
+    writeFileSync(join(safeRepo, 'src.ts'), 'export const a = 1;\n');
+    git(safeRepo, ['add', '.'], oldCommitEnv);
+    git(safeRepo, ['commit', '-m', 'manifest baseline'], oldCommitEnv);
+    writeFileSync(join(safeRepo, 'src.ts'), 'export const a = 2;\n');
+    git(safeRepo, ['add', 'src.ts'], oldCommitEnv);
+    git(safeRepo, ['commit', '-m', 'change after manifest'], oldCommitEnv);
+    git(safeRepo, ['push', '-u', 'origin', 'main']);
+    git(safeRemote, ['symbolic-ref', 'HEAD', 'refs/heads/main']);
+    const safeHead = git(safeRepo, ['rev-parse', 'HEAD']);
+
+    mkdirSync(join(safeRepo, '.codegraph'), { recursive: true });
+    writeFileSync(join(safeRepo, '.codegraph', '.gitignore'), '*\n');
+    const safeDb = new Database(join(safeRepo, '.codegraph', 'codegraph.db'));
+    try {
+      safeDb.exec(`
+        CREATE TABLE schema_versions (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL, description TEXT);
+        INSERT INTO schema_versions (version, applied_at, description) VALUES (1, 1, 'safe-primary');
+        CREATE TABLE nodes (id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, qualified_name TEXT NOT NULL, file_path TEXT NOT NULL, language TEXT NOT NULL, start_line INTEGER NOT NULL, end_line INTEGER NOT NULL, start_column INTEGER NOT NULL, end_column INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+        CREATE TABLE edges (id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, target TEXT NOT NULL, kind TEXT NOT NULL);
+        CREATE TABLE files (path TEXT PRIMARY KEY, content_hash TEXT NOT NULL);
+        CREATE TABLE unresolved_refs (id INTEGER PRIMARY KEY AUTOINCREMENT, from_node_id TEXT NOT NULL);
+        CREATE TABLE name_segment_vocab (segment TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (segment, name)) WITHOUT ROWID;
+        CREATE TABLE synthesis_inputs (file_path TEXT PRIMARY KEY);
+        CREATE TABLE project_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);
+      `);
+    } finally {
+      safeDb.close();
+    }
+    const seedCwdsLog = join(root, 'seed-cwds.log');
+    const primaryBytesBefore = readFileSync(join(safeRepo, '.codegraph', 'codegraph.db'));
+    const seedHandlerJs = join(root, 'seed-handler.cjs');
+    writeFileSync(seedHandlerJs, `
+const fs = require('node:fs');
+const path = require('node:path');
+const { createRequire } = require('node:module');
+const reqFromPkg = createRequire(${JSON.stringify(join(PACKAGE_ROOT, 'package.json'))});
+const { ARCHCTX_CAPABILITIES_SCHEMA_VERSION, projectionResultReceiptDigest } = reqFromPkg('archctx-contracts');
+const args = process.argv.slice(3);
+const envelope = (requestId, data) => console.log(JSON.stringify({ schemaVersion: 'archcontext.envelope/v1', ok: true, requestId, data }));
+if (args[0] === 'index' && args[1] === 'seed') {
+  const cwd = fs.realpathSync(process.cwd());
+  fs.appendFileSync(${JSON.stringify(seedCwdsLog)}, cwd + '\\n');
+  if (cwd === ${JSON.stringify(realpathSync(safeRepo))}) {
+    process.stderr.write('unexpected primary index seed\\n');
+    process.exit(1);
+  }
+  fs.mkdirSync(path.join(cwd, '.codegraph'), { recursive: true });
+  fs.copyFileSync(${JSON.stringify(join(safeRepo, '.codegraph', 'codegraph.db'))}, path.join(cwd, '.codegraph', 'codegraph.db'));
+  fs.writeFileSync(path.join(cwd, '.codegraph', '.gitignore'), '*\\n');
+  envelope('index.seed', { schemaVersion: 'archcontext.index-seed/v1', mode: 'worktree-seed', worktreeRole: 'linked', seededFromBase: true, hardlinkedFiles: 0, copiedFiles: 1, elapsedMs: 5 });
+  process.exit(0);
+} else if (args[0] === 'capabilities') {
+  console.log(JSON.stringify({
+    schemaVersion: ARCHCTX_CAPABILITIES_SCHEMA_VERSION,
+    package: { name: 'archctx', version: ${JSON.stringify(ARCHCTX_REQUIRED_VERSION)} },
+    protocol: { wire: 'v1' }, schemas: {}, renderers: {}, features: [],
+  }));
+} else if (args[0] === 'projection' && args[1] === 'publish-status') {
+  envelope('projection.publish-status', {
+    schemaVersion: 'archcontext.projection-publish-status/v1',
+    remote: 'origin', base: 'main', branch: 'archctx/projection',
+    worktreePath: ${JSON.stringify(join(stateDir, 'missing-writer-wt'))},
+    running: null, lastProcessedSha: ${JSON.stringify(safeHead)}, lastSuccessfulSha: ${JSON.stringify(safeHead)}, lastRun: null,
+  });
+} else if (args[0] === 'projection' && args[1] === 'snapshot') {
+  envelope('projection.snapshot', {
+    expected: { repositoryId: 'repo.0123456789abcdef', workspaceId: 'workspace.0123456789abcdef', headSha: ${JSON.stringify(safeHead)}, worktreeDigest: ${JSON.stringify(digest('1'))} },
+  });
+} else if (args[0] === 'export' && args[1] === 'native') {
+  const nativeFixture = JSON.parse(fs.readFileSync(${JSON.stringify(join(PACKAGE_ROOT, 'node_modules', 'archctx-contracts', 'fixtures', 'valid', 'native-context-export.json'))}, 'utf8'));
+  envelope('export.native', { ...nativeFixture, snapshot: { source: 'worktree', headSha: ${JSON.stringify(safeHead)}, headTreeOid: 'b'.repeat(40), validation: 'stable-read' } });
+} else if (args[0] === 'resolve') {
+  const idx = args.indexOf('--paths-from');
+  const paths = fs.readFileSync(args[idx + 1], 'utf8').split('\\n').filter(Boolean);
+  envelope('resolve', { results: paths.map((p) => ({ path: p, matched: false, ambiguous: false, owningCapabilityId: null })) });
+} else if (args[0] === 'projection' && args[1] === 'run') {
+  const idx = args.indexOf('--request-json');
+  const req = JSON.parse(args[idx + 1]);
+  const resFixture = JSON.parse(fs.readFileSync(${JSON.stringify(join(PACKAGE_ROOT, 'node_modules', 'archctx-contracts', 'fixtures', 'valid', 'projection-result.json'))}, 'utf8'));
+  const snap = { ...resFixture.inputSnapshot, repositoryId: req.expected.repositoryId, workspaceId: req.expected.workspaceId, headSha: req.expected.headSha, baseHeadSha: req.expected.headSha, worktreeDigest: req.expected.worktreeDigest };
+  const withoutReceipt = {
+    schemaVersion: 'archcontext.projection-result/v3',
+    requestId: req.requestId, status: 'planned', inputSnapshot: snap, outputSnapshot: snap, affectedNodeIds: [],
+    files: [{ path: 'docs/architecture/index.md', action: 'update', preimageDigest: ${JSON.stringify(digest('6'))}, outputDigest: ${JSON.stringify(digest('7'))} }],
+    changes: [{ targetId: 'projection_target.architecture.index', path: 'docs/architecture/index.md', affectedCapabilityIds: [], outputChanged: true, semanticChanged: false, proofChanged: false, plannedAction: 'update', classification: 'output-change', reasonCodes: ['rendered-output-changed'] }],
+    humanActions: [], refreshSignals: [],
+  };
+  envelope('projection.run', { ...withoutReceipt, receiptDigest: projectionResultReceiptDigest(withoutReceipt) });
+} else {
+  process.exit(2);
+}
+`);
+    const safeStubNode = join(root, 'safe-stub-node');
+    writeFileSync(safeStubNode, `#!/bin/sh\nif [ "$1" = "--version" ]; then echo v24.18.0; exit 0; fi\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(seedHandlerJs)} "$@"\n`);
+    chmodSync(safeStubNode, 0o755);
+
+    const safeEvaluation = evaluateRepositoryFreshnessGate(
+      safeRepo,
+      safeRepo,
+      { ...process.env, ARCHCONTEXT_STATE_DIR: stateDir, REPO_HARNESS_NODE_BIN: safeStubNode },
+      new Date('2026-12-03T10:30:00Z'),
+    );
+    expect(safeEvaluation).toEqual({
+      wouldFail: true,
+      freshness: 'stale',
+      baseSha: safeHead,
+    });
+    const seedCwds = readFileSync(seedCwdsLog, 'utf8').trim().split('\n').filter(Boolean);
+    expect(seedCwds.length).toBeGreaterThanOrEqual(1);
+    expect(seedCwds).not.toContain(realpathSync(safeRepo));
+    expect(readFileSync(join(safeRepo, '.codegraph', 'codegraph.db')).equals(primaryBytesBefore)).toBe(true);
+  });
+
+  test('publish once executes immediately without publish window gating', async () => {
+    if (process.platform === 'win32') return;
+    const f = fixture({ git: false });
+    const stateDir = join(f.root, 'state');
+    const stubNode = join(f.root, 'fake-node');
+    const invokedLog = join(f.root, 'invoked-args.txt');
+    writeFileSync(stubNode, [
+      '#!/bin/sh',
+      'if [ "$1" = "--version" ]; then echo v24.18.0; exit 0; fi',
+      `printf '%s\\n' "$*" > ${JSON.stringify(invokedLog)}`,
+      'exit 0',
+      '',
+    ].join('\n'));
+    chmodSync(stubNode, 0o755);
+
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      ARCHCONTEXT_STATE_DIR: stateDir,
+      REPO_HARNESS_NODE_BIN: stubNode,
+      [PROJECTION_PUBLISH_TIME_ENV_KEY]: 'invalid-window-value',
+    };
+    await expect(runArchitectureWriter(f.repoRoot, 'once', env)).resolves.toBe(0);
+    const logged = readFileSync(invokedLog, 'utf8');
+    expect(logged).toContain('projection publish --remote origin --base main --branch archctx/projection');
+    await expect(runArchitectureWriter(f.repoRoot, 'follow', env)).rejects.toThrow('HH:MM');
+  });
+
+  test('parseProjectionPublishStatusCoverage and runArchitectureWriter verify --base-sha, already-processed proof, and worktree-shared verified state', async () => {
+    if (process.platform === 'win32') return;
+    const f = fixture({ git: true });
+    const head = '1'.repeat(40);
+    const otherSha = '2'.repeat(40);
+    const envJson = (data: Record<string, unknown>, ok = true) => JSON.stringify({
+      schemaVersion: 'archcontext.envelope/v1',
+      ok,
+      requestId: ok ? 'projection.publish' : 'projection.publish',
+      ...(ok ? { data } : { error: data.error ?? { code: 'AC_FAILED', message: 'failed' }, data }),
+    });
+
+    expect(parseProjectionPublishStatusCoverage(envJson({
+      lastSuccessfulSha: head,
+      lastRun: { result: 'published', projectionStatus: 'applied', error: null, baseSha: head },
+    }), head)).toEqual({ complete: true, result: 'already-processed', baseSha: head });
+    expect(parseProjectionPublishStatusCoverage(envJson({
+      lastSuccessfulSha: head,
+      lastRun: { result: 'up-to-date', projectionStatus: null, baseSha: head },
+    }), head)).toEqual({ complete: true, result: 'already-processed', baseSha: head });
+    for (const unverified of [
+      envJson({ lastSuccessfulSha: head, lastRun: { result: 'published', projectionStatus: 'applied-partial', error: null, baseSha: head } }),
+      envJson({ lastSuccessfulSha: head, lastRun: { result: 'already-processed', projectionStatus: null, error: null, baseSha: head } }),
+      envJson({ lastSuccessfulSha: otherSha, lastRun: { result: 'published', projectionStatus: 'applied', error: null, baseSha: otherSha } }),
+      envJson({ lastSuccessfulSha: head, lastRun: { result: 'up-to-date', projectionStatus: 'applied-partial', error: null, baseSha: head } }),
+    ]) {
+      expect(parseProjectionPublishStatusCoverage(unverified, head)).toEqual({
+        complete: false,
+        needsStatusVerification: false,
+      });
+    }
+
+    const worktreeDir = join(f.root, 'linked-wt');
+    execFileSync('git', ['-C', f.repoRoot, 'worktree', 'add', '--detach', worktreeDir, 'HEAD'], { stdio: 'ignore' });
+    const stateDir = join(f.root, 'state');
+    expect(projectionVerifiedPublishStatePath(stateDir, worktreeDir)).toBe(
+      projectionVerifiedPublishStatePath(stateDir, f.repoRoot),
+    );
+
+    const statusOutFile = join(f.root, 'status.json');
+    const publishOutFile = join(f.root, 'publish.json');
+    const argsLog = join(f.root, 'args.log');
+    const stubNode = join(f.root, 'fake-node');
+    writeFileSync(stubNode, [
+      '#!/bin/sh',
+      'if [ "$1" = "--version" ]; then echo v24.18.0; exit 0; fi',
+      `printf '%s\\n' "$*" >> ${JSON.stringify(argsLog)}`,
+      'if echo "$*" | grep -q "publish-status"; then',
+      `  cat ${JSON.stringify(statusOutFile)}`,
+      '  exit 0',
+      'fi',
+      `cat ${JSON.stringify(publishOutFile)}`,
+      'exit 0',
+      '',
+    ].join('\n'));
+    chmodSync(stubNode, 0o755);
+
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      ARCHCONTEXT_STATE_DIR: stateDir,
+      REPO_HARNESS_NODE_BIN: stubNode,
+    };
+
+    // Base SHA mismatch fails closed and records no verified-publish marker.
+    writeFileSync(statusOutFile, envJson({ lastSuccessfulSha: null, lastRun: null }));
+    writeFileSync(publishOutFile, envJson({ result: 'published', projectionStatus: 'applied', error: null, baseSha: head }));
+    await expect(runArchitectureWriter(f.repoRoot, 'once', env, { baseSha: otherSha })).resolves.toBe(1);
+    expect(existsSync(projectionVerifiedPublishStatePath(stateDir, f.repoRoot))).toBe(false);
+    expect(readFileSync(argsLog, 'utf8')).toContain(`--base-sha ${otherSha}`);
+
+    // Unverified already-processed fails closed when neither status nor verified-publish proves coverage.
+    writeFileSync(publishOutFile, envJson({ result: 'already-processed', projectionStatus: null, error: null, baseSha: head }));
+    await expect(runArchitectureWriter(f.repoRoot, 'once', env, { baseSha: head })).resolves.toBe(1);
+
+    // Direct published+applied with matching baseSha records verified-publish under common repo identity.
+    writeFileSync(publishOutFile, envJson({ result: 'published', projectionStatus: 'applied', error: null, baseSha: head }));
+    await expect(runArchitectureWriter(f.repoRoot, 'once', env, { baseSha: head })).resolves.toBe(0);
+    expect(readProjectionVerifiedPublishState(projectionVerifiedPublishStatePath(stateDir, worktreeDir))).toMatchObject({
+      verified_base_sha: head,
+      verified_result: 'published',
+    });
+
+    // Subsequent already-processed from a worktree succeeds even after archctx overwrote lastRun with already-processed.
+    writeFileSync(statusOutFile, envJson({
+      lastSuccessfulSha: head,
+      lastRun: { result: 'already-processed', projectionStatus: null, error: null, baseSha: head },
+    }));
+    writeFileSync(publishOutFile, envJson({ result: 'already-processed', projectionStatus: null, error: null, baseSha: head }));
+    await expect(runArchitectureWriter(worktreeDir, 'once', env, { baseSha: head })).resolves.toBe(0);
+
+    // Pending publisher recovery: published with projectionStatus: null and publishedCommit recovers via prior failed+applied status.
+    const commitSha = '4'.repeat(40);
+    expect(parseProjectionPublishStatusCoverage(envJson({
+      lastSuccessfulSha: null,
+      lastRun: { result: 'failed', projectionStatus: 'applied', baseSha: head, publishedCommit: commitSha },
+    }), head, commitSha)).toEqual({ complete: true, result: 'published', baseSha: head });
+    expect(parseProjectionPublishStatusCoverage(envJson({
+      lastSuccessfulSha: null,
+      lastRun: { result: 'failed', projectionStatus: 'applied', baseSha: head, publishedCommit: '5'.repeat(40) },
+    }), head, commitSha)).toEqual({ complete: false, needsStatusVerification: false });
+
+    const recoveryStateDir = join(f.root, 'state-pending');
+    const recoveryEnv: NodeJS.ProcessEnv = { ...env, ARCHCONTEXT_STATE_DIR: recoveryStateDir };
+    writeFileSync(statusOutFile, envJson({
+      lastSuccessfulSha: null,
+      lastRun: { result: 'failed', projectionStatus: 'applied', baseSha: head, publishedCommit: commitSha },
+    }));
+    writeFileSync(publishOutFile, envJson({
+      result: 'published',
+      projectionStatus: null,
+      publishedCommit: commitSha,
+      error: null,
+      baseSha: head,
+    }));
+    await expect(runArchitectureWriter(f.repoRoot, 'once', recoveryEnv, { baseSha: head })).resolves.toBe(0);
+    expect(readProjectionVerifiedPublishState(projectionVerifiedPublishStatePath(recoveryStateDir, f.repoRoot))).toMatchObject({
+      verified_base_sha: head,
+      verified_result: 'published',
+    });
+
+    // Pre-upgrade already-processed (no prior status coverage, no verified-publish) invokes revalidateCoverage.
+    const revalStateDir = join(f.root, 'state-reval');
+    const revalEnv: NodeJS.ProcessEnv = { ...env, ARCHCONTEXT_STATE_DIR: revalStateDir };
+    writeFileSync(statusOutFile, envJson({
+      lastSuccessfulSha: head,
+      lastRun: { result: 'already-processed', projectionStatus: null, error: null, baseSha: head },
+    }));
+    writeFileSync(publishOutFile, envJson({ result: 'already-processed', projectionStatus: null, error: null, baseSha: head }));
+    let revalCalls = 0;
+    await expect(runArchitectureWriter(f.repoRoot, 'once', revalEnv, {
+      baseSha: head,
+      revalidateCoverage: async (target) => {
+        revalCalls += 1;
+        expect(target).toEqual({ baseSha: head, publishedCommit: null });
+        return false;
+      },
+    })).resolves.toBe(1);
+    expect(revalCalls).toBe(1);
+    expect(existsSync(projectionVerifiedPublishStatePath(revalStateDir, f.repoRoot))).toBe(false);
+
+    await expect(runArchitectureWriter(f.repoRoot, 'once', revalEnv, {
+      baseSha: head,
+      revalidateCoverage: async () => true,
+    })).resolves.toBe(0);
+    expect(readProjectionVerifiedPublishState(projectionVerifiedPublishStatePath(revalStateDir, f.repoRoot))).toMatchObject({
+      verified_base_sha: head,
+      verified_result: 'published',
+    });
+
+    // Applied-partial in pre-status must fail closed even if revalidateCoverage would return true.
+    const partialGuardStateDir = join(f.root, 'state-partial-guard');
+    const partialGuardEnv: NodeJS.ProcessEnv = { ...env, ARCHCONTEXT_STATE_DIR: partialGuardStateDir };
+    writeFileSync(statusOutFile, envJson({
+      lastSuccessfulSha: head,
+      lastRun: { result: 'published', projectionStatus: 'applied-partial', error: null, baseSha: head },
+    }));
+    let bypassedPartial = false;
+    await expect(runArchitectureWriter(f.repoRoot, 'once', partialGuardEnv, {
+      baseSha: head,
+      revalidateCoverage: () => {
+        bypassedPartial = true;
+        return true;
+      },
+    })).resolves.toBe(1);
+    expect(bypassedPartial).toBe(false);
+  });
+
+  test('clearPartialProjectionWriterCache clears only applied-partial cache and refuses applied or symlinked state.json', () => {
+    if (process.platform === 'win32') return;
+    const root = mkdtempSync(join(tmpdir(), 'rh-clear-partial-cache-'));
+    roots.push(root);
+    const stateDir = join(root, 'state');
+    const writerDir = join(stateDir, 'repo-harness', 'projection-writer', 'abc');
+    const writerWt = join(writerDir, 'worktree');
+    const stateFile = join(writerDir, 'state.json');
+    mkdirSync(writerWt, { recursive: true });
+    const baseSha = '6'.repeat(40);
+    const otherSha = '7'.repeat(40);
+
+    // Partial cache matching baseSha clears lastSuccessful* while preserving runSequence & lastRun.
+    const partialState = {
+      schemaVersion: 'archcontext.projection-writer-state/v1',
+      remote: 'origin',
+      base: 'main',
+      branch: 'archctx/projection',
+      runSequence: 9,
+      lastProcessedSha: baseSha,
+      lastSuccessfulSha: baseSha,
+      lastSuccessfulBranch: 'archctx/projection',
+      lastSuccessfulCommit: '8'.repeat(40),
+      lastSuccessfulPublisher: 'gh',
+      lastSuccessfulFiles: ['docs/architecture/index.md'],
+      lastRun: { result: 'published', projectionStatus: 'applied-partial', baseSha, error: null },
+    };
+    writeFileSync(stateFile, `${JSON.stringify(partialState, null, 2)}\n`);
+    expect(clearPartialProjectionWriterCache(stateDir, writerWt, baseSha)).toBe(true);
+    const cleared = JSON.parse(readFileSync(stateFile, 'utf8')) as Record<string, unknown>;
+    expect(cleared).toMatchObject({
+      schemaVersion: 'archcontext.projection-writer-state/v1',
+      remote: 'origin',
+      base: 'main',
+      branch: 'archctx/projection',
+      runSequence: 9,
+      lastProcessedSha: baseSha,
+      lastSuccessfulSha: null,
+      lastSuccessfulBranch: null,
+      lastSuccessfulCommit: null,
+      lastSuccessfulPublisher: null,
+      lastSuccessfulFiles: [],
+      lastRun: partialState.lastRun,
+    });
+
+    // Applied cache or mismatched baseSha stays untouched and returns false.
+    const appliedState = {
+      ...partialState,
+      lastRun: { result: 'published', projectionStatus: 'applied', baseSha, error: null },
+    };
+    const appliedText = `${JSON.stringify(appliedState, null, 2)}\n`;
+    writeFileSync(stateFile, appliedText);
+    expect(clearPartialProjectionWriterCache(stateDir, writerWt, baseSha)).toBe(false);
+    expect(readFileSync(stateFile, 'utf8')).toBe(appliedText);
+    writeFileSync(stateFile, `${JSON.stringify(partialState, null, 2)}\n`);
+    expect(clearPartialProjectionWriterCache(stateDir, writerWt, otherSha)).toBe(false);
+
+    // Symlinked state.json throws without reading or modifying the external target.
+    const externalFile = join(root, 'external-state.json');
+    const externalText = `${JSON.stringify(partialState, null, 2)}\n`;
+    writeFileSync(externalFile, externalText);
+    rmSync(stateFile);
+    symlinkSync(externalFile, stateFile);
+    expect(() => clearPartialProjectionWriterCache(stateDir, writerWt, baseSha)).toThrow('regular file');
+    expect(readFileSync(externalFile, 'utf8')).toBe(externalText);
+  });
+
+  test('revalidateProjectionBaseCoverage and followArchitectureWriter verify projection commit ancestry and emit publish-unverified', async () => {
+    if (process.platform === 'win32') return;
+    const root = mkdtempSync(join(tmpdir(), 'rh-reval-coverage-'));
+    roots.push(root);
+    const remote = join(root, 'origin.git');
+    const repo = join(root, 'repo');
+    const stateDir = join(root, 'state');
+    const git = (cwd: string | undefined, args: string[]) => execFileSync(
+      'git',
+      cwd ? ['-C', cwd, ...args] : args,
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+    ).trim();
+
+    git(undefined, ['init', '--bare', remote]);
+    git(undefined, ['clone', '--quiet', remote, repo]);
+    git(repo, ['checkout', '-b', 'main']);
+    git(repo, ['config', 'user.email', 'test@example.com']);
+    git(repo, ['config', 'user.name', 'Test']);
+
+    mkdirSync(join(repo, '.archcontext', 'model', 'nodes'), { recursive: true });
+    mkdirSync(join(repo, '.ai', 'harness'), { recursive: true });
+    mkdirSync(join(repo, 'docs', 'architecture'), { recursive: true });
+    writeFileSync(join(repo, '.ai', 'harness', 'policy.json'), `${JSON.stringify({
+      context: { capability_source: 'archcontext' },
+      architecture: { projection_provider: 'archctx', projection_apply: 'manual', projection_version: ARCHCTX_REQUIRED_VERSION, projection_timeout_ms: 120_000 },
+    })}\n`);
+    writeFileSync(join(repo, 'package.json'), `${JSON.stringify({ name: 'reval-test', version: '1.0.0', dependencies: { archctx: ARCHCTX_REQUIRED_VERSION } })}\n`);
+    writeFileSync(join(repo, '.archcontext', 'manifest.yaml'), 'schemaVersion: archcontext.manifest/v1\n');
+    copyFileSync(join(PACKAGE_ROOT, 'node_modules', 'archctx-contracts', 'fixtures', 'valid', 'projection-manifest.json'), join(repo, 'docs', 'architecture', '.projection-manifest.json'));
+    writeFileSync(join(repo, '.gitignore'), 'node_modules/\n');
+    writeFileSync(join(repo, 'docs', 'architecture', 'index.md'), 'base\n');
+    git(repo, ['add', '.']);
+    git(repo, ['commit', '-m', 'base main']);
+    const baseSha = git(repo, ['rev-parse', 'HEAD']);
+    git(repo, ['push', '-u', 'origin', 'main']);
+    mkdirSync(join(repo, 'node_modules'), { recursive: true });
+    writeFileSync(join(repo, 'node_modules', '.repo-harness-writer-install'), `${baseSha}\n`);
+
+    // Commit projection branch commit C parented on baseSha.
+    git(repo, ['checkout', '-b', 'archctx/projection']);
+    writeFileSync(join(repo, 'docs', 'architecture', 'index.md'), 'projected\n');
+    git(repo, ['commit', '-am', 'projected']);
+    const projCommit = git(repo, ['rev-parse', 'HEAD']);
+
+    // Unrelated commit whose parent is NOT baseSha.
+    git(repo, ['commit', '--allow-empty', '-m', 'unrelated second commit']);
+    const unrelatedCommit = git(repo, ['rev-parse', 'HEAD']);
+    git(repo, ['checkout', 'main']);
+
+    const checkModeFile = join(root, 'check-status.txt');
+    const reqTargetsFile = join(root, 'reval-targets.json');
+    const handlerJs = join(root, 'reval-handler.cjs');
+    const stubNode = join(root, 'reval-node');
+    writeFileSync(handlerJs, `
+const fs = require('node:fs');
+const { createRequire } = require('node:module');
+const reqFromPkg = createRequire(${JSON.stringify(join(PACKAGE_ROOT, 'package.json'))});
+const { ARCHCTX_CAPABILITIES_SCHEMA_VERSION, projectionResultReceiptDigest } = reqFromPkg('archctx-contracts');
+const args = process.argv.slice(3);
+const envelope = (requestId, data) => console.log(JSON.stringify({ schemaVersion: 'archcontext.envelope/v1', ok: true, requestId, data }));
+if (args[0] === 'capabilities') {
+  console.log(JSON.stringify({
+    schemaVersion: ARCHCTX_CAPABILITIES_SCHEMA_VERSION,
+    package: { name: 'archctx', version: ${JSON.stringify(ARCHCTX_REQUIRED_VERSION)} },
+    protocol: { wire: 'v1' }, schemas: {}, renderers: {}, features: [],
+  }));
+} else if (args[0] === 'projection' && args[1] === 'publish-status') {
+  envelope('projection.publish-status', {
+    schemaVersion: 'archcontext.projection-publish-status/v1',
+    remote: 'origin', base: 'main', branch: 'archctx/projection',
+    worktreePath: ${JSON.stringify(join(stateDir, 'missing-writer-wt'))},
+    running: null, lastProcessedSha: null, lastSuccessfulSha: null, lastRun: null,
+  });
+} else if (args[0] === 'projection' && args[1] === 'snapshot') {
+  envelope('projection.snapshot', {
+    expected: { repositoryId: 'repo.0123456789abcdef', workspaceId: 'workspace.0123456789abcdef', headSha: ${JSON.stringify(baseSha)}, worktreeDigest: ${JSON.stringify(digest('1'))} },
+  });
+} else if (args[0] === 'export' && args[1] === 'native') {
+  const nativeFixture = JSON.parse(fs.readFileSync(${JSON.stringify(join(PACKAGE_ROOT, 'node_modules', 'archctx-contracts', 'fixtures', 'valid', 'native-context-export.json'))}, 'utf8'));
+  envelope('export.native', { ...nativeFixture, snapshot: { source: 'worktree', headSha: ${JSON.stringify(baseSha)}, headTreeOid: 'b'.repeat(40), validation: 'stable-read' } });
+} else if (args[0] === 'resolve') {
+  const idx = args.indexOf('--paths-from');
+  const paths = fs.readFileSync(args[idx + 1], 'utf8').split('\\n').filter(Boolean);
+  envelope('resolve', { results: paths.map((p) => ({ path: p, matched: false, ambiguous: false, owningCapabilityId: null })) });
+} else if (args[0] === 'projection' && args[1] === 'run') {
+  const idx = args.indexOf('--request-json');
+  const req = JSON.parse(args[idx + 1]);
+  fs.writeFileSync(${JSON.stringify(reqTargetsFile)}, JSON.stringify(req.targets));
+  const resFixture = JSON.parse(fs.readFileSync(${JSON.stringify(join(PACKAGE_ROOT, 'node_modules', 'archctx-contracts', 'fixtures', 'valid', 'projection-result.json'))}, 'utf8'));
+  const status = fs.readFileSync(${JSON.stringify(checkModeFile)}, 'utf8').trim();
+  const snap = { ...resFixture.inputSnapshot, repositoryId: req.expected.repositoryId, workspaceId: req.expected.workspaceId, headSha: req.expected.headSha, baseHeadSha: req.expected.headSha, worktreeDigest: req.expected.worktreeDigest };
+  const withoutReceipt = {
+    schemaVersion: 'archcontext.projection-result/v3',
+    requestId: req.requestId,
+    status,
+    inputSnapshot: snap,
+    outputSnapshot: snap,
+    affectedNodeIds: [],
+    files: status === 'noop' ? [] : [{ path: 'docs/architecture/index.md', action: 'update', preimageDigest: ${JSON.stringify(digest('6'))}, outputDigest: ${JSON.stringify(digest('7'))} }],
+    changes: status === 'noop' ? [] : [{
+      targetId: 'projection_target.architecture.index', path: 'docs/architecture/index.md',
+      affectedCapabilityIds: [], outputChanged: true, semanticChanged: false, proofChanged: false,
+      plannedAction: 'update', classification: 'output-change', reasonCodes: ['rendered-output-changed'],
+    }],
+    humanActions: [], refreshSignals: [],
+  };
+  envelope('projection.run', { ...withoutReceipt, receiptDigest: projectionResultReceiptDigest(withoutReceipt) });
+} else {
+  process.exit(1);
+}
+`);
+    writeFileSync(stubNode, `#!/bin/sh\nif [ "$1" = "--version" ]; then echo v24.18.0; exit 0; fi\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(handlerJs)} "$@"\n`);
+    chmodSync(stubNode, 0o755);
+
+    // Register an unrelated linked worktree, stage a change in it, then remove its checkout dir so
+    // `git worktree prune` would delete `.git/worktrees/unrelated-wt` and its staged `index`.
+    const unrelatedWt = join(root, 'unrelated-wt');
+    git(repo, ['worktree', 'add', '--detach', unrelatedWt, baseSha]);
+    writeFileSync(join(unrelatedWt, 'staged.txt'), 'staged change\n');
+    git(unrelatedWt, ['add', 'staged.txt']);
+    const unrelatedAdminDir = join(repo, '.git', 'worktrees', 'unrelated-wt');
+    const unrelatedIndexPath = join(unrelatedAdminDir, 'index');
+    const unrelatedIndexBytes = readFileSync(unrelatedIndexPath);
+    rmSync(unrelatedWt, { recursive: true, force: true });
+
+    const env: NodeJS.ProcessEnv = { ...process.env, ARCHCONTEXT_STATE_DIR: stateDir, REPO_HARNESS_NODE_BIN: stubNode };
+    writeFileSync(checkModeFile, 'noop');
+    expect(revalidateProjectionBaseCoverage(repo, { baseSha, publishedCommit: projCommit }, env)).toBe(true);
+    expect(JSON.parse(readFileSync(reqTargetsFile, 'utf8'))).toEqual([
+      'agent-context',
+      'architecture-docs',
+      'architecture-history',
+    ]);
+    expect(revalidateProjectionBaseCoverage(repo, { baseSha, publishedCommit: unrelatedCommit }, env)).toBe(false);
+
+    writeFileSync(checkModeFile, 'planned');
+    expect(revalidateProjectionBaseCoverage(repo, { baseSha, publishedCommit: projCommit }, env)).toBe(false);
+
+    const freshnessEval = evaluateRepositoryFreshnessGate(repo, repo, env, new Date('2026-12-03T10:30:00Z'));
+    expect(freshnessEval.baseSha).toBe(baseSha);
+
+    // Neither revalidateProjectionBaseCoverage nor evaluateRepositoryFreshnessGate prunes unrelated missing worktrees.
+    expect(existsSync(unrelatedAdminDir)).toBe(true);
+    expect(readFileSync(unrelatedIndexPath).equals(unrelatedIndexBytes)).toBe(true);
+    const worktreeList = git(repo, ['worktree', 'list', '--porcelain']);
+    expect(worktreeList).not.toContain('rh-writer-revalidate-');
+    expect(worktreeList).not.toContain('rh-writer-freshness-');
+
+    // followArchitectureWriter emits publish-unverified stdout JSON on unverified outcome and respects ports.env.
+    const stdoutLines: string[] = [];
+    const envPassed = { ...env, CUSTOM_FOLLOW_ENV: '1' };
+    await expect(followArchitectureWriter(repo, baseSha, process.execPath, {
+      env: envPassed,
+      windowConfig: resolveProjectionPublishWindowConfig({}),
+      now: () => new Date(2026, 11, 3, 2, 10, 0),
+      publishOnce: async () => ({
+        exitCode: 0,
+        stdout: JSON.stringify({
+          schemaVersion: 'archcontext.envelope/v1',
+          ok: true,
+          requestId: 'projection.publish',
+          data: { result: 'published', projectionStatus: 'applied-partial', error: null, baseSha },
+        }),
+      }),
+      wait: async () => true,
+      stdout: (line) => stdoutLines.push(line),
+      stderr: () => {},
+    })).resolves.toBe(0);
+    expect(stdoutLines.map((line) => JSON.parse(line))).toContainEqual(expect.objectContaining({
+      result: 'publish-unverified',
+      baseSha,
+    }));
+  });
+
+  test.skipIf(process.platform === 'win32')('runArchctxProcess drains stdout after child exit when a grandchild holds stdout open', async () => {
+    const f = fixture({ git: false });
+    const head = '3'.repeat(40);
+    const stateDir = join(f.root, 'state');
+    const bgPidFile = join(f.root, 'bg.pid');
+    const stubNode = join(f.root, 'fake-node');
+    const payload = JSON.stringify({
+      schemaVersion: 'archcontext.envelope/v1',
+      ok: true,
+      requestId: 'projection.publish',
+      data: { result: 'up-to-date', projectionStatus: null, baseSha: head },
+    });
+    writeFileSync(stubNode, [
+      '#!/bin/sh',
+      'if [ "$1" = "--version" ]; then echo v24.18.0; exit 0; fi',
+      'if echo "$*" | grep -q "publish-status"; then exit 1; fi',
+      `printf '%s\\n' ${JSON.stringify(payload)}`,
+      'sleep 5 &',
+      `printf '%s' "$!" > ${JSON.stringify(bgPidFile)}`,
+      'exit 0',
+      '',
+    ].join('\n'));
+    chmodSync(stubNode, 0o755);
+
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      ARCHCONTEXT_STATE_DIR: stateDir,
+      REPO_HARNESS_NODE_BIN: stubNode,
+    };
+    const startedAt = Date.now();
+    try {
+      await expect(runArchitectureWriter(f.repoRoot, 'once', env, { baseSha: head })).resolves.toBe(0);
+      expect(Date.now() - startedAt).toBeLessThan(2000);
+      expect(readProjectionVerifiedPublishState(projectionVerifiedPublishStatePath(stateDir, f.repoRoot))).toMatchObject({
+        verified_base_sha: head,
+        verified_result: 'up-to-date',
+      });
+    } finally {
+      if (existsSync(bgPidFile)) {
+        const pid = Number(readFileSync(bgPidFile, 'utf8').trim());
+        if (Number.isInteger(pid) && pid > 1) {
+          try { process.kill(pid, 'SIGKILL'); } catch { /* already exited */ }
+        }
+      }
+    }
+  });
+});
+
 describe('bootstrapWorktreeCodeGraph index seed cutover', () => {
   const writeCodeGraphSchemaDb = (dbPath: string, tag = 'valid') => {
     const db = new Database(dbPath);
@@ -2085,6 +3254,17 @@ describe('bootstrapWorktreeCodeGraph index seed cutover', () => {
       expect(calls.map(c => `${c.args[0]} ${c.args[1]}`)).toEqual(['index seed', 'index seed']);
       // CODEGRAPH_DIR must stay unset for `archctx index seed` (setting it disables shared-base seeding in archctx).
       expect(calls.every(c => c.codegraphDir === undefined)).toBe(true);
+
+      // skipPrimaryRefresh: true skips `index seed` on primary completely and only runs on linked.
+      calls.length = 0;
+      expect(() => bootstrapWorktreeCodeGraph(primary, linked, {
+        consumerRoot: f.consumerRoot,
+        policy,
+        env: process.env,
+        skipPrimaryRefresh: true,
+        run: runNotReady,
+      })).toThrow('AC_CODE_FACTS_NOT_READY');
+      expect(calls.map((c) => c.cwd)).toEqual([linked]);
       // WSL /mnt/<drive> paths without a checked .codegraph-only resolution fail closed on direct index seed with non-destructive inspection guidance.
       expect(effectiveCodeGraphDirName('/mnt/c/work/repo', { platform: 'linux', env: { WSL_DISTRO_NAME: 'Ubuntu' } })).toBe('.codegraph-wsl');
       let wslErr = '';
@@ -2494,5 +3674,24 @@ describe('bootstrapWorktreeCodeGraph index seed cutover', () => {
         rmSync(sidecarPath, { force: true });
       }
     }
+  });
+
+  test.skipIf(process.platform === 'win32')('indexPackageLocalCodeGraph refuses a tracked .codegraph/.gitignore symlink without modifying the external target', () => {
+    const f = fixture({ git: true });
+    const externalTarget = join(f.root, 'external-legacy-gitignore');
+    const legacyContent = '# legacy header\n*\n';
+    writeFileSync(externalTarget, legacyContent);
+    mkdirSync(join(f.repoRoot, '.codegraph'), { recursive: true });
+    symlinkSync(externalTarget, join(f.repoRoot, '.codegraph', '.gitignore'));
+    execFileSync('git', ['add', '.codegraph/.gitignore'], { cwd: f.repoRoot, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'tracked symlink gitignore'], { cwd: f.repoRoot, stdio: 'ignore' });
+
+    const policy = readArchitectureProjectionPolicy({ architecture: DEFAULT_GLOBAL_ARCHITECTURE });
+    expect(() => indexPackageLocalCodeGraph(f.repoRoot, {
+      consumerRoot: f.consumerRoot,
+      policy,
+      env: process.env,
+    })).toThrow(/symlink|regular/i);
+    expect(readFileSync(externalTarget, 'utf8')).toBe(legacyContent);
   });
 });

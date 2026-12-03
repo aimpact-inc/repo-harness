@@ -97,9 +97,18 @@ wait that ends without the version fails with the package name. Inside step 3,
 the wait follows publishes that exited 0: run the same step again later; do not
 publish again. The settle above is the other case.
 
-`bash scripts/release-owner-steps.sh plan <version>` is a read-only preflight:
-it runs the guard checks for a version and prints the release commit, this
-command list and the host post-release steps. Release prep already records the
+`bash scripts/release-owner-steps.sh plan <version>` runs preflight and guard
+checks for `<version>`. When the `origin/main` tip containing the release commit
+carries `.archcontext/manifest.yaml`, it flushes the architecture projection with
+`rh arch projection publish once --base-sha <main_tip_sha>` (installing pinned
+`bun` dependencies into the source checkout if missing, and using
+`ARCHCONTEXT_STATE_DIR`, defaulting to
+`${XDG_STATE_HOME:-$HOME/.local/state}/repo-harness/archcontext-writer`) before
+printing `Release GO`, the release commit, this command list, and the host
+post-release steps. A failed flush prints no `Release GO`. In
+`bash scripts/release-owner-steps.sh run <version>`, owner confirmation runs
+before the release worktree setup, dependency install, and projection flush so
+declining performs no Git or GitHub writes. Release prep already records the
 new version's values from the prepared release commit into
 `assets/released-managed-values.v1.json` (and `scripts/check-released-managed-values.ts`
 checks only `git tag --merged HEAD` plus the prepared release commit reachable

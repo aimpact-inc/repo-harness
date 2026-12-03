@@ -41,8 +41,9 @@ export function buildArchitectureProjectionCommand(): Command {
     .option('--base <ref>', 'Limit warnings to paths changed in this PR')
     .action(async (options: { base?: string }) => (await actions()).handEdits(options));
   command.command('publish').argument('<mode>', 'status, once or follow')
+    .option('--base-sha <sha>', 'Publish only for this 40-hex base commit SHA (once mode only)')
     .description('Run the archctx rolling writer for this repository: remote origin, base main, branch archctx/projection, publisher gh')
-    .action(async (mode: string) => (await actions()).publish(mode));
+    .action(async (mode: string, options: { baseSha?: string }) => (await actions()).publish(mode, options));
   // Set after the subcommands so that they keep strict option parsing. A registered subcommand wins;
   // another archctx projection subcommand goes through the `rh arch` disposition check.
   command.argument('[subcommand]', 'archctx projection subcommand').argument('[args...]', 'arguments passed to archctx unchanged')

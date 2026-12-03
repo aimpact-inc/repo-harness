@@ -109,8 +109,8 @@ export function handEdits(options: { base?: string }): void {
   } catch (error) { fail(error); }
 }
 
-export async function publish(mode: string): Promise<void> {
-  try { process.exitCode = await runArchitectureWriter(repositoryRoot(), mode, process.env); }
+export async function publish(mode: string, options?: { baseSha?: string }): Promise<void> {
+  try { process.exitCode = await runArchitectureWriter(repositoryRoot(), mode, process.env, options); }
   catch (error) { fail(error); }
 }
 

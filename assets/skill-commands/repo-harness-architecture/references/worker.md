@@ -25,10 +25,14 @@ manifest after a model PR merges. Publication is an operator step. A worker does
 not run it unless its task authorizes the push. An operator with Git and gh
 authentication for the target repo sets `ARCHCONTEXT_STATE_DIR` to one stable
 absolute path. The operator then runs
-`rh arch projection publish once` in the target repo, or runs
-`publish follow` from a repo-harness Git source checkout under a process
-supervisor; `follow` keeps that checkout at `origin/main` and does not publish
-while it cannot update. `rh arch projection publish status` with the same
+`rh arch projection publish once` in the target repo (immediate publication, no
+window gate), or runs `publish follow` from a repo-harness Git source checkout
+under a process supervisor. `follow` keeps that checkout at `origin/main`, skips
+intermediate `main` commits inside its daily publish window (default `02:00`
+local time, overridden via `REPO_HARNESS_PROJECTION_PUBLISH_TIME` or
+`REPO_HARNESS_PROJECTION_PUBLISH_INTERVAL`), and bypasses that window when the
+architecture freshness gate would fail. `follow` does not publish while it
+cannot update. `rh arch projection publish status` with the same
 `ARCHCONTEXT_STATE_DIR` reports the last run; another state dir reports an empty
 state. The writer pushes only the `archctx/projection` branch and opens or
 updates one rolling PR. Before that PR merges, check out its head in a clean

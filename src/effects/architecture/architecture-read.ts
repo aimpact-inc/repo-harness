@@ -161,7 +161,13 @@ const COMMITTED_PROJECTION_MANIFEST = 'docs/architecture/.projection-manifest.js
  * `render-check`. The input authority is archctx at HEAD: the committed manifest rows, the model's
  * capability nodes and `archctx resolve` for the changed paths. Any read or contract failure throws.
  */
-export function readRenderClockStart(repoRoot: string, targets: readonly DifferingRenderTarget[], manifestCommit: string, shas: readonly string[]): string {
+export function readRenderClockStart(
+  repoRoot: string,
+  targets: readonly DifferingRenderTarget[],
+  manifestCommit: string,
+  shas: readonly string[],
+  options: ArchctxProviderOptions = {},
+): string {
   if (targets.length === 0) return manifestCommit;
   const git = (args: string[]) => gitExecFileSync(['-C', repoRoot, ...args], { encoding: 'utf8' });
   const archctxAt = (rev: string) => JSON.parse(git(['show', `${rev}:package.json`])).dependencies?.archctx;
@@ -172,12 +178,12 @@ export function readRenderClockStart(repoRoot: string, targets: readonly Differi
   const manifest: unknown = JSON.parse(readFileSync(join(repoRoot, COMMITTED_PROJECTION_MANIFEST), 'utf8'));
   const issues = architectureDocsProjectionManifestIssues(manifest);
   if (issues.length > 0) throw new Error(`${COMMITTED_PROJECTION_MANIFEST} is invalid: ${issues.join('; ')}`);
-  const capabilityNodeIds = new Set(readArchitectureNativeContext(repoRoot, { kind: 'worktree' }).model.nodes
+  const capabilityNodeIds = new Set(readArchitectureNativeContext(repoRoot, { kind: 'worktree' }, options).model.nodes
     .filter(node => node.kind === 'capability').map(node => node.id as string));
   const paths = [...new Set(commits.flatMap(commit => commit.paths))].filter(path => !path.startsWith('.archcontext/'));
   const owners = new Map<string, ArchitecturePathOwner>();
   if (paths.length > 0) {
-    const read = resolveArchitecturePaths(repoRoot, paths, {}, ARCHITECTURE_VIEW_TIMEOUT_MS);
+    const read = resolveArchitecturePaths(repoRoot, paths, options, ARCHITECTURE_VIEW_TIMEOUT_MS);
     if (!read.ok) throw new Error(`archctx resolve rejected the model: ${read.error.code}: ${read.error.message}`);
     read.owners.forEach((owner, index) => owners.set(paths[index]!, owner));
   }

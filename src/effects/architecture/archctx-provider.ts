@@ -471,6 +471,7 @@ export interface ArchitectureProjectionRequestOptions {
   requestId?: string;
   adoptionPlanId?: string;
   expectedWorktreeDigest?: string;
+  targets?: ProjectionRequestV1['targets'];
 }
 
 /** One immutable input identity for the whole call, including observed acceptance. */
@@ -479,7 +480,7 @@ export function architectureProjectionRequest(mode: ProjectionMode, repoRoot: st
   if (options.expectedWorktreeDigest !== undefined && options.expectedWorktreeDigest !== expected.worktreeDigest) throw new ArchctxClientError({ code: 'RH_ARCHCTX_PLAN_MISMATCH', action: 'rebuild-plan', message: 'worktree differs from the reviewed plan; run rh arch projection plan --json' });
   const body: Omit<ProjectionRequestV1, 'requestId'> = {
     schemaVersion: PROJECTION_REQUEST_SCHEMA_VERSION,
-    profile: 'repo-harness/v1', mode, targets: ['architecture-docs'],
+    profile: 'repo-harness/v1', mode, targets: options.targets ?? ['architecture-docs'],
     changedPaths: [...new Set(options.changedPaths ?? [])].sort(), expected,
     ...(mode === 'adopt' ? { adoptionPlanId: options.adoptionPlanId } : {}),
     ...(mode === 'apply' || mode === 'adopt' ? { acceptObservedMajorChange: true as const } : {}),
@@ -1320,6 +1321,8 @@ export interface CodeGraphDestinationProbe {
 
 export type BootstrapWorktreeCodeGraphOptions = ArchctxProviderOptions & {
   readonly destinationProbe?: Omit<CodeGraphDestinationProbe, 'env' | 'pinDefaultDir'>;
+  /** Keep the primary checkout `.codegraph` index completely read-only (no `index seed` refresh on primary). */
+  readonly skipPrimaryRefresh?: boolean;
 };
 
 function isWslRuntime(probe: CodeGraphDestinationProbe): boolean {
@@ -1625,8 +1628,8 @@ export function bootstrapWorktreeCodeGraph(primaryRoot: string, worktreeRoot: st
   assertSafeCodeGraphDestination(worktreeRoot, { ...destinationProbe, pinDefaultDir: true });
 
   if (runtimePlatform !== 'win32' && effectiveCodeGraphDirName(worktreeRoot, destinationProbe) === CODEGRAPH_DEFAULT_DIR) {
-    // Only refresh primary when it already has a private CodeGraph index; never init primary.
-    if (hasPrivateCodeGraphIndex(join(primaryRoot, '.codegraph'))) {
+    // Only refresh primary when permitted and it already has a private CodeGraph index; never init primary.
+    if (options.skipPrimaryRefresh !== true && hasPrivateCodeGraphIndex(join(primaryRoot, '.codegraph'))) {
       try {
         runArchctxIndexSeed(primaryRoot, policy.requiredVersion, policy.timeoutMs, { ...options, env, policy });
       } catch (error) {
@@ -1751,10 +1754,10 @@ export function syncPackageLocalCodeGraph(
 }
 
 /**
- * Builds the CodeGraph index of a checkout with the CodeGraph package that the
- * package-local archctx declares. It never uses a global binary or a download.
+ * Runs the CodeGraph package that the package-local archctx declares (`init` or `sync`).
+ * It never uses a global binary or a download.
  */
-export function indexPackageLocalCodeGraph(checkoutRoot: string, options: ArchctxProviderOptions = {}): void {
+function runPackageLocalCodeGraph(checkoutRoot: string, args: readonly string[], options: ArchctxProviderOptions = {}): void {
   const policy = options.policy ?? loadArchitectureProjectionPolicy(options.env);
   if (policy.provider === 'disabled') throw new Error('architecture projection provider is disabled');
   const binaryPath = resolvePackageLocalCodeGraph(resolvePackageLocalArchctx(options.consumerRoot, policy.requiredVersion));
@@ -1771,14 +1774,38 @@ export function indexPackageLocalCodeGraph(checkoutRoot: string, options: Archct
     CODEGRAPH_TELEMETRY: '0',
     DO_NOT_TRACK: '1',
   };
-  const args = CODEGRAPH_INIT_ARGS;
   const result = options.run
     ? options.run(binaryPath, args, { cwd: checkoutRoot, timeoutMs: policy.timeoutMs, env })
     : DEFAULT_RUNNER(resolveCompatibleNodeRuntime(env, options.trustedNodeCandidateSource), [binaryPath, ...args], { cwd: checkoutRoot, timeoutMs: policy.timeoutMs, env });
   if (result.timedOut || result.signal || result.error || result.status !== 0) {
     const outcome = result.timedOut ? 'timed out' : result.signal ? `signal ${result.signal}` : result.error ? 'process failed' : `exit ${result.status}`;
-    throw new ArchctxClientError({ code: 'RH_CODEGRAPH_INDEX_FAILED', action: 'inspect-codegraph-index', reasonCode: 'codegraph-init-failed', details: { checkout: checkoutRoot }, message: `codegraph init in ${checkoutRoot} ${outcome}: ${result.stderr.trim().slice(-2000)}` });
+    throw new ArchctxClientError({ code: 'RH_CODEGRAPH_INDEX_FAILED', action: 'inspect-codegraph-index', reasonCode: `codegraph-${args[0] ?? 'run'}-failed`, details: { checkout: checkoutRoot }, message: `codegraph ${args[0] ?? 'run'} in ${checkoutRoot} ${outcome}: ${result.stderr.trim().slice(-2000)}` });
   }
+}
+
+/**
+ * Builds the CodeGraph index of a checkout with the CodeGraph package that the
+ * package-local archctx declares. It never uses a global binary or a download.
+ */
+export function indexPackageLocalCodeGraph(checkoutRoot: string, options: ArchctxProviderOptions = {}): void {
+  const env = options.env ?? process.env;
+  assertSafeArchctxRepoRoot(checkoutRoot, env, 'CodeGraph init');
+  assertSafeCodeGraphDestination(checkoutRoot, { env, pinDefaultDir: true });
+  if (lstatSync(join(checkoutRoot, CODEGRAPH_DEFAULT_DIR, 'codegraph.db'), { throwIfNoEntry: false })) {
+    throw unsafeCodeGraphDestination('CodeGraph destination .codegraph already contains codegraph.db. Inspect .codegraph before running codegraph init.');
+  }
+  runPackageLocalCodeGraph(checkoutRoot, CODEGRAPH_INIT_ARGS, options);
+}
+
+/**
+ * Syncs an existing CodeGraph index in `checkoutRoot` with the CodeGraph package that
+ * the package-local archctx declares.
+ */
+export function syncPackageLocalCodeGraph(checkoutRoot: string, options: ArchctxProviderOptions = {}): void {
+  const env = options.env ?? process.env;
+  assertSafeArchctxRepoRoot(checkoutRoot, env, 'CodeGraph sync');
+  assertSafeCodeGraphDestination(checkoutRoot, { env });
+  runPackageLocalCodeGraph(checkoutRoot, ['sync', '-q', '.'], options);
 }
 
 function resolvePackageLocalCodeGraph(archctx: ResolvedArchctxPackage): string {

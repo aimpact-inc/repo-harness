@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# The release steps (#2006, #2641, #3821). The life cycle stops at the merged release PR. `plan`, `notes`, `guard`,
-# `wait` and `check` only read git, npm and GitHub; `run` prints the bound plan, asks for one owner confirmation, and
-# executes steps 1-6 in order from the release worktree.
+# The release steps (#2006, #2641, #3821, #3826). The life cycle stops at the merged release PR. `plan` runs read-only
+# preflight, prints the command list, and then triggers `arch projection publish once` when the release commit carries
+# an ArchContext model; `notes`, `guard`, `wait` and `check` only read git, npm and GitHub; `run` prints the bound plan,
+# asks for one owner confirmation first, and then executes steps 1-6 (including the projection flush) from the release worktree.
 
 CALLER_DIR="$(pwd -P)"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -269,7 +270,328 @@ preflight() {
   echo "$sha"
 }
 
-plan() {
+resolve_release_writer_state_dir() {
+  if [[ -n "${ARCHCONTEXT_STATE_DIR:-}" ]]; then
+    [[ "${ARCHCONTEXT_STATE_DIR}" == /* ]] || fail "ARCHCONTEXT_STATE_DIR must be an explicit absolute path: ${ARCHCONTEXT_STATE_DIR}"
+    printf '%s' "${ARCHCONTEXT_STATE_DIR}"
+    return 0
+  fi
+  local base="${XDG_STATE_HOME:-}"
+  if [[ -z "$base" ]]; then
+    [[ -n "${HOME:-}" ]] || fail "HOME or ARCHCONTEXT_STATE_DIR must be set to locate the projection writer state directory."
+    base="${HOME}/.local/state"
+  fi
+  [[ "$base" == /* ]] || fail "XDG_STATE_HOME must be an absolute path: ${base}"
+  printf '%s/repo-harness/archcontext-writer' "$base"
+}
+
+inspect_publish_once_result() {
+  local exit_status="$1" stdout_file="$2" stderr_file="$3" expected_sha="$4" status_file="$5" state_dir="$6" cli_root="$7"
+  bun -e '
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const crypto = require("node:crypto");
+    const { execFileSync } = require("node:child_process");
+
+    const status = Number(process.argv[1]);
+    const stdout = fs.readFileSync(process.argv[2], "utf8").trim();
+    const stderr = fs.readFileSync(process.argv[3], "utf8");
+    const expectedSha = process.argv[4];
+    const statusRaw = fs.readFileSync(process.argv[5], "utf8").trim();
+    const stateDir = process.argv[6];
+    const cliRoot = process.argv[7];
+    const combined = `${stdout}\n${stderr}`;
+
+    const isPlainObj = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+    const parseJson = (raw) => {
+      if (!raw) return null;
+      try { return JSON.parse(raw); } catch { return null; }
+    };
+    const assertSafeStatePath = (targetPath) => {
+      const dir = path.dirname(targetPath);
+      const dirStat = fs.lstatSync(dir, { throwIfNoEntry: false });
+      if (dirStat !== undefined && (!dirStat.isDirectory() || dirStat.isSymbolicLink())) {
+        throw new Error(`verified publish state directory is not a regular directory: ${dir}`);
+      }
+      const fileStat = fs.lstatSync(targetPath, { throwIfNoEntry: false });
+      if (fileStat !== undefined && (!fileStat.isFile() || fileStat.isSymbolicLink())) {
+        throw new Error(`verified publish state path is not a regular file: ${targetPath}`);
+      }
+    };
+    const resolveRepoIdentity = (repoRoot) => {
+      const canonical = fs.realpathSync(repoRoot);
+      try {
+        const commonDir = execFileSync("git", ["-C", canonical, "rev-parse", "--git-common-dir"], {
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+        }).trim();
+        if (commonDir.length > 0) return fs.realpathSync(path.resolve(canonical, commonDir));
+      } catch {}
+      return canonical;
+    };
+    const verifiedPathFor = () => {
+      const identity = resolveRepoIdentity(cliRoot);
+      const key = crypto.createHash("sha256")
+        .update(`${identity}\0origin\0main`, "utf8")
+        .digest("hex")
+        .slice(0, 16);
+      return path.join(stateDir, "repo-harness", "verified-publish", `${key}.json`);
+    };
+    const readVerifiedRecord = (targetPath) => {
+      assertSafeStatePath(targetPath);
+      let raw;
+      try {
+        raw = fs.readFileSync(targetPath, "utf8");
+      } catch (err) {
+        if (err && err.code === "ENOENT") return null;
+        throw err;
+      }
+      const parsed = parseJson(raw);
+      if (!isPlainObj(parsed) || parsed.protocol !== 1) {
+        throw new Error(`invalid verified publish state at ${targetPath}`);
+      }
+      return parsed;
+    };
+    const writeVerifiedRecord = (targetPath, resultName) => {
+      assertSafeStatePath(targetPath);
+      fs.mkdirSync(path.dirname(targetPath), { recursive: true, mode: 0o700 });
+      const tmp = `${targetPath}.tmp-${process.pid}-${crypto.randomBytes(6).toString("hex")}`;
+      const body = `${JSON.stringify({
+        protocol: 1,
+        verified_base_sha: expectedSha,
+        verified_result: resultName,
+        updated_at: new Date().toISOString(),
+      }, null, 2)}\n`;
+      fs.writeFileSync(tmp, body, { mode: 0o600 });
+      fs.renameSync(tmp, targetPath);
+    };
+
+    const envObj = parseJson(stdout);
+    const ok = envObj?.ok === true;
+    const data = isPlainObj(envObj?.data) ? envObj.data : null;
+    const result = typeof data?.result === "string" ? data.result : "";
+    const projStatus = typeof data?.projectionStatus === "string" ? data.projectionStatus : null;
+    const baseSha = typeof data?.baseSha === "string" ? data.baseSha : "";
+    const shaHexPattern = /^[0-9a-f]{40}$/;
+    const publishedCommit = typeof data?.publishedCommit === "string" && shaHexPattern.test(data.publishedCommit)
+      ? data.publishedCommit
+      : "";
+    const errCode = typeof data?.error?.code === "string" ? data.error.code : "";
+    const hasNoError = data !== null && data.error == null;
+    const baseMatches = baseSha === expectedSha;
+
+    const directComplete = status === 0 && ok && hasNoError && baseMatches && (
+      (result === "published" && projStatus === "applied")
+      || (result === "up-to-date" && projStatus !== "applied-partial")
+    );
+
+    let alreadyProcessedComplete = false;
+    let pendingPublishComplete = false;
+    const statusEnv = parseJson(statusRaw);
+    const statusData = statusEnv?.ok === true && isPlainObj(statusEnv?.data) ? statusEnv.data : null;
+    const lastRun = isPlainObj(statusData?.lastRun) ? statusData.lastRun : null;
+    const lastRunBase = typeof lastRun?.baseSha === "string" ? lastRun.baseSha : "";
+    const lastRunResult = typeof lastRun?.result === "string" ? lastRun.result : "";
+    const lastRunProj = typeof lastRun?.projectionStatus === "string" ? lastRun.projectionStatus : null;
+    const lastRunCommit = typeof lastRun?.publishedCommit === "string" ? lastRun.publishedCommit : "";
+    const lastSuccess = typeof statusData?.lastSuccessfulSha === "string" ? statusData.lastSuccessfulSha : null;
+    const statusShowsPartialForBase = lastRun !== null && lastRunBase === expectedSha && lastRunProj === "applied-partial";
+
+    let stateError = "";
+    const verifiedPath = verifiedPathFor();
+    let rec = null;
+    try {
+      rec = readVerifiedRecord(verifiedPath);
+    } catch (err) {
+      stateError = err instanceof Error ? err.message : String(err);
+    }
+    const recordVerified = !stateError
+      && rec !== null
+      && rec.verified_base_sha === expectedSha
+      && (rec.verified_result === "published" || rec.verified_result === "up-to-date");
+
+    if (!stateError && directComplete) {
+      try {
+        writeVerifiedRecord(verifiedPath, result);
+      } catch (err) {
+        stateError = err instanceof Error ? err.message : String(err);
+      }
+    } else if (!stateError && status === 0 && ok && hasNoError && baseMatches && result === "already-processed") {
+      const statusVerified = statusData !== null
+        && lastRun !== null
+        && lastRun.error == null
+        && lastRunBase === expectedSha
+        && (lastSuccess === null || lastSuccess === expectedSha)
+        && ((lastRunResult === "published" && lastRunProj === "applied")
+          || (lastRunResult === "up-to-date" && lastRunProj !== "applied-partial"));
+      if (!statusShowsPartialForBase && (statusVerified || recordVerified)) {
+        alreadyProcessedComplete = true;
+        if (statusVerified && !recordVerified) {
+          try {
+            writeVerifiedRecord(verifiedPath, lastRunResult === "up-to-date" ? "up-to-date" : "published");
+          } catch (err) {
+            stateError = err instanceof Error ? err.message : String(err);
+            alreadyProcessedComplete = false;
+          }
+        }
+      }
+    } else if (!stateError && status === 0 && ok && hasNoError && baseMatches && result === "published" && projStatus === null && publishedCommit) {
+      const pendingStatusVerified = statusData !== null
+        && lastRun !== null
+        && lastRunResult === "failed"
+        && lastRunBase === expectedSha
+        && lastRunCommit === publishedCommit
+        && lastRunProj === "applied";
+      if (!statusShowsPartialForBase && (pendingStatusVerified || recordVerified)) {
+        pendingPublishComplete = true;
+        if (!recordVerified) {
+          try {
+            writeVerifiedRecord(verifiedPath, "published");
+          } catch (err) {
+            stateError = err instanceof Error ? err.message : String(err);
+            pendingPublishComplete = false;
+          }
+        }
+      }
+    }
+
+    const complete = !stateError && (directComplete || alreadyProcessedComplete || pendingPublishComplete);
+    const needsCodegraph = (
+      (ok && (result === "published" || result === "up-to-date") && projStatus === "applied-partial")
+      || (status !== 0 && /AC_CODE_FACTS_UNAVAILABLE|AC_CODE_FACTS_NOT_READY|codegraph init/i.test(combined))
+    );
+    const summary = complete
+      ? "ok"
+      : stateError
+        ? stateError
+        : status !== 0
+          ? `exit ${status}${errCode ? ` (${errCode})` : ""}`
+          : !ok || data === null
+            ? "invalid or failed JSON envelope"
+            : data.error != null
+              ? `error=${errCode || "non-null"}`
+              : !baseMatches
+                ? `baseSha mismatch (expected ${expectedSha}, got ${baseSha || "none"})`
+                : result === "published" || result === "up-to-date"
+                  ? `${result} with projectionStatus=${projStatus || "null"}`
+                  : result === "already-processed"
+                    ? `already-processed without verified complete coverage for ${expectedSha}`
+                    : `result=${result || "unknown"}`;
+    console.log(JSON.stringify({ complete, needsCodegraph, result, baseSha, summary }));
+  ' "$exit_status" "$stdout_file" "$stderr_file" "$expected_sha" "$status_file" "$state_dir" "$cli_root"
+}
+
+resolve_writer_worktree_needing_codegraph() {
+  local state_dir="$1" status_file="$2"
+  bun -e '
+    const fs = require("fs");
+    const path = require("path");
+    const stateDir = process.argv[1];
+    const raw = fs.readFileSync(process.argv[2], "utf8").trim();
+    if (!raw) process.exit(1);
+    let parsed;
+    try { parsed = JSON.parse(raw); } catch { process.exit(1); }
+    const wt = parsed?.data?.worktreePath;
+    if (typeof wt !== "string" || !wt) process.exit(1);
+    let stateReal, wtReal;
+    try {
+      stateReal = fs.realpathSync(stateDir);
+      wtReal = fs.realpathSync(wt);
+    } catch {
+      process.exit(1);
+    }
+    const rel = path.relative(stateReal, wtReal);
+    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) process.exit(1);
+    if (!fs.statSync(wtReal).isDirectory()) process.exit(1);
+    if (fs.existsSync(path.join(wtReal, ".codegraph", "codegraph.db"))) process.exit(1);
+    console.log(wtReal);
+  ' "$state_dir" "$status_file"
+}
+
+publish_release_projection() {
+  local sha="$1" cli_root="${2:-$ROOT}" install_flag="${3:-}" flush_base_sha state_dir out_file err_file pre_status_file cg_status_file inspection wt_real
+  local status=0 complete needs_cg result base_sha summary
+  local -a cli_cmd
+
+  [[ -z "$install_flag" || "$install_flag" == "--allow-install" ]] || fail "unexpected install flag for publish_release_projection: $install_flag"
+  flush_base_sha="$(git rev-parse --verify "${REMOTE}/main^{commit}")" || fail "unable to resolve ${REMOTE}/main commit."
+  git merge-base --is-ancestor "$sha" "$flush_base_sha" 2>/dev/null || fail "release commit $sha is not an ancestor of ${REMOTE}/main ($flush_base_sha)."
+  git cat-file -e "$flush_base_sha:.archcontext/manifest.yaml" 2>/dev/null || return 0
+
+  state_dir="$(resolve_release_writer_state_dir)"
+  mkdir -p "$state_dir"
+
+  if [[ -f "$cli_root/src/cli/index.ts" ]]; then
+    if [[ ! -e "$cli_root/node_modules/archctx" ]]; then
+      if [[ "$install_flag" == "--allow-install" && -f "$cli_root/bun.lock" ]]; then
+        echo "[release-owner] step: bun install --frozen-lockfile in $cli_root" >&2
+        (cd "$cli_root" && bun install --frozen-lockfile) >&2 || fail "bun install --frozen-lockfile failed in $cli_root."
+      fi
+    fi
+    [[ -e "$cli_root/node_modules/archctx" ]] || fail "pinned archctx is missing at $cli_root/node_modules/archctx; refusing global rh fallback in a source checkout. Run bun install --frozen-lockfile in $cli_root."
+    cli_cmd=(bun "$cli_root/src/cli/index.ts")
+  elif command -v rh >/dev/null 2>&1; then
+    cli_cmd=(rh)
+  else
+    fail "neither a repo-harness source checkout at $cli_root nor rh on PATH is available to run arch projection publish once."
+  fi
+
+  out_file="$NPM_SCRATCH/publish-once.out"
+  err_file="$NPM_SCRATCH/publish-once.err"
+  pre_status_file="$NPM_SCRATCH/publish-pre-status.out"
+  cg_status_file="$NPM_SCRATCH/publish-status.out"
+
+  ARCHCONTEXT_STATE_DIR="$state_dir" "${cli_cmd[@]}" arch projection publish status >"$pre_status_file" 2>/dev/null || : >"$pre_status_file"
+  status=0
+  ARCHCONTEXT_STATE_DIR="$state_dir" "${cli_cmd[@]}" arch projection publish once --base-sha "$flush_base_sha" >"$out_file" 2>"$err_file" || status=$?
+  cat "$err_file" >&2
+  inspection="$(inspect_publish_once_result "$status" "$out_file" "$err_file" "$flush_base_sha" "$pre_status_file" "$state_dir" "$cli_root")"
+  needs_cg="$(json_field needsCodegraph <<<"$inspection")"
+
+  if [[ "$needs_cg" == "true" ]]; then
+    [[ -f "$cli_root/src/effects/architecture/archctx-provider.ts" && -f "$cli_root/src/effects/architecture/projection-config.ts" && -f "$cli_root/src/effects/architecture/projection-writer.ts" && -f "$cli_root/src/core/architecture/projection.ts" ]] || fail "guarded CodeGraph initializer modules are missing under $cli_root (requires src/effects/architecture/archctx-provider.ts, src/effects/architecture/projection-config.ts, src/effects/architecture/projection-writer.ts, and src/core/architecture/projection.ts); refusing unguarded codegraph retry."
+    ARCHCONTEXT_STATE_DIR="$state_dir" "${cli_cmd[@]}" arch projection publish status >"$cg_status_file" 2>/dev/null || : >"$cg_status_file"
+    if wt_real="$(resolve_writer_worktree_needing_codegraph "$state_dir" "$cg_status_file" 2>/dev/null)"; then
+      echo "[release-owner] step: initialize CodeGraph in writer worktree $wt_real" >&2
+      if ARCHCONTEXT_STATE_DIR="$state_dir" bun -e '
+        const path = require("node:path");
+        const { pathToFileURL } = require("node:url");
+        const cliRoot = process.argv[1];
+        const wtReal = process.argv[2];
+        const stateDir = process.argv[3];
+        const flushBaseSha = process.argv[4];
+        const { indexPackageLocalCodeGraph } = await import(pathToFileURL(path.join(cliRoot, "src/effects/architecture/archctx-provider.ts")).href);
+        const { DEFAULT_GLOBAL_ARCHITECTURE } = await import(pathToFileURL(path.join(cliRoot, "src/effects/architecture/projection-config.ts")).href);
+        const { readArchitectureProjectionPolicy } = await import(pathToFileURL(path.join(cliRoot, "src/core/architecture/projection.ts")).href);
+        const { clearPartialProjectionWriterCache } = await import(pathToFileURL(path.join(cliRoot, "src/effects/architecture/projection-writer.ts")).href);
+        indexPackageLocalCodeGraph(wtReal, {
+          consumerRoot: cliRoot,
+          policy: readArchitectureProjectionPolicy({ architecture: DEFAULT_GLOBAL_ARCHITECTURE }),
+          env: process.env,
+        });
+        clearPartialProjectionWriterCache(stateDir, wtReal, flushBaseSha);
+      ' "$cli_root" "$wt_real" "$state_dir" "$flush_base_sha" >&2; then
+        ARCHCONTEXT_STATE_DIR="$state_dir" "${cli_cmd[@]}" arch projection publish status >"$pre_status_file" 2>/dev/null || : >"$pre_status_file"
+        status=0
+        ARCHCONTEXT_STATE_DIR="$state_dir" "${cli_cmd[@]}" arch projection publish once --base-sha "$flush_base_sha" >"$out_file" 2>"$err_file" || status=$?
+        cat "$err_file" >&2
+        inspection="$(inspect_publish_once_result "$status" "$out_file" "$err_file" "$flush_base_sha" "$pre_status_file" "$state_dir" "$cli_root")"
+      fi
+    fi
+  fi
+
+  complete="$(json_field complete <<<"$inspection")"
+  result="$(json_field result <<<"$inspection")"
+  base_sha="$(json_field baseSha <<<"$inspection")"
+  summary="$(json_field summary <<<"$inspection")"
+
+  if [[ "$complete" != "true" ]]; then
+    fail "arch projection publish once did not complete cleanly for release commit $sha (main tip $flush_base_sha): ${summary:-unknown}."
+  fi
+  echo "[release-owner] OK: projection publish once ($result) for main tip ${base_sha:-$flush_base_sha} (containing release ${sha})." >&2
+}
+
+plan_prepare() {
   local version="$1" sha slug repository_id console_name core_name upgrade worktree
   sha="$(preflight "$version")"
   { read -r console_name; read -r core_name; } < <(package_names "$sha")
@@ -281,7 +603,20 @@ plan() {
   PLAN_CONSOLE_NAME="$console_name"
   PLAN_CORE_NAME="$core_name"
   PLAN_SLUG="$slug"
+  PLAN_REPOSITORY_ID="$repository_id"
+  PLAN_UPGRADE="$upgrade"
   PLAN_WORKTREE="$worktree"
+}
+
+print_plan() {
+  local version="$1"
+  local sha="$PLAN_SHA"
+  local console_name="$PLAN_CONSOLE_NAME"
+  local core_name="$PLAN_CORE_NAME"
+  local slug="$PLAN_SLUG"
+  local repository_id="$PLAN_REPOSITORY_ID"
+  local upgrade="$PLAN_UPGRADE"
+  local worktree="$PLAN_WORKTREE"
 
   cat <<EOF
 Release GO: ${core_name} ${version} at ${sha}
@@ -412,15 +747,18 @@ run_release() {
   PLAN_CONSOLE_NAME=""
   PLAN_CORE_NAME=""
   PLAN_SLUG=""
+  PLAN_REPOSITORY_ID=""
+  PLAN_UPGRADE=""
   PLAN_WORKTREE=""
 
-  plan "$version"
+  plan_prepare "$version"
   sha="$PLAN_SHA"
   console_name="$PLAN_CONSOLE_NAME"
   core_name="$PLAN_CORE_NAME"
   slug="$PLAN_SLUG"
   worktree="$PLAN_WORKTREE"
   [[ -n "$sha" && -n "$console_name" && -n "$core_name" && -n "$slug" && -n "$worktree" ]] || fail "plan did not bind release metadata for ${version}."
+  print_plan "$version"
 
   confirm_release "$version" "$sha" "$console_name" "$core_name"
 
@@ -429,6 +767,7 @@ run_release() {
   cd "$worktree"
 
   run_step "bun install --frozen-lockfile" bun install --frozen-lockfile
+  run_step "flush architecture projection" publish_release_projection "$sha" "$worktree"
   run_step "bun run check:release" bun run check:release
 
   run_step "guard before ${console_name} publish" bash scripts/release-owner-steps.sh guard "$version" "$sha"
@@ -453,7 +792,12 @@ run_release() {
 }
 
 case "${1:-}" in
-  plan) [[ $# -eq 2 ]] || usage; plan "$2" ;;
+  plan)
+    [[ $# -eq 2 ]] || usage
+    plan_prepare "$2"
+    publish_release_projection "$PLAN_SHA" "$ROOT" --allow-install
+    print_plan "$2"
+    ;;
   run) [[ $# -eq 2 ]] || usage; run_release "$2" ;;
   notes)
     [[ $# -eq 2 || ( $# -eq 3 && -n "$3" ) ]] || usage
