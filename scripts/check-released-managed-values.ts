@@ -1,12 +1,14 @@
 #!/usr/bin/env bun
 /**
- * Rebuilds the released managed values from the release tags and fails when
- * `assets/released-managed-values.v1.json` differs. (#2708)
+ * Rebuilds the released managed values from the release tags reachable from HEAD
+ * (plus an untagged release-prep HEAD) and fails when
+ * `assets/released-managed-values.v1.json` differs. (#2708, #3830)
  *
  * update and upgrade may change a managed value only when it equals a value
- * that a release rendered. This list is that proof. The tags are the only
- * authority: the script reads each renderer at its tag and the file is a
- * projection of it. `--write` regenerates the file.
+ * that a release rendered. This list is that proof. The tags (and the prepared
+ * release at HEAD before tagging) are the only authority: the script reads each
+ * renderer at its ref and the file is a projection of it. `--write` regenerates
+ * the file.
  *
  * Bash renderers run from a scratch copy of the tag (`scripts/lib` and the
  * assets they read), so their output is the released output. TypeScript
@@ -102,18 +104,176 @@ function compareTags(a: string, b: string): number {
   return 0;
 }
 
-/** Stable release tags `vX.Y.Z` from the first release that renders a managed value. */
+/** Stable release tags `vX.Y.Z` reachable from HEAD, from the first release that renders a managed value. */
 export function releaseTags(repoRoot: string): string[] {
-  const tags = git(repoRoot, ['tag', '--list', 'v*']).toString().split('\n').filter((tag) => /^v\d+\.\d+\.\d+$/.test(tag));
+  const tags = git(repoRoot, ['tag', '--merged', 'HEAD', '--list', 'v*']).toString().split('\n').filter((tag) => /^v\d+\.\d+\.\d+$/.test(tag));
   if (!tags.includes(FIRST_RELEASE)) throw new Error(`release tag ${FIRST_RELEASE} is missing; fetch the tags (git fetch --tags)`);
   return tags.filter((tag) => compareTags(tag, FIRST_RELEASE) >= 0).sort(compareTags);
+}
+
+interface ReleaseEntry {
+  readonly ref: string;
+  readonly tag: string;
+}
+
+function gitFileExists(repoRoot: string, ref: string, path: string): boolean {
+  const exists = spawnSync('git', ['cat-file', '-e', `${ref}:${path}`], { cwd: repoRoot, maxBuffer: MAX_BUFFER });
+  if (exists.error) throw new Error(`git cat-file failed: ${exists.error.message}`);
+  return exists.status === 0;
+}
+
+function manifestVersionAt(repoRoot: string, ref: string, path: string): string | null {
+  if (!gitFileExists(repoRoot, ref, path)) return null;
+  const raw = git(repoRoot, ['cat-file', 'blob', `${ref}:${path}`]).toString('utf8');
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw new Error(`${ref}:${path} is invalid JSON: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (!isPlainObject(parsed) || typeof parsed.version !== 'string') return null;
+  return /^\d+\.\d+\.\d+$/.test(parsed.version) ? parsed.version : null;
+}
+
+function headPreparedVersion(repoRoot: string): string | null {
+  const version = manifestVersionAt(repoRoot, 'HEAD', 'package.json');
+  return version === null ? null : `v${version}`;
+}
+
+function manifestsAtVersion(repoRoot: string, ref: string, version: string, checkConsole: boolean): boolean {
+  if (manifestVersionAt(repoRoot, ref, 'package.json') !== version) return false;
+  return !checkConsole || manifestVersionAt(repoRoot, ref, 'packages/operator-web/package.json') === version;
+}
+
+function changelogSection(repoRoot: string, ref: string, version: string): string | null {
+  if (!gitFileExists(repoRoot, ref, 'docs/CHANGELOG.md')) return null;
+  const heading = `## [${version}]`;
+  const lines = git(repoRoot, ['cat-file', 'blob', `${ref}:docs/CHANGELOG.md`]).toString('utf8').replaceAll('\r', '').split('\n');
+  const section: string[] = [];
+  let found = false;
+  for (const line of lines) {
+    if (line.startsWith(heading)) {
+      found = true;
+      section.push(line);
+      continue;
+    }
+    if (found && /^## \[/.test(line)) break;
+    if (found) section.push(line);
+  }
+  while (section.length > 0 && section.at(-1) === '') section.pop();
+  return section.length > 0 ? section.join('\n') : null;
+}
+
+function commitParents(repoRoot: string, sha: string): string[] {
+  return git(repoRoot, ['rev-list', '--parents', '-n', '1', sha]).toString('utf8').trim().split(/\s+/).slice(1);
+}
+
+function isAncestor(repoRoot: string, ancestor: string, descendant: string): boolean {
+  const res = spawnSync('git', ['merge-base', '--is-ancestor', ancestor, descendant], { cwd: repoRoot, maxBuffer: MAX_BUFFER });
+  if (res.error) throw new Error(`git merge-base failed: ${res.error.message}`);
+  return res.status === 0;
+}
+
+function resolveMainRefsOutsideHead(repoRoot: string, headSha: string, curSha: string): string[] {
+  const refs: string[] = [];
+  for (const ref of ['refs/remotes/origin/main', 'refs/heads/main']) {
+    const res = spawnSync('git', ['rev-parse', '-q', '--verify', `${ref}^{commit}`], { cwd: repoRoot, maxBuffer: MAX_BUFFER });
+    if (res.error) throw new Error(`git rev-parse failed: ${res.error.message}`);
+    if (res.status !== 0) continue;
+    const shaStr = res.stdout.toString('utf8').trim();
+    if (!shaStr || shaStr === headSha || shaStr === curSha || isAncestor(repoRoot, curSha, shaStr)) continue;
+    refs.push(shaStr);
+  }
+  return refs;
+}
+
+function commitChangesVersionChecklist(repoRoot: string, sha: string, parent: string | null, version: string): boolean {
+  const suffix = `-repo-harness-${version}.md`;
+  const paths = parent === null
+    ? git(repoRoot, ['ls-tree', '-r', '--name-only', sha, '--', 'deploy/release-checklists']).toString('utf8').split('\n').filter(Boolean)
+    : git(repoRoot, ['diff', '--no-renames', '--name-only', '--diff-filter=AM', parent, sha, '--', 'deploy/release-checklists']).toString('utf8').split('\n').filter(Boolean);
+  return paths.some((path) => path.startsWith('deploy/release-checklists/') && path.endsWith(suffix));
+}
+
+function sideAmendedPendingRelease(repoRoot: string, tip: string, base: string, version: string): boolean {
+  const tipSection = changelogSection(repoRoot, tip, version);
+  const baseSection = changelogSection(repoRoot, base, version);
+  return (tipSection !== null && tipSection !== baseSection) || commitChangesVersionChecklist(repoRoot, tip, base, version);
+}
+
+/**
+ * Walks `--first-parent` from `HEAD` to resolve the release prep/merge commit (including PR merge trees,
+ * prep/amendment branch merges of `main`, and same-version notes/checklist amendments), while keeping
+ * feature branches (rebased, merged, or CI-prospective merges off `main`) pinned to `main`'s prep/amendment commit.
+ */
+function findPreparedReleaseCommit(repoRoot: string, version: string): string {
+  const hasConsoleManifest = gitFileExists(repoRoot, 'HEAD', 'packages/operator-web/package.json');
+  const headSha = git(repoRoot, ['rev-parse', '--verify', 'HEAD']).toString('utf8').trim();
+  let cur: string | null = headSha;
+  let fallback: string | null = null;
+  while (cur !== null && manifestsAtVersion(repoRoot, cur, version, hasConsoleManifest)) {
+    const parents = commitParents(repoRoot, cur);
+    const firstParent: string | null = parents[0] ?? null;
+    const section = changelogSection(repoRoot, cur, version);
+    let integrateMerge = false;
+    if (parents.length >= 2 && firstParent !== null) {
+      const p1Has = manifestsAtVersion(repoRoot, firstParent, version, hasConsoleManifest);
+      const otherWithVersion = parents.slice(1).find((parent) => manifestsAtVersion(repoRoot, parent, version, hasConsoleManifest)) ?? null;
+      const mainRefs = resolveMainRefsOutsideHead(repoRoot, headSha, cur);
+      if (p1Has && otherWithVersion === null) {
+        const olderParents = parents.slice(1);
+        integrateMerge = mainRefs.some((mainRef) => olderParents.every((parent) => isAncestor(repoRoot, parent, mainRef)) && !isAncestor(repoRoot, firstParent, mainRef));
+      } else if (otherWithVersion !== null) {
+        const mainParent = !p1Has
+          ? (mainRefs.some((mainRef) => isAncestor(repoRoot, otherWithVersion, mainRef)) ? otherWithVersion : null)
+          : mainRefs.some((mainRef) => isAncestor(repoRoot, otherWithVersion, mainRef) && !isAncestor(repoRoot, firstParent, mainRef))
+            ? otherWithVersion
+            : mainRefs.some((mainRef) => isAncestor(repoRoot, firstParent, mainRef) && !isAncestor(repoRoot, otherWithVersion, mainRef))
+              ? firstParent
+              : null;
+        if (mainParent !== null) {
+          if (sideAmendedPendingRelease(repoRoot, cur, mainParent, version)) {
+            integrateMerge = true;
+          } else {
+            cur = mainParent;
+            continue;
+          }
+        }
+      }
+    }
+    const introducedHere = firstParent === null || !manifestsAtVersion(repoRoot, firstParent, version, hasConsoleManifest);
+    const amendedNotesHere = section !== null && (firstParent === null || changelogSection(repoRoot, firstParent, version) !== section);
+    const amendedChecklistHere = commitChangesVersionChecklist(repoRoot, cur, firstParent, version);
+    if (integrateMerge || introducedHere || amendedNotesHere || amendedChecklistHere) {
+      if (section !== null) return cur;
+      if (fallback === null) fallback = cur;
+    }
+    if (integrateMerge) {
+      cur = firstParent;
+      continue;
+    }
+    if (introducedHere) break;
+    cur = firstParent;
+  }
+  if (fallback !== null) return fallback;
+  throw new Error(`no release prep commit reachable from HEAD sets package manifests to ${version}`);
+}
+
+function defaultReleaseEntries(repoRoot: string): ReleaseEntry[] {
+  const tags = releaseTags(repoRoot);
+  const entries: ReleaseEntry[] = tags.map((tag) => ({ ref: tag, tag }));
+  const prepared = headPreparedVersion(repoRoot);
+  if (prepared !== null && compareTags(prepared, tags.at(-1)!) > 0) {
+    entries.push({ ref: findPreparedReleaseCommit(repoRoot, prepared.slice(1)), tag: prepared });
+  }
+  return entries;
 }
 
 class TagTree {
   private readonly files: ReadonlySet<string>;
 
-  constructor(readonly repoRoot: string, readonly tag: string) {
-    this.files = new Set(git(repoRoot, ['ls-tree', '-r', '--name-only', tag]).toString().split('\n').filter(Boolean));
+  constructor(readonly repoRoot: string, readonly ref: string, readonly tag: string = ref) {
+    this.files = new Set(git(repoRoot, ['ls-tree', '-r', '--name-only', ref]).toString().split('\n').filter(Boolean));
   }
 
   has(path: string): boolean {
@@ -123,7 +283,7 @@ class TagTree {
   private readonly blobs = new Map<string, Buffer>();
 
   readBytes(path: string): Buffer {
-    if (!this.blobs.has(path)) this.blobs.set(path, git(this.repoRoot, ['cat-file', 'blob', `${this.tag}:${path}`]));
+    if (!this.blobs.has(path)) this.blobs.set(path, git(this.repoRoot, ['cat-file', 'blob', `${this.ref}:${path}`]));
     return this.blobs.get(path)!;
   }
 
@@ -144,13 +304,13 @@ class TagTree {
   materialize(dir: string, paths: readonly string[]): void {
     const present = paths.filter((path) => this.has(path) || [...this.files].some((file) => file.startsWith(`${path}/`)));
     if (present.length === 0) return;
-    const archive = git(this.repoRoot, ['archive', '--format=tar', this.tag, '--', ...present]);
+    const archive = git(this.repoRoot, ['archive', '--format=tar', this.ref, '--', ...present]);
     const tar = spawnSync('tar', ['-x', '-C', dir], { input: archive, maxBuffer: MAX_BUFFER });
     if (tar.status !== 0) throw new Error(`tar failed for ${this.tag}: ${tar.stderr.toString().trim()}`);
   }
 }
 
-const sha = (text: string) => createHash('sha256').update(text).digest('hex');
+const sha = (text: string | Buffer) => createHash('sha256').update(text).digest('hex');
 
 /** The source of a top-level function, from its declaration line to the first line that is exactly `}`. */
 function functionSource(source: string, name: string): string | null {
@@ -226,7 +386,7 @@ const BASH_WRITER_DEFINITION = `(^|[^A-Za-z0-9_])(function[[:space:]]+(${BASH_WR
 function hasBashWriters(tree: TagTree): boolean {
   if (tree.tag !== 'HEAD' && !/^v\d+\.\d+\.\d+$/.test(tree.tag)) throw new Error(`${tree.tag}: not a release tag or HEAD`);
   if (tree.tag !== 'HEAD' && compareTags(tree.tag, LAST_RELEASE_WITH_BASH_WRITERS) <= 0) return true;
-  const grep = spawnSync('git', ['grep', '-l', '-E', BASH_WRITER_DEFINITION, tree.tag, '--', 'scripts'], { cwd: tree.repoRoot, maxBuffer: MAX_BUFFER });
+  const grep = spawnSync('git', ['grep', '-l', '-E', BASH_WRITER_DEFINITION, tree.ref, '--', 'scripts'], { cwd: tree.repoRoot, maxBuffer: MAX_BUFFER });
   if (grep.status === 1) return false;
   if (grep.status === 0) throw new Error(`${tree.tag}: defines a bash writer after ${LAST_RELEASE_WITH_BASH_WRITERS} (${grep.stdout.toString().trim().split('\n').join(', ')}); a later release must not write managed values from bash`);
   throw new Error(`git grep failed for ${tree.tag}: ${grep.stderr.toString().trim() || `exit ${grep.status}`}`);
@@ -392,9 +552,21 @@ function templateHookRenderings(tree: TagTree): HookRendering[] {
   });
 }
 
+const LEGACY_INSTALLER_SHAS = new Set<string>([
+  'e293d26ce4ac0c3489ec17ce40ea0db763ecd68ef13daa3d1715bf0337144bf2',
+  '1e35952ab64f1beb71f9aa2e056da3d17f68041a34fb1357898c810e991c56e1',
+  'c0eb418c86bb02d7d071abc3c9b1d0cfa3d9b180bd70ddd4746b6b00615c26a4',
+  '64c60af849aa23091e7ee2e89745723ab0e3074d3fbd39cfadd1828a0c58df5a',
+  'c4362e1e268ce8ed2842967e0e84cddc53effd9834c707de8efca4b492894685',
+  'f667f3896bc6de2df2791a0aa4ed3980f8021ee4c46fe4f97245941ab4eead92',
+]);
+
 /** `build_hooks_json` of the tag's installer, run with HOME in the scratch copy; null when the tag has none. */
 async function installerHookRenderings(tree: TagTree, scratch: string): Promise<HookRendering[] | null> {
   if (!tree.has(INSTALLER) || !tree.read(INSTALLER).includes('\nbuild_hooks_json() {\n')) return null;
+  if (!LEGACY_INSTALLER_SHAS.has(sha(tree.readBytes(INSTALLER)))) {
+    throw new Error(`${tree.tag}: untrusted ${INSTALLER} build_hooks_json blob`);
+  }
   const dir = join(scratch, `hooks-${tree.tag}`);
   mkdirSync(join(dir, 'home'), { recursive: true });
   tree.materialize(dir, [INSTALLER]);
@@ -650,9 +822,14 @@ async function inPool<T, R>(items: readonly T[], limit: number, run: (item: T) =
   return results;
 }
 
-/** `refs` defaults to the release tags; HEAD reads the current tree as an unreleased release. */
-export async function buildReleasedManagedValues(repoRoot: string, refs: readonly string[] = releaseTags(repoRoot)): Promise<ReleasedManagedValues> {
-  const releases = [...refs];
+/**
+ * `refs` defaults to the release tags reachable from HEAD, plus the prepared release commit reachable
+ * from HEAD (labeled with its `package.json` version) when preparing an untagged release; explicit `refs`
+ * read those exact refs.
+ */
+export async function buildReleasedManagedValues(repoRoot: string, refs?: readonly string[]): Promise<ReleasedManagedValues> {
+  const entries: ReleaseEntry[] = refs !== undefined ? refs.map((ref) => ({ ref, tag: ref })) : defaultReleaseEntries(repoRoot);
+  const releases = entries.map((entry) => entry.tag);
   const scratch = mkdtempSync(join(tmpdir(), 'released-managed-values-'));
   const packageScripts = new Map<string, Set<string>>();
   const referenceConfigs = new Map<string, Set<string>>();
@@ -664,7 +841,7 @@ export async function buildReleasedManagedValues(repoRoot: string, refs: readonl
   const legacy = new Map<string, Set<string>>();
   const hookRenderings = new Map<string, HookRendering>();
   try {
-    const trees = releases.map((tag) => new TagTree(repoRoot, tag));
+    const trees = entries.map((entry) => new TagTree(repoRoot, entry.ref, entry.tag));
     const bashWriters = trees.map(hasBashWriters);
     const bashRenders = await inPool(trees.map((tree, index) => [tree, bashWriters[index]!] as const), availableParallelism(), ([tree, writers]) => runBashRenderers(tree, writers, scratch));
     const installerHooks = await inPool(trees, availableParallelism(), (tree) => installerHookRenderings(tree, scratch));

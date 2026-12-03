@@ -35,7 +35,7 @@ export npm_config_userconfig="$NPM_SCRATCH/user-npmrc" npm_config_globalconfig="
 export npm_config_cache="$NPM_SCRATCH/cache" npm_config_logs_dir="$NPM_SCRATCH/logs"
 
 usage() {
-  echo "usage: $0 plan <version> | run <version> | notes <version> | guard <version> <sha> | wait <package> <version> | check published <version> | check tagged <version>" >&2
+  echo "usage: $0 plan <version> | run <version> | notes <version> [<sha>] | guard <version> <sha> | wait <package> <version> | check published <version> | check tagged <version> <sha>" >&2
   exit 2
 }
 
@@ -48,42 +48,110 @@ json_field() {
   bun -e 'const value = JSON.parse(await Bun.stdin.text()); console.log(process.argv[1].split(".").reduce((v, k) => v?.[k], value) ?? "")' "$1"
 }
 
-# The release commit is the first-parent commit on the remote main that set package.json to the version. The
-# local remote ref must equal the live remote: a stale ref would bind the steps to an old main.
-release_commit() {
-  local version="$1" live local_ref sha candidate file got
+changelog_section() {
+  local version="$1" sha="$2" with_heading="${3:-0}" normalize="${4:-0}"
+  git cat-file -e "$sha:docs/CHANGELOG.md" 2>/dev/null || return 0
+  # awk reads to the end: an early exit would end git show with SIGPIPE, which pipefail reports as a failure.
+  git show "$sha:docs/CHANGELOG.md" | awk -v heading="## [${version}]" -v with_heading="$with_heading" -v normalize="$normalize" '
+    {
+      if (normalize == 1) sub(/\r$/, "")
+      if (index($0, heading) == 1) {
+        found = 1
+        if (with_heading == 1) lines[++n] = $0
+        next
+      }
+      if (/^## \[/) found = 0
+      if (found) lines[++n] = $0
+    }
+    END {
+      if (normalize == 1) {
+        while (n > 0 && lines[n] == "") n--
+      }
+      for (i = 1; i <= n; i++) print lines[i]
+    }
+  '
+}
+
+has_release_notes() {
+  local version="$1" sha="$2"
+  [[ -n "$(changelog_section "$version" "$sha" 1 1)" ]]
+}
+
+manifest_version_at() {
+  local sha="$1" file="$2"
+  git cat-file -e "$sha:$file" 2>/dev/null || return 0
+  git show "$sha:$file" | json_field version
+}
+
+both_manifests_at_version() {
+  local version="$1" sha="$2"
+  [[ "$(manifest_version_at "$sha" package.json)" == "$version" \
+    && "$(manifest_version_at "$sha" "$CONSOLE_DIR/package.json")" == "$version" ]]
+}
+
+commit_changes_version_checklist() {
+  local version="$1" sha="$2" suffix="-repo-harness-${version}.md" path
+  if git rev-parse -q --verify "$sha^1" >/dev/null; then
+    while IFS= read -r path; do
+      [[ "$path" == deploy/release-checklists/*"$suffix" ]] && return 0
+    done < <(git diff --no-renames --name-only --diff-filter=AM "$sha^1" "$sha" -- deploy/release-checklists)
+  else
+    while IFS= read -r path; do
+      [[ "$path" == deploy/release-checklists/*"$suffix" ]] && return 0
+    done < <(git ls-tree -r --name-only "$sha" -- deploy/release-checklists)
+  fi
+  return 1
+}
+
+# A release commit either bumps at least one package manifest to the version, amends that
+# version's own ## [<version>] changelog section, or updates that version's own checklist file.
+commit_changes_release_surface() {
+  local version="$1" sha="$2" cur prev
+  git rev-parse -q --verify "$sha^1" >/dev/null || return 0
+  both_manifests_at_version "$version" "$sha^1" || return 0
+  cur="$(changelog_section "$version" "$sha" 1 1)"
+  if [[ -n "$cur" ]]; then
+    prev="$(changelog_section "$version" "$sha^1" 1 1)"
+    [[ "$cur" != "$prev" ]] && return 0
+  fi
+  commit_changes_version_checklist "$version" "$sha"
+}
+
+# The local remote ref must equal the live remote: a stale ref would bind checks to an old main.
+verify_remote_main_fresh() {
+  local live local_ref
   live="$(git ls-remote "$REMOTE" refs/heads/main | cut -f1)" || fail "git ls-remote $REMOTE refs/heads/main failed."
   local_ref="$(git rev-parse -q --verify "refs/remotes/$REMOTE/main" || true)"
   [[ -n "$live" ]] || fail "git ls-remote $REMOTE refs/heads/main returned no commit."
   [[ "$live" == "$local_ref" ]] || fail "$REMOTE/main is $local_ref, the remote is $live. Run git fetch $REMOTE first."
+}
+
+# The release commit is the newest first-parent commit on the remote main that touches the
+# version's manifests, ## [<version>] section, or -repo-harness-<version>.md checklist while
+# holding the version in both package manifests.
+release_commit() {
+  local version="$1" sha fallback_sha candidate
+  verify_remote_main_fresh
   sha=""
-  for candidate in $(git log "$REMOTE/main" --first-parent --format=%H -S"\"version\": \"${version}\"" -- package.json); do
-    if [[ "$(git show "$candidate:package.json" | json_field version)" == "$version" ]]; then
+  fallback_sha=""
+  for candidate in $(git log "$REMOTE/main" --first-parent --format=%H -- package.json "$CONSOLE_DIR/package.json" docs/CHANGELOG.md deploy/release-checklists); do
+    both_manifests_at_version "$version" "$candidate" || continue
+    commit_changes_release_surface "$version" "$candidate" || continue
+    if has_release_notes "$version" "$candidate"; then
       sha="$candidate"
       break
     fi
+    [[ -n "$fallback_sha" ]] || fallback_sha="$candidate"
   done
-  [[ -n "$sha" ]] || fail "no first-parent commit on $REMOTE/main sets package.json version ${version}."
-  # Both versions change in the release commit: a version already in its parent was bumped by another commit.
-  for file in package.json "$CONSOLE_DIR/package.json"; do
-    got="$(git show "$sha:$file" | json_field version)"
-    [[ "$got" == "$version" ]] || fail "$file at $sha has version $got, not ${version}."
-    git rev-parse -q --verify "$sha^1" >/dev/null || continue
-    got="$(git show "$sha^1:$file" | json_field version)"
-    [[ "$got" != "$version" ]] || fail "$file already has version ${version} at the parent of $sha; $sha is not the release commit."
-  done
+  sha="${sha:-$fallback_sha}"
+  [[ -n "$sha" ]] || fail "no first-parent commit on $REMOTE/main sets package.json and $CONSOLE_DIR/package.json to version ${version}."
   echo "$sha"
 }
 
 # The CHANGELOG section of the version at the release commit, without its heading.
 release_notes() {
   local version="$1" sha="$2" notes
-  # awk reads to the end: an early exit would end git show with SIGPIPE, which pipefail reports as a failure.
-  notes="$(git show "$sha:docs/CHANGELOG.md" | awk -v heading="## [${version}]" '
-    index($0, heading) == 1 { found = 1; next }
-    /^## \[/ { found = 0 }
-    found { print }
-  ')"
+  notes="$(changelog_section "$version" "$sha" 0 1)"
   [[ -n "${notes//[[:space:]]/}" ]] || fail "docs/CHANGELOG.md at $sha has no [${version}] section."
   printf '%s\n' "$notes"
 }
@@ -113,13 +181,25 @@ release_worktree() {
   echo "/tmp/repo-harness-wt-release-$1"
 }
 
+is_published_on_npm() {
+  local spec="$1" version="$2"
+  [[ "$(npm view "$spec" version --registry "$NPM_RELEASE_REGISTRY" 2>/dev/null || true)" == "$version" ]]
+}
+
 # Run right before each npm publish: the checkout must be the approved release commit, unchanged.
+# Before either package is on npm, refuse a saved <sha> that was superseded by a newer same-version amendment.
 guard() {
-  local version="$1" sha="$2" expected
+  local version="$1" sha="$2" expected console_name core_name latest_sha
   expected="$(cd "$(release_worktree "$version")" 2>/dev/null && pwd -P)" || fail "$(release_worktree "$version") does not exist."
   # The publish that follows runs in the caller's directory, so the guard checks that directory and this script's checkout.
   [[ "$CALLER_DIR" == "$expected" && "$(pwd -P)" == "$expected" ]] || fail "the checkout is $CALLER_DIR, not $expected."
   checkout_is_release "$version" "$sha"
+  { read -r console_name; read -r core_name; } < <(package_names "$sha")
+  if [[ "${RELEASE_CONSOLE_PUBLISHED:-}" != "$version" ]] && ! is_published_on_npm "${console_name}@${version}" "$version" && ! is_published_on_npm "${core_name}@${version}" "$version"; then
+    verify_remote_main_fresh
+    latest_sha="$(release_commit "$version")"
+    [[ "$latest_sha" == "$sha" ]] || fail "saved release commit $sha is superseded by $latest_sha on $REMOTE/main; regenerate the plan with: bash scripts/release-owner-steps.sh plan ${version}"
+  fi
   echo "[release-owner] OK: guard. $expected is the release commit $sha at ${version}."
 }
 
@@ -156,6 +236,11 @@ remote_tag_refs() {
   local version="$1" refs
   refs="$(git ls-remote --tags "$REMOTE" "refs/tags/v${version}" "refs/tags/v${version}^{}")" || fail "git ls-remote --tags $REMOTE failed."
   printf '%s' "$refs"
+}
+
+# An annotated tag has a peeled ^{} line, which names the commit; a lightweight tag names the commit itself.
+peeled_tag_commit() {
+  awk '/\^\{\}$/ { peeled = $1 } { direct = $1 } END { print peeled ? peeled : direct }' <<<"$1"
 }
 
 repository_slug() {
@@ -208,21 +293,19 @@ A step whose result shows it is done (npm shows the version, the tag is at ${sha
 1. git fetch ${REMOTE} && git worktree add --detach ${worktree} ${sha} && cd ${worktree} && bun install --frozen-lockfile && bun run check:release
    Done state: a package of ${version} is on npm. Step 1 passed on ${sha} before the first publish, so a continued run skips it and runs only: cd ${worktree}
    Not done: bun run check:release passes before the first publish. When ${worktree} exists at ${sha}, skip the worktree add.
-2. bash scripts/release-owner-steps.sh guard ${version} ${sha} && (cd ${CONSOLE_DIR} && npm publish --auth-type=web) && bash scripts/release-owner-steps.sh guard ${version} ${sha} && RELEASE_CONSOLE_PUBLISHED=${version} npm publish --auth-type=web
+2. bash scripts/release-owner-steps.sh guard ${version} ${sha} && (cd ${CONSOLE_DIR} && npm publish --auth-type=web) && RELEASE_CONSOLE_PUBLISHED=${version} bash scripts/release-owner-steps.sh guard ${version} ${sha} && RELEASE_CONSOLE_PUBLISHED=${version} npm publish --auth-type=web
    Consecutive publish: both packages run back-to-back within npm's 5-minute web-auth window (keep "Remember me for 5 minutes" checked if prompted) so one publish authorization covers both.
    Skip if ${console_name}@${version} and ${core_name}@${version} are already on npm. Resume if only ${console_name}@${version} is on npm after settle: bash scripts/release-owner-steps.sh guard ${version} ${sha} && npm publish --auth-type=web
 3. bash scripts/release-owner-steps.sh wait ${console_name} ${version} && bash scripts/release-owner-steps.sh wait ${core_name} ${version} && bash scripts/release-owner-steps.sh check published ${version}
 4. git tag -a v${version} ${sha} -m "${core_name} ${version}" && git push ${REMOTE} v${version}
-5. bash scripts/release-owner-steps.sh notes ${version} > ${worktree}.notes.md && gh release create v${version} --repo ${slug} --verify-tag --title "${core_name} ${version}" --notes-file ${worktree}.notes.md
-6. bash scripts/release-owner-steps.sh check tagged ${version}
-7. bun scripts/check-released-managed-values.ts --write
-   It reads the release tags and writes one file, assets/released-managed-values.v1.json; it pushes nothing. Put that file in one Low PR (like PR #3014) and merge it: until it lands, every other PR fails "released managed values".
+5. bash scripts/release-owner-steps.sh notes ${version} ${sha} > ${worktree}.notes.md && gh release create v${version} --repo ${slug} --verify-tag --title "${core_name} ${version}" --notes-file ${worktree}.notes.md
+6. bash scripts/release-owner-steps.sh check tagged ${version} ${sha}
 
-Post-release steps, a joint decision of the orchestrator and the advisor after step 6 passes. Step 7 is a release follow-up and needs no decision:
-8. bun add -g ${core_name}@${version} --no-cache && rh update --version ${version}
-9. The upgrade steps of the release notes:
+Post-release steps, a joint decision of the orchestrator and the advisor after step 6 passes:
+7. bun add -g ${core_name}@${version} --no-cache && rh update --version ${version}
+8. The upgrade steps of the release notes:
 ${upgrade:-   (the [${version}] section has no Upgrade part)}
-10. Each of the orchestrator and advisor seats writes its handoff. Close its old pane, then start it again:
+9. Each of the orchestrator and advisor seats writes its handoff. Close its old pane, then start it again:
    herdr-app do tab.new --name "\$(rh seats argv orchestrator --repository-id ${repository_id} --json | jq -r .tab)" --space <space> --folder <checkout> --argv "\$(rh seats argv orchestrator --repository-id ${repository_id})"
    herdr-app do pane.split --direction right --pane <orchestrator pane> --argv "\$(rh seats argv advisor --repository-id ${repository_id})"
 EOF
@@ -235,13 +318,22 @@ check_published() {
   echo "[release-owner] OK: step 3. Both packages read back at ${version}; create the tag next."
 }
 
+resolve_expected_release_commit() {
+  local version="$1" expected_sha="$2" sha
+  verify_remote_main_fresh
+  sha="$(git rev-parse -q --verify "${expected_sha}^{commit}" || true)"
+  [[ -n "$sha" ]] || fail "expected release commit ${expected_sha} does not exist."
+  git merge-base --is-ancestor "$sha" "refs/remotes/$REMOTE/main" 2>/dev/null || fail "$sha is not on $REMOTE/main."
+  both_manifests_at_version "$version" "$sha" || fail "package.json and $CONSOLE_DIR/package.json at $sha are not both version ${version}."
+  echo "$sha"
+}
+
 check_tagged() {
-  local version="$1" sha refs tag_commit slug release
-  sha="$(release_commit "$version")"
+  local version="$1" expected_sha="$2" sha refs tag_commit slug release
+  sha="$(resolve_expected_release_commit "$version" "$expected_sha")"
   refs="$(remote_tag_refs "$version")"
   [[ -n "$refs" ]] || fail "tag v${version} is not on $REMOTE."
-  # An annotated tag has a peeled ^{} line, which names the commit; a lightweight tag names the commit itself.
-  tag_commit="$(awk '/\^\{\}$/ { peeled = $1 } { direct = $1 } END { print peeled ? peeled : direct }' <<<"$refs")"
+  tag_commit="$(peeled_tag_commit "$refs")"
   [[ "$tag_commit" == "$sha" ]] || fail "tag v${version} is at $tag_commit, not at the release commit $sha."
   slug="$(repository_slug)"
   release="$(gh release view "v${version}" --repo "$slug" --json tagName,isDraft,isPrerelease)" || fail "GitHub Release v${version} is missing."
@@ -310,8 +402,8 @@ run_publish_console() {
 }
 
 write_release_notes() {
-  local version="$1" out="$2"
-  bash scripts/release-owner-steps.sh notes "$version" > "$out"
+  local version="$1" sha="$2" out="$3"
+  bash scripts/release-owner-steps.sh notes "$version" "$sha" > "$out"
 }
 
 run_release() {
@@ -341,7 +433,7 @@ run_release() {
 
   run_step "guard before ${console_name} publish" bash scripts/release-owner-steps.sh guard "$version" "$sha"
   run_step "publish ${console_name}@${version}" run_publish_console
-  run_step "guard before ${core_name} publish" bash scripts/release-owner-steps.sh guard "$version" "$sha"
+  run_step "guard before ${core_name} publish" env "RELEASE_CONSOLE_PUBLISHED=${version}" bash scripts/release-owner-steps.sh guard "$version" "$sha"
   run_step "publish ${core_name}@${version}" run_with_caller_npm_env env "RELEASE_CONSOLE_PUBLISHED=${version}" npm publish --auth-type=web
 
   run_step "wait ${console_name}@${version}" bash scripts/release-owner-steps.sh wait "$console_name" "$version"
@@ -352,29 +444,35 @@ run_release() {
   run_step "git push ${REMOTE} v${version}" git push "$REMOTE" "v${version}"
 
   notes_file="$NPM_SCRATCH/release-${version}.notes.md"
-  run_step "release notes ${version}" write_release_notes "$version" "$notes_file"
+  run_step "release notes ${version}" write_release_notes "$version" "$sha" "$notes_file"
   run_step "gh release create v${version}" gh release create "v${version}" --repo "$slug" --verify-tag --title "${core_name} ${version}" --notes-file "$notes_file"
 
-  run_step "check tagged ${version}" bash scripts/release-owner-steps.sh check tagged "$version"
+  run_step "check tagged ${version}" bash scripts/release-owner-steps.sh check tagged "$version" "$sha"
 
-  echo "[release-owner] OK: release ${core_name} ${version} at ${sha} is published, tagged, and verified. Next: run step 7 (bun scripts/check-released-managed-values.ts --write) and post-release steps 8-10."
+  echo "[release-owner] OK: release ${core_name} ${version} at ${sha} is published, tagged, and verified. Next: post-release steps 7-9."
 }
 
 case "${1:-}" in
   plan) [[ $# -eq 2 ]] || usage; plan "$2" ;;
   run) [[ $# -eq 2 ]] || usage; run_release "$2" ;;
   notes)
-    [[ $# -eq 2 ]] || usage
-    sha="$(release_commit "$2")"
+    [[ $# -eq 2 || ( $# -eq 3 && -n "$3" ) ]] || usage
+    if [[ $# -eq 3 ]]; then
+      sha="$(resolve_expected_release_commit "$2" "$3")"
+    else
+      sha="$(release_commit "$2")"
+    fi
     release_notes "$2" "$sha"
     ;;
   guard) [[ $# -eq 3 ]] || usage; guard "$2" "$3" ;;
   wait) [[ $# -eq 3 ]] || usage; wait_for_npm "$2" "$3" ;;
   check)
-    [[ $# -eq 3 ]] || usage
-    case "$2" in
-      published) check_published "$3" ;;
-      tagged) check_tagged "$3" ;;
+    case "${2:-}" in
+      published) [[ $# -eq 3 ]] || usage; check_published "$3" ;;
+      tagged)
+        [[ $# -eq 4 && -n "$4" ]] || usage
+        check_tagged "$3" "$4"
+        ;;
       *) usage ;;
     esac
     ;;
