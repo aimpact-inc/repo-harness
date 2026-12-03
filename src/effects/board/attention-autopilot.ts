@@ -118,10 +118,11 @@ export function checkAdvisorTimerSchedule(
   dueAtMs: number,
   lastSentAtMs: number | null,
   tickKind: 'early' | 'regular',
-): { readonly ready: true; readonly scheduleKey: string; readonly cadenceMs: number }
+): { readonly ready: true; readonly scheduleKey: string; readonly cadenceMs: number | null }
   | { readonly ready: false; readonly clearDeferred: boolean; readonly result: AdvisorTimerTickResultV1 } {
-  const cadenceMs = advisorTickCadenceMinutes(state) * 60_000;
-  const scheduleKey = `${tickKind}:${isAutopilotEnabled(state)}:${cadenceMs}:${state.last_advisor_tick_at ?? ''}:${lastSentAtMs ?? ''}`;
+  const cadenceMinutes = advisorTickCadenceMinutes(state);
+  const cadenceMs = cadenceMinutes === null ? null : cadenceMinutes * 60_000;
+  const scheduleKey = `${tickKind}:${isAutopilotEnabled(state)}:${cadenceMs ?? 'event'}:${state.last_advisor_tick_at ?? ''}:${lastSentAtMs ?? ''}`;
   if (deferred !== null && deferred.scheduleKey === scheduleKey && nowMs < deferred.retryAtMs) {
     return {
       ready: false,

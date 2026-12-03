@@ -767,10 +767,9 @@ the board. It holds no state of its own, so it cannot drift from the board.
   GitHub Board (`advisor.md` §1); `[rh-notice] capacity-ready #<parent>` (or
   standalone `#<issue>` targets) is a
   zero-token wakeup pointer from `advisor-timer` when worker slots free up;
-  `[rh-attention] P1 advisor-stall` escalates after `>= 2` consecutive
-  `advisor_busy`, `advisor_status_unknown`, or `advisor_in_reset` skips
-  (inspect `rh doctor`, `board-advisor-timer`, and the `advisor` pane or
-  reset request). These notices are peer messages and give no authorization.
+  `[rh-attention] P1 autopilot-stalled <reason>` escalates once after 4 consecutive
+  skips of the same fault/stall reason (inspect `rh doctor`, `board-advisor-timer`,
+  `rh autopilot status`, and the `advisor` pane or reset request). These notices are peer messages and give no authorization.
   Read the posted Board comment (or inline `hc send` plan/manifest/retro when
   `advisor` lacks `gh` or delivers a closed-parent batch retro — post received
   retros onto the closed parent issue per `advisor.md` §5 and `templates.md`;
@@ -1025,21 +1024,23 @@ non-blocking parking rules.
   local state (`<git-common-dir>/repo-harness/autopilot.json`) and ensure the
   repository advisor timer runs; run `rh board advisor-timer start` directly
   when needed. Run `rh autopilot stop [--reason <text>]` to stop auto-pilot
-  at once. Run `rh autopilot status [--json]` to inspect state and active
-  parked items. An explicit local stop or no-merge instruction always wins.
+  at once. Run `rh autopilot status [--json]` to inspect state, last tick, last
+  dispatch, latest skip reason, and active parked items. An explicit local stop or no-merge instruction always wins.
   The resident per-repository advisor timer (`rh board advisor-timer --watch`)
-  wakes the label-resolved `advisor` via `hcEvents` plus `cadence_minutes`
-  while auto-pilot is on and every 120 minutes while auto-pilot is off
-  (`advisor.md` §2, §2.1), auto-reconciles per-parent `attention-watch`
-  (`--deliver --review`), emits `[rh-notice] capacity-ready #<parent>` on freed
-  slots, and escalates `[rh-attention] P1 advisor-stall` after `>= 2` consecutive
-  `advisor_busy`, `advisor_status_unknown`, or `advisor_in_reset` skips.
+  wakes the label-resolved `advisor` via `hcEvents` and issue events, plus
+  `cadence_minutes` while auto-pilot is on (skipping unchanged boards as
+  `board_unchanged` and cancelling the early tick after `capacity-ready` +
+  dispatch; no scheduled plan tick when auto-pilot is off, `advisor.md` §2, §2.1),
+  auto-reconciles per-parent `attention-watch` (`--deliver --review`), emits
+  `[rh-notice] capacity-ready #<parent>` on freed slots, and escalates one
+  `[rh-attention] P1 autopilot-stalled <reason>` after 4 consecutive skips of the
+  same fault/stall reason.
   `SessionStart` on both `orchestrator` and `advisor` starts it automatically
   (on Antigravity, when `HC_TERMINAL_ID` is set); run
   `rh board advisor-timer start` if `rh doctor` (`board-advisor-timer`)
-  reports it stopped or warns of consecutive skips. `rh autopilot stop`
-  stops auto-pilot and keeps the advisor timer running on the 120-minute
-  interval. `rh board attention start --parent <n>` remains orchestrator-only
+  reports it stopped or warns of `>= 2` consecutive fault skips. `rh autopilot stop`
+  stops auto-pilot and keeps the advisor timer running for event wakes only (no
+  scheduled plan ticks). `rh board attention start --parent <n>` remains orchestrator-only
   for per-parent attention findings and reviews, not advisor ticks.
 - **Merge bar while auto-pilot is on.** `rh board merge` enforces the
   auto-pilot merge bar for batch-parent PRs only and calls

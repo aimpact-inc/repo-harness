@@ -23,6 +23,7 @@ import {
   issue,
   issueState,
   nodes,
+  nullableStr,
   obj,
   repositoryName,
   sha,
@@ -377,6 +378,27 @@ export interface BoardStandaloneCandidateDetailV1 {
   readonly timeline_truncated: boolean;
 }
 
+export interface BoardOpenPullRequestCheckFingerprintV1 {
+  readonly name: string;
+  readonly status: string;
+  readonly conclusion: string | null;
+}
+
+export interface BoardOpenPullRequestFingerprintV1 {
+  readonly number: number;
+  readonly head_sha: string;
+  readonly is_draft: boolean;
+  readonly checks: readonly BoardOpenPullRequestCheckFingerprintV1[];
+  readonly checks_truncated: boolean;
+}
+
+export interface BoardOpenPullRequestsFingerprintPageV1 {
+  readonly repository: string;
+  readonly has_next_page: boolean;
+  readonly end_cursor: string | null;
+  readonly pull_requests: readonly BoardOpenPullRequestFingerprintV1[];
+}
+
 function decodeOpenCrossReferencedPrBodies(
   timelineNode: unknown,
   label: string,
@@ -491,6 +513,74 @@ export function decodeStandaloneCandidateDetail(
     comments: comments(node.comments, `${label}.comments`),
     open_pr_bodies: timeline.open_pr_bodies,
     timeline_truncated: timeline.timeline_truncated,
+  });
+}
+
+/** Decode one lightweight GraphQL page of open pull requests (head SHA + check states) for the advisor-timer board fingerprint (#3828). */
+export function decodeOpenPullRequestsFingerprintPage(
+  data: unknown,
+  expectedRepository: string,
+): BoardOpenPullRequestsFingerprintPageV1 {
+  const repo = obj(obj(data, 'open pull requests data').repository, 'repository');
+  const repository = str(repo.nameWithOwner, 'repository.nameWithOwner');
+  if (repository.toLowerCase() !== expectedRepository.toLowerCase()) {
+    fail(`repository is ${repository}, expected ${expectedRepository}`);
+  }
+  const connection = obj(repo.pullRequests, 'repository.pullRequests');
+  const pageInfo = obj(connection.pageInfo, 'repository.pullRequests.pageInfo');
+  if (typeof pageInfo.hasNextPage !== 'boolean') fail('repository.pullRequests.pageInfo.hasNextPage is not a boolean');
+  let endCursor: string | null = null;
+  if (pageInfo.hasNextPage) {
+    if (typeof pageInfo.endCursor !== 'string' || pageInfo.endCursor === '') fail('repository.pullRequests.pageInfo.endCursor is not a cursor');
+    endCursor = pageInfo.endCursor;
+  }
+  const pullRequests: BoardOpenPullRequestFingerprintV1[] = nodes(connection, 'repository.pullRequests', null).map((entry, index) => {
+    const label = `repository.pullRequests[${index}]`;
+    const node = obj(entry, label);
+    const number = int(node.number, `${label}.number`);
+    const headSha = sha(node.headRefOid, `${label}.headRefOid`);
+    if (typeof node.isDraft !== 'boolean') fail(`${label}.isDraft is not a boolean`);
+    const commitNode = obj(obj(nodes(node.commits, `${label}.commits`, null)[0], `${label}.commits[0]`).commit, `${label} head commit`);
+    if (commitNode.oid !== headSha) fail(`${label} last commit is not the head`);
+    let checksTruncated = false;
+    let checks: BoardOpenPullRequestCheckFingerprintV1[] = [];
+    if (commitNode.statusCheckRollup !== null) {
+      const rollup = obj(commitNode.statusCheckRollup, `${label}.statusCheckRollup`);
+      const contexts = connectionNodes(rollup.contexts, `${label}.statusCheckRollup.contexts`, 'hasNextPage', true);
+      checksTruncated = contexts.truncated;
+      checks = contexts.items.map((rawContext, ctxIndex) => {
+        const at = `${label}.contexts[${ctxIndex}]`;
+        const ctx = obj(rawContext, at);
+        if (ctx.name !== undefined) {
+          return Object.freeze({
+            name: str(ctx.name, `${at}.name`),
+            status: str(ctx.status, `${at}.status`),
+            conclusion: nullableStr(ctx.conclusion, `${at}.conclusion`),
+          });
+        }
+        if (ctx.context !== undefined) {
+          return Object.freeze({
+            name: str(ctx.context, `${at}.context`),
+            status: str(ctx.state, `${at}.state`),
+            conclusion: null,
+          });
+        }
+        return fail(`${at} is neither a check run nor a commit status`);
+      });
+    }
+    return Object.freeze({
+      number,
+      head_sha: headSha,
+      is_draft: node.isDraft,
+      checks: Object.freeze(checks),
+      checks_truncated: checksTruncated,
+    });
+  });
+  return Object.freeze({
+    repository,
+    has_next_page: pageInfo.hasNextPage,
+    end_cursor: endCursor,
+    pull_requests: Object.freeze(pullRequests),
   });
 }
 

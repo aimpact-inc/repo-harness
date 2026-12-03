@@ -13,9 +13,11 @@ import { githubRemoteRepository } from '../../core/board/source';
 import {
   ADVISOR_TIMER_START_TIMEOUT_MS,
   AdvisorTimerError,
+  readAdvisorTimerLogLatestSkip,
   startAdvisorTimer,
+  type AdvisorTimerLatestSkipV1,
 } from '../../effects/board/advisor-timer';
-import { readAutopilotState, startAutopilot, stopAutopilot } from '../../effects/board/autopilot-store';
+import { readAutopilotState, readLastBoardDispatchAt, startAutopilot, stopAutopilot } from '../../effects/board/autopilot-store';
 import { BoardCollectError, readLocalRepositoryId } from '../../effects/board/collect';
 import { readParkedItems } from '../../effects/board/post';
 import { advisorTimerHostPorts } from '../../effects/terminal/herdr-core';
@@ -25,8 +27,24 @@ const CLI_ENTRY = fileURLToPath(new URL('../index.ts', import.meta.url));
 export interface AutopilotCommandPorts {
   readonly cwd?: () => string;
   readonly now?: () => Date;
+  readonly env?: NodeJS.ProcessEnv;
   readonly readParked?: (repoRoot: string) => readonly AutopilotParkedItemV1[];
+  readonly readLastDispatchAt?: (repoRoot: string) => string | null;
+  readonly readLatestSkip?: (repoRoot: string) => AdvisorTimerLatestSkipV1 | null;
+  readonly readRepositoryId?: (repoRoot: string) => number | null;
   readonly ensureAdvisorTimer?: (repoRoot: string) => { readonly address: string; readonly started: boolean } | null;
+}
+
+function defaultReadRepositoryId(repoRoot: string): number | null {
+  try {
+    return readLocalRepositoryId(
+      { repo_root: repoRoot, timeout_ms: ADVISOR_TIMER_START_TIMEOUT_MS },
+      url => githubRemoteRepository(url) !== null,
+    );
+  } catch (error) {
+    if (error instanceof BoardCollectError) return null;
+    throw error;
+  }
 }
 
 function defaultEnsureAdvisorTimer(repoRoot: string): { readonly address: string; readonly started: boolean } | null {
@@ -53,7 +71,14 @@ function handleAutopilotError(error: unknown): void {
 export function buildAutopilotCommand(ports: AutopilotCommandPorts = {}): Command {
   const cwd = ports.cwd ?? (() => process.cwd());
   const now = ports.now ?? (() => new Date());
+  const env = ports.env ?? process.env;
   const readParked = ports.readParked ?? (repo_root => readParkedItems({ repo_root }));
+  const readLastDispatchAt = ports.readLastDispatchAt ?? (repo_root => readLastBoardDispatchAt(repo_root));
+  const readRepositoryId = ports.readRepositoryId ?? defaultReadRepositoryId;
+  const readLatestSkip = ports.readLatestSkip ?? ((repoRoot: string) => {
+    const repositoryId = readRepositoryId(repoRoot);
+    return repositoryId === null ? null : readAdvisorTimerLogLatestSkip(repositoryId, env);
+  });
   const ensureAdvisorTimer = ports.ensureAdvisorTimer ?? defaultEnsureAdvisorTimer;
   const parkedStatus = (repoRoot: string) => {
     try {
@@ -114,13 +139,21 @@ export function buildAutopilotCommand(ports: AutopilotCommandPorts = {}): Comman
     });
 
   autopilot.command('status')
-    .description('Show local auto-pilot state, activation time, last tick and parked items')
+    .description('Show local auto-pilot state, activation time, last tick, last dispatch, latest skip and parked items')
     .option('--json', 'Output JSON instead of human-readable text')
     .action((options: { json?: boolean }) => {
       try {
         const repoRoot = cwd();
         const read = readAutopilotState(repoRoot);
-        const doc = buildAutopilotStatusDocument({ ...read, ...parkedStatus(repoRoot) });
+        const last_dispatch_at = readLastDispatchAt(repoRoot);
+        const latestSkip = readLatestSkip(repoRoot);
+        const doc = buildAutopilotStatusDocument({
+          ...read,
+          ...parkedStatus(repoRoot),
+          last_dispatch_at,
+          latest_skip_reason: latestSkip?.reason ?? null,
+          latest_skip_at: latestSkip?.at ?? null,
+        });
         process.stdout.write(options.json === true ? `${JSON.stringify(doc)}\n` : `${formatAutopilotStatusText(doc)}\n`);
       } catch (error) {
         handleAutopilotError(error);

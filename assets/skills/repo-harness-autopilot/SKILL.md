@@ -45,9 +45,8 @@ Run commands from the target repository checkout:
      repository advisor timer (`hcEvents` + periodic cadence) runs and
      reconciles per-parent `attention-watch` (`rh board attention`).
    - Use `rh doctor --json` (`board-advisor-timer`) and `rh board seats --json`
-     to check for a live advisor timer (warns on `>= 2` consecutive
-     `advisor_in_reset`, `advisor_busy`, or `advisor_status_unknown` skips) and
-     `advisor` seat of this repository.
+     to check for a live advisor timer (warns on `>= 2` consecutive fault/stall
+     skips in the timer log) and `advisor` seat of this repository.
    - Report the updated state, cadence, advisor timer status, and `advisor`
      seat status. If no live advisor timer or `advisor` seat is running, state
      that `[rh-autopilot]` ticks require the repository advisor timer
@@ -57,17 +56,17 @@ Run commands from the target repository checkout:
 3. **Disable (`off` / `stop`, optional `--reason <text>`)**
    - Run `rh autopilot stop [--reason <text>] --json` immediately. An explicit
      local stop always wins. Stopping auto-pilot leaves the advisor timer
-     running on its 120-minute interval.
+     running for event wakes only (no scheduled plan ticks).
    - Report the updated OFF state and timestamp.
 
 4. **Inspect (`status`)**
    - Always inspect only; never change auto-pilot state or start processes.
    - Run `rh autopilot status` (or `--json`), then check `rh doctor --json`
      (`board-advisor-timer`) and `rh board seats --json` for the `advisor` seat.
-   - Report ON/OFF state, activation time, cadence, last advisor tick,
-     advisor timer and `advisor` readiness, and every `Parked (Needs Owner)`
-     item (strictly `high_security_uncertain` for I1/I2 and
-     `deployment_request` for production release/deployment).
+   - Report ON/OFF state, activation time, cadence, last advisor tick, last
+     dispatch time, latest skip reason, advisor timer and `advisor` readiness,
+     and every `Parked (Needs Owner)` item (strictly `high_security_uncertain`
+     for I1/I2 and `deployment_request` for production release/deployment).
 
 ## Boundaries
 

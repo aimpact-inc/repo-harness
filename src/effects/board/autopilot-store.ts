@@ -17,6 +17,10 @@ import { resolveGitCommonDirectory } from '../git/common-directory';
 import { withExclusiveDirectoryLock } from '../locking/exclusive-directory-lock';
 import { isSeatResetActive } from './seat-reset-store';
 
+export const BOARD_LAST_DISPATCH_RELATIVE_PATH = 'repo-harness/last-dispatch.json' as const;
+const LAST_DISPATCH_PROTOCOL = 1 as const;
+const ISO_UTC_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/u;
+
 export interface AutopilotStateReadV1 {
   readonly path: string;
   readonly exists: boolean;
@@ -170,4 +174,64 @@ export function recordAutopilotAdvisorTick(input: {
 /** True when the repository's advisor seat has an active bounded handoff/reset request (#3794). */
 export function isAdvisorSeatInReset(repositoryId: number, nowMs: number = Date.now()): boolean {
   return isSeatResetActive({ seat: 'advisor' as const, repository: String(repositoryId) }, nowMs);
+}
+
+/** Local per-repository path: `<git-common-dir>/repo-harness/last-dispatch.json` (shared across worktrees, never committed). */
+export function boardLastDispatchPath(repoRoot: string): string {
+  return join(resolveCommonDir(repoRoot), BOARD_LAST_DISPATCH_RELATIVE_PATH);
+}
+
+/** Atomically record the newest `rh board dispatch` timestamp for `rh autopilot status` (#3829) and early-tick cancellation (#3828). */
+export function recordBoardDispatch(input: { readonly repo_root: string; readonly now?: Date }): string {
+  const now = input.now ?? new Date();
+  if (!(now instanceof Date) || !Number.isFinite(now.getTime())) {
+    throw new AutopilotError('autopilot_invalid_option', 'dispatch timestamp must be a valid Date');
+  }
+  const iso = now.toISOString();
+  const target = boardLastDispatchPath(input.repo_root);
+  assertSafeLocalPath(target);
+  mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+  const temporary = `${target}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`;
+  publishFileByRename(target, Buffer.from(`${JSON.stringify({ protocol: LAST_DISPATCH_PROTOCOL, last_dispatch_at: iso }, null, 2)}\n`, 'utf8'), temporary);
+  return iso;
+}
+
+/** Read the newest recorded dispatch ISO timestamp for `repoRoot`, or null when none has been recorded yet. */
+export function readLastBoardDispatchAt(repoRoot: string): string | null {
+  const target = boardLastDispatchPath(repoRoot);
+  assertSafeLocalPath(target);
+  let raw: string;
+  try {
+    raw = readFileSync(target, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw new AutopilotError(
+      'autopilot_store_failed',
+      `failed to read last dispatch timestamp at ${target}: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new AutopilotError('autopilot_invalid_state', `last dispatch state at ${target} is not valid JSON`);
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new AutopilotError('autopilot_invalid_state', `last dispatch state at ${target} must be a JSON object`);
+  }
+  const record = parsed as Record<string, unknown>;
+  const keys = Object.keys(record).sort().join(',');
+  if (record.protocol !== LAST_DISPATCH_PROTOCOL || keys !== 'last_dispatch_at,protocol') {
+    throw new AutopilotError('autopilot_invalid_state', `last dispatch state at ${target} has invalid schema`);
+  }
+  if (typeof record.last_dispatch_at !== 'string' || !ISO_UTC_INSTANT.test(record.last_dispatch_at) || !Number.isFinite(Date.parse(record.last_dispatch_at))) {
+    throw new AutopilotError('autopilot_invalid_state', `last dispatch state at ${target} has invalid last_dispatch_at`);
+  }
+  return record.last_dispatch_at;
+}
+
+/** Read the newest recorded dispatch timestamp when `repoRoot` is inside a git repository; returns null outside a git repo. */
+export function readLastBoardDispatchAtIfGitRepo(repoRoot: string): string | null {
+  if (!hasGitDiscoveryMetadata(repoRoot)) return null;
+  return readLastBoardDispatchAt(repoRoot);
 }

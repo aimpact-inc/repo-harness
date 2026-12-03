@@ -18,8 +18,6 @@ export const AUTOPILOT_LOCAL_AUTHORITY = 'owner_local' as const;
 export const AUTOPILOT_MERGE_POLICY = 'ci_plus_dual_signoff' as const;
 
 export const DEFAULT_AUTOPILOT_CADENCE_MINUTES = 60;
-/** Advisor timer interval when auto-pilot is off (`advisor.md` §2). */
-export const DEFAULT_ADVISOR_OFF_CADENCE_MINUTES = 120;
 /** A capacity drop can advance a tick only this long after the last send. */
 export const ADVISOR_EARLY_TICK_INTERVAL_MS = 15 * 60_000;
 export const MIN_AUTOPILOT_CADENCE_MINUTES = 1;
@@ -108,6 +106,9 @@ export interface AutopilotStatusDocumentV1 {
   readonly stopped_at: string | null;
   readonly stop_reason: string | null;
   readonly last_advisor_tick_at: string | null;
+  readonly last_dispatch_at: string | null;
+  readonly latest_skip_reason: string | null;
+  readonly latest_skip_at: string | null;
   readonly parked: readonly AutopilotParkedItemV1[];
   readonly parked_unavailable?: string;
 }
@@ -128,6 +129,8 @@ export type AutopilotQuotaAuthorityV1 =
 
 export type AutopilotTickSkipReason =
   | 'not_due'
+  | 'autopilot_off'
+  | 'board_unchanged'
   | 'board_unavailable'
   | 'quota_unavailable'
   | 'quota_unknown'
@@ -137,14 +140,15 @@ export type AutopilotTickSkipReason =
   | 'advisor_seat_ambiguous'
   | 'advisor_busy'
   | 'advisor_status_unknown'
-  | 'advisor_in_reset';
+  | 'advisor_in_reset'
+  | 'timer_lock_busy';
 
 export type AutopilotTickPlanV1 =
   | {
     readonly action: 'send';
     readonly terminal: string;
     readonly text: string;
-    readonly next_due_ms: number;
+    readonly next_due_ms: number | null;
   }
   | {
     readonly action: 'skip';
@@ -284,9 +288,9 @@ export function recordAdvisorTickState(current: AutopilotStateV1, now: Date): Au
   });
 }
 
-/** Active advisor timer cadence: `cadence_minutes` when auto-pilot is on, 120 minutes when off. */
-export function advisorTickCadenceMinutes(state: AutopilotStateV1): number {
-  return isAutopilotEnabled(state) ? state.cadence_minutes : DEFAULT_ADVISOR_OFF_CADENCE_MINUTES;
+/** Active scheduled advisor timer cadence: `cadence_minutes` when auto-pilot is on, null (no scheduled plan tick) when off (#3828). */
+export function advisorTickCadenceMinutes(state: AutopilotStateV1): number | null {
+  return isAutopilotEnabled(state) ? state.cadence_minutes : null;
 }
 
 /** Epoch-ms timestamp of the newest stamped or confirmed advisor tick, or null when none has been recorded/sent yet. */
@@ -296,15 +300,20 @@ export function lastAdvisorTickAtMs(state: AutopilotStateV1, lastSentAtMs: numbe
   return lastSentAtMs === null ? stampedMs : Math.max(stampedMs, lastSentAtMs);
 }
 
-/** Next epoch-ms instant when the advisor tick becomes due (0 when no tick has been stamped or sent yet). */
+/** Next epoch-ms instant when the scheduled advisor tick becomes due (0 when enabled with no prior tick, null when auto-pilot is off). */
 export function nextAdvisorTickAtMs(
   state: AutopilotStateV1,
   lastSentAtMs: number | null = null,
-  intervalMs = advisorTickCadenceMinutes(state) * 60_000,
-): number {
+  intervalMs?: number,
+): number | null {
+  const resolvedIntervalMs = intervalMs ?? (() => {
+    const cadence = advisorTickCadenceMinutes(state);
+    return cadence === null ? null : cadence * 60_000;
+  })();
+  if (resolvedIntervalMs === null) return null;
   const lastMs = lastAdvisorTickAtMs(state, lastSentAtMs);
   if (lastMs === null) return 0;
-  return lastMs + intervalMs;
+  return lastMs + resolvedIntervalMs;
 }
 
 export interface BoardWorkerCapacityV1 {
@@ -350,7 +359,7 @@ export function formatAdvisorTimerTickMessage(input: {
   const cadence = advisorTickCadenceMinutes(input.state);
   const header = enabled
     ? `[rh-autopilot] tick repository=${input.repository} (${input.repository_id}) parents=${openParents}${deltaPart} cadence=${cadence}m target_workers=${input.state.target_parallel_workers} target_ci=${input.state.target_parallel_ci}: `
-    : `[rh-advisor-timer] tick repository=${input.repository} (${input.repository_id}) parents=${openParents}${deltaPart} cadence=${cadence}m: `;
+    : `[rh-advisor-timer] tick repository=${input.repository} (${input.repository_id}) parents=${openParents}${deltaPart} mode=event: `;
   const body = `Read open issues (batch parents and standalone open issues, including any new/changed issues above), open PRs, CI/review state, \`rh quota\`, read-only archctx refactor recommendations, and parked items. `
     + `Prepare a dispatch plan (status-only plans are forbidden whenever any dispatchable work exists; the plan must carry an explicit dispatch order) with four parts: `
     + `(1) Ready to dispatch: explicit dispatch order with issue/unit, seat from the route line, tier, file scope and conflict check, and batch or standalone intake status (route non-I1/I2/deployment open standalone issues into workshop intake + #3823 bundling in this same tick via orch-adv dual sign-off so the orchestrator signs off decision + triage-apply and dispatches in the same turn, never pause them for owner sign-off); `
@@ -401,10 +410,22 @@ export function planAdvisorTimerTick(input: {
   readonly advisor_in_reset: boolean;
   readonly advisor_quota_resets_at?: string | null;
   readonly due_at_ms?: number;
+  readonly event_wake?: boolean;
 }): AutopilotTickPlanV1 {
-  const cadenceMs = advisorTickCadenceMinutes(input.state) * 60_000;
+  const cadenceMinutes = advisorTickCadenceMinutes(input.state);
+  if (cadenceMinutes === null && input.event_wake !== true) {
+    return {
+      action: 'skip',
+      reason: 'autopilot_off',
+      terminal: null,
+      detail: 'auto-pilot is off; scheduled plan ticks are disabled',
+      next_due_ms: null,
+    };
+  }
+  const cadenceMs = cadenceMinutes === null ? null : cadenceMinutes * 60_000;
+  const dueAtMs = input.due_at_ms ?? nextAdvisorTickAtMs(input.state) ?? 0;
   const skipped = checkAutopilotTickDue(
-    input.due_at_ms ?? nextAdvisorTickAtMs(input.state),
+    dueAtMs,
     input.now,
     input.parents,
     input.quota,
@@ -415,7 +436,7 @@ export function planAdvisorTimerTick(input: {
   if (input.parents.status !== 'observed') {
     return { action: 'skip', reason: 'board_unavailable', terminal: null, detail: input.parents.reason, next_due_ms: null };
   }
-  const deferMs = Math.min(AUTOPILOT_BUSY_RETRY_MS, cadenceMs);
+  const deferMs = cadenceMs === null ? AUTOPILOT_BUSY_RETRY_MS : Math.min(AUTOPILOT_BUSY_RETRY_MS, cadenceMs);
   return planAdvisorSeatDelivery({
     state: input.state,
     repository_id: input.repository_id,
@@ -435,6 +456,9 @@ export function buildAutopilotStatusDocument(input: {
   readonly path: string;
   readonly exists: boolean;
   readonly state: AutopilotStateV1;
+  readonly last_dispatch_at?: string | null;
+  readonly latest_skip_reason?: string | null;
+  readonly latest_skip_at?: string | null;
   readonly parked?: readonly AutopilotParkedItemV1[];
   readonly parked_unavailable?: string;
 }): AutopilotStatusDocumentV1 {
@@ -443,17 +467,27 @@ export function buildAutopilotStatusDocument(input: {
     kind: AUTOPILOT_STATUS_KIND,
     state_path: input.path,
     state_exists: input.exists,
+    last_dispatch_at: input.last_dispatch_at ?? null,
+    latest_skip_reason: input.latest_skip_reason ?? null,
+    latest_skip_at: input.latest_skip_at ?? null,
     parked: Object.freeze([...(input.parked ?? [])]),
     ...(input.parked_unavailable === undefined ? {} : { parked_unavailable: input.parked_unavailable }),
   });
 }
 
 export function formatAutopilotStatusText(doc: AutopilotStatusDocumentV1): string {
+  const latestSkip = doc.latest_skip_reason === null
+    ? 'none'
+    : doc.latest_skip_at === null
+      ? doc.latest_skip_reason
+      : `${doc.latest_skip_reason} (${doc.latest_skip_at})`;
   return [
     `Auto-pilot: ${doc.enabled ? `ON (${doc.activated_by})` : 'OFF'}`,
     `Activated at: ${doc.activated_at ?? 'never'}`,
     ...(doc.stopped_at === null ? [] : [`Stopped at: ${doc.stopped_at}${doc.stop_reason === null ? '' : ` (${doc.stop_reason})`}`]),
     `Last advisor tick: ${doc.last_advisor_tick_at ?? 'none'}`,
+    `Last dispatch: ${doc.last_dispatch_at ?? 'none'}`,
+    `Latest skip: ${latestSkip}`,
     `Cadence: ${doc.cadence_minutes}m | Merge policy: ${doc.merge_policy} | Low skip: ${doc.low_tier_skip ? 'on' : 'off'} | Council default max: ${doc.council_max_members_default}`,
     `Targets: workers=${doc.target_parallel_workers} ci=${doc.target_parallel_ci}`,
     `State file: ${doc.state_path}`,

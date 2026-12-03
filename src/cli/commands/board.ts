@@ -517,7 +517,7 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
       }
     });
   const advisorTimer = board.command('advisor-timer')
-    .description('Resident per-repository timer that asks the live advisor for a dispatch plan (cadence_minutes when auto-pilot is on, 120 minutes when off)')
+    .description('Resident per-repository timer that asks the live advisor for a dispatch plan (cadence_minutes when auto-pilot is on, event wakes only when off)')
     .option('--watch', 'Stay resident inside the hc terminal that `advisor-timer start` opens')
     .action(async (options: { watch?: boolean }) => {
       if (options.watch === true) return watchAdvisorTimer(host, advisorTimerHost);

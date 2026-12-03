@@ -1509,6 +1509,28 @@ describe('board-advisor-timer consecutive skip detection', () => {
       detail: expect.stringContaining('Latest 2 consecutive cycles skipped (advisor_status_unknown, advisor_in_reset)'),
     });
 
+    // Quiet idle skips (board_unchanged) break earlier fault streaks and never warn on their own (#3828, #3829).
+    writeEntries(env, [
+      { outcome: 'skipped', reason: 'board_unchanged' },
+      { outcome: 'skipped', reason: 'board_unchanged' },
+    ]);
+    expect(checkAdvisorTimerLogStall(REPO_ID, env)).toBeNull();
+    expect(decorateAdvisorTimerDoctorCheck(liveOk, env).status).toBe('ok');
+
+    // Non-advisor fault skip reasons (quota_unknown, timer_lock_busy, board_unavailable, etc.) also trigger >= 2 warn (#3829).
+    writeEntries(env, [
+      { outcome: 'skipped', reason: 'quota_unknown' },
+      { outcome: 'skipped', reason: 'timer_lock_busy' },
+    ]);
+    expect(checkAdvisorTimerLogStall(REPO_ID, env)).toMatchObject({
+      consecutiveSkips: 2,
+      reasons: ['quota_unknown', 'timer_lock_busy'],
+    });
+    expect(decorateAdvisorTimerDoctorCheck(liveOk, env)).toMatchObject({
+      status: 'warn',
+      detail: expect.stringContaining('Latest 2 consecutive cycles skipped (quota_unknown, timer_lock_busy)'),
+    });
+
     // Already non-ok timer results stay unchanged even if trailing skips exist.
     const alreadyStopped = { id: 'board-advisor-timer', describe: 'Board advisor timer', status: 'warn' as const, detail: 'The advisor timer is not live (advisor_timer_stopped).' };
     expect(decorateAdvisorTimerDoctorCheck(alreadyStopped, env)).toEqual(alreadyStopped);

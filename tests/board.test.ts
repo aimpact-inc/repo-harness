@@ -9,7 +9,7 @@ import { REVIEW_COLLECT_TICK_MS, WATCHER_COLLECT_BACKOFF_MS, attentionLogPath, a
 import { sleepUntilHcEventOrDeadline } from '../src/effects/board/attention-window';
 import { childPidsDigest } from '../src/effects/board/collect-seat-observations';
 import { recordSeatSession } from '../src/effects/board/seat-reset-store';
-import { ADVISOR_TIMER_START_COMMAND, advisorTimerDoctorCheck } from '../src/effects/board/advisor-timer';
+import { ADVISOR_TIMER_START_COMMAND, advisorTimerDoctorCheck, advisorTimerLogPath, appendAdvisorTimerLog } from '../src/effects/board/advisor-timer';
 import { busyRepositoryWorkerCount, isBusyWorkerStatus, parentWorkerCounts } from '../src/core/board/desk';
 import { BOARD_PROTOCOL, decodeBoard, seatTerminal, type BoardHostPortsV1, type BoardItemV1, type BoardPullRequestV1, type BoardSeatTerminalReadV1, type BoardTerminalV1, type BoardV1 } from '../src/core/board/board';
 import { BOARD_REAP_KIND, evaluateReapSeat, formatBoardReapText, type BoardReapSeatInputV1 } from '../src/core/board/reap';
@@ -4352,14 +4352,40 @@ test('board-advisor-timer doctor check asks hc first, avoids GitHub calls when i
   });
   expect(repoIdCalls).toBe(0);
 
-  // 4. Live timer for this repository -> ok.
-  expect(advisorTimerDoctorCheck(makeHost(
-    { status: 'observed', timers: [{ address: 't22', state: 'live', repository: '1186405141' }] },
-    { status: 'observed', repositories: ['1186405141'] },
-  ), countedRepoId(1186405141))).toMatchObject({
-    id: 'board-advisor-timer', status: 'ok', detail: expect.stringContaining('1186405141'),
-  });
-  expect(repoIdCalls).toBe(1);
+  // 4. Live timer for this repository -> ok when < 2 consecutive fault skips, warn when >= 2 consecutive fault skips (#3829).
+  const timerHome = tmpWorkspace('rh-board-doctor-timer-');
+  try {
+    const timerEnv = { ...process.env, REPO_HARNESS_HOME: timerHome };
+    const liveHost = makeHost(
+      { status: 'observed', timers: [{ address: 't22', state: 'live', repository: '1186405141' }] },
+      { status: 'observed', repositories: ['1186405141'] },
+    );
+    expect(advisorTimerDoctorCheck(liveHost, countedRepoId(1186405141), timerEnv)).toMatchObject({
+      id: 'board-advisor-timer', status: 'ok', detail: expect.stringContaining('1186405141'),
+    });
+    expect(repoIdCalls).toBe(1);
+
+    const logPath = advisorTimerLogPath(1186405141, timerEnv);
+    appendAdvisorTimerLog(logPath, { at: '2026-12-03T10:00:00.000Z', repository_id: 1186405141, outcome: 'skipped', terminal: null, reason: 'board_unchanged', detail: 'unchanged' });
+    appendAdvisorTimerLog(logPath, { at: '2026-12-03T11:00:00.000Z', repository_id: 1186405141, outcome: 'skipped', terminal: null, reason: 'board_unchanged', detail: 'unchanged' });
+    expect(advisorTimerDoctorCheck(liveHost, () => 1186405141, timerEnv)).toMatchObject({
+      id: 'board-advisor-timer', status: 'ok',
+    });
+
+    appendAdvisorTimerLog(logPath, { at: '2026-12-03T12:00:00.000Z', repository_id: 1186405141, outcome: 'skipped', terminal: null, reason: 'quota_unknown', detail: 'quota unknown' });
+    expect(advisorTimerDoctorCheck(liveHost, () => 1186405141, timerEnv)).toMatchObject({
+      id: 'board-advisor-timer', status: 'ok',
+    });
+
+    appendAdvisorTimerLog(logPath, { at: '2026-12-03T12:15:00.000Z', repository_id: 1186405141, outcome: 'skipped', terminal: null, reason: 'board_unavailable', detail: 'HTTP 503' });
+    expect(advisorTimerDoctorCheck(liveHost, () => 1186405141, timerEnv)).toMatchObject({
+      id: 'board-advisor-timer',
+      status: 'warn',
+      detail: expect.stringContaining('Latest 2 consecutive cycles skipped (quota_unknown, board_unavailable)'),
+    });
+  } finally {
+    rmSync(timerHome, { recursive: true, force: true });
+  }
 
   // 5. Live orchestrator for this repository and no live timer (only finished or another repo's timer) -> warn with start command.
   expect(advisorTimerDoctorCheck(makeHost(

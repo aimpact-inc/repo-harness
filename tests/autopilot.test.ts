@@ -17,17 +17,19 @@ import {
   AUTOPILOT_PROTOCOL,
   AUTOPILOT_STATUS_KIND,
   AutopilotError,
-  DEFAULT_ADVISOR_OFF_CADENCE_MINUTES,
+  advisorTickCadenceMinutes,
   decodeAutopilotState,
   defaultAutopilotState,
   formatAdvisorTimerTickMessage,
   isAutopilotEnabled,
 } from '../src/core/board/autopilot';
 import {
+  AUTOPILOT_STALL_THRESHOLD,
   classifyAdvisorPlanPriority,
   classifyBotIssueEvent,
   classifyStandaloneCandidateMetadata,
   classifyStandaloneCandidateStructural,
+  computeBoardFingerprint,
   diffOpenIssuesSinceTick,
   extractTriageManifestPaths,
   formatCapacityReadyNotice,
@@ -67,8 +69,10 @@ import {
   advisorTimerLogPath,
   advisorTimerTerminalRepository,
   advisorTimerTicker,
+  appendAdvisorTimerLog,
   createAdvisorTimerEventSpoolSubscriber,
   ingestAdvisorTimerBotEvent,
+  readBoardFingerprintSnapshot,
   runAdvisorTimerCycle,
   scanReadyStandaloneIssues,
   scanStandaloneIntakeCandidates,
@@ -98,7 +102,9 @@ import {
   isAdvisorSeatInReset,
   readAutopilotState,
   readAutopilotStateAtPath,
+  readLastBoardDispatchAt,
   recordAutopilotAdvisorTick,
+  recordBoardDispatch,
   startAutopilot,
   stopAutopilot,
 } from '../src/effects/board/autopilot-store';
@@ -503,7 +509,7 @@ test('advisor timer rechecks quota and seat settings at the regular deadline aft
   expect(readAutopilotState(repo).state.last_advisor_tick_at).toBe(new Date(clock).toISOString());
 });
 
-test('advisor timer runs with auto-pilot off (120m, no parent) and on (cadence_minutes), resolves advisor dynamically, skips busy/resetting/absent/ambiguous advisor, and keeps running after stop (#3762)', async () => {
+test('advisor timer skips scheduled ticks with auto-pilot off (keeps event wakes), runs cadence_minutes when on, resolves advisor dynamically, skips busy/resetting/absent/ambiguous advisor, and stays event-only after stop (#3762, #3828)', async () => {
   const repo = createTempGitRepo();
   const home = tmpWorkspace('rh-autopilot-home-');
   cleanupPaths.push(home);
@@ -541,13 +547,20 @@ test('advisor timer runs with auto-pilot off (120m, no parent) and on (cadence_m
     sleep: async () => {},
   });
 
-  // 1. Auto-pilot OFF, no autopilot.json, 0 open parents, one idle advisor: due at once, sends 1 OFF message, writes stamp, stays OFF.
-  expect(DEFAULT_ADVISOR_OFF_CADENCE_MINUTES).toBe(120);
-  await runCycle();
+  // 1. Auto-pilot OFF, no autopilot.json, no events: no scheduled plan tick runs (even past 120m), no hc query, no log spam.
+  expect(advisorTickCadenceMinutes(readAutopilotState(repo).state)).toBeNull();
+  expect(await runCycle()).toMatchObject({ outcome: 'skipped', reason: 'autopilot_off' });
+  expect(sent).toHaveLength(0);
+  expect(queriedRepos).toEqual([]);
+  expect(existsSync(logPath)).toBe(false);
+
+  // An event wake while OFF delivers one [rh-advisor-timer] tick, writes stamp, and keeps enabled: false.
+  expect(await tick(new Date(clock), 'issue_changed')).toMatchObject({ outcome: 'sent', terminal: 't10' });
   expect(sent).toHaveLength(1);
   expect(sent[0]!.terminal).toBe('t10');
   expect(sent[0]!.text).toContain('[rh-advisor-timer]');
   expect(sent[0]!.text).toContain('parents=none');
+  expect(sent[0]!.text).toContain('mode=event');
   expect(sent[0]!.text).toContain('Ready to dispatch');
   expect(sent[0]!.text).toContain('orch-adv dual sign-off');
   expect(sent[0]!.text).not.toContain('owner approval needed');
@@ -567,7 +580,7 @@ test('advisor timer runs with auto-pilot off (120m, no parent) and on (cadence_m
     last_advisor_tick_at: '2026-11-27T10:00:00.000Z',
   });
 
-  // rh autopilot status works after the first OFF tick and still reports OFF.
+  // rh autopilot status works after the OFF event tick and still reports OFF.
   const statusAfterOffTick = await runAutopilotCli(['autopilot', 'status', '--json'], {
     cwd: () => repo, now: () => new Date(clock), readParked: () => [],
   });
@@ -577,12 +590,15 @@ test('advisor timer runs with auto-pilot off (120m, no parent) and on (cadence_m
     state_exists: true,
     activated_at: null,
     last_advisor_tick_at: '2026-11-27T10:00:00.000Z',
+    last_dispatch_at: null,
+    latest_skip_reason: null,
+    latest_skip_at: null,
   });
 
-  // 2. Nothing is sent before the 120-minute interval ends (11:59 -> not_due, no hc query).
+  // 2. No scheduled tick fires while OFF even past 120 minutes (no hc query).
   queriedRepos.length = 0;
-  clock = Date.parse('2026-11-27T11:59:00.000Z');
-  await runCycle();
+  clock = Date.parse('2026-11-27T12:05:00.000Z');
+  expect(await runCycle()).toMatchObject({ outcome: 'skipped', reason: 'autopilot_off' });
   expect(sent).toHaveLength(1);
   expect(queriedRepos).toEqual([]);
 
@@ -652,34 +668,30 @@ test('advisor timer runs with auto-pilot off (120m, no parent) and on (cadence_m
   expect(sent[1]!.text).not.toContain('advisor-plan #3581');
   expect(readAutopilotState(repo).state.last_advisor_tick_at).toBe('2026-11-27T12:30:00.000Z');
 
-  // 4. Stop auto-pilot at 13:00: timer stays running on 120m cadence (silent at 13:30, fires at 14:30 with OFF text).
+  // 4. Stop auto-pilot at 13:00: no scheduled plan tick fires even at 14:30 (+120m), keeping OFF state intact.
   clock = Date.parse('2026-11-27T13:00:00.000Z');
   stopAutopilot({ repo_root: repo, reason: 'done', now: new Date(clock) });
   clock = Date.parse('2026-11-27T13:30:00.000Z');
-  await runCycle();
+  expect(await runCycle()).toMatchObject({ outcome: 'skipped', reason: 'autopilot_off' });
   expect(sent).toHaveLength(2);
   clock = Date.parse('2026-11-27T14:30:00.000Z');
-  await runCycle();
-  expect(sent).toHaveLength(3);
-  expect(sent[2]!.text).toContain('[rh-advisor-timer]');
-  expect(sent[2]!.text).toContain('starts no unattended dispatch or merge');
+  expect(await runCycle()).toMatchObject({ outcome: 'skipped', reason: 'autopilot_off' });
+  expect(sent).toHaveLength(2);
   expect(readAutopilotState(repo).state).toMatchObject({
     enabled: false,
     stop_reason: 'done',
-    last_advisor_tick_at: '2026-11-27T14:30:00.000Z',
+    last_advisor_tick_at: '2026-11-27T12:30:00.000Z',
   });
 
-  // Verify timer log recorded every non-not_due outcome.
+  // Verify timer log recorded every non-not_due, non-autopilot_off cycle outcome.
   const records = readFileSync(logPath, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
   expect(records.map(record => [record.outcome, record.reason, record.terminal])).toEqual([
-    ['sent', null, 't10'],
     ['skipped', 'advisor_busy', 't10'],
     ['skipped', 'advisor_busy', 't10'],
     ['skipped', 'advisor_status_unknown', 't10'],
     ['skipped', 'advisor_in_reset', 't10'],
     ['skipped', 'advisor_seat_absent', null],
     ['skipped', 'advisor_seat_ambiguous', null],
-    ['sent', null, 't99'],
     ['sent', null, 't99'],
   ]);
 });
@@ -734,7 +746,7 @@ test('advisor timer cadence fires on schedule, mid-sleep auto-pilot start and ca
   ]);
   expect(slept.every(step => step > 0 && step <= AUTOPILOT_STATE_REFRESH_MS)).toBe(true);
 
-  // Turning auto-pilot ON while sleeping in an OFF 120m wait takes effect within one AUTOPILOT_STATE_REFRESH_MS refresh interval.
+  // Turning auto-pilot ON while sleeping in OFF mode takes effect within one AUTOPILOT_STATE_REFRESH_MS refresh interval.
   const toggleRepo = createTempGitRepo('rh-autopilot-midstart-');
   const toggleSent: Array<{ readonly terminal: string; readonly text: string }> = [];
   const toggleTimes: string[] = [];
@@ -750,7 +762,7 @@ test('advisor timer cadence fires on schedule, mid-sleep auto-pilot start and ca
         toggleTimes.push(now.toISOString());
         return recordAutopilotAdvisorTick({ repo_root: toggleRepo, now });
       },
-      readParents: () => fakeParents([], toggleClock),
+      readParents: () => fakeParents([3581], toggleClock),
       readSeats,
       readQuota: () => healthyQuotaReport(toggleClock),
       seatTerminals: () => ({ status: 'observed', terminals: [fakeAdvisorTerminal('t81', 'idle')] }),
@@ -776,15 +788,15 @@ test('advisor timer cadence fires on schedule, mid-sleep auto-pilot start and ca
         }
         if (!shortenedAt1002 && toggleClock >= Date.parse('2026-11-27T10:02:00.000Z')) {
           shortenedAt1002 = true;
-          // 2m cadence from last tick (10:00) is due at 10:02 -> fires on the very next refresh wake (within 30s).
+          // 2m cadence from first ON tick (10:01) is due at 10:03 -> fires on the next refresh wake.
           startAutopilot({ repo_root: toggleRepo, source: AUTOPILOT_LOCAL_AUTHORITY, cadence_minutes: 2, now: new Date(toggleClock) });
         }
       },
     });
   }
   expect(toggleTimes.slice(0, 2)).toEqual([
-    '2026-11-27T10:00:00.000Z',
-    '2026-11-27T10:02:00.000Z',
+    '2026-11-27T10:01:00.000Z',
+    '2026-11-27T10:03:00.000Z',
   ]);
 
   // Busy advisor defers and retries after 15m once idle.
@@ -1441,6 +1453,7 @@ test('advisor timer prevents double sends across concurrent timers, reclaims a d
   const repo = createTempGitRepo('rh-advisor-timer-nodouble-');
   const sent: Array<{ readonly terminal: string; readonly text: string }> = [];
   const now = Date.parse('2026-11-27T10:00:00.000Z');
+  startAutopilot({ repo_root: repo, source: AUTOPILOT_LOCAL_AUTHORITY, cadence_minutes: 60, now: new Date(now) });
   let releaseQuota!: () => void;
   let quotaEntered!: () => void;
   const entered = new Promise<void>(resolve => { quotaEntered = resolve; });
@@ -1478,6 +1491,7 @@ test('advisor timer prevents double sends across concurrent timers, reclaims a d
 
   // 2. A send lock left behind by a dead process is reclaimed and does not block ticks.
   const staleRepo = createTempGitRepo('rh-advisor-timer-deadlock-');
+  startAutopilot({ repo_root: staleRepo, source: AUTOPILOT_LOCAL_AUTHORITY, cadence_minutes: 60, now: new Date(now) });
   const commonDir = resolveGitCommonDirectory(staleRepo);
   const lockModule = join(import.meta.dir, '../src/effects/locking/exclusive-directory-lock.ts');
   const orphan = Bun.spawnSync([
@@ -1507,6 +1521,7 @@ test('advisor timer prevents double sends across concurrent timers, reclaims a d
 
   // 3. Confirmed send with a failed stamp write logs an error and sends nothing more during the same interval.
   const stampRepo = createTempGitRepo('rh-advisor-timer-stampfail-');
+  startAutopilot({ repo_root: stampRepo, source: AUTOPILOT_LOCAL_AUTHORITY, cadence_minutes: 60, now: new Date(now) });
   const stampHome = tmpWorkspace('rh-advisor-timer-stampfail-home-');
   cleanupPaths.push(stampHome);
   const stampLogPath = advisorTimerLogPath(1186405141, { REPO_HARNESS_HOME: stampHome });
@@ -1523,7 +1538,7 @@ test('advisor timer prevents double sends across concurrent timers, reclaims a d
         if (stampShouldFail) throw new Error('EROFS: read-only file system');
         return recordAutopilotAdvisorTick({ repo_root: stampRepo, now: at });
       },
-      readParents: () => fakeParents([], clock),
+      readParents: () => fakeParents([3581], clock),
       readSeats,
       readQuota: () => healthyQuotaReport(clock),
       seatTerminals: () => ({ status: 'observed', terminals: [fakeAdvisorTerminal('t30', 'idle')] }),
@@ -1540,18 +1555,18 @@ test('advisor timer prevents double sends across concurrent timers, reclaims a d
   expect(await stepStamp()).toMatchObject({ outcome: 'error', terminal: 't30', reason: 'autopilot_store_failed' });
   expect(stampSent).toHaveLength(1);
   expect(readAutopilotState(stampRepo).state.last_advisor_tick_at).toBeNull();
-  // Same 120m OFF interval (+30s and +119m): lastSentAtMs suppresses any resend.
+  // Same 60m cadence interval (+30s and +59m): lastSentAtMs suppresses any resend.
   clock = now + 30_000;
   expect(await stepStamp()).toMatchObject({ outcome: 'skipped', reason: 'not_due' });
-  clock = now + 119 * 60_000;
+  clock = now + 59 * 60_000;
   expect(await stepStamp()).toMatchObject({ outcome: 'skipped', reason: 'not_due' });
   expect(stampSent).toHaveLength(1);
-  // Once the 120m interval elapses and writes recover, the next tick sends and stamps normally.
+  // Once the 60m interval elapses and writes recover (with updated board), the next tick sends and stamps normally.
   stampShouldFail = false;
-  clock = now + 120 * 60_000;
+  clock = now + 60 * 60_000;
   expect(await stepStamp()).toMatchObject({ outcome: 'sent', terminal: 't30' });
   expect(stampSent).toHaveLength(2);
-  expect(readAutopilotState(stampRepo).state.last_advisor_tick_at).toBe('2026-11-27T12:00:00.000Z');
+  expect(readAutopilotState(stampRepo).state.last_advisor_tick_at).toBe('2026-11-27T11:00:00.000Z');
   const stampRecords = readFileSync(stampLogPath, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
   expect(stampRecords.map(record => [record.outcome, record.reason])).toEqual([
     ['error', 'autopilot_store_failed'],
@@ -1571,6 +1586,7 @@ test('advisor timer separates start/watch/send hc timeouts, treats send timeout 
   cleanupPaths.push(home);
   const logPath = advisorTimerLogPath(1186405141, { REPO_HARNESS_HOME: home });
   const now = Date.parse('2026-11-27T10:00:00.000Z');
+  startAutopilot({ repo_root: repo, source: AUTOPILOT_LOCAL_AUTHORITY, cadence_minutes: 60, now: new Date(now) });
   let clock = now;
   let sendCalls = 0;
   let sendOutcome: ReturnType<AdvisorTimerHostPortsV1['send']> = {
@@ -1590,7 +1606,7 @@ test('advisor timer separates start/watch/send hc timeouts, treats send timeout 
     ports: {
       readState: () => readAutopilotState(repo),
       recordTick: at => recordAutopilotAdvisorTick({ repo_root: repo, now: at }),
-      readParents: () => fakeParents([], clock),
+      readParents: () => fakeParents([3581], clock),
       readSeats,
       readQuota: () => healthyQuotaReport(clock),
       seatTerminals: () => ({ status: 'observed', terminals: [fakeAdvisorTerminal('t10', 'idle')] }),
@@ -1608,19 +1624,19 @@ test('advisor timer separates start/watch/send hc timeouts, treats send timeout 
   expect(await step()).toMatchObject({ outcome: 'unknown', terminal: 't10', reason: 'hc_send_timeout' });
   expect(sendCalls).toBe(1);
   expect(readAutopilotState(repo).state.last_advisor_tick_at).toBeNull();
-  // Same 120m OFF interval (+30s, +15m, +119m): lastSentAtMs prevents any second send.
-  for (const offsetMs of [30_000, 15 * 60_000, 119 * 60_000]) {
+  // Same 60m cadence interval (+30s, +15m, +59m): lastSentAtMs prevents any second send.
+  for (const offsetMs of [30_000, 15 * 60_000, 59 * 60_000]) {
     clock = now + offsetMs;
     expect(await step()).toMatchObject({ outcome: 'skipped', reason: 'not_due' });
   }
   expect(sendCalls).toBe(1);
   expect(readAutopilotState(repo).state.last_advisor_tick_at).toBeNull();
-  // After the 120m interval elapses, the next due tick sends normally and stamps.
+  // After the 60m interval elapses (with updated board), the next due tick sends normally and stamps.
   sendOutcome = { status: 'sent' };
-  clock = now + 120 * 60_000;
+  clock = now + 60 * 60_000;
   expect(await step()).toMatchObject({ outcome: 'sent', terminal: 't10' });
   expect(sendCalls).toBe(2);
-  expect(readAutopilotState(repo).state.last_advisor_tick_at).toBe('2026-11-27T12:00:00.000Z');
+  expect(readAutopilotState(repo).state.last_advisor_tick_at).toBe('2026-11-27T11:00:00.000Z');
 
   const logEntries = readFileSync(logPath, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
   expect(logEntries.map(record => [record.outcome, record.reason, record.terminal])).toEqual([
@@ -1630,6 +1646,7 @@ test('advisor timer separates start/watch/send hc timeouts, treats send timeout 
 
   // 2. Clear failures (hcGet timeout before send, or hc send refusal) keep the normal 15m retry.
   const retryRepo = createTempGitRepo('rh-advisor-timer-retry-');
+  startAutopilot({ repo_root: retryRepo, source: AUTOPILOT_LOCAL_AUTHORITY, cadence_minutes: 60, now: new Date(now) });
   let retryClock = now;
   let retryCalls = 0;
   let retryOutcome: ReturnType<AdvisorTimerHostPortsV1['send']> = {
@@ -1865,6 +1882,7 @@ console.log(JSON.stringify([{
 
   // Unit proof: mismatch exits before quota/hc/send/stamp without sleeping, while matching ID sends 1 message and stamps.
   const now = Date.parse('2026-11-27T10:00:00.000Z');
+  startAutopilot({ repo_root: repo, source: AUTOPILOT_LOCAL_AUTHORITY, cadence_minutes: 60, now: new Date(now) });
   let quotaCalls = 0;
   let seatCalls = 0;
   const mismatchSent: Array<{ readonly terminal: string; readonly text: string }> = [];
@@ -1962,6 +1980,7 @@ test('advisor_in_reset enforces 32 MiB transcript threshold, session transcript 
 
   // Verify advisorTimerTicker delivers normally when a stale < 32 MiB request.json sits on disk.
   const repo = createTempGitRepo('rh-autopilot-reset-below-');
+  startAutopilot({ repo_root: repo, source: AUTOPILOT_LOCAL_AUTHORITY, cadence_minutes: 60, now: new Date(baseMs) });
   const sent: Array<{ readonly terminal: string; readonly text: string }> = [];
   const tick = advisorTimerTicker({
     repository_id: repoId,
@@ -2050,7 +2069,7 @@ test('isAdvisorResetActive honors claimed manual handoffs below 32 MiB while enf
   expect(isAdvisorResetActive({ ...base, hasLiveClaimLock: false })).toBe(false);
 });
 
-test('advisor timer escalates [rh-attention] P1 advisor-stall once after 2 consecutive busy/reset skips and resets on recovery (#3794)', async () => {
+test('advisor timer escalates [rh-attention] P1 autopilot-stalled <reason> once after 4 consecutive identical fault skips, resets on reason change or recovery (#3829)', async () => {
   const repo = createTempGitRepo('rh-autopilot-stall-');
   const sent: Array<{ readonly terminal: string; readonly text: string }> = [];
   let clock = Date.parse('2026-12-02T10:00:00.000Z');
@@ -2079,44 +2098,58 @@ test('advisor timer escalates [rh-attention] P1 advisor-stall once after 2 conse
     },
   });
 
-  // Skip #1 (advisor_busy): no stall notice yet; intermediate not_due does not clear streak.
+  expect(AUTOPILOT_STALL_THRESHOLD).toBe(4);
+  // 3 skips of advisor_busy + intermediate not_due stay below 4-in-a-row threshold.
   expect(await tick(new Date(clock))).toMatchObject({ outcome: 'skipped', reason: 'advisor_busy' });
-  expect(sent).toEqual([]);
   clock += 30_000;
   expect(await tick(new Date(clock))).toMatchObject({ outcome: 'skipped', reason: 'not_due' });
+  clock += 15 * 60_000;
+  expect(await tick(new Date(clock))).toMatchObject({ outcome: 'skipped', reason: 'advisor_busy' });
+  clock += 15 * 60_000;
+  expect(await tick(new Date(clock))).toMatchObject({ outcome: 'skipped', reason: 'advisor_busy' });
   expect(sent).toEqual([]);
 
-  // Skip #2 (advisor_in_reset after 15m defer): escalates one P1 advisor-stall notice to orchestrator.
+  // Changing reason to advisor_in_reset resets the streak (count=1 -> no alert).
   clock += 15 * 60_000;
   advisorStatus = 'idle';
   advisorInReset = true;
   expect(await tick(new Date(clock))).toMatchObject({ outcome: 'skipped', reason: 'advisor_in_reset' });
+  expect(sent).toEqual([]);
+
+  // Skips 2 and 3 of advisor_in_reset stay silent; skip 4 escalates one P1 autopilot-stalled advisor_in_reset.
+  clock += 15 * 60_000;
+  expect(await tick(new Date(clock))).toMatchObject({ outcome: 'skipped', reason: 'advisor_in_reset' });
+  clock += 15 * 60_000;
+  expect(await tick(new Date(clock))).toMatchObject({ outcome: 'skipped', reason: 'advisor_in_reset' });
+  expect(sent).toEqual([]);
+  clock += 15 * 60_000;
+  expect(await tick(new Date(clock))).toMatchObject({ outcome: 'skipped', reason: 'advisor_in_reset' });
   expect(sent).toHaveLength(1);
   expect(sent[0]!.terminal).toBe('t61s');
-  expect(sent[0]!.text).toContain('[rh-attention] P1 advisor-stall');
-  expect(sent[0]!.text).toContain('advisor_in_reset');
+  expect(sent[0]!.text).toContain('[rh-attention] P1 autopilot-stalled advisor_in_reset');
 
-  // Skip #3 (advisor_status_unknown): already alerted, no duplicate spam.
+  // Skip 5 of the same streak sends no duplicate alert.
   clock += 15 * 60_000;
-  advisorInReset = false;
-  advisorStatus = null;
-  expect(await tick(new Date(clock))).toMatchObject({ outcome: 'skipped', reason: 'advisor_status_unknown' });
+  expect(await tick(new Date(clock))).toMatchObject({ outcome: 'skipped', reason: 'advisor_in_reset' });
   expect(sent).toHaveLength(1);
 
-  // Recovery sends the advisor tick and resets the streak so a later 2-skip stall escalates again.
+  // Recovery sends the advisor tick and resets the streak so a later 4-skip streak escalates once again.
   clock += 15 * 60_000;
+  advisorInReset = false;
   advisorStatus = 'idle';
   expect(await tick(new Date(clock))).toMatchObject({ outcome: 'sent', terminal: 't10' });
   expect(sent).toHaveLength(2);
   clock += 60 * 60_000;
   advisorStatus = 'working';
-  expect(await tick(new Date(clock))).toMatchObject({ outcome: 'skipped', reason: 'advisor_busy' });
+  for (let i = 0; i < 3; i += 1) {
+    expect(await tick(new Date(clock))).toMatchObject({ outcome: 'skipped', reason: 'advisor_busy' });
+    clock += 15 * 60_000;
+  }
   expect(sent).toHaveLength(2);
-  clock += 15 * 60_000;
   expect(await tick(new Date(clock))).toMatchObject({ outcome: 'skipped', reason: 'advisor_busy' });
   expect(sent).toHaveLength(3);
   expect(sent[2]!.terminal).toBe('t61s');
-  expect(sent[2]!.text).toContain('[rh-attention] P1 advisor-stall');
+  expect(sent[2]!.text).toContain('[rh-attention] P1 autopilot-stalled advisor_busy');
 });
 
 test('advisor-timer wakes <1s from hcEvents with reconnect/fallback, emits capacity-ready to settled orchestrator, and reconciles attention-watch (#3794)', async () => {
@@ -4414,4 +4447,558 @@ test('GitHub events Worker -> Bot webhook handler -> rh board advisor-timer even
     abort.abort();
     botServer.stop(true);
   }
+});
+
+test('board fingerprint skips unchanged scheduled ticks (logged board_unchanged), wakes on PR head/check/issue/plan changes, and absorbs self-post echoes (#3828)', async () => {
+  // 1. Pure fingerprint is order-independent and sensitive to every tracked board dimension.
+  const baseSnapshot = {
+    issues: [
+      { number: 3828, updated_at: '2026-12-03T09:00:00.000Z' },
+      { number: 3799, updated_at: '2026-12-03T08:00:00.000Z' },
+    ],
+    pull_requests: [
+      {
+        number: 3901,
+        head_sha: 'a'.repeat(40),
+        is_draft: false,
+        checks: [
+          { name: 'Required / CI', status: 'COMPLETED', conclusion: 'SUCCESS' },
+          { name: 'lint', status: 'SUCCESS', conclusion: null },
+        ],
+      },
+    ],
+    plans: [{ parent: 3799, plan_url: 'https://github.com/aimpact-inc/repo-harness/issues/3799#issuecomment-100' }],
+  };
+  const reorderedSnapshot = {
+    issues: [...baseSnapshot.issues].reverse(),
+    pull_requests: [{ ...baseSnapshot.pull_requests[0]!, checks: [...baseSnapshot.pull_requests[0]!.checks].reverse() }],
+    plans: baseSnapshot.plans,
+  };
+  expect(computeBoardFingerprint(baseSnapshot)).toBe(computeBoardFingerprint(reorderedSnapshot));
+  expect(computeBoardFingerprint({
+    ...baseSnapshot,
+    pull_requests: [{ ...baseSnapshot.pull_requests[0]!, head_sha: 'b'.repeat(40) }],
+  })).not.toBe(computeBoardFingerprint(baseSnapshot));
+
+  // 2. Wire-format reader decodes open PR GraphQL pages (CheckRun + StatusContext + truncation fail-closed) and parent latest plan URL.
+  const repo = createTempGitRepo('rh-autopilot-fingerprint-');
+  const home = tmpWorkspace('rh-autopilot-fingerprint-home-');
+  cleanupPaths.push(home);
+  const logPath = advisorTimerLogPath(1186405141, { REPO_HARNESS_HOME: home });
+  const snapFromGh = readBoardFingerprintSnapshot({
+    repo_root: repo,
+    repository: 'aimpact-inc/repo-harness',
+    parents: [3799],
+    open_issues: [{
+      number: 3799,
+      title: 'Parent #3799',
+      url: 'https://github.com/aimpact-inc/repo-harness/issues/3799',
+      created_at: '2026-12-01T00:00:00.000Z',
+      updated_at: '2026-12-03T08:00:00.000Z',
+      sub_issues: { total: 2, completed: 0 },
+    }],
+    gh_runner: () => ({
+      status: 0,
+      stdout: JSON.stringify({
+        data: {
+          repository: {
+            nameWithOwner: 'aimpact-inc/repo-harness',
+            pullRequests: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [{
+                number: 3901,
+                isDraft: false,
+                headRefOid: 'a'.repeat(40),
+                commits: {
+                  nodes: [{
+                    commit: {
+                      oid: 'a'.repeat(40),
+                      statusCheckRollup: {
+                        contexts: {
+                          pageInfo: { hasNextPage: false },
+                          nodes: [
+                            { name: 'Required / CI', status: 'COMPLETED', conclusion: 'SUCCESS' },
+                            { context: 'deploy/preview', state: 'SUCCESS' },
+                          ],
+                        },
+                      },
+                    },
+                  }],
+                },
+              }],
+            },
+          },
+        },
+      }),
+    }),
+    readIssueThread: () => ({
+      truncated: false,
+      comments: [
+        {
+          url: 'https://github.com/aimpact-inc/repo-harness/issues/3799#issuecomment-100',
+          created_at: '2026-12-03T07:00:00Z',
+          author_association: 'OWNER',
+          body: 'repo-harness plan\nBaseline: main@1234567',
+        },
+        {
+          url: 'https://github.com/aimpact-inc/repo-harness/issues/3799#issuecomment-200',
+          created_at: '2026-12-03T07:30:00Z',
+          author_association: 'OWNER',
+          body: 'repo-harness plan\nBaseline: main@2345678',
+        },
+      ],
+    }),
+  });
+  expect(snapFromGh.complete).toBe(true);
+  expect(snapFromGh.plans).toEqual([{ parent: 3799, plan_url: 'https://github.com/aimpact-inc/repo-harness/issues/3799#issuecomment-200' }]);
+  expect(snapFromGh.pull_requests).toEqual([{
+    number: 3901,
+    head_sha: 'a'.repeat(40),
+    is_draft: false,
+    checks: [
+      { name: 'Required / CI', status: 'COMPLETED', conclusion: 'SUCCESS' },
+      { name: 'deploy/preview', status: 'SUCCESS', conclusion: null },
+    ],
+  }]);
+
+  // 3. Scheduled due tick skips unchanged board (logged board_unchanged) and sends when PR head/check, plan URL, or issue updated_at changes.
+  let clock = Date.parse('2026-12-03T10:00:00.000Z');
+  startAutopilot({ repo_root: repo, source: AUTOPILOT_LOCAL_AUTHORITY, cadence_minutes: 60, now: new Date(clock) });
+  const sent: Array<{ readonly terminal: string; readonly text: string }> = [];
+  let issueUpdatedAt = '2026-12-03T09:00:00.000Z';
+  let prHead = 'a'.repeat(40);
+  let checkConclusion: string | null = 'IN_PROGRESS';
+  let planUrl: string | null = 'https://github.com/aimpact-inc/repo-harness/issues/3799#issuecomment-100';
+  let threadComments: Array<{ readonly url: string; readonly created_at: string; readonly author_association: string; readonly body: string }> = [];
+
+  const tick = advisorTimerTicker({
+    repository_id: 1186405141,
+    repo_root: repo,
+    host: fakeTimerHost(sent),
+    ports: {
+      readState: () => readAutopilotState(repo),
+      recordTick: now => recordAutopilotAdvisorTick({ repo_root: repo, now }),
+      readParents: () => ({
+        ...fakeParents([3799], Date.parse(issueUpdatedAt)),
+        open_issues: [{
+          number: 3799,
+          title: 'Parent #3799',
+          url: 'https://github.com/aimpact-inc/repo-harness/issues/3799',
+          created_at: '2026-12-01T00:00:00.000Z',
+          updated_at: issueUpdatedAt,
+          body: 'parent body',
+          labels: ['parent'],
+          sub_issues: { total: 4, completed: 1 },
+        }],
+      }),
+      readBoardSnapshot: ({ open_issues }) => ({
+        issues: open_issues.map(issue => ({ number: issue.number, updated_at: issue.updated_at })),
+        pull_requests: [{
+          number: 3901,
+          head_sha: prHead,
+          is_draft: false,
+          checks: [{ name: 'Required / CI', status: checkConclusion === 'IN_PROGRESS' ? 'IN_PROGRESS' : 'COMPLETED', conclusion: checkConclusion === 'IN_PROGRESS' ? null : checkConclusion }],
+        }],
+        plans: [{ parent: 3799, plan_url: planUrl }],
+        complete: true,
+      }),
+      readIssueThread: () => ({ truncated: false, comments: threadComments }),
+      readSeats,
+      readQuota: () => healthyQuotaReport(clock),
+      seatTerminals: () => ({
+        status: 'observed',
+        terminals: [
+          fakeAdvisorTerminal('t10', 'idle', 'advisor'),
+          fakeAdvisorTerminal('t61s', 'idle', 'orchestrator'),
+        ],
+      }),
+      isAdvisorInReset: () => false,
+    },
+  });
+
+  const step = () => runAdvisorTimerCycle({
+    repository_id: 1186405141,
+    tick,
+    log_path: logPath,
+    now: () => new Date(clock),
+    sleep: async () => {},
+  });
+
+  // First due tick sends.
+  expect(await step()).toMatchObject({ outcome: 'sent', terminal: 't10' });
+  expect(sent).toHaveLength(1);
+
+  // Advisor self-post echo bumps parent updated_at, but is absorbed -> next scheduled tick still skips as board_unchanged!
+  issueUpdatedAt = '2026-12-03T10:00:30.000Z';
+  threadComments = [{
+    url: 'https://github.com/aimpact-inc/repo-harness/issues/3799#issuecomment-501',
+    created_at: '2026-12-03T10:00:30.000Z',
+    author_association: 'OWNER',
+    body: `${ADVISOR_PLAN_HEADER}\nBaseline: main@1234567\nSeat: advisor t10`,
+  }];
+
+  // 5 consecutive unchanged hourly ticks skip with board_unchanged and NEVER trigger autopilot-stalled.
+  for (let hour = 1; hour <= 5; hour += 1) {
+    clock += 60 * 60_000;
+    expect(await step()).toMatchObject({ outcome: 'skipped', reason: 'board_unchanged', next_due_ms: 60 * 60_000 });
+  }
+  expect(sent).toHaveLength(1);
+
+  // PR check turns SUCCESS -> next due tick sends.
+  checkConclusion = 'SUCCESS';
+  clock += 60 * 60_000;
+  expect(await step()).toMatchObject({ outcome: 'sent', terminal: 't10' });
+  expect(sent).toHaveLength(2);
+
+  // PR head SHA changes -> next due tick sends.
+  prHead = 'b'.repeat(40);
+  clock += 60 * 60_000;
+  expect(await step()).toMatchObject({ outcome: 'sent', terminal: 't10' });
+  expect(sent).toHaveLength(3);
+
+  // Latest coordinator plan URL changes -> next due tick sends.
+  planUrl = 'https://github.com/aimpact-inc/repo-harness/issues/3799#issuecomment-200';
+  clock += 60 * 60_000;
+  expect(await step()).toMatchObject({ outcome: 'sent', terminal: 't10' });
+  expect(sent).toHaveLength(4);
+
+  // External issue updated_at change -> next due tick sends.
+  issueUpdatedAt = '2026-12-03T18:30:00.000Z';
+  threadComments = [];
+  clock += 60 * 60_000;
+  expect(await step()).toMatchObject({ outcome: 'sent', terminal: 't10' });
+  expect(sent).toHaveLength(5);
+
+  const records = readFileSync(logPath, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
+  expect(records.filter(record => record.outcome === 'skipped' && record.reason === 'board_unchanged')).toHaveLength(5);
+});
+
+test('early tick cancels after capacity-ready + dispatch (by worker rise or last_dispatch_at) and falls back without dispatch; auto-pilot off keeps event wakes without scheduled ticks (#3828)', async () => {
+  // 1. Cooldown drop -> capacity-ready delivered -> worker count rises (still < target 5) -> early tick cancelled.
+  const repoA = createTempGitRepo('rh-autopilot-cancel-busy-');
+  const sentA: Array<{ readonly terminal: string; readonly text: string }> = [];
+  let clockA = Date.parse('2026-12-03T10:00:00.000Z');
+  startAutopilot({ repo_root: repoA, source: AUTOPILOT_LOCAL_AUTHORITY, cadence_minutes: 60, now: new Date(clockA) });
+  let workersA = 4;
+  const tickA = advisorTimerTicker({
+    repository_id: 1186405141,
+    repo_root: repoA,
+    host: fakeTimerHost(sentA),
+    ports: {
+      readState: () => readAutopilotState(repoA),
+      recordTick: now => recordAutopilotAdvisorTick({ repo_root: repoA, now }),
+      readParents: () => fakeParents([3799], clockA),
+      readSeats,
+      readQuota: () => healthyQuotaReport(clockA),
+      seatTerminals: () => ({
+        status: 'observed',
+        terminals: [
+          fakeAdvisorTerminal('t10', 'idle', 'advisor'),
+          fakeAdvisorTerminal('t61s', 'idle', 'orchestrator'),
+          ...Array.from({ length: workersA }, (_, idx) => fakeAdvisorTerminal(`tw-${idx}`, 'working', 'worker')),
+        ],
+      }),
+      isAdvisorInReset: () => false,
+      readReadyUnits: () => [[3828]],
+    },
+  });
+
+  expect(await tickA(new Date(clockA))).toMatchObject({ outcome: 'sent', terminal: 't10' });
+  clockA += 5 * 60_000;
+  workersA = 3;
+  expect(await tickA(new Date(clockA), 'worker_changed')).toMatchObject({ outcome: 'skipped', reason: 'not_due' });
+  expect(sentA).toHaveLength(2);
+  expect(sentA[1]!.terminal).toBe('t61s');
+  expect(sentA[1]!.text).toContain('[rh-notice] capacity-ready #3799');
+
+  // Orchestrator dispatches 1 unit (busy 3 -> 4, still < target 5) -> early tick at 10:15 is cancelled.
+  clockA += 60_000;
+  workersA = 4;
+  expect(await tickA(new Date(clockA), 'worker_changed')).toMatchObject({ outcome: 'skipped', reason: 'not_due' });
+  clockA = Date.parse('2026-12-03T10:15:00.000Z');
+  expect(await tickA(new Date(clockA))).toMatchObject({ outcome: 'skipped', reason: 'not_due' });
+  expect(sentA).toHaveLength(2);
+
+  // 2. Post-cooldown drop (+20m) -> capacity-ready delivered WITHOUT firing early tick in the same cycle; recordBoardDispatch cancels the deferred early tick.
+  const repoB = createTempGitRepo('rh-autopilot-cancel-stamp-');
+  const sentB: Array<{ readonly terminal: string; readonly text: string }> = [];
+  let clockB = Date.parse('2026-12-03T10:00:00.000Z');
+  startAutopilot({ repo_root: repoB, source: AUTOPILOT_LOCAL_AUTHORITY, cadence_minutes: 60, now: new Date(clockB) });
+  let workersB = 4;
+  const tickB = advisorTimerTicker({
+    repository_id: 1186405141,
+    repo_root: repoB,
+    host: fakeTimerHost(sentB),
+    ports: {
+      readState: () => readAutopilotState(repoB),
+      recordTick: now => recordAutopilotAdvisorTick({ repo_root: repoB, now }),
+      readParents: () => fakeParents([3799], clockB),
+      readSeats,
+      readQuota: () => healthyQuotaReport(clockB),
+      seatTerminals: () => ({
+        status: 'observed',
+        terminals: [
+          fakeAdvisorTerminal('t10', 'idle', 'advisor'),
+          fakeAdvisorTerminal('t61s', 'idle', 'orchestrator'),
+          ...Array.from({ length: workersB }, (_, idx) => fakeAdvisorTerminal(`tw-${idx}`, 'working', 'worker')),
+        ],
+      }),
+      isAdvisorInReset: () => false,
+      readReadyUnits: () => [[3828]],
+    },
+  });
+
+  expect(await tickB(new Date(clockB))).toMatchObject({ outcome: 'sent', terminal: 't10' });
+  clockB += 20 * 60_000;
+  workersB = 3;
+  expect(await tickB(new Date(clockB), 'worker_changed')).toMatchObject({ outcome: 'skipped', reason: 'not_due' });
+  expect(sentB).toHaveLength(2);
+  expect(sentB[1]!.text).toContain('[rh-notice] capacity-ready #3799');
+
+  // Dispatch timestamp recorded at +21m cancels the deferred early tick even if busy worker count stayed at 3.
+  recordBoardDispatch({ repo_root: repoB, now: new Date(clockB + 60_000) });
+  clockB += 15 * 60_000;
+  expect(await tickB(new Date(clockB))).toMatchObject({ outcome: 'skipped', reason: 'not_due' });
+  expect(sentB).toHaveLength(2);
+
+  // 3. When no dispatch follows capacity-ready, the early tick still fires after the 15m window.
+  const repoC = createTempGitRepo('rh-autopilot-early-fallback-');
+  const sentC: Array<{ readonly terminal: string; readonly text: string }> = [];
+  let clockC = Date.parse('2026-12-03T10:00:00.000Z');
+  startAutopilot({ repo_root: repoC, source: AUTOPILOT_LOCAL_AUTHORITY, cadence_minutes: 60, now: new Date(clockC) });
+  let workersC = 4;
+  const tickC = advisorTimerTicker({
+    repository_id: 1186405141,
+    repo_root: repoC,
+    host: fakeTimerHost(sentC),
+    ports: {
+      readState: () => readAutopilotState(repoC),
+      recordTick: now => recordAutopilotAdvisorTick({ repo_root: repoC, now }),
+      readParents: () => fakeParents([3799], clockC),
+      readSeats,
+      readQuota: () => healthyQuotaReport(clockC),
+      seatTerminals: () => ({
+        status: 'observed',
+        terminals: [
+          fakeAdvisorTerminal('t10', 'idle', 'advisor'),
+          fakeAdvisorTerminal('t61s', 'idle', 'orchestrator'),
+          ...Array.from({ length: workersC }, (_, idx) => fakeAdvisorTerminal(`tw-${idx}`, 'working', 'worker')),
+        ],
+      }),
+      isAdvisorInReset: () => false,
+      readReadyUnits: () => [[3828]],
+    },
+  });
+
+  expect(await tickC(new Date(clockC))).toMatchObject({ outcome: 'sent', terminal: 't10' });
+  clockC += 5 * 60_000;
+  workersC = 3;
+  expect(await tickC(new Date(clockC), 'worker_changed')).toMatchObject({ outcome: 'skipped', reason: 'not_due' });
+  expect(sentC).toHaveLength(2);
+  clockC = Date.parse('2026-12-03T10:15:00.000Z');
+  expect(await tickC(new Date(clockC))).toMatchObject({ outcome: 'sent', terminal: 't10' });
+  expect(sentC).toHaveLength(3);
+
+  // 4. Auto-pilot OFF runs no scheduled plan ticks (even across 4 hours) while keeping issue_changed + advisor_ready event wakes.
+  const repoOff = createTempGitRepo('rh-autopilot-off-events-');
+  const sentOff: Array<{ readonly terminal: string; readonly text: string }> = [];
+  let clockOff = Date.parse('2026-12-03T10:00:00.000Z');
+  let advisorOffStatus = 'working';
+  const tickOff = advisorTimerTicker({
+    repository_id: 1186405141,
+    repo_root: repoOff,
+    host: fakeTimerHost(sentOff),
+    ports: {
+      readState: () => readAutopilotState(repoOff),
+      recordTick: now => recordAutopilotAdvisorTick({ repo_root: repoOff, now }),
+      readParents: () => ({
+        ...fakeParents([3799], clockOff),
+        open_issues: [{
+          number: 3828,
+          title: 'Issue #3828',
+          url: 'https://github.com/aimpact-inc/repo-harness/issues/3828',
+          created_at: '2026-12-03T13:00:00.000Z',
+          updated_at: '2026-12-03T13:00:00.000Z',
+          sub_issues: { total: 0, completed: 0 },
+        }],
+      }),
+      readSeats,
+      readQuota: () => healthyQuotaReport(clockOff),
+      seatTerminals: () => ({ status: 'observed', terminals: [fakeAdvisorTerminal('t10', advisorOffStatus, 'advisor')] }),
+      isAdvisorInReset: () => false,
+    },
+  });
+
+  for (const offsetHours of [0, 2, 4]) {
+    clockOff = Date.parse('2026-12-03T10:00:00.000Z') + offsetHours * 3_600_000;
+    expect(await tickOff(new Date(clockOff))).toMatchObject({ outcome: 'skipped', reason: 'autopilot_off' });
+  }
+  expect(sentOff).toHaveLength(0);
+
+  // Event wake while advisor is working defers on advisor_busy, then advisor_ready wakes and delivers [rh-advisor-timer].
+  expect(await tickOff(new Date(clockOff), 'issue_changed', { issue_changed: true, issue_refs: [3828] }))
+    .toMatchObject({ outcome: 'skipped', reason: 'advisor_busy' });
+  advisorOffStatus = 'idle';
+  clockOff += 1_000;
+  expect(await tickOff(new Date(clockOff), 'advisor_ready')).toMatchObject({ outcome: 'sent', terminal: 't10' });
+  expect(sentOff).toHaveLength(1);
+  expect(sentOff[0]!.text).toContain('[rh-advisor-timer]');
+  expect(sentOff[0]!.text).toContain('changed=#3828');
+});
+
+test('every fault/stall skip reason escalates [rh-attention] P1 autopilot-stalled <reason> once at 4 in a row, while autopilot status reports last_dispatch_at and latest_skip_reason (#3829)', async () => {
+  const skipScenarios = [
+    'quota_unknown',
+    'quota_unavailable',
+    'board_unavailable',
+    'hc_unavailable',
+    'advisor_seat_absent',
+    'advisor_seat_ambiguous',
+    'advisor_quota_exhausted',
+    'timer_lock_busy',
+    'advisor_busy',
+    'advisor_status_unknown',
+    'advisor_in_reset',
+  ] as const;
+
+  for (const reason of skipScenarios) {
+    const repo = createTempGitRepo(`rh-autopilot-stall-${reason}-`);
+    const sent: Array<{ readonly terminal: string; readonly text: string }> = [];
+    let clock = Date.parse('2026-12-03T10:00:00.000Z');
+    startAutopilot({ repo_root: repo, source: AUTOPILOT_LOCAL_AUTHORITY, cadence_minutes: 60, now: new Date(clock) });
+    let faultActive = false;
+    const codexAdvisor = { ...DEFAULT_SEATS_CONFIG.advisor, runtime: 'codex' as const, model: 'gpt-6.2-sol', effort: 'high', advisor_model: null };
+    const seatsForScenario = reason === 'advisor_quota_exhausted'
+      ? { ...DEFAULT_SEATS_CONFIG, advisor: codexAdvisor, routing: { ...DEFAULT_SEATS_CONFIG.routing, codex_credit_mode: 'off' as const } }
+      : DEFAULT_SEATS_CONFIG;
+
+    const tick = advisorTimerTicker({
+      repository_id: 1186405141,
+      repo_root: repo,
+      host: fakeTimerHost(sent),
+      ports: {
+        readState: () => readAutopilotState(repo),
+        recordTick: now => recordAutopilotAdvisorTick({ repo_root: repo, now }),
+        readParents: () => {
+          if (faultActive && reason === 'board_unavailable') {
+            throw new BoardParentsError('parents_github_failed', 'HTTP 503');
+          }
+          return fakeParents([3799], clock);
+        },
+        readSeats: () => ({ seats: seatsForScenario, overrides: {} }),
+        readQuota: () => {
+          if (faultActive && reason === 'quota_unavailable') throw new Error('quota offline');
+          if (faultActive && reason === 'quota_unknown') return staleClaudeQuotaReport(clock);
+          if (faultActive && reason === 'advisor_quota_exhausted') return exhaustedCodexQuotaReport(clock, clock + 10 * 60_000);
+          return healthyQuotaReport(clock);
+        },
+        seatTerminals: () => {
+          if (faultActive && reason === 'hc_unavailable') return { status: 'unavailable', reason: 'hc ls failed' };
+          if (faultActive && reason === 'advisor_seat_absent') {
+            return { status: 'observed', terminals: [fakeAdvisorTerminal('t61s', 'idle', 'orchestrator')] };
+          }
+          if (faultActive && reason === 'advisor_seat_ambiguous') {
+            return {
+              status: 'observed',
+              terminals: [
+                fakeAdvisorTerminal('t10', 'idle', 'advisor'),
+                fakeAdvisorTerminal('t11', 'idle', 'advisor'),
+                fakeAdvisorTerminal('t61s', 'idle', 'orchestrator'),
+              ],
+            };
+          }
+          const advisorStatus = !faultActive
+            ? 'idle'
+            : reason === 'advisor_busy'
+              ? 'working'
+              : reason === 'advisor_status_unknown'
+                ? null
+                : 'idle';
+          return {
+            status: 'observed',
+            terminals: [
+              fakeAdvisorTerminal('t10', advisorStatus, 'advisor'),
+              fakeAdvisorTerminal('t61s', 'idle', 'orchestrator'),
+            ],
+          };
+        },
+        isAdvisorInReset: () => faultActive && reason === 'advisor_in_reset',
+      },
+    });
+
+    // Seed live orchestrator observation on an initial healthy tick (needed especially for hc_unavailable).
+    expect(await tick(new Date(clock))).toMatchObject({ outcome: 'sent', terminal: 't10' });
+    sent.length = 0;
+
+    faultActive = true;
+    clock += 60 * 60_000;
+    const heldLock = reason === 'timer_lock_busy'
+      ? acquireExclusiveDirectoryLock(resolveGitCommonDirectory(repo), ADVISOR_TIMER_SEND_LOCK_RELATIVE_PATH)
+      : null;
+    try {
+      for (let attempt = 1; attempt <= 5; attempt += 1) {
+        const result = await tick(new Date(clock));
+        expect(result, `${reason} attempt ${attempt}`).toMatchObject({ outcome: 'skipped', reason });
+        if (attempt < AUTOPILOT_STALL_THRESHOLD) {
+          expect(sent, `${reason} attempt ${attempt} should not alert yet`).toHaveLength(0);
+        } else {
+          expect(sent, `${reason} attempt ${attempt} should alert once`).toHaveLength(1);
+          expect(sent[0]!.terminal).toBe('t61s');
+          expect(sent[0]!.text).toContain(`[rh-attention] P1 autopilot-stalled ${reason}`);
+        }
+        clock += 15 * 60_000;
+      }
+    } finally {
+      heldLock?.release();
+    }
+  }
+
+  // rh autopilot status (JSON + text) reports last_dispatch_at and latest_skip_reason / latest_skip_at.
+  const statusRepo = createTempGitRepo('rh-autopilot-status-3829-');
+  const statusHome = tmpWorkspace('rh-autopilot-status-3829-home-');
+  cleanupPaths.push(statusHome);
+  const env = { ...process.env, REPO_HARNESS_HOME: statusHome };
+  const t0 = new Date('2026-12-03T10:00:00.000Z');
+  startAutopilot({ repo_root: statusRepo, source: AUTOPILOT_LOCAL_AUTHORITY, cadence_minutes: 60, now: t0 });
+  const dispatchAt = new Date('2026-12-03T10:05:00.000Z');
+  expect(recordBoardDispatch({ repo_root: statusRepo, now: dispatchAt })).toBe('2026-12-03T10:05:00.000Z');
+  expect(readLastBoardDispatchAt(statusRepo)).toBe('2026-12-03T10:05:00.000Z');
+  const statusLogPath = advisorTimerLogPath(98765, env);
+  appendAdvisorTimerLog(statusLogPath, {
+    at: '2026-12-03T10:15:00.000Z',
+    repository_id: 98765,
+    outcome: 'skipped',
+    terminal: null,
+    reason: 'quota_unknown',
+    detail: 'required quota unknown',
+  });
+  appendAdvisorTimerLog(statusLogPath, {
+    at: '2026-12-03T10:30:00.000Z',
+    repository_id: 98765,
+    outcome: 'sent',
+    terminal: 't10',
+    reason: null,
+    detail: null,
+  });
+
+  const statusPorts: AutopilotCommandPorts = {
+    cwd: () => statusRepo,
+    now: () => t0,
+    env,
+    readParked: () => [],
+    readRepositoryId: () => 98765,
+  };
+  const jsonStatus = await runAutopilotCli(['autopilot', 'status', '--json'], statusPorts);
+  expect(jsonStatus.exitCode).toBe(0);
+  expect(JSON.parse(jsonStatus.stdout)).toMatchObject({
+    enabled: true,
+    last_dispatch_at: '2026-12-03T10:05:00.000Z',
+    latest_skip_reason: 'quota_unknown',
+    latest_skip_at: '2026-12-03T10:15:00.000Z',
+  });
+
+  const textStatus = await runAutopilotCli(['autopilot', 'status'], statusPorts);
+  expect(textStatus.exitCode).toBe(0);
+  expect(textStatus.stdout).toContain('Last dispatch: 2026-12-03T10:05:00.000Z');
+  expect(textStatus.stdout).toContain('Latest skip: quota_unknown (2026-12-03T10:15:00.000Z)');
 });

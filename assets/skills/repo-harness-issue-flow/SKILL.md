@@ -249,15 +249,17 @@ map ─▶ split ─▶ gap review ─▶ publish ─▶ dispatch ─▶ worker 
   local stop always wins. The resident per-repository advisor timer
   (`rh board advisor-timer --watch`, started at `SessionStart` for both
   `orchestrator` and `advisor`, or via `rh board advisor-timer start`) wakes
-  on `hcEvents` plus `cadence_minutes` while auto-pilot is on and every 120
-  minutes while auto-pilot is off (`references/advisor.md` §2.1),
-  auto-reconciles per-parent `attention-watch`, emits `[rh-notice]
-  capacity-ready #<parent>` when worker slots open, and escalates
-  `[rh-attention] P1 advisor-stall` after `>= 2` consecutive skips
-  (`advisor_busy`, `advisor_status_unknown`, or `advisor_in_reset`; active
+  on `hcEvents` and issue events, plus `cadence_minutes` while auto-pilot is on
+  (skipping unchanged boards as `board_unchanged` and cancelling the early tick
+  after `capacity-ready` + dispatch; no scheduled plan tick when auto-pilot is off,
+  `references/advisor.md` §2.1), auto-reconciles per-parent `attention-watch`,
+  emits `[rh-notice] capacity-ready #<parent>` when worker slots open, and
+  escalates `[rh-attention] P1 autopilot-stalled <reason>` once after 4 consecutive
+  skips of the same fault/stall reason (`rh doctor` warns at `>= 2` consecutive
+  fault skips; `advisor_in_reset` is active
   while a live claim PID holds a matching open request, or when unclaimed with
   `transcript_bytes >= 32 MiB`, matching transcript, and age `<= 20m`). Stopping
-  auto-pilot leaves the advisor timer running. Non-I1/I2/deployment standalone
+  auto-pilot leaves the advisor timer running for event wakes only. Non-I1/I2/deployment standalone
   open issues auto-intake into the workshop batch via `orch-adv` dual sign-off
   (`rh board post advisor-plan`, `rh board post decision`,
   `rh board triage-apply`); unattended dispatch and merge execute batch-parent

@@ -12,6 +12,7 @@ import {
   type HerdrAppTab, type HerdrSeatPlacement,
 } from '../terminal/herdr-core';
 import { runInternalHelper } from '../runtime/helper-runner';
+import { recordBoardDispatch } from './autopilot-store';
 import { readQuotaReport } from './quota';
 import { waitForPiSeatStartup, type PiSeatStartupOptions } from './pi-seat-startup';
 import { collectSeatPoolProbes, magpieExtensionInstalled, readSeatsConfiguration } from './seats-configuration';
@@ -231,5 +232,12 @@ export async function runDispatch(input: DispatchInput): Promise<DispatchResultV
     launch: input.launch,
     piStartup: { env },
   });
+  if (!input.dry_run && started.length > 0) {
+    try {
+      recordBoardDispatch({ repo_root: input.repo_root });
+    } catch {
+      // Dispatch telemetry never fails already-started worker seats.
+    }
+  }
   return { plan, started };
 }

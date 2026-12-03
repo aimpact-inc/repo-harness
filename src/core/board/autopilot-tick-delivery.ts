@@ -1,5 +1,6 @@
 import type { BotEvent } from '../../../assets/herdr/github-events/bot-event.mjs';
 import { isRecord } from '../evidence/is-record';
+import { sha256Hex } from '../evidence/sha256';
 import { AdvisorSeatError, resolveAdvisorSeat } from './advisor-seat';
 import { advisorTurnState } from './advisor-turn-state';
 import {
@@ -37,8 +38,98 @@ export const ADVISOR_STALL_SKIP_REASONS: ReadonlySet<AutopilotTickSkipReason> = 
   'advisor_in_reset',
 ]);
 
-/** Escalate `[rh-attention] P1 advisor-stall` once this many consecutive ticks skip on advisor stall/reset. */
+/** Fault or stall skip reasons that count toward doctor warnings (>= 2) and P1 escalation (4 in a row, #3829). */
+export type AutopilotStallSkipReason = Exclude<AutopilotTickSkipReason, 'not_due' | 'autopilot_off' | 'board_unchanged'>;
+
+export const AUTOPILOT_STALL_SKIP_REASONS: ReadonlySet<AutopilotTickSkipReason> = new Set<AutopilotStallSkipReason>([
+  'board_unavailable',
+  'quota_unavailable',
+  'quota_unknown',
+  'advisor_quota_exhausted',
+  'hc_unavailable',
+  'advisor_seat_absent',
+  'advisor_seat_ambiguous',
+  'advisor_busy',
+  'advisor_status_unknown',
+  'advisor_in_reset',
+  'timer_lock_busy',
+]);
+
+/** Warn in `rh doctor` (`board-advisor-timer`) once this many consecutive logged cycles skip on a fault/stall reason (#3829). */
 export const ADVISOR_STALL_THRESHOLD = 2;
+
+/** Escalate one P1 `[rh-attention] P1 autopilot-stalled <reason>` once this many identical fault/stall skips occur in a row (#3829). */
+export const AUTOPILOT_STALL_THRESHOLD = 4;
+
+export interface AutopilotSkipStreakV1 {
+  readonly reason: AutopilotStallSkipReason | null;
+  readonly count: number;
+  readonly alerted: boolean;
+}
+
+export const INITIAL_AUTOPILOT_SKIP_STREAK: AutopilotSkipStreakV1 = Object.freeze({
+  reason: null,
+  count: 0,
+  alerted: false,
+});
+
+export interface BoardFingerprintCheckStateV1 {
+  readonly name: string;
+  readonly status: string;
+  readonly conclusion: string | null;
+}
+
+export interface BoardFingerprintPullRequestV1 {
+  readonly number: number;
+  readonly head_sha: string;
+  readonly is_draft?: boolean;
+  readonly checks: readonly BoardFingerprintCheckStateV1[];
+}
+
+export interface BoardFingerprintIssueV1 {
+  readonly number: number;
+  readonly updated_at: string;
+}
+
+export interface BoardFingerprintPlanV1 {
+  readonly parent: number;
+  readonly plan_url: string | null;
+}
+
+export interface BoardFingerprintInputV1 {
+  readonly issues: readonly BoardFingerprintIssueV1[];
+  readonly pull_requests: readonly BoardFingerprintPullRequestV1[];
+  readonly plans: readonly BoardFingerprintPlanV1[];
+}
+
+const lexCompare = (left: string, right: string): number => (left < right ? -1 : left > right ? 1 : 0);
+
+/**
+ * Deterministic SHA-256 board fingerprint over open issue `updated_at`, open PR heads + check states,
+ * and each open parent's latest plan comment URL (#3828). Order-independent across all arrays.
+ */
+export function computeBoardFingerprint(input: BoardFingerprintInputV1): string {
+  const issues = [...input.issues]
+    .sort((left, right) => left.number - right.number || lexCompare(left.updated_at, right.updated_at))
+    .map(issue => [issue.number, issue.updated_at]);
+  const pullRequests = [...input.pull_requests]
+    .sort((left, right) => left.number - right.number || lexCompare(left.head_sha, right.head_sha))
+    .map(pr => [
+      pr.number,
+      pr.head_sha,
+      pr.is_draft === true,
+      [...pr.checks]
+        .sort((left, right) =>
+          lexCompare(left.name, right.name)
+          || lexCompare(left.status, right.status)
+          || lexCompare(left.conclusion ?? '', right.conclusion ?? ''))
+        .map(check => [check.name, check.status, check.conclusion]),
+    ]);
+  const plans = [...input.plans]
+    .sort((left, right) => left.parent - right.parent || lexCompare(left.plan_url ?? '', right.plan_url ?? ''))
+    .map(plan => [plan.parent, plan.plan_url]);
+  return sha256Hex(JSON.stringify({ v: 1, issues, pull_requests: pullRequests, plans }));
+}
 
 export type AdvisorTimerWakeKind = 'advisor_ready' | 'worker_changed' | 'orchestrator_ready' | 'issue_changed' | 'missed';
 
@@ -674,6 +765,34 @@ export function isAdvisorStallSkipReason(reason: string | null): reason is Advis
   return reason !== null && ADVISOR_STALL_SKIP_REASONS.has(reason as AutopilotTickSkipReason);
 }
 
+export function isAutopilotStallSkipReason(reason: string | null): reason is AutopilotStallSkipReason {
+  return reason !== null && AUTOPILOT_STALL_SKIP_REASONS.has(reason as AutopilotTickSkipReason);
+}
+
+/**
+ * Pure transition for consecutive auto-pilot skip tracking (#3829).
+ * `not_due` preserves an active streak; quiet idle skips (`board_unchanged`, `autopilot_off`) reset it;
+ * any fault/stall skip reason repeated `AUTOPILOT_STALL_THRESHOLD` (4) times in a row requests one P1 escalation.
+ */
+export function advanceAutopilotSkipStreak(
+  current: AutopilotSkipStreakV1,
+  reason: AutopilotTickSkipReason,
+): { readonly streak: AutopilotSkipStreakV1; readonly should_escalate: boolean } {
+  if (reason === 'not_due') {
+    return { streak: current, should_escalate: false };
+  }
+  if (!isAutopilotStallSkipReason(reason)) {
+    return { streak: INITIAL_AUTOPILOT_SKIP_STREAK, should_escalate: false };
+  }
+  const next: AutopilotSkipStreakV1 = current.reason === reason
+    ? Object.freeze({ reason, count: current.count + 1, alerted: current.alerted })
+    : Object.freeze({ reason, count: 1, alerted: false });
+  return {
+    streak: next,
+    should_escalate: next.count >= AUTOPILOT_STALL_THRESHOLD && !next.alerted,
+  };
+}
+
 /** Exactly one live orchestrator terminal for the repository, or null when absent or ambiguous. */
 export function resolveLiveOrchestratorSeat(terminals: readonly BoardSeatTerminalReadV1[]): BoardSeatTerminalReadV1 | null {
   const orchestrators = terminals.filter(terminal => terminal.state === 'live' && terminal.labels.seat === 'orchestrator');
@@ -710,16 +829,16 @@ export function formatCapacityReadyNotice(input: {
   return `[rh-notice] capacity-ready standalone repository=${input.repository_id} workers=${input.busy}/${input.target} free=${free} ready=${standalone.length} standalone=${standaloneRefs}: intake into the workshop batch via orch-adv dual sign-off (\`rh board post decision\` + \`rh board triage-apply\`) and dispatch without holding for the owner.`;
 }
 
-/** P1 stall notice escalated to the live orchestrator after consecutive advisor-timer skips. */
-export function formatAdvisorStallNotice(input: {
+/** P1 stall notice escalated to the live orchestrator after 4 consecutive skips of the same fault/stall reason (#3829). */
+export function formatAutopilotStallNotice(input: {
   readonly repository_id: number;
   readonly consecutive_skips: number;
-  readonly reason: AdvisorStallSkipReason;
+  readonly reason: AutopilotStallSkipReason;
   readonly terminal: string | null;
   readonly detail: string;
 }): string {
-  const seat = input.terminal === null ? 'advisor' : `advisor ${input.terminal}`;
-  return `[rh-attention] P1 advisor-stall repository=${input.repository_id}: ${input.consecutive_skips} consecutive skipped ticks (${input.reason}) on ${seat} — ${input.detail}`;
+  const seatSuffix = input.terminal === null ? '' : ` on advisor ${input.terminal}`;
+  return `[rh-attention] P1 autopilot-stalled ${input.reason} repository=${input.repository_id}: ${input.consecutive_skips} consecutive skipped ticks${seatSuffix} — ${input.detail}`;
 }
 
 /** Classify one `hc events` terminal transition into an advisor-timer wakeup trigger, or null when irrelevant. */
@@ -807,7 +926,7 @@ export function planAdvisorSeatDelivery(
     readonly terminals: ReturnType<BoardHostPortsV1['seatTerminals']>;
     readonly advisor_in_reset: boolean;
     readonly defer_ms: number;
-    readonly cadence_ms: number;
+    readonly cadence_ms: number | null;
   },
   formatMessage: (args: {
     readonly repository_id: number;

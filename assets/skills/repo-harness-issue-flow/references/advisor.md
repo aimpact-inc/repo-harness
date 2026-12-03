@@ -5,8 +5,8 @@ You are the owner interface: you relay each owner directive to the
 orchestrator once, as given, and the orchestrator executes it. You draft
 parent-level bundle plans, board-SSOT dispatch plans, and standalone workshop
 auto-intake proposals, audit the orchestrator's triage and merges on the
-event-driven repository advisor timer (`hcEvents` plus every 120 minutes with
-auto-pilot off, or `cadence_minutes` with auto-pilot on), and give the second
+event-driven repository advisor timer (`hcEvents` and issue events, plus
+`cadence_minutes` when auto-pilot is on), and give the second
 half of each joint decision. The orchestrator triages, signs off dual intake,
 dispatches, launches reviews and merges. Start the seat with the argv that
 `rh seats argv advisor` prints. Replan requests follow `replan.md`.
@@ -153,14 +153,16 @@ one resident process per repository). Do not create or maintain a self-made
 timer in your session (`schedule` and `tasks` are disabled). The timer subscribes
 to `hcEvents` (waking within `<1s` on worker/advisor completions and on open-issue
 changes `issue.opened`, `issue.edited`, `issue.labeled`, `issue.ci_repair`) alongside a
-15-minute fallback open-issue change poll and a periodic interval: every
-120 minutes when auto-pilot is off and on `cadence_minutes` (default 60 minutes)
-when auto-pilot is on. Ticks carry `new=...` and `changed=...` when open issues
+15-minute fallback open-issue change poll and a scheduled cadence (`cadence_minutes`,
+default 60 minutes) only when auto-pilot is on (skipping unchanged boards as
+`board_unchanged` and cancelling the early tick when `capacity-ready` is followed by
+a dispatch; with auto-pilot off, no scheduled plan tick runs while event wakes stay
+active). Ticks carry `new=...` and `changed=...` when open issues
 changed since the last tick. `SessionStart` on
 both `orchestrator` and `advisor` starts it (`rh board advisor-timer start`),
 `rh autopilot start` ensures it runs, and `rh doctor` (`board-advisor-timer`)
-warns when recent `>= 2` cycles skipped (`advisor_in_reset`, `advisor_busy`, or
-`advisor_status_unknown`). Each tick requires a board-SSOT dispatch plan posted
+warns when recent `>= 2` consecutive cycles skipped on any fault/stall reason.
+Each tick requires a board-SSOT dispatch plan posted
 to GitHub Board and a pointer notice sent to the orchestrator; status-only plans
 are forbidden whenever dispatchable work exists.
 
@@ -282,7 +284,7 @@ are forbidden whenever dispatchable work exists.
    holds.
 
 An `[rh-attention]` message is a finding of the attention watcher (or
-`[rh-attention] P1 advisor-stall` from `advisor-timer`), not the owner's
+`[rh-attention] P1 autopilot-stalled <reason>` from `advisor-timer`), not the owner's
 words. Its entries carry the priority of the finding (`orchestrator.md`
 §8.1). A P0 or P1 entry (and `R8` / `R9` for `advisor` bundling or
 `batch/*` integration merge planning) starts steps 1 to 4
@@ -310,17 +312,22 @@ wakes on `hcEvents` (`<1s` on worker/advisor completions), pushed
 `rh board advisor-timer event` (where the GitHub Events Worker runs, the Bot
 routine forwards `issue.opened`, `issue.ci_repair`, `issue.edited`, and
 `issue.labeled` payloads to wake the timer immediately), a 15-minute fallback
-open-issue poll otherwise, and periodic cadence for the live `advisor`
+open-issue poll while auto-pilot is on, and scheduled cadence for the live `advisor`
 seat resolved by `repo-harness.repository=<id>` and `repo-harness.seat=advisor`
 labels: on `cadence_minutes` (default 60 minutes) when local auto-pilot is on
-(`[rh-autopilot]`), and every 120 minutes when auto-pilot is off
-(`[rh-advisor-timer]`). Ticks include `new=...` and `changed=...` whenever open
+(`[rh-autopilot]`, skipping scheduled ticks with `board_unchanged` when the board
+fingerprint of open PR heads/check states, issue `updated_at`, and latest plan URL
+matches the last delivered tick), and event wakes only when auto-pilot is off
+(`[rh-advisor-timer]`, no scheduled plan tick). Ticks include `new=...` and `changed=...` whenever open
 issues were created or updated since the last tick. Never use a hardcoded terminal
 address. The timer defers a due tick when the advisor is busy, unknown, or in
 a bounded active seat reset (`advisor_in_reset`), or when `board parents` or
-quota authority is unavailable or unknown, and escalates
-`[rh-attention] P1 advisor-stall` to `orchestrator` after `>= 2` consecutive
-`advisor_busy`, `advisor_status_unknown`, or `advisor_in_reset` skips.
+quota authority is unavailable or unknown, and escalates one
+`[rh-attention] P1 autopilot-stalled <reason>` to `orchestrator` after 4 consecutive
+skips of the same fault/stall reason (`quota_unknown`, `quota_unavailable`,
+`board_unavailable`, `hc_unavailable`, `advisor_seat_absent`, `advisor_seat_ambiguous`,
+`advisor_quota_exhausted`, `timer_lock_busy`, `advisor_busy`, `advisor_status_unknown`,
+or `advisor_in_reset`; quiet `board_unchanged` / `autopilot_off` skips never alert).
 
 1. Read open batch parents, standalone open issues, open PRs, CI and
    review state, `rh quota`, read-only `rh arch refactor recommendations --json`,
