@@ -3,6 +3,7 @@ import { writeNotifyInstallRecord, writePrivateFile } from '../../effects/termin
 import { NOTIFY_DONE_KEYS, decodeNotifyConfig, notifyConfigPath, notifyDeliveriesPath, notifyInstallRecordPath, type NotifyConfig } from '../../effects/terminal/notify-read.ts';
 import { repoHarnessHome } from '../../effects/repo-harness-home.ts';
 import { NOTIFY_CHANNEL_SECRET_KEYS } from '../../core/decision/notify-secret-keys.ts';
+import { classifyBlockedTurnFromBoard } from '../../effects/board/owner-inbox.ts';
 import { renderNotifyConfig, runNotifyRelay } from '../../effects/terminal/notify-relay.ts';
 import { NOTIFY_INSTALL_COMMAND, NOTIFY_START_COMMAND } from '../../core/decision/notify-relay-record.ts';
 import { existsSync, rmSync } from 'node:fs';
@@ -122,6 +123,12 @@ export function uninstallNotify(): void {
 
 export async function relayNotify(home: string): Promise<void> {
   if (!isAbsolute(home)) { process.stderr.write('[notify-relay] --home must be an absolute path.\n'); process.exitCode = 1; return; }
-  try { await runNotifyRelay({ env: { ...process.env, REPO_HARNESS_HOME: home } }); }
+  const env = { ...process.env, REPO_HARNESS_HOME: home };
+  try {
+    await runNotifyRelay({
+      env,
+      classifyBlocked: facts => classifyBlockedTurnFromBoard(facts, { env }),
+    });
+  }
   catch { process.stderr.write(`[notify-relay] The hc event stream ended. Run: ${NOTIFY_START_COMMAND}\n`); process.exitCode = 1; }
 }

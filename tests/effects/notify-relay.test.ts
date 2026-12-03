@@ -8,8 +8,10 @@ import { assertBotEvent } from '../../assets/herdr/github-events/bot-event.mjs';
 import { askMasked } from '../../src/cli/commands/herdr-actions';
 import type { HcEventStream, HcStreamItem, HcTerminal } from '../../src/effects/terminal/herdr-core';
 import { NOTIFY_CHANNEL_SECRET_KEYS } from '../../src/core/decision/notify-secret-keys';
+import { OWNER_INBOX_KIND, OWNER_INBOX_PROTOCOL, formatOwnerInboxDigest } from '../../src/core/board/owner-inbox';
+import { containsSecret, hasUnredactedSecret, isSecretFieldName, redactSecretAssignments, replaceSecrets } from '../../src/core/security/secret-patterns';
 import { notifyConfigPath, notifyDeliveriesPath, notifyInstallRecordPath } from '../../src/effects/terminal/notify-read';
-import { createNotifyRelay, postNotifyEvent, runNotifyRelay } from '../../src/effects/terminal/notify-relay';
+import { createNotifyRelay, postNotifyEvent, postNotifyEventDetailed, runNotifyRelay } from '../../src/effects/terminal/notify-relay';
 import { tmpWorkspace } from '../helpers/repo-fixture';
 
 const ROOT = join(import.meta.dir, '../..');
@@ -51,15 +53,30 @@ const labels = { 'repo-harness.notify': 'on', 'repo-harness.task': '1479', 'repo
 const snapshot = (...terminals: HcTerminal[]): HcStreamItem => ({ type: 'snapshot', seq: 0, terminals });
 
 describe('notify relay', () => {
-  test('a blocked turn reaches the Bot and every human channel with native bodies and is recorded per channel', async () => {
+  test('a worker permission blocked turn hits the Bot webhook only and is suppressed on human channels', async () => {
     const f = relayFixture();
     try {
       await f.feed(snapshot(terminal('t7', labels, { state: 'blocked', app: 'codex', kind: 'permission' })), turn('t7', 'blocked'));
-      expect(f.calls.map(call => call.url)).toEqual(['https://bot.example/routine', SLACK, DISCORD, `https://api.telegram.org/bot${TOKEN}/sendMessage`]);
+      expect(f.calls.map(call => call.url)).toEqual(['https://bot.example/routine']);
       expect(f.calls[0]!.init.headers).toMatchObject({ authorization: `Bearer ${KEY}`, 'x-webhook-key': KEY });
       expect(assertBotEvent(f.calls[0]!.body)).toEqual({ protocol: 'repo-harness.bot-event/v1', source: 'herdr', repository: 'repo-harness',
         kind: 'agent.blocked', ts: '2026-11-03T08:00:00.000Z',
         data: { host: 'mac', terminal: 't7', name: 'agent-t7', agent: 'codex', blocked_kind: 'permission', task: '1479', request_id: 'r-7' } });
+      const at = '2026-11-03T08:00:00.000Z';
+      expect(f.record()).toEqual({ protocol: 1, kind: 'notify_relay_deliveries', last: { at, result: 'succeeded' },
+        channels: { webhook: { at, result: 'succeeded' }, slack: null, discord: null, telegram: null } });
+    } finally { f.cleanup(); }
+  });
+
+  test('an owner-park or I1/I2 blocked turn reaches the Bot and every human channel with native bodies and is recorded per channel', async () => {
+    const f = relayFixture();
+    try {
+      await f.feed(snapshot(terminal('t7', labels, { state: 'blocked', app: 'codex', kind: 'high_security_uncertain' })), turn('t7', 'blocked'));
+      expect(f.calls.map(call => call.url)).toEqual(['https://bot.example/routine', SLACK, DISCORD, `https://api.telegram.org/bot${TOKEN}/sendMessage`]);
+      expect(f.calls[0]!.init.headers).toMatchObject({ authorization: `Bearer ${KEY}`, 'x-webhook-key': KEY });
+      expect(assertBotEvent(f.calls[0]!.body)).toEqual({ protocol: 'repo-harness.bot-event/v1', source: 'herdr', repository: 'repo-harness',
+        kind: 'agent.blocked', ts: '2026-11-03T08:00:00.000Z',
+        data: { host: 'mac', terminal: 't7', name: 'agent-t7', agent: 'codex', blocked_kind: 'high_security_uncertain', task: '1479', request_id: 'r-7' } });
       expect(f.calls[1]!.body.text).toBe('hc blocked: codex @ agent-t7\nterminal t7 · mac\nrepo repo-harness · task 1479 · request r-7');
       expect(f.calls[2]!.body.allowed_mentions).toEqual({ parse: [] });
       expect(f.calls[3]!.body.chat_id).toBe('-42');
@@ -68,9 +85,9 @@ describe('notify relay', () => {
       expect(f.record()).toEqual({ protocol: 1, kind: 'notify_relay_deliveries', last: { at, result: 'succeeded' },
         channels: { webhook: { at, result: 'succeeded' }, slack: { at, result: 'succeeded' }, discord: { at, result: 'succeeded' }, telegram: { at, result: 'succeeded' } } });
       expect(statSync(notifyDeliveriesPath(f.env)).mode & 0o777).toBe(0o600);
-      // The next hc turn is sent at once; a turn is sent once per channel, however late it repeats.
+      // The next hc turn (an I2 block) is sent at once; a turn is sent once per channel, however late it repeats.
       f.tick(1_000);
-      await f.feed(turn('t7', 'working', 2), turn('t7', 'blocked', 2));
+      await f.feed(event('t7', 'status', { status: { state: 'blocked', app: 'codex', kind: 'i2' } }, 2), turn('t7', 'working', 2), turn('t7', 'blocked', 2));
       expect(f.calls).toHaveLength(8);
       expect(f.calls.filter(call => call.url.includes('bot.example')).map(call => call.body.kind)).toEqual(['agent.blocked', 'agent.blocked']);
       f.tick(120_000);
@@ -102,7 +119,7 @@ describe('notify relay', () => {
       return new Response('{"ok":true}', { status: 200 });
     });
     try {
-      await f.feed(snapshot(terminal('t7', labels)), turn('t7', 'blocked'));
+      await f.feed(snapshot(terminal('t7', labels, { state: 'blocked', app: 'codex', kind: 'owner_question' })), turn('t7', 'blocked'));
       expect(f.calls).toHaveLength(4);
       const at = '2026-11-03T08:00:00.000Z';
       expect(f.record()).toMatchObject({ last: { at, result: 'failed' }, channels: {
@@ -120,7 +137,7 @@ describe('notify relay', () => {
   test('Slack escapes broadcast and user mentions in every message field', async () => {
     const f = relayFixture();
     try {
-      await f.feed(snapshot({ ...terminal('t7', labels, { state: 'blocked', app: '<!channel>' }), name: '<!everyone> <@U123|user> & text' }), turn('t7', 'blocked'));
+      await f.feed(snapshot({ ...terminal('t7', labels, { state: 'blocked', app: '<!channel>', kind: 'high_security_uncertain' }), name: '<!everyone> <@U123|user> & text' }), turn('t7', 'blocked'));
       const slack = String(f.calls[1]!.body.text);
       for (const token of ['!channel', '!everyone', '@U123|user']) expect(slack).toContain(`&lt;${token}&gt;`);
       expect(slack).toContain('&amp; text');
@@ -139,7 +156,7 @@ describe('notify relay', () => {
       // A Herdr.app pane that gains the notify label later arrives as a labels event with its record.
       await f.feed(event('t9', 'labels', { labels, record: { ...terminal('t9', {}), name: 'late', status: { state: 'working', app: 'claude' } } }),
         event('t9', 'status', { status: { state: 'blocked', app: 'claude', kind: 'question' } }), turn('t9', 'blocked'));
-      expect(f.calls[4]!.body).toMatchObject({ repository: 'repo-harness', data: { terminal: 't9', name: 'late', agent: 'claude', blocked_kind: 'question', task: '1479', request_id: 'r-7' } });
+      expect(f.calls[1]!.body).toMatchObject({ repository: 'repo-harness', data: { terminal: 't9', name: 'late', agent: 'claude', blocked_kind: 'question', task: '1479', request_id: 'r-7' } });
     } finally { f.cleanup(); }
   });
 
@@ -158,7 +175,7 @@ describe('notify relay', () => {
   test('a missing config or Bot webhook sends nothing, and no payload, log line or record holds a config value', async () => {
     const f = relayFixture(`SLACK_WEBHOOK_URL='${SLACK}'\n`);
     try {
-      await f.feed(snapshot(terminal('t7', labels)), turn('t7', 'blocked'));
+      await f.feed(snapshot(terminal('t7', labels, { state: 'blocked', app: 'codex', kind: 'deployment_request' })), turn('t7', 'blocked'));
       expect(f.calls).toHaveLength(0);
       rmSync(notifyConfigPath(f.env));
       await f.feed(turn('t7', 'blocked'));
@@ -194,6 +211,914 @@ describe('notify relay', () => {
       expect(await postNotifyEvent(f.env, event, send)).toBe('not_configured');
       expect(f.calls).toHaveLength(8);
     } finally { f.cleanup(); }
+  });
+
+  test('postNotifyEventDetailed splits long Discord/Telegram digests, validates Telegram { ok: true }, skips delivered channels on retry, and accepts dotted merge.outcome_unknown', async () => {
+    const f = relayFixture();
+    let telegramOk = false;
+    const send = (async (url: string | URL | Request, init?: RequestInit) => {
+      const targetUrl = String(url);
+      f.calls.push({ url: targetUrl, init: init!, body: JSON.parse(String(init?.body)) as Record<string, unknown> });
+      if (targetUrl.includes('telegram.org')) return new Response(JSON.stringify({ ok: telegramOk }), { status: 200 });
+      return new Response('{"ok":true}', { status: 200 });
+    }) as typeof fetch;
+    const longDigest = [
+      'Owner inbox (o/r) — 20 open items:',
+      ...Array.from({ length: 20 }, (_, i) => [
+        `${i + 1}. [owner_question] issue #${100 + i} (parent #1)`,
+        `   Question: Approve decision #${i + 1} ${'q'.repeat(160)}`,
+        `   URL: https://github.com/o/r/issues/${100 + i}#issuecomment-${2000 + i}`,
+      ].join('\n')),
+      'Reply in one message in the orchestrator or advisor pane. A GitHub comment or notify reply never starts an action.',
+    ].join('\n');
+    try {
+      const first = await postNotifyEventDetailed(f.env, {
+        repository: 'repo-harness',
+        kind: 'owner.digest',
+        data: { slot: '2026-12-03@09:00', item_count: 20, text: longDigest, items: [{ target_number: 100 }] },
+        text: longDigest,
+      }, send);
+      expect(first).toMatchObject({
+        status: 'failed',
+        succeeded_channels: ['webhook', 'slack', 'discord'],
+        failed_channels: ['telegram'],
+      });
+      const discordPosts = f.calls.filter(call => call.url === DISCORD);
+      expect(discordPosts.length).toBeGreaterThan(2);
+      expect(discordPosts.every(call => typeof call.body.content === 'string' && call.body.content.length <= 2000)).toBe(true);
+      const discordText = discordPosts.map(call => String(call.body.content)).join('\n');
+      expect(discordText).toContain('https://github.com/o/r/issues/119#issuecomment-2019');
+      expect(discordText).toContain('A GitHub comment or notify reply never starts an action.');
+
+      const callsBeforeRetry = f.calls.length;
+      telegramOk = true;
+      const retry = await postNotifyEventDetailed(f.env, {
+        repository: 'repo-harness',
+        kind: 'owner.digest',
+        data: { slot: '2026-12-03@09:00', item_count: 20, text: longDigest, items: [{ target_number: 100 }] },
+        text: longDigest,
+        skip_channels: first.succeeded_channels,
+      }, send);
+      expect(retry).toMatchObject({ status: 'sent', succeeded_channels: ['telegram'], failed_channels: [] });
+      const retryCalls = f.calls.slice(callsBeforeRetry);
+      expect(retryCalls.every(call => call.url.includes('telegram.org'))).toBe(true);
+      expect(retryCalls.length).toBeGreaterThan(1);
+      expect(retryCalls.every(call => typeof call.body.text === 'string' && call.body.text.length <= 4096)).toBe(true);
+      expect(retryCalls.map(call => String(call.body.text)).join('\n')).toContain('A GitHub comment or notify reply never starts an action.');
+
+      const callsBeforeMerge = f.calls.length;
+      const mergeOutcome = await postNotifyEventDetailed(f.env, {
+        repository: 'repo-harness',
+        kind: 'merge.outcome_unknown',
+        data: { pr: 401, error: 'merge_outcome_unknown' },
+        text: 'P0 merge_outcome_unknown on PR #401',
+      }, send);
+      expect(mergeOutcome.status).toBe('sent');
+      expect(f.calls.slice(callsBeforeMerge)).toHaveLength(4);
+      expect(assertBotEvent(f.calls[callsBeforeMerge]!.body)).toMatchObject({ kind: 'merge.outcome_unknown', data: { pr: 401 } });
+    } finally { f.cleanup(); }
+  });
+
+  test('postNotifyEventDetailed and relay redact env secrets, high-entropy tokens, and credentialed URLs across text and data while keeping public GitHub links', async () => {
+    const f = relayFixture();
+    const ghToken = 'ghp_TestSecretToken1234567890abcdefghij';
+    const anthropicKey = 'sk-ant-api03-SecretAnthropicValue9876543210';
+    const rawCredUrl = 'https://alice:shortpass@github.com/aimpact-inc/repo-harness.git';
+    const rawBearer = 'Authorization: Bearer short-bearer-secret';
+    const rawBasic = 'Authorization: Basic dXNlcjpzZWNyZXQ=';
+    const rawProseToken = 'Zx9Qm2Lp7Rt4Vb8Nc3Wd6Yh1Ks5Jf0Ag2Bd';
+    const proseWithRepoPath = `Rotate the deploy token ${rawProseToken} before merging src/core/board/owner-inbox.ts`;
+    const proseWithRunbook = `Rotate the deploy token ${rawProseToken} per ops/runbook.md before v0.39.0`;
+    const headSha = 'a'.repeat(40);
+    const safeUrl = 'https://github.com/aimpact-inc/repo-harness/issues/3819#issuecomment-1234';
+    const secretEnv: NodeJS.ProcessEnv = { ...f.env, GH_TOKEN: ghToken, ANTHROPIC_API_KEY: anthropicKey };
+    const send = (async (url: string | URL | Request, init?: RequestInit) => {
+      f.calls.push({ url: String(url), init: init!, body: JSON.parse(String(init?.body)) as Record<string, unknown> });
+      return new Response('{"ok":true}', { status: 200 });
+    }) as typeof fetch;
+    try {
+      expect(containsSecret(rawBasic)).toBe(true);
+      expect(replaceSecrets(rawBasic)).toBe('Authorization: Basic [REDACTED]');
+      expect(hasUnredactedSecret(replaceSecrets(rawBasic))).toBe(false);
+
+      const digestResult = await postNotifyEventDetailed(secretEnv, {
+        repository: 'repo-harness',
+        kind: 'owner.digest',
+        data: {
+          slot: '2026-12-03@09:00',
+          repository: 'aimpact-inc/repo-harness',
+          head_sha: headSha,
+          item_count: 1,
+          text: `Digest error: ${ghToken} ${anthropicKey} ${KEY} ${rawCredUrl} ${rawBearer} ${rawBasic} ${proseWithRepoPath}\nURL: ${safeUrl}`,
+          items: [{
+            target_number: 3819,
+            question: `${rawBasic} ${proseWithRepoPath}`,
+            recommendation: proseWithRunbook,
+            url: safeUrl,
+          }],
+        },
+        text: `Owner inbox: ${ghToken} ${anthropicKey} ${KEY} ${rawCredUrl} ${rawBearer} ${rawBasic} ${proseWithRepoPath}\nURL: ${safeUrl}`,
+      }, send);
+      expect(digestResult.status).toBe('sent');
+      expect(f.calls).toHaveLength(4);
+      const digestWire = JSON.stringify(f.calls.map(call => call.body));
+      for (const leaked of [ghToken, anthropicKey, KEY, 'alice:shortpass', 'short-bearer-secret', 'dXNlcjpzZWNyZXQ=', rawProseToken]) {
+        expect(digestWire).not.toContain(leaked);
+      }
+      expect(digestWire).toContain(safeUrl);
+      expect(String(f.calls[1]!.body.text)).toContain(safeUrl);
+      const botData = f.calls[0]!.body.data as { head_sha: string; repository: string; slot: string; items: Array<{ url: string; question: string; recommendation: string }> };
+      expect(botData.head_sha).toBe(headSha);
+      expect(botData.repository).toBe('aimpact-inc/repo-harness');
+      expect(botData.slot).toBe('2026-12-03@09:00');
+      expect(botData.items[0]!.url).toBe(safeUrl);
+      expect(botData.items[0]!.question).not.toContain('dXNlcjpzZWNyZXQ=');
+      expect(botData.items[0]!.question).not.toContain(rawProseToken);
+      expect(botData.items[0]!.recommendation).not.toContain(rawProseToken);
+
+      // Unknown / unlisted event kinds fail closed on human channels (Bot webhook only).
+      const beforeUnknown = f.calls.length;
+      const unknownResult = await postNotifyEventDetailed(secretEnv, {
+        repository: 'repo-harness',
+        kind: 'worker.debug',
+        data: { detail: `failed with ${anthropicKey} on ${rawCredUrl}` },
+        text: `debug ${ghToken}`,
+      }, send);
+      expect(unknownResult).toMatchObject({ status: 'sent', succeeded_channels: ['webhook'], failed_channels: [] });
+      expect(f.calls.slice(beforeUnknown).map(call => call.url)).toEqual(['https://bot.example/routine']);
+      const unknownWire = JSON.stringify(f.calls.slice(beforeUnknown).map(call => call.body));
+      for (const leaked of [ghToken, anthropicKey, 'alice:shortpass']) expect(unknownWire).not.toContain(leaked);
+
+      // Relay `agent.blocked` also redacts env secrets embedded in terminal metadata.
+      const relayCalls: Call[] = [];
+      const relaySend = (async (url: string | URL | Request, init?: RequestInit) => {
+        relayCalls.push({ url: String(url), init: init!, body: JSON.parse(String(init?.body)) as Record<string, unknown> });
+        return new Response('{"ok":true}', { status: 200 });
+      }) as typeof fetch;
+      const secretRelay = createNotifyRelay({ env: secretEnv, send: relaySend, now: () => AT, host: 'mac', log: () => {} });
+      secretRelay.handle(snapshot({ ...terminal('t7', labels, { state: 'blocked', app: 'codex', kind: 'high_security_uncertain' }), name: `pane-${ghToken}` }));
+      secretRelay.handle(turn('t7', 'blocked'));
+      await secretRelay.settled();
+      expect(relayCalls).toHaveLength(4);
+      expect(JSON.stringify(relayCalls.map(call => call.body))).not.toContain(ghToken);
+
+      // Relay top-level identity fields (`name`, `request_id`, `task`, `terminal`, `host`, `agent`) preserve
+      // benign high-entropy/task-prefixed IDs while still redacting real secrets in those same fields.
+      const idName = 'task-0123456789abcdef0123';
+      const idRequest = '550e8400-e29b-41d4-a716-446655440000';
+      const idTask = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+      const beforeIdentity = relayCalls.length;
+      secretRelay.handle(snapshot({
+        ...terminal('t-id-1', { ...labels, 'repo-harness.task': idTask, 'repo-harness.request': idRequest }, { state: 'blocked', app: 'codex', kind: 'permission' }),
+        name: idName,
+      }));
+      secretRelay.handle(turn('t-id-1', 'blocked'));
+      await secretRelay.settled();
+      const identityWebhook = relayCalls.slice(beforeIdentity).find(call => call.url === 'https://bot.example/routine');
+      expect(identityWebhook?.body.data).toMatchObject({
+        host: 'mac',
+        terminal: 't-id-1',
+        name: idName,
+        agent: 'codex',
+        task: idTask,
+        request_id: idRequest,
+      });
+
+      const syntheticOpenAi = `${'sk'}-${'A'.repeat(24)}`;
+      const syntheticPat = `${'ghp'}_${'B'.repeat(24)}`;
+      const beforeBadIdentity = relayCalls.length;
+      secretRelay.handle(snapshot({
+        ...terminal('t-id-2', { ...labels, 'repo-harness.task': syntheticPat, 'repo-harness.request': `password:demo_secret_req` }, { state: 'blocked', app: 'codex', kind: 'permission' }),
+        name: syntheticOpenAi,
+      }));
+      secretRelay.handle(turn('t-id-2', 'blocked'));
+      secretRelay.handle(snapshot({
+        ...terminal('t-id-3', { ...labels, 'repo-harness.task': KEY }, { state: 'blocked', app: 'codex', kind: 'permission' }),
+        name: ghToken,
+      }));
+      secretRelay.handle(turn('t-id-3', 'blocked'));
+      await secretRelay.settled();
+      const badIdentityWire = JSON.stringify(relayCalls.slice(beforeBadIdentity).map(call => call.body));
+      for (const leaked of [syntheticOpenAi, syntheticPat, 'demo_secret_req', KEY, ghToken]) {
+        expect(badIdentityWire).not.toContain(leaked);
+      }
+
+      // Complete credential assignment redaction: literal `#` in values (`none#S3cret!`, `#secret`),
+      // quoted passwords with spaces / `#`, and unquoted multi-word secrets must never leak while
+      // real empty/placeholder tokens and whitespace-preceded inline `#` comments stay intact.
+      expect(containsSecret('PASSWORD=none#S3cret!')).toBe(true);
+      expect(containsSecret('PASSWORD="my secret pass"')).toBe(true);
+      expect(containsSecret("PASSWORD='my #secret pass'")).toBe(true);
+      expect(containsSecret('PASSWORD=none # inline comment')).toBe(false);
+      expect(containsSecret('PASSWORD=""\nAPI_KEY=\'\'\nTOKEN=<unset>\nSECRET=redacted')).toBe(false);
+      expect(redactSecretAssignments('PASSWORD=none#S3cret!')).toBe('PASSWORD=[REDACTED]');
+      expect(redactSecretAssignments('PASSWORD=#S3cret!')).toBe('PASSWORD=[REDACTED]');
+      expect(redactSecretAssignments('PASSWORD=foo\\ #bar')).toBe('PASSWORD=[REDACTED]');
+      expect(redactSecretAssignments('PASSWORD=foo\\\\ #inline')).toBe('PASSWORD=[REDACTED] #inline');
+      expect(redactSecretAssignments('PASSWORD="my secret pass"; before release')).toBe('PASSWORD=[REDACTED]; before release');
+      expect(redactSecretAssignments('PASSWORD="my secret pass" extra')).toBe('PASSWORD=[REDACTED]');
+      expect(redactSecretAssignments("PASSWORD='my #secret pass' # note")).toBe('PASSWORD=[REDACTED] # note');
+      expect(containsSecret("PASSWORD='parents\\' house password'")).toBe(true);
+      expect(redactSecretAssignments("PASSWORD='parents\\' house password'")).toBe('PASSWORD=[REDACTED]');
+      expect(redactSecretAssignments("PASSWORD='parents\\' house password' # note")).toBe('PASSWORD=[REDACTED] # note');
+      expect(redactSecretAssignments('PASSWORD="my \\"escaped\\" secret", API_KEY=none#Tok2')).toBe('PASSWORD=[REDACTED], API_KEY=[REDACTED]');
+      expect(redactSecretAssignments('PASSWORD=my unquoted secret # inline note')).toBe('PASSWORD=[REDACTED] # inline note');
+      expect(redactSecretAssignments('PASSWORD=none # inline note')).toBe('PASSWORD=none # inline note');
+      expect(redactSecretAssignments('PASSWORD= # empty comment')).toBe('PASSWORD= # empty comment');
+      expect(redactSecretAssignments('PASSWORD=""\nAPI_KEY=\'\'\nSECRET_TPL=``\nTOKEN=<unset>\nSECRET=redacted')).toBe('PASSWORD=""\nAPI_KEY=\'\'\nSECRET_TPL=``\nTOKEN=<unset>\nSECRET=redacted');
+      expect(containsSecret('PASSWORD = ``')).toBe(false);
+      expect(containsSecret('PASSWORD = `my #secret pass`')).toBe(true);
+      expect(redactSecretAssignments('PASSWORD = `my #secret pass` # note')).toBe('PASSWORD = [REDACTED] # note');
+      expect(redactSecretAssignments('PASSWORD="" # comment\nPASSWORD="" ;\n{"password": ""}', { caseInsensitiveKeys: true, allowQuotedKeys: true }))
+        .toBe('PASSWORD="" # comment\nPASSWORD="" ;\n{"password": ""}');
+      expect(containsSecret('const PASSWORD = "" + "correct horse battery staple";')).toBe(true);
+      expect(containsSecret('const PASSWORD\n  = "correct horse battery staple";')).toBe(true);
+      expect(containsSecret('PASSWORD = "%s" % "correct horse battery staple"')).toBe(true);
+      expect(containsSecret('PASSWORD = "{0}" -f "correct horse battery staple"')).toBe(true);
+      expect(containsSecret('PASSWORD = "" or "correct horse battery staple"')).toBe(true);
+      expect(containsSecret('PASSWORD = "{}".format("correct horse battery staple")')).toBe(true);
+      expect(redactSecretAssignments('const PASSWORD = "" + "correct horse battery staple";')).toBe('const PASSWORD = [REDACTED]');
+      expect(redactSecretAssignments('PASSWORD = "%s" % "correct horse battery staple"')).toBe('PASSWORD = [REDACTED]');
+      expect(redactSecretAssignments('PASSWORD = "{0}" -f "correct horse battery staple"')).toBe('PASSWORD = [REDACTED]');
+      expect(redactSecretAssignments('PASSWORD = "" or "correct horse battery staple"')).toBe('PASSWORD = [REDACTED]');
+      expect(redactSecretAssignments('PASSWORD = "{}".format("correct horse battery staple")')).toBe('PASSWORD = [REDACTED]');
+      expect(redactSecretAssignments('PASSWORD=""#secret')).toBe('PASSWORD=[REDACTED]');
+      expect(redactSecretAssignments("PASSWORD='correct horse',battery-staple")).toBe('PASSWORD=[REDACTED]');
+      expect(redactSecretAssignments("PASSWORD='correct horse',battery-staple # note")).toBe('PASSWORD=[REDACTED] # note');
+      expect(containsSecret("PASSWORD='',battery-staple")).toBe(true);
+      expect(redactSecretAssignments("PASSWORD='',battery-staple")).toBe('PASSWORD=[REDACTED]');
+      expect(redactSecretAssignments("PASSWORD='correct horse')suffix")).toBe('PASSWORD=[REDACTED]');
+      expect(redactSecretAssignments("PASSWORD='correct horse']suffix")).toBe('PASSWORD=[REDACTED]');
+      expect(redactSecretAssignments("PASSWORD='correct horse'}suffix")).toBe('PASSWORD=[REDACTED]');
+      expect(redactSecretAssignments("PASSWORD='a'),b")).toBe('PASSWORD=[REDACTED]');
+      expect(redactSecretAssignments('const PASSWORD\n  = "correct horse battery staple";')).toBe('const PASSWORD\n  = [REDACTED];');
+      expect(redactSecretAssignments('const password\n  = "moss!river7";', { caseInsensitiveKeys: true, allowQuotedKeys: true }))
+        .toBe('const password\n  = [REDACTED];');
+      expect(redactSecretAssignments("PASSWORD = '' ?? \"secret\" # note")).toBe('PASSWORD = [REDACTED] # note');
+      expect(redactSecretAssignments('PASSWORD = "" + "my #secret" # note')).toBe('PASSWORD = [REDACTED] # note');
+      expect(redactSecretAssignments('{"password": "json pass", "authorization": "Basic dXNlcjpzZWNyZXQ="}', { caseInsensitiveKeys: true, allowQuotedKeys: true }))
+        .toBe('{"password": [REDACTED], "authorization": [REDACTED]}');
+      expect(redactSecretAssignments('password: yaml secret\napi_key: short-yaml-key', { caseInsensitiveKeys: true, allowQuotedKeys: true }))
+        .toBe('password: [REDACTED]\napi_key: [REDACTED]');
+      expect(redactSecretAssignments(
+        [
+          '`password`: moss!river7',
+          '**password**: moss!river8',
+          '**password:** moss!river8b',
+          '__password__: moss!river9',
+          '*Password*: moss!wrap1',
+          '***Password***: moss!wrap2',
+          '_Password_: moss!wrap3',
+          '___Password___: moss!wrap4',
+          '~~Password~~: moss!wrap5',
+          '*`Password`*: moss!wrap6',
+          '__*Password*__: moss!wrap7',
+          '_*Password*_: moss!wrap8',
+          '**"Password"**: moss!wrap9',
+          '*Password:* moss!wrap10',
+          '`Password:` moss!wrap11',
+          '~~Password:~~ moss!wrap12',
+          '**`Password:`** moss!wrap13',
+          '**Password:**" #secret"',
+          "**Password:**' #secret'",
+          '**Password:**` #secret`',
+          '`Password:`" #secret"',
+          '`Password:`` #secret`',
+          '**`Password:`**" #secret"',
+          'PASSWORD:***',
+          '`Authorization`: Bearer md-bearer-7',
+          'Rotate apiKey: camelApi1',
+          'openaiApiKey=camelApi2',
+          '**apiKey:** camelApi3',
+          'databaseUrl=short-db-val',
+          'postgresUrl=short-pg-val',
+          'mongodbUri=short-mongo-val',
+          'redisUrl=short-redis-val',
+          '//registry.npmjs.org/:_authToken=hunterNpm1',
+          '_authToken=hunterNpm2',
+          '`password`: none',
+          '**password**: <unset>',
+          '**Password:** <unset>',
+          '*Password*: none',
+        ].join('\n'),
+        { caseInsensitiveKeys: true, allowQuotedKeys: true },
+      )).toBe([
+        '`password`: [REDACTED]',
+        '**password**: [REDACTED]',
+        '**password:** [REDACTED]',
+        '__password__: [REDACTED]',
+        '*Password*: [REDACTED]',
+        '***Password***: [REDACTED]',
+        '_Password_: [REDACTED]',
+        '___Password___: [REDACTED]',
+        '~~Password~~: [REDACTED]',
+        '*`Password`*: [REDACTED]',
+        '__*Password*__: [REDACTED]',
+        '_*Password*_: [REDACTED]',
+        '**"Password"**: [REDACTED]',
+        '*Password:* [REDACTED]',
+        '`Password:` [REDACTED]',
+        '~~Password:~~ [REDACTED]',
+        '**`Password:`** [REDACTED]',
+        '**Password:**[REDACTED]',
+        '**Password:**[REDACTED]',
+        '**Password:**[REDACTED]',
+        '`Password:`[REDACTED]',
+        '`Password:`[REDACTED]',
+        '**`Password:`**[REDACTED]',
+        'PASSWORD:[REDACTED]',
+        '`Authorization`: [REDACTED]',
+        'Rotate apiKey: [REDACTED]',
+        'openaiApiKey=[REDACTED]',
+        '**apiKey:** [REDACTED]',
+        'databaseUrl=[REDACTED]',
+        'postgresUrl=[REDACTED]',
+        'mongodbUri=[REDACTED]',
+        'redisUrl=[REDACTED]',
+        '//registry.npmjs.org/:_authToken=[REDACTED]',
+        '_authToken=[REDACTED]',
+        '`password`: none',
+        '**password**: <unset>',
+        '**Password:** <unset>',
+        '*Password*: none',
+      ].join('\n'));
+      expect(redactSecretAssignments(
+        [
+          'Password: #moss!river7',
+          '**Password:** #moss!river7',
+          '**Database password:** #moss!river7',
+          '**Database password**: #moss!river7',
+          '*My API key:* moss!river7',
+          'My API key: moss!river7',
+          '`Database password:` #moss!river7',
+          'PASSWORD="line1\nline2"',
+          "PASSWORD='sline1\nsline2'",
+          'PASSWORD=`tline1\ntline2`',
+          'password: |-\n  indented_secret\n  line2\nvisible: ok',
+          '  password: >+\n    part1\n\n    part2\n  visible: ok',
+          'PASSWORD =\n  nextLineSecret\nvisible: ok',
+          'PASSWORD =\nnextLineSecret\nvisible: ok',
+          '**Password:**\n#moss!river7\nRecommendation: ok',
+          'PASSWORD =\n  <unset>\nvisible: ok',
+          'Question: Rotate PASSWORD=\nRecommendation: Keep unset.',
+          '   Question: password: |-\n  moss!river7\n  second!line\n   Recommendation: none',
+          '   Question: PASSWORD =\n  moss!river7\n  second!line\n   Recommendation: none',
+          'password: &shared |-\n  demo_secret_yaml1\nvisible: ok',
+          'password: !!str |-\n  demo_secret_yaml2\nvisible: ok',
+          'password: &shared !!str |-\n  demo_secret_yaml3\n  demo_secret_yaml4\nvisible: ok',
+          'password: &shared\n  demo_secret_yaml5\nvisible: ok',
+          'password: !!str\n  demo_secret_yaml6\nvisible: ok',
+          'password: &shared "demo_secret_yaml8\n  demo_secret_yaml9"\nvisible: ok',
+          "password: !!str 'demo_secret_yaml10\n  demo_secret_yaml11'\nvisible: ok",
+          '   Question: password: &shared !!str |-\n  demo_secret_yaml7\n   Recommendation: none',
+          '1. [owner_question] issue #101 (parent #3800)\n   Question: PASSWORD="unclosedLine1\nunclosedLine2\n   Recommendation: none\n2. [owner_question] issue #102 (parent #3800)\n   Question: Choose "A" or "B"\n   Recommendation: none',
+          'no_auth=true',
+          '_auth=YWxpY2U6c2FtcGxlMTIz',
+          'passphrase=cedar!cloud7',
+          'SSH_PASSPHRASE=cedar!cloud8',
+        ].join('\n'),
+        { caseInsensitiveKeys: true, allowQuotedKeys: true, notificationProse: true },
+      )).toBe([
+        'Password: [REDACTED]',
+        '**Password:** [REDACTED]',
+        '**Database password:** [REDACTED]',
+        '**Database password**: [REDACTED]',
+        '*My API key:* [REDACTED]',
+        'My API key: [REDACTED]',
+        '`Database password:` [REDACTED]',
+        'PASSWORD=[REDACTED]',
+        'PASSWORD=[REDACTED]',
+        'PASSWORD=[REDACTED]',
+        'password: [REDACTED]\nvisible: ok',
+        '  password: [REDACTED]\n  visible: ok',
+        'PASSWORD =\n  [REDACTED]\nvisible: ok',
+        'PASSWORD =\n[REDACTED]\nvisible: ok',
+        '**Password:**\n[REDACTED]\nRecommendation: ok',
+        'PASSWORD =\n  <unset>\nvisible: ok',
+        'Question: Rotate PASSWORD=\nRecommendation: Keep unset.',
+        '   Question: password: [REDACTED]\n   Recommendation: none',
+        '   Question: PASSWORD =\n  [REDACTED]\n   Recommendation: none',
+        'password: [REDACTED]\nvisible: ok',
+        'password: [REDACTED]\nvisible: ok',
+        'password: [REDACTED]\nvisible: ok',
+        'password: [REDACTED]\nvisible: ok',
+        'password: [REDACTED]\nvisible: ok',
+        'password: [REDACTED]\nvisible: ok',
+        'password: [REDACTED]\nvisible: ok',
+        '   Question: password: [REDACTED]\n   Recommendation: none',
+        '1. [owner_question] issue #101 (parent #3800)\n   Question: PASSWORD=[REDACTED]\n   Recommendation: none\n2. [owner_question] issue #102 (parent #3800)\n   Question: Choose "A" or "B"\n   Recommendation: none',
+        'no_auth=true',
+        '_auth=[REDACTED]',
+        'passphrase=[REDACTED]',
+        'SSH_PASSPHRASE=[REDACTED]',
+      ].join('\n'));
+      expect(isSecretFieldName('passphrase')).toBe(true);
+      expect(isSecretFieldName('sshPassphrase')).toBe(true);
+      expect(isSecretFieldName('_auth')).toBe(true);
+      expect(isSecretFieldName('no_auth')).toBe(false);
+      expect(containsSecret('SSH_PASSPHRASE=cedar!cloud8')).toBe(true);
+      expect(replaceSecrets('//registry.npmjs.org/:_auth=YWxpY2U6c2FtcGxlMTIz')).toBe('[NPMRC AUTH REDACTED]');
+      expect(replaceSecrets('//registry.npmjs.org/:_auth="YWxpY2U6c2FtcGxlMTIz"')).toBe('[NPMRC AUTH REDACTED]');
+      expect(replaceSecrets('curl --user alice:test-only7 https://svc.example/')).toBe('curl --user [REDACTED] https://svc.example/');
+      expect(replaceSecrets('curl --user=alice:test-only8 https://svc.example/')).toBe('curl --user=[REDACTED] https://svc.example/');
+      expect(replaceSecrets('curl -u alice:test-only9 https://svc.example/')).toBe('curl -u [REDACTED] https://svc.example/');
+      expect(replaceSecrets('curl -ualice:test-only10 https://svc.example/')).toBe('curl -u[REDACTED] https://svc.example/');
+      expect(replaceSecrets('curl -U proxy:test-only11 https://svc.example/')).toBe('curl -U [REDACTED] https://svc.example/');
+      expect(replaceSecrets('curl -sSu alice:test-only13 https://svc.example/')).toBe('curl -sSu [REDACTED] https://svc.example/');
+      expect(replaceSecrets('curl -sSualice:test-only14 https://svc.example/')).toBe('curl -sSu[REDACTED] https://svc.example/');
+      expect(replaceSecrets('curl -sSU proxy:test-only15 https://svc.example/')).toBe('curl -sSU [REDACTED] https://svc.example/');
+      expect(replaceSecrets('curl --oauth2-bearer bearer-tok16 https://svc.example/')).toBe('curl --oauth2-bearer [REDACTED] https://svc.example/');
+      expect(replaceSecrets('curl --oauth2-bearer=bearer-tok17 https://svc.example/')).toBe('curl --oauth2-bearer=[REDACTED] https://svc.example/');
+      expect(replaceSecrets('/usr/bin/curl --user \\\n  alice:test-only18 \\\n  https://svc.example/')).toBe('/usr/bin/curl --user \\\n  [REDACTED] \\\n  https://svc.example/');
+      expect(replaceSecrets('{"cmd": "curl -u alice:test-only19 https://svc.example/"}')).toBe('{"cmd": "curl -u [REDACTED] https://svc.example/"}');
+      expect(replaceSecrets('{"q": "Check curl -u alice:test-only21", "url": "https://svc.example/"}')).toBe('{"q": "Check curl -u [REDACTED]", "url": "https://svc.example/"}');
+      expect(replaceSecrets('{"cmd": "Run curl -u \\"alice:pass word27\\""}')).toBe('{"cmd": "Run curl -u [REDACTED]"}');
+      expect(replaceSecrets('(curl -u alice:test-only20)')).toBe('(curl -u [REDACTED])');
+      for (const [curlIn, curlOut] of [
+        ['Check curl -H "Accept: application/json" -u alice:sec22 https://svc.example/', 'Check curl -H "Accept: application/json" -u [REDACTED] https://svc.example/'],
+        ['Check curl "https://svc.example/" -u "alice:sec23"', 'Check curl "https://svc.example/" -u [REDACTED]'],
+        ['curl "https://api.example.com" --user sam:moss!river7', 'curl "https://api.example.com" --user [REDACTED]'],
+        ["Check curl -H 'Accept: application/json' -u alice:sec24 https://svc.example/", "Check curl -H 'Accept: application/json' -u [REDACTED] https://svc.example/"],
+        ['Check curl --header="Accept: application/json" -u alice:sec25 https://svc.example/', 'Check curl --header="Accept: application/json" -u [REDACTED] https://svc.example/'],
+        ['curl -u alice:"pass word26" https://svc.example/', 'curl -u [REDACTED] https://svc.example/'],
+        ["curl --data 'C:\\' --user alice:demo_secret_alpha https://svc.example/", "curl --data 'C:\\' --user [REDACTED] https://svc.example/"],
+        ["curl --user 'alice:'\"demo_secret_beta\" https://svc.example/", 'curl --user [REDACTED] https://svc.example/'],
+        ['curl --user alice:prefix"demo_secret_gamma" https://svc.example/', 'curl --user [REDACTED] https://svc.example/'],
+        ['curl --data foo:\\"bar --user alice:demo_secret_delta https://svc.example/', 'curl --data foo:\\"bar --user [REDACTED] https://svc.example/'],
+        ['curl "--user" alice:demo_secret_eps https://svc.example/', 'curl "--user" [REDACTED] https://svc.example/'],
+        ["curl '--user' alice:demo_secret_zeta https://svc.example/", "curl '--user' [REDACTED] https://svc.example/"],
+        ['curl --"user"=alice:demo_secret_eta https://svc.example/', 'curl --"user"=[REDACTED] https://svc.example/'],
+        ['curl "-u""alice:demo_secret_theta" https://svc.example/', 'curl "-u"[REDACTED] https://svc.example/'],
+        ['curl "-su" alice:demo_secret_iota https://svc.example/', 'curl "-su" [REDACTED] https://svc.example/'],
+        ['curl --us\\er alice:demo_secret_kappa https://svc.example/', 'curl --us\\er [REDACTED] https://svc.example/'],
+        ['{"cmd": "curl \\"--user\\" \'alice:\'\\"demo_secret_lambda\\""}', '{"cmd": "curl \\"--user\\" [REDACTED]"}'],
+        ['{"cmd": "curl --data foo:\\"bar --user alice:demo_secret_mu", "other": "foo:\\"baz"}', '{"cmd": "curl --data foo:\\"bar --user [REDACTED]", "other": "foo:\\"baz"}'],
+        ['curl --data foo:\\"bar --user alice:demo_secret_nu --data baz:\\"qux', 'curl --data foo:\\"bar --user [REDACTED] --data baz:\\"qux'],
+        ['curl --data foo:\\"bar --user alice:demo_secret_xi --header "X-Test: \\"1\\""', 'curl --data foo:\\"bar --user [REDACTED] --header "X-Test: \\"1\\""'],
+        ['Error: missing " before; curl --user "alice:demo_secret_omicron" https://svc.example/', 'Error: missing " before; curl --user [REDACTED] https://svc.example/'],
+        ['Error: missing " before; curl -H "Accept: application/json" --user alice:demo_secret_pi https://svc.example/', 'Error: missing " before; curl -H "Accept: application/json" --user [REDACTED] https://svc.example/'],
+      ] as const) {
+        expect(containsSecret(curlIn)).toBe(true);
+        expect(replaceSecrets(curlIn)).toBe(curlOut);
+        expect(hasUnredactedSecret(curlOut)).toBe(false);
+      }
+      expect(containsSecret('curl "--user" "" https://svc.example/')).toBe(false);
+      expect(containsSecret('curl --"user"=none https://svc.example/')).toBe(false);
+      expect(containsSecret('{"q": "Check curl https://svc.example/", "other": "-u notcurl"}')).toBe(false);
+      expect(replaceSecrets('curl \\\n  --user alice:test-only12 \\\n  https://svc.example/')).toBe('curl \\\n  --user [REDACTED] \\\n  https://svc.example/');
+      expect(replaceSecrets('curl --url https://svc.example/ && git diff -u file.ts')).toBe('curl --url https://svc.example/ && git diff -u file.ts');
+      expect(containsSecret('curl --url https://svc.example/ && git diff -u file.ts')).toBe(false);
+      expect(containsSecret('curl -Fupload=field -XPUT https://svc.example/ && mytool --curl -u notcurl')).toBe(false);
+      expect(containsSecret('curl -sSu alice:test-only13 https://svc.example/')).toBe(true);
+      expect(containsSecret('curl --oauth2-bearer bearer-tok16 https://svc.example/')).toBe(true);
+      for (const query of ['access_key=fake%21access7', 'api_key=fake1', 'secret_key=fake2', 'auth_token=fake3', 'accessKey=fake4', 'password=fake5']) {
+        expect(containsSecret(`https://svc.example/?${query}`)).toBe(true);
+        expect(replaceSecrets(`https://svc.example/?${query}`)).toBe('[ENDPOINT REDACTED]');
+      }
+
+      // Pre-entropy structured credential scrubbing (long-username postgres URLs, long-hostname ?token= URLs,
+      // JSON/lowercase YAML/markdown/Authorization/.npmrc assignments, escaped `#`, and >31-char GitHub permalinks).
+      const longPgUser = 'very_long_postgres_service_username_12345';
+      const longPgCredUrl = `postgres://${longPgUser}:shortDbPass@db.internal.example:5432/app`;
+      const longPgBareUrl = `postgres://${longPgUser}@db.internal.example:5432/app`;
+      const longHostTokenUrl = 'https://very-long-first-hostname-label-over-32-chars.example.com/hook?token=shortTok9';
+      const mediumProfileUrl = 'https://medium.com/@author';
+      const longOwner = 'a'.repeat(39);
+      const longRepo = 'r'.repeat(64);
+      const longGithubUrl = `https://github.com/${longOwner}/${longRepo}/issues/3819#issuecomment-5555`;
+      const beforeAssign = f.calls.length;
+      const digestBody = [
+        'Owner inbox: rotate PASSWORD=none#S3cret! and PASSWORD=foo\\ #bar',
+        'Use PASSWORD="my secret pass"; TOKEN=\'my #secret pass\'',
+        "Escaped PASSWORD='parents\\' house password'",
+        "Suffix PASSWORD='correct horse',shell-suffix-9",
+        'Exprs PASSWORD = "%s" % "correct horse battery staple"',
+        'Ps PASSWORD = "{0}" -f "ps secret pass"',
+        'Py PASSWORD = "" or "py or secret"',
+        'Fmt PASSWORD = "{}".format("fmt secret pass")',
+        'Tpl PASSWORD = `tpl #secret pass`',
+        'Empty TPL_PASSWORD = ``',
+        `DB ${longPgCredUrl} and ${longPgBareUrl} and ${longHostTokenUrl}`,
+        '{"password": "json secret", "authorization": "Basic dXNlcjpzZWNyZXQ="}',
+        "password: yaml secret pass\n'Authorization': 'Bearer short-bearer'",
+        '`password`: moss!river7',
+        '**password**: moss!river8',
+        '__password__: moss!river9',
+        '*Password*: wrapStar1',
+        '***Password***: wrapTriple2',
+        '~~Password~~: wrapStrike3',
+        '*`Password`*: wrapMix4',
+        '_*Password*_: wrapMix5',
+        '**"Password"**: wrapQuote6',
+        '*Password:* wrapColon7',
+        '~~Password:~~ wrapColon8',
+        '**Password:**" #qsec1"',
+        "**Password:**' #qsec2'",
+        '**Password:**` #qsec3`',
+        '`Password:`" #qsec4"',
+        '`Password:`` #qsec5`',
+        '`Authorization`: Bearer md-bearer-7',
+        'Rotate apiKey: camelWire1',
+        'openaiApiKey=camelWire2',
+        '**apiKey:** camelWire3',
+        'databaseUrl=camelWireDb4',
+        '//registry.npmjs.org/:_authToken=hunterNpm1',
+        '//registry.npmjs.org/:_auth=YWxpY2U6c2FtcGxlMTIz',
+        'Password: #hashSecret1',
+        '**Database password:** #hashSecret2',
+        '*My API key:* multiWordKey3',
+        'PASSWORD="mlQuote1\nmlQuote2"',
+        'password: |-\n  yamlBlockSecret1\n  yamlBlockSecret2\nvisible_after_yaml: ok',
+        '   Question: password: |-\n  digestBlockSecret1\n  digestBlockSecret2\n   Recommendation: none',
+        '   Question: PASSWORD =\n  digestNextSecret3\n  digestNextSecret4\n   Recommendation: none',
+        '1. [owner_question] issue #101 (parent #3800)\n   Question: PASSWORD="digestUnclosed1\ndigestUnclosed2\n   Recommendation: none\n2. [owner_question] issue #102 (parent #3800)\n   Question: Choose "A" or "B"',
+        'PASSWORD =\n  nextLineSecret3',
+        '**Password:**\n#nextLineHash4',
+        'no_auth=true',
+        '_auth=bareNpmAuth1',
+        'passphrase=cedar!cloud7',
+        'curl --user alice:curlPass1 https://svc.example/',
+        'curl -ualice:curlPass2 https://svc.example/',
+        'curl -sSu alice:curlCombo3 --oauth2-bearer bearerTok4 https://svc.example/',
+        'https://svc.example/?access_key=fake%21access7',
+        'Keep API_KEY=none',
+        `Ref: ${mediumProfileUrl}`,
+        `URL: ${longGithubUrl}`,
+      ].join('\n');
+      const assignDigest = await postNotifyEventDetailed(f.env, {
+        repository: 'repo-harness',
+        kind: 'owner.digest',
+        data: {
+          slot: '2026-12-03@18:00',
+          repository: `${longOwner}/${longRepo}`,
+          item_count: 1,
+          apiKey: 'camelFieldApi5',
+          databaseUrl: 'camelFieldDb6',
+          _auth: 'camelFieldAuth7',
+          text: digestBody,
+          items: [{
+            target_number: 3819,
+            question: `Rotate apiKey: camelWire1, PASSWORD=none#S3cret!, \`password\`: moss!river7, **password**: moss!river8, //registry.npmjs.org/:_authToken=hunterNpm1, ${longPgCredUrl}, and ${longHostTokenUrl}`,
+            recommendation: `Replace PASSWORD='my #secret pass'; use PASSWORD=<unset>\n{"password": "json secret", "authorization": "Basic dXNlcjpzZWNyZXQ="}\n\`Authorization\`: Bearer md-bearer-7`,
+            url: longGithubUrl,
+          }],
+        },
+        text: digestBody,
+      }, send);
+      expect(assignDigest.status).toBe('sent');
+      const assignCalls = f.calls.slice(beforeAssign);
+      expect(assignCalls).toHaveLength(4);
+      const assignWire = JSON.stringify(assignCalls.map(call => call.body));
+      for (const leaked of [
+        'none#S3cret!', 'S3cret!', 'foo\\ #bar', '#bar', 'my secret pass', 'secret pass', 'my #secret pass', '#secret',
+        longPgUser, 'shortDbPass', 'db.internal.example', 'shortTok9', 'json secret', 'dXNlcjpzZWNyZXQ=', 'yaml secret pass', 'short-bearer',
+        'moss!river7', 'moss!river8', 'moss!river9', 'md-bearer-7', 'hunterNpm1',
+        'wrapStar1', 'wrapTriple2', 'wrapStrike3', 'wrapMix4', 'wrapMix5', 'wrapQuote6', 'wrapColon7', 'wrapColon8',
+        '#qsec1', '#qsec2', '#qsec3', '#qsec4', '#qsec5',
+        'camelWire1', 'camelWire2', 'camelWire3', 'camelWireDb4', 'camelFieldApi5', 'camelFieldDb6', 'camelFieldAuth7',
+        "parents\\'", 'house password', 'shell-suffix-9', 'correct horse battery staple', 'ps secret pass', 'py or secret', 'fmt secret pass', 'tpl #secret pass',
+        'YWxpY2U6c2FtcGxlMTIz', '#hashSecret1', '#hashSecret2', 'multiWordKey3', 'mlQuote1', 'mlQuote2',
+        'yamlBlockSecret1', 'yamlBlockSecret2', 'digestBlockSecret1', 'digestBlockSecret2', 'digestNextSecret3', 'digestNextSecret4',
+        'digestUnclosed1', 'digestUnclosed2', 'bareNpmAuth1', 'nextLineSecret3', '#nextLineHash4',
+        'cedar!cloud7', 'curlPass1', 'curlPass2', 'curlCombo3', 'bearerTok4', 'fake%21access7',
+      ]) {
+        expect(assignWire).not.toContain(leaked);
+      }
+      expect(assignWire).toContain('API_KEY=none');
+      expect(assignWire).toContain('no_auth=true');
+      expect(assignWire).toContain('Choose \\"A\\" or \\"B\\"');
+      expect(assignWire).toContain('visible_after_yaml: ok');
+      expect(assignWire).toContain('https://svc.example/');
+      expect(assignWire).toContain('PASSWORD=<unset>');
+      expect(assignWire).toContain('TPL_PASSWORD = ``');
+      expect(assignWire).toContain(mediumProfileUrl);
+      expect(assignWire).toContain(longGithubUrl);
+      const assignBotData = assignCalls[0]!.body.data as { repository: string; apiKey: string; databaseUrl: string; _auth: string; items: Array<{ url: string }> };
+      expect(assignBotData.repository).toBe(`${longOwner}/${longRepo}`);
+      expect(assignBotData.apiKey).toBe('[REDACTED]');
+      expect(assignBotData.databaseUrl).toBe('[REDACTED]');
+      expect(assignBotData._auth).toBe('[REDACTED]');
+      expect(assignBotData.items[0]!.url).toBe(longGithubUrl);
+      expect(isSecretFieldName('apiKey')).toBe(true);
+      expect(isSecretFieldName('openaiApiKey')).toBe(true);
+      expect(isSecretFieldName('databaseUrl')).toBe(true);
+
+      // End-to-end owner.digest verification for POSIX single-quote curl, mid-token quotes, quoted curl flags, and YAML node properties.
+      const beforeEdgeDigest = f.calls.length;
+      const edgeDigestBody = [
+        "curl --data 'C:\\' --user alice:demo_secret_e2e1 https://svc.example/",
+        "curl --user 'alice:'\"demo_secret_e2e2\" https://svc.example/",
+        'curl --data foo:\\"bar --user alice:demo_secret_e2e3 https://svc.example/',
+        '{"cmd": "curl \\"--user\\" \'alice:\'\\"demo_secret_e2e4\\""}',
+        'password: &shared !!str |-\n  demo_secret_e2e5\nvisible_after_prop_block: ok',
+        'password: &shared\n  demo_secret_e2e6\nvisible_after_prop_line: ok',
+      ].join('\n');
+      const edgeDigest = await postNotifyEventDetailed(f.env, {
+        repository: 'repo-harness',
+        kind: 'owner.digest',
+        data: {
+          slot: '2026-12-03@18:00',
+          item_count: 1,
+          text: edgeDigestBody,
+          items: [{ target_number: 3819, question: edgeDigestBody, url: longGithubUrl }],
+        },
+        text: edgeDigestBody,
+      }, send);
+      expect(edgeDigest.status).toBe('sent');
+      const edgeCalls = f.calls.slice(beforeEdgeDigest);
+      expect(edgeCalls).toHaveLength(4);
+      const edgeWire = JSON.stringify(edgeCalls.map(call => call.body));
+      for (const leaked of ['demo_secret_e2e1', 'demo_secret_e2e2', 'demo_secret_e2e3', 'demo_secret_e2e4', 'demo_secret_e2e5', 'demo_secret_e2e6']) {
+        expect(edgeWire).not.toContain(leaked);
+      }
+      expect(edgeWire).toContain('visible_after_prop_block: ok');
+      expect(edgeWire).toContain('visible_after_prop_line: ok');
+
+      // Backslash-newline shell/assignment continuations and nested/multiline quoted credentials (Round 1 P1-1 / P1-2).
+      const curlCont = 'curl --user alice:\\\ndemo_cont_secret https://svc.example/';
+      expect(containsSecret(curlCont)).toBe(true);
+      expect(replaceSecrets(curlCont)).toBe('curl --user [REDACTED] https://svc.example/');
+      expect(replaceSecrets('curl --user "alice:\\\ndemo_cont_qsecret" https://svc.example/')).toBe('curl --user [REDACTED] https://svc.example/');
+      expect(replaceSecrets('curl --user=alice:\\\ndemo_cont_inline https://svc.example/')).toBe('curl --user=[REDACTED] https://svc.example/');
+      expect(replaceSecrets('curl --us\\\ner alice:demo_cont_flag https://svc.example/')).toBe('curl --us\\\ner [REDACTED] https://svc.example/');
+      expect(replaceSecrets('curl --user alice:\\\n   Recommendation: approve')).toBe('curl --user [REDACTED]\n   Recommendation: approve');
+      expect(redactSecretAssignments('PASSWORD=part1\\\ndemo_cont_val', { caseInsensitiveKeys: true, allowQuotedKeys: true, notificationProse: true }))
+        .toBe('PASSWORD=[REDACTED]');
+      expect(redactSecretAssignments('PASSWORD=part1\\\n   Recommendation: approve', { caseInsensitiveKeys: true, allowQuotedKeys: true, notificationProse: true }))
+        .toBe('PASSWORD=[REDACTED]\n   Recommendation: approve');
+      expect(redactSecretAssignments('PASSWORD="\nTOKEN="line1\ndemo_leak6_val"\n   Recommendation: approve', { caseInsensitiveKeys: true, allowQuotedKeys: true, notificationProse: true }))
+        .toBe('PASSWORD=[REDACTED]\n   Recommendation: approve');
+      expect(redactSecretAssignments('PASSWORD="first\n  "middle"\n  demo_multi_val"\n   Recommendation: approve', { caseInsensitiveKeys: true, allowQuotedKeys: true, notificationProse: true }))
+        .toBe('PASSWORD=[REDACTED]\n   Recommendation: approve');
+      expect(redactSecretAssignments('PASSWORD="first" extra\n  demo_indent_val"\nother: safe', { caseInsensitiveKeys: true, allowQuotedKeys: true, notificationProse: true }))
+        .toBe('PASSWORD=[REDACTED]\nother: safe');
+      expect(redactSecretAssignments('PASSWORD="first" "line1\n  demo_second_val"\nother: safe', { caseInsensitiveKeys: true, allowQuotedKeys: true, notificationProse: true }))
+        .toBe('PASSWORD=[REDACTED]\nother: safe');
+      expect(redactSecretAssignments('PASSWORD="line1\n  line2"\nother: safe', { caseInsensitiveKeys: true, allowQuotedKeys: true, notificationProse: true }))
+        .toBe('PASSWORD=[REDACTED]\nother: safe');
+
+      // End-to-end formatted owner digest through postNotifyEventDetailed for backslash-newline curl and multiline quotes.
+      const beforeContDigest = f.calls.length;
+      const contDigestText = formatOwnerInboxDigest({
+        protocol: OWNER_INBOX_PROTOCOL,
+        kind: OWNER_INBOX_KIND,
+        observed_at: '2026-12-03T10:00:00.000Z',
+        repository: 'aimpact-inc/repo-harness',
+        parents: [3800],
+        items: [
+          {
+            parent: 3800,
+            target_kind: 'issue',
+            target_number: 3819,
+            category: 'high_security_uncertain',
+            question: 'Run:\ncurl --user alice:\\\ndemo_cont_secret https://svc.example/\nPASSWORD="\nTOKEN="line1\ndemo_leak6_val"',
+            recommendation: 'approve',
+            default_action: null,
+            deadline: null,
+            url: 'https://github.com/aimpact-inc/repo-harness/issues/3819#issuecomment-7001',
+            created_at: '2026-12-03T09:00:00.000Z',
+          },
+        ],
+      })!;
+      const contDigest = await postNotifyEventDetailed(f.env, {
+        repository: 'repo-harness',
+        kind: 'owner.digest',
+        data: {
+          slot: '2026-12-03@18:00',
+          item_count: 1,
+          text: contDigestText,
+        },
+        text: contDigestText,
+      }, send);
+      expect(contDigest.status).toBe('sent');
+      const contWire = JSON.stringify(f.calls.slice(beforeContDigest).map(call => call.body));
+      expect(contWire).not.toContain('demo_cont_secret');
+      expect(contWire).not.toContain('demo_leak6_val');
+      expect(contWire).toContain('Recommendation: approve');
+
+      // Linear-time redaction guard on 64 KiB adversarial runs (no super-linear backtracking in assignment or bare-userinfo patterns).
+      const webhookOnlyHome = tmpWorkspace('rh-notify-linear-');
+      try {
+        const linearEnv: NodeJS.ProcessEnv = { REPO_HARNESS_HOME: webhookOnlyHome };
+        mkdirSync(join(webhookOnlyHome, 'herdr'), { recursive: true, mode: 0o700 });
+        writeFileSync(notifyConfigPath(linearEnv), `WEBHOOK_URL='https://bot.example/routine'\nWEBHOOK_KEY='linear-key'\n`, { mode: 0o600 });
+        const okSend = (async () => new Response('{"ok":true}', { status: 200 })) as unknown as typeof fetch;
+        for (const payload of [
+          '-'.repeat(65536),
+          'a'.repeat(65536),
+          '_'.repeat(65536),
+          '*'.repeat(65536),
+          '~'.repeat(65536),
+          '"'.repeat(65536),
+          '`'.repeat(65536),
+          'PASSWORD' + '*'.repeat(65536),
+          '*PASSWORD' + '*'.repeat(65536),
+          'PASSWORD' + '\n'.repeat(65536) + ' '.repeat(65536),
+          'PASSWORD="";'.repeat(10000),
+          'PASSWORD="";'.repeat(20000),
+          '//'.repeat(32768),
+          'curl ' + '-s '.repeat(20000),
+          'curl ' + '"a" '.repeat(16384),
+          'curl -H "' + 'a'.repeat(65536),
+          'curl ' + 'foo:\\"bar '.repeat(6554),
+          '*a '.repeat(20000),
+          'https://example.com/?' + 'a_'.repeat(20000),
+        ]) {
+          const t0 = performance.now();
+          expect(containsSecret(payload)).toBe(false);
+          expect(redactSecretAssignments(payload)).toBe(payload);
+          expect(redactSecretAssignments(payload, { caseInsensitiveKeys: true, allowQuotedKeys: true })).toBe(payload);
+          expect(redactSecretAssignments(payload, { caseInsensitiveKeys: true, allowQuotedKeys: true, notificationProse: true })).toBe(payload);
+          const linearRes = await postNotifyEventDetailed(linearEnv, {
+            repository: 'repo-harness',
+            kind: 'owner.digest',
+            data: { slot: '2026-12-03@18:00', item_count: 1, text: payload },
+            text: payload,
+          }, okSend);
+          expect(linearRes.status).toBe('sent');
+          expect(performance.now() - t0).toBeLessThan(300);
+        }
+        const pairedMultilineQuotes = 'PASSWORD="a\nb"\n'.repeat(5000);
+        const tPaired = performance.now();
+        expect(redactSecretAssignments(pairedMultilineQuotes, { caseInsensitiveKeys: true, allowQuotedKeys: true, notificationProse: true }))
+          .toBe('PASSWORD=[REDACTED]\n'.repeat(5000));
+        expect(performance.now() - tPaired).toBeLessThan(300);
+        const interleavedMultilineQuotes = 'PASSWORD="a\n'.repeat(10000);
+        const tInterleaved = performance.now();
+        expect(redactSecretAssignments(interleavedMultilineQuotes, { caseInsensitiveKeys: true, allowQuotedKeys: true, notificationProse: true }))
+          .toBe('PASSWORD=[REDACTED]\n');
+        expect(performance.now() - tInterleaved).toBeLessThan(300);
+        const unclosedQuote = 'PASSWORD="unclosed\n' + 'visible=ok\n'.repeat(5000);
+        const tUnclosed = performance.now();
+        expect(redactSecretAssignments(unclosedQuote, { caseInsensitiveKeys: true, allowQuotedKeys: true, notificationProse: true }))
+          .toBe('PASSWORD=[REDACTED]\n' + 'visible=ok\n'.repeat(5000));
+        expect(performance.now() - tUnclosed).toBeLessThan(300);
+        for (const largeProse of [
+          'password: |-\n'.repeat(10000),
+          'PASSWORD="\n   Recommendation: none\n'.repeat(5000),
+          'password: ' + '&'.repeat(65536),
+          'password: ' + '!'.repeat(65536),
+          'password: &a !!str |-\n'.repeat(3200),
+          'password: &a\n'.repeat(5200),
+          'PASSWORD=' + 'a\\\n'.repeat(16384),
+          'PASSWORD="a" "b\n' + 'visible=ok\n'.repeat(5000),
+          'PASSWORD="a" x; '.repeat(4096),
+        ]) {
+          const tLarge = performance.now();
+          redactSecretAssignments(largeProse, { caseInsensitiveKeys: true, allowQuotedKeys: true, notificationProse: true });
+          expect(performance.now() - tLarge).toBeLessThan(300);
+        }
+        const curlBackslashStress = 'curl --user ' + 'a\\\n'.repeat(16384) + 'end https://svc.example/';
+        const tCurlCont = performance.now();
+        expect(replaceSecrets(curlBackslashStress)).toBe('curl --user [REDACTED] https://svc.example/');
+        expect(performance.now() - tCurlCont).toBeLessThan(300);
+      } finally {
+        rmSync(webhookOnlyHome, { recursive: true, force: true });
+      }
+    } finally { f.cleanup(); }
+  });
+
+  test('postNotifyEventDetailed records confirmed chunk counts on mid-stream Discord failure and resumes via skip_chunks without replaying prefix chunks', async () => {
+    const f = relayFixture();
+    let discordCalls = 0;
+    let failSecondDiscordChunk = true;
+    const send = (async (url: string | URL | Request, init?: RequestInit) => {
+      const targetUrl = String(url);
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      f.calls.push({ url: targetUrl, init: init!, body });
+      if (targetUrl === DISCORD) {
+        discordCalls += 1;
+        if (failSecondDiscordChunk && discordCalls === 2) {
+          return new Response('', { status: 429 });
+        }
+      }
+      return new Response('{"ok":true}', { status: 200 });
+    }) as typeof fetch;
+    const longDigest = [
+      'Owner inbox (o/r) — 20 open items:',
+      ...Array.from({ length: 20 }, (_, i) => [
+        `${i + 1}. [owner_question] issue #${100 + i} (parent #1)`,
+        `   Question: Approve item #${i + 1} ${'decision '.repeat(18)}`,
+        `   URL: https://github.com/o/r/issues/${100 + i}#issuecomment-${2000 + i}`,
+      ].join('\n')),
+      'Reply in one message in the orchestrator or advisor pane. A GitHub comment or notify reply never starts an action.',
+    ].join('\n');
+    try {
+      const first = await postNotifyEventDetailed(f.env, {
+        repository: 'repo-harness',
+        kind: 'owner.digest',
+        data: { slot: '2026-12-03@09:00', item_count: 20, text: longDigest, items: [{ target_number: 100 }] },
+        text: longDigest,
+      }, send);
+      expect(first).toMatchObject({
+        status: 'failed',
+        succeeded_channels: ['webhook', 'slack', 'telegram'],
+        failed_channels: ['discord'],
+        channel_chunks_sent: { discord: 1 },
+      });
+      expect(first.channel_targets?.discord).toMatch(/^[0-9a-f]{64}$/u);
+      expect(first.channel_chunks_sha256?.discord).toMatch(/^[0-9a-f]{64}$/u);
+      const firstDiscordChunk = String(f.calls.find(call => call.url === DISCORD)!.body.content);
+      const beforeRetry = f.calls.length;
+      failSecondDiscordChunk = false;
+
+      const retry = await postNotifyEventDetailed(f.env, {
+        repository: 'repo-harness',
+        kind: 'owner.digest',
+        data: { slot: '2026-12-03@09:00', item_count: 20, text: longDigest, items: [{ target_number: 100 }] },
+        text: longDigest,
+        skip_channels: first.succeeded_channels,
+        skip_chunks: first.channel_chunks_sent,
+        skip_channel_targets: first.channel_targets,
+        skip_chunks_sha256: first.channel_chunks_sha256,
+      }, send);
+      expect(retry).toMatchObject({ status: 'sent', succeeded_channels: ['discord'], failed_channels: [] });
+      const retryCalls = f.calls.slice(beforeRetry);
+      expect(retryCalls.every(call => call.url === DISCORD)).toBe(true);
+      expect(retryCalls.length).toBeGreaterThanOrEqual(2);
+      const retryChunks = retryCalls.map(call => String(call.body.content));
+      expect(retryChunks[0]).not.toBe(firstDiscordChunk);
+      expect([firstDiscordChunk, ...retryChunks].join('\n')).toBe(longDigest);
+
+      // Replacing DISCORD_WEBHOOK_URL before retry invalidates the old destination's chunk cursor and sends from chunk 0.
+      const NEW_DISCORD = 'https://discord.example/hook/new-discord-dest';
+      writeFileSync(notifyConfigPath(f.env), FULL_CONFIG.replace(DISCORD, NEW_DISCORD), { mode: 0o600 });
+      const beforeSwap = f.calls.length;
+      const swapped = await postNotifyEventDetailed(f.env, {
+        repository: 'repo-harness',
+        kind: 'owner.digest',
+        data: { slot: '2026-12-03@09:00', item_count: 20, text: longDigest, items: [{ target_number: 100 }] },
+        text: longDigest,
+        skip_channels: first.succeeded_channels,
+        skip_chunks: first.channel_chunks_sent,
+        skip_channel_targets: first.channel_targets,
+        skip_chunks_sha256: first.channel_chunks_sha256,
+      }, send);
+      expect(swapped).toMatchObject({ status: 'sent', succeeded_channels: ['discord'], failed_channels: [] });
+      const swapCalls = f.calls.slice(beforeSwap);
+      expect(swapCalls.every(call => call.url === NEW_DISCORD)).toBe(true);
+      expect(swapCalls.map(call => String(call.body.content)).join('\n')).toBe(longDigest);
+      writeFileSync(notifyConfigPath(f.env), FULL_CONFIG, { mode: 0o600 });
+
+      // Out-of-range skip_chunks (>= target.bodies.length) resets to chunk 0 rather than reporting sent with 0 POSTs.
+      const beforeShort = f.calls.length;
+      const shortDigest = 'Owner inbox (o/r) — 1 open item:\n1. [owner_question] issue #100 (parent #1)';
+      const overrun = await postNotifyEventDetailed(f.env, {
+        repository: 'repo-harness',
+        kind: 'owner.digest',
+        data: { slot: '2026-12-03@09:00', item_count: 1, text: shortDigest, items: [{ target_number: 100 }] },
+        text: shortDigest,
+        skip_channels: ['webhook', 'slack', 'telegram'],
+        skip_chunks: { discord: 2 },
+      }, send);
+      expect(overrun).toMatchObject({ status: 'sent', succeeded_channels: ['discord'], failed_channels: [] });
+      const shortCalls = f.calls.slice(beforeShort);
+      expect(shortCalls).toHaveLength(1);
+      expect(shortCalls[0]!.url).toBe(DISCORD);
+      expect(shortCalls[0]!.body.content).toBe(shortDigest);
+    } finally { f.cleanup(); }
+  });
+
+  test('relay escalates a permission-blocked turn to human channels when board-derived classifyBlocked reports a park or I1/I2 context', async () => {
+    const home = tmpWorkspace('rh-notify-board-context');
+    const env: NodeJS.ProcessEnv = { REPO_HARNESS_HOME: home };
+    mkdirSync(join(home, 'herdr'), { recursive: true, mode: 0o700 });
+    writeFileSync(notifyConfigPath(env), FULL_CONFIG, { mode: 0o600 });
+    const calls: Call[] = [];
+    const send = (async (url: string | URL | Request, init?: RequestInit) => {
+      calls.push({ url: String(url), init: init!, body: JSON.parse(String(init?.body)) as Record<string, unknown> });
+      return new Response('{"ok":true}', { status: 200 });
+    }) as typeof fetch;
+    const relay = createNotifyRelay({
+      env,
+      send,
+      now: () => AT,
+      host: 'mac',
+      log: () => {},
+      classifyBlocked: (input) => (
+        input.labels['repo-harness.issue'] === '3819'
+          ? { owner_park_category: 'owner_question', touches_i1_or_i2: false }
+          : null
+      ),
+    });
+    try {
+      relay.handle(snapshot(
+        terminal('t7', { ...labels, 'repo-harness.issue': '3819' }, { state: 'blocked', app: 'codex', kind: 'permission' }),
+        terminal('t8', { ...labels, 'repo-harness.issue': '3820' }, { state: 'blocked', app: 'codex', kind: 'permission' }),
+      ));
+      relay.handle(turn('t7', 'blocked'));
+      relay.handle(turn('t8', 'blocked'));
+      await relay.settled();
+      // t7 matches board park -> Bot + 3 human channels (4 calls); t8 has no park -> Bot only (1 call).
+      expect(calls).toHaveLength(5);
+      expect(calls.slice(0, 4).map(call => call.url)).toEqual([
+        'https://bot.example/routine', SLACK, DISCORD, `https://api.telegram.org/bot${TOKEN}/sendMessage`,
+      ]);
+      expect((calls[0]!.body.data as Record<string, unknown>).owner_park_category).toBe('owner_question');
+      expect(calls[4]!.url).toBe('https://bot.example/routine');
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
   test('the relay returns on a hangup and rejects when the stream ends on its own', async () => {

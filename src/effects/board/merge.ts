@@ -12,6 +12,7 @@ export interface BoardMergeInput extends BoardCollectInput {
 }
 
 export interface BoardMergeResultV1 {
+  readonly repository?: string;
   readonly decisions: readonly BoardMergeDecisionV1[];
   /** The pull request that the command selected; null when none is eligible. */
   readonly target: number | null;
@@ -30,12 +31,12 @@ export function runBoardMerge(input: BoardMergeInput): BoardMergeResultV1 {
   const board = collectBoard(input);
   const decisions = boardMergeDecisions(board);
   const chosen = input.pr === null ? decisions.find(decision => decision.eligible) : decisions.find(decision => decision.pr === input.pr);
-  if (chosen === undefined || !chosen.eligible) return { decisions, target: null, merge: null, exit_code: 4 };
-  if (input.dry_run) return { decisions, target: chosen.pr, merge: null, exit_code: 0 };
+  if (chosen === undefined || !chosen.eligible) return { repository: board.repository, decisions, target: null, merge: null, exit_code: 4 };
+  if (input.dry_run) return { repository: board.repository, decisions, target: chosen.pr, merge: null, exit_code: 0 };
   const pr = board.pull_requests.find(entry => entry.number === chosen.pr)!;
   const result = (input.merge ?? executePublicationMerge)({
     repo_root: input.repo_root, repository: board.repository, provider_repository_id: String(readRepositoryId(input)),
     pr_number: pr.number, expected_head_sha: pr.head_sha, expected_base_sha: pr.base_sha, gh_bin: input.gh_bin,
   });
-  return { decisions, target: pr.number, merge: result.document, exit_code: result.exit_code };
+  return { repository: board.repository, decisions, target: pr.number, merge: result.document, exit_code: result.exit_code };
 }

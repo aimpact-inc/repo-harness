@@ -9,6 +9,15 @@ import {
   parseAutopilotCadenceMinutes,
   type AutopilotParkedItemV1,
 } from '../../core/board/autopilot';
+import type { BoardHostPortsV1 } from '../../core/board/board';
+import {
+  OwnerInboxError,
+  assertOwnerDigestNowAllowed,
+  formatOwnerInboxText,
+  parseOwnerDigestNow,
+  resolveConfiguredOwnerDigestTimes,
+  type OwnerInboxV1,
+} from '../../core/board/owner-inbox';
 import { githubRemoteRepository } from '../../core/board/source';
 import {
   ADVISOR_TIMER_START_TIMEOUT_MS,
@@ -19,8 +28,16 @@ import {
 } from '../../effects/board/advisor-timer';
 import { readAutopilotState, readLastBoardDispatchAt, startAutopilot, stopAutopilot } from '../../effects/board/autopilot-store';
 import { BoardCollectError, readLocalRepositoryId } from '../../effects/board/collect';
+import {
+  collectOwnerInbox,
+  formatOwnerDigestResultText,
+  runOwnerInboxDigest,
+  type OwnerDigestNotify,
+  type OwnerDigestResultV1,
+} from '../../effects/board/owner-inbox';
 import { readParkedItems } from '../../effects/board/post';
-import { advisorTimerHostPorts } from '../../effects/terminal/herdr-core';
+import { ExclusiveLockContentionError } from '../../effects/locking/exclusive-directory-lock';
+import { advisorTimerHostPorts, boardHostPorts } from '../../effects/terminal/herdr-core';
 
 const CLI_ENTRY = fileURLToPath(new URL('../index.ts', import.meta.url));
 
@@ -109,7 +126,7 @@ export function buildAutopilotCommand(ports: AutopilotCommandPorts = {}): Comman
         try {
           ensureAdvisorTimer(repoRoot);
         } catch (timerError) {
-          if (!(timerError instanceof AdvisorTimerError || timerError instanceof BoardCollectError)) throw timerError;
+          if (!(timerError instanceof AdvisorTimerError || timerError instanceof BoardCollectError || timerError instanceof OwnerInboxError)) throw timerError;
           process.stderr.write(`${JSON.stringify({ ok: false, warning: timerError.name, message: timerError.message })}\n`);
         }
         const doc = buildAutopilotStatusDocument(read);
@@ -161,4 +178,96 @@ export function buildAutopilotCommand(ports: AutopilotCommandPorts = {}): Comman
     });
 
   return autopilot;
+}
+
+export interface OwnerCommandPorts {
+  readonly cwd?: () => string;
+  readonly now?: () => Date;
+  readonly env?: () => NodeJS.ProcessEnv;
+  readonly host?: BoardHostPortsV1;
+  readonly notify?: OwnerDigestNotify;
+  readonly isNotifyConfigured?: (env: NodeJS.ProcessEnv) => boolean;
+  readonly collectInbox?: (repoRoot: string, now: Date) => OwnerInboxV1;
+  readonly runDigest?: (input: {
+    readonly repo_root: string;
+    readonly times?: readonly string[];
+    readonly now: Date;
+    readonly dry_run: boolean;
+  }) => Promise<OwnerDigestResultV1>;
+}
+
+function handleOwnerInboxError(error: unknown): void {
+  if (error instanceof ExclusiveLockContentionError) {
+    process.stderr.write(`${JSON.stringify({ ok: false, error: 'owner_inbox_lock_busy', message: error.message })}\n`);
+    process.exitCode = 1;
+    return;
+  }
+  if (!(error instanceof OwnerInboxError)) throw error;
+  process.stderr.write(`${JSON.stringify({ ok: false, error: error.code, message: error.message })}\n`);
+  process.exitCode = error.code === 'owner_inbox_invalid_option' ? 2 : 1;
+}
+
+/** Read-only owner inbox and scheduled morning/evening digest commands (`rh owner inbox|digest`). */
+export function buildOwnerCommand(ports: OwnerCommandPorts = {}): Command {
+  const cwd = ports.cwd ?? (() => process.cwd());
+  const now = ports.now ?? (() => new Date());
+  const env = ports.env ?? (() => process.env);
+  const resolveHost = () => ports.host ?? boardHostPorts();
+
+  const owner = new Command('owner')
+    .description('Inspect the owner inbox and send scheduled morning/evening digests');
+
+  owner.command('inbox')
+    .description('Show open owner-facing items across open batch parents (read-only)')
+    .option('--json', 'Output JSON instead of human-readable text')
+    .action((options: { json?: boolean }) => {
+      try {
+        const repoRoot = cwd();
+        const at = now();
+        const inbox = ports.collectInbox
+          ? ports.collectInbox(repoRoot, at)
+          : collectOwnerInbox({ repo_root: repoRoot, host: resolveHost(), now: () => at });
+        process.stdout.write(options.json === true ? `${JSON.stringify(inbox)}\n` : `${formatOwnerInboxText(inbox)}\n`);
+      } catch (error) {
+        handleOwnerInboxError(error);
+      }
+    });
+
+  owner.command('digest')
+    .description('Send the scheduled morning/evening owner inbox digest when due and non-empty')
+    .option('--times <HH:MM,HH:MM>', 'Two local digest times as HH:MM,HH:MM (default REPO_HARNESS_OWNER_DIGEST_TIMES or 09:00,18:00)')
+    .option('--now <iso>', 'Override the current time as an ISO-8601 timestamp')
+    .option('--dry-run', 'Preview digest eligibility and text without sending or writing state')
+    .option('--json', 'Output JSON instead of human-readable text')
+    .action(async (options: { times?: string; now?: string; dryRun?: boolean; json?: boolean }) => {
+      try {
+        const repoRoot = cwd();
+        const effectiveEnv = env();
+        const times = resolveConfiguredOwnerDigestTimes(options.times, effectiveEnv);
+        const currentNow = now();
+        const at = options.now === undefined ? currentNow : parseOwnerDigestNow(options.now);
+        const dry_run = options.dryRun === true;
+        assertOwnerDigestNowAllowed(at, currentNow, dry_run);
+        const result = ports.runDigest
+          ? await ports.runDigest({ repo_root: repoRoot, times, now: at, dry_run })
+          : await runOwnerInboxDigest({
+              repo_root: repoRoot,
+              host: resolveHost(),
+              env: effectiveEnv,
+              times,
+              at,
+              real_now: () => currentNow,
+              dry_run,
+              notify: ports.notify,
+              is_notify_configured: ports.isNotifyConfigured,
+              collect_inbox: ports.collectInbox ? () => ports.collectInbox!(repoRoot, at) : undefined,
+            });
+        process.stdout.write(options.json === true ? `${JSON.stringify(result)}\n` : `${formatOwnerDigestResultText(result)}\n`);
+        if (result.outcome === 'failed') process.exitCode = 1;
+      } catch (error) {
+        handleOwnerInboxError(error);
+      }
+    });
+
+  return owner;
 }

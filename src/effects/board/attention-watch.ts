@@ -9,8 +9,18 @@ import type { AutopilotQuotaAuthorityV1 } from '../../core/board/autopilot';
 import type { BoardHostPortsV1, BoardV1 } from '../../core/board/board';
 import { liveSeats } from '../../core/board/desk';
 import { nextOwnerQuestionDefaultDueMs } from '../../core/board/merge';
+import {
+  ATTENTION_FINDING_EVENT_KIND,
+  buildAttentionFindingNotifyEvent,
+  findingTouchesI1OrI2,
+  mergeNotifyChannelProgress,
+  notifyContentSha256,
+  reusableSentChunks,
+  shouldNotifyHumanChannel,
+} from '../../core/board/owner-inbox';
 import { SEAT_IDS, isReviewSeat, type SeatId } from '../../core/board/seats-settings';
 import { BoardSourceError } from '../../core/board/source';
+import type { NotifyChannel } from '../../core/decision/notify-relay-record';
 import { isBlockingSeverity, type ReviewSeverity } from '../../core/review/finding-severity';
 import { repoHarnessHome } from '../repo-harness-home';
 import { readAutopilotQuotaAuthority, seatQuotaResetLookup, type AttentionQuotaPorts } from './attention-autopilot';
@@ -27,6 +37,7 @@ import {
 } from './attention-window';
 import { BoardCollectError, GhOutputLimitError } from './collect';
 import type { OwnerQuestionDefaultOutcomeV1 } from './owner-question-defaults';
+import type { OwnerDigestNotify } from './owner-inbox';
 import type { ReviewObserver } from './review';
 
 /**
@@ -239,6 +250,15 @@ interface DeferredWindowCarry {
   readonly suppressed_refusals_by_terminal: ReadonlyMap<string, ReadonlyMap<string, number>>;
 }
 const deferredWindowCarries = new Map<string, DeferredWindowCarry>();
+interface UrgentNotifyDeliveryState {
+  readonly complete: boolean;
+  readonly sent_channels: readonly NotifyChannel[];
+  readonly sent_chunks?: Readonly<Partial<Record<NotifyChannel, number>>>;
+  readonly content_sha256?: string;
+  readonly channel_targets?: Readonly<Partial<Record<NotifyChannel, string>>>;
+  readonly chunk_sequence_sha256?: Readonly<Partial<Record<NotifyChannel, string>>>;
+}
+const notifiedUrgentFindings = new Map<string, Map<string, UrgentNotifyDeliveryState>>();
 
 function repositoryIdFromLogPath(path: string): number | null {
   const match = ATTENTION_LOG_NAME.exec(basename(path));
@@ -305,6 +325,9 @@ export interface AttentionWindowInput {
   /** The board that the window before read; A22 compares with it. */
   readonly previous?: BoardV1 | null;
   readonly host: AttentionHostPortsV1;
+  /** Optional notify port for immediate human-channel pushes on new P0 and new I1/I2 P1 findings (#3819). */
+  readonly notify?: OwnerDigestNotify;
+  readonly env?: NodeJS.ProcessEnv;
   /** Optional effect seam to look up live stage seats when `collect` fails 3 times before any prior board was read. */
   readonly seat_terminals?: () => ReturnType<BoardHostPortsV1['seatTerminals']>;
   readonly now?: () => Date;
@@ -443,6 +466,73 @@ export async function runAttentionWindow(input: AttentionWindowInput): Promise<A
     if (held.length > 0) next.set(slot, new Map(held));
   }
   for (const finding of attention.findings) log({ kind: 'finding', rule: finding.rule, route: finding.route, message: finding.message });
+  if (input.deliver && input.notify !== undefined) {
+    const priorNotified = notifiedUrgentFindings.get(input.log_path) ?? new Map<string, UrgentNotifyDeliveryState>();
+    const retainedNotified = new Map<string, UrgentNotifyDeliveryState>();
+    for (const [key, state] of priorNotified) {
+      if (open.has(key)) retainedNotified.set(key, state);
+    }
+    for (const finding of attention.findings) {
+      const key = attentionFindingKey(finding);
+      const existing = retainedNotified.get(key);
+      if (existing?.complete === true) continue;
+      const touchesI1OrI2 = findingTouchesI1OrI2(board, finding);
+      if (!shouldNotifyHumanChannel({
+        kind: ATTENTION_FINDING_EVENT_KIND,
+        priority: finding.priority,
+        is_new: true,
+        touches_i1_or_i2: touchesI1OrI2,
+      })) continue;
+      const notifyEvent = buildAttentionFindingNotifyEvent(board, finding, touchesI1OrI2);
+      const contentSha256 = notifyContentSha256(notifyEvent.text);
+      const alreadySent = existing?.sent_channels ?? [];
+      const alreadyChunks = reusableSentChunks(existing?.sent_chunks, existing?.content_sha256, contentSha256);
+      const alreadyTargets = existing?.channel_targets;
+      const alreadyChunksSha = alreadyChunks === undefined ? undefined : existing?.chunk_sequence_sha256;
+      try {
+        const delivery = await input.notify(input.env ?? process.env, {
+          ...notifyEvent,
+          ...(alreadySent.length > 0 ? { skip_channels: [...alreadySent] } : {}),
+          ...(alreadyChunks !== undefined ? { skip_chunks: alreadyChunks } : {}),
+          ...(alreadyTargets !== undefined && Object.keys(alreadyTargets).length > 0 ? { skip_channel_targets: alreadyTargets } : {}),
+          ...(alreadyChunksSha !== undefined && Object.keys(alreadyChunksSha).length > 0 ? { skip_chunks_sha256: alreadyChunksSha } : {}),
+        });
+        if (delivery.status === 'sent') {
+          retainedNotified.set(key, {
+            complete: true,
+            sent_channels: Object.freeze([...new Set<NotifyChannel>([...alreadySent, ...delivery.succeeded_channels])]),
+          });
+        } else if (delivery.status === 'failed') {
+          const merged = mergeNotifyChannelProgress(
+            alreadySent,
+            alreadyChunks,
+            delivery.succeeded_channels,
+            delivery.channel_chunks_sent,
+            alreadyTargets,
+            delivery.channel_targets,
+            alreadyChunksSha,
+            delivery.channel_chunks_sha256,
+            delivery.failed_channels,
+          );
+          if (merged.sent_channels.length > 0 || merged.sent_chunks !== undefined) {
+            retainedNotified.set(key, {
+              complete: false,
+              sent_channels: merged.sent_channels,
+              ...(merged.sent_chunks !== undefined ? { sent_chunks: merged.sent_chunks, content_sha256: contentSha256 } : {}),
+              ...(merged.channel_targets !== undefined ? { channel_targets: merged.channel_targets } : {}),
+              ...(merged.chunk_sequence_sha256 !== undefined ? { chunk_sequence_sha256: merged.chunk_sequence_sha256 } : {}),
+            });
+          } else {
+            retainedNotified.delete(key);
+          }
+        }
+      } catch {
+        // Urgent notify delivery is best-effort and never aborts the attention watcher loop.
+      }
+    }
+    if (retainedNotified.size > 0) notifiedUrgentFindings.set(input.log_path, retainedNotified);
+    else notifiedUrgentFindings.delete(input.log_path);
+  }
   const nowMs = started.getTime();
   if (input.deliver && board.autopilot !== undefined && input.run_owner_question_defaults !== undefined) {
     for (const outcome of input.run_owner_question_defaults(board, window)) {

@@ -142,6 +142,7 @@ const ADVISOR_POST_COMMAND_PREFIXES: readonly string[] = [
   'rh board post decision',
   'rh board post advisor-plan',
   'rh board post hold',
+  'rh board post release-set-go',
 ];
 
 export function agySeatCommandRules(seat: LaunchSeatId, config: SeatConfigV1): { readonly allow: readonly string[]; readonly deny: readonly string[] } {

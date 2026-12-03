@@ -74,8 +74,8 @@ const page = (comments: readonly { url: string; body: string; created_at?: strin
 const planBody = () => renderPostBody(decodePostFields('plan', PLAN_FIELDS));
 
 describe('each kind renders one comment that its own parser reads back with the same values', () => {
-  test('the seven kinds are the ones the board parses', () => {
-    expect([...BOARD_POST_KINDS]).toEqual(['plan', 'hold', 'release', 'disposition', 'question', 'decision', 'advisor-plan']);
+  test('the eight kinds are the ones the board parses', () => {
+    expect([...BOARD_POST_KINDS]).toEqual(['plan', 'hold', 'release', 'disposition', 'question', 'decision', 'advisor-plan', 'release-set-go']);
   });
 
   test('plan: the block decodes to the same merge order, holds and seat limit', () => {
@@ -202,11 +202,19 @@ describe('each kind renders one comment that its own parser reads back with the 
     const cases = [
       ['plan', PLAN_FIELDS],
       ['hold', HOLD_FIELDS],
+      ['hold', {
+        park: 'owner_question',
+        reason: 'Keep morning/evening digest at 09:00 and 18:00?',
+        recommendation: 'Keep 09:00 and 18:00.',
+        deadline: '2026-12-05T12:00:00Z',
+      }],
+      ['hold', { park: 'owner_question', reason: 'Confirm default timeout?', default_action: 'keep_held', after: '24h' }],
       ['release', { reason: 'go' }],
       ['disposition', DISPOSITION_FIELDS],
       ['question', QUESTION_FIELDS],
       ['decision', { ...DECISION_FIELDS, re: 'parent' }],
       ['advisor-plan', ADVISOR_PLAN_FIELDS],
+      ['release-set-go', { reason: 'Give GO for v0.39.0 release set.', recommendation: 'Ship after daily CI.', deadline: '2026-12-06T10:00:00Z' }],
     ] as const;
     for (const [kind, fields] of cases) {
       const post = decodePostFields(kind, fields);
@@ -253,7 +261,11 @@ describe('a field that the template does not name, a missing field and a wrong t
     expect(refusal('advisor-plan', withoutMergeStrategy)).toBe('board_post_fields_invalid: merge_strategy: required');
     expect(refusal('advisor-plan', { ...ADVISOR_PLAN_FIELDS, source_verified: '' })).toBe('board_post_fields_invalid: source_verified: empty');
     expect(refusal('advisor-plan', { ...ADVISOR_PLAN_FIELDS, block: { ...ADVISOR_PLAN_BLOCK, protocol: 2 } })).toStartWith('board_post_fields_invalid: block: advisor-plan block invalid: ');
-    expect(refusal('nope', {})).toBe('board_post_fields_invalid: kind: not one of plan, hold, release, disposition, question, decision, advisor-plan');
+    expect(refusal('hold', { park: 'high_security_uncertain', reason: 'confirm I1', default_action: 'proceed', after: '24h' })).toBe('board_post_fields_invalid: default_action: allowed only with park=owner_question');
+    expect(refusal('hold', { park: 'deployment_request', reason: 'release v0.39.0', deadline: '2026-12-05T12:00:00Z' })).toBe('board_post_fields_invalid: deadline: allowed only with park=owner_question');
+    expect(refusal('hold', { park: 'owner_question', reason: 'decide', default_action: 'proceed', deadline: '2026-12-05T12:00:00Z', after: '24h' })).toBe('board_post_fields_invalid: after: cannot combine deadline and after');
+    expect(refusal('release-set-go', { reason: 'ship v0.39.0', default: 'auto-ship' })).toBe('board_post_fields_invalid: default: not a field of this kind');
+    expect(refusal('nope', {})).toBe('board_post_fields_invalid: kind: not one of plan, hold, release, disposition, question, decision, advisor-plan, release-set-go');
   });
 
   test('a plan block with an unknown key is refused with the block decoder reason', () => {
@@ -550,6 +562,24 @@ describe('rh board post', () => {
     expect(fake.writes).toEqual([]);
   });
 
+  test('release-set-go shorthand refuses --park and --default and allows reason, recommendation, and after', async () => {
+    const fake = fakePorts();
+    const withPark = await run(['board', 'post', 'release-set-go', '--target', '100', '--reason', 'Ship v0.39.0', '--park', 'owner_question'], fake.ports);
+    expect(withPark.exitCode).toBe(2);
+    expect(JSON.parse(withPark.stderr)).toEqual({
+      ok: false, error: 'board_post_fields_invalid', message: 'board_post_fields_invalid: park: not a field of release-set-go',
+    });
+    const withDefault = await run(['board', 'post', 'release-set-go', '--target', '100', '--reason', 'Ship v0.39.0', '--default', 'Hold'], fake.ports);
+    expect(withDefault.exitCode).toBe(2);
+    expect(JSON.parse(withDefault.stderr)).toEqual({
+      ok: false, error: 'board_post_fields_invalid', message: 'board_post_fields_invalid: default: not a field of release-set-go',
+    });
+    expect(fake.writes).toEqual([]);
+    const ok = await run(['board', 'post', 'release-set-go', '--target', '100', '--reason', 'Ship v0.39.0', '--recommendation', 'Go after CI', '--after', '24h', '--dry-run'], fake.ports);
+    expect(ok.exitCode, ok.stderr).toBe(0);
+    expect(ok.stdout).toBe('repo-harness release set go\nReason: Ship v0.39.0\nRecommendation: Go after CI\nAfter: 24h\n');
+  });
+
   test('an unknown kind and an unreadable fields file exit 2', async () => {
     expect((await run(['board', 'post', 'nope', '--target', '100', '--fields-file', fieldsFile({})], fakePorts().ports)).exitCode).toBe(2);
     const missing = await run(['board', 'post', 'hold', '--target', '100', '--fields-file', join(tmpdir(), 'rh-board-post-absent.json')], fakePorts().ports);
@@ -644,6 +674,7 @@ describe('rh board post', () => {
         ['board', 'post', 'decision', '--target', '3799', '--fields-file', fieldsFile(DECISION_FIELDS), '--json'],
         ['board', 'post', 'advisor-plan', '--target', '3799', '--fields-file', fieldsFile(ADVISOR_PLAN_FIELDS), '--json'],
         ['board', 'post', 'hold', '--target', '3799', '--park', 'deployment_request', '--reason', 'needs owner approval', '--json'],
+        ['board', 'post', 'release-set-go', '--target', '3799', '--reason', 'ship v0.39.0', '--json'],
         ['board', 'post', 'question', '--target', '3799', '--fields-file', fieldsFile(QUESTION_FIELDS), '--json'],
       ] as const) {
         const fake = fakePorts();
@@ -673,10 +704,16 @@ describe('rh board post', () => {
     expect(postedAdvisorPlan.exitCode, postedAdvisorPlan.stderr).toBe(0);
     expect(JSON.parse(postedAdvisorPlan.stdout)).toMatchObject({ ok: true, kind: 'advisor-plan' });
 
-    const postedHold = await runWithTriage(['board', 'post', 'hold', '--target', '3799', '--park', 'deployment_request', '--reason', 'needs owner approval', '--json'], 'advisor', allowedFake.ports, advisorWithGh);
+    const postedHold = await runWithTriage(['board', 'post', 'hold', '--target', '3799', '--park', 'owner_question', '--reason', 'Keep digest times?', '--recommendation', 'Keep 09:00 and 18:00.', '--default', 'keep_held', '--after', '24h', '--json'], 'advisor', allowedFake.ports, advisorWithGh);
     expect(postedHold.exitCode, postedHold.stderr).toBe(0);
     expect(JSON.parse(postedHold.stdout)).toMatchObject({ ok: true, kind: 'hold' });
-    expect(allowedFake.writes).toHaveLength(3);
+
+    const postedReleaseSetGo = await runWithTriage(['board', 'post', 'release-set-go', '--target', '3799', '--reason', 'Give GO for v0.39.0.', '--recommendation', 'Ship after CI.', '--json'], 'advisor', allowedFake.ports, advisorWithGh);
+    expect(postedReleaseSetGo.exitCode, postedReleaseSetGo.stderr).toBe(0);
+    expect(JSON.parse(postedReleaseSetGo.stdout)).toMatchObject({ ok: true, kind: 'release-set-go' });
+    expect(allowedFake.writes).toHaveLength(4);
+    expect(allowedFake.writes[2]!).toContain('Default: keep_held\nAfter: 24h\nReason: Keep digest times?\nRecommendation: Keep 09:00 and 18:00.');
+    expect(allowedFake.writes[3]!).toContain('repo-harness release set go\nReason: Give GO for v0.39.0.\nRecommendation: Ship after CI.');
   });
 
   test('rh board read accepts --parent <n> with or without --json, renders advisor_plan and decisions, and requires --parent', async () => {

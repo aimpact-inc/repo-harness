@@ -828,9 +828,15 @@ the board. It holds no state of its own, so it cannot drift from the board.
   | P1 / P3 | `[rh-notice] advisor-plan`: **P1** when `Ready to dispatch` is non-empty and busy workers < target (sign off proposed standalone intake with `rh board post decision` + `rh board triage-apply`, then run `rh board dispatch` for the listed units in that same turn); **P3** otherwise |
 
 - **Owner first.** Answer the owner message before you take a queue item.
-  End the answer with one line: `Queue: P0 <n> · P1 <n> · P2 <n> · P3 <n>`.
+  Show the `Queue: P0 <n> · P1 <n>` line only when P0 > 0 or P1 > 0; omit the
+  `Queue:` line when both P0 and P1 are zero.
   A P0 notice is the only interrupt: tell the owner in one line when it
   arrives, then continue the owner's request unless the owner stops it.
+- **Owner inbox batch answers.** The owner inspects pending items with
+  `rh owner inbox` (or the scheduled `rh owner digest`) and can answer multiple
+  inbox items in one local message in your pane (or the advisor pane, verified
+  with `hc read <advisor>`). Record each resulting release or decision on the
+  board locally; a GitHub comment or notify reply never starts an action.
 - **Work the queue.** When no owner message waits, take the item with the
   highest priority, oldest first. Read its URL and its thread again, act,
   then mark the item completed. Take one item at a time. Answer a simple

@@ -93,12 +93,14 @@ export function seatLabels(seat: LaunchSeatId, input: SeatLabelInput): HcLabels 
     }
     return undefined;
   }
+  const isBoardBound = dispatch.issue !== undefined || dispatch.pr !== undefined || dispatch.parent !== undefined;
   return {
     [RH_LABEL.seat]: seat,
     [RH_LABEL.repository]: repositoryId,
     ...(dispatch.issue === undefined ? {} : { [RH_LABEL.issue]: dispatch.issue }),
     ...(dispatch.pr === undefined ? {} : { [RH_LABEL.pr]: dispatch.pr }),
     ...(dispatch.parent === undefined ? {} : { [RH_LABEL.parent]: dispatch.parent }),
+    ...(isBoardBound ? { [RH_LABEL.notify]: 'on' } : {}),
     ...(ownerException === undefined ? {} : { [RH_LABEL.ownerException]: ownerException }),
   };
 }

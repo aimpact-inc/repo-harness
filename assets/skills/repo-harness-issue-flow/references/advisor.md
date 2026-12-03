@@ -27,7 +27,8 @@ dispatches, launches reviews and merges. Start the seat with the argv that
   allowed read/watcher commands (`rh board advisor-timer start`,
   `rh autopilot status`, `herdr-app ls`, `rh board parents|cluster|attention --parent|seats|retro`).
   With `gh` granted, write to GitHub **only** with `rh board post advisor-plan`,
-  `rh board post decision`, `rh board post hold`, and `gh issue create`.
+  `rh board post decision`, `rh board post hold`, `rh board post release-set-go`,
+  and `gh issue create`.
   Raw `gh issue comment`, `gh pr comment`, `gh api`, `rh board --parent`,
   `rh board attention start` (orchestrator-only), and mutating `rh board`
   commands (`dispatch`, `merge`, `closeout`, `reap`, `triage-apply`,
@@ -48,10 +49,11 @@ dispatches, launches reviews and merges. Start the seat with the argv that
 - **Delivery rule (Board as SSOT, pointer-only `hc send`).** GitHub Board
   is the single source of truth for dispatch plans, triage proposals, and
   governance decisions; keep zero `/tmp` plan or retro shadow files.
-  - With `gh` granted: post or update each dispatch plan, triage proposal, or
-    hold as a typed comment on GitHub Board (`rh board post advisor-plan`,
-    `rh board post decision`, or `rh board post hold` with
-    `--target <n> --fields-file <path>`), run the target check below right
+  - With `gh` granted: post or update each dispatch plan, triage proposal,
+    hold, or release-set GO entry as a typed comment on GitHub Board
+    (`rh board post advisor-plan`, `rh board post decision`,
+    `rh board post hold`, or `rh board post release-set-go` with
+    `--target <n> --fields-file <path>` or shorthand flags), run the target check below right
     before each `hc send`, and send the label-resolved orchestrator one
     pointer-only notice: `[rh-notice] advisor-plan <repository id> <comment-url>`
     (no inline full-plan `hc send` dumps). Send closed-parent batch
@@ -288,10 +290,21 @@ are forbidden whenever dispatchable work exists.
    Never create `/tmp` plan shadow files; the notice enters the triage queue
    (`orchestrator.md` §8.1) and is not taken for the owner's words. Send only
    facts that a command of this run showed.
-5. **Owner status updates belong to the `#3819` owner inbox.** Do not send
-   three-line routine status reports to the owner from scheduled ticks; keep
+5. **Write owner items to the `#3819` owner inbox.** Do not send three-line
+   routine status reports to the owner from scheduled ticks; keep
    `Needs the owner` items on `advisor-plan` strictly for I1/I2 or deployment
-   holds.
+   holds. Record each new owner decision on the board with
+   `rh board post hold --target <n> --park <category> --reason "<text>"`
+   (adding `--recommendation "<text>"`, and on `owner_question` optional
+   `--default "<text>"` plus `--deadline <iso>` or `--after <duration>`) or
+   `rh board post release-set-go --target <n> --reason "<text>"` so
+   `rh owner inbox` and the resident `advisor-timer` morning/evening
+   `rh owner digest` project it directly from GitHub board state without raw
+   `gh issue comment`. Target only open batch parents, their open child issues,
+   or board-linked open PRs; standalone issues and unlinked PRs are excluded
+   from owner inbox and digest collection. Omit per-tick status lines in the
+   owner pane when no owner item changed; keep no compatibility flag for
+   per-tick status lines.
 
 An `[rh-attention]` message is a finding of the attention watcher (or
 `[rh-attention] P1 autopilot-stalled <reason>` from `advisor-timer`), not the owner's
@@ -375,6 +388,13 @@ or `advisor_in_reset`; quiet `board_unchanged` / `autopilot_off` skips never ale
    label-resolved `orchestrator` after the §1 target check. When free slots
    exist and nothing can start, still deliver the plan listing why every open
    issue cannot start.
+4. Write any new owner-facing items to the board via `rh board post hold` or
+   `rh board post release-set-go` targeting open batch parents, their open child
+   issues, or board-linked open PRs (standalone issues and unlinked PRs are
+   excluded from owner inbox and digest collection) so `rh owner inbox` and the
+   scheduled `09:00`/`18:00` digest run by `rh board advisor-timer --watch`
+   include them. Omit per-tick status lines when no owner item changed, with no
+   compatibility flag for per-tick status summaries.
 
 Soft target (auto-pilot on or off): keep about 5 busy writer seats and 5 CI
 runs active in parallel when disjoint ready issues exist (within the 8

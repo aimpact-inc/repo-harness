@@ -34,11 +34,12 @@ import { buildRunCommand } from './commands/run';
 import { buildVerifyCommand } from './commands/verify';
 import { buildStateCommand } from './commands/state';
 import { buildPublicationCommand } from './commands/publication';
-import { buildAutopilotCommand } from './commands/autopilot';
+import { buildAutopilotCommand, buildOwnerCommand } from './commands/autopilot';
 import { buildBoardCommand } from './commands/board';
 import { ADVISOR_TIMER_START_TIMEOUT_MS, advisorTimerDoctorCheck } from '../effects/board/advisor-timer';
 import { attentionWatchDoctorCheck } from '../effects/board/attention-watch';
 import { readLocalRepositoryId } from '../effects/board/collect';
+import { isOwnerNotifyConfigured } from '../effects/board/owner-inbox';
 import { githubRemoteRepository } from '../core/board/source';
 import { advisorTimerHostPorts, attentionHostPorts, boardHostPorts } from '../effects/terminal/herdr-core';
 import { buildFleetCommand } from './commands/fleet';
@@ -570,9 +571,37 @@ export function buildProgram(): Command {
   program.addCommand(buildRunCommand());
   program.addCommand(buildVerifyCommand());
   program.addCommand(buildStateCommand());
-  program.addCommand(buildPublicationCommand());
+  const peerRuntimeNotify = pluginSelected(recordedSelection, 'peer-runtime')
+    ? async (
+        env: NodeJS.ProcessEnv,
+        event: {
+          readonly repository: string | null;
+          readonly kind: string;
+          readonly data: Record<string, unknown>;
+          readonly text: string;
+          readonly skip_channels?: readonly ('webhook' | 'slack' | 'discord' | 'telegram')[];
+          readonly skip_chunks?: Readonly<Partial<Record<'webhook' | 'slack' | 'discord' | 'telegram', number>>>;
+          readonly skip_channel_targets?: Readonly<Partial<Record<'webhook' | 'slack' | 'discord' | 'telegram', string>>>;
+          readonly skip_chunks_sha256?: Readonly<Partial<Record<'webhook' | 'slack' | 'discord' | 'telegram', string>>>;
+        },
+      ) => (await import('../effects/terminal/notify-relay')).postNotifyEventDetailed(env, event)
+    : undefined;
+  program.addCommand(buildPublicationCommand(peerRuntimeNotify));
   program.addCommand(buildAutopilotCommand());
-  program.addCommand(buildBoardCommand(boardHostPorts(), attentionHostPorts(), advisorTimerHostPorts({ startTimeoutMs: ADVISOR_TIMER_START_TIMEOUT_MS })));
+  program.addCommand(buildOwnerCommand({
+    host: boardHostPorts(),
+    notify: peerRuntimeNotify,
+    isNotifyConfigured: peerRuntimeNotify === undefined ? undefined : isOwnerNotifyConfigured,
+  }));
+  program.addCommand(buildBoardCommand(
+    boardHostPorts(),
+    attentionHostPorts(),
+    advisorTimerHostPorts({ startTimeoutMs: ADVISOR_TIMER_START_TIMEOUT_MS }),
+    undefined,
+    undefined,
+    undefined,
+    peerRuntimeNotify,
+  ));
   program.addCommand(buildFleetCommand());
   program.addCommand(buildBotsCommand());
   const operator = buildOperatorCommand(loadReviewRunner);

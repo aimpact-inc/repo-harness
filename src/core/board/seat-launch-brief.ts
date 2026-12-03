@@ -27,7 +27,7 @@ function advisorParagraphs(config: SeatConfigV1, fleet: readonly string[], name:
     ].join(' ');
   const hasGh = config.tools.includes('gh');
   const ghRule = hasGh
-    ? 'You may write to GitHub only with `rh board post advisor-plan`, `rh board post decision`, `rh board post hold`, and `gh issue create` (never run raw `gh api`, `gh issue comment`, `gh pr comment`, `rh board --parent`, `rh board attention start`, `rh board dispatch`, `rh board merge`, `rh board closeout`, `rh board reap`, `rh board triage-apply`, or `rh board post plan|release|disposition|question`). Do not commit, push, merge, close or reopen, label, edit issue or PR bodies, review, or release.'
+    ? 'You may write to GitHub only with `rh board post advisor-plan`, `rh board post decision`, `rh board post hold`, `rh board post release-set-go`, and `gh issue create` (never run raw `gh api`, `gh issue comment`, `gh pr comment`, `rh board --parent`, `rh board attention start`, `rh board dispatch`, `rh board merge`, `rh board closeout`, `rh board reap`, `rh board triage-apply`, or `rh board post plan|release|disposition|question`). Do not commit, push, merge, close or reopen, label, edit issue or PR bodies, review, or release.'
     : 'You do not commit or write to GitHub.';
   const editRule = config.tools.includes('edit')
     ? (hasGh

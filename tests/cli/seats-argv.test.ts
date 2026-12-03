@@ -313,6 +313,7 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
         "command(rh board post decision)",
         "command(rh board post advisor-plan)",
         "command(rh board post hold)",
+        "command(rh board post release-set-go)",
         "command(gh issue create)"
       ],
       "deny": [
@@ -358,7 +359,7 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
     expect(AGY_READONLY_COMMAND_PREFIXES.some(prefix => ["git", "gh", "hc", "rh"].includes(prefix))).toBe(false);
     expect(settings.permissions.allow).toEqual(expect.arrayContaining([
       "command(rh board read)", "command(rh board triage-check)", "command(rh board post decision)",
-      "command(rh board post advisor-plan)", "command(rh board post hold)", "command(rh board advisor-timer start)",
+      "command(rh board post advisor-plan)", "command(rh board post hold)", "command(rh board post release-set-go)", "command(rh board advisor-timer start)",
       "command(rh autopilot status)", "command(herdr-app ls)", "command(gh issue create)",
     ]));
     expect(settings.permissions.deny).toEqual(expect.arrayContaining([
@@ -1092,7 +1093,7 @@ try {
       { runtime: "agy", model: "gemini-4-neon-high", advisor_model: null, effort: null, tools: AGY_ADVISOR_ALLOWED_SEAT_TOOLS, fleet: [] },
     ] as const) {
       const result = buildSeatLaunch("advisor", config, "seats", [], config.runtime === "agy" ? { agy: agyInput } : {});
-      expect(result.brief).toContain("You may write to GitHub only with `rh board post advisor-plan`, `rh board post decision`, `rh board post hold`, and `gh issue create` (never run raw `gh api`, `gh issue comment`, `gh pr comment`");
+      expect(result.brief).toContain("You may write to GitHub only with `rh board post advisor-plan`, `rh board post decision`, `rh board post hold`, `rh board post release-set-go`, and `gh issue create` (never run raw `gh api`, `gh issue comment`, `gh pr comment`");
       expect(result.brief).toContain("`[[#a, #b]]` batch execution via `rh board cluster`");
       expect(result.brief).toContain("direct sequential merge in plan merge order via `rh board merge` / `rh publication merge`");
       expect(result.brief).toContain("with no `batch/*` integration branch, no new PR, and no new CI run");
@@ -1171,7 +1172,7 @@ try {
 
     const withGh = agySeatCommandRules("advisor", { ...AGY_ADVISOR, tools: AGY_ADVISOR_ALLOWED_SEAT_TOOLS });
     expect(withGh.allow).toEqual(expect.arrayContaining([
-      "rh board read", "rh board triage-check", "rh board post decision", "rh board post advisor-plan", "rh board post hold",
+      "rh board read", "rh board triage-check", "rh board post decision", "rh board post advisor-plan", "rh board post hold", "rh board post release-set-go",
       "rh board advisor-timer start", "rh autopilot status", "herdr-app ls",
       "gh issue create",
     ]));
@@ -2253,7 +2254,9 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
       // With --repository-id the command also names the pane, so it runs in a registered checkout with a prefix.
       withRepository(home, "rh", (repo) => {
         const worker = JSON.parse(run(registryEnv(home), ["worker", "--repository-id", "1186405141", "--issue", "1473", "--pr", "1521", "--parent", "1000", "--json"], repo).stdout);
-        expect(worker.labels).toEqual(["repo-harness.seat=worker", "repo-harness.repository=1186405141", "repo-harness.issue=1473", "repo-harness.pr=1521", "repo-harness.parent=1000"]);
+        expect(worker.labels).toEqual(["repo-harness.seat=worker", "repo-harness.repository=1186405141", "repo-harness.issue=1473", "repo-harness.pr=1521", "repo-harness.parent=1000", "repo-harness.notify=on"]);
+        const unbound = JSON.parse(run(registryEnv(home), ["orchestrator", "--repository-id", "1186405141", "--json"], repo).stdout);
+        expect(unbound.labels).toEqual(["repo-harness.seat=orchestrator", "repo-harness.repository=1186405141"]);
       });
       const missing = argv(home, "worker", "--issue", "1473");
       expect(missing.status).toBe(1);
@@ -2274,7 +2277,7 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
           + `printf '%s' '{"address":"t5","state":"live","labels":{"repo-harness.seat":"worker"},"turn":0}'\n`);
         writeFileSync(join(bin, "pi"), `#!/bin/sh\nprintf 'pi %s %s %s %s %s\\n' "$1" "$2" "$3" "\${REPO_HARNESS_SEAT-unset}" "\${PI_SUBAGENT_EXTRA_AGENT_DIRS-unset}" >> "${log}"\n`);
         for (const name of ["hc", "pi"]) chmodSync(join(bin, name), 0o755);
-        const label = "hc label --json -- t5 repo-harness.seat=worker repo-harness.repository=1186405141 repo-harness.issue=1473 repo-harness.parent=1000";
+        const label = "hc label --json -- t5 repo-harness.seat=worker repo-harness.repository=1186405141 repo-harness.issue=1473 repo-harness.parent=1000 repo-harness.notify=on";
         for (const [env, error, calls] of [
           // A worker started from a reset seat's env does not inherit the seat identity or a parent's Pi role directory (#1975, #1977).
           [{ HC_TERMINAL_ID: "t5", REPO_HARNESS_SEAT: "orchestrator", REPO_HARNESS_SEAT_REPOSITORY: "1186405141", PI_SUBAGENT_EXTRA_AGENT_DIRS: "/parent/pi-fleet" }, null,
@@ -2383,7 +2386,7 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
         expect(result.status, result.stderr).toBe(0);
         const value = JSON.parse(result.stdout);
         expect(value).toMatchObject({ seat: "council", runtime, name: "rh-cn-42-fable", tab: "council",
-          labels: ["repo-harness.seat=council", "repo-harness.repository=1", "repo-harness.issue=42", "repo-harness.parent=5"] });
+          labels: ["repo-harness.seat=council", "repo-harness.repository=1", "repo-harness.issue=42", "repo-harness.parent=5", "repo-harness.notify=on"] });
         expect(value.argv.some((arg: string) => arg.includes("seats label council --repository-id 1 --issue 42 --parent 5"))).toBe(true);
         expect(value.brief).toContain("RECOMMENDATION: <one sentence> — confidence: HIGH|MEDIUM|LOW");
         expect(value.brief).toContain("caller-provided scratch file outside every Git repository and worktree");

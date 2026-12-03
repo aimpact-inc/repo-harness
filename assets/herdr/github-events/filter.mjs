@@ -8,7 +8,7 @@ export const PROTOCOL_HEADERS = [
   'repo-harness acceptance claim', 'repo-harness acceptance record',
   'repo-harness acceptance disposition', 'repo-harness review reply',
   'repo-harness unblocked', 'repo-harness integration status', 'repo-harness merge hold',
-  'repo-harness merge hold released',
+  'repo-harness merge hold released', 'repo-harness release set go',
 ];
 export const REQUIRED_CHECK = 'Required / CI';
 

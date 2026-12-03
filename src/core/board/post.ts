@@ -16,6 +16,15 @@ import {
   type MergeHoldReleaseCommentFieldsV1,
 } from './merge';
 import {
+  RELEASE_SET_GO_HEADER,
+  parseIsoDeadline,
+  parseOwnerInboxCommentFields,
+  parseRelativeDurationMs,
+  parseReleaseSetGoComment,
+  renderReleaseSetGoComment,
+  type ReleaseSetGoCommentFieldsV1,
+} from './owner-inbox';
+import {
   ACCEPTANCE_DISPOSITION_HEADER,
   ADVISOR_PLAN_HEADER,
   BOUNDARY_QUESTION_HEADER,
@@ -46,7 +55,7 @@ import {
  * next to its parser, and the existing parser decodes the rendered text before anything is posted. A comment is posted only after
  * its own parser accepts the text, so `rh board --parent <n>` never fails on a plan that this command wrote.
  */
-export const BOARD_POST_KINDS = ['plan', 'hold', 'release', 'disposition', 'question', 'decision', 'advisor-plan'] as const;
+export const BOARD_POST_KINDS = ['plan', 'hold', 'release', 'disposition', 'question', 'decision', 'advisor-plan', 'release-set-go'] as const;
 export type BoardPostKind = typeof BOARD_POST_KINDS[number];
 
 /** An unknown key, a missing required field or a wrong type. Nothing is posted. The message is `<key>: <reason>`. */
@@ -84,7 +93,8 @@ export type BoardPostFieldsV1 =
   | { readonly kind: 'disposition'; readonly fields: AcceptanceDispositionCommentFieldsV1 }
   | { readonly kind: 'question'; readonly fields: BoundaryQuestionCommentFieldsV1 }
   | { readonly kind: 'decision'; readonly fields: DecisionCommentFieldsV1 }
-  | { readonly kind: 'advisor-plan'; readonly fields: AdvisorPlanCommentFieldsV1 };
+  | { readonly kind: 'advisor-plan'; readonly fields: AdvisorPlanCommentFieldsV1 }
+  | { readonly kind: 'release-set-go'; readonly fields: ReleaseSetGoCommentFieldsV1 };
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
@@ -116,14 +126,21 @@ const parkCategory = (value: unknown): string | null =>
   (isAutopilotParkCategory(value) ? null : `expected one of ${AUTOPILOT_PARK_CATEGORIES.join(', ')}`);
 const releaseSubjectSha = (value: unknown): string | null =>
   (typeof value === 'string' && /^[0-9a-f]{40}$/iu.test(value) ? null : 'not a 40-hex subject sha');
+const isoDeadline = (value: unknown): string | null =>
+  (typeof value === 'string' && parseIsoDeadline(value) !== null ? null : 'not a valid ISO-8601 date or timestamp');
+const relativeDuration = (value: unknown): string | null =>
+  (typeof value === 'string' && parseRelativeDurationMs(value) !== null ? null : 'not a valid relative duration (for example 24h, 7d)');
 
 /** Every field of each kind, keyed as `templates.md` names them. `plan` adds `block`, the plan block object. */
 const KINDS: Readonly<Record<BoardPostKind, Readonly<Record<string, FieldSpec>>>> = {
   plan: { coordinator: { required: true, refuse: commentUrl }, baseline: { required: true, refuse: baseline }, supersedes: { required: false, refuse: commentUrl }, adopts: { required: false, refuse: commentUrl }, block: { required: true } },
   hold: {
-    issues: { required: false, refuse: issueNumberList }, reason: { required: true },
+    issues: { required: false, refuse: issueNumberList },
+    reason: { required: true },
     park: { required: false, refuse: parkCategory },
+    recommendation: { required: false },
     default_action: { required: false },
+    deadline: { required: false, refuse: isoDeadline },
     after: { required: false },
   },
   release: {
@@ -157,13 +174,19 @@ const KINDS: Readonly<Record<BoardPostKind, Readonly<Record<string, FieldSpec>>>
     unavailable_scopes: { required: false, refuse: unavailableScopesList },
     block: { required: true },
   },
+  'release-set-go': {
+    reason: { required: true },
+    recommendation: { required: false },
+    deadline: { required: false, refuse: isoDeadline },
+    after: { required: false, refuse: relativeDuration },
+  },
 };
 
 /** The comment header of each kind; the roundtrip check reads it back from the rendered text. */
 const POST_HEADERS: Readonly<Record<BoardPostKind, string>> = {
   plan: PLAN_COMMENT_HEADER, hold: MERGE_HOLD_HEADER, release: MERGE_HOLD_RELEASED_HEADER,
   disposition: ACCEPTANCE_DISPOSITION_HEADER, question: BOUNDARY_QUESTION_HEADER,
-  decision: DECISION_HEADER, 'advisor-plan': ADVISOR_PLAN_HEADER,
+  decision: DECISION_HEADER, 'advisor-plan': ADVISOR_PLAN_HEADER, 'release-set-go': RELEASE_SET_GO_HEADER,
 };
 
 function parseKind(value: string): BoardPostKind {
@@ -183,6 +206,13 @@ function text(body: Record<string, unknown>, key: string, spec: FieldSpec): stri
   // Each field is one `Field: value` line, so a line break would put text outside the field that the parser reads.
   if (/[\r\n]/u.test(value)) throw new BoardPostFieldsError(key, 'holds a line break; each field is one line');
   return value.trim();
+}
+
+/** An optional one-line string field: absent/null returns null; a present non-string, blank, invalid, or multi-line value is refused. */
+function optionalText(body: Record<string, unknown>, key: string, spec: FieldSpec): string | null {
+  const value = body[key];
+  if (value === undefined || value === null) return null;
+  return text(body, key, spec);
 }
 
 /** An optional value of any shape, refused by the spec when it is present. */
@@ -249,12 +279,15 @@ export function decodePostFields(kindName: string, value: unknown): BoardPostFie
       const park = optional<AutopilotParkCategory>(value, 'park', specs.park!);
       const hasDefault = value.default_action !== undefined && value.default_action !== null;
       const hasAfter = value.after !== undefined && value.after !== null;
+      const recommendation = optionalText(value, 'recommendation', specs.recommendation!);
+      const rawDeadline = optionalText(value, 'deadline', specs.deadline!);
       let default_action: string | null = null;
       let after: string | null = null;
       if (hasDefault || hasAfter) {
         if (park !== 'owner_question') {
           throw new BoardPostFieldsError(hasDefault ? 'default_action' : 'after', 'allowed only with park=owner_question');
         }
+        if (rawDeadline !== null && hasAfter) throw new BoardPostFieldsError('after', 'cannot combine deadline and after');
         if (!hasDefault) throw new BoardPostFieldsError('default_action', 'default_action and after must be provided together');
         if (!hasAfter) throw new BoardPostFieldsError('after', 'default_action and after must be provided together');
         default_action = text(value, 'default_action', {
@@ -266,8 +299,23 @@ export function decodePostFields(kindName: string, value: unknown): BoardPostFie
           refuse: raw => (parseHoldDurationMs(raw) === null ? 'not a duration such as 30m, 24h or 7d' : null),
         });
       }
+      if (rawDeadline !== null && park !== 'owner_question') {
+        throw new BoardPostFieldsError('deadline', 'allowed only with park=owner_question');
+      }
       if (park !== null && issues !== null) throw new BoardPostFieldsError('issues', 'park one item by its target number');
-      return { kind, fields: Object.freeze({ issues, park, default_action, after, reason: text(value, 'reason', specs.reason!) }) };
+      const deadline = rawDeadline === null ? null : parseIsoDeadline(rawDeadline);
+      return {
+        kind,
+        fields: Object.freeze({
+          issues,
+          park,
+          default_action,
+          after,
+          reason: text(value, 'reason', specs.reason!),
+          ...(recommendation === null ? {} : { recommendation }),
+          ...(deadline === null ? {} : { deadline }),
+        }),
+      };
     }
     case 'release': {
       const category = optional<AutopilotParkCategory>(value, 'category', specs.category!);
@@ -316,6 +364,22 @@ export function decodePostFields(kindName: string, value: unknown): BoardPostFie
         block: advisorPlanBlock(value),
       }) };
     }
+    case 'release-set-go': {
+      const recommendation = optionalText(value, 'recommendation', specs.recommendation!);
+      const rawDeadline = optionalText(value, 'deadline', specs.deadline!);
+      const after = optionalText(value, 'after', specs.after!);
+      if (rawDeadline !== null && after !== null) throw new BoardPostFieldsError('after', 'cannot combine deadline and after');
+      const deadline = rawDeadline === null ? null : parseIsoDeadline(rawDeadline);
+      return {
+        kind,
+        fields: Object.freeze({
+          reason: text(value, 'reason', specs.reason!),
+          ...(recommendation === null ? {} : { recommendation }),
+          ...(deadline === null ? {} : { deadline }),
+          ...(after === null ? {} : { after }),
+        }),
+      };
+    }
   }
 }
 
@@ -329,6 +393,7 @@ export function renderPostBody(post: BoardPostFieldsV1): string {
     case 'question': return renderBoundaryQuestionComment(post.fields);
     case 'decision': return renderDecisionComment(post.fields);
     case 'advisor-plan': return renderAdvisorPlanComment(post.fields);
+    case 'release-set-go': return renderReleaseSetGoComment(post.fields);
   }
 }
 
@@ -362,6 +427,13 @@ export function checkPostBody(post: BoardPostFieldsV1, body: string): void {
         || (park !== undefined && park.reason !== post.fields.reason)
         || (park?.default_action ?? null) !== (post.fields.default_action ?? null)
         || (park?.after ?? null) !== (post.fields.after ?? null)) return disagree('the park');
+      const inboxFields = parseOwnerInboxCommentFields(body, '2026-01-01T00:00:00Z');
+      if (inboxFields.question !== post.fields.reason
+        || inboxFields.recommendation !== (post.fields.recommendation ?? null)
+        || inboxFields.default_action !== (post.fields.default_action ?? null)) return disagree('the owner inbox fields');
+      if (post.fields.deadline != null && inboxFields.deadline !== post.fields.deadline) return disagree('the `Deadline:` line');
+      if (post.fields.after != null && inboxFields.deadline === null) return disagree('the `After:` line');
+      if (post.fields.deadline == null && post.fields.after == null && inboxFields.deadline !== null) return disagree('the deadline');
       return;
     }
     case 'release': {
@@ -416,6 +488,18 @@ export function checkPostBody(post: BoardPostFieldsV1, body: string): void {
         || JSON.stringify(parsed.block) !== JSON.stringify(post.fields.block)) {
         return disagree('the advisor-plan');
       }
+      return;
+    }
+    case 'release-set-go': {
+      const parsed = parseReleaseSetGoComment(posted(body, '2026-01-01T00:00:00Z'));
+      if (parsed === null || parsed.question !== post.fields.reason
+        || parsed.recommendation !== (post.fields.recommendation ?? null)
+        || parsed.default_action !== null) {
+        return disagree('the release-set-go');
+      }
+      if (post.fields.deadline != null && parsed.deadline !== post.fields.deadline) return disagree('the `Deadline:` line');
+      if (post.fields.after != null && parsed.deadline === null) return disagree('the `After:` line');
+      if (post.fields.deadline == null && post.fields.after == null && parsed.deadline !== null) return disagree('the deadline');
       return;
     }
   }

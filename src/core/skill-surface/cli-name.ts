@@ -15,7 +15,7 @@ export const RETIRED_CLI_PROTOCOL_HEADERS: readonly string[] = [
   'repo-harness acceptance record', 'repo-harness acceptance disposition', 'repo-harness acceptance review',
   'repo-harness review reply', 'repo-harness review start status', 'repo-harness review start', 'repo-harness review request',
   'repo-harness review result', 'repo-harness review rejected', 'repo-harness unblocked', 'repo-harness integration status',
-  'repo-harness merge hold released', 'repo-harness merge hold',
+  'repo-harness merge hold released', 'repo-harness merge hold', 'repo-harness release set go',
 ];
 
 /** A URL ends at whitespace, a shell metacharacter or a quote, so a command after `;`, `&&` or `|` stays visible. */

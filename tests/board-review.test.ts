@@ -311,7 +311,7 @@ console.log(JSON.stringify({ address, state: 'live', turn: 0, labels }));
     expect(calls).toHaveLength(1);
     const call = calls[0]!;
     expect(call.slice(0, -1)).toEqual(['label', '--json', '--', 't9',
-      `${RH_LABEL.seat}=gatekeeper`, `${RH_LABEL.repository}=1`, `${RH_LABEL.pr}=1`, `${RH_LABEL.parent}=100`]);
+      `${RH_LABEL.seat}=gatekeeper`, `${RH_LABEL.repository}=1`, `${RH_LABEL.pr}=1`, `${RH_LABEL.parent}=100`, `${RH_LABEL.notify}=on`]);
     const binding = call.at(-1)!;
     expect(binding).toStartWith(`${RH_LABEL.agyReview}=${launchId} `);
     expect(parseReviewPacket(binding)).toEqual(expected);
