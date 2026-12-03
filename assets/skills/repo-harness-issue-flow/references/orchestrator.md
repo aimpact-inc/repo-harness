@@ -774,19 +774,18 @@ the board. It holds no state of its own, so it cannot drift from the board.
   `rh board post decision` (`Re: parent` or `Re: <advisor-plan>`) +
   `rh board triage-apply --manifest <path>` (§4.2). When applying a parent-thread
   `advisor-plan` via `rh board triage-apply --manifest <path>` or `rh board post plan`,
-  set `"adopts": "<advisor-plan URL>"` on the manifest/plan so `Adopts:` keeps
-  the advisor dispatch order across both initial `plan v1` and superseding `plan v2`
-  (a manual plan revision without `Adopts:` cleanly overrides the older
-  `advisor-plan`). Then dispatch approved ready units without file conflicts up
-  to the limit (§7): run `rh board dispatch --parent <n> --space <id>` when the
-  `advisor-plan` lives on parent `<n>` (`rh board dispatch --parent <n>` honors a
-  newer `advisor-plan`'s `ready_to_dispatch` order first, and also honors a plan
-  whose `Adopts:` header names the active `advisor-plan`), or when the
-  `advisor-plan` was posted on an owning issue outside parent `<n>`'s thread,
-  resolve each `Ready to dispatch` entry to its unit in the applied plan and
-  invoke `rh board dispatch --parent <n> --space <id> --issues <unit>` in the
-  advisor's listed order (`--issues` accepts both full declared units and the exact
-  open-member list of a partially closed bundle). Never hold
+  set `"adopts": "<advisor-plan URL>"` on the manifest/plan when adopting that
+  parent-thread `advisor-plan` dispatch order across initial `plan v1` or
+  superseding `plan v2`. Then dispatch approved ready units without file conflicts
+  up to the limit (§7): run `rh board dispatch --parent <n> --space <id>` when the
+  `advisor-plan` lives on parent `<n>` (`rh board dispatch --parent <n>` honors
+  an `advisor-plan`'s `ready_to_dispatch` order only when the active coordinator
+  `plan` carries `Adopts: <advisor-plan URL>`; without `Adopts:`, `plan.merge_order`
+  governs), or when the `advisor-plan` was posted on an owning issue outside
+  parent `<n>`'s thread, resolve each `Ready to dispatch` entry to its unit in
+  the applied plan and invoke `rh board dispatch --parent <n> --space <id> --issues <unit>`
+  in the advisor's listed order (`--issues` accepts both full declared units and
+  the exact open-member list of a partially closed bundle). Never hold
   non-I1/I2/deployment standalone issues for the owner. Act on ready reviews and
   merges, and if nothing can start log one line with the reason for every open
   issue. When auto-pilot is off, the plan starts no unattended dispatch or

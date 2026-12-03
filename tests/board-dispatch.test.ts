@@ -489,7 +489,7 @@ cat "${fixtureFile}"
   });
 });
 
-test('planDispatch honors newer valid advisor-plan ready_to_dispatch ordering and ignores older, malformed, or --issues overrides', () => {
+test('planDispatch honors advisor-plan ready_to_dispatch ordering only when adopted via Adopts: and ignores unadopted, malformed, or --issues overrides', () => {
   const advisorCommentBody = (readyToDispatch: readonly string[]) => [
     ADVISOR_PLAN_HEADER,
     'Baseline: main@abc1234',
@@ -525,37 +525,6 @@ test('planDispatch honors newer valid advisor-plan ready_to_dispatch ordering an
     repair_candidates: [],
   });
 
-  // Newer valid advisor-plan reorders #104 and #103 ahead of [[101, 102]], deduplicates #104, and ignores unknown standalone #999.
-  const newerAdvisor = comment(advisorCommentBody(['#999 — standalone', '#104 — top priority', '#103 — second', '#104 — duplicate']), '2026-11-09T10:05:00Z');
-  const prioritized = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent: makeParent([newerAdvisor]) });
-  expect(prioritized.units).toEqual([[104], [103]]);
-  expect(reasons(prioritized)).toEqual(['104:dispatch', '103:dispatch', '101:over_limit', '102:over_limit']);
-
-  // Matches open-member subset when bundle [101, 102] has #102 closed and advisor-plan lists "#101".
-  const closedMemberSubs = [
-    medium('route:important_deep')(101),
-    medium('route:important_deep', { state: 'closed' })(102),
-    medium('route:important_deep')(103),
-  ];
-  const openSubsetPlan = comment(advisorCommentBody(['#103 — first', '#101 — open remainder of [101,102]']), '2026-11-09T10:05:00Z');
-  const subsetOrdered = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent: makeParent([openSubsetPlan], closedMemberSubs) });
-  expect(subsetOrdered.units).toEqual([[103], [101]]);
-
-  // Advisor-plan older than active plan comment is ignored, preserving plan.merge_order.
-  const olderAdvisor = comment(advisorCommentBody(['#104 — stale priority']), '2026-11-09T09:30:00Z');
-  const staleIgnored = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent: makeParent([olderAdvisor]) });
-  expect(staleIgnored.units).toEqual([[101, 102], [103]]);
-
-  // Malformed newer advisor-plan is ignored, preserving plan.merge_order.
-  const malformedAdvisor = comment(`${ADVISOR_PLAN_HEADER}\nBaseline: bad\n`, '2026-11-09T10:05:00Z');
-  const malformedIgnored = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent: makeParent([malformedAdvisor]) });
-  expect(malformedIgnored.units).toEqual([[101, 102], [103]]);
-
-  // Explicit --issues bypasses advisor-plan reordering and selects only the declared unit.
-  const explicitBundle = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], bundle: [101, 102], parent: makeParent([newerAdvisor]) });
-  expect(explicitBundle.units).toEqual([[101, 102]]);
-
-  // Explicit Adopts: controls whether an older advisor-plan continues governing initial or superseding coordinator plans (#3833 R2).
   const ghComment = (id: number, body: string, at: string, urlPath: 'issues' | 'pull' = 'issues'): BoardCommentV1 =>
     ({ url: `https://github.com/Ancienttwo/repo-harness/${urlPath}/100#issuecomment-${id}`, created_at: at, author_association: 'OWNER', body });
   const planWithHeaders = (limit: number, order: Order, headers: readonly string[]): string => {
@@ -563,6 +532,46 @@ test('planDispatch honors newer valid advisor-plan ready_to_dispatch ordering an
     const [headerLine, fenceBlock] = raw.split('\n\n');
     return `${headerLine}\nCoordinator: ${coordinator.url}\nBaseline: main@abc1234\n${headers.join('\n')}\n\n${fenceBlock}`;
   };
+
+  // Unadopted newer advisor-plan does not reorder plan.merge_order without explicit Adopts:.
+  const newerUnadoptedAdvisor = ghComment(201, advisorCommentBody(['#999 — standalone', '#104 — top priority', '#103 — second', '#104 — duplicate']), '2026-11-09T10:05:00Z');
+  const unadoptedIgnored = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent: makeParent([newerUnadoptedAdvisor]) });
+  expect(unadoptedIgnored.units).toEqual([[101, 102], [103]]);
+
+  // Adopted advisor-plan reorders #104 and #103 ahead of [[101, 102]], deduplicates #104, and ignores unknown standalone #999.
+  const adoptedPlan = ghComment(202, planWithHeaders(2, [[101, 102], 103, 104], [`Adopts: ${newerUnadoptedAdvisor.url}`]), '2026-11-09T10:06:00Z');
+  const prioritized = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent: makeParent([newerUnadoptedAdvisor, adoptedPlan]) });
+  expect(prioritized.units).toEqual([[104], [103]]);
+  expect(reasons(prioritized)).toEqual(['104:dispatch', '103:dispatch', '101:over_limit', '102:over_limit']);
+
+  // Matches open-member subset when bundle [101, 102] has #102 closed and adopted advisor-plan lists "#101".
+  const closedMemberSubs = [
+    medium('route:important_deep')(101),
+    medium('route:important_deep', { state: 'closed' })(102),
+    medium('route:important_deep')(103),
+  ];
+  const openSubsetAdvisor = ghComment(203, advisorCommentBody(['#103 — first', '#101 — open remainder of [101,102]']), '2026-11-09T10:05:00Z');
+  const openSubsetAdoptedPlan = ghComment(204, planWithHeaders(2, [[101, 102], 103, 104], [`Adopts: ${openSubsetAdvisor.url}`]), '2026-11-09T10:06:00Z');
+  const subsetOrdered = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent: makeParent([openSubsetAdvisor, openSubsetAdoptedPlan], closedMemberSubs) });
+  expect(subsetOrdered.units).toEqual([[103], [101]]);
+
+  // Adopted advisor-plan older than active plan comment is honored when explicitly named by Adopts:.
+  const olderAdoptedAdvisor = ghComment(205, advisorCommentBody(['#104 — older adopted priority']), '2026-11-09T09:30:00Z');
+  const planAdoptingOlder = ghComment(206, planWithHeaders(2, [[101, 102], 103, 104], [`Adopts: ${olderAdoptedAdvisor.url}`]), '2026-11-09T10:06:00Z');
+  const olderAdopted = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent: makeParent([olderAdoptedAdvisor, planAdoptingOlder]) });
+  expect(olderAdopted.units).toEqual([[104], [101, 102]]);
+
+  // Malformed adopted advisor-plan is ignored, preserving plan.merge_order.
+  const malformedAdvisor = ghComment(207, `${ADVISOR_PLAN_HEADER}\nBaseline: bad\n`, '2026-11-09T10:05:00Z');
+  const planAdoptingMalformed = ghComment(208, planWithHeaders(2, [[101, 102], 103, 104], [`Adopts: ${malformedAdvisor.url}`]), '2026-11-09T10:06:00Z');
+  const malformedIgnored = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent: makeParent([malformedAdvisor, planAdoptingMalformed]) });
+  expect(malformedIgnored.units).toEqual([[101, 102], [103]]);
+
+  // Explicit --issues bypasses adopted advisor-plan reordering and selects only the declared unit.
+  const explicitBundle = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], bundle: [101, 102], parent: makeParent([newerUnadoptedAdvisor, adoptedPlan]) });
+  expect(explicitBundle.units).toEqual([[101, 102]]);
+
+  // Explicit Adopts: controls whether an advisor-plan governs initial or superseding coordinator plans (#3850 R1 P1).
   const planV1 = ghComment(10, planBody(1, [101, 102]), '2026-11-09T10:00:00Z');
   const intakeAdvisor = ghComment(11, advisorCommentBody(['#102 — top intake priority', '#101 — second']), '2026-11-09T10:02:00Z');
   const adoptedPlanV2 = ghComment(12, planWithHeaders(1, [101, 102], [`Supersedes: ${planV1.url}`, `Adopts: ${intakeAdvisor.url}`]), '2026-11-09T10:04:00Z');
@@ -634,9 +643,9 @@ test('planDispatch honors newer valid advisor-plan ready_to_dispatch ordering an
   expect(isAdvisorPlanActiveForPlan(adoptedPlanV2, intakeAdvisor)).toBe(true);
   expect(isAdvisorPlanActiveForPlan(manualPlanV2, intakeAdvisor)).toBe(false);
   expect(isAdvisorPlanActiveForPlan(planV3, intakeAdvisor)).toBe(false);
-  expect(isAdvisorPlanActiveForPlan(planV1, intakeAdvisor)).toBe(true);
+  expect(isAdvisorPlanActiveForPlan(planV1, intakeAdvisor)).toBe(false);
 
-  // Newer advisorB between advisorA and plan(Adopts: advisorA) must not erase Adopts: advisorA; manual plan picks #101 and newer advisorC overrides Adopts: advisorA (#3850 pre-R1 P2).
+  // Neither unadopted advisorB nor newer unadopted advisorC may override plan(Adopts: advisorA); manual plan without Adopts: preserves merge_order (#3850 R1 P1).
   const advisorA = ghComment(30, advisorCommentBody(['#102 — advisorA first', '#101 — second']), '2026-11-09T10:10:00Z');
   const advisorB = ghComment(31, advisorCommentBody(['#101 — advisorB first', '#102 — second']), '2026-11-09T10:11:00Z');
   const planAdoptsA = ghComment(32, planWithHeaders(1, [101, 102], [`Adopts: ${advisorA.url}`]), '2026-11-09T10:12:00Z');
@@ -665,7 +674,7 @@ test('planDispatch honors newer valid advisor-plan ready_to_dispatch ordering an
   expect(manualAfterBPlan.units).toEqual([[101]]);
 
   const advisorC = ghComment(34, advisorCommentBody(['#101 — newer advisorC first', '#102 — second']), '2026-11-09T10:13:00Z');
-  const newerCOverridesA = planDispatch({
+  const adoptedWithC = planDispatch({
     seats: DEFAULT_SEATS_CONFIG,
     quota: NORMAL,
     terminals: [],
@@ -674,9 +683,23 @@ test('planDispatch honors newer valid advisor-plan ready_to_dispatch ordering an
       parent: { ...makeParent([]).parent, comments: { truncated: false, comments: [coordinator, advisorA, advisorB, planAdoptsA, advisorC] } },
     },
   });
-  expect(newerCOverridesA.units).toEqual([[101]]);
+  expect(adoptedWithC.units).toEqual([[102]]);
+  expect(reasons(adoptedWithC)).toEqual(['102:dispatch', '101:over_limit']);
   expect(selectActiveAdvisorPlan({ truncated: false, comments: [advisorA, advisorB, planAdoptsA] }, planAdoptsA)?.url).toBe(advisorA.url);
-  expect(selectActiveAdvisorPlan({ truncated: false, comments: [advisorA, advisorB, planAdoptsA, advisorC] }, planAdoptsA)?.url).toBe(advisorC.url);
+  expect(selectActiveAdvisorPlan({ truncated: false, comments: [advisorA, advisorB, planAdoptsA, advisorC] }, planAdoptsA)?.url).toBe(advisorA.url);
+
+  const manualSupersedingAdopts = ghComment(35, planBody(1, [101, 102]), '2026-11-09T10:14:00Z');
+  const manualSupersedesPlan = planDispatch({
+    seats: DEFAULT_SEATS_CONFIG,
+    quota: NORMAL,
+    terminals: [],
+    parent: {
+      ...makeParent([]),
+      parent: { ...makeParent([]).parent, comments: { truncated: false, comments: [coordinator, advisorA, advisorB, planAdoptsA, advisorC, manualSupersedingAdopts] } },
+    },
+  });
+  expect(manualSupersedesPlan.units).toEqual([[101]]);
+  expect(selectActiveAdvisorPlan({ truncated: false, comments: [advisorA, advisorB, planAdoptsA, advisorC, manualSupersedingAdopts] }, manualSupersedingAdopts)).toBeNull();
 });
 
 test('the plan dispatches each unit as one seat; a unit that is not ready in part starts nothing and takes no seat', () => {

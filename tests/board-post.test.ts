@@ -1459,7 +1459,19 @@ describe('rh board post', () => {
         },
       };
 
-      const makeManifestContext = async (fields: Readonly<Record<string, unknown>>, readManifest?: (manifestPath: string) => unknown) =>
+      const makeManifestContext = async (
+        fields: Readonly<Record<string, unknown>>,
+        readManifest?: (manifestPath: string) => unknown,
+        overrides?: {
+          readonly extra_open_issues?: readonly number[];
+          readonly candidates?: readonly {
+            readonly number: number;
+            readonly labels: readonly string[];
+            readonly open_local_blockers: readonly number[];
+            readonly has_external_open_blocker: boolean;
+          }[];
+        },
+      ) =>
         buildAdvisorPlanPostContext({
           repo_root: '/tmp/unused',
           target: 100,
@@ -1478,7 +1490,7 @@ describe('rh board post', () => {
                 { number: 200, title: 'Parent 200', url: 'https://github.com/o/r/issues/200', updated_at: observedAt, sub_issues: { total: 1, completed: 0 } },
               ],
             },
-            open_issues: [100, 101, 102, 103, 104, 200, 201].map(num => ({
+            open_issues: [100, 101, 102, 103, 104, 200, 201, ...(overrides?.extra_open_issues ?? [])].map(num => ({
               number: num,
               title: `Issue #${num}`,
               url: `https://github.com/o/r/issues/${num}`,
@@ -1493,7 +1505,7 @@ describe('rh board post', () => {
           read_quota: async () => quota,
           read_state: () => null,
           scan_standalone_intake: () => ({
-            candidates: [103, 104].map(num => ({
+            candidates: overrides?.candidates ?? [103, 104].map(num => ({
               number: num,
               labels: ['tier:medium', 'route:important_deep'],
               open_local_blockers: [],
@@ -1510,7 +1522,8 @@ describe('rh board post', () => {
       };
       const manifestContext = await makeManifestContext(manifestFields);
       expect(manifestContext.approved_units).toEqual([[101, 103], [102], [201]]);
-      expect(manifestContext.parent_sub_issue_numbers).toEqual([101, 102, 103, 104, 201]);
+      expect(manifestContext.parent_sub_issue_numbers).toEqual([101, 102, 201]);
+      expect(manifestContext.proposed_parent_sub_issue_numbers).toEqual([103, 104]);
 
       const manifestPorts = fakePorts();
       manifestPorts.ports = { ...manifestPorts.ports, advisor_plan_context: () => manifestContext };
@@ -1557,6 +1570,54 @@ describe('rh board post', () => {
           dry_run: true,
         }, manifestPorts.ports, {})).toThrow(BoardPostFieldsError);
       }
+
+      // #3850 R1 P2: manifest proposals (#202) cannot bypass standalone readiness, whether proposed as a singleton or bundled with child #101.
+      for (const { ready, mergeOrder } of [
+        { ready: ['#202 — ineligible manifest singleton'], mergeOrder: [[101, 103], 102, 202] as const },
+        { ready: ['[[#101, #202]] — child + ineligible manifest standalone'], mergeOrder: [[101, 202], 102, 103] as const },
+      ]) {
+        const ineligibleCtx = await makeManifestContext(
+          manifestFields,
+          () => ({
+            ...validManifest,
+            issues: [
+              ...validManifest.issues,
+              { number: 202, module: 'board', tier: 'medium', route: 'important_deep', attach_to_parent: true, target_files: ['src/core/d.ts'] },
+            ],
+            merge_order: mergeOrder,
+          }),
+          { extra_open_issues: [202] },
+        );
+        expect(ineligibleCtx.parent_sub_issue_numbers).toEqual([101, 102, 201]);
+        expect(ineligibleCtx.proposed_parent_sub_issue_numbers).toEqual([103, 104, 202]);
+        const ineligiblePorts = fakePorts();
+        ineligiblePorts.ports = { ...ineligiblePorts.ports, advisor_plan_context: () => ineligibleCtx };
+        expect(() => runBoardPost({
+          target: 100,
+          kind: 'advisor-plan',
+          fields: { ...manifestFields, block: { ...ADVISOR_PLAN_BLOCK, ready_to_dispatch: ready } },
+          dry_run: true,
+        }, ineligiblePorts.ports, {})).toThrow(/not structurally eligible/);
+      }
+      // Intra-bundle blocker [101] on #103 still passes when bundled as [[#101, #103]].
+      const intraBlockedCtx = await makeManifestContext(
+        manifestFields,
+        undefined,
+        {
+          candidates: [
+            { number: 103, labels: ['tier:medium', 'route:important_deep'], open_local_blockers: [101], has_external_open_blocker: false },
+            { number: 104, labels: ['tier:medium', 'route:important_deep'], open_local_blockers: [], has_external_open_blocker: false },
+          ],
+        },
+      );
+      const intraBlockedPorts = fakePorts();
+      intraBlockedPorts.ports = { ...intraBlockedPorts.ports, advisor_plan_context: () => intraBlockedCtx };
+      expect(() => runBoardPost({
+        target: 100,
+        kind: 'advisor-plan',
+        fields: { ...manifestFields, block: { ...ADVISOR_PLAN_BLOCK, ready_to_dispatch: ['[[#101, #103]] — intra-bundle blocker satisfied'] } },
+        dry_run: true,
+      }, intraBlockedPorts.ports, {})).not.toThrow();
 
       // Fails closed with BoardPostFieldsError on unreadable, invalid JSON/schema, wrong repo, or duplicate-parent manifests.
       await expect(makeManifestContext({

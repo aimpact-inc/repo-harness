@@ -409,7 +409,7 @@ repo-harness plan
 Coordinator: <coordinator claim URL>
 Baseline: main@<sha>
 Supersedes: <previous plan URL>   # omit on the first plan
-Adopts: <advisor-plan URL>        # optional; omit on manual plans or overrides
+Adopts: <advisor-plan URL>        # optional; without Adopts:, plan.merge_order governs
 ```
 
 After the fields comes exactly one fenced `json` block: the plan block.
@@ -431,11 +431,11 @@ membership or tier: those are GitHub fields (Plan data, above).
 
 The coordinator posts a `plan` on a parent with more than two children
 before dispatch. A plan change is a new comment with `Supersedes:`. Never
-edit the old plan. When a `plan` or `rh board triage-apply` manifest applies a
-parent-thread `advisor-plan`, set `"adopts": "<advisor-plan URL>"` so `Adopts:`
-preserves that advisor dispatch order across both initial `plan v1` (`Re: parent`
-or `Re: <advisor-plan>`) and superseding `plan v2`; a manual `plan` without
-`Adopts:` overrides any older `advisor-plan`.
+edit the old plan. `rh board dispatch --parent <n>` honors an `advisor-plan`'s
+`ready_to_dispatch` order only when the active coordinator `plan` carries
+`Adopts: <advisor-plan URL>` (`"adopts": "<advisor-plan URL>"` in the
+`rh board triage-apply` manifest or `rh board post plan` across initial `plan v1`
+or superseding `plan v2`); without `Adopts:`, `plan.merge_order` governs.
 
 ### handoff
 

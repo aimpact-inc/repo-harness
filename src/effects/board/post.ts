@@ -14,6 +14,7 @@ export interface AdvisorPlanPostContextV1 {
   readonly open_issue_numbers?: readonly number[];
   readonly parent_issue_numbers?: readonly number[];
   readonly parent_sub_issue_numbers?: readonly number[];
+  readonly proposed_parent_sub_issue_numbers?: readonly number[];
   readonly unavailable_parent_sub_issue_numbers?: readonly number[];
   readonly approved_units?: readonly (readonly number[])[];
   readonly standalone_intake_candidates?: readonly StandaloneIntakeCandidateV1[];
@@ -133,6 +134,7 @@ export function runBoardPost(input: BoardPostInput, ports: BoardPostPorts, env: 
           ...(context.open_issue_numbers === undefined ? {} : { open_issue_numbers: context.open_issue_numbers }),
           ...(context.parent_issue_numbers === undefined ? {} : { parent_issue_numbers: context.parent_issue_numbers }),
           ...(context.parent_sub_issue_numbers === undefined ? {} : { parent_sub_issue_numbers: context.parent_sub_issue_numbers }),
+          ...(context.proposed_parent_sub_issue_numbers === undefined ? {} : { proposed_parent_sub_issue_numbers: context.proposed_parent_sub_issue_numbers }),
           ...(context.unavailable_parent_sub_issue_numbers === undefined ? {} : { unavailable_parent_sub_issue_numbers: context.unavailable_parent_sub_issue_numbers }),
           ...(context.approved_units === undefined ? {} : { approved_units: context.approved_units }),
           ...(context.standalone_intake_candidates === undefined ? {} : { standalone_intake_candidates: context.standalone_intake_candidates }),

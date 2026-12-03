@@ -466,6 +466,7 @@ export interface AdvisorPlanValidationInput {
   readonly open_issue_numbers?: readonly number[];
   readonly parent_issue_numbers?: readonly number[];
   readonly parent_sub_issue_numbers?: readonly number[];
+  readonly proposed_parent_sub_issue_numbers?: readonly number[];
   readonly unavailable_parent_sub_issue_numbers?: readonly number[];
   readonly approved_units?: readonly (readonly number[])[];
   readonly standalone_intake_candidates?: readonly StandaloneIntakeCandidateV1[];
@@ -562,12 +563,19 @@ export function validateAdvisorPlan(input: AdvisorPlanValidationInput): AdvisorP
       );
     }
   }
-  const checksParentUnits = input.approved_units !== undefined || input.parent_sub_issue_numbers !== undefined;
-  const parentSubIssues = new Set<number>(input.parent_sub_issue_numbers ?? []);
+  const checksParentUnits =
+    input.approved_units !== undefined
+    || input.parent_sub_issue_numbers !== undefined
+    || input.proposed_parent_sub_issue_numbers !== undefined;
+  const existingParentSubIssues = new Set<number>(input.parent_sub_issue_numbers ?? []);
   const unavailableParentSubIssues = new Set<number>(input.unavailable_parent_sub_issue_numbers ?? []);
   const allowedUnitKeys = new Set<string>();
+  const unitScopedIssues = new Set<number>([
+    ...existingParentSubIssues,
+    ...(input.proposed_parent_sub_issue_numbers ?? []),
+  ]);
   for (const unit of input.approved_units ?? []) {
-    for (const member of unit) parentSubIssues.add(member);
+    for (const member of unit) unitScopedIssues.add(member);
     const fullKey = canonicalSubjectKey(unit);
     if (fullKey !== '') allowedUnitKeys.add(fullKey);
     if (openSet !== null) {
@@ -580,9 +588,8 @@ export function validateAdvisorPlan(input: AdvisorPlanValidationInput): AdvisorP
     : null;
   const unavailableStandalone = new Set<number>(input.unavailable_standalone_issue_numbers ?? []);
   for (const entry of readyEntries) {
-    const overlapsParent = entry.subjects.some(num => parentSubIssues.has(num));
-    if (overlapsParent) {
-      if (checksParentUnits && !allowedUnitKeys.has(canonicalSubjectKey(entry.subjects))) {
+    if (checksParentUnits && entry.subjects.some(num => unitScopedIssues.has(num))) {
+      if (!allowedUnitKeys.has(canonicalSubjectKey(entry.subjects))) {
         const sortedSubjects = [...entry.subjects].sort((left, right) => left - right);
         return fail(
           'unapproved_ready_unit',
@@ -590,14 +597,13 @@ export function validateAdvisorPlan(input: AdvisorPlanValidationInput): AdvisorP
           { invalid_issues: Object.freeze(sortedSubjects) },
         );
       }
-      continue;
-    }
-    if (entry.subjects.some(num => unavailableParentSubIssues.has(num))) {
-      continue;
     }
     if (standaloneIntakeByNumber !== null) {
       const unitMembers = new Set(entry.subjects);
       for (const num of entry.subjects) {
+        if (existingParentSubIssues.has(num) || unavailableParentSubIssues.has(num)) {
+          continue;
+        }
         const candidate = standaloneIntakeByNumber.get(num);
         if (candidate === undefined) {
           if (unavailableStandalone.has(num)) continue;

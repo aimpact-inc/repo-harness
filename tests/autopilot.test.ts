@@ -2744,6 +2744,74 @@ test('diffOpenIssuesSinceTick, classifyBotIssueEvent, classifyAdvisorPlanPriorit
     target: 5,
   })).toMatchObject({ ok: false, reason: 'non_dispatchable_standalone_issue', invalid_issues: [23] });
 
+  // #3850 R1 P2: manifest-proposed parent sub-issues keep approved unit checks AND still require per-member standalone readiness.
+  expect(validateAdvisorPlan({
+    ready_to_dispatch: ['#201 — manifest singleton whose standalone issue is ineligible'],
+    blocked: [],
+    open_issue_numbers: [101, 201],
+    parent_issue_numbers: [100],
+    parent_sub_issue_numbers: [101],
+    proposed_parent_sub_issue_numbers: [201],
+    approved_units: [[101], [201]],
+    standalone_intake_candidates: [],
+    busy: 0,
+    target: 5,
+  })).toMatchObject({ ok: false, reason: 'non_dispatchable_standalone_issue', invalid_issues: [201] });
+
+  expect(validateAdvisorPlan({
+    ready_to_dispatch: ['[[#101, #201]] — mixed parent child + ineligible standalone in manifest bundle'],
+    blocked: [],
+    open_issue_numbers: [101, 201],
+    parent_issue_numbers: [100],
+    parent_sub_issue_numbers: [101],
+    proposed_parent_sub_issue_numbers: [201],
+    approved_units: [[101, 201]],
+    standalone_intake_candidates: [],
+    busy: 0,
+    target: 5,
+  })).toMatchObject({ ok: false, reason: 'non_dispatchable_standalone_issue', invalid_issues: [201] });
+
+  expect(validateAdvisorPlan({
+    ready_to_dispatch: ['[[#101, #201]] — mixed bundle where standalone #201 has external or outside blocker'],
+    blocked: [],
+    open_issue_numbers: [101, 201, 202],
+    parent_issue_numbers: [100],
+    parent_sub_issue_numbers: [101],
+    proposed_parent_sub_issue_numbers: [201],
+    approved_units: [[101, 201]],
+    standalone_intake_candidates: [{ number: 201, open_local_blockers: [202], has_external_open_blocker: false }],
+    busy: 0,
+    target: 5,
+  })).toMatchObject({ ok: false, reason: 'non_dispatchable_standalone_issue', invalid_issues: [201] });
+
+  expect(validateAdvisorPlan({
+    ready_to_dispatch: ['[[#101, #201]] — mixed bundle with eligible #201 blocked only inside bundle by #101'],
+    blocked: [],
+    open_issue_numbers: [101, 201],
+    parent_issue_numbers: [100],
+    parent_sub_issue_numbers: [101],
+    proposed_parent_sub_issue_numbers: [201],
+    approved_units: [[101, 201]],
+    standalone_intake_candidates: [{ number: 201, open_local_blockers: [101], has_external_open_blocker: false }],
+    busy: 0,
+    target: 5,
+  })).toEqual({ ok: true, priority: 'P1' });
+
+  expect(validateAdvisorPlan({
+    ready_to_dispatch: ['[[#101, #201]] — ineligible #201 still fails alongside unavailable parent child #301'],
+    blocked: [],
+    open_issue_numbers: [101, 201, 301],
+    parent_issue_numbers: [100, 300],
+    parent_sub_issue_numbers: [101],
+    proposed_parent_sub_issue_numbers: [201],
+    unavailable_parent_sub_issue_numbers: [301],
+    approved_units: [[101, 201]],
+    standalone_intake_candidates: [],
+    unavailable_scopes: ['parent #300'],
+    busy: 0,
+    target: 5,
+  })).toMatchObject({ ok: false, reason: 'non_dispatchable_standalone_issue', invalid_issues: [201] });
+
   expect(extractTriageManifestPaths(
     {
       summary: 'Apply `/tmp/rh-triage/o-r-100.json`, ignore /tmp/rh-triage/<repo>-<parent>.json and /tmp/../etc/secret.json and /etc/passwd.json and rel/a.json',

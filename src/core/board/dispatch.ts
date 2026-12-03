@@ -104,33 +104,25 @@ function sameCommentRef(comment: BoardCommentV1, ref: string): boolean {
 }
 
 /**
- * True when `advisorComment` governs `planComment`:
- * 1. `advisor-plan` was posted after `planComment`, or
- * 2. `planComment` explicitly names `advisorComment` in its `Adopts:` header.
+ * True when `planComment` explicitly names `advisorComment` in its `Adopts:` header.
  */
 export function isAdvisorPlanActiveForPlan(
   planComment: BoardCommentV1,
   advisorComment: BoardCommentV1,
 ): boolean {
-  if (claimOrder(planComment, advisorComment) < 0) return true;
   const adopts = field(planComment.body, 'Adopts');
   return adopts !== null && sameCommentRef(advisorComment, adopts);
 }
 
 /**
  * Resolve the governing `advisor-plan` for `planComment`:
- * 1. Any write-access `advisor-plan` posted after `planComment` wins (even when `planComment` adopted an earlier one),
- * 2. Otherwise, when `planComment` names `Adopts:`, resolve that referenced write-access `advisor-plan` across all thread advisor-plans,
- * 3. Otherwise null (`plan.merge_order` governs).
+ * only a write-access `advisor-plan` explicitly named in `planComment`'s `Adopts:` header governs;
+ * without `Adopts:` (or when the named comment is absent/unparseable), `plan.merge_order` governs.
  */
 export function selectActiveAdvisorPlan(
   comments: BoardCommentPageV1,
   planComment: BoardCommentV1,
 ): AdvisorPlanCommentV1 | null {
-  const latest = newestProtocolComment(comments, ADVISOR_PLAN_HEADER);
-  if (latest !== null && claimOrder(planComment, latest) < 0) {
-    return parseAdvisorPlanComment(latest);
-  }
   const adopts = field(planComment.body, 'Adopts');
   if (adopts === null) return null;
   const adopted = protocolComments(comments, ADVISOR_PLAN_HEADER)

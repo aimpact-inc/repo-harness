@@ -1012,6 +1012,7 @@ export async function buildAdvisorPlanPostContext(input: {
       return filePath;
     }
   };
+  const proposedParentSubIssueNumbers = new Set<number>();
   if (input.advisor_plan_fields !== undefined) {
     const tempRoots = [safeRealpath(tmpdir()), tmpdir(), '/tmp', '/private/tmp'];
     const manifestPaths = extractTriageManifestPaths(input.advisor_plan_fields, tempRoots);
@@ -1056,9 +1057,13 @@ export async function buildAdvisorPlanPostContext(input: {
       const manifestUnits = manifest.merge_order.map(entry =>
         Object.freeze(typeof entry === 'number' ? [entry] : [...entry]));
       approvedUnitsByParent.set(manifest.parent, manifestUnits);
-      for (const issue of manifest.issues) parentSubIssueNumbers.add(issue.number);
-      for (const member of manifestUnits.flat()) parentSubIssueNumbers.add(member);
-      for (const dup of manifest.duplicates ?? []) parentSubIssueNumbers.add(dup.number);
+      for (const num of [
+        ...manifest.issues.map(issue => issue.number),
+        ...manifestUnits.flat(),
+        ...(manifest.duplicates ?? []).map(dup => dup.number),
+      ]) {
+        if (!parentSubIssueNumbers.has(num)) proposedParentSubIssueNumbers.add(num);
+      }
     }
   }
   const parentIssueNumbers = [...parentNumbers].sort((left, right) => left - right);
@@ -1132,11 +1137,16 @@ export async function buildAdvisorPlanPostContext(input: {
     dispatchableIssues = [...dispatchable].sort((left, right) => left - right);
   }
 
+  const proposedParentSubIssues = [...proposedParentSubIssueNumbers]
+    .filter(num => !parentSubIssueNumbers.has(num))
+    .sort((left, right) => left - right);
+
   return {
     open_issues: openIssues,
     ...(openIssueNumbers === undefined ? {} : { open_issue_numbers: openIssueNumbers }),
     parent_issue_numbers: parentIssueNumbers,
     parent_sub_issue_numbers: [...parentSubIssueNumbers].sort((left, right) => left - right),
+    ...(proposedParentSubIssues.length === 0 ? {} : { proposed_parent_sub_issue_numbers: proposedParentSubIssues }),
     ...(unavailableParentSubIssueNumbers.length === 0 ? {} : { unavailable_parent_sub_issue_numbers: unavailableParentSubIssueNumbers }),
     approved_units: approvedUnits,
     ...(standaloneIntakeCandidates === undefined ? {} : { standalone_intake_candidates: standaloneIntakeCandidates }),
