@@ -5,7 +5,7 @@ import { tierOf } from './review-rules';
 import type { SeatOverridesV1 } from './seat-overrides';
 import { selectSeatRoute, type SeatAccountQuotas, type SeatModelCheck } from './seat-routing';
 import { ROUTING_CLASSES, isWorkerSeat, type RoutingClass, type SeatId, type SeatsConfigV1 } from './seats-settings';
-import { ADVISOR_PLAN_HEADER, DECISION_HEADER, closedClaimUrls, commentId, field, issueClaim, newestProtocolComment, parseAdvisorPlanComment, protocolComments, type BoardCommentPageV1, type BoardCommentV1, type BoardParentReadV1, type BoardSubIssueReadV1, type IssueClaimV1 } from './source';
+import { ADVISOR_PLAN_HEADER, closedClaimUrls, commentId, field, issueClaim, newestProtocolComment, parseAdvisorPlanComment, protocolComments, type BoardCommentPageV1, type BoardCommentV1, type BoardParentReadV1, type BoardSubIssueReadV1, type IssueClaimV1 } from './source';
 
 /** Dispatch (#2004): which sub-issues are ready and which seat each one gets. Planning writes nothing. */
 const PLAN_HEADER = 'repo-harness plan';
@@ -104,32 +104,17 @@ function sameCommentRef(comment: BoardCommentV1, ref: string): boolean {
 }
 
 /**
- * True when an `advisor-plan` still governs `planComment`:
- * 1. `advisor-plan` is newer than `planComment`,
- * 2. `planComment` supersedes an earlier `plan` comment that is older than `advisor-plan` (e.g. `triage-apply` posting `plan v2`), or
- * 3. `planComment` has no `Supersedes:` and a write-access `decision` referencing `advisor-plan` falls strictly between `advisor-plan` and `planComment`.
+ * True when `advisorComment` governs `planComment`:
+ * 1. `advisor-plan` was posted after `planComment`, or
+ * 2. `planComment` explicitly names `advisorComment` in its `Adopts:` header.
  */
 export function isAdvisorPlanActiveForPlan(
-  comments: BoardCommentPageV1,
   planComment: BoardCommentV1,
   advisorComment: BoardCommentV1,
 ): boolean {
   if (claimOrder(planComment, advisorComment) < 0) return true;
-  const supersedes = field(planComment.body, 'Supersedes');
-  if (supersedes !== null) {
-    const prevPlan = protocolComments(comments, PLAN_HEADER)
-      .find(candidate => candidate !== planComment && claimOrder(candidate, planComment) < 0 && sameCommentRef(candidate, supersedes));
-    return prevPlan !== undefined && claimOrder(prevPlan, advisorComment) < 0;
-  }
-  const advisorId = commentId(advisorComment.url);
-  if (advisorId === null) return false;
-  return protocolComments(comments, DECISION_HEADER).some((decision) => {
-    const re = field(decision.body, 'Re');
-    return re !== null
-      && commentId(re) === advisorId
-      && claimOrder(advisorComment, decision) < 0
-      && claimOrder(decision, planComment) < 0;
-  });
+  const adopts = field(planComment.body, 'Adopts');
+  return adopts !== null && sameCommentRef(advisorComment, adopts);
 }
 
 /**
@@ -278,7 +263,7 @@ export function planDispatch(input: DispatchInputV1): DispatchPlanV1 {
     selected = [match.unit];
   } else {
     const advisorComment = newestProtocolComment(comments, ADVISOR_PLAN_HEADER);
-    if (advisorComment !== null && isAdvisorPlanActiveForPlan(comments, planComment, advisorComment)) {
+    if (advisorComment !== null && isAdvisorPlanActiveForPlan(planComment, advisorComment)) {
       const advisorPlan = parseAdvisorPlanComment(advisorComment);
       if (advisorPlan !== null) selected = orderPlannedByAdvisorPlan(planned, advisorPlan.block.ready_to_dispatch, issues);
     }

@@ -3,7 +3,7 @@ import { validateAdvisorPlan, type StandaloneIntakeCandidateV1 } from '../../cor
 import { readParkedItem } from '../../core/board/merge';
 import { isRecord } from '../../core/evidence/is-record';
 import {
-  BoardPostFieldsError, checkPlanSupersedes, checkPostBody, decodePostFields, renderPostBody, type BoardPostFieldsV1,
+  BoardPostFieldsError, checkPlanAdopts, checkPlanSupersedes, checkPostBody, decodePostFields, renderPostBody, type BoardPostFieldsV1,
 } from '../../core/board/post';
 import { withSeatLine } from '../../core/board/seat-line';
 import { BoardSourceError, type BoardCommentPageV1 } from '../../core/board/source';
@@ -113,7 +113,11 @@ export function runBoardPost(input: BoardPostInput, ports: BoardPostPorts, env: 
   if (PR_ONLY.has(post.kind) && !ports.is_pull_request(input.target)) {
     throw new BoardCollectError(`board post ${post.kind}: #${input.target} is not a pull request; an acceptance disposition goes on a pull request`);
   }
-  if (post.kind === 'plan') checkPlanSupersedes(post.fields, ports.comments(input.target));
+  if (post.kind === 'plan') {
+    const thread = ports.comments(input.target);
+    checkPlanSupersedes(post.fields, thread);
+    checkPlanAdopts(post.fields, thread);
+  }
   let effectivePost: BoardPostFieldsV1 = post;
   let unavailableScopes: readonly string[] | undefined;
   if (post.kind === 'advisor-plan') {

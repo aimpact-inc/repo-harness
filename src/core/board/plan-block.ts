@@ -17,6 +17,8 @@ export interface PlanCommentFieldsV1 {
   readonly baseline: string;
   /** The plan comment URL that this plan replaces; null on the first plan of a thread. */
   readonly supersedes: string | null;
+  /** Optional `advisor-plan` comment URL on this parent thread whose dispatch order this plan adopts. */
+  readonly adopts?: string | null;
   readonly block: PlanBlockV3;
 }
 
@@ -134,6 +136,7 @@ export function renderPlanComment(fields: PlanCommentFieldsV1): string {
     `Coordinator: ${fields.coordinator}`,
     `Baseline: ${fields.baseline}`,
     ...(fields.supersedes === null ? [] : [`Supersedes: ${fields.supersedes}`]),
+    ...(fields.adopts == null ? [] : [`Adopts: ${fields.adopts}`]),
     '', '```json', JSON.stringify(fields.block), '```',
   ].join('\n');
 }

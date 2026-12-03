@@ -26,6 +26,8 @@ import {
 import {
   classifyAdvisorPlanPriority,
   classifyBotIssueEvent,
+  classifyStandaloneCandidateMetadata,
+  classifyStandaloneCandidateStructural,
   diffOpenIssuesSinceTick,
   extractTriageManifestPaths,
   formatCapacityReadyNotice,
@@ -3841,15 +3843,25 @@ test('scanStandaloneIntakeCandidates returns local and external blockers quota-i
             nameWithOwner: 'aimpact-inc/repo-harness',
             issues: {
               pageInfo: { hasNextPage: false, endCursor: null },
-              nodes: [21, 24, 25, 26, 27, 28, 29].map(num => ({
+              nodes: [21, 24, 25, 26, 27, 28, 29, 30, 31, 32].map(num => ({
                 number: num,
                 title: `Standalone #${num}`,
                 url: `https://github.com/aimpact-inc/repo-harness/issues/${num}`,
                 state: 'OPEN',
-                labels: { pageInfo: { hasNextPage: num === 24 || num === 29 }, nodes: [{ name: 'tier:low' }, { name: 'route:simple_fast' }] },
+                labels: {
+                  pageInfo: { hasNextPage: num === 24 || num === 29 || num === 31 || num === 32 },
+                  nodes: num === 30 || num === 31
+                    ? [{ name: 'tier:low' }, { name: 'route:simple_fast' }, { name: 'status:deferred' }]
+                    : [{ name: 'tier:low' }, { name: 'route:simple_fast' }],
+                },
                 parent: null,
                 subIssuesSummary: { total: 0 },
-                blockedBy: { pageInfo: { hasNextPage: num === 25 }, nodes: [] },
+                blockedBy: {
+                  pageInfo: { hasNextPage: num === 25 || num === 30 },
+                  nodes: num === 32
+                    ? [{ number: 5, state: 'OPEN', repository: { nameWithOwner: 'aimpact-inc/repo-harness' } }]
+                    : [],
+                },
               })),
             },
           },
@@ -3878,12 +3890,42 @@ test('scanStandaloneIntakeCandidates returns local and external blockers quota-i
     }],
     gh_runner: degradedStandaloneGhRunner,
   });
+  // #30 (status:deferred + blocked_by_truncated) and #31 (labels_truncated + status:deferred) stay ineligible and do NOT pollute unavailable_issue_numbers; #32 stays structurally unavailable for intake (blockedBy can contain local bundle blockers), while scanReadyStandaloneIssues rejects #32 as metadata-ineligible because it already observes an open blocker.
   expect(degradedScan).toEqual({
     candidates: [
       { number: 21, labels: ['tier:low', 'route:simple_fast'], open_local_blockers: [], has_external_open_blocker: false },
     ],
-    unavailable_issue_numbers: [24, 25, 26, 27, 28],
+    unavailable_issue_numbers: [24, 25, 26, 27, 28, 32],
   });
+
+  const normalQuota = seatAccountQuotas(healthyQuotaReport(Date.parse(clockIso)).accounts, DEFAULT_SEATS_CONFIG.routing);
+  expect(scanReadyStandaloneIssues({
+    repo_root: '/tmp/unused',
+    repository: 'aimpact-inc/repo-harness',
+    open_issues: openIssues,
+    terminals: [],
+    seats: DEFAULT_SEATS_CONFIG,
+    quota: normalQuota,
+    gh_runner: degradedStandaloneGhRunner,
+  })).toEqual([21]);
+  expect(classifyStandaloneCandidateStructural({
+    labels: ['tier:low', 'status:deferred'],
+    has_live_worker: false,
+    blocked_by_truncated: true,
+  })).toBe('ineligible');
+  expect(classifyStandaloneCandidateStructural({
+    labels: ['tier:low', 'route:simple_fast'],
+    has_live_worker: false,
+    blocked_by_truncated: true,
+  })).toBe('unavailable');
+  expect(classifyStandaloneCandidateMetadata({
+    labels: ['tier:low', 'route:simple_fast'],
+    blocked_by: [{ number: 5, state: 'open' }],
+    has_live_worker: false,
+    labels_truncated: true,
+    seats: DEFAULT_SEATS_CONFIG,
+    quota: normalQuota,
+  })).toBe('ineligible');
 });
 
 test('isTimerSelfPostEcho requires an advisor seat trace line and wakes on owner or orchestrator decisions (#3833)', async () => {

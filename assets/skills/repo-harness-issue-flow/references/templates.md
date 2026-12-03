@@ -402,13 +402,14 @@ note non-I1/I2 workflow levers routed into `orch-adv` dual-signoff intake.
 ### plan
 
 Post it with `rh board post plan`. The fields are `coordinator`, `baseline`,
-`supersedes` and `block`; the block comes below.
+`supersedes`, optional `adopts`, and `block`; the block comes below.
 
 ```text
 repo-harness plan
 Coordinator: <coordinator claim URL>
 Baseline: main@<sha>
 Supersedes: <previous plan URL>   # omit on the first plan
+Adopts: <advisor-plan URL>        # optional; omit on manual plans or overrides
 ```
 
 After the fields comes exactly one fenced `json` block: the plan block.
@@ -430,7 +431,11 @@ membership or tier: those are GitHub fields (Plan data, above).
 
 The coordinator posts a `plan` on a parent with more than two children
 before dispatch. A plan change is a new comment with `Supersedes:`. Never
-edit the old plan.
+edit the old plan. When a `plan` or `rh board triage-apply` manifest applies a
+parent-thread `advisor-plan`, set `"adopts": "<advisor-plan URL>"` so `Adopts:`
+preserves that advisor dispatch order across both initial `plan v1` (`Re: parent`
+or `Re: <advisor-plan>`) and superseding `plan v2`; a manual `plan` without
+`Adopts:` overrides any older `advisor-plan`.
 
 ### handoff
 

@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import type { AutopilotStateV1 } from '../../core/board/autopilot';
 import { GITHUB_REPOSITORY } from '../../core/board/github-repository';
-import { checkPlanSupersedes, checkPostBody } from '../../core/board/post';
+import { checkPlanAdopts, checkPlanSupersedes, checkPostBody } from '../../core/board/post';
 import { withSeatLine } from '../../core/board/seat-line';
 import { githubRemoteRepository, type BoardCommentPageV1 } from '../../core/board/source';
 import {
@@ -303,7 +303,9 @@ export function runTriageApply(input: {
   }
 
   const ports = input.ports ?? gitHubTriageApplyPorts(input.repo_root);
-  checkPlanSupersedes(plan.post_fields, ports.comments(plan.manifest.repository, plan.manifest.parent));
+  const thread = ports.comments(plan.manifest.repository, plan.manifest.parent);
+  checkPlanSupersedes(plan.post_fields, thread);
+  checkPlanAdopts(plan.post_fields, thread);
 
   const labelNumbers = operations
     .filter((op): op is Extract<TriageOperation, { readonly kind: 'set_labels' }> => op.kind === 'set_labels')

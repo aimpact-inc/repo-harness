@@ -707,5 +707,9 @@ describe("repo-harness action command skills", () => {
     expect(orchestrator).toContain("--issues <n>");
     expect(orchestrator).toContain("exact open-member list of a partially closed bundle");
     expect(orchestrator).toContain("honors a newer `advisor-plan`'s `ready_to_dispatch` order first");
+    expect(orchestrator).toContain('\"adopts\": \"<advisor-plan URL>\"');
+    expect(advisor).toContain("optional `adopts`: `<advisor-plan URL>`");
+    const templates = flat(readFileSync(join(SKILLS_ROOT, "repo-harness-issue-flow", "references", "templates.md"), "utf-8"));
+    expect(templates).toContain("Adopts: <advisor-plan URL>");
   });
 });

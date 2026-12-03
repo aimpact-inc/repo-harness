@@ -28,6 +28,8 @@ import {
 import {
   ADVISOR_STALL_THRESHOLD,
   classifyAdvisorTimerSeatEvent,
+  classifyStandaloneCandidateMetadata,
+  classifyStandaloneCandidateStructural,
   diffOpenIssuesSinceTick,
   extractBotIssueEventNumber,
   filterReadyStandaloneCandidates,
@@ -35,8 +37,6 @@ import {
   formatCapacityReadyNotice,
   isAdvisorStallSkipReason,
   isOrchestratorSettled,
-  isStandaloneCandidateStructurallyEligible,
-  isStandaloneMetadataEligible,
   isTimerSelfPostEcho,
   resolveLiveOrchestratorSeat,
   validateBotEventEnvelope,
@@ -447,18 +447,14 @@ function scanStandaloneCandidatesInternal(
   for (const candidate of candidates) {
     if (candidate.state !== 'open') continue;
     const hasLiveWorker = liveIssues.has(String(candidate.number));
-    if (!hasLiveWorker && (candidate.labels_truncated || candidate.blocked_by_truncated)) {
-      unavailableIssueNumbers.add(candidate.number);
-      continue;
-    }
-    const stage2Eligible = readyFilter === undefined
-      ? isStandaloneCandidateStructurallyEligible({
+    const stage2Status = readyFilter === undefined
+      ? classifyStandaloneCandidateStructural({
         labels: candidate.labels,
         has_live_worker: hasLiveWorker,
         labels_truncated: candidate.labels_truncated,
         blocked_by_truncated: candidate.blocked_by_truncated,
       })
-      : isStandaloneMetadataEligible({
+      : classifyStandaloneCandidateMetadata({
         labels: candidate.labels,
         blocked_by: candidate.blocked_by,
         has_live_worker: hasLiveWorker,
@@ -468,7 +464,11 @@ function scanStandaloneCandidatesInternal(
         quota: readyFilter.quota,
         overrides: readyFilter.overrides,
       });
-    if (!stage2Eligible) continue;
+    if (stage2Status === 'unavailable') {
+      unavailableIssueNumbers.add(candidate.number);
+      continue;
+    }
+    if (stage2Status === 'ineligible') continue;
     try {
       const detailResponse = readGhJson({ repo_root: input.repo_root, gh_runner: input.gh_runner }, [
         'api', 'graphql', '--hostname', 'github.com',

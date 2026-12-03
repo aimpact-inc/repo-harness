@@ -325,26 +325,48 @@ export interface StandaloneCandidateStructuralInput {
   readonly timeline_truncated?: boolean;
 }
 
-/** Quota- and blocker-independent structural intake eligibility for standalone issues (tier, route label syntax, no hold/deferred/credentials/live-worker/open-PR/truncated edges). */
-export function isStandaloneCandidateStructurallyEligible(input: StandaloneCandidateStructuralInput): boolean {
-  if (input.labels_truncated === true || input.blocked_by_truncated === true || input.timeline_truncated === true) return false;
-  if (input.has_live_worker || input.has_open_pr === true || input.parked === true) return false;
+export type StandaloneMetadataStatus = 'eligible' | 'ineligible' | 'unavailable';
+
+function routeNamesOf(labels: readonly string[]): readonly string[] {
+  return labels
+    .filter(label => label.startsWith(ROUTE_LABEL_PREFIX))
+    .map(label => label.slice(ROUTE_LABEL_PREFIX.length));
+}
+
+function hasStructuralHardDisqualifier(input: StandaloneCandidateStructuralInput): boolean {
+  if (input.has_live_worker || input.has_open_pr === true || input.parked === true) return true;
   if (input.labels.some(label => label === 'status:deferred' || label === CREDENTIALS_LABEL || isAutopilotParkCategory(label))) {
-    return false;
+    return true;
   }
   try {
     tierOf(input.labels);
   } catch {
-    return false;
+    return true;
   }
-  const routeNames = input.labels
-    .filter(label => label.startsWith(ROUTE_LABEL_PREFIX))
-    .map(label => label.slice(ROUTE_LABEL_PREFIX.length));
-  if (routeNames.length > 1) return false;
-  if (routeNames.length === 1) {
-    return ROUTING_CLASSES.some(candidate => candidate === routeNames[0]);
+  const routeNames = routeNamesOf(input.labels);
+  if (routeNames.length > 1) return true;
+  if (routeNames.length === 1 && !ROUTING_CLASSES.some(candidate => candidate === routeNames[0])) {
+    return true;
   }
-  return true;
+  return false;
+}
+
+function isTruncatedStandalone(input: StandaloneCandidateStructuralInput): boolean {
+  return input.labels_truncated === true || input.blocked_by_truncated === true || input.timeline_truncated === true;
+}
+
+/**
+ * Quota- and blocker-independent structural intake classification for standalone issues (#3833):
+ * observed disqualifiers fail as `'ineligible'` before truncation yields `'unavailable'`.
+ */
+export function classifyStandaloneCandidateStructural(input: StandaloneCandidateStructuralInput): StandaloneMetadataStatus {
+  if (hasStructuralHardDisqualifier(input)) return 'ineligible';
+  return isTruncatedStandalone(input) ? 'unavailable' : 'eligible';
+}
+
+/** Quota- and blocker-independent structural intake eligibility for standalone issues (tier, route label syntax, no hold/deferred/credentials/live-worker/open-PR/truncated edges). */
+export function isStandaloneCandidateStructurallyEligible(input: StandaloneCandidateStructuralInput): boolean {
+  return classifyStandaloneCandidateStructural(input) === 'eligible';
 }
 
 /** True when at least one eligible seat route has available quota for a standalone candidate's route label(s). */
@@ -354,9 +376,7 @@ export function hasAvailableStandaloneSeatRoute(
   quota: SeatAccountQuotas,
   overrides?: SeatOverridesV1,
 ): boolean {
-  const routeNames = labels
-    .filter(label => label.startsWith(ROUTE_LABEL_PREFIX))
-    .map(label => label.slice(ROUTE_LABEL_PREFIX.length));
+  const routeNames = routeNamesOf(labels);
   if (routeNames.length > 1) return false;
   if (routeNames.length === 1) {
     const kind = ROUTING_CLASSES.find(candidate => candidate === routeNames[0]);
@@ -389,11 +409,24 @@ export interface StandaloneCandidateMetadataInput extends StandaloneCandidateStr
   readonly overrides?: SeatOverridesV1;
 }
 
+/**
+ * Classify standalone issue metadata against observed disqualifiers (structural, observed open blocker,
+ * or exhausted known route) before classifying remaining truncated edges as `'unavailable'`.
+ */
+export function classifyStandaloneCandidateMetadata(input: StandaloneCandidateMetadataInput): StandaloneMetadataStatus {
+  if (hasStructuralHardDisqualifier(input)) return 'ineligible';
+  if (input.blocked_by.some(blocker => blocker.state === 'open')) return 'ineligible';
+  const routeNames = routeNamesOf(input.labels);
+  if ((input.labels_truncated !== true || routeNames.length === 1)
+    && !hasAvailableStandaloneSeatRoute(input.labels, input.seats, input.quota, input.overrides)) {
+    return 'ineligible';
+  }
+  return isTruncatedStandalone(input) ? 'unavailable' : 'eligible';
+}
+
 /** True when standalone issue metadata passes structural, unblocked, and quota-route eligibility checks before per-candidate thread reads. */
 export function isStandaloneMetadataEligible(input: StandaloneCandidateMetadataInput): boolean {
-  if (!isStandaloneCandidateStructurallyEligible(input)) return false;
-  if (input.blocked_by.some(blocker => blocker.state === 'open')) return false;
-  return hasAvailableStandaloneSeatRoute(input.labels, input.seats, input.quota, input.overrides);
+  return classifyStandaloneCandidateMetadata(input) === 'eligible';
 }
 
 export interface StandaloneIssueReadinessInput extends StandaloneCandidateMetadataInput {

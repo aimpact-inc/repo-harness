@@ -19,6 +19,7 @@ import {
   DECISION_HEADER,
   commentId,
   decodeAdvisorPlanBlockValue,
+  field,
   openQuestions,
   parseAcceptanceDisposition,
   parseAdvisorPlanComment,
@@ -115,7 +116,7 @@ const releaseSubjectSha = (value: unknown): string | null =>
 
 /** Every field of each kind, keyed as `templates.md` names them. `plan` adds `block`, the plan block object. */
 const KINDS: Readonly<Record<BoardPostKind, Readonly<Record<string, FieldSpec>>>> = {
-  plan: { coordinator: { required: true, refuse: commentUrl }, baseline: { required: true, refuse: baseline }, supersedes: { required: false, refuse: commentUrl }, block: { required: true } },
+  plan: { coordinator: { required: true, refuse: commentUrl }, baseline: { required: true, refuse: baseline }, supersedes: { required: false, refuse: commentUrl }, adopts: { required: false, refuse: commentUrl }, block: { required: true } },
   hold: {
     issues: { required: false, refuse: issueNumberList }, reason: { required: true },
     park: { required: false, refuse: parkCategory },
@@ -229,11 +230,15 @@ export function decodePostFields(kindName: string, value: unknown): BoardPostFie
   if (!isRecord(value)) throw new BoardPostFieldsError('fields', 'not a JSON object');
   for (const key of Object.keys(value)) if (specs[key] === undefined) throw new BoardPostFieldsError(key, 'not a field of this kind');
   switch (kind) {
-    case 'plan':
+    case 'plan': {
+      const adopts = optional<string>(value, 'adopts', specs.adopts!);
       return { kind, fields: Object.freeze({
         coordinator: text(value, 'coordinator', specs.coordinator!), baseline: text(value, 'baseline', specs.baseline!),
-        supersedes: optional<string>(value, 'supersedes', specs.supersedes!), block: planBlock(value),
+        supersedes: optional<string>(value, 'supersedes', specs.supersedes!),
+        ...(adopts === null ? {} : { adopts }),
+        block: planBlock(value),
       }) };
+    }
     case 'hold': {
       const issues = optional<readonly number[]>(value, 'issues', specs.issues!);
       const park = optional<AutopilotParkCategory>(value, 'park', specs.park!);
@@ -321,6 +326,7 @@ export function checkPostBody(post: BoardPostFieldsV1, body: string): void {
       let block: PlanBlockV3;
       try { block = decodePlanBlock(body); } catch (error) { throw new BoardPostRoundtripError(post.kind, (error as Error).message); }
       if (JSON.stringify(block) !== JSON.stringify(post.fields.block)) disagree('the plan block');
+      if (field(body, 'Adopts') !== (post.fields.adopts ?? null)) disagree('the `Adopts:` line');
       return;
     }
     case 'hold': {
@@ -391,6 +397,23 @@ export function checkPostBody(post: BoardPostFieldsV1, body: string): void {
 /** The plan comments of a thread, oldest first: the URLs that a `supersedes` field may name. */
 export function planCommentUrls(page: BoardCommentPageV1): readonly string[] {
   return protocolComments(page, POST_HEADERS.plan).map(comment => comment.url);
+}
+
+/** The advisor-plan comments of a thread, oldest first: the URLs that an `adopts` field may name. */
+export function advisorPlanCommentUrls(page: BoardCommentPageV1): readonly string[] {
+  return protocolComments(page, POST_HEADERS['advisor-plan']).map(comment => comment.url);
+}
+
+/** Validate `adopts`: when present, `thread` must not be truncated and must contain the named write-access `advisor-plan` comment URL. */
+export function checkPlanAdopts(fields: PlanCommentFieldsV1, thread: BoardCommentPageV1): void {
+  if (fields.adopts == null) return;
+  if (thread.truncated) {
+    throw new BoardPostFieldsError('adopts', 'the comment read was truncated, so advisor-plan comments on this thread are unknown');
+  }
+  const advisorPlans = advisorPlanCommentUrls(thread);
+  if (!advisorPlans.includes(fields.adopts)) {
+    throw new BoardPostFieldsError('adopts', `not an advisor-plan comment URL of this thread: ${advisorPlans.join(', ')}`);
+  }
 }
 
 /**

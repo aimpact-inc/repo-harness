@@ -59,6 +59,21 @@ test('planTriageApply validates all three ADR-0006 §6 red lines and rejects inv
   });
   expect(plan.operations.map(op => op.kind)).toEqual(['set_labels', 'add_sub_issue', 'set_labels', 'add_sub_issue', 'set_labels', 'close_duplicate', 'post_plan']);
 
+  // Valid/invalid optional adopts on triage manifest renders Adopts: and enforces checkPlanAdopts against parent thread.
+  const advisorUrl = 'https://github.com/aimpact-inc/repo-harness/issues/3343#issuecomment-99';
+  expect(() => decodeTriageManifest(baseManifest({ adopts: 'not-a-url' }))).toThrow('adopts must be a GitHub comment URL');
+  const adoptedPlan = planTriageApply(baseManifest({ adopts: advisorUrl }), {
+    thread: {
+      truncated: false,
+      comments: [{ url: advisorUrl, created_at: '2026-11-20T00:00:00Z', author_association: 'OWNER', body: 'repo-harness advisor-plan\nBaseline: main@2812605' }],
+    },
+  });
+  expect(adoptedPlan.post_fields.adopts).toBe(advisorUrl);
+  expect(adoptedPlan.rendered_plan).toContain(`Adopts: ${advisorUrl}`);
+  expect(() => planTriageApply(baseManifest({ adopts: advisorUrl }), {
+    thread: { truncated: false, comments: [] },
+  })).toThrow('not an advisor-plan comment URL of this thread');
+
   expect(() => decodeTriageManifest(baseManifest({
     issues: [
       { number: 101, module: 'organization/board', tier: 'high', route: 'simple_deep' },
@@ -128,6 +143,10 @@ test('runTriageApply shares one operation list between --dry-run and apply, bind
   expect(calls).toEqual([]);
 
   expect(() => runTriageApply({ repo_root: process.cwd(), manifest: baseManifest(), dry_run: false, ports: ports(true), env: {} })).toThrow('supersedes');
+  expect(calls).toEqual(['comments:aimpact-inc/repo-harness']);
+  calls.length = 0;
+
+  expect(() => runTriageApply({ repo_root: process.cwd(), manifest: baseManifest({ supersedes: PLAN_URL, adopts: 'https://github.com/aimpact-inc/repo-harness/issues/3343#issuecomment-77' }), dry_run: false, ports: ports(true), env: {} })).toThrow('not an advisor-plan comment URL');
   expect(calls).toEqual(['comments:aimpact-inc/repo-harness']);
   calls.length = 0;
 

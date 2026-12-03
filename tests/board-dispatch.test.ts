@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { DispatchError, bundleRouteClass, isAdvisorPlanActiveForPlan, planDispatch, type DispatchPlanV1 } from '../src/core/board/dispatch';
-import { ADVISOR_PLAN_HEADER, DECISION_HEADER } from '../src/core/board/source';
+import { ADVISOR_PLAN_HEADER } from '../src/core/board/source';
 import { HC_MIN_VERSION } from '../src/core/terminal/herdr-pin';
 import { ISSUE_FLOW_LIVE_WORKER_LIMIT, ISSUE_FLOW_WORKER_LIMIT } from '../src/core/board/desk';
 import { WORKER_AUTHORITY, executeDispatch, runDispatch, type DispatchPorts } from '../src/effects/board/dispatch';
@@ -555,78 +555,86 @@ test('planDispatch honors newer valid advisor-plan ready_to_dispatch ordering an
   const explicitBundle = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], bundle: [101, 102], parent: makeParent([newerAdvisor]) });
   expect(explicitBundle.units).toEqual([[101, 102]]);
 
-  // Post-intake plans keep advisor-plan priority ordering across plan v2 (Supersedes: v1) and initial plan v1 (decision Re: advisor-plan) (#3833 PRRT_kwDORrcbFc6--EIr).
+  // Explicit Adopts: controls whether an older advisor-plan continues governing initial or superseding coordinator plans (#3833 R2).
   const ghComment = (id: number, body: string, at: string, urlPath: 'issues' | 'pull' = 'issues'): BoardCommentV1 =>
     ({ url: `https://github.com/Ancienttwo/repo-harness/${urlPath}/100#issuecomment-${id}`, created_at: at, author_association: 'OWNER', body });
+  const planWithHeaders = (limit: number, order: Order, headers: readonly string[]): string => {
+    const raw = planBody(limit, order);
+    const [headerLine, fenceBlock] = raw.split('\n\n');
+    return `${headerLine}\nCoordinator: ${coordinator.url}\nBaseline: main@abc1234\n${headers.join('\n')}\n\n${fenceBlock}`;
+  };
   const planV1 = ghComment(10, planBody(1, [101, 102]), '2026-11-09T10:00:00Z');
   const intakeAdvisor = ghComment(11, advisorCommentBody(['#102 — top intake priority', '#101 — second']), '2026-11-09T10:02:00Z');
-  const planV2Body = `${planBody(1, [101, 102]).split('\n\n')[0]}\nCoordinator: ${coordinator.url}\nBaseline: main@abc1234\nSupersedes: ${planV1.url}\n\n${planBody(1, [101, 102]).split('\n\n')[1]}`;
-  const planV2 = ghComment(12, planV2Body, '2026-11-09T10:04:00Z');
-  const triageReordered = planDispatch({
+  const adoptedPlanV2 = ghComment(12, planWithHeaders(1, [101, 102], [`Supersedes: ${planV1.url}`, `Adopts: ${intakeAdvisor.url}`]), '2026-11-09T10:04:00Z');
+  const adoptedOrdered = planDispatch({
     seats: DEFAULT_SEATS_CONFIG,
     quota: NORMAL,
     terminals: [],
     parent: {
       ...makeParent([]),
-      parent: { ...makeParent([]).parent, comments: { truncated: false, comments: [coordinator, planV1, intakeAdvisor, planV2] } },
+      parent: { ...makeParent([]).parent, comments: { truncated: false, comments: [coordinator, planV1, intakeAdvisor, adoptedPlanV2] } },
     },
   });
-  expect(triageReordered.units).toEqual([[102]]);
-  expect(reasons(triageReordered)).toEqual(['102:dispatch', '101:over_limit']);
+  expect(adoptedOrdered.units).toEqual([[102]]);
+  expect(reasons(adoptedOrdered)).toEqual(['102:dispatch', '101:over_limit']);
 
-  // Initial workshop plan v1 (no Supersedes:) honors advisor-plan referenced by an intervening decision Re: comment.
+  // Manual plan v2 (Supersedes: v1, no Adopts:) overrides older advisor-plan and uses plan.merge_order.
+  const manualPlanV2 = ghComment(12, planWithHeaders(1, [101, 102], [`Supersedes: ${planV1.url}`]), '2026-11-09T10:04:00Z');
+  const manualV2Wins = planDispatch({
+    seats: DEFAULT_SEATS_CONFIG,
+    quota: NORMAL,
+    terminals: [],
+    parent: {
+      ...makeParent([]),
+      parent: { ...makeParent([]).parent, comments: { truncated: false, comments: [coordinator, planV1, intakeAdvisor, manualPlanV2] } },
+    },
+  });
+  expect(manualV2Wins.units).toEqual([[101]]);
+
+  // Initial workshop plan v1 with Adopts: keeps advisor-plan priority even with pull vs issues URL path difference.
   const workshopAdvisor = ghComment(20, advisorCommentBody(['#102 — top workshop priority', '#101 — second']), '2026-11-09T10:01:00Z');
-  const workshopDecision = ghComment(21, `${DECISION_HEADER}\nRe: https://github.com/Ancienttwo/repo-harness/pull/100#issuecomment-20\nDecision: adopt intake\nWhy: same sprint\nApplies to: #101, #102`, '2026-11-09T10:02:00Z');
-  const initialPlanV1 = ghComment(22, planBody(1, [101, 102]), '2026-11-09T10:03:00Z');
+  const adoptedInitialV1 = ghComment(22, planWithHeaders(1, [101, 102], ['Adopts: https://github.com/Ancienttwo/repo-harness/pull/100#issuecomment-20']), '2026-11-09T10:03:00Z');
   const workshopOrdered = planDispatch({
     seats: DEFAULT_SEATS_CONFIG,
     quota: NORMAL,
     terminals: [],
     parent: {
       ...makeParent([]),
-      parent: { ...makeParent([]).parent, comments: { truncated: false, comments: [coordinator, workshopAdvisor, workshopDecision, initialPlanV1] } },
+      parent: { ...makeParent([]).parent, comments: { truncated: false, comments: [coordinator, workshopAdvisor, adoptedInitialV1] } },
     },
   });
   expect(workshopOrdered.units).toEqual([[102]]);
 
-  // Manual plan v3 superseding plan v2, stale pre-v1 advisor-plan, and unsignposted initial plan v1 all ignore older advisor-plan order.
-  const planV3Body = `${planBody(1, [101, 102]).split('\n\n')[0]}\nCoordinator: ${coordinator.url}\nBaseline: main@abc1234\nSupersedes: ${planV2.url}\n\n${planBody(1, [101, 102]).split('\n\n')[1]}`;
-  const planV3 = ghComment(13, planV3Body, '2026-11-09T10:06:00Z');
+  // Rejection or plain plan v1 without Adopts: does not adopt advisor-plan order.
+  const rejectedInitialV1 = ghComment(22, planBody(1, [101, 102]), '2026-11-09T10:03:00Z');
+  const rejectedIgnored = planDispatch({
+    seats: DEFAULT_SEATS_CONFIG,
+    quota: NORMAL,
+    terminals: [],
+    parent: {
+      ...makeParent([]),
+      parent: { ...makeParent([]).parent, comments: { truncated: false, comments: [coordinator, workshopAdvisor, rejectedInitialV1] } },
+    },
+  });
+  expect(rejectedIgnored.units).toEqual([[101]]);
+
+  // Manual plan v3 superseding adopted plan v2 without Adopts: overrides the older advisor-plan.
+  const planV3 = ghComment(13, planWithHeaders(1, [101, 102], [`Supersedes: ${adoptedPlanV2.url}`]), '2026-11-09T10:06:00Z');
   const overriddenV3 = planDispatch({
     seats: DEFAULT_SEATS_CONFIG,
     quota: NORMAL,
     terminals: [],
     parent: {
       ...makeParent([]),
-      parent: { ...makeParent([]).parent, comments: { truncated: false, comments: [coordinator, planV1, intakeAdvisor, planV2, planV3] } },
+      parent: { ...makeParent([]).parent, comments: { truncated: false, comments: [coordinator, planV1, intakeAdvisor, adoptedPlanV2, planV3] } },
     },
   });
   expect(overriddenV3.units).toEqual([[101]]);
 
-  const staleBeforeV1 = ghComment(9, advisorCommentBody(['#102 — stale']), '2026-11-09T09:50:00Z');
-  const staleV2Ignored = planDispatch({
-    seats: DEFAULT_SEATS_CONFIG,
-    quota: NORMAL,
-    terminals: [],
-    parent: {
-      ...makeParent([]),
-      parent: { ...makeParent([]).parent, comments: { truncated: false, comments: [coordinator, staleBeforeV1, planV1, planV2] } },
-    },
-  });
-  expect(staleV2Ignored.units).toEqual([[101]]);
-
-  const unsignpostedIgnored = planDispatch({
-    seats: DEFAULT_SEATS_CONFIG,
-    quota: NORMAL,
-    terminals: [],
-    parent: {
-      ...makeParent([]),
-      parent: { ...makeParent([]).parent, comments: { truncated: false, comments: [coordinator, workshopAdvisor, initialPlanV1] } },
-    },
-  });
-  expect(unsignpostedIgnored.units).toEqual([[101]]);
-  expect(isAdvisorPlanActiveForPlan({ truncated: false, comments: [planV1, intakeAdvisor, planV2] }, planV2, intakeAdvisor)).toBe(true);
-  expect(isAdvisorPlanActiveForPlan({ truncated: false, comments: [planV1, intakeAdvisor, planV2, planV3] }, planV3, intakeAdvisor)).toBe(false);
+  expect(isAdvisorPlanActiveForPlan(adoptedPlanV2, intakeAdvisor)).toBe(true);
+  expect(isAdvisorPlanActiveForPlan(manualPlanV2, intakeAdvisor)).toBe(false);
+  expect(isAdvisorPlanActiveForPlan(planV3, intakeAdvisor)).toBe(false);
+  expect(isAdvisorPlanActiveForPlan(planV1, intakeAdvisor)).toBe(true);
 });
 
 test('the plan dispatches each unit as one seat; a unit that is not ready in part starts nothing and takes no seat', () => {

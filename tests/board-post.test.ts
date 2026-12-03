@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Command } from 'commander';
 import {
-  BoardPostFieldsError, BoardPostSupersedesError, checkPlanSupersedes, checkPostBody, decodePostFields, renderPostBody, BOARD_POST_KINDS,
+  BoardPostFieldsError, BoardPostSupersedesError, advisorPlanCommentUrls, checkPlanAdopts, checkPlanSupersedes, checkPostBody, decodePostFields, renderPostBody, BOARD_POST_KINDS,
 } from '../src/core/board/post';
 import { decodePlanBlock, PLAN_COMMENT_HEADER } from '../src/core/board/plan-block';
 import { isAutopilotParkReleased, MERGE_HOLD_HEADER, MERGE_HOLD_RELEASED_HEADER, parseMergeHoldRelease, readMergeHold } from '../src/core/board/merge';
@@ -87,9 +87,19 @@ describe('each kind renders one comment that its own parser reads back with the 
     expect(decodePlanBlock(body)).toEqual(BLOCK);
   });
 
-  test('plan: supersedes is one field line above the block', () => {
-    const body = renderPostBody(decodePostFields('plan', { ...PLAN_FIELDS, supersedes: PLAN_URL }));
-    expect(body.split('\n').slice(0, 4)).toEqual([PLAN_COMMENT_HEADER, `Coordinator: ${COORDINATOR}`, 'Baseline: main@abc1234', `Supersedes: ${PLAN_URL}`]);
+  test('plan: supersedes and optional adopts render cleanly above the block and roundtrip via checkPostBody', () => {
+    const postWithAdopts = decodePostFields('plan', { ...PLAN_FIELDS, supersedes: PLAN_URL, adopts: DECISION });
+    const body = renderPostBody(postWithAdopts);
+    expect(body.split('\n').slice(0, 5)).toEqual([
+      PLAN_COMMENT_HEADER,
+      `Coordinator: ${COORDINATOR}`,
+      'Baseline: main@abc1234',
+      `Supersedes: ${PLAN_URL}`,
+      `Adopts: ${DECISION}`,
+    ]);
+    expect(() => checkPostBody(postWithAdopts, body)).not.toThrow();
+    expect(() => checkPostBody(postWithAdopts, body.replace(`Adopts: ${DECISION}`, `Adopts: ${PLAN_URL}`)))
+      .toThrow(/`Adopts:` line reads back with another value/);
     expect(decodePlanBlock(body)).toEqual(BLOCK);
   });
 
@@ -289,6 +299,36 @@ describe('the supersedes rule of a plan', () => {
     // The read can hide an older plan, so an absent plan under a truncated read needs the URL too.
     expect(() => checkPlanSupersedes(fields(null), { truncated: true, comments: [] }))
       .toThrow('the comment read was truncated');
+  });
+});
+
+describe('the adopts rule of a plan', () => {
+  const advisorUrl = 'https://github.com/o/r/issues/100#issuecomment-77';
+  const advisorBody = renderPostBody(decodePostFields('advisor-plan', ADVISOR_PLAN_FIELDS));
+  const fields = (adopts?: string | null) => {
+    const post = decodePostFields('plan', { ...PLAN_FIELDS, ...(adopts === undefined ? {} : { adopts }) });
+    if (post.kind !== 'plan') throw new Error('plan');
+    return post.fields;
+  };
+
+  test('absent or null adopts requires no advisor-plan on the thread; present adopts requires a matching write-access advisor-plan URL and non-truncated thread', () => {
+    expect(() => checkPlanAdopts(fields(), page([]))).not.toThrow();
+    expect(() => checkPlanAdopts(fields(null), { truncated: true, comments: [] })).not.toThrow();
+
+    const validThread: BoardCommentPageV1 = {
+      truncated: false,
+      comments: [
+        { url: advisorUrl, created_at: '2026-11-16T10:00:00Z', author_association: 'OWNER', body: advisorBody },
+        { url: 'https://github.com/o/r/issues/100#issuecomment-88', created_at: '2026-11-16T10:01:00Z', author_association: 'NONE', body: advisorBody },
+      ],
+    };
+    expect(advisorPlanCommentUrls(validThread)).toEqual([advisorUrl]);
+    expect(() => checkPlanAdopts(fields(advisorUrl), validThread)).not.toThrow();
+    expect(() => checkPlanAdopts(fields(PLAN_URL), validThread)).toThrow(`not an advisor-plan comment URL of this thread: ${advisorUrl}`);
+    expect(() => checkPlanAdopts(fields('https://github.com/o/r/issues/100#issuecomment-88'), validThread))
+      .toThrow(`not an advisor-plan comment URL of this thread: ${advisorUrl}`);
+    expect(() => checkPlanAdopts(fields(advisorUrl), { truncated: true, comments: validThread.comments }))
+      .toThrow('the comment read was truncated, so advisor-plan comments on this thread are unknown');
   });
 });
 
