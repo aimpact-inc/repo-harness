@@ -29,7 +29,6 @@ import {
   classifyBotIssueEvent,
   classifyStandaloneCandidateMetadata,
   classifyStandaloneCandidateStructural,
-  computeBoardFingerprint,
   diffOpenIssuesSinceTick,
   extractTriageManifestPaths,
   formatCapacityReadyNotice,
@@ -40,6 +39,10 @@ import {
   validateBotEventEnvelope,
   type OpenIssueStampV1,
 } from '../src/core/board/autopilot-tick-delivery';
+import {
+  computeBoardFingerprint,
+  normalizeParentPlanDigest,
+} from '../src/core/board/board-fingerprint';
 import { CREDENTIALS_LABEL } from '../src/core/board/dispatch';
 import { seatAccountQuotas } from '../src/core/board/seat-routing';
 import { evaluateBoardAttention } from '../src/core/board/attention';
@@ -4449,8 +4452,41 @@ test('GitHub events Worker -> Bot webhook handler -> rh board advisor-timer even
   }
 });
 
-test('board fingerprint skips unchanged scheduled ticks (logged board_unchanged), wakes on PR head/check/issue/plan changes, and absorbs self-post echoes (#3828)', async () => {
-  // 1. Pure fingerprint is order-independent and sensitive to every tracked board dimension.
+test('board fingerprint skips unchanged scheduled ticks (logged board_unchanged), wakes on PR head/check/issue/plan/hold changes, and separates same-tick receipts (#3828)', async () => {
+  // 1. Pure fingerprint is order-independent and normalizes plan content without URL receipts (#3828 P3).
+  const planBodyA = [
+    'repo-harness plan',
+    'Coordinator: https://github.com/aimpact-inc/repo-harness/issues/3799#issuecomment-1',
+    'Baseline: main@1234567',
+    '',
+    '```json',
+    JSON.stringify({ protocol: 3, kind: 'repo-harness.plan', merge_order: [3828, 3829], holds: [], seat_limits: { worker: 5 } }),
+    '```',
+  ].join('\n');
+  const planBodySameContentNewReceipt = [
+    'repo-harness plan',
+    'Coordinator: https://github.com/aimpact-inc/repo-harness/issues/3799#issuecomment-2',
+    'Baseline: main@2345678',
+    'Supersedes: https://github.com/aimpact-inc/repo-harness/issues/3799#issuecomment-100',
+    'Adopts: https://github.com/aimpact-inc/repo-harness/issues/3799#issuecomment-501',
+    'Seat: orchestrator t61s',
+    '',
+    '```json',
+    JSON.stringify({ protocol: 3, kind: 'repo-harness.plan', merge_order: [3828, 3829], holds: [], seat_limits: { worker: 5 } }),
+    '```',
+  ].join('\n');
+  const planBodyChangedOrder = [
+    'repo-harness plan',
+    'Coordinator: https://github.com/aimpact-inc/repo-harness/issues/3799#issuecomment-2',
+    'Baseline: main@2345678',
+    '',
+    '```json',
+    JSON.stringify({ protocol: 3, kind: 'repo-harness.plan', merge_order: [3829, 3828], holds: [], seat_limits: { worker: 5 } }),
+    '```',
+  ].join('\n');
+  expect(normalizeParentPlanDigest(planBodyA)).toBe(normalizeParentPlanDigest(planBodySameContentNewReceipt));
+  expect(normalizeParentPlanDigest(planBodyA)).not.toBe(normalizeParentPlanDigest(planBodyChangedOrder));
+
   const baseSnapshot = {
     issues: [
       { number: 3828, updated_at: '2026-12-03T09:00:00.000Z' },
@@ -4467,7 +4503,7 @@ test('board fingerprint skips unchanged scheduled ticks (logged board_unchanged)
         ],
       },
     ],
-    plans: [{ parent: 3799, plan_url: 'https://github.com/aimpact-inc/repo-harness/issues/3799#issuecomment-100' }],
+    plans: [{ parent: 3799, plan_digest: normalizeParentPlanDigest(planBodyA), hold_digest: null }],
   };
   const reorderedSnapshot = {
     issues: [...baseSnapshot.issues].reverse(),
@@ -4480,7 +4516,7 @@ test('board fingerprint skips unchanged scheduled ticks (logged board_unchanged)
     pull_requests: [{ ...baseSnapshot.pull_requests[0]!, head_sha: 'b'.repeat(40) }],
   })).not.toBe(computeBoardFingerprint(baseSnapshot));
 
-  // 2. Wire-format reader decodes open PR GraphQL pages (CheckRun + StatusContext + truncation fail-closed) and parent latest plan URL.
+  // 2. Wire-format reader decodes open PR GraphQL pages (CheckRun + StatusContext + truncation fail-closed) and normalized parent plan/hold state (ignoring URL receipts).
   const repo = createTempGitRepo('rh-autopilot-fingerprint-');
   const home = tmpWorkspace('rh-autopilot-fingerprint-home-');
   cleanupPaths.push(home);
@@ -4538,19 +4574,23 @@ test('board fingerprint skips unchanged scheduled ticks (logged board_unchanged)
           url: 'https://github.com/aimpact-inc/repo-harness/issues/3799#issuecomment-100',
           created_at: '2026-12-03T07:00:00Z',
           author_association: 'OWNER',
-          body: 'repo-harness plan\nBaseline: main@1234567',
+          body: planBodyA,
         },
         {
           url: 'https://github.com/aimpact-inc/repo-harness/issues/3799#issuecomment-200',
           created_at: '2026-12-03T07:30:00Z',
           author_association: 'OWNER',
-          body: 'repo-harness plan\nBaseline: main@2345678',
+          body: planBodySameContentNewReceipt,
         },
       ],
     }),
   });
   expect(snapFromGh.complete).toBe(true);
-  expect(snapFromGh.plans).toEqual([{ parent: 3799, plan_url: 'https://github.com/aimpact-inc/repo-harness/issues/3799#issuecomment-200' }]);
+  expect(snapFromGh.plans).toEqual([{
+    parent: 3799,
+    plan_digest: normalizeParentPlanDigest(planBodyA),
+    hold_digest: null,
+  }]);
   expect(snapFromGh.pull_requests).toEqual([{
     number: 3901,
     head_sha: 'a'.repeat(40),
@@ -4561,14 +4601,15 @@ test('board fingerprint skips unchanged scheduled ticks (logged board_unchanged)
     ],
   }]);
 
-  // 3. Scheduled due tick skips unchanged board (logged board_unchanged) and sends when PR head/check, plan URL, or issue updated_at changes.
+  // 3. Scheduled due tick skips unchanged board (logged board_unchanged) and sends when PR head/check, plan content, owner hold, or scope changes.
   let clock = Date.parse('2026-12-03T10:00:00.000Z');
   startAutopilot({ repo_root: repo, source: AUTOPILOT_LOCAL_AUTHORITY, cadence_minutes: 60, now: new Date(clock) });
   const sent: Array<{ readonly terminal: string; readonly text: string }> = [];
   let issueUpdatedAt = '2026-12-03T09:00:00.000Z';
+  let issueBody = 'parent body';
   let prHead = 'a'.repeat(40);
   let checkConclusion: string | null = 'IN_PROGRESS';
-  let planUrl: string | null = 'https://github.com/aimpact-inc/repo-harness/issues/3799#issuecomment-100';
+  let planBody = planBodyA;
   let threadComments: Array<{ readonly url: string; readonly created_at: string; readonly author_association: string; readonly body: string }> = [];
 
   const tick = advisorTimerTicker({
@@ -4586,7 +4627,7 @@ test('board fingerprint skips unchanged scheduled ticks (logged board_unchanged)
           url: 'https://github.com/aimpact-inc/repo-harness/issues/3799',
           created_at: '2026-12-01T00:00:00.000Z',
           updated_at: issueUpdatedAt,
-          body: 'parent body',
+          body: issueBody,
           labels: ['parent'],
           sub_issues: { total: 4, completed: 1 },
         }],
@@ -4599,7 +4640,7 @@ test('board fingerprint skips unchanged scheduled ticks (logged board_unchanged)
           is_draft: false,
           checks: [{ name: 'Required / CI', status: checkConclusion === 'IN_PROGRESS' ? 'IN_PROGRESS' : 'COMPLETED', conclusion: checkConclusion === 'IN_PROGRESS' ? null : checkConclusion }],
         }],
-        plans: [{ parent: 3799, plan_url: planUrl }],
+        plans: [{ parent: 3799, plan_digest: normalizeParentPlanDigest(planBody), hold_digest: null }],
         complete: true,
       }),
       readIssueThread: () => ({ truncated: false, comments: threadComments }),
@@ -4628,8 +4669,9 @@ test('board fingerprint skips unchanged scheduled ticks (logged board_unchanged)
   expect(await step()).toMatchObject({ outcome: 'sent', terminal: 't10' });
   expect(sent).toHaveLength(1);
 
-  // Advisor self-post echo bumps parent updated_at, but is absorbed -> next scheduled tick still skips as board_unchanged!
+  // Advisor self-post echo (new advisor-plan URL + parent updated_at bump) and identical plan content are separated from board inputs -> skips as board_unchanged!
   issueUpdatedAt = '2026-12-03T10:00:30.000Z';
+  planBody = planBodySameContentNewReceipt;
   threadComments = [{
     url: 'https://github.com/aimpact-inc/repo-harness/issues/3799#issuecomment-501',
     created_at: '2026-12-03T10:00:30.000Z',
@@ -4644,30 +4686,46 @@ test('board fingerprint skips unchanged scheduled ticks (logged board_unchanged)
   }
   expect(sent).toHaveLength(1);
 
+  // Inserting a real owner hold alongside an advisor self-post in the same window still sends on the next due tick (#3828 P3).
+  issueUpdatedAt = '2026-12-03T15:05:00.000Z';
+  threadComments = [
+    ...threadComments,
+    {
+      url: 'https://github.com/aimpact-inc/repo-harness/issues/3799#issuecomment-502',
+      created_at: '2026-12-03T15:05:00.000Z',
+      author_association: 'OWNER',
+      body: 'repo-harness merge hold\nReason: wait for owner release',
+    },
+  ];
+  clock += 60 * 60_000;
+  expect(await step()).toMatchObject({ outcome: 'sent', terminal: 't10' });
+  expect(sent).toHaveLength(2);
+
+  // Editing issue scope without a new comment (even after an absorbed self-post) still sends on the next due tick.
+  issueUpdatedAt = '2026-12-03T16:10:00.000Z';
+  issueBody = 'parent body updated scope';
+  threadComments = [];
+  clock += 60 * 60_000;
+  expect(await step()).toMatchObject({ outcome: 'sent', terminal: 't10' });
+  expect(sent).toHaveLength(3);
+
   // PR check turns SUCCESS -> next due tick sends.
   checkConclusion = 'SUCCESS';
   clock += 60 * 60_000;
   expect(await step()).toMatchObject({ outcome: 'sent', terminal: 't10' });
-  expect(sent).toHaveLength(2);
+  expect(sent).toHaveLength(4);
 
   // PR head SHA changes -> next due tick sends.
   prHead = 'b'.repeat(40);
   clock += 60 * 60_000;
   expect(await step()).toMatchObject({ outcome: 'sent', terminal: 't10' });
-  expect(sent).toHaveLength(3);
-
-  // Latest coordinator plan URL changes -> next due tick sends.
-  planUrl = 'https://github.com/aimpact-inc/repo-harness/issues/3799#issuecomment-200';
-  clock += 60 * 60_000;
-  expect(await step()).toMatchObject({ outcome: 'sent', terminal: 't10' });
-  expect(sent).toHaveLength(4);
-
-  // External issue updated_at change -> next due tick sends.
-  issueUpdatedAt = '2026-12-03T18:30:00.000Z';
-  threadComments = [];
-  clock += 60 * 60_000;
-  expect(await step()).toMatchObject({ outcome: 'sent', terminal: 't10' });
   expect(sent).toHaveLength(5);
+
+  // Normalized plan content changes -> next due tick sends.
+  planBody = planBodyChangedOrder;
+  clock += 60 * 60_000;
+  expect(await step()).toMatchObject({ outcome: 'sent', terminal: 't10' });
+  expect(sent).toHaveLength(6);
 
   const records = readFileSync(logPath, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
   expect(records.filter(record => record.outcome === 'skipped' && record.reason === 'board_unchanged')).toHaveLength(5);
@@ -4799,11 +4857,12 @@ test('early tick cancels after capacity-ready + dispatch (by worker rise or last
   expect(await tickC(new Date(clockC))).toMatchObject({ outcome: 'sent', terminal: 't10' });
   expect(sentC).toHaveLength(3);
 
-  // 4. Auto-pilot OFF runs no scheduled plan ticks (even across 4 hours) while keeping issue_changed + advisor_ready event wakes.
+  // 4. Auto-pilot OFF runs no scheduled plan ticks (even across 4 hours) while keeping hcEvents (worker_changed, advisor_ready, orchestrator_ready) and issue_changed wakes active.
   const repoOff = createTempGitRepo('rh-autopilot-off-events-');
   const sentOff: Array<{ readonly terminal: string; readonly text: string }> = [];
   let clockOff = Date.parse('2026-12-03T10:00:00.000Z');
   let advisorOffStatus = 'working';
+  let offPrHead = 'a'.repeat(40);
   const tickOff = advisorTimerTicker({
     repository_id: 1186405141,
     repo_root: repoOff,
@@ -4822,6 +4881,17 @@ test('early tick cancels after capacity-ready + dispatch (by worker rise or last
           sub_issues: { total: 0, completed: 0 },
         }],
       }),
+      readBoardSnapshot: ({ open_issues }) => ({
+        issues: open_issues.map(issue => ({ number: issue.number, updated_at: issue.updated_at })),
+        pull_requests: [{
+          number: 3901,
+          head_sha: offPrHead,
+          is_draft: false,
+          checks: [{ name: 'Required / CI', status: 'COMPLETED', conclusion: 'SUCCESS' }],
+        }],
+        plans: [],
+        complete: true,
+      }),
       readSeats,
       readQuota: () => healthyQuotaReport(clockOff),
       seatTerminals: () => ({ status: 'observed', terminals: [fakeAdvisorTerminal('t10', advisorOffStatus, 'advisor')] }),
@@ -4835,7 +4905,7 @@ test('early tick cancels after capacity-ready + dispatch (by worker rise or last
   }
   expect(sentOff).toHaveLength(0);
 
-  // Event wake while advisor is working defers on advisor_busy, then advisor_ready wakes and delivers [rh-advisor-timer].
+  // Issue event wake while advisor is working defers on advisor_busy, then advisor_ready wakes and delivers [rh-advisor-timer].
   expect(await tickOff(new Date(clockOff), 'issue_changed', { issue_changed: true, issue_refs: [3828] }))
     .toMatchObject({ outcome: 'skipped', reason: 'advisor_busy' });
   advisorOffStatus = 'idle';
@@ -4844,6 +4914,36 @@ test('early tick cancels after capacity-ready + dispatch (by worker rise or last
   expect(sentOff).toHaveLength(1);
   expect(sentOff[0]!.text).toContain('[rh-advisor-timer]');
   expect(sentOff[0]!.text).toContain('changed=#3828');
+
+  // Completing the advisor turn emits advisor_ready with an unchanged board -> skips board_unchanged (no echo loop).
+  clockOff += 5_000;
+  expect(await tickOff(new Date(clockOff), 'advisor_ready')).toMatchObject({ outcome: 'skipped', reason: 'board_unchanged' });
+  expect(sentOff).toHaveLength(1);
+
+  // Worker completion (worker_changed) with auto-pilot OFF and no open-issue timestamp delta still delivers [rh-advisor-timer].
+  clockOff += 10_000;
+  expect(await tickOff(new Date(clockOff), 'worker_changed')).toMatchObject({ outcome: 'sent', terminal: 't10' });
+  expect(sentOff).toHaveLength(2);
+  expect(sentOff[1]!.text).toContain('[rh-advisor-timer]');
+  expect(sentOff[1]!.text).toContain('mode=event');
+
+  // Worker completion while advisor is busy stays pending and delivers once advisor_ready arrives.
+  advisorOffStatus = 'working';
+  clockOff += 10_000;
+  expect(await tickOff(new Date(clockOff), 'worker_changed')).toMatchObject({ outcome: 'skipped', reason: 'advisor_busy' });
+  advisorOffStatus = 'idle';
+  clockOff += 1_000;
+  expect(await tickOff(new Date(clockOff), 'advisor_ready')).toMatchObject({ outcome: 'sent', terminal: 't10' });
+  expect(sentOff).toHaveLength(3);
+
+  // orchestrator_ready wakes when board state changed since the last tick, and skips board_unchanged when idle with unchanged board.
+  offPrHead = 'b'.repeat(40);
+  clockOff += 1_000;
+  expect(await tickOff(new Date(clockOff), 'orchestrator_ready')).toMatchObject({ outcome: 'sent', terminal: 't10' });
+  expect(sentOff).toHaveLength(4);
+  clockOff += 1_000;
+  expect(await tickOff(new Date(clockOff), 'orchestrator_ready')).toMatchObject({ outcome: 'skipped', reason: 'board_unchanged' });
+  expect(sentOff).toHaveLength(4);
 });
 
 test('every fault/stall skip reason escalates [rh-attention] P1 autopilot-stalled <reason> once at 4 in a row, while autopilot status reports last_dispatch_at and latest_skip_reason (#3829)', async () => {

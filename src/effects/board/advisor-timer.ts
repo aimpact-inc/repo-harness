@@ -36,7 +36,6 @@ import {
   classifyAdvisorTimerSeatEvent,
   classifyStandaloneCandidateMetadata,
   classifyStandaloneCandidateStructural,
-  computeBoardFingerprint,
   diffOpenIssuesSinceTick,
   extractBotIssueEventNumber,
   filterReadyStandaloneCandidates,
@@ -50,13 +49,18 @@ import {
   validateBotEventEnvelope,
   type AdvisorTimerWakeKind,
   type AutopilotSkipStreakV1,
-  type BoardFingerprintInputV1,
-  type BoardFingerprintPlanV1,
-  type BoardFingerprintPullRequestV1,
   type OpenIssueStampV1,
   type StandaloneEvaluatedCandidateV1,
   type StandaloneIntakeScanResultV1,
 } from '../../core/board/autopilot-tick-delivery';
+import {
+  computeBoardFingerprint,
+  normalizeParentHoldDigest,
+  normalizeParentPlanDigest,
+  type BoardFingerprintInputV1,
+  type BoardFingerprintPlanV1,
+  type BoardFingerprintPullRequestV1,
+} from '../../core/board/board-fingerprint';
 import { bodyLinks, type BoardHostPortsV1, type BoardSeatTerminalReadV1 } from '../../core/board/board';
 import { busyRepositoryWorkerCount } from '../../core/board/desk';
 import { DispatchError, planDispatch } from '../../core/board/dispatch';
@@ -770,8 +774,13 @@ export function readBoardFingerprintSnapshot(input: {
   for (const parentNumber of [...new Set(input.parents)].sort((left, right) => left - right)) {
     const thread = readThread(input.repository, parentNumber);
     const latestPlan = newestProtocolComment(thread, PLAN_COMMENT_HEADER);
-    if (thread.truncated && latestPlan === null) complete = false;
-    plans.push(Object.freeze({ parent: parentNumber, plan_url: latestPlan?.url ?? null }));
+    const hold = readMergeHold(thread, true);
+    if (thread.truncated || hold.status === 'unknown') complete = false;
+    plans.push(Object.freeze({
+      parent: parentNumber,
+      plan_digest: normalizeParentPlanDigest(latestPlan?.body ?? null),
+      hold_digest: normalizeParentHoldDigest(hold),
+    }));
   }
   const issueSource = input.open_issues.length > 0
     ? input.open_issues
@@ -884,6 +893,7 @@ export function advisorTimerTicker(input: {
   let lastDeliveredFingerprint: string | null = null;
   let lastIssuePollAtMs: number | null = null;
   let pendingIssueChange = false;
+  let pendingSeatWake: 'worker_changed' | null = null;
   const deliveredIssueStamps = new Map<number, OpenIssueStampV1>();
   const pendingEventIssueRefs = new Set<number>();
   let previousBusy: number | null = null;
@@ -1358,6 +1368,12 @@ export function advisorTimerTicker(input: {
         for (const issueNumber of wakeContext.issue_refs) pendingEventIssueRefs.add(issueNumber);
       }
       const enabled = isAutopilotEnabled(state);
+      if (!enabled && wake === 'worker_changed') {
+        pendingSeatWake = 'worker_changed';
+        if (deferred?.reason === 'board_unchanged') deferred = null;
+      } else if (enabled) {
+        pendingSeatWake = null;
+      }
       const regularDueAtMs = nextAdvisorTickAtMs(state, lastSentAtMs);
       let earlyDueAtMs: number | null = null;
       let preReadTerminals: ReturnType<BoardHostPortsV1['seatTerminals']> | null = null;
@@ -1367,13 +1383,14 @@ export function advisorTimerTicker(input: {
       let scheduleKey: string;
       let cadenceMs: number | null;
       const eventWakeOnly = !enabled;
+      const directSeatWake = wake === 'worker_changed' || wake === 'advisor_ready' || wake === 'orchestrator_ready';
 
       if (!enabled) {
         previousBusy = null;
         pendingCapacityPulse = false;
         earlyTickAtMs = null;
         capacityReadyDelivered = null;
-        if (!pendingIssueChange) {
+        if (!pendingIssueChange && pendingSeatWake === null && !directSeatWake) {
           if (reconcileAttentionWatch !== undefined && !reconciledOnStartup) {
             const startupParents = readAdvisorParentsAuthority(input.ports.readParents);
             if (startupParents.status === 'observed') {
@@ -1552,7 +1569,14 @@ export function advisorTimerTicker(input: {
               return Object.freeze({ new_issues: Object.freeze([] as number[]), changed_issues: Object.freeze(refs) });
             })()
           : Object.freeze({ new_issues: Object.freeze([] as number[]), changed_issues: Object.freeze([] as number[]) });
-      if (eventWakeOnly && lastDeliveredMs !== null && issueDiff.new_issues.length === 0 && issueDiff.changed_issues.length === 0) {
+      if (
+        eventWakeOnly
+        && !directSeatWake
+        && pendingSeatWake === null
+        && lastDeliveredMs !== null
+        && issueDiff.new_issues.length === 0
+        && issueDiff.changed_issues.length === 0
+      ) {
         pendingIssueChange = false;
         pendingEventIssueRefs.clear();
         return {
@@ -1591,10 +1615,14 @@ export function advisorTimerTicker(input: {
         throw error;
       }
       const currentFingerprint = boardSnapshot.complete === false ? null : computeBoardFingerprint(boardSnapshot);
-      if (
-        enabled
-        && tickKind === 'regular'
+      const isUnchangedScheduledTick = enabled && tickKind === 'regular' && !pendingIssueChange;
+      // Avoid advisor_ready / orchestrator_ready echo loops while OFF unless a worker/issue wake or real board delta occurred.
+      const isUnchangedIdleSeatWake = !enabled
         && !pendingIssueChange
+        && pendingSeatWake === null
+        && wake !== 'worker_changed';
+      if (
+        (isUnchangedScheduledTick || isUnchangedIdleSeatWake)
         && currentFingerprint !== null
         && lastDeliveredFingerprint !== null
         && currentFingerprint === lastDeliveredFingerprint
@@ -1605,8 +1633,10 @@ export function advisorTimerTicker(input: {
           reconcileActiveWatchers(parents.parent_details, startupTerminals);
         }
         handleSkipOutcome('board_unchanged', null, 'board fingerprint matches last delivered tick');
-        const unchangedRetryMs = cadenceMs ?? AUTOPILOT_BUSY_RETRY_MS;
-        deferred = { scheduleKey, retryAtMs: nowMs + unchangedRetryMs, reason: 'board_unchanged' };
+        const unchangedRetryMs = enabled ? (cadenceMs ?? AUTOPILOT_BUSY_RETRY_MS) : null;
+        if (unchangedRetryMs !== null) {
+          deferred = { scheduleKey, retryAtMs: nowMs + unchangedRetryMs, reason: 'board_unchanged' };
+        }
         return {
           outcome: 'skipped',
           terminal: null,
@@ -1686,6 +1716,7 @@ export function advisorTimerTicker(input: {
         lastDeliveredAdvisorTerminal = plan.terminal;
         lastIssuePollAtMs = nowMs;
         pendingIssueChange = false;
+        pendingSeatWake = null;
         earlyTickAtMs = null;
         capacityReadyDelivered = null;
         recordDeliveredIssueStamps(parents.open_issues);
@@ -1695,6 +1726,7 @@ export function advisorTimerTicker(input: {
         lastDeliveredAdvisorTerminal = plan.terminal;
         lastIssuePollAtMs = nowMs;
         pendingIssueChange = false;
+        pendingSeatWake = null;
         earlyTickAtMs = null;
         capacityReadyDelivered = null;
         recordDeliveredIssueStamps(parents.open_issues);

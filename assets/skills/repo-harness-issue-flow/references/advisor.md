@@ -316,8 +316,8 @@ open-issue poll while auto-pilot is on, and scheduled cadence for the live `advi
 seat resolved by `repo-harness.repository=<id>` and `repo-harness.seat=advisor`
 labels: on `cadence_minutes` (default 60 minutes) when local auto-pilot is on
 (`[rh-autopilot]`, skipping scheduled ticks with `board_unchanged` when the board
-fingerprint of open PR heads/check states, issue `updated_at`, and latest plan URL
-matches the last delivered tick), and event wakes only when auto-pilot is off
+fingerprint of open PR heads/check states, issue `updated_at`, and normalized
+plan/hold state matches the last delivered tick), and event wakes only when auto-pilot is off
 (`[rh-advisor-timer]`, no scheduled plan tick). Ticks include `new=...` and `changed=...` whenever open
 issues were created or updated since the last tick. Never use a hardcoded terminal
 address. The timer defers a due tick when the advisor is busy, unknown, or in

@@ -1,6 +1,5 @@
 import type { BotEvent } from '../../../assets/herdr/github-events/bot-event.mjs';
 import { isRecord } from '../evidence/is-record';
-import { sha256Hex } from '../evidence/sha256';
 import { AdvisorSeatError, resolveAdvisorSeat } from './advisor-seat';
 import { advisorTurnState } from './advisor-turn-state';
 import {
@@ -72,64 +71,6 @@ export const INITIAL_AUTOPILOT_SKIP_STREAK: AutopilotSkipStreakV1 = Object.freez
   count: 0,
   alerted: false,
 });
-
-export interface BoardFingerprintCheckStateV1 {
-  readonly name: string;
-  readonly status: string;
-  readonly conclusion: string | null;
-}
-
-export interface BoardFingerprintPullRequestV1 {
-  readonly number: number;
-  readonly head_sha: string;
-  readonly is_draft?: boolean;
-  readonly checks: readonly BoardFingerprintCheckStateV1[];
-}
-
-export interface BoardFingerprintIssueV1 {
-  readonly number: number;
-  readonly updated_at: string;
-}
-
-export interface BoardFingerprintPlanV1 {
-  readonly parent: number;
-  readonly plan_url: string | null;
-}
-
-export interface BoardFingerprintInputV1 {
-  readonly issues: readonly BoardFingerprintIssueV1[];
-  readonly pull_requests: readonly BoardFingerprintPullRequestV1[];
-  readonly plans: readonly BoardFingerprintPlanV1[];
-}
-
-const lexCompare = (left: string, right: string): number => (left < right ? -1 : left > right ? 1 : 0);
-
-/**
- * Deterministic SHA-256 board fingerprint over open issue `updated_at`, open PR heads + check states,
- * and each open parent's latest plan comment URL (#3828). Order-independent across all arrays.
- */
-export function computeBoardFingerprint(input: BoardFingerprintInputV1): string {
-  const issues = [...input.issues]
-    .sort((left, right) => left.number - right.number || lexCompare(left.updated_at, right.updated_at))
-    .map(issue => [issue.number, issue.updated_at]);
-  const pullRequests = [...input.pull_requests]
-    .sort((left, right) => left.number - right.number || lexCompare(left.head_sha, right.head_sha))
-    .map(pr => [
-      pr.number,
-      pr.head_sha,
-      pr.is_draft === true,
-      [...pr.checks]
-        .sort((left, right) =>
-          lexCompare(left.name, right.name)
-          || lexCompare(left.status, right.status)
-          || lexCompare(left.conclusion ?? '', right.conclusion ?? ''))
-        .map(check => [check.name, check.status, check.conclusion]),
-    ]);
-  const plans = [...input.plans]
-    .sort((left, right) => left.parent - right.parent || lexCompare(left.plan_url ?? '', right.plan_url ?? ''))
-    .map(plan => [plan.parent, plan.plan_url]);
-  return sha256Hex(JSON.stringify({ v: 1, issues, pull_requests: pullRequests, plans }));
-}
 
 export type AdvisorTimerWakeKind = 'advisor_ready' | 'worker_changed' | 'orchestrator_ready' | 'issue_changed' | 'missed';
 
