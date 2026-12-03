@@ -450,7 +450,14 @@ export type ProjectionPublishStatusCoverage =
       readonly needsStatusVerification: false;
     };
 
-function parseArchctxEnvelopeData(stdout: string): Record<string, unknown> | null {
+interface RawArchctxEnvelope {
+  readonly ok: boolean;
+  readonly hasEnvelopeError: boolean;
+  readonly envelopeErrorCode: string | null;
+  readonly data: Record<string, unknown>;
+}
+
+function parseRawArchctxEnvelope(stdout: string): RawArchctxEnvelope | null {
   const trimmed = typeof stdout === 'string' ? stdout.trim() : '';
   if (!trimmed) return null;
   let parsed: unknown;
@@ -464,11 +471,72 @@ function parseArchctxEnvelopeData(stdout: string): Record<string, unknown> | nul
   if (envelope.schemaVersion !== undefined && envelope.schemaVersion !== 'archcontext.envelope/v1') {
     return null;
   }
-  if (envelope.ok !== true || envelope.error != null) return null;
   if (typeof envelope.data !== 'object' || envelope.data === null || Array.isArray(envelope.data)) {
     return null;
   }
-  return envelope.data as Record<string, unknown>;
+  const envErr = envelope.error;
+  const envErrObj = typeof envErr === 'object' && envErr !== null && !Array.isArray(envErr)
+    ? envErr as Record<string, unknown>
+    : null;
+  return {
+    ok: envelope.ok === true,
+    hasEnvelopeError: envErr != null,
+    envelopeErrorCode: typeof envErrObj?.code === 'string' ? envErrObj.code : null,
+    data: envelope.data as Record<string, unknown>,
+  };
+}
+
+function parseArchctxEnvelopeData(stdout: string): Record<string, unknown> | null {
+  const raw = parseRawArchctxEnvelope(stdout);
+  if (raw === null || !raw.ok || raw.hasEnvelopeError) return null;
+  return raw.data;
+}
+
+export interface ProjectionPublishEnvelopeSummary {
+  readonly valid: boolean;
+  readonly ok: boolean;
+  readonly result: string;
+  readonly projectionStatus: string | null;
+  readonly baseSha: string | null;
+  readonly publishedCommit: string | null;
+  readonly hasError: boolean;
+  readonly errorCode: string | null;
+}
+
+/**
+ * Single-source-of-truth summary of `archctx projection publish --json` stdout for both completion and failure reporting.
+ */
+export function summarizeProjectionPublishEnvelope(stdout: string): ProjectionPublishEnvelopeSummary {
+  const raw = parseRawArchctxEnvelope(stdout);
+  if (raw === null) {
+    return {
+      valid: false,
+      ok: false,
+      result: '',
+      projectionStatus: null,
+      baseSha: null,
+      publishedCommit: null,
+      hasError: false,
+      errorCode: null,
+    };
+  }
+  const { data } = raw;
+  const dataErr = data.error;
+  const dataErrObj = typeof dataErr === 'object' && dataErr !== null && !Array.isArray(dataErr)
+    ? dataErr as Record<string, unknown>
+    : null;
+  return {
+    valid: true,
+    ok: raw.ok,
+    result: typeof data.result === 'string' ? data.result : '',
+    projectionStatus: typeof data.projectionStatus === 'string' ? data.projectionStatus : null,
+    baseSha: typeof data.baseSha === 'string' ? data.baseSha : null,
+    publishedCommit: typeof data.publishedCommit === 'string' && PUBLISH_SHA_PATTERN.test(data.publishedCommit)
+      ? data.publishedCommit
+      : null,
+    hasError: raw.hasEnvelopeError || dataErr != null,
+    errorCode: (typeof dataErrObj?.code === 'string' ? dataErrObj.code : null) ?? raw.envelopeErrorCode,
+  };
 }
 
 function isDirectCompletePublishRun(run: Record<string, unknown>): run is Record<string, unknown> & { readonly result: 'published' | 'up-to-date' } {
@@ -568,6 +636,17 @@ export function parseProjectionPublishStatusCoverage(
     return { complete: true, result: 'published', baseSha: expectedBaseSha };
   }
   return { complete: false, needsStatusVerification: false };
+}
+
+/**
+ * Extract `data.worktreePath` from a validated `archcontext.envelope/v1` `publish-status --json` payload.
+ */
+export function extractProjectionPublishWorktreePath(statusStdout: string): string | null {
+  const data = parseArchctxEnvelopeData(statusStdout);
+  if (data === null) return null;
+  return typeof data.worktreePath === 'string' && data.worktreePath.length > 0
+    ? data.worktreePath
+    : null;
 }
 
 /** docs drift has no published JSON schema. Validate the fields this reader consumes. */

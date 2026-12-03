@@ -4,7 +4,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { copyFileSync, cpSync, chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { basename, join, sep } from 'node:path';
+import { basename, join, resolve, sep } from 'node:path';
 import {
   ARCHCONTEXT_NODE_RANGE,
   PROJECTION_HUMAN_ACTION_REASON_CODES,
@@ -82,6 +82,7 @@ import {
   WRITER_RESTART_EXIT_CODE,
   architectureWriterArgs,
   clearPartialProjectionWriterCache,
+  ensureIsolatedWriterRepository,
   evaluateRepositoryFreshnessGate,
   followArchitectureWriter,
   projectionPublishWindowStatePath,
@@ -1288,18 +1289,29 @@ describe('package-local ArchContext projection provider', () => {
     // Run from a subdirectory: the command must target the git top level.
     const nested = join(repo, 'nested');
     mkdirSync(nested);
-    const cli = spawnSync(process.execPath, [CLI_ENTRY, 'arch', 'projection', 'publish', 'status'], { cwd: nested, env, encoding: 'utf8', timeout: 60_000 });
-    expect(cli.status, cli.stderr).toBe(0);
-    const published = JSON.parse(cli.stdout) as { ok: boolean; data: { schemaVersion: string; remote: string; base: string; worktreePath: string } };
+    const linkedWorktree = join(root, 'linked-worktree');
+    git(repo, ['worktree', 'add', '-q', '--detach', linkedWorktree, 'HEAD']);
+    const runStatusCli = (cwd: string) => {
+      const cli = spawnSync(process.execPath, [CLI_ENTRY, 'arch', 'projection', 'publish', 'status'], { cwd, env, encoding: 'utf8', timeout: 60_000 });
+      expect(cli.status, cli.stderr).toBe(0);
+      return JSON.parse(cli.stdout) as { ok: boolean; data: { schemaVersion: string; remote: string; base: string; worktreePath: string } };
+    };
+    const published = runStatusCli(nested);
+    const publishedFromRepo = runStatusCli(repo);
+    const publishedFromLinked = runStatusCli(linkedWorktree);
+    const publishedFromOther = runStatusCli(other);
     expect(published.ok).toBe(true);
     expect(published.data).toMatchObject({ schemaVersion: 'archcontext.projection-publish-status/v1', remote: 'origin', base: 'main' });
     expect([stateDir, realpathSync(stateDir)].some((dir) => published.data.worktreePath.startsWith(join(dir, 'repositories')))).toBe(true);
+    expect(published).toEqual(publishedFromRepo);
+    expect(publishedFromLinked).toEqual(publishedFromRepo);
+    expect(publishedFromOther).not.toEqual(publishedFromRepo);
 
-    // archctx derives the writer repository id from its cwd: the direct run from the target repo matches, one from another repo does not.
+    // archctx runs inside an isolated per-repository writer skeleton under stateDir rather than the user checkout.
     const archctx = resolvePackageLocalArchctx(PACKAGE_ROOT);
     const direct = (cwd: string) => JSON.parse(execFileSync(resolveCompatibleNodeRuntime(env), [archctx.binaryPath, ...architectureWriterArgs('status', stateDir)], { cwd, env, encoding: 'utf8' })) as unknown;
-    expect(published).toEqual(direct(repo) as never);
-    expect(published).not.toEqual(direct(other) as never);
+    expect(published).toEqual(direct(ensureIsolatedWriterRepository(stateDir, repo)) as never);
+    expect(published).not.toEqual(direct(ensureIsolatedWriterRepository(stateDir, other)) as never);
   });
 
   test.each([
@@ -3693,5 +3705,121 @@ describe('bootstrapWorktreeCodeGraph index seed cutover', () => {
       env: process.env,
     })).toThrow(/symlink|regular/i);
     expect(readFileSync(externalTarget, 'utf8')).toBe(legacyContent);
+  });
+
+  test.skipIf(process.platform === 'win32')('ensureIsolatedWriterRepository isolates writer state and preserves unlocked missing user worktrees under pinned archctx', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'rh-isolated-writer-'));
+    roots.push(root);
+    const remote = join(root, 'remote.git');
+    const pushRemote = join(root, 'push-remote.git');
+    const repo = join(root, 'repo');
+    const nested = join(repo, 'nested');
+    const wtRoot = join(root, 'worktrees');
+    const linkedWt = join(wtRoot, 'linked-wt');
+    const otherRepo = join(root, 'other');
+    const stateDir = join(root, 'writer-state');
+    const nonGitDir = join(root, 'plain-dir');
+    mkdirSync(wtRoot, { recursive: true });
+    mkdirSync(nonGitDir, { recursive: true });
+
+    const git = (cwd: string, args: string[]) => execFileSync(
+      'git',
+      ['-C', cwd, '-c', 'user.name=Test Author', '-c', 'user.email=test@example.invalid', ...args],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+    ).trim();
+    execFileSync('git', ['init', '--bare', '-q', remote], { stdio: 'ignore' });
+    execFileSync('git', ['init', '--bare', '-q', pushRemote], { stdio: 'ignore' });
+    execFileSync('git', ['init', '-q', '-b', 'main', repo], { stdio: 'ignore' });
+    writeFileSync(join(repo, 'README.md'), 'seed\n');
+    git(repo, ['add', 'README.md']);
+    git(repo, ['commit', '-q', '-m', 'seed']);
+    git(repo, ['remote', 'add', 'origin', '../remote.git']);
+    git(repo, ['push', '-q', 'origin', 'main']);
+    git(repo, ['remote', 'set-url', '--push', 'origin', '../push-remote.git']);
+    git(repo, ['config', '--local', 'user.name', 'Repo Writer']);
+    git(repo, ['config', '--local', 'user.email', 'writer@example.invalid']);
+    git(repo, ['config', '--local', 'commit.gpgsign', 'false']);
+    git(repo, ['config', '--local', 'core.sshCommand', 'ssh -F /dev/null']);
+    mkdirSync(nested, { recursive: true });
+    git(repo, ['worktree', 'add', '-q', '--detach', linkedWt, 'HEAD']);
+
+    execFileSync('git', ['init', '-q', '-b', 'main', otherRepo], { stdio: 'ignore' });
+    writeFileSync(join(otherRepo, 'other.txt'), 'other\n');
+    git(otherRepo, ['add', 'other.txt']);
+    git(otherRepo, ['commit', '-q', '-m', 'other']);
+
+    // Non-git directories return unchanged without initializing git.
+    expect(ensureIsolatedWriterRepository(stateDir, nonGitDir)).toBe(nonGitDir);
+    expect(existsSync(join(nonGitDir, '.git'))).toBe(false);
+
+    // Main checkout, nested subdir, and linked worktree share one isolated writer repo; distinct repos stay separate.
+    const writerFromRepo = ensureIsolatedWriterRepository(stateDir, repo);
+    const writerFromNested = ensureIsolatedWriterRepository(stateDir, nested);
+    const writerFromLinked = ensureIsolatedWriterRepository(stateDir, linkedWt);
+    const writerFromOther = ensureIsolatedWriterRepository(stateDir, otherRepo);
+    expect(writerFromNested).toBe(writerFromRepo);
+    expect(writerFromLinked).toBe(writerFromRepo);
+    expect(writerFromOther).not.toBe(writerFromRepo);
+    expect(git(writerFromRepo, ['remote', 'get-url', '--all', '--', 'origin'])).toBe(resolve(realpathSync(repo), '../remote.git'));
+    expect(git(writerFromRepo, ['remote', 'get-url', '--push', '--all', '--', 'origin'])).toBe(resolve(realpathSync(repo), '../push-remote.git'));
+    expect(git(writerFromRepo, ['config', '--local', '--get', 'user.name'])).toBe('Repo Writer');
+    expect(git(writerFromRepo, ['config', '--local', '--get', 'user.email'])).toBe('writer@example.invalid');
+    expect(git(writerFromRepo, ['config', '--local', '--get', 'commit.gpgsign'])).toBe('false');
+    expect(git(writerFromRepo, ['config', '--local', '--get', 'core.sshCommand'])).toBe('ssh -F /dev/null');
+
+    // SCP, https, and file remote URLs stay verbatim; removing pushurl or origin syncs cleanly.
+    git(repo, ['remote', 'set-url', '--push', 'origin', 'git@github.com:aimpact-inc/repo-harness.git']);
+    ensureIsolatedWriterRepository(stateDir, repo);
+    expect(git(writerFromRepo, ['remote', 'get-url', '--push', '--all', '--', 'origin'])).toBe('git@github.com:aimpact-inc/repo-harness.git');
+    git(repo, ['config', '--local', '--unset-all', 'remote.origin.pushurl']);
+    ensureIsolatedWriterRepository(stateDir, repo);
+    expect(git(writerFromRepo, ['remote', 'get-url', '--push', '--all', '--', 'origin'])).toBe(resolve(realpathSync(repo), '../remote.git'));
+    git(repo, ['remote', 'set-url', 'origin', 'https://example.invalid/repo.git']);
+    ensureIsolatedWriterRepository(stateDir, repo);
+    expect(git(writerFromRepo, ['remote', 'get-url', '--all', '--', 'origin'])).toBe('https://example.invalid/repo.git');
+    git(repo, ['remote', 'remove', 'origin']);
+    ensureIsolatedWriterRepository(stateDir, repo);
+    expect(() => git(writerFromRepo, ['remote', 'get-url', '--all', '--', 'origin'])).toThrow();
+    git(repo, ['remote', 'add', 'origin', '../remote.git']);
+    ensureIsolatedWriterRepository(stateDir, repo);
+
+    // Create an unlocked moved/missing linked worktree with staged index state in the user repo.
+    const missingWt = join(root, 'moved-user-wt');
+    git(repo, ['worktree', 'add', '--detach', missingWt, 'HEAD']);
+    writeFileSync(join(missingWt, 'staged.txt'), 'important staged content\n');
+    git(missingWt, ['add', 'staged.txt']);
+    const adminDir = join(repo, '.git', 'worktrees', 'moved-user-wt');
+    const headBytes = readFileSync(join(adminDir, 'HEAD'));
+    const indexBytes = readFileSync(join(adminDir, 'index'));
+    rmSync(missingWt, { recursive: true, force: true });
+
+    // End-to-end I2 check against real pinned archctx@0.18.5: writer runs `git worktree prune` and `worktree add`
+    // in the isolated writer repo under stateDir, leaving user worktree admin state untouched.
+    const writerEnv: NodeJS.ProcessEnv = { ...process.env, ARCHCONTEXT_STATE_DIR: stateDir };
+    const statusExit = await runArchitectureWriter(linkedWt, 'status', writerEnv);
+    expect(statusExit).toBe(0);
+    await runArchitectureWriter(linkedWt, 'once', writerEnv);
+
+    expect(existsSync(adminDir)).toBe(true);
+    expect(readFileSync(join(adminDir, 'HEAD')).equals(headBytes)).toBe(true);
+    expect(readFileSync(join(adminDir, 'index')).equals(indexBytes)).toBe(true);
+    expect(git(repo, ['worktree', 'list', '--porcelain'])).not.toContain(realpathSync(stateDir));
+
+    const archctx = resolvePackageLocalArchctx(PACKAGE_ROOT);
+    const writerStatus = JSON.parse(execFileSync(resolveCompatibleNodeRuntime(writerEnv), [archctx.binaryPath, ...architectureWriterArgs('status', stateDir)], {
+      cwd: writerFromRepo,
+      env: writerEnv,
+      encoding: 'utf8',
+    })) as { ok: boolean; data: { worktreePath: string } };
+    expect(writerStatus.ok).toBe(true);
+    expect(existsSync(writerStatus.data.worktreePath)).toBe(true);
+    expect(git(writerFromRepo, ['worktree', 'list', '--porcelain'])).toContain(realpathSync(writerStatus.data.worktreePath));
+
+    // Symlink safety: symlinked isolated writer .git fails closed.
+    const poisonTarget = join(root, 'poison-target');
+    mkdirSync(poisonTarget, { recursive: true });
+    rmSync(join(writerFromOther, '.git'), { recursive: true, force: true });
+    symlinkSync(poisonTarget, join(writerFromOther, '.git'));
+    expect(() => ensureIsolatedWriterRepository(stateDir, otherRepo)).toThrow(/regular directory|symlink/i);
   });
 });
