@@ -54,6 +54,8 @@ export interface DispatchPorts {
   readonly launch: DispatchLaunch;
   /** Optional post-placement Pi startup check overrides. */
   readonly piStartup?: PiSeatStartupOptions;
+  /** Optional dispatch telemetry hook invoked as soon as each unit confirms startup. */
+  readonly recordDispatch?: () => void;
 }
 
 export interface DispatchResultV1 {
@@ -197,6 +199,11 @@ export async function executeDispatch(plan: DispatchPlanV1, context: { readonly 
       }
     }
     started.push(...unit.map((decision, index) => ({ issue: decision.issue, seat: decision.seat, worktree: worktree.path, claim_url: claims[index]!.url })));
+    try {
+      ports.recordDispatch?.();
+    } catch {
+      // Dispatch telemetry never fails already-started worker seats.
+    }
   }
   return started;
 }
@@ -231,13 +238,7 @@ export async function runDispatch(input: DispatchInput): Promise<DispatchResultV
     placePane: placement => executeHerdrSeatPlacement(placement, { env }),
     launch: input.launch,
     piStartup: { env },
+    recordDispatch: input.dry_run ? undefined : () => recordBoardDispatch({ repo_root: input.repo_root }),
   });
-  if (!input.dry_run && started.length > 0) {
-    try {
-      recordBoardDispatch({ repo_root: input.repo_root });
-    } catch {
-      // Dispatch telemetry never fails already-started worker seats.
-    }
-  }
   return { plan, started };
 }

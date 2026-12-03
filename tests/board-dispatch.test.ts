@@ -1335,3 +1335,30 @@ test('executeDispatch checks Pi worker startup after placement: fails closed on 
   expect((await executeDispatch(planOf(['route:important_deep']), context, nonPiRun.base)).map(entry => entry.issue)).toEqual([1]);
   expect(nonPiCheck.calls).toBe(0);
 });
+
+test('executeDispatch records dispatch telemetry per confirmed unit start before a later unit fails (#3828 R2)', async () => {
+  const parent = read([1, 3].map(issueNumber => issue(issueNumber)), 2, [1, 3]);
+  const plan = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent });
+  let placedUnits = 0;
+  let recordedDispatches = 0;
+  const runPorts = {
+    startWorktree: (issueNumber: number) => ({ path: `/tmp/wt-${issueNumber}`, branch: `feat/${issueNumber}` }),
+    comment: (issueNumber: number) => `https://example.test/claim-${issueNumber}`,
+    listSpaceTabs: (): HerdrAppTab[] => [],
+    placePane: () => {
+      placedUnits += 1;
+      if (placedUnits === 2) throw new HerdrCoreError('herdr-app', 'missing');
+      return { tab: 'tb1', terminal: 't9' };
+    },
+    launch: async () => ({ argv: ['claude'], tab: '#1', runtime: 'claude' as const }),
+    recordDispatch: () => { recordedDispatches += 1; },
+  };
+  await expect(executeDispatch(plan, {
+    repositoryId: '1',
+    parent: 100,
+    space: 'S',
+    dry_run: false,
+    model: () => 'claude-opus-4-7',
+  }, runPorts)).rejects.toBeInstanceOf(HerdrCoreError);
+  expect(recordedDispatches).toBe(1);
+});
