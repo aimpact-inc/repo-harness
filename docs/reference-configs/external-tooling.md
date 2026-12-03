@@ -598,6 +598,37 @@ update it.
 
 In Pi, run `/login antigravity-acp` and choose Google Antigravity (ACP). Complete browser consent, then run `/antigravity-acp setup` and select `yolo` for unattended seats. [Pi Antigravity ACP provider](https://pi.dev/packages/pi-antigravity-acp-provider)
 
+## Cua Driver
+
+[Cua Driver](https://github.com/trycua/cua/tree/main/libs/cua-driver) (`trycua/cua`, MIT) is an optional background computer-use driver, CLI and stdio MCP server for macOS (14+), Windows (10/11) and Linux. It drives native desktop apps through accessibility trees and screenshots without stealing cursor or keyboard focus. Repo-harness does not install, configure, detect or update it. See the [Google AI Studio Gemini + Cua Driver guide](https://aistudio.google.com/learn/partner-cua-computer-use-gemini) and [Cua Driver docs](https://cua.ai/docs/cua-driver).
+
+Install optionally:
+
+```bash
+# macOS and Linux (on macOS 26+, Cua Spaces at https://cua.ai/download also bundles it)
+/bin/bash -c "$(curl -fsSL https://cua.ai/driver/install.sh)"
+```
+
+```powershell
+# Windows (PowerShell)
+irm https://cua.ai/driver/install.ps1 | iex
+```
+
+On macOS, run `cua-driver permissions grant`, enable **Accessibility** and **Screen Recording** in System Settings, and verify with `cua-driver permissions status`.
+
+Uninstall macOS/Linux with `/bin/bash -c "$(curl -fsSL https://cua.ai/driver/uninstall.sh)"` (Windows: `irm https://cua.ai/driver/uninstall.ps1 | iex`).
+
+Connect agents (or run `cua-driver mcp-config --client <client>` to print the exact absolute-path config for your client):
+
+| Agent | MCP / CLI setup | Agent skill |
+| --- | --- | --- |
+| Claude Code | `claude mcp add-json --scope user cua-driver '{"args":["mcp"],"command":"/path/to/cua-driver"}'` (or `cua-driver connect --client claude`) | `cua-driver skills install` (links into `~/.claude/skills`) |
+| Codex | `codex mcp add cua-driver -- "$(command -v cua-driver)" mcp` (or `cua-driver connect --client codex`) | `cua-driver skills install` (links into `~/.agents/skills`) |
+| Antigravity (`agy`) | `agy mcp add cua-driver "$(command -v cua-driver)" mcp` (writes `~/.gemini/config/mcp_config.json`) | `cua-driver skills install` (links into `~/.gemini/config/skills`) |
+| Pi | No native MCP; runs one-shot `cua-driver <tool>` or `cua-driver call <tool>` commands | `cua-driver skills install` (links into `~/.agents/skills`) |
+
+The default daemon permission mode is `standard`, which allows input to every app; review [Cua Driver permissions](https://cua.ai/docs/cua-driver/guides/permissions) (`bounded` mode and capability manifests) before unattended runs. Core `cua-driver` is MIT-licensed; the optional `cua-perception` extension includes an AGPL-3.0-only OmniParser component and is not required.
+
 ## External Verification Evidence
 
 Runtime-heavy projects often prove work outside normal source files and unit

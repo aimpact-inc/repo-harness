@@ -658,10 +658,10 @@ describe('Tools page', () => {
       group.querySelector('h3')?.textContent,
       Array.from(group.querySelectorAll('[data-tool]'), row => row.getAttribute('data-tool')),
     ])).toEqual([['Hard dependency', ['waza', 'herdr-skill']], ['Optional', ['colab', 'hai-stack']]]);
-    expect(text('#tools-cli-heading')).toBe('Recommended CLIs1');
+    expect(text('#tools-cli-heading')).toBe('Recommended CLIs2');
     expect(text('#tools-resource-heading')).toBe('Recommended resources3');
     const status = Object.fromEntries(all('[data-tool]').map(item => [item.getAttribute('data-tool'), item.querySelector('[data-tool-status]')!.getAttribute('data-tool-status')]));
-    expect(status).toEqual({ waza: 'unknown', codegraph: 'unknown', 'herdr-skill': 'unknown', colab: 'na', 'hai-stack': 'na', 'gemini-notebook-mcp-cli': 'na', shaders: 'na', 'awesome-design-md': 'na', 'claude-quickstarts': 'na' });
+    expect(status).toEqual({ waza: 'unknown', codegraph: 'unknown', 'herdr-skill': 'unknown', colab: 'na', 'hai-stack': 'na', 'gemini-notebook-mcp-cli': 'na', 'cua-driver': 'na', shaders: 'na', 'awesome-design-md': 'na', 'claude-quickstarts': 'na' });
     expect(text('[data-tool="hai-stack"] [data-tool-status]')).toBe('N/A');
     // hai-stack declares no SPDX license; the license cell says so.
     expect(text('[data-tool="hai-stack"]')).toContain('Unknown');
@@ -755,8 +755,8 @@ describe('CLI inventory page', () => {
 
   test('recommended CLIs remain separate from local inventory and open catalog metadata', async () => {
     await mount('#cli', props(null, { initialCliInventory: unavailableCliInventory() }));
-    expect(text('#tools-cli-heading')).toBe('Recommended CLIs1');
-    expect(all('[data-tool-group="cli"] [data-tool]').map(item => item.dataset.tool)).toEqual(['gemini-notebook-mcp-cli']);
+    expect(text('#tools-cli-heading')).toBe('Recommended CLIs2');
+    expect(all('[data-tool-group="cli"] [data-tool]').map(item => item.dataset.tool)).toEqual(['gemini-notebook-mcp-cli', 'cua-driver']);
     await act(async () => document.querySelector<HTMLButtonElement>('[data-tool="gemini-notebook-mcp-cli"] > button')!.click());
     expect(window.location.hash).toBe('#tools/gemini-notebook-mcp-cli');
     expect(document.querySelector('[data-tool-drawer]')?.getAttribute('data-tool-drawer')).toBe('gemini-notebook-mcp-cli');
@@ -765,6 +765,18 @@ describe('CLI inventory page', () => {
     expect(text('[data-tool-drawer]')).toContain('Not installed by repo-harness');
     expect(Array.from(document.querySelectorAll('[data-tool-drawer] a')).map(link => link.getAttribute('href'))).toEqual([
       'https://github.com/jacob-bd/gemini-notebook-mcp-cli',
+    ]);
+    await act(async () => { document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }) as unknown as Event); });
+    await act(async () => document.querySelector<HTMLButtonElement>('[data-tool="cua-driver"] > button')!.click());
+    expect(window.location.hash).toBe('#tools/cua-driver');
+    expect(document.querySelector('[data-tool-drawer]')?.getAttribute('data-tool-drawer')).toBe('cua-driver');
+    expect(text('[data-tool-drawer]')).toContain('trycua');
+    expect(text('[data-tool-drawer]')).toContain('Computer use');
+    expect(text('[data-tool-drawer]')).toContain('computer-use · mcp · cli · skill');
+    expect(text('[data-tool-drawer]')).toContain('Not installed by repo-harness');
+    expect(Array.from(document.querySelectorAll('[data-tool-drawer] a')).map(link => link.getAttribute('href'))).toEqual([
+      'https://github.com/trycua/cua/tree/main/libs/cua-driver',
+      'https://github.com/aimpact-inc/repo-harness/blob/main/docs/reference-configs/external-tooling.md#cua-driver',
     ]);
   });
 

@@ -81,6 +81,16 @@ describe('cli seed', () => {
       packages: [{ registry: 'pypi', name: 'notebooklm-mcp-cli' }],
       config_uninstall: 'rm -rf ~/.notebooklm-mcp-cli',
     });
+    expect(CLI_SEED.tools.find(tool => tool.id === 'cua-driver')).toMatchObject({
+      commands: ['cua-driver'],
+      repo: 'trycua/cua',
+      monorepo: true,
+      install_roots: ['~/.cua-driver'],
+      install_files: ['~/.local/bin/cua-driver'],
+      script_uninstall: [],
+      before_uninstall: [],
+      config_uninstall: null,
+    });
     expect(CLI_SEED.tools.filter(tool => tool.commands.includes('asc')).map(tool => tool.repo)).toEqual(['rorkai/App-Store-Connect-CLI', 'tddworks/asc-cli']);
   });
 
@@ -175,6 +185,19 @@ describe('cli inventory projection', () => {
     expect(entries.get('npm:opencode-ai')?.github).toMatchObject({ repo: 'anomalyco/opencode', moved: true, stars: 221_800 });
     expect(entries.get('manual:asc')?.github).toEqual({
       repo: null, candidates: ['rorkai/App-Store-Connect-CLI', 'tddworks/asc-cli'], monorepo: false, stars: null, archived: null, moved: false,
+    });
+  });
+
+  test('matches script-installed cua-driver symlink to seed metadata', () => {
+    const entries = byId(decodeCliInventory(projectCliInventory(input({
+      path_executables: [exe(`${HOME}/.local/bin/cua-driver`, '/Applications/CuaDriver.app/Contents/MacOS/cua-driver')],
+    }))));
+    expect(entries.get('script:cua-driver')).toMatchObject({
+      source: 'script',
+      commands: ['cua-driver'],
+      location: '~/.local/bin',
+      github: { repo: 'trycua/cua', monorepo: true },
+      uninstall: null,
     });
   });
 });

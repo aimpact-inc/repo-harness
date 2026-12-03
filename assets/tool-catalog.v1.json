@@ -124,6 +124,28 @@
       "docs_anchor": null
     },
     {
+      "id": "cua-driver",
+      "name": "Cua Driver",
+      "kind": "cli",
+      "category": "computer_use",
+      "url": "https://github.com/trycua/cua/tree/main/libs/cua-driver",
+      "author": "trycua",
+      "license": "MIT",
+      "tags": [
+        "computer-use",
+        "mcp",
+        "cli",
+        "skill"
+      ],
+      "owner": null,
+      "summary": {
+        "en": "Background computer-use driver, CLI and stdio MCP server for macOS, Windows and Linux. Connects Claude Code, Codex, Antigravity and Pi to native desktop apps.",
+        "zh": "跨平台后台 computer-use 驱动、CLI 与 stdio MCP server（支持 macOS、Windows、Linux），可将 Claude Code、Codex、Antigravity 和 Pi 接入本机桌面应用。"
+      },
+      "detector": null,
+      "docs_anchor": "#cua-driver"
+    },
+    {
       "id": "shaders",
       "name": "shader-effects-inc/shaders",
       "kind": "resource",
