@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { DispatchError, bundleRouteClass, isAdvisorPlanActiveForPlan, planDispatch, type DispatchPlanV1 } from '../src/core/board/dispatch';
+import { DispatchError, bundleRouteClass, isAdvisorPlanActiveForPlan, planDispatch, selectActiveAdvisorPlan, type DispatchPlanV1 } from '../src/core/board/dispatch';
 import { ADVISOR_PLAN_HEADER } from '../src/core/board/source';
 import { HC_MIN_VERSION } from '../src/core/terminal/herdr-pin';
 import { ISSUE_FLOW_LIVE_WORKER_LIMIT, ISSUE_FLOW_WORKER_LIMIT } from '../src/core/board/desk';
@@ -635,6 +635,48 @@ test('planDispatch honors newer valid advisor-plan ready_to_dispatch ordering an
   expect(isAdvisorPlanActiveForPlan(manualPlanV2, intakeAdvisor)).toBe(false);
   expect(isAdvisorPlanActiveForPlan(planV3, intakeAdvisor)).toBe(false);
   expect(isAdvisorPlanActiveForPlan(planV1, intakeAdvisor)).toBe(true);
+
+  // Newer advisorB between advisorA and plan(Adopts: advisorA) must not erase Adopts: advisorA; manual plan picks #101 and newer advisorC overrides Adopts: advisorA (#3850 pre-R1 P2).
+  const advisorA = ghComment(30, advisorCommentBody(['#102 — advisorA first', '#101 — second']), '2026-11-09T10:10:00Z');
+  const advisorB = ghComment(31, advisorCommentBody(['#101 — advisorB first', '#102 — second']), '2026-11-09T10:11:00Z');
+  const planAdoptsA = ghComment(32, planWithHeaders(1, [101, 102], [`Adopts: ${advisorA.url}`]), '2026-11-09T10:12:00Z');
+  const adoptedAPlan = planDispatch({
+    seats: DEFAULT_SEATS_CONFIG,
+    quota: NORMAL,
+    terminals: [],
+    parent: {
+      ...makeParent([]),
+      parent: { ...makeParent([]).parent, comments: { truncated: false, comments: [coordinator, advisorA, advisorB, planAdoptsA] } },
+    },
+  });
+  expect(adoptedAPlan.units).toEqual([[102]]);
+  expect(reasons(adoptedAPlan)).toEqual(['102:dispatch', '101:over_limit']);
+
+  const manualAfterB = ghComment(33, planBody(1, [101, 102]), '2026-11-09T10:12:00Z');
+  const manualAfterBPlan = planDispatch({
+    seats: DEFAULT_SEATS_CONFIG,
+    quota: NORMAL,
+    terminals: [],
+    parent: {
+      ...makeParent([]),
+      parent: { ...makeParent([]).parent, comments: { truncated: false, comments: [coordinator, advisorA, advisorB, manualAfterB] } },
+    },
+  });
+  expect(manualAfterBPlan.units).toEqual([[101]]);
+
+  const advisorC = ghComment(34, advisorCommentBody(['#101 — newer advisorC first', '#102 — second']), '2026-11-09T10:13:00Z');
+  const newerCOverridesA = planDispatch({
+    seats: DEFAULT_SEATS_CONFIG,
+    quota: NORMAL,
+    terminals: [],
+    parent: {
+      ...makeParent([]),
+      parent: { ...makeParent([]).parent, comments: { truncated: false, comments: [coordinator, advisorA, advisorB, planAdoptsA, advisorC] } },
+    },
+  });
+  expect(newerCOverridesA.units).toEqual([[101]]);
+  expect(selectActiveAdvisorPlan({ truncated: false, comments: [advisorA, advisorB, planAdoptsA] }, planAdoptsA)?.url).toBe(advisorA.url);
+  expect(selectActiveAdvisorPlan({ truncated: false, comments: [advisorA, advisorB, planAdoptsA, advisorC] }, planAdoptsA)?.url).toBe(advisorC.url);
 });
 
 test('the plan dispatches each unit as one seat; a unit that is not ready in part starts nothing and takes no seat', () => {
