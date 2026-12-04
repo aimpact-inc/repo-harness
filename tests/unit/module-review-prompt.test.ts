@@ -1875,10 +1875,12 @@ describe('offline review-input document and packet rendering (#3861)', () => {
       '- Exact out of scope text.',
     ].join('\n');
     const staircase = (levels: number) => Array.from({ length: levels }, (_, idx) => `${'  '.repeat(idx)}- s${idx}`).join('\n');
+    const quoteListStaircase = (levels: number) => Array.from({ length: levels }, (_, idx) => `${'  '.repeat(idx)}> - s${idx}`).join('\n');
     for (const [label, smallPrefix, largePrefix] of [
       ['nested list markers (- )', '- '.repeat(2000), '- '.repeat(8000)],
       ['nested blockquotes (> )', '> '.repeat(2000), '> '.repeat(8000)],
-      ['indented staircase', staircase(100), staircase(200)],
+      ['indented staircase (- s)', staircase(100), staircase(200)],
+      ['quote-list staircase (> - s)', quoteListStaircase(100), quoteListStaircase(200)],
       ['alternating nested list (- a\\n  - b)', '- a\n  - b\n'.repeat(250), '- a\n  - b\n'.repeat(1000)],
     ] as const) {
       const smallBody = heavyIssueBody(smallPrefix);
@@ -2089,5 +2091,157 @@ describe('offline review-input document and packet rendering (#3861)', () => {
 
     const deepCommentListBody = `<!--\n${'- '.repeat(8000)}-->\n\n## Goal\nAfter comment.`;
     expect(extractIssueReviewSections(deepCommentListBody).Goal).toBe('After comment.');
+
+    // PRRT_kwDORrcbFc6_d2mQ (F3): HTML declaration '>' terminators stay intact inside open lists (with or without nested marker).
+    for (const htmlOpenClose of [
+      ['<!DOCTYPE html', '- list line', '    >'],
+      ['<!DOCTYPE html', '- list line', '    - >'],
+    ] as const) {
+      const listHtmlBody = [
+        ...htmlOpenClose,
+        '',
+        '## Goal',
+        'Goal after list HTML.',
+        '',
+        '## Do',
+        '- Do after list HTML.',
+        '',
+        '## Acceptance',
+        '- Acceptance after list HTML.',
+        '',
+        '## Out of scope',
+        '- Scope after list HTML.',
+      ].join('\n');
+      const extracted = extractIssueReviewSections(listHtmlBody);
+      expect(extracted.Goal, htmlOpenClose.join(' | ')).toBe('Goal after list HTML.');
+      expect(extracted.Do, htmlOpenClose.join(' | ')).toBe('- Do after list HTML.');
+      expect(extracted.Acceptance, htmlOpenClose.join(' | ')).toBe('- Acceptance after list HTML.');
+      expect(extracted['Out of scope'], htmlOpenClose.join(' | ')).toBe('- Scope after list HTML.');
+
+      const docAfterHtml = renderReviewInputDocument({
+        pr: 46,
+        round: 1,
+        head_sha: HEAD,
+        closed_issues: [106],
+        issue_reads: [{ status: 'observed', issue: 106, title: 'List HTML terminator', body: listHtmlBody }],
+        pr_body: { status: 'observed', text: 'Closes #106' },
+        required_check: { status: 'success', completed_at: '2026-12-03T10:15:00Z', contexts: [] },
+      });
+      expect(docAfterHtml).toContain('Goal after list HTML.');
+      expect(docAfterHtml).toContain('- Acceptance after list HTML.');
+    }
+
+    // PRRT_kwDORrcbFc6_d2mM (F2): Chinese issue-flow template headings match while unrelated headings stay excluded.
+    const zhBody = [
+      '## 现状（main@sha）',
+      'Excluded status line.',
+      '',
+      '## 模块与位置',
+      'Excluded module line.',
+      '',
+      '## 边界',
+      'Excluded boundary line.',
+      '',
+      '## 目标',
+      '实现中文标题提取。',
+      '',
+      '## 要做的',
+      '- 支持要做的段落。',
+      '',
+      '## 验收',
+      '- 验收条件通过。',
+      '',
+      '## 不做',
+      '- 不做无关变更。',
+    ].join('\n');
+    const zhSections = extractIssueReviewSections(zhBody);
+    expect(zhSections).toEqual({
+      Goal: '实现中文标题提取。',
+      Do: '- 支持要做的段落。',
+      Acceptance: '- 验收条件通过。',
+      'Out of scope': '- 不做无关变更。',
+    });
+    const zhDoc = renderReviewInputDocument({
+      pr: 47,
+      round: 1,
+      head_sha: HEAD,
+      closed_issues: [107],
+      issue_reads: [{ status: 'observed', issue: 107, title: '中文模板', body: zhBody }],
+      pr_body: { status: 'observed', text: 'Closes #107' },
+      required_check: { status: 'success', completed_at: '2026-12-03T10:20:00Z', contexts: [] },
+    });
+    expect(zhDoc).toContain('实现中文标题提取。');
+    expect(zhDoc).toContain('- 验收条件通过。');
+    for (const excluded of ['Excluded status line.', 'Excluded module line.', 'Excluded boundary line.']) {
+      expect(zhDoc).not.toContain(excluded);
+    }
+
+    expect(extractIssueReviewSections('## 目标 / Goal\nG1.').Goal).toBe('G1.');
+    expect(extractIssueReviewSections('## Goal / 目标\nG2.\n\n## 1.2 / 要做的\nD1.\n\n## **验收**\nA1.\n\n## 不做\nO1.')).toEqual({
+      Goal: 'G2.',
+      Do: 'D1.',
+      Acceptance: 'A1.',
+      'Out of scope': 'O1.',
+    });
+    expect(extractIssueReviewSections('## **目标**\nBold zh goal.')).toEqual({
+      Goal: 'Bold zh goal.',
+      Do: null,
+      Acceptance: null,
+      'Out of scope': null,
+    });
+
+    // PRRT_kwDORrcbFc6_d2mK (F1): non-main base_ref / base_sha render in reviewInputDocument and reviewPacket (full & delta).
+    const BASE_SHA = 'e'.repeat(40);
+    const nonMainDoc = renderReviewInputDocument({
+      pr: 48,
+      round: 1,
+      head_sha: HEAD,
+      base_ref: 'release/v1.x',
+      base_sha: BASE_SHA,
+      closed_issues: [],
+      issue_reads: [],
+      pr_body: { status: 'observed', text: 'Release patch' },
+      required_check: { status: 'success', completed_at: '2026-12-03T10:25:00Z', contexts: [] },
+    });
+    expect(nonMainDoc).toContain(`Subject SHA: ${HEAD}\nBase ref: release/v1.x\nBase SHA: ${BASE_SHA}\nFull PR diff base: release/v1.x (${BASE_SHA}) — use \`git diff ${BASE_SHA}...${HEAD}\` for the full PR diff.`);
+    const fullPacket = reviewPacket(
+      {
+        pr: 48,
+        action: 'start',
+        head_ref: 'fix/release',
+        head_sha: HEAD,
+        base_ref: 'release/v1.x',
+        base_sha: BASE_SHA,
+        tier: 'medium',
+        round: 1,
+        seats: [{ seat: 'gatekeeper', reviewer_family: 'openai', delta_from: null }],
+        writer_models: ['gemini-4-hydrogen-xhigh'],
+        writer_family: 'google',
+      },
+      { seat: 'gatekeeper', reviewer_family: 'openai', delta_from: null },
+      'codex',
+    );
+    expect(fullPacket).toContain(`PR base for the full diff: release/v1.x (${BASE_SHA}). Compare ${BASE_SHA}...${HEAD} instead of assuming main.`);
+    expect(fullPacket).toContain('Grade only the lines that the PR changes; a defect that release/v1.x already has is a P3.');
+    const deltaPacket = reviewPacket(
+      {
+        pr: 48,
+        action: 'start',
+        head_ref: 'fix/release',
+        head_sha: HEAD,
+        base_ref: 'release/v1.x',
+        base_sha: BASE_SHA,
+        tier: 'medium',
+        round: 2,
+        seats: [{ seat: 'gatekeeper', reviewer_family: 'openai', delta_from: 'd'.repeat(40) }],
+        writer_models: ['gemini-4-hydrogen-xhigh'],
+        writer_family: 'google',
+      },
+      { seat: 'gatekeeper', reviewer_family: 'openai', delta_from: 'd'.repeat(40) },
+      'codex',
+    );
+    expect(deltaPacket).toContain(`PR base: release/v1.x (${BASE_SHA}).`);
+    expect(deltaPacket).not.toContain('instead of assuming main');
+    expect(deltaPacket).toContain('Grade only the lines that the PR changes; a defect that release/v1.x already has is a P3.');
   });
 });

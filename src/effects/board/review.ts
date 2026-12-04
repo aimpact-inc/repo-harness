@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { architecturePort, isArchitectureUnavailable, type CodegraphPort } from '../../core/architecture/contracts';
 import type { BoardPullRequestV1, BoardSeatTerminalReadV1 } from '../../core/board/board';
@@ -465,37 +465,11 @@ export function ensureWorktreeReviewInputFile(worktreePath: string, pr: number, 
   assertSafeWorktreeDirectory(realRoot, dotHarnessDir, '.repo-harness');
   const realInputDir = assertSafeWorktreeDirectory(realRoot, reviewInputDir, '.repo-harness/review-input');
   const filePath = join(realInputDir, `${pr}-${round}.md`);
-  try {
-    writeFileSync(filePath, content, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
-    return filePath;
-  } catch (error) {
-    const code = isRecord(error) ? error.code : undefined;
-    if (code !== 'EEXIST') throw error;
-  }
-  const fileStat = lstatSync(filePath, { throwIfNoEntry: false });
-  if (fileStat === undefined || fileStat.isSymbolicLink() || !fileStat.isFile()) {
-    throw new BoardCollectError(`unsafe review-input file: ${filePath} must not be a symlink or directory`);
-  }
-  if (!isPathInside(realInputDir, realpathSync.native(filePath))) {
-    throw new BoardCollectError(`unsafe review-input path: ${filePath} resolves outside the worktree`);
-  }
   const nofollow = constants.O_NOFOLLOW ?? 0;
-  const readFd = openSync(filePath, constants.O_RDONLY | nofollow);
-  let existing: string;
-  try {
-    if (!fstatSync(readFd).isFile()) {
-      throw new BoardCollectError(`unsafe review-input file: ${filePath} must be a regular file`);
-    }
-    existing = readFileSync(readFd, 'utf8');
-  } finally {
-    closeSync(readFd);
-  }
-  if (!isHarnessOwnedReviewInput(existing, pr, round)) {
-    throw new BoardCollectError(`refusing to overwrite non-harness or locally modified review-input file: ${relativePath}`);
-  }
   const tmpPath = join(realInputDir, `.${pr}-${round}.${process.pid}.${randomUUID()}.tmp`);
-  let renamed = false;
+  let tmpExists = false;
   const tmpFd = openSync(tmpPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | nofollow, 0o600);
+  tmpExists = true;
   try {
     try {
       if (!fstatSync(tmpFd).isFile()) {
@@ -505,10 +479,38 @@ export function ensureWorktreeReviewInputFile(worktreePath: string, pr: number, 
     } finally {
       closeSync(tmpFd);
     }
+    try {
+      linkSync(tmpPath, filePath);
+      return filePath;
+    } catch (error) {
+      const code = isRecord(error) ? error.code : undefined;
+      if (code !== 'EEXIST') throw error;
+    }
+    const fileStat = lstatSync(filePath, { throwIfNoEntry: false });
+    if (fileStat === undefined || fileStat.isSymbolicLink() || !fileStat.isFile()) {
+      throw new BoardCollectError(`unsafe review-input file: ${filePath} must not be a symlink or directory`);
+    }
+    if (!isPathInside(realInputDir, realpathSync.native(filePath))) {
+      throw new BoardCollectError(`unsafe review-input path: ${filePath} resolves outside the worktree`);
+    }
+    const readFd = openSync(filePath, constants.O_RDONLY | nofollow);
+    let existing: string;
+    try {
+      if (!fstatSync(readFd).isFile()) {
+        throw new BoardCollectError(`unsafe review-input file: ${filePath} must be a regular file`);
+      }
+      existing = readFileSync(readFd, 'utf8');
+    } finally {
+      closeSync(readFd);
+    }
+    if (!isHarnessOwnedReviewInput(existing, pr, round)) {
+      throw new BoardCollectError(`refusing to overwrite non-harness or locally modified review-input file: ${relativePath}`);
+    }
     renameSync(tmpPath, filePath);
-    renamed = true;
+    tmpExists = false;
+    return filePath;
   } finally {
-    if (!renamed) {
+    if (tmpExists) {
       try {
         unlinkSync(tmpPath);
       } catch {
@@ -516,7 +518,6 @@ export function ensureWorktreeReviewInputFile(worktreePath: string, pr: number, 
       }
     }
   }
-  return filePath;
 }
 
 function assertSafeWorktreeCodeGraphTarget(realRoot: string, env: NodeJS.ProcessEnv = process.env): void {
@@ -602,6 +603,8 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
       ? ports.syncCodeGraph(worktree.path)
       : syncWorktreeCodeGraph(worktree.path);
     const prBoard = ports.pullRequests?.get(decision.pr);
+    const baseRef = decision.base_ref ?? prBoard?.base_ref;
+    const baseSha = decision.base_sha ?? prBoard?.base_sha;
     const closedIssues = prBoard?.closes ?? ports.closingIssues?.get(decision.pr) ?? [];
     const issueReads: ReviewIssueReadV1[] = closedIssues.map(issue => (
       ports.readIssueBody ? ports.readIssueBody(issue) : { status: 'unavailable', issue, reason: 'issue reader unavailable' }
@@ -613,6 +616,8 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
       pr: decision.pr,
       round: decision.round,
       head_sha: decision.head_sha,
+      base_ref: baseRef,
+      base_sha: baseSha,
       is_draft: prBoard?.is_draft,
       closed_issues: closedIssues,
       issue_reads: issueReads,
@@ -629,6 +634,11 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
       refuse(decision.pr, errorMessage(error));
       continue;
     }
+    const decisionWithBase: StartDecision = {
+      ...decision,
+      ...(baseRef !== undefined ? { base_ref: baseRef } : {}),
+      ...(baseSha !== undefined ? { base_sha: baseSha } : {}),
+    };
     const launches: Array<{
       readonly start: ReviewSeatStartV1;
       readonly runtime: SeatConfigV1['runtime'];
@@ -641,10 +651,10 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
       const gatekeeper = context.gatekeeper;
       const gatekeeperConfig = gatekeeper.id === null ? null : gatekeeper.seat;
       const configured = start.seat === 'reviewer' ? context.reviewer : gatekeeperConfig;
-      const native = configured?.runtime === 'agy' ? agyBinding(reviewPacketHeader(decision, start), ports) : undefined;
+      const native = configured?.runtime === 'agy' ? agyBinding(reviewPacketHeader(decisionWithBase, start), ports) : undefined;
       const launchLabels = native === undefined ? labels : { ...labels, agyReview: native };
       const { runtime, argv, tab } = await ports.launch(start.seat, launchLabels, worktree.path, gatekeeper);
-      const packet = reviewPacket(decision, start, runtime, openThreads, codegraph);
+      const packet = reviewPacket(decisionWithBase, start, runtime, openThreads, codegraph);
       if (runtime === 'agy') {
         if (native === undefined) throw new BoardCollectError('The review launch returned agy for a seat planned on another runtime.');
         const { launchId, startup } = native;

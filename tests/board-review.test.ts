@@ -1,8 +1,8 @@
 import { expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { existsSync, linkSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { extractOpenReviewPublishThreads, parseReviewPacket, planReview, renderReviewInputDocument, reviewGateSkip, reviewInputRelativePath, reviewPacket, type ReviewDecisionV1, type ReviewOpenThreadsStateV1, type ReviewSeat } from '../src/core/board/review';
 import { ensureReviewInputExclude, ensureWorktreeReviewInputFile, executeReview, matchingWorkerTerminals, OPEN_REVIEW_THREADS_PAGE_CAP, readOpenReviewThreads, syncWorktreeCodeGraph, withReviewLock, type ReviewPorts } from '../src/effects/board/review';
 import { withoutRepositorySelectingGitEnv } from '../src/effects/git/runner';
@@ -626,7 +626,7 @@ test('Medium carry gates finding-path confinement (P0/P1 only) and routes confin
       reviewer: claudeReviewer,
     });
     expect(confinedStart).toEqual({
-      pr: 1, action: 'start', head_ref: 'feat/1', head_sha: SHA, tier: 'medium', round: 2, writer_models: [], writer_family: 'anthropic',
+      pr: 1, action: 'start', head_ref: 'feat/1', head_sha: SHA, base_ref: 'main', base_sha: SHA, tier: 'medium', round: 2, writer_models: [], writer_family: 'anthropic',
       seats: [{ seat: 'reviewer', reviewer_family: 'anthropic', delta_from: OLD }],
     });
     // Unconfined fix falls back to standard cross-family gatekeeper delta review.
@@ -637,7 +637,7 @@ test('Medium carry gates finding-path confinement (P0/P1 only) and routes confin
       reviewer: claudeReviewer,
     });
     expect(unconfinedStart).toEqual({
-      pr: 1, action: 'start', head_ref: 'feat/1', head_sha: SHA, tier: 'medium', round: 2, writer_models: [], writer_family: 'anthropic',
+      pr: 1, action: 'start', head_ref: 'feat/1', head_sha: SHA, base_ref: 'main', base_sha: SHA, tier: 'medium', round: 2, writer_models: [], writer_family: 'anthropic',
       seats: [{ seat: 'gatekeeper', reviewer_family: 'openai', delta_from: OLD }],
     });
   }
@@ -672,7 +672,7 @@ test('Medium carry gates finding-path confinement (P0/P1 only) and routes confin
     reviewer: deepseekReviewer,
   });
   expect(orientBConfined).toEqual({
-    pr: 1, action: 'start', head_ref: 'feat/1', head_sha: SHA, tier: 'medium', round: 2, writer_models: [], writer_family: 'openai',
+    pr: 1, action: 'start', head_ref: 'feat/1', head_sha: SHA, base_ref: 'main', base_sha: SHA, tier: 'medium', round: 2, writer_models: [], writer_family: 'openai',
     seats: [{ seat: 'gatekeeper', reviewer_family: 'openai', delta_from: OLD }],
   });
   const [orientBUnconfined] = planReview({
@@ -682,7 +682,7 @@ test('Medium carry gates finding-path confinement (P0/P1 only) and routes confin
     reviewer: deepseekReviewer,
   });
   expect(orientBUnconfined).toEqual({
-    pr: 1, action: 'start', head_ref: 'feat/1', head_sha: SHA, tier: 'medium', round: 2, writer_models: [], writer_family: 'openai',
+    pr: 1, action: 'start', head_ref: 'feat/1', head_sha: SHA, base_ref: 'main', base_sha: SHA, tier: 'medium', round: 2, writer_models: [], writer_family: 'openai',
     seats: [{ seat: 'reviewer', reviewer_family: 'deepseek', delta_from: OLD }],
   });
 });
@@ -764,7 +764,7 @@ test.each([
   expect(acceptance(fixRead, { status: 'pending', contexts: [] }, ['high'], 'high', false, ['src/a.ts']).status).toBe('not_accepted');
   const fixPr = pr(1, { head_sha: SHA, tier: 'high', writer_family: 'anthropic', gatekeeper_review: gatekeeperReview(fixRead, resolveCarriedPassesForRule(fixRead, 'high', ['src/a.ts'])), second_review: secondReview(fixRead, 'high', undefined, ['src/a.ts']), carried_fix_confined: true });
   expect(plan([fixPr], fixRead.comments, [], gkConfig, deepseekReviewer)).toEqual([
-    { pr: 1, action: 'start', head_ref: 'feat/1', head_sha: SHA, tier: 'high', round: 2, writer_models: [], writer_family: 'anthropic', seats: [{ seat: 'gatekeeper', reviewer_family: 'openai', delta_from: OLD }] },
+    { pr: 1, action: 'start', head_ref: 'feat/1', head_sha: SHA, base_ref: 'main', base_sha: SHA, tier: 'high', round: 2, writer_models: [], writer_family: 'anthropic', seats: [{ seat: 'gatekeeper', reviewer_family: 'openai', delta_from: OLD }] },
   ]);
   const unconfinedFixPr = pr(1, { head_sha: SHA, tier: 'high', writer_family: 'anthropic', gatekeeper_review: 'none', second_review: 'pending', carried_fix_confined: false });
   expect(seatsOf(plan([unconfinedFixPr], fixRead.comments, [], gkConfig, deepseekReviewer)[0])).toEqual(['gatekeeper', 'reviewer']);
@@ -1501,7 +1501,8 @@ test('executeReview writes offline review-input packet into real linked worktree
     rmSync(negBeforeExcludeCase.base, { recursive: true, force: true });
   }
 
-  // Case D (PRRT_kwDORrcbFc6_bZtS / F2): preserve raw non-UTF-8 bytes in `.git/info/exclude` and preserve hard-linked backups on refresh.
+  // Case D (PRRT_kwDORrcbFc6_bZtS / F2 & PRRT_kwDORrcbFc6_d2mV / F4): preserve raw non-UTF-8 bytes in `.git/info/exclude`,
+  // stage initial file exclusively (`0o600`, `nlink === 1`), preserve hard-linked backups on refresh, and leave zero `.tmp` leftovers.
   const f2Case = makePrimaryAndLinked(false);
   try {
     const excludeFile = gitIn(f2Case.primary, 'rev-parse', '--path-format=absolute', '--git-path', 'info/exclude').trim();
@@ -1523,6 +1524,12 @@ test('executeReview writes offline review-input packet into real linked worktree
       required_check: { status: 'success', completed_at: '', contexts: [] },
     });
     const packetPath = ensureWorktreeReviewInputFile(f2Case.worktree, 83, 1, packet1);
+    const reviewInputDir = dirname(packetPath);
+    const initialStat = lstatSync(packetPath);
+    expect(initialStat.mode & 0o777).toBe(0o600);
+    expect(initialStat.nlink).toBe(1);
+    expect(readdirSync(reviewInputDir)).toEqual(['83-1.md']);
+
     const hardLinkBackup = join(f2Case.base, 'backup-83-1.md');
     linkSync(packetPath, hardLinkBackup);
     const backupInoBefore = lstatSync(hardLinkBackup).ino;
@@ -1540,8 +1547,56 @@ test('executeReview writes offline review-input packet into real linked worktree
     expect(readFileSync(packetPath, 'utf8')).toBe(packet2);
     expect(lstatSync(hardLinkBackup).ino).toBe(backupInoBefore);
     expect(lstatSync(packetPath).ino).not.toBe(backupInoBefore);
+    expect(readdirSync(reviewInputDir).filter(name => name.endsWith('.tmp'))).toEqual([]);
+
+    const nonHarnessFile = join(reviewInputDir, '85-1.md');
+    writeFileSync(nonHarnessFile, 'user-owned file\n', 'utf8');
+    expect(() => ensureWorktreeReviewInputFile(f2Case.worktree, 85, 1, 'overwrite')).toThrow('non-harness or locally modified');
+    expect(readFileSync(nonHarnessFile, 'utf8')).toBe('user-owned file\n');
+    expect(readdirSync(reviewInputDir).filter(name => name.endsWith('.tmp'))).toEqual([]);
+
+    const symlinkTarget = join(f2Case.base, 'outside-target.md');
+    writeFileSync(symlinkTarget, 'outside-target\n', 'utf8');
+    const symlinkInput = join(reviewInputDir, '84-1.md');
+    symlinkSync(symlinkTarget, symlinkInput);
+    expect(() => ensureWorktreeReviewInputFile(f2Case.worktree, 84, 1, 'overwrite')).toThrow('must not be a symlink');
+    expect(readFileSync(symlinkTarget, 'utf8')).toBe('outside-target\n');
+    expect(readdirSync(reviewInputDir).filter(name => name.endsWith('.tmp'))).toEqual([]);
   } finally {
     rmSync(f2Case.base, { recursive: true, force: true });
+  }
+
+  // Case E (PRRT_kwDORrcbFc6_d2mK / F1): non-main base_ref and base_sha propagate through planReview, executeReview, reviewInput, and reviewPacket.
+  const baseBranchCase = makePrimaryAndLinked(true);
+  try {
+    const BASE_SHA = 'f'.repeat(40);
+    const nonMainPr = pr(88, {
+      base_ref: 'release/v1.x',
+      base_sha: BASE_SHA,
+      closes: [880],
+      required_check: { status: 'success', completed_at: '2026-12-03T12:00:00Z', contexts: [{ name: 'Required / CI', status: 'success' }] },
+    });
+    const plannedNonMain = plan([nonMainPr]);
+    expect(plannedNonMain[0]).toMatchObject({ action: 'start', pr: 88, base_ref: 'release/v1.x', base_sha: BASE_SHA });
+    const basePorts = ports({
+      worktree: () => ({ path: baseBranchCase.worktree }),
+      writeReviewInputFile: undefined,
+      pullRequests: new Map([[88, nonMainPr]]),
+      readIssueBody: () => ({ status: 'observed', issue: 880, title: 'Release fix', body: '## Goal\nTarget release/v1.x.' }),
+      readPullRequestBody: () => ({ status: 'observed', text: 'Closes #880' }),
+    });
+    const baseRes = await executeReview(plannedNonMain, context, basePorts);
+    expect(baseRes.started).toHaveLength(1);
+    const written88 = readFileSync(join(baseBranchCase.worktree, reviewInputRelativePath(88, 1)), 'utf8');
+    expect(written88).toContain(`Subject SHA: ${SHA}`);
+    expect(written88).toContain('Base ref: release/v1.x');
+    expect(written88).toContain(`Base SHA: ${BASE_SHA}`);
+    expect(written88).toContain(`Full PR diff base: release/v1.x (${BASE_SHA}) — use \`git diff ${BASE_SHA}...${SHA}\` for the full PR diff.`);
+    const launched88 = (basePorts.tabs[0]!.argv as string[]).at(-1)!;
+    expect(launched88).toContain(`PR base for the full diff: release/v1.x (${BASE_SHA}). Compare ${BASE_SHA}...${SHA} instead of assuming main.`);
+    expect(launched88).toContain('Grade only the lines that the PR changes; a defect that release/v1.x already has is a P3.');
+  } finally {
+    rmSync(baseBranchCase.base, { recursive: true, force: true });
   }
 });
 
@@ -1640,7 +1695,7 @@ test('round-3 focused fix check, multi-hop R1->R2->R3 carry, rule === dual confi
     reviewer: claudeReviewer,
   });
   expect(directStart).toEqual({
-    pr: 1, action: 'start', head_ref: 'feat/1', head_sha: SHA3, tier: 'high', round: 3,
+    pr: 1, action: 'start', head_ref: 'feat/1', head_sha: SHA3, base_ref: 'main', base_sha: SHA, tier: 'high', round: 3,
     writer_models: [], writer_family: 'anthropic',
     seats: [{ seat: 'reviewer', reviewer_family: 'anthropic', delta_from: SHA2 }],
   });

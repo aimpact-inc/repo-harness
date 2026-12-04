@@ -80,6 +80,7 @@ export interface ReviewSeatStartV1 {
 export type ReviewDecisionV1 =
   | {
     readonly pr: number; readonly action: 'start'; readonly head_ref: string; readonly head_sha: string;
+    readonly base_ref?: string; readonly base_sha?: string;
     readonly tier: 'medium' | 'high'; readonly round: number; readonly seats: readonly ReviewSeatStartV1[];
     readonly writer_models: readonly string[]; readonly writer_family: string | null;
   }
@@ -321,6 +322,8 @@ export interface ReviewInputDocumentV1 {
   readonly pr: number;
   readonly round: number;
   readonly head_sha: string;
+  readonly base_ref?: string;
+  readonly base_sha?: string;
   readonly is_draft?: boolean;
   readonly closed_issues: readonly number[];
   readonly issue_reads: readonly ReviewIssueReadV1[];
@@ -364,11 +367,24 @@ function headingPlainText(node: Nodes): string {
   return '';
 }
 
+const ISSUE_REVIEW_SECTION_ALIASES: Readonly<Record<(typeof ISSUE_REVIEW_SECTIONS)[number], readonly string[]>> = {
+  Goal: ['goal', '目标'],
+  Do: ['do', '要做的'],
+  Acceptance: ['acceptance', '验收'],
+  'Out of scope': ['out of scope', '不做'],
+};
+
 function matchIssueReviewSection(title: string): (typeof ISSUE_REVIEW_SECTIONS)[number] | null {
-  const lower = title.trim().toLowerCase();
+  const parts = title
+    .split('/')
+    .map(part => part.trim().toLowerCase())
+    .filter(part => part.length > 0);
+  if (parts.length === 0) return null;
+  const last = parts[parts.length - 1]!;
+  const first = parts.length === 2 ? parts[0]! : null;
   return ISSUE_REVIEW_SECTIONS.find(section => {
-    const target = section.toLowerCase();
-    return lower === target || lower.endsWith(`/ ${target}`);
+    const aliases = ISSUE_REVIEW_SECTION_ALIASES[section];
+    return aliases.includes(last) || (first !== null && aliases.includes(first));
   }) ?? null;
 }
 
@@ -437,10 +453,15 @@ function boundIssueSectionBlockNesting(normalized: string): string {
       inList = false;
     } else if (inList && indentCols >= 2) {
       let pos = contentStart;
+      let keptQuote = false;
       while (pos < lineEnd) {
         const marker = matchContainerMarker(normalized, pos, lineEnd);
         if (marker === null) break;
-        maskIndices.push(marker.punctIdx);
+        if (!marker.isList && !keptQuote) {
+          keptQuote = true;
+        } else {
+          maskIndices.push(marker.punctIdx);
+        }
         pos = marker.nextPos;
       }
     } else if (indentCols < MAX_ISSUE_SECTION_INDENT_COLS) {
@@ -1733,6 +1754,11 @@ export function renderReviewInputDocument(input: ReviewInputDocumentV1): string 
     `# Review Input: PR #${input.pr} (Round ${input.round})`,
     '',
     `Subject SHA: ${input.head_sha}`,
+    ...(input.base_ref === undefined ? [] : [`Base ref: ${input.base_ref}`]),
+    ...(input.base_sha === undefined ? [] : [
+      `Base SHA: ${input.base_sha}`,
+      `Full PR diff base: ${input.base_ref ? `${input.base_ref} (${input.base_sha})` : input.base_sha} — use \`git diff ${input.base_sha}...${input.head_sha}\` for the full PR diff.`,
+    ]),
     ...(input.codegraph?.status === 'unavailable' ? ['codegraph: unavailable'] : []),
     '',
     '## 1. Closed Issues',
@@ -1800,13 +1826,22 @@ export function reviewPacket(
 ): string {
   const receipt = receiptSkeleton({ round: decision.round, subject_sha: decision.head_sha, risk_tier: decision.tier, harness });
   const inputPath = reviewInputRelativePath(decision.pr, decision.round);
+  const baseLabel = decision.base_ref !== undefined || decision.base_sha !== undefined
+    ? (decision.base_ref && decision.base_sha ? `${decision.base_ref} (${decision.base_sha})` : (decision.base_sha ?? decision.base_ref!))
+    : null;
+  const baseLine = baseLabel === null
+    ? null
+    : start.delta_from === null
+      ? `PR base for the full diff: ${baseLabel}.${decision.base_sha ? ` Compare ${decision.base_sha}...${decision.head_sha} instead of assuming main.` : ''}`
+      : `PR base: ${baseLabel}.`;
   return [
     reviewPacketHeader(decision, start),
     `The worktree is at that head. ${reviewScope(decision.tier, start.seat, start.delta_from)}`,
+    ...(baseLine === null ? [] : [baseLine]),
     `Read ${inputPath} first (online fallback: gh pr view ${decision.pr} --comments). You are read-only.`,
     `Writer models from the head branch claims: ${JSON.stringify(decision.writer_models)}. Writer model family: ${decision.writer_family ?? 'unknown'}.`,
     `Planned reviewer model family: ${start.reviewer_family ?? 'unknown'}. Set model_relation using the writer family above and the family of the model you actually used. When you ran as planned, use the planned reviewer family. Use same-family when both families are known and equal, different-family when both are known and differ, and unknown when either family is unknown.`,
-    'Grade only the lines that the PR changes; a defect that main already has is a P3.',
+    `Grade only the lines that the PR changes; a defect that ${decision.base_ref ?? 'main'} already has is a P3.`,
     REVIEW_SEVERITY_BAR,
     'In each P0 or P1 finding, "trigger" holds that command or input, or those steps in order, and "fix" names the smallest change that removes the trigger. Do not ask for a guard that the trigger does not need.',
     'Write at most five P3 notes, one line each.',
@@ -1973,7 +2008,8 @@ export function planReview(input: ReviewInputV1): readonly ReviewDecisionV1[] {
       if (gap !== null) return skip('review_family_unavailable', gap);
     }
     return {
-      pr: pr.number, action: 'start', head_ref: pr.head_ref, head_sha: pr.head_sha, tier, round, seats,
+      pr: pr.number, action: 'start', head_ref: pr.head_ref, head_sha: pr.head_sha,
+      base_ref: pr.base_ref, base_sha: pr.base_sha, tier, round, seats,
       writer_models: pr.writer_models, writer_family: pr.writer_family,
     };
   });
