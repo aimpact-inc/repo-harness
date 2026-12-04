@@ -21,6 +21,11 @@ import type { PullRequestReadinessV2 } from '../src/core/publication/merge-readi
 import { collectPullRequestMergeReadiness } from '../src/effects/publication/merge-readiness';
 import { collectBoard, collectBoardThrough, GH_MAX_BUFFER_BYTES, readGhJson, readParent, readLocalRepositoryId, readLocalRepositoryIdAsync, seatScreenHash, seatTerminalsWithBranches, type BoardCollectInput } from '../src/effects/board/collect';
 import { createKeyedSources, KEYED_SOURCE_MAX_AGE_MS } from '../src/effects/board/keyed-sources';
+import { Command } from 'commander';
+import { buildBoardCommand } from '../src/cli/commands/board';
+import { collectCommandManifest } from '../src/cli/commands/commands';
+import { buildProgram } from '../src/cli/index';
+import * as boardMergeModule from '../src/effects/board/merge';
 import { runBoardMerge } from '../src/effects/board/merge';
 import { autopilotParkRequirement, autopilotParkRequirements, boardMergeDecisions, classifyOwnerQuestionDefaultAction, expiredOwnerQuestionDefaults, isAutopilotParkReleased, mergeHoldNeedsFullThread, nextOwnerQuestionDefaultDueMs, prMergeNotes, readMergeHold, renderMergeHoldComment, renderMergeHoldReleaseComment } from '../src/core/board/merge';
 import { createOwnerQuestionDefaultRunner, executeExpiredOwnerQuestionDefaults, gitHubOwnerQuestionDefaultPorts } from '../src/effects/board/owner-question-defaults';
@@ -1085,6 +1090,189 @@ test('board merge: an accepted, green, ready PR first in plan order is eligible,
   const dry = runBoardMerge({ ...replayInput(mergeReplay()), pr: 1491, dry_run: true, merge });
   const refused = runBoardMerge({ ...replayInput(mergeReplay()), pr: 1494, dry_run: false, merge });
   expect([dry.target, dry.exit_code, refused.target, refused.exit_code, calls.length]).toEqual([1491, 0, null, 4, 1]);
+});
+
+function threeDisjointMergeReplay(): Replay {
+  const readyPr = (pr: Json, prNumber: number, baseSha: string, file: string, claimAt: string, recordAt: string): void => {
+    pr.isDraft = false;
+    pr.baseRefName = 'main';
+    pr.baseRefOid = baseSha;
+    pr.files = { totalCount: 1, nodes: [{ path: file, changeType: 'MODIFIED', additions: 4, deletions: 1 }] };
+    pr.commits.nodes[0].commit.statusCheckRollup.contexts.nodes.push({
+      name: 'Required / CI', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: '2026-11-02T21:30:00Z',
+      detailsUrl: null, startedAt: null, checkSuite: { workflowRun: null },
+    });
+    const receipt: ReviewPublishReceipt = {
+      protocol: 3, kind: 'repo-harness-review-publish-receipt', confirmed_fixed: [], round: 1,
+      subject_sha: pr.headRefOid, risk_tier: 'medium', reviewer: { harness: 'codex', actual_model: null },
+      verdict: 'PASS', model_relation: 'different-family', summary: 'Reviewed.', findings: [],
+    };
+    pr.comments.nodes.push(comment(renderAcceptanceClaim(receipt), claimAt));
+    pr.comments.nodes.push(comment(renderAcceptanceRecord(receipt, `https://github.com/Ancienttwo/repo-harness/pull/${prNumber}#issuecomment-${Date.parse(claimAt)}`), recordAt));
+  };
+  return mergeReplay({
+    order: [1475, 1479, 1476],
+    parent: (data) => {
+      issueNode(data, 1479).labels.nodes.push({ name: 'tier:medium' });
+      issueNode(data, 1476).labels.nodes.push({ name: 'tier:medium' });
+    },
+    pulls: (data) => {
+      const initialBase = data.repository.pr1491.baseRefOid as string;
+      readyPr(data.repository.pr1494, 1494, initialBase, 'src/effects/terminal/notify-relay.ts', '2026-11-02T21:05:00Z', '2026-11-02T21:06:00Z');
+      readyPr(data.repository.pr1499, 1499, initialBase, 'src/effects/terminal/herdr.ts', '2026-11-02T21:07:00Z', '2026-11-02T21:08:00Z');
+    },
+  }, { ready: [1491, 1494, 1499] });
+}
+
+test('board merge --all: merges three eligible disjoint PRs in plan order after one board read and refreshes head/base pins before later merges', () => {
+  const baseInput = replayInput(threeDisjointMergeReplay());
+  const movedBases = ['1'.repeat(40), '2'.repeat(40)];
+  let liveBase: string | null = null;
+  let parentReads = 0;
+  let readinessReads = 0;
+  const postFirstMergeGhCalls: string[] = [];
+  let mergesStarted = 0;
+  const gh_runner: BoardCollectInput['gh_runner'] = (args) => {
+    const endpoint = args[3] ?? '';
+    if (endpoint === 'repos/Ancienttwo/repo-harness/issues/1474') parentReads += 1;
+    if (mergesStarted > 0) postFirstMergeGhCalls.push(endpoint);
+    const answer = baseInput.gh_runner!(args);
+    if (liveBase !== null && /^repos\/Ancienttwo\/repo-harness\/pulls\/\d+$/u.test(endpoint) && answer.status === 0) {
+      const payload = JSON.parse(answer.stdout) as Json;
+      payload.base.sha = liveBase;
+      return { status: 0, stdout: JSON.stringify(payload) };
+    }
+    return answer;
+  };
+  const calls: Json[] = [];
+  const merge = (input: Json) => {
+    mergesStarted += 1;
+    calls.push(input);
+    const nextBase = movedBases[calls.length - 1];
+    if (nextBase !== undefined) liveBase = nextBase;
+    return { exit_code: 0, document: { protocol: 1, kind: 'repo-harness-publication-merge', pr: input.pr_number, merge_commit_sha: nextBase ?? '3'.repeat(40) } } as never;
+  };
+  const result = runBoardMerge({
+    ...baseInput,
+    gh_runner,
+    readiness: (selection) => { readinessReads += 1; return baseInput.readiness!(selection); },
+    pr: null,
+    all: true,
+    dry_run: false,
+    merge,
+  });
+  expect([result.exit_code, result.target, result.refused, result.remaining]).toEqual([0, 1499, null, []]);
+  expect(result.merged?.map(entry => entry.pr)).toEqual([1491, 1494, 1499]);
+  expect([parentReads, readinessReads]).toEqual([1, 3]);
+  expect(postFirstMergeGhCalls).toEqual([
+    'repos/Ancienttwo/repo-harness/pulls/1494',
+    'repos/Ancienttwo/repo-harness/pulls/1499',
+  ]);
+  expect(calls.map(call => [call.pr_number, call.expected_base_sha])).toEqual([
+    [1491, 'ead86532de4232c24ac37c5dd8d3cf6eab1b5995'],
+    [1494, movedBases[0]],
+    [1499, movedBases[1]],
+  ]);
+  const dry = runBoardMerge({ ...replayInput(threeDisjointMergeReplay()), pr: null, all: true, dry_run: true, merge });
+  expect([dry.exit_code, dry.target, dry.remaining, calls.length]).toEqual([0, 1491, [1491, 1494, 1499], 3]);
+  expect(() => runBoardMerge({ ...replayInput(threeDisjointMergeReplay()), pr: 1491, all: true, dry_run: true })).toThrow('--all cannot be combined with --pr');
+});
+
+test('board merge --all: stops at the first executor refusal or moved head, leaves later PRs untried, and CLI output plus manifest cover --all', async () => {
+  const baseInput = replayInput(threeDisjointMergeReplay());
+  const movedBase = '4'.repeat(40);
+  let liveBase: string | null = null;
+  let mergesStarted = 0;
+  const postFirstMergeGhCalls: string[] = [];
+  const gh_runner: BoardCollectInput['gh_runner'] = (args) => {
+    const endpoint = args[3] ?? '';
+    if (mergesStarted > 0) postFirstMergeGhCalls.push(endpoint);
+    const answer = baseInput.gh_runner!(args);
+    if (liveBase !== null && /^repos\/Ancienttwo\/repo-harness\/pulls\/\d+$/u.test(endpoint) && answer.status === 0) {
+      const payload = JSON.parse(answer.stdout) as Json;
+      payload.base.sha = liveBase;
+      return { status: 0, stdout: JSON.stringify(payload) };
+    }
+    return answer;
+  };
+  const tried: number[] = [];
+  const result = runBoardMerge({
+    ...baseInput,
+    gh_runner,
+    pr: null,
+    all: true,
+    dry_run: false,
+    merge: (input: Json) => {
+      mergesStarted += 1;
+      tried.push(input.pr_number);
+      if (input.pr_number === 1491) {
+        liveBase = movedBase;
+        return { exit_code: 0, document: { protocol: 1, kind: 'repo-harness-publication-merge', pr: 1491, merge_commit_sha: movedBase } } as never;
+      }
+      return { exit_code: 4, document: { ok: false, exit_code: 4, error: 'merge_readiness_blocked', message: 'readiness blockers: mergeable_conflicting' } } as never;
+    },
+  });
+  expect(tried).toEqual([1491, 1494]);
+  expect(postFirstMergeGhCalls).toEqual(['repos/Ancienttwo/repo-harness/pulls/1494']);
+  expect([result.exit_code, result.target, result.merged?.map(entry => entry.pr), result.refused?.pr, result.remaining])
+    .toEqual([4, 1494, [1491], 1494, [1499]]);
+
+  // CLI output names merged, refused, and remaining PRs, and CLI manifest advertises --all.
+  const mergeFlags = collectCommandManifest(buildProgram()).find(entry => entry.path.join(' ') === 'board merge')?.options.map(option => option.flags) ?? [];
+  expect(mergeFlags).toContain('--all');
+  let stdout = '';
+  let stderr = '';
+  const mergeSpy = spyOn(boardMergeModule, 'runBoardMerge').mockReturnValue(result);
+  const outSpy = spyOn(process.stdout, 'write').mockImplementation((chunk) => { stdout += String(chunk); return true; });
+  const errSpy = spyOn(process.stderr, 'write').mockImplementation((chunk) => { stderr += String(chunk); return true; });
+  const prevExit = process.exitCode;
+  try {
+    const cli = new Command().name('rh');
+    cli.addCommand(buildBoardCommand(boardHostPorts(), attentionHostPorts(), advisorTimerHostPorts()));
+    process.exitCode = 0;
+    await cli.parseAsync(['board', '--parent', '1474', 'merge', '--all'], { from: 'user' });
+    expect(process.exitCode).toBe(4);
+    expect(stdout).toContain('PR #1494 refused:');
+    expect(stdout).toContain('merged: #1491; stopped at PR #1494; remaining: #1499');
+
+    process.exitCode = 0;
+    await cli.parseAsync(['board', '--parent', '1474', 'merge', '--all', '--pr', '1491'], { from: 'user' });
+    expect(process.exitCode).toBe(1);
+    expect(stderr).toContain('--all cannot be combined with --pr');
+  } finally {
+    mergeSpy.mockRestore();
+    outSpy.mockRestore();
+    errSpy.mockRestore();
+    process.exitCode = prevExit ?? 0;
+  }
+
+  // Head SHA changing after the board read refuses before calling the executor and leaves later PRs untried.
+  const headMovedInput = replayInput(threeDisjointMergeReplay());
+  let headMoved = false;
+  const headMovedTried: number[] = [];
+  const headMovedResult = runBoardMerge({
+    ...headMovedInput,
+    gh_runner: (args) => {
+      const answer = headMovedInput.gh_runner!(args);
+      if (headMoved && args[3] === 'repos/Ancienttwo/repo-harness/pulls/1494' && answer.status === 0) {
+        const payload = JSON.parse(answer.stdout) as Json;
+        payload.head.sha = 'f'.repeat(40);
+        return { status: 0, stdout: JSON.stringify(payload) };
+      }
+      return answer;
+    },
+    pr: null,
+    all: true,
+    dry_run: false,
+    merge: (input: Json) => {
+      headMovedTried.push(input.pr_number);
+      headMoved = true;
+      return { exit_code: 0, document: { protocol: 1, kind: 'repo-harness-publication-merge', pr: input.pr_number } } as never;
+    },
+  });
+  expect(headMovedTried).toEqual([1491]);
+  expect([headMovedResult.exit_code, headMovedResult.refused?.pr, headMovedResult.refused?.merge.error, headMovedResult.remaining])
+    .toEqual([4, 1494, 'pr_changed_after_readiness', [1499]]);
 });
 
 const AUTOPILOT_ON = { autopilot: { low_tier_skip: true } };
