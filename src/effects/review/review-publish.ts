@@ -328,45 +328,6 @@ function publishReceiptLocked(
     : findExistingClaim(comments, pr.slug, input.prNumber, receipt, claimBody, input.seat);
   const resolvedRecord = existingRecord
     ?? (existingClaim === null ? null : findExistingRecord(comments, pr.slug, input.prNumber, receipt, input.seat, existingClaim));
-  if (resolvedRecord !== null) {
-    let existingReviewUrl: string | null;
-    try {
-      const reviews = prReviews(run, pr.slug, input.prNumber);
-      existingReviewUrl = findExistingReview(reviews, pr.slug, input.prNumber, receipt, renderedReview.body, {
-        forExistingRecord: true,
-        recordReviewerIdentity: resolvedRecord.reviewerIdentity,
-      });
-    } catch (error) {
-      if (error instanceof ReviewPublishError) throw error;
-      throw new ReviewPublishError('review_publish_provider_unavailable', 'nothing was posted: ' + errorMessage(error), 1);
-    }
-    return Object.freeze({
-      ok: true as const,
-      pr: input.prNumber,
-      head_sha: pr.headSha,
-      round: receipt.round,
-      claim_url: resolvedRecord.claimUrl,
-      review_url: existingReviewUrl ?? '',
-      record_url: resolvedRecord.recordUrl,
-      threads: renderedReview.comments.length,
-      resolved_threads: Object.freeze([]),
-      already_resolved_threads: Object.freeze(receipt.confirmed_fixed.filter((id) => alreadyResolved.has(id))),
-    });
-  }
-  // Reconcile existing PR reviews whenever a claim already exists (e.g. retry after review succeeded or had an unknown POST outcome).
-  let existingReviewUrl: string | null = null;
-  if (existingClaim !== null) {
-    try {
-      const reviews = prReviews(run, pr.slug, input.prNumber);
-      existingReviewUrl = findExistingReview(reviews, pr.slug, input.prNumber, receipt, renderedReview.body, {
-        forExistingRecord: false,
-        posted: [existingClaim],
-      });
-    } catch (error) {
-      if (error instanceof ReviewPublishError) throw error;
-      throw new ReviewPublishError('review_publish_provider_unavailable', 'nothing was posted: ' + errorMessage(error), 1, [existingClaim]);
-    }
-  }
   const posted: string[] = [];
   const confirmHead = (stage: string, progress = ''): void => {
     let current: PullRequestHead;
@@ -381,46 +342,81 @@ function publishReceiptLocked(
     }
   };
   let claimUrl: string;
-  try {
-    claimUrl = existingClaim ?? postComment(run, pr.slug, input.prNumber, claimBody);
-  } catch (error) {
-    if (error instanceof GhMutationUnknownError) {
-      if (error.confirmedUrl !== undefined) posted.push(error.confirmedUrl);
-      throw unknownOutcome('the acceptance claim POST outcome is unknown; inspection is required before any retry: ' + errorMessage(error), posted, error);
-    }
-    throw new ReviewPublishError('review_publish_failed', 'acceptance claim was not posted: ' + errorMessage(error), 1, posted);
-  }
-  posted.push(claimUrl);
   let reviewUrl: string;
+  let recordUrl: string;
   let threads: number;
-  if (existingReviewUrl !== null) {
-    reviewUrl = existingReviewUrl;
-    threads = renderedReview.comments.length;
-  } else {
-    confirmHead('review');
+  if (resolvedRecord !== null) {
+    let existingReviewUrl: string | null;
     try {
-      ({ url: reviewUrl, threads } = postReview(run, pr.slug, input.prNumber, pr.headSha, renderedReview));
+      const reviews = prReviews(run, pr.slug, input.prNumber);
+      existingReviewUrl = findExistingReview(reviews, pr.slug, input.prNumber, receipt, renderedReview.body, {
+        forExistingRecord: true,
+        recordReviewerIdentity: resolvedRecord.reviewerIdentity,
+      });
+    } catch (error) {
+      if (error instanceof ReviewPublishError) throw error;
+      throw new ReviewPublishError('review_publish_provider_unavailable', 'nothing was posted: ' + errorMessage(error), 1);
+    }
+    claimUrl = resolvedRecord.claimUrl;
+    reviewUrl = existingReviewUrl ?? '';
+    recordUrl = resolvedRecord.recordUrl;
+    threads = renderedReview.comments.length;
+    posted.push(claimUrl);
+    if (reviewUrl !== '') posted.push(reviewUrl);
+    posted.push(recordUrl);
+  } else {
+    // Reconcile existing PR reviews whenever a claim already exists (e.g. retry after review succeeded or had an unknown POST outcome).
+    let existingReviewUrl: string | null = null;
+    if (existingClaim !== null) {
+      try {
+        const reviews = prReviews(run, pr.slug, input.prNumber);
+        existingReviewUrl = findExistingReview(reviews, pr.slug, input.prNumber, receipt, renderedReview.body, {
+          forExistingRecord: false,
+          posted: [existingClaim],
+        });
+      } catch (error) {
+        if (error instanceof ReviewPublishError) throw error;
+        throw new ReviewPublishError('review_publish_provider_unavailable', 'nothing was posted: ' + errorMessage(error), 1, [existingClaim]);
+      }
+    }
+    try {
+      claimUrl = existingClaim ?? postComment(run, pr.slug, input.prNumber, claimBody);
     } catch (error) {
       if (error instanceof GhMutationUnknownError) {
-        if (error.confirmedUrl !== undefined && !posted.includes(error.confirmedUrl)) posted.push(error.confirmedUrl);
-        throw unknownOutcome('the acceptance review POST outcome is unknown; inspection is required before any retry: ' + errorMessage(error), posted, error);
+        if (error.confirmedUrl !== undefined) posted.push(error.confirmedUrl);
+        throw unknownOutcome('the acceptance claim POST outcome is unknown; inspection is required before any retry: ' + errorMessage(error), posted, error);
       }
-      throw partial('acceptance review was not posted after the claim: ' + errorMessage(error), posted, error);
+      throw new ReviewPublishError('review_publish_failed', 'acceptance claim was not posted: ' + errorMessage(error), 1, posted);
     }
-  }
-  posted.push(reviewUrl);
-  confirmHead('record');
-  let recordUrl: string;
-  try {
-    recordUrl = postComment(run, pr.slug, input.prNumber, renderAcceptanceRecord(receipt, claimUrl, input.ownerRecord, input.seat));
-  } catch (error) {
-    if (error instanceof GhMutationUnknownError) {
-      if (error.confirmedUrl !== undefined) posted.push(error.confirmedUrl);
-      throw unknownOutcome('the acceptance record POST outcome is unknown; inspection is required before any retry: ' + errorMessage(error), posted, error);
+    posted.push(claimUrl);
+    if (existingReviewUrl !== null) {
+      reviewUrl = existingReviewUrl;
+      threads = renderedReview.comments.length;
+    } else {
+      confirmHead('review');
+      try {
+        ({ url: reviewUrl, threads } = postReview(run, pr.slug, input.prNumber, pr.headSha, renderedReview));
+      } catch (error) {
+        if (error instanceof GhMutationUnknownError) {
+          if (error.confirmedUrl !== undefined && !posted.includes(error.confirmedUrl)) posted.push(error.confirmedUrl);
+          throw unknownOutcome('the acceptance review POST outcome is unknown; inspection is required before any retry: ' + errorMessage(error), posted, error);
+        }
+        throw partial('acceptance review was not posted after the claim: ' + errorMessage(error), posted, error);
+      }
     }
-    throw partial('acceptance record was not posted after the review: ' + errorMessage(error), posted, error);
+    posted.push(reviewUrl);
+    confirmHead('record');
+    try {
+      recordUrl = postComment(run, pr.slug, input.prNumber, renderAcceptanceRecord(receipt, claimUrl, input.ownerRecord, input.seat));
+    } catch (error) {
+      if (error instanceof GhMutationUnknownError) {
+        if (error.confirmedUrl !== undefined) posted.push(error.confirmedUrl);
+        throw unknownOutcome('the acceptance record POST outcome is unknown; inspection is required before any retry: ' + errorMessage(error), posted, error);
+      }
+      throw partial('acceptance record was not posted after the review: ' + errorMessage(error), posted, error);
+    }
+    posted.push(recordUrl);
   }
-  posted.push(recordUrl);
   const reply = renderConfirmedReply(receipt, recordUrl);
   const pending = receipt.confirmed_fixed.filter((id) => !alreadyResolved.has(id));
   const resolved: string[] = [];

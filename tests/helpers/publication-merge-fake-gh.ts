@@ -140,7 +140,7 @@ function graphqlQuery(args: readonly string[]): string {
 }
 
 export interface FakeGhStateEntry {
-  readonly kind: 'comment' | 'review';
+  readonly kind: 'comment' | 'review' | 'resolved_thread';
   readonly value: Record<string, unknown>;
 }
 
@@ -227,10 +227,17 @@ export function fakeGhResponse(
       return { status: 1, stdout: '', stderr: failThread.outcome === 'rejected' ? 'gh: thread write refused (HTTP 422)' : 'gh: EOF' };
     }
     if (query.includes('addPullRequestReviewThreadReply')) return ok({ data: { addPullRequestReviewThreadReply: { comment: { url: `https://github.com/${REPOSITORY}/pull/${PR}#discussion_r1` } } } });
-    if (query.includes('resolveReviewThread')) return ok({ data: { resolveReviewThread: { thread: { isResolved: true } } } });
+    if (query.includes('resolveReviewThread')) {
+      const id = graphqlVariable(args, 'id');
+      if (scenario.stateful && id !== undefined) appendStatefulEntry(statePath, { kind: 'resolved_thread', value: { id } });
+      return ok({ data: { resolveReviewThread: { thread: { isResolved: true } } } });
+    }
     if (query.includes('PullRequestReviewThread')) {
-      const thread = scenario.threadNodes?.[graphqlVariable(args, 'id') ?? ''];
-      return ok({ data: { node: thread === undefined ? null : { __typename: 'PullRequestReviewThread', isResolved: thread.isResolved ?? false,
+      const threadId = graphqlVariable(args, 'id') ?? '';
+      const thread = scenario.threadNodes?.[threadId];
+      const resolvedInState = scenario.stateful === true
+        && readStatefulEntries(statePath).some((entry) => entry.kind === 'resolved_thread' && entry.value.id === threadId);
+      return ok({ data: { node: thread === undefined ? null : { __typename: 'PullRequestReviewThread', isResolved: (thread.isResolved ?? false) || resolvedInState,
         pullRequest: { number: thread.pr ?? PR, repository: { nameWithOwner: REPOSITORY } },
         comments: { nodes: [{ pullRequestReview: { authorAssociation: thread.association ?? 'MEMBER', body: thread.reviewBody } }] } } } });
     }

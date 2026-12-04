@@ -1171,6 +1171,48 @@ test('retry after review succeeds and record fails posts only the missing record
   expect(postCounts(fixture)).toEqual({ claims: 1, reviews: 1, records: 2 });
 });
 
+test('retry after thread reply fails reuses the existing record and resolves pending confirmed_fixed threads', async () => {
+  const threadNodes = { PRRT_one: { reviewBody: earlierReview(1) }, PRRT_two: { reviewBody: earlierReview(1) } };
+  const fixture = publishFixture(publishScenario({
+    stateful: true, threadNodes, failThread: { stage: 'reply', id: 'PRRT_two', outcome: 'rejected' },
+  }));
+  const first = await runPublish(fixture, 'gatekeeper', confirmReceipt(['PRRT_one', 'PRRT_two']));
+  expect(first.status).toBe(5);
+  const firstOut = JSON.parse(first.stdout);
+  expect(firstOut).toMatchObject({ ok: false, error: 'review_publish_partial', exit_code: 5 });
+  expect(firstOut.posted).toHaveLength(3);
+  expect(postCounts(fixture)).toEqual({ claims: 1, reviews: 1, records: 1 });
+  const mutationsBeforeRetry = threadMutations(fixture).length;
+
+  fixture.gh.setScenario(publishScenario({ stateful: true, threadNodes }));
+  const retry = await runPublish(fixture, 'gatekeeper', confirmReceipt(['PRRT_one', 'PRRT_two']));
+  expect(retry.status, retry.stderr).toBe(0);
+  const retryOut = JSON.parse(retry.stdout);
+  expect(retryOut).toMatchObject({
+    ok: true,
+    claim_url: firstOut.posted[0],
+    review_url: firstOut.posted[1],
+    record_url: firstOut.posted[2],
+    resolved_threads: ['PRRT_two'],
+    already_resolved_threads: ['PRRT_one'],
+  });
+  expect(postCounts(fixture)).toEqual({ claims: 1, reviews: 1, records: 1 });
+  expect(threadMutations(fixture).slice(mutationsBeforeRetry)).toEqual([
+    ['addPullRequestReviewThreadReply', expect.stringContaining('Why: ' + firstOut.posted[2])],
+    ['resolveReviewThread', undefined],
+  ]);
+
+  const mutationsAfterRetry = threadMutations(fixture).length;
+  const third = await runPublish(fixture, 'gatekeeper', confirmReceipt(['PRRT_one', 'PRRT_two']));
+  expect(third.status, third.stderr).toBe(0);
+  expect(JSON.parse(third.stdout)).toMatchObject({
+    ok: true, claim_url: firstOut.posted[0], review_url: firstOut.posted[1], record_url: firstOut.posted[2],
+    resolved_threads: [], already_resolved_threads: ['PRRT_one', 'PRRT_two'],
+  });
+  expect(postCounts(fixture)).toEqual({ claims: 1, reviews: 1, records: 1 });
+  expect(threadMutations(fixture).length).toBe(mutationsAfterRetry);
+});
+
 test('retry after an unknown review POST reconciles GitHub before posting', async () => {
   // Landed before transport drop: retry skips review POST and posts only the record.
   const landed = publishFixture(publishScenario({ stateful: true, unknownPost: 'review', unknownPostMode: 'transport', unknownPostPersisted: true }));
