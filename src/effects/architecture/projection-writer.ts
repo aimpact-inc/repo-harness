@@ -330,6 +330,14 @@ function readLocalConfigAll(repoDir: string, key: string): string[] {
   return res.status === 0 ? splitNonEmptyLines(res.stdout) : [];
 }
 
+function tryReadEffectiveSingleConfig(repoDir: string, key: string): string | null {
+  const res = gitSpawnSync(['-C', repoDir, 'config', '--includes', '--get', key], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  return res.status === 0 ? res.stdout.replace(/\r?\n$/, '') : null;
+}
+
 function tryReadLocalSingleConfig(repoDir: string, key: string): string | null {
   const res = gitSpawnSync(['-C', repoDir, 'config', '--local', '--get', key], {
     encoding: 'utf8',
@@ -338,25 +346,190 @@ function tryReadLocalSingleConfig(repoDir: string, key: string): string | null {
   return res.status === 0 ? res.stdout.replace(/\r?\n$/, '') : null;
 }
 
+function runWriterGitConfigOrThrow(writerRepoDir: string, args: readonly string[], operation: string): void {
+  const res = gitSpawnSync(['-C', writerRepoDir, ...args], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (res.error) {
+    const code = (res.error as NodeJS.ErrnoException).code;
+    throw new Error(`projection writer git ${operation} failed (${code ?? 'spawn error'})`);
+  }
+  if (res.status !== 0) {
+    throw new Error(`projection writer git ${operation} failed (exit ${res.status ?? 'signal'})`);
+  }
+}
+
+function tryRealpath(target: string): string | null {
+  try {
+    return realpathSync(target);
+  } catch {
+    return null;
+  }
+}
+
+const SYNCED_CREDENTIAL_VARS = new Set(['helper', 'usehttppath', 'username']);
+
+interface CredentialConfigEntry {
+  readonly key: string;
+  readonly value: string;
+}
+
+function parseNullConfigEntry(record: string): CredentialConfigEntry | null {
+  const nl = record.indexOf('\n');
+  if (nl <= 0) return null;
+  return { key: record.slice(0, nl), value: record.slice(nl + 1) };
+}
+
+function readEffectiveCredentialConfigMap(repoDir: string): ReadonlyMap<string, readonly string[]> {
+  const res = gitSpawnSync(['-C', repoDir, 'config', '--includes', '--null', '--get-regexp', '^credential\\.'], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (res.status !== 0 && res.status !== 1) {
+    throw new Error(`projection writer git config --get-regexp credential failed (exit ${res.status ?? 'signal'})`);
+  }
+  const map = new Map<string, string[]>();
+  if (res.status === 1 || !res.stdout) return map;
+  const records = res.stdout.split('\0');
+  for (const record of records.slice(0, -1)) {
+    const entry = parseNullConfigEntry(record);
+    if (entry === null) continue;
+    const list = map.get(entry.key) ?? [];
+    list.push(entry.value);
+    map.set(entry.key, list);
+  }
+  return map;
+}
+
+function readWriterCredentialConfigScopes(writerRepoDir: string): {
+  readonly local: ReadonlyMap<string, readonly string[]>;
+  readonly nonLocalEffective: ReadonlyMap<string, readonly string[]>;
+} {
+  const res = gitSpawnSync(
+    ['-C', writerRepoDir, 'config', '--show-origin', '--includes', '--null', '--get-regexp', '^credential\\.'],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+  const local = new Map<string, string[]>();
+  const nonLocalEffective = new Map<string, string[]>();
+  if (res.status !== 0 && res.status !== 1) {
+    throw new Error(`projection writer git config --show-origin credential failed (exit ${res.status ?? 'signal'})`);
+  }
+  if (res.status === 1 || !res.stdout) {
+    return { local, nonLocalEffective };
+  }
+  const writerGitConfigReal = tryRealpath(join(writerRepoDir, '.git', 'config'));
+  const tokens = res.stdout.split('\0');
+  for (let i = 0; i + 1 < tokens.length; i += 2) {
+    const origin = tokens[i]!;
+    const entry = parseNullConfigEntry(tokens[i + 1]!);
+    if (entry === null) continue;
+    const originReal = origin.startsWith('file:') ? tryRealpath(resolve(writerRepoDir, origin.slice(5))) : null;
+    const target = originReal !== null && writerGitConfigReal !== null && originReal === writerGitConfigReal
+      ? local
+      : nonLocalEffective;
+    const list = target.get(entry.key) ?? [];
+    list.push(entry.value);
+    target.set(entry.key, list);
+  }
+  return { local, nonLocalEffective };
+}
+
+function stripHttpUrlCredentials(rawUrl: string): URL | null {
+  if (!/^https?:\/\//i.test(rawUrl)) return null;
+  try {
+    const parsed = new URL(rawUrl);
+    parsed.username = '';
+    parsed.password = '';
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function credentialPatternMatchesUrl(pattern: string, pubUrl: URL): boolean {
+  let patUrl: URL;
+  try {
+    patUrl = new URL(pattern.includes('://') ? pattern : `https://${pattern}`);
+  } catch {
+    return false;
+  }
+  if (pattern.includes('://') && patUrl.protocol.toLowerCase() !== pubUrl.protocol.toLowerCase()) {
+    return false;
+  }
+  if (patUrl.port !== '' && patUrl.port !== pubUrl.port) {
+    return false;
+  }
+  const patHost = patUrl.hostname.toLowerCase();
+  const pubHost = pubUrl.hostname.toLowerCase();
+  if (patHost.startsWith('*.')) {
+    const suffix = patHost.slice(2);
+    if (!suffix || (pubHost !== suffix && !pubHost.endsWith(`.${suffix}`))) return false;
+  } else if (patHost !== pubHost) {
+    return false;
+  }
+  const patPath = patUrl.pathname.replace(/\/+$/, '');
+  if (patPath === '') return true;
+  const pubPath = pubUrl.pathname.replace(/\/+$/, '');
+  return pubPath === patPath || pubPath.startsWith(`${patPath}/`);
+}
+
+function isRelevantCredentialConfigKey(key: string, httpUrls: readonly URL[]): boolean {
+  if (!key.startsWith('credential.')) return false;
+  const rest = key.slice('credential.'.length);
+  const lastDot = rest.lastIndexOf('.');
+  if (lastDot === -1) {
+    return SYNCED_CREDENTIAL_VARS.has(rest.toLowerCase());
+  }
+  if (lastDot === 0) return false;
+  const pattern = rest.slice(0, lastDot);
+  const varName = rest.slice(lastDot + 1).toLowerCase();
+  if (!SYNCED_CREDENTIAL_VARS.has(varName)) return false;
+  return httpUrls.some(url => credentialPatternMatchesUrl(pattern, url));
+}
+
 function syncMultiValuedLocalConfig(
   writerRepoDir: string,
   key: string,
   currentValues: readonly string[],
   desiredValues: readonly string[],
+  operationLabel: string,
 ): void {
   if (stringArraysEqual(currentValues, desiredValues)) return;
-  const runGit = (args: string[]) => gitExecFileSync(['-C', writerRepoDir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   if (desiredValues.length === 0) {
-    if (currentValues.length > 0) runGit(['config', '--local', '--unset-all', key]);
+    if (currentValues.length > 0) {
+      runWriterGitConfigOrThrow(writerRepoDir, ['config', '--local', '--unset-all', key], `config --unset-all ${operationLabel}`);
+    }
     return;
   }
-  runGit(['config', '--local', '--replace-all', key, desiredValues[0]!]);
+  runWriterGitConfigOrThrow(writerRepoDir, ['config', '--local', '--replace-all', key, desiredValues[0]!], `config --replace-all ${operationLabel}`);
   for (const extra of desiredValues.slice(1)) {
-    runGit(['config', '--local', '--add', key, extra]);
+    runWriterGitConfigOrThrow(writerRepoDir, ['config', '--local', '--add', key, extra], `config --add ${operationLabel}`);
   }
 }
 
-function resolveRelativeRemoteBase(sourceRepoDir: string, commonDir: string, writerRepoDir: string): string {
+function resolvePrimaryWorktreeFromGitList(sourceRepoDir: string, commonDir: string): string | null {
+  const res = gitSpawnSync(['-C', sourceRepoDir, 'worktree', 'list', '--porcelain', '-z'], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (res.status !== 0 || !res.stdout) return null;
+  for (const token of res.stdout.split('\0')) {
+    if (token === '') break;
+    if (!token.startsWith('worktree ')) continue;
+    const candidate = token.slice('worktree '.length);
+    if (!candidate || !existsSync(candidate)) return null;
+    const canonical = tryRealpath(candidate);
+    if (canonical === null || canonical === commonDir) return null;
+    if (tryResolveGitDir(canonical) === commonDir && tryResolveGitCommonDir(canonical) === commonDir) {
+      return canonical;
+    }
+    return null;
+  }
+  return null;
+}
+
+function resolveRelativeRemoteBase(sourceRepoDir: string, commonDir: string, writerRepoDir?: string): string {
   const gitDir = tryResolveGitDir(sourceRepoDir);
   if (gitDir !== null && gitDir === commonDir) {
     const topLevelRes = gitSpawnSync(['-C', sourceRepoDir, 'rev-parse', '--show-toplevel'], {
@@ -367,10 +540,11 @@ function resolveRelativeRemoteBase(sourceRepoDir: string, commonDir: string, wri
       const topLevel = topLevelRes.stdout.trim();
       if (topLevel.length > 0) {
         const canonicalTopLevel = realpathSync(topLevel);
-        if (tryReadLocalSingleConfig(writerRepoDir, WRITER_RELATIVE_REMOTE_BASE_CONFIG_KEY) !== canonicalTopLevel) {
-          gitExecFileSync(
-            ['-C', writerRepoDir, 'config', '--local', '--replace-all', WRITER_RELATIVE_REMOTE_BASE_CONFIG_KEY, canonicalTopLevel],
-            { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+        if (writerRepoDir !== undefined && tryReadLocalSingleConfig(writerRepoDir, WRITER_RELATIVE_REMOTE_BASE_CONFIG_KEY) !== canonicalTopLevel) {
+          runWriterGitConfigOrThrow(
+            writerRepoDir,
+            ['config', '--local', '--replace-all', WRITER_RELATIVE_REMOTE_BASE_CONFIG_KEY, canonicalTopLevel],
+            `config --replace-all ${WRITER_RELATIVE_REMOTE_BASE_CONFIG_KEY}`,
           );
         }
         return canonicalTopLevel;
@@ -379,57 +553,188 @@ function resolveRelativeRemoteBase(sourceRepoDir: string, commonDir: string, wri
     return commonDir;
   }
 
-  const coreWorktree = tryReadLocalSingleConfig(sourceRepoDir, 'core.worktree');
+  const coreWorktree = tryReadEffectiveSingleConfig(sourceRepoDir, 'core.worktree');
   if (coreWorktree !== null && coreWorktree.length > 0) {
-    return realpathSync(resolve(commonDir, coreWorktree));
+    const resolvedWorktree = resolve(commonDir, coreWorktree);
+    if (existsSync(resolvedWorktree)) return realpathSync(resolvedWorktree);
   }
 
-  const persistedBase = tryReadLocalSingleConfig(writerRepoDir, WRITER_RELATIVE_REMOTE_BASE_CONFIG_KEY);
-  if (persistedBase !== null && persistedBase.length > 0 && existsSync(persistedBase)) {
-    const canonicalPersistedBase = realpathSync(persistedBase);
-    if (tryResolveGitCommonDir(canonicalPersistedBase) === commonDir) {
-      return canonicalPersistedBase;
+  if (writerRepoDir !== undefined) {
+    const persistedBase = tryReadLocalSingleConfig(writerRepoDir, WRITER_RELATIVE_REMOTE_BASE_CONFIG_KEY);
+    if (persistedBase !== null && persistedBase.length > 0 && existsSync(persistedBase)) {
+      const canonicalPersistedBase = realpathSync(persistedBase);
+      if (tryResolveGitCommonDir(canonicalPersistedBase) === commonDir) {
+        return canonicalPersistedBase;
+      }
     }
   }
+
+  const primaryFromList = resolvePrimaryWorktreeFromGitList(sourceRepoDir, commonDir);
+  if (primaryFromList !== null) return primaryFromList;
 
   return basename(commonDir) === '.git' ? dirname(commonDir) : commonDir;
 }
 
+function syncCredentialConfigs(
+  sourceRepoDir: string,
+  writerRepoDir: string,
+  publicationUrls: readonly string[],
+): void {
+  const httpUrls = publicationUrls
+    .map(stripHttpUrlCredentials)
+    .filter((url): url is URL => url !== null);
+  const { local: writerLocalCreds, nonLocalEffective: writerNonLocal } = readWriterCredentialConfigScopes(writerRepoDir);
+  const desiredCreds = new Map<string, readonly string[]>();
+
+  if (httpUrls.length > 0) {
+    const sourceEffective = readEffectiveCredentialConfigMap(sourceRepoDir);
+    for (const [key, values] of sourceEffective) {
+      if (isRelevantCredentialConfigKey(key, httpUrls)) {
+        desiredCreds.set(key, values);
+      }
+    }
+  }
+
+  for (const [staleKey, currentLocal] of writerLocalCreds) {
+    if (!desiredCreds.has(staleKey)) {
+      syncMultiValuedLocalConfig(writerRepoDir, staleKey, currentLocal, [], 'credential');
+    }
+  }
+
+  for (const [key, sourceValues] of desiredCreds) {
+    const nonLocalValues = writerNonLocal.get(key) ?? [];
+    const desiredLocal = stringArraysEqual(sourceValues, nonLocalValues)
+      ? []
+      : key.toLowerCase().endsWith('.helper') && nonLocalValues.length > 0 && sourceValues[0] !== ''
+        ? ['', ...sourceValues]
+        : sourceValues;
+    const currentLocal = writerLocalCreds.get(key) ?? [];
+    syncMultiValuedLocalConfig(writerRepoDir, key, currentLocal, desiredLocal, 'credential');
+  }
+}
+
 function syncWriterGitConfig(sourceRepoDir: string, commonDir: string, writerRepoDir: string): void {
-  const runWriterGit = (args: string[]) => gitExecFileSync(['-C', writerRepoDir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   const relativeBase = resolveRelativeRemoteBase(sourceRepoDir, commonDir, writerRepoDir);
   const sourceFetch = tryReadRemoteUrls(sourceRepoDir, WRITER_DEFAULT_REMOTE, false);
   const writerFetch = tryReadRemoteUrls(writerRepoDir, WRITER_DEFAULT_REMOTE, false);
+  let publicationUrls: string[] = [];
 
   if (sourceFetch === null || sourceFetch.length === 0) {
-    if (writerFetch !== null) runWriterGit(['remote', 'remove', WRITER_DEFAULT_REMOTE]);
+    if (writerFetch !== null) {
+      runWriterGitConfigOrThrow(writerRepoDir, ['remote', 'remove', WRITER_DEFAULT_REMOTE], `remote remove ${WRITER_DEFAULT_REMOTE}`);
+    }
   } else {
     const desiredFetch = sourceFetch.map(url => normalizeRemoteUrlForWriter(url, relativeBase));
     if (!stringArraysEqual(writerFetch, desiredFetch)) {
       if (writerFetch === null) {
-        runWriterGit(['remote', 'add', WRITER_DEFAULT_REMOTE, desiredFetch[0]!]);
+        runWriterGitConfigOrThrow(writerRepoDir, ['remote', 'add', WRITER_DEFAULT_REMOTE, desiredFetch[0]!], `remote add ${WRITER_DEFAULT_REMOTE}`);
         for (const extra of desiredFetch.slice(1)) {
-          runWriterGit(['remote', 'set-url', '--add', WRITER_DEFAULT_REMOTE, extra]);
+          runWriterGitConfigOrThrow(writerRepoDir, ['remote', 'set-url', '--add', WRITER_DEFAULT_REMOTE, extra], `remote set-url --add ${WRITER_DEFAULT_REMOTE}`);
         }
       } else {
-        syncMultiValuedLocalConfig(writerRepoDir, `remote.${WRITER_DEFAULT_REMOTE}.url`, writerFetch, desiredFetch);
+        syncMultiValuedLocalConfig(writerRepoDir, `remote.${WRITER_DEFAULT_REMOTE}.url`, writerFetch, desiredFetch, `remote.${WRITER_DEFAULT_REMOTE}.url`);
       }
     }
     const sourcePush = tryReadRemoteUrls(sourceRepoDir, WRITER_DEFAULT_REMOTE, true) ?? sourceFetch;
     const desiredPush = sourcePush.map(url => normalizeRemoteUrlForWriter(url, relativeBase));
     const desiredExplicitPush = stringArraysEqual(desiredPush, desiredFetch) ? [] : desiredPush;
     const writerPush = readLocalConfigAll(writerRepoDir, `remote.${WRITER_DEFAULT_REMOTE}.pushurl`);
-    syncMultiValuedLocalConfig(writerRepoDir, `remote.${WRITER_DEFAULT_REMOTE}.pushurl`, writerPush, desiredExplicitPush);
+    syncMultiValuedLocalConfig(writerRepoDir, `remote.${WRITER_DEFAULT_REMOTE}.pushurl`, writerPush, desiredExplicitPush, `remote.${WRITER_DEFAULT_REMOTE}.pushurl`);
+    publicationUrls = [...desiredFetch, ...desiredPush];
   }
 
   for (const key of SYNCED_LOCAL_GIT_CONFIG_KEYS) {
-    const sourceValue = tryReadLocalSingleConfig(sourceRepoDir, key);
+    const sourceValue = tryReadEffectiveSingleConfig(sourceRepoDir, key);
     const writerValue = tryReadLocalSingleConfig(writerRepoDir, key);
     if (sourceValue === writerValue) continue;
     if (sourceValue === null) {
-      runWriterGit(['config', '--local', '--unset-all', key]);
+      runWriterGitConfigOrThrow(writerRepoDir, ['config', '--local', '--unset-all', key], `config --unset-all ${key}`);
     } else {
-      runWriterGit(['config', '--local', '--replace-all', key, sourceValue]);
+      runWriterGitConfigOrThrow(writerRepoDir, ['config', '--local', '--replace-all', key, sourceValue], `config --replace-all ${key}`);
+    }
+  }
+
+  syncCredentialConfigs(sourceRepoDir, writerRepoDir, publicationUrls);
+}
+
+type NormalizedRemoteTarget =
+  | { readonly kind: 'github'; readonly canonical: string; readonly display: string }
+  | { readonly kind: 'local'; readonly canonical: string; readonly display: string };
+
+const SCP_REMOTE_PATTERN = /^(?:[^@/\s]+@)?([A-Za-z0-9.-]+):([^/\s?#][^?\s#]*)$/;
+
+function canonicalizeGithubRepoPath(host: string, rawPath: string): NormalizedRemoteTarget | null {
+  const trimmedPath = rawPath.replace(/^\/+/, '').replace(/\/+$/, '').replace(/\.git$/i, '');
+  const segments = trimmedPath.split('/').filter(Boolean);
+  if (segments.length !== 2) return null;
+  const normalized = `${host.toLowerCase()}/${segments[0]!.toLowerCase()}/${segments[1]!.toLowerCase()}`;
+  return { kind: 'github', canonical: normalized, display: normalized };
+}
+
+function normalizeRemoteTarget(rawUrl: string, relativeBase: string): NormalizedRemoteTarget | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  if (/^(?:https?|ssh|git\+ssh|git):\/\//i.test(trimmed)) {
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      return null;
+    }
+    if (!parsed.hostname) return null;
+    return canonicalizeGithubRepoPath(parsed.hostname, parsed.pathname);
+  }
+  if (/^file:\/\//i.test(trimmed)) {
+    let localPath: string;
+    try {
+      localPath = fileURLToPath(new URL(trimmed));
+    } catch {
+      return null;
+    }
+    const canonical = tryRealpath(localPath);
+    return canonical === null ? null : { kind: 'local', canonical, display: canonical };
+  }
+  if (!trimmed.startsWith('./') && !trimmed.startsWith('../') && !trimmed.startsWith('/') && !/^[A-Za-z]:[/\\]/.test(trimmed)) {
+    const scpMatch = SCP_REMOTE_PATTERN.exec(trimmed);
+    if (scpMatch) {
+      return canonicalizeGithubRepoPath(scpMatch[1]!, scpMatch[2]!);
+    }
+    if (trimmed.includes(':')) return null;
+  }
+  const canonical = tryRealpath(resolve(relativeBase, trimmed));
+  return canonical === null ? null : { kind: 'local', canonical, display: canonical };
+}
+
+/**
+ * Verify that `origin`'s push target (`git remote get-url --push --all origin`) identifies the same
+ * repository as `releaseRemoteName` before invoking `archctx` release publication, failing closed
+ * without exposing embedded URL userinfo or credentials.
+ */
+export function assertReleaseProjectionTargetMatches(repoDir: string, releaseRemoteName: string): void {
+  const canonicalRepo = realpathSync(repoDir);
+  const commonDir = tryResolveGitCommonDir(canonicalRepo);
+  const relativeBase = commonDir === null ? canonicalRepo : resolveRelativeRemoteBase(canonicalRepo, commonDir);
+  const releaseUrls = tryReadRemoteUrls(canonicalRepo, releaseRemoteName, false);
+  if (releaseUrls === null || releaseUrls.length === 0) {
+    throw new Error(`release remote ${releaseRemoteName} has no fetch URL configured`);
+  }
+  const releaseTarget = normalizeRemoteTarget(releaseUrls[0]!, relativeBase);
+  if (releaseTarget === null) {
+    throw new Error(`release remote ${releaseRemoteName} URL could not be normalized (credentials redacted)`);
+  }
+  const writerPushUrls = tryReadRemoteUrls(canonicalRepo, WRITER_DEFAULT_REMOTE, true);
+  if (writerPushUrls === null || writerPushUrls.length === 0) {
+    throw new Error(`projection writer remote ${WRITER_DEFAULT_REMOTE} has no push URL configured`);
+  }
+  for (const rawPushUrl of writerPushUrls) {
+    const pushTarget = normalizeRemoteTarget(rawPushUrl, relativeBase);
+    if (pushTarget === null) {
+      throw new Error(`projection writer ${WRITER_DEFAULT_REMOTE} push URL could not be normalized (credentials redacted)`);
+    }
+    if (pushTarget.kind !== releaseTarget.kind || pushTarget.canonical !== releaseTarget.canonical) {
+      throw new Error(
+        `projection writer ${WRITER_DEFAULT_REMOTE} push target (${pushTarget.display}) does not match release remote ${releaseRemoteName} (${releaseTarget.display})`,
+      );
     }
   }
 }
@@ -454,10 +759,7 @@ export function ensureIsolatedWriterRepository(stateDir: string, repoRoot: strin
     const tempInitDir = join(writerBaseDir, `repo.init-${process.pid}-${randomBytes(6).toString('hex')}`);
     mkdirSync(tempInitDir, { mode: 0o700 });
     try {
-      gitExecFileSync(['-C', tempInitDir, 'init', '-q', '-b', WRITER_DEFAULT_BASE], {
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
+      runWriterGitConfigOrThrow(tempInitDir, ['init', '-q', '-b', WRITER_DEFAULT_BASE], 'init');
       try {
         renameSync(tempInitDir, writerRepoDir);
       } catch (error) {

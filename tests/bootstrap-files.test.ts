@@ -1,5 +1,5 @@
 import { describe, test, expect } from "bun:test";
-import { readFileSync, existsSync, lstatSync, mkdtempSync, mkdirSync, copyFileSync, writeFileSync, rmSync, realpathSync, openSync, closeSync, chmodSync, symlinkSync } from "fs";
+import { readFileSync, readdirSync, existsSync, lstatSync, mkdtempSync, mkdirSync, copyFileSync, writeFileSync, rmSync, realpathSync, openSync, closeSync, chmodSync, symlinkSync } from "fs";
 import { basename, join } from "path";
 import { tmpdir } from "os";
 import { spawnSync } from "child_process";
@@ -1691,6 +1691,178 @@ print(json.dumps({
       expect(refused.stdout).not.toContain("Release GO:");
       expect(refused.stderr).toContain("refusing global rh fallback");
       expect(readFileSync(callsLog, "utf8")).toBe("");
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("release-owner-steps.sh plan rejects mismatched projection pushurl and repairs stale node_modules/archctx only via pinned install", () => {
+    if (process.platform === "win32") return;
+    const tempRoot = mkdtempSync(join(tmpdir(), "rh-release-r2-"));
+    try {
+      const remote = join(tempRoot, "remote.git");
+      const aliasRemote = join(tempRoot, "alias-remote.git");
+      const repo = join(tempRoot, "repo");
+      const bin = join(tempRoot, "bin");
+      const homeDir = join(tempRoot, "home");
+      const callsLog = join(tempRoot, "calls.log");
+      mkdirSync(remote, { recursive: true });
+      mkdirSync(repo, { recursive: true });
+      mkdirSync(bin, { recursive: true });
+      symlinkSync(remote, aliasRemote);
+
+      const rootPkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as {
+        dependencies?: { archctx?: string };
+      };
+      const pinnedArchctx = rootPkg.dependencies?.archctx ?? "0.18.5";
+
+      const gitAt = (cwd: string, ...args: string[]) => {
+        const res = spawnSync("git", args, { cwd, encoding: "utf-8" });
+        if (res.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${res.stderr}`);
+        return res.stdout.trim();
+      };
+      gitAt(tempRoot, "init", "--bare", remote);
+      gitAt(repo, "init", "-b", "main");
+      gitAt(repo, "config", "user.email", "release-test@example.com");
+      gitAt(repo, "config", "user.name", "Release Test");
+      gitAt(repo, "remote", "add", "origin", remote);
+
+      mkdirSync(join(repo, "packages", "operator-web"), { recursive: true });
+      mkdirSync(join(repo, "docs"), { recursive: true });
+      mkdirSync(join(repo, "scripts"), { recursive: true });
+      mkdirSync(join(repo, "src", "cli"), { recursive: true });
+      mkdirSync(join(repo, ".archcontext"), { recursive: true });
+      writeFileSync(
+        join(repo, "package.json"),
+        JSON.stringify({ name: "repo-harness", version: "1.5.0", dependencies: { archctx: pinnedArchctx } }, null, 2),
+      );
+      writeFileSync(join(repo, "packages", "operator-web", "package.json"), JSON.stringify({ name: "repo-harness-operator-web", version: "1.5.0" }, null, 2));
+      writeFileSync(join(repo, "docs", "CHANGELOG.md"), "# Changelog\n\n## [1.5.0]\n\n### Upgrade\n- None.\n");
+      writeFileSync(join(repo, "bun.lock"), "{}\n");
+      writeFileSync(join(repo, "src", "cli", "index.ts"), "// source checkout marker\n");
+      copyFileSync(join(ROOT, "scripts", "release-owner-steps.sh"), join(repo, "scripts", "release-owner-steps.sh"));
+      writeFileSync(join(repo, ".archcontext", "manifest.yaml"), "schemaVersion: archcontext.manifest/v1\n");
+      gitAt(repo, "add", ".");
+      gitAt(repo, "commit", "-m", "release 1.5.0");
+      const releaseSha = gitAt(repo, "rev-parse", "HEAD");
+      gitAt(repo, "push", "-u", "origin", "main");
+      gitAt(repo, "fetch", "origin");
+
+      mkdirSync(join(repo, "src"), { recursive: true });
+      symlinkSync(join(ROOT, "src", "core"), join(repo, "src", "core"));
+      symlinkSync(join(ROOT, "src", "effects"), join(repo, "src", "effects"));
+
+      const nmDir = join(repo, "node_modules");
+      mkdirSync(nmDir, { recursive: true });
+      for (const entry of readdirSync(join(ROOT, "node_modules"))) {
+        if (entry === "archctx") continue;
+        symlinkSync(join(ROOT, "node_modules", entry), join(nmDir, entry));
+      }
+      const installStaleArchctx = () => {
+        rmSync(join(nmDir, "archctx"), { recursive: true, force: true });
+        mkdirSync(join(nmDir, "archctx"), { recursive: true });
+        writeFileSync(join(nmDir, "archctx", "package.json"), JSON.stringify({ name: "archctx", version: "0.0.1-stale" }));
+      };
+      installStaleArchctx();
+
+      const writeStub = (name: string, body: string) => {
+        const target = join(bin, name);
+        writeFileSync(target, `#!/bin/sh\n${body}\n`);
+        chmodSync(target, 0o755);
+      };
+      writeStub("npm", 'echo "npm error code E404" >&2; exit 1');
+      writeStub("gh", 'case "$1" in repo) echo "test/repo";; api) echo "42";; *) exit 1;; esac');
+      writeStub(
+        "bun",
+        [
+          'if [ "$1" = "install" ] && [ "$2" = "--frozen-lockfile" ]; then',
+          `  printf 'bun install --frozen-lockfile\\n' >> ${JSON.stringify(callsLog)}`,
+          '  if [ -z "${KEEP_STALE_ARCHCTX:-}" ]; then',
+          '    rm -rf node_modules/archctx',
+          `    ln -s ${JSON.stringify(join(ROOT, "node_modules", "archctx"))} node_modules/archctx`,
+          '  fi',
+          '  exit 0',
+          'fi',
+          'case "$1" in */src/cli/index.ts)',
+          '  if [ "$5" = "status" ]; then',
+          '    printf \'{"schemaVersion":"archcontext.envelope/v1","ok":true,"data":{"lastSuccessfulSha":null,"lastRun":null}}\\n\'',
+          '    exit 0',
+          '  fi',
+          '  if [ "$5" = "once" ]; then',
+          `    printf 'bun-cli %s\\n' "$*" >> ${JSON.stringify(callsLog)}`,
+          `    printf '{"schemaVersion":"archcontext.envelope/v1","ok":true,"data":{"result":"up-to-date","projectionStatus":null,"baseSha":%s}}\\n' ${JSON.stringify(JSON.stringify(releaseSha))}`,
+          '    exit 0',
+          '  fi',
+          '  ;;',
+          'esac',
+          `exec ${JSON.stringify(process.execPath)} "$@"`,
+        ].join("\n"),
+      );
+
+      const env: Record<string, string> = {
+        ...process.env as Record<string, string>,
+        HOME: homeDir,
+        PATH: `${bin}:${process.env.PATH ?? ""}`,
+      };
+      delete env.ARCHCONTEXT_STATE_DIR;
+      delete env.XDG_STATE_HOME;
+
+      // P2-release-stale-provider-install: without bun.lock install path, stale archctx fails closed.
+      rmSync(join(repo, "bun.lock"), { force: true });
+      writeFileSync(callsLog, "");
+      const staleRefused = spawnSync("bash", ["scripts/release-owner-steps.sh", "plan", "1.5.0"], {
+        cwd: repo,
+        encoding: "utf-8",
+        env,
+      });
+      expect(staleRefused.status).not.toBe(0);
+      expect(staleRefused.stdout).not.toContain("Release GO:");
+      expect(staleRefused.stderr).toContain(`installed archctx (0.0.1-stale) at `);
+      expect(staleRefused.stderr).toContain(`does not match pinned archctx (${pinnedArchctx})`);
+      expect(readFileSync(callsLog, "utf8")).toBe("");
+
+      // Even with bun.lock, if install leaves stale version on disk, pin verification still fails closed.
+      writeFileSync(join(repo, "bun.lock"), "{}\n");
+      writeFileSync(callsLog, "");
+      const stillStale = spawnSync("bash", ["scripts/release-owner-steps.sh", "plan", "1.5.0"], {
+        cwd: repo,
+        encoding: "utf-8",
+        env: { ...env, KEEP_STALE_ARCHCTX: "1" },
+      });
+      expect(stillStale.status).not.toBe(0);
+      expect(stillStale.stdout).not.toContain("Release GO:");
+      expect(stillStale.stderr).toContain(`does not match pinned archctx (${pinnedArchctx})`);
+      expect(readFileSync(callsLog, "utf8")).toBe("bun install --frozen-lockfile\n");
+
+      // Repairing node_modules/archctx via bun install passes pin check, then P1-release-projection-target catches fork pushurl without leaking credentials.
+      installStaleArchctx();
+      writeFileSync(callsLog, "");
+      gitAt(repo, "remote", "set-url", "--push", "origin", "https://x-access-token:secret_tok_987@github.com/fork-user/repo-harness.git");
+      const forkBlocked = spawnSync("bash", ["scripts/release-owner-steps.sh", "plan", "1.5.0"], {
+        cwd: repo,
+        encoding: "utf-8",
+        env,
+      });
+      expect(forkBlocked.status).not.toBe(0);
+      expect(forkBlocked.stdout).not.toContain("Release GO:");
+      expect(forkBlocked.stderr).toContain("github.com/fork-user/repo-harness");
+      expect(forkBlocked.stderr).not.toContain("secret_tok_987");
+      expect(forkBlocked.stderr).not.toContain("x-access-token");
+      expect(readFileSync(callsLog, "utf8")).toBe("bun install --frozen-lockfile\n");
+
+      // Matching pushurl (symlink alias resolving to same canonical bare remote) passes target guard and emits Release GO.
+      writeFileSync(callsLog, "");
+      gitAt(repo, "remote", "set-url", "--push", "origin", aliasRemote);
+      const passed = spawnSync("bash", ["scripts/release-owner-steps.sh", "plan", "1.5.0"], {
+        cwd: repo,
+        encoding: "utf-8",
+        env,
+      });
+      expect(passed.status, passed.stderr).toBe(0);
+      expect(passed.stdout).toContain(`Release GO: repo-harness 1.5.0 at ${releaseSha}`);
+      const calls = readFileSync(callsLog, "utf8").trim().split("\n");
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).toContain(`--base-sha ${releaseSha}`);
     } finally {
       rmSync(tempRoot, { recursive: true, force: true });
     }

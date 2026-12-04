@@ -359,8 +359,57 @@ recover_writer_codegraph() {
   printf '%s\n' "$rec_json"
 }
 
+check_checkout_archctx_pin() {
+  local cli_root="$1"
+  bun -e '
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const cliRoot = process.argv[1];
+    const pkgPath = path.join(cliRoot, "package.json");
+    let pinned = null;
+    try {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+      if (pkg && typeof pkg === "object" && pkg.dependencies && typeof pkg.dependencies.archctx === "string") {
+        const trimmed = pkg.dependencies.archctx.trim();
+        if (trimmed.length > 0) pinned = trimmed;
+      }
+    } catch {}
+    const archctxDir = path.join(cliRoot, "node_modules", "archctx");
+    const archctxPkgPath = path.join(archctxDir, "package.json");
+    const dirExists = fs.existsSync(archctxDir);
+    let installed = null;
+    let installedReadable = false;
+    if (fs.existsSync(archctxPkgPath)) {
+      try {
+        const installedPkg = JSON.parse(fs.readFileSync(archctxPkgPath, "utf8"));
+        if (installedPkg && typeof installedPkg === "object" && typeof installedPkg.version === "string") {
+          installed = installedPkg.version.trim();
+          installedReadable = installed.length > 0;
+        }
+      } catch {}
+    }
+    const missing = !dirExists || (pinned !== null && !installedReadable);
+    const stale = pinned !== null && installedReadable && installed !== pinned;
+    console.log(JSON.stringify({ pinned: pinned ?? "", installed: installed ?? "", missing, stale, ok: !missing && !stale }));
+  ' "$cli_root"
+}
+
+verify_release_projection_target() {
+  local cli_root="$1" remote_name="$2"
+  bun -e '
+    const path = require("node:path");
+    const { pathToFileURL } = require("node:url");
+    const cliRoot = process.argv[1];
+    const { assertReleaseProjectionTargetMatches } = await import(
+      pathToFileURL(path.join(cliRoot, "src/effects/architecture/projection-writer.ts")).href
+    );
+    assertReleaseProjectionTargetMatches(cliRoot, process.argv[2]);
+  ' "$cli_root" "$remote_name"
+}
+
 publish_release_projection() {
   local sha="$1" cli_root="${2:-$ROOT}" install_flag="${3:-}" flush_base_sha state_dir out_file err_file pre_status_file cg_status_file inspection rec_json
+  local pin_status pin_ok pin_stale pin_expected pin_installed
   local status=0 pre_status_exit=0 cg_status_exit=0 recovery_attempted=0 partial_for_base="false" complete needs_cg result base_sha summary
   local -a cli_cmd
 
@@ -373,13 +422,26 @@ publish_release_projection() {
   mkdir -p "$state_dir"
 
   if [[ -f "$cli_root/src/cli/index.ts" ]]; then
-    if [[ ! -e "$cli_root/node_modules/archctx" ]]; then
-      if [[ "$install_flag" == "--allow-install" && -f "$cli_root/bun.lock" ]]; then
-        echo "[release-owner] step: bun install --frozen-lockfile in $cli_root" >&2
-        (cd "$cli_root" && bun install --frozen-lockfile) >&2 || fail "bun install --frozen-lockfile failed in $cli_root."
+    pin_status="$(check_checkout_archctx_pin "$cli_root")"
+    pin_ok="$(json_field ok <<<"$pin_status")"
+    if [[ "$pin_ok" != "true" && "$install_flag" == "--allow-install" && -f "$cli_root/bun.lock" ]]; then
+      echo "[release-owner] step: bun install --frozen-lockfile in $cli_root" >&2
+      (cd "$cli_root" && bun install --frozen-lockfile) >&2 || fail "bun install --frozen-lockfile failed in $cli_root."
+      pin_status="$(check_checkout_archctx_pin "$cli_root")"
+      pin_ok="$(json_field ok <<<"$pin_status")"
+    fi
+    if [[ "$pin_ok" != "true" ]]; then
+      pin_stale="$(json_field stale <<<"$pin_status")"
+      pin_expected="$(json_field pinned <<<"$pin_status")"
+      pin_installed="$(json_field installed <<<"$pin_status")"
+      if [[ ! -e "$cli_root/node_modules/archctx" ]]; then
+        fail "pinned archctx is missing at $cli_root/node_modules/archctx; refusing global rh fallback in a source checkout. Run bun install --frozen-lockfile in $cli_root."
+      elif [[ "$pin_stale" == "true" ]]; then
+        fail "installed archctx (${pin_installed:-missing}) at $cli_root/node_modules/archctx does not match pinned archctx (${pin_expected}) in $cli_root/package.json; refusing stale provider fallback. Run bun install --frozen-lockfile in $cli_root."
+      else
+        fail "pinned archctx (${pin_expected:-unknown}) package metadata is invalid or missing at $cli_root/node_modules/archctx/package.json; refusing stale provider fallback. Run bun install --frozen-lockfile in $cli_root."
       fi
     fi
-    [[ -e "$cli_root/node_modules/archctx" ]] || fail "pinned archctx is missing at $cli_root/node_modules/archctx; refusing global rh fallback in a source checkout. Run bun install --frozen-lockfile in $cli_root."
     cli_cmd=(bun "$cli_root/src/cli/index.ts")
   elif command -v rh >/dev/null 2>&1; then
     cli_cmd=(rh)
@@ -388,6 +450,7 @@ publish_release_projection() {
   fi
 
   [[ -f "$cli_root/src/effects/architecture/archctx-provider.ts" && -f "$cli_root/src/effects/architecture/projection-config.ts" && -f "$cli_root/src/effects/architecture/projection-writer.ts" && -f "$cli_root/src/core/architecture/projection.ts" ]] || fail "guarded CodeGraph initializer modules are missing under $cli_root (requires src/effects/architecture/archctx-provider.ts, src/effects/architecture/projection-config.ts, src/effects/architecture/projection-writer.ts, and src/core/architecture/projection.ts); refusing unguarded codegraph retry."
+  verify_release_projection_target "$cli_root" "$REMOTE" || fail "projection writer push target verification failed."
 
   out_file="$NPM_SCRATCH/publish-once.out"
   err_file="$NPM_SCRATCH/publish-once.err"

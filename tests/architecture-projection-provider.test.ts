@@ -81,6 +81,7 @@ import { applyArchitectureProjection } from '../src/effects/architecture/project
 import {
   WRITER_RESTART_EXIT_CODE,
   architectureWriterArgs,
+  assertReleaseProjectionTargetMatches,
   clearPartialProjectionWriterCache,
   ensureIsolatedWriterRepository,
   evaluateRepositoryFreshnessGate,
@@ -4284,5 +4285,331 @@ process.exit(2);
     expect((JSON.parse(readFileSync(writerStateFile, 'utf8')) as { lastSuccessfulSha: unknown }).lastSuccessfulSha).toBeNull();
     expect(readProjectionPublishWindowState(windowStatePath).last_published_sha).toBe(baseSha);
     expect(readProjectionVerifiedPublishState(verifiedStatePath).verified_base_sha).toBe(baseSha);
+  });
+
+  test('ensureIsolatedWriterRepository redacts remote credentials in errors, syncs effective/credential configs, and resolves first-linked relative remotes', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'repo-harness-writer-round2-'));
+    roots.push(root);
+    const git = (cwd: string, args: string[], env?: NodeJS.ProcessEnv) =>
+      execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', env }).trim();
+
+    // 1) P1-remote-credential-in-error: URL-bearing git config failure never leaks userinfo/tokens.
+    const bareRemote = join(root, 'bare-remote.git');
+    const repo = join(root, 'repo');
+    const stateDir = join(root, 'state');
+    mkdirSync(bareRemote, { recursive: true });
+    mkdirSync(repo, { recursive: true });
+    mkdirSync(stateDir, { recursive: true });
+    git(root, ['init', '-q', '--bare', bareRemote]);
+    git(repo, ['init', '-q', '-b', 'main']);
+    git(repo, ['config', 'user.email', 'writer@example.com']);
+    git(repo, ['config', 'user.name', 'Writer']);
+    writeFileSync(join(repo, 'README.md'), 'init\n');
+    git(repo, ['add', 'README.md']);
+    git(repo, ['commit', '-qm', 'init']);
+    git(repo, ['remote', 'add', 'origin', bareRemote]);
+
+    const writerRepo = ensureIsolatedWriterRepository(stateDir, repo);
+    const secretUrl = 'https://alice:top_secret_token_999@creds.example.invalid/org/repo.git';
+    git(repo, ['remote', 'set-url', 'origin', secretUrl]);
+    git(repo, ['remote', 'set-url', '--push', 'origin', secretUrl]);
+
+    const configLock = join(writerRepo, '.git', 'config.lock');
+    writeFileSync(configLock, 'locked-for-test\n');
+    try {
+      let caughtMessage = '';
+      try {
+        ensureIsolatedWriterRepository(stateDir, repo);
+      } catch (error) {
+        caughtMessage = error instanceof Error ? error.message : String(error);
+      }
+      expect(caughtMessage).toContain('projection writer git');
+      expect(caughtMessage).not.toContain('top_secret_token_999');
+      expect(caughtMessage).not.toContain('alice');
+      expect(caughtMessage).not.toContain('creds.example.invalid');
+
+      let writerError = '';
+      try {
+        await runArchitectureWriter(repo, 'status', { ...process.env, ARCHCONTEXT_STATE_DIR: stateDir });
+      } catch (error) {
+        writerError = error instanceof Error ? error.message : String(error);
+      }
+      expect(writerError).toContain('projection writer git');
+      expect(writerError).not.toContain('top_secret_token_999');
+      expect(writerError).not.toContain('alice');
+    } finally {
+      rmSync(configLock, { force: true });
+    }
+    ensureIsolatedWriterRepository(stateDir, repo);
+    expect(git(writerRepo, ['remote', 'get-url', '--all', '--', 'origin'])).toBe(secretUrl);
+
+    // 2) P1-writer-effective-git-config: include.path + includeIf.gitdir + URL-scoped credential configs.
+    const isoRoot = join(root, 'isolated-git-config');
+    const globalCfg = join(isoRoot, 'global.gitconfig');
+    const condCfg = join(isoRoot, 'cond.gitconfig');
+    const repoInc = join(isoRoot, 'repo-inc.gitconfig');
+    const repoCred = join(isoRoot, 'repo-cred');
+    const stateCred = join(isoRoot, 'state-cred');
+    mkdirSync(repoCred, { recursive: true });
+    mkdirSync(stateCred, { recursive: true });
+    const isoEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      HOME: isoRoot,
+      GIT_CONFIG_GLOBAL: globalCfg,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_SYSTEM: '/dev/null',
+    };
+    git(repoCred, ['init', '-q', '-b', 'main'], isoEnv);
+    git(repoCred, ['remote', 'add', 'origin', 'https://creds.example.invalid/org/repo.git'], isoEnv);
+    const realRepoCred = realpathSync(repoCred);
+
+    writeFileSync(
+      globalCfg,
+      [
+        '[credential]',
+        '\thelper = store --file /tmp/global-fallback',
+        '[credential "https://creds.example.invalid"]',
+        '\thelper = /tmp/global-host-helper',
+        `[includeIf "gitdir:${realRepoCred}/"]`,
+        `\tpath = ${condCfg}`,
+        '',
+      ].join('\n'),
+    );
+    writeFileSync(
+      condCfg,
+      [
+        '[user]',
+        '\temail = included@example.com',
+        '[gpg]',
+        '\tformat = ssh',
+        '[user]',
+        '\tsigningkey = ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockKeyForWriterTest writer@example.com',
+        '[core]',
+        '\tsshCommand = ssh -i /tmp/included-ssh-key',
+        '[credential "https://creds.example.invalid/org"]',
+        '\thelper = !/tmp/included-org-helper',
+        '[credential "https://creds.example.invalid"]',
+        '\thelper = !/tmp/included-host-helper',
+        '\tusername = included-user',
+        '\tuseHttpPath = true',
+        '[credential "https://unrelated.example.invalid"]',
+        '\thelper = !/tmp/unrelated-helper',
+        '',
+      ].join('\n'),
+    );
+    writeFileSync(
+      repoInc,
+      [
+        '[user]',
+        '\tname = Local Included Writer',
+        '[credential]',
+        '\thelper =',
+        '\thelper = !/tmp/repo-inc-helper',
+        '',
+      ].join('\n'),
+    );
+    git(repoCred, ['config', '--local', 'include.path', repoInc], isoEnv);
+
+    const writerModuleUrl = new URL('../src/effects/architecture/projection-writer.ts', import.meta.url).href;
+    const runChildSync = (switchToSsh: boolean) => {
+      const script = [
+        `import { execFileSync } from 'node:child_process';`,
+        `import { ensureIsolatedWriterRepository } from ${JSON.stringify(writerModuleUrl)};`,
+        `const stateDir = process.argv[1];`,
+        `const repoDir = process.argv[2];`,
+        `const switchToSsh = process.argv[3] === 'ssh';`,
+        `if (switchToSsh) {`,
+        `  execFileSync('git', ['-C', repoDir, 'remote', 'set-url', 'origin', 'git@github.com:org/repo.git']);`,
+        `}`,
+        `const writerDir = ensureIsolatedWriterRepository(stateDir, repoDir);`,
+        `const gitLocalAll = (key) => {`,
+        `  try { return execFileSync('git', ['-C', writerDir, 'config', '--local', '--get-all', key], { encoding: 'utf8' }).replace(/\\r?\\n$/, '').split(/\\r?\\n/); }`,
+        `  catch { return []; }`,
+        `};`,
+        `const gitEffectiveAll = (key) => {`,
+        `  try { return execFileSync('git', ['-C', writerDir, 'config', '--includes', '--get-all', key], { encoding: 'utf8' }).replace(/\\r?\\n$/, '').split(/\\r?\\n/); }`,
+        `  catch { return []; }`,
+        `};`,
+        `console.log(JSON.stringify({`,
+        `  writerDir,`,
+        `  userName: gitEffectiveAll('user.name'),`,
+        `  userEmail: gitEffectiveAll('user.email'),`,
+        `  gpgFormat: gitEffectiveAll('gpg.format'),`,
+        `  signingKey: gitEffectiveAll('user.signingkey'),`,
+        `  sshCommand: gitEffectiveAll('core.sshCommand'),`,
+        `  credHelperLocal: gitLocalAll('credential.helper'),`,
+        `  credHostHelperLocal: gitLocalAll('credential.https://creds.example.invalid.helper'),`,
+        `  credOrgHelperEffective: gitEffectiveAll('credential.https://creds.example.invalid/org.helper'),`,
+        `  credUsernameEffective: gitEffectiveAll('credential.https://creds.example.invalid.username'),`,
+        `  credUseHttpPathEffective: gitEffectiveAll('credential.https://creds.example.invalid.usehttppath'),`,
+        `  credUnrelatedLocal: gitLocalAll('credential.https://unrelated.example.invalid.helper'),`,
+        `}));`,
+      ].join('\n');
+      const res = spawnSync(process.execPath, ['-e', script, stateCred, repoCred, switchToSsh ? 'ssh' : 'http'], {
+        encoding: 'utf8',
+        env: isoEnv,
+      });
+      expect(res.status, res.stderr).toBe(0);
+      return JSON.parse(res.stdout.trim()) as {
+        writerDir: string;
+        userName: string[];
+        userEmail: string[];
+        gpgFormat: string[];
+        signingKey: string[];
+        sshCommand: string[];
+        credHelperLocal: string[];
+        credHostHelperLocal: string[];
+        credOrgHelperEffective: string[];
+        credUsernameEffective: string[];
+        credUseHttpPathEffective: string[];
+        credUnrelatedLocal: string[];
+      };
+    };
+
+    const httpResult = runChildSync(false);
+    expect(httpResult.userName).toEqual(['Local Included Writer']);
+    expect(httpResult.userEmail).toEqual(['included@example.com']);
+    expect(httpResult.gpgFormat).toEqual(['ssh']);
+    expect(httpResult.signingKey).toEqual(['ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockKeyForWriterTest writer@example.com']);
+    expect(httpResult.sshCommand).toEqual(['ssh -i /tmp/included-ssh-key']);
+    expect(httpResult.credHelperLocal).toEqual(['', 'store --file /tmp/global-fallback', '', '!/tmp/repo-inc-helper']);
+    expect(httpResult.credHostHelperLocal).toEqual(['', '/tmp/global-host-helper', '!/tmp/included-host-helper']);
+    expect(httpResult.credOrgHelperEffective).toEqual(['!/tmp/included-org-helper']);
+    expect(httpResult.credUsernameEffective).toEqual(['included-user']);
+    expect(httpResult.credUseHttpPathEffective).toEqual(['true']);
+    expect(httpResult.credUnrelatedLocal).toEqual([]);
+
+    const sshResult = runChildSync(true);
+    expect(sshResult.credHelperLocal).toEqual([]);
+    expect(sshResult.credHostHelperLocal).toEqual([]);
+    expect(sshResult.credOrgHelperEffective).toEqual([]);
+    expect(sshResult.credUsernameEffective).toEqual([]);
+    expect(sshResult.credUseHttpPathEffective).toEqual([]);
+
+    // 3) P2-first-linked-relative-remote: resolving from linked worktree FIRST resolves relative to primary checkout.
+    const sepRoot = join(root, 'separate-git-dir-case');
+    const sepGitDir = join(sepRoot, 'git-store', 'repo.git');
+    const checkoutParent = join(sepRoot, 'work');
+    const primarySep = join(checkoutParent, 'primary');
+    const sepBareRemote = join(checkoutParent, 'rel-remote.git');
+    const sepLinkedWt = join(sepRoot, 'elsewhere', 'linked-wt');
+    const sepFreshState = join(sepRoot, 'fresh-state');
+    const sepCoreWorktreeInclude = join(sepRoot, 'core-worktree.gitconfig');
+    mkdirSync(sepBareRemote, { recursive: true });
+    mkdirSync(join(sepRoot, 'git-store'), { recursive: true });
+    mkdirSync(checkoutParent, { recursive: true });
+    mkdirSync(join(sepRoot, 'elsewhere'), { recursive: true });
+    mkdirSync(sepFreshState, { recursive: true });
+    git(sepRoot, ['init', '-q', '--bare', sepBareRemote]);
+    git(sepRoot, ['init', '-q', '--separate-git-dir', sepGitDir, '-b', 'main', primarySep]);
+    writeFileSync(sepCoreWorktreeInclude, `[core]\n\tworktree = ${primarySep}\n`);
+    git(primarySep, ['config', '--local', 'include.path', sepCoreWorktreeInclude]);
+    git(primarySep, ['config', 'user.email', 'writer@example.com']);
+    git(primarySep, ['config', 'user.name', 'Writer']);
+    writeFileSync(join(primarySep, 'README.md'), 'sep\n');
+    git(primarySep, ['add', 'README.md']);
+    git(primarySep, ['commit', '-qm', 'init']);
+    git(primarySep, ['remote', 'add', 'origin', '../rel-remote.git']);
+    git(primarySep, ['worktree', 'add', '--detach', sepLinkedWt, 'HEAD']);
+
+    const sepWriter = ensureIsolatedWriterRepository(sepFreshState, sepLinkedWt);
+    expect(git(sepWriter, ['remote', 'get-url', '--all', '--', 'origin'])).toBe(realpathSync(sepBareRemote));
+
+    // Normal repository without core.worktree exercised via `worktree list --porcelain -z` primary entry.
+    const normRoot = join(root, 'normal-first-linked');
+    const normCheckoutParent = join(normRoot, 'work');
+    const normPrimary = join(normCheckoutParent, 'primary');
+    const normBareRemote = join(normCheckoutParent, 'rel-remote.git');
+    const normLinkedWt = join(normRoot, 'elsewhere', 'linked-wt');
+    const normFreshState = join(normRoot, 'fresh-state');
+    mkdirSync(normBareRemote, { recursive: true });
+    mkdirSync(normPrimary, { recursive: true });
+    mkdirSync(join(normRoot, 'elsewhere'), { recursive: true });
+    mkdirSync(normFreshState, { recursive: true });
+    git(normRoot, ['init', '-q', '--bare', normBareRemote]);
+    git(normPrimary, ['init', '-q', '-b', 'main']);
+    git(normPrimary, ['config', 'user.email', 'writer@example.com']);
+    git(normPrimary, ['config', 'user.name', 'Writer']);
+    writeFileSync(join(normPrimary, 'README.md'), 'norm\n');
+    git(normPrimary, ['add', 'README.md']);
+    git(normPrimary, ['commit', '-qm', 'init']);
+    git(normPrimary, ['remote', 'add', 'origin', '../rel-remote.git']);
+    git(normPrimary, ['worktree', 'add', '--detach', normLinkedWt, 'HEAD']);
+
+    const normWriter = ensureIsolatedWriterRepository(normFreshState, normLinkedWt);
+    expect(git(normWriter, ['remote', 'get-url', '--all', '--', 'origin'])).toBe(realpathSync(normBareRemote));
+  });
+
+  test('assertReleaseProjectionTargetMatches normalizes GitHub/local targets and fails closed without leaking credentials', () => {
+    const root = mkdtempSync(join(tmpdir(), 'repo-harness-target-match-'));
+    roots.push(root);
+    const git = (cwd: string, args: string[]) =>
+      execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim();
+
+    const checkoutParent = join(root, 'work');
+    const repo = join(checkoutParent, 'repo');
+    const wt = join(root, 'elsewhere', 'wt');
+    const targetBare = join(checkoutParent, 'target.git');
+    const targetAlias = join(checkoutParent, 'target-alias.git');
+    const forkBare = join(checkoutParent, 'fork.git');
+    mkdirSync(repo, { recursive: true });
+    mkdirSync(join(root, 'elsewhere'), { recursive: true });
+    mkdirSync(targetBare, { recursive: true });
+    mkdirSync(forkBare, { recursive: true });
+    git(root, ['init', '-q', '--bare', targetBare]);
+    git(root, ['init', '-q', '--bare', forkBare]);
+    symlinkSync(targetBare, targetAlias);
+
+    git(repo, ['init', '-q', '-b', 'main']);
+    git(repo, ['config', 'user.email', 't@example.com']);
+    git(repo, ['config', 'user.name', 'Test']);
+    writeFileSync(join(repo, 'README.md'), 'target\n');
+    git(repo, ['add', 'README.md']);
+    git(repo, ['commit', '-qm', 'init']);
+    git(repo, ['worktree', 'add', '--detach', wt, 'HEAD']);
+
+    // GitHub HTTPS fetch (even with embedded userinfo) matches SCP / SSH pushurl of same owner/repo.
+    git(repo, ['remote', 'add', 'origin', 'https://read-user:read_secret@github.com/Aimpact-Inc/Repo-Harness.git']);
+    git(repo, ['remote', 'set-url', '--push', 'origin', 'git@github.com:aimpact-inc/repo-harness']);
+    expect(() => assertReleaseProjectionTargetMatches(repo, 'origin')).not.toThrow();
+
+    git(repo, ['remote', 'set-url', '--push', 'origin', 'ssh://git@github.com/aimpact-inc/repo-harness.git']);
+    expect(() => assertReleaseProjectionTargetMatches(repo, 'origin')).not.toThrow();
+
+    // Fork pushurl fails closed and never leaks embedded credentials.
+    git(repo, ['remote', 'set-url', '--push', 'origin', 'https://x-access-token:tok_secret_123@github.com/fork-user/repo-harness.git']);
+    let forkErr = '';
+    try {
+      assertReleaseProjectionTargetMatches(repo, 'origin');
+    } catch (error) {
+      forkErr = error instanceof Error ? error.message : String(error);
+    }
+    expect(forkErr).toMatch(/github\.com\/fork-user\/repo-harness.*github\.com\/aimpact-inc\/repo-harness/);
+    expect(forkErr).not.toContain('tok_secret_123');
+    expect(forkErr).not.toContain('x-access-token');
+
+    // Cross-kind local vs GitHub fails closed.
+    git(repo, ['remote', 'set-url', 'origin', targetBare]);
+    expect(() => assertReleaseProjectionTargetMatches(repo, 'origin')).toThrow(/does not match release remote origin/);
+
+    // Relative local remote resolved from linked worktree matches symlinked file:// alias and rejects fork bare.
+    git(repo, ['remote', 'set-url', 'origin', '../target.git']);
+    git(repo, ['remote', 'set-url', '--push', 'origin', `file://${targetAlias}`]);
+    expect(() => assertReleaseProjectionTargetMatches(wt, 'origin')).not.toThrow();
+
+    git(repo, ['remote', 'set-url', '--push', 'origin', '../fork.git']);
+    expect(() => assertReleaseProjectionTargetMatches(wt, 'origin')).toThrow(/does not match release remote origin/);
+
+    // Unparseable pushurl fails closed without leaking userinfo.
+    git(repo, ['remote', 'set-url', '--push', 'origin', 'https://alice:tok_bad_999@::invalid-host/a/b']);
+    let unparseableErr = '';
+    try {
+      assertReleaseProjectionTargetMatches(repo, 'origin');
+    } catch (error) {
+      unparseableErr = error instanceof Error ? error.message : String(error);
+    }
+    expect(unparseableErr).toContain('could not be normalized (credentials redacted)');
+    expect(unparseableErr).not.toContain('tok_bad_999');
+    expect(unparseableErr).not.toContain('alice');
   });
 });
