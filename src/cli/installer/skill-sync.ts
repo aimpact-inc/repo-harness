@@ -8,6 +8,7 @@ import { openHostConfigGate } from '../../effects/host-config/gate';
 import { runProcess } from '../../effects/process-runner';
 import { resolvePlatformBashBin } from '../../effects/runtime/protected-helper-platform';
 import { planSkillSync, withHostConfigTransaction } from './install-profile';
+import { parseInstallProfile } from './install-state';
 import { atomicWriteFileSync } from './shared';
 
 /** Build a new copy in rh's transaction directory. Host publication stays at the gate. */
@@ -32,10 +33,13 @@ export function syncInstalledSkillCopies(sourceRoot: string, env: NodeJS.Process
   const packageRoot = resolve(sourceRoot);
   const selection = env.REPO_HARNESS_INSTALL_PLUGINS;
   const plugins = selection === undefined ? hardDependencyPluginIds() : selection === '' ? [] : parsePluginList(selection);
+  const profile = env.REPO_HARNESS_HOST_PROFILE === undefined || env.REPO_HARNESS_HOST_PROFILE === ''
+    ? 'local'
+    : parseInstallProfile(env.REPO_HARNESS_HOST_PROFILE);
   const manifest = join(packageRoot, 'assets/skill-commands/manifest.json');
   const catalog = parseSkillSurfaceCatalog(readFileSync(manifest, 'utf8'), { declared: true });
   if (catalog.status !== 'valid') throw new Error('invalid skill-surface catalog: ' + manifest);
-  const { declared, retired } = planSkillSync(plugins, env, catalog.catalog, packageRoot);
+  const { declared, retired } = planSkillSync(plugins, env, catalog.catalog, packageRoot, profile);
   return withHostConfigTransaction(env, transaction, root => {
     let result: ReturnType<typeof runProcess> | undefined;
     openHostConfigGate({ env }).delegate(declared, () => {

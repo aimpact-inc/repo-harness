@@ -197,6 +197,14 @@ describe("skill-surface catalog: every validation rejection, proven on a bad fix
     expect(codes(validateSkillSurfaceCatalogValue(catalogValue([ROUTER, broken])))).toContain("INVALID_HOST");
   });
 
+  test("INVALID_PROFILE and FIELD_REQUIRED: profiles must be null or a non-empty array of local|cloud", () => {
+    expect(codes(validateSkillSurfaceCatalogValue(catalogValue([ROUTER, { ...FACADE, profiles: ["cloud", "remote"] }])))).toContain("INVALID_PROFILE");
+    for (const invalid of [[], "cloud", [42]]) {
+      expect(codes(validateSkillSurfaceCatalogValue(catalogValue([ROUTER, { ...FACADE, profiles: invalid }])))).toContain("FIELD_REQUIRED");
+    }
+    expect(validateSkillSurfaceCatalogValue(catalogValue([ROUTER, { ...FACADE, profiles: ["cloud"] }])).status).toBe("valid");
+  });
+
   test("INVALID_OWNER: an owner outside core and the plugin ids", () => {
     const broken = { ...FACADE, owner: "bogus" };
     expect(codes(validateSkillSurfaceCatalogValue(catalogValue([ROUTER, broken])))).toContain("INVALID_OWNER");
@@ -316,11 +324,11 @@ describe("skill-surface catalog: the real manifest.json on disk", () => {
   });
 
   // Current closed catalog excludes the retired headless plan skill.
-  test("covers all 23 repo-owned entries plus the 8 external skills (31 packages)", () => {
+  test("covers all 24 repo-owned entries plus the 8 external skills (32 packages)", () => {
     if (resolution.status !== "valid") throw new Error("expected valid catalog");
-    expect(resolution.catalog.packages.length).toBe(31);
+    expect(resolution.catalog.packages.length).toBe(32);
     const repoOwned = resolution.catalog.packages.filter((p) => p.kind !== "external");
-    expect(repoOwned.length).toBe(23);
+    expect(repoOwned.length).toBe(24);
     expect(repoOwned.map(p => p.name)).not.toContain("claude-plan");
     const external = resolution.catalog.packages.filter((p) => p.kind === "external");
     expect(external.map((p) => p.name).sort()).toEqual([
@@ -404,6 +412,23 @@ describe("skill-surface catalog: target post-cutover discovery matrix", () => {
     expect(facadesForSelection(catalog, ["colab"])).toEqual([...core, "colab-gpu-runner", "colab-video-gen"]);
     expect(dependencyClosureNames(catalog, "colab-video-gen")).toEqual(["colab-gpu-runner"]);
     expect(facadesForSelection(catalog, ["peer-runtime"])).toEqual([...core, "repo-harness-orchestrator", "repo-harness-advisor", "repo-harness-seat-handoff"]);
+  });
+
+  test("repo-harness-cloud-bridge projects only on the cloud install profile for Claude", () => {
+    const pkg = catalog.packages.find((entry) => entry.name === "repo-harness-cloud-bridge");
+    expect(pkg).toMatchObject({
+      kind: "facade",
+      owner: "core",
+      hosts: ["claude"],
+      profiles: ["cloud"],
+      explicitOnly: false,
+      discoverability: "profile-facade",
+      audience: "bot",
+    });
+    expect(facadesForSelection(catalog, [], "local")).not.toContain("repo-harness-cloud-bridge");
+    expect(facadesForSelection(catalog, PLUGIN_IDS, "local")).not.toContain("repo-harness-cloud-bridge");
+    expect(facadesForSelection(catalog, ["architecture", "product"], "cloud")).toContain("repo-harness-cloud-bridge");
+    expect(facadesForSelection(catalog, [], "cloud")).toContain("repo-harness-cloud-bridge");
   });
 
   test("repo-harness-setup is router-only progressive load in every selection", () => {
@@ -497,6 +522,7 @@ describe("skill-surface catalog: target post-cutover discovery matrix", () => {
     expect(repoHarnessSkills).toEqual([
       "repo-harness", "repo-harness-check", "repo-harness-test", "repo-harness-product",
       "repo-harness-issue-flow", "repo-harness-ship", "repo-harness-sharpen", "repo-harness-reframe", "repo-harness-autopilot",
+      "repo-harness-cloud-bridge",
       "repo-harness-architecture", "repo-harness-archimap",
       "obsidian-memory", "windows-python-first", "colab-gpu-runner", "colab-video-gen",
       "repo-harness-orchestrator", "repo-harness-advisor", "repo-harness-seat-handoff",
@@ -606,7 +632,7 @@ test("audience source selection returns disjoint complete load groups and reject
   const lines = (body: string) => body.trim().split("\n");
   expect(lines(bot.stdout).map((line) => line.split("\t")[0])).toEqual([
     "repo-harness", "repo-harness-check", "repo-harness-product", "repo-harness-issue-flow", "repo-harness-ship",
-    "repo-harness-sharpen", "repo-harness-reframe", "repo-harness-autopilot",
+    "repo-harness-sharpen", "repo-harness-reframe", "repo-harness-autopilot", "repo-harness-cloud-bridge",
     "obsidian-memory", "repo-harness-cross-review", "repo-harness-herdr-portal",
     "repo-harness-orchestrator", "repo-harness-advisor", "repo-harness-seat-handoff",
     "repo-harness-strategy",

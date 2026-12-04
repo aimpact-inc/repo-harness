@@ -271,7 +271,7 @@ ${agyCatalogScript([], '1.5.12')}`, { mode: 0o755 });
       routes: ROUTES, fleet_roles: roles, fleet_hosts: null, hook_usage: null,
     }));
     expect(packages.length).toBeGreaterThan(0);
-    const claudeOnly = new Set(["repo-harness-herdr-portal", "repo-harness-orchestrator", "repo-harness-advisor", "repo-harness-seat-handoff"]);
+    const claudeOnly = new Set(["repo-harness-cloud-bridge", "repo-harness-herdr-portal", "repo-harness-orchestrator", "repo-harness-advisor", "repo-harness-seat-handoff"]);
     const expectedSkills = packages.map(pkg => {
       const hosts: SetupHost[] = pkg.name === "merge-gate" ? [] : ["claude"];
       if (hosts.length && !claudeOnly.has(pkg.name)) hosts.push("codex", "pi");

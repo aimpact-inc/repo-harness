@@ -207,6 +207,26 @@
       "audience": "bot"
     },
     {
+      "name": "repo-harness-cloud-bridge",
+      "kind": "facade",
+      "source": "assets/skills/repo-harness-cloud-bridge",
+      "provider": null,
+      "hosts": [
+        "claude"
+      ],
+      "profiles": [
+        "cloud"
+      ],
+      "owner": "core",
+      "explicitOnly": false,
+      "discoverability": "profile-facade",
+      "requires": [],
+      "mutatesRepoByDefault": false,
+      "summary": "Cloud-profile bridge for Claude hosted containers: maps available vs remote_only rh commands, enforces cloud token and GraphQL boundaries, and hands off local-host seat, council and cross-review work via Remote Control.",
+      "retirementCandidate": null,
+      "audience": "bot"
+    },
+    {
       "name": "repo-harness-architecture",
       "kind": "facade",
       "source": "assets/skill-commands/repo-harness-architecture",

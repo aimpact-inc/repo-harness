@@ -849,11 +849,27 @@ function removeSupersededPackedTarballs(packDir: string, installed: string): voi
   }
 }
 
-function syncRuntimeSkill(sourceRoot: string, plugins: readonly PluginId[], target: InstallTargetSpec, env: NodeJS.ProcessEnv = process.env, transaction?: string): GlobalRuntimeStep {
+function syncRuntimeSkill(
+  sourceRoot: string,
+  plugins: readonly PluginId[],
+  target: InstallTargetSpec,
+  env: NodeJS.ProcessEnv = process.env,
+  transaction?: string,
+  profile: InstallProfile = 'local',
+): GlobalRuntimeStep {
   const script = join(sourceRoot, 'scripts', 'sync-codex-installed-copies.sh');
   if (!existsSync(script)) return { step: 'sync repo-harness skill runtime', status: 'skipped', detail: 'script not found: ' + script };
   try {
-    const result = syncInstalledSkillCopies(sourceRoot, { ...env, REPO_HARNESS_INSTALL_PLUGINS: plugins.join(','), REPO_HARNESS_INCLUDE_PI: target === 'both' && plugins.includes('pi') ? '1' : '0' }, transaction);
+    const result = syncInstalledSkillCopies(
+      sourceRoot,
+      {
+        ...env,
+        REPO_HARNESS_INSTALL_PLUGINS: plugins.join(','),
+        REPO_HARNESS_HOST_PROFILE: profile,
+        REPO_HARNESS_INCLUDE_PI: target === 'both' && plugins.includes('pi') ? '1' : '0',
+      },
+      transaction,
+    );
     return { step: 'sync repo-harness skill runtime', status: result.ok ? 'ok' : 'failed', stdout: result.stdout, stderr: result.stderr };
   } catch (error) { return { step: 'sync repo-harness skill runtime', status: 'failed', detail: (error as Error).message }; }
 }
@@ -2027,7 +2043,7 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
   steps.push(architectureConfiguration);
   if (architectureConfiguration.status === 'failed') return finalizeRuntimeResult(steps);
 
-  if (opts.syncSkill !== false) steps.push(syncRuntimeSkill(sourceRoot, plugins, target, env, opts.transaction));
+  if (opts.syncSkill !== false) steps.push(syncRuntimeSkill(sourceRoot, plugins, target, env, opts.transaction, profile));
   else steps.push({ step: "sync repo-harness skill runtime", status: "skipped", detail: "disabled" });
 
   if (opts.hostAdapters !== false) steps.push(installHostAdapters(target, env, opts.overrides));

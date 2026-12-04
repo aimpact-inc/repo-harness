@@ -23,6 +23,20 @@ export type PluginId = (typeof PLUGIN_IDS)[number];
 export const SKILL_TIERS = ["hard-dependency", "optional"] as const;
 export type SkillTier = (typeof SKILL_TIERS)[number];
 
+/**
+ * The host profile. `local` installs every core surface. `cloud` is a hosted
+ * agent container (for example Claude Code on the web): it records a fixed
+ * plugin set, never installs herdr-core or the Herdr skill, installs
+ * cloud-profile skills such as `repo-harness-cloud-bridge`, and fails closed
+ * on remote-only commands.
+ */
+export const INSTALL_PROFILES = ["local", "cloud"] as const;
+export type InstallProfile = (typeof INSTALL_PROFILES)[number];
+
+export function isInstallProfile(value: unknown): value is InstallProfile {
+  return typeof value === "string" && (INSTALL_PROFILES as readonly string[]).includes(value);
+}
+
 export const PLUGIN_TIERS: Readonly<Record<PluginId, SkillTier>> = {
   architecture: "hard-dependency",
   colab: "optional",

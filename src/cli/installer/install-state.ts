@@ -4,7 +4,15 @@ import { requireHome } from '../../effects/repo-harness-home';
 import { join } from 'path';
 import { version as PACKAGE_VERSION } from '../../../package.json';
 import { isRecord } from '../../core/evidence/is-record';
-import { isPluginId, PLUGIN_IDS, type PluginId, type PluginSelection } from '../../core/skill-surface/plugin-manifest';
+import {
+  INSTALL_PROFILES,
+  isInstallProfile,
+  isPluginId,
+  PLUGIN_IDS,
+  type InstallProfile,
+  type PluginId,
+  type PluginSelection,
+} from '../../core/skill-surface/plugin-manifest';
 
 /**
  * The install-state read model: the state path, the protocol, the plugins and
@@ -16,18 +24,7 @@ import { isPluginId, PLUGIN_IDS, type PluginId, type PluginSelection } from '../
 
 export const INSTALL_STATE_PROTOCOL = 5 as const;
 
-/**
- * The host profile. `local` installs every core surface. `cloud` is a hosted
- * agent container (for example Claude Code on the web): it records a fixed
- * plugin set, never installs herdr-core or the Herdr skill, and the CLI
- * reports Herdr-dependent commands as remote-only.
- */
-export const INSTALL_PROFILES = ['local', 'cloud'] as const;
-export type InstallProfile = (typeof INSTALL_PROFILES)[number];
-
-export function isInstallProfile(value: unknown): value is InstallProfile {
-  return typeof value === 'string' && (INSTALL_PROFILES as readonly string[]).includes(value);
-}
+export { INSTALL_PROFILES, isInstallProfile, type InstallProfile };
 
 /** The fixed plugin set of the cloud profile: plugins that need only `gh`, `git`, Bun and the CLI. Sorted. */
 export const CLOUD_PROFILE_PLUGINS = ['architecture', 'product'] as const satisfies readonly PluginId[];

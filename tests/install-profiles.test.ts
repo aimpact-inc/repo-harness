@@ -40,6 +40,7 @@ import {
   installProfileStatePath,
   InstallStateError,
   parseInstallProfile,
+  type InstallProfile,
 } from '../src/cli/installer/install-state';
 import { isCommandPlugin, ownerEnabled, PLUGIN_IDS, PLUGIN_TIERS, type PluginId, type PluginSelection, type SurfaceOwner } from '../src/core/skill-surface/plugin-manifest';
 import { installSelection, runTransactionalRuntimeRefresh } from '../src/cli/runtime-transaction';
@@ -108,7 +109,7 @@ function withHome(run: (env: NodeJS.ProcessEnv) => void): void {
     REPO_HARNESS_HOME: join(home, '.repo-harness'), PATH: `${tools}:/usr/bin:/bin`,
   };
   seedGlobalPackageFixture(env, { mutable: true });
-  for (const key of ['CODEX_SKILLS_ROOT', 'CLAUDE_SKILLS_ROOT', 'PI_CODING_AGENT_DIR', 'REPO_HARNESS_INSTALL_PLUGINS', 'REPO_HARNESS_INCLUDE_PI']) delete env[key];
+  for (const key of ['CODEX_SKILLS_ROOT', 'CLAUDE_SKILLS_ROOT', 'PI_CODING_AGENT_DIR', 'REPO_HARNESS_INSTALL_PLUGINS', 'REPO_HARNESS_HOST_PROFILE', 'REPO_HARNESS_INCLUDE_PI']) delete env[key];
   try { run(env); } finally { rmSync(home, { recursive: true, force: true }); }
 }
 
@@ -216,6 +217,7 @@ function treeSnapshot(root: string): Record<string, string> {
 function writeManagedHostSurfaces(
   env: NodeJS.ProcessEnv,
   plugins: readonly PluginId[] = [],
+  profile: InstallProfile = 'local',
 ): { canonical: string; source: string } {
   const home = env.HOME!;
   const source = join(home, 'package-source');
@@ -242,6 +244,9 @@ function writeManagedHostSurfaces(
     if (dirname(dest) !== dirname(canonical) && !existsSync(router)) symlinkSync(source, router);
   };
   for (const facade of CORE_FACADES) markedFacade(join(home, '.codex', 'skills', facade));
+  if (profile === 'cloud') {
+    for (const facade of [...CORE_FACADES, 'repo-harness-cloud-bridge']) markedFacade(join(home, '.claude', 'skills', facade));
+  }
   for (const skill of WAZA_SKILLS) writePath(join(home, '.codex', 'skills', skill, 'SKILL.md'), '# external\n');
   for (const agent of MANAGED_AGENTS) writePath(join(home, '.codex', 'agents', `${agent}.toml`), '# managed\n');
   for (const id of plugins) {
@@ -612,10 +617,18 @@ describe('install selection', () => {
     expect([written.protocol, written.profile, written.previous.profile]).toEqual([5, 'local', 'local']);
   }));
 
-  test('an install records its profile, and an apply without a profile keeps the recorded one', () => withHome((env) => {
-    writeManagedHostSurfaces(env, ['architecture', 'product']);
+  test('an install records its profile, probes cloud-only skills on cloud, and keeps the recorded profile when omitted', () => withHome((env) => {
+    writeManagedHostSurfaces(env, ['architecture', 'product'], 'cloud');
+    const claudeBridge = join(env.HOME!, '.claude', 'skills', 'repo-harness-cloud-bridge');
+    rmSync(claudeBridge, { recursive: true, force: true });
+    // Without repo-harness-cloud-bridge on Claude, cloud apply fails closed on core-skills.
+    expect(() => applyInstallSelection(['architecture', 'product'], ['architecture', 'product'], env, new Date('2026-12-01T00:00:00Z'), undefined, { profile: 'cloud' }))
+      .toThrow('missing=core(core-skills)');
+    writeMarkedFacade(claudeBridge, '# managed\n');
     const cloud = applyInstallSelection(['architecture', 'product'], ['architecture', 'product'], env, new Date('2026-12-01T00:00:00Z'), undefined, { profile: 'cloud' });
     expect(cloud.state.profile).toBe('cloud');
+    expect(cloud.plan.skill_projections.some(entry => entry.host === 'claude' && entry.name === 'repo-harness-cloud-bridge')).toBe(true);
+    expect(cloud.plan.skill_projections.some(entry => entry.host === 'codex' && entry.name === 'repo-harness-cloud-bridge')).toBe(false);
     expect(readRecordedSelection(env)).toEqual({ status: 'recorded', selection: ['architecture', 'product'], plugins: ['architecture', 'product'], profile: 'cloud' });
     const bytes = readFileSync(installProfileStatePath(env));
     // update and the candidate pass no profile: a no-change apply keeps the state bytes.
@@ -623,7 +636,33 @@ describe('install selection', () => {
     expect(readFileSync(installProfileStatePath(env))).toEqual(bytes);
     const local = applyInstallSelection(['architecture', 'product'], ['architecture', 'product'], env, new Date('2026-12-03T00:00:00Z'), undefined, { profile: 'local' });
     expect([local.state.profile, local.state.previous?.profile]).toEqual(['local', 'cloud']);
+    expect(local.plan.skill_projections.some(entry => entry.name === 'repo-harness-cloud-bridge')).toBe(false);
     expect(rollbackInstallSelection(env).profile).toBe('cloud');
+  }));
+
+  test('the cloud profile sync projects repo-harness-cloud-bridge to Claude only and retires it when switching to local', () => withHome((env) => {
+    const source = join(env.HOME!, 'package-source');
+    seedSyncRuntime(source);
+    writePath(join(source, 'SKILL.md'), '# managed\n');
+    cpSync(join(ROOT, 'assets', 'skills', 'repo-harness-cloud-bridge'), join(source, 'assets', 'skills', 'repo-harness-cloud-bridge'), { recursive: true });
+    const claudeBridge = join(env.HOME!, '.claude', 'skills', 'repo-harness-cloud-bridge');
+    const codexBridge = join(env.HOME!, '.codex', 'skills', 'repo-harness-cloud-bridge');
+
+    const localFirst = runSkillSync(env, { REPO_HARNESS_SOURCE_ROOT: source, REPO_HARNESS_LINK_INSTALLED_COPIES: '1', REPO_HARNESS_INSTALL_PLUGINS: 'architecture,product', REPO_HARNESS_HOST_PROFILE: 'local' });
+    expect(localFirst.status, localFirst.stderr).toBe(0);
+    expect(existsSync(claudeBridge)).toBe(false);
+    expect(existsSync(codexBridge)).toBe(false);
+
+    const cloudSync = runSkillSync(env, { REPO_HARNESS_SOURCE_ROOT: source, REPO_HARNESS_LINK_INSTALLED_COPIES: '1', REPO_HARNESS_INSTALL_PLUGINS: 'architecture,product', REPO_HARNESS_HOST_PROFILE: 'cloud' });
+    expect(cloudSync.status, cloudSync.stderr).toBe(0);
+    expect(readlinkSync(claudeBridge)).toBe(join(source, 'assets', 'skills', 'repo-harness-cloud-bridge'));
+    expect(existsSync(codexBridge)).toBe(false);
+    expect(ownedPath(env, claudeBridge)?.owner).toBe('core');
+
+    const switchToLocal = runSkillSync(env, { REPO_HARNESS_SOURCE_ROOT: source, REPO_HARNESS_LINK_INSTALLED_COPIES: '1', REPO_HARNESS_INSTALL_PLUGINS: 'architecture,product', REPO_HARNESS_HOST_PROFILE: 'local' });
+    expect(switchToLocal.status, switchToLocal.stderr).toBe(0);
+    expect(existsSync(claudeBridge)).toBe(false);
+    expect(existsSync(codexBridge)).toBe(false);
   }));
 
   test('the cloud profile records its fixed plugin set for the Claude host only and refuses a plugin flag', () => {
@@ -642,6 +681,8 @@ describe('install selection', () => {
     expect(result.status, result.stderr).toBe(0);
     const plan = JSON.parse(result.stdout);
     expect([plan.profile, plan.selection, plan.requested_plugins]).toEqual(['cloud', ['architecture', 'product'], ['architecture', 'product']]);
+    expect(plan.skill_projections.some((entry: { host: string; name: string }) => entry.host === 'claude' && entry.name === 'repo-harness-cloud-bridge')).toBe(true);
+    expect(plan.skill_projections.some((entry: { host: string; name: string }) => entry.host === 'codex' && entry.name === 'repo-harness-cloud-bridge')).toBe(false);
     expect(readInstallState(env)).toBeNull();
     const refused = spawnSync(process.execPath, [CLI, 'install', '--profile', 'cloud', '--state'], { cwd: ROOT, encoding: 'utf-8', env });
     expect(refused.status).not.toBe(0);

@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from "fs";
 import { join, posix } from "path";
 import { decodePlanBlock } from "../src/core/board/plan-block";
 import { REVIEW_SEVERITY_BAR } from "../src/core/review/finding-severity";
+import { REMOTE_ONLY_COMMANDS } from "../src/cli/installer/remote-only";
 
 // SSD-06 migration: the pre-cutover 19-facade public action command surface
 // (all living flat under assets/skill-commands/) collapses into the plan's
@@ -42,6 +43,7 @@ const TARGET_FACADE_KIND_PACKAGES = [
   "repo-harness-sharpen",
   "repo-harness-reframe",
   "repo-harness-autopilot",
+  "repo-harness-cloud-bridge",
   "repo-harness-architecture",
   "repo-harness-archimap",
   // Post-cutover addition: a repo-owned facade sourced from
@@ -676,6 +678,31 @@ describe("repo-harness action command skills", () => {
     expect(skill).toContain("rh autopilot status");
     expect(skill).toContain("rh board advisor-timer start");
     expect(skill).toContain("Never call `rh publication merge`");
+  });
+
+  test("repo-harness-cloud-bridge covers every remote_only command, Remote Control hand-off, token boundary, and #3880 GraphQL limit", () => {
+    const skill = readSkillPackage("repo-harness-cloud-bridge");
+    const frontmatter = skill.match(/^---\n([\s\S]*?)\n---/)?.[1] ?? "";
+    const flagged = skill.split("\n").filter((line) => RUNTIME_RED_FLAGS.some((pattern) => pattern.test(line)));
+
+    expect(frontmatter).toContain("name: repo-harness-cloud-bridge");
+    expect(frontmatter).toContain("when_to_use:");
+    expect(frontmatter).not.toContain("disable-model-invocation: true");
+    expect(flagged).toEqual([]);
+    expect(skill).toContain("Bot entrypoint.");
+    expect(skill).toContain("rh doctor --json");
+    expect(skill).toContain("REMOTE_ONLY_COMMANDS");
+    for (const command of REMOTE_ONLY_COMMANDS) {
+      expect(skill, `missing remote_only command: ${command}`).toContain(`rh ${command}`);
+    }
+    expect(skill).toContain("Remote Control");
+    expect(skill).toContain("GitHub App");
+    expect(skill).toContain("personal access token (PAT)");
+    expect(skill).toContain("Keychain");
+    expect(skill).toContain("No Claude-only council");
+    expect(skill).toContain("#3880");
+    expect(skill).toContain("GraphQL");
+    expect(skill).toContain("repo-harness-issue-flow");
   });
 
   test("advisor, orchestrator, and events references enforce #3833 tick intake, advisor-plan priority, and plan completeness", () => {

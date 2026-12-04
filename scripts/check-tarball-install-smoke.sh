@@ -108,6 +108,7 @@ const required = [
   "src/cli/hook/runtime.ts",
   "SKILL.md",
   "assets/skill-commands/repo-harness-check/SKILL.md",
+  "assets/skills/repo-harness-cloud-bridge/SKILL.md",
   "assets/templates/helpers/capability-resolver.ts",
   "scripts/capability-config.ts",
   "scripts/change-assessment.ts",
@@ -858,10 +859,21 @@ if (state.profile !== 'cloud' || JSON.stringify(state.selection) !== '["architec
 const log = await Bun.file(join(tmp, 'cloud-install.log')).text();
 if (!log.includes('[runtime] skipped: ensure herdr-core (hc) - remote-only')) throw new Error(`cloud install did not skip hc:\n${log}`);
 if (await Bun.file(join(home, '.claude', 'skills', 'herdr', 'SKILL.md')).exists()) throw new Error('cloud install wrote the Herdr skill');
+if (!(await Bun.file(join(home, '.claude', 'skills', 'repo-harness-cloud-bridge', 'SKILL.md')).exists())) {
+  throw new Error('cloud install did not install repo-harness-cloud-bridge');
+}
+if (await Bun.file(join(home, '.codex', 'skills', 'repo-harness-cloud-bridge', 'SKILL.md')).exists()) {
+  throw new Error('cloud install wrote repo-harness-cloud-bridge into codex skills');
+}
 const { checks } = await Bun.file(join(tmp, 'cloud-doctor.json')).json();
 const profile = checks.find(row => row.id === 'install-profile');
 if (profile?.status !== 'ok' || !profile.remote_only?.includes('board dispatch') || !profile.remote_only?.includes('seats')) {
   throw new Error(`cloud doctor install-profile: ${JSON.stringify(profile)}`);
+}
+const cloudBridgeRow = checks.find(row => row.id === 'skill-projection')?.skills
+  ?.find(row => row.host === 'claude' && row.name === 'repo-harness-cloud-bridge');
+if (cloudBridgeRow?.ok !== true) {
+  throw new Error(`cloud doctor skill-projection missing ok repo-harness-cloud-bridge: ${JSON.stringify(cloudBridgeRow)}`);
 }
 const failed = checks.filter(row => row.status === 'fail');
 if (failed.length) throw new Error(`cloud doctor failed checks: ${failed.map(row => `${row.id}: ${row.detail}`).join('; ')}`);

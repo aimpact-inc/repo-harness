@@ -23,8 +23,15 @@ import {
   parseSkillSurfaceCatalog,
   type SkillSurfaceCatalog,
 } from "../src/core/skill-surface/catalog";
-import { hardDependencyPluginIds, parsePluginList, type PluginId } from "../src/core/skill-surface/plugin-manifest";
-import { syncSkillRoots } from "../src/effects/host-skill-roots";
+import {
+  hardDependencyPluginIds,
+  INSTALL_PROFILES,
+  isInstallProfile,
+  parsePluginList,
+  type InstallProfile,
+  type PluginId,
+} from "../src/core/skill-surface/plugin-manifest";
+import { SKILL_HOSTS, syncSkillRoots } from "../src/effects/host-skill-roots";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const MANIFEST_PATH = join(SCRIPT_DIR, "..", "assets", "skill-commands", "manifest.json");
@@ -46,6 +53,16 @@ function parseSelection(args: readonly string[]): readonly PluginId[] | undefine
   } catch (error) {
     fail((error as Error).message);
   }
+}
+
+/** `--profile <local|cloud>`; defaults to `local` when absent and fails closed on an unknown value. */
+function parseProfile(args: readonly string[]): InstallProfile {
+  const index = args.indexOf("--profile");
+  if (index < 0) return "local";
+  const value = args[index + 1];
+  if (value === undefined) fail("--profile requires a value");
+  if (!isInstallProfile(value)) fail(`unknown profile ${JSON.stringify(value)}; expected one of ${INSTALL_PROFILES.join(", ")}`);
+  return value;
 }
 
 function loadCatalog(): SkillSurfaceCatalog {
@@ -94,6 +111,7 @@ async function main(argv: readonly string[]): Promise<void> {
     return;
   }
   const selection = parseSelection(rest);
+  const profile = parseProfile(rest);
   const catalog = loadCatalog();
 
   if (subcommand === "audience-sources") {
@@ -108,7 +126,7 @@ async function main(argv: readonly string[]): Promise<void> {
   }
   if (subcommand === "facades") {
     if (selection === undefined) fail("facades requires --plugins <ids> or --all-plugins");
-    for (const name of facadesForSelection(catalog, selection)) console.log(name);
+    for (const name of facadesForSelection(catalog, selection, profile)) console.log(name);
     return;
   }
   if (subcommand === "selection-projection") {
@@ -119,8 +137,17 @@ async function main(argv: readonly string[]): Promise<void> {
     console.log(`claude-root\t${roots.claude ?? ""}`);
     console.log(`pi-root\t${roots.pi ?? ""}`);
     console.log(`root-override\t${roots.overridden ? 1 : 0}`);
-    for (const name of facadesForSelection(catalog, selection)) console.log(`facade\t${name}`);
-    const providers = hostSkillPlacements(catalog);
+    const pkgByName = new Map(catalog.packages.map((pkg) => [pkg.name, pkg]));
+    for (const name of facadesForSelection(catalog, selection, profile)) {
+      console.log(`facade\t${name}`);
+      const pkg = pkgByName.get(name);
+      if (pkg) {
+        for (const host of SKILL_HOSTS) {
+          if (!pkg.hosts.includes(host)) console.log(`facade-skip\t${host} ${name}`);
+        }
+      }
+    }
+    const providers = hostSkillPlacements(catalog, undefined, profile);
     for (const name of providers.claude) console.log(`provider\tclaude ${name}`);
     for (const name of providers.codex) console.log(`provider\tcodex ${name}`);
     for (const name of providers.pi) console.log(`provider\tpi ${name}`);
@@ -144,11 +171,11 @@ async function main(argv: readonly string[]): Promise<void> {
     return;
   }
   if (subcommand === "external-skills") {
-    for (const name of externalSkillsForSelection(catalog, selection)) console.log(name);
+    for (const name of externalSkillsForSelection(catalog, selection, profile)) console.log(name);
     return;
   }
   if (subcommand === "host-placements") {
-    const placements = hostSkillPlacements(catalog, selection);
+    const placements = hostSkillPlacements(catalog, selection, profile);
     for (const name of placements.claude) console.log(`claude ${name}`);
     for (const name of placements.codex) console.log(`codex ${name}`);
     return;

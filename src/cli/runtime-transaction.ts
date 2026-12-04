@@ -353,13 +353,13 @@ export async function runGlobalRuntimeBootstrap(
   const resolved = resolveRecordedSelection({ selection, plugins: current?.plugins ?? [] }, target);
   const { run: plugins, record } = resolved;
   assertArchitecturePolicySelection(process.cwd(), plugins);
-  const basePlan = planInstallSelection(selection, resolved, current, process.env);
+  const basePlan = planInstallSelection(selection, resolved, current, process.env, profile);
   const plan = { ...basePlan,
     pi_package: planPiPackage(basePlan.pi_package.source, plugins.includes('pi') && target === 'both' && rawOpts.hooks !== false),
     skill_projections: rawOpts.syncSkill === false ? [] : basePlan.skill_projections.filter(projection => projection.host !== 'pi' || target === 'both'),
   };
   if (rawOpts.dryRun === true) {
-    const removedDanglingSkillLinks = rawOpts.syncSkill === false ? [] : planSkillSync(plugins).retired
+    const removedDanglingSkillLinks = rawOpts.syncSkill === false ? [] : planSkillSync(plugins, process.env, undefined, undefined, profile).retired
       .filter(path => lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() && !existsSync(path));
     const hostConfig = previewHostConfig(hostAdapters, overrides, process.env);
     if (rawOpts.json === true) console.log(JSON.stringify({ ...plan, profile, removedDanglingSkillLinks, host_config: hostConfig }, null, 2));

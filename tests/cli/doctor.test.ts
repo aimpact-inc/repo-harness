@@ -1159,6 +1159,35 @@ describe('doctor install profile', () => {
       fs.rmSync(envRoot.root, { recursive: true, force: true });
     }
   }, 30_000);
+
+  test('checkSkillProjection judges repo-harness-cloud-bridge on Claude for the cloud profile only', () => withTempHome('repo-harness-doctor-cloud-skill', home => {
+    const packageRoot = path.join(home, '.bun/install/global/node_modules/repo-harness');
+    const root = path.resolve(import.meta.dir, '../..');
+    const env = { ...process.env, HOME: home, BUN_INSTALL: path.join(home, '.bun'), PATH: '/usr/bin:/bin' };
+    const bridgeSource = path.join(packageRoot, 'assets/skills/repo-harness-cloud-bridge');
+    const bridgeDest = path.join(home, '.claude/skills/repo-harness-cloud-bridge');
+    fs.mkdirSync(path.dirname(bridgeDest), { recursive: true });
+    fs.symlinkSync(bridgeSource, bridgeDest);
+    const statePath = installStateFixturePath(env);
+    fs.mkdirSync(path.dirname(statePath), { recursive: true });
+    const writeState = (profile: 'cloud' | 'local') => fs.writeFileSync(statePath, JSON.stringify({
+      protocol: 5, ...versions(['architecture', 'product']), selection: ['architecture', 'product'], profile,
+      transaction_id: `doctor-${profile}`, applied_at: '2026-12-04T00:00:00.000Z', previous: null,
+    }));
+    seedRecordedInstall(env, ['architecture', 'product'], ['architecture', 'product'], [{
+      path: bridgeDest, owner: 'core', committed: { type: 'symlink', target: bridgeSource },
+    }]);
+    writeState('cloud');
+    const cloudResult = checkSkillProjection('both', env);
+    expect(cloudResult.skills?.find(row => row.name === 'repo-harness-cloud-bridge')).toEqual({
+      host: 'claude', name: 'repo-harness-cloud-bridge', state: 'ok link', ok: true,
+    });
+    expect(cloudResult.detail).not.toContain(path.join(home, '.codex/skills/repo-harness-cloud-bridge'));
+    writeState('local');
+    const localResult = checkSkillProjection('both', env);
+    expect(localResult.skills?.some(row => row.name === 'repo-harness-cloud-bridge')).toBe(false);
+    expect(fs.existsSync(path.join(root, 'assets/skills/repo-harness-cloud-bridge/SKILL.md'))).toBe(true);
+  }));
 });
 
 describe('doctor skill projection', () => {

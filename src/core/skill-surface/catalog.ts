@@ -6,7 +6,17 @@
 // source path exists on disk.
 import { FileSyntaxError, parseJsonText } from "../evidence/file-syntax";
 import { isRecord } from "../evidence/is-record";
-import { HOST_PROGRAM_PLUGINS, isSurfaceOwner, ownerEnabled, SURFACE_OWNERS, type PluginId, type SurfaceOwner } from "./plugin-manifest";
+import {
+  HOST_PROGRAM_PLUGINS,
+  INSTALL_PROFILES,
+  isInstallProfile,
+  isSurfaceOwner,
+  ownerEnabled,
+  SURFACE_OWNERS,
+  type InstallProfile,
+  type PluginId,
+  type SurfaceOwner,
+} from "./plugin-manifest";
 import { SHA256_PREFIXED_PATTERN } from "../evidence/sha256-pattern";
 
 export const SKILL_SURFACE_CATALOG_VERSION = 4 as const;
@@ -65,6 +75,8 @@ export interface SkillSurfacePackage {
   /** Optional immutable full-tree digest required before host projection. */
   readonly integrity: string | null;
   readonly hosts: readonly SkillSurfaceHost[];
+  /** Optional install-profile restriction (e.g. ["cloud"]). Null means every install profile. */
+  readonly profiles: readonly InstallProfile[] | null;
   /** `core` or the plugin whose selection projects this package. */
   readonly owner: SurfaceOwner;
   /** True when no selection projects the package; an explicit command or flag installs it. */
@@ -121,6 +133,7 @@ export type SkillSurfaceCatalogDiagnosticCode =
   | "INVALID_KIND"
   | "INVALID_DISCOVERABILITY"
   | "INVALID_HOST"
+  | "INVALID_PROFILE"
   | "INVALID_OWNER"
   | "INVALID_INTEGRITY_SCOPE"
   | "DUPLICATE_NAME"
@@ -187,9 +200,21 @@ function sameStringSet(left: readonly string[], right: readonly string[]): boole
   return a.every((value, index) => value === b[index]);
 }
 
-/** A package that a plugin selection projects: not explicit-only, and its owner is enabled. */
-function selected(pkg: SkillSurfacePackage, plugins: readonly PluginId[]): boolean {
-  return !pkg.explicitOnly && ownerEnabled(pkg.owner, plugins);
+/** True when the package is allowed on `profile` (unrestricted packages match every profile). */
+export function packageEnabledOnProfile(
+  pkg: Pick<SkillSurfacePackage, "profiles">,
+  profile: InstallProfile = "local",
+): boolean {
+  return pkg.profiles === null || pkg.profiles.includes(profile);
+}
+
+/** A package that a plugin selection and install profile project: not explicit-only, owner enabled, and allowed on the profile. */
+function selected(
+  pkg: SkillSurfacePackage,
+  plugins: readonly PluginId[],
+  profile: InstallProfile = "local",
+): boolean {
+  return !pkg.explicitOnly && ownerEnabled(pkg.owner, plugins) && packageEnabledOnProfile(pkg, profile);
 }
 
 // --- validation --------------------------------------------------------
@@ -265,6 +290,28 @@ function validatePackage(
     }
   }
 
+  let profiles: readonly InstallProfile[] | null = null;
+  if (raw.profiles !== undefined && raw.profiles !== null) {
+    if (!isStringArray(raw.profiles) || raw.profiles.length === 0) {
+      diagnostics.push(diagnostic(
+        "FIELD_REQUIRED",
+        `${basePath}.profiles`,
+        `${name}: profiles must be null or a non-empty string array`,
+      ));
+    } else {
+      for (const [profileIndex, profile] of raw.profiles.entries()) {
+        if (!isInstallProfile(profile)) {
+          diagnostics.push(diagnostic(
+            "INVALID_PROFILE",
+            `${basePath}.profiles[${profileIndex}]`,
+            `${name}: profile must be one of ${INSTALL_PROFILES.join(", ")}`,
+          ));
+        }
+      }
+      profiles = raw.profiles as InstallProfile[];
+    }
+  }
+
   if (!isSurfaceOwner(raw.owner)) {
     diagnostics.push(diagnostic("INVALID_OWNER", `${basePath}.owner`, `${name}: owner must be one of ${SURFACE_OWNERS.join(", ")}`));
   }
@@ -327,6 +374,7 @@ function validatePackage(
     provider: typeof raw.provider === "string" ? raw.provider : null,
     integrity: typeof raw.integrity === "string" ? raw.integrity : null,
     hosts: isStringArray(raw.hosts) ? (raw.hosts as SkillSurfaceHost[]) : [],
+    profiles,
     owner: raw.owner as SurfaceOwner,
     explicitOnly: raw.explicitOnly === true,
     discoverability: (raw.discoverability as SkillSurfaceDiscoverability) ?? "cli-reference",
@@ -642,9 +690,13 @@ export function parseSkillSurfaceCatalog(
 
 // --- selectors (deterministic, over a valid catalog only) ------------------
 
-/** Ordered facade names that a plugin selection projects. */
-export function facadesForSelection(catalog: SkillSurfaceCatalog, plugins: readonly PluginId[]): readonly string[] {
-  return catalog.packages.filter((pkg) => pkg.kind === "facade" && selected(pkg, plugins)).map((pkg) => pkg.name);
+/** Ordered facade names that a plugin selection and install profile project. */
+export function facadesForSelection(
+  catalog: SkillSurfaceCatalog,
+  plugins: readonly PluginId[],
+  profile: InstallProfile = "local",
+): readonly string[] {
+  return catalog.packages.filter((pkg) => pkg.kind === "facade" && selected(pkg, plugins, profile)).map((pkg) => pkg.name);
 }
 
 /**
@@ -657,11 +709,12 @@ export function facadesForSelection(catalog: SkillSurfaceCatalog, plugins: reado
 export function hostSkillPlacements(
   catalog: SkillSurfaceCatalog,
   plugins?: readonly PluginId[],
+  profile: InstallProfile = "local",
 ): SkillSurfaceHostPlacements {
   const placements: Record<SkillSurfaceHost, string[]> = { claude: [], codex: [], pi: [], antigravity: [] };
   for (const pkg of catalog.packages) {
     if (pkg.kind !== "provider-skill") continue;
-    if (plugins !== undefined && !selected(pkg, plugins)) continue;
+    if (plugins !== undefined && !selected(pkg, plugins, profile)) continue;
     for (const host of pkg.hosts) {
       if (plugins !== undefined && (HOST_PROGRAM_PLUGINS as readonly string[]).includes(host) && !(plugins as readonly string[]).includes(host)) continue;
       placements[host].push(pkg.name);
@@ -674,9 +727,10 @@ export function hostSkillPlacements(
 export function externalSkillsForSelection(
   catalog: SkillSurfaceCatalog,
   plugins?: readonly PluginId[],
+  profile: InstallProfile = "local",
 ): readonly string[] {
   return catalog.packages
-    .filter((pkg) => pkg.kind === "external" && (plugins === undefined || selected(pkg, plugins)))
+    .filter((pkg) => pkg.kind === "external" && (plugins === undefined || selected(pkg, plugins, profile)))
     .map((pkg) => pkg.name);
 }
 

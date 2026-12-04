@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, realpathSync } from 'fs';
 import { join, resolve } from 'path';
 import { facadesForSelection, hostSkillPlacements, type SkillSurfaceCatalog } from '../../core/skill-surface/catalog';
-import { ownerEnabled, type PluginId } from '../../core/skill-surface/plugin-manifest';
+import { ownerEnabled, type InstallProfile, type PluginId } from '../../core/skill-surface/plugin-manifest';
 import { hostSkillRoot, stagedSkillRoot, SKILL_HOSTS, type SkillHost } from '../../effects/host-skill-roots';
 
 export function bunGlobalPackageRoot(env?: NodeJS.ProcessEnv): string | null {
@@ -54,9 +54,10 @@ export function expectedSkillProjections(
   home: string,
   plugins: readonly PluginId[],
   env: NodeJS.ProcessEnv = process.env,
+  profile: InstallProfile = 'local',
 ): readonly SkillProjection[] {
-  const facades = new Set(facadesForSelection(catalog, plugins));
-  const placements = hostSkillPlacements(catalog, plugins);
+  const facades = new Set(facadesForSelection(catalog, plugins, profile));
+  const placements = hostSkillPlacements(catalog, plugins, profile);
   return SKILL_HOSTS.filter(host => host !== 'pi' || plugins.includes('pi')).flatMap(host => {
     const names = new Set([...facades, ...placements[host]]);
     const root = hostSkillRoot(home, host, env);

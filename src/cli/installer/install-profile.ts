@@ -42,6 +42,7 @@ import {
 } from './managed-entries';
 import {
   mutationPathSkillNames as catalogMutationPathSkillNames,
+  packageEnabledOnProfile,
   requiredExplicitExternalDependencyInstallGroups,
   validateSkillSurfaceCatalogValue,
   selectionOwnedSkillNames,
@@ -532,10 +533,22 @@ export function installProfileTransactionPaths(env: NodeJS.ProcessEnv = process.
  * `sourceRoot` is the exact root string that the writer gets: the targets are
  * built as the writer builds them (`$SOURCE_ROOT/$source`).
  */
-export function planSkillSync(plugins: readonly PluginId[], env: NodeJS.ProcessEnv = process.env, catalog = loadSkillSurfaceCatalog(), sourceRoot?: string) {
+export function planSkillSync(
+  plugins: readonly PluginId[],
+  env: NodeJS.ProcessEnv = process.env,
+  catalog = loadSkillSurfaceCatalog(),
+  sourceRoot?: string,
+  profile: InstallProfile = 'local',
+) {
   const { repoHarnessSkills } = catalogMutationPathSkillNames(catalog);
   const prior = readPathRecords(env);
-  const selected = new Set(facadesForSelection(catalog, plugins));
+  const selected = new Set(facadesForSelection(catalog, plugins, profile));
+  const pkgByName = new Map(catalog.packages.map(pkg => [pkg.name, pkg]));
+  const selectedForHost = (host: SkillHost, name: string): boolean => {
+    if (!selected.has(name)) return false;
+    const pkg = pkgByName.get(name);
+    return pkg === undefined || pkg.hosts.includes(host);
+  };
   const linkSources = new Map<string, string>();
   if (sourceRoot !== undefined) {
     linkSources.set('repo-harness', sourceRoot);
@@ -546,7 +559,9 @@ export function planSkillSync(plugins: readonly PluginId[], env: NodeJS.ProcessE
     }
   }
   const declared = new Map<string, { path: string; owner: SurfaceOwner; adopt?: string }>();
+  const roots = syncSkillRoots(env, requireHome(env), plugins);
   for (const root of effectiveSkillRoots(plugins, env)) {
+    const host: SkillHost = root === roots.codex ? 'codex' : root === roots.claude ? 'claude' : 'pi';
     const names = new Set(repoHarnessSkills);
     if (statSync(root, { throwIfNoEntry: false })?.isDirectory()) {
       for (const name of readdirSync(root)) {
@@ -561,23 +576,23 @@ export function planSkillSync(plugins: readonly PluginId[], env: NodeJS.ProcessE
       const owner = ownerForInstallPath(path, env, catalog) ?? (record && isSurfaceOwner(record.owner) ? record.owner : null);
       if (owner === null || (!ownerEnabled(owner, plugins) && !record)) continue;
       const entry = lstatSync(path, { throwIfNoEntry: false });
-      const adopt = linkSources.get(name);
+      const adopt = name === 'repo-harness' || selectedForHost(host, name) ? linkSources.get(name) : undefined;
       if (entry && !record && adopt !== undefined && entry.isSymbolicLink() && readlinkSync(path) === adopt) {
         declared.set(key, { path, owner, adopt });
         continue;
       }
       if (entry && (!record || record.kind === 'user_managed'
         || record.owner !== owner || !pathRecordIsCurrent(key, record))) continue;
+      if (!entry && name !== 'repo-harness' && !selectedForHost(host, name)) continue;
       declared.set(key, { path, owner });
     }
   }
-  const providers = hostSkillPlacements(catalog);
+  const providers = hostSkillPlacements(catalog, undefined, profile);
   const integrations = new Set(catalog.packages.filter(pkg => pkg.kind === 'integration').map(pkg => pkg.name));
-  const roots = syncSkillRoots(env, requireHome(env), plugins);
   const retired = [...declared.values()].filter(({ path }) => {
     const name = basename(path), root = dirname(path);
-    const host = root === roots.codex ? 'codex' : root === roots.claude ? 'claude' : 'pi';
-    return lstatExists(path) && name.startsWith(FACADE_NAME_PREFIX) && !selected.has(name) && !providers[host].includes(name) && !integrations.has(name);
+    const host: SkillHost = root === roots.codex ? 'codex' : root === roots.claude ? 'claude' : 'pi';
+    return lstatExists(path) && name.startsWith(FACADE_NAME_PREFIX) && !selectedForHost(host, name) && !providers[host].includes(name) && !integrations.has(name);
   }).map(entry => entry.path);
   return { declared: [...declared.values()], retired };
 }
@@ -1096,23 +1111,28 @@ function executableEvidence(name: string, env: NodeJS.ProcessEnv): string[] {
   return existing(executableCandidatePaths(name, requireHome(env), env));
 }
 
-/** The facades and provider skills that an owner's probe requires. */
-function ownedProbeSkills(catalog: SkillSurfaceCatalog, owner: SurfaceOwner) {
-  return catalog.packages.filter(pkg => (pkg.kind === 'facade' || pkg.kind === 'provider-skill') && pkg.owner === owner && !pkg.explicitOnly);
+/** The facades and provider skills that an owner's probe requires on `profile`. */
+function ownedProbeSkills(catalog: SkillSurfaceCatalog, owner: SurfaceOwner, profile: InstallProfile = 'local') {
+  return catalog.packages.filter(pkg => (pkg.kind === 'facade' || pkg.kind === 'provider-skill') && pkg.owner === owner && !pkg.explicitOnly && packageEnabledOnProfile(pkg, profile));
 }
 
 /**
  * Each host root requires the owned skills that list its host. The set is
- * present when one root holds its non-empty required set completely.
+ * present when one root holds the owner's complete required set (every package
+ * in `packages` must be supported and present on that host, so a host that
+ * omits a Claude-only skill such as `repo-harness-cloud-bridge` cannot satisfy
+ * the cloud profile probe).
  */
 function completeHostSkillSetEvidence(home: string, hosts: readonly SkillHost[], packages: ReturnType<typeof ownedProbeSkills>,
   env: NodeJS.ProcessEnv, refused: readonly string[]): string[] {
   for (const host of hosts) {
     const root = hostSkillRoot(home, host, env);
     // A skill entry that the gate refused to replace is present evidence: it holds the user's copy, a dangling link included.
-    const paths = packages.filter(pkg => pkg.hosts.includes(host))
+    const supported = packages.filter(pkg => pkg.hosts.includes(host));
+    if (supported.length !== packages.length || supported.length === 0) continue;
+    const paths = supported
       .map(pkg => join(root, pkg.name)).map(skill => refused.includes(skill) ? skill : join(skill, 'SKILL.md'));
-    if (paths.length > 0 && paths.every(path => refused.includes(path) ? lstatExists(path) : existsSync(path))) return paths;
+    if (paths.every(path => refused.includes(path) ? lstatExists(path) : existsSync(path))) return paths;
   }
   return [];
 }
@@ -1142,14 +1162,14 @@ function allOrNone(home: string, hosts: readonly SkillHost[], relativePaths: rea
   return canonicalEvidenceMatchesAll(evidence, relativePaths) ? evidence : [];
 }
 
-function probeCore(env: NodeJS.ProcessEnv, catalog: SkillSurfaceCatalog, hosts: readonly SkillHost[], refused: readonly string[]): OwnerProbe {
+function probeCore(env: NodeJS.ProcessEnv, catalog: SkillSurfaceCatalog, hosts: readonly SkillHost[], refused: readonly string[], profile: InstallProfile): OwnerProbe {
   const home = requireHome(env);
   const adapters = ([
     { path: join(home, '.codex', 'hooks.json'), host: 'codex' },
     { path: join(home, '.claude', 'settings.json'), host: 'claude' },
   ] as const).filter(({ path, host }) => existsSync(path) && adapterHasRequiredProjection(path, host, env)).map(({ path }) => path);
   const fleet = completeAgentFleetEvidence(home);
-  const coreFacades = ownedProbeSkills(catalog, 'core').filter(pkg => pkg.kind === 'facade');
+  const coreFacades = ownedProbeSkills(catalog, 'core', profile).filter(pkg => pkg.kind === 'facade');
   return probe({
     'cli': executableEvidence('rh', env),
     'effective-state': canonicalEvidence(home, hosts, ['src/cli/commands/state.ts'], env),
@@ -1172,15 +1192,15 @@ function probePi(env: NodeJS.ProcessEnv): OwnerProbe {
   return probe({ 'pi-package': piPackagePresent(source, env) ? [source] : [] });
 }
 
-function probeOwners(plugins: readonly PluginId[], env: NodeJS.ProcessEnv, refused: readonly string[]): Partial<Record<SurfaceOwner, OwnerProbe>> {
+function probeOwners(plugins: readonly PluginId[], env: NodeJS.ProcessEnv, refused: readonly string[], profile: InstallProfile = 'local'): Partial<Record<SurfaceOwner, OwnerProbe>> {
   const home = requireHome(env);
   const catalog = loadSkillSurfaceCatalog();
   const hosts = selectedSkillHosts(plugins);
-  const probes: Partial<Record<SurfaceOwner, OwnerProbe>> = { core: probeCore(env, catalog, hosts, refused) };
+  const probes: Partial<Record<SurfaceOwner, OwnerProbe>> = { core: probeCore(env, catalog, hosts, refused, profile) };
   for (const id of plugins) {
     if (isCommandPlugin(id)) continue;
     if (id === 'pi') probes.pi = probePi(env);
-    else probes[id] = probe({ skills: completeHostSkillSetEvidence(home, hosts, ownedProbeSkills(catalog, id), env, refused) });
+    else probes[id] = probe({ skills: completeHostSkillSetEvidence(home, hosts, ownedProbeSkills(catalog, id, profile), env, refused) });
   }
   return probes;
 }
@@ -1192,7 +1212,7 @@ export function installStateStatus(
   records: PathRecords = readPathRecords(env),
   refused: readonly string[] = [],
 ): InstallStateStatus {
-  const probes = probeOwners(enabledPlugins(state), env, refused);
+  const probes = probeOwners(enabledPlugins(state), env, refused, state.profile);
   const missing = (Object.entries(probes) as [SurfaceOwner, OwnerProbe][])
     .filter(([, result]) => result.status === 'missing')
     .map(([owner]) => owner);
@@ -1330,6 +1350,7 @@ export function planInstallSelection(
   resolved: Pick<SelectionResolution, 'run' | 'record'> & { readonly skipped?: readonly SkippedPlugin[] },
   current: InstallState | null,
   env: NodeJS.ProcessEnv = process.env,
+  profile: InstallProfile = current?.profile ?? 'local',
 ): InstallPlan {
   const packageRoot = bunGlobalPackageRoot(env);
   if (packageRoot === null) throw new Error('Bun global package root unavailable: set HOME, USERPROFILE or BUN_INSTALL');
@@ -1339,7 +1360,7 @@ export function planInstallSelection(
     hosts: INSTALL_HOSTS,
     pi_package: planPiPackage(packageRoot, resolved.run.includes('pi'), env),
     pi_antigravity_package: planPiAntigravityPackage(resolved.run.includes('pi'), env),
-    skill_projections: expectedSkillProjections(loadSkillSurfaceCatalog(), packageRoot, requireHome(env), resolved.run, env),
+    skill_projections: expectedSkillProjections(loadSkillSurfaceCatalog(), packageRoot, requireHome(env), resolved.run, env, profile),
     protocol: INSTALL_STATE_PROTOCOL,
     selection,
     requested_plugins: plugins,
@@ -1396,12 +1417,12 @@ export function applyInstallSelection(
   const kept = options.kept ?? [];
   const ran = plugins.filter(id => !kept.includes(id));
   const current = readInstallState(env);
-  const plan = planInstallSelection(selection, { run: ran, record: plugins }, current, env);
+  const profile = options.profile ?? current?.profile ?? 'local';
+  const plan = planInstallSelection(selection, { run: ran, record: plugins }, current, env, profile);
   const { records: prior, outside, unsupported } = readPathRecordSet(env);
   const records = carriedRecords(prior, kept);
   const committed = selectionRecords(records, plugins);
   const recordedVersions = versions(plugins);
-  const profile = options.profile ?? current?.profile ?? 'local';
   const unchanged = current !== null
     && JSON.stringify({ core: current.core, plugins: current.plugins }) === JSON.stringify(recordedVersions)
     && JSON.stringify(current.selection) === JSON.stringify(selection)

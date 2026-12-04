@@ -568,7 +568,8 @@ export function checkSkillProjection(target: DoctorTarget = 'both', env: NodeJS.
     if (catalog.status !== 'valid') throw new Error(`invalid skill catalog: ${manifestPath}`);
     const judgments: SkillProjectionJudgment[] = [];
     const details: string[] = [];
-    for (const projection of expectedSkillProjections(catalog.catalog, sourceRoot, home, plugins, env)) {
+    const profile: InstallProfile = installed?.profile ?? 'local';
+    for (const projection of expectedSkillProjections(catalog.catalog, sourceRoot, home, plugins, env, profile)) {
       if (target !== 'both' && target !== projection.host) continue;
       const state = skillProjectionState(projection, contract);
       const record = installed ? ownedPath(env, projection.destination, pathRecords) : null;

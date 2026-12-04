@@ -43,6 +43,9 @@ if [[ -n "${REPO_HARNESS_INSTALL_PLUGINS+set}" ]]; then
 else
   SELECTION_ARGS=(--all-plugins)
 fi
+if [[ -n "${REPO_HARNESS_HOST_PROFILE:-}" ]]; then
+  SELECTION_ARGS+=(--profile "$REPO_HARNESS_HOST_PROFILE")
+fi
 if [[ ! -d "$SOURCE_ROOT" ]]; then
   echo "[sync-installed] Source root not found: $SOURCE_ROOT" >&2
   exit 1
@@ -74,6 +77,7 @@ CLAUDE_SKILLS_ROOT=""
 PI_SKILLS_ROOT=""
 SKILL_ROOT_OVERRIDE=""
 SELECTED_FACADES=""
+SKIPPED_FACADES=""
 PROVIDER_PLACEMENTS=""
 INTEGRATION_NAMES=""
 while IFS=$'\t' read -r projection_kind projection_value; do
@@ -83,6 +87,7 @@ while IFS=$'\t' read -r projection_kind projection_value; do
     pi-root) PI_SKILLS_ROOT="$projection_value" ;;
     root-override) SKILL_ROOT_OVERRIDE="$projection_value" ;;
     facade) SELECTED_FACADES+="${SELECTED_FACADES:+$'\n'}$projection_value" ;;
+    facade-skip) SKIPPED_FACADES+="${SKIPPED_FACADES:+$'\n'}$projection_value" ;;
     provider) PROVIDER_PLACEMENTS+="${PROVIDER_PLACEMENTS:+$'\n'}$projection_value" ;;
     integration) INTEGRATION_NAMES+="${INTEGRATION_NAMES:+$'\n'}$projection_value" ;;
   esac
@@ -285,17 +290,34 @@ facade_selected() {
   path_in_list "$wanted" <<< "$SELECTED_FACADES"
 }
 
+root_host() {
+  local root="$1"
+  if [[ "$root" == "$CODEX_SKILLS_ROOT" ]]; then
+    printf 'codex'
+  elif [[ -n "$CLAUDE_SKILLS_ROOT" && "$root" == "$CLAUDE_SKILLS_ROOT" ]]; then
+    printf 'claude'
+  elif [[ -n "$PI_SKILLS_ROOT" && "$root" == "$PI_SKILLS_ROOT" ]]; then
+    printf 'pi'
+  fi
+}
+
+facade_selected_for_root() {
+  local root="$1"
+  local wanted="$2"
+  facade_selected "$wanted" || return 1
+  local host
+  host="$(root_host "$root")"
+  if [[ -z "$host" || -z "$SKIPPED_FACADES" ]]; then
+    return 0
+  fi
+  ! path_in_list "$host $wanted" <<< "$SKIPPED_FACADES"
+}
+
 provider_skill_for_root() {
   local root="$1"
   local wanted="$2"
-  local host=""
-  if [[ "$root" == "$CODEX_SKILLS_ROOT" ]]; then
-    host="codex"
-  elif [[ -n "$CLAUDE_SKILLS_ROOT" && "$root" == "$CLAUDE_SKILLS_ROOT" ]]; then
-    host="claude"
-  elif [[ -n "$PI_SKILLS_ROOT" && "$root" == "$PI_SKILLS_ROOT" ]]; then
-    host="pi"
-  fi
+  local host
+  host="$(root_host "$root")"
   [[ -n "$host" ]] && path_in_list "$host $wanted" <<< "$PROVIDER_PLACEMENTS"
 }
 
@@ -316,7 +338,7 @@ preflight_skill_root() {
     # Skip them before scanning the selected-name list for each host.
     facade_src="$(join_path "$SOURCE_ROOT" "$source")"
     [[ -d "$facade_src" && -f "$facade_src/SKILL.md" ]] || continue
-    facade_selected "$name" || continue
+    facade_selected_for_root "$root" "$name" || continue
     assert_managed_dest "$(join_path "$root" "$name")" || exit 1
   done <<< "$FACADE_SOURCES"
 }
@@ -331,7 +353,7 @@ remove_retired_owned_facades() {
     dest="$(join_path "$root" "$name")"
     provider_skill_for_root "$root" "$name" && continue
     integration_skill "$name" && continue
-    facade_selected "$name" && continue
+    facade_selected_for_root "$root" "$name" && continue
     source_rel="$(facade_source_for "$name")"
     source=""
     [[ -n "$source_rel" ]] && source="$(join_path "$SOURCE_ROOT" "$source_rel")"
@@ -367,7 +389,7 @@ sync_command_facades() {
     [[ -n "$name" ]] || continue
     facade_src="$(join_path "$SOURCE_ROOT" "$source")"
     [[ -d "$facade_src" && -f "$facade_src/SKILL.md" ]] || continue
-    facade_selected "$name" || continue
+    facade_selected_for_root "$root" "$name" || continue
     dest="$(join_path "$root" "$name")"
     if [[ "$mode" == "link" ]]; then
       remove_managed_dest "$dest"

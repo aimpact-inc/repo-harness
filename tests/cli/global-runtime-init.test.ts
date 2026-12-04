@@ -620,7 +620,7 @@ function setupFakeSource(root: string): void {
   writeFileSync(join(root, 'assets', 'skills', 'repo-harness-cross-review', 'SKILL.md'), 'repo-harness-cross-review\n');
   writeExecutable(root,
     join(root, 'scripts', 'sync-codex-installed-copies.sh'),
-    '#!/bin/bash\nset -euo pipefail\necho "sync runtime link=${REPO_HARNESS_LINK_INSTALLED_COPIES:-unset}"\n',
+    '#!/bin/bash\nset -euo pipefail\necho "sync runtime link=${REPO_HARNESS_LINK_INSTALLED_COPIES:-unset} profile=${REPO_HARNESS_HOST_PROFILE:-unset}"\n',
   );
   writeExecutable(root,
     join(root, 'scripts', 'install-agent-fleet.sh'),
@@ -1318,6 +1318,7 @@ describe('install command global runtime bootstrap', () => {
 
       expect(result.exitCode, result.stdout).toBe(0);
       const step = (name: string) => result.steps.find((entry) => entry.step === name);
+      expect(step('sync repo-harness skill runtime')?.stdout).toContain('profile=cloud');
       expect(step('ensure CodeGraph CLI')?.status).toBe('ok');
       expect(step('configure CodeGraph MCP')?.status).toBe('ok');
       const claudeConfig = JSON.parse(readFileSync(join(home, '.claude.json'), 'utf-8'));
