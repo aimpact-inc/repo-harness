@@ -4417,6 +4417,8 @@ process.exit(2);
     const writerModuleUrl = new URL('../src/effects/architecture/projection-writer.ts', import.meta.url).href;
     const runChildSync = (switchToSsh: boolean) => {
       const script = [
+        `import { existsSync } from 'node:fs';`,
+        `import { join } from 'node:path';`,
         `import { execFileSync } from 'node:child_process';`,
         `import { ensureIsolatedWriterRepository } from ${JSON.stringify(writerModuleUrl)};`,
         `const stateDir = process.argv[1];`,
@@ -4443,6 +4445,8 @@ process.exit(2);
         `  commitGpgsign: execFileSync('git', ['-C', writerDir, 'config', '--bool', '--get', 'commit.gpgsign'], { encoding: 'utf8' }).trim(),`,
         `  commitGpgsignLocal: gitLocalAll('commit.gpgsign'),`,
         `  sshCommand: gitEffectiveAll('core.sshCommand'),`,
+        `  includePathLocal: gitLocalAll('include.path'),`,
+        `  credIncludeExists: existsSync(join(writerDir, '.git', 'repo-harness-credential.gitconfig')),`,
         `  credHelperLocal: gitLocalAll('credential.helper'),`,
         `  credHelperEffective: gitEffectiveAll('credential.helper'),`,
         `  credHostHelperLocal: gitLocalAll('credential.https://creds.example.invalid.helper'),`,
@@ -4451,6 +4455,7 @@ process.exit(2);
         `  credUsernameEffective: gitEffectiveAll('credential.https://creds.example.invalid.username'),`,
         `  credUseHttpPathEffective: gitEffectiveAll('credential.https://creds.example.invalid.usehttppath'),`,
         `  credUnrelatedLocal: gitLocalAll('credential.https://unrelated.example.invalid.helper'),`,
+        `  credUnrelatedEffective: gitEffectiveAll('credential.https://unrelated.example.invalid.helper'),`,
         `}));`,
       ].join('\n');
       const res = spawnSync(process.execPath, ['-e', script, stateCred, repoCred, switchToSsh ? 'ssh' : 'http'], {
@@ -4467,6 +4472,8 @@ process.exit(2);
         commitGpgsign: string;
         commitGpgsignLocal: string[];
         sshCommand: string[];
+        includePathLocal: string[];
+        credIncludeExists: boolean;
         credHelperLocal: string[];
         credHelperEffective: string[];
         credHostHelperLocal: string[];
@@ -4475,6 +4482,7 @@ process.exit(2);
         credUsernameEffective: string[];
         credUseHttpPathEffective: string[];
         credUnrelatedLocal: string[];
+        credUnrelatedEffective: string[];
       };
     };
 
@@ -4486,16 +4494,21 @@ process.exit(2);
     expect(httpResult.commitGpgsign).toBe('true');
     expect(httpResult.commitGpgsignLocal).toEqual(['true']);
     expect(httpResult.sshCommand).toEqual(['ssh -i /tmp/included-ssh-key']);
-    expect(httpResult.credHelperLocal).toEqual(['', '!/tmp/repo-inc-helper']);
+    expect(httpResult.includePathLocal).toEqual(['repo-harness-credential.gitconfig']);
+    expect(httpResult.credIncludeExists).toBe(true);
+    expect(httpResult.credHelperLocal).toEqual([]);
     expect(httpResult.credHelperEffective).toEqual(['store --file /tmp/global-fallback', '', '!/tmp/repo-inc-helper']);
-    expect(httpResult.credHostHelperLocal).toEqual(['!/tmp/included-host-helper']);
+    expect(httpResult.credHostHelperLocal).toEqual([]);
     expect(httpResult.credHostHelperEffective).toEqual(['/tmp/global-host-helper', '!/tmp/included-host-helper']);
     expect(httpResult.credOrgHelperEffective).toEqual(['!/tmp/included-org-helper']);
     expect(httpResult.credUsernameEffective).toEqual(['included-user']);
     expect(httpResult.credUseHttpPathEffective).toEqual(['true']);
     expect(httpResult.credUnrelatedLocal).toEqual([]);
+    expect(httpResult.credUnrelatedEffective).toEqual([]);
 
     const sshResult = runChildSync(true);
+    expect(sshResult.includePathLocal).toEqual([]);
+    expect(sshResult.credIncludeExists).toBe(false);
     expect(sshResult.credHelperLocal).toEqual([]);
     expect(sshResult.credHostHelperLocal).toEqual([]);
     expect(sshResult.credOrgHelperEffective).toEqual([]);
@@ -4555,6 +4568,88 @@ process.exit(2);
     expect(fillCredRes.stdout).toContain('username=global-u');
     expect(fillCredRes.stdout).toContain('password=global-p');
 
+    // P1-writer-usehttppath-precedence: cross-section last-match precedence (generic vs host-scoped useHttpPath) holds across re-syncs.
+    const uhpRoot = join(root, 'usehttppath-precedence');
+    const uhpGlobalCfg = join(uhpRoot, 'global.gitconfig');
+    const uhpRepo = join(uhpRoot, 'repo');
+    const uhpState = join(uhpRoot, 'state');
+    const uhpHelperJs = join(uhpRoot, 'uhp-helper.js');
+    mkdirSync(uhpRepo, { recursive: true });
+    mkdirSync(uhpState, { recursive: true });
+    writeFileSync(
+      uhpHelperJs,
+      [
+        'import { readFileSync } from "node:fs";',
+        '(async () => {',
+        '  if (process.argv[2] === "get") {',
+        '    const stdin = typeof Bun !== "undefined" ? await Bun.stdin.text() : readFileSync(0, "utf8");',
+        '    const hasPath = /^path=/m.test(stdin);',
+        '    process.stdout.write(`username=has-path-${hasPath}\\npassword=ok\\n`);',
+        '  }',
+        '})();',
+      ].join('\n'),
+    );
+    const uhpHelperCmd = `!${execQuoted} "${toGitConfigPath(uhpHelperJs)}"`;
+    writeFileSync(uhpGlobalCfg, '[credential]\n\tuseHttpPath = true\n');
+    const uhpEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      HOME: uhpRoot,
+      GIT_CONFIG_GLOBAL: uhpGlobalCfg,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_TERMINAL_PROMPT: '0',
+    };
+    git(uhpRepo, ['init', '-q', '-b', 'main'], uhpEnv);
+    git(uhpRepo, ['remote', 'add', 'origin', 'https://uhp.example.invalid/org/repo.git'], uhpEnv);
+    const uhpRepoConfigBase = readFileSync(join(uhpRepo, '.git', 'config'), 'utf8');
+    const syncAndFillUhp = (trailingSections: string) => {
+      writeFileSync(join(uhpRepo, '.git', 'config'), `${uhpRepoConfigBase}\n${trailingSections}`);
+      const writerRes = spawnSync(process.execPath, ['-e', fillScript, uhpState, uhpRepo], {
+        encoding: 'utf8',
+        env: uhpEnv,
+      });
+      expect(writerRes.status, writerRes.stderr).toBe(0);
+      const uhpWriterDir = writerRes.stdout.trim();
+      const sourceFill = spawnSync('git', ['-C', uhpRepo, 'credential', 'fill'], {
+        input: 'url=https://uhp.example.invalid/org/repo.git\n\n',
+        encoding: 'utf8',
+        env: uhpEnv,
+      });
+      expect(sourceFill.status, sourceFill.stderr).toBe(0);
+      const writerFill = spawnSync('git', ['-C', uhpWriterDir, 'credential', 'fill'], {
+        input: 'url=https://uhp.example.invalid/org/repo.git\n\n',
+        encoding: 'utf8',
+        env: uhpEnv,
+      });
+      expect(writerFill.status, writerFill.stderr).toBe(0);
+      return { sourceStdout: sourceFill.stdout, writerStdout: writerFill.stdout };
+    };
+    const hostFirst = syncAndFillUhp(
+      [
+        '[credential]',
+        `\thelper = ${uhpHelperCmd}`,
+        '[credential "https://uhp.example.invalid"]',
+        '\tuseHttpPath = true',
+        '[credential]',
+        '\tuseHttpPath = false',
+        '',
+      ].join('\n'),
+    );
+    expect(hostFirst.sourceStdout).toContain('username=has-path-false');
+    expect(hostFirst.writerStdout).toContain('username=has-path-false');
+
+    const genericFirst = syncAndFillUhp(
+      [
+        '[credential]',
+        `\thelper = ${uhpHelperCmd}`,
+        '\tuseHttpPath = false',
+        '[credential "https://uhp.example.invalid"]',
+        '\tuseHttpPath = true',
+        '',
+      ].join('\n'),
+    );
+    expect(genericFirst.sourceStdout).toContain('username=has-path-true');
+    expect(genericFirst.writerStdout).toContain('username=has-path-true');
+
     // 3) P2-first-linked-relative-remote: resolving from linked worktree FIRST resolves relative to primary checkout.
     const sepRoot = join(root, 'separate-git-dir-case');
     const sepGitDir = join(sepRoot, 'git-store', 'repo.git');
@@ -4607,6 +4702,36 @@ process.exit(2);
 
     const normWriter = ensureIsolatedWriterRepository(normFreshState, normLinkedWt);
     expect(resolve(git(normWriter, ['remote', 'get-url', '--all', '--', 'origin']))).toBe(resolve(realpathSync(normBareRemote)));
+
+    // First-invocation from linked worktree of a --separate-git-dir repo WITHOUT core.worktree fails closed on relative remote,
+    // while an absolute remote URL succeeds cleanly without falling back to the split git-dir metadata directory.
+    const noCwRoot = join(root, 'separate-git-dir-no-core-worktree');
+    const noCwGitDir = join(noCwRoot, 'git-store', 'repo.git');
+    const noCwPrimary = join(noCwRoot, 'work', 'primary');
+    const noCwBare = join(noCwRoot, 'work', 'rel-remote.git');
+    const noCwLinked = join(noCwRoot, 'elsewhere', 'linked-wt');
+    const noCwState = join(noCwRoot, 'fresh-state');
+    mkdirSync(noCwBare, { recursive: true });
+    mkdirSync(join(noCwRoot, 'git-store'), { recursive: true });
+    mkdirSync(join(noCwRoot, 'work'), { recursive: true });
+    mkdirSync(join(noCwRoot, 'elsewhere'), { recursive: true });
+    mkdirSync(noCwState, { recursive: true });
+    git(noCwRoot, ['init', '-q', '--bare', noCwBare]);
+    git(noCwRoot, ['init', '-q', '--separate-git-dir', noCwGitDir, '-b', 'main', noCwPrimary]);
+    git(noCwPrimary, ['config', 'user.email', 'writer@example.com']);
+    git(noCwPrimary, ['config', 'user.name', 'Writer']);
+    writeFileSync(join(noCwPrimary, 'README.md'), 'nocw\n');
+    git(noCwPrimary, ['add', 'README.md']);
+    git(noCwPrimary, ['commit', '-qm', 'init']);
+    git(noCwPrimary, ['remote', 'add', 'origin', '../rel-remote.git']);
+    git(noCwPrimary, ['worktree', 'add', '--detach', noCwLinked, 'HEAD']);
+
+    expect(() => ensureIsolatedWriterRepository(noCwState, noCwLinked)).toThrow(
+      /projection writer cannot resolve a relative remote URL from a linked worktree when the primary checkout cannot be identified/,
+    );
+    git(noCwLinked, ['remote', 'set-url', 'origin', noCwBare]);
+    const noCwAbsWriter = ensureIsolatedWriterRepository(noCwState, noCwLinked);
+    expect(resolve(git(noCwAbsWriter, ['remote', 'get-url', '--all', '--', 'origin']))).toBe(resolve(realpathSync(noCwBare)));
   });
 
   test('assertReleaseProjectionTargetMatches normalizes GitHub/local targets and fails closed without leaking credentials', () => {
@@ -4680,5 +4805,13 @@ process.exit(2);
     expect(unparseableErr).toContain('could not be normalized (credentials redacted)');
     expect(unparseableErr).not.toContain('tok_bad_999');
     expect(unparseableErr).not.toContain('alice');
+
+    // P2-release-run-worktree-target: worktree-scoped origin.pushurl override inside detached release worktree fails closed.
+    git(repo, ['config', '--local', '--unset-all', 'remote.origin.pushurl']);
+    git(repo, ['remote', 'set-url', 'origin', '../target.git']);
+    git(repo, ['config', '--local', 'extensions.worktreeConfig', 'true']);
+    git(wt, ['config', '--worktree', 'remote.origin.pushurl', '../fork.git']);
+    expect(() => assertReleaseProjectionTargetMatches(repo, 'origin')).not.toThrow();
+    expect(() => assertReleaseProjectionTargetMatches(repo, 'origin', wt)).toThrow(/does not match release remote origin/);
   });
 });

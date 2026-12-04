@@ -1983,5 +1983,31 @@ print(json.dumps({
       },
       { withArchcontext: true },
     );
+
+    // P2-release-run-worktree-target: release run checks the detached release worktree's effective origin.pushurl.
+    withReleaseRunFixture(
+      7,
+      ({ dir, repo, sha, worktree, git, runReleaseTty, readCalls }) => {
+        const forkBare = join(dir, "fork.git");
+        mkdirSync(forkBare, { recursive: true });
+        spawnSync("git", ["init", "-q", "--bare", forkBare], { encoding: "utf8" });
+        git("config", "--local", "extensions.worktreeConfig", "true");
+        git("worktree", "add", "-q", "--detach", worktree, sha);
+        const wtCfg = spawnSync("git", ["-C", worktree, "config", "--worktree", "remote.origin.pushurl", forkBare], {
+          encoding: "utf8",
+          env: { ...process.env, HOME: dir, GIT_CONFIG_GLOBAL: "/dev/null" },
+        });
+        expect(wtCfg.status, wtCfg.stderr).toBe(0);
+
+        const blocked = runReleaseTty("yes");
+        expect(blocked.status).not.toBe(0);
+        expect(blocked.stdout).not.toContain("Release GO:");
+        expect(blocked.stderr).toContain("does not match release remote origin");
+        const calls = readCalls();
+        expect(calls.some((line) => line.startsWith("bun-publish"))).toBe(false);
+        expect(calls.some((line) => line === "bun run check:release" || line.startsWith("npm publish"))).toBe(false);
+      },
+      { withArchcontext: true },
+    );
   });
 });

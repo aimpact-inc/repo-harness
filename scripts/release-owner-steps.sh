@@ -395,21 +395,21 @@ check_checkout_archctx_pin() {
 }
 
 verify_release_projection_target() {
-  local cli_root="$1" repo_root="$2" remote_name="$3"
+  local cli_root="$1" repo_root="$2" remote_name="$3" writer_repo_root="${4:-$2}"
   bun -e '
     const path = require("node:path");
     const { pathToFileURL } = require("node:url");
-    const [cliRoot, repoRoot, remoteName] = process.argv.slice(1);
+    const [cliRoot, repoRoot, remoteName, writerRepoRoot] = process.argv.slice(1);
     const { assertReleaseProjectionTargetMatches } = await import(
       pathToFileURL(path.join(cliRoot, "src/effects/architecture/projection-writer.ts")).href
     );
-    assertReleaseProjectionTargetMatches(repoRoot, remoteName);
-  ' "$cli_root" "$repo_root" "$remote_name"
+    assertReleaseProjectionTargetMatches(repoRoot, remoteName, writerRepoRoot);
+  ' "$cli_root" "$repo_root" "$remote_name" "$writer_repo_root"
 }
 
 publish_release_projection() {
   local sha="$1" cli_root="${2:-$ROOT}" install_flag="${3:-}" flush_base_sha state_dir out_file err_file pre_status_file cg_status_file inspection rec_json
-  local pin_status pin_ok pin_stale pin_expected pin_installed
+  local pin_status pin_ok pin_stale pin_expected pin_installed exec_repo_root
   local status=0 pre_status_exit=0 cg_status_exit=0 recovery_attempted=0 partial_for_base="false" complete needs_cg result base_sha summary
   local -a cli_cmd
 
@@ -453,7 +453,8 @@ publish_release_projection() {
   fi
 
   [[ -f "$cli_root/src/effects/architecture/archctx-provider.ts" && -f "$cli_root/src/effects/architecture/projection-config.ts" && -f "$cli_root/src/effects/architecture/projection-writer.ts" && -f "$cli_root/src/core/architecture/projection.ts" ]] || fail "guarded CodeGraph initializer modules are missing under $cli_root (requires src/effects/architecture/archctx-provider.ts, src/effects/architecture/projection-config.ts, src/effects/architecture/projection-writer.ts, and src/core/architecture/projection.ts); refusing unguarded codegraph retry."
-  verify_release_projection_target "$cli_root" "$ROOT" "$REMOTE" || fail "projection writer push target verification failed."
+  exec_repo_root="$(pwd -P)"
+  verify_release_projection_target "$cli_root" "$ROOT" "$REMOTE" "$exec_repo_root" || fail "projection writer push target verification failed."
 
   out_file="$NPM_SCRATCH/publish-once.out"
   err_file="$NPM_SCRATCH/publish-once.err"
