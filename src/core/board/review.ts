@@ -381,6 +381,43 @@ const MAX_CANDIDATE_HEADING_BYTES = 256;
 const MAX_ISSUE_SECTION_CONTAINER_DEPTH = 2;
 const MAX_ISSUE_SECTION_INDENT_COLS = 4;
 
+function matchContainerMarker(
+  normalized: string,
+  pos: number,
+  lineEnd: number,
+): { readonly nextPos: number; readonly punctIdx: number; readonly isList: boolean } | null {
+  let spaces = 0;
+  while (spaces < 3 && pos + spaces < lineEnd && normalized[pos + spaces] === ' ') spaces++;
+  const cur = pos + spaces;
+  if (cur >= lineEnd) return null;
+  const ch = normalized[cur]!;
+  if (ch === '>') {
+    const after = cur + 1;
+    const nextPos = after < lineEnd && (normalized[after] === ' ' || normalized[after] === '\t') ? after + 1 : after;
+    return { nextPos, punctIdx: cur, isList: false };
+  }
+  if (ch === '-' || ch === '+' || ch === '*') {
+    const after = cur + 1;
+    if (after >= lineEnd || normalized[after] === ' ' || normalized[after] === '\t') {
+      const nextPos = after < lineEnd && (normalized[after] === ' ' || normalized[after] === '\t') ? after + 1 : after;
+      return { nextPos, punctIdx: cur, isList: true };
+    }
+    return null;
+  }
+  if (ch >= '0' && ch <= '9') {
+    let dEnd = cur;
+    while (dEnd < lineEnd && dEnd - cur < 9 && normalized[dEnd]! >= '0' && normalized[dEnd]! <= '9') dEnd++;
+    if (dEnd < lineEnd && (normalized[dEnd] === '.' || normalized[dEnd] === ')')) {
+      const after = dEnd + 1;
+      if (after >= lineEnd || normalized[after] === ' ' || normalized[after] === '\t') {
+        const nextPos = after < lineEnd && (normalized[after] === ' ' || normalized[after] === '\t') ? after + 1 : after;
+        return { nextPos, punctIdx: dEnd, isList: true };
+      }
+    }
+  }
+  return null;
+}
+
 function boundIssueSectionBlockNesting(normalized: string): string {
   const out: string[] = [];
   let changed = false;
@@ -395,63 +432,47 @@ function boundIssueSectionBlockNesting(normalized: string): string {
       indentCols += normalized[contentStart] === '\t' ? 4 : 1;
       contentStart++;
     }
-    let cut = -1;
+    const maskIndices: number[] = [];
     if (contentStart >= lineEnd) {
       inList = false;
-    } else if (indentCols >= MAX_ISSUE_SECTION_INDENT_COLS) {
-      cut = contentStart;
-    } else {
+    } else if (inList && indentCols >= 2) {
+      let pos = contentStart;
+      while (pos < lineEnd) {
+        const marker = matchContainerMarker(normalized, pos, lineEnd);
+        if (marker === null) break;
+        maskIndices.push(marker.punctIdx);
+        pos = marker.nextPos;
+      }
+    } else if (indentCols < MAX_ISSUE_SECTION_INDENT_COLS) {
       let markers = 0;
       let firstWasList = false;
       let pos = lineStart;
-      while (pos < lineEnd && markers < MAX_ISSUE_SECTION_CONTAINER_DEPTH) {
-        let spaces = 0;
-        while (spaces < 3 && pos + spaces < lineEnd && normalized[pos + spaces] === ' ') spaces++;
-        const cur = pos + spaces;
-        if (cur >= lineEnd) break;
-        const ch = normalized[cur]!;
-        let afterMarker = -1;
-        let isListMarker = false;
-        if (ch === '>') {
-          const after = cur + 1;
-          afterMarker = after < lineEnd && (normalized[after] === ' ' || normalized[after] === '\t') ? after + 1 : after;
-        } else if (ch === '-' || ch === '+' || ch === '*') {
-          const after = cur + 1;
-          if (after >= lineEnd || normalized[after] === ' ' || normalized[after] === '\t') {
-            afterMarker = after < lineEnd && (normalized[after] === ' ' || normalized[after] === '\t') ? after + 1 : after;
-            isListMarker = true;
-          }
-        } else if (ch >= '0' && ch <= '9') {
-          let dEnd = cur;
-          while (dEnd < lineEnd && dEnd - cur < 9 && normalized[dEnd]! >= '0' && normalized[dEnd]! <= '9') dEnd++;
-          if (dEnd < lineEnd && (normalized[dEnd] === '.' || normalized[dEnd] === ')')) {
-            const after = dEnd + 1;
-            if (after >= lineEnd || normalized[after] === ' ' || normalized[after] === '\t') {
-              afterMarker = after < lineEnd && (normalized[after] === ' ' || normalized[after] === '\t') ? after + 1 : after;
-              isListMarker = true;
-            }
-          }
+      while (pos < lineEnd) {
+        const marker = matchContainerMarker(normalized, pos, lineEnd);
+        if (marker === null) break;
+        if (markers === 0) firstWasList = marker.isList;
+        if (markers >= MAX_ISSUE_SECTION_CONTAINER_DEPTH) {
+          maskIndices.push(marker.punctIdx);
         }
-        if (afterMarker === -1) break;
-        if (markers === 0) firstWasList = isListMarker;
         markers++;
-        pos = afterMarker;
-      }
-      if (inList && indentCols >= 2 && firstWasList) {
-        cut = contentStart;
-      } else if (markers >= MAX_ISSUE_SECTION_CONTAINER_DEPTH && pos < lineEnd) {
-        cut = pos;
+        pos = marker.nextPos;
       }
       if (indentCols < 2) {
         inList = firstWasList;
       }
     }
-    if (cut !== -1) {
+    if (maskIndices.length > 0) {
       if (!changed) {
         if (lineStart > 0) out.push(normalized.slice(0, lineStart));
         changed = true;
       }
-      out.push(normalized.slice(lineStart, cut), 'x'.repeat(lineEnd - cut));
+      let prev = lineStart;
+      for (const idx of maskIndices) {
+        if (idx > prev) out.push(normalized.slice(prev, idx));
+        out.push('x');
+        prev = idx + 1;
+      }
+      if (prev < lineEnd) out.push(normalized.slice(prev, lineEnd));
     } else if (changed) {
       out.push(normalized.slice(lineStart, lineEnd));
     }
@@ -697,14 +718,7 @@ function escapedAdvance(text: string, j: number): number {
 function scanQuotedNetrcToken(
   text: string,
   start: number,
-  findMultilineDoubleQuoteEnd?: (start: number) => number,
 ): { readonly end: number; readonly token: string } {
-  if (findMultilineDoubleQuoteEnd !== undefined) {
-    const multiEnd = findMultilineDoubleQuoteEnd(start);
-    if (multiEnd !== -1) {
-      return { end: multiEnd, token: text.slice(start, multiEnd) };
-    }
-  }
   let j = start + 1;
   while (j < text.length && text[j] !== '"' && !isLineBreak(text[j]!)) {
     if (text[j] === '\\') {
@@ -715,27 +729,6 @@ function scanQuotedNetrcToken(
   }
   if (j < text.length && text[j] === '"') j++;
   return { end: j, token: text.slice(start, j) };
-}
-
-function scanNetrcValueToken(
-  text: string,
-  start: number,
-  findMultilineDoubleQuoteEnd?: (start: number) => number,
-): { readonly end: number; readonly token: string; readonly quoted: boolean } {
-  const ch = text[start];
-  if (ch === '"') {
-    const q = scanQuotedNetrcToken(text, start, findMultilineDoubleQuoteEnd);
-    return { ...q, quoted: true };
-  }
-  let j = start;
-  while (j < text.length && !isHorizWs(text[j]!) && !isLineBreak(text[j]!)) {
-    if (text[j] === '\\') {
-      j += escapedAdvance(text, j);
-      continue;
-    }
-    j++;
-  }
-  return { end: j, token: text.slice(start, j), quoted: false };
 }
 
 function scanNetrcWordToken(text: string, start: number): { readonly end: number; readonly token: string; readonly quoted: boolean } {
@@ -872,266 +865,6 @@ function recordSegRedaction(
   }
 }
 
-/** Pure code-context Python `_netrclex`-faithful scanner used for paired fenced code blocks and inline code spans. */
-function scanNetrcCodeBlock(
-  seg: string,
-  offsets: readonly number[],
-  redactions: Array<readonly [number, number]>,
-): void {
-  let noClosingDoubleQuoteFrom = Number.POSITIVE_INFINITY;
-  const findMultilineDoubleQuoteEnd = (start: number): number => {
-    if (start >= noClosingDoubleQuoteFrom) return -1;
-    let j = start + 1;
-    while (j < seg.length && seg[j] !== '"') {
-      if (seg[j] === '\\') {
-        j += escapedAdvance(seg, j);
-        continue;
-      }
-      j++;
-    }
-    if (j < seg.length && seg[j] === '"') return j + 1;
-    noClosingDoubleQuoteFrom = start;
-    return -1;
-  };
-
-  const state = createNetrcLexerState();
-  const resetAll = () => resetNetrcLexerState(state);
-
-  let i = 0;
-  const handleStanzaPasswordKeyword = (keywordWasQuoted: boolean) => {
-    if (!state.stanzaCrossedBlankLine) {
-      state.inStanza = true;
-      state.stanzaEndsAtEol = false;
-      state.expectValue = 'redact';
-      return;
-    }
-    const valueStart = skipHorizWhitespace(seg, i);
-    if (valueStart >= seg.length || isLineBreak(seg[valueStart]!)) {
-      state.inStanza = true;
-      state.stanzaEndsAtEol = false;
-      state.stanzaCrossedBlankLine = false;
-      state.expectValue = 'redact';
-      return;
-    }
-    if (keywordWasQuoted || valueStart > i) {
-      const val = scanNetrcValueToken(seg, valueStart, findMultilineDoubleQuoteEnd);
-      if (isStandalonePasswordSuffixValid(seg, val.end, true, val.quoted)) {
-        recordSegRedaction(redactions, offsets, valueStart, val.end);
-        i = val.end;
-        state.inStanza = true;
-        state.stanzaEndsAtEol = false;
-        state.stanzaCrossedBlankLine = false;
-        state.expectValue = 'none';
-        state.atLineStart = false;
-        state.afterColon = false;
-        state.afterDelimiter = val.quoted;
-        return;
-      }
-    }
-    resetAll();
-  };
-
-  while (i < seg.length) {
-    const ch = seg[i]!;
-    if (isLineBreak(ch)) {
-      i += ch === '\r' && seg[i + 1] === '\n' ? 2 : 1;
-      if (!state.lineHasContent) {
-        if (state.expectValue !== 'none' || state.pendingEntryKeyword) {
-          // Keep incomplete keyword/value expectations across blank lines.
-        } else if (state.stanzaEndsAtEol) {
-          resetAll();
-        } else if (state.inStanza || state.pendingDefault) {
-          state.stanzaCrossedBlankLine = true;
-        }
-      } else if (state.stanzaEndsAtEol) {
-        resetAll();
-      }
-      state.atLineStart = true;
-      state.afterColon = false;
-      state.afterDelimiter = true;
-      state.lineHasContent = false;
-      continue;
-    }
-    if (isHorizWs(ch)) {
-      i = skipHorizWhitespace(seg, i);
-      state.afterDelimiter = true;
-      continue;
-    }
-    if (state.expectValue !== 'none' || state.pendingEntryKeyword) {
-      if (state.expectValue !== 'none' && state.atLineStart && ch === '#') {
-        const afterHashWs = skipHorizWhitespace(seg, i + 1);
-        if (afterHashWs > i + 1 && afterHashWs < seg.length && !isLineBreak(seg[afterHashWs]!)) {
-          while (i < seg.length && !isLineBreak(seg[i]!)) i++;
-          state.lineHasContent = true;
-          continue;
-        }
-      }
-      const valueStart = i;
-      const val = scanNetrcValueToken(
-        seg,
-        valueStart,
-        state.expectValue !== 'none' ? findMultilineDoubleQuoteEnd : undefined,
-      );
-      i = val.end;
-      state.lineHasContent = true;
-      state.atLineStart = false;
-      state.afterColon = false;
-      state.afterDelimiter = val.quoted;
-      if (state.expectValue === 'redact') {
-        recordSegRedaction(redactions, offsets, valueStart, val.end);
-        state.expectValue = 'none';
-      } else if (state.expectValue === 'consume') {
-        state.expectValue = 'none';
-      } else {
-        state.pendingEntryKeyword = false;
-        if (!val.quoted && NETRC_KEYWORDS.has(val.token)) {
-          resetAll();
-        } else {
-          state.inStanza = true;
-        }
-      }
-      continue;
-    }
-    if (ch === '#' && state.afterDelimiter) {
-      while (i < seg.length && !isLineBreak(seg[i]!)) i++;
-      state.lineHasContent = true;
-      continue;
-    }
-    let preScannedEntryKw: { readonly end: number; readonly token: string; readonly quoted: true } | null = null;
-    if (!state.inStanza && !state.pendingDefault && ch !== ':') {
-      if (ch === '"') {
-        preScannedEntryKw = tryScanQuotedEntryKeyword(seg, i);
-      }
-      if (preScannedEntryKw === null && NETRC_OUTER_PROSE_PUNCT.has(ch)) {
-        i++;
-        state.lineHasContent = true;
-        state.atLineStart = false;
-        state.afterColon = false;
-        state.afterDelimiter = true;
-        continue;
-      }
-    }
-    const wasLineStart = state.atLineStart;
-    const wasLineOrColon = state.atLineStart || state.afterColon;
-    const wasBoundary = state.afterDelimiter;
-    const tok = preScannedEntryKw !== null
-      ? preScannedEntryKw
-      : state.inStanza || state.pendingDefault
-        ? scanNetrcWordToken(seg, i)
-        : (() => {
-          if (ch === ':') return { end: i + 1, token: ':', quoted: false };
-          if (ch === '`') {
-            let j = i;
-            while (j < seg.length && seg[j] === '`') j++;
-            return { end: j, token: seg.slice(i, j), quoted: false };
-          }
-          const word = scanOuterProseWordToken(seg, i);
-          return { end: word.end, token: word.token, quoted: false };
-        })();
-    i = tok.end;
-    state.lineHasContent = true;
-    state.atLineStart = false;
-    state.afterDelimiter = tok.quoted;
-    if (!tok.quoted && tok.token === ':') {
-      state.afterColon = true;
-      state.afterDelimiter = true;
-      continue;
-    }
-    state.afterColon = false;
-    if (state.pendingDefault) {
-      state.pendingDefault = false;
-      if (tok.token.startsWith('#')) {
-        state.pendingDefault = true;
-        while (i < seg.length && !isLineBreak(seg[i]!)) i++;
-        continue;
-      }
-      if (tok.token === 'default') {
-        state.pendingDefault = true;
-        state.stanzaCrossedBlankLine = false;
-        continue;
-      }
-      if (tok.token === 'password') {
-        handleStanzaPasswordKeyword(tok.quoted);
-        continue;
-      }
-      if (NETRC_DEFAULT_FOLLOWERS.has(tok.token)) {
-        state.inStanza = true;
-        state.stanzaEndsAtEol = false;
-        state.stanzaCrossedBlankLine = false;
-        state.expectValue = 'consume';
-        continue;
-      }
-      state.stanzaCrossedBlankLine = false;
-    }
-    if (state.inStanza) {
-      if (tok.token.startsWith('#')) {
-        while (i < seg.length && !isLineBreak(seg[i]!)) i++;
-        continue;
-      }
-      if (tok.token === 'password') {
-        handleStanzaPasswordKeyword(tok.quoted);
-        continue;
-      }
-      if (NETRC_ARG_KEYWORDS.has(tok.token)) {
-        state.stanzaCrossedBlankLine = false;
-        state.expectValue = 'consume';
-        continue;
-      }
-      if (tok.token === 'default') {
-        state.stanzaCrossedBlankLine = false;
-        continue;
-      }
-      resetAll();
-      continue;
-    }
-    if (tok.token === 'machine' && wasBoundary) {
-      state.inStanza = true;
-      state.stanzaEndsAtEol = !wasLineOrColon;
-      state.expectValue = 'consume';
-    } else if (tok.token === 'default' && wasLineStart) {
-      state.pendingDefault = true;
-    } else if ((tok.token === 'login' || tok.token === 'account') && wasLineStart) {
-      state.pendingEntryKeyword = true;
-    } else if (tok.token === 'password' && wasLineStart) {
-      const valueStart = skipHorizWhitespace(seg, i);
-      if ((tok.quoted || valueStart > i) && valueStart < seg.length && !isLineBreak(seg[valueStart]!)) {
-        const val = scanNetrcValueToken(seg, valueStart, findMultilineDoubleQuoteEnd);
-        if (isStandalonePasswordSuffixValid(seg, val.end, false, val.quoted)) {
-          recordSegRedaction(redactions, offsets, valueStart, val.end);
-          i = val.end;
-          state.lineHasContent = true;
-          state.atLineStart = false;
-          state.afterDelimiter = val.quoted;
-        }
-      } else if (valueStart >= seg.length || isLineBreak(seg[valueStart]!)) {
-        let p = valueStart;
-        while (p < seg.length) {
-          while (p < seg.length && (isHorizWs(seg[p]!) || isLineBreak(seg[p]!))) p++;
-          if (p < seg.length && seg[p] === '#') {
-            const afterHashWs = skipHorizWhitespace(seg, p + 1);
-            if (afterHashWs > p + 1 && afterHashWs < seg.length && !isLineBreak(seg[afterHashWs]!)) {
-              while (p < seg.length && !isLineBreak(seg[p]!)) p++;
-              continue;
-            }
-          }
-          break;
-        }
-        if (p < seg.length) {
-          const val = scanNetrcValueToken(seg, p, findMultilineDoubleQuoteEnd);
-          if (isStandalonePasswordSuffixValid(seg, val.end, false, val.quoted)) {
-            recordSegRedaction(redactions, offsets, p, val.end);
-            i = val.end;
-            state.lineHasContent = true;
-            state.atLineStart = false;
-            state.afterColon = false;
-            state.afterDelimiter = val.quoted;
-          }
-        }
-      }
-    }
-  }
-}
-
 interface OuterBacktickRun {
   readonly line: number;
   readonly absStart: number;
@@ -1242,26 +975,36 @@ function extractInlineSpanWithDepth(
 function scanNetrcOuter(
   text: string,
   redactions: Array<readonly [number, number]>,
-  options: { readonly fenceDepth?: number; readonly allowBlankWrappedStandalone?: boolean } = {},
+  options: {
+    readonly fenceDepth?: number;
+    readonly allowBlankWrappedStandalone?: boolean;
+    readonly parseMarkdownStructures?: boolean;
+  } = {},
 ): void {
   const fenceDepth = options.fenceDepth ?? 0;
   const allowBlankWrappedStandalone = options.allowBlankWrappedStandalone ?? false;
+  const parseMarkdownStructures = options.parseMarkdownStructures ?? true;
   const lines = splitNetrcLines(text);
   if (lines.length === 0) return;
   const lineCount = lines.length;
-  const depthWeights = lines.map(line => line.maxQuoteDepth * 2);
-  const minDepthTree = buildSegTree(depthWeights, (a, b) => Math.min(a, b));
-  const nextBlankOrRise = new Int32Array(lineCount);
-  nextBlankOrRise[lineCount - 1] = lineCount;
-  for (let idx = lineCount - 2; idx >= 0; idx--) {
-    const next = lines[idx + 1]!;
-    nextBlankOrRise[idx] = (next.isBlankAtMaxDepth || next.maxQuoteDepth > lines[idx]!.maxQuoteDepth)
-      ? idx + 1
-      : nextBlankOrRise[idx + 1]!;
+  const minDepthTree = parseMarkdownStructures
+    ? buildSegTree(lines.map(line => line.maxQuoteDepth * 2), (a, b) => Math.min(a, b))
+    : null;
+  let nextBlankOrRise: Int32Array | null = null;
+  if (parseMarkdownStructures) {
+    nextBlankOrRise = new Int32Array(lineCount);
+    nextBlankOrRise[lineCount - 1] = lineCount;
+    for (let idx = lineCount - 2; idx >= 0; idx--) {
+      const next = lines[idx + 1]!;
+      nextBlankOrRise[idx] = (next.isBlankAtMaxDepth || next.maxQuoteDepth > lines[idx]!.maxQuoteDepth)
+        ? idx + 1
+        : nextBlankOrRise[idx + 1]!;
+    }
   }
-  const fenceCacheByDepth = new Map<number, FenceDepthRunCache>();
+  const fenceCacheByDepth = parseMarkdownStructures ? new Map<number, FenceDepthRunCache>() : null;
 
   const findMatchingClosingFenceLine = (k: number, depth: number, open: NetrcFenceMarker): number => {
+    if (minDepthTree === null || fenceCacheByDepth === null) return -1;
     let cache = fenceCacheByDepth.get(depth);
     if (cache === undefined || k < cache.runStart || k >= cache.runEnd) {
       const nextDrop = findFirstInSegTree(minDepthTree, lineCount, k + 1, lineCount, minWeight => minWeight < depth * 2);
@@ -1294,15 +1037,16 @@ function scanNetrcOuter(
   };
 
   const paragraphLimitLine = (lineIdx: number, depth: number): number => {
-    if (lineIdx + 1 >= lineCount) return lineCount;
+    if (nextBlankOrRise === null || lineIdx + 1 >= lineCount) return lineCount;
     const next = lines[lineIdx + 1]!;
     if (next.isBlankAtMaxDepth || next.maxQuoteDepth > depth) return lineIdx + 1;
     return nextBlankOrRise[lineIdx + 1]!;
   };
 
-  const backtickRuns = buildOuterBacktickRuns(text, lines);
-  const backtickCursors = new Map<number, number>();
+  const backtickRuns = parseMarkdownStructures ? buildOuterBacktickRuns(text, lines) : null;
+  const backtickCursors = parseMarkdownStructures ? new Map<number, number>() : null;
   const findClosingBacktickRun = (lineIdx: number, openAbs: number, runLen: number, depth: number): OuterBacktickRun | null => {
+    if (backtickRuns === null || backtickCursors === null) return null;
     const runs = backtickRuns.get(runLen);
     if (runs === undefined) return null;
     let c = backtickCursors.get(runLen) ?? 0;
@@ -1488,17 +1232,15 @@ function scanNetrcOuter(
     const { seg, offsets } = extractLinesRangeWithDepth(text, lines, lineIdx + 1, closeLine, depth);
     if (seg.length > 0) {
       const lang = open.info.trim().split(/\s+/u)[0]?.toLowerCase() ?? '';
-      if (NETRC_MARKDOWN_FENCE_LANGS.has(lang) && fenceDepth < MAX_NETRC_MARKDOWN_FENCE_DEPTH) {
-        const innerRedactions: Array<readonly [number, number]> = [];
-        scanNetrcOuter(seg, innerRedactions, {
-          fenceDepth: fenceDepth + 1,
-          allowBlankWrappedStandalone: lang === '' || lang === 'text' || lang === 'txt',
-        });
-        for (const [innerStart, innerEnd] of innerRedactions) {
-          recordSegRedaction(redactions, offsets, innerStart, innerEnd);
-        }
-      } else {
-        scanNetrcCodeBlock(seg, offsets, redactions);
+      const recurseAsMarkdown = NETRC_MARKDOWN_FENCE_LANGS.has(lang) && fenceDepth < MAX_NETRC_MARKDOWN_FENCE_DEPTH;
+      const innerRedactions: Array<readonly [number, number]> = [];
+      scanNetrcOuter(seg, innerRedactions, {
+        fenceDepth: fenceDepth + 1,
+        parseMarkdownStructures: recurseAsMarkdown,
+        allowBlankWrappedStandalone: !recurseAsMarkdown || lang === '' || lang === 'text' || lang === 'txt',
+      });
+      for (const [innerStart, innerEnd] of innerRedactions) {
+        recordSegRedaction(redactions, offsets, innerStart, innerEnd);
       }
     }
     state.atLineStart = true;
@@ -1531,7 +1273,7 @@ function scanNetrcOuter(
     let lineStr = strippedLineText(text, lines, k, lineQuoteDepth);
     let baseAbs = absLineStart(lines, k, lineQuoteDepth);
 
-    if (!isContinuation) {
+    if (parseMarkdownStructures && !isContinuation) {
       if (tryConsumePairedFence(k, activeQuoteDepth, lineStr)) continue;
       if (!hasActiveStanza || NETRC_LIST_MARKER_RE.test(lineStr)) {
         let matchedListMarker = false;
@@ -1633,30 +1375,40 @@ function scanNetrcOuter(
         const openCol = col;
         const openAbs = baseAbs + openCol;
         while (col < lineStr.length && lineStr[col] === '`') col++;
-        const runLen = col - openCol;
-        const closeRun = findClosingBacktickRun(k, openAbs, runLen, activeQuoteDepth);
-        if (closeRun !== null) {
-          const { seg, offsets, closeDepth, closeCol } = extractInlineSpanWithDepth(
-            text,
-            lines,
-            k,
-            openCol + runLen,
-            closeRun.line,
-            closeRun.absStart,
-            lineQuoteDepth,
-            activeQuoteDepth,
-          );
-          if (seg.length > 0) {
-            scanNetrcCodeBlock(seg, offsets, redactions);
+        if (parseMarkdownStructures) {
+          const runLen = col - openCol;
+          const closeRun = findClosingBacktickRun(k, openAbs, runLen, activeQuoteDepth);
+          if (closeRun !== null) {
+            const { seg, offsets, closeDepth, closeCol } = extractInlineSpanWithDepth(
+              text,
+              lines,
+              k,
+              openCol + runLen,
+              closeRun.line,
+              closeRun.absStart,
+              lineQuoteDepth,
+              activeQuoteDepth,
+            );
+            if (seg.length > 0) {
+              const innerRedactions: Array<readonly [number, number]> = [];
+              scanNetrcOuter(seg, innerRedactions, {
+                fenceDepth: fenceDepth + 1,
+                parseMarkdownStructures: false,
+                allowBlankWrappedStandalone: true,
+              });
+              for (const [innerStart, innerEnd] of innerRedactions) {
+                recordSegRedaction(redactions, offsets, innerStart, innerEnd);
+              }
+            }
+            if (closeRun.line > k) {
+              activeQuoteDepth = closeDepth;
+              lineQuoteDepth = closeDepth;
+            }
+            k = closeRun.line;
+            col = closeCol + runLen;
+            lineStr = strippedLineText(text, lines, k, lineQuoteDepth);
+            baseAbs = absLineStart(lines, k, lineQuoteDepth);
           }
-          if (closeRun.line > k) {
-            activeQuoteDepth = closeDepth;
-            lineQuoteDepth = closeDepth;
-          }
-          k = closeRun.line;
-          col = closeCol + runLen;
-          lineStr = strippedLineText(text, lines, k, lineQuoteDepth);
-          baseAbs = absLineStart(lines, k, lineQuoteDepth);
         }
         state.lineHasContent = true;
         state.atLineStart = false;
@@ -1692,7 +1444,7 @@ function scanNetrcOuter(
         }
         continue;
       }
-      if (ch === '#' && state.afterDelimiter && (state.inStanza || state.pendingDefault)) {
+      if (ch === '#' && state.afterDelimiter && (!parseMarkdownStructures || state.inStanza || state.pendingDefault)) {
         col = lineStr.length;
         state.lineHasContent = true;
         break;
@@ -1829,19 +1581,21 @@ function scanNetrcOuter(
                 continue;
               }
             }
-            const openFence = parseNetrcFenceOpen(candLine);
-            if (openFence !== null && findMatchingClosingFenceLine(m, curDepth, openFence) !== -1) break;
-            if (
-              NETRC_LIST_MARKER_RE.test(candLine)
-              || NETRC_ATX_HEADING_RE.test(candLine.slice(candCol))
-              || NETRC_THEMATIC_BREAK_RE.test(candLine)
-              || NETRC_SETEXT_UNDERLINE_RE.test(candLine)
-            ) {
-              break;
-            }
-            if (m + 1 < lineCount && lines[m + 1]!.maxQuoteDepth >= curDepth) {
-              const nextLine = strippedLineText(text, lines, m + 1, curDepth);
-              if (NETRC_SETEXT_UNDERLINE_RE.test(nextLine)) break;
+            if (parseMarkdownStructures) {
+              const openFence = parseNetrcFenceOpen(candLine);
+              if (openFence !== null && findMatchingClosingFenceLine(m, curDepth, openFence) !== -1) break;
+              if (
+                NETRC_LIST_MARKER_RE.test(candLine)
+                || NETRC_ATX_HEADING_RE.test(candLine.slice(candCol))
+                || NETRC_THEMATIC_BREAK_RE.test(candLine)
+                || NETRC_SETEXT_UNDERLINE_RE.test(candLine)
+              ) {
+                break;
+              }
+              if (m + 1 < lineCount && lines[m + 1]!.maxQuoteDepth >= curDepth) {
+                const nextLine = strippedLineText(text, lines, m + 1, curDepth);
+                if (NETRC_SETEXT_UNDERLINE_RE.test(nextLine)) break;
+              }
             }
             const span = scanOuterValueToken(m, candCol, curDepth, curDepth, true);
             const endLineStr = span.endLine === m ? candLine : strippedLineText(text, lines, span.endLine, span.endDepth);

@@ -1954,5 +1954,140 @@ describe('offline review-input document and packet rendering (#3861)', () => {
       'Goal end.',
     ].join('\n'));
     expect(flushChecked.Acceptance).toBe('- Real acceptance.');
+
+    // PRRT_kwDORrcbFc6_dUjP: nested markdown->netrc, direct netrc, inline code blockquoted stanzas, and continuation '>' preservation.
+    const nestedMdNetrc = [
+      '````markdown',
+      '```netrc',
+      '> machine example.invalid login demo',
+      '> password "sample_head',
+      '>',
+      '> sample_tail"',
+      '```',
+      '````',
+    ].join('\n');
+    const redactedNestedMdNetrc = redactReviewInputText(nestedMdNetrc);
+    expect(redactedNestedMdNetrc).not.toContain('sample_head');
+    expect(redactedNestedMdNetrc).not.toContain('sample_tail');
+    expect(redactedNestedMdNetrc).toContain('> password [REDACTED]');
+
+    const directNetrcBq = [
+      '```netrc',
+      '> machine example.invalid login demo',
+      '> password "direct_head',
+      '>',
+      '> direct_tail"',
+      '```',
+    ].join('\n');
+    const redactedDirectNetrcBq = redactReviewInputText(directNetrcBq);
+    expect(redactedDirectNetrcBq).not.toContain('direct_head');
+    expect(redactedDirectNetrcBq).not.toContain('direct_tail');
+    expect(redactedDirectNetrcBq).toContain('> password [REDACTED]');
+
+    const inlineBq = '`> machine inline.invalid login demo password inline_bq_secret`';
+    const redactedInlineBq = redactReviewInputText(inlineBq);
+    expect(redactedInlineBq).toBe('`> machine inline.invalid login demo password [REDACTED]`');
+
+    const literalGtContinuations = [
+      '```netrc',
+      'machine lit1.invalid',
+      'password',
+      '>SAMPLE_LIT1',
+      '',
+      '> machine lit2.invalid',
+      '> password',
+      '> >SAMPLE_LIT2',
+      '',
+      'machine lit3.invalid',
+      'password "prefix',
+      '> synthetic-sentinel"',
+      '```',
+      '',
+      'password',
+      '>SAMPLE_OUTER',
+      '',
+      '> password',
+      '> >SAMPLE_OUTER2',
+    ].join('\n');
+    const redactedLiteralGt = redactReviewInputText(literalGtContinuations);
+    for (const secret of ['SAMPLE_LIT1', 'SAMPLE_LIT2', 'synthetic-sentinel', 'SAMPLE_OUTER', 'SAMPLE_OUTER2']) {
+      expect(redactedLiteralGt).not.toContain(secret);
+    }
+    expect(redactedLiteralGt).toContain('password\n[REDACTED]');
+    expect(redactedLiteralGt).toContain('> password\n> [REDACTED]');
+    expect(redactedLiteralGt).toContain('password [REDACTED]');
+
+    const nestedNetrcDoc = renderReviewInputDocument({
+      pr: 45,
+      round: 1,
+      head_sha: HEAD,
+      closed_issues: [105],
+      issue_reads: [
+        {
+          status: 'observed',
+          issue: 105,
+          title: 'HTML comment terminator and nested markdown->netrc',
+          body: [
+            '<!--',
+            'template directions',
+            '    -->',
+            '',
+            '## Goal',
+            'Issue goal after template comment.',
+            '',
+            '## Do',
+            '- First do.',
+            '',
+            '## Acceptance',
+            '- Pass check.',
+            '',
+            '## Out of scope',
+            '- Out item.',
+          ].join('\n'),
+        },
+      ],
+      pr_body: { status: 'observed', text: nestedMdNetrc },
+      comments: { truncated: false, comments: [] },
+      required_check: { status: 'success', completed_at: '2026-12-03T10:15:00Z', contexts: [] },
+    });
+    expect(nestedNetrcDoc).not.toContain('sample_head');
+    expect(nestedNetrcDoc).not.toContain('sample_tail');
+    expect(nestedNetrcDoc).toContain('> password [REDACTED]');
+    expect(nestedNetrcDoc).toContain('Issue goal after template comment.');
+    expect(nestedNetrcDoc).toContain('- Pass check.');
+
+    // PRRT_kwDORrcbFc6_dUjU: indented HTML block terminators stay intact across 4-space HTML types and deep comment lists.
+    for (const htmlOpenClose of [
+      ['<!--', 'template directions', '    -->'],
+      ['<!--', '- note', '    - note -->'],
+      ['<pre>', 'indented pre body', '    </pre>'],
+      ['<?xml', 'processing instruction', '    ?>'],
+      ['<![CDATA[', 'cdata body', '    ]]>'],
+      ['<!DOCTYPE html', 'doctype declaration', '    >'],
+    ] as const) {
+      const htmlIssueBody = [
+        ...htmlOpenClose,
+        '',
+        '## Goal',
+        'Goal intact.',
+        '',
+        '## Do',
+        '- Do intact.',
+        '',
+        '## Acceptance',
+        '- Acceptance intact.',
+        '',
+        '## Out of scope',
+        '- Scope intact.',
+      ].join('\n');
+      const extracted = extractIssueReviewSections(htmlIssueBody);
+      expect(extracted.Goal, htmlOpenClose.join(' | ')).toBe('Goal intact.');
+      expect(extracted.Do, htmlOpenClose.join(' | ')).toBe('- Do intact.');
+      expect(extracted.Acceptance, htmlOpenClose.join(' | ')).toBe('- Acceptance intact.');
+      expect(extracted['Out of scope'], htmlOpenClose.join(' | ')).toBe('- Scope intact.');
+    }
+
+    const deepCommentListBody = `<!--\n${'- '.repeat(8000)}-->\n\n## Goal\nAfter comment.`;
+    expect(extractIssueReviewSections(deepCommentListBody).Goal).toBe('After comment.');
   });
 });
