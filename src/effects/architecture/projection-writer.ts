@@ -184,7 +184,7 @@ export interface FollowWriterPorts {
   readonly checkFreshness?: (now: Date) => Promise<FreshnessGateEvaluation> | FreshnessGateEvaluation;
   readonly revalidateCoverage?: ProjectionRevalidator;
   /** Recovers missing or partial writer CodeGraph state before retrying one publication. */
-  readonly recoverCodeGraph?: (input: { readonly baseSha: string | null }) => Promise<boolean> | boolean;
+  readonly recoverCodeGraph?: (input: { readonly baseSha: string | null; readonly statusStdout?: string }) => Promise<boolean> | boolean;
 }
 
 function assertSafeWriterStatePath(target: string, label: string): void {
@@ -207,6 +207,17 @@ function stateScopedKey(identity: string): string {
 }
 
 const SYNCED_LOCAL_GIT_CONFIG_KEYS = ['user.name', 'user.email', 'commit.gpgsign', 'core.sshCommand'] as const;
+const WRITER_RELATIVE_REMOTE_BASE_CONFIG_KEY = 'repo-harness.relativeRemoteBase';
+
+function tryResolveGitDir(canonicalRepo: string): string | null {
+  const res = gitSpawnSync(
+    ['-C', canonicalRepo, 'rev-parse', '--git-dir'],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+  if (res.status !== 0) return null;
+  const gitDir = res.stdout.trim();
+  return gitDir.length > 0 ? realpathSync(resolve(canonicalRepo, gitDir)) : null;
+}
 
 function tryResolveGitCommonDir(canonicalRepo: string): string | null {
   const res = gitSpawnSync(
@@ -332,26 +343,48 @@ function syncMultiValuedLocalConfig(
   }
 }
 
-function resolveRelativeRemoteBase(sourceRepoDir: string, commonDir: string): string {
-  if (basename(commonDir) === '.git') return dirname(commonDir);
+function resolveRelativeRemoteBase(sourceRepoDir: string, commonDir: string, writerRepoDir: string): string {
+  const gitDir = tryResolveGitDir(sourceRepoDir);
+  if (gitDir !== null && gitDir === commonDir) {
+    const topLevelRes = gitSpawnSync(['-C', sourceRepoDir, 'rev-parse', '--show-toplevel'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    if (topLevelRes.status === 0) {
+      const topLevel = topLevelRes.stdout.trim();
+      if (topLevel.length > 0) {
+        const canonicalTopLevel = realpathSync(topLevel);
+        if (tryReadLocalSingleConfig(writerRepoDir, WRITER_RELATIVE_REMOTE_BASE_CONFIG_KEY) !== canonicalTopLevel) {
+          gitExecFileSync(
+            ['-C', writerRepoDir, 'config', '--local', '--replace-all', WRITER_RELATIVE_REMOTE_BASE_CONFIG_KEY, canonicalTopLevel],
+            { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+          );
+        }
+        return canonicalTopLevel;
+      }
+    }
+    return commonDir;
+  }
+
   const coreWorktree = tryReadLocalSingleConfig(sourceRepoDir, 'core.worktree');
   if (coreWorktree !== null && coreWorktree.length > 0) {
     return realpathSync(resolve(commonDir, coreWorktree));
   }
-  const topLevelRes = gitSpawnSync(['-C', sourceRepoDir, 'rev-parse', '--show-toplevel'], {
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  if (topLevelRes.status === 0) {
-    const topLevel = topLevelRes.stdout.trim();
-    if (topLevel.length > 0) return realpathSync(topLevel);
+
+  const persistedBase = tryReadLocalSingleConfig(writerRepoDir, WRITER_RELATIVE_REMOTE_BASE_CONFIG_KEY);
+  if (persistedBase !== null && persistedBase.length > 0 && existsSync(persistedBase)) {
+    const canonicalPersistedBase = realpathSync(persistedBase);
+    if (tryResolveGitCommonDir(canonicalPersistedBase) === commonDir) {
+      return canonicalPersistedBase;
+    }
   }
-  return commonDir;
+
+  return basename(commonDir) === '.git' ? dirname(commonDir) : commonDir;
 }
 
 function syncWriterGitConfig(sourceRepoDir: string, commonDir: string, writerRepoDir: string): void {
   const runWriterGit = (args: string[]) => gitExecFileSync(['-C', writerRepoDir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-  const relativeBase = resolveRelativeRemoteBase(sourceRepoDir, commonDir);
+  const relativeBase = resolveRelativeRemoteBase(sourceRepoDir, commonDir, writerRepoDir);
   const sourceFetch = tryReadRemoteUrls(sourceRepoDir, WRITER_DEFAULT_REMOTE, false);
   const writerFetch = tryReadRemoteUrls(writerRepoDir, WRITER_DEFAULT_REMOTE, false);
 
@@ -1071,19 +1104,71 @@ export function evaluateRepositoryFreshnessGate(
  * every iteration and the same line to stderr once per distinct error, and skips publication:
  * the running code may be older than the archctx that main pins.
  */
+function extractMatchingAppliedPartialBaseSha(statusStdout: string, expectedBaseSha?: string): string | null {
+  const trimmed = statusStdout.trim();
+  if (!trimmed) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
+  const envelope = parsed as Record<string, unknown>;
+  if (envelope.schemaVersion !== undefined && envelope.schemaVersion !== 'archcontext.envelope/v1') return null;
+  if (envelope.ok !== true || envelope.error != null) return null;
+  if (typeof envelope.data !== 'object' || envelope.data === null || Array.isArray(envelope.data)) return null;
+  const data = envelope.data as Record<string, unknown>;
+  if (typeof data.lastRun !== 'object' || data.lastRun === null || Array.isArray(data.lastRun)) return null;
+  const lastRun = data.lastRun as Record<string, unknown>;
+  if (lastRun.projectionStatus !== 'applied-partial') return null;
+  const lastRunBaseSha = typeof lastRun.baseSha === 'string' && SHA_HEX_PATTERN.test(lastRun.baseSha) ? lastRun.baseSha : null;
+  const lastSuccessfulSha = typeof data.lastSuccessfulSha === 'string' && SHA_HEX_PATTERN.test(data.lastSuccessfulSha) ? data.lastSuccessfulSha : null;
+  if (lastRunBaseSha === null || lastSuccessfulSha !== lastRunBaseSha) return null;
+  if (expectedBaseSha !== undefined && lastRunBaseSha !== expectedBaseSha) return null;
+  return statusShowsAppliedPartialForBase(statusStdout, lastRunBaseSha) ? lastRunBaseSha : null;
+}
+
 async function publishOnceWithCodeGraphRecovery<T extends WriterPublishOutcome>(params: {
   readonly publishOnce: () => Promise<T>;
   readonly readPublishStatus?: () => Promise<WriterPublishOutcome>;
-  readonly recoverCodeGraph?: (input: { readonly baseSha: string | null }) => Promise<boolean> | boolean;
+  readonly recoverCodeGraph?: (input: { readonly baseSha: string | null; readonly statusStdout?: string }) => Promise<boolean> | boolean;
+  readonly expectedBaseSha?: string;
   readonly onRecoveryError: (error: unknown, baseSha: string | null) => void;
 }): Promise<{ readonly outcome: T; readonly preStatusOutcome: WriterPublishOutcome | undefined }> {
+  const invokeRecover = async (baseSha: string | null, statusStdout?: string): Promise<boolean> => {
+    try {
+      return Boolean(await params.recoverCodeGraph!({ baseSha, ...(statusStdout !== undefined ? { statusStdout } : {}) }));
+    } catch (error) {
+      params.onRecoveryError(error, baseSha);
+      return false;
+    }
+  };
+
   let preStatusOutcome = params.readPublishStatus ? await params.readPublishStatus() : undefined;
+  let recoveryAttempted = false;
+  if (
+    params.recoverCodeGraph !== undefined
+    && preStatusOutcome !== undefined
+    && typeof preStatusOutcome !== 'number'
+    && preStatusOutcome.exitCode === 0
+  ) {
+    const partialBaseSha = extractMatchingAppliedPartialBaseSha(preStatusOutcome.stdout, params.expectedBaseSha);
+    if (partialBaseSha !== null) {
+      recoveryAttempted = true;
+      const recoveredBefore = await invokeRecover(partialBaseSha, preStatusOutcome.stdout);
+      if (recoveredBefore && params.readPublishStatus) {
+        preStatusOutcome = await params.readPublishStatus();
+      }
+    }
+  }
+
   let outcome = await params.publishOnce();
-  if (params.recoverCodeGraph === undefined) {
+  if (params.recoverCodeGraph === undefined || recoveryAttempted) {
     return { outcome, preStatusOutcome };
   }
   const envelope = typeof outcome === 'number' ? null : summarizeProjectionPublishEnvelope(outcome.stdout);
-  const baseSha = envelope?.baseSha ?? null;
+  const baseSha = envelope?.baseSha ?? params.expectedBaseSha ?? null;
   const partialReplay = preStatusOutcome !== undefined
     && typeof preStatusOutcome !== 'number'
     && preStatusOutcome.exitCode === 0
@@ -1093,12 +1178,7 @@ async function publishOnceWithCodeGraphRecovery<T extends WriterPublishOutcome>(
   if (!publishOutcomeNeedsCodeGraphRecovery(outcome, '', envelope ?? undefined) && !partialReplay) {
     return { outcome, preStatusOutcome };
   }
-  let recovered = false;
-  try {
-    recovered = Boolean(await params.recoverCodeGraph({ baseSha }));
-  } catch (error) {
-    params.onRecoveryError(error, baseSha);
-  }
+  const recovered = await invokeRecover(baseSha);
   if (recovered) {
     if (params.readPublishStatus) {
       preStatusOutcome = await params.readPublishStatus();
@@ -1239,12 +1319,22 @@ export async function runArchitectureWriter(
     true,
     false,
   );
-  const recoverIsolatedWriterCodeGraph = async ({ baseSha }: { readonly baseSha: string | null }): Promise<boolean> => {
-    const status = await readStatus();
-    if (status.exitCode !== 0) return false;
+  const recoverIsolatedWriterCodeGraph = async ({
+    baseSha,
+    statusStdout,
+  }: {
+    readonly baseSha: string | null;
+    readonly statusStdout?: string;
+  }): Promise<boolean> => {
+    let resolvedStatusStdout = statusStdout;
+    if (resolvedStatusStdout === undefined) {
+      const status = await readStatus();
+      if (status.exitCode !== 0) return false;
+      resolvedStatusStdout = status.stdout;
+    }
     return recoverReleaseProjectionCodeGraph({
       stateDir: env.ARCHCONTEXT_STATE_DIR!,
-      statusStdout: status.stdout,
+      statusStdout: resolvedStatusStdout,
       expectedBaseSha: baseSha ?? '',
       consumerRoot: packageRoot,
       env,
@@ -1253,13 +1343,17 @@ export async function runArchitectureWriter(
   if (mode === 'once') {
     const existingVerified = readProjectionVerifiedPublishState(verifiedStatePath);
     const { outcome, preStatusOutcome } = await publishOnceWithCodeGraphRecovery({
-      publishOnce: () => runArchctxWithStdout(archctxRepoRoot, args, env),
+      publishOnce: () => runArchctxProcess(archctxRepoRoot, args, env, true, false),
       readPublishStatus: readStatus,
       recoverCodeGraph: recoverIsolatedWriterCodeGraph,
+      expectedBaseSha: options.baseSha,
       onRecoveryError: (error) => {
         process.stderr.write(`rh arch projection publish once codegraph recovery failed: ${error instanceof Error ? error.message : String(error)}\n`);
       },
     });
+    if (outcome.stdout.length > 0) {
+      process.stdout.write(outcome.stdout);
+    }
     const evaluation = await verifyPublishOutcome(outcome, preStatusOutcome, existingVerified, {
       expectedBaseSha: options.baseSha,
       revalidateCoverage,

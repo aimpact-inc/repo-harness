@@ -1754,15 +1754,21 @@ export function syncPackageLocalCodeGraph(
 }
 
 /**
- * Runs the CodeGraph package that the package-local archctx declares (`init` or `sync`).
- * It never uses a global binary or a download.
+ * Builds the CodeGraph index of a checkout with the CodeGraph package that the
+ * package-local archctx declares. It never uses a global binary or a download.
  */
-function runPackageLocalCodeGraph(checkoutRoot: string, args: readonly string[], options: ArchctxProviderOptions = {}): void {
-  const policy = options.policy ?? loadArchitectureProjectionPolicy(options.env);
+export function indexPackageLocalCodeGraph(checkoutRoot: string, options: ArchctxProviderOptions = {}): void {
+  const callerEnv = options.env ?? process.env;
+  assertSafeArchctxRepoRoot(checkoutRoot, callerEnv, 'CodeGraph init');
+  assertSafeCodeGraphDestination(checkoutRoot, { env: callerEnv, pinDefaultDir: true });
+  if (lstatSync(join(checkoutRoot, CODEGRAPH_DEFAULT_DIR, 'codegraph.db'), { throwIfNoEntry: false })) {
+    throw unsafeCodeGraphDestination('CodeGraph destination .codegraph already contains codegraph.db. Inspect .codegraph before running codegraph init.');
+  }
+  const policy = options.policy ?? loadArchitectureProjectionPolicy(callerEnv);
   if (policy.provider === 'disabled') throw new Error('architecture projection provider is disabled');
   const binaryPath = resolvePackageLocalCodeGraph(resolvePackageLocalArchctx(options.consumerRoot, policy.requiredVersion));
   const env: NodeJS.ProcessEnv = {
-    ...withoutEnvKeys(options.env ?? process.env, [
+    ...withoutEnvKeys(callerEnv, [
       ...CODEGRAPH_SEED_STRIPPED_ENV_KEYS,
       'CODEGRAPH_NO_DOWNLOAD',
       'CODEGRAPH_TELEMETRY',
@@ -1774,38 +1780,14 @@ function runPackageLocalCodeGraph(checkoutRoot: string, args: readonly string[],
     CODEGRAPH_TELEMETRY: '0',
     DO_NOT_TRACK: '1',
   };
+  const args = CODEGRAPH_INIT_ARGS;
   const result = options.run
     ? options.run(binaryPath, args, { cwd: checkoutRoot, timeoutMs: policy.timeoutMs, env })
     : DEFAULT_RUNNER(resolveCompatibleNodeRuntime(env, options.trustedNodeCandidateSource), [binaryPath, ...args], { cwd: checkoutRoot, timeoutMs: policy.timeoutMs, env });
   if (result.timedOut || result.signal || result.error || result.status !== 0) {
     const outcome = result.timedOut ? 'timed out' : result.signal ? `signal ${result.signal}` : result.error ? 'process failed' : `exit ${result.status}`;
-    throw new ArchctxClientError({ code: 'RH_CODEGRAPH_INDEX_FAILED', action: 'inspect-codegraph-index', reasonCode: `codegraph-${args[0] ?? 'run'}-failed`, details: { checkout: checkoutRoot }, message: `codegraph ${args[0] ?? 'run'} in ${checkoutRoot} ${outcome}: ${result.stderr.trim().slice(-2000)}` });
+    throw new ArchctxClientError({ code: 'RH_CODEGRAPH_INDEX_FAILED', action: 'inspect-codegraph-index', reasonCode: 'codegraph-init-failed', details: { checkout: checkoutRoot }, message: `codegraph init in ${checkoutRoot} ${outcome}: ${result.stderr.trim().slice(-2000)}` });
   }
-}
-
-/**
- * Builds the CodeGraph index of a checkout with the CodeGraph package that the
- * package-local archctx declares. It never uses a global binary or a download.
- */
-export function indexPackageLocalCodeGraph(checkoutRoot: string, options: ArchctxProviderOptions = {}): void {
-  const env = options.env ?? process.env;
-  assertSafeArchctxRepoRoot(checkoutRoot, env, 'CodeGraph init');
-  assertSafeCodeGraphDestination(checkoutRoot, { env, pinDefaultDir: true });
-  if (lstatSync(join(checkoutRoot, CODEGRAPH_DEFAULT_DIR, 'codegraph.db'), { throwIfNoEntry: false })) {
-    throw unsafeCodeGraphDestination('CodeGraph destination .codegraph already contains codegraph.db. Inspect .codegraph before running codegraph init.');
-  }
-  runPackageLocalCodeGraph(checkoutRoot, CODEGRAPH_INIT_ARGS, options);
-}
-
-/**
- * Syncs an existing CodeGraph index in `checkoutRoot` with the CodeGraph package that
- * the package-local archctx declares.
- */
-export function syncPackageLocalCodeGraph(checkoutRoot: string, options: ArchctxProviderOptions = {}): void {
-  const env = options.env ?? process.env;
-  assertSafeArchctxRepoRoot(checkoutRoot, env, 'CodeGraph sync');
-  assertSafeCodeGraphDestination(checkoutRoot, { env });
-  runPackageLocalCodeGraph(checkoutRoot, ['sync', '-q', '.'], options);
 }
 
 function resolvePackageLocalCodeGraph(archctx: ResolvedArchctxPackage): string {

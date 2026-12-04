@@ -2480,7 +2480,10 @@ describe('rolling projection publish window', () => {
 
     // Even with a dummy codegraph.db + legacy .gitignore on repoRoot, syncPackageLocalCodeGraph rejects in-place sync.
     writeFileSync(join(repo, '.codegraph', 'codegraph.db'), 'SQLite format 3\0'.padEnd(128, '\0'));
-    expect(() => syncPackageLocalCodeGraph(repo, { env: { ...process.env, ARCHCONTEXT_STATE_DIR: stateDir } })).toThrow('stale-default pattern');
+    expect(syncPackageLocalCodeGraph(repo, { env: { ...process.env, ARCHCONTEXT_STATE_DIR: stateDir } })).toEqual({
+      status: 'unavailable',
+      reason: expect.stringContaining('stale-default pattern'),
+    });
     expect(readFileSync(join(repo, '.codegraph', '.gitignore'), 'utf8')).toBe(legacyGitignore);
 
     const symlinkRepo = join(root, 'symlink-repo');
@@ -2489,7 +2492,10 @@ describe('rolling projection publish window', () => {
     mkdirSync(externalCodegraph, { recursive: true });
     git(symlinkRepo, ['init', '-q']);
     symlinkSync(externalCodegraph, join(symlinkRepo, '.codegraph'));
-    expect(() => syncPackageLocalCodeGraph(symlinkRepo, { env: { ...process.env, ARCHCONTEXT_STATE_DIR: stateDir } })).toThrow('regular directory, not a symlink');
+    expect(syncPackageLocalCodeGraph(symlinkRepo, { env: { ...process.env, ARCHCONTEXT_STATE_DIR: stateDir } })).toEqual({
+      status: 'unavailable',
+      reason: expect.stringContaining('regular directory, not a symlink'),
+    });
 
     const handlerJs = join(root, 'fake-archctx-handler.cjs');
     const stubNode = join(root, 'fake-node');
@@ -3824,7 +3830,7 @@ describe('bootstrapWorktreeCodeGraph index seed cutover', () => {
     expect(() => ensureIsolatedWriterRepository(stateDir, otherRepo)).toThrow(/regular directory|symlink/i);
   });
 
-  test.skipIf(process.platform === 'win32')('ensureIsolatedWriterRepository resolves relative remote URLs against checkout root for --separate-git-dir repos', () => {
+  test.skipIf(process.platform === 'win32')('ensureIsolatedWriterRepository resolves relative remote URLs against checkout root for --separate-git-dir repos without linked worktree drift', () => {
     const root = mkdtempSync(join(tmpdir(), 'rh-separate-git-dir-'));
     roots.push(root);
     const gitMetaDir = join(root, 'git-meta');
@@ -3833,9 +3839,12 @@ describe('bootstrapWorktreeCodeGraph index seed cutover', () => {
     const checkoutDir = join(checkoutParent, 'checkout');
     const checkoutNested = join(checkoutDir, 'nested');
     const checkoutRemote = join(checkoutParent, 'remote.git');
+    const linkedParent = join(root, 'elsewhere');
+    const linkedWt = join(linkedParent, 'wt');
     const stateDir = join(root, 'writer-state');
     mkdirSync(gitMetaDir, { recursive: true });
     mkdirSync(checkoutParent, { recursive: true });
+    mkdirSync(linkedParent, { recursive: true });
 
     const git = (cwd: string, args: string[]) => execFileSync(
       'git',
@@ -3850,22 +3859,51 @@ describe('bootstrapWorktreeCodeGraph index seed cutover', () => {
     git(checkoutDir, ['remote', 'add', 'origin', '../remote.git']);
     git(checkoutDir, ['push', '-q', 'origin', 'main']);
     mkdirSync(checkoutNested, { recursive: true });
+    git(checkoutDir, ['worktree', 'add', '-q', '--detach', linkedWt, 'HEAD']);
 
+    const expectedOrigin = resolve(realpathSync(checkoutDir), '../remote.git');
     const writerFromCheckout = ensureIsolatedWriterRepository(stateDir, checkoutDir);
     const writerFromNested = ensureIsolatedWriterRepository(stateDir, checkoutNested);
     expect(writerFromNested).toBe(writerFromCheckout);
-    expect(git(writerFromCheckout, ['remote', 'get-url', '--all', '--', 'origin'])).toBe(resolve(realpathSync(checkoutDir), '../remote.git'));
+    expect(git(writerFromCheckout, ['remote', 'get-url', '--all', '--', 'origin'])).toBe(expectedOrigin);
     expect(git(writerFromCheckout, ['remote', 'get-url', '--all', '--', 'origin'])).not.toBe(resolve(realpathSync(gitDir), '../remote.git'));
 
-    // Explicitly configured core.worktree also resolves relative remotes relative to core.worktree, even from an external linked worktree.
-    const linkedParent = join(root, 'elsewhere');
-    const linkedWt = join(linkedParent, 'wt');
-    mkdirSync(linkedParent, { recursive: true });
-    git(checkoutDir, ['worktree', 'add', '-q', '--detach', linkedWt, 'HEAD']);
-    git(checkoutDir, ['config', '--local', 'core.worktree', checkoutDir]);
+    // Linked worktree /elsewhere/wt sharing the isolated writer retains /checkout-parent/remote.git (no core.worktree set).
     const writerFromLinked = ensureIsolatedWriterRepository(stateDir, linkedWt);
     expect(writerFromLinked).toBe(writerFromCheckout);
-    expect(git(writerFromLinked, ['remote', 'get-url', '--all', '--', 'origin'])).toBe(resolve(realpathSync(checkoutDir), '../remote.git'));
+    expect(git(writerFromLinked, ['remote', 'get-url', '--all', '--', 'origin'])).toBe(expectedOrigin);
+    expect(git(writerFromLinked, ['remote', 'get-url', '--all', '--', 'origin'])).not.toBe(resolve(realpathSync(linkedWt), '../remote.git'));
+
+    // P2-separate-dotgit-relative-remote: direct checkout with --separate-git-dir .../metadata/.git resolves against checkout root, not /metadata.
+    const metadataRoot = join(root, 'metadata');
+    const metadataDotGit = join(metadataRoot, '.git');
+    const sourceParent = join(root, 'source');
+    const sourceCheckout = join(sourceParent, 'checkout');
+    const sourceRemote = join(sourceParent, 'remote.git');
+    const elsewhereWt2 = join(linkedParent, 'wt2');
+    mkdirSync(metadataRoot, { recursive: true });
+    mkdirSync(sourceParent, { recursive: true });
+    execFileSync('git', ['init', '--bare', '-q', sourceRemote], { stdio: 'ignore' });
+    execFileSync('git', ['init', '--separate-git-dir', metadataDotGit, '-q', '-b', 'main', sourceCheckout], { stdio: 'ignore' });
+    writeFileSync(join(sourceCheckout, 'README.md'), 'seed\n');
+    git(sourceCheckout, ['add', 'README.md']);
+    git(sourceCheckout, ['commit', '-q', '-m', 'seed']);
+    git(sourceCheckout, ['remote', 'add', 'origin', '../remote.git']);
+    git(sourceCheckout, ['push', '-q', 'origin', 'main']);
+    git(sourceCheckout, ['worktree', 'add', '-q', '--detach', elsewhereWt2, 'HEAD']);
+
+    const expectedSourceOrigin = resolve(realpathSync(sourceCheckout), '../remote.git');
+    const writerFromDotGitSep = ensureIsolatedWriterRepository(stateDir, sourceCheckout);
+    expect(git(writerFromDotGitSep, ['remote', 'get-url', '--all', '--', 'origin'])).toBe(expectedSourceOrigin);
+    expect(git(writerFromDotGitSep, ['remote', 'get-url', '--all', '--', 'origin'])).not.toBe(resolve(realpathSync(metadataRoot), 'remote.git'));
+    const writerFromDotGitSepLinked = ensureIsolatedWriterRepository(stateDir, elsewhereWt2);
+    expect(writerFromDotGitSepLinked).toBe(writerFromDotGitSep);
+    expect(git(writerFromDotGitSepLinked, ['remote', 'get-url', '--all', '--', 'origin'])).toBe(expectedSourceOrigin);
+
+    // Explicit core.worktree on a separate-git-dir repo also resolves relative remotes to core.worktree.
+    git(checkoutDir, ['config', '--local', 'core.worktree', checkoutDir]);
+    const writerWithCoreWorktree = ensureIsolatedWriterRepository(stateDir, linkedWt);
+    expect(git(writerWithCoreWorktree, ['remote', 'get-url', '--all', '--', 'origin'])).toBe(expectedOrigin);
   });
 
   test.skipIf(process.platform === 'win32')('followArchitectureWriter and runArchitectureWriter recover isolated writer CodeGraph on unavailable/partial outcomes and fail closed on unsafe .codegraph', async () => {
@@ -3944,6 +3982,11 @@ if (args[0] === 'projection' && args[1] === 'publish') {
   if (mode === 'partial-replay') {
     const state = existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, 'utf8')) : {};
     if (!hasDb || state.lastSuccessfulSha !== null) {
+      // Faithfully mirror pinned archctx: overwriting lastRun with already-processed while retaining lastSuccessfulSha.
+      writeFileSync(stateFile, JSON.stringify({
+        ...state,
+        lastRun: { result: 'already-processed', projectionStatus: null, error: null, baseSha },
+      }, null, 2) + '\\n');
       process.stdout.write(JSON.stringify(env('projection.publish', true, { result: 'already-processed', projectionStatus: null, error: null, baseSha })) + '\\n');
       process.exit(0);
     }
@@ -3962,19 +4005,33 @@ process.exit(2);
     );
 
     const env: NodeJS.ProcessEnv = { ...process.env, ARCHCONTEXT_STATE_DIR: stateDir, REPO_HARNESS_NODE_BIN: stubNode };
-
     const onceVerifiedStatePath = projectionVerifiedPublishStatePath(stateDir, repo);
+    const runOnceSubprocess = () => spawnSync(
+      process.execPath,
+      [
+        '-e',
+        `import { runArchitectureWriter } from ${JSON.stringify(join(PACKAGE_ROOT, 'src/effects/architecture/projection-writer.ts'))}; process.exit(await runArchitectureWriter(${JSON.stringify(repo)}, 'once', process.env, { baseSha: ${JSON.stringify(baseSha)} }));`,
+      ],
+      { env, encoding: 'utf8', timeout: 60_000 },
+    );
 
-    // 1) runArchitectureWriter('once') recovers CodeGraph on AC_CODE_FACTS_UNAVAILABLE and retries once.
+    // 1) runArchitectureWriter('once') recovers CodeGraph on AC_CODE_FACTS_UNAVAILABLE, retries once,
+    // and writes ONLY the single final JSON envelope to stdout (P1-release-flush-rejects-recovery-stdout).
     writeFileSync(modeFile, 'unavailable-until-db');
     writeFileSync(countFile, '0');
     writeFileSync(writerStateFile, `${JSON.stringify({ schemaVersion: 'archcontext.projection-writer-state/v1', lastProcessedSha: null, lastSuccessfulSha: null, lastRun: null }, null, 2)}\n`);
-    expect(await runArchitectureWriter(repo, 'once', env, { baseSha })).toBe(0);
+    const unavailableRes = runOnceSubprocess();
+    expect(unavailableRes.status, unavailableRes.stderr).toBe(0);
     expect(readFileSync(countFile, 'utf8')).toBe('2');
     expect(existsSync(join(wtDir, '.codegraph', 'codegraph.db'))).toBe(true);
     expect(readProjectionVerifiedPublishState(onceVerifiedStatePath).verified_base_sha).toBe(baseSha);
+    expect(JSON.parse(unavailableRes.stdout.trim())).toMatchObject({
+      ok: true,
+      data: { result: 'published', projectionStatus: 'applied', baseSha },
+    });
 
-    // 2) runArchitectureWriter('once') recovers pre-existing applied-partial cache when replay returns already-processed.
+    // 2) runArchitectureWriter('once') recovers pre-existing applied-partial state BEFORE publishOnce() can overwrite
+    // state.json lastRun with already-processed (P2-partial-replay-overwrites-recovery-evidence), outputting one envelope.
     rmSync(onceVerifiedStatePath, { force: true });
     rmSync(join(wtDir, '.codegraph'), { recursive: true, force: true });
     writeFileSync(modeFile, 'partial-replay');
@@ -3993,11 +4050,16 @@ process.exit(2);
       lastSuccessfulFiles: ['docs/architecture/index.md'],
       lastRun: { result: 'published', projectionStatus: 'applied-partial', error: null, baseSha },
     }, null, 2)}\n`);
-    expect(await runArchitectureWriter(repo, 'once', env, { baseSha })).toBe(0);
-    expect(readFileSync(countFile, 'utf8')).toBe('2');
+    const partialRes = runOnceSubprocess();
+    expect(partialRes.status, partialRes.stderr).toBe(0);
+    expect(readFileSync(countFile, 'utf8')).toBe('1');
     expect(existsSync(join(wtDir, '.codegraph', 'codegraph.db'))).toBe(true);
     expect((JSON.parse(readFileSync(writerStateFile, 'utf8')) as { lastSuccessfulSha: unknown }).lastSuccessfulSha).toBeNull();
     expect(readProjectionVerifiedPublishState(onceVerifiedStatePath).verified_base_sha).toBe(baseSha);
+    expect(JSON.parse(partialRes.stdout.trim())).toMatchObject({
+      ok: true,
+      data: { result: 'published', projectionStatus: 'applied', baseSha },
+    });
 
     // 3) followArchitectureWriter initializes isolated writer CodeGraph via recoverCodeGraph and fails closed on symlinked .codegraph.
     rmSync(verifiedStatePath, { force: true });
@@ -4106,5 +4168,79 @@ process.exit(2);
     expect(existsSync(verifiedStatePath)).toBe(false);
     expect(failStderr.some((line) => line.includes('"result":"codegraph-recovery-failed"'))).toBe(true);
     expect(failStdout.some((line) => line.includes('"result":"publish-unverified"'))).toBe(true);
+
+    // 4) followArchitectureWriter pre-recovers applied-partial cache using passed statusStdout before publishOnce().
+    rmSync(windowStatePath, { force: true });
+    rmSync(verifiedStatePath, { force: true });
+    rmSync(join(wtDir, '.codegraph'), { recursive: true, force: true });
+    writeFileSync(writerStateFile, `${JSON.stringify({
+      schemaVersion: 'archcontext.projection-writer-state/v1',
+      remote: 'origin',
+      base: 'main',
+      branch: 'archctx/projection',
+      runSequence: 9,
+      lastProcessedSha: baseSha,
+      lastSuccessfulSha: baseSha,
+      lastSuccessfulBranch: 'archctx/projection',
+      lastSuccessfulCommit: '7'.repeat(40),
+      lastSuccessfulPublisher: 'gh',
+      lastSuccessfulFiles: ['docs/architecture/index.md'],
+      lastRun: { result: 'published', projectionStatus: 'applied-partial', error: null, baseSha },
+    }, null, 2)}\n`);
+    const liveStatusFromDisk = () => {
+      const s = JSON.parse(readFileSync(writerStateFile, 'utf8')) as Record<string, unknown>;
+      return statusJson((s.lastSuccessfulSha as string | null) ?? null, s.lastRun ?? null);
+    };
+    let followPartialCalls = 0;
+    const preRecoveredExit = await followArchitectureWriter(repo, baseSha, process.execPath, {
+      readPublishStatus: async () => ({ exitCode: 0, stdout: liveStatusFromDisk() }),
+      publishOnce: async () => {
+        followPartialCalls += 1;
+        const s = JSON.parse(readFileSync(writerStateFile, 'utf8')) as { lastSuccessfulSha: string | null };
+        if (!existsSync(join(wtDir, '.codegraph', 'codegraph.db')) || s.lastSuccessfulSha !== null) {
+          writeFileSync(writerStateFile, `${JSON.stringify({
+            ...s,
+            lastRun: { result: 'already-processed', projectionStatus: null, error: null, baseSha },
+          }, null, 2)}\n`);
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              schemaVersion: 'archcontext.envelope/v1',
+              ok: true,
+              data: { result: 'already-processed', projectionStatus: null, error: null, baseSha },
+            }),
+          };
+        }
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({
+            schemaVersion: 'archcontext.envelope/v1',
+            ok: true,
+            data: { result: 'published', projectionStatus: 'applied', error: null, baseSha },
+          }),
+        };
+      },
+      recoverCodeGraph: ({ baseSha: recoveredBaseSha, statusStdout }) => recoverReleaseProjectionCodeGraph({
+        stateDir,
+        statusStdout: statusStdout ?? liveStatusFromDisk(),
+        expectedBaseSha: recoveredBaseSha ?? '',
+        consumerRoot: PACKAGE_ROOT,
+        env,
+      }).recovered,
+      wait: async () => true,
+      stdout: () => {},
+      stderr: () => {},
+      now: () => new Date('2026-12-03T10:30:00Z'),
+      windowConfig: { kind: 'daily_time', times: ['02:00'] },
+      windowStatePath,
+      verifiedStatePath,
+      checkFreshness: () => ({ wouldFail: true, freshness: 'stale', baseSha }),
+    });
+    expect(preRecoveredExit).toBe(0);
+    expect(followPartialCalls).toBe(1);
+    expect(existsSync(join(wtDir, '.codegraph', 'codegraph.db'))).toBe(true);
+    expect((JSON.parse(readFileSync(writerStateFile, 'utf8')) as { lastSuccessfulSha: unknown }).lastSuccessfulSha).toBeNull();
+    expect(readProjectionPublishWindowState(windowStatePath).last_published_sha).toBe(baseSha);
+    expect(readProjectionVerifiedPublishState(verifiedStatePath).verified_base_sha).toBe(baseSha);
   });
 });
