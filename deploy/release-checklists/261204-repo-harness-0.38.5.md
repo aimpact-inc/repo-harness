@@ -56,7 +56,7 @@
 
 ## Verification
 
-Local checks ran on 2026-12-04 in a Claude Code on the web container (Linux x86_64, Bun 1.4.4, Node 22.23.5) on commit `ff63999a2`.
+Local checks ran on 2026-12-04 in a Claude Code on the web container (Linux x86_64, Bun 1.4.4, Node 22.23.5) on commit `ac2862334`.
 
 | Command | Result |
 |---|---|
