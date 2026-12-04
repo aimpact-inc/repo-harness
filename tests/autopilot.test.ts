@@ -1830,16 +1830,18 @@ process.exit(1);
 
   writeFileSync(join(bin, 'gh'), `#!${process.execPath}
 import { appendFileSync } from 'node:fs';
-appendFileSync(${JSON.stringify(ghCalls)}, JSON.stringify(process.argv.slice(2)) + '\\n');
-console.log(JSON.stringify([{
-  data: {
-    repository: {
-      databaseId: 111111111,
-      nameWithOwner: 'aimpact-inc/repo-a',
-      issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
-    },
-  },
-}]));
+const args = process.argv.slice(2);
+appendFileSync(${JSON.stringify(ghCalls)}, JSON.stringify(args) + '\\n');
+const repository = { id: 111111111, full_name: 'aimpact-inc/repo-a', default_branch: 'main' };
+if (args[0] === 'repo' && args[1] === 'view') {
+  console.log(JSON.stringify({ nameWithOwner: repository.full_name }));
+} else if (args[0] === 'api' && args[3] === 'repos/{owner}/{repo}') {
+  console.log(JSON.stringify(repository));
+} else if (args[0] === 'api' && args[3] === 'repos/aimpact-inc/repo-a/issues?state=open&sort=updated&direction=desc&per_page=100') {
+  console.log('[[]]');
+} else {
+  process.exit(2);
+}
 `);
   chmodSync(join(bin, 'gh'), 0o755);
 
@@ -1870,7 +1872,10 @@ console.log(JSON.stringify([{
   expect(readAutopilotState(repo).state.last_advisor_tick_at).toBeNull();
   const recordedGhCalls = readFileSync(ghCalls, 'utf8').trim().split('\n').map(line => JSON.parse(line) as string[]);
   expect(recordedGhCalls.filter(args => args[0] === 'repo' && args[1] === 'view')).toHaveLength(1);
-  expect(recordedGhCalls.filter(args => args[0] === 'api')).toHaveLength(1);
+  expect(recordedGhCalls.filter(args => args[0] === 'api')).toEqual([
+    ['api', '--hostname', 'github.com', 'repos/{owner}/{repo}'],
+    ['api', '--hostname', 'github.com', 'repos/aimpact-inc/repo-a/issues?state=open&sort=updated&direction=desc&per_page=100', '--paginate', '--slurp'],
+  ]);
   const logPath = advisorTimerLogPath(222222222, { REPO_HARNESS_HOME: home });
   const records = readFileSync(logPath, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
   expect(records).toHaveLength(1);

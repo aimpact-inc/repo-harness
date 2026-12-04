@@ -13,28 +13,18 @@ import {
 import { GITHUB_REPOSITORY } from '../../core/board/github-repository';
 import {
   BOARD_PAGE,
-  BOARD_SUB_ISSUE_PAGES,
   BoardSourceError,
-  decodeParentRead,
-  decodePullRequestsRead,
   issueClaim,
-  parentCommentsPreviousCursor,
-  parentReadNextCursor,
   type BoardCommentPageV1,
-  type BoardParentReadV1,
   type BoardSubIssueReadV1,
 } from '../../core/board/source';
 import { normalizeCapabilityPath } from '../../core/capabilities/registry';
 import { isRecord } from '../../core/evidence/is-record';
-import { BoardCollectError, readGhJson, readPullRequests, type GhInput } from './collect';
+import { BoardCollectError, readGhJson, readParent, readPullRequests, type GhInput } from './collect';
 
 const OPEN_ISSUE_PAGE_SIZE = 50;
 const OPEN_ISSUE_PAGE_CAP = 10;
 
-const COMMENT_NODES = 'nodes { url createdAt authorAssociation body }';
-const COMMENTS = `comments(last: ${BOARD_PAGE.comments}) { pageInfo { hasPreviousPage } ${COMMENT_NODES} }`;
-const ISSUE_FIELDS = `number title url state labels(first: ${BOARD_PAGE.labels}) { pageInfo { hasNextPage } nodes { name } } milestone { title }`;
-const parentComments = (before: string) => `comments(last: ${BOARD_PAGE.parent_comments}${before}) { pageInfo { hasPreviousPage startCursor } ${COMMENT_NODES} }`;
 
 const OPEN_CLUSTER_QUERY = `query($owner: String!, $name: String!, $after: String) {
   repository(owner: $owner, name: $name) {
@@ -58,26 +48,6 @@ const OPEN_CLUSTER_QUERY = `query($owner: String!, $name: String!, $after: Strin
   }
 }`;
 
-const CLUSTER_PARENT_QUERY = `query($owner: String!, $name: String!, $number: Int!, $repairs: String!, $after: String) {
-  repository(owner: $owner, name: $name) {
-    databaseId nameWithOwner defaultBranchRef { name }
-    issue(number: $number) {
-      ${ISSUE_FIELDS} ${parentComments('')}
-      subIssues(first: ${BOARD_PAGE.sub_issues}, after: $after) { pageInfo { hasNextPage endCursor } nodes {
-        ${ISSUE_FIELDS} body ${COMMENTS}
-        blockedBy(first: ${BOARD_PAGE.blocked_by}) { pageInfo { hasNextPage } nodes { number state } }
-        timelineItems(itemTypes: [CROSS_REFERENCED_EVENT], last: ${BOARD_PAGE.timeline}) { pageInfo { hasPreviousPage } nodes {
-          ... on CrossReferencedEvent { source { ... on PullRequest { number repository { nameWithOwner } } } }
-        } }
-      } }
-    }
-  }
-  repairs: search(query: $repairs, type: ISSUE, first: ${BOARD_PAGE.repairs}) { issueCount nodes { ... on Issue { number body } } }
-}`;
-
-const CLUSTER_PARENT_COMMENTS_QUERY = `query($owner: String!, $name: String!, $number: Int!, $before: String!) {
-  repository(owner: $owner, name: $name) { issue(number: $number) { ${parentComments(', before: $before')} } }
-}`;
 
 interface ClusterSourceIssue {
   readonly number: number;
@@ -218,58 +188,9 @@ function collectOpen(input: GhInput): { issues: ClusterIssue[]; truncated: boole
   return { issues: issues.map(issue => projectIssue(issue, linked)), truncated: true };
 }
 
-function graphqlData(input: GhInput, query: string, variables: Readonly<Record<string, string | number>>): unknown {
-  const args = ['api', 'graphql', '--hostname', 'github.com', '-f', `query=${query}`,
-    ...Object.entries(variables).flatMap(([key, value]) => [typeof value === 'number' ? '-F' : '-f', `${key}=${value}`])];
-  const response = record(readGhJson(input, args), 'GraphQL response');
-  if (response.errors !== undefined) throw new BoardSourceError(`GitHub GraphQL refused the board read: ${JSON.stringify(response.errors).slice(0, 500)}`);
-  return response.data;
-}
-
-function readClusterParent(input: GhInput & { readonly parent: number }): {
-  readonly parent: BoardParentReadV1;
-  readonly bodies: ReadonlyMap<number, string>;
-} {
-  const repository = (readGhJson(input, ['repo', 'view', '--json', 'nameWithOwner']) as { nameWithOwner?: unknown } | null)?.nameWithOwner;
-  if (typeof repository !== 'string' || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u.test(repository)) {
-    throw new BoardCollectError('the local GitHub repository is unknown');
-  }
-  const [owner, name] = repository.split('/') as [string, string];
-  const variables = { owner, name, number: input.parent, repairs: `repo:${repository} is:issue is:open in:title "CI repair"` };
-  const first = graphqlData(input, CLUSTER_PARENT_QUERY, variables);
-  const pages = [first];
-  const subCursors = new Set<string>();
-  for (let next = parentReadNextCursor(first, 0); next !== null; next = parentReadNextCursor(pages.at(-1), pages.length - 1)) {
-    if (subCursors.has(next)) throw new BoardSourceError(`issue.subIssues cursor ${next} repeats`);
-    if (pages.length === BOARD_SUB_ISSUE_PAGES) throw new BoardSourceError(`issue.subIssues has more than ${BOARD_SUB_ISSUE_PAGES} pages of ${BOARD_PAGE.sub_issues}`);
-    subCursors.add(next);
-    pages.push(graphqlData(input, CLUSTER_PARENT_QUERY, { ...variables, after: next }));
-  }
-  const commentPages = [first];
-  const commentCursors = new Set<string>();
-  for (let next = parentCommentsPreviousCursor(first, 0); next !== null; next = parentCommentsPreviousCursor(commentPages.at(-1), commentPages.length - 1)) {
-    if (commentCursors.has(next)) throw new BoardSourceError(`issue.comments cursor ${next} repeats`);
-    commentCursors.add(next);
-    commentPages.push(graphqlData(input, CLUSTER_PARENT_COMMENTS_QUERY, { owner, name, number: input.parent, before: next }));
-  }
-  const parent = decodeParentRead(pages, commentPages, repository);
-  const bodies = new Map<number, string>();
-  for (const page of pages) {
-    const repo = record(record(page, 'page').repository, 'page.repository');
-    const issueNode = record(repo.issue, 'page.issue');
-    const subIssues = record(issueNode.subIssues, 'page.issue.subIssues');
-    if (!Array.isArray(subIssues.nodes)) continue;
-    for (const rawNode of subIssues.nodes) {
-      const node = record(rawNode, 'subIssue');
-      const issueNumber = number(node.number, 'subIssue.number');
-      bodies.set(issueNumber, optionalBody(node.body, `#${issueNumber}.body`));
-    }
-  }
-  return { parent, bodies };
-}
 
 function collectParentIssues(input: GhInput & { readonly parent: number }): ClusterIssue[] {
-  const { parent, bodies } = readClusterParent(input);
+  const { parent, bodies } = readParent(input);
   const repository = parent.repository.name_with_owner;
   const [owner, name] = repository.split('/') as [string, string];
   const candidates = [...new Set(parent.sub_issues.flatMap(issue => issue.pull_request_candidates))];

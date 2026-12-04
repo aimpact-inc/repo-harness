@@ -5,6 +5,7 @@ import { clusterIssues, extractIssueTargetPaths, type ClusterIssue } from '../sr
 import { decodePlanBlockValue, PLAN_BLOCK_KIND, PLAN_BLOCK_PROTOCOL } from '../src/core/board/plan-block';
 import { collectBoardCluster } from '../src/effects/board/cluster';
 import { run, tmpWorkspace } from './helpers/repo-fixture';
+import { boardRestFixture, boardRestPullFixture } from './helpers/board-rest-fixture';
 
 const scope = { mode: 'open', parent: null, truncated: false } as const;
 const labels = (module = 'billing', tier = 'medium', route = 'simple_fast'): string[] => [`module:${module}`, `tier:${tier}`, `route:${route}`];
@@ -237,10 +238,8 @@ test('--parent reuses the board read for open sub-issues, claims and PR body lin
   nodes.find((node: { number: number }) => node.number === 1480).state = 'CLOSED';
   pulls.data.repository.pr1499.body = 'Refs #1474';
   const result = collectBoardCluster({ repo_root: checkout, parent: 1474, gh_runner: args => {
-    if (args.join(' ') === 'repo view --json nameWithOwner') return response({ nameWithOwner: repository });
-    const query = readQuery(args);
-    if (query.includes('subIssues(')) return response(board);
-    if (query.includes(': pullRequest(number:')) return response(pulls);
+    const parent = boardRestFixture(args, [board]) ?? boardRestPullFixture(args, pulls.data.repository);
+    if (parent !== undefined) return parent;
     throw new Error('unexpected board read');
   } });
   expect(result.scope).toEqual({ mode: 'parent', parent: 1474, max_size: 5, truncated: false });
@@ -284,9 +283,9 @@ test('collectBoardCluster batches existing paths in one pathOwners call and --in
     repo_root: checkout, parent: 1474, include_loose: true,
     gh_runner: args => {
       if (args.join(' ') === 'repo view --json nameWithOwner') return response({ nameWithOwner: repository });
+      const parent = boardRestFixture(args, [board]) ?? boardRestPullFixture(args, pulls.data.repository);
+      if (parent !== undefined) return parent;
       const query = readQuery(args);
-      if (query.includes('subIssues(')) return response(board);
-      if (query.includes(': pullRequest(number:')) return response(pulls);
       if (query.includes('issues(states: OPEN')) return response(openPage(looseNodes, null));
       throw new Error('unexpected gh call');
     },
@@ -318,10 +317,8 @@ test('collectBoardCluster batches existing paths in one pathOwners call and --in
   const degraded = collectBoardCluster({
     repo_root: checkout, parent: 1474,
     gh_runner: args => {
-      if (args.join(' ') === 'repo view --json nameWithOwner') return response({ nameWithOwner: repository });
-      const query = readQuery(args);
-      if (query.includes('subIssues(')) return response(board);
-      if (query.includes(': pullRequest(number:')) return response(pulls);
+      const parent = boardRestFixture(args, [board]) ?? boardRestPullFixture(args, pulls.data.repository);
+      if (parent !== undefined) return parent;
       throw new Error('unexpected gh call');
     },
     archctx: { run: () => ({ status: 1, signal: null, stdout: '', stderr: 'archctx unavailable' }) },

@@ -18,7 +18,6 @@ import {
   REPOSITORY,
   REPOSITORY_ID,
   fakeGhResponse,
-  graphqlVariable,
   installFakeGh,
   isMergeMutation,
   passingScenario,
@@ -127,7 +126,7 @@ describe('publication merge uses base protection contexts', () => {
   });
 });
 
-describe('publication merge refusals send no mergePullRequest', () => {
+describe('publication merge refusals send no merge request', () => {
   test.each([
     ['off', policy({ publication: { acceptance_merge: 'off' } })],
     ['missing publication', policy({ merge_gate: { enabled: true } })],
@@ -255,11 +254,9 @@ describe('publication merge execution', () => {
     const { result, calls, mutations } = mergeInProcess(passingScenario({ policyHead }));
     expect(result.exit_code).toBe(0);
     expect(mutations).toHaveLength(1);
-    const mutation = mutations[0]!;
-    expect(graphqlVariable(mutation, 'query')).toContain('mergeMethod:SQUASH');
-    expect(graphqlVariable(mutation, 'expectedHeadOid')).toBe(HEAD);
-    expect(graphqlVariable(mutation, 'commitHeadline')).toBe(`Ship the executor (#${PR})`);
-    expect(graphqlVariable(mutation, 'commitBody')).toBe('Closes #7\n\nDetails.');
+    expect(mutations[0]).toEqual(['api', `repos/${REPOSITORY}/pulls/${PR}/merge`, '--method', 'PUT',
+      '-f', 'merge_method=squash', '-f', `sha=${HEAD}`, '-f', `commit_title=Ship the executor (#${PR})`,
+      '-f', 'commit_message=Closes #7\n\nDetails.', '--hostname', 'github.com']);
     // Every REST and CLI call names the repository; nothing reads the local remote.
     for (const call of calls) {
       if (call[0] === 'api' && call[1] !== 'graphql') expect(call[1]!.startsWith(`repos/${REPOSITORY}`)).toBe(true);
@@ -286,7 +283,7 @@ describe('publication merge execution', () => {
       revert: `git revert ${MERGE_COMMIT}`,
     });
     expect(run.mutations).toHaveLength(1);
-    expect(graphqlVariable(run.mutations[0]!, 'expectedHeadOid')).toBe(HEAD);
+    expect(run.mutations[0]).toContain(`sha=${HEAD}`);
     // A merge is no friction, so the lifecycle index stays absent.
     expect(existsSync(run.index)).toBe(false);
   }, 120_000);
@@ -343,8 +340,8 @@ describe('publication merge execution', () => {
     expect(calls.at(-1)).toEqual(mutations[0]);
   });
 
-  test('an explicit GraphQL rejection with the PR still open exits 6 with the provider error', () => {
-    const run = mergeCli(passingScenario({ merge: 'graphql_error', readback: 'open' }));
+  test('a REST head conflict with the PR still open exits 6 with the provider error', () => {
+    const run = mergeCli(passingScenario({ merge: 'head_conflict', readback: 'open' }));
     expect(run.status).toBe(6);
     expect(run.document).toMatchObject({ ok: false, exit_code: 6, error: 'provider_rejected' });
     expect(run.document.message).toContain('Head branch was modified');
@@ -354,7 +351,7 @@ describe('publication merge execution', () => {
   test('an error response with the PR still open at the expected head is a proven rejection', () => {
     const { result, mutations } = mergeInProcess(passingScenario({ merge: 'internal_error', readback: 'open' }));
     expect(failureOf(result)).toMatchObject({ exit_code: 6, error: 'provider_rejected' });
-    expect(failureOf(result).message).toContain('INTERNAL');
+    expect(failureOf(result).message).toContain('Internal Server Error');
     expect(mutations).toHaveLength(1);
   });
 
@@ -362,19 +359,19 @@ describe('publication merge execution', () => {
     const { result, mutations } = mergeInProcess(passingScenario({ merge: 'internal_error' }));
     expect(result.exit_code).toBe(0);
     expect(result.document).toMatchObject({ merge_commit_sha: MERGE_COMMIT, parent_sha: BASE });
-    expect(result.exit_code === 0 && result.document.provider_errors).toContain('INTERNAL');
+    expect(result.exit_code === 0 && result.document.provider_errors).toContain('Internal Server Error');
     expect(mutations).toHaveLength(1);
   });
 
-  test('a malformed error response with a failed readback exits 5', () => {
-    const { result, mutations } = mergeInProcess(passingScenario({ merge: 'null_errors', readback: 'fail' }));
+  test('a refusal response with a failed readback exits 5', () => {
+    const { result, mutations } = mergeInProcess(passingScenario({ merge: 'merge_refused', readback: 'fail' }));
     expect(failureOf(result)).toMatchObject({ exit_code: 5, error: 'merge_outcome_unknown' });
-    expect(failureOf(result).message).toContain('provider errors: [null]');
+    expect(failureOf(result).message).toContain('Pull Request is not mergeable');
     expect(mutations).toHaveLength(1);
   });
 
   test('an error response followed by an unproven merge exits 5', () => {
-    const { result, mutations } = mergeInProcess(passingScenario({ merge: 'null_errors', parents: [BASE, HEAD] }));
+    const { result, mutations } = mergeInProcess(passingScenario({ merge: 'merge_refused', parents: [BASE, HEAD] }));
     expect(failureOf(result)).toMatchObject({ exit_code: 5, error: 'merge_outcome_unknown' });
     expect(mutations).toHaveLength(1);
   });

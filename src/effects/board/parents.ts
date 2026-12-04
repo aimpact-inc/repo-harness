@@ -4,21 +4,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BoardHostPortsV1 } from '../../core/board/board';
 import { projectBoardParents, type BoardParentsV1 } from '../../core/board/parents';
-import { decodeOpenIssuesRead, type BoardOpenIssuesReadV1, type BoardOpenIssueSummaryV1 } from '../../core/board/source';
+import { decodeOpenIssuesRead, decodeRestRepository, type BoardOpenIssuesReadV1, type BoardOpenIssueSummaryV1 } from '../../core/board/source';
 import { GH_MAX_BUFFER_BYTES } from './collect';
 
 const GH_TIMEOUT_MS = 60_000;
-
-/** The open issues of the local repository with their creation/update times and sub-issue counts, newest update first; gh follows `endCursor`. */
-export const OPEN_ISSUES_QUERY = `query($owner: String!, $name: String!, $endCursor: String) {
-  repository(owner: $owner, name: $name) {
-    databaseId nameWithOwner
-    issues(states: OPEN, first: 100, after: $endCursor, orderBy: { field: UPDATED_AT, direction: DESC }) {
-      pageInfo { hasNextPage endCursor }
-      nodes { number title body url createdAt updatedAt labels(first: 100) { pageInfo { hasNextPage } nodes { name } } parent { number } subIssuesSummary { total completed } }
-    }
-  }
-}`;
 
 /** A failed GitHub read refuses the parent facts document. */
 export class BoardParentsError extends Error {
@@ -43,13 +32,8 @@ export interface BoardParentsReadWithRepositoryV1 {
   readonly open_issues?: readonly BoardOpenIssueSummaryV1[];
 }
 
-/** One paginated GitHub read returning the decoded open-issues document (including `repository.database_id`). */
-function readBoardOpenIssues(input: BoardParentsCollectInput): {
-  readonly observed_at: string;
-  readonly issues: BoardOpenIssuesReadV1;
-} {
-  const observedAt = (input.now?.() ?? new Date()).toISOString();
-  const args = ['api', 'graphql', '--hostname', 'github.com', '--paginate', '--slurp', '-f', `query=${OPEN_ISSUES_QUERY}`, '-F', 'owner={owner}', '-F', 'name={repo}'];
+function readJson(input: BoardParentsCollectInput, endpoint: string, paginated = false): unknown {
+  const args = ['api', '--hostname', 'github.com', endpoint, ...(paginated ? ['--paginate', '--slurp'] : [])];
   let status: number | null;
   let stdoutText: string;
   let stderrText: string;
@@ -60,7 +44,7 @@ function readBoardOpenIssues(input: BoardParentsCollectInput): {
     stdoutText = result.stdout;
     stderrText = result.stderr ?? '';
   } else {
-    // Open-issue GraphQL `--slurp` pages include full issue bodies and can exceed Node's 1 MiB default maxBuffer.
+    // The paginated issue list includes full bodies and can exceed the subprocess buffer.
     const tempDir = mkdtempSync(join(tmpdir(), 'rh-parents-'));
     const outPath = join(tempDir, 'stdout.json');
     let stdoutFd: number | null = null;
@@ -90,23 +74,31 @@ function readBoardOpenIssues(input: BoardParentsCollectInput): {
   }
   if (status !== 0) {
     const details = [stderrText.trim(), errorMessage?.trim()].filter((part): part is string => Boolean(part));
-    throw new BoardParentsError('parents_github_failed', `gh api graphql failed: ${details.join('; ') || `exit ${status}`}`);
+    throw new BoardParentsError('parents_github_failed', `gh api ${endpoint} failed: ${details.join('; ') || `exit ${status}`}`);
   }
-  let pages: unknown;
   try {
-    pages = JSON.parse(stdoutText);
+    return JSON.parse(stdoutText);
   } catch {
-    throw new BoardParentsError('parents_github_failed', 'gh api graphql returned invalid JSON');
+    throw new BoardParentsError('parents_github_failed', `gh api ${endpoint} returned invalid JSON`);
   }
-  return { observed_at: observedAt, issues: decodeOpenIssuesRead(pages) };
 }
 
-/** One paginated GitHub read. gh resolves the repository from the checkout. */
+/** Resolve the checkout repository once, then read its full open issue list. */
+function readBoardOpenIssues(input: BoardParentsCollectInput): {
+  readonly observed_at: string;
+  readonly issues: BoardOpenIssuesReadV1;
+} {
+  const observedAt = (input.now?.() ?? new Date()).toISOString();
+  const repository = decodeRestRepository(readJson(input, 'repos/{owner}/{repo}'));
+  const pages = readJson(input, `repos/${repository.name_with_owner}/issues?state=open&sort=updated&direction=desc&per_page=100`, true);
+  return { observed_at: observedAt, issues: decodeOpenIssuesRead(repository, pages) };
+}
+
 export function collectBoardParents(input: BoardParentsCollectInput): BoardParentsV1 {
   return projectBoardParents(readBoardOpenIssues(input));
 }
 
-/** Same single GitHub read as `collectBoardParents`, carrying `repository.database_id` and decoded open issues for the advisor timer (#3762, #3833). */
+/** The parent list and its source issue rows, including the repository ID for the advisor timer. */
 export function collectBoardParentsWithRepository(input: BoardParentsCollectInput): BoardParentsReadWithRepositoryV1 {
   const read = readBoardOpenIssues(input);
   return { repository_id: read.issues.repository.database_id, parents: projectBoardParents(read), open_issues: read.issues.issues };

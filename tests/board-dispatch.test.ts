@@ -16,6 +16,7 @@ import { DEFAULT_SEATS_CONFIG, NATIVE_SEATS_PRESET } from '../src/core/board/sea
 import type { BoardCommentV1, BoardParentReadV1, BoardSubIssueReadV1 } from '../src/core/board/source';
 import parentFixture from './fixtures/board/parent-1474.graphql.json';
 import { agyCatalogScript } from './helpers/agy-cli-fixture';
+import { boardRestFixture } from './helpers/board-rest-fixture';
 import { run, withTempRepo } from './helpers/repo-fixture';
 
 const NORMAL: SeatAccountQuotas = {
@@ -52,6 +53,38 @@ function read(subIssues: BoardSubIssueReadV1[], limit = 4, order: Order = ORDER)
   };
 }
 const reasons = (plan: ReturnType<typeof planDispatch>) => plan.decisions.map(d => d.action === 'skip' ? `${d.issue}:${d.reason}` : `${d.issue}:dispatch`);
+const dispatchGh = (fixture: Record<string, unknown>) => (args: readonly string[]) =>
+  boardRestFixture(args, [fixture]) ?? { status: 2, stdout: '', stderr: `unexpected gh call: ${args.join(' ')}` };
+
+function routeDispatchGh(labels: readonly string[], plan: string) {
+  const issuePath = 'repos/o/r/issues';
+  const api = `https://api.github.com/${issuePath}`;
+  const record = (number: number, title: string, labels: readonly string[], comments: number, children: number) => ({
+    number, title, html_url: `https://github.com/o/r/issues/${number}`, state: 'open',
+    labels: labels.map(name => ({ name })), milestone: null, body: null, repository_url: 'https://api.github.com/repos/o/r',
+    comments, issue_dependencies_summary: { total_blocked_by: 0 }, sub_issues_summary: { total: children, completed: 0 },
+  });
+  const children = labels.map((label, index) => ({
+    ...record(index + 1, `issue ${index + 1}`, [label], 0, 0), parent_issue_url: `${api}/100`,
+  }));
+  const repository = { id: 1, full_name: 'o/r', default_branch: 'main' };
+  const responses = new Map<string, unknown>([
+    ['repos/o/r', repository],
+    ['repos/{owner}/{repo}', repository],
+    [`${issuePath}/100`, record(100, 'parent', [], 2, labels.length)],
+    [`${issuePath}/100/sub_issues?per_page=50`, [children]],
+    [`${issuePath}/100/comments?per_page=20&page=1`, [coordinator, comment(plan)].map(({ url, ...entry }) => ({ ...entry, html_url: url }))],
+    ...children.map(child => [`${issuePath}/${child.number}/timeline?per_page=20&page=1`, []] as const),
+  ]);
+  return (args: readonly string[]) => {
+    const endpoint = args[3] ?? '';
+    const value = endpoint.startsWith('search/issues?q=')
+      ? { total_count: 0, incomplete_results: false, items: [] }
+      : responses.get(endpoint);
+    return value === undefined ? { status: 2, stdout: '', stderr: `unexpected gh call: ${args.join(' ')}` }
+      : { status: 0, stdout: JSON.stringify(value) };
+  };
+}
 
 test('a ready issue dispatches to its route seat; every other state is skipped with its reason', () => {
   const plan = planDispatch({
@@ -83,7 +116,7 @@ test('a typed park skips its unit and dispatch continues to the next ready unit'
   expect(plan.units).toEqual([[3]]);
 });
 
-test('dispatch reads the full issue thread when a released claim is visible on a truncated page', async () => {
+test('dispatch reads the full REST issue thread when a park and a claim release are on different pages', async () => {
   const { repository, repairs } = parentFixture.data;
   const parent = repository.issue;
   const [candidate] = parent.subIssues.nodes;
@@ -93,11 +126,13 @@ test('dispatch reads the full issue thread when a released claim is visible on a
   const release = comment(`repo-harness issue claim status\nClaim: ${claim.url}\nStatus: released`, '2026-11-09T12:00:00Z');
   const graphComment = ({ url, created_at, author_association, body }: BoardCommentV1) =>
     ({ url, createdAt: created_at, authorAssociation: author_association, body });
+  const progress = Array.from({ length: 18 }, (_, index) =>
+    comment('Progress update', new Date(Date.parse(park.created_at) + (index + 1) * 1_000).toISOString()));
   const subIssue = {
     ...candidate,
     labels: { pageInfo: { hasNextPage: false }, nodes: [{ name: 'route:important_deep' }] },
     blockedBy: { pageInfo: { hasNextPage: false }, nodes: [] },
-    comments: { pageInfo: { hasPreviousPage: true }, nodes: [claim, release].map(graphComment) },
+    comments: { nodes: [park, ...progress, claim, release].map(graphComment) },
   };
   const parentNode = {
     ...parent,
@@ -105,7 +140,8 @@ test('dispatch reads the full issue thread when a released claim is visible on a
     subIssues: { ...parent.subIssues, nodes: [subIssue] },
   };
   const graph = { data: { repairs, repository: { ...repository, issue: parentNode } } };
-  const thread = [park, claim, release].map(record => ({ ...record, html_url: record.url }));
+  const gh = dispatchGh(graph);
+  const commentPages: string[] = [];
   const home = mkdtempSync(join(tmpdir(), 'dispatch-park-thread-'));
   try {
     const { plan } = await runDispatch({
@@ -114,12 +150,14 @@ test('dispatch reads the full issue thread when a released claim is visible on a
       launch: async () => { throw new Error('dry run tried to launch a seat'); },
       dry_run: true, bundle: null, env: { HOME: home, PATH: home },
       gh_runner: args => {
-        const value = args.includes(`repos/${repository.nameWithOwner}/issues/${number}/comments?per_page=20&page=1`) ? thread
-          : args.includes('repos/{owner}/{repo}') ? { id: repository.databaseId } : graph;
-        return { status: 0, stdout: JSON.stringify(value), stderr: '' };
+        const endpoint = args.find(arg => arg.startsWith(`repos/${repository.nameWithOwner}/issues/${number}/comments?`));
+        if (endpoint !== undefined) commentPages.push(endpoint);
+        return gh(args);
       },
     });
     expect(plan.decisions[0]).toMatchObject({ issue: number, action: 'skip', reason: 'parked' });
+    expect(commentPages).toEqual([1, 2].map(page =>
+      `repos/${repository.nameWithOwner}/issues/${number}/comments?per_page=20&page=${page}`));
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
@@ -446,7 +484,7 @@ test('rh board dispatch --issues accepts one singleton issue and still validates
     };
     const fakeGh = join(binDir, 'gh');
     const fakeHc = join(binDir, 'hc');
-    const fixtureFile = join(cwd, 'graphql.json');
+    const fixtureFile = join(cwd, 'parent-fixture.json');
     writeFileSync(fixtureFile, JSON.stringify(fixtureGraphql));
     writeFileSync(fakeHc, `#!/bin/sh
 if [ "$1" = "--version" ]; then
@@ -459,16 +497,11 @@ if [ "$1" = "ls" ]; then
 fi
 exit 2
 `, { mode: 0o755 });
-    writeFileSync(fakeGh, `#!/bin/sh
-if [ "$1" = "repo" ] && [ "$2" = "view" ]; then
-  echo '{"nameWithOwner":"Ancienttwo/repo-harness"}'
-  exit 0
-fi
-if echo "$*" | grep -q "repos/{owner}/{repo}"; then
-  echo '{"id":1186405141}'
-  exit 0
-fi
-cat "${fixtureFile}"
+    writeFileSync(fakeGh, `#!${process.execPath}
+import { readFileSync } from 'node:fs';
+const reply = (${boardRestFixture.toString()})(process.argv.slice(2), [JSON.parse(readFileSync(${JSON.stringify(fixtureFile)}, 'utf8'))]);
+if (!reply) process.exit(2);
+process.stdout.write(reply.stdout);
 `, { mode: 0o755 });
 
     const single = run(process.execPath, [cli, 'board', 'dispatch', '--parent', '1474', '--space', 's1', '--issues', '1499', '--dry-run'], cwd, {
@@ -973,52 +1006,7 @@ ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high'] }, { id: 'gemini-4-
       TMPDIR: home,
       OAR_ANTIGRAVITY_BIN: agy,
     };
-    const ghRunnerFor = (routeLabel: string) => (args: readonly string[]) => {
-      if (args.includes('repos/{owner}/{repo}')) return { status: 0, stdout: JSON.stringify({ id: 1 }), stderr: '' };
-      return {
-        status: 0,
-        stderr: '',
-        stdout: JSON.stringify({
-          data: {
-            repository: {
-              databaseId: 1,
-              nameWithOwner: 'o/r',
-              defaultBranchRef: { name: 'main' },
-              issue: {
-                number: 100,
-                title: 'parent',
-                url: 'https://github.com/o/r/issues/100',
-                state: 'OPEN',
-                labels: { pageInfo: { hasNextPage: false }, nodes: [] },
-                milestone: null,
-                comments: {
-                  pageInfo: { hasPreviousPage: false, startCursor: null },
-                  nodes: [
-                    { url: coordinator.url, createdAt: coordinator.created_at, authorAssociation: 'OWNER', body: coordinator.body },
-                    { url: 'https://example.test/plan', createdAt: '2026-11-09T10:00:00Z', authorAssociation: 'OWNER', body: planBody(4, [1]) },
-                  ],
-                },
-                subIssues: {
-                  pageInfo: { hasNextPage: false, endCursor: null },
-                  nodes: [{
-                    number: 1,
-                    title: 'issue 1',
-                    url: 'https://github.com/o/r/issues/1',
-                    state: 'OPEN',
-                    labels: { pageInfo: { hasNextPage: false }, nodes: [{ name: routeLabel }] },
-                    milestone: null,
-                    comments: { pageInfo: { hasPreviousPage: false }, nodes: [] },
-                    blockedBy: { pageInfo: { hasNextPage: false }, nodes: [] },
-                    timelineItems: { pageInfo: { hasPreviousPage: false }, nodes: [] },
-                  }],
-                },
-              },
-            },
-            repairs: { issueCount: 0, nodes: [] },
-          },
-        }),
-      };
-    };
+    const ghRunnerFor = (routeLabel: string) => routeDispatchGh([routeLabel], planBody(4, [1]));
     const host = {
       seatTerminals: () => ({ status: 'observed' as const, terminals: [] }),
     } as unknown as Parameters<typeof runDispatch>[0]['host'];
@@ -1149,58 +1137,7 @@ ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high', 'xhigh'] }], undefi
     const allRoutesPlan = `repo-harness plan\n\n\`\`\`json\n${JSON.stringify({
       protocol: 3, kind: 'repo-harness.plan', merge_order: [1, 2, 3, 4], holds: [], seat_limits: { worker: 4 },
     })}\n\`\`\``;
-    const subIssue = (number: number, route: string) => ({
-      number,
-      title: `issue ${number}`,
-      url: `https://github.com/o/r/issues/${number}`,
-      state: 'OPEN',
-      labels: { pageInfo: { hasNextPage: false }, nodes: [{ name: `route:${route}` }] },
-      milestone: null,
-      comments: { pageInfo: { hasPreviousPage: false }, nodes: [] },
-      blockedBy: { pageInfo: { hasNextPage: false }, nodes: [] },
-      timelineItems: { pageInfo: { hasPreviousPage: false }, nodes: [] },
-    });
-    const ghRunner = (args: readonly string[]) => {
-      if (args.includes('repos/{owner}/{repo}')) return { status: 0, stdout: JSON.stringify({ id: 1 }), stderr: '' };
-      return {
-        status: 0,
-        stderr: '',
-        stdout: JSON.stringify({
-          data: {
-            repository: {
-              databaseId: 1,
-              nameWithOwner: 'o/r',
-              defaultBranchRef: { name: 'main' },
-              issue: {
-                number: 100,
-                title: 'parent',
-                url: 'https://github.com/o/r/issues/100',
-                state: 'OPEN',
-                labels: { pageInfo: { hasNextPage: false }, nodes: [] },
-                milestone: null,
-                comments: {
-                  pageInfo: { hasPreviousPage: false, startCursor: null },
-                  nodes: [
-                    { url: coordinator.url, createdAt: coordinator.created_at, authorAssociation: 'OWNER', body: coordinator.body },
-                    { url: 'https://example.test/plan', createdAt: '2026-11-09T10:00:00Z', authorAssociation: 'OWNER', body: allRoutesPlan },
-                  ],
-                },
-                subIssues: {
-                  pageInfo: { hasNextPage: false, endCursor: null },
-                  nodes: [
-                    subIssue(1, 'simple_deep'),
-                    subIssue(2, 'important_deep'),
-                    subIssue(3, 'important_fast'),
-                    subIssue(4, 'frontend'),
-                  ],
-                },
-              },
-            },
-            repairs: { issueCount: 0, nodes: [] },
-          },
-        }),
-      };
-    };
+    const ghRunner = routeDispatchGh(['route:simple_deep', 'route:important_deep', 'route:important_fast', 'route:frontend'], allRoutesPlan);
     const host = {
       seatTerminals: () => ({ status: 'observed' as const, terminals: [] }),
     } as unknown as Parameters<typeof runDispatch>[0]['host'];
