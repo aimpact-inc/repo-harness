@@ -9,6 +9,9 @@ import { REVIEW_START_HEADER, REVIEW_START_STATUS_HEADER } from "../src/core/boa
 import { RETIRED_CLI_LINES } from "./helpers/install-ownership";
 
 const ROOT = join(import.meta.dir, "..");
+const ROOT_ARCHCTX_PIN = (
+  JSON.parse(readFileSync(join(ROOT, "package.json"), "utf-8")) as { dependencies: { archctx: string } }
+).dependencies.archctx;
 
 function read(relPath: string): string {
   return readFileSync(join(ROOT, relPath), "utf-8");
@@ -634,7 +637,16 @@ print(json.dumps({
         { mode: 0o755 },
       );
       const commitVersion = (ver: string) => {
-        writeFileSync(join(repo, "package.json"), `{\n  "name": "repo-harness",\n  "version": "${ver}"\n}\n`);
+        writeFileSync(
+          join(repo, "package.json"),
+          JSON.stringify(
+            opts.withArchcontext
+              ? { name: "repo-harness", version: ver, dependencies: { archctx: ROOT_ARCHCTX_PIN } }
+              : { name: "repo-harness", version: ver },
+            null,
+            2,
+          ) + "\n",
+        );
         writeFileSync(join(repo, "packages/operator-web/package.json"), `{\n  "name": "repo-harness-operator-web",\n  "version": "${ver}"\n}\n`);
         writeFileSync(join(repo, "docs/CHANGELOG.md"), `# Changelog\n\n## [${ver}] - 2026-12-03\n\nRelease ${ver}.\n\n### Upgrade\n\nRun step ${ver}.\n\n## [0.0.1]\n\nOld.\n`);
         if (opts.withArchcontext) {
@@ -1203,7 +1215,10 @@ print(json.dumps({
       gitAt(repo, "add", ".");
       gitAt(repo, "commit", "-m", "base 1.4.0");
 
-      writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "repo-harness", version: "1.5.0" }, null, 2));
+      writeFileSync(
+        join(repo, "package.json"),
+        JSON.stringify({ name: "repo-harness", version: "1.5.0", dependencies: { archctx: ROOT_ARCHCTX_PIN } }, null, 2),
+      );
       writeFileSync(join(repo, "packages", "operator-web", "package.json"), JSON.stringify({ name: "repo-harness-operator-web", version: "1.5.0" }, null, 2));
       writeFileSync(join(repo, "docs", "CHANGELOG.md"), "# Changelog\n\n## [1.5.0]\n\n### Upgrade\n- None.\n");
       copyFileSync(join(ROOT, "scripts", "release-owner-steps.sh"), join(repo, "scripts", "release-owner-steps.sh"));
@@ -1608,7 +1623,10 @@ print(json.dumps({
       mkdirSync(join(repo, "scripts"), { recursive: true });
       mkdirSync(join(repo, "src", "cli"), { recursive: true });
       mkdirSync(join(repo, ".archcontext"), { recursive: true });
-      writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "repo-harness", version: "1.5.0" }, null, 2));
+      writeFileSync(
+        join(repo, "package.json"),
+        JSON.stringify({ name: "repo-harness", version: "1.5.0", dependencies: { archctx: ROOT_ARCHCTX_PIN } }, null, 2),
+      );
       writeFileSync(join(repo, "packages", "operator-web", "package.json"), JSON.stringify({ name: "repo-harness-operator-web", version: "1.5.0" }, null, 2));
       writeFileSync(join(repo, "docs", "CHANGELOG.md"), "# Changelog\n\n## [1.5.0]\n\n### Upgrade\n- None.\n");
       writeFileSync(join(repo, "bun.lock"), "{}\n");
@@ -1863,6 +1881,23 @@ print(json.dumps({
       const calls = readFileSync(callsLog, "utf8").trim().split("\n");
       expect(calls).toHaveLength(1);
       expect(calls[0]).toContain(`--base-sha ${releaseSha}`);
+
+      // Missing dependencies.archctx in package.json fails closed even when node_modules/archctx and bun.lock exist.
+      writeFileSync(callsLog, "");
+      writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "repo-harness", version: "1.5.0" }, null, 2));
+      gitAt(repo, "add", "package.json");
+      gitAt(repo, "commit", "--amend", "--no-edit");
+      gitAt(repo, "push", "-f", "origin", "main");
+      gitAt(repo, "fetch", "origin");
+      const unpinned = spawnSync("bash", ["scripts/release-owner-steps.sh", "plan", "1.5.0"], {
+        cwd: repo,
+        encoding: "utf-8",
+        env,
+      });
+      expect(unpinned.status).not.toBe(0);
+      expect(unpinned.stdout).not.toContain("Release GO:");
+      expect(unpinned.stderr).toContain("pinned dependencies.archctx is missing or invalid");
+      expect(readFileSync(callsLog, "utf8")).toBe("");
     } finally {
       rmSync(tempRoot, { recursive: true, force: true });
     }

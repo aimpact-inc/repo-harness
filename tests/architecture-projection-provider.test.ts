@@ -5,6 +5,7 @@ import { copyFileSync, cpSync, chmodSync, existsSync, linkSync, lstatSync, mkdir
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve, sep } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import {
   ARCHCONTEXT_NODE_RANGE,
   PROJECTION_HUMAN_ACTION_REASON_CODES,
@@ -4352,16 +4353,17 @@ process.exit(2);
     const stateCred = join(isoRoot, 'state-cred');
     mkdirSync(repoCred, { recursive: true });
     mkdirSync(stateCred, { recursive: true });
+    const toGitConfigPath = (p: string) => p.replace(/\\/g, '/');
     const isoEnv: NodeJS.ProcessEnv = {
       ...process.env,
       HOME: isoRoot,
       GIT_CONFIG_GLOBAL: globalCfg,
       GIT_CONFIG_NOSYSTEM: '1',
-      GIT_CONFIG_SYSTEM: '/dev/null',
     };
     git(repoCred, ['init', '-q', '-b', 'main'], isoEnv);
     git(repoCred, ['remote', 'add', 'origin', 'https://creds.example.invalid/org/repo.git'], isoEnv);
     const realRepoCred = realpathSync(repoCred);
+    const gitdirKeyword = process.platform === 'win32' ? 'gitdir/i' : 'gitdir';
 
     writeFileSync(
       globalCfg,
@@ -4370,8 +4372,8 @@ process.exit(2);
         '\thelper = store --file /tmp/global-fallback',
         '[credential "https://creds.example.invalid"]',
         '\thelper = /tmp/global-host-helper',
-        `[includeIf "gitdir:${realRepoCred}/"]`,
-        `\tpath = ${condCfg}`,
+        `[includeIf "${gitdirKeyword}:${toGitConfigPath(realRepoCred)}/"]`,
+        `\tpath = ${toGitConfigPath(condCfg)}`,
         '',
       ].join('\n'),
     );
@@ -4408,7 +4410,7 @@ process.exit(2);
         '',
       ].join('\n'),
     );
-    git(repoCred, ['config', '--local', 'include.path', repoInc], isoEnv);
+    git(repoCred, ['config', '--local', 'include.path', toGitConfigPath(repoInc)], isoEnv);
 
     const writerModuleUrl = new URL('../src/effects/architecture/projection-writer.ts', import.meta.url).href;
     const runChildSync = (switchToSsh: boolean) => {
@@ -4502,8 +4504,8 @@ process.exit(2);
     mkdirSync(sepFreshState, { recursive: true });
     git(sepRoot, ['init', '-q', '--bare', sepBareRemote]);
     git(sepRoot, ['init', '-q', '--separate-git-dir', sepGitDir, '-b', 'main', primarySep]);
-    writeFileSync(sepCoreWorktreeInclude, `[core]\n\tworktree = ${primarySep}\n`);
-    git(primarySep, ['config', '--local', 'include.path', sepCoreWorktreeInclude]);
+    writeFileSync(sepCoreWorktreeInclude, `[core]\n\tworktree = ${toGitConfigPath(primarySep)}\n`);
+    git(primarySep, ['config', '--local', 'include.path', toGitConfigPath(sepCoreWorktreeInclude)]);
     git(primarySep, ['config', 'user.email', 'writer@example.com']);
     git(primarySep, ['config', 'user.name', 'Writer']);
     writeFileSync(join(primarySep, 'README.md'), 'sep\n');
@@ -4513,7 +4515,7 @@ process.exit(2);
     git(primarySep, ['worktree', 'add', '--detach', sepLinkedWt, 'HEAD']);
 
     const sepWriter = ensureIsolatedWriterRepository(sepFreshState, sepLinkedWt);
-    expect(git(sepWriter, ['remote', 'get-url', '--all', '--', 'origin'])).toBe(realpathSync(sepBareRemote));
+    expect(resolve(git(sepWriter, ['remote', 'get-url', '--all', '--', 'origin']))).toBe(resolve(realpathSync(sepBareRemote)));
 
     // Normal repository without core.worktree exercised via `worktree list --porcelain -z` primary entry.
     const normRoot = join(root, 'normal-first-linked');
@@ -4537,7 +4539,7 @@ process.exit(2);
     git(normPrimary, ['worktree', 'add', '--detach', normLinkedWt, 'HEAD']);
 
     const normWriter = ensureIsolatedWriterRepository(normFreshState, normLinkedWt);
-    expect(git(normWriter, ['remote', 'get-url', '--all', '--', 'origin'])).toBe(realpathSync(normBareRemote));
+    expect(resolve(git(normWriter, ['remote', 'get-url', '--all', '--', 'origin']))).toBe(resolve(realpathSync(normBareRemote)));
   });
 
   test('assertReleaseProjectionTargetMatches normalizes GitHub/local targets and fails closed without leaking credentials', () => {
@@ -4558,7 +4560,7 @@ process.exit(2);
     mkdirSync(forkBare, { recursive: true });
     git(root, ['init', '-q', '--bare', targetBare]);
     git(root, ['init', '-q', '--bare', forkBare]);
-    symlinkSync(targetBare, targetAlias);
+    symlinkSync(targetBare, targetAlias, process.platform === 'win32' ? 'junction' : 'dir');
 
     git(repo, ['init', '-q', '-b', 'main']);
     git(repo, ['config', 'user.email', 't@example.com']);
@@ -4594,7 +4596,7 @@ process.exit(2);
 
     // Relative local remote resolved from linked worktree matches symlinked file:// alias and rejects fork bare.
     git(repo, ['remote', 'set-url', 'origin', '../target.git']);
-    git(repo, ['remote', 'set-url', '--push', 'origin', `file://${targetAlias}`]);
+    git(repo, ['remote', 'set-url', '--push', 'origin', pathToFileURL(targetAlias).href]);
     expect(() => assertReleaseProjectionTargetMatches(wt, 'origin')).not.toThrow();
 
     git(repo, ['remote', 'set-url', '--push', 'origin', '../fork.git']);

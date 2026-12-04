@@ -388,23 +388,23 @@ check_checkout_archctx_pin() {
         }
       } catch {}
     }
-    const missing = !dirExists || (pinned !== null && !installedReadable);
+    const missing = !dirExists || pinned === null || !installedReadable;
     const stale = pinned !== null && installedReadable && installed !== pinned;
     console.log(JSON.stringify({ pinned: pinned ?? "", installed: installed ?? "", missing, stale, ok: !missing && !stale }));
   ' "$cli_root"
 }
 
 verify_release_projection_target() {
-  local cli_root="$1" remote_name="$2"
+  local cli_root="$1" repo_root="$2" remote_name="$3"
   bun -e '
     const path = require("node:path");
     const { pathToFileURL } = require("node:url");
-    const cliRoot = process.argv[1];
+    const [cliRoot, repoRoot, remoteName] = process.argv.slice(1);
     const { assertReleaseProjectionTargetMatches } = await import(
       pathToFileURL(path.join(cliRoot, "src/effects/architecture/projection-writer.ts")).href
     );
-    assertReleaseProjectionTargetMatches(cliRoot, process.argv[2]);
-  ' "$cli_root" "$remote_name"
+    assertReleaseProjectionTargetMatches(repoRoot, remoteName);
+  ' "$cli_root" "$repo_root" "$remote_name"
 }
 
 publish_release_projection() {
@@ -424,22 +424,25 @@ publish_release_projection() {
   if [[ -f "$cli_root/src/cli/index.ts" ]]; then
     pin_status="$(check_checkout_archctx_pin "$cli_root")"
     pin_ok="$(json_field ok <<<"$pin_status")"
-    if [[ "$pin_ok" != "true" && "$install_flag" == "--allow-install" && -f "$cli_root/bun.lock" ]]; then
+    pin_expected="$(json_field pinned <<<"$pin_status")"
+    if [[ "$pin_ok" != "true" && -n "$pin_expected" && "$install_flag" == "--allow-install" && -f "$cli_root/bun.lock" ]]; then
       echo "[release-owner] step: bun install --frozen-lockfile in $cli_root" >&2
       (cd "$cli_root" && bun install --frozen-lockfile) >&2 || fail "bun install --frozen-lockfile failed in $cli_root."
       pin_status="$(check_checkout_archctx_pin "$cli_root")"
       pin_ok="$(json_field ok <<<"$pin_status")"
+      pin_expected="$(json_field pinned <<<"$pin_status")"
     fi
     if [[ "$pin_ok" != "true" ]]; then
       pin_stale="$(json_field stale <<<"$pin_status")"
-      pin_expected="$(json_field pinned <<<"$pin_status")"
       pin_installed="$(json_field installed <<<"$pin_status")"
-      if [[ ! -e "$cli_root/node_modules/archctx" ]]; then
+      if [[ -z "$pin_expected" ]]; then
+        fail "pinned dependencies.archctx is missing or invalid in $cli_root/package.json; refusing unpinned provider execution."
+      elif [[ ! -e "$cli_root/node_modules/archctx" ]]; then
         fail "pinned archctx is missing at $cli_root/node_modules/archctx; refusing global rh fallback in a source checkout. Run bun install --frozen-lockfile in $cli_root."
       elif [[ "$pin_stale" == "true" ]]; then
         fail "installed archctx (${pin_installed:-missing}) at $cli_root/node_modules/archctx does not match pinned archctx (${pin_expected}) in $cli_root/package.json; refusing stale provider fallback. Run bun install --frozen-lockfile in $cli_root."
       else
-        fail "pinned archctx (${pin_expected:-unknown}) package metadata is invalid or missing at $cli_root/node_modules/archctx/package.json; refusing stale provider fallback. Run bun install --frozen-lockfile in $cli_root."
+        fail "pinned archctx (${pin_expected}) package metadata is invalid or missing at $cli_root/node_modules/archctx/package.json; refusing stale provider fallback. Run bun install --frozen-lockfile in $cli_root."
       fi
     fi
     cli_cmd=(bun "$cli_root/src/cli/index.ts")
@@ -450,7 +453,7 @@ publish_release_projection() {
   fi
 
   [[ -f "$cli_root/src/effects/architecture/archctx-provider.ts" && -f "$cli_root/src/effects/architecture/projection-config.ts" && -f "$cli_root/src/effects/architecture/projection-writer.ts" && -f "$cli_root/src/core/architecture/projection.ts" ]] || fail "guarded CodeGraph initializer modules are missing under $cli_root (requires src/effects/architecture/archctx-provider.ts, src/effects/architecture/projection-config.ts, src/effects/architecture/projection-writer.ts, and src/core/architecture/projection.ts); refusing unguarded codegraph retry."
-  verify_release_projection_target "$cli_root" "$REMOTE" || fail "projection writer push target verification failed."
+  verify_release_projection_target "$cli_root" "$ROOT" "$REMOTE" || fail "projection writer push target verification failed."
 
   out_file="$NPM_SCRATCH/publish-once.out"
   err_file="$NPM_SCRATCH/publish-once.err"
