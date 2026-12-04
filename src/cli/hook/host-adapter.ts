@@ -176,10 +176,15 @@ function findAntigravityRepository(dir: string): { readonly status: 'opted-in' |
 
 /** Resolve the opted-in repository across `cwd` and `workspacePaths`, keeping the canonical command `cwd`. */
 export function resolveAntigravityRepository(payload: HookPayload): AntigravityRepository {
-  const cwd = canonicalDirectory(payloadValue(payload, 'cwd'), 'cwd');
+  const rawCwd = payloadValue(payload, 'cwd');
+  const rawWorkspaces = payloadValue(payload, 'workspace_paths');
+  // agy sends an empty cwd when the conversation has no workspace. With no workspace entries either, no repository can apply.
+  if (rawCwd === '' && (rawWorkspaces === undefined || (Array.isArray(rawWorkspaces) && rawWorkspaces.length === 0))) {
+    return { status: 'not-in-git-repo', repoRoot: null };
+  }
+  const cwd = canonicalDirectory(rawCwd, 'cwd');
   const candidates = [cwd];
   const seen = new Set<string>(candidates);
-  const rawWorkspaces = payloadValue(payload, 'workspace_paths');
   if (rawWorkspaces !== undefined) {
     if (!Array.isArray(rawWorkspaces)) throw new HookPayloadError('workspacePaths must be an array');
     for (const entry of rawWorkspaces) {

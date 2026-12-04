@@ -560,6 +560,17 @@ process.exit(runHookCli(process.argv.slice(2)));
       );
     }
 
+    // agy sends an empty cwd when the conversation has no workspace: no repository, so the call passes like any non-repo cwd.
+    for (const noWorkspace of [{ cwd: '' }, { cwd: '', workspacePaths: [] }]) {
+      const unbound = f.run('PreToolUse', 'bash', { ...noWorkspace, toolCall: { name: 'run_command', args: { CommandLine: 'df -h /' } } });
+      expect([unbound.status, unbound.stdout, unbound.stderr]).toEqual([0, '', '']);
+    }
+    // An empty cwd beside workspace entries is not the no-workspace shape and still fails closed.
+    expectAntigravityDeny(
+      f.run('PreToolUse', 'bash', { cwd: '', workspacePaths: [f.repo], toolCall: okTool }),
+      'rh hook failed: bash; the call is refused',
+    );
+
     // Confirmed absence of any opted-in repo across cwd and workspacePaths passes silently.
     const noOptIn = f.run('PreToolUse', 'bash', {
       cwd: agentDir, workspacePaths: [agentDir, otherRepo], toolCall: { name: 'run_command', args: { CommandLine: 'cat .env' } },
