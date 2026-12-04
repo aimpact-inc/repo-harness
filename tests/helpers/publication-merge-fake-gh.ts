@@ -6,7 +6,7 @@
  * reads the same paths from the environment.
  */
 import { spawnSync } from 'child_process';
-import { appendFileSync, chmodSync, readFileSync, writeFileSync } from 'fs';
+import { appendFileSync, chmodSync, existsSync, readFileSync, writeFileSync } from 'fs';
 import { createHash } from 'crypto';
 import { join } from 'path';
 
@@ -61,7 +61,15 @@ export interface PublicationMergeScenario {
   /** The REST pull-request files view; `previous_filename` marks a rename source. */
   readonly changedFiles?: readonly { readonly filename: string; readonly previous_filename?: string; readonly patch?: string }[];
   /** Issue comments already on the PR, as the provider lists them. */
-  readonly existingComments?: readonly { readonly body: string; readonly html_url: string }[];
+  readonly existingComments?: readonly { readonly body: string; readonly html_url: string; readonly author_association?: string }[];
+  /** Pull request reviews already on the PR, as the provider lists them. */
+  readonly existingReviews?: readonly { readonly body: string; readonly html_url: string; readonly commit_id?: string; readonly state?: string; readonly author_association?: string }[];
+  /** Persist posted comments and reviews across calls in this fixture directory. */
+  readonly stateful?: boolean;
+  /** When `stateful` and `unknownPost` are set, persist the write before returning the unknown outcome. */
+  readonly unknownPostPersisted?: boolean;
+  /** File-backed barrier for concurrency tests: signal `arrivedFile` and wait for `releaseFile` on the first matching POST. */
+  readonly postBarrier?: { readonly stage: 'claim' | 'review' | 'record'; readonly arrivedFile: string; readonly releaseFile: string };
   readonly unresolvedThreads?: number;
   /** Unresolved review threads that a bot started and no person answered. */
   readonly unansweredBotThreads?: number;
@@ -131,8 +139,43 @@ function graphqlQuery(args: readonly string[]): string {
   return args.find((arg) => arg.startsWith('query='))?.slice('query='.length) ?? '';
 }
 
+export interface FakeGhStateEntry {
+  readonly kind: 'comment' | 'review';
+  readonly value: Record<string, unknown>;
+}
+
+function readStatefulEntries(statePath?: string): readonly FakeGhStateEntry[] {
+  if (statePath === undefined || !existsSync(statePath)) return [];
+  return readFileSync(statePath, 'utf-8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as FakeGhStateEntry);
+}
+
+function appendStatefulEntry(statePath: string | undefined, entry: FakeGhStateEntry): void {
+  if (statePath === undefined) return;
+  appendFileSync(statePath, `${JSON.stringify(entry)}\n`);
+}
+
+function maybeWaitBarrier(barrier: PublicationMergeScenario['postBarrier'], stage: 'claim' | 'review' | 'record'): void {
+  if (barrier === undefined || barrier.stage !== stage || existsSync(barrier.arrivedFile)) return;
+  writeFileSync(barrier.arrivedFile, `${process.pid}\n`);
+  const deadline = Date.now() + 15_000;
+  const wait = new Int32Array(new SharedArrayBuffer(4));
+  while (!existsSync(barrier.releaseFile) && Date.now() < deadline) {
+    Atomics.wait(wait, 0, 0, 10);
+  }
+}
+
 /** One fake provider answer. Unknown calls fail loudly so a test sees the missing fixture. */
-export function fakeGhResponse(args: readonly string[], scenario: PublicationMergeScenario, prReadbackAttempt = 0, input = '', prViewAttempt = 0): FakeGhResponse {
+export function fakeGhResponse(
+  args: readonly string[],
+  scenario: PublicationMergeScenario,
+  prReadbackAttempt = 0,
+  input = '',
+  prViewAttempt = 0,
+  statePath?: string,
+): FakeGhResponse {
   const root = `repos/${REPOSITORY}`;
   const [command, sub] = args;
   const headSha = scenario.head ?? HEAD;
@@ -213,26 +256,63 @@ export function fakeGhResponse(args: readonly string[], scenario: PublicationMer
       ] },
     } } } });
   }
-  if (sub?.startsWith(`${root}/issues/${PR}/comments?`)) return ok(scenario.existingComments ?? []);
+  if (sub?.startsWith(`${root}/issues/${PR}/comments?`)) {
+    const seeded = (scenario.existingComments ?? []).map((comment) => ({ author_association: 'MEMBER', ...comment }));
+    const persisted = scenario.stateful
+      ? readStatefulEntries(statePath).filter((entry) => entry.kind === 'comment').map((entry) => entry.value)
+      : [];
+    return ok([...seeded, ...persisted]);
+  }
   if (sub === `${root}/issues/${PR}/comments`) {
     const payload = input ? JSON.parse(input) as { body?: unknown } : {};
     const body = typeof payload.body === 'string' ? payload.body : '';
-    if (scenario.failPost === 'record' && body.startsWith('repo-harness acceptance record')) {
+    const stage: 'claim' | 'record' | null = body.startsWith('repo-harness acceptance claim')
+      ? 'claim'
+      : body.startsWith('repo-harness acceptance record') ? 'record' : null;
+    if (stage !== null) maybeWaitBarrier(scenario.postBarrier, stage);
+    if (scenario.failPost === 'record' && stage === 'record') {
       return { status: 1, stdout: '', stderr: 'gh: acceptance record write failed (HTTP 422)' };
     }
-    if (scenario.unknownPost === 'claim' && body.startsWith('repo-harness acceptance claim')) return unknownPostResponse(scenario, false);
-    if (scenario.unknownPost === 'record' && body.startsWith('repo-harness acceptance record')) return unknownPostResponse(scenario, false);
     const id = numericId(body);
-    return ok({ id, html_url: `https://github.com/${REPOSITORY}/pull/${PR}#issuecomment-${id}` });
+    const created = { id, body, author_association: 'MEMBER', html_url: `https://github.com/${REPOSITORY}/pull/${PR}#issuecomment-${id}` };
+    if ((scenario.unknownPost === 'claim' && stage === 'claim') || (scenario.unknownPost === 'record' && stage === 'record')) {
+      if (scenario.stateful && scenario.unknownPostPersisted) appendStatefulEntry(statePath, { kind: 'comment', value: created });
+      return unknownPostResponse(scenario, false);
+    }
+    if (scenario.stateful) appendStatefulEntry(statePath, { kind: 'comment', value: created });
+    return ok({ id, html_url: created.html_url });
+  }
+  if (sub?.startsWith(`${root}/pulls/${PR}/reviews?`)) {
+    const seeded = (scenario.existingReviews ?? []).map((review) => ({
+      commit_id: headSha,
+      state: 'COMMENTED',
+      author_association: 'MEMBER',
+      ...review,
+    }));
+    const persisted = scenario.stateful
+      ? readStatefulEntries(statePath).filter((entry) => entry.kind === 'review').map((entry) => entry.value)
+      : [];
+    return ok([...seeded, ...persisted]);
   }
   if (sub === `${root}/pulls/${PR}/reviews`) {
+    maybeWaitBarrier(scenario.postBarrier, 'review');
     if (scenario.failPost === 'review') return { status: 1, stdout: '', stderr: 'gh: review write failed (HTTP 422)' };
-    if (scenario.unknownPost === 'review') return unknownPostResponse(scenario, true);
-    const payload = input ? JSON.parse(input) as { commit_id?: unknown } : {};
-    return ok({ id: numericId(input),
+    const payload = input ? JSON.parse(input) as { commit_id?: unknown; body?: unknown } : {};
+    const id = numericId(input);
+    const created = {
+      id,
       commit_id: scenario.reviewBinding === 'wrong_commit' ? 'f'.repeat(40) : payload.commit_id,
       state: scenario.reviewBinding === 'wrong_state' ? 'APPROVED' : 'COMMENTED',
-      html_url: `https://github.com/${REPOSITORY}/pull/${PR}#pullrequestreview-${numericId(input)}` });
+      body: typeof payload.body === 'string' ? payload.body : '',
+      author_association: 'MEMBER',
+      html_url: `https://github.com/${REPOSITORY}/pull/${PR}#pullrequestreview-${id}`,
+    };
+    if (scenario.unknownPost === 'review') {
+      if (scenario.stateful && scenario.unknownPostPersisted) appendStatefulEntry(statePath, { kind: 'review', value: created });
+      return unknownPostResponse(scenario, true);
+    }
+    if (scenario.stateful) appendStatefulEntry(statePath, { kind: 'review', value: created });
+    return ok({ id, commit_id: created.commit_id, state: created.state, html_url: created.html_url });
   }
   if (sub === root) {
     return ok({ id: Number(REPOSITORY_ID), node_id: REPOSITORY_NODE, full_name: REPOSITORY, default_branch: 'main' });
@@ -362,7 +442,9 @@ if (import.meta.main) {
     prViewAttempt = Number(readFileSync(countPath, 'utf-8')) || 0;
     writeFileSync(countPath, String(prViewAttempt + 1));
   }
-  const response = fakeGhResponse(args, JSON.parse(readFileSync(process.env.FAKE_GH_SCENARIO!, 'utf-8')) as PublicationMergeScenario, readbackAttempt, input, prViewAttempt);
+  const scenarioPath = process.env.FAKE_GH_SCENARIO!;
+  const statePath = scenarioPath.replace(/fake-gh-scenario\.json$/u, 'fake-gh-state.jsonl');
+  const response = fakeGhResponse(args, JSON.parse(readFileSync(scenarioPath, 'utf-8')) as PublicationMergeScenario, readbackAttempt, input, prViewAttempt, statePath);
   if (response.status === null) process.kill(process.pid, 'SIGKILL');
   if (response.stdout) process.stdout.write(response.stdout);
   if (response.stderr) process.stderr.write(response.stderr);
