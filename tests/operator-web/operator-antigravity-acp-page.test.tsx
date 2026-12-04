@@ -344,15 +344,11 @@ test('saves tool activity through the real loopback operator route', async () =>
   const home = tmpWorkspace('operator-acp-client-');
   const env = { HOME: home, PATH: home };
   writeFileSync(join(home, 'index.html'), '<!doctype html><main>Operator</main>');
-  const server = await startOperatorServer({ port: 0, static_root: home, env, antigravity_acp: createOperatorAntigravityAcpAdapter(env) });
+  const server = await startOperatorServer({ port: 0, env, antigravity_acp: createOperatorAntigravityAcpAdapter(env) });
   try {
-    const cookie = (await originalFetch(server.url)).headers.get('set-cookie')!.split(';')[0]!;
-    // The browser adds these admission headers to the client request on the wire.
     serve((path, init) => {
       const headers = new Headers(init?.headers);
-      headers.set('origin', server.url);
-      headers.set('sec-fetch-site', 'same-origin');
-      if (init?.credentials === 'same-origin') headers.set('cookie', cookie);
+      if ((init?.method ?? 'GET') === 'POST') headers.set('x-repo-harness-write-token', server.write_token);
       return originalFetch(new URL(path, server.url), { ...init, headers });
     });
     expect(await postAntigravityAcpToolActivity({ request_id: crypto.randomUUID(), mode: 'full' })).toMatchObject({

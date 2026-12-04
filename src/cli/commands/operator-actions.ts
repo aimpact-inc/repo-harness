@@ -38,7 +38,7 @@ import { runtimeCaptureId, type NativeRuntimeProvider } from '../../core/operato
 import { readRepoHarnessRegistryStrictSnapshot } from '../../effects/repo-registry';
 import type { CliUsageSource } from '../../effects/setup/cli-inventory';
 import { HOOK_EVENT_TELEMETRY_PATH } from '../hook/event-telemetry';
-import { OperatorServerError, runCleanupInvestigationJob, startOperatorServer, type CleanupReviewHost, type OperatorLanguageSettingsAdapter, type OperatorServerOptions } from '../../effects/operator/server';
+import { OPERATOR_SERVER_PROTOCOL, OperatorServerError, runCleanupInvestigationJob, startOperatorServer, type CleanupReviewHost, type OperatorLanguageSettingsAdapter, type OperatorServerOptions } from '../../effects/operator/server';
 export type { CleanupReviewHost } from '../../effects/operator/server';
 import { OPERATOR_DEFAULT_HOST, OPERATOR_DEFAULT_MAX_CONCURRENCY, OPERATOR_DEFAULT_PORT, OPERATOR_DEFAULT_TIMEOUT_MS } from '../../core/review/operator-console-port';
 
@@ -534,7 +534,7 @@ export async function runOperatorServe(options: OperatorServeOptions): Promise<v
     architecture_map_collector: true,
     cli_inventory_collector: { usage_sources: registeredHookTelemetry },
   });
-  process.stdout.write(`${server.url}\n`);
+  process.stdout.write(`${JSON.stringify({ url: server.url, write_token: server.write_token, protocol: OPERATOR_SERVER_PROTOCOL })}\n`);
   const stdin = process.stdin;
   let shutdown: (() => void) | undefined;
   const onStdinClose = () => shutdown?.();

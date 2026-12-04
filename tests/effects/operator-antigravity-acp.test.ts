@@ -11,6 +11,7 @@ import {
 } from '../../src/core/operator/antigravity-acp';
 import type { OperatorAntigravityAcpAdapter } from '../../src/effects/operator/antigravity-acp-route';
 import { OPERATOR_ROUTES, startOperatorServer } from '../../src/effects/operator/server';
+import { OPERATOR_WRITE_TOKEN_HEADER } from '../../src/effects/operator/write-channel';
 import { tmpWorkspace } from '../helpers/repo-fixture';
 
 const status: AntigravityAcpStatusV1 = {
@@ -33,7 +34,6 @@ const routes = [
 
 test('Antigravity ACP write routes match inventory and share admission and closed payload validation', async () => {
   const home = tmpWorkspace('operator-acp-http-');
-  writeFileSync(join(home, 'index.html'), '<!doctype html><main>Operator</main>');
   const calls: unknown[][] = [];
   const adapter: OperatorAntigravityAcpAdapter = {
     async readStatus() { return status; },
@@ -42,22 +42,24 @@ test('Antigravity ACP write routes match inventory and share admission and close
     async setToolActivityMode(mode) { calls.push(['tool-activity', mode]); return { status }; },
     async launchLogin(space) { calls.push(['login', space]); return { launched: true, terminal: 't1', command: ANTIGRAVITY_ACP_LOGIN_COMMAND }; },
   };
-  const server = await startOperatorServer({ port: 0, env: { HOME: home }, static_root: home, antigravity_acp: adapter });
+  const server = await startOperatorServer({ port: 0, env: { HOME: home }, antigravity_acp: adapter });
   try {
     expect(OPERATOR_ROUTES).toContainEqual({ id: 'settings_antigravity_acp', method: 'GET', pattern: STATUS_PATH, write: false });
     const get = await fetch(`${server.url}${STATUS_PATH}`);
     expect(get.status).toBe(200);
     expect(await get.json()).toEqual(status);
-    const cookie = (await fetch(`${server.url}/`)).headers.get('set-cookie')!.split(';')[0]!;
     for (const route of routes) {
       expect(OPERATOR_ROUTES).toContainEqual({ id: `settings_antigravity_acp_${route.name.replace('-', '_')}`, method: 'POST', pattern: route.pattern.source, write: true });
-      const post = (fields: object, omit?: string, request_id = randomUUID()) => {
-        const headers = new Headers({ origin: server.url, 'sec-fetch-site': 'same-origin', cookie, 'content-type': 'application/json' });
-        if (omit) headers.delete(omit);
+      const post = (fields: object, headersOverride?: Record<string, string | null>, request_id = randomUUID()) => {
+        const headers = new Headers({ [OPERATOR_WRITE_TOKEN_HEADER]: server.write_token, 'content-type': 'application/json' });
+        for (const [key, value] of Object.entries(headersOverride ?? {})) {
+          if (value === null) headers.delete(key);
+          else headers.set(key, value);
+        }
         return fetch(`${server.url}${STATUS_PATH}/${route.name}`, { method: 'POST', headers, body: JSON.stringify({ request_id, ...fields }) });
       };
-      for (const [header, code] of [['origin', 'origin_required'], ['sec-fetch-site', 'fetch_site_not_allowed'], ['cookie', 'write_token_invalid']]) {
-        const response = await post(route.body, header);
+      for (const [override, code] of [[{ origin: 'http://attacker.example' }, 'origin_not_allowed'], [{ [OPERATOR_WRITE_TOKEN_HEADER]: null }, 'write_token_invalid']] as const) {
+        const response = await post(route.body, override);
         expect(response.status).toBe(403);
         expect(await response.json()).toMatchObject({ error: { code } });
       }
@@ -96,13 +98,11 @@ test('Antigravity ACP tool activity status requires a closed object and recommen
 
 test('Antigravity ACP tool activity writes require the adapter', async () => {
   const home = tmpWorkspace('operator-acp-unavailable-');
-  writeFileSync(join(home, 'index.html'), '<!doctype html><main>Operator</main>');
-  const server = await startOperatorServer({ port: 0, env: { HOME: home }, static_root: home });
+  const server = await startOperatorServer({ port: 0, env: { HOME: home } });
   try {
-    const cookie = (await fetch(`${server.url}/`)).headers.get('set-cookie')!.split(';')[0]!;
     const response = await fetch(`${server.url}${STATUS_PATH}/tool-activity`, {
       method: 'POST',
-      headers: { origin: server.url, 'sec-fetch-site': 'same-origin', cookie, 'content-type': 'application/json' },
+      headers: { [OPERATOR_WRITE_TOKEN_HEADER]: server.write_token, 'content-type': 'application/json' },
       body: JSON.stringify({ request_id: randomUUID(), mode: 'full' }),
     });
     expect(response.status).toBe(503);

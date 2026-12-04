@@ -58,7 +58,7 @@ import { resolve } from 'node:path';
 import { createBoundedTaskReadHandler, OPERATOR_READ_ONLY_GIT_ENVIRONMENT, repositoryWorkerEnvironment } from './supervised-read-process';
 import { architectureStatus, assertCollectionOption, assertLoopbackHost, assertPort, contentType, errorBody, expectedRequestAuthority, fallbackIndex, fileIfSafe, isHtmlNavigation, jsonHeaders, OperatorServerError, OPERATOR_SERVICE_NAME, sendJson, sendRefusal, staticHeaders } from './http-helpers';
 export { architectureStatus, OperatorServerError, OPERATOR_SERVICE_NAME, OPERATOR_STATIC_CONTENT_SECURITY_POLICY } from './http-helpers';
-import { createOperatorWriteToken, handleOperatorWrite, operatorWriteTokenCookie, type OperatorWriteRoute } from './write-channel';
+import { createOperatorWriteToken, handleOperatorWrite, type OperatorWriteRoute } from './write-channel';
 import { AGENTS_CONFIGURATION_FAILURES, OPERATOR_SETTINGS_AGENTS_PATH, OPERATOR_SETTINGS_AGENTS_ROUTE, agentsSettingsWriteRoute, readAgentsSettings } from './agents-settings-route';
 import { OPERATOR_REPORT_LANGUAGE_PATH, OPERATOR_REPORT_LANGUAGE_ROUTE, OPERATOR_DOCUMENTATION_LANGUAGE_ROUTE, requireLanguageSettings, readDocumentationLanguage, reportingLanguageWriteRoute, documentationLanguageWriteRoute, type OperatorLanguageSettingsAdapter } from './language-settings-route';
 export type { OperatorLanguageSettingsAdapter } from './language-settings-route';
@@ -90,7 +90,7 @@ import {
   OPERATOR_ADOPT_ACTION, OPERATOR_REGISTRY_ACTION, RULES_UNAVAILABLE, TASK_MESSAGES_REFUSALS, TESTS_UNAVAILABLE,
 } from './unavailable-responses';
 
-export const OPERATOR_SERVER_PROTOCOL = 3 as const;
+export const OPERATOR_SERVER_PROTOCOL = 4 as const;
 const OPERATOR_ASSET_ACTION = 'Run `rh update`, restart the server and reload the page.';
 
 /**
@@ -307,6 +307,8 @@ export interface OperatorServerHandle {
   readonly host: OperatorServerHost;
   readonly port: number;
   readonly url: string;
+  /** Per-process secret presented in `X-Repo-Harness-Write-Token` for POST writes; never serialize in HTTP responses or logs. */
+  readonly write_token: string;
   readonly close: () => Promise<void>;
 }
 
@@ -520,17 +522,9 @@ export async function startOperatorServer(
       sendRefusal(request, response, 403, errorBody('origin_not_allowed', 'The request Origin is not allowed.'), headOnly);
       return;
     }
-    // A write is identified before it is routed: it must name this service as
-    // its Origin and come from a same-origin fetch, whatever path it targets.
+    // A write is identified before it is routed: cross-origin requests and
+    // non-GET/HEAD/POST verbs (including CORS OPTIONS preflight) are refused.
     const write = method === 'POST';
-    if (write && requestOrigin === undefined) {
-      sendRefusal(request, response, 403, errorBody('origin_required', 'A write request must send the Origin of this service.', 'Send the request from the operator page.'));
-      return;
-    }
-    if (write && request.headers['sec-fetch-site'] !== 'same-origin') {
-      sendRefusal(request, response, 403, errorBody('fetch_site_not_allowed', 'A write request must be a same-origin fetch.', 'Send the request from the operator page.'));
-      return;
-    }
     if (!write && method !== 'GET' && method !== 'HEAD') {
       sendRefusal(request, response, 405, errorBody('method_not_allowed', 'Only GET and HEAD are supported.'), false, {
         Allow: OPERATOR_ALLOWED_METHODS,
@@ -563,7 +557,6 @@ export async function startOperatorServer(
         route: writeMatch.route,
         params: writeMatch.params,
         token: writeToken,
-        port: request.socket.localPort!,
         env: options.env,
       });
       const replyHeaders: Readonly<Record<string, string>> = reply.close ? { Connection: 'close' } : {};
@@ -1188,8 +1181,6 @@ export async function startOperatorServer(
     const headers = {
       ...staticHeaders(fileType),
       'Content-Length': body.byteLength.toString(),
-      // The page response is the only place the write token is handed out.
-      ...(fileType.startsWith('text/html') ? { 'Set-Cookie': operatorWriteTokenCookie(request.socket.localPort!, writeToken) } : {}),
     };
     response.writeHead(200, headers);
     if (headOnly) response.end();
@@ -1317,6 +1308,7 @@ export async function startOperatorServer(
     host,
     port: actualPort,
     url: `http://${urlHost}:${actualPort}`,
+    write_token: writeToken,
     close,
   });
 }

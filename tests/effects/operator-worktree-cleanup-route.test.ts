@@ -189,13 +189,12 @@ routeTest('the plan and execute routes run in the supervised child and write the
   const ui = join(f.parent, 'ui'); mkdirSync(ui); writeFileSync(join(ui, 'index.html'), '<!doctype html><title>fixture</title>');
   const childEnv = { REPO_HARNESS_HOME: f.home, REPO_HARNESS_WORKTREE_ROOT: f.parent };
   const run_process: typeof runSetupProcess = (argv, options) => runSetupProcess(['--preload', controlledWorktreeProcessPreload, ...argv], { ...options, cwd: f.repo });
-  const server = await startOperatorServer({ port: 0, static_root: ui, env: childEnv,
+  const server = await startOperatorServer({ port: 0, env: childEnv,
     write_routes: [worktreeCleanupPlanWriteRoute({ env: childEnv, run_process }), worktreeCleanupExecuteWriteRoute({ env: childEnv, run_process })] });
   try {
-    const cookie = ((await fetch(`${server.url}/`)).headers.get('set-cookie') ?? '').split(';')[0]!;
     const post = async (path: string, body: object) => {
       const response = await fetch(`${server.url}/api/v1/worktrees/cleanup/${path}`, { method: 'POST', body: JSON.stringify({ request_id: crypto.randomUUID(), ...body }),
-        headers: { Origin: server.url, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json', Cookie: cookie } });
+        headers: { 'Content-Type': 'application/json', 'X-Repo-Harness-Write-Token': server.write_token } });
       return { status: response.status, body: await response.json() };
     };
     const first = await post('plan', { ids: [f.id] });
@@ -252,14 +251,13 @@ routeTest('the investigation routes start one job, refuse a second while it runs
   const childEnv = { ...f.env, REPO_HARNESS_HOME: f.home, REPO_HARNESS_WORKTREE_ROOT: f.parent, OAR_CODEX_BIN: join(f.parent, 'missing-codex') };
   let stop: (code: 'timeout' | 'failed') => void = () => {};
   const run_process: typeof runSetupProcess = () => new Promise(resolve => { stop = code => resolve({ ok: false, code }); });
-  const server = await startOperatorServer({ port: 0, static_root: ui, env: childEnv,
+  const server = await startOperatorServer({ port: 0, env: childEnv,
     write_routes: [worktreeCleanupInvestigationWriteRoute({ env: childEnv, read_quota: quota('normal'), run_process })] });
   try {
     const first = createCleanupSessionPlan([f.id], f.options());
-    const cookie = ((await fetch(`${server.url}/`)).headers.get('set-cookie') ?? '').split(';')[0]!;
     const start = async () => {
       const response = await fetch(`${server.url}/api/v1/worktrees/cleanup/investigation`, { method: 'POST', body: JSON.stringify({ request_id: crypto.randomUUID(), session_id: first.session_id }),
-        headers: { Origin: server.url, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json', Cookie: cookie } });
+        headers: { 'Content-Type': 'application/json', 'X-Repo-Harness-Write-Token': server.write_token } });
       return { status: response.status, body: await response.json() };
     };
     const status = async () => { const response = await fetch(`${server.url}/api/v1/worktrees/cleanup/investigation/${first.session_id}`); return { status: response.status, body: await response.json() }; };
