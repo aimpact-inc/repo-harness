@@ -160,8 +160,9 @@ function mergeBase(runGh: RunGh, repository: string, read: BoardPullRequestReadV
  * pull request does not make, so it is not the old side. A failed read clears no file.
  */
 export function tierEvidence(runGh: RunGh, repository: string, read: BoardPullRequestReadV1, i3: readonly string[] | null, autopilotEnabled: boolean): BoardPullRequestTierEvidenceV1 {
-  const renames = autopilotEnabled || (i3 !== null && i3.length > 0);
-  if (read.files === null || (!renames && !read.files.some(isAllowedEditPath))) return { rename_sources: [], cleared_paths: [] };
+  const renames = autopilotEnabled || (i3 !== null && i3.length > 0) || read.has_renamed_files === true;
+  if (read.files === null) return { rename_sources: null, cleared_paths: [] };
+  if (!renames && !read.files.some(isAllowedEditPath)) return { rename_sources: [], cleared_paths: [] };
   const files = pullRequestFiles(runGh, repository, read);
   const candidates = (files ?? []).filter(file => file.modified && isAllowedEditPath(file.path));
   const old = candidates.length === 0 ? null : mergeBase(runGh, repository, read);

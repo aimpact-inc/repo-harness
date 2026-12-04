@@ -179,7 +179,7 @@ function projectBoardPullRequest(
     ...(read.state === 'open' ? {
       body: read.body,
       file_additions: read.files === null ? null : (read.file_additions ?? null),
-      ...(renameSources != null && renameSources.length > 0 ? { rename_sources: Object.freeze([...renameSources]) } : {}),
+      rename_sources: read.files === null || renameSources == null ? null : Object.freeze([...renameSources]),
     } : {}),
     cleared_hazard_paths: Object.freeze(cleared),
     required_check: check,
@@ -229,7 +229,10 @@ function projectBoardItem(
 function assertBoardPathOwners(pathOwners: BoardPathOwnersV1, pullRequests: readonly BoardPullRequestV1[]): void {
   if (pathOwners.status !== 'observed') return;
   const owned = new Set(pathOwners.owners.map(owner => owner.path));
-  const missing = pullRequests.filter(pr => pr.state === 'open').flatMap(pr => pr.files ?? []).find(path => !owned.has(path));
+  const missing = pullRequests
+    .filter(pr => pr.state === 'open')
+    .flatMap(pr => [...(pr.files ?? []), ...(pr.rename_sources ?? [])])
+    .find(path => !owned.has(path));
   if (missing !== undefined) throw new Error(`board input has no path owner for ${missing}`);
 }
 

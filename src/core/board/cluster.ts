@@ -141,47 +141,203 @@ function normalizeDeclaredScopePath(raw: string): string | null {
   return parts.join('/');
 }
 
-function walkIssueScopedMarkdown(
-  body: string,
-  onInline: (value: string) => void,
-  onText: (text: string) => void,
-): void {
-  if (body.trim() === '') return;
-  let skipSection = false;
-  let skipDepth = 0;
-  const visit = (node: Nodes): void => {
-    if (node.type === 'code' || node.type === 'blockquote') return;
-    if (node.type === 'inlineCode') {
-      if (!skipSection) onInline(node.value);
+const SCOPE_EXCLUSION_SEGMENTS = new Set([
+  'out of scope',
+  'out-of-scope',
+  'non-goals',
+  'non goals',
+  'exclusions',
+  'excluded',
+  'not in scope',
+  'off-limits',
+  'off limits',
+  '不做',
+  '范围之外',
+  '范围外',
+  '不在范围内',
+  '排除',
+  '禁止修改',
+]);
+
+const NEGATIVE_SCOPE_CLAUSE_PREFIX = /^(?:(?:do\s+not|don't|does\s+not|doesn't|must\s+not|mustn't|cannot|can't|never|should\s+not|shouldn't|may\s+not|will\s+not|won't|need\s+not)\s+(?:change|touch|modify|edit|alter|update|add|delete|remove|include|expand|grow|access|write)\b|(?:not\s+(?:in\s+scope|permitted|allowed|authorized|included|to\s+(?:change|touch|modify)))\b|(?:exclude|excluded|excluding|forbid|forbidden|prohibit|prohibited|disallowed|out[- ]of[- ]scope|non[- ]goals?|off[- ]limits|not\s+in\s+scope)\b|(?:keep|leave)\b.*\b(?:unchanged|untouched)\b|(?:unchanged|untouched)\s*[:：]|(?:不要|不得|禁止|严禁|切勿|不可|不能|勿)\s*(?:修改|改|改动|编辑|新增|删除|移除|触碰|动|包含|涉及|扩展)|(?:不修改|范围之外|不在范围内|不涉及|保持不变|无需修改)\s*[:：]?)/iu;
+const NEGATIVE_SCOPE_INLINE = /(?:(?:do\s+not|don't|must\s+not|mustn't|never|should\s+not)\s+(?:change|touch|modify|edit|alter|update|delete|remove)\b|(?:不要|不得|禁止|严禁|切勿|不可|勿)\s*(?:修改|改|改动|编辑|触碰|删除|移除))/iu;
+
+function isScopeExclusionHeading(heading: string): boolean {
+  const segments = heading
+    .split('/')
+    .map(part => part.replace(/\s+/gu, ' ').trim().toLowerCase())
+    .filter(Boolean);
+  return segments.some(segment => (
+    SCOPE_EXCLUSION_SEGMENTS.has(segment)
+    || /^(?:out[- ]of[- ]scope|non[- ]?goals?|exclusions?|excluded|not\s+in\s+scope|do\s+not\s+(?:change|touch|modify)|never\s+touch|must\s+not\s+(?:change|touch|modify)|off[- ]limits|不做|不在范围内|范围(?:之)?外|排除(?:范围)?|禁止修改|不要改)(?:\s*[:：(（].*)?$/iu.test(segment)
+  ));
+}
+
+function isNegativeScopeClause(clause: string): boolean {
+  const cleaned = clause.replace(/^[\s>*\-•+:*_`'"“”‘’\[\]()（）]+/gu, '').trim();
+  return cleaned !== '' && (NEGATIVE_SCOPE_CLAUSE_PREFIX.test(cleaned) || NEGATIVE_SCOPE_INLINE.test(cleaned));
+}
+
+interface MarkdownInlineSpan {
+  readonly start: number;
+  readonly end: number;
+  readonly value: string;
+}
+
+function collectPlainAndInlines(node: Nodes): { readonly text: string; readonly inlines: readonly MarkdownInlineSpan[] } {
+  let text = '';
+  const inlines: MarkdownInlineSpan[] = [];
+  const visit = (cur: Nodes): void => {
+    if (cur.type === 'code' || cur.type === 'blockquote' || cur.type === 'html') return;
+    if (cur.type === 'inlineCode') {
+      const start = text.length;
+      text += cur.value;
+      inlines.push({ start, end: text.length, value: cur.value });
       return;
     }
-    if (node.type === 'link') {
-      if (!skipSection) onInline(node.url);
+    if (cur.type === 'link') {
+      const start = text.length;
+      if ('children' in cur) for (const child of cur.children) visit(child);
+      inlines.push({ start, end: text.length, value: cur.url });
+      return;
     }
-    if (node.type === 'text') {
-      if (!skipSection) onText(node.value);
+    if (cur.type === 'text') {
+      text += cur.value;
+      return;
+    }
+    if (cur.type === 'break') {
+      text += '\n';
+      return;
+    }
+    if ('children' in cur) {
+      for (const child of cur.children) visit(child);
+    }
+  };
+  visit(node);
+  return { text, inlines };
+}
+
+function splitSegmentBoundaries(text: string): readonly { readonly start: number; readonly end: number }[] {
+  const ranges: { readonly start: number; readonly end: number }[] = [];
+  let start = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    const ch = text[index]!;
+    const isLineOrSemi = ch === '\n' || ch === ';' || ch === '；';
+    const isSentenceDot = (ch === '.' || ch === '。') && (index + 1 === text.length || /\s|[);；]/u.test(text[index + 1]!));
+    if (!isLineOrSemi && !isSentenceDot) continue;
+    if (index > start) ranges.push({ start, end: index });
+    start = index + 1;
+  }
+  if (start < text.length) ranges.push({ start, end: text.length });
+  return ranges;
+}
+
+function subtractNegativeParentheticals(text: string, start: number, end: number): readonly { readonly start: number; readonly end: number }[] {
+  const segment = text.slice(start, end);
+  const kept: { readonly start: number; readonly end: number }[] = [];
+  let cursor = 0;
+  for (const match of segment.matchAll(/\(([^()\n]+)\)|（([^（）\n]+)）/gu)) {
+    const inner = (match[1] ?? match[2] ?? '').trim();
+    if (!isNegativeScopeClause(inner)) continue;
+    const matchStart = match.index!;
+    const matchEnd = matchStart + match[0].length;
+    if (matchStart > cursor) kept.push({ start: start + cursor, end: start + matchStart });
+    cursor = matchEnd;
+  }
+  if (cursor < segment.length) kept.push({ start: start + cursor, end });
+  return kept;
+}
+
+export interface PositiveIssueMarkdownSpan {
+  readonly text: string;
+  readonly inlines: readonly string[];
+  readonly headings: readonly string[];
+}
+
+/**
+ * Walks non-code, non-blockquote, non-HTML-comment issue markdown while pruning exclusion headings
+ * (`Out of scope`, `Non-goals`, `不做`, etc.) and negative/prohibition clauses (`Do not change:`, etc.).
+ */
+export function walkPositiveIssueMarkdown(
+  body: string,
+  onPositiveSpan: (span: PositiveIssueMarkdownSpan) => void,
+): void {
+  if (body.trim() === '') return;
+  const headingStack: { readonly depth: number; readonly title: string }[] = [];
+
+  const emitBlock = (node: Nodes): { readonly hasPositive: boolean; readonly lastWasNegative: boolean } => {
+    const { text, inlines } = collectPlainAndInlines(node);
+    const headings = headingStack.map(entry => entry.title);
+    let hasPositive = false;
+    let lastWasNegative = false;
+    for (const seg of splitSegmentBoundaries(text)) {
+      const segText = text.slice(seg.start, seg.end);
+      const segInlines = inlines.filter(inl => inl.start >= seg.start && inl.end <= seg.end && (inl.start < seg.end || inl.value !== ''));
+      if (segText.trim() === '' && segInlines.length === 0) continue;
+      if (isNegativeScopeClause(segText)) {
+        lastWasNegative = true;
+        continue;
+      }
+      lastWasNegative = false;
+      for (const piece of subtractNegativeParentheticals(text, seg.start, seg.end)) {
+        const pieceText = text.slice(piece.start, piece.end);
+        const pieceInlines = inlines
+          .filter(inl => inl.start >= piece.start && inl.end <= piece.end && (inl.start < piece.end || inl.value !== ''))
+          .map(inl => inl.value);
+        if (pieceText.trim() === '' && pieceInlines.length === 0) continue;
+        hasPositive = true;
+        onPositiveSpan({ text: pieceText, inlines: pieceInlines, headings });
+      }
+    }
+    return { hasPositive, lastWasNegative };
+  };
+
+  const visit = (node: Nodes): void => {
+    if (node.type === 'code' || node.type === 'blockquote' || node.type === 'html') return;
+    if (node.type === 'paragraph' || node.type === 'heading' || node.type === 'tableCell') {
+      emitBlock(node);
+      return;
+    }
+    if (node.type === 'listItem') {
+      let itemPositive = false;
+      let skipNestedLists = false;
+      for (const child of node.children) {
+        if (child.type === 'list') {
+          if (itemPositive && !skipNestedLists) visit(child);
+          continue;
+        }
+        if (child.type === 'paragraph') {
+          const outcome = emitBlock(child);
+          if (outcome.hasPositive) itemPositive = true;
+          if (outcome.lastWasNegative) skipNestedLists = true;
+          continue;
+        }
+        const beforeText = collectPlainAndInlines(child).text;
+        if (isNegativeScopeClause(beforeText)) {
+          skipNestedLists = true;
+          continue;
+        }
+        itemPositive = true;
+        visit(child);
+      }
       return;
     }
     if ('children' in node) {
       for (const child of node.children) visit(child);
     }
   };
+
   const tree = fromMarkdown(body);
   for (const top of tree.children) {
     if (top.type === 'heading') {
-      const heading = top.children
-        .filter((child): child is { type: 'text' | 'inlineCode'; value: string } => 'value' in child && typeof child.value === 'string')
-        .map(child => child.value)
-        .join('')
-        .trim()
-        .toLowerCase();
-      if (heading === 'out of scope' || heading === '不做' || heading === 'non-goals') {
-        skipSection = true;
-        skipDepth = top.depth;
-      } else if (skipSection && top.depth <= skipDepth) {
-        skipSection = false;
-      }
+      const title = collectPlainAndInlines(top).text.replace(/\s+/gu, ' ').trim();
+      while (headingStack.length > 0 && headingStack.at(-1)!.depth >= top.depth) headingStack.pop();
+      headingStack.push({ depth: top.depth, title });
+      if (headingStack.some(entry => isScopeExclusionHeading(entry.title))) continue;
+      visit(top);
+      continue;
     }
+    if (headingStack.some(entry => isScopeExclusionHeading(entry.title))) continue;
     visit(top);
   }
 }
@@ -193,15 +349,14 @@ export function extractIssueTargetPaths(body: string): string[] {
     const normalized = normalizeCitedPath(value);
     if (normalized !== null) found.add(normalized);
   };
-  walkIssueScopedMarkdown(
-    body,
-    add,
-    (text) => { for (const match of text.matchAll(INLINE_PATH)) add(match[1]!); },
-  );
+  walkPositiveIssueMarkdown(body, ({ text, inlines }) => {
+    for (const inline of inlines) add(inline);
+    for (const match of text.matchAll(INLINE_PATH)) add(match[1]!);
+  });
   return [...found].sort();
 }
 
-/** Extracts all repo-relative path or root-filename citations (outside `Out of scope`, code blocks, and quotes) for scope admission checks. */
+/** Extracts all repo-relative path or root-filename citations (outside exclusions, negative clauses, code blocks, and quotes) for scope admission checks. */
 export function extractIssueScopePaths(body: string): string[] {
   const found = new Set<string>();
   const addTokens = (text: string): void => {
@@ -210,15 +365,14 @@ export function extractIssueScopePaths(body: string): string[] {
       if (normalized !== null) found.add(normalized);
     }
   };
-  walkIssueScopedMarkdown(
-    body,
-    (value) => {
+  walkPositiveIssueMarkdown(body, ({ text, inlines }) => {
+    for (const value of inlines) {
       const whole = normalizeDeclaredScopePath(value);
       if (whole !== null) found.add(whole);
       else addTokens(value);
-    },
-    addTokens,
-  );
+    }
+    addTokens(text);
+  });
   return [...found].sort();
 }
 

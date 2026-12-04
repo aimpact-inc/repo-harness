@@ -20,7 +20,7 @@ export const PULL_REQUEST_FIELDS = `number url state isDraft body baseRefName ba
   changedFiles mergeable reviewDecision isCrossRepository
   latestOpinionatedReviews(first: ${BOARD_PAGE.reviews}) { pageInfo { hasNextPage } nodes { state } }
   reviewThreads(first: ${BOARD_PAGE.threads}) { totalCount pageInfo { hasNextPage } nodes { isResolved } }
-  files(first: ${BOARD_PAGE.files}) { totalCount nodes { path additions deletions } }
+  files(first: ${BOARD_PAGE.files}) { totalCount nodes { path changeType additions deletions } }
   commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup {
     contexts(first: ${BOARD_PAGE.checks}) { pageInfo { hasNextPage } nodes {
       ... on CheckRun { name status conclusion startedAt completedAt detailsUrl checkSuite { workflowRun { event workflow { name } } } }

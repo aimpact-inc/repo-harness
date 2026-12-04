@@ -2195,6 +2195,56 @@ test('planReview enforces ## Acceptance check identity matching and fails closed
   // Low accept-seat-skip PR is exempt even when closed issue has ## Acceptance and PR omits ## Acceptance check.
   expect(planWith({ tier: 'low', body: 'Closes #10' }, { '10': { status: 'observed', body: issue10 } }))
     .toMatchObject({ action: 'skip', reason: 'accepted' });
+
+  // P2-01: HTML comments do not satisfy checked evidence, and unchecked deferral requires visible reason beyond `deferred: #n`.
+  expect(planWith({
+    body: ['## Acceptance check', '- [x] First bullet works. — tests/a.ts:1', '- [x] Second bullet works. — <!-- placeholder -->'].join('\n'),
+  }, { '10': { status: 'observed', body: issue10 } }))
+    .toMatchObject({ action: 'skip', reason: 'acceptance_check_missing' });
+  expect(planWith({
+    body: ['## Acceptance check', '- [x] First bullet works. — tests/a.ts:1', '- [ ] Second bullet works. — deferred: #100'].join('\n'),
+  }, { '10': { status: 'observed', body: issue10 } }))
+    .toMatchObject({ action: 'skip', reason: 'acceptance_check_missing' });
+
+  // P2-02: bilingual `## Acceptance / 验收`, multiple acceptance sections, and Verify-only Acceptance still requiring `## Acceptance check`.
+  const bilingualMultiIssue = [
+    '## Acceptance / 验收',
+    '- Bilingual bullet passes.',
+    '## Notes',
+    '- Ignore me.',
+    '## Acceptance',
+    '- Second section bullet passes.',
+  ].join('\n');
+  expect(planWith({
+    body: ['## Acceptance check', '- [x] Bilingual bullet passes. — tests/a.ts:1'].join('\n'),
+  }, { '10': { status: 'observed', body: bilingualMultiIssue } }))
+    .toMatchObject({ action: 'skip', reason: 'acceptance_check_missing' });
+  expect(planWith({
+    body: ['## Acceptance check', '- [x] Bilingual bullet passes. — tests/a.ts:1', '- [x] Second section bullet passes. — tests/a.ts:2'].join('\n'),
+  }, { '10': { status: 'observed', body: bilingualMultiIssue } }))
+    .toMatchObject({ action: 'start' });
+  const verifyOnlyIssue = '## Acceptance / 验收\n- Verify: bun run test:files tests/board-review.test.ts';
+  expect(planWith({ body: 'Closes #10\n## Goal\nDone.' }, { '10': { status: 'observed', body: verifyOnlyIssue } }))
+    .toMatchObject({ action: 'skip', reason: 'acceptance_check_missing' });
+  expect(planWith({ body: 'Closes #10\n## Acceptance check\n- [x] Verify: bun test — passed locally' }, { '10': { status: 'observed', body: verifyOnlyIssue } }))
+    .toMatchObject({ action: 'start' });
+
+  // P2-03: issue-qualified rows (`#10: ...`) bind to their named issue first before unqualified rows match identical text on #11.
+  const identicalIssue = '## Acceptance\n- Identical check passes.';
+  expect(planWith({
+    closes: [10, 11],
+    body: ['## Acceptance check', '- [x] Identical check passes. — tests/b.ts:2', '- [x] #10: Identical check passes. — tests/a.ts:1'].join('\n'),
+  }, {
+    '10': { status: 'observed', body: identicalIssue },
+    '11': { status: 'observed', body: identicalIssue },
+  })).toMatchObject({ action: 'start' });
+  expect(planWith({
+    closes: [10, 11],
+    body: ['## Acceptance check', '- [x] #10: Identical check passes. — tests/a.ts:1', '- [x] #10 — Identical check passes. — tests/b.ts:2'].join('\n'),
+  }, {
+    '10': { status: 'observed', body: identicalIssue },
+    '11': { status: 'observed', body: identicalIssue },
+  })).toMatchObject({ action: 'skip', reason: 'acceptance_check_missing' });
 });
 
 test('planReview flags scope_growth for unlisted archctx modules, unlisted high-risk paths, or exceeded product-line limit (#3864)', () => {
@@ -2415,4 +2465,131 @@ test('planReview flags scope_growth for unlisted archctx modules, unlisted high-
       issue_bodies: { '10': { status: 'observed', body: `## Out of scope\n- \`${i3Path}\`` } },
     })).toMatchObject({ action: 'skip', reason: 'scope_growth' });
   }
+
+  // P1-01: formatted exclusion headings, negative boundary bullets, AST module sections (both Module and files + Architecture slice), and link URLs.
+  for (const excludedBody of [
+    '## **Out of scope**\n- `deploy/sql/.gitkeep`',
+    '## Out of scope / 不做\n- `deploy/sql/.gitkeep`',
+    '## Boundaries\n- Do not change: `deploy/sql/.gitkeep`\n- 禁止修改：`deploy/sql/.gitkeep`',
+  ]) {
+    expect(runPlan({
+      files: ['deploy/sql/.gitkeep'],
+      file_additions: { 'deploy/sql/.gitkeep': 1 },
+    }, {
+      owners: [owner('deploy/sql/.gitkeep', null)],
+      issue_bodies: { '10': { status: 'observed', body: excludedBody } },
+    })).toMatchObject({ action: 'skip', reason: 'scope_growth' });
+  }
+  const docLinkBody = [
+    '## Module and files',
+    '- `src/core/board/review.ts`',
+    '```',
+    'Module: capability.runtime-harness.task-agent-host',
+    '```',
+    '> Module: capability.runtime-harness.task-agent-host',
+    '## **Out of scope**',
+    'Module: capability.runtime-harness.task-agent-host',
+    '## Architecture slice / 架构切片',
+    '- [board](docs/architecture/modules/organization/board.md)',
+  ].join('\n');
+  expect(runPlan({
+    files: ['src/core/board/review.ts'],
+    file_additions: { 'src/core/board/review.ts': 20 },
+  }, {
+    items: [itemWithLabels(10, ['tier:medium'])],
+    owners: [owner('src/core/board/review.ts', 'capability.organization.board')],
+    issue_bodies: { '10': { status: 'observed', body: docLinkBody } },
+  })).toMatchObject({ action: 'start' });
+  expect(runPlan({
+    files: ['src/effects/terminal/task-session.ts'],
+    file_additions: { 'src/effects/terminal/task-session.ts': 20 },
+  }, {
+    items: [itemWithLabels(10, ['tier:medium'])],
+    owners: [owner('src/effects/terminal/task-session.ts', 'capability.runtime-harness.task-agent-host')],
+    issue_bodies: { '10': { status: 'observed', body: docLinkBody } },
+  })).toMatchObject({ action: 'skip', reason: 'scope_growth' });
+
+  // P1-02: Joint decision clause negation rejection, trailing punctuation boundary, and numeric line-limit comparison.
+  expect(runPlan({
+    files: ['src/effects/terminal/task-session.ts', 'deploy/sql/.gitkeep'],
+    file_additions: { 'src/effects/terminal/task-session.ts': 10, 'deploy/sql/.gitkeep': 1 },
+  }, {
+    owners: [
+      owner('src/effects/terminal/task-session.ts', 'capability.runtime-harness.task-agent-host'),
+      owner('deploy/sql/.gitkeep', 'capability.organization.board'),
+    ],
+  }, page(comment('Joint decision (orchestrator + advisor): approve src/effects/terminal/task-session.ts; do not add `deploy/sql/.gitkeep`.')))).toMatchObject({ action: 'skip', reason: 'scope_growth' });
+  expect(runPlan({
+    files: ['src/effects/terminal/task-session.ts'],
+    file_additions: { 'src/effects/terminal/task-session.ts': 10 },
+  }, {
+    owners: [owner('src/effects/terminal/task-session.ts', 'capability.runtime-harness.task-agent-host')],
+  }, page(comment('Joint decision (orchestrator + advisor): approve src/effects/terminal/task-session.ts.')))).toMatchObject({ action: 'start' });
+  expect(runPlan({
+    files: ['src/effects/terminal/task-session.ts'],
+    file_additions: { 'src/effects/terminal/task-session.ts': 10 },
+  }, {
+    owners: [owner('src/effects/terminal/task-session.ts', 'capability.runtime-harness.task-agent-host')],
+  }, page(comment('Joint decision (orchestrator + advisor): approve src/effects/terminal/task-session.ts.bak')))).toMatchObject({ action: 'skip', reason: 'scope_growth' });
+  expect(runPlan({
+    files: ['src/core/board/review.ts'],
+    file_additions: { 'src/core/board/review.ts': 2200 },
+  }, {
+    owners: [owner('src/core/board/review.ts', 'capability.organization.board')],
+  }, page(comment('Joint decision (orchestrator + advisor): approve up to 1600 product lines.')))).toMatchObject({ action: 'skip', reason: 'scope_growth' });
+  expect(runPlan({
+    files: ['src/core/board/review.ts'],
+    file_additions: { 'src/core/board/review.ts': 1600 },
+  }, {
+    owners: [owner('src/core/board/review.ts', 'capability.organization.board')],
+  }, page(comment('Joint decision (orchestrator + advisor): approve up to 1600 product lines.')))).toMatchObject({ action: 'start' });
+
+  // P1-03: rename_sources null fails closed; unlisted rename source fails module or high-risk check even when destination is exempt/in-module.
+  expect(runPlan({
+    files: ['src/core/board/review.ts'],
+    rename_sources: null,
+    file_additions: { 'src/core/board/review.ts': 5 },
+  }, {
+    owners: [owner('src/core/board/review.ts', 'capability.organization.board')],
+  })).toMatchObject({ action: 'skip', reason: 'scope_growth' });
+  expect(runPlan({
+    files: ['src/core/board/review.ts'],
+    rename_sources: ['src/effects/terminal/task-session.ts'],
+    file_additions: { 'src/core/board/review.ts': 5 },
+  }, {
+    owners: [
+      owner('src/core/board/review.ts', 'capability.organization.board'),
+      owner('src/effects/terminal/task-session.ts', 'capability.runtime-harness.task-agent-host'),
+    ],
+  })).toMatchObject({ action: 'skip', reason: 'scope_growth' });
+  expect(runPlan({
+    files: ['docs/retired-migrations/.gitkeep'],
+    rename_sources: ['deploy/sql/.gitkeep'],
+    file_additions: { 'docs/retired-migrations/.gitkeep': 1 },
+  }, {
+    owners: [owner('docs/retired-migrations/.gitkeep', null), owner('deploy/sql/.gitkeep', null)],
+  })).toMatchObject({ action: 'skip', reason: 'scope_growth' });
+
+  // P1-04: non-final `Refs #n`-only PR uses referenced issue scope (excluding parent #1) without requiring `## Acceptance check`.
+  const refIssueBody = '## Do\nUpdate `deploy/sql/.gitkeep`.\n## Acceptance\n- Must finish later.';
+  expect(runPlan({
+    closes: [],
+    refs: [1, 10],
+    body: 'Refs #1\nRefs #10\n## Goal\nNon-final slot.',
+    files: ['deploy/sql/.gitkeep'],
+    file_additions: { 'deploy/sql/.gitkeep': 5 },
+  }, {
+    owners: [owner('deploy/sql/.gitkeep', 'capability.organization.board')],
+    issue_bodies: { '10': { status: 'observed', body: refIssueBody } },
+  })).toMatchObject({ action: 'start' });
+  expect(runPlan({
+    closes: [],
+    refs: [1, 10],
+    body: 'Refs #1\nRefs #10\n## Goal\nNon-final slot.',
+    files: ['src/core/board/review.ts'],
+    file_additions: { 'src/core/board/review.ts': 1501 },
+  }, {
+    owners: [owner('src/core/board/review.ts', 'capability.organization.board')],
+    issue_bodies: { '10': { status: 'observed', body: refIssueBody } },
+  })).toMatchObject({ action: 'skip', reason: 'scope_growth' });
 });

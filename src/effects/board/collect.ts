@@ -290,8 +290,15 @@ export function seatScreenHash(text: string): string {
  * entry. A failed run, a rejected model or an owner that is no capability
  * node makes every owner unavailable, because it does not name its path.
  */
-export function pathOwners(input: Pick<BoardCollectInput, 'repo_root' | 'archctx'>, reads: readonly BoardPullRequestReadV1[]): BoardPathOwnersV1 {
-  const paths = [...new Set(reads.filter(read => read.state === 'open').flatMap(read => read.files ?? []))].sort();
+export function pathOwners(
+  input: Pick<BoardCollectInput, 'repo_root' | 'archctx'>,
+  reads: readonly BoardPullRequestReadV1[],
+  renameSources?: ReadonlyMap<number, readonly string[] | null>,
+): BoardPathOwnersV1 {
+  const paths = [...new Set(reads.filter(read => read.state === 'open').flatMap(read => [
+    ...(read.files ?? []),
+    ...(renameSources?.get(read.number) ?? []),
+  ]))].sort();
   if (paths.length === 0) return { status: 'observed', owners: [] };
   const display = architecturePort('display');
   if (isArchitectureUnavailable(display)) return { status: 'unavailable', reason: display.code };
@@ -515,9 +522,11 @@ export function collectBoardThrough(input: BoardCollectInput, sources: KeyedSour
       if (paged !== null) {
         const resolved = Object.freeze({ ...read, files: paged.files, file_additions: paged.file_additions });
         pagedFiles.set(read.number, resolved);
-        return [read.number, paged.files.some(isAllowedEditPath)
-          ? tierEvidence(gh, repository, resolved, i3, autopilotEnabled)
-          : { rename_sources: paged.rename_sources, cleared_paths: [] }] as const;
+        if (!paged.files.some(isAllowedEditPath)) {
+          return [read.number, { rename_sources: paged.rename_sources, cleared_paths: [] }] as const;
+        }
+        const workflowEvidence = tierEvidence(gh, repository, resolved, i3, autopilotEnabled);
+        return [read.number, { rename_sources: workflowEvidence.rename_sources === null ? null : paged.rename_sources, cleared_paths: workflowEvidence.cleared_paths }] as const;
       }
       return [read.number, { rename_sources: null, cleared_paths: [] }] as const;
     }
@@ -569,7 +578,8 @@ export function collectBoardThrough(input: BoardCollectInput, sources: KeyedSour
     const resolved = pagedFiles.get(raw.number) ?? raw;
     const read = pullRequests.find(entry => entry.number === resolved.number) ?? resolved;
     const { closes, refs } = bodyLinks(repository, read.body);
-    if (closes.length === 0) continue;
+    const scopeRefs = refs.filter(number => number !== parent.parent.number);
+    if (closes.length === 0 && scopeRefs.length === 0) continue;
     const required = requiredContextsMap.get(read.base_ref);
     if (required === undefined) continue;
     const check = requiredCheck(read, required);
@@ -584,6 +594,7 @@ export function collectBoardThrough(input: BoardCollectInput, sources: KeyedSour
     const acc = acceptance(read, check, [tier], rule, notes?.verification, fixDelta, carryOptions);
     if (acc.status !== 'not_accepted') continue;
     for (const number of closes) neededIssueNumbers.add(number);
+    for (const number of scopeRefs) neededIssueNumbers.add(number);
   }
   const issueBodies: Record<string, BoardIssueBodyStateV1> = {};
   for (const issueNumber of [...neededIssueNumbers].sort((left, right) => left - right)) {
@@ -611,7 +622,7 @@ export function collectBoardThrough(input: BoardCollectInput, sources: KeyedSour
     pull_requests: pullRequests,
     readiness,
     required_contexts: requiredContextsMap,
-    path_owners: pathOwners(input, resolvedLinked),
+    path_owners: pathOwners(input, resolvedLinked, new Map([...evidence].map(([number, entry]) => [number, entry.rename_sources]))),
     ...seats,
     daily_run: dailyRun(input, repository, parent.repository.default_branch),
     tooling: tooling(input.host),

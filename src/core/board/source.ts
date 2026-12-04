@@ -86,6 +86,8 @@ export interface BoardPullRequestReadV1 {
   readonly merged_at: string | null;
   /** Null when the pull request changes more files than one read returns. */
   readonly files: readonly string[] | null;
+  /** Whether GraphQL `files` observed any `RENAMED` or `COPIED` entry; null when truncated, undefined when omitted in offline fixtures. */
+  readonly has_renamed_files?: boolean | null;
   /** Per-file added lines for `files` when complete and counted; null when `files` is null or any entry lacks an addition count. */
   readonly file_additions?: Readonly<Record<string, number>> | null;
   /** The added plus deleted lines of `files`, from the same read; null when `files` is null or a file has no count. */
@@ -265,6 +267,12 @@ export function decodePullRequestsRead(data: unknown, numbers: readonly number[]
     const fileNodes = nodes(files, `${label}.files`, null).map((entry, index) => obj(entry, `${label}.files[${index}]`));
     const filePaths = fileNodes.map((node, index) => str(node.path, `${label}.files[${index}].path`));
     const complete = files.totalCount === filePaths.length;
+    const hasChangeTypes = fileNodes.every(entry => typeof entry.changeType === 'string' && entry.changeType !== '');
+    const hasRenamedFiles: boolean | null | undefined = !complete
+      ? null
+      : hasChangeTypes
+        ? fileNodes.some(entry => entry.changeType === 'RENAMED' || entry.changeType === 'COPIED')
+        : undefined;
     const hasAdditions = complete && fileNodes.every(node => Number.isSafeInteger(node.additions) && (node.additions as number) >= 0);
     const counted = hasAdditions && fileNodes.every(node => Number.isSafeInteger(node.deletions) && (node.deletions as number) >= 0);
     const fileAdditions: Record<string, number> = {};
@@ -289,6 +297,7 @@ export function decodePullRequestsRead(data: unknown, numbers: readonly number[]
       head_committed_at: time(commit.committedDate, `${label} head committedDate`),
       merged_at: node.mergedAt === null ? null : time(node.mergedAt, `${label}.mergedAt`),
       files: complete ? Object.freeze(filePaths) : null,
+      ...(hasRenamedFiles === undefined ? {} : { has_renamed_files: hasRenamedFiles }),
       file_additions: hasAdditions ? Object.freeze(fileAdditions) : null,
       changed_lines: counted ? fileNodes.reduce((sum, node) => sum + (node.additions as number) + (node.deletions as number), 0) : null,
       comments: comments(node.comments, `${label}.comments`),

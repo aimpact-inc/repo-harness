@@ -86,7 +86,7 @@ export interface BoardPullRequestV1 {
   readonly body?: string;
   /** Per-file added lines for `files`; null when `files` is null or any entry lacks an addition count. */
   readonly file_additions?: Readonly<Record<string, number>> | null;
-  /** Source paths of renamed files in the diff when observed. */
+  /** Source paths of renamed files in the diff when observed; null when file or rename evidence could not be observed. */
   readonly rename_sources?: readonly string[] | null;
   /** The changed `.github/workflows/` files that the workflow edit allowlist cleared (#3187): no change hazard hit for the tier or R3. */
   readonly cleared_hazard_paths: readonly string[];
@@ -322,7 +322,7 @@ export interface BoardV1 {
   readonly review_i3_paths?: readonly string[] | null;
   /** Declared `publication.generated_artifacts.paths` globs excluded from product-line counts. */
   readonly generated_artifact_paths?: readonly string[];
-  /** Closed-issue bodies read on demand for open non-Low PRs without current-head acceptance. */
+  /** Linked-issue bodies read on demand for open non-Low PRs without current-head acceptance. */
   readonly issue_bodies?: Readonly<Record<string, BoardIssueBodyStateV1>>;
 }
 

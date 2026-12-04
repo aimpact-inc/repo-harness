@@ -1766,6 +1766,7 @@ test.each([
 ])('auto-pilot requires parking for %s even after dual sign-off', (previousPath, category) => {
   const board = replay(mergeReplay({ pulls: secondPass }, { ...AUTOPILOT_ON,
     renamed: path => path.startsWith('.archcontext/model/') ? previousPath : undefined,
+    owners: (results) => { if (!results.some(entry => entry.path === previousPath)) results.push({ path: previousPath, matched: false, ambiguous: false, owningCapabilityId: null }); },
   }));
   expect(board.pull_requests.find(pr => pr.number === 1491)?.acceptance).toMatchObject({ status: 'accepted', via: 'record' });
   expect(boardMergeDecisions(board).find(entry => entry.pr === 1491)).toMatchObject({
@@ -1847,7 +1848,11 @@ test('auto-pilot owner-park clears only on strictly newer write-access category+
           comment(renderMergeHoldComment({ issues: null, park: category, reason: 'Owner review' }), '2026-11-02T21:05:00Z'),
           ...releaseEdit(head),
         );
-      } }, { ...AUTOPILOT_ON, renamed: file => file.startsWith('.archcontext/model/') ? path : undefined }));
+      } }, {
+        ...AUTOPILOT_ON,
+        renamed: file => file.startsWith('.archcontext/model/') ? path : undefined,
+        owners: (results) => { if (!results.some(entry => entry.path === path)) results.push({ path, matched: false, ambiguous: false, owningCapabilityId: null }); },
+      }));
       return boardMergeDecisions(board).find(entry => entry.pr === 1491);
     };
     expect(decisionWith(head => [comment(renderMergeHoldReleaseComment({ category, subject: head, reason: 'Owner approved' }), '2026-11-02T21:06:00Z')]))
@@ -2010,7 +2015,11 @@ test('auto-pilot paginates truncated PR comments for owner-park releases and fai
       // Truncated GraphQL window hides page-1 park comment while showing the newer release after the boundary.
       pr1491.comments = { pageInfo: { hasPreviousPage: true }, nodes: [...filler.slice(5), ...existing, releaseComment] };
     },
-  }, { ...AUTOPILOT_ON, renamed: file => file.startsWith('.archcontext/model/') ? 'src/core/security/credentials.ts' : undefined }));
+  }, {
+    ...AUTOPILOT_ON,
+    renamed: file => file.startsWith('.archcontext/model/') ? 'src/core/security/credentials.ts' : undefined,
+    owners: (results) => { if (!results.some(entry => entry.path === 'src/core/security/credentials.ts')) results.push({ path: 'src/core/security/credentials.ts', matched: false, ambiguous: false, owningCapabilityId: null }); },
+  }));
 
   const pagesRead: number[] = [];
   const paginated = collectBoard({
@@ -2058,6 +2067,7 @@ test('round 1 owner-boundary paths stop a signed PR', () => {
   ]) {
     const board = replay(mergeReplay({ pulls: secondPass }, { ...AUTOPILOT_ON,
       renamed: file => file.startsWith('.archcontext/model/') ? path : undefined,
+      owners: (results) => { if (!results.some(entry => entry.path === path)) results.push({ path, matched: false, ambiguous: false, owningCapabilityId: null }); },
     }));
     expect(boardMergeDecisions(board).find(entry => entry.pr === 1491)).toMatchObject({
       eligible: false, reason: 'autopilot_park_required', detail: expect.stringContaining(`[${category}]`),
@@ -2939,7 +2949,10 @@ test('R5 and the effective tier read the High list: board record-writing code is
   // #1499 closes tier:medium #1476, changes `files` and has one claimed different-family PASS row of its head.
   const board = (files: string[], tier: string, incomplete: boolean, policy?: GhAnswer, renamed?: Replay['renamed'], contents?: Replay['contents'], merge_base?: string) => replay({
     policy, renamed, contents, merge_base,
-    owners: (results) => { results.push(...files.filter(path => !results.some(entry => entry.path === path)).map(path => ({ path, matched: false, ambiguous: false, owningCapabilityId: null }))); },
+    owners: (results) => {
+      const paths = [...files, ...(renamed ? files.flatMap(path => { const source = renamed(path); return source === undefined ? [] : [source]; }) : [])];
+      results.push(...paths.filter(path => !results.some(entry => entry.path === path)).map(path => ({ path, matched: false, ambiguous: false, owningCapabilityId: null })));
+    },
     parent: (data) => { issueNode(data, 1476).labels.nodes.push({ name: tier }); },
     pulls: (data) => {
       const { pr1499 } = data.repository;
@@ -7594,4 +7607,82 @@ test('101-file PR paginates files + additions in both manual and auto-pilot mode
     gatekeeper: gkRoute,
     reviewer: DEFAULT_SEATS_CONFIG.reviewer,
   }).find(entry => entry.pr === 1491)).toMatchObject({ action: 'skip', reason: 'scope_growth' });
+});
+
+test('collectBoard observes GraphQL changeType rename sources in manual mode, preserves null on REST failure, and collects Refs-only slot scope (#3863/#3864 P1-03/P1-04)', () => {
+  const green = { name: 'Required / CI', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: '2026-11-02T21:30:00Z', detailsUrl: null, startedAt: null, checkSuite: { workflowRun: null } };
+  const validPlanBlock = { protocol: 3, kind: 'repo-harness.plan', merge_order: [1475, 1476, 1479], holds: [], seat_limits: { worker: 4 } };
+  const gkRoute = { id: 'gatekeeper' as const, seat: { ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: 'codex' as const, model: 'gpt-6.2-sol' }, line: 'gatekeeper: gatekeeper (codex gpt-6.2-sol high)' };
+  const ownerEntry = (path: string, capability: string | null) => capability === null
+    ? { path, matched: false, ambiguous: false, owningCapabilityId: null }
+    : { path, matched: true, ambiguous: false, stableId: 'component.board.core', kind: 'component', name: 'Board', owningCapabilityId: capability, source: { include: [path] } };
+
+  // P1-03: manual mode (`autopilot` omitted, `i3_paths: []`) fetches REST rename sources when GraphQL reports `changeType: RENAMED`.
+  const dest = 'docs/retired-migrations/.gitkeep';
+  const source = 'deploy/sql/.gitkeep';
+  const renameInput = (restAnswer: GhAnswer) => {
+    const input = replayInput({
+      parent: (data) => {
+        data.repository.issue.comments.nodes.push(comment(`repo-harness plan\n\n\`\`\`json\n${JSON.stringify(validPlanBlock)}\n\`\`\``, '2026-11-02T22:00:00Z'));
+        const issue = issueNode(data, 1475);
+        issue.labels.nodes = [{ name: 'tier:medium' }, { name: 'module:capability.organization.board' }];
+        issue.comments.nodes.push(comment('repo-harness issue claim\nStatus: active\nRole: writer\nBranch: feat/1475-hc-transport\nModel: claude-opus-5-5', '2026-11-02T20:00:00Z'));
+      },
+      pulls: (data) => {
+        const { pr1491 } = data.repository;
+        pr1491.isDraft = false;
+        pr1491.changedFiles = 1;
+        pr1491.files = { totalCount: 1, nodes: [{ path: dest, changeType: 'RENAMED', additions: 1, deletions: 0 }] };
+        pr1491.commits.nodes[0].commit.statusCheckRollup.contexts.nodes = [green];
+        pr1491.comments.nodes = [];
+      },
+      owners: (results) => { results.push(ownerEntry(dest, null), ownerEntry(source, null)); },
+      issue_bodies: { '1475': { status: 0, stdout: JSON.stringify({ number: 1475, body: '## Goal\nDocs move.', labels: [] }) } },
+    });
+    const baseGh = input.gh_runner!;
+    return collectBoard({
+      ...input,
+      gh_runner: args => ((args.at(-1) ?? '').includes('/pulls/1491/files?') ? restAnswer : baseGh(args)),
+    });
+  };
+  const observedBoard = renameInput({ status: 0, stdout: JSON.stringify([{ filename: dest, status: 'renamed', previous_filename: source, additions: 1 }]) });
+  expect(observedBoard.pull_requests.find(entry => entry.number === 1491)?.rename_sources).toEqual([source]);
+  expect(observedBoard.path_owners.status === 'observed' && observedBoard.path_owners.owners.some(entry => entry.path === source)).toBe(true);
+  expect(planReview({ board: observedBoard, comments: new Map([[1491, { truncated: false, comments: [] }]]), gatekeeper: gkRoute, reviewer: DEFAULT_SEATS_CONFIG.reviewer })
+    .find(entry => entry.pr === 1491)).toMatchObject({ action: 'skip', reason: 'scope_growth' });
+
+  const failedRenameBoard = renameInput({ status: 1, stdout: '', stderr: 'gh: HTTP 500' });
+  expect(failedRenameBoard.pull_requests.find(entry => entry.number === 1491)?.rename_sources).toBeNull();
+  expect(planReview({ board: failedRenameBoard, comments: new Map([[1491, { truncated: false, comments: [] }]]), gatekeeper: gkRoute, reviewer: DEFAULT_SEATS_CONFIG.reviewer })
+    .find(entry => entry.pr === 1491)).toMatchObject({ action: 'skip', reason: 'scope_growth' });
+
+  // P1-04: non-final `Refs #1476`-only PR collects `#1476` body without `#1474` parent, skipping checklist while enforcing scope.
+  const refsInput = (issueBody: string, filePath = source, additions = 5) => replayInput({
+    parent: (data) => {
+      data.repository.issue.comments.nodes.push(comment(`repo-harness plan\n\n\`\`\`json\n${JSON.stringify(validPlanBlock)}\n\`\`\``, '2026-11-02T22:00:00Z'));
+      const issue = issueNode(data, 1476);
+      issue.labels.nodes = [{ name: 'tier:medium' }, { name: 'module:capability.organization.board' }];
+      issue.comments.nodes.push(comment('repo-harness issue claim\nStatus: active\nRole: writer\nBranch: feat/1476-sessions-herdr-core\nModel: claude-opus-5-5', '2026-11-02T20:00:00Z'));
+    },
+    pulls: (data) => {
+      const { pr1499 } = data.repository;
+      pr1499.isDraft = false;
+      pr1499.baseRefName = 'main';
+      pr1499.body = 'Refs #1474\nRefs #1476\n\n## Goal\nNon-final slot.';
+      pr1499.changedFiles = 1;
+      pr1499.files = { totalCount: 1, nodes: [{ path: filePath, changeType: 'MODIFIED', additions, deletions: 0 }] };
+      pr1499.commits.nodes[0].commit.statusCheckRollup.contexts.nodes = [green];
+      pr1499.comments.nodes = [];
+    },
+    owners: (results) => { if (!results.some(entry => entry.path === filePath)) results.push(ownerEntry(filePath, 'capability.organization.board')); },
+    issue_bodies: { '1476': { status: 0, stdout: JSON.stringify({ number: 1476, body: issueBody, labels: [] }) } },
+  });
+  const allowedRefsBoard = collectBoard(refsInput('## Do\nModify `deploy/sql/.gitkeep`.\n## Acceptance\n- Finish in final PR.'));
+  expect(allowedRefsBoard.issue_bodies?.['1476']?.status).toBe('observed');
+  expect(allowedRefsBoard.issue_bodies?.['1474']).toBeUndefined();
+  expect(planReview({ board: allowedRefsBoard, comments: new Map([[1499, { truncated: false, comments: [] }]]), gatekeeper: gkRoute, reviewer: DEFAULT_SEATS_CONFIG.reviewer })
+    .find(entry => entry.pr === 1499)).toMatchObject({ action: 'start' });
+  const overLimitRefsBoard = collectBoard(refsInput('## Do\nModify `src/core/board/review.ts`.', 'src/core/board/review.ts', 1501));
+  expect(planReview({ board: overLimitRefsBoard, comments: new Map([[1499, { truncated: false, comments: [] }]]), gatekeeper: gkRoute, reviewer: DEFAULT_SEATS_CONFIG.reviewer })
+    .find(entry => entry.pr === 1499)).toMatchObject({ action: 'skip', reason: 'scope_growth' });
 });
