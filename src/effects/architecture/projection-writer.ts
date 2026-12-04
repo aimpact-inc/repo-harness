@@ -1714,6 +1714,29 @@ export function revalidateProjectionBaseCoverage(
   }
 }
 
+export function resolveFreshnessPushUrls(pushUrls: readonly string[] | null, relativeBase: string | null): readonly string[] {
+  if (pushUrls === null || pushUrls.length === 0) {
+    throw new Error(`freshness gate requires a push URL for ${WRITER_DEFAULT_REMOTE}`);
+  }
+  const normalized = pushUrls.map(url => normalizeRemoteUrlForWriter(url, relativeBase));
+  if (normalized.length === 1) {
+    return [normalized[0]!];
+  }
+  const targets = normalized.map(url => normalizeRemoteTarget(url, relativeBase));
+  const first = targets[0] ?? null;
+  if (
+    first === null
+    || targets.some(target => target === null || target.kind !== first.kind || target.canonical !== first.canonical)
+  ) {
+    throw new Error(`freshness gate requires all push URLs for ${WRITER_DEFAULT_REMOTE} to identify one repository`);
+  }
+  const unique: string[] = [];
+  for (const url of normalized) {
+    if (!unique.includes(url)) unique.push(url);
+  }
+  return unique;
+}
+
 /**
  * Evaluate the architecture freshness gate on the publication target's base branch inside an
  * isolated detached worktree using the same render-check, clock-start, and
@@ -1740,6 +1763,23 @@ export function evaluateRepositoryFreshnessGate(
       throw new Error(`freshness gate git fetch failed (exit ${res.status ?? 'signal'})`);
     }
   };
+  const fetchFirstReachablePushUrl = (
+    cwd: string,
+    pushUrls: readonly string[],
+    refspec: string,
+    transportEnv: NodeJS.ProcessEnv,
+  ): void => {
+    let lastError: unknown;
+    for (const pushUrl of pushUrls) {
+      try {
+        fetchFromPushUrl(cwd, pushUrl, refspec, transportEnv);
+        return;
+      } catch (error) {
+        lastError = error;
+      }
+    }
+    throw lastError instanceof Error ? lastError : new Error(String(lastError));
+  };
   const policy = writerProjectionPolicy();
   let originMainSha: string | undefined;
   let worktreeRepoRoot: string | undefined;
@@ -1748,32 +1788,28 @@ export function evaluateRepositoryFreshnessGate(
   try {
     tempParent = mkdtempSync(join(tmpdir(), 'rh-writer-freshness-'));
     tempWorktree = join(tempParent, 'wt');
+    const canonicalRepo = realpathSync(repoRoot);
+    const commonDir = tryResolveGitCommonDir(canonicalRepo);
     if (env.ARCHCONTEXT_STATE_DIR && isAbsolute(env.ARCHCONTEXT_STATE_DIR)) {
       worktreeRepoRoot = ensureIsolatedWriterRepository(env.ARCHCONTEXT_STATE_DIR, repoRoot);
       const transportEnv = buildWriterGitTransportEnv(repoRoot, worktreeRepoRoot, env);
-      const pushUrls = tryReadRemoteUrls(worktreeRepoRoot, WRITER_DEFAULT_REMOTE, true);
-      if (pushUrls === null || pushUrls.length !== 1) {
-        throw new Error(`freshness gate requires exactly one push URL for ${WRITER_DEFAULT_REMOTE}`);
-      }
+      const relativeBase = commonDir === null
+        ? canonicalRepo
+        : resolveRelativeRemoteBase(canonicalRepo, commonDir, worktreeRepoRoot);
+      const pushUrls = resolveFreshnessPushUrls(tryReadRemoteUrls(worktreeRepoRoot, WRITER_DEFAULT_REMOTE, true), relativeBase);
       const freshnessRef = 'refs/repo-harness/freshness-base';
-      fetchFromPushUrl(worktreeRepoRoot, pushUrls[0]!, `+refs/heads/${WRITER_DEFAULT_BASE}:${freshnessRef}`, transportEnv);
+      fetchFirstReachablePushUrl(worktreeRepoRoot, pushUrls, `+refs/heads/${WRITER_DEFAULT_BASE}:${freshnessRef}`, transportEnv);
       originMainSha = git(worktreeRepoRoot, ['rev-parse', '--verify', `${freshnessRef}^{commit}`]);
     } else {
       const tempBare = join(tempParent, 'repo.git');
       git(tempParent, ['init', '--bare', '-q', tempBare]);
       worktreeRepoRoot = tempBare;
-      const canonicalRepo = realpathSync(repoRoot);
-      const pushUrls = tryReadRemoteUrls(canonicalRepo, WRITER_DEFAULT_REMOTE, true);
-      if (pushUrls === null || pushUrls.length !== 1) {
-        throw new Error(`freshness gate requires exactly one push URL for ${WRITER_DEFAULT_REMOTE}`);
-      }
-      const commonDir = tryResolveGitCommonDir(canonicalRepo);
       const relativeBase = commonDir === null
         ? canonicalRepo
         : resolveRelativeRemoteBase(canonicalRepo, commonDir);
-      const resolvedPushUrl = normalizeRemoteUrlForWriter(pushUrls[0]!, relativeBase);
+      const pushUrls = resolveFreshnessPushUrls(tryReadRemoteUrls(canonicalRepo, WRITER_DEFAULT_REMOTE, true), relativeBase);
       const transportEnv = buildWriterGitTransportEnv(canonicalRepo, tempBare, env);
-      fetchFromPushUrl(tempBare, resolvedPushUrl, `+refs/heads/${WRITER_DEFAULT_BASE}:refs/heads/${WRITER_DEFAULT_BASE}`, transportEnv);
+      fetchFirstReachablePushUrl(tempBare, pushUrls, `+refs/heads/${WRITER_DEFAULT_BASE}:refs/heads/${WRITER_DEFAULT_BASE}`, transportEnv);
       originMainSha = git(tempBare, ['rev-parse', '--verify', `refs/heads/${WRITER_DEFAULT_BASE}^{commit}`]);
     }
 

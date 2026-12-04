@@ -95,6 +95,7 @@ import {
   readProjectionPublishWindowState,
   readProjectionVerifiedPublishState,
   recoverReleaseProjectionCodeGraph,
+  resolveFreshnessPushUrls,
   revalidateProjectionBaseCoverage,
   runArchitectureWriter,
 } from '../src/effects/architecture/projection-writer';
@@ -5026,7 +5027,7 @@ process.exit(2);
         '  const withoutReceipt = {',
         '    schemaVersion: "archcontext.projection-result/v3",',
         '    requestId: req.requestId,',
-        '    status: changed ? "planned" : "up-to-date",',
+        '    status: changed ? "planned" : "noop",',
         '    inputSnapshot: snap,',
         '    outputSnapshot: snap,',
         '    affectedNodeIds: [],',
@@ -5094,6 +5095,76 @@ process.exit(2);
     expect(observedBypassBaseSha).toBe(stalePubSha);
     expect(readProjectionPublishWindowState(windowStatePath).last_published_sha).toBe(stalePubSha);
     expect(readProjectionVerifiedPublishState(verifiedStatePath).verified_base_sha).toBe(stalePubSha);
+
+    // 1b) P1-multiple-push-urls-bypass-window: multiple same-repo push URLs stay valid and do not bypass the window; mismatched repos fail closed.
+    expect(
+      resolveFreshnessPushUrls(
+        [
+          'https://github.com/aimpact-inc/repo-harness.git',
+          'git@github.com:aimpact-inc/repo-harness.git',
+          'https://github.com/aimpact-inc/repo-harness.git',
+        ],
+        null,
+      ),
+    ).toEqual([
+      'https://github.com/aimpact-inc/repo-harness.git',
+      'git@github.com:aimpact-inc/repo-harness.git',
+    ]);
+    expect(() =>
+      resolveFreshnessPushUrls(
+        [
+          'https://github.com/aimpact-inc/repo-harness.git',
+          'git@github.com:other/repo-harness.git',
+        ],
+        null,
+      ),
+    ).toThrow(/identify one repository/);
+
+    git(workRepo, ['push', '-q', pushBare, 'HEAD:refs/heads/main']);
+    const pushBareReal = realpathSync(pushBare);
+    git(workRepo, ['remote', 'set-url', '--add', '--push', 'origin', pathToFileURL(pushBareReal).href]);
+    expect(evaluateRepositoryFreshnessGate(workRepo, workRepo, freshnessEnv, nowTime)).toEqual({
+      wouldFail: false,
+      freshness: 'fresh',
+      baseSha: freshFetchSha,
+    });
+    expect(evaluateRepositoryFreshnessGate(workRepo, workRepo, noStateEnv, nowTime)).toEqual({
+      wouldFail: false,
+      freshness: 'fresh',
+      baseSha: freshFetchSha,
+    });
+
+    const fallbackRepo = join(freshRoot, 'fallback-push-repo');
+    const fallbackState = join(freshRoot, 'fallback-push-state');
+    mkdirSync(fallbackState, { recursive: true });
+    git(undefined, ['clone', '-q', fetchBare, fallbackRepo]);
+    git(fallbackRepo, ['remote', 'set-url', '--push', 'origin', 'ssh://github.example.invalid/aimpact-inc/repo-harness.git']);
+    git(fallbackRepo, ['remote', 'set-url', '--add', '--push', 'origin', 'https://github.example.invalid/aimpact-inc/repo-harness.git']);
+    const fallbackEnv: NodeJS.ProcessEnv = {
+      ...freshnessEnv,
+      ARCHCONTEXT_STATE_DIR: fallbackState,
+      GIT_ALLOW_PROTOCOL: 'file:https',
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: `url.${pathToFileURL(pushBareReal).href}.insteadOf`,
+      GIT_CONFIG_VALUE_0: 'https://github.example.invalid/aimpact-inc/repo-harness.git',
+    };
+    expect(evaluateRepositoryFreshnessGate(fallbackRepo, fallbackRepo, fallbackEnv, nowTime)).toEqual({
+      wouldFail: false,
+      freshness: 'fresh',
+      baseSha: freshFetchSha,
+    });
+
+    git(workRepo, ['remote', 'set-url', '--add', '--push', 'origin', fetchBare]);
+    expect(evaluateRepositoryFreshnessGate(workRepo, workRepo, freshnessEnv, nowTime)).toEqual({
+      wouldFail: true,
+      freshness: 'error',
+      reason: 'freshness gate requires all push URLs for origin to identify one repository',
+    });
+    expect(evaluateRepositoryFreshnessGate(workRepo, workRepo, noStateEnv, nowTime)).toEqual({
+      wouldFail: true,
+      freshness: 'error',
+      reason: 'freshness gate requires all push URLs for origin to identify one repository',
+    });
 
     // 2) P1-writer-https-config-loss: http.* config injects cleanly into GIT_CONFIG_COUNT without touching stateDir.
     const httpsRoot = join(root, 'https-transport-env');
@@ -5260,6 +5331,38 @@ process.exit(2);
       verified_result: 'published',
       verified_published_commit: 'not-a-sha',
       updated_at: '2026-12-03T10:30:00.000Z',
+    })).toThrow(/verified_published_commit/);
+
+    // 4) P1-verified-state-upgrade-rejected: 4-field protocol-1 state upgrades cleanly with verified_published_commit: null.
+    const legacyStateRecord = {
+      protocol: 1,
+      verified_base_sha: baseSha,
+      verified_result: 'published',
+      updated_at: '2026-12-03T10:30:00.000Z',
+    } as const;
+    expect(decodeProjectionVerifiedPublishState(legacyStateRecord)).toEqual({
+      protocol: 1,
+      verified_base_sha: baseSha,
+      verified_result: 'published',
+      verified_published_commit: null,
+      updated_at: '2026-12-03T10:30:00.000Z',
+    });
+    const legacyStateFile = join(verifiedRoot, 'legacy-verified-state.json');
+    writeFileSync(legacyStateFile, `${JSON.stringify(legacyStateRecord)}\n`);
+    expect(readProjectionVerifiedPublishState(legacyStateFile)).toEqual({
+      protocol: 1,
+      verified_base_sha: baseSha,
+      verified_result: 'published',
+      verified_published_commit: null,
+      updated_at: '2026-12-03T10:30:00.000Z',
+    });
+    expect(() => decodeProjectionVerifiedPublishState({
+      ...legacyStateRecord,
+      extra_field: 'unexpected',
+    })).toThrow(/expected/);
+    expect(() => decodeProjectionVerifiedPublishState({
+      ...legacyStateRecord,
+      verified_published_commit: undefined,
     })).toThrow(/verified_published_commit/);
   });
 });

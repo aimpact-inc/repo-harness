@@ -397,13 +397,14 @@ export function decodeProjectionVerifiedPublishState(value: unknown): Projection
     throw new Error(`unsupported projection verified publish state protocol: ${String(input.protocol)}`);
   }
   const actual = Object.keys(input).sort().join(',');
-  const expected = 'protocol,updated_at,verified_base_sha,verified_published_commit,verified_result';
-  if (actual !== expected) {
-    throw new Error(`projection verified publish state fields are [${actual}], expected [${expected}]`);
+  const legacyProtocol1Fields = 'protocol,updated_at,verified_base_sha,verified_result';
+  const expectedProtocol1Fields = 'protocol,updated_at,verified_base_sha,verified_published_commit,verified_result';
+  if (actual !== legacyProtocol1Fields && actual !== expectedProtocol1Fields) {
+    throw new Error(`projection verified publish state fields are [${actual}], expected [${expectedProtocol1Fields}]`);
   }
   const sha = input.verified_base_sha;
   const result = input.verified_result;
-  const publishedCommit = input.verified_published_commit;
+  const publishedCommit = 'verified_published_commit' in input ? input.verified_published_commit : null;
   const updatedAt = input.updated_at;
   if (sha !== null && (typeof sha !== 'string' || !PUBLISH_SHA_PATTERN.test(sha))) {
     throw new Error('projection verified publish state verified_base_sha must be a 40-hex commit SHA or null');
