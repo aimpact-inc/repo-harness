@@ -1,16 +1,16 @@
-import { computed, effect, Scroll, signal, Text, View } from "nsh";
+import { computed, effect, signal, View } from "nsh";
 import type { OperatorStore } from "../api/client";
 import {
   RULES_LEDGER_ITEM,
   rulesCandidateId,
-  workspaceFragment,
-  WORKSPACES,
 } from "../api/location";
 import { createSnapshotLoader } from "../api/observation";
 import { AntigravityAcpPage } from "../features/antigravity-acp/AntigravityAcpPage";
+import { ArchitectureWorkspace } from "../features/architecture/ArchitectureWorkspace";
 import { BoardPage } from "../features/board/BoardPage";
 import { BotsPage } from "../features/bots/BotsPage";
 import { CliPage } from "../features/cli/CliPage";
+import { DocsPage } from "../features/docs/DocsPage";
 import { HomePage } from "../features/home/HomePage";
 import { RepositoriesPage } from "../features/repositories/RepositoriesPage";
 import { RulesPage } from "../features/rules/RulesPage";
@@ -21,36 +21,6 @@ import { TestsPage } from "../features/tests/TestsPage";
 import { ToolsPage } from "../features/tools/ToolsPage";
 import { WorktreesPage } from "../features/worktrees/WorktreesPage";
 import { fetchWorktrees } from "../features/worktrees/worktrees-api";
-import { t, type OperatorMessageKey } from "../i18n";
-import { FONT_DISPLAY, FONT_MONO } from "../theme/fonts";
-import {
-  RhBadge,
-  RhButton,
-  RhCard,
-  RhEmptyState,
-  RhErrorBanner,
-  RhKeyValue,
-  RhSectionHeader,
-} from "../ui";
-
-const WORKSPACE_LABEL_KEY: Readonly<Record<(typeof WORKSPACES)[number]["id"], OperatorMessageKey>> = {
-  home: "nav.home",
-  board: "nav.board",
-  repositories: "nav.repositories",
-  worktrees: "nav.worktrees",
-  docs: "nav.docs",
-  agents: "nav.agents",
-  "antigravity-acp": "nav.antigravity-acp",
-  skills: "nav.skills",
-  hooks: "nav.hooks",
-  cli: "nav.cli",
-  bots: "nav.bots",
-  architecture: "nav.architecture",
-  tests: "nav.tests",
-  rules: "nav.rules",
-  system: "nav.system",
-  tools: "nav.tools",
-};
 
 export interface WorkspaceHostProps {
   readonly store: OperatorStore;
@@ -60,120 +30,9 @@ export interface WorkspaceHostProps {
   readonly onRefresh: () => void;
 }
 
-function RemainingWorkspaceFallback(props: WorkspaceHostProps) {
-  const loc = props.store.location;
-  const activeRepo = computed(() => {
-    const id = props.store.selectedRepoId();
-    return props.store.repositories().find((r) => r.repository_id === id) ?? null;
-  });
-
-  return (
-    <Scroll testID="workspace-fallback" class="flex-1 bg-background" contentClass="p-6 gap-4 max-w-5xl">
-      <RhSectionHeader
-        title={t(WORKSPACE_LABEL_KEY[loc().workspace])}
-        subtitle={`#${workspaceFragment(loc())}`}
-        right={<RhBadge tone="accent" mono label={t("desktop.protocolBadge")} />}
-      />
-
-      <If when={props.store.repositoriesError()}>
-        {(err) => (
-          <RhErrorBanner
-            title={t("rail.status.refreshFailed")}
-            detail={err()}
-            action={
-              <RhButton
-                size="sm"
-                variant="outline"
-                label={t("desktop.retry")}
-                onPress={props.onRefresh}
-              />
-            }
-          />
-        )}
-      </If>
-
-      <View class="flex-row gap-4">
-        <RhCard class="flex-1 gap-2">
-          <Text class="text-[14px] font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
-            Host Connection
-          </Text>
-          <RhKeyValue label="Origin" mono value={props.origin ?? "—"} />
-          <RhKeyValue label="CLI Version" mono value={props.version ?? "—"} />
-          <RhKeyValue
-            label={t("filter.repository")}
-            mono
-            value={String(props.store.repositories().length)}
-          />
-          <RhKeyValue
-            label="Last Refresh"
-            mono
-            value={props.store.lastRefreshedAt() ?? "—"}
-          />
-        </RhCard>
-
-        <RhCard class="flex-1 gap-2">
-          <Text class="text-[14px] font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
-            {t("switch.current")}
-          </Text>
-          <If
-            when={activeRepo()}
-            else={
-              <RhEmptyState
-                icon="repositories"
-                title={t("switch.none")}
-                body="Register a repository via rh repositories register."
-              />
-            }
-          >
-            {(repo) => (
-              <View class="gap-1.5">
-                <RhKeyValue label="Name" value={repo().display_name || repo().repository_id} />
-                <RhKeyValue label="ID" mono value={repo().repository_id} />
-                <RhKeyValue label="Access" mono value={repo().access_mode} />
-              </View>
-            )}
-          </If>
-        </RhCard>
-      </View>
-
-      <RhCard class="gap-3">
-        <View class="flex-row items-center justify-between gap-3">
-          <View class="gap-0.5">
-            <Text class="text-[14px] font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
-              Attention & Native Controls
-            </Text>
-            <Text class="text-[12px] text-muted-foreground">
-              {props.store.devActivity()
-                ? `${props.store.devActivity()!.attention.length} attention items · status ${props.store.devActivity()!.status}`
-                : t("freshness.loading")}
-            </Text>
-          </View>
-          <View class="flex-row items-center gap-2">
-            <RhButton
-              size="sm"
-              variant="outline"
-              icon="folder"
-              label={t("menu.chooseEditor")}
-              onPress={props.onChooseEditor}
-            />
-            <RhButton
-              size="sm"
-              variant="secondary"
-              icon="refresh"
-              label={t("status.refresh")}
-              onPress={props.onRefresh}
-            />
-          </View>
-        </View>
-      </RhCard>
-    </Scroll>
-  );
-}
-
 /**
  * Primary workspace router inside the native NSH shell.
- * Batches 3A & 3B route 14 of 16 workspaces to native pages; only
- * `architecture` and `docs` (plus the 2D `board/office` canvas) remain for Batch 3C.
+ * Routes all 16 operator workspaces to native NSH components.
  */
 export function WorkspaceHost(props: WorkspaceHostProps) {
   const loc = props.store.location;
@@ -376,13 +235,30 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
         />
       </If>
 
-      <If when={workspace() === "architecture" || workspace() === "docs"}>
-        <RemainingWorkspaceFallback
-          store={props.store}
+      <If when={workspace() === "docs"}>
+        <DocsPage
+          repositoryId={props.store.selectedRepoId()}
+          path={loc().item}
           origin={props.origin}
-          version={props.version}
-          onChooseEditor={props.onChooseEditor}
-          onRefresh={props.onRefresh}
+          refreshTick={props.store.refreshTick()}
+          onOpen={props.store.navigate}
+        />
+      </If>
+
+      <If when={workspace() === "architecture"}>
+        <ArchitectureWorkspace
+          repositoryId={props.store.selectedRepoId()}
+          github={
+            props.store.devActivity()?.repositories.find(
+              (r) => r.repository_id === props.store.selectedRepoId(),
+            )?.github ?? null
+          }
+          origin={props.origin}
+          moduleId={loc().module}
+          onModule={(id) =>
+            props.store.navigate({ workspace: "architecture", module: id, item: null })
+          }
+          refreshGeneration={props.store.refreshTick()}
         />
       </If>
     </View>

@@ -8,7 +8,12 @@ export interface OperatorApiErrorV1 {
 }
 
 export type OperatorWriteFailure =
-  | { readonly state: "refused"; readonly status: number; readonly error: OperatorApiErrorV1 }
+  | {
+      readonly state: "refused";
+      readonly status: number;
+      readonly error: OperatorApiErrorV1;
+      readonly retry_after_seconds?: number;
+    }
   | { readonly state: "reload_required" }
   | { readonly state: "unreachable" }
   | { readonly state: "unreadable" };
@@ -33,6 +38,9 @@ export function writeFailureFromResult<T>(res: ApiWriteResult<T>): OperatorWrite
       message: res.message,
       next_action: res.nextAction ?? "",
     },
+    ...(res.retryAfterSeconds !== undefined
+      ? { retry_after_seconds: res.retryAfterSeconds }
+      : {}),
   };
 }
 

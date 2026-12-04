@@ -11,6 +11,7 @@ import type { OperatorRepositoryV1 } from "../../contracts/src/core/operator/rep
 import { t, type OperatorMessageKey } from "../../i18n";
 import { CommandLine, RhCard, RhSectionHeader, RhStatusDot, type SemanticTone } from "../../ui";
 import { hcRepairCommands, HC_RESTART_COMMAND } from "../system/RuntimeBadges";
+import type { OfficeCard, OfficeRepositoryView } from "./office-model";
 import { ARGV } from "./SeatsPage";
 import type { BoardParentsRead, BoardSeatsRead } from "./board-api";
 
@@ -68,6 +69,19 @@ function invalidSeat(list: BoardSeatsV1) {
   return list.seats.find((s) => s.seat_status === "unavailable" && s.state === "live");
 }
 
+export interface OverviewOfficeRoomEntry {
+  readonly view: OfficeRepositoryView;
+  readonly card: OfficeCard | null;
+}
+
+export function officeToolingFails(rows: readonly OfficeSetupRow[]): boolean {
+  return rows.some(
+    (r) =>
+      (r.id === "hc" || r.id === "gh") &&
+      (r.state === "missing" || r.state === "failed" || r.state === "partial"),
+  );
+}
+
 export function officeSetupRows(
   reads: OfficeSetupReads,
   roomScope: {
@@ -77,6 +91,7 @@ export function officeSetupRows(
     readonly seats: BoardSeatsRead | null;
     readonly plan: BoardPlanV1 | "no_parent" | "unread";
   } | null,
+  overviewRooms?: readonly OverviewOfficeRoomEntry[],
 ): readonly OfficeSetupRow[] {
   const row = (
     id: OfficeSetupRowId,
@@ -179,7 +194,64 @@ export function officeSetupRows(
 
   // 4. seats
   let seatsRow: OfficeSetupRow;
-  if (!roomScope) {
+  if (!roomScope && overviewRooms) {
+    if (overviewRooms.length === 0) {
+      seatsRow = row("seats", "unknown", t("board.office.setup.seats.noRepository"), [
+        SEAT_ARGV_COMMAND,
+        SEAT_LABEL_COMMAND,
+      ]);
+    } else {
+      const lit = overviewRooms.filter((r) => r.card?.lit === true).length;
+      const reasons = overviewRooms.flatMap((r) =>
+        r.view.kind === "failed" ? [r.view.reason] : [],
+      );
+      const unread = overviewRooms.filter((r) => r.card === null).length;
+      if (lit > 0) {
+        seatsRow = row(
+          "seats",
+          "ok",
+          unread === 0
+            ? t("board.office.setup.seats.rooms", { count: lit, total: overviewRooms.length })
+            : t("board.office.setup.seats.roomsPartial", {
+                count: lit,
+                unknown: unread,
+                reason: reasons[0] ?? t("board.office.setup.notRead"),
+              }),
+          [SEAT_ARGV_COMMAND, SEAT_LABEL_COMMAND],
+        );
+      } else {
+        const labelled = overviewRooms.flatMap((r) =>
+          r.view.kind === "ready" && invalidSeat(r.view.seats) !== undefined
+            ? [r.view.seats]
+            : [],
+        );
+        if (labelled[0] !== undefined) {
+          seatsRow = row(
+            "seats",
+            "failed",
+            t("board.office.setup.seats.invalid", {
+              address: invalidSeat(labelled[0])!.address,
+            }),
+            [SEAT_ARGV_COMMAND, SEAT_LABEL_COMMAND],
+          );
+        } else if (reasons[0] !== undefined) {
+          seatsRow = row(
+            "seats",
+            reasons[0] === "parents_hc_failed" ? "failed" : "unknown",
+            t(`board.reason.${reasons[0]}` as OperatorMessageKey),
+            [SEAT_ARGV_COMMAND, SEAT_LABEL_COMMAND],
+          );
+        } else {
+          seatsRow = row(
+            "seats",
+            unread > 0 ? "unknown" : "missing",
+            unread > 0 ? t("board.office.setup.pending") : t("board.office.setup.seats.none"),
+            [SEAT_ARGV_COMMAND, SEAT_LABEL_COMMAND],
+          );
+        }
+      }
+    }
+  } else if (!roomScope) {
     seatsRow = row(
       "seats",
       reads.repositories.length === 0 ? "unknown" : "missing",
@@ -220,7 +292,40 @@ export function officeSetupRows(
   const writeCmd = `gh issue comment ${num} --body-file <plan-file>`;
   const readCmd = `rh board --parent ${num}`;
   let planRow: OfficeSetupRow;
-  if (!roomScope || roomScope.plan === "no_parent") {
+  if (!roomScope && overviewRooms) {
+    if (overviewRooms.length === 0) {
+      planRow = row("plan", "unknown", t("board.office.setup.plan.noRepository"), [readCmd]);
+    } else {
+      const plans = overviewRooms.map(({ view, card }) => {
+        if (card === null) return { reason: view.kind === "failed" ? view.reason : null };
+        const { board, room } = card;
+        if (board.status === "no_parent") return "no_parent" as const;
+        if (board.status === "loading") return { reason: null };
+        if (board.status === "not_read") return { reason: "not_read" };
+        if (board.status === "unavailable") return { reason: board.reason };
+        return room.plan.status === "none" ? { reason: "plan_not_observed" } : ("planned" as const);
+      });
+      const planned = plans.filter((p) => p === "planned").length;
+      const unknown = plans.flatMap((p) => (typeof p === "object" ? [p] : []));
+      if (unknown[0] !== undefined) {
+        planRow = row(
+          "plan",
+          "unknown",
+          t("board.office.setup.plan.unknownCount", {
+            count: planned,
+            unknown: unknown.length,
+            reason: unknown[0].reason ?? t("board.office.setup.notRead"),
+          }),
+          [readCmd],
+        );
+      } else {
+        planRow =
+          planned > 0
+            ? row("plan", "ok", t("board.office.setup.plan.count", { count: planned }), [readCmd])
+            : row("plan", "optional", t("board.office.setup.plan.none"), [writeCmd]);
+      }
+    }
+  } else if (!roomScope || roomScope.plan === "no_parent") {
     planRow = row("plan", "optional", t("board.office.setup.plan.none"), [writeCmd]);
   } else if (roomScope.plan === "unread") {
     planRow = row(

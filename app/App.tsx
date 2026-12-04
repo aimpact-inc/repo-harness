@@ -1,3 +1,4 @@
+import "./contracts/shims/runtime-polyfills";
 import "./theme/fonts";
 import { mount } from "nsh";
 import { Window } from "nsh/desktop";

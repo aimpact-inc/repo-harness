@@ -34,7 +34,56 @@ export type ApiWriteResult<T = unknown> =
       readonly code: string;
       readonly message: string;
       readonly nextAction: string | null;
+      readonly retryAfterSeconds?: number;
     };
+
+export type ConditionalJsonResult =
+  | { readonly status: 304 }
+  | { readonly status: 200; readonly body: unknown; readonly etag: string | null }
+  | { readonly status: "refused"; readonly code: string; readonly httpStatus: number }
+  | { readonly status: "unreachable" };
+
+function extractRetryAfterSeconds(body: unknown): number | undefined {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) return undefined;
+  const raw = (body as Record<string, unknown>).retry_after_seconds;
+  return typeof raw === "number" && Number.isFinite(raw) && raw >= 0 ? raw : undefined;
+}
+
+export async function getConditionalJson(
+  origin: string,
+  path: string,
+  etag: string | null,
+  signalAbort?: AbortSignal,
+): Promise<ConditionalJsonResult> {
+  try {
+    const response = await fetch(`${origin}${path}`, {
+      signal: signalAbort,
+      headers: etag === null ? {} : { "If-None-Match": etag },
+    });
+    if (response.status === 304) return { status: 304 };
+    let body: unknown = null;
+    try {
+      body = (await response.json()) as unknown;
+    } catch {
+      body = null;
+    }
+    if (!response.ok) {
+      const topCode =
+        typeof body === "object" && body !== null && !Array.isArray(body)
+          ? (body as Record<string, unknown>).code
+          : undefined;
+      const err = extractApiError(response.status, body);
+      const code =
+        typeof topCode === "string" && /^[a-z][a-z0-9_]{0,63}$/u.test(topCode)
+          ? topCode
+          : err.code;
+      return { status: "refused", code, httpStatus: response.status };
+    }
+    return { status: 200, body, etag: response.headers.get("etag") };
+  } catch {
+    return { status: "unreachable" };
+  }
+}
 
 function extractApiError(
   status: number,
@@ -111,7 +160,13 @@ export async function postWrite<T = unknown>(
     return { ok: true, status: reply.status, data: parsed as T };
   }
   const err = extractApiError(reply.status, parsed);
-  return { ok: false, status: reply.status, ...err };
+  const retryAfterSeconds = extractRetryAfterSeconds(parsed);
+  return {
+    ok: false,
+    status: reply.status,
+    ...err,
+    ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
+  };
 }
 
 export interface OperatorStore {

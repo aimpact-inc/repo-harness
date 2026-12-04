@@ -68,7 +68,15 @@ import {
   type BoardStage,
   type TaskMessagesResult,
 } from "./board-api";
-import { OfficeSetupChecklist, officeSetupRows } from "./OfficeSetupChecklist";
+import { BoardOfficeOverview, BoardOfficeRoom } from "./BoardOffice";
+import { activeParent, officeLit, officeRoom, type OfficeRepositoryView } from "./office-model";
+import type { BossCommandWriter } from "./office-boss";
+import type {
+  AdvisorMessageWriter,
+  AdvisorTranscriptRead,
+  AdvisorTranscriptReader,
+} from "./OfficeAdvisorDialog";
+import { OfficeSetupChecklist, officeSetupRows, officeToolingFails } from "./OfficeSetupChecklist";
 import { createQuotaController } from "./quota-api";
 import {
   createSeatOverridesController,
@@ -116,6 +124,11 @@ export interface BoardPageProps {
   readonly initialSeats?: BoardSeatsRead;
   readonly initialBoard?: BoardRead;
   readonly initialBotAccess?: BotAccessSnapshotV1;
+  readonly initialOfficeViews?: ReadonlyMap<string, OfficeRepositoryView>;
+  readonly initialAdvisorTranscript?: AdvisorTranscriptRead;
+  readonly writeBoss?: BossCommandWriter;
+  readonly readAdvisor?: AdvisorTranscriptReader;
+  readonly writeAdvisor?: AdvisorMessageWriter;
 }
 
 export function BoardPage(props: BoardPageProps) {
@@ -186,13 +199,44 @@ export function BoardPage(props: BoardPageProps) {
     };
   });
 
+  const curParents = computed<BoardParentsRead | null>(() => {
+    if (props.initialParents) return props.initialParents;
+    const rid = activeRepoId();
+    const cur = parentsRead();
+    return cur && cur.key === rid ? cur.read : null;
+  });
+  const curSeats = computed<BoardSeatsRead | null>(() => {
+    if (props.initialSeats) return props.initialSeats;
+    const rid = activeRepoId();
+    const cur = seatsRead();
+    return cur && cur.key === rid ? cur.read : null;
+  });
+
+  const officeRoomParent = computed<number | null>(() => {
+    const p = place();
+    if (p) return p.parent;
+    const cp = curParents();
+    const cs = curSeats();
+    if (cp?.state === "ok" && cs?.state === "ok") {
+      return activeParent(cp.list, cs.seats);
+    }
+    return null;
+  });
+
+  const activeBoardTarget = computed<{ readonly repository_id: string; readonly parent: number } | null>(() => {
+    const p = place();
+    if (p) return { repository_id: p.repository_id, parent: p.parent };
+    const r = room();
+    const rp = officeRoomParent();
+    return r !== null && rp !== null ? { repository_id: r, parent: rp } : null;
+  });
+
   // Effect for active Board
   effect(() => {
     const o = props.origin;
-    const p = place();
+    const sub = activeBoardTarget();
     const _tick = props.refreshTick;
-    if (isSeatsSubpage() || !o || !p || props.initialBoard) return;
-    const sub = { repository_id: p.repository_id, parent: p.parent };
+    if (isSeatsSubpage() || !o || !sub || props.initialBoard) return;
     const key = `${sub.repository_id}#${sub.parent}`;
     const ctrl = new AbortController();
     const run = () => {
@@ -229,9 +273,9 @@ export function BoardPage(props: BoardPageProps) {
   // Effect for TaskDrawer execution + inbox
   const activeBoard = computed<BoardV1 | null>(() => {
     if (props.initialBoard?.state === "ok") return props.initialBoard.board;
-    const p = place();
+    const sub = activeBoardTarget();
     const b = boardRead();
-    if (!p || !b || b.key !== `${p.repository_id}#${p.parent}`) return null;
+    if (!sub || !b || b.key !== `${sub.repository_id}#${sub.parent}`) return null;
     return b.read.state === "ok" ? b.read.board : null;
   });
   const activeAttention = computed(() =>
@@ -319,18 +363,6 @@ export function BoardPage(props: BoardPageProps) {
     () => (isSeatsSubpage() && props.origin ? `${props.origin}:${props.refreshTick}` : null),
   );
 
-  const curParents = computed<BoardParentsRead | null>(() => {
-    if (props.initialParents) return props.initialParents;
-    const rid = activeRepoId();
-    const cur = parentsRead();
-    return cur && cur.key === rid ? cur.read : null;
-  });
-  const curSeats = computed<BoardSeatsRead | null>(() => {
-    if (props.initialSeats) return props.initialSeats;
-    const rid = activeRepoId();
-    const cur = seatsRead();
-    return cur && cur.key === rid ? cur.read : null;
-  });
   const joinedParents = computed(() => {
     const p = curParents();
     const s = curSeats();
@@ -396,39 +428,139 @@ export function BoardPage(props: BoardPageProps) {
       </If>
 
       <If when={!isSeatsSubpage() && layout() === "office"}>
-        <View class="gap-4">
-          <RhCard testID="board-office-placeholder" class="gap-3">
-            <RhSectionHeader
-              title={t("board.office.layout.office")}
-              subtitle={room() ?? undefined}
-              right={
-                <RhButton
-                  size="sm"
-                  variant="secondary"
-                  label={t("board.office.layout.list")}
-                  onPress={() => handleModeSwitch("list")}
-                />
-              }
-            />
-            <Text class="text-[13px] text-muted-foreground">
-              Interactive 2D Office Canvas & Advisor Dialog land in Batch 3C. Switch to List view or Seats above for live board tasks and seat configuration.
-            </Text>
-          </RhCard>
-
-          <OfficeSetupChecklist
-            rows={officeSetupRows(
-              {
+        <If
+          when={room()}
+          else={
+            <BoardOfficeOverview
+              repositories={repoOptions()}
+              origin={props.origin}
+              refreshTick={props.refreshTick}
+              setup={{
                 repositories: props.repositories,
                 repositoriesError: props.repositoriesError,
                 devActivity: props.devActivity,
                 devActivityError: props.devActivityError,
                 botAccess: botAccess(),
                 botAccessReason: botAccessReason(),
-              },
-              null,
-            )}
-          />
-        </View>
+              }}
+              onOpen={props.onOpen}
+              initialViews={props.initialOfficeViews}
+            />
+          }
+        >
+          {(roomRepoId) => {
+            const roomRepo = () =>
+              props.repositories.find((r) => r.repository_id === roomRepoId());
+            const repoName = () => roomRepo()?.display_name || roomRepoId();
+            const devRepo = () =>
+              props.devActivity?.repositories.find(
+                (r) => r.repository_id === roomRepoId(),
+              );
+            const defaultBranch = () => devRepo()?.default_branch ?? null;
+            const cs = () => curSeats();
+            const emptySeats = {
+              protocol: 1 as const,
+              kind: "repo-harness.board-seats" as const,
+              observed_at: "",
+              repository_id: "1",
+              seats: [],
+            };
+            const seatDoc = () => {
+              const s = cs();
+              return s?.state === "ok" ? s.seats : emptySeats;
+            };
+            const roomModel = computed(() =>
+              officeRoom(
+                seatDoc(),
+                activeBoard() && activeAttention()
+                  ? { board: activeBoard()!, attention: activeAttention()! }
+                  : null,
+              ),
+            );
+            const curInboxReads = () => {
+              const sub = activeBoardTarget();
+              if (!sub) return null;
+              const inboxKey = `${sub.repository_id}:${drawerTaskIds().join(",")}`;
+              const cur = inboxReads();
+              return cur && cur.key === inboxKey ? cur.rows : null;
+            };
+            const reading = () =>
+              officeRoomParent() !== null &&
+              activeBoard() === null &&
+              !(
+                props.initialBoard?.state === "unavailable" ||
+                (boardRead()?.key === `${roomRepoId()}#${officeRoomParent()}` &&
+                  boardRead()?.read.state === "unavailable")
+              );
+            const setupRowsList = computed(() =>
+              officeSetupRows(
+                {
+                  repositories: props.repositories,
+                  repositoriesError: props.repositoriesError,
+                  devActivity: props.devActivity,
+                  devActivityError: props.devActivityError,
+                  botAccess: botAccess(),
+                  botAccessReason: botAccessReason(),
+                },
+                {
+                  repositoryId: roomRepoId(),
+                  parent: officeRoomParent(),
+                  parents: curParents(),
+                  seats: curSeats(),
+                  plan:
+                    officeRoomParent() === null
+                      ? "no_parent"
+                      : activeBoard()
+                        ? activeBoard()!.plan
+                        : "unread",
+                },
+              ),
+            );
+            return (
+              <View class="gap-4">
+                <BoardOfficeRoom
+                  repository={repoName()}
+                  repositoryId={roomRepoId()}
+                  parent={officeRoomParent()}
+                  defaultBranch={defaultBranch()}
+                  room={roomModel()}
+                  reading={reading()}
+                  place={place()}
+                  origin={props.origin}
+                  setupRows={setupRowsList()}
+                  showSetup={!officeLit(roomModel()) || officeToolingFails(setupRowsList())}
+                  onOpen={props.onOpen}
+                  writeBoss={props.writeBoss}
+                  readAdvisor={props.readAdvisor}
+                  writeAdvisor={props.writeAdvisor}
+                  initialAdvisorTranscript={props.initialAdvisorTranscript}
+                />
+
+                <If
+                  when={
+                    place() !== null &&
+                    place()!.issue !== null &&
+                    activeBoard() &&
+                    activeAttention()
+                  }
+                >
+                  <TaskDrawer
+                    board={activeBoard()!}
+                    attention={activeAttention()!}
+                    item={drawerItem()}
+                    issue={place()!.issue}
+                    owner={drawerOwner()}
+                    inboxReads={curInboxReads()}
+                    showInbox={drawerTaskIds().length > 0}
+                    order={[]}
+                    place={place()!}
+                    onOpen={props.onOpen}
+                  />
+                </If>
+              </View>
+            );
+          }}
+        </If>
       </If>
 
       <If when={!isSeatsSubpage() && layout() === "list" && place() === null}>
@@ -593,7 +725,7 @@ export function BoardPage(props: BoardPageProps) {
         </View>
       </If>
 
-      <If when={!isSeatsSubpage() && place() !== null}>
+      <If when={!isSeatsSubpage() && layout() === "list" && place() !== null}>
         <If
           when={activeBoard() && activeAttention()}
           else={
