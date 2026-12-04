@@ -7,7 +7,8 @@ import { spawnSync } from 'child_process';
 import { PassThrough, Writable } from 'stream';
 import { createHash } from 'crypto';
 import { checkMcpLocalConfigFile } from '../../src/cli/mcp/local-config-check';
-import { reconcileManagedArchctx, runGlobalRuntimeSetup, verifyInstalledManagedRuntime } from '../../src/cli/commands/global-runtime';
+import { HERDR_CORE_STEP, reconcileManagedArchctx, runGlobalRuntimeSetup, verifyInstalledManagedRuntime } from '../../src/cli/commands/global-runtime';
+import { HERDR_SKILL_STEP } from '../../src/cli/commands/herdr-skill';
 import { migrateSeatsConfiguration } from '../../src/effects/board/seats-migration';
 import { DEFAULT_SEATS_CONFIG, NATIVE_SEATS_PRESET, decodeSeatsConfig, type SeatsConfigV1 } from '../../src/core/board/seats-settings';
 import { SeatsConfigMigrationRequiredError } from '../../src/core/board/seats-settings-migration';
@@ -721,6 +722,10 @@ function writeFakeCodegraph(temporaryRoot: string, fakeBin: string, logFile: str
       '      printf \'%s\\n\' "# Add to $HOME/.codex/config.toml" "" \'[mcp_servers.codegraph]\' \'command = "codegraph"\' \'args = ["serve", "--mcp"]\'',
       '      exit 0',
       '    fi',
+      '    if [[ "$*" == "install --print-config claude" ]]; then',
+      '      printf \'%s\\n\' \'{"mcpServers": {"codegraph": {"command": "codegraph", "args": ["serve", "--mcp"]}}}\'',
+      '      exit 0',
+      '    fi',
       '    echo "installed" ;;',
       '  *) exit 1 ;;',
       'esac',
@@ -1269,6 +1274,79 @@ describe('install command global runtime bootstrap', () => {
       rmSync(tmp, { recursive: true, force: true });
     }
   }, 15000);
+
+  test('the cloud profile default path readies the CodeGraph CLI and Claude MCP, builds no index, and installs no Herdr', () => {
+    registerArchitecturePlugin();
+    const tmp = mkdtempSync(join(tmpdir(), 'repo-harness-cloud-codegraph-'));
+    const source = join(tmp, 'node_modules', 'repo-harness');
+    const home = join(tmp, 'home');
+    const repo = join(tmp, 'repo');
+    const fakeBin = join(tmp, 'bin');
+    const codegraphLog = join(tmp, 'codegraph.log');
+    const hcLog = join(tmp, 'hc.log');
+    try {
+      for (const dir of [source, home, repo, fakeBin]) mkdirSync(dir, { recursive: true });
+      // A cloud session starts in a cloned repository.
+      spawnSync('git', ['init', '-q'], { cwd: repo });
+      setupFakeSource(source);
+      setupConsoleFixture(home, source);
+      const globalDist = join(home, '.bun', 'install', 'global', 'node_modules', 'repo-harness', 'dist');
+      mkdirSync(globalDist, { recursive: true });
+      copyFileSync(join(ROOT, 'dist', 'hook-entry.js'), join(globalDist, 'hook-entry.js'));
+      writeFakeCodegraph(tmp, fakeBin, codegraphLog);
+      // An hc on PATH that logs each call: the cloud profile must not run or download it.
+      writeExecutable(tmp, join(fakeBin, 'hc'), `#!/bin/bash\nprintf '%s\\n' "$*" >> "${hcLog}"\nexit 1\n`);
+      writeExecutable(tmp, join(fakeBin, 'bun'), `#!/bin/bash\nif [[ "\${1:-}" == "--version" ]]; then echo 1.4.0; fi\nexit 0\n`);
+      const env = {
+        ...sanitizedChildEnv(home),
+        HOME: home,
+        BUN_INSTALL: join(home, '.bun'),
+        PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
+        REPO_HARNESS_CODEGRAPH_ALLOW_REPO_LOCAL: '0',
+      };
+
+      const result = runGlobalRuntimeSetup({
+        sourceRoot: source,
+        cwd: repo,
+        target: 'claude',
+        plugins: ['architecture', 'product'],
+        profile: 'cloud',
+        externalSkills: false,
+        codegraph: true,
+        env,
+      });
+
+      expect(result.exitCode, result.stdout).toBe(0);
+      const step = (name: string) => result.steps.find((entry) => entry.step === name);
+      expect(step('ensure CodeGraph CLI')?.status).toBe('ok');
+      expect(step('configure CodeGraph MCP')?.status).toBe('ok');
+      const claudeConfig = JSON.parse(readFileSync(join(home, '.claude.json'), 'utf-8'));
+      expect(claudeConfig.mcpServers.codegraph.command).toBe('codegraph');
+      // The setup builds no index; the cloud profile builds it when a task needs it.
+      const codegraphCalls = readFileSync(codegraphLog, 'utf-8').trim().split('\n');
+      expect(codegraphCalls).toContain('codegraph install --print-config claude');
+      expect(codegraphCalls.filter((call) => /^codegraph (init|index|sync)\b/.test(call))).toEqual([]);
+      expect(existsSync(join(repo, '.codegraph'))).toBe(false);
+      for (const name of [HERDR_CORE_STEP, HERDR_SKILL_STEP]) {
+        expect(step(name)).toMatchObject({ status: 'skipped', detail: expect.stringContaining('remote-only') });
+      }
+      expect(existsSync(join(home, '.claude', 'skills', 'herdr'))).toBe(false);
+
+      // Doctor reads the recorded cloud profile and reports the missing index only as a warning.
+      const statePath = installStateFixturePath(env);
+      mkdirSync(dirname(statePath), { recursive: true });
+      writeFileSync(statePath, JSON.stringify({ protocol: 5, ...versions(['architecture', 'product']), selection: ['architecture', 'product'], profile: 'cloud',
+        transaction_id: 'cloud-codegraph', applied_at: '2026-12-04T00:00:00.000Z', previous: null }));
+      const doctor = spawnSync('bun', [join(ROOT, 'src/cli/index.ts'), 'doctor', '--json'], { cwd: repo, encoding: 'utf-8', env: { ...env, PATH: `${dirname(process.execPath)}:${env.PATH}` } });
+      const checks: { id: string; status: string; detail: string }[] = JSON.parse(doctor.stdout).checks;
+      expect(checks.find((entry) => entry.id === 'codegraph-index')).toMatchObject({ status: 'warn', detail: expect.stringContaining('index=not-initialized') });
+      expect(checks.filter((entry) => entry.id.startsWith('codegraph') && entry.status === 'fail')).toEqual([]);
+      const hcCalls = existsSync(hcLog) ? readFileSync(hcLog, 'utf-8').trim().split('\n') : [];
+      expect(hcCalls.filter((call) => call !== '--version')).toEqual([]);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 30000);
 
   test('explicit Obsidian bundle installs, verifies, and reprojects both pinned Skills without an executable dependency', () => {
     const tmp = mkdtempSync(join(tmpdir(), 'repo-harness-obsidian-skills-'));
