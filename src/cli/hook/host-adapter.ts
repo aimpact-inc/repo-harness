@@ -162,6 +162,19 @@ function canonicalDirectory(value: unknown, label: string): string {
   return dir;
 }
 
+/**
+ * A workspace folder that no longer exists (a reclaimed worktree, a broken link) holds no files, so it is skipped.
+ * Every other unresolvable entry still fails closed.
+ */
+function existingWorkspace(entry: unknown): string | null {
+  try {
+    return canonicalDirectory(entry, 'workspacePaths entry');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
 function findAntigravityRepository(dir: string): { readonly status: 'opted-in' | 'non-opt-in'; readonly repoRoot: string } | { readonly status: 'not-in-git-repo'; readonly repoRoot: null } {
   for (let current = dir; ; current = dirname(current)) {
     const git = lstatSync(join(current, '.git'), { throwIfNoEntry: false });
@@ -184,8 +197,8 @@ export function resolveAntigravityRepository(payload: HookPayload): AntigravityR
   if (rawWorkspaces !== undefined) {
     if (!Array.isArray(rawWorkspaces)) throw new HookPayloadError('workspacePaths must be an array');
     for (const entry of rawWorkspaces) {
-      const dir = canonicalDirectory(entry, 'workspacePaths entry');
-      if (!seen.has(dir)) {
+      const dir = existingWorkspace(entry);
+      if (dir !== null && !seen.has(dir)) {
         seen.add(dir);
         candidates.push(dir);
       }

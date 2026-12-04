@@ -552,8 +552,21 @@ process.exit(runHookCli(process.argv.slice(2)));
     );
     rmSync(join(otherRepo, '.ai/harness'));
 
+    // A deleted workspace folder holds no files: it is skipped, and the guards still run for the opted-in checkout.
+    const deleted = join(f.root, 'missing-workspace');
+    const brokenLink = join(f.root, 'broken-workspace-link');
+    symlinkSync(join(f.root, 'gone'), brokenLink);
+    for (const missing of [deleted, brokenLink]) {
+      const skipped = f.run('PreToolUse', 'bash', { cwd: f.repo, workspacePaths: [f.repo, missing], toolCall: okTool });
+      expect([skipped.status, skipped.stdout, skipped.stderr]).toEqual([0, '', '']);
+      expectAntigravityDeny(
+        f.run('PreToolUse', 'bash', { cwd: agentDir, workspacePaths: [agentDir, missing, f.repo], toolCall: { name: 'run_command', args: { CommandLine: 'cat .env' } } }),
+        GUARD_DENIAL,
+      );
+    }
+
     // Malformed or unresolvable workspacePaths entries fail closed.
-    for (const workspacePaths of ['not-an-array', null, ['relative/path'], [f.repo, join(f.root, 'missing-workspace')], [f.repo, join(f.repo, '.git/HEAD')]]) {
+    for (const workspacePaths of ['not-an-array', null, ['relative/path'], [f.repo, join(f.repo, '.git/HEAD')], [f.repo, join(f.repo, '.git/HEAD/below')]]) {
       expectAntigravityDeny(
         f.run('PreToolUse', 'bash', { cwd: f.repo, workspacePaths, toolCall: okTool }),
         'rh hook failed: bash; the call is refused',
