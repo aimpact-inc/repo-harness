@@ -9,7 +9,7 @@ import { isWaitingShellForeground, PI_SEAT_STARTUP_TIMEOUT_MS } from '../../src/
 import { waitForPiSeatStartup } from '../../src/effects/board/pi-seat-startup';
 import { HERDR_CORE_TIMEOUT_MS, HerdrCoreError, RH_LABEL, type HcTerminal } from '../../src/effects/terminal/herdr-core';
 import { seatTabLaunch } from '../../src/cli/commands/seats-launch';
-import { SeatProviderUnavailableError, seatResetLaunch } from '../../src/cli/commands/seats';
+import { SeatProviderUnavailableError, seatLaunch, seatResetLaunch } from '../../src/cli/commands/seats';
 import { commitAll, initGitRepo } from '../helpers/repo-fixture';
 import {
   AGY_QUOTA_DISABLED_REASON,
@@ -25,11 +25,11 @@ import {
   type QuotaReport,
 } from '../../src/core/board/quota';
 import { applySeatOverrides, type SeatOverridesV1 } from '../../src/core/board/seat-overrides';
-import { effectiveSeatConfig, formatSeatModes, formatSeatRoutes, seatAccount, seatAccountQuotas, seatState, selectSeatRoute } from '../../src/core/board/seat-routing';
+import { effectiveSeatConfig, formatSeatModes, formatSeatRoutes, seatAccount, seatAccountQuotas, seatState, selectSeatRoute, type SeatAccountQuotas } from '../../src/core/board/seat-routing';
 import { modelFamily } from '../../src/core/review/model-family';
 import { AGY_HYDROGEN_VARIANTS, LOGICAL_MODEL_IDS, MODEL_CATALOG, catalogEntry, catalogModelIds, isCatalogModelPermittedOnSeat, resolveCatalogRoute } from '../../src/core/board/model-catalog';
 import { SHIPPED_MODEL_IDS } from '../../src/core/board/recommended-models';
-import { decodeSeatPool, seatRuntimeBlock } from '../../src/core/board/seat-pool';
+import { decodeSeatPool, seatRuntimeBlock, type SeatPoolProbe } from '../../src/core/board/seat-pool';
 import { DEFAULT_SEATS_CONFIG, NATIVE_SEATS_PRESET, type CodexCreditMode, type SeatConfigV1 } from '../../src/core/board/seats-settings';
 import { agyCatalogScript, type AgyCatalogFixture } from '../helpers/agy-cli-fixture';
 
@@ -1056,6 +1056,78 @@ describe('rh seats launch availability', () => {
     const result = launchSeat('worker-light', env);
     expect(result.status, result.stderr).toBe(0);
     expect(JSON.parse(readFileSync(tab, 'utf8')).argv).toContain('magpie');
+    expect(existsSync(f.env.SEAT_POOL_LOG)).toBe(false);
+  });
+
+  test.skipIf(process.platform === 'win32')('rh seats launch probes pool and reads quota on its own while seatLaunch with preflight reuses supplied probes and quota (#3896)', async () => {
+    const f = poolFixture();
+    const codexScript = `#!${process.execPath}
+const { appendFileSync } = require('node:fs');
+const record = (call) => appendFileSync(process.env.SEAT_POOL_LOG, JSON.stringify({ id: 'codex', call }) + '\\n');
+const args = process.argv.slice(2).join(' ');
+record(args);
+if (args === '--version') { console.log('codex-cli 99.0.0'); process.exit(0); }
+if (args === 'app-server --help') { console.log('Usage: codex app-server'); process.exit(0); }
+if (args === 'login status') { console.error('Logged in using ChatGPT'); process.exit(0); }
+if (args !== 'app-server --listen stdio://' && args !== 'app-server') process.exit(9);
+const out = (payload) => process.stdout.write(JSON.stringify(payload) + '\\n');
+require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  const message = JSON.parse(line);
+  record(message.method);
+  switch (message.method) {
+    case 'initialize': out({ id: message.id, result: {} }); break;
+    case 'initialized': break;
+    case 'model/list': out({ id: message.id, result: { data: [{ model: 'gpt-6.2-sol' }], nextCursor: null } }); break;
+    case 'config/read': out({ id: message.id, result: { config: { model: 'gpt-6.2-sol' } } }); break;
+    case 'account/rateLimits/read':
+      out({ id: message.id, result: { rateLimits: {
+        primary: { usedPercent: 20, windowDurationMins: 300, resetsAt: Math.floor(Date.now() / 1000) + 2 * 3600 },
+        secondary: { usedPercent: 20, windowDurationMins: 10080, resetsAt: Math.floor(Date.now() / 1000) + 84 * 3600 },
+        credits: { hasCredits: false, unlimited: false, balance: null },
+        planType: 'pro',
+        rateLimitReachedType: null,
+      } } });
+      break;
+    default: process.exit(9);
+  }
+});
+`;
+    writeFileSync(join(f.env.PATH, 'codex'), codexScript, { mode: 0o755 });
+    const seats = { ...DEFAULT_SEATS_CONFIG, worker: { ...NATIVE_SEATS_PRESET.worker, runtime: 'codex' as const, model: 'gpt-6.2-sol' } };
+    writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({ seats }));
+    const tab = join(f.home, 'tab.json');
+    fixtureHerdr(f.env, tab);
+
+    // Standalone `rh seats launch worker` still runs both the pool probe and the quota read.
+    const standalone = launchSeat('worker', f.env);
+    expect(standalone.status, standalone.stderr).toBe(0);
+    const standaloneCalls = readFileSync(f.env.SEAT_POOL_LOG, 'utf8').trim().split('\n').map(line => JSON.parse(line) as { id: string; call: string });
+    expect(standaloneCalls.filter(entry => entry.call === 'model/list')).toHaveLength(1);
+    expect(standaloneCalls.filter(entry => entry.call === 'account/rateLimits/read')).toHaveLength(1);
+
+    // Reusing supplied preflight skips both pool probing and quota reads while still enforcing probe and quota blocks.
+    rmSync(f.env.SEAT_POOL_LOG, { force: true });
+    const availableProbe: SeatPoolProbe = { id: 'codex', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: 'gpt-6.2-sol', disabled: false }] };
+    const signedOutProbe: SeatPoolProbe = { id: 'codex', installation: 'available', sign_in: 'logged_out', models: 'not_checked', listed: [] };
+    const normalQuota: SeatAccountQuotas = {
+      claude: { state: 'normal', remaining: 80, mode: 'normal' },
+      chatgpt: { state: 'normal', remaining: 80, mode: 'normal', credits: 'off' },
+      agy_gemini: { state: 'unknown', remaining: null },
+      agy_other: { state: 'unknown', remaining: null },
+      antigravity_acp: { state: 'unknown', remaining: null },
+      gemini_app: { state: 'unknown', remaining: null },
+    };
+    const exhaustedQuota: SeatAccountQuotas = {
+      ...normalQuota,
+      chatgpt: { state: 'exhausted', remaining: 0, mode: 'normal', credits: 'off' },
+    };
+
+    const reused = await seatLaunch('worker', {}, f.env, ROOT, undefined, { probes: [availableProbe], quota: normalQuota });
+    expect(reused.runtime).toBe('codex');
+    await expect(seatLaunch('worker', {}, f.env, ROOT, undefined, { probes: [signedOutProbe], quota: normalQuota }))
+      .rejects.toThrow(SeatProviderUnavailableError);
+    await expect(seatLaunch('worker', {}, f.env, ROOT, undefined, { probes: [availableProbe], quota: exhaustedQuota }))
+      .rejects.toThrow(/chatgpt account is exhausted/);
     expect(existsSync(f.env.SEAT_POOL_LOG)).toBe(false);
   });
 });
