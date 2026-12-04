@@ -309,6 +309,10 @@ function stringArraysEqual(left: readonly string[] | null, right: readonly strin
   return left.length === right.length && left.every((value, index) => value === right[index]);
 }
 
+function isStringArrayPrefix(prefix: readonly string[], full: readonly string[]): boolean {
+  return prefix.length <= full.length && prefix.every((value, index) => full[index] === value);
+}
+
 function splitNonEmptyLines(text: string): string[] {
   return text.split(/\r?\n/).map(line => line.trim()).filter(line => line.length > 0);
 }
@@ -336,6 +340,20 @@ function tryReadEffectiveSingleConfig(repoDir: string, key: string): string | nu
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   return res.status === 0 ? res.stdout.replace(/\r?\n$/, '') : null;
+}
+
+function tryReadEffectiveBooleanConfig(repoDir: string, key: string): string | null {
+  const res = gitSpawnSync(['-C', repoDir, 'config', '--includes', '--type=bool', '--get', key], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (res.error) {
+    const code = (res.error as NodeJS.ErrnoException).code;
+    throw new Error(`projection writer git config --type=bool --get ${key} failed (${code ?? 'spawn error'})`);
+  }
+  if (res.status === 0) return res.stdout.replace(/\r?\n$/, '');
+  if (res.status === 1) return null;
+  throw new Error(`projection writer git config --type=bool --get ${key} failed (exit ${res.status ?? 'signal'})`);
 }
 
 function tryReadLocalSingleConfig(repoDir: string, key: string): string | null {
@@ -377,7 +395,10 @@ interface CredentialConfigEntry {
 
 function parseNullConfigEntry(record: string): CredentialConfigEntry | null {
   const nl = record.indexOf('\n');
-  if (nl <= 0) return null;
+  if (nl === -1) {
+    return record.toLowerCase().endsWith('.usehttppath') ? { key: record, value: 'true' } : null;
+  }
+  if (nl === 0) return null;
   return { key: record.slice(0, nl), value: record.slice(nl + 1) };
 }
 
@@ -605,8 +626,12 @@ function syncCredentialConfigs(
     const nonLocalValues = writerNonLocal.get(key) ?? [];
     const desiredLocal = stringArraysEqual(sourceValues, nonLocalValues)
       ? []
-      : key.toLowerCase().endsWith('.helper') && nonLocalValues.length > 0 && sourceValues[0] !== ''
-        ? ['', ...sourceValues]
+      : key.toLowerCase().endsWith('.helper')
+        ? isStringArrayPrefix(nonLocalValues, sourceValues)
+          ? sourceValues.slice(nonLocalValues.length)
+          : nonLocalValues.length > 0 && sourceValues[0] !== ''
+            ? ['', ...sourceValues]
+            : sourceValues
         : sourceValues;
     const currentLocal = writerLocalCreds.get(key) ?? [];
     syncMultiValuedLocalConfig(writerRepoDir, key, currentLocal, desiredLocal, 'credential');
@@ -644,7 +669,9 @@ function syncWriterGitConfig(sourceRepoDir: string, commonDir: string, writerRep
   }
 
   for (const key of SYNCED_LOCAL_GIT_CONFIG_KEYS) {
-    const sourceValue = tryReadEffectiveSingleConfig(sourceRepoDir, key);
+    const sourceValue = key === 'commit.gpgsign'
+      ? tryReadEffectiveBooleanConfig(sourceRepoDir, key)
+      : tryReadEffectiveSingleConfig(sourceRepoDir, key);
     const writerValue = tryReadLocalSingleConfig(writerRepoDir, key);
     if (sourceValue === writerValue) continue;
     if (sourceValue === null) {

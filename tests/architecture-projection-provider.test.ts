@@ -4382,6 +4382,8 @@ process.exit(2);
       [
         '[user]',
         '\temail = included@example.com',
+        '[commit]',
+        '\tgpgsign',
         '[gpg]',
         '\tformat = ssh',
         '[user]',
@@ -4393,7 +4395,7 @@ process.exit(2);
         '[credential "https://creds.example.invalid"]',
         '\thelper = !/tmp/included-host-helper',
         '\tusername = included-user',
-        '\tuseHttpPath = true',
+        '\tuseHttpPath',
         '[credential "https://unrelated.example.invalid"]',
         '\thelper = !/tmp/unrelated-helper',
         '',
@@ -4438,9 +4440,13 @@ process.exit(2);
         `  userEmail: gitEffectiveAll('user.email'),`,
         `  gpgFormat: gitEffectiveAll('gpg.format'),`,
         `  signingKey: gitEffectiveAll('user.signingkey'),`,
+        `  commitGpgsign: execFileSync('git', ['-C', writerDir, 'config', '--bool', '--get', 'commit.gpgsign'], { encoding: 'utf8' }).trim(),`,
+        `  commitGpgsignLocal: gitLocalAll('commit.gpgsign'),`,
         `  sshCommand: gitEffectiveAll('core.sshCommand'),`,
         `  credHelperLocal: gitLocalAll('credential.helper'),`,
+        `  credHelperEffective: gitEffectiveAll('credential.helper'),`,
         `  credHostHelperLocal: gitLocalAll('credential.https://creds.example.invalid.helper'),`,
+        `  credHostHelperEffective: gitEffectiveAll('credential.https://creds.example.invalid.helper'),`,
         `  credOrgHelperEffective: gitEffectiveAll('credential.https://creds.example.invalid/org.helper'),`,
         `  credUsernameEffective: gitEffectiveAll('credential.https://creds.example.invalid.username'),`,
         `  credUseHttpPathEffective: gitEffectiveAll('credential.https://creds.example.invalid.usehttppath'),`,
@@ -4458,9 +4464,13 @@ process.exit(2);
         userEmail: string[];
         gpgFormat: string[];
         signingKey: string[];
+        commitGpgsign: string;
+        commitGpgsignLocal: string[];
         sshCommand: string[];
         credHelperLocal: string[];
+        credHelperEffective: string[];
         credHostHelperLocal: string[];
+        credHostHelperEffective: string[];
         credOrgHelperEffective: string[];
         credUsernameEffective: string[];
         credUseHttpPathEffective: string[];
@@ -4473,9 +4483,13 @@ process.exit(2);
     expect(httpResult.userEmail).toEqual(['included@example.com']);
     expect(httpResult.gpgFormat).toEqual(['ssh']);
     expect(httpResult.signingKey).toEqual(['ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockKeyForWriterTest writer@example.com']);
+    expect(httpResult.commitGpgsign).toBe('true');
+    expect(httpResult.commitGpgsignLocal).toEqual(['true']);
     expect(httpResult.sshCommand).toEqual(['ssh -i /tmp/included-ssh-key']);
-    expect(httpResult.credHelperLocal).toEqual(['', 'store --file /tmp/global-fallback', '', '!/tmp/repo-inc-helper']);
-    expect(httpResult.credHostHelperLocal).toEqual(['', '/tmp/global-host-helper', '!/tmp/included-host-helper']);
+    expect(httpResult.credHelperLocal).toEqual(['', '!/tmp/repo-inc-helper']);
+    expect(httpResult.credHelperEffective).toEqual(['store --file /tmp/global-fallback', '', '!/tmp/repo-inc-helper']);
+    expect(httpResult.credHostHelperLocal).toEqual(['!/tmp/included-host-helper']);
+    expect(httpResult.credHostHelperEffective).toEqual(['/tmp/global-host-helper', '!/tmp/included-host-helper']);
     expect(httpResult.credOrgHelperEffective).toEqual(['!/tmp/included-org-helper']);
     expect(httpResult.credUsernameEffective).toEqual(['included-user']);
     expect(httpResult.credUseHttpPathEffective).toEqual(['true']);
@@ -4487,6 +4501,59 @@ process.exit(2);
     expect(sshResult.credOrgHelperEffective).toEqual([]);
     expect(sshResult.credUsernameEffective).toEqual([]);
     expect(sshResult.credUseHttpPathEffective).toEqual([]);
+
+    // P1-credential-helper-reset: appending a URL-scoped helper never resets a generic global helper.
+    const fillRoot = join(root, 'credential-fill-fallback');
+    const fillGlobalCfg = join(fillRoot, 'global.gitconfig');
+    const fillRepo = join(fillRoot, 'repo');
+    const fillState = join(fillRoot, 'state');
+    const fillGenericJs = join(fillRoot, 'generic-helper.js');
+    const fillNoopJs = join(fillRoot, 'noop-helper.js');
+    mkdirSync(fillRepo, { recursive: true });
+    mkdirSync(fillState, { recursive: true });
+    writeFileSync(fillGenericJs, 'if (process.argv[2] === "get") process.stdout.write("username=global-u\\npassword=global-p\\n");\n');
+    writeFileSync(fillNoopJs, '');
+    const execQuoted = `"${toGitConfigPath(process.execPath)}"`;
+    const genericCmd = `!${execQuoted} "${toGitConfigPath(fillGenericJs)}"`;
+    const noopCmd = `!${execQuoted} "${toGitConfigPath(fillNoopJs)}"`;
+    writeFileSync(
+      fillGlobalCfg,
+      [
+        '[credential]',
+        `\thelper = ${genericCmd}`,
+        '[credential "https://fill.example.invalid"]',
+        `\thelper = ${noopCmd}`,
+        '',
+      ].join('\n'),
+    );
+    const fillEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      HOME: fillRoot,
+      GIT_CONFIG_GLOBAL: fillGlobalCfg,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_TERMINAL_PROMPT: '0',
+    };
+    git(fillRepo, ['init', '-q', '-b', 'main'], fillEnv);
+    git(fillRepo, ['remote', 'add', 'origin', 'https://fill.example.invalid/org/repo.git'], fillEnv);
+    git(fillRepo, ['config', '--local', 'credential.https://fill.example.invalid.helper', noopCmd], fillEnv);
+    const fillScript = [
+      `import { ensureIsolatedWriterRepository } from ${JSON.stringify(writerModuleUrl)};`,
+      `console.log(ensureIsolatedWriterRepository(process.argv[1], process.argv[2]));`,
+    ].join('\n');
+    const fillWriterRes = spawnSync(process.execPath, ['-e', fillScript, fillState, fillRepo], {
+      encoding: 'utf8',
+      env: fillEnv,
+    });
+    expect(fillWriterRes.status, fillWriterRes.stderr).toBe(0);
+    const fillWriterDir = fillWriterRes.stdout.trim();
+    const fillCredRes = spawnSync('git', ['-C', fillWriterDir, 'credential', 'fill'], {
+      input: 'protocol=https\nhost=fill.example.invalid\n\n',
+      encoding: 'utf8',
+      env: fillEnv,
+    });
+    expect(fillCredRes.status, fillCredRes.stderr).toBe(0);
+    expect(fillCredRes.stdout).toContain('username=global-u');
+    expect(fillCredRes.stdout).toContain('password=global-p');
 
     // 3) P2-first-linked-relative-remote: resolving from linked worktree FIRST resolves relative to primary checkout.
     const sepRoot = join(root, 'separate-git-dir-case');
