@@ -1,11 +1,9 @@
 /** Stop publishes the evidence checkpoint and reports notices; it never grants publication permission. */
 import { HOST_ADAPTERS } from './host-adapter';
 import { readAntigravityTranscriptBytes } from '../../effects/board/antigravity-transcript';
-import { collectArchitectureNotice } from './hook-protocol';
 import { collectProtectedPathNotice } from './protected-path-notice';
 import { publishCheckpointFromLedger } from '../../effects/evidence/checkpoint-store';
 import type { StateInputCollector } from '../../effects/loop/state-input-collector';
-import { resolveCapabilityOwnership } from '../../effects/state/resolve-effective-state';
 import { payloadString, payloadValue, type HookIdentity, type HookPayload } from './hook-input';
 import { SEAT_RESET_TRANSCRIPT_BYTES, seatResetIdentity, seatResetReason } from '../../core/board/seat-reset';
 import { readTranscriptBytes, seatResetRequestState, writeSeatResetRequest } from '../../effects/board/seat-reset';
@@ -29,13 +27,11 @@ export interface StopHandlerResult {
   readonly stdout: string;
   readonly stderr: string;
   readonly systemMessage?: string;
-  /** The hook event log reason; the runtime records it in `hook-events.jsonl`. */
-  readonly reason?: string;
 }
 
 /**
  * Stop publishes the evidence checkpoint, then reports changes under _ops/ and
- * _ref/ that no edit guard decision covered. A failed publish must not block
+ * _ref/. A failed publish must not block
  * the turn: the next Stop publishes again from the same ledger.
  */
 export function runStopHandler(opts: StopHandlerInput): StopHandlerResult {
@@ -103,10 +99,9 @@ function seatReset(payload: HookPayload, env: NodeJS.ProcessEnv, now: Date, rela
   }
 }
 
-/** The architecture and protected path notices fail independently. A quiet architecture failure is logged, not shown. */
+/** The protected path notice and the seat reset notices. The architecture notice runs once at SessionStart. */
 function claudeNotices(repoRoot: string, env: NodeJS.ProcessEnv, extra: readonly StopNotice[]): StopHandlerResult {
-  const architecture = collectArchitectureNotice(repoRoot, options => resolveCapabilityOwnership(repoRoot, undefined, options), { env });
-  const notices: StopNotice[] = [architecture, collectProtectedPathNotice(repoRoot, env), ...extra];
+  const notices: StopNotice[] = [collectProtectedPathNotice(repoRoot, env), ...extra];
   const joined = (field: 'content' | 'systemMessage') => notices.map(notice => notice[field]).filter(Boolean).join('\n');
   const systemMessage = joined('systemMessage');
   return {
@@ -114,7 +109,6 @@ function claudeNotices(repoRoot: string, env: NodeJS.ProcessEnv, extra: readonly
     stdout: joined('content'),
     stderr: notices.map(notice => notice.diagnostics ?? '').join(''),
     ...(systemMessage ? { systemMessage } : {}),
-    ...(architecture.logReason ? { reason: architecture.logReason } : {}),
   };
 }
 

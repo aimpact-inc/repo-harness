@@ -13,7 +13,6 @@ interface HostCapabilities {
   readonly handoff: 'clear' | 'relaunch' | false;
   readonly sessionRecord: boolean;
   readonly ask: boolean;
-  readonly inbox: boolean;
 }
 
 export interface HostAdapter {
@@ -22,7 +21,7 @@ export interface HostAdapter {
   readonly capabilities: HostCapabilities;
 }
 
-const LEGACY_CAPABILITIES: HostCapabilities = { handoff: false, sessionRecord: false, ask: false, inbox: false };
+const LEGACY_CAPABILITIES: HostCapabilities = { handoff: false, sessionRecord: false, ask: false };
 
 function legacyAdapter(host: keyof typeof HOST_RENDERERS, capabilities: Partial<HostCapabilities>): HostAdapter {
   return {
@@ -190,10 +189,15 @@ function findAntigravityRepository(dir: string): { readonly status: 'opted-in' |
 
 /** Resolve the opted-in repository across `cwd` and `workspacePaths`, keeping the canonical command `cwd`. */
 export function resolveAntigravityRepository(payload: HookPayload): AntigravityRepository {
-  const cwd = canonicalDirectory(payloadValue(payload, 'cwd'), 'cwd');
+  const rawCwd = payloadValue(payload, 'cwd');
+  const rawWorkspaces = payloadValue(payload, 'workspace_paths');
+  // agy sends an empty cwd when the conversation has no workspace. With no workspace entries either, no repository can apply.
+  if (rawCwd === '' && (rawWorkspaces === undefined || (Array.isArray(rawWorkspaces) && rawWorkspaces.length === 0))) {
+    return { status: 'not-in-git-repo', repoRoot: null };
+  }
+  const cwd = canonicalDirectory(rawCwd, 'cwd');
   const candidates = [cwd];
   const seen = new Set<string>(candidates);
-  const rawWorkspaces = payloadValue(payload, 'workspace_paths');
   if (rawWorkspaces !== undefined) {
     if (!Array.isArray(rawWorkspaces)) throw new HookPayloadError('workspacePaths must be an array');
     for (const entry of rawWorkspaces) {
@@ -231,7 +235,8 @@ function renderAntigravity(outcome: HookOutcome): ReturnType<HostAdapter['render
     if (outcome.reason === 'blocked' || outcome.permission?.decision === 'deny' || outcome.permission?.decision === 'ask') {
       return emit({ decision: 'deny', reason: outcome.routeId === 'question' ? ORCHESTRATOR_QUESTION_DENIAL : ANTIGRAVITY_GUARD_DENIAL });
     }
-    if (outcome.exitCode !== 0) return emit({ decision: 'deny', reason: `rh hook failed: ${outcome.routeId}; the call is refused` });
+    // The reason is a fixed code, so the agent and the person see why without payload text.
+    if (outcome.exitCode !== 0) return emit({ decision: 'deny', reason: `rh hook failed: ${outcome.routeId} (${outcome.reason}); the call is refused` });
   }
   if (outcome.event === 'Stop' && outcome.reason === 'blocked') {
     return emit({ decision: 'continue', reason: outcome.diagnostics.trimEnd() });
@@ -246,12 +251,12 @@ function renderAntigravity(outcome: HookOutcome): ReturnType<HostAdapter['render
 
 export const HOST_ADAPTERS: Readonly<Record<RouteHost, HostAdapter>> = Object.freeze({
   claude: legacyAdapter('claude', { handoff: 'clear', sessionRecord: true, ask: true }),
-  codex: legacyAdapter('codex', { inbox: true }),
-  pi: legacyAdapter('pi', { handoff: 'clear', sessionRecord: true, inbox: true }),
+  codex: legacyAdapter('codex', {}),
+  pi: legacyAdapter('pi', { handoff: 'clear', sessionRecord: true }),
   antigravity: {
     decode: decodeAntigravity,
     render: renderAntigravity,
-    capabilities: { handoff: 'relaunch', sessionRecord: true, ask: false, inbox: true },
+    capabilities: { handoff: 'relaunch', sessionRecord: true, ask: false },
   },
 });
 

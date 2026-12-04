@@ -553,8 +553,7 @@ edges, so run the repo verification commands instead.
 ### Bash Output and RTK
 
 No PostToolUse route is installed. Verification evidence comes from explicit
-check commands. Architecture notices use SessionStart, Claude Stop and Codex
-UserPromptSubmit.
+check commands. The architecture notice runs once, at SessionStart.
 RTK can be useful as a user-level compression tool for noisy successful shell
 commands, but it is optional. Hooks do not suggest `rtk`, rewrite Bash
 commands or require RTK. Keep failed command output raw so test, build, and
@@ -1337,16 +1336,12 @@ Hook advisories for the Agent go out as `hookSpecificOutput.additionalContext`
 on Claude and Codex. Neither host gives plain stdout of `PreToolUse`,
 `PostToolUse` or `Stop` to the model. stderr of a successful hook is an operator
 diagnostic only. The debt notice reaches every session with changed owned paths,
-including workers. Delivery is gated by host, not role:
+including workers, once at SessionStart, inside the existing 1,500-token context
+budget. `PreToolUse` edit keeps the owner line and makes no debt call. Stop and
+`UserPromptSubmit` run no notice: on agy the per-turn notice took a median 749 ms
+and on Claude Stop about 1 s, measured on 2026-12-04.
 
-- `PreToolUse` edit keeps the owner line and makes no debt call.
-- `SessionStart` on Claude and Codex uses the existing 1,500-token context budget.
-- `Stop` on Claude skips `stop_hook_active`. Codex Stop emits no stdout.
-- `UserPromptSubmit.inbox` on Codex uses the existing adapter tuple. Claude's
-  tuple emits nothing. The [official Codex hooks page](https://developers.openai.com/codex/hooks#userpromptsubmit)
-  documents `hookSpecificOutput.additionalContext` for this event.
-
-All delivery points share the id marker. Claude also gets a one-sentence
+The id marker dedupes the notice across sessions. Claude also gets a one-sentence
 `systemMessage` from the same notice. Codex gets no human line.
 
 Manual projection apply remains available for explicitly authorized adoption

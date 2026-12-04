@@ -291,7 +291,7 @@ describe.skipIf(process.platform === 'win32')('Antigravity hook protocol', () =>
     const broken = join(f.root, 'broken-cwd');
     symlinkSync(join(f.root, 'missing'), broken);
     for (const cwd of [broken, join(f.root, 'missing'), join(f.repo, '.git/HEAD')]) {
-      expectAntigravityDeny(f.run('PreToolUse', 'bash', { cwd, toolCall }), 'rh hook failed: bash; the call is refused');
+      expectAntigravityDeny(f.run('PreToolUse', 'bash', { cwd, toolCall }), 'rh hook failed: bash (repo-lookup-failed); the call is refused');
     }
     const noGit = f.run('PreToolUse', 'bash', { cwd: f.config, toolCall }, [`HOOK_REPO_ROOT=${f.repo}`]);
     expect([noGit.status, noGit.stdout, noGit.stderr]).toEqual([0, '', '']);
@@ -300,7 +300,7 @@ describe.skipIf(process.platform === 'win32')('Antigravity hook protocol', () =>
     expect([noMarker.status, noMarker.stdout, noMarker.stderr]).toEqual([0, '', '']);
     rmSync(join(f.repo, '.ai/harness'), { recursive: true });
     writeFileSync(join(f.repo, '.ai/harness'), 'not a directory');
-    expectAntigravityDeny(f.run('PreToolUse', 'bash', { cwd: link, toolCall }), 'rh hook failed: bash; the call is refused');
+    expectAntigravityDeny(f.run('PreToolUse', 'bash', { cwd: link, toolCall }), 'rh hook failed: bash (repo-lookup-failed); the call is refused');
   }));
 
   test('blocks malformed guard arguments and relative edit paths before dispatch', () => withAntigravityFixture(f => {
@@ -313,7 +313,7 @@ describe.skipIf(process.platform === 'win32')('Antigravity hook protocol', () =>
       expectAntigravityDeny(f.run('PreToolUse', route, { cwd: f.cwd, toolCall: { name, args } }), `rh hook: malformed ${name} input`);
     }
     const mismatched = { cwd: f.cwd, toolCall: { name: 'run_command', args: { CommandLine: 'echo okay' } } };
-    expectAntigravityDeny(f.run('PreToolUse', 'edit', mismatched), 'rh hook failed: edit; the call is refused');
+    expectAntigravityDeny(f.run('PreToolUse', 'edit', mismatched), 'rh hook failed: edit (invalid-payload); the call is refused');
     const unknown = f.run('PreToolUse', 'default', mismatched);
     expect([unknown.status, unknown.stdout]).toEqual([2, '']);
   }));
@@ -420,7 +420,7 @@ process.exit(runHookCli(process.argv.slice(2)));
     };
     for (const route of ['bash', 'edit', 'seat-tools'] as const) {
       expectAntigravityDeny(f.run('PreToolUse', route, { cwd: f.cwd, toolCall: toolCalls[route] }, [], entry),
-        `rh hook failed: ${route}; the call is refused`);
+        `rh hook failed: ${route} (handler-failed); the call is refused`);
     }
   }));
 
@@ -535,12 +535,12 @@ process.exit(runHookCli(process.argv.slice(2)));
     for (const cwd of [agentDir, f.repo]) {
       expectAntigravityDeny(
         f.run('PreToolUse', 'bash', { cwd, workspacePaths: [agentDir, f.repo, otherRepo], toolCall: okTool }),
-        'rh hook failed: bash; the call is refused',
+        'rh hook failed: bash (repo-lookup-failed); the call is refused',
       );
     }
     expectAntigravityDeny(
       f.run('PreToolUse', 'edit', { cwd: f.repo, workspacePaths: [f.repo, otherRepo], toolCall: { name: 'write_file', args: { Path: join(f.repo, 'ok.txt') } } }),
-      'rh hook failed: edit; the call is refused',
+      'rh hook failed: edit (repo-lookup-failed); the call is refused',
     );
 
     // Corrupted marker in a sibling workspace fails closed rather than silently skipping.
@@ -548,7 +548,7 @@ process.exit(runHookCli(process.argv.slice(2)));
     writeFileSync(join(otherRepo, '.ai/harness'), 'not a directory');
     expectAntigravityDeny(
       f.run('PreToolUse', 'bash', { cwd: agentDir, workspacePaths: [agentDir, f.repo, otherRepo], toolCall: okTool }),
-      'rh hook failed: bash; the call is refused',
+      'rh hook failed: bash (repo-lookup-failed); the call is refused',
     );
     rmSync(join(otherRepo, '.ai/harness'));
 
@@ -569,9 +569,20 @@ process.exit(runHookCli(process.argv.slice(2)));
     for (const workspacePaths of ['not-an-array', null, ['relative/path'], [f.repo, join(f.repo, '.git/HEAD')], [f.repo, join(f.repo, '.git/HEAD/below')]]) {
       expectAntigravityDeny(
         f.run('PreToolUse', 'bash', { cwd: f.repo, workspacePaths, toolCall: okTool }),
-        'rh hook failed: bash; the call is refused',
+        'rh hook failed: bash (repo-lookup-failed); the call is refused',
       );
     }
+
+    // agy sends an empty cwd when the conversation has no workspace: no repository, so the call passes like any non-repo cwd.
+    for (const noWorkspace of [{ cwd: '' }, { cwd: '', workspacePaths: [] }]) {
+      const unbound = f.run('PreToolUse', 'bash', { ...noWorkspace, toolCall: { name: 'run_command', args: { CommandLine: 'df -h /' } } });
+      expect([unbound.status, unbound.stdout, unbound.stderr]).toEqual([0, '', '']);
+    }
+    // An empty cwd beside workspace entries is not the no-workspace shape and still fails closed.
+    expectAntigravityDeny(
+      f.run('PreToolUse', 'bash', { cwd: '', workspacePaths: [f.repo], toolCall: okTool }),
+      'rh hook failed: bash (repo-lookup-failed); the call is refused',
+    );
 
     // Confirmed absence of any opted-in repo across cwd and workspacePaths passes silently.
     const noOptIn = f.run('PreToolUse', 'bash', {

@@ -413,7 +413,7 @@ describe('typed hook runtime', () => {
         ['PreToolUse', 'edit', JSON.stringify({ tool_input: { file_path: 'README.md' } }), 'mutation-guard'],
         ['PreToolUse', 'subagent', JSON.stringify({ tool_name: 'Agent', tool_input: { prompt: 'inspect' } }), 'return-channel'],
         ['PreToolUse', 'question', JSON.stringify({ tool_name: 'AskUserQuestion', tool_input: {} }), 'question-guard'],
-        ['UserPromptSubmit', 'inbox', JSON.stringify({ prompt: 'continue' }), 'agent-notice'],
+        ['UserPromptSubmit', 'inbox', JSON.stringify({ prompt: 'continue' }), 'noop'],
         ['SubagentStart', 'context', JSON.stringify({ hook_event_name: 'SubagentStart' }), 'subagent-context'],
         ['Stop', 'default', JSON.stringify({ stop_hook_active: false }), 'stop'],
       ] as const;
