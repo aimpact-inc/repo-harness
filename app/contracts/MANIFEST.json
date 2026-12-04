@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "source_commit": "18656937ccae3b93ef96dfe0b62f664ee15006d1",
+  "source_commit": "5d0af140b5ffd7c646bd7c32ccc4c5bbe55b5ea6",
   "files": {
     "archctx-browser-values.ts": "14463bf0dcf52c264a2c5751a4ebb56165450c6e32916a9ced2b32fc89ca7438",
     "assets/herdr/github-events/bot-event.d.mts": "add8583d7d664fe3225fe956cbbc3dd292a2421ef3ebc805fa221f26aa7f02d2",
@@ -9,7 +9,7 @@
     "assets/review-high-list.v1.json": "72807022b1c0679e9c5ba4636deaa8f47535a8b34cd224a65d374306769ea708",
     "assets/skill-commands/manifest.json": "4c82beabdf6fa9763af4d84248675ccdfd027b36ca685a111c409f7aed722410",
     "assets/tool-catalog.v1.json": "3ac32c1022aea147c80dbe894209313dab1d83fdd6163be0fd6d252aa192dd49",
-    "package.json": "36a42344867c3fa44781a5307d0a71a4875e511cdccc28a4a73e5ba89cccc6b4",
+    "package.json": "49a6bc6583af1c2ff08f0fd29a71a26bf93e684ca7aba51e1b25c8a8ac7cd26c",
     "src/core/architecture/archctx-command-policy.ts": "e362cc37c6b231364b854ce4b15b4389842e8c0451d6ddfebfe6cd1177d0bb94",
     "src/core/architecture/contracts.ts": "a87fcbc79c335864e5fd76592190c8d1234ffb7d19df85650c65c4ac5d602115",
     "src/core/architecture/module-view.ts": "698ca51293aa264c0ff574827d2d9dfc0b709bbb36c43933a240476ec18d03e0",
@@ -56,7 +56,7 @@
     "src/core/board/seats-settings-migration.ts": "5ff81b2500aa53ebf4e4414e6b878f8464e8b1b1219bfff0c55649e85618ccd7",
     "src/core/board/seats-settings.ts": "4d86ae50bba405a143eac9d5a8972d2c54822011f9dcc654fbc15a088401690d",
     "src/core/board/source-primitives.ts": "aa42c18a9c8d54e4fb22c5d15027162e1b9513f76992f25ad92b3e84f0f4a2b3",
-    "src/core/board/source.ts": "7212e3bcfa1f6b6d36962e7316f7f187d70668408189133482193aff79713deb",
+    "src/core/board/source.ts": "23a2d2e1eba2bae6437093131f4f87266830dfdab0433fffa10ba5094fdcd376",
     "src/core/capabilities/registry.ts": "9006e22bc33df5bd2bc8c818c689fd2dafa479f07565867c15d00a7a8807ca6d",
     "src/core/ci/documentation-path.ts": "229a9e203b7e42823b485b653dd4da43c6d4b807b9ca00b10dccf39142234717",
     "src/core/ci/rule-candidates.ts": "7f0d692a13201eb362377bf1fc21cca67bca2f6513227531c84254e12cce320c",
