@@ -12,12 +12,24 @@ jobs:
   verify:
     name: Verify
     runs-on: macos-15-intel
-    timeout-minutes: 20
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
+      - name: Cache Cargo and NSH Rust targets
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+            ext/repo-harness-native/target
+          key: ${{ runner.os }}-${{ runner.arch }}-nsh-v0.8.1-cargo-${{ hashFiles('ext/repo-harness-native/Cargo.lock', 'ext/repo-harness-native/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-nsh-v0.8.1-cargo-
       - name: Install NSH
         env:
           NSH_VERSION: v0.8.1
