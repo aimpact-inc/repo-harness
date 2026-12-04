@@ -6,19 +6,6 @@ const COMMENT_NODES = 'nodes { url createdAt authorAssociation body }';
 export const COMMENTS = `comments(last: ${BOARD_PAGE.comments}) { pageInfo { hasPreviousPage } ${COMMENT_NODES} }`;
 export const BLOCKED_BY = `blockedBy(first: ${BOARD_PAGE.blocked_by}) { pageInfo { hasNextPage } nodes { number state repository { nameWithOwner } } }`;
 
-/** The identity, review and head-rollup fields are the readiness inputs of the keyed source store; nested thread comments stay out. */
-export const PULL_REQUEST_FIELDS = `number url state isDraft body baseRefName baseRefOid headRefName headRefOid mergedAt
-  changedFiles mergeable reviewDecision isCrossRepository
-  latestOpinionatedReviews(first: ${BOARD_PAGE.reviews}) { pageInfo { hasNextPage } nodes { state } }
-  reviewThreads(first: ${BOARD_PAGE.threads}) { totalCount pageInfo { hasNextPage } nodes { isResolved } }
-  files(first: ${BOARD_PAGE.files}) { totalCount nodes { path changeType additions deletions } }
-  commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup {
-    contexts(first: ${BOARD_PAGE.checks}) { pageInfo { hasNextPage } nodes {
-      ... on CheckRun { name status conclusion startedAt completedAt detailsUrl checkSuite { workflowRun { event workflow { name } } } }
-      ... on StatusContext { context state targetUrl createdAt }
-    } }
-  } } } }
-  ${COMMENTS}`;
 
 
 export function decodeDailyRun(body: unknown, branch: string): BoardDailyRunInputV1 {

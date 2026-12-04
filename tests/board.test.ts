@@ -3,7 +3,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, 
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { commitAll, initGitRepo, run, tmpWorkspace } from './helpers/repo-fixture';
-import { boardRestFixture } from './helpers/board-rest-fixture';
+import { boardRestFixture, boardRestPullFixture } from './helpers/board-rest-fixture';
 import { A12_NO_PR_MS, A13_IDLE_MS, A14_RED_MS, A15_FAIL_MS, A16_QUESTION_MS, A17_BLOCKED_MS, A20_STUCK_MS, STALLED_WORKING_MS, BOARD_PRIORITY_ORDER, BOARD_RULE_PRIORITY, advanceA22ProbeObservations, evaluateBoardAttention, renderAttentionText, type BoardPriority, type BoardRuleId } from '../src/core/board/attention';
 import { ADVISOR_WAKES_PER_DAY, MAX_SENDS_PER_FINDING, RENUDGE_INTERVAL_MS, WINDOW_WITH_WORKERS_MS, WINDOW_WITHOUT_WORKERS_MS, attentionEscalationKey, attentionFindingKey, planAttentionDeliveries, type AttentionHostPortsV1, type AttentionSentV1 } from '../src/core/board/attention-delivery';
 import { REVIEW_COLLECT_TICK_MS, WATCHER_COLLECT_BACKOFF_MS, attentionLogPath, attentionQuotaWatcher, attentionWatchDoctorCheck, collectFinishedReviews, runAttentionWindow, serviceTerminalRepository, startAttentionWatch, type ReviewCollectPorts } from '../src/effects/board/attention-watch';
@@ -99,7 +99,7 @@ interface Replay {
   readonly policy?: GhAnswer;
   /** The answer to the protection read of one base branch; the default requires the one context `Required / CI` on every base. */
   readonly protection?: (base: string) => GhAnswer;
-  /** The REST files of an open pull request: each recorded path, padded to its `changedFiles`; `renamed` gives a path its rename source. */
+  /** `renamed` gives a recorded REST file its previous path. */
   readonly renamed?: (path: string) => string | undefined;
   /** The merge base that the compare read answers; the default is the base commit (the base tip has not moved). */
   readonly merge_base?: string;
@@ -168,7 +168,8 @@ function replayInput(options: Replay): BoardCollectInput {
       if (args[0] === 'repo') return answer({ nameWithOwner: 'Ancienttwo/repo-harness' });
       const parentReply = boardRestFixture(args, parentPages, options.comments?.older);
       if (parentReply !== undefined) return parentReply;
-      if (args[1] === 'graphql') return answer(pulls);
+      const pullReply = boardRestPullFixture(args, pulls.data.repository, options.renamed);
+      if (pullReply !== undefined) return pullReply;
       if (args.some(arg => arg.includes('actions/workflows/ci.yml/runs'))) return answer(fixture('daily-run.json'));
       if (args.includes('repos/Ancienttwo/repo-harness/contents/.ai/harness/policy.json?ref=main')) return options.policy ?? POLICY_ABSENT;
       const protection = args.find(arg => /^repos\/Ancienttwo\/repo-harness\/branches\/[^/]+\/protection$/u.test(arg));
@@ -187,16 +188,6 @@ function replayInput(options: Replay): BoardCollectInput {
           body: typeof node?.body === 'string' ? node.body : '',
           labels: (node?.labels?.nodes ?? []).map((entry: Json) => ({ name: entry.name })),
         });
-      }
-      const filesPage = args.map(arg => /^repos\/Ancienttwo\/repo-harness\/pulls\/(\d+)\/files\?per_page=100&page=(\d+)$/u.exec(arg)).find(match => match !== null);
-      if (filesPage) {
-        const pr = pulls.data.repository[`pr${filesPage[1]}`];
-        const paths = [...pr.files.nodes.map((node: Json) => node.path as string)];
-        while (paths.length < pr.changedFiles) paths.push(`filler/${paths.length}.ts`);
-        return answer(paths.slice((Number(filesPage[2]) - 1) * 100, Number(filesPage[2]) * 100).map((path) => {
-          const previous = options.renamed?.(path);
-          return { filename: path, status: previous === undefined ? 'modified' : 'renamed', ...(previous === undefined ? {} : { previous_filename: previous }) };
-        }));
       }
       const compare = args.map(arg => /^repos\/Ancienttwo\/repo-harness\/compare\/([0-9a-f]{40})\.\.\.[0-9a-f]{40}\?per_page=1$/u.exec(arg)).find(match => match !== null);
       if (compare) return answer({ merge_base_commit: { sha: options.merge_base ?? compare[1] } });
@@ -658,51 +649,40 @@ test('board read: the readiness reads of one board share one answer for the repo
   expect(count(failed.calls, 'api repos/Ancienttwo/repo-harness --hostname')).toBe(2);
 });
 
-test('keyed sources: an unchanged board makes no readiness call, a changed key input or the maximum age reads that pull request again, and a stored answer equals a fresh read', () => {
+test('REST board reads require a fresh readiness result when review resolution is unavailable to the board cache', () => {
   const input = replayInput({});
-  const boardGh = input.gh_runner!;
-  const readiness = recordedReadinessGh(() => false);
-  let calls: string[] = [];
-  let edit: ((data: Json) => void) | null = null;
-  let now = REPLAY_NOW;
-  const gh: BoardCollectInput['gh_runner'] = (args) => {
-    if (args.at(-1) === 'github.com' || args.includes('github.com/Ancienttwo/repo-harness')) {
-      calls.push(args.join(' '));
-      return readiness(args);
-    }
-    const answer = boardGh(args);
-    if (edit === null || !args.some(arg => arg.includes('pr1499: pullRequest'))) return answer;
-    const pulls = JSON.parse(answer.stdout);
-    edit(pulls.data);
-    return { ...answer, stdout: JSON.stringify(pulls) };
-  };
   const sources = createKeyedSources();
-  const read = () => collectBoardThrough({ ...input, readiness: undefined, gh_runner: gh, now: () => now }, sources);
-  const first = read();
-  const open = first.pull_requests.filter(pr => pr.state === 'open');
-  expect(open.map(pr => [pr.number, pr.merge_readiness_observed_at])).toEqual([1491, 1494, 1499].map(number => [number, REPLAY_NOW.toISOString()]));
-  for (const pr of open) {
-    expect(pr.merge_readiness).toEqual(collectPullRequestMergeReadiness({ provider_repository_id: '1186405141', repository: 'Ancienttwo/repo-harness', pr_number: pr.number,
-      expected_head_sha: pr.head_sha, expected_base_sha: pr.base_sha, repo_root: '/nonexistent', gh_runner: readiness }));
-  }
+  let reads = 0;
+  const observe = (now: Date) => collectBoardThrough({
+    ...input,
+    now: () => now,
+    readiness: selection => { reads++; return input.readiness!(selection); },
+  }, sources);
+  const first = observe(REPLAY_NOW);
+  const secondTime = new Date(REPLAY_NOW.getTime() + 60_000);
+  const second = observe(secondTime);
+  expect(reads).toBe(6);
+  const observations = (board: BoardV1) => board.pull_requests.filter(pr => pr.state === 'open').map(pr => pr.merge_readiness_observed_at);
+  expect(observations(first)).toEqual(Array(3).fill(REPLAY_NOW.toISOString()));
+  expect(observations(second)).toEqual(Array(3).fill(secondTime.toISOString()));
+});
 
-  calls = [];
-  now = new Date(REPLAY_NOW.getTime() + 60_000);
-  const second = read();
-  expect(calls).toEqual([]);
-  expect(second.pull_requests).toEqual(first.pull_requests);
-
-  // One resolved review thread on #1499 changes only its key.
-  edit = (data) => { data.repository.pr1499.reviewThreads = { totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [{ isResolved: true }] }; };
-  const third = read();
-  expect(calls.length).toBeGreaterThan(0);
-  expect(calls.filter(call => /^pr (view|list) /u.test(call) && !call.startsWith('pr view 1499 ') && !call.startsWith('pr list --head feat/1475-hc-transport '))).toEqual([]);
-  expect(third.pull_requests.map(pr => [pr.number, pr.merge_readiness_observed_at])).toEqual([[1491, REPLAY_NOW.toISOString()], [1494, REPLAY_NOW.toISOString()], [1499, now.toISOString()]]);
-
-  calls = [];
-  now = new Date(REPLAY_NOW.getTime() + KEYED_SOURCE_MAX_AGE_MS);
-  read();
-  for (const number of [1491, 1494]) expect(calls.filter(call => call.startsWith(`pr view ${number} `))).toHaveLength(2);
+test('keyed sources reuse an observed key until it changes or ages out', () => {
+  const input = replayInput({});
+  const sources = createKeyedSources();
+  let reads = 0;
+  const observe = () => {
+    reads++;
+    return input.readiness!({ provider_repository_id: '1186405141', repository: 'Ancienttwo/repo-harness', pr_number: 1491,
+      expected_head_sha: 'a'.repeat(40), expected_base_sha: 'b'.repeat(40) });
+  };
+  const first = sources.readiness('observed-key', REPLAY_NOW, observe);
+  const next = new Date(REPLAY_NOW.getTime() + 60_000);
+  expect(sources.readiness('observed-key', next, observe)).toEqual(first);
+  expect(sources.readiness('changed-key', next, observe).observed_at).toBe(next.toISOString());
+  const expired = new Date(REPLAY_NOW.getTime() + KEYED_SOURCE_MAX_AGE_MS);
+  expect(sources.readiness('observed-key', expired, observe).observed_at).toBe(expired.toISOString());
+  expect(reads).toBe(3);
 });
 
 test('acts read through a fresh keyed source store: each collectBoard and board merge call on the default path reads readiness again', () => {
@@ -2236,23 +2216,21 @@ test.each(['A1', 'A14', 'A15', 'A20'] as const)('a comment hold silences %s on t
   expect(notices(held)).toEqual([]);
 });
 
-test('board read: the pull request read asks in groups, so a parent whose pull requests print more than one 1 MiB gh response reaches the board complete', () => {
-  // 32 more pull requests of #1475, each a copy of the open #1491 (33 kB): about 1.2 MB in one query.
+test('board read keeps large pull request bodies in separate REST responses', () => {
+  // The combined bodies exceed 1 MiB while individual PR responses fit in the subprocess buffer.
   const copies = Array.from({ length: 32 }, (_, at) => 1600 + at);
   const input = replayInput({
     parent: (data) => { issueNode(data, 1475).timelineItems.nodes.push(...copies.map(number => ({ source: { number, repository: { nameWithOwner: 'Ancienttwo/repo-harness' } } }))); },
-    pulls: (data) => { for (const number of copies) data.repository[`pr${number}`] = { ...data.repository.pr1491, number }; },
+    pulls: (data) => { for (const number of copies) data.repository[`pr${number}`] = { ...data.repository.pr1491, number,
+      body: `${data.repository.pr1491.body}\n${'x'.repeat(40_000)}` }; },
   });
   const board = input.gh_runner!;
   const sizes: number[] = [];
-  // Each pull request read gets the aliases that its query asks for, as GitHub answers it.
   const gh: BoardCollectInput['gh_runner'] = (args) => {
-    const query = args.find(arg => arg.startsWith('query='))!;
-    if (args[1] !== 'graphql' || !query.includes(': pullRequest(number:')) return board(args);
-    const recorded = JSON.parse(board(args).stdout).data.repository;
-    const stdout = JSON.stringify({ data: { repository: Object.fromEntries([...query.matchAll(/(pr\d+): pullRequest/gu)].map(([, alias]) => [alias, recorded[alias!]])) } });
-    sizes.push(stdout.length);
-    return { status: 0, stdout };
+    expect(args[1]).not.toBe('graphql');
+    const answer = board(args);
+    if (/\/pulls\/\d+$/u.test(args[3] ?? '')) sizes.push(answer.stdout.length);
+    return answer;
   };
   const read = collectBoard({ ...input, gh_runner: gh });
   expect(sizes.reduce((sum, size) => sum + size, 0)).toBeGreaterThan(1024 * 1024);
@@ -5760,13 +5738,13 @@ describe('board retro (#3205): the read-only projection of the lifecycle index a
 const { appendFileSync, readFileSync } = require('fs');
 const dir = process.env.RETRO_GH;
 const boardRestFixture = ${boardRestFixture.toString()};
+const boardRestPullFixture = ${boardRestPullFixture.toString()};
 const args = process.argv.slice(2);
 appendFileSync(dir + '/calls.jsonl', JSON.stringify(args) + '\\n');
 const out = name => process.stdout.write(readFileSync(dir + '/' + name, 'utf8'));
 if (args[0] === 'repo' && args[1] === 'view') out('repo.json');
 else if (args[0] === 'pr' && args[1] === 'list') out('prs.json');
 else if (args[0] === 'issue' && args[1] === 'list') out('issues.json');
-else if (args.includes('repos/Ancienttwo/repo-harness/pulls/1494')) out('pr1494.json');
 else if (args.some(arg => arg.includes('/actions/runs?branch=feat%2F1479-notify-relay&event=pull_request'))) {
   const url = new URL(args.at(-1), 'https://api.github.com/');
   const range = url.searchParams.get('created');
@@ -5777,9 +5755,9 @@ else if (args.some(arg => arg.includes('/actions/runs?branch=feat%2F1479-notify-
   });
   console.log(JSON.stringify({ total_count: runs.length, workflow_runs: runs.slice(0, Number(url.searchParams.get('per_page'))) }));
 }
-else if (args[1] === 'graphql') out('pulls.json');
 else {
-  const answer = boardRestFixture(args, [JSON.parse(readFileSync(dir + '/parent.json', 'utf8'))]);
+  const answer = boardRestFixture(args, [JSON.parse(readFileSync(dir + '/parent.json', 'utf8'))])
+    ?? boardRestPullFixture(args, JSON.parse(readFileSync(dir + '/pulls.json', 'utf8')).data.repository);
   if (answer === undefined) process.exit(2);
   process.stdout.write(answer.stdout);
 }
@@ -5812,7 +5790,7 @@ else {
     const parent = JSON.parse(fixture('parent-1474.graphql.json'));
     issueNode(parent.data, 1479).state = 'CLOSED';
     const pulls = JSON.parse(fixture('pull-requests-1474.graphql.json'));
-    Object.assign(pulls.data.repository.pr1494, { state: 'MERGED', isDraft: false, mergedAt: '2026-11-02T22:00:00Z' });
+    Object.assign(pulls.data.repository.pr1494, { state: 'MERGED', isDraft: false, mergedAt: '2026-11-02T22:00:00Z', created_at: '2026-11-02T19:30:00Z' });
     pulls.data.repository.pr1494.comments.nodes.unshift(comment('repo-harness review start\nSeat: gatekeeper', '2026-11-02T21:10:00Z'));
     pulls.data.repository.pr1494.comments.nodes.push(...extraComments);
     const defaultRuns = [
@@ -5823,7 +5801,6 @@ else {
     const files: Record<string, unknown> = {
       'repo.json': { nameWithOwner: 'Ancienttwo/repo-harness' }, 'parent.json': parent, 'pulls.json': pulls,
       'prs.json': [{ number: 1494 }], 'issues.json': [{ number: 1479 }, { number: 1480 }],
-      'pr1494.json': { created_at: '2026-11-02T19:30:00Z' },
       // Run 14 was cancelled by a newer push: it counts as a run, not as a failure.
       'runs.json': [...(customPrRuns ?? defaultRuns), run_(13, 'success', '2026-11-02T22:30:00Z', '2026-11-02T22:40:00Z'),
         ...Array.from({ length: 100 }, (_, i) => run_(100 + i, 'failure', '2026-11-02T19:29:59Z', '2026-11-02T19:40:00Z')),
@@ -7588,7 +7565,7 @@ test('101-file PR paginates files + additions in both manual and auto-pilot mode
   }).find(entry => entry.pr === 1491)).toMatchObject({ action: 'skip', reason: 'scope_growth' });
 });
 
-test('collectBoard observes GraphQL changeType rename sources in manual mode, preserves null on REST failure, and collects Refs-only slot scope (#3863/#3864 P1-03/P1-04)', () => {
+test('collectBoard uses REST rename sources in manual mode, preserves null on file read failure, and collects Refs-only slot scope (#3863/#3864 P1-03/P1-04)', () => {
   const green = { name: 'Required / CI', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: '2026-11-02T21:30:00Z', detailsUrl: null, startedAt: null, checkSuite: { workflowRun: null } };
   const validPlanBlock = { protocol: 3, kind: 'repo-harness.plan', merge_order: [1475, 1476, 1479], holds: [], seat_limits: { worker: 4 } };
   const gkRoute = { id: 'gatekeeper' as const, seat: { ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: 'codex' as const, model: 'gpt-6.2-sol' }, line: 'gatekeeper: gatekeeper (codex gpt-6.2-sol high)' };
@@ -7596,7 +7573,7 @@ test('collectBoard observes GraphQL changeType rename sources in manual mode, pr
     ? { path, matched: false, ambiguous: false, owningCapabilityId: null }
     : { path, matched: true, ambiguous: false, stableId: 'component.board.core', kind: 'component', name: 'Board', owningCapabilityId: capability, source: { include: [path] } };
 
-  // P1-03: manual mode (`autopilot` omitted, `i3_paths: []`) fetches REST rename sources when GraphQL reports `changeType: RENAMED`.
+  // P1-03: manual mode (`autopilot` omitted, `i3_paths: []`) keeps a provider-observed rename source.
   const dest = 'docs/retired-migrations/.gitkeep';
   const source = 'deploy/sql/.gitkeep';
   const renameInput = (restAnswer: GhAnswer) => {

@@ -3,23 +3,23 @@ import { architecturePort, isArchitectureUnavailable, type ArchctxProviderOption
 import { bodyLinks, linkedPullRequests, planFromComments, projectBoard, type BoardDailyRunInputV1, type BoardHostPortsV1,
   type BoardIssueBodyStateV1, type BoardPathOwnerV1, type BoardPathOwnersV1, type BoardRequiredContextsV1, type BoardSeatTerminalInputV1, type BoardSeatTerminalReadV1, type BoardV1,
 } from '../../core/board/board';
-import { linksTouchCredentials, prAutopilotParkRequirements } from '../../core/board/board-projection';
+import { linksTouchCredentials } from '../../core/board/board-projection';
 import { isAutopilotEnabled, type AutopilotMergeGateV1 } from '../../core/board/autopilot';
-import { isAllowedEditPath } from '../../core/board/hazards';
 import { GITHUB_REPOSITORY } from '../../core/board/github-repository';
 import { sha256Hex } from '../../core/evidence/sha256';
-import { mergeHoldNeedsFullThread, prMergeNotes } from '../../core/board/merge';
+import { prMergeNotes } from '../../core/board/merge';
 import {
   BOARD_PAGE, BOARD_PARENT_COMMENT_LIMIT, BOARD_SUB_ISSUE_PAGES, BoardSourceError, decodeIssueComments, decodeRestBlockedBy,
-  decodePullRequestsRead, decodeRestIssue, decodeRestPrCandidates, decodeRestRepairCandidates, decodeRestRepository,
-  type BoardCommentPageV1, type BoardCommentV1, type BoardParentReadV1, type BoardPullRequestReadV1,
+  decodeRestIssue, decodeRestPrCandidates, decodeRestRepairCandidates, decodeRestRepository,
+  type BoardCommentPageV1, type BoardCommentV1, type BoardParentReadV1, type BoardPullRequestFileV1, type BoardPullRequestReadV1, type BoardRollupContextV1,
 } from '../../core/board/source';
+import { decodeRestCheckRun, decodeRestHeadCommit, decodeRestPullRequest, decodeRestStatus, decodeRestWorkflowRun } from '../../core/board/source-pull-request';
 import { normalizeCapabilityPath } from '../../core/capabilities/registry';
 import type { PullRequestReadinessV2, PullRequestSelectionV2 } from '../../core/publication/merge-readiness';
 import { gitExecFile, gitSpawnSync, withoutRepositorySelectingGitEnv } from '../git/runner';
 import { collectPullRequestMergeReadiness } from '../publication/merge-readiness';
 import { readAutopilotStateIfGitRepo } from './autopilot-store';
-import { PULL_REQUEST_FIELDS, decodeDailyRun, decodeRequiredContexts, readExternalBlockers } from './collect-github';
+import { decodeDailyRun, decodeRequiredContexts, readExternalBlockers } from './collect-github';
 import { acceptanceMerge, boardReadinessTransport, defaultBranchPolicy, fixDeltaFiles, generatedArtifactPaths, i3Paths, reviewScopeLineLimit, tierEvidence } from './collect-review-evidence';
 import { acceptance, carriedPassContext, effectiveTier, requiredCheck, reviewRule, round3FixCheckContext, tierOf, type BoardReviewEvidenceV1, type FixDeltaInputV1 } from '../../core/board/review-rules';
 import type { RetroRunV1 } from '../../core/board/retro';
@@ -33,19 +33,6 @@ const GH_TIMEOUT_MS = 30_000;
  * process default of 1 MiB cut the pull request read of a parent with 92 PRs.
  */
 export const GH_MAX_BUFFER_BYTES = 16 * 1024 * 1024;
-/**
- * The pull requests of one query of the pull request read. One PR printed
- * about 13 kB at #2207 (1 229 986 bytes for 96 PRs), so a group prints about
- * 260 kB, 1.6% of `GH_MAX_BUFFER_BYTES`.
- */
-const PULL_REQUEST_GROUP = 20;
-
-
-/** One group of the cross-referenced pull requests, each once, so a PR that names several sub-issues is read once. */
-export function pullRequestsQuery(numbers: readonly number[]): string {
-  return `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) {\n${
-    numbers.map(number => `  pr${number}: pullRequest(number: ${number}) { ${PULL_REQUEST_FIELDS} }`).join('\n')}\n} }`;
-}
 
 /**
  * A failed board read. `httpStatus` is the provider status of the failed gh
@@ -212,15 +199,6 @@ function ghJson(args: readonly string[], result: GhCallResult): unknown {
   }
 }
 
-function graphql(input: GhInput, query: string, variables: Readonly<Record<string, string | number>>): unknown {
-  const args = ['api', 'graphql', '--hostname', 'github.com', '-f', `query=${query}`,
-    ...Object.entries(variables).flatMap(([key, value]) => [typeof value === 'number' ? '-F' : '-f', `${key}=${value}`])];
-  const response = readGhJson(input, args) as { data?: unknown; errors?: unknown } | null;
-  if (response === null || typeof response !== 'object' || response.errors !== undefined) {
-    throw new BoardCollectError(`GitHub GraphQL refused the board read: ${JSON.stringify(response?.errors ?? response).slice(0, 500)}`);
-  }
-  return response.data;
-}
 
 function dailyRun(input: BoardCollectInput, repository: string, branch: string): BoardDailyRunInputV1 {
   let body: unknown;
@@ -429,18 +407,92 @@ function readRestList(input: GhInput, path: string, perPage = 100, pageLimit?: n
   return pages.flat();
 }
 
-/** The pull request read in groups of `PULL_REQUEST_GROUP`, one query each; the decoder gets the aliases of all groups as one answer. */
-export function readPullRequests(input: GhInput, owner: string, name: string, numbers: readonly number[]): BoardPullRequestReadV1[] {
-  if (numbers.length === 0) return [];
-  const repository: Record<string, unknown> = {};
-  for (let at = 0; at < numbers.length; at += PULL_REQUEST_GROUP) {
-    const data = graphql(input, pullRequestsQuery(numbers.slice(at, at + PULL_REQUEST_GROUP)), { owner, name }) as { repository?: unknown } | null;
-    if (data === null || typeof data !== 'object' || data.repository === null || typeof data.repository !== 'object') {
-      throw new BoardSourceError('repository is not an object');
-    }
-    Object.assign(repository, data.repository);
+function readRestObjectList(input: GhInput, endpoint: string, key: string): unknown[] {
+  const pages = readGhJson(input, ['api', '--hostname', 'github.com', endpoint, '--paginate', '--slurp']);
+  if (!Array.isArray(pages) || pages.length === 0) throw new BoardSourceError(`${endpoint} has no pages`);
+  const rows = pages.flatMap(page => {
+    if (!Array.isArray(page?.[key])) throw new BoardSourceError(`${endpoint} has no ${key} list`);
+    return page[key] as unknown[];
+  });
+  if (rows.length !== pages[0].total_count) throw new BoardSourceError(`${endpoint} has incomplete ${key}`);
+  return rows;
+}
+
+function readRestRollup(input: GhInput, repository: string, headSha: string): readonly BoardRollupContextV1[] {
+  const commit = `repos/${repository}/commits/${headSha}`;
+  const checks = readRestObjectList(input, `${commit}/check-runs?filter=all&per_page=100`, 'check_runs')
+    .map(row => decodeRestCheckRun(row, headSha));
+  const workflows = checks.some(check => check.actions)
+    ? new Map(readRestObjectList(input, `repos/${repository}/actions/runs?head_sha=${headSha}&per_page=100`, 'workflow_runs')
+      .map(row => {
+        const run = decodeRestWorkflowRun(row, headSha);
+        return [run.suite_id, { name: run.name, event: run.event }] as const;
+      }))
+    : new Map();
+  const statuses = readRestList(input, `${commit}/statuses`).map(decodeRestStatus);
+  return [...checks.map(({ actions, suite_id, ...check }) => {
+    const workflow = actions ? workflows.get(suite_id) ?? null : null;
+    return { ...check, workflow, ...(actions && workflow === null ? { unbound_workflow_suite: suite_id } : {}) };
+  }), ...statuses];
+}
+
+function readPullRequestComments(input: GhInput, repository: string, number: number, count: number): BoardCommentPageV1 {
+  try {
+    const thread = readKnownIssueComments(input, repository, number, count);
+    return { truncated: thread.comments.length < count, comments: thread.comments };
+  } catch (error) {
+    if (!(error instanceof BoardCollectError) || error instanceof GhOutputLimitError) throw error;
+    return { truncated: true, comments: [] };
   }
-  return decodePullRequestsRead({ repository }, numbers);
+}
+
+/** Read one metadata record per cross-referenced PR. Head-addressed checks and the file comparison use that selection. */
+export function readPullRequests(input: GhInput, owner: string, name: string, numbers: readonly number[]): BoardPullRequestReadV1[] {
+  const repository = `${owner}/${name}`;
+  const get = (path: string) => readGhJson(input, ['api', '--hostname', 'github.com', `repos/${repository}/${path}`]);
+  const rollups = new Map<string, readonly BoardRollupContextV1[]>();
+  return numbers.map(number => {
+    const target = () => decodeRestPullRequest(get(`pulls/${number}`), repository, number);
+    const pr = target();
+    const headCommittedAt = decodeRestHeadCommit(get(`git/commits/${pr.head_sha}`), pr.head_sha);
+    const details = pagedPullRequestFiles(input, repository, number, pr.changed_files);
+    if (details !== null && details.length > 0) {
+      const after = target();
+      if (after.head_sha !== pr.head_sha || after.base_sha !== pr.base_sha || after.changed_files !== pr.changed_files) {
+        throw new BoardSourceError(`PR #${number} changed while reading files`);
+      }
+    }
+    const comments = readPullRequestComments(input, repository, number, pr.comment_count);
+    const rollup = rollups.get(pr.head_sha) ?? readRestRollup(input, repository, pr.head_sha);
+    rollups.set(pr.head_sha, rollup);
+    const additions = details?.every(file => file.additions !== null)
+      ? Object.fromEntries(details.map(file => [file.path, file.additions!])) : null;
+    const changedLines = details?.every(file => file.additions !== null && file.deletions !== null)
+      ? details.reduce((sum, file) => sum + file.additions! + file.deletions!, 0) : null;
+    return {
+      number,
+      url: pr.url,
+      state: pr.state,
+      is_draft: pr.is_draft,
+      body: pr.body,
+      base_ref: pr.base_ref,
+      base_sha: pr.base_sha,
+      head_ref: pr.head_ref,
+      head_sha: pr.head_sha,
+      merged_at: pr.merged_at,
+      head_committed_at: headCommittedAt,
+      files: details?.map(file => file.path) ?? null,
+      file_details: details,
+      has_renamed_files: details?.some(file => file.previous_path !== null) ?? null,
+      file_additions: additions,
+      changed_lines: changedLines,
+      comments,
+      readiness_inputs: {
+        changed_files: pr.changed_files, mergeable: pr.mergeable, cross_repository: pr.cross_repository,
+        review_decision: null, review_states: null, threads: null, rollup,
+      },
+    };
+  });
 }
 
 /** One board read through a fresh keyed source store: the path of every act. */
@@ -450,44 +502,28 @@ export function collectBoard(input: BoardCollectInput): BoardV1 {
 
 const PULL_REQUEST_FILE_PAGE = 100;
 const PULL_REQUEST_FILE_LIMIT = 3000;
+const lineCount = (value: unknown): number | null => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
 
-/** Complete paged REST files, rename sources, and per-file additions when GraphQL's 100-file window truncated; null if >3000 files or read fails. */
-function pagedPullRequestFiles(
-  runGh: (args: readonly string[]) => GhCallResult,
-  repository: string,
-  read: BoardPullRequestReadV1,
-): {
-  readonly files: readonly string[];
-  readonly rename_sources: readonly string[];
-  readonly file_additions: Readonly<Record<string, number>> | null;
-} | null {
-  const count = read.readiness_inputs.changed_files;
-  if (!Number.isSafeInteger(count) || count < 1 || count > PULL_REQUEST_FILE_LIMIT) return null;
-  const files: string[] = [];
-  const renameSources: string[] = [];
-  const additions: Record<string, number> = {};
-  let hasAllAdditions = true;
+/** The file list feeds both scope and rename evidence. */
+function pagedPullRequestFiles(input: GhInput, repository: string, number: number, count: number): readonly BoardPullRequestFileV1[] | null {
+  if (count > PULL_REQUEST_FILE_LIMIT) return null;
+  const files = new Map<string, BoardPullRequestFileV1>();
   for (let page = 1; page <= Math.ceil(count / PULL_REQUEST_FILE_PAGE); page += 1) {
-    const result = runGh(['api', '--hostname', 'github.com', `repos/${repository}/pulls/${read.number}/files?per_page=${PULL_REQUEST_FILE_PAGE}&page=${page}`]);
+    const result = runGh(input, ['api', '--hostname', 'github.com', `repos/${repository}/pulls/${number}/files?per_page=${PULL_REQUEST_FILE_PAGE}&page=${page}`]);
     let entries: unknown;
     try { entries = result.status === 0 ? JSON.parse(result.stdout) : null; } catch { return null; }
     if (!Array.isArray(entries)) return null;
-    for (const entry of entries as { filename?: unknown; status?: unknown; previous_filename?: unknown; additions?: unknown }[]) {
-      if (typeof entry?.filename !== 'string' || entry.filename === '') return null;
-      if (entry.status === 'renamed' && (typeof entry.previous_filename !== 'string' || entry.previous_filename === '')) return null;
-      files.push(entry.filename);
-      if (typeof entry.previous_filename === 'string' && entry.previous_filename !== '') renameSources.push(entry.previous_filename);
-      if (typeof entry.additions === 'number' && Number.isSafeInteger(entry.additions) && entry.additions >= 0) {
-        const prev = Object.hasOwn(additions, entry.filename) ? additions[entry.filename]! : 0;
-        Object.defineProperty(additions, entry.filename, { value: prev + entry.additions, enumerable: true, configurable: true, writable: true });
-      } else {
-        hasAllAdditions = false;
-      }
+    for (const entry of entries as { filename?: unknown; status?: unknown; previous_filename?: unknown; additions?: unknown; deletions?: unknown }[]) {
+      if (typeof entry?.filename !== 'string' || entry.filename === '' || typeof entry.status !== 'string' || files.has(entry.filename)) return null;
+      const previous = typeof entry.previous_filename === 'string' && entry.previous_filename !== '' ? entry.previous_filename : null;
+      if ((entry.status === 'renamed' || entry.status === 'copied') && previous === null) return null;
+      files.set(entry.filename, {
+        path: entry.filename, status: entry.status, previous_path: previous,
+        additions: lineCount(entry.additions), deletions: lineCount(entry.deletions),
+      });
     }
   }
-  return files.length === count
-    ? { files: Object.freeze(files), rename_sources: Object.freeze(renameSources), file_additions: hasAllAdditions ? Object.freeze(additions) : null }
-    : null;
+  return files.size === count ? [...files.values()] : null;
 }
 
 /** Read one closed issue body via REST; any HTTP, parse, or field failure records `unavailable` explicitly. */
@@ -534,8 +570,6 @@ export function collectBoardThrough(input: BoardCollectInput, sources: KeyedSour
   const reads = readPullRequests(input, owner, name, candidates);
   const linked = linkedPullRequests(parent, reads);
   const open = linked.filter(read => read.state === 'open');
-  const holdComments = new Map([...parent.sub_issues, ...open].filter(read => mergeHoldNeedsFullThread(read.comments))
-    .map(read => [read.number, readIssueComments(input, repository, read.number)] as const));
   const externalBlockers = autopilotEnabled && planFromComments(parent.parent.comments).status === 'observed'
     ? readExternalBlockers(parent, open, (repo, number) => {
       const read = decodeRestIssue(readGhJson(input, ['api', '--hostname', 'github.com', `repos/${repo}/issues/${number}`]), repo, number);
@@ -560,43 +594,8 @@ export function collectBoardThrough(input: BoardCollectInput, sources: KeyedSour
   const i3 = i3Paths(policy);
   const scopeLineLimit = reviewScopeLineLimit(policy);
   const generatedPaths = generatedArtifactPaths(policy);
-  const pagedFiles = new Map<number, BoardPullRequestReadV1>();
-  const evidence = new Map(open.map((read) => {
-    if (read.files === null && read.readiness_inputs.changed_files > BOARD_PAGE.files) {
-      const paged = pagedPullRequestFiles(gh, repository, read);
-      if (paged !== null) {
-        const resolved = Object.freeze({ ...read, files: paged.files, file_additions: paged.file_additions });
-        pagedFiles.set(read.number, resolved);
-        if (!paged.files.some(isAllowedEditPath)) {
-          return [read.number, { rename_sources: paged.rename_sources, cleared_paths: [] }] as const;
-        }
-        const workflowEvidence = tierEvidence(gh, repository, resolved, i3, autopilotEnabled);
-        return [read.number, { rename_sources: workflowEvidence.rename_sources === null ? null : paged.rename_sources, cleared_paths: workflowEvidence.cleared_paths }] as const;
-      }
-      return [read.number, { rename_sources: null, cleared_paths: [] }] as const;
-    }
-    return [read.number, tierEvidence(gh, repository, read, i3, autopilotEnabled)] as const;
-  }));
-  if (autopilotEnabled) {
-    for (const raw of open) {
-      const read = pagedFiles.get(raw.number) ?? raw;
-      const current = holdComments.get(read.number) ?? read.comments;
-      if (!current.truncated) continue;
-      const parkCheck = prAutopilotParkRequirements(read, bodyLinks(repository, read.body), parent.sub_issues, evidence.get(read.number)?.rename_sources);
-      if (!parkCheck.complete || parkCheck.parks.length === 0) continue;
-      try {
-        holdComments.set(read.number, readIssueComments(input, repository, read.number));
-      } catch (error) {
-        if (!(error instanceof BoardCollectError || error instanceof BoardSourceError)) throw error;
-      }
-    }
-  }
-  const resolvedLinked = linked.map(read => pagedFiles.get(read.number) ?? read);
-  const pullRequests = reads.map((raw) => {
-    const read = pagedFiles.get(raw.number) ?? raw;
-    const full = read.state === 'open' ? holdComments.get(read.number) : undefined;
-    return full === undefined || full.truncated ? read : Object.freeze({ ...read, comments: full });
-  });
+  const evidence = new Map(open.map(read => [read.number, tierEvidence(gh, repository, read, i3, autopilotEnabled)] as const));
+  const pullRequests = reads;
   for (const read of pullRequests) {
     if (read.state !== 'open') continue;
     const hops = [...carriedPassContext(read).hops];
@@ -620,8 +619,7 @@ export function collectBoardThrough(input: BoardCollectInput, sources: KeyedSour
   const autopilotGate: AutopilotMergeGateV1 | undefined = autopilotEnabled && autopilot !== null ? { low_tier_skip: autopilot.low_tier_skip } : undefined;
   const neededIssueNumbers = new Set<number>();
   for (const raw of open) {
-    const resolved = pagedFiles.get(raw.number) ?? raw;
-    const read = pullRequests.find(entry => entry.number === resolved.number) ?? resolved;
+    const read = pullRequests.find(entry => entry.number === raw.number) ?? raw;
     const { closes, refs } = bodyLinks(repository, read.body);
     const scopeRefs = refs.filter(number => number !== parent.parent.number);
     if (closes.length === 0 && scopeRefs.length === 0) continue;
@@ -657,7 +655,6 @@ export function collectBoardThrough(input: BoardCollectInput, sources: KeyedSour
     parent,
     acceptance_merge: acceptanceMerge(policy),
     autopilot,
-    hold_comments: holdComments,
     ...(externalBlockers.length === 0 ? {} : { autopilot_external_blockers: externalBlockers }),
     review_evidence: reviewEvidence,
     review_scope_line_limit: scopeLineLimit,
@@ -667,7 +664,7 @@ export function collectBoardThrough(input: BoardCollectInput, sources: KeyedSour
     pull_requests: pullRequests,
     readiness,
     required_contexts: requiredContextsMap,
-    path_owners: pathOwners(input, resolvedLinked, new Map([...evidence].map(([number, entry]) => [number, entry.rename_sources]))),
+    path_owners: pathOwners(input, linked, new Map([...evidence].map(([number, entry]) => [number, entry.rename_sources]))),
     ...seats,
     daily_run: dailyRun(input, repository, parent.repository.default_branch),
     tooling: tooling(input.host),

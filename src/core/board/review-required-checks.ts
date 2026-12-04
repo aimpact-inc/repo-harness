@@ -13,7 +13,7 @@ const reportTime = (report: BoardRollupContextV1): string => (report.type === 'S
 export function contextReports(read: BoardPullRequestReadV1, name: string): BoardRollupContextV1[] {
   const kept = new Map<string, BoardRollupContextV1>();
   for (const report of read.readiness_inputs.rollup.filter(context => context.name === name)) {
-    const key = report.type === 'StatusContext' ? 'status' : JSON.stringify(['run', report.workflow?.name ?? '', report.workflow?.event ?? '']);
+    const key = report.type === 'StatusContext' ? 'status' : JSON.stringify(['run', report.workflow?.name ?? '', report.workflow?.event ?? '', report.unbound_workflow_suite]);
     const current = kept.get(key);
     if (current === undefined || reportTime(report) > reportTime(current)) kept.set(key, report);
   }

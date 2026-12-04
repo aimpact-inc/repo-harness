@@ -1,65 +1,82 @@
-import type { BoardPullRequestReadV1, BoardReadinessInputsV1, BoardRollupContextV1 } from './source';
-import { complete, fail, nodes, nullableStr, obj, str, time, type Json } from './source-primitives';
+import type { BoardPullRequestReadV1, BoardRollupContextV1 } from './source';
+import { count, fail, int, nullableStr, obj, sha, str, time } from './source-primitives';
 
-export function pullRequestState(value: unknown, label: string): BoardPullRequestReadV1['state'] {
-  if (value === 'OPEN') return 'open';
-  if (value === 'CLOSED') return 'closed';
-  if (value === 'MERGED') return 'merged';
-  return fail(`${label} is not OPEN, CLOSED or MERGED`);
+export function decodeRestPullRequest(value: unknown, repository: string, number: number) {
+  const pr = obj(value, `pull request #${number}`);
+  const base = obj(pr.base, `PR #${number} base`);
+  const head = obj(pr.head, `PR #${number} head`);
+  const baseRepo = obj(base.repo, `PR #${number} base repository`);
+  if (pr.number !== number || typeof baseRepo.full_name !== 'string'
+    || baseRepo.full_name.toLowerCase() !== repository.toLowerCase()) {
+    fail(`PR #${number} does not match the repository selection`);
+  }
+  if (typeof pr.merged !== 'boolean' || typeof pr.draft !== 'boolean'
+    || (pr.state !== 'open' && pr.state !== 'closed') || (pr.merged && pr.state !== 'closed')) {
+    fail(`PR #${number} has an invalid state`);
+  }
+  if (pr.mergeable !== null && typeof pr.mergeable !== 'boolean') fail(`PR #${number} mergeability is invalid`);
+  const headRepo = head.repo === null ? null : obj(head.repo, `PR #${number} head repository`);
+  const baseId = int(baseRepo.id, 'PR base repository id');
+  const state: BoardPullRequestReadV1['state'] = pr.merged ? 'merged' : pr.state;
+  return {
+    number,
+    url: str(pr.html_url, 'PR URL'),
+    state,
+    is_draft: pr.draft,
+    body: pr.body === null ? '' : str(pr.body, 'PR body'),
+    base_ref: str(base.ref, 'PR base ref'),
+    base_sha: sha(base.sha, 'PR base SHA'),
+    head_ref: str(head.ref, 'PR head ref'),
+    head_sha: sha(head.sha, 'PR head SHA'),
+    merged_at: pr.merged ? time(pr.merged_at, 'PR merged time') : null,
+    changed_files: count(pr.changed_files, 'PR changed files'),
+    comment_count: count(pr.comments, 'PR comments count'),
+    review_comment_count: count(pr.review_comments, 'PR review comments count'),
+    mergeable: pr.mergeable === null ? 'UNKNOWN' as const : pr.mergeable ? 'MERGEABLE' as const : 'CONFLICTING' as const,
+    cross_repository: headRepo === null || int(headRepo.id, 'PR head repository id') !== baseId,
+    repository_id: baseId,
+  };
 }
 
-function workflowOf(value: unknown, label: string): BoardRollupContextV1['workflow'] {
-  if (value === null) return null;
-  const run = obj(value, label);
-  return Object.freeze({ name: str(obj(run.workflow, `${label}.workflow`).name, `${label}.workflow.name`), event: str(run.event, `${label}.event`) });
+export function decodeRestHeadCommit(value: unknown, headSha: string): string {
+  const commit = obj(value, 'PR head commit');
+  if (commit.sha !== headSha) fail('PR head commit does not match the selected SHA');
+  return time(obj(commit.committer, 'PR head committer').date, 'PR head committed date');
 }
 
-export function rollupContexts(rollup: Json, label: string): BoardRollupContextV1[] {
-  return nodes(rollup.contexts, `${label}.contexts`, 'hasNextPage').map((entry, index) => {
-    const context = obj(entry, `${label}.contexts[${index}]`);
-    const at = `${label}.contexts[${index}]`;
-    if (context.name !== undefined) {
-      return Object.freeze({
-        type: 'CheckRun', name: str(context.name, `${at}.name`), status: str(context.status, `${at}.status`),
-        conclusion: nullableStr(context.conclusion, `${at}.conclusion`),
-        completed_at: context.completedAt === null ? null : time(context.completedAt, `${at}.completedAt`),
-        details_url: nullableStr(context.detailsUrl, `${at}.detailsUrl`),
-        started_at: context.startedAt === null ? null : time(context.startedAt, `${at}.startedAt`),
-        workflow: workflowOf(obj(context.checkSuite, `${at}.checkSuite`).workflowRun, `${at}.checkSuite.workflowRun`),
-      } as const);
-    }
-    if (context.context !== undefined) {
-      return Object.freeze({
-        type: 'StatusContext', name: str(context.context, `${at}.context`), status: str(context.state, `${at}.state`), conclusion: null,
-        completed_at: time(context.createdAt, `${at}.createdAt`), details_url: nullableStr(context.targetUrl, `${at}.targetUrl`),
-        started_at: null, workflow: null,
-      } as const);
-    }
-    return fail(`${at} is neither a check run nor a commit status`);
-  });
+export function decodeRestCheckRun(value: unknown, headSha: string) {
+  const run = obj(value, 'check run');
+  if (run.head_sha !== headSha) fail('check run does not match the selected head');
+  const suite = obj(run.check_suite, 'check suite');
+  const app = run.app === null ? null : obj(run.app, 'check app');
+  return {
+    type: 'CheckRun' as const,
+    name: str(run.name, 'check name'),
+    status: str(run.status, 'check status').toUpperCase(),
+    conclusion: nullableStr(run.conclusion, 'check conclusion')?.toUpperCase() ?? null,
+    completed_at: run.completed_at === null ? null : time(run.completed_at, 'check completed time'),
+    started_at: run.started_at === null ? null : time(run.started_at, 'check started time'),
+    details_url: nullableStr(run.details_url, 'check details URL'),
+    suite_id: int(suite.id, 'check suite id'),
+    actions: app?.slug === 'github-actions',
+  };
 }
 
-export function readinessInputs(node: Json, rollup: readonly BoardRollupContextV1[], label: string): BoardReadinessInputsV1 {
-  if (!Number.isSafeInteger(node.changedFiles) || (node.changedFiles as number) < 0) fail(`${label}.changedFiles is not a count`);
-  if (typeof node.isCrossRepository !== 'boolean') fail(`${label}.isCrossRepository is not a boolean`);
-  const reviews = complete(node.latestOpinionatedReviews, `${label}.latestOpinionatedReviews`);
-  const threads = obj(node.reviewThreads, `${label}.reviewThreads`);
-  const threadNodes = complete(threads, `${label}.reviewThreads`);
-  if (!Number.isSafeInteger(threads.totalCount) || (threads.totalCount as number) < 0) fail(`${label}.reviewThreads.totalCount is not a count`);
-  return Object.freeze({
-    changed_files: node.changedFiles as number,
-    mergeable: str(node.mergeable, `${label}.mergeable`),
-    review_decision: nullableStr(node.reviewDecision, `${label}.reviewDecision`),
-    cross_repository: node.isCrossRepository,
-    review_states: reviews === null ? null : Object.freeze(reviews.map((entry, index) => str(obj(entry, `${label}.latestOpinionatedReviews[${index}]`).state, `${label}.latestOpinionatedReviews[${index}].state`))),
-    threads: threadNodes === null ? null : Object.freeze({
-      total: threads.totalCount as number,
-      resolved: Object.freeze(threadNodes.map((entry, index) => {
-        const resolved = obj(entry, `${label}.reviewThreads[${index}]`).isResolved;
-        if (typeof resolved !== 'boolean') fail(`${label}.reviewThreads[${index}].isResolved is not a boolean`);
-        return resolved;
-      })),
-    }),
-    rollup: Object.freeze([...rollup]),
-  });
+export function decodeRestStatus(value: unknown): BoardRollupContextV1 {
+  const status = obj(value, 'commit status');
+  return {
+    type: 'StatusContext', name: str(status.context, 'status context'), status: str(status.state, 'status state').toUpperCase(),
+    conclusion: null, completed_at: time(status.created_at, 'status time'), details_url: nullableStr(status.target_url, 'status URL'),
+    started_at: null, workflow: null,
+  };
+}
+
+export function decodeRestWorkflowRun(value: unknown, headSha: string) {
+  const run = obj(value, 'Actions workflow run');
+  if (run.head_sha !== headSha) fail('Actions workflow run does not match the selected head');
+  return {
+    suite_id: int(run.check_suite_id, 'Actions check suite id'),
+    name: str(run.name, 'Actions workflow name'),
+    event: str(run.event, 'Actions workflow event'),
+  };
 }

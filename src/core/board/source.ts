@@ -25,7 +25,6 @@ import {
   time,
   type Json,
 } from './source-primitives';
-import { pullRequestState, readinessInputs, rollupContexts } from './source-pull-request';
 
 export * from './protocol-comments';
 
@@ -80,14 +79,24 @@ export interface BoardPullRequestReadV1 {
   readonly merged_at: string | null;
   /** Null when the pull request changes more files than one read returns. */
   readonly files: readonly string[] | null;
-  /** Whether GraphQL `files` observed any `RENAMED` or `COPIED` entry; null when truncated, undefined when omitted in offline fixtures. */
+  /** Whether a complete file list observed a rename or copy; null when unavailable. */
   readonly has_renamed_files?: boolean | null;
   /** Per-file added lines for `files` when complete and counted; null when `files` is null or any entry lacks an addition count. */
   readonly file_additions?: Readonly<Record<string, number>> | null;
+  /** The provider's complete REST file records for tier evidence. */
+  readonly file_details?: readonly BoardPullRequestFileV1[] | null;
   /** The added plus deleted lines of `files`, from the same read; null when `files` is null or a file has no count. */
   readonly changed_lines: number | null;
   readonly comments: BoardCommentPageV1;
   readonly readiness_inputs: BoardReadinessInputsV1;
+}
+
+export interface BoardPullRequestFileV1 {
+  readonly path: string;
+  readonly status: string;
+  readonly previous_path: string | null;
+  readonly additions: number | null;
+  readonly deletions: number | null;
 }
 
 /** One check run or commit status of the head commit, as the readiness key and the board required check read it; `status` of a commit status is its state. */
@@ -102,6 +111,8 @@ export interface BoardRollupContextV1 {
   readonly started_at: string | null;
   /** The workflow name and event of the Actions run of a check run; null for a check run of another app and for a commit status. */
   readonly workflow: { readonly name: string; readonly event: string } | null;
+  /** Keeps an Actions check distinct when its workflow run is absent from the REST listing. */
+  readonly unbound_workflow_suite?: number;
 }
 
 /** The fields of the pull request read that merge readiness also reads; the keyed source store digests them. */
@@ -207,58 +218,6 @@ export function decodeRestRepairCandidates(value: unknown): BoardParentReadV1['r
   }));
 }
 
-/** `data` of the pull request read: one `pr<number>` alias per requested number. */
-export function decodePullRequestsRead(data: unknown, numbers: readonly number[]): BoardPullRequestReadV1[] {
-  const repo = obj(obj(data, 'data').repository, 'repository');
-  return numbers.map((number) => {
-    const label = `pr${number}`;
-    const node = obj(repo[label], label);
-    if (node.number !== number) fail(`${label}.number is not ${number}`);
-    const commit = obj(obj(nodes(node.commits, `${label}.commits`, null)[0], `${label}.commits[0]`).commit, `${label} head commit`);
-    const headSha = sha(node.headRefOid, `${label}.headRefOid`);
-    if (commit.oid !== headSha) fail(`${label} last commit is not the head`);
-    const files = obj(node.files, `${label}.files`);
-    const fileNodes = nodes(files, `${label}.files`, null).map((entry, index) => obj(entry, `${label}.files[${index}]`));
-    const filePaths = fileNodes.map((node, index) => str(node.path, `${label}.files[${index}].path`));
-    const complete = files.totalCount === filePaths.length;
-    const hasChangeTypes = fileNodes.every(entry => typeof entry.changeType === 'string' && entry.changeType !== '');
-    const hasRenamedFiles: boolean | null | undefined = !complete
-      ? null
-      : hasChangeTypes
-        ? fileNodes.some(entry => entry.changeType === 'RENAMED' || entry.changeType === 'COPIED')
-        : undefined;
-    const hasAdditions = complete && fileNodes.every(node => Number.isSafeInteger(node.additions) && (node.additions as number) >= 0);
-    const counted = hasAdditions && fileNodes.every(node => Number.isSafeInteger(node.deletions) && (node.deletions as number) >= 0);
-    const fileAdditions: Record<string, number> = {};
-    if (hasAdditions) {
-      for (let index = 0; index < filePaths.length; index += 1) {
-        const filePath = filePaths[index]!;
-        const prev = Object.hasOwn(fileAdditions, filePath) ? fileAdditions[filePath]! : 0;
-        Object.defineProperty(fileAdditions, filePath, { value: prev + (fileNodes[index]!.additions as number), enumerable: true, configurable: true, writable: true });
-      }
-    }
-    const rollup = commit.statusCheckRollup === null ? [] : rollupContexts(obj(commit.statusCheckRollup, `${label}.statusCheckRollup`), label);
-    return Object.freeze({
-      number,
-      url: str(node.url, `${label}.url`),
-      state: pullRequestState(node.state, `${label}.state`),
-      is_draft: node.isDraft === true,
-      body: str(node.body, `${label}.body`),
-      base_ref: str(node.baseRefName, `${label}.baseRefName`),
-      base_sha: sha(node.baseRefOid, `${label}.baseRefOid`),
-      head_ref: str(node.headRefName, `${label}.headRefName`),
-      head_sha: headSha,
-      head_committed_at: time(commit.committedDate, `${label} head committedDate`),
-      merged_at: node.mergedAt === null ? null : time(node.mergedAt, `${label}.mergedAt`),
-      files: complete ? Object.freeze(filePaths) : null,
-      ...(hasRenamedFiles === undefined ? {} : { has_renamed_files: hasRenamedFiles }),
-      file_additions: hasAdditions ? Object.freeze(fileAdditions) : null,
-      changed_lines: counted ? fileNodes.reduce((sum, node) => sum + (node.additions as number) + (node.deletions as number), 0) : null,
-      comments: comments(node.comments, `${label}.comments`),
-      readiness_inputs: readinessInputs(node, rollup, label),
-    });
-  });
-}
 
 /** One open issue of the parent list read, with its creation/update times, body/labels, optional parent issue number, and sub-issue counts. */
 export interface BoardOpenIssueSummaryV1 {

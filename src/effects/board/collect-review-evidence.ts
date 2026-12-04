@@ -68,39 +68,8 @@ export function generatedArtifactPaths(file: PolicyFileAtRef | null): readonly s
   }
 }
 
-const PULL_REQUEST_FILE_PAGE = 100;
-/** The REST pull request files list stops at 3000 files. */
-const PULL_REQUEST_FILE_LIMIT = 3000;
 /** GitHub REST compare endpoints return at most 300 changed files per call. */
 const COMPARE_FILE_LIMIT = 300;
-
-interface PullRequestFile {
-  readonly path: string;
-  readonly modified: boolean;
-  readonly previous_path: string | null;
-}
-
-/** The REST files of a pull request, paged by its changed-file count; null when a read fails or the pages do not hold that count. */
-function pullRequestFiles(runGh: RunGh, repository: string, read: BoardPullRequestReadV1): PullRequestFile[] | null {
-  const count = read.readiness_inputs.changed_files;
-  if (count > PULL_REQUEST_FILE_LIMIT) return null;
-  const files: PullRequestFile[] = [];
-  for (let page = 1; page <= Math.ceil(count / PULL_REQUEST_FILE_PAGE); page++) {
-    const result = runGh(['api', '--hostname', 'github.com', `repos/${repository}/pulls/${read.number}/files?per_page=${PULL_REQUEST_FILE_PAGE}&page=${page}`]);
-    let entries: unknown;
-    try {
-      entries = result.status === 0 ? JSON.parse(result.stdout) : null;
-    } catch {
-      return null;
-    }
-    if (!Array.isArray(entries)) return null;
-    for (const entry of entries as { filename?: unknown; status?: unknown; previous_filename?: unknown }[]) {
-      if (typeof entry?.filename !== 'string') return null;
-      files.push({ path: entry.filename, modified: entry.status === 'modified', previous_path: typeof entry.previous_filename === 'string' ? entry.previous_filename : null });
-    }
-  }
-  return files.length === count ? files : null;
-}
 
 /** The parsed YAML of a file at a commit; null when the read fails, GitHub returns no inline content, or the text does not parse. */
 function yamlAt(runGh: RunGh, repository: string, path: string, sha: string): { readonly value: unknown } | null {
@@ -163,8 +132,8 @@ export function tierEvidence(runGh: RunGh, repository: string, read: BoardPullRe
   const renames = autopilotEnabled || (i3 !== null && i3.length > 0) || read.has_renamed_files === true;
   if (read.files === null) return { rename_sources: null, cleared_paths: [] };
   if (!renames && !read.files.some(isAllowedEditPath)) return { rename_sources: [], cleared_paths: [] };
-  const files = pullRequestFiles(runGh, repository, read);
-  const candidates = (files ?? []).filter(file => file.modified && isAllowedEditPath(file.path));
+  const files = read.file_details ?? null;
+  const candidates = (files ?? []).filter(file => file.status === 'modified' && isAllowedEditPath(file.path));
   const old = candidates.length === 0 ? null : mergeBase(runGh, repository, read);
   const cleared = old === null ? [] : candidates.flatMap((file) => {
     const base = yamlAt(runGh, repository, file.path, old);

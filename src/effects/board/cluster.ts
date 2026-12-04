@@ -14,7 +14,6 @@ import { GITHUB_REPOSITORY } from '../../core/board/github-repository';
 import {
   BOARD_PAGE,
   BoardSourceError,
-  decodePullRequestsRead,
   issueClaim,
   type BoardCommentPageV1,
   type BoardSubIssueReadV1,
