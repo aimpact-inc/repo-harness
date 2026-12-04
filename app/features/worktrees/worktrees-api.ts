@@ -24,25 +24,20 @@ import {
 } from "../../contracts/src/core/public-projections/worktrees";
 import { isOperatorMessageKey, t } from "../../i18n";
 import type { SemanticTone } from "../../ui";
-import { getJson, postWrite, type ApiWriteResult } from "../../api/client";
+import { getJson } from "../../api/client";
+import {
+  postDecodedWrite,
+  type OperatorApiErrorV1,
+  type OperatorWriteFailure,
+} from "../../api/write-result";
+
+export type { OperatorApiErrorV1, OperatorWriteFailure };
 
 export const JUDGMENT_TONE: Readonly<Record<WorktreeView["judgment"], SemanticTone>> = {
   green: "ok",
   yellow: "warning",
   red: "danger",
 };
-
-export interface OperatorApiErrorV1 {
-  readonly code: string;
-  readonly message: string;
-  readonly next_action: string;
-}
-
-export type OperatorWriteFailure =
-  | { readonly state: "refused"; readonly status: number; readonly error: OperatorApiErrorV1 }
-  | { readonly state: "reload_required" }
-  | { readonly state: "unreachable" }
-  | { readonly state: "unreadable" };
 
 export async function fetchWorktrees(
   origin: string,
@@ -121,43 +116,18 @@ export type WorktreeCleanupWrite =
   | { readonly state: "cleaned"; readonly result: WorktreeCleanupResult }
   | OperatorWriteFailure;
 
-function writeFailureFromResult<T>(res: ApiWriteResult<T>): OperatorWriteFailure {
-  if (res.ok) return { state: "unreadable" };
-  if (res.status === 0 || res.code === "network_error" || res.code === "native_write_failed") {
-    return { state: "unreachable" };
-  }
-  if (res.code === "reload_required") {
-    return { state: "reload_required" };
-  }
-  return {
-    state: "refused",
-    status: res.status,
-    error: {
-      code: res.code,
-      message: res.message,
-      next_action: res.nextAction ?? "",
-    },
-  };
-}
-
 export async function postWorktreeCleanup(
   body: WorktreeCleanupPost,
 ): Promise<WorktreeCleanupWrite> {
-  try {
-    const res = await postWrite<unknown>(
-      "/api/v1/worktrees/cleanup",
-      body as unknown as Record<string, unknown>,
-      body.request_id,
-    );
-    if (!res.ok) return writeFailureFromResult(res);
-    try {
-      return { state: "cleaned", result: decodeWorktreeCleanupResult(res.data) };
-    } catch {
-      return { state: "unreadable" };
-    }
-  } catch {
-    return { state: "unreachable" };
-  }
+  const answer = await postDecodedWrite(
+    "/api/v1/worktrees/cleanup",
+    body as unknown as Record<string, unknown>,
+    decodeWorktreeCleanupResult,
+    body.request_id,
+  );
+  return answer.state === "ok"
+    ? { state: "cleaned", result: answer.value }
+    : answer;
 }
 
 export function refusalText(error: OperatorApiErrorV1): {
@@ -198,76 +168,39 @@ const CLEANUP_INVESTIGATION_PATH = "/api/v1/worktrees/cleanup/investigation";
 export function createCleanupPlanPorts(origin: string | null): CleanupPlanPorts {
   return {
     open: async (ids) => {
-      try {
-        const res = await postWrite<unknown>(
-          CLEANUP_PLAN_PATH,
-          { ids: [...ids] },
-          OperatorHost.randomUuid(),
-        );
-        if (!res.ok) return writeFailureFromResult(res);
-        try {
-          return { state: "ready", plan: decodeCleanupPlan(res.data) };
-        } catch {
-          return { state: "unreadable" };
-        }
-      } catch {
-        return { state: "unreachable" };
-      }
+      const answer = await postDecodedWrite(
+        CLEANUP_PLAN_PATH,
+        { ids: [...ids] },
+        decodeCleanupPlan,
+      );
+      return answer.state === "ok" ? { state: "ready", plan: answer.value } : answer;
     },
     choose: async (sessionId, choices) => {
-      try {
-        const res = await postWrite<unknown>(
-          CLEANUP_PLAN_PATH,
-          { session_id: sessionId, choices },
-          OperatorHost.randomUuid(),
-        );
-        if (!res.ok) return writeFailureFromResult(res);
-        try {
-          return { state: "ready", plan: decodeCleanupPlan(res.data) };
-        } catch {
-          return { state: "unreadable" };
-        }
-      } catch {
-        return { state: "unreachable" };
-      }
+      const answer = await postDecodedWrite(
+        CLEANUP_PLAN_PATH,
+        { session_id: sessionId, choices },
+        decodeCleanupPlan,
+      );
+      return answer.state === "ok" ? { state: "ready", plan: answer.value } : answer;
     },
     execute: async (request) => {
-      try {
-        const reqId = request.request_id ?? OperatorHost.randomUuid();
-        const res = await postWrite<unknown>(
-          CLEANUP_EXECUTE_PATH,
-          request as unknown as Record<string, unknown>,
-          reqId,
-        );
-        if (!res.ok) return writeFailureFromResult(res);
-        try {
-          return { state: "done", result: decodeCleanupExecutionResult(res.data) };
-        } catch {
-          return { state: "unreadable" };
-        }
-      } catch {
-        return { state: "unreachable" };
-      }
+      const answer = await postDecodedWrite(
+        CLEANUP_EXECUTE_PATH,
+        request as unknown as Record<string, unknown>,
+        decodeCleanupExecutionResult,
+        request.request_id,
+      );
+      return answer.state === "ok" ? { state: "done", result: answer.value } : answer;
     },
     investigate: async (sessionId) => {
-      try {
-        const res = await postWrite<unknown>(
-          CLEANUP_INVESTIGATION_PATH,
-          { session_id: sessionId },
-          OperatorHost.randomUuid(),
-        );
-        if (!res.ok) return writeFailureFromResult(res);
-        try {
-          return {
-            state: "investigation",
-            status: { ...decodeCleanupInvestigationJob(res.data), plan: null },
-          };
-        } catch {
-          return { state: "unreadable" };
-        }
-      } catch {
-        return { state: "unreachable" };
-      }
+      const answer = await postDecodedWrite(
+        CLEANUP_INVESTIGATION_PATH,
+        { session_id: sessionId },
+        (raw) => ({ ...decodeCleanupInvestigationJob(raw), plan: null }),
+      );
+      return answer.state === "ok"
+        ? { state: "investigation", status: answer.value }
+        : answer;
     },
     investigation: async (sessionId) => {
       if (!origin) return { state: "unreachable" };

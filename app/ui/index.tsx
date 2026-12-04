@@ -284,13 +284,14 @@ export function RhStatusDot(props: RhStatusDotProps) {
 }
 
 export interface RhCardProps {
+  readonly testID?: string;
   readonly class?: string;
   readonly children?: JSX.Element;
 }
 
 export function RhCard(props: RhCardProps) {
   return (
-    <View class={`rounded-lg border border-border bg-card p-4 ${props.class ?? ""}`}>
+    <View testID={props.testID} class={`rounded-lg border border-border bg-card p-4 ${props.class ?? ""}`}>
       {props.children}
     </View>
   );

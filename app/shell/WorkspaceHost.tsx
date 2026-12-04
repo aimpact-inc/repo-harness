@@ -1,9 +1,21 @@
 import { computed, effect, Scroll, signal, Text, View } from "nsh";
 import type { OperatorStore } from "../api/client";
-import { workspaceFragment, WORKSPACES } from "../api/location";
+import {
+  RULES_LEDGER_ITEM,
+  rulesCandidateId,
+  workspaceFragment,
+  WORKSPACES,
+} from "../api/location";
 import { createSnapshotLoader } from "../api/observation";
+import { AntigravityAcpPage } from "../features/antigravity-acp/AntigravityAcpPage";
+import { BoardPage } from "../features/board/BoardPage";
+import { BotsPage } from "../features/bots/BotsPage";
+import { CliPage } from "../features/cli/CliPage";
 import { HomePage } from "../features/home/HomePage";
 import { RepositoriesPage } from "../features/repositories/RepositoriesPage";
+import { RulesPage } from "../features/rules/RulesPage";
+import { AgentsPage, HooksPage, SkillsPage } from "../features/setup/SetupPages";
+import { fetchSetupSnapshot } from "../features/setup/setup-api";
 import { SystemPage } from "../features/system/SystemPage";
 import { TestsPage } from "../features/tests/TestsPage";
 import { ToolsPage } from "../features/tools/ToolsPage";
@@ -160,9 +172,8 @@ function RemainingWorkspaceFallback(props: WorkspaceHostProps) {
 
 /**
  * Primary workspace router inside the native NSH shell.
- * Batch 3A renders real native views for `home`, `repositories`, `worktrees`,
- * `tests`, `system`, and `tools`. Batches 3B & 3C progressively replace the
- * remaining 10 routes.
+ * Batches 3A & 3B route 14 of 16 workspaces to native pages; only
+ * `architecture` and `docs` (plus the 2D `board/office` canvas) remain for Batch 3C.
  */
 export function WorkspaceHost(props: WorkspaceHostProps) {
   const loc = props.store.location;
@@ -170,6 +181,7 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
   const worktreeReloadTick = signal(0);
 
   const worktreesLoader = createSnapshotLoader((sig) => fetchWorktrees(props.origin!, sig));
+  const setupLoader = createSnapshotLoader((sig) => fetchSetupSnapshot(props.origin!, sig));
 
   effect(() => {
     const o = props.origin;
@@ -184,6 +196,38 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
     }
   });
 
+  effect(() => {
+    const o = props.origin;
+    const ws = workspace();
+    const tick = props.store.refreshTick();
+    if (!o) {
+      setupLoader.reset();
+      return;
+    }
+    if (ws === "agents" || ws === "skills" || ws === "hooks" || ws === "board") {
+      void setupLoader.load(`${o}:${tick}`);
+    }
+  });
+
+  const setupFailedReason = computed(() => {
+    const d = setupLoader.data();
+    if (d && d.status === "unavailable" && d.reason !== "collection_pending" && d.reason !== null) {
+      return d.reason;
+    }
+    if (setupLoader.state() === "error") return "unreachable";
+    return null;
+  });
+
+  const setupPending = computed(() => {
+    const d = setupLoader.data();
+    return (
+      setupLoader.state() === "loading" ||
+      (d !== null &&
+        d.status === "unavailable" &&
+        (d.reason === "collection_pending" || d.reason === null))
+    );
+  });
+
   return (
     <View testID="workspace-host" class="flex-1 bg-background">
       <If when={workspace() === "home"}>
@@ -194,6 +238,22 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
           origin={props.origin}
           refreshTick={props.store.refreshTick()}
           onNavigate={props.store.navigate}
+        />
+      </If>
+
+      <If when={workspace() === "board"}>
+        <BoardPage
+          locationItem={loc().item}
+          repositories={props.store.repositories()}
+          selectedRepoId={props.store.selectedRepoId()}
+          devActivity={props.store.devActivity()}
+          devActivityError={props.store.devActivityError()}
+          repositoriesError={props.store.repositoriesError()}
+          setupSnapshot={setupLoader.data()}
+          origin={props.origin}
+          refreshTick={props.store.refreshTick()}
+          onSelectRepo={(id) => props.store.selectRepo(id)}
+          onOpen={props.store.navigate}
         />
       </If>
 
@@ -223,11 +283,79 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
         />
       </If>
 
+      <If when={workspace() === "agents"}>
+        <AgentsPage
+          snapshot={setupLoader.data()}
+          loading={setupPending()}
+          failedReason={setupFailedReason()}
+          refreshFailed={setupLoader.data() !== null && setupLoader.error() !== null}
+          origin={props.origin}
+          refreshTick={props.store.refreshTick()}
+          onOpen={props.store.navigate}
+        />
+      </If>
+
+      <If when={workspace() === "antigravity-acp"}>
+        <AntigravityAcpPage
+          origin={props.origin}
+          refreshTick={props.store.refreshTick()}
+        />
+      </If>
+
+      <If when={workspace() === "skills"}>
+        <SkillsPage
+          snapshot={setupLoader.data()}
+          loading={setupPending()}
+          failedReason={setupFailedReason()}
+          refreshFailed={setupLoader.data() !== null && setupLoader.error() !== null}
+          onOpenTool={(id) =>
+            props.store.navigate({ workspace: "tools", module: null, item: id })
+          }
+        />
+      </If>
+
+      <If when={workspace() === "hooks"}>
+        <HooksPage
+          snapshot={setupLoader.data()}
+          loading={setupPending()}
+          failedReason={setupFailedReason()}
+          refreshFailed={setupLoader.data() !== null && setupLoader.error() !== null}
+        />
+      </If>
+
+      <If when={workspace() === "cli"}>
+        <CliPage
+          origin={props.origin}
+          refreshTick={props.store.refreshTick()}
+          onOpenTool={(id) =>
+            props.store.navigate({ workspace: "tools", module: null, item: id })
+          }
+        />
+      </If>
+
+      <If when={workspace() === "bots"}>
+        <BotsPage
+          origin={props.origin}
+          refreshTick={props.store.refreshTick()}
+        />
+      </If>
+
       <If when={workspace() === "tests"}>
         <TestsPage
           repositoryId={props.store.selectedRepoId()}
           origin={props.origin}
           refreshTick={props.store.refreshTick()}
+        />
+      </If>
+
+      <If when={workspace() === "rules"}>
+        <RulesPage
+          repositoryId={props.store.selectedRepoId()}
+          origin={props.origin}
+          refreshTick={props.store.refreshTick()}
+          segment={loc().item === RULES_LEDGER_ITEM ? "ledger" : "candidates"}
+          candidateId={rulesCandidateId(loc().item)}
+          onOpen={props.store.navigate}
         />
       </If>
 
@@ -248,16 +376,7 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
         />
       </If>
 
-      <If
-        when={
-          workspace() !== "home" &&
-          workspace() !== "repositories" &&
-          workspace() !== "worktrees" &&
-          workspace() !== "tests" &&
-          workspace() !== "system" &&
-          workspace() !== "tools"
-        }
-      >
+      <If when={workspace() === "architecture" || workspace() === "docs"}>
         <RemainingWorkspaceFallback
           store={props.store}
           origin={props.origin}

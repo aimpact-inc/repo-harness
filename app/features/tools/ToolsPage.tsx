@@ -28,6 +28,50 @@ const TOOLING_REPORT_COMMAND = "rh run check-agent-tooling";
 const ALL_KINDS: readonly ToolKind[] = ["local_tool", "skill", "cli", "resource"];
 type KindFilter = "all" | ToolKind;
 
+export interface ToolGroupProps {
+  readonly kind: ToolKind;
+  readonly onOpen: (id: string) => void;
+}
+
+export function ToolGroup(props: ToolGroupProps) {
+  const entries = computed(() =>
+    TOOL_CATALOG.tools.filter((entry) => entry.kind === props.kind),
+  );
+  return (
+    <RhCard class="gap-3">
+      <RhSectionHeader
+        title={t(`tools.group.${props.kind}`)}
+        right={<RhBadge tone="neutral" mono label={String(entries().length)} />}
+      />
+      <If
+        when={entries().length > 0}
+        else={<RhEmptyState icon="tools" title={t("tools.skills.emptyTier")} />}
+      >
+        <View class="gap-1">
+          <Each of={entries()} key={(tool) => tool.id}>
+            {(tool) => (
+              <Button
+                onPress={() => props.onOpen(tool().id)}
+                class="flex-row items-center justify-between gap-4 px-3 py-2 hover:bg-fill-hover rounded-sm"
+              >
+                <View class="flex-1 min-w-0 gap-0.5">
+                  <Text class="text-[13px] font-medium text-strong">{tool().name}</Text>
+                  <Text class="text-[11px] text-muted-foreground">
+                    {t(`tools.category.${tool().category}`)}
+                  </Text>
+                </View>
+                <Text class="text-[12px] text-muted-foreground shrink-0">
+                  {tool().license ?? t("tools.licenseUnknown")}
+                </Text>
+              </Button>
+            )}
+          </Each>
+        </View>
+      </If>
+    </RhCard>
+  );
+}
+
 export interface ToolsPageProps {
   readonly toolId: string | null;
   readonly onOpen: (id: string) => void;

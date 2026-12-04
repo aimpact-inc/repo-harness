@@ -163,6 +163,9 @@ export function parseWorkspaceLocation(fragment: string): WorkspaceLocation {
   }
   if (name === "board") {
     if (parameter === undefined) return boardHomeLocation("list");
+    if (parameter === "seats" && rest.length === 0) {
+      return { workspace: "board", module: null, item: "seats" };
+    }
     if (parameter === OFFICE_SEGMENT && rest.length === 0) return boardHomeLocation("office");
     const item = [parameter, ...rest].join("/");
     const room = boardRoom(item);

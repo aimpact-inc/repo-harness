@@ -133,7 +133,7 @@ describe("NSH desktop shell rendering", () => {
   test("renders shell, navigates across workspaces, and switches locale/theme", async () => {
     const app = await open("./test-entries/ReadyShell.tsx");
     expect(app.texts()).toContain("Board");
-    expect(app.texts()).toContain("#board/office");
+    expect(app.texts()).toContain("Office");
 
     await app.press("id:nav-item-worktrees");
     expect(app.texts()).toContain("Worktrees");
