@@ -5,6 +5,7 @@ export function boardRestFixture(
   args: readonly string[],
   pages: readonly Fixture[],
   olderComments: readonly Fixture[][] = [],
+  pulls?: Fixture,
 ): { status: number; stdout: string } | undefined {
   if (args[0] !== 'api' || args[1] !== '--hostname' || args[2] !== 'github.com') return;
   const endpoint = args[3];
@@ -58,17 +59,31 @@ export function boardRestFixture(
     const options = new URLSearchParams(query);
     const size = Number(options.get('per_page'));
     const page = Number(options.get('page'));
-    return ok(node.timelineItems.nodes.slice((page - 1) * size, page * size).map((event: Fixture) => ({
-      event: 'cross-referenced',
-      source: event?.source ? {
-        type: 'issue',
-        issue: {
-          number: event.source.number,
-          repository_url: `https://api.github.com/repos/${event.source.repository?.nameWithOwner ?? repository}`,
-          pull_request: event.source.number === undefined ? undefined : {},
-        },
-      } : null,
-    })));
+    return ok(node.timelineItems.nodes.slice((page - 1) * size, page * size).map((event: Fixture) => {
+      const refPr = event?.source?.number === undefined ? undefined : pulls?.[`pr${event.source.number}`];
+      const refState = event?.source?.state !== undefined
+        ? String(event.source.state).toLowerCase()
+        : refPr !== undefined ? (refPr.state === 'OPEN' ? 'open' : 'closed') : undefined;
+      const refUpdatedAt = event?.source && 'updated_at' in event.source
+        ? event.source.updated_at
+        : event?.source?.updatedAt
+          ?? (refPr !== undefined
+            ? ('updated_at' in refPr ? refPr.updated_at : refPr.updatedAt ?? refPr.mergedAt ?? refPr.commits?.nodes?.[0]?.commit?.committedDate ?? null)
+            : undefined);
+      return {
+        event: 'cross-referenced',
+        source: event?.source ? {
+          type: 'issue',
+          issue: {
+            number: event.source.number,
+            repository_url: `https://api.github.com/repos/${event.source.repository?.nameWithOwner ?? repository}`,
+            ...(refState === undefined ? {} : { state: refState }),
+            ...(refUpdatedAt === undefined ? {} : { updated_at: refUpdatedAt }),
+            pull_request: event.source.number === undefined ? undefined : {},
+          },
+        } : null,
+      };
+    }));
   }
 }
 

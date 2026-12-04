@@ -19,8 +19,12 @@ import { decodePlanBlock, PlanBlockError, planOrderIssues, planOrderUnits } from
 import { decodeReviewHazards, pathHazardHits, workflowEditAllowed } from '../src/core/board/hazards';
 import type { PullRequestReadinessV2 } from '../src/core/publication/merge-readiness';
 import { collectPullRequestMergeReadiness } from '../src/effects/publication/merge-readiness';
-import { collectBoard, collectBoardThrough, GH_MAX_BUFFER_BYTES, readGhJson, readParent, readLocalRepositoryId, readLocalRepositoryIdAsync, seatScreenHash, seatTerminalsWithBranches, type BoardCollectInput } from '../src/effects/board/collect';
-import { createKeyedSources, KEYED_SOURCE_MAX_AGE_MS, readinessKey } from '../src/effects/board/keyed-sources';
+import {
+  BOARD_GH_CONCURRENCY, boardAvailabilityFailure, collectBoard, collectBoardAsync, collectBoardThrough, collectBoardThroughAsync,
+  GH_MAX_BUFFER_BYTES, readGhJson, readGhJsonAsync, readParent, readLocalRepositoryId, readLocalRepositoryIdAsync,
+  seatScreenHash, seatTerminalsWithBranches, type BoardCollectAsyncInput, type BoardCollectInput,
+} from '../src/effects/board/collect';
+import { closedPullRequestKey, createKeyedSources, KEYED_SOURCE_MAX_AGE_MS, readinessKey } from '../src/effects/board/keyed-sources';
 import { Command } from 'commander';
 import { buildBoardCommand } from '../src/cli/commands/board';
 import { collectCommandManifest } from '../src/cli/commands/commands';
@@ -171,7 +175,7 @@ function replayInput(options: Replay): BoardCollectInput {
     host: options.host ?? boardHostPorts({ env: { PATH: `${join(root, 'bin')}:/bin:/usr/bin`, FIXTURES, HC_VERSION: options.hcVersion ?? HC_MIN_VERSION } }),
     gh_runner: (args) => {
       if (args[0] === 'repo') return answer({ nameWithOwner: 'Ancienttwo/repo-harness' });
-      const parentReply = boardRestFixture(args, parentPages, options.comments?.older);
+      const parentReply = boardRestFixture(args, parentPages, options.comments?.older, pulls.data.repository);
       if (parentReply !== undefined) return parentReply;
       const pullReply = boardRestPullFixture(args, pulls.data.repository, options.renamed);
       if (pullReply !== undefined) return pullReply;
@@ -787,6 +791,304 @@ test('keyed sources reuse an observed key until it changes or ages out, skip thr
   expect(readinessKey({ repository_id: 1, default_branch: 'main', read: baseRead, reads: [baseRead] })).not.toBeNull();
   expect(readinessKey({ repository_id: 1, default_branch: 'main', read: { ...baseRead, readiness_inputs: { ...baseRead.readiness_inputs, updated_at: null } }, reads: [baseRead] })).toBeNull();
   expect(readinessKey({ repository_id: 1, default_branch: 'main', read: { ...baseRead, readiness_inputs: { ...baseRead.readiness_inputs, review_comment_count: null } }, reads: [baseRead] })).toBeNull();
+});
+
+test('keyed sources reuse merged and closed PR reads when updated_at is unchanged and re-read on update, reopen, missing/conflicting updated_at, incomplete read or max age (#3892)', async () => {
+  let pr1462UpdatedAt: string | null = '2026-11-02T19:40:18Z';
+  let pr1492State: 'CLOSED' | 'OPEN' = 'CLOSED';
+  let pr1492UpdatedAt: string | null = '2026-11-02T20:10:00Z';
+  let timeline1462UpdatedAt: string | null | undefined;
+  let now = REPLAY_NOW;
+  const input = replayInput({
+    pulls: (data) => {
+      data.repository.pr1462.updated_at = pr1462UpdatedAt;
+      data.repository.pr1492.state = 'CLOSED';
+      data.repository.pr1492.mergedAt = null;
+      data.repository.pr1492.updated_at = pr1492UpdatedAt;
+    },
+  });
+  const baseGh = input.gh_runner!;
+  let pullCalls: string[] = [];
+  const gh: BoardCollectInput['gh_runner'] = (args) => {
+    const endpoint = args[3] ?? '';
+    if (/\/pulls\/\d+$/u.test(endpoint)) pullCalls.push(endpoint);
+    const answer = baseGh(args);
+    if (endpoint === 'repos/Ancienttwo/repo-harness/pulls/1462') {
+      const pull = JSON.parse(answer.stdout);
+      pull.updated_at = pr1462UpdatedAt;
+      return { ...answer, stdout: JSON.stringify(pull) };
+    }
+    if (endpoint === 'repos/Ancienttwo/repo-harness/pulls/1492') {
+      const pull = JSON.parse(answer.stdout);
+      pull.state = pr1492State.toLowerCase();
+      pull.merged = false;
+      pull.updated_at = pr1492UpdatedAt;
+      return { ...answer, stdout: JSON.stringify(pull) };
+    }
+    if (endpoint.includes('/timeline?')) {
+      const rows = JSON.parse(answer.stdout) as Json[];
+      for (const row of rows) {
+        const ref = row?.source?.issue;
+        if (ref?.number === 1462) {
+          if (timeline1462UpdatedAt === undefined) ref.updated_at = pr1462UpdatedAt;
+          else ref.updated_at = timeline1462UpdatedAt;
+        }
+        if (ref?.number === 1492) {
+          ref.state = pr1492State.toLowerCase();
+          ref.updated_at = pr1492UpdatedAt;
+        }
+      }
+      return { ...answer, stdout: JSON.stringify(rows) };
+    }
+    return answer;
+  };
+  const sources = createKeyedSources();
+  const readAsync = () => collectBoardThroughAsync({ ...input, gh_runner: gh, now: () => now }, sources);
+
+  // Pass 1 reads merged #1462 and closed #1492 and stores both in KeyedSources.
+  const first = await readAsync();
+  expect(pullCalls.filter(call => call.endsWith('/pulls/1462')).length).toBeGreaterThan(0);
+  expect(pullCalls.filter(call => call.endsWith('/pulls/1492')).length).toBeGreaterThan(0);
+
+  // Pass 2 through the same store issues no pulls/{n} call for unchanged merged #1462 or closed #1492.
+  pullCalls = [];
+  now = new Date(REPLAY_NOW.getTime() + 60_000);
+  const second = await readAsync();
+  expect(pullCalls.filter(call => call.endsWith('/pulls/1462'))).toEqual([]);
+  expect(pullCalls.filter(call => call.endsWith('/pulls/1492'))).toEqual([]);
+  expect(pullCalls.filter(call => call.endsWith('/pulls/1491')).length).toBeGreaterThan(0);
+  expect(second.pull_requests).toEqual(first.pull_requests);
+
+  // Sync collectBoardThrough shares the exact same store entries.
+  pullCalls = [];
+  const syncSecond = collectBoardThrough({ ...input, gh_runner: gh, now: () => now }, sources);
+  expect(pullCalls.filter(call => call.endsWith('/pulls/1462'))).toEqual([]);
+  expect(pullCalls.filter(call => call.endsWith('/pulls/1492'))).toEqual([]);
+  expect(syncSecond.pull_requests).toEqual(first.pull_requests);
+
+  // Bumping updated_at on merged #1462 re-reads #1462 while keeping closed #1492 cached.
+  pullCalls = [];
+  pr1462UpdatedAt = '2026-11-02T20:30:00Z';
+  await readAsync();
+  expect(pullCalls.filter(call => call.endsWith('/pulls/1462')).length).toBeGreaterThan(0);
+  expect(pullCalls.filter(call => call.endsWith('/pulls/1492'))).toEqual([]);
+
+  // Reopening closed #1492 in the timeline bypasses the closed PR cache even at the same updated_at.
+  pullCalls = [];
+  pr1492State = 'OPEN';
+  await readAsync();
+  expect(pullCalls.filter(call => call.endsWith('/pulls/1492')).length).toBeGreaterThan(0);
+  expect(pullCalls.filter(call => call.endsWith('/pulls/1462'))).toEqual([]);
+
+  // Missing timeline updated_at fails closed and re-reads #1462.
+  pullCalls = [];
+  timeline1462UpdatedAt = null;
+  await readAsync();
+  expect(pullCalls.filter(call => call.endsWith('/pulls/1462')).length).toBeGreaterThan(0);
+  timeline1462UpdatedAt = undefined;
+
+  // Expiry at KEYED_SOURCE_MAX_AGE_MS re-reads #1462.
+  pullCalls = [];
+  now = new Date(REPLAY_NOW.getTime() + KEYED_SOURCE_MAX_AGE_MS + 60_000);
+  await readAsync();
+  expect(pullCalls.filter(call => call.endsWith('/pulls/1462')).length).toBeGreaterThan(0);
+
+  // Conflicting timeline updated_at across two sub-issues fails closed and re-reads the closed PR.
+  const conflictInput = replayInput({
+    parent: (data) => {
+      issueNode(data, 1481).timelineItems.nodes.push({ source: { number: 1462, state: 'CLOSED', updated_at: '2026-11-02T19:40:18Z', repository: { nameWithOwner: 'Ancienttwo/repo-harness' } } });
+      issueNode(data, 1482).timelineItems.nodes.find((entry: Json) => entry.source?.number === 1462).source.updated_at = '2026-11-02T19:45:00Z';
+    },
+    pulls: (data) => { data.repository.pr1462.updated_at = '2026-11-02T19:45:00Z'; },
+  });
+  const conflictStore = createKeyedSources();
+  let conflict1462Calls = 0;
+  const conflictGh: BoardCollectInput['gh_runner'] = (args) => {
+    if ((args[3] ?? '').endsWith('/pulls/1462')) conflict1462Calls += 1;
+    return conflictInput.gh_runner!(args);
+  };
+  await collectBoardThroughAsync({ ...conflictInput, gh_runner: conflictGh }, conflictStore);
+  const afterFirst = conflict1462Calls;
+  await collectBoardThroughAsync({ ...conflictInput, gh_runner: conflictGh }, conflictStore);
+  expect(conflict1462Calls).toBeGreaterThan(afterFirst);
+
+  // Incomplete closed PR reads (failed files or failed comments) are not stored.
+  for (const failPattern of ['/pulls/1462/files?', '/issues/1462/comments?']) {
+    const incompleteStore = createKeyedSources();
+    let calls1462 = 0;
+    const incompleteGh: BoardCollectInput['gh_runner'] = (args) => {
+      const endpoint = args[3] ?? '';
+      if (endpoint.endsWith('/pulls/1462')) calls1462 += 1;
+      if (endpoint.includes(failPattern)) return { status: 1, stdout: '', stderr: 'gh: HTTP 500' };
+      return input.gh_runner!(args);
+    };
+    await collectBoardThroughAsync({ ...input, gh_runner: incompleteGh }, incompleteStore);
+    const firstCalls = calls1462;
+    await collectBoardThroughAsync({ ...input, gh_runner: incompleteGh }, incompleteStore);
+    expect(calls1462).toBeGreaterThan(firstCalls);
+  }
+
+  expect(closedPullRequestKey({ repository: 'Ancienttwo/repo-harness', number: 1462, updated_at: null, state: 'closed' })).toBeNull();
+  expect(closedPullRequestKey({ repository: 'Ancienttwo/repo-harness', number: 1462, updated_at: '2026-11-02T19:40:18Z', state: 'open' })).toBeNull();
+});
+
+test('collectBoardAsync runs per-PR reads with bounded concurrency (6), keeps head-pinning, and preserves error classes on parallel failure (#3892)', async () => {
+  const extras = Array.from({ length: 8 }, (_, index) => 1700 + index);
+  const input = replayInput({
+    parent: (data) => {
+      issueNode(data, 1475).timelineItems.nodes.push(
+        ...extras.map(number => ({ source: { number, repository: { nameWithOwner: 'Ancienttwo/repo-harness' } } })),
+      );
+    },
+    pulls: (data) => {
+      for (const number of extras) {
+        data.repository[`pr${number}`] = { ...data.repository.pr1462, number, url: `https://github.com/Ancienttwo/repo-harness/pull/${number}` };
+      }
+    },
+  });
+  const syncBoard = collectBoard(input);
+  let inFlight = 0;
+  let maxInFlight = 0;
+  let barrierReleased = false;
+  const heldPullResolvers: (() => void)[] = [];
+  const asyncRunner: BoardCollectAsyncInput['gh_runner'] = async (args) => {
+    inFlight += 1;
+    if (inFlight > maxInFlight) maxInFlight = inFlight;
+    try {
+      const endpoint = args[3] ?? '';
+      if (!barrierReleased && /\/pulls\/\d+$/u.test(endpoint)) {
+        // Hold the first wave of PR reads until all BOARD_GH_CONCURRENCY slots fill, proving real bounded concurrency without sleeps.
+        if (heldPullResolvers.length + 1 >= BOARD_GH_CONCURRENCY) {
+          barrierReleased = true;
+          for (const release of heldPullResolvers.splice(0)) release();
+        } else {
+          await new Promise<void>(resolve => { heldPullResolvers.push(resolve); });
+        }
+      } else {
+        await Promise.resolve();
+      }
+      return input.gh_runner!(args);
+    } finally {
+      inFlight -= 1;
+    }
+  };
+  const asyncBoard = await collectBoardAsync({ ...input, gh_runner: asyncRunner });
+  expect(asyncBoard).toEqual(syncBoard);
+  expect(barrierReleased).toBe(true);
+  expect(maxInFlight).toBe(BOARD_GH_CONCURRENCY);
+  expect(inFlight).toBe(0);
+
+  // Head-pinning check (`changed while reading files`) still fails with BoardSourceError under parallel reads.
+  let pull1491Count = 0;
+  let caughtPinned: unknown;
+  try {
+    await collectBoardAsync({
+      ...input,
+      gh_runner: async (args) => {
+        await Promise.resolve();
+        const answer = input.gh_runner!(args);
+        if (args[3] === 'repos/Ancienttwo/repo-harness/pulls/1491' && ++pull1491Count === 2) {
+          const moved = JSON.parse(answer.stdout);
+          moved.head.sha = 'f'.repeat(40);
+          return { ...answer, stdout: JSON.stringify(moved) };
+        }
+        return answer;
+      },
+    });
+  } catch (error) {
+    caughtPinned = error;
+  }
+  expect(caughtPinned).toBeInstanceOf(BoardSourceError);
+  expect((caughtPinned as Error).message).toContain('PR #1491 changed while reading files');
+
+  // Negative: HTTP 502 in one parallel PR read fails the board read with BoardCollectError(httpStatus=502).
+  let caught502: unknown;
+  try {
+    await collectBoardAsync({
+      ...input,
+      gh_runner: async (args) => {
+        await Promise.resolve();
+        if (args[3] === 'repos/Ancienttwo/repo-harness/pulls/1494') return { status: 1, stdout: '', stderr: 'gh: Bad Gateway (HTTP 502)' };
+        return input.gh_runner!(args);
+      },
+    });
+  } catch (error) {
+    caught502 = error;
+  }
+  expect(caught502).toBeInstanceOf(BoardCollectError);
+  expect((caught502 as BoardCollectError).httpStatus).toBe(502);
+  expect(boardAvailabilityFailure(caught502)).toBe(true);
+
+  // Negative: invalid JSON in one parallel PR read fails with BoardCollectError.
+  let caughtInvalidJson: unknown;
+  try {
+    await collectBoardAsync({
+      ...input,
+      gh_runner: async (args) => {
+        await Promise.resolve();
+        if (args[3] === 'repos/Ancienttwo/repo-harness/pulls/1494') return { status: 0, stdout: '{not-json' };
+        return input.gh_runner!(args);
+      },
+    });
+  } catch (error) {
+    caughtInvalidJson = error;
+  }
+  expect(caughtInvalidJson).toBeInstanceOf(BoardCollectError);
+  expect((caughtInvalidJson as BoardCollectError).httpStatus).toBeNull();
+  expect((caughtInvalidJson as BoardCollectError).message).toContain('returned invalid JSON');
+
+  // Negative: ENOBUFS in one parallel PR read fails with GhOutputLimitError even when a sibling PR returns 502.
+  const enobufs = { status: null, stdout: '', signal: 'SIGKILL' as const, error: Object.assign(new Error('spawnSync gh ENOBUFS'), { code: 'ENOBUFS' }) };
+  let siblingArrived = 0;
+  const siblingWaiters: (() => void)[] = [];
+  let caughtLimit: unknown;
+  try {
+    await collectBoardAsync({
+      ...input,
+      gh_runner: async (args) => {
+        const endpoint = args[3] ?? '';
+        if (endpoint === 'repos/Ancienttwo/repo-harness/pulls/1491' || endpoint === 'repos/Ancienttwo/repo-harness/pulls/1494') {
+          if (++siblingArrived >= 2) {
+            for (const release of siblingWaiters.splice(0)) release();
+          } else {
+            await new Promise<void>(resolve => { siblingWaiters.push(resolve); });
+          }
+        }
+        if (endpoint === 'repos/Ancienttwo/repo-harness/pulls/1491') return { status: 1, stdout: '', stderr: 'gh: Bad Gateway (HTTP 502)' };
+        if (endpoint === 'repos/Ancienttwo/repo-harness/pulls/1494') return enobufs;
+        return input.gh_runner!(args);
+      },
+    });
+  } catch (error) {
+    caughtLimit = error;
+  }
+  expect(siblingArrived).toBe(2);
+  expect(caughtLimit).toBeInstanceOf(GhOutputLimitError);
+  expect((caughtLimit as BoardCollectError).endedWithoutExit).toBe(false);
+
+  // Real async subprocess error classes via readGhJsonAsync: maxBuffer, timeout and ENOENT.
+  if (process.platform !== 'win32') {
+    const largeGh = join(input.repo_root, 'gh-async-large');
+    writeFileSync(largeGh, `#!/bin/sh\nhead -c ${GH_MAX_BUFFER_BYTES + 1} /dev/zero\n`, { mode: 0o755 });
+    let largeErr: unknown;
+    try { await readGhJsonAsync({ repo_root: input.repo_root, gh_bin: largeGh }, ['api', 'repos/o/r']); } catch (error) { largeErr = error; }
+    expect(largeErr).toBeInstanceOf(GhOutputLimitError);
+    expect((largeErr as BoardCollectError).endedWithoutExit).toBe(false);
+
+    const slowGh = join(input.repo_root, 'gh-async-slow');
+    writeFileSync(slowGh, '#!/bin/sh\nsleep 5\n', { mode: 0o755 });
+    let timeoutErr: unknown;
+    try { await readGhJsonAsync({ repo_root: input.repo_root, gh_bin: slowGh, timeout_ms: 100 }, ['api', 'repos/o/r']); } catch (error) { timeoutErr = error; }
+    expect(timeoutErr).toBeInstanceOf(BoardCollectError);
+    expect((timeoutErr as BoardCollectError).endedWithoutExit).toBe(true);
+    expect(boardAvailabilityFailure(timeoutErr)).toBe(true);
+
+    let missingErr: unknown;
+    try { await readGhJsonAsync({ repo_root: input.repo_root, gh_bin: join(input.repo_root, 'no-such-gh') }, ['api', 'repos/o/r']); } catch (error) { missingErr = error; }
+    expect(missingErr).toBeInstanceOf(BoardCollectError);
+    expect((missingErr as BoardCollectError).endedWithoutExit).toBe(false);
+    expect(boardAvailabilityFailure(missingErr)).toBe(false);
+  }
 });
 
 test('acts read through a fresh keyed source store: each collectBoard and board merge call on the default path reads readiness again', () => {
