@@ -66,7 +66,7 @@ jobs:
           CI_PATH_REFERENCE_CACHE: ${{ runner.temp }}/ci-path-references.json
           TEST_DURATIONS_FILE: ${{ runner.temp }}/test-durations.json
           # The verify matrix runs one shard per plan array.
-          CI_SHARD_TOTAL: 3
+          CI_SHARD_TOTAL: 4
         run: bun scripts/select-ci-coverage.ts
       - uses: actions/upload-artifact@v4
         if: steps.select.outputs.mode == 'affected'
@@ -169,6 +169,11 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-install-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-install-${{ runner.os }}-
       - run: bun install --frozen-lockfile
       - name: Run the projection provider test
         shell: bash
@@ -183,9 +188,12 @@ jobs:
     runs-on: macos-15-intel
     # Slow macos-15-intel hosts take 2.4 to 2.8 times as long for setup
     # and tests (#3152).
-    # Each file keeps its own job budget. On Intel, acceptance-receipt took
-    # 471 s after 106 s of setup, leaving no room for lifecycle in the same
-    # job (#2983).
+    # Under the 20-minute (1200 s) budget from #3152, the four files fit in
+    # two balanced legs (#3899): generic-review + generic-review-oar-seam
+    # (slow daily: 331 + 365 + 106 s setup = 802 s) and acceptance-receipt +
+    # herdr-task-lifecycle (slow daily: 549 + 64 + 106 s setup = 719 s; #2983
+    # slow Intel PR was 471 + 70 + 106 = 647 s). One leg would exceed 1200 s
+    # on slow daily hosts (~1415 s).
     # --timeout 60000 sets the unchanged Bun default of 60 s per case.
     # A case override in the test file still wins, so a hung case fails at
     # its own case timeout, not at 60 s.
@@ -195,10 +203,8 @@ jobs:
       fail-fast: false
       matrix:
         test:
-          - tests/generic-review.test.ts
-          - tests/generic-review-oar-seam.test.ts
-          - tests/acceptance-receipt.test.ts
-          - tests/herdr-task-lifecycle.test.ts
+          - tests/generic-review.test.ts tests/generic-review-oar-seam.test.ts
+          - tests/acceptance-receipt.test.ts tests/herdr-task-lifecycle.test.ts
     steps:
       - uses: actions/checkout@v4
         with:
@@ -237,7 +243,7 @@ jobs:
           bun run test:files "${files[@]}" "$@" --timeout 60000 --max-concurrency 1
 
   verify:
-    name: Affected tests (shard ${{ matrix.shard }}/3)
+    name: Affected tests (shard ${{ matrix.shard }}/4)
     needs: selection
     if: needs.selection.outputs.mode == 'affected' && github.event.pull_request.draft != true
     runs-on: ubuntu-latest
@@ -246,7 +252,7 @@ jobs:
       # Each shard keeps its own failure evidence; Required / CI reads the matrix result.
       fail-fast: false
       matrix:
-        shard: [0, 1, 2]
+        shard: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -274,7 +280,8 @@ jobs:
         uses: ./.github/actions/install-pinned-herdr-core
       - run: bash scripts/check-ci.sh affected
         env:
-          CI_SHARD: ${{ matrix.shard }}/3
+          CI_SHARD: ${{ matrix.shard }}/4
+          BUN_TEST_JOBS: '4'
       # Per-file JUnit reports from scripts/lib/ci-run-tests.sh. A shard with no selected file has none.
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
