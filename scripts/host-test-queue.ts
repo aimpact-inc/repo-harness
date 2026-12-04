@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
-// One host test queue for every worktree on this host. See
-// src/effects/locking/host-test-queue.ts for the ordering and stale-holder rules.
+// One host test queue for every worktree on this host: affected runs share N
+// slots; full and release runs keep the host alone. See
+// src/effects/locking/host-test-queue.ts for the slot, ordering and stale-holder rules.
 import { spawn } from 'child_process';
 import { constants } from 'os';
 import {
@@ -26,8 +27,7 @@ function usage(): never {
   process.exit(2);
 }
 
-function describe(entry: HostTestQueueEntry | null, pid: number): string {
-  if (entry === null) return `pid ${pid}`;
+function describe(entry: HostTestQueueEntry): string {
   return `pid ${entry.pid} ${entry.kind} in ${entry.cwd}: ${entry.command.join(' ')}`;
 }
 
@@ -37,12 +37,16 @@ function printStatus(json: boolean): void {
     process.stdout.write(`${JSON.stringify(state, null, 2)}\n`);
     return;
   }
-  const holder = state.holder;
-  process.stdout.write(holder === null
-    ? 'holder: none\n'
-    : `holder: ${describe(holder.entry, holder.pid)} (${holder.liveness}) since ${holder.entry?.acquiredAt ?? 'unknown'}\n`);
+  process.stdout.write(`slots: ${state.slots}\n`);
+  if (state.holders.length === 0) {
+    process.stdout.write('holders: none\n');
+  } else {
+    for (const [index, entry] of state.holders.entries()) {
+      process.stdout.write(`holder ${index + 1}: ${describe(entry)} (${entry.liveness}) since ${entry.acquiredAt ?? 'unknown'}\n`);
+    }
+  }
   for (const [index, entry] of state.waiting.entries()) {
-    process.stdout.write(`waiting ${index + 1}: ${describe(entry, entry.pid)} (${entry.liveness}) since ${entry.enqueuedAt}\n`);
+    process.stdout.write(`waiting ${index + 1}: ${describe(entry)} (${entry.liveness}) since ${entry.enqueuedAt}\n`);
   }
 }
 
@@ -50,7 +54,7 @@ function exitStatus(code: number | null, signal: NodeJS.Signals | null): number 
   return code ?? 128 + (signal ? constants.signals[signal] : 1);
 }
 
-/** Runs a command inside a queued run: it already owns the host. */
+/** Runs a command inside a queued run: it already owns a queue slot. */
 function runNested(command: readonly string[]): Promise<number> {
   return new Promise((resolveExit, rejectExit) => {
     const child = spawn(command[0]!, command.slice(1), { stdio: 'inherit' });
@@ -117,8 +121,10 @@ async function run(kind: HostTestRunKind, command: readonly string[]): Promise<n
   if (isHostTestQueueHolder()) return runNested(command);
   const handle = await enterHostTestQueue({ kind, cwd: process.cwd(), command }, {
     onWait(state, position) {
-      const holder = state.holder === null ? 'none' : describe(state.holder.entry, state.holder.pid);
-      process.stderr.write(`[host-test-queue] waiting: ${position} run(s) ahead; holder ${holder}\n`);
+      const holders = state.holders.length === 0
+        ? 'none'
+        : state.holders.map((entry) => describe(entry)).join('; ');
+      process.stderr.write(`[host-test-queue] waiting: ${position} run(s) ahead; slots ${state.holders.length}/${state.slots}; holder(s) ${holders}\n`);
     },
     onStaleReclaim(lockPath) {
       process.stderr.write(`[host-test-queue] freed the lock of a dead holder: ${lockPath}\n`);

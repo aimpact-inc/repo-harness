@@ -7,8 +7,10 @@ import { join, resolve } from 'path';
 import {
   enterHostTestQueue,
   HOST_TEST_QUEUE_HOLDER_ENV,
+  HOST_TEST_QUEUE_SLOTS_ENV,
   isHostTestQueueHolder,
   readHostTestQueueState,
+  resolveHostTestQueueSlots,
   type HostTestQueueHandle,
   type HostTestRunKind,
 } from '../../src/effects/locking/host-test-queue.ts';
@@ -16,14 +18,22 @@ import {
 const ROOT = resolve(import.meta.dir, '../..');
 const roots: string[] = [];
 
-function queueEnv(): NodeJS.ProcessEnv {
+function queueEnv(slots?: number): NodeJS.ProcessEnv {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'rh-host-test-queue-')));
   roots.push(root);
-  return { REPO_HARNESS_HOME: join(root, '.repo-harness') };
+  return {
+    REPO_HARNESS_HOME: join(root, '.repo-harness'),
+    ...(slots === undefined ? {} : { [HOST_TEST_QUEUE_SLOTS_ENV]: String(slots) }),
+  };
 }
 
-function enter(env: NodeJS.ProcessEnv, kind: HostTestRunKind, label: string): Promise<HostTestQueueHandle> {
-  return enterHostTestQueue({ kind, cwd: ROOT, command: [label] }, { env, pollMs: 10 });
+function enter(
+  env: NodeJS.ProcessEnv,
+  kind: HostTestRunKind,
+  label: string,
+  onStaleReclaim?: (lockPath: string) => void,
+): Promise<HostTestQueueHandle> {
+  return enterHostTestQueue({ kind, cwd: ROOT, command: [label] }, { env, pollMs: 10, onStaleReclaim });
 }
 
 async function until<T>(read: () => T | null | undefined): Promise<T> {
@@ -65,16 +75,103 @@ describe('host test queue', () => {
     } finally { probe.mockRestore(); }
   });
 
+  test('slot limit defaults from CPU count, honors env override and rejects invalid values', () => {
+    expect(resolveHostTestQueueSlots({}, 1)).toBe(1);
+    expect(resolveHostTestQueueSlots({}, 3)).toBe(1);
+    expect(resolveHostTestQueueSlots({}, 4)).toBe(1);
+    expect(resolveHostTestQueueSlots({}, 8)).toBe(2);
+    expect(resolveHostTestQueueSlots({}, 12)).toBe(3);
+    expect(resolveHostTestQueueSlots({}, 16)).toBe(4);
+    expect(resolveHostTestQueueSlots({ [HOST_TEST_QUEUE_SLOTS_ENV]: '' }, 8)).toBe(2);
+    expect(resolveHostTestQueueSlots({ [HOST_TEST_QUEUE_SLOTS_ENV]: '2' }, 16)).toBe(2);
+    for (const invalid of ['0', '-1', '2.5', 'abc']) {
+      expect(() => resolveHostTestQueueSlots({ [HOST_TEST_QUEUE_SLOTS_ENV]: invalid }, 8)).toThrow(HOST_TEST_QUEUE_SLOTS_ENV);
+    }
+  });
+
   test('a free queue grants the run, shows its holder and is free after release', async () => {
     const env = queueEnv();
     const handle = await enter(env, 'affected', 'first');
     const state = readHostTestQueueState(env);
-    expect(state.holder?.pid).toBe(process.pid);
-    expect(state.holder?.entry?.command).toEqual(['first']);
-    expect(state.holder?.entry?.acquiredAt).not.toBeNull();
+    expect(state.holders).toHaveLength(1);
+    expect(state.holders[0]?.pid).toBe(process.pid);
+    expect(state.holders[0]?.command).toEqual(['first']);
+    expect(state.holders[0]?.acquiredAt).not.toBeNull();
     expect(state.waiting).toEqual([]);
     handle.release();
-    expect(readHostTestQueueState(env)).toMatchObject({ holder: null, waiting: [] });
+    expect(readHostTestQueueState(env)).toMatchObject({ holders: [], waiting: [] });
+  });
+
+  test('two affected runs with N=2 hold slots at the same time and a third waits until one releases', async () => {
+    const env = queueEnv(2);
+    const first = await enter(env, 'affected', 'first');
+    const second = await enter(env, 'affected', 'second');
+    const state = readHostTestQueueState(env);
+    expect(state.slots).toBe(2);
+    expect(state.holders.map((entry) => entry.command[0])).toEqual(['first', 'second']);
+    expect(isHostTestQueueHolder({ ...env, [HOST_TEST_QUEUE_HOLDER_ENV]: first.token })).toBe(true);
+    expect(isHostTestQueueHolder({ ...env, [HOST_TEST_QUEUE_HOLDER_ENV]: second.token })).toBe(true);
+
+    let thirdGranted = false;
+    const third = enter(env, 'affected', 'third').then((handle) => { thirdGranted = true; return handle; });
+    await until(() => readHostTestQueueState(env).waiting.length === 1 || null);
+    await Bun.sleep(50);
+    expect(thirdGranted).toBe(false);
+
+    first.release();
+    const thirdHandle = await third;
+    expect(isHostTestQueueHolder({ ...env, [HOST_TEST_QUEUE_HOLDER_ENV]: first.token })).toBe(false);
+    expect(isHostTestQueueHolder({ ...env, [HOST_TEST_QUEUE_HOLDER_ENV]: second.token })).toBe(true);
+    expect(isHostTestQueueHolder({ ...env, [HOST_TEST_QUEUE_HOLDER_ENV]: thirdHandle.token })).toBe(true);
+    expect(readHostTestQueueState(env).holders.map((entry) => entry.command[0])).toEqual(['second', 'third']);
+    second.release();
+    thirdHandle.release();
+    expect(readHostTestQueueState(env)).toMatchObject({ holders: [], waiting: [] });
+  });
+
+  test('full and release wait until all affected runs end, and a new affected run waits behind them', async () => {
+    const env = queueEnv(2);
+    const a1 = await enter(env, 'affected', 'a1');
+    const a2 = await enter(env, 'affected', 'a2');
+    const order: string[] = [];
+
+    const full = enter(env, 'full', 'full').then((handle) => { order.push('full'); return handle; });
+    await until(() => readHostTestQueueState(env).waiting.length === 1 || null);
+    const a3 = enter(env, 'affected', 'a3').then((handle) => { order.push('a3'); return handle; });
+    await until(() => readHostTestQueueState(env).waiting.length === 2 || null);
+    expect(readHostTestQueueState(env).waiting.map((entry) => entry.command[0])).toEqual(['full', 'a3']);
+
+    // Freeing one slot while a2 still runs admits neither full nor the affected run behind it.
+    a1.release();
+    await Bun.sleep(50);
+    expect(order).toEqual([]);
+    expect(readHostTestQueueState(env).holders.map((entry) => entry.command[0])).toEqual(['a2']);
+
+    a2.release();
+    const fullHandle = await full;
+    await Bun.sleep(50);
+    expect(order).toEqual(['full']);
+    expect(readHostTestQueueState(env).holders.map((entry) => entry.command[0])).toEqual(['full']);
+
+    fullHandle.release();
+    const a3Handle = await a3;
+    expect(order).toEqual(['full', 'a3']);
+
+    // A release run also drains active affected runs and blocks a later affected run.
+    const release = enter(env, 'release', 'release').then((handle) => { order.push('release'); return handle; });
+    await until(() => readHostTestQueueState(env).waiting.length === 1 || null);
+    const a4 = enter(env, 'affected', 'a4').then((handle) => { order.push('a4'); return handle; });
+    await until(() => readHostTestQueueState(env).waiting.length === 2 || null);
+    await Bun.sleep(50);
+    expect(order).toEqual(['full', 'a3']);
+
+    a3Handle.release();
+    const releaseHandle = await release;
+    await Bun.sleep(50);
+    expect(order).toEqual(['full', 'a3', 'release']);
+    releaseHandle.release();
+    (await a4).release();
+    expect(order).toEqual(['full', 'a3', 'release', 'a4']);
   });
 
   test('every run waits for the holder, and a release check runs before an earlier affected run', async () => {
@@ -114,11 +211,12 @@ describe('host test queue', () => {
     const env = queueEnv();
     const holderEnv = { ...process.env, ...env };
     delete holderEnv[HOST_TEST_QUEUE_HOLDER_ENV];
+    delete holderEnv[HOST_TEST_QUEUE_SLOTS_ENV];
     const wrapper = spawn('bun', ['scripts/host-test-queue.ts', 'run', '--kind', 'full', '--', 'sleep', '30'], { cwd: ROOT, env: holderEnv, stdio: 'ignore' });
-    const pgid = await until(() => readHostTestQueueState(env).holder?.entry?.pgid);
+    const pgid = await until(() => readHostTestQueueState(env).holders[0]?.pgid);
     wrapper.kill('SIGKILL');
     await until(() => (wrapper.exitCode !== null || wrapper.signalCode !== null) || null);
-    expect(readHostTestQueueState(env).holder?.liveness).toBe('live');
+    expect(readHostTestQueueState(env).holders[0]?.liveness).toBe('live');
 
     let granted = false;
     const next = enter(env, 'affected', 'next').then((handle) => { granted = true; return handle; });
@@ -128,10 +226,43 @@ describe('host test queue', () => {
 
     const handle = await next;
     const state = readHostTestQueueState(env);
-    expect(state.holder?.pid).toBe(process.pid);
-    expect(state.holder?.entry?.command).toEqual(['next']);
+    expect(state.holders).toHaveLength(1);
+    expect(state.holders[0]?.pid).toBe(process.pid);
+    expect(state.holders[0]?.command).toEqual(['next']);
     expect(state.waiting).toEqual([]);
     handle.release();
+  });
+
+  test('a dead affected holder slot is freed while another affected holder keeps its slot', async () => {
+    const env = queueEnv(2);
+    const live = await enter(env, 'affected', 'live');
+    const holderEnv = { ...process.env, ...env };
+    delete holderEnv[HOST_TEST_QUEUE_HOLDER_ENV];
+    const wrapper = spawn('bun', ['scripts/host-test-queue.ts', 'run', '--kind', 'affected', '--', 'sleep', '30'], { cwd: ROOT, env: holderEnv, stdio: 'ignore' });
+    let pgid: number | undefined;
+    try {
+      pgid = await until(() => readHostTestQueueState(env).holders.find((entry) => entry.pid !== process.pid)?.pgid);
+      const reclaimed: string[] = [];
+      let nextGranted = false;
+      const next = enter(env, 'affected', 'next', (path) => reclaimed.push(path)).then((handle) => { nextGranted = true; return handle; });
+      await until(() => readHostTestQueueState(env).waiting.length === 1 || null);
+
+      wrapper.kill('SIGKILL');
+      await until(() => (wrapper.exitCode !== null || wrapper.signalCode !== null) || null);
+      await Bun.sleep(150);
+      expect(nextGranted).toBe(false);
+
+      process.kill(-pgid, 'SIGKILL');
+      pgid = undefined;
+      const nextHandle = await next;
+      expect(reclaimed).toHaveLength(1);
+      expect(readHostTestQueueState(env).holders.map((entry) => entry.command[0])).toEqual(['live', 'next']);
+      nextHandle.release();
+    } finally {
+      if (wrapper.exitCode === null && wrapper.signalCode === null) wrapper.kill('SIGKILL');
+      if (pgid !== undefined) try { process.kill(-pgid, 'SIGKILL'); } catch {}
+      live.release();
+    }
   });
 
   test('an empty lock directory left by a killed publisher is freed', async () => {
@@ -141,7 +272,7 @@ describe('host test queue', () => {
     const old = new Date(Date.now() - 60_000);
     utimesSync(lock, old, old);
     const handle = await enter(env, 'affected', 'after-empty');
-    expect(readHostTestQueueState(env).holder?.entry?.command).toEqual(['after-empty']);
+    expect(readHostTestQueueState(env).holders[0]?.command).toEqual(['after-empty']);
     handle.release();
   });
 

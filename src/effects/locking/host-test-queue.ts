@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'fs';
 import { randomUUID } from 'crypto';
+import { availableParallelism } from 'os';
 import { join } from 'path';
 import { retryWindowsSharingRace } from '../atomic-append.ts';
 import { processGroupExists } from '../process-group-termination.ts';
@@ -8,17 +9,19 @@ import {
   acquireExclusiveDirectoryLock,
   ExclusiveLockContentionError,
   exclusiveDirectoryLockOwnerLiveness,
-  readExclusiveDirectoryLockOwner,
   type ExclusiveDirectoryLockHandle,
   type ExclusiveDirectoryLockOwnerLiveness,
 } from './exclusive-directory-lock.ts';
 import { currentProcessStartTime } from './process-start-time.ts';
 
 /**
- * Set in the environment of a queued run to the lock's run id. A nested gate
- * skips the queue only while this id names the live lock owner.
+ * Set in the environment of a queued run to the slot's run id. A nested gate
+ * skips the queue only while this id names a live holder.
  */
 export const HOST_TEST_QUEUE_HOLDER_ENV = 'REPO_HARNESS_HOST_TEST_QUEUE_HOLDER';
+
+/** Optional positive-integer override for concurrent `affected` slots. */
+export const HOST_TEST_QUEUE_SLOTS_ENV = 'REPO_HARNESS_HOST_TEST_QUEUE_SLOTS';
 
 export const HOST_TEST_RUN_KINDS = ['release', 'full', 'affected'] as const;
 export type HostTestRunKind = (typeof HOST_TEST_RUN_KINDS)[number];
@@ -51,12 +54,17 @@ export interface HostTestQueueEntry extends HostTestRunRequest {
   readonly pgid: number | null;
 }
 
+export type HostTestQueueMember = HostTestQueueEntry & {
+  readonly liveness: ExclusiveDirectoryLockOwnerLiveness;
+};
+
 export interface HostTestQueueState {
   readonly root: string;
-  /** The process that holds the lock; null when the queue is free. */
-  readonly holder: { readonly pid: number; readonly liveness: ExclusiveDirectoryLockOwnerLiveness; readonly entry: HostTestQueueEntry | null } | null;
+  readonly slots: number;
+  /** Active slot holders in run order; empty when the queue is free. */
+  readonly holders: readonly HostTestQueueMember[];
   /** Waiting entries in run order: release checks first, then FIFO. */
-  readonly waiting: readonly (HostTestQueueEntry & { readonly liveness: ExclusiveDirectoryLockOwnerLiveness })[];
+  readonly waiting: readonly HostTestQueueMember[];
 }
 
 export interface HostTestQueueHandle {
@@ -73,6 +81,31 @@ export interface EnterHostTestQueueOptions {
   /** Called when the wait starts and each time the holder or position changes. */
   readonly onWait?: (state: HostTestQueueState, position: number) => void;
   readonly onStaleReclaim?: (lockPath: string) => void;
+}
+
+/**
+ * Resolves the concurrent `affected` slot limit: `REPO_HARNESS_HOST_TEST_QUEUE_SLOTS`
+ * when set, otherwise `max(1, floor(cores / 4))`. Fails closed on invalid values.
+ */
+export function resolveHostTestQueueSlots(
+  env: NodeJS.ProcessEnv = process.env,
+  cores: number = availableParallelism(),
+): number {
+  const raw = env[HOST_TEST_QUEUE_SLOTS_ENV]?.trim();
+  if (!raw) return Math.max(1, Math.floor(cores / 4));
+  const slots = /^[1-9]\d*$/.test(raw) ? Number(raw) : Number.NaN;
+  if (!Number.isSafeInteger(slots) || slots < 1) {
+    throw new Error(`invalid ${HOST_TEST_QUEUE_SLOTS_ENV}: expected a positive integer, got ${JSON.stringify(raw)}`);
+  }
+  return slots;
+}
+
+let lastEnqueuedMs = 0;
+
+function nextEnqueuedAt(): string {
+  const now = Math.max(Date.now(), lastEnqueuedMs + 1);
+  lastEnqueuedMs = now;
+  return new Date(now).toISOString();
 }
 
 function queueHome(env: NodeJS.ProcessEnv): string {
@@ -121,7 +154,7 @@ function parseEntry(text: string): HostTestQueueEntry | null {
     || !Array.isArray(command) || !command.every((part) => typeof part === 'string')
     || typeof enqueued_at !== 'string' || Number.isNaN(Date.parse(enqueued_at))
     || (acquired_at !== null && typeof acquired_at !== 'string')
-    || (lock_token !== null && typeof lock_token !== 'string')
+    || (lock_token !== null && (typeof lock_token !== 'string' || lock_token === ''))
     || (pgid !== null && (typeof pgid !== 'number' || !Number.isSafeInteger(pgid) || pgid < 2))) return null;
   return {
     token,
@@ -141,7 +174,12 @@ function writeTicket(root: string, entry: HostTestQueueEntry): string {
   const path = join(root, TICKETS_PATH, ticketName(entry));
   const staged = `${path}.tmp`;
   writeFileSync(staged, `${JSON.stringify(toRecord(entry))}\n`, { mode: 0o600 });
-  retryWindowsSharingRace(() => renameSync(staged, path));
+  try {
+    retryWindowsSharingRace(() => renameSync(staged, path));
+  } catch (error) {
+    removeFile(staged);
+    throw error;
+  }
   return path;
 }
 
@@ -179,147 +217,107 @@ function readTickets(root: string): Ticket[] {
 }
 
 /** A run is live while its wrapper runs or a member of its command group runs. */
-function withGroup(wrapper: ExclusiveDirectoryLockOwnerLiveness, entry: HostTestQueueEntry | undefined): ExclusiveDirectoryLockOwnerLiveness {
-  if (wrapper !== 'dead') return wrapper;
-  return entry?.pgid != null && processGroupExists(entry.pgid) ? 'live' : 'dead';
-}
-
 function liveness(entry: HostTestQueueEntry): ExclusiveDirectoryLockOwnerLiveness {
-  return withGroup(exclusiveDirectoryLockOwnerLiveness({ lockPath: '', pid: entry.pid, startTime: entry.startTime, token: entry.token }), entry);
+  const wrapper = exclusiveDirectoryLockOwnerLiveness({ lockPath: '', pid: entry.pid, startTime: entry.startTime, token: entry.token });
+  if (wrapper !== 'dead') return wrapper;
+  return entry.pgid != null && processGroupExists(entry.pgid) ? 'live' : 'dead';
 }
 
-function holderTicket(tickets: readonly Ticket[], lockToken: string): Ticket | undefined {
-  return tickets.find(({ entry }) => entry.lockToken === lockToken);
+function isActiveEntry(entry: HostTestQueueEntry): boolean {
+  return entry.lockToken !== null;
 }
 
-function holderOf(root: string, tickets: readonly Ticket[]): { readonly state: HostTestQueueState['holder']; readonly ticket?: Ticket } {
-  const owner = readExclusiveDirectoryLockOwner(root, LOCK_PATH);
-  if (owner === null) return { state: null };
-  const ticket = holderTicket(tickets, owner.token);
-  return {
-    state: { pid: owner.pid, liveness: withGroup(exclusiveDirectoryLockOwnerLiveness(owner), ticket?.entry), entry: ticket?.entry ?? null },
-    ticket,
-  };
-}
-
-function stateOf(root: string, tickets: readonly Ticket[]): HostTestQueueState {
-  const { state: holder, ticket: held } = holderOf(root, tickets);
-  return {
-    root: join(root, QUEUE_DIR),
-    holder,
-    waiting: tickets
-      .filter((ticket) => ticket !== held)
-      .map(({ entry }) => ({ ...entry, liveness: liveness(entry) })),
-  };
+function stateOf(root: string, tickets: readonly Ticket[], slots: number): HostTestQueueState {
+  const holders: HostTestQueueMember[] = [];
+  const waiting: HostTestQueueMember[] = [];
+  for (const { entry } of tickets) {
+    const member: HostTestQueueMember = { ...entry, liveness: liveness(entry) };
+    if (isActiveEntry(entry)) holders.push(member);
+    else waiting.push(member);
+  }
+  return { root: join(root, QUEUE_DIR), slots, holders, waiting };
 }
 
 /** Reads who holds the host test queue and who waits. It writes nothing. */
 export function readHostTestQueueState(env: NodeJS.ProcessEnv = process.env): HostTestQueueState {
+  const slots = resolveHostTestQueueSlots(env);
   const home = repoHarnessHome(env);
-  if (!existsSync(join(home, TICKETS_PATH))) return { root: join(home, QUEUE_DIR), holder: null, waiting: [] };
+  if (!existsSync(join(home, TICKETS_PATH))) {
+    return { root: join(home, QUEUE_DIR), slots, holders: [], waiting: [] };
+  }
   const root = realpathSync(home);
-  return stateOf(root, readTickets(root));
+  return stateOf(root, readTickets(root), slots);
 }
 
-/** True when the environment's run id names the live owner of this host's queue lock. */
+/** True when the environment's run id names a live holder of this host's queue. */
 export function isHostTestQueueHolder(env: NodeJS.ProcessEnv = process.env): boolean {
   const token = env[HOST_TEST_QUEUE_HOLDER_ENV];
   const home = repoHarnessHome(env);
   if (!token || !existsSync(join(home, TICKETS_PATH))) return false;
   const root = realpathSync(home);
-  const { state } = holderOf(root, readTickets(root));
-  return state !== null && state.entry?.lockToken === token && state.liveness !== 'dead';
+  const ticket = readTickets(root).find(({ entry }) => entry.lockToken === token);
+  return ticket !== undefined && liveness(ticket.entry) !== 'dead';
 }
 
 /**
- * Removes the tickets ahead of `token` whose process is proven dead, and
- * returns the position of `token` (0 = next to run).
+ * Evaluates whether `waiting` may enter now. Under the queue mutex (`reclaim`
+ * passed), dead holders and dead waiters ahead are also removed.
  */
-function pruneAhead(tickets: readonly Ticket[], token: string): number {
-  let position = 0;
+function evaluateAdmission(
+  tickets: readonly Ticket[],
+  waiting: HostTestQueueEntry,
+  slots: number,
+  reclaim?: { readonly onStaleReclaim?: (lockPath: string) => void },
+): { readonly canAdmit: boolean; readonly position: number } {
+  const liveHolders: HostTestQueueEntry[] = [];
   for (const ticket of tickets) {
-    if (ticket.entry.token === token) return position;
-    if (liveness(ticket.entry) === 'dead') removeFile(ticket.path);
-    else position += 1;
+    if (!isActiveEntry(ticket.entry)) continue;
+    if (liveness(ticket.entry) === 'dead') {
+      if (reclaim) {
+        removeFile(ticket.path);
+        reclaim.onStaleReclaim?.(ticket.path);
+      }
+    } else {
+      liveHolders.push(ticket.entry);
+    }
   }
-  throw new Error(`host test queue ticket ${token} disappeared while it waited`);
+
+  let position = 0;
+  let found = false;
+  for (const ticket of tickets) {
+    if (isActiveEntry(ticket.entry)) continue;
+    if (ticket.entry.token === waiting.token) {
+      found = true;
+      break;
+    }
+    if (liveness(ticket.entry) === 'dead') {
+      if (reclaim) removeFile(ticket.path);
+    } else {
+      position += 1;
+    }
+  }
+  if (!found) {
+    throw new Error(`host test queue ticket ${waiting.token} disappeared while it waited`);
+  }
+
+  const slotsAvailable = waiting.kind === 'affected'
+    ? liveHolders.length < slots && liveHolders.every((holder) => holder.kind === 'affected')
+    : liveHolders.length === 0;
+
+  return { canAdmit: position === 0 && slotsAvailable, position };
 }
 
-/**
- * Waits for the turn of this run and takes the host test lock. Every run is
- * exclusive; the order is release checks first, then FIFO. A holder or waiter
- * whose PID is free or reused is skipped, and its lock is reclaimed.
- */
-export async function enterHostTestQueue(
-  request: HostTestRunRequest,
-  options: EnterHostTestQueueOptions = {},
-): Promise<HostTestQueueHandle> {
-  const root = queueHome(options.env ?? process.env);
-  const pollMs = options.pollMs ?? DEFAULT_POLL_MS;
-  const waiting: HostTestQueueEntry = {
-    ...request,
-    token: `${process.pid}-${randomUUID()}`,
-    pid: process.pid,
-    startTime: currentProcessStartTime(),
-    enqueuedAt: new Date().toISOString(),
-    acquiredAt: null,
-    lockToken: null,
-    pgid: null,
-  };
-  const ticketPath = writeTicket(root, waiting);
-  let lock: ExclusiveDirectoryLockHandle | null = null;
-  try {
-    let reported = '';
-    for (;;) {
-      const tickets = readTickets(root);
-      const position = pruneAhead(tickets, waiting.token);
-      if (position === 0) {
-        try {
-          lock = acquireExclusiveDirectoryLock(root, LOCK_PATH, {
-            waitTimeoutMs: 1,
-            reclaimStaleOwner: true,
-            // A process killed between mkdir and owner publication leaves an empty lock.
-            reclaimStaleEmptyDirectory: true,
-            // A dead wrapper's lock stays held while its command group runs.
-            canReclaimStaleOwner: (owner) => {
-              const entry = holderTicket(readTickets(root), owner.token)?.entry;
-              return entry?.pgid == null || !processGroupExists(entry.pgid);
-            },
-            onStaleReclaim: options.onStaleReclaim,
-          });
-          break;
-        } catch (error) {
-          if (!(error instanceof ExclusiveLockContentionError)) throw error;
-        }
-      }
-      if (options.onWait) {
-        const state = stateOf(root, readTickets(root));
-        const key = `${state.holder?.pid ?? ''}:${position}`;
-        if (key !== reported) {
-          reported = key;
-          options.onWait(state, position);
-        }
-      }
-      await Bun.sleep(pollMs);
-    }
-  } catch (error) {
-    lock?.release();
-    removeFile(ticketPath);
-    throw error;
-  }
-  const held = lock;
-  let current: HostTestQueueEntry = { ...waiting, acquiredAt: new Date().toISOString(), lockToken: held.ownerToken };
-  try {
-    writeTicket(root, current);
-  } catch (error) {
-    held.release();
-    removeFile(ticketPath);
-    throw error;
-  }
+function makeHandle(
+  root: string,
+  ticketPath: string,
+  admitted: HostTestQueueEntry & { readonly lockToken: string },
+): HostTestQueueHandle {
+  let current: HostTestQueueEntry = admitted;
   let released = false;
   return {
-    token: held.ownerToken,
+    token: admitted.lockToken,
     recordGroup(pgid) {
+      if (released) return;
       current = { ...current, pgid };
       writeTicket(root, current);
     },
@@ -327,7 +325,88 @@ export async function enterHostTestQueue(
       if (released) return;
       released = true;
       removeFile(ticketPath);
-      held.release();
     },
   };
+}
+
+/**
+ * Waits for the turn of this run and takes a host test slot. `affected` runs
+ * share up to `N` slots; `full` and `release` runs take all slots alone. Order
+ * is release checks first, then FIFO. Dead waiters are skipped and dead
+ * holders' slots are freed.
+ */
+export async function enterHostTestQueue(
+  request: HostTestRunRequest,
+  options: EnterHostTestQueueOptions = {},
+): Promise<HostTestQueueHandle> {
+  const env = options.env ?? process.env;
+  const slots = resolveHostTestQueueSlots(env);
+  const root = queueHome(env);
+  const pollMs = options.pollMs ?? DEFAULT_POLL_MS;
+  const waiting: HostTestQueueEntry = {
+    ...request,
+    token: `${process.pid}-${randomUUID()}`,
+    pid: process.pid,
+    startTime: currentProcessStartTime(),
+    enqueuedAt: nextEnqueuedAt(),
+    acquiredAt: null,
+    lockToken: null,
+    pgid: null,
+  };
+  const ticketPath = writeTicket(root, waiting);
+  try {
+    let reported = '';
+    for (;;) {
+      const snapshot = readTickets(root);
+      const preview = evaluateAdmission(snapshot, waiting, slots);
+      let position = preview.position;
+      if (preview.canAdmit) {
+        let lock: ExclusiveDirectoryLockHandle | null = null;
+        try {
+          lock = acquireExclusiveDirectoryLock(root, LOCK_PATH, {
+            waitTimeoutMs: 1,
+            reclaimStaleOwner: true,
+            // A process killed between mkdir and owner publication leaves an empty lock.
+            reclaimStaleEmptyDirectory: true,
+            onStaleReclaim: options.onStaleReclaim,
+          });
+          lock.assertOwned();
+          const fresh = readTickets(root);
+          const decision = evaluateAdmission(fresh, waiting, slots, {
+            onStaleReclaim: options.onStaleReclaim,
+          });
+          position = decision.position;
+          if (decision.canAdmit) {
+            const admitted = {
+              ...waiting,
+              acquiredAt: new Date().toISOString(),
+              lockToken: lock.ownerToken,
+            };
+            writeTicket(root, admitted);
+            return makeHandle(root, ticketPath, admitted);
+          }
+        } catch (error) {
+          if (!(error instanceof ExclusiveLockContentionError)) throw error;
+        } finally {
+          lock?.release();
+        }
+      }
+      if (options.onWait) {
+        const state = stateOf(root, readTickets(root), slots);
+        const index = state.waiting.findIndex((entry) => entry.token === waiting.token);
+        const liveAhead = index === -1
+          ? position
+          : state.waiting.slice(0, index).filter((entry) => entry.liveness !== 'dead').length;
+        const key = `${state.holders.map((entry) => entry.token).join(',')}:${liveAhead}`;
+        if (key !== reported) {
+          reported = key;
+          options.onWait(state, liveAhead);
+        }
+      }
+      await Bun.sleep(pollMs);
+    }
+  } catch (error) {
+    removeFile(ticketPath);
+    throw error;
+  }
 }
