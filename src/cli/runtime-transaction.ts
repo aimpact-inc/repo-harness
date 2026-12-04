@@ -24,10 +24,11 @@ import { providerSkillLock } from '../effects/host-skill-roots';
 import type { AntigravityMcpUndo } from '../effects/host-config/gate';
 import { applyInstallSelection, assertArchitecturePolicySelection, beginInstallHostTransaction, commitInstallHostTransaction, planSkillSync, installProfileTransactionPaths, planInstallSelection, prepareInstallSelectionSwitch, readInstallState, requireInstallState, resolveRecordedSelection, rollbackInstallHostTransaction, type InstallState, type SelectionResolution } from './installer/install-profile';
 import { commandPluginRepairLines, keptPluginLine, notAddedPluginLine, skippedPluginLine } from './installer/selection-lines';
-import { enabledPlugins } from './installer/install-state';
+import { CLOUD_PROFILE_PLUGINS, enabledPlugins, parseInstallProfile, type InstallProfile } from './installer/install-state';
 import { antigravitySeatAgentUpdateItems, applyAntigravitySeatAgentRetirement, planAntigravitySeatAgentUpdate } from './installer/targets/antigravity';
 import { type ExclusiveDirectoryLockHandle } from '../effects/locking/exclusive-directory-lock';
 import { assertTarget } from './commands/validators';
+import type { InstallTargetSpec } from './commands/install';
 
 let architectureRegistered = false;
 
@@ -61,6 +62,8 @@ export interface GlobalRuntimeCommandOptions {
   json?: boolean;
   /** `--plugins a,b` gives a string; `--no-plugins` gives false; neither gives undefined. */
   plugins?: string | false;
+  /** `--profile local|cloud`; undefined keeps the recorded profile. */
+  profile?: string;
   dryRun?: boolean;
   /** Each `--override <path>#<selector>`, in order. */
   override?: string[];
@@ -319,6 +322,20 @@ export function selectionLines(resolved: Pick<SelectionResolution, 'skipped' | '
   ].map(line => `[plugins] ${line}`);
 }
 
+/**
+ * The selection that an install records. `--plugins` selects exactly its ids,
+ * `--no-plugins` core only, and neither `all`. The cloud profile records its
+ * fixed plugin set for the Claude host only, and refuses a plugin flag.
+ */
+export function installSelection(profile: InstallProfile, target: InstallTargetSpec, plugins: string | false | undefined): PluginSelection {
+  if (profile === 'cloud') {
+    if (target !== 'claude') throw new Error(`--profile cloud requires --target claude, not --target ${target}`);
+    if (plugins !== undefined) throw new Error(`--profile cloud selects the plugins ${CLOUD_PROFILE_PLUGINS.join(',')}; remove --plugins or --no-plugins`);
+    return CLOUD_PROFILE_PLUGINS;
+  }
+  return plugins === false ? [] : plugins === undefined ? 'all' : parsePluginList(plugins);
+}
+
 export async function runGlobalRuntimeBootstrap(
   rawOpts: GlobalRuntimeCommandOptions,
   cmd?: OptionSourceLookup,
@@ -331,8 +348,8 @@ export async function runGlobalRuntimeBootstrap(
   // A dry run on a protocol 3 state plans with the migration's projection and writes nothing.
   const projected = rawOpts.dryRun === true && installStatePendingMigration(process.env) ? planInstallStateMigration(process.env) : null;
   const current = projected?.state ?? readInstallState();
-  // `--plugins` selects exactly its ids, `--no-plugins` core only, and neither `all`.
-  const selection: PluginSelection = rawOpts.plugins === false ? [] : rawOpts.plugins === undefined ? 'all' : parsePluginList(rawOpts.plugins);
+  const profile = rawOpts.profile === undefined ? current?.profile ?? 'local' : parseInstallProfile(rawOpts.profile);
+  const selection = installSelection(profile, target, rawOpts.plugins);
   const resolved = resolveRecordedSelection({ selection, plugins: current?.plugins ?? [] }, target);
   const { run: plugins, record } = resolved;
   assertArchitecturePolicySelection(process.cwd(), plugins);
@@ -345,8 +362,9 @@ export async function runGlobalRuntimeBootstrap(
     const removedDanglingSkillLinks = rawOpts.syncSkill === false ? [] : planSkillSync(plugins).retired
       .filter(path => lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() && !existsSync(path));
     const hostConfig = previewHostConfig(hostAdapters, overrides, process.env);
-    if (rawOpts.json === true) console.log(JSON.stringify({ ...plan, removedDanglingSkillLinks, host_config: hostConfig }, null, 2));
+    if (rawOpts.json === true) console.log(JSON.stringify({ ...plan, profile, removedDanglingSkillLinks, host_config: hostConfig }, null, 2));
     else {
+      console.log(`[profile] ${profile}`);
       console.log(`[plugins] selection=${selectionLabel(selection)}`);
       console.log(`[plugins] requested=${record.join(',') || '(core only)'} current=${plan.current_plugins === null ? 'none' : plan.current_plugins.join(',') || '(core only)'}`);
       console.log(`[plugins] install=${plan.install.join(',') || '(none)'}`);
@@ -378,6 +396,7 @@ export async function runGlobalRuntimeBootstrap(
     : selectedDefaults;
   const transaction = runTransactionalSelectionProjection({ selection, run: plugins, record }, {
     target,
+    profile,
     installCli: rawOpts.cli !== false,
     syncSkill: rawOpts.syncSkill !== false,
     hostAdapters: rawOpts.hooks !== false,
@@ -393,7 +412,7 @@ export async function runGlobalRuntimeBootstrap(
       process.env,
       new Date(),
       transaction,
-      { kept: resolved.kept.map(entry => entry.id), refused: refusedPaths(result) },
+      { kept: resolved.kept.map(entry => entry.id), refused: refusedPaths(result), profile },
     ).state
   ));
   const result = transaction.result;
@@ -401,6 +420,7 @@ export async function runGlobalRuntimeBootstrap(
   if (rawOpts.json === true) {
     console.log(JSON.stringify({ ...result, install_plan: plan, installed_state: installed }, null, 2));
   } else {
+    console.log(`[profile] ${profile}`);
     console.log(`[plugins] ${record.join(',') || '(core only)'}`);
     for (const line of selectionLines(resolved)) console.log(line);
     for (const line of result.lines) console.log(line);

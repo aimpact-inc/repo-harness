@@ -1,7 +1,7 @@
 import { declareArchitectureAbsent, registerArchitecturePorts, type ArchitecturePorts } from '../../core/architecture/contracts';
 import { installSelectionCommand, PLUGIN_IDS, UPDATE_COMMAND, type PluginId, type PluginSelection } from '../../core/skill-surface/plugin-manifest';
 import { requireHome } from '../../effects/repo-harness-home';
-import { enabledPlugins, installProfileStatePath, InstallStateError, readRecordedInstallState } from './install-state';
+import { enabledPlugins, installProfileStatePath, InstallStateError, readRecordedInstallState, type InstallProfile } from './install-state';
 
 /**
  * The recorded install selection as one process root reads it, once. No
@@ -9,7 +9,7 @@ import { enabledPlugins, installProfileStatePath, InstallStateError, readRecorde
  * core only until `rh install` records a selection.
  */
 export type RecordedSelection =
-  | { readonly status: 'recorded'; readonly selection: PluginSelection; readonly plugins: readonly PluginId[] }
+  | { readonly status: 'recorded'; readonly selection: PluginSelection; readonly plugins: readonly PluginId[]; readonly profile: InstallProfile }
   | { readonly status: 'none' }
   | { readonly status: 'unreadable'; readonly error: InstallStateError };
 
@@ -27,11 +27,16 @@ export function readRecordedSelection(env: NodeJS.ProcessEnv = process.env): Rec
   }
   try {
     const state = readRecordedInstallState(env);
-    return state === null ? { status: 'none' } : { status: 'recorded', selection: state.selection, plugins: enabledPlugins(state) };
+    return state === null ? { status: 'none' } : { status: 'recorded', selection: state.selection, plugins: enabledPlugins(state), profile: state.profile };
   } catch (error) {
     if (error instanceof InstallStateError) return { status: 'unreadable', error };
     throw error;
   }
+}
+
+/** The recorded profile; null when no state is recorded or it cannot be read. */
+export function recordedProfile(selection: RecordedSelection): InstallProfile | null {
+  return selection.status === 'recorded' ? selection.profile : null;
 }
 
 export function pluginSelected(selection: RecordedSelection, id: PluginId): boolean {

@@ -9,7 +9,8 @@
 import { bunGlobalPackageRoot, expectedSkillProjections, skillLinkMatches, type SkillProjection } from '../installer/skill-projection';
 import { defaultPluginSelection, installStateStatus, readInstallState, type InstallState } from '../installer/install-profile';
 import { ownedPath, pathRecordIsCurrent, pathRecordKey, readPathRecords } from '../../effects/host-config/path-records';
-import { enabledPlugins } from '../installer/install-state';
+import { enabledPlugins, readRecordedInstallState, type InstallProfile } from '../installer/install-state';
+import { REMOTE_ONLY_COMMANDS, REMOTE_ONLY_GUIDANCE } from '../installer/remote-only';
 import { installSelectionCommand, type PluginId, type PluginSelection } from '../../core/skill-surface/plugin-manifest';
 import { hashManagedTree, installedCopyTreeOptions } from '../../effects/managed-tree';
 import { parseSkillSurfaceCatalog } from '../../core/skill-surface/catalog';
@@ -69,6 +70,8 @@ export interface DoctorCheckResult {
   skills?: SkillProjectionRow[];
   /** Parsed host CLI version when measured. */
   version?: string;
+  /** `install-profile` only: the commands that fail closed on this host's profile. */
+  remote_only?: readonly string[];
   capability?: { state: PiCapability['state']; code?: PiHostUnavailableCode };
 }
 
@@ -749,16 +752,45 @@ export function decorateAdvisorTimerDoctorCheck(
   };
 }
 
+/** The recorded install profile, and on the cloud profile the commands that fail closed there. */
+function checkInstallProfile(env: NodeJS.ProcessEnv): DoctorCheckResult & { profile: InstallProfile | null } {
+  const id = 'install-profile';
+  const describe = 'Recorded install profile and its remote-only commands';
+  let profile: InstallProfile | null;
+  try { profile = readRecordedInstallState(env)?.profile ?? null; }
+  catch (error) { return { id, describe, status: 'fail', detail: (error as Error).message, profile: null }; }
+  if (profile === null) return { id, describe, status: 'na', detail: 'no install state; run: rh install', profile };
+  if (profile === 'local') return { id, describe, status: 'ok', detail: 'local: every command runs on this host', profile };
+  return {
+    id, describe, status: 'ok', profile, remote_only: REMOTE_ONLY_COMMANDS,
+    detail: `cloud: remote-only (${REMOTE_ONLY_GUIDANCE}): ${REMOTE_ONLY_COMMANDS.join(', ')}`,
+  };
+}
+
+/** A local-host check that the cloud profile reports as remote-only instead of running it. */
+function remoteOnlyCheck(id: string, describe: string): DoctorCheckResult {
+  return { id, describe, status: 'na', detail: `remote-only on the cloud profile; ${REMOTE_ONLY_GUIDANCE}` };
+}
+
+/** The cloud profile builds the CodeGraph index when a task needs it (owner decision, #3875), so a container without one is not a failure. */
+function onDemandIndex(check: ArchitectureDoctorCheck): ArchitectureDoctorCheck {
+  if (check.id !== 'codegraph-index' || check.status !== 'fail' || !check.detail.startsWith('index=not-initialized')) return check;
+  return { ...check, status: 'warn', detail: `${check.detail}; the cloud profile builds the index on demand` };
+}
+
 export function runDoctor(ports: DoctorPorts, cwd: string = process.cwd(), target: DoctorTarget = 'both'): DoctorReport {
   const checks: DoctorCheckResult[] = [];
   const codegraphChecks = codegraphDoctorChecks(cwd);
   const securityReport = runSecurityScan({ cwd });
+  const { profile, ...installProfile } = checkInstallProfile(process.env);
+  const cloud = profile === 'cloud';
   checks.push(checkPath());
   checks.push(checkVersion());
+  checks.push(installProfile);
   checks.push(checkSkillProjection(target));
   checks.push(checkCodexCliVersion());
   if (target === 'both') checks.push(...checkPiHost(process.env, cwd), checkRetiredPiExtension(), ...checkAgyHost());
-  checks.push(checkMagpie());
+  checks.push(cloud ? remoteOnlyCheck('magpie', 'magpie gateway for Codex and Pi review routes') : checkMagpie());
   checks.push(checkCliUpdate(target));
   for (const target of ALL_TARGETS) {
     if (target.supportsLocation('global')) {
@@ -766,14 +798,20 @@ export function runDoctor(ports: DoctorPorts, cwd: string = process.cwd(), targe
     }
   }
   checks.push(checkCodexTrustState(), ...checkAntigravityHooks(), checkAntigravityGlobalRules(), checkAntigravitySkills());
-  checks.push(...codegraphChecks);
+  checks.push(...(cloud ? codegraphChecks.map(onDemandIndex) : codegraphChecks));
   checks.push(...checkArchitectureProjectionSelection(process.env));
   checks.push(checkSecurityConfig(securityReport));
   checks.push(checkTypedHookRoutes(cwd));
   checks.push(checkCapabilityRegistry(cwd));
-  checks.push(notifyRelayDoctorCheck());
-  checks.push(ports.attentionWatchCheck(cwd));
-  checks.push(decorateAdvisorTimerDoctorCheck(ports.advisorTimerCheck(cwd), process.env));
+  if (cloud) {
+    checks.push(remoteOnlyCheck('herdr-notify-relay', 'Herdr notify relay'));
+    checks.push(remoteOnlyCheck('board-attention-watcher', 'board attention watcher'));
+    checks.push(remoteOnlyCheck('board-advisor-timer', 'per-repository advisor timer'));
+  } else {
+    checks.push(notifyRelayDoctorCheck());
+    checks.push(ports.attentionWatchCheck(cwd));
+    checks.push(decorateAdvisorTimerDoctorCheck(ports.advisorTimerCheck(cwd), process.env));
+  }
   for (const plugin of REGISTERED_CHECKS) {
     const r = plugin.run();
     checks.push({ id: plugin.id, describe: plugin.describe, ...r });

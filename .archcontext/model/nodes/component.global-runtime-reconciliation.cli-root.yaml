@@ -15,6 +15,7 @@ responsibilities:
   - Compose projection, debt, module, refactor and codegraph under the architecture-selected rh arch command.
   - Guard review round, status, close and cancel, herdr, events and the Operator cleanup investigation child with peer-runtime before loading their runtime bodies.
   - Run the plugin selection projection and runtime refresh inside one host transaction with configuration restores.
+  - Stop each remote-only command on the cloud install profile before its plugin guard and action.
 extensions:
   harnessTier: "composition"
 source:

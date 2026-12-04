@@ -16,6 +16,28 @@ import { isPluginId, PLUGIN_IDS, type PluginId, type PluginSelection } from '../
 
 export const INSTALL_STATE_PROTOCOL = 5 as const;
 
+/**
+ * The host profile. `local` installs every core surface. `cloud` is a hosted
+ * agent container (for example Claude Code on the web): it records a fixed
+ * plugin set, never installs herdr-core or the Herdr skill, and the CLI
+ * reports Herdr-dependent commands as remote-only.
+ */
+export const INSTALL_PROFILES = ['local', 'cloud'] as const;
+export type InstallProfile = (typeof INSTALL_PROFILES)[number];
+
+export function isInstallProfile(value: unknown): value is InstallProfile {
+  return typeof value === 'string' && (INSTALL_PROFILES as readonly string[]).includes(value);
+}
+
+/** The fixed plugin set of the cloud profile: plugins that need only `gh`, `git`, Bun and the CLI. Sorted. */
+export const CLOUD_PROFILE_PLUGINS = ['architecture', 'product'] as const satisfies readonly PluginId[];
+
+/** The one parser of `--profile`. */
+export function parseInstallProfile(value: string): InstallProfile {
+  if (!isInstallProfile(value)) throw new Error(`unknown install profile ${JSON.stringify(value)}; expected one of ${INSTALL_PROFILES.join(', ')}`);
+  return value;
+}
+
 export interface InstalledPlugin {
   readonly id: PluginId;
   readonly version: string;
@@ -29,6 +51,13 @@ export interface RecordedInstallState {
   readonly plugins: readonly InstalledPlugin[];
   /** How the plugin set was chosen. An explicit list equals the plugin ids; `all` holds any subset. */
   readonly selection: PluginSelection;
+  /**
+   * Written by every install. A protocol 5 state from a release before the
+   * cloud profile has no key, and only the local profile existed then. The
+   * key does not bump the protocol: parents and candidates from 0.35.2 on
+   * read and hand off the same protocol 5 file, and they ignore it.
+   */
+  readonly profile: InstallProfile;
   readonly transaction_id: string;
   readonly applied_at: string;
   readonly previous: RecordedInstallSnapshot | null;
@@ -104,7 +133,11 @@ function parseSnapshot(raw: unknown, path: string, label: string): RecordedInsta
   return parseSnapshotFields(raw, path, label, INSTALL_STATE_PROTOCOL).fields;
 }
 
-/** The fields that protocols 3, 4 and 5 share; `extra` is the raw object for the fields that differ. */
+/**
+ * The fields that protocols 3, 4 and 5 share; `extra` is the raw object for
+ * the fields that differ. Protocols 3 and 4 and a protocol 5 state without a
+ * `profile` key predate the cloud profile, so they read as `local`.
+ */
 function parseSnapshotFields(raw: unknown, path: string, label: string, protocol: 3 | 4 | typeof INSTALL_STATE_PROTOCOL):
   { readonly fields: RecordedInstallSnapshot; readonly extra: Record<string, unknown> } {
   if (!isRecord(raw)) throw invalidInstallState(path, `${label} is not an object`);
@@ -136,12 +169,15 @@ function parseSnapshotFields(raw: unknown, path: string, label: string, protocol
   const plugins = parsePlugins(raw.plugins, raw.core.version, path);
   const selection = parseSelection(raw.selection, plugins.map(plugin => plugin.id), path, label);
   if (typeof raw.transaction_id !== 'string' || typeof raw.applied_at !== 'string') throw invalidInstallState(path, `${label} has invalid metadata`);
+  const profile = protocol === INSTALL_STATE_PROTOCOL && 'profile' in raw ? raw.profile : 'local';
+  if (!isInstallProfile(profile)) throw invalidInstallState(path, `${label} has no valid profile (${INSTALL_PROFILES.join(' or ')})`);
   return {
     fields: {
       protocol: INSTALL_STATE_PROTOCOL,
       core: { version: raw.core.version },
       plugins,
       selection,
+      profile,
       transaction_id: raw.transaction_id,
       applied_at: raw.applied_at,
     },

@@ -80,6 +80,7 @@ export function runCandidateRuntimeReconciliation(
       env,
       target: request.target,
       plugins,
+      profile: state.profile,
       installCli: false,
       installSpec: `repo-harness@${candidate.version}`,
       syncSkill: request.sync_skill,

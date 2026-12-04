@@ -86,6 +86,7 @@ import {
   installProfileStatePath,
   InstallStateError,
   readRecordedInstallState,
+  type InstallProfile,
   type RecordedInstallSnapshot,
   type RecordedInstallState,
 } from './install-state';
@@ -1385,6 +1386,8 @@ export function applyInstallSelection(
   options: {
     readonly kept?: readonly PluginId[];
     readonly refused?: readonly string[];
+    /** Absent keeps the recorded profile; a host with no state records `local`. */
+    readonly profile?: InstallProfile;
   } = {},
 ): { readonly plan: InstallPlan; readonly state: InstallState } {
   if (selection !== 'all' && selection.join(',') !== plugins.join(',')) {
@@ -1398,9 +1401,11 @@ export function applyInstallSelection(
   const records = carriedRecords(prior, kept);
   const committed = selectionRecords(records, plugins);
   const recordedVersions = versions(plugins);
+  const profile = options.profile ?? current?.profile ?? 'local';
   const unchanged = current !== null
     && JSON.stringify({ core: current.core, plugins: current.plugins }) === JSON.stringify(recordedVersions)
     && JSON.stringify(current.selection) === JSON.stringify(selection)
+    && current.profile === profile
     && pathRecordsDigest(prior) === pathRecordsDigest(committed)
     // A record outside its host root goes with the next write, so it never stays unacted forever.
     && outside.length === 0 && unsupported.length === 0;
@@ -1408,6 +1413,7 @@ export function applyInstallSelection(
     protocol: INSTALL_STATE_PROTOCOL,
     ...recordedVersions,
     selection,
+    profile,
     transaction_id: randomUUID(),
     applied_at: now.toISOString(),
     previous: current === null ? null : snapshot(current),

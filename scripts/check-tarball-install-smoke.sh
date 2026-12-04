@@ -830,6 +830,57 @@ writeFileSync(statePath, JSON.stringify(state));
 console.log(`[tarball-smoke] OK: peer-runtime loads ${selected.loaded} modules when selected; refusals, core commands, hook routes and hook bundle load 0.`);
 JS_EOF
 
+# The cloud profile is a Linux agent container (for example Claude Code on the
+# web): no Herdr. The hc stub fails every call except --skill, so an hc
+# download or seat probe fails this case.
+if [[ "$(bun -p 'process.platform')" == linux ]]; then
+  (
+    export HOME="$SMOKE_HOME/cloud" BUN_INSTALL="$TMP_DIR/cloud-bun" TMPDIR="$TMP_DIR/cloud-tmp"
+    export PATH="$APP_DIR/node_modules/.bin:$PATH"
+    mkdir -p "$HOME" "$TMPDIR" "$BUN_INSTALL/install/global/node_modules"
+    # The global hook command must resolve the bundle from the same installed tarball.
+    ln -s "$INSTALLED_ROOT" "$BUN_INSTALL/install/global/node_modules/$PACKAGE_NAME"
+    cd "$TARGET_REPO"
+    "$CLI" install --target claude --profile cloud --no-cli --no-external-skills --no-codegraph --report-language en >"$TMP_DIR/cloud-install.log"
+    "$CLI" doctor --json >"$TMP_DIR/cloud-doctor.json" || true
+    set +e
+    "$CLI" board dispatch --parent 1 --space cloud-smoke 2>"$TMP_DIR/cloud-dispatch.err"
+    dispatch_status=$?
+    set -e
+    bun - "$HOME" "$TARGET_REPO" "$TMP_DIR" "$dispatch_status" <<'JS_EOF'
+import { join } from 'node:path';
+
+const [, , home, repo, tmp, dispatchStatus] = process.argv;
+const state = await Bun.file(join(home, '.repo-harness', 'install-state.json')).json();
+if (state.profile !== 'cloud' || JSON.stringify(state.selection) !== '["architecture","product"]') {
+  throw new Error(`cloud install recorded ${JSON.stringify({ profile: state.profile, selection: state.selection })}`);
+}
+const log = await Bun.file(join(tmp, 'cloud-install.log')).text();
+if (!log.includes('[runtime] skipped: ensure herdr-core (hc) - remote-only')) throw new Error(`cloud install did not skip hc:\n${log}`);
+if (await Bun.file(join(home, '.claude', 'skills', 'herdr', 'SKILL.md')).exists()) throw new Error('cloud install wrote the Herdr skill');
+const { checks } = await Bun.file(join(tmp, 'cloud-doctor.json')).json();
+const profile = checks.find(row => row.id === 'install-profile');
+if (profile?.status !== 'ok' || !profile.remote_only?.includes('board dispatch') || !profile.remote_only?.includes('seats')) {
+  throw new Error(`cloud doctor install-profile: ${JSON.stringify(profile)}`);
+}
+const failed = checks.filter(row => row.status === 'fail');
+if (failed.length) throw new Error(`cloud doctor failed checks: ${failed.map(row => `${row.id}: ${row.detail}`).join('; ')}`);
+const dispatch = await Bun.file(join(tmp, 'cloud-dispatch.err')).text();
+if (dispatchStatus !== '1' || !dispatch.includes('remote_only: rh board dispatch')) throw new Error(`cloud board dispatch did not fail closed (${dispatchStatus}): ${dispatch}`);
+const settings = await Bun.file(join(home, '.claude', 'settings.json')).json();
+const command = settings.hooks.SessionStart?.[0]?.hooks?.[0]?.command;
+const hook = Bun.spawnSync(['/bin/sh', '-c', command], {
+  cwd: repo,
+  stdin: Buffer.from(JSON.stringify({ session_id: 'tarball-smoke-cloud', hook_event_name: 'SessionStart', source: 'startup', cwd: repo })),
+});
+if (hook.exitCode !== 0 || !hook.stdout.toString().includes('[HarnessState]')) {
+  throw new Error(`cloud SessionStart hook failed (${hook.exitCode}): ${hook.stderr.toString()}`);
+}
+JS_EOF
+    echo '[tarball-smoke] OK: cloud profile install, doctor, remote-only refusal and hook route.'
+  )
+fi
+
 if [[ "$(bun -p 'process.platform')" != win32 ]]; then
   (
     export HOME="$SMOKE_HOME/antigravity" BUN_INSTALL="$TMP_DIR/antigravity-bun" TMPDIR="$TMP_DIR/antigravity-tmp"

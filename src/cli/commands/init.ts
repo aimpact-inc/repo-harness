@@ -1,4 +1,6 @@
 import { bunGlobalPackageRoot, isBunGlobalPackageSource } from "../installer/skill-projection";
+import type { InstallProfile } from '../installer/install-state';
+import { REMOTE_ONLY_GUIDANCE } from '../installer/remote-only';
 import { architecturePort, isArchitectureUnavailable } from '../../core/architecture/contracts';
 /**
  * Existing-repo harness adoption implementation.
@@ -94,6 +96,8 @@ export interface InitCommandOptions {
   env?: NodeJS.ProcessEnv;
   /** The recorded plugins. CodeGraph and the architecture readiness follow `architecture`. */
   plugins: readonly PluginId[];
+  /** The recorded install profile. The cloud profile has no Herdr skill. Absent: local. */
+  profile?: InstallProfile;
 }
 
 export interface InitStep {
@@ -313,7 +317,9 @@ export function runInit(
   }
 
   if (apply) assertArchitecturePolicySelection(repoRoot, opts.plugins, commandEnv);
-  steps.push(requiredHerdrSkillReadiness(target, commandEnv));
+  steps.push(opts.profile === 'cloud'
+    ? { step: 'required Herdr skill', status: 'skipped', detail: `remote-only on the cloud profile; ${REMOTE_ONLY_GUIDANCE}` }
+    : requiredHerdrSkillReadiness(target, commandEnv));
 
   const adoptionApply = apply
     ? runAdoptionApply({ repo: repoRoot, mode, explicitRepo: true, env: commandEnv })

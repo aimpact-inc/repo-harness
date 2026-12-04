@@ -23,7 +23,8 @@ import { formatDoctor, runDoctor, type DoctorPorts } from './commands/doctor';
 import { buildSetupCommand } from './commands/setup-check';
 import { buildReviewCommand } from './commands/review';
 import { buildUpgradeCommand } from './commands/upgrade-command';
-import { assertPluginCommandSelected, declareArchitectureSelection, pluginSelected, readRecordedSelection, recordedPlugins } from './installer/architecture-selection';
+import { assertPluginCommandSelected, declareArchitectureSelection, pluginSelected, readRecordedSelection, recordedPlugins, recordedProfile } from './installer/architecture-selection';
+import { assertCommandRunsOnProfile, commandPath } from './installer/remote-only';
 import { buildHerdrCommand } from './commands/herdr';
 import { buildEventsCommand } from './commands/events';
 import { buildCapabilityCommand } from './commands/capability';
@@ -63,7 +64,7 @@ import { formatSecurityScan, runSecurityScan } from './commands/security';
 import { MIN_BUN_VERSION, bunVersionIsSupported, installAntigravityRuntime, runGlobalRuntimeSetup, updateLeftoverSummary, updateRegisteredUpgradeSummary, type GlobalRuntimeOptions, type GlobalRuntimeResult } from './commands/global-runtime';
 import { parseReportLanguageFlag, REPORT_LANGUAGE_FLAG_VALUES, type ReportLanguageFlag } from './installer/global-context';
 import { installStateStatus, readInstallState, rollbackInstallSelection, withHostConfigTransaction } from './installer/install-profile';
-import { enabledPlugins } from './installer/install-state';
+import { CLOUD_PROFILE_PLUGINS, enabledPlugins, INSTALL_PROFILES } from './installer/install-state';
 import { antigravitySeatAgentUpdateItems, applyAntigravitySeatAgentRetirement, planAntigravitySeatAgentUpdate } from './installer/targets/antigravity';
 import { runAdoptionPlan } from './commands/adoption-plan';
 import { buildCommandsCommand, recordCommandPlugin } from './commands/commands';
@@ -128,7 +129,7 @@ function targetedCodegraphChange(command: 'install' | 'update', env: NodeJS.Proc
   const projected = installStatePendingMigration(env) ? planInstallStateMigration(env)?.state : null;
   if (projected) {
     // Refuse an ineligible legacy state or MCP path before committing its migration.
-    assertPluginCommandSelected({ status: 'recorded', selection: projected.selection, plugins: enabledPlugins(projected) }, 'architecture', name, env);
+    assertPluginCommandSelected({ status: 'recorded', selection: projected.selection, plugins: enabledPlugins(projected), profile: projected.profile }, 'architecture', name, env);
     codegraph.preflightAntigravityCodegraph(env, true);
   }
   if (!dryRun) migrateInstallState(env);
@@ -207,7 +208,9 @@ export function buildProgram(): Command {
     .name(CLI_NAME)
     .description('Make Claude/Codex work resumable, reviewable, and repo-local')
     .addHelpText('after', '\nGlobal shortcuts:\n  -V, --version  output the version number')
-    .exitOverride();
+    .exitOverride()
+    // An ancestor hook runs before the hooks of the command, so a remote-only command stops before its plugin guard.
+    .hook('preAction', (_program, action) => assertCommandRunsOnProfile(recordedProfile(recordedSelection), commandPath(action)));
 
   program
     .command('install')
@@ -215,6 +218,7 @@ export function buildProgram(): Command {
     .option('--target <target>', `Target host: ${ADAPTER_TARGET_HELP}`, 'both')
     .option('--plugins <ids>', `Enable exactly these comma-separated plugins (${PLUGIN_IDS.join('|')}). By default, enable runnable hard-dependency plugins`)
     .option('--no-plugins', 'Enable core only')
+    .option('--profile <profile>', `Host profile: ${INSTALL_PROFILES.join('|')}. cloud: --target claude, plugins ${CLOUD_PROFILE_PLUGINS.join(',')}, no Herdr. Default: the recorded profile, else local`)
     .option('--dry-run', 'Print the install/keep/remove plugin plan without writing')
     .option('--state', 'Print the effective install state without writing')
     .option('--rollback', 'Restore the previous install state')
@@ -246,7 +250,7 @@ export function buildProgram(): Command {
           return target === 'antigravity' ? installAntigravity() : runInstall({ target, location: location ?? 'global' });
         });
       if (target === 'antigravity') {
-        if (rawOpts.state || rawOpts.rollback || rawOpts.plugins !== undefined || rawOpts.override?.length || rawOpts.withObsidianSkills) {
+        if (rawOpts.state || rawOpts.rollback || rawOpts.plugins !== undefined || rawOpts.profile !== undefined || rawOpts.override?.length || rawOpts.withObsidianSkills) {
           throw new Error('rh install --target antigravity only installs Antigravity hooks, global rules, and skills');
         }
         if (rawOpts.hooks === false) throw new Error('rh install --target antigravity requires hooks');
@@ -270,6 +274,9 @@ export function buildProgram(): Command {
       if (rawOpts.plugins !== undefined && (rawOpts.state === true || rawOpts.rollback === true || rawOpts.location !== undefined)) {
         throw new Error('--plugins and --no-plugins cannot be combined with --state, --rollback, or --location');
       }
+      if (rawOpts.profile !== undefined && (rawOpts.state === true || rawOpts.rollback === true || rawOpts.location !== undefined)) {
+        throw new Error('--profile cannot be combined with --state, --rollback, or --location');
+      }
       if (rawOpts.dryRun === true && rawOpts.location !== undefined) {
         throw new Error('--dry-run cannot be combined with --location');
       }
@@ -288,6 +295,7 @@ export function buildProgram(): Command {
         const plugins = enabledPlugins(current.previous);
         const transaction = runTransactionalSelectionProjection({ selection: current.previous.selection, run: plugins, record: plugins }, {
           target,
+          profile: current.previous.profile,
           installCli: false,
           syncSkill: true,
           hostAdapters: true,
@@ -360,7 +368,7 @@ export function buildProgram(): Command {
         mode,
         env,
       };
-      const result = runInit({ ...common, plugins: recordedPlugins(recordedSelection) });
+      const result = runInit({ ...common, plugins: recordedPlugins(recordedSelection), profile: recordedProfile(recordedSelection) ?? undefined });
       if (rawOpts.json === true) {
         console.log(JSON.stringify(result, null, 2));
       } else {

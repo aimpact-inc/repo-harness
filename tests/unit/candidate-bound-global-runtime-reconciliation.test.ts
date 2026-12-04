@@ -138,10 +138,11 @@ function requireLegacyRenderer(packageRoot: string): void {
   if (renderers.architectureDocs !== 'archcontext.docs-renderer/v4') throw new Error('archctx architecture docs renderer mismatch');`));
 }
 
-function writeCoreOnlyInstallState(home: string): void {
+function writeCoreOnlyInstallState(home: string, profile: 'local' | 'cloud' = 'local'): void {
   mkdirSync(join(home, '.repo-harness'), { recursive: true });
   writeFileSync(installStateFixturePath({ HOME: home }), `${JSON.stringify({
     protocol: 5,
+    profile,
     selection: [],
     ...versions([]),
     transaction_id: 'fixture-install',
@@ -1414,7 +1415,10 @@ function checkpoint(step: string) {
       lines: (_dir: string, hc: string) => [`[runtime] ok: ensure herdr-core (hc) - hc client 0.1.15 was below the repo-harness floor ${HC_MIN_VERSION}; hc update --version ${HC_MIN_VERSION} updated it to ${HC_MIN_VERSION} at ${hc}`] },
     { label: 'hc at the floor', hcBefore: HC_MIN_VERSION, requests: 0,
       lines: (_dir: string, hc: string) => [`[runtime] ok: ensure herdr-core (hc) - hc ${HC_MIN_VERSION} at ${hc} is at or above ${HC_MIN_VERSION}; no change`] },
-  ])('the default update shows the hc step result of candidate C: $label', async ({ hcBefore, requests, lines }) => {
+    // A cloud container blocks the release host; the recorded cloud profile never downloads hc.
+    { label: 'cloud profile, missing hc', hcBefore: null, requests: 0, profile: 'cloud' as const,
+      lines: () => ['[runtime] skipped: ensure herdr-core (hc) - remote-only: the cloud profile does not install Herdr'] },
+  ])('the default update shows the hc step result of candidate C: $label', async ({ hcBefore, requests, lines, ...row }) => {
     const root = mkdtempSync(join(tmpdir(), 'repo-harness-candidate-hc-'));
     const home = join(root, 'home');
     const repo = join(root, 'repo');
@@ -1448,7 +1452,7 @@ function checkpoint(step: string) {
       const globalPackagePath = join(home, '.bun', 'install', 'global', 'node_modules', 'repo-harness');
       mkdirSync(join(home, '.bun', 'install', 'global', 'node_modules'), { recursive: true });
       symlinkSync(parentRoot, globalPackagePath, 'dir');
-      writeCoreOnlyInstallState(home);
+      writeCoreOnlyInstallState(home, 'profile' in row ? row.profile : 'local');
       writeCandidateSwitchingBun(root, join(bin, 'bun'), bunLog, globalPackagePath, candidateRoot);
 
       const result = spawnSync(process.execPath, [

@@ -99,6 +99,76 @@ probe finds its surfaces. Otherwise it fails with
 `rollback projection is incomplete: missing=<owner>(<checks>); surface_drift=<paths>`,
 which names each missing owner.
 
+## Cloud Profile
+
+`rh install --target claude --profile cloud` installs repo-harness in a hosted
+agent container, for example Claude Code on the web. Such a container is
+Linux, starts fresh from a setup script, reaches the network only through an
+HTTPS proxy, and has no Herdr, no local gateway and no provider accounts. The
+proxy refuses the herdr-core release host (HTTP 403), so a local-profile install
+fails at `ensure herdr-core (hc)` there.
+
+The install state records `profile`. `rh install` without `--profile` keeps the
+recorded profile; a host with no state installs `local`. `rh update` and the
+candidate runtime keep the recorded profile. `--profile local` switches back.
+
+| Profile | Target | Plugins | Herdr |
+|---|---|---|---|
+| `local` | any | the selection | `hc` and the Herdr skill are core |
+| `cloud` | `claude` only | `architecture,product`; `--plugins` and `--no-plugins` are refused | not installed; remote-only |
+
+The cloud profile installs the CLI, the six Claude hook routes, the agent
+fleet, the core skills, Waza, Mermaid, `repo-harness-product`, the
+architecture skills, and the CodeGraph CLI and MCP entry. It does not build a
+CodeGraph index: `rh init` or `rh arch codegraph` builds one when a task needs
+it. A host that switches from `local` to `cloud` keeps its Herdr skill copy and
+`hc`; the cloud profile only stops installing them.
+
+Remote-only commands fail closed with `remote_only` before any action and
+before a plugin guard. The list is `REMOTE_ONLY_COMMANDS` in
+`src/cli/installer/remote-only.ts`; `rh doctor --json` prints it in the
+`install-profile` check as `remote_only`:
+
+- `seats` (including `seats council`), `autopilot`, `quota`, `herdr`, `events`
+- `review round`, `review status`, `review close`, `review cancel`
+- `board dispatch`, `board review`, `board seats`, `board attention`,
+  `board advisor`, `board advisor-timer`, `board closeout`, `board reap`
+
+On the cloud profile, `rh doctor` reports `magpie`, `herdr-notify-relay`,
+`board-attention-watcher` and `board-advisor-timer` as `na` and does not probe
+them. `rh init` reports the Herdr skill readiness as skipped.
+
+A council with Claude seats only is not a cloud substitute: `seats council`
+runs on the local host, which keeps the cross-vendor seats (owner decision,
+#3875). Codex cross-review and `rh review round` also stay on the local host.
+
+### Claude Code on the Web
+
+The environment setup script runs in each new container:
+
+```bash
+set -euo pipefail
+bun --version >/dev/null 2>&1 || { curl -fsSL https://bun.sh/install | bash; export PATH="$HOME/.bun/bin:$PATH"; }
+bun add -g repo-harness@<version> --no-cache   # pin; upgrade through a PR
+rh install --target claude --profile cloud --report-language zh-CN
+rh doctor
+```
+
+Measured on 0.38.4 plus this change in a Claude Code on the web container:
+`bun add -g` 4 s, `rh install --profile cloud` 10 s, `rh update` passes. The
+proxy serves the npm registry, GitHub, Waza and Mermaid.
+
+GitHub access uses the token that the container already injects for the
+Claude GitHub App, scoped to the repositories that the session attaches. Do
+not add a personal access token, a Codex, Gemini or magpie credential, or a
+Keychain credential to the environment (owner decision, #3875).
+
+The proxy refuses GitHub GraphQL from these sessions (HTTP 403, "use the REST
+API"). Commands that read the board through GraphQL, for example
+`rh board parents`, `board read`, `board triage-apply`, `board merge`,
+`rh review publish` and `rh publication merge`, fail there until they move to
+REST.
+
 ## Update
 
 `rh update` takes no selection. It reads the recorded selection.
@@ -243,6 +313,7 @@ current template.
   "core": { "version": "0.34.0" },
   "plugins": [{ "id": "architecture", "version": "0.34.0" }],
   "selection": "all",
+  "profile": "local",
   "transaction_id": "…",
   "applied_at": "…",
   "previous": null
@@ -251,7 +322,11 @@ current template.
 
 The reader is strict. `plugins` holds the enabled plugins only, sorted and
 unique. Each plugin version equals the core version. `selection` is required:
-`"all"`, or a sorted list that equals the `plugins` ids. Any other shape fails
+`"all"`, or a sorted list that equals the `plugins` ids. `profile` is
+`"local"` or `"cloud"`; each install writes it. A state without the key is
+`local`: releases before the cloud profile wrote none. The key does not change
+the protocol, because parents and candidates from 0.35.2 on hand off the same
+protocol 5 file and ignore the key. Any other shape fails
 with `install_state_invalid`. A protocol 3 or 4 state fails with
 `install_state_protocol_retired` and names `rh update`. Its one-shot move
 writes protocol 5. A protocol 4 `pi_packages` claim (or a protocol 3 Pi
@@ -316,10 +391,11 @@ global package.
 | `install_state_missing` | `update` found no install state. | `rh install` |
 | `install_state_home_missing` | Neither `HOME` nor `USERPROFILE` is an absolute path, so a command that needs the install selection cannot read it. `--version` and `--help` still run. | Set `HOME` (or `USERPROFILE` on Windows) to an absolute path. |
 | `install_state_protocol_retired` | The state is protocol 1 or 2. | The bridge releases (see below). |
-| `install_state_invalid` | Malformed state, unknown plugin id, wrong version, or invalid `selection`. | `rh install --state` |
+| `install_state_invalid` | Malformed state, unknown plugin id, wrong version, or invalid `selection` or `profile`. | `rh install --state` |
 | `install_state_invalid_ownership` | A ledger entry has an unknown path, a malformed shape, or an owner that is not enabled. | `rh install --state` |
 | `install_plugin_unknown` | `--plugins` names an unknown id. | Use an id from the table above. |
 | `install_plugin_unavailable` | An explicit plugin is unavailable (no host program, or no host for its skills in the target), or a CodeGraph policy without `architecture`. | Install the host program, choose a target with its host, or drop the plugin. |
+| `remote_only` | A remote-only command runs on the cloud profile. | Run the command on a local host with Herdr, for example through Remote Control. |
 | `candidate_request_protocol_retired` | An older parent sent a protocol 1 candidate request. | `bun add -g repo-harness@<version> --no-cache && rh update` |
 
 ## Retired Protocols

@@ -4,7 +4,7 @@ import { syncInstalledSkillCopies } from "../installer/skill-sync";
 import { antigravitySkillsDirHostPath, checkAntigravityPath, openHostConfigGate, resolveUserConfigFile } from "../../effects/host-config/gate";
 import { importBunBootstrapRecord, recordedToolIsCurrent, windowsPowershellPath, windowsUserPathPort } from "../../effects/host-config/tools";
 import { hostConfigPaths, readLedger } from "../../effects/host-config/store";
-import { configureRequiredHerdrSkill } from "./herdr-skill";
+import { configureRequiredHerdrSkill, HERDR_SKILL_STEP } from "./herdr-skill";
 import type { RuntimeTransactionContext } from '../../effects/locking/runtime-transaction-lock';
 import { bunGlobalPackageRoot, isBunGlobalPackageSource } from "../installer/skill-projection";
 import { installPiAntigravityPackage, installPiPackage } from '../installer/pi-package';
@@ -46,6 +46,8 @@ import {
 } from "../installer/install-profile";
 import {
   enabledPlugins,
+  readRecordedInstallState,
+  type InstallProfile,
 } from "../installer/install-state";
 import { installSelectionCommand, OPERATOR_WEB_PACKAGE_NAME, ownerEnabled, type PluginId } from "../../core/skill-surface/plugin-manifest";
 import { compareHcVersions, HC_MIN_VERSION, HC_RELEASE_ASSETS, type HcReleaseAsset } from "../../core/terminal/herdr-pin";
@@ -96,6 +98,8 @@ export interface GlobalRuntimeOptions {
   codegraph?: boolean;
   /** The plugin selection to project. Omitted, the recorded selection of the install state. */
   plugins?: readonly PluginId[];
+  /** The host profile to project. Omitted, the recorded profile of the install state, or `local` with no state. */
+  profile?: InstallProfile;
   updateMode?: boolean;
   /** Render inputs for a Global Working Rules block that records none. A recorded header wins. */
   reportLanguage?: ReportLanguageFlag;
@@ -1641,6 +1645,7 @@ function ensureCodegraphCli(cwd: string, bunExecutable: string, codegraphVersion
 }
 
 export const HERDR_CORE_STEP = "ensure herdr-core (hc)";
+const CLOUD_PROFILE_HERDR_DETAIL = "remote-only: the cloud profile does not install Herdr; run Herdr work on a local host through Remote Control";
 export const BUN_BOOTSTRAP_STEP = "import Bun bootstrap record";
 
 /** Node `<platform>-<arch>` to the pin's release asset name. */
@@ -1901,6 +1906,7 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
   const bunExecutable = resolveBunExecutable(opts.env);
   let env = bindBunRuntimeEnv(commandEnv(sourceRoot, opts.env), bunExecutable);
   const plugins = opts.plugins ?? enabledPlugins(requireInstallState(env));
+  const profile = opts.profile ?? readRecordedInstallState(env)?.profile ?? 'local';
   const piSelected = plugins.includes('pi');
   const updateMode = opts.updateMode === true;
   const steps: GlobalRuntimeStep[] = [];
@@ -2136,7 +2142,10 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
     steps.push({ step: "configure CodeGraph MCP", status: "skipped", detail: "disabled" });
   }
 
-  if (steps.every((step) => step.status !== "failed")) {
+  if (profile === 'cloud') {
+    steps.push({ step: HERDR_CORE_STEP, status: "skipped", detail: CLOUD_PROFILE_HERDR_DETAIL });
+    steps.push({ step: HERDR_SKILL_STEP, status: "skipped", detail: CLOUD_PROFILE_HERDR_DETAIL });
+  } else if (steps.every((step) => step.status !== "failed")) {
     const herdr = loadSkillSurfaceCatalog(sourceRoot).packages.find((pkg) => pkg.name === "herdr");
     if (herdr === undefined) steps.push({ step: HERDR_CORE_STEP, status: "failed", detail: "the skill-surface catalog has no herdr package" });
     else if (!ownerEnabled(herdr.owner, plugins)) steps.push({ step: HERDR_CORE_STEP, status: "skipped", detail: `no selected plugin needs hc (herdr owner ${herdr.owner})` });
@@ -2147,7 +2156,7 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
       if (hc.pathEntry !== null) env = { ...env, PATH: [hc.pathEntry, env.PATH].filter(Boolean).join(delimiter) };
     }
   }
-  if (steps.every((step) => step.status !== "failed")) steps.push(configureRequiredHerdrSkill(target, env, opts.transaction, piSelected));
+  if (profile === 'local' && steps.every((step) => step.status !== "failed")) steps.push(configureRequiredHerdrSkill(target, env, opts.transaction, piSelected));
   if (steps.every((step) => step.status !== 'failed')) {
     steps.push(installPiPackage(bunGlobalPackageRoot(env)!, piSelected && target === 'both' && opts.hostAdapters !== false, env));
   }

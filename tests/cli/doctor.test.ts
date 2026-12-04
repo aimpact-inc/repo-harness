@@ -1,4 +1,5 @@
 import { CLI_PORTS } from '../../src/cli/index';
+import { REMOTE_ONLY_COMMANDS } from '../../src/cli/installer/remote-only';
 import { registerArchitecturePlugin } from '../../src/cli/runtime-transaction';
 import { ownerForInstallPath, versions } from '../../src/cli/installer/install-profile';
 import { installSelectionCommand, type PluginId } from '../../src/core/skill-surface/plugin-manifest';
@@ -569,7 +570,9 @@ describe('doctor command (Phase 1C)', () => {
           expect(report.checks.some(check => check.id.startsWith('pi-'))).toBe(false);
           expect(report.checks.map(check => check.id)).toContain(`${target}-adapter`);
         });
-        expect(fs.existsSync(log)).toBe(false);
+        // Only the read-only tool inventory asks hc for its version; no check reads seats or timers.
+      const calls = fs.existsSync(log) ? fs.readFileSync(log, 'utf-8').split('\n').filter(Boolean) : [];
+      expect(calls.filter(call => call !== '--version')).toEqual([]);
       } finally { fs.rmSync(f.root, { recursive: true, force: true }); }
     }, DOCTOR_CHECK_TIMEOUT_MS);
   }
@@ -1120,6 +1123,42 @@ describe('doctor command (Phase 1C)', () => {
       fs.rmSync(envRoot.root, { recursive: true, force: true });
     }
   }, 15000);
+});
+
+describe('doctor install profile', () => {
+  test('the cloud profile lists its remote-only commands and reports the Herdr and magpie checks without probing them', () => {
+    const envRoot = setupFakeEnvironment('repo-harness-doctor-profile');
+    const log = path.join(envRoot.root, 'hc.log');
+    try {
+      writeExecutable(envRoot.root, path.join(envRoot.fakeBin, 'hc'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\nexit 1\n`);
+      const root = path.join(import.meta.dir, '..', '..');
+      const env = { ...process.env, HOME: envRoot.home, REPO_HARNESS_HOME: path.join(envRoot.home, '.repo-harness'), PATH: `${envRoot.fakeBin}:${process.env.PATH ?? ''}` };
+      const statePath = installStateFixturePath(env);
+      const write = (profile: string) => {
+        fs.mkdirSync(path.dirname(statePath), { recursive: true });
+        fs.writeFileSync(statePath, JSON.stringify({ protocol: 5, ...versions(['architecture', 'product']), selection: ['architecture', 'product'], profile,
+          transaction_id: 'doctor-profile', applied_at: '2026-12-01T00:00:00.000Z', previous: null }));
+      };
+      const rows = () => {
+        const report = JSON.parse(spawnSync('bun', [path.join(root, 'src/cli/index.ts'), 'doctor', '--json'], { cwd: envRoot.root, encoding: 'utf-8', env }).stdout);
+        return Object.fromEntries(report.checks
+          .filter((entry: { id: string }) => ['install-profile', 'magpie', 'herdr-notify-relay', 'board-attention-watcher', 'board-advisor-timer'].includes(entry.id))
+          .map((entry: { id: string; status: string; remote_only?: string[] }) => [entry.id, entry.id === 'install-profile' ? [entry.status, entry.remote_only ?? null] : entry.status]));
+      };
+      write('cloud');
+      expect(rows()).toEqual({
+        'install-profile': ['ok', [...REMOTE_ONLY_COMMANDS]],
+        magpie: 'na', 'herdr-notify-relay': 'na', 'board-attention-watcher': 'na', 'board-advisor-timer': 'na',
+      });
+      // Only the read-only tool inventory asks hc for its version; no check reads seats or timers.
+      const calls = fs.existsSync(log) ? fs.readFileSync(log, 'utf-8').split('\n').filter(Boolean) : [];
+      expect(calls.filter(call => call !== '--version')).toEqual([]);
+      write('local');
+      expect(rows()['install-profile']).toEqual(['ok', null]);
+    } finally {
+      fs.rmSync(envRoot.root, { recursive: true, force: true });
+    }
+  }, 30_000);
 });
 
 describe('doctor skill projection', () => {

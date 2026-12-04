@@ -11,7 +11,8 @@ import type { InstallTargetSpec } from "./install";
 import { hasRecordedAntigravityState } from "../installer/targets/antigravity";
 import { HERDR_SKILL_MARKER as MARKER } from "../../effects/host-config/herdr-skill-marker";
 
-const STEP = "configure required Herdr skill";
+export const HERDR_SKILL_STEP = "configure required Herdr skill";
+const STEP = HERDR_SKILL_STEP;
 type Step = { step: string; status: "ok" | "failed"; detail: string };
 
 /** Project the hc manual through the whole-path gate. */

@@ -39,9 +39,11 @@ import {
   enabledPlugins,
   installProfileStatePath,
   InstallStateError,
+  parseInstallProfile,
 } from '../src/cli/installer/install-state';
 import { isCommandPlugin, ownerEnabled, PLUGIN_IDS, PLUGIN_TIERS, type PluginId, type PluginSelection, type SurfaceOwner } from '../src/core/skill-surface/plugin-manifest';
-import { runTransactionalRuntimeRefresh } from '../src/cli/runtime-transaction';
+import { installSelection, runTransactionalRuntimeRefresh } from '../src/cli/runtime-transaction';
+import { assertCommandRunsOnProfile, RemoteOnlyCommandError } from '../src/cli/installer/remote-only';
 import { CANDIDATE_RECONCILE_STEP, type GlobalRuntimeOptions, type GlobalRuntimeResult } from '../src/cli/commands/global-runtime';
 import { CandidateRequestProtocolRetiredError, parseCandidateRequest } from '../src/cli/commands/candidate-reconciliation';
 import { PI_ANTIGRAVITY_SOURCE, PI_ANTIGRAVITY_VERSION, installPiAntigravityPackage, installPiPackage, ownedPiPackages } from '../src/cli/installer/pi-package';
@@ -545,12 +547,13 @@ describe('install selection', () => {
     expect(() => rollbackInstallSelection(env)).toThrow('rollback projection is incomplete: missing=product(skills)');
   }));
 
-  test('state is machine readable: protocol 5 with versions and selection, and the ledger records the owned paths', () => withHome((env) => {
+  test('state is machine readable: protocol 5 with versions, selection and profile, and the ledger records the owned paths', () => withHome((env) => {
     writeManagedHostSurfaces(env, ALL_PLUGINS);
     const applied = applyInstallSelection('all', ALL_PLUGINS, env);
     const persisted = JSON.parse(readFileSync(applied.plan.state_path, 'utf-8'));
     const { version } = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf-8'));
     expect(persisted.protocol).toBe(5);
+    expect(persisted.profile).toBe('local');
     expect('pi_packages' in persisted).toBe(false);
     expect('ownership_manifest' in persisted).toBe(false);
     expect(persisted.core).toEqual({ version });
@@ -584,12 +587,66 @@ describe('install selection', () => {
       [{ ...seededState(['platform'], 'all'), plugins: [plugin('dsh'), plugin('platform')] }, 'names unknown plugin "dsh"'],
       [{ ...seededState(['platform'], ['platform']), selection: ['dsh', 'platform'], plugins: [plugin('dsh'), plugin('platform')] }, 'names unknown plugin "dsh"'],
       [{ ...seededState([], []), previous: snapshotWithoutSelection }, 'previous state has no valid selection'],
+      [{ ...seededState(['platform'], ['platform']), profile: 'remote' }, 'state has no valid profile (local or cloud)'],
+      [{ ...seededState(['platform'], ['platform']), profile: null }, 'state has no valid profile (local or cloud)'],
     ] as const) {
       writePath(statePath, `${JSON.stringify(state)}\n`);
       expect(installStateCode(() => readInstallState(env))).toBe('install_state_invalid');
       expect(() => readInstallState(env)).toThrow(message);
     }
   }));
+
+  test('a protocol 5 state of an earlier release has no profile key and reads as local; the next change writes the key', () => withHome((env) => {
+    const statePath = installStateFixturePath(env);
+    const released = (plugins: readonly PluginId[], selection: PluginSelection, id: string) => ({
+      protocol: 5 as const, ...versions(plugins), selection, transaction_id: id, applied_at: '2026-11-01T00:00:00.000Z',
+    });
+    writePath(statePath, `${JSON.stringify({ ...released(['product'], ['product'], 'current'), previous: released([], [], 'before') })}\n`);
+    expect(readInstallState(env)).toEqual({
+      ...released(['product'], ['product'], 'current'), profile: 'local',
+      previous: { ...released([], [], 'before'), profile: 'local' },
+    });
+    writeManagedHostSurfaces(env, ['architecture', 'product']);
+    applyInstallSelection(['architecture', 'product'], ['architecture', 'product'], env);
+    const written = JSON.parse(readFileSync(statePath, 'utf-8'));
+    expect([written.protocol, written.profile, written.previous.profile]).toEqual([5, 'local', 'local']);
+  }));
+
+  test('an install records its profile, and an apply without a profile keeps the recorded one', () => withHome((env) => {
+    writeManagedHostSurfaces(env, ['architecture', 'product']);
+    const cloud = applyInstallSelection(['architecture', 'product'], ['architecture', 'product'], env, new Date('2026-12-01T00:00:00Z'), undefined, { profile: 'cloud' });
+    expect(cloud.state.profile).toBe('cloud');
+    expect(readRecordedSelection(env)).toEqual({ status: 'recorded', selection: ['architecture', 'product'], plugins: ['architecture', 'product'], profile: 'cloud' });
+    const bytes = readFileSync(installProfileStatePath(env));
+    // update and the candidate pass no profile: a no-change apply keeps the state bytes.
+    applyInstallSelection(['architecture', 'product'], ['architecture', 'product'], env, new Date('2026-12-02T00:00:00Z'));
+    expect(readFileSync(installProfileStatePath(env))).toEqual(bytes);
+    const local = applyInstallSelection(['architecture', 'product'], ['architecture', 'product'], env, new Date('2026-12-03T00:00:00Z'), undefined, { profile: 'local' });
+    expect([local.state.profile, local.state.previous?.profile]).toEqual(['local', 'cloud']);
+    expect(rollbackInstallSelection(env).profile).toBe('cloud');
+  }));
+
+  test('the cloud profile records its fixed plugin set for the Claude host only and refuses a plugin flag', () => {
+    expect(installSelection('cloud', 'claude', undefined)).toEqual(['architecture', 'product']);
+    expect(() => installSelection('cloud', 'both', undefined)).toThrow('--profile cloud requires --target claude, not --target both');
+    expect(() => installSelection('cloud', 'claude', 'product')).toThrow('--profile cloud selects the plugins architecture,product; remove --plugins or --no-plugins');
+    expect(() => installSelection('cloud', 'claude', false)).toThrow('remove --plugins or --no-plugins');
+    expect(installSelection('local', 'both', undefined)).toBe('all');
+    expect(installSelection('local', 'both', false)).toEqual([]);
+    expect(installSelection('local', 'codex', 'product,architecture')).toEqual(['architecture', 'product']);
+    expect(() => parseInstallProfile('remote')).toThrow('unknown install profile "remote"; expected one of local, cloud');
+  });
+
+  test('a cloud install dry run plans the fixed selection and names the profile without writing', () => withHome((env) => {
+    const result = spawnSync(process.execPath, [CLI, 'install', '--target', 'claude', '--profile', 'cloud', '--dry-run', '--json'], { cwd: ROOT, encoding: 'utf-8', env });
+    expect(result.status, result.stderr).toBe(0);
+    const plan = JSON.parse(result.stdout);
+    expect([plan.profile, plan.selection, plan.requested_plugins]).toEqual(['cloud', ['architecture', 'product'], ['architecture', 'product']]);
+    expect(readInstallState(env)).toBeNull();
+    const refused = spawnSync(process.execPath, [CLI, 'install', '--profile', 'cloud', '--state'], { cwd: ROOT, encoding: 'utf-8', env });
+    expect(refused.status).not.toBe(0);
+    expect(refused.stderr).toContain('--profile cannot be combined with --state, --rollback, or --location');
+  }), 30_000);
 
   test('selection never discovers ownership of an unrecorded retired facade in either host root', () => {
     // A retired facade keeps its receipt until skill sync removes it. In the
@@ -1497,13 +1554,13 @@ describe('install selection', () => {
     expect(readPathRecordSet(env)).toEqual({ records: {}, outside: [], unsupported: [] });
     expect([external, personal, join(foreign, 'SKILL.md')].map((path) => readFileSync(path, 'utf-8'))).toEqual([content, content, content]);
     // The hook selection read uses the read model only; the installer commands own the surface check (#1680).
-    expect(readRecordedSelection(env)).toEqual({ status: 'recorded', selection: 'all', plugins: ALL_PLUGINS });
+    expect(readRecordedSelection(env)).toEqual({ status: 'recorded', selection: 'all', plugins: ALL_PLUGINS, profile: 'local' });
   }));
 
   test('the plugin guards of a recorded all print update, because an explicit list would end all', () => withHome((env) => {
     recordPluginSelection(env, ['product'], 'all');
     const selection = readRecordedSelection(env);
-    expect(selection).toEqual({ status: 'recorded', selection: 'all', plugins: ['product'] });
+    expect(selection).toEqual({ status: 'recorded', selection: 'all', plugins: ['product'], profile: 'local' });
     // scripts/lib/architecture-plugin.sh prints this report.
     expect(architectureSelectionReport(selection)).toEqual({ status: 'not-selected', message: 'the architecture plugin is not selected; run: rh update' });
     for (const [id, command] of [['mcp', 'mcp serve'], ['strategy-memory', 'strategy']] as const) {
@@ -1511,6 +1568,26 @@ describe('install selection', () => {
         .toThrow(`install_plugin_unavailable: rh ${command} needs the ${id} plugin: the ${id} plugin is not selected; run: rh update`);
     }
   }));
+
+  test('the cloud profile stops each remote-only command before its action and runs the rest', () => withHome((env) => {
+    for (const path of ['seats council', 'board dispatch', 'board advisor-timer start', 'autopilot status', 'review round', 'quota', 'herdr notify']) {
+      expect(() => assertCommandRunsOnProfile('cloud', path), path).toThrow(RemoteOnlyCommandError);
+      expect(() => assertCommandRunsOnProfile('local', path), path).not.toThrow();
+      expect(() => assertCommandRunsOnProfile(null, path), path).not.toThrow();
+    }
+    for (const path of ['board merge', 'board post', 'board read', 'review publish', 'state resolve', 'worktrees start', 'seatsx']) {
+      expect(() => assertCommandRunsOnProfile('cloud', path), path).not.toThrow();
+    }
+    writePath(installStateFixturePath(env), `${JSON.stringify({ ...seededState(['architecture', 'product'], ['architecture', 'product']), profile: 'cloud' })}\n`);
+    const refused = spawnSync(process.execPath, [CLI, 'board', 'dispatch', '--parent', '1', '--space', 'cloud'], { cwd: ROOT, encoding: 'utf-8', env });
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toContain('remote_only: rh board dispatch needs Herdr seats or local accounts, which the cloud install profile does not install; run it on a local host with Herdr, for example through Remote Control');
+    // The remote-only stop runs before the peer-runtime plugin guard, so it names the real cause.
+    const herdr = spawnSync(process.execPath, [CLI, 'herdr', 'notify', 'start'], { cwd: ROOT, encoding: 'utf-8', env });
+    expect(herdr.status).toBe(1);
+    expect(herdr.stderr).toContain('remote_only: rh herdr notify start');
+    expect(herdr.stderr).not.toContain('install_plugin_unavailable');
+  }), 30_000);
 
   test('the selection read without HOME is unreadable and fails each guard closed; USERPROFILE stands in for an absent HOME', () => withHome((env) => {
     recordPluginSelection(env, ['product'], 'all');
@@ -1520,7 +1597,7 @@ describe('install selection', () => {
     const selection = readRecordedSelection(neither);
     expect(selection).toMatchObject({ status: 'unreadable', error: { code: 'install_state_home_missing', message: 'HOME is required and must be an absolute path' } });
     expect(() => assertPluginCommandSelected(selection, 'mcp', 'mcp serve', neither)).toThrow('HOME is required and must be an absolute path');
-    expect(readRecordedSelection({ ...rest, USERPROFILE: home })).toEqual({ status: 'recorded', selection: 'all', plugins: ['product'] });
+    expect(readRecordedSelection({ ...rest, USERPROFILE: home })).toEqual({ status: 'recorded', selection: 'all', plugins: ['product'], profile: 'local' });
   }));
 
   test('update resolves the recorded selection on this host', () => {
