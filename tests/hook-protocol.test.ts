@@ -568,7 +568,7 @@ process.exit(runHookCli(process.argv.slice(2)));
     // An empty cwd beside workspace entries is not the no-workspace shape and still fails closed.
     expectAntigravityDeny(
       f.run('PreToolUse', 'bash', { cwd: '', workspacePaths: [f.repo], toolCall: okTool }),
-      'rh hook failed: bash; the call is refused',
+      'rh hook failed: bash (repo-lookup-failed); the call is refused',
     );
 
     // Confirmed absence of any opted-in repo across cwd and workspacePaths passes silently.
