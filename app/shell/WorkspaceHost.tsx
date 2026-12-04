@@ -1,6 +1,14 @@
-import { computed, Scroll, Text, View } from "nsh";
+import { computed, effect, Scroll, signal, Text, View } from "nsh";
 import type { OperatorStore } from "../api/client";
 import { workspaceFragment, WORKSPACES } from "../api/location";
+import { createSnapshotLoader } from "../api/observation";
+import { HomePage } from "../features/home/HomePage";
+import { RepositoriesPage } from "../features/repositories/RepositoriesPage";
+import { SystemPage } from "../features/system/SystemPage";
+import { TestsPage } from "../features/tests/TestsPage";
+import { ToolsPage } from "../features/tools/ToolsPage";
+import { WorktreesPage } from "../features/worktrees/WorktreesPage";
+import { fetchWorktrees } from "../features/worktrees/worktrees-api";
 import { t, type OperatorMessageKey } from "../i18n";
 import { FONT_DISPLAY, FONT_MONO } from "../theme/fonts";
 import {
@@ -40,12 +48,7 @@ export interface WorkspaceHostProps {
   readonly onRefresh: () => void;
 }
 
-/**
- * Phase 2 native workspace frame wired to live Protocol 4 host connection,
- * repository registry, and dev-activity state. Phase 3 replaces each workspace
- * route with its dedicated full feature implementation under `app/features/`.
- */
-export function WorkspaceHost(props: WorkspaceHostProps) {
+function RemainingWorkspaceFallback(props: WorkspaceHostProps) {
   const loc = props.store.location;
   const activeRepo = computed(() => {
     const id = props.store.selectedRepoId();
@@ -53,7 +56,7 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
   });
 
   return (
-    <Scroll testID="workspace-host" class="flex-1 bg-background" contentClass="p-6 gap-4 max-w-5xl">
+    <Scroll testID="workspace-fallback" class="flex-1 bg-background" contentClass="p-6 gap-4 max-w-5xl">
       <RhSectionHeader
         title={t(WORKSPACE_LABEL_KEY[loc().workspace])}
         subtitle={`#${workspaceFragment(loc())}`}
@@ -106,7 +109,7 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
               <RhEmptyState
                 icon="repositories"
                 title={t("switch.none")}
-                body="Register a repository via rh repositories register or use the Board view once Phase 3 lands."
+                body="Register a repository via rh repositories register."
               />
             }
           >
@@ -128,11 +131,9 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
               Attention & Native Controls
             </Text>
             <Text class="text-[12px] text-muted-foreground">
-              {() => {
-                const activity = props.store.devActivity();
-                if (!activity) return t("freshness.loading");
-                return `${activity.attention.length} attention items · status ${activity.status}`;
-              }}
+              {props.store.devActivity()
+                ? `${props.store.devActivity()!.attention.length} attention items · status ${props.store.devActivity()!.status}`
+                : t("freshness.loading")}
             </Text>
           </View>
           <View class="flex-row items-center gap-2">
@@ -146,18 +147,125 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
             <RhButton
               size="sm"
               variant="secondary"
-              icon="board"
-              label="Board"
-              onPress={() => props.store.navigate({ workspace: "board", module: null, item: "office" })}
+              icon="refresh"
+              label={t("status.refresh")}
+              onPress={props.onRefresh}
             />
           </View>
         </View>
-        <View class="rounded-md bg-recessed p-3">
-          <Text class="text-[12px] text-muted-foreground" style={{ fontFamily: FONT_MONO }}>
-            {`route=#${workspaceFragment(loc())} workspace=${loc().workspace}`}
-          </Text>
-        </View>
       </RhCard>
     </Scroll>
+  );
+}
+
+/**
+ * Primary workspace router inside the native NSH shell.
+ * Batch 3A renders real native views for `home`, `repositories`, `worktrees`,
+ * `tests`, `system`, and `tools`. Batches 3B & 3C progressively replace the
+ * remaining 10 routes.
+ */
+export function WorkspaceHost(props: WorkspaceHostProps) {
+  const loc = props.store.location;
+  const workspace = computed(() => loc().workspace);
+  const worktreeReloadTick = signal(0);
+
+  const worktreesLoader = createSnapshotLoader((sig) => fetchWorktrees(props.origin!, sig));
+
+  effect(() => {
+    const o = props.origin;
+    const ws = workspace();
+    const tick = props.store.refreshTick() + worktreeReloadTick();
+    if (!o) {
+      worktreesLoader.reset();
+      return;
+    }
+    if (ws === "home" || ws === "worktrees") {
+      void worktreesLoader.load(`${o}:${tick}`);
+    }
+  });
+
+  return (
+    <View testID="workspace-host" class="flex-1 bg-background">
+      <If when={workspace() === "home"}>
+        <HomePage
+          devActivity={props.store.devActivity()}
+          devActivityError={props.store.devActivityError()}
+          worktrees={worktreesLoader.data()}
+          origin={props.origin}
+          refreshTick={props.store.refreshTick()}
+          onNavigate={props.store.navigate}
+        />
+      </If>
+
+      <If when={workspace() === "repositories"}>
+        <RepositoriesPage
+          repositories={props.store.repositories()}
+          staleCount={props.store.staleRegistrations()}
+          devActivity={props.store.devActivity()}
+          origin={props.origin}
+          refreshTick={props.store.refreshTick()}
+          error={props.store.repositoriesError()}
+          onSelectRepo={(repoId, destination) => {
+            props.store.selectRepo(repoId);
+            if (destination) props.store.navigate(destination);
+          }}
+        />
+      </If>
+
+      <If when={workspace() === "worktrees"}>
+        <WorktreesPage
+          snapshot={worktreesLoader.data()}
+          loading={worktreesLoader.state() === "loading"}
+          unreachable={worktreesLoader.state() === "error"}
+          refreshFailed={worktreesLoader.data() !== null && worktreesLoader.error() !== null}
+          origin={props.origin}
+          onReload={() => worktreeReloadTick.update((n) => n + 1)}
+        />
+      </If>
+
+      <If when={workspace() === "tests"}>
+        <TestsPage
+          repositoryId={props.store.selectedRepoId()}
+          origin={props.origin}
+          refreshTick={props.store.refreshTick()}
+        />
+      </If>
+
+      <If when={workspace() === "system"}>
+        <SystemPage
+          devActivity={props.store.devActivity()}
+          origin={props.origin}
+          version={props.version}
+          refreshTick={props.store.refreshTick()}
+        />
+      </If>
+
+      <If when={workspace() === "tools"}>
+        <ToolsPage
+          toolId={loc().item}
+          onOpen={(id) => props.store.navigate({ workspace: "tools", module: null, item: id })}
+          onClose={() => props.store.navigate({ workspace: "tools", module: null, item: null })}
+        />
+      </If>
+
+      <If
+        when={
+          workspace() !== "home" &&
+          workspace() !== "repositories" &&
+          workspace() !== "worktrees" &&
+          workspace() !== "tests" &&
+          workspace() !== "system" &&
+          workspace() !== "tools"
+        }
+      >
+        <RemainingWorkspaceFallback
+          store={props.store}
+          origin={props.origin}
+          version={props.version}
+          onChooseEditor={props.onChooseEditor}
+          onRefresh={props.onRefresh}
+        />
+      </If>
+    </View>
   );
 }

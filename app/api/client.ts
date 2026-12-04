@@ -119,10 +119,12 @@ export interface OperatorStore {
   readonly selectedRepoId: Accessor<string | null>;
   readonly recentRepoIds: Accessor<readonly string[]>;
   readonly repositories: Accessor<readonly OperatorRepositoryV1[]>;
+  readonly staleRegistrations: Accessor<number>;
   readonly repositoriesError: Accessor<string | null>;
   readonly devActivity: Accessor<DevActivitySnapshotV2 | null>;
   readonly devActivityError: Accessor<string | null>;
   readonly refreshing: Accessor<boolean>;
+  readonly refreshTick: Accessor<number>;
   readonly lastRefreshedAt: Accessor<string | null>;
   readonly navigate: (next: WorkspaceLocation) => void;
   readonly navigateFragment: (fragment: string) => void;
@@ -136,10 +138,12 @@ export function createOperatorStore(): OperatorStore {
   const selectedRepoId = signal<string | null>(null);
   const recentRepoIds = signal<readonly string[]>([]);
   const repositories = signal<readonly OperatorRepositoryV1[]>([]);
+  const staleRegistrations = signal<number>(0);
   const repositoriesError = signal<string | null>(null);
   const devActivity = signal<DevActivitySnapshotV2 | null>(null);
   const devActivityError = signal<string | null>(null);
   const refreshing = signal<boolean>(false);
+  const refreshTick = signal<number>(0);
   const lastRefreshedAt = signal<string | null>(null);
 
   const navigate = (next: WorkspaceLocation) => {
@@ -200,6 +204,7 @@ export function createOperatorStore(): OperatorStore {
       batch(() => {
         if (reposResult.ok) {
           repositories.set(reposResult.data.repositories);
+          staleRegistrations.set(reposResult.data.stale_registrations);
           repositoriesError.set(null);
           const currentSelected = selectedRepoId();
           if (
@@ -225,6 +230,7 @@ export function createOperatorStore(): OperatorStore {
         }
 
         lastRefreshedAt.set(new Date().toISOString());
+        refreshTick.update((n) => n + 1);
       });
     } finally {
       refreshing.set(false);
@@ -236,10 +242,12 @@ export function createOperatorStore(): OperatorStore {
     selectedRepoId,
     recentRepoIds,
     repositories,
+    staleRegistrations,
     repositoriesError,
     devActivity,
     devActivityError,
     refreshing,
+    refreshTick,
     lastRefreshedAt,
     navigate,
     navigateFragment,

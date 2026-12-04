@@ -137,10 +137,9 @@ describe("NSH desktop shell rendering", () => {
 
     await app.press("id:nav-item-worktrees");
     expect(app.texts()).toContain("Worktrees");
-    expect(app.texts()).toContain("#worktrees");
 
     await app.press("id:locale-toggle");
-    expect(app.texts()).toContain("看板");
+    expect(app.texts()).toContain("Worktree");
     expect(app.texts()).toContain("工作");
 
     await app.press("id:theme-toggle");

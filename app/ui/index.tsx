@@ -1,9 +1,12 @@
-import { Text, View, token, type JSX } from "nsh";
+import { openUrl, Text, View, token, type JSX } from "nsh";
 import {
   Button,
+  Checkbox,
   Dialog,
   Input,
   Popover,
+  Radio,
+  RadioGroup,
   Select,
   Switch,
   Tab,
@@ -13,10 +16,15 @@ import {
   type SelectItem,
 } from "nsh/base";
 import { Icon, type IconName } from "./Icon";
+import { CopyButton } from "./CopyButton";
 import { FONT_MONO } from "../theme/fonts";
 import { toneColors, type SemanticTone } from "../theme/tokens";
 
+export type { SemanticTone };
 export { Icon, type IconName };
+export { Mascot, type MascotName, type MascotProps } from "./Mascot";
+export { RhDrawer, type RhDrawerProps } from "./Drawer";
+export { CopyButton, type CopyButtonProps } from "./CopyButton";
 
 export type RhButtonVariant = "primary" | "secondary" | "outline" | "ghost" | "danger";
 export type RhButtonSize = "sm" | "md" | "lg";
@@ -439,5 +447,129 @@ export function RhSpinner(props: { readonly label?: string }) {
         {(lbl) => <Text class="text-[12px] text-muted-foreground">{lbl()}</Text>}
       </If>
     </View>
+  );
+}
+
+export interface RhCheckboxProps {
+  readonly checked: boolean;
+  readonly disabled?: boolean;
+  readonly accessibilityLabel?: string;
+  readonly label?: string;
+  readonly testID?: string;
+  readonly onChange: (checked: boolean) => void;
+}
+
+export function RhCheckbox(props: RhCheckboxProps) {
+  return (
+    <Checkbox
+      testID={props.testID}
+      checked={props.checked}
+      disabled={props.disabled}
+      accessibilityLabel={props.accessibilityLabel ?? props.label}
+      onChange={(e) => props.onChange(e.checked)}
+      class="flex-row items-center gap-2 disabled:opacity-50"
+      indicatorClass="w-4 h-4 rounded-xs border border-input bg-control checked:bg-primary checked:border-primary items-center justify-center shrink-0"
+      indicator={
+        <If when={props.checked}>
+          <Icon name="check" size={11} color={token("primary-foreground")} />
+        </If>
+      }
+    >
+      <If when={props.label}>
+        {(lbl) => <Text class="text-[13px] text-foreground">{lbl()}</Text>}
+      </If>
+    </Checkbox>
+  );
+}
+
+export interface RhRadioOption<T extends string = string> {
+  readonly value: T;
+  readonly label: string;
+  readonly disabled?: boolean;
+}
+
+export function RhRadioGroup<T extends string>(props: {
+  readonly options: readonly RhRadioOption<T>[];
+  readonly value: T;
+  readonly disabled?: boolean;
+  readonly accessibilityLabel?: string;
+  readonly onChange: (value: T) => void;
+}) {
+  return (
+    <RadioGroup
+      axis="horizontal"
+      accessibilityLabel={props.accessibilityLabel}
+      class="flex-row flex-wrap items-center gap-4"
+    >
+      <Each of={props.options} key={(opt) => opt.value}>
+        {(opt) => (
+          <Radio
+            checked={props.value === opt().value}
+            disabled={props.disabled || opt().disabled}
+            accessibilityLabel={opt().label}
+            onChange={(e) => {
+              if (e.checked) props.onChange(opt().value);
+            }}
+            class="flex-row items-center gap-2 disabled:opacity-50"
+          >
+            <View
+              class={`w-4 h-4 rounded-full border items-center justify-center ${
+                props.value === opt().value
+                  ? "border-primary bg-control"
+                  : "border-input bg-control"
+              }`}
+            >
+              <If when={props.value === opt().value}>
+                <View class="w-2 h-2 rounded-full bg-primary" />
+              </If>
+            </View>
+            <Text class="text-[13px] text-foreground">{opt().label}</Text>
+          </Radio>
+        )}
+      </Each>
+    </RadioGroup>
+  );
+}
+
+export function CommandLine(props: {
+  readonly command: string;
+  readonly copyLabel?: string;
+  readonly class?: string;
+}) {
+  return (
+    <View
+      class={`flex-row items-center justify-between gap-2 rounded-md border border-hairline bg-recessed px-3 py-1.5 ${props.class ?? ""}`}
+    >
+      <Text
+        class="text-[12px] text-strong flex-1 min-w-0"
+        style={{ fontFamily: FONT_MONO }}
+      >
+        {props.command}
+      </Text>
+      <CopyButton value={props.command} label={props.copyLabel} />
+    </View>
+  );
+}
+
+export function ExternalLink(props: {
+  readonly href: string;
+  readonly label: string;
+  readonly testID?: string;
+}) {
+  return (
+    <Button
+      testID={props.testID}
+      role="link"
+      accessibilityLabel={props.label}
+      onPress={() => {
+        void openUrl(props.href).catch(() => {});
+      }}
+      class="flex-row items-center gap-1.5 self-start py-0.5 hover:opacity-80"
+    >
+      <Text class="text-[13px] font-medium" style={{ color: token("link") }}>
+        {props.label}
+      </Text>
+      <Icon name="external-link" size={12} color={token("link")} />
+    </Button>
   );
 }
