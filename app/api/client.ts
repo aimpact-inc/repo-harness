@@ -1,0 +1,250 @@
+import { batch, signal, Storage, type Accessor } from "nsh";
+import { OperatorHost } from "repo-harness-native";
+import { decodeDevActivitySnapshot } from "../contracts/src/core/dev-activity/decode";
+import type { DevActivitySnapshotV2 } from "../contracts/src/core/dev-activity/types";
+import {
+  decodeOperatorRepositories,
+  type OperatorRepositoriesV1,
+  type OperatorRepositoryV1,
+} from "../contracts/src/core/operator/repositories";
+import {
+  DEFAULT_LOCATION,
+  parseWorkspaceLocation,
+  type WorkspaceLocation,
+} from "./location";
+
+export const OPERATOR_RECENT_REPOSITORIES_STORAGE_KEY = "repo-harness:operator-recent-repositories";
+const RECENT_LIMIT = 5;
+
+export type ApiReadResult<T> =
+  | { readonly ok: true; readonly data: T }
+  | {
+      readonly ok: false;
+      readonly status: number;
+      readonly code: string;
+      readonly message: string;
+      readonly nextAction: string | null;
+    };
+
+export type ApiWriteResult<T = unknown> =
+  | { readonly ok: true; readonly status: number; readonly data: T }
+  | {
+      readonly ok: false;
+      readonly status: number;
+      readonly code: string;
+      readonly message: string;
+      readonly nextAction: string | null;
+    };
+
+function extractApiError(
+  status: number,
+  body: unknown,
+): { code: string; message: string; nextAction: string | null } {
+  if (typeof body === "object" && body !== null && !Array.isArray(body)) {
+    const err = (body as Record<string, unknown>).error;
+    if (typeof err === "object" && err !== null && !Array.isArray(err)) {
+      const rec = err as Record<string, unknown>;
+      return {
+        code: typeof rec.code === "string" ? rec.code : `http_${status}`,
+        message: typeof rec.message === "string" ? rec.message : `Request failed with HTTP ${status}`,
+        nextAction: typeof rec.next_action === "string" ? rec.next_action : null,
+      };
+    }
+  }
+  return {
+    code: `http_${status}`,
+    message: `Request failed with HTTP ${status}`,
+    nextAction: null,
+  };
+}
+
+export async function getJson<T>(
+  origin: string,
+  path: string,
+  decode?: (raw: unknown) => T,
+  signalAbort?: AbortSignal,
+): Promise<ApiReadResult<T>> {
+  try {
+    const response = await fetch(`${origin}${path}`, { signal: signalAbort });
+    const raw: unknown = await response.json();
+    if (!response.ok) {
+      const err = extractApiError(response.status, raw);
+      return { ok: false, status: response.status, ...err };
+    }
+    const data = decode ? decode(raw) : (raw as T);
+    return { ok: true, data };
+  } catch (error) {
+    return {
+      ok: false,
+      status: 0,
+      code: "network_error",
+      message: error instanceof Error ? error.message : String(error),
+      nextAction: "Check that rh operator serve is running and retry.",
+    };
+  }
+}
+
+/** Sends an authenticated write request over the native Protocol 4 bridge (`X-Repo-Harness-Write-Token` stays in Rust). */
+export async function postWrite<T = unknown>(
+  path: string,
+  fields: Record<string, unknown>,
+  requestId?: string,
+): Promise<ApiWriteResult<T>> {
+  const payload = {
+    request_id: requestId ?? OperatorHost.randomUuid(),
+    ...fields,
+  };
+  const reply = await OperatorHost.postWrite(path, JSON.stringify(payload));
+  let parsed: unknown = null;
+  try {
+    parsed = reply.body ? (JSON.parse(reply.body) as unknown) : null;
+  } catch {
+    return {
+      ok: false,
+      status: reply.status,
+      code: "invalid_response",
+      message: "Operator server returned invalid JSON",
+      nextAction: "Retry the action.",
+    };
+  }
+  if (reply.status >= 200 && reply.status < 300) {
+    return { ok: true, status: reply.status, data: parsed as T };
+  }
+  const err = extractApiError(reply.status, parsed);
+  return { ok: false, status: reply.status, ...err };
+}
+
+export interface OperatorStore {
+  readonly location: Accessor<WorkspaceLocation>;
+  readonly selectedRepoId: Accessor<string | null>;
+  readonly recentRepoIds: Accessor<readonly string[]>;
+  readonly repositories: Accessor<readonly OperatorRepositoryV1[]>;
+  readonly repositoriesError: Accessor<string | null>;
+  readonly devActivity: Accessor<DevActivitySnapshotV2 | null>;
+  readonly devActivityError: Accessor<string | null>;
+  readonly refreshing: Accessor<boolean>;
+  readonly lastRefreshedAt: Accessor<string | null>;
+  readonly navigate: (next: WorkspaceLocation) => void;
+  readonly navigateFragment: (fragment: string) => void;
+  readonly selectRepo: (repoId: string | null) => void;
+  readonly refresh: (origin: string) => Promise<void>;
+  readonly hydrate: () => Promise<void>;
+}
+
+export function createOperatorStore(): OperatorStore {
+  const location = signal<WorkspaceLocation>(DEFAULT_LOCATION);
+  const selectedRepoId = signal<string | null>(null);
+  const recentRepoIds = signal<readonly string[]>([]);
+  const repositories = signal<readonly OperatorRepositoryV1[]>([]);
+  const repositoriesError = signal<string | null>(null);
+  const devActivity = signal<DevActivitySnapshotV2 | null>(null);
+  const devActivityError = signal<string | null>(null);
+  const refreshing = signal<boolean>(false);
+  const lastRefreshedAt = signal<string | null>(null);
+
+  const navigate = (next: WorkspaceLocation) => {
+    location.set(next);
+  };
+
+  const navigateFragment = (fragment: string) => {
+    location.set(parseWorkspaceLocation(fragment));
+  };
+
+  const selectRepo = (repoId: string | null) => {
+    selectedRepoId.set(repoId);
+    if (repoId !== null) {
+      const updated = [repoId, ...recentRepoIds().filter((id) => id !== repoId)].slice(
+        0,
+        RECENT_LIMIT,
+      );
+      recentRepoIds.set(updated);
+      void Storage.setItem(
+        OPERATOR_RECENT_REPOSITORIES_STORAGE_KEY,
+        JSON.stringify(updated),
+      ).catch(() => {});
+    }
+  };
+
+  const hydrate = async () => {
+    try {
+      const raw = await Storage.getItem(OPERATOR_RECENT_REPOSITORIES_STORAGE_KEY);
+      if (raw) {
+        const parsed: unknown = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          recentRepoIds.set(
+            parsed.filter((id): id is string => typeof id === "string").slice(0, RECENT_LIMIT),
+          );
+        }
+      }
+    } catch {
+      // Ignore storage errors.
+    }
+  };
+
+  const refresh = async (origin: string) => {
+    refreshing.set(true);
+    try {
+      const [reposResult, activityResult] = await Promise.all([
+        getJson<OperatorRepositoriesV1>(
+          origin,
+          "/api/v1/repositories",
+          decodeOperatorRepositories,
+        ),
+        getJson<DevActivitySnapshotV2>(
+          origin,
+          "/api/v1/dev-activity",
+          decodeDevActivitySnapshot,
+        ),
+      ]);
+
+      batch(() => {
+        if (reposResult.ok) {
+          repositories.set(reposResult.data.repositories);
+          repositoriesError.set(null);
+          const currentSelected = selectedRepoId();
+          if (
+            currentSelected !== null &&
+            !reposResult.data.repositories.some((r) => r.repository_id === currentSelected)
+          ) {
+            selectedRepoId.set(reposResult.data.repositories[0]?.repository_id ?? null);
+          } else if (
+            currentSelected === null &&
+            reposResult.data.repositories.length > 0
+          ) {
+            selectedRepoId.set(reposResult.data.repositories[0]!.repository_id);
+          }
+        } else {
+          repositoriesError.set(`${reposResult.code}: ${reposResult.message}`);
+        }
+
+        if (activityResult.ok) {
+          devActivity.set(activityResult.data);
+          devActivityError.set(null);
+        } else {
+          devActivityError.set(`${activityResult.code}: ${activityResult.message}`);
+        }
+
+        lastRefreshedAt.set(new Date().toISOString());
+      });
+    } finally {
+      refreshing.set(false);
+    }
+  };
+
+  return {
+    location,
+    selectedRepoId,
+    recentRepoIds,
+    repositories,
+    repositoriesError,
+    devActivity,
+    devActivityError,
+    refreshing,
+    lastRefreshedAt,
+    navigate,
+    navigateFragment,
+    selectRepo,
+    refresh,
+    hydrate,
+  };
+}

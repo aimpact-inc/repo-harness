@@ -1,0 +1,443 @@
+import { Text, View, token, type JSX } from "nsh";
+import {
+  Button,
+  Dialog,
+  Input,
+  Popover,
+  Select,
+  Switch,
+  Tab,
+  Tabs,
+  Tooltip,
+  type DialogChangeReason,
+  type SelectItem,
+} from "nsh/base";
+import { Icon, type IconName } from "./Icon";
+import { FONT_MONO } from "../theme/fonts";
+import { toneColors, type SemanticTone } from "../theme/tokens";
+
+export { Icon, type IconName };
+
+export type RhButtonVariant = "primary" | "secondary" | "outline" | "ghost" | "danger";
+export type RhButtonSize = "sm" | "md" | "lg";
+
+export interface RhButtonProps {
+  readonly variant?: RhButtonVariant;
+  readonly size?: RhButtonSize;
+  readonly label?: string;
+  readonly icon?: IconName;
+  readonly disabled?: boolean;
+  readonly busy?: boolean;
+  readonly selected?: boolean;
+  readonly accessibilityLabel?: string;
+  readonly testID?: string;
+  readonly class?: string;
+  readonly children?: JSX.Element;
+  readonly onPress?: () => void;
+}
+
+const BUTTON_SIZE_CLASS: Readonly<Record<RhButtonSize, string>> = {
+  sm: "h-7 px-2.5 gap-1.5 rounded-sm",
+  md: "h-8 px-3 gap-1.5 rounded-sm",
+  lg: "h-9 px-4 gap-2 rounded-md",
+};
+
+const BUTTON_VARIANT_CLASS: Readonly<Record<RhButtonVariant, string>> = {
+  primary: "bg-primary hover:bg-primary-hover text-primary-foreground border border-primary",
+  secondary: "bg-secondary hover:bg-accent text-secondary-foreground border border-border",
+  outline: "bg-control hover:bg-fill-hover text-foreground border border-input",
+  ghost: "bg-transparent hover:bg-fill-hover text-foreground border border-transparent",
+  danger: "bg-destructive hover:bg-destructive/90 text-destructive-foreground border border-destructive",
+};
+
+const BUTTON_TEXT_CLASS: Readonly<Record<RhButtonVariant, string>> = {
+  primary: "text-primary-foreground text-[13px] font-medium",
+  secondary: "text-secondary-foreground text-[13px] font-medium",
+  outline: "text-foreground text-[13px] font-medium",
+  ghost: "text-foreground text-[13px] font-medium",
+  danger: "text-destructive-foreground text-[13px] font-medium",
+};
+
+const BUTTON_ICON_TOKEN: Readonly<
+  Record<
+    RhButtonVariant,
+    "primary-foreground" | "secondary-foreground" | "foreground" | "destructive-foreground"
+  >
+> = {
+  primary: "primary-foreground",
+  secondary: "secondary-foreground",
+  outline: "foreground",
+  ghost: "foreground",
+  danger: "destructive-foreground",
+};
+
+export function RhButton(props: RhButtonProps) {
+  const variant = () => props.variant ?? "outline";
+  const size = () => props.size ?? "md";
+  return (
+    <Button
+      testID={props.testID}
+      disabled={props.disabled}
+      busy={props.busy}
+      selected={props.selected}
+      accessibilityLabel={props.accessibilityLabel}
+      onPress={props.onPress}
+      class={`flex-row items-center justify-center transition-colors disabled:opacity-50 ${BUTTON_SIZE_CLASS[size()]} ${BUTTON_VARIANT_CLASS[variant()]} ${props.class ?? ""}`}
+    >
+      <If when={props.icon}>
+        {(iconName) => (
+          <Icon name={iconName()} size={14} color={token(BUTTON_ICON_TOKEN[variant()])} />
+        )}
+      </If>
+      <If when={props.label !== undefined}>
+        <Text class={BUTTON_TEXT_CLASS[variant()]}>{props.label}</Text>
+      </If>
+      {props.children}
+    </Button>
+  );
+}
+
+export interface RhInputProps {
+  readonly value?: string;
+  readonly defaultValue?: string;
+  readonly placeholder?: string;
+  readonly disabled?: boolean;
+  readonly multiline?: boolean;
+  readonly mono?: boolean;
+  readonly accessibilityLabel?: string;
+  readonly testID?: string;
+  readonly class?: string;
+  readonly onChangeText?: (text: string) => void;
+  readonly onSubmitEditing?: () => void;
+}
+
+export function RhInput(props: RhInputProps) {
+  return (
+    <Input
+      testID={props.testID}
+      value={props.value}
+      defaultValue={props.defaultValue}
+      placeholder={props.placeholder}
+      disabled={props.disabled}
+      multiline={props.multiline}
+      accessibilityLabel={props.accessibilityLabel}
+      onChange={props.onChangeText ? (e) => props.onChangeText!(e.value) : undefined}
+      onSubmit={props.onSubmitEditing ? () => props.onSubmitEditing!() : undefined}
+      class={`rounded-sm border border-input bg-control px-2.5 py-1.5 text-[13px] text-foreground ${props.mono ? "font-mono" : ""} ${props.class ?? ""}`}
+    />
+  );
+}
+
+export interface RhSelectProps {
+  readonly items: readonly SelectItem[];
+  readonly value?: string | null;
+  readonly placeholder?: string;
+  readonly disabled?: boolean;
+  readonly searchable?: boolean;
+  readonly accessibilityLabel?: string;
+  readonly testID?: string;
+  readonly class?: string;
+  readonly onChange?: (value: string | null) => void;
+}
+
+export function RhSelect(props: RhSelectProps) {
+  return (
+    <Select
+      testID={props.testID}
+      items={[...props.items]}
+      value={props.value}
+      placeholder={props.placeholder}
+      disabled={props.disabled}
+      searchable={props.searchable}
+      accessibilityLabel={props.accessibilityLabel}
+      onChange={props.onChange ? (e) => props.onChange!(e.value) : undefined}
+      class={`rounded-sm border border-input bg-control px-2.5 h-8 flex-row items-center justify-between text-[13px] text-foreground ${props.class ?? ""}`}
+      popupClass="rounded-md border border-border bg-popover p-1 shadow-md"
+      itemClass="rounded-sm px-2.5 py-1.5 text-[13px] text-popover-foreground focus:bg-accent selected:font-semibold"
+    />
+  );
+}
+
+export interface RhTabOption<T extends string = string> {
+  readonly id: T;
+  readonly label: string;
+}
+
+export interface RhTabsProps<T extends string = string> {
+  readonly items: readonly RhTabOption<T>[];
+  readonly selected: T;
+  readonly onSelect: (id: T) => void;
+  readonly accessibilityLabel?: string;
+  readonly class?: string;
+}
+
+export function RhTabs<T extends string>(props: RhTabsProps<T>) {
+  return (
+    <Tabs
+      orientation="horizontal"
+      accessibilityLabel={props.accessibilityLabel}
+      indicatorClass="inset-y-1 rounded-sm bg-card border border-border"
+      class={`flex-row items-center gap-1 rounded-md bg-recessed p-1 ${props.class ?? ""}`}
+    >
+      <Each of={props.items} key={(item) => item.id}>
+        {(item) => (
+          <Tab
+            selected={props.selected === item().id}
+            onPress={() => props.onSelect(item().id)}
+            class="px-3 py-1 rounded-sm z-10"
+          >
+            <Text
+              class={
+                props.selected === item().id
+                  ? "text-[12px] font-semibold text-strong"
+                  : "text-[12px] font-medium text-muted-foreground"
+              }
+            >
+              {item().label}
+            </Text>
+          </Tab>
+        )}
+      </Each>
+    </Tabs>
+  );
+}
+
+export interface RhSwitchProps {
+  readonly checked: boolean;
+  readonly disabled?: boolean;
+  readonly label?: string;
+  readonly accessibilityLabel?: string;
+  readonly onChange: (checked: boolean) => void;
+}
+
+export function RhSwitch(props: RhSwitchProps) {
+  return (
+    <Switch
+      checked={props.checked}
+      disabled={props.disabled}
+      accessibilityLabel={props.accessibilityLabel}
+      onChange={(e) => props.onChange(e.checked)}
+      class="flex-row items-center gap-2"
+      trackClass="w-9 h-5 rounded-full bg-fill checked:bg-primary p-0.5 justify-center transition-colors"
+      thumbClass="w-4 h-4 rounded-full bg-card checked:translate-x-4 transition-transform"
+    >
+      <If when={props.label !== undefined}>
+        <Text class="text-[13px] text-foreground">{props.label}</Text>
+      </If>
+    </Switch>
+  );
+}
+
+export interface RhBadgeProps {
+  readonly label: string;
+  readonly tone?: SemanticTone;
+  readonly mono?: boolean;
+  readonly class?: string;
+}
+
+export function RhBadge(props: RhBadgeProps) {
+  const tone = () => props.tone ?? "neutral";
+  return (
+    <View
+      class={`px-2 py-0.5 rounded-full self-start ${props.class ?? ""}`}
+      style={{ backgroundColor: toneColors(tone()).bg }}
+    >
+      <Text
+        class="text-[11px] font-medium"
+        style={{
+          color: toneColors(tone()).fg,
+          fontFamily: props.mono ? FONT_MONO : undefined,
+        }}
+      >
+        {props.label}
+      </Text>
+    </View>
+  );
+}
+
+export interface RhStatusDotProps {
+  readonly tone: SemanticTone;
+  readonly size?: number;
+}
+
+export function RhStatusDot(props: RhStatusDotProps) {
+  const size = () => props.size ?? 8;
+  return (
+    <View
+      style={{
+        width: size(),
+        height: size(),
+        borderRadius: size() / 2,
+        backgroundColor: toneColors(props.tone).fg,
+        flexShrink: 0,
+      }}
+    />
+  );
+}
+
+export interface RhCardProps {
+  readonly class?: string;
+  readonly children?: JSX.Element;
+}
+
+export function RhCard(props: RhCardProps) {
+  return (
+    <View class={`rounded-lg border border-border bg-card p-4 ${props.class ?? ""}`}>
+      {props.children}
+    </View>
+  );
+}
+
+export interface RhSectionHeaderProps {
+  readonly title: string;
+  readonly subtitle?: string;
+  readonly right?: JSX.Element;
+}
+
+export function RhSectionHeader(props: RhSectionHeaderProps) {
+  return (
+    <View class="flex-row items-center justify-between gap-3">
+      <View class="flex-1 gap-0.5">
+        <Text class="text-[15px] font-semibold text-strong">{props.title}</Text>
+        <If when={props.subtitle}>
+          {(sub) => <Text class="text-[12px] text-muted-foreground">{sub()}</Text>}
+        </If>
+      </View>
+      {props.right}
+    </View>
+  );
+}
+
+export interface RhKeyValueProps {
+  readonly label: string;
+  readonly value: string;
+  readonly mono?: boolean;
+}
+
+export function RhKeyValue(props: RhKeyValueProps) {
+  return (
+    <View class="flex-row items-baseline justify-between gap-4 py-1 border-b border-hairline">
+      <Text class="text-[12px] text-muted-foreground">{props.label}</Text>
+      <Text
+        class="text-[12px] text-strong shrink"
+        style={props.mono ? { fontFamily: FONT_MONO } : undefined}
+      >
+        {props.value}
+      </Text>
+    </View>
+  );
+}
+
+export interface RhErrorBannerProps {
+  readonly title: string;
+  readonly detail?: string | null;
+  readonly tone?: SemanticTone;
+  readonly action?: JSX.Element;
+}
+
+export function RhErrorBanner(props: RhErrorBannerProps) {
+  const tone = () => props.tone ?? "danger";
+  return (
+    <View
+      class="flex-row items-center justify-between gap-3 rounded-md p-3 border"
+      style={{
+        backgroundColor: toneColors(tone()).bg,
+        borderColor: toneColors(tone()).fg,
+      }}
+    >
+      <View class="flex-row items-start gap-2.5 flex-1">
+        <Icon name="alert" size={16} color={toneColors(tone()).fg} />
+        <View class="flex-1 gap-0.5">
+          <Text class="text-[13px] font-semibold" style={{ color: toneColors(tone()).fg }}>
+            {props.title}
+          </Text>
+          <If when={props.detail}>
+            {(detail) => <Text class="text-[12px] text-foreground">{detail()}</Text>}
+          </If>
+        </View>
+      </View>
+      {props.action}
+    </View>
+  );
+}
+
+export interface RhEmptyStateProps {
+  readonly title: string;
+  readonly body?: string;
+  readonly icon?: IconName;
+  readonly action?: JSX.Element;
+}
+
+export function RhEmptyState(props: RhEmptyStateProps) {
+  return (
+    <View class="items-center justify-center rounded-lg border border-border bg-recessed p-8 gap-2">
+      <Icon name={props.icon ?? "board"} size={24} color={token("muted-foreground")} />
+      <Text class="text-[14px] font-semibold text-strong">{props.title}</Text>
+      <If when={props.body}>
+        {(body) => <Text class="text-[12px] text-muted-foreground text-center">{body()}</Text>}
+      </If>
+      {props.action}
+    </View>
+  );
+}
+
+export interface RhDialogProps {
+  readonly open: boolean;
+  readonly title: string;
+  readonly onOpenChange?: (event: { open: boolean; reason: DialogChangeReason }) => void;
+  readonly children?: JSX.Element;
+}
+
+export function RhDialog(props: RhDialogProps) {
+  return (
+    <Dialog
+      open={props.open}
+      onOpenChange={props.onOpenChange}
+      accessibilityLabel={props.title}
+      backdropClass="bg-contrast/40 items-center justify-center p-6"
+      class="w-full max-w-lg rounded-lg border border-border bg-card p-5 gap-4 shadow-lg"
+    >
+      <Text class="text-[16px] font-semibold text-strong">{props.title}</Text>
+      {props.children}
+    </Dialog>
+  );
+}
+
+export interface RhPopoverProps {
+  readonly open?: boolean | null;
+  readonly onOpenChange?: (open: boolean) => void;
+  readonly trigger: JSX.Element;
+  readonly children?: JSX.Element;
+}
+
+export function RhPopover(props: RhPopoverProps) {
+  return (
+    <Popover
+      open={props.open}
+      onOpenChange={props.onOpenChange ? (e) => props.onOpenChange!(e.open) : undefined}
+      trigger={props.trigger}
+      popupClass="rounded-md border border-border bg-popover p-2 shadow-md"
+    >
+      {props.children}
+    </Popover>
+  );
+}
+
+export function RhTooltip(label: string) {
+  return (
+    <Tooltip class="rounded-sm bg-contrast px-2 py-1">
+      <Text class="text-[11px] text-contrast-foreground">{label}</Text>
+    </Tooltip>
+  );
+}
+
+export function RhSpinner(props: { readonly label?: string }) {
+  return (
+    <View class="flex-row items-center gap-2">
+      <Icon name="refresh" size={14} color={token("primary")} />
+      <If when={props.label}>
+        {(lbl) => <Text class="text-[12px] text-muted-foreground">{lbl()}</Text>}
+      </If>
+    </View>
+  );
+}

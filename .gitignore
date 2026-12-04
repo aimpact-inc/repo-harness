@@ -1,6 +1,10 @@
 node_modules/
 dist/
 out/
+.nsh/
+app/.nsh/
+target/
+ext/*/target/
 
 # BEGIN: repo-harness generated-runtime
 # Dependencies
