@@ -2592,4 +2592,30 @@ test('planReview flags scope_growth for unlisted archctx modules, unlisted high-
     owners: [owner('src/core/board/review.ts', 'capability.organization.board')],
     issue_bodies: { '10': { status: 'observed', body: refIssueBody } },
   })).toMatchObject({ action: 'skip', reason: 'scope_growth' });
+
+  // P1-05: a PR closing #10 while referencing unrelated `Refs #1498` keeps scope tied only to #10 (never importing #1498 high-risk paths or doubling line limit).
+  const unrelatedRefBodies = {
+    '10': { status: 'observed' as const, body: '## Goal\nBoard fix.' },
+    '1498': { status: 'observed' as const, body: '## Do\nAllow `deploy/sql/.gitkeep`.' },
+  };
+  expect(runPlan({
+    closes: [10],
+    refs: [1498],
+    body: 'Closes #10\nRefs #1498\n## Goal\nClose #10 only.',
+    files: ['deploy/sql/.gitkeep'],
+    file_additions: { 'deploy/sql/.gitkeep': 5 },
+  }, {
+    owners: [owner('deploy/sql/.gitkeep', 'capability.organization.board')],
+    issue_bodies: unrelatedRefBodies,
+  })).toMatchObject({ action: 'skip', reason: 'scope_growth' });
+  expect(runPlan({
+    closes: [10],
+    refs: [1498],
+    body: 'Closes #10\nRefs #1498\n## Goal\nClose #10 only.',
+    files: ['src/core/board/review.ts'],
+    file_additions: { 'src/core/board/review.ts': 2100 },
+  }, {
+    owners: [owner('src/core/board/review.ts', 'capability.organization.board')],
+    issue_bodies: unrelatedRefBodies,
+  })).toMatchObject({ action: 'skip', reason: 'scope_growth' });
 });

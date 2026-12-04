@@ -2290,10 +2290,9 @@ function checkScopeGrowth(
   const declaredModules = new Set<string>();
   const namedPaths = new Set<string>();
   let unavailableBody = false;
-  const scopeIssueNumbers = [...new Set([
-    ...pr.closes,
-    ...pr.refs.filter(number => number !== board.parent?.number),
-  ])];
+  const scopeIssueNumbers = pr.closes.length > 0
+    ? [...new Set(pr.closes)]
+    : [...new Set(pr.refs.filter(number => number !== board.parent?.number))];
 
   for (const issueNumber of scopeIssueNumbers) {
     const item = board.items.find(entry => entry.number === issueNumber);
