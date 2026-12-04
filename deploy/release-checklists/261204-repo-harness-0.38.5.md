@@ -55,7 +55,20 @@
 
 ## Verification
 
-VERIFICATION_PLACEHOLDER
+Local checks ran on 2026-12-04 in a Claude Code on the web container (Linux x86_64, Bun 1.4.4, Node 22.23.5) on commit `ff63999a2`.
+
+| Command | Result |
+|---|---|
+| `git diff --check origin/main...HEAD` | Pass (exit 0) |
+| `bun run check:type` | Pass (exit 0) |
+| `bun scripts/check-skill-version.ts` | Pass (`repo-harness=0.38.5, template=0.38.5`) |
+| `bun scripts/check-changelog-released-sections.ts --base origin/main` | Pass (139 released sections keep their bytes) |
+| `bun scripts/check-archimap-links.ts` | Pass (`{"dead":[],"missing":[]}`) |
+| `bun scripts/check-released-managed-values.ts` | Pass (`assets/released-managed-values.v1.json matches 115 release tags`) |
+| `bash scripts/check-context-files.sh` | Pass (`[ContextScan] SAFE`) |
+| `bun run check:reference-configs` | Pass (`projection OK: 22 docs`, `sha256:30180b122c3cad13d9fb5b3cf53e67a356fb549f4405f0cf16ad7d86bf788774`) |
+
+The npm registry returned HTTP 404 for `repo-harness@0.38.5` and `repo-harness-operator-web@0.38.5`. The remote `v0.38.5` tag was absent. `Required / CI` runs on the prep PR. The owner host runs `bun run check:release` on the merged release commit (step 1 of `release-owner-steps.sh run`). The upgrade rehearsal (`probe.yml`, `release-rehearsal`) and skill eval evidence are not recorded for this cut.
 
 ## Owner steps
 
