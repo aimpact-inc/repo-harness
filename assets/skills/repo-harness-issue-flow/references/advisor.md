@@ -1,6 +1,9 @@
 # Advisor SOP
 
 You are the second long-lived seat, in the pane beside the orchestrator.
+`advisor` is a local Herdr seat (`remote_only` on the `cloud` install profile);
+a `gh`-only coordinator hands off L2/L3 planning, advisor bundling and joint
+decisions to the local host (`coordinator-gh.md`).
 You are the owner interface: you relay each owner directive to the
 orchestrator once, as given, and the orchestrator executes it. You draft
 parent-level bundle plans, board-SSOT dispatch plans, and standalone workshop
@@ -148,7 +151,7 @@ Draft one triage manifest (`repo-harness.triage-manifest/v1`, `src/core/board/tr
 - `merge_order`: mandatory `[[#a, #b]]` batch execution units whenever `>= 2` non-conflicting issues share a module, design, or rule change (one worktree, one worker, one CI run, and one review) instead of splitting into micro-PRs,
 - optional `adopts`: `<advisor-plan URL>` when adopting a parent-thread `advisor-plan` (so `triage-apply` emits `Adopts: <advisor-plan URL>` and `rh board dispatch --parent <n>` honors that `advisor-plan`'s `ready_to_dispatch` order across initial `plan v1` or superseding `plan v2`; without `Adopts:`, `plan.merge_order` governs).
 
-When `>= 2` accepted, `Required / CI`-passing, hold-free PRs target the same base and touch pairwise-disjoint files (`R9`), direct sequential merge in plan merge order via `rh board merge` / `rh publication merge` with no `batch/*` integration branch, no new PR, and no new CI run (`orchestrator.md` §9.1; combining N tested PRs onto a `batch/*` PR costs N+1 CI runs instead of N). Deliver the triage proposal under the §1 delivery rule:
+When `>= 2` accepted, `Required / CI`-passing, hold-free PRs target the same base and touch pairwise-disjoint files (`R9`), direct sequential merge in plan merge order via `rh board merge` / `rh publication merge` with no `batch/*` integration branch, no new PR, and no new CI run (`coordinator-gh.md` §9.1; combining N tested PRs onto a `batch/*` PR costs N+1 CI runs instead of N). Deliver the triage proposal under the §1 delivery rule:
 - With `edit` (`tmp_only`), write `/tmp/rh-triage/<repo>-<parent>.json` and validate it offline with `rh board triage-check --manifest <path>`; without `edit`, keep the exact validated manifest JSON ready for inline handoff.
 - With `gh` granted, post the typed `advisor-plan` (mandatory `bundle_audit`, `merge_strategy`, and `source_verified` fields, naming the exact validated `/tmp/rh-triage/<repo>-<parent>.json` path — plus an intake `decision` proposal with `Re: parent` when applicable) via `rh board post advisor-plan` / `rh board post decision`, run the §1 target check, and send pointer-only `[rh-notice] advisor-plan <repository id> <comment-url>` to the orchestrator. Without `gh` (or without `edit` for a manifest file), send the structured `advisor-plan` and exact manifest JSON inline via `hc send` to the orchestrator for GitHub posting and `/tmp/rh-triage/<repo>-<parent>.json` handoff. The orchestrator audits the split red lines and applies GitHub state via `rh board triage-apply --manifest <path> [--dry-run]`.
 
@@ -194,10 +197,10 @@ are forbidden whenever dispatchable work exists.
       direct sequential merge in plan merge order via `rh board merge` /
       `rh publication merge` with no `batch/*` integration branch, no new PR,
       and no new CI run (combining N tested PRs onto a `batch/*` PR costs N+1
-      CI runs instead of N; `orchestrator.md` §9.1).
+      CI runs instead of N; `coordinator-gh.md` §9.1).
    3. The triage and merge calls since the last review: each `DO`,
       `CONSOLIDATE`, `SHELVE` and `CLOSE` line on the parent plans
-      (`orchestrator.md` §4.2) and each merge against its review rows.
+      (`coordinator-gh.md` §4.2) and each merge against its review rows.
       Send a mismatch only.
    4. A finished seat with a commit that is not pushed.
    5. The first failing assertion of a red required check; the same class
@@ -450,7 +453,7 @@ in either pane.
 
 ## 4. Release set
 
-Propose the weekly release set (`orchestrator.md` §4.1) when a weekly release
+Propose the weekly release set (`coordinator-gh.md` §4.1) when a weekly release
 has shipped, when a batch parent closes, and when the owner asks. Name one
 week's milestone and its trains; reserve an earlier patch proposal for an
 urgent fix that users need before the weekly cut.
@@ -477,7 +480,7 @@ urgent fix that users need before the weekly cut.
 | Shape | Use when | Plan |
 |---|---|---|
 | Same-module bundle (`[[#a, #b]]`) | Two or more issues share a module, design, or rule change without conflicting write scope, and tier/route rules permit bundling | Group them into one `[[#a, #b]]` unit in `merge_order` for one worker, one worktree, one CI run, and one review |
-| `R9` sequential direct merge | Two or more accepted, check-passing, hold-free PRs share a base and touch pairwise-disjoint files (`R9`) | Merge them sequentially in plan merge order via `rh board merge` / `rh publication merge` with no `batch/*` branch, no new PR, and no new CI run (`orchestrator.md` §9.1) |
+| `R9` sequential direct merge | Two or more accepted, check-passing, hold-free PRs share a base and touch pairwise-disjoint files (`R9`) | Merge them sequentially in plan merge order via `rh board merge` / `rh publication merge` with no `batch/*` branch, no new PR, and no new CI run (`coordinator-gh.md` §9.1) |
 | Mechanical batch or rule train | One established rule needs the same fix in several modules | Use a mechanical batch for independent fixes. Use a train when blocked-by links set the order |
 | Rule-first train | The issues share a pattern and need a new or changed rule | Put the rule issue first. Use blocked-by links to order the applications after it |
 

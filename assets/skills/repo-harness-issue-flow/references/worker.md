@@ -92,7 +92,7 @@ reviewer will send it back.
   the same tier in a file that the PR already changes, send
   `[rh-question] sibling <file:line> <size>` to the coordinator before
   PUSHED. Fix it in this PR only when the coordinator answers
-  `CONSOLIDATE` (`orchestrator.md` §4.2). A sibling in another file is a
+  `CONSOLIDATE` (`coordinator-gh.md` §4.2). A sibling in another file is a
   note in the PR body.
 - **Tests prove the issue.** Add or extend the tests that `验收 /
   Acceptance` names, including its negative checks. Never weaken, skip or
@@ -178,7 +178,7 @@ four draft fast checks: `Select test coverage`, `State boundaries`, `Typecheck`,
 command (`Test:`): draft pushes run only those fast CI checks, so local fast
 tests provide the behavioral check until full `Required / CI` runs (after Round
 1 `PASS` marks the PR ready, or on the Round-1 `FAIL` fix head once marked
-ready before Round 2 starts; `orchestrator.md` §8). In downstream repositories
+ready before Round 2 starts; `coordinator-gh.md` §8). In downstream repositories
 without those draft fast checks and `ready_for_review`, or on non-stacked PRs
 targeting a non-default branch, open ready so full `Required / CI` runs before
 review. Record the commit SHA, the commands, the pass
@@ -224,7 +224,7 @@ recorded at write time does.
   pass (§5). Do not call `gh pr ready` before Round 1 review on a draft-first
   Medium/High PR: Round 1 reviews the draft head once fast checks pass. If
   Round 1 returns `PASS`, the coordinator marks the PR ready (`gh pr ready <pr>`)
-  so full `Required / CI` runs once on that reviewed head (`orchestrator.md`
+  so full `Required / CI` runs once on that reviewed head (`coordinator-gh.md`
   §8); if Round 1 returns `FAIL`, mark the PR ready on the Round-1 fix head
   (unless waiting on an unmerged stacked producer) so full `Required / CI` runs
   before Round 2 starts. (`pi`
@@ -312,7 +312,7 @@ You are the head owner. Only you push to this branch.
   does not replace the review.
 - **Main moved.** A PR whose base is behind main merges with no sync, so
   merge main into your branch only for a conflict with main. A stale base
-  is not a reason (`orchestrator.md` §8, CI red). When the coordinator
+  is not a reason (`coordinator-gh.md` §8, CI red). When the coordinator
   posts `unblocked` for a stacked PR, test the head against main with `git
   merge-tree --write-tree origin/main <head>`. A clean result needs no
   merge of main and no new head. A conflict takes one merge of main (no

@@ -18,7 +18,7 @@ seat is a process (`SKILL.md`, Seats, sub-agents and claim roles).
 | Writer | One bundle of child issues, or one PR slot of an issue | Worker | Its branch, its PR body, status comments | PR merged, or released or handed-off status |
 | Head owner | One PR | The writer of that PR | Pushes to the PR branch. Only this role pushes | Merge, or a handoff that names the next head owner |
 | Acceptor | One review in one round of one PR (`acceptor.md` §2.2 sets the reviews of a round) | A read-only reviewer; the gatekeeper is the default (`acceptor.md`) | Its review threads and the acceptance record row, through the review-round runner | The acceptance record row for its review |
-| Integrator | Main branch publication | Orchestrator | Merge with `rh publication merge` only (`orchestrator.md` §9) | Merge done, or handoff |
+| Integrator | Main branch publication | Orchestrator | Merge with `rh publication merge` only (`coordinator-gh.md` §9) | Merge done, or handoff |
 
 Rules that keep the topology safe:
 
@@ -196,14 +196,14 @@ after each claim or status change.
   (`plan_unavailable`). The Order column of the parent table is only a
   view. A PR whose base is behind main merges with no
   sync, so each PR head has one CI run. A stale base is not a reason to
-  merge main (`orchestrator.md` §8, CI red). Base drift needs no CI
+  merge main (`coordinator-gh.md` §8, CI red). Base drift needs no CI
   rerun: a local `git merge-tree` plus the tests of the overlapping files
   is enough, and a docs-only main change needs neither. Only a conflict
   with main takes a merge of main, by its head owner. That merge is a new
   head: it needs one CI run and its delta rows by the tier rule
   (`acceptor.md` §2.2, New head). The integrator fixes the merge order of
   in-flight PRs that touch the same files before their CI runs: such PRs
-  either wait or join one batch. Procedure: `orchestrator.md` §9.
+  either wait or join one batch. Procedure: `coordinator-gh.md` §9.
 
 ## Comment protocol
 
@@ -316,9 +316,7 @@ that item. The coordinator reads the parent and every open child at
 session start. `rh board attention --watch` and `rh board advisor-timer --watch`
 subscribe to `hcEvents` alongside their polling deadlines, waking on seat
 transitions without blind sleep loops. GitHub events catch board changes that
-come without a worker notice. Without the event Worker, the coordinator also
-reads the parent and every open child before each dispatch or merge decision
-(`orchestrator.md` §8.1).
+come without a worker notice. Without the event Worker or local Herdr watchers (`rh board attention --watch` and `rh board advisor-timer --watch` are `remote_only` on the `cloud` install profile), the coordinator reads the parent and every open child directly on GitHub before each dispatch or merge decision (`coordinator-gh.md` §8, `orchestrator.md` §8.1).
 Use host PR event notifications when the host provides them. Do not poll
 in a sleep loop.
 
@@ -335,7 +333,7 @@ in a sleep loop.
   prefixes). Directs sequential merge in plan merge order via `rh board merge` /
   `rh publication merge` with no `batch/*` integration branch, no new PR, and
   no new CI run (combining N already-tested PRs onto a `batch/*` PR costs N+1
-  CI runs instead of N; `orchestrator.md` §9.1). When `pr.files === null`,
+  CI runs instead of N; `coordinator-gh.md` §9.1). When `pr.files === null`,
   `R9` fails closed (`files_unavailable`) and excludes that PR.
 - **Wake caps and escalation:** P0/P1 findings on `advisor` (including
   escalations and `[rh-attention] P1 watcher-collect-error #<parent>`) and

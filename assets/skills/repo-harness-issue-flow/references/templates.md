@@ -35,7 +35,10 @@ a comment.
 | Merge order, holds, seat limit | The plan block in the newest `plan` comment | the `plan` template |
 
 `gh issue view <n> --json number,id` gives the node id. A body line such
-as `Depends on #<n>` is not a dependency. Nothing reads it.
+as `Depends on #<n>` is not a dependency. Nothing reads it. `addSubIssue` and
+`addBlockedBy` use `gh api graphql`, which returns HTTP 403 in hosted cloud
+containers until #3880 lands; hand off those two link mutations to the local
+host when GraphQL is refused (`coordinator-gh.md` §4, §6).
 
 ## Parent issue
 
@@ -288,7 +291,7 @@ field is missing it posts `issue claim status` with `Status: released`,
 then one complete claim. It names the missing fields in a `To: <agent>`
 comment and does not dispatch until the corrected claim is on the board.
 
-Every template below ends with the line `Seat: <seat id> <hc address>` when a seat posts it by hand. The line is a reader trace; no decoder reads it. The `review start` marker keeps its own `Seat:` field and takes no second line.
+Every template below ends with the line `Seat: <seat id> <hc address>` when a seat posts it by hand. The line is a reader trace; no decoder reads it. The `review start` marker keeps its own `Seat:` field and takes no second line. Outside Herdr (for example a `gh`-only coordinator), omit `<hc address>` or the line.
 
 `issue claim` is seat-only. The coordinator posts it, including the
 claim of each agent it dispatches. A bundle claim
@@ -648,7 +651,7 @@ Deadline: <optional ISO-8601 UTC timestamp; or After: <duration>>
 ```
 
 `Issues:` is for the parent only; without it, the hold covers every item of the
-thread. `rh board merge` reads it (`orchestrator.md` §9.3, §9.4).
+thread. `rh board merge` reads it (`coordinator-gh.md` §9.3, `orchestrator.md` §9.4).
 
 Post a release with `rh board post release` using the form that matches the
 thread:
@@ -730,7 +733,7 @@ Authority: implement, push the PR branch as soon as checks pass, open the PR, ru
 ```
 
 Paste this checklist under the packet when the issue does not already
-state it (`orchestrator.md` §2 and §8):
+state it (`coordinator-gh.md` §2 and §8):
 
 ```text
 - One concern and one module in this PR; ask for a split before acceptance, not after.

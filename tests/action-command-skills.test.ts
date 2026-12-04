@@ -379,19 +379,20 @@ describe("repo-harness action command skills", () => {
 
   test("issue-flow routes integrator merges through publication merge and handles each exit code", () => {
     const skill = readSkillPackage("repo-harness-issue-flow");
+    const coordinatorGh = readReference("repo-harness-issue-flow", "coordinator-gh.md");
     const orchestrator = readReference("repo-harness-issue-flow", "orchestrator.md");
     const board = readReference("repo-harness-issue-flow", "board.md");
     const templates = readReference("repo-harness-issue-flow", "templates.md");
 
-    for (const text of [skill, orchestrator, board]) expect(text).toContain("rh publication merge");
+    for (const text of [skill, coordinatorGh, orchestrator, board]) expect(text).toContain("rh publication merge");
     expect(skill).toContain("rh seats argv orchestrator");
     expect(skill).toContain("publication.acceptance_merge");
     for (const code of ["acceptance_merge_off", "base_protection_insufficient", "merge_outcome_unknown", "provider_rejected"]) {
-      expect(orchestrator).toContain(code);
+      expect(coordinatorGh).toContain(code);
     }
-    expect(orchestrator).toMatch(/\| 0 \|[\s\S]*\| 3 \|[\s\S]*\| 4 \|[\s\S]*\| 5 \|[\s\S]*\| 6 \|/);
+    expect(coordinatorGh).toMatch(/\| 0 \|[\s\S]*\| 3 \|[\s\S]*\| 4 \|[\s\S]*\| 5 \|[\s\S]*\| 6 \|/);
     expect(templates).toContain("Merge SHA:");
-    for (const text of [skill, orchestrator, board, templates]) expect(text).not.toContain("gh pr merge");
+    for (const text of [skill, coordinatorGh, orchestrator, board, templates]) expect(text).not.toContain("gh pr merge");
   });
 
   test("issue-flow requires reading a repair issue and taking its patch before acting", () => {
@@ -460,17 +461,20 @@ describe("repo-harness action command skills", () => {
     expect(templates).toMatch(/[Nn]ever commit a generated region/);
   });
 
-  test("issue-flow orchestrator gates splitting on rh arch projection status --json", () => {
+  test("issue-flow coordinator gates splitting on rh arch projection status --json", () => {
+    const coordinatorGh = readReference("repo-harness-issue-flow", "coordinator-gh.md");
     const orchestrator = readReference("repo-harness-issue-flow", "orchestrator.md");
 
-    expect(orchestrator).toContain("rh arch projection status --json");
-    expect(orchestrator).toContain("modelAuthority.source");
-    expect(orchestrator).toContain("modelAuthority.ready");
-    expect(orchestrator).toContain("archcontext");
-    expect(orchestrator).toContain("stop splitting");
-    expect(orchestrator).toContain("follow `next`");
+    expect(coordinatorGh).toContain("rh arch projection status --json");
+    expect(coordinatorGh).toContain("modelAuthority.source");
+    expect(coordinatorGh).toContain("modelAuthority.ready");
+    expect(coordinatorGh).toContain("archcontext");
+    expect(coordinatorGh).toContain("stop splitting");
+    expect(coordinatorGh).toContain("follow `next`");
     // The gate needs modelAuthority and next, which check --json does not return.
-    expect(orchestrator.replace(/\s+/g, " ")).toContain("does not carry `modelAuthority` or `next`");
+    expect(coordinatorGh.replace(/\s+/g, " ")).toContain("does not carry `modelAuthority` or `next`");
+    expect(orchestrator).toContain("`coordinator-gh.md` §1");
+    expect(orchestrator).not.toContain("modelAuthority.source");
   });
 
   test("issue-flow worker uses the native PR slice and links the committed base document", () => {
@@ -594,20 +598,24 @@ describe("repo-harness action command skills", () => {
   });
 
   test("issue-flow orchestrator runs on any host, plans large parents and caps review rounds", () => {
+    const coordinatorGh = readReference("repo-harness-issue-flow", "coordinator-gh.md");
     const orchestrator = readReference("repo-harness-issue-flow", "orchestrator.md");
     const worker = readReference("repo-harness-issue-flow", "worker.md");
     const acceptor = readReference("repo-harness-issue-flow", "acceptor.md");
 
     expect(orchestrator).toContain("any host");
     expect(orchestrator).toContain("rh seats argv orchestrator");
-    expect(orchestrator).toContain("more than two children");
-    expect(orchestrator).toContain("Supersedes:");
-    // M33: the round rules live once in acceptor.md; the orchestrator links them.
-    expect(orchestrator).toContain("Review rounds converge by the round rules in `acceptor.md` §2.2");
-    expect(orchestrator).not.toContain("two review rounds");
     expect(orchestrator.toLowerCase()).toContain("default model preference");
-    expect(orchestrator).toContain("responsibility, not by file list");
     expect(orchestrator).not.toContain("a Claude session");
+    expect(coordinatorGh).toContain("any host");
+    expect(coordinatorGh).toContain("more than two children");
+    expect(coordinatorGh).toContain("Supersedes:");
+    // M33: the round rules live once in acceptor.md; the coordinator links them.
+    expect(coordinatorGh).toContain("Review rounds converge by the round rules in `acceptor.md` §2.2");
+    expect(coordinatorGh).not.toContain("two review rounds");
+    expect(orchestrator).not.toContain("two review rounds");
+    expect(coordinatorGh).toContain("responsibility, not by file list");
+    expect(coordinatorGh).not.toContain("a Claude session");
 
     expect(worker).toContain("Read the parent too");
     // The worker reads the coordinator-posted claim and never posts its own.
@@ -641,8 +649,8 @@ describe("repo-harness action command skills", () => {
       ["references/acceptor.md", "with the `noted` reply of a P2 (§2.2). Both are a"],
       ["references/board.md", "with the `noted` reply of a P2 (`acceptor.md` §2.2)"],
       ["references/templates.md", "| rejected | noted"],
-      ["references/orchestrator.md", "You resolve a P2 thread with the `noted` reply first (`acceptor.md` §6)"],
-      ["references/orchestrator.md", "with a P2 needs no fix round: the P2 stays in the review record"],
+      ["references/coordinator-gh.md", "You resolve a P2 thread with the `noted` reply first (`acceptor.md` §6)"],
+      ["references/coordinator-gh.md", "with a P2 needs no fix round: the P2 stays in the review record"],
     ];
     for (const [path, text] of p2ThreadSites) {
       expect(flat(readFileSync(join(SKILLS_ROOT, "repo-harness-issue-flow", path), "utf-8"))).toContain(text);
@@ -650,7 +658,7 @@ describe("repo-harness action command skills", () => {
   });
 
   test("issue-flow guidance requires no host or model", () => {
-    const paths = ["SKILL.md", "references/board.md", "references/orchestrator.md", "references/worker.md", "references/templates.md", "references/acceptor.md"];
+    const paths = ["SKILL.md", "references/board.md", "references/coordinator-gh.md", "references/orchestrator.md", "references/worker.md", "references/templates.md", "references/acceptor.md"];
     const sources = paths.map((path) => readFileSync(join(SKILLS_ROOT, "repo-harness-issue-flow", path), "utf-8"));
     const pattern = /claude (session|only)|must (use|run) (claude|codex)/i;
     const offenders = sources.flatMap((text) => text.split("\n").filter((line) => pattern.test(line)));
@@ -658,6 +666,39 @@ describe("repo-harness action command skills", () => {
     expect(offenders).toEqual([]);
     expect(sources[0]).toContain("Suggested model");
     expect(sources[0]).toContain("Any host's long-lived top-level session");
+  });
+
+  test("issue-flow splits the gh-only coordinator path from Herdr seats without duplicating rules", () => {
+    const flat = (text: string) => text.replace(/\s+/g, " ");
+    const skill = flat(readSkillPackage("repo-harness-issue-flow"));
+    const coordinatorGh = flat(readReference("repo-harness-issue-flow", "coordinator-gh.md"));
+    const orchestrator = flat(readReference("repo-harness-issue-flow", "orchestrator.md"));
+
+    expect(skill).toContain("references/coordinator-gh.md");
+    expect(skill).toContain("references/orchestrator.md");
+    for (const token of [
+      "remote_only",
+      "Local-host hand-off",
+      "rh seats council",
+      "rh quota",
+      "rh board dispatch",
+      "rh board review",
+      "rh autopilot",
+      "rh board closeout",
+      "hc send",
+      "hc read",
+      "HTTP 403",
+      "#3880",
+      "merge-ready",
+      "rh board merge",
+      "rh publication merge",
+    ]) {
+      expect(coordinatorGh).toContain(token);
+    }
+    // Single source of truth: orchestrator.md extends coordinator-gh.md rather than duplicating moved rules.
+    expect(orchestrator).toContain("extends `coordinator-gh.md`");
+    expect(orchestrator).not.toContain("responsibility, not by file list");
+    expect(orchestrator).not.toContain("acceptance_merge_off");
   });
 
   test("repo-harness-autopilot enforces owner-local authority and delegates to rh autopilot", () => {

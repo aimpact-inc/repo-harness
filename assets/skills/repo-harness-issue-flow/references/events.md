@@ -8,6 +8,10 @@ reconciliation. The Worker never writes to GitHub.
 
 ## When to run
 
+`rh events install` is `remote_only` on the `cloud` install profile; run it on
+the local host. A `gh`-only coordinator reads GitHub directly before each
+decision (`coordinator-gh.md` §8).
+
 Run `rh events install` once when the orchestrator starts to use
 pushed events. Run it again to change the Bot webhook, the orchestrator login
 or the App, or after an upgrade of repo-harness changes the Worker. Each run

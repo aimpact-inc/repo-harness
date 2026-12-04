@@ -2,8 +2,8 @@
 
 You take one review in one round of one PR. You are read-only: you do not edit
 the PR, push a branch or merge. You return one review result. Claim roles
-and the board are in `board.md`. The round record is in `orchestrator.md`
-§8. The schemas are in `src/core/review/acceptance-receipt.ts`.
+and the board are in `board.md`. The round record is in `coordinator-gh.md`
+§8 and `orchestrator.md` §8. The schemas are in `src/core/review/acceptance-receipt.ts`.
 
 ## 1. Who accepts
 
@@ -143,14 +143,14 @@ the PR changes.
    then fails and a fix commit produces a new head, follow the existing Round 2
    / delta-check rule below without resetting the PR to Round 1. When Round 1
    returns `FAIL` on a draft PR, mark it ready on the Round-1 fix head so full
-   `Required / CI` runs before Round 2 starts (`orchestrator.md` §8) without
+   `Required / CI` runs before Round 2 starts (`coordinator-gh.md` §8) without
    spending Round 2 on a draft. Ready-first PRs (downstream repos without draft
    fast checks or non-stacked PRs targeting non-default branches) follow full
    `Required / CI` before Round 1 and on every new head. A PR
-   whose base is behind main merges with no sync (`orchestrator.md` §9),
+   whose base is behind main merges with no sync (`coordinator-gh.md` §9),
    so do not merge main into a PR that has no conflict. A merge of main is
    for a conflict with main only: a stale base takes a CI re-trigger on
-   the unchanged head (`orchestrator.md` §8, CI red), and a clean stacked
+   the unchanged head (`coordinator-gh.md` §8, CI red), and a clean stacked
    producer takes a retarget (`board.md`, Producer merges). A head made
    only by a clean merge of main, with no change to the PR's own files,
    needs no review row: cite the empty range-diff of the PR's own commits.
@@ -360,6 +360,14 @@ Every review round publishes its claim and record through this publication path.
 Do not post a claim or a record by hand, and do not write the verdict in
 free prose: the board counts a High row only when it cites a published
 claim, and the PR does not count as accepted.
+
+**Local-host and cloud GraphQL boundary.** Starting review seats (`rh board
+review`, `rh review round|status|close|cancel`) and collecting `RECEIPT-JSON`
+(`rh review collect`) require local Herdr seats (`remote_only` on the `cloud`
+install profile -> hand off to the local host, `coordinator-gh.md` §8). `rh
+review publish` also queries and resolves PR review threads through GitHub
+GraphQL, which hosted cloud egress refuses with HTTP 403 until #3880 lands;
+hand off receipt publishing to the local host when GraphQL is refused.
 
 Act on the exit code:
 

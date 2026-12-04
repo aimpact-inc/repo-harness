@@ -3,8 +3,10 @@
 A replan is a fresh look at the whole board of one parent issue. The
 orchestrator asks its advisor for a proposal. The advisor reads the board
 and returns one proposal. The orchestrator decides each row and writes the
-result to the board. This file is the only authority for replan. Other
-files link it and do not restate it.
+result to the board. Replan requires the local Herdr `advisor` seat (`hc
+send`, `remote_only` on the `cloud` install profile); a `gh`-only coordinator
+hands off replans to the local host (`coordinator-gh.md`). This file is the
+only authority for replan. Other files link it and do not restate it.
 
 The advisor is the long-lived hc terminal in the pane beside the orchestrator
 ([Issue-flow topology](https://github.com/aimpact-inc/repo-harness/blob/main/docs/reference-configs/herdr-notify.md#issue-flow-topology)).
@@ -75,7 +77,7 @@ The file has these sections, in this order:
    edges between open items. Two items that write one file cannot run in
    parallel.
 3. **Lanes and merge order.** The proposed parallel lanes and the merge
-   order (`orchestrator.md` §9.2).
+   order (`coordinator-gh.md` §9.2).
 4. **Claim changes.** Each claim to reassign or release, with the evidence
    of a stall: the last `issue claim status` URL and the branch head.
 5. **Owner questions.** The decisions that only the owner can make.
