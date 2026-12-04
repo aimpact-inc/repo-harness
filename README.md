@@ -1,39 +1,38 @@
 # repo-harness-desktop
-Desktop shell for the repo-harness Operator console (Electron; loads the server that the installed CLI starts)
+
+Native desktop app for the repo-harness Operator console, built with NSH v0.8.1 (`app/`, `nsh.json`) and a Rust host module (`ext/repo-harness-native`).
 
 ## How it starts
 
-1. Reads the login shell environment once: `$SHELL -ilc` prints a random marker, `/usr/bin/env -0` and the marker again. A Finder or Dock launch has only the system PATH, so the CLI and its tools come from this environment. A timeout or a missing marker shows an error code; the shell never guesses a PATH.
-2. Starts `repo-harness operator serve --port 0` with that environment and reads the first stdout line, `http://127.0.0.1:<port>`.
-3. `GET /healthz` must answer `protocol` 2 (the desktop integration contract of repo-harness). Any other protocol stops the server and shows the repair: an older server asks for `repo-harness update`, a newer one for a newer desktop app.
-4. Loads the validated server origin in a sandboxed window with an in-memory session. Main-frame navigation, subframe navigation and server redirects (including redirects from the initial load) stay on that origin. Other http(s) URLs open in the default browser; other schemes are denied. New windows are denied, with external http(s) targets sent to the browser. Session permission checks and requests deny every permission.
-5. Closing the window quits the app. Window closure, `will-quit`, `quit` (including `app.exit()`), process `exit`, main-process SIGTERM/SIGINT/SIGHUP and uncaught exceptions stop the server with SIGTERM. Signal and exception handlers then exit the app. SIGKILL and native crashes cannot run this cleanup: server-owned parent-death handling is a follow-up in repo-harness, outside D1.
-6. A server exit during startup cancels the health request and stops startup with `serve_exited`. An exit before or during the initial page load keeps the server-exit error page; a rejected load cannot overwrite it. A page-load failure while the server is running stops it and shows `serve_load_failed`. There is no automatic retry.
+1. Reads the login shell environment once through `$SHELL -ilc` with a UUID marker and `/usr/bin/env -0`. A Finder or Dock launch has only the system PATH, so the `rh` CLI and its tools come from this environment.
+2. Spawns `rh operator serve --port 0 --exit-on-stdin-close` with the captured environment and parses the single-line JSON handshake (`{"url":"http://127.0.0.1:<port>","write_token":"...","protocol":4}`).
+3. Verifies `GET /healthz` (`ok: true`, `service: "repo-harness-operator"`, `protocol: 4`, `version`). An older server reports `protocol_unsupported` and instructs the user to run `rh update`.
+4. Keeps `write_token` in Rust memory (`ext/repo-harness-native/src/state.rs`). TSX reads JSON APIs directly from `127.0.0.1` (`nsh.json` restricts network capability to loopback and `openUrl` to `http`/`https`) and sends writes through `OperatorHost.postWrite`, which injects `X-Repo-Harness-Write-Token`.
+5. Publishes host transitions (`starting`, `ready`, `error`, `serve_exited`, `stopped`) through a monotonic status sequence and `OperatorHost.waitStatus(after_seq)`.
+6. Closes the managed server cleanly when quitting (`Application.on("quit")`, component cleanup, `libc::atexit`, and `--exit-on-stdin-close` on crashes or `SIGKILL`).
 
 ## Develop
+
+Requires `nsh` v0.8.1, Rust (`edition = "2024"`, Rust >= 1.85), `bun`, and a Protocol 4 `rh` CLI on `PATH`:
 
 ```bash
 bun install
 bun run typecheck
-bun test
-bun run start      # build and run with Electron
-bun run package    # unsigned arm64 app in out/Repo Harness-darwin-arm64/
+bun run test
+bun run start      # run with NSH dev host and hot reload
+bun run build      # compile TSX bundle into .nsh/out/
+bun run package    # build signed/ad-hoc macOS app bundle
 ```
 
-Launch the packaged app the way a user does, so it does not inherit the terminal environment (`open` passes it on):
+Package explicitly for Apple Silicon into an output folder:
 
 ```bash
-osascript -e 'tell application "Finder" to open (POSIX file "'"$PWD"'/out/Repo Harness-darwin-arm64/Repo Harness.app" as alias)'
+nsh package --target macos --arch arm64 -o /tmp/rh-nsh-pkg
 ```
-
-The build has no signing, notarization or auto-update.
 
 ## Host acceptance checks (coordinator)
 
-`bun run typecheck` and `bun test` cover types and pure startup/navigation rules. They do not launch Electron or exercise the installed CLI. Run the following on the host with a disposable HOME and a controlled protocol-2 CLI fixture for failure cases:
+`bun run typecheck` and `bun run test` run Rust unit tests (`ext/repo-harness-native`) and headless NSH TSX suites without launching the packaged `.app` or spawning `rh`. Run host acceptance on a packaged `.app` with a disposable `HOME`:
 
-- From the Finder-launched packaged app, inspect the visible Operator page and perform a token-checked write on that same instance. An `env -i` launch is separate evidence.
-- Verify same-origin links, redirects and frames work. Try another http(s) origin via a main-frame link/location change, a subframe link/location change, a newly inserted iframe, a 30x redirect in each frame, and a redirect from the initial page load. Each external URL must open only once in the default browser and never load in the app's main frame or subframes. Try `window.open` with same-origin, external http(s) and non-http(s) targets; no child window may be created. Non-http(s) navigation must stay blocked, while the shell-owned error page still loads.
-- Exercise permission queries and requests (for example geolocation, notifications and camera/microphone) from the server page and a same-origin frame. All must be denied without a prompt.
-- Record the server PID and port on each fresh launch. Close the window, quit normally, call `app.exit()` in the main process, call `process.exit()`, send each of SIGTERM/SIGINT/SIGHUP to the main PID, and throw an uncaught main-process exception. After every case, verify the app exits and the recorded server PID and listening port disappear. Repeat window closure during startup to check that no late server is started.
-- With the isolated fixture, exit before the URL line, while `/healthz` is pending, immediately after a successful health response, and while the initial page load is pending. Verify startup does not continue after the exit is observed, `serve_exited` remains visible after pending loads reject, and there is no retry. Also fail the page load with a live server: expect `serve_load_failed` and server shutdown.
+- **D1 (Protocol 3 rejection)**: launch against a Protocol 3 `rh` binary and verify `StartupErrorView` displays `serve_url_invalid` / `protocol_unsupported` with diagnostics and zero orphan `rh` processes after quit.
+- **D2 (Protocol 4 live)**: launch against a Protocol 4 `rh` wrapper in an isolated `HOME` with a registered repository, verify child `rh operator serve --port 0 --exit-on-stdin-close`, navigate workspaces in Light and Dark themes, and verify the child server exits cleanly on quit.

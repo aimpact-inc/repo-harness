@@ -1,5 +1,5 @@
-# Product Spec: repo-harness-desktop-wt-1941-adopt
+# Product Spec: Repo Harness Desktop
 
-> **Status**: Draft
+> **Status**: Active
 
-Describe the product intent, users, workflows, acceptance scenarios, and constraints before implementation.
+Native NSH v0.8.1 desktop application (`app/`, `ext/repo-harness-native/`, `nsh.json`) for the `repo-harness` Protocol 4 Operator console.

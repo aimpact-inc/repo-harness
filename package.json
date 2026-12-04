@@ -1,17 +1,16 @@
 {
   "name": "repo-harness-desktop",
   "productName": "Repo Harness",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "Desktop shell for the repo-harness Operator console",
+  "description": "Native desktop shell for the repo-harness Operator console",
   "type": "module",
-  "main": "dist/main.js",
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
-    "typecheck": "tsc -p tsconfig.json",
-    "test": "bun test",
-    "start": "bun run build && electron .",
-    "package": "bun run build && electron-packager . \"Repo Harness\" --platform=darwin --arch=arm64 --out=out --overwrite --app-bundle-id=com.ancienttwo.repo-harness-desktop --protocol=repo-harness --protocol-name=\"Repo Harness\" --ignore=^/src --ignore=^/tests --ignore=^/out --ignore=^/tsconfig --ignore=^/bun.lock --ignore=^/node_modules",
+    "build": "nsh build",
+    "typecheck": "nsh check && tsc -p tsconfig.json",
+    "test": "nsh test",
+    "start": "nsh dev",
+    "package": "nsh package --target macos",
     "check:brain": "repo-harness brain check",
     "check:context-files": "repo-harness run check-context-files",
     "check:deploy-sql": "repo-harness run check-deploy-sql-order",
@@ -19,11 +18,9 @@
   },
   "devDependencies": {
     "@botiverse/oar": "0.140.0",
-    "@electron/packager": "20.3.0",
     "@types/bun": "1.4.4",
     "@types/mdast": "4.0.4",
     "@types/node": "24.19.2",
-    "electron": "45.2.3",
     "typescript": "7.0.2"
   },
   "dependencies": {

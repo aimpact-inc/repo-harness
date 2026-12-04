@@ -23,7 +23,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Reads only fields needed by badge & notification checks; mirrors Electron `decodeAttention`. */
+/** Decodes dev-activity v2 attention payloads. */
 export function decodeAttention(body: unknown): AttentionRead {
   if (
     !isRecord(body) ||
