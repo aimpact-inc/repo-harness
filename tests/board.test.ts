@@ -20,7 +20,7 @@ import { decodeReviewHazards, pathHazardHits, workflowEditAllowed } from '../src
 import type { PullRequestReadinessV2 } from '../src/core/publication/merge-readiness';
 import { collectPullRequestMergeReadiness } from '../src/effects/publication/merge-readiness';
 import { collectBoard, collectBoardThrough, GH_MAX_BUFFER_BYTES, readGhJson, readParent, readLocalRepositoryId, readLocalRepositoryIdAsync, seatScreenHash, seatTerminalsWithBranches, type BoardCollectInput } from '../src/effects/board/collect';
-import { createKeyedSources, KEYED_SOURCE_MAX_AGE_MS } from '../src/effects/board/keyed-sources';
+import { createKeyedSources, KEYED_SOURCE_MAX_AGE_MS, readinessKey } from '../src/effects/board/keyed-sources';
 import { runBoardMerge } from '../src/effects/board/merge';
 import { autopilotParkRequirement, autopilotParkRequirements, boardMergeDecisions, classifyOwnerQuestionDefaultAction, expiredOwnerQuestionDefaults, isAutopilotParkReleased, mergeHoldNeedsFullThread, nextOwnerQuestionDefaultDueMs, prMergeNotes, readMergeHold, renderMergeHoldComment, renderMergeHoldReleaseComment } from '../src/core/board/merge';
 import { createOwnerQuestionDefaultRunner, executeExpiredOwnerQuestionDefaults, gitHubOwnerQuestionDefaultPorts } from '../src/effects/board/owner-question-defaults';
@@ -649,32 +649,96 @@ test('board read: the readiness reads of one board share one answer for the repo
   expect(count(failed.calls, 'api repos/Ancienttwo/repo-harness --hostname')).toBe(2);
 });
 
-test('REST board reads require a fresh readiness result when review resolution is unavailable to the board cache', () => {
+test('keyed sources: an unchanged REST board runs readiness once; a new review, thread reply, check conclusion or max age reads that pull request again', () => {
   const input = replayInput({});
+  const boardGh = input.gh_runner!;
+  const readiness = recordedReadinessGh(() => false);
+  let calls: string[] = [];
+  let editPull1499: ((pr: Json) => void) | null = null;
+  let editChecks1491: ((pages: Json[]) => void) | null = null;
+  let now = REPLAY_NOW;
+  const gh: BoardCollectInput['gh_runner'] = (args) => {
+    if (args.at(-1) === 'github.com' || args.includes('github.com/Ancienttwo/repo-harness')) {
+      calls.push(args.join(' '));
+      return readiness(args);
+    }
+    const answer = boardGh(args);
+    const endpoint = args[3] ?? '';
+    if (editPull1499 !== null && endpoint === 'repos/Ancienttwo/repo-harness/pulls/1499') {
+      const pull = JSON.parse(answer.stdout); editPull1499(pull);
+      return { ...answer, stdout: JSON.stringify(pull) };
+    }
+    if (editChecks1491 !== null && endpoint.includes('/commits/20e2cbd211ea41450e47dd3fb470c388b0238b62/check-runs?')) {
+      const pages = JSON.parse(answer.stdout); editChecks1491(pages);
+      return { ...answer, stdout: JSON.stringify(pages) };
+    }
+    return answer;
+  };
   const sources = createKeyedSources();
-  let reads = 0;
-  const observe = (now: Date) => collectBoardThrough({
-    ...input,
-    now: () => now,
-    readiness: selection => { reads++; return input.readiness!(selection); },
-  }, sources);
-  const first = observe(REPLAY_NOW);
-  const secondTime = new Date(REPLAY_NOW.getTime() + 60_000);
-  const second = observe(secondTime);
-  expect(reads).toBe(6);
-  const observations = (board: BoardV1) => board.pull_requests.filter(pr => pr.state === 'open').map(pr => pr.merge_readiness_observed_at);
-  expect(observations(first)).toEqual(Array(3).fill(REPLAY_NOW.toISOString()));
-  expect(observations(second)).toEqual(Array(3).fill(secondTime.toISOString()));
+  const read = () => collectBoardThrough({ ...input, readiness: undefined, gh_runner: gh, now: () => now }, sources);
+  const first = read();
+  const observed = (board: BoardV1) => board.pull_requests.filter(pr => pr.state === 'open').map(pr => [pr.number, pr.merge_readiness_observed_at]);
+  expect(observed(first)).toEqual([1491, 1494, 1499].map(number => [number, REPLAY_NOW.toISOString()]));
+  for (const pr of first.pull_requests.filter(entry => entry.state === 'open')) {
+    expect(pr.merge_readiness).toEqual(collectPullRequestMergeReadiness({ provider_repository_id: '1186405141', repository: 'Ancienttwo/repo-harness', pr_number: pr.number,
+      expected_head_sha: pr.head_sha, expected_base_sha: pr.base_sha, repo_root: '/nonexistent', gh_runner: readiness }));
+  }
+
+  // Second read with no PR change reuses every open PR readiness answer.
+  calls = [];
+  now = new Date(REPLAY_NOW.getTime() + 60_000);
+  const second = read();
+  expect(calls).toEqual([]);
+  expect(second.pull_requests).toEqual(first.pull_requests);
+
+  // A new review updates PR updated_at on #1499 and re-reads only #1499.
+  const tReview = now;
+  editPull1499 = pr => { pr.updated_at = '2026-11-02T21:30:00Z'; };
+  const third = read();
+  expect(calls.filter(call => call.startsWith('pr view 1499 '))).toHaveLength(2);
+  expect(calls.filter(call => /^pr view (1491|1494) /u.test(call))).toEqual([]);
+  expect(observed(third)).toEqual([[1491, REPLAY_NOW.toISOString()], [1494, REPLAY_NOW.toISOString()], [1499, tReview.toISOString()]]);
+
+  // A review thread reply or resolved-with-reply increments review_comments even at the same updated_at.
+  calls = [];
+  now = new Date(REPLAY_NOW.getTime() + 120_000);
+  const tThread = now;
+  editPull1499 = pr => { pr.updated_at = '2026-11-02T21:30:00Z'; pr.review_comments = 1; };
+  const fourth = read();
+  expect(calls.filter(call => call.startsWith('pr view 1499 '))).toHaveLength(2);
+  expect(calls.filter(call => /^pr view (1491|1494) /u.test(call))).toEqual([]);
+  expect(observed(fourth)).toEqual([[1491, REPLAY_NOW.toISOString()], [1494, REPLAY_NOW.toISOString()], [1499, tThread.toISOString()]]);
+
+  // A new check conclusion on #1491 changes its key even when updated_at and review_comments do not move.
+  calls = [];
+  now = new Date(REPLAY_NOW.getTime() + 180_000);
+  const tCheck = now;
+  editChecks1491 = pages => { pages[0].check_runs.find((run: Json) => run.name === 'Required / CI').conclusion = 'failure'; };
+  const fifth = read();
+  expect(calls.filter(call => call.startsWith('pr view 1491 '))).toHaveLength(2);
+  expect(calls.filter(call => /^pr view (1494|1499) /u.test(call))).toEqual([]);
+  expect(observed(fifth)).toEqual([[1491, tCheck.toISOString()], [1494, REPLAY_NOW.toISOString()], [1499, tThread.toISOString()]]);
+
+  // Stored entries expire at KEYED_SOURCE_MAX_AGE_MS.
+  calls = [];
+  now = new Date(REPLAY_NOW.getTime() + KEYED_SOURCE_MAX_AGE_MS);
+  read();
+  expect(calls.filter(call => call.startsWith('pr view 1494 '))).toHaveLength(2);
 });
 
-test('keyed sources reuse an observed key until it changes or ages out', () => {
+test('keyed sources reuse an observed key until it changes or ages out, skip thread-resolution blockers, and fail closed on missing inputs', () => {
   const input = replayInput({});
   const sources = createKeyedSources();
   let reads = 0;
+  let blockers: PullRequestReadinessV2['blockers'] = [];
   const observe = () => {
     reads++;
-    return input.readiness!({ provider_repository_id: '1186405141', repository: 'Ancienttwo/repo-harness', pr_number: 1491,
-      expected_head_sha: 'a'.repeat(40), expected_base_sha: 'b'.repeat(40) });
+    return {
+      ...input.readiness!({ provider_repository_id: '1186405141', repository: 'Ancienttwo/repo-harness', pr_number: 1491,
+        expected_head_sha: 'a'.repeat(40), expected_base_sha: 'b'.repeat(40) }),
+      ready: blockers.length === 0,
+      blockers,
+    };
   };
   const first = sources.readiness('observed-key', REPLAY_NOW, observe);
   const next = new Date(REPLAY_NOW.getTime() + 60_000);
@@ -683,6 +747,41 @@ test('keyed sources reuse an observed key until it changes or ages out', () => {
   const expired = new Date(REPLAY_NOW.getTime() + KEYED_SOURCE_MAX_AGE_MS);
   expect(sources.readiness('observed-key', expired, observe).observed_at).toBe(expired.toISOString());
   expect(reads).toBe(3);
+
+  // Bare UI thread resolution cannot be read from REST, so thread-resolution blockers are not stored until cleared.
+  for (const code of ['unresolved_threads', 'unanswered_bot_threads'] as const) {
+    blockers = [{ code, attention_owner: 'agent' }];
+    sources.readiness(`thread-${code}`, REPLAY_NOW, observe);
+    blockers = [];
+    const cleared = sources.readiness(`thread-${code}`, next, observe);
+    expect(cleared.readiness.ready).toBe(true);
+    expect(sources.readiness(`thread-${code}`, next, observe)).toEqual(cleared);
+  }
+  expect(reads).toBe(7);
+
+  // Missing updated_at or review_comments yields a null key and bypasses the cache for that PR only.
+  for (const field of ['updated_at', 'review_comments'] as const) {
+    const missingInput = replayInput({ pulls: data => { data.repository.pr1499[field] = undefined; } });
+    const store = createKeyedSources();
+    const counted: number[] = [];
+    const runMissing = (now: Date) => collectBoardThrough({
+      ...missingInput, now: () => now,
+      readiness: selection => { counted.push(selection.pr_number); return missingInput.readiness!(selection); },
+    }, store);
+    runMissing(REPLAY_NOW);
+    runMissing(next);
+    expect(counted).toEqual([1491, 1494, 1499, 1499]);
+  }
+  const baseRead = {
+    number: 1, url: 'https://github.com/o/r/pull/1', state: 'open' as const, is_draft: false, body: '',
+    base_ref: 'main', base_sha: 'a'.repeat(40), head_ref: 'feat/1', head_sha: 'b'.repeat(40),
+    head_committed_at: '2026-11-02T20:00:00Z', merged_at: null, files: [], changed_lines: 0,
+    comments: { truncated: false, comments: [] },
+    readiness_inputs: { changed_files: 0, mergeable: 'MERGEABLE', cross_repository: false, updated_at: '2026-11-02T20:00:00Z', review_comment_count: 0, rollup: [] },
+  };
+  expect(readinessKey({ repository_id: 1, default_branch: 'main', read: baseRead, reads: [baseRead] })).not.toBeNull();
+  expect(readinessKey({ repository_id: 1, default_branch: 'main', read: { ...baseRead, readiness_inputs: { ...baseRead.readiness_inputs, updated_at: null } }, reads: [baseRead] })).toBeNull();
+  expect(readinessKey({ repository_id: 1, default_branch: 'main', read: { ...baseRead, readiness_inputs: { ...baseRead.readiness_inputs, review_comment_count: null } }, reads: [baseRead] })).toBeNull();
 });
 
 test('acts read through a fresh keyed source store: each collectBoard and board merge call on the default path reads readiness again', () => {
@@ -7302,7 +7401,7 @@ describe('non-owner gates (#3820) and default bundling (#3823)', () => {
         base_ref: 'main', base_sha: 'a'.repeat(40), head_ref: `feat/${number}`, head_sha: 'b'.repeat(40),
         head_committed_at: '2026-11-02T19:55:00Z', merged_at: '2026-11-02T21:00:00Z', files: [], changed_lines: 10,
         comments: { truncated: false, comments: [] },
-        readiness_inputs: { changed_files: 0, mergeable: 'MERGEABLE', review_decision: null, cross_repository: false, review_states: [], threads: { total: 0, resolved: [] }, rollup: [] },
+        readiness_inputs: { changed_files: 0, mergeable: 'MERGEABLE', cross_repository: false, updated_at: '2026-11-02T21:00:00Z', review_comment_count: 0, rollup: [] },
       },
       issues,
       closed_issues,

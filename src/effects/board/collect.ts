@@ -489,7 +489,7 @@ export function readPullRequests(input: GhInput, owner: string, name: string, nu
       comments,
       readiness_inputs: {
         changed_files: pr.changed_files, mergeable: pr.mergeable, cross_repository: pr.cross_repository,
-        review_decision: null, review_states: null, threads: null, rollup,
+        updated_at: pr.updated_at, review_comment_count: pr.review_comment_count, rollup,
       },
     };
   });

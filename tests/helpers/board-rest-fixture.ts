@@ -90,10 +90,14 @@ export function boardRestPullFixture(
     const pr = pulls[`pr${pullPath[1]}`];
     if (pr === undefined) return;
     if (pullPath[2] === undefined) {
+      const updated_at = 'updated_at' in pr
+        ? pr.updated_at
+        : pr.updatedAt ?? pr.mergedAt ?? pr.commits?.nodes?.[0]?.commit?.committedDate ?? null;
+      const review_comments = 'review_comments' in pr ? pr.review_comments : pr.reviewThreads.totalCount;
       return ok({
         number: pr.number, html_url: pr.url, state: pr.state === 'OPEN' ? 'open' : 'closed', merged: pr.state === 'MERGED',
-        merged_at: pr.mergedAt, draft: pr.isDraft, body: pr.body, changed_files: pr.files.totalCount, created_at: pr.created_at,
-        comments: pr.comments.nodes.length + (pr.comments.pageInfo.hasPreviousPage ? 1 : 0), review_comments: pr.reviewThreads.totalCount,
+        merged_at: pr.mergedAt, updated_at, draft: pr.isDraft, body: pr.body, changed_files: pr.files.totalCount, created_at: pr.created_at,
+        comments: pr.comments.nodes.length + (pr.comments.pageInfo.hasPreviousPage ? 1 : 0), review_comments,
         mergeable: pr.mergeable === 'UNKNOWN' ? null : pr.mergeable === 'MERGEABLE',
         base: { sha: pr.baseRefOid, ref: pr.baseRefName, repo }, head: { sha: pr.headRefOid, ref: pr.headRefName,
           repo: pr.isCrossRepository ? { id: 1000, full_name: 'contributor/repo-harness' } : repo },

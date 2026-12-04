@@ -119,12 +119,11 @@ export interface BoardRollupContextV1 {
 export interface BoardReadinessInputsV1 {
   readonly changed_files: number;
   readonly mergeable: string;
-  readonly review_decision: string | null;
   readonly cross_repository: boolean;
-  /** The states of the latest opinionated reviews; null when the read did not return all of them. */
-  readonly review_states: readonly string[] | null;
-  /** `isResolved` of each review thread and the thread count; null when the read did not return all threads. */
-  readonly threads: { readonly total: number; readonly resolved: readonly boolean[] } | null;
+  /** PR `updated_at` timestamp from REST `pulls/{n}`; null when unavailable so readiness is not cached. */
+  readonly updated_at: string | null;
+  /** Inline review comment count from REST `pulls/{n}`; null when unavailable so readiness is not cached. */
+  readonly review_comment_count: number | null;
   readonly rollup: readonly BoardRollupContextV1[];
 }
 
