@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { closeSync, constants, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { architecturePort, isArchitectureUnavailable, type CodegraphPort } from '../../core/architecture/contracts';
-import type { BoardPullRequestV1, BoardSeatTerminalReadV1 } from '../../core/board/board';
-import { collectBoard, type BoardCollectInput, BoardCollectError, readRepositoryId, runGhText } from './collect';
+import type { BoardPullRequestV1, BoardSeatTerminalReadV1, BoardV1 } from '../../core/board/board';
+import { collectBoard, type BoardCollectInput, BoardCollectError, readRepositoryId, runGh, runGhText } from './collect';
 import { isPathInside } from '../path-containment';
 import { piSeatStartupFailedMessage } from '../../core/board/pi-seat-startup';
 import {
@@ -58,7 +58,47 @@ export function jsonlReviewLaunchArgv(argv: readonly string[], task: string): re
 export type ReviewLaunch = (seat: ReviewSeatStartV1['seat'], labels: { readonly repositoryId: string; readonly pr: string; readonly parent: string; readonly agyReview?: AgyReviewBinding }, cwd: string, gatekeeper: SeatRouteV1) =>
   Promise<{ readonly argv: readonly string[]; readonly tab: string | null; readonly runtime: SeatConfigV1['runtime'] }>;
 
-export interface ReviewInput extends Pick<BoardCollectInput, 'repo_root' | 'parent' | 'host'> {
+const REVIEW_LOCK_BRAND = Symbol('review-start-lock');
+
+/** Proof that the caller holds `review-start-<repositoryId>.lock` via `withReviewLock`. */
+export interface ReviewLockHold {
+  readonly [REVIEW_LOCK_BRAND]: true;
+  readonly repository_id: string;
+  readonly assertOwned: () => void;
+}
+
+/** A board read after acquiring `review-start-<repositoryId>.lock`, passed from the attention watcher into `runReview`. */
+export interface ReviewLockedBoardInput {
+  readonly board: BoardV1;
+  readonly lock: ReviewLockHold;
+}
+
+export const REVIEW_LOCK_CONTENTION_MESSAGE = 'another board review run holds the lock of this repository; nothing was started';
+
+function isReviewLockHold(value: unknown): value is ReviewLockHold {
+  return isRecord(value)
+    && (value as Record<PropertyKey, unknown>)[REVIEW_LOCK_BRAND] === true
+    && typeof value.repository_id === 'string'
+    && value.repository_id.length > 0
+    && typeof value.assertOwned === 'function';
+}
+
+export type ReviewPortOverrides = Partial<Pick<
+  ReviewPorts,
+  | 'worktree'
+  | 'comment'
+  | 'openReviewThreads'
+  | 'readPullRequestBody'
+  | 'readIssueBody'
+  | 'syncCodeGraph'
+  | 'writeReviewInputFile'
+  | 'listSpaceTabs'
+  | 'placePane'
+  | 'agy'
+  | 'piStartup'
+>>;
+
+export interface ReviewInput extends Pick<BoardCollectInput, 'repo_root' | 'parent' | 'host' | 'gh_bin' | 'timeout_ms' | 'gh_runner' | 'readiness' | 'archctx' | 'now'> {
   /** The Herdr space that receives the review tabs. */
   readonly space: string;
   readonly launch: ReviewLaunch;
@@ -70,6 +110,12 @@ export interface ReviewInput extends Pick<BoardCollectInput, 'repo_root' | 'pare
   readonly gatekeeper_light?: boolean;
   /** Called at each start and refusal as it happens, so a caller keeps the completed ones when a later step throws. */
   readonly observe?: ReviewObserver;
+  /** A board already read inside `withReviewLock`; when omitted (`rh board review`), `runReview` acquires the lock and reads the board itself. */
+  readonly locked_board?: ReviewLockedBoardInput;
+  /** Optional environment for lock directory, seats config, and quota reads; defaults to `process.env`. */
+  readonly env?: NodeJS.ProcessEnv;
+  /** Optional process-boundary port overrides for tests. */
+  readonly ports?: ReviewPortOverrides;
 }
 
 export type ReviewObserver = (event: { readonly kind: 'started'; readonly pr: number; readonly seat: ReviewSeatStartV1['seat']; readonly marker_url: string } | { readonly kind: 'refused'; readonly pr: number; readonly reason: string }) => void;
@@ -155,9 +201,20 @@ export interface ReviewResultV1 {
   readonly refused: readonly { readonly pr: number; readonly reason: string }[];
 }
 
+type ReviewGhInput = Pick<ReviewInput, 'repo_root' | 'gh_bin' | 'gh_runner' | 'timeout_ms'>;
+
+function reviewGhText(input: ReviewGhInput, args: readonly string[], stdin?: string): string {
+  if (input.gh_runner === undefined) return runGhText(input, args, stdin);
+  const result = runGh(input, args);
+  if (result.error !== undefined || result.status !== 0) {
+    throw new BoardCollectError(`gh ${args.slice(0, 2).join(' ')} failed: ${(result.stderr || result.error?.message || '').trim().slice(0, 300)}`);
+  }
+  return result.stdout.trim();
+}
+
 /** Every comment of one pull request: `--paginate` returns the whole thread, so the page is never truncated. */
-function readComments(input: Pick<ReviewInput, 'repo_root'>, pr: number): BoardCommentPageV1 {
-  const pages = JSON.parse(runGhText(input, ['api', '--hostname', 'github.com', '--paginate', '--slurp', `repos/{owner}/{repo}/issues/${pr}/comments?per_page=100`])) as
+function readComments(input: ReviewGhInput, pr: number): BoardCommentPageV1 {
+  const pages = JSON.parse(reviewGhText(input, ['api', '--hostname', 'github.com', '--paginate', '--slurp', `repos/{owner}/{repo}/issues/${pr}/comments?per_page=100`])) as
     { html_url: string; created_at: string; author_association: string; body: string }[][];
   return { truncated: false, comments: pages.flat().map(({ html_url, created_at, author_association, body }) => ({ url: html_url, created_at, author_association, body })) };
 }
@@ -225,10 +282,10 @@ function validateReviewThreadNode(node: unknown, pr: number, index: number): str
  * fails closed as `unavailable` instead of collapsing into `observed: []`.
  */
 export function readOpenReviewThreads(
-  input: Pick<ReviewInput, 'repo_root'>,
+  input: ReviewGhInput,
   pr: number,
   beforeRound: number,
-  runGh: (args: readonly string[]) => string = args => runGhText(input, args),
+  runGhCall: (args: readonly string[]) => string = args => reviewGhText(input, args),
 ): ReviewOpenThreadsStateV1 {
   if (!Number.isSafeInteger(pr) || pr < 1) return unavailableOpenThreads('invalid PR number');
   if (!Number.isSafeInteger(beforeRound) || beforeRound < 1) return unavailableOpenThreads('invalid review round');
@@ -246,7 +303,7 @@ export function readOpenReviewThreads(
     ];
     let raw: string;
     try {
-      raw = runGh(args);
+      raw = runGhCall(args);
     } catch (error) {
       return unavailableOpenThreads(errorMessage(error));
     }
@@ -309,9 +366,9 @@ function worktreeAt(input: Pick<ReviewInput, 'repo_root'>, headRef: string, head
 const CODEGRAPH_SYNC_TIMEOUT_MS = 30_000;
 const REVIEW_INPUT_IGNORE_ENTRY = '.repo-harness/review-input/';
 
-function readGhPullRequestBody(input: Pick<ReviewInput, 'repo_root'>, pr: number): ReviewTextReadV1 {
+function readGhPullRequestBody(input: ReviewGhInput, pr: number): ReviewTextReadV1 {
   try {
-    const raw = runGhText(input, ['pr', 'view', String(pr), '--json', 'body']);
+    const raw = reviewGhText(input, ['pr', 'view', String(pr), '--json', 'body']);
     const parsed = JSON.parse(raw) as unknown;
     if (!isRecord(parsed) || typeof parsed.body !== 'string') {
       return { status: 'unavailable', reason: `gh pr view #${pr} returned no body field` };
@@ -322,9 +379,9 @@ function readGhPullRequestBody(input: Pick<ReviewInput, 'repo_root'>, pr: number
   }
 }
 
-function readGhIssueBody(input: Pick<ReviewInput, 'repo_root'>, issue: number): ReviewIssueReadV1 {
+function readGhIssueBody(input: ReviewGhInput, issue: number): ReviewIssueReadV1 {
   try {
-    const raw = runGhText(input, ['issue', 'view', String(issue), '--json', 'title,body']);
+    const raw = reviewGhText(input, ['issue', 'view', String(issue), '--json', 'title,body']);
     const parsed = JSON.parse(raw) as unknown;
     if (!isRecord(parsed) || typeof parsed.body !== 'string') {
       return { status: 'unavailable', issue, reason: `gh issue view #${issue} returned no body field` };
@@ -731,7 +788,11 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
 }
 
 /** One start run per repository at a time: two runs that read the same markers would both start the head. Null when another run holds the lock. */
-export async function withReviewLock<T>(repositoryId: string, run: () => Promise<T>, env: NodeJS.ProcessEnv = process.env): Promise<T | null> {
+export async function withReviewLock<T>(
+  repositoryId: string,
+  run: (lock: ReviewLockHold) => Promise<T>,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<T | null> {
   let lock;
   const root = join(repoHarnessHome(env), 'board');
   mkdirSync(root, { recursive: true, mode: 0o700 });
@@ -741,50 +802,111 @@ export async function withReviewLock<T>(repositoryId: string, run: () => Promise
     if (error instanceof ExclusiveLockContentionError) return null;
     throw error;
   }
+  let active = true;
+  const hold: ReviewLockHold = Object.freeze({
+    [REVIEW_LOCK_BRAND]: true as const,
+    repository_id: repositoryId,
+    assertOwned: () => {
+      if (!active) throw new BoardCollectError('review lock was released before the review run completed');
+      try {
+        lock.assertOwned();
+      } catch (error) {
+        if (error instanceof ExclusiveLockContentionError) throw new BoardCollectError(error.message);
+        throw error;
+      }
+    },
+  });
   try {
     lock.assertOwned();
-    return await run();
+    return await run(hold);
   } finally {
+    active = false;
     lock.release();
   }
 }
 
-/** Plan the review start of one parent's pull requests and, unless `dry_run`, execute it. The board is read inside the lock, so the eligibility that the plan acts on is current. */
+async function runReviewLocked(
+  input: ReviewInput,
+  repositoryId: string,
+  board: BoardV1,
+  env: NodeJS.ProcessEnv,
+): Promise<ReviewResultV1> {
+  if (input.pr !== undefined && !board.pull_requests.some(pr => pr.number === input.pr)) {
+    throw new BoardCollectError(`#${input.pr} is not a pull request of #${input.parent}`);
+  }
+  const open = board.pull_requests.filter(pr => (input.pr === undefined || pr.number === input.pr) && reviewGateSkip(board, pr) === null);
+  const comments = new Map(open.map(pr => [pr.number, readComments(input, pr.number)]));
+  const { seats, overrides, enabled_runtimes } = readSeatsConfiguration(env);
+  const quota = seatAccountQuotas((await readQuotaReport(env, seats.routing.exhausted_at_or_above_used)).accounts, seats.routing);
+  const gatekeeper = input.gatekeeper_light
+    ? reviewSeatRoute('gatekeeper-light', seats, quota, overrides, enabled_runtimes)
+    : effectiveGatekeeper(seats, quota, overrides);
+  const decisions = planReview({ board, comments, gatekeeper, reviewer: seats.reviewer }).filter(decision => input.pr === undefined || decision.pr === input.pr);
+  const terminalsRead = input.host.seatTerminals(repositoryId);
+  const seatTerminals = terminalsRead.status === 'observed' ? terminalsRead.terminals : [];
+  const closingIssues = new Map(board.pull_requests.map(pr => [pr.number, pr.closes]));
+  const pullRequests = new Map(open.map(pr => [pr.number, pr]));
+  return {
+    decisions,
+    ...await executeReview(
+      decisions,
+      { repositoryId, parent: input.parent, space: input.space, dry_run: input.dry_run, gatekeeper, reviewer: seats.reviewer, observe: input.observe },
+      {
+        worktree: (ref, sha) => worktreeAt(input, ref, sha),
+        comment: (pr, body) => reviewGhText(input, ['pr', 'comment', String(pr), '--body-file', '-'], body),
+        openReviewThreads: (pr, beforeRound) => readOpenReviewThreads(input, pr, beforeRound),
+        readPullRequestBody: pr => readGhPullRequestBody(input, pr),
+        readIssueBody: issue => readGhIssueBody(input, issue),
+        syncCodeGraph: worktreePath => syncWorktreeCodeGraph(worktreePath),
+        listSpaceTabs: space => herdrAppSpaceTabs(space),
+        placePane: placement => executeHerdrSeatPlacement(placement),
+        agy: { hc: Bun.which('hc'), env },
+        piStartup: { env },
+        ...input.ports,
+        commentPages: comments,
+        pullRequests,
+        seatTerminals: () => seatTerminals,
+        closingIssues,
+        launch: input.launch,
+      },
+    ),
+  };
+}
+
+/**
+ * Plan the review start of one parent's pull requests and, unless `dry_run`, execute it.
+ * When `locked_board` is provided (from the attention watcher), the caller already holds `review-start-<repositoryId>.lock`
+ * and read the board after taking it; `runReview` verifies the lock hold and reuses that board without a second read.
+ * Otherwise (`rh board review`), `runReview` acquires the lock and reads the board inside it.
+ */
 export async function runReview(input: ReviewInput): Promise<ReviewResultV1> {
+  const env = input.env ?? process.env;
+  if (input.locked_board !== undefined) {
+    const { board, lock } = input.locked_board;
+    if (!isReviewLockHold(lock)) {
+      throw new BoardCollectError('review locked_board requires an active withReviewLock hold');
+    }
+    lock.assertOwned();
+    if (board.parent.number !== input.parent) {
+      throw new BoardCollectError(`locked board is for parent #${board.parent.number}, expected #${input.parent}`);
+    }
+    return runReviewLocked(input, lock.repository_id, board, env);
+  }
   const repositoryId = String(readRepositoryId(input));
   const result = await withReviewLock(repositoryId, async () => {
-    const board = collectBoard({ repo_root: input.repo_root, parent: input.parent, host: input.host });
-    if (input.pr !== undefined && !board.pull_requests.some(pr => pr.number === input.pr)) throw new BoardCollectError(`#${input.pr} is not a pull request of #${input.parent}`);
-    const open = board.pull_requests.filter(pr => (input.pr === undefined || pr.number === input.pr) && reviewGateSkip(board, pr) === null);
-    const comments = new Map(open.map(pr => [pr.number, readComments(input, pr.number)]));
-    const { seats, overrides, enabled_runtimes } = readSeatsConfiguration(process.env);
-    const quota = seatAccountQuotas((await readQuotaReport(process.env, seats.routing.exhausted_at_or_above_used)).accounts, seats.routing);
-    const gatekeeper = input.gatekeeper_light
-      ? reviewSeatRoute('gatekeeper-light', seats, quota, overrides, enabled_runtimes)
-      : effectiveGatekeeper(seats, quota, overrides);
-    const decisions = planReview({ board, comments, gatekeeper, reviewer: seats.reviewer }).filter(decision => input.pr === undefined || decision.pr === input.pr);
-    const terminalsRead = input.host.seatTerminals(repositoryId);
-    const seatTerminals = terminalsRead.status === 'observed' ? terminalsRead.terminals : [];
-    const closingIssues = new Map(board.pull_requests.map(pr => [pr.number, pr.closes]));
-    const pullRequests = new Map(open.map(pr => [pr.number, pr]));
-    return { decisions, ...await executeReview(decisions, { repositoryId, parent: input.parent, space: input.space, dry_run: input.dry_run, gatekeeper, reviewer: seats.reviewer, observe: input.observe }, {
-      worktree: (ref, sha) => worktreeAt(input, ref, sha),
-      comment: (pr, body) => runGhText(input, ['pr', 'comment', String(pr), '--body-file', '-'], body),
-      openReviewThreads: (pr, beforeRound) => readOpenReviewThreads(input, pr, beforeRound),
-      commentPages: comments,
-      pullRequests,
-      readPullRequestBody: pr => readGhPullRequestBody(input, pr),
-      readIssueBody: issue => readGhIssueBody(input, issue),
-      syncCodeGraph: worktreePath => syncWorktreeCodeGraph(worktreePath),
-      listSpaceTabs: space => herdrAppSpaceTabs(space),
-      seatTerminals: () => seatTerminals,
-      closingIssues,
-      placePane: placement => executeHerdrSeatPlacement(placement),
-      agy: { hc: Bun.which('hc'), env: process.env },
-      launch: input.launch,
-      piStartup: { env: process.env },
-    }) };
-  });
-  if (result === null) throw new BoardCollectError('another board review run holds the lock of this repository; nothing was started');
+    const board = collectBoard({
+      repo_root: input.repo_root,
+      parent: input.parent,
+      host: input.host,
+      ...(input.gh_bin === undefined ? {} : { gh_bin: input.gh_bin }),
+      ...(input.timeout_ms === undefined ? {} : { timeout_ms: input.timeout_ms }),
+      ...(input.gh_runner === undefined ? {} : { gh_runner: input.gh_runner }),
+      ...(input.readiness === undefined ? {} : { readiness: input.readiness }),
+      ...(input.archctx === undefined ? {} : { archctx: input.archctx }),
+      ...(input.now === undefined ? {} : { now: input.now }),
+    });
+    return runReviewLocked(input, repositoryId, board, env);
+  }, env);
+  if (result === null) throw new BoardCollectError(REVIEW_LOCK_CONTENTION_MESSAGE);
   return result;
 }
