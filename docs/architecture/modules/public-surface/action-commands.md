@@ -1,5 +1,5 @@
 # public-surface/action-commands 架构文档
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-public-surface-action-commands" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:89bbca4936853614d0458c4ef7fdb003bfa3c47fc5bb079363b74eb9664eeb09" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-public-surface-action-commands" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:fc8e461fa24cf88b3fef19ee3e2bf6ed94ed60a77545e132e14a6a1165895de3" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.public-surface.action-commands`(kind `capability`)
 > **Matched Prefixes**:`assets/skill-commands/**`、`assets/skills/**`、`assets/skill-version.json`、`.claude/.skill-version`、`src/core/skill-surface/**`、`scripts/skill-surface-select.ts`、`scripts/run-skill-routing-eval.ts`、`scripts/check-skill-version.ts`
@@ -87,7 +87,7 @@ flowchart LR
 | `component.action-commands.bundled-skills` | Bundled Skill Packages | `50–100` 個文件 / `5000–10000` 行 | 未宣告 |
 | `component.action-commands.primary` | Command Facades and Manifest | `10–20` 個文件 / `1000–2000` 行 | 未宣告 |
 | `component.action-commands.skill-surface-catalog` | Skill Surface Catalog | `5–10` 個文件 / `2000–5000` 行 | `entrypoint.action-commands.selection-projection` |
-| `component.action-commands.skill-surface-catalog-core` | Skill Surface Catalog (core) | `5–10` 個文件 / `500–1000` 行 | 未宣告 |
+| `component.action-commands.skill-surface-catalog-core` | Skill Surface Catalog (core) | `5–10` 個文件 / `1000–2000` 行 | 未宣告 |
 
 ## 2. P2:端到端數據流
 
