@@ -1,6 +1,6 @@
 {
-  "version": "0.38.4",
-  "templateVersion": "0.38.4",
+  "version": "0.38.5",
+  "templateVersion": "0.38.5",
   "skillName": "repo-harness",
   "contractId": "tasks-first-harness-v1",
   "compatibility": {

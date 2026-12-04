@@ -20,7 +20,12 @@ import { decodeReviewHazards, pathHazardHits, workflowEditAllowed } from '../src
 import type { PullRequestReadinessV2 } from '../src/core/publication/merge-readiness';
 import { collectPullRequestMergeReadiness } from '../src/effects/publication/merge-readiness';
 import { collectBoard, collectBoardThrough, GH_MAX_BUFFER_BYTES, readGhJson, readParent, readLocalRepositoryId, readLocalRepositoryIdAsync, seatScreenHash, seatTerminalsWithBranches, type BoardCollectInput } from '../src/effects/board/collect';
-import { createKeyedSources, KEYED_SOURCE_MAX_AGE_MS } from '../src/effects/board/keyed-sources';
+import { createKeyedSources, KEYED_SOURCE_MAX_AGE_MS, readinessKey } from '../src/effects/board/keyed-sources';
+import { Command } from 'commander';
+import { buildBoardCommand } from '../src/cli/commands/board';
+import { collectCommandManifest } from '../src/cli/commands/commands';
+import { buildProgram } from '../src/cli/index';
+import * as boardMergeModule from '../src/effects/board/merge';
 import { runBoardMerge } from '../src/effects/board/merge';
 import { autopilotParkRequirement, autopilotParkRequirements, boardMergeDecisions, classifyOwnerQuestionDefaultAction, expiredOwnerQuestionDefaults, isAutopilotParkReleased, mergeHoldNeedsFullThread, nextOwnerQuestionDefaultDueMs, prMergeNotes, readMergeHold, renderMergeHoldComment, renderMergeHoldReleaseComment } from '../src/core/board/merge';
 import { createOwnerQuestionDefaultRunner, executeExpiredOwnerQuestionDefaults, gitHubOwnerQuestionDefaultPorts } from '../src/effects/board/owner-question-defaults';
@@ -650,32 +655,96 @@ test('board read: the readiness reads of one board share one answer for the repo
   expect(count(failed.calls, 'api repos/Ancienttwo/repo-harness --hostname')).toBe(2);
 });
 
-test('REST board reads require a fresh readiness result when review resolution is unavailable to the board cache', () => {
+test('keyed sources: an unchanged REST board runs readiness once; a new review, thread reply, check conclusion or max age reads that pull request again', () => {
   const input = replayInput({});
+  const boardGh = input.gh_runner!;
+  const readiness = recordedReadinessGh(() => false);
+  let calls: string[] = [];
+  let editPull1499: ((pr: Json) => void) | null = null;
+  let editChecks1491: ((pages: Json[]) => void) | null = null;
+  let now = REPLAY_NOW;
+  const gh: BoardCollectInput['gh_runner'] = (args) => {
+    if (args.at(-1) === 'github.com' || args.includes('github.com/Ancienttwo/repo-harness')) {
+      calls.push(args.join(' '));
+      return readiness(args);
+    }
+    const answer = boardGh(args);
+    const endpoint = args[3] ?? '';
+    if (editPull1499 !== null && endpoint === 'repos/Ancienttwo/repo-harness/pulls/1499') {
+      const pull = JSON.parse(answer.stdout); editPull1499(pull);
+      return { ...answer, stdout: JSON.stringify(pull) };
+    }
+    if (editChecks1491 !== null && endpoint.includes('/commits/20e2cbd211ea41450e47dd3fb470c388b0238b62/check-runs?')) {
+      const pages = JSON.parse(answer.stdout); editChecks1491(pages);
+      return { ...answer, stdout: JSON.stringify(pages) };
+    }
+    return answer;
+  };
   const sources = createKeyedSources();
-  let reads = 0;
-  const observe = (now: Date) => collectBoardThrough({
-    ...input,
-    now: () => now,
-    readiness: selection => { reads++; return input.readiness!(selection); },
-  }, sources);
-  const first = observe(REPLAY_NOW);
-  const secondTime = new Date(REPLAY_NOW.getTime() + 60_000);
-  const second = observe(secondTime);
-  expect(reads).toBe(6);
-  const observations = (board: BoardV1) => board.pull_requests.filter(pr => pr.state === 'open').map(pr => pr.merge_readiness_observed_at);
-  expect(observations(first)).toEqual(Array(3).fill(REPLAY_NOW.toISOString()));
-  expect(observations(second)).toEqual(Array(3).fill(secondTime.toISOString()));
+  const read = () => collectBoardThrough({ ...input, readiness: undefined, gh_runner: gh, now: () => now }, sources);
+  const first = read();
+  const observed = (board: BoardV1) => board.pull_requests.filter(pr => pr.state === 'open').map(pr => [pr.number, pr.merge_readiness_observed_at]);
+  expect(observed(first)).toEqual([1491, 1494, 1499].map(number => [number, REPLAY_NOW.toISOString()]));
+  for (const pr of first.pull_requests.filter(entry => entry.state === 'open')) {
+    expect(pr.merge_readiness).toEqual(collectPullRequestMergeReadiness({ provider_repository_id: '1186405141', repository: 'Ancienttwo/repo-harness', pr_number: pr.number,
+      expected_head_sha: pr.head_sha, expected_base_sha: pr.base_sha, repo_root: '/nonexistent', gh_runner: readiness }));
+  }
+
+  // Second read with no PR change reuses every open PR readiness answer.
+  calls = [];
+  now = new Date(REPLAY_NOW.getTime() + 60_000);
+  const second = read();
+  expect(calls).toEqual([]);
+  expect(second.pull_requests).toEqual(first.pull_requests);
+
+  // A new review updates PR updated_at on #1499 and re-reads only #1499.
+  const tReview = now;
+  editPull1499 = pr => { pr.updated_at = '2026-11-02T21:30:00Z'; };
+  const third = read();
+  expect(calls.filter(call => call.startsWith('pr view 1499 '))).toHaveLength(2);
+  expect(calls.filter(call => /^pr view (1491|1494) /u.test(call))).toEqual([]);
+  expect(observed(third)).toEqual([[1491, REPLAY_NOW.toISOString()], [1494, REPLAY_NOW.toISOString()], [1499, tReview.toISOString()]]);
+
+  // A review thread reply or resolved-with-reply increments review_comments even at the same updated_at.
+  calls = [];
+  now = new Date(REPLAY_NOW.getTime() + 120_000);
+  const tThread = now;
+  editPull1499 = pr => { pr.updated_at = '2026-11-02T21:30:00Z'; pr.review_comments = 1; };
+  const fourth = read();
+  expect(calls.filter(call => call.startsWith('pr view 1499 '))).toHaveLength(2);
+  expect(calls.filter(call => /^pr view (1491|1494) /u.test(call))).toEqual([]);
+  expect(observed(fourth)).toEqual([[1491, REPLAY_NOW.toISOString()], [1494, REPLAY_NOW.toISOString()], [1499, tThread.toISOString()]]);
+
+  // A new check conclusion on #1491 changes its key even when updated_at and review_comments do not move.
+  calls = [];
+  now = new Date(REPLAY_NOW.getTime() + 180_000);
+  const tCheck = now;
+  editChecks1491 = pages => { pages[0].check_runs.find((run: Json) => run.name === 'Required / CI').conclusion = 'failure'; };
+  const fifth = read();
+  expect(calls.filter(call => call.startsWith('pr view 1491 '))).toHaveLength(2);
+  expect(calls.filter(call => /^pr view (1494|1499) /u.test(call))).toEqual([]);
+  expect(observed(fifth)).toEqual([[1491, tCheck.toISOString()], [1494, REPLAY_NOW.toISOString()], [1499, tThread.toISOString()]]);
+
+  // Stored entries expire at KEYED_SOURCE_MAX_AGE_MS.
+  calls = [];
+  now = new Date(REPLAY_NOW.getTime() + KEYED_SOURCE_MAX_AGE_MS);
+  read();
+  expect(calls.filter(call => call.startsWith('pr view 1494 '))).toHaveLength(2);
 });
 
-test('keyed sources reuse an observed key until it changes or ages out', () => {
+test('keyed sources reuse an observed key until it changes or ages out, skip thread-resolution blockers, and fail closed on missing inputs', () => {
   const input = replayInput({});
   const sources = createKeyedSources();
   let reads = 0;
+  let blockers: PullRequestReadinessV2['blockers'] = [];
   const observe = () => {
     reads++;
-    return input.readiness!({ provider_repository_id: '1186405141', repository: 'Ancienttwo/repo-harness', pr_number: 1491,
-      expected_head_sha: 'a'.repeat(40), expected_base_sha: 'b'.repeat(40) });
+    return {
+      ...input.readiness!({ provider_repository_id: '1186405141', repository: 'Ancienttwo/repo-harness', pr_number: 1491,
+        expected_head_sha: 'a'.repeat(40), expected_base_sha: 'b'.repeat(40) }),
+      ready: blockers.length === 0,
+      blockers,
+    };
   };
   const first = sources.readiness('observed-key', REPLAY_NOW, observe);
   const next = new Date(REPLAY_NOW.getTime() + 60_000);
@@ -684,6 +753,41 @@ test('keyed sources reuse an observed key until it changes or ages out', () => {
   const expired = new Date(REPLAY_NOW.getTime() + KEYED_SOURCE_MAX_AGE_MS);
   expect(sources.readiness('observed-key', expired, observe).observed_at).toBe(expired.toISOString());
   expect(reads).toBe(3);
+
+  // Bare UI thread resolution cannot be read from REST, so thread-resolution blockers are not stored until cleared.
+  for (const code of ['unresolved_threads', 'unanswered_bot_threads'] as const) {
+    blockers = [{ code, attention_owner: 'agent' }];
+    sources.readiness(`thread-${code}`, REPLAY_NOW, observe);
+    blockers = [];
+    const cleared = sources.readiness(`thread-${code}`, next, observe);
+    expect(cleared.readiness.ready).toBe(true);
+    expect(sources.readiness(`thread-${code}`, next, observe)).toEqual(cleared);
+  }
+  expect(reads).toBe(7);
+
+  // Missing updated_at or review_comments yields a null key and bypasses the cache for that PR only.
+  for (const field of ['updated_at', 'review_comments'] as const) {
+    const missingInput = replayInput({ pulls: data => { data.repository.pr1499[field] = undefined; } });
+    const store = createKeyedSources();
+    const counted: number[] = [];
+    const runMissing = (now: Date) => collectBoardThrough({
+      ...missingInput, now: () => now,
+      readiness: selection => { counted.push(selection.pr_number); return missingInput.readiness!(selection); },
+    }, store);
+    runMissing(REPLAY_NOW);
+    runMissing(next);
+    expect(counted).toEqual([1491, 1494, 1499, 1499]);
+  }
+  const baseRead = {
+    number: 1, url: 'https://github.com/o/r/pull/1', state: 'open' as const, is_draft: false, body: '',
+    base_ref: 'main', base_sha: 'a'.repeat(40), head_ref: 'feat/1', head_sha: 'b'.repeat(40),
+    head_committed_at: '2026-11-02T20:00:00Z', merged_at: null, files: [], changed_lines: 0,
+    comments: { truncated: false, comments: [] },
+    readiness_inputs: { changed_files: 0, mergeable: 'MERGEABLE', cross_repository: false, updated_at: '2026-11-02T20:00:00Z', review_comment_count: 0, rollup: [] },
+  };
+  expect(readinessKey({ repository_id: 1, default_branch: 'main', read: baseRead, reads: [baseRead] })).not.toBeNull();
+  expect(readinessKey({ repository_id: 1, default_branch: 'main', read: { ...baseRead, readiness_inputs: { ...baseRead.readiness_inputs, updated_at: null } }, reads: [baseRead] })).toBeNull();
+  expect(readinessKey({ repository_id: 1, default_branch: 'main', read: { ...baseRead, readiness_inputs: { ...baseRead.readiness_inputs, review_comment_count: null } }, reads: [baseRead] })).toBeNull();
 });
 
 test('acts read through a fresh keyed source store: each collectBoard and board merge call on the default path reads readiness again', () => {
@@ -1086,6 +1190,189 @@ test('board merge: an accepted, green, ready PR first in plan order is eligible,
   const dry = runBoardMerge({ ...replayInput(mergeReplay()), pr: 1491, dry_run: true, merge });
   const refused = runBoardMerge({ ...replayInput(mergeReplay()), pr: 1494, dry_run: false, merge });
   expect([dry.target, dry.exit_code, refused.target, refused.exit_code, calls.length]).toEqual([1491, 0, null, 4, 1]);
+});
+
+function threeDisjointMergeReplay(): Replay {
+  const readyPr = (pr: Json, prNumber: number, baseSha: string, file: string, claimAt: string, recordAt: string): void => {
+    pr.isDraft = false;
+    pr.baseRefName = 'main';
+    pr.baseRefOid = baseSha;
+    pr.files = { totalCount: 1, nodes: [{ path: file, changeType: 'MODIFIED', additions: 4, deletions: 1 }] };
+    pr.commits.nodes[0].commit.statusCheckRollup.contexts.nodes.push({
+      name: 'Required / CI', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: '2026-11-02T21:30:00Z',
+      detailsUrl: null, startedAt: null, checkSuite: { workflowRun: null },
+    });
+    const receipt: ReviewPublishReceipt = {
+      protocol: 3, kind: 'repo-harness-review-publish-receipt', confirmed_fixed: [], round: 1,
+      subject_sha: pr.headRefOid, risk_tier: 'medium', reviewer: { harness: 'codex', actual_model: null },
+      verdict: 'PASS', model_relation: 'different-family', summary: 'Reviewed.', findings: [],
+    };
+    pr.comments.nodes.push(comment(renderAcceptanceClaim(receipt), claimAt));
+    pr.comments.nodes.push(comment(renderAcceptanceRecord(receipt, `https://github.com/Ancienttwo/repo-harness/pull/${prNumber}#issuecomment-${Date.parse(claimAt)}`), recordAt));
+  };
+  return mergeReplay({
+    order: [1475, 1479, 1476],
+    parent: (data) => {
+      issueNode(data, 1479).labels.nodes.push({ name: 'tier:medium' });
+      issueNode(data, 1476).labels.nodes.push({ name: 'tier:medium' });
+    },
+    pulls: (data) => {
+      const initialBase = data.repository.pr1491.baseRefOid as string;
+      readyPr(data.repository.pr1494, 1494, initialBase, 'src/effects/terminal/notify-relay.ts', '2026-11-02T21:05:00Z', '2026-11-02T21:06:00Z');
+      readyPr(data.repository.pr1499, 1499, initialBase, 'src/effects/terminal/herdr.ts', '2026-11-02T21:07:00Z', '2026-11-02T21:08:00Z');
+    },
+  }, { ready: [1491, 1494, 1499] });
+}
+
+test('board merge --all: merges three eligible disjoint PRs in plan order after one board read and refreshes head/base pins before later merges', () => {
+  const baseInput = replayInput(threeDisjointMergeReplay());
+  const movedBases = ['1'.repeat(40), '2'.repeat(40)];
+  let liveBase: string | null = null;
+  let parentReads = 0;
+  let readinessReads = 0;
+  const postFirstMergeGhCalls: string[] = [];
+  let mergesStarted = 0;
+  const gh_runner: BoardCollectInput['gh_runner'] = (args) => {
+    const endpoint = args[3] ?? '';
+    if (endpoint === 'repos/Ancienttwo/repo-harness/issues/1474') parentReads += 1;
+    if (mergesStarted > 0) postFirstMergeGhCalls.push(endpoint);
+    const answer = baseInput.gh_runner!(args);
+    if (liveBase !== null && /^repos\/Ancienttwo\/repo-harness\/pulls\/\d+$/u.test(endpoint) && answer.status === 0) {
+      const payload = JSON.parse(answer.stdout) as Json;
+      payload.base.sha = liveBase;
+      return { status: 0, stdout: JSON.stringify(payload) };
+    }
+    return answer;
+  };
+  const calls: Json[] = [];
+  const merge = (input: Json) => {
+    mergesStarted += 1;
+    calls.push(input);
+    const nextBase = movedBases[calls.length - 1];
+    if (nextBase !== undefined) liveBase = nextBase;
+    return { exit_code: 0, document: { protocol: 1, kind: 'repo-harness-publication-merge', pr: input.pr_number, merge_commit_sha: nextBase ?? '3'.repeat(40) } } as never;
+  };
+  const result = runBoardMerge({
+    ...baseInput,
+    gh_runner,
+    readiness: (selection) => { readinessReads += 1; return baseInput.readiness!(selection); },
+    pr: null,
+    all: true,
+    dry_run: false,
+    merge,
+  });
+  expect([result.exit_code, result.target, result.refused, result.remaining]).toEqual([0, 1499, null, []]);
+  expect(result.merged?.map(entry => entry.pr)).toEqual([1491, 1494, 1499]);
+  expect([parentReads, readinessReads]).toEqual([1, 3]);
+  expect(postFirstMergeGhCalls).toEqual([
+    'repos/Ancienttwo/repo-harness/pulls/1494',
+    'repos/Ancienttwo/repo-harness/pulls/1499',
+  ]);
+  expect(calls.map(call => [call.pr_number, call.expected_base_sha])).toEqual([
+    [1491, 'ead86532de4232c24ac37c5dd8d3cf6eab1b5995'],
+    [1494, movedBases[0]],
+    [1499, movedBases[1]],
+  ]);
+  const dry = runBoardMerge({ ...replayInput(threeDisjointMergeReplay()), pr: null, all: true, dry_run: true, merge });
+  expect([dry.exit_code, dry.target, dry.remaining, calls.length]).toEqual([0, 1491, [1491, 1494, 1499], 3]);
+  expect(() => runBoardMerge({ ...replayInput(threeDisjointMergeReplay()), pr: 1491, all: true, dry_run: true })).toThrow('--all cannot be combined with --pr');
+});
+
+test('board merge --all: stops at the first executor refusal or moved head, leaves later PRs untried, and CLI output plus manifest cover --all', async () => {
+  const baseInput = replayInput(threeDisjointMergeReplay());
+  const movedBase = '4'.repeat(40);
+  let liveBase: string | null = null;
+  let mergesStarted = 0;
+  const postFirstMergeGhCalls: string[] = [];
+  const gh_runner: BoardCollectInput['gh_runner'] = (args) => {
+    const endpoint = args[3] ?? '';
+    if (mergesStarted > 0) postFirstMergeGhCalls.push(endpoint);
+    const answer = baseInput.gh_runner!(args);
+    if (liveBase !== null && /^repos\/Ancienttwo\/repo-harness\/pulls\/\d+$/u.test(endpoint) && answer.status === 0) {
+      const payload = JSON.parse(answer.stdout) as Json;
+      payload.base.sha = liveBase;
+      return { status: 0, stdout: JSON.stringify(payload) };
+    }
+    return answer;
+  };
+  const tried: number[] = [];
+  const result = runBoardMerge({
+    ...baseInput,
+    gh_runner,
+    pr: null,
+    all: true,
+    dry_run: false,
+    merge: (input: Json) => {
+      mergesStarted += 1;
+      tried.push(input.pr_number);
+      if (input.pr_number === 1491) {
+        liveBase = movedBase;
+        return { exit_code: 0, document: { protocol: 1, kind: 'repo-harness-publication-merge', pr: 1491, merge_commit_sha: movedBase } } as never;
+      }
+      return { exit_code: 4, document: { ok: false, exit_code: 4, error: 'merge_readiness_blocked', message: 'readiness blockers: mergeable_conflicting' } } as never;
+    },
+  });
+  expect(tried).toEqual([1491, 1494]);
+  expect(postFirstMergeGhCalls).toEqual(['repos/Ancienttwo/repo-harness/pulls/1494']);
+  expect([result.exit_code, result.target, result.merged?.map(entry => entry.pr), result.refused?.pr, result.remaining])
+    .toEqual([4, 1494, [1491], 1494, [1499]]);
+
+  // CLI output names merged, refused, and remaining PRs, and CLI manifest advertises --all.
+  const mergeFlags = collectCommandManifest(buildProgram()).find(entry => entry.path.join(' ') === 'board merge')?.options.map(option => option.flags) ?? [];
+  expect(mergeFlags).toContain('--all');
+  let stdout = '';
+  let stderr = '';
+  const mergeSpy = spyOn(boardMergeModule, 'runBoardMerge').mockReturnValue(result);
+  const outSpy = spyOn(process.stdout, 'write').mockImplementation((chunk) => { stdout += String(chunk); return true; });
+  const errSpy = spyOn(process.stderr, 'write').mockImplementation((chunk) => { stderr += String(chunk); return true; });
+  const prevExit = process.exitCode;
+  try {
+    const cli = new Command().name('rh');
+    cli.addCommand(buildBoardCommand(boardHostPorts(), attentionHostPorts(), advisorTimerHostPorts()));
+    process.exitCode = 0;
+    await cli.parseAsync(['board', '--parent', '1474', 'merge', '--all'], { from: 'user' });
+    expect(process.exitCode).toBe(4);
+    expect(stdout).toContain('PR #1494 refused:');
+    expect(stdout).toContain('merged: #1491; stopped at PR #1494; remaining: #1499');
+
+    process.exitCode = 0;
+    await cli.parseAsync(['board', '--parent', '1474', 'merge', '--all', '--pr', '1491'], { from: 'user' });
+    expect(process.exitCode).toBe(1);
+    expect(stderr).toContain('--all cannot be combined with --pr');
+  } finally {
+    mergeSpy.mockRestore();
+    outSpy.mockRestore();
+    errSpy.mockRestore();
+    process.exitCode = prevExit ?? 0;
+  }
+
+  // Head SHA changing after the board read refuses before calling the executor and leaves later PRs untried.
+  const headMovedInput = replayInput(threeDisjointMergeReplay());
+  let headMoved = false;
+  const headMovedTried: number[] = [];
+  const headMovedResult = runBoardMerge({
+    ...headMovedInput,
+    gh_runner: (args) => {
+      const answer = headMovedInput.gh_runner!(args);
+      if (headMoved && args[3] === 'repos/Ancienttwo/repo-harness/pulls/1494' && answer.status === 0) {
+        const payload = JSON.parse(answer.stdout) as Json;
+        payload.head.sha = 'f'.repeat(40);
+        return { status: 0, stdout: JSON.stringify(payload) };
+      }
+      return answer;
+    },
+    pr: null,
+    all: true,
+    dry_run: false,
+    merge: (input: Json) => {
+      headMovedTried.push(input.pr_number);
+      headMoved = true;
+      return { exit_code: 0, document: { protocol: 1, kind: 'repo-harness-publication-merge', pr: input.pr_number } } as never;
+    },
+  });
+  expect(headMovedTried).toEqual([1491]);
+  expect([headMovedResult.exit_code, headMovedResult.refused?.pr, headMovedResult.refused?.merge.error, headMovedResult.remaining])
+    .toEqual([4, 1494, 'pr_changed_after_readiness', [1499]]);
 });
 
 const AUTOPILOT_ON = { autopilot: { low_tier_skip: true } };
@@ -5849,8 +6136,8 @@ describe('board required check: the contexts come from the base protection (#226
     const two = (base: string) => ({ status: 0, stdout: JSON.stringify({ required_status_checks: { contexts: base === 'main' ? ['Required / CI', 'Lint'] : ['Required / CI'] } }) });
     // A check run of `Lint` started at minute `at`, completed one minute later; a commit status of `Lint` created at minute `at`.
     const time = (minute: number) => `2026-11-02T21:${String(minute).padStart(2, '0')}:00Z`;
-    const run = (conclusion: string | null, at: number, workflow = 'CI', event = 'pull_request') => ({ name: 'Lint', status: conclusion === null ? 'IN_PROGRESS' : 'COMPLETED', conclusion,
-      startedAt: time(at), completedAt: conclusion === null ? null : time(at + 1), detailsUrl: null, checkSuite: { workflowRun: { event, workflow: { name: workflow } } } });
+    const run = (conclusion: string | null, at: number, workflow = 'CI', event = 'pull_request', runName?: string) => ({ name: 'Lint', status: conclusion === null ? 'IN_PROGRESS' : 'COMPLETED', conclusion,
+      startedAt: time(at), completedAt: conclusion === null ? null : time(at + 1), detailsUrl: null, checkSuite: { workflowRun: { event, runName, workflow: { name: workflow } } } });
     const status = (state: string, at: number) => ({ context: 'Lint', state, targetUrl: null, createdAt: time(at) });
     const lint = (reports: readonly Json[]) => (data: Json) => { data.repository.pr1491.commits.nodes[0].commit.statusCheckRollup.contexts.nodes.push(...reports); };
     const decision = (reports: readonly Json[]) => boardMergeDecisions(replay(mergeReplay({ pulls: lint(reports) }, { protection: two }))).find(entry => entry.pr === 1491)!;
@@ -5861,6 +6148,8 @@ describe('board required check: the contexts come from the base protection (#226
       [[run('SUCCESS', 20)], 'eligible'],
       // The same workflow and event: the newer run replaces the older one.
       [[run('FAILURE', 20), run('SUCCESS', 30)], 'eligible'],
+      // #3902: a draft run and a ready run of one workflow have different run names (`run-name`); the newer run still replaces the older one.
+      [[run('FAILURE', 20, 'CI', 'pull_request', 'CI (draft-fast)'), run('SUCCESS', 30, 'CI', 'pull_request', 'CI (full)')], 'eligible'],
       // One name from two workflows: both stay.
       [[run('SUCCESS', 30), run('FAILURE', 20, 'Nightly')], 'Lint is failure'],
       [[run('SUCCESS', 30), run('FAILURE', 20, 'CI', 'push')], 'Lint is failure'],
@@ -7459,7 +7748,7 @@ describe('non-owner gates (#3820) and default bundling (#3823)', () => {
         base_ref: 'main', base_sha: 'a'.repeat(40), head_ref: `feat/${number}`, head_sha: 'b'.repeat(40),
         head_committed_at: '2026-11-02T19:55:00Z', merged_at: '2026-11-02T21:00:00Z', files: [], changed_lines: 10,
         comments: { truncated: false, comments: [] },
-        readiness_inputs: { changed_files: 0, mergeable: 'MERGEABLE', review_decision: null, cross_repository: false, review_states: [], threads: { total: 0, resolved: [] }, rollup: [] },
+        readiness_inputs: { changed_files: 0, mergeable: 'MERGEABLE', cross_repository: false, updated_at: '2026-11-02T21:00:00Z', review_comment_count: 0, rollup: [] },
       },
       issues,
       closed_issues,

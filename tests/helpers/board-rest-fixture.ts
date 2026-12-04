@@ -86,14 +86,25 @@ export function boardRestPullFixture(
   const issuePath = /\/issues\/(\d+)\/comments\?per_page=(\d+)&page=(\d+)$/u.exec(endpoint);
   const pullPath = /\/pulls\/(\d+)(?:\/files\?per_page=(\d+)&page=(\d+))?$/u.exec(endpoint);
   const repo = { id: 1186405141, full_name: repository };
+  // A stable workflow id per workflow name, as `actions/workflows` and `actions/runs` both report it. Inline: tests stringify this function.
+  const workflowId = (name: string) => 1000 + [...name].reduce((sum, char) => (sum * 31 + char.charCodeAt(0)) % 1_000_000, 7);
+  if (endpoint.endsWith('/actions/workflows?per_page=100')) {
+    const names = [...new Set(rows.flatMap(row => (row.commits.nodes[0].commit.statusCheckRollup?.contexts.nodes ?? [])
+      .flatMap((check: Fixture) => check.checkSuite?.workflowRun ? [check.checkSuite.workflowRun.workflow.name as string] : [])))];
+    return ok([{ total_count: names.length, workflows: names.map(name => ({ id: workflowId(name), name })) }]);
+  }
   if (pullPath !== null) {
     const pr = pulls[`pr${pullPath[1]}`];
     if (pr === undefined) return;
     if (pullPath[2] === undefined) {
+      const updated_at = 'updated_at' in pr
+        ? pr.updated_at
+        : pr.updatedAt ?? pr.mergedAt ?? pr.commits?.nodes?.[0]?.commit?.committedDate ?? null;
+      const review_comments = 'review_comments' in pr ? pr.review_comments : pr.reviewThreads.totalCount;
       return ok({
         number: pr.number, html_url: pr.url, state: pr.state === 'OPEN' ? 'open' : 'closed', merged: pr.state === 'MERGED',
-        merged_at: pr.mergedAt, draft: pr.isDraft, body: pr.body, changed_files: pr.files.totalCount, created_at: pr.created_at,
-        comments: pr.comments.nodes.length + (pr.comments.pageInfo.hasPreviousPage ? 1 : 0), review_comments: pr.reviewThreads.totalCount,
+        merged_at: pr.mergedAt, updated_at, draft: pr.isDraft, body: pr.body, changed_files: pr.files.totalCount, created_at: pr.created_at,
+        comments: pr.comments.nodes.length + (pr.comments.pageInfo.hasPreviousPage ? 1 : 0), review_comments,
         mergeable: pr.mergeable === 'UNKNOWN' ? null : pr.mergeable === 'MERGEABLE',
         base: { sha: pr.baseRefOid, ref: pr.baseRefName, repo }, head: { sha: pr.headRefOid, ref: pr.headRefName,
           repo: pr.isCrossRepository ? { id: 1000, full_name: 'contributor/repo-harness' } : repo },
@@ -136,8 +147,10 @@ export function boardRestPullFixture(
     return ok([{ total_count: runs.length, check_runs: runs }]);
   }
   if (endpoint.includes('/actions/runs?')) {
+    // REST `name` is the run name (`run-name`), not the workflow name; the workflow name comes from `actions/workflows`.
     const runs = checks.flatMap((check, index) => check.checkSuite?.workflowRun ? [{
-      check_suite_id: index + 1, head_sha: head, name: check.checkSuite.workflowRun.workflow.name, event: check.checkSuite.workflowRun.event,
+      check_suite_id: index + 1, head_sha: head, workflow_id: workflowId(check.checkSuite.workflowRun.workflow.name),
+      name: check.checkSuite.workflowRun.runName ?? `${check.checkSuite.workflowRun.workflow.name} (run ${index + 1})`, event: check.checkSuite.workflowRun.event,
     }] : []);
     return ok([{ total_count: runs.length, workflow_runs: runs }]);
   }

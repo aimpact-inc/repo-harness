@@ -7,9 +7,9 @@ import { PROTECTED_REPO_DIRS } from './mutation-protected-dirs';
 import { gitExecFileSync } from '../../effects/git/runner';
 
 /**
- * The edit guard denies every Edit, Write and apply_patch target under these
- * directories, so a change here came from Bash, a script or the person (#851).
- * Git ignores both directories, so Stop keeps its own manifest to compare.
+ * No hook guard denies a write under these directories, so Stop reports each
+ * change here (#851). Git ignores both directories, so Stop keeps its own
+ * manifest to compare.
  */
 const ROOTS = PROTECTED_REPO_DIRS;
 const STATE = '.ai/harness/state/protected-paths.json';
@@ -105,7 +105,7 @@ function recordEmptyBaseline(repoRoot: string, env: NodeJS.ProcessEnv): Protecte
 function render(changes: readonly Change[]): Required<Pick<ProtectedPathNotice, 'content' | 'systemMessage'>> {
   const count = changes.length;
   const header = `[ProtectedPathChange] ${count} ${count === 1 ? 'path' : 'paths'} under _ops/ or _ref/ changed since the last Stop. `
-    + `The edit guard denies every Edit or Write there, so Bash, a script or the person changed ${count === 1 ? 'it' : 'them'}.`;
+    + 'No hook guard denies a write there.';
   const footer = 'Do not change _ops/ or _ref/ through Bash. Tell the user if a change was not intended.';
   const block = (rows: readonly string[]) => {
     const more = count - rows.length;

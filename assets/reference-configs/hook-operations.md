@@ -22,8 +22,8 @@ Codex must trust `~/.codex/hooks.json` in Settings before it executes the
 adapter. All managed entries use a 30-second deadline.
 Stop has no deferred work: it publishes the evidence
 checkpoint, renders the handoff and resume views, and reports protected path
-changes. Stop does not run architecture projection and does not record
-architecture drift.
+changes. Stop does not run the architecture notice or projection and does not
+record architecture drift.
 
 Measure `Stop.default` using
 `.ai/harness/runs/hook-events.jsonl` `elapsed_ms`. The terminal's Working
@@ -41,9 +41,9 @@ Other documents link here. They do not copy this table.
 | `PreToolUse.subagent` | `Agent` | Claude | `return-channel` | Append the return-channel contract and standing orders to a Claude `Agent` prompt. |
 | `PreToolUse.bash` | `Bash` | Claude, Pi, Antigravity | `bash-mutation-guard` | Safety hook: deny a credential read (I1), a removal or overwrite of an existing user file outside the worktree and temp roots (I2), and whole-repository recursion (`git clean -x`, `find -delete`, `rm -r` of the root). |
 | `PreToolUse.question` | `AskUserQuestion` (Pi: `ask_user_question`) | Claude, Pi | `question-guard` | Deny blocking question modals (`AskUserQuestion` / `ask_user_question`) only when `REPO_HARNESS_SEAT=orchestrator`, so the orchestrator asks the owner in plain text instead of blocking asynchronous notices. |
-| `UserPromptSubmit.inbox` | all prompts | Claude, Codex, Pi, Antigravity | `agent-notice` | Deliver architecture debt on Codex; Claude emits nothing. |
+| `UserPromptSubmit.inbox` | all prompts | Claude, Codex, Pi, Antigravity | `noop` | No work. The tuple stays installed: removing it changes the Codex adapter order, which asks for trust again. |
 | `SubagentStart.context` | subagent start | Codex | `subagent-context` | Record the native role and model observation. Add the bounded child context and standing orders. |
-| `Stop.default` | session stop | Claude, Codex, Pi, Antigravity | `stop` | Publish the evidence checkpoint and render handoff and resume. Report protected path changes. Claude can get architecture debt. |
+| `Stop.default` | session stop | Claude, Codex, Pi, Antigravity | `stop` | Publish the evidence checkpoint and render handoff and resume. Report protected path changes. |
 
 After upgrading the package, reinstall the host adapters. Codex must trust the
 new command tuples once. Old adapters invoke removed routes and get exit 2.
@@ -52,8 +52,8 @@ Doctor reports projection mismatch and a missing hook bin. The new runtime
 returns exit 2 for a removed tuple or an unsupported host route.
 
 Publication-command architecture and `[PostBash]` advisories no longer reach
-the Agent. Claude and Codex get debt context at SessionStart. Claude
-also gets it at Stop. Codex gets it at UserPromptSubmit. No route observes `PostToolUse`.
+the Agent. Every host gets the architecture notice once, at SessionStart. No
+route observes `PostToolUse`.
 
 ## Standing orders
 

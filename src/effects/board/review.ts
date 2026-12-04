@@ -759,14 +759,13 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
         }, ports.piStartup);
         if (piStartup.status === 'exited') {
           const modelSeat = start.seat === 'gatekeeper' && context.gatekeeper.id !== null ? context.gatekeeper.id : start.seat;
-          throw new BoardCollectError(
-            `launch_failed for the ${start.seat} of PR #${decision.pr}: ${piSeatStartupFailedMessage({
-              seat: start.seat,
-              modelSeat,
-              terminal: piStartup.terminal!,
-              keep: `The marker ${markerUrl} stays.`,
-            })}`,
-          );
+          release();
+          refuse(decision.pr, piSeatStartupFailedMessage({
+            seat: start.seat,
+            modelSeat,
+            terminal: piStartup.terminal!,
+          }));
+          continue;
         }
       }
       if (startup !== undefined) {

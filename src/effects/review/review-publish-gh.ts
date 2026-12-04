@@ -2,12 +2,20 @@ import { spawnSync } from 'child_process';
 import {
   acceptanceReviewRound,
   patchRightLines,
+  reviewerIdentity,
   reviewPayloadFromReceipt,
   type ReviewDiffLines,
   type ReviewPublishReceipt,
+  type ReviewRecordSeat,
 } from '../../core/review/review-publish';
 import { errorMessage } from '../../core/evidence/error-message';
-import { WRITE_ACCESS } from '../../core/board/source';
+import {
+  commentId,
+  field as commentField,
+  parseAcceptanceRecord,
+  WRITE_ACCESS,
+  type BoardCommentV1,
+} from '../../core/board/source';
 
 export type ReviewPublishErrorCode =
   | 'review_receipt_invalid'
@@ -177,26 +185,195 @@ export function prDiffLines(run: ReviewPublishGhRunner, slug: string, prNumber: 
   return lines;
 }
 
+export function prIssueComments(run: ReviewPublishGhRunner, slug: string, prNumber: number): readonly Record<string, unknown>[] {
+  return ghPages(run, 'repos/' + slug + '/issues/' + prNumber + '/comments');
+}
+
+export function prReviews(run: ReviewPublishGhRunner, slug: string, prNumber: number): readonly Record<string, unknown>[] {
+  return ghPages(run, 'repos/' + slug + '/pulls/' + prNumber + '/reviews');
+}
+
+export function repositoryId(run: ReviewPublishGhRunner, slug: string): string {
+  const id = ghJson(run, ['api', 'repos/' + slug, '--hostname', 'github.com']).id;
+  if (!Number.isSafeInteger(id) || (id as number) < 1) throw new Error('provider returned no valid repository id for ' + slug);
+  return String(id);
+}
+
+const normalizeNewlines = (text: string): string => text.replace(/\r\n/gu, '\n');
+
+const hasWriteAccess = (entry: Record<string, unknown>): boolean =>
+  typeof entry.author_association === 'string' && WRITE_ACCESS.has(entry.author_association);
+
 /**
  * The URL of this reviewer's acceptance claim already on the PR for this
  * subject and round, or null. A High round has two reviews of one subject
- * (`acceptor.md` section 2.2), so the agent is part of the claim identity:
- * another agent posts its own claim. A claim of the same agent, subject and
- * round with other fields (tier) is a conflict: a second claim would be
- * ambiguous and an overwrite is not allowed.
+ * (`acceptor.md` section 2.2), so both agent and seat partition the claim
+ * identity: another seat with another agent posts its own claim. A claim of
+ * the same agent or seat, subject and round with other fields (tier, agent,
+ * seat) is a conflict: a second claim would be ambiguous and an overwrite is
+ * not allowed.
  */
-export function existingClaimUrl(run: ReviewPublishGhRunner, slug: string, prNumber: number, receipt: ReviewPublishReceipt, body: string): string | null {
-  const identity = ['Round: ' + receipt.round, 'Subject: ' + receipt.subject_sha, body.split('\n').find((line) => line.startsWith('Agent: '))!];
-  const claims = ghPages(run, 'repos/' + slug + '/issues/' + prNumber + '/comments').filter((comment) =>
-    typeof comment.body === 'string' && comment.body.startsWith('repo-harness acceptance claim\n')
-    && identity.every((line) => (comment.body as string).split('\n').includes(line)));
-  const conflict = claims.find((comment) => comment.body !== body);
+export function findExistingClaim(
+  comments: readonly Record<string, unknown>[],
+  slug: string,
+  prNumber: number,
+  receipt: ReviewPublishReceipt,
+  body: string,
+  seat: ReviewRecordSeat,
+): string | null {
+  const normalizedBody = normalizeNewlines(body);
+  const agentLine = normalizedBody.split('\n').find((line) => line.startsWith('Agent: '))!;
+  const seatLine = 'Seat: ' + seat;
+  const roundLine = 'Round: ' + receipt.round;
+  const subjectLine = 'Subject: ' + receipt.subject_sha;
+  const claims = comments.filter((comment) => {
+    if (!hasWriteAccess(comment) || typeof comment.body !== 'string') return false;
+    const normalized = normalizeNewlines(comment.body);
+    if (!normalized.startsWith('repo-harness acceptance claim\n')) return false;
+    const lines = normalized.split('\n');
+    return lines.includes(roundLine) && lines.includes(subjectLine) && (lines.includes(agentLine) || lines.includes(seatLine));
+  });
+  const conflict = claims.find((comment) => normalizeNewlines(comment.body as string).trimEnd() !== normalizedBody.trimEnd());
   if (conflict !== undefined) {
     throw new ReviewPublishError('review_publish_conflict',
       'the PR already has an acceptance claim for subject ' + receipt.subject_sha + ' round ' + receipt.round + ' with other fields; nothing was posted: '
       + String(conflict.html_url), 2);
   }
   return claims.length === 0 ? null : postedUrl(claims[0]!, slug, prNumber, false);
+}
+
+export interface ExistingAcceptanceRecord {
+  readonly recordUrl: string;
+  readonly claimUrl: string;
+  readonly reviewerIdentity: string | null;
+}
+
+/**
+ * The first write-access acceptance record already on the PR for this seat,
+ * round, subject SHA and verdict, or null. A record for the same seat, round
+ * and subject SHA with a different verdict fails closed as a conflict.
+ */
+export function findExistingRecord(
+  comments: readonly Record<string, unknown>[],
+  slug: string,
+  prNumber: number,
+  receipt: ReviewPublishReceipt,
+  seat: ReviewRecordSeat,
+  matchingClaimUrl: string | null,
+): ExistingAcceptanceRecord | null {
+  const claimSeats = new Map<string, ReviewRecordSeat>();
+  for (const comment of comments) {
+    if (!hasWriteAccess(comment) || typeof comment.body !== 'string' || typeof comment.html_url !== 'string') continue;
+    const normalized = normalizeNewlines(comment.body);
+    if (!normalized.startsWith('repo-harness acceptance claim\n')) continue;
+    const id = commentId(comment.html_url);
+    const claimSeat = commentField(normalized, 'Seat');
+    if (id !== null && (claimSeat === 'gatekeeper' || claimSeat === 'reviewer')) claimSeats.set(id, claimSeat);
+  }
+  const matchingClaimId = matchingClaimUrl === null ? null : commentId(matchingClaimUrl);
+  let matched: ExistingAcceptanceRecord | null = null;
+  for (const comment of comments) {
+    if (!hasWriteAccess(comment) || typeof comment.body !== 'string' || typeof comment.html_url !== 'string') continue;
+    const normalized = normalizeNewlines(comment.body);
+    if (normalized.split('\n', 1)[0]!.trim() !== 'repo-harness acceptance record') continue;
+    const boardComment: BoardCommentV1 = {
+      url: comment.html_url,
+      created_at: typeof comment.created_at === 'string' ? comment.created_at : '',
+      author_association: comment.author_association as string,
+      body: normalized,
+    };
+    const rows = parseAcceptanceRecord(boardComment);
+    if (rows === null) continue;
+    for (const row of rows) {
+      if (row.round !== receipt.round || row.subject_sha !== receipt.subject_sha) continue;
+      const rowSeat = row.seat
+        ?? (row.claim === null ? null : claimSeats.get(row.claim) ?? (matchingClaimId !== null && row.claim === matchingClaimId ? seat : null));
+      if (rowSeat !== seat) continue;
+      if (row.verdict !== receipt.verdict) {
+        throw new ReviewPublishError('review_publish_conflict',
+          'the PR already has an acceptance record for ' + seat + ' subject ' + receipt.subject_sha + ' round ' + receipt.round
+          + ' with verdict ' + row.verdict + '; nothing was posted: ' + comment.html_url, 2);
+      }
+      if (row.claim === null) continue;
+      const rawClaimUrl = commentField(normalized, 'Claim');
+      if (rawClaimUrl === null) continue;
+      let claimUrl: string;
+      let recordUrl: string;
+      try {
+        claimUrl = postedUrl({ html_url: rawClaimUrl }, slug, prNumber, false);
+        recordUrl = postedUrl(comment, slug, prNumber, false);
+      } catch {
+        continue;
+      }
+      if (matched === null) {
+        matched = {
+          recordUrl,
+          claimUrl,
+          reviewerIdentity: row.harness === null ? null : row.harness + ' (' + (row.model ?? 'unobserved') + ')',
+        };
+      }
+    }
+  }
+  return matched;
+}
+
+/**
+ * Reconcile existing write-access PR reviews for this receipt before any review
+ * POST (or when returning URLs for an existing acceptance record). Before a
+ * review POST, any matching review with a wrong commit, wrong state, or
+ * different rendered body fails closed instead of posting a second review.
+ */
+export function findExistingReview(
+  reviews: readonly Record<string, unknown>[],
+  slug: string,
+  prNumber: number,
+  receipt: ReviewPublishReceipt,
+  expectedBody: string,
+  options: {
+    readonly forExistingRecord: boolean;
+    readonly recordReviewerIdentity?: string | null;
+    readonly posted?: readonly string[];
+  },
+): string | null {
+  const normalizedExpected = normalizeNewlines(expectedBody).trimEnd();
+  const roundLine = 'Round: ' + receipt.round;
+  const subjectLine = 'Subject: ' + receipt.subject_sha;
+  const verdictLine = 'Verdict: ' + receipt.verdict;
+  const expectedReviewers = new Set<string>(['Reviewer: ' + reviewerIdentity(receipt)]);
+  if (options.forExistingRecord && options.recordReviewerIdentity) {
+    expectedReviewers.add('Reviewer: ' + options.recordReviewerIdentity);
+  }
+  const matched = reviews.filter((review) => {
+    if (!hasWriteAccess(review) || typeof review.body !== 'string') return false;
+    const normalized = normalizeNewlines(review.body);
+    if (!normalized.startsWith('repo-harness acceptance review\n')) return false;
+    const lines = normalized.split('\n');
+    return lines.includes(roundLine)
+      && lines.includes(subjectLine)
+      && lines.some((line) => expectedReviewers.has(line));
+  });
+  const sameCommit = (review: Record<string, unknown>): boolean =>
+    typeof review.commit_id === 'string' && review.commit_id.toLowerCase() === receipt.subject_sha;
+  if (options.forExistingRecord) {
+    const valid = matched.find((review) =>
+      sameCommit(review)
+      && review.state === 'COMMENTED'
+      && normalizeNewlines(review.body as string).split('\n').includes(verdictLine));
+    return valid === undefined ? null : postedUrl(valid, slug, prNumber, true);
+  }
+  if (matched.length === 0) return null;
+  const bad = matched.find((review) =>
+    !sameCommit(review)
+    || review.state !== 'COMMENTED'
+    || normalizeNewlines(review.body as string).trimEnd() !== normalizedExpected);
+  if (bad !== undefined) {
+    const posted = [...(options.posted ?? [])];
+    if (typeof bad.html_url === 'string' && !posted.includes(bad.html_url)) posted.push(bad.html_url);
+    throw new ReviewPublishError('review_publish_conflict',
+      'the PR already has an acceptance review for subject ' + receipt.subject_sha + ' round ' + receipt.round
+      + ' with unexpected fields, commit or state; inspection is required: ' + String(bad.html_url), 2, posted);
+  }
+  return postedUrl(matched[0]!, slug, prNumber, true);
 }
 
 function postedUrl(value: Record<string, unknown>, slug: string, prNumber: number, review: boolean): string {
@@ -218,8 +395,13 @@ export function postComment(run: ReviewPublishGhRunner, slug: string, prNumber: 
   }
 }
 
-export function postReview(run: ReviewPublishGhRunner, slug: string, prNumber: number, headSha: string, receipt: ReviewPublishReceipt, diffLines: ReviewDiffLines): { readonly url: string; readonly threads: number } {
-  const rendered = reviewPayloadFromReceipt(receipt, diffLines);
+export function postReview(
+  run: ReviewPublishGhRunner,
+  slug: string,
+  prNumber: number,
+  headSha: string,
+  rendered: ReturnType<typeof reviewPayloadFromReceipt>,
+): { readonly url: string; readonly threads: number } {
   const payload = {
     commit_id: headSha,
     event: 'COMMENT',

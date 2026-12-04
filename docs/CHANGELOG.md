@@ -2,6 +2,38 @@
 
 All notable changes to this skill are documented here.
 
+## [0.38.5] - 2026-12-04
+
+### Added
+
+- `seats.gatekeeper.runtime` accepts native `agy`, for example `gemini-4-neon-xhigh`, with the read-only tools and launch checks of `gatekeeper-fallback`. `rh board review` binds the agy review session for the effective gatekeeper, primary or fallback (#3782).
+- Settings offers native Codex `gpt-6.2-astra` at adjustable `medium` effort for `worker` and `worker-deep` (#3793).
+- Both seat presets and the advisor Antigravity starter use `gemini-4-neon-xhigh` (#3800).
+- `rh install --target claude --profile cloud` installs repo-harness in a hosted agent container such as Claude Code on the web. It records the plugins `architecture,product`, never downloads herdr-core or writes the Herdr skill, and `rh update` keeps the profile. `rh doctor` adds the `install-profile` check, which lists the remote-only commands, and reports the magpie, notify relay, attention watcher and advisor timer checks as `na`. On the cloud profile, `seats`, `autopilot`, `quota`, `herdr`, `events`, `review round|status|close|cancel` and `board dispatch|review|seats|attention|advisor|advisor-timer|closeout|reap` fail closed with `remote_only` before any action (#3875).
+- Add the `repo-harness-cloud-bridge` skill for Claude cloud sessions running the `cloud` install profile. The catalog selects it on `profile: "cloud"` for Claude only, skips it on `local` hosts, and retires it when switching back to `local`; `rh doctor` and the Linux cloud tarball smoke check verify its installation (#3878).
+
+### Changed
+
+- Board attention rule `R9` directs sequential direct merge in plan merge order via `rh board merge` / `rh publication merge` without a `batch/*` integration branch, because combining N already-tested PRs onto a `batch/*` PR costs N+1 CI runs instead of N (#3824).
+- Review Medium and High draft PRs on fast CI checks before promoting once to full `Required / CI`, and report per-PR full vs draft fast CI runs and post-review failure rate in `rh board retro`.
+- Publish the rolling architecture projection PR once a day by default in `rh arch projection publish follow` (bypassing the window if the freshness gate would fail) and invoke `rh arch projection publish once` during `scripts/release-owner-steps.sh plan` (#3826).
+- With auto-pilot on, `rh board review` and `rh board merge` review a Medium PR with one cross-family seat and keep the round-1 `PASS` carry across a confined fix or conflict delta check. Before, auto-pilot reviewed a Medium PR with both seats, as for High (#3827).
+- Split `repo-harness-issue-flow` into a GitHub-only coordinator reference (`references/coordinator-gh.md`) and a local Herdr-seat orchestrator layer (`references/orchestrator.md`), keeping one source of truth for life-cycle rules, marking each Herdr-seat step with its local-host hand-off, and documenting the cloud GraphQL HTTP 403 controlled-merge prerequisite until #3880 lands. (#3879)
+
+### Fixed
+
+- `rh board parents`, `rh board read` and the board's direct pull request metadata, file, comment and check reads use the GitHub REST API, with no GraphQL fallback. `rh publication merge` sends one head-pinned REST squash merge and verifies it by readback. The publication preflight, review publish, review-thread resolution and other board commands still use GraphQL, so a Claude cloud session cannot yet merge end to end (#3880).
+- Review packets include the head branch's claimed writer models and their family. `rh review collect --seat` selects the requested terminal's session when reviews run again on the same head.
+
+### Upgrade
+
+- Install state stays at protocol 5 and gains the key `profile`. Each install writes it. A state without the key reads as `local`. Releases from 0.35.2 to 0.38.4 ignore the key, so parent and candidate handoffs and `rh update --version <older>` keep working; an older release that rewrites the state drops the key, and the next install of this release on a cloud host needs `--profile cloud` again (#3875).
+- Run `rh update` once on each host after installing `0.38.5`. On a Claude Code on the web container, install with `rh install --target claude --profile cloud`.
+
+### Rollback
+
+- Before publication, close the prep PR or run `git revert <squash-commit>` after merge. After publication, keep the tag and release a corrective patch.
+
 ## [0.38.4] - 2026-12-02
 
 ### Changed

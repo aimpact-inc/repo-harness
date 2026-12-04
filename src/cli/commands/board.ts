@@ -230,12 +230,33 @@ function reviewText(result: ReviewResultV1): string {
   return `${lines.join('\n')}\n`;
 }
 
-function mergeText(result: BoardMergeResultV1, requested: number | null, dryRun: boolean): string {
+function mergeText(result: BoardMergeResultV1, requested: number | null, dryRun: boolean, all = false): string {
   const lines = result.decisions.map(decision => (decision.eligible ? `PR #${decision.pr} eligible` : `PR #${decision.pr} not eligible (${decision.reason}): ${decision.detail}`));
   if (requested !== null && !result.decisions.some(decision => decision.pr === requested)) lines.push(`PR #${requested} is not an open pull request of the board`);
-  if (result.target === null) lines.push('no eligible pull request selected; nothing merged');
-  else if (dryRun) lines.push(`PR #${result.target} would merge`);
-  else lines.push(JSON.stringify(result.merge));
+  if (!all) {
+    if (result.target === null) lines.push('no eligible pull request selected; nothing merged');
+    else if (dryRun) lines.push(`PR #${result.target} would merge`);
+    else lines.push(JSON.stringify(result.merge));
+    return `${lines.join('\n')}\n`;
+  }
+  const merged = result.merged ?? [];
+  const refused = result.refused ?? null;
+  const remaining = result.remaining ?? [];
+  if (result.target === null) {
+    lines.push('no eligible pull request selected; nothing merged');
+  } else if (dryRun) {
+    for (const pr of remaining) lines.push(`PR #${pr} would merge`);
+  } else {
+    for (const entry of merged) lines.push(JSON.stringify(entry.merge));
+    if (refused !== null) {
+      lines.push(`PR #${refused.pr} ${refused.exit_code === 5 ? 'outcome unknown' : 'refused'}: ${JSON.stringify(refused.merge)}`);
+    }
+    const mergedList = merged.length === 0 ? 'none' : merged.map(entry => `#${entry.pr}`).join(', ');
+    const remainingList = remaining.length === 0 ? 'none' : remaining.map(pr => `#${pr}`).join(', ');
+    lines.push(refused === null
+      ? `merged: ${mergedList}; remaining: ${remainingList}`
+      : `merged: ${mergedList}; stopped at PR #${refused.pr}; remaining: ${remainingList}`);
+  }
   return `${lines.join('\n')}\n`;
 }
 
@@ -653,7 +674,7 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
         const result = await runDispatch({
           repo_root: process.cwd(), parent, space: options.space, host, dry_run: options.dryRun === true,
           bundle: options.issues === undefined ? null : bundleIssues(options.issues), earlyStart: options.earlyStart,
-          launch: (seat, labels, cwd) => seatLaunch(seat, labels, process.env, cwd),
+          launch: (seat, labels, cwd, preflight) => seatLaunch(seat, labels, process.env, cwd, undefined, preflight),
         });
         process.stdout.write(dispatchText(result.plan, result.started.map(entry => entry.issue)));
         if (options.dryRun !== true) recordLifecycleEvents(() => readRepositoryId({ repo_root: process.cwd() }), dispatchEvents(result), process.env);
@@ -692,17 +713,20 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
       }
     });
   board.command('merge')
-    .description('Merge one eligible pull request of the parent with publication merge (takes --parent): PASS record for the head, Required / CI, readiness, plan order and no hold. Start it from the orchestrator seat; exit codes follow publication merge, 4 when none is eligible')
+    .description('Merge one eligible pull request of the parent (or every eligible pull request in plan merge order with --all) with publication merge (takes --parent): PASS record for the head, Required / CI, readiness, plan order and no hold. Start it from the orchestrator seat; exit codes follow publication merge, 4 when none is eligible')
     .option('--pr <number>', 'The pull request to merge; default: the first eligible one in plan merge order')
+    .option('--all', 'Merge every eligible pull request in plan merge order after one board read; stop at the first executor refusal')
     .option('--dry-run', 'Print the decision for each pull request and merge nothing')
-    .action(async (options: { pr?: string; dryRun?: boolean }, command: Command) => {
+    .action(async (options: { pr?: string; all?: boolean; dryRun?: boolean }, command: Command) => {
       try {
         assertBoardWriteSeat(process.env, 'board merge');
         if (options.pr !== undefined && !/^[1-9][0-9]*$/u.test(options.pr)) throw new BoardCollectError('--pr must be a pull request number');
+        const all = options.all === true;
+        if (all && options.pr !== undefined) throw new BoardCollectError('--all cannot be combined with --pr');
         const pr = options.pr === undefined ? null : Number(options.pr);
         const parent = parentNumber(command.optsWithGlobals<BoardOptions>());
-        const result = runBoardMerge({ repo_root: process.cwd(), parent, host, pr, dry_run: options.dryRun === true });
-        process.stdout.write(mergeText(result, pr, options.dryRun === true));
+        const result = runBoardMerge({ repo_root: process.cwd(), parent, host, pr, all, dry_run: options.dryRun === true });
+        process.stdout.write(mergeText(result, pr, options.dryRun === true, all));
         if (result.exit_code === 5 && notify !== undefined && result.target !== null) {
           const message = result.merge !== null && 'message' in result.merge ? result.merge.message : 'merge outcome unknown';
           try {
