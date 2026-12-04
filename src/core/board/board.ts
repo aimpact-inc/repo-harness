@@ -102,18 +102,20 @@ export interface BoardPullRequestV1 {
   readonly merge_readiness: PullRequestReadinessV2 | null;
   /** The read time of `merge_readiness`: a stored answer keeps the time of its read. Null when `merge_readiness` is null. */
   readonly merge_readiness_observed_at: string | null;
-  /** `high` when a changed path is on the High list or the change hazard list, or the file list is incomplete; otherwise the highest review tier of the linked issues (the parent excluded), null when the pull request links none, or one is outside the board or has no tier label; `medium` for Low labels on a fix of more than 50 changed lines or of unknown size. */
+  /** `effectiveTier`: `high` for an I1/I2, change hazard or I3 path, or incomplete evidence, or a `tier:high` link; null when the pull request links none, or one is outside the board or has no tier label; `low` when the diff meets the Low rule (docs only, tests only, the projection PR, or at most 150 changed lines outside `tests/`); otherwise `medium`. */
   readonly tier: BoardTier | null;
+  /** `dualReview`: the head takes two reviews, one different-family (an I1/I2 or I3 path, a `touches:credentials` link, or incomplete evidence). Every other head takes one different-family review. */
+  readonly dual_review: boolean;
   /**
-   * An unknown tier counts as High here (fail closed). `pending`: an open High pull request whose head does not meet the High acceptance rule and has no acceptance row
-   * from the reviewer seat (`acceptanceRowSeat(row) === 'reviewer'`). `recorded`: such a row exists. `not_required` for any other pull request, and for a High head that meets the rule without such a row.
+   * `pending`: an open dual-review pull request whose head does not meet the dual acceptance rule and has no acceptance row
+   * from the reviewer seat (`acceptanceRowSeat(row) === 'reviewer'`). `recorded`: such a row exists. `not_required` for any other pull request, and for a dual head that meets the rule without such a row.
    */
   readonly second_review: BoardSecondReviewV1;
   /** `gatekeeperReview`: the verdict of the rows of the head that belong to the gatekeeper, which opens the relay of the second review. */
   readonly gatekeeper_review: BoardGatekeeperReviewV1;
-  /** Present on open fix-head carry candidates (Medium, High, or auto-pilot dual); true only when every hop delta stays within that hop's P0/P1 finding files + tests (and avoids I1/I2 paths under dual). */
+  /** Present on open fix-head carry candidates (Medium or dual rule); true only when every hop delta is observed and touches no I1/I2 or I3 path. */
   readonly carried_fix_confined?: boolean;
-  /** Present on open Round-3 fix-check candidates (`round3FixCheckContext !== null`); true only when the Round-2->Round-3 delta is observed and confined (and non-I1/I2 under dual). */
+  /** Present on open Round-3 fix-check candidates (`round3FixCheckContext !== null`); true only when the Round-2->Round-3 delta is observed and touches no I1/I2 or I3 path. */
   readonly round3_fix_confined?: boolean;
   /** The `Model:` values published by the newest branch-matched writer claims. */
   readonly writer_models: readonly string[];

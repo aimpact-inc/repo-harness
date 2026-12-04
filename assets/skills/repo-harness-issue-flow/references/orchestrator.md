@@ -630,21 +630,21 @@ auto-pilot is enabled, §9.4 sets the merge bar and non-blocking parking rules.
   and merge execute batch-parent units once attached. Never call
   `rh publication merge` directly to skip the auto-pilot merge bar. When
   `publication.acceptance_merge` is `on`, `rh board merge` enforces:
-  - Medium PRs keep the ordinary Medium rule (`acceptor.md` §2.2): one
-    claimed `PASS` acceptance row recorded `Model relation: different-family`
-    (including confined carry on a fix head), with a delta check only on a
-    fix or conflict head and no `FAIL` row.
-  - High and unknown-tier PRs require two distinct claimed `PASS` acceptance
+  - A PR off I1/I2 paths (Medium, High or unknown tier) keeps the one-review
+    rule (`acceptor.md` §2.2): one claimed `PASS` acceptance row recorded
+    `Model relation: different-family`, with a delta check only on a fix or
+    conflict head and no `FAIL` row.
+  - A dual head (an I1/I2 or I3 path, a `touches:credentials` link, or
+    incomplete evidence) requires two distinct claimed `PASS` acceptance
     rows, including at least one `Model relation: different-family` row.
-    Auto-pilot allows confined carry on R1->R2 and R2->R3 only when every
-    hop's `fix_delta_files` is observed, strictly inside the failing
-    reviewer's P0/P1 finding files plus `tests/`, and touches no I1/I2 path;
-    any delta touching an I1/I2 path requires both seats on the current head.
+  - An earlier-round `PASS` row carries on R1->R2 and R2->R3 only when every
+    hop's `fix_delta_files` is observed and touches no I1/I2 or I3 path; any
+    delta touching such a path requires both seats on the current head.
   - Low PRs keep the verified accept-seat skip when `low_tier_skip` is on
     (default): `Required / CI` passed on the head and the PR body records
     executed verification commands with passing outcomes, with no
-    acceptance record needed (when `low_tier_skip` is off, dual sign-off
-    applies).
+    acceptance record needed (when `low_tier_skip` is off, the one-review
+    rule applies).
   - Every PR also requires `Required / CI` `SUCCESS` on the head, a
     `Rollback:` instruction in the PR body, zero unresolved human review
     threads, and answered review-bot comments.
