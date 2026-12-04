@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "source_commit": "58250572f5c7ff279d25a79497f1d09b728d0f11",
+  "source_commit": "18656937ccae3b93ef96dfe0b62f664ee15006d1",
   "files": {
     "archctx-browser-values.ts": "14463bf0dcf52c264a2c5751a4ebb56165450c6e32916a9ced2b32fc89ca7438",
     "assets/herdr/github-events/bot-event.d.mts": "add8583d7d664fe3225fe956cbbc3dd292a2421ef3ebc805fa221f26aa7f02d2",
@@ -9,7 +9,7 @@
     "assets/review-high-list.v1.json": "72807022b1c0679e9c5ba4636deaa8f47535a8b34cd224a65d374306769ea708",
     "assets/skill-commands/manifest.json": "4c82beabdf6fa9763af4d84248675ccdfd027b36ca685a111c409f7aed722410",
     "assets/tool-catalog.v1.json": "3ac32c1022aea147c80dbe894209313dab1d83fdd6163be0fd6d252aa192dd49",
-    "package.json": "6ef91c48f603a63712803433e84cca472cb597c44f9aa93f08675a91102344ba",
+    "package.json": "36a42344867c3fa44781a5307d0a71a4875e511cdccc28a4a73e5ba89cccc6b4",
     "src/core/architecture/archctx-command-policy.ts": "e362cc37c6b231364b854ce4b15b4389842e8c0451d6ddfebfe6cd1177d0bb94",
     "src/core/architecture/contracts.ts": "a87fcbc79c335864e5fd76592190c8d1234ffb7d19df85650c65c4ac5d602115",
     "src/core/architecture/module-view.ts": "698ca51293aa264c0ff574827d2d9dfc0b709bbb36c43933a240476ec18d03e0",
@@ -134,7 +134,7 @@
     "src/core/setup/cli-seed.v1.json": "703ca1138dccba4e8e65e5c9067ba8426dd7d216d4de9cbf221120db98c43e02",
     "src/core/setup/decode.ts": "9be682c5854aabc164135f99d0e5abf9ed913889dfb991999642f7d7d58f7a8d",
     "src/core/setup/types.ts": "e81a976d285a688cd27fa2f33b1dd88a9ef3f2dc422cb37848596068ddbabb2f",
-    "src/core/skill-surface/plugin-manifest.ts": "2084cbe9f880d79144a1460c1736ad7c6ded3b1c8e2a179ae243a1f8e8dc3857",
+    "src/core/skill-surface/plugin-manifest.ts": "b04f4b55216426a82828cce160450cbba5ba6dcde86b42c78336d89ec9495347",
     "src/core/skill-surface/projection-state.ts": "025d66d6d34407d0aff71f850bbd25b23eccf370f698feb2d2520d4683475029",
     "src/core/state/artifact-parsers.ts": "40508acf03f2c38f5f02fb803381e9a7451496c506cfad1bae8011424e9ac41e",
     "src/core/state/coordination-identity.ts": "1e53121eda3c94ad0ffb735194a476c0f65b8e1a64d08c0ad680d183b5a9ad32",
