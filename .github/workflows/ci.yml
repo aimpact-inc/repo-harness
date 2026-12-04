@@ -9,8 +9,8 @@ permissions:
   contents: read
 
 jobs:
-  typecheck:
-    name: Typecheck
+  verify:
+    name: Verify
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -26,55 +26,17 @@ jobs:
           bun-version: 1.4.3
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
-
-  test:
-    name: Test
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Install NSH
-        run: |
-          curl -fsSL https://nsh.dev/install.sh | sh
-          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.3
-      - run: bun install --frozen-lockfile
       - run: bun run test
-
-  build:
-    name: Build
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Install NSH
-        run: |
-          curl -fsSL https://nsh.dev/install.sh | sh
-          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.3
-      - run: bun install --frozen-lockfile
       - run: bun run build
 
   required:
     name: Required / CI
     if: always()
-    needs: [typecheck, test, build]
+    needs: [verify]
     runs-on: ubuntu-latest
     steps:
       - name: Require all checks to pass
         env:
-          TYPECHECK_RESULT: ${{ needs.typecheck.result }}
-          TEST_RESULT: ${{ needs.test.result }}
-          BUILD_RESULT: ${{ needs.build.result }}
+          VERIFY_RESULT: ${{ needs.verify.result }}
         run: |
-          [ "$TYPECHECK_RESULT" = success ] \
-            && [ "$TEST_RESULT" = success ] \
-            && [ "$BUILD_RESULT" = success ]
+          [ "$VERIFY_RESULT" = success ]

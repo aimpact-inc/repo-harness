@@ -24,7 +24,12 @@ export type OperatorWriteAnswer<T> =
 
 export function writeFailureFromResult<T>(res: ApiWriteResult<T>): OperatorWriteFailure {
   if (res.ok) return { state: "unreadable" };
-  if (res.status === 0 || res.code === "network_error" || res.code === "native_write_failed") {
+  if (
+    res.status === 0 ||
+    res.code === "network_error" ||
+    res.code === "native_write_failed" ||
+    res.code === "write_request_failed"
+  ) {
     return { state: "unreachable" };
   }
   if (res.code === "reload_required") {

@@ -270,6 +270,7 @@ export interface CleanupPlanReviewProps {
   readonly ports: CleanupPlanPorts;
   readonly ids: readonly string[];
   readonly onBack: () => void;
+  readonly pollIntervalMs?: number;
 }
 
 export function CleanupPlanReview(props: CleanupPlanReviewProps) {
@@ -284,7 +285,13 @@ export function CleanupPlanReview(props: CleanupPlanReviewProps) {
   const result = signal<CleanupExecutionResult | null>(null);
   const investigation = signal<CleanupInvestigationStatus | null>(null);
   const investigationFailure = signal<OperatorWriteFailure | null>(null);
+  const pollGen = signal(0);
   const buildSeconds = signal(0);
+  let disposed = false;
+
+  effect(() => () => {
+    disposed = true;
+  });
 
   const accept = (answer: CleanupPlanAnswer) => {
     pending.set(null);
@@ -331,29 +338,40 @@ export function CleanupPlanReview(props: CleanupPlanReviewProps) {
       | { readonly state: "investigation"; readonly status: CleanupInvestigationStatus }
       | OperatorWriteFailure,
   ) => {
+    if (disposed) return;
     if (answer.state !== "investigation") {
       investigationFailure.set(answer);
       return;
     }
     investigationFailure.set(null);
     investigation.set(answer.status);
+    if (answer.status.state === "running") {
+      pollGen.update((n) => n + 1);
+    }
     if (answer.status.plan !== null) {
       accept({ state: "ready", plan: answer.status.plan });
     }
   };
 
   const pollInvestigation = () => {
+    if (disposed) return;
     const sid = plan()?.session_id ?? null;
     if (!sid) return;
     void props.ports
       .investigation(sid)
       .catch((): OperatorWriteFailure => ({ state: "unreachable" }))
-      .then(followInvestigation);
+      .then((answer) => {
+        if (!disposed) followInvestigation(answer);
+      });
   };
 
   effect(() => {
     if (!investigating()) return;
-    const timer = setTimeout(pollInvestigation, CLEANUP_INVESTIGATION_POLL_MS);
+    const _gen = pollGen();
+    const timer = setTimeout(
+      pollInvestigation,
+      props.pollIntervalMs ?? CLEANUP_INVESTIGATION_POLL_MS,
+    );
     return () => clearTimeout(timer);
   });
 
