@@ -5692,8 +5692,8 @@ describe('board required check: the contexts come from the base protection (#226
     const two = (base: string) => ({ status: 0, stdout: JSON.stringify({ required_status_checks: { contexts: base === 'main' ? ['Required / CI', 'Lint'] : ['Required / CI'] } }) });
     // A check run of `Lint` started at minute `at`, completed one minute later; a commit status of `Lint` created at minute `at`.
     const time = (minute: number) => `2026-11-02T21:${String(minute).padStart(2, '0')}:00Z`;
-    const run = (conclusion: string | null, at: number, workflow = 'CI', event = 'pull_request') => ({ name: 'Lint', status: conclusion === null ? 'IN_PROGRESS' : 'COMPLETED', conclusion,
-      startedAt: time(at), completedAt: conclusion === null ? null : time(at + 1), detailsUrl: null, checkSuite: { workflowRun: { event, workflow: { name: workflow } } } });
+    const run = (conclusion: string | null, at: number, workflow = 'CI', event = 'pull_request', runName?: string) => ({ name: 'Lint', status: conclusion === null ? 'IN_PROGRESS' : 'COMPLETED', conclusion,
+      startedAt: time(at), completedAt: conclusion === null ? null : time(at + 1), detailsUrl: null, checkSuite: { workflowRun: { event, runName, workflow: { name: workflow } } } });
     const status = (state: string, at: number) => ({ context: 'Lint', state, targetUrl: null, createdAt: time(at) });
     const lint = (reports: readonly Json[]) => (data: Json) => { data.repository.pr1491.commits.nodes[0].commit.statusCheckRollup.contexts.nodes.push(...reports); };
     const decision = (reports: readonly Json[]) => boardMergeDecisions(replay(mergeReplay({ pulls: lint(reports) }, { protection: two }))).find(entry => entry.pr === 1491)!;
@@ -5704,6 +5704,8 @@ describe('board required check: the contexts come from the base protection (#226
       [[run('SUCCESS', 20)], 'eligible'],
       // The same workflow and event: the newer run replaces the older one.
       [[run('FAILURE', 20), run('SUCCESS', 30)], 'eligible'],
+      // #3902: a draft run and a ready run of one workflow have different run names (`run-name`); the newer run still replaces the older one.
+      [[run('FAILURE', 20, 'CI', 'pull_request', 'CI (draft-fast)'), run('SUCCESS', 30, 'CI', 'pull_request', 'CI (full)')], 'eligible'],
       // One name from two workflows: both stay.
       [[run('SUCCESS', 30), run('FAILURE', 20, 'Nightly')], 'Lint is failure'],
       [[run('SUCCESS', 30), run('FAILURE', 20, 'CI', 'push')], 'Lint is failure'],

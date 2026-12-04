@@ -13,7 +13,7 @@ import {
   decodeRestIssue, decodeRestPrCandidates, decodeRestRepairCandidates, decodeRestRepository,
   type BoardCommentPageV1, type BoardCommentV1, type BoardParentReadV1, type BoardPullRequestFileV1, type BoardPullRequestReadV1, type BoardRollupContextV1,
 } from '../../core/board/source';
-import { decodeRestCheckRun, decodeRestHeadCommit, decodeRestPullRequest, decodeRestStatus, decodeRestWorkflowRun } from '../../core/board/source-pull-request';
+import { decodeRestCheckRun, decodeRestHeadCommit, decodeRestPullRequest, decodeRestStatus, decodeRestWorkflow, decodeRestWorkflowRun } from '../../core/board/source-pull-request';
 import { normalizeCapabilityPath } from '../../core/capabilities/registry';
 import type { PullRequestReadinessV2, PullRequestSelectionV2 } from '../../core/publication/merge-readiness';
 import { gitExecFile, gitSpawnSync, withoutRepositorySelectingGitEnv } from '../git/runner';
@@ -418,7 +418,17 @@ function readRestObjectList(input: GhInput, endpoint: string, key: string): unkn
   return rows;
 }
 
-function readRestRollup(input: GhInput, repository: string, headSha: string): readonly BoardRollupContextV1[] {
+/** The workflow names of the repository by workflow id, read once per board read on first use. */
+function workflowNameReader(input: GhInput, repository: string): () => ReadonlyMap<number, string> {
+  let names: ReadonlyMap<number, string> | undefined;
+  return () => names ??= new Map(readRestObjectList(input, `repos/${repository}/actions/workflows?per_page=100`, 'workflows')
+    .map(row => {
+      const workflow = decodeRestWorkflow(row);
+      return [workflow.id, workflow.name] as const;
+    }));
+}
+
+function readRestRollup(input: GhInput, repository: string, headSha: string, workflowNames: () => ReadonlyMap<number, string>): readonly BoardRollupContextV1[] {
   const commit = `repos/${repository}/commits/${headSha}`;
   const checks = readRestObjectList(input, `${commit}/check-runs?filter=all&per_page=100`, 'check_runs')
     .map(row => decodeRestCheckRun(row, headSha));
@@ -426,7 +436,9 @@ function readRestRollup(input: GhInput, repository: string, headSha: string): re
     ? new Map(readRestObjectList(input, `repos/${repository}/actions/runs?head_sha=${headSha}&per_page=100`, 'workflow_runs')
       .map(row => {
         const run = decodeRestWorkflowRun(row, headSha);
-        return [run.suite_id, { name: run.name, event: run.event }] as const;
+        const name = workflowNames().get(run.workflow_id);
+        if (name === undefined) throw new BoardSourceError(`Actions workflow ${run.workflow_id} of ${headSha} is not in the workflow list`);
+        return [run.suite_id, { name, event: run.event }] as const;
       }))
     : new Map();
   const statuses = readRestList(input, `${commit}/statuses`).map(decodeRestStatus);
@@ -451,6 +463,7 @@ export function readPullRequests(input: GhInput, owner: string, name: string, nu
   const repository = `${owner}/${name}`;
   const get = (path: string) => readGhJson(input, ['api', '--hostname', 'github.com', `repos/${repository}/${path}`]);
   const rollups = new Map<string, readonly BoardRollupContextV1[]>();
+  const workflowNames = workflowNameReader(input, repository);
   return numbers.map(number => {
     const target = () => decodeRestPullRequest(get(`pulls/${number}`), repository, number);
     const pr = target();
@@ -463,7 +476,7 @@ export function readPullRequests(input: GhInput, owner: string, name: string, nu
       }
     }
     const comments = readPullRequestComments(input, repository, number, pr.comment_count);
-    const rollup = rollups.get(pr.head_sha) ?? readRestRollup(input, repository, pr.head_sha);
+    const rollup = rollups.get(pr.head_sha) ?? readRestRollup(input, repository, pr.head_sha, workflowNames);
     rollups.set(pr.head_sha, rollup);
     const additions = details?.every(file => file.additions !== null)
       ? Object.fromEntries(details.map(file => [file.path, file.additions!])) : null;

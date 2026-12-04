@@ -71,12 +71,22 @@ export function decodeRestStatus(value: unknown): BoardRollupContextV1 {
   };
 }
 
+/**
+ * One Actions workflow run of the head. REST `name` is the run name (`run-name`, for example `CI (draft-fast)`), not the workflow
+ * name, so the run carries `workflow_id` and the caller names it from the workflow list (`decodeRestWorkflow`).
+ */
 export function decodeRestWorkflowRun(value: unknown, headSha: string) {
   const run = obj(value, 'Actions workflow run');
   if (run.head_sha !== headSha) fail('Actions workflow run does not match the selected head');
   return {
     suite_id: int(run.check_suite_id, 'Actions check suite id'),
-    name: str(run.name, 'Actions workflow name'),
+    workflow_id: int(run.workflow_id, 'Actions workflow id'),
     event: str(run.event, 'Actions workflow event'),
   };
+}
+
+/** One row of `actions/workflows`: the workflow id and the workflow `name:`. */
+export function decodeRestWorkflow(value: unknown) {
+  const workflow = obj(value, 'Actions workflow');
+  return { id: int(workflow.id, 'Actions workflow id'), name: str(workflow.name, 'Actions workflow name') };
 }

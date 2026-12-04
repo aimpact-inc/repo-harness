@@ -86,6 +86,13 @@ export function boardRestPullFixture(
   const issuePath = /\/issues\/(\d+)\/comments\?per_page=(\d+)&page=(\d+)$/u.exec(endpoint);
   const pullPath = /\/pulls\/(\d+)(?:\/files\?per_page=(\d+)&page=(\d+))?$/u.exec(endpoint);
   const repo = { id: 1186405141, full_name: repository };
+  // A stable workflow id per workflow name, as `actions/workflows` and `actions/runs` both report it. Inline: tests stringify this function.
+  const workflowId = (name: string) => 1000 + [...name].reduce((sum, char) => (sum * 31 + char.charCodeAt(0)) % 1_000_000, 7);
+  if (endpoint.endsWith('/actions/workflows?per_page=100')) {
+    const names = [...new Set(rows.flatMap(row => (row.commits.nodes[0].commit.statusCheckRollup?.contexts.nodes ?? [])
+      .flatMap((check: Fixture) => check.checkSuite?.workflowRun ? [check.checkSuite.workflowRun.workflow.name as string] : [])))];
+    return ok([{ total_count: names.length, workflows: names.map(name => ({ id: workflowId(name), name })) }]);
+  }
   if (pullPath !== null) {
     const pr = pulls[`pr${pullPath[1]}`];
     if (pr === undefined) return;
@@ -136,8 +143,10 @@ export function boardRestPullFixture(
     return ok([{ total_count: runs.length, check_runs: runs }]);
   }
   if (endpoint.includes('/actions/runs?')) {
+    // REST `name` is the run name (`run-name`), not the workflow name; the workflow name comes from `actions/workflows`.
     const runs = checks.flatMap((check, index) => check.checkSuite?.workflowRun ? [{
-      check_suite_id: index + 1, head_sha: head, name: check.checkSuite.workflowRun.workflow.name, event: check.checkSuite.workflowRun.event,
+      check_suite_id: index + 1, head_sha: head, workflow_id: workflowId(check.checkSuite.workflowRun.workflow.name),
+      name: check.checkSuite.workflowRun.runName ?? `${check.checkSuite.workflowRun.workflow.name} (run ${index + 1})`, event: check.checkSuite.workflowRun.event,
     }] : []);
     return ok([{ total_count: runs.length, workflow_runs: runs }]);
   }
