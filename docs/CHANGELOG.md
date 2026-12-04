@@ -22,6 +22,7 @@ All notable changes to this skill are documented here.
 
 ### Fixed
 
+- `rh board parents`, `rh board read` and the board's direct pull request metadata, file, comment and check reads use the GitHub REST API, with no GraphQL fallback. `rh publication merge` sends one head-pinned REST squash merge and verifies it by readback. The publication preflight, review publish, review-thread resolution and other board commands still use GraphQL, so a Claude cloud session cannot yet merge end to end (#3880).
 - Review packets include the head branch's claimed writer models and their family. `rh review collect --seat` selects the requested terminal's session when reviews run again on the same head.
 
 ### Upgrade

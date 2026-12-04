@@ -3,8 +3,8 @@
 ## Release scope
 
 - Release date: 2026-12-04. The release includes `repo-harness` and `repo-harness-operator-web`.
-- Parent release: `v0.38.4` at `aed8560ea11de8a9d499971541c66401c1ffda85`. Base source: `373d8b046b21888f1fd27bd858a5acb21604d156`. Git lists 40 commits in this range. The merge commits in the PR records match the Git history.
-- Changelog gap: 12 changelog fragments existed at the base. The prep PR adds one for #3827 (PR #3834), the reason for this release. The other commits in this range have no fragment, so `## [0.38.5]` does not list them.
+- Parent release: `v0.38.4` at `aed8560ea11de8a9d499971541c66401c1ffda85`. Base source: `543df62e7254ccab5c953ed5f490ff561d2bda5b`. Git lists 41 commits in this range. The merge commits in the PR records match the Git history.
+- Changelog gap: 10 changelog fragments existed at `373d8b046`. The prep PR adds one for #3827 (PR #3834), the reason for this release, and one entry for #3880 (PR #3883, first REST slice, merged after the first prep head). The other commits in this range have no fragment, so `## [0.38.5]` does not list them.
 
 | PR | Commit | Change |
 |---|---|---|
@@ -48,6 +48,7 @@
 | [#3877](https://github.com/aimpact-inc/repo-harness/pull/3877) | `0bffd8301` | chore(projection): refresh generated architecture outputs for main@fa448bdafada |
 | [#3881](https://github.com/aimpact-inc/repo-harness/pull/3881) | `a541156a8` | docs(issue-flow): split gh-only coordinator path from Herdr seats (#3879) |
 | [#3882](https://github.com/aimpact-inc/repo-harness/pull/3882) | `373d8b046` | Add repo-harness-cloud-bridge skill and cloud-profile skill selection (#3878) |
+| [#3883](https://github.com/aimpact-inc/repo-harness/pull/3883) | `543df62e7` | fix(board): read board parents, board read and publication merge over REST (#3880) |
 
 ## Upgrade
 
