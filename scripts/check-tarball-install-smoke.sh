@@ -72,32 +72,19 @@ console.log(entry.filename);
 JS_EOF
 )"
 TARBALL_PATH="$TMP_DIR/$TARBALL"
-CONSOLE_PACK_JSON="$TMP_DIR/console-pack.json"
-(cd "$ROOT/packages/operator-web" && npm pack --json --pack-destination "$TMP_DIR") >"$CONSOLE_PACK_JSON"
-CONSOLE_TARBALL="$(bun - "$CONSOLE_PACK_JSON" <<'JS_EOF'
-const [, , path] = process.argv;
-const [entry] = await Bun.file(path).json();
-console.log(entry.filename);
-JS_EOF
-)"
 APP_DIR="$TMP_DIR/app"
 TARGET_REPO="$TMP_DIR/target-repo"
 
-bun - "$PACK_JSON" "$CONSOLE_PACK_JSON" <<'JS_EOF'
-const [, , path, consolePath] = process.argv;
+bun - "$PACK_JSON" <<'JS_EOF'
+const [, , path] = process.argv;
 const pack = await Bun.file(path).json();
 const entry = Array.isArray(pack) ? pack[0] : pack;
 const files = new Set((entry.files ?? []).map((file) => file.path));
-const [consoleEntry] = await Bun.file(consolePath).json();
-const consoleFiles = consoleEntry.files.map(file => file.path);
-if (consoleEntry.version !== entry.version
-  || !['package.json', 'README.md', 'LICENSE', 'dist/index.html'].every(path => consoleFiles.includes(path))
-  || consoleFiles.some(path => !['package.json', 'README.md', 'LICENSE'].includes(path) && !path.startsWith('dist/'))
-  || [...files].some(path => path.startsWith('dist/operator-ui/') || path.startsWith('src/operator-web/'))) {
-  console.error('[tarball-smoke] ERROR: core and console package boundaries or versions differ');
+if ([...files].some(path => path.startsWith('dist/operator-ui/') || path.startsWith('src/operator-web/'))) {
+  console.error('[tarball-smoke] ERROR: package still contains retired operator-web files');
   process.exit(1);
 }
-console.log(`[tarball-smoke] core unpacked size: ${entry.unpackedSize} bytes; console: ${consoleEntry.unpackedSize} bytes`);
+console.log(`[tarball-smoke] core unpacked size: ${entry.unpackedSize} bytes`);
 const required = [
   "src/pi/extension.ts",
   "src/pi/hook-bridge.ts",
@@ -143,12 +130,7 @@ const retired = [
 const missing = required.filter((file) => !files.has(file));
 const leaked = retired.filter((file) => files.has(file));
 const aiHooks = [...files].filter((file) => file.startsWith(".ai/hooks/"));
-const operatorAssets = consoleFiles.filter((file) => file.startsWith("dist/assets/"));
-// The Kumo/Tailwind UI ships one hashed entry script and one hashed stylesheet; fonts are system stacks.
-const missingOperatorAssetKinds = [".js", ".css"].filter(
-  (extension) => !operatorAssets.some((file) => /^dist\/assets\/index-[A-Za-z0-9_-]+\.(?:js|css)$/u.test(file) && file.endsWith(extension)),
-);
-if (missing.length > 0 || leaked.length > 0 || aiHooks.length > 0 || missingOperatorAssetKinds.length > 0) {
+if (missing.length > 0 || leaked.length > 0 || aiHooks.length > 0) {
   if (missing.length > 0) {
     console.error(`[tarball-smoke] ERROR: package is missing hook assets: ${missing.join(", ")}`);
   }
@@ -157,9 +139,6 @@ if (missing.length > 0 || leaked.length > 0 || aiHooks.length > 0 || missingOper
   }
   if (aiHooks.length > 0) {
     console.error(`[tarball-smoke] ERROR: package should not depend on .ai/hooks assets: ${aiHooks.join(", ")}`);
-  }
-  if (missingOperatorAssetKinds.length > 0) {
-    console.error(`[tarball-smoke] ERROR: package is missing operator asset kinds: ${missingOperatorAssetKinds.join(", ")}`);
   }
   process.exit(1);
 }
@@ -170,7 +149,7 @@ git -C "$TARGET_REPO" init -q -b main
 
 cd "$APP_DIR"
 bun init -y >/dev/null
-bun add "$TARBALL_PATH" "$TMP_DIR/$CONSOLE_TARBALL" >/dev/null
+bun add "$TARBALL_PATH" >/dev/null
 
 CLI="$APP_DIR/node_modules/.bin/rh"
 HOOK="$APP_DIR/node_modules/.bin/repo-harness-hook"
@@ -182,6 +161,7 @@ OPERATOR_REGISTRY="$OPERATOR_HOME/.repo-harness"
 OPERATOR_STDOUT="$TMP_DIR/operator-stdout.log"
 OPERATOR_STDERR="$TMP_DIR/operator-stderr.log"
 OPERATOR_URL=""
+OPERATOR_HANDSHAKE=""
 
 start_operator_smoke() {
   mkdir -p "$OPERATOR_HOME"
@@ -193,7 +173,24 @@ start_operator_smoke() {
   OPERATOR_PID=$!
 
   for _ in $(seq 1 100); do
-    OPERATOR_URL="$(awk '/^http:\/\/127\.0\.0\.1:[0-9]+$/ { print; exit }' "$OPERATOR_STDOUT" 2>/dev/null || true)"
+    OPERATOR_HANDSHAKE="$(head -n 1 "$OPERATOR_STDOUT" 2>/dev/null || true)"
+    if [[ -n "$OPERATOR_HANDSHAKE" ]]; then
+      OPERATOR_URL="$(bun - "$OPERATOR_HANDSHAKE" 2>/dev/null <<'JS_EOF' || true
+const [, , raw] = process.argv;
+const parsed = JSON.parse(raw);
+if (
+  parsed?.protocol !== 4
+  || typeof parsed?.url !== 'string'
+  || !/^http:\/\/127\.0\.0\.1:[0-9]+$/.test(parsed.url)
+  || typeof parsed?.write_token !== 'string'
+  || parsed.write_token.length === 0
+) {
+  process.exit(1);
+}
+console.log(parsed.url);
+JS_EOF
+)"
+    fi
     if [[ -n "$OPERATOR_URL" ]] && bun - "$OPERATOR_URL/healthz" >/dev/null 2>&1 <<'JS_EOF'
 const [, , url] = process.argv;
 try {
@@ -228,7 +225,6 @@ const fail = (message) => {
   console.error(`[tarball-smoke] ERROR: ${message}`);
   process.exit(1);
 };
-const origin = new URL(baseUrl).origin;
 const health = await fetch(`${baseUrl}/healthz`);
 if (!health.ok) fail(`/healthz returned ${health.status}`);
 const healthBody = await health.json();
@@ -238,25 +234,9 @@ if (healthBody?.ok !== true || healthBody?.service !== OPERATOR_SERVICE_NAME || 
   fail('/healthz did not return the operator health contract');
 }
 const page = await fetch(`${baseUrl}/`);
-if (!page.ok || !page.headers.get('content-type')?.includes('text/html')) fail('operator HTML entrypoint is unavailable');
-const html = await page.text();
-const assetText = {};
-for (const kind of ['js', 'css']) {
-  const assetRef = html.match(new RegExp(`(?:src|href)=["']([^"']*assets/index-[A-Za-z0-9_-]+\\.${kind})["']`, 'u'))?.[1];
-  if (!assetRef) fail(`operator HTML did not reference a hashed ${kind} bundle`);
-  const assetUrl = new URL(assetRef, `${baseUrl}/`);
-  if (assetUrl.origin !== origin) fail('operator HTML referenced a cross-origin static asset');
-  const asset = await fetch(assetUrl);
-  const body = asset.ok ? await asset.text() : '';
-  if (body.length === 0) fail(`operator ${kind} bundle is unavailable`);
-  assetText[kind] = body;
-}
-// Kumo's colour tokens and its dark-mode selector must survive the packaged build.
-for (const token of ['--color-kumo-base', '--color-kumo-line', '[data-mode=dark]']) {
-  if (!assetText.css.includes(token)) fail(`operator stylesheet is missing Kumo token ${token}`);
-}
-// `?fixture=` exists only under the Vite dev server; its data must not ship.
-if (assetText.js.includes('unknown operator fixture')) fail('operator bundle contains development fixtures');
+if (page.status !== 404) fail(`expected retired root HTML route / to return 404 JSON, got ${page.status}`);
+const pageBody = await page.json();
+if (pageBody?.error?.code !== 'not_found') fail(`expected / refusal code not_found, got ${JSON.stringify(pageBody)}`);
 // Register one repository with the installed package, so the path check below reads a real row.
 const { mkdirSync } = await import('node:fs');
 const smokeRepo = `${isolatedHome}/smoke-repo`;
@@ -757,13 +737,22 @@ const server = Bun.spawn([process.execPath, '--preload', probe, `${installedRoot
 const reader = server.stdout.getReader();
 const deadline = setTimeout(() => server.kill('SIGKILL'), 60_000);
 const line = (await reader.read()).value;
-const url = line === undefined ? '' : new TextDecoder().decode(line).trim();
+const raw = line === undefined ? '' : new TextDecoder().decode(line).trim();
+let url = '';
+try {
+  const parsed = JSON.parse(raw);
+  if (parsed?.protocol === 4 && typeof parsed?.write_token === 'string' && parsed.write_token.length > 0 && typeof parsed?.url === 'string') {
+    url = parsed.url;
+  }
+} catch {
+  url = '';
+}
 const health = /^http:\/\/127\.0\.0\.1:\d+$/.test(url) ? await fetch(`${url}/healthz`) : null;
 server.kill('SIGTERM');
 const stderr = await new Response(server.stderr).text();
 const exit = await server.exited;
 clearTimeout(deadline);
-if (health?.ok !== true) fail(`operator serve with all did not answer /healthz: ${url} ${stderr}`);
+if (health?.ok !== true) fail(`operator serve with all did not answer /healthz: ${raw} ${stderr}`);
 const selected = loadedIn(stderr);
 if (exit !== 0 || !(selected > 0)) fail(`operator serve with all returned ${exit} and loaded ${selected} Operator modules`);
 console.log(`[tarball-smoke] OK: operator serve loads ${selected} Operator modules with all and serves; with selection [] it refuses, and status, seats, quota and hook routes load 0; the hook bundle of ${bundleModules.length} modules holds 0.`);

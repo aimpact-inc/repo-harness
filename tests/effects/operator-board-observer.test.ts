@@ -13,8 +13,8 @@ import { startOperatorServer } from '../../src/effects/operator/server';
 import { RH_LABEL, type HcStreamItem, type HcTerminal } from '../../src/effects/terminal/herdr-core';
 import { decodeBoardSeats } from '../../src/core/board/parents';
 import { decodeBoard } from '../../src/core/board/board';
-import board from '../../src/operator-web/fixtures/board-1474.json';
-import boardParents from '../../src/operator-web/fixtures/board-parents.json';
+import board from '../fixtures/board/board-1474.json';
+import boardParents from '../fixtures/board/board-parents.json';
 
 type WorkerReply = { readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly code: string };
 /** Each fake worker records its requests; a reply of null never answers, as a blocked worker. */

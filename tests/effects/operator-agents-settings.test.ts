@@ -13,9 +13,8 @@ import {
   type AgentRuntimesCacheV1,
 } from '../../src/core/board/agents-settings';
 import { decodeSeatOverridesResponse } from '../../src/core/board/seat-overrides';
-import { DEFAULT_SEATS_CONFIG, MODEL_FAMILY_LABELS, NATIVE_SEATS_PRESET, ROUTING_CLASSES, SEAT_IDS, WORKER_SEAT_IDS, decodeSeatsConfig, decodeSeatsSettings, neonDeepSeatStarter, type SeatRoutingV1 } from '../../src/core/board/seats-settings';
-import { SEAT_POOL_STALE_MS, buildSeatPool, emptySeatPoolProbe } from '../../src/core/board/seat-pool';
-import { fetchSeatsSettings } from '../../src/operator-web/seats';
+import { decodeSeatsConfig, decodeSeatsSettings, DEFAULT_SEATS_CONFIG, MODEL_FAMILY_LABELS, NATIVE_SEATS_PRESET, ROUTING_CLASSES, SEAT_IDS, WORKER_SEAT_IDS, neonDeepSeatStarter, type SeatRoutingV1 } from '../../src/core/board/seats-settings';
+import { SEAT_POOL_STALE_MS, buildSeatPool, decodeSeatPool, emptySeatPoolProbe } from '../../src/core/board/seat-pool';
 import { readSeatsSettings, seatsSettingsWriteRoute, SEATS_CONFIGURATION_FAILURES } from '../../src/effects/operator/seats-settings-route';
 import { applySeatsSettings, probeAgySeat, readSeatsConfiguration, resolveAgyInstallation } from '../../src/effects/board/seats-configuration';
 import { agyProbeEnv, readAgyCatalogOffThread } from '../../src/effects/board/seats-catalog';
@@ -1381,22 +1380,19 @@ ${agyCatalogScript([{ id: 'gemini-4-hydrogen', efforts: ['high'] }])}`, { mode: 
     }) };
     const written = JSON.stringify(edited);
     writeFileSync(path, written);
-    const realFetch = globalThis.fetch;
-    const browserFetch = spyOn(globalThis, 'fetch').mockImplementation(Object.assign(
-      (...[url, init]: Parameters<typeof fetch>) => realFetch(url === '/api/v1/settings/seats' ? endpoint : url, init),
-      { preconnect: realFetch.preconnect },
-    ));
-    try {
-      const read = await fetchSeatsSettings(new AbortController().signal);
-      expect(read.state).toBe('ok');
-      if (read.state !== 'ok') throw new Error('Expected settings');
-      expect(read.settings.model_pool).toEqual({ status: 'stale', report: old });
-      expect(read.settings.model_pool?.report.seats.find(row => row.seat === 'worker')?.configured).toEqual({
-        field: 'seats.worker.model', table_entry: false, in_pool: false, reason: 'outside_recommendations',
-      });
-      expect(JSON.stringify(read.settings.model_pool)).not.toContain(freeModel);
-      expect(readFileSync(path, 'utf8')).toBe(written);
-    } finally { browserFetch.mockRestore(); }
+    const response = await fetch(endpoint);
+    expect(response.status).toBe(200);
+    const { model_pool, ...rest } = await response.json() as { model_pool?: { status: 'ready' | 'stale'; report: unknown }; [k: string]: unknown };
+    const base = decodeSeatsSettings(rest);
+    const settings = model_pool === undefined
+      ? base
+      : { ...base, model_pool: { status: model_pool.status, report: decodeSeatPool(model_pool.report) } };
+    expect(settings.model_pool).toEqual({ status: 'stale', report: old });
+    expect(settings.model_pool?.report.seats.find(row => row.seat === 'worker')?.configured).toEqual({
+      field: 'seats.worker.model', table_entry: false, in_pool: false, reason: 'outside_recommendations',
+    });
+    expect(JSON.stringify(settings.model_pool)).not.toContain(freeModel);
+    expect(readFileSync(path, 'utf8')).toBe(written);
   });
   test('a frontend route with a Pi Neon worker saves and reads back', async () => {
     const harness = await startHarness({ agents: ALL_PANE_AGENTS });

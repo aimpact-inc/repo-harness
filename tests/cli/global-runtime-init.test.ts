@@ -505,16 +505,6 @@ function singleFileManagedTreeHash(content: string): string {
 
 function writeExecutable(temporaryRoot: string, filePath: string, content: string): void {
   bunStubPath(temporaryRoot, filePath);
-  if (filePath.endsWith('/bun') && content.startsWith('#!/bin/bash\n')) {
-    const lines = content.split('\n');
-    const log = lines.findIndex((line) => line.includes('"$*"') && line.includes('>>'));
-    lines.splice(log < 0 ? 1 : log + 1, 0, `if [[ "\${1:-}" == add && "\${2:-}" == -g && "\${3:-}" == repo-harness-operator-web@* ]]; then
-  spec="$3"; version="\${spec#repo-harness-operator-web@}"
-  dest="\${BUN_INSTALL:-$HOME/.bun}/install/global/node_modules/repo-harness-operator-web"
-  mkdir -p "$dest"; printf '{"name":"repo-harness-operator-web","version":"%s"}' "$version" > "$dest/package.json"; exit 0
-fi`);
-    content = lines.join('\n');
-  }
   const interpreter = content.split('\n', 1)[0];
   if (interpreter === '#!/bin/sh' || interpreter === '#!/bin/bash') {
     writeShellExecutableFixture(temporaryRoot, filePath, content);
@@ -524,13 +514,11 @@ fi`);
   chmodSync(filePath, 0o755);
 }
 
-function setupConsoleFixture(home: string, source: string): void {
-  const consoleRoot = join(source, 'packages', 'operator-web');
-  mkdirSync(join(consoleRoot, 'dist'), { recursive: true });
+function setupCheckoutFixture(home: string, source: string): void {
   const manifest = readFileSync(join(source, 'package.json'), 'utf8');
-  const version = JSON.parse(manifest).version;
-  writeFileSync(join(consoleRoot, 'package.json'), JSON.stringify({ name: 'repo-harness-operator-web', version }));
-  writeFileSync(join(consoleRoot, 'dist', 'index.html'), '<html></html>');
+  if (!existsSync(join(source, 'tsconfig.json'))) {
+    writeFileSync(join(source, 'tsconfig.json'), '{}\n');
+  }
   const cli = join(home, '.bun', 'install', 'global', 'node_modules', 'repo-harness');
   if (!existsSync(join(cli, 'package.json'))) {
     mkdirSync(cli, { recursive: true });
@@ -1127,7 +1115,7 @@ describe('install command global runtime bootstrap', () => {
       writeReadyOfficialCodexPluginCli(tmp, fakeBin, home);
       const source = join(tmp, 'source');
       copyPackageRuntimeFixture(ROOT, source);
-      setupConsoleFixture(home, source);
+      setupCheckoutFixture(home, source);
 
       const result = runGlobalRuntimeSetup({
         sourceRoot: source,
@@ -1181,7 +1169,7 @@ describe('install command global runtime bootstrap', () => {
       mkdirSync(fakeBin, { recursive: true });
       writeFakeHc(fakeBin);
       setupFakeSource(source);
-      setupConsoleFixture(home, source);
+      setupCheckoutFixture(home, source);
       const globalDist = join(home, '.bun', 'install', 'global', 'node_modules', 'repo-harness', 'dist');
       mkdirSync(globalDist, { recursive: true });
       copyFileSync(join(ROOT, 'dist', 'hook-entry.js'), join(globalDist, 'hook-entry.js'));
@@ -1289,7 +1277,7 @@ describe('install command global runtime bootstrap', () => {
       // A cloud session starts in a cloned repository.
       spawnSync('git', ['init', '-q'], { cwd: repo });
       setupFakeSource(source);
-      setupConsoleFixture(home, source);
+      setupCheckoutFixture(home, source);
       const globalDist = join(home, '.bun', 'install', 'global', 'node_modules', 'repo-harness', 'dist');
       mkdirSync(globalDist, { recursive: true });
       copyFileSync(join(ROOT, 'dist', 'hook-entry.js'), join(globalDist, 'hook-entry.js'));
@@ -2158,7 +2146,7 @@ exit 0
       writeFakeHc(fakeBin);
       setupFakeSource(source);
       const packDir = join(home, '.repo-harness', 'packages');
-      setupConsoleFixture(home, source);
+      setupCheckoutFixture(home, source);
       mkdirSync(packDir, { recursive: true });
       for (const name of ['repo-harness-9.9.8.tgz', 'repo-harness-0.10.0-local.tgz', 'other-1.0.0.tgz']) writeFileSync(join(packDir, name), '');
       writeReadyOfficialCodexPluginCli(tmp, fakeBin, home);
@@ -2246,7 +2234,7 @@ exit 0
       mkdirSync(fakeBin, { recursive: true });
       writeFakeHc(fakeBin);
       setupFakeSource(source);
-      setupConsoleFixture(home, source);
+      setupCheckoutFixture(home, source);
       writeFileSync(join(source, 'src', 'cli', 'hook-entry.ts'), 'export {};\n');
       writeExecutable(
         tmp,
@@ -2295,7 +2283,7 @@ exit 0
       writeFakeHc(fakeBin);
       const source = join(tmp, 'source');
       copyPackageRuntimeFixture(ROOT, source);
-      setupConsoleFixture(home, source);
+      setupCheckoutFixture(home, source);
       writeExecutable(tmp, join(fakeBin, 'bun'), '#!/bin/bash\nif [[ "${1:-}" == "--version" ]]; then echo 1.4.0; fi\nexit 0\n');
 
       const portal = join(home, '.claude/skills/repo-harness-herdr-portal');
@@ -2408,7 +2396,7 @@ exit 0
       mkdirSync(fakeBin, { recursive: true });
       const source = join(tmp, 'source');
       copyPackageRuntimeFixture(ROOT, source);
-      setupConsoleFixture(home, source);
+      setupCheckoutFixture(home, source);
       for (const skill of ['think', 'hunt', 'check', 'health', 'mermaid']) {
         mkdirSync(join(home, '.agents', 'skills', skill), { recursive: true });
         writeFileSync(join(home, '.agents', 'skills', skill, 'SKILL.md'), `# ${skill}\n`);
@@ -2537,7 +2525,7 @@ exit 0
       mkdirSync(fakeBin, { recursive: true });
       writeFakeHc(fakeBin);
       setupFakeSource(source);
-      setupConsoleFixture(home, source);
+      setupCheckoutFixture(home, source);
       writeReadyOfficialCodexPluginCli(tmp, fakeBin, home);
       writeExecutable(tmp, join(fakeBin, 'bun'), '#!/bin/bash\nif [[ "${1:-}" == "--version" ]]; then echo 1.4.0; fi\nexit 0\n');
       writeExecutable(tmp, join(fakeBin, 'npx'), '#!/bin/bash\nexit 0\n');
@@ -2581,7 +2569,7 @@ exit 0
       mkdirSync(fakeBin, { recursive: true });
       writeFakeHc(fakeBin);
       setupFakeSource(source);
-      setupConsoleFixture(home, source);
+      setupCheckoutFixture(home, source);
       writeReadyOfficialCodexPluginCli(tmp, fakeBin, home);
       writeExecutable(tmp, join(fakeBin, 'bun'), `#!/bin/bash\nprintf '%s\\n' "$*" >> "${bunLog}"\nif [[ "\${1:-}" == "--version" ]]; then echo 1.4.0; exit 0; fi\nexit 42\n`);
       writeExecutable(tmp, join(fakeBin, 'npm'), `#!/bin/bash\nprintf '%s\\n' "$*" >> "${npmLog}"\nexit 42\n`);
@@ -2631,7 +2619,7 @@ exit 0
       setupFakeSource(source);
       writeReadyOfficialCodexPluginCli(tmp, fakeBin, home);
       symlinkSync(source, globalPackage, 'dir');
-      setupConsoleFixture(home, source);
+      setupCheckoutFixture(home, source);
       writeExecutable(tmp, join(fakeBin, 'bun'), `#!/bin/bash\nprintf '%s\\n' "$*" >> "${bunLog}"\nif [[ "\${1:-}" == "--version" ]]; then echo 1.4.0; exit 0; fi\nexit 42\n`);
 
       const result = runGlobalRuntimeSetup({
@@ -2674,7 +2662,7 @@ exit 0
       mkdirSync(fakeBin, { recursive: true });
       writeFakeHc(fakeBin);
       setupFakeSource(source);
-      setupConsoleFixture(home, source);
+      setupCheckoutFixture(home, source);
       writeReadyOfficialCodexPluginCli(tmp, fakeBin, home);
       writeExecutable(tmp, join(fakeBin, 'bun'), `#!/bin/bash\nprintf '%s\\n' "$*" >> "${bunLog}"\nif [[ "\${1:-}" == "--version" ]]; then echo 1.4.0; exit 0; fi\nexit 42\n`);
 
@@ -2724,7 +2712,7 @@ exit 0
       mkdirSync(fakeBin, { recursive: true });
       writeFakeHc(fakeBin);
       setupFakeSource(source);
-      setupConsoleFixture(home, source);
+      setupCheckoutFixture(home, source);
       writeExecutable(tmp, join(fakeBin, 'bun'), `#!/bin/bash\nprintf '%s\\n' "$*" >> "${bunLog}"\nif [[ "\${1:-}" == "--version" ]]; then echo 1.4.0; exit 0; fi\nexit 42\n`);
 
       const baseEnv: NodeJS.ProcessEnv = {
@@ -3173,8 +3161,6 @@ exit 0
         'spec=repo-harness@9.9.9',
       );
       expect(readFileSync(bunLog, 'utf-8')).toContain('add -g repo-harness@9.9.9');
-      expect(readFileSync(bunLog, 'utf-8')).toContain('add -g repo-harness-operator-web@9.9.9 --no-cache');
-      expect(JSON.parse(readFileSync(join(home, '.bun', 'install', 'global', 'node_modules', 'repo-harness-operator-web', 'package.json'), 'utf8')).version).toBe('9.9.9');
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
@@ -3332,7 +3318,7 @@ exit 0
       for (const name of readdirSync(join(ROOT, 'node_modules'))) {
         symlinkSync(join(ROOT, 'node_modules', name), join(sourceModules, name));
       }
-      setupConsoleFixture(home, source);
+      setupCheckoutFixture(home, source);
       const seedGlobalPackage = `import { seedGlobalPackageFixture } from ${JSON.stringify(new URL('../helpers/install-ownership.ts', import.meta.url).href)}; seedGlobalPackageFixture(process.env, { mutable: true });`;
       writeExecutable(tmp, join(fakeBin, 'bun'), `#!/bin/bash\nprintf '%s\\n' "$*" >> "${bunLog}"\nif [[ "\${1:-}" == "--version" ]]; then echo 1.4.0; exit 0; fi\nif [[ "\${1:-}" == "-" || "\${1:-}" == "-e" || "\${1:-}" == *.ts ]]; then exec "${process.execPath}" "$@"; fi\nif [[ " $* " == *" add -g "* ]]; then mkdir -p "$HOME/.bun/bin"; printf '#!/bin/sh\\n' > "$HOME/.bun/bin/rh"; chmod +x "$HOME/.bun/bin/rh"; "${process.execPath}" -e '${seedGlobalPackage.replaceAll("'", "'\\''")}' || exit $?; fi\nexit 0\n`);
       writeFakeSkillsCli(tmp, fakeBin);

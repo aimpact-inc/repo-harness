@@ -52,8 +52,8 @@ import type { ReviewObserver } from '../src/effects/board/review';
 import { BoardCollectError, GhOutputLimitError } from '../src/effects/board/collect';
 import { GitExecError } from '../src/effects/git/runner';
 import type { ModelRelation } from '../src/core/review/acceptance-receipt';
-import boardParentsFixture from '../src/operator-web/fixtures/board-parents.json';
-import boardSeatsFixture from '../src/operator-web/fixtures/board-seats.json';
+import boardParentsFixture from './fixtures/board/board-parents.json';
+import boardSeatsFixture from './fixtures/board/board-seats.json';
 
 // Recorded on 2026-11-03: the two GraphQL reads of parent #1474 with the collector's own queries, the newest
 // scheduled ci.yml run (cut to the fields the collector reads), and `hc ls --json` / `hc get --json` of five seat

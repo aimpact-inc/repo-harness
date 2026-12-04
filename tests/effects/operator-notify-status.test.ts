@@ -3,12 +3,8 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, w
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createElement } from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
 import { startNotifyCollector, type NotifyCacheV1 } from '../../src/effects/operator/notify-collector';
 import { NotifyStatusUnavailableError, readNotifyChannelStatus, type NotifyStatusReadInput } from '../../src/effects/operator/notify-status';
-import { NotifyStatusPanel } from '../../src/operator-web/NotifyStatus';
-import { translate } from '../../src/operator-web/i18n';
 import { startOperatorServer } from '../../src/effects/operator/server';
 import { writeNotifyInstallRecord } from '../../src/effects/terminal/herdr-notify-install';
 import { notifyConfigPath, notifyDeliveriesPath, notifyInstallRecordPath } from '../../src/effects/terminal/notify-read';
@@ -200,8 +196,6 @@ describe('notify relay status', () => {
         expect(unreadable.status.last_delivery).toEqual({ at: null, result: 'unavailable' });
         for (const channel of ['webhook', 'slack', 'discord', 'telegram'] as const) expect(unreadable.deliveries[channel]).toEqual({ at: null, result: 'unavailable' });
       }
-      expect(renderToStaticMarkup(createElement(NotifyStatusPanel, { initialStatus: (await readNotifyChannelStatus({ env: f.env })).status, t: key => translate('en', key) })))
-        .toContain('delivery record unavailable');
     } finally { f.cleanup(); }
   });
 
@@ -240,22 +234,10 @@ describe('notify relay status', () => {
     } finally { await collector.close(); f.cleanup(); }
   });
 
-  test('a status read from a secret-bearing config renders no secret value in the panel', async () => {
-    const f = fixture();
-    try {
-      const status = await readNotifyStatus({ env: f.env });
-      const markup = renderToStaticMarkup(createElement(NotifyStatusPanel, { initialStatus: status, t: key => translate('en', key) }));
-      expect(markup).toContain('WEBHOOK_KEY');
-      expect(markup).toContain('configured');
-      for (const value of [SECRET, SLACK, 'bot.example', f.root]) expect(markup).not.toContain(value);
-    } finally { f.cleanup(); }
-  });
-
   test('the operator route returns the same status and stays read-only', async () => {
     const f = fixture();
     const server = await startOperatorServer({
       port: 0,
-      static_root: f.root,
       env: f.env,
       notify_collector: true,
     });
@@ -292,7 +274,7 @@ describe('notify relay status', () => {
       // A cached status that fails the decoder is refused, not sent.
       [{ state: 'ok', value: { ...validDelivery, status: { ...validDelivery.status, relay: 'stopped' } } }, 'notify_status_invalid'],
     ] as const) {
-      const server = await startOperatorServer({ port: 0, static_root: tmpdir(), read_notify: () => cache as NotifyCacheV1 });
+      const server = await startOperatorServer({ port: 0, read_notify: () => cache as NotifyCacheV1 });
       try {
         const response = await fetch(`${server.url}/api/v1/notify/status`);
         expect(response.status).toBe(503);

@@ -11,7 +11,6 @@ import { githubRemoteRepository } from '../../src/core/board/source';
 import { startDocsCollector, type DocsCollectorHandle } from '../../src/effects/operator/docs-collector';
 import { DocsReadError } from '../../src/effects/operator/docs-reader';
 import { startOperatorServer } from '../../src/effects/operator/server';
-import { docsAnswer } from '../../src/operator-web/repository-reads';
 import { repoHarnessRepoIdFor } from '../../src/effects/repo-registry';
 
 const cleanup: string[] = [];
@@ -127,7 +126,9 @@ test('github_remote_missing names only the expected and the parsed GitHub reposi
     expect(response.status).toBe(503);
     const body = await response.clone().text();
     for (const text of [JSON.stringify(docs.read(f.id)), body]) expect(text).not.toMatch(/token|@|:\/\/|origin|mirror|forged/iu);
-    expect(await docsAnswer(response, decodeDocsTree)).toEqual({ state: 'unavailable', reason: 'github_remote_missing', detail });
+    const payload = await response.json() as { error: { code: string; detail?: unknown } };
+    expect(payload.error.code).toBe('github_remote_missing');
+    expect(decodeDocsRemoteMismatch(payload.error.detail)).toEqual(detail);
   } finally { await server.close(); }
 
   // `/iu` lets U+017F match [A-Za-z]: the parser gives `aſ/r`, which the console grammar rejects, so the detail stays home.
@@ -139,7 +140,9 @@ test('github_remote_missing names only the expected and the parsed GitHub reposi
   try {
     const response = await fetch(`${plainServer.url}/api/v1/repositories/${longS.id}/docs/tree`);
     expect(response.status).toBe(503);
-    expect(await docsAnswer(response, decodeDocsTree)).toEqual({ state: 'unavailable', reason: 'github_remote_missing' });
+    const payload = await response.json() as { error: { code: string; detail?: unknown } };
+    expect(payload.error.code).toBe('github_remote_missing');
+    expect(payload.error.detail).toBeUndefined();
   } finally { await plainServer.close(); }
 });
 

@@ -195,7 +195,6 @@ describe("released managed values", () => {
       // #3830 P1-1: a feature branch off an untagged prep commit (even modifying hooks and unrelated changelog sections)
       // must keep the pending release bound to the prep commit and stay byte-identical once that prep commit is tagged.
       writeFile("package.json", JSON.stringify({ name: "repo-harness", version: "0.38.5" }));
-      writeFile("packages/operator-web/package.json", JSON.stringify({ name: "repo-harness-operator-web", version: "0.38.5" }));
       writeFile("docs/CHANGELOG.md", "# Changelog\n\n## [0.38.5] - 2026-12-03\n\n- Prep 0.38.5.\n\n## [0.33.1]\n\n- Prior.\n");
       commitAll(repoRoot, "prepare 0.38.5");
       const prep0385 = run("git", ["rev-parse", "HEAD"], repoRoot).stdout.trim();
@@ -229,7 +228,6 @@ describe("released managed values", () => {
       // and detects hooks inherited from main, and a linked-heading amendment also updates the resolved commit.
       expect(run("git", ["checkout", "-b", "prep-0.38.6", prep0385], repoRoot).status).toBe(0);
       writeFile("package.json", JSON.stringify({ name: "repo-harness", version: "0.38.6" }));
-      writeFile("packages/operator-web/package.json", JSON.stringify({ name: "repo-harness-operator-web", version: "0.38.6" }));
       writeFile("docs/CHANGELOG.md", "# Changelog\n\n## [0.38.6](https://example.invalid/releases/v0.38.6) - 2026-12-03\n\n- Prep 0.38.6.\n\n## [0.38.5]\n\n- Prior.\n");
       commitAll(repoRoot, "prepare 0.38.6");
 
@@ -312,7 +310,6 @@ describe("released managed values", () => {
 
       writeFile("scripts/lib/project-init-lib.sh", freeBashLib);
       writeFile("package.json", JSON.stringify({ name: "repo-harness", version: "0.38.4" }));
-      writeFile("packages/operator-web/package.json", JSON.stringify({ name: "repo-harness-operator-web", version: "0.38.4" }));
       writeFile("src/effects/adoption/standard-plan.ts", standardPlanSource);
       writeFile("src/core/adoption/package-scripts.ts", packageScriptsText());
       writeFile("assets/hooks/settings.template.json", JSON.stringify(stopHook));
@@ -324,7 +321,6 @@ describe("released managed values", () => {
       // (1) P1 untagged-legacy-installer-execution: untagged candidate scripts/repo-harness.sh fails closed without executing.
       expect(run("git", ["checkout", "-b", "untrusted-installer", base0384], repoRoot).status).toBe(0);
       writeFile("package.json", JSON.stringify({ name: "repo-harness", version: "0.38.5" }));
-      writeFile("packages/operator-web/package.json", JSON.stringify({ name: "repo-harness-operator-web", version: "0.38.5" }));
       writeFile("docs/CHANGELOG.md", "# Changelog\n\n## [0.38.5]\n\n- Prep.\n\n## [0.38.4]\n\n- Base.\n");
       writeFile("scripts/repo-harness.sh", `#!/usr/bin/env bash\ntouch "${sentinel}"\n\nbuild_hooks_json() {\n  touch "${sentinel}"\n  echo "{}"\n}\n`);
       commitAll(repoRoot, "untrusted installer");
@@ -334,7 +330,6 @@ describe("released managed values", () => {
       // (2) P1 pending-ledger-merge-direction (a): prep branch runs git merge main after main updated package-scripts.ts.
       expect(run("git", ["checkout", "-b", "prep-0.38.5", base0384], repoRoot).status).toBe(0);
       writeFile("package.json", JSON.stringify({ name: "repo-harness", version: "0.38.5" }));
-      writeFile("packages/operator-web/package.json", JSON.stringify({ name: "repo-harness-operator-web", version: "0.38.5" }));
       writeFile("docs/CHANGELOG.md", "# Changelog\n\n## [0.38.5] - 2026-12-03\n\n- Prep.\n\n## [0.38.4]\n\n- Base.\n");
       commitAll(repoRoot, "prepare 0.38.5");
 
@@ -362,7 +357,6 @@ describe("released managed values", () => {
 
       expect(run("git", ["checkout", "main"], repoRoot).status).toBe(0);
       writeFile("package.json", JSON.stringify({ name: "repo-harness", version: "0.38.5" }));
-      writeFile("packages/operator-web/package.json", JSON.stringify({ name: "repo-harness-operator-web", version: "0.38.5" }));
       writeFile("docs/CHANGELOG.md", "# Changelog\n\n## [0.38.5] - 2026-12-03\n\n- Main prep.\n\n## [0.38.4]\n\n- Base.\n");
       commitAll(repoRoot, "prep 0.38.5 lands on main");
       const mainPrepRendered = renderReleasedManagedValues(await buildReleasedManagedValues(repoRoot));
@@ -433,7 +427,6 @@ describe("released managed values", () => {
 
       writeFile("scripts/lib/project-init-lib.sh", freeBashLib);
       writeFile("package.json", JSON.stringify({ name: "repo-harness", version: "0.38.4" }));
-      writeFile("packages/operator-web/package.json", JSON.stringify({ name: "repo-harness-operator-web", version: "0.38.4" }));
       writeFile("src/effects/adoption/standard-plan.ts", standardPlanSource);
       writeFile("src/core/adoption/package-scripts.ts", packageScriptsText());
       writeFile("assets/hooks/settings.template.json", JSON.stringify(stopHook));
@@ -443,7 +436,6 @@ describe("released managed values", () => {
 
       // Untagged 0.38.5 prep lands on main.
       writeFile("package.json", JSON.stringify({ name: "repo-harness", version: "0.38.5" }));
-      writeFile("packages/operator-web/package.json", JSON.stringify({ name: "repo-harness-operator-web", version: "0.38.5" }));
       writeFile("docs/CHANGELOG.md", "# Changelog\n\n## [0.38.5]\n\n- Base prep.\n\n## [0.38.4]\n\n- Base.\n");
       writeFile("deploy/release-checklists/261203-repo-harness-0.38.5.md", "# 0.38.5\n\n- Base checklist.\n");
       commitAll(repoRoot, "prep 0.38.5 on main");

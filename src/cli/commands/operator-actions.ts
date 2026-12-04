@@ -5,9 +5,6 @@ import { delimiter, dirname, isAbsolute, join, parse, resolve } from 'node:path'
 import { promisify, stripVTControlCharacters } from 'node:util';
 import { readbackDiagram, readbackExitCode, type RenderPassOptions, type RenderPassResult } from '../../effects/operator/diagram-readback';
 import { fileURLToPath } from 'node:url';
-import { version as PACKAGE_VERSION } from '../../../package.json';
-import { OPERATOR_WEB_PACKAGE_NAME } from '../../core/skill-surface/plugin-manifest';
-import { findInstalledPackageRoot, readPackageManifest } from './global-runtime';
 import { hostConfigurationRoot, assertConfigurationPath } from '../installer/configuration-ownership';
 import { globalRuntimeContextHosts, inspectGlobalContext, parseReportLanguageFlag, preflightGlobalContextRefresh, setReportingLanguage, type GlobalContextHost } from '../installer/global-context';
 import { readRecordedInstallState } from '../installer/install-state';
@@ -123,24 +120,6 @@ function outputOperatorError(error: unknown): void {
 /** Agent use for the CLI inventory: the hook telemetry of every registered repository. An invalid registry fails the cycle. */
 function registeredHookTelemetry(): readonly CliUsageSource[] {
   return readRepoHarnessRegistryStrictSnapshot().repos.map(repo => ({ repo_root: repo.path, telemetry_path: HOOK_EVENT_TELEMETRY_PATH }));
-}
-
-export function resolveOperatorAssets(
-  cliPackageRoot = fileURLToPath(new URL('../../../', import.meta.url)),
-): Pick<OperatorServerOptions, 'static_root' | 'static_error'> {
-  const root = findInstalledPackageRoot(cliPackageRoot, OPERATOR_WEB_PACKAGE_NAME);
-  if (root === null) return {};
-  let version: unknown;
-  try {
-    version = readPackageManifest(root)?.version;
-  } catch {
-    return {};
-  }
-  if (typeof version !== 'string') return {};
-  if (version !== PACKAGE_VERSION) {
-    return { static_error: 'operator_assets_version_mismatch' };
-  }
-  return { static_root: join(root, 'dist') };
 }
 
 export function createOperatorLanguageSettings(
@@ -519,7 +498,6 @@ export function createOperatorAntigravityAcpAdapter(env: NodeJS.ProcessEnv = pro
 export async function runOperatorServe(options: OperatorServeOptions): Promise<void> {
   const server = await startOperatorServer({
     ...options,
-    ...resolveOperatorAssets(),
     language_settings: createOperatorLanguageSettings(options.env),
     antigravity_acp: createOperatorAntigravityAcpAdapter(options.env),
     dev_activity_collector: true,

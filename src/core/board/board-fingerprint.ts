@@ -76,7 +76,7 @@ export function normalizeParentHoldDigest(hold: BoardMergeHoldV1): string | null
 /**
  * Deterministic SHA-256 board fingerprint over open issue `updated_at`, open PR heads + check states,
  * and normalized parent plan/hold state (#3828). Order-independent across all arrays and isolated
- * from browser-bundled `autopilot-tick-delivery.ts` so `operator-web` pulls no `node:crypto` import.
+ * from browser-bundled `autopilot-tick-delivery.ts` so desktop contract bundles pull no `node:crypto` import.
  */
 export function computeBoardFingerprint(input: BoardFingerprintInputV1): string {
   const issues = [...input.issues]

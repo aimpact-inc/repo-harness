@@ -239,8 +239,7 @@ state/log/goal files and WAL/SHM. No native directory grant is justified by the
 first case, and the mixed ~/.codex root is not opened for the second. Codex is
 unsupported under this current profile; neither startup probe certifies real
 review/model execution. skipLibCheck is explicitly approved: all declaration
-bodies, including src/operator-web/styles.d.ts, are unchecked while strict
-source/test checking stays enabled.
+bodies are unchecked while strict source/test checking stays enabled.
 
 
 23:07 Codex admission is narrow: tmp subpath plus six state/log SQLite literals,

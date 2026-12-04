@@ -1,6 +1,4 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { lstatSync, realpathSync } from 'node:fs';
-import { extname, isAbsolute, resolve, sep } from 'node:path';
 import { OPERATOR_DEFAULT_HOST, OPERATOR_DEFAULT_MAX_CONCURRENCY, OPERATOR_DEFAULT_PORT, OPERATOR_DEFAULT_TIMEOUT_MS } from '../../core/review/operator-console-port';
 import type { OperatorErrorResponseV1, OperatorServerHost } from './server';
 
@@ -8,7 +6,7 @@ export const OPERATOR_SERVICE_NAME = 'repo-harness-operator' as const;
 
 export class OperatorServerError extends Error {
   constructor(
-    readonly code: 'invalid_argument' | 'operator_assets_unavailable' | 'operator_server_unavailable',
+    readonly code: 'invalid_argument' | 'operator_server_unavailable',
     message: string,
     readonly status_code = 500,
   ) {
@@ -16,15 +14,6 @@ export class OperatorServerError extends Error {
     this.name = 'OperatorServerError';
   }
 }
-
-/**
- * A Content-Security-Policy governs a document, and the only documents this
- * server serves are the static ones. JSON responses deliberately carry none:
- * they are already served `nosniff`, so a browser cannot execute them as a
- * document, and a policy attached to a non-document would be a header a reader
- * has to reason about for no boundary it protects.
- */
-export const OPERATOR_STATIC_CONTENT_SECURITY_POLICY = "default-src 'self'; base-uri 'none'; connect-src 'self'; font-src 'self'; form-action 'none'; img-src 'self' data:; script-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'" as const;
 
 export const OPERATOR_DIAGNOSTIC_ACTION = 'Retry. If the error stays, restart `rh operator serve`.';
 
@@ -62,17 +51,6 @@ export function jsonHeaders(): Record<string, string> {
   return {
     'Cache-Control': 'no-store',
     'Content-Type': 'application/json; charset=utf-8',
-    'X-Content-Type-Options': 'nosniff',
-    'X-Frame-Options': 'DENY',
-    'Referrer-Policy': 'no-referrer',
-  };
-}
-
-export function staticHeaders(contentType: string): Record<string, string> {
-  return {
-    'Cache-Control': 'no-store',
-    'Content-Type': contentType,
-    'Content-Security-Policy': OPERATOR_STATIC_CONTENT_SECURITY_POLICY,
     'X-Content-Type-Options': 'nosniff',
     'X-Frame-Options': 'DENY',
     'Referrer-Policy': 'no-referrer',
@@ -140,58 +118,6 @@ export function errorBody(
   return Object.freeze({
     error: Object.freeze({ code, message, next_action: nextAction }),
   });
-}
-
-export function contentType(pathname: string): string {
-  switch (extname(pathname).toLowerCase()) {
-    case '.html': return 'text/html; charset=utf-8';
-    case '.css': return 'text/css; charset=utf-8';
-    case '.js': return 'text/javascript; charset=utf-8';
-    case '.json': return 'application/json; charset=utf-8';
-    case '.svg': return 'image/svg+xml';
-    case '.png': return 'image/png';
-    case '.jpg':
-    case '.jpeg': return 'image/jpeg';
-    case '.webp': return 'image/webp';
-    case '.woff': return 'font/woff';
-    case '.woff2': return 'font/woff2';
-    default: return 'application/octet-stream';
-  }
-}
-
-export function fileIfSafe(root: string, pathname: string): string | null {
-  let decoded: string;
-  try {
-    decoded = decodeURIComponent(pathname);
-  } catch (_error) {
-    return null;
-  }
-  if (decoded.includes('\0')) return null;
-  const relative = decoded === '/' ? 'index.html' : decoded.replace(/^\/+/, '');
-  if (relative.length === 0 || isAbsolute(relative) || relative.split('/').includes('..')) return null;
-  const candidate = resolve(root, relative);
-  if (candidate !== root && !candidate.startsWith(`${root}${sep}`)) return null;
-  try {
-    const realRoot = realpathSync(root);
-    const realCandidate = realpathSync(candidate);
-    if (realCandidate !== realRoot && !realCandidate.startsWith(`${realRoot}${sep}`)) return null;
-    const stat = lstatSync(candidate);
-    if (!stat.isFile() || stat.isSymbolicLink()) return null;
-    return candidate;
-  } catch (_error) {
-    return null;
-  }
-}
-
-export function fallbackIndex(root: string): string | null {
-  return fileIfSafe(root, '/');
-}
-
-export function isHtmlNavigation(request: IncomingMessage, pathname: string): boolean {
-  if (pathname === '/') return true;
-  if (extname(pathname) !== '') return false;
-  const accept = request.headers.accept ?? '';
-  return accept.includes('text/html');
 }
 
 export function expectedRequestAuthority(host: OperatorServerHost, request: IncomingMessage): string | null {
