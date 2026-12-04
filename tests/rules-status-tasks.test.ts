@@ -7,6 +7,7 @@ import { candidateMarker, RULES_PARENT_MARKER } from '../src/core/ci/rule-prompt
 import * as collector from '../src/effects/board/collect';
 import { collectRulesTasks, RULES_TASKS_GH_CALL_LIMIT } from '../src/effects/rules/tasks';
 import { commitAll, initGitRepo, run, withTempRepo } from './helpers/repo-fixture';
+import { boardRestFixture } from './helpers/board-rest-fixture';
 
 const REPOSITORY = 'Ancienttwo/repo-harness';
 const ID = candidateId(`github:${REPOSITORY}`, 'trace-trigger', 'enforce');
@@ -62,7 +63,8 @@ function remote(options: { children?: ReturnType<typeof wireIssue>[]; parents?: 
     (calls as string[][]).push([...args]);
     if (options.fail && args.some(arg => arg.includes(options.fail!))) return { status: 1, stdout: '', stderr: 'private provider detail' };
     if (args[0] === 'repo') return answer({ nameWithOwner: REPOSITORY });
-    if (args[1] === 'graphql') return answer(wire);
+    const board = boardRestFixture(args, [wire]);
+    if (board !== undefined) return board;
     if (args.some(arg => arg.endsWith('/sub_issues?per_page=100'))) {
       expect(args).toContain('--paginate'); expect(args).toContain('--slurp');
       const rows = options.children ?? [wireIssue(1475, candidateMarker(ID, 'important_fast'))];
@@ -155,7 +157,7 @@ test('a missing parent is a complete no-task read; ambiguous or failed discovery
 });
 
 test('a failed board read keeps discovered identities and does not leak provider details', () => {
-  const source = remote({ fail: 'graphql' });
+  const source = remote({ fail: '/issues/1474/comments?' });
   const result = collectRulesTasks(status(), { repo_root: '/unused', host, gh_runner: source.runner });
   expect(task(result)).toMatchObject({ issue: 1475, progress: 'unknown', reason: 'github_read_failed' });
   expect(result.themes[0]!.actions[1]!.task).toBeNull();
@@ -191,16 +193,15 @@ test.each(['acme/override', undefined])('status board reads keep the status repo
     foreign.data.repository.issue.subIssues.nodes[0].state = 'CLOSED';
     foreign.data.repository.issue.subIssues.nodes[0].comments.nodes = [];
     foreign.data.repository.issue.comments.nodes = [];
-    const queries: readonly string[][] = [];
+    const boardRepositories: string[] = [];
     const runner: NonNullable<collector.BoardCollectInput['gh_runner']> = args => {
       if (args[0] === 'repo') return { status: 0, stdout: JSON.stringify({
         nameWithOwner: args[2] === '--json' ? process.env.GH_REPO ?? 'acme/default' : args[2],
       }) };
-      if (args[1] === 'graphql') {
-        (queries as string[][]).push([...args]);
-        if (!args.includes('owner=Ancienttwo') || !args.includes('name=repo-harness')) {
-          return { status: 0, stdout: JSON.stringify(foreign) };
-        }
+      const endpoint = args[3];
+      if (args[0] === 'api' && /^repos\/[^/]+\/[^/]+$/u.test(endpoint ?? '')) {
+        boardRepositories.push(endpoint!);
+        if (endpoint !== `repos/${REPOSITORY}`) return boardRestFixture(args, [foreign])!;
       }
       return source.runner(args);
     };
@@ -208,8 +209,7 @@ test.each(['acme/override', undefined])('status board reads keep the status repo
       const result = collectRulesTasks(status(), { repo_root: repo, host, gh_runner: runner });
       expect(task(result)).toMatchObject({ url: `${URL}/issues/1475`, progress: 'in_progress', seat: 'worker-neon' });
       expect(result.orchestration?.coordinator_claim).toBe(true);
-      expect(queries).toHaveLength(2);
-      for (const args of queries) { expect(args).toContain('owner=Ancienttwo'); expect(args).toContain('name=repo-harness'); }
+      expect(boardRepositories).toEqual([`repos/${REPOSITORY}`, `repos/${REPOSITORY}`]);
     });
   } finally {
     if (prior === undefined) delete process.env.GH_REPO;

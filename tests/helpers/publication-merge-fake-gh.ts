@@ -77,7 +77,7 @@ export interface PublicationMergeScenario {
   /** `owner/repo#n` identifiers that closingIssuesReferences returns. */
   readonly closing?: readonly string[];
   readonly closingHasNextPage?: boolean;
-  readonly merge?: 'ok' | 'graphql_error' | 'internal_error' | 'null_errors' | 'kill' | 'truncated';
+  readonly merge?: 'ok' | 'head_conflict' | 'internal_error' | 'merge_refused' | 'kill' | 'truncated';
   /** The PR that `repos/<repo>/pulls/<n>` returns after the mutation; `fail` is a failed read. */
   readonly readback?: 'merged' | 'open' | 'fail';
   /** The merged SHA the PR readback reports; defaults to the merge response SHA. */
@@ -159,21 +159,23 @@ export function fakeGhResponse(args: readonly string[], scenario: PublicationMer
     return { status: checks.some((check) => check.bucket === 'pending') ? 8 : 0, stdout: JSON.stringify(checks) };
   }
   if (command !== 'api') return { status: 2, stdout: '', stderr: `unexpected fake gh args: ${args.join(' ')}` };
+  if (isMergeMutation(args)) {
+    // A null status is a request that never completed; the script form dies by SIGKILL like a spawn timeout.
+    if (scenario.merge === 'kill') return { status: null, stdout: '', stderr: '' };
+    if (scenario.merge === 'truncated') return { status: 0, stdout: '{"sha":' };
+    if (scenario.merge === 'head_conflict') {
+      return { status: 1, stdout: JSON.stringify({ status: '409', message: 'Head branch was modified. Review and try the merge again.' }), stderr: 'gh: Head branch was modified. (HTTP 409)' };
+    }
+    if (scenario.merge === 'internal_error') {
+      return { status: 1, stdout: JSON.stringify({ status: '500', message: 'Internal Server Error' }), stderr: 'gh: Internal Server Error (HTTP 500)' };
+    }
+    if (scenario.merge === 'merge_refused') {
+      return { status: 1, stdout: JSON.stringify({ status: '405', message: 'Pull Request is not mergeable' }), stderr: 'gh: Pull Request is not mergeable (HTTP 405)' };
+    }
+    return ok({ merged: true, sha: mergeSha, message: 'Pull Request successfully merged' });
+  }
   if (sub === 'graphql') {
     const query = graphqlQuery(args);
-    if (query.includes('mergePullRequest')) {
-      // A null status is a request that never completed; the script form dies by SIGKILL like a spawn timeout.
-      if (scenario.merge === 'kill') return { status: null, stdout: '', stderr: '' };
-      if (scenario.merge === 'truncated') return { status: 0, stdout: '{"data":{"mergePullRequest":' };
-      if (scenario.merge === 'graphql_error') {
-        return { status: 1, stdout: JSON.stringify({ data: { mergePullRequest: null }, errors: [{ type: 'UNPROCESSABLE', message: 'Head branch was modified. Review and try the merge again.' }] }), stderr: 'gh: Head branch was modified.' };
-      }
-      if (scenario.merge === 'internal_error') {
-        return { status: 1, stdout: JSON.stringify({ data: null, errors: [{ type: 'INTERNAL', message: 'Something went wrong while executing your query.' }] }), stderr: 'gh: Something went wrong' };
-      }
-      if (scenario.merge === 'null_errors') return { status: 1, stdout: JSON.stringify({ errors: [null] }), stderr: 'gh: error' };
-      return ok({ data: { mergePullRequest: { pullRequest: { number: PR, state: 'MERGED', mergeCommit: { oid: mergeSha } } } } });
-    }
     const failThread = scenario.failThread;
     if (failThread !== undefined && graphqlVariable(args, 'id') === failThread.id
       && query.includes(failThread.stage === 'reply' ? 'addPullRequestReviewThreadReply' : 'resolveReviewThread')) {
@@ -282,7 +284,7 @@ function numericId(value: string): number {
 }
 
 export function isMergeMutation(args: readonly string[]): boolean {
-  return args[0] === 'api' && args[1] === 'graphql' && graphqlQuery(args).includes('mergePullRequest');
+  return args[0] === 'api' && args[1] === `repos/${REPOSITORY}/pulls/${PR}/merge`;
 }
 
 /** The value of one `-f name=value` GraphQL variable. */

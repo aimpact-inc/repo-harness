@@ -6,18 +6,20 @@ import { bodyLinks, linkedPullRequests, planFromComments, projectBoard, type Boa
 import { linksTouchCredentials, prAutopilotParkRequirements } from '../../core/board/board-projection';
 import { isAutopilotEnabled, type AutopilotMergeGateV1 } from '../../core/board/autopilot';
 import { isAllowedEditPath } from '../../core/board/hazards';
+import { GITHUB_REPOSITORY } from '../../core/board/github-repository';
 import { sha256Hex } from '../../core/evidence/sha256';
 import { mergeHoldNeedsFullThread, prMergeNotes } from '../../core/board/merge';
 import {
-  BOARD_PAGE, BOARD_PARENT_COMMENT_PAGES, BOARD_SUB_ISSUE_PAGES, BoardSourceError, decodeIssueComments, decodeParentRead,
-  decodePullRequestsRead, parentCommentsPreviousCursor, parentReadNextCursor, type BoardCommentPageV1, type BoardCommentV1, type BoardParentReadV1, type BoardPullRequestReadV1,
+  BOARD_PAGE, BOARD_PARENT_COMMENT_LIMIT, BOARD_SUB_ISSUE_PAGES, BoardSourceError, decodeIssueComments, decodeRestBlockedBy,
+  decodePullRequestsRead, decodeRestIssue, decodeRestPrCandidates, decodeRestRepairCandidates, decodeRestRepository,
+  type BoardCommentPageV1, type BoardCommentV1, type BoardParentReadV1, type BoardPullRequestReadV1,
 } from '../../core/board/source';
 import { normalizeCapabilityPath } from '../../core/capabilities/registry';
 import type { PullRequestReadinessV2, PullRequestSelectionV2 } from '../../core/publication/merge-readiness';
 import { gitExecFile, gitSpawnSync, withoutRepositorySelectingGitEnv } from '../git/runner';
 import { collectPullRequestMergeReadiness } from '../publication/merge-readiness';
 import { readAutopilotStateIfGitRepo } from './autopilot-store';
-import { BLOCKED_BY, COMMENTS, ISSUE_FIELDS, PULL_REQUEST_FIELDS, decodeDailyRun, decodeRequiredContexts, followCursor, parentComments, readExternalBlockers } from './collect-github';
+import { PULL_REQUEST_FIELDS, decodeDailyRun, decodeRequiredContexts, readExternalBlockers } from './collect-github';
 import { acceptanceMerge, boardReadinessTransport, defaultBranchPolicy, fixDeltaFiles, generatedArtifactPaths, i3Paths, reviewScopeLineLimit, tierEvidence } from './collect-review-evidence';
 import { acceptance, carriedPassContext, effectiveTier, requiredCheck, reviewRule, round3FixCheckContext, tierOf, type BoardReviewEvidenceV1, type FixDeltaInputV1 } from '../../core/board/review-rules';
 import type { RetroRunV1 } from '../../core/board/retro';
@@ -38,28 +40,6 @@ export const GH_MAX_BUFFER_BYTES = 16 * 1024 * 1024;
  */
 const PULL_REQUEST_GROUP = 20;
 
-/** One older comment page of the parent; `$before` is the start cursor of the newer page. */
-export const PARENT_COMMENTS_QUERY = `query($owner: String!, $name: String!, $number: Int!, $before: String!) {
-  repository(owner: $owner, name: $name) { issue(number: $number) { ${parentComments(', before: $before')} } }
-}`;
-
-/** One page of the parent read: its sub-issues with blocked-by edges, claim comments and cross-referenced PR numbers. `$after` selects the sub-issue page. */
-export const PARENT_QUERY = `query($owner: String!, $name: String!, $number: Int!, $repairs: String!, $after: String) {
-  repository(owner: $owner, name: $name) {
-    databaseId nameWithOwner defaultBranchRef { name }
-    issue(number: $number) {
-      ${ISSUE_FIELDS} ${parentComments('')}
-      subIssues(first: ${BOARD_PAGE.sub_issues}, after: $after) { pageInfo { hasNextPage endCursor } nodes {
-        ${ISSUE_FIELDS} ${COMMENTS}
-        ${BLOCKED_BY}
-        timelineItems(itemTypes: [CROSS_REFERENCED_EVENT], last: ${BOARD_PAGE.timeline}) { pageInfo { hasPreviousPage } nodes {
-          ... on CrossReferencedEvent { source { ... on PullRequest { number repository { nameWithOwner } } } }
-        } }
-      } }
-    }
-  }
-  repairs: search(query: $repairs, type: ISSUE, first: ${BOARD_PAGE.repairs}) { issueCount nodes { ... on Issue { number body } } }
-}`;
 
 /** One group of the cross-referenced pull requests, each once, so a PR that names several sub-issues is read once. */
 export function pullRequestsQuery(numbers: readonly number[]): string {
@@ -138,13 +118,14 @@ export function readGhJson(input: GhInput, args: readonly string[]): unknown {
 const ISSUE_COMMENT_PAGE_SIZE = 20;
 
 /** The issues endpoint reads both issue and PR threads in oldest-first order. */
-export function readIssueComments(input: GhInput, repository: string, number: number): BoardCommentPageV1 {
+export function readIssueComments(input: GhInput, repository: string, number: number, limit?: number): BoardCommentPageV1 {
   const subject = `repos/${repository}/issues/${number}/comments`;
   const comments: BoardCommentV1[] = [];
   for (let page = 1; ; page += 1) {
     const endpoint = `${subject}?per_page=${ISSUE_COMMENT_PAGE_SIZE}&page=${page}`;
     const batch = decodeIssueComments(readGhJson(input, ['api', '--hostname', 'github.com', endpoint]), endpoint);
     comments.push(...batch);
+    if (limit !== undefined && comments.length > limit) throw new BoardSourceError(`#${number} has more than ${limit} comments`);
     if (batch.length < ISSUE_COMMENT_PAGE_SIZE) return { truncated: false, comments };
   }
 }
@@ -371,21 +352,81 @@ export async function readLocalRepositoryIdAsync(input: {
   return repositoryId(ghJson(REPOSITORY_ID_ARGS, result));
 }
 
-/** The read of the parent issue, every page of its sub-issues and their comments; the board and dispatch share it. */
-export function readParent(input: Pick<BoardCollectInput, 'repo_root' | 'repository' | 'gh_bin' | 'gh_runner' | 'parent' | 'now'>): { readonly parent: BoardParentReadV1; readonly observed_at: string } {
-  const repository = input.repository
-    ?? (readGhJson(input, ['repo', 'view', '--json', 'nameWithOwner']) as { nameWithOwner?: unknown } | null)?.nameWithOwner;
-  if (typeof repository !== 'string' || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u.test(repository)) throw new BoardCollectError('the local GitHub repository is unknown');
-  const [owner, name] = repository.split('/') as [string, string];
+/** The parent, its sub-issues and their protocol evidence, via GitHub REST. */
+export function readParent(input: GhInput & Pick<BoardCollectInput, 'repository' | 'parent' | 'now'>): {
+  readonly parent: BoardParentReadV1;
+  readonly observed_at: string;
+  readonly bodies: ReadonlyMap<number, string>;
+} {
+  if (input.repository !== undefined && !GITHUB_REPOSITORY.test(input.repository)) throw new BoardCollectError('the GitHub repository is invalid');
   const observedAt = (input.now?.() ?? new Date()).toISOString();
-  const variables = { owner, name, number: input.parent, repairs: `repo:${repository} is:issue is:open in:title "CI repair"` };
-  const first = graphql(input, PARENT_QUERY, variables);
-  const pages = followCursor(first, parentReadNextCursor, after => graphql(input, PARENT_QUERY, { ...variables, after }),
-    'issue.subIssues', BOARD_PAGE.sub_issues, BOARD_SUB_ISSUE_PAGES);
-  const commentPages = followCursor(first, parentCommentsPreviousCursor, before => graphql(input, PARENT_COMMENTS_QUERY, { owner, name, number: input.parent, before }),
-    'issue.comments', BOARD_PAGE.parent_comments, BOARD_PARENT_COMMENT_PAGES);
-  const parent = decodeParentRead(pages, commentPages, repository);
-  return { parent, observed_at: observedAt };
+  const get = (endpoint: string) => readGhJson(input, ['api', '--hostname', 'github.com', endpoint]);
+  const repo = decodeRestRepository(get(`repos/${input.repository ?? '{owner}/{repo}'}`));
+  const repository = repo.name_with_owner;
+  if (input.repository !== undefined && input.repository.toLowerCase() !== repository.toLowerCase()) {
+    throw new BoardSourceError(`repository is ${repository}, expected ${input.repository}`);
+  }
+  const issuePath = `repos/${repository}/issues/${input.parent}`;
+  const root = decodeRestIssue(get(issuePath), repository, input.parent);
+  const children = readRestList(input, `${issuePath}/sub_issues`, BOARD_PAGE.sub_issues, BOARD_SUB_ISSUE_PAGES)
+    .map(row => decodeRestIssue(row, repository));
+  if (children.length !== root.sub_issue_count) throw new BoardSourceError('the sub-issue read does not match the parent count');
+  const bodies = new Map<number, string>();
+  const parentComments = readKnownIssueComments(input, repository, input.parent, root.comment_count, BOARD_PARENT_COMMENT_LIMIT);
+  const subIssues = children.map(child => {
+    const number = child.issue.number;
+    if (bodies.has(number)) throw new BoardSourceError(`sub-issue #${number} is on more than one page`);
+    if (child.parent?.number !== input.parent || child.parent.repository.toLowerCase() !== repository.toLowerCase()) {
+      throw new BoardSourceError(`sub-issue #${number} does not name the selected parent`);
+    }
+    bodies.set(number, child.body);
+    return {
+      ...child.issue,
+      comments: readKnownIssueComments(input, repository, number, child.comment_count),
+      blocked_by: readBlockedBy(input, repository, number, child.blocker_count),
+      pull_request_candidates: readTimelinePullRequests(input, repository, number),
+    };
+  });
+  const search = encodeURIComponent(`repo:${repository} is:issue is:open in:title "CI repair"`);
+  const repairs = decodeRestRepairCandidates(get(`search/issues?q=${search}&per_page=${BOARD_PAGE.repairs}`));
+  const parent: BoardParentReadV1 = {
+    repository: repo, parent: { ...root.issue, comments: parentComments }, sub_issues: subIssues, repair_candidates: repairs,
+  };
+  return { parent, observed_at: observedAt, bodies };
+}
+
+function readKnownIssueComments(input: GhInput, repository: string, number: number, count: number, limit?: number): BoardCommentPageV1 {
+  return count === 0 ? { truncated: false, comments: [] } : readIssueComments(input, repository, number, limit);
+}
+
+function readBlockedBy(input: GhInput, repository: string, number: number, count: number) {
+  if (count === 0) return [];
+  const blockedBy = decodeRestBlockedBy(readRestList(input, `repos/${repository}/issues/${number}/dependencies/blocked_by`), repository);
+  if (blockedBy.length !== count) throw new BoardSourceError(`#${number} blocked-by links do not match the issue count`);
+  return blockedBy;
+}
+
+/** REST timeline pages carry comment bodies alongside cross-references. Keep one page in the subprocess buffer. */
+function readTimelinePullRequests(input: GhInput, repository: string, number: number): readonly number[] {
+  const candidates = new Set<number>();
+  const path = `repos/${repository}/issues/${number}/timeline`;
+  for (let page = 1; ; page++) {
+    const endpoint = `${path}?per_page=${ISSUE_COMMENT_PAGE_SIZE}&page=${page}`;
+    const rows = readGhJson(input, ['api', '--hostname', 'github.com', endpoint]);
+    if (!Array.isArray(rows)) throw new BoardSourceError(`${path} has no timeline event list`);
+    for (const candidate of decodeRestPrCandidates(rows, repository)) candidates.add(candidate);
+    if (rows.length < ISSUE_COMMENT_PAGE_SIZE) return [...candidates].sort((left, right) => left - right);
+  }
+}
+
+/** gh consumes the REST Link header and returns one array per page. */
+function readRestList(input: GhInput, path: string, perPage = 100, pageLimit?: number): unknown[] {
+  const pages = readGhJson(input, ['api', '--hostname', 'github.com', `${path}?per_page=${perPage}`, '--paginate', '--slurp']);
+  if (!Array.isArray(pages) || pages.length === 0 || !pages.every(Array.isArray)) {
+    throw new BoardSourceError(`${path} has no REST page list`);
+  }
+  if (pageLimit !== undefined && pages.length > pageLimit) throw new BoardSourceError(`${path} has more than ${pageLimit} pages`);
+  return pages.flat();
 }
 
 /** The pull request read in groups of `PULL_REQUEST_GROUP`, one query each; the decoder gets the aliases of all groups as one answer. */
@@ -496,7 +537,11 @@ export function collectBoardThrough(input: BoardCollectInput, sources: KeyedSour
   const holdComments = new Map([...parent.sub_issues, ...open].filter(read => mergeHoldNeedsFullThread(read.comments))
     .map(read => [read.number, readIssueComments(input, repository, read.number)] as const));
   const externalBlockers = autopilotEnabled && planFromComments(parent.parent.comments).status === 'observed'
-    ? readExternalBlockers(parent, open, (query, variables) => graphql(input, query, variables), (repo, number) => readIssueComments(input, repo, number)) : [];
+    ? readExternalBlockers(parent, open, (repo, number) => {
+      const read = decodeRestIssue(readGhJson(input, ['api', '--hostname', 'github.com', `repos/${repo}/issues/${number}`]), repo, number);
+      return { state: read.issue.state, blocked_by: readBlockedBy(input, repo, number, read.blocker_count),
+        comments: readKnownIssueComments(input, repo, number, read.issue.state === 'open' ? read.comment_count : 0) };
+    }) : [];
   const gh = (args: readonly string[]) => runGh(input, args);
   const readinessTransport = boardReadinessTransport(gh, repository);
   const readiness = open.map((read) => {

@@ -67,7 +67,7 @@ export interface PublicationMergeDocument {
   /** The live tip of the base branch where the gating policy was read. */
   readonly policy_ref: string;
   readonly revert: string;
-  /** GraphQL errors that came with a merge the readback proved. */
+  /** Provider errors that came with a merge the readback proved. */
   readonly provider_errors?: string;
 }
 
@@ -154,7 +154,7 @@ function runGh(input: PullRequestReadinessInput, args: readonly string[], timeou
 
 function describeCall(args: readonly string[], result: ProviderResult): string {
   const detail = (result.failure ?? result.stderr ?? '').trim() || `exit ${result.status}`;
-  return `gh ${args[0]} ${args[0] === 'api' && args[1] === 'graphql' ? 'graphql' : args[1]}: ${detail}`;
+  return `gh ${args[0]} ${args[1]}: ${detail}`;
 }
 
 function parseJson(text: string): unknown {
@@ -190,7 +190,6 @@ function field(value: unknown, label: string): Record<string, unknown> {
 }
 
 interface MergeTarget {
-  readonly id: string;
   readonly title: string;
   readonly body: string;
   readonly state: string;
@@ -203,7 +202,7 @@ interface MergeTarget {
   readonly closing_has_next_page: boolean;
 }
 
-const TARGET_QUERY = 'query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){nameWithOwner pullRequest(number:$number){id number title body state isCrossRepository headRefOid baseRefOid baseRefName autoMergeRequest{enabledAt} closingIssuesReferences(first:100){pageInfo{hasNextPage} nodes{number repository{nameWithOwner}}}}}}';
+const TARGET_QUERY = 'query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){nameWithOwner pullRequest(number:$number){number title body state isCrossRepository headRefOid baseRefOid baseRefName autoMergeRequest{enabledAt} closingIssuesReferences(first:100){pageInfo{hasNextPage} nodes{number repository{nameWithOwner}}}}}}';
 
 /** One read of the PR fields the executor owns: fork, auto-merge, message text and closing links. */
 function readMergeTarget(input: PullRequestReadinessInput): MergeTarget {
@@ -216,7 +215,7 @@ function readMergeTarget(input: PullRequestReadinessInput): MergeTarget {
   const closing = field(pr.closingIssuesReferences, 'provider closingIssuesReferences');
   const pageInfo = field(closing.pageInfo, 'provider closingIssuesReferences pageInfo');
   if (repository.nameWithOwner !== input.repository || pr.number !== input.pr_number
-    || typeof pr.id !== 'string' || pr.id === '' || typeof pr.title !== 'string' || typeof pr.body !== 'string'
+    || typeof pr.title !== 'string' || typeof pr.body !== 'string'
     || !['OPEN', 'CLOSED', 'MERGED'].includes(String(pr.state)) || typeof pr.isCrossRepository !== 'boolean'
     || typeof pr.headRefOid !== 'string'
     || typeof pr.baseRefOid !== 'string' || typeof pr.baseRefName !== 'string' || pr.baseRefName === ''
@@ -233,7 +232,6 @@ function readMergeTarget(input: PullRequestReadinessInput): MergeTarget {
     return { repository: nameWithOwner, number: Number(node.number) };
   });
   return {
-    id: pr.id,
     title: pr.title,
     body: pr.body,
     state: String(pr.state),
@@ -379,31 +377,25 @@ function assertParentAllowedMerge(input: PublicationMergeInput, gating: GatingPo
     + `${parent.ok ? '' : ` (${parent.message})`}; the owner decides on git revert ${mergeCommitSha}`);
 }
 
-const MERGE_MUTATION = 'mutation($pullRequestId:ID!,$expectedHeadOid:GitObjectID!,$commitHeadline:String!,$commitBody:String!){mergePullRequest(input:{pullRequestId:$pullRequestId,expectedHeadOid:$expectedHeadOid,mergeMethod:SQUASH,commitHeadline:$commitHeadline,commitBody:$commitBody}){pullRequest{number state mergeCommit{oid}}}}';
-
 type MutationOutcome = { readonly merged: string } | { readonly provider_errors: string };
 
 /** Sent once. An error response is not proof of a rejection; the caller reads the PR back. */
 function sendMerge(input: PublicationMergeInput, target: MergeTarget, headline: string): MutationOutcome {
   // -f keeps every value a raw string; -F would read a body that starts with "@" as a file.
-  const args = ['api', 'graphql', '-f', `query=${MERGE_MUTATION}`, '-f', `pullRequestId=${target.id}`,
-    '-f', `expectedHeadOid=${input.expected_head_sha}`, '-f', `commitHeadline=${headline}`, '-f', `commitBody=${target.body}`];
+  const args = ['api', `repos/${input.repository}/pulls/${input.pr_number}/merge`, '--method', 'PUT',
+    '-f', 'merge_method=squash', '-f', `sha=${input.expected_head_sha}`, '-f', `commit_title=${headline}`, '-f', `commit_message=${target.body}`];
   const result = runGh(input, args);
   if (result.failure || result.status === null) throw new UnknownOutcome(`merge request did not complete: ${describeCall(args, result)}`);
   const value = parseJson(result.stdout);
   if (!isObject(value)) throw new UnknownOutcome(`merge response is not a JSON object: ${describeCall(args, result)}`);
-  if (value.errors !== undefined && !(Array.isArray(value.errors) && value.errors.length === 0)) {
-    return { provider_errors: JSON.stringify(value.errors) };
+  if (typeof value.message === 'string' && value.message !== '' && (result.status !== 0 || value.merged === false)) {
+    return { provider_errors: value.message };
   }
-  const payload = isObject(value.data) ? value.data.mergePullRequest : undefined;
   if (result.status !== 0) throw new UnknownOutcome(`merge request failed: ${describeCall(args, result)}`);
-  const pr = isObject(payload) ? payload.pullRequest : undefined;
-  const commit = isObject(pr) ? pr.mergeCommit : undefined;
-  if (!isObject(pr) || pr.state !== 'MERGED' || pr.number !== input.pr_number || !isObject(commit)
-    || typeof commit.oid !== 'string' || !SHA.test(commit.oid)) {
+  if (value.merged !== true || typeof value.sha !== 'string' || !SHA.test(value.sha)) {
     throw new UnknownOutcome('merge response is incomplete');
   }
-  return { merged: commit.oid };
+  return { merged: value.sha };
 }
 
 type ErrorReadback = { readonly state: 'open' } | { readonly state: 'merged'; readonly merge_commit_sha: string };
@@ -638,7 +630,7 @@ export function executePublicationMerge(input: PublicationMergeInput): Publicati
   const errors: { value?: string } = {};
   try {
     const merged = sendMergeOnce(input, prepared, errors);
-    if (merged === null) return failure(6, 'provider_rejected', `GitHub rejected mergePullRequest: ${errors.value}`);
+    if (merged === null) return failure(6, 'provider_rejected', `GitHub rejected the squash merge: ${errors.value}`);
     mergeCommitSha = merged;
     parentSha = proveMerge(input, mergeCommitSha, prepared.base_ref);
     assertParentAllowedMerge(input, prepared.gating, parentSha, mergeCommitSha);

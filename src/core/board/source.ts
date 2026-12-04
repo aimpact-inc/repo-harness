@@ -1,11 +1,7 @@
 /**
- * Decoders for the provider reads behind the board: the parent GraphQL read,
- * the pull request GraphQL read, and the protocol comments in them. Each
- * decoder refuses the first field it cannot read. The collector follows the
- * cursors of the parent's sub-issues and comments to the last page; any other connection
- * that has more pages than one read returns fails closed, because a missing
- * sub-issue, blocked-by edge or pull request would change the board without a
- * trace.
+ * Decoders for board provider reads and their protocol comments.
+ * Missing or malformed evidence can change the board, so each decoder
+ * refuses fields it cannot read.
  */
 
 import type { Nodes } from 'mdast';
@@ -13,14 +9,12 @@ import { fromMarkdown } from 'mdast-util-from-markdown';
 import { GITHUB_NAME_PATTERN, GITHUB_OWNER_PATTERN } from './github-repository';
 import { commentId, field, type BoardCommentPageV1, type BoardCommentV1 } from './protocol-comments';
 import {
-  blockedBy,
   blockedByEntries,
   comments,
   connectionNodes,
   count,
   fail,
   int,
-  issue,
   issueState,
   nodes,
   nullableStr,
@@ -126,24 +120,10 @@ export interface BoardReadinessInputsV1 {
 /** The most sub-issue pages that one parent read follows: 1000 sub-issues. */
 export const BOARD_SUB_ISSUE_PAGES = 20;
 
-/**
- * The most comment pages that one parent read follows: 10,000 comments. The
- * bound stops a runaway cursor; a parent thread above it fails the read closed.
- */
-export const BOARD_PARENT_COMMENT_PAGES = 100;
+/** A parent thread above this size fails the board read. */
+export const BOARD_PARENT_COMMENT_LIMIT = 10_000;
 
-export const BOARD_PAGE = { labels: 50, comments: 50, parent_comments: 100, sub_issues: 50, blocked_by: 50, timeline: 100, files: 100, checks: 100, repairs: 50, reviews: 20, threads: 50 } as const;
-
-export function decodeExternalBlocker(data: unknown, repository: string, number: number): Pick<BoardSubIssueReadV1, 'state' | 'blocked_by' | 'comments'> {
-  const label = `blocker ${repository}#${number}`;
-  const node = obj(obj(obj(data, label).repository, `${label} repository`).issue, `${label} issue`);
-  if (node.number !== number || repositoryName(node.repository, label).toLowerCase() !== repository.toLowerCase()) fail(`${label} identity does not match`);
-  return {
-    state: issueState(node.state, `${label}.state`),
-    blocked_by: blockedBy(node.blockedBy, `${label}.blockedBy`, repository),
-    comments: comments(node.comments, `${label}.comments`),
-  };
-}
+export const BOARD_PAGE = { labels: 50, comments: 50, sub_issues: 50, blocked_by: 50, timeline: 100, files: 100, checks: 100, repairs: 50, reviews: 20, threads: 50 } as const;
 
 /** One REST comment page shared by hold collection, park status and board posts. */
 export function decodeIssueComments(page: unknown, label: string): readonly BoardCommentV1[] {
@@ -157,100 +137,74 @@ export function decodeIssueComments(page: unknown, label: string): readonly Boar
   });
 }
 
-function subIssueRead(entry: unknown, label: string, repository: string): BoardSubIssueReadV1 {
-  const node = obj(entry, label);
-  const candidates = nodes(node.timelineItems, `${label}.timelineItems`, 'hasPreviousPage').flatMap((item) => {
-    const source = (item as Json | null)?.source as Json | undefined;
-    // A cross-reference from an issue has no PR fields; one from another repository is not ours.
-    if (source === undefined || source.number === undefined) return [];
-    const sourceRepo = str(obj(source.repository, `${label} source repository`).nameWithOwner, `${label} source repository`);
-    return sourceRepo.toLowerCase() === repository.toLowerCase() ? [int(source.number, `${label} source number`)] : [];
+function restIssueRepository(value: unknown, label: string): string {
+  const url = str(value, `${label}.repository_url`);
+  const prefix = 'https://api.github.com/repos/';
+  if (!url.startsWith(prefix)) fail(`${label} has no GitHub repository API URL`);
+  return repositoryName({ nameWithOwner: url.slice(prefix.length) }, label);
+}
+
+export function decodeRestIssue(value: unknown, repository: string, number?: number) {
+  const node = obj(value, 'issue');
+  const issueNumber = int(node.number, 'issue number');
+  const label = `${repository}#${issueNumber}`;
+  if ((number !== undefined && number !== issueNumber) || node.pull_request !== undefined
+    || restIssueRepository(node.repository_url, label).toLowerCase() !== repository.toLowerCase()) {
+    fail(`${label} does not match the issue selection`);
+  }
+  if (node.state !== 'open' && node.state !== 'closed') fail(`${label} has no issue state`);
+  const issue: Omit<BoardIssueReadV1, 'comments'> = {
+    number: issueNumber,
+    title: str(node.title, `${label}.title`),
+    url: str(node.html_url, `${label}.html_url`),
+    state: node.state,
+    labels: restIssueLabels(node.labels, label),
+    milestone: node.milestone === null ? null : str(obj(node.milestone, `${label}.milestone`).title, `${label}.milestone.title`),
+  };
+  return { issue, body: node.body === null ? '' : str(node.body, `${label}.body`),
+    comment_count: count(node.comments, `${label} comment count`),
+    blocker_count: count(obj(node.issue_dependencies_summary, `${label}.issue_dependencies_summary`).total_blocked_by, `${label} blocker count`),
+    sub_issue_count: count(obj(node.sub_issues_summary, `${label}.sub_issues_summary`).total, `${label} sub-issue total`),
+    parent: node.parent_issue_url == null ? null : parseRestIssueUrl(node.parent_issue_url, `${label}.parent_issue_url`),
+  };
+}
+
+export function decodeRestBlockedBy(rows: readonly unknown[], repository: string): readonly BoardIssueDependencyV1[] {
+  return rows.map(row => {
+    const node = obj(row, 'blocked-by issue');
+    const target = restIssueRepository(node.repository_url, 'blocked-by issue');
+    if (node.state !== 'open' && node.state !== 'closed') fail('the blocked-by issue state is invalid');
+    return {
+      number: int(node.number, 'blocked-by issue number'),
+      state: node.state,
+      ...(target.toLowerCase() === repository.toLowerCase() ? {} : { repository: target }),
+    };
   });
-  return Object.freeze({
-    ...issue(node, label),
-    blocked_by: blockedBy(node.blockedBy, `${label}.blockedBy`, repository),
-    pull_request_candidates: Object.freeze([...new Set(candidates)].sort((left, right) => left - right)),
+}
+
+/** Same-repository PRs with provider-recorded cross-references to the issue. */
+export function decodeRestPrCandidates(rows: readonly unknown[], repository: string): readonly number[] {
+  return rows.flatMap(row => {
+    const event = obj(row, 'issue timeline event');
+    if (event.event !== 'cross-referenced' || event.source == null) return [];
+    const source = obj(event.source, 'cross-reference source');
+    if (source.type !== 'issue') return [];
+    const referenced = obj(source.issue, 'cross-referenced issue');
+    if (referenced.pull_request == null || restIssueRepository(referenced.repository_url, 'cross-reference').toLowerCase() !== repository.toLowerCase()) return [];
+    return [int(referenced.number, 'cross-referenced PR number')];
   });
 }
 
-function parentSubIssues(data: unknown, at: number): Json {
-  return obj(obj(obj(obj(data, `page ${at} data`).repository, `page ${at} repository`).issue, `page ${at} issue`).subIssues, `page ${at} issue.subIssues`);
-}
-
-/** The cursor of the next sub-issue page of one parent read, or null on the last page. */
-export function parentReadNextCursor(data: unknown, at: number): string | null {
-  const info = obj(parentSubIssues(data, at).pageInfo, `page ${at} issue.subIssues.pageInfo`);
-  if (info.hasNextPage === false) return null;
-  if (info.hasNextPage !== true) fail(`page ${at} issue.subIssues.pageInfo.hasNextPage is not a boolean`);
-  if (typeof info.endCursor !== 'string' || info.endCursor === '') fail(`page ${at} issue.subIssues.pageInfo.endCursor is not a cursor`);
-  return info.endCursor;
-}
-
-function parentComments(data: unknown, at: number): Json {
-  return obj(obj(obj(obj(data, `comment page ${at} data`).repository, `comment page ${at} repository`).issue, `comment page ${at} issue`).comments, `comment page ${at} issue.comments`);
-}
-
-/** The cursor of the next older comment page of the parent, or null on the oldest page. */
-export function parentCommentsPreviousCursor(data: unknown, at: number): string | null {
-  const info = obj(parentComments(data, at).pageInfo, `comment page ${at} issue.comments.pageInfo`);
-  if (info.hasPreviousPage === false) return null;
-  if (info.hasPreviousPage !== true) fail(`comment page ${at} issue.comments.pageInfo.hasPreviousPage is not a boolean`);
-  if (typeof info.startCursor !== 'string' || info.startCursor === '') fail(`comment page ${at} issue.comments.pageInfo.startCursor is not a cursor`);
-  return info.startCursor;
-}
-
-/** The whole comment thread of the parent from its pages, newest page first: oldest comment first, never truncated. */
-function parentThread(commentPages: readonly unknown[]): BoardCommentPageV1 {
-  const older = commentPages.map((page, at) => {
-    if ((parentCommentsPreviousCursor(page, at) !== null) !== (at < commentPages.length - 1)) fail(`comment page ${at} issue.comments.pageInfo.hasPreviousPage does not match the page count`);
-    return comments(parentComments(page, at), `comment page ${at} issue.comments`).comments;
-  });
-  return Object.freeze({ truncated: false, comments: Object.freeze(older.reverse().flat()) });
-}
-
-/**
- * The `data` of each sub-issue page of the parent read (`PARENT_QUERY` in the
- * board collector), in cursor order. Every page names the same repository and
- * parent, and only the last page has no next page. The repository, parent and
- * repairs come from the first page. `commentPages` is the first page and then
- * each older page of the parent comments (`PARENT_COMMENTS_QUERY`), in cursor
- * order; only the last one has no previous page.
- */
-export function decodeParentRead(pages: readonly unknown[], commentPages: readonly unknown[], repository: string): BoardParentReadV1 {
-  if (pages.length === 0) fail('the parent read has no page');
-  const root = obj(pages[0], 'data');
-  const repo = obj(root.repository, 'repository');
-  const nameWithOwner = str(repo.nameWithOwner, 'repository.nameWithOwner');
-  if (nameWithOwner.toLowerCase() !== repository.toLowerCase()) fail(`repository is ${nameWithOwner}, expected ${repository}`);
-  const parentNode = obj(repo.issue, 'issue');
-  const seen = new Set<number>();
-  const subIssues = pages.flatMap((page, at) => {
-    const pageRepo = obj(obj(page, `page ${at} data`).repository, `page ${at} repository`);
-    if (pageRepo.nameWithOwner !== nameWithOwner || obj(pageRepo.issue, `page ${at} issue`).number !== parentNode.number) fail(`page ${at} names another repository or parent`);
-    if ((parentReadNextCursor(page, at) !== null) !== (at < pages.length - 1)) fail(`page ${at} issue.subIssues.pageInfo.hasNextPage does not match the page count`);
-    return nodes(parentSubIssues(page, at), `page ${at} issue.subIssues`, null).map((entry, index) => {
-      const subIssue = subIssueRead(entry, `page ${at} subIssues[${index}]`, repository);
-      // A sub-issue list that changed between two page reads can repeat an entry.
-      if (seen.has(subIssue.number)) fail(`sub-issue #${subIssue.number} is on more than one page`);
-      seen.add(subIssue.number);
-      return subIssue;
-    });
-  });
-  const search = obj(root.repairs, 'repairs');
-  if (!Number.isSafeInteger(search.issueCount) || (search.issueCount as number) > BOARD_PAGE.repairs) fail('repairs has more results than one read returns');
-  return Object.freeze({
-    repository: Object.freeze({
-      database_id: int(repo.databaseId, 'repository.databaseId'),
-      name_with_owner: nameWithOwner,
-      default_branch: str(obj(repo.defaultBranchRef, 'repository.defaultBranchRef').name, 'repository.defaultBranchRef.name'),
-    }),
-    parent: Object.freeze({ ...issue(parentNode, 'issue'), comments: parentThread(commentPages) }),
-    sub_issues: Object.freeze(subIssues),
-    repair_candidates: Object.freeze(nodes(search, 'repairs', null).map((entry, index) => {
-      const node = obj(entry, `repairs[${index}]`);
-      return Object.freeze({ number: int(node.number, `repairs[${index}].number`), body: str(node.body, `repairs[${index}].body`) });
-    })),
-  });
+export function decodeRestRepairCandidates(value: unknown): BoardParentReadV1['repair_candidates'] {
+  const search = obj(value, 'repairs');
+  const total = count(search.total_count, 'repair issue count');
+  if (search.incomplete_results !== false || !Array.isArray(search.items) || search.items.length !== total || total > BOARD_PAGE.repairs) {
+    fail('repairs has incomplete search results');
+  }
+  return Object.freeze(search.items.map((entry, at) => {
+    const node = obj(entry, `repairs[${at}]`);
+    return Object.freeze({ number: int(node.number, `repairs[${at}].number`), body: node.body === null ? '' : str(node.body, `repairs[${at}].body`) });
+  }));
 }
 
 /** `data` of the pull request read: one `pr<number>` alias per requested number. */
@@ -324,54 +278,60 @@ export interface BoardOpenIssuesReadV1 {
   readonly issues: readonly BoardOpenIssueSummaryV1[];
 }
 
-function normalizeOpenIssueLabels(rawLabels: unknown, label: string): readonly string[] | undefined {
-  if (rawLabels === undefined) return undefined;
-  const names = nodes(rawLabels, `${label}.labels`, 'hasNextPage').map((entry, index) =>
-    str(obj(entry, `${label}.labels[${index}]`).name, `${label}.labels[${index}].name`));
-  return Object.freeze([...new Set(names)].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0)));
+export function decodeRestRepository(value: unknown): BoardRepositoryReadV1 {
+  const repo = obj(value, 'repository');
+  return Object.freeze({
+    database_id: int(repo.id, 'repository.id'),
+    name_with_owner: repositoryName({ nameWithOwner: repo.full_name }, 'repository'),
+    default_branch: str(repo.default_branch, 'repository.default_branch'),
+  });
 }
 
-/**
- * The pages of `gh api graphql --paginate --slurp` for the parent list read
- * (`OPEN_ISSUES_QUERY` in the parent list collector). Every page names the
- * same repository, and the last page has no next page.
- */
-export function decodeOpenIssuesRead(pages: unknown): BoardOpenIssuesReadV1 {
+function restIssueLabels(value: unknown, label: string): readonly string[] {
+  if (!Array.isArray(value)) fail(`${label}.labels is not an array`);
+  return Object.freeze(value.map(entry => str(obj(entry, `${label} label`).name, `${label} label name`)));
+}
+
+/** The REST list endpoint also returns pull requests. Only issues have sub-issue progress. */
+export function decodeOpenIssuesRead(repository: BoardRepositoryReadV1, pages: unknown): BoardOpenIssuesReadV1 {
   if (!Array.isArray(pages) || pages.length === 0) fail('the open issue read has no page');
-  let repository: BoardOpenIssuesReadV1['repository'] | null = null;
+  const seen = new Set<number>();
   const issues = pages.flatMap((page, at) => {
-    const repo = obj(obj(obj(page, `page ${at}`).data, `page ${at} data`).repository, `page ${at} repository`);
-    const current = { database_id: int(repo.databaseId, 'repository.databaseId'), name_with_owner: str(repo.nameWithOwner, 'repository.nameWithOwner') };
-    if (repository !== null && (repository.database_id !== current.database_id || repository.name_with_owner !== current.name_with_owner)) fail(`page ${at} names another repository`);
-    repository = current;
-    const connection = obj(repo.issues, `page ${at} issues`);
-    const next = obj(connection.pageInfo, `page ${at} issues.pageInfo`).hasNextPage;
-    if (next !== (at < pages.length - 1)) fail(`page ${at} issues.pageInfo.hasNextPage does not match the page count`);
-    return nodes(connection, `page ${at} issues`, null).map((entry, index) => {
-      const label = `page ${at} issues[${index}]`;
-      const node = obj(entry, label);
-      const summary = obj(node.subIssuesSummary, `${label}.subIssuesSummary`);
-      const body = node.body === undefined ? undefined : str(node.body, `${label}.body`);
-      const labels = normalizeOpenIssueLabels(node.labels, label);
-      const parentNumber = node.parent === undefined
-        ? undefined
-        : node.parent === null
-          ? null
-          : int(obj(node.parent, `${label}.parent`).number, `${label}.parent.number`);
-      return Object.freeze({
-        number: int(node.number, `${label}.number`),
+    if (!Array.isArray(page)) fail(`page ${at} has no issue list`);
+    return page.flatMap(entry => {
+      const node = obj(entry, `page ${at} issue`);
+      if (node.pull_request !== undefined) return [];
+      const number = int(node.number, 'issue number');
+      const label = `issue #${number}`;
+      if (node.state !== 'open' || restIssueRepository(node.repository_url, label).toLowerCase() !== repository.name_with_owner.toLowerCase()) {
+        fail(`${label} is outside the open issue selection`);
+      }
+      if (seen.has(number)) fail(`${label} appears more than once in the open issue list`);
+      seen.add(number);
+      const summary = obj(node.sub_issues_summary, `${label}.sub_issues_summary`);
+      const parent = node.parent_issue_url == null ? null : parseRestIssueUrl(node.parent_issue_url, `${label}.parent_issue_url`);
+      return [Object.freeze({
+        number,
         title: str(node.title, `${label}.title`),
-        url: str(node.url, `${label}.url`),
-        created_at: time(node.createdAt, `${label}.createdAt`),
-        updated_at: time(node.updatedAt, `${label}.updatedAt`),
-        ...(body === undefined ? {} : { body }),
-        ...(labels === undefined ? {} : { labels }),
-        ...(parentNumber === undefined ? {} : { parent_number: parentNumber }),
-        sub_issues: Object.freeze({ total: count(summary.total, `${label}.subIssuesSummary.total`), completed: count(summary.completed, `${label}.subIssuesSummary.completed`) }),
-      });
+        url: str(node.html_url, `${label}.html_url`),
+        created_at: time(node.created_at, `${label}.created_at`),
+        updated_at: time(node.updated_at, `${label}.updated_at`),
+        body: node.body === null ? '' : str(node.body, `${label}.body`),
+        labels: Object.freeze([...new Set(restIssueLabels(node.labels, label))].sort()),
+        parent_number: parent?.number ?? null,
+        sub_issues: Object.freeze({ total: count(summary.total, `${label} sub-issue total`), completed: count(summary.completed, `${label} sub-issues completed`) }),
+      })];
     });
   });
-  return Object.freeze({ repository: Object.freeze(repository!), issues: Object.freeze(issues) });
+  return Object.freeze({ repository, issues: Object.freeze(issues) });
+}
+
+const REST_ISSUE_URL = new RegExp(`^https://api\\.github\\.com/repos/(${GITHUB_OWNER_PATTERN}/${GITHUB_NAME_PATTERN})/issues/([1-9]\\d*)$`, 'u');
+
+function parseRestIssueUrl(value: unknown, label: string): { readonly repository: string; readonly number: number } {
+  const match = REST_ISSUE_URL.exec(str(value, label));
+  if (match === null) fail(`${label} is not a GitHub issue API URL`);
+  return { repository: match[1]!, number: int(Number(match[2]), `${label} number`) };
 }
 
 export interface BoardStandaloneIssueMetadataV1 {

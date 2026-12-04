@@ -3,6 +3,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, 
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { commitAll, initGitRepo, run, tmpWorkspace } from './helpers/repo-fixture';
+import { boardRestFixture } from './helpers/board-rest-fixture';
 import { A12_NO_PR_MS, A13_IDLE_MS, A14_RED_MS, A15_FAIL_MS, A16_QUESTION_MS, A17_BLOCKED_MS, A20_STUCK_MS, STALLED_WORKING_MS, BOARD_PRIORITY_ORDER, BOARD_RULE_PRIORITY, advanceA22ProbeObservations, evaluateBoardAttention, renderAttentionText, type BoardPriority, type BoardRuleId } from '../src/core/board/attention';
 import { ADVISOR_WAKES_PER_DAY, MAX_SENDS_PER_FINDING, RENUDGE_INTERVAL_MS, WINDOW_WITH_WORKERS_MS, WINDOW_WITHOUT_WORKERS_MS, attentionEscalationKey, attentionFindingKey, planAttentionDeliveries, type AttentionHostPortsV1, type AttentionSentV1 } from '../src/core/board/attention-delivery';
 import { REVIEW_COLLECT_TICK_MS, WATCHER_COLLECT_BACKOFF_MS, attentionLogPath, attentionQuotaWatcher, attentionWatchDoctorCheck, collectFinishedReviews, runAttentionWindow, serviceTerminalRepository, startAttentionWatch, type ReviewCollectPorts } from '../src/effects/board/attention-watch';
@@ -83,10 +84,10 @@ else process.exit(2);
 
 interface Replay {
   readonly parent?: (data: Json) => void;
-  /** Splits the edited parent read into sub-issue pages of this size, linked by cursors `c1`, `c2`...; then edits the pages. */
-  readonly pages?: { readonly size: number; readonly edit?: (pages: Json[]) => void };
-  /** Older parent comment pages, newer page first, linked by cursors `k1`, `k2`...; `edit` gets the first parent page and then these pages. */
-  readonly comments?: { readonly older: Json[][]; readonly edit?: (pages: Json[]) => void };
+  /** Splits the edited parent read into REST sub-issue pages. */
+  readonly pages?: { readonly size: number };
+  /** Older parent comment pages, newer page first. */
+  readonly comments?: { readonly older: Json[][] };
   readonly pulls?: (data: Json) => void;
   /** Edits the recorded `archctx resolve` results of the open pull request files. */
   readonly owners?: (results: Json[]) => void;
@@ -155,12 +156,6 @@ function replayInput(options: Replay): BoardCollectInput {
   writeFileSync(join(root, 'bin/hc'), HC); chmodSync(join(root, 'bin/hc'), 0o755);
   const parent = JSON.parse(fixture('parent-1474.graphql.json')); options.parent?.(parent.data);
   const parentPages = options.pages === undefined ? [parent] : subIssuePages(parent, options.pages.size);
-  options.pages?.edit?.(parentPages);
-  const commentPages: Json[] = (options.comments?.older ?? []).map((nodes, at, older) => ({
-    data: { repository: { issue: { comments: { pageInfo: { hasPreviousPage: at < older.length - 1, startCursor: `k${at + 2}` }, nodes } } } },
-  }));
-  if (options.comments !== undefined) parentPages[0]!.data.repository.issue.comments.pageInfo = { hasPreviousPage: true, startCursor: 'k1' };
-  options.comments?.edit?.([parentPages[0]!, ...commentPages]);
   const pulls = JSON.parse(fixture('pull-requests-1474.graphql.json')); options.pulls?.(pulls.data);
   const resolved = JSON.parse(fixture('archctx-resolve-1474.json')); options.owners?.(resolved.data.results);
   const answer = (value: unknown) => ({ status: 0, stdout: typeof value === 'string' ? value : JSON.stringify(value) });
@@ -171,12 +166,8 @@ function replayInput(options: Replay): BoardCollectInput {
     host: options.host ?? boardHostPorts({ env: { PATH: `${join(root, 'bin')}:/bin:/usr/bin`, FIXTURES, HC_VERSION: options.hcVersion ?? HC_MIN_VERSION } }),
     gh_runner: (args) => {
       if (args[0] === 'repo') return answer({ nameWithOwner: 'Ancienttwo/repo-harness' });
-      if (args[1] === 'graphql' && args.some(arg => arg.includes('subIssues'))) {
-        const after = args.find(arg => arg.startsWith('after='));
-        return answer(parentPages[after === undefined ? 0 : Number(after.slice('after=c'.length))]);
-      }
-      const before = args.find(arg => arg.startsWith('before='));
-      if (args[1] === 'graphql' && before !== undefined) return answer(commentPages[Number(before.slice('before=k'.length)) - 1]);
+      const parentReply = boardRestFixture(args, parentPages, options.comments?.older);
+      if (parentReply !== undefined) return parentReply;
       if (args[1] === 'graphql') return answer(pulls);
       if (args.some(arg => arg.includes('actions/workflows/ci.yml/runs'))) return answer(fixture('daily-run.json'));
       if (args.includes('repos/Ancienttwo/repo-harness/contents/.ai/harness/policy.json?ref=main')) return options.policy ?? POLICY_ABSENT;
@@ -185,7 +176,6 @@ function replayInput(options: Replay): BoardCollectInput {
         const base = decodeURIComponent(protection.split('/')[4]!);
         return options.protection?.(base) ?? answer({ required_status_checks: { contexts: ['Required / CI'] } });
       }
-      if (args.includes('repos/{owner}/{repo}')) return answer({ id: 1_000_001 });
       const issueRead = args.map(arg => /^repos\/Ancienttwo\/repo-harness\/issues\/(\d+)$/u.exec(arg)).find(match => match !== null);
       if (issueRead) {
         const number = Number(issueRead[1]);
@@ -647,11 +637,8 @@ test('board read: the readiness reads of one board share one answer for the repo
   };
   const count = (calls: readonly string[], prefix: string) => calls.filter(call => call.startsWith(prefix)).length;
   const { board, calls, readiness } = run(() => false);
-  // One page of parent comments (no older page): 7 board reads (2 of them the protection of the two base refs), 22 readiness reads,
-  // 3 closed-issue body reads (#1475, #1476, #1479 for the 3 open non-Low unaccepted PRs) and,
-  // for #1494 and #1499, which change `.github/workflows/ci.yml`, one REST files page, the merge base and the old text (absent, so no head read).
-  expect(calls).toHaveLength(38);
-  expect(count(calls, 'api --hostname github.com repos/Ancienttwo/repo-harness/issues/')).toBe(3);
+  const linkedIssueReads = calls.filter(call => /\/issues\/(1475|1476|1479)$/u.test(call));
+  expect(linkedIssueReads).toHaveLength(3);
   expect(count(calls, 'api repos/Ancienttwo/repo-harness/branches/main/protection ')).toBe(1);
   expect(count(calls, 'repo view github.com/Ancienttwo/repo-harness --json id,nameWithOwner')).toBe(1);
   expect(count(calls, 'api repos/Ancienttwo/repo-harness --hostname')).toBe(1);
@@ -1114,7 +1101,7 @@ test('board merge: an accepted, green, ready PR first in plan order is eligible,
   const merged = runBoardMerge({ ...replayInput(mergeReplay()), pr: null, dry_run: false, merge });
   expect([merged.target, merged.exit_code]).toEqual([1491, 0]);
   expect(calls.map(call => [call.pr_number, call.expected_head_sha, call.expected_base_sha, call.provider_repository_id, call.repository]))
-    .toEqual([[1491, pr.head_sha, pr.base_sha, '1000001', 'Ancienttwo/repo-harness']]);
+    .toEqual([[1491, pr.head_sha, pr.base_sha, '1186405141', 'Ancienttwo/repo-harness']]);
   const dry = runBoardMerge({ ...replayInput(mergeReplay()), pr: 1491, dry_run: true, merge });
   const refused = runBoardMerge({ ...replayInput(mergeReplay()), pr: 1494, dry_run: false, merge });
   expect([dry.target, dry.exit_code, refused.target, refused.exit_code, calls.length]).toEqual([1491, 0, null, 4, 1]);
@@ -2083,19 +2070,34 @@ test('round 1 planned PR waits for a park reached through an external blocker', 
   const at = '2026-11-02T21:00:00Z';
   const seen: string[] = [];
   const gh_runner: BoardCollectInput['gh_runner'] = args => {
-    if (!args.some(arg => arg.startsWith('query=query ExternalBlocker'))) return input.gh_runner!(args);
-    const number = args.includes('number=1500') ? 1500 : 1501;
-    const repository = number === 1500 ? 'Ancienttwo/repo-harness' : 'Other/project';
-    expect(args).toContain(`owner=${repository.split('/')[0]}`);
-    expect(args).toContain(`name=${repository.split('/')[1]}`);
-    seen.push(`${repository}#${number}`);
-    const issue = { ...edge(number, repository), comments: { pageInfo: { hasPreviousPage: false }, nodes: number === 1501 ? [comment(PARK, at)] : [] },
-      blockedBy: { pageInfo: { hasNextPage: false }, nodes: number === 1500 ? [edge(1501, 'Other/project')] : [] } };
-    return { status: 0, stdout: JSON.stringify({ data: { repository: { issue } } }) };
+    const path = args[3] ?? '';
+    const target = /^repos\/(Ancienttwo\/repo-harness|Other\/project)\/issues\/(1500|1501)(.*)$/u.exec(path);
+    if (target === null) return input.gh_runner!(args);
+    const [, repository, number, resource] = target;
+    expect(repository).toBe(number === '1500' ? 'Ancienttwo/repo-harness' : 'Other/project');
+    const ok = (value: unknown) => ({ status: 0, stdout: JSON.stringify(value) });
+    if (resource === '') {
+      seen.push(`${repository}#${number}`);
+      return ok(restBlocker(repository!, Number(number), number === '1500' ? 1 : 0, number === '1501' ? 1 : 0));
+    }
+    if (resource!.startsWith('/dependencies/blocked_by?')) return ok([number === '1500' ? [restBlocker('Other/project', 1501, 0, 1)] : []]);
+    if (resource!.startsWith('/comments?')) return ok(number === '1501' ? [restComment(comment(PARK, at))] : []);
+    throw new Error(`unexpected blocker read: ${path}`);
   };
   const result = runBoardMerge({ ...input, gh_runner, pr: 1491, dry_run: true });
   expect(seen).toEqual(['Ancienttwo/repo-harness#1500', 'Other/project#1501']);
   expect(result.decisions.find(entry => entry.pr === 1491)).toMatchObject({ reason: 'merge_order', detail: expect.stringContaining('Other/project#1501') });
+});
+
+const restBlocker = (repository: string, number: number, blockers: number, comments: number) => ({
+  number, state: 'open', title: `Issue #${number}`, html_url: `https://github.com/${repository}/issues/${number}`,
+  repository_url: `https://api.github.com/repos/${repository}`, labels: [], milestone: null, body: null,
+  comments, issue_dependencies_summary: { total_blocked_by: blockers },
+  sub_issues_summary: { total: 0, completed: 0 },
+});
+
+const restComment = ({ url, createdAt, authorAssociation, body }: Json) => ({
+  html_url: url, created_at: createdAt, author_association: authorAssociation, body,
 });
 
 test('an external blocker with a regular hold and a park keeps the earlier unit in merge order', () => {
@@ -2107,17 +2109,16 @@ test('an external blocker with a regular hold and a park keeps the earlier unit 
     pulls: secondPass,
   }, AUTOPILOT_ON));
   const gh_runner: BoardCollectInput['gh_runner'] = args => {
-    if (!args.some(arg => arg.startsWith('query=query ExternalBlocker'))) return input.gh_runner!(args);
-    expect(args).toContain('number=1500');
-    const issue = {
-      ...edge,
-      comments: { pageInfo: { hasPreviousPage: false }, nodes: [
+    const path = args[3] ?? '';
+    const subject = 'repos/Ancienttwo/repo-harness/issues/1500';
+    const ok = (value: unknown) => ({ status: 0, stdout: JSON.stringify(value) });
+    if (path === subject) return ok(restBlocker(repository.nameWithOwner, 1500, 0, 2));
+    if (path.startsWith(`${subject}/dependencies/blocked_by?`)) return ok([[]]);
+    if (path.startsWith(`${subject}/comments?`)) return ok([
         comment(renderMergeHoldComment({ issues: null, reason: 'Wait for a decision' }), '2026-11-02T20:59:00Z'),
         comment(PARK, '2026-11-02T21:00:00Z'),
-      ] },
-      blockedBy: { pageInfo: { hasNextPage: false }, nodes: [] },
-    };
-    return { status: 0, stdout: JSON.stringify({ data: { repository: { issue } } }) };
+      ].map(restComment));
+    return input.gh_runner!(args);
   };
   const result = runBoardMerge({ ...input, gh_runner, pr: 1491, dry_run: true });
   expect(result.decisions.find(entry => entry.pr === 1491)).toMatchObject({
@@ -2172,9 +2173,11 @@ test('round 3 a large hold history uses bounded requests and leaves the unrelate
   history.push(hold);
   const sizes: number[] = [];
   const pages: number[] = [];
+  const timelinePages: number[] = [];
   const gh_runner: BoardCollectInput['gh_runner'] = args => {
-    const endpoint = args.at(-1) ?? '';
-    if (!endpoint.includes('/issues/1479/comments?')) return input.gh_runner!(args);
+    const endpoint = args.find(arg => /\/issues\/1479\/(comments|timeline)\?/u.test(arg));
+    if (endpoint === undefined) return input.gh_runner!(args);
+    const timeline = endpoint.includes('/timeline?');
     if (args.includes('--paginate')) {
       return { status: null, stdout: '', error: Object.assign(new Error('spawnSync gh ENOBUFS'), { code: 'ENOBUFS' }) };
     }
@@ -2182,17 +2185,20 @@ test('round 3 a large hold history uses bounded requests and leaves the unrelate
     const size = Number(options.get('per_page'));
     const page = Number(options.get('page'));
     expect(size).toBeGreaterThan(0);
-    expect(page).toBe(pages.length + 1);
-    pages.push(page);
-    const stdout = JSON.stringify(history.slice((page - 1) * size, page * size).map(({ url, createdAt, authorAssociation, body }) =>
-      ({ html_url: url, created_at: createdAt, author_association: authorAssociation, body })));
-    sizes.push(Buffer.byteLength(stdout));
+    const observedPages = timeline ? timelinePages : pages;
+    expect(page).toBe(observedPages.length + 1);
+    observedPages.push(page);
+    const rows = history.slice((page - 1) * size, page * size).map(restComment);
+    const stdout = JSON.stringify(timeline ? rows.map(row => ({ ...row, event: 'commented' })) : rows);
+    if (!timeline) sizes.push(Buffer.byteLength(stdout));
+    expect(Buffer.byteLength(stdout)).toBeLessThan(GH_MAX_BUFFER_BYTES);
     return { status: 0, stdout };
   };
   const result = runBoardMerge({ ...input, gh_runner, pr: 1491, dry_run: true });
   expect(sizes.length).toBeGreaterThan(1);
   expect(Math.max(...sizes)).toBeLessThan(GH_MAX_BUFFER_BYTES);
   expect(sizes.reduce((total, size) => total + size, 0)).toBeGreaterThan(GH_MAX_BUFFER_BYTES);
+  expect(timelinePages).toEqual(pages);
   expect(result.target).toBe(1491);
 });
 
@@ -2325,54 +2331,33 @@ test('each attention finding names its priority, and a delivery sorts the entrie
   for (const line of lines.slice(attention.findings.length)) expect(line).toMatch(/^[AR][0-9]+ not evaluated: /u);
 });
 
-test('board read: every sub-issue page of the parent reaches the board and the merge_order gate; a truncated or repeating page, a repeated cursor and a stream above the page cap fail closed; so does a parent comment page without a cursor or with a repeated one', () => {
+test('board read observes every REST parent page and refuses an incomplete parent source', () => {
   const single = replay();
   const paged = replay({ pages: { size: 4 } });
   expect(paged.items.map(item => [item.number, item.pull_requests])).toEqual(single.items.map(item => [item.number, item.pull_requests]));
   // #1482 is on the third page: the gate sees it closed, as it sees a closed sub-issue on the first page.
   const closedOnLastPage = mergeReplay({ order: [1482, 1475], parent: (data) => { issueNode(data, 1482).state = 'CLOSED'; } }, { pages: { size: 4 } });
   expect(boardMergeDecisions(replay(closedOnLastPage)).find(entry => entry.pr === 1491)).toEqual({ pr: 1491, eligible: true });
-  const refusal = (edit: (pages: Json[]) => void) => {
-    try { replay({ pages: { size: 4, edit } }); return 'read'; } catch (error) { return error instanceof BoardSourceError ? error.message : String(error); }
-  };
-  expect([
-    refusal((pages) => { pages[1]!.data.repository.issue.subIssues.pageInfo.endCursor = null; }),
-    refusal((pages) => { pages[2]!.data.repository.issue.subIssues.nodes.push(pages[0]!.data.repository.issue.subIssues.nodes[0]); }),
-    refusal((pages) => { pages[1]!.data.repository.issue.subIssues.pageInfo.endCursor = 'c1'; }),
-    refusal((pages) => { pages[2]!.data.repository.issue.subIssues.pageInfo = { hasNextPage: true, endCursor: 'c1' }; }),
-    // An advancing stream of empty pages: page n names cursor c(n+1).
-    refusal((pages) => {
-      pages[2]!.data.repository.issue.subIssues.pageInfo.hasNextPage = true;
-      for (let at = 3; at <= 25; at += 1) {
-        const page = structuredClone(pages[2]!);
-        page.data.repository.issue.subIssues = { pageInfo: { hasNextPage: true, endCursor: `c${at + 1}` }, nodes: [] };
-        pages.push(page);
-      }
-    }),
-  ]).toEqual([
-    'board source invalid: page 1 issue.subIssues.pageInfo.endCursor is not a cursor',
-    'board source invalid: sub-issue #1475 is on more than one page',
-    'board source invalid: issue.subIssues cursor c1 repeats',
-    'board source invalid: issue.subIssues cursor c1 repeats',
-    'board source invalid: issue.subIssues has more than 20 pages of 50',
-  ]);
-  const commentRefusal = (edit: (pages: Json[]) => void) => {
-    try { replay({ comments: { older: [[], []], edit } }); return 'read'; } catch (error) { return error instanceof BoardSourceError ? error.message : String(error); }
-  };
-  expect([
-    commentRefusal((pages) => { pages[0]!.data.repository.issue.comments.pageInfo.startCursor = null; }),
-    commentRefusal((pages) => { pages[1]!.data.repository.issue.comments.pageInfo.startCursor = 'k1'; }),
-    commentRefusal((pages) => { delete pages[2]!.data; pages[2]!.errors = [{ message: 'timeout' }]; }),
-  ]).toEqual([
-    'board source invalid: comment page 0 issue.comments.pageInfo.startCursor is not a cursor',
-    'board source invalid: issue.comments cursor k1 repeats',
-    'BoardCollectError: GitHub GraphQL refused the board read: [{"message":"timeout"}]',
-  ]);
+  const input = replayInput({ pages: { size: 4 } });
+  const editPages = (edit: (pages: Json[][]) => unknown) => () => readParent({ ...input, gh_runner: args => {
+    const result = input.gh_runner!(args);
+    return args.some(arg => arg.endsWith('/sub_issues?per_page=50'))
+      ? { ...result, stdout: JSON.stringify(edit(JSON.parse(result.stdout))) }
+      : result;
+  } });
+  expect(editPages(pages => pages.slice(0, -1))).toThrow('does not match the parent count');
+  expect(editPages(pages => [[pages[0]![0], ...pages[0]!.slice(0, -1)], ...pages.slice(1)])).toThrow('is on more than one page');
+  expect(editPages(pages => [...pages, ...Array.from({ length: 18 }, () => [])])).toThrow('more than 20 pages');
+  expect(() => readParent({ ...input, gh_runner: args => args.some(arg => arg.includes('/issues/1474/comments?'))
+    ? { status: 1, stdout: '', stderr: 'HTTP 502' }
+    : input.gh_runner!(args) })).toThrow(BoardCollectError);
   // A coordinator claim on an older page is active until its release on the newest page.
   const claim = comment('repo-harness issue claim\nStatus: active\nRole: coordinator', '2026-11-01T09:00:00Z');
   const release = comment(`repo-harness issue claim status\nClaim: ${claim.url}\nStatus: released`, '2026-11-02T22:30:00Z');
+  const earlier = [claim, ...Array.from({ length: 20 }, (_, index) => comment('Batch progress',
+    new Date(Date.parse(claim.createdAt) + (index + 1) * 1_000).toISOString()))];
   const coordinator = (released: boolean) => {
-    const { parent } = readParent(replayInput(mergeReplay({ parent: (data) => { if (released) data.repository.issue.comments.nodes.push(release); } }, { comments: { older: [[claim]] } })));
+    const { parent } = readParent(replayInput(mergeReplay({ parent: (data) => { if (released) data.repository.issue.comments.nodes.push(release); } }, { comments: { older: [earlier] } })));
     const quota = {
       claude: { state: 'normal', remaining: 80, mode: 'normal' },
       chatgpt: { state: 'normal', remaining: 30, mode: 'normal', credits: 'off' },
@@ -2411,13 +2396,10 @@ test('board merge: every hold stays in force until a strictly newer release on i
     // The parent thread is read to its oldest page: a hold there stays in force until a newer release.
     mergeReason({}, { comments: { older: [[comment(HOLD, '2026-11-01T10:00:00Z')]] } }),
     mergeReason(on(['parent', RELEASE, '2026-11-02T21:00:00Z']), { comments: { older: [[comment(HOLD, '2026-11-01T10:00:00Z')]] } }),
-    mergeReason({ parent: (data) => { issueNode(data, 1475).comments.pageInfo.hasPreviousPage = true; } }),
-    // Truncated: the oldest #1475 comment read is 18:34:59Z. A release at that boundary can tie an omitted hold; a later one cannot.
-    ...['2026-11-02T18:34:59Z', '2026-11-02T21:00:00Z'].map(at => mergeReason({ parent: (data) => {
-      issueNode(data, 1475).comments.nodes.push(comment(RELEASE, at));
-      issueNode(data, 1475).comments.pageInfo.hasPreviousPage = true;
-    } })),
-  ]).toEqual(['held', 'eligible', 'held', 'held', 'held', 'eligible', 'held', 'held', 'held', 'eligible', 'hold_unknown', 'hold_unknown', 'eligible']);
+    mergeReason(on(['issue', HOLD, '2026-11-02T18:34:59Z'])),
+    ...['2026-11-02T18:34:59Z', '2026-11-02T21:00:00Z'].map(at =>
+      mergeReason(on(['issue', HOLD, '2026-11-02T18:34:59Z'], ['issue', RELEASE, at]))),
+  ]).toEqual(['held', 'eligible', 'held', 'held', 'held', 'eligible', 'held', 'held', 'held', 'eligible', 'held', 'held', 'eligible']);
 });
 
 test('board merge: no plan, a draft, plan holds, plan order for every linked item, the provisional Low path, a missing Claude review, a red Required / CI, readiness and the policy switch each refuse', () => {
@@ -2620,28 +2602,65 @@ test('async repository identity shares local admission and repository-id decodin
   await expect(readLocalRepositoryIdAsync({ ...input, env: { ...env, IDENTITY_REPLY: '{"id":0}' } }, isGitHubRemote)).rejects.toThrow('the local GitHub repository id is unknown');
 });
 
-test('parent list: one paginated issue read and one hc list give the open parents with progress and live seats, seats first', () => {
-  // Recorded on 2026-11-04: `gh api graphql --paginate --slurp` with OPEN_ISSUES_QUERY on Ancienttwo/repo-harness, one page
-  // of twelve open issues; #1651 is the only one with sub-issues. #1474 is closed now, so the replay adds it as an older
-  // open parent, because the recorded seat terminals name it.
-  const pages = JSON.parse(fixture('open-issues.graphql.json'));
-  const repository = pages[0].data.repository;
-  repository.issues.nodes.push({ number: 1474, title: 'herdr-core 迁移：退役 classic herdr CLI（G37）', url: 'https://github.com/Ancienttwo/repo-harness/issues/1474', createdAt: '2026-11-02T22:00:00Z', updatedAt: '2026-11-02T23:00:00Z', subIssuesSummary: { total: 9, completed: 2 } });
+test('parent list reads REST issue progress and joins the existing seat projection', () => {
+  const recorded = JSON.parse(fixture('open-issues.graphql.json'))[0].data.repository;
+  const repository = { id: recorded.databaseId, full_name: recorded.nameWithOwner, default_branch: 'main' };
+  const repositoryUrl = `https://api.github.com/repos/${repository.full_name}`;
+  const issuesEndpoint = `repos/${repository.full_name}/issues?state=open&sort=updated&direction=desc&per_page=100`;
+  const issues: Json[] = recorded.issues.nodes.map((node: Json) => ({
+    number: node.number,
+    title: node.title,
+    html_url: node.url,
+    created_at: node.createdAt,
+    updated_at: node.updatedAt,
+    sub_issues_summary: node.subIssuesSummary,
+    state: 'open',
+    repository_url: repositoryUrl,
+    body: null,
+    labels: [],
+  }));
+  issues.push({
+    number: 1474,
+    title: 'herdr-core 迁移：退役 classic herdr CLI（G37）',
+    html_url: 'https://github.com/Ancienttwo/repo-harness/issues/1474',
+    created_at: '2026-11-02T22:00:00Z',
+    updated_at: '2026-11-02T23:00:00Z',
+    sub_issues_summary: { total: 9, completed: 2 },
+    state: 'open',
+    repository_url: repositoryUrl,
+    body: null,
+    labels: [],
+  });
+  Object.assign(issues[0]!, {
+    body: 'Issue specification v2',
+    labels: [{ name: 'P1' }, { name: 'bug' }, { name: 'P1' }],
+    parent_issue_url: `${repositoryUrl}/issues/1651`,
+  });
+  const pull = { ...issues[0], number: 1999, pull_request: { url: `${repositoryUrl}/pulls/1999` } };
   const calls: (readonly string[])[] = [];
-  const answer = (value: unknown) => (args: readonly string[]): GhAnswer => { calls.push(args); return { status: 0, stdout: JSON.stringify(value) }; };
+  const answer = (pages: unknown) => (args: readonly string[]): GhAnswer => {
+    calls.push(args);
+    if (args[3] === 'repos/{owner}/{repo}') return { status: 0, stdout: JSON.stringify(repository) };
+    if (args[3] === issuesEndpoint) return { status: 0, stdout: JSON.stringify(pages) };
+    throw new Error(`unexpected gh call: ${args.join(' ')}`);
+  };
+  const pages = [[...issues, pull]];
   const list = replayParents(answer(pages));
   expect(decodeBoardParents(JSON.parse(JSON.stringify(list)))).toEqual(list);
+  expect(calls.splice(0)).toEqual([
+    ['api', '--hostname', 'github.com', 'repos/{owner}/{repo}'],
+    ['api', '--hostname', 'github.com', issuesEndpoint, '--paginate', '--slurp'],
+  ]);
   const withRepoRoot = tmpWorkspace('board-parents-repo'); roots.push(withRepoRoot);
-  const withRepoCalls: (readonly string[])[] = [];
-  const withRepo = collectBoardParentsWithRepository({
+  const input = {
     repo_root: withRepoRoot,
     now: () => REPLAY_NOW,
-    gh_runner: (args) => { withRepoCalls.push(args); return { status: 0, stdout: JSON.stringify(pages) }; },
     host: boardHostPorts({ env: { PATH: '/bin:/usr/bin', FIXTURES } }),
-  });
-  expect(withRepo.repository_id).toBe(repository.databaseId);
+  };
+  const withRepo = collectBoardParentsWithRepository({ ...input, gh_runner: answer(pages) });
+  expect(withRepo.repository_id).toBe(repository.id);
   expect(withRepo.parents).toEqual(list);
-  expect(withRepo.open_issues).toHaveLength(repository.issues.nodes.length);
+  expect(withRepo.open_issues).toHaveLength(issues.length);
   expect(withRepo.open_issues?.find(issue => issue.number === 1474)).toEqual({
     number: 1474,
     title: 'herdr-core 迁移：退役 classic herdr CLI（G37）',
@@ -2649,71 +2668,33 @@ test('parent list: one paginated issue read and one hc list give the open parent
     created_at: '2026-11-02T22:00:00Z',
     updated_at: '2026-11-02T23:00:00Z',
     sub_issues: { total: 9, completed: 2 },
+    body: '',
+    labels: [],
+    parent_number: null,
   });
-  expect(withRepoCalls).toHaveLength(1);
-  // Present body and labels in OPEN_ISSUES_QUERY decode to body and sorted unique labels, and fail closed when labels truncate.
-  const enrichedPages = JSON.parse(fixture('open-issues.graphql.json'));
-  const enrichedNode = enrichedPages[0].data.repository.issues.nodes[0];
-  enrichedNode.body = 'Issue specification v2';
-  enrichedNode.labels = { pageInfo: { hasNextPage: false }, nodes: [{ name: 'P1' }, { name: 'bug' }, { name: 'P1' }] };
-  enrichedNode.parent = { number: 1651 };
-  const siblingNode = enrichedPages[0].data.repository.issues.nodes[1];
-  siblingNode.parent = null;
-  const withRichRepo = collectBoardParentsWithRepository({
-    repo_root: withRepoRoot,
-    now: () => REPLAY_NOW,
-    gh_runner: () => ({ status: 0, stdout: JSON.stringify(enrichedPages) }),
-    host: boardHostPorts({ env: { PATH: '/bin:/usr/bin', FIXTURES } }),
+  expect(withRepo.open_issues?.[0]).toMatchObject({
+    body: 'Issue specification v2', labels: ['P1', 'bug'], parent_number: 1651,
   });
-  expect(withRichRepo.open_issues?.find(issue => issue.number === enrichedNode.number)).toMatchObject({
-    number: enrichedNode.number,
-    body: 'Issue specification v2',
-    labels: ['P1', 'bug'],
-    parent_number: 1651,
-  });
-  expect(withRichRepo.open_issues?.find(issue => issue.number === siblingNode.number)?.parent_number).toBeNull();
+  expect(withRepo.open_issues?.[1]?.parent_number).toBeNull();
 
-  const truncatedLabelsPages = JSON.parse(fixture('open-issues.graphql.json'));
-  truncatedLabelsPages[0].data.repository.issues.nodes[0].labels = { pageInfo: { hasNextPage: true }, nodes: [{ name: 'P1' }] };
-  expect(() => collectBoardParentsWithRepository({
-    repo_root: withRepoRoot,
-    now: () => REPLAY_NOW,
-    gh_runner: () => ({ status: 0, stdout: JSON.stringify(truncatedLabelsPages) }),
-    host: boardHostPorts({ env: { PATH: '/bin:/usr/bin', FIXTURES } }),
-  })).toThrow(BoardSourceError);
+  const malformed = [{ ...issues[0], labels: null }, ...issues.slice(1)];
+  expect(() => collectBoardParentsWithRepository({ ...input, gh_runner: answer([malformed]) })).toThrow(BoardSourceError);
 
-  // Large --slurp payload (>2 MiB across 40 open issues x 52 KB bodies) via stdout file redirect avoids spawnSync ENOBUFS (#3833).
-  const largeBody = 'L'.repeat(52 * 1024);
+  // Keep the large `--slurp` transport regression from #3833.
   const largeNodes = Array.from({ length: 40 }, (_, index) => ({
+    ...issues[0],
     number: 5000 + index,
-    title: `Large issue #${5000 + index}`,
-    body: largeBody,
-    url: `https://github.com/Ancienttwo/repo-harness/issues/${5000 + index}`,
-    createdAt: '2026-11-02T22:00:00Z',
-    updatedAt: '2026-11-02T23:00:00Z',
-    labels: { pageInfo: { hasNextPage: false }, nodes: [{ name: 'tier:medium' }] },
-    subIssuesSummary: { total: 0, completed: 0 },
+    body: 'L'.repeat(52 * 1024),
+    labels: [{ name: 'tier:medium' }],
   }));
   const largePayloadPath = join(withRepoRoot, 'large-open-issues.json');
-  writeFileSync(largePayloadPath, JSON.stringify([{
-    data: {
-      repository: {
-        databaseId: repository.databaseId,
-        nameWithOwner: repository.nameWithOwner,
-        issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: largeNodes },
-      },
-    },
-  }]));
+  writeFileSync(largePayloadPath, JSON.stringify([largeNodes]));
   const largeGhBin = join(withRepoRoot, 'fake-large-gh');
-  writeFileSync(largeGhBin, `#!${process.execPath}\nimport { readFileSync } from 'node:fs';\nprocess.stdout.write(readFileSync(${JSON.stringify(largePayloadPath)}, 'utf8'));\n`, { mode: 0o755 });
+  writeFileSync(largeGhBin, `#!${process.execPath}\nimport { readFileSync } from 'node:fs';\nif (process.argv[5] === 'repos/{owner}/{repo}') console.log(${JSON.stringify(JSON.stringify(repository))});\nelse process.stdout.write(readFileSync(${JSON.stringify(largePayloadPath)}, 'utf8'));\n`, { mode: 0o755 });
   const prevGhBin = process.env.REPO_HARNESS_GH_BIN;
   process.env.REPO_HARNESS_GH_BIN = largeGhBin;
   try {
-    const largeRead = collectBoardParentsWithRepository({
-      repo_root: withRepoRoot,
-      now: () => REPLAY_NOW,
-      host: boardHostPorts({ env: { PATH: '/bin:/usr/bin', FIXTURES } }),
-    });
+    const largeRead = collectBoardParentsWithRepository(input);
     expect(largeRead.open_issues).toHaveLength(40);
     expect(largeRead.open_issues?.[39]?.body).toHaveLength(52 * 1024);
     expect(largeRead.open_issues?.[39]?.labels).toEqual(['tier:medium']);
@@ -2721,7 +2702,6 @@ test('parent list: one paginated issue read and one hc list give the open parent
     if (prevGhBin === undefined) delete process.env.REPO_HARNESS_GH_BIN;
     else process.env.REPO_HARNESS_GH_BIN = prevGhBin;
   }
-  expect('repository_id' in list).toBe(false);
   // The operator-web fixture is this list.
   expect(list).toEqual(decodeBoardParents(boardParentsFixture));
   expect(list.repository).toBe('Ancienttwo/repo-harness');
@@ -2730,18 +2710,14 @@ test('parent list: one paginated issue read and one hc list give the open parent
   // The seats list keeps every seat terminal of the repository with its hc agent kind, status word and raw parent label.
   expect(decodeBoardSeats(boardSeatsFixture).seats.map(seat => [seat.address, seat.seat_status === 'observed' && [seat.seat, seat.issue, seat.pr], seat.parent, seat.agent, seat.status]))
     .toEqual([['t1', ['worker', 1476, 1499], '1474', 'codex', 'blocked'], ['t2', ['worker', 1475, 1491], '1474', 'claude-code', 'done'], ['t3', ['orchestrator', null, null], '1474', null, 'idle']]);
-  expect(calls).toHaveLength(1);
-  expect(calls[0]!.filter(arg => !arg.startsWith('query='))).toEqual(['api', 'graphql', '--hostname', 'github.com', '--paginate', '--slurp', '-f', '-F', 'owner={owner}', '-F', 'name={repo}']);
-  // Two pages give the same list as one.
-  const page = (nodes: unknown[], hasNextPage: boolean) => ({ data: { repository: { ...repository, issues: { pageInfo: { hasNextPage, endCursor: 'c' }, nodes } } } });
-  const split = [page(repository.issues.nodes.slice(0, 6), true), page(repository.issues.nodes.slice(6), false)];
+  const split = [issues.slice(0, 6), [...issues.slice(6), pull]];
   expect(replayParents(answer(split)).parents).toEqual(list.parents);
 
   // Each failed read is the whole result: no empty list and no partial list.
   const failure = (run: () => unknown) => { try { run(); return 'no error'; } catch (error) { return error instanceof BoardParentsError ? error.code : (error as Error).name; } };
   expect([
     failure(() => replayParents(() => ({ status: 1, stdout: '', stderr: 'HTTP 502' }))),
-    failure(() => replayParents(answer([split[0]]))),
+    failure(() => replayParents(answer([split[0], null]))),
   ]).toEqual(['parents_github_failed', new BoardSourceError('').name]);
   expect(replayParents(answer(pages), false)).toEqual(list);
   expect(() => decodeBoardParents({ ...list, protocol: 4 })).toThrow('unsupported board parents protocol: 4');
@@ -5783,13 +5759,13 @@ describe('board retro (#3205): the read-only projection of the lifecycle index a
   const RETRO_GH = `#!${process.execPath}
 const { appendFileSync, readFileSync } = require('fs');
 const dir = process.env.RETRO_GH;
+const boardRestFixture = ${boardRestFixture.toString()};
 const args = process.argv.slice(2);
 appendFileSync(dir + '/calls.jsonl', JSON.stringify(args) + '\\n');
 const out = name => process.stdout.write(readFileSync(dir + '/' + name, 'utf8'));
 if (args[0] === 'repo' && args[1] === 'view') out('repo.json');
 else if (args[0] === 'pr' && args[1] === 'list') out('prs.json');
 else if (args[0] === 'issue' && args[1] === 'list') out('issues.json');
-else if (args.includes('repos/{owner}/{repo}')) console.log('{"id":${REPOSITORY_ID}}');
 else if (args.includes('repos/Ancienttwo/repo-harness/pulls/1494')) out('pr1494.json');
 else if (args.some(arg => arg.includes('/actions/runs?branch=feat%2F1479-notify-relay&event=pull_request'))) {
   const url = new URL(args.at(-1), 'https://api.github.com/');
@@ -5801,9 +5777,12 @@ else if (args.some(arg => arg.includes('/actions/runs?branch=feat%2F1479-notify-
   });
   console.log(JSON.stringify({ total_count: runs.length, workflow_runs: runs.slice(0, Number(url.searchParams.get('per_page'))) }));
 }
-else if (args[1] === 'graphql' && args.some(arg => arg.includes('subIssues'))) out('parent.json');
 else if (args[1] === 'graphql') out('pulls.json');
-else process.exit(2);
+else {
+  const answer = boardRestFixture(args, [JSON.parse(readFileSync(dir + '/parent.json', 'utf8'))]);
+  if (answer === undefined) process.exit(2);
+  process.stdout.write(answer.stdout);
+}
 `;
   const run_ = (id: number, conclusion: string | null, created: string, updated: string) =>
     ({ id, name: 'Required / CI', status: 'completed', conclusion, created_at: created, run_started_at: created, updated_at: updated, html_url: `https://github.com/x/y/actions/runs/${id}` });
@@ -7459,7 +7438,7 @@ test('collectBoard reads closed-issue bodies only for open non-Low unaccepted PR
   const baseGh = input.gh_runner!;
   const trackingGh = (issueAnswer: (number: number) => GhAnswer): BoardCollectInput['gh_runner'] => (args) => {
     const match = /^repos\/Ancienttwo\/repo-harness\/issues\/(\d+)$/u.exec(args.at(-1) ?? '');
-    if (match !== null) {
+    if (match !== null && Number(match[1]) !== input.parent) {
       const num = Number(match[1]);
       issueCalls.push(num);
       return issueAnswer(num);
