@@ -206,7 +206,20 @@ function stateScopedKey(identity: string): string {
     .slice(0, 16);
 }
 
-const SYNCED_LOCAL_GIT_CONFIG_KEYS = ['user.name', 'user.email', 'commit.gpgsign', 'core.sshCommand'] as const;
+const SYNCED_LOCAL_GIT_CONFIG_KEYS = [
+  'user.name',
+  'user.email',
+  'user.signingkey',
+  'commit.gpgsign',
+  'gpg.format',
+  'gpg.program',
+  'gpg.openpgp.program',
+  'gpg.x509.program',
+  'gpg.ssh.program',
+  'gpg.ssh.defaultKeyCommand',
+  'gpg.ssh.allowedSignersFile',
+  'core.sshCommand',
+] as const;
 const WRITER_RELATIVE_REMOTE_BASE_CONFIG_KEY = 'repo-harness.relativeRemoteBase';
 
 function tryResolveGitDir(canonicalRepo: string): string | null {

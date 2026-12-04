@@ -3822,6 +3822,48 @@ describe('bootstrapWorktreeCodeGraph index seed cutover', () => {
     expect(existsSync(writerStatus.data.worktreePath)).toBe(true);
     expect(git(writerFromRepo, ['worktree', 'list', '--porcelain'])).toContain(realpathSync(writerStatus.data.worktreePath));
 
+    // Codex P2 (PRRT_kwDORrcbFc6_fJna): repo-local SSH signing keys sync into the isolated writer repo,
+    // allow signed commits via the configured SSH signer instead of falling back to GPG, and unset cleanly.
+    const signerLog = join(root, 'ssh-signer.log');
+    const stubSshSigner = join(root, 'ssh-signer.sh');
+    const allowedSigners = join(root, 'allowed_signers');
+    writeFileSync(allowedSigners, 'writer@example.invalid ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyMaterialOnly\n');
+    writeFileSync(
+      stubSshSigner,
+      `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(signerLog)}\nfor buf in "$@"; do :; done\nprintf '%s\\n' '-----BEGIN SSH SIGNATURE-----' 'stub' '-----END SSH SIGNATURE-----' > "\${buf}.sig"\n`,
+      { mode: 0o755 },
+    );
+    const signingConfigEntries: ReadonlyArray<readonly [string, string]> = [
+      ['commit.gpgsign', 'true'],
+      ['gpg.format', 'ssh'],
+      ['user.signingkey', 'key::ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyMaterialOnly'],
+      ['gpg.ssh.program', stubSshSigner],
+      ['gpg.ssh.defaultKeyCommand', 'echo key::ssh-ed25519'],
+      ['gpg.ssh.allowedSignersFile', allowedSigners],
+      ['gpg.program', '/usr/bin/false'],
+      ['gpg.openpgp.program', '/usr/bin/false'],
+      ['gpg.x509.program', '/usr/bin/false'],
+    ];
+    for (const [key, value] of signingConfigEntries) {
+      git(repo, ['config', '--local', '--replace-all', key, value]);
+    }
+    ensureIsolatedWriterRepository(stateDir, repo);
+    for (const [key, value] of signingConfigEntries) {
+      expect(git(writerFromRepo, ['config', '--local', '--get', key])).toBe(value);
+    }
+    git(writerFromRepo, ['commit', '--allow-empty', '-q', '-m', 'signed writer commit']);
+    expect(existsSync(signerLog)).toBe(true);
+    expect(readFileSync(signerLog, 'utf8')).toContain('-Y sign');
+    expect(git(writerFromRepo, ['cat-file', 'commit', 'HEAD'])).toContain('gpgsig -----BEGIN SSH SIGNATURE-----');
+
+    for (const [key] of signingConfigEntries) {
+      git(repo, ['config', '--local', '--unset-all', key]);
+    }
+    ensureIsolatedWriterRepository(stateDir, repo);
+    for (const [key] of signingConfigEntries) {
+      expect(() => git(writerFromRepo, ['config', '--local', '--get', key])).toThrow();
+    }
+
     // Symlink safety: symlinked isolated writer .git fails closed.
     const poisonTarget = join(root, 'poison-target');
     mkdirSync(poisonTarget, { recursive: true });
