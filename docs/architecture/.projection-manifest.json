@@ -5,7 +5,7 @@
   "layoutVersion": "archcontext.docs-layout/v1",
   "generatedFrom": {"codeGraphPackage":"@colbymchenry/codegraph","codeGraphVersion":"1.6.4"},
   "semanticBaseline": {
-    "modelDigest": "sha256:daec7a021cb3df6ae3b7fb9470db96ec035b8c63336d033e533f16bd584bef6c",
+    "modelDigest": "sha256:e9322afb4f1e1c87453ebae593145e65f954dae98030cf1aa8129fb02a6cfadd",
     "capabilities": [
       {
         "capabilityId": "capability.organization.board",
@@ -294,7 +294,7 @@
           "component.global-runtime-reconciliation.release-packaging-effects",
           "component.global-runtime-reconciliation.tests-layer"
         ],
-        "semanticFingerprint": "sha256:bb8084e004e318c97e775448c2cf8d3fdced3875ca2dd06a6c0c71beb0d58bf7",
+        "semanticFingerprint": "sha256:df60d06a2f4463e413767cfa26f16f3636d52f73e3b5f6facc9976836295a101",
         "flowProofFingerprint": "sha256:7d3f40e0955d65903b71ca4876df71df3299f0e092d13fd7d000fe5507327aa1",
         "proofStatus": {
           "p1": "proven",
@@ -309,7 +309,7 @@
           "ownership": "sha256:85aca6db0c95df79ec738c9efb6898d8b0834660f6daf298a60a92548827517f",
           "placement": "sha256:938e99b065b7302fcc1d977dea0cde967bcd3f41816074c3de0809e726770692",
           "relations": "sha256:46fb37eeef5ebdd754e52f8729a59f4c7763078b843064bdb48c6e3b16fcda32",
-          "responsibilities": "sha256:52a3da2a9c28a769c8e3cc29d8bfd8ebcda7401e9fca1d0c423c43f2d647e5f3",
+          "responsibilities": "sha256:7844673b734685fd126cecbc626b207657ff398b19596392b44bf684f26a25bf",
           "riskBoundaries": "sha256:d94b04883b979c938d8449edb2dad19caf5d520ae45eca7cc4b9614e3e9decdb"
         },
         "selectorEvidenceDigest": "sha256:d2d0166722c556dc204626874d7faffb1e494728e98b45b430309acff8f73e54"
