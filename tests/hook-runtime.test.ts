@@ -310,7 +310,7 @@ describe('host envelopes on the real hook entry (#678)', () => {
     return envelope.hookSpecificOutput.additionalContext;
   }
 
-  test('Antigravity PreInvocation injects Archimap drift once', () => {
+  test('Antigravity SessionStart injects Archimap drift and PreInvocation stays silent', () => {
     const root = registryNoticeFixture();
     try {
       fixtureGit(root, ['checkout', '-q', 'main']);
@@ -318,14 +318,14 @@ describe('host envelopes on the real hook entry (#678)', () => {
       fixtureCommit(root);
       fixtureGit(root, ['checkout', '-qb', 'agy-archimap']);
       fixtureWrite(root, '.archcontext/model/nodes/capability.test.yaml', 'name: Test\n');
-      const invoke = (invocationNum: number) => host(root, 'antigravity', 'UserPromptSubmit', 'inbox', {
-        hookEventName: 'PreInvocation', cwd: root, conversationId: 'agy-3409', invocationNum,
+      const start = host(root, 'antigravity', 'SessionStart', 'default', { cwd: root, conversationId: 'agy-3409' });
+      expect(start.status, start.stderr).toBe(0);
+      expect(JSON.parse(start.stdout)).toEqual({ injectSteps: [{ systemMessage: { systemMessage: expect.stringContaining('[Archimap]') } }] });
+      const turn = host(root, 'antigravity', 'UserPromptSubmit', 'inbox', {
+        hookEventName: 'PreInvocation', cwd: root, conversationId: 'agy-3409', invocationNum: 0,
       });
-      const first = invoke(0);
-      expect(first.status).toBe(0);
-      expect(JSON.parse(first.stdout)).toEqual({ injectSteps: [{ systemMessage: { systemMessage: expect.stringContaining('[Archimap]') } }] });
+      expect([turn.status, turn.stdout, turn.stderr]).toEqual([0, '', '']);
       expect(telemetry(root).at(-1)).toMatchObject({ host: 'antigravity', event: 'UserPromptSubmit', session_id: 'agy-3409' });
-      expect(invoke(1).stdout).not.toContain('[Archimap]');
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
@@ -554,9 +554,11 @@ process.exit(child.status ?? 1);
               editResolved = true;
               expect(context(stdout, event)).toBe('[CapabilityOwner] src/owned/a.ts belongs to core-owned (docs/architecture/modules/core/owned.md).');
             }
-            if (event === 'SessionStart' || (event === 'Stop' && hostName === 'claude') || (event === 'UserPromptSubmit' && hostName === 'codex')) expect(resolves).toBe(1);
+            // Only SessionStart runs the architecture notice.
+            if (event === 'SessionStart') expect(resolves).toBe(1);
+            if (event === 'Stop' || event === 'UserPromptSubmit') expect(resolves).toBe(0);
             const checkpoints = calls.filter(argv => argv.includes('checkpoint')).length;
-            const delivers = event === 'SessionStart' || (event === 'Stop' && hostName === 'claude') || (event === 'UserPromptSubmit' && hostName === 'codex');
+            const delivers = event === 'SessionStart';
             expect(checkpoints).toBe(delivers && checkout !== 'main' ? 1 : 0);
             expect(calls.some(argv => argv.includes('complete') || argv.includes('doctor') || argv.includes('apply'))).toBe(false);
             if (event === 'SessionStart') {
@@ -659,45 +661,27 @@ process.exit(child.status ?? 1);
 
       const inbox = host(root, 'codex', 'UserPromptSubmit', 'inbox', { prompt: 'continue' });
       expect(inbox.status).toBe(0);
-      expect(context(inbox.stdout, 'UserPromptSubmit')).toContain('[ArchitectureDebt]');
-      expect(inbox.stdout).not.toContain('peer body for the owner');
+      expect(inbox.stdout).toBe('');
       expect(host(root, 'codex', 'UserPromptSubmit', 'inbox', { prompt: 'continue' }).stdout).toBe('');
       expect(host(root, 'claude', 'UserPromptSubmit', 'inbox', { prompt: 'continue' }).stdout).toBe('');
       expect(inbox.stderr).toBe('');
     } finally { rmSync(root, { recursive: true, force: true }); rmSync(authorityHome, { recursive: true, force: true }); }
   }, 60_000);
 
-  test('Stop: Claude gets one envelope per id set across events; Codex Stop writes no bytes', () => {
+  test('Stop writes no architecture notice; SessionStart delivers one envelope per id set', () => {
     const root = owedFixture();
     try {
-      const codex = host(root, 'codex', 'Stop', 'default', { stop_hook_active: false });
-      expect(codex.status).toBe(0);
-      expect(codex.stdout).toBe('');
-
-      const claude = host(root, 'claude', 'Stop', 'default', { stop_hook_active: false });
-      expect(claude.status).toBe(0);
-      expect(context(claude.stdout, 'Stop', HUMAN_DEBT)).toContain('[ArchitectureDebt]');
-      expect(host(root, 'claude', 'Stop', 'default', { stop_hook_active: false }).stdout).toBe('');
-      // The notice marker dedupes the same ids across Stop and SessionStart.
-      for (const sessionId of ['owed-session-one', 'owed-session-two']) {
-        const session = sessionStart(root, 'claude', { session_id: sessionId });
-        expect(session.status).toBe(0);
-        expect(context(session.stdout, 'SessionStart')).not.toContain('[ArchitectureDebt]');
+      for (const hostName of ['codex', 'claude'] as const) {
+        const stop = host(root, hostName, 'Stop', 'default', { stop_hook_active: false });
+        expect([stop.status, stop.stdout, stop.stderr]).toEqual([0, '', '']);
       }
-      expect(host(root, 'claude', 'Stop', 'default', { stop_hook_active: false }).stdout).toBe('');
-    } finally { rmSync(root, { recursive: true, force: true }); }
-  }, 60_000);
-
-  test('#3190: a corrupt archctx resolve on Claude Stop reaches only stderr and the hook event log', () => {
-    const root = agentNoticeFixture();
-    try {
-      // archctx runs under REPO_HARNESS_NODE_BIN; this wrapper corrupts only the resolve output.
-      const node = join(root, 'home/corrupt-resolve-node');
-      writeFileSync(node, `#!/bin/sh\nfor a in "$@"; do [ "$a" = resolve ] && { printf '{"owners":'; exit 0; }; done\nexec '${resolveCompatibleNodeRuntime(process.env)}' "$@"\n`, { mode: 0o755 });
-      const stop = host(root, 'claude', 'Stop', 'default', { stop_hook_active: false }, { REPO_HARNESS_NODE_BIN: node });
-      expect([stop.status, stop.stdout]).toEqual([0, '']);
-      expect(stop.stderr.trim().split('\n')).toEqual([expect.stringContaining('ARCHCONTEXT_RESOLVE_FAILED: RH_ARCHCTX_RESOLVE_CORRUPT_JSON')]);
-      expect(telemetry(root).at(-1)).toMatchObject({ event: 'Stop', exit_code: 0, reason: 'architecture-notice-quiet:ARCHCONTEXT_RESOLVE_FAILED' });
+      const first = sessionStart(root, 'claude', { session_id: 'owed-session-one' });
+      expect(first.status).toBe(0);
+      expect(context(first.stdout, 'SessionStart', HUMAN_DEBT)).toContain('[ArchitectureDebt]');
+      // The notice marker dedupes the same ids across sessions.
+      const second = sessionStart(root, 'claude', { session_id: 'owed-session-two' });
+      expect(second.status).toBe(0);
+      expect(context(second.stdout, 'SessionStart')).not.toContain('[ArchitectureDebt]');
     } finally { rmSync(root, { recursive: true, force: true }); }
   }, 60_000);
 
@@ -788,8 +772,7 @@ process.exit(child.status ?? 1);
 
       const stop = host(root, 'claude', 'Stop', 'default', { stop_hook_active: false });
       expect(stop.status, stop.stderr).toBe(0);
-      expect(stop.stdout).toBe('');
-      expect(stop.stderr).toContain('is not Git-ignored');
+      expect([stop.stdout, stop.stderr]).toEqual(['', '']);
       const inbox = host(root, 'codex', 'UserPromptSubmit', 'inbox', { prompt: 'continue' });
       expect(inbox.status, inbox.stderr).toBe(0);
       expect(inbox.stdout).toBe('');
