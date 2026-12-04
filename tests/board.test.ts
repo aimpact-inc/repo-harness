@@ -48,7 +48,8 @@ import { deskState, hasDesk, hcStatusClass, isQueued, ISSUE_FLOW_WORKER_LIMIT, l
 import { renderAcceptanceClaim, renderAcceptanceRecord, reviewPayloadFromReceipt, type ReviewPublishReceipt } from '../src/core/review/review-publish';
 import { ReviewPublishError } from '../src/effects/review/review-publish';
 import { planReview, reviewGateSkip, type ReviewDecisionV1 } from '../src/core/board/review';
-import type { ReviewObserver } from '../src/effects/board/review';
+import { runReview, withReviewLock, type ReviewLockHold, type ReviewObserver } from '../src/effects/board/review';
+import { reviewRunner } from '../src/cli/commands/board';
 import { BoardCollectError, GhOutputLimitError } from '../src/effects/board/collect';
 import { GitExecError } from '../src/effects/git/runner';
 import type { ModelRelation } from '../src/core/review/acceptance-receipt';
@@ -5523,6 +5524,162 @@ test('watch window --review: the message to a blocked orchestrator waits for it 
   expect(calls[0]![0]).toBe('wait');
   const sent = readFileSync(logPath, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)).filter(record => record.kind === 'send' && record.rules.includes('review'));
   expect(sent.map(record => [record.terminal, record.outcome])).toEqual([['t3', 'sent']]);
+});
+
+test('watch window --review reads the board once per window under the review lock and standalone runReview still reads the board itself (#3893)', async () => {
+  const createFixture = () => {
+    const base = replayInput({
+      policy: POLICY_ON,
+      parent: (data) => {
+        const block = { protocol: 3, kind: 'repo-harness.plan', merge_order: [1475, 1479], holds: [], seat_limits: { worker: 4 } };
+        data.repository.issue.comments.nodes.push(comment(`repo-harness plan\n\n\`\`\`json\n${JSON.stringify(block)}\n\`\`\``, '2026-11-02T22:00:00Z'));
+        issueNode(data, 1475).labels.nodes.push({ name: 'tier:high' });
+      },
+      pulls: (data) => {
+        data.repository.pr1491.comments.nodes = [];
+      },
+    });
+    const calls: string[][] = [];
+    const gh_runner: NonNullable<BoardCollectInput['gh_runner']> = (args) => {
+      calls.push([...args]);
+      if (args[0] === 'api' && args.includes('--paginate') && args.some(arg => arg.includes('repos/{owner}/{repo}/issues/1491/comments'))) {
+        return { status: 0, stdout: '[[]]' };
+      }
+      if (args[0] === 'pr' && args[1] === 'view' && args[2] === '1491') return { status: 0, stdout: JSON.stringify({ body: 'Closes #1475' }) };
+      if (args[0] === 'issue' && args[1] === 'view' && args[2] === '1475') return { status: 0, stdout: JSON.stringify({ title: 'Issue 1475', body: 'Scope' }) };
+      if (args[0] === 'pr' && args[1] === 'comment' && args[2] === '1491') return { status: 0, stdout: 'https://github.com/Ancienttwo/repo-harness/pull/1491#issuecomment-99\n' };
+      return base.gh_runner!(args);
+    };
+    const env: NodeJS.ProcessEnv = { HOME: base.repo_root, REPO_HARNESS_HOME: base.repo_root, PATH: base.repo_root };
+    const placed: unknown[] = [];
+    const ports = {
+      worktree: () => ({ path: base.repo_root }),
+      syncCodeGraph: () => ({ status: 'unavailable' as const, reason: 'test' }),
+      writeReviewInputFile: (worktreePath: string, pr: number, round: number) => join(worktreePath, `${pr}-${round}.md`),
+      listSpaceTabs: () => [],
+      placePane: (placement: unknown) => { placed.push(placement); },
+    };
+    const launch = async () => ({ argv: ['codex'], tab: 'review', runtime: 'codex' as const });
+    return { base, calls, gh_runner, env, placed, ports, launch };
+  };
+
+  // 1. Attention watcher window with --review: one board read, taken after the review lock, released before window wait.
+  const watched = createFixture();
+  const hc = watchHc({ FAKE_TERMINALS: { t3: {} } });
+  const logPath = attentionLogPath(1186405141, 1474, { REPO_HARNESS_HOME: watched.base.repo_root });
+  const lockPath = join(watched.base.repo_root, 'board', 'review-start-1186405141.lock');
+  const sources = createKeyedSources();
+  let lockHeldDuringCollect = false;
+  let lockHeldDuringSleep = true;
+  await runAttentionWindow({
+    parent: 1474,
+    repository_id: 1186405141,
+    deliver: true,
+    log_path: logPath,
+    env: watched.env,
+    host: hc.host,
+    now: () => REPLAY_NOW,
+    sleep: async () => { lockHeldDuringSleep = existsSync(lockPath); },
+    collect: () => {
+      lockHeldDuringCollect = existsSync(lockPath);
+      return collectBoardThrough({ ...watched.base, gh_runner: watched.gh_runner }, sources);
+    },
+    review: reviewRunner({ deliver: true, space: 's1' }, 1474, watched.base.host, {
+      repo_root: watched.base.repo_root,
+      gh_runner: watched.gh_runner,
+      readiness: watched.base.readiness,
+      archctx: watched.base.archctx,
+      now: watched.base.now,
+      env: watched.env,
+      launch: watched.launch,
+      ports: watched.ports,
+    }),
+  });
+  expect(lockHeldDuringCollect).toBe(true);
+  expect(lockHeldDuringSleep).toBe(false);
+  expect(existsSync(lockPath)).toBe(false);
+  expect(watched.placed).toHaveLength(2);
+  expect(watched.calls.filter(args => args.includes('repos/{owner}/{repo}'))).toHaveLength(1);
+  expect(watched.calls.filter(args => args.includes('repos/Ancienttwo/repo-harness/issues/1474'))).toHaveLength(1);
+  expect(watched.calls.filter(args => args.some(arg => arg.startsWith('repos/Ancienttwo/repo-harness/issues/1474/sub_issues?')))).toHaveLength(1);
+  expect(watched.calls.filter(args => args.includes('repos/Ancienttwo/repo-harness/branches/main/protection'))).toHaveLength(1);
+  expect(watched.calls.filter(args => args[0] === 'pr' && args[1] === 'comment' && args[2] === '1491')).toHaveLength(2);
+  const records = readFileSync(logPath, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
+  expect(records.filter(record => record.kind === 'review')).toMatchObject([
+    { pr: 1491, seat: 'gatekeeper', outcome: 'started' },
+    { pr: 1491, seat: 'reviewer', outcome: 'started' },
+  ]);
+
+  // 2. Standalone runReview (`rh board review --parent 1474`) still acquires the lock and reads the board itself.
+  const standalone = createFixture();
+  const result = await runReview({
+    ...standalone.base,
+    gh_runner: standalone.gh_runner,
+    space: 's1',
+    dry_run: false,
+    env: standalone.env,
+    launch: standalone.launch,
+    ports: standalone.ports,
+  });
+  expect(result.started).toEqual([
+    { pr: 1491, seat: 'gatekeeper', marker_url: 'https://github.com/Ancienttwo/repo-harness/pull/1491#issuecomment-99' },
+    { pr: 1491, seat: 'reviewer', marker_url: 'https://github.com/Ancienttwo/repo-harness/pull/1491#issuecomment-99' },
+  ]);
+  expect(standalone.calls.filter(args => args.includes('repos/Ancienttwo/repo-harness/issues/1474'))).toHaveLength(1);
+  expect(standalone.calls.filter(args => args.some(arg => arg.startsWith('repos/Ancienttwo/repo-harness/issues/1474/sub_issues?')))).toHaveLength(1);
+});
+
+test('review lock contention keeps attention running without unlocked review starts and rejects released lock holds (#3893)', async () => {
+  const base = replayInput({});
+  const env: NodeJS.ProcessEnv = { HOME: base.repo_root, REPO_HARNESS_HOME: base.repo_root, PATH: base.repo_root };
+  const hc = watchHc({ FAKE_TERMINALS: { t3: {} } });
+  const logPath = attentionLogPath(1186405141, 1474, { REPO_HARNESS_HOME: base.repo_root });
+  const board = collectBoard(base);
+  let collectCount = 0;
+  let reviewCalled = false;
+  let releasedHold!: ReviewLockHold;
+
+  await withReviewLock('1186405141', async (lock) => {
+    releasedHold = lock;
+    await runAttentionWindow({
+      parent: 1474,
+      repository_id: 1186405141,
+      deliver: true,
+      log_path: logPath,
+      env,
+      host: hc.host,
+      now: () => REPLAY_NOW,
+      sleep: async () => {},
+      collect: () => { collectCount += 1; return board; },
+      review: async () => { reviewCalled = true; },
+    });
+    // Standalone runReview also refuses under the held lock without reading the board.
+    const ghCalls: string[][] = [];
+    await expect(runReview({
+      ...base,
+      gh_runner: (args) => { ghCalls.push([...args]); return base.gh_runner!(args); },
+      space: 's1',
+      dry_run: true,
+      env,
+      launch: async () => ({ argv: ['codex'], tab: 'review', runtime: 'codex' as const }),
+    })).rejects.toThrow('another board review run holds the lock of this repository; nothing was started');
+    expect(ghCalls.filter(args => args.includes('repos/Ancienttwo/repo-harness/issues/1474'))).toHaveLength(0);
+  }, env);
+
+  expect(collectCount).toBe(1);
+  expect(reviewCalled).toBe(false);
+  const reviewLogs = readFileSync(logPath, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)).filter(record => record.kind === 'review');
+  expect(reviewLogs).toMatchObject([{ pr: null, seat: null, outcome: 'refused', detail: 'another board review run holds the lock of this repository; nothing was started' }]);
+
+  // A released lock hold cannot be reused to pass a pre-read board into runReview.
+  await expect(runReview({
+    ...base,
+    space: 's1',
+    dry_run: true,
+    env,
+    locked_board: { board, lock: releasedHold },
+    launch: async () => ({ argv: ['codex'], tab: 'review', runtime: 'codex' as const }),
+  })).rejects.toThrow('review lock was released before the review run completed');
 });
 
 describe('rule R7', () => {
