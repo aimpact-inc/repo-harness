@@ -966,14 +966,14 @@ console.log(JSON.stringify({ address, state: 'live', turn: 0, labels }));
   }
 });
 
-test('executeReview checks Pi review startup after placement: fails closed on early exit, keeps marker, and continues on started or unknown (#3759)', async () => {
+test('executeReview checks Pi review startup after placement: releases marker and refuses only that PR on early exit, feeds breaker, and keeps marker on started or unknown (#3759, #3903)', async () => {
   const labels = { [RH_LABEL.repository]: '1', [RH_LABEL.seat]: 'gatekeeper', [RH_LABEL.pr]: '1' };
   const mkTerm = (overrides: Partial<HcTerminal> = {}): HcTerminal => ({
     address: 't9', name: null, state: 'live', turn: 0, status: null, pid: 100, reason: null,
     labels, foreground: { pid: 101, name: 'zsh', argv: ['/bin/zsh', '-li'], cwd: '/tmp/w' },
     ...overrides,
   });
-  const withClock = (reads: readonly (() => HcTerminal)[]) => {
+  const withClock = (reads: readonly ((address: string) => HcTerminal)[]) => {
     let clock = 0;
     let calls = 0;
     const waits: number[] = [];
@@ -983,16 +983,16 @@ test('executeReview checks Pi review startup after placement: fails closed on ea
       piStartup: {
         now: () => clock,
         wait: async (ms: number) => { waits.push(ms); clock += ms; },
-        readTerminal: () => {
+        readTerminal: (address: string) => {
           const fn = reads[Math.min(calls, reads.length - 1)]!;
           calls += 1;
-          return fn();
+          return fn(address);
         },
       },
     };
   };
 
-  // Early exit (zsh -li, finished, and unowned -> zsh -li): throws launch_failed, keeps marker, emits no started event, hides secret model and packet text.
+  // Early exit (zsh -li, finished, and unowned -> zsh -li): releases marker, refuses PR, emits refused event, hides secret model and packet text.
   const secretModel = 'custom-provider/sk-review-secret-9999';
   const piFallbackGatekeeper: SeatRouteV1 = {
     id: 'gatekeeper-fallback',
@@ -1011,21 +1011,79 @@ test('executeReview checks Pi review startup after placement: fails closed on ea
       placePane: () => ({ tab: 'tb1', terminal: 't9' }),
       piStartup: check.piStartup,
     });
-    const error = await executeReview(high, { ...context, gatekeeper, observe: ({ kind }) => events.push(kind) }, p).catch((err: unknown) => err);
-    expect(error).toBeInstanceOf(Error);
-    const message = (error as Error).message;
-    expect(message).toContain('launch_failed for the gatekeeper of PR #1');
+    const result = await executeReview(high, { ...context, gatekeeper, observe: ({ kind }) => events.push(kind) }, p);
+    expect(result.started).toEqual([]);
+    expect(result.refused).toHaveLength(1);
+    const { pr: refusedPr, reason: message } = result.refused[0]!;
+    expect(refusedPr).toBe(1);
     expect(message).toContain('t9');
     expect(message).toContain(expectedField);
     expect(message).toContain('hc read t9');
     expect(message).toContain('close the pane');
     expect(message).toContain('release the claim or marker if there is one');
+    expect(message).not.toContain('stays');
     expect(message).not.toContain(secretModel);
     expect(message).not.toContain('sk-review-secret');
     expect(message).not.toContain('RECEIPT-JSON');
-    expect(p.comments).toHaveLength(1);
-    expect(events).toEqual([]);
+    expect(p.comments).toHaveLength(2);
+    expect(p.comments[1]).toContain('Claim: https://example.test/c1\nStatus: released');
+    expect(events).toEqual(['refused']);
   }
+
+  // PR A exits at startup while PR B follows: A releases its marker and is refused, B starts, a second plan plans A again, and 3 releases trip launch_circuit_broken.
+  const prA = pr(1);
+  const prB = pr(2);
+  const byPr = new Map<number, BoardCommentV1[]>();
+  const recordComment = (prNumber: number, body: string) => {
+    const list = byPr.get(prNumber) ?? [];
+    const url = `https://example.test/pr${prNumber}/c${list.length + 1}`;
+    list.push(comment(body, url));
+    byPr.set(prNumber, list);
+    return url;
+  };
+  let placedIndex = 0;
+  const multiEvents: string[] = [];
+  const multiCheck = withClock([(address) => address === 't9'
+    ? mkTerm({ address: 't9', labels: { [RH_LABEL.repository]: '1', [RH_LABEL.seat]: 'gatekeeper', [RH_LABEL.pr]: '1' } })
+    : mkTerm({ address, labels: { [RH_LABEL.repository]: '1', [RH_LABEL.seat]: 'gatekeeper', [RH_LABEL.pr]: '2' }, status: { state: 'idle', app: 'pi' } }),
+  ]);
+  const makeMultiPorts = (piStartup: ReviewPorts['piStartup']) => ports({
+    comment: recordComment,
+    launch: async seat => ({ argv: [seat], tab: seat, runtime: 'pi' }),
+    placePane: () => {
+      const n = ++placedIndex;
+      return { tab: `tb${n}`, terminal: `t${8 + n}` };
+    },
+    piStartup,
+  });
+  const firstRun = await executeReview(plan([prA, prB]), { ...context, observe: ({ kind }) => multiEvents.push(kind) }, makeMultiPorts(multiCheck.piStartup));
+  expect(firstRun.started).toEqual([{ pr: 2, seat: 'gatekeeper', marker_url: 'https://example.test/pr2/c1' }]);
+  expect(firstRun.refused).toHaveLength(1);
+  expect(firstRun.refused[0]).toMatchObject({ pr: 1, reason: expect.stringContaining('The gatekeeper Pi seat exited right after launch in terminal t9.') });
+  expect(multiEvents).toEqual(['refused', 'started']);
+  expect(byPr.get(1)).toHaveLength(2);
+  expect(byPr.get(1)?.[1]?.body).toContain('Claim: https://example.test/pr1/c1\nStatus: released');
+  expect(byPr.get(2)).toHaveLength(1);
+
+  const planFor = (prs: BoardPullRequestV1[]) => planReview({
+    board: board(prs),
+    comments: new Map(prs.map(entry => [entry.number, page(...(byPr.get(entry.number) ?? []))])),
+    gatekeeper: GATEKEEPER,
+    reviewer: DEFAULT_SEATS_CONFIG.reviewer,
+  });
+  expect(planFor([prA, prB])).toMatchObject([
+    { pr: 1, action: 'start', seats: [{ seat: 'gatekeeper' }] },
+    { pr: 2, action: 'skip', reason: 'started' },
+  ]);
+
+  for (let attempt = 2; attempt <= 3; attempt += 1) {
+    const retryDecisions = planFor([prA]);
+    expect(retryDecisions).toMatchObject([{ pr: 1, action: 'start' }]);
+    const retryCheck = withClock([(address) => mkTerm({ address, labels: { [RH_LABEL.repository]: '1', [RH_LABEL.seat]: 'gatekeeper', [RH_LABEL.pr]: '1' } })]);
+    const retryRun = await executeReview(retryDecisions, context, makeMultiPorts(retryCheck.piStartup));
+    expect(retryRun).toMatchObject({ started: [], refused: [{ pr: 1 }] });
+  }
+  expect(planFor([prA])[0]).toMatchObject({ pr: 1, action: 'skip', reason: 'launch_circuit_broken' });
 
   // status.app=pi succeeds with zero wait.
   const startedCheck = withClock([() => mkTerm({ status: { state: 'idle', app: 'pi' } })]);
@@ -1037,14 +1095,17 @@ test('executeReview checks Pi review startup after placement: fails closed on ea
   expect(await executeReview(high, context, startedPorts)).toMatchObject({ started: [{ pr: 1, seat: 'gatekeeper' }] });
   expect([startedCheck.calls, startedCheck.waits]).toEqual([1, []]);
 
-  // Unknown outcome continues as on main.
+  // Unknown outcome keeps the marker and does not plan the PR again.
   const unknownCheck = withClock([() => { throw new HerdrCoreError('hc', 'unowned'); }]);
   const unknownPorts = ports({
     launch: async seat => ({ argv: [seat], tab: seat, runtime: 'pi' }),
     placePane: () => ({ tab: 'tb1', terminal: 't9' }),
     piStartup: unknownCheck.piStartup,
   });
-  expect(await executeReview(high, context, unknownPorts)).toMatchObject({ started: [{ pr: 1, seat: 'gatekeeper' }] });
+  expect(await executeReview(high, context, unknownPorts)).toMatchObject({ started: [{ pr: 1, seat: 'gatekeeper' }], refused: [] });
+  expect(unknownPorts.comments).toHaveLength(1);
+  const unknownComments = unknownPorts.comments.map((body, index) => comment(body, `https://example.test/c${index + 1}`));
+  expect(plan([pr(1)], page(...unknownComments))[0]).toMatchObject({ pr: 1, action: 'skip', reason: 'started' });
 
   // Non-Pi runtime skips the check completely.
   const nonPiCheck = withClock([() => mkTerm()]);

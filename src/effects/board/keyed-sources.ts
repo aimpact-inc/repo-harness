@@ -9,8 +9,15 @@ export const KEYED_SOURCE_MAX_AGE_MS = 60 * 60_000;
 /** The readiness stack walk stops at this depth; a longer chain is not keyed. */
 const STACK_DEPTH_LIMIT = 20;
 
-/** These blockers mark a torn, failed or still-computing read, not a stable observation of the pull request; such an answer is not stored. */
-const UNSTABLE_BLOCKERS: ReadonlySet<string> = new Set(['provider_unavailable', 'provider_data_incomplete', 'changed_during_read', 'mergeability_pending']);
+/**
+ * Blockers whose readiness answer is not stored: torn, failed or still-computing
+ * reads, plus thread-resolution blockers whose bare UI resolution GitHub REST
+ * cannot observe directly.
+ */
+const UNSTABLE_BLOCKERS: ReadonlySet<string> = new Set([
+  'provider_unavailable', 'provider_data_incomplete', 'changed_during_read', 'mergeability_pending',
+  'unresolved_threads', 'unanswered_bot_threads',
+]);
 
 type GhAnswer = { readonly status: number; readonly stdout: string; readonly stderr?: string };
 export type GhRunner = (args: readonly string[]) => GhAnswer;
@@ -125,21 +132,21 @@ function stackLinks(read: BoardPullRequestReadV1, reads: readonly BoardPullReque
 }
 
 /**
- * The digest of every readiness input that the board read observes: the
- * selection, the identity, the reviews and threads, the head-commit rollup and
- * the stack links. Null when the read misses one of them, so the pull request
- * is read again.
+ * The digest of every readiness input that the REST board read observes: the
+ * selection, the identity, the PR update timestamp and inline review comment
+ * count, the head-commit rollup and the stack links. Null when the read misses
+ * one of them, so the pull request is read again.
  */
 export function readinessKey(input: { readonly repository_id: number; readonly default_branch: string; readonly read: BoardPullRequestReadV1; readonly reads: readonly BoardPullRequestReadV1[] }): string | null {
   const { read } = input;
   const inputs = read.readiness_inputs;
-  if (inputs.review_states === null || inputs.threads === null) return null;
+  if (inputs.updated_at === null || inputs.review_comment_count === null) return null;
   const stack = stackLinks(read, input.reads, input.default_branch);
   if (stack === null) return null;
   const facts = [
     input.repository_id, read.number, read.head_sha, read.head_ref, read.base_sha, read.base_ref, input.default_branch,
-    read.state, read.is_draft, read.merged_at, read.body, inputs.changed_files, inputs.mergeable, inputs.review_decision,
-    inputs.review_states, inputs.threads.resolved, inputs.threads.total,
+    read.state, read.is_draft, read.merged_at, read.body, inputs.changed_files, inputs.mergeable,
+    inputs.updated_at, inputs.review_comment_count,
     inputs.rollup.map(context => [context.type, context.name, context.status, context.conclusion, context.completed_at, context.details_url]),
     stack,
   ];

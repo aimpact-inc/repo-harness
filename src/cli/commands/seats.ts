@@ -17,7 +17,7 @@ import { formatSeatPool } from '../../core/board/seat-pool';
 import { readSeatsConfiguration, refreshSeatPool, SeatsConfigurationError } from '../../effects/board/seats-configuration';
 import { SeatsCommandError, consultIssueNumber, labelInput, labelOwnTerminal, selfLabelingArgv, withSeatLabelOptions, type SeatLabelInput } from './seats-labels';
 import { configuredSeats, probeClaudeResetStartup, quotaCheckedSeat, resolveCouncilMemberSeat } from './seats-runtime';
-import { callerSpace, effectiveSeatLaunch, openSeatTab, seatTabLaunch, writeLaunchError, type SeatLaunchResult } from './seats-launch';
+import { callerSpace, effectiveSeatLaunch, openSeatTab, seatTabLaunch, writeLaunchError, type SeatLaunchPreflight, type SeatLaunchResult } from './seats-launch';
 
 export type { SeatLabelInput } from './seats-labels';
 
@@ -37,8 +37,15 @@ export function labeledSeatArgv(seat: LaunchSeatId, input: SeatLabelInput, agent
   return terminal === 'new' ? seatLoginShell(argv) : argv;
 }
 
-export async function seatLaunch(seat: string, labels: SeatLabelInput = {}, env: NodeJS.ProcessEnv = process.env, cwd = process.cwd(), planned?: SeatRouteV1): Promise<SeatLaunchResult> {
-  return (await effectiveSeatLaunch(seat, labels, env, cwd, { planned, checkAvailability: true, providerUnavailable })).launch;
+export async function seatLaunch(
+  seat: string,
+  labels: SeatLabelInput = {},
+  env: NodeJS.ProcessEnv = process.env,
+  cwd = process.cwd(),
+  planned?: SeatRouteV1,
+  preflight?: SeatLaunchPreflight,
+): Promise<SeatLaunchResult> {
+  return (await effectiveSeatLaunch(seat, labels, env, cwd, { planned, preflight, checkAvailability: true, providerUnavailable })).launch;
 }
 
 export function seatResetTarget(identity: SeatResetIdentity, env: NodeJS.ProcessEnv): SeatResetTarget {

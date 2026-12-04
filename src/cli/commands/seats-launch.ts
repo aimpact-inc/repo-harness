@@ -14,7 +14,7 @@ import {
   type SeatId,
 } from '../../core/board/seats-settings';
 import { SeatsConfigMigrationRequiredError } from '../../core/board/seats-settings-migration';
-import { shownModel, type SeatRouteV1 } from '../../core/board/seat-routing';
+import { shownModel, type SeatAccountQuotas, type SeatRouteV1 } from '../../core/board/seat-routing';
 import { ClaudeAgentTypesError, claudeHostAgentTypes } from '../../effects/board/claude-agent-types';
 import { RepoHarnessRegistryStrictError } from '../../effects/repo-registry';
 import { HERDR_APP_NOT_SENT, HerdrCoreError, boardHostPorts, buildHerdrSeatPlacement, executeHerdrSeatPlacement, hcCallerSpace, hcLabelPairs, herdrAppSpaceTabs, recordPendingTabPlacement, seatLoginShell, withPendingTabPlacements, type HerdrAppTab } from '../../effects/terminal/herdr-core';
@@ -24,7 +24,7 @@ import { PiShellError, assertPiShell } from '../../effects/board/pi-shell';
 import { MANAGED_AGENTS } from '../../effects/terminal/task-role-profiles';
 import { CouncilConsultError } from '../../core/board/planner-consult';
 import { piSeatStartupFailedMessage } from '../../core/board/pi-seat-startup';
-import { seatModelBlock, seatPoolHint, seatRuntimeBlock } from '../../core/board/seat-pool';
+import { seatModelBlock, seatPoolHint, seatRuntimeBlock, type SeatPoolProbe } from '../../core/board/seat-pool';
 import { waitForPiSeatStartup, type PiSeatStartupOptions } from '../../effects/board/pi-seat-startup';
 import { collectSeatPoolProbes, enabledRuntimesOf, magpieExtensionInstalled, SeatsConfigurationError } from '../../effects/board/seats-configuration';
 import { AntigravityHooksPathError } from '../../effects/host-config/gate';
@@ -43,10 +43,17 @@ export type SeatLaunchResult = SeatLaunchV1 & {
   readonly ownerOverride?: SeatLaunchOverrideV1;
 };
 
+/** Pool probes and account quotas already read once by a batch caller such as `board dispatch`. */
+export interface SeatLaunchPreflight {
+  readonly probes?: readonly SeatPoolProbe[];
+  readonly quota?: SeatAccountQuotas;
+}
+
 /** The launch and the effective seat config that it starts. */
 export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, env: NodeJS.ProcessEnv, cwd: string,
-  { planned, terminal = 'new', prepareFleet = true, checkAvailability = false, configuredOverride, providerUnavailable }: {
-    readonly planned?: SeatRouteV1; readonly terminal?: 'new' | 'existing'; readonly prepareFleet?: boolean; readonly checkAvailability?: boolean;
+  { planned, preflight, terminal = 'new', prepareFleet = true, checkAvailability = false, configuredOverride, providerUnavailable }: {
+    readonly planned?: SeatRouteV1; readonly preflight?: SeatLaunchPreflight; readonly terminal?: 'new' | 'existing';
+    readonly prepareFleet?: boolean; readonly checkAvailability?: boolean;
     readonly configuredOverride?: SeatConfigV1; readonly providerUnavailable: (message: string) => Error;
   }): Promise<{
   readonly launch: SeatLaunchResult; readonly agentArgv: readonly string[];
@@ -75,7 +82,9 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
     else checkAgySeatConfig(runtimeSeat, config, initialCandidate);
   }
   const checkPool = checkAvailability && agyProbe === undefined;
-  const probes = checkPool ? collectSeatPoolProbes(env, SEAT_IDS.some(seatId => seats[seatId]?.runtime === 'agy')) : [];
+  const probes = checkPool
+    ? (preflight?.probes ?? collectSeatPoolProbes(env, SEAT_IDS.some(seatId => seats[seatId]?.runtime === 'agy')))
+    : [];
   const unavailable = (modelSeat: SeatId, reason: string) => {
     throw providerUnavailable(`The ${id} seat cannot launch. ${reason} ${seatPoolHint(modelSeat, seats, probes)}`);
   };
@@ -86,7 +95,7 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
   // A planned gatekeeper route reserves no Claude seat while Claude is saving or exhausted.
   const { id: effectiveId, seat: effective, modeKnown, claudeSaving } = plannedSeat !== null
     ? { id: runtimeSeat, seat: plannedSeat.seat, modeKnown: true, claudeSaving: false }
-    : await quotaCheckedSeat(id, seats, configured, env, labels.ownerException, overrides);
+    : await quotaCheckedSeat(id, seats, configured, env, labels.ownerException, overrides, preflight?.quota);
   if (effective.runtime === 'agy') {
     if (isReviewSeat(effectiveId) && effectiveId !== 'gatekeeper-fallback' && (labels.agyReview === undefined || labelSet === undefined)) {
       throw new SeatsCommandError('seat_runtime_unsupported', 'Use rh board review to launch this agy review seat with a bound review session.');

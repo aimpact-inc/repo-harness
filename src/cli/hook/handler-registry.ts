@@ -14,7 +14,6 @@ import type { HookHandlerId, Route } from './route-registry';
 import type { HookHandlerContext, HookHandlerResult, HookPermission, TypedHookHandler } from './handler-contract';
 import type { SessionContextSection } from './session-context-budget';
 import { collectArchitectureNotice } from './hook-protocol';
-import { resolveCapabilityOwnership } from '../../effects/state/resolve-effective-state';
 import { payloadString, payloadValue } from './hook-input';
 import { isSeatSessionSource, SEAT_ENV, seatLaunchModel, seatResetIdentity } from '../../core/board/seat-reset';
 import { agySeatBrief } from '../../core/board/seat-launch';
@@ -207,15 +206,9 @@ const handlers: Readonly<Record<HookHandlerId, TypedHookHandler>> = Object.freez
       now: () => context.now,
     }),
   },
-  'agent-notice': {
-    id: 'agent-notice',
-    run: (context: HookHandlerContext) => {
-      if (!HOST_ADAPTERS[context.identity.host].capabilities.inbox) return { exitCode: 0 };
-      const notice = collectArchitectureNotice(context.repoRoot,
-        options => resolveCapabilityOwnership(context.repoRoot, undefined, options), { env: context.env });
-      return { exitCode: 0, ...(notice.content ? { additionalContext: notice.content } : {}), ...(notice.diagnostics ? { diagnostics: notice.diagnostics } : {}), ...(notice.logReason ? { reason: notice.logReason } : {}) };
-    },
-  },
+  // The inbox route stays installed: removing it changes the Codex adapter entry order, which asks for trust again.
+  // The architecture notice runs once at SessionStart, so a prompt turn does no work.
+  noop: { id: 'noop', run: () => ({ exitCode: 0 }) },
   stop: {
     id: 'stop',
     run: (context: HookHandlerContext) => textResult(runStopHandler({

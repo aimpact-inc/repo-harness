@@ -232,12 +232,12 @@ describe('Pi real SDK with scripted provider fixture', () => {
     } finally { await f.close(); }
   });
 
-  test('context is hidden and delivered once per session; inbox notices reach the model', async () => {
+  test('context is hidden and delivered once per session; a turn delivers no architecture notice', async () => {
     const f = await fixture();
     try {
       // The architecture notice needs the architecture plugin selection in the fixture HOME.
       recordPluginSelection({ HOME: f.home });
-      // Adopt registry context after SessionStart, so inbox owns the new status notice.
+      // Adopt registry context after SessionStart: only SessionStart runs the notice, so no turn reports it.
       writeNoticeRegistry(f.root);
       writeFileSync(join(f.root, '.ai/harness/policy.json'), JSON.stringify({ context: { capability_source: 'registry' } }));
       await f.tool('write', { path: 'first.txt', content: 'one' });
@@ -248,9 +248,7 @@ describe('Pi real SDK with scripted provider fixture', () => {
       const bridge = f.bridges[0]!;
       expect(bridge.requests.filter(request => request.event === 'SessionStart')).toHaveLength(1);
       expect(bridge.requests.filter(request => request.event === 'UserPromptSubmit')).toHaveLength(2);
-      const notice = bridge.outputs.find(output => output.event === 'UserPromptSubmit' && output.additional_context);
-      expect(notice?.additional_context).toContain('[Architecture]');
-      expect(JSON.stringify(f.providerContexts)).toContain(notice!.additional_context!);
+      expect(bridge.outputs.filter(output => output.event === 'UserPromptSubmit' && output.additional_context)).toEqual([]);
       await f.session.extensionRunner.emit({ type: 'session_shutdown', reason: 'reload' });
       await f.session.extensionRunner.emit({ type: 'session_start', reason: 'reload' });
       await f.tool('write', { path: 'after-reload.txt', content: 'three' });

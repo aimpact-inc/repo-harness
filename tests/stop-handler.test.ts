@@ -15,10 +15,8 @@ import { LEDGER_EPOCH_START_SHA } from '../src/effects/evidence/epoch';
 import { appendGenesisRecord } from '../src/effects/evidence/event-log';
 import { AGY_REVIEW_LAUNCH_ENV, readAgyReviewSession } from '../src/effects/board/agy-review-session';
 import { tmpWorkspace } from './helpers/repo-fixture';
-import { agentNoticeFixture, noticeEnv, NOTICE_CAPABILITY, repeatUndeliveredNotice, streamNoticeAttempt } from './helpers/agent-notice';
-import { fixtureWrite, fixtureCommit } from './helpers/module-repository';
+import { agentNoticeFixture, noticeEnv } from './helpers/agent-notice';
 import { hookIdentity } from './helpers/hook-identity';
-import { resolveCompatibleNodeRuntime } from '../src/effects/architecture/archctx-provider';
 
 const fixtures: string[] = [];
 
@@ -649,102 +647,15 @@ describe('Antigravity Stop decoding and host scoping (#3703)', () => {
   });
 });
 
-describe('Stop architecture debt notice', () => {
-  function noticeFixture() { const root = agentNoticeFixture(); fixtures.push(root); return root; }
-  /** One Stop run; an expired, undelivered notice budget repeats at most twice (#3118). */
-  function stop(cwd: string, options: Partial<StopRuntimeInput> = {}) {
-    return repeatUndeliveredNotice(() => runStopHandler({ collector: collector(cwd), env: noticeEnv(cwd), ...options }), streamNoticeAttempt);
-  }
-
-  test('review round 1: Stop uses the hook Node environment for ownership and checkpoint', () => {
-    const cwd = noticeFixture();
-    const env = { ...noticeEnv(cwd), REPO_HARNESS_NODE_BIN: resolveCompatibleNodeRuntime(process.env) };
-    const previous = process.env.REPO_HARNESS_NODE_BIN;
-    process.env.REPO_HARNESS_NODE_BIN = join(cwd, 'missing-process-node');
-    try {
-      const result = stop(cwd, { env });
-      expect(result.stderr).toBe('');
-      expect(result.stdout).toContain('[ArchitectureDebt]');
-    } finally {
-      if (previous === undefined) delete process.env.REPO_HARNESS_NODE_BIN;
-      else process.env.REPO_HARNESS_NODE_BIN = previous;
+describe('Stop runs no architecture notice', () => {
+  test('debt that SessionStart reports leaves Stop silent on every host and leaves the notice marker unwritten', () => {
+    const cwd = agentNoticeFixture();
+    fixtures.push(cwd);
+    for (const host of ['claude', 'codex', 'pi'] as const) {
+      expect(runStopHandler({ collector: collector(cwd), env: noticeEnv(cwd), identity: hookIdentity({ host }) }))
+        .toEqual({ exitCode: 0, stdout: '', stderr: '' });
     }
-  });
-
-  test('Claude Stop names citation debt once per branch and id set', () => {
-    const cwd = noticeFixture();
-    const first = stop(cwd);
-    expect(first.exitCode).toBe(0);
-    expect(first.stdout).toContain(`[ArchitectureDebt] 1 new in ${NOTICE_CAPABILITY}`);
-    expect(first.stdout).toContain('Run:');
-    expect(Buffer.byteLength(first.stdout)).toBeLessThanOrEqual(800);
-    expect(first.stderr).toBe('');
-    expect(first.systemMessage).toBe(`Architecture: 1 debt item in ${NOTICE_CAPABILITY}; run rh arch debt --json.`);
-    expect(stop(cwd)).toEqual({ exitCode: 0, stdout: '', stderr: '' });
-    expect(git(cwd, ['status', '--porcelain'])).toBe('M src/module/read.ts');
-  });
-
-  test('clean main skips debt and a dirty owned main path delivers it', () => {
-    const cwd = noticeFixture();
-    fixtureCommit(cwd);
-    git(cwd, ['branch', '-f', 'main', 'HEAD']);
-    git(cwd, ['checkout', 'main']);
-    expect(stop(cwd)).toEqual({ exitCode: 0, stdout: '', stderr: '' });
     expect(existsSync(join(cwd, '.ai/harness/state/agent-notice'))).toBe(false);
-    fixtureWrite(cwd, 'src/module/read.ts', 'export const read = () => 3;\n');
-    expect(stop(cwd).stdout).toContain('[ArchitectureDebt]');
-  });
-
-  test('manifest changes do not clear debt or renew an unchanged id set', () => {
-    const cwd = noticeFixture();
-    fixtureWrite(cwd, 'docs/architecture/.projection-manifest.json', '{"profile":"repo-harness/v1"}\n');
-    expect(stop(cwd).stdout).toContain('[ArchitectureDebt]');
-    const marker = readFileSync(join(cwd, '.ai/harness/state/agent-notice'), 'utf8');
-    fixtureWrite(cwd, 'docs/architecture/.projection-manifest.json', '{"profile":"repo-harness/v1","refreshed":true}\n');
-    expect(stop(cwd)).toEqual({ exitCode: 0, stdout: '', stderr: '' });
-    expect(readFileSync(join(cwd, '.ai/harness/state/agent-notice'), 'utf8')).toBe(marker);
-  });
-
-  test('a changed debt id set delivers both lines', () => {
-    const cwd = noticeFixture();
-    expect(stop(cwd).systemMessage).toContain('Architecture: 1 debt item');
-    fixtureWrite(cwd, 'docs/architecture/modules/test/module.md', '## 3. Decisions\nRead `src/module/read.ts:998` and `src/module/read.ts:997`.\n');
-    const changed = stop(cwd);
-    expect(changed.systemMessage).toBe(`Architecture: 2 debt items in ${NOTICE_CAPABILITY}; run rh arch debt --json.`);
-    expect(changed.stdout).toContain('[ArchitectureDebt] 2 new');
-    expect(stop(cwd)).toEqual({ exitCode: 0, stdout: '', stderr: '' });
-  });
-
-  test('a marker read failure drops both lines and emits one operator diagnostic', () => {
-    const cwd = noticeFixture();
-    mkdirSync(join(cwd, '.ai/harness/state/agent-notice'), { recursive: true });
-    const result = stop(cwd);
-    expect(result.exitCode).toBe(0);
-    expect(result.stdout).toBe('');
-    expect(result.systemMessage).toBeUndefined();
-    expect(result.stderr.trim().split('\n')).toHaveLength(1);
-    expect(existsSync(join(cwd, '.ai/harness/handoff/current.md'))).toBe(false);
-  });
-
-  test('a continued Stop and Codex stay silent and do not consume the notice', () => {
-    const cwd = noticeFixture();
-    expect(stop(cwd, { payload: { stop_hook_active: true } })).toEqual({ exitCode: 0, stdout: '', stderr: '' });
-    expect(stop(cwd, { identity: hookIdentity({ host: 'codex' }) })).toEqual({ exitCode: 0, stdout: '', stderr: '' });
-    expect(existsSync(join(cwd, '.ai/harness/state/agent-notice'))).toBe(false);
-    expect(stop(cwd).stdout).toContain('[ArchitectureDebt]');
-  });
-
-  test('an ownership failure shows one failure line and writes no recovery file', () => {
-    const cwd = noticeFixture();
-    fixtureWrite(cwd, '.archcontext/model/nodes/capability.test.module.yaml', '{not json');
-    const result = stop(cwd);
-    expect(result.exitCode).toBe(0);
-    expect(result.stdout).toStartWith('[Architecture] notice unavailable (error): ');
-    expect(result.stdout).not.toContain('[ArchitectureDebt]');
-    expect(result.systemMessage).toBe('Architecture: notice unavailable (error); run rh arch debt --json.');
-    expect(result.stderr.trim().split('\n')).toHaveLength(1);
-    expect(result.stderr).toContain('architecture notice unavailable');
-    expect(existsSync(join(cwd, '.ai/harness/handoff/current.md'))).toBe(false);
   });
 });
 

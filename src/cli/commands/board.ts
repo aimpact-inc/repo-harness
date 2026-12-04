@@ -674,7 +674,7 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
         const result = await runDispatch({
           repo_root: process.cwd(), parent, space: options.space, host, dry_run: options.dryRun === true,
           bundle: options.issues === undefined ? null : bundleIssues(options.issues), earlyStart: options.earlyStart,
-          launch: (seat, labels, cwd) => seatLaunch(seat, labels, process.env, cwd),
+          launch: (seat, labels, cwd, preflight) => seatLaunch(seat, labels, process.env, cwd, undefined, preflight),
         });
         process.stdout.write(dispatchText(result.plan, result.started.map(entry => entry.issue)));
         if (options.dryRun !== true) recordLifecycleEvents(() => readRepositoryId({ repo_root: process.cwd() }), dispatchEvents(result), process.env);
