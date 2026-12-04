@@ -34,6 +34,7 @@ import {
   classifyArchitectureFreshness,
   decodeArchitectureHandEdits,
   decodeNativeContextExport,
+  decodeProjectionVerifiedPublishState,
   defaultProjectionPublishWindowState,
   evaluateProjectionPublishWindow,
   firstRenderChangeCommit,
@@ -83,10 +84,12 @@ import {
   WRITER_RESTART_EXIT_CODE,
   architectureWriterArgs,
   assertReleaseProjectionTargetMatches,
+  buildWriterGitTransportEnv,
   clearPartialProjectionWriterCache,
   ensureIsolatedWriterRepository,
   evaluateRepositoryFreshnessGate,
   followArchitectureWriter,
+  inspectReleaseProjectionPublish,
   projectionPublishWindowStatePath,
   projectionVerifiedPublishStatePath,
   readProjectionPublishWindowState,
@@ -3034,11 +3037,12 @@ if (args[0] === 'index' && args[1] === 'seed') {
     mkdirSync(join(repo, 'node_modules'), { recursive: true });
     writeFileSync(join(repo, 'node_modules', '.repo-harness-writer-install'), `${baseSha}\n`);
 
-    // Commit projection branch commit C parented on baseSha.
+    // Commit projection branch commit C parented on baseSha and publish it so isolated writer revalidation can fetch it.
     git(repo, ['checkout', '-b', 'archctx/projection']);
     writeFileSync(join(repo, 'docs', 'architecture', 'index.md'), 'projected\n');
     git(repo, ['commit', '-am', 'projected']);
     const projCommit = git(repo, ['rev-parse', 'HEAD']);
+    git(repo, ['push', '-q', 'origin', 'archctx/projection']);
 
     // Unrelated commit whose parent is NOT baseSha.
     git(repo, ['commit', '--allow-empty', '-m', 'unrelated second commit']);
@@ -4735,6 +4739,31 @@ process.exit(2);
     git(noCwLinked, ['remote', 'set-url', 'origin', noCwBare]);
     const noCwAbsWriter = ensureIsolatedWriterRepository(noCwState, noCwLinked);
     expect(resolve(git(noCwAbsWriter, ['remote', 'get-url', '--all', '--', 'origin']))).toBe(resolve(realpathSync(noCwBare)));
+
+    // Split --separate-git-dir .../meta/.git (basename '.git', empty container dir) without core.worktree also fails closed on relative remote.
+    const dotGitMetaRoot = join(root, 'separate-dotgit-no-cw');
+    const dotGitMeta = join(dotGitMetaRoot, 'meta', '.git');
+    const dotGitPrimary = join(dotGitMetaRoot, 'src', 'primary');
+    const dotGitBare = join(dotGitMetaRoot, 'src', 'rel-remote.git');
+    const dotGitLinked = join(dotGitMetaRoot, 'elsewhere', 'wt');
+    const dotGitState = join(dotGitMetaRoot, 'fresh-state');
+    mkdirSync(dotGitBare, { recursive: true });
+    mkdirSync(join(dotGitMetaRoot, 'meta'), { recursive: true });
+    mkdirSync(join(dotGitMetaRoot, 'src'), { recursive: true });
+    mkdirSync(join(dotGitMetaRoot, 'elsewhere'), { recursive: true });
+    mkdirSync(dotGitState, { recursive: true });
+    git(dotGitMetaRoot, ['init', '-q', '--bare', dotGitBare]);
+    git(dotGitMetaRoot, ['init', '-q', '--separate-git-dir', dotGitMeta, '-b', 'main', dotGitPrimary]);
+    git(dotGitPrimary, ['config', 'user.email', 'writer@example.com']);
+    git(dotGitPrimary, ['config', 'user.name', 'Writer']);
+    writeFileSync(join(dotGitPrimary, 'README.md'), 'dotgit-nocw\n');
+    git(dotGitPrimary, ['add', 'README.md']);
+    git(dotGitPrimary, ['commit', '-qm', 'init']);
+    git(dotGitPrimary, ['remote', 'add', 'origin', '../rel-remote.git']);
+    git(dotGitPrimary, ['worktree', 'add', '--detach', dotGitLinked, 'HEAD']);
+    expect(() => ensureIsolatedWriterRepository(dotGitState, dotGitLinked)).toThrow(
+      /projection writer cannot resolve a relative remote URL from a linked worktree when the primary checkout cannot be identified/,
+    );
   });
 
   test('assertReleaseProjectionTargetMatches normalizes GitHub/local targets and fails closed without leaking credentials', () => {
@@ -4816,5 +4845,421 @@ process.exit(2);
     git(wt, ['config', '--worktree', 'remote.origin.pushurl', '../fork.git']);
     expect(() => assertReleaseProjectionTargetMatches(repo, 'origin')).not.toThrow();
     expect(() => assertReleaseProjectionTargetMatches(repo, 'origin', wt)).toThrow(/does not match release remote origin/);
+
+    // P1-publication-target-drift: scheme default ports match cleanly while non-default ports are preserved and rejected on mismatch.
+    git(repo, ['config', '--local', 'extensions.worktreeConfig', 'false']);
+    git(repo, ['remote', 'set-url', 'origin', 'https://git.example.invalid:443/Aimpact-Inc/Repo-Harness.git']);
+    git(repo, ['remote', 'set-url', '--push', 'origin', 'ssh://git@git.example.invalid:22/aimpact-inc/repo-harness.git']);
+    expect(() => assertReleaseProjectionTargetMatches(repo, 'origin')).not.toThrow();
+
+    git(repo, ['remote', 'set-url', 'origin', 'https://git.example.invalid:8443/aimpact-inc/repo-harness.git']);
+    git(repo, ['remote', 'set-url', '--push', 'origin', 'https://git.example.invalid:9443/aimpact-inc/repo-harness.git']);
+    expect(() => assertReleaseProjectionTargetMatches(repo, 'origin')).toThrow(
+      /git\.example\.invalid:9443\/aimpact-inc\/repo-harness.*git\.example\.invalid:8443\/aimpact-inc\/repo-harness/,
+    );
+    git(repo, ['remote', 'set-url', '--push', 'origin', 'https://git.example.invalid/aimpact-inc/repo-harness.git']);
+    expect(() => assertReleaseProjectionTargetMatches(repo, 'origin')).toThrow(
+      /git\.example\.invalid\/aimpact-inc\/repo-harness.*git\.example\.invalid:8443\/aimpact-inc\/repo-harness/,
+    );
+
+    // Explicit origin.pushurl == origin.url stays explicit in isolated writer (not hijacked by global pushInsteadOf),
+    // and assertReleaseProjectionTargetMatches(..., stateDir) checks the isolated writer's effective endpoint.
+    const driftRoot = join(root, 'pushinsteadof-drift');
+    const driftGlobal = join(driftRoot, 'global.gitconfig');
+    const driftRepo = join(driftRoot, 'repo');
+    const driftState = join(driftRoot, 'state');
+    mkdirSync(driftRepo, { recursive: true });
+    mkdirSync(driftState, { recursive: true });
+    writeFileSync(
+      driftGlobal,
+      ['[url "https://fork.example.invalid/"]', '\tpushInsteadOf = https://upstream.example.invalid/', ''].join('\n'),
+    );
+    const driftEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      HOME: driftRoot,
+      GIT_CONFIG_GLOBAL: driftGlobal,
+      GIT_CONFIG_NOSYSTEM: '1',
+    };
+    const gitDrift = (cwd: string, args: string[]) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', env: driftEnv }).trim();
+    gitDrift(driftRepo, ['init', '-q', '-b', 'main']);
+    gitDrift(driftRepo, ['remote', 'add', 'origin', 'https://upstream.example.invalid/org/repo.git']);
+    gitDrift(driftRepo, ['remote', 'set-url', '--push', 'origin', 'https://upstream.example.invalid/org/repo.git']);
+    const writerModuleUrl = new URL('../src/effects/architecture/projection-writer.ts', import.meta.url).href;
+    const driftCheckScript = [
+      `import { execFileSync } from 'node:child_process';`,
+      `import { ensureIsolatedWriterRepository, assertReleaseProjectionTargetMatches } from ${JSON.stringify(writerModuleUrl)};`,
+      `const stateDir = process.argv[1];`,
+      `const repoDir = process.argv[2];`,
+      `const writerDir = ensureIsolatedWriterRepository(stateDir, repoDir);`,
+      `assertReleaseProjectionTargetMatches(repoDir, 'origin', repoDir, stateDir);`,
+      `console.log(JSON.stringify({`,
+      `  writerPushLocal: execFileSync('git', ['-C', writerDir, 'config', '--local', '--get-all', 'remote.origin.pushurl'], { encoding: 'utf8' }).trim().split(/\\r?\\n/),`,
+      `  writerPushEffective: execFileSync('git', ['-C', writerDir, 'remote', 'get-url', '--push', '--all', '--', 'origin'], { encoding: 'utf8' }).trim().split(/\\r?\\n/),`,
+      `}));`,
+    ].join('\n');
+    const driftRes = spawnSync(process.execPath, ['-e', driftCheckScript, driftState, driftRepo], { encoding: 'utf8', env: driftEnv });
+    expect(driftRes.status, driftRes.stderr).toBe(0);
+    const parsedDrift = JSON.parse(driftRes.stdout.trim()) as { writerPushLocal: string[]; writerPushEffective: string[] };
+    expect(parsedDrift.writerPushLocal).toEqual(['https://upstream.example.invalid/org/repo.git']);
+    expect(parsedDrift.writerPushEffective).toEqual(['https://upstream.example.invalid/org/repo.git']);
+
+    // When origin.pushurl matches global pushInsteadOf (no explicit local pushurl), stateDir-backed assertion rejects fork push target.
+    gitDrift(driftRepo, ['config', '--local', '--unset-all', 'remote.origin.pushurl']);
+    const mirrorDriftScript = [
+      `import { assertReleaseProjectionTargetMatches } from ${JSON.stringify(writerModuleUrl)};`,
+      `assertReleaseProjectionTargetMatches(process.argv[1], 'origin', process.argv[1], process.argv[2]);`,
+    ].join('\n');
+    const mirrorDriftRes = spawnSync(process.execPath, ['-e', mirrorDriftScript, driftRepo, driftState], { encoding: 'utf8', env: driftEnv });
+    expect(mirrorDriftRes.status).not.toBe(0);
+    expect(mirrorDriftRes.stderr).toContain('fork.example.invalid/org/repo');
+  });
+
+  test('evaluateRepositoryFreshnessGate fetches push-side base, buildWriterGitTransportEnv forwards http.* via GIT_CONFIG_COUNT, and verified state retains publishedCommit', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'repo-harness-r2-v6-'));
+    roots.push(root);
+    const git = (cwd: string | undefined, args: string[], env?: NodeJS.ProcessEnv) => execFileSync(
+      'git',
+      cwd ? ['-C', cwd, ...args] : args,
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...(env ? { env } : {}) },
+    ).trim();
+
+    // 1) P1-freshness-reads-fetch-side: fetch origin is fresh, pushurl target is stale (>3h) and triggers --base-sha bypass.
+    const freshRoot = join(root, 'push-side-freshness');
+    const fetchBare = join(freshRoot, 'fetch-origin.git');
+    const pushBare = join(freshRoot, 'push-origin.git');
+    const workRepo = join(freshRoot, 'repo');
+    const freshState = join(freshRoot, 'state');
+    mkdirSync(fetchBare, { recursive: true });
+    mkdirSync(pushBare, { recursive: true });
+    mkdirSync(freshState, { recursive: true });
+    git(undefined, ['init', '-q', '--bare', fetchBare]);
+    git(undefined, ['init', '-q', '--bare', pushBare]);
+    git(undefined, ['clone', '-q', fetchBare, workRepo]);
+    git(workRepo, ['checkout', '-q', '-b', 'main']);
+    git(workRepo, ['config', 'user.email', 'test@example.com']);
+    git(workRepo, ['config', 'user.name', 'Test']);
+    mkdirSync(join(workRepo, '.archcontext', 'model', 'nodes'), { recursive: true });
+    mkdirSync(join(workRepo, '.ai', 'harness'), { recursive: true });
+    mkdirSync(join(workRepo, 'docs', 'architecture'), { recursive: true });
+    writeFileSync(join(workRepo, '.ai', 'harness', 'policy.json'), `${JSON.stringify({
+      context: { capability_source: 'archcontext' },
+      architecture: { projection_provider: 'archctx', projection_apply: 'manual', projection_version: ARCHCTX_REQUIRED_VERSION, projection_timeout_ms: 120_000 },
+    })}\n`);
+    writeFileSync(join(workRepo, '.gitignore'), 'node_modules/\n');
+    writeFileSync(join(workRepo, 'package.json'), `${JSON.stringify({ name: 'freshness-push-test', version: '1.0.0', dependencies: { archctx: ARCHCTX_REQUIRED_VERSION } })}\n`);
+    writeFileSync(join(workRepo, '.archcontext', 'manifest.yaml'), 'schemaVersion: archcontext.manifest/v1\n');
+    copyFileSync(join(PACKAGE_ROOT, 'node_modules', 'archctx-contracts', 'fixtures', 'valid', 'projection-manifest.json'), join(workRepo, 'docs', 'architecture', '.projection-manifest.json'));
+    writeFileSync(join(workRepo, 'docs', 'architecture', 'index.md'), 'old\n');
+    writeFileSync(join(workRepo, 'src.ts'), 'export const v = 1;\n');
+    const staleDateEnv = { ...process.env, GIT_AUTHOR_DATE: '2026-12-03T06:00:00Z', GIT_COMMITTER_DATE: '2026-12-03T06:00:00Z' };
+    git(workRepo, ['add', '.'], staleDateEnv);
+    git(workRepo, ['commit', '-qm', 'manifest baseline'], staleDateEnv);
+    writeFileSync(join(workRepo, 'src.ts'), 'export const v = 2;\n');
+    git(workRepo, ['add', 'src.ts'], staleDateEnv);
+    git(workRepo, ['commit', '-qm', 'stale edit on publication repo'], staleDateEnv);
+    const stalePubSha = git(workRepo, ['rev-parse', 'HEAD']);
+    git(workRepo, ['push', '-q', pushBare, 'HEAD:refs/heads/main']);
+    git(pushBare, ['symbolic-ref', 'HEAD', 'refs/heads/main']);
+
+    // Fetch remote advances with fresh manifest/render commit that local `repo` tracks on fetch side.
+    writeFileSync(join(workRepo, 'docs', 'architecture', 'index.md'), 'fresh-rendered\n');
+    const freshDateEnv = { ...process.env, GIT_AUTHOR_DATE: '2026-12-03T10:15:00Z', GIT_COMMITTER_DATE: '2026-12-03T10:15:00Z' };
+    git(workRepo, ['add', 'docs/architecture/index.md'], freshDateEnv);
+    git(workRepo, ['commit', '-qm', 'fresh fetch mirror commit'], freshDateEnv);
+    const freshFetchSha = git(workRepo, ['rev-parse', 'HEAD']);
+    git(workRepo, ['push', '-q', '-u', 'origin', 'main']);
+    git(fetchBare, ['symbolic-ref', 'HEAD', 'refs/heads/main']);
+    git(workRepo, ['remote', 'set-url', '--push', 'origin', pushBare]);
+
+    const resFixture = JSON.parse(readFileSync(join(PACKAGE_ROOT, 'node_modules', 'archctx-contracts', 'fixtures', 'valid', 'projection-result.json'), 'utf8'));
+    const nativeFixture = JSON.parse(readFileSync(join(PACKAGE_ROOT, 'node_modules', 'archctx-contracts', 'fixtures', 'valid', 'native-context-export.json'), 'utf8'));
+    const contractsEntry = createRequire(join(PACKAGE_ROOT, 'package.json')).resolve('archctx-contracts');
+    const fakeResponsesPath = join(freshRoot, 'fake-node-responses.json');
+    writeFileSync(
+      fakeResponsesPath,
+      JSON.stringify({
+        capabilities: {
+          schemaVersion: 'archcontext.capabilities/v1',
+          package: { name: 'archctx', version: ARCHCTX_REQUIRED_VERSION },
+          protocol: { wire: 'v1' },
+          schemas: {},
+          renderers: {},
+          features: [],
+        },
+        baseInputSnapshot: resFixture.inputSnapshot,
+        nativeFixture,
+        stalePubSha,
+        freshFetchSha,
+        preimageDigest: digest('6'),
+        outputDigest: digest('7'),
+      }),
+    );
+    const fakeNodeSrc = join(freshRoot, 'fake-node-stub.ts');
+    writeFileSync(
+      fakeNodeSrc,
+      [
+        'import { readFileSync } from "node:fs";',
+        `import { projectionResultReceiptDigest } from ${JSON.stringify(contractsEntry)};`,
+        'const args = process.argv.slice(2);',
+        'if (args[0] === "--version") { console.log("v24.18.0"); process.exit(0); }',
+        'const cfg = JSON.parse(readFileSync(process.env.RH_FAKE_NODE_CFG!, "utf8"));',
+        'const cmd = args.slice(1);',
+        'const env = (requestId: string, data: unknown) => console.log(JSON.stringify({ schemaVersion: "archcontext.envelope/v1", ok: true, requestId, data }));',
+        'if (cmd[0] === "capabilities") { console.log(JSON.stringify(cfg.capabilities)); process.exit(0); }',
+        'if (cmd[0] === "projection" && cmd[1] === "publish-status") { env("projection.publish-status", { schemaVersion: "archcontext.projection-publish-status/v1", worktreePath: null, lastSuccessfulSha: null, lastRun: null }); process.exit(0); }',
+        'if (cmd[0] === "export" && cmd[1] === "native") {',
+        '  const cIdx = cmd.indexOf("--commit");',
+        '  env("export.native", { ...cfg.nativeFixture, snapshot: { source: cIdx !== -1 ? "ref" : "worktree", headSha: cIdx !== -1 ? cmd[cIdx + 1] : cfg.stalePubSha, headTreeOid: "b".repeat(40), validation: "stable-read" } });',
+        '  process.exit(0);',
+        '}',
+        'if (cmd[0] === "resolve") {',
+        '  const idx = cmd.indexOf("--paths-from");',
+        '  const paths = readFileSync(cmd[idx + 1]!, "utf8").split(/\\r?\\n/).filter(Boolean);',
+        '  env("resolve", { results: paths.map((p: string) => ({ path: p, matched: false, ambiguous: false, owningCapabilityId: null })) });',
+        '  process.exit(0);',
+        '}',
+        'if (cmd[0] === "projection" && cmd[1] === "run") {',
+        '  const idx = cmd.indexOf("--request-json");',
+        '  const req = JSON.parse(cmd[idx + 1]!);',
+        '  const changed = req.expected.headSha === cfg.stalePubSha;',
+        '  const snap = { ...cfg.baseInputSnapshot, repositoryId: req.expected.repositoryId, workspaceId: req.expected.workspaceId, headSha: req.expected.headSha, baseHeadSha: req.expected.headSha, worktreeDigest: req.expected.worktreeDigest };',
+        '  const withoutReceipt = {',
+        '    schemaVersion: "archcontext.projection-result/v3",',
+        '    requestId: req.requestId,',
+        '    status: changed ? "planned" : "up-to-date",',
+        '    inputSnapshot: snap,',
+        '    outputSnapshot: snap,',
+        '    affectedNodeIds: [],',
+        '    files: changed ? [{ path: "docs/architecture/index.md", action: "update", preimageDigest: cfg.preimageDigest, outputDigest: cfg.outputDigest }] : [],',
+        '    changes: changed ? [{ targetId: "projection_target.architecture.index", path: "docs/architecture/index.md", affectedCapabilityIds: [], outputChanged: true, semanticChanged: false, proofChanged: false, plannedAction: "update", classification: "output-change", reasonCodes: ["rendered-output-changed"] }] : [],',
+        '    humanActions: [],',
+        '    refreshSignals: [],',
+        '  };',
+        '  env("projection.run", { ...withoutReceipt, receiptDigest: projectionResultReceiptDigest(withoutReceipt) });',
+        '  process.exit(0);',
+        '}',
+        'process.exit(2);',
+      ].join('\n'),
+    );
+    const fakeNodeBin = compileNativeTestExecutable(freshRoot, 'fake-node', fakeNodeSrc);
+    const freshnessEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      ARCHCONTEXT_STATE_DIR: freshState,
+      REPO_HARNESS_NODE_BIN: fakeNodeBin,
+      RH_FAKE_NODE_CFG: fakeResponsesPath,
+    };
+    const nowTime = new Date('2026-12-03T10:30:00Z');
+    const pushFreshness = evaluateRepositoryFreshnessGate(workRepo, workRepo, freshnessEnv, nowTime);
+    expect(pushFreshness).toEqual({
+      wouldFail: true,
+      freshness: 'stale',
+      baseSha: stalePubSha,
+    });
+    const noStateEnv = { ...freshnessEnv };
+    delete noStateEnv.ARCHCONTEXT_STATE_DIR;
+    expect(evaluateRepositoryFreshnessGate(workRepo, workRepo, noStateEnv, nowTime)).toEqual({
+      wouldFail: true,
+      freshness: 'stale',
+      baseSha: stalePubSha,
+    });
+
+    mkdirSync(join(workRepo, 'node_modules'), { recursive: true });
+    writeFileSync(join(workRepo, 'node_modules', '.repo-harness-writer-install'), `${freshFetchSha}\n`);
+    const windowStatePath = join(freshRoot, 'follow-window.json');
+    const verifiedStatePath = join(freshRoot, 'follow-verified.json');
+    let observedBypassBaseSha: string | undefined;
+    const followExit = await followArchitectureWriter(workRepo, freshFetchSha, process.execPath, {
+      env: freshnessEnv,
+      windowConfig: { kind: 'daily_time', times: ['23:00'] },
+      windowStatePath,
+      verifiedStatePath,
+      now: () => nowTime,
+      checkFreshness: (at) => evaluateRepositoryFreshnessGate(workRepo, workRepo, freshnessEnv, at),
+      publishOnce: async (opts) => {
+        observedBypassBaseSha = opts?.baseSha;
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({
+            schemaVersion: 'archcontext.envelope/v1',
+            ok: true,
+            data: { result: 'published', projectionStatus: 'applied', error: null, baseSha: opts?.baseSha ?? null },
+          }),
+        };
+      },
+      wait: async () => true,
+      stdout: () => {},
+      stderr: () => {},
+    });
+    expect(followExit).toBe(0);
+    expect(observedBypassBaseSha).toBe(stalePubSha);
+    expect(readProjectionPublishWindowState(windowStatePath).last_published_sha).toBe(stalePubSha);
+    expect(readProjectionVerifiedPublishState(verifiedStatePath).verified_base_sha).toBe(stalePubSha);
+
+    // 2) P1-writer-https-config-loss: http.* config injects cleanly into GIT_CONFIG_COUNT without touching stateDir.
+    const httpsRoot = join(root, 'https-transport-env');
+    const httpsGlobalCfg = join(httpsRoot, 'global.gitconfig');
+    const httpsRepo = join(httpsRoot, 'repo');
+    const httpsState = join(httpsRoot, 'state');
+    const caRelPath = 'certs/corp-ca.pem';
+    mkdirSync(join(httpsRepo, 'certs'), { recursive: true });
+    mkdirSync(httpsState, { recursive: true });
+    writeFileSync(join(httpsRepo, caRelPath), '-----BEGIN CERTIFICATE-----\nMOCK\n-----END CERTIFICATE-----\n');
+    writeFileSync(
+      httpsGlobalCfg,
+      ['[http]', '\tsslVerify = false', '[http "https://other.invalid"]', '\textraHeader = X-Global-Other: drop', ''].join('\n'),
+    );
+    const httpsEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      HOME: httpsRoot,
+      GIT_CONFIG_GLOBAL: httpsGlobalCfg,
+      GIT_CONFIG_NOSYSTEM: '1',
+    };
+    git(httpsRepo, ['init', '-q', '-b', 'main'], httpsEnv);
+    git(httpsRepo, ['remote', 'add', 'origin', 'https://tls.example.invalid/org/repo.git'], httpsEnv);
+    git(httpsRepo, ['config', '--local', 'http.https://tls.example.invalid.sslCAInfo', caRelPath], httpsEnv);
+    git(httpsRepo, ['config', '--local', 'http.https://tls.example.invalid.proxy', 'http://proxy.invalid:8080'], httpsEnv);
+    git(httpsRepo, ['config', '--local', 'http.https://tls.example.invalid.extraHeader', 'Authorization: Bearer local_secret_tok'], httpsEnv);
+    git(httpsRepo, ['config', '--local', 'http.https://.sslVerify', 'true'], httpsEnv);
+    git(httpsRepo, ['config', '--local', 'http.https://unrelated.invalid.extraHeader', 'X-Leak: nope'], httpsEnv);
+
+    const writerModuleUrl = new URL('../src/effects/architecture/projection-writer.ts', import.meta.url).href;
+    const httpsCheckScript = [
+      `import { execFileSync } from 'node:child_process';`,
+      `import { ensureIsolatedWriterRepository, buildWriterGitTransportEnv } from ${JSON.stringify(writerModuleUrl)};`,
+      `const stateDir = process.argv[1];`,
+      `const repoDir = process.argv[2];`,
+      `const writerDir = ensureIsolatedWriterRepository(stateDir, repoDir);`,
+      `const callerEnv = { ...process.env, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'http.https://tls.example.invalid.proxy', GIT_CONFIG_VALUE_0: 'http://caller-override:3128' };`,
+      `const transportEnv = buildWriterGitTransportEnv(repoDir, writerDir, callerEnv);`,
+      `const count = Number(transportEnv.GIT_CONFIG_COUNT ?? '0');`,
+      `const pairs = Array.from({ length: count }, (_, i) => [transportEnv['GIT_CONFIG_KEY_' + i], transportEnv['GIT_CONFIG_VALUE_' + i]]);`,
+      `const getVal = (key, extraArgs = []) => { try { return execFileSync('git', ['-C', writerDir, ...extraArgs, 'config', '--includes', '--get', key], { encoding: 'utf8', env: transportEnv }).trim(); } catch { return null; } };`,
+      `console.log(JSON.stringify({`,
+      `  writerDir,`,
+      `  pairs,`,
+      `  caInfo: getVal('http.https://tls.example.invalid.sslcainfo'),`,
+      `  proxyOverridden: getVal('http.https://tls.example.invalid.proxy'),`,
+      `  cliFlagOverride: getVal('http.https://.sslverify', ['-c', 'http.https://.sslverify=false']),`,
+      `  extraHeader: getVal('http.https://tls.example.invalid.extraheader'),`,
+      `  schemeSslVerify: getVal('http.https://.sslverify'),`,
+      `  unrelatedHeader: getVal('http.https://unrelated.invalid.extraheader'),`,
+      `}));`,
+    ].join('\n');
+    const httpsRes = spawnSync(process.execPath, ['-e', httpsCheckScript, httpsState, httpsRepo], { encoding: 'utf8', env: httpsEnv });
+    expect(httpsRes.status, httpsRes.stderr).toBe(0);
+    const httpsOut = JSON.parse(httpsRes.stdout.trim()) as {
+      writerDir: string;
+      pairs: [string, string][];
+      caInfo: string | null;
+      proxyOverridden: string | null;
+      cliFlagOverride: string | null;
+      extraHeader: string | null;
+      schemeSslVerify: string | null;
+      unrelatedHeader: string | null;
+    };
+    expect(resolve(httpsOut.caInfo ?? '')).toBe(resolve(realpathSync(join(httpsRepo, caRelPath))));
+    expect(httpsOut.proxyOverridden).toBe('http://caller-override:3128');
+    expect(httpsOut.cliFlagOverride).toBe('false');
+    expect(httpsOut.extraHeader).toBe('Authorization: Bearer local_secret_tok');
+    expect(httpsOut.schemeSslVerify).toBe('true');
+    expect(httpsOut.unrelatedHeader).toBeNull();
+    expect(httpsOut.pairs.some(([k]) => k.includes('unrelated.invalid'))).toBe(false);
+    expect(readFileSync(join(httpsOut.writerDir, '.git', 'config'), 'utf8')).not.toContain('local_secret_tok');
+    expect(readFileSync(join(httpsOut.writerDir, '.git', 'config'), 'utf8')).not.toContain('extraheader');
+    expect(existsSync(join(httpsOut.writerDir, '.git', 'repo-harness-credential.gitconfig'))).toBe(false);
+
+    // 3) P2-release-retry-proof-discarded: recorded publishedCommit allows retry verification and rejects mismatch.
+    const verifiedRoot = join(root, 'verified-published-commit');
+    const verifiedStateDir = join(verifiedRoot, 'state');
+    const verifiedRepo = join(verifiedRoot, 'repo');
+    mkdirSync(verifiedRepo, { recursive: true });
+    mkdirSync(verifiedStateDir, { recursive: true });
+    const baseSha = 'a'.repeat(40);
+    const commitA = 'b'.repeat(40);
+    const commitB = 'c'.repeat(40);
+    const publishedEnvelope = (publishedCommit: string | null) => JSON.stringify({
+      schemaVersion: 'archcontext.envelope/v1',
+      ok: true,
+      requestId: 'projection.publish',
+      data: { result: 'published', projectionStatus: null, publishedCommit, error: null, baseSha },
+    });
+    const fakePubCfg = join(verifiedRoot, 'pub-cfg.json');
+    writeFileSync(fakePubCfg, JSON.stringify({
+      capabilities: {
+        schemaVersion: 'archcontext.capabilities/v1',
+        package: { name: 'archctx', version: ARCHCTX_REQUIRED_VERSION },
+        protocol: { wire: 'v1' },
+        schemas: {},
+        renderers: {},
+        features: [],
+      },
+      runs: {},
+    }));
+    const fakePubNodeSrc = join(verifiedRoot, 'fake-pub-node.ts');
+    writeFileSync(
+      fakePubNodeSrc,
+      [
+        'import { readFileSync } from "node:fs";',
+        'const args = process.argv.slice(2);',
+        'if (args[0] === "--version") { console.log("v24.18.0"); process.exit(0); }',
+        'const cmd = args.slice(1);',
+        'if (cmd[0] === "capabilities") { console.log(JSON.stringify(JSON.parse(readFileSync(process.env.RH_FAKE_PUB_CFG!, "utf8")).capabilities)); process.exit(0); }',
+        'if (cmd[0] === "projection" && cmd[1] === "publish-status") { process.exit(1); }',
+        'if (cmd[0] === "projection" && cmd[1] === "publish") { console.log(process.env.RH_FAKE_PUB_OUT!); process.exit(0); }',
+        'process.exit(2);',
+      ].join('\n'),
+    );
+    const fakePubBin = compileNativeTestExecutable(verifiedRoot, 'fake-pub-node', fakePubNodeSrc);
+    const pubEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      ARCHCONTEXT_STATE_DIR: verifiedStateDir,
+      REPO_HARNESS_NODE_BIN: fakePubBin,
+      RH_FAKE_PUB_CFG: fakePubCfg,
+      RH_FAKE_PUB_OUT: publishedEnvelope(commitA),
+    };
+    const onceExit = await runArchitectureWriter(verifiedRepo, 'once', pubEnv, {
+      baseSha,
+      revalidateCoverage: async (target) => target.baseSha === baseSha && target.publishedCommit === commitA,
+    });
+    expect(onceExit).toBe(0);
+    expect(readProjectionVerifiedPublishState(projectionVerifiedPublishStatePath(verifiedStateDir, verifiedRepo))).toMatchObject({
+      verified_base_sha: baseSha,
+      verified_result: 'published',
+      verified_published_commit: commitA,
+    });
+
+    const matchInspect = await inspectReleaseProjectionPublish({
+      exitCode: 0,
+      stdout: publishedEnvelope(commitA),
+      stderr: '',
+      expectedBaseSha: baseSha,
+      preStatusExitCode: 1,
+      preStatusStdout: '',
+      stateDir: verifiedStateDir,
+      cliRoot: verifiedRepo,
+      repoRoot: verifiedRepo,
+    });
+    expect(matchInspect).toMatchObject({ complete: true, result: 'published', baseSha });
+
+    const mismatchInspect = await inspectReleaseProjectionPublish({
+      exitCode: 0,
+      stdout: publishedEnvelope(commitB),
+      stderr: '',
+      expectedBaseSha: baseSha,
+      preStatusExitCode: 1,
+      preStatusStdout: '',
+      stateDir: verifiedStateDir,
+      cliRoot: verifiedRepo,
+      repoRoot: verifiedRepo,
+    });
+    expect(mismatchInspect.complete).toBe(false);
+
+    expect(() => decodeProjectionVerifiedPublishState({
+      protocol: 1,
+      verified_base_sha: baseSha,
+      verified_result: 'published',
+      verified_published_commit: 'not-a-sha',
+      updated_at: '2026-12-03T10:30:00.000Z',
+    })).toThrow(/verified_published_commit/);
   });
 });

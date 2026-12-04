@@ -170,7 +170,7 @@ export type WriterPublishOutcome = number | { readonly exitCode: number; readonl
 
 export interface FollowWriterPorts {
   /** Runs one publication and returns its exit code (or exit code + stdout JSON envelope). */
-  readonly publishOnce: () => Promise<WriterPublishOutcome>;
+  readonly publishOnce: (options?: { readonly baseSha?: string }) => Promise<WriterPublishOutcome>;
   /** Reads pre-publish status JSON so already-processed outcomes can verify complete coverage. */
   readonly readPublishStatus?: () => Promise<WriterPublishOutcome>;
   /** Waits one interval; returns true when the process must stop. */
@@ -390,68 +390,130 @@ function tryRealpath(target: string): string | null {
 
 type CredentialVarName = 'helper' | 'usehttppath' | 'username';
 const SYNCED_CREDENTIAL_VARS: ReadonlySet<string> = new Set<CredentialVarName>(['helper', 'usehttppath', 'username']);
+const HTTP_PATH_VALUED_VARS: ReadonlySet<string> = new Set(['sslcainfo', 'sslcapath', 'sslcert', 'sslkey', 'cookiefile', 'pinnedpubkey']);
+const HTTP_RESET_DEFAULTS: Readonly<Record<string, string>> = {
+  sslverify: 'true',
+  proxy: '',
+  sslcainfo: '',
+  sslcapath: '',
+  sslcert: '',
+  sslkey: '',
+  cookiefile: '',
+  pinnedpubkey: '',
+};
 
-interface CredentialConfigEntry {
+interface ConfigEntry {
   readonly key: string;
   readonly value: string;
 }
 
-interface ParsedCredentialEntry {
+interface ParsedUrlConfigEntry<TVar extends string = string> {
   readonly key: string;
   readonly pattern: string | null;
-  readonly varName: CredentialVarName;
+  readonly varName: TVar;
   readonly value: string;
 }
 
-function splitCredentialConfigKey(key: string): { readonly pattern: string | null; readonly varName: CredentialVarName } | null {
-  if (!key.startsWith('credential.')) return null;
-  const rest = key.slice('credential.'.length);
+type ParsedCredentialEntry = ParsedUrlConfigEntry<CredentialVarName>;
+
+function splitNamespacedUrlConfigKey(key: string, sectionPrefix: string): { readonly pattern: string | null; readonly varName: string } | null {
+  if (!key.startsWith(sectionPrefix)) return null;
+  const rest = key.slice(sectionPrefix.length);
   const lastDot = rest.lastIndexOf('.');
   if (lastDot === -1) {
-    const varName = rest.toLowerCase();
-    return SYNCED_CREDENTIAL_VARS.has(varName) ? { pattern: null, varName: varName as CredentialVarName } : null;
+    return rest.length > 0 ? { pattern: null, varName: rest.toLowerCase() } : null;
   }
   if (lastDot === 0) return null;
   const pattern = rest.slice(0, lastDot);
   const varName = rest.slice(lastDot + 1).toLowerCase();
-  if (!SYNCED_CREDENTIAL_VARS.has(varName)) return null;
-  return { pattern, varName: varName as CredentialVarName };
+  if (!varName) return null;
+  return { pattern, varName };
 }
 
-function isCredentialEntryArrayPrefix(prefix: readonly ParsedCredentialEntry[], full: readonly ParsedCredentialEntry[]): boolean {
+function splitCredentialConfigKey(key: string): { readonly pattern: string | null; readonly varName: CredentialVarName } | null {
+  const split = splitNamespacedUrlConfigKey(key, 'credential.');
+  if (split === null || !SYNCED_CREDENTIAL_VARS.has(split.varName)) return null;
+  return { pattern: split.pattern, varName: split.varName as CredentialVarName };
+}
+
+function isConfigEntryArrayPrefix<T extends { readonly key: string; readonly value: string }>(
+  prefix: readonly T[],
+  full: readonly T[],
+): boolean {
   return prefix.length <= full.length && prefix.every((entry, index) => entry.key === full[index]!.key && entry.value === full[index]!.value);
 }
 
-function parseNullConfigEntry(record: string): CredentialConfigEntry | null {
+function parseNullConfigEntry(record: string, defaultValuelessToTrue = false): ConfigEntry | null {
   const nl = record.indexOf('\n');
   if (nl === -1) {
-    return record.toLowerCase().endsWith('.usehttppath') ? { key: record, value: 'true' } : null;
+    if (!record) return null;
+    if (defaultValuelessToTrue || record.toLowerCase().endsWith('.usehttppath')) {
+      return { key: record, value: 'true' };
+    }
+    return null;
   }
   if (nl === 0) return null;
   return { key: record.slice(0, nl), value: record.slice(nl + 1) };
 }
 
-function readEffectiveCredentialEntries(repoDir: string): ParsedCredentialEntry[] {
-  const res = gitSpawnSync(['-C', repoDir, 'config', '--show-scope', '--includes', '--null', '--get-regexp', '^credential\\.'], {
+function readEffectiveUrlConfigEntries<TVar extends string>(
+  repoDir: string,
+  regex: string,
+  sectionLabel: string,
+  defaultValuelessToTrue: boolean,
+  splitKey: (key: string) => { readonly pattern: string | null; readonly varName: TVar } | null,
+): ParsedUrlConfigEntry<TVar>[] {
+  const res = gitSpawnSync(['-C', repoDir, 'config', '--show-scope', '--includes', '--null', '--get-regexp', regex], {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   if (res.error) {
     const code = (res.error as NodeJS.ErrnoException).code;
-    throw new Error(`projection writer git config --show-scope --get-regexp credential failed (${code ?? 'spawn error'})`);
+    throw new Error(`projection writer git config --show-scope --get-regexp ${sectionLabel} failed (${code ?? 'spawn error'})`);
   }
   if (res.status !== 0 && res.status !== 1) {
-    throw new Error(`projection writer git config --show-scope --get-regexp credential failed (exit ${res.status ?? 'signal'})`);
+    throw new Error(`projection writer git config --show-scope --get-regexp ${sectionLabel} failed (exit ${res.status ?? 'signal'})`);
   }
-  const entries: ParsedCredentialEntry[] = [];
+  const entries: ParsedUrlConfigEntry<TVar>[] = [];
   if (res.status === 1 || !res.stdout) return entries;
   const tokens = res.stdout.split('\0');
   for (let i = 0; i + 1 < tokens.length; i += 2) {
     const scope = tokens[i]!;
     if (scope === 'command') continue;
-    const parsed = parseNullConfigEntry(tokens[i + 1]!);
+    const parsed = parseNullConfigEntry(tokens[i + 1]!, defaultValuelessToTrue);
     if (parsed === null) continue;
-    const split = splitCredentialConfigKey(parsed.key);
+    const split = splitKey(parsed.key);
+    if (split === null) continue;
+    entries.push({ key: parsed.key, pattern: split.pattern, varName: split.varName, value: parsed.value });
+  }
+  return entries;
+}
+
+function readEffectiveCredentialEntries(repoDir: string): ParsedCredentialEntry[] {
+  return readEffectiveUrlConfigEntries(repoDir, '^credential\\.', 'credential', false, splitCredentialConfigKey);
+}
+
+function readWriterNonLocalHttpEntries(writerRepoDir: string): ParsedUrlConfigEntry[] {
+  const res = gitSpawnSync(
+    ['-C', writerRepoDir, 'config', '--show-scope', '--includes', '--null', '--get-regexp', '^http\\.'],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+  if (res.error) {
+    const code = (res.error as NodeJS.ErrnoException).code;
+    throw new Error(`projection writer git config --show-scope --get-regexp http failed (${code ?? 'spawn error'})`);
+  }
+  if (res.status !== 0 && res.status !== 1) {
+    throw new Error(`projection writer git config --show-scope --get-regexp http failed (exit ${res.status ?? 'signal'})`);
+  }
+  const entries: ParsedUrlConfigEntry[] = [];
+  if (res.status === 1 || !res.stdout) return entries;
+  const tokens = res.stdout.split('\0');
+  for (let i = 0; i + 1 < tokens.length; i += 2) {
+    const scope = tokens[i]!;
+    if (scope === 'command' || scope === 'local' || scope === 'worktree') continue;
+    const parsed = parseNullConfigEntry(tokens[i + 1]!, true);
+    if (parsed === null) continue;
+    const split = splitNamespacedUrlConfigKey(parsed.key, 'http.');
     if (split === null) continue;
     entries.push({ key: parsed.key, pattern: split.pattern, varName: split.varName, value: parsed.value });
   }
@@ -516,6 +578,9 @@ function stripHttpUrlCredentials(rawUrl: string): URL | null {
 }
 
 function credentialPatternMatchesUrl(pattern: string, pubUrl: URL): boolean {
+  if (/^https?:\/\/$/i.test(pattern)) {
+    return pattern.slice(0, -2).toLowerCase() === pubUrl.protocol.toLowerCase();
+  }
   let patUrl: URL;
   try {
     patUrl = new URL(pattern.includes('://') ? pattern : `https://${pattern}`);
@@ -549,6 +614,101 @@ function isRelevantCredentialConfigKey(key: string, httpUrls: readonly URL[]): b
   return httpUrls.some(url => credentialPatternMatchesUrl(split.pattern!, url));
 }
 
+function isRelevantHttpConfigKey(key: string, httpUrls: readonly URL[]): boolean {
+  const split = splitNamespacedUrlConfigKey(key, 'http.');
+  if (split === null) return false;
+  if (split.pattern === null) return true;
+  return httpUrls.some(url => credentialPatternMatchesUrl(split.pattern!, url));
+}
+
+function resolveHttpConfigValue(sourceRepoDir: string, varName: string, value: string): string {
+  if (!HTTP_PATH_VALUED_VARS.has(varName)) return value;
+  if (!value || value.startsWith('~') || isAbsolute(value) || /^[A-Za-z]:[/\\]/.test(value)) {
+    return value;
+  }
+  if (varName === 'pinnedpubkey' && /^sha256\/\//i.test(value)) {
+    return value;
+  }
+  return resolve(sourceRepoDir, value);
+}
+
+/**
+ * Forward relevant effective `http.*` Git transport settings (TLS CA/client certs, proxy, extra
+ * headers) into `GIT_CONFIG_COUNT` ahead of caller overrides without persisting secrets or `http.*`
+ * files under `ARCHCONTEXT_STATE_DIR`.
+ */
+export function buildWriterGitTransportEnv(
+  sourceRepoDir: string,
+  writerRepoDir: string,
+  baseEnv: NodeJS.ProcessEnv,
+): NodeJS.ProcessEnv {
+  const fetchUrls = tryReadRemoteUrls(sourceRepoDir, WRITER_DEFAULT_REMOTE, false) ?? [];
+  const pushUrls = tryReadRemoteUrls(sourceRepoDir, WRITER_DEFAULT_REMOTE, true) ?? [];
+  const httpUrls = [...fetchUrls, ...pushUrls]
+    .map(stripHttpUrlCredentials)
+    .filter((url): url is URL => url !== null);
+  if (httpUrls.length === 0) return baseEnv;
+
+  const sourceEntries = readEffectiveUrlConfigEntries(
+    sourceRepoDir,
+    '^http\\.',
+    'http',
+    true,
+    (key) => splitNamespacedUrlConfigKey(key, 'http.'),
+  )
+    .filter(entry => isRelevantHttpConfigKey(entry.key, httpUrls))
+    .map(entry => ({ ...entry, value: resolveHttpConfigValue(sourceRepoDir, entry.varName, entry.value) }));
+  const nonLocalEntries = readWriterNonLocalHttpEntries(writerRepoDir)
+    .filter(entry => isRelevantHttpConfigKey(entry.key, httpUrls));
+
+  const varNames = [...new Set([...sourceEntries.map(entry => entry.varName), ...nonLocalEntries.map(entry => entry.varName)])];
+  const delta: ParsedUrlConfigEntry[] = [];
+  for (const varName of varNames) {
+    const sourceVar = sourceEntries.filter(entry => entry.varName === varName);
+    const nonLocalVar = nonLocalEntries.filter(entry => entry.varName === varName);
+    if (isConfigEntryArrayPrefix(nonLocalVar, sourceVar)) {
+      delta.push(...sourceVar.slice(nonLocalVar.length));
+    } else if (varName === 'extraheader') {
+      if (nonLocalVar.length > 0 && sourceVar[0]?.value !== '') {
+        delta.push({ key: 'http.extraheader', pattern: null, varName: 'extraheader', value: '' });
+      }
+      delta.push(...sourceVar);
+    } else if (nonLocalVar.length > 0 && sourceVar.length === 0) {
+      if (Object.prototype.hasOwnProperty.call(HTTP_RESET_DEFAULTS, varName)) {
+        delta.push({ key: `http.${varName}`, pattern: null, varName, value: HTTP_RESET_DEFAULTS[varName]! });
+      }
+    } else {
+      delta.push(...sourceVar);
+    }
+  }
+
+  if (delta.length === 0) return baseEnv;
+
+  const nextEnv: NodeJS.ProcessEnv = { ...baseEnv };
+  const existingPairs: { readonly key: string; readonly value: string }[] = [];
+  const rawCount = baseEnv.GIT_CONFIG_COUNT?.trim();
+  const existingCount = rawCount && /^\d+$/.test(rawCount) ? Number.parseInt(rawCount, 10) : 0;
+  for (let i = 0; i < existingCount; i += 1) {
+    const key = baseEnv[`GIT_CONFIG_KEY_${i}`];
+    const value = baseEnv[`GIT_CONFIG_VALUE_${i}`];
+    if (typeof key === 'string' && typeof value === 'string') {
+      existingPairs.push({ key, value });
+    }
+  }
+  for (const envKey of Object.keys(nextEnv)) {
+    if (/^GIT_CONFIG_(?:KEY|VALUE)_\d+$/.test(envKey)) {
+      delete nextEnv[envKey];
+    }
+  }
+  const combined = [...delta.map(entry => ({ key: entry.key, value: entry.value })), ...existingPairs];
+  nextEnv.GIT_CONFIG_COUNT = String(combined.length);
+  combined.forEach((pair, index) => {
+    nextEnv[`GIT_CONFIG_KEY_${index}`] = pair.key;
+    nextEnv[`GIT_CONFIG_VALUE_${index}`] = pair.value;
+  });
+  return nextEnv;
+}
+
 function syncMultiValuedLocalConfig(
   writerRepoDir: string,
   key: string,
@@ -569,6 +729,23 @@ function syncMultiValuedLocalConfig(
   }
 }
 
+function isProvenPrimaryWorktree(candidate: string, commonDir: string): boolean {
+  if (!candidate || !existsSync(candidate)) return false;
+  const canonical = tryRealpath(candidate);
+  if (canonical === null || canonical === commonDir) return false;
+  if (tryResolveGitDir(canonical) !== commonDir || tryResolveGitCommonDir(canonical) !== commonDir) {
+    return false;
+  }
+  const trackedRes = gitSpawnSync(['-C', canonical, 'ls-files', '-z'], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (trackedRes.status !== 0 || !trackedRes.stdout) return false;
+  return trackedRes.stdout
+    .split('\0')
+    .some(relPath => relPath.length > 0 && existsSync(join(canonical, relPath)));
+}
+
 function resolvePrimaryWorktreeFromGitList(sourceRepoDir: string, commonDir: string): string | null {
   const res = gitSpawnSync(['-C', sourceRepoDir, 'worktree', 'list', '--porcelain', '-z'], {
     encoding: 'utf8',
@@ -579,13 +756,8 @@ function resolvePrimaryWorktreeFromGitList(sourceRepoDir: string, commonDir: str
     if (token === '') break;
     if (!token.startsWith('worktree ')) continue;
     const candidate = token.slice('worktree '.length);
-    if (!candidate || !existsSync(candidate)) return null;
-    const canonical = tryRealpath(candidate);
-    if (canonical === null || canonical === commonDir) return null;
-    if (tryResolveGitDir(canonical) === commonDir && tryResolveGitCommonDir(canonical) === commonDir) {
-      return canonical;
-    }
-    return null;
+    if (!isProvenPrimaryWorktree(candidate, commonDir)) return null;
+    return tryRealpath(candidate);
   }
   return null;
 }
@@ -633,7 +805,7 @@ function resolveRelativeRemoteBase(sourceRepoDir: string, commonDir: string, wri
   const primaryFromList = resolvePrimaryWorktreeFromGitList(sourceRepoDir, commonDir);
   if (primaryFromList !== null) return primaryFromList;
 
-  return basename(commonDir) === '.git' ? dirname(commonDir) : null;
+  return null;
 }
 
 function computeCredentialVarDelta(
@@ -641,7 +813,7 @@ function computeCredentialVarDelta(
   nonLocal: readonly ParsedCredentialEntry[],
   source: readonly ParsedCredentialEntry[],
 ): readonly ParsedCredentialEntry[] {
-  if (isCredentialEntryArrayPrefix(nonLocal, source)) {
+  if (isConfigEntryArrayPrefix(nonLocal, source)) {
     return source.slice(nonLocal.length);
   }
   if (nonLocal.length === 0) {
@@ -784,9 +956,8 @@ function syncWriterGitConfig(sourceRepoDir: string, commonDir: string, writerRep
     }
     const sourcePush = tryReadRemoteUrls(sourceRepoDir, WRITER_DEFAULT_REMOTE, true) ?? sourceFetch;
     const desiredPush = sourcePush.map(url => normalizeRemoteUrlForWriter(url, relativeBase));
-    const desiredExplicitPush = stringArraysEqual(desiredPush, desiredFetch) ? [] : desiredPush;
     const writerPush = readLocalConfigAll(writerRepoDir, `remote.${WRITER_DEFAULT_REMOTE}.pushurl`);
-    syncMultiValuedLocalConfig(writerRepoDir, `remote.${WRITER_DEFAULT_REMOTE}.pushurl`, writerPush, desiredExplicitPush, `remote.${WRITER_DEFAULT_REMOTE}.pushurl`);
+    syncMultiValuedLocalConfig(writerRepoDir, `remote.${WRITER_DEFAULT_REMOTE}.pushurl`, writerPush, desiredPush, `remote.${WRITER_DEFAULT_REMOTE}.pushurl`);
     publicationUrls = [...desiredFetch, ...desiredPush];
   }
 
@@ -811,12 +982,20 @@ type NormalizedRemoteTarget =
   | { readonly kind: 'local'; readonly canonical: string; readonly display: string };
 
 const SCP_REMOTE_PATTERN = /^(?:[^@/\s]+@)?([A-Za-z0-9.-]+):([^/\s?#][^?\s#]*)$/;
+const DEFAULT_SCHEME_PORTS: Readonly<Record<string, string>> = {
+  'https:': '443',
+  'http:': '80',
+  'ssh:': '22',
+  'git+ssh:': '22',
+  'git:': '9418',
+};
 
-function canonicalizeGithubRepoPath(host: string, rawPath: string): NormalizedRemoteTarget | null {
+function canonicalizeGithubRepoPath(host: string, rawPath: string, port = ''): NormalizedRemoteTarget | null {
   const trimmedPath = rawPath.replace(/^\/+/, '').replace(/\/+$/, '').replace(/\.git$/i, '');
   const segments = trimmedPath.split('/').filter(Boolean);
   if (segments.length !== 2) return null;
-  const normalized = `${host.toLowerCase()}/${segments[0]!.toLowerCase()}/${segments[1]!.toLowerCase()}`;
+  const hostWithPort = port ? `${host.toLowerCase()}:${port}` : host.toLowerCase();
+  const normalized = `${hostWithPort}/${segments[0]!.toLowerCase()}/${segments[1]!.toLowerCase()}`;
   return { kind: 'github', canonical: normalized, display: normalized };
 }
 
@@ -831,7 +1010,9 @@ function normalizeRemoteTarget(rawUrl: string, relativeBase: string | null): Nor
       return null;
     }
     if (!parsed.hostname) return null;
-    return canonicalizeGithubRepoPath(parsed.hostname, parsed.pathname);
+    const defaultPort = DEFAULT_SCHEME_PORTS[parsed.protocol.toLowerCase()];
+    const port = parsed.port && parsed.port !== defaultPort ? parsed.port : '';
+    return canonicalizeGithubRepoPath(parsed.hostname, parsed.pathname, port);
   }
   if (/^file:\/\//i.test(trimmed)) {
     let localPath: string;
@@ -861,14 +1042,16 @@ function normalizeRemoteTarget(rawUrl: string, relativeBase: string | null): Nor
 }
 
 /**
- * Verify that `origin`'s push target (`git remote get-url --push --all origin` in `writerRepoDir`)
- * identifies the same repository as `releaseRemoteName` in `releaseRepoDir` before invoking
- * `archctx` release publication, failing closed without exposing embedded URL userinfo or credentials.
+ * Verify that `origin`'s push target (`git remote get-url --push --all origin` in `writerRepoDir`,
+ * or in the provisioned isolated writer repository when `stateDir` is set) identifies the same
+ * repository as `releaseRemoteName` in `releaseRepoDir` before invoking `archctx` release
+ * publication, failing closed without exposing embedded URL userinfo or credentials.
  */
 export function assertReleaseProjectionTargetMatches(
   releaseRepoDir: string,
   releaseRemoteName: string,
   writerRepoDir: string = releaseRepoDir,
+  stateDir?: string,
 ): void {
   const canonicalReleaseRepo = realpathSync(releaseRepoDir);
   const releaseCommonDir = tryResolveGitCommonDir(canonicalReleaseRepo);
@@ -885,14 +1068,17 @@ export function assertReleaseProjectionTargetMatches(
   }
 
   const canonicalWriterRepo = realpathSync(writerRepoDir);
-  const writerCommonDir = tryResolveGitCommonDir(canonicalWriterRepo);
+  const effectiveWriterRepo = stateDir && stateDir.length > 0
+    ? ensureIsolatedWriterRepository(stateDir, canonicalWriterRepo)
+    : canonicalWriterRepo;
+  const writerCommonDir = tryResolveGitCommonDir(effectiveWriterRepo);
   let writerRelativeBase = writerCommonDir === null
-    ? canonicalWriterRepo
-    : resolveRelativeRemoteBase(canonicalWriterRepo, writerCommonDir);
+    ? effectiveWriterRepo
+    : resolveRelativeRemoteBase(effectiveWriterRepo, writerCommonDir);
   if (writerRelativeBase === null && releaseCommonDir !== null && writerCommonDir === releaseCommonDir) {
     writerRelativeBase = releaseRelativeBase;
   }
-  const writerPushUrls = tryReadRemoteUrls(canonicalWriterRepo, WRITER_DEFAULT_REMOTE, true);
+  const writerPushUrls = tryReadRemoteUrls(effectiveWriterRepo, WRITER_DEFAULT_REMOTE, true);
   if (writerPushUrls === null || writerPushUrls.length === 0) {
     throw new Error(`projection writer remote ${WRITER_DEFAULT_REMOTE} has no push URL configured`);
   }
@@ -1104,6 +1290,7 @@ interface VerifiedPublishEvaluation {
   readonly actualBaseSha: string | null;
   readonly result: 'up-to-date' | 'published' | null;
   readonly baseSha: string | null;
+  readonly publishedCommit: string | null;
 }
 
 async function verifyPublishOutcome(
@@ -1116,16 +1303,16 @@ async function verifyPublishOutcome(
   } = {},
 ): Promise<VerifiedPublishEvaluation> {
   if (typeof outcome === 'number') {
-    return { verified: false, baseShaMismatch: false, actualBaseSha: null, result: null, baseSha: null };
+    return { verified: false, baseShaMismatch: false, actualBaseSha: null, result: null, baseSha: null, publishedCommit: null };
   }
   const completion = parseProjectionPublishRunCompletion(outcome.stdout);
   const actualBaseSha = 'baseSha' in completion ? completion.baseSha : extractProjectionPublishBaseSha(outcome.stdout);
   const publishedCommit = 'publishedCommit' in completion ? completion.publishedCommit : null;
   if (outcome.exitCode !== 0) {
-    return { verified: false, baseShaMismatch: false, actualBaseSha, result: null, baseSha: null };
+    return { verified: false, baseShaMismatch: false, actualBaseSha, result: null, baseSha: null, publishedCommit: null };
   }
   if (options.expectedBaseSha !== undefined && actualBaseSha !== options.expectedBaseSha) {
-    return { verified: false, baseShaMismatch: true, actualBaseSha, result: null, baseSha: null };
+    return { verified: false, baseShaMismatch: true, actualBaseSha, result: null, baseSha: null, publishedCommit: null };
   }
   if (completion.complete) {
     return {
@@ -1134,23 +1321,27 @@ async function verifyPublishOutcome(
       actualBaseSha: completion.baseSha,
       result: completion.result,
       baseSha: completion.baseSha,
+      publishedCommit: completion.publishedCommit,
     };
   }
   if (!completion.needsStatusVerification || completion.baseSha === null) {
-    return { verified: false, baseShaMismatch: false, actualBaseSha, result: null, baseSha: null };
+    return { verified: false, baseShaMismatch: false, actualBaseSha, result: null, baseSha: null, publishedCommit: null };
   }
   const targetSha = completion.baseSha;
   const preStatusOk = preStatusOutcome !== undefined
     && typeof preStatusOutcome !== 'number'
     && preStatusOutcome.exitCode === 0;
   if (preStatusOk && statusShowsAppliedPartialForBase(preStatusOutcome.stdout, targetSha)) {
-    return { verified: false, baseShaMismatch: false, actualBaseSha: targetSha, result: null, baseSha: null };
+    return { verified: false, baseShaMismatch: false, actualBaseSha: targetSha, result: null, baseSha: null, publishedCommit: null };
   }
   const statusVerified = preStatusOk
     && parseProjectionPublishStatusCoverage(preStatusOutcome.stdout, targetSha, publishedCommit).complete;
-  const recordVerified = completion.result === 'already-processed'
-    && verifiedState.verified_base_sha === targetSha
-    && verifiedState.verified_result !== null;
+  const recordVerified = verifiedState.verified_base_sha === targetSha
+    && verifiedState.verified_result !== null
+    && (
+      (completion.result === 'already-processed' && (publishedCommit === null || verifiedState.verified_published_commit === publishedCommit))
+      || (completion.result === 'published' && publishedCommit !== null && verifiedState.verified_result === 'published' && verifiedState.verified_published_commit === publishedCommit)
+    );
   if (statusVerified || recordVerified) {
     return {
       verified: true,
@@ -1162,6 +1353,11 @@ async function verifyPublishOutcome(
           ? verifiedState.verified_result
           : 'published',
       baseSha: targetSha,
+      publishedCommit: completion.result === 'published'
+        ? publishedCommit
+        : recordVerified
+          ? verifiedState.verified_published_commit
+          : publishedCommit,
     };
   }
   if (options.revalidateCoverage) {
@@ -1173,10 +1369,11 @@ async function verifyPublishOutcome(
         actualBaseSha: targetSha,
         result: 'published',
         baseSha: targetSha,
+        publishedCommit,
       };
     }
   }
-  return { verified: false, baseShaMismatch: false, actualBaseSha: targetSha, result: null, baseSha: null };
+  return { verified: false, baseShaMismatch: false, actualBaseSha: targetSha, result: null, baseSha: null, publishedCommit: null };
 }
 
 function buildRecordedVerifiedState(
@@ -1185,10 +1382,12 @@ function buildRecordedVerifiedState(
 ): ProjectionVerifiedPublishStateV1 | null {
   if (!evaluation.verified || evaluation.baseSha === null || evaluation.result === null) return null;
   if (!SHA_HEX_PATTERN.test(evaluation.baseSha)) return null;
+  if (evaluation.publishedCommit !== null && !SHA_HEX_PATTERN.test(evaluation.publishedCommit)) return null;
   return {
     protocol: PROJECTION_VERIFIED_STATE_PROTOCOL,
     verified_base_sha: evaluation.baseSha,
     verified_result: evaluation.result,
+    verified_published_commit: evaluation.publishedCommit,
     updated_at: now.toISOString(),
   };
 }
@@ -1202,6 +1401,7 @@ export interface ReleaseProjectionPublishInspectionInput {
   readonly preStatusStdout: string;
   readonly stateDir: string;
   readonly cliRoot: string;
+  readonly repoRoot?: string;
 }
 
 export interface ReleaseProjectionPublishInspectionResult {
@@ -1250,7 +1450,7 @@ export async function inspectReleaseProjectionPublish(
     envelopeSummary,
   );
 
-  const verifiedPath = projectionVerifiedPublishStatePath(input.stateDir, input.cliRoot);
+  const verifiedPath = projectionVerifiedPublishStatePath(input.stateDir, input.repoRoot ?? input.cliRoot);
   let stateError = '';
   let verifiedState = defaultProjectionVerifiedPublishState();
   try {
@@ -1261,7 +1461,7 @@ export async function inspectReleaseProjectionPublish(
 
   const preStatusExitCode = input.preStatusExitCode ?? (input.preStatusStdout.trim().length > 0 ? 0 : 1);
   const evaluation: VerifiedPublishEvaluation = stateError
-    ? { verified: false, baseShaMismatch: false, actualBaseSha: envelopeSummary.baseSha, result: null, baseSha: null }
+    ? { verified: false, baseShaMismatch: false, actualBaseSha: envelopeSummary.baseSha, result: null, baseSha: null, publishedCommit: null }
     : await verifyPublishOutcome(
         { exitCode: input.exitCode, stdout: input.stdout },
         { exitCode: preStatusExitCode, stdout: input.preStatusStdout },
@@ -1432,22 +1632,22 @@ function ensureLocalCommitForRevalidation(
   repoRoot: string,
   commitSha: string,
   fetchRefspec: string,
+  fetchTarget: string,
+  transportEnv: NodeJS.ProcessEnv,
 ): boolean {
-  const git = (args: string[]) => gitExecFileSync(['-C', repoRoot, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   const hasCommit = () => {
-    try {
-      git(['rev-parse', '--verify', `${commitSha}^{commit}`]);
-      return true;
-    } catch {
-      return false;
-    }
+    const res = gitSpawnSync(['-C', repoRoot, 'rev-parse', '--verify', `${commitSha}^{commit}`], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    return res.status === 0;
   };
   if (hasCommit()) return true;
-  try {
-    git(['fetch', '--no-tags', '--quiet', WRITER_DEFAULT_REMOTE, fetchRefspec]);
-  } catch {
-    return false;
-  }
+  const fetchRes = gitSpawnSync(
+    ['-C', repoRoot, 'fetch', '--no-tags', '--no-write-fetch-head', '--quiet', '--', fetchTarget, fetchRefspec],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...transportEnv, GIT_TERMINAL_PROMPT: '0' } },
+  );
+  if (fetchRes.status !== 0) return false;
   return hasCommit();
 }
 
@@ -1465,24 +1665,31 @@ export function revalidateProjectionBaseCoverage(
   if (target.publishedCommit !== null && !SHA_HEX_PATTERN.test(target.publishedCommit)) return false;
   const git = (cwd: string, args: string[]) => gitExecFileSync(['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   const policy = writerProjectionPolicy();
+  let worktreeRepoRoot = repoRoot;
   let tempParent: string | undefined;
   let tempWorktree: string | undefined;
   try {
+    worktreeRepoRoot = env.ARCHCONTEXT_STATE_DIR && isAbsolute(env.ARCHCONTEXT_STATE_DIR)
+      ? ensureIsolatedWriterRepository(env.ARCHCONTEXT_STATE_DIR, repoRoot)
+      : repoRoot;
+    const transportEnv = buildWriterGitTransportEnv(repoRoot, worktreeRepoRoot, env);
+    const fetchTarget = tryReadRemoteUrls(worktreeRepoRoot, WRITER_DEFAULT_REMOTE, true)?.[0] ?? WRITER_DEFAULT_REMOTE;
+
     let checkoutSha = target.baseSha;
     if (target.publishedCommit !== null) {
-      if (!ensureLocalCommitForRevalidation(repoRoot, target.publishedCommit, `refs/heads/${PROJECTION_WRITER_DEFAULT_BRANCH}`)) {
+      if (!ensureLocalCommitForRevalidation(worktreeRepoRoot, target.publishedCommit, `refs/heads/${PROJECTION_WRITER_DEFAULT_BRANCH}`, fetchTarget, transportEnv)) {
         return false;
       }
-      const parent1 = git(repoRoot, ['rev-parse', '--verify', `${target.publishedCommit}^1`]);
+      const parent1 = git(worktreeRepoRoot, ['rev-parse', '--verify', `${target.publishedCommit}^1`]);
       if (parent1 !== target.baseSha) return false;
       checkoutSha = target.publishedCommit;
-    } else if (!ensureLocalCommitForRevalidation(repoRoot, target.baseSha, WRITER_DEFAULT_BASE)) {
+    } else if (!ensureLocalCommitForRevalidation(worktreeRepoRoot, target.baseSha, WRITER_DEFAULT_BASE, fetchTarget, transportEnv)) {
       return false;
     }
 
     tempParent = mkdtempSync(join(tmpdir(), 'rh-writer-revalidate-'));
     tempWorktree = join(tempParent, 'wt');
-    git(repoRoot, ['worktree', 'add', '--detach', '--quiet', tempWorktree, checkoutSha]);
+    git(worktreeRepoRoot, ['worktree', 'add', '--detach', '--quiet', tempWorktree, checkoutSha]);
 
     if (!existsSync(join(tempWorktree, PROJECTION_MANIFEST_PATH)) || !existsSync(join(tempWorktree, ARCHCONTEXT_MANIFEST_PATH))) {
       return false;
@@ -1503,35 +1710,74 @@ export function revalidateProjectionBaseCoverage(
   } catch {
     return false;
   } finally {
-    cleanupTempCheckWorktree(repoRoot, tempWorktree, tempParent);
+    cleanupTempCheckWorktree(worktreeRepoRoot, tempWorktree, tempParent);
   }
 }
 
 /**
- * Evaluate the architecture freshness gate on `origin/main` inside an isolated detached worktree
- * using the same render-check, clock-start, and `classifyArchitectureFreshness` rules as daily CI,
- * keeping `repoRoot` and its `.codegraph/.gitignore` read-only.
+ * Evaluate the architecture freshness gate on the publication target's base branch inside an
+ * isolated detached worktree using the same render-check, clock-start, and
+ * `classifyArchitectureFreshness` rules as daily CI, keeping `repoRoot` and its
+ * `.codegraph/.gitignore` read-only.
  */
 export function evaluateRepositoryFreshnessGate(
   repoRoot: string,
-  checkoutRoot: string,
+  _checkoutRoot: string,
   env: NodeJS.ProcessEnv,
   now: Date,
 ): FreshnessGateEvaluation {
   const git = (cwd: string, args: string[]) => gitExecFileSync(['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const fetchFromPushUrl = (cwd: string, pushUrl: string, refspec: string, transportEnv: NodeJS.ProcessEnv) => {
+    const res = gitSpawnSync(
+      ['-C', cwd, 'fetch', '--no-tags', '--no-write-fetch-head', '--quiet', '--', pushUrl, refspec],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...transportEnv, GIT_TERMINAL_PROMPT: '0' } },
+    );
+    if (res.error) {
+      const code = (res.error as NodeJS.ErrnoException).code;
+      throw new Error(`freshness gate git fetch failed (${code ?? 'spawn error'})`);
+    }
+    if (res.status !== 0) {
+      throw new Error(`freshness gate git fetch failed (exit ${res.status ?? 'signal'})`);
+    }
+  };
   const policy = writerProjectionPolicy();
   let originMainSha: string | undefined;
+  let worktreeRepoRoot: string | undefined;
   let tempParent: string | undefined;
   let tempWorktree: string | undefined;
   try {
-    if (realpathSync(repoRoot) !== realpathSync(checkoutRoot)) {
-      git(repoRoot, ['fetch', '--quiet', WRITER_DEFAULT_REMOTE, WRITER_DEFAULT_BASE]);
-    }
-    originMainSha = git(repoRoot, ['rev-parse', '--verify', `refs/remotes/${WRITER_DEFAULT_REMOTE}/${WRITER_DEFAULT_BASE}^{commit}`]);
-
     tempParent = mkdtempSync(join(tmpdir(), 'rh-writer-freshness-'));
     tempWorktree = join(tempParent, 'wt');
-    git(repoRoot, ['worktree', 'add', '--detach', '--quiet', tempWorktree, originMainSha]);
+    if (env.ARCHCONTEXT_STATE_DIR && isAbsolute(env.ARCHCONTEXT_STATE_DIR)) {
+      worktreeRepoRoot = ensureIsolatedWriterRepository(env.ARCHCONTEXT_STATE_DIR, repoRoot);
+      const transportEnv = buildWriterGitTransportEnv(repoRoot, worktreeRepoRoot, env);
+      const pushUrls = tryReadRemoteUrls(worktreeRepoRoot, WRITER_DEFAULT_REMOTE, true);
+      if (pushUrls === null || pushUrls.length !== 1) {
+        throw new Error(`freshness gate requires exactly one push URL for ${WRITER_DEFAULT_REMOTE}`);
+      }
+      const freshnessRef = 'refs/repo-harness/freshness-base';
+      fetchFromPushUrl(worktreeRepoRoot, pushUrls[0]!, `+refs/heads/${WRITER_DEFAULT_BASE}:${freshnessRef}`, transportEnv);
+      originMainSha = git(worktreeRepoRoot, ['rev-parse', '--verify', `${freshnessRef}^{commit}`]);
+    } else {
+      const tempBare = join(tempParent, 'repo.git');
+      git(tempParent, ['init', '--bare', '-q', tempBare]);
+      worktreeRepoRoot = tempBare;
+      const canonicalRepo = realpathSync(repoRoot);
+      const pushUrls = tryReadRemoteUrls(canonicalRepo, WRITER_DEFAULT_REMOTE, true);
+      if (pushUrls === null || pushUrls.length !== 1) {
+        throw new Error(`freshness gate requires exactly one push URL for ${WRITER_DEFAULT_REMOTE}`);
+      }
+      const commonDir = tryResolveGitCommonDir(canonicalRepo);
+      const relativeBase = commonDir === null
+        ? canonicalRepo
+        : resolveRelativeRemoteBase(canonicalRepo, commonDir);
+      const resolvedPushUrl = normalizeRemoteUrlForWriter(pushUrls[0]!, relativeBase);
+      const transportEnv = buildWriterGitTransportEnv(canonicalRepo, tempBare, env);
+      fetchFromPushUrl(tempBare, resolvedPushUrl, `+refs/heads/${WRITER_DEFAULT_BASE}:refs/heads/${WRITER_DEFAULT_BASE}`, transportEnv);
+      originMainSha = git(tempBare, ['rev-parse', '--verify', `refs/heads/${WRITER_DEFAULT_BASE}^{commit}`]);
+    }
+
+    git(worktreeRepoRoot, ['worktree', 'add', '--detach', '--quiet', tempWorktree, originMainSha]);
     const checkRoot = tempWorktree;
 
     if (!existsSync(join(checkRoot, PROJECTION_MANIFEST_PATH)) || !existsSync(join(checkRoot, ARCHCONTEXT_MANIFEST_PATH))) {
@@ -1580,7 +1826,7 @@ export function evaluateRepositoryFreshnessGate(
       ...(originMainSha !== undefined ? { baseSha: originMainSha } : {}),
     };
   } finally {
-    cleanupTempCheckWorktree(repoRoot, tempWorktree, tempParent);
+    cleanupTempCheckWorktree(worktreeRepoRoot ?? repoRoot, tempWorktree, tempParent);
   }
 }
 
@@ -1706,6 +1952,7 @@ export async function followArchitectureWriter(checkoutRoot: string, runningHead
       const decision = evaluateProjectionPublishWindow(windowConfig, windowState, now);
       let shouldPublish = decision.due;
       let publishedSha: string | null = null;
+      let bypassBaseSha: string | undefined;
       if (!decision.due) {
         const freshnessEval = ports.checkFreshness
           ? await ports.checkFreshness(now)
@@ -1713,6 +1960,9 @@ export async function followArchitectureWriter(checkoutRoot: string, runningHead
         if (freshnessEval.wouldFail) {
           shouldPublish = true;
           publishedSha = freshnessEval.baseSha ?? null;
+          bypassBaseSha = freshnessEval.baseSha && SHA_HEX_PATTERN.test(freshnessEval.baseSha)
+            ? freshnessEval.baseSha
+            : undefined;
         } else {
           ports.stdout(JSON.stringify({
             schemaVersion: UPDATE_SCHEMA_VERSION,
@@ -1730,9 +1980,10 @@ export async function followArchitectureWriter(checkoutRoot: string, runningHead
           ? readProjectionVerifiedPublishState(ports.verifiedStatePath)
           : inMemoryVerifiedState!;
         const { outcome, preStatusOutcome } = await publishOnceWithCodeGraphRecovery({
-          publishOnce: ports.publishOnce,
+          publishOnce: () => ports.publishOnce(bypassBaseSha !== undefined ? { baseSha: bypassBaseSha } : undefined),
           readPublishStatus: ports.readPublishStatus,
           recoverCodeGraph: ports.recoverCodeGraph,
+          ...(bypassBaseSha !== undefined ? { expectedBaseSha: bypassBaseSha } : {}),
           onRecoveryError: (error, baseSha) => {
             ports.stderr(JSON.stringify({
               schemaVersion: UPDATE_SCHEMA_VERSION,
@@ -1744,6 +1995,7 @@ export async function followArchitectureWriter(checkoutRoot: string, runningHead
           },
         });
         const evaluation = await verifyPublishOutcome(outcome, preStatusOutcome, verifiedState, {
+          ...(bypassBaseSha !== undefined ? { expectedBaseSha: bypassBaseSha } : {}),
           revalidateCoverage,
         });
         if (evaluation.verified) {
@@ -1792,7 +2044,8 @@ export async function runArchitectureWriter(
 ): Promise<number> {
   const args = architectureWriterArgs(mode, env.ARCHCONTEXT_STATE_DIR, options);
   const archctxRepoRoot = ensureIsolatedWriterRepository(env.ARCHCONTEXT_STATE_DIR!, repoRoot);
-  if (mode === 'status') return runArchctx(archctxRepoRoot, args, env);
+  const writerExecEnv = buildWriterGitTransportEnv(repoRoot, archctxRepoRoot, env);
+  if (mode === 'status') return runArchctx(archctxRepoRoot, args, writerExecEnv);
   const verifiedStatePath = projectionVerifiedPublishStatePath(env.ARCHCONTEXT_STATE_DIR!, repoRoot);
   const packageRoot = realpathSync(fileURLToPath(new URL('../../..', import.meta.url)));
   const revalidateCoverage = options.revalidateCoverage
@@ -1800,7 +2053,7 @@ export async function runArchitectureWriter(
   const readStatus = () => runArchctxProcess(
     archctxRepoRoot,
     architectureWriterArgs('status', env.ARCHCONTEXT_STATE_DIR),
-    env,
+    writerExecEnv,
     true,
     false,
   );
@@ -1828,7 +2081,7 @@ export async function runArchitectureWriter(
   if (mode === 'once') {
     const existingVerified = readProjectionVerifiedPublishState(verifiedStatePath);
     const { outcome, preStatusOutcome } = await publishOnceWithCodeGraphRecovery({
-      publishOnce: () => runArchctxProcess(archctxRepoRoot, args, env, true, false),
+      publishOnce: () => runArchctxProcess(archctxRepoRoot, args, writerExecEnv, true, false),
       readPublishStatus: readStatus,
       recoverCodeGraph: recoverIsolatedWriterCodeGraph,
       expectedBaseSha: options.baseSha,
@@ -1872,7 +2125,14 @@ export async function runArchitectureWriter(
   process.on('SIGTERM', stop);
   try {
     return await followArchitectureWriter(checkoutRoot, git(['rev-parse', 'HEAD']), process.execPath, {
-      publishOnce: () => runArchctxWithStdout(archctxRepoRoot, args, env),
+      publishOnce: (publishOpts) => runArchctxWithStdout(
+        archctxRepoRoot,
+        architectureWriterArgs('once', env.ARCHCONTEXT_STATE_DIR, {
+          ...options,
+          ...(publishOpts?.baseSha !== undefined ? { baseSha: publishOpts.baseSha } : {}),
+        }),
+        writerExecEnv,
+      ),
       readPublishStatus: readStatus,
       wait: () => (stopped ? Promise.resolve(true) : waitOrStop()),
       stdout: (line) => process.stdout.write(`${line}\n`),

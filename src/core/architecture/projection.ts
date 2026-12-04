@@ -146,6 +146,7 @@ export interface ProjectionVerifiedPublishStateV1 {
   readonly protocol: typeof PROJECTION_VERIFIED_STATE_PROTOCOL;
   readonly verified_base_sha: string | null;
   readonly verified_result: 'published' | 'up-to-date' | null;
+  readonly verified_published_commit: string | null;
   readonly updated_at: string | null;
 }
 
@@ -383,6 +384,7 @@ export function defaultProjectionVerifiedPublishState(): ProjectionVerifiedPubli
     protocol: PROJECTION_VERIFIED_STATE_PROTOCOL,
     verified_base_sha: null,
     verified_result: null,
+    verified_published_commit: null,
     updated_at: null,
   });
 }
@@ -395,18 +397,22 @@ export function decodeProjectionVerifiedPublishState(value: unknown): Projection
     throw new Error(`unsupported projection verified publish state protocol: ${String(input.protocol)}`);
   }
   const actual = Object.keys(input).sort().join(',');
-  const expected = 'protocol,updated_at,verified_base_sha,verified_result';
+  const expected = 'protocol,updated_at,verified_base_sha,verified_published_commit,verified_result';
   if (actual !== expected) {
     throw new Error(`projection verified publish state fields are [${actual}], expected [${expected}]`);
   }
   const sha = input.verified_base_sha;
   const result = input.verified_result;
+  const publishedCommit = input.verified_published_commit;
   const updatedAt = input.updated_at;
   if (sha !== null && (typeof sha !== 'string' || !PUBLISH_SHA_PATTERN.test(sha))) {
     throw new Error('projection verified publish state verified_base_sha must be a 40-hex commit SHA or null');
   }
   if (result !== null && result !== 'published' && result !== 'up-to-date') {
     throw new Error(`projection verified publish state verified_result is invalid: ${String(result)}`);
+  }
+  if (publishedCommit !== null && (typeof publishedCommit !== 'string' || !PUBLISH_SHA_PATTERN.test(publishedCommit))) {
+    throw new Error('projection verified publish state verified_published_commit must be a 40-hex commit SHA or null');
   }
   if (updatedAt !== null && (typeof updatedAt !== 'string' || !PUBLISH_ISO_UTC_PATTERN.test(updatedAt) || !Number.isFinite(Date.parse(updatedAt)))) {
     throw new Error('projection verified publish state updated_at must be a UTC ISO-8601 timestamp or null');
@@ -415,6 +421,7 @@ export function decodeProjectionVerifiedPublishState(value: unknown): Projection
     protocol: PROJECTION_VERIFIED_STATE_PROTOCOL,
     verified_base_sha: sha,
     verified_result: result,
+    verified_published_commit: publishedCommit,
     updated_at: updatedAt,
   });
 }

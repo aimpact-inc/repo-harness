@@ -1882,6 +1882,33 @@ print(json.dumps({
       expect(calls).toHaveLength(1);
       expect(calls[0]).toContain(`--base-sha ${releaseSha}`);
 
+      // P2-release-renderer-pin: newer archctx pin on origin/main than current checkout fails closed before bun install or publish once.
+      gitAt(repo, "remote", "set-url", "--push", "origin", aliasRemote);
+      writeFileSync(callsLog, "");
+      writeFileSync(
+        join(repo, "package.json"),
+        JSON.stringify({ name: "repo-harness", version: "1.5.0", dependencies: { archctx: "99.0.0" } }, null, 2),
+      );
+      gitAt(repo, "add", "package.json");
+      gitAt(repo, "commit", "-m", "bump main archctx pin");
+      gitAt(repo, "push", "origin", "main");
+      gitAt(repo, "fetch", "origin");
+      gitAt(repo, "reset", "--hard", releaseSha);
+      const pinMismatch = spawnSync("bash", ["scripts/release-owner-steps.sh", "plan", "1.5.0"], {
+        cwd: repo,
+        encoding: "utf-8",
+        env,
+      });
+      expect(pinMismatch.status).not.toBe(0);
+      expect(pinMismatch.stdout).not.toContain("Release GO:");
+      expect(pinMismatch.stderr).toContain(`checkout archctx pin (${pinnedArchctx}) in`);
+      expect(pinMismatch.stderr).toContain("pin (99.0.0)");
+      expect(readFileSync(callsLog, "utf8")).toBe("");
+
+      // Restore origin/main to releaseSha before testing missing dependencies.archctx in package.json.
+      gitAt(repo, "push", "-f", "origin", "main");
+      gitAt(repo, "fetch", "origin");
+
       // Missing dependencies.archctx in package.json fails closed even when node_modules/archctx and bun.lock exist.
       writeFileSync(callsLog, "");
       writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "repo-harness", version: "1.5.0" }, null, 2));

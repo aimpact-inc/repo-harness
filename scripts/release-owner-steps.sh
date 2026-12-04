@@ -307,12 +307,13 @@ check_status_partial_for_base() {
 }
 
 inspect_publish_once_result() {
-  local exit_status="$1" stdout_file="$2" stderr_file="$3" expected_sha="$4" status_exit="$5" status_file="$6" state_dir="$7" cli_root="$8"
+  local exit_status="$1" stdout_file="$2" stderr_file="$3" expected_sha="$4" status_exit="$5" status_file="$6" state_dir="$7" cli_root="$8" repo_root="${9:-$8}"
   bun -e '
     const fs = require("node:fs");
     const path = require("node:path");
     const { pathToFileURL } = require("node:url");
     const cliRoot = process.argv[8];
+    const repoRoot = process.argv[9];
     const { inspectReleaseProjectionPublish } = await import(
       pathToFileURL(path.join(cliRoot, "src/effects/architecture/projection-writer.ts")).href
     );
@@ -325,9 +326,10 @@ inspect_publish_once_result() {
       preStatusStdout: fs.readFileSync(process.argv[6], "utf8"),
       stateDir: process.argv[7],
       cliRoot,
+      repoRoot,
     });
     console.log(JSON.stringify(result));
-  ' "$exit_status" "$stdout_file" "$stderr_file" "$expected_sha" "$status_exit" "$status_file" "$state_dir" "$cli_root"
+  ' "$exit_status" "$stdout_file" "$stderr_file" "$expected_sha" "$status_exit" "$status_file" "$state_dir" "$cli_root" "$repo_root"
 }
 
 recover_writer_codegraph() {
@@ -359,12 +361,31 @@ recover_writer_codegraph() {
   printf '%s\n' "$rec_json"
 }
 
+read_git_archctx_pin() {
+  local commit_sha="$1"
+  git show "${commit_sha}:package.json" | bun -e '
+    const stdin = await Bun.stdin.text();
+    let pkg;
+    try {
+      pkg = JSON.parse(stdin);
+    } catch {
+      process.exit(2);
+    }
+    const val = pkg && typeof pkg === "object" && pkg.dependencies && typeof pkg.dependencies.archctx === "string"
+      ? pkg.dependencies.archctx.trim()
+      : "";
+    if (!val) process.exit(3);
+    process.stdout.write(val);
+  '
+}
+
 check_checkout_archctx_pin() {
-  local cli_root="$1"
+  local cli_root="$1" required_pin="${2:-}"
   bun -e '
     const fs = require("node:fs");
     const path = require("node:path");
     const cliRoot = process.argv[1];
+    const requiredPin = (process.argv[2] ?? "").trim() || null;
     const pkgPath = path.join(cliRoot, "package.json");
     let pinned = null;
     try {
@@ -390,26 +411,35 @@ check_checkout_archctx_pin() {
     }
     const missing = !dirExists || pinned === null || !installedReadable;
     const stale = pinned !== null && installedReadable && installed !== pinned;
-    console.log(JSON.stringify({ pinned: pinned ?? "", installed: installed ?? "", missing, stale, ok: !missing && !stale }));
-  ' "$cli_root"
+    const pinMismatch = requiredPin !== null && pinned !== null && pinned !== requiredPin;
+    console.log(JSON.stringify({
+      pinned: pinned ?? "",
+      required: requiredPin ?? "",
+      installed: installed ?? "",
+      missing,
+      stale,
+      pinMismatch,
+      ok: !missing && !stale && !pinMismatch,
+    }));
+  ' "$cli_root" "$required_pin"
 }
 
 verify_release_projection_target() {
-  local cli_root="$1" repo_root="$2" remote_name="$3" writer_repo_root="${4:-$2}"
+  local cli_root="$1" repo_root="$2" remote_name="$3" writer_repo_root="${4:-$2}" state_dir="${5:-}"
   bun -e '
     const path = require("node:path");
     const { pathToFileURL } = require("node:url");
-    const [cliRoot, repoRoot, remoteName, writerRepoRoot] = process.argv.slice(1);
+    const [cliRoot, repoRoot, remoteName, writerRepoRoot, stateDir] = process.argv.slice(1);
     const { assertReleaseProjectionTargetMatches } = await import(
       pathToFileURL(path.join(cliRoot, "src/effects/architecture/projection-writer.ts")).href
     );
-    assertReleaseProjectionTargetMatches(repoRoot, remoteName, writerRepoRoot);
-  ' "$cli_root" "$repo_root" "$remote_name" "$writer_repo_root"
+    assertReleaseProjectionTargetMatches(repoRoot, remoteName, writerRepoRoot, stateDir || undefined);
+  ' "$cli_root" "$repo_root" "$remote_name" "$writer_repo_root" "$state_dir"
 }
 
 publish_release_projection() {
-  local sha="$1" cli_root="${2:-$ROOT}" install_flag="${3:-}" flush_base_sha state_dir out_file err_file pre_status_file cg_status_file inspection rec_json
-  local pin_status pin_ok pin_stale pin_expected pin_installed exec_repo_root
+  local sha="$1" cli_root="${2:-$ROOT}" install_flag="${3:-}" flush_base_sha flush_base_pin="" state_dir out_file err_file pre_status_file cg_status_file inspection rec_json
+  local pin_status pin_ok pin_stale pin_mismatch pin_expected pin_installed exec_repo_root
   local status=0 pre_status_exit=0 cg_status_exit=0 recovery_attempted=0 partial_for_base="false" complete needs_cg result base_sha summary
   local -a cli_cmd
 
@@ -417,19 +447,24 @@ publish_release_projection() {
   flush_base_sha="$(git rev-parse --verify "${REMOTE}/main^{commit}")" || fail "unable to resolve ${REMOTE}/main commit."
   git merge-base --is-ancestor "$sha" "$flush_base_sha" 2>/dev/null || fail "release commit $sha is not an ancestor of ${REMOTE}/main ($flush_base_sha)."
   git cat-file -e "$flush_base_sha:.archcontext/manifest.yaml" 2>/dev/null || return 0
+  if git cat-file -e "${flush_base_sha}:package.json" 2>/dev/null; then
+    flush_base_pin="$(read_git_archctx_pin "$flush_base_sha")" || fail "pinned dependencies.archctx is missing or invalid in ${REMOTE}/main:${flush_base_sha}:package.json; refusing unpinned provider execution."
+  fi
 
   state_dir="$(resolve_release_writer_state_dir)"
   mkdir -p "$state_dir"
 
   if [[ -f "$cli_root/src/cli/index.ts" ]]; then
-    pin_status="$(check_checkout_archctx_pin "$cli_root")"
+    pin_status="$(check_checkout_archctx_pin "$cli_root" "$flush_base_pin")"
     pin_ok="$(json_field ok <<<"$pin_status")"
+    pin_mismatch="$(json_field pinMismatch <<<"$pin_status")"
     pin_expected="$(json_field pinned <<<"$pin_status")"
-    if [[ "$pin_ok" != "true" && -n "$pin_expected" && "$install_flag" == "--allow-install" && -f "$cli_root/bun.lock" ]]; then
+    if [[ "$pin_ok" != "true" && -n "$pin_expected" && "$pin_mismatch" != "true" && "$install_flag" == "--allow-install" && -f "$cli_root/bun.lock" ]]; then
       echo "[release-owner] step: bun install --frozen-lockfile in $cli_root" >&2
       (cd "$cli_root" && bun install --frozen-lockfile) >&2 || fail "bun install --frozen-lockfile failed in $cli_root."
-      pin_status="$(check_checkout_archctx_pin "$cli_root")"
+      pin_status="$(check_checkout_archctx_pin "$cli_root" "$flush_base_pin")"
       pin_ok="$(json_field ok <<<"$pin_status")"
+      pin_mismatch="$(json_field pinMismatch <<<"$pin_status")"
       pin_expected="$(json_field pinned <<<"$pin_status")"
     fi
     if [[ "$pin_ok" != "true" ]]; then
@@ -437,6 +472,8 @@ publish_release_projection() {
       pin_installed="$(json_field installed <<<"$pin_status")"
       if [[ -z "$pin_expected" ]]; then
         fail "pinned dependencies.archctx is missing or invalid in $cli_root/package.json; refusing unpinned provider execution."
+      elif [[ "$pin_mismatch" == "true" ]]; then
+        fail "checkout archctx pin (${pin_expected}) in $cli_root/package.json does not match ${REMOTE}/main (${flush_base_sha}) pin (${flush_base_pin}); update checkout before releasing."
       elif [[ ! -e "$cli_root/node_modules/archctx" ]]; then
         fail "pinned archctx is missing at $cli_root/node_modules/archctx; refusing global rh fallback in a source checkout. Run bun install --frozen-lockfile in $cli_root."
       elif [[ "$pin_stale" == "true" ]]; then
@@ -454,7 +491,7 @@ publish_release_projection() {
 
   [[ -f "$cli_root/src/effects/architecture/archctx-provider.ts" && -f "$cli_root/src/effects/architecture/projection-config.ts" && -f "$cli_root/src/effects/architecture/projection-writer.ts" && -f "$cli_root/src/core/architecture/projection.ts" ]] || fail "guarded CodeGraph initializer modules are missing under $cli_root (requires src/effects/architecture/archctx-provider.ts, src/effects/architecture/projection-config.ts, src/effects/architecture/projection-writer.ts, and src/core/architecture/projection.ts); refusing unguarded codegraph retry."
   exec_repo_root="$(pwd -P)"
-  verify_release_projection_target "$cli_root" "$ROOT" "$REMOTE" "$exec_repo_root" || fail "projection writer push target verification failed."
+  verify_release_projection_target "$cli_root" "$ROOT" "$REMOTE" "$exec_repo_root" "$state_dir" || fail "projection writer push target verification failed."
 
   out_file="$NPM_SCRATCH/publish-once.out"
   err_file="$NPM_SCRATCH/publish-once.err"
@@ -478,7 +515,7 @@ publish_release_projection() {
   status=0
   ARCHCONTEXT_STATE_DIR="$state_dir" "${cli_cmd[@]}" arch projection publish once --base-sha "$flush_base_sha" >"$out_file" 2>"$err_file" || status=$?
   cat "$err_file" >&2
-  inspection="$(inspect_publish_once_result "$status" "$out_file" "$err_file" "$flush_base_sha" "$pre_status_exit" "$pre_status_file" "$state_dir" "$cli_root")"
+  inspection="$(inspect_publish_once_result "$status" "$out_file" "$err_file" "$flush_base_sha" "$pre_status_exit" "$pre_status_file" "$state_dir" "$cli_root" "$exec_repo_root")"
   needs_cg="$(json_field needsCodegraph <<<"$inspection")"
 
   if [[ "$needs_cg" == "true" && "$recovery_attempted" -eq 0 ]]; then
@@ -493,7 +530,7 @@ publish_release_projection() {
         status=0
         ARCHCONTEXT_STATE_DIR="$state_dir" "${cli_cmd[@]}" arch projection publish once --base-sha "$flush_base_sha" >"$out_file" 2>"$err_file" || status=$?
         cat "$err_file" >&2
-        inspection="$(inspect_publish_once_result "$status" "$out_file" "$err_file" "$flush_base_sha" "$pre_status_exit" "$pre_status_file" "$state_dir" "$cli_root")"
+        inspection="$(inspect_publish_once_result "$status" "$out_file" "$err_file" "$flush_base_sha" "$pre_status_exit" "$pre_status_file" "$state_dir" "$cli_root" "$exec_repo_root")"
       fi
     fi
   fi
