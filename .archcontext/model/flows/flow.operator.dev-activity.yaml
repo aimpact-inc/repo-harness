@@ -4,8 +4,6 @@ capabilityId: capability.runtime-harness.operator
 name: Serve the development activity board
 applicability: required
 participants:
-  - id: web-console
-    nodeId: component.operator.web-console
   - id: http-reader
     nodeId: component.operator.primary
   - id: activity-feeds
@@ -19,30 +17,22 @@ steps:
       entrypointId: entrypoint.operator.http-server
       sourceSymbol: startOperatorServer
       sinkId: sink.operator.dev-activity-collector
-  - id: serve-cache
-    from: http-reader
-    to: activity-feeds
-    label: GET /api/v1/dev-activity re-decodes the cached snapshot and starts no work
-    evidence:
-      entrypointId: entrypoint.operator.http-server
-      sourceSymbol: handleRequest
-      sinkId: sink.operator.dev-activity-decode
 outcomes:
   - id: success
     kind: success
-    label: Snapshot decodes in the browser
+    label: Cache holds a valid snapshot
     steps:
-      - id: decode-in-browser
-        from: web-console
+      - id: serve-cache
+        from: http-reader
         to: activity-feeds
-        label: Decode the JSON body with the same strict decoder before render
+        label: GET /api/v1/dev-activity re-decodes the cached snapshot and starts no work
         evidence:
-          entrypointId: entrypoint.operator.web-dev-activity
-          sourceSymbol: fetchDevActivity
-          sinkId: sink.operator.web-dev-activity-decode
+          entrypointId: entrypoint.operator.http-server
+          sourceSymbol: handleRequest
+          sinkId: sink.operator.dev-activity-decode
     terminal:
-      participant: web-console
-      label: Render the board read-only
+      participant: http-reader
+      label: Return 200 with the decoded snapshot and no writes
   - id: error
     kind: error
     label: Cache is missing or invalid
