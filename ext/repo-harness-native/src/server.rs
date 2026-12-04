@@ -4,17 +4,15 @@ use crate::contract::{
     HealthCheck, LoginShellParse, ServeHandshake, SUPPORTED_PROTOCOL,
 };
 use crate::state::{
-    runtime, set_global_status, stop_child_process, terminate_if_alive, ActiveChild, HostStatus,
+    current_host_status, mark_child_exited, runtime, set_host_status, stop_child_process,
+    terminate_if_alive, ActiveChild, HostStatus,
 };
-use nsh_core::prelude::spawn;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::future::poll_fn;
 use std::io::{BufReader, Read};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
-use std::task::{Poll, Waker};
 use std::time::{Duration, Instant};
 
 const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_millis(10_000);
@@ -230,7 +228,7 @@ struct SpawnedServer {
     stopping: Arc<AtomicBool>,
     handshake: ServeHandshake,
     version: String,
-    exit_shared: Arc<Mutex<(Option<String>, Option<Waker>)>>,
+    exit_shared: Arc<Mutex<Option<String>>>,
 }
 
 fn spawn_and_verify_server(
@@ -330,10 +328,10 @@ fn spawn_and_verify_server(
 
     let reaped = Arc::new(AtomicBool::new(false));
     let stopping = Arc::new(AtomicBool::new(false));
-    let exit_shared: Arc<Mutex<(Option<String>, Option<Waker>)>> =
-        Arc::new(Mutex::new((None, None)));
+    let exit_shared: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
 
     let reaped_copy = Arc::clone(&reaped);
+    let stopping_copy = Arc::clone(&stopping);
     let stderr_copy = Arc::clone(&stderr_tail);
     let exit_copy = Arc::clone(&exit_shared);
     std::thread::spawn(move || {
@@ -352,13 +350,12 @@ fn spawn_and_verify_server(
         } else {
             format!("rh operator serve exited ({status_part}): {err_tail}")
         };
-        let waker = {
+        {
             let mut guard = exit_copy.lock().unwrap_or_else(|e| e.into_inner());
-            guard.0 = Some(detail);
-            guard.1.take()
-        };
-        if let Some(w) = waker {
-            w.wake();
+            *guard = Some(detail.clone());
+        }
+        if !stopping_copy.load(Ordering::SeqCst) {
+            mark_child_exited(session_id, detail);
         }
     });
 
@@ -431,10 +428,10 @@ fn spawn_and_verify_server(
 }
 
 fn exit_detail_or_stderr(
-    exit_shared: &Arc<Mutex<(Option<String>, Option<Waker>)>>,
+    exit_shared: &Arc<Mutex<Option<String>>>,
     stderr_tail: &Arc<Mutex<String>>,
 ) -> String {
-    if let Some(detail) = exit_shared.lock().unwrap_or_else(|e| e.into_inner()).0.clone() {
+    if let Some(detail) = exit_shared.lock().unwrap_or_else(|e| e.into_inner()).clone() {
         return detail;
     }
     let tail = stderr_tail.lock().unwrap_or_else(|e| e.into_inner()).trim().to_owned();
@@ -509,7 +506,7 @@ pub async fn start_host() -> HostStatus {
         guard.session_id = guard.session_id.saturating_add(1);
         (guard.session_id, guard.login_env.clone())
     };
-    set_global_status(HostStatus::starting());
+    set_host_status(HostStatus::starting());
 
     let started = run_blocking(move || -> Result<(HashMap<String, String>, SpawnedServer), StartError> {
         let env = match cached_env {
@@ -525,7 +522,6 @@ pub async fn start_host() -> HostStatus {
         Ok((env, spawned)) => {
             let origin = spawned.handshake.url.clone();
             let version = spawned.version.clone();
-            let write_token = spawned.handshake.write_token.clone();
             let exit_shared = Arc::clone(&spawned.exit_shared);
             let stopping_flag = Arc::clone(&spawned.stopping);
 
@@ -536,7 +532,7 @@ pub async fn start_host() -> HostStatus {
                 } else {
                     guard.login_env = Some(env);
                     guard.origin = Some(origin.clone());
-                    guard.write_token = Some(write_token);
+                    guard.write_token = Some(spawned.handshake.write_token.clone());
                     guard.child = Some(ActiveChild {
                         id: spawned.session_id,
                         pid: spawned.pid,
@@ -553,52 +549,24 @@ pub async fn start_host() -> HostStatus {
                 drop(stdin);
                 terminate_if_alive(pid, &reaped);
                 let stopped = HostStatus::stopped();
-                set_global_status(stopped.clone());
+                set_host_status(stopped.clone());
                 return stopped;
             }
 
-            let watched_session = spawned.session_id;
-            spawn(async move {
-                let detail = poll_fn(move |cx| {
-                    let mut guard = exit_shared.lock().unwrap_or_else(|e| e.into_inner());
-                    if let Some(d) = guard.0.take() {
-                        Poll::Ready(d)
-                    } else {
-                        guard.1 = Some(cx.waker().clone());
-                        Poll::Pending
-                    }
-                })
-                .await;
-
-                if stopping_flag.load(Ordering::SeqCst) {
-                    return;
+            let early_exit = exit_shared.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if let Some(detail) = early_exit {
+                if !stopping_flag.load(Ordering::SeqCst) {
+                    mark_child_exited(spawned.session_id, detail);
+                    return current_host_status();
                 }
-                let matches_active = {
-                    let mut guard = runtime().lock().unwrap_or_else(|e| e.into_inner());
-                    if guard.child.as_ref().is_some_and(|c| c.id == watched_session) {
-                        guard.origin = None;
-                        guard.write_token = None;
-                        guard.child = None;
-                        true
-                    } else {
-                        false
-                    }
-                };
-                if matches_active {
-                    set_global_status(HostStatus::error(
-                        "serve_exited",
-                        "Reopen or restart the server to reconnect.",
-                        Some(detail),
-                    ));
-                }
-            });
+            }
 
             let ready = HostStatus::ready(origin, version);
-            set_global_status(ready.clone());
+            set_host_status(ready.clone());
             ready
         }
         Err(StartError::Failure(status)) => {
-            set_global_status(status.clone());
+            set_host_status(status.clone());
             status
         }
     }
@@ -610,5 +578,5 @@ pub fn stop_host() {
         guard.session_id = guard.session_id.saturating_add(1);
     }
     stop_child_process();
-    set_global_status(HostStatus::stopped());
+    set_host_status(HostStatus::stopped());
 }

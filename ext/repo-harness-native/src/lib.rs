@@ -9,7 +9,7 @@ mod worktree;
 use http_write::WriteHttpReply;
 use nsh_core::prelude::*;
 use sha2::{Digest, Sha256};
-use state::HostStatus;
+use state::{HostStatus, HostStatusEvent};
 use worktree::NativeActionResult;
 
 #[native_module("repo-harness-native")]
@@ -35,11 +35,19 @@ impl OperatorHost {
         server::stop_host();
     }
 
-    /// Reactive status of the managed `rh operator serve` process.
+    /// Current status of the managed `rh operator serve` process.
     pub fn status() -> HostStatus {
-        try_global::<HostStatus>()
-            .map(|sig| sig.get())
-            .unwrap_or_default()
+        state::current_host_status()
+    }
+
+    /// Monotonic status sequence number for reactive waiters.
+    pub fn status_seq() -> u32 {
+        state::current_status_seq()
+    }
+
+    /// Resolves on the next host status transition after `after_seq`.
+    pub async fn wait_status(after_seq: u32) -> HostStatusEvent {
+        state::wait_host_status(after_seq).await
     }
 
     /// Sends an authenticated JSON POST to `/api/v1/...` using the native

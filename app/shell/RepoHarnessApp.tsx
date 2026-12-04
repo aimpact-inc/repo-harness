@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, Text, View } from "nsh";
+import { cleanup, computed, effect, signal, Text, View } from "nsh";
 import { AlertDialog } from "nsh/base";
 import { Application } from "nsh/desktop";
 import { OperatorHost, type HostStatus, type NativeActionResult } from "repo-harness-native";
@@ -32,8 +32,11 @@ export function showNativeActionFailure(title: string, result: NativeActionResul
 export function RepoHarnessApp(props: AppControllerProps = {}) {
   const store = createOperatorStore();
   const rail = createRailCollapseController();
+  const hostStatus = signal<HostStatus>(
+    props.statusOverride ?? OperatorHost.status(),
+  );
   const status = () =>
-    props.statusOverride !== undefined ? props.statusOverride : OperatorHost.status();
+    props.statusOverride !== undefined ? props.statusOverride : hostStatus();
   const origin = computed(() => status().origin ?? null);
   const version = computed(() => status().version ?? null);
 
@@ -93,22 +96,60 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
     }
   });
 
+  let disposed = false;
+
+  const launchHost = () => {
+    hostStatus.set({ phase: "starting" });
+    void OperatorHost.start()
+      .then((next) => {
+        if (!disposed) {
+          hostStatus.set(next);
+        }
+      })
+      .catch((err) => {
+        if (!disposed) {
+          hostStatus.set({
+            phase: "error",
+            errorCode: "serve_start_failed",
+            nextAction: 'Run "rh operator serve --port 0" in Terminal to see why it does not start.',
+            detail: err instanceof Error ? err.message : String(err),
+          });
+        }
+      });
+  };
+
   if (!props.skipNativeStart) {
+    let seq = OperatorHost.statusSeq();
+    void (async () => {
+      while (!disposed) {
+        try {
+          const ev = await OperatorHost.waitStatus(seq);
+          if (disposed) break;
+          seq = ev.seq;
+          hostStatus.set(ev.status);
+        } catch {
+          break;
+        }
+      }
+    })();
+
     void Promise.all([
       hydrateThemePreference(),
       hydrateOperatorLocale(),
       store.hydrate(),
       rail.hydrate(),
     ]);
-    void OperatorHost.start();
+    launchHost();
   }
 
   const unlistenQuit = Application.on("quit", () => {
+    disposed = true;
     stopPoller();
     OperatorHost.stop();
   });
 
   cleanup(() => {
+    disposed = true;
     stopPoller();
     deepLinks.stop();
     unlistenQuit();
@@ -160,9 +201,7 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
       >
         <StartupErrorView
           status={status()}
-          onRetry={() => {
-            void OperatorHost.start();
-          }}
+          onRetry={launchHost}
         />
       </If>
     </View>

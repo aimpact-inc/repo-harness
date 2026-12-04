@@ -394,4 +394,24 @@ describe("Batch 3C headless native views", () => {
     await app.press("id:arch-back-modules");
     expect(app.shows("id:arch-view-tabs")).toBe(true);
   });
+
+  test("Docs, BoardOfficeRoom, and ArchitectureWorkspace render in dark colorScheme", async () => {
+    const app = await open("../test-entries/Batch3CEntry.tsx", {
+      width: 1440,
+      height: 900,
+      colorScheme: "dark",
+    });
+    expect(app.shows("id:docs-page")).toBe(true);
+    expect(app.shows("id:docs-markdown-body")).toBe(true);
+
+    await app.press("id:switch-office-room");
+    expect(app.shows("id:board-office-room")).toBe(true);
+
+    await app.press("id:switch-arch");
+    expect(app.shows("id:architecture-workspace")).toBe(true);
+    expect(app.shows("id:arch-view-modules")).toBe(true);
+
+    await app.press("id:arch-tab-layers");
+    expect(app.shows("id:arch-view-layers")).toBe(true);
+  });
 });
