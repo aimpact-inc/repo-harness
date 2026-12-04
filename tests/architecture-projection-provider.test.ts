@@ -4573,23 +4573,18 @@ process.exit(2);
     const uhpGlobalCfg = join(uhpRoot, 'global.gitconfig');
     const uhpRepo = join(uhpRoot, 'repo');
     const uhpState = join(uhpRoot, 'state');
-    const uhpHelperJs = join(uhpRoot, 'uhp-helper.js');
+    const uhpStoreFile = join(uhpRoot, 'creds.store');
     mkdirSync(uhpRepo, { recursive: true });
     mkdirSync(uhpState, { recursive: true });
     writeFileSync(
-      uhpHelperJs,
+      uhpStoreFile,
       [
-        'import { readFileSync } from "node:fs";',
-        '(async () => {',
-        '  if (process.argv[2] === "get") {',
-        '    const stdin = typeof Bun !== "undefined" ? await Bun.stdin.text() : readFileSync(0, "utf8");',
-        '    const hasPath = /^path=/m.test(stdin);',
-        '    process.stdout.write(`username=has-path-${hasPath}\\npassword=ok\\n`);',
-        '  }',
-        '})();',
+        'https://host-u:host-p@uhp.example.invalid',
+        'https://path-u:path-p@uhp.example.invalid/org/repo.git',
+        '',
       ].join('\n'),
     );
-    const uhpHelperCmd = `!${execQuoted} "${toGitConfigPath(uhpHelperJs)}"`;
+    const uhpHelperCmd = `store --file "${toGitConfigPath(uhpStoreFile)}"`;
     writeFileSync(uhpGlobalCfg, '[credential]\n\tuseHttpPath = true\n');
     const uhpEnv: NodeJS.ProcessEnv = {
       ...process.env,
@@ -4634,8 +4629,12 @@ process.exit(2);
         '',
       ].join('\n'),
     );
-    expect(hostFirst.sourceStdout).toContain('username=has-path-false');
-    expect(hostFirst.writerStdout).toContain('username=has-path-false');
+    expect(hostFirst.sourceStdout).toContain('username=host-u');
+    expect(hostFirst.sourceStdout).toContain('password=host-p');
+    expect(hostFirst.sourceStdout).not.toContain('path=');
+    expect(hostFirst.writerStdout).toContain('username=host-u');
+    expect(hostFirst.writerStdout).toContain('password=host-p');
+    expect(hostFirst.writerStdout).not.toContain('path=');
 
     const genericFirst = syncAndFillUhp(
       [
@@ -4647,8 +4646,12 @@ process.exit(2);
         '',
       ].join('\n'),
     );
-    expect(genericFirst.sourceStdout).toContain('username=has-path-true');
-    expect(genericFirst.writerStdout).toContain('username=has-path-true');
+    expect(genericFirst.sourceStdout).toContain('username=path-u');
+    expect(genericFirst.sourceStdout).toContain('password=path-p');
+    expect(genericFirst.sourceStdout).toContain('path=org/repo.git');
+    expect(genericFirst.writerStdout).toContain('username=path-u');
+    expect(genericFirst.writerStdout).toContain('password=path-p');
+    expect(genericFirst.writerStdout).toContain('path=org/repo.git');
 
     // 3) P2-first-linked-relative-remote: resolving from linked worktree FIRST resolves relative to primary checkout.
     const sepRoot = join(root, 'separate-git-dir-case');
