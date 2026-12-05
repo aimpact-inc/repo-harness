@@ -10,6 +10,7 @@ import {
   clearedHazardPaths,
   confinedCarriedPasses,
   draftFastCheck,
+  dualReview,
   effectiveTier,
   gatekeeperReview,
   isRound3FixCheckConfined,
@@ -142,27 +143,24 @@ function projectBoardPullRequest(
   if (required === undefined) throw new Error(`board input has no required contexts for base ${read.base_ref} of PR #${read.number}`);
   const check = requiredCheck(read, required);
   const tier = effectiveTier(read, closes, refs, input.parent, tiers, input.review_evidence);
-  const rule = reviewRule(read, tier, autopilot);
+  const touchesCredentials = linksTouchCredentials(links, input.parent.sub_issues);
+  const dual = dualReview(read, input.review_evidence, touchesCredentials);
+  const rule = reviewRule(read, tier, dual, autopilot);
   const prEvidence = input.review_evidence.pull_requests.get(read.number);
   const cleared = [...clearedHazardPaths(read, input.review_evidence)];
   const fixDelta: FixDeltaInputV1 = prEvidence?.fix_delta_hops ?? prEvidence?.fix_delta_files;
-  const touchesCredentials = linksTouchCredentials(links, input.parent.sub_issues);
-  const carryOptions = { touches_credentials: touchesCredentials };
+  const carryOptions = { touches_credentials: touchesCredentials, i3_paths: input.review_evidence.i3_paths };
   const carryCtx = carriedPassContext(read);
   const carried = resolveCarriedPassesForRule(read, rule, fixDelta, carryOptions);
-  const second = secondReview(read, tier, autopilot, fixDelta, carryOptions);
+  const second = secondReview(read, rule, fixDelta, carryOptions);
   const carriedFixConfined = read.state === 'open'
     && carryCtx.hops.length > 0
-    && (rule === 'medium' || rule === 'dual' || rule === 'high')
-    ? confinedCarriedPasses(read, fixDelta, {
-      ...carryOptions,
-      forbidI1I2: rule === 'dual',
-      differentFamilyOnly: rule === 'medium',
-    }).length > 0
+    && (rule === 'medium' || rule === 'dual')
+    ? confinedCarriedPasses(read, fixDelta, { ...carryOptions, differentFamilyOnly: rule === 'medium' }).length > 0
     : undefined;
   const r3Ctx = round3FixCheckContext(read);
   const round3FixConfined = read.state === 'open' && rule !== 'none' && r3Ctx !== null
-    ? isRound3FixCheckConfined(read, fixDelta, { ...carryOptions, forbidI1I2: rule === 'dual' })
+    ? isRound3FixCheckConfined(read, fixDelta, carryOptions)
     : undefined;
   const prComments = input.hold_comments?.get(read.number) ?? read.comments;
   const notes = autopilot === undefined || read.state !== 'open' ? null : prMergeNotes(read.body);
@@ -205,6 +203,7 @@ function projectBoardPullRequest(
     merge_readiness: readiness?.readiness ?? null,
     merge_readiness_observed_at: readiness?.observed_at ?? null,
     tier,
+    dual_review: dual,
     second_review: second,
     gatekeeper_review: gatekeeperReview(read, carried),
     ...(carriedFixConfined === undefined ? {} : { carried_fix_confined: carriedFixConfined }),

@@ -371,8 +371,9 @@ or `advisor_in_reset`; quiet `board_unchanged` / `autopilot_off` skips never ale
    `rh publication merge` when `R9` fires with no `batch/*` integration branch,
    no new PR, and no new CI run, and `Needs the owner`.
    When auto-pilot is on, apply the auto-pilot merge bar (single cross-family
-   sign-off with confined round-1 carry for Medium PRs; current-head dual
-   sign-off for High and unknown-tier PRs),
+   sign-off with carry over an observed non-I1/I2 delta for every PR off I1/I2
+   paths; current-head dual sign-off for an I1/I2 or I3 path, a
+   `touches:credentials` link, or incomplete evidence),
    keep council at `N = 0` by default (list a council candidate only for an
    unsettled technical or architectural trade-off), and restrict
    `Needs the owner` parks strictly to `high_security_uncertain` (I1/I2) and

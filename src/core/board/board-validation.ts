@@ -185,6 +185,7 @@ export function validateBoardPullRequests(pullRequests: readonly BoardPullReques
     if (fail !== null && !(isBoardRecord(fail) && typeof fail.url === 'string' && isTime(fail.recorded_at))) throw new Error(`invalid board review_fail on PR #${pr.number}`);
     const cleared: unknown = pr.cleared_hazard_paths;
     if (!Array.isArray(cleared) || !cleared.every(path => typeof path === 'string')) throw new Error(`invalid board cleared_hazard_paths on PR #${pr.number}`);
+    if (typeof pr.dual_review !== 'boolean') throw new Error(`invalid board dual_review on PR #${pr.number}`);
     if (!SECOND_REVIEWS.has(pr.second_review)) throw new Error(`invalid board second_review on PR #${pr.number}`);
     if (!GATEKEEPER_REVIEWS.has(pr.gatekeeper_review)) throw new Error(`invalid board gatekeeper_review on PR #${pr.number}`);
     if (pr.carried_fix_confined !== undefined && typeof pr.carried_fix_confined !== 'boolean') {

@@ -1,13 +1,13 @@
 /** Persisted task session records and their Node-safe reads. Terminal control and admission observation stay with their owners. */
 import { existsSync, lstatSync, readdirSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { isAbsolute, join, relative } from 'node:path';
+import { join } from 'node:path';
 import { canonicalize } from '../../core/evidence/canonical-json';
 import type { ProcessProof, TaskAgentSpec, TaskSessionAdmission, TerminalHostSpec } from '../../core/review/runner-port';
 import { taskSessionKey, taskWorkspaceKey } from '../git/repository-identity';
 import { taskRepository, type TaskRepository } from '../git/task-repository';
 import { processExists } from '../process-group-termination';
-import { processIdentity, readSessionArtifact } from './task-session-io';
+import { processIdentity, readSessionArtifact, readSessionProcessIdentity, sessionDirectoryParts, type SessionProcessPorts } from './task-session-io';
 
 /** One herdr-core core, addressed by its socket (`HC_SOCKET`). `home` is the directory that review
  * reads provider credentials from; repo-harness sets it as HOME for no program. */
@@ -79,11 +79,9 @@ export function readWorkspaceBinding(path: string): TaskWorkspaceBinding {
   return binding;
 }
 
-export function assertSessionDirectory(root: string, path: string): void {
-  const segments = relative(root, path).split('/');
-  if (segments.includes('..') || isAbsolute(relative(root, path))) throw new Error('task_agent_unsafe_directory');
+export function assertSessionDirectory(root: string, path: string, platform = process.platform): void {
   let current = root;
-  for (const segment of segments) {
+  for (const segment of sessionDirectoryParts(root, path, platform)) {
     current = join(current, segment);
     const stat = lstatSync(current);
     if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('task_agent_unsafe_directory');
@@ -119,19 +117,27 @@ export function taskSessionDirectories(primaryRoot: string): string[] {
   return names.map(name => join(base, name));
 }
 
-export function assertProcessProof(proof: ProcessProof): void {
-  if (processIdentity(proof.pid) !== proof.identity) throw new Error('task_agent_process_identity_lost');
+export function assertProcessProof(proof: ProcessProof, ports: SessionProcessPorts = {}): void {
+  if (processIdentity(proof.pid, ports) !== proof.identity) throw new Error('task_agent_process_identity_lost');
 }
-export function processProofAlive(proof: ProcessProof): boolean {
+export function processProofAlive(proof: ProcessProof, ports: SessionProcessPorts = {}): boolean {
+  const platform = ports.platform ?? process.platform;
+  if (platform === 'win32') {
+    const identity = readSessionProcessIdentity(proof.pid, ports);
+    if (identity === null) return false;
+    if (identity !== proof.identity) throw new Error('task_agent_process_identity_lost');
+    return true;
+  }
   if (!processExists(proof.pid)) return false;
   try {
     let identityError: unknown;
-    try { assertProcessProof(proof); } catch (error) { identityError = error; }
+    try { assertProcessProof(proof, ports); } catch (error) { identityError = error; }
     // Read exit state after identity: macOS can discard argv before the parent
     // reaps, while Linux zombies may keep comm unchanged. Never relax a live proof.
+    const execFile: NonNullable<SessionProcessPorts['execFile']> = ports.execFile ?? execFileSync;
     let snapshot: string[];
     try {
-      snapshot = execFileSync('ps', ['-p', String(proof.pid), '-o', 'pid=,pgid=,lstart=,stat='], { encoding: 'utf8' }).trim().split(/\s+/);
+      snapshot = execFile('ps', ['-p', String(proof.pid), '-o', 'pid=,pgid=,lstart=,stat='], { encoding: 'utf8' }).trim().split(/\s+/);
     } catch (error) { throw identityError ?? error; }
     const recorded = proof.identity.split(/\s+/);
     const stat = snapshot[7] ?? '';
@@ -139,7 +145,7 @@ export function processProofAlive(proof: ProcessProof): boolean {
       throw new Error('task_agent_process_identity_lost');
     }
     // Darwin E was observed as ?E+ during real Codex shutdown (before Z).
-    if (stat.startsWith('Z') || (process.platform === 'darwin' && stat.includes('E'))) return false;
+    if (stat.startsWith('Z') || (platform === 'darwin' && stat.includes('E'))) return false;
     if (identityError) throw identityError;
   } catch (error) {
     // Exit can occur between kill(0) and ps. Confirm absence; an extant reused

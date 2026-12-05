@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { repoHarnessRepoIdFor } from '../../src/effects/repo-registry';
 import { lifecycleIndexPath } from '../../src/effects/board/lifecycle-index';
+import { readCodexQuota } from '../../src/effects/board/quota';
 import { isWaitingShellForeground, PI_SEAT_STARTUP_TIMEOUT_MS } from '../../src/core/board/pi-seat-startup';
 import { waitForPiSeatStartup } from '../../src/effects/board/pi-seat-startup';
 import { HERDR_CORE_TIMEOUT_MS, HerdrCoreError, RH_LABEL, type HcTerminal } from '../../src/effects/terminal/herdr-core';
@@ -694,9 +695,9 @@ function fixture(codexMode: string | null, withAgyTrap = false) {
   return { home, env, log, agyLog };
 }
 
-function fixtureMagpie(env: Record<string, string>, output: string, exitCode = 0): string {
+function fixtureMagpie(env: Record<string, string>, output: string, exitCode = 0, entry = 'magpie'): string {
   const log = join(env.HOME, 'magpie.json');
-  writeFileSync(join(env.PATH, 'magpie'), `#!${process.execPath}
+  writeFileSync(join(env.PATH, entry), `#!${process.execPath}
 require('node:fs').writeFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)));
 console.log(${JSON.stringify(output)});
 process.exit(${exitCode});
@@ -1411,6 +1412,26 @@ ${options.hcScript}
 });
 
 describe('rh quota', () => {
+  test.each(['codex', 'magpie'] as const)('reads quota through a Windows %s.cmd shim', async provider => {
+    const f = fixture(null);
+    const entry = `${provider}.cjs`;
+    const log = provider === 'codex' ? f.log : fixtureMagpie(f.env, JSON.stringify([magpieSubscription(Date.now())]), 0, entry);
+    if (provider === 'codex') writeFileSync(join(f.env.PATH, entry), FAKE_CODEX);
+    writeFileSync(join(f.env.PATH, `${provider}.cmd`), `@"${process.execPath}" "%~dp0${entry}" %*\r\n`);
+    const reading = await readCodexQuota({ ...f.env, PATHEXT: '.cmd' }, '0.0.0-test', 5_000, DEFAULT_SEATS_CONFIG.routing, 'win32');
+    expect(reading).toMatchObject({
+      account: 'chatgpt', reason: null,
+      source: provider === 'codex' ? 'codex_app_server' : 'magpie_quota',
+    });
+    const calls = readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    if (provider === 'codex') {
+      expect(calls.map(call => [call.argv, call.message.method])).toEqual([
+        [['app-server'], 'initialize'], [['app-server'], 'initialized'], [['app-server'], 'account/rateLimits/read'],
+      ]);
+    } else {
+      expect(calls).toEqual([['quota', 'codex', '--json']]);
+    }
+  });
   test('a stale exhausted Claude capture still routes past worker-opus', () => {
     const f = fixture('90-left', true);
     const now = Date.now();

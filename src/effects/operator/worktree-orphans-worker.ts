@@ -9,6 +9,7 @@ import { worktreeId } from '../git/worktree-record';
 import { managedWorktreeRoot } from '../git/managed-worktree';
 import { worktreeProcesses } from '../git/worktree-processes';
 import { readRepoHarnessRegistryStrictSnapshot, type RepoHarnessRegisteredRepo } from '../repo-registry';
+import { requireHome } from '../repo-harness-home';
 import { publicWorktreeText, worktreeSize, type WorktreeSizes } from './worktree-collector-worker';
 
 /** Two directory levels are the documented layouts, never a recursive home scan. */
@@ -35,7 +36,7 @@ function candidates(root: string, depth: 1 | 2 = 2, prefix?: string): string[] {
 export function collectOrphanWorktrees(repos: readonly RepoHarnessRegisteredRepo[], previous: WorktreeSizes = {}, env: NodeJS.ProcessEnv = process.env,
   roots: readonly { path: string; source: 'mcp' | 'codex' | 'manual' | 'claude'; depth?: 1 | 2; prefix?: string }[] = [
     { path: join(systemWorktreeRoot(process.platform, tmpdir()), 'repo-harness-mcp-worktrees'), source: 'mcp' },
-    { path: join(env.CODEX_HOME ?? join(env.HOME ?? '', '.codex'), 'worktrees'), source: 'codex' },
+    { path: join(env.CODEX_HOME ?? join(requireHome(env), '.codex'), 'worktrees'), source: 'codex' },
     ...repos.map(repo => ({ path: managedWorktreeRoot(env), source: 'manual' as const, depth: 1 as const, prefix: `${basename(repo.path)}-wt-` })),
     ...repos.map(repo => ({ path: join(repo.path, '.claude/worktrees'), source: 'claude' as const, depth: 1 as const })),
   ]) {

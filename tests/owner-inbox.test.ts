@@ -140,6 +140,7 @@ function makePr(number: number, comments: BoardCommentPageV1, state: 'open' | 'c
     merge_readiness: null,
     merge_readiness_observed_at: null,
     tier: 'medium',
+    dual_review: false,
     second_review: 'not_required',
     gatekeeper_review: 'none',
     writer_models: [],

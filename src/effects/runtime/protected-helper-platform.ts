@@ -295,7 +295,7 @@ export function resolveProtectedHelperPlatform(options: ResolveOptions = {}): Pr
 }
 
 function executableFromPath(name: string, env: NodeJS.ProcessEnv, access: ProtectedHelperFileAccess): string {
-  const path = env.PATH ?? '';
+  const path = env.PATH ?? Object.entries(env).find(([key, value]) => value !== undefined && key.toUpperCase() === 'PATH')?.[1] ?? '';
   for (const rawDirectory of path.split(';').filter(Boolean)) {
     const directory = rawDirectory.replace(/^"(.*)"$/, '$1');
     const candidate = win32.join(directory, `${name}.exe`);
@@ -341,9 +341,7 @@ export function resolvePlatformBashBin(options: ResolveOptions = {}): string {
   return resolveProtectedHelperPlatform({ ...options, platform }).bashBin;
 }
 
-export function discoverWindowsProtectedHelperContract(options: DiscoverOptions = {}): WindowsProtectedHelperContract {
-  const env = options.env ?? process.env;
-  const access = options.fileAccess ?? DEFAULT_FILE_ACCESS;
+function discoverGitForWindows(env: NodeJS.ProcessEnv, access: ProtectedHelperFileAccess) {
   const discoveredGit = executableFromPath('git', env, access);
   let gitBin = requireWindowsRegularFile(discoveredGit, 'discovered git.exe', access);
   let gitParent = win32.basename(win32.dirname(gitBin)).toLowerCase();
@@ -369,6 +367,20 @@ export function discoverWindowsProtectedHelperContract(options: DiscoverOptions 
     gitRoot = win32.dirname(gitRoot);
     gitBin = win32.join(gitRoot, 'cmd', 'git.exe');
   }
+  return { gitBin, gitRoot, bashBin: win32.join(gitRoot, 'bin', 'bash.exe') };
+}
+
+/** Resolve Bash for the read-only setup tooling report before a helper contract exists. */
+export function resolveToolingBashBin(env: NodeJS.ProcessEnv, platform = process.platform, access = DEFAULT_FILE_ACCESS): string {
+  if (platform !== 'win32') return 'bash';
+  const { bashBin } = discoverGitForWindows(env, access);
+  return requireWindowsRegularFile(bashBin, 'Git for Windows Bash', access);
+}
+
+export function discoverWindowsProtectedHelperContract(options: DiscoverOptions = {}): WindowsProtectedHelperContract {
+  const env = options.env ?? process.env;
+  const access = options.fileAccess ?? DEFAULT_FILE_ACCESS;
+  const { gitBin, gitRoot, bashBin } = discoverGitForWindows(env, access);
   const nativeSystemTools = options.nativeSystemToolsDirectory ?? nativeWindowsSystemToolsDirectory();
   const requestedTemp = options.nativeTempDirectory ?? env.TEMP?.trim();
   if (!requestedTemp) {
@@ -389,7 +401,7 @@ export function discoverWindowsProtectedHelperContract(options: DiscoverOptions 
     distribution: 'git-for-windows',
     git_root: gitRoot,
     git_bin: gitBin,
-    bash_bin: win32.join(gitRoot, 'bin', 'bash.exe'),
+    bash_bin: bashBin,
     posix_tools_dir: win32.join(gitRoot, 'usr', 'bin'),
     system_tools_dir: nativeSystemTools,
     temp_dir: nativeTemp,

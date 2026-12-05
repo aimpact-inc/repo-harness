@@ -85,8 +85,8 @@ export interface BoardPullRequestReadV1 {
   readonly file_additions?: Readonly<Record<string, number>> | null;
   /** The provider's complete REST file records for tier evidence. */
   readonly file_details?: readonly BoardPullRequestFileV1[] | null;
-  /** The added plus deleted lines of `files`, from the same read; null when `files` is null or a file has no count. */
-  readonly changed_lines: number | null;
+  /** The added plus deleted lines of `files` outside `tests/`, from the same read; null when `files` is null or such a file has no count. */
+  readonly non_test_changed_lines: number | null;
   readonly comments: BoardCommentPageV1;
   readonly readiness_inputs: BoardReadinessInputsV1;
 }
