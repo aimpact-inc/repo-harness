@@ -1,5 +1,5 @@
 import { describe, test, expect } from "bun:test";
-import { readFileSync, readdirSync, existsSync, lstatSync, mkdtempSync, mkdirSync, copyFileSync, writeFileSync, rmSync, realpathSync, openSync, closeSync, chmodSync, symlinkSync } from "fs";
+import { readFileSync, readdirSync, existsSync, lstatSync, mkdtempSync, mkdirSync, copyFileSync, writeFileSync, rmSync, realpathSync, openSync, closeSync } from "fs";
 import { basename, join } from "path";
 import { tmpdir } from "os";
 import { spawnSync } from "child_process";
@@ -9,9 +9,6 @@ import { REVIEW_START_HEADER, REVIEW_START_STATUS_HEADER } from "../src/core/boa
 import { RETIRED_CLI_LINES } from "./helpers/install-ownership";
 
 const ROOT = join(import.meta.dir, "..");
-const ROOT_ARCHCTX_PIN = (
-  JSON.parse(readFileSync(join(ROOT, "package.json"), "utf-8")) as { dependencies: { archctx: string } }
-).dependencies.archctx;
 
 function read(relPath: string): string {
   return readFileSync(join(ROOT, relPath), "utf-8");
@@ -294,6 +291,8 @@ describe("Bootstrap Script Contracts", () => {
       };
       mkdirSync(join(repo, "scripts"), { recursive: true });
       mkdirSync(join(repo, "docs"));
+      mkdirSync(join(repo, ".archcontext"));
+      writeFileSync(join(repo, ".archcontext/manifest.yaml"), "schemaVersion: archcontext.manifest/v1\n");
       copyFileSync(join(ROOT, "scripts/release-owner-steps.sh"), join(repo, "scripts/release-owner-steps.sh"));
       const release = (version: string, section = true) => {
         writeFileSync(join(repo, "package.json"), `{\n  "name": "repo-harness",\n  "version": "${version}"\n}\n`);
@@ -330,13 +329,17 @@ describe("Bootstrap Script Contracts", () => {
       const third = release(planVersion);
       git("push", "-q", "origin", "main");
       git("fetch", "-q", "origin");
-      const plan = run("plan", planVersion);
+      const writerState = join(dir, "writer-state");
+      const plan = runIn(repo, ["plan", planVersion], { ARCHCONTEXT_STATE_DIR: writerState });
+      expect(plan.status).toBe(0);
+      expect(existsSync(writerState)).toBe(false);
+      expect(existsSync(worktree)).toBe(false);
       expect(plan.stderr).toBe("");
       expect(plan.stdout).toContain(`Release GO: repo-harness ${planVersion} at ${third}`);
       expect(plan.stdout).toContain(`git worktree add --detach ${worktree} ${third}`);
       expect(plan.stdout).toContain(`2. bash scripts/release-owner-steps.sh guard ${planVersion} ${third} && npm publish --auth-type=web`);
       expect(plan.stdout).toContain(`Skip if repo-harness@${planVersion} is already on npm.`);
-      expect(plan.stdout).toContain(`cd ${worktree} && bun install --frozen-lockfile && bun run check:release`);
+      expect(plan.stdout).toContain(`cd ${worktree} && bun install --frozen-lockfile\n`);
       expect(plan.stdout).toContain("mark a step when its command exits 0. A marked step is done and never runs again. An unmarked step is unknown in a continued run.");
       expect(plan.stdout).toContain("Settle npm first: a continued run first runs bash scripts/release-owner-steps.sh wait <package> <version> for each package whose publish step has no mark, and only then reads the states of steps 1 and 2.");
       expect(plan.stdout).toContain(`Done state: a package of ${planVersion} is on npm. Step 1 passed on ${third} before the first publish, so a continued run skips it and runs only: cd ${worktree}`);
@@ -587,7 +590,6 @@ print(json.dumps({
       runReleaseTty: (reply: string | null, env?: Record<string, string>) => ReleaseRunResult;
       readCalls: () => string[];
     }) => void,
-    opts: { readonly withArchcontext?: boolean } = {},
   ) {
     const dir = mkdtempSync(join(tmpdir(), "release-owner-run-"));
     const nonce = basename(dir).replace(/[^A-Za-z0-9]/g, "");
@@ -605,6 +607,8 @@ print(json.dumps({
       };
       mkdirSync(join(repo, "scripts"), { recursive: true });
       mkdirSync(join(repo, "docs"));
+      mkdirSync(join(repo, ".archcontext"));
+      writeFileSync(join(repo, ".archcontext/manifest.yaml"), "schemaVersion: archcontext.manifest/v1\n");
       copyFileSync(join(ROOT, "scripts/release-owner-steps.sh"), join(repo, "scripts/release-owner-steps.sh"));
       writeFileSync(
         join(repo, "scripts/check-release-published.sh"),
@@ -612,25 +616,8 @@ print(json.dumps({
         { mode: 0o755 },
       );
       const commitVersion = (ver: string) => {
-        writeFileSync(
-          join(repo, "package.json"),
-          JSON.stringify(
-            opts.withArchcontext
-              ? { name: "repo-harness", version: ver, dependencies: { archctx: ROOT_ARCHCTX_PIN } }
-              : { name: "repo-harness", version: ver },
-            null,
-            2,
-          ) + "\n",
-        );
+        writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "repo-harness", version: ver }, null, 2) + "\n");
         writeFileSync(join(repo, "docs/CHANGELOG.md"), `# Changelog\n\n## [${ver}] - 2026-12-03\n\nRelease ${ver}.\n\n### Upgrade\n\nRun step ${ver}.\n\n## [0.0.1]\n\nOld.\n`);
-        if (opts.withArchcontext) {
-          writeFileSync(join(repo, ".gitignore"), "node_modules/\n");
-          writeFileSync(join(repo, "bun.lock"), "{}\n");
-          mkdirSync(join(repo, ".archcontext"), { recursive: true });
-          writeFileSync(join(repo, ".archcontext/manifest.yaml"), "schemaVersion: archcontext.manifest/v1\n");
-          mkdirSync(join(repo, "src/cli"), { recursive: true });
-          writeFileSync(join(repo, "src/cli/index.ts"), "// stub cli entrypoint\n");
-        }
         git("add", "-A");
         git("commit", "-qm", `release ${ver}`);
         return git("rev-parse", "HEAD");
@@ -644,27 +631,14 @@ print(json.dumps({
       git("remote", "add", "origin", join(dir, "remote.git"));
       git("push", "-q", "origin", "main");
       git("fetch", "-q", "origin");
-      if (opts.withArchcontext) {
-        mkdirSync(join(repo, "src"), { recursive: true });
-        symlinkSync(join(ROOT, "src", "core"), join(repo, "src", "core"));
-        symlinkSync(join(ROOT, "src", "effects"), join(repo, "src", "effects"));
-        symlinkSync(join(ROOT, "node_modules"), join(repo, "node_modules"));
-      }
 
       mkdirSync(join(dir, "bin"));
       const realBun = Bun.which("bun")!;
       writeFileSync(
         join(dir, "bin/bun"),
-        `#!/bin/bash\nif [[ "\${1:-}" == install && "\${2:-}" == --frozen-lockfile ]]; then\n  echo "bun $*" >> "$CALLS"\n  ${opts.withArchcontext ? 'mkdir -p node_modules/archctx\n' : ''}  exit 0\nfi\nif [[ "\${1:-}" == */src/cli/index.ts ]] && grep -q OLD_RELEASE_CLI "\$1" 2>/dev/null; then\n  echo "OLD_RELEASE_CLI_REJECTED_BASE_SHA \$*" >&2\n  exit 2\nfi\nif [[ "\${1:-}" == */src/cli/index.ts && "\${2:-}" == arch && "\${3:-}" == projection && "\${4:-}" == publish && "\${5:-}" == status ]]; then\n  printf '{"schemaVersion":"archcontext.envelope/v1","ok":true,"data":{"lastSuccessfulSha":null,"lastRun":null}}\\n'\n  exit 0\nfi\nif [[ "\${1:-}" == */src/cli/index.ts && "\${2:-}" == arch && "\${3:-}" == projection && "\${4:-}" == publish && "\${5:-}" == once ]]; then\n  echo "bun-publish ARCHCONTEXT_STATE_DIR=\${ARCHCONTEXT_STATE_DIR:-} \${6:-} \${7:-}" >> "$CALLS"\n  if [[ -n "\${FAIL_BUN_PUBLISH:-}" ]]; then\n    printf '{"schemaVersion":"archcontext.envelope/v1","ok":false,"data":{"result":"failed","projectionStatus":null,"error":{"code":"AC_FAILED","message":"boom"},"baseSha":"%s"}}\\n' "\${7:-${sha}}"\n    exit 1\n  fi\n  printf '{"schemaVersion":"archcontext.envelope/v1","ok":true,"data":{"result":"up-to-date","projectionStatus":null,"error":null,"baseSha":"%s"}}\\n' "\${7:-${sha}}"\n  exit 0\nfi\nif [[ "\${1:-}" == run && "\${2:-}" == check:release ]]; then\n  echo "bun $*" >> "$CALLS"\n  if [[ -n "\${DIRTY_ON_CHECK_RELEASE:-}" ]]; then touch dirty-from-check; fi\n  if [[ "\${FAIL_STEP:-}" == check-release ]]; then echo 'SIMULATED_CHECK_RELEASE_FAIL' >&2; exit 1; fi\n  exit 0\nfi\nexec "${realBun}" "$@"\n`,
+        `#!/bin/bash\ncase "$1" in\n  install)\n    echo "bun $*" >> "$CALLS"\n    if [[ -n "\${DIRTY_ON_INSTALL:-}" ]]; then touch dirty-from-install; fi\n    [[ "$2" == --frozen-lockfile ]]\n    ;;\n  -e) exec "${realBun}" "$@" ;;\n  *) echo "unexpected bun $*" >> "$CALLS"; exit 1 ;;\nesac\n`,
         { mode: 0o755 },
       );
-      if (opts.withArchcontext) {
-        writeFileSync(
-          join(dir, "bin/rh"),
-          `#!/bin/bash\necho "rh $* ARCHCONTEXT_STATE_DIR=\${ARCHCONTEXT_STATE_DIR:-}" >> "$CALLS"\nexit 1\n`,
-          { mode: 0o755 },
-        );
-      }
       writeFileSync(
         join(dir, "bin/npm"),
         `#!/bin/bash\nif [[ "\${1:-}" == view ]]; then\n  if [[ ! -f "\${npm_config_userconfig:-}" || -s "\${npm_config_userconfig:-}" ]]; then echo 'VIEW_NOT_ISOLATED' >&2; exit 1; fi\n  if [[ -f "$HOME/published" ]] && grep -Fxq "$2" "$HOME/published"; then echo "\${2##*@}"; exit 0; fi\n  echo 'npm error code E404 not in this registry' >&2; exit 1\nfi\nif [[ "\${1:-}" == publish ]]; then\n  pkg="$(grep -o '"name": "[^"]*"' package.json | cut -d'"' -f4)"\n  if [[ -n "\${EXPECTED_CALLER_NPMRC:-}" && "\${npm_config_userconfig:-}" != "$EXPECTED_CALLER_NPMRC" ]]; then echo 'CALLER_NPMRC_NOT_RESTORED' >&2; exit 1; fi\n  if [[ -z "\${EXPECTED_CALLER_NPMRC:-}" && -n "\${npm_config_userconfig:-}" ]]; then echo 'SCRATCH_NPMRC_LEAKED_TO_PUBLISH' >&2; exit 1; fi\n  echo "npm publish \${pkg} $* RELEASE_CONSOLE_PUBLISHED=\${RELEASE_CONSOLE_PUBLISHED:-}" >> "$CALLS"\n  if [[ "\${FAIL_STEP:-}" == "publish-\${pkg}" ]]; then echo "SIMULATED_PUBLISH_FAIL_\${pkg}" >&2; exit 1; fi\n  echo "\${pkg}@${version}" >> "$HOME/published"\n  exit 0\nfi\nexit 1\n`,
@@ -683,6 +657,7 @@ print(json.dumps({
           GIT_CONFIG_GLOBAL: "/dev/null",
           PATH: `${join(dir, "bin")}:${process.env.PATH}`,
           CALLS: calls,
+          ARCHCONTEXT_STATE_DIR: join(dir, "writer-state"),
           RELEASE_WAIT_INTERVAL: "0",
           RELEASE_WAIT_POLLS: "2",
         };
@@ -794,11 +769,11 @@ print(json.dumps({
       git("worktree", "remove", "--force", worktree);
 
       // Dirty worktree introduced before publish is caught by guard before any npm publish, tag, or release.
-      const dirtyGuard = runReleaseTty("yes", { DIRTY_ON_CHECK_RELEASE: "1" });
+      const dirtyGuard = runReleaseTty("yes", { DIRTY_ON_INSTALL: "1" });
       expect(dirtyGuard.status).toBe(1);
       expect(dirtyGuard.stderr).toContain("the checkout has changes; publish only the release commit.");
       expect(dirtyGuard.stderr).toContain("step failed (guard before repo-harness publish)");
-      expect(readCalls()).toEqual(["bun install --frozen-lockfile", "bun run check:release"]);
+      expect(readCalls()).toEqual(["bun install --frozen-lockfile"]);
       expect(git("tag", "-l", `v${version}`)).toBe("");
       expect(git("ls-remote", "--tags", "origin", `refs/tags/v${version}`)).toBe("");
     });
@@ -817,14 +792,14 @@ print(json.dumps({
       expect(res.stdout).toContain(`[release-owner] OK: step 3.`);
       expect(res.stdout).toContain(`[release-owner] OK: step 6. Tag v${version} and its GitHub Release are at ${sha}.`);
       const callList = readCalls();
-      expect(callList.slice(0, 4)).toEqual([
+      expect(existsSync(join(dir, "writer-state"))).toBe(false);
+      expect(callList.slice(0, 3)).toEqual([
         "bun install --frozen-lockfile",
-        "bun run check:release",
         `npm publish repo-harness publish --auth-type=web RELEASE_CONSOLE_PUBLISHED=`,
         `check-release-published ${version} --before-tag`,
       ]);
-      expect(callList).toHaveLength(5);
-      expect(callList[4]).toContain(`gh release create v${version} --repo owner/repo --verify-tag --title repo-harness ${version} --notes-file `);
+      expect(callList).toHaveLength(4);
+      expect(callList[3]).toContain(`gh release create v${version} --repo owner/repo --verify-tag --title repo-harness ${version} --notes-file `);
       expect(readFileSync(join(dir, "release-notes.txt"), "utf8")).toContain(`Run step ${version}.`);
       expect(git("ls-remote", "--tags", "origin", `refs/tags/v${version}^{}`)).toBe(`${sha}\trefs/tags/v${version}^{}`);
     });
@@ -834,7 +809,7 @@ print(json.dumps({
       const res = runReleaseTty("yes");
       expect(res.status).toBe(0);
       expect(res.stdout).toContain(`[release-owner] step: reuse worktree ${worktree} at ${sha}`);
-      expect(readCalls()).toHaveLength(5);
+      expect(readCalls()).toHaveLength(4);
       expect(git("ls-remote", "--tags", "origin", `refs/tags/v${version}^{}`)).toBe(`${sha}\trefs/tags/v${version}^{}`);
     });
   });
@@ -847,7 +822,6 @@ print(json.dumps({
       expect(failPublish.stderr).toContain(`step failed (publish repo-harness@${version})`);
       expect(readCalls()).toEqual([
         "bun install --frozen-lockfile",
-        "bun run check:release",
         "npm publish repo-harness publish --auth-type=web RELEASE_CONSOLE_PUBLISHED=",
       ]);
       expect(git("tag", "-l", `v${version}`)).toBe("");
@@ -861,7 +835,6 @@ print(json.dumps({
       expect(failCheck.stderr).toContain(`step failed (check published ${version})`);
       expect(readCalls()).toEqual([
         "bun install --frozen-lockfile",
-        "bun run check:release",
         "npm publish repo-harness publish --auth-type=web RELEASE_CONSOLE_PUBLISHED=",
         `check-release-published ${version} --before-tag`,
       ]);
@@ -1145,860 +1118,4 @@ print(json.dumps({
     expect(plugins).not.toContain(legacyPost);
   });
 
-  test("release-owner-steps.sh plan runs arch projection publish once with --base-sha, verifies already-processed coverage, retries via guarded indexPackageLocalCodeGraph, and prints no Release GO on failure", () => {
-    if (process.platform === "win32") return;
-    const tempRoot = mkdtempSync(join(tmpdir(), "rh-release-plan-proj-"));
-    try {
-      const remote = join(tempRoot, "remote.git");
-      const repo = join(tempRoot, "repo");
-      const bin = join(tempRoot, "bin");
-      const homeDir = join(tempRoot, "home");
-      const defaultStateDir = join(homeDir, ".local", "state", "repo-harness", "archcontext-writer");
-      const writerWorktree = join(defaultStateDir, "wt-1");
-      const callsLog = join(tempRoot, "calls.log");
-      const counterFile = join(tempRoot, "publish-count");
-      mkdirSync(remote, { recursive: true });
-      mkdirSync(repo, { recursive: true });
-      mkdirSync(bin, { recursive: true });
-      mkdirSync(writerWorktree, { recursive: true });
-      writeFileSync(join(writerWorktree, "index.ts"), "export const v = 1;\n");
-
-      const gitAt = (cwd: string, ...args: string[]) => {
-        const res = spawnSync("git", args, { cwd, encoding: "utf-8" });
-        if (res.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${res.stderr}`);
-        return res.stdout.trim();
-      };
-
-      gitAt(tempRoot, "init", "--bare", remote);
-      gitAt(repo, "init", "-b", "main");
-      gitAt(repo, "config", "user.email", "release-test@example.com");
-      gitAt(repo, "config", "user.name", "Release Test");
-      gitAt(repo, "remote", "add", "origin", remote);
-
-      mkdirSync(join(repo, "docs"), { recursive: true });
-      mkdirSync(join(repo, "scripts"), { recursive: true });
-      mkdirSync(join(repo, ".archcontext"), { recursive: true });
-
-      writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "repo-harness", version: "1.4.0" }, null, 2));
-      writeFileSync(join(repo, "docs", "CHANGELOG.md"), "# Changelog\n");
-      gitAt(repo, "add", ".");
-      gitAt(repo, "commit", "-m", "base 1.4.0");
-
-      writeFileSync(
-        join(repo, "package.json"),
-        JSON.stringify({ name: "repo-harness", version: "1.5.0", dependencies: { archctx: ROOT_ARCHCTX_PIN } }, null, 2),
-      );
-      writeFileSync(join(repo, "docs", "CHANGELOG.md"), "# Changelog\n\n## [1.5.0]\n\n### Upgrade\n- None.\n");
-      copyFileSync(join(ROOT, "scripts", "release-owner-steps.sh"), join(repo, "scripts", "release-owner-steps.sh"));
-      writeFileSync(join(repo, ".archcontext", "manifest.yaml"), "schemaVersion: archcontext.manifest/v1\n");
-      gitAt(repo, "add", ".");
-      gitAt(repo, "commit", "-m", "release 1.5.0");
-      const releaseSha = gitAt(repo, "rev-parse", "HEAD");
-
-      writeFileSync(join(repo, "README.md"), "post-release commit\n");
-      gitAt(repo, "add", "README.md");
-      gitAt(repo, "commit", "-m", "normal main commit after release");
-      const newerMainSha = gitAt(repo, "rev-parse", "HEAD");
-      gitAt(repo, "push", "-u", "origin", "main");
-      gitAt(repo, "fetch", "origin");
-
-      const writeStub = (name: string, body: string) => {
-        const target = join(bin, name);
-        writeFileSync(target, `#!/bin/sh\n${body}\n`);
-        chmodSync(target, 0o755);
-      };
-      writeStub("npm", 'echo "npm error code E404" >&2; exit 1');
-      writeStub(
-        "gh",
-        [
-          'case "$1" in',
-          '  repo) echo "test/repo";;',
-          '  api)',
-          '    if [ -n "$GH_REPOINT_ORIGIN_MAIN" ]; then',
-          '      git update-ref refs/remotes/origin/main "$GH_REPOINT_ORIGIN_MAIN"',
-          '    fi',
-          '    echo "42"',
-          '    ;;',
-          '  *) exit 1;;',
-          'esac',
-        ].join("\n"),
-      );
-      writeStub(
-        "codegraph",
-        `printf 'codegraph %s\\n' "$*" >> ${JSON.stringify(callsLog)}\nexit 1`,
-      );
-      writeStub(
-        "rh",
-        [
-          `printf 'rh %s STATE=%s\\n' "$*" "$ARCHCONTEXT_STATE_DIR" >> ${JSON.stringify(callsLog)}`,
-          'if [ "$4" = "status" ]; then',
-          '  if [ -n "$RH_STATUS_JSON" ]; then printf \'%s\\n\' "$RH_STATUS_JSON"; exit 0; fi',
-          `  printf '{"schemaVersion":"archcontext.envelope/v1","ok":true,"data":{"worktreePath":%s,"lastSuccessfulSha":null,"lastRun":null}}\\n' ${JSON.stringify(JSON.stringify(writerWorktree))}`,
-          '  exit 0',
-          'fi',
-          `if [ -n "$RH_REQUIRE_PRE_RECOVERY" ]; then`,
-          `  if [ -f ${JSON.stringify(join(writerWorktree, ".codegraph", "codegraph.db"))} ] && grep -q '"lastSuccessfulSha": null' ${JSON.stringify(join(defaultStateDir, "state.json"))}; then`,
-          '    printf \'%s\\n\' "$RH_PUBLISH_JSON_1"; exit 0',
-          '  fi',
-          '  printf \'{"schemaVersion":"archcontext.envelope/v1","ok":true,"data":{"result":"already-processed","projectionStatus":null,"error":null,"baseSha":"%s"}}\\n\' "$RH_REQUIRE_PRE_RECOVERY"',
-          '  exit 0',
-          'fi',
-          `if [ -n "$RH_RETRY_SCRIPTED" ]; then`,
-          `  n=0; [ -f ${JSON.stringify(counterFile)} ] && n=$(cat ${JSON.stringify(counterFile)})`,
-          `  n=$((n + 1)); printf '%s' "$n" > ${JSON.stringify(counterFile)}`,
-          '  if [ "$n" = "1" ]; then printf \'%s\\n\' "$RH_PUBLISH_JSON_1"; exit "${RH_PUBLISH_EXIT_1:-0}"; fi',
-          '  printf \'%s\\n\' "$RH_PUBLISH_JSON_2"; exit 0',
-          'fi',
-          'printf \'%s\\n\' "$RH_PUBLISH_JSON"',
-          'exit "${RH_PUBLISH_EXIT:-0}"',
-        ].join("\n"),
-      );
-
-      const runPlan = (extraEnv: Record<string, string>) => {
-        const env: Record<string, string> = {
-          ...process.env as Record<string, string>,
-          HOME: homeDir,
-          PATH: `${bin}:${process.env.PATH ?? ""}`,
-          ...extraEnv,
-        };
-        delete env.ARCHCONTEXT_STATE_DIR;
-        delete env.XDG_STATE_HOME;
-        if (extraEnv.ARCHCONTEXT_STATE_DIR) env.ARCHCONTEXT_STATE_DIR = extraEnv.ARCHCONTEXT_STATE_DIR;
-        return spawnSync("bash", ["scripts/release-owner-steps.sh", "plan", "1.5.0"], {
-          cwd: repo,
-          encoding: "utf-8",
-          env,
-        });
-      };
-
-      // Refuses when guarded projection/CodeGraph source modules are missing without invoking global codegraph on PATH.
-      writeFileSync(callsLog, "");
-      const publishedBaseEnvelope = JSON.stringify({
-        schemaVersion: "archcontext.envelope/v1",
-        ok: true,
-        data: { result: "published", projectionStatus: "applied", error: null, baseSha: newerMainSha },
-      });
-      const missingModules = runPlan({
-        RH_PUBLISH_JSON: JSON.stringify({
-          schemaVersion: "archcontext.envelope/v1",
-          ok: true,
-          data: { result: "published", projectionStatus: "applied-partial", error: null, baseSha: newerMainSha },
-        }),
-        RH_PUBLISH_EXIT: "0",
-      });
-      expect(missingModules.status).not.toBe(0);
-      expect(missingModules.stdout).not.toContain("Release GO:");
-      expect(missingModules.stderr).toContain("guarded CodeGraph initializer modules are missing");
-      expect(readFileSync(callsLog, "utf-8")).not.toContain("codegraph ");
-
-      // Wire guarded projection/CodeGraph sources and pinned node_modules into repo.
-      mkdirSync(join(repo, "src"), { recursive: true });
-      symlinkSync(join(ROOT, "src", "core"), join(repo, "src", "core"));
-      symlinkSync(join(ROOT, "src", "effects"), join(repo, "src", "effects"));
-      symlinkSync(join(ROOT, "node_modules"), join(repo, "node_modules"));
-      writeFileSync(callsLog, "");
-
-      // Main tip newerMainSha (containing releaseSha) binds --base-sha and prints Release GO with main tip attribution.
-      const ok = runPlan({ RH_PUBLISH_JSON: publishedBaseEnvelope, RH_PUBLISH_EXIT: "0" });
-      expect(ok.status).toBe(0);
-      expect(ok.stdout).toContain(`Release GO: repo-harness 1.5.0 at ${releaseSha}`);
-      expect(ok.stdout).not.toContain('"result":"published"');
-      expect(ok.stderr).toContain(`[release-owner] OK: projection publish once (published) for main tip ${newerMainSha} (containing release ${releaseSha}).`);
-      expect(existsSync(defaultStateDir)).toBe(true);
-      expect(readFileSync(callsLog, "utf-8")).toContain(`rh arch projection publish once --base-sha ${newerMainSha} STATE=${defaultStateDir}`);
-
-      // Omitted error field (error === undefined) on up-to-date is accepted as clean completion.
-      const omittedErrorOk = runPlan({
-        RH_PUBLISH_JSON: JSON.stringify({
-          schemaVersion: "archcontext.envelope/v1",
-          ok: true,
-          data: { result: "up-to-date", projectionStatus: null, baseSha: newerMainSha },
-        }),
-        RH_PUBLISH_EXIT: "0",
-      });
-      expect(omittedErrorOk.status).toBe(0);
-
-      // Pending-publisher recovery: published (projectionStatus: null, publishedCommit) proves applied coverage via prior failed status.
-      const pendingCommit = "9".repeat(40);
-      const pendingState = join(tempRoot, "state-pending");
-      const pendingOk = runPlan({
-        ARCHCONTEXT_STATE_DIR: pendingState,
-        RH_STATUS_JSON: JSON.stringify({
-          schemaVersion: "archcontext.envelope/v1",
-          ok: true,
-          data: {
-            lastSuccessfulSha: null,
-            lastRun: { result: "failed", projectionStatus: "applied", baseSha: newerMainSha, publishedCommit: pendingCommit },
-          },
-        }),
-        RH_PUBLISH_JSON: JSON.stringify({
-          schemaVersion: "archcontext.envelope/v1",
-          ok: true,
-          data: { result: "published", projectionStatus: null, publishedCommit: pendingCommit, error: null, baseSha: newerMainSha },
-        }),
-      });
-      expect(pendingOk.status).toBe(0);
-      expect(pendingOk.stdout).toContain(`Release GO: repo-harness 1.5.0 at ${releaseSha}`);
-
-      // already-processed verification: rejected when pre-status is applied-partial or unverified;
-      // accepted when pre-status proves applied coverage, and accepted on subsequent runs via verified-publish.
-      const alreadyEnvelope = JSON.stringify({
-        schemaVersion: "archcontext.envelope/v1",
-        ok: true,
-        data: { result: "already-processed", projectionStatus: null, error: null, baseSha: newerMainSha },
-      });
-      const unverifiedState = join(tempRoot, "state-unverified");
-      const unverifiedRes = runPlan({
-        ARCHCONTEXT_STATE_DIR: unverifiedState,
-        RH_STATUS_JSON: JSON.stringify({
-          schemaVersion: "archcontext.envelope/v1",
-          ok: true,
-          data: {
-            lastSuccessfulSha: newerMainSha,
-            lastRun: { result: "published", projectionStatus: "applied-partial", error: null, baseSha: newerMainSha },
-          },
-        }),
-        RH_PUBLISH_JSON: alreadyEnvelope,
-      });
-      expect(unverifiedRes.status).not.toBe(0);
-      expect(unverifiedRes.stdout).not.toContain("Release GO:");
-
-      // Codex P2: already-processed with lastSuccessfulSha=null and non-failed up-to-date lastRun must fail closed.
-      const nullSuccessReplay = runPlan({
-        ARCHCONTEXT_STATE_DIR: join(tempRoot, "state-null-success"),
-        RH_STATUS_JSON: JSON.stringify({
-          schemaVersion: "archcontext.envelope/v1",
-          ok: true,
-          data: {
-            lastSuccessfulSha: null,
-            lastRun: { result: "up-to-date", projectionStatus: "applied", error: null, baseSha: newerMainSha },
-          },
-        }),
-        RH_PUBLISH_JSON: alreadyEnvelope,
-      });
-      expect(nullSuccessReplay.status).not.toBe(0);
-      expect(nullSuccessReplay.stdout).not.toContain("Release GO:");
-      expect(nullSuccessReplay.stderr).toContain("already-processed without verified complete coverage");
-
-      const verifiedState = join(tempRoot, "state-verified");
-      const verifiedFirst = runPlan({
-        ARCHCONTEXT_STATE_DIR: verifiedState,
-        RH_STATUS_JSON: JSON.stringify({
-          schemaVersion: "archcontext.envelope/v1",
-          ok: true,
-          data: {
-            lastSuccessfulSha: newerMainSha,
-            lastRun: { result: "published", projectionStatus: "applied", error: null, baseSha: newerMainSha },
-          },
-        }),
-        RH_PUBLISH_JSON: alreadyEnvelope,
-      });
-      expect(verifiedFirst.status).toBe(0);
-      expect(verifiedFirst.stdout).toContain(`Release GO: repo-harness 1.5.0 at ${releaseSha}`);
-
-      const verifiedRepeat = runPlan({
-        ARCHCONTEXT_STATE_DIR: verifiedState,
-        RH_STATUS_JSON: JSON.stringify({
-          schemaVersion: "archcontext.envelope/v1",
-          ok: true,
-          data: {
-            lastSuccessfulSha: newerMainSha,
-            lastRun: { result: "already-processed", projectionStatus: null, error: null, baseSha: newerMainSha },
-          },
-        }),
-        RH_PUBLISH_JSON: alreadyEnvelope,
-      });
-      expect(verifiedRepeat.status).toBe(0);
-
-      // Base SHA mismatch (returning releaseSha when main tip is newerMainSha) fails closed and prints NO Release GO.
-      const baseMismatch = runPlan({
-        RH_PUBLISH_JSON: JSON.stringify({
-          schemaVersion: "archcontext.envelope/v1",
-          ok: true,
-          data: { result: "published", projectionStatus: "applied", error: null, baseSha: releaseSha },
-        }),
-        RH_PUBLISH_EXIT: "0",
-      });
-      expect(baseMismatch.status).not.toBe(0);
-      expect(baseMismatch.stdout).not.toContain("Release GO:");
-      expect(baseMismatch.stderr).toContain("baseSha mismatch");
-
-      for (const badPayload of [
-        JSON.stringify({ schemaVersion: "archcontext.envelope/v1", ok: true, data: { result: "published", projectionStatus: "applied-partial", error: null, baseSha: newerMainSha } }),
-        JSON.stringify({ schemaVersion: "archcontext.envelope/v1", ok: true, data: { result: "up-to-date", projectionStatus: "applied-partial", error: null, baseSha: newerMainSha } }),
-        JSON.stringify({ schemaVersion: "archcontext.envelope/v1", ok: true, data: { result: "busy", projectionStatus: null, error: null, baseSha: null } }),
-        JSON.stringify({ schemaVersion: "archcontext.envelope/v1", ok: true, data: { result: "human-action-required", projectionStatus: null, error: null, baseSha: newerMainSha } }),
-        JSON.stringify({ schemaVersion: "archcontext.envelope/v1", ok: false, data: { result: "failed", projectionStatus: null, error: { code: "AC_FAILED", message: "boom" }, baseSha: newerMainSha } }),
-      ]) {
-        const res = runPlan({ RH_PUBLISH_JSON: badPayload, RH_PUBLISH_EXIT: "0" });
-        expect(res.status).not.toBe(0);
-        expect(res.stdout).not.toContain("Release GO:");
-      }
-      // Refuses raw codegraph PATH retry when guarded archctx-provider.ts is absent.
-      expect(readFileSync(callsLog, "utf-8")).not.toContain("codegraph ");
-
-      // Exit-1 applied-partial triggers guarded retry, clears partial cache in state.json, and finishes cleanly without global codegraph.
-      writeFileSync(callsLog, "");
-      rmSync(counterFile, { force: true });
-      rmSync(join(writerWorktree, ".codegraph"), { recursive: true, force: true });
-      const writerStateFile = join(defaultStateDir, "state.json");
-      writeFileSync(writerStateFile, `${JSON.stringify({
-        schemaVersion: "archcontext.projection-writer-state/v1",
-        remote: "origin",
-        base: "main",
-        branch: "archctx/projection",
-        runSequence: 7,
-        lastProcessedSha: newerMainSha,
-        lastSuccessfulSha: newerMainSha,
-        lastSuccessfulBranch: "archctx/projection",
-        lastSuccessfulCommit: "8".repeat(40),
-        lastSuccessfulPublisher: "gh",
-        lastSuccessfulFiles: ["docs/architecture/index.md"],
-        lastRun: { result: "published", projectionStatus: "applied-partial", error: null, baseSha: newerMainSha },
-      }, null, 2)}\n`);
-      const retried = runPlan({
-        RH_RETRY_SCRIPTED: "1",
-        RH_PUBLISH_EXIT_1: "1",
-        RH_PUBLISH_JSON_1: JSON.stringify({
-          schemaVersion: "archcontext.envelope/v1",
-          ok: true,
-          data: { result: "published", projectionStatus: "applied-partial", error: null, baseSha: newerMainSha },
-        }),
-        RH_PUBLISH_JSON_2: publishedBaseEnvelope,
-      });
-      expect(retried.status).toBe(0);
-      expect(retried.stdout).toContain(`Release GO: repo-harness 1.5.0 at ${releaseSha}`);
-      expect(retried.stderr).toContain(`[release-owner] step: initialize CodeGraph in writer worktree ${realpathSync(writerWorktree)}`);
-      expect(retried.stderr).toContain(`[release-owner] OK: projection publish once (published) for main tip ${newerMainSha} (containing release ${releaseSha}).`);
-      expect(existsSync(join(writerWorktree, ".codegraph", "codegraph.db"))).toBe(true);
-      const updatedState = JSON.parse(readFileSync(writerStateFile, "utf8")) as Record<string, unknown>;
-      expect(updatedState).toMatchObject({ lastSuccessfulSha: null, runSequence: 7 });
-      const retryCalls = readFileSync(callsLog, "utf-8");
-      expect(retryCalls).not.toContain("codegraph ");
-      expect(retryCalls.split("\n").filter((l) => l.includes(`rh arch projection publish once --base-sha ${newerMainSha}`))).toHaveLength(2);
-
-      // P2-partial-replay-skips-recovery: when prior pre-status already shows applied-partial for flushBaseSha,
-      // CodeGraph initialization and partial-cache clearing run BEFORE the first `publish once` invocation.
-      writeFileSync(callsLog, "");
-      rmSync(counterFile, { force: true });
-      rmSync(join(writerWorktree, ".codegraph"), { recursive: true, force: true });
-      writeFileSync(writerStateFile, `${JSON.stringify({
-        schemaVersion: "archcontext.projection-writer-state/v1",
-        remote: "origin",
-        base: "main",
-        branch: "archctx/projection",
-        runSequence: 8,
-        lastProcessedSha: newerMainSha,
-        lastSuccessfulSha: newerMainSha,
-        lastSuccessfulBranch: "archctx/projection",
-        lastSuccessfulCommit: "8".repeat(40),
-        lastSuccessfulPublisher: "gh",
-        lastSuccessfulFiles: ["docs/architecture/index.md"],
-        lastRun: { result: "published", projectionStatus: "applied-partial", error: null, baseSha: newerMainSha },
-      }, null, 2)}\n`);
-      const preRecovered = runPlan({
-        RH_REQUIRE_PRE_RECOVERY: newerMainSha,
-        RH_STATUS_JSON: JSON.stringify({
-          schemaVersion: "archcontext.envelope/v1",
-          ok: true,
-          data: {
-            worktreePath: writerWorktree,
-            lastSuccessfulSha: newerMainSha,
-            lastRun: { result: "published", projectionStatus: "applied-partial", error: null, baseSha: newerMainSha },
-          },
-        }),
-        RH_PUBLISH_JSON_1: publishedBaseEnvelope,
-      });
-      expect(preRecovered.status).toBe(0);
-      expect(preRecovered.stdout).toContain(`Release GO: repo-harness 1.5.0 at ${releaseSha}`);
-      expect(preRecovered.stderr).toContain(`[release-owner] step: initialize CodeGraph in writer worktree ${realpathSync(writerWorktree)}`);
-      expect(existsSync(join(writerWorktree, ".codegraph", "codegraph.db"))).toBe(true);
-      expect(JSON.parse(readFileSync(writerStateFile, "utf8"))).toMatchObject({ lastSuccessfulSha: null, runSequence: 8 });
-      const preRecoveryCalls = readFileSync(callsLog, "utf-8");
-      expect(preRecoveryCalls.split("\n").filter((l) => l.includes(`rh arch projection publish once --base-sha ${newerMainSha}`))).toHaveLength(1);
-
-      // Guarded CodeGraph retry refuses symlinked .codegraph/.gitignore pointing externally without modifying external bytes.
-      rmSync(counterFile, { force: true });
-      rmSync(join(writerWorktree, ".codegraph"), { recursive: true, force: true });
-      mkdirSync(join(writerWorktree, ".codegraph"), { recursive: true });
-      const externalGitignore = join(tempRoot, "external-legacy-gitignore");
-      const legacyBytes = "# legacy header\n*\n";
-      writeFileSync(externalGitignore, legacyBytes);
-      symlinkSync(externalGitignore, join(writerWorktree, ".codegraph", ".gitignore"));
-      writeFileSync(callsLog, "");
-      const symlinkBlocked = runPlan({
-        RH_RETRY_SCRIPTED: "1",
-        RH_PUBLISH_JSON_1: JSON.stringify({
-          schemaVersion: "archcontext.envelope/v1",
-          ok: true,
-          data: { result: "published", projectionStatus: "applied-partial", error: null, baseSha: newerMainSha },
-        }),
-        RH_PUBLISH_JSON_2: publishedBaseEnvelope,
-      });
-      expect(symlinkBlocked.status).not.toBe(0);
-      expect(symlinkBlocked.stdout).not.toContain("Release GO:");
-      expect(readFileSync(externalGitignore, "utf8")).toBe(legacyBytes);
-      expect(readFileSync(callsLog, "utf-8")).not.toContain("codegraph ");
-
-      // Non-ancestor origin/main tip fails closed before running publish once.
-      const baseAncestorSha = gitAt(repo, "rev-list", "--max-parents=0", "HEAD");
-      writeFileSync(callsLog, "");
-      const nonAncestor = runPlan({
-        GH_REPOINT_ORIGIN_MAIN: baseAncestorSha,
-        RH_PUBLISH_JSON: publishedBaseEnvelope,
-      });
-      expect(nonAncestor.status).not.toBe(0);
-      expect(nonAncestor.stdout).not.toContain("Release GO:");
-      expect(nonAncestor.stderr).toContain("is not an ancestor of origin/main");
-      expect(readFileSync(callsLog, "utf-8")).toBe("");
-      gitAt(repo, "update-ref", "refs/remotes/origin/main", newerMainSha);
-
-      const failed = runPlan({ RH_PUBLISH_JSON: "", RH_PUBLISH_EXIT: "1" });
-      expect(failed.status).not.toBe(0);
-      expect(failed.stdout).not.toContain("Release GO:");
-      expect(failed.stderr).toContain("exit 1");
-    } finally {
-      rmSync(tempRoot, { recursive: true, force: true });
-    }
-  });
-
-  test("release-owner-steps.sh plan installs frozen deps in clean source checkout and never falls back to global rh", () => {
-    if (process.platform === "win32") return;
-    const tempRoot = mkdtempSync(join(tmpdir(), "rh-release-plan-src-"));
-    try {
-      const remote = join(tempRoot, "remote.git");
-      const repo = join(tempRoot, "repo");
-      const bin = join(tempRoot, "bin");
-      const homeDir = join(tempRoot, "home");
-      const callsLog = join(tempRoot, "calls.log");
-      mkdirSync(remote, { recursive: true });
-      mkdirSync(repo, { recursive: true });
-      mkdirSync(bin, { recursive: true });
-
-      const gitAt = (cwd: string, ...args: string[]) => {
-        const res = spawnSync("git", args, { cwd, encoding: "utf-8" });
-        if (res.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${res.stderr}`);
-        return res.stdout.trim();
-      };
-      gitAt(tempRoot, "init", "--bare", remote);
-      gitAt(repo, "init", "-b", "main");
-      gitAt(repo, "config", "user.email", "release-test@example.com");
-      gitAt(repo, "config", "user.name", "Release Test");
-      gitAt(repo, "remote", "add", "origin", remote);
-
-      mkdirSync(join(repo, "docs"), { recursive: true });
-      mkdirSync(join(repo, "scripts"), { recursive: true });
-      mkdirSync(join(repo, "src", "cli"), { recursive: true });
-      mkdirSync(join(repo, ".archcontext"), { recursive: true });
-      writeFileSync(
-        join(repo, "package.json"),
-        JSON.stringify({ name: "repo-harness", version: "1.5.0", dependencies: { archctx: ROOT_ARCHCTX_PIN } }, null, 2),
-      );
-      writeFileSync(join(repo, "docs", "CHANGELOG.md"), "# Changelog\n\n## [1.5.0]\n\n### Upgrade\n- None.\n");
-      writeFileSync(join(repo, "bun.lock"), "{}\n");
-      writeFileSync(join(repo, "src", "cli", "index.ts"), "// source checkout marker\n");
-      copyFileSync(join(ROOT, "scripts", "release-owner-steps.sh"), join(repo, "scripts", "release-owner-steps.sh"));
-      writeFileSync(join(repo, ".archcontext", "manifest.yaml"), "schemaVersion: archcontext.manifest/v1\n");
-      gitAt(repo, "add", ".");
-      gitAt(repo, "commit", "-m", "release 1.5.0");
-      const releaseSha = gitAt(repo, "rev-parse", "HEAD");
-      gitAt(repo, "push", "-u", "origin", "main");
-      gitAt(repo, "fetch", "origin");
-
-      const writeStub = (name: string, body: string) => {
-        const target = join(bin, name);
-        writeFileSync(target, `#!/bin/sh\n${body}\n`);
-        chmodSync(target, 0o755);
-      };
-      writeStub("npm", 'echo "npm error code E404" >&2; exit 1');
-      writeStub("gh", 'case "$1" in repo) echo "test/repo";; api) echo "42";; *) exit 1;; esac');
-      writeStub("rh", `printf 'GLOBAL_RH %s\\n' "$*" >> ${JSON.stringify(callsLog)}\nexit 99`);
-      writeStub(
-        "bun",
-        [
-          'if [ "$1" = "install" ] && [ "$2" = "--frozen-lockfile" ]; then',
-          `  printf 'bun install --frozen-lockfile\\n' >> ${JSON.stringify(callsLog)}`,
-          `  ln -sfn ${JSON.stringify(join(ROOT, "node_modules"))} node_modules`,
-          '  exit 0',
-          'fi',
-          'case "$1" in */src/cli/index.ts)',
-          '  if [ "$5" = "status" ]; then',
-          '    printf \'{"schemaVersion":"archcontext.envelope/v1","ok":true,"data":{"lastSuccessfulSha":null,"lastRun":null}}\\n\'',
-          '    exit 0',
-          '  fi',
-          '  if [ "$5" = "once" ]; then',
-          `    printf 'bun-cli %s\\n' "$*" >> ${JSON.stringify(callsLog)}`,
-          `    printf '{"schemaVersion":"archcontext.envelope/v1","ok":true,"data":{"result":"up-to-date","projectionStatus":null,"baseSha":%s}}\\n' ${JSON.stringify(JSON.stringify(releaseSha))}`,
-          '    exit 0',
-          '  fi',
-          '  ;;',
-          'esac',
-          `exec ${JSON.stringify(process.execPath)} "$@"`,
-        ].join("\n"),
-      );
-
-      mkdirSync(join(repo, "src"), { recursive: true });
-      symlinkSync(join(ROOT, "src", "core"), join(repo, "src", "core"));
-      symlinkSync(join(ROOT, "src", "effects"), join(repo, "src", "effects"));
-
-      const env: Record<string, string> = {
-        ...process.env as Record<string, string>,
-        HOME: homeDir,
-        PATH: `${bin}:${process.env.PATH ?? ""}`,
-      };
-      delete env.ARCHCONTEXT_STATE_DIR;
-      delete env.XDG_STATE_HOME;
-
-      // Fresh source checkout without node_modules installs pinned deps then flushes via src/cli/index.ts.
-      const installed = spawnSync("bash", ["scripts/release-owner-steps.sh", "plan", "1.5.0"], {
-        cwd: repo,
-        encoding: "utf-8",
-        env,
-      });
-      expect(installed.status).toBe(0);
-      expect(installed.stdout).toContain(`Release GO: repo-harness 1.5.0 at ${releaseSha}`);
-      const calls = readFileSync(callsLog, "utf8").trim().split("\n");
-      expect(calls[0]).toBe("bun install --frozen-lockfile");
-      expect(calls[1]).toContain(`--base-sha ${releaseSha}`);
-      expect(calls.some((line) => line.startsWith("GLOBAL_RH"))).toBe(false);
-
-      // Missing node_modules/archctx without bun.lock refuses global rh fallback even when rh is on PATH.
-      rmSync(join(repo, "node_modules"), { recursive: true, force: true });
-      rmSync(join(repo, "bun.lock"), { force: true });
-      writeFileSync(callsLog, "");
-      const refused = spawnSync("bash", ["scripts/release-owner-steps.sh", "plan", "1.5.0"], {
-        cwd: repo,
-        encoding: "utf-8",
-        env,
-      });
-      expect(refused.status).not.toBe(0);
-      expect(refused.stdout).not.toContain("Release GO:");
-      expect(refused.stderr).toContain("refusing global rh fallback");
-      expect(readFileSync(callsLog, "utf8")).toBe("");
-    } finally {
-      rmSync(tempRoot, { recursive: true, force: true });
-    }
-  });
-
-  test("release-owner-steps.sh plan rejects mismatched projection pushurl and repairs stale node_modules/archctx only via pinned install", () => {
-    if (process.platform === "win32") return;
-    const tempRoot = mkdtempSync(join(tmpdir(), "rh-release-r2-"));
-    try {
-      const remote = join(tempRoot, "remote.git");
-      const aliasRemote = join(tempRoot, "alias-remote.git");
-      const repo = join(tempRoot, "repo");
-      const bin = join(tempRoot, "bin");
-      const homeDir = join(tempRoot, "home");
-      const callsLog = join(tempRoot, "calls.log");
-      mkdirSync(remote, { recursive: true });
-      mkdirSync(repo, { recursive: true });
-      mkdirSync(bin, { recursive: true });
-      symlinkSync(remote, aliasRemote);
-
-      const rootPkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as {
-        dependencies?: { archctx?: string };
-      };
-      const pinnedArchctx = rootPkg.dependencies?.archctx ?? "0.18.6";
-
-      const gitAt = (cwd: string, ...args: string[]) => {
-        const res = spawnSync("git", args, { cwd, encoding: "utf-8" });
-        if (res.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${res.stderr}`);
-        return res.stdout.trim();
-      };
-      gitAt(tempRoot, "init", "--bare", remote);
-      gitAt(repo, "init", "-b", "main");
-      gitAt(repo, "config", "user.email", "release-test@example.com");
-      gitAt(repo, "config", "user.name", "Release Test");
-      gitAt(repo, "remote", "add", "origin", remote);
-
-      mkdirSync(join(repo, "docs"), { recursive: true });
-      mkdirSync(join(repo, "scripts"), { recursive: true });
-      mkdirSync(join(repo, "src", "cli"), { recursive: true });
-      mkdirSync(join(repo, ".archcontext"), { recursive: true });
-      writeFileSync(
-        join(repo, "package.json"),
-        JSON.stringify({ name: "repo-harness", version: "1.5.0", dependencies: { archctx: pinnedArchctx } }, null, 2),
-      );
-      writeFileSync(join(repo, "docs", "CHANGELOG.md"), "# Changelog\n\n## [1.5.0]\n\n### Upgrade\n- None.\n");
-      writeFileSync(join(repo, "bun.lock"), "{}\n");
-      writeFileSync(join(repo, "src", "cli", "index.ts"), "// source checkout marker\n");
-      copyFileSync(join(ROOT, "scripts", "release-owner-steps.sh"), join(repo, "scripts", "release-owner-steps.sh"));
-      writeFileSync(join(repo, ".archcontext", "manifest.yaml"), "schemaVersion: archcontext.manifest/v1\n");
-      gitAt(repo, "add", ".");
-      gitAt(repo, "commit", "-m", "release 1.5.0");
-      const releaseSha = gitAt(repo, "rev-parse", "HEAD");
-      gitAt(repo, "push", "-u", "origin", "main");
-      gitAt(repo, "fetch", "origin");
-
-      mkdirSync(join(repo, "src"), { recursive: true });
-      symlinkSync(join(ROOT, "src", "core"), join(repo, "src", "core"));
-      symlinkSync(join(ROOT, "src", "effects"), join(repo, "src", "effects"));
-
-      const nmDir = join(repo, "node_modules");
-      mkdirSync(nmDir, { recursive: true });
-      for (const entry of readdirSync(join(ROOT, "node_modules"))) {
-        if (entry === "archctx") continue;
-        symlinkSync(join(ROOT, "node_modules", entry), join(nmDir, entry));
-      }
-      const installStaleArchctx = () => {
-        rmSync(join(nmDir, "archctx"), { recursive: true, force: true });
-        mkdirSync(join(nmDir, "archctx"), { recursive: true });
-        writeFileSync(join(nmDir, "archctx", "package.json"), JSON.stringify({ name: "archctx", version: "0.0.1-stale" }));
-      };
-      installStaleArchctx();
-
-      const writeStub = (name: string, body: string) => {
-        const target = join(bin, name);
-        writeFileSync(target, `#!/bin/sh\n${body}\n`);
-        chmodSync(target, 0o755);
-      };
-      writeStub("npm", 'echo "npm error code E404" >&2; exit 1');
-      writeStub("gh", 'case "$1" in repo) echo "test/repo";; api) echo "42";; *) exit 1;; esac');
-      writeStub(
-        "bun",
-        [
-          'if [ "$1" = "install" ] && [ "$2" = "--frozen-lockfile" ]; then',
-          `  printf 'bun install --frozen-lockfile\\n' >> ${JSON.stringify(callsLog)}`,
-          '  if [ -z "${KEEP_STALE_ARCHCTX:-}" ]; then',
-          '    rm -rf node_modules/archctx',
-          `    ln -s ${JSON.stringify(join(ROOT, "node_modules", "archctx"))} node_modules/archctx`,
-          '  fi',
-          '  exit 0',
-          'fi',
-          'case "$1" in */src/cli/index.ts)',
-          '  if [ "$5" = "status" ]; then',
-          '    printf \'{"schemaVersion":"archcontext.envelope/v1","ok":true,"data":{"lastSuccessfulSha":null,"lastRun":null}}\\n\'',
-          '    exit 0',
-          '  fi',
-          '  if [ "$5" = "once" ]; then',
-          `    printf 'bun-cli %s\\n' "$*" >> ${JSON.stringify(callsLog)}`,
-          `    printf '{"schemaVersion":"archcontext.envelope/v1","ok":true,"data":{"result":"up-to-date","projectionStatus":null,"baseSha":%s}}\\n' ${JSON.stringify(JSON.stringify(releaseSha))}`,
-          '    exit 0',
-          '  fi',
-          '  ;;',
-          'esac',
-          `exec ${JSON.stringify(process.execPath)} "$@"`,
-        ].join("\n"),
-      );
-
-      const env: Record<string, string> = {
-        ...process.env as Record<string, string>,
-        HOME: homeDir,
-        PATH: `${bin}:${process.env.PATH ?? ""}`,
-      };
-      delete env.ARCHCONTEXT_STATE_DIR;
-      delete env.XDG_STATE_HOME;
-
-      // P2-release-stale-provider-install: without bun.lock install path, stale archctx fails closed.
-      rmSync(join(repo, "bun.lock"), { force: true });
-      writeFileSync(callsLog, "");
-      const staleRefused = spawnSync("bash", ["scripts/release-owner-steps.sh", "plan", "1.5.0"], {
-        cwd: repo,
-        encoding: "utf-8",
-        env,
-      });
-      expect(staleRefused.status).not.toBe(0);
-      expect(staleRefused.stdout).not.toContain("Release GO:");
-      expect(staleRefused.stderr).toContain(`installed archctx (0.0.1-stale) at `);
-      expect(staleRefused.stderr).toContain(`does not match pinned archctx (${pinnedArchctx})`);
-      expect(readFileSync(callsLog, "utf8")).toBe("");
-
-      // Even with bun.lock, if install leaves stale version on disk, pin verification still fails closed.
-      writeFileSync(join(repo, "bun.lock"), "{}\n");
-      writeFileSync(callsLog, "");
-      const stillStale = spawnSync("bash", ["scripts/release-owner-steps.sh", "plan", "1.5.0"], {
-        cwd: repo,
-        encoding: "utf-8",
-        env: { ...env, KEEP_STALE_ARCHCTX: "1" },
-      });
-      expect(stillStale.status).not.toBe(0);
-      expect(stillStale.stdout).not.toContain("Release GO:");
-      expect(stillStale.stderr).toContain(`does not match pinned archctx (${pinnedArchctx})`);
-      expect(readFileSync(callsLog, "utf8")).toBe("bun install --frozen-lockfile\n");
-
-      // Repairing node_modules/archctx via bun install passes pin check, then P1-release-projection-target catches fork pushurl without leaking credentials.
-      installStaleArchctx();
-      writeFileSync(callsLog, "");
-      gitAt(repo, "remote", "set-url", "--push", "origin", "https://x-access-token:secret_tok_987@github.com/fork-user/repo-harness.git");
-      const forkBlocked = spawnSync("bash", ["scripts/release-owner-steps.sh", "plan", "1.5.0"], {
-        cwd: repo,
-        encoding: "utf-8",
-        env,
-      });
-      expect(forkBlocked.status).not.toBe(0);
-      expect(forkBlocked.stdout).not.toContain("Release GO:");
-      expect(forkBlocked.stderr).toContain("github.com/fork-user/repo-harness");
-      expect(forkBlocked.stderr).not.toContain("secret_tok_987");
-      expect(forkBlocked.stderr).not.toContain("x-access-token");
-      expect(readFileSync(callsLog, "utf8")).toBe("bun install --frozen-lockfile\n");
-
-      // Matching pushurl (symlink alias resolving to same canonical bare remote) passes target guard and emits Release GO.
-      writeFileSync(callsLog, "");
-      gitAt(repo, "remote", "set-url", "--push", "origin", aliasRemote);
-      const passed = spawnSync("bash", ["scripts/release-owner-steps.sh", "plan", "1.5.0"], {
-        cwd: repo,
-        encoding: "utf-8",
-        env,
-      });
-      expect(passed.status, passed.stderr).toBe(0);
-      expect(passed.stdout).toContain(`Release GO: repo-harness 1.5.0 at ${releaseSha}`);
-      const calls = readFileSync(callsLog, "utf8").trim().split("\n");
-      expect(calls).toHaveLength(1);
-      expect(calls[0]).toContain(`--base-sha ${releaseSha}`);
-
-      // P2-release-renderer-pin: newer archctx pin on origin/main than current checkout fails closed before bun install or publish once.
-      gitAt(repo, "remote", "set-url", "--push", "origin", aliasRemote);
-      writeFileSync(callsLog, "");
-      writeFileSync(
-        join(repo, "package.json"),
-        JSON.stringify({ name: "repo-harness", version: "1.5.0", dependencies: { archctx: "99.0.0" } }, null, 2),
-      );
-      gitAt(repo, "add", "package.json");
-      gitAt(repo, "commit", "-m", "bump main archctx pin");
-      gitAt(repo, "push", "origin", "main");
-      gitAt(repo, "fetch", "origin");
-      gitAt(repo, "reset", "--hard", releaseSha);
-      const pinMismatch = spawnSync("bash", ["scripts/release-owner-steps.sh", "plan", "1.5.0"], {
-        cwd: repo,
-        encoding: "utf-8",
-        env,
-      });
-      expect(pinMismatch.status).not.toBe(0);
-      expect(pinMismatch.stdout).not.toContain("Release GO:");
-      expect(pinMismatch.stderr).toContain(`checkout archctx pin (${pinnedArchctx}) in`);
-      expect(pinMismatch.stderr).toContain("pin (99.0.0)");
-      expect(readFileSync(callsLog, "utf8")).toBe("");
-
-      // Restore origin/main to releaseSha before testing missing dependencies.archctx in package.json.
-      gitAt(repo, "push", "-f", "origin", "main");
-      gitAt(repo, "fetch", "origin");
-
-      // Missing dependencies.archctx in package.json fails closed even when node_modules/archctx and bun.lock exist.
-      writeFileSync(callsLog, "");
-      writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "repo-harness", version: "1.5.0" }, null, 2));
-      gitAt(repo, "add", "package.json");
-      gitAt(repo, "commit", "--amend", "--no-edit");
-      gitAt(repo, "push", "-f", "origin", "main");
-      gitAt(repo, "fetch", "origin");
-      const unpinned = spawnSync("bash", ["scripts/release-owner-steps.sh", "plan", "1.5.0"], {
-        cwd: repo,
-        encoding: "utf-8",
-        env,
-      });
-      expect(unpinned.status).not.toBe(0);
-      expect(unpinned.stdout).not.toContain("Release GO:");
-      expect(unpinned.stderr).toContain("pinned dependencies.archctx is missing or invalid");
-      expect(readFileSync(callsLog, "utf8")).toBe("");
-    } finally {
-      rmSync(tempRoot, { recursive: true, force: true });
-    }
-  });
-
-  test("release-owner-steps.sh run flushes projection only after owner PTY yes confirmation using current checkout CLI and emits Release GO only after flush", () => {
-    if (process.platform === "win32") return;
-    withReleaseRunFixture(
-      4,
-      ({ dir, repo, version, sha, worktree, git, runReleaseTty, readCalls }) => {
-        const defaultStateDir = join(dir, ".local", "state", "repo-harness", "archcontext-writer");
-        const declined = runReleaseTty("no");
-        expect(declined.status).toBe(1);
-        expect(declined.stdout).toContain(`Release preview (pending owner confirmation and gates): repo-harness ${version} at ${sha}`);
-        expect(declined.stdout).not.toContain("Release GO:");
-        expect(declined.stderr).toContain("not confirmed; nothing was published.");
-        expect(readCalls()).toEqual([]);
-        expect(existsSync(worktree)).toBe(false);
-
-        // Advance origin/main with a post-release commit containing `sha`: `run` still packages `sha`
-        // while binding projection flush `--base-sha` to the `origin/main` tip `newerMainSha`.
-        writeFileSync(join(repo, "README.md"), "post-release commit\n");
-        git("add", "README.md");
-        git("commit", "-qm", "post-release main commit");
-        const newerMainSha = git("rev-parse", "HEAD");
-        git("push", "-q", "origin", "main");
-        git("fetch", "-q", "origin");
-
-        const confirmed = runReleaseTty("yes");
-        expect(confirmed.status, confirmed.stderr).toBe(0);
-        expect(confirmed.stdout).toContain(`Release GO: repo-harness ${version} at ${sha}`);
-        const calls = readCalls();
-        const installIdx = calls.findIndex((line) => line === "bun install --frozen-lockfile");
-        const flushIdx = calls.findIndex((line) => line.startsWith("bun-publish ARCHCONTEXT_STATE_DIR="));
-        const checkIdx = calls.findIndex((line) => line === "bun run check:release");
-        expect(installIdx).toBeGreaterThanOrEqual(0);
-        expect(flushIdx).toBeGreaterThan(installIdx);
-        expect(checkIdx).toBeGreaterThan(flushIdx);
-        expect(calls[flushIdx]).toBe(`bun-publish ARCHCONTEXT_STATE_DIR=${defaultStateDir} --base-sha ${newerMainSha}`);
-        expect(calls.some((line) => line.startsWith("rh "))).toBe(false);
-      },
-      { withArchcontext: true },
-    );
-
-    // Failed projection flush fails closed without printing Release GO or running check:release/publish.
-    withReleaseRunFixture(
-      6,
-      ({ version, sha, runReleaseTty, readCalls }) => {
-        const failedFlush = runReleaseTty("yes", { FAIL_BUN_PUBLISH: "1" });
-        expect(failedFlush.status).toBe(1);
-        expect(failedFlush.stdout).toContain(`Release preview (pending owner confirmation and gates): repo-harness ${version} at ${sha}`);
-        expect(failedFlush.stdout).not.toContain("Release GO:");
-        expect(failedFlush.stderr).toContain("arch projection publish once did not complete cleanly");
-        expect(readCalls().some((line) => line === "bun run check:release" || line.startsWith("npm publish"))).toBe(false);
-      },
-      { withArchcontext: true },
-    );
-
-    // P1-release-run-uses-old-cli: release commit `sha` carries an older CLI that rejects `--base-sha`,
-    // while `$ROOT` carries the current CLI that flushes cleanly while still checking/packaging `$worktree` at `sha`.
-    withReleaseRunFixture(
-      5,
-      ({ repo, version, sha, worktree, git, runReleaseTty, readCalls }) => {
-        writeFileSync(join(repo, "src/cli/index.ts"), "// OLD_RELEASE_CLI\n");
-        git("add", "src/cli/index.ts");
-        git("commit", "--amend", "--no-edit", "-q");
-        const oldCliReleaseSha = git("rev-parse", "HEAD");
-        expect(oldCliReleaseSha).not.toBe(sha);
-        writeFileSync(join(repo, "src/cli/index.ts"), "// current cli entrypoint supporting --base-sha\n");
-        git("add", "src/cli/index.ts");
-        git("commit", "-qm", "upgrade cli on main after release prep");
-        const newerMainSha = git("rev-parse", "HEAD");
-        git("push", "-q", "-f", "origin", "main");
-        git("fetch", "-q", "origin");
-
-        const res = runReleaseTty("yes");
-        expect(res.status, res.stderr).toBe(0);
-        expect(res.stdout).toContain(`Release GO: repo-harness ${version} at ${oldCliReleaseSha}`);
-        expect(readFileSync(join(worktree, "src/cli/index.ts"), "utf8")).toContain("OLD_RELEASE_CLI");
-        const calls = readCalls();
-        expect(calls.some((line) => line.includes(`--base-sha ${newerMainSha}`))).toBe(true);
-        expect(calls).toContain("bun run check:release");
-      },
-      { withArchcontext: true },
-    );
-
-    // P2-release-run-worktree-target: release run checks the detached release worktree's effective origin.pushurl.
-    withReleaseRunFixture(
-      7,
-      ({ dir, repo, sha, worktree, git, runReleaseTty, readCalls }) => {
-        const forkBare = join(dir, "fork.git");
-        mkdirSync(forkBare, { recursive: true });
-        spawnSync("git", ["init", "-q", "--bare", forkBare], { encoding: "utf8" });
-        git("config", "--local", "extensions.worktreeConfig", "true");
-        git("worktree", "add", "-q", "--detach", worktree, sha);
-        const wtCfg = spawnSync("git", ["-C", worktree, "config", "--worktree", "remote.origin.pushurl", forkBare], {
-          encoding: "utf8",
-          env: { ...process.env, HOME: dir, GIT_CONFIG_GLOBAL: "/dev/null" },
-        });
-        expect(wtCfg.status, wtCfg.stderr).toBe(0);
-
-        const blocked = runReleaseTty("yes");
-        expect(blocked.status).not.toBe(0);
-        expect(blocked.stdout).not.toContain("Release GO:");
-        expect(blocked.stderr).toContain("does not match release remote origin");
-        const calls = readCalls();
-        expect(calls.some((line) => line.startsWith("bun-publish"))).toBe(false);
-        expect(calls.some((line) => line === "bun run check:release" || line.startsWith("npm publish"))).toBe(false);
-      },
-      { withArchcontext: true },
-    );
-  });
 });

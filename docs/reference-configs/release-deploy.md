@@ -21,21 +21,15 @@ Each PR writes its entry in `docs/changelog.d/<issue>.<category>.md`. Release
 prep runs `bun scripts/changelog-fragments.ts assemble --version <x.y.z> --date <YYYY-MM-DD>`
 to move those entries into `## [x.y.z]` and delete the fragment files.
 
-Tests whose cost is a real package install or a real external program are gated
-behind `REPO_HARNESS_TEST_EXPENSIVE`. The PR lanes do not run them. The daily
-`scripts/check-ci.sh functional` lane and the `release` lane export that
-variable and run them. `bun run check:release` runs the `release` lane after
-the npm unpublished-version preflight. That lane runs the expensive-gated files
-and the tarball install smoke. It is not a second full suite and not the CI
-gate; a release depends on green CI for the release SHA. `prepublishOnly`
-stays a fast pre-publish check that never runs tests.
-A bare `bash scripts/check-ci.sh` defaults to `affected`; it is not a release gate.
+A release depends on green CI for the release SHA. The daily functional CI
+lane runs the expensive benchmark tests and tarball install smoke. Use
+`bun run check:release` to repeat those checks locally on an unpublished
+candidate when needed.
 
-The package uses the same single-package release flow. `check:release` requires
-the candidate version to be unpublished, then `npm publish --auth-type=web`
-publishes `repo-harness`. After publishing, `check:release-published` verifies
-the registry tarball and latest tag, the Git version tag, and the core runtime
-receipt.
+`npm publish --auth-type=web` publishes `repo-harness`. Its `prepublishOnly`
+hook checks helper drift and verifies that the version is unpublished.
+After publishing, `check:release-published` verifies the registry tarball
+and latest tag, the Git version tag, and the core runtime receipt.
 
 ## Owner Release GO
 
@@ -60,9 +54,8 @@ whose publish step has no mark, and only then reads the states of steps 1 and
 2. In this settle, a wait that ends without the version means the package is not
 published: its publish step runs, and this is not the stop at the first failure.
 
-1. Worktree: `git fetch origin && git worktree add --detach /tmp/repo-harness-wt-release-<version> <sha> && cd /tmp/repo-harness-wt-release-<version> && bun install --frozen-lockfile && bun run check:release`.
-   `bun run check:release` passes before the first publish. Done state: a
-   package of this version is on npm. Step 1 passed on `<sha>` before the
+1. Worktree: `git fetch origin && git worktree add --detach /tmp/repo-harness-wt-release-<version> <sha> && cd /tmp/repo-harness-wt-release-<version> && bun install --frozen-lockfile`.
+   Done state: a package of this version is on npm. Step 1 passed on `<sha>` before the
    first publish, so a continued run skips it and runs only
    `cd /tmp/repo-harness-wt-release-<version>`. When step 1 is not done and
    the worktree exists at `<sha>`, skip the `git worktree add`.
@@ -87,23 +80,16 @@ wait that ends without the version fails with the package name. Inside step 3,
 the wait follows publishes that exited 0: run the same step again later; do not
 publish again. The settle above is the other case.
 
-`bash scripts/release-owner-steps.sh plan <version>` runs preflight and guard
-checks for `<version>`. When the `origin/main` tip containing the release commit
-carries `.archcontext/manifest.yaml`, it flushes the architecture projection with
-`rh arch projection publish once --base-sha <main_tip_sha>` (installing pinned
-`bun` dependencies into the source checkout if missing, and using
-`ARCHCONTEXT_STATE_DIR`, defaulting to
-`${XDG_STATE_HOME:-$HOME/.local/state}/repo-harness/archcontext-writer`) before
-printing `Release GO`, the release commit, this command list, and the host
-post-release steps. A failed flush prints no `Release GO`. In
-`bash scripts/release-owner-steps.sh run <version>`, owner confirmation runs
-before the release worktree setup, dependency install, and projection flush so
-declining performs no Git or GitHub writes. Release prep already records the
+`bash scripts/release-owner-steps.sh plan <version>` runs read-only preflight
+and prints `Release GO`, the release commit, this command list, and the host
+post-release steps. `bash scripts/release-owner-steps.sh run <version>` prints
+the bound plan and asks for owner confirmation before fetching, setting up
+the worktree, or installing dependencies. Release prep already records the
 new version's values from the prepared release commit into
 `assets/released-managed-values.v1.json` (and `scripts/check-released-managed-values.ts`
 checks only `git tag --merged HEAD` plus the prepared release commit reachable
-from `HEAD`), so step 6 needs no follow-up record PR. The projection PR
-(`archctx/projection`) merges by rule 3 on green CI.
+from `HEAD`), so step 6 needs no follow-up record PR. The rolling
+`archctx/projection` PR follows its own schedule and merges on green CI.
 
 The orchestrator and the advisor decide together on the host post-release steps:
 `rh update` on the owner host, the Upgrade steps of the release
@@ -135,6 +121,9 @@ with either the accepted reason or the concrete repair command, including Waza
 staging drift, CodeGraph version drift, or non-authoritative
 skill eval evidence. Do not rely only on npm or GitHub release metadata for this
 local audit trail.
+
+Use [Owner Release GO](#owner-release-go) for the filing's "Owner steps"
+section. The sequence ends with verification of the tag and GitHub Release.
 
 The "Acceptance environment" section of the filing records the upgrade
 rehearsal run of the release prep branch:
