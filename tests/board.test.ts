@@ -4611,6 +4611,18 @@ test('sleepUntilHcEventOrDeadline returns wake reason and seat events skip defer
   abort.abort();
   expect(await abortWait).toBe('aborted');
 
+  // An async check tick wakes the live event wait and closes its subscription.
+  const closedBeforeCheck = closedCount;
+  expect(await sleepUntilHcEventOrDeadline({
+    repositoryId: 1186405141,
+    end: Date.now() + 60_000,
+    now: () => new Date(),
+    reviewIntervalMs: 1,
+    tick: async () => 'check' as const,
+    subscribeEvents,
+  })).toBe('check');
+  expect(closedCount).toBe(closedBeforeCheck + 1);
+
   // 4. An unrelated worker status event wakes runAttentionWindow early WITHOUT flushing a queued window_end advisor delivery
   // or running the deadline check on a blocked orchestrator; the deadline path flushes only when the deadline expires.
   const baseBoard = replay();
@@ -4692,6 +4704,59 @@ test('sleepUntilHcEventOrDeadline returns wake reason and seat events skip defer
   expect(stateChecks).toBe(1);
   expect(sentDeliveries).toEqual(['t9']);
   expect(sentAfterDeadline.has('advisor t9')).toBe(true);
+});
+
+test.each(['first tick', 'after 304'] as const)('attention watcher wakes for Required / CI success (%s) and the next board read emits A11', async transition => {
+  const root = tmpWorkspace('attention-check-wake');
+  roots.push(root);
+  const log_path = attentionLogPath(1186405141, 1474, { REPO_HARNESS_HOME: root });
+  const host = watchHc({}).host;
+  const start = REPLAY_NOW.getTime();
+  let clock = start;
+  let green = false;
+  const boardReads: number[] = [];
+  const collect = (): BoardV1 => {
+    boardReads.push(clock);
+    const board = replay(mergeReplay({ pulls: ({ repository: { pr1491 } }) => {
+      if (green) return;
+      const check = pr1491.commits.nodes[0].commit.statusCheckRollup.contexts.nodes.find((row: Json) => row.name === 'Required / CI');
+      Object.assign(check, { status: 'IN_PROGRESS', conclusion: null, completedAt: null });
+    } }));
+    return { ...board, pull_requests: board.pull_requests.filter(pr => pr.number === 1491) };
+  };
+  const checks: number[] = [];
+  const check_gh = async (args: readonly string[]): Promise<string> => {
+    checks.push(clock);
+    expect(args.slice(0, 4)).toEqual(['api', '--hostname', 'github.com', '--include']);
+    const sha = '20e2cbd211ea41450e47dd3fb470c388b0238b62';
+    expect(args.at(-1)).toBe(`repos/Ancienttwo/repo-harness/commits/${sha}/check-runs?check_name=Required%20%2F%20CI&filter=latest&per_page=100`);
+    expect(args.slice(4, -1)).toEqual(checks.length === 1 ? [] : ['-H', 'If-None-Match: W/"pending"']);
+    if (transition === 'after 304' && checks.length === 2) return 'HTTP/2.0 304 Not Modified\r\n\r\n';
+    green = transition === 'first tick' || checks.length === 3;
+    const check = {
+      name: 'Required / CI', head_sha: sha, app: { slug: 'github-actions' }, check_suite: { id: 1 },
+      status: green ? 'completed' : 'in_progress', conclusion: green ? 'success' : null,
+      started_at: REPLAY_NOW.toISOString(), completed_at: green ? new Date(clock).toISOString() : null, details_url: null,
+    };
+    return `HTTP/2.0 200 OK\r\nEtag: W/"${green ? 'green' : 'pending'}"\r\n\r\n${JSON.stringify({ total_count: 1, check_runs: [check] })}`;
+  };
+  const input = { parent: 1474, deliver: true, log_path, collect, check_gh, host, now: () => new Date(clock) };
+  const ticks = (transition === 'first tick' ? [1] : [1, 2, 3]).map(tick => start + tick * REVIEW_COLLECT_TICK_MS);
+  const sent = await runAttentionWindow({ ...input, sleep: async ms => { clock += ms; } });
+  expect(checks).toEqual(ticks);
+  expect(clock).toBe(ticks.at(-1)!);
+  expect(boardReads).toEqual([start]);
+  const records = () => readFileSync(log_path, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  expect(records().filter(record => record.kind === 'wake')).toEqual([
+    expect.objectContaining({ reason: 'check', at: new Date(clock).toISOString() }),
+  ]);
+  expect(records().filter(record => record.rule === 'A11')).toEqual([]);
+
+  await runAttentionWindow({ ...input, sent, sleep: async () => {} });
+  expect(boardReads).toEqual([start, ticks.at(-1)!]);
+  expect(records().filter(record => record.rule === 'A11')).toEqual([
+    expect.objectContaining({ message: 'eligible: run rh board merge --parent 1474 --pr 1491' }),
+  ]);
 });
 
 test('recurring 4m worker status events preserve the original delivery deadline so deferred reported-working A22 still flushes from the latest board', async () => {

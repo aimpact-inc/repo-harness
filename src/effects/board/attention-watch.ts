@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { advanceA22ProbeObservations, evaluateBoardAttention, isTaskSeat, type A22ProbeObservationV1 } from '../../core/board/attention';
@@ -18,8 +19,11 @@ import {
   reusableSentChunks,
   shouldNotifyHumanChannel,
 } from '../../core/board/owner-inbox';
+import { joinStatuses, reportStatus } from '../../core/board/review-required-checks';
 import { SEAT_IDS, isReviewSeat, type SeatId } from '../../core/board/seats-settings';
 import { BoardSourceError } from '../../core/board/source';
+import { obj } from '../../core/board/source-primitives';
+import { decodeRestCheckRun } from '../../core/board/source-pull-request';
 import type { NotifyChannel } from '../../core/decision/notify-relay-record';
 import { isBlockingSeverity, type ReviewSeverity } from '../../core/review/finding-severity';
 import { repoHarnessHome } from '../repo-harness-home';
@@ -33,9 +37,10 @@ import {
   sleepThroughWindow,
   waitForAttentionWindow,
   type AttentionEventSubscriber,
+  type AttentionWindowTick,
   type ReviewWindowNoticeV1,
 } from './attention-window';
-import { BoardCollectError, GhOutputLimitError } from './collect';
+import { BoardCollectError, GH_MAX_BUFFER_BYTES, GhOutputLimitError } from './collect';
 import type { OwnerQuestionDefaultOutcomeV1 } from './owner-question-defaults';
 import type { OwnerDigestNotify } from './owner-inbox';
 import { REVIEW_LOCK_CONTENTION_MESSAGE, withReviewLock, type ReviewLockedBoardInput, type ReviewObserver } from './review';
@@ -44,9 +49,9 @@ import { REVIEW_LOCK_CONTENTION_MESSAGE, withReviewLock, type ReviewLockedBoardI
  * The resident attention watcher (#1509, #3796). It runs in an hc terminal that
  * carries the service label and the repository and parent labels of its
  * board. Each window it reads the board once, runs the attention rules, sends
- * the findings to the seat terminals, waits until the next hcEvents seat
- * transition or window deadline, and appends every finding and send attempt
- * to its log. Recoverable board read errors (`BoardCollectError` except
+ * the findings to the seat terminals, waits for a seat transition, check
+ * change or window deadline, and appends findings and send attempts to its log.
+ * Recoverable board read errors (`BoardCollectError` except
  * `GhOutputLimitError`, and `BoardSourceError`) back off `1m -> 5m -> 15m`
  * and emit one `[rh-attention] P1 watcher-collect-error` notice on the 3rd
  * consecutive failure; `GhOutputLimitError` remains fatal.
@@ -68,6 +73,7 @@ export type AttentionSendOutcome = 'sent' | 'send_failed' | 'skipped_blocked' | 
 
 /** One log line. The log is append-only; the weekly threshold review reads it. */
 export type AttentionLogRecordV1 = { readonly at: string; readonly window: string; readonly parent: number } & (
+  | { readonly kind: 'wake'; readonly reason: 'check' }
   | { readonly kind: 'error'; readonly message: string }
   | { readonly kind: 'finding'; readonly rule: string; readonly route: string; readonly message: string }
   | { readonly kind: 'review'; readonly pr: number | null; readonly seat: string | null; readonly outcome: 'started' | 'refused'; readonly detail: string | null }
@@ -337,9 +343,72 @@ export interface AttentionWindowInput {
   readonly seat_terminals?: () => ReturnType<BoardHostPortsV1['seatTerminals']>;
   readonly now?: () => Date;
   readonly sleep?: (ms: number) => Promise<void>;
+  /** Optional gh transport for a simulated window. Real windows use gh with HTTP headers. */
+  readonly check_gh?: (args: readonly string[]) => Promise<string>;
   /** Optional `hcEvents` subscriber for tests; defaults to `hcEvents` when `sleep` is omitted and `repository_id` is known. */
   readonly subscribe_events?: AttentionEventSubscriber;
   readonly signal?: AbortSignal;
+}
+
+const REQUIRED_CI = 'Required / CI';
+interface CheckSample {
+  readonly etag: string | undefined;
+  readonly state: string;
+}
+const checkSamples = new WeakMap<BoardV1, ReadonlyMap<string, CheckSample>>();
+
+function readCheckResponse(args: readonly string[]): Promise<string> {
+  return new Promise(resolve => {
+    execFile(process.env.REPO_HARNESS_GH_BIN ?? 'gh', [...args], {
+      timeout: REVIEW_COLLECT_TICK_MS, killSignal: 'SIGKILL', maxBuffer: GH_MAX_BUFFER_BYTES,
+    }, (_error, stdout) => resolve(stdout)); // gh exits 1 for a 304 but still prints its HTTP headers.
+  });
+}
+
+function requiredCheckTick(
+  board: BoardV1,
+  previous: BoardV1 | null | undefined,
+  read: NonNullable<AttentionWindowInput['check_gh']>,
+  log: (record: Record<string, unknown>) => void,
+): AttentionWindowTick | undefined {
+  const heads = new Map(board.pull_requests.filter(pr => pr.state === 'open').map(pr => [pr.head_sha, pr.required_check]));
+  if (heads.size === 0) return undefined;
+  const samples = new Map<string, CheckSample>();
+  const priorSamples = previous == null ? undefined : checkSamples.get(previous);
+  for (const [head, sample] of priorSamples ?? []) {
+    if (heads.has(head)) samples.set(head, sample);
+  }
+  checkSamples.set(board, samples);
+  return async () => {
+    const changed = await Promise.all([...heads].map(async ([head, required]) => {
+      const prior = samples.get(head);
+      const endpoint = `repos/${board.repository}/commits/${head}/check-runs?check_name=${encodeURIComponent(REQUIRED_CI)}&filter=latest&per_page=100`;
+      const stdout = await read(['api', '--hostname', 'github.com', '--include',
+        ...(prior?.etag === undefined ? [] : ['-H', `If-None-Match: ${prior.etag}`]), endpoint]);
+      const separator = /\r?\n\r?\n/u.exec(stdout);
+      const headers = stdout.slice(0, separator?.index ?? stdout.length);
+      const status = /^HTTP\/\S+ (\d{3})\b/u.exec(headers)?.[1];
+      if (status === '304') return false;
+      try {
+        if (status !== '200' || separator === null) throw new BoardSourceError('missing HTTP 200 response');
+        const body = obj(JSON.parse(stdout.slice(separator.index + separator[0].length)), 'check runs');
+        if (!Array.isArray(body.check_runs) || body.check_runs.length !== body.total_count) throw new BoardSourceError('incomplete check runs');
+        const runs = body.check_runs.map(row => decodeRestCheckRun(row, head)).filter(run => run.name === REQUIRED_CI && run.actions);
+        const state = JSON.stringify(runs.map(run => `${run.status}/${run.conclusion ?? ''}`).sort());
+        const etag = /^etag:[ \t]*([^\r\n]+)/imu.exec(headers)?.[1];
+        samples.set(head, { etag, state });
+        if (prior !== undefined) return prior.state !== state;
+        // The first poll can already see a completion since the full board read.
+        const observed = required.status === 'unavailable' ? undefined : required.contexts.find(check => check.name === REQUIRED_CI)?.status;
+        return observed !== undefined && joinStatuses(runs.map(run => reportStatus({ ...run, workflow: null }))) !== observed;
+      } catch (error) {
+        if (!(error instanceof BoardSourceError || error instanceof SyntaxError)) throw error;
+        log({ kind: 'error', message: `Required / CI poll failed for ${head} (HTTP ${status ?? 'unavailable'})` });
+        return false;
+      }
+    }));
+    if (changed.some(Boolean)) return 'check';
+  };
 }
 
 async function handleRecoverableCollectError(
@@ -530,6 +599,12 @@ export async function runAttentionWindow(input: AttentionWindowInput): Promise<A
     return handleRecoverableCollectError(collected.collect_error, input, repositoryId, prior, now, sleep, log, reviewTick);
   }
   const { board, review_notices: newReviewNotices } = collected;
+  const readCheck = input.check_gh ?? (input.sleep === undefined ? readCheckResponse : undefined);
+  const checkTick = readCheck === undefined ? undefined : requiredCheckTick(board, input.previous, readCheck, log);
+  const tick: AttentionWindowTick | undefined = checkTick === undefined ? reviewTick : () => {
+    reviewTick?.();
+    return checkTick();
+  };
   const quota = await input.observe_quota?.(board);
   const previousObserved = input.previous != null && input.previous.seat_liveness.status === 'observed';
   const tracker = previousObserved ? a22ProbeTrackers.get(input.log_path) : undefined;
@@ -669,7 +744,7 @@ export async function runAttentionWindow(input: AttentionWindowInput): Promise<A
     : naturalEnd;
   if (!input.deliver) {
     deferredWindowCarries.delete(input.log_path);
-    await waitForAttentionWindow({
+    const wake = await waitForAttentionWindow({
       repositoryId,
       end,
       now,
@@ -677,8 +752,9 @@ export async function runAttentionWindow(input: AttentionWindowInput): Promise<A
       subscribeEvents: input.subscribe_events,
       signal: input.signal,
       reviewIntervalMs: REVIEW_COLLECT_TICK_MS,
-      tick: reviewTick,
+      tick,
     });
+    if (wake === 'check') log({ kind: 'wake', reason: wake });
     return next;
   }
   const deliveryResult = await deliverAttentionWindow({
@@ -695,10 +771,11 @@ export async function runAttentionWindow(input: AttentionWindowInput): Promise<A
     end,
     reviewNoticesByTerminal,
     reviewIntervalMs: REVIEW_COLLECT_TICK_MS,
-    reviewTick,
+    tick,
     log,
   });
-  const keepSuppressed = deliveryResult.wake_reason === 'event'
+  if (deliveryResult.wake_reason === 'check') log({ kind: 'wake', reason: deliveryResult.wake_reason });
+  const keepSuppressed = deliveryResult.wake_reason === 'event' || deliveryResult.wake_reason === 'check'
     || (deliveryResult.wake_reason === 'deadline' && end < pollingDeadlineMs);
   if (keepSuppressed) {
     const cutoffMs = deliveryResult.wake_reason === 'deadline' ? Math.max(nowMs, now().getTime()) : nowMs;
