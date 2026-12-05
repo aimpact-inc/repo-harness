@@ -1,0 +1,162 @@
+name: Desktop
+
+# The NSH desktop console in desktop/. Runs only when desktop/ or this workflow changes.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths: ['desktop/**', '.github/workflows/desktop.yml']
+  push:
+    branches: [main]
+    paths: ['desktop/**', '.github/workflows/desktop.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  NSH_VERSION: v0.8.1
+  BUN_VERSION: 1.4.3
+
+defaults:
+  run:
+    working-directory: desktop
+
+jobs:
+  macos:
+    name: Desktop / macOS
+    runs-on: macos-15-intel
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Cache Cargo and NSH Rust targets
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            desktop/target
+            desktop/ext/repo-harness-native/target
+          key: >-
+            ${{ format('{0}-{1}-nsh-{2}-cargo-{3}', runner.os, runner.arch,
+            env.NSH_VERSION, hashFiles('desktop/ext/repo-harness-native/Cargo.lock',
+            'desktop/ext/repo-harness-native/Cargo.toml')) }}
+          restore-keys: >-
+            ${{ format('{0}-{1}-nsh-{2}-cargo-', runner.os, runner.arch,
+            env.NSH_VERSION) }}
+      - name: Install NSH
+        run: |
+          curl -fsSL https://nsh.dev/install.sh | sh
+          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun run test
+      - run: bun run build
+
+  windows:
+    name: Desktop / Windows
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable-x86_64-pc-windows-msvc
+      - name: Cache Cargo and NSH Rust targets
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            desktop/target
+            desktop/ext/repo-harness-native/target
+          key: >-
+            ${{ format('{0}-{1}-nsh-{2}-cargo-{3}', runner.os, runner.arch,
+            env.NSH_VERSION, hashFiles('desktop/ext/repo-harness-native/Cargo.lock',
+            'desktop/ext/repo-harness-native/Cargo.toml')) }}
+          restore-keys: >-
+            ${{ format('{0}-{1}-nsh-{2}-cargo-', runner.os, runner.arch,
+            env.NSH_VERSION) }}
+      - name: Install NSH
+        shell: pwsh
+        run: |
+          irm https://nsh.dev/install.ps1 | iex
+          Join-Path $env:LOCALAPPDATA 'nsh/bin' >> $env:GITHUB_PATH
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun run test
+      - run: bun run build
+      - name: Package Windows app
+        run: bun run package:windows --out "$env:RUNNER_TEMP/package"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: repo-harness-desktop-windows
+          path: ${{ runner.temp }}/package/*.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  linux:
+    name: Desktop / Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang libclang-dev libgtk-4-dev libwebkitgtk-6.0-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Cache Cargo and NSH Rust targets
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            desktop/target
+            desktop/ext/repo-harness-native/target
+          key: >-
+            ${{ format('{0}-{1}-nsh-{2}-cargo-{3}', runner.os, runner.arch,
+            env.NSH_VERSION, hashFiles('desktop/ext/repo-harness-native/Cargo.lock',
+            'desktop/ext/repo-harness-native/Cargo.toml')) }}
+          restore-keys: >-
+            ${{ format('{0}-{1}-nsh-{2}-cargo-', runner.os, runner.arch,
+            env.NSH_VERSION) }}
+      - name: Install NSH
+        run: |
+          curl -fsSL https://nsh.dev/install.sh | sh
+          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun run test
+      - run: bun run build
+      - name: Package Linux app
+        run: bun run package:linux --out "$RUNNER_TEMP/package"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: repo-harness-desktop-linux
+          path: ${{ runner.temp }}/package/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7

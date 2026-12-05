@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test';
+import { expect, mock, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -1475,5 +1475,62 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
   } finally {
     rmSync(home, { recursive: true, force: true });
     rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(process.platform === 'win32')('runDispatch refuses a Herdr space bound to another repository before creating a worktree, posting claims, or opening a tab (#3973)', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'dispatch-space-guard-'));
+  const repo = tmpWorkspace('dispatch-space-repo-');
+  const other = tmpWorkspace('dispatch-space-other-');
+  try {
+    initGitRepo(repo);
+    initGitRepo(other);
+    const bin = join(home, 'bin');
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(join(home, '.repo-harness'), { recursive: true });
+    mkdirSync(join(home, '.pi', 'agent', 'extensions'), { recursive: true });
+    writeFileSync(join(home, '.pi', 'agent', 'extensions', 'magpie.ts'), '');
+    writeFileSync(join(bin, 'pi'), '#!/bin/sh\necho "0.1.0"\n', { mode: 0o755 });
+    writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({
+      agents: { enabled: ['pi'], uses: { docs: [], review: [] }, default_docs: null },
+      seats: { ...DEFAULT_SEATS_CONFIG, routing: { ...DEFAULT_SEATS_CONFIG.routing, simple_fast: ['worker'] } },
+    }));
+    const layout = {
+      spaces: [
+        { id: 'sp-same', name: 'same', folder: repo, machine: null, active: true, tabs: [] },
+        { id: 'sp-other', name: 'other', folder: other, machine: null, active: false, tabs: [] },
+      ],
+    };
+    writeFileSync(join(bin, 'herdr-app'), `#!/bin/sh\nprintf '%s' '${JSON.stringify(layout)}'\n`, { mode: 0o755 });
+    const env: NodeJS.ProcessEnv = { HOME: home, PATH: [bin, '/usr/bin', '/bin'].join(delimiter), TMPDIR: home };
+    const startWorktree = mock((issueNumber: number) => ({ path: repo, branch: `feat/issue-${issueNumber}` }));
+    const comment = mock((issueNumber: number) => `https://github.com/o/r/issues/${issueNumber}#issuecomment-1`);
+    const placePane = mock((_placement: HerdrSeatPlacement) => ({ tab: 'tb1', terminal: 't1' }));
+    const runFor = (space: string) => runDispatch({
+      repo_root: repo,
+      repository: 'o/r',
+      parent: 100,
+      space,
+      host: { seatTerminals: () => ({ status: 'observed', terminals: [] }) } as unknown as Parameters<typeof runDispatch>[0]['host'],
+      launch: async () => ({ argv: ['claude'], tab: '#1', runtime: 'claude' }),
+      dry_run: false,
+      bundle: null,
+      gh_runner: routeDispatchGh(['route:simple_fast'], planBody(4, [1])),
+      ports: { startWorktree, comment, placePane },
+      env,
+    });
+    await expect(runFor('sp-other')).rejects.toMatchObject({ name: 'seat_space_mismatch', code: 'seat_space_mismatch' });
+    expect(startWorktree).not.toHaveBeenCalled();
+    expect(comment).not.toHaveBeenCalled();
+    expect(placePane).not.toHaveBeenCalled();
+    const matched = await runFor('sp-same');
+    expect(matched.started.map(entry => entry.issue)).toEqual([1]);
+    expect(startWorktree).toHaveBeenCalledTimes(1);
+    expect(comment).toHaveBeenCalledTimes(1);
+    expect(placePane).toHaveBeenCalledTimes(1);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(other, { recursive: true, force: true });
   }
 });

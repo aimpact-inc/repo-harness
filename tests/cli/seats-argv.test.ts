@@ -103,6 +103,7 @@ function run(env: Record<string, string>, args: string[], cwd?: string) {
 }
 
 const argv = (home: string, ...args: string[]) => run({ HOME: home }, args);
+const clearQuotaCache = (home: string) => rmSync(join(home, ".repo-harness", "quota", "report.json"), { force: true });
 
 const launch = (home: string, seat: string) => JSON.parse(argv(home, seat, "--json").stdout);
 /** The values of `flag`, up to the next flag; empty when `flag` is absent. */
@@ -564,7 +565,7 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
     expect(existsSync(f.tab)).toBe(false);
   }));
 
-  test("native agy Carbon advisor preserves its configured model and makes zero -p / /usage / /credits calls during argv and launch", withAgySeat(f => {
+  test("native agy Carbon advisor preserves its configured model and shares one cached /usage read across argv and launch", withAgySeat(f => {
     f.configure({ ...AGY_ADVISOR, model: "gemini-4-carbon-xhigh", effort: "xhigh" });
     const neonOnly = [{ id: "gemini-4-neon", efforts: ["high"] }];
     const carbon = [{ id: "gemini-4-carbon", efforts: ["xhigh"] }];
@@ -580,10 +581,8 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
     const launched = f.run(agyTabArgs(f.cwd));
     expect(launched.status, launched.stderr).toBe(0);
     const calls = f.agyInvocations();
-    expect(calls.length).toBeGreaterThan(0);
+    expect(calls.filter(argv => argv[0] === "-p" && argv[1] === "/usage")).toHaveLength(1);
     for (const argv of calls) {
-      expect(argv).not.toContain("-p");
-      expect(argv).not.toContain("/usage");
       expect(argv).not.toContain("/credits");
     }
   }));
@@ -608,7 +607,7 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
     expect(argv[argv.indexOf('--model') + 1]).toBe('gemini-4-neon-xhigh');
   }));
 
-  test("native agy non-Gemini worker launches without quota polling and refuses --owner-exception", withAgySeat(f => {
+  test("native agy non-Gemini worker shares one cached /usage read and refuses --owner-exception", withAgySeat(f => {
     const model = "claude-opus-5-5-high";
     git(f.cwd, "remote", "add", "origin", "https://github.com/o/r.git");
     f.configure(AGY_ADVISOR, true, { worker: { ...AGY_WORKER, model } });
@@ -620,9 +619,9 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
     const refused = f.run(["argv", "worker", "--repository-id", "1186405141", "--issue", "3702", "--owner-exception", "https://github.com/o/r/issues/1#issuecomment-1", "--json"]);
     expect(refused.status).toBe(1);
     expect(JSON.parse(refused.stderr)).toMatchObject({ error: "owner_exception_invalid", message: expect.stringContaining("has no quota reservation to lift") });
-    for (const argv of f.agyInvocations()) {
-      expect(argv).not.toContain("-p");
-      expect(argv).not.toContain("/usage");
+    const calls = f.agyInvocations();
+    expect(calls.filter(argv => argv[0] === "-p" && argv[1] === "/usage")).toHaveLength(1);
+    for (const argv of calls) {
       expect(argv).not.toContain("/credits");
     }
   }));
@@ -655,9 +654,9 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
       const args = JSON.parse(ok.stdout).argv as string[];
       expect(args).toContain(installation);
       expect(args[args.indexOf("--model") + 1]).toBe(model);
-      for (const argv of f.agyInvocations()) {
-        expect(argv).not.toContain("-p");
-        expect(argv).not.toContain("/usage");
+      const calls = f.agyInvocations();
+      expect(calls.filter(argv => argv[0] === "-p" && argv[1] === "/usage")).toHaveLength(1);
+      for (const argv of calls) {
         expect(argv).not.toContain("/credits");
       }
     })(),
@@ -1482,7 +1481,7 @@ describe("rh seats argv", () => {
       withHome(seats, home => {
         const initial = argv(home, 'worker-light', '--json');
         expect(initial.status, initial.stderr).toBe(0);
-        mkdirSync(join(home, '.repo-harness', 'quota'));
+        mkdirSync(join(home, '.repo-harness', 'quota'), { recursive: true });
         for (const used of [81, 95]) {
           writeFileSync(join(home, '.repo-harness', 'quota', 'claude.json'), JSON.stringify({ observed_at: new Date().toISOString(), rate_limits: {
             seven_day: { used_percentage: used, resets_at: Math.floor(Date.now() / 1000) + 3600 },
@@ -1578,8 +1577,10 @@ describe("rh seats argv", () => {
     withHome({ ...DEFAULT_SEATS_CONFIG, "gatekeeper-fallback": fallback }, home => {
       const gatekeeper = () => JSON.parse(argv(home, "gatekeeper", "--pr", "2253", "--json").stdout);
       writeFileSync(join(home, "codex-used"), "60");
+      clearQuotaCache(home);
       expect(bare(gatekeeper().argv).slice(0, 5)).toEqual(["pi", "--provider", "magpie", "--model", "codex/gpt-6.2-sol"]);
       writeFileSync(join(home, "codex-used"), "97");
+      clearQuotaCache(home);
       const value = gatekeeper();
       expect([value.seat, value.runtime, bare(value.argv).slice(0, 5)]).toEqual(["gatekeeper", "pi", ["pi", "--provider", "magpie", "--model", "group/deepseek-v4.1-flash"]]);
       expect(value.brief).toContain("You are the gatekeeper seat.");
@@ -1619,10 +1620,13 @@ describe("rh seats argv", () => {
     const worker = { ...DEFAULT_SEATS_CONFIG.worker, runtime: "pi" as const, model: "magpie/codex/gpt-6.1-terra", fleet: [] };
     withHome({ ...DEFAULT_SEATS_CONFIG, worker }, home => {
       writeFileSync(join(home, 'codex-used'), '51');
+      clearQuotaCache(home);
       expect(bare(launch(home, "worker").argv).slice(0, 7)).toEqual(["pi", "--provider", "magpie", "--model", "codex/gpt-6.1-terra", "--thinking", "high"]);
       writeFileSync(join(home, 'codex-used'), '10');
+      clearQuotaCache(home);
       expect(bare(launch(home, "worker").argv).slice(0, 7)).toEqual(["pi", "--provider", "magpie", "--model", "codex/gpt-6.1-terra", "--thinking", "high"]);
       writeFileSync(join(home, 'codex-used'), '95');
+      clearQuotaCache(home);
       const exhausted = argv(home, "worker", "--json");
       expect([exhausted.status, JSON.parse(exhausted.stderr).error]).toEqual([1, "seat_quota_exhausted"]);
     });
@@ -1822,7 +1826,7 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
     withHome(seats, home => {
       const args = launch(home, 'worker-opus').argv;
       expect(args.slice(args.indexOf('--advisor'), args.indexOf('--advisor') + 2)).toEqual(['--advisor', 'fable']);
-      mkdirSync(join(home, '.repo-harness', 'quota'));
+      mkdirSync(join(home, '.repo-harness', 'quota'), { recursive: true });
       for (const used of [80, 81]) {
         writeFileSync(join(home, '.repo-harness', 'quota', 'claude.json'), JSON.stringify({ observed_at: new Date().toISOString(), rate_limits: {
           seven_day: { used_percentage: used, resets_at: Math.floor(Date.now() / 1000) + 3600 },
@@ -1846,12 +1850,14 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
     };
     withHome(seats, home => {
       writeFileSync(join(home, 'codex-used'), '10');
+      clearQuotaCache(home);
       expect(bare(launch(home, "worker").argv).slice(0, 5)).toEqual(["codex", "-m", seats.worker.model, "-c", 'model_reasoning_effort="high"']);
       writeFileSync(join(home, 'codex-used'), '51');
+      clearQuotaCache(home);
       expect(bare(launch(home, "worker").argv).slice(0, 5)).toEqual(["codex", "-m", seats.worker.model, "-c", 'model_reasoning_effort="high"']);
       expect(bare(launch(home, "worker-neon").argv).slice(0, 5)).toEqual(["claude", "--model", "sonnet", "--effort", "medium"]);
       expect(bare(launch(home, "worker-light").argv).slice(0, 5)).toEqual(["pi", "--provider", "zai", "--model", "glm-5.3-flash"]);
-      mkdirSync(join(home, ".repo-harness", "quota"));
+      mkdirSync(join(home, ".repo-harness", "quota"), { recursive: true });
       const claudeUsed = (used: number) => writeFileSync(join(home, ".repo-harness", "quota", "claude.json"), JSON.stringify({ observed_at: new Date().toISOString(), rate_limits: {
         seven_day: { used_percentage: used, resets_at: Math.floor(Date.now() / 1000) + 3600 },
       } }));
@@ -1880,6 +1886,7 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
       }
       writeFileSync(join(home, 'codex-used'), '95');
       writeFileSync(join(home, 'codex-credits'), 'false');
+      clearQuotaCache(home);
       const exhausted = argv(home, 'worker', '--json');
       expect([exhausted.status, JSON.parse(exhausted.stderr).error]).toEqual([1, 'seat_quota_exhausted']);
       expect(JSON.parse(argv(home, 'gatekeeper', '--pr', '2630', '--json').stderr).error).toBe('seat_quota_exhausted');
@@ -1893,6 +1900,7 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
         expect([mode, worker.status, worker.stderr ? JSON.parse(worker.stderr).error : null]).toEqual([mode, mode === 'all' ? 0 : 1, mode === 'all' ? null : 'seat_quota_exhausted']);
         expect(bare(JSON.parse(argv(home, 'gatekeeper', '--pr', '2630', '--json').stdout).argv).slice(0, 3)).toEqual(['codex', '-m', seats.gatekeeper.model]);
         writeFileSync(join(home, 'codex-credits'), 'false');
+        clearQuotaCache(home);
         expect(JSON.parse(argv(home, 'gatekeeper', '--pr', '2630', '--json').stderr).error).toBe('seat_quota_exhausted');
       });
     }
@@ -2594,7 +2602,7 @@ if (cmd === 'tab.new') {
         writeFileSync(join(bin, "herdr-app"), `#!/bin/sh\nprintf 'herdr-app %s\\n' "$*" >> "${log}"\n`
           + `if [ "$1" = "ls" ]; then\n`
           + `  if [ -n "$FAKE_HERDR_LS_FAIL" ]; then printf '%s' '{"error":"no window"}'; exit 1; fi\n`
-          + `  printf '%s' '{"spaces":[]}'\n  exit 0\nfi\n`
+          + `  if [ -n "$FAKE_HERDR_LS_JSON" ]; then printf '%s' "$FAKE_HERDR_LS_JSON"; else printf '%s' '{"spaces":[]}'; fi\n  exit 0\nfi\n`
           + `if [ -n "$FAKE_HERDR_FAIL" ]; then printf '%s' '{"error":"no window"}'; exit 1; fi\nprintf '%s' '{"tab":"tb1","terminal":"t9"}'\n`);
         chmodSync(join(piBin, "pi"), 0o755);
         for (const name of ["hc", "herdr-app"]) chmodSync(join(bin, name), 0o755);
@@ -2633,6 +2641,21 @@ if (cmd === 'tab.new') {
         // No herdr-app on PATH: no request was sent, so the tab surely does not exist.
         const absent = seats({ PATH: `${piBin}${delimiter}${join(home, ".quota-bin")}${delimiter}${dirname(process.execPath)}${delimiter}/bin${delimiter}/usr/bin` }, ["launch", ...launchArgs, "--space", "sp1"]);
         expect([absent.status, absent.error, absent.calls]).toEqual([1, "seat_tab_failed", []]);
+
+        // Space guard (#3973): matching main checkout allows launch from linked worktree; another repository fails closed before tab.new.
+        const otherRepo = join(home, "other-repo");
+        mkdirSync(otherRepo);
+        git(otherRepo, "init");
+        const spaceLayout = JSON.stringify({
+          spaces: [
+            { id: "sp-same", name: "rh", folder: repo, machine: null, active: true, tabs: [] },
+            { id: "sp-other", name: "other", folder: otherRepo, machine: null, active: false, tabs: [] },
+          ],
+        });
+        const matched = seats({ FAKE_HERDR_LS_JSON: spaceLayout }, ["launch", ...launchArgs, "--space", "sp-same"]);
+        expect(matched.status).toBe(0);
+        const mismatched = seats({ FAKE_HERDR_LS_JSON: spaceLayout }, ["launch", ...launchArgs, "--space", "sp-other"]);
+        expect([mismatched.status, mismatched.error, mismatched.calls]).toEqual([1, "seat_space_mismatch", ["herdr-app ls"]]);
       });
     });
   });
