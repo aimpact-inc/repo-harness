@@ -240,27 +240,15 @@ describe('publication merge refusals send no merge request', () => {
     expect(calls.some(args => args[1]?.includes('/timeline?'))).toBe(false);
   });
 
-  test.each([
-    ['reads every timeline page and validates the closing issue', [], 0],
-    ['refuses a failed timeline page before merging', 'unavailable', 4],
-  ] as const)('cloud closing references %s', (_label, lastPage, exitCode) => {
+  test('cloud merge requires the full closing issue set before any provider call', () => {
     const home = mkdtempSync(join(scratch, 'cloud-home-'));
     const env = { ...process.env, HOME: home, REPO_HARNESS_HOME: join(home, '.repo-harness') };
     recordPluginSelection(env, ['architecture', 'product'], ['architecture', 'product'], 'cloud');
-    const firstPage = Array.from({ length: 20 }, () => ({ event: 'commented' }));
-    const { result, calls, mutations } = mergeInProcess(passingScenario({ closingTimelinePages: [firstPage, lastPage] }), { env });
-    expect(result.exit_code).toBe(exitCode);
-    expect(calls.some(args => args[1] === 'graphql')).toBe(false);
-    expect(calls.filter(args => args[1]?.includes('/timeline?')).map(args => args[1])).toEqual(
-      [1, 2].map(page => `repos/${REPOSITORY}/issues/${PR}/timeline?per_page=20&page=${page}`));
-    if (exitCode === 0) {
-      expect(calls.some(args => args[1] === `repos/${REPOSITORY}/issues/7`)).toBe(true);
-      expect(mutations).toHaveLength(1);
-    } else {
-      expect(result.document).toMatchObject({ error: 'provider_unavailable' });
-      expect(failureOf(result).message).toContain('timeline unavailable');
-      expect(mutations).toHaveLength(0);
-    }
+    const { result, calls } = mergeInProcess(passingScenario(), { env });
+    expect(result.document).toMatchObject({ ok: false, exit_code: 4, error: 'closing_references_incomplete' });
+    expect(failureOf(result).message).toContain('GitHub REST cannot establish the full closing issue set');
+    expect(failureOf(result).message).toContain('local host or through Remote Control');
+    expect(calls).toEqual([]);
   });
 
   test('manual Development-sidebar closing connections are reconciled before merge', () => {

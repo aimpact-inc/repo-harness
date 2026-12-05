@@ -1,4 +1,4 @@
-import { afterEach, expect, spyOn, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -22,7 +22,7 @@ import { controlApprovalFixture } from '../helpers/control-approval-fixture';
 import { initGitRepo, tmpWorkspace } from '../helpers/repo-fixture';
 import { recordPluginSelection } from '../helpers/install-ownership';
 import { hardDependencyPluginIds, type InstallProfile, type PluginId, type PluginSelection } from '../../src/core/skill-surface/plugin-manifest';
-import { HEAD as PUBLISH_HEAD, PR as PUBLISH_PR, REPOSITORY_ID as PUBLISH_REPOSITORY, installFakeGh, passingScenario } from '../helpers/publication-merge-fake-gh';
+import { HEAD as PUBLISH_HEAD, PR as PUBLISH_PR, REPOSITORY, REPOSITORY_ID as PUBLISH_REPOSITORY, installFakeGh, passingScenario } from '../helpers/publication-merge-fake-gh';
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -348,25 +348,42 @@ test('a round above 5 accepts an owner record on an issue the PR closes and refu
   expect(stacked.gh.inputs().some((entry) => entry.input !== '')).toBe(false);
 });
 
-test.each([
-  ['accepts a closing issue from the PR body', [], 0],
-  ['refuses a connection the timeline cannot identify', [{ event: 'connected' }], 1],
-] as const)('cloud review publish %s', async (_label, timeline, status) => {
-  const fixture = publishFixture(publishScenario({
-    body: 'Closes #2000', closingIssues: [{ number: 2000 }], closingTimelinePages: [timeline],
-  }));
-  const result = await runPublish(fixture, 'gatekeeper', publishReceipt({ round: 6 }), ['--owner-record', ownerRecord('/issues/2000')], 'cloud');
-  const calls = fixture.gh.calls();
-  expect(calls.some(args => args[1] === 'graphql')).toBe(false);
-  expect(calls.some(args => args[1]?.includes('/timeline?'))).toBe(true);
-  if (status === 0) {
-    expect(calls.some(args => args[1]?.endsWith('/issues/2000'))).toBe(true);
-  } else {
+describe('cloud closing links', () => {
+  const target = { number: 2000, repository: { full_name: REPOSITORY } };
+  const other = { number: target.number, repository: { full_name: 'other/repo' } };
+  const comments = Array.from({ length: 19 }, () => ({ event: 'commented' }));
+  const targetOnFirstPage = [{ event: 'connected', subject: target }, ...comments];
+
+  test('cloud review publish accepts a sidebar connection on a later page', async () => {
+    const fixture = publishFixture(publishScenario({
+      body: 'Refs #2000',
+      closingTimelinePages: [
+        [{ event: 'connected', subject: other }, ...comments],
+        [{ event: 'connected', subject: target }, { event: 'disconnected', subject: other }],
+      ],
+    }));
+    const result = await runPublish(fixture, 'gatekeeper', publishReceipt({ round: 6 }), ['--owner-record', ownerRecord('/issues/2000')], 'cloud');
+    const calls = fixture.gh.calls();
+    expect(calls.some(args => args[1] === 'graphql')).toBe(false);
+    expect(calls.filter(args => args[1]?.includes('/timeline?')).map(args => args[1])).toEqual(
+      [1, 2].map(page => `repos/${REPOSITORY}/issues/${PUBLISH_PR}/timeline?per_page=20&page=${page}`));
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+  });
+
+  test.each([
+    ['a body keyword alone', [[]], 'did not prove an active Development sidebar connection'],
+    ['a disconnected issue', [targetOnFirstPage, [{ event: 'disconnected', subject: target }]], 'did not prove an active Development sidebar connection'],
+    ['a connection with no subject identity', [[{ event: 'connected' }]], 'event is missing its subject repository or issue number'],
+    ['a failed timeline page', [targetOnFirstPage, 'unavailable'], 'timeline unavailable'],
+  ] as const)('cloud review publish refuses %s', async (_label, closingTimelinePages, reason) => {
+    const fixture = publishFixture(publishScenario({ body: 'Closes #2000', closingTimelinePages }));
+    const result = await runPublish(fixture, 'gatekeeper', publishReceipt({ round: 6 }), ['--owner-record', ownerRecord('/issues/2000')], 'cloud');
+    expect(result.status, result.stdout + result.stderr).toBe(1);
     expect(JSON.parse(result.stdout)).toMatchObject({ error: 'review_publish_provider_unavailable', posted: [] });
-    expect(result.stdout).toContain('manual closing issue links');
-    expect(fixture.gh.inputs().some(entry => entry.input !== '')).toBe(false);
-  }
-  expect(result.status, result.stdout + result.stderr).toBe(status);
+    expect(result.stdout).toContain(reason);
+    expect(result.stdout).toContain('local host or through Remote Control');
+    expect(fixture.gh.calls().some(args => args[1] === 'graphql' || args.includes('POST'))).toBe(false);
+  });
 });
 
 test('an owner record must match the closing issue repository and the path kind', async () => {

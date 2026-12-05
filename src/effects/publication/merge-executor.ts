@@ -30,7 +30,7 @@ import {
   validatePullRequestSelection,
   type PullRequestReadinessInput,
 } from './merge-readiness';
-import { readClosingIssueReferences, validSha } from './merge-readiness-transport';
+import { CLOUD_CLOSING_REFERENCES_LIMIT, readClosingIssueReferences, validSha } from './merge-readiness-transport';
 
 export { PUBLICATION_POLICY_PATH };
 
@@ -565,6 +565,9 @@ function prepareMerge(input: PublicationMergeInput): PreparedMerge {
   } catch (error) {
     throw new Refusal('invalid_selection', error instanceof Error ? error.message : String(error));
   }
+  if (readRecordedInstallProfile(input.env) === 'cloud') {
+    throw new Refusal('closing_references_incomplete', CLOUD_CLOSING_REFERENCES_LIMIT);
+  }
   assertSameRepositoryTarget(readMergeTarget(input));
   const defaultBranch = readDefaultBranch(input);
   const gating = readGatingPolicy(input, defaultBranch);
@@ -588,7 +591,6 @@ function prepareMerge(input: PublicationMergeInput): PreparedMerge {
   const linked = readClosingIssueReferences(
     args => read(input, args),
     { repository: input.repository, number: input.pr_number, head: target.head_sha, base: target.base_sha },
-    readRecordedInstallProfile(input.env),
     message => { throw new Refusal('provider_data_incomplete', message); },
   );
   const closing = checkClosingReferences({ repository: input.repository, commit_headline: headline, commit_body: target.body, linked });
