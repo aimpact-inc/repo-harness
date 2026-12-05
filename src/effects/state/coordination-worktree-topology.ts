@@ -733,9 +733,11 @@ function removeWindowsSweepRegistration(context: SweepContext, receipt: Worktree
     return pathExists(path) ? readWindowsCleanupFile(path, false).trim() : null;
   };
   const backpointer = field('gitdir'), head = field('HEAD'), common = field('commondir');
-  if ((backpointer !== null && resolve(directory, backpointer) !== join(receipt.expected.worktree, '.git'))
-    || (head !== null && head !== `ref: refs/heads/${receipt.expected.branch}`)
-    || (common !== null && realpathSync(resolve(directory, common)) !== context.common)) throw new Error('cleanup registration metadata changed');
+  const gitfile = backpointer === null ? null : resolve(directory, backpointer);
+  if ((gitfile !== null && (basename(gitfile) !== '.git' || checkoutPath(dirname(gitfile)) !== receipt.expected.worktree))
+    || (common !== null && realpathSync(resolve(directory, common)) !== context.common)
+    || (head !== null && git(context.main, ['symbolic-ref', '--quiet', `worktrees/${basename(directory)}/HEAD`], context.limits)
+      !== `refs/heads/${receipt.expected.branch}`)) throw new Error('cleanup registration metadata changed');
   if (pathExists(join(receipt.expected.worktree, '.git'))) throw new Error('cleanup registration points to a live checkout');
   if (!taskWorktreeRuntimeClosed({ repository_id: context.common, primary_root: context.main, execution_root: receipt.expected.worktree })) throw new Error('missing runtime is open');
   removeWindowsCleanupPath(directory, stat, context.limits.deadline);

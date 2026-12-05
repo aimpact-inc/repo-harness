@@ -1,8 +1,8 @@
 import { expect, spyOn, test } from 'bun:test';
 import { execFileSync, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { basename, join, resolve } from 'node:path';
 import {
   CLEANUP_INVESTIGATION_MANIFEST, cleanupSelection, decodeAuthorizedCleanupRequest, WORKTREE_CLEANUP_INVESTIGATION_MAX_ITEMS,
   type CleanupAdvice, type CleanupArchivePlan, type CleanupPlan,
@@ -11,7 +11,8 @@ import { worktreeDigestRow } from '../../src/core/operator/worktree-cleanup';
 import { DEFAULT_SEATS_CONFIG } from '../../src/core/board/seats-settings';
 import type { TaskRequest } from '../../src/core/review/runner-port';
 import { resolveGitCommonDirectory } from '../../src/effects/git/common-directory';
-import { entries } from '../../src/effects/state/coordination-worktree-topology';
+import { entries, sweepManagedWorktrees } from '../../src/effects/state/coordination-worktree-topology';
+import { prepareWorktreeTrash, renameWorktreeToTrash } from '../../src/effects/state/worktree-trash';
 import { worktreeId } from '../../src/effects/git/worktree-record';
 import type { WorktreeProcess } from '../../src/effects/git/worktree-processes';
 import type { GithubCommandRunner } from '../../src/effects/github/command';
@@ -153,6 +154,56 @@ test.skipIf(process.platform !== 'win32')('Windows removes a selected green work
     expect(existsSync(f.tree)).toBe(false);
     expect(f.git(f.repo, 'branch', '--list', 'feature')).toBe('');
     expect(entries(f.repo).find(entry => entry.branch === 'refs/heads/missing')?.prunable).toBe(true);
+  } finally { f.cleanup(); }
+}, 60_000);
+
+function resumeWindowsSweep(f: Fixture, tree: string, managedRoot: string, registration: string) {
+  const common = resolveGitCommonDirectory(f.repo);
+  const targetRef = 'refs/remotes/origin/main';
+  const head = f.git(f.repo, 'rev-parse', targetRef);
+  const receipt = prepareWorktreeTrash(common, managedRoot, {
+    worktree: realpathSync(tree), branch: 'feature', head_sha: head, target_ref: targetRef, target_oid: head, merge_commit_sha: head,
+  }, registration);
+  renameWorktreeToTrash(receipt);
+
+  const result = sweepManagedWorktrees(f.repo, f.repo, { ...f.env, REPO_HARNESS_WORKTREE_ROOT: managedRoot }, { deadlineMs: 30_000 });
+  expect(result).toContain('resumed=1');
+  expect(existsSync(registration)).toBe(false);
+  expect(f.git(f.repo, 'branch', '--list', 'feature')).toBe('');
+  expect(existsSync(receipt.directory)).toBe(false);
+}
+
+function mergeSweepFixture(f: Fixture) {
+  rmSync(join(f.tree, '.env'));
+  commitAll(f.tree, 'feature');
+  f.git(f.tree, 'push', 'origin', 'HEAD:main');
+  return realpathSync(f.git(f.tree, 'rev-parse', '--absolute-git-dir'));
+}
+
+test.skipIf(process.platform !== 'win32')('Windows resumes a moved checkout after a case-only managed root rename', () => {
+  const f = fixture();
+  try {
+    const registration = mergeSweepFixture(f);
+    const original = join(f.parent, 'RhTrees'), renamed = join(f.parent, 'rhtrees');
+    const name = basename(f.tree), intermediate = join(f.parent, 'rename-in-progress');
+    mkdirSync(original);
+    f.git(f.repo, 'worktree', 'move', f.tree, join(original, name));
+    renameSync(original, intermediate);
+    renameSync(intermediate, renamed);
+    const backpointer = readFileSync(join(registration, 'gitdir'), 'utf8').trim();
+    expect(resolve(registration, backpointer)).toBe(join(original, name, '.git'));
+    resumeWindowsSweep(f, join(renamed, name), realpathSync(renamed), registration);
+  } finally { f.cleanup(); }
+}, 60_000);
+
+test.skipIf(process.platform !== 'win32')('Windows resumes a moved checkout with a symbolic HEAD chain', () => {
+  const f = fixture();
+  try {
+    const registration = mergeSweepFixture(f);
+    f.git(f.repo, 'symbolic-ref', 'refs/heads/feature-link', 'refs/heads/feature');
+    f.git(f.tree, 'symbolic-ref', 'HEAD', 'refs/heads/feature-link');
+    expect(entries(f.repo).some(entry => entry.branch === 'refs/heads/feature')).toBe(true);
+    resumeWindowsSweep(f, f.tree, f.parent, registration);
   } finally { f.cleanup(); }
 }, 60_000);
 
