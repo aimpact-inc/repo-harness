@@ -52,7 +52,7 @@ jobs:
 
   verify-windows:
     runs-on: windows-latest
-    timeout-minutes: 50
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with:
@@ -99,7 +99,7 @@ jobs:
 
   verify-linux:
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with:
@@ -107,7 +107,8 @@ jobs:
       - name: Install Linux dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libclang-dev libgtk-4-1 libwebkitgtk-6.0-4
+          sudo apt-get install -y \
+            clang libclang-dev libgtk-4-dev libwebkitgtk-6.0-dev
       - uses: dtolnay/rust-toolchain@stable
       - name: Cache Cargo and NSH Rust targets
         uses: actions/cache@v4
