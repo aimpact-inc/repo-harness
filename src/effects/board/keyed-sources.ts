@@ -1,5 +1,5 @@
 import { sha256Hex } from '../../core/evidence/sha256';
-import type { BoardPullRequestReadV1 } from '../../core/board/source';
+import { BOARD_PULL_REQUEST_FILE_LIMIT, type BoardPullRequestReadV1 } from '../../core/board/source';
 import type { BoardReadinessV1 } from '../../core/board/board';
 import type { PullRequestReadinessV2 } from '../../core/publication/merge-readiness';
 
@@ -38,14 +38,19 @@ export interface KeyedSources {
   readiness(key: string | null, now: Date, read: () => PullRequestReadinessV2): BoardReadinessV1;
   /** `next` with the content-addressed reads of one pull request at `head_sha` on `base_sha` answered from the store. */
   transport(selection: { readonly head_sha: string; readonly base_sha: string }, now: Date, next: GhRunner): GhRunner;
+  /** The stored closed/merged pull request read for `key` when younger than the maximum age; undefined on a miss or null key. */
+  getPullRequest(key: string | null, now: Date): BoardPullRequestReadV1 | undefined;
+  /** Store a complete closed or merged pull request read under its `closedPullRequestKey`. Open or incomplete reads are ignored. */
+  setPullRequest(repository: string, read: BoardPullRequestReadV1, now: Date): void;
 }
 
 export function createKeyedSources(): KeyedSources {
   const answers = new Map<string, Entry<BoardReadinessV1>>();
   const contents = new Map<string, Entry<GhAnswer>>();
-  // A key that no read asks for again stays in the map, so each readiness call removes every aged entry: the watcher store stays bounded.
+  const pullRequests = new Map<string, Entry<BoardPullRequestReadV1>>();
+  // A key that no read asks for again stays in the map, so each lookup removes every aged entry: the watcher store stays bounded.
   const sweep = (nowMs: number): void => {
-    for (const map of [answers, contents] as Map<string, Entry<unknown>>[]) {
+    for (const map of [answers, contents, pullRequests] as Map<string, Entry<unknown>>[]) {
       for (const [key, entry] of map) if (nowMs - entry.at_ms >= KEYED_SOURCE_MAX_AGE_MS) map.delete(key);
     }
   };
@@ -69,7 +74,37 @@ export function createKeyedSources(): KeyedSources {
         return answer;
       };
     },
+    getPullRequest(key, now) {
+      sweep(now.getTime());
+      return key === null ? undefined : pullRequests.get(key)?.value;
+    },
+    setPullRequest(repository, read, now) {
+      sweep(now.getTime());
+      if (read.state === 'open' || read.comments.truncated) return;
+      if (read.files === null && read.readiness_inputs.changed_files <= BOARD_PULL_REQUEST_FILE_LIMIT) return;
+      const key = closedPullRequestKey({
+        repository,
+        number: read.number,
+        updated_at: read.readiness_inputs.updated_at,
+        state: read.state,
+      });
+      if (key !== null) pullRequests.set(key, { value: read, at_ms: now.getTime() });
+    },
   };
+}
+
+/**
+ * Key for a cached closed or merged pull request read. Null when `updated_at` is
+ * absent or the timeline already reports the pull request open, so the read runs again.
+ */
+export function closedPullRequestKey(input: {
+  readonly repository: string;
+  readonly number: number;
+  readonly updated_at: string | null;
+  readonly state?: 'open' | 'closed' | 'merged' | null;
+}): string | null {
+  if (input.updated_at === null || input.state === 'open') return null;
+  return JSON.stringify([input.repository.toLowerCase(), input.number, input.updated_at]);
 }
 
 const SHA = '[0-9a-f]{40}';
