@@ -883,7 +883,7 @@ print(json.dumps({
     expect(content).toContain("mkdir -p .ai/context");
     expect(content).not.toContain(".ai/harness/policy.json");
     expect(content).not.toContain(".ai/context/context-map.json");
-    expect(contract.helpers.scripts).toContain("maintenance-triage.sh");
+    expect(contract.helpers.scripts).not.toContain("maintenance-triage.sh");
     expect(contract.helpers.scripts).toContain("heartbeat-triage.sh");
     expect(contract.helpers.scripts).toContain("verification-plan.ts");
     expect(contract.helpers.scripts).toContain("acceptance-receipt.ts");
@@ -1033,7 +1033,7 @@ print(json.dumps({
     expect(content).toContain(".ai/context");
     expect(content).not.toContain(".ai/harness/policy.json");
     expect(content).not.toContain(".ai/context/context-map.json");
-    expect(contract.helpers.scripts).toContain("maintenance-triage.sh");
+    expect(contract.helpers.scripts).not.toContain("maintenance-triage.sh");
     expect(contract.helpers.scripts).toContain("heartbeat-triage.sh");
     expect(contract.helpers.scripts).toContain("verification-plan.ts");
     expect(contract.helpers.scripts).toContain("acceptance-receipt.ts");

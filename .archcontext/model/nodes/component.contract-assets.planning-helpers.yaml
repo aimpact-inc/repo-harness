@@ -14,7 +14,6 @@ source:
   include:
     - scripts/new-*.sh
     - scripts/summarize-failures.sh
-    - scripts/maintenance-triage.sh
     - scripts/heartbeat-triage.sh
     - scripts/check-deploy-sql-order.sh
     - scripts/factor-*.sh
