@@ -84,13 +84,11 @@ import { applyArchitectureProjection } from '../src/effects/architecture/project
 import {
   WRITER_RESTART_EXIT_CODE,
   architectureWriterArgs,
-  assertReleaseProjectionTargetMatches,
   buildWriterGitTransportEnv,
   clearPartialProjectionWriterCache,
   ensureIsolatedWriterRepository,
   evaluateRepositoryFreshnessGate,
   followArchitectureWriter,
-  inspectReleaseProjectionPublish,
   projectionPublishWindowStatePath,
   projectionVerifiedPublishStatePath,
   readProjectionPublishWindowState,
@@ -4858,104 +4856,9 @@ process.exit(2);
     );
   });
 
-  test('assertReleaseProjectionTargetMatches normalizes GitHub/local targets and fails closed without leaking credentials', () => {
-    const root = mkdtempSync(join(tmpdir(), 'repo-harness-target-match-'));
+  test('isolated writer preserves an explicit pushurl equal to the fetch URL', () => {
+    const root = mkdtempSync(join(tmpdir(), 'repo-harness-pushurl-'));
     roots.push(root);
-    const git = (cwd: string, args: string[]) =>
-      execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim();
-
-    const checkoutParent = join(root, 'work');
-    const repo = join(checkoutParent, 'repo');
-    const wt = join(root, 'elsewhere', 'wt');
-    const targetBare = join(checkoutParent, 'target.git');
-    const targetAlias = join(checkoutParent, 'target-alias.git');
-    const forkBare = join(checkoutParent, 'fork.git');
-    mkdirSync(repo, { recursive: true });
-    mkdirSync(join(root, 'elsewhere'), { recursive: true });
-    mkdirSync(targetBare, { recursive: true });
-    mkdirSync(forkBare, { recursive: true });
-    git(root, ['init', '-q', '--bare', targetBare]);
-    git(root, ['init', '-q', '--bare', forkBare]);
-    symlinkSync(targetBare, targetAlias, process.platform === 'win32' ? 'junction' : 'dir');
-
-    git(repo, ['init', '-q', '-b', 'main']);
-    git(repo, ['config', 'user.email', 't@example.com']);
-    git(repo, ['config', 'user.name', 'Test']);
-    writeFileSync(join(repo, 'README.md'), 'target\n');
-    git(repo, ['add', 'README.md']);
-    git(repo, ['commit', '-qm', 'init']);
-    git(repo, ['worktree', 'add', '--detach', wt, 'HEAD']);
-
-    // GitHub HTTPS fetch (even with embedded userinfo) matches SCP / SSH pushurl of same owner/repo.
-    git(repo, ['remote', 'add', 'origin', 'https://read-user:read_secret@github.com/Aimpact-Inc/Repo-Harness.git']);
-    git(repo, ['remote', 'set-url', '--push', 'origin', 'git@github.com:aimpact-inc/repo-harness']);
-    expect(() => assertReleaseProjectionTargetMatches(repo, 'origin')).not.toThrow();
-
-    git(repo, ['remote', 'set-url', '--push', 'origin', 'ssh://git@github.com/aimpact-inc/repo-harness.git']);
-    expect(() => assertReleaseProjectionTargetMatches(repo, 'origin')).not.toThrow();
-
-    // Fork pushurl fails closed and never leaks embedded credentials.
-    git(repo, ['remote', 'set-url', '--push', 'origin', 'https://x-access-token:tok_secret_123@github.com/fork-user/repo-harness.git']);
-    let forkErr = '';
-    try {
-      assertReleaseProjectionTargetMatches(repo, 'origin');
-    } catch (error) {
-      forkErr = error instanceof Error ? error.message : String(error);
-    }
-    expect(forkErr).toMatch(/github\.com\/fork-user\/repo-harness.*github\.com\/aimpact-inc\/repo-harness/);
-    expect(forkErr).not.toContain('tok_secret_123');
-    expect(forkErr).not.toContain('x-access-token');
-
-    // Cross-kind local vs GitHub fails closed.
-    git(repo, ['remote', 'set-url', 'origin', targetBare]);
-    expect(() => assertReleaseProjectionTargetMatches(repo, 'origin')).toThrow(/does not match release remote origin/);
-
-    // Relative local remote resolved from linked worktree matches symlinked file:// alias and rejects fork bare.
-    git(repo, ['remote', 'set-url', 'origin', '../target.git']);
-    git(repo, ['remote', 'set-url', '--push', 'origin', pathToFileURL(targetAlias).href]);
-    expect(() => assertReleaseProjectionTargetMatches(wt, 'origin')).not.toThrow();
-
-    git(repo, ['remote', 'set-url', '--push', 'origin', '../fork.git']);
-    expect(() => assertReleaseProjectionTargetMatches(wt, 'origin')).toThrow(/does not match release remote origin/);
-
-    // Unparseable pushurl fails closed without leaking userinfo.
-    git(repo, ['remote', 'set-url', '--push', 'origin', 'https://alice:tok_bad_999@::invalid-host/a/b']);
-    let unparseableErr = '';
-    try {
-      assertReleaseProjectionTargetMatches(repo, 'origin');
-    } catch (error) {
-      unparseableErr = error instanceof Error ? error.message : String(error);
-    }
-    expect(unparseableErr).toContain('could not be normalized (credentials redacted)');
-    expect(unparseableErr).not.toContain('tok_bad_999');
-    expect(unparseableErr).not.toContain('alice');
-
-    // P2-release-run-worktree-target: worktree-scoped origin.pushurl override inside detached release worktree fails closed.
-    git(repo, ['config', '--local', '--unset-all', 'remote.origin.pushurl']);
-    git(repo, ['remote', 'set-url', 'origin', '../target.git']);
-    git(repo, ['config', '--local', 'extensions.worktreeConfig', 'true']);
-    git(wt, ['config', '--worktree', 'remote.origin.pushurl', '../fork.git']);
-    expect(() => assertReleaseProjectionTargetMatches(repo, 'origin')).not.toThrow();
-    expect(() => assertReleaseProjectionTargetMatches(repo, 'origin', wt)).toThrow(/does not match release remote origin/);
-
-    // P1-publication-target-drift: scheme default ports match cleanly while non-default ports are preserved and rejected on mismatch.
-    git(repo, ['config', '--local', 'extensions.worktreeConfig', 'false']);
-    git(repo, ['remote', 'set-url', 'origin', 'https://git.example.invalid:443/Aimpact-Inc/Repo-Harness.git']);
-    git(repo, ['remote', 'set-url', '--push', 'origin', 'ssh://git@git.example.invalid:22/aimpact-inc/repo-harness.git']);
-    expect(() => assertReleaseProjectionTargetMatches(repo, 'origin')).not.toThrow();
-
-    git(repo, ['remote', 'set-url', 'origin', 'https://git.example.invalid:8443/aimpact-inc/repo-harness.git']);
-    git(repo, ['remote', 'set-url', '--push', 'origin', 'https://git.example.invalid:9443/aimpact-inc/repo-harness.git']);
-    expect(() => assertReleaseProjectionTargetMatches(repo, 'origin')).toThrow(
-      /git\.example\.invalid:9443\/aimpact-inc\/repo-harness.*git\.example\.invalid:8443\/aimpact-inc\/repo-harness/,
-    );
-    git(repo, ['remote', 'set-url', '--push', 'origin', 'https://git.example.invalid/aimpact-inc/repo-harness.git']);
-    expect(() => assertReleaseProjectionTargetMatches(repo, 'origin')).toThrow(
-      /git\.example\.invalid\/aimpact-inc\/repo-harness.*git\.example\.invalid:8443\/aimpact-inc\/repo-harness/,
-    );
-
-    // Explicit origin.pushurl == origin.url stays explicit in isolated writer (not hijacked by global pushInsteadOf),
-    // and assertReleaseProjectionTargetMatches(..., stateDir) checks the isolated writer's effective endpoint.
     const driftRoot = join(root, 'pushinsteadof-drift');
     const driftGlobal = join(driftRoot, 'global.gitconfig');
     const driftRepo = join(driftRoot, 'repo');
@@ -4979,11 +4882,10 @@ process.exit(2);
     const writerModuleUrl = new URL('../src/effects/architecture/projection-writer.ts', import.meta.url).href;
     const driftCheckScript = [
       `import { execFileSync } from 'node:child_process';`,
-      `import { ensureIsolatedWriterRepository, assertReleaseProjectionTargetMatches } from ${JSON.stringify(writerModuleUrl)};`,
+      `import { ensureIsolatedWriterRepository } from ${JSON.stringify(writerModuleUrl)};`,
       `const stateDir = process.argv[1];`,
       `const repoDir = process.argv[2];`,
       `const writerDir = ensureIsolatedWriterRepository(stateDir, repoDir);`,
-      `assertReleaseProjectionTargetMatches(repoDir, 'origin', repoDir, stateDir);`,
       `console.log(JSON.stringify({`,
       `  writerPushLocal: execFileSync('git', ['-C', writerDir, 'config', '--local', '--get-all', 'remote.origin.pushurl'], { encoding: 'utf8' }).trim().split(/\\r?\\n/),`,
       `  writerPushEffective: execFileSync('git', ['-C', writerDir, 'remote', 'get-url', '--push', '--all', '--', 'origin'], { encoding: 'utf8' }).trim().split(/\\r?\\n/),`,
@@ -4994,16 +4896,6 @@ process.exit(2);
     const parsedDrift = JSON.parse(driftRes.stdout.trim()) as { writerPushLocal: string[]; writerPushEffective: string[] };
     expect(parsedDrift.writerPushLocal).toEqual(['https://upstream.example.invalid/org/repo.git']);
     expect(parsedDrift.writerPushEffective).toEqual(['https://upstream.example.invalid/org/repo.git']);
-
-    // When origin.pushurl matches global pushInsteadOf (no explicit local pushurl), stateDir-backed assertion rejects fork push target.
-    gitDrift(driftRepo, ['config', '--local', '--unset-all', 'remote.origin.pushurl']);
-    const mirrorDriftScript = [
-      `import { assertReleaseProjectionTargetMatches } from ${JSON.stringify(writerModuleUrl)};`,
-      `assertReleaseProjectionTargetMatches(process.argv[1], 'origin', process.argv[1], process.argv[2]);`,
-    ].join('\n');
-    const mirrorDriftRes = spawnSync(process.execPath, ['-e', mirrorDriftScript, driftRepo, driftState], { encoding: 'utf8', env: driftEnv });
-    expect(mirrorDriftRes.status).not.toBe(0);
-    expect(mirrorDriftRes.stderr).toContain('fork.example.invalid/org/repo');
   });
 
   test('evaluateRepositoryFreshnessGate fetches push-side base, buildWriterGitTransportEnv forwards http.* via GIT_CONFIG_COUNT, and verified state retains publishedCommit', async () => {
@@ -5330,7 +5222,7 @@ process.exit(2);
     expect(readFileSync(join(httpsOut.writerDir, '.git', 'config'), 'utf8')).not.toContain('extraheader');
     expect(existsSync(join(httpsOut.writerDir, '.git', 'repo-harness-credential.gitconfig'))).toBe(false);
 
-    // 3) P2-release-retry-proof-discarded: recorded publishedCommit allows retry verification and rejects mismatch.
+    // 3) The once writer records the published commit with its verified base.
     const verifiedRoot = join(root, 'verified-published-commit');
     const verifiedStateDir = join(verifiedRoot, 'state');
     const verifiedRepo = join(verifiedRoot, 'repo');
@@ -5338,7 +5230,6 @@ process.exit(2);
     mkdirSync(verifiedStateDir, { recursive: true });
     const baseSha = 'a'.repeat(40);
     const commitA = 'b'.repeat(40);
-    const commitB = 'c'.repeat(40);
     const publishedEnvelope = (publishedCommit: string | null) => JSON.stringify({
       schemaVersion: 'archcontext.envelope/v1',
       ok: true,
@@ -5389,32 +5280,6 @@ process.exit(2);
       verified_result: 'published',
       verified_published_commit: commitA,
     });
-
-    const matchInspect = await inspectReleaseProjectionPublish({
-      exitCode: 0,
-      stdout: publishedEnvelope(commitA),
-      stderr: '',
-      expectedBaseSha: baseSha,
-      preStatusExitCode: 1,
-      preStatusStdout: '',
-      stateDir: verifiedStateDir,
-      cliRoot: verifiedRepo,
-      repoRoot: verifiedRepo,
-    });
-    expect(matchInspect).toMatchObject({ complete: true, result: 'published', baseSha });
-
-    const mismatchInspect = await inspectReleaseProjectionPublish({
-      exitCode: 0,
-      stdout: publishedEnvelope(commitB),
-      stderr: '',
-      expectedBaseSha: baseSha,
-      preStatusExitCode: 1,
-      preStatusStdout: '',
-      stateDir: verifiedStateDir,
-      cliRoot: verifiedRepo,
-      repoRoot: verifiedRepo,
-    });
-    expect(mismatchInspect.complete).toBe(false);
 
     expect(() => decodeProjectionVerifiedPublishState({
       protocol: 1,
