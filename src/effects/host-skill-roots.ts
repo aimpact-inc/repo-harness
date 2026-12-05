@@ -1,4 +1,4 @@
-import { isAbsolute, join } from 'path';
+import { isAbsolute, join, resolve } from 'path';
 import { piAgentDir } from './pi-agent-dir';
 
 /**
@@ -13,6 +13,15 @@ export type SkillHost = (typeof SKILL_HOSTS)[number];
 export function hostSkillRoot(home: string, host: SkillHost, env: Readonly<Record<string, string | undefined>> = process.env): string {
   if (host === 'pi') return join(piAgentDir(home, env), 'skills');
   return join(home, `.${host}`, 'skills');
+}
+
+/** The repo-harness global package directory managed by Bun (`~/.bun/install/global/node_modules/repo-harness`). */
+export function bunGlobalPackageRoot(env?: NodeJS.ProcessEnv): string | null {
+  const selected = env === undefined ? process.env : env;
+  const bunInstall = selected.BUN_INSTALL;
+  const home = selected.HOME ?? selected.USERPROFILE;
+  const bunRoot = bunInstall ? resolve(bunInstall) : home ? join(resolve(home), '.bun') : null;
+  return bunRoot ? join(bunRoot, 'install', 'global', 'node_modules', 'repo-harness') : null;
 }
 
 /** Antigravity is opt-in; default skill sync and SKILL_HOSTS never touch ~/.gemini. */

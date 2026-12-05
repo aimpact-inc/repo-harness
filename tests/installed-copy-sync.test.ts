@@ -9,6 +9,7 @@ import { pathRecordHost, pathRecordKey, writePathRecords } from "../src/effects/
 import { hostConfigPaths, readLedger } from "../src/effects/host-config/store";
 import { observeEntryIdentity, observePathEntry } from "../src/effects/host-config/whole-path";
 import { PLUGIN_IDS } from "../src/core/skill-surface/plugin-manifest";
+import { recordPluginSelection, seedGlobalPackageFixture } from "./helpers/install-ownership";
 import { writeBunWrapper } from "./helpers/repo-fixture";
 
 const ROOT = join(import.meta.dir, "..");
@@ -309,6 +310,71 @@ describe("Codex installed copy sync", () => {
       expect(result.stderr).toContain("path was not declared by the host-config gate");
       expect(readlinkSync(join(roots[0], "repo-harness-check"))).toBe(facade);
       expect(readLedger(hostConfigPaths(env)).paths[pathRecordKey(env, join(roots[0], "repo-harness-check"))]).toBeUndefined();
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test("accepts unrecorded and stale-identity package symlinks at ~/.codex/skills/repo-harness", () => {
+    const tmp = realpathSync(mkdtempSync(join(tmpdir(), "rh-pkg-symlink-accept-")));
+    const home = join(tmp, "home");
+    try {
+      mkdirSync(join(home, ".codex/skills"), { recursive: true });
+      const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, BUN_INSTALL: join(home, ".bun"), REPO_HARNESS_INSTALL_PLUGINS: "" };
+      delete env.CODEX_SKILLS_ROOT; delete env.CLAUDE_SKILLS_ROOT; delete env.PI_CODING_AGENT_DIR;
+      const pkgRoot = seedGlobalPackageFixture(env);
+      recordPluginSelection(env, []);
+      const link = join(home, ".codex/skills/repo-harness");
+      const key = pathRecordKey(env, link);
+      const sync = () => spawnSync("bash", [join(ROOT, "scripts/sync-codex-installed-copies.sh")], {
+        cwd: ROOT, encoding: "utf-8", env: { ...env, REPO_HARNESS_SOURCE_ROOT: pkgRoot },
+      });
+
+      // Unrecorded package symlink with relative target resolves into the global package dir.
+      symlinkSync(relative(dirname(link), pkgRoot), link);
+      const first = sync();
+      expect(first.status, first.stderr).toBe(0);
+      expect(readlinkSync(link)).toBe(pkgRoot);
+      expect(readLedger(hostConfigPaths(env)).paths[key]).toMatchObject({
+        owner: "core", kind: "created", committed: { type: "symlink", target: pkgRoot }, identity: observeEntryIdentity(link)!,
+      });
+
+      // Recreated symlink at the same path (stale identity in ledger) is also accepted and updated.
+      const parked = `${link}.old`;
+      symlinkSync(pkgRoot, parked);
+      rmSync(link);
+      symlinkSync(pkgRoot, link);
+      rmSync(parked);
+      const second = sync();
+      expect(second.status, second.stderr).toBe(0);
+      expect(readLedger(hostConfigPaths(env)).paths[key]?.identity).toBe(observeEntryIdentity(link)!);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test("refuses a foreign symlink at ~/.codex/skills/repo-harness without modifying it", () => {
+    const tmp = realpathSync(mkdtempSync(join(tmpdir(), "rh-foreign-symlink-refuse-")));
+    const home = join(tmp, "home");
+    try {
+      mkdirSync(join(home, ".codex/skills"), { recursive: true });
+      const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, BUN_INSTALL: join(home, ".bun"), REPO_HARNESS_INSTALL_PLUGINS: "" };
+      delete env.CODEX_SKILLS_ROOT; delete env.CLAUDE_SKILLS_ROOT; delete env.PI_CODING_AGENT_DIR;
+      const pkgRoot = seedGlobalPackageFixture(env);
+      recordPluginSelection(env, []);
+      const foreign = join(home, "foreign-skill");
+      mkdirSync(foreign, { recursive: true });
+      writeFileSync(join(foreign, "SKILL.md"), "# user skill\n");
+      const link = join(home, ".codex/skills/repo-harness");
+      symlinkSync(foreign, link);
+
+      const result = spawnSync("bash", [join(ROOT, "scripts/sync-codex-installed-copies.sh")], {
+        cwd: ROOT, encoding: "utf-8", env: { ...env, REPO_HARNESS_SOURCE_ROOT: pkgRoot },
+      });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("path was not declared by the host-config gate");
+      expect(readlinkSync(link)).toBe(foreign);
+      expect(readLedger(hostConfigPaths(env)).paths[pathRecordKey(env, link)]).toBeUndefined();
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

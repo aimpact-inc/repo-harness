@@ -66,7 +66,7 @@ import { antigravityAgentRoot, antigravitySkillRoot } from '../host-skill-roots'
 import { requireHome } from '../repo-harness-home';
 import { jsonFragment } from '../../core/host-config/json-fragment';
 import { CODEGRAPH_MCP_SELECTOR } from '../../core/host-config/claude-config';
-import { antigravityDirMatches, canonicalAntigravityDir, pathRecordHostRoot, pathRecordIsCurrent, pathRecordProof } from './path-records';
+import { antigravityDirMatches, canonicalAntigravityDir, isPackageSkillSymlink, pathRecordHostRoot, pathRecordIsCurrent, pathRecordProof } from './path-records';
 import {
   discardStagedEntry,
   hasPreimage,
@@ -993,6 +993,18 @@ export function ownsPathEntry(record: PathRecord | undefined, owner: string, key
 }
 
 /**
+ * True when an existing entry at `key` is rh's own entry for `owner` to replace or record:
+ * either a current ledger record of `owner` (`ownsPathEntry`), or a symlink at a managed skill
+ * path resolving into the repo-harness global package directory when no other owner or non-created
+ * record claims `key`.
+ */
+export function canReplacePathEntry(env: NodeJS.ProcessEnv, record: PathRecord | undefined, owner: string, key: string): boolean {
+  if (ownsPathEntry(record, owner, key)) return true;
+  if (record !== undefined && (record.owner !== owner || record.kind !== 'created' || record.committed.type !== 'symlink')) return false;
+  return isPackageSkillSymlink(env, key);
+}
+
+/**
  * The refusal of a write over an entry that is not rh's for `owner`. A same-bytes copy and a record with no identity name their
  * recovery: `--force` for a file that the user's word can replace (`forceable`), else moving the entry aside.
  */
@@ -1069,7 +1081,7 @@ interface WholePathPlan {
 }
 
 /** Every refusal of one write, with no change on disk. */
-function planWholePath(paths: HostConfigPaths, write: HostConfigPathWrite, key: string, host: PathRecord['host'], previous: PathRecord | undefined): WholePathPlan {
+function planWholePath(paths: HostConfigPaths, write: HostConfigPathWrite, key: string, host: PathRecord['host'], previous: PathRecord | undefined, env?: NodeJS.ProcessEnv): WholePathPlan {
   const linkTarget = linkTargetOf(paths, key, previous, write.entry);
   const entry = linkTarget ?? key;
   // A record binds to its entry. When the key now reaches another file (a re-pointed link), the record does not
@@ -1087,7 +1099,9 @@ function planWholePath(paths: HostConfigPaths, write: HostConfigPathWrite, key: 
     throw new HostConfigError('host_config_target_changed', `the file changed since rh planned its write, so rh writes nothing to it: ${write.path}`);
   }
   let replaces: WholePathPlan['replaces'];
-  if (observed !== null && !ownsPathEntry(prior, write.owner, key)) {
+  const owned = ownsPathEntry(prior, write.owner, key)
+    || (env !== undefined && linkTarget === undefined && write.entry.type === 'symlink' && canReplacePathEntry(env, prior, write.owner, key));
+  if (observed !== null && !owned) {
     if (!write.replace) throw refusal(write.path, prior, write.owner, key, observed.type === 'file' && linkTarget === undefined);
     if (observed.type !== 'file') throw new HostConfigError('host_config_invalid_state', `only a file can be replaced on the user's word: ${write.path}`);
     if (linkTarget !== undefined) throw new HostConfigError('host_config_replacement_refused', `this path is a link to ${linkTarget}, and the user's word to replace a file does not reach through a link: ${write.path}`);
@@ -1117,6 +1131,7 @@ function planWholePaths(
   writes: readonly HostConfigPathWrite[],
   read: LedgerReader,
   antigravity?: AntigravityGuardedPaths,
+  env?: NodeJS.ProcessEnv,
 ): HostConfigPathPlan {
   if (writes.length === 0) return { entries: [], refusals: [] };
   const ledger = read(paths);
@@ -1148,11 +1163,11 @@ function planWholePaths(
   for (const { write, key, host } of admitted) {
     try {
       if (host === 'antigravity' && antigravity) checkAntigravityGuardedRecord(key, antigravity);
-      const plan = planWholePath(paths, write, key, host, ledger.paths[key]);
+      const plan = planWholePath(paths, write, key, host, ledger.paths[key], env);
       let action: HostConfigPlannedPath['action'];
       if (plan.observed === null) {
         action = 'create';
-      } else if (!plan.replaces && plan.prior) {
+      } else if (!plan.replaces && plan.prior && ownsPathEntry(plan.prior, write.owner, key)) {
         const committed = expectedWriteCommitted(write.entry);
         const unchanged = committed !== null
           && sameCommitted(plan.observed, committed)
@@ -1176,7 +1191,7 @@ function planWholePaths(
  * Each record reaches the ledger before its entry is published, so every whole-path write has its record. Every write is
  * checked before the first one lands (#3266): a refusal of any destination leaves every entry and record as it was.
  */
-function writeWholePaths(admit: WholePathAdmit, paths: HostConfigPaths, writes: readonly HostConfigPathWrite[], options: HostConfigPathOptions, antigravity?: AntigravityGuardedPaths): string[] {
+function writeWholePaths(admit: WholePathAdmit, paths: HostConfigPaths, writes: readonly HostConfigPathWrite[], options: HostConfigPathOptions, antigravity?: AntigravityGuardedPaths, env?: NodeJS.ProcessEnv): string[] {
   const ledger = readLedger(paths);
   const records = { ...ledger.paths };
   let directories = ledger.directories;
@@ -1184,7 +1199,7 @@ function writeWholePaths(admit: WholePathAdmit, paths: HostConfigPaths, writes: 
   const persist = () => writeLedger(paths, withDirectoryIdentities({ ...ledger, paths: records }, directories, directoryIdentities));
   const admitted = writes.map((write) => ({ write, ...admit(ledger, write.path) }));
   refuseOverlappingPaths(admitted.map(({ write, key }) => ({ path: write.path, key })));
-  const plans = admitted.map(({ write, key, host }) => planWholePath(paths, write, key, host, records[key]));
+  const plans = admitted.map(({ write, key, host }) => planWholePath(paths, write, key, host, records[key], env));
   const written: string[] = [];
   for (const { write, key, host, previous, prior, entry, linkTarget, observed, replaces } of plans) {
     if (host === 'antigravity' && antigravity) checkAntigravityGuardedRecord(key, antigravity);
@@ -1201,8 +1216,8 @@ function writeWholePaths(admit: WholePathAdmit, paths: HostConfigPaths, writes: 
       const stage = stagePathEntry(entry, write.entry, options.stage?.(entry));
       staged = stage.staged;
       const next = nextPathRecord(prior, write.owner, host, observed, stage.committed, backup, observeEntryIdentity(staged), linkTarget);
-      // A forced replacement always publishes, so its record follows the entry that it writes.
-      if (!replaces && sameCommitted(observed, stage.committed) && prior && sameApartFromIdentity(prior, next)) {
+      // A forced replacement or stale/unproved package symlink always publishes so its record follows the live entry.
+      if (!replaces && sameCommitted(observed, stage.committed) && prior && ownsPathEntry(prior, write.owner, key) && sameApartFromIdentity(prior, next)) {
         discardStagedEntry(staged);
         continue;
       }
@@ -1317,15 +1332,18 @@ function delegateWrites(env: NodeJS.ProcessEnv, paths: HostConfigPaths, declared
   const checked = admitted.map(({ declaration, key, host }) => {
     const previous = ledger.paths[key];
     const observed = observePathEntry(key);
+    const beforeIdentity = observed !== null ? observeEntryIdentity(key) : null;
     // Adoption needs the transaction's preimage: a failure must put the link back.
     const adopted = previous === undefined && options.transaction !== undefined && observed?.type === 'symlink'
-      && declaration.adopt !== undefined && observed.target === declaration.adopt;
-    const owned = observed === null || adopted || ownsPathEntry(previous, declaration.owner, key);
+      && ((declaration.adopt !== undefined && observed.target === declaration.adopt)
+        || canReplacePathEntry(env, undefined, declaration.owner, key));
+    const owned = observed === null || adopted
+      || (previous !== undefined && canReplacePathEntry(env, previous, declaration.owner, key));
     if (!owned && !(declaration.replace && observed.type === 'file')) {
       throw observed.type === 'file' || !declaration.replace ? refusal(declaration.path, previous, declaration.owner, key, observed.type === 'file')
         : new HostConfigError('host_config_invalid_state', `only a file can be replaced on the user's word: ${declaration.path}`);
     }
-    return { declaration, key, host, previous, observed, owned, adopted };
+    return { declaration, key, host, previous, observed, beforeIdentity, owned, adopted };
   });
   const before = checked.map((entry) => {
     const backup = entry.owned ? undefined : putVault(paths, readFileSync(entry.key));
@@ -1344,7 +1362,7 @@ function delegateWrites(env: NodeJS.ProcessEnv, paths: HostConfigPaths, declared
   const records = { ...after.paths };
   const changed: string[] = [];
   const invalid: string[] = [];
-  for (const { declaration, key, host, previous, observed, owned, adopted, backup } of before) {
+  for (const { declaration, key, host, previous, observed, beforeIdentity, owned, adopted, backup } of before) {
     const now = observePathEntry(key);
     if (adopted && failure !== null) {
       // No record names the link, so the transaction rollback does not see it: a failed writer leaves it as rh found it.
@@ -1352,11 +1370,15 @@ function delegateWrites(env: NodeJS.ProcessEnv, paths: HostConfigPaths, declared
       continue;
     }
     if (sameCommitted(now, observed) && !(adopted && records[key] === undefined)) {
-      // A writer that put rh's bytes back as a new entry keeps rh's claim on it: the record follows the entry that it owned.
+      // A writer that put rh's bytes back as a new entry (or reconciled a drifted package symlink) keeps rh's claim on it.
       const kept = records[key];
       const identity = observeEntryIdentity(key);
-      if (owned && observed !== null && previous?.identity !== undefined && kept && JSON.stringify(kept) === JSON.stringify(previous) && identity !== null && identity !== previous.identity) {
-        records[key] = { ...previous, identity };
+      const touchedByRun = identity !== beforeIdentity;
+      if (owned && observed !== null && previous !== undefined && previous.kind !== 'user_managed' && !('proof' in previous.committed)
+        && kept && JSON.stringify(kept) === JSON.stringify(previous)
+        && (failure === null || touchedByRun)
+        && (!sameCommitted(previous.committed, now) || (identity !== null && identity !== previous.identity))) {
+        records[key] = { ...previous, committed: now!, ...(identity !== null ? { identity } : {}) };
       }
       continue;
     }
@@ -2456,8 +2478,11 @@ function rollbackWholePaths(paths: HostConfigPaths, before: HostConfigLedger, no
     const adopted = lstatSync(marker, { throwIfNoEntry: false })?.isFile() ? readFileSync(marker, 'utf8') : null;
     // The imported record alone changed no live entry. A later force that backed up the live file changes the record.
     if (!preimage && adopted !== null && (!current || adopted === sha256Hex(JSON.stringify(current)))) continue;
-    if (old && current && !preimage
-      && (JSON.stringify(old) === JSON.stringify(current) || (old.identity === undefined && sameApartFromIdentity(old, current)))) {
+    // A delegated writer that took a preimage and failed before touching a stale-identity record leaves both disk and ledger unchanged.
+    if (old && current && (
+      (!preimage && (JSON.stringify(old) === JSON.stringify(current) || (old.identity === undefined && sameApartFromIdentity(old, current))))
+      || (preimage && JSON.stringify(old) === JSON.stringify(current) && sameCommitted(observePathEntry(at), observePreimage(transaction, at)))
+    )) {
       // A protocol 4 snapshot has no identities: the record keeps the one that the move of the live ledger gave it.
       records[key] = current;
       continue;
@@ -2495,6 +2520,12 @@ function rollbackWholePaths(paths: HostConfigPaths, before: HostConfigLedger, no
     else { records[key] = current; unresolved.push(key); }
   }
   return records;
+}
+
+function observePreimage(transaction: string, key: string): PathCommitted | null {
+  const path = preimagePath(transaction, key);
+  if (lstatSync(path + '.absent', { throwIfNoEntry: false })) return null;
+  return observePathEntry(path);
 }
 
 /**
@@ -2573,7 +2604,7 @@ export function openHostConfigGate(options: HostConfigGateOptions = {}): HostCon
     return read(paths).fragments.filter((entry) => entry.file === resolved);
   };
   const planPaths = (writes: readonly HostConfigPathWrite[]) =>
-    planWholePaths((ledger, path) => admitUserWrite(env, paths, ledger, path), paths, writes, read, antigravity);
+    planWholePaths((ledger, path) => admitUserWrite(env, paths, ledger, path), paths, writes, read, antigravity, env);
   if (preview) {
     return {
       apply: refusePreview, planPaths, writePaths: refusePreview, delegate: refusePreview, revertPaths: refusePreview, addUserPathEntry: refusePreview,
@@ -2589,7 +2620,7 @@ export function openHostConfigGate(options: HostConfigGateOptions = {}): HostCon
   return {
     apply: (changes, applyOptions) => applyChanges(paths, changes, scope, user, applyOptions),
     planPaths,
-    writePaths: (writes, pathOptions) => writeWholePaths((ledger, path) => admitUserWrite(env, paths, ledger, path), paths, writes, pathOptions ?? {}, antigravity),
+    writePaths: (writes, pathOptions) => writeWholePaths((ledger, path) => admitUserWrite(env, paths, ledger, path), paths, writes, pathOptions ?? {}, antigravity, env),
     delegate: (declared, run, pathOptions) => delegateWrites(env, paths, declared, run, pathOptions ?? {}),
     addUserPathEntry: (tool, entry, port) => addUserPathEntry(paths, tool, entry, port),
     releaseAbsentTools: (port, releaseOptions) => releaseAbsentTools(paths, port, releaseOptions?.dryRun === true, read),

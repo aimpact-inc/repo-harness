@@ -5,7 +5,7 @@ import { bunGlobalPackageRoot, expectedSkillProjections } from './skill-projecti
 import { configurationReceiptPath } from './configuration-ownership';
 import { expectedOf, hostConfigPaths, hostConfigPathsAt, observeFile, putVault, readLedger, removeTarget, replaceTarget, resolveHostPath } from '../../effects/host-config/store';
 import { ensureSelfIgnoringDirectory, isSelfIgnoreGuard, SELF_IGNORE_NAME } from '../../effects/self-ignoring-directory';
-import { antigravityAgentsDirHostPath, antigravityMcpConfigHostPath, AntigravityHooksPathError, antigravitySkillsDirHostPath, openHostConfigGate, piGlobalRulesHostPath, planPathRevert, recoverRetiredPathWrites, rollbackHostConfigTransaction, type AntigravityMcpUndo } from '../../effects/host-config/gate';
+import { antigravityAgentsDirHostPath, antigravityMcpConfigHostPath, AntigravityHooksPathError, antigravitySkillsDirHostPath, canReplacePathEntry, openHostConfigGate, ownsPathEntry, piGlobalRulesHostPath, planPathRevert, recoverRetiredPathWrites, rollbackHostConfigTransaction, type AntigravityMcpUndo } from '../../effects/host-config/gate';
 import { withHostConfigFileTransaction } from '../../effects/host-config/transaction-files';
 import { AGY_SEAT_AGENT_DIR_PATTERN } from '../../core/board/seat-launch';
 import { namingTomlFile } from '../../core/host-config/toml-fragment';
@@ -578,14 +578,14 @@ export function planSkillSync(
       const owner = ownerForInstallPath(path, env, catalog) ?? (record && isSurfaceOwner(record.owner) ? record.owner : null);
       if (owner === null || (!ownerEnabled(owner, plugins) && !record)) continue;
       const entry = lstatSync(path, { throwIfNoEntry: false });
-      const adopt = name === 'repo-harness' || selectedForHost(host, name) ? linkSources.get(name) : undefined;
+      const selectedEntry = name === 'repo-harness' || selectedForHost(host, name);
+      const adopt = selectedEntry ? linkSources.get(name) : undefined;
       if (entry && !record && adopt !== undefined && entry.isSymbolicLink() && readlinkSync(path) === adopt) {
         declared.set(key, { path, owner, adopt });
         continue;
       }
-      if (entry && (!record || record.kind === 'user_managed'
-        || record.owner !== owner || !pathRecordIsCurrent(key, record))) continue;
-      if (!entry && name !== 'repo-harness' && !selectedForHost(host, name)) continue;
+      if (entry && !(selectedEntry ? canReplacePathEntry(env, record, owner, key) : ownsPathEntry(record, owner, key))) continue;
+      if (!entry && !selectedEntry) continue;
       declared.set(key, { path, owner });
     }
   }
