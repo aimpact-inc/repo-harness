@@ -22,6 +22,7 @@ import {
 } from '../../core/publication/acceptance-merge-policy';
 import { checkClosingReferences } from '../../core/publication/closing-references';
 import { gitSpawnSync, withoutRepositorySelectingGitEnv } from '../git/runner';
+import { readRecordedInstallProfile } from '../host-config/install-state';
 import type { MergeReadinessBlockerV1 } from '../../core/publication/merge-readiness';
 import {
   MergeReadinessError,
@@ -587,6 +588,7 @@ function prepareMerge(input: PublicationMergeInput): PreparedMerge {
   const linked = readClosingIssueReferences(
     args => read(input, args),
     { repository: input.repository, number: input.pr_number, head: target.head_sha, base: target.base_sha },
+    readRecordedInstallProfile(input.env),
     message => { throw new Refusal('provider_data_incomplete', message); },
   );
   const closing = checkClosingReferences({ repository: input.repository, commit_headline: headline, commit_body: target.body, linked });

@@ -82,6 +82,7 @@ export interface PublicationMergeScenario {
   readonly title?: string;
   readonly body?: string;
   readonly closingIssues?: readonly { readonly number: number; readonly repository?: string; readonly manual?: boolean }[];
+  readonly closingTimelinePages?: readonly (readonly { readonly event: string }[] | 'unavailable')[];
   readonly largeCheckOutput?: boolean;
   readonly merge?: 'ok' | 'head_conflict' | 'internal_error' | 'merge_refused' | 'kill' | 'truncated';
   /** The PR that `repos/<repo>/pulls/<n>` returns after the mutation; `fail` is a failed read. */
@@ -197,6 +198,18 @@ export function fakeGhResponse(
   const squashParent = scenario.squashParent ?? SQUASH_PARENT;
   const liveTip = scenario.liveTip ?? baseSha;
   if (command !== 'api') return { status: 2, stdout: '', stderr: `unexpected fake gh args: ${args.join(' ')}` };
+  const timeline = new RegExp(`^${root}/issues/${PR}/timeline\\?per_page=20&page=(\\d+)$`).exec(sub ?? '');
+  if (timeline) {
+    const page = scenario.closingTimelinePages?.[Number(timeline[1]) - 1] ?? [];
+    return page === 'unavailable' ? { status: 1, stdout: '', stderr: 'gh: timeline unavailable (HTTP 503)' } : ok(page);
+  }
+  const issue = /^repos\/([^/]+\/[^/]+)\/issues\/(\d+)$/.exec(sub ?? '');
+  if (issue) {
+    const [, repository, id] = issue;
+    const number = Number(id);
+    if (!(scenario.closingIssues ?? []).some(link => (link.repository ?? REPOSITORY) === repository && link.number === number)) return notFound();
+    return ok({ number, repository_url: `https://api.github.com/repos/${repository}` });
+  }
   if (sub?.includes('/check-runs?')) {
     const defaults = [{ name: 'Required / CI', bucket: scenario.checks ?? 'pass', link: `https://github.com/${REPOSITORY}/actions/runs/123/job/456` }];
     const required = scenario.requiredChecks ?? defaults;

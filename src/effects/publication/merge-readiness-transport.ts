@@ -4,8 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isRecord } from '../../core/evidence/is-record';
 import type { RequiredCheckTestExecutionV1 } from '../../core/evidence/test-execution-evidence';
-import type { LinkedClosingReferences } from '../../core/publication/closing-references';
+import { parseClosingReferences, type LinkedClosingReferences } from '../../core/publication/closing-references';
 import type { InstallProfile } from '../../core/skill-surface/plugin-manifest';
+import { readIssueTimelinePages } from '../github/command';
 import { readRecordedInstallProfile } from '../host-config/install-state';
 import { readTestExecutionEvidence } from './test-execution-evidence';
 
@@ -243,15 +244,69 @@ const CLOSING_ISSUES_QUERY = 'query($owner:String!,$name:String!,$number:Int!,$m
   + ' closingIssuesReferences(first:100,after:$endCursor,userLinkedOnly:$manualOnly)'
   + '{pageInfo{hasNextPage endCursor} nodes{number repository{nameWithOwner}}}}}}';
 
-/** GitHub supplies the current closing links, including active Development-sidebar links. */
-export function readClosingIssueReferences(
+interface ClosingIssueSelection {
+  readonly repository: string;
+  readonly number: number;
+  readonly head: string;
+  readonly base: string;
+  readonly manualOnly?: boolean;
+}
+
+function readCloudClosingIssueReferences(
   read: (args: readonly string[]) => unknown,
-  selection: {
-    readonly repository: string; readonly number: number; readonly head: string;
-    readonly base: string; readonly manualOnly?: boolean;
-  },
+  selection: ClosingIssueSelection,
   invalid: (message: string) => never,
 ): LinkedClosingReferences {
+  const path = `repos/${selection.repository}`;
+  const pr = read(['api', `${path}/pulls/${selection.number}`]);
+  const base = isRecord(pr) && isRecord(pr.base) ? pr.base : null;
+  if (!isRecord(pr) || pr.number !== selection.number || !isRecord(pr.head) || pr.head.sha !== selection.head
+    || base === null || base.sha !== selection.base || typeof base.ref !== 'string' || !base.ref
+    || !isRecord(base.repo) || typeof base.repo.full_name !== 'string'
+    || base.repo.full_name.toLowerCase() !== selection.repository.toLowerCase()
+    || typeof base.repo.default_branch !== 'string' || !base.repo.default_branch
+    || (pr.body !== null && typeof pr.body !== 'string')) {
+    invalid('provider closing issues do not match the selected PR');
+  }
+
+  // REST reports a connection but omits the target needed to reconcile it.
+  const timelineEvents = 'if type == "array" then map(if type == "object" then {event} else . end) else . end';
+  const readTimeline = (endpoint: string) => read(['api', endpoint, '--jq', timelineEvents]);
+  for (const rows of readIssueTimelinePages(readTimeline, `${path}/issues/${selection.number}/timeline`, invalid)) {
+    for (const row of rows) {
+      if (!isRecord(row) || typeof row.event !== 'string' || !row.event) invalid('provider closing issue timeline event is invalid');
+      if (row.event === 'connected') invalid('cloud could not verify manual closing issue links reported by GitHub');
+    }
+  }
+  if (selection.manualOnly || base.ref !== base.repo.default_branch) return { references: [], has_next_page: false };
+
+  const parsed = parseClosingReferences(selection.repository, pr.body ?? '');
+  if (parsed.unsupported.length !== 0) invalid('provider PR body names unsupported closing targets');
+  const references = parsed.references.map(reference => {
+    const [repository, id] = reference.split('#');
+    const number = Number(id);
+    if (repository === undefined || !REPOSITORY_SLUG.test(repository) || !Number.isSafeInteger(number) || number < 1) {
+      invalid(`invalid closing issue reference in provider PR body: ${reference}`);
+    }
+    const issue = read(['api', `repos/${repository}/issues/${number}`]);
+    if (!isRecord(issue) || issue.number !== number || issue.pull_request !== undefined
+      || typeof issue.repository_url !== 'string' || issue.repository_url.toLowerCase() !== `https://api.github.com/repos/${repository}`) {
+      invalid(`provider did not return the closing issue ${reference}`);
+    }
+    return { repository, number };
+  });
+  return { references, has_next_page: false };
+}
+
+/** Read closing links through the transport selected by the recorded install profile. */
+export function readClosingIssueReferences(
+  read: (args: readonly string[]) => unknown,
+  selection: ClosingIssueSelection,
+  profile: InstallProfile,
+  invalid: (message: string) => never,
+): LinkedClosingReferences {
+  if (profile === 'cloud') return readCloudClosingIssueReferences(read, selection, invalid);
+
   const [owner, name] = selection.repository.split('/');
   const pages = read(['api', 'graphql', '-f', `query=${CLOSING_ISSUES_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`,
     '-F', `number=${selection.number}`, '-F', `manualOnly=${selection.manualOnly ?? false}`, '--paginate', '--slurp']);

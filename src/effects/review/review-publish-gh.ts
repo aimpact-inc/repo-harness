@@ -507,7 +507,8 @@ export function checkOwnerRecord(
   round: number,
   pr: PullRequestHead,
   prNumber: number,
-  run?: ReviewPublishGhRunner,
+  profile: InstallProfile,
+  run: ReviewPublishGhRunner,
 ): void {
   if (round <= HARD_STOP_ROUND) {
     if (ownerRecord !== undefined) throw new ReviewPublishError('review_receipt_invalid', '--owner-record applies only to a round above ' + HARD_STOP_ROUND, 2);
@@ -521,12 +522,13 @@ export function checkOwnerRecord(
   if (match !== null && match[1] === pr.slug) {
     if (match[2] === 'pull') {
       onThisTarget = Number(match[3]) === prNumber;
-    } else if (run !== undefined) {
+    } else {
       try {
         if (pr.base === null) throw new Error('GitHub returned no base and default branch for the PR');
         const linked = readClosingIssueReferences(
           args => ghValue(run, [...args, '--hostname', 'github.com']),
           { repository: pr.slug, number: prNumber, head: pr.headSha, base: pr.base.sha, manualOnly: !pr.base.isDefault },
+          profile,
           message => { throw new Error(message); },
         );
         if (linked.has_next_page) throw new Error('GitHub closing issues were not exhaustively observed');

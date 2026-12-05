@@ -56,3 +56,19 @@ export function runGithubCommand(args: readonly string[], options: { readonly ti
     throw new GithubAdapterError('invalid_response', message, 'unavailable');
   }
 }
+
+export const ISSUE_TIMELINE_PAGE_SIZE = 20;
+
+/** Read one page at a time because timeline rows can include full comment bodies. */
+export function* readIssueTimelinePages(
+  read: (endpoint: string) => unknown,
+  path: string,
+  invalid: (message: string) => never,
+): Generator<readonly unknown[]> {
+  for (let page = 1; ; page++) {
+    const rows = read(`${path}?per_page=${ISSUE_TIMELINE_PAGE_SIZE}&page=${page}`);
+    if (!Array.isArray(rows)) invalid(`${path} has no timeline event list`);
+    yield rows;
+    if (rows.length < ISSUE_TIMELINE_PAGE_SIZE) return;
+  }
+}

@@ -23,6 +23,7 @@ import {
   passingScenario,
   type PublicationMergeScenario,
 } from '../helpers/publication-merge-fake-gh';
+import { recordPluginSelection } from '../helpers/install-ownership';
 
 const ROOT = join(import.meta.dir, '../..');
 const CLI = join(ROOT, 'src/cli/index.ts');
@@ -42,6 +43,7 @@ interface MergeInProcessOptions {
   /** The reviewed head and base; default HEAD and BASE. */
   readonly head?: string;
   readonly base?: string;
+  readonly env?: NodeJS.ProcessEnv;
 }
 
 function mergeInProcess(scenario: PublicationMergeScenario, options: MergeInProcessOptions = {}) {
@@ -54,6 +56,7 @@ function mergeInProcessAt(root: string, scenario: PublicationMergeScenario, opti
   const result = executePublicationMerge({
     repo_root: root, repository: REPOSITORY, provider_repository_id: REPOSITORY_ID, pr_number: PR,
     expected_head_sha: options.head ?? HEAD, expected_base_sha: options.base ?? BASE,
+    env: options.env,
     gh_runner: (args) => {
       options.beforeCall?.(args, calls.some(isMergeMutation));
       calls.push([...args]);
@@ -227,12 +230,37 @@ describe('publication merge refusals send no merge request', () => {
     expect(mutations).toHaveLength(0);
   });
 
-  test('closing references compare the complete REST body to every provider page', () => {
+  test('local closing references compare the complete REST body to every GraphQL page', () => {
     const body = Array.from({ length: 101 }, (_, index) => `Closes #${index + 1}`).join('\n');
     const closingIssues = Array.from({ length: 101 }, (_, index) => ({ number: index + 1 }));
-    const { result, mutations } = mergeInProcess(passingScenario({ body, closingIssues }));
+    const { result, calls, mutations } = mergeInProcess(passingScenario({ body, closingIssues }));
     expect(result.exit_code).toBe(0);
     expect(mutations[0]).toContain(`commit_message=${body}`);
+    expect(calls.some(args => args[1] === 'graphql' && args.some(arg => arg.includes('closingIssuesReferences')))).toBe(true);
+    expect(calls.some(args => args[1]?.includes('/timeline?'))).toBe(false);
+  });
+
+  test.each([
+    ['reads every timeline page and validates the closing issue', [], 0],
+    ['refuses a failed timeline page before merging', 'unavailable', 4],
+  ] as const)('cloud closing references %s', (_label, lastPage, exitCode) => {
+    const home = mkdtempSync(join(scratch, 'cloud-home-'));
+    const env = { ...process.env, HOME: home, REPO_HARNESS_HOME: join(home, '.repo-harness') };
+    recordPluginSelection(env, ['architecture', 'product'], ['architecture', 'product'], 'cloud');
+    const firstPage = Array.from({ length: 20 }, () => ({ event: 'commented' }));
+    const { result, calls, mutations } = mergeInProcess(passingScenario({ closingTimelinePages: [firstPage, lastPage] }), { env });
+    expect(result.exit_code).toBe(exitCode);
+    expect(calls.some(args => args[1] === 'graphql')).toBe(false);
+    expect(calls.filter(args => args[1]?.includes('/timeline?')).map(args => args[1])).toEqual(
+      [1, 2].map(page => `repos/${REPOSITORY}/issues/${PR}/timeline?per_page=20&page=${page}`));
+    if (exitCode === 0) {
+      expect(calls.some(args => args[1] === `repos/${REPOSITORY}/issues/7`)).toBe(true);
+      expect(mutations).toHaveLength(1);
+    } else {
+      expect(result.document).toMatchObject({ error: 'provider_unavailable' });
+      expect(failureOf(result).message).toContain('timeline unavailable');
+      expect(mutations).toHaveLength(0);
+    }
   });
 
   test('manual Development-sidebar closing connections are reconciled before merge', () => {

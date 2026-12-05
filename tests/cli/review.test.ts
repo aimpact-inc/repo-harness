@@ -21,7 +21,7 @@ import { hashVerificationPlan } from '../../src/core/evidence/verification-plan'
 import { controlApprovalFixture } from '../helpers/control-approval-fixture';
 import { initGitRepo, tmpWorkspace } from '../helpers/repo-fixture';
 import { recordPluginSelection } from '../helpers/install-ownership';
-import { hardDependencyPluginIds, type PluginId, type PluginSelection } from '../../src/core/skill-surface/plugin-manifest';
+import { hardDependencyPluginIds, type InstallProfile, type PluginId, type PluginSelection } from '../../src/core/skill-surface/plugin-manifest';
 import { HEAD as PUBLISH_HEAD, PR as PUBLISH_PR, REPOSITORY_ID as PUBLISH_REPOSITORY, installFakeGh, passingScenario } from '../helpers/publication-merge-fake-gh';
 
 const roots: string[] = [];
@@ -194,14 +194,22 @@ function publishFixture(scenario = publishScenario()) {
   return { root, gh, receipt: join(root, 'receipt.json') };
 }
 
-async function runPublish(fixture: ReturnType<typeof publishFixture>, seat: string | undefined, receipt: unknown, extraArgs: readonly string[] = []) {
+async function runPublish(fixture: ReturnType<typeof publishFixture>, seat: string | undefined, receipt: unknown, extraArgs: readonly string[] = [], profile?: InstallProfile) {
   writeFileSync(fixture.receipt, JSON.stringify(receipt));
   const previous = process.env.REPO_HARNESS_GH_BIN;
+  const previousHome = process.env.HOME;
+  const home = publishHome();
   process.env.REPO_HARNESS_GH_BIN = fixture.gh.bin;
   try {
+    if (profile !== undefined) {
+      recordPluginSelection({ ...process.env, HOME: home }, ['architecture', 'product'], ['architecture', 'product'], profile);
+      process.env.HOME = home;
+    }
     const seatArgs = seat === undefined ? [] : ['--seat', seat];
-    return await runReview(publishHome(), ['publish', '--repo', fixture.root, '--pr', String(PUBLISH_PR), '--receipt', fixture.receipt, '--json', ...seatArgs, ...extraArgs]);
+    return await runReview(home, ['publish', '--repo', fixture.root, '--pr', String(PUBLISH_PR), '--receipt', fixture.receipt, '--json', ...seatArgs, ...extraArgs]);
   } finally {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
     if (previous === undefined) delete process.env.REPO_HARNESS_GH_BIN;
     else process.env.REPO_HARNESS_GH_BIN = previous;
   }
@@ -319,8 +327,10 @@ test('a round above 5 with an owner record on the PR names it in the claim and t
 test('a round above 5 accepts an owner record on an issue the PR closes and refuses other issues', async () => {
   const closingIssue = { body: 'Closes #2000', closingIssues: [{ number: 2000 }] };
   const closing = publishFixture(publishScenario(closingIssue));
-  const accepted = await runPublish(closing, 'gatekeeper', publishReceipt({ round: 6 }), ['--owner-record', ownerRecord('/issues/2000')]);
-  expect(accepted.status, accepted.stderr).toBe(0);
+  const accepted = await runPublish(closing, 'gatekeeper', publishReceipt({ round: 6 }), ['--owner-record', ownerRecord('/issues/2000')], 'local');
+  expect(closing.gh.calls().some(args => args[1] === 'graphql' && args.some(arg => arg.includes('closingIssuesReferences')))).toBe(true);
+  expect(closing.gh.calls().some(args => args[1]?.includes('/timeline?'))).toBe(false);
+  expect(accepted.status, accepted.stdout + accepted.stderr).toBe(0);
   const other = publishFixture(publishScenario(closingIssue));
   const refused = await runPublish(other, 'gatekeeper', publishReceipt({ round: 6 }), ['--owner-record', ownerRecord('/issues/2001')]);
   expect(refused.status).toBe(2);
@@ -336,6 +346,27 @@ test('a round above 5 accepts an owner record on an issue the PR closes and refu
   const stackedRefused = await runPublish(stacked, 'gatekeeper', publishReceipt({ round: 6 }), ['--owner-record', ownerRecord('/issues/2000')]);
   expect(stackedRefused.status).toBe(2);
   expect(stacked.gh.inputs().some((entry) => entry.input !== '')).toBe(false);
+});
+
+test.each([
+  ['accepts a closing issue from the PR body', [], 0],
+  ['refuses a connection the timeline cannot identify', [{ event: 'connected' }], 1],
+] as const)('cloud review publish %s', async (_label, timeline, status) => {
+  const fixture = publishFixture(publishScenario({
+    body: 'Closes #2000', closingIssues: [{ number: 2000 }], closingTimelinePages: [timeline],
+  }));
+  const result = await runPublish(fixture, 'gatekeeper', publishReceipt({ round: 6 }), ['--owner-record', ownerRecord('/issues/2000')], 'cloud');
+  const calls = fixture.gh.calls();
+  expect(calls.some(args => args[1] === 'graphql')).toBe(false);
+  expect(calls.some(args => args[1]?.includes('/timeline?'))).toBe(true);
+  if (status === 0) {
+    expect(calls.some(args => args[1]?.endsWith('/issues/2000'))).toBe(true);
+  } else {
+    expect(JSON.parse(result.stdout)).toMatchObject({ error: 'review_publish_provider_unavailable', posted: [] });
+    expect(result.stdout).toContain('manual closing issue links');
+    expect(fixture.gh.inputs().some(entry => entry.input !== '')).toBe(false);
+  }
+  expect(result.status, result.stdout + result.stderr).toBe(status);
 });
 
 test('an owner record must match the closing issue repository and the path kind', async () => {
