@@ -1,5 +1,10 @@
-import { spawnSync } from 'child_process';
+import { spawnSync, type SpawnSyncOptionsWithStringEncoding } from 'child_process';
+import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { isRecord } from '../../core/evidence/is-record';
 import type { RequiredCheckTestExecutionV1 } from '../../core/evidence/test-execution-evidence';
+import type { LinkedClosingReferences } from '../../core/publication/closing-references';
 import type { InstallProfile } from '../../core/skill-surface/plugin-manifest';
 import { readRecordedInstallProfile } from '../host-config/install-state';
 import { readTestExecutionEvidence } from './test-execution-evidence';
@@ -96,6 +101,26 @@ interface GhObservation {
   readonly value: ProviderJsonValue;
 }
 
+function spawnProviderRead(bin: string, args: readonly string[], options: SpawnSyncOptionsWithStringEncoding) {
+  if (!args.includes('--slurp')) return spawnSync(bin, args, options);
+
+  // Paginated reviews, comments and checks can exceed the subprocess pipe limit.
+  const dir = mkdtempSync(join(tmpdir(), 'rh-publication-read-'));
+  const path = join(dir, 'stdout.json');
+  try {
+    const fd = openSync(path, 'wx', 0o600);
+    let result;
+    try {
+      result = spawnSync(bin, args, { ...options, stdio: ['ignore', fd, 'pipe'] });
+    } finally {
+      closeSync(fd);
+    }
+    return { ...result, stdout: result.error ? '' : readFileSync(path, 'utf8') };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 function ghObserve(
   input: ProviderTransportInput,
   args: readonly string[],
@@ -104,7 +129,7 @@ function ghObserve(
 ): GhObservation {
   args = githubArguments(input, args);
   const injected = input.gh_runner?.(args);
-  const result = injected ?? spawnSync(input.gh_bin ?? process.env.REPO_HARNESS_GH_BIN ?? 'gh', [...args], {
+  const result = injected ?? spawnProviderRead(input.gh_bin ?? process.env.REPO_HARNESS_GH_BIN ?? 'gh', args, {
     cwd: input.repo_root,
     env: { ...process.env, GH_HOST: 'github.com' },
     encoding: 'utf-8',
@@ -212,81 +237,49 @@ export function createProviderReader(input: ProviderTransportInput, fail: Readin
   return { profile, fail, object, string, gh, ghOptional, driveRequests };
 }
 
-const MANUAL_CLOSING_PAGE_SIZE = 100;
 const REPOSITORY_SLUG = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u;
+const CLOSING_ISSUES_QUERY = 'query($owner:String!,$name:String!,$number:Int!,$manualOnly:Boolean!,$endCursor:String)'
+  + '{repository(owner:$owner,name:$name){nameWithOwner pullRequest(number:$number){number headRefOid baseRefOid'
+  + ' closingIssuesReferences(first:100,after:$endCursor,userLinkedOnly:$manualOnly)'
+  + '{pageInfo{hasNextPage endCursor} nodes{number repository{nameWithOwner}}}}}}';
 
-/** Project each timeline page to connection events while keeping full array length for pagination. */
-export const MANUAL_CLOSING_TIMELINE_JQ =
-  'if type == "array" then map(if type == "object" and (.event == "connected" or .event == "disconnected") '
-  + 'then {event, subject: (if (.subject | type) == "object" then {number: .subject.number, '
-  + 'repository: (if (.subject.repository | type) == "object" then {full_name: .subject.repository.full_name} else .subject.repository end)} '
-  + 'else .subject end)} else (if type == "object" then {event: .event} else . end) end) else . end';
+/** GitHub supplies the current closing links, including active Development-sidebar links. */
+export function readClosingIssueReferences(
+  read: (args: readonly string[]) => unknown,
+  selection: {
+    readonly repository: string; readonly number: number; readonly head: string;
+    readonly base: string; readonly manualOnly?: boolean;
+  },
+  invalid: (message: string) => never,
+): LinkedClosingReferences {
+  const [owner, name] = selection.repository.split('/');
+  const pages = read(['api', 'graphql', '-f', `query=${CLOSING_ISSUES_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`,
+    '-F', `number=${selection.number}`, '-F', `manualOnly=${selection.manualOnly ?? false}`, '--paginate', '--slurp']);
+  if (!Array.isArray(pages) || pages.length === 0) invalid('provider closing issues returned no pages');
 
-export interface ManualClosingReference {
-  readonly repository: string;
-  readonly number: number;
-}
-
-export interface ManualClosingConnections {
-  readonly references: readonly ManualClosingReference[];
-  readonly has_unreconciled_connection: boolean;
-  readonly ambiguous_disconnect: boolean;
-  readonly truncated: boolean;
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-function parseManualConnectionSubject(
-  subject: unknown,
-): { readonly kind: 'identified'; readonly key: string; readonly reference: ManualClosingReference } | { readonly kind: 'absent' } {
-  if (!isPlainObject(subject)) return { kind: 'absent' };
-  const repository = isPlainObject(subject.repository) ? subject.repository.full_name : undefined;
-  if (!Number.isSafeInteger(subject.number) || Number(subject.number) < 1
-    || typeof repository !== 'string' || !REPOSITORY_SLUG.test(repository)) {
-    return { kind: 'absent' };
-  }
-  const number = Number(subject.number);
-  return { kind: 'identified', key: `${repository.toLowerCase()}#${number}`, reference: { repository, number } };
-}
-
-/**
- * Derive active manual Development-sidebar closing connections from chronological
- * PR timeline pages (`connected` / `disconnected`). Unidentifiable or ambiguous
- * events stay observable so callers fail closed.
- */
-export function readManualClosingConnections(
-  readPage: (page: number) => unknown,
-  onInvalidPage: (message: string) => never,
-): ManualClosingConnections {
-  const active = new Map<string, ManualClosingReference>();
-  let unidentified = 0;
-  let ambiguousDisconnect = false;
-  for (let page = 1; ; page++) {
-    const rows = readPage(page);
-    if (!Array.isArray(rows)) onInvalidPage('PR timeline page must be an array');
-    for (const entry of rows) {
-      if (!isPlainObject(entry)) onInvalidPage('PR timeline event must be an object');
-      if (entry.event !== 'connected' && entry.event !== 'disconnected') continue;
-      const subject = parseManualConnectionSubject(entry.subject);
-      if (entry.event === 'connected') {
-        if (subject.kind === 'identified') active.set(subject.key, subject.reference);
-        else unidentified += 1;
-      } else if (subject.kind === 'identified') {
-        active.delete(subject.key);
-      } else if (unidentified > 0 && active.size === 0) {
-        unidentified -= 1;
-      } else {
-        ambiguousDisconnect = true;
-      }
+  let hasNextPage = true;
+  const references = pages.flatMap((page: unknown) => {
+    if (!hasNextPage || !isRecord(page) || page.errors !== undefined || !isRecord(page.data)) {
+      invalid('provider closing issue page is invalid');
     }
-    if (rows.length < MANUAL_CLOSING_PAGE_SIZE) break;
-  }
-  return {
-    references: [...active.values()],
-    has_unreconciled_connection: unidentified > 0 || ambiguousDisconnect,
-    ambiguous_disconnect: ambiguousDisconnect,
-    truncated: false,
-  };
+    const repository = page.data.repository;
+    const pr = isRecord(repository) ? repository.pullRequest : null;
+    if (!isRecord(repository) || typeof repository.nameWithOwner !== 'string'
+      || repository.nameWithOwner.toLowerCase() !== selection.repository.toLowerCase()
+      || !isRecord(pr) || pr.number !== selection.number || pr.headRefOid !== selection.head
+      || pr.baseRefOid !== selection.base) {
+      invalid('provider closing issues do not match the selected PR');
+    }
+    const links = pr.closingIssuesReferences;
+    if (!isRecord(links) || !Array.isArray(links.nodes) || !isRecord(links.pageInfo)
+      || typeof links.pageInfo.hasNextPage !== 'boolean') invalid('provider closing issue list is invalid');
+    hasNextPage = links.pageInfo.hasNextPage;
+    return links.nodes.map((node: unknown) => {
+      const slug = isRecord(node) && isRecord(node.repository) ? node.repository.nameWithOwner : null;
+      if (!isRecord(node) || !Number.isSafeInteger(node.number) || Number(node.number) < 1
+        || typeof slug !== 'string' || !REPOSITORY_SLUG.test(slug)) invalid('provider closing issue is invalid');
+      return { repository: slug, number: Number(node.number) };
+    });
+  });
+  return { references, has_next_page: hasNextPage };
 }

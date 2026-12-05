@@ -20,7 +20,7 @@ import {
   type PolicyFileAtRef,
   type PublicationPolicy,
 } from '../../core/publication/acceptance-merge-policy';
-import { checkClosingReferences, parseClosingReferences, type ClosingIssueReference } from '../../core/publication/closing-references';
+import { checkClosingReferences } from '../../core/publication/closing-references';
 import { gitSpawnSync, withoutRepositorySelectingGitEnv } from '../git/runner';
 import type { MergeReadinessBlockerV1 } from '../../core/publication/merge-readiness';
 import {
@@ -29,7 +29,7 @@ import {
   validatePullRequestSelection,
   type PullRequestReadinessInput,
 } from './merge-readiness';
-import { MANUAL_CLOSING_TIMELINE_JQ, readManualClosingConnections, validSha } from './merge-readiness-transport';
+import { readClosingIssueReferences, validSha } from './merge-readiness-transport';
 
 export { PUBLICATION_POLICY_PATH };
 
@@ -584,26 +584,12 @@ function prepareMerge(input: PublicationMergeInput): PreparedMerge {
     throw new Refusal('pr_changed_after_readiness', 'the PR state, head or base changed after the readiness verdict');
   }
   const headline = `${target.title} (#${input.pr_number})`;
-  const bodyReferences: ClosingIssueReference[] = parseClosingReferences(input.repository, target.body).references.map(reference => {
-    const [repository, number] = reference.split('#') as [string, string];
-    return { repository, number: Number(number) };
-  });
-  const manualConnections = readManualClosingConnections(
-    page => read(input, ['api', `repos/${input.repository}/issues/${input.pr_number}/timeline?per_page=100&page=${page}`, '--jq', MANUAL_CLOSING_TIMELINE_JQ]),
+  const linked = readClosingIssueReferences(
+    args => read(input, args),
+    { repository: input.repository, number: input.pr_number, head: target.head_sha, base: target.base_sha },
     message => { throw new Refusal('provider_data_incomplete', message); },
   );
-  if (manualConnections.truncated) {
-    throw new Refusal('closing_references_incomplete', 'PR timeline exceeded the page limit while verifying manual closing connections');
-  }
-  if (manualConnections.has_unreconciled_connection) {
-    throw new Refusal('closing_references_mismatch', 'PR has an active manual issue connection that cannot be reconciled with the commit message');
-  }
-  const linked = new Map<string, ClosingIssueReference>();
-  for (const reference of [...bodyReferences, ...manualConnections.references]) {
-    linked.set(`${reference.repository.toLowerCase()}#${reference.number}`, reference);
-  }
-  const closing = checkClosingReferences({ repository: input.repository, commit_headline: headline, commit_body: target.body,
-    linked: { references: [...linked.values()], has_next_page: false } });
+  const closing = checkClosingReferences({ repository: input.repository, commit_headline: headline, commit_body: target.body, linked });
   if (!closing.ok) throw new Refusal(closing.code, closing.message);
   return { target, headline, base_ref: defaultBranch, gating };
 }

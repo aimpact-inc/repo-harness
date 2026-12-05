@@ -214,7 +214,7 @@ describe('publication merge refusals send no merge request', () => {
 
   test('a closing keyword before a pull request URL is refused and names the target', () => {
     const pull = 'https://github.com/o/r/pull/9#issuecomment-123';
-    const { result, mutations } = mergeInProcess(passingScenario({ body: `Closes #7\nFixes ${pull}` }));
+    const { result, mutations } = mergeInProcess(passingScenario({ body: `Closes #7\nFixes ${pull}`, closingIssues: [{ number: 7 }] }));
     expect(result.document).toMatchObject({ ok: false, exit_code: 4, error: 'closing_references_mismatch' });
     expect(failureOf(result).message).toContain(`unsupported targets [${pull}]`);
     expect(mutations).toHaveLength(0);
@@ -227,44 +227,30 @@ describe('publication merge refusals send no merge request', () => {
     expect(mutations).toHaveLength(0);
   });
 
-  test('closing references use the complete REST body', () => {
+  test('closing references compare the complete REST body to every provider page', () => {
     const body = Array.from({ length: 101 }, (_, index) => `Closes #${index + 1}`).join('\n');
-    const { result, mutations } = mergeInProcess(passingScenario({ body }));
+    const closingIssues = Array.from({ length: 101 }, (_, index) => ({ number: index + 1 }));
+    const { result, mutations } = mergeInProcess(passingScenario({ body, closingIssues }));
     expect(result.exit_code).toBe(0);
     expect(mutations[0]).toContain(`commit_message=${body}`);
   });
 
   test('manual Development-sidebar closing connections are reconciled before merge', () => {
-    const connected = (number: number) => ({ event: 'connected', subject: { number, repository: { full_name: REPOSITORY } } });
-    const disconnected = (number: number) => ({ event: 'disconnected', subject: { number, repository: { full_name: REPOSITORY } } });
-
-    const mismatch = mergeInProcess(passingScenario({ body: 'Refs #12', timelineEvents: [connected(12)] }));
+    const closingIssues = [{ number: 12, manual: true }];
+    const mismatch = mergeInProcess(passingScenario({ body: 'Refs #12', closingIssues }));
     expect(mismatch.result.document).toMatchObject({ ok: false, exit_code: 4, error: 'closing_references_mismatch' });
     expect(failureOf(mismatch.result).message).toContain(`GitHub links [${REPOSITORY}#12]`);
     expect(mismatch.mutations).toHaveLength(0);
 
-    const unreconciled = mergeInProcess(passingScenario({ body: 'Closes #12', timelineEvents: [{ event: 'connected' }] }));
-    expect(unreconciled.result.document).toMatchObject({ ok: false, exit_code: 4, error: 'closing_references_mismatch' });
-    expect(unreconciled.mutations).toHaveLength(0);
-
-    const unlinked = mergeInProcess(passingScenario({ body: 'Refs #12', timelineEvents: [connected(12), disconnected(12)] }));
-    expect(unlinked.result.exit_code).toBe(0);
-    expect(unlinked.mutations).toHaveLength(1);
-
-    const declared = mergeInProcess(passingScenario({ body: 'Closes #12', timelineEvents: [connected(12)] }));
+    const declared = mergeInProcess(passingScenario({ body: 'Closes #12', closingIssues }));
     expect(declared.result.exit_code).toBe(0);
     expect(declared.mutations).toHaveLength(1);
+  });
 
-    const longTimeline = mergeInProcess(passingScenario({
-      body: 'Refs #12',
-      timelineEvents: [
-        connected(12),
-        ...Array.from({ length: 3_099 }, () => ({ event: 'commented' })),
-        disconnected(12),
-      ],
-    }));
-    expect(longTimeline.result).toMatchObject({ exit_code: 0, document: { merge_commit_sha: MERGE_COMMIT } });
-    expect(longTimeline.mutations).toHaveLength(1);
+  test('an issue named in the squash body must exist in the provider closing links', () => {
+    const { result, mutations } = mergeInProcess(passingScenario({ body: 'Closes #123456789' }));
+    expect(result.document).toMatchObject({ ok: false, exit_code: 4, error: 'closing_references_mismatch' });
+    expect(mutations).toHaveLength(0);
   });
 
   test('provider read failures before the mutation exit 4', () => {
@@ -295,11 +281,16 @@ describe('publication merge execution', () => {
     expect(mutations[0]).toEqual(['api', `repos/${REPOSITORY}/pulls/${PR}/merge`, '--method', 'PUT',
       '-f', 'merge_method=squash', '-f', `sha=${HEAD}`, '-f', `commit_title=Ship the executor (#${PR})`,
       '-f', 'commit_message=Closes #7\n\nDetails.', '--hostname', 'github.com']);
-    // Every REST call names the repository and GraphQL binds repoId; nothing reads the local remote.
+    // Both transports name the repository explicitly.
     for (const call of calls) {
       expect(call[0]).toBe('api');
-      if (call[1] === 'graphql') expect(call.some(arg => arg.startsWith('repoId='))).toBe(true);
-      else expect(call[1]!.startsWith(`repos/${REPOSITORY}`)).toBe(true);
+      if (call[1] === 'graphql') {
+        if (call.some(arg => arg.includes('closingIssuesReferences'))) {
+          const [owner, name] = REPOSITORY.split('/');
+          expect(call).toContain(`owner=${owner}`);
+          expect(call).toContain(`name=${name}`);
+        } else expect(call.some(arg => arg.startsWith('repoId='))).toBe(true);
+      } else expect(call[1]!.startsWith(`repos/${REPOSITORY}`)).toBe(true);
       expect(call.slice(-2)).toEqual(['--hostname', 'github.com']);
     }
   });
@@ -333,6 +324,17 @@ describe('publication merge execution', () => {
     expect(run.document).toMatchObject({ merge_commit_sha: MERGE_COMMIT, parent_sha: BASE });
     expect(run.mutations).toHaveLength(1);
     expect(readbackCalls(run.calls)).toHaveLength(2);
+  }, 120_000);
+
+  test.each(['reviews', 'check runs'] as const)('the merge CLI handles large REST %s', (source) => {
+    const largeBody = 'x'.repeat(63_000);
+    const run = mergeCli(passingScenario(source === 'reviews' ? {
+      existingReviews: Array.from({ length: 17 }, (_, index) => ({
+        body: largeBody, html_url: `https://github.com/${REPOSITORY}/pull/${PR}#pullrequestreview-${index + 1}`,
+      })),
+    } : { largeCheckOutput: true }));
+    expect(run.document).toMatchObject({ merge_commit_sha: MERGE_COMMIT });
+    expect(run.mutations).toHaveLength(1);
   }, 120_000);
 
   test('the CLI exits 3 for an off switch without a mutation', () => {

@@ -733,8 +733,8 @@ export function readOpenPullRequests(input: GhInput, repository: string) {
   throw new BoardSourceError(`${path} has more than ${MAX_OPEN_PR_PAGES} pages`);
 }
 
-function readCommitChecks(input: GhInput, repository: string, headSha: string): ReturnType<typeof decodeRestCheckRun>[] {
-  return readRestObjectList(input, `repos/${repository}/commits/${headSha}/check-runs?filter=all&per_page=100`, 'check_runs')
+function readCommitChecks(input: GhInput, repository: string, headSha: string, filter: 'all' | 'latest' = 'all'): ReturnType<typeof decodeRestCheckRun>[] {
+  return readRestObjectList(input, `repos/${repository}/commits/${headSha}/check-runs?filter=${filter}&per_page=100`, 'check_runs')
     .map(row => decodeRestCheckRun(row, headSha));
 }
 
@@ -743,7 +743,13 @@ function readCommitStatuses(input: GhInput, repository: string, headSha: string)
 }
 
 export function readCommitCheckStates(input: GhInput, repository: string, headSha: string) {
-  return [...readCommitChecks(input, repository, headSha), ...readCommitStatuses(input, repository, headSha)]
+  const checks = readCommitChecks(input, repository, headSha, 'latest');
+  const statuses = new Map<string, BoardRollupContextV1>();
+  // GitHub returns commit statuses newest first, including across pages.
+  for (const status of readCommitStatuses(input, repository, headSha)) {
+    if (!statuses.has(status.name)) statuses.set(status.name, status);
+  }
+  return [...checks, ...statuses.values()]
     .map(({ name, status, conclusion }) => ({ name, status, conclusion }));
 }
 

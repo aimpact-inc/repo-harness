@@ -54,6 +54,7 @@ export interface PublicationMergeScenario {
   /** The PR head and base this scenario reports; defaults to the module constants. */
   readonly head?: string;
   readonly base?: string;
+  readonly baseRef?: string;
   /** The required-check view; defaults to one Required / CI check with `checks`. */
   readonly requiredChecks?: readonly { readonly name: string; readonly bucket: string; readonly link?: string; readonly workflow?: string; readonly conclusion?: string }[];
   /** The unfiltered check view the coverage rule reads. */
@@ -80,8 +81,8 @@ export interface PublicationMergeScenario {
   readonly changesRequested?: boolean;
   readonly title?: string;
   readonly body?: string;
-  /** REST `/issues/<pr>/timeline` events for manual closing-link checks; paginated by 100. */
-  readonly timelineEvents?: readonly Record<string, unknown>[];
+  readonly closingIssues?: readonly { readonly number: number; readonly repository?: string; readonly manual?: boolean }[];
+  readonly largeCheckOutput?: boolean;
   readonly merge?: 'ok' | 'head_conflict' | 'internal_error' | 'merge_refused' | 'kill' | 'truncated';
   /** The PR that `repos/<repo>/pulls/<n>` returns after the mutation; `fail` is a failed read. */
   readonly readback?: 'merged' | 'open' | 'fail';
@@ -115,7 +116,8 @@ function unknownPostResponse(scenario: PublicationMergeScenario, review: boolean
 }
 
 export function passingScenario(overrides: Partial<PublicationMergeScenario> = {}): PublicationMergeScenario {
-  return { policyBase: POLICY_ON, policyHead: POLICY_ON, title: 'Ship the executor', body: 'Closes #7\n\nDetails.', ...overrides };
+  return { policyBase: POLICY_ON, policyHead: POLICY_ON, title: 'Ship the executor', body: 'Closes #7\n\nDetails.',
+    closingIssues: overrides.body === undefined ? [{ number: 7 }] : [], ...overrides };
 }
 
 export interface FakeGhResponse {
@@ -199,7 +201,12 @@ export function fakeGhResponse(
     const defaults = [{ name: 'Required / CI', bucket: scenario.checks ?? 'pass', link: `https://github.com/${REPOSITORY}/actions/runs/123/job/456` }];
     const required = scenario.requiredChecks ?? defaults;
     const checks = [...required, ...(scenario.allChecks ?? []).filter(check => !required.some(entry => entry.name === check.name))];
-    return ok(restCheckPages(checks, headSha));
+    const pages = restCheckPages(checks, headSha);
+    if (!scenario.largeCheckOutput) return ok(pages);
+    const [page] = pages;
+    const output = { summary: 'x'.repeat(63_000) };
+    const extra = Array.from({ length: 17 }, (_, index) => ({ ...page!.check_runs[0], name: `Extra ${index}`, output }));
+    return ok([{ total_count: page!.total_count + extra.length, check_runs: [...page!.check_runs, ...extra] }]);
   }
   if (sub?.includes('/status?')) return ok([{ total_count: 0, statuses: [] }]);
   if (sub === `${root}/rules/branches/main?per_page=100`) {
@@ -226,6 +233,18 @@ export function fakeGhResponse(
   }
   if (sub === 'graphql') {
     const query = graphqlQuery(args);
+    if (query.includes('closingIssuesReferences')) {
+      const links = (scenario.closingIssues ?? []).filter(issue => graphqlVariable(args, 'manualOnly') !== 'true' || issue.manual);
+      const pageCount = Math.max(1, Math.ceil(links.length / 100));
+      return ok(Array.from({ length: pageCount }, (_, index) => ({ data: { repository: {
+        nameWithOwner: REPOSITORY, pullRequest: { number: PR, headRefOid: headSha, baseRefOid: baseSha, closingIssuesReferences: {
+          pageInfo: { hasNextPage: index < pageCount - 1 },
+          nodes: links.slice(index * 100, (index + 1) * 100).map(issue => ({
+            number: issue.number, repository: { nameWithOwner: issue.repository ?? REPOSITORY },
+          })),
+        } },
+      } } })));
+    }
     const failThread = scenario.failThread;
     if (failThread !== undefined && graphqlVariable(args, 'id') === failThread.id
       && query.includes(failThread.stage === 'reply' ? 'addPullRequestReviewThreadReply' : 'resolveReviewThread')) {
@@ -294,14 +313,6 @@ export function fakeGhResponse(
     if (stage === 'reply') return ok({ in_reply_to_id: Number(id), html_url: `https://github.com/${REPOSITORY}/pull/${PR}#discussion_r9` });
     appendStatefulEntry(statePath, { kind: 'resolved_thread', value: { id } });
     return ok({ resolved: true });
-  }
-  if (sub?.startsWith(`${root}/issues/${PR}/timeline?`)) {
-    const query = new URLSearchParams(sub.slice(sub.indexOf('?') + 1));
-    const page = Number(query.get('page') ?? '1');
-    const perPage = Number(query.get('per_page') ?? '100');
-    const events = scenario.timelineEvents ?? [];
-    const start = (page - 1) * perPage;
-    return ok(events.slice(start, start + perPage));
   }
   if (sub?.startsWith(`${root}/issues/${PR}/comments?`)) {
     const seeded = (scenario.existingComments ?? []).map((comment) => ({ author_association: 'MEMBER', ...comment }));
@@ -397,13 +408,13 @@ export function fakeGhResponse(
   if (sub === `${root}/pulls/${PR}` || sub === `repos/{owner}/{repo}/pulls/${PR}`) {
     const sequence = scenario.headSequence;
     const head = sequence?.length ? sequence[Math.min(prViewAttempt, sequence.length - 1)]! : headSha;
-    const repository = { id: Number(REPOSITORY_ID), node_id: REPOSITORY_NODE, full_name: REPOSITORY };
+    const repository = { id: Number(REPOSITORY_ID), node_id: REPOSITORY_NODE, full_name: REPOSITORY, default_branch: 'main' };
     const pr = { number: PR, id: PR_NODE, title: scenario.title ?? '', body: scenario.body ?? '',
       html_url: `https://github.com/${REPOSITORY}/pull/${PR}`, draft: false, state: 'open', merged: false, mergeable: true,
       auto_merge: scenario.autoMerge ? { enabled_at: '2026-10-30T00:00:00Z' } : null,
       changed_files: scenario.changedFiles?.length ?? 0,
       head: { sha: head, ref: 'feat/executor', repo: scenario.isCrossRepository ? { id: 1 } : repository },
-      base: { sha: baseSha, ref: 'main', repo: repository },
+      base: { sha: baseSha, ref: scenario.baseRef ?? 'main', repo: repository },
     };
     if (prReadbackAttempt < 0) return ok(pr);
     const readback = scenario.readbackSequence;

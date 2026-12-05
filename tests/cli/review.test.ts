@@ -317,35 +317,36 @@ test('a round above 5 with an owner record on the PR names it in the claim and t
 });
 
 test('a round above 5 accepts an owner record on an issue the PR closes and refuses other issues', async () => {
-  const closing = publishFixture(publishScenario({ body: 'Closes #2000' }));
+  const closingIssue = { body: 'Closes #2000', closingIssues: [{ number: 2000 }] };
+  const closing = publishFixture(publishScenario(closingIssue));
   const accepted = await runPublish(closing, 'gatekeeper', publishReceipt({ round: 6 }), ['--owner-record', ownerRecord('/issues/2000')]);
   expect(accepted.status, accepted.stderr).toBe(0);
-  const other = publishFixture(publishScenario({ body: 'Closes #2000' }));
+  const other = publishFixture(publishScenario(closingIssue));
   const refused = await runPublish(other, 'gatekeeper', publishReceipt({ round: 6 }), ['--owner-record', ownerRecord('/issues/2001')]);
   expect(refused.status).toBe(2);
   expect(other.gh.inputs().some((entry) => entry.input !== '')).toBe(false);
 
-  const manualConnected = { event: 'connected', subject: { number: 2002, repository: { full_name: 'example/repo-harness' } } };
-  const manualDisconnected = { event: 'disconnected', subject: { number: 2002, repository: { full_name: 'example/repo-harness' } } };
-  const manualFixture = publishFixture(publishScenario({ body: 'Refs #2002', timelineEvents: [manualConnected] }));
+  const manualFixture = publishFixture(publishScenario({
+    baseRef: 'feat/parent', body: 'Refs #2002', closingIssues: [{ number: 2002, manual: true }],
+  }));
   const manualAccepted = await runPublish(manualFixture, 'gatekeeper', publishReceipt({ round: 6 }), ['--owner-record', ownerRecord('/issues/2002')]);
   expect(manualAccepted.status, manualAccepted.stderr).toBe(0);
 
-  const unlinkedFixture = publishFixture(publishScenario({ body: 'Refs #2002', timelineEvents: [manualConnected, manualDisconnected] }));
-  const unlinkedRefused = await runPublish(unlinkedFixture, 'gatekeeper', publishReceipt({ round: 6 }), ['--owner-record', ownerRecord('/issues/2002')]);
-  expect(unlinkedRefused.status).toBe(2);
-  expect(unlinkedFixture.gh.inputs().some((entry) => entry.input !== '')).toBe(false);
+  const stacked = publishFixture(publishScenario({ ...closingIssue, baseRef: 'feat/parent' }));
+  const stackedRefused = await runPublish(stacked, 'gatekeeper', publishReceipt({ round: 6 }), ['--owner-record', ownerRecord('/issues/2000')]);
+  expect(stackedRefused.status).toBe(2);
+  expect(stacked.gh.inputs().some((entry) => entry.input !== '')).toBe(false);
 });
 
 test('an owner record must match the closing issue repository and the path kind', async () => {
-  const refuse = async (closing: string, path: string) => {
-    const fixture = publishFixture(publishScenario({ body: `Closes ${closing}` }));
+  const refuse = async (repository: string, path: string) => {
+    const fixture = publishFixture(publishScenario({ body: `Closes ${repository}#2000`, closingIssues: [{ repository, number: 2000 }] }));
     const result = await runPublish(fixture, 'gatekeeper', publishReceipt({ round: 6 }), ['--owner-record', ownerRecord(path)]);
     expect(result.status).toBe(2);
     expect(fixture.gh.inputs().some((entry) => entry.input !== '')).toBe(false);
   };
-  await refuse('other/repo#2000', '/issues/2000');
-  await refuse('example/repo-harness#2000', '/pull/2000');
+  await refuse('other/repo', '/issues/2000');
+  await refuse('example/repo-harness', '/pull/2000');
 });
 
 test('an owner record with a round up to 5 is refused', async () => {

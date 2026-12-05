@@ -1,8 +1,7 @@
 import { spawnSync } from 'child_process';
-import { parseClosingReferences } from '../../core/publication/closing-references';
 import type { InstallProfile } from '../../core/skill-surface/plugin-manifest';
 import { readRestReviewThreads } from '../publication/merge-readiness-reviews';
-import { MANUAL_CLOSING_TIMELINE_JQ, readManualClosingConnections, type ProviderJsonValue } from '../publication/merge-readiness-transport';
+import { readClosingIssueReferences, type ProviderJsonValue } from '../publication/merge-readiness-transport';
 import {
   acceptanceReviewRound,
   patchRightLines,
@@ -151,8 +150,7 @@ export function ghJson(
 export interface PullRequestHead {
   readonly slug: string;
   readonly headSha: string;
-  /** `owner/repo#number` of every issue the PR closes; the repository can differ from the PR's. */
-  readonly closingIssues: readonly string[];
+  readonly base: { readonly sha: string; readonly isDefault: boolean } | null;
 }
 
 export function prHead(run: ReviewPublishGhRunner, prNumber: number): PullRequestHead {
@@ -164,9 +162,12 @@ export function prHead(run: ReviewPublishGhRunner, prNumber: number): PullReques
   }
   const match = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/pull\/([0-9]+)$/.exec(typeof value.html_url === 'string' ? value.html_url : '');
   if (!match || Number(match[2]) !== prNumber) throw new Error('GitHub returned a URL that does not match the requested PR');
-  if (value.body !== null && typeof value.body !== 'string') throw new Error('GitHub returned an invalid PR body');
-  const slug = match[1]!;
-  return { slug, headSha, closingIssues: parseClosingReferences(slug, value.body ?? '').references };
+  const base = value.base;
+  const closingBase = isRecord(base) && typeof base.sha === 'string' && typeof base.ref === 'string'
+    && isRecord(base.repo) && typeof base.repo.default_branch === 'string'
+    ? { sha: base.sha, isDefault: base.ref === base.repo.default_branch }
+    : null;
+  return { slug: match[1]!, headSha, base: closingBase };
 }
 
 /** Read every page of a list endpoint; a read that ends early or exceeds the page cap fails. */
@@ -496,22 +497,10 @@ export function checkConfirmedThreads(
   return alreadyResolved;
 }
 
-function prManualClosingIssues(run: ReviewPublishGhRunner, slug: string, prNumber: number): readonly string[] {
-  const manual = readManualClosingConnections(
-    page => ghValue(run, ['api', `repos/${slug}/issues/${prNumber}/timeline?per_page=100&page=${page}`, '--hostname', 'github.com', '--jq', MANUAL_CLOSING_TIMELINE_JQ]),
-    message => { throw new Error(message); },
-  );
-  if (manual.truncated) {
-    throw new Error(`PR ${slug}#${prNumber} timeline exceeded the page limit while verifying closing connections`);
-  }
-  if (manual.ambiguous_disconnect) return [];
-  return manual.references.map(ref => `${ref.repository.toLowerCase()}#${ref.number}`);
-}
-
 /**
  * Round above the hard stop needs the owner's decision comment on this PR or
- * on an issue the PR closes (via body closing keywords or provider-confirmed
- * manual closing connections). The round cap itself stays the receipt's rule.
+ * on an issue GitHub links for closing. On other bases GitHub ignores closing
+ * keywords, so require a manual link.
  */
 export function checkOwnerRecord(
   ownerRecord: string | undefined,
@@ -532,18 +521,18 @@ export function checkOwnerRecord(
   if (match !== null && match[1] === pr.slug) {
     if (match[2] === 'pull') {
       onThisTarget = Number(match[3]) === prNumber;
-    } else {
-      const target = match[1].toLowerCase() + '#' + match[3];
-      if (pr.closingIssues.includes(target)) {
-        onThisTarget = true;
-      } else if (run !== undefined) {
-        let manual: readonly string[];
-        try {
-          manual = prManualClosingIssues(run, pr.slug, prNumber);
-        } catch (error) {
-          throw new ReviewPublishError('review_publish_provider_unavailable', errorMessage(error), 1);
-        }
-        onThisTarget = manual.includes(target);
+    } else if (run !== undefined) {
+      try {
+        if (pr.base === null) throw new Error('GitHub returned no base and default branch for the PR');
+        const linked = readClosingIssueReferences(
+          args => ghValue(run, [...args, '--hostname', 'github.com']),
+          { repository: pr.slug, number: prNumber, head: pr.headSha, base: pr.base.sha, manualOnly: !pr.base.isDefault },
+          message => { throw new Error(message); },
+        );
+        if (linked.has_next_page) throw new Error('GitHub closing issues were not exhaustively observed');
+        onThisTarget = linked.references.some(ref => ref.repository.toLowerCase() === pr.slug.toLowerCase() && ref.number === Number(match[3]));
+      } catch (error) {
+        throw new ReviewPublishError('review_publish_provider_unavailable', errorMessage(error), 1);
       }
     }
   }

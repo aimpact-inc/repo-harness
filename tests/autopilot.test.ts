@@ -4315,11 +4315,16 @@ test('board fingerprint skips unchanged scheduled ticks (logged board_unchanged)
       const path = args[3]!;
       const head_sha = 'a'.repeat(40);
       if (path.includes('/pulls?')) return { status: 0, stdout: JSON.stringify([standbyPr(3901, '')]) };
-      if (path.includes('/check-runs?')) return { status: 0, stdout: JSON.stringify([{ total_count: 1, check_runs: [{
-        head_sha, name: 'Required / CI', status: 'completed', conclusion: 'success', completed_at: standbyTime, started_at: standbyTime,
-        details_url: null, app: null, check_suite: { id: 1 },
-      }] }]) };
-      if (path.includes('/statuses?')) return { status: 0, stdout: JSON.stringify([[{ context: 'deploy/preview', state: 'success', created_at: standbyTime, target_url: null }]]) };
+      if (path.includes('/check-runs?')) {
+        const check = { head_sha, name: 'Required / CI', status: 'completed', conclusion: 'success',
+          completed_at: standbyTime, started_at: standbyTime, details_url: null, app: null, check_suite: { id: 1 } };
+        const check_runs = path.includes('filter=latest') ? [check] : [check, { ...check, conclusion: 'failure' }];
+        return { status: 0, stdout: JSON.stringify([{ total_count: check_runs.length, check_runs }]) };
+      }
+      if (path.includes('/statuses?')) return { status: 0, stdout: JSON.stringify([
+        [{ context: 'deploy/preview', state: 'success', created_at: standbyTime, target_url: null }],
+        [{ context: 'deploy/preview', state: 'failure', created_at: '2026-12-02T10:00:00Z', target_url: null }],
+      ]) };
       throw new Error('unexpected GitHub request ' + path);
     },
     readIssueThread: () => ({

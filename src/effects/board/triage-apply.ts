@@ -151,9 +151,16 @@ export function gitHubTriageApplyPorts(
     },
     bind_refactor: postComment,
     close_duplicate: (repository, issue, comment) => {
+      const path = `repos/${repository}/issues/${issue}`;
+      const current = readGhJson(ghInput, ['api', '--hostname', 'github.com', path, '--jq', '{number,state,pull_request}']);
+      if (!isRecord(current) || current.number !== issue || current.pull_request != null
+        || (current.state !== 'open' && current.state !== 'closed')) {
+        throw new BoardCollectError(`GitHub did not confirm the state of issue #${issue} in ${repository}`);
+      }
+      if (current.state === 'closed') return;
       postComment(repository, issue, comment);
-      runGhTextWithRunner(ghInput, ['api', '--hostname', 'github.com', '--method', 'PATCH',
-        `repos/${repository}/issues/${issue}`, '-f', 'state=closed', '-f', 'state_reason=not_planned']);
+      runGhTextWithRunner(ghInput, ['api', '--hostname', 'github.com', '--method', 'PATCH', path,
+        '-f', 'state=closed', '-f', 'state_reason=not_planned']);
     },
     post_plan: postComment,
   };

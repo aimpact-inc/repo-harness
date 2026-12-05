@@ -301,6 +301,21 @@ test('triage-apply validates refactor_ids format, blocks cross-unit refactor_ids
   expect(boundCalls[0]).toContain('Seat: advisor t1ad');
 });
 
+test.each(['open', 'closed'] as const)('duplicate triage reads the issue and writes only when open (%s)', (state) => {
+  const writes: string[] = [];
+  const ports = gitHubTriageApplyPorts(process.cwd(), {
+    repo_root: process.cwd(),
+    gh_runner: (args) => {
+      const method = args[args.indexOf('--method') + 1];
+      if (!args.includes('--method')) return { status: 0, stdout: JSON.stringify({ number: 104, state }) };
+      writes.push(method!);
+      return { status: 0, stdout: '{}' };
+    },
+  });
+  ports.close_duplicate('aimpact-inc/repo-harness', 104, 'Duplicate of #101');
+  expect(writes).toEqual(state === 'open' ? ['POST', 'PATCH'] : []);
+});
+
 test('triage defaults max_parallel_writers to 5 and uses auto-pilot target_parallel_workers only for matching repository', () => {
   const repo = tmpWorkspace('rh-triage-autopilot-');
   roots.push(repo);
