@@ -20,6 +20,7 @@ import { PI_ANTIGRAVITY_VERSION, piAntigravityPackages, piPackagePresent } from 
 import { piExecutable, piExecutableIssue, type PiResolutionOptions } from '../../effects/pi-executable';
 import { PiProbeTimeoutError, probeInstalledPi } from '../../effects/pi-host-probe';
 import { piAgentDir } from '../../effects/pi-agent-dir';
+import { agyProbeEnv } from '../../effects/board/seats-catalog';
 
 import * as fs from 'fs';
 import { parseJsonText } from '../../core/evidence/file-syntax';
@@ -289,7 +290,11 @@ export function checkAgyHost(): DoctorCheckResult[] {
   }
 
   const found: DoctorCheckResult = { ...pathCheck, status: 'ok', detail: executable };
-  const result = spawnSync(executable, ['--version'], { encoding: 'utf8', timeout: 5000 });
+  const result = spawnSync(executable, ['--version'], {
+    encoding: 'utf8',
+    timeout: 5000,
+    env: agyProbeEnv(process.env),
+  });
   if (result.status !== 0 || result.error) {
     return [found, { ...versionCheck, status: 'warn', detail: 'agy --version failed.' }];
   }
