@@ -161,6 +161,20 @@ test('seats route reports missing hc, then serves cached documents and follows s
   } finally { await observer.close(); await server.close(); }
 });
 
+test('seats observer maps a failed hc event stream rejection to parents_hc_failed', async () => {
+  const f = fixture();
+  const startup = Promise.withResolvers<void>();
+  f.ports.subscribe = () => ({ done: startup.promise, close: startup.resolve });
+  const observer = startBoardObserver({ ports: f.ports, clock: f.clock });
+  try {
+    await f.tick(0);
+    expect(observer.seats('repo-a')).toEqual({ state: 'pending' });
+    startup.reject(new HerdrCoreError('hc', 'failed', 1));
+    await f.tick(0);
+    expect(observer.seats('repo-a')).toEqual({ state: 'unavailable', reason: 'parents_hc_failed' });
+  } finally { await observer.close(); }
+});
+
 test('failed snapshot and list reads recover on an owned retry without a stream event', async () => {
   for (const failedPort of ['snapshot', 'list'] as const) {
     const f = fixture();

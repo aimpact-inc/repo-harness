@@ -267,7 +267,7 @@ export function startBoardObserver(options: BoardObserverOptions = {}) {
       state.generation++; state.connected = false; state.stream = null;
       state.request?.abort();
       state.debounce?.(); state.debounce = null;
-      state.cache = error instanceof HerdrCoreError && error.reason === 'missing'
+      state.cache = error instanceof HerdrCoreError
         ? { state: 'unavailable', reason: 'parents_hc_failed' }
         : { state: 'pending' };
       state.dirty = true;
