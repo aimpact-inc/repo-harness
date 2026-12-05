@@ -1,7 +1,7 @@
 // What each architecture map layer lights on the base map. The values are the
 // collector's own facts; this module only decides which node each one marks.
 
-import type { ArchctxRefusalV1, ArchitectureImpactTruncationV1, ArchitectureImpactV1, ArchitectureMapImportV1, ArchitectureMapV1, ArchitectureTestCoverageV1 } from '../../contracts/src/core/operator/architecture-map';
+import type { ArchctxRefusalV1, ArchitectureImpactTruncationV1, ArchitectureImpactV1, ArchitectureMapImportV1, ArchitectureMapV1, ArchitectureTestCoverageV1 } from '@rh/core/operator/architecture-map';
 
 export const MAP_LAYERS = ['changes', 'violations', 'pull_requests', 'tests', 'decisions'] as const;
 export type MapLayerId = typeof MAP_LAYERS[number];

@@ -1,13 +1,13 @@
 import { getJson } from "../../api/client";
 import { postDecodedWrite, type OperatorWriteAnswer } from "../../api/write-result";
-import type { RoutingClass } from "../../contracts/src/core/board/seats-settings";
-import { RULES_PROMOTE_KIND } from "../../contracts/src/core/ci/rule-prompt";
+import type { RoutingClass } from "@rh/core/board/seats-settings";
+import { RULES_PROMOTE_KIND } from "@rh/core/ci/rule-prompt";
 import {
   decodeRulesSnapshot,
   RULES_UNAVAILABLE_REASONS,
   type RulesSnapshotV1,
   type RulesUnavailableReason,
-} from "../../contracts/src/core/operator/rules";
+} from "@rh/core/operator/rules";
 
 export type RulesReason = RulesUnavailableReason | "unreachable";
 

@@ -7,7 +7,7 @@
 // kind are one route, and a relation inside one owner has no route. This module
 // computes positions only and adds no fact to the map.
 
-import type { ArchitectureMapNodeV1, ArchitectureMapRelationV1 } from '../../contracts/src/core/operator/architecture-map';
+import type { ArchitectureMapNodeV1, ArchitectureMapRelationV1 } from '@rh/core/operator/architecture-map';
 import { placeLayered, sceneExtent, type PlacedScene, type SceneBox, type SceneRoute } from './architecture-scene';
 
 export const MAP_NODE_HEIGHT = 48;

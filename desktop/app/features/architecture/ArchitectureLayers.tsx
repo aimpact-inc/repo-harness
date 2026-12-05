@@ -1,5 +1,5 @@
 import { Scroll, Text, View } from "nsh";
-import type { ArchitectureMapV1 } from "../../contracts/src/core/operator/architecture-map";
+import type { ArchitectureMapV1 } from "@rh/core/operator/architecture-map";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { FONT_MONO } from "../../theme/fonts";
 import { RhBadge, RhButton, RhCard } from "../../ui";

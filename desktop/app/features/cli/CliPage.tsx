@@ -6,7 +6,7 @@ import {
   decodeCliInventory,
   type CliInventoryEntry,
   type CliInventorySnapshotV1,
-} from "../../contracts/src/core/setup/cli-inventory";
+} from "@rh/core/setup/cli-inventory";
 import { t } from "../../i18n";
 import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
 import {

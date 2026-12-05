@@ -10,8 +10,8 @@ import {
   type CleanupInvestigationStatus,
   type CleanupPlan,
   type CleanupPlanItem,
-} from "../../contracts/src/core/operator/worktree-cleanup-plan";
-import type { WorktreeView } from "../../contracts/src/core/public-projections/worktrees";
+} from "@rh/core/operator/worktree-cleanup-plan";
+import type { WorktreeView } from "@rh/core/public-projections/worktrees";
 import { t } from "../../i18n";
 import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
 import {

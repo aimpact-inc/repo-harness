@@ -9,14 +9,14 @@ import {
   type ReportingHost,
   type ReportingPreset,
 } from "../../api/reads";
-import skillManifest from "../../contracts/assets/skill-commands/manifest.json";
-import type { QuotaReport, QuotaAccountReport } from "../../contracts/src/core/board/quota";
+import skillManifest from "@rh/assets/skill-commands/manifest.json";
+import type { QuotaReport, QuotaAccountReport } from "@rh/core/board/quota";
 import {
   isSurfaceOwner,
   SKILL_TIERS,
   skillTierForOwner,
   type SkillTier,
-} from "../../contracts/src/core/skill-surface/plugin-manifest";
+} from "@rh/core/skill-surface/plugin-manifest";
 import {
   SETUP_HOSTS,
   type SetupCheck,
@@ -28,7 +28,7 @@ import {
   type SetupInstallSelection,
   type SetupSkill,
   type SetupSnapshotV2,
-} from "../../contracts/src/core/setup/types";
+} from "@rh/core/setup/types";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
 import {

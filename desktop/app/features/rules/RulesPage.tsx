@@ -6,8 +6,8 @@ import {
   type WorkspaceLocation,
 } from "../../api/location";
 import { ageWords } from "../../api/reads";
-import type { RuleThemeV1 } from "../../contracts/src/core/ci/rule-candidates";
-import type { RulesSnapshotV1 } from "../../contracts/src/core/operator/rules";
+import type { RuleThemeV1 } from "@rh/core/ci/rule-candidates";
+import type { RulesSnapshotV1 } from "@rh/core/operator/rules";
 import { t } from "../../i18n";
 import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
 import {

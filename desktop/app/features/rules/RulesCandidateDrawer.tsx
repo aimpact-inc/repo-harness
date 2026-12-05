@@ -1,14 +1,14 @@
 import { computed, effect, signal, Text, View } from "nsh";
 import { OperatorHost } from "repo-harness-native";
 import type { OperatorWriteFailure } from "../../api/write-result";
-import { ROUTING_CLASSES, type RoutingClass } from "../../contracts/src/core/board/seats-settings";
+import { ROUTING_CLASSES, type RoutingClass } from "@rh/core/board/seats-settings";
 import type {
   RuleCandidateActionV1,
   RuleGovernance,
   RuleTaskV1,
   RuleThemeV1,
-} from "../../contracts/src/core/ci/rule-candidates";
-import { isRulesPromptText, type RulesSnapshotV1 } from "../../contracts/src/core/operator/rules";
+} from "@rh/core/ci/rule-candidates";
+import { isRulesPromptText, type RulesSnapshotV1 } from "@rh/core/operator/rules";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { FONT_MONO } from "../../theme/fonts";
 import {

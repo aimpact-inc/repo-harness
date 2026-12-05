@@ -2,20 +2,20 @@ import "../theme/fonts";
 import { mount, signal, View } from "nsh";
 import { Window } from "nsh/desktop";
 import { rulesCandidateId, type WorkspaceLocation } from "../api/location";
-import type { DevActivitySnapshotV2 } from "../contracts/src/core/dev-activity/types";
-import type { OperatorRepositoryV1 } from "../contracts/src/core/operator/repositories";
-import type { AntigravityAcpStatusV1 } from "../contracts/src/core/operator/antigravity-acp";
-import type { BotAccessSnapshotV1 } from "../contracts/src/core/operator/bot-access";
-import type { SlackReviewsSnapshotV1 } from "../contracts/src/core/operator/slack-review";
-import type { CliInventorySnapshotV1 } from "../contracts/src/core/setup/cli-inventory";
-import type { SetupSnapshotV2 } from "../contracts/src/core/setup/types";
-import type { AgentsSettingsV1 } from "../contracts/src/core/board/agents-settings";
-import { DEFAULT_SEATS_CONFIG, SEAT_IDS, type SeatsSettingsV1 } from "../contracts/src/core/board/seats-settings";
-import type { SeatOverridesResponseV1 } from "../contracts/src/core/board/seat-overrides";
-import type { QuotaReport } from "../contracts/src/core/board/quota";
-import type { RulesSnapshotV1 } from "../contracts/src/core/operator/rules";
-import type { BoardV1 } from "../contracts/src/core/board/board";
-import type { BoardParentsV1, BoardSeatsV1 } from "../contracts/src/core/board/parents";
+import type { DevActivitySnapshotV2 } from "@rh/core/dev-activity/types";
+import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
+import type { AntigravityAcpStatusV1 } from "@rh/core/operator/antigravity-acp";
+import type { BotAccessSnapshotV1 } from "@rh/core/operator/bot-access";
+import type { SlackReviewsSnapshotV1 } from "@rh/core/operator/slack-review";
+import type { CliInventorySnapshotV1 } from "@rh/core/setup/cli-inventory";
+import type { SetupSnapshotV2 } from "@rh/core/setup/types";
+import type { AgentsSettingsV1 } from "@rh/core/board/agents-settings";
+import { DEFAULT_SEATS_CONFIG, SEAT_IDS, type SeatsSettingsV1 } from "@rh/core/board/seats-settings";
+import type { SeatOverridesResponseV1 } from "@rh/core/board/seat-overrides";
+import type { QuotaReport } from "@rh/core/board/quota";
+import type { RulesSnapshotV1 } from "@rh/core/operator/rules";
+import type { BoardV1 } from "@rh/core/board/board";
+import type { BoardParentsV1, BoardSeatsV1 } from "@rh/core/board/parents";
 import { RhButton } from "../ui";
 import { AntigravityAcpPage } from "../features/antigravity-acp/AntigravityAcpPage";
 import { BoardPage } from "../features/board/BoardPage";
@@ -549,6 +549,7 @@ const SAMPLE_BOARD: BoardV1 = {
       merge_readiness: null,
       merge_readiness_observed_at: null,
       tier: "medium",
+      dual_review: false,
       second_review: "not_required",
       gatekeeper_review: "none",
       writer_models: ["gpt-6.2-sol"],

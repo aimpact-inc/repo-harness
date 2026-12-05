@@ -1,12 +1,12 @@
 import { batch, signal, Storage, type Accessor } from "nsh";
 import { OperatorHost } from "repo-harness-native";
-import { decodeDevActivitySnapshot } from "../contracts/src/core/dev-activity/decode";
-import type { DevActivitySnapshotV2 } from "../contracts/src/core/dev-activity/types";
+import { decodeDevActivitySnapshot } from "@rh/core/dev-activity/decode";
+import type { DevActivitySnapshotV2 } from "@rh/core/dev-activity/types";
 import {
   decodeOperatorRepositories,
   type OperatorRepositoriesV1,
   type OperatorRepositoryV1,
-} from "../contracts/src/core/operator/repositories";
+} from "@rh/core/operator/repositories";
 import {
   DEFAULT_LOCATION,
   parseWorkspaceLocation,

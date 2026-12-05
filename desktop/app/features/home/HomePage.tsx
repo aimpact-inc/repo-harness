@@ -3,8 +3,8 @@ import {
   DEV_ACTIVITY_COLUMNS,
   type DevActivityItem,
   type DevActivitySnapshotV2,
-} from "../../contracts/src/core/dev-activity/types";
-import type { WorktreesSnapshot } from "../../contracts/src/core/public-projections/worktrees";
+} from "@rh/core/dev-activity/types";
+import type { WorktreesSnapshot } from "@rh/core/public-projections/worktrees";
 import type { WorkspaceLocation } from "../../api/location";
 import {
   ageWords,

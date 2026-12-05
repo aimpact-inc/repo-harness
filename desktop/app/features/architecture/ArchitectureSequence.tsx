@@ -6,7 +6,7 @@ import {
   type ArchitectureMapFlowStepV1,
   type ArchitectureMapFlowV1,
   type ArchitectureMapV1,
-} from "../../contracts/src/core/operator/architecture-map";
+} from "@rh/core/operator/architecture-map";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { FONT_MONO } from "../../theme/fonts";
 import { ExternalLink, RhBadge, RhButton, RhCard } from "../../ui";

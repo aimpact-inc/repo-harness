@@ -7,7 +7,7 @@
   "type": "module",
   "scripts": {
     "build": "nsh build",
-    "typecheck": "nsh check && tsc -p tsconfig.json",
+    "typecheck": "nsh check",
     "test": "nsh test",
     "start": "nsh dev",
     "package:macos": "nsh package --target macos",

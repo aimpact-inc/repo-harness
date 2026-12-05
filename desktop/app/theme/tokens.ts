@@ -1,5 +1,5 @@
 import { token } from "nsh";
-import tokensDocument from "./tokens.json";
+import tokensDocument from "@rh/design-tokens";
 
 export const DESIGN_TOKENS = tokensDocument;
 

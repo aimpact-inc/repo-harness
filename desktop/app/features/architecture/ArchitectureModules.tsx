@@ -1,5 +1,5 @@
 import { Scroll, Text, View, type JSX } from "nsh";
-import { flowSteps, type ArchitectureMapNodeV1, type ArchitectureMapV1 } from "../../contracts/src/core/operator/architecture-map";
+import { flowSteps, type ArchitectureMapNodeV1, type ArchitectureMapV1 } from "@rh/core/operator/architecture-map";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { FONT_MONO } from "../../theme/fonts";
 import { RhBadge, RhButton, RhCard } from "../../ui";

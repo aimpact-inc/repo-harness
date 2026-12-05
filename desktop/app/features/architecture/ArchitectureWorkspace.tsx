@@ -5,8 +5,8 @@ import type {
   ModuleDetailV1,
   ModuleIndexV1,
   ModuleState,
-} from "../../contracts/src/core/architecture/module-view";
-import type { ModuleReviewPromptV1 } from "../../contracts/src/core/review/module-review-prompt";
+} from "@rh/core/architecture/module-view";
+import type { ModuleReviewPromptV1 } from "@rh/core/review/module-review-prompt";
 import {
   ARCHITECTURE_CAPABILITY_ID,
   ARCHITECTURE_REFACTOR_STATUS_ORDER,
@@ -15,8 +15,8 @@ import {
   decodeArchitectureRefactorDecisions,
   decodeArchitectureReviewPrompt,
   type ArchitectureRefactorDecisionsV1,
-} from "../../contracts/src/core/operator/architecture";
-import type { ArchitectureMapV1 } from "../../contracts/src/core/operator/architecture-map";
+} from "@rh/core/operator/architecture";
+import type { ArchitectureMapV1 } from "@rh/core/operator/architecture-map";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
 import {

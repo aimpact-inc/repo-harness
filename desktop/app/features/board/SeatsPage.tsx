@@ -6,18 +6,18 @@ import {
   type QuotaReport,
   type QuotaWindowReport,
   type QuotaWindowState,
-} from "../../contracts/src/core/board/quota";
+} from "@rh/core/board/quota";
 import {
   SEAT_OVERRIDE_INSTRUCTION_MAX_LENGTH,
   type SeatRouteOverrideV1,
-} from "../../contracts/src/core/board/seat-overrides";
-import { agySeatLimits, buildSeatLaunch, type SeatLimitLevel } from "../../contracts/src/core/board/seat-launch";
+} from "@rh/core/board/seat-overrides";
+import { agySeatLimits, buildSeatLaunch, type SeatLimitLevel } from "@rh/core/board/seat-launch";
 import {
   effectiveSeatConfig,
   seatAccount,
   seatAccountQuotas,
   seatOnCredits,
-} from "../../contracts/src/core/board/seat-routing";
+} from "@rh/core/board/seat-routing";
 import {
   CODEX_CREDIT_MODES,
   MODEL_FAMILY_LABELS,
@@ -46,8 +46,8 @@ import {
   type SeatsConfigV1,
   type SeatsSettingsV1,
   type WorkerSeatId,
-} from "../../contracts/src/core/board/seats-settings";
-import type { SetupSnapshotV2 } from "../../contracts/src/core/setup/types";
+} from "@rh/core/board/seats-settings";
+import type { SetupSnapshotV2 } from "@rh/core/setup/types";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
 import {

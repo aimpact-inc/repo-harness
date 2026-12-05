@@ -7,7 +7,7 @@
 // capability's components, processes and namespaces are not on this map. This
 // module adds no fact to the map.
 
-import type { ArchitectureMapNodeV1, ArchitectureMapV1 } from '../../contracts/src/core/operator/architecture-map';
+import type { ArchitectureMapNodeV1, ArchitectureMapV1 } from '@rh/core/operator/architecture-map';
 import { capabilityOwners } from './architecture-map-layers';
 import { borderPoint, placeLayered, repairRoute, sceneExtent, type PlacedScene, type Point, type SceneBox, type SceneRoute } from './architecture-scene';
 

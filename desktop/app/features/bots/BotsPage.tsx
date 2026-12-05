@@ -1,19 +1,19 @@
 import { computed, effect, Scroll, signal, Text, View } from "nsh";
 import { ageWords } from "../../api/reads";
-import { NOTIFY_CHANNELS, NOTIFY_INSTALL_COMMAND, NOTIFY_START_COMMAND } from "../../contracts/src/core/decision/notify-relay-record";
+import { NOTIFY_CHANNELS, NOTIFY_INSTALL_COMMAND, NOTIFY_START_COMMAND } from "@rh/core/decision/notify-relay-record";
 import type {
   BotAccessSnapshotV1,
   HcTerminalStatus,
   McpAuditProjection,
   RegistryRepoProjection,
-} from "../../contracts/src/core/operator/bot-access";
-import type { NotifyDeliveryState } from "../../contracts/src/core/operator/notify-status";
+} from "@rh/core/operator/bot-access";
+import type { NotifyDeliveryState } from "@rh/core/operator/notify-status";
 import type {
   SlackReviewReason,
   SlackReviewState,
   SlackReviewsSnapshotV1,
   SlackReviewThreadV1,
-} from "../../contracts/src/core/operator/slack-review";
+} from "@rh/core/operator/slack-review";
 import { t } from "../../i18n";
 import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
 import {

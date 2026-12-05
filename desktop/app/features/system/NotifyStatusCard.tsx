@@ -4,7 +4,7 @@ import { fetchNotifyStatus } from "../../api/reads";
 import {
   NOTIFY_STATUS_KEYS,
   type NotifyStatusV1,
-} from "../../contracts/src/core/operator/notify-status";
+} from "@rh/core/operator/notify-status";
 import { t } from "../../i18n";
 import { RhBadge, RhCard, RhKeyValue, RhSpinner } from "../../ui";
 

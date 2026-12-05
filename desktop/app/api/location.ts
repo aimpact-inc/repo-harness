@@ -1,4 +1,4 @@
-import { TOOL_CATALOG } from "../contracts/src/core/tools/catalog";
+import { TOOL_CATALOG } from "@rh/core/tools/catalog";
 
 export const CAPABILITY_ID = /^capability\.[a-z0-9-]+(\.[a-z0-9-]+)+$/u;
 

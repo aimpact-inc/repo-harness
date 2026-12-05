@@ -1,5 +1,5 @@
 import { getJson } from "../../api/client";
-import { decodeSetupSnapshot } from "../../contracts/src/core/setup/decode";
+import { decodeSetupSnapshot } from "@rh/core/setup/decode";
 import type {
   SetupCheck,
   SetupHost,
@@ -7,7 +7,7 @@ import type {
   SetupSkill,
   SetupSkillHostRow,
   SetupSnapshotV2,
-} from "../../contracts/src/core/setup/types";
+} from "@rh/core/setup/types";
 
 export const SETUP_CHECK_COMMAND = "rh setup check";
 export const SKILL_UPDATE_COMMAND = "rh update";

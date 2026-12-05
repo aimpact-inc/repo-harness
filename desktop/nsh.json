@@ -33,7 +33,12 @@
   },
   "resolve": {
     "alias": {
+      "@rh/core": "../src/core",
+      "@rh/assets": "../assets",
+      "@rh/design-tokens": "../docs/design/operator-console/design-system/tokens.json",
+      "archctx-contracts/schemas": "./node_modules/archctx-contracts/schemas",
       "archctx-contracts": "./app/contracts/archctx-browser.ts",
+      "mdast-util-from-markdown": "./node_modules/mdast-util-from-markdown/index.js",
       "crypto": "./app/contracts/shims/crypto.ts",
       "node:crypto": "./app/contracts/shims/crypto.ts",
       "node:util/types": "./app/contracts/shims/util-types.ts"

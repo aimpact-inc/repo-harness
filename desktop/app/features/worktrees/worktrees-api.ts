@@ -5,7 +5,7 @@ import {
   worktreeDigestRow,
   type WorktreeCleanupRequest,
   type WorktreeCleanupResult,
-} from "../../contracts/src/core/operator/worktree-cleanup";
+} from "@rh/core/operator/worktree-cleanup";
 import {
   decodeCleanupExecutionResult,
   decodeCleanupInvestigationJob,
@@ -16,12 +16,12 @@ import {
   type CleanupExecutionResult,
   type CleanupInvestigationStatus,
   type CleanupPlan,
-} from "../../contracts/src/core/operator/worktree-cleanup-plan";
+} from "@rh/core/operator/worktree-cleanup-plan";
 import {
   decodeWorktrees,
   type WorktreeView,
   type WorktreesSnapshot,
-} from "../../contracts/src/core/public-projections/worktrees";
+} from "@rh/core/public-projections/worktrees";
 import { isOperatorMessageKey, t } from "../../i18n";
 import type { SemanticTone } from "../../ui";
 import { getJson } from "../../api/client";

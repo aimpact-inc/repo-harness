@@ -6,7 +6,7 @@
 // own lines (a node's total minus its children's totals) summed by layer. The
 // layout returns the shared placed scene and adds no fact to the map.
 
-import type { ArchitectureMapNodeV1, ArchitectureMapV1 } from '../../contracts/src/core/operator/architecture-map';
+import type { ArchitectureMapNodeV1, ArchitectureMapV1 } from '@rh/core/operator/architecture-map';
 import { DASHED_KINDS } from './architecture-map-layout';
 import type { PlacedScene, SceneBox, SceneRoute } from './architecture-scene';
 

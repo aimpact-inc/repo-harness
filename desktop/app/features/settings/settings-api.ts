@@ -16,7 +16,7 @@ import {
   type AgentsSettingsChangeV1,
   type AgentsSettingsRequestV1,
   type AgentsSettingsV1,
-} from "../../contracts/src/core/board/agents-settings";
+} from "@rh/core/board/agents-settings";
 
 const AGENTS_SETTINGS_PATH = "/api/v1/settings/agents";
 

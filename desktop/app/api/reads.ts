@@ -6,25 +6,25 @@ import {
   type DevActivitySnapshotV2,
   type DevActivitySourceHealth,
   type DevActivitySourceStatus,
-} from "../contracts/src/core/dev-activity/types";
-import { decodeNotifyStatus, type NotifyStatusV1 } from "../contracts/src/core/operator/notify-status";
-import type { OperatorRepositoryV1 } from "../contracts/src/core/operator/repositories";
+} from "@rh/core/dev-activity/types";
+import { decodeNotifyStatus, type NotifyStatusV1 } from "@rh/core/operator/notify-status";
+import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
 import {
   decodeRuntimeOverlay,
   type RuntimeOverlay,
-} from "../contracts/src/core/operator/runtime-status";
+} from "@rh/core/operator/runtime-status";
 import {
   decodeTaskExecutionView,
   type ExecutionStateUnavailableReason,
   type TaskExecutionViewEntry,
   type TaskExecutionViewV1,
-} from "../contracts/src/core/operator/execution-state";
+} from "@rh/core/operator/execution-state";
 import {
   decodeTestsSnapshot,
   TESTS_UNAVAILABLE_REASONS,
   type TestsSnapshotV1,
   type TestsUnavailableReason,
-} from "../contracts/src/core/operator/tests";
+} from "@rh/core/operator/tests";
 import { getJson, postWrite, type ApiWriteResult } from "./client";
 import { relativeAge, t } from "../i18n";
 

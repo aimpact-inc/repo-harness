@@ -5,18 +5,18 @@ import {
   type ItemOwner,
   type VerifiedTask,
 } from "../../api/reads";
-import type { BoardAttentionV1 } from "../../contracts/src/core/board/attention";
+import type { BoardAttentionV1 } from "@rh/core/board/attention";
 import type {
   BoardItemV1,
   BoardPullRequestV1,
   BoardV1,
-} from "../../contracts/src/core/board/board";
+} from "@rh/core/board/board";
 import {
   itemPullRequests,
   primaryPullRequest,
-} from "../../contracts/src/core/board/pull-requests";
-import { newestTaskMessageFirst } from "../../contracts/src/core/fleet/task-message-order";
-import type { TaskMessageReceiptView, TaskMessageView } from "../../contracts/src/core/operator/task-messages";
+} from "@rh/core/board/pull-requests";
+import { newestTaskMessageFirst } from "@rh/core/fleet/task-message-order";
+import type { TaskMessageReceiptView, TaskMessageView } from "@rh/core/operator/task-messages";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { FONT_MONO } from "../../theme/fonts";
 import {

@@ -1,6 +1,6 @@
 import { Canvas, Path2D, signal, Text, View } from "nsh";
 import { CAPABILITY_ID } from "../../api/location";
-import { isGroupNode, type GraphNode, type ModuleGraph as ModuleGraphV1 } from "../../contracts/src/core/architecture/module-view";
+import { isGroupNode, type GraphNode, type ModuleGraph as ModuleGraphV1 } from "@rh/core/architecture/module-view";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { architectureCanvasPalette } from "../../theme/architecture-palette";
 import { FONT_MONO, FONT_SANS } from "../../theme/fonts";

@@ -1,7 +1,7 @@
 import { batch, effect, signal, type Accessor } from "nsh";
 import { OperatorHost } from "repo-harness-native";
-import { isRecord } from "../../contracts/src/core/evidence/is-record";
-import { decodeSeatPool } from "../../contracts/src/core/board/seat-pool";
+import { isRecord } from "@rh/core/evidence/is-record";
+import { decodeSeatPool } from "@rh/core/board/seat-pool";
 import {
   decodeSeatOverrideResult,
   decodeSeatOverridesResponse,
@@ -11,7 +11,7 @@ import {
   type SeatOverrideSetRequestV1,
   type SeatOverridesResponseV1,
   type SeatOverridesV1,
-} from "../../contracts/src/core/board/seat-overrides";
+} from "@rh/core/board/seat-overrides";
 import {
   AGY_READONLY_SEAT_TOOLS,
   COUNCIL_TOOLS,
@@ -40,8 +40,8 @@ import {
   type SeatsSettingsRequestV1,
   type SeatsSettingsV1,
   type WorkerSeatId,
-} from "../../contracts/src/core/board/seats-settings";
-import { agySeatStarter } from "../../contracts/src/core/board/recommended-models";
+} from "@rh/core/board/seats-settings";
+import { agySeatStarter } from "@rh/core/board/recommended-models";
 import { postDecodedWrite, type OperatorWriteAnswer } from "../../api/write-result";
 import {
   createSettingsForm,
