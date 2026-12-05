@@ -124,15 +124,13 @@ CodeGraph index: `rh init` or `rh arch codegraph` builds one when a task needs
 it. A host that switches from `local` to `cloud` keeps its Herdr skill copy and
 `hc`; the cloud profile only stops installing them.
 
-Remote-only commands fail closed with `remote_only` before any action and
-before a plugin guard. The list is `REMOTE_ONLY_COMMANDS` in
-`src/cli/installer/remote-only.ts`; `rh doctor --json` prints it in the
-`install-profile` check as `remote_only`:
-
-- `seats` (including `seats council`), `autopilot`, `quota`, `capacity publish`, `herdr`, `events`
-- `review round`, `review status`, `review close`, `review cancel`
-- `board dispatch`, `board review`, `board seats`, `board attention`,
-  `board advisor`, `board advisor-timer`, `board closeout`, `board reap`
+Each command declares its environment (`local`, `cloud`, or `both`) at its
+Commander registration site in `src/cli/commands/` or `src/cli/index.ts`. On
+the `cloud` profile, `local`-only commands fail closed with `remote_only` before
+any action or plugin guard. On the `local` profile (or with no recorded state),
+`cloud`-only commands fail closed with `cloud_only`. Run `rh commands --json`
+to inspect every command's `environment` and `plugin`, or `rh doctor --json`
+to read the collapsed `install-profile.remote_only` list.
 
 On the cloud profile, `rh doctor` reports `magpie`, `herdr-notify-relay`,
 `board-attention-watcher` and `board-advisor-timer` as `na` and does not probe
@@ -164,10 +162,14 @@ not add a personal access token, a Codex, Gemini or magpie credential, or a
 Keychain credential to the environment (owner decision, #3875).
 
 The proxy refuses GitHub GraphQL from these sessions (HTTP 403, "use the REST
-API"). Commands that read the board through GraphQL, for example
-`rh board parents`, `board read`, `board triage-apply`, `board merge`,
-`rh review publish` and `rh publication merge`, fail there until they move to
-REST.
+API"). Most board, review, and publication operations use GitHub REST (#3880).
+Hand off these GraphQL-dependent operations to the local Mac host:
+
+- `rh board merge` for live merges, including `--all`.
+- `rh publication merge` for live merges.
+- `rh board post disposition`, which checks the PR target with `gh pr view`.
+- `rh review publish` above round 5 when `--owner-record` points to a comment
+  on an issue the PR closes.
 
 ## Update
 
@@ -225,7 +227,7 @@ command that adds `architecture`. `--with-obsidian-skills` needs
 Update also reconciles the installed runtime dependency closure. It requires
 exact package-local `archctx` and `archctx-contracts` versions, ArchContext's
 exact package-local CodeGraph dependency, Node `>=22.22 <27`, and a successful
-`archctx capabilities --json` handshake. With `architecture`, update refreshes
+archctx `capabilities --json` handshake. With `architecture`, update refreshes
 the exact global CodeGraph CLI and MCP. Waza and Mermaid are mutable
 third-party providers: `install` fetches them by default
 (`--no-external-skills` opts out), and `update` refreshes them only with
@@ -395,7 +397,9 @@ global package.
 | `install_state_invalid_ownership` | A ledger entry has an unknown path, a malformed shape, or an owner that is not enabled. | `rh install --state` |
 | `install_plugin_unknown` | `--plugins` names an unknown id. | Use an id from the table above. |
 | `install_plugin_unavailable` | An explicit plugin is unavailable (no host program, or no host for its skills in the target), or a CodeGraph policy without `architecture`. | Install the host program, choose a target with its host, or drop the plugin. |
-| `remote_only` | A remote-only command runs on the cloud profile. | Run the command on a local host with Herdr, for example through Remote Control. |
+| `remote_only` | A `local`-only command runs on the cloud profile. | Run the command on a local host with Herdr, for example through Remote Control. |
+| `cloud_only` | A `cloud`-only command runs on a local host. | Run the command in a cloud-profile container. |
+| `command_environment_undeclared` | A command has no declared environment (`local`, `cloud`, or `both`). | Declare the command environment at its Commander registration site. |
 | `candidate_request_protocol_retired` | An older parent sent a protocol 1 candidate request. | `bun add -g repo-harness@<version> --no-cache && rh update` |
 
 ## Retired Protocols

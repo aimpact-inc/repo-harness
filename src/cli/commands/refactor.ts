@@ -1,4 +1,5 @@
 import { Command, InvalidArgumentError } from 'commander';
+import { declareCommandEnvironment } from '../installer/command-environment';
 import { ArchctxClientError } from '../../core/architecture/projection';
 import {
   REFACTOR_DECISIONS,
@@ -312,7 +313,7 @@ function fail(error: unknown): void {
 }
 
 export function buildRefactorCommand(): Command {
-  const command = new Command('refactor').description('Show measured refactor suggestions, verify outcomes, and record user decisions');
+  const command = declareCommandEnvironment(new Command('refactor'), 'both').description('Show measured refactor suggestions, verify outcomes, and record user decisions');
   command.command('recommendations')
     .description('Show measured v2 refactor findings with coverage; never executes a refactor')
     .option('--repo <path>', 'Repository root', '.')

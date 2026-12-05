@@ -4,7 +4,6 @@ import { existsSync, readFileSync } from "fs";
 import { join, posix } from "path";
 import { decodePlanBlock } from "../src/core/board/plan-block";
 import { REVIEW_SEVERITY_BAR } from "../src/core/review/finding-severity";
-import { REMOTE_ONLY_COMMANDS } from "../src/cli/installer/remote-only";
 
 // SSD-06 migration: the pre-cutover 19-facade public action command surface
 // (all living flat under assets/skill-commands/) collapses into the plan's
@@ -745,7 +744,7 @@ describe("repo-harness action command skills", () => {
     expect(skill).toContain("Never call `rh publication merge`");
   });
 
-  test("repo-harness-cloud-bridge covers every remote_only command, Remote Control hand-off, token boundary, and #3880 GraphQL limit", () => {
+  test("repo-harness-cloud-bridge points to rh commands --json and rh doctor --json without duplicating command lists", () => {
     const skill = readSkillPackage("repo-harness-cloud-bridge");
     const frontmatter = skill.match(/^---\n([\s\S]*?)\n---/)?.[1] ?? "";
     const flagged = skill.split("\n").filter((line) => RUNTIME_RED_FLAGS.some((pattern) => pattern.test(line)));
@@ -756,10 +755,8 @@ describe("repo-harness action command skills", () => {
     expect(flagged).toEqual([]);
     expect(skill).toContain("Bot entrypoint.");
     expect(skill).toContain("rh doctor --json");
-    expect(skill).toContain("REMOTE_ONLY_COMMANDS");
-    for (const command of REMOTE_ONLY_COMMANDS) {
-      expect(skill, `missing remote_only command: ${command}`).toContain(`rh ${command}`);
-    }
+    expect(skill).toContain("rh commands --json");
+    expect(skill).not.toContain("REMOTE_ONLY_COMMANDS");
     expect(skill).toContain("Remote Control");
     expect(skill).toContain("GitHub App");
     expect(skill).toContain("personal access token (PAT)");

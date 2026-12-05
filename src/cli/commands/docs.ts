@@ -1,4 +1,5 @@
 import { Command } from 'commander';
+import { declareCommandEnvironment } from '../installer/command-environment';
 import { existsSync, readFileSync, readdirSync } from 'fs';
 import { dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
@@ -64,7 +65,7 @@ function formatList(entries: RuntimeDocEntry[], asJson = false): string {
 }
 
 export function buildDocsCommand(): Command {
-  const docs = new Command('docs').description('Resolve bundled repo-harness runtime documentation');
+  const docs = declareCommandEnvironment(new Command('docs'), 'both').description('Resolve bundled repo-harness runtime documentation');
 
   docs
     .command('list')

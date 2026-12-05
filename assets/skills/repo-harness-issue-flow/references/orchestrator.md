@@ -8,8 +8,8 @@ split, boundaries, parent and child publishing, claims, CI and review-record
 reading, thread resolution, controlled merge eligibility and parent closeout);
 this file does not repeat those rules.
 
-Every Herdr-seat command below is `remote_only` on the `cloud` install profile
-(`src/cli/installer/remote-only.ts`). A coordinator with only `gh` and `git`
+Every Herdr-seat command below declares environment `local` and fails closed
+with `remote_only` on the `cloud` install profile (`rh commands --json`). A coordinator with only `gh` and `git`
 follows `coordinator-gh.md` and hands off the steps in this file to the local
 host.
 

@@ -44,7 +44,8 @@ import {
 } from '../src/effects/host-config/install-state';
 import { isCommandPlugin, ownerEnabled, PLUGIN_IDS, PLUGIN_TIERS, type PluginId, type PluginSelection, type SurfaceOwner } from '../src/core/skill-surface/plugin-manifest';
 import { installSelection, runTransactionalRuntimeRefresh } from '../src/cli/runtime-transaction';
-import { assertCommandRunsOnProfile, RemoteOnlyCommandError } from '../src/cli/installer/remote-only';
+import { buildProgram } from '../src/cli/index';
+import { assertCommandRunsInEnvironment, RemoteOnlyCommandError } from '../src/cli/installer/command-environment';
 import { CANDIDATE_RECONCILE_STEP, type GlobalRuntimeOptions, type GlobalRuntimeResult } from '../src/cli/commands/global-runtime';
 import { CandidateRequestProtocolRetiredError, parseCandidateRequest } from '../src/cli/commands/candidate-reconciliation';
 import { PI_ANTIGRAVITY_SOURCE, PI_ANTIGRAVITY_VERSION, installPiAntigravityPackage, installPiPackage, ownedPiPackages } from '../src/cli/installer/pi-package';
@@ -1610,14 +1611,25 @@ describe('install selection', () => {
     }
   }));
 
-  test('the cloud profile stops each remote-only command before its action and runs the rest', () => withHome((env) => {
-    for (const path of ['seats council', 'board dispatch', 'board advisor-timer start', 'autopilot status', 'review round', 'quota', 'herdr notify']) {
-      expect(() => assertCommandRunsOnProfile('cloud', path), path).toThrow(RemoteOnlyCommandError);
-      expect(() => assertCommandRunsOnProfile('local', path), path).not.toThrow();
-      expect(() => assertCommandRunsOnProfile(null, path), path).not.toThrow();
+  test('the cloud profile stops each local-only command before its action and runs the rest', () => withHome((env) => {
+    const program = buildProgram();
+    const resolveCommand = (path: string) => {
+      let current = program;
+      for (const segment of path.split(' ')) {
+        const next = current.commands.find(child => child.name() === segment);
+        if (!next) throw new Error(`missing registered command: ${path}`);
+        current = next;
+      }
+      return current;
+    };
+    for (const path of ['seats council', 'board dispatch', 'board advisor-timer start', 'autopilot status', 'review round', 'review collect', 'quota', 'herdr notify start', 'worktrees runtime', 'worktrees notify-merged', 'operator serve']) {
+      const command = resolveCommand(path);
+      expect(() => assertCommandRunsInEnvironment('cloud', command), path).toThrow(RemoteOnlyCommandError);
+      expect(() => assertCommandRunsInEnvironment('local', command), path).not.toThrow();
+      expect(() => assertCommandRunsInEnvironment(null, command), path).not.toThrow();
     }
-    for (const path of ['board merge', 'board post', 'board read', 'review publish', 'state resolve', 'worktrees start', 'seatsx']) {
-      expect(() => assertCommandRunsOnProfile('cloud', path), path).not.toThrow();
+    for (const path of ['board merge', 'board post', 'board read', 'review publish', 'state resolve', 'worktrees start', 'install', 'doctor', 'security scan']) {
+      expect(() => assertCommandRunsInEnvironment('cloud', resolveCommand(path)), path).not.toThrow();
     }
     writePath(installStateFixturePath(env), `${JSON.stringify({ ...seededState(['architecture', 'product'], ['architecture', 'product']), profile: 'cloud' })}\n`);
     const refused = spawnSync(process.execPath, [CLI, 'board', 'dispatch', '--parent', '1', '--space', 'cloud'], { cwd: ROOT, encoding: 'utf-8', env });

@@ -27,7 +27,8 @@ Board merge and holds, §9.4 Cloud GraphQL prerequisite) · §10 Close out.
 ## Runtime boundary and local-host hand-offs
 
 A host on the `cloud` install profile fails closed with `remote_only` on every
-command in `REMOTE_ONLY_COMMANDS` (`src/cli/installer/remote-only.ts`). Run
+command whose declared environment is `local` (inspect with `rh commands --json`
+or `rh doctor --json`). Run
 every GitHub-only step below directly. For each seat-dependent or local-only
 step, stop and hand off the named inputs to a local host with Herdr (for
 example through Remote Control, or report the step to the owner):
