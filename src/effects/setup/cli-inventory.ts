@@ -36,6 +36,7 @@ import { startObservationLoop } from '../observation-loop';
 import {
   resolveWindowsLaunchTarget,
   resolveWindowsPathCommand,
+  windowsPathDirectories,
   windowsPathExtensions,
   type WindowsLaunchTarget,
 } from '../process-windows-launcher.mjs';
@@ -74,11 +75,6 @@ function envValue(env: NodeJS.ProcessEnv, name: string, platform: NodeJS.Platfor
 
 function splitPathEntries(value: string, platform: NodeJS.Platform): string[] {
   return value.split(pathDelimiter(platform)).filter(entry => entry !== '');
-}
-
-function scanPathEntries(value: string, platform: NodeJS.Platform): string[] {
-  const entries = splitPathEntries(value, platform);
-  return platform === 'win32' ? entries.map(dir => dir.trim().replace(/^"(.*)"$/u, '$1')).filter(Boolean) : entries;
 }
 
 const windowsPathKey = (path: string): string => win32.normalize(path).replaceAll('\\', '/').replace(/\/+$/u, '').toLowerCase();
@@ -178,45 +174,19 @@ export class CliListingError extends Error {
   }
 }
 
-/** True when `name` is an executable file in a PATH directory. A probe that returns null cannot tell "absent" from "failed". */
+/** A probe that returns null cannot tell an absent manager from a failed listing. */
 async function onPath(name: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): Promise<boolean> {
-  const dirs = scanPathEntries(envValue(env, 'PATH', platform) ?? '', platform);
-  if (platform !== 'win32') {
-    for (const dir of dirs) {
-      if (!isAbsolute(dir)) continue;
-      try {
-        const target = await stat(join(dir, name));
-        if (target.isFile() && (target.mode & 0o111) !== 0) return true;
-      } catch { /* not in this directory */ }
-    }
-    return false;
+  if (platform === 'win32') {
+    // The launcher skips checkout-local candidates. Keep unsupported global shims present so failed listings surface.
+    const target = resolveWindowsPathCommand(name, { env: windowsLauncherEnv(env), platform });
+    return target !== null && windowsExtensionOrder(env).has(extname(target.path).toLowerCase()) && !isCorepackDispatcher(target);
   }
-  const extOrder = windowsExtensionOrder(env);
-  const launch = { env: windowsLauncherEnv(env), platform, requireDirectLaunch: true };
-  // A Corepack selection shadows every later copy of the manager on PATH.
-  if (isCorepackDispatcher(resolveWindowsPathCommand(name, launch))) return false;
-  const lowerName = windowsCommandKey(name);
-  const hasExt = extOrder.has(extname(lowerName));
-  for (const dir of dirs) {
+  for (const dir of splitPathEntries(env.PATH ?? '', platform)) {
     if (!isAbsolute(dir)) continue;
-    let entries: string[];
-    try { entries = await readdir(dir); } catch { continue; }
-    for (const entry of entries) {
-      const lowerEntry = windowsCommandKey(entry);
-      const matched = hasExt
-        ? lowerEntry === lowerName
-        : (() => {
-          const ext = extname(lowerEntry);
-          return ext !== '' && extOrder.has(ext) && lowerEntry.slice(0, -ext.length) === lowerName;
-        })();
-      if (!matched) continue;
-      const path = join(dir, entry);
-      try {
-        if (!(await stat(path)).isFile()) continue;
-      } catch { continue; }
-      // A padded entry can be visible to the scan after the bare lookup skipped it.
-      if (!isCorepackDispatcher(resolveWindowsLaunchTarget(path, launch))) return true;
-    }
+    try {
+      const target = await stat(join(dir, name));
+      if (target.isFile() && (target.mode & 0o111) !== 0) return true;
+    } catch { /* not in this directory */ }
   }
   return false;
 }
@@ -359,10 +329,11 @@ export async function scanPath(pathValue: string, options: ScanPathOptions = {})
   const env = options.env ?? process.env;
   const extOrder = platform === 'win32' ? windowsExtensionOrder(env) : null;
   const launch = platform === 'win32' ? { env: windowsLauncherEnv({ ...env, PATH: pathValue }), platform, requireDirectLaunch: true } : null;
+  const dirs = launch === null ? splitPathEntries(pathValue, platform) : windowsPathDirectories(launch.env, platform);
   const seenDirs = new Set<string>();
   const seenCommands = new Set<string>();
   const out: CliPathExecutable[] = [];
-  for (const dir of scanPathEntries(pathValue, platform)) {
+  for (const dir of dirs) {
     const dirKey = platform === 'win32' ? windowsPathKey(dir) : dir;
     if (!isAbsolute(dir) || seenDirs.has(dirKey) || CLI_SYSTEM_DIRS.includes(dirKey) || dirKey.includes('/node_modules/.bin')) continue;
     seenDirs.add(dirKey);

@@ -268,10 +268,6 @@ describe('cli inventory collector', () => {
     // PowerShell `rm` reads a path as a wildcard, so Windows gets no Go removal command.
     expect(entries.get('go:example.com/gotool')).toMatchObject({ version: 'v1.2.3', commands: ['gotool'], location: '~/go1/bin', uninstall: null });
 
-    // A failing manager present as a .cmd shim on the Windows PATH fails the cycle.
-    plainFile(join(binB, 'pnpm.cmd'));
-    await expect(collectCliInventory({ env: winEnv, probe, now: () => NOW, platform: 'win32' })).rejects.toThrow('cli_listing_failed: pnpm');
-
     // Negative: on POSIX a file without an execute bit (even with a .cmd suffix) is still not listed.
     const posixScanned = await scanPath(`${binA}:${binB}`, { env: { PATH: `${binA}:${binB}`, PATHEXT: '.EXE;.CMD' }, platform: 'linux' });
     expect(posixScanned.map(item => item.name)).toEqual(process.platform === 'win32' ? [] : ['unixonly']);
@@ -291,10 +287,17 @@ describe('cli inventory collector', () => {
     writeFileSync(join(dirB, 'bad.cmd'), '@echo off\r\necho unsafe & whoami\r\n');
     chmodSync(join(dirB, 'bad.cmd'), 0o644);
 
-    const probe = createCliProbe({ PATH: `${dirA};${dirB}`, PATHEXT: '.EXE;.CMD' }, undefined, 'win32');
+    const probe = createCliProbe({ PATH: `${dirA}; "${dirB}" `, PATHEXT: '.EXE;.CMD' }, undefined, 'win32');
     expect(JSON.parse((await probe(['pnpm', 'ls', '-g', '--json', '--depth=0'])) ?? 'null')).toEqual(['ls', '-g', '--json', '--depth=0']);
     expect(await probe(['bad', '--version'])).toBeNull();
     expect(await probe(['absent-tool', '--version'])).toBeNull();
+  });
+
+  test('a failing Windows manager shim in a quoted PATH entry fails the cycle', async () => {
+    const { root, home, platform, now } = windowsFixture();
+    writeFileSync(join(root, 'pnpm.cmd'), '@echo off\r\n');
+    const env = { USERPROFILE: home, PATH: ` "${root}" `, PATHEXT: '.CMD' };
+    await expect(collectCliInventory({ env, platform, now })).rejects.toThrow('cli_listing_failed: pnpm');
   });
 
   test.each(['padded PATH entry', 'shadowed standalone pnpm'] as const)('keeps the Windows inventory ready with Corepack and %s', async (scenario) => {
@@ -311,6 +314,43 @@ describe('cli inventory collector', () => {
     const probe = createCliProbe(env, undefined, platform);
     expect(await probe(['pnpm', 'ls', '-g', '--json', '--depth=0'])).toBeNull();
     expect((await collectCliInventory({ env, probe, platform, now })).status).toBe('ready');
+  });
+
+  test('keeps the Windows inventory ready when an npm script adds checkout-local pnpm to PATH', async () => {
+    const { root, home, platform, now } = windowsFixture();
+    const bin = join(root, 'node_modules', '.bin');
+    const pkg = join(root, 'node_modules', 'pnpm');
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(join(pkg, 'bin'), { recursive: true });
+    writeFileSync(join(pkg, 'package.json'), JSON.stringify({ name: 'pnpm', bin: { pnpm: 'bin/pnpm.cjs' } }));
+    writeFileSync(join(pkg, 'bin', 'pnpm.cjs'), 'console.log("[]");\n');
+    writeFileSync(join(bin, 'pnpm.cmd'), `@"${process.execPath}" "%~dp0../pnpm/bin/pnpm.cjs" %*\r\n`);
+    const env = { USERPROFILE: home, PATH: bin, PATHEXT: '.CMD' };
+    const cwd = process.cwd();
+    try {
+      process.chdir(root);
+      const probe = createCliProbe(env, undefined, platform);
+      expect(await probe(['pnpm', 'ls', '-g', '--json', '--depth=0'])).toBeNull();
+      expect((await collectCliInventory({ env, probe, platform, now })).status).toBe('ready');
+    } finally {
+      process.chdir(cwd);
+    }
+  });
+
+  test('attributes a Windows Go binary when GOBIN has forward slashes and a trailing separator', async () => {
+    const { home, platform, now } = windowsFixture();
+    const bin = join(home, 'GoBin');
+    const tool = join(bin, 'gotool.exe');
+    executable(tool);
+    const env = { USERPROFILE: home, PATH: bin, PATHEXT: '.EXE' };
+    const probe: CliProbe = async ([command, subcommand, flag, path]) => {
+      if (command !== 'go') return null;
+      if (subcommand === 'env') return `${bin.replaceAll('\\', '/')}/\r\n\r\n`;
+      return subcommand === 'version' && flag === '-m' && path === tool ? '\tmod\texample.com/gotool\tv1.2.3\r\n' : null;
+    };
+
+    const snapshot = await collectCliInventory({ env, probe, platform, now });
+    expect(snapshot.entries).toMatchObject([{ id: 'go:example.com/gotool', location: '~/GoBin' }]);
   });
 
   test('attributes regular Windows npm and pnpm shims from the resolved package entry', async () => {
