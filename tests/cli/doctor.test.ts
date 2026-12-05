@@ -483,7 +483,7 @@ describe('magpie readiness', () => {
         const seats = {
           ...DEFAULT_SEATS_CONFIG,
           advisor: { ...DEFAULT_SEATS_CONFIG.advisor, runtime: 'claude' as const, model: 'opus' },
-          worker: { ...DEFAULT_SEATS_CONFIG.worker, runtime: 'codex' as const, model: 'gpt-6.1-terra' },
+          worker: { ...DEFAULT_SEATS_CONFIG.worker, runtime: 'codex' as const, model: 'gpt-6.2-sol' },
           'worker-deep': { ...DEFAULT_SEATS_CONFIG['worker-deep'], runtime: 'codex' as const, model: 'gpt-6.2-sol' },
           'worker-neon': { ...DEFAULT_SEATS_CONFIG['worker-neon'], runtime: 'claude' as const, model: 'opus' },
           'worker-neon-deep': null,
@@ -515,13 +515,30 @@ describe('magpie readiness', () => {
     }
   });
 
+  test('reports na for native-first default seats in a fresh home', async () => {
+    const fixture = setupFakeEnvironment('repo-harness-doctor-magpie-na');
+    const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => Response.json({ name: 'magpie' }) });
+    const port = server.port!;
+    try {
+      await server.stop(true);
+      const { stdout } = await runMagpieCheck(fixture, port);
+      expect(JSON.parse(stdout)).toMatchObject({
+        id: 'magpie',
+        status: 'na',
+        detail: 'No configured seat or review route uses magpie.',
+      });
+    } finally {
+      fs.rmSync(fixture.root, { recursive: true, force: true });
+    }
+  });
+
   test.each([
     { name: 'unreadable config.json', config: 'directory', detail: 'Cannot determine magpie use' },
     { name: 'invalid seats section', config: 'invalid', detail: 'Cannot determine magpie use' },
-    { name: 'explicit magpie seat with a closed gateway', config: 'seat', detail: 'Start the magpie gateway' },
-    { name: 'default magpie seat in a fresh home', config: 'absent', detail: 'Add the magpie CLI to PATH' },
-    { name: 'live gateway without a magpie binary', config: 'absent', gatewayLive: true, detail: 'Add the magpie CLI to PATH' },
-  ])('warns for $name', async ({ config, detail, gatewayLive }) => {
+    { name: 'explicit magpie seat with a closed gateway', config: 'seat', binary: true, detail: 'Start the magpie gateway' },
+    { name: 'explicit magpie seat without a magpie binary', config: 'seat', binary: false, detail: 'Add the magpie CLI to PATH' },
+    { name: 'live gateway without a magpie binary', config: 'seat', binary: false, gatewayLive: true, detail: 'Add the magpie CLI to PATH' },
+  ])('warns for $name', async ({ config, binary, detail, gatewayLive }) => {
     const fixture = setupFakeEnvironment('repo-harness-doctor-magpie-warn');
     const { root, home, fakeBin } = fixture;
     const configPath = path.join(home, '.repo-harness', 'config.json');
@@ -545,7 +562,7 @@ describe('magpie readiness', () => {
         fs.mkdirSync(path.dirname(configPath), { recursive: true });
         fs.writeFileSync(configPath, JSON.stringify({ seats }));
       }
-      if (config === 'seat') writeExecutable(root, path.join(fakeBin, magpieBinary), '#!/bin/sh\nexit 1\n');
+      if (binary) writeExecutable(root, path.join(fakeBin, magpieBinary), '#!/bin/sh\nexit 1\n');
 
       const { stdout } = await runMagpieCheck(fixture, port);
       const check = JSON.parse(stdout);
