@@ -2,18 +2,17 @@
  * LedgerEnforcement: checks tasks/lessons.md of the candidate tree, and its change since the
  * merge-base with a base ref, against the Lessons Retro contract
  * (docs/reference-configs/agentic-development-flow.md). It reads the entries through the one ledger
- * parser, `scripts/maintenance-triage.sh --entries`, and fails each lesson line that the parser
- * does not put into an entry. It does not read the ledger history: the merge-base is the only
- * earlier state.
+ * parser, `src/effects/runtime/maintenance-triage.ts` (`parseLedgerEntries`), and fails each lesson
+ * line that the parser does not put into an entry. It does not read the ledger history: the
+ * merge-base is the only earlier state.
  *
  * Usage: bun scripts/check-ledger-enforcement.ts --base <git-ref>
  * Exit 0: pass, human review or skipped. Exit 1: violation. Exit 2: error. An error is never a pass.
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
 import { RULES } from '../src/core/ci/rules';
+import { parseLedgerEntries, type LedgerEntry } from '../src/effects/runtime/maintenance-triage';
 
 const LEDGER_PATH = 'tasks/lessons.md';
 
@@ -26,8 +25,7 @@ const RULE_ID = /^[A-Z][A-Za-z0-9]*$/;
 // One spelling per theme key, so no two spellings can claim one theme.
 const THEME_KEY = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
-/** One parser entry: `line` is the Date line, `owned` every line that the entry holds. */
-export type LedgerEntry = { readonly line: number; readonly fields: Readonly<Record<string, string>>; readonly owned: readonly number[] };
+export type { LedgerEntry };
 export type Finding = { readonly entry: string; readonly field: string; readonly problem: string; readonly fix: string };
 export type LedgerReport = { readonly findings: Finding[]; readonly review: string[]; readonly carried: string[] };
 
@@ -232,24 +230,9 @@ function git(args: string[]): string {
   return result.stdout;
 }
 
-/** Parses one ledger text with the triage parser and checks the shape of its output. */
+/** Parses one ledger text with the shared maintenance-triage parser. */
 function parseLedger(text: string): LedgerEntry[] {
-  const directory = mkdtempSync(join(tmpdir(), 'ledger-enforcement-'));
-  try {
-    const file = join(directory, 'lessons.md');
-    writeFileSync(file, text);
-    const result = run('bash', [join(import.meta.dir, 'maintenance-triage.sh'), '--entries', file]);
-    if (result.status !== 0) throw new Error(`the ledger parser failed: ${result.stderr.trim()}`);
-    const entries: unknown = JSON.parse(result.stdout);
-    const record = (value: unknown, type: string) => value !== null && typeof value === 'object' && Object.values(value).every((item) => typeof item === type);
-    if (!Array.isArray(entries) || !entries.every((entry) => Number.isInteger(entry?.line) && record(entry.fields, 'string')
-      && Array.isArray(entry.owned) && entry.owned.every(Number.isInteger))) {
-      throw new Error('the ledger parser output is not a list of {line, fields, owned}');
-    }
-    return entries as LedgerEntry[];
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
+  return parseLedgerEntries(text);
 }
 
 function main(args: string[]): number {
