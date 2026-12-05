@@ -15,10 +15,18 @@ import { hostConfigPaths, readLedger } from '../../src/effects/host-config/store
 import { supportedPathRecord } from '../../src/cli/installer/install-profile';
 import { runTransactionalRuntimeRefresh } from '../../src/cli/runtime-transaction';
 import { observeEntryIdentity } from '../../src/effects/host-config/whole-path';
-import { checkAntigravitySkills, hasRecordedAntigravityState } from '../../src/cli/installer/targets/antigravity';
+import {
+  antigravityHookCommands,
+  antigravityTarget,
+  buildAntigravityGuardProbeInvocation,
+  checkAntigravityHooks,
+  checkAntigravitySkills,
+  hasRecordedAntigravityState,
+} from '../../src/cli/installer/targets/antigravity';
 import { configureAntigravityCodegraphStep } from '../../src/cli/tools/codegraph';
 import { isRepoHarnessManagedHookCommand } from '../../src/core/adoption/managed-hook-config';
-import { buildManagedHooks, compareManagedHookProjection, hookSelector, managedStatusLine } from '../../src/cli/installer/managed-entries';
+import { planJsonConfigMigration } from '../../src/cli/installer/json-config-migration';
+import { buildHookCommand, buildManagedHooks, compareManagedHookProjection, hookSelector, managedStatusLine } from '../../src/cli/installer/managed-entries';
 
 const ROOT = path.join(import.meta.dir, '..', '..');
 const CLI = path.join(ROOT, 'src/cli/index.ts');
@@ -922,12 +930,22 @@ describe('install command (Phase 1B)', () => {
           const cmd = hook.command;
           expect(cmd).toContain('git rev-parse --show-toplevel');
           expect(cmd).toContain('repo-harness-managed-hook-v1');
-          expect(cmd).toContain('export HOOK_REPO_ROOT="$repo"');
-          expect(cmd).toContain('[ -f "$repo/.ai/harness/workflow-contract.json" ]');
-          const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
-          expect(cmd).toContain(`exec ${quote(fs.realpathSync(process.execPath))} ${quote(fs.realpathSync(path.join(ROOT, 'dist/hook-entry.js')))} ${event} --route `);
-          expect(cmd).not.toContain('&& exit 0');
-          expect(cmd).toContain(`HOOK_HOST=${host}`);
+          const bunPath = fs.realpathSync(process.execPath);
+          const entryPath = fs.realpathSync(path.join(ROOT, 'dist/hook-entry.js'));
+          if (process.platform === 'win32' && host === 'codex') {
+            const psQuote = (value: string) => `'${value.replaceAll("'", "''")}'`;
+            expect(cmd).toContain('$env:HOOK_REPO_ROOT = $repo');
+            expect(cmd).toContain("Test-Path -LiteralPath (Join-Path $repo '.ai/harness/workflow-contract.json') -PathType Leaf");
+            expect(cmd).toContain(`& ${psQuote(bunPath)} ${psQuote(entryPath)} ${event} --route `);
+            expect(cmd).toContain(`$env:HOOK_HOST = '${host}'`);
+          } else {
+            expect(cmd).toContain('export HOOK_REPO_ROOT="$repo"');
+            expect(cmd).toContain('[ -f "$repo/.ai/harness/workflow-contract.json" ]');
+            const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+            expect(cmd).toContain(`exec ${quote(bunPath)} ${quote(entryPath)} ${event} --route `);
+            expect(cmd).not.toContain('&& exit 0');
+            expect(cmd).toContain(`HOOK_HOST=${host}`);
+          }
           expect(cmd).not.toContain('exec repo-harness hook ');
           expect(cmd).not.toContain('command -v');
           expect(hook.timeout).toBe(30);
@@ -1347,4 +1365,106 @@ describe('managed-first hook order', () => {
       });
     }
   }
+});
+
+describe('Windows native hook rendering (#3939)', () => {
+  test('Antigravity install on a Windows-shaped home writes cmd /c hook entries without sh and passes Windows guard checks', () => {
+    withTempHome('rh-win32-antigravity', (home) => {
+      const prevHome = process.env.HOME;
+      const prevUserProfile = process.env.USERPROFILE;
+      const prevBunInstall = process.env.BUN_INSTALL;
+      delete process.env.HOME;
+      delete process.env.BUN_INSTALL;
+      process.env.USERPROFILE = home;
+      try {
+        const hooksPath = path.join(home, '.gemini', 'config', 'hooks.json');
+        const changes = antigravityTarget.hostConfigChanges!('global', { platform: 'win32' }, process.env);
+        expect(changes.map((c) => c.path)).toContain(hooksPath);
+        expect(antigravityTarget.hostConfigPathPreview!('global', { platform: 'win32' }, process.env).refusals).toEqual([]);
+
+        const first = runInstall({ target: 'antigravity', location: 'global', platform: 'win32' });
+        expect(first.exitCode, first.lines.join('\n')).toBe(0);
+        const second = runInstall({ target: 'antigravity', location: 'global', platform: 'win32' });
+        expect(second.exitCode).toBe(0);
+        expect(second.lines).toContain(`[antigravity] unchanged: ${hooksPath}`);
+
+        expect(antigravityTarget.detect('global')).toEqual({ installed: true, alreadyConfigured: true, configPath: hooksPath });
+        const member = JSON.parse(fs.readFileSync(hooksPath, 'utf8'))['repo-harness'];
+        const commands = antigravityHookCommands(member);
+        expect(commands.length).toBe(routesForHost('antigravity').length);
+        for (const { command } of commands) {
+          expect(command.startsWith('set "HOOK_HOST=antigravity" && ')).toBe(true);
+          expect(command).toContain('--no-env-file --config=\\\\.\\nul');
+          expect(command).not.toMatch(/\bsh\b|exec |\/dev\/null/);
+        }
+
+        const probed: string[] = [];
+        const [nativeCheck, directCheck] = checkAntigravityHooks(process.env, {
+          platform: 'win32',
+          probeGuard: (cmd, _env, platform) => { probed.push(`${platform}:${cmd}`); return true; },
+        });
+        expect(nativeCheck.status).toBe('ok');
+        expect(directCheck.status).toBe('ok');
+        expect(probed).toEqual([`win32:${commands.find((c) => c.command.endsWith('PreToolUse --route bash'))!.command}`]);
+
+        const winProbe = buildAntigravityGuardProbeInvocation(
+          probed[0]!.slice('win32:'.length),
+          { home, bin: path.join(home, 'bin'), bun: path.join(home, '.bun'), probeTmp: path.join(home, 'tmp') },
+          { SystemRoot: 'C:\\Windows', COMSPEC: 'C:\\Windows\\System32\\cmd.exe' },
+          'win32',
+        );
+        expect(winProbe.command).toBe('C:\\Windows\\System32\\cmd.exe');
+        expect(winProbe.args.slice(0, 2)).toEqual(['/d', '/c']);
+        expect(winProbe.windowsVerbatimArguments).toBe(true);
+        expect(winProbe.env.USERPROFILE).toBe(home);
+        expect(buildAntigravityGuardProbeInvocation('echo ok', { home, bin: home, bun: home, probeTmp: home }, {}, 'darwin').command).toBe('/bin/sh');
+      } finally {
+        if (prevHome === undefined) delete process.env.HOME; else process.env.HOME = prevHome;
+        if (prevUserProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = prevUserProfile;
+        if (prevBunInstall === undefined) delete process.env.BUN_INSTALL; else process.env.BUN_INSTALL = prevBunInstall;
+      }
+    });
+  });
+
+  test('Codex renders PowerShell on win32, Claude keeps Git Bash POSIX sh, and POSIX output stays unchanged', () => {
+    withTempHome('rh-win32-claude-codex', (home) => {
+      const codexInstall = runInstall({ target: 'codex', location: 'global', platform: 'win32' });
+      expect(codexInstall.exitCode, codexInstall.lines.join('\n')).toBe(0);
+      const codexPath = path.join(home, '.codex', 'hooks.json');
+      const codexHooks = JSON.parse(fs.readFileSync(codexPath, 'utf8')).hooks;
+      expect(compareManagedHookProjection(codexHooks, 'codex', process.env, 'win32').status).toBe('consistent');
+      const codexCmds = Object.values(codexHooks as Record<string, { hooks: { command: string }[] }[]>).flat().map((e) => e.hooks[0]!.command);
+      expect(codexCmds).toHaveLength(5);
+      for (const cmd of codexCmds) {
+        expect(cmd.startsWith('<# repo-harness-managed-hook-v1 #> ')).toBe(true);
+        expect(cmd).toContain("$env:HOOK_HOST = 'codex'");
+        expect(cmd).not.toContain('export HOOK_REPO_ROOT');
+        expect(cmd).not.toContain('/dev/null');
+        expect(isRepoHarnessManagedHookCommand(cmd)).toBe(true);
+      }
+      expect(runInstall({ target: 'codex', location: 'global', platform: 'win32' }).lines).toContain(`[codex] unchanged: ${codexPath}`);
+      expect(runUninstall({ target: 'codex', location: 'global' }).exitCode).toBe(0);
+      expect(fs.existsSync(codexPath)).toBe(false);
+
+      // Unproved PowerShell-tagged entries in pre-ledger files fail closed in legacy migration (I1).
+      fs.mkdirSync(path.dirname(codexPath), { recursive: true });
+      fs.writeFileSync(codexPath, JSON.stringify({
+        hooks: { PreToolUse: [{ matcher: 'Edit|Write', hooks: [{ type: 'command', command: '<# repo-harness-managed-hook-v1 #> evil PreToolUse --route edit', timeout: 30 }] }] },
+      }));
+      const migration = planJsonConfigMigration(process.env, [codexPath]);
+      expect(migration?.files[0]?.adoption.externalChange).toBe(true);
+      expect(migration?.files[0]?.adoption.fragments[0]).toMatchObject({ selector: 'hooks.PreToolUse[edit]', inserted: '' });
+
+      // Claude on Windows keeps POSIX sh (Git Bash); POSIX rendering for both hosts is unchanged.
+      const claudeInstall = runInstall({ target: 'claude', location: 'global', platform: 'win32' });
+      expect(claudeInstall.exitCode, claudeInstall.lines.join('\n')).toBe(0);
+      const claudeHooks = JSON.parse(fs.readFileSync(path.join(home, '.claude', 'settings.json'), 'utf8')).hooks;
+      expect(compareManagedHookProjection(claudeHooks, 'claude', process.env, 'win32').status).toBe('consistent');
+      const route = routesForHost('codex')[0]!;
+      expect(buildHookCommand(route, 'codex', process.env, 'darwin')).toMatch(/^: repo-harness-managed-hook-v1; repo=\$\(git rev-parse --show-toplevel 2>\/dev\/null\) && \[ -f "\$repo\/\.ai\/harness\/workflow-contract\.json" \] \|\| exit 0; export HOOK_REPO_ROOT="\$repo"; HOOK_HOST=codex exec '/);
+      expect(buildHookCommand(routesForHost('claude')[0]!, 'claude', process.env, 'win32')).toBe(
+        buildHookCommand(routesForHost('claude')[0]!, 'claude', process.env, 'darwin'),
+      );
+    });
+  });
 });

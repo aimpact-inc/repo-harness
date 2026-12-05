@@ -1,5 +1,5 @@
 import { ROUTES, routesForHost } from '../src/cli/hook/route-registry';
-import { antigravityEnvironment, antigravityHookMatcher } from '../src/cli/hook/host-adapter';
+import { antigravityEnvironment, antigravityHookMatcher, renderAntigravityHookCommand } from '../src/cli/hook/host-adapter';
 import { getHandlerForRoute } from '../src/cli/hook/handler-registry';
 import { describe, test, expect } from "bun:test";
 import { readFileSync, existsSync } from "fs";
@@ -98,7 +98,35 @@ describe("Hook contracts", () => {
     };
     expect(antigravityEnvironment({
       ...allowed, HOOK_REPO_ROOT: '/other', HC_SCOPE: 'nope', HERDR_ENV: '1', REPO_HARNESS_DEBUG: '1', AMBIENT_SECRET: 'fake',
-    })).toEqual(allowed);
+    }, 'darwin')).toEqual(allowed);
+
+    const winAllowed = {
+      USERPROFILE: 'C:\\Users\\Alice', Path: 'C:\\Windows\\System32', TEMP: 'C:\\Temp', TMP: 'C:\\Temp',
+      SystemRoot: 'C:\\Windows', WINDIR: 'C:\\Windows', ComSpec: 'C:\\Windows\\System32\\cmd.exe',
+      PATHEXT: '.COM;.EXE;.BAT;.CMD', OS: 'Windows_NT', HOOK_HOST: 'antigravity',
+      BUN_INSTALL: 'C:\\Users\\Alice\\.bun', REPO_HARNESS_SEAT: 'worker',
+    };
+    expect(antigravityEnvironment({
+      ...winAllowed, HOOK_REPO_ROOT: 'C:\\other', GEMINI_API_KEY: 'secret', AMBIENT_SECRET: 'fake',
+    }, 'win32')).toEqual(winAllowed);
+  });
+
+  test('renderAntigravityHookCommand renders Windows cmd /c on win32 and keeps POSIX sh unchanged', () => {
+    const winBun = 'C:\\Users\\Alice & Bob (1)\\.bun\\bin\\bun.exe';
+    const winEntry = 'C:\\Users\\Alice%TEMP%\\dist\\hook-entry.js';
+    const winCmd = renderAntigravityHookCommand(winBun, winEntry, 'PreToolUse', 'bash', 'win32');
+    expect(winCmd).toBe(
+      'set "HOOK_HOST=antigravity" && "C:\\Users\\Alice & Bob (1)\\.bun\\bin\\bun.exe" --no-env-file --config=\\\\.\\nul "C:\\Users\\Alice"^%"TEMP"^%"\\dist\\hook-entry.js" PreToolUse --route bash',
+    );
+    expect(winCmd).not.toMatch(/\bsh\b|exec |\/dev\/null/);
+    expect(() => renderAntigravityHookCommand('C:\\bad"path\\bun.exe', winEntry, 'PreToolUse', 'bash', 'win32')).toThrow('quotes or control characters');
+
+    expect(renderAntigravityHookCommand('/usr/bin/bun', '/pkg/dist/hook-entry.js', 'PreToolUse', 'bash', 'darwin')).toBe(
+      "HOOK_HOST=antigravity exec '/usr/bin/bun' --no-env-file --config='/dev/null' '/pkg/dist/hook-entry.js' PreToolUse --route bash",
+    );
+    expect(renderAntigravityHookCommand('/usr/bin/bun', '/pkg/dist/hook-entry.js', 'Stop', 'default', 'linux')).toBe(
+      "HOOK_HOST=antigravity exec '/usr/bin/bun' --no-env-file --config='/dev/null' '/pkg/dist/hook-entry.js' Stop --route default",
+    );
   });
 
 });
