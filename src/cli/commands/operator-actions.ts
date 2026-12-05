@@ -7,7 +7,7 @@ import { readbackDiagram, readbackExitCode, type RenderPassOptions, type RenderP
 import { fileURLToPath } from 'node:url';
 import { hostConfigurationRoot, assertConfigurationPath } from '../installer/configuration-ownership';
 import { globalRuntimeContextHosts, inspectGlobalContext, parseReportLanguageFlag, preflightGlobalContextRefresh, setReportingLanguage, type GlobalContextHost } from '../installer/global-context';
-import { readRecordedInstallState } from '../installer/install-state';
+import { readRecordedInstallState } from '../../effects/host-config/install-state';
 import { recordedAntigravityRules } from '../installer/targets/antigravity';
 import { antigravityGlobalRulesPath, resolveUserConfigFile } from '../../effects/host-config/gate';
 import { OperatorWriteRefusal } from '../../effects/operator/write-run';
@@ -23,9 +23,9 @@ import { retryWindowsSharingRace, syncDirectoryDurably } from '../../effects/ato
 import { hcGet, hcKeys, hcLabel, hcVersion, herdrAppDo, herdrAppList, isHcAddress, RH_LABEL, RH_ROLE } from '../../effects/terminal/herdr-core';
 import { piAgentDir } from '../../effects/pi-agent-dir';
 import { piExecutable, resolvePiPathTarget } from '../../effects/pi-executable';
+import { piAntigravityPackages, runPi } from '../../effects/pi-host-probe';
 import {
-  installPiAntigravityPackage, piAntigravityPackages, PI_ANTIGRAVITY_SOURCE, PI_ANTIGRAVITY_VERSION,
-  recordedPiPackages, runPi,
+  installPiAntigravityPackage, PI_ANTIGRAVITY_SOURCE, PI_ANTIGRAVITY_VERSION, recordedPiPackages,
 } from '../installer/pi-package';
 import type { OperatorAntigravityAcpAdapter } from '../../effects/operator/antigravity-acp-route';
 import { acquireRuntimeTransactionLock, globalRuntimeScope } from '../../effects/locking/runtime-transaction-lock';

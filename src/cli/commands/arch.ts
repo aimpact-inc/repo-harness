@@ -1,4 +1,5 @@
 import { Command } from 'commander';
+import { declareCommandEnvironment } from '../installer/command-environment';
 
 /**
  * `rh arch <command> [args...]` runs one command of the pinned archctx. A
@@ -6,7 +7,7 @@ import { Command } from 'commander';
  * adds the architecture command groups, so this file imports no other capability.
  */
 export function buildArchCommand(): Command {
-  const arch = new Command('arch')
+  const arch = declareCommandEnvironment(new Command('arch'), 'both')
     .description('Run the architecture commands, or a command of the pinned package-local archctx')
     .argument('[command]', 'archctx command')
     .argument('[args...]', 'arguments passed to archctx unchanged')

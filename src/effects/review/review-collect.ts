@@ -9,6 +9,8 @@ import { isJsonlReviewLaunch, parseReviewPacket, type ReviewPacketBinding } from
 import { errorMessage } from '../../core/evidence/error-message';
 import { isRecord } from '../../core/evidence/is-record';
 import type { ReviewPublishReceipt, ReviewRecordSeat } from '../../core/review/review-publish';
+import type { InstallProfile } from '../../core/skill-surface/plugin-manifest';
+import { readRecordedInstallProfile } from '../host-config/install-state';
 import {
   parseReceipt, publishReceipt, readPrHeadSha, ReviewPublishError, type ReviewPublishInput, type ReviewPublishResult,
 } from './review-publish';
@@ -48,6 +50,8 @@ export interface SeatReceipt {
   readonly seat: string;
   readonly reviewSeat: ReviewRecordSeat;
   readonly receipt: ReviewPublishReceipt;
+  /** The install profile that validated `receipt`; publish uses the same one. */
+  readonly profile: InstallProfile;
 }
 
 function packetFor(text: string, pr: number, seat: string): ReviewPacketBinding | null {
@@ -206,7 +210,7 @@ function agyReply(transcript: string): string {
 }
 
 /** The native reply ends with one explicit receipt block. A later block supersedes any earlier one. */
-function parseAgyReceipt(reply: string): ReviewPublishReceipt {
+function parseAgyReceipt(reply: string, profile: InstallProfile): ReviewPublishReceipt {
   const blocks = reply.split(/^[ \t]*RECEIPT-JSON[ \t]*:?[ \t]*\r?$/mu);
   if (blocks.length === 1) throw invalid('the agy session has no RECEIPT-JSON block');
   const final = blocks.at(-1)!.trim();
@@ -217,7 +221,7 @@ function parseAgyReceipt(reply: string): ReviewPublishReceipt {
   } catch {
     throw invalid('the final RECEIPT-JSON block does not decode as JSON');
   }
-  return parseReceipt(value);
+  return parseReceipt(value, profile);
 }
 
 function agyLaunchBinding(terminal: HcTerminal, pr: number, source: AgyReviewSource): ReviewPacketBinding & { launchId: string } {
@@ -246,7 +250,7 @@ function agyPrHead(input: Omit<ReviewPublishInput, 'seat'>, repository: string |
   return target.headSha.toLowerCase();
 }
 
-function agyReceipt(input: ReviewCollectInput, terminal: HcTerminal, home: string, watcher: boolean, source: AgyReviewSource): ReviewPublishReceipt {
+function agyReceipt(input: ReviewCollectInput, terminal: HcTerminal, home: string, watcher: boolean, source: AgyReviewSource, profile: InstallProfile): ReviewPublishReceipt {
   const launch = agyLaunchBinding(terminal, input.prNumber, source);
   const head = watcher ? launch.head_sha : agyPrHead(input, terminal.labels[RH_LABEL.repository]);
   if (launch.head_sha !== head) {
@@ -263,7 +267,7 @@ function agyReceipt(input: ReviewCollectInput, terminal: HcTerminal, home: strin
     reply = source.withTranscript(sessionId, transcriptPath, env, fd => agyReply(readFileSync(fd, 'utf8')));
   } catch { throw invalid('the recorded agy transcript is unreadable'); }
   if (reply === null) throw invalid('the recorded agy transcript is outside the conversation logs or is not a regular transcript');
-  const receipt = parseAgyReceipt(reply);
+  const receipt = parseAgyReceipt(reply, profile);
   if (receipt.reviewer.harness !== 'agy') throw invalid('the agy review receipt must name reviewer.harness agy');
   if (receipt.subject_sha !== head) throw invalid(`the receipt names ${receipt.subject_sha}, not the packet head ${head}`);
   if (receipt.round !== launch.round) throw invalid(`receipt round ${receipt.round} differs from packet round ${launch.round}`);
@@ -302,15 +306,16 @@ export function readSeatReceipt(input: ReviewCollectInput, agy: AgyReviewSource,
   const foreground = terminal.foreground;
   const nativeAgy = terminal.labels[RH_LABEL.agyReview] !== undefined
     || foreground?.name === 'agy' || foreground?.argv.includes(agy.promptOption);
+  const profile = readRecordedInstallProfile(input.env);
   const receipt = nativeAgy
-    ? agyReceipt(input, terminal, home, watcherRepositoryId !== undefined, agy)
-    : jsonlReceipt(terminal, input.prNumber, seat, realCwd, home,
+    ? agyReceipt(input, terminal, home, watcherRepositoryId !== undefined, agy, profile)
+    : jsonlReceipt(terminal, input.prNumber, seat, realCwd, home, profile,
       watcherRepositoryId === undefined ? () => readPrHeadSha(input) : undefined);
   const reviewSeat: ReviewRecordSeat = seat === 'reviewer' ? 'reviewer' : 'gatekeeper';
-  return { terminal, seat, reviewSeat, receipt };
+  return { terminal, seat, reviewSeat, receipt, profile };
 }
 
-function jsonlReceipt(terminal: HcTerminal, pr: number, seat: string, realCwd: string, home: string, readHead?: () => string): ReviewPublishReceipt {
+function jsonlReceipt(terminal: HcTerminal, pr: number, seat: string, realCwd: string, home: string, profile: InstallProfile, readHead?: () => string): ReviewPublishReceipt {
   const launch = terminal.argv?.at(-1);
   if (launch === undefined || !isJsonlReviewLaunch(launch)) throw invalid('the terminal has no launch prompt for this review seat and PR');
   const liveHead = readHead?.();
@@ -330,7 +335,7 @@ function jsonlReceipt(terminal: HcTerminal, pr: number, seat: string, realCwd: s
   if (bound.length > 1) throw invalid(`${bound.length} sessions hold the launch prompt of terminal ${terminal.address}`);
   if (session.packet === null) throw invalid('the seat session has no review packet for this seat and PR');
   requirePacketHead(session.packet, liveHead);
-  const receipt = parseReceipt(lastReceiptValue(session.assistant));
+  const receipt = parseReceipt(lastReceiptValue(session.assistant), profile);
   const head = session.packet.head_sha;
   if (receipt.reviewer.harness === 'agy') throw invalid('an agy review receipt requires an agy review launch');
   if (receipt.subject_sha !== head) throw invalid('the receipt names ' + receipt.subject_sha + ', not the packet head ' + head);
@@ -345,8 +350,8 @@ function requirePacketHead(packet: ReviewPacketBinding, liveHead: string | undef
 
 /** Publish a bound receipt and close its seat after publication succeeds. */
 export function publishSeatReceipt(input: ReviewCollectInput, read: SeatReceipt): ReviewCollectResult {
-  const { terminal, seat, reviewSeat, receipt } = read;
-  const published = publishReceipt({ ...input, seat: reviewSeat }, receipt);
+  const { terminal, seat, reviewSeat, receipt, profile } = read;
+  const published = publishReceipt({ ...input, seat: reviewSeat }, receipt, profile);
   return { ...published, seat_close: closeReviewSeat(terminal, seat, input.prNumber, receipt.subject_sha) };
 }
 

@@ -1,4 +1,5 @@
 import { Command } from 'commander';
+import { declareCommandEnvironment } from '../installer/command-environment';
 import { BotRegistryError, findBot, readBotRegistry, registerBot } from '../../effects/bot-registry';
 
 interface BotsRegisterOptions {
@@ -26,7 +27,7 @@ function reportError(error: unknown, fallbackCode: string, json: boolean | undef
 }
 
 export function buildBotsCommand(): Command {
-  const bots = new Command('bots').description('Register Bots for attribution; registration grants no access');
+  const bots = declareCommandEnvironment(new Command('bots'), 'both').description('Register Bots for attribution; registration grants no access');
   bots
     .command('register')
     .description('Write ~/.repo-harness/bots/<bot-id>.json')

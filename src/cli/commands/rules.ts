@@ -1,4 +1,5 @@
 import { Command } from 'commander';
+import { declareCommandEnvironment } from '../installer/command-environment';
 import { appendFileSync, existsSync, readFileSync } from 'fs';
 import { resolve } from 'path';
 import {
@@ -326,7 +327,7 @@ function statusRefusal(code: string, message: string): void {
 }
 
 export function buildRulesCommand(host: BoardHostPortsV1): Command {
-  const rules = new Command('rules').description('Run a repository rule check');
+  const rules = declareCommandEnvironment(new Command('rules'), 'both').description('Run a repository rule check');
   rules
     .command('check')
     .description('Check one rule and print its result document; a rule result never fails the command')

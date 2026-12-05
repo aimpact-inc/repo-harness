@@ -127,12 +127,12 @@ test('runTriageApply shares one operation list between --dry-run and apply, bind
     read_issue_metadata: (_repo, nums) => {
       calls.push(`ids:${nums.join(',')}`);
       return new Map(nums.map(n => [n, {
-        id: `ID_${n}`,
+        id: n + 10000,
         labels: n === 101 ? ['enhancement', 'tier:low', 'route:simple_fast', 'pattern:old'] : [],
       }]));
     },
     set_labels: (_repo, issue, add, remove) => { calls.push(`labels:${issue}:+${add.join(',')}:-${remove.join(',')}`); },
-    add_sub_issue: (parentId, childId) => { calls.push(`sub:${parentId}->${childId}`); },
+    add_sub_issue: (repo, parent, childId) => { calls.push(`sub:${repo}#${parent}->${childId}`); },
     close_duplicate: (_repo, issue, comment) => { calls.push(`close:${issue}:${comment}`); },
     post_plan: (repo, parent, body) => { calls.push(`plan:${repo}#${parent}:${body.split('\n')[0]}`); return PLAN_URL; },
   });
@@ -159,9 +159,9 @@ test('runTriageApply shares one operation list between --dry-run and apply, bind
     'comments:aimpact-inc/repo-harness',
     'ids:101,102,103,3343',
     'labels:101:+module:organization/board,tier:medium:-pattern:old,tier:low',
-    'sub:ID_3343->ID_101',
+    'sub:aimpact-inc/repo-harness#3343->10101',
     'labels:102:+module:organization/board,tier:low,route:important_fast,pattern:clean-up:-',
-    'sub:ID_3343->ID_102',
+    'sub:aimpact-inc/repo-harness#3343->10102',
     'labels:103:+module:organization/board,tier:high,route:simple_deep:-',
     'close:104:Duplicate of #101. covered by #101',
     'plan:aimpact-inc/repo-harness#3343:repo-harness plan',
@@ -173,20 +173,14 @@ test('runTriageApply shares one operation list between --dry-run and apply, bind
     gh_runner: (args) => {
       ghCalls.push([...args]);
       if (args[0] === 'api' && args.at(-1)?.includes('/comments')) return { status: 0, stdout: '[[]]' };
-      if (args[0] === 'api' && args[1] === 'graphql' && args.some(a => a.includes('labels('))) {
-        return {
-          status: 0,
-          stdout: JSON.stringify({
-            data: {
-              repository: {
-                i101: { id: 'ID_101', number: 101, labels: { pageInfo: { hasNextPage: false }, nodes: [{ name: 'enhancement' }, { name: 'tier:low' }, { name: 'route:simple_fast' }, { name: 'pattern:old' }] } },
-                i3343: { id: 'ID_3343', number: 3343, labels: { pageInfo: { hasNextPage: false }, nodes: [] } },
-              },
-            },
-          }),
-        };
+      if (args.at(-1) === 'repos/other-org/other-repo/issues/101') {
+        return { status: 0, stdout: JSON.stringify({ id: 10101, number: 101, state: 'open', title: 'Child', body: '',
+          repository_url: 'https://api.github.com/repos/other-org/other-repo', html_url: 'https://github.com/other-org/other-repo/issues/101',
+          labels: ['enhancement', 'tier:low', 'route:simple_fast', 'pattern:old'].map(name => ({ name })),
+          milestone: null, comments: 0, issue_dependencies_summary: { total_blocked_by: 0 }, sub_issues_summary: { total: 0 },
+        }) };
       }
-      if (args[0] === 'issue' && args[1] === 'comment') return { status: 0, stdout: PLAN_URL };
+      if (args.at(-1) === '.html_url') return { status: 0, stdout: PLAN_URL };
       return { status: 0, stdout: '{}' };
     },
   });
@@ -205,9 +199,12 @@ test('runTriageApply shares one operation list between --dry-run and apply, bind
   expect(foreignResult.plan_comment_url).toBe(PLAN_URL);
   expect(ghCalls).toEqual([
     ['api', '--hostname', 'github.com', '--paginate', '--slurp', 'repos/other-org/other-repo/issues/3343/comments?per_page=100'],
-    ['api', 'graphql', '--hostname', 'github.com', '-f', expect.stringContaining('labels(first: 100)'), '-f', 'owner=other-org', '-f', 'name=other-repo'],
-    ['issue', 'edit', '101', '--repo', 'other-org/other-repo', '--add-label', 'module:organization/board', '--add-label', 'tier:medium', '--add-label', 'route:important_fast', '--remove-label', 'pattern:old', '--remove-label', 'route:simple_fast', '--remove-label', 'tier:low'],
-    ['issue', 'comment', '3343', '--repo', 'other-org/other-repo', '--body-file', '-'],
+    ['api', '--hostname', 'github.com', 'repos/other-org/other-repo/issues/101'],
+    ['api', '--hostname', 'github.com', '--method', 'POST', 'repos/other-org/other-repo/issues/101/labels', '--input', '-'],
+    ['api', '--hostname', 'github.com', '--method', 'DELETE', 'repos/other-org/other-repo/issues/101/labels/pattern%3Aold'],
+    ['api', '--hostname', 'github.com', '--method', 'DELETE', 'repos/other-org/other-repo/issues/101/labels/route%3Asimple_fast'],
+    ['api', '--hostname', 'github.com', '--method', 'DELETE', 'repos/other-org/other-repo/issues/101/labels/tier%3Alow'],
+    ['api', '--hostname', 'github.com', '--method', 'POST', 'repos/other-org/other-repo/issues/3343/comments', '--input', '-', '--jq', '.html_url'],
   ]);
 });
 
@@ -286,7 +283,7 @@ test('triage-apply validates refactor_ids format, blocks cross-unit refactor_ids
     env: { REPO_HARNESS_SEAT: 'advisor', HC_TERMINAL_ID: 't1ad' },
     ports: {
       comments: () => ({ truncated: false, comments: [] }),
-      read_issue_metadata: (_repo, nums) => new Map(nums.map((n) => [n, { id: `ID_${n}`, labels: [] }])),
+      read_issue_metadata: (_repo, nums) => new Map(nums.map((n) => [n, { id: n, labels: [] }])),
       set_labels: () => {},
       add_sub_issue: () => {},
       bind_refactor: (repo, issue, body) => { boundCalls.push(`${repo}#${issue}:${body}`); },
@@ -302,6 +299,21 @@ test('triage-apply validates refactor_ids format, blocks cross-unit refactor_ids
   expect(boundCalls).toHaveLength(1);
   expect(boundCalls[0]).toContain(`aimpact-inc/repo-harness#101:repo-harness refactor binding\nRefactor IDs: ${recA}, ${recB}`);
   expect(boundCalls[0]).toContain('Seat: advisor t1ad');
+});
+
+test.each(['open', 'closed'] as const)('duplicate triage reads the issue and writes only when open (%s)', (state) => {
+  const writes: string[] = [];
+  const ports = gitHubTriageApplyPorts(process.cwd(), {
+    repo_root: process.cwd(),
+    gh_runner: (args) => {
+      const method = args[args.indexOf('--method') + 1];
+      if (!args.includes('--method')) return { status: 0, stdout: JSON.stringify({ number: 104, state }) };
+      writes.push(method!);
+      return { status: 0, stdout: '{}' };
+    },
+  });
+  ports.close_duplicate('aimpact-inc/repo-harness', 104, 'Duplicate of #101');
+  expect(writes).toEqual(state === 'open' ? ['POST', 'PATCH'] : []);
 });
 
 test('triage defaults max_parallel_writers to 5 and uses auto-pilot target_parallel_workers only for matching repository', () => {

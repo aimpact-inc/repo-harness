@@ -1,4 +1,5 @@
 import { Command } from 'commander';
+import { declareCommandEnvironment } from '../installer/command-environment';
 import { listHelperIds, listHelpers, runHelper } from '../../effects/runtime/helper-runner';
 
 export const RUN_HELP_MAX_HELPERS = 60;
@@ -40,7 +41,6 @@ export const RUN_HELP_GROUPS = [
       'check-context-files',
       'check-protected-paths',
       'check-skill-version',
-      'maintenance-triage',
       'heartbeat-triage',
       'evidence-gc',
     ],
@@ -121,7 +121,7 @@ function renderHelpersSection(): string {
 }
 
 export function buildRunCommand(): Command {
-  const run = new Command('run')
+  const run = declareCommandEnvironment(new Command('run'), 'both')
     .description('Run a bundled repo-harness workflow helper')
     .allowUnknownOption(true);
 
@@ -144,7 +144,8 @@ export function buildRunCommand(): Command {
         const helpers = listHelperIds();
         if (helpers.length > 0) console.error(`known helpers: ${helpers.join(', ')}`);
       }
-      process.exit(result.exitCode);
+      // An in-process helper writes its output with process.stdout.write; process.exit would drop queued pipe writes.
+      process.exitCode = result.exitCode;
     });
 
   run.addHelpText('after', renderHelpersSection);

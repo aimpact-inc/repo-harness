@@ -46,6 +46,11 @@ describe("gitignore managed block .repo-harness rule", () => {
     const body = output.split("# BEGIN: repo-harness generated-runtime\n")[1]!.split("# END: repo-harness generated-runtime")[0]!.trimEnd();
     expect(body).toBe(`${GITIGNORE_MANAGED_BLOCK_CONTENT}\n\ncustom-local/`);
     expect(upsertManagedBlock(output, operation, ignoreBlockProof(operation))).toMatchObject({ ok: true, changed: false, content: output });
+    const crlfOperation = { ...operation, content: operation.content.replaceAll("\n", "\r\n") };
+    const fromCrlf = upsertManagedBlock("", crlfOperation, ignoreBlockProof(operation));
+    expect(fromCrlf.ok).toBe(true);
+    expect(fromCrlf.content).not.toContain("\r\n");
+    expect(upsertManagedBlock(fromCrlf.content!, crlfOperation, ignoreBlockProof(operation))).toMatchObject({ ok: true, changed: false });
   });
   test("init replaces a released legacy-marker block in place and keeps an edited one", () => {
     const operation = gitignoreManagedBlockOperation(ABSENT_REPO, "planned");

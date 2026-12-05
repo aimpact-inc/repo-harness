@@ -1,9 +1,11 @@
-import { ISSUE_FLOW_LIVE_WORKER_LIMIT, parentWorkerCounts } from './desk';
+import { ISSUE_FLOW_LIVE_WORKER_LIMIT, isBusyWorkerStatus, parentWorkerCounts } from './desk';
 import { readParkedItem } from './merge';
 import { PlanBlockError, canonicalSubjectKey, decodePlanBlock, parsePlanEntrySubject, planOrderUnits, type PlanBlockV3 } from './plan-block';
+import { activeCloudIssueClaim } from './protocol-comments';
+import type { QuotaAccount } from './quota';
 import { tierOf } from './review-rules';
 import type { SeatOverridesV1 } from './seat-overrides';
-import { selectSeatRoute, type SeatAccountQuotas, type SeatModelCheck } from './seat-routing';
+import { effectiveSeatConfig, seatAccount, selectSeatRoute, type RunningWorkersByAccount, type SeatAccountQuotas, type SeatModelCheck, type SeatRouteV1, type SeatSubstitution } from './seat-routing';
 import { ROUTING_CLASSES, isWorkerSeat, type RoutingClass, type SeatId, type SeatsConfigV1 } from './seats-settings';
 import { ADVISOR_PLAN_HEADER, closedClaimUrls, commentId, field, issueClaim, newestProtocolComment, parseAdvisorPlanComment, protocolComments, type AdvisorPlanCommentV1, type BoardCommentPageV1, type BoardCommentV1, type BoardParentReadV1, type BoardSubIssueReadV1, type IssueClaimV1 } from './source';
 
@@ -26,7 +28,7 @@ export class DispatchError extends Error {
 export type DispatchSkipReason = 'not_sub_issue' | 'closed' | 'held' | 'parked' | 'blocked' | 'claimed' | 'kind_label_invalid' | 'tier_invalid' | 'tier_mixed' | 'route_conflict' | 'no_route' | 'over_limit';
 
 export type DispatchDecisionV1 =
-  | { readonly issue: number; readonly action: 'dispatch'; readonly title: string; readonly route_class: RoutingClass; readonly credentials: boolean; readonly seat: SeatId; readonly route_line: string }
+  | { readonly issue: number; readonly action: 'dispatch'; readonly title: string; readonly route_class: RoutingClass; readonly credentials: boolean; readonly seat: SeatId; readonly route_line: string; readonly substitution?: SeatSubstitution }
   | { readonly issue: number; readonly action: 'skip'; readonly reason: DispatchSkipReason; readonly detail: string };
 
 /** A live terminal with its hc status and raw labels, as the board host reads it. */
@@ -43,6 +45,7 @@ export interface DispatchInputV1 {
   readonly overrides?: SeatOverridesV1;
   readonly quota: SeatAccountQuotas;
   readonly modelBlock?: SeatModelCheck;
+  readonly route?: (kind: RoutingClass, credentials: boolean, runningWorkers: RunningWorkersByAccount, leadIssue: number) => SeatRouteV1;
   /** `--issues`: the member set of one plan unit; absent dispatches every unit of the plan. */
   readonly bundle?: readonly number[];
   /** Allow the selected bundle to start before its unparked blockers close. */
@@ -237,6 +240,24 @@ function unitTierFailure(members: readonly { readonly issue: BoardSubIssueReadV1
     : null;
 }
 
+function runningWorkersFromTerminals(
+  terminals: readonly DispatchTerminalV1[],
+  seats: SeatsConfigV1,
+  quota: SeatAccountQuotas,
+  overrides?: SeatOverridesV1,
+): Partial<Record<QuotaAccount, number>> {
+  const counts: Partial<Record<QuotaAccount, number>> = {};
+  for (const terminal of terminals) {
+    if (terminal.state !== 'live' || !isBusyWorkerStatus(terminal.status)) continue;
+    const seatId = terminal.labels.seat;
+    if (seatId === undefined || !isWorkerSeat(seatId)) continue;
+    const seat = effectiveSeatConfig(seatId, seats, quota, overrides);
+    const account = seat === null ? null : seatAccount(seat);
+    if (account !== null) counts[account] = (counts[account] ?? 0) + 1;
+  }
+  return counts;
+}
+
 export function planDispatch(input: DispatchInputV1): DispatchPlanV1 {
   const { parent, seats, quota } = input;
   const bundle = input.bundle ?? null;
@@ -280,6 +301,7 @@ export function planDispatch(input: DispatchInputV1): DispatchPlanV1 {
   }
   let busy = counts.busy;
   let live = counts.live;
+  const runningWorkers = runningWorkersFromTerminals(input.terminals, seats, quota, input.overrides);
   const decisions: DispatchDecisionV1[] = [];
   const ready: (readonly number[])[] = [];
   for (const unit of selected) {
@@ -297,7 +319,10 @@ export function planDispatch(input: DispatchInputV1): DispatchPlanV1 {
       if (!earlyStart && blockers.length > 0) {
         return { number, failure: { reason: 'blocked', detail: `blocked by ${blockers.map(blocker => `#${blocker.number}`).join(', ')}` } };
       }
-      const claim = claimHolder(issueClaim(issue.comments, number)) ?? (liveIssues.has(String(number)) ? 'a live worker seat carries the issue label' : null);
+      const cloudClaim = activeCloudIssueClaim(issue.comments);
+      const claim = claimHolder(issueClaim(issue.comments, number))
+        ?? (cloudClaim === null ? null : `active cloud claim ${cloudClaim.url}`)
+        ?? (liveIssues.has(String(number)) ? 'a live worker seat carries the issue label' : null);
       if (claim !== null) return { number, failure: { reason: 'claimed', detail: claim } };
       const thread = issueThread(number);
       if (thread === undefined) return { number, failure: { reason: 'claimed', detail: 'older issue comments were not read, so a park cannot be ruled out' } };
@@ -340,7 +365,10 @@ export function planDispatch(input: DispatchInputV1): DispatchPlanV1 {
       kind = joined.kind;
     }
     const credentials = open.some(entry => entry.issue.labels.includes(CREDENTIALS_LABEL));
-    const route = selectSeatRoute(kind, seats, quota, credentials ? seat => seat.runtime !== 'pi' : undefined, input.modelBlock, input.overrides);
+    const runningSnapshot: RunningWorkersByAccount = { ...runningWorkers };
+    const leadIssue = open[0]!.number;
+    const route = input.route?.(kind, credentials, runningSnapshot, leadIssue)
+      ?? selectSeatRoute(kind, seats, quota, credentials ? seat => seat.runtime !== 'pi' : undefined, input.modelBlock, input.overrides, undefined, runningSnapshot);
     if (route.id === null) {
       skipAll({ reason: 'no_route', detail: route.line });
       continue;
@@ -355,10 +383,13 @@ export function planDispatch(input: DispatchInputV1): DispatchPlanV1 {
     }
     busy += 1;
     live += 1;
+    const selectedAccount = seatAccount(route.seat);
+    if (selectedAccount !== null) runningWorkers[selectedAccount] = (runningWorkers[selectedAccount] ?? 0) + 1;
     const route_line = earlyStart ? `${route.line} (early start)` : route.line;
     for (const entry of checked) {
       decisions.push('issue' in entry
-        ? { issue: entry.number, action: 'dispatch', title: entry.issue.title, route_class: kind, credentials, seat: route.id, route_line }
+        ? { issue: entry.number, action: 'dispatch', title: entry.issue.title, route_class: kind, credentials, seat: route.id, route_line,
+          ...(route.substitution === undefined ? {} : { substitution: route.substitution }) }
         : { issue: entry.number, action: 'skip', ...CLOSED });
     }
     ready.push(Object.freeze(open.map(entry => entry.number)));

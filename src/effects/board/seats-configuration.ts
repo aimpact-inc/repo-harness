@@ -3,9 +3,10 @@ import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { decodeAgentsConfig } from '../../core/board/agents-settings';
-import { AGY_MINIMUM_VERSION, MAGPIE_EXTENSION_PATH, SEAT_POOL_STALE_MS, buildSeatPool, catalogProbeModelIds, decodeSeatPool, decodeSeatPoolProbe, emptySeatPoolProbe, type SeatPoolCacheV1, type SeatPoolProbe, type SeatPoolV1 } from '../../core/board/seat-pool';
+import { AGY_MINIMUM_VERSION, MAGPIE_EXTENSION_PATH, SEAT_POOL_STALE_MS, buildSeatPool, catalogProbeModelIds, decodeSeatPool, decodeSeatPoolProbe, emptySeatPoolProbe, seatPoolSelection, type PiProviderStatus, type SeatPoolCacheV1, type SeatPoolProbe, type SeatPoolV1 } from '../../core/board/seat-pool';
 import {
   SeatOverrideValidationError,
+  applySeatOverrideToConfig,
   applySeatOverrides,
   decodeEffectiveSeats,
   decodeSeatOverrideResult,
@@ -20,23 +21,26 @@ import {
   type SeatRouteOverrideV1,
 } from '../../core/board/seat-overrides';
 import {
-  AgySeatSettingsError, FRONTEND_SEAT_IDS, ROUTING_CLASSES, SEAT_IDS, SEAT_RUNTIMES, SEAT_SCAFFOLD_SUB_AGENTS, WORKER_SEAT_IDS,
-  agyEffortValid, decodeSeatsConfig, seatHostId, seatModelShapeValid, seatRequiresEnabledHost, seatTakesFleet, seatsConfigInvalidMessage,
-  type AgyCatalogModel, type SeatConfigV1, type SeatId, type SeatModelV1, type SeatRoutingV1, type SeatRuntime,
+  AgySeatSettingsError, FRONTEND_SEAT_IDS, ROUTING_CLASSES, SEAT_RUNTIMES, SEAT_SCAFFOLD_SUB_AGENTS, WORKER_SEAT_IDS,
+  agyEffortValid, allSeatIds, customSeatIds, decodeSeatsConfig, getSeatConfig, isCustomWorkerSeatId, isSeatId,
+  seatConfigField, seatHostId, seatModelShapeValid, seatRequiresEnabledHost, seatTakesFleet, seatsConfigInvalidMessage, withSeatConfig,
+  type AgyCatalogModel, type CustomWorkerSeatId, type SeatConfigV1, type SeatId, type SeatModelV1, type SeatRoutingV1, type SeatRuntime,
   type SeatsConfigV1, type SeatsRangesV1, type SeatsSettingsResultV1,
 } from '../../core/board/seats-settings';
 import { SeatsConfigMigrationRequiredError } from '../../core/board/seats-settings-migration';
 import { isRecord } from '../../core/evidence/is-record';
 import { renderJsonObjectUpdate } from '../../core/evidence/json-object-update';
 import { GlobalConfigurationError, mutateGlobalConfiguration, readGlobalConfiguration } from '../configuration/global-configuration';
+import { piAntigravityPackages } from '../pi-host-probe';
 import { runProcess } from '../process-runner';
+import { HerdrCoreError, RH_LABEL, hcList } from '../terminal/herdr-core';
 import { EFFORT_LEVELS } from '../terminal/task-role-profiles';
 import {
   AGY_CATALOG_CHILD_ARG, AGY_CATALOG_CHILD_MS, CATALOG_RUNTIMES, SEAT_POOL_CHILD_MS, SEAT_POOL_MEMBER_MS,
   agyEnvironment, agyProbeEnv, isAgyCatalogModel, probeSeatCatalog, projectAgyCatalog, readAgyCatalogOffThread, type AgyProbe,
 } from './seats-catalog';
 import { checkPoolDirectories, readPoolFile, seatPoolPath, storeSeatPool } from './seats-pool-store';
-import { RUNTIME_RANGES, SEAT_RANGES, changedKeys } from './seats-settings-ranges';
+import { RUNTIME_RANGES, SEAT_RANGES, changedKeys, seatRangeFor } from './seats-settings-ranges';
 
 export type SeatsConfigurationErrorCode =
   | 'busy'
@@ -48,6 +52,13 @@ export type SeatsConfigurationErrorCode =
   | 'owner_approval_required'
   | 'seat_override_instruction_invalid'
   | 'seat_not_configured'
+  | 'seat_id_invalid'
+  | 'seat_already_exists'
+  | 'seat_not_found'
+  | 'seat_builtin_protected'
+  | 'seat_in_use'
+  | 'seat_terminal_check_failed'
+  | 'seat_pool_entry_invalid'
   | 'seat_override_not_found'
   | 'seat_override_active'
   | 'seat_runtime_not_allowed'
@@ -65,14 +76,26 @@ export class SeatsConfigurationError extends Error {
   }
 }
 
-export function seatsRanges(enabledRuntimes: readonly string[], agyModels: readonly AgyCatalogModel[] | null): SeatsRangesV1 {
+export function seatsRanges(
+  enabledRuntimes: readonly string[],
+  agyModels: readonly AgyCatalogModel[] | null,
+  seats?: Pick<SeatsConfigV1, 'custom'>,
+): SeatsRangesV1 {
+  const customIds = seats === undefined ? [] : customSeatIds(seats);
+  const seatRanges = customIds.length === 0
+    ? SEAT_RANGES
+    : { ...SEAT_RANGES, ...Object.fromEntries(customIds.map(id => [id, seatRangeFor(id)])) } as SeatsRangesV1['seats'];
   return {
     runtimes: SEAT_RUNTIMES.map(id => ({ id, enabled: enabledRuntimes.includes(seatHostId(id)), ...RUNTIME_RANGES[id] })),
     efforts: EFFORT_LEVELS,
     agy_models: agyModels,
     roles: SEAT_SCAFFOLD_SUB_AGENTS.map(name => ({ name, writable: false })),
-    seats: SEAT_RANGES,
-    routing: { classes: ROUTING_CLASSES, worker_seats: WORKER_SEAT_IDS, frontend_seats: FRONTEND_SEAT_IDS },
+    seats: seatRanges,
+    routing: {
+      classes: ROUTING_CLASSES,
+      worker_seats: [...WORKER_SEAT_IDS, ...customIds],
+      frontend_seats: [...FRONTEND_SEAT_IDS, ...customIds],
+    },
   };
 }
 
@@ -84,6 +107,7 @@ export interface SeatsConfiguration {
   readonly base_seats: SeatsConfigV1;
   /** Active owner-authorized route overrides stored in `config.seat_overrides`. */
   readonly overrides: SeatOverridesV1;
+  readonly pool_overrides: SeatOverridesV1;
   readonly enabled_runtimes: readonly string[];
 }
 
@@ -132,6 +156,7 @@ export function readSeatsConfiguration(env: NodeJS.ProcessEnv = process.env): Se
     seats: resolved.seats,
     base_seats: resolved.base_seats,
     overrides: resolved.overrides,
+    pool_overrides: resolved.pool_overrides,
     enabled_runtimes: enabledRuntimesOf(document.config),
   };
 }
@@ -155,15 +180,31 @@ export function checkSeatRoutingModels(routing: SeatRoutingV1): void {
   checkEffort('seats.routing.low_quota_explorer.effort', routing.low_quota_explorer, 'claude');
 }
 
-function checkSeat(id: SeatId, seat: SeatConfigV1, enabledRuntimes: readonly string[]): void {
+function seatModelInCatalog(id: SeatId, seat: Pick<SeatConfigV1, 'runtime' | 'model'>): boolean {
+  return seat.model !== null && seatRangeFor(id).models.some(entry => entry.runtime === seat.runtime && entry.model === seat.model);
+}
+
+function checkSeat(id: SeatId, seat: SeatConfigV1, enabledRuntimes: readonly string[], requireCatalog = false): void {
   const runtime = RUNTIME_RANGES[seat.runtime];
-  const range = SEAT_RANGES[id];
+  const range = seatRangeFor(id);
   if (seatRequiresEnabledHost(id, seat) && !enabledRuntimes.includes(seatHostId(seat.runtime))) {
     throw new SeatsConfigurationError('seat_runtime_not_enabled', `Fix the ${id} seat before saving. Its runtime ${seat.runtime} is disabled under Hosts.`);
   }
-  checkEffort(`seats.${id}.effort`, seat, seat.runtime);
+  if (requireCatalog && !seatModelInCatalog(id, seat)) {
+    throw new SeatsConfigurationError(
+      'seat_model_invalid',
+      `The model at ${seatConfigField(id, 'model')} is not in the ${id} model catalog for ${seat.runtime}.`,
+    );
+  }
+  checkEffort(seatConfigField(id, 'effort'), seat, seat.runtime);
+  if (seat.runtime === 'agy' && seat.model !== null && !agyEffortValid(seat.model, seat.effort)) {
+    throw new SeatsConfigurationError('seat_effort_invalid', new AgySeatSettingsError('seat_effort_invalid', id, 'effort').message);
+  }
   const tool = seat.tools.find(item => !range.tools.includes(item));
   if (tool !== undefined) throw new SeatsConfigurationError('seat_tool_not_allowed', `The ${id} seat cannot have the ${tool} tool group.`);
+  if (seat.runtime !== 'agy' && !seat.tools.includes('read')) {
+    throw new SeatsConfigurationError('seat_tool_not_allowed', `The ${id} seat must include the read tool group.`);
+  }
   const role = seat.fleet.find(name => !runtime.fleet || !seatTakesFleet(seat) || !range.fleet.includes(name));
   if (role !== undefined) throw new SeatsConfigurationError('seat_fleet_not_allowed', `The ${id} seat on ${seat.runtime} cannot call the ${role} sub-agent.`);
 }
@@ -218,12 +259,14 @@ function agyEffortChanged(stored: SeatConfigV1 | null, next: SeatConfigV1 | null
 
 /** The messages name the seat field only: a model id is user text and a refusal body goes into the operator audit. */
 function checkAgyEffort(id: SeatId, seat: { readonly model: string | null; readonly effort: string }, catalog: AgyProbe, section: 'seats' | 'seat_overrides' = 'seats'): void {
+  const modelField = section === 'seats' ? seatConfigField(id, 'model') : `${section}.${id}.model`;
+  const effortField = section === 'seats' ? seatConfigField(id, 'effort') : `${section}.${id}.effort`;
   const listed = catalog.kind === 'available' ? catalog.models.find(model => model.id === seat.model) : undefined;
   if (catalog.kind !== 'available' || listed?.efforts === null) {
-    throw new SeatsConfigurationError('seat_effort_unverified', `agy did not report the effort menu of the ${section}.${id}.model, so ${section}.${id}.effort cannot be checked.`);
+    throw new SeatsConfigurationError('seat_effort_unverified', `agy did not report the effort menu of the ${modelField}, so ${effortField} cannot be checked.`);
   }
   if (!listed?.efforts.includes(seat.effort)) {
-    throw new SeatsConfigurationError('seat_effort_invalid', `The agy catalog does not offer ${section}.${id}.effort for ${section}.${id}.model.`);
+    throw new SeatsConfigurationError('seat_effort_invalid', `The agy catalog does not offer ${effortField} for ${modelField}.`);
   }
 }
 
@@ -264,7 +307,11 @@ async function probeAgyPool(): Promise<SeatPoolProbe> {
 
 export function collectSeatPoolProbes(env: NodeJS.ProcessEnv = process.env, includeAgy = false): readonly SeatPoolProbe[] {
   const which = (id: SeatRuntime) => Bun.which(id, { PATH: env.PATH ?? '' });
-  const pi = emptySeatPoolProbe('pi', which('pi') === null ? 'not_installed' : 'available');
+  const pi = which('pi') === null ? emptySeatPoolProbe('pi', 'not_installed') : {
+    ...emptySeatPoolProbe('pi', 'available'),
+    piProviders: { zai: 'available' as const, magpie: magpiePiProvider(env),
+      'antigravity-acp': antigravityPiProvider(env) },
+  };
   const commands = CATALOG_RUNTIMES.map(id => which(id) ?? '');
   const runtimes = includeAgy ? [...CATALOG_RUNTIMES, 'agy'] as const : CATALOG_RUNTIMES;
   if (!includeAgy && commands.every(command => command === '')) return [...CATALOG_RUNTIMES.map(id => emptySeatPoolProbe(id, 'not_installed')), pi];
@@ -289,12 +336,22 @@ export function collectSeatPoolProbes(env: NodeJS.ProcessEnv = process.env, incl
 }
 
 /** Check only the path of the extension that Magpie writes. Its contents can include a gateway key. */
-export function magpieExtensionInstalled(env: NodeJS.ProcessEnv): boolean {
+function magpiePiProvider(env: NodeJS.ProcessEnv): PiProviderStatus {
   const agentDirectory = env.PI_CODING_AGENT_DIR || join(env.HOME ?? homedir(), '.pi', 'agent');
   try {
-    return lstatSync(join(agentDirectory, MAGPIE_EXTENSION_PATH), { throwIfNoEntry: false })?.isFile() === true;
+    return lstatSync(join(agentDirectory, MAGPIE_EXTENSION_PATH), { throwIfNoEntry: false })?.isFile() === true ? 'available' : 'provider_missing';
   } catch {
-    return false;
+    return 'unknown';
+  }
+}
+
+function antigravityPiProvider(env: NodeJS.ProcessEnv): PiProviderStatus {
+  const { HOME, USERPROFILE, PATH, PI_CODING_AGENT_DIR, LOCALAPPDATA, APPDATA } = env;
+  try {
+    return piAntigravityPackages({ HOME, USERPROFILE, PATH, PI_CODING_AGENT_DIR, LOCALAPPDATA, APPDATA })
+      .some(entry => entry.installed) ? 'available' : 'provider_missing';
+  } catch {
+    return 'unknown';
   }
 }
 
@@ -312,9 +369,9 @@ export function readSeatPoolCache(env: NodeJS.ProcessEnv = process.env, now = Da
 
 /** The cache only serves settings. A request for the pool always observes the environment again. */
 export function refreshSeatPool(): { readonly report: SeatPoolV1; readonly stored: boolean } {
-  const { seats } = readSeatsConfiguration();
+  const { seats, pool_overrides } = readSeatsConfiguration();
   const probes = collectSeatPoolProbes(process.env, true);
-  const report = buildSeatPool(seats, probes, new Date().toISOString());
+  const report = buildSeatPool(seats, probes, new Date().toISOString(), pool_overrides);
   try {
     storeSeatPool(report);
     return { report, stored: true };
@@ -339,45 +396,168 @@ if (import.meta.main) {
 }
 
 function assertNoActiveOverrideCleared(next: SeatsConfigV1, overrides: SeatOverridesV1): void {
-  const blocked = SEAT_IDS.find(id => next[id] === null && overrides[id] !== undefined);
+  const blocked = (Object.keys(overrides) as SeatId[]).find(
+    id => getSeatConfig(next, id) === null && overrides[id] !== undefined && overrides[id]?.active !== false,
+  );
   if (blocked !== undefined) {
     throw new SeatsConfigurationError('seat_override_active', `Revoke the active owner override on ${blocked} before turning the seat off.`);
   }
 }
 
-/** Replaces the `seats` section. It writes only the configuration file; panes that run keep their launch arguments. */
-export async function applySeatsSettings(
-  request: { readonly expected_revision: string; readonly seats: SeatsConfigV1 },
-  env: NodeJS.ProcessEnv = process.env,
-): Promise<SeatsSettingsResultV1> {
+export interface ApplySeatsSettingsOptions {
+  readonly dry_run?: boolean;
+  /** Enforce seat model catalog membership on these seats (used by CLI add/set). */
+  readonly require_catalog_models?: readonly SeatId[];
+  /** Optional test override for live terminal lookup by seat id. */
+  readonly live_seat_terminals?: (id: CustomWorkerSeatId) => readonly string[];
+}
+
+function liveSeatTerminalsFor(id: CustomWorkerSeatId, env: NodeJS.ProcessEnv): readonly string[] {
   try {
-    // The catalog read can take a minute, so it runs before the configuration lock. The expected revision refuses a
-    // section that changed after this read.
-    const stored = SEAT_IDS.some(id => agyEffortChanged(null, request.seats[id])) ? readSeatsConfiguration(env).base_seats : null;
-    const agyChecks = stored === null ? [] : SEAT_IDS.flatMap((id) => {
-      const seat = request.seats[id];
-      return agyEffortChanged(stored[id], seat) ? [{ id, seat }] : [];
+    return hcList({ [RH_LABEL.seat]: id }, { env })
+      .filter(terminal => terminal.state === 'live')
+      .map(terminal => terminal.address);
+  } catch (error) {
+    if (error instanceof HerdrCoreError && error.reason === 'missing') return [];
+    throw new SeatsConfigurationError(
+      'seat_terminal_check_failed',
+      `Could not check live terminals for ${id}: ${error instanceof Error ? error.message : String(error)}.`,
+    );
+  }
+}
+
+function removedCustomSeats(previous: SeatsConfigV1, next: SeatsConfigV1): readonly CustomWorkerSeatId[] {
+  return customSeatIds(previous).filter(id => getSeatConfig(next, id) === null);
+}
+
+function assertRemovedCustomSeatsUnusedInRouting(removed: readonly CustomWorkerSeatId[], routing: SeatRoutingV1): void {
+  for (const id of removed) {
+    const classes = ROUTING_CLASSES.filter(task => routing[task].includes(id));
+    if (classes.length > 0) {
+      throw new SeatsConfigurationError(
+        'seat_in_use',
+        `Cannot remove ${id}: seats.routing (${classes.join(', ')}) still uses it. Remove it from routing first.`,
+      );
+    }
+  }
+}
+
+interface SeatPoolSelectionRequest {
+  readonly seat: SeatId;
+  readonly selector: string;
+  readonly audit: (previous: SeatConfigV1, next: SeatConfigV1) => void;
+}
+
+function selectPoolSettings(selection: SeatPoolSelectionRequest, current: SeatsConfiguration) {
+  const { seat: id, selector } = selection;
+  const entry = seatPoolSelection(id, selector, current.pool_overrides);
+  if (entry === undefined) throw new SeatsConfigurationError('seat_pool_entry_invalid', `Choose a route in the ${id} seat pool.`);
+  const base = getSeatConfig(current.base_seats, id);
+  const previous = getSeatConfig(current.seats, id);
+  if (base === null || previous === null) throw new SeatsConfigurationError('seat_not_configured', `Configure the ${id} seat before selecting a pool route.`);
+  const route = { runtime: entry.runtime, model: entry.model, effort: entry.effort ?? null };
+  applySeatOverrideToConfig(id, previous, route);
+  const next = applySeatOverrideToConfig(id, base, route);
+  if (seatRequiresEnabledHost(id, next) && !current.enabled_runtimes.includes(seatHostId(next.runtime))) {
+    throw new SeatsConfigurationError('seat_runtime_not_enabled', `Enable ${next.runtime} in Hosts before selecting it for ${id}.`);
+  }
+  const owner = current.pool_overrides[id];
+  let overrides = current.pool_overrides;
+  if (selector === 'owner' && owner !== undefined) {
+    const { active: _inactive, ...selected } = owner;
+    overrides = { ...overrides, [id]: selected };
+  } else if (owner !== undefined) {
+    overrides = { ...overrides, [id]: { ...owner, active: false } };
+  }
+  return { seats: selector === 'owner' ? current.base_seats : withSeatConfig(current.base_seats, id, next), overrides, previous, next };
+}
+
+/** Replaces the `seats` section or selects one owner-whitelisted route through the same revision-checked writer. */
+export async function applySeatsSettings(
+  request: { readonly expected_revision: string } & ({ readonly seats: SeatsConfigV1 } | { readonly selection: SeatPoolSelectionRequest }),
+  env: NodeJS.ProcessEnv = process.env,
+  options: ApplySeatsSettingsOptions = {},
+): Promise<SeatsSettingsResultV1> {
+  if ('seats' in request && request.seats.custom !== undefined) {
+    if (!isRecord(request.seats.custom) || Object.keys(request.seats.custom).some(id => !isCustomWorkerSeatId(id))) {
+      throw new SeatsConfigurationError(
+        'seat_id_invalid',
+        'Custom seat ids must match ^worker-[a-z0-9][a-z0-9-]{0,30}$ and cannot be built-in seat ids.',
+      );
+    }
+  }
+  const requireCatalog = new Set<SeatId>(options.require_catalog_models ?? []);
+  try {
+    const selection = 'selection' in request ? request.selection : undefined;
+    const current = selection === undefined ? undefined : readSeatsConfiguration(env);
+    const pool = selection === undefined ? undefined : selectPoolSettings(selection, current!);
+    const requested = 'seats' in request ? request.seats : pool!.seats;
+    // Pre-lock reads (agy catalog, live terminals) run only when the expected revision matches so a stale revision
+    // fails fast with revision_conflict and never triggers external probes unnecessarily.
+    const seatIds = allSeatIds(requested);
+    const snapshot = readGlobalConfiguration(env);
+    const stored = snapshot.revision === request.expected_revision ? decodeSeatsSection(snapshot.config.seats) : null;
+    if (stored !== null && selection === undefined) {
+      const removed = removedCustomSeats(stored, requested);
+      assertRemovedCustomSeatsUnusedInRouting(removed, requested.routing);
+      for (const id of removed) {
+        const live = (options.live_seat_terminals ?? (seat => liveSeatTerminalsFor(seat, env)))(id);
+        if (live.length > 0) {
+          throw new SeatsConfigurationError(
+            'seat_in_use',
+            `Cannot remove ${id}: live terminal(s) still use it (${live.join(', ')}). Close them first.`,
+          );
+        }
+      }
+    }
+    const agyChecks = stored === null ? [] : seatIds.flatMap((id) => {
+      const seat = getSeatConfig(requested, id);
+      if (!agyEffortChanged(getSeatConfig(stored, id), seat)) return [];
+      if (requireCatalog.has(id) && !seatModelInCatalog(id, seat)) return [];
+      if (seat.model === null || !agyEffortValid(seat.model, seat.effort)) return [];
+      return [{ id, seat }];
     });
     const catalog = agyChecks.length === 0 ? null : await readAgyCatalogOffThread(env);
-    const result = mutateGlobalConfiguration(env, (config) => {
+    const prepareWrite = (config: Record<string, unknown>): { readonly next: SeatsConfigV1; readonly changed: string[]; readonly overrides: SeatOverridesV1 } => {
+      const previous = decodeSeatsSection(config.seats);
+      assertRemovedCustomSeatsUnusedInRouting(removedCustomSeats(previous, requested), requested.routing);
       const enabled = enabledRuntimesOf(config);
-      for (const id of SEAT_IDS) {
-        const seat = request.seats[id];
-        if (seat !== null) checkSeat(id, seat, enabled);
+      if (pool !== undefined && selection !== undefined) {
+        checkSeat(selection.seat, pool.next, enabled);
+      } else {
+        for (const id of seatIds) {
+          const seat = getSeatConfig(requested, id);
+          if (seat !== null) checkSeat(id, seat, enabled, requireCatalog.has(id));
+        }
       }
       if (catalog !== null) for (const { id, seat } of agyChecks) checkAgyEffort(id, seat, catalog);
-      checkSeatRoutingModels(request.seats.routing);
+      checkSeatRoutingModels(requested.routing);
       // One decoder for the read path and the save (#2917): a candidate that `rh quota` or `rh seats argv` would refuse is never written.
-      const next = decodeSeatsSection(request.seats);
-      const overrides = decodeSeatOverridesSection(config.seat_overrides);
+      const next = decodeSeatsSection(requested);
+      const overrides = pool?.overrides ?? decodeSeatOverridesSection(config.seat_overrides);
       assertNoActiveOverrideCleared(next, overrides);
       applySeatOverrides(next, overrides);
-      const changed = changedKeys(decodeSeatsSection(config.seats), next);
+      const changed = changedKeys(previous, next);
+      return { next, changed, overrides };
+    };
+    if (options.dry_run === true) {
+      if (snapshot.revision !== request.expected_revision) {
+        throw new SeatsConfigurationError('revision_conflict', 'The configuration file changed since it was last read.');
+      }
+      const { changed } = prepareWrite(snapshot.config);
+      return { config_revision: snapshot.revision, changed_keys: changed };
+    }
+    const result = mutateGlobalConfiguration(env, (config) => {
+      const { next, changed, overrides } = prepareWrite(config);
+      if (pool !== undefined && selection !== undefined) {
+        selection.audit(pool.previous, pool.next);
+        return { config: { ...config, seats: next, ...(pool.overrides === current?.pool_overrides ? {} : { seat_overrides: overrides }) }, value: changed };
+      }
       return { config: { ...config, seats: next }, value: changed };
-    }, { expectedRevision: request.expected_revision });
+    }, { expectedRevision: request.expected_revision, ...(selection === undefined ? {} : { render: renderJsonObjectUpdate }) });
     return { config_revision: result.revision, changed_keys: result.value };
   } catch (error) {
-    if (error instanceof GlobalConfigurationError || error instanceof SeatOverrideValidationError) {
+    if (error instanceof GlobalConfigurationError || error instanceof SeatOverrideValidationError || error instanceof AgySeatSettingsError) {
       throw new SeatsConfigurationError(error.code, error.message);
     }
     throw error;
@@ -385,7 +565,7 @@ export async function applySeatsSettings(
 }
 
 function validateOverrideRouteInput(request: SeatOverrideSetRequestV1): string {
-  if (!(SEAT_IDS as readonly string[]).includes(request.seat)) {
+  if (!isSeatId(request.seat)) {
     throw new SeatsConfigurationError('config_invalid', 'The seat_overrides seat is not valid.');
   }
   if (!(SEAT_RUNTIMES as readonly string[]).includes(request.runtime)) {
@@ -437,7 +617,7 @@ export async function applySeatOverride(
         throw new SeatsConfigurationError('seat_runtime_not_enabled', `Enable ${request.runtime} under Hosts before authorizing a ${request.seat} override.`);
       }
       const base = decodeSeatsSection(config.seats);
-      if (base[request.seat] === null) {
+      if (getSeatConfig(base, request.seat) === null) {
         throw new SeatsConfigurationError('seat_not_configured', `Configure the ${request.seat} seat before authorizing a route override.`);
       }
       if (request.runtime === 'agy' && request.effort !== null) {
@@ -477,7 +657,7 @@ export function revokeSeatOverride(
   request: SeatOverrideRevokeRequestV1,
   env: NodeJS.ProcessEnv = process.env,
 ): SeatOverrideResultV1 {
-  if (!(SEAT_IDS as readonly string[]).includes(request.seat)) {
+  if (!isSeatId(request.seat)) {
     throw new SeatsConfigurationError('config_invalid', 'The seat_overrides seat is not valid.');
   }
   if (request.owner_approved !== true) {

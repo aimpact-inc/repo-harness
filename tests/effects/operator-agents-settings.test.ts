@@ -1896,6 +1896,73 @@ ${agyCatalogScript([{ id: 'gemini-4-hydrogen', efforts: ['high'] }])}`, { mode: 
     expect([stale.status, (await stale.json()).error.code]).toEqual([409, 'revision_conflict']);
     expect(readFileSync(harness.configPath, 'utf8')).toBe(saved);
   });
+
+  test('seats.custom saves through the shared Settings writer, projects ranges, blocks disabling its host, and rejects invalid ids (#3958)', async () => {
+    const harness = await startHarness({ agents: ALL_PANE_AGENTS });
+    const { revision, ...section } = (await seats(harness)).config;
+    const workerClaude = {
+      runtime: 'agy' as const,
+      model: 'claude-opus-5-5-high',
+      advisor_model: null,
+      effort: null,
+      tools: ['edit', 'gh', 'net', 'read', 'shell'] as const,
+      fleet: [] as const,
+    };
+    const saved = await post(harness, {
+      expected_revision: revision,
+      seats: {
+        ...section,
+        custom: { 'worker-claude': workerClaude },
+        routing: {
+          ...section.routing,
+          important_deep: ['worker-claude', ...section.routing.important_deep],
+          frontend: ['worker-claude', ...section.routing.frontend],
+        },
+      },
+    }, 'seats');
+    expect(saved.status).toBe(200);
+    expect((await saved.json()).changed_keys).toEqual([
+      'seats.custom.worker-claude',
+      'seats.routing.important_deep',
+      'seats.routing.frontend',
+    ]);
+
+    const after = await seats(harness);
+    expect(after.config.custom?.['worker-claude']).toEqual(workerClaude);
+    expect(after.ranges.routing.worker_seats).toContain('worker-claude');
+    expect(after.ranges.routing.frontend_seats).toContain('worker-claude');
+    expect(after.ranges.seats['worker-claude']).toBeDefined();
+
+    // Disabling Antigravity under Hosts is refused while a custom worker seat uses it.
+    const { config: { revision: agentsRev } } = await settings(harness);
+    const disableAgy = await post(harness, {
+      expected_revision: agentsRev,
+      changes: [{ runtime: 'antigravity', enabled: false, uses: [] }],
+    });
+    expect([disableAgy.status, (await disableAgy.json()).error.code]).toEqual([422, 'runtime_in_use']);
+
+    // Shared writer enforces live-terminal removal guard without CLI-only flags and refuses invalid agy effort cleanly.
+    const { revision: _afterRev, custom: _dropCustom, ...withoutCustom } = after.config;
+    await expect(applySeatsSettings(
+      { expected_revision: after.config.revision, seats: { ...withoutCustom, routing: section.routing } },
+      { HOME: harness.home },
+      { live_seat_terminals: id => (id === 'worker-claude' ? ['t9'] : []) },
+    )).rejects.toMatchObject({ code: 'seat_in_use' });
+    await expect(applySeatsSettings(
+      { expected_revision: after.config.revision, seats: { ...section, custom: { 'worker-claude': { ...workerClaude, effort: 'low' } } } },
+      { HOME: harness.home },
+    )).rejects.toMatchObject({ code: 'seat_effort_invalid' });
+
+    // Invalid custom seat ids (built-in id, bad pattern) and unknown custom routing references fail closed.
+    const route = seatsSettingsWriteRoute({ HOME: harness.home });
+    expect(() => route.decode({ expected_revision: after.config.revision, seats: { ...section, custom: { 'worker-opus': workerClaude } } }, []))
+      .toThrow('seats_settings_request_invalid: seats.custom');
+    expect(() => route.decode({ expected_revision: after.config.revision, seats: { ...section, custom: { 'bad-seat': workerClaude } } }, []))
+      .toThrow('seats_settings_request_invalid: seats.custom');
+    expect(() => route.decode({ expected_revision: after.config.revision, seats: { ...section, routing: { ...section.routing, important_deep: ['worker-ghost'] } } }, []))
+      .toThrow('seats_settings_request_invalid');
+    expect(sha256(harness.configPath)).toBe(after.config.revision);
+  });
 });
 
 describe('agents config decoder', () => {

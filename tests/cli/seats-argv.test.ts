@@ -103,6 +103,7 @@ function run(env: Record<string, string>, args: string[], cwd?: string) {
 }
 
 const argv = (home: string, ...args: string[]) => run({ HOME: home }, args);
+const clearQuotaCache = (home: string) => rmSync(join(home, ".repo-harness", "quota", "report.json"), { force: true });
 
 const launch = (home: string, seat: string) => JSON.parse(argv(home, seat, "--json").stdout);
 /** The values of `flag`, up to the next flag; empty when `flag` is absent. */
@@ -565,7 +566,7 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
     expect(existsSync(f.tab)).toBe(false);
   }));
 
-  test("native agy Carbon advisor preserves its configured model and makes zero -p / /usage / /credits calls during argv and launch", withAgySeat(f => {
+  test("native agy Carbon advisor preserves its configured model and shares one cached /usage read across argv and launch", withAgySeat(f => {
     f.configure({ ...AGY_ADVISOR, model: "gemini-4-carbon-xhigh", effort: "xhigh" });
     const neonOnly = [{ id: "gemini-4-neon", efforts: ["high"] }];
     const carbon = [{ id: "gemini-4-carbon", efforts: ["xhigh"] }];
@@ -581,10 +582,8 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
     const launched = f.run(agyTabArgs(f.cwd));
     expect(launched.status, launched.stderr).toBe(0);
     const calls = f.agyInvocations();
-    expect(calls.length).toBeGreaterThan(0);
+    expect(calls.filter(argv => argv[0] === "-p" && argv[1] === "/usage")).toHaveLength(1);
     for (const argv of calls) {
-      expect(argv).not.toContain("-p");
-      expect(argv).not.toContain("/usage");
       expect(argv).not.toContain("/credits");
     }
   }));
@@ -609,7 +608,7 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
     expect(argv[argv.indexOf('--model') + 1]).toBe('gemini-4-neon-xhigh');
   }));
 
-  test("native agy non-Gemini worker launches without quota polling and refuses --owner-exception", withAgySeat(f => {
+  test("native agy non-Gemini worker shares one cached /usage read and refuses --owner-exception", withAgySeat(f => {
     const model = "claude-opus-5-5-high";
     git(f.cwd, "remote", "add", "origin", "https://github.com/o/r.git");
     f.configure(AGY_ADVISOR, true, { worker: { ...AGY_WORKER, model } });
@@ -621,9 +620,9 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
     const refused = f.run(["argv", "worker", "--repository-id", "1186405141", "--issue", "3702", "--owner-exception", "https://github.com/o/r/issues/1#issuecomment-1", "--json"]);
     expect(refused.status).toBe(1);
     expect(JSON.parse(refused.stderr)).toMatchObject({ error: "owner_exception_invalid", message: expect.stringContaining("has no quota reservation to lift") });
-    for (const argv of f.agyInvocations()) {
-      expect(argv).not.toContain("-p");
-      expect(argv).not.toContain("/usage");
+    const calls = f.agyInvocations();
+    expect(calls.filter(argv => argv[0] === "-p" && argv[1] === "/usage")).toHaveLength(1);
+    for (const argv of calls) {
       expect(argv).not.toContain("/credits");
     }
   }));
@@ -656,9 +655,9 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
       const args = JSON.parse(ok.stdout).argv as string[];
       expect(args).toContain(installation);
       expect(args[args.indexOf("--model") + 1]).toBe(model);
-      for (const argv of f.agyInvocations()) {
-        expect(argv).not.toContain("-p");
-        expect(argv).not.toContain("/usage");
+      const calls = f.agyInvocations();
+      expect(calls.filter(argv => argv[0] === "-p" && argv[1] === "/usage")).toHaveLength(1);
+      for (const argv of calls) {
         expect(argv).not.toContain("/credits");
       }
     })(),
@@ -1036,6 +1035,16 @@ try {
     const { allow, deny } = agySeatCommandRules("council", AGY_FALLBACK);
     expect(deny).toContain("rh seats reset");
     expect(["rh seats reset", "rh seats handoff"].some(command => allow.some(prefix => command.startsWith(prefix)))).toBe(false);
+  });
+
+  test("Antigravity grants rh seats use to the orchestrator and requires approval for read-only seats and workers", () => {
+    const command = "rh seats use worker-opus claude/opus --issue 3925";
+    const allows = (rules: ReturnType<typeof agySeatCommandRules>) => rules.allow.some(prefix => command.startsWith(prefix));
+    expect([
+      allows(agySeatCommandRules("orchestrator", AGY_ORCHESTRATOR)),
+      allows(agySeatCommandRules("reviewer", AGY_FALLBACK)),
+      allows(agySeatCommandRules("worker-light", AGY_WORKER_NO_GH)),
+    ]).toEqual([true, false, false]);
   });
 
   test("agySeatCommandRules refuses bare command names and mutation-capable prefixes across all allowed seats", () => {
@@ -1491,7 +1500,7 @@ describe("rh seats argv", () => {
       withHome(seats, home => {
         const initial = argv(home, 'worker-light', '--json');
         expect(initial.status, initial.stderr).toBe(0);
-        mkdirSync(join(home, '.repo-harness', 'quota'));
+        mkdirSync(join(home, '.repo-harness', 'quota'), { recursive: true });
         for (const used of [81, 95]) {
           writeFileSync(join(home, '.repo-harness', 'quota', 'claude.json'), JSON.stringify({ observed_at: new Date().toISOString(), rate_limits: {
             seven_day: { used_percentage: used, resets_at: Math.floor(Date.now() / 1000) + 3600 },
@@ -1587,8 +1596,10 @@ describe("rh seats argv", () => {
     withHome({ ...DEFAULT_SEATS_CONFIG, "gatekeeper-fallback": fallback }, home => {
       const gatekeeper = () => JSON.parse(argv(home, "gatekeeper", "--pr", "2253", "--json").stdout);
       writeFileSync(join(home, "codex-used"), "60");
+      clearQuotaCache(home);
       expect(bare(gatekeeper().argv).slice(0, 5)).toEqual(["codex", "-m", "gpt-6.2-sol", "-c", 'model_reasoning_effort="high"']);
       writeFileSync(join(home, "codex-used"), "97");
+      clearQuotaCache(home);
       const value = gatekeeper();
       expect([value.seat, value.runtime, bare(value.argv).slice(0, 5)]).toEqual(["gatekeeper", "pi", ["pi", "--provider", "magpie", "--model", "group/deepseek-v4.1-flash"]]);
       expect(value.brief).toContain("You are the gatekeeper seat.");
@@ -1628,10 +1639,13 @@ describe("rh seats argv", () => {
     const worker = { ...DEFAULT_SEATS_CONFIG.worker, runtime: "pi" as const, model: "magpie/codex/gpt-6.1-terra", fleet: [] };
     withHome({ ...DEFAULT_SEATS_CONFIG, worker }, home => {
       writeFileSync(join(home, 'codex-used'), '51');
+      clearQuotaCache(home);
       expect(bare(launch(home, "worker").argv).slice(0, 7)).toEqual(["pi", "--provider", "magpie", "--model", "codex/gpt-6.1-terra", "--thinking", "high"]);
       writeFileSync(join(home, 'codex-used'), '10');
+      clearQuotaCache(home);
       expect(bare(launch(home, "worker").argv).slice(0, 7)).toEqual(["pi", "--provider", "magpie", "--model", "codex/gpt-6.1-terra", "--thinking", "high"]);
       writeFileSync(join(home, 'codex-used'), '95');
+      clearQuotaCache(home);
       const exhausted = argv(home, "worker", "--json");
       expect([exhausted.status, JSON.parse(exhausted.stderr).error]).toEqual([1, "seat_quota_exhausted"]);
     });
@@ -1642,7 +1656,7 @@ describe("rh seats argv", () => {
       routing: { ...seats.routing, simple_fast: ["worker"] as const } };
     const routes = formatSeatRoutes(pasted, seatAccountQuotas([], pasted.routing));
     expect(routes).not.toContain("o3sk-live-0123456789");
-    expect(routes).toContain("route simple_fast: worker (pi seats.worker.model high)");
+    expect(routes).toContain("route simple_fast: worker (pi seats.worker.model high; no quota data)");
     expect(routes).toContain("gatekeeper: gatekeeper (codex seats.gatekeeper.model");
     const reading = decodeCodexRateLimitsResult({ rateLimits: { primary: { usedPercent: 95, windowDurationMins: 10080, resetsAt: Math.floor(Date.now() / 1000) + 84 * 3600 } } }, new Date().toISOString());
     expect(formatSeatRoutes({ ...seats, routing: { ...seats.routing, simple_fast: ["worker"] as const } }, seatAccountQuotas([classifyQuotaReading(reading, Date.now())], seats.routing))).toContain("route simple_fast: none (chatgpt exhausted)");
@@ -1831,7 +1845,7 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
     withHome(seats, home => {
       const args = launch(home, 'worker-opus').argv;
       expect(args.slice(args.indexOf('--advisor'), args.indexOf('--advisor') + 2)).toEqual(['--advisor', 'fable']);
-      mkdirSync(join(home, '.repo-harness', 'quota'));
+      mkdirSync(join(home, '.repo-harness', 'quota'), { recursive: true });
       for (const used of [80, 81]) {
         writeFileSync(join(home, '.repo-harness', 'quota', 'claude.json'), JSON.stringify({ observed_at: new Date().toISOString(), rate_limits: {
           seven_day: { used_percentage: used, resets_at: Math.floor(Date.now() / 1000) + 3600 },
@@ -1856,12 +1870,14 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
     };
     withHome(seats, home => {
       writeFileSync(join(home, 'codex-used'), '10');
+      clearQuotaCache(home);
       expect(bare(launch(home, "worker").argv).slice(0, 5)).toEqual(["codex", "-m", seats.worker.model, "-c", 'model_reasoning_effort="high"']);
       writeFileSync(join(home, 'codex-used'), '51');
+      clearQuotaCache(home);
       expect(bare(launch(home, "worker").argv).slice(0, 5)).toEqual(["codex", "-m", seats.worker.model, "-c", 'model_reasoning_effort="high"']);
       expect(bare(launch(home, "worker-neon").argv).slice(0, 5)).toEqual(["claude", "--model", "sonnet", "--effort", "medium"]);
       expect(bare(launch(home, "worker-light").argv).slice(0, 5)).toEqual(["pi", "--provider", "zai", "--model", "glm-5.3-flash"]);
-      mkdirSync(join(home, ".repo-harness", "quota"));
+      mkdirSync(join(home, ".repo-harness", "quota"), { recursive: true });
       const claudeUsed = (used: number) => writeFileSync(join(home, ".repo-harness", "quota", "claude.json"), JSON.stringify({ observed_at: new Date().toISOString(), rate_limits: {
         seven_day: { used_percentage: used, resets_at: Math.floor(Date.now() / 1000) + 3600 },
       } }));
@@ -1890,6 +1906,7 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
       }
       writeFileSync(join(home, 'codex-used'), '95');
       writeFileSync(join(home, 'codex-credits'), 'false');
+      clearQuotaCache(home);
       const exhausted = argv(home, 'worker', '--json');
       expect([exhausted.status, JSON.parse(exhausted.stderr).error]).toEqual([1, 'seat_quota_exhausted']);
       expect(JSON.parse(argv(home, 'gatekeeper', '--pr', '2630', '--json').stderr).error).toBe('seat_quota_exhausted');
@@ -1903,6 +1920,7 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
         expect([mode, worker.status, worker.stderr ? JSON.parse(worker.stderr).error : null]).toEqual([mode, mode === 'all' ? 0 : 1, mode === 'all' ? null : 'seat_quota_exhausted']);
         expect(bare(JSON.parse(argv(home, 'gatekeeper', '--pr', '2630', '--json').stdout).argv).slice(0, 3)).toEqual(['codex', '-m', seats.gatekeeper.model]);
         writeFileSync(join(home, 'codex-credits'), 'false');
+        clearQuotaCache(home);
         expect(JSON.parse(argv(home, 'gatekeeper', '--pr', '2630', '--json').stderr).error).toBe('seat_quota_exhausted');
       });
     }
@@ -2604,7 +2622,7 @@ if (cmd === 'tab.new') {
         writeFileSync(join(bin, "herdr-app"), `#!/bin/sh\nprintf 'herdr-app %s\\n' "$*" >> "${log}"\n`
           + `if [ "$1" = "ls" ]; then\n`
           + `  if [ -n "$FAKE_HERDR_LS_FAIL" ]; then printf '%s' '{"error":"no window"}'; exit 1; fi\n`
-          + `  printf '%s' '{"spaces":[]}'\n  exit 0\nfi\n`
+          + `  if [ -n "$FAKE_HERDR_LS_JSON" ]; then printf '%s' "$FAKE_HERDR_LS_JSON"; else printf '%s' '{"spaces":[]}'; fi\n  exit 0\nfi\n`
           + `if [ -n "$FAKE_HERDR_FAIL" ]; then printf '%s' '{"error":"no window"}'; exit 1; fi\nprintf '%s' '{"tab":"tb1","terminal":"t9"}'\n`);
         chmodSync(join(piBin, "pi"), 0o755);
         for (const name of ["hc", "herdr-app"]) chmodSync(join(bin, name), 0o755);
@@ -2643,6 +2661,21 @@ if (cmd === 'tab.new') {
         // No herdr-app on PATH: no request was sent, so the tab surely does not exist.
         const absent = seats({ PATH: `${piBin}${delimiter}${join(home, ".quota-bin")}${delimiter}${dirname(process.execPath)}${delimiter}/bin${delimiter}/usr/bin` }, ["launch", ...launchArgs, "--space", "sp1"]);
         expect([absent.status, absent.error, absent.calls]).toEqual([1, "seat_tab_failed", []]);
+
+        // Space guard (#3973): matching main checkout allows launch from linked worktree; another repository fails closed before tab.new.
+        const otherRepo = join(home, "other-repo");
+        mkdirSync(otherRepo);
+        git(otherRepo, "init");
+        const spaceLayout = JSON.stringify({
+          spaces: [
+            { id: "sp-same", name: "rh", folder: repo, machine: null, active: true, tabs: [] },
+            { id: "sp-other", name: "other", folder: otherRepo, machine: null, active: false, tabs: [] },
+          ],
+        });
+        const matched = seats({ FAKE_HERDR_LS_JSON: spaceLayout }, ["launch", ...launchArgs, "--space", "sp-same"]);
+        expect(matched.status).toBe(0);
+        const mismatched = seats({ FAKE_HERDR_LS_JSON: spaceLayout }, ["launch", ...launchArgs, "--space", "sp-other"]);
+        expect([mismatched.status, mismatched.error, mismatched.calls]).toEqual([1, "seat_space_mismatch", ["herdr-app ls"]]);
       });
     });
   });
@@ -3951,6 +3984,49 @@ ${prelude}
   }));
 });
 
+test("rh seats use selects a catalog or Settings-authorized gatekeeper route and refuses other entries", () => {
+  withHome(DEFAULT_SEATS_CONFIG, home => {
+    const configPath = join(home, '.repo-harness', 'config.json');
+    const log = join(home, 'gh-comment.json');
+    const gh = join(home, 'fake-gh');
+    writeFileSync(gh, '#!' + process.execPath + '\n' + 'const fs = require("node:fs");\n'
+      + 'fs.writeFileSync(' + JSON.stringify(log) + ', JSON.stringify({args:process.argv.slice(2), body:fs.readFileSync(0,"utf8")}));\n'
+      + 'console.log("https://example.test/comment/1");\n', { mode: 0o755 });
+    const env = { ...process.env, HOME: home, REPO_HARNESS_GH_BIN: gh, REPO_HARNESS_SEAT: 'orchestrator' };
+    const use = (entry: string) => spawnSync(process.execPath, [CLI, 'seats', 'use', 'gatekeeper', entry, '--issue', '3925'], { env, encoding: 'utf8' });
+    const config = JSON.parse(readFileSync(configPath, 'utf8'));
+    const owner = { runtime: 'pi', model: 'example-provider/private-model', effort: 'high', authorized_at: '2026-11-27T15:30:00.000Z', instruction: 'Authorize this route' };
+    const agents = { enabled: ['claude', 'codex', 'pi'], uses: { docs: [], review: [] }, default_docs: null };
+    const before = JSON.stringify({ ...config, agents, seat_overrides: { gatekeeper: owner } });
+    writeFileSync(configPath, before);
+
+    const refused = use('pi/example-provider/new-model');
+    expect(refused.status).toBe(1);
+    expect(JSON.parse(refused.stderr).error).toBe('seat_pool_entry_invalid');
+    expect(readFileSync(configPath, 'utf8')).toBe(before);
+    expect(existsSync(log)).toBe(false);
+
+    const codex = use('codex/gpt-6.2-sol');
+    expect(codex.status, codex.stderr).toBe(0);
+    const saved = JSON.parse(readFileSync(configPath, 'utf8'));
+    expect(saved.seats.gatekeeper).toMatchObject({ runtime: 'codex', model: 'gpt-6.2-sol' });
+    expect(saved.seat_overrides.gatekeeper).toEqual({ ...owner, active: false });
+    expect(JSON.parse(readFileSync(log, 'utf8'))).toMatchObject({ args: ['issue', 'comment', '3925', '--body-file', '-'],
+      body: expect.stringContaining('Old route: pi seats.gatekeeper.model high\nNew route: codex gpt-6.2-sol\nReason: route-preference\nAgent: orchestrator') });
+    expect(readFileSync(log, 'utf8')).not.toContain(owner.model);
+    const codexArgv = argv(home, 'gatekeeper', '--pr', '3925', '--json');
+    expect(codexArgv.status, codexArgv.stderr).toBe(0);
+    expect(JSON.parse(codexArgv.stdout)).toMatchObject({ runtime: 'codex' });
+
+    const restored = use('owner');
+    expect(restored.status, restored.stderr).toBe(0);
+    expect(JSON.parse(readFileSync(configPath, 'utf8')).seat_overrides.gatekeeper).toEqual(owner);
+    const ownerArgv = argv(home, 'gatekeeper', '--pr', '3925', '--json');
+    expect(ownerArgv.status, ownerArgv.stderr).toBe(0);
+    expect(JSON.parse(ownerArgv.stdout)).toMatchObject({ runtime: 'pi', argv: expect.arrayContaining(['--provider', 'example-provider', '--model', 'private-model']) });
+  });
+});
+
 describe("rh seats overrides (#3641)", () => {
   test("the ACP migration replaces base and override models in one write", () => {
     const advisor = { ...PI_ACP_ADVISOR, model: "magpie/agy-cli/gemini-4-neon", fleet: [] };
@@ -4048,9 +4124,9 @@ describe("rh seats overrides (#3641)", () => {
       });
 
       // No CLI write subcommand exists for overrides.
-      const help = runSeats("--help");
-      expect(help.status).toBe(0);
-      expect(help.stdout).not.toMatch(/^\s+set\b/mu);
+      const overridesHelp = runSeats("overrides", "--help");
+      expect(overridesHelp.status).toBe(0);
+      expect(overridesHelp.stdout).not.toMatch(/^\s+(?:set|revoke)\b/mu);
 
       // Removing the override record restores the catalog route.
       writeFileSync(configPath, JSON.stringify({ seats: DEFAULT_SEATS_CONFIG }));
@@ -4248,4 +4324,150 @@ describe("advisor tool migration, cross-host edit scope, pointer handoff, and br
     expect(advBrief).toContain("closed-parent batch retros");
     expect(advBrief).not.toContain("/tmp/repo-harness-advisor/plans/");
   });
+});
+
+describe("custom worker seats and rh seats add/set/remove (#3958)", () => {
+  test("rh seats add --dry-run prints before/after and writes nothing; apply writes seats.custom and launches worker-claude", withAgySeat(f => {
+    f.catalog([
+      { id: "claude-opus-5-5", efforts: ["high"] },
+      { id: "gemini-4-neon", efforts: ["high", "xhigh"] },
+    ]);
+    const configPath = join(f.home, ".repo-harness", "config.json");
+    const beforeRaw = readFileSync(configPath, "utf8");
+
+    const dryRun = f.run(["add", "worker-claude", "--runtime", "agy", "--model", "claude-opus-5-5-high", "--dry-run"]);
+    expect(dryRun.status, dryRun.stderr).toBe(0);
+    expect(dryRun.stdout).toContain("dry-run (no changes written)");
+    expect(dryRun.stdout).toContain("before: worker-claude: none");
+    expect(dryRun.stdout).toContain("after:  worker-claude: agy claude-opus-5-5-high tools=edit,gh,net,read,shell");
+    expect(dryRun.stdout).toContain("changed_keys: seats.custom.worker-claude");
+    expect(readFileSync(configPath, "utf8")).toBe(beforeRaw);
+
+    const added = f.run(["add", "worker-claude", "--runtime", "agy", "--model", "claude-opus-5-5-high"]);
+    expect(added.status, added.stderr).toBe(0);
+    expect(added.stdout).toContain("after:  worker-claude: agy claude-opus-5-5-high tools=edit,gh,net,read,shell");
+    expect(added.stdout).toContain("changed_keys: seats.custom.worker-claude");
+    expect(added.stdout).toMatch(/revision: sha256:[0-9a-f]{64}/u);
+
+    const stored = JSON.parse(readFileSync(configPath, "utf8")) as { seats: { custom?: Record<string, unknown> } };
+    expect(stored.seats.custom?.["worker-claude"]).toEqual({
+      runtime: "agy",
+      model: "claude-opus-5-5-high",
+      advisor_model: null,
+      effort: null,
+      tools: ["edit", "gh", "net", "read", "shell"],
+      fleet: [],
+    });
+
+    const resolved = f.run(["argv", "worker-claude", "--repository-id", "1186405141", "--issue", "3958", "--json"]);
+    expect(resolved.status, resolved.stderr).toBe(0);
+    const parsed = JSON.parse(resolved.stdout);
+    expect(parsed).toMatchObject({
+      seat: "worker-claude",
+      runtime: "agy",
+      name: "rh-w-3958",
+      tab: "#3958",
+      labels: expect.arrayContaining([
+        "repo-harness.seat=worker-claude",
+        "repo-harness.repository=1186405141",
+        "repo-harness.issue=3958",
+        "repo-harness.notify=on",
+      ]),
+    });
+    expect(parsed.argv).toContain("REPO_HARNESS_SEAT=worker-claude");
+    expect(parsed.argv).toContain("REPO_HARNESS_SEAT_EDIT_SCOPE=workspace");
+    expect(parsed.argv[parsed.argv.indexOf("--model") + 1]).toBe("claude-opus-5-5-high");
+
+    const launched = f.run(["launch", "worker-claude", "--repository-id", "1186405141", "--issue", "3958", "--cwd", f.cwd, "--space", "sp1", "--task", "Implement #3958", "--json"]);
+    expect(launched.status, launched.stderr).toBe(0);
+    expect(JSON.parse(launched.stdout)).toMatchObject({
+      ok: true,
+      launch: { seat: "worker-claude", runtime: "agy", name: "rh-w-3958", tab: "#3958" },
+      space: "sp1",
+    });
+
+    expect(seatPaneName({ prefix: "rh", seat: "worker-claude", issue: "3958" })).toBe("rh-w-3958");
+    expect(seatTabName("worker-claude", { issue: "3958" })).toBe("#3958");
+    expect(isWorkerSeat("worker-claude")).toBe(true);
+    expect(isReviewSeat("worker-claude")).toBe(false);
+    expect(isCouncilSeat("worker-claude")).toBe(false);
+  }));
+
+  test("rh seats set updates custom and built-in seats, and rh seats remove refuses routing or live terminal use", withAgySeat(f => {
+    const configPath = join(f.home, ".repo-harness", "config.json");
+    const add = f.run(["add", "worker-claude", "--runtime", "agy", "--model", "claude-opus-5-5-high", "--json"]);
+    expect(add.status, add.stderr).toBe(0);
+
+    // Update custom seat tools and built-in seat effort.
+    const setCustom = f.run(["set", "worker-claude", "--tools", "edit,net,read,shell", "--json"]);
+    expect(setCustom.status, setCustom.stderr).toBe(0);
+    expect(JSON.parse(setCustom.stdout)).toMatchObject({
+      ok: true, action: "set", seat: "worker-claude", changed_keys: ["seats.custom.worker-claude.tools"],
+    });
+    const setBuiltin = f.run(["set", "worker-opus", "--effort", "medium", "--json"]);
+    expect(setBuiltin.status, setBuiltin.stderr).toBe(0);
+    expect(JSON.parse(setBuiltin.stdout)).toMatchObject({
+      ok: true, action: "set", seat: "worker-opus", changed_keys: ["seats.worker-opus.effort"],
+    });
+
+    // Refuses removing a built-in seat.
+    const removeBuiltin = f.run(["remove", "worker-opus"]);
+    expect([removeBuiltin.status, JSON.parse(removeBuiltin.stderr).error]).toEqual([1, "seat_builtin_protected"]);
+
+    // Put worker-claude into routing.important_deep: remove must refuse.
+    const rawWithRoute = JSON.parse(readFileSync(configPath, "utf8"));
+    rawWithRoute.seats.routing.important_deep = ["worker-claude", "worker-deep"];
+    writeFileSync(configPath, JSON.stringify(rawWithRoute));
+    const removeRouted = f.run(["remove", "worker-claude"]);
+    expect([removeRouted.status, JSON.parse(removeRouted.stderr).error]).toEqual([1, "seat_in_use"]);
+    expect(JSON.parse(removeRouted.stderr).message).toContain("important_deep");
+
+    // Take worker-claude out of routing, then simulate a live hc terminal using worker-claude: remove must refuse.
+    rawWithRoute.seats.routing.important_deep = ["worker-opus", "worker-deep"];
+    writeFileSync(configPath, JSON.stringify(rawWithRoute));
+    const hcStub = join(f.home, "bin", "hc");
+    writeFileSync(hcStub, `#!${process.execPath}
+console.log(JSON.stringify({ terminals: [{ address: "t42", name: "rh-w-3958", state: "live", turn: 1, status: null, pid: 100, reason: null, labels: { "repo-harness.seat": "worker-claude" }, foreground: null, agent: null }] }));
+`, { mode: 0o755 });
+    const removeLive = f.run(["remove", "worker-claude"]);
+    expect([removeLive.status, JSON.parse(removeLive.stderr).error]).toEqual([1, "seat_in_use"]);
+    expect(JSON.parse(removeLive.stderr).message).toContain("t42");
+
+    // Once no live terminal uses worker-claude, --dry-run keeps it and remove deletes it.
+    writeFileSync(hcStub, `#!${process.execPath}\nconsole.log(JSON.stringify({ terminals: [] }));\n`, { mode: 0o755 });
+    const dryRemove = f.run(["remove", "worker-claude", "--dry-run"]);
+    expect(dryRemove.status, dryRemove.stderr).toBe(0);
+    expect(dryRemove.stdout).toContain("after:  worker-claude: none");
+    expect(JSON.parse(readFileSync(configPath, "utf8")).seats.custom?.["worker-claude"]).toBeDefined();
+
+    const removed = f.run(["remove", "worker-claude", "--json"]);
+    expect(removed.status, removed.stderr).toBe(0);
+    expect(JSON.parse(removed.stdout)).toMatchObject({
+      ok: true, action: "remove", seat: "worker-claude", changed_keys: ["seats.custom.worker-claude"],
+    });
+    expect(JSON.parse(readFileSync(configPath, "utf8")).seats.custom).toBeUndefined();
+  }));
+
+  test("rh seats add/set/remove refuse built-in id, bad pattern, out-of-catalog model, and stale revision without changing config", withAgySeat(f => {
+    const configPath = join(f.home, ".repo-harness", "config.json");
+    const beforeRaw = readFileSync(configPath, "utf8");
+    const staleRev = `sha256:${"0".repeat(64)}`;
+    const cases: readonly (readonly [string, string[], string])[] = [
+      ["built-in id on add", ["add", "worker-opus", "--runtime", "claude", "--model", "opus"], "seat_id_invalid"],
+      ["bad prefix pattern", ["add", "custom-claude", "--runtime", "agy", "--model", "claude-opus-5-5-high"], "seat_id_invalid"],
+      ["uppercase bad pattern", ["add", "worker-Claude", "--runtime", "agy", "--model", "claude-opus-5-5-high"], "seat_id_invalid"],
+      ["too-long custom id", ["add", `worker-${"a".repeat(32)}`, "--runtime", "agy", "--model", "claude-opus-5-5-high"], "seat_id_invalid"],
+      ["out-of-catalog agy model", ["add", "worker-claude", "--runtime", "agy", "--model", "not-in-catalog-model"], "seat_model_invalid"],
+      ["out-of-catalog claude model", ["add", "worker-claude", "--runtime", "claude", "--model", "bogus-model"], "seat_model_invalid"],
+      ["out-of-catalog model on set", ["set", "worker-opus", "--runtime", "claude", "--model", "bogus-model"], "seat_model_invalid"],
+      ["stale expected revision on add", ["add", "worker-claude", "--runtime", "agy", "--model", "claude-opus-5-5-high", "--expected-revision", staleRev], "revision_conflict"],
+      ["stale expected revision on dry-run", ["add", "worker-claude", "--runtime", "agy", "--model", "claude-opus-5-5-high", "--expected-revision", staleRev, "--dry-run"], "revision_conflict"],
+      ["stale expected revision on set", ["set", "worker-opus", "--effort", "medium", "--expected-revision", staleRev], "revision_conflict"],
+    ];
+    for (const [label, args, code] of cases) {
+      const result = f.run(args);
+      expect([label, result.status, result.stdout, JSON.parse(result.stderr).error]).toEqual([label, 1, "", code]);
+    }
+    expect(readFileSync(configPath, "utf8")).toBe(beforeRaw);
+  }));
 });

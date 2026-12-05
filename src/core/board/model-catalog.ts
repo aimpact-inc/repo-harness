@@ -1,4 +1,4 @@
-import { AGY_HYDROGEN_HIGH_MODEL, AGY_NEON_XHIGH_MODEL, AGY_OPUS_HIGH_MODEL, ASTRA_MODEL, MAGPIE_DEEPSEEK_FLASH_MODEL, MODEL_FAMILY_LABELS, PI_ASTRA_MODEL, PI_CODEX_MODEL_PREFIX, WORKER_SEAT_IDS, isAstraModelPermittedOnSeat, type SeatId, type SeatModelEntryV1, type SeatRuntime } from './seats-settings';
+import { AGY_HYDROGEN_HIGH_MODEL, AGY_NEON_XHIGH_MODEL, AGY_OPUS_HIGH_MODEL, ASTRA_MODEL, MAGPIE_DEEPSEEK_FLASH_MODEL, MODEL_FAMILY_LABELS, PI_ASTRA_MODEL, PI_CODEX_MODEL_PREFIX, WORKER_SEAT_IDS, isAstraModelPermittedOnSeat, isBuiltinWorkerSeatId, isCustomWorkerSeatId, type SeatId, type SeatModelEntryV1, type SeatRuntime } from './seats-settings';
 import type { QuotaAccount } from './quota';
 import { PI_ANTIGRAVITY_ACP_MODELS, PI_ANTIGRAVITY_ACP_PREFIX } from './antigravity-acp-models';
 
@@ -294,7 +294,11 @@ export function isCatalogModelPermittedOnSeat(seatId: SeatId, entry: SeatModelEn
     || (item.magpie?.runtime === entry.runtime && item.magpie.model === entry.model),
   );
   if (matched.length === 0) return true;
-  return matched.some(item => item.id === 'astra' ? isAstraModelPermittedOnSeat(seatId, entry.runtime) : item.planes.includes(seatId));
+  return matched.some(item => {
+    if (item.id === 'astra') return isAstraModelPermittedOnSeat(seatId, entry.runtime);
+    if (isCustomWorkerSeatId(seatId)) return item.planes.some(plane => isBuiltinWorkerSeatId(plane));
+    return item.planes.includes(seatId);
+  });
 }
 
 export { MODEL_FAMILY_LABELS };

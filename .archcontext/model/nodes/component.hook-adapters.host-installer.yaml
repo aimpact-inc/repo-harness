@@ -91,7 +91,7 @@ source:
         - name: "readRecordedSelection"
           sinks:
             - id: sink.hook-adapters.architecture-selection
-              path: "src/cli/installer/install-state.ts"
+              path: "src/effects/host-config/install-state.ts"
               symbol: "readRecordedInstallState"
     - id: entrypoint.hook-adapters.codex-config-migration
       path: "src/cli/installer/codex-config-migration.ts"
@@ -134,7 +134,7 @@ source:
               path: "src/effects/host-config/store.ts"
               symbol: "migrateLedgerSchema"
     - id: entrypoint.hook-adapters.install-state
-      path: "src/cli/installer/install-state.ts"
+      path: "src/effects/host-config/install-state.ts"
       symbols:
         - name: "installProfileStatePath"
           sinks:

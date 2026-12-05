@@ -1,10 +1,11 @@
 import { Command } from 'commander';
+import { declareCommandEnvironment } from '../installer/command-environment';
 import type { EventsInstallOptions } from './events-actions';
 
 const actions = () => import('./events-actions');
 
 export function buildEventsCommand(): Command {
-  const command = new Command('events').description('Push GitHub events to the Bot');
+  const command = declareCommandEnvironment(new Command('events'), 'local').description('Push GitHub events to the Bot');
   command.command('install').description('Deploy the GitHub events Worker and point the GitHub App at it')
     .option('--webhook-url <url>', 'Bot routine webhook URL (or WEBHOOK_URL)')
     .option('--webhook-key <key>', 'Bot routine webhook key (or WEBHOOK_KEY)')

@@ -6,7 +6,7 @@ import { HostConfigError, type FragmentRecord } from '../../core/host-config/typ
 import { openHostConfigGate, planAdoptedRevert, type HostConfigAdoption, type HostConfigRevertEntry } from '../../effects/host-config/gate';
 import { configurationReceiptPath, hostConfigurationRoot, readRawConfigurationReceipt, saveConfigurationReceipt, type ConfigurationReceipt } from './configuration-ownership';
 import { CODEGRAPH_CONFIG_MARKER } from './install-profile';
-import { readLegacyManifest, type LegacyManifestSurface } from './install-state';
+import { readLegacyManifest, type LegacyManifestSurface } from '../../effects/host-config/install-state';
 
 /**
  * One-shot migration of `~/.codex/config.toml` into the host-config ledger.

@@ -8,7 +8,7 @@ import {
   catalogModelIds,
   type AgentTargetOverride,
 } from './model-catalog';
-import { DEFAULT_SEATS_CONFIG, PI_CODEX_MODEL_PREFIX, SEAT_IDS, isReviewSeat, type SeatId, type SeatModelEntryV1 } from './seats-settings';
+import { DEFAULT_SEATS_CONFIG, PI_CODEX_MODEL_PREFIX, SEAT_IDS, isBuiltinSeatId, isReviewSeat, type BuiltinSeatId, type SeatId, type SeatModelEntryV1 } from './seats-settings';
 
 // Per-agent Codex target overrides — the only model/effort remaps in the fleet.
 // Every role carries an explicit target so Codex model/effort never drift with
@@ -62,12 +62,14 @@ const REVIEW = Object.freeze([
   PI_HYDROGEN,
 ]);
 
+export const CUSTOM_WORKER_RECOMMENDED_MODELS: readonly SeatModelEntryV1[] = Object.freeze([...WORKER, GLM_5_4]);
+
 /**
  * The models that rh recommends for each seat kind, derived from `model-catalog.ts` (ADR-0006 §1).
  * The settings page offers them; the user can set any other id (#3250). A release that moves a model
  * line changes its entry in `model-catalog.ts`; a stored value is never rewritten.
  */
-export const SEAT_RECOMMENDED_MODELS: Readonly<Record<SeatId, readonly SeatModelEntryV1[]>> = Object.freeze({
+export const SEAT_RECOMMENDED_MODELS: Readonly<Record<BuiltinSeatId, readonly SeatModelEntryV1[]>> = Object.freeze({
   orchestrator: Object.freeze([OPUS, NEON]),
   advisor: Object.freeze([OPUS, ...AGY_NEON_VARIANTS, NEON, FABLE, CARBON]),
   council: Object.freeze([FABLE, AGY_COUNCIL_STARTER, CARBON, PI_ASTRA, ASTRA]),
@@ -76,12 +78,16 @@ export const SEAT_RECOMMENDED_MODELS: Readonly<Record<SeatId, readonly SeatModel
   'worker-opus': WORKER,
   'worker-neon': WORKER,
   'worker-neon-deep': WORKER,
-  'worker-light': Object.freeze([...WORKER, GLM_5_4]),
+  'worker-light': CUSTOM_WORKER_RECOMMENDED_MODELS,
   gatekeeper: Object.freeze([...REVIEW, AGY_COUNCIL_STARTER]),
   'gatekeeper-fallback': REVIEW,
   'gatekeeper-light': REVIEW,
   reviewer: Object.freeze([...REVIEW, GLM_5_4]),
 });
+
+export function recommendedModelsForSeat(id: SeatId): readonly SeatModelEntryV1[] {
+  return isBuiltinSeatId(id) ? SEAT_RECOMMENDED_MODELS[id] : CUSTOM_WORKER_RECOMMENDED_MODELS;
+}
 
 const recommended = Object.values(SEAT_RECOMMENDED_MODELS).flat();
 const defaults = [...SEAT_IDS.map(id => DEFAULT_SEATS_CONFIG[id]?.model), DEFAULT_SEATS_CONFIG.routing.low_quota_explorer.model]

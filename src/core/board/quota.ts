@@ -23,12 +23,21 @@ export const QUOTA_PROTOCOL = 'repo-harness.quota.v1' as const;
 export const OPERATOR_QUOTA_PATH = '/api/v1/quota' as const;
 /** The Claude capture file, relative to HOME. Q1 reads it; the Q2 status line route writes it with mode 0600. */
 export const CLAUDE_QUOTA_CAPTURE_PATH = ['.repo-harness', 'quota', 'claude.json'] as const;
+/** The shared TTL cache file, relative to HOME. Uses `repo-harness.quota.v1` with mode 0600. */
+export const QUOTA_CACHE_PATH = ['.repo-harness', 'quota', 'report.json'] as const;
+/** Default provider probe interval; strictly shorter than `QUOTA_STALE_MS` so fresh cache hits stay valid. */
+export const QUOTA_CACHE_TTL_MS = 15 * 60_000;
 export const QUOTA_STALE_MS = 30 * 60_000;
 const STALE_REASON = 'reading older than 30 min';
 const SURPLUS_RESET_MS = 24 * 3_600_000;
 /** The weekly window decides the account. Codex marks it only by this duration. */
 const WEEKLY_WINDOW_MINUTES = 10_080;
 const FIVE_HOUR_WINDOW_MINUTES = 300;
+const NO_WEEKLY_REASON = `no window of ${WEEKLY_WINDOW_MINUTES} min`;
+const RESET_AFTER_READING_REASON = 'window reset after the reading';
+const RESET_BEYOND_WINDOW_REASON = 'resets_at is beyond the window length';
+const UNLIMITED_CREDITS_REASON = 'unlimited credits cover usage';
+const AVAILABLE_CREDITS_REASON = 'available credits cover usage';
 
 const QUOTA_ACCOUNT_SOURCES = {
   claude: 'claude_capture_file',
@@ -112,12 +121,47 @@ export interface QuotaAccountReport {
   codex?: QuotaReading['codex'];
 }
 
-export interface QuotaReport { protocol: typeof QUOTA_PROTOCOL; read_at: string; accounts: QuotaAccountReport[] }
+export interface QuotaCacheEntryMeta {
+  readonly fetched_at: string;
+  readonly provider_key: string;
+}
+
+export interface QuotaReport {
+  protocol: typeof QUOTA_PROTOCOL;
+  read_at: string;
+  accounts: QuotaAccountReport[];
+  /** Per-account cache metadata stored on disk in `report.json`; omitted on live wire responses. */
+  cache?: Partial<Record<QuotaAccount, QuotaCacheEntryMeta>>;
+}
 
 /** Only a valid weekly window can decide a seat mode. Other windows still set the hard stop. */
 export function weeklyRemainingPercent(account: QuotaAccountReport | undefined): number | null {
   const weekly = account?.windows.find(window => window.window_minutes === WEEKLY_WINDOW_MINUTES);
   return weekly === undefined || weekly.state === 'unknown' || weekly.used_percent === null ? null : 100 - weekly.used_percent;
+}
+
+/** Weekly pace (`used - elapsed`) from a valid weekly window, or null when unmeasured or unknown. */
+export function weeklyQuotaPace(account: QuotaAccountReport | undefined): number | null {
+  const weekly = account?.windows.find(window => window.window_minutes === WEEKLY_WINDOW_MINUTES);
+  return weekly === undefined || weekly.state === 'unknown' || weekly.state === 'absent' ? null : weekly.pace;
+}
+
+/** State of the weekly window, or `'unknown'` when absent or unmeasured. */
+export function weeklyQuotaState(account: QuotaAccountReport | undefined): QuotaState {
+  const weekly = account?.windows.find(window => window.window_minutes === WEEKLY_WINDOW_MINUTES);
+  return weekly === undefined || weekly.state === 'absent' ? 'unknown' : weekly.state;
+}
+
+/** State of the 5-hour window, or `'absent'` when the reading has no 5-hour window. */
+export function fiveHourQuotaState(account: QuotaAccountReport | undefined): QuotaWindowState {
+  const fiveHour = account?.windows.find(window => window.window_minutes === FIVE_HOUR_WINDOW_MINUTES);
+  return fiveHour === undefined ? 'absent' : fiveHour.state;
+}
+
+/** True when `classifyQuotaReading` cleared a tight or exhausted ChatGPT account via configured credits. */
+export function accountCoveredByCredits(account: QuotaAccountReport | undefined): boolean {
+  return account?.account === 'chatgpt'
+    && (account.reason === UNLIMITED_CREDITS_REASON || account.reason === AVAILABLE_CREDITS_REASON);
 }
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -138,7 +182,7 @@ export function decodeQuotaReport(value: unknown): QuotaReport {
   const nullableNumber = (value: unknown) => value === null || (typeof value === 'number' && Number.isFinite(value));
   const state = (value: unknown) => QUOTA_STATE_ORDER.includes(value as QuotaState);
   const expectValid = (valid: boolean): void => { if (!valid) throw new Error('Invalid quota report value'); };
-  const report = object(value, ['protocol', 'read_at', 'accounts']);
+  const report = object(value, ['protocol', 'read_at', 'accounts'], ['cache']);
   expectValid(report.protocol === QUOTA_PROTOCOL && string(report.read_at) && Array.isArray(report.accounts));
   for (const value of report.accounts as unknown[]) {
     const account = object(value, ['account', 'source', 'observed_at', 'state', 'reason', 'windows'], ['codex']);
@@ -160,6 +204,16 @@ export function decodeQuotaReport(value: unknown): QuotaReport {
         const credits = object(codex.credits, ['has_credits', 'unlimited', 'balance']);
         expectValid(typeof credits.has_credits === 'boolean' && typeof credits.unlimited === 'boolean' && nullableString(credits.balance));
       }
+    }
+  }
+  if (Object.hasOwn(report, 'cache')) {
+    const cache = record(report.cache);
+    expectValid(cache !== null);
+    for (const [key, entryValue] of Object.entries(cache!)) {
+      expectValid(Object.hasOwn(QUOTA_ACCOUNT_SOURCES, key));
+      const entry = object(entryValue, ['fetched_at', 'provider_key']);
+      expectValid(string(entry.fetched_at) && ISO_UTC.test(entry.fetched_at) && Number.isFinite(Date.parse(entry.fetched_at))
+        && string(entry.provider_key) && /^sha256:[0-9a-f]{64}$/u.test(entry.provider_key));
     }
   }
   return value as QuotaReport;
@@ -328,8 +382,8 @@ function classifyWindow(sample: WindowSample, nowMs: number, readingReason: stri
   const usageState = used >= exhaustedAtOrAboveUsed ? 'exhausted' : 100 - used < 15 ? 'tight' : 'normal';
   if (sample.resets_at === null) return { ...report, state: usageState };
   const remainingMs = sample.resets_at * 1000 - nowMs, windowMs = sample.window_minutes * 60_000;
-  if (remainingMs <= 0) return { ...report, reason: 'window reset after the reading' };
-  if (remainingMs > windowMs) return { ...report, reason: 'resets_at is beyond the window length' };
+  if (remainingMs <= 0) return { ...report, reason: RESET_AFTER_READING_REASON };
+  if (remainingMs > windowMs) return { ...report, reason: RESET_BEYOND_WINDOW_REASON };
   const elapsed = 100 * (1 - remainingMs / windowMs), pace = used - elapsed;
   const state = usageState !== 'normal' ? usageState
     : pace > 15 ? 'tight' : pace < -25 && remainingMs < SURPLUS_RESET_MS ? 'surplus' : 'normal';
@@ -339,10 +393,10 @@ function classifyWindow(sample: WindowSample, nowMs: number, readingReason: stri
 function codexCreditReason(reading: QuotaReading, reached: string | null): string | null {
   const routing = reading.credit_routing, credits = reading.codex?.credits;
   if (reading.account !== 'chatgpt' || routing?.codex_credit_mode !== 'all' || !credits) return null;
-  if (credits.unlimited) return 'unlimited credits cover usage';
+  if (credits.unlimited) return UNLIMITED_CREDITS_REASON;
   const balance = Number(credits.balance);
   return reached === null && Number.isFinite(balance) && balance > 0 && balance >= routing.codex_credit_floor
-    ? 'available credits cover usage' : null;
+    ? AVAILABLE_CREDITS_REASON : null;
 }
 
 /** The worst window state wins unless all seats can use credits. A missing weekly window counts as unknown. */
@@ -362,11 +416,57 @@ export function classifyQuotaReading(reading: QuotaReading, nowMs: number, exhau
     : reached !== null ? 'exhausted'
       : QUOTA_STATE_ORDER.find(candidate => (candidate === 'unknown' && !weekly) || windows.some(window => window.state === candidate)) ?? 'unknown';
   const creditReason = state === 'tight' || state === 'exhausted' ? codexCreditReason(reading, reached) : null;
-  const accountReason = reason ?? creditReason ?? (reached !== null ? `rate_limit_reached_type ${reached}` : !weekly ? `no window of ${WEEKLY_WINDOW_MINUTES} min` : null);
+  const accountReason = reason ?? creditReason ?? (reached !== null ? `rate_limit_reached_type ${reached}` : !weekly ? NO_WEEKLY_REASON : null);
   return {
     account: reading.account, source: reading.source, observed_at: reading.observed_at, state: creditReason === null ? state : 'normal',
     reason: accountReason, windows,
     ...(reading.codex ? { codex: reading.codex } : {}),
+  };
+}
+
+/**
+ * Projects a classified `QuotaAccountReport` back into a `QuotaReading` so a cached
+ * `repo-harness.quota.v1` report can be re-classified at a new clock, exhaustion line,
+ * or Codex credit routing policy without re-running provider probes.
+ */
+export function quotaReadingFromReport(account: QuotaAccountReport, creditRouting?: CodexCreditRouting): QuotaReading {
+  const readingReason = account.state === 'unknown'
+    && account.reason !== null
+    && account.reason !== NO_WEEKLY_REASON
+    && (account.reason !== STALE_REASON || account.observed_at === null)
+    ? account.reason
+    : null;
+  const windows: WindowSample[] = account.windows.map(window => {
+    const absent = window.state === 'absent'
+      || (window.used_percent === null && window.resets_at === null && window.reason === `${window.window} absent`);
+    const resetsMs = window.resets_at === null ? null : Date.parse(window.resets_at);
+    const invalidReset = resetsMs !== null && !Number.isFinite(resetsMs);
+    const reason = invalidReset
+      ? (window.reason ?? 'invalid resets_at')
+      : window.reason === STALE_REASON
+        || window.reason === RESET_AFTER_READING_REASON
+        || window.reason === RESET_BEYOND_WINDOW_REASON
+        ? null
+        : window.reason;
+    return {
+      window: window.window,
+      window_minutes: window.window_minutes,
+      used_percent: window.used_percent,
+      resets_at: resetsMs !== null && Number.isFinite(resetsMs) ? resetsMs / 1000 : null,
+      absent,
+      reason,
+    };
+  });
+  return {
+    account: account.account,
+    source: account.source,
+    observed_at: account.observed_at,
+    reason: readingReason,
+    windows,
+    ...(account.account === 'chatgpt' && account.codex?.credits && creditRouting !== undefined
+      ? { credit_routing: { codex_credit_mode: creditRouting.codex_credit_mode, codex_credit_floor: creditRouting.codex_credit_floor } }
+      : {}),
+    ...(account.codex ? { codex: account.codex } : {}),
   };
 }
 
@@ -401,16 +501,50 @@ function formatWindow(window: QuotaWindowReport, nowMs: number): string {
   return `${usage}, pace ${window.pace! > 0 ? '+' : ''}${window.pace}, resets ${window.resets_at} (${hours} h)`;
 }
 
+function formatAge(ageMs: number): string {
+  const seconds = Math.floor(Math.abs(ageMs) / 1000);
+  let duration: string;
+  if (seconds < 60) {
+    duration = `${seconds}s`;
+  } else {
+    const minutes = Math.floor(seconds / 60);
+    if (minutes < 60) {
+      duration = `${minutes}m`;
+    } else {
+      const hours = Math.floor(minutes / 60);
+      const remMinutes = minutes % 60;
+      duration = remMinutes === 0 ? `${hours}h` : `${hours}h ${remMinutes}m`;
+    }
+  }
+  return ageMs < 0 ? `${duration} ahead` : `${duration} ago`;
+}
+
+function formatObservedFreshness(observedAt: string, nowMs: number): string {
+  const observedMs = Date.parse(observedAt);
+  if (!Number.isFinite(observedMs) || !Number.isFinite(nowMs)) return `read ${observedAt}`;
+  const ageMs = nowMs - observedMs;
+  const stale = ageMs > QUOTA_STALE_MS ? ', stale' : '';
+  return `read ${observedAt} (${formatAge(ageMs)}${stale})`;
+}
+
+function accountDisplayReason(account: QuotaAccountReport): string | null {
+  if (account.reason !== null) return account.reason;
+  if (account.state !== 'unknown') return null;
+  const windowReasons = [...new Set(account.windows.filter(w => w.state === 'unknown' && w.reason !== null).map(w => w.reason!))];
+  return windowReasons.length > 0 ? windowReasons.join('; ') : 'no quota reading';
+}
+
 /** One line per account. */
 export function formatQuotaReport(report: QuotaReport): string {
   const nowMs = Date.parse(report.read_at);
   return report.accounts.map(account => {
     const parts = [`${account.account}: ${account.state}`];
-    if (account.reason !== null) parts.push(account.reason);
+    const reason = accountDisplayReason(account);
+    if (reason !== null) parts.push(reason);
     if (account.windows.length) parts.push(account.windows.map(window => formatWindow(window, nowMs)).join('; '));
     const credits = account.codex?.credits;
     if (credits) parts.push(`credits ${credits.unlimited ? 'unlimited' : credits.balance ?? 'no balance'}`);
-    if (account.observed_at !== null) parts.push(`read ${account.observed_at}`);
+    if (account.observed_at !== null) parts.push(formatObservedFreshness(account.observed_at, nowMs));
     return parts.join(' | ');
   }).join('\n');
 }

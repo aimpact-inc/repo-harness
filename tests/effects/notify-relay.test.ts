@@ -1,8 +1,8 @@
 import { describe, expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { recordPluginSelection } from '../helpers/install-ownership';
 import { spawnSync } from 'node:child_process';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { assertBotEvent } from '../../assets/herdr/github-events/bot-event.mjs';
 import { askMasked } from '../../src/cli/commands/herdr-actions';
@@ -10,6 +10,7 @@ import type { HcEventStream, HcStreamItem, HcTerminal } from '../../src/effects/
 import { NOTIFY_CHANNEL_SECRET_KEYS } from '../../src/core/decision/notify-secret-keys';
 import { OWNER_INBOX_KIND, OWNER_INBOX_PROTOCOL, formatOwnerInboxDigest } from '../../src/core/board/owner-inbox';
 import { containsSecret, hasUnredactedSecret, isSecretFieldName, redactSecretAssignments, replaceSecrets } from '../../src/core/security/secret-patterns';
+import { writePrivateFile } from '../../src/effects/terminal/herdr-notify-install';
 import { notifyConfigPath, notifyDeliveriesPath, notifyInstallRecordPath } from '../../src/effects/terminal/notify-read';
 import { createNotifyRelay, postNotifyEvent, postNotifyEventDetailed, runNotifyRelay } from '../../src/effects/terminal/notify-relay';
 import { tmpWorkspace } from '../helpers/repo-fixture';
@@ -84,7 +85,7 @@ describe('notify relay', () => {
       const at = '2026-11-03T08:00:00.000Z';
       expect(f.record()).toEqual({ protocol: 1, kind: 'notify_relay_deliveries', last: { at, result: 'succeeded' },
         channels: { webhook: { at, result: 'succeeded' }, slack: { at, result: 'succeeded' }, discord: { at, result: 'succeeded' }, telegram: { at, result: 'succeeded' } } });
-      expect(statSync(notifyDeliveriesPath(f.env)).mode & 0o777).toBe(0o600);
+      if (process.platform !== 'win32') expect(statSync(notifyDeliveriesPath(f.env)).mode & 0o777).toBe(0o600);
       // The next hc turn (an I2 block) is sent at once; a turn is sent once per channel, however late it repeats.
       f.tick(1_000);
       await f.feed(event('t7', 'status', { status: { state: 'blocked', app: 'codex', kind: 'i2' } }, 2), turn('t7', 'working', 2), turn('t7', 'blocked', 2));
@@ -1261,7 +1262,29 @@ else process.exit(2);
 const botFlags = ['--non-interactive', '--webhook-url', 'https://bot.example/routine', '--webhook-key', KEY];
 
 describe('herdr notify install and uninstall', () => {
-  test('install writes a private config, starts one parentless labeled relay, and writes the record last', () => {
+  test('Windows stages an empty notify file until its current-user ACL is verified', () => {
+    const root = tmpWorkspace('rh-notify-acl');
+    const target = notifyConfigPath({ REPO_HARNESS_HOME: root });
+    const stageWindowsFile = (path: string) => {
+      expect(existsSync(target)).toBe(false);
+      writeFileSync(path, '', { flag: 'wx' });
+    };
+    try {
+      expect(() => writePrivateFile(target, 'fixture', {
+        platform: 'win32',
+        stageWindowsFile: (path) => {
+          stageWindowsFile(path);
+          throw new Error('Could not create a private Windows notify file.');
+        },
+      })).toThrow('Could not create a private Windows notify file.');
+      expect(readdirSync(dirname(target))).toEqual([]);
+      writePrivateFile(target, 'fixture', { platform: 'win32', stageWindowsFile });
+      expect(readdirSync(dirname(target))).toEqual(['notify.env']);
+      expect(readFileSync(target, 'utf8')).toBe('fixture');
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test.skipIf(process.platform === 'win32')('install writes a private config, starts one parentless labeled relay, and writes the record last', () => {
     const f = cliFixture();
     try {
       const result = f.cli(['install', ...botFlags, '--slack-webhook-url', SLACK, '--slack-notify-done']);
@@ -1289,7 +1312,7 @@ describe('herdr notify install and uninstall', () => {
     } finally { f.cleanup(); }
   });
 
-  test('install writes every core channel key to notify.env, and no hc child gets one', () => {
+  test.skipIf(process.platform === 'win32')('install writes every core channel key to notify.env, and no hc child gets one', () => {
     const f = cliFixture();
     try {
       const valid: Record<string, string> = { WEBHOOK_URL: 'https://bot.example/routine', WEBHOOK_KEY: KEY, SLACK_WEBHOOK_URL: SLACK,
@@ -1305,7 +1328,7 @@ describe('herdr notify install and uninstall', () => {
     } finally { f.cleanup(); }
   });
 
-  test('invalid or missing credentials and an hc failure stop before any file is written, and no value is disclosed', () => {
+  test.skipIf(process.platform === 'win32')('invalid or missing credentials and an hc failure stop before any file is written, and no value is disclosed', () => {
     const f = cliFixture();
     try {
       for (const args of [['--non-interactive'], [...botFlags, '--slack-webhook-url', 'http://slack.example/x'], [...botFlags, '--telegram-bot-token', '1:a']]) {
@@ -1322,7 +1345,7 @@ describe('herdr notify install and uninstall', () => {
     } finally { f.cleanup(); }
   });
 
-  test('start needs a written config and starts a relay only when none is live', () => {
+  test.skipIf(process.platform === 'win32')('start needs a written config and starts a relay only when none is live', () => {
     const f = cliFixture();
     try {
       const missing = f.cli(['start']);
@@ -1342,7 +1365,7 @@ describe('herdr notify install and uninstall', () => {
     } finally { f.cleanup(); }
   });
 
-  test('uninstall stops and removes the relay terminal, then the notify files; an hc failure keeps them', () => {
+  test.skipIf(process.platform === 'win32')('uninstall stops and removes the relay terminal, then the notify files; an hc failure keeps them', () => {
     const f = cliFixture();
     try {
       expect(f.cli(['install', ...botFlags]).status).toBe(0);

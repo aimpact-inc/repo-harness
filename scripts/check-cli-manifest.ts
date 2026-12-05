@@ -9,6 +9,7 @@ import { readFileSync } from "fs";
 import { resolve } from "path";
 import type { Command, Option } from "commander";
 import { allowsUnknownOptions, effectiveOptions, implicitHelpCommand } from "../src/cli/commands/commands";
+import { undeclaredCommandPaths } from "../src/cli/installer/command-environment";
 import { archctxRefusal } from "../src/core/architecture/projection";
 import { buildProgram } from "../src/cli/index";
 
@@ -16,12 +17,18 @@ const SCANNED = [
   /^assets\/skills\/.+\.md$/,
   /^assets\/skill-commands\/.+\.md$/,
   /^assets\/reference-configs\/.+\.md$/,
+  /^docs\/reference-configs\/.+\.md$/,
+  /^docs\/(?:usage|bot-onboarding|control-bot-boundary|kanban-runtime-status)\.md$/,
+  /^docs\/architecture\/overview\.md$/,
+  /^docs\/design\/.+\.md$/,
+  /^\.claude\/.+\.md$/,
   /^references\/.+\.md$/,
   /^README[^/]*\.md$/,
   /^SKILL\.md$/,
   /^AGENTS\.md$/,
   /^CLAUDE\.md$/,
 ];
+const SHELL_FENCES = new Set(["", "sh", "bash", "zsh", "shell"]);
 const PATH_END = /[<[|$…]/;
 const FLAG = /^[[(]*(--?[A-Za-z][\w-]*)/;
 
@@ -29,14 +36,16 @@ function findChild(command: Command, name: string): Command | undefined {
   return command.commands.find(child => child.name() === name || child.aliases().includes(name));
 }
 
-/** The flag one span token names, or undefined when the token is not a flag. */
-function flagOf(token: string): string | undefined {
-  return FLAG.exec(token)?.[1];
+/** The flag one span token names and whether it carries an inline `=value`, or undefined when not a flag. */
+function parseFlagToken(token: string): { readonly flag: string; readonly hasInlineValue: boolean } | undefined {
+  const match = FLAG.exec(token);
+  if (!match) return undefined;
+  return { flag: match[1]!, hasInlineValue: token[match[0].length] === "=" };
 }
 
 /** A declared option takes the next token as its value unless the value is inline (`--flag=value`). */
-function takesValue(option: Option | undefined, token: string): boolean {
-  return option !== undefined && (option.required || option.optional) && !token.includes("=");
+function takesValue(option: Option | undefined, hasInlineValue: boolean): boolean {
+  return option !== undefined && (option.required || option.optional) && !hasInlineValue;
 }
 
 /** The option a flag token names, in the chain or in any command below the last chain command (Commander passes an unmatched option down to the subcommand). */
@@ -63,11 +72,11 @@ function helpTarget(chain: readonly Command[], tokens: readonly string[], start:
       optionsEnded = true;
       continue;
     }
-    const flag = optionsEnded ? undefined : flagOf(token);
-    if (flag === undefined) return token;
-    const option = declared.find(candidate => candidate.long === flag || candidate.short === flag);
+    const parsedFlag = optionsEnded ? undefined : parseFlagToken(token);
+    if (parsedFlag === undefined) return token;
+    const option = declared.find(candidate => candidate.long === parsedFlag.flag || candidate.short === parsedFlag.flag);
     if (option === undefined) return undefined;
-    if (takesValue(option, token) && index + 1 < tokens.length && !tokens[index + 1].startsWith("-")) index += 1;
+    if (takesValue(option, parsedFlag.hasInlineValue) && index + 1 < tokens.length && !tokens[index + 1].startsWith("-")) index += 1;
   }
   return undefined;
 }
@@ -83,6 +92,7 @@ export function checkSpan(root: Command, span: string): string[] {
   const chain: Command[] = [root];
   const pathTokens: string[] = [];
   const flags: string[] = [];
+  const inlineValueFlags = new Set<string>();
   let pathOpen = true;
   let optionsEnded = false;
   for (let index = 0; index < tokens.length; index += 1) {
@@ -91,10 +101,11 @@ export function checkSpan(root: Command, span: string): string[] {
       optionsEnded = true;
       continue;
     }
-    const flag = optionsEnded ? undefined : flagOf(token);
-    if (flag !== undefined) {
-      flags.push(flag);
-      if (takesValue(findOption(chain, flag), token) && index + 1 < tokens.length && !tokens[index + 1].startsWith("-")) index += 1;
+    const parsedFlag = optionsEnded ? undefined : parseFlagToken(token);
+    if (parsedFlag !== undefined) {
+      flags.push(parsedFlag.flag);
+      if (parsedFlag.hasInlineValue) inlineValueFlags.add(parsedFlag.flag);
+      if (takesValue(findOption(chain, parsedFlag.flag), parsedFlag.hasInlineValue) && index + 1 < tokens.length && !tokens[index + 1].startsWith("-")) index += 1;
       continue;
     }
     if (!pathOpen) continue;
@@ -109,10 +120,10 @@ export function checkSpan(root: Command, span: string): string[] {
       pathTokens.push(token);
       continue;
     }
-    // `rh <path> help [<command>]` is Commander's implicit help command. `_dispatchHelpCommand(target)` prints help and exits 0 when this command resolves the target, and when there is none. A target it cannot resolve is a usage error, so the gate reports it. The same rule decides it here and in the manifest walk.
+    // `rh <path> help [<command>]` is Commander's implicit help command. Validate any options collected before `help` instead of discarding them.
     if (implicitHelpCommand(current)?.name() === token) {
       const target = helpTarget(chain, tokens, index + 1);
-      if (target === undefined || PATH_END.test(target) || findChild(current, target) !== undefined) return [];
+      if (target === undefined || PATH_END.test(target) || findChild(current, target) !== undefined) break;
       return [`unknown command "rh ${[...pathTokens, token, target].join(" ")}"`];
     }
     if (current.commands.length > 0 && current.registeredArguments.length === 0) {
@@ -127,31 +138,139 @@ export function checkSpan(root: Command, span: string): string[] {
   }
   if (allowsUnknownOptions(chain[chain.length - 1])) return [];
   const path = chain.slice(1).map(command => command.name()).join(" ");
+  const target = `"rh${path === "" ? "" : ` ${path}`}"`;
   const declared = effectiveOptions(chain);
   const findings: string[] = [];
   for (const flag of new Set(flags)) {
-    if (isBuiltinFlag(chain, flag) || declared.some(option => option.long === flag || option.short === flag)) continue;
-    findings.push(`unknown option "${flag}" for "rh${path === "" ? "" : ` ${path}`}"`);
+    const option = declared.find(candidate => candidate.long === flag || candidate.short === flag);
+    if (option === undefined && !isBuiltinFlag(chain, flag)) {
+      findings.push(`unknown option "${flag}" for ${target}`);
+    } else if (inlineValueFlags.has(flag) && !option?.required && !option?.optional) {
+      findings.push(`option "${flag}" takes no value for ${target}`);
+    }
   }
   return findings;
+}
+
+/** Strips an unquoted shell `# ...` comment from a fenced command line. */
+function stripShellComment(line: string): string {
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i]!;
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === "\\" && i + 1 < line.length) i += 1;
+      else if (ch === '"') quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (ch === "#" && (i === 0 || /\s/.test(line[i - 1]!))) {
+      return line.slice(0, i).trimEnd();
+    }
+  }
+  return line;
+}
+
+/**
+ * Strips leading shell `NAME=VALUE` assignments (supporting concatenated bare, `'...'`, `"..."` segments and `\` escapes,
+ * while rejecting unclosed quotes and unquoted shell control operators) and returns the `rh ...` command if invoked.
+ */
+function extractRhInvocation(raw: string): string | undefined {
+  let rest = raw.trimStart();
+  while (true) {
+    const nameMatch = /^[A-Za-z_][A-Za-z0-9_]*=/.exec(rest);
+    if (!nameMatch) break;
+    let i = nameMatch[0].length;
+    while (i < rest.length && !/\s/.test(rest[i]!)) {
+      const ch = rest[i]!;
+      if (/[;|&<>()]/.test(ch)) return undefined;
+      if (ch === "'") {
+        const close = rest.indexOf("'", i + 1);
+        if (close === -1) return undefined;
+        i = close + 1;
+        continue;
+      }
+      if (ch === '"') {
+        i += 1;
+        while (i < rest.length && rest[i] !== '"') {
+          if (rest[i] === "\\") {
+            if (i + 1 >= rest.length) return undefined;
+            i += 2;
+          } else {
+            i += 1;
+          }
+        }
+        if (i >= rest.length) return undefined;
+        i += 1;
+        continue;
+      }
+      if (ch === "\\") {
+        if (i + 1 >= rest.length) return undefined;
+        i += 2;
+        continue;
+      }
+      i += 1;
+    }
+    if (i >= rest.length || !/\s/.test(rest[i]!)) return undefined;
+    rest = rest.slice(i).trimStart();
+  }
+  return /^rh\s/.test(rest) ? rest : undefined;
 }
 
 /** `file:line: finding` lines for one document. */
 export function checkDocument(root: Command, file: string, text: string): string[] {
   const findings: string[] = [];
   let fenced = false;
+  let fenceLang = "";
+  let inGeneratedBlock = false;
   text.split("\n").forEach((line, index) => {
-    if (/^\s*(```|~~~)/.test(line)) {
-      fenced = !fenced;
+    if (/<!--\s*BEGIN (?:ARCHCONTEXT|CAPABILITY CONTEXT)/.test(line)) {
+      inGeneratedBlock = true;
       return;
     }
-    if (fenced) return;
+    if (/<!--\s*END (?:ARCHCONTEXT|CAPABILITY CONTEXT)/.test(line)) {
+      inGeneratedBlock = false;
+      return;
+    }
+    if (inGeneratedBlock) return;
+    const fenceMatch = line.match(/^\s*(```+|~~~+)\s*([A-Za-z0-9_-]*)/);
+    if (fenceMatch) {
+      if (!fenced) {
+        fenced = true;
+        fenceLang = fenceMatch[2]!.toLowerCase();
+      } else {
+        fenced = false;
+        fenceLang = "";
+      }
+      return;
+    }
+    if (fenced) {
+      if (!SHELL_FENCES.has(fenceLang)) return;
+      const cleaned = stripShellComment(line.trim().replace(/^\$\s+/, ""));
+      if (cleaned.endsWith("\\")) return;
+      const invocation = extractRhInvocation(cleaned);
+      if (invocation === undefined) return;
+      for (const finding of checkSpan(root, invocation)) findings.push(`${file}:${index + 1}: ${finding}`);
+      return;
+    }
     for (const match of line.matchAll(/`([^`\n]+)`/g)) {
-      if (!/^rh\s/.test(match[1])) continue;
-      for (const finding of checkSpan(root, match[1])) findings.push(`${file}:${index + 1}: ${finding}`);
+      const invocation = extractRhInvocation(match[1]);
+      if (invocation === undefined) continue;
+      for (const finding of checkSpan(root, invocation)) findings.push(`${file}:${index + 1}: ${finding}`);
     }
   });
   return findings;
+}
+
+/** Findings for commands in `root` that omit an environment declaration (`local`, `cloud`, or `both`). */
+export function checkCommandEnvironments(root: Command): string[] {
+  return undeclaredCommandPaths(root).map(path => `undeclared command environment for "rh ${path}"`);
 }
 
 function main(): void {
@@ -159,9 +278,12 @@ function main(): void {
   const repo = resolve(repoIndex === -1 ? "." : process.argv[repoIndex + 1] ?? ".");
   const tracked = execFileSync("git", ["-C", repo, "ls-files", "-z"], { encoding: "utf8" }).split("\0").filter(Boolean);
   const root = buildProgram();
-  const findings = tracked
-    .filter(file => SCANNED.some(pattern => pattern.test(file)))
-    .flatMap(file => checkDocument(root, file, readFileSync(resolve(repo, file), "utf8")));
+  const findings = [
+    ...checkCommandEnvironments(root).map(finding => `src/cli/index.ts: ${finding}`),
+    ...tracked
+      .filter(file => SCANNED.some(pattern => pattern.test(file)))
+      .flatMap(file => checkDocument(root, file, readFileSync(resolve(repo, file), "utf8"))),
+  ];
   for (const finding of findings) console.log(finding);
   process.exit(findings.length > 0 ? 1 : 0);
 }

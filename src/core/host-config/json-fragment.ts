@@ -1,4 +1,5 @@
-import { isRepoHarnessManagedHookCommand } from '../adoption/managed-hook-config';
+import { isDeepStrictEqual } from 'node:util';
+import { POWERSHELL_EXIT_SUFFIX, isRepoHarnessManagedHookCommand } from '../adoption/managed-hook-config';
 import { HostConfigError, type FragmentEdit, type HostConfigStrategy, type TextRange } from './types';
 
 /**
@@ -112,7 +113,7 @@ function parseSelector(selector: string): Selector {
   return { path: segments, element: parts[2] ?? null };
 }
 
-const ROUTE_COMMAND = / (\S+) --route (\S+)$/;
+const ROUTE_COMMAND = new RegExp(` (\\S+) --route ([^\\s;]+)(?:${POWERSHELL_EXIT_SUFFIX.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})?$`);
 
 /**
  * The managed route commands of one hook entry, as `<event> <routeId>`;
@@ -360,6 +361,20 @@ function hasRepeatedKey(node: JsonNode): boolean {
   return node.type === 'object' && new Set(node.members.map(({ key }) => key)).size !== node.members.length;
 }
 
+function hasRepeatedKeyWithin(node: JsonNode): boolean {
+  if (node.type === 'array') return node.elements.some(hasRepeatedKeyWithin);
+  return node.type === 'object' && (hasRepeatedKey(node) || node.members.some(({ value }) => hasRepeatedKeyWithin(value)));
+}
+
+function sameHookValue(selector: string, left: string, right: string): boolean {
+  const { path, element } = parseSelector(selector);
+  if (path.length !== 2 || path[0] !== 'hooks' || element === null) return false;
+  try {
+    const before = JSON.parse(left), after = JSON.parse(right);
+    return !hasRepeatedKeyWithin(scan(left)) && !hasRepeatedKeyWithin(scan(right)) && isDeepStrictEqual(before, after);
+  } catch { return false; }
+}
+
 /**
  * Takes one command out of a hook entry with its separator. The command
  * object and its hook entry without `hooks` must be JSON-equal to the planned
@@ -443,6 +458,7 @@ export function managedHookSelectors(content: string): string[] {
 export const jsonFragment: HostConfigStrategy<unknown> = {
   locate: (content, selector) => find(content, selector)?.range ?? null,
   created: createdJsonContainer,
+  sameValue: sameHookValue,
   apply(content, selector, value) {
     if (value === undefined) throw invalid(`${selector}: no value to write`);
     return setFragment(content, selector, value);

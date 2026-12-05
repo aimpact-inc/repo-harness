@@ -1,4 +1,5 @@
 import { Command } from 'commander';
+import { declareCommandEnvironment } from '../installer/command-environment';
 import { buildMergeOutcomeUnknownNotifyEvent } from '../../core/board/owner-inbox';
 import {
   MergeReadinessError,
@@ -34,7 +35,7 @@ function selection(options: PullRequestSelectionOptions) {
 
 /** Provider PR readiness is a read-only operator view; merge is the single policy-gated executor. */
 export function buildPublicationCommand(notify?: OwnerDigestNotify): Command {
-  const publication = new Command('publication').description('Inspect publication readiness and run the policy-gated merge executor');
+  const publication = declareCommandEnvironment(new Command('publication'), 'both').description('Inspect publication readiness and run the policy-gated merge executor');
   withSelection(publication.command('readiness')
     .description('Derive one read-only fenced merge-readiness verdict'), 'Output the PullRequestReadinessV2 document')
     .action((options: PullRequestSelectionOptions) => {

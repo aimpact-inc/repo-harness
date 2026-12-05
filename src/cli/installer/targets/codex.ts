@@ -1,5 +1,6 @@
 import { migrateCodexConfigRecords } from '../codex-config-migration';
 import { migrateJsonConfigRecords } from '../json-config-migration';
+import { NO_OVERRIDES } from '../../../core/host-config/override';
 import { CODEX_CONFIG_FRAGMENTS, codexConfigValue, namingTomlFile, tomlFragment } from '../../../core/host-config/toml-fragment';
 import type { FragmentRequest } from '../../../core/host-config/types';
 import { openHostConfigGate } from '../../../effects/host-config/gate';
@@ -118,7 +119,7 @@ class CodexTarget implements AgentTarget {
     return { installed, alreadyConfigured, configPath: filePath };
   }
 
-  install(loc: Location, _opts: InstallOptions): WriteResult {
+  install(loc: Location, opts: InstallOptions): WriteResult {
     if (loc !== 'global') {
       throw new Error(
         'codexTarget.install: Codex has no project-local hook config; use --location global',
@@ -131,7 +132,7 @@ class CodexTarget implements AgentTarget {
     // A config.toml that rh cannot edit stops the install before any hook write.
     const tomlResult = ensureRequestUserInputToml();
     const created = !fs.existsSync(filePath);
-    const result = applyManagedHooks(filePath, 'codex');
+    const result = applyManagedHooks(filePath, 'codex', [], process.env, NO_OVERRIDES, opts.platform);
     if (!result.written.length) return { files: [{ path: filePath, action: 'unchanged' }, tomlResult] };
     return {
       files: [{ path: filePath, action: created ? 'created' : 'updated' }, tomlResult],

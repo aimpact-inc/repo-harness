@@ -1,4 +1,5 @@
 import { Command } from 'commander';
+import { declareCommandEnvironment } from '../installer/command-environment';
 import { setRepoHarnessAccessMode } from '../../effects/repo-registry';
 import type { McpServeOptions } from '../mcp/cli-actions';
 
@@ -16,7 +17,7 @@ async function runMcpAction(action: () => void | Promise<void>): Promise<void> {
 }
 
 export function buildMcpCommand(): Command {
-  const mcp = new Command('mcp').description('Run and configure the repo-harness MCP workflow sidecar');
+  const mcp = declareCommandEnvironment(new Command('mcp'), 'both').description('Run and configure the repo-harness MCP workflow sidecar');
 
   mcp
     .command('serve')
