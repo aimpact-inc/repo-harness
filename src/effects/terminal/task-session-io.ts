@@ -12,7 +12,7 @@ const IS_SINGLE_FILE_HOOK_BUNDLE = typeof REPO_HARNESS_SINGLE_FILE_BUNDLE === 'b
 export interface SessionProcessPorts {
   readonly platform?: NodeJS.Platform;
   readonly windowsStartTime?: (pid: number) => string | null;
-  readonly execFile?: (file: string, args: readonly string[], options: { encoding: 'utf8' }) => string;
+  readonly execFile?: (file: string, args: readonly string[], options: { encoding: 'utf8'; env?: NodeJS.ProcessEnv }) => string;
 }
 
 function windowsStartTime(pid: number): string | null {
@@ -30,6 +30,12 @@ export function readSessionProcessIdentity(pid: number, ports: SessionProcessPor
   const execFile: NonNullable<SessionProcessPorts['execFile']> = ports.execFile ?? execFileSync;
   const identity = execFile('ps', ['-p', String(pid), '-o', 'pid=,pgid=,lstart=,comm='], { encoding: 'utf8' }).trim();
   return identity || null;
+}
+
+export function parseWindowsFiletime(identity: string | null): bigint | null {
+  if (identity === null) return null;
+  const match = /^win32:(\d+)$/u.exec(identity);
+  return match === null ? null : BigInt(match[1]!);
 }
 
 export function processIdentity(pid: number, ports: SessionProcessPorts = {}): string {
@@ -59,6 +65,14 @@ export function sessionDirectoryParts(root: string, path: string, platform: Node
   const rel = relative(root, path);
   if (rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel)) throw new Error('task_agent_unsafe_directory');
   return rel.split(sep);
+}
+export function sessionOutboxDirectory(executionRoot: string, sessionDir: string, platform: NodeJS.Platform = process.platform): string {
+  const pathApi = platform === 'win32' ? win32 : posix;
+  const key = pathApi.basename(sessionDir);
+  if (!key || key === '.' || key === '..') throw new Error('task_agent_unsafe_directory');
+  const outbox = pathApi.join(executionRoot, '.ai', 'harness', 'runs', 'task-agent-outbox', key);
+  sessionDirectoryParts(executionRoot, outbox, platform);
+  return outbox;
 }
 export function ensureSessionDirectory(root: string, path: string, platform = process.platform): void {
   let current = root;

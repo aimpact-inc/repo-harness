@@ -12,6 +12,7 @@ import type { BoardHostPortsV1, BoardLiveChildParentsResultV1, BoardReapHostPort
 import { isRecord } from '../../core/evidence/is-record';
 import { NOTIFY_SECRET_KEYS } from '../../core/decision/notify-secret-keys';
 import { HC_LOCAL_ADDRESS, isRemoteHcAddress } from '../../core/terminal/hc-address';
+import { parseWindowsFiletime, readSessionProcessIdentity } from './task-session-io';
 
 /**
  * herdr-core transport: typed `hc` CLI calls with `--json`, its event stream, and `herdr-app do` for pane
@@ -968,19 +969,35 @@ function readLiveChildParents(candidates: readonly string[], options: HerdrCoreO
 }
 
 interface ProcessParent { readonly pid: number; readonly ppid: number }
+type WindowsProcessKernel32 = {
+  readonly symbols: {
+    CreateToolhelp32Snapshot(flags: number, pid: number): bigint;
+    Process32FirstW(snapshot: bigint, entry: ReturnType<typeof ptr>): number;
+    Process32NextW(snapshot: bigint, entry: ReturnType<typeof ptr>): number;
+    CloseHandle(handle: bigint): number;
+  };
+  close(): void;
+};
 interface BoardProcessPorts {
   readonly platform?: NodeJS.Platform;
   readonly windowsProcessParents?: () => readonly ProcessParent[] | null;
+  readonly windowsStartTime?: (pid: number) => string | null;
+  readonly openWindowsKernel32?: () => WindowsProcessKernel32;
   readonly spawnProcess?: (file: string, args: readonly string[], options: SpawnSyncOptionsWithStringEncoding) => SpawnSyncReturns<string>;
 }
 
-function windowsProcessParents(): ProcessParent[] | null {
-  const kernel32 = dlopen('kernel32.dll', {
+function openWindowsProcessKernel32(): WindowsProcessKernel32 {
+  return dlopen('kernel32.dll', {
     CreateToolhelp32Snapshot: { args: ['u32', 'u32'], returns: 'u64' },
     Process32FirstW: { args: ['u64', 'ptr'], returns: 'i32' },
     Process32NextW: { args: ['u64', 'ptr'], returns: 'i32' },
     CloseHandle: { args: ['u64'], returns: 'i32' },
-  });
+  }) as unknown as WindowsProcessKernel32;
+}
+
+function windowsProcessParents(openKernel32: () => WindowsProcessKernel32 = openWindowsProcessKernel32): ProcessParent[] | null {
+  let kernel32: WindowsProcessKernel32;
+  try { kernel32 = openKernel32(); } catch { return null; }
   const api = kernel32.symbols;
   try {
     const snapshot = api.CreateToolhelp32Snapshot(0x00000002, 0); // TH32CS_SNAPPROCESS
@@ -999,6 +1016,41 @@ function windowsProcessParents(): ProcessParent[] | null {
       return rows;
     } finally { api.CloseHandle(snapshot); }
   } finally { kernel32.close(); }
+}
+
+/**
+ * Windows never clears th32ParentProcessID when a parent exits. Keep an edge
+ * only when the parent is live in the snapshot and started no later than the child.
+ */
+function filterLiveWindowsParents(
+  rows: readonly ProcessParent[],
+  windowsStartTime?: (pid: number) => string | null,
+): ProcessParent[] {
+  const livePids = new Set(rows.map(row => row.pid));
+  const startTimes = new Map<number, bigint | null | 'unreadable'>();
+  const readStartTime = (pid: number): bigint | null | 'unreadable' => {
+    const cached = startTimes.get(pid);
+    if (cached !== undefined) return cached;
+    let result: bigint | null | 'unreadable';
+    try {
+      const identity = readSessionProcessIdentity(pid, { platform: 'win32', windowsStartTime });
+      result = identity === null ? null : (parseWindowsFiletime(identity) ?? 'unreadable');
+    } catch {
+      result = 'unreadable';
+    }
+    startTimes.set(pid, result);
+    return result;
+  };
+  const filtered: ProcessParent[] = [];
+  for (const row of rows) {
+    if (row.ppid < 1 || row.ppid === row.pid || !livePids.has(row.ppid)) continue;
+    const parentStart = readStartTime(row.ppid);
+    if (typeof parentStart !== 'bigint') continue;
+    const childStart = readStartTime(row.pid);
+    if (typeof childStart !== 'bigint' || childStart < parentStart) continue;
+    filtered.push(row);
+  }
+  return filtered;
 }
 
 function posixProcessParents(options: HerdrCoreOptions, spawnProcess: NonNullable<BoardProcessPorts['spawnProcess']>): ProcessParent[] | null {
@@ -1047,12 +1099,13 @@ export function boardHostPorts(options: HerdrCoreOptions = {}, processes: BoardP
     childProcessCounts: () => {
       const windows = (processes.platform ?? process.platform) === 'win32';
       const rows = windows
-        ? (processes.windowsProcessParents ?? windowsProcessParents)()
+        ? (processes.windowsProcessParents ?? (() => windowsProcessParents(processes.openWindowsKernel32)))()
         : posixProcessParents(options, processes.spawnProcess ?? spawnSync);
       if (rows === null) return { status: 'unavailable', reason: windows ? 'windows_process_table_unavailable' : 'ps_unavailable' };
+      const active = windows ? filterLiveWindowsParents(rows, processes.windowsStartTime) : rows;
       const counts = new Map<number, number>();
       const childPids = new Map<number, number[]>();
-      for (const { pid, ppid } of rows) {
+      for (const { pid, ppid } of active) {
         counts.set(ppid, (counts.get(ppid) ?? 0) + 1);
         const list = childPids.get(ppid);
         if (list === undefined) childPids.set(ppid, [pid]);
