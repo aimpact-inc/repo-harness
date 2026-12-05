@@ -519,7 +519,7 @@ function a10(context: Context): void {
   }
 }
 
-/** A11: an open pull request meets every `board merge` condition. The watcher only wakes the orchestrator; the merge starts from its seat. */
+/** A11: an open pull request meets every `board merge` condition. While auto-pilot is off, the watcher only wakes the orchestrator; while auto-pilot is on, the watcher runs `rh board merge` (#3901). */
 function a11(context: Context): void {
   for (const decision of boardMergeDecisions(context.board).filter(entry => entry.eligible)) {
     const pr = context.board.pull_requests.find(entry => entry.number === decision.pr)!;

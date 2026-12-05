@@ -24,6 +24,7 @@ import type { NotifyChannel } from '../../core/decision/notify-relay-record';
 import { isBlockingSeverity, type ReviewSeverity } from '../../core/review/finding-severity';
 import { repoHarnessHome } from '../repo-harness-home';
 import { readAutopilotQuotaAuthority, seatQuotaResetLookup, type AttentionQuotaPorts } from './attention-autopilot';
+import type { AttentionEngineActLogV1, AttentionEngineNoticeV1, AttentionEngineRunner } from './attention-engine';
 import {
   appendAttentionLog,
   deliverAttentionWindow,
@@ -73,6 +74,7 @@ export type AttentionLogRecordV1 = { readonly at: string; readonly window: strin
   | { readonly kind: 'review'; readonly pr: number | null; readonly seat: string | null; readonly outcome: 'started' | 'refused'; readonly detail: string | null }
   | { readonly kind: 'review_collect'; readonly line: ReviewCollectLine }
   | { readonly kind: 'owner_question_default'; readonly outcome: OwnerQuestionDefaultOutcomeV1 }
+  | { readonly kind: 'engine'; readonly act: AttentionEngineActLogV1 }
   | { readonly kind: 'skip'; readonly route: string; readonly reason: string }
   | { readonly kind: 'send'; readonly route: string; readonly terminal: string; readonly rules: readonly string[]; readonly outcome: AttentionSendOutcome; readonly detail: string | null }
 );
@@ -247,6 +249,7 @@ interface DeferredWindowCarry {
   readonly started_ms: number;
   readonly deadline_ms: number | null;
   readonly pending_review_by_terminal: ReadonlyMap<string, readonly ReviewWindowNoticeV1[]>;
+  readonly pending_engine_by_terminal: ReadonlyMap<string, readonly AttentionEngineNoticeV1[]>;
   readonly suppressed_refusals_by_terminal: ReadonlyMap<string, ReadonlyMap<string, number>>;
 }
 const deferredWindowCarries = new Map<string, DeferredWindowCarry>();
@@ -322,6 +325,8 @@ export interface AttentionWindowInput {
   readonly review_collect?: () => AttentionReviewTick;
   /** Optional runtime executor for expired `owner_question` defaults (#3820), invoked only when `deliver` is true. */
   readonly run_owner_question_defaults?: (board: BoardV1, nowIso: string) => readonly OwnerQuestionDefaultOutcomeV1[];
+  /** Optional auto-pilot engine tick runner (#3901), invoked only when `deliver` is true and local auto-pilot is on. */
+  readonly run_engine?: AttentionEngineRunner;
   readonly observe_quota?: ReturnType<typeof attentionQuotaWatcher>;
   readonly log_path: string;
   /** The `sent` slots that the window before returned; empty for the first window. */
@@ -490,7 +495,7 @@ async function collectWindowBoardAndReview(
   return { board, review_notices };
 }
 
-/** Plan findings and review starts from one snapshot before the watcher waits for another wake. */
+/** Plan findings, review starts and auto-pilot engine acts from one snapshot before the watcher waits for another wake. */
 async function runAttentionTick(
   input: AttentionWindowInput,
   repositoryId: number | null,
@@ -516,8 +521,14 @@ async function runAttentionTick(
     a22_probes: priorA22,
   });
   a22ProbeTrackers.set(input.log_path, { board, probes: advanceA22ProbeObservations(priorA22 ?? new Map(), board) });
-  const plan = planAttentionDeliveries(board, attention, advisorWakes(input.log_path, started), prior, started.getTime());
-  return { ...collected, attention, plan, quotaWakeAtMs: quota?.wake_at_ms };
+  const engine = input.deliver && board.autopilot !== undefined && input.run_engine !== undefined
+    ? await input.run_engine(board, attention)
+    : null;
+  const deliverableAttention = engine !== null && engine.suppressed_finding_keys.size > 0
+    ? { ...attention, findings: attention.findings.filter(finding => !engine.suppressed_finding_keys.has(attentionFindingKey(finding))) }
+    : attention;
+  const plan = planAttentionDeliveries(board, deliverableAttention, advisorWakes(input.log_path, started), prior, started.getTime());
+  return { ...collected, attention, deliverableAttention, plan, quotaWakeAtMs: quota?.wake_at_ms, engine };
 }
 
 /**
@@ -550,8 +561,8 @@ export async function runAttentionWindow(input: AttentionWindowInput): Promise<A
   if ('collect_error' in tick) {
     return handleRecoverableCollectError(tick.collect_error, input, repositoryId, prior, now, sleep, log, reviewTick);
   }
-  const { board, attention, plan, quotaWakeAtMs, review_notices: newReviewNotices } = tick;
-  const open = new Set(attention.findings.map(attentionFindingKey));
+  const { board, attention, deliverableAttention, plan, quotaWakeAtMs, review_notices: newReviewNotices, engine } = tick;
+  const open = new Set(deliverableAttention.findings.map(attentionFindingKey));
   // A slot that keeps no open key leaves the map: a watcher that runs for days keeps no empty slot for each terminal.
   const next = new Map<string, Map<string, AttentionSentEntryV1>>();
   for (const [slot, entries] of prior) {
@@ -559,6 +570,7 @@ export async function runAttentionWindow(input: AttentionWindowInput): Promise<A
     if (held.length > 0) next.set(slot, new Map(held));
   }
   for (const finding of attention.findings) log({ kind: 'finding', rule: finding.rule, route: finding.route, message: finding.message });
+  for (const act of engine?.acts ?? []) log({ kind: 'engine', act });
   if (input.deliver && input.notify !== undefined) {
     const priorNotified = notifiedUrgentFindings.get(input.log_path) ?? new Map<string, UrgentNotifyDeliveryState>();
     const retainedNotified = new Map<string, UrgentNotifyDeliveryState>();
@@ -636,6 +648,8 @@ export async function runAttentionWindow(input: AttentionWindowInput): Promise<A
   const carry = rawCarry !== undefined && nowMs >= rawCarry.started_ms ? rawCarry : undefined;
   const liveOrchestrators = liveSeatTerminals(board, 'orchestrator');
   const reviewNoticesByTerminal = new Map<string, readonly ReviewWindowNoticeV1[]>();
+  const engineNoticesByTerminal = new Map<string, readonly AttentionEngineNoticeV1[]>();
+  const newEngineNotices = engine?.notices ?? [];
   for (const terminal of liveOrchestrators) {
     const address = terminal.address;
     const suppressed = carry?.suppressed_refusals_by_terminal.get(address);
@@ -657,6 +671,17 @@ export async function runAttentionWindow(input: AttentionWindowInput): Promise<A
       merged.push(notice);
     }
     if (merged.length > 0) reviewNoticesByTerminal.set(address, merged);
+
+    const carriedEngine = carry?.pending_engine_by_terminal.get(address) ?? [];
+    const mergedEngine: AttentionEngineNoticeV1[] = [];
+    const seenEngine = new Set<string>();
+    for (const notice of [...carriedEngine, ...newEngineNotices]) {
+      const key = `${notice.priority}:${notice.text}`;
+      if (seenEngine.has(key)) continue;
+      seenEngine.add(key);
+      mergedEngine.push(notice);
+    }
+    if (mergedEngine.length > 0) engineNoticesByTerminal.set(address, mergedEngine);
   }
   const pollingDeadlineMs = nowMs + plan.window_ms;
   const nextDefaultDueMs = input.deliver && board.autopilot !== undefined && input.run_owner_question_defaults !== undefined
@@ -665,7 +690,11 @@ export async function runAttentionWindow(input: AttentionWindowInput): Promise<A
   const naturalEnd = Math.min(pollingDeadlineMs, quotaWakeAtMs ?? Infinity, nextDefaultDueMs ?? Infinity);
   const hasDeferredWork = input.deliver && (
     plan.deliveries.some(entry => entry.timing !== 'now')
-    || liveOrchestrators.some(terminal => (reviewNoticesByTerminal.get(terminal.address)?.length ?? 0) > 0 && deliveryTiming(terminal.status) !== 'now')
+    || liveOrchestrators.some(terminal => (
+      ((reviewNoticesByTerminal.get(terminal.address)?.length ?? 0) > 0
+        || (engineNoticesByTerminal.get(terminal.address)?.length ?? 0) > 0)
+      && deliveryTiming(terminal.status) !== 'now'
+    ))
   );
   const end = hasDeferredWork && carry?.deadline_ms != null
     ? Math.min(naturalEnd, carry.deadline_ms)
@@ -697,6 +726,7 @@ export async function runAttentionWindow(input: AttentionWindowInput): Promise<A
     signal: input.signal,
     end,
     reviewNoticesByTerminal,
+    engineNoticesByTerminal,
     reviewIntervalMs: REVIEW_COLLECT_TICK_MS,
     reviewTick,
     log,
@@ -722,11 +752,15 @@ export async function runAttentionWindow(input: AttentionWindowInput): Promise<A
       }
       if (existing.size > 0) nextSuppressed.set(address, existing);
     }
-    if (deliveryResult.deferred_pending || deliveryResult.pending_review_by_terminal.size > 0 || nextSuppressed.size > 0) {
+    if (deliveryResult.deferred_pending
+      || deliveryResult.pending_review_by_terminal.size > 0
+      || deliveryResult.pending_engine_by_terminal.size > 0
+      || nextSuppressed.size > 0) {
       deferredWindowCarries.set(input.log_path, {
         started_ms: carry?.started_ms ?? nowMs,
         deadline_ms: deliveryResult.deferred_pending ? end : null,
         pending_review_by_terminal: deliveryResult.pending_review_by_terminal,
+        pending_engine_by_terminal: deliveryResult.pending_engine_by_terminal,
         suppressed_refusals_by_terminal: nextSuppressed,
       });
     } else {
