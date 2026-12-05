@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { seedGlobalPackageFixture } from '../helpers/install-ownership';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, type Stats } from 'fs';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { delimiter, join } from 'path';
 import { spawnSync } from 'child_process';
 import {
   buildSetupCheck,
@@ -23,7 +23,7 @@ import { HC_MIN_VERSION } from '../../src/core/terminal/herdr-pin';
 
 const ROOT = join(import.meta.dir, '..', '..');
 // The current template is a released template, so its sections are released legacy sections.
-const RELEASED_SECTIONS = new Map(legacySections(readFileSync(join(ROOT, 'assets/reference-configs/global-working-rules.md'), 'utf8').match(/```md\n([\s\S]*?)\n```/)![1]!));
+const RELEASED_SECTIONS = new Map(legacySections(readFileSync(join(ROOT, 'assets/reference-configs/global-working-rules.md'), 'utf8').replace(/\r\n/g, '\n').match(/```md\n([\s\S]*?)\n```/)![1]!));
 const CLI = join(ROOT, 'src/cli/index.ts');
 
 // Doctor readiness runs `hc --version`; a fake hc first on PATH keeps the developer's hc out of every test.
@@ -31,8 +31,12 @@ const fakeHcBin = mkdtempSync(join(tmpdir(), 'repo-harness-setup-check-hc-'));
 const pathBeforeFakeHc = process.env.PATH;
 beforeAll(() => {
   seedGlobalPackageFixture();
-  writeFileSync(join(fakeHcBin, 'hc'), `#!/bin/sh\nprintf 'hc ${HC_MIN_VERSION}\\n'\n`, { mode: 0o755 });
-  process.env.PATH = `${fakeHcBin}:${pathBeforeFakeHc ?? ''}`;
+  if (process.platform === 'win32') {
+    writeFileSync(join(fakeHcBin, 'hc.cmd'), `@echo hc ${HC_MIN_VERSION}\r\n`);
+  } else {
+    writeFileSync(join(fakeHcBin, 'hc'), `#!/bin/sh\nprintf 'hc ${HC_MIN_VERSION}\\n'\n`, { mode: 0o755 });
+  }
+  process.env.PATH = pathBeforeFakeHc ? `${fakeHcBin}${delimiter}${pathBeforeFakeHc}` : fakeHcBin;
 });
 afterAll(() => {
   process.env.PATH = pathBeforeFakeHc;
@@ -375,6 +379,12 @@ describe('setup check command', () => {
         toolingReport: baseToolingReport(),
       });
       expect(report.checks.find((entry) => entry.id === 'global-rules.codex')?.status).toBe('ok');
+      // A CRLF checkout of assets/reference-configs/global-working-rules.md (Windows default autocrlf) renders identically.
+      const crlfSource = join(repo, 'crlf-source');
+      mkdirSync(join(crlfSource, 'assets', 'reference-configs'), { recursive: true });
+      const raw = readFileSync(join(ROOT, 'assets', 'reference-configs', 'global-working-rules.md'), 'utf8');
+      writeFileSync(join(crlfSource, 'assets', 'reference-configs', 'global-working-rules.md'), raw.replace(/\r?\n/g, '\r\n'));
+      expect(renderGlobalRulesBlock(crlfSource, { preset: 'en', instruction: 'Use English to report to user.' })).toBe(currentRulesBlock());
     });
   });
 

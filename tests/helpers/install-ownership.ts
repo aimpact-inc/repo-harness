@@ -40,7 +40,7 @@ export function seedGlobalPackageFixture(env: NodeJS.ProcessEnv = process.env, o
     copyFileSync(join(source, 'dist/hook-entry.js'), join(root, 'dist/hook-entry.js'));
   } else if (!existsSync(root)) {
     mkdirSync(dirname(root), { recursive: true });
-    symlinkSync(source, root, 'dir');
+    symlinkSync(source, root, process.platform === 'win32' ? 'junction' : 'dir');
   } else if (realpathSync(root) !== realpathSync(source)) {
     throw new Error(`Global package fixture already belongs to another source: ${root}`);
   }

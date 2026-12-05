@@ -698,7 +698,8 @@ const GLOBAL_RULES_PINS = new Map<string, RulesRecipe>([
   ['cd25bf3ee55960081d0b0fee4f965831cf6f6aca2176fbed7f2908e77a5fd97b', 'plain'], // v0.2.0 to v0.8.4
   ['2e1909c2d21b7e27e71bfde5deb96938113851a99e7aa295690a8b6b1e2b2158', 'self-note'], // v0.8.5 to v0.18.0
   ['cad35faf2f0c0a6225751574c67f3e1bf47af82b1c9f50147851ef37ace0890c', 'self-note-label'], // v0.19.0 to v0.23.1
-  ['786ef373e9441dea24e8201e98fa5cc4b1bbc9eacdd743df07773fda1b2696d8', 'encoded'], // v0.24.0 onward
+  ['786ef373e9441dea24e8201e98fa5cc4b1bbc9eacdd743df07773fda1b2696d8', 'encoded'], // v0.24.0 to v0.39.0
+  ['d0fcce01ab2faf1f1b040c5609a894bb3d12a09b864b8a24d006fcd7c496889e', 'encoded'], // CRLF-normalized template read onward
 ]);
 const RULES_FUNCTIONS = ['languageInstruction', 'readGlobalRulesTemplate', 'renderCompletionSummaryLabel', 'encodeReportingLanguage', 'renderGlobalRules', 'renderGlobalRulesBlock'];
 const RULES_MARKER_SOURCE = 'src/core/host-config/marked-block.ts';
@@ -720,7 +721,8 @@ function globalRulesMarkers(tree: TagTree, source: string): readonly [string, st
 }
 
 function readTemplate(raw: string): string {
-  return raw.match(/```md\n([\s\S]*?)\n```/)?.[1] ?? raw;
+  const normalized = raw.replace(/\r\n/g, '\n');
+  return normalized.match(/```md\n([\s\S]*?)\n```/)?.[1] ?? normalized;
 }
 
 interface RulesRenders {
