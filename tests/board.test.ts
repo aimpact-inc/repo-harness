@@ -5063,6 +5063,62 @@ test.each(['first tick', 'after 304'] as const)('attention watcher wakes for Req
   ]);
 });
 
+test('attention watcher first poll keeps full CI success over an older draft-fast failure on the same head', async () => {
+  const root = tmpWorkspace('attention-check-workflow');
+  roots.push(root);
+  const log_path = attentionLogPath(1186405141, 1474, { REPO_HARNESS_HOME: root });
+  const start = REPLAY_NOW.getTime();
+  let clock = start;
+  const attempts = [
+    { suite: 1, name: 'CI (draft-fast)', conclusion: 'failure', started: '2026-11-02T21:10:00Z', finished: '2026-11-02T21:11:00Z' },
+    { suite: 2, name: 'CI (full)', conclusion: 'success', started: '2026-11-02T21:20:00Z', finished: '2026-11-02T21:21:00Z' },
+  ];
+  const board = replay(mergeReplay({ pulls: ({ repository: { pr1491 } }) => {
+    const contexts = pr1491.commits.nodes[0].commit.statusCheckRollup.contexts;
+    contexts.nodes = attempts.map(attempt => ({
+      name: 'Required / CI', status: 'COMPLETED', conclusion: attempt.conclusion.toUpperCase(),
+      startedAt: attempt.started, completedAt: attempt.finished, detailsUrl: null,
+      checkSuite: { workflowRun: { event: 'pull_request', runName: attempt.name, workflow: { name: 'CI' } } },
+    }));
+  } }));
+  const pr = board.pull_requests.find(entry => entry.number === 1491)!;
+  expect(pr.required_check).toMatchObject({ status: 'success' });
+  const repository = `repos/${board.repository}`;
+  const checksPath = `${repository}/commits/${pr.head_sha}/check-runs?check_name=Required%20%2F%20CI&filter=latest&per_page=100`;
+  const runsPath = `${repository}/actions/runs?head_sha=${pr.head_sha}&per_page=100`;
+  const workflowsPath = `${repository}/actions/workflows?per_page=100`;
+  const requests: string[] = [];
+  const check_gh = (args: readonly string[]) => {
+    if (args.includes(checksPath)) {
+      requests.push(checksPath);
+      const check_runs = attempts.map(attempt => ({
+        name: 'Required / CI', head_sha: pr.head_sha, app: { slug: 'github-actions' }, check_suite: { id: attempt.suite },
+        status: 'completed', conclusion: attempt.conclusion, started_at: attempt.started, completed_at: attempt.finished, details_url: null,
+      }));
+      return { status: 0, stdout: `HTTP/2.0 200 OK\r\nEtag: W/"green"\r\n\r\n${JSON.stringify({ total_count: check_runs.length, check_runs })}` };
+    }
+    const path = args[3]!;
+    requests.push(path);
+    if (path === runsPath) {
+      const workflow_runs = attempts.map(attempt => ({
+        head_sha: pr.head_sha, check_suite_id: attempt.suite, workflow_id: 42, event: 'pull_request', name: attempt.name,
+      }));
+      return { status: 0, stdout: JSON.stringify([{ total_count: workflow_runs.length, workflow_runs }]) };
+    }
+    if (path === workflowsPath) return { status: 0, stdout: JSON.stringify([{ total_count: 1, workflows: [{ id: 42, name: 'CI' }] }]) };
+    throw new Error(`unexpected gh call: ${args.join(' ')}`);
+  };
+  await runAttentionWindow({
+    parent: 1474, deliver: false, log_path, check_gh, host: watchHc({}).host,
+    collect: () => ({ ...board, pull_requests: [pr], execution: { status: 'observed', terminals: [] } }),
+    now: () => new Date(clock), sleep: async ms => { clock = clock === start ? clock + ms : start + WINDOW_WITHOUT_WORKERS_MS; },
+  });
+  expect(clock).toBe(start + WINDOW_WITHOUT_WORKERS_MS);
+  expect(requests.sort()).toEqual([checksPath, runsPath, workflowsPath].sort());
+  const records = readFileSync(log_path, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  expect(records.filter(record => record.kind === 'wake' || record.kind === 'error')).toEqual([]);
+});
+
 test('recurring 4m worker status events preserve the original delivery deadline so deferred reported-working A22 still flushes from the latest board', async () => {
   const baseBoard = replay();
   const min = 60_000;

@@ -18,7 +18,7 @@ import {
   reusableSentChunks,
   shouldNotifyHumanChannel,
 } from '../../core/board/owner-inbox';
-import { joinStatuses, reportStatus } from '../../core/board/review-required-checks';
+import { contextReports, joinStatuses, reportStatus } from '../../core/board/review-required-checks';
 import { SEAT_IDS, isReviewSeat, type SeatId } from '../../core/board/seats-settings';
 import { BoardSourceError } from '../../core/board/source';
 import { obj } from '../../core/board/source-primitives';
@@ -39,7 +39,7 @@ import {
   type AttentionWindowTick,
   type ReviewWindowNoticeV1,
 } from './attention-window';
-import { BoardCollectError, GhOutputLimitError, runGhAsync, type GhAsyncRunner } from './collect';
+import { BoardCollectError, GhOutputLimitError, readRestCheckRunRollup, runGhAsync, type GhAsyncRunner, type GhCallResult } from './collect';
 import type { OwnerQuestionDefaultOutcomeV1 } from './owner-question-defaults';
 import type { OwnerDigestNotify } from './owner-inbox';
 import { REVIEW_LOCK_CONTENTION_MESSAGE, withReviewLock, type ReviewLockedBoardInput, type ReviewObserver } from './review';
@@ -359,7 +359,7 @@ const checkSamples = new WeakMap<BoardV1, ReadonlyMap<string, CheckSample>>();
 function requiredCheckTick(
   board: BoardV1,
   previous: BoardV1 | null | undefined,
-  read: GhAsyncRunner,
+  read: (args: readonly string[]) => Promise<GhCallResult>,
   log: (record: Record<string, unknown>) => void,
 ): AttentionWindowTick | undefined {
   const heads = new Map(board.pull_requests.filter(pr => pr.state === 'open').map(pr => [pr.head_sha, pr.required_check]));
@@ -388,13 +388,22 @@ function requiredCheckTick(
         const runs = body.check_runs.map(row => decodeRestCheckRun(row, head)).filter(run => run.name === REQUIRED_CI && run.actions);
         const state = JSON.stringify(runs.map(run => `${run.status}/${run.conclusion ?? ''}`).sort());
         const etag = /^etag:[ \t]*([^\r\n]+)/imu.exec(headers)?.[1];
+        let changed = prior !== undefined && prior.state !== state;
+        if (prior === undefined && required.status !== 'unavailable') {
+          // The first poll can already see a completion since the full board read.
+          const observed = required.contexts.find(check => check.name === REQUIRED_CI)?.status;
+          if (observed !== undefined) {
+            const rollup = runs.length > 1
+              ? await readRestCheckRunRollup(read, board.repository, head, runs)
+              : runs.map(run => ({ ...run, workflow: null }));
+            const reports = contextReports({ readiness_inputs: { rollup } }, REQUIRED_CI);
+            changed = joinStatuses(reports.map(reportStatus)) !== observed;
+          }
+        }
         samples.set(head, { etag, state });
-        if (prior !== undefined) return prior.state !== state;
-        // The first poll can already see a completion since the full board read.
-        const observed = required.status === 'unavailable' ? undefined : required.contexts.find(check => check.name === REQUIRED_CI)?.status;
-        return observed !== undefined && joinStatuses(runs.map(run => reportStatus({ ...run, workflow: null }))) !== observed;
+        return changed;
       } catch (error) {
-        if (!(error instanceof BoardSourceError || error instanceof SyntaxError)) throw error;
+        if (!(isRecoverableCollectError(error) || error instanceof SyntaxError)) throw error;
         log({ kind: 'error', message: `Required / CI poll failed for ${head} (HTTP ${status ?? 'unavailable'})` });
         return false;
       }
