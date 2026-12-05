@@ -9,7 +9,7 @@ import {
 } from 'archctx-contracts';
 
 const DESKTOP_ROOT = resolve(import.meta.dir, '..');
-const DEFAULT_SOURCE = resolve(DESKTOP_ROOT, '..', 'repo-harness');
+const DEFAULT_SOURCE = resolve(DESKTOP_ROOT, '..');
 const CONTRACTS_ROOT = join(DESKTOP_ROOT, 'app', 'contracts');
 const MANIFEST_PATH = join(CONTRACTS_ROOT, 'MANIFEST.json');
 const TOKENS_DEST = join(DESKTOP_ROOT, 'app', 'theme', 'tokens.json');

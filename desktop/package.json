@@ -12,11 +12,7 @@
     "start": "nsh dev",
     "package:macos": "nsh package --target macos",
     "package:windows": "nsh package --target windows",
-    "package:linux": "nsh package --target linux",
-    "check:brain": "repo-harness brain check",
-    "check:context-files": "repo-harness run check-context-files",
-    "check:deploy-sql": "repo-harness run check-deploy-sql-order",
-    "sync:brain": "repo-harness brain sync"
+    "package:linux": "nsh package --target linux"
   },
   "devDependencies": {
     "@botiverse/oar": "0.140.0",

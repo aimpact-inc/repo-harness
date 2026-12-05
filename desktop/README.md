@@ -1,4 +1,4 @@
-# repo-harness-desktop
+# repo-harness desktop
 
 Native desktop app for the repo-harness Operator console, built with NSH v0.8.1 (`app/`, `nsh.json`) and a Rust host module (`ext/repo-harness-native`).
 

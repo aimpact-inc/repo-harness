@@ -1,6 +1,6 @@
 # Repo Harness Desktop — Paper & Ink Design Specification
 
-This specification governs the native NSH (`longbridge/nsh` v0.8.1) Operator Desktop shell in `aimpact-inc/repo-harness-desktop`. The authority is the repo-harness design system (`repo-harness/docs/design/operator-console/design-system/`: `tokens.json` and the component notes); where this file and it disagree, the design system wins. Every semantic color token is anchored in `nsh.json` (`"theme.cssVars"`) and `app/theme/tokens.ts`; presentation code (`app/shell/`, `app/features/`, `app/desktop/`) never uses raw hex/rgb literals or Unicode characters as icons.
+This specification governs the native NSH (`longbridge/nsh` v0.8.1) Operator Desktop shell in `desktop/` of this repository. The authority is the repo-harness design system (`docs/design/operator-console/design-system/` at the repository root: `tokens.json` and the component notes); where this file and it disagree, the design system wins. Every semantic color token is anchored in `nsh.json` (`"theme.cssVars"`) and `app/theme/tokens.ts`; presentation code (`app/shell/`, `app/features/`, `app/desktop/`) never uses raw hex/rgb literals or Unicode characters as icons.
 
 ## 1. Color Roles (`Paper & Ink`)
 
