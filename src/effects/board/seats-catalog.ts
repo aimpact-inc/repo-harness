@@ -2,7 +2,7 @@ import type { ExecutableInstallation } from '@botiverse/oar/browser';
 import type { antigravityRuntime } from '@botiverse/oar/runtimes/antigravity';
 import { homedir } from 'node:os';
 import { Worker } from 'node:worker_threads';
-import { AGY_DISABLE_AUTO_UPDATE_ENV } from '../../core/board/seat-launch-runtimes';
+import { AGY_DISABLE_AUTO_UPDATE_ENV, AGY_GATEWAY_ENV_PREFIX, AGY_GATEWAY_ENV_VARS } from '../../core/board/seat-launch-runtimes';
 import { catalogProbeModelIds, emptySeatPoolProbe, type SeatPoolProbe } from '../../core/board/seat-pool';
 import { seatModelShapeValid, type AgyCatalogModel } from '../../core/board/seats-settings';
 import { isRecord } from '../../core/evidence/is-record';
@@ -21,8 +21,6 @@ export type AgyProbe =
 /** The proxy spellings that undici and the Go child read, in both cases a shell may export. */
 const PROXY_ENV = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy'] as const;
 const PROXY_PROTOCOLS: ReadonlySet<string> = new Set(['http:', 'https:', 'socks5:', 'socks5h:']);
-const GATEWAY_ENV = 'AGY_LLM_GATEWAY_URL';
-const GATEWAY_PROTOCOLS: ReadonlySet<string> = new Set(['http:', 'https:']);
 const NO_PROXY_ENV = ['NO_PROXY', 'no_proxy'] as const;
 /** A CA, XDG or D-Bus location that the native CLI reads from the operator's session as written. */
 const LOCATION_ENV = ['NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME',
@@ -32,7 +30,7 @@ const LOCATION_ENV = ['NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'XDG_CONFIG_HOME',
  * The raw value only when the scheme is allowed, a host is present, and no raw delimiter can carry a token or a path
  * that `URL` would normalize away.
  */
-function credentialFreeUrl(value: string, protocols: ReadonlySet<string>, originOnly = false): string | undefined {
+function credentialFreeUrl(value: string, protocols: ReadonlySet<string>): string | undefined {
   if (value === '' || /[\s\p{Cc}?#]/u.test(value)) return undefined;
   let url: URL;
   try { url = new URL(value); } catch { return undefined; }
@@ -41,7 +39,6 @@ function credentialFreeUrl(value: string, protocols: ReadonlySet<string>, origin
   if (!afterScheme.startsWith('//')) return undefined;
   const slash = afterScheme.indexOf('/', 2);
   if (afterScheme.slice(2, slash === -1 ? undefined : slash).includes('@')) return undefined;
-  if (originOnly && slash !== -1 && slash !== afterScheme.length - 1) return undefined;
   return value;
 }
 
@@ -67,9 +64,8 @@ export function agyProbeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 }
 
 /**
- * Routing, TLS CA, XDG and D-Bus values that the native CLI needs from the operator's session. A vendor or gateway
- * credential is not admitted here, so a probe never hands `agy` a key, and a proxy or gateway value that carries one
- * stays out too.
+ * Proxy, TLS CA, XDG and D-Bus values that the native CLI needs from the operator's session.
+ * Vendor keys, `AGY_LLM_GATEWAY_*` overrides, and credentialed proxy URLs are never admitted (#3970).
  */
 function routingEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const forwarded: NodeJS.ProcessEnv = {};
@@ -81,20 +77,27 @@ function routingEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
     }
   };
   admit(PROXY_ENV, value => credentialFreeUrl(value, PROXY_PROTOCOLS));
-  admit([GATEWAY_ENV], value => credentialFreeUrl(value, GATEWAY_PROTOCOLS, true));
   admit(NO_PROXY_ENV, noProxyHosts);
   admit(LOCATION_ENV, value => (value === '' || /\p{Cc}/u.test(value) ? undefined : value));
   return forwarded;
 }
 
 /**
- * OAR merges this overlay into the inherited session and drops every `null`. The explicit credential nulls keep a
- * key out even when the caller passes one that `process.env` does not hold.
+ * OAR merges this overlay into the inherited session and drops every `null`. The explicit nulls keep
+ * vendor keys and every `AGY_LLM_GATEWAY_*` override out even when the caller passes one that `process.env` does not hold.
  */
 export function agyEnvironment(env: NodeJS.ProcessEnv): Record<string, string | null> {
-  return { ...Object.fromEntries(Object.keys(process.env).map(key => [key, null])),
+  const gatewayNulls = Object.fromEntries(
+    [...new Set([...AGY_GATEWAY_ENV_VARS, ...Object.keys(env).filter(key => key.startsWith(AGY_GATEWAY_ENV_PREFIX))])]
+      .map(key => [key, null] as const),
+  );
+  return {
+    ...Object.fromEntries(Object.keys(process.env).map(key => [key, null])),
     ...Object.fromEntries(Object.entries(agyProbeEnv(env)).map(([key, value]) => [key, value ?? null])),
-    GEMINI_API_KEY: null, GOOGLE_API_KEY: null, AGY_LLM_GATEWAY_API_KEY: null };
+    GEMINI_API_KEY: null,
+    GOOGLE_API_KEY: null,
+    ...gatewayNulls,
+  };
 }
 
 export function isAgyCatalogModel(row: unknown): row is AgyCatalogModel {

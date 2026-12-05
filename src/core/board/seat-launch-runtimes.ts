@@ -16,6 +16,11 @@ const CLAUDE_DISABLE_ADVISOR_ENV = 'CLAUDE_CODE_DISABLE_ADVISOR_TOOL';
  */
 export const AGY_DISABLE_AUTO_UPDATE_ENV = 'AGY_CLI_DISABLE_AUTO_UPDATE';
 
+/** Gateway env overrides that native Claude and Antigravity seats and probes must never inherit (#3970). */
+export const AGY_GATEWAY_ENV_PREFIX = 'AGY_LLM_GATEWAY_';
+export const AGY_GATEWAY_ENV_VARS = ['AGY_LLM_GATEWAY_URL', 'AGY_LLM_GATEWAY_API_KEY'] as const;
+export const NATIVE_ROUTE_UNSET_ENV = ['ANTHROPIC_BASE_URL', ...AGY_GATEWAY_ENV_VARS] as const;
+
 /** Env carrying the comma-separated granted seat tool groups for hook and CLI write guards. */
 export const SEAT_TOOLS_ENV = 'REPO_HARNESS_SEAT_TOOLS';
 
@@ -105,13 +110,21 @@ const OFF_GROUPS = (config: SeatConfigV1): SeatGroup[] =>
   (['edit', 'shell', 'net', 'tasks', 'schedule', 'mcp', 'gh'] as const).filter(group => !config.tools.includes(group) && (group !== 'schedule' || config.runtime === 'claude'));
 
 /**
- * Clear inherited seat context, Pi role directories, the ACP idle TTL and agy's auto-update switch before assigning the
- * new seat's environment. Only an `agy` launch sets the switch back, so a `claude`, `codex` or `pi` seat never inherits it.
+ * Clear inherited seat context, Pi role directories, the ACP idle TTL, agy's auto-update switch,
+ * and Claude/Antigravity gateway overrides before assigning the new seat's environment.
+ * Only an `agy` launch sets the auto-update switch back, so a `claude`, `codex` or `pi` seat never inherits it.
  */
-export function seatEnv(assignments: readonly string[], piExtraAgentDirsEnv: string): string[] {
-  return ['env', '-u', SEAT_ENV, '-u', SEAT_REPOSITORY_ENV, '-u', SEAT_MODEL_ENV, '-u', SEAT_EFFORT_ENV,
-    '-u', SEAT_TOOLS_ENV, '-u', 'REPO_HARNESS_SEAT_EDIT_SCOPE', '-u', piExtraAgentDirsEnv,
-    '-u', PI_ANTIGRAVITY_BINDING_IDLE_MS_ENV, '-u', AGY_DISABLE_AUTO_UPDATE_ENV, ...assignments];
+export function seatEnv(assignments: readonly string[], piExtraAgentDirsEnv: string, extraUnset: readonly string[] = []): string[] {
+  const unsets = [
+    SEAT_ENV, SEAT_REPOSITORY_ENV, SEAT_MODEL_ENV, SEAT_EFFORT_ENV,
+    SEAT_TOOLS_ENV, 'REPO_HARNESS_SEAT_EDIT_SCOPE', piExtraAgentDirsEnv,
+    PI_ANTIGRAVITY_BINDING_IDLE_MS_ENV, AGY_DISABLE_AUTO_UPDATE_ENV,
+    ...NATIVE_ROUTE_UNSET_ENV,
+  ];
+  for (const name of extraUnset) {
+    if (!unsets.includes(name)) unsets.push(name);
+  }
+  return ['env', ...unsets.flatMap(name => ['-u', name]), ...assignments];
 }
 
 export function claudeLaunch(
@@ -123,6 +136,7 @@ export function claudeLaunch(
   claudeSaving: boolean,
   orchestratorTaskListId: string,
   piExtraAgentDirsEnv: string,
+  extraUnsetEnv?: readonly string[],
 ): RuntimeLaunch {
   const on = (group: SeatTool) => config.tools.includes(group);
   // `--tools` cannot name agent types (`Agent(<type>)` there removes the Agent tool), so a fleet keeps the Agent
@@ -164,7 +178,7 @@ export function claudeLaunch(
   ];
   return {
     argv: [
-      ...seatEnv(env, piExtraAgentDirsEnv),
+      ...seatEnv(env, piExtraAgentDirsEnv, extraUnsetEnv),
       'claude',
       ...(name === undefined ? [] : ['-n', name]),
       ...(config.model === null ? [] : ['--model', config.model]),

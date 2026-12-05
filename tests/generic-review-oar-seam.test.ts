@@ -215,25 +215,29 @@ darwinTest('author models are unknown while one author turn is running', async (
   expect(readSessionArtifact<OarObservationSnapshot>(join(author.dir, oarObservationFile(2))).actual_model).toBe('gpt-6.1-sol');
 }, 90_000);
 
-for (const harness of ['codex', 'pi'] as const) darwinTest(`an unreachable magpie refuses the ${harness} round before any launch, with no native credential`, async () => {
+darwinTest('an unreachable magpie refuses a pi round before any launch, while native codex proceeds without magpie', async () => {
   const f = packetRoundFixture();
-  const native = join(f.options.endpoint.home, harness === 'codex' ? '.codex' : '.pi/agent');
+  const native = join(f.options.endpoint.home, '.pi/agent');
   mkdirSync(native, { recursive: true }); writeFileSync(join(native, 'auth.json'), '{"fixture":"sk-PROBE-LITERAL"}');
   const refusal = 'review_magpie_unreachable: http://127.0.0.1:3425/v1 does not answer; start magpie, then repeat the round';
-  await expect(runReviewRound({ ...f.options, harness }, { ...f.effects, piExecutable: () => '/usr/bin/true',
+  await expect(runReviewRound({ ...f.options, harness: 'pi' }, { ...f.effects, piExecutable: () => '/usr/bin/true',
     assertMagpieReachable: async () => { throw new Error(refusal); } })).rejects.toThrow(refusal);
   expect(f.calls).not.toContain('start');
   expect(existsSync(join(f.dir, 'launch-deadline.json'))).toBe(false);
   const { output } = readSessionArtifact<{ output: string }>(join(f.dir, 'host.json'));
-  if (harness === 'codex') {
-    expect(readdirSync(join(output, '.codex-home'))).toEqual(['config.toml']);
-    expect(readFileSync(join(output, '.codex-home/config.toml'), 'utf8')).toBe(MAGPIE_CODEX_CONFIG);
-  } else expectGeneratedPiDirectory(join(output, '.pi-agent'));
+  expectGeneratedPiDirectory(join(output, '.pi-agent'));
   expectNoStoredPiProbe(output);
+
+  const fCodex = packetRoundFixture();
+  await expect(runReviewRound({ ...fCodex.options, harness: 'codex' }, { ...fCodex.effects,
+    assertMagpieReachable: async () => { throw new Error(refusal); } })).rejects.toThrow('fixture_start_failure');
+  expect(fCodex.calls).toContain('start');
+  const codexHost = readSessionArtifact<{ output: string }>(join(fCodex.dir, 'host.json'));
+  expect(existsSync(join(codexHost.output, '.codex-home'))).toBe(false);
 }, 60_000);
 
 // The profile comes from runReviewRound, so each case proves the path that its reviewer uses.
-for (const harness of ['codex', 'claude', 'pi'] as const) darwinTest(`zero-model probe through the ${harness} launcher: loopback is denied against live listeners and only the magpie port connects for codex and pi`, async () => {
+for (const harness of ['codex', 'claude', 'pi'] as const) darwinTest(`zero-model probe through the ${harness} launcher: loopback is denied against live listeners and only the magpie port connects for pi`, async () => {
   const f = packetRoundFixture();
   const listen = (hostname: string, port = 0) => Bun.listen({ hostname, port, socket: { data() {} } });
   const v4 = listen('127.0.0.1'), v6 = listen('::1'), other = listen('127.0.0.1');
@@ -242,7 +246,7 @@ for (const harness of ['codex', 'claude', 'pi'] as const) darwinTest(`zero-model
   try { magpie = listen('127.0.0.1', 3425); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error; }
   try {
     const expected = { [`::1 ${v6.port}`]: 'denied', [`127.0.0.1 ${v4.port}`]: 'denied', [`::ffff:127.0.0.1 ${v4.port}`]: 'denied',
-      [`127.0.0.1 ${other.port}`]: 'denied', '127.0.0.1 3425': harness === 'claude' ? 'denied' : 'allowed' };
+      [`127.0.0.1 ${other.port}`]: 'denied', '127.0.0.1 3425': harness === 'pi' ? 'allowed' : 'denied' };
     for (const target of Object.keys(expected)) expect(spawnSync('/usr/bin/nc', ['-z', '-G', '2', ...target.split(' ')]).status, target).toBe(0);
     const vendor = join(f.home, `fake-${harness}`);
     writeFileSync(vendor, `#!/bin/sh\n${Object.keys(expected).map(target => `if /usr/bin/nc -z -G 2 ${target} >/dev/null 2>&1; then echo '${target} allowed'; else echo '${target} denied'; fi`).join('\n')}\n`);

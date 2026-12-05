@@ -165,6 +165,7 @@ const PI_ACP_SEATS: SeatsConfigV1 = {
   advisor: { runtime: 'pi', model: 'antigravity-acp/gemini-4-neon', advisor_model: null, effort: 'xhigh', tools: ['mcp', 'net', 'read', 'shell'], fleet: ['deep-reasoner', 'explorer'] },
   'worker-neon': { runtime: 'pi', model: 'antigravity-acp/gemini-4-neon', advisor_model: null, effort: 'high', tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: ['explorer'] },
   'worker-neon-deep': { runtime: 'pi', model: 'antigravity-acp/gemini-4-neon', advisor_model: null, effort: 'xhigh', tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: ['explorer'] },
+  'worker-light': { runtime: 'pi', model: 'zai/glm-5.3-flash', advisor_model: null, effort: null, tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: [] },
 };
 
 test('update renames retired seats, remaps routing, strips disallowed fleet roles, and preserves stored runtimes', () => {
@@ -348,7 +349,7 @@ test('update adds a null Neon deep seat and preserves saved routes with a Neon h
       REPO_HARNESS_HOME: directory, REPO_HARNESS_BUN_EXECUTABLE: bun };
     const { 'worker-neon-deep': _deep, ...native } = NATIVE_SEATS_PRESET;
     const seats = { ...native,
-      'worker-light': { ...DEFAULT_SEATS_CONFIG['worker-light']!, model: 'magpie/group/deepseek-v4.1-flash' },
+      'worker-light': { ...PI_ACP_SEATS['worker-light']!, model: 'magpie/group/deepseek-v4.1-flash' },
       routing: { ...native.routing, important_deep: ['worker-deep', 'worker-neon', 'worker-opus'],
         simple_deep: ['worker-deep'], important_fast: ['worker-neon'], simple_fast: ['worker'] },
     } satisfies Omit<SeatsConfigV1, 'worker-neon-deep'>;

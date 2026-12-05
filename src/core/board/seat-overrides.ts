@@ -14,7 +14,6 @@ import {
   decodeSeatsConfig,
   isAgyToolsValid,
   isCouncilSeat,
-  isRetiredSeatModel,
   isReviewSeat,
   isWorkerSeat,
   seatModelShapeValid,
@@ -89,7 +88,6 @@ export type SeatOverrideValidationCode =
   | 'owner_approval_required'
   | 'seat_override_instruction_invalid'
   | 'seat_model_invalid'
-  | 'seat_model_retired'
   | 'seat_effort_invalid'
   | 'seat_tool_not_allowed'
   | 'seat_fleet_not_allowed';
@@ -269,13 +267,6 @@ export function decodeSeatOverrideSetRequest(fields: Readonly<Record<string, unk
       'seat_model_invalid',
       `seat_overrides.${seat}.model`,
       `The model at seat_overrides.${seat}.model is not valid for ${runtime}.`,
-    );
-  }
-  if (isRetiredSeatModel(record.model)) {
-    throw new SeatOverrideValidationError(
-      'seat_model_retired',
-      `seat_overrides.${seat}.model`,
-      `The model at seat_overrides.${seat}.model is retired. Choose another model.`,
     );
   }
   if (record.effort !== null && !TOKEN.test(record.effort)) {

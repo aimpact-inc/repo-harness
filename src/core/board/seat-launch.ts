@@ -217,7 +217,7 @@ interface AgyLaunchInputs {
   readonly cwd: string;
 }
 
-function agyLaunch(seat: LaunchSeatId, config: SeatConfigV1, repositoryId: string | undefined, input: AgyLaunchInputs): RuntimeLaunch {
+function agyLaunch(seat: LaunchSeatId, config: SeatConfigV1, repositoryId: string | undefined, input: AgyLaunchInputs, extraUnsetEnv?: readonly string[]): RuntimeLaunch {
   const model = config.model;
   if (model === null) throw new Error('agy requires an explicit model.');
   if (!agyEffortValid(model, config.effort)) throw new AgySeatSettingsError('seat_effort_invalid', seat, 'effort');
@@ -254,7 +254,7 @@ function agyLaunch(seat: LaunchSeatId, config: SeatConfigV1, repositoryId: strin
   const limits = agySeatLimits(seat, config);
   return {
     argv: [
-      ...seatEnv(env, PI_EXTRA_AGENT_DIRS_ENV), input.executable, '--dangerously-skip-permissions', '--model', model,
+      ...seatEnv(env, PI_EXTRA_AGENT_DIRS_ENV, extraUnsetEnv), input.executable, '--dangerously-skip-permissions', '--model', model,
       ...(config.effort === null ? [] : ['--effort', config.effort]),
       '--settings', settings,
     ],
@@ -270,16 +270,17 @@ export interface SeatLaunchOptions {
   readonly piHookExtension?: string;
   readonly claudeSaving?: boolean;
   readonly agy?: AgyLaunchInputs;
+  readonly extraUnsetEnv?: readonly string[];
 }
 
 function runtimeLaunch(runtime: SeatConfigV1['runtime'], seat: LaunchSeatId, config: SeatConfigV1, claudeAgentTypes: readonly string[], options: SeatLaunchOptions): RuntimeLaunch {
   switch (runtime) {
-    case 'claude': return claudeLaunch(seat, config, claudeAgentTypes, options.paneName, options.repositoryId, options.claudeSaving ?? false, ORCHESTRATOR_TASK_LIST_ID, PI_EXTRA_AGENT_DIRS_ENV);
+    case 'claude': return claudeLaunch(seat, config, claudeAgentTypes, options.paneName, options.repositoryId, options.claudeSaving ?? false, ORCHESTRATOR_TASK_LIST_ID, PI_EXTRA_AGENT_DIRS_ENV, options.extraUnsetEnv);
     case 'codex': return codexLaunch(seat, config, PI_EXTRA_AGENT_DIRS_ENV);
     case 'pi': return piLaunch(seat, config, options.piRoleDirectory, options.piHookExtension, options.repositoryId, PI_EXTRA_AGENT_DIRS_ENV, piRoleName);
     case 'agy': {
       if (options.agy === undefined) throw new Error('agy requires verified launch inputs.');
-      return agyLaunch(seat, config, options.repositoryId, options.agy);
+      return agyLaunch(seat, config, options.repositoryId, options.agy, options.extraUnsetEnv);
     }
     default: throw new Error(`Unsupported seat runtime ${runtime satisfies never}.`);
   }

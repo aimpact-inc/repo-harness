@@ -590,10 +590,10 @@ update it.
 
 | The user has | Recommended route in rh | Not recommended |
 | --- | --- | --- |
-| Claude subscription | The Claude CLI only, in a Claude seat | A Claude subscription through magpie |
-| Claude API key | The magpie Anthropic preset from Pi | — |
-| Antigravity | Pi `antigravity-acp/` models through Google Antigravity (ACP), or the native `agy` CLI | Antigravity through magpie |
-| ChatGPT plan, DeepSeek, GLM, or other providers | magpie routes from Pi (`magpie/codex/`, `magpie/group/`, `magpie/zcode/`) or the vendor CLI | — |
+| Claude subscription or API key | The Claude CLI only, in a Claude seat | Claude through magpie or another third-party gateway |
+| Antigravity | The native `agy` CLI, or Pi `antigravity-acp/` models through Google Antigravity (ACP) | Antigravity through magpie or another third-party gateway |
+| ChatGPT plan | The native `codex` CLI (preferred), or `magpie/codex/` from Pi | — |
+| DeepSeek, GLM, or other providers without a native harness | magpie routes from Pi (`magpie/group/`, `magpie/zcode/`) or the vendor CLI | — |
 
 In Pi, run `/login antigravity-acp` and choose Google Antigravity (ACP). Complete browser consent, then run `/antigravity-acp setup` and select `yolo` for unattended seats. [Pi Antigravity ACP provider](https://pi.dev/packages/pi-antigravity-acp-provider)
 

@@ -21,7 +21,7 @@ import {
 } from '../../core/board/seat-overrides';
 import {
   AgySeatSettingsError, FRONTEND_SEAT_IDS, ROUTING_CLASSES, SEAT_IDS, SEAT_RUNTIMES, SEAT_SCAFFOLD_SUB_AGENTS, WORKER_SEAT_IDS,
-  agyEffortValid, decodeSeatsConfig, isRetiredSeatModel, retiredSeatModelField, seatHostId, seatModelShapeValid, seatRequiresEnabledHost, seatTakesFleet, seatsConfigInvalidMessage,
+  agyEffortValid, decodeSeatsConfig, seatHostId, seatModelShapeValid, seatRequiresEnabledHost, seatTakesFleet, seatsConfigInvalidMessage,
   type AgyCatalogModel, type SeatConfigV1, type SeatId, type SeatModelV1, type SeatRoutingV1, type SeatRuntime,
   type SeatsConfigV1, type SeatsRangesV1, type SeatsSettingsResultV1,
 } from '../../core/board/seats-settings';
@@ -53,7 +53,6 @@ export type SeatsConfigurationErrorCode =
   | 'seat_runtime_not_allowed'
   | 'seat_runtime_not_enabled'
   | 'seat_model_invalid'
-  | 'seat_model_retired'
   | 'seat_effort_invalid'
   | 'seat_effort_unverified'
   | 'seat_tool_not_allowed'
@@ -351,8 +350,6 @@ export async function applySeatsSettings(
   request: { readonly expected_revision: string; readonly seats: SeatsConfigV1 },
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<SeatsSettingsResultV1> {
-  const retired = retiredSeatModelField(request.seats);
-  if (retired !== null) throw new SeatsConfigurationError('seat_model_retired', `The model at ${retired} is retired. Choose another model.`);
   try {
     // The catalog read can take a minute, so it runs before the configuration lock. The expected revision refuses a
     // section that changed after this read.
@@ -409,9 +406,6 @@ function validateOverrideRouteInput(request: SeatOverrideSetRequestV1): string {
     : request.model === null || seatModelShapeValid(request.runtime, request.model);
   if (!modelValid) {
     throw new SeatsConfigurationError('seat_model_invalid', `The model at seat_overrides.${request.seat}.model is not valid for ${request.runtime}.`);
-  }
-  if (isRetiredSeatModel(request.model)) {
-    throw new SeatsConfigurationError('seat_model_retired', `The model at seat_overrides.${request.seat}.model is retired. Choose another model.`);
   }
   checkEffort(`seat_overrides.${request.seat}.effort`, { model: request.model, effort: request.effort }, request.runtime);
   if (request.runtime === 'agy' && request.model !== null && !agyEffortValid(request.model, request.effort)) {

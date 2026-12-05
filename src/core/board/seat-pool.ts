@@ -2,7 +2,7 @@ import { isRecord } from '../evidence/is-record';
 import { modelFamily } from '../review/model-family';
 import { SEAT_RECOMMENDED_MODELS } from './recommended-models';
 import { seatAccount } from './seat-routing';
-import { RETIRED_SEAT_MODELS, SEAT_IDS, SEAT_RUNTIMES, unavailablePiSeat, type SeatId, type SeatConfigV1, type SeatModelEntryV1, type SeatRuntime, type SeatsConfigV1 } from './seats-settings';
+import { SEAT_IDS, SEAT_RUNTIMES, unavailablePiSeat, type SeatId, type SeatConfigV1, type SeatModelEntryV1, type SeatRuntime, type SeatsConfigV1 } from './seats-settings';
 
 export const AGY_MINIMUM_VERSION = '1.5.8';
 export const SEAT_POOL_STALE_MS = 15 * 60_000;
@@ -98,7 +98,7 @@ export function emptySeatPoolProbe(id: SeatRuntime, installation: SeatPoolRuntim
 }
 
 export function catalogProbeModelIds(runtime: SeatRuntime): ReadonlySet<string> {
-  return new Set([...Object.values(SEAT_RECOMMENDED_MODELS).flat(), ...RETIRED_SEAT_MODELS]
+  return new Set(Object.values(SEAT_RECOMMENDED_MODELS).flat()
     .filter(entry => entry.runtime === runtime).map(entry => entry.model));
 }
 
@@ -141,8 +141,7 @@ export function seatRuntimeBlock(id: SeatId, runtime: SeatRuntime, probes: reado
 export function seatModelBlock(id: SeatId, seat: SeatConfigV1, seats: SeatsConfigV1, probes: readonly SeatPoolProbe[], magpieInstalled: () => boolean): string | null {
   const probe = runtimeProbe(probes, seat.runtime);
   const recommended = SEAT_RECOMMENDED_MODELS[id].some(entry => entry.model === seat.model && entry.runtime === seat.runtime);
-  const retired = RETIRED_SEAT_MODELS.some(entry => entry.runtime === seat.runtime && entry.model === seat.model);
-  const status = modelStatus(seat, probe, seats.routing, recommended || retired);
+  const status = modelStatus(seat, probe, seats.routing, recommended);
   if (status === 'pi_on_path' && seat.model?.startsWith('magpie/') && !magpieInstalled()) return `${MAGPIE_MISSING} See seats.${id}.model.`;
   return availabilityBlock(id, seat.runtime, status);
 }

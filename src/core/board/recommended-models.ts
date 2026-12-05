@@ -8,7 +8,7 @@ import {
   catalogModelIds,
   type AgentTargetOverride,
 } from './model-catalog';
-import { DEFAULT_SEATS_CONFIG, PI_CODEX_MODEL_PREFIX, RETIRED_SEAT_MODELS, SEAT_IDS, isReviewSeat, type SeatId, type SeatModelEntryV1 } from './seats-settings';
+import { DEFAULT_SEATS_CONFIG, PI_CODEX_MODEL_PREFIX, SEAT_IDS, isReviewSeat, type SeatId, type SeatModelEntryV1 } from './seats-settings';
 
 // Per-agent Codex target overrides — the only model/effort remaps in the fleet.
 // Every role carries an explicit target so Codex model/effort never drift with
@@ -17,9 +17,9 @@ export const AGENT_TARGET_OVERRIDES: Record<string, AgentTargetOverride> = { ...
 
 const OPUS = catalogEntry('opus', 'native');
 const FABLE = catalogEntry('fable', 'native');
-const NEON = catalogEntry('neon', 'magpie');
-const CARBON = catalogEntry('carbon', 'magpie');
-const PI_HYDROGEN = catalogEntry('hydrogen', 'magpie');
+const NEON = catalogEntry('neon', 'antigravity-acp');
+const CARBON = catalogEntry('carbon', 'antigravity-acp');
+const PI_HYDROGEN = catalogEntry('hydrogen', 'antigravity-acp');
 const PI_SOL = catalogEntry('sol', 'magpie');
 const SOL = catalogEntry('sol', 'native');
 const ASTRA = catalogEntry('astra', 'native');
@@ -89,11 +89,10 @@ const defaults = [...SEAT_IDS.map(id => DEFAULT_SEATS_CONFIG[id]?.model), DEFAUL
 
 /**
  * The model ids that may appear outside the launch argv (#3250): every catalog id, every recommended id,
- * every default id, and each recommended Codex id on the Pi Codex route. Includes retired ids for saved seats and claims.
+ * every default id, and each recommended Codex id on the Pi Codex route.
  */
 export const SHIPPED_MODEL_IDS: ReadonlySet<string> = new Set([
   ...catalogModelIds(),
-  ...RETIRED_SEAT_MODELS.map(item => item.model),
   ...recommended.map(item => item.model),
   ...defaults,
   ...recommended.filter(item => item.runtime === 'codex').map(item => `${PI_CODEX_MODEL_PREFIX}${item.model}`),
