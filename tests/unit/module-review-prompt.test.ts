@@ -692,7 +692,7 @@ describe('offline review-input document and packet rendering (#3861)', () => {
       },
       open_threads: {
         status: 'observed',
-        threads: [{ id: 'PRRT_kwDO_1', round: 1, finding: 'P1 f1', url: 'https://github.com/o/r/pull/42#discussion_r1' }],
+        threads: [{ id: '1', round: 1, finding: 'P1 f1', url: 'https://github.com/o/r/pull/42#discussion_r1' }],
       },
       required_check: { status: 'success', completed_at: '2026-12-03T10:10:00Z', contexts: [{ name: 'Required / CI', status: 'success' }] },
       draft_fast_check: { status: 'failure', completed_at: '2026-12-03T10:09:00Z', contexts: [{ name: 'Typecheck', status: 'failure' }] },
@@ -714,7 +714,7 @@ describe('offline review-input document and packet rendering (#3861)', () => {
     expect(doc).toContain('## 3. Earlier-Round Protocol Findings and Dispositions');
     expect(doc).toContain(`- Round 1 | reviewer | FAIL | Subject ${PREV}`);
     expect(doc).toContain('- Disposition https://github.com/o/r/pull/42#issuecomment-3 | Record 2 | Subject');
-    expect(doc).toContain('- PRRT_kwDO_1 | P1 f1 (round 1)');
+    expect(doc).toContain('- 1 | P1 f1 (round 1)');
     expect(doc).not.toContain('outsider@example.com');
     expect(doc).not.toContain('Third party noise');
     expect(doc).toContain('## 4. CI Status for Subject SHA');
