@@ -23,9 +23,9 @@ import { retryWindowsSharingRace, syncDirectoryDurably } from '../../effects/ato
 import { hcGet, hcKeys, hcLabel, hcVersion, herdrAppDo, herdrAppList, isHcAddress, RH_LABEL, RH_ROLE } from '../../effects/terminal/herdr-core';
 import { piAgentDir } from '../../effects/pi-agent-dir';
 import { piExecutable, resolvePiPathTarget } from '../../effects/pi-executable';
+import { piAntigravityPackages, runPi } from '../../effects/pi-host-probe';
 import {
-  installPiAntigravityPackage, piAntigravityPackages, PI_ANTIGRAVITY_SOURCE, PI_ANTIGRAVITY_VERSION,
-  recordedPiPackages, runPi,
+  installPiAntigravityPackage, PI_ANTIGRAVITY_SOURCE, PI_ANTIGRAVITY_VERSION, recordedPiPackages,
 } from '../installer/pi-package';
 import type { OperatorAntigravityAcpAdapter } from '../../effects/operator/antigravity-acp-route';
 import { acquireRuntimeTransactionLock, globalRuntimeScope } from '../../effects/locking/runtime-transaction-lock';

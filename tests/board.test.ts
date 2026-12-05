@@ -1400,6 +1400,29 @@ test('decoders refuse a missing or invalid plan revision, merge policy or seat b
   }
 });
 
+test('board JSON projects dispatch and review substitutions from write-access comments', () => {
+  const reason = 'seat_provider_unavailable';
+  const observed = replay({
+    parent: data => issueNode(data, 1475).comments.nodes.push(comment(
+      `repo-harness issue claim\nStatus: active\nSeat substitution: worker | pi magpie/codex/gpt-6.2-sol high | codex gpt-6.2-sol | ${reason}`, '2026-11-02T21:50:00Z')),
+    pulls: data => {
+      const pr = data.repository.pr1491;
+      const marker = `repo-harness review start\nSubject: ${pr.headRefOid}\nSeat: gatekeeper`;
+      const line = `Seat substitution: gatekeeper | pi antigravity-acp/gemini-4-neon high | codex gpt-6.2-sol | ${reason}`;
+      pr.comments.nodes.push(comment(`${marker}\n${line}`, '2026-11-02T21:51:00Z'), {
+        ...comment(`${marker}\n${line}`, '2026-11-02T21:52:00Z'), authorAssociation: 'NONE',
+      }, comment(`${marker}\n${line.replace('codex gpt-6.2-sol', 'codex private-unlisted-model')}`, '2026-11-02T21:53:00Z'));
+    },
+  });
+  const result = decodeBoard(JSON.parse(JSON.stringify(observed)));
+  expect(result.items.find(entry => entry.number === 1475)?.seat_substitutions).toEqual([
+    { seat: 'worker', configured: 'pi magpie/codex/gpt-6.2-sol high', used: 'codex gpt-6.2-sol', reason },
+  ]);
+  expect(result.pull_requests.find(entry => entry.number === 1491)?.seat_substitutions).toEqual([
+    { seat: 'gatekeeper', configured: 'pi antigravity-acp/gemini-4-neon high', used: 'codex gpt-6.2-sol', reason },
+  ]);
+});
+
 test('projectBoard projects optional advisor_plan and decisions from parent comments while keeping plan for orchestrator plan comments (#3797)', () => {
   const advisorBlock = {
     protocol: 1,
@@ -3636,6 +3659,35 @@ test('R5 and the effective tier read the High list: board record-writing code is
   expect(view([boardWriter], 'tier:medium', false, { status: 1, stdout: 'HTTP 502' })).toEqual(['high', 'not_accepted']);
   // An incomplete file list can hide a High path: High, and R5 lists it as unevaluated.
   expect(view([boardWriter], 'tier:medium', true)).toEqual(['high', 'not_accepted', 'files_incomplete: #1499']);
+});
+
+test('board review plans two seats for a change to the helper runner', () => {
+  const path = 'src/effects/runtime/helper-runner.ts';
+  const board = replay(mergeReplay({
+    parent: (data) => {
+      const issue = issueNode(data, 1475);
+      issue.body = `## Do\nChange \`${path}\`.`;
+      issue.comments.nodes.push(comment(
+        'repo-harness issue claim\nStatus: active\nRole: writer\nBranch: feat/1475-hc-transport\nRuntime: claude\nModel: claude-sonnet-5-5',
+        '2026-11-02T21:15:00Z',
+      ));
+    },
+    pulls: ({ repository: { pr1491 } }) => {
+      pr1491.files = { totalCount: 1, nodes: [{ path, additions: 51, deletions: 0 }] };
+      pr1491.comments.nodes = [];
+    },
+  }, {
+    owners: (results) => { results.push({ path, matched: false, ambiguous: false, owningCapabilityId: null }); },
+  }));
+  const decisions = planReview({
+    board,
+    comments: new Map([[1491, { truncated: false, comments: [] }]]),
+    gatekeeper: { id: 'gatekeeper', seat: DEFAULT_SEATS_CONFIG.gatekeeper, line: 'gatekeeper' },
+    reviewer: DEFAULT_SEATS_CONFIG.reviewer,
+  });
+  expect(decisions.find(decision => decision.pr === 1491)).toMatchObject({
+    action: 'start', seats: [{ seat: 'gatekeeper' }, { seat: 'reviewer' }],
+  });
 });
 
 test('acceptance disposition: a FAIL row is ignored only when every finding of its record is resolved for that record and subject', () => {
@@ -6369,13 +6421,20 @@ test('watch window --review reads the board once per window under the review loc
     const env: NodeJS.ProcessEnv = { HOME: base.repo_root, REPO_HARNESS_HOME: base.repo_root, PATH: base.repo_root };
     const placed: unknown[] = [];
     const ports = {
+      probeSeatPool: () => [
+        { id: 'pi', installation: 'available', sign_in: 'not_checked', models: 'not_checked', listed: [], piProviders: { magpie: 'available' } },
+        { id: 'claude', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: 'opus', disabled: false }] },
+      ] as const,
       worktree: () => ({ path: base.repo_root }),
       syncCodeGraph: () => ({ status: 'unavailable' as const, reason: 'test' }),
       writeReviewInputFile: (worktreePath: string, pr: number, round: number) => join(worktreePath, `${pr}-${round}.md`),
       listSpaceTabs: () => [],
       placePane: (placement: unknown) => { placed.push(placement); },
     };
-    const launch = async () => ({ argv: ['codex'], tab: 'review', runtime: 'codex' as const });
+    const launch: Parameters<typeof runReview>[0]['launch'] = async (_seat, _labels, _cwd, route) => {
+      if (route.id === null) throw new Error('Expected an available review route');
+      return { argv: [route.seat.runtime], tab: 'review', runtime: route.seat.runtime };
+    };
     return { base, calls, gh_runner, env, placed, ports, launch };
   };
 

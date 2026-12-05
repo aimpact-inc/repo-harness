@@ -1036,6 +1036,16 @@ try {
     expect(["rh seats reset", "rh seats handoff"].some(command => allow.some(prefix => command.startsWith(prefix)))).toBe(false);
   });
 
+  test("Antigravity grants rh seats use to the orchestrator and requires approval for read-only seats and workers", () => {
+    const command = "rh seats use worker-opus claude/opus --issue 3925";
+    const allows = (rules: ReturnType<typeof agySeatCommandRules>) => rules.allow.some(prefix => command.startsWith(prefix));
+    expect([
+      allows(agySeatCommandRules("orchestrator", AGY_ORCHESTRATOR)),
+      allows(agySeatCommandRules("reviewer", AGY_FALLBACK)),
+      allows(agySeatCommandRules("worker-light", AGY_WORKER_NO_GH)),
+    ]).toEqual([true, false, false]);
+  });
+
   test("agySeatCommandRules refuses bare command names and mutation-capable prefixes across all allowed seats", () => {
     for (const [seat, config] of [
       ["advisor", AGY_ADVISOR],
@@ -3952,6 +3962,49 @@ ${prelude}
     expect(await reset()).toEqual({ error: "resume_not_sent", outcome: "uncertain" });
     expect([sends(), log().at(-1)?.kind, log().at(-1)?.detail]).toEqual([[...Array(4).fill("/clear"), "/exit"], "relaunch_failed", "claude_did_not_exit"]);
   }));
+});
+
+test("rh seats use selects a catalog or Settings-authorized gatekeeper route and refuses other entries", () => {
+  withHome(DEFAULT_SEATS_CONFIG, home => {
+    const configPath = join(home, '.repo-harness', 'config.json');
+    const log = join(home, 'gh-comment.json');
+    const gh = join(home, 'fake-gh');
+    writeFileSync(gh, '#!' + process.execPath + '\n' + 'const fs = require("node:fs");\n'
+      + 'fs.writeFileSync(' + JSON.stringify(log) + ', JSON.stringify({args:process.argv.slice(2), body:fs.readFileSync(0,"utf8")}));\n'
+      + 'console.log("https://example.test/comment/1");\n', { mode: 0o755 });
+    const env = { ...process.env, HOME: home, REPO_HARNESS_GH_BIN: gh, REPO_HARNESS_SEAT: 'orchestrator' };
+    const use = (entry: string) => spawnSync(process.execPath, [CLI, 'seats', 'use', 'gatekeeper', entry, '--issue', '3925'], { env, encoding: 'utf8' });
+    const config = JSON.parse(readFileSync(configPath, 'utf8'));
+    const owner = { runtime: 'pi', model: 'example-provider/private-model', effort: 'high', authorized_at: '2026-11-27T15:30:00.000Z', instruction: 'Authorize this route' };
+    const agents = { enabled: ['claude', 'codex', 'pi'], uses: { docs: [], review: [] }, default_docs: null };
+    const before = JSON.stringify({ ...config, agents, seat_overrides: { gatekeeper: owner } });
+    writeFileSync(configPath, before);
+
+    const refused = use('pi/example-provider/new-model');
+    expect(refused.status).toBe(1);
+    expect(JSON.parse(refused.stderr).error).toBe('seat_pool_entry_invalid');
+    expect(readFileSync(configPath, 'utf8')).toBe(before);
+    expect(existsSync(log)).toBe(false);
+
+    const codex = use('codex/gpt-6.2-sol');
+    expect(codex.status, codex.stderr).toBe(0);
+    const saved = JSON.parse(readFileSync(configPath, 'utf8'));
+    expect(saved.seats.gatekeeper).toMatchObject({ runtime: 'codex', model: 'gpt-6.2-sol' });
+    expect(saved.seat_overrides.gatekeeper).toEqual({ ...owner, active: false });
+    expect(JSON.parse(readFileSync(log, 'utf8'))).toMatchObject({ args: ['issue', 'comment', '3925', '--body-file', '-'],
+      body: expect.stringContaining('Old route: pi seats.gatekeeper.model high\nNew route: codex gpt-6.2-sol\nReason: route-preference\nAgent: orchestrator') });
+    expect(readFileSync(log, 'utf8')).not.toContain(owner.model);
+    const codexArgv = argv(home, 'gatekeeper', '--pr', '3925', '--json');
+    expect(codexArgv.status, codexArgv.stderr).toBe(0);
+    expect(JSON.parse(codexArgv.stdout)).toMatchObject({ runtime: 'codex' });
+
+    const restored = use('owner');
+    expect(restored.status, restored.stderr).toBe(0);
+    expect(JSON.parse(readFileSync(configPath, 'utf8')).seat_overrides.gatekeeper).toEqual(owner);
+    const ownerArgv = argv(home, 'gatekeeper', '--pr', '3925', '--json');
+    expect(ownerArgv.status, ownerArgv.stderr).toBe(0);
+    expect(JSON.parse(ownerArgv.stdout)).toMatchObject({ runtime: 'pi', argv: expect.arrayContaining(['--provider', 'example-provider', '--model', 'private-model']) });
+  });
 });
 
 describe("rh seats overrides (#3641)", () => {

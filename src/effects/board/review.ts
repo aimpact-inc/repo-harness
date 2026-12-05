@@ -32,8 +32,9 @@ import { isRecord } from '../../core/evidence/is-record';
 import { readRestReviewThreads, readReviewRows } from '../publication/merge-readiness-reviews';
 import type { InstallProfile } from '../../core/skill-surface/plugin-manifest';
 import { readRecordedInstallProfile } from '../host-config/install-state';
-import { isWorkerSeat, type SeatConfigV1, type SeatId } from '../../core/board/seats-settings';
-import type { SeatRouteV1 } from '../../core/board/seat-routing';
+import { isWorkerSeat, seatHostId, unavailablePiSeat, type SeatConfigV1, type SeatId } from '../../core/board/seats-settings';
+import { seatModelBlock, seatPoolRoutes, type SeatPoolProbe } from '../../core/board/seat-pool';
+import { modelFamily } from '../../core/review/model-family';
 import { gitSpawnSync, withoutRepositorySelectingGitEnv } from '../git/runner';
 import {
   HERDR_APP_NOT_SENT, HerdrCoreError, buildHerdrSeatPlacement, executeHerdrSeatPlacement, herdrAppSpaceTabs,
@@ -43,12 +44,13 @@ import {
 import { AGY_REVIEW_LAUNCH_ENV, AGY_REVIEW_LAUNCH_LINE, AGY_REVIEW_PROMPT_OPTION, prepareAgyReviewStartup, waitForAgyReviewBinding, type AgyReviewBinding } from './agy-review-session';
 import { acquireExclusiveDirectoryLock, ExclusiveLockContentionError } from '../locking/exclusive-directory-lock';
 import { repoHarnessHome } from '../repo-harness-home';
-import { effectiveGatekeeper, reviewSeatRoute, seatAccountQuotas } from '../../core/board/seat-routing';
-import { readSeatsConfiguration } from './seats-configuration';
+import { disabledAgySeat, effectiveGatekeeper, formatSeatSubstitution, isSeatProviderUnavailable, reviewSeatRoute, seatAccountQuotas, seatRoutingBlocked, seatSubstitution, type SeatAccountQuotas, type SeatRouteV1, type SeatSubstitution } from '../../core/board/seat-routing';
+import { collectSeatPoolProbes, readSeatsConfiguration } from './seats-configuration';
 import { readQuotaReport } from './quota';
-import { waitForPiSeatStartup, type PiSeatStartupOptions } from './pi-seat-startup';
+import { piExitedWithUnknownProvider, waitForPiSeatStartup, type PiSeatStartupOptions } from './pi-seat-startup';
 
 type StartDecision = Extract<ReviewDecisionV1, { action: 'start' }>;
+type ReviewRoutes = Readonly<Record<ReviewSeatStartV1['seat'], SeatRouteV1>>;
 
 /** Keep the unique initial prompt in hc's launch argv for both new tabs and splits. */
 export function jsonlReviewLaunchArgv(argv: readonly string[], task: string): readonly string[] {
@@ -59,7 +61,7 @@ export function jsonlReviewLaunchArgv(argv: readonly string[], task: string): re
  * What `seatLaunch` (the `seats argv` command) answers for one review seat; the command layer owns it, so the caller passes it in.
  * `gatekeeper` is the effective gatekeeper that the plan checked: the launch starts that seat and reads quota no second time.
  */
-export type ReviewLaunch = (seat: ReviewSeatStartV1['seat'], labels: { readonly repositoryId: string; readonly pr: string; readonly parent: string; readonly agyReview?: AgyReviewBinding }, cwd: string, gatekeeper: SeatRouteV1) =>
+export type ReviewLaunch = (seat: ReviewSeatStartV1['seat'], labels: { readonly repositoryId: string; readonly pr: string; readonly parent: string; readonly agyReview?: AgyReviewBinding }, cwd: string, gatekeeper: SeatRouteV1, probes?: readonly SeatPoolProbe[]) =>
   Promise<{ readonly argv: readonly string[]; readonly tab: string | null; readonly runtime: SeatConfigV1['runtime'] }>;
 
 const REVIEW_LOCK_BRAND = Symbol('review-start-lock');
@@ -100,7 +102,7 @@ export type ReviewPortOverrides = Partial<Pick<
   | 'placePane'
   | 'agy'
   | 'piStartup'
->>;
+>> & { readonly probeSeatPool?: typeof collectSeatPoolProbes };
 
 export interface ReviewInput extends Pick<BoardCollectInput, 'repo_root' | 'parent' | 'host' | 'gh_bin' | 'timeout_ms' | 'gh_runner' | 'readiness' | 'archctx' | 'now'> {
   /** The Herdr space that receives the review tabs. */
@@ -201,7 +203,7 @@ export function matchingWorkerTerminals(input: WorkerTerminalLookupInput): strin
 
 export interface ReviewResultV1 {
   readonly decisions: readonly ReviewDecisionV1[];
-  readonly started: readonly { readonly pr: number; readonly seat: ReviewSeatStartV1['seat']; readonly marker_url: string }[];
+  readonly started: readonly { readonly pr: number; readonly seat: ReviewSeatStartV1['seat']; readonly marker_url: string; readonly substitution?: SeatSubstitution }[];
   readonly refused: readonly { readonly pr: number; readonly reason: string }[];
 }
 
@@ -712,7 +714,11 @@ function agyBinding(header: string, ports: ReviewPorts): AgyReviewBinding & { re
  * without a second one of the other. A launch that may have created the tab keeps its marker and stops, because a retry could
  * start a second seat of that role for the head.
  */
-export async function executeReview(decisions: readonly ReviewDecisionV1[], context: { readonly repositoryId: string; readonly parent: number; readonly space: string; readonly dry_run: boolean; readonly gatekeeper: SeatRouteV1; readonly reviewer: SeatConfigV1; readonly profile?: InstallProfile; readonly observe?: ReviewObserver }, ports: ReviewPorts): Promise<Omit<ReviewResultV1, 'decisions'>> {
+export async function executeReview(decisions: readonly ReviewDecisionV1[], context: { readonly repositoryId: string; readonly parent: number; readonly space: string; readonly dry_run: boolean; readonly gatekeeper: SeatRouteV1; readonly reviewer: SeatConfigV1; readonly profile?: InstallProfile; readonly observe?: ReviewObserver;
+  readonly routes?: ReadonlyMap<number, ReviewRoutes>;
+  readonly alternatives?: (decision: StartDecision, routes: ReviewRoutes, start: ReviewSeatStartV1, reason: string) => readonly ReviewRoutes[];
+  readonly probes?: readonly SeatPoolProbe[];
+}, ports: ReviewPorts): Promise<Omit<ReviewResultV1, 'decisions'>> {
   const started: Array<ReviewResultV1['started'][number]> = [];
   const refused: Array<ReviewResultV1['refused'][number]> = [];
   if (context.dry_run) return { started, refused };
@@ -768,29 +774,55 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
       ...(baseRef !== undefined ? { base_ref: baseRef } : {}),
       ...(baseSha !== undefined ? { base_sha: baseSha } : {}),
     };
-    const launches: Array<{
-      readonly start: ReviewSeatStartV1;
-      readonly runtime: SeatConfigV1['runtime'];
-      readonly argv: readonly string[];
-      readonly baseTabName: string | null;
-      readonly startup?: AgyReviewBinding['startup'];
-    }> = [];
+    const planned = context.routes?.get(decision.pr) ?? { gatekeeper: context.gatekeeper,
+      reviewer: { id: 'reviewer', seat: context.reviewer, line: '' } } satisfies ReviewRoutes;
     const labels = { repositoryId: context.repositoryId, pr: String(decision.pr), parent: String(context.parent) };
-    for (const start of decision.seats) {
-      const gatekeeper = context.gatekeeper;
-      const gatekeeperConfig = gatekeeper.id === null ? null : gatekeeper.seat;
-      const configured = start.seat === 'reviewer' ? context.reviewer : gatekeeperConfig;
+    const prepare = async (start: ReviewSeatStartV1, routes: ReviewRoutes) => {
+      const route = routes[start.seat];
+      const configured = route.id === null ? null : route.seat;
       const native = configured?.runtime === 'agy' ? agyBinding(reviewPacketHeader(decisionWithBase, start), ports) : undefined;
       const launchLabels = native === undefined ? labels : { ...labels, agyReview: native };
-      const { runtime, argv, tab } = await ports.launch(start.seat, launchLabels, worktree.path, gatekeeper);
+      const { runtime, argv, tab } = await ports.launch(start.seat, launchLabels, worktree.path,
+        context.routes === undefined ? context.gatekeeper : route, context.probes);
       const packet = reviewPacket(decisionWithBase, start, runtime, openThreads, codegraph, context.profile);
       if (runtime === 'agy') {
         if (native === undefined) throw new BoardCollectError('The review launch returned agy for a seat planned on another runtime.');
         const { launchId, startup } = native;
         const nativeArgv = ['/usr/bin/env', `${AGY_REVIEW_LAUNCH_ENV}=${launchId}`, ...argv, AGY_REVIEW_PROMPT_OPTION, packet + AGY_REVIEW_LAUNCH_LINE + launchId];
-        launches.push({ start, runtime, argv: nativeArgv, baseTabName: tab, startup });
-      } else {
-        launches.push({ start, runtime, argv: jsonlReviewLaunchArgv(argv, packet), baseTabName: tab });
+        return { start, runtime, argv: nativeArgv, baseTabName: tab, startup };
+      }
+      return { start, runtime, argv: jsonlReviewLaunchArgv(argv, packet), baseTabName: tab, startup: undefined };
+    };
+    let routes = planned;
+    const attempted = new Map<ReviewSeatStartV1['seat'], Set<string>>();
+    const routeKey = (seat: SeatConfigV1) => JSON.stringify([seat.runtime, seat.model]);
+    const nextLaunch = async (start: ReviewSeatStartV1, reason: string) => {
+      const previous = routes[start.seat];
+      const tried = attempted.get(start.seat) ?? new Set<string>();
+      attempted.set(start.seat, tried);
+      if (previous.id !== null) tried.add(routeKey(previous.seat));
+      for (const candidate of context.alternatives?.(decision, routes, start, reason) ?? []) {
+        const route = candidate[start.seat];
+        if (route.id === null || tried.has(routeKey(route.seat))) continue;
+        tried.add(routeKey(route.seat));
+        try {
+          const launch = await prepare({ ...start, reviewer_family: route.seat.model === null ? null : modelFamily(route.seat.model) }, candidate);
+          routes = candidate;
+          return launch;
+        } catch (error) {
+          if (!isSeatProviderUnavailable(error)) throw error;
+        }
+      }
+      return undefined;
+    };
+    const launches: Awaited<ReturnType<typeof prepare>>[] = [];
+    for (const start of decision.seats) {
+      try {
+        launches.push(await prepare(start, routes));
+      } catch (error) {
+        const alternative = isSeatProviderUnavailable(error) ? await nextLaunch(start, 'seat_provider_unavailable') : undefined;
+        if (alternative === undefined) throw error;
+        launches.push(alternative);
       }
     }
     const preferredTerminals = matchingWorkerTerminals({
@@ -799,11 +831,15 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
       pr: String(decision.pr),
       cwd: worktree.path,
     });
-    for (const { start, runtime, argv, baseTabName, startup } of launches) {
+    for (let index = 0; index < launches.length; index++) {
+      const { start, runtime, argv, baseTabName, startup } = launches[index]!;
+      const route = routes[start.seat];
+      const substitution = route.id === null ? undefined : route.substitution;
       // Read the current space layout before posting the marker so a failing `herdr-app ls` posts no orphaned marker,
       // and merge pending `hc.run` placements so a second seat in the same run counts the first before async adoption.
       const tabs = withPendingTabPlacements(ports.listSpaceTabs(context.space), pendingByTab);
-      const markerUrl = ports.comment(decision.pr, markerBody(decision, start));
+      const marker = markerBody(decision, start);
+      const markerUrl = ports.comment(decision.pr, substitution === undefined ? marker : `${marker}\n${formatSeatSubstitution(substitution)}`);
       const release = () => ports.comment(decision.pr, `${REVIEW_START_STATUS_HEADER}\nClaim: ${markerUrl}\nStatus: released`);
       let placed: Record<string, unknown> | void;
       try {
@@ -830,8 +866,14 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
           expected: { repository: context.repositoryId, seat: start.seat, pr: String(decision.pr) },
         }, ports.piStartup);
         if (piStartup.status === 'exited') {
-          const modelSeat = start.seat === 'gatekeeper' && context.gatekeeper.id !== null ? context.gatekeeper.id : start.seat;
+          const modelSeat = route.id ?? start.seat;
           release();
+          const alternative = context.alternatives !== undefined && route.id !== null && piExitedWithUnknownProvider(piStartup.terminal!, route.seat.model, ports.piStartup)
+            ? await nextLaunch(start, 'Pi exited with unknown provider') : undefined;
+          if (alternative !== undefined) {
+            launches[index--] = alternative;
+            continue;
+          }
           refuse(decision.pr, piSeatStartupFailedMessage({
             seat: start.seat,
             modelSeat,
@@ -851,7 +893,7 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
           throw new BoardCollectError(`launch_unknown for the ${start.seat} of PR #${decision.pr}: no agy terminal binding result. The marker ${markerUrl} stays; check hc ls for the tab before a retry`);
         }
       }
-      started.push({ pr: decision.pr, seat: start.seat, marker_url: markerUrl });
+      started.push({ pr: decision.pr, seat: start.seat, marker_url: markerUrl, ...(substitution === undefined ? {} : { substitution }) });
       context.observe?.({ kind: 'started', pr: decision.pr, seat: start.seat, marker_url: markerUrl });
     }
   }
@@ -896,6 +938,82 @@ export async function withReviewLock<T>(
   }
 }
 
+function planPoolReview(
+  input: Parameters<typeof planReview>[0],
+  initial: ReviewRoutes,
+  gatekeepers: readonly SeatRouteV1[],
+  reviewers: readonly SeatRouteV1[],
+) {
+  const routes = new Map<number, ReviewRoutes>();
+  const plan = (pr: BoardPullRequestV1, { gatekeeper, reviewer }: ReviewRoutes) => planReview({
+    ...input, board: { ...input.board, pull_requests: [pr] }, gatekeeper,
+    reviewer: reviewer.id === null ? { ...input.reviewer!, model: null } : reviewer.seat,
+  })[0]!;
+  const decisions = input.board.pull_requests.map(pr => {
+    const original = plan(pr, initial);
+    if (original.action === 'skip' && original.reason !== 'review_family_unavailable') return original;
+    for (const gatekeeper of gatekeepers) {
+      for (const reviewer of reviewers) {
+        const candidate = { gatekeeper, reviewer };
+        const decision = plan(pr, candidate);
+        if (decision.action !== 'start') continue;
+        routes.set(pr.number, candidate);
+        return decision;
+      }
+    }
+    return original;
+  });
+  return { decisions, routes, plan };
+}
+
+export function planReviewSeatPool(
+  board: BoardV1,
+  comments: ReadonlyMap<number, BoardCommentPageV1>,
+  configuration: ReturnType<typeof readSeatsConfiguration>,
+  probes: readonly SeatPoolProbe[],
+  quota: SeatAccountQuotas,
+  light: boolean,
+) {
+  const { seats, overrides, enabled_runtimes } = configuration;
+  const gatekeeperId = light ? 'gatekeeper-light' : 'gatekeeper';
+  const gatekeeper = light
+    ? reviewSeatRoute('gatekeeper-light', seats, quota, overrides, enabled_runtimes)
+    : effectiveGatekeeper(seats, quota, overrides);
+  const reviewer = { id: 'reviewer', seat: seats.reviewer, line: 'reviewer: reviewer' } as const;
+  const modelBlock = (id: SeatId, seat: SeatConfigV1) => disabledAgySeat(seat, enabled_runtimes) ?? seatModelBlock(id, seat, seats, probes);
+  const substitutions = (id: SeatId, configured: SeatConfigV1, reason: string): SeatRouteV1[] =>
+    seatPoolRoutes(id, configured, configuration, probes, quota)
+      .filter(seat => id !== 'gatekeeper-light' || enabled_runtimes.includes(seatHostId(seat.runtime)))
+      .map(seat => ({ id, seat, line: `${id}: ${id}`, substitution: seatSubstitution(id, configured, seat, reason) }));
+  const gatekeeperConfig = gatekeeper.id === null ? seats[gatekeeperId] : gatekeeper.seat;
+  const gatekeeperBlock = gatekeeper.id === null ? unavailablePiSeat(gatekeeperConfig, seats.routing) : modelBlock(gatekeeper.id, gatekeeper.seat);
+  const reviewerBlock = modelBlock('reviewer', reviewer.seat);
+  const initial: ReviewRoutes = {
+    gatekeeper: gatekeeperBlock === null || gatekeeper.id === null ? gatekeeper
+      : { id: null, line: `${gatekeeperId}: none (${gatekeeperBlock})` },
+    reviewer: reviewerBlock === null && !seatRoutingBlocked('reviewer', reviewer.seat, quota, seats.routing) ? reviewer
+      : { id: null, line: `reviewer: none (${reviewerBlock ?? 'account unavailable'})` },
+  };
+  const gatekeepers = gatekeeperBlock === null ? [initial.gatekeeper]
+    : [...substitutions(gatekeeper.id ?? gatekeeperId, gatekeeperConfig, gatekeeperBlock), initial.gatekeeper];
+  const reviewers = reviewerBlock === null ? [initial.reviewer]
+    : [...substitutions('reviewer', reviewer.seat, reviewerBlock), initial.reviewer];
+  const selected = planPoolReview({ board, comments, gatekeeper, reviewer: seats.reviewer }, initial, gatekeepers, reviewers);
+  const alternatives = (decision: StartDecision, routes: ReviewRoutes, start: ReviewSeatStartV1, reason: string) => {
+    const current = routes[start.seat];
+    const pr = board.pull_requests.find(entry => entry.number === decision.pr);
+    if (current.id === null || pr === undefined) return [];
+    const configured = start.seat === 'gatekeeper' ? gatekeeperConfig : reviewer.seat;
+    return substitutions(current.id, configured, reason).flatMap(route => {
+      const next = { ...routes, [start.seat]: route };
+      const candidate = selected.plan(pr, next);
+      return candidate.action === 'start' && candidate.seats.length === decision.seats.length
+        && candidate.seats.every(row => decision.seats.some(original => original.seat === row.seat)) ? [next] : [];
+    });
+  };
+  return { gatekeeper, decisions: selected.decisions, routes: selected.routes, alternatives };
+}
+
 async function runReviewLocked(
   input: ReviewInput,
   repositoryId: string,
@@ -907,12 +1025,12 @@ async function runReviewLocked(
   }
   const open = board.pull_requests.filter(pr => (input.pr === undefined || pr.number === input.pr) && reviewGateSkip(board, pr) === null);
   const comments = new Map(open.map(pr => [pr.number, readComments(input, pr.number)]));
-  const { seats, overrides, enabled_runtimes } = readSeatsConfiguration(env);
+  const configuration = readSeatsConfiguration(env);
+  const { seats, enabled_runtimes } = configuration;
+  const probes = open.length === 0 ? [] : (input.ports?.probeSeatPool ?? collectSeatPoolProbes)(env, enabled_runtimes.includes(seatHostId('agy')));
   const quota = seatAccountQuotas((await readQuotaReport(env, seats.routing.exhausted_at_or_above_used)).accounts, seats.routing);
-  const gatekeeper = input.gatekeeper_light
-    ? reviewSeatRoute('gatekeeper-light', seats, quota, overrides, enabled_runtimes)
-    : effectiveGatekeeper(seats, quota, overrides);
-  const decisions = planReview({ board, comments, gatekeeper, reviewer: seats.reviewer }).filter(decision => input.pr === undefined || decision.pr === input.pr);
+  const selected = planReviewSeatPool(board, comments, configuration, probes, quota, input.gatekeeper_light === true);
+  const decisions = selected.decisions.filter(decision => input.pr === undefined || decision.pr === input.pr);
   const terminalsRead = input.host.seatTerminals(repositoryId);
   const seatTerminals = terminalsRead.status === 'observed' ? terminalsRead.terminals : [];
   const closingIssues = new Map(board.pull_requests.map(pr => [pr.number, pr.closes]));
@@ -922,7 +1040,10 @@ async function runReviewLocked(
     decisions,
     ...await executeReview(
       decisions,
-      { repositoryId, parent: input.parent, space: input.space, dry_run: input.dry_run, gatekeeper, reviewer: seats.reviewer, profile, observe: input.observe },
+      { repositoryId, parent: input.parent, space: input.space, dry_run: input.dry_run, gatekeeper: selected.gatekeeper, reviewer: seats.reviewer, profile,
+        observe: input.observe, probes, routes: selected.routes,
+        alternatives: selected.alternatives,
+      },
       {
         worktree: (ref, sha) => worktreeAt(input, ref, sha),
         comment: (pr, body) => reviewGhText(input, ['pr', 'comment', String(pr), '--body-file', '-'], body),
