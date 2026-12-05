@@ -40,7 +40,6 @@ export const RUN_HELP_GROUPS = [
       'check-context-files',
       'check-protected-paths',
       'check-skill-version',
-      'maintenance-triage',
       'heartbeat-triage',
       'evidence-gc',
     ],

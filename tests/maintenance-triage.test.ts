@@ -1,11 +1,15 @@
-import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { describe, expect, spyOn, test } from "bun:test";
+import * as childProcess from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { spawnSync } from "child_process";
+import { listHelpers, resolveHelper, runHelper, runInternalHelper } from "../src/effects/runtime/helper-runner";
+import { runMaintenanceTriageCli, type MaintenanceTriageGitRunner } from "../src/effects/runtime/maintenance-triage";
+import { runRulesStatus } from "../src/cli/commands/rules";
 
 const ROOT = join(import.meta.dir, "..");
-const SCRIPT = join(ROOT, "scripts", "maintenance-triage.sh");
+const DELETED_SCRIPT = join(ROOT, "scripts", "maintenance-triage.sh");
 
 function git(repo: string, args: string[]): string {
   const res = spawnSync("git", args, { cwd: repo, encoding: "utf-8" });
@@ -59,8 +63,10 @@ function consolidate(repo: string, body: string): void {
   git(repo, ["commit", "-qm", "refactor(lessons): consolidate the ledger (#20)"]);
 }
 
-function triage(repo: string, args: string[] = []) {
-  return spawnSync("bash", [SCRIPT, ...args], { cwd: repo, encoding: "utf-8" });
+function triage(repo: string, args: string[] = [], env?: NodeJS.ProcessEnv) {
+  const res = runHelper({ helper: "maintenance-triage", args, cwd: repo, env, stdio: "pipe" });
+  expect(res.reason, res.stderr).toBe("ok");
+  return { status: res.exitCode, stdout: res.stdout ?? "", stderr: res.stderr ?? "" };
 }
 
 describe("maintenance triage lesson evidence", () => {
@@ -177,4 +183,135 @@ describe("maintenance triage judgment themes", () => {
       rmSync(badEntry, { recursive: true, force: true });
     }
   }, 30_000);
+});
+
+describe("maintenance triage in-process contract", () => {
+  test("deletes the shell script and registry entry and runs without spawning bash", () => {
+    expect(existsSync(DELETED_SCRIPT)).toBe(false);
+    expect(resolveHelper("maintenance-triage")).toBeNull();
+    expect(listHelpers().map((item) => item.id)).not.toContain("maintenance-triage");
+    expect(runHelper({ helper: "maintenance-triage.sh", args: ["--json"], cwd: ROOT, stdio: "pipe" }))
+      .toMatchObject({ exitCode: 2, reason: "missing-helper" });
+    expect(runInternalHelper({ helper: "maintenance-triage", args: ["--json"], cwd: ROOT, stdio: "pipe" }))
+      .toMatchObject({ exitCode: 2, reason: "missing-helper" });
+
+    const repo = ledgerRepo([
+      entry("counted-by-seen", "#10", { seen: "4×", promoted: "#30", name: "Counted" }),
+      entry("unpromoted-three", "#11", { seen: "3×", name: "Unpromoted" }),
+      entry("migrated-to-check", "#12", { seen: "3×", enforcedBy: "tests/maintenance-triage.test.ts" }),
+    ].join("\n"));
+    const gitOnlyDir = mkdtempSync(join(tmpdir(), "maintenance-triage-git-only-"));
+    try {
+      const gitPath = Bun.which("git");
+      expect(gitPath).toBeTruthy();
+      if (process.platform !== "win32") {
+        symlinkSync(gitPath!, join(gitOnlyDir, "git"));
+      }
+
+      const spawned: string[] = [];
+      const spawnSpy = spyOn(childProcess, "spawn");
+      const spawnSyncSpy = spyOn(childProcess, "spawnSync");
+      const execFileSpy = spyOn(childProcess, "execFile");
+      const execFileSyncSpy = spyOn(childProcess, "execFileSync");
+      try {
+        const helperResult = triage(
+          repo,
+          ["--json"],
+          process.platform === "win32" ? undefined : { PATH: gitOnlyDir },
+        );
+        expect(helperResult.status).toBe(0);
+        const status = runRulesStatus({ target: repo });
+        expect(status.ledger.valid).toBe(true);
+        expect(status.ledger.entries).toBe(3);
+        expect(status.themes.map((row) => [row.key, row.governance, row.actions.map((a) => a.kind)])).toEqual([
+          ["counted-by-seen", "judgment_promoted", ["enforce"]],
+          ["migrated-to-check", "structural", []],
+          ["unpromoted-three", "judgment_unpromoted", ["enforce", "promote_root"]],
+        ]);
+
+        for (const spy of [spawnSpy, spawnSyncSpy, execFileSpy, execFileSyncSpy]) {
+          for (const call of spy.mock.calls) {
+            spawned.push(String(call[0]));
+          }
+        }
+      } finally {
+        spawnSpy.mockRestore();
+        spawnSyncSpy.mockRestore();
+        execFileSpy.mockRestore();
+        execFileSyncSpy.mockRestore();
+      }
+
+      expect(spawned.some((cmd) => /(?:^|[\\/])bash(?:\.exe)?$/i.test(cmd) || cmd.endsWith(".sh"))).toBe(false);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(gitOnlyDir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test("handles --entries, CRLF ledgers, CLI errors, and injected win32 git output", () => {
+    const dir = mkdtempSync(join(tmpdir(), "maintenance-triage-win32-"));
+    try {
+      mkdirSync(join(dir, "tasks"), { recursive: true });
+      const crlfLedger = [
+        "# Lessons",
+        "",
+        "- Date: 2026-10-01",
+        "- Name: CRLF Entry",
+        "- Mistake pattern: crlf-theme",
+        "- Prevention rule: Line one",
+        "  continued prose",
+        "  - unowned bullet",
+        "- Why: Original cause",
+        "- Why: Duplicate ignored",
+        "- Enforced by: judgment",
+        "- Triggered by correction: #20",
+        "- Seen: 3×",
+        "",
+      ].join("\r\n");
+      const ledgerPath = join(dir, "tasks", "lessons.md");
+      writeFileSync(ledgerPath, crlfLedger);
+
+      const entriesRes = runMaintenanceTriageCli(["--entries", "tasks/lessons.md"], { cwd: dir });
+      expect(entriesRes.exitCode).toBe(0);
+      expect(JSON.parse(entriesRes.stdout)).toEqual([
+        {
+          line: 3,
+          fields: {
+            Date: "2026-10-01",
+            Name: "CRLF Entry",
+            "Mistake pattern": "crlf-theme",
+            "Prevention rule": "Line one continued prose",
+            Why: "Original cause",
+            "Enforced by": "judgment",
+            "Triggered by correction": "#20",
+            Seen: "3×",
+          },
+          owned: [3, 4, 5, 6, 7, 9, 11, 12, 13],
+        },
+      ]);
+
+      const fakeGit: MaintenanceTriageGitRunner = (args) => {
+        if (args[0] === "rev-parse") return { status: 0, stdout: ".git\r\n" };
+        if (args[1] === "log") return { status: 0, stdout: "abcdef1234567890\trefactor(lessons): consolidate (#20)\r\n" };
+        if (args[0] === "show" && args[1]?.includes("^:")) {
+          return { status: 0, stdout: "- Date: 2026-10-01\r\n- Date: 2026-10-02\r\n" };
+        }
+        if (args[0] === "show") return { status: 0, stdout: "- Date: 2026-10-01\r\n" };
+        return { status: 1, stdout: "" };
+      };
+      const jsonRes = runMaintenanceTriageCli(["--json"], { cwd: dir, runGit: fakeGit });
+      expect(jsonRes.exitCode).toBe(1);
+      expect(JSON.parse(jsonRes.stdout).evidence_errors).toEqual([{ theme: "crlf-theme", trigger: "#20" }]);
+
+      expect(runMaintenanceTriageCli(["--entries", "missing.md"], { cwd: dir }).exitCode).toBe(1);
+      expect(runMaintenanceTriageCli(["--entries"], { cwd: dir }).exitCode).toBe(1);
+      expect(runMaintenanceTriageCli(["--help"], { cwd: dir }).exitCode).toBe(0);
+      expect(runMaintenanceTriageCli(["--bad-flag"], { cwd: dir })).toMatchObject({
+        exitCode: 1,
+        stderr: "Unknown argument: --bad-flag\n",
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
