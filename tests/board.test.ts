@@ -3615,6 +3615,35 @@ test('R5 and the effective tier read the High list: board record-writing code is
   expect(view([boardWriter], 'tier:medium', true)).toEqual(['high', 'not_accepted', 'files_incomplete: #1499']);
 });
 
+test('board review plans two seats for a change to the helper runner', () => {
+  const path = 'src/effects/runtime/helper-runner.ts';
+  const board = replay(mergeReplay({
+    parent: (data) => {
+      const issue = issueNode(data, 1475);
+      issue.body = `## Do\nChange \`${path}\`.`;
+      issue.comments.nodes.push(comment(
+        'repo-harness issue claim\nStatus: active\nRole: writer\nBranch: feat/1475-hc-transport\nRuntime: claude\nModel: claude-sonnet-5-5',
+        '2026-11-02T21:15:00Z',
+      ));
+    },
+    pulls: ({ repository: { pr1491 } }) => {
+      pr1491.files = { totalCount: 1, nodes: [{ path, additions: 51, deletions: 0 }] };
+      pr1491.comments.nodes = [];
+    },
+  }, {
+    owners: (results) => { results.push({ path, matched: false, ambiguous: false, owningCapabilityId: null }); },
+  }));
+  const decisions = planReview({
+    board,
+    comments: new Map([[1491, { truncated: false, comments: [] }]]),
+    gatekeeper: { id: 'gatekeeper', seat: DEFAULT_SEATS_CONFIG.gatekeeper, line: 'gatekeeper' },
+    reviewer: DEFAULT_SEATS_CONFIG.reviewer,
+  });
+  expect(decisions.find(decision => decision.pr === 1491)).toMatchObject({
+    action: 'start', seats: [{ seat: 'gatekeeper' }, { seat: 'reviewer' }],
+  });
+});
+
 test('acceptance disposition: a FAIL row is ignored only when every finding of its record is resolved for that record and subject', () => {
   const boardWriter = 'src/effects/board/review.ts';
   const base = 'https://github.com/Ancienttwo/repo-harness';
