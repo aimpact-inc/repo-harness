@@ -11,6 +11,13 @@ export interface StrippedManagedHookConfig {
 }
 
 export const MANAGED_TAG = 'repo-harness-managed-hook-v1';
+
+/**
+ * The end of a Codex hook command on Windows. Codex runs it with PowerShell -Command, which reports a nonzero native exit code
+ * other than 1 as 1, so the command returns Bun's code and exit 2 stays a block. Route selectors read this exact suffix after
+ * the route.
+ */
+export const POWERSHELL_EXIT_SUFFIX = '; exit $LASTEXITCODE';
 const LEGACY_TYPED_MANAGED = /^(?:HOOK_HOST=(?:codex|claude) )?repo-harness hook (?:SessionStart|PreToolUse|PostToolUse|UserPromptSubmit|SubagentStart|SubagentStop|Stop) --route (?:default|edit|subagent|bash|always|delegation|context|quality)$/;
 
 let retiredCommands: ReadonlySet<string> | undefined;
@@ -45,7 +52,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  */
 export function isRepoHarnessManagedHookCommand(command: unknown): command is string {
   if (typeof command !== 'string') return false;
-  if (command.startsWith(`: ${MANAGED_TAG}; `)) return true;
+  if (command.startsWith(`: ${MANAGED_TAG}; `) || command.startsWith(`<# ${MANAGED_TAG} #> `)) return true;
   if (isRepoHarnessLegacyTypedHookCommand(command)) return true;
   return retiredHookCommands().has(command);
 }

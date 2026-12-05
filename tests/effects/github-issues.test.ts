@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 
+import { readCollaboratorWritePermission } from '../../src/effects/board/collaborator-permission';
+import { BoardCollectError, type GhInput } from '../../src/effects/board/collect';
 import { GithubAdapterError, type GithubCommandRunner } from '../../src/effects/github/command';
 import { fetchGithubIssues } from '../../src/effects/github/issues';
 import { parseExternalSourcesPolicy, requireManualGithubPolicy } from '../../src/effects/github/policy';
@@ -19,6 +21,34 @@ function runner(responses: readonly unknown[]): GithubCommandRunner {
   let index = 0;
   return () => ({ stdout: JSON.stringify(responses[index++]) });
 }
+
+describe('repository collaborator write permission', () => {
+  const repository = 'acme/widgets';
+  const login = 'Octocat';
+
+  test.each([
+    ['admin', 'admin', true],
+    ['write', 'maintain', true],
+    ['read', 'triage', false],
+    ['none', 'none', false],
+  ] as const)('uses effective %s permission for role %s', (permission, role_name, expected) => {
+    const input: GhInput = { repo_root: '.', gh_runner: args => {
+      expect(args).toEqual(['api', '--hostname', 'github.com', `repos/${repository}/collaborators/${login}/permission`]);
+      return { status: 0, stdout: JSON.stringify({ permission, role_name, user: { login: 'octocat' } }) };
+    } };
+    expect(readCollaboratorWritePermission(input, repository, login)).toBe(expected);
+  });
+
+  test('refuses a write permission response for another login', () => {
+    const gh_runner = () => ({ status: 0, stdout: JSON.stringify({ permission: 'write', user: { login: 'other' } }) });
+    expect(() => readCollaboratorWritePermission({ repo_root: '.', gh_runner }, repository, login)).toThrow('invalid collaborator permission');
+  });
+
+  test('leaves permission unknown when GitHub refuses the read', () => {
+    const gh_runner = () => ({ status: 1, stdout: '', stderr: 'gh: Forbidden (HTTP 403)' });
+    expect(() => readCollaboratorWritePermission({ repo_root: '.', gh_runner }, repository, login)).toThrow(BoardCollectError);
+  });
+});
 
 describe('GitHub issues adapter', () => {
   test('first proof fixture retains immutable ids, excludes PRs, and distinguishes complete empty from rate limit', () => {

@@ -39,6 +39,7 @@ export interface InstallCommandOptions {
   hooks?: boolean;
   transaction?: string;
   syncSkill?: boolean;
+  platform?: NodeJS.Platform;
 }
 
 export interface UninstallCommandOptions {
@@ -82,6 +83,7 @@ export function runInstall(opts: InstallCommandOptions): InstallCommandResult {
         hooks: opts.hooks,
         transaction: opts.transaction,
         syncSkill: opts.syncSkill,
+        platform: opts.platform,
       });
       for (const file of result.files) {
         lines.push(`[${target.id}] ${file.action}: ${file.detail ?? file.path}`);
