@@ -143,7 +143,8 @@ export function buildRunCommand(): Command {
         const helpers = listHelperIds();
         if (helpers.length > 0) console.error(`known helpers: ${helpers.join(', ')}`);
       }
-      process.exit(result.exitCode);
+      // An in-process helper writes its output with process.stdout.write; process.exit would drop queued pipe writes.
+      process.exitCode = result.exitCode;
     });
 
   run.addHelpText('after', renderHelpersSection);

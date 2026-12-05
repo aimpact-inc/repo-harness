@@ -2,7 +2,7 @@ import { FileSyntaxError, parseJsonText } from '../../core/evidence/file-syntax'
 import { existsSync, lstatSync, readFileSync } from 'fs';
 import { dirname, extname, isAbsolute, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
-import { capProcessOutput, runProcess as runBoundedProcess } from '../process-runner';
+import { capProcessOutput, redactProcessOutput, runProcess as runBoundedProcess } from '../process-runner';
 import { runGit } from '../git/run-git';
 import { MaintenanceTriageTimeoutError, runMaintenanceTriageCli } from './maintenance-triage';
 import { trustedNodeCandidates } from './node-candidates';
@@ -407,13 +407,15 @@ function runInProcessMaintenanceTriage(
     const protectedRuntime = opts.trustedPackage ? resolveProtectedHelperPlatform() : null;
     const repoRoot = resolveRepoRoot(cwd, env, Boolean(opts.trustedPackage), protectedRuntime);
     const effectiveEnv = opts.trustedPackage ? protectedChildEnv(env, protectedRuntime!) : env;
+    const stdio = opts.stdio ?? 'inherit';
     const result = runMaintenanceTriageCli(opts.args ?? [], {
       cwd: repoRoot,
       env: effectiveEnv,
       gitBin: protectedRuntime?.gitBin,
       timeoutMs: opts.timeoutMs ?? helperTimeoutMs(opts.helper),
+      // Captured output reaches JSON consumers and issue bodies; apply the redactor that runProcess applies to piped child output.
+      redact: stdio === 'pipe' ? (value) => redactProcessOutput(value) : undefined,
     });
-    const stdio = opts.stdio ?? 'inherit';
     if (stdio === 'inherit') {
       if (result.stdout) process.stdout.write(result.stdout);
       if (result.stderr) process.stderr.write(result.stderr);
@@ -441,7 +443,7 @@ function runInProcessMaintenanceTriage(
       exitCode: 1,
       reason: timedOut ? 'timeout' : 'spawn-error',
       helper: opts.helper,
-      stderr: error instanceof Error ? error.message : String(error),
+      stderr: redactProcessOutput(error instanceof Error ? error.message : String(error)),
     };
   }
 }

@@ -303,6 +303,14 @@ describe("maintenance triage in-process contract", () => {
       expect(jsonRes.exitCode).toBe(1);
       expect(JSON.parse(jsonRes.stdout).evidence_errors).toEqual([{ theme: "crlf-theme", trigger: "#20" }]);
 
+      writeFileSync(join(dir, "tasks", "credential.md"), [
+        "- Date: 2026-10-01",
+        "- Why: Request used Bearer synthetic-bearer-0000 and token=synthetic-token-0000",
+        "",
+      ].join("\n"));
+      const captured = runHelper({ helper: "maintenance-triage", args: ["--entries", "tasks/credential.md"], cwd: dir, stdio: "pipe" });
+      expect(JSON.parse(captured.stdout ?? "")[0].fields.Why).toBe("Request used Bearer [redacted] and token=[redacted]");
+
       expect(runMaintenanceTriageCli(["--entries", "missing.md"], { cwd: dir }).exitCode).toBe(1);
       expect(runMaintenanceTriageCli(["--entries"], { cwd: dir }).exitCode).toBe(1);
       expect(runMaintenanceTriageCli(["--help"], { cwd: dir }).exitCode).toBe(0);
@@ -314,4 +322,23 @@ describe("maintenance triage in-process contract", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  // A Bun-spawned child gets a socket, not an OS pipe; `| cat` gives `rh run` the pipe that drops queued writes on process.exit.
+  test.skipIf(process.platform === "win32")("rh run writes all piped output before it exits", () => {
+    const dir = mkdtempSync(join(tmpdir(), "maintenance-triage-pipe-"));
+    try {
+      const rule = "x".repeat(200_000);
+      writeFileSync(join(dir, "lessons.md"), `- Date: 2026-10-01\n- Prevention rule: ${rule}\n`);
+      const script = '"$0" "$1" run maintenance-triage --entries lessons.md | cat';
+      const res = spawnSync("sh", ["-c", script, process.execPath, join(ROOT, "src", "cli", "index.ts")], {
+        cwd: dir,
+        encoding: "utf-8",
+        maxBuffer: 16 * 1024 * 1024,
+      });
+      expect(res.status, res.stderr).toBe(0);
+      expect(JSON.parse(res.stdout)[0].fields["Prevention rule"]).toBe(rule);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
 });

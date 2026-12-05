@@ -75,6 +75,8 @@ export interface MaintenanceTriageOptions {
   readonly gitBin?: string;
   readonly timeoutMs?: number;
   readonly runGit?: MaintenanceTriageGitRunner;
+  /** Applied to each JSON string value before serialization and to plain-text output, so JSON output stays valid. */
+  readonly redact?: (value: string) => string;
 }
 
 export interface MaintenanceTriageCliResult {
@@ -371,6 +373,12 @@ export function runMaintenanceTriageCli(
   args: readonly string[] = [],
   options: MaintenanceTriageOptions = {},
 ): MaintenanceTriageCliResult {
+  const redact = options.redact;
+  const text = (value: string): string => (redact ? redact(value) : value);
+  const json = (value: unknown): string => `${JSON.stringify(
+    value,
+    redact ? (_key, item: unknown) => (typeof item === 'string' ? redact(item) : item) : undefined,
+  )}\n`;
   let outputMode: 'text' | 'json' | 'entries' = 'text';
   let entriesFile = '';
 
@@ -387,7 +395,7 @@ export function runMaintenanceTriageCli(
     } else if (arg === '--help' || arg === '-h') {
       return { exitCode: 0, stdout: USAGE_TEXT, stderr: '' };
     } else {
-      return { exitCode: 1, stdout: USAGE_TEXT, stderr: `Unknown argument: ${arg}\n` };
+      return { exitCode: 1, stdout: USAGE_TEXT, stderr: text(`Unknown argument: ${arg}\n`) };
     }
   }
 
@@ -396,10 +404,10 @@ export function runMaintenanceTriageCli(
   if (outputMode === 'entries') {
     const target = resolve(cwd, entriesFile);
     if (!isRegularFile(target)) {
-      return { exitCode: 1, stdout: '', stderr: `[Maintenance] Ledger file not found: ${entriesFile}\n` };
+      return { exitCode: 1, stdout: '', stderr: text(`[Maintenance] Ledger file not found: ${entriesFile}\n`) };
     }
     const entries = parseLedgerEntries(readFileSync(target, 'utf8'));
-    return { exitCode: 0, stdout: `${JSON.stringify(entries)}\n`, stderr: '' };
+    return { exitCode: 0, stdout: json(entries), stderr: '' };
   }
 
   const ledgerPath = resolve(cwd, LEDGER_PATH);
@@ -415,8 +423,8 @@ export function runMaintenanceTriageCli(
   const report = buildMaintenanceTriageReport(entries, consolidationRefs);
   const errorCount = report.field_errors.length + report.evidence_errors.length;
   const stdout = outputMode === 'json'
-    ? `${JSON.stringify(report)}\n`
-    : formatMaintenanceTriageText(report);
+    ? json(report)
+    : text(formatMaintenanceTriageText(report));
 
   return { exitCode: errorCount === 0 ? 0 : 1, stdout, stderr: '' };
 }
