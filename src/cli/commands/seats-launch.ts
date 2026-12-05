@@ -26,7 +26,7 @@ import { CouncilConsultError } from '../../core/board/planner-consult';
 import { piSeatStartupFailedMessage } from '../../core/board/pi-seat-startup';
 import { seatModelBlock, seatPoolHint, seatRuntimeBlock, type SeatPoolProbe } from '../../core/board/seat-pool';
 import { waitForPiSeatStartup, type PiSeatStartupOptions } from '../../effects/board/pi-seat-startup';
-import { collectSeatPoolProbes, enabledRuntimesOf, magpieExtensionInstalled, SeatsConfigurationError } from '../../effects/board/seats-configuration';
+import { collectSeatPoolProbes, enabledRuntimesOf, SeatsConfigurationError } from '../../effects/board/seats-configuration';
 import { AntigravityHooksPathError } from '../../effects/host-config/gate';
 import { SeatsCommandError, checkOwnerException, panePrefix, seatId, seatLabels, selfLabelingArgv, type SeatLabelInput } from './seats-labels';
 import { checkAgyLaunchTarget, checkAgySeatConfig, checkedAgyRuntime, configuredSeats, installedPiExtension, plannedGatekeeper, quotaCheckedSeat } from './seats-runtime';
@@ -47,6 +47,7 @@ export type SeatLaunchResult = SeatLaunchV1 & {
 export interface SeatLaunchPreflight {
   readonly probes?: readonly SeatPoolProbe[];
   readonly quota?: SeatAccountQuotas;
+  readonly route?: SeatRouteV1;
 }
 
 /** The launch and the effective seat config that it starts. */
@@ -59,6 +60,7 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
   readonly launch: SeatLaunchResult; readonly agentArgv: readonly string[];
   readonly effective: SeatConfigV1; readonly effectiveId: SeatId; readonly modeKnown: boolean;
 }> {
+  planned ??= preflight?.route;
   const id = seatId(seat);
   const { config, seats, overrides } = configuredSeats(env);
   const configured = configuredOverride ?? seats[id];
@@ -70,7 +72,8 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
     checkOwnerException(labels.ownerException, cwd, env);
   }
   const labelSet = seatLabels(id, labels);
-  const plannedSeat = id === 'gatekeeper' && planned !== undefined ? plannedGatekeeper(planned) : null;
+  const plannedSeat = planned === undefined ? null : id === 'gatekeeper' ? plannedGatekeeper(planned)
+    : planned.id === id ? planned : null;
   const runtimeSeat = plannedSeat?.id ?? id;
   const initialCandidate = plannedSeat?.seat ?? configured;
   if (runtimeSeat === 'gatekeeper-light' && initialCandidate.runtime !== 'agy' && !enabledRuntimesOf(config).includes(seatHostId(initialCandidate.runtime))) {
@@ -108,7 +111,7 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
     }
   }
   if (checkPool && effective.runtime !== 'agy') {
-    const reason = seatModelBlock(effectiveId, effective, seats, probes, () => magpieExtensionInstalled(env));
+    const reason = seatModelBlock(effectiveId, effective, seats, probes);
     if (reason !== null) unavailable(effectiveId, reason);
   } else if (effective.runtime !== 'agy') {
     const reason = unavailablePiSeat(effective, seats.routing);
@@ -140,7 +143,7 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
     argv[argv.indexOf(effective.runtime)] = executable;
   }
   const labeledArgv = labelSet === undefined ? argv : selfLabelingArgv(id, labels, argv, env);
-  const activeOverride = configuredOverride === undefined ? overrides[effectiveId] : undefined;
+  const activeOverride = configuredOverride === undefined && (planned?.id === null || planned?.substitution === undefined) ? overrides[effectiveId] : undefined;
   const ownerOverride: SeatLaunchOverrideV1 | undefined = activeOverride === undefined ? undefined : {
     seat: effectiveId,
     runtime: activeOverride.runtime,

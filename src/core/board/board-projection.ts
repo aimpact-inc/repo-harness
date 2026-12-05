@@ -1,8 +1,10 @@
 import { isCiRepairIssueBody } from '../ci/test-report';
 import { isAutopilotEnabled, type AutopilotMergeGateV1 } from './autopilot';
 import { CREDENTIALS_LABEL } from './dispatch';
+import { parseSeatSubstitution, type SeatSubstitution } from './seat-routing';
 import { autopilotParkRequirement, autopilotParkRequirements, isAutopilotParkReleased, prMergeNotes, readMergeHold, type BoardMergeHoldParkV1 } from './merge';
 import {
+  REVIEW_START_HEADER,
   acceptance,
   carriedPassContext,
   clearedHazardPaths,
@@ -28,6 +30,7 @@ import {
   newestProtocolComment,
   openQuestions,
   parseClaimStatus,
+  protocolComments,
   writerCompletion,
   type BoardCommentPageV1,
   type BoardParentReadV1,
@@ -45,6 +48,15 @@ import type {
 } from './board';
 
 const CLAIM_STATUS_HEADER = 'repo-harness issue claim status';
+
+function seatSubstitutions(page: BoardCommentPageV1, header: string): { readonly seat_substitutions?: readonly SeatSubstitution[] } {
+  const changes = protocolComments(page, header).flatMap(comment => {
+    const line = comment.body.split(/\r?\n/u).find(text => text.startsWith('Seat substitution: '));
+    const change = line === undefined ? null : parseSeatSubstitution(line);
+    return change === null ? [] : [change];
+  });
+  return changes.length === 0 ? {} : { seat_substitutions: Object.freeze(changes) };
+}
 
 function claimStatus(issue: BoardSubIssueReadV1): BoardClaimStatusV1 {
   const comment = newestProtocolComment(issue.comments, CLAIM_STATUS_HEADER);
@@ -189,6 +201,7 @@ function projectBoardPullRequest(
     review_fail: reviewFail(read),
     review_records: reviewRecords(read),
     open_questions: openQuestions(read.comments),
+    ...seatSubstitutions(read.comments, REVIEW_START_HEADER),
     merge_readiness: readiness?.readiness ?? null,
     merge_readiness_observed_at: readiness?.observed_at ?? null,
     tier,
@@ -221,6 +234,7 @@ function projectBoardItem(
     claim_status: claimStatus(issue),
     writer_completion: writerCompletion(issue.comments, issue.number),
     open_questions: openQuestions(issue.comments),
+    ...seatSubstitutions(issue.comments, 'repo-harness issue claim'),
     pull_requests: Object.freeze(pullRequests.filter(pr => pr.closes.includes(issue.number) || pr.refs.includes(issue.number)).map(pr => pr.number)),
     merge_hold: readMergeHold(holdComments?.get(issue.number) ?? issue.comments, false),
   });

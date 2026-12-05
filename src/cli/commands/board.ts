@@ -701,7 +701,7 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
         const result = await runReview({
           repo_root: process.cwd(), parent: parentNumber(command.optsWithGlobals<BoardOptions>()), space: options.space, host, dry_run: options.dryRun === true,
           ...(options.pr === undefined ? {} : { pr: Number(options.pr) }), gatekeeper_light: options.gatekeeperLight === true,
-          launch: (seat, labels, cwd, gatekeeper) => seatLaunch(seat, labels, process.env, cwd, gatekeeper),
+          launch: (seat, labels, cwd, route, probes) => seatLaunch(seat, labels, process.env, cwd, route, { probes }),
         });
         process.stdout.write(reviewText(result));
         if (options.dryRun !== true) recordLifecycleEvents(() => readRepositoryId({ repo_root: process.cwd() }), reviewEvents(result), process.env);
@@ -989,7 +989,7 @@ export function reviewRunner(
   const space = options.space;
   if (space === undefined) throw new AttentionWatchError('--review needs --space');
   const repoRoot = overrides?.repo_root ?? process.cwd();
-  const launch: ReviewLaunch = overrides?.launch ?? ((seat, labels, cwd, gatekeeper) => seatLaunch(seat, labels, overrides?.env ?? process.env, cwd, gatekeeper));
+  const launch: ReviewLaunch = overrides?.launch ?? ((seat, labels, cwd, route, probes) => seatLaunch(seat, labels, overrides?.env ?? process.env, cwd, route, { probes }));
   return (observe, lockedBoard) => runReview({
     ...overrides,
     repo_root: repoRoot,

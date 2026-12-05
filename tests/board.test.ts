@@ -1039,6 +1039,29 @@ test('decoders refuse a missing or invalid plan revision, merge policy or seat b
   }
 });
 
+test('board JSON projects dispatch and review substitutions from write-access comments', () => {
+  const reason = 'seat_provider_unavailable';
+  const observed = replay({
+    parent: data => issueNode(data, 1475).comments.nodes.push(comment(
+      `repo-harness issue claim\nStatus: active\nSeat substitution: worker | pi magpie/codex/gpt-6.2-sol high | codex gpt-6.2-sol | ${reason}`, '2026-11-02T21:50:00Z')),
+    pulls: data => {
+      const pr = data.repository.pr1491;
+      const marker = `repo-harness review start\nSubject: ${pr.headRefOid}\nSeat: gatekeeper`;
+      const line = `Seat substitution: gatekeeper | pi antigravity-acp/gemini-4-neon high | codex gpt-6.2-sol | ${reason}`;
+      pr.comments.nodes.push(comment(`${marker}\n${line}`, '2026-11-02T21:51:00Z'), {
+        ...comment(`${marker}\n${line}`, '2026-11-02T21:52:00Z'), authorAssociation: 'NONE',
+      }, comment(`${marker}\n${line.replace('codex gpt-6.2-sol', 'codex private-unlisted-model')}`, '2026-11-02T21:53:00Z'));
+    },
+  });
+  const result = decodeBoard(JSON.parse(JSON.stringify(observed)));
+  expect(result.items.find(entry => entry.number === 1475)?.seat_substitutions).toEqual([
+    { seat: 'worker', configured: 'pi magpie/codex/gpt-6.2-sol high', used: 'codex gpt-6.2-sol', reason },
+  ]);
+  expect(result.pull_requests.find(entry => entry.number === 1491)?.seat_substitutions).toEqual([
+    { seat: 'gatekeeper', configured: 'pi antigravity-acp/gemini-4-neon high', used: 'codex gpt-6.2-sol', reason },
+  ]);
+});
+
 test('projectBoard projects optional advisor_plan and decisions from parent comments while keeping plan for orchestrator plan comments (#3797)', () => {
   const advisorBlock = {
     protocol: 1,

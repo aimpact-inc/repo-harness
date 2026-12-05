@@ -6,6 +6,7 @@ import type { AutopilotMergeGateV1, AutopilotStateV1 } from './autopilot';
 import { projectBoardCollections } from './board-projection';
 import { SWITCH_VALUES, validateBoardEnvelope, validateBoardItems, validateBoardPullRequests } from './board-validation';
 import { readMergeHold, type BoardExternalBlockerV1, type BoardMergeHoldParkV1, type BoardMergeHoldV1 } from './merge';
+import type { SeatSubstitution } from './seat-routing';
 import { decodePlanBlock, PlanBlockError, PLAN_COMMENT_HEADER, type PlanBlockV3 } from './plan-block';
 import {
   ADVISOR_PLAN_HEADER, DECISION_HEADER, newestProtocolComment, parseAdvisorPlanComment, parseDecisionComment, parseRefs, protocolComments,
@@ -60,6 +61,7 @@ export interface BoardItemV1 {
   readonly blocked_by: BoardSubIssueReadV1['blocked_by'];
   readonly claim: IssueClaimV1;
   readonly claim_status: BoardClaimStatusV1;
+  readonly seat_substitutions?: readonly SeatSubstitution[];
   /** A ready or done status bound to the issue's latest writer claim and the PR and head it reports. */
   readonly writer_completion: WriterCompletionV1 | null;
   readonly open_questions: OpenQuestionsV1;
@@ -97,6 +99,7 @@ export interface BoardPullRequestV1 {
   /** The newest acceptance record with a FAIL row for the head that no disposition resolves; `recorded_at` is the record's comment time. */
   readonly review_fail: { readonly url: string; readonly recorded_at: string } | null;
   readonly review_records: BoardReviewRecordsV1;
+  readonly seat_substitutions?: readonly SeatSubstitution[];
   readonly open_questions: OpenQuestionsV1;
   /** The single-PR readiness projection, for open pull requests only. */
   readonly merge_readiness: PullRequestReadinessV2 | null;
