@@ -23,8 +23,10 @@ added. Do not turn this result into an automatic third stage.
   their helper are byte-exact. `vendor/LICENSE` retains the full MIT notice.
 - `results.json` is the detailed machine-readable result. `comparison.test.ts`
   produces the comparison fields as a single JSON log line. The #2190 fixture
-  repair replays base protection reads and refreshes the recorded logical read
-  counts. The readiness verdicts and experiment decision stay the same.
+  repair replays base protection reads, and the #3880 REST fixture update
+  replays REST PR, check, branch-rule, review, comment, and thread reads and
+  refreshes the recorded logical read counts. The readiness verdicts and
+  experiment decision stay the same.
 - The parent plan is
   the retired document-handoff design in git history.
   It is a separate change and can be absent on this branch.
@@ -104,9 +106,9 @@ are not a production efficiency comparison.
 1. Three unchanged pending polls:
    - Simple watcher: three WAITING messages, two duplicates.
    - Minimal baseline: one message, zero duplicates.
-   - Logical reads: watcher 12, collector 36. The collector performs identity,
-     base protection, check-run, rollback activation, and review binding checks
-     the observer lacks.
+   - Logical reads: watcher 12, collector 42. The collector performs identity,
+     base protection, branch-rule, check-run, status, rollback activation, and
+     review/thread binding checks the observer lacks.
 2. Service becomes available at second 120:
    - Upstream exponential retry: attempts at 0, 60, and 180. Three attempts.
    - Fixed baseline poller: thirteen attempts. It recovers at 120.

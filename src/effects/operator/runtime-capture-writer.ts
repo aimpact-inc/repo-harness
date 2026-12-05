@@ -34,7 +34,7 @@ function readWindowsAcl(directory: string): WindowsAcl {
   return { user: value.user, sddl: value.sddl };
 }
 
-const WINDOWS_TRUSTED_SIDS = new Set(['SY', 'BA', 'S-1-5-18', 'S-1-5-32-544']);
+const WINDOWS_TRUSTED_SIDS = new Set(['SY', 'BA', 'LA', 'S-1-5-18', 'S-1-5-32-544']);
 const WINDOWS_CREATOR_SIDS = new Set(['CO', 'OW', 'S-1-3-0', 'S-1-3-4']);
 const SDDL_RE = /^O:(S-1-[\d-]+|[A-Z]{2})(?:G:(?:S-1-[\d-]+|[A-Z]{2}))?D:([A-Z_]*)((?:\([^()]*\))*)/;
 

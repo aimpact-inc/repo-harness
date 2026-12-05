@@ -1,6 +1,6 @@
 import { BOARD_PRIORITY_ORDER, type BoardAttentionRoute, type BoardAttentionV1, type BoardRuleId } from './attention';
 import type { BoardHostPortsV1, BoardV1 } from './board';
-import { SEAT_IDS, isReviewSeat, isWorkerSeat } from './seats-settings';
+import { isReviewSeat, isWorkerSeat } from './seats-settings';
 
 /**
  * The delivery plan of the resident attention watcher (#1509). It is a pure
@@ -78,7 +78,10 @@ export function liveSeatTerminals(board: BoardV1, seat: string) {
 }
 
 export function attentionWindowMs(board: BoardV1): number {
-  const live = SEAT_IDS.some(seat => (isWorkerSeat(seat) || isReviewSeat(seat)) && liveSeatTerminals(board, seat).length > 0);
+  const live = board.execution.status === 'observed'
+    && board.execution.terminals.some(terminal =>
+      terminal.seat_status === 'observed' && terminal.state === 'live'
+      && (isWorkerSeat(terminal.seat) || isReviewSeat(terminal.seat)));
   return live ? WINDOW_WITH_WORKERS_MS : WINDOW_WITHOUT_WORKERS_MS;
 }
 
