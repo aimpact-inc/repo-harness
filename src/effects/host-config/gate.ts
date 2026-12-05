@@ -2019,8 +2019,8 @@ function planRevertWrite(input: FileRevertInput): FileRevertPlan {
   }
   // A changed file with no fragment to take out (a created file) stays with its record.
   if (!removed.size && !(kind === 'text_block' && !input.hasBackup)) return { entry: withKept('kept_edited'), write: null, record: 'keep', removed: [] };
-  // An empty created file goes only when this revert took out all of rh's text: a fragment that the user already took out proves the file is the user's now.
-  const empty = kind === 'created' && result.atInverse === 0 && all.some((record) => fragmentFormat(format, record.selector)?.empty(result.content) === true);
+  // An outside edit or a fragment the user already removed leaves the file in the user's control.
+  const empty = kind === 'created' && !input.externalChange && result.atInverse === 0 && all.some((record) => fragmentFormat(format, record.selector)?.empty(result.content) === true);
   const write = empty ? { kind: 'remove' as const } : changed ? { kind: 'replace' as const, content, restores: result.restored } : null;
   return { entry: withKept(empty ? 'removed' : changed ? 'text_removed' : 'released'), write, record: 'drop', removed: result.removed };
 }
