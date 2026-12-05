@@ -625,10 +625,20 @@ describe('single affected verification and daily fallback', () => {
     expect(jobs.verify.if).toBe("needs.selection.outputs.mode == 'affected' && github.event.pull_request.draft != true");
     const affected = jobs.verify.steps.find((step: any) => step.run === 'bash scripts/check-ci.sh affected');
     const total = Number(/^\$\{\{ matrix\.shard \}\}\/(\d+)$/.exec(affected.env.CI_SHARD)![1]);
+    expect(jobs.verify.name).toBe(`Affected tests (shard \${{ matrix.shard }}/${total})`);
     expect(jobs.verify.strategy).toEqual({ 'fail-fast': false, matrix: { shard: Array.from({ length: total }, (_, index) => index) } });
-    expect(total).toBeGreaterThan(1);
+    expect(total).toBe(4);
+    expect(affected.env.BUN_TEST_JOBS).toBe('4');
     // The selection job writes one plan array per verify shard from the durations that only the daily run on main saves.
     expect(select.env.CI_SHARD_TOTAL).toBe(total);
+    const winSteps = jobs['projection-provider-windows'].steps;
+    const winCache = winSteps.find((step: any) => step.uses === 'actions/cache@v4');
+    expect(winCache.with).toEqual({
+      path: '~/.bun/install/cache',
+      key: "bun-install-${{ runner.os }}-${{ hashFiles('bun.lock') }}",
+      'restore-keys': 'bun-install-${{ runner.os }}-',
+    });
+    expect(winSteps.indexOf(winCache)).toBeLessThan(winSteps.findIndex((step: any) => step.run === 'bun install --frozen-lockfile'));
     const durationRestore = jobs.selection.steps.find((step: any) => step.uses === 'actions/cache/restore@v4');
     expect(durationRestore.with).toEqual({ path: select.env.TEST_DURATIONS_FILE, key: 'test-durations-${{ github.run_id }}', 'restore-keys': 'test-durations-' });
     expect(jobs.selection.steps.indexOf(durationRestore)).toBeLessThan(jobs.selection.steps.indexOf(select));
@@ -869,7 +879,8 @@ describe('single affected verification and daily fallback', () => {
     expect(job['runs-on']).toBe('macos-15-intel');
     expect(job['timeout-minutes']).toBe(20);
     expect(job.strategy).toEqual({ 'fail-fast': false, matrix: { test: [
-      'tests/generic-review.test.ts', 'tests/generic-review-oar-seam.test.ts', 'tests/acceptance-receipt.test.ts', 'tests/herdr-task-lifecycle.test.ts',
+      'tests/generic-review.test.ts tests/generic-review-oar-seam.test.ts',
+      'tests/acceptance-receipt.test.ts tests/herdr-task-lifecycle.test.ts',
     ] } });
     expect(job['continue-on-error']).toBeUndefined();
     expect(job.steps.every((step: any) => step['continue-on-error'] === undefined)).toBe(true);
