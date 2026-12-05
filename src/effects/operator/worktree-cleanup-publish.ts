@@ -1,6 +1,7 @@
 /** Production archive ports of CleanupExecutionPorts. They write the archive branch and its Draft PR, never the source worktree. */
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readFileSync, unlinkSync } from 'node:fs';
+import { readWindowsCleanupBytes, removeWindowsCleanupPath, windowsCleanupOwner } from '../windows-cleanup-path';
 import { join } from 'node:path';
 import { githubRemoteRepository } from '../../core/board/source';
 import type { CleanupPlanItem } from '../../core/operator/worktree-cleanup-plan';
@@ -137,19 +138,35 @@ export function createCleanupArchivePorts(sessionId: string, options: CleanupArc
   const archiveTree = (d: Destination, staged: StagedCleanupArchive, parent: string): string => {
     if (git(d.repository, ['ls-tree', '--name-only', parent, '--', d.layout.directory])) throw new Error('archive directory already exists on the base');
     const index = join(options.staging_root, `index-${randomUUID()}`);
+    const windows = process.platform === 'win32';
+    let ownsIndex = false;
     try {
       git(d.repository, ['read-tree', parent], undefined, index);
+      if (windows) {
+        if (!windowsCleanupOwner(index, true).stat.isFile()) throw new Error('archive index unsafe');
+        ownsIndex = true;
+      }
       const rows = staged.artifacts.filter(artifact => artifact.storage === 'git').map(artifact => {
-        const fd = openSync(join(staged.git_directory!, d.layout.directory, artifact.path), constants.O_RDONLY | constants.O_NOFOLLOW);
-        let bytes: Buffer;
-        try { if (!fstatSync(fd).isFile()) throw new Error('staged archive artifact changed'); bytes = readFileSync(fd); } finally { closeSync(fd); }
+        const path = join(staged.git_directory!, d.layout.directory, artifact.path);
+        const bytes = windows ? readWindowsCleanupBytes(path, true) : (() => {
+          const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+          try { if (!fstatSync(fd).isFile()) throw new Error('staged archive artifact changed'); return readFileSync(fd); } finally { closeSync(fd); }
+        })();
         if (bytes.length !== artifact.size || sha256(bytes) !== artifact.sha256) throw new Error('staged archive artifact changed');
         return `100644 ${git(d.repository, ['hash-object', '-w', '--no-filters', '--stdin'], bytes)}\t${d.layout.directory}/${artifact.path}\0`;
       });
       git(d.repository, ['update-index', '-z', '--index-info'], rows.join(''), index);
       return git(d.repository, ['write-tree'], undefined, index);
     } finally {
-      try { unlinkSync(index); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+      try {
+        if (windows) {
+          if (ownsIndex) {
+            const { stat } = windowsCleanupOwner(index, true);
+            if (!stat.isFile()) throw new Error('archive index unsafe');
+            removeWindowsCleanupPath(index, stat);
+          }
+        } else unlinkSync(index);
+      } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
     }
   };
 

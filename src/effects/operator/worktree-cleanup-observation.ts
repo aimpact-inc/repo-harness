@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { closeSync, fstatSync, lstatSync, readSync, realpathSync, type Stats } from 'node:fs';
+import { lstatSync, readSync, realpathSync, type Stats } from 'node:fs';
 import { resolve } from 'node:path';
 import {
   CLEANUP_GIT_OUTPUT_MAX_BYTES, cleanupContentsDigestInput, isRepositoryRelativePath,
@@ -8,7 +8,8 @@ import {
 import { CLEANUP_PLAN_MAX_PATHS } from '../../core/operator/worktree-cleanup-plan';
 import { configuredGitBinary, gitSpawnSync, withoutRepositorySelectingGitEnv } from '../git/runner';
 import { worktreeId } from '../git/worktree-record';
-import { cleanupDirectoryNames, openCleanupChild, openCleanupDirectory, UnsupportedCleanupPath, CleanupDirectoryTooLarge } from './cleanup-file-access';
+import { cleanupDirectoryNames, cleanupFileDescriptor, closeCleanup, openCleanupChild, openCleanupDirectory, statCleanup,
+  UnsupportedCleanupPath, CleanupDirectoryTooLarge, type CleanupHandle } from './cleanup-file-access';
 
 export class CleanupObservationError extends Error {
   constructor(readonly code: 'changed' | 'unavailable' | 'unsupported' | 'too_large') { super(`cleanup_observation_${code}`); }
@@ -90,10 +91,10 @@ function repositoryIdentity(target: CleanupObservationTarget, runner: CleanupGit
   if (worktreeId(common, target.worktree) !== target.id) fail('changed');
   const listed = nul(runner.text(target.repository, ['worktree', 'list', '--porcelain', '-z']));
   const registered = listed.filter(field => field.startsWith('worktree ')).map(field => field.slice(9));
-  if ((target.kind === 'registered') !== registered.includes(target.worktree)) fail('changed');
+  if ((target.kind === 'registered') !== registered.some(path => resolve(path) === target.worktree)) fail('changed');
   if (target.kind === 'registered') {
     const actual = realpathSync(resolve(target.worktree, runner.text(target.worktree, ['rev-parse', '--git-common-dir']).trim()));
-    if (actual !== common || runner.text(target.worktree, ['rev-parse', '--show-toplevel']).trim() !== target.worktree) fail('changed');
+    if (actual !== common || resolve(runner.text(target.worktree, ['rev-parse', '--show-toplevel']).trim()) !== target.worktree) fail('changed');
   }
   return common;
 }
@@ -130,9 +131,9 @@ function scanFiles(root: string, format: 'sha1' | 'sha256', options: CleanupObse
   const maxEntries = options.max_entries ?? 20_000, maxBytes = options.max_bytes ?? 512 * 1024 * 1024;
   let bytes = 0;
   const bound = () => { if (Date.now() >= options.deadline) fail('unavailable'); if (files.length >= maxEntries || bytes > maxBytes) fail('too_large'); };
-  const visit = (directory: number, prefix: string) => {
+  const visit = (directory: CleanupHandle, prefix: string) => {
     bound();
-    const before = fstatSync(directory);
+    const before = statCleanup(directory);
     if (!before.isDirectory() || before.dev !== rootStat.dev) fail('unsupported');
     options.after_directory_open?.(prefix);
     const names = cleanupDirectoryNames(directory, maxEntries);
@@ -157,22 +158,22 @@ function scanFiles(root: string, format: 'sha1' | 'sha256', options: CleanupObse
           const buffer = Buffer.alloc(64 * 1024); let offset = 0;
           while (offset < stat.size) {
             if (Date.now() >= options.deadline) fail('unavailable');
-            const count = readSync(opened.fd, buffer, 0, Math.min(buffer.length, stat.size - offset), offset);
+            const count = readSync(cleanupFileDescriptor(opened.fd), buffer, 0, Math.min(buffer.length, stat.size - offset), offset);
             if (!count) fail('changed');
             raw.update(buffer.subarray(0, count)); blob.update(buffer.subarray(0, count)); offset += count;
           }
-          if (!sameStat(stat, fstatSync(opened.fd))) fail('changed');
+          if (!sameStat(stat, statCleanup(opened.fd))) fail('changed');
           files.push({ path: relative, kind: 'file', mode: stat.mode & 0o7777, size: stat.size, sha256: raw.digest('hex'), git_oid: blob.digest('hex') });
         } else fail('unsupported');
         const current = openCleanupChild(directory, name);
-        try { if (!sameStat(stat, current.stat)) fail('changed'); } finally { closeSync(current.fd); }
-      } finally { closeSync(opened.fd); }
+        try { if (!sameStat(stat, current.stat)) fail('changed'); } finally { closeCleanup(current.fd); }
+      } finally { closeCleanup(opened.fd); }
     }
-    if (!sameStat(before, fstatSync(directory)) || cleanupDirectoryNames(directory, maxEntries).join('\0') !== names.join('\0')) fail('changed');
+    if (!sameStat(before, statCleanup(directory)) || cleanupDirectoryNames(directory, maxEntries).join('\0') !== names.join('\0')) fail('changed');
   };
   const rootFd = openCleanupDirectory(root);
-  try { if (!sameStat(rootStat, fstatSync(rootFd))) fail('changed'); visit(rootFd, ''); }
-  finally { closeSync(rootFd); }
+  try { if (!sameStat(rootStat, statCleanup(rootFd))) fail('changed'); visit(rootFd, ''); }
+  finally { closeCleanup(rootFd); }
   return files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
 }
 
@@ -210,11 +211,12 @@ function once(target: CleanupObservationTarget, options: CleanupObservationOptio
   const ignoredFiles = new Set(ignored), ignoredDirectories = ignored.filter(path => path.endsWith('/'));
   const isIgnored = (path: string) => ignoredFiles.has(path) || ignoredDirectories.some(directory => `${path}/`.startsWith(directory));
   const changed = new Set<string>();
+  const compareExecutableBit = process.platform !== 'win32';
   for (const file of files) {
     if (file.path === '.git' || file.kind === 'directory' || isIgnored(file.path)) continue;
     const tracked = headFiles.get(file.path);
     const mode = file.kind === 'symlink' ? '120000' : (file.mode & 0o100) ? '100755' : '100644';
-    if (!tracked || tracked.oid !== file.git_oid || tracked.mode !== mode) changed.add(file.path);
+    if (!tracked || tracked.oid !== file.git_oid || (compareExecutableBit && tracked.mode !== mode)) changed.add(file.path);
   }
   for (const file of files) if (file.kind === 'directory' && !isIgnored(file.path) && !files.some(other => other.path.startsWith(file.path + '/'))) changed.add(file.path);
   const present = new Set(files.map(file => file.path));

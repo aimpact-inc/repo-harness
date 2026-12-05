@@ -5,6 +5,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSyn
 import { join, resolve } from 'node:path';
 import type { WorktreeLifecycle } from '../../core/public-projections/worktrees';
 import { resolveGitCommonDirectory } from './common-directory';
+import { readWindowsCleanupFile, replaceWindowsCleanupFile, windowsCleanupOwner } from '../windows-cleanup-path';
 
 export interface WorktreeRecord extends WorktreeLifecycle { version: 1; id: string; path: string }
 
@@ -33,7 +34,7 @@ export function readWorktreeRecordById(common: string, id: string): WorktreeReco
   if (!existsSync(file)) return null;
   const stat = lstatSync(file);
   if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('worktree record invalid');
-  const value = JSON.parse(readFileSync(file, 'utf8')) as WorktreeRecord;
+  const value = JSON.parse(process.platform === 'win32' ? readWindowsCleanupFile(file, false) : readFileSync(file, 'utf8')) as WorktreeRecord;
   if (value.version !== 1 || value.id !== id || typeof value.path !== 'string') throw new Error('worktree record identity invalid');
   return value;
 }
@@ -48,7 +49,14 @@ function save(common: string, record: WorktreeRecord): void {
     if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('worktree record store invalid');
   }
   const temporary = file + '.' + randomUUID();
-  writeFileSync(temporary, JSON.stringify(record) + '\n', { flag: 'wx', mode: 0o600 });
+  const content = JSON.stringify(record) + '\n';
+  if (process.platform === 'win32' && record.end_state === 'removed') {
+    const current = windowsCleanupOwner(file);
+    if (!current.stat.isFile()) throw new Error('worktree record invalid');
+    replaceWindowsCleanupFile(file, temporary, Buffer.from(content), false);
+    return;
+  }
+  writeFileSync(temporary, content, { flag: 'wx', mode: 0o600 });
   retryWindowsSharingRace(() => renameSync(temporary, file));
 }
 

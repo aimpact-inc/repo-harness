@@ -6,6 +6,8 @@ import { createFileExclusiveDurably, syncDirectoryDurably } from '../atomic-appe
 import type { ExactWorktreeCleanup } from './coordination-worktree-topology';
 import { worktreeTrashPrefix } from '../git/repository-identity';
 import { readWorktreeRecord } from '../git/worktree-record';
+import { assertWindowsCleanupTree, createWindowsCleanupDirectory, moveWindowsCleanupPath, readWindowsCleanupFile,
+  removeWindowsCleanupPath, windowsCleanupOwner, writeWindowsCleanupFile } from '../windows-cleanup-path';
 
 /** Windows has no POSIX uid proof, even if a runtime exposes a compatibility method. */
 export function worktreeUid(platform: NodeJS.Platform = process.platform, probe: () => number | undefined = () => process.getuid?.()): number | undefined {
@@ -17,13 +19,13 @@ export interface WorktreeRemovalOptions {
   readonly deadlineMs?: number;
   readonly afterRemovalStep?: (step: WorktreeRemovalStep, path: string) => void;
 }
-export interface WorktreeTrashReceipt {
+type TrashOwner = { readonly uid: number; readonly owner_sid?: never } | { readonly uid?: never; readonly owner_sid: string };
+export type WorktreeTrashReceipt = TrashOwner & {
   readonly protocol: 1;
   readonly kind: 'repo-harness-worktree-trash';
   readonly common: string;
   readonly directory: string;
   readonly expected: ExactWorktreeCleanup;
-  readonly uid: number;
   readonly container_dev: number;
   readonly container_ino: number;
   readonly worktree_dev: number;
@@ -32,7 +34,7 @@ export interface WorktreeTrashReceipt {
   readonly git_directory_dev: number;
   readonly git_directory_ino: number;
   readonly worktree_record_id?: string;
-}
+};
 const RECEIPT = 'receipt.json';
 const TEMP = 'receipt.tmp';
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
@@ -45,14 +47,54 @@ export function worktreeTrashNames(common: string, managedRoot: string): string[
   return readdirSync(managedRoot).filter(name => pattern.test(name)).sort().map(name => join(managedRoot, name));
 }
 
-/** No ownership guess is permitted when the host does not expose a uid. */
-export function assertOwnedTrashDirectory(path: string) {
+function ownedDirectory(path: string, privatePath = false): { stat: Stats; owner: TrashOwner } {
+  const windows = process.platform === 'win32' ? windowsCleanupOwner(path, privatePath) : null;
+  const stat = windows?.stat ?? lstatSync(path);
+  if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error('trash is not a real directory');
+  if (windows !== null) return { stat, owner: { owner_sid: windows.sid } };
   const uid = worktreeUid();
   if (uid === undefined) throw new Error('trash ownership is unavailable on this host');
-  const stat = lstatSync(path);
-  if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error('trash is not a real directory');
   if (stat.uid !== uid) throw new Error('trash is foreign-owned');
-  return stat;
+  return { stat, owner: { uid } };
+}
+export function assertOwnedTrashDirectory(path: string): Stats { return ownedDirectory(path).stat; }
+
+function sameOwner(receipt: TrashOwner, owner: TrashOwner): boolean {
+  return receipt.uid === owner.uid && receipt.owner_sid === owner.owner_sid;
+}
+
+export function readOwnedTrashFile(path: string, owner: TrashOwner, privatePath = false): string {
+  if (process.platform === 'win32') return readWindowsCleanupFile(path, privatePath);
+  const stat = lstatSync(path);
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.uid !== owner.uid || (privatePath && (stat.mode & 0o777) !== 0o600)) throw new Error('trash file is unsafe');
+  return readFileSync(path, 'utf8');
+}
+
+function createTrashDirectory(path: string): void {
+  if (process.platform === 'win32') createWindowsCleanupDirectory(path);
+  else mkdirSync(path, { mode: 0o700 });
+}
+function writeTrashFile(path: string, content: string): void {
+  const bytes = Buffer.from(content);
+  if (process.platform === 'win32') writeWindowsCleanupFile(path, bytes);
+  else createFileExclusiveDurably(path, bytes);
+}
+function publishTrashReceipt(directory: string, receipt: WorktreeTrashReceipt | AuthorizedWorktreeTrashReceipt): void {
+  const temporary = join(directory, TEMP), target = join(directory, RECEIPT);
+  const bytes = Buffer.from(JSON.stringify(receipt) + '\n');
+  if (process.platform === 'win32') {
+    const stat = writeWindowsCleanupFile(temporary, bytes);
+    moveWindowsCleanupPath(temporary, target, stat);
+  } else {
+    createFileExclusiveDurably(temporary, bytes);
+    renameSync(temporary, target);
+  }
+}
+function payloadDirectory(path: string, owner: TrashOwner): Stats | null {
+  if (!present(path)) return null;
+  const payload = ownedDirectory(path);
+  if (!sameOwner(owner, payload.owner)) throw new Error('trash payload owner changed');
+  return payload.stat;
 }
 function present(path: string): Stats | null {
   try { return lstatSync(path); }
@@ -65,23 +107,22 @@ export function trashPayload(receipt: { readonly directory: string }): string {
 /** Publish the immutable approval before the first visible mutation. */
 export function prepareWorktreeTrash(common: string, managedRoot: string, expected: ExactWorktreeCleanup, gitDirectory: string): WorktreeTrashReceipt {
   const lifecycle = readWorktreeRecord(common, expected.worktree);
-  const original = assertOwnedTrashDirectory(expected.worktree);
+  const { stat: original, owner } = ownedDirectory(expected.worktree);
   const registration = assertOwnedTrashDirectory(gitDirectory);
   if (dirname(gitDirectory) !== join(common, 'worktrees')) throw new Error('worktree registration is outside the documented Git layout');
   const directory = join(managedRoot, worktreeTrashPrefix(common) + randomUUID());
-  mkdirSync(directory, { mode: 0o700 });
-  const container = assertOwnedTrashDirectory(directory);
+  createTrashDirectory(directory);
+  const { stat: container } = ownedDirectory(directory, true);
   if (container.dev !== original.dev) throw new Error('trash is on another filesystem');
   if (![container.dev, container.ino, original.dev, original.ino, registration.dev, registration.ino].every(Number.isSafeInteger)) throw new Error('trash filesystem identity is unavailable');
   const receipt: WorktreeTrashReceipt = {
     protocol: 1, kind: 'repo-harness-worktree-trash', common, directory, expected,
-    uid: original.uid, container_dev: container.dev, container_ino: container.ino,
+    ...owner, container_dev: container.dev, container_ino: container.ino,
     worktree_dev: original.dev, worktree_ino: original.ino,
     git_directory: gitDirectory, git_directory_dev: registration.dev, git_directory_ino: registration.ino,
     ...(lifecycle ? { worktree_record_id: lifecycle.id } : {}),
   };
-  createFileExclusiveDurably(join(directory, TEMP), Buffer.from(JSON.stringify(receipt) + '\n'));
-  renameSync(join(directory, TEMP), join(directory, RECEIPT));
+  publishTrashReceipt(directory, receipt);
   syncDirectoryDurably(directory);
   syncDirectoryDurably(managedRoot);
   return receipt;
@@ -89,7 +130,7 @@ export function prepareWorktreeTrash(common: string, managedRoot: string, expect
 
 /** An interrupted publisher has not moved the checkout yet. Only empty metadata can be removed. */
 export function readWorktreeTrash(common: string, managedRoot: string, directory: string): WorktreeTrashReceipt | null {
-  const container = assertOwnedTrashDirectory(directory);
+  const { stat: container, owner } = ownedDirectory(directory, true);
   if (dirname(directory) !== managedRoot || !trashNamePattern(common).test(basename(directory))) throw new Error('trash name is not owned by this clone');
   const path = join(directory, RECEIPT);
   const stat = present(path);
@@ -97,13 +138,16 @@ export function readWorktreeTrash(common: string, managedRoot: string, directory
     const names = readdirSync(directory);
     if (names.length === 0) return null;
     const temp = present(join(directory, TEMP));
-    if (names.length === 1 && names[0] === TEMP && temp?.isFile() && !temp.isSymbolicLink() && temp.uid === container.uid) return null;
+    if (names.length === 1 && names[0] === TEMP && temp?.isFile() && !temp.isSymbolicLink()) {
+      if (process.platform === 'win32') windowsCleanupOwner(join(directory, TEMP), true);
+      else if (temp.uid !== container.uid) throw new Error('trash has no complete approval receipt');
+      return null;
+    }
     throw new Error('trash has no complete approval receipt');
   }
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.uid !== container.uid) throw new Error('trash receipt is unsafe');
-  const record = JSON.parse(readFileSync(path, 'utf8')) as WorktreeTrashReceipt;
+  const record = JSON.parse(readOwnedTrashFile(path, owner, process.platform === 'win32')) as WorktreeTrashReceipt;
   if (record.protocol !== 1 || record.kind !== 'repo-harness-worktree-trash' || record.common !== common || record.directory !== directory
-    || record.uid !== container.uid || record.container_dev !== container.dev || record.container_ino !== container.ino
+    || !sameOwner(record, owner) || record.container_dev !== container.dev || record.container_ino !== container.ino
     || !Number.isSafeInteger(record.worktree_dev) || !Number.isSafeInteger(record.worktree_ino)
     || typeof record.git_directory !== 'string' || dirname(record.git_directory) !== join(common, 'worktrees')
     || !Number.isSafeInteger(record.git_directory_dev) || !Number.isSafeInteger(record.git_directory_ino)) throw new Error('trash receipt identity changed');
@@ -112,18 +156,20 @@ export function readWorktreeTrash(common: string, managedRoot: string, directory
   if (!expected || typeof expected.worktree !== 'string' || dirname(expected.worktree) !== managedRoot
     || typeof expected.branch !== 'string' || !expected.branch || typeof expected.target_ref !== 'string'
     || ![expected.head_sha, expected.target_oid, expected.merge_commit_sha].every(value => typeof value === 'string' && /^[a-f0-9]{40,64}$/.test(value))) throw new Error('trash receipt has an invalid cleanup identity');
-  const payload = present(trashPayload(record));
-  if (payload && (!payload.isDirectory() || payload.isSymbolicLink() || payload.uid !== record.uid
-    || payload.dev !== record.worktree_dev || payload.ino !== record.worktree_ino)) throw new Error('trash worktree identity changed');
+  const payload = payloadDirectory(trashPayload(record), record);
+  if (payload && (payload.dev !== record.worktree_dev || payload.ino !== record.worktree_ino)) throw new Error('trash worktree identity changed');
   return record;
 }
 
-export function renameWorktreeToTrash(receipt: Pick<WorktreeTrashReceipt, 'directory' | 'worktree_dev' | 'worktree_ino'> & { readonly expected: { readonly worktree: string } }): void {
+export function renameWorktreeToTrash(receipt: Pick<WorktreeTrashReceipt, 'directory' | 'container_dev' | 'container_ino' | 'worktree_dev' | 'worktree_ino'>
+  & { readonly expected: { readonly worktree: string } }, deadline = Infinity): void {
   const stat = assertOwnedTrashDirectory(receipt.expected.worktree);
   if (stat.dev !== receipt.worktree_dev || stat.ino !== receipt.worktree_ino) throw new Error('worktree identity changed before rename');
   if (present(trashPayload(receipt))) throw new Error('trash payload already exists');
   // The destination is inside an exclusively claimed 0700 container.
-  renameSync(receipt.expected.worktree, trashPayload(receipt));
+  if (process.platform === 'win32') moveWindowsCleanupPath(receipt.expected.worktree, trashPayload(receipt), stat,
+    { treeDeadline: deadline, parentIdentity: { dev: receipt.container_dev, ino: receipt.container_ino } });
+  else renameSync(receipt.expected.worktree, trashPayload(receipt));
   syncDirectoryDurably(dirname(receipt.expected.worktree));
   syncDirectoryDurably(receipt.directory);
 }
@@ -139,6 +185,15 @@ export class WorktreeTrashBudgetReached extends Error {
 function checkDeletionDeadline(deadline: number): void {
   if (Date.now() >= deadline) throw new WorktreeTrashBudgetReached();
 }
+
+function removeTrashEntry(path: string, directory = false): void {
+  if (process.platform === 'win32') {
+    const { stat } = windowsCleanupOwner(path);
+    if (directory ? !stat.isDirectory() : !stat.isFile()) throw new Error('trash deletion type changed');
+    removeWindowsCleanupPath(path, stat);
+  } else if (directory) rmdirSync(path);
+  else unlinkSync(path);
+}
 function deletePayload(path: string, deadline: number, options: WorktreeRemovalOptions): void {
   const pending = [path];
   while (pending.length > 0) {
@@ -147,20 +202,21 @@ function deletePayload(path: string, deadline: number, options: WorktreeRemovalO
     const stat = present(current);
     if (!stat) { pending.pop(); continue; }
     if (!stat.isDirectory() || stat.isSymbolicLink()) {
-      unlinkSync(current);
+      removeTrashEntry(current);
       pending.pop();
       options.afterRemovalStep?.('trash-entry-deleted', current);
       continue;
     }
     // Read one child and close before descending. Memory and open descriptors
     // do not grow with directory width, and a deep tree cannot exhaust fds.
+    if (process.platform === 'win32') windowsCleanupOwner(current);
     const directory = opendirSync(current);
     let entry;
     try { entry = directory.readSync(); } finally { directory.closeSync(); }
     checkDeletionDeadline(deadline);
     if (entry) pending.push(join(current, entry.name));
     else {
-      rmdirSync(current);
+      removeTrashEntry(current, true);
       pending.pop();
       options.afterRemovalStep?.('trash-entry-deleted', current);
     }
@@ -171,16 +227,16 @@ function deletePayload(path: string, deadline: number, options: WorktreeRemovalO
 export function deleteWorktreeTrash(receipt: WorktreeTrashReceipt, deadline: number, options: WorktreeRemovalOptions): void {
   deletePayload(trashPayload(receipt), deadline, options);
   checkDeletionDeadline(deadline);
-  unlinkSync(join(receipt.directory, RECEIPT));
+  removeTrashEntry(join(receipt.directory, RECEIPT));
   checkDeletionDeadline(deadline);
-  rmdirSync(receipt.directory);
+  removeTrashEntry(receipt.directory, true);
 }
 export function deleteUnpublishedTrash(directory: string, deadline: number): void {
   checkDeadline(deadline);
   const temp = present(join(directory, TEMP));
-  if (temp) unlinkSync(join(directory, TEMP));
+  if (temp) removeTrashEntry(join(directory, TEMP));
   checkDeadline(deadline);
-  rmdirSync(directory);
+  removeTrashEntry(directory, true);
 }
 
 /**
@@ -192,10 +248,10 @@ export function discardWorktreeTrashApproval(receipt: WorktreeTrashReceipt, dead
   if (present(trashPayload(receipt))) throw new Error('renamed approval cannot be discarded');
   if (readdirSync(receipt.directory).some(name => name !== RECEIPT)) throw new Error('approval container has unknown contents');
   checkDeadline(deadline);
-  unlinkSync(join(receipt.directory, RECEIPT));
+  removeTrashEntry(join(receipt.directory, RECEIPT));
   syncDirectoryDurably(receipt.directory);
   checkDeadline(deadline);
-  rmdirSync(receipt.directory);
+  removeTrashEntry(receipt.directory, true);
   syncDirectoryDurably(dirname(receipt.directory));
 }
 
@@ -214,13 +270,12 @@ export interface AuthorizedWorktreeCleanup {
   readonly archive_pr: string | null;
   readonly archive_manifest_sha256: string | null;
 }
-export interface AuthorizedWorktreeTrashReceipt {
+export type AuthorizedWorktreeTrashReceipt = TrashOwner & {
   readonly protocol: 1;
   readonly kind: 'repo-harness-authorized-worktree-trash';
   readonly common: string;
   readonly directory: string;
   readonly expected: AuthorizedWorktreeCleanup;
-  readonly uid: number;
   readonly container_dev: number;
   readonly container_ino: number;
   readonly worktree_dev: number;
@@ -230,11 +285,12 @@ export interface AuthorizedWorktreeTrashReceipt {
   readonly git_directory_ino: number | null;
   readonly registration_locked: boolean;
   readonly worktree_record_id: string | null;
-}
+};
 function authorizedTrashDirectory(common: string, parent: string, key: string): string {
   return join(parent, worktreeTrashPrefix(common) + 'authorized-' + sha256Hex(key));
 }
 function assertAuthorizedTrashParent(parent: string): void {
+  if (process.platform === 'win32') { ownedDirectory(parent); return; }
   const stat = lstatSync(parent), uid = worktreeUid();
   // A shared sticky temp root is valid; the operation container itself must be owned and 0700.
   if (uid === undefined || !stat.isDirectory() || stat.isSymbolicLink()
@@ -255,25 +311,25 @@ function validAuthorization(expected: AuthorizedWorktreeCleanup, parent: string)
     && (expected.archive_pr === null || /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/[1-9][0-9]*$/u.test(expected.archive_pr));
 }
 /** The caller holds the topology lock and has verified authorization, fresh content and archive readback. */
-export function prepareAuthorizedWorktreeTrash(common: string, expected: AuthorizedWorktreeCleanup, gitDirectory: string | null, locked = false): AuthorizedWorktreeTrashReceipt {
+export function prepareAuthorizedWorktreeTrash(common: string, expected: AuthorizedWorktreeCleanup, gitDirectory: string | null, locked = false, deadline = Infinity): AuthorizedWorktreeTrashReceipt {
   const parent = dirname(expected.worktree);
   if (!validAuthorization(expected, parent)) throw new Error('invalid authorized cleanup identity');
   assertAuthorizedTrashParent(parent);
-  const source = assertOwnedTrashDirectory(expected.worktree);
+  const { stat: source, owner } = ownedDirectory(expected.worktree);
   if (source.dev !== expected.source_dev || source.ino !== expected.source_ino || source.birthtimeMs !== expected.source_birthtime_ms) throw new Error('authorized source incarnation changed');
   const registration = gitDirectory === null ? null : assertOwnedTrashDirectory(gitDirectory);
   if (gitDirectory !== null && dirname(gitDirectory) !== join(common, 'worktrees')) throw new Error('invalid authorized registration');
   const directory = authorizedTrashDirectory(common, parent, expected.key);
-  mkdirSync(directory, { mode: 0o700 }); // Exclusive operation key; an existing intent must reconcile.
-  const container = assertOwnedTrashDirectory(directory);
-  if (container.dev !== source.dev || (container.mode & 0o777) !== 0o700) throw new Error('unsafe authorized trash');
+  if (process.platform === 'win32' && gitDirectory !== null) assertWindowsCleanupTree(gitDirectory, deadline);
+  createTrashDirectory(directory); // Exclusive operation key; an existing intent must reconcile.
+  const { stat: container } = ownedDirectory(directory, true);
+  if (container.dev !== source.dev || (process.platform !== 'win32' && (container.mode & 0o777) !== 0o700)) throw new Error('unsafe authorized trash');
   const receipt: AuthorizedWorktreeTrashReceipt = { protocol: 1, kind: 'repo-harness-authorized-worktree-trash', common, directory, expected,
-    uid: source.uid, container_dev: container.dev, container_ino: container.ino, worktree_dev: source.dev, worktree_ino: source.ino,
+    ...owner, container_dev: container.dev, container_ino: container.ino, worktree_dev: source.dev, worktree_ino: source.ino,
     git_directory: gitDirectory, git_directory_dev: registration?.dev ?? null, git_directory_ino: registration?.ino ?? null,
     registration_locked: locked,
     worktree_record_id: readWorktreeRecord(common, expected.worktree)?.id ?? null };
-  createFileExclusiveDurably(join(directory, TEMP), Buffer.from(JSON.stringify(receipt) + '\n'));
-  renameSync(join(directory, TEMP), join(directory, RECEIPT));
+  publishTrashReceipt(directory, receipt);
   syncDirectoryDurably(directory); syncDirectoryDurably(parent);
   return receipt;
 }
@@ -284,13 +340,11 @@ export function readAuthorizedWorktreeTrash(common: string, expected: Authorized
   assertAuthorizedTrashParent(parent);
   const directory = authorizedTrashDirectory(common, parent, expected.key);
   if (!present(directory)) return null;
-  const container = assertOwnedTrashDirectory(directory);
-  if ((container.mode & 0o777) !== 0o700) throw new Error('unsafe authorized trash permissions');
-  const file = present(join(directory, RECEIPT));
-  if (!file?.isFile() || file.isSymbolicLink() || file.uid !== container.uid || (file.mode & 0o777) !== 0o600) throw new Error('authorized receipt is incomplete or unsafe');
-  const receipt = JSON.parse(readFileSync(join(directory, RECEIPT), 'utf8')) as AuthorizedWorktreeTrashReceipt;
+  const { stat: container, owner } = ownedDirectory(directory, true);
+  if (process.platform !== 'win32' && (container.mode & 0o777) !== 0o700) throw new Error('unsafe authorized trash permissions');
+  const receipt = JSON.parse(readOwnedTrashFile(join(directory, RECEIPT), owner, true)) as AuthorizedWorktreeTrashReceipt;
   if (receipt.protocol !== 1 || receipt.kind !== 'repo-harness-authorized-worktree-trash' || receipt.common !== common || receipt.directory !== directory
-    || receipt.uid !== container.uid || receipt.container_dev !== container.dev || receipt.container_ino !== container.ino
+    || !sameOwner(receipt, owner) || receipt.container_dev !== container.dev || receipt.container_ino !== container.ino
     || !Number.isSafeInteger(receipt.worktree_dev) || !Number.isSafeInteger(receipt.worktree_ino)
     || receipt.worktree_dev !== expected.source_dev || receipt.worktree_ino !== expected.source_ino || typeof receipt.registration_locked !== 'boolean'
     || !validAuthorization(receipt.expected, parent) || JSON.stringify(receipt.expected) !== JSON.stringify(expected)
@@ -298,9 +352,8 @@ export function readAuthorizedWorktreeTrash(common: string, expected: Authorized
       : typeof receipt.git_directory !== 'string' || dirname(receipt.git_directory) !== join(common, 'worktrees')
         || !Number.isSafeInteger(receipt.git_directory_dev) || !Number.isSafeInteger(receipt.git_directory_ino))
     || (receipt.worktree_record_id !== null && !/^wt_[a-f0-9]{64}$/u.test(receipt.worktree_record_id))) throw new Error('authorized receipt identity changed');
-  const payload = present(trashPayload(receipt));
-  if (payload && (!payload.isDirectory() || payload.isSymbolicLink() || payload.uid !== receipt.uid
-    || payload.dev !== receipt.worktree_dev || payload.ino !== receipt.worktree_ino)) throw new Error('authorized payload identity changed');
+  const payload = payloadDirectory(trashPayload(receipt), receipt);
+  if (payload && (payload.dev !== receipt.worktree_dev || payload.ino !== receipt.worktree_ino)) throw new Error('authorized payload identity changed');
   if (readdirSync(directory).some(name => ![RECEIPT, 'worktree', 'renamed.json', 'completed.json'].includes(name))) throw new Error('unknown authorized trash content');
   return receipt;
 }
@@ -311,22 +364,20 @@ function completion(receipt: AuthorizedWorktreeTrashReceipt): string {
 export function authorizedWorktreeTrashWasRenamed(receipt: AuthorizedWorktreeTrashReceipt): boolean {
   const path = join(receipt.directory, 'renamed.json'), file = present(path);
   if (!file) return false;
-  if (!file.isFile() || file.isSymbolicLink() || file.uid !== receipt.uid || (file.mode & 0o777) !== 0o600
-    || readFileSync(path, 'utf8') !== completion(receipt)) throw new Error('authorized rename evidence invalid');
+  if (readOwnedTrashFile(path, receipt, true) !== completion(receipt)) throw new Error('authorized rename evidence invalid');
   return true;
 }
 export function recordAuthorizedWorktreeTrashRename(receipt: AuthorizedWorktreeTrashReceipt): void {
   if (authorizedWorktreeTrashWasRenamed(receipt)) return;
   const payload = assertOwnedTrashDirectory(trashPayload(receipt));
   if (payload.dev !== receipt.worktree_dev || payload.ino !== receipt.worktree_ino) throw new Error('authorized payload changed before rename record');
-  createFileExclusiveDurably(join(receipt.directory, 'renamed.json'), Buffer.from(completion(receipt)));
+  writeTrashFile(join(receipt.directory, 'renamed.json'), completion(receipt));
   syncDirectoryDurably(receipt.directory);
 }
 export function authorizedWorktreeTrashCompleted(receipt: AuthorizedWorktreeTrashReceipt): boolean {
   const path = join(receipt.directory, 'completed.json'), file = present(path);
   if (!file) return false;
-  if (!file.isFile() || file.isSymbolicLink() || file.uid !== receipt.uid || (file.mode & 0o777) !== 0o600
-    || readFileSync(path, 'utf8') !== completion(receipt) || present(trashPayload(receipt)) || !authorizedWorktreeTrashWasRenamed(receipt)) throw new Error('authorized completion invalid');
+  if (readOwnedTrashFile(path, receipt, true) !== completion(receipt) || present(trashPayload(receipt)) || !authorizedWorktreeTrashWasRenamed(receipt)) throw new Error('authorized completion invalid');
   return true;
 }
 /** Keep the immutable receipt and completion tombstone for stable-key result recovery. */
@@ -335,6 +386,6 @@ export function completeAuthorizedWorktreeTrash(receipt: AuthorizedWorktreeTrash
   if (!authorizedWorktreeTrashWasRenamed(receipt)) throw new Error('authorized source rename is unproven');
   deletePayload(trashPayload(receipt), deadline, options);
   syncDirectoryDurably(receipt.directory);
-  createFileExclusiveDurably(join(receipt.directory, 'completed.json'), Buffer.from(completion(receipt)));
+  writeTrashFile(join(receipt.directory, 'completed.json'), completion(receipt));
   syncDirectoryDurably(receipt.directory);
 }

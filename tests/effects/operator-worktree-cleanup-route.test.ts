@@ -15,6 +15,7 @@ import type { GithubCommandRunner } from '../../src/effects/github/command';
 import { repoHarnessRepoIdFor } from '../../src/effects/repo-registry';
 import { runSetupProcess } from '../../src/effects/setup/collector';
 import { startOperatorServer } from '../../src/effects/operator/server';
+import { windowsPowershellPath } from '../../src/effects/host-config/tools';
 import { cleanupPlanSelectionDigest, createCleanupPlan } from '../../src/effects/operator/worktree-cleanup-plan';
 import {
   CleanupInvestigationError, prepareCleanupInvestigation, readCleanupInvestigationStatus, runCleanupInvestigation, startCleanupInvestigation,
@@ -54,8 +55,20 @@ fs.writeFileSync(file, JSON.stringify(state)); process.stdout.write(JSON.stringi
 `;
 const none: CleanupArchivePlan = { git: null, private: null };
 
+function fixtureAcl(path: string, script: string, sddl?: string): string {
+  return execFileSync(windowsPowershellPath(process.env)!, ['-NoProfile', '-NonInteractive', '-Command', `$ErrorActionPreference = 'Stop'; ${script}`], {
+    env: { ...process.env, RH_CLEANUP_FIXTURE_PATH: path, RH_CLEANUP_FIXTURE_SDDL: sddl }, timeout: 10_000, encoding: 'utf8',
+  }).trim();
+}
+
 function fixture() {
   const parent = tmpWorkspace('cleanup-route'), repo = join(parent, 'repo'), tree = join(parent, 'repo-wt-feature');
+  if (process.platform === 'win32') fixtureAcl(parent, `
+    $user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $acl = [Security.AccessControl.DirectorySecurity]::new()
+    $acl.SetSecurityDescriptorSddlForm('O:' + $user + 'D:P(A;OICI;FA;;;' + $user + ')(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)')
+    [IO.Directory]::SetAccessControl($env:RH_CLEANUP_FIXTURE_PATH, $acl)
+  `);
   const home = join(parent, 'home'), remote = join(parent, 'remote.git'), bin = join(parent, 'bin');
   for (const path of [repo, home, bin]) mkdirSync(path, { mode: 0o700 });
   const git = (cwd: string, ...args: string[]) => { const r = run('git', args, cwd); expect(r.status).toBe(0); return r.stdout.trim(); };
@@ -102,6 +115,67 @@ function routeTest(name: string, body: (f: Fixture) => Promise<void>) {
     try { await body(f); } finally { f.cleanup(); }
   }, 90_000);
 }
+
+test.skipIf(process.platform !== 'win32')('Windows persists a plan, archives approved private data and removes its worktree', async () => {
+  const f = fixture();
+  try {
+    const plan = f.plan({ recommendation: 'archive_then_delete', archive: { git: null, private: { directory: f.repoId, paths: ['.env'] } } });
+    expect(loadCleanupSession(f.env, plan.session_id).plan).toEqual(plan);
+    expect(await f.execute(plan)).toMatchObject({ outcome: 'removed', stage: 'remove' });
+    expect(existsSync(f.tree)).toBe(false);
+    expect(f.git(f.repo, 'branch', '--list', 'feature')).toBe('');
+    const archive = join(f.home, 'archive', f.repoId);
+    expect(readFileSync(join(archive, readdirSync(archive)[0]!, '.env'), 'utf8')).toBe('SYNTHETIC=fixture\n');
+  } finally { f.cleanup(); }
+}, 60_000);
+
+// Assigning the Administrators SID as owner requires an elevated Windows token.
+const canSetForeignOwner = process.platform === 'win32' && fixtureAcl('', `
+  $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+  [Console]::Write($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))
+`) === 'True';
+
+test.skipIf(!canSetForeignOwner)('Windows refuses a foreign-owned file after the cleanup plan was approved', async () => {
+  const f = fixture();
+  try {
+    const plan = f.plan(), path = join(f.tree, '.env');
+    fixtureAcl(path, `
+      $acl = [IO.File]::GetAccessControl($env:RH_CLEANUP_FIXTURE_PATH)
+      $acl.SetOwner([Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))
+      [IO.File]::SetAccessControl($env:RH_CLEANUP_FIXTURE_PATH, $acl)
+    `);
+    expect(await f.execute(plan)).toMatchObject({ outcome: 'skipped', reason: 'unavailable', stage: 'observe' });
+    expect(readFileSync(path, 'utf8')).toBe('SYNTHETIC=fixture\n');
+    expect(f.git(f.repo, 'branch', '--list', 'feature')).toContain('feature');
+  } finally { f.cleanup(); }
+}, 60_000);
+
+test.skipIf(process.platform !== 'win32')('Windows preserves a cleanup plan whose ACL cannot be read', () => {
+  const f = fixture();
+  try {
+    const plan = f.plan(), path = join(f.home, 'operator', 'worktree-cleanup', plan.session_id, 'plan.json');
+    const session = loadCleanupSession(f.env, plan.session_id), before = readFileSync(path);
+    const original = fixtureAcl(path, `
+      $acl = [IO.File]::GetAccessControl($env:RH_CLEANUP_FIXTURE_PATH)
+      [Console]::Write($acl.Sddl)
+      $rights = [Security.Principal.SecurityIdentifier]::new('S-1-3-4')
+      $deny = [Security.AccessControl.FileSystemAccessRule]::new($rights, 'ReadPermissions', 'Deny')
+      $acl.AddAccessRule($deny)
+      [IO.File]::SetAccessControl($env:RH_CLEANUP_FIXTURE_PATH, $acl)
+    `);
+    try {
+      expect(() => fixtureAcl(path, '[IO.File]::GetAccessControl($env:RH_CLEANUP_FIXTURE_PATH)')).toThrow();
+      expect(() => saveCleanupSession(f.env, session)).toThrow();
+    } finally {
+      fixtureAcl(path, `
+        $acl = [Security.AccessControl.FileSecurity]::new()
+        $acl.SetSecurityDescriptorSddlForm($env:RH_CLEANUP_FIXTURE_SDDL, 'Access')
+        [IO.File]::SetAccessControl($env:RH_CLEANUP_FIXTURE_PATH, $acl)
+      `, original);
+    }
+    expect(readFileSync(path)).toEqual(before);
+  } finally { f.cleanup(); }
+}, 60_000);
 
 routeTest('pass 1 keeps each non-green worktree with server text in a private plan, and pass 2 binds the user choice', async f => {
   const first = createCleanupSessionPlan([f.id], f.options());
