@@ -892,9 +892,13 @@ function applyChanges(paths: HostConfigPaths, changes: readonly HostConfigFileCh
       continue;
     }
     const previous = files[path];
+    const format = fileFormatOf(change.path);
     // Once every recorded fragment is gone, a file that exists has no remaining creation proof.
     const resetBaseline = previous?.kind === 'created' && preimage.existed && recorded.length > 0
-      && plan.fragments.filter((fragment) => fragment.readded).length === recorded.length;
+      && recorded.every(({ selector }) => {
+        const registered = fragmentFormat(previous.format ?? format, selector);
+        return registered !== null && locatedText(registered, content, selector) === null;
+      });
     const before = { fragments, directories, retired };
     const baseline = resetBaseline ? undefined : previous;
     const result = Buffer.from(plan.result, 'utf8');
@@ -906,7 +910,7 @@ function applyChanges(paths: HostConfigPaths, changes: readonly HostConfigFileCh
     fragments = [...fragments.filter((entry) => entry.file !== path), ...fileFragments(plan, recorded)];
     if (!guarded) directories = [...directories, ...createdDirs];
     if (resetBaseline) retired = retire(retired, materialOf(previous));
-    files[path] = nextFileRecord(baseline, { kind: preimage.existed ? 'text_block' : 'created', backup, baselineUnknown: !resetBaseline && change.baselineUnknown === true, format: fileFormatOf(change.path) },
+    files[path] = nextFileRecord(baseline, { kind: preimage.existed ? 'text_block' : 'created', backup, baselineUnknown: !resetBaseline && change.baselineUnknown === true, format },
       preimage, unchanged ? preimage : { existed: true, sha256: sha256Prefixed(result) });
     persist();
     if (unchanged) continue;

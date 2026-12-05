@@ -28,6 +28,7 @@ import {
   type WholePathLinkOps,
 } from '../../src/effects/host-config/whole-path';
 import { hostConfigPaths, hostConfigPathsAt, migrateLedgerSchema, parseLedger, putVault, readProjectedLedger, replaceTarget } from '../../src/effects/host-config/store';
+import { CODEGRAPH_PERMISSION_RULE, CODEGRAPH_PERMISSION_SELECTOR } from '../../src/core/host-config/claude-config';
 import { hookRenderingKey, jsonFragment, removeJsonHookCommand } from '../../src/core/host-config/json-fragment';
 import { sha256Prefixed } from '../../src/core/evidence/sha256';
 import { tomlFragment } from '../../src/core/host-config/toml-fragment';
@@ -350,6 +351,25 @@ test.each([
   expect(f.gate().revert([path], { dryRun: true })).toEqual([{ path, action: 'released' }]);
   expect(f.gate().revert([path])).toEqual([{ path, action: 'released' }]);
   expect({ bytes: readFileSync(path, 'utf8'), recorded: Object.keys(f.ledger().files) }).toEqual({ bytes: reset, recorded: [] });
+});
+
+test('reinstall across separate apply calls keeps a user-reset Claude settings file on revert', () => {
+  const f = fixture();
+  const path = join(f.home, '.claude', 'settings.json');
+  const reset = '{}\n';
+  const install = () => {
+    expect(f.gate().apply([{ path, fragments: [
+      { owner: 'core', selector: 'statusLine', kind: 'add', strategy: jsonFragment, value: { type: 'command', command: 'rh statusline' } },
+    ] }]).written).toEqual([path]);
+    expect(f.gate().apply([{ path, fragments: [
+      { owner: 'architecture', selector: CODEGRAPH_PERMISSION_SELECTOR, kind: 'add', strategy: jsonFragment, value: CODEGRAPH_PERMISSION_RULE },
+    ] }]).written).toEqual([path]);
+  };
+  install();
+  writeFileSync(path, reset);
+  install();
+  expect(f.gate().revert([path])).toMatchObject([{ path, action: 'text_removed' }]);
+  expect(readFileSync(path, 'utf8')).toBe(reset);
 });
 
 test('a created file with one fragment the user took out and one intact: the revert takes out the intact text and keeps the file', () => {
