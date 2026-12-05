@@ -3,7 +3,7 @@ import { modelFamily } from '../review/model-family';
 import { SEAT_RECOMMENDED_MODELS, recommendedModelsForSeat } from './recommended-models';
 import { applySeatOverrideToConfig, SeatOverrideValidationError, type SeatOverridesV1 } from './seat-overrides';
 import { disabledAgySeat, seatAccount, seatRoutingBlocked, type SeatAccountQuotas } from './seat-routing';
-import { SEAT_IDS, SEAT_RUNTIMES, allSeatIds, getSeatConfig, isCustomWorkerSeatId, seatConfigField, unavailablePiSeat, type SeatId, type SeatConfigV1, type SeatModelEntryV1, type SeatRuntime, type SeatsConfigV1 } from './seats-settings';
+import { RETIRED_SEAT_MODELS, SEAT_IDS, SEAT_RUNTIMES, allSeatIds, getSeatConfig, isCustomWorkerSeatId, seatConfigField, unavailablePiSeat, type SeatId, type SeatConfigV1, type SeatModelEntryV1, type SeatRuntime, type SeatsConfigV1 } from './seats-settings';
 
 export const AGY_MINIMUM_VERSION = '1.5.8';
 export const SEAT_POOL_STALE_MS = 15 * 60_000;
@@ -104,7 +104,7 @@ export function emptySeatPoolProbe(id: SeatRuntime, installation: SeatPoolRuntim
 }
 
 export function catalogProbeModelIds(runtime: SeatRuntime): ReadonlySet<string> {
-  return new Set(Object.values(SEAT_RECOMMENDED_MODELS).flat()
+  return new Set([...Object.values(SEAT_RECOMMENDED_MODELS).flat(), ...RETIRED_SEAT_MODELS]
     .filter(entry => entry.runtime === runtime).map(entry => entry.model));
 }
 
@@ -153,7 +153,8 @@ export function seatRuntimeBlock(id: SeatId, runtime: SeatRuntime, probes: reado
 export function seatModelBlock(id: SeatId, seat: SeatConfigV1, seats: SeatsConfigV1, probes: readonly SeatPoolProbe[]): string | null {
   const probe = runtimeProbe(probes, seat.runtime);
   const recommended = recommendedModelsForSeat(id).some(entry => entry.model === seat.model && entry.runtime === seat.runtime);
-  const status = modelStatus(seat, probe, seats.routing, recommended);
+  const retired = RETIRED_SEAT_MODELS.some(entry => entry.runtime === seat.runtime && entry.model === seat.model);
+  const status = modelStatus(seat, probe, seats.routing, recommended || retired);
   if (seat.runtime === 'pi') {
     if (status === 'provider_missing' && seat.model?.startsWith('magpie/')) return `${MAGPIE_MISSING} See ${seatConfigField(id, 'model')}.`;
     // An unverified configured Pi route can still start. It is never a pool candidate.

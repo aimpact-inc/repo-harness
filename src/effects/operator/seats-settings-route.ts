@@ -23,7 +23,7 @@ import {
   applySeatOverride,
   applySeatsSettings,
   readSeatPoolCache,
-  readSeatsConfiguration,
+  readSeatsConfigurationForEditing,
   revokeSeatOverride,
   seatsRanges,
   type SeatsConfigurationErrorCode,
@@ -60,6 +60,7 @@ export const SEATS_CONFIGURATION_FAILURES: Readonly<Record<SeatsConfigurationErr
   seat_runtime_not_enabled: { status: 422, next_action: 'Change the named seat to an enabled runtime, or enable its runtime under Hosts and save.' },
   seat_runtime_not_allowed: { status: 422, next_action: 'Choose a supported runtime listed under Hosts.' },
   seat_model_invalid: { status: 422, next_action: 'Choose or type a model for the named field, then save again.' },
+  seat_model_retired: { status: 422, next_action: 'Replace the retired model in the named field, then save again.' },
   seat_effort_invalid: { status: 422, next_action: CHOOSE_FROM_RANGES },
   seat_effort_unverified: { status: 503, next_action: 'Sign in to agy so that it lists its models, or set the agy seat effort to Default, then save again.' },
   seat_tool_not_allowed: { status: 422, next_action: CHOOSE_FROM_RANGES },
@@ -68,7 +69,7 @@ export const SEATS_CONFIGURATION_FAILURES: Readonly<Record<SeatsConfigurationErr
 
 /** GET: the stored base catalog section, or the defaults, with its revision, the defaults and the ranges the form may offer. */
 export async function readSeatsSettings(env?: NodeJS.ProcessEnv): Promise<SeatsSettingsV1> {
-  const { revision, base_seats, enabled_runtimes } = readSeatsConfiguration(env);
+  const { revision, base_seats, enabled_runtimes } = readSeatsConfigurationForEditing(env);
   const agyModels = await agyCatalogModels(enabled_runtimes, env);
   const settings = decodeSeatsSettings({ protocol: 1, kind: 'operator_seats_settings', config: { revision, ...base_seats },
     defaults: DEFAULT_SEATS_CONFIG, ranges: seatsRanges(enabled_runtimes, agyModels, base_seats) });
@@ -78,7 +79,7 @@ export async function readSeatsSettings(env?: NodeJS.ProcessEnv): Promise<SeatsS
 
 /** GET: owner-authorized routes and active state at the current configuration revision. */
 export function readSeatOverridesSettings(env?: NodeJS.ProcessEnv): SeatOverridesResponseV1 {
-  const { revision, pool_overrides } = readSeatsConfiguration(env);
+  const { revision, pool_overrides } = readSeatsConfigurationForEditing(env);
   return decodeSeatOverridesResponse({
     protocol: SEAT_OVERRIDES_PROTOCOL,
     kind: SEAT_OVERRIDES_KIND,

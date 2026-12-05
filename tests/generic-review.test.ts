@@ -332,7 +332,7 @@ test('three-round accounting survives reopen; pending and duplicate subjects can
   }
   expect(() => nextSessionRound(dir, REVIEW_MAX_ROUNDS, 'fourth', subject)).toThrow('task_agent_round_budget_exhausted');
 });
-test('OAR SessionOptions reuse fleet and authorize only file communication, without vendor argv', () => {
+test('OAR SessionOptions reuse fleet and disable shell snapshots for native Codex', () => {
   const root = tmpWorkspace('generic-review-options'); roots.push(root);
   const home = join(root, '.codex-home');
   const claude = reviewSessionOptions('claude', root);
@@ -342,6 +342,7 @@ test('OAR SessionOptions reuse fleet and authorize only file communication, with
   expect(claude.model).toBe('opus');
   // Native codex uses the native review target model without CODEX_HOME; isolated magpie codex keeps CODEX_HOME.
   expect(nativeCodex.model).toBe('gpt-6.2-sol'); expect(nativeCodex.effort).toBe('high'); expect(nativeCodex.env).toBeUndefined();
+  expect(nativeCodex.launchArgs).toEqual(['-c', 'features.shell_snapshot=false']);
   expect(magpieCodex.model).toBe('codex/gpt-6.2-sol'); expect(magpieCodex.effort).toBe('high'); expect(magpieCodex.env).toEqual({ CODEX_HOME: home });
   expect(usesMagpie('codex', { nativeCodexAvailable: true })).toBe(false);
   expect(usesMagpie('codex', { nativeCodexAvailable: false })).toBe(true);
@@ -350,7 +351,7 @@ test('OAR SessionOptions reuse fleet and authorize only file communication, with
   expect(usesMagpie('claude')).toBe(false);
   for (const [options, keys] of [
     [claude, ['appendSystemPrompt','cwd','effort','model']],
-    [nativeCodex, ['appendSystemPrompt','cwd','effort','model']],
+    [nativeCodex, ['appendSystemPrompt','cwd','effort','launchArgs','model']],
     [magpieCodex, ['appendSystemPrompt','cwd','effort','env','model']],
   ] as const) {
     expect(options.appendSystemPrompt).toContain('RECOMMENDATION:');

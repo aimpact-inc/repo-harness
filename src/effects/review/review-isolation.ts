@@ -4,11 +4,21 @@ import { isAbsolute, relative, sep, join } from 'node:path';
 import type { PiModelIdentity } from '../pi-host-probe';
 import { shellQuote } from '../../core/shell-quote';
 import type { ReviewIsolationAdmission, ReviewIsolationPaths } from '../../core/review/runner-port';
+import { NATIVE_CODEX_REFRESH_REQUIRED } from '../../core/review/runner-port';
+import { readSessionArtifact } from '../terminal/task-session-io';
 import { MAGPIE_ACTOR_HEADER, MAGPIE_BASE_URL, MAGPIE_CODEX_WIRE_API, MAGPIE_PI_API, MAGPIE_PLACEHOLDER_KEY, MAGPIE_PORT,
   MAGPIE_PROVIDER, MAGPIE_REVIEW_EFFORT, MAGPIE_REVIEW_MODEL } from './magpie-endpoint';
 
 /** `model` is the `provider/model` reference that the review passes to pi as `--model`. */
 export interface PiAgentDirectory { readonly directory: string; readonly model: string }
+
+/** Surface only the fixed refusal from the trusted host's control directory. */
+export function assertNoNativeCodexRefreshRefusal(controlDirectory: string): void {
+  const path = join(controlDirectory, 'error.json');
+  if (existsSync(path) && readSessionArtifact<{ error: string }>(path).error === `Error: ${NATIVE_CODEX_REFRESH_REQUIRED}`) {
+    throw new Error(NATIVE_CODEX_REFRESH_REQUIRED);
+  }
+}
 
 /**
  * The magpie model id and effort of one review. Round 1 pins it in the review session, and each
@@ -131,7 +141,7 @@ function ownedOutput(output: string): string {
 export type CleanupReviewIsolationPaths = ReviewIsolationPaths & { readonly cleanup?: { readonly readDenied: readonly string[] } };
 
 // Native Codex can write named SQLite files and sidecars, its installation ID and model cache,
-// and the directories for writer locks, PATH aliases, sessions, shell snapshots and staging.
+// and the directories for writer locks, PATH aliases, sessions and staging.
 const CODEX_REVIEW_DATABASES = ['state_5', 'logs_1', 'logs_2', 'goals_1', 'memories_1', 'queue_1', 'thread_history_1'] as const;
 
 /** Seatbelt owns enforcement. This emits OS policy, never vendor CLI arguments. */
@@ -172,7 +182,7 @@ export function reviewIsolationPolicy(paths: CleanupReviewIsolationPaths, platfo
       .map(suffix => `(literal ${JSON.stringify(join(codexHome, `${name}.sqlite${suffix}`))})`));
     const files = ['installation_id', 'models_cache.json']
       .map(name => `(literal ${JSON.stringify(join(codexHome, name))})`);
-    const directories = ['thread-writer-locks', 'tmp/arg0-macos', 'sessions', 'shell_snapshots', '.tmp']
+    const directories = ['thread-writer-locks', 'tmp/arg0-macos', 'sessions', '.tmp']
       .map(name => `(subpath ${JSON.stringify(join(codexHome, name))})`);
     codexStatePolicy = `(allow file-write* ${[...databases, ...files, ...directories].join(' ')})\n`;
   }

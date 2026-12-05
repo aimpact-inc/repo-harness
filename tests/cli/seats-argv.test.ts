@@ -4039,6 +4039,7 @@ describe("rh seats overrides (#3641)", () => {
       const seats = { ...PI_ACP_SEATS, advisor,
         worker: { ...PI_ACP_SEATS.worker, runtime: "pi" as const, model: "magpie/agy-cli/gemini-4-argon" },
         'worker-deep': { ...PI_ACP_SEATS['worker-deep'], runtime: "pi" as const, model: "magpie/agy-cli/gemini-4-hydrogen" },
+        'worker-neon': { ...PI_ACP_WORKER_NEON, model: "gemini-app/gemini-neon" },
         pi_sub_agent_models: { explorer: "magpie/agy-cli/gemini-3.8-flash" },
       };
       const legacyConfig = (model: string) => JSON.stringify({ seats, seat_overrides: { advisor: { ...override, model } }, other: true }, null, 2);
@@ -4051,7 +4052,9 @@ describe("rh seats overrides (#3641)", () => {
       expect([refused.status, JSON.parse(refused.stderr).next_action]).toEqual([1, "rh update"]);
       expect(migrateSeatsConfiguration({ HOME: home })).toBe(true);
       const migrated = readFileSync(path, "utf8");
-      expect(JSON.parse(migrated)).toEqual(JSON.parse(legacyConfig(override.model).replaceAll("magpie/agy-cli/", "antigravity-acp/")));
+      expect(JSON.parse(migrated)).toEqual(JSON.parse(legacyConfig(override.model)
+        .replaceAll("magpie/agy-cli/", "antigravity-acp/")
+        .replace("gemini-app/gemini-neon", "antigravity-acp/gemini-4-neon")));
       const launched = launch(home, "advisor");
       expect(bare(launched.argv).slice(0, 11)).toEqual([
         "REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only",

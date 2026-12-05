@@ -280,9 +280,9 @@ describe('seat quota routing', () => {
     expect(isCatalogModelPermittedOnSeat('worker', catalogEntry('sol', 'native'))).toBe(true);
     expect(DEFAULT_SEATS_CONFIG.worker).toMatchObject({ runtime: 'codex', model: 'gpt-6.2-sol', effort: 'high' });
     expect(NATIVE_SEATS_PRESET.worker).toMatchObject({ runtime: 'codex', model: 'gpt-6.2-sol', effort: 'high' });
-    for (const removed of ['gpt-6.1-terra', 'magpie/codex/gpt-6.1-terra']) {
-      expect(catalogModelIds().has(removed)).toBe(false);
-      expect(SHIPPED_MODEL_IDS.has(removed)).toBe(false);
+    for (const retired of ['gpt-6.1-terra', 'magpie/codex/gpt-6.1-terra']) {
+      expect(catalogModelIds().has(retired)).toBe(false);
+      expect(SHIPPED_MODEL_IDS.has(retired)).toBe(true);
     }
     expect(seatAccount({ runtime: 'agy', model: 'gemini-4-hydrogen-high' })).toBe('agy_gemini');
     expect(seatAccount({ runtime: 'agy', model: 'claude-opus-5-5-high' })).toBe('agy_other');
@@ -311,6 +311,14 @@ describe('seat quota routing', () => {
     expect(seatModelShapeValid('pi', 'magpie/group/deepseek-v4.1-flash')).toBe(true);
     for (const forbidden of ['magpie/anthropic/claude-opus-4-6', 'magpie/google/gemini-4-neon', 'openrouter/anthropic/claude-sonnet-5', 'gemini-app/gemini-neon']) {
       expect(seatModelShapeValid('pi', forbidden)).toBe(false);
+    }
+  });
+
+  test('Claude Bedrock IDs stay in the Anthropic family and cannot be used through Pi', () => {
+    for (const location of ['', 'au.', 'ca.', 'eu.', 'global.', 'in.', 'jp.', 'us.']) {
+      const model = `amazon-bedrock/${location}anthropic.claude-opus-5-5`;
+      expect(modelFamily(model)).toBe('anthropic');
+      expect(seatModelShapeValid('pi', model)).toBe(false);
     }
   });
 
@@ -1238,6 +1246,21 @@ describe('rh seats launch availability', () => {
     expect(JSON.parse(refused.stderr)).toMatchObject({ error: 'seat_provider_unavailable',
       message: expect.stringContaining('codex: Model missing from the runtime catalog. See seats.worker.model.') });
     expect(existsSync(tab)).toBe(false);
+  });
+
+  test.skipIf(process.platform === 'win32')('a saved retired Terra worker still checks the native runtime catalog', () => {
+    const f = poolFixture('codex');
+    const model = 'gpt-6.1-terra';
+    const seats = { ...DEFAULT_SEATS_CONFIG, worker: { ...NATIVE_SEATS_PRESET.worker, model } };
+    writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({ seats }));
+    const tab = join(f.home, 'tab.json');
+    fixtureHerdr(f.env, tab);
+    const refused = launchSeat('worker', f.env);
+    expect(JSON.parse(refused.stderr)).toMatchObject({ error: 'seat_provider_unavailable' });
+    expect(existsSync(tab)).toBe(false);
+    const started = launchSeat('worker', { ...f.env, SEAT_POOL_CODEX: 'terra_listed' });
+    expect(started.status, started.stderr).toBe(0);
+    expect(JSON.parse(readFileSync(tab, 'utf8')).argv).toContain(model);
   });
 
   test('a signed-out runtime refuses a stored free id before quota or tab start', () => {

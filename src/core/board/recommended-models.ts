@@ -8,7 +8,7 @@ import {
   catalogModelIds,
   type AgentTargetOverride,
 } from './model-catalog';
-import { DEFAULT_SEATS_CONFIG, PI_CODEX_MODEL_PREFIX, SEAT_IDS, isBuiltinSeatId, isReviewSeat, type BuiltinSeatId, type SeatId, type SeatModelEntryV1 } from './seats-settings';
+import { DEFAULT_SEATS_CONFIG, PI_CODEX_MODEL_PREFIX, RETIRED_SEAT_MODELS, SEAT_IDS, isBuiltinSeatId, isReviewSeat, type BuiltinSeatId, type SeatId, type SeatModelEntryV1 } from './seats-settings';
 
 // Per-agent Codex target overrides — the only model/effort remaps in the fleet.
 // Every role carries an explicit target so Codex model/effort never drift with
@@ -95,10 +95,11 @@ const defaults = [...SEAT_IDS.map(id => DEFAULT_SEATS_CONFIG[id]?.model), DEFAUL
 
 /**
  * The model ids that may appear outside the launch argv (#3250): every catalog id, every recommended id,
- * every default id, and each recommended Codex id on the Pi Codex route.
+ * every default id, each recommended Codex id on the Pi Codex route, and retired IDs kept in saved seats and claims.
  */
 export const SHIPPED_MODEL_IDS: ReadonlySet<string> = new Set([
   ...catalogModelIds(),
+  ...RETIRED_SEAT_MODELS.map(item => item.model),
   ...recommended.map(item => item.model),
   ...defaults,
   ...recommended.filter(item => item.runtime === 'codex').map(item => `${PI_CODEX_MODEL_PREFIX}${item.model}`),

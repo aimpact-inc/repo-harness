@@ -3,7 +3,7 @@
  * reviewer profile. Generic review reaches it only through the port. */
 import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { InstallationSnapshot, SessionOptions } from '@botiverse/oar';
 import { canonicalize } from '../../core/evidence/canonical-json';
@@ -13,7 +13,7 @@ import type { ProcessProof, ReviewAuthorQuery, ReviewerRunner, TaskRequest } fro
 import type { TaskSessionAuthority } from '../admission/admission-source';
 import { taskRepository } from '../git/task-repository';
 import { piExecutable } from '../pi-executable';
-import { reviewHostCommand } from '../review/review-isolation';
+import { assertNoNativeCodexRefreshRefusal, reviewHostCommand } from '../review/review-isolation';
 import { processProofAlive, readTaskAgent, taskSessionDirectory, TASK_SESSIONS_PATH, type HerdrCoreEndpoint, type TaskPaneBinding } from '../terminal/task-session-record';
 import { bindNativeTaskSession } from '../terminal/native-task-session';
 import { parseFrontmatter, validateFrontmatter } from '../terminal/task-role-profiles';
@@ -81,9 +81,10 @@ function boundAuthor(repo: string, session: ReviewAuthorQuery<HerdrCoreEndpoint>
   }
   return { binding_sha256: taskBindingSha256(binding), models: known && models.size ? [...models].sort() : null };
 }
-async function waitHostFile(path: string, timeout = 60_000): Promise<void> {
+async function waitHostFile(path: string, timeout = 60_000, waitForReview = false): Promise<void> {
   const deadline = Date.now() + timeout;
   while (!existsSync(path)) {
+    if (waitForReview) assertNoNativeCodexRefreshRefusal(dirname(path));
     if (Date.now() >= deadline) throw new Error('review_host_deadline; inspect same launch/request');
     await Bun.sleep(25);
   }
@@ -102,6 +103,7 @@ async function terminalHostLaunched(dir: string, timeout = 60_000): Promise<Proc
   if (claim.pid === null) throw new Error('review_session_closing; finish the same cancel or close');
   const deadline = Date.now() + timeout;
   while (!existsSync(join(dir, 'ready.json'))) {
+    assertNoNativeCodexRefreshRefusal(dir);
     if (!claimedHostAlive(claim)) throw new Error('review_host_start_failed; read the app terminal output, then run review cancel; do not launch again');
     if (Date.now() >= deadline) throw new Error('review_host_ready_timeout; run review cancel; do not launch again');
     await Bun.sleep(100);
@@ -136,7 +138,7 @@ export function reviewSessionOptions(kind: ReviewRuntimeId, output: string, runt
       : kind === 'codex'
         ? (runtimeHome
           ? { model: MAGPIE_REVIEW_MODEL, effort: MAGPIE_REVIEW_EFFORT, env: { CODEX_HOME: runtimeHome } }
-          : { model: codexTarget.model, effort: codexTarget.effort })
+          : { model: codexTarget.model, effort: codexTarget.effort, launchArgs: ['-c', 'features.shell_snapshot=false'] })
         : { model: fleet.model!, effort: fleet.effort! }),
     appendSystemPrompt: `${fleet.body}\nReview communication exception: writing the final JSON once to this request's exact result_ref is the only authorized mutation. No temporary file, rename, other edits or permission workarounds. This is communication, not production editing.` };
 }
@@ -160,7 +162,7 @@ export const taskReviewRunner: ReviewerRunner<TaskPaneBinding, HerdrCoreEndpoint
   start: startTaskApplicationHost,
   bindTerminal: bindTerminalApplicationHost,
   launched: terminalHostLaunched,
-  ready: waitHostFile,
+  ready: (path, timeout) => waitHostFile(path, timeout, true),
   status: taskAgentStatus,
   assertBinding: assertTaskBinding,
   assertNotOwnerPane(binding, ownerPane) {

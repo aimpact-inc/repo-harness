@@ -20,6 +20,8 @@ export function isRetiredAgyPiModel(model: unknown): model is `${typeof RETIRED_
 
 export function migrateAgyPiRoute(model: string, field: string): string {
   if (model === RETIRED_AGY_PI_PROVIDER) return PI_ANTIGRAVITY_ACP_PREFIX.slice(0, -1);
+  if (model === 'gemini-app/gemini-neon' || model === 'magpie/google/gemini-4-neon') return PI_ANTIGRAVITY_ACP_MODELS.neon;
+  if (!isRetiredAgyPiModel(model)) return model;
   const target = `${PI_ANTIGRAVITY_ACP_PREFIX}${model.slice(RETIRED_AGY_PI_PROVIDER.length + 1)}`;
   if (!Object.values(PI_ANTIGRAVITY_ACP_MODELS).some(id => id === target)) {
     throw new Error(`No Antigravity ACP model maps to ${field}. Select a supported model in that field, then retry ${SEATS_CONFIG_UPDATE_ACTION}.`);
@@ -75,17 +77,20 @@ export function stripRetiredAdvisorTools(
   return { ...record, advisor: { ...advisor, tools: replace(advisor.tools, field) } };
 }
 
-export const requireCurrentAgyRoute: ReplaceLegacyAgyRoute = (_model, field) => {
-  throw new SeatsConfigMigrationRequiredError(field);
+export const requireCurrentAgyRoute: ReplaceLegacyAgyRoute = (model, field) => {
+  if (model === RETIRED_AGY_PI_PROVIDER || isRetiredAgyPiModel(model)) throw new SeatsConfigMigrationRequiredError(field);
+  return model;
 };
 
 export function mapLegacyAgySeatModels(record: Record<string, unknown>, section: string, ids: readonly string[], replace: ReplaceLegacyAgyRoute): Record<string, unknown> {
   let next: Record<string, unknown> | undefined;
   for (const id of ids) {
     const seat = record[id];
-    if (!isRecord(seat) || seat.runtime !== 'pi' || !isRetiredAgyPiModel(seat.model)) continue;
+    if (!isRecord(seat) || seat.runtime !== 'pi' || typeof seat.model !== 'string' || seat.model === RETIRED_AGY_PI_PROVIDER) continue;
+    const model = replace(seat.model, `${section}.${id}.model`);
+    if (model === seat.model) continue;
     next ??= { ...record };
-    next[id] = { ...seat, model: replace(seat.model, `${section}.${id}.model`) };
+    next[id] = { ...seat, model };
   }
   return next ?? record;
 }

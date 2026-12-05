@@ -14,5 +14,6 @@ const MODEL_FAMILY_PREFIXES: readonly (readonly [string, string])[] = [
 
 export function modelFamily(model: string): string | null {
   const name = model.slice(model.lastIndexOf('/') + 1).toLowerCase();
+  if (/^(?:(?:au|ca|eu|global|in|jp|us)\.)?anthropic\.claude-/u.test(name)) return 'anthropic';
   return MODEL_FAMILY_PREFIXES.find(([prefix]) => name.startsWith(prefix))?.[1] ?? null;
 }

@@ -15,8 +15,9 @@ import {
 import { decodeSeatOverridesResponse } from '../../src/core/board/seat-overrides';
 import { decodeSeatsConfig, decodeSeatsSettings, DEFAULT_SEATS_CONFIG, MODEL_FAMILY_LABELS, NATIVE_SEATS_PRESET, ROUTING_CLASSES, SEAT_IDS, WORKER_SEAT_IDS, neonDeepSeatStarter, type SeatRoutingV1 } from '../../src/core/board/seats-settings';
 import { SEAT_POOL_STALE_MS, buildSeatPool, decodeSeatPool, emptySeatPoolProbe } from '../../src/core/board/seat-pool';
-import { readSeatsSettings, seatsSettingsWriteRoute, SEATS_CONFIGURATION_FAILURES } from '../../src/effects/operator/seats-settings-route';
-import { applySeatsSettings, probeAgySeat, readSeatsConfiguration, resolveAgyInstallation } from '../../src/effects/board/seats-configuration';
+import { readSeatOverridesSettings, readSeatsSettings, seatsSettingsWriteRoute, SEATS_CONFIGURATION_FAILURES } from '../../src/effects/operator/seats-settings-route';
+import { applySeatsSettings, probeAgySeat, readSeatsConfiguration, resolveAgyInstallation, revokeSeatOverride } from '../../src/effects/board/seats-configuration';
+import { setSeat } from '../../src/cli/commands/seats';
 import { agyProbeEnv, readAgyCatalogOffThread } from '../../src/effects/board/seats-catalog';
 import { buildSeatLaunch } from '../../src/core/board/seat-launch';
 import { seatAccountQuotas, selectSeatRoute } from '../../src/core/board/seat-routing';
@@ -1001,6 +1002,36 @@ describe('seat settings contract without transport', () => {
 });
 
 describe('seat settings routes', () => {
+  test('Settings and CLI repair forbidden stored routes without admitting them to launch', async () => {
+    const forbidden = 'amazon-bedrock/us.anthropic.claude-opus-5-5';
+    const worker = { ...PI_ACP_SEATS.worker, runtime: 'pi' as const, model: forbidden };
+    const override = {
+      runtime: 'pi', model: forbidden, effort: 'high',
+      authorized_at: '2026-11-27T15:30:00.000Z', instruction: 'Use the stored route',
+    };
+    const harness = await startHarness({
+      agents: PANE_AGENTS,
+      seats: { ...PI_ACP_SEATS, worker, 'worker-deep': worker },
+      seat_overrides: { worker: override, 'worker-light': { ...override, active: false } },
+    });
+    const env = { HOME: harness.home };
+    expect(() => readSeatsConfiguration(env)).toThrow('seats.worker.model');
+    expect((await readSeatsSettings(env)).config.worker.model).toBe(forbidden);
+    expect(readSeatOverridesSettings(env).overrides['worker-light']?.model).toBe(forbidden);
+    await setSeat('worker-deep', { runtime: 'codex', model: 'gpt-6.2-sol' }, env);
+    const { revision, ...section } = (await readSeatsSettings(env)).config;
+    const saved = await seatsSettingsWriteRoute(env).decode({
+      expected_revision: revision, seats: { ...section, worker: PI_ACP_SEATS.worker },
+    }, []).execute();
+    expect(saved.status).toBe(200);
+    expect(() => readSeatsConfiguration(env)).toThrow('seat_overrides');
+    const { config_revision } = readSeatOverridesSettings(env);
+    const first = revokeSeatOverride({ expected_revision: config_revision, seat: 'worker', owner_approved: true }, env);
+    revokeSeatOverride({ expected_revision: first.config_revision, seat: 'worker-light', owner_approved: true }, env);
+    expect(readSeatsConfiguration(env).seats.worker).toEqual(PI_ACP_SEATS.worker);
+    expect(readSeatsConfiguration(env).seats['worker-deep'].model).toBe('gpt-6.2-sol');
+  });
+
   test.each([
     ['codex', 'gpt-6.2-sol'], ['pi', 'magpie/codex/gpt-6.2-sol'],
   ] as const)('upgrades a saved %s worker and removes gatekeeper-deep in one migration', async (runtime, model) => {
@@ -1689,6 +1720,8 @@ ${agyCatalogScript([{ id: 'gemini-4-hydrogen', efforts: ['high'] }])}`, { mode: 
       ['newline instruction', { ...base, instruction: 'line1\nline2' }, 422, 'seat_override_instruction_invalid'],
       ['disabled runtime', { ...base, runtime: 'agy', model: 'custom-model', effort: null }, 422, 'seat_runtime_not_enabled'],
       ['bad pi model shape', { ...base, model: 'no-slash' }, 422, 'seat_model_invalid'],
+      ['retired native Terra', { ...base, runtime: 'codex', model: 'gpt-6.1-terra' }, 422, 'seat_model_retired'],
+      ['retired Pi Terra', { ...base, model: 'magpie/codex/gpt-6.1-terra' }, 422, 'seat_model_retired'],
       ['magpie claude pi model', { ...base, runtime: 'pi', model: 'magpie/anthropic/claude-opus-4-6' }, 422, 'seat_model_invalid'],
       ['magpie google pi model', { ...base, runtime: 'pi', model: 'magpie/google/gemini-4-neon' }, 422, 'seat_model_invalid'],
       ['openrouter claude pi model', { ...base, runtime: 'pi', model: 'openrouter/anthropic/claude-sonnet-5' }, 422, 'seat_model_invalid'],

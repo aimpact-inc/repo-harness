@@ -13,7 +13,7 @@ import { checkSeatRoutingModels } from './seats-configuration';
 
 function migrateSeatLayout(value: unknown): Record<string, unknown> | undefined {
   try {
-    decodeSeatsConfig(value);
+    decodeSeatsConfig(value, true);
     return isRecord(value) ? value : undefined;
   } catch (error) {
     if (!(error instanceof SeatsConfigMigrationRequiredError) || !isRecord(value)) throw error;
@@ -78,7 +78,7 @@ export function migrateSeatsConfiguration(env: NodeJS.ProcessEnv, runtimeLock?: 
     if (seats === config.seats && mappedOverrides === config.seat_overrides) return { value: false };
     const next = { ...config, ...(seats === undefined ? {} : { seats }),
       ...(mappedOverrides === undefined ? {} : { seat_overrides: mappedOverrides }) };
-    const resolved = decodeEffectiveSeats(next);
+    const resolved = decodeEffectiveSeats(next, true);
     checkSeatRoutingModels(resolved.seats.routing);
     return { config: seats === mappedSeats ? next : { ...next, seats: resolved.base_seats }, value: true };
   }, { runtimeLock, beforeWrite, render: renderJsonObjectUpdate }).value;

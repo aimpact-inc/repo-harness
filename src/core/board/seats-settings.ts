@@ -124,6 +124,17 @@ export interface SeatConfigV1 {
 /** A Pi seat on this model prefix runs a Codex-range GPT model through magpie: it draws on the same ChatGPT account as a Codex seat. */
 export const PI_CODEX_MODEL_PREFIX = 'magpie/codex/';
 
+const RETIRED_CODEX_MODEL = 'gpt-6.1-terra';
+/** Saved and historical IDs retain their original routes. */
+export const RETIRED_SEAT_MODELS = [
+  { runtime: 'codex', model: RETIRED_CODEX_MODEL },
+  { runtime: 'pi', model: `${PI_CODEX_MODEL_PREFIX}${RETIRED_CODEX_MODEL}` },
+] as const satisfies readonly SeatModelEntryV1[];
+
+export function isRetiredSeatModel(model: string | null | undefined): boolean {
+  return RETIRED_SEAT_MODELS.some(entry => entry.model === model);
+}
+
 export const isPiCodexSeat = (seat: { readonly runtime: SeatRuntime; readonly model: string | null }): boolean =>
   seat.runtime === 'pi' && seat.model?.startsWith(PI_CODEX_MODEL_PREFIX) === true;
 
@@ -551,7 +562,6 @@ const FORBIDDEN_PI_PROVIDER_TOKENS = ['anthropic', 'claude', 'google', 'gemini',
  * another third-party Pi provider. Official Pi `antigravity-acp/<model>` stays allowed.
  */
 function isAllowedPiModel(model: string): boolean {
-  if (!/^[^/]+\/.+$/u.test(model) || isRetiredAgyPiModel(model)) return false;
   if (model.startsWith(PI_ANTIGRAVITY_ACP_PREFIX)) {
     const rest = model.slice(PI_ANTIGRAVITY_ACP_PREFIX.length);
     return rest.length > 0 && !rest.includes('/');
@@ -567,11 +577,13 @@ function isAllowedPiModel(model: string): boolean {
  * and refuses Claude/Google models through Magpie or other third-party providers (allowing official `antigravity-acp/*`);
  * any other id is a lowercase token. The recommended lists in the ranges do not limit it; a wrong id fails at launch.
  */
-export function seatModelShapeValid(runtime: SeatRuntime, model: unknown): model is string {
-  return typeof model === 'string' && (runtime === 'pi' ? isAllowedPiModel(model) : TOKEN.test(model));
+export function seatModelShapeValid(runtime: SeatRuntime, model: unknown, forEditing = false): model is string {
+  return typeof model === 'string' && (runtime === 'pi'
+    ? /^[^/]+\/.+$/u.test(model) && !isRetiredAgyPiModel(model) && (forEditing || isAllowedPiModel(model))
+    : TOKEN.test(model));
 }
 
-function decodeSeat(id: SeatId, value: unknown, code: string, fromSettingsRequest: boolean): SeatConfigV1 {
+function decodeSeat(id: SeatId, value: unknown, code: string, fromSettingsRequest: boolean, forEditing = false): SeatConfigV1 {
   const at = (name: string | null): never => invalid(code, seatConfigField(id, name ?? undefined));
   // A helper refusal carries no field, so each call names the field it decodes.
   const field = <T>(name: string | null, decode: () => T): T => { try { return decode(); } catch { return at(name); } };
@@ -587,7 +599,7 @@ function decodeSeat(id: SeatId, value: unknown, code: string, fromSettingsReques
   if (runtime !== 'agy' && isCouncilSeat(id) && tools.some(tool => !COUNCIL_TOOLS.includes(tool))) at('tools');
   if (runtime !== 'agy' && id === 'advisor' && !fromSettingsRequest && tools.some(tool => isRetiredAdvisorTool(tool))) at('tools');
   const model = record.model === null ? null
-    : seatModelShapeValid(runtime, record.model) ? record.model
+    : seatModelShapeValid(runtime, record.model, forEditing) ? record.model
       : runtime === 'agy' ? null : at('model');
   if (runtime !== 'agy') {
     if (isCouncilSeat(id) && !isCouncilModelEntry(runtime, model)) at('model');
@@ -635,9 +647,11 @@ export function mapLegacyAgySeats(
     let updated: Record<string, unknown> | undefined;
     for (const role of SEAT_SCAFFOLD_SUB_AGENTS) {
       const model = subAgents[role];
-      if (!isRetiredAgyPiModel(model)) continue;
+      if (typeof model !== 'string' || model === RETIRED_AGY_PI_PROVIDER) continue;
+      const replacement = replace(model, `seats.pi_sub_agent_models.${role}`);
+      if (model === replacement) continue;
       updated ??= { ...subAgents };
-      updated[role] = replace(model, `seats.pi_sub_agent_models.${role}`);
+      updated[role] = replacement;
     }
     if (updated !== undefined) next = { ...next, pi_sub_agent_models: updated };
   }
@@ -651,13 +665,13 @@ export function mapLegacyAgySeats(
   return stripRetiredAdvisorTools(next, 'seats.advisor.tools', replaceAdvisorTools);
 }
 
-function decodePiSubAgentModels(value: unknown, code: string): PiSubAgentModels {
+function decodePiSubAgentModels(value: unknown, code: string, forEditing: boolean): PiSubAgentModels {
   const record = object(value, SEAT_SCAFFOLD_SUB_AGENTS, code, []);
   const models: Partial<Record<SeatScaffoldSubAgent, string>> = {};
   for (const role of SEAT_SCAFFOLD_SUB_AGENTS) {
     if (!Object.hasOwn(record, role)) continue;
     const model = record[role];
-    if (!seatModelShapeValid('pi', model)) invalid(code, `seats.pi_sub_agent_models.${role}`);
+    if (!seatModelShapeValid('pi', model, forEditing)) invalid(code, `seats.pi_sub_agent_models.${role}`);
     models[role] = model;
   }
   return models;
@@ -668,13 +682,13 @@ function decodeModel(value: unknown, code: string): SeatModelV1 {
   return { model: nullableToken(record.model, code), effort: nullableToken(record.effort, code) };
 }
 
-function decodeCustomSeats(value: unknown, code: string, fromSettingsRequest: boolean): Readonly<Record<string, SeatConfigV1>> {
+function decodeCustomSeats(value: unknown, code: string, fromSettingsRequest: boolean, forEditing: boolean): Readonly<Record<string, SeatConfigV1>> {
   if (!isRecord(value)) invalid(code, 'seats.custom');
   const custom: Record<string, SeatConfigV1> = {};
   for (const id of Object.keys(value).sort()) {
     // Never echo an untrusted invalid key into `field` (I1).
     if (!isCustomWorkerSeatId(id)) invalid(code, 'seats.custom');
-    custom[id] = decodeSeat(id, value[id], code, fromSettingsRequest);
+    custom[id] = decodeSeat(id, value[id], code, fromSettingsRequest, forEditing);
   }
   return custom;
 }
@@ -703,10 +717,10 @@ function decodeRouting(value: unknown, code: string, customIds: readonly CustomW
     unavailable_pi_providers: ascending(record.unavailable_pi_providers, (value): value is string => isPiProvider(value) && !isRetiredAgyProvider(value), code) };
 }
 
-function decodeSeatsRecord(record: Record<string, unknown>, code: string, fromSettingsRequest = false): SeatsConfigV1 {
+function decodeSeatsRecord(record: Record<string, unknown>, code: string, fromSettingsRequest = false, forEditing = false): SeatsConfigV1 {
   const seats = Object.fromEntries(SEAT_IDS.filter(id => id in record)
-    .map(id => [id, isOptionalSeat(id) && record[id] === null ? null : decodeSeat(id, record[id], code, fromSettingsRequest)])) as Partial<Pick<SeatsConfigV1, BuiltinSeatId>>;
-  const custom = 'custom' in record ? decodeCustomSeats(record.custom, code, fromSettingsRequest) : undefined;
+    .map(id => [id, isOptionalSeat(id) && record[id] === null ? null : decodeSeat(id, record[id], code, fromSettingsRequest, forEditing)])) as Partial<Pick<SeatsConfigV1, BuiltinSeatId>>;
+  const custom = 'custom' in record ? decodeCustomSeats(record.custom, code, fromSettingsRequest, forEditing) : undefined;
   const customIds = custom === undefined ? [] : (Object.keys(custom) as CustomWorkerSeatId[]);
   const routing = 'routing' in record ? decodeRouting(record.routing, code, customIds) : undefined;
   if (routing !== undefined) {
@@ -714,7 +728,7 @@ function decodeSeatsRecord(record: Record<string, unknown>, code: string, fromSe
     if (ROUTING_CLASSES.some(task => routing[task].some(id => isBuiltinSeatId(id) ? seats[id] === null : custom?.[id] === undefined))) invalid(code);
   }
   if (REQUIRED_SECTION_KEYS.some(key => !(key in record))) throw new SeatsConfigMigrationRequiredError();
-  const piModels = 'pi_sub_agent_models' in record ? decodePiSubAgentModels(record.pi_sub_agent_models, code) : undefined;
+  const piModels = 'pi_sub_agent_models' in record ? decodePiSubAgentModels(record.pi_sub_agent_models, code, forEditing) : undefined;
   return {
     ...(seats as Pick<SeatsConfigV1, BuiltinSeatId>), routing: routing!,
     ...(custom === undefined || customIds.length === 0 ? {} : { custom }),
@@ -724,6 +738,15 @@ function decodeSeatsRecord(record: Record<string, unknown>, code: string, fromSe
 
 function decodeSeats(value: unknown, code: string): SeatsConfigV1 {
   return decodeSeatsRecord(object(value, SECTION_KEYS, code, REQUIRED_SECTION_KEYS), code);
+}
+
+/** Find a retired model in a section submitted for save. */
+export function retiredSeatModelField(seats: SeatsConfigV1): string | null {
+  const id = allSeatIds(seats).find(seat => isRetiredSeatModel(getSeatConfig(seats, seat)?.model));
+  if (id !== undefined) return seatConfigField(id, 'model');
+  if (isRetiredSeatModel(seats.routing.low_quota_explorer.model)) return 'seats.routing.low_quota_explorer.model';
+  const role = SEAT_SCAFFOLD_SUB_AGENTS.find(name => isRetiredSeatModel(seats.pi_sub_agent_models?.[name]));
+  return role === undefined ? null : `seats.pi_sub_agent_models.${role}`;
 }
 
 function validateLegacyRetiredReviewSeat(fieldName: string, value: unknown, code: string): void {
@@ -808,8 +831,8 @@ export function stripRetiredSeatFleetRoles(record: Record<string, unknown>): Rec
   return changed ?? record;
 }
 
-/** The shape of the stored `seats` section. An absent section (`undefined`) reads as the defaults. */
-export function decodeSeatsConfig(value: unknown): SeatsConfigV1 {
+/** The stored section defaults when absent. Only config editing may display blocked Pi routes. */
+export function decodeSeatsConfig(value: unknown, forEditing = false): SeatsConfigV1 {
   if (value === undefined) return DEFAULT_SEATS_CONFIG;
   const code = 'seats_config_invalid';
   const stored = object(value, LEGACY_SECTION_KEYS, code, ['orchestrator', 'advisor', 'worker']);
@@ -838,16 +861,16 @@ export function decodeSeatsConfig(value: unknown): SeatsConfigV1 {
         if (typeof retired !== 'number' || !Number.isFinite(retired) || retired < 0 || retired > 100) invalid(code);
         delete kept[key];
       }
-      decodeSeatsRecord({ ...record, routing: { ...INTRODUCED_ROUTING_DEFAULTS, ...kept } }, code);
+      decodeSeatsRecord({ ...record, routing: { ...INTRODUCED_ROUTING_DEFAULTS, ...kept } }, code, false, forEditing);
       throw new SeatsConfigMigrationRequiredError();
     }
     // A section without an introduced routing key needs the update only when the values it has are valid.
     if (Object.keys(INTRODUCED_ROUTING_DEFAULTS).some(key => !(key in routing))) {
-      decodeSeatsRecord({ ...record, routing: { ...INTRODUCED_ROUTING_DEFAULTS, ...routing } }, code);
+      decodeSeatsRecord({ ...record, routing: { ...INTRODUCED_ROUTING_DEFAULTS, ...routing } }, code, false, forEditing);
       throw new SeatsConfigMigrationRequiredError();
     }
   }
-  const seats = decodeSeatsRecord(record, code);
+  const seats = decodeSeatsRecord(record, code, false, forEditing);
   if (hadLegacySeats || current !== legacyMigrated || stripped !== stored) throw new SeatsConfigMigrationRequiredError();
   return seats;
 }
@@ -921,7 +944,7 @@ export function decodeSeatsSettings(value: unknown): SeatsSettingsV1 {
   const revision = text(config.revision, code);
   if (!REVISION.test(revision)) invalid(code);
   const { revision: _revision, ...section } = config;
-  const decodedConfig = decodeSeats(section, code);
+  const decodedConfig = decodeSeatsRecord(section, code, false, true);
   return {
     protocol: 1, kind: 'operator_seats_settings', config: { revision, ...decodedConfig },
     defaults: decodeSeats(record.defaults, code), ranges: decodeRanges(record.ranges, code, customSeatIds(decodedConfig)),

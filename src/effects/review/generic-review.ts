@@ -13,7 +13,7 @@ import type { ReviewerRunner, TaskClaimReference, TaskCleanupResult, TaskRequest
 import { acquireExclusiveDirectoryLock, ExclusiveLockContentionError, withCallerLock } from '../locking/exclusive-directory-lock';
 import { taskRepository } from '../git/task-repository';
 import { ensureSessionDirectory, nextSessionRound, readSessionArtifact, writeSessionArtifact } from '../terminal/task-session-io';
-import { CURRENT_REVIEW_MODEL, reviewIsolationPolicy, prepareReviewLauncher, prepareCodexHome, preparePiAgentDirectory, removeLegacyCredentials,
+import { CURRENT_REVIEW_MODEL, assertNoNativeCodexRefreshRefusal, reviewIsolationPolicy, prepareReviewLauncher, prepareCodexHome, preparePiAgentDirectory, removeLegacyCredentials,
   type ReviewModelPin } from './review-isolation';
 import { assertMagpieReachable, MAGPIE_REVIEW_PI_MODEL } from './magpie-endpoint';
 import { acceptanceContext, acceptanceReviewContextDigest, authorityFingerprint, GENERIC_REVIEW_ROLE,
@@ -302,6 +302,7 @@ export async function runReviewRound<Session, Endpoint>(options: ReviewOptions<E
     const launch: ReviewHostLaunch = { deadline };
     writeSessionArtifact(join(dir, REVIEW_HOST_LAUNCH_FILE), launch, false);
     let binding: Session;
+    assertNoNativeCodexRefreshRefusal(dir);
     if (session.endpoint === null) {
       const bound = await client.bindTerminal(reviewerRepo, { task: session.task, role: GENERIC_REVIEW_ROLE, harness_kind: session.actual_harness,
         max_requests: REVIEW_MAX_ROUNDS }, command, () => client.launched(dir), taskAuthority);
@@ -315,7 +316,11 @@ export async function runReviewRound<Session, Endpoint>(options: ReviewOptions<E
     } else {
       binding = await client.start(reviewerRepo, { task: session.task, role: GENERIC_REVIEW_ROLE, harness_kind: session.actual_harness,
         endpoint: session.endpoint, args: [], max_requests: REVIEW_MAX_ROUNDS },
-        command, () => client.ready(join(dir, 'ready.json')), undefined, taskAuthority);
+        command, () => client.ready(join(dir, 'ready.json')), undefined, taskAuthority).catch(error => {
+        // The generic task launcher records an ambiguous launch when readiness throws.
+        assertNoNativeCodexRefreshRefusal(dir);
+        throw error;
+      });
     }
     client.assertBinding(binding);
     client.bindNative({ repo_root: reviewerRepo, binding, ready_path: join(dir, 'ready.json') });
@@ -341,6 +346,7 @@ export async function runReviewRound<Session, Endpoint>(options: ReviewOptions<E
       // A cancel request wins over a pending Result; the final decision is the
       // re-check below, after the loop, before any acceptance is recorded.
       if (existsSync(join(dir, 'close.request'))) throw new Error('review_round_cancelled; no acceptance recorded');
+      assertNoNativeCodexRefreshRefusal(dir);
       // The host writes observed after the turn ends, and the reviewer writes
       // the Result during the turn. A missing Result at this point is final.
       if (existsSync(join(dir, `observed-${request.round}.json`))) {

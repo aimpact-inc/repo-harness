@@ -92,6 +92,7 @@ export interface ReviewHostSpec {
  * refuses a native session that starts at or after `deadline`.
  */
 export const REVIEW_HOST_LAUNCH_FILE = 'launch-deadline.json';
+export const NATIVE_CODEX_REFRESH_REQUIRED = 'native Codex login needs a refresh: run any codex command once outside the review, then retry';
 export interface ReviewHostLaunch { deadline: number }
 /**
  * The observation kind of a turn that the host stopped at its round deadline. The host writes it

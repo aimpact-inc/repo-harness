@@ -16,6 +16,7 @@ import {
   isBuiltinSeatId,
   isCouncilSeat,
   isCustomWorkerSeatId,
+  isRetiredSeatModel,
   isReviewSeat,
   isSeatId as isValidSeatId,
   isWorkerSeat,
@@ -95,6 +96,7 @@ export type SeatOverrideValidationCode =
   | 'owner_approval_required'
   | 'seat_override_instruction_invalid'
   | 'seat_model_invalid'
+  | 'seat_model_retired'
   | 'seat_effort_invalid'
   | 'seat_tool_not_allowed'
   | 'seat_fleet_not_allowed';
@@ -165,13 +167,13 @@ export function normalizeOverrideInstruction(value: unknown): string | null {
 
 const OVERRIDE_KEYS = ['runtime', 'model', 'effort', 'authorized_at', 'instruction'] as const;
 
-function decodeOverrideModel(id: SeatId, runtime: SeatRuntime, raw: unknown, code: string, prefix: string): string | null {
+function decodeOverrideModel(id: SeatId, runtime: SeatRuntime, raw: unknown, code: string, prefix: string, forEditing: boolean): string | null {
   if (runtime === 'agy') {
     if (!seatModelShapeValid('agy', raw)) throw new AgySeatSettingsError('seat_model_invalid', id, 'model');
     return raw;
   }
   if (raw === null) return null;
-  if (seatModelShapeValid(runtime, raw)) return raw;
+  if (seatModelShapeValid(runtime, raw, forEditing)) return raw;
   invalid(code, `${prefix}.model`);
 }
 
@@ -190,7 +192,7 @@ function decodeOverrideEffort(id: SeatId, runtime: SeatRuntime, model: string | 
   return effort;
 }
 
-function decodeSeatOverrideEntry(id: SeatId, value: unknown, code: string): SeatRouteOverrideV1 {
+function decodeSeatOverrideEntry(id: SeatId, value: unknown, code: string, forEditing: boolean): SeatRouteOverrideV1 {
   const prefix = `seat_overrides.${id}`;
   const record = isRecord(value) && Object.hasOwn(value, 'active')
     ? exactObject(value, [...OVERRIDE_KEYS, 'active'], code, prefix)
@@ -198,7 +200,7 @@ function decodeSeatOverrideEntry(id: SeatId, value: unknown, code: string): Seat
   if (record.active !== undefined && record.active !== false) invalid(code, `${prefix}.active`);
   if (!isSeatRuntime(record.runtime)) invalid(code, `${prefix}.runtime`);
   const runtime = record.runtime;
-  const model = decodeOverrideModel(id, runtime, record.model, code, prefix);
+  const model = decodeOverrideModel(id, runtime, record.model, code, prefix, forEditing);
   const effort = decodeOverrideEffort(id, runtime, model, record.effort, code, prefix);
   if (!isValidIsoUtc(record.authorized_at)) invalid(code, `${prefix}.authorized_at`);
   const normalizedInstruction = normalizeOverrideInstruction(record.instruction);
@@ -216,14 +218,14 @@ function decodeSeatOverrideEntry(id: SeatId, value: unknown, code: string): Seat
 }
 
 /** Decode stored or wire `seat_overrides`. Absent (`undefined`) reads as no active overrides. */
-export function decodeSeatOverrides(value: unknown, code = 'seat_overrides_invalid'): SeatOverridesV1 {
+export function decodeSeatOverrides(value: unknown, code = 'seat_overrides_invalid', forEditing = false): SeatOverridesV1 {
   if (value === undefined) return Object.freeze({});
   if (!isRecord(value)) invalid(code);
   mapLegacyAgySeatModels(value, 'seat_overrides', Object.keys(value).filter(isValidSeatId), requireCurrentAgyRoute);
   const overrides: Partial<Record<SeatId, SeatRouteOverrideV1>> = {};
   for (const key of Object.keys(value)) {
     if (!isSeatId(key)) invalid(code, 'seat_overrides');
-    overrides[key] = decodeSeatOverrideEntry(key, value[key], code);
+    overrides[key] = decodeSeatOverrideEntry(key, value[key], code, forEditing);
   }
   return Object.freeze(overrides);
 }
@@ -237,7 +239,7 @@ export function decodeSeatOverridesResponse(value: unknown): SeatOverridesRespon
     protocol: SEAT_OVERRIDES_PROTOCOL,
     kind: SEAT_OVERRIDES_KIND,
     config_revision: record.config_revision,
-    overrides: decodeSeatOverrides(record.overrides, code),
+    overrides: decodeSeatOverrides(record.overrides, code, true),
   });
 }
 
@@ -278,6 +280,13 @@ export function decodeSeatOverrideSetRequest(fields: Readonly<Record<string, unk
       'seat_model_invalid',
       `seat_overrides.${seat}.model`,
       `The model at seat_overrides.${seat}.model is not valid for ${runtime}.`,
+    );
+  }
+  if (isRetiredSeatModel(record.model)) {
+    throw new SeatOverrideValidationError(
+      'seat_model_retired',
+      `seat_overrides.${seat}.model`,
+      `The model at seat_overrides.${seat}.model is retired. Choose another model.`,
     );
   }
   if (record.effort !== null && !TOKEN.test(record.effort)) {
@@ -486,9 +495,9 @@ export interface EffectiveSeatsDocumentV1 {
  * Single authoritative seat resolver (#3641): decodes `config.seats` with `decodeSeatsConfig`
  * and overlays valid `config.seat_overrides` without creating a second seat parser.
  */
-export function decodeEffectiveSeats(config: Readonly<Record<string, unknown>>): EffectiveSeatsDocumentV1 {
-  const base_seats = decodeSeatsConfig(config.seats);
-  const pool_overrides = decodeSeatOverrides(config.seat_overrides);
+export function decodeEffectiveSeats(config: Readonly<Record<string, unknown>>, forEditing = false): EffectiveSeatsDocumentV1 {
+  const base_seats = decodeSeatsConfig(config.seats, forEditing);
+  const pool_overrides = decodeSeatOverrides(config.seat_overrides, 'seat_overrides_invalid', forEditing);
   const overrides: SeatOverridesV1 = Object.freeze(Object.fromEntries(
     Object.entries(pool_overrides).filter(([, route]) => route !== undefined && route.active !== false),
   ));

@@ -38,7 +38,7 @@ import { recordLifecycleEvents } from '../../effects/board/lifecycle-index';
 import { COUNCIL_MEMBERS, parseCouncilMembers } from '../../core/board/planner-consult';
 import { runCouncilConsult } from '../../effects/board/planner-consult';
 import { formatSeatPool } from '../../core/board/seat-pool';
-import { applySeatsSettings, readSeatsConfiguration, refreshSeatPool, SeatsConfigurationError, type SeatsConfigurationErrorCode } from '../../effects/board/seats-configuration';
+import { applySeatsSettings, readSeatsConfiguration, readSeatsConfigurationForEditing, refreshSeatPool, SeatsConfigurationError, type SeatsConfigurationErrorCode } from '../../effects/board/seats-configuration';
 import { SeatsCommandError, consultIssueNumber, labelInput, labelOwnTerminal, selfLabelingArgv, withSeatLabelOptions, type SeatLabelInput } from './seats-labels';
 import { runGhText } from '../../effects/board/collect';
 import { withSeatLine } from '../../core/board/seat-line';
@@ -304,7 +304,7 @@ export async function setSeat(
   if (!hasChange) {
     throw new SeatsConfigurationError('config_invalid', 'Specify at least one field to update (--runtime, --model, --effort, --tools, --fleet, or --advisor-model).');
   }
-  const { revision, base_seats } = readSeatsConfiguration(env);
+  const { revision, base_seats } = readSeatsConfigurationForEditing(env);
   const before = getSeatConfig(base_seats, rawId);
   if (!isBuiltinSeatId(rawId) && before === null) {
     throw new SeatsConfigurationError('seat_not_found', `Custom seat ${rawId} does not exist. Use rh seats add ${rawId} to create it.`);
@@ -358,7 +358,7 @@ export async function setSeat(
   const result = await applySeatsSettings(
     { expected_revision: options.expectedRevision ?? revision, seats: withSeatConfig(base_seats, rawId, candidate) },
     env,
-    { dry_run: dryRun, ...(requireCatalog ? { require_catalog_models: [rawId] } : {}) },
+    { dry_run: dryRun, edit_seat: rawId, ...(requireCatalog ? { require_catalog_models: [rawId] } : {}) },
   );
   return {
     action: 'set',

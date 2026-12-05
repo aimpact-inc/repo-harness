@@ -25,6 +25,22 @@ afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: 
 const { packetRoundFixture, dispose } = createPacketRoundFixtures(roots);
 afterAll(dispose);
 
+test('native Codex refresh failures use the reviewer diagnostic', async () => {
+  const { nativeCodexRefreshFailure } = await import('../src/effects/review-runner/task-oar-host');
+  for (const reason of [
+    'app-server exited; stderr (tail):\nFailed to acquire /fixture/codex/auth.lock: Operation not permitted (os error 1)',
+    'failed to persist /fixture/codex/auth.json: Permission denied (os error 13)',
+    'Your access token could not be refreshed because your refresh token was already used.',
+    '401 Unauthorized: token_expired',
+  ]) expect(nativeCodexRefreshFailure(reason)).toBe(true);
+  for (const reason of [
+    'failed to read auth.json: Permission denied',
+    'failed to write config.toml: Operation not permitted',
+    '401 Unauthorized: invalid API key',
+    'app-server exited (1)',
+  ]) expect(nativeCodexRefreshFailure(reason)).toBe(false);
+});
+
 type SeamHarness = 'claude' | 'codex' | 'pi';
 type ScriptedTurn = NonNullable<Parameters<typeof import('@botiverse/oar/testing').scriptedRuntime>[0]>['turn'];
 /** Zero-model host seam: a scripted OAR Session behind the real OarReviewHost.
@@ -276,10 +292,10 @@ for (const nativeCodex of [false, true]) darwinTest(`OAR isolation: Seatbelt con
   const isolated = join(output, '.codex-home'); mkdirSync(isolated, { mode: 0o700 });
   const nativeState = ['state_5.sqlite', 'state_5.sqlite-wal', 'state_5.sqlite-shm', 'state_5.sqlite-journal',
     'logs_2.sqlite', 'goals_1.sqlite', 'memories_1.sqlite', 'queue_1.sqlite', 'thread_history_1.sqlite', 'thread-writer-locks/.coordination.lock',
-    'installation_id', 'models_cache.json', 'tmp/arg0-macos/alias', 'sessions/rollout.jsonl', 'shell_snapshots/snapshot.sh', '.tmp/staged.json'];
+    'installation_id', 'models_cache.json', 'tmp/arg0-macos/alias', 'sessions/rollout.jsonl', '.tmp/staged.json'];
   const allowedNative = [join(isolated, 'state_5.sqlite'), join(isolated, 'cache.txt'),
     ...(nativeCodex ? nativeState.map(path => join(nativeHome, path)) : [])];
-  const deniedNative = [...(nativeCodex ? [] : nativeState), 'tmp/state', 'config.toml', 'auth.json', '.tmp/plugins/manifest.json',
+  const deniedNative = [...(nativeCodex ? [] : nativeState), 'tmp/state', 'config.toml', 'auth.json', 'auth.lock', '.tmp/plugins/manifest.json', 'shell_snapshots/snapshot.sh',
     'state_5.sqlite.bak', 'thread-writer-locks-other/lock', 'thread-writer-locks/auth.json', 'AGENTS.md', 'rules/rule.md',
     'skills/skill.md', 'other-state.json'].map(path => join(nativeHome, path));
   const isolatedDenied = [join(isolated,'auth.json'),join(isolated,'config.toml')];
