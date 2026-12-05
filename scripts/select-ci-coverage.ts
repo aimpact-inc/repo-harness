@@ -7,6 +7,8 @@ import { discoverPathReferences, loadPathReferences, savePathReferences, sourceK
 import { isDocumentationPath, PROJECTION_DIRECTORY, PROJECTION_MANIFEST, projectionOutputs } from '../src/core/ci/documentation-path';
 import { loadTestDurations, planShards } from './select-test-suite';
 
+const DESKTOP_WORKFLOW = '.github/workflows/desktop.yml';
+
 export type CoverageInput = {
   eventName: string; event: unknown; headSha: string; actualHead: string; diffRaw: string | null;
 };
@@ -135,6 +137,12 @@ export async function analyzeAffectedTests(paths: readonly string[], sources: Re
     if (path.startsWith('evals/fixtures/')) {
       if (sources.has('tests/run-skill-evals.test.ts')) tests.add('tests/run-skill-evals.test.ts');
       else uncovered.push(path);
+      continue;
+    }
+    // desktop/ is a separate NSH app that .github/workflows/desktop.yml builds and tests on
+    // three platforms; no root test reaches it. Without that workflow it stays uncovered.
+    if (path.startsWith('desktop/') || path === DESKTOP_WORKFLOW) {
+      if (!sources.has(DESKTOP_WORKFLOW)) uncovered.push(path);
       continue;
     }
     const seen = new Set([path]); const queue = [path]; let covered = false;

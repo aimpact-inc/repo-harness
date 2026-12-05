@@ -1,8 +1,8 @@
 import { describe, expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { recordPluginSelection } from '../helpers/install-ownership';
 import { spawnSync } from 'node:child_process';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { assertBotEvent } from '../../assets/herdr/github-events/bot-event.mjs';
 import { askMasked } from '../../src/cli/commands/herdr-actions';
@@ -10,6 +10,7 @@ import type { HcEventStream, HcStreamItem, HcTerminal } from '../../src/effects/
 import { NOTIFY_CHANNEL_SECRET_KEYS } from '../../src/core/decision/notify-secret-keys';
 import { OWNER_INBOX_KIND, OWNER_INBOX_PROTOCOL, formatOwnerInboxDigest } from '../../src/core/board/owner-inbox';
 import { containsSecret, hasUnredactedSecret, isSecretFieldName, redactSecretAssignments, replaceSecrets } from '../../src/core/security/secret-patterns';
+import { writePrivateFile } from '../../src/effects/terminal/herdr-notify-install';
 import { notifyConfigPath, notifyDeliveriesPath, notifyInstallRecordPath } from '../../src/effects/terminal/notify-read';
 import { createNotifyRelay, postNotifyEvent, postNotifyEventDetailed, runNotifyRelay } from '../../src/effects/terminal/notify-relay';
 import { tmpWorkspace } from '../helpers/repo-fixture';
@@ -1261,6 +1262,28 @@ else process.exit(2);
 const botFlags = ['--non-interactive', '--webhook-url', 'https://bot.example/routine', '--webhook-key', KEY];
 
 describe('herdr notify install and uninstall', () => {
+  test('Windows stages an empty notify file until its current-user ACL is verified', () => {
+    const root = tmpWorkspace('rh-notify-acl');
+    const target = notifyConfigPath({ REPO_HARNESS_HOME: root });
+    const stageWindowsFile = (path: string) => {
+      expect(existsSync(target)).toBe(false);
+      writeFileSync(path, '', { flag: 'wx' });
+    };
+    try {
+      expect(() => writePrivateFile(target, 'fixture', {
+        platform: 'win32',
+        stageWindowsFile: (path) => {
+          stageWindowsFile(path);
+          throw new Error('Could not create a private Windows notify file.');
+        },
+      })).toThrow('Could not create a private Windows notify file.');
+      expect(readdirSync(dirname(target))).toEqual([]);
+      writePrivateFile(target, 'fixture', { platform: 'win32', stageWindowsFile });
+      expect(readdirSync(dirname(target))).toEqual(['notify.env']);
+      expect(readFileSync(target, 'utf8')).toBe('fixture');
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
   test('install writes a private config, starts one parentless labeled relay, and writes the record last', () => {
     const f = cliFixture();
     try {

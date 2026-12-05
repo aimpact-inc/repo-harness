@@ -4,6 +4,7 @@ import {
   type FragmentKind,
   type FragmentRecord,
   type FragmentRequest,
+  type HostConfigStrategy,
   type SkippedOverride,
 } from './types';
 
@@ -11,9 +12,13 @@ export interface PlannedFragment {
   readonly owner: string;
   readonly selector: string;
   readonly kind: FragmentKind;
+  /** The ownership of the bytes that this edit replaces. */
+  readonly action: FragmentKind;
   readonly edit: FragmentEdit;
   /** The active record of the same owner and selector, when this edit refreshes it. */
   readonly previous: FragmentRecord | null;
+  /** The previous record's selector was absent. This edit starts a fresh claim. */
+  readonly readded: boolean;
   /** The fragment's text in the result, as the strategy locates it: what the ledger records as `inserted`. */
   readonly text: string;
   /** The outermost container that this edit created, from the content before it. */
@@ -87,10 +92,10 @@ export function planFile(
   const active = ledgerFragments.filter((record) => record.file === file);
   checkSelectors(file, applied, active);
 
-  const planned: { request: FragmentRequest; edit: FragmentEdit; previous: FragmentRecord | null; created: string | null }[] = [];
+  const planned: (Omit<PlannedFragment, 'text'> & { strategy: HostConfigStrategy })[] = [];
   let result = content;
   for (const request of applied) {
-    const edit = request.strategy.apply(result, request.selector, request.value);
+    let edit = request.strategy.apply(result, request.selector, request.value);
     // An edit whose text is already in place still claims its fragment, so the ledger records the owner.
     checkEdit(file, result, request, edit);
     const previous = active.find((record) => record.owner === request.owner && record.selector === request.selector) ?? null;
@@ -99,19 +104,28 @@ export function planFile(
       skipped.push({ code: 'host_config_override_skipped', file, owner: request.owner, selector: request.selector });
       continue;
     }
-    // The text at a recorded selector is no longer rh's: the user's value stays unless the plan input selects the edit.
-    if (previous && edit.removed !== previous.inserted && request.selected !== true) {
+    const range = previous && request.strategy.locate(result, request.selector);
+    const observed = range ? result.slice(range.start, range.end) : null;
+    const sameValue = (a: string, b: string) => a === b || request.strategy.sameValue?.(request.selector, a, b) === true;
+    const owned = previous !== null && observed !== null && sameValue(observed, previous.inserted);
+    // A missing selector can be added. A present user value requires an explicit override.
+    if (previous && observed !== null && !owned && request.selected !== true) {
       skipped.push({ code: 'host_config_user_value_kept', file, owner: request.owner, selector: request.selector });
       continue;
     }
+    if (observed !== null && observed === edit.removed && sameValue(observed, edit.inserted)) {
+      edit = { ...edit, inserted: observed };
+    }
+    const readded = previous !== null && previous.inserted !== '' && observed === null;
     const created = request.strategy.created?.(result, request.selector) ?? null;
+    const action = edit.removed === '' ? 'add' : owned && observed === edit.removed ? 'refresh' : 'override';
     result = result.slice(0, edit.at) + edit.inserted + result.slice(edit.at + edit.removed.length);
-    planned.push({ request, edit, previous, created });
+    planned.push({ owner: request.owner, selector: request.selector, kind: readded ? 'add' : request.kind, action, edit, previous, readded, created, strategy: request.strategy });
   }
 
-  const fragments = planned.map(({ request, edit, previous, created }): PlannedFragment => {
-    const range = request.strategy.locate(result, request.selector);
-    return { owner: request.owner, selector: request.selector, kind: request.kind, edit, previous, text: range ? result.slice(range.start, range.end) : '', created };
+  const fragments = planned.map(({ strategy, ...fragment }): PlannedFragment => {
+    const range = strategy.locate(result, fragment.selector);
+    return { ...fragment, text: range ? result.slice(range.start, range.end) : '' };
   });
   return { file, result, fragments, skipped };
 }

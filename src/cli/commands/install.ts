@@ -19,7 +19,7 @@ import type { ReportLanguageFlag } from '../installer/global-context';
 import { hasRecordedAntigravityState, recordedAntigravityHooks } from '../installer/targets/antigravity';
 import { ALL_TARGETS, getTarget, listTargetIds } from '../installer/targets/registry';
 import { planJsonConfigMigration } from '../installer/json-config-migration';
-import { planFile, type PlannedFragment } from '../../core/host-config/plan';
+import { planFile } from '../../core/host-config/plan';
 import { NO_OVERRIDES, formatOverride, parseOverride, unmatchedOverrides, type OverrideSelection } from '../../core/host-config/override';
 import type { FragmentRecord, SkippedOverride } from '../../core/host-config/types';
 import { openHostConfigGate, resolveUserConfigFile, type HostConfigFileChange, type HostConfigGate } from '../../effects/host-config/gate';
@@ -147,12 +147,6 @@ export interface HostConfigPreview {
 
 const NOT_LISTED = ['Global Working Rules files', 'CodeGraph configuration'] as const;
 
-/** The gate's rule for user bytes: an edit that removes nothing adds, one that removes rh's recorded text refreshes, any other overrides. */
-function plannedAction(fragment: PlannedFragment): 'add' | 'refresh' | 'override' {
-  if (fragment.edit.removed === '') return 'add';
-  return fragment.previous?.inserted === fragment.edit.removed ? 'refresh' : 'override';
-}
-
 /** The records that the install plans against: the projected ledger, or for an unrecorded JSON file the adoption that the install runs first. */
 function previewRecords(gate: HostConfigGate, env: NodeJS.ProcessEnv, requested: string, path: string, migrate: boolean): readonly FragmentRecord[] {
   const recorded = gate.recorded(requested);
@@ -167,7 +161,7 @@ function previewFile(gate: HostConfigGate, env: NodeJS.ProcessEnv, change: HostC
   const plan = planFile(path, content, change.fragments, previewRecords(gate, env, change.path, path, migrate));
   return [
     ...plan.fragments.filter((fragment) => fragment.edit.removed !== fragment.edit.inserted)
-      .map((fragment) => ({ path, selector: fragment.selector, action: plannedAction(fragment) })),
+      .map(({ selector, action }) => ({ path, selector, action })),
     ...plan.skipped.map((skip) => ({ path, selector: skip.selector, action: skip.code })),
   ];
 }

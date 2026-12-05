@@ -38,9 +38,9 @@ On a host without Herdr seats (for example on the `cloud` install profile, `docs
 | Council | `advisor`-triggered L3 consultation (`rh seats council --issue <n> --members <csv>`) across `{fable, carbon, astra}` | None. Writes read-only competing proposals to `/tmp/rh-council/<repo>/issue-<n>-<member>.md` | Edits source, commits, writes to GitHub, or talks to workers |
 | Gap reviewer | A different model family from the orchestrator, when one is available | None. Comments on the drafts | Rewrites the split or decides scope |
 | Worker | `worker-opus` (`opus` `high`), `worker-neon` (`neon` `high`), `worker-neon-deep` (`neon` `xhigh`), `worker-deep` (`sol` `high`), `worker` (`terra` `high`), `worker-light` (`glm-5.3-flash` / `deepseek-v4.1-flash` / `glm-5.4`) | Writer of one bundle or PR slot, dispatched by the coordinator; head owner of its PR (except native `codex` sandbox workers, where the coordinator pushes) | Posts its own claim, widens scope, merges, pushes to another owner's branch |
-| Acceptor | `gatekeeper` (`sol` `high`, or `gatekeeper-fallback` when `chatgpt` is exhausted) is the default Medium acceptor for non-OpenAI writers and High parallel acceptor #1. `rh board review --gatekeeper-light` selects Pi DeepSeek v4.1 Flash at high effort for the gatekeeper row. `reviewer` (`opus` `high`) is the Medium acceptor for OpenAI writers and High parallel acceptor #2. Read-only in its own Herdr seat (`references/acceptor.md` §1, §2.2) | Acceptor of one review in one round (`Seat: gatekeeper` or `Seat: reviewer`) | Reviews its own code, edits files, pushes code |
+| Acceptor | `gatekeeper` (`sol` `high`, or `gatekeeper-fallback` when `chatgpt` is exhausted) is the default single acceptor for non-OpenAI writers and dual parallel acceptor #1. `rh board review --gatekeeper-light` selects Pi DeepSeek v4.1 Flash at high effort for the gatekeeper row. `reviewer` (`opus` `high`) is the single acceptor for OpenAI writers and dual parallel acceptor #2. Read-only in its own Herdr seat ([references/acceptor.md §1](references/acceptor.md#1-who-accepts), [§2.2](references/acceptor.md#22-rounds)) | Acceptor of one review in one round (`Seat: gatekeeper` or `Seat: reviewer`) | Reviews its own code, edits files, pushes code |
 
-Any host's long-lived top-level session may hold any claim role under the stored `~/.repo-harness/config.json#seats` config. The High tier records two `PASS` rows (`Seat: gatekeeper` and `Seat: reviewer`), at least one with `Model relation: different-family` (`references/acceptor.md`).
+Any host's long-lived top-level session may hold any claim role under the stored `~/.repo-harness/config.json#seats` config. Required review rows, dual heads and model-family rules live in [references/acceptor.md §1](references/acceptor.md#1-who-accepts) and [§2.2](references/acceptor.md#22-rounds).
 
 A Claude seat can use the Claude Code advisor tool through its
 `advisor_model` setting. Advice from that tool is not an acceptance or
@@ -88,6 +88,8 @@ The owner gives an instruction one time, in either the orchestrator's pane or th
 - When the words leave the items open, the two seats use the list that the owner saw, choose the reading together and log it. They do not ask the owner again.
 - A peer message alone is still no authorization, and the words cover only the case that they name. When the words are not in the pane, the orchestrator tells the advisor and does not act.
 - I1 or I2 items, releases and production deployments need the owner's explicit words for that item. Either pane is enough. The two seats cannot choose a wider reading for these items, and a joint decision does not replace the words.
+
+The Settings app authorizes routes outside the shipped seat catalog. A seat can select an entry in its pool with `rh seats use <seat> <runtime/model|owner> --issue <n>` or `--parent <n>`. The command records the old and new routes, the reason and the agent on that item. Board dispatch and review can use the next verified pool entry for an unavailable route. Review still applies its family rules.
 
 A wider or standing rule needs the owner to say so, because a seat that widens an authorization spends the owner's money or attention without a decision. Users have special cases, and most of them are temporary. Record a temporary exception with its end (a time or an event), carry it out for that case, and let it lapse. Do not turn it into a standing rule or a product default, and do not refuse it because the standing rule says otherwise. Ask the owner one time, with a recommendation and the default that proceeds; do not raise a declined item again. A comment is a record: a local seat writes it, and a locally run command may read it as data; it never starts an action. On a `gh`-only host without Herdr panes, the owner's instruction arrives directly in the active session with no cross-pane `hc read` step (`references/coordinator-gh.md`).
 
@@ -172,36 +174,19 @@ map ─▶ split ─▶ gap review ─▶ publish ─▶ dispatch ─▶ worker 
   codes and the cloud GraphQL HTTP 403 hand-off (#3880):
   `references/coordinator-gh.md` §9, §9.4.
 - Merge by rule, every tier. In an owner-approved batch, the orchestrator
-  merges a Medium or High PR when its acceptance record is PASS for the
-  head, `Required / CI` passed and each review-bot comment has a response.
-  A dual head (an I1/I2 or I3 path, a `touches:credentials` link, or
-  incomplete evidence) also needs its cross-model review PASS. A Low PR that meets the
-  Low accept-seat skip merges on `Required / CI` and its verification
-  evidence, with no acceptance record. The board `tier_low` status is
-  provisional; confirm the evidence before the merge (`references/acceptor.md` §1). The rolling projection PR
-  (`archctx/projection`) merges on green CI; its merge is its acceptance.
-  Scheduled `follow` runs publish it once per day (or immediately when the
-  freshness gate would fail), and release prep invokes
-  `rh arch projection publish once`.
-- Review rounds. A review grades only the lines that the PR changes and
-  has at most three rounds (round 3 only as one same-branch focused fix check
-  after a round-2 blocking finding). Round 2 and round 3 are fix checks under
-  `references/acceptor.md` §2.2. An earlier-round `PASS` row carries forward
-  while each hop delta is observed and touches no I1/I2 or I3 path (never past
-  round 3), so a fix round reruns only the failing seat. An unobserved delta
-  or a delta on an I1/I2 or I3 path requires both seats on the current head.
-  Apply the finding bar in `references/acceptor.md` §3.
-  The orchestrator merges on round 2 (or after a passing round-3 fix check) when
-  only P2 or P3 findings remain. After a round-2 blocking finding, order one
-  focused fix check (`Round: 3`, `Reading: fix check`) by the failing reviewer
-  only; close and redispatch when round 3 fails, the fix touches an I1/I2 or
-  I3 path (or `fix_delta_files === null`), or `orchestrator` + `advisor` log a
-  joint scope-wrong decision. P2 and P3 findings stay in the review
-  record; only a P0 or P1 defect or an owner-named item opens an issue. A
-  new P0 finding, or a new P1 finding on I1 or I2, goes to the owner as a
-  notice. Details: `references/acceptor.md` §2.2. For issue-flow review
-  loops, this rule replaces the three-round cap of the managed global
-  working rules.
+  merges a PR once it satisfies its review rule or Low accept-seat skip in
+  [references/acceptor.md §1](references/acceptor.md#1-who-accepts) and
+  [§2.2](references/acceptor.md#22-rounds), `Required / CI` passes and each
+  review-bot comment has a response. The rolling projection PR
+  (`archctx/projection`) merges on green CI; its merge is its acceptance
+  (scheduled `follow` runs publish it once per day or before freshness fails,
+  and release prep invokes `rh arch projection publish once`).
+- Review rounds. Round limits, fix-check carry, stop rules and the P0–P3
+  finding bar live in
+  [references/acceptor.md §2.2](references/acceptor.md#22-rounds) and
+  [§3](references/acceptor.md#3-findings) (replaces the managed global working
+  rules' review-round cap for issue-flow loops). A new P0 finding, or a new P1
+  finding on I1 or I2, goes to the owner as a notice.
 - Dispatch. After the owner approves a batch parent and its plan comment,
   the orchestrator dispatches the plan's bundles in plan order with no other
   owner step. Each bundle goes to one worker as one decision-complete
@@ -264,86 +249,15 @@ map ─▶ split ─▶ gap review ─▶ publish ─▶ dispatch ─▶ worker 
   locally posts it in the same turn (`references/coordinator-gh.md` §9.3;
   cloud GraphQL hand-off in §9.4).
 - Auto-pilot (local Herdr host only; `remote_only` on the `cloud` install
-  profile). Only the owner's local instruction (typed in the
-  orchestrator's or the advisor's pane, verified with `hc read <seat>`)
-  turns auto-pilot on or off. A GitHub comment or peer message alone never
-  activates it. `/repo-harness-autopilot` without a subcommand turns
-  auto-pilot on (and runs `rh board advisor-timer start`) when off, shows
-  status without changes when on, and reports an error without changes when
-  state cannot be read. The orchestrator runs
-  `rh autopilot start [--cadence <minutes>]` (also starting `advisor-timer`),
-  `rh autopilot stop [--reason <text>]`, and `rh autopilot status`. An explicit
-  local stop always wins. The resident per-repository advisor timer
-  (`rh board advisor-timer --watch`, started at `SessionStart` for both
-  `orchestrator` and `advisor`, or via `rh board advisor-timer start`) wakes
-  on `hcEvents` and issue events, plus `cadence_minutes` while auto-pilot is on
-  (skipping unchanged boards as `board_unchanged` and cancelling the early tick
-  after `capacity-ready` + dispatch; no scheduled plan tick when auto-pilot is off,
-  `references/advisor.md` §2.1), auto-reconciles per-parent `attention-watch`,
-  emits `[rh-notice] capacity-ready #<parent>` when worker slots open, and
-  escalates `[rh-attention] P1 autopilot-stalled <reason>` once after 4 consecutive
-  skips of the same fault/stall reason (`rh doctor` warns at `>= 2` consecutive
-  fault skips; `advisor_in_reset` is active
-  while a live claim PID holds a matching open request, or when unclaimed with
-  `transcript_bytes >= 32 MiB`, matching transcript, and age `<= 20m`). Stopping
-  auto-pilot leaves the advisor timer running for event wakes only. Non-I1/I2/deployment standalone
-  open issues auto-intake into the workshop batch via `orch-adv` dual sign-off
-  (`rh board post advisor-plan`, `rh board post decision`,
-  `rh board triage-apply`); unattended dispatch and merge execute batch-parent
-  units once attached (`references/orchestrator.md` §9.4). Dispatch plans
-  and triage proposals live on GitHub Board with pointer-only `hc send`
-  notices (`[rh-notice] advisor-plan <repoId> <comment-url>`), zero `/tmp`
-  plan shadow files, and `transcript_bytes >= 32 MiB`-only handoff reset
-  with minimal board-pointer `handoff.md` (`## Board pointers`,
-  `## Open blockers`, `## Resume checklist`) and zero proactive `compact`. When
-  `publication.acceptance_merge` is `on`, `rh board merge` enforces the
-  auto-pilot merge bar for batch-parent PRs and calls `rh publication merge`
-  as its executor. The orchestrator never calls `rh publication merge`
-  directly to skip that bar. Under that bar, every PR requires `Required / CI`,
-  zero unresolved human review threads, answered review-bot comments, and a
-  rollback line; a PR off I1/I2 paths (Medium, High or unknown tier) keeps one
-  claimed `different-family` `PASS` row, while a dual head (I1/I2 or I3 path,
-  `touches:credentials`, or incomplete evidence) requires two distinct claimed
-  `PASS` rows including at least one `different-family` row. An earlier-round
-  `PASS` row carries on R1->R2 and R2->R3 only when every hop's
-  `fix_delta_files` is observed and touches no I1/I2 or I3 path (any delta
-  touching such a path requires both seats on the current head). Low PRs keep the verified accept-seat skip
-  (`Required / CI`, executed verification commands in the PR body, and a
-  rollback line). While auto-pilot is on, keep `rh seats council` at zero
-  members by default, start with one cross-family member when needed, and
-  use two or three only for a rare major fork. Only High security / I1 / I2
-  uncertainty (`high_security_uncertain`: `touches:credentials`,
-  `paths === null`, `src/core/security/**`, `src/effects/evidence/secret-env.ts`,
-  `src/effects/host-config/gate.ts`, `src/cli/installer/uninstall.ts`,
-  `src/effects/operator/worktree-cleanup-removal.ts`,
-  `scripts/ship-worktrees.sh`, `scripts/worktree-merge-lib.sh`) and production release
-  or deployment requests (`deployment_request`: `scripts/release-owner-steps.sh`,
-  `deploy/sql/**`) ask the owner through
-  `rh board post hold --target <item> --park <category> --reason "<decision>"`;
-  non-I1/I2 `assets/review-high-list.v1.json` paths keep High-tier review
-  without owner parking. Clearing a path-required PR park requires a strictly
-  newer write-access `rh board post release` matching `Category:` and exact
-  40-hex `Subject: <head_sha>` on that non-truncated PR thread (issue and
-  parent holds, including parks on an issue thread, clear with a plain
-  `Reason:`-only release). `rh board dispatch` skips
-  a parked unit (`parked`). Ordinary dispatch also skips its open
-  `blocked-by` dependents (`blocked`). In `merge_order`, a park blocks only
-  its own item and its open `blocked-by` or stacked-PR dependents.
-  `attention-watch` backs off `1m -> 5m -> 15m` on transient collect/source
-  errors (`[rh-attention] P1 watcher-collect-error #<parent>` on failure 3),
-  wakes on `hcEvents`, monitors `orchestrator` <-> `advisor` A22 progress
-  fingerprints `(screen_hash, child_pids_digest, transcript_bytes)` (`> 5m`),
-  escalates once per signature on `renudge_cap` (`[rh-attention] P1
-  renudge-cap-escalated #<parent>`), and exempts P0/P1 findings on `advisor`
-  (including escalations and `watcher-collect-error`) and auto-pilot `R8`/`R9`
-  wakes from `ADVISOR_WAKES_PER_DAY = 8`. `R9` (`batch_merge_opportunity` /
-  `Batch-mergeable PRs`) notifies `advisor` when `>= 2` accepted file-disjoint
-  same-base PRs qualify; direct sequential merge in plan merge order via
-  `rh board merge` / `rh publication merge` with no `batch/*` integration
-  branch, no new PR, and no new CI run (`references/board.md`,
-  `references/coordinator-gh.md` §9.1). Closed-parent batch retros go inline via `hc send` to the orchestrator
-  for GitHub posting on the closed parent (`references/advisor.md` §5; zero
-  `/tmp` shadow plan or retro files). Soft target (auto-pilot on or off): keep
-  about
-  5 busy writer seats and 5 CI runs active in parallel when disjoint ready
-  issues exist (within the 8 live-worker cap). Never create synthetic issues.
+  profile). Only the owner's local instruction (typed in the orchestrator's or
+  the advisor's pane, verified with `hc read <seat>`) turns auto-pilot on or
+  off, and an explicit local stop always wins. The auto-pilot merge bar
+  (`rh board merge` -> `rh publication merge`), advisor timer, standalone
+  workshop auto-intake and owner parking/release rules live in
+  [references/orchestrator.md §9.4](references/orchestrator.md#94-auto-pilot-mode);
+  council restraint lives in
+  [references/orchestrator.md §3.1](references/orchestrator.md#31-planning-tiers-and-council)
+  (with review depth, rounds and carry in
+  [references/acceptor.md §1](references/acceptor.md#1-who-accepts) and
+  [§2.2](references/acceptor.md#22-rounds), and advisor tick mechanics in
+  [references/advisor.md §2.1](references/advisor.md#21-advisor-timer-dispatch-plan-auto-pilot-on-or-off)).

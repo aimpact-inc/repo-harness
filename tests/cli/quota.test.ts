@@ -5,7 +5,9 @@ import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { repoHarnessRepoIdFor } from '../../src/effects/repo-registry';
 import { lifecycleIndexPath } from '../../src/effects/board/lifecycle-index';
-import { readCodexQuota } from '../../src/effects/board/quota';
+import { readCodexQuota, readQuotaReport } from '../../src/effects/board/quota';
+import { quotaCachePath } from '../../src/effects/board/quota-cache';
+import { quotaCheckedSeat } from '../../src/cli/commands/seats-runtime';
 import { isWaitingShellForeground, PI_SEAT_STARTUP_TIMEOUT_MS } from '../../src/core/board/pi-seat-startup';
 import { waitForPiSeatStartup } from '../../src/effects/board/pi-seat-startup';
 import { HERDR_CORE_TIMEOUT_MS, HerdrCoreError, RH_LABEL, type HcTerminal } from '../../src/effects/terminal/herdr-core';
@@ -22,6 +24,8 @@ import {
   decodeCodexRateLimitsResult,
   decodeQuotaReport,
   formatQuotaReport,
+  QUOTA_CACHE_TTL_MS,
+  QUOTA_STALE_MS,
   unknownQuotaReading,
   type QuotaReport,
 } from '../../src/core/board/quota';
@@ -645,6 +649,25 @@ describe('quota classification', () => {
     const line = formatQuotaReport(buildQuotaReport([decodeCodexRateLimitsResult({ rateLimits: { primary: weekly, secondary: null } }, new Date(NOW).toISOString())], NOW));
     expect(line).toStartWith('chatgpt: normal | primary normal 5% used, pace +0.2, ');
     expect(line).toContain('; secondary absent | read ');
+    expect(line).toEndWith(`read ${new Date(NOW).toISOString()} (0s ago)`);
+
+    // Freshness age, stale marker, and window-level unknown reasons are visible in formatted quota output.
+    const freshAge = formatQuotaReport(buildQuotaReport([
+      decodeCodexRateLimitsResult({ rateLimits: { primary: weekly, secondary: null } }, new Date(NOW - 12 * 60_000).toISOString()),
+    ], NOW));
+    expect(freshAge).toContain(`read ${new Date(NOW - 12 * 60_000).toISOString()} (12m ago)`);
+    const staleLine = formatQuotaReport(buildQuotaReport([
+      decodeClaudeQuotaCapture({ observed_at: new Date(NOW - 90 * 60_000).toISOString(), rate_limits: { seven_day: week(10, 84) } }),
+    ], NOW));
+    expect(staleLine).toContain('claude: unknown | reading older than 30 min |');
+    expect(staleLine).toContain('(1h 30m ago, stale)');
+    const agyMissingWeekly = decodeAgyUsage(
+      `Gemini Models\tFive Hour Limit Remaining\t90%\t${new Date(NOW + 2 * HOUR).toISOString()}`,
+      new Date(NOW - 5 * 60_000).toISOString(),
+    )!;
+    const agyUnknownLine = formatQuotaReport(buildQuotaReport([agyMissingWeekly.agy_gemini], NOW));
+    expect(agyUnknownLine).toStartWith('agy_gemini: unknown | agy /usage did not report a weekly limit |');
+    expect(agyUnknownLine).toEndWith(`read ${new Date(NOW - 5 * 60_000).toISOString()} (5m ago)`);
   });
 });
 
@@ -791,8 +814,16 @@ function poolFixture(...runtimes: string[]) {
 }
 
 describe('rh seats pool', () => {
-  test('Pi uses PATH and the configured provider prefix without running Pi or agy', () => {
-    const f = poolFixture('pi');
+  test('Pi verifies Magpie and excludes missing, blocked, and unknown providers', () => {
+    const f = poolFixture();
+    const pi = join(f.env.PATH, 'pi');
+    writeFileSync(pi, `#!${process.execPath}
+if (process.argv.slice(2).join(' ') !== 'list') process.exit(1);
+console.log('No packages installed.');
+`, { mode: 0o755 });
+    const extensions = join(f.home, '.pi', 'agent', 'extensions');
+    mkdirSync(extensions, { recursive: true });
+    writeFileSync(join(extensions, 'magpie.ts'), '');
     const seats = { ...PI_ACP_SEATS, routing: { ...PI_ACP_SEATS.routing, unavailable_pi_providers: ['magpie/group'] } };
     writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({ seats }));
     const result = f.run();
@@ -800,20 +831,25 @@ describe('rh seats pool', () => {
     const pool = decodeSeatPool(JSON.parse(result.stdout));
     expect(pool.runtimes.find(entry => entry.id === 'pi')).toEqual({ id: 'pi', installation: 'available', sign_in: 'not_checked', models: 'not_checked' });
     expect(pool.seats.find(row => row.seat === 'worker')?.pool).toMatchObject([
-      { model: 'antigravity-acp/gemini-4-neon', account: 'antigravity_acp', reason: 'pi on PATH; provider not checked' },
-      { model: 'magpie/codex/gpt-6.2-sol', account: 'chatgpt', reason: 'pi on PATH; provider not checked' },
-      { model: 'zai/glm-5.3-flash', reason: 'pi on PATH; provider not checked' },
-      { model: 'antigravity-acp/gemini-4-hydrogen', account: 'antigravity_acp', reason: 'pi on PATH; provider not checked' },
+      { model: 'magpie/codex/gpt-6.2-sol', account: 'chatgpt', status: 'available' },
+      { model: 'zai/glm-5.3-flash', status: 'available' },
     ]);
-    expect(pool.seats.find(row => row.seat === 'worker')?.excluded).toContainEqual(expect.objectContaining({ model: 'magpie/group/deepseek-v4.1-flash', status: 'provider_unavailable' }));
-    expect(pool.seats.find(row => row.seat === 'advisor')?.pool.map(entry => [entry.model, entry.account])).toEqual([
-      ['antigravity-acp/gemini-4-neon', 'antigravity_acp'], ['antigravity-acp/gemini-4-carbon', 'antigravity_acp'],
-    ]);
-    expect(pool.seats.find(row => row.seat === 'worker-neon-deep')?.configured).toMatchObject({ in_pool: true });
+    expect(pool.seats.find(row => row.seat === 'worker')?.excluded).toEqual(expect.arrayContaining([
+      expect.objectContaining({ model: 'antigravity-acp/gemini-4-neon', status: 'provider_missing' }),
+      expect.objectContaining({ model: 'antigravity-acp/gemini-4-hydrogen', status: 'provider_missing' }),
+      expect.objectContaining({ model: 'magpie/group/deepseek-v4.1-flash', status: 'provider_unavailable' }),
+    ]));
+    expect(pool.seats.find(row => row.seat === 'advisor')?.pool).toEqual([]);
+    expect(pool.seats.find(row => row.seat === 'worker-neon-deep')?.configured).toMatchObject({ in_pool: false, reason: 'provider_missing' });
     expect(pool.seats.find(row => row.seat === 'worker-light')?.pool).toContainEqual(expect.objectContaining({ model: 'magpie/zcode/GLM-5.4' }));
     expect(result.stdout).not.toContain('signed in');
-    expect(existsSync(f.env.SEAT_POOL_LOG)).toBe(false);
     expect(JSON.parse(readFileSync(f.cache, 'utf8'))).toEqual(JSON.parse(result.stdout));
+
+    writeFileSync(pi, `#!${process.execPath}\nprocess.exit(2);\n`, { mode: 0o755 });
+    const unknown = f.run();
+    expect(unknown.status, unknown.stderr).toBe(0);
+    const row = decodeSeatPool(JSON.parse(unknown.stdout)).seats.find(entry => entry.seat === 'worker');
+    expect(row?.excluded).toContainEqual(expect.objectContaining({ model: 'antigravity-acp/gemini-4-neon', status: 'unknown' }));
   });
 
   test.each([
@@ -959,7 +995,7 @@ describe('rh seats launch availability', () => {
     const refused = launchSeat('worker', f.env);
     expect([refused.status, refused.stdout, JSON.parse(refused.stderr)]).toEqual([1, '', {
       ok: false, error: 'seat_provider_unavailable',
-      message: expect.stringMatching(/The worker seat cannot launch\. codex: Runtime not found on PATH\. See seats\.worker\.model\..*Available pool for worker: pi antigravity-acp\/gemini-4-neon, pi magpie\/codex\/gpt-6\.2-sol, pi zai\/glm-5\.3-flash, pi magpie\/group\/deepseek-v4\.1-flash, pi antigravity-acp\/gemini-4-hydrogen/u),
+      message: expect.stringMatching(/The worker seat cannot launch\. codex: Runtime not found on PATH\. See seats\.worker\.model\..*Available pool for worker: pi zai\/glm-5\.3-flash\.$/u),
     }]);
     expect(existsSync(tab)).toBe(false);
     expect(existsSync(f.env.SEAT_POOL_LOG)).toBe(false);
@@ -1058,6 +1094,32 @@ describe('rh seats launch availability', () => {
     expect(result.status, result.stderr).toBe(0);
     expect(JSON.parse(readFileSync(tab, 'utf8')).argv).toContain('magpie');
     expect(existsSync(f.env.SEAT_POOL_LOG)).toBe(false);
+  });
+
+  test('planned worker and reviewer launches honor the Claude saving reservation', async () => {
+    const f = poolFixture();
+    const worker = DEFAULT_SEATS_CONFIG['worker-opus'];
+    const reviewer = { ...DEFAULT_SEATS_CONFIG.reviewer, advisor_model: 'fable' };
+    const seats = { ...DEFAULT_SEATS_CONFIG, reviewer };
+    writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({ seats }));
+    const now = Date.now();
+    const capture = { observed_at: new Date(now).toISOString(), rate_limits: {
+      seven_day: { used_percentage: 81, resets_at: Math.floor(now / 1000) + 3600 },
+    } };
+    writeFileSync(join(f.home, '.repo-harness', 'quota', 'claude.json'), JSON.stringify(capture));
+    const quota = seatAccountQuotas([classifyQuotaReading(decodeClaudeQuotaCapture(capture), now)], seats.routing);
+    const probes: SeatPoolProbe[] = [{ id: 'claude', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: 'opus', disabled: false }] }];
+
+    const dispatch = seatLaunch('worker-opus', {}, f.env, ROOT, undefined, {
+      probes, quota, route: { id: 'worker-opus', seat: worker, line: 'route: worker-opus' },
+    });
+    const review = seatLaunch('reviewer', { pr: '42' }, f.env, ROOT,
+      { id: 'reviewer', seat: reviewer, line: 'reviewer: reviewer' }, { probes });
+    const outcomes = await Promise.allSettled([dispatch, review]);
+    expect(outcomes).toMatchObject([
+      { status: 'rejected', reason: { code: 'seat_quota_reserved' } },
+      { status: 'rejected', reason: { code: 'seat_quota_reserved' } },
+    ]);
   });
 
   test.skipIf(process.platform === 'win32')('rh seats launch probes pool and reads quota on its own while seatLaunch with preflight reuses supplied probes and quota (#3896)', async () => {
@@ -1496,9 +1558,164 @@ ${agyCatalogScript('signed_out', '1.5.21')}`);
     expect(text.stdout).toContain('route simple_deep: worker-neon-deep (agy gemini-4-neon-xhigh; agy_gemini unknown)');
     expect(text.stdout).toContain('advisor: advisor (agy gemini-4-carbon-high; agy_gemini unknown)');
     const calls = readFileSync(f.agyLog, 'utf8').trim().split('\n').map(line => JSON.parse(line));
-    expect(calls).toEqual(Array.from({ length: 2 }, () => ({
+    expect(calls).toEqual([{
       args: ['-p', '/usage'], cwd: expect.stringContaining('rh-agy-quota-'), files: [], stdinIgnored: true,
-    })));
+    }]);
+  });
+
+  test('shares one 0600 TTL cache across readQuotaReport and quotaCheckedSeat with injected clock, refreshes at TTL and window reset, and preserves unowned files', async () => {
+    expect(QUOTA_CACHE_TTL_MS).toBeLessThan(QUOTA_STALE_MS);
+    const f = fixture('90-left', true);
+    configureAgySeats(f.home);
+    let clock = Date.parse('2026-12-05T10:00:00.000Z');
+    const resets5h = new Date(clock + 2 * HOUR).toISOString();
+    const resets7d = new Date(clock + 84 * HOUR).toISOString();
+    const agyState = join(f.home, 'agy-remaining');
+    writeFileSync(agyState, '80');
+    writeFileSync(join(f.env.PATH, 'agy'), `#!${process.execPath}
+${agyCatalogScript(['gemini-4-neon', 'claude-opus-5-5-high', 'gemini-4-carbon-high'], '1.5.21', `
+  const fs = require('node:fs');
+  fs.appendFileSync(${JSON.stringify(f.agyLog)}, JSON.stringify(process.argv.slice(2)) + '\\n');
+  const rem = fs.readFileSync(${JSON.stringify(agyState)}, 'utf8').trim();
+  console.log('Gemini Models\\tWeekly Limit Remaining\\t' + rem + '%\\t${resets7d}');
+  console.log('Gemini Models\\tFive Hour Limit Remaining\\t90%\\t${resets5h}');
+  console.log('Claude and GPT models\\tWeekly Limit Remaining\\t70%\\t${resets7d}');
+  console.log('Claude and GPT models\\tFive Hour Limit Remaining\\t90%\\t${resets5h}');
+  process.exit(0);
+`)}`, { mode: 0o755 });
+    writeFileSync(join(f.env.PATH, 'codex'), `#!${process.execPath}
+const fs = require('node:fs');
+const out = m => process.stdout.write(JSON.stringify(m) + '\\n');
+require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+  const m = JSON.parse(line);
+  if (m.method === 'initialize') out({ id: m.id, result: {} });
+  else if (m.method === 'account/rateLimits/read') {
+    fs.appendFileSync(${JSON.stringify(f.log)}, 'read\\n');
+    out({ id: m.id, result: { rateLimits: {
+      primary: { usedPercent: 20, windowDurationMins: 300, resetsAt: ${Date.parse(resets5h) / 1000} },
+      secondary: { usedPercent: 10, windowDurationMins: 10080, resetsAt: ${Date.parse(resets7d) / 1000} },
+      credits: null, planType: 'pro', rateLimitReachedType: null,
+    } } });
+  }
+});`, { mode: 0o755 });
+    const count = (path: string) => existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n').filter(Boolean).length : 0;
+
+    // Ten reads within the TTL interval spawn each provider once and write a 0600 repo-harness.quota.v1 cache.
+    let last!: QuotaReport;
+    for (let i = 0; i < 10; i += 1) {
+      last = await readQuotaReport(f.env, 95, { now: () => clock });
+      clock += 60_000;
+    }
+    expect([count(f.log), count(f.agyLog)]).toEqual([1, 1]);
+    const cacheFile = quotaCachePath(f.env);
+    expect(decodeQuotaReport(JSON.parse(readFileSync(cacheFile, 'utf8'))).read_at).toBe('2026-12-05T10:00:00.000Z');
+    if (process.platform !== 'win32') expect(statSync(cacheFile).mode & 0o777).toBe(0o600);
+    expect(formatQuotaReport(last)).toContain('(9m ago)');
+
+    // Re-classifying at a stricter exhaustion line reuses the cache without probing.
+    const stricter = await readQuotaReport(f.env, 10, { now: () => clock });
+    expect([count(f.log), count(f.agyLog)]).toEqual([1, 1]);
+    expect(stricter.accounts.find(a => a.account === 'chatgpt')?.state).toBe('exhausted');
+
+    // Advancing to the TTL boundary refreshes each provider once.
+    clock = Date.parse('2026-12-05T10:00:00.000Z') + QUOTA_CACHE_TTL_MS;
+    writeFileSync(agyState, '0');
+    const refreshed = await readQuotaReport(f.env, 95, { now: () => clock });
+    expect([count(f.log), count(f.agyLog)]).toEqual([2, 2]);
+    expect(refreshed.accounts.find(a => a.account === 'agy_gemini')?.state).toBe('exhausted');
+
+    // quotaCheckedSeat reuses the shared cache (zero extra probes) and refuses an exhausted agy_gemini seat.
+    const seats = JSON.parse(readFileSync(join(f.home, '.repo-harness', 'config.json'), 'utf8')).seats;
+    const savedNow = Date.now;
+    Date.now = () => clock;
+    try {
+      await expect(quotaCheckedSeat('worker-neon', seats, seats['worker-neon'], f.env, undefined))
+        .rejects.toMatchObject({ code: 'seat_quota_exhausted', message: expect.stringContaining('agy_gemini') });
+    } finally {
+      Date.now = savedNow;
+    }
+    expect([count(f.log), count(f.agyLog)]).toEqual([2, 2]);
+
+    // Crossing a cached window reset inside the TTL window triggers a fresh probe instead of post-reset unknown.
+    clock = Date.parse(resets5h);
+    const afterReset = await readQuotaReport(f.env, 95, { maxAgeMs: 4 * HOUR, now: () => clock });
+    expect([count(f.log), count(f.agyLog)]).toEqual([3, 3]);
+    expect(afterReset.read_at).toBe(resets5h);
+
+    // An unowned file at the cache path is preserved while live reads still succeed.
+    const unowned = JSON.stringify({ owner: 'keep-me' });
+    writeFileSync(cacheFile, unowned);
+    const live = await readQuotaReport(f.env, 95, { maxAgeMs: 0, now: () => clock });
+    expect([count(f.log), count(f.agyLog)]).toEqual([4, 4]);
+    expect(live.accounts.find(a => a.account === 'chatgpt')?.state).toBe('unknown');
+    expect(readFileSync(cacheFile, 'utf8')).toBe(unowned);
+  });
+
+  test('different CODEX_HOME gets a live read under the same HOME and a partial refresh preserves another provider TTL', async () => {
+    const f = fixture(null, true);
+    let clock = Date.parse('2026-12-05T10:00:00.000Z');
+    const resets5h = new Date(clock + 4 * HOUR).toISOString();
+    const resets7d = new Date(clock + 84 * HOUR).toISOString();
+    const profileA = join(f.home, 'codex-a');
+    const profileB = join(f.home, 'codex-b');
+    mkdirSync(profileA);
+    mkdirSync(profileB);
+    writeFileSync(join(f.env.PATH, 'codex'), `#!${process.execPath}
+const fs = require('node:fs');
+const out = m => process.stdout.write(JSON.stringify(m) + '\\n');
+require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+  const m = JSON.parse(line);
+  if (m.method === 'initialize') out({ id: m.id, result: {} });
+  else if (m.method === 'account/rateLimits/read') {
+    fs.appendFileSync(${JSON.stringify(f.log)}, (process.env.CODEX_HOME || 'default') + '\\n');
+    const used = process.env.CODEX_HOME === ${JSON.stringify(profileB)} ? 97 : 10;
+    out({ id: m.id, result: { rateLimits: {
+      primary: { usedPercent: used, windowDurationMins: 300, resetsAt: ${Date.parse(resets5h) / 1000} },
+      secondary: { usedPercent: used, windowDurationMins: 10080, resetsAt: ${Date.parse(resets7d) / 1000} },
+      credits: null, planType: 'pro', rateLimitReachedType: null,
+    } } });
+  }
+});`, { mode: 0o755 });
+    writeFileSync(join(f.env.PATH, 'agy'), `#!${process.execPath}
+${agyCatalogScript(['gemini-4-neon', 'claude-opus-5-5-high', 'gemini-4-carbon-high'], '1.5.21', `
+  require('node:fs').appendFileSync(${JSON.stringify(f.agyLog)}, 'usage\\n');
+  console.log('Gemini Models\\tWeekly Limit Remaining\\t80%\\t${resets7d}');
+  console.log('Gemini Models\\tFive Hour Limit Remaining\\t90%\\t${resets5h}');
+  console.log('Claude and GPT models\\tWeekly Limit Remaining\\t70%\\t${resets7d}');
+  console.log('Claude and GPT models\\tFive Hour Limit Remaining\\t90%\\t${resets5h}');
+  process.exit(0);
+`)}`, { mode: 0o755 });
+    const count = (path: string) => existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n').filter(Boolean).length : 0;
+
+    // 1. Different CODEX_HOME under the same HOME must not reuse another profile's cached chatgpt reading.
+    const envA = { ...f.env, CODEX_HOME: profileA };
+    const envB = { ...f.env, CODEX_HOME: profileB };
+    const reportA = await readQuotaReport(envA, 95, { now: () => clock });
+    expect(reportA.accounts.find(a => a.account === 'chatgpt')?.state).toBe('normal');
+    expect(count(f.log)).toBe(1);
+
+    clock += 60_000;
+    const reportB = await readQuotaReport(envB, 95, { now: () => clock });
+    expect(reportB.accounts.find(a => a.account === 'chatgpt')?.state).toBe('exhausted');
+    expect(count(f.log)).toBe(2);
+
+    clock += 60_000;
+    expect((await readQuotaReport(envB, 95, { now: () => clock })).accounts.find(a => a.account === 'chatgpt')?.state).toBe('exhausted');
+    expect(count(f.log)).toBe(2);
+
+    // 2. Partial refresh (enabling Antigravity at 10:14) must not extend Codex's 10:01 fetched_at past the 15 min TTL.
+    clock = Date.parse('2026-12-05T10:14:00.000Z');
+    configureAgySeats(f.home);
+    await readQuotaReport(envB, 95, { now: () => clock });
+    expect([count(f.log), count(f.agyLog)]).toEqual([2, 1]);
+    const midCache = decodeQuotaReport(JSON.parse(readFileSync(quotaCachePath(envB), 'utf8')));
+    expect(midCache.cache?.chatgpt?.fetched_at).toBe('2026-12-05T10:01:00.000Z');
+    expect(midCache.cache?.agy_gemini?.fetched_at).toBe('2026-12-05T10:14:00.000Z');
+
+    // At 10:16, Codex is 15 min old (expired -> re-probed), while Agy is 2 min old (still cached).
+    clock = Date.parse('2026-12-05T10:16:00.000Z');
+    await readQuotaReport(envB, 95, { now: () => clock });
+    expect([count(f.log), count(f.agyLog)]).toEqual([3, 1]);
   });
 
   test('skips default native agy seats in route preview and advisor when Antigravity is disabled in Hosts (#3694)', () => {

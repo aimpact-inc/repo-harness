@@ -1,10 +1,10 @@
 import { afterEach, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, watch, writeFileSync } from 'fs';
-import { join } from 'path';
-import { tmpWorkspace } from '../helpers/repo-fixture';
+import { delimiter, join } from 'path';
+import { commitAll, initGitRepo, run as runCmd, tmpWorkspace } from '../helpers/repo-fixture';
 import {
-  HERDR_APP_NOT_SENT, HerdrCoreError, MAX_PANES_PER_TAB, RH_LABEL, RH_NOTIFY_LABELS, RH_NOTIFY_RELAY,
+  HERDR_APP_NOT_SENT, HerdrCoreError, HerdrSpaceMismatchError, MAX_PANES_PER_TAB, RH_LABEL, RH_NOTIFY_LABELS, RH_NOTIFY_RELAY,
   boardHostPorts, boardSeatTerminals, buildHerdrSeatPlacement, executeHerdrSeatPlacement, hcEvents, hcGet, hcKill, hcLabel, hcList, hcListAsync,
   hcRead, hcRm, hcRun, hcKeys, hcSend, hcServerStatusAsync, hcWait, herdrAppCommand, herdrAppDo,
   herdrAppList, herdrAppSpaceTabs, planHerdrPlacement, prepareSplitArgv, recordPendingTabPlacement,
@@ -344,6 +344,15 @@ test('environment: no notify secret key reaches a sync, async or event-stream ch
   expect(leaked(keys)).toEqual([]);
 });
 
+test('environment: Windows notify secret keys are stripped regardless of case', () => {
+  const run = fake('ok', { terminals: [] });
+  const options = { env: { ...run.env, webhook_key: 'dummy' }, platform: 'win32' as const };
+  hcList(RH_NOTIFY_LABELS, options);
+  const keys = run.envKeys();
+  expect(keys).toContain('FAKE_MODE');
+  expect(keys).not.toContain('webhook_key');
+});
+
 test('environment: no notify secret key reaches the child from the process.env default', () => {
   const run = fake('ok', TERMINAL);
   const saved = { ...process.env };
@@ -452,6 +461,35 @@ test('herdrAppList decodes local and remote spaces with tab pane counts and reje
     { spaces: [{ id: 'sp1', name: 'r', tabs: [{ id: 'tb1', terminals: [{ terminal: 't1', pane: ' ' }] }] }] },
   ]) {
     expect(failure(() => herdrAppList({ env: fake('ok', bad).env })).reason).toBe('invalid_response');
+  }
+});
+
+test('herdrAppSpaceTabs matches space folder through git common dir and fails closed on mismatch (#3973)', () => {
+  const repo = tmpWorkspace('herdr-space-main-');
+  const other = tmpWorkspace('herdr-space-other-');
+  const nonGit = tmpWorkspace('herdr-space-nongit-');
+  const worktree = join(tmpWorkspace('herdr-space-wt-'), 'wt');
+  roots.push(repo, other, nonGit, join(worktree, '..'));
+  initGitRepo(repo);
+  writeFileSync(join(repo, 'README.md'), 'main\n');
+  commitAll(repo, 'init');
+  expect(runCmd('git', ['worktree', 'add', '-b', 'feat/wt', worktree], repo).status).toBe(0);
+  initGitRepo(other);
+  const layout = {
+    spaces: [
+      { id: 'sp-main', name: 'repo', folder: repo, machine: null, active: true, tabs: [{ id: 'tb1', name: '#1', active: true, terminals: [] }] },
+      { id: 'sp-other', name: 'other', folder: other, machine: null, active: false, tabs: [] },
+      { id: 'sp-nongit', name: 'nongit', folder: nonGit, machine: null, active: false, tabs: [] },
+    ],
+  };
+  const ok = fake('ok', layout);
+  const env = { ...ok.env, PATH: `${ok.env.PATH}${delimiter}${process.env.PATH ?? '/usr/bin:/bin'}`, GIT_DIR: join(other, '.git') };
+  expect(herdrAppSpaceTabs('sp-main', { env, repoPath: worktree }).map(tab => tab.id)).toEqual(['tb1']);
+  for (const spaceId of ['sp-other', 'sp-nongit']) {
+    let caught: unknown;
+    try { herdrAppSpaceTabs(spaceId, { env, repoPath: worktree }); } catch (error) { caught = error; }
+    expect(caught).toBeInstanceOf(HerdrSpaceMismatchError);
+    expect((caught as HerdrSpaceMismatchError).code).toBe('seat_space_mismatch');
   }
 });
 

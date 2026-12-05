@@ -17,7 +17,7 @@ import { SeatsConfigMigrationRequiredError } from '../../core/board/seats-settin
 import { shownModel, type SeatAccountQuotas, type SeatRouteV1 } from '../../core/board/seat-routing';
 import { ClaudeAgentTypesError, claudeHostAgentTypes } from '../../effects/board/claude-agent-types';
 import { RepoHarnessRegistryStrictError } from '../../effects/repo-registry';
-import { HERDR_APP_NOT_SENT, HerdrCoreError, boardHostPorts, buildHerdrSeatPlacement, executeHerdrSeatPlacement, hcCallerSpace, hcLabelPairs, herdrAppSpaceTabs, recordPendingTabPlacement, seatLoginShell, withPendingTabPlacements, type HerdrAppTab } from '../../effects/terminal/herdr-core';
+import { HERDR_APP_NOT_SENT, HerdrCoreError, HerdrSpaceMismatchError, boardHostPorts, buildHerdrSeatPlacement, executeHerdrSeatPlacement, hcCallerSpace, hcLabelPairs, herdrAppSpaceTabs, recordPendingTabPlacement, seatLoginShell, withPendingTabPlacements, type HerdrAppTab } from '../../effects/terminal/herdr-core';
 import { jsonlReviewLaunchArgv, matchingWorkerTerminals } from '../../effects/board/review';
 import { PiFleetRolesError, writePiFleetRoles } from '../../effects/board/pi-fleet-roles';
 import { PiShellError, assertPiShell } from '../../effects/board/pi-shell';
@@ -26,7 +26,7 @@ import { CouncilConsultError } from '../../core/board/planner-consult';
 import { piSeatStartupFailedMessage } from '../../core/board/pi-seat-startup';
 import { seatModelBlock, seatPoolHint, seatRuntimeBlock, type SeatPoolProbe } from '../../core/board/seat-pool';
 import { waitForPiSeatStartup, type PiSeatStartupOptions } from '../../effects/board/pi-seat-startup';
-import { collectSeatPoolProbes, enabledRuntimesOf, magpieExtensionInstalled, SeatsConfigurationError } from '../../effects/board/seats-configuration';
+import { collectSeatPoolProbes, enabledRuntimesOf, SeatsConfigurationError } from '../../effects/board/seats-configuration';
 import { AntigravityHooksPathError } from '../../effects/host-config/gate';
 import { SeatsCommandError, checkOwnerException, panePrefix, seatId, seatLabels, selfLabelingArgv, type SeatLabelInput } from './seats-labels';
 import { checkAgyLaunchTarget, checkAgySeatConfig, checkedAgyRuntime, configuredSeats, installedPiExtension, plannedGatekeeper, quotaCheckedSeat } from './seats-runtime';
@@ -47,6 +47,7 @@ export type SeatLaunchResult = SeatLaunchV1 & {
 export interface SeatLaunchPreflight {
   readonly probes?: readonly SeatPoolProbe[];
   readonly quota?: SeatAccountQuotas;
+  readonly route?: SeatRouteV1;
 }
 
 /** The launch and the effective seat config that it starts. */
@@ -59,6 +60,7 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
   readonly launch: SeatLaunchResult; readonly agentArgv: readonly string[];
   readonly effective: SeatConfigV1; readonly effectiveId: SeatId; readonly modeKnown: boolean;
 }> {
+  planned ??= preflight?.route;
   const id = seatId(seat);
   const { config, seats, overrides } = configuredSeats(env);
   const configured = configuredOverride ?? seats[id];
@@ -70,9 +72,11 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
     checkOwnerException(labels.ownerException, cwd, env);
   }
   const labelSet = seatLabels(id, labels);
-  const plannedSeat = id === 'gatekeeper' && planned !== undefined ? plannedGatekeeper(planned) : null;
+  const plannedSeat = planned === undefined ? null : id === 'gatekeeper' ? plannedGatekeeper(planned)
+    : planned.id === id ? planned : null;
   const runtimeSeat = plannedSeat?.id ?? id;
   const initialCandidate = plannedSeat?.seat ?? configured;
+  const launchOverrides = plannedSeat?.substitution === undefined ? overrides : undefined;
   if (runtimeSeat === 'gatekeeper-light' && initialCandidate.runtime !== 'agy' && !enabledRuntimesOf(config).includes(seatHostId(initialCandidate.runtime))) {
     throw new SeatsConfigurationError('seat_runtime_not_enabled', `Enable ${initialCandidate.runtime} in Hosts before launching gatekeeper-light.`);
   }
@@ -92,10 +96,10 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
     const reason = seatRuntimeBlock(runtimeSeat, initialCandidate.runtime, probes);
     if (reason !== null) unavailable(runtimeSeat, reason);
   }
-  // A planned gatekeeper route reserves no Claude seat while Claude is saving or exhausted.
-  const { id: effectiveId, seat: effective, modeKnown, claudeSaving } = plannedSeat !== null
+  // The gatekeeper plan already checked the quota for its selected seat, including any fallback.
+  const { id: effectiveId, seat: effective, modeKnown, claudeSaving } = id === 'gatekeeper' && plannedSeat !== null
     ? { id: runtimeSeat, seat: plannedSeat.seat, modeKnown: true, claudeSaving: false }
-    : await quotaCheckedSeat(id, seats, configured, env, labels.ownerException, overrides, preflight?.quota);
+    : await quotaCheckedSeat(id, seats, initialCandidate, env, labels.ownerException, launchOverrides, preflight?.quota);
   if (effective.runtime === 'agy') {
     if (isReviewSeat(effectiveId) && effectiveId !== 'gatekeeper-fallback' && (labels.agyReview === undefined || labelSet === undefined)) {
       throw new SeatsCommandError('seat_runtime_unsupported', 'Use rh board review to launch this agy review seat with a bound review session.');
@@ -108,7 +112,7 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
     }
   }
   if (checkPool && effective.runtime !== 'agy') {
-    const reason = seatModelBlock(effectiveId, effective, seats, probes, () => magpieExtensionInstalled(env));
+    const reason = seatModelBlock(effectiveId, effective, seats, probes);
     if (reason !== null) unavailable(effectiveId, reason);
   } else if (effective.runtime !== 'agy') {
     const reason = unavailablePiSeat(effective, seats.routing);
@@ -140,7 +144,7 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
     argv[argv.indexOf(effective.runtime)] = executable;
   }
   const labeledArgv = labelSet === undefined ? argv : selfLabelingArgv(id, labels, argv, env);
-  const activeOverride = configuredOverride === undefined ? overrides[effectiveId] : undefined;
+  const activeOverride = configuredOverride === undefined ? launchOverrides?.[effectiveId] : undefined;
   const ownerOverride: SeatLaunchOverrideV1 | undefined = activeOverride === undefined ? undefined : {
     seat: effectiveId,
     runtime: activeOverride.runtime,
@@ -273,7 +277,7 @@ export function openSeatTab(
     modelField !== null ? `${error.reason}. See ${modelField}` : privateTask ? error.reason : error.message;
   let tabs: readonly HerdrAppTab[];
   try {
-    tabs = herdrAppSpaceTabs(space, { env });
+    tabs = herdrAppSpaceTabs(space, { env, repoPath: request.folder });
   } catch (error) {
     if (!(error instanceof HerdrCoreError)) throw error;
     // `herdr-app ls` is read-only: no tab or split request was sent yet.
@@ -309,7 +313,7 @@ export function writeLaunchError(error: unknown): void {
   const code = error instanceof SeatsCommandError || error instanceof ClaudeAgentTypesError || error instanceof PiFleetRolesError || error instanceof PiShellError || error instanceof SeatPaneNameError
     || error instanceof RepoHarnessRegistryStrictError || error instanceof SeatsConfigMigrationRequiredError || error instanceof CouncilConsultError
     || error instanceof SeatsConfigurationError || error instanceof AgySeatSettingsError
-    || error instanceof AntigravityHooksPathError ? error.code : 'seat_launch_failed';
+    || error instanceof AntigravityHooksPathError || error instanceof HerdrSpaceMismatchError ? error.code : 'seat_launch_failed';
   process.stderr.write(`${JSON.stringify({ ok: false, error: code, message: (error as Error).message,
     ...(error instanceof SeatsConfigMigrationRequiredError ? { next_action: error.next_action } : {}) })}\n`);
   process.exitCode = 1;

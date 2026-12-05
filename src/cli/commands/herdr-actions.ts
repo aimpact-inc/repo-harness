@@ -71,7 +71,6 @@ function startRelay(running: readonly unknown[]): void {
 }
 
 export async function installNotify(options: NotifyOptions): Promise<void> {
-  if (process.platform === 'win32') throw new Error('Herdr notify needs POSIX file permissions.');
   // Each key comes from its option (`--webhook-url` for WEBHOOK_URL) or the caller's environment.
   const option = (key: string): unknown => (options as Record<string, unknown>)[key.toLowerCase().replace(/_([a-z])/g, (_, c: string) => c.toUpperCase())];
   // The loops below set every key; the key type makes a renamed key fail the typecheck.
