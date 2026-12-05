@@ -22,7 +22,7 @@ import {
 } from './quota';
 import { SEAT_RECOMMENDED_MODELS, SHIPPED_MODEL_IDS } from './recommended-models';
 import { emptySeatPoolProbe, type SeatPoolProbe } from './seat-pool';
-import { isWorkerSeat, SEAT_RUNTIMES, unavailablePiSeat, type SeatId, type SeatRuntime, type SeatsConfigV1 } from './seats-settings';
+import { getSeatConfig, isWorkerSeat, SEAT_RUNTIMES, unavailablePiSeat, type SeatRuntime, type SeatsConfigV1 } from './seats-settings';
 
 export const CAPACITY_PROTOCOL = 'repo-harness.capacity.v1' as const;
 /** Hourly resident publish cadence (ms). */
@@ -460,7 +460,7 @@ export function buildCapacitySnapshot(input: BuildCapacitySnapshotInput): Capaci
   for (const worker of rawWorkers) {
     const machineAlias = worker.machine === null ? localAlias : worker.machine;
     if (!knownMachines.has(machineAlias)) continue;
-    const configuredSeat = isWorkerSeat(worker.seat as SeatId) ? input.seats[worker.seat as SeatId] : null;
+    const configuredSeat = isWorkerSeat(worker.seat) ? getSeatConfig(input.seats, worker.seat) : null;
     const rawModel = configuredSeat?.model ?? null;
     const model = configuredSeat !== null && isAllowedSnapshotModel(configuredSeat.runtime, rawModel) ? rawModel : null;
     const space = sanitizeCapacitySpace([worker.space_name, worker.space_id], input.config.allowed_spaces);

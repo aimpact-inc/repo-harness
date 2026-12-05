@@ -18,6 +18,7 @@ export const REMOTE_ONLY_COMMANDS = [
   'board reap',
   'board review',
   'board seats',
+  'capacity publish',
   'events',
   'herdr',
   'quota',

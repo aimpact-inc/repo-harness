@@ -129,7 +129,7 @@ before a plugin guard. The list is `REMOTE_ONLY_COMMANDS` in
 `src/cli/installer/remote-only.ts`; `rh doctor --json` prints it in the
 `install-profile` check as `remote_only`:
 
-- `seats` (including `seats council`), `autopilot`, `quota`, `herdr`, `events`
+- `seats` (including `seats council`), `autopilot`, `quota`, `capacity publish`, `herdr`, `events`
 - `review round`, `review status`, `review close`, `review cancel`
 - `board dispatch`, `board review`, `board seats`, `board attention`,
   `board advisor`, `board advisor-timer`, `board closeout`, `board reap`

@@ -27,6 +27,8 @@ import {
   runAdvisorTimerCapacitySnapshotSafely,
 } from '../src/cli/commands/board';
 import { buildCapacityCommand } from '../src/cli/commands/capacity';
+import { buildProgram } from '../src/cli/index';
+import { assertCommandRunsOnProfile, RemoteOnlyCommandError } from '../src/cli/installer/remote-only';
 import { tmpWorkspace } from './helpers/repo-fixture';
 
 const workspaces: string[] = [];
@@ -599,5 +601,41 @@ console.log(JSON.stringify({
     expect(serialized).not.toContain('/Users/alice/private');
     const calls = readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line) as string[]);
     expect(calls.some(call => call[0] === 'read')).toBe(false);
+  });
+
+  test('custom worker seats resolve shipped models through getSeatConfig and root CLI gates capacity publish on cloud', () => {
+    const observedAt = '2026-12-05T10:00:00.000Z';
+    const customSeats: SeatsConfigV1 = {
+      ...DEFAULT_SEATS_CONFIG,
+      custom: {
+        'worker-fast': { ...DEFAULT_SEATS_CONFIG.worker, runtime: 'codex', model: 'gpt-6.2-sol' },
+        'worker-secret': { ...DEFAULT_SEATS_CONFIG.worker, runtime: 'claude', model: 'sk-ant-custom-secret-999' },
+      },
+    };
+    const snapshot = buildCapacitySnapshot({
+      observed_at: observedAt,
+      quota: sampleQuotaReport(observedAt),
+      probes: sampleProbes(),
+      seats: customSeats,
+      config: decodeCapacityConfig({ repository: 'aimpact-inc/rh-control', issue: 1, machine_alias: 'studio' }),
+      herdr: {
+        machines: [],
+        workers: [
+          { machine: null, space_id: 'sp-1', space_name: 'repo-harness', seat: 'worker-fast', issue: '3976', status: 'working', status_ms: Date.parse(observedAt) },
+          { machine: null, space_id: 'sp-1', space_name: 'repo-harness', seat: 'worker-secret', issue: '3977', status: 'working', status_ms: Date.parse(observedAt) },
+        ],
+      },
+    });
+    expect(snapshot.active_workers).toEqual([
+      { machine: 'studio', space: 'repo-harness', model: 'gpt-6.2-sol', issue: 3976, state: 'working', last_activity_at: observedAt },
+      { machine: 'studio', space: 'repo-harness', model: null, issue: 3977, state: 'working', last_activity_at: observedAt },
+    ]);
+    expect(encodeCapacitySnapshotBody(snapshot)).not.toContain('sk-ant-custom-secret-999');
+
+    const capacityCommand = buildProgram().commands.find(command => command.name() === 'capacity');
+    expect(capacityCommand?.commands.map(command => command.name()).sort()).toEqual(['publish', 'show']);
+    expect(() => assertCommandRunsOnProfile('cloud', 'capacity publish')).toThrow(RemoteOnlyCommandError);
+    expect(() => assertCommandRunsOnProfile('cloud', 'capacity show')).not.toThrow();
+    expect(() => assertCommandRunsOnProfile('local', 'capacity publish')).not.toThrow();
   });
 });

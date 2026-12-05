@@ -37,8 +37,7 @@ function handleCapacityError(error: unknown, writeStderr: (text: string) => void
 
 /**
  * Private-repository capacity snapshot CLI (`rh capacity show|publish`, #3976).
- * Registration in `src/cli/index.ts` and local-only gating in `src/cli/installer/remote-only.ts`
- * wait for PR #3948 and #3975.
+ * `capacity show` runs on local and cloud profiles; `capacity publish` is local-only.
  */
 export function buildCapacityCommand(ports: CapacityCommandPorts = {}): Command {
   const writeStdout = ports.stdout ?? (text => { process.stdout.write(text); });

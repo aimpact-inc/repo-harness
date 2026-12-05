@@ -50,6 +50,7 @@ import { buildWorktreesCommand } from './commands/worktrees';
 import { buildSeatsCommand } from './commands/seats';
 import { buildCatchUpCommand } from './commands/catch-up';
 import { buildQuotaCommand } from './commands/quota';
+import { buildCapacityCommand } from './commands/capacity';
 import { buildRulesCommand } from './commands/rules';
 import { buildArchCommand } from './commands/arch';
 import { buildArchitectureDebtCommand } from './commands/architecture-debt';
@@ -626,6 +627,7 @@ export function buildProgram(): Command {
   program.addCommand(worktrees);
   program.addCommand(pluginCommand(buildCatchUpCommand(), 'operator'));
   program.addCommand(buildQuotaCommand());
+  program.addCommand(buildCapacityCommand());
   program.addCommand(buildRulesCommand(boardHostPorts()));
   const arch = buildArchCommand();
   // addCommand, not command(): a child made by command() copies the settings of `rh arch` and would lose its help and strict options.

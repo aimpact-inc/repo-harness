@@ -10,7 +10,7 @@ import type {
 } from '../../core/board/attention-delivery';
 import type { BoardHostPortsV1, BoardLiveChildParentsResultV1, BoardReapHostPortsV1, BoardSeatTerminalReadV1 } from '../../core/board/board';
 import type { CapacityHerdrMachineInput, CapacityHerdrObservationInput, CapacityHerdrWorkerInput } from '../../core/board/capacity';
-import { isWorkerSeat, type SeatId } from '../../core/board/seats-settings';
+import { isWorkerSeat } from '../../core/board/seats-settings';
 import { isRecord } from '../../core/evidence/is-record';
 import { NOTIFY_SECRET_KEYS } from '../../core/decision/notify-secret-keys';
 import { HC_LOCAL_ADDRESS, isRemoteHcAddress } from '../../core/terminal/hc-address';
@@ -951,8 +951,6 @@ function readRepositorySeats(repositoryId: string, all: boolean, options: HerdrC
   }
 }
 
-const CUSTOM_WORKER_SEAT_NAME = /^worker-[a-z0-9-]+$/u;
-
 /**
  * Read-only Herdr observation for the private-repository capacity snapshot (#3976).
  * Reads only machine connection state and live repo-harness worker seat labels/status words;
@@ -998,7 +996,7 @@ export function readCapacityHerdrObservation(options: HerdrCoreOptions = {}): Ca
       }
       if (detail.state !== 'live' || detail.labels[RH_LABEL.service] !== undefined) continue;
       const seat = detail.labels[RH_LABEL.seat];
-      if (seat === undefined || (!isWorkerSeat(seat as SeatId) && !CUSTOM_WORKER_SEAT_NAME.test(seat))) continue;
+      if (seat === undefined || !isWorkerSeat(seat)) continue;
       const spaceId = detail.labels[HERDR_APP_LABEL.space] ?? null;
       workers.push({
         machine: null,

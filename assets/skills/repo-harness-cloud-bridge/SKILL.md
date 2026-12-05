@@ -59,8 +59,8 @@ CodeGraph CLI and MCP entry (without pre-building a CodeGraph index).
   `rh worktrees cleanup`, `rh worktrees sweep`. Do not run
   `rh worktrees runtime` or `rh worktrees notify-merged` in the cloud; both
   expect Herdr terminals.
-- **Offline & REST-only board, fleet & review helpers:**
-  `rh board triage-check`, `rh board post <kind>` for `plan`, `hold`,
+- **Offline & REST-only board, capacity, fleet & review helpers:**
+  `rh capacity show`, `rh board triage-check`, `rh board post <kind>` for `plan`, `hold`,
   `release`, `question`, `decision`, and `release-set-go`, `rh rules status`,
   `rh fleet inbox list`, `rh fleet inbox ack`,
   `rh fleet inbox migrate-layout`, `rh fleet message send`,
@@ -78,8 +78,8 @@ with exit code 1 and `remote_only` before any action or plugin check:
 
 - **Seats & council:** `rh seats` (`argv`, `council`, `handoff`, `label`,
   `launch`, `overrides`, `pool`, `prefix`, `reset`).
-- **Auto-pilot & quota:** `rh autopilot` (`start`, `status`, `stop`),
-  `rh quota`.
+- **Auto-pilot, quota & capacity publish:** `rh autopilot` (`start`, `status`, `stop`),
+  `rh quota`, `rh capacity publish`.
 - **Herdr & events:** `rh herdr` (`notify install`, `notify relay`,
   `notify start`, `notify uninstall`), `rh events install`.
 - **Review runner:** `rh review round`, `rh review status`, `rh review close`,
