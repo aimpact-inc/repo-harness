@@ -170,8 +170,8 @@ describe('seat quota routing', () => {
       routing: { ...DEFAULT_SEATS_CONFIG.routing, important_fast: ['worker-opus', 'worker-neon', 'worker'] as const, simple_fast: ['worker'] as const } };
     const quota = seatAccountQuotas([claude({ seven_day: week(81, 84) })], seats.routing);
     const lines = formatSeatRoutes(seats, quota).split('\n');
-    expect(lines).toContain('route important_deep: worker-neon-deep (agy gemini-4-neon-xhigh; agy_gemini unknown, 0 running); skipped worker-opus: claude tight, reserved for advisor and orchestrator');
-    expect(lines).toContain('route important_fast: worker-neon (agy gemini-4-neon-high; agy_gemini unknown, 0 running); skipped worker-opus: claude tight, reserved for advisor and orchestrator');
+    expect(lines).toContain('route important_deep: worker-neon-deep (agy gemini-4-neon-xhigh; agy_gemini unknown); skipped worker-opus: claude tight, reserved for advisor and orchestrator');
+    expect(lines).toContain('route important_fast: worker-neon (agy gemini-4-neon-high; agy_gemini unknown); skipped worker-opus: claude tight, reserved for advisor and orchestrator');
     const claudeOnly = { ...seats, routing: { ...seats.routing, frontend: ['worker-opus'] as const } };
     expect(selectSeatRoute('frontend', claudeOnly, quota).line)
       .toBe('route frontend: none (claude tight, reserved for advisor and orchestrator; frontend waits for claude)');
@@ -193,7 +193,7 @@ describe('seat quota routing', () => {
         important_deep: ['worker-opus', 'worker-deep'] as const, important_fast: ['worker-light'] as const } };
     const lines = formatSeatRoutes(seats, seatAccountQuotas([claude({ seven_day: week(95, 84) })], seats.routing)).split('\n');
     expect(lines.filter(line => line.startsWith('route important_'))).toEqual([
-      'route important_deep: worker-deep (pi magpie/codex/gpt-6.2-sol high; chatgpt unknown, 0 running); skipped worker-opus: pi provider magpie/anthropic unavailable',
+      'route important_deep: worker-deep (pi magpie/codex/gpt-6.2-sol high; chatgpt unknown); skipped worker-opus: pi provider magpie/anthropic unavailable',
       'route important_fast: none (pi provider magpie/anthropic unavailable)',
     ]);
   });
@@ -318,7 +318,7 @@ describe('seat quota routing', () => {
     const mappedSeats = applySeatOverrides(DEFAULT_SEATS_CONFIG, mappedOverrides);
     expect(seatAccount(mappedSeats['worker-opus'])).toBe('agy_gemini');
     const mappedRoutes = formatSeatRoutes(mappedSeats, seatAccountQuotas([claudeExhausted, agyUnknown], mappedSeats.routing), mappedOverrides);
-    expect(mappedRoutes).toContain('route frontend: worker-opus (agy gemini-4-neon-high; owner override; agy_gemini unknown, 0 running)');
+    expect(mappedRoutes).toContain('route frontend: worker-opus (agy gemini-4-neon-high; owner override; agy_gemini unknown)');
 
     // Group B: unmapped custom provider reports quota untracked, borrows no other provider quota, and triggers no automatic fallback.
     const unmappedOverrides: SeatOverridesV1 = {
@@ -347,9 +347,9 @@ describe('seat quota routing', () => {
     const quota = seatAccountQuotas([claude({ five_hour: week(97, 2) })], DEFAULT_SEATS_CONFIG.routing);
     expect(quota.claude).toMatchObject({ mode: 'unknown', state: 'exhausted', remaining: null });
     expect(formatSeatModes(DEFAULT_SEATS_CONFIG, quota)).toBe('claude mode: unknown (weekly quota unavailable)\ncodex mode: unknown (weekly quota unavailable)');
-    expect(formatSeatRoutes(DEFAULT_SEATS_CONFIG, quota)).toContain('route frontend: worker-neon (agy gemini-4-neon-high; agy_gemini unknown, 0 running); skipped worker-opus: claude exhausted, reserved for advisor and orchestrator');
+    expect(formatSeatRoutes(DEFAULT_SEATS_CONFIG, quota)).toContain('route frontend: worker-neon (agy gemini-4-neon-high; agy_gemini unknown); skipped worker-opus: claude exhausted, reserved for advisor and orchestrator');
     const missing = seatAccountQuotas([], DEFAULT_SEATS_CONFIG.routing);
-    expect(formatSeatRoutes(DEFAULT_SEATS_CONFIG, missing)).toContain('worker-opus (claude opus high; claude unknown, 0 running)');
+    expect(formatSeatRoutes(DEFAULT_SEATS_CONFIG, missing)).toContain('worker-opus (claude opus high; claude unknown)');
   });
 
   test('configured thresholds decide modes while other windows keep their exhaustion stop', () => {
@@ -362,7 +362,7 @@ describe('seat quota routing', () => {
     const quota = seatAccountQuotas(accounts, seats.routing);
     // Saving wins below its own threshold, also at or above the Claude hyper threshold.
     expect(formatSeatModes(seats, quota)).toBe('claude mode: saving (50% left < 60%)\ncodex mode: normal (60% left)');
-    expect(formatSeatRoutes(seats, quota)).toContain('route frontend: worker-neon (agy gemini-4-neon-high; agy_gemini unknown, 0 running); skipped worker-opus: claude exhausted, reserved for advisor and orchestrator');
+    expect(formatSeatRoutes(seats, quota)).toContain('route frontend: worker-neon (agy gemini-4-neon-high; agy_gemini unknown); skipped worker-opus: claude exhausted, reserved for advisor and orchestrator');
   });
 
   test.each([
@@ -406,13 +406,13 @@ describe('seat quota routing', () => {
       routing: { ...DEFAULT_SEATS_CONFIG.routing, important_deep: ['worker-opus', 'worker-deep'] as const, simple_fast: ['worker'] as const } };
     const routes = (account: ReturnType<typeof codex>, codex_credit_mode: CodexCreditMode, codex_credit_floor = 0) =>
       formatSeatRoutes(seats, seatAccountQuotas([account], { ...seats.routing, codex_credit_mode, codex_credit_floor }));
-    const writer = 'route important_deep: worker-deep (pi magpie/codex/gpt-6.2-sol high; chatgpt exhausted, on credits, pace +45, 0 running)';
+    const writer = 'route important_deep: worker-deep (pi magpie/codex/gpt-6.2-sol high; chatgpt exhausted, on credits, pace +45)';
     const gatekeeper = 'gatekeeper: gatekeeper (pi magpie/codex/gpt-6.2-sol high; chatgpt exhausted, on credits)';
-    expect(routes(codex(funded), 'off')).toContain('route important_deep: worker-opus (claude opus high; claude unknown, 0 running); skipped worker-deep: chatgpt exhausted');
+    expect(routes(codex(funded), 'off')).toContain('route important_deep: worker-opus (claude opus high; claude unknown); skipped worker-deep: chatgpt exhausted');
     expect(routes(codex(funded), 'off')).toContain('gatekeeper: none (chatgpt exhausted)');
     const review = routes(codex(funded), 'review');
     expect(review).toContain(gatekeeper);
-    expect(review).toContain('route important_deep: worker-opus (claude opus high; claude unknown, 0 running); skipped worker-deep: chatgpt exhausted');
+    expect(review).toContain('route important_deep: worker-opus (claude opus high; claude unknown); skipped worker-deep: chatgpt exhausted');
     expect(review).toContain('route simple_fast: none (chatgpt exhausted)');
     for (const line of [writer, gatekeeper]) expect(routes(codex(funded), 'all'), line).toContain(line);
     expect(routes(codex(funded, 'rate_limit_reached'), 'review')).toContain(gatekeeper);
@@ -470,17 +470,17 @@ describe('seat quota routing', () => {
     const first = selectSeatRoute('important_deep', seats, threeAccountQuota);
     expect(first).toMatchObject({
       id: 'worker-deep',
-      line: 'route important_deep: worker-deep (codex gpt-6.2-sol high; chatgpt surplus, pace -64.3, 0 running)',
+      line: 'route important_deep: worker-deep (codex gpt-6.2-sol high; chatgpt surplus, pace -64.3)',
     });
     const withoutCodex = { ...seats, routing: { ...seats.routing, important_deep: ['worker-agy-claude', 'worker-neon-deep'] as const } };
     expect(selectSeatRoute('important_deep', withoutCodex, threeAccountQuota)).toMatchObject({
       id: 'worker-neon-deep',
-      line: 'route important_deep: worker-neon-deep (agy gemini-4-neon-xhigh; agy_gemini normal, pace -16, 0 running)',
+      line: 'route important_deep: worker-neon-deep (agy gemini-4-neon-xhigh; agy_gemini normal, pace -16)',
     });
     const onlyTight = { ...seats, routing: { ...seats.routing, important_deep: ['worker-agy-claude'] as const } };
     expect(selectSeatRoute('important_deep', onlyTight, threeAccountQuota)).toMatchObject({
       id: 'worker-agy-claude',
-      line: 'route important_deep: worker-agy-claude (agy claude-opus-5-5-high; agy_other tight, pace +38, 0 running)',
+      line: 'route important_deep: worker-agy-claude (agy claude-opus-5-5-high; agy_other tight, pace +38)',
     });
 
     // Running workers subtract headroom: 2 running on surplus chatgpt (effective load 1) yields to 0 running on normal agy_gemini (load 0),
@@ -543,7 +543,7 @@ describe('seat quota routing', () => {
     const fiveHourHeadroomTight = seatAccountQuotas([codexWith5h(88, 2, 25, 18), ...agyNormal], seats.routing);
     expect(selectSeatRoute('simple_deep', seats, fiveHourHeadroomTight)).toMatchObject({
       id: 'worker-neon-deep',
-      line: 'route simple_deep: worker-neon-deep (agy gemini-4-neon-xhigh; agy_gemini normal, pace -15, 0 running); skipped worker-deep: chatgpt 5h tight',
+      line: 'route simple_deep: worker-neon-deep (agy gemini-4-neon-xhigh; agy_gemini normal, pace -15); skipped worker-deep: chatgpt 5h tight',
     });
 
     // Pace-driven 5h tight (40% used at 10% elapsed -> pace +30 > 15) is also excluded, returning none when sole candidate.
@@ -580,7 +580,7 @@ describe('seat quota routing', () => {
     const codexNormal = seatAccountQuotas([codexWith5h(10, 4, 30, 84)], mixedSeats.routing);
     expect(selectSeatRoute('simple_fast', mixedSeats, codexNormal)).toMatchObject({
       id: 'worker',
-      line: 'route simple_fast: worker (pi magpie/codex/gpt-6.2-sol high; chatgpt normal, pace -20, 0 running)',
+      line: 'route simple_fast: worker (pi magpie/codex/gpt-6.2-sol high; chatgpt normal, pace -20)',
     });
     // Exclude chatgpt via 5h tight -> GLM (worker-light, unmetered) wins ahead of DeepSeek (list tiebreak) and antigravity-acp (unknown).
     const codex5hTight = seatAccountQuotas([codexWith5h(88, 2, 30, 84)], mixedSeats.routing);
@@ -595,7 +595,7 @@ describe('seat quota routing', () => {
     const acpOnly = { ...mixedSeats, routing: { ...mixedSeats.routing, simple_fast: ['worker-acp', 'worker'] as const } };
     expect(selectSeatRoute('simple_fast', acpOnly, codex5hTight)).toMatchObject({
       id: 'worker-acp',
-      line: 'route simple_fast: worker-acp (pi antigravity-acp/gemini-4-neon high; antigravity_acp unknown, 0 running); skipped worker: chatgpt 5h tight',
+      line: 'route simple_fast: worker-acp (pi antigravity-acp/gemini-4-neon high; antigravity_acp unknown); skipped worker: chatgpt 5h tight',
     });
 
     // Pool fallback ranks known surplus ahead of tight, excludes 5h-tight candidates via workerQuotaEligible,
@@ -1741,8 +1741,10 @@ ${agyCatalogScript('signed_out', '1.5.21')}`);
     ]);
     expect(text.stdout).not.toContain('agy_gemini weekly:');
     expect(text.stdout).not.toContain('agy_other weekly:');
-    expect(text.stdout).toContain('route simple_fast: worker (agy gemini-4-neon-high; agy_gemini unknown, 0 running)');
-    expect(text.stdout).toContain('route simple_deep: worker-neon-deep (agy gemini-4-neon-xhigh; agy_gemini unknown, 0 running)');
+    expect(text.stdout).toContain('route simple_fast: worker (agy gemini-4-neon-high; agy_gemini unknown)');
+    // rh quota passes no running-worker counts, so its route lines show none.
+    expect(text.stdout.split('\n').filter(line => line.startsWith('route ') && line.includes('running'))).toEqual([]);
+    expect(text.stdout).toContain('route simple_deep: worker-neon-deep (agy gemini-4-neon-xhigh; agy_gemini unknown)');
     expect(text.stdout).toContain('advisor: advisor (agy gemini-4-carbon-high; agy_gemini unknown)');
     const calls = readFileSync(f.agyLog, 'utf8').trim().split('\n').map(line => JSON.parse(line));
     expect(calls).toEqual([{
@@ -1920,9 +1922,9 @@ ${agyCatalogScript(['gemini-4-neon', 'claude-opus-5-5-high', 'gemini-4-carbon-hi
     }));
     const result = quota([], f.env);
     expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout).toContain('route simple_deep: worker-deep (pi magpie/codex/gpt-6.2-sol high; chatgpt normal, pace +9.4, 0 running); skipped worker-neon-deep: Antigravity is disabled in Hosts');
-    expect(result.stdout).toContain('route important_deep: worker-deep (pi magpie/codex/gpt-6.2-sol high; chatgpt normal, pace +9.4, 0 running); skipped worker-opus: claude tight, reserved for advisor and orchestrator; skipped worker-neon-deep: Antigravity is disabled in Hosts');
-    expect(result.stdout).toContain('route important_fast: worker (pi magpie/codex/gpt-6.2-sol high; chatgpt normal, pace +9.4, 0 running); skipped worker-opus: claude tight, reserved for advisor and orchestrator; skipped worker-neon: Antigravity is disabled in Hosts');
+    expect(result.stdout).toContain('route simple_deep: worker-deep (pi magpie/codex/gpt-6.2-sol high; chatgpt normal, pace +9.4); skipped worker-neon-deep: Antigravity is disabled in Hosts');
+    expect(result.stdout).toContain('route important_deep: worker-deep (pi magpie/codex/gpt-6.2-sol high; chatgpt normal, pace +9.4); skipped worker-opus: claude tight, reserved for advisor and orchestrator; skipped worker-neon-deep: Antigravity is disabled in Hosts');
+    expect(result.stdout).toContain('route important_fast: worker (pi magpie/codex/gpt-6.2-sol high; chatgpt normal, pace +9.4); skipped worker-opus: claude tight, reserved for advisor and orchestrator; skipped worker-neon: Antigravity is disabled in Hosts');
     expect(result.stdout).toContain('route frontend: none (claude tight, reserved for advisor and orchestrator; Antigravity is disabled in Hosts; frontend waits for claude or neon)');
     expect(result.stdout).toContain('advisor: none (Antigravity is disabled in Hosts)');
     const json = quota(['--json'], f.env);
@@ -2097,14 +2099,14 @@ ${agyCatalogScript(['gemini-4-neon', 'claude-opus-5-5-high', 'gemini-4-carbon-hi
     const lines = () => quota([], f.env).stdout.trim().split('\n');
     const selected = (text: string[]) => text.filter(line => line.startsWith('gatekeeper:') || line.startsWith('route important_deep:'));
     expect(selected(lines())).toEqual([
-      'route important_deep: worker-opus (claude opus high; claude unknown, 0 running); skipped worker-neon-deep: Antigravity is disabled in Hosts; skipped worker-deep: chatgpt exhausted',
+      'route important_deep: worker-opus (claude opus high; claude unknown); skipped worker-neon-deep: Antigravity is disabled in Hosts; skipped worker-deep: chatgpt exhausted',
       'gatekeeper: none (chatgpt exhausted)',
     ]);
     writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({ seats: { ...DEFAULT_SEATS_CONFIG,
       routing: { ...DEFAULT_SEATS_CONFIG.routing, codex_credit_mode: 'review', codex_credit_floor: 2000 } } }));
     const granted = lines();
     expect(selected(granted)).toEqual([
-      'route important_deep: worker-opus (claude opus high; claude unknown, 0 running); skipped worker-neon-deep: Antigravity is disabled in Hosts; skipped worker-deep: chatgpt exhausted',
+      'route important_deep: worker-opus (claude opus high; claude unknown); skipped worker-neon-deep: Antigravity is disabled in Hosts; skipped worker-deep: chatgpt exhausted',
       'gatekeeper: gatekeeper (pi magpie/codex/gpt-6.2-sol high; chatgpt exhausted, on credits)',
     ]);
     expect(granted.find(line => line.startsWith('chatgpt:'))).toStartWith('chatgpt: exhausted');
@@ -2153,7 +2155,7 @@ ${agyCatalogScript(['gemini-4-neon', 'claude-opus-5-5-high', 'gemini-4-carbon-hi
     expect(text).toContain('agy_other: unknown');
 
     const routes = formatSeatRoutes(seats, seatAccountQuotas(report.accounts, seats.routing), undefined, ['antigravity', 'claude', 'codex', 'pi']);
-    expect(routes).toContain('route important_deep: worker-claude (agy claude-opus-5-5-high; agy_other unknown, 0 running)');
+    expect(routes).toContain('route important_deep: worker-claude (agy claude-opus-5-5-high; agy_other unknown)');
 
     const pool = decodeSeatPool(buildSeatPool(seats, [
       emptySeatPoolProbe('claude', 'not_installed'),

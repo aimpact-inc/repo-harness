@@ -300,24 +300,25 @@ function workerSelectedSuffix(
   id: SeatId,
   seat: SeatConfigV1,
   quota: SeatAccountQuotas,
-  runningWorkers: RunningWorkersByAccount,
+  runningWorkers: RunningWorkersByAccount | undefined,
   overrides?: SeatOverridesV1,
 ): string {
   const account = seatAccount(seat);
   if (account === null) return overrides?.[id] !== undefined ? '; quota untracked' : '; no quota data';
-  const running = Math.max(0, runningWorkers[account] ?? 0);
+  // Only dispatch knows the running workers; a route line without counts (rh quota) shows none.
+  const running = runningWorkers === undefined ? null : `${Math.max(0, runningWorkers[account] ?? 0)} running`;
   if (seatOnCredits(id, seat, quota)) {
     const pace = quota[account].pace ?? null;
     const parts = [`${account} ${quota[account].state}`, 'on credits'];
     if (pace !== null) parts.push(formatPace(pace));
-    parts.push(`${running} running`);
+    if (running !== null) parts.push(running);
     return `; ${parts.join(', ')}`;
   }
   const rankState = workerRankState(id, seat, quota) ?? quota[account].state;
   const parts = [`${account} ${rankState}`];
   const pace = rankState === 'unknown' ? null : (quota[account].pace ?? null);
   if (pace !== null) parts.push(formatPace(pace));
-  parts.push(`${running} running`);
+  if (running !== null) parts.push(running);
   return `; ${parts.join(', ')}`;
 }
 
@@ -330,7 +331,7 @@ function workerSelectedSuffix(
  */
 export function selectSeatRoute(task: RoutingClass, seats: SeatsConfigV1, quota: SeatAccountQuotas, allow: (seat: SeatConfigV1) => boolean = () => true,
   modelBlock: SeatModelCheck = (_id, seat) => unavailablePiSeat(seat, seats.routing), overrides?: SeatOverridesV1, fallback?: SeatPoolFallback,
-  runningWorkers: RunningWorkersByAccount = {}): SeatRouteV1 {
+  runningWorkers?: RunningWorkersByAccount): SeatRouteV1 {
   const ids = seats.routing[task];
   const candidates = ids.flatMap((id, index) => {
     const configured = effectiveSeatConfig(id, seats, quota, overrides);
@@ -350,7 +351,7 @@ export function selectSeatRoute(task: RoutingClass, seats: SeatsConfigV1, quota:
   if (candidates.length === 0) return { id: null, line: `route ${task}: none (no seat in the route may take this task)` };
   const available = candidates
     .filter(candidate => candidate.excluded === null)
-    .map(candidate => ({ ...candidate, rank: workerRankKey(candidate.id, candidate.seat, quota, runningWorkers, candidate.index) }))
+    .map(candidate => ({ ...candidate, rank: workerRankKey(candidate.id, candidate.seat, quota, runningWorkers ?? {}, candidate.index) }))
     .sort((left, right) => compareWorkerRank(left.rank, right.rank));
   const selected = available[0];
   if (selected === undefined) {
@@ -424,7 +425,7 @@ export function reviewSeatRoute(id: 'gatekeeper-light' | 'reviewer', seats: Seat
 const EXPLORER_FIELD = 'seats.routing.low_quota_explorer.model';
 
 /** Worker routes rank by quota state, pace and running workers (#3972); the saving threshold reserves Claude. */
-export function formatSeatRoutes(seats: SeatsConfigV1, quota: SeatAccountQuotas, overrides?: SeatOverridesV1, enabledRuntimes?: readonly string[], runningWorkers: RunningWorkersByAccount = {}): string {
+export function formatSeatRoutes(seats: SeatsConfigV1, quota: SeatAccountQuotas, overrides?: SeatOverridesV1, enabledRuntimes?: readonly string[], runningWorkers?: RunningWorkersByAccount): string {
   const reserved = claudeReserved(quota);
   const routeBlock: SeatModelCheck = (_id, seat) => disabledAgySeat(seat, enabledRuntimes) ?? unavailablePiSeat(seat, seats.routing);
   const lines: string[] = ROUTING_CLASSES.map(task => selectSeatRoute(task, seats, quota, undefined, routeBlock, overrides, undefined, runningWorkers).line);
