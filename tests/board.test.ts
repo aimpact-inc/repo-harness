@@ -5027,20 +5027,22 @@ test.each(['first tick', 'after 304'] as const)('attention watcher wakes for Req
     return { ...board, pull_requests: board.pull_requests.filter(pr => pr.number === 1491) };
   };
   const checks: number[] = [];
-  const check_gh = async (args: readonly string[]): Promise<string> => {
+  const check_gh = (args: readonly string[]) => {
     checks.push(clock);
     expect(args.slice(0, 4)).toEqual(['api', '--hostname', 'github.com', '--include']);
     const sha = '20e2cbd211ea41450e47dd3fb470c388b0238b62';
     expect(args.at(-1)).toBe(`repos/Ancienttwo/repo-harness/commits/${sha}/check-runs?check_name=Required%20%2F%20CI&filter=latest&per_page=100`);
     expect(args.slice(4, -1)).toEqual(checks.length === 1 ? [] : ['-H', 'If-None-Match: W/"pending"']);
-    if (transition === 'after 304' && checks.length === 2) return 'HTTP/2.0 304 Not Modified\r\n\r\n';
+    if (transition === 'after 304' && checks.length === 2) {
+      return { status: 1, stdout: 'HTTP/2.0 304 Not Modified\r\n\r\n', stderr: 'gh: HTTP 304' };
+    }
     green = transition === 'first tick' || checks.length === 3;
     const check = {
       name: 'Required / CI', head_sha: sha, app: { slug: 'github-actions' }, check_suite: { id: 1 },
       status: green ? 'completed' : 'in_progress', conclusion: green ? 'success' : null,
       started_at: REPLAY_NOW.toISOString(), completed_at: green ? new Date(clock).toISOString() : null, details_url: null,
     };
-    return `HTTP/2.0 200 OK\r\nEtag: W/"${green ? 'green' : 'pending'}"\r\n\r\n${JSON.stringify({ total_count: 1, check_runs: [check] })}`;
+    return { status: 0, stdout: `HTTP/2.0 200 OK\r\nEtag: W/"${green ? 'green' : 'pending'}"\r\n\r\n${JSON.stringify({ total_count: 1, check_runs: [check] })}` };
   };
   const input = { parent: 1474, deliver: true, log_path, collect, check_gh, host, now: () => new Date(clock) };
   const ticks = (transition === 'first tick' ? [1] : [1, 2, 3]).map(tick => start + tick * REVIEW_COLLECT_TICK_MS);

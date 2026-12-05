@@ -1,4 +1,3 @@
-import { execFile } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { advanceA22ProbeObservations, evaluateBoardAttention, isTaskSeat, type A22ProbeObservationV1 } from '../../core/board/attention';
@@ -40,7 +39,7 @@ import {
   type AttentionWindowTick,
   type ReviewWindowNoticeV1,
 } from './attention-window';
-import { BoardCollectError, GH_MAX_BUFFER_BYTES, GhOutputLimitError } from './collect';
+import { BoardCollectError, GhOutputLimitError, runGhAsync, type GhAsyncRunner } from './collect';
 import type { OwnerQuestionDefaultOutcomeV1 } from './owner-question-defaults';
 import type { OwnerDigestNotify } from './owner-inbox';
 import { REVIEW_LOCK_CONTENTION_MESSAGE, withReviewLock, type ReviewLockedBoardInput, type ReviewObserver } from './review';
@@ -344,7 +343,7 @@ export interface AttentionWindowInput {
   readonly now?: () => Date;
   readonly sleep?: (ms: number) => Promise<void>;
   /** Optional gh transport for a simulated window. Real windows use gh with HTTP headers. */
-  readonly check_gh?: (args: readonly string[]) => Promise<string>;
+  readonly check_gh?: GhAsyncRunner;
   /** Optional `hcEvents` subscriber for tests; defaults to `hcEvents` when `sleep` is omitted and `repository_id` is known. */
   readonly subscribe_events?: AttentionEventSubscriber;
   readonly signal?: AbortSignal;
@@ -357,18 +356,10 @@ interface CheckSample {
 }
 const checkSamples = new WeakMap<BoardV1, ReadonlyMap<string, CheckSample>>();
 
-function readCheckResponse(args: readonly string[]): Promise<string> {
-  return new Promise(resolve => {
-    execFile(process.env.REPO_HARNESS_GH_BIN ?? 'gh', [...args], {
-      timeout: REVIEW_COLLECT_TICK_MS, killSignal: 'SIGKILL', maxBuffer: GH_MAX_BUFFER_BYTES,
-    }, (_error, stdout) => resolve(stdout)); // gh exits 1 for a 304 but still prints its HTTP headers.
-  });
-}
-
 function requiredCheckTick(
   board: BoardV1,
   previous: BoardV1 | null | undefined,
-  read: NonNullable<AttentionWindowInput['check_gh']>,
+  read: GhAsyncRunner,
   log: (record: Record<string, unknown>) => void,
 ): AttentionWindowTick | undefined {
   const heads = new Map(board.pull_requests.filter(pr => pr.state === 'open').map(pr => [pr.head_sha, pr.required_check]));
@@ -383,14 +374,15 @@ function requiredCheckTick(
     const changed = await Promise.all([...heads].map(async ([head, required]) => {
       const prior = samples.get(head);
       const endpoint = `repos/${board.repository}/commits/${head}/check-runs?check_name=${encodeURIComponent(REQUIRED_CI)}&filter=latest&per_page=100`;
-      const stdout = await read(['api', '--hostname', 'github.com', '--include',
+      const result = await read(['api', '--hostname', 'github.com', '--include',
         ...(prior?.etag === undefined ? [] : ['-H', `If-None-Match: ${prior.etag}`]), endpoint]);
+      const { stdout } = result;
       const separator = /\r?\n\r?\n/u.exec(stdout);
       const headers = stdout.slice(0, separator?.index ?? stdout.length);
       const status = /^HTTP\/\S+ (\d{3})\b/u.exec(headers)?.[1];
-      if (status === '304') return false;
+      if (status === '304') return false; // gh exits 1 for a 304 and still prints its headers.
       try {
-        if (status !== '200' || separator === null) throw new BoardSourceError('missing HTTP 200 response');
+        if (result.status !== 0 || status !== '200' || separator === null) throw new BoardSourceError('missing HTTP 200 response');
         const body = obj(JSON.parse(stdout.slice(separator.index + separator[0].length)), 'check runs');
         if (!Array.isArray(body.check_runs) || body.check_runs.length !== body.total_count) throw new BoardSourceError('incomplete check runs');
         const runs = body.check_runs.map(row => decodeRestCheckRun(row, head)).filter(run => run.name === REQUIRED_CI && run.actions);
@@ -599,8 +591,9 @@ export async function runAttentionWindow(input: AttentionWindowInput): Promise<A
     return handleRecoverableCollectError(collected.collect_error, input, repositoryId, prior, now, sleep, log, reviewTick);
   }
   const { board, review_notices: newReviewNotices } = collected;
-  const readCheck = input.check_gh ?? (input.sleep === undefined ? readCheckResponse : undefined);
-  const checkTick = readCheck === undefined ? undefined : requiredCheckTick(board, input.previous, readCheck, log);
+  const checkTick = input.check_gh === undefined && input.sleep !== undefined ? undefined : requiredCheckTick(
+    board, input.previous, args => runGhAsync({ repo_root: process.cwd(), gh_runner: input.check_gh }, args), log,
+  );
   const tick: AttentionWindowTick | undefined = checkTick === undefined ? reviewTick : () => {
     reviewTick?.();
     return checkTick();
