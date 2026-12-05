@@ -1346,9 +1346,9 @@ const WINDOWS_WRITE_DENIAL: Denial = {
 
 // Admit a single command with plain words, double-quoted paths, or a separate output redirect.
 // Shell expansions, PowerShell expressions, and command chaining have no authority in this grammar.
-const WINDOWS_COMMAND = /^[ \t]*[A-Za-z-]+(?:[ \t]+(?:"[\p{L}\p{M}0-9_.:\/\\ *?\[\]()'~-]+"|[A-Za-z0-9_.:\/\\*?\[\]-]+|>))*[ \t]*$/u;
+const WINDOWS_COMMAND = /^[ \t]*[A-Za-z-]+(?:[ \t]+(?:"[\p{L}\p{M}\p{Nd}_.:\/\\ *?\[\]()'~-]+"|[A-Za-z0-9_.:\/\\*?\[\]-]+|>))*[ \t]*$/u;
 const WINDOWS_DEVICE = /^(?:aux|con|nul|prn|com[0-9]|lpt[0-9]) *(?:\.|$)/i;
-const WINDOWS_PATH_PART = /^[\p{L}\p{M}0-9_. ()'~-]*[\p{L}\p{M}0-9_()'~-]$/u;
+const WINDOWS_PATH_PART = /^[\p{L}\p{M}\p{Nd}_. ()'~-]*[\p{L}\p{M}\p{Nd}_()'~-]$/u;
 
 function windowsLiteralFile(value: string): boolean {
   // An absolute drive path avoids drive-relative paths, UNC shares, devices, streams and an unverified shell cwd.

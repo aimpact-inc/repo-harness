@@ -112,6 +112,14 @@ describe('safety hook: Windows Antigravity commands', () => {
     expect(run(`copy "${source}" "${inside}"`)).toBe(0);
   }));
 
+  test('allows quoted paths with an Arabic-Indic digit', () => withWindowsAntigravityFixture(({ run, outside }) => {
+    const release = join(dirname(outside), 'Release ٢');
+    mkdirSync(release);
+    const source = join(release, 'source.txt');
+    writeFileSync(source, 'fixture\n');
+    expect(run(`type "${source}"`)).toBe(0);
+  }));
+
   test('refuses a quoted path whose parent resolves outside the checkout', () => withWindowsAntigravityFixture(({ run, source, inside, outside }) => {
     const alias = join(dirname(inside), "Renée's (QA)~");
     symlinkSync(dirname(outside), alias, 'junction');
