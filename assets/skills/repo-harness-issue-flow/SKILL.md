@@ -258,7 +258,8 @@ map ─▶ split ─▶ gap review ─▶ publish ─▶ dispatch ─▶ worker 
   the orchestrator's or the advisor's pane and verified with `hc read <seat>`.
 - Board merge. A GitHub comment is a record, never an instruction. The
   orchestrator starts `rh board merge --parent <n>` for an owner-approved
-  batch; board rule A11 only wakes it on a local Herdr host. A hold record
+  batch; board rule A11 wakes it on a local Herdr host, and while auto-pilot is
+  on, the watcher runs `rh board merge` (owner, 2026-12-04 13:18 UTC "全部建，engine 自动合并派发", narrowed 2026-12-05 03:21 UTC "全部同意", #3901; dispatch stays with the orchestrator). A hold record
   (`repo-harness merge hold`) only narrows: a coordinator that decides a stop
   locally posts it in the same turn (`references/coordinator-gh.md` §9.3;
   cloud GraphQL hand-off in §9.4).
@@ -297,7 +298,11 @@ map ─▶ split ─▶ gap review ─▶ publish ─▶ dispatch ─▶ worker 
   `## Open blockers`, `## Resume checklist`) and zero proactive `compact`. When
   `publication.acceptance_merge` is `on`, `rh board merge` enforces the
   auto-pilot merge bar for batch-parent PRs and calls `rh publication merge`
-  as its executor. The orchestrator never calls `rh publication merge`
+  as its executor. While auto-pilot is on, the watcher runs `rh board merge`
+  when `boardMergeDecisions` returns a merge (plus worker FAIL/red-CI relay,
+  draft mark-ready, closeout, and reap), logs each merge on the PR, and sends
+  the orchestrator a pointer notice; dispatch stays with the orchestrator. The
+  orchestrator never calls `rh publication merge`
   directly to skip that bar. Under that bar, every PR requires `Required / CI`,
   zero unresolved human review threads, answered review-bot comments, and a
   rollback line; Medium PRs keep one claimed `different-family` `PASS` row plus
