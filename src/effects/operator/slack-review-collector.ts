@@ -4,8 +4,10 @@
 // posts. The bot token is read from `slack.local.json` each cycle and stays in
 // this process; the cache holds only the projected snapshot.
 
+import { execFile } from 'node:child_process';
 import { lstat, readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, win32 } from 'node:path';
+import { promisify } from 'node:util';
 
 import {
   isSlackUserId,
@@ -50,13 +52,52 @@ interface SlackConfig {
   readonly channel_id: string;
 }
 
-/** `{ "protocol": 1, "token": "xoxb-…", "channel_id": "C…" }`, a regular file with mode 0600. No other source. */
-async function readSlackConfig(env: NodeJS.ProcessEnv | undefined): Promise<SlackConfig> {
-  const path = join(repoHarnessHome(env), SLACK_CONFIG_FILE);
+const execFileAsync = promisify(execFile);
+
+async function readWindowsAcl(path: string): Promise<string> {
+  const systemRoot = process.env.SystemRoot;
+  if (!systemRoot) throw new SlackReviewError('slack_config_invalid');
+  const script = `
+$ErrorActionPreference = 'Stop'
+$user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+$acl = [System.IO.File]::GetAccessControl($env:RH_PRIVATE_FILE)
+$descriptor = [System.Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
+if ($null -eq $descriptor.DiscretionaryAcl) { exit 1 }
+$rules = @(foreach ($ace in $descriptor.DiscretionaryAcl) {
+  @{
+    sid = $ace.SecurityIdentifier.Value
+    allowed = $ace.AceType -eq 'AccessAllowed'
+    readsData = ($ace.AccessMask -band [System.Security.AccessControl.FileSystemRights]::ReadData) -ne 0 -and ($ace.AceFlags -band [System.Security.AccessControl.AceFlags]::InheritOnly) -eq 0
+  }
+})
+@{ current = $user.Value; owner = $descriptor.Owner.Value; rules = $rules } | ConvertTo-Json -Compress -Depth 3`;
+  const { stdout } = await execFileAsync(win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+    ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
+    { env: { SystemRoot: systemRoot, RH_PRIVATE_FILE: path }, timeout: 10_000, windowsHide: true });
+  return stdout;
+}
+
+/** A rule for another SID, an unknown ACE type, or a missing read grant fails closed. */
+async function hasPrivateWindowsAcl(path: string, readAcl = readWindowsAcl): Promise<boolean> {
+  let acl: { current?: string; owner?: string; rules?: { sid: string; allowed: boolean; readsData: boolean }[] } | null;
+  try { acl = JSON.parse(await readAcl(path)); }
+  catch { return false; }
+  const current = acl?.current;
+  return typeof current === 'string' && current !== '' && acl?.owner === current && Array.isArray(acl.rules)
+    && acl.rules.every(rule => rule?.allowed === true && rule.sid === current)
+    && acl.rules.some(rule => rule.readsData === true);
+}
+
+/** Read the Slack config from a regular file with private permissions. */
+async function readSlackConfig(input: SlackReviewReadInput): Promise<SlackConfig> {
+  const path = join(repoHarnessHome(input.env), SLACK_CONFIG_FILE);
   let text: string;
   try {
     const stat = await lstat(path);
-    if (!stat.isFile() || (stat.mode & 0o777) !== 0o600 || stat.size > CONFIG_MAX_BYTES) throw new SlackReviewError('slack_config_invalid');
+    if (!stat.isFile() || stat.size > CONFIG_MAX_BYTES) throw new SlackReviewError('slack_config_invalid');
+    const privateFile = (input.platform ?? process.platform) === 'win32'
+      ? await hasPrivateWindowsAcl(path, input.readAcl) : (stat.mode & 0o777) === 0o600;
+    if (!privateFile) throw new SlackReviewError('slack_config_invalid');
     text = await readFile(path, 'utf8');
   } catch (error) {
     if (error instanceof SlackReviewError) throw error;
@@ -163,6 +204,8 @@ async function readReplies(session: SlackSession, channel: string, ts: string): 
 
 export interface SlackReviewReadInput {
   readonly env?: NodeJS.ProcessEnv;
+  readonly platform?: NodeJS.Platform;
+  readonly readAcl?: (path: string) => Promise<string>;
   readonly fetch?: SlackFetch;
   readonly now?: () => Date;
   readonly signal?: AbortSignal;
@@ -178,7 +221,7 @@ export interface SlackReviewCollection {
  * page, then every `conversations.replies` page of each request thread.
  */
 export async function readSlackReviewThreads(input: SlackReviewReadInput = {}): Promise<SlackReviewCollection> {
-  const config = await readSlackConfig(input.env);
+  const config = await readSlackConfig(input);
   const dotBotId = readDotBotId(input.env);
   const session: SlackSession = { fetch: input.fetch ?? fetch, token: config.token, signal: input.signal ?? new AbortController().signal };
   const info = await callSlack(session, 'bots.info', { bot: dotBotId });
