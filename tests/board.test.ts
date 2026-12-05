@@ -331,10 +331,14 @@ function withoutHazards(pr: Json): void {
   pr.files.totalCount = pr.files.nodes.length;
 }
 
-/** Keeps the first three recorded files of #1494 (20 changed lines, no hazard path), so its Low label holds for a fix within the Low bound. */
+/**
+ * Keeps the first three recorded files of #1494 (20 changed lines, no hazard path) and drops its recorded FAIL records of an older
+ * head, so its Low label holds for a fix within the Low bound: a blocking review keeps the review rule.
+ */
 function asSmallFix(pr: Json): void {
   pr.files.nodes = pr.files.nodes.slice(0, 3);
   pr.files.totalCount = 3;
+  pr.comments.nodes = [];
 }
 
 test('Low acceptance uses the effective tier of every linked issue: a Low closing issue with a High or unobserved ref is not accepted by tier', () => {
@@ -353,10 +357,15 @@ test('Low acceptance uses the effective tier of every linked issue: a Low closin
 
 test('the diff sets the Low floor: a fix of at most 50 changed lines outside tests/, docs only, tests only or the projection PR is Low under a Low or Medium label; a High label raises it (#3887)', () => {
   // #1494 closes only #1479.
-  const tier = (files: Json[], head = 'feat/1479-notify-relay', label = 'tier:low') => replay({
-    owners: (results) => { results.push(...files.map(file => ({ path: file.path, matched: false, ambiguous: false, owningCapabilityId: null }))); },
+  const tier = (files: Json[], head = 'feat/1479-notify-relay', label = 'tier:low', extra: { renamed?: Record<string, string>; comments?: Json[] } = {}) => replay({
+    owners: (results) => { results.push(...[...files.map(file => file.path), ...Object.values(extra.renamed ?? {})].map(path => ({ path, matched: false, ambiguous: false, owningCapabilityId: null }))); },
     parent: (data) => { issueNode(data, 1479).labels.nodes.push({ name: label }); },
-    pulls: (data) => { Object.assign(data.repository.pr1494, { headRefName: head, files: { totalCount: files.length, nodes: files } }); },
+    pulls: (data) => {
+      Object.assign(data.repository.pr1494, { headRefName: head, files: { totalCount: files.length, nodes: files } });
+      // The fixture has unresolved FAIL records of an older head; a review history keeps the review rule, so the size cases start without one.
+      data.repository.pr1494.comments.nodes = extra.comments ?? [];
+    },
+    renamed: path => extra.renamed?.[path],
   }).pull_requests.find(pr => pr.number === 1494)!.tier;
   const file = (path: string, additions: number, deletions: number) => ({ path, additions, deletions });
   const fix = [file('src/a.ts', 30, 10), file('tests/a.test.ts', 300, 0)];
@@ -373,6 +382,24 @@ test('the diff sets the Low floor: a fix of at most 50 changed lines outside tes
     tier([file('tests/a.test.ts', 300, 0)]),
     tier([file('src/a.ts', 300, 0)], 'archctx/projection'),
   ]).toEqual(['low', 'medium', 'medium', 'low', 'low', 'medium', 'low', 'low']);
+  // A rename across tests/ hides the moved file's lines from the count, and a rename source sets the floor too: none is Low.
+  expect([
+    tier([file('tests/moved.ts', 0, 0)], undefined, 'tier:medium', { renamed: { 'tests/moved.ts': 'src/moved.ts' } }),
+    tier([file('src/helper.ts', 0, 0)], undefined, 'tier:medium', { renamed: { 'src/helper.ts': 'tests/helper.ts' } }),
+    tier([file('scripts/owner-steps.sh', 1, 0)], undefined, 'tier:medium', { renamed: { 'scripts/owner-steps.sh': 'scripts/release-owner-steps.sh' } }),
+  ]).toEqual(['medium', 'medium', 'medium']);
+  // A blocking review keeps the review rule: a fix that shrinks to the Low size after a FAIL is not Low.
+  const failReceipt: ReviewPublishReceipt = {
+    protocol: 3, kind: 'repo-harness-review-publish-receipt', confirmed_fixed: [], round: 1, subject_sha: 'e'.repeat(40), risk_tier: 'medium',
+    reviewer: { harness: 'codex', actual_model: 'gpt-6.2-sol' }, verdict: 'FAIL', model_relation: 'different-family', summary: 'Failed.',
+    findings: [{ id: 'R1-1', severity: 'P1', path: 'src/a.ts', line: 1, trigger: 'Run it.', evidence: 'Broken.', fix: 'Fix it.' }],
+  };
+  const claimAt = '2026-11-02T20:00:00Z';
+  const failed = [
+    comment(renderAcceptanceClaim(failReceipt), claimAt),
+    comment(renderAcceptanceRecord(failReceipt, `https://github.com/Ancienttwo/repo-harness/pull/1494#issuecomment-${Date.parse(claimAt)}`), '2026-11-02T20:01:00Z'),
+  ];
+  expect([tier(fix, undefined, 'tier:medium', { comments: failed }), tier(fix, undefined, 'tier:low', { comments: failed })]).toEqual(['medium', 'medium']);
 });
 
 test('High acceptance: PASS rows of the head from two distinct claims, one recorded different-family; second_review and A10 project the same rule', () => {
@@ -1781,6 +1808,7 @@ test('auto-pilot accepts Medium and a High head off I1/I2 paths on one claimed c
     options: {
       readonly orientation?: 'gatekeeper_pass' | 'reviewer_pass';
       readonly includeR2Pass?: boolean;
+      readonly includeR1Pass?: boolean;
     } = {},
   ) => ({
     dual: tierLabel === 'tier:high',
@@ -1821,8 +1849,10 @@ test('auto-pilot accepts Medium and a High head off I1/I2 paths on one claimed c
       pr1491.comments.nodes = [
         comment(`repo-harness review start\nSubject: ${OLD}\nSeat: gatekeeper`, '2026-11-02T19:58:00Z'),
         comment(`repo-harness review start\nSubject: ${OLD}\nSeat: reviewer`, '2026-11-02T19:59:00Z'),
-        comment(renderAcceptanceClaim(passReceipt, undefined, passSeat), '2026-11-02T20:00:00Z'),
-        comment(renderAcceptanceRecord(passReceipt, claimUrl('2026-11-02T20:00:00Z'), undefined, passSeat), '2026-11-02T20:01:00Z'),
+        ...(options.includeR1Pass === false ? [] : [
+          comment(renderAcceptanceClaim(passReceipt, undefined, passSeat), '2026-11-02T20:00:00Z'),
+          comment(renderAcceptanceRecord(passReceipt, claimUrl('2026-11-02T20:00:00Z'), undefined, passSeat), '2026-11-02T20:01:00Z'),
+        ]),
         comment(renderAcceptanceClaim(failReceipt, undefined, failSeat), '2026-11-02T20:02:00Z'),
         comment(renderAcceptanceRecord(failReceipt, claimUrl('2026-11-02T20:02:00Z'), undefined, failSeat), '2026-11-02T20:03:00Z'),
         ...(options.includeR2Pass === false ? [] : [
@@ -1856,12 +1886,17 @@ test('auto-pilot accepts Medium and a High head off I1/I2 paths on one claimed c
     });
     expect(boardMergeDecisions(unconfinedBoard).find(entry => entry.pr === 1491)).toMatchObject({ eligible: false, reason: 'not_accepted' });
   }
+  // A fix delta on an I1/I2 path makes the head dual although the net diff no longer has the path, also when only the FAIL arrived.
+  for (const includeR1Pass of [true, false]) {
+    const board = replay(mergeReplay(carryFix('tier:medium', { includeR2Pass: false, includeR1Pass }), { ...AUTOPILOT_ON, compare: i2Compare }));
+    expect(board.pull_requests.find(pr => pr.number === 1491)).toMatchObject({ dual_review: true, acceptance: { status: 'not_accepted' } });
+  }
   // Diverged history, failed compare API, or a rename onto an I1/I2 path also fail closed.
   expect(mergeReason(carryFix('tier:medium'), { ...AUTOPILOT_ON, compare: () => compareAnswer([{ filename: 'src/a.ts', status: 'modified' }], 'diverged', 1) })).toBe('not_accepted');
   expect(mergeReason(carryFix('tier:medium'), { ...AUTOPILOT_ON, compare: () => ({ status: 1, stdout: '', stderr: 'not found' }) })).toBe('not_accepted');
   expect(mergeReason(carryFix('tier:medium'), { ...AUTOPILOT_ON, compare: () => compareAnswer([{ filename: DUAL_PATH, status: 'renamed', previous_filename: 'src/a.ts' }]) })).toBe('not_accepted');
 
-  // Pending Medium fix-head planning through collectBoard -> planReview routes carried fixes to the failing seat and I1/I2 fixes to cross-family delta review.
+  // Pending Medium fix-head planning through collectBoard -> planReview routes carried fixes to the failing seat and I1/I2 fixes to both seats (the delta makes the head dual).
   const gkRoute = { id: 'gatekeeper' as const, seat: { ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: 'codex' as const, model: 'gpt-6.2-sol' }, line: 'gatekeeper: gatekeeper (codex gpt-6.2-sol high)' };
   const deepseekReviewer = { ...DEFAULT_SEATS_CONFIG.reviewer, runtime: 'pi' as const, model: 'magpie/group/deepseek-v4.1-flash', effort: null };
   const planFor = (edit: ReturnType<typeof carryFix>, compare: Replay['compare'], reviewerSeat = DEFAULT_SEATS_CONFIG.reviewer) => {
@@ -1873,9 +1908,9 @@ test('auto-pilot accepts Medium and a High head off I1/I2 paths on one claimed c
     return planReview({ board: collected, comments: commentsMap, gatekeeper: gkRoute, reviewer: reviewerSeat }).find(entry => entry.pr === 1491);
   };
   expect(planFor(carryFix('tier:medium', { orientation: 'gatekeeper_pass', includeR2Pass: false }), insideCompare)).toMatchObject({ action: 'start', seats: [{ seat: 'reviewer', reviewer_family: 'anthropic', delta_from: OLD }] });
-  expect(planFor(carryFix('tier:medium', { orientation: 'gatekeeper_pass', includeR2Pass: false }), i2Compare)).toMatchObject({ action: 'start', seats: [{ seat: 'gatekeeper', reviewer_family: 'openai', delta_from: OLD }] });
+  expect(planFor(carryFix('tier:medium', { orientation: 'gatekeeper_pass', includeR2Pass: false }), i2Compare)).toMatchObject({ action: 'start', seats: [{ seat: 'gatekeeper', reviewer_family: 'openai', delta_from: OLD }, { seat: 'reviewer', reviewer_family: 'anthropic', delta_from: OLD }] });
   expect(planFor(carryFix('tier:medium', { orientation: 'reviewer_pass', includeR2Pass: false }), insideCompare, deepseekReviewer)).toMatchObject({ action: 'start', seats: [{ seat: 'gatekeeper', reviewer_family: 'openai', delta_from: OLD }] });
-  expect(planFor(carryFix('tier:medium', { orientation: 'reviewer_pass', includeR2Pass: false }), i2Compare, deepseekReviewer)).toMatchObject({ action: 'start', seats: [{ seat: 'reviewer', reviewer_family: 'deepseek', delta_from: OLD }] });
+  expect(planFor(carryFix('tier:medium', { orientation: 'reviewer_pass', includeR2Pass: false }), i2Compare, deepseekReviewer)).toMatchObject({ action: 'start', seats: [{ seat: 'gatekeeper', reviewer_family: 'openai', delta_from: OLD }, { seat: 'reviewer', reviewer_family: 'deepseek', delta_from: OLD }] });
 
   // A dual head (`carryFix('tier:high')` adds an I2 path) carries over an observed delta off I1/I2 paths, with or without auto-pilot (#3884).
   for (const options of [{}, AUTOPILOT_ON]) {
@@ -3403,6 +3438,8 @@ test('one hit for each rule that the recorded state does not trigger', () => {
       pr1499.baseRefName = 'main';
       pr1499.isDraft = false;
       pr1499.files = { totalCount: 1, nodes: [{ path: 'src/effects/terminal/task-session.ts', additions: 10, deletions: 2 }] };
+      // The recorded FAIL rows of an older head would keep #1499 on its review rule; R4 reads it as a Low PR accepted by tier.
+      pr1499.comments.nodes = [];
       pr1499.commits.nodes[0].commit.statusCheckRollup.contexts.nodes.push({ name: 'Required / CI', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: '2026-11-02T21:30:00Z', detailsUrl: null, startedAt: null, checkSuite: { workflowRun: null } });
       // #1494 (tier:medium #1479) changes a deletion path: R5.
       data.repository.pr1494.files.nodes.push({ path: hook });
@@ -3709,6 +3746,8 @@ test('a plan hold removes a PR from A1 and R4', () => {
         pr.files = { totalCount: paths.length, nodes: paths.map(path => ({ path, additions: 1, deletions: 0 })) };
         if (pr.number === 1491) continue;
         Object.assign(pr, { baseRefName: 'main', isDraft: false });
+        // Recorded FAIL rows of an older head would keep the PR on its review rule; these Low PRs are accepted by tier.
+        pr.comments.nodes = [];
         pr.commits.nodes[0].commit.statusCheckRollup.contexts.nodes.push(green);
       }
     },

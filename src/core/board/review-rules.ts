@@ -723,17 +723,50 @@ function observedPaths(read: BoardPullRequestReadV1, evidence: BoardReviewEviden
   const i3 = evidence.i3_paths;
   if (read.files === null || i3 === null || diff === undefined) return null;
   if (i3.length > 0 && diff.rename_sources === null) return null;
-  return { paths: [...read.files, ...(diff.rename_sources ?? [])], i3, diff };
+  const renamed = read.file_details?.flatMap(file => (file.previous_path === null ? [] : [file.previous_path])) ?? [];
+  return { paths: [...new Set([...read.files, ...(diff.rename_sources ?? []), ...renamed])], i3, diff };
+}
+
+/**
+ * The hop from the newest reviewed head before `read.head_sha` to the head: a review that ran on a protected path takes two reviews
+ * of the fix head even when the fix removed the path from the net diff. Null when no earlier head has an acceptance record.
+ */
+export function reviewedFixHop(read: Pick<BoardPullRequestReadV1, 'head_sha' | 'comments'>): CarryHopV1 | null {
+  let newest: { readonly at: string; readonly subject: string } | null = null;
+  for (const record of protocolComments(read.comments, ACCEPTANCE_RECORD_HEADER)) {
+    for (const row of parseAcceptanceRecord(record) ?? []) {
+      if (row.subject_sha !== read.head_sha && (newest === null || record.created_at > newest.at)) newest = { at: record.created_at, subject: row.subject_sha };
+    }
+  }
+  return newest === null ? null : { from: newest.subject, to: read.head_sha };
 }
 
 /**
  * True when the head takes two reviews, one different-family (#3885): a changed path, or the source of a renamed path, on an I1/I2
- * or I3 path (`dualReviewPaths`), a linked issue with `touches:credentials`, or incomplete evidence that can hide such a hit (an
- * incomplete file list, an I3 list that the board could not read, or no rename sources while I3 globs exist).
+ * or I3 path (`dualReviewPaths`), an observed fix delta since the newest reviewed head (`reviewedFixHop`) on such a path, a linked
+ * issue with `touches:credentials`, or incomplete evidence that can hide such a hit (an incomplete file list, an I3 list that the
+ * board could not read, or no rename sources while I3 globs exist).
  */
 export function dualReview(read: BoardPullRequestReadV1, evidence: BoardReviewEvidenceV1, touchesCredentials: boolean): boolean {
   const observed = observedPaths(read, evidence);
-  return observed === null || touchesCredentials || dualReviewPaths(observed.paths, observed.i3).length > 0;
+  if (observed === null || touchesCredentials || dualReviewPaths(observed.paths, observed.i3).length > 0) return true;
+  const hop = read.state === 'open' ? reviewedFixHop(read) : null;
+  const delta = hop === null ? null : resolveHopDeltaFiles(hop, 1, observed.diff.fix_delta_hops ?? observed.diff.fix_delta_files);
+  return delta !== null && dualReviewPaths(delta, observed.i3).length > 0;
+}
+
+/**
+ * An acceptance FAIL that no disposition resolved, an acceptance record that does not parse, or comments that the board did not
+ * read in full: the open pull request keeps its review rule through the fix check and the round cap, so it is never Low.
+ */
+function blockingReview(read: BoardPullRequestReadV1): boolean {
+  if (read.state !== 'open') return false;
+  if (read.comments.truncated) return true;
+  const dispositions = protocolComments(read.comments, ACCEPTANCE_DISPOSITION_HEADER).flatMap(comment => parseAcceptanceDisposition(comment) ?? []);
+  return protocolComments(read.comments, ACCEPTANCE_RECORD_HEADER).some((record) => {
+    const rows = parseAcceptanceRecord(record);
+    return rows === null || rows.some(row => row.verdict === 'FAIL' && !resolvedFail(record, row, dispositions));
+  });
 }
 
 /**
@@ -743,7 +776,8 @@ export function dualReview(read: BoardPullRequestReadV1, evidence: BoardReviewEv
  * workflow edit, sets at least Medium; R3 and R5 name the labels to fix. Otherwise null unless every linked issue (the parent
  * excluded) is on the board with a tier label. Then the diff sets the floor and a `tier:high` label raises it (#3887): docs only,
  * tests only, the projection pull request, or a fix of at most 50 changed lines outside `tests/` is Low; a fix of unknown size is
- * Medium. The tier selects the Low skip; `dualReview` selects two reviews.
+ * Medium, and so is an open pull request with a blocking review (`blockingReview`). The tier selects the Low skip; `dualReview`
+ * selects two reviews.
  */
 export function effectiveTier(read: BoardPullRequestReadV1, closes: readonly number[], refs: readonly number[], parent: BoardParentReadV1, tiers: ReadonlyMap<number, BoardTier | null>, evidence: BoardReviewEvidenceV1): BoardTier | null {
   const observed = observedPaths(read, evidence);
@@ -754,9 +788,9 @@ export function effectiveTier(read: BoardPullRequestReadV1, closes: readonly num
   const known = linked.map(number => tiers.get(number) ?? null);
   if (linked.length === 0 || known.includes(null)) return null;
   if (known.includes('high')) return 'high';
-  const files = read.files!;
-  if (pathHighHits(files).length > 0 || diff.cleared_paths.length > 0 || matchedOwnerParkPaths(files, [...AUTOPILOT_OWNER_PARK_PATHS.high_security_uncertain, ...AUTOPILOT_OWNER_PARK_PATHS.deployment_request]).length > 0) return 'medium';
-  return sizeExempt(read, files) || (read.non_test_changed_lines !== null && read.non_test_changed_lines <= LOW_FIX_MAX_LINES) ? 'low' : 'medium';
+  if (pathHighHits(paths).length > 0 || diff.cleared_paths.length > 0 || matchedOwnerParkPaths(paths, [...AUTOPILOT_OWNER_PARK_PATHS.high_security_uncertain, ...AUTOPILOT_OWNER_PARK_PATHS.deployment_request]).length > 0) return 'medium';
+  if (blockingReview(read)) return 'medium';
+  return sizeExempt(read, paths) || (read.non_test_changed_lines !== null && read.non_test_changed_lines <= LOW_FIX_MAX_LINES) ? 'low' : 'medium';
 }
 
 /**
