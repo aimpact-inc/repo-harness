@@ -15,6 +15,7 @@ All notable changes to this skill are documented here.
 - The `maintenance-triage` rules helper runs in-process without `bash`, so `rh rules status`, the console rules collector and `POST /rules/promotions` work on a default Git for Windows `PATH` (#3935).
 - The board plans two review seats for a head that changes `src/effects/runtime/helper-runner.ts`, `src/cli/installer/targets/antigravity.ts` or `src/cli/hook/safety-hook.ts`, because these files enforce I1 or I2 guards (#3985).
 - `rh board dispatch` ranks the worker seats of `seats.routing[<task>]` by quota instead of list order: healthy accounts first, by running workers and weekly pace, then constrained accounts, then seats without quota data, then unknown accounts. A seat whose 5-hour window is tight or exhausted is skipped unless Codex credits cover it. The `route <task>:` line names the reason for the choice and for each skipped seat (#3972).
+- Board observations and writes, publication readiness and merge, and fleet feedback read and write GitHub through REST on both hosts. Review-thread reads, replies and resolution follow the recorded install profile: `local` keeps GraphQL, `cloud` uses the Claude Code `ccr` proxy, with no fallback between them. The publication merge and `rh review publish` still read closing links through GraphQL, so on the `cloud` profile they fail closed (#3880).
 
 ### Fixed
 
