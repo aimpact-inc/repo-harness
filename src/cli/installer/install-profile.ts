@@ -946,13 +946,13 @@ export function rollbackRuntimeHostConfig(backupRoot: string, env: NodeJS.Proces
     const backup = join(backupRoot, String(index));
     snapshot = lstatExists(backup) ? readFileSync(backup) : null;
   }
-  const kept = restoreMovedRepositoryLedgers(backupRoot, env);
   let result: ReturnType<typeof rollbackHostConfigTransaction>;
   try {
     result = rollbackHostConfigTransaction(hostConfigPathsAt(dirname(dirname(ledger))), snapshot, backupRoot, { piRules: piGlobalRulesHostPath(env) });
   } catch (error) {
     throw new Error(`host configuration rollback failed (backup: ${backupRoot}): ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }
+  const kept = restoreMovedRepositoryLedgers(backupRoot, env);
   if (result.unresolved.length) throw new Error([`host configuration rollback unresolved (backup: ${backupRoot}): ${result.unresolved.join('; ')}`, ...(kept.length ? [movedLedgersKept(kept)] : [])].join('; '));
   if (owner === 'none') restoreOlderParentFiles(backupRoot, olderParentFiles(env));
   if (kept.length) throw new Error(movedLedgersKept(kept));

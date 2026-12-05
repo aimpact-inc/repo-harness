@@ -1,12 +1,12 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, lstatSync, mkdirSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { chmodSync, lstatSync, mkdirSync, realpathSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { sha256Hex, sha256Prefixed } from '../../core/evidence/sha256';
 import { HostConfigError, sameExpected, type ExpectedFile, type HostPath } from '../../core/host-config/types';
 import { publishFileByRename } from '../atomic-append';
 import { isObject, isSha } from './ledger-validation';
-import { expectedOf, observeFile, putVault, removeTarget, replaceTarget, resolveHostPath, vaultPath, type HostConfigPaths } from './store';
+import { expectedOf, legacyRepositoryExcludesPathAt, observeFile, putVault, removeTarget, replaceTarget, repositoryLedgerLayout, resolveHostPath, vaultPath, type HostConfigPaths } from './store';
 
 interface FileSnapshot {
   readonly before: ExpectedFile;
@@ -53,8 +53,8 @@ function readSnapshots(root: string): Record<string, FileSnapshot> {
   return value as Record<string, FileSnapshot>;
 }
 
-/** Keep the first observed bytes before this runtime transaction changes a fragment file. */
-export function snapshotHostConfigWrite(path: HostPath, from: ExpectedFile, before: Buffer | null, after: Buffer | null): void {
+/** Keep the first observed bytes before this transaction changes a file or its fragment records. */
+export function snapshotHostConfigWrite(path: string, from: ExpectedFile, before: Buffer | null, after: Buffer | null): void {
   const root = transactionFiles.getStore();
   if (root === undefined) return;
   const snapshots = readSnapshots(root);
@@ -75,8 +75,19 @@ function readBackup(root: string, path: string, expected: ExpectedFile): Buffer 
   return bytes;
 }
 
+/** Allow the ignore migration's private state within the harness directory. */
+function isIgnoreMigrationState(paths: HostConfigPaths, path: string): boolean {
+  const key = basename(dirname(path));
+  return path === legacyRepositoryExcludesPathAt(paths.harness)
+    || (/^[a-f0-9]{64}$/.test(key) && path === repositoryLedgerLayout(paths.harness, key).ledger);
+}
+
 function restoreFile(paths: HostConfigPaths, root: string, path: HostPath, snapshot: FileSnapshot): void {
-  if (resolveHostPath(paths, path) !== path) throw new Error('the path now resolves to a different entry');
+  // A ledger-only refresh claimed no file write to undo, even if the user changed the file again.
+  if (sameExpected(snapshot.before, snapshot.from) && sameExpected(snapshot.from, snapshot.to)) return;
+  const resolved = isIgnoreMigrationState(paths, path)
+    ? join(realpathSync.native(dirname(path)), basename(path)) : resolveHostPath(paths, path);
+  if (resolved !== path) throw new Error('the path now resolves to a different entry');
   const current = expectedOf(observeFile(path).observation, path);
   if (sameExpected(current, snapshot.before)
     && (!current.existed || (lstatSync(path).mode & 0o777) === snapshot.mode)) return;
@@ -93,7 +104,8 @@ function restoreFile(paths: HostConfigPaths, root: string, path: HostPath, snaps
 }
 
 export function restoreHostConfigFiles(paths: HostConfigPaths, root: string, unresolved: string[]): ReadonlySet<string> {
-  const snapshots = Object.entries(readSnapshots(root));
+  // Undo later writes first, so the user-level ignore block comes back before repository excludes change.
+  const snapshots = Object.entries(readSnapshots(root)).reverse();
   for (const [path, snapshot] of snapshots) {
     try { restoreFile(paths, root, path as HostPath, snapshot); }
     catch (error) {

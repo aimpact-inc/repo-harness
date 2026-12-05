@@ -308,6 +308,37 @@ describe('Pi package and skill installation', () => {
     } });
   }));
 
+  test('reinstalling all Claude hooks into a reset settings file preserves that file on revert', () => fixture(f => {
+    const claude = join(f.home, '.claude/settings.json');
+    applyManagedHooks(claude, 'claude', [], f.env);
+    f.write(claude, '{}\n');
+    expect(applyManagedHooks(claude, 'claude', [], f.env).skipped).toEqual([]);
+    const gate = openHostConfigGate({ env: f.env });
+    expect(gate.revert([claude]).map(entry => entry.action)).toEqual(['text_removed']);
+    expect(readFileSync(claude, 'utf8')).toBe('{}\n');
+    expect(gate.recorded(claude)).toEqual([]);
+  }));
+
+  test('failed refresh rolls back ledger-only hook changes and keeps user formatting', () => fixture(f => {
+    const claude = join(f.home, '.claude/settings.json');
+    applyManagedHooks(claude, 'claude', [], f.env);
+    const paths = hostConfigPaths(f.env);
+    const ledger = readFileSync(paths.ledger);
+    const document = JSON.parse(readFileSync(claude, 'utf8'));
+    document.hooks.PreToolUse[0] = Object.fromEntries(Object.entries(document.hooks.PreToolUse[0]).reverse());
+    const reformatted = JSON.stringify(document);
+    f.write(claude, reformatted);
+
+    const result = runTransactionalRuntimeRefresh({ cwd: f.root, env: f.env, plugins: [] }, () => {
+      expect(applyManagedHooks(claude, 'claude', [], f.env).written).toEqual([]);
+      expect(readFileSync(paths.ledger)).not.toEqual(ledger);
+      return { exitCode: 1, steps: [], lines: [], stdout: '', stderr: 'candidate reconciliation failed' };
+    });
+    expect(result.exitCode).toBe(1);
+    expect(readFileSync(claude, 'utf8')).toBe(reformatted);
+    expect(readFileSync(paths.ledger)).toEqual(ledger);
+  }));
+
   test('a failed refresh takes out the Pi entry that it recorded through the ledger rollback, with no pi remove', () => fixture(f => {
     recordPiSelection(f.env);
     const codex = join(f.home, '.codex/hooks.json');
