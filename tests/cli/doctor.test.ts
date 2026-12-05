@@ -1522,7 +1522,11 @@ test('each skill-projection repair command keeps the recorded selection and pass
     fs.mkdirSync(tools, { recursive: true });
     if (row.pi) {
       if (process.platform === 'win32') {
-        writeWindowsJsShim(tools, 'pi', 'if (process.argv[2] === "--version") console.log("1.5.0"); else if (process.argv[2] === "list") console.log("No packages installed.");');
+        const piPkg = path.join(tools, 'node_modules', '@earendil-works', 'pi-coding-agent');
+        fs.mkdirSync(piPkg, { recursive: true });
+        fs.writeFileSync(path.join(piPkg, 'package.json'), JSON.stringify({ name: '@earendil-works/pi-coding-agent', version: '1.5.0', bin: { pi: 'pi.cjs' } }));
+        fs.writeFileSync(path.join(piPkg, 'pi.cjs'), 'if (process.argv[2] === "--version") console.log("1.5.0"); else if (process.argv[2] === "list") console.log("No packages installed.");');
+        fs.writeFileSync(path.join(tools, 'pi.cmd'), `@"${process.execPath}" "%~dp0node_modules\\@earendil-works\\pi-coding-agent\\pi.cjs" %*\r\n`);
       } else {
         writeExecutable(home, path.join(tools, 'pi'), '#!/bin/sh\ncase "$1" in --version) echo 1.5.0 ;; list) echo "No packages installed." ;; esac\n');
       }

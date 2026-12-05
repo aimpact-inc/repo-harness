@@ -631,8 +631,8 @@ function gitignoreBaseContent(tree: TagTree, source: string): string {
     if (!Array.isArray(items) || !items.every((item) => typeof item === 'string')) throw new Error(`${tree.tag}: GITIGNORE_MANAGED_BLOCK_CONTENT is not a string array`);
     return items.join('\n');
   }
-  const asset = /^export const GITIGNORE_MANAGED_BLOCK_CONTENT = readFileSync\(\n {2}join\(import\.meta\.dir, "(?:\.\.\/)+assets\/templates\/runtime\.gitignore"\), "utf8",\n\)\.trimEnd\(\);$/m;
-  if (asset.test(source)) return tree.read('assets/templates/runtime.gitignore').trimEnd();
+  const asset = /^export const GITIGNORE_MANAGED_BLOCK_CONTENT = readFileSync\(\n {2}join\(import\.meta\.dir, "(?:\.\.\/)+assets\/templates\/runtime\.gitignore"\), "utf8",\n\)(?:\.replace\(\/\\r\\n\/g, "\\n"\))?\.trimEnd\(\);$/m;
+  if (asset.test(source)) return tree.read('assets/templates/runtime.gitignore').replace(/\r\n/g, '\n').trimEnd();
   throw new Error(`${tree.tag}: unknown GITIGNORE_MANAGED_BLOCK_CONTENT shape`);
 }
 
@@ -679,9 +679,9 @@ function tsGitignore(tree: TagTree): TsGitignore | null {
   let userExcludesBlock: string | null = null;
   const excludesMarker = stringConstant(source, 'RUNTIME_STATE_IGNORE_MARKER');
   if (excludesMarker !== null) {
-    const asset = /^export const RUNTIME_STATE_IGNORE_CONTENT = readFileSync\(\n {2}join\(import\.meta\.dir, "(?:\.\.\/)+assets\/templates\/runtime-state\.gitignore"\), "utf8",\n\)\.trimEnd\(\);$/m;
+    const asset = /^export const RUNTIME_STATE_IGNORE_CONTENT = readFileSync\(\n {2}join\(import\.meta\.dir, "(?:\.\.\/)+assets\/templates\/runtime-state\.gitignore"\), "utf8",\n\)(?:\.replace\(\/\\r\\n\/g, "\\n"\))?\.trimEnd\(\);$/m;
     if (!asset.test(source) || !/^ {4}content: RUNTIME_STATE_IGNORE_CONTENT,$/m.test(source)) throw new Error(`${tree.tag}: unknown runtime-state ignore block shape`);
-    userExcludesBlock = render(excludesMarker, tree.read('assets/templates/runtime-state.gitignore').trimEnd());
+    userExcludesBlock = render(excludesMarker, tree.read('assets/templates/runtime-state.gitignore').replace(/\r\n/g, '\n').trimEnd());
   }
   return { blocks, retired, userExcludesBlock };
 }

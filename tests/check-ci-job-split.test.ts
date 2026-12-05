@@ -732,6 +732,7 @@ describe('single affected verification and daily fallback', () => {
     expect(listed).toEqual(expect.arrayContaining([
       'tests/effects/herdr-core-transport.test.ts',
       'tests/effects/native-task-session.test.ts',
+      'tests/effects/operator-board-observer.test.ts',
       'tests/effects/operator-worktrees.test.ts',
       'tests/cli/doctor.test.ts',
       'tests/cli/quota.test.ts',

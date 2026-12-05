@@ -354,7 +354,7 @@ describe('read-only worktree judgment and lifecycle', () => {
       expect(inspectWorktree(f.main, f.tree, f.main, { env: f.env, processes: null }).reasons).toContain('process_unknown');
       f.git(f.main, 'worktree', 'lock', f.tree);
       expect(f.inspect().reasons).toContain('locked');
-      expect(f.git(f.main, 'worktree', 'list', '--porcelain')).toContain(f.tree);
+      expect(f.git(f.main, 'worktree', 'list', '--porcelain')).toContain(f.tree.replaceAll('\\', '/'));
     } finally { f.cleanup(); }
   });
 
