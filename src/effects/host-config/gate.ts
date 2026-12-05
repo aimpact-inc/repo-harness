@@ -83,6 +83,7 @@ import {
   type PathEntry,
 } from './whole-path';
 import { locatedText, observeDeclaredFragments, settleDelegatedFragments, type HostConfigFragmentDeclaration, type HostConfigUnattributedDiff } from './delegated';
+import { restoreHostConfigFiles, snapshotHostConfigWrite } from './transaction-files';
 
 export interface HostConfigFileChange {
   readonly path: string;
@@ -790,11 +791,6 @@ function fragmentChanges(fragment: PlannedFragment): boolean {
   return !fragment.previous || fragment.previous.inserted !== fragment.text;
 }
 
-/** True when the edit replaces no bytes, or only the text that rh recorded at the selector. */
-function keepsUserBytes(fragment: PlannedFragment): boolean {
-  return fragment.edit.removed === '' || fragment.previous?.inserted === fragment.edit.removed;
-}
-
 /**
  * The whole file goes to the vault before rh writes over bytes that rh did not
  * write. A file as rh recorded it needs no copy when its backup already holds
@@ -808,15 +804,15 @@ function backupUserBytes(paths: HostConfigPaths, previous: FileRecord | undefine
 }
 
 /**
- * The fragment records of one file after its plan: a planned fragment replaces
- * the record of its owner and selector. The first kind stays, so a refresh of
- * an `add` is still removable by the per-fragment revert.
+ * A planned fragment replaces its earlier record. A refresh keeps the first
+ * kind for revert. A re-added selector starts a new record.
  */
 function fileFragments(plan: FilePlan, recorded: readonly FragmentRecord[]): FragmentRecord[] {
   const replaced = new Set(plan.fragments.map((fragment) => fragment.previous));
   return [
     ...recorded.filter((entry) => !replaced.has(entry)),
-    ...plan.fragments.map(({ owner, selector, kind, previous, text, created }): FragmentRecord => {
+    ...plan.fragments.map(({ owner, selector, kind, previous: record, readded, text, created }): FragmentRecord => {
+      const previous = readded ? null : record;
       const container = previous?.created ?? created;
       return { file: plan.file, owner, selector, kind: previous?.kind ?? kind, inserted: text, ...(container ? { created: container } : {}),
         ...(previous?.separator !== undefined ? { separator: previous.separator } : {}),
@@ -852,7 +848,7 @@ function previewAntigravityMcp(path: HostPath, change: HostConfigFileChange, led
   const files = { ...ledger.files };
   const ledgerAction = changed || plan.fragments.some(fragmentChanges) ? (edit?.previous ? 'refresh' : 'record')
     : markExternalChange(files, path, expectedOf(observation, path)) ? 'mark-external-change' : undefined;
-  return { path, selector: CODEGRAPH_MCP_SELECTOR, action: changed ? (edit?.previous ? 'refresh' : 'add') : plan.skipped[0]?.code, ledgerAction };
+  return { path, selector: CODEGRAPH_MCP_SELECTOR, action: changed ? (edit?.action === 'refresh' ? 'refresh' : 'add') : plan.skipped[0]?.code, ledgerAction };
 }
 
 /** Each record reaches the ledger before its write, so every write has its record. */
@@ -895,8 +891,9 @@ function applyChanges(paths: HostConfigPaths, changes: readonly HostConfigFileCh
     const result = Buffer.from(plan.result, 'utf8');
     const createdDirs = unchanged ? [] : missingDirectories(path);
     user?.checkFile(path);
-    const removesUserBytes = !plan.fragments.every(keepsUserBytes);
+    const removesUserBytes = plan.fragments.some((fragment) => fragment.action === 'override');
     const backup = isMcp || (change.backup === 'overrides-only' && !removesUserBytes) ? null : backupUserBytes(paths, previous, preimage, bytes, removesUserBytes);
+    if (!unchanged && !(isMcp && options?.onAntigravityMcpWrite)) snapshotHostConfigWrite(path, preimage, bytes, result);
     fragments = [...fragments.filter((entry) => entry.file !== path), ...fileFragments(plan, recorded)];
     if (!guarded) directories = [...directories, ...createdDirs];
     files[path] = nextFileRecord(previous, { kind: preimage.existed ? 'text_block' : 'created', backup, baselineUnknown: change.baselineUnknown === true, format: fileFormatOf(change.path) },
@@ -2145,6 +2142,9 @@ function revertFiles(paths: HostConfigPaths, only: readonly string[] | undefined
     report.push(plan.entry);
     const removed = new Set(plan.removed);
     const write = plan.write;
+    if (!dryRun && write !== null && !(isMcp && options.onAntigravityMcpRemoval)) {
+      snapshotHostConfigWrite(path, current, bytes, write.kind === 'remove' ? null : write.content);
+    }
     const commit = (state: HostConfigLedger): HostConfigLedger => {
       const files = { ...state.files };
       if (plan.record === 'drop') delete files[path];
@@ -2275,7 +2275,9 @@ const fragmentKey = (record: FragmentRecord): string => `${record.owner}\0${reco
  * writes the host files and then the ledger: the snapshot's records, except
  * the path record of each entry that it cannot undo, which stays so that the
  * entry keeps its owner.
- * For each file whose records changed, an intact fragment goes back to its
+ * Runtime fragment writes restore their pre-transaction file copies first.
+ * A file can change even when its new fragment records match the old ones.
+ * For other files whose records changed, an intact fragment goes back to its
  * state before the transaction: to its snapshot text after a refresh, to its
  * adopted text when the transaction adopted it, out when the transaction
  * added it, and to its backup text when the transaction overrode a user
@@ -2293,17 +2295,18 @@ export function rollbackHostConfigTransaction(paths: HostConfigPaths, snapshot: 
   readonly antigravityMcpUndo?: AntigravityMcpUndo;
   readonly piRules?: HostPath;
 } = {}): HostConfigRollbackResult {
+  const unresolved: string[] = [];
+  const snapshotted = restoreHostConfigFiles(paths, transaction, unresolved);
   const before = snapshot === null ? EMPTY_LEDGER : parseSnapshotLedger(snapshot, `${paths.ledger} (transaction snapshot)`);
   const now = readLedger(paths);
-  const unresolved: string[] = [];
   const undo = options.antigravityMcpUndo;
   const restoredMcp = undo && restoreAntigravityMcp(undo, unresolved) ? undo.path : undefined;
-  const releasedFiles = new Set(Object.keys(before.files).filter(path => !now.files[path] && path !== restoredMcp));
+  const releasedFiles = new Set(Object.keys(before.files).filter(path => !now.files[path] && path !== restoredMcp && !snapshotted.has(path)));
   const files = Object.fromEntries(Object.entries(before.files).filter(([path]) => !releasedFiles.has(path)));
   const releasedMaterial = new Set([...releasedFiles].flatMap((path) => materialOf(before.files[path]!)));
   for (const path of Object.keys(now.files) as HostPath[]) {
     // A refused MCP undo also bypasses fragment reconstruction. Its new claim leaves with the failed write.
-    if (path === undo?.path) continue;
+    if (path === undo?.path || snapshotted.has(path)) continue;
     const record = now.files[path]!;
     const previous = before.files[path];
     const all = now.fragments.filter((entry) => entry.file === path);
