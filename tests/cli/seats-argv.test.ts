@@ -292,6 +292,7 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
         "command(rh doctor)",
         "command(rh quota)",
         "command(rh seats pool)",
+        "command(rh seats use)",
         "command(rh arch projection status)",
         "command(rh arch debt)",
         "command(rh arch refactor recommendations)",
@@ -688,7 +689,7 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
       ...[
         "rh arch projection status", "rh arch projection slice", "rh arch prepare", "rh arch checkpoint", "rh arch complete",
         "rh arch verify", "rh arch debt", "rh arch refactor verify", "rh arch refactor resolve", "rh capability resolve",
-        "rh state", "rh doctor", "rh quota", "rh seats pool", "rh run", "bash scripts/check-ci.sh",
+        "rh state", "rh doctor", "rh quota", "rh seats pool", "rh seats use", "rh run", "bash scripts/check-ci.sh",
         "git worktree list", "git merge-tree",
         "git restore --staged -- ./", "git mv -- ./", "git stash push", "git stash list", "git stash show",
       ].map(command => `command(${command})`),

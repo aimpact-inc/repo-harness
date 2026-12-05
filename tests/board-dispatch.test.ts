@@ -463,6 +463,9 @@ test('rh board dispatch --issues accepts one singleton issue and still validates
                 createdAt: '2026-11-09T10:00:00Z',
                 authorAssociation: 'OWNER',
                 body: planBody(4, [[1491, 1494], 1499]),
+              }, {
+                url: 'https://github.com/Ancienttwo/repo-harness/issues/1474#issuecomment-3',
+                createdAt: '2026-11-09T10:01:00Z', authorAssociation: 'OWNER', body: coordinator.body,
               }],
             },
             subIssues: {
@@ -1087,7 +1090,7 @@ ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high'] }, { id: 'gemini-4-
   }
 });
 
-test.skipIf(process.platform === 'win32')('runDispatch skips default native agy seats across all Neon routes when Antigravity is disabled in Hosts (#3694)', async () => {
+test.skipIf(process.platform === 'win32')('runDispatch excludes disabled Antigravity and considers available substitutes for the same seat', async () => {
   const home = mkdtempSync(join(tmpdir(), 'dispatch-agy-disabled-'));
   try {
     const bin = join(home, 'bin');
@@ -1159,23 +1162,23 @@ ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high', 'xhigh'] }], undefi
       expect.objectContaining({
         action: 'dispatch',
         issue: 1,
-        seat: 'worker-deep',
+        seat: 'worker-neon-deep',
         route_class: 'simple_deep',
-        route_line: expect.stringContaining('skipped worker-neon-deep: Antigravity is disabled in Hosts'),
+        substitution: expect.objectContaining({ seat: 'worker-neon-deep', configured: expect.stringMatching(/^agy /u), used: 'pi magpie/codex/gpt-6.2-sol' }),
       }),
       expect.objectContaining({
         action: 'dispatch',
         issue: 2,
-        seat: 'worker-deep',
+        seat: 'worker-opus',
         route_class: 'important_deep',
-        route_line: expect.stringContaining('skipped worker-neon-deep: Antigravity is disabled in Hosts'),
+        substitution: expect.objectContaining({ seat: 'worker-opus', configured: expect.stringMatching(/^claude /u), used: 'pi magpie/codex/gpt-6.2-sol' }),
       }),
       expect.objectContaining({
         action: 'dispatch',
         issue: 3,
         seat: 'worker-light',
         route_class: 'important_fast',
-        route_line: expect.stringContaining('skipped worker-neon: Antigravity is disabled in Hosts'),
+        route_line: expect.stringContaining('pi zai/glm-5.3-flash'),
       }),
       expect.objectContaining({
         action: 'skip',
