@@ -48,7 +48,7 @@
               {
                 "id": "sink.board.collect",
                 "path": "src/effects/board/collect.ts",
-                "symbol": "collectBoard"
+                "symbol": "collectBoardAsync"
               },
               {
                 "id": "sink.board.attention",
