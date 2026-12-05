@@ -14,7 +14,9 @@ import {
   COUNCIL_TOOLS,
   isCouncilSeat,
   isWorkerSeat,
+  seatConfigField,
   seatHostId,
+  withSeatConfig,
   type AgyCatalogModel,
   type LaunchSeatId,
   type SeatConfigV1,
@@ -80,7 +82,7 @@ export async function quotaCheckedSeat(id: LaunchSeatId, seats: SeatsConfigV1, c
   const launchedId = gatekeeper?.id === 'gatekeeper-fallback' ? 'gatekeeper-fallback' : id;
   const seat = gatekeeper?.id === 'gatekeeper-fallback'
     ? gatekeeper.seat
-    : isCouncilSeat(id) ? configured : effectiveSeatConfig(id, { ...seats, [id]: configured }, quota, overrides)!;
+    : isCouncilSeat(id) ? configured : effectiveSeatConfig(id, withSeatConfig(seats, id, configured), quota, overrides)!;
   const account = seatAccount(seat);
   if (account !== null && seatState(launchedId, seat, quota) === 'exhausted') {
     throw new SeatsCommandError('seat_quota_exhausted', `The ${account} account is exhausted. Wait for quota before launching ${id}.${gatekeeper === null ? '' : ` Route ${gatekeeper.line}`}`);
@@ -197,7 +199,7 @@ export function checkAgySeatConfig(id: SeatId, config: Record<string, unknown>, 
   if (isWorkerSeat(id) && !seat.tools.includes('edit')) {
     throw new SeatsConfigurationError(
       'seat_tool_not_allowed',
-      `The ${id} agy worker seat is configured read-only (missing edit). Enable edit for seats.${id}.tools in Settings before launching it.`,
+      `The ${id} agy worker seat is configured read-only (missing edit). Enable edit for ${seatConfigField(id, 'tools')} in Settings before launching it.`,
     );
   }
   if (!enabledRuntimesOf(config).includes(seatHostId('agy'))) {
@@ -208,12 +210,13 @@ export function checkAgySeatConfig(id: SeatId, config: Record<string, unknown>, 
 export function checkedAgyRuntime(id: SeatId, config: Record<string, unknown>, seat: SeatConfigV1, env: NodeJS.ProcessEnv) {
   checkAgySeatConfig(id, config, seat);
   const probe = probeAgySeat(env);
+  const field = seatConfigField(id, 'model');
   switch (probe.kind) {
-    case 'not_installed': throw new SeatsCommandError('seat_runtime_missing', `Install agy before launching the ${id}. See seats.${id}.model.`);
-    case 'unsupported': throw new SeatsCommandError('seat_runtime_unsupported', `The ${id} requires stable agy ${AGY_MINIMUM_VERSION} or later. See seats.${id}.model.`);
-    case 'signed_out': throw new SeatsCommandError('seat_runtime_signed_out', `Sign in through agy before launching the ${id}. See seats.${id}.model.`);
+    case 'not_installed': throw new SeatsCommandError('seat_runtime_missing', `Install agy before launching the ${id}. See ${field}.`);
+    case 'unsupported': throw new SeatsCommandError('seat_runtime_unsupported', `The ${id} requires stable agy ${AGY_MINIMUM_VERSION} or later. See ${field}.`);
+    case 'signed_out': throw new SeatsCommandError('seat_runtime_signed_out', `Sign in through agy before launching the ${id}. See ${field}.`);
     case 'unknown':
-    case 'catalog_unknown': throw new SeatsCommandError('seat_runtime_unknown', `The agy installation or model catalog could not be checked. Retry the launch. See seats.${id}.model.`);
+    case 'catalog_unknown': throw new SeatsCommandError('seat_runtime_unknown', `The agy installation or model catalog could not be checked. Retry the launch. See ${field}.`);
     case 'available': return probe;
   }
 }
@@ -221,7 +224,7 @@ export function checkedAgyRuntime(id: SeatId, config: Record<string, unknown>, s
 export function checkAgyLaunchTarget(id: SeatId, seat: SeatConfigV1, models: readonly AgyCatalogModel[], env: NodeJS.ProcessEnv, cwd: string): void {
   const model = models.find(item => item.id === seat.model);
   if (model === undefined) {
-    throw new SeatsCommandError('seat_model_unavailable', `agy does not list the selected ${id} model. See seats.${id}.model.`);
+    throw new SeatsCommandError('seat_model_unavailable', `agy does not list the selected ${id} model. See ${seatConfigField(id, 'model')}.`);
   }
   if (seat.effort !== null && !(model.efforts ?? []).includes(seat.effort)) {
     throw new AgySeatSettingsError('seat_effort_invalid', id, 'effort');

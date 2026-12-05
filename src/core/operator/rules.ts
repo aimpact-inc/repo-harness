@@ -1,7 +1,7 @@
 // Public, browser-safe contract for the cache-only rules route. The status
 // document is the CLI's RuleStatusV1; validation never changes its contents.
 import type { RuleStatusV1 } from '../ci/rule-candidates';
-import { ROUTING_CLASSES, SEAT_IDS, SEAT_RUNTIMES, type RoutingClass, type SeatId, type SeatRuntime } from '../board/seats-settings';
+import { ROUTING_CLASSES, SEAT_RUNTIMES, isSeatId, type RoutingClass, type SeatId, type SeatRuntime } from '../board/seats-settings';
 import { decodeReaders } from '../evidence/decode-readers';
 import { isPublicDevActivityText } from '../public-projections/public-text';
 
@@ -164,7 +164,7 @@ export function decodeRulesSnapshot(value: unknown): RulesSnapshotV1 {
         if (row.runtime !== null || row.model !== null) fail('route without seat');
         return;
       }
-      oneOf(row.seat, SEAT_IDS, 'route seat');
+      if (typeof row.seat !== 'string' || !isSeatId(row.seat)) fail('route seat');
       oneOf(row.runtime, SEAT_RUNTIMES, 'route runtime');
       if (row.model !== null) text(row.model, 'route model');
     });

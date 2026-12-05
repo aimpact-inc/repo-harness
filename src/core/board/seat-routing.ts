@@ -2,7 +2,7 @@ import { weeklyRemainingPercent, type QuotaAccount, type QuotaAccountReport, typ
 import { catalogSeatAccount } from './model-catalog';
 import { SHIPPED_MODEL_IDS } from './recommended-models';
 import type { SeatOverridesV1 } from './seat-overrides';
-import { ROUTING_CLASSES, frontendSeatModelFamily, isCouncilSeat, isReviewSeat, seatHostId, unavailablePiSeat, type CodexCreditMode, type RoutingClass, type SeatConfigV1, type SeatId, type SeatRoutingV1, type SeatsConfigV1 } from './seats-settings';
+import { ROUTING_CLASSES, frontendSeatModelFamily, getSeatConfig, isCouncilSeat, isReviewSeat, seatConfigField, seatHostId, unavailablePiSeat, type BuiltinSeatId, type CodexCreditMode, type OptionalSeatId, type RoutingClass, type SeatConfigV1, type SeatId, type SeatRoutingV1, type SeatsConfigV1 } from './seats-settings';
 
 interface AccountQuota { readonly state: QuotaState; readonly remaining: number | null }
 export interface SeatAccountQuotas {
@@ -83,9 +83,10 @@ export function seatState(id: SeatId, seat: SeatConfigV1, quota: SeatAccountQuot
  * One model projection serves the launch argv and the human dispatch lines. The advisor takes its config entry in
  * hyper mode for its route. Claude hyper routes workers as normal.
  */
-export function effectiveSeatConfig<Id extends SeatId>(id: Id, seats: SeatsConfigV1, quota: SeatAccountQuotas, overrides?: SeatOverridesV1): SeatsConfigV1[Id];
+export function effectiveSeatConfig<Id extends Exclude<BuiltinSeatId, OptionalSeatId>>(id: Id, seats: SeatsConfigV1, quota: SeatAccountQuotas, overrides?: SeatOverridesV1): SeatConfigV1;
+export function effectiveSeatConfig(id: SeatId, seats: SeatsConfigV1, quota: SeatAccountQuotas, overrides?: SeatOverridesV1): SeatConfigV1 | null;
 export function effectiveSeatConfig(id: SeatId, seats: SeatsConfigV1, quota: SeatAccountQuotas, overrides?: SeatOverridesV1): SeatConfigV1 | null {
-  const configured = seats[id];
+  const configured = getSeatConfig(seats, id);
   if (configured === null || isCouncilSeat(id) || overrides?.[id] !== undefined) return configured;
   const seat = configured.runtime === 'claude' && quota.claude.mode === 'saving' ? { ...configured, advisor_model: null } : configured;
   if (seat.runtime === 'claude') {
@@ -106,7 +107,7 @@ export const shownModel = (field: string, model: string | null): string =>
 const modelText = (field: string, seat: { readonly model: string | null; readonly effort: string | null }): string =>
   [shownModel(field, seat.model), seat.effort].filter(value => value !== null).join(' ');
 const launchText = (id: SeatId, seat: SeatConfigV1, overrides?: SeatOverridesV1): string => {
-  const base = `${seat.runtime} ${modelText(`seats.${id}.model`, seat)}`;
+  const base = `${seat.runtime} ${modelText(seatConfigField(id, 'model'), seat)}`;
   return overrides?.[id] === undefined ? base : `${base}; owner override`;
 };
 

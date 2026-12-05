@@ -13,12 +13,18 @@ import {
   agySeatTools,
   decodeSeatsConfig,
   isAgyToolsValid,
+  isBuiltinSeatId,
   isCouncilSeat,
+  isCustomWorkerSeatId,
   isRetiredSeatModel,
   isReviewSeat,
+  isSeatId as isValidSeatId,
   isWorkerSeat,
   seatModelShapeValid,
   seatsConfigInvalidMessage,
+  type BuiltinSeatId,
+  type CustomWorkerSeatId,
+  type OptionalSeatId,
   type SeatConfigV1,
   type SeatId,
   type SeatRuntime,
@@ -136,7 +142,7 @@ function exactObject(value: unknown, keys: readonly string[], code: string, fiel
 }
 
 function isSeatId(value: unknown): value is SeatId {
-  return typeof value === 'string' && (SEAT_IDS as readonly string[]).includes(value);
+  return typeof value === 'string' && isValidSeatId(value);
 }
 
 function isSeatRuntime(value: unknown): value is SeatRuntime {
@@ -210,7 +216,7 @@ function decodeSeatOverrideEntry(id: SeatId, value: unknown, code: string): Seat
 export function decodeSeatOverrides(value: unknown, code = 'seat_overrides_invalid'): SeatOverridesV1 {
   if (value === undefined) return Object.freeze({});
   if (!isRecord(value)) invalid(code);
-  mapLegacyAgySeatModels(value, 'seat_overrides', SEAT_IDS, requireCurrentAgyRoute);
+  mapLegacyAgySeatModels(value, 'seat_overrides', Object.keys(value).filter(isValidSeatId), requireCurrentAgyRoute);
   const overrides: Partial<Record<SeatId, SeatRouteOverrideV1>> = {};
   for (const key of Object.keys(value)) {
     if (!isSeatId(key)) invalid(code, 'seat_overrides');
@@ -423,12 +429,12 @@ export function applySeatOverrideToConfig(id: SeatId, base: SeatConfigV1, overri
   });
 }
 
-function resolveRequiredSeat(id: Exclude<SeatId, 'worker-neon-deep' | 'worker-light' | 'gatekeeper-fallback' | 'council'>, seats: SeatsConfigV1, overrides: SeatOverridesV1): SeatConfigV1 {
+function resolveRequiredSeat(id: Exclude<BuiltinSeatId, OptionalSeatId>, seats: SeatsConfigV1, overrides: SeatOverridesV1): SeatConfigV1 {
   const override = overrides[id];
   return override === undefined ? seats[id] : applySeatOverrideToConfig(id, seats[id], override);
 }
 
-function resolveOptionalSeat(id: 'worker-neon-deep' | 'worker-light' | 'gatekeeper-fallback' | 'council', seats: SeatsConfigV1, overrides: SeatOverridesV1): SeatConfigV1 | null {
+function resolveOptionalSeat(id: OptionalSeatId, seats: SeatsConfigV1, overrides: SeatOverridesV1): SeatConfigV1 | null {
   const base = seats[id];
   const override = overrides[id];
   if (override === undefined) return base;
@@ -438,7 +444,19 @@ function resolveOptionalSeat(id: 'worker-neon-deep' | 'worker-light' | 'gatekeep
 
 /** Project effective seats by overlaying active owner overrides onto decoded base catalog seats. */
 export function applySeatOverrides(seats: SeatsConfigV1, overrides: SeatOverridesV1): SeatsConfigV1 {
-  if (SEAT_IDS.every(id => overrides[id] === undefined)) return seats;
+  const overrideIds = seatOverrideIds(overrides);
+  if (overrideIds.length === 0) return seats;
+  const customOverrides = overrideIds.filter((id): id is CustomWorkerSeatId => !isBuiltinSeatId(id));
+  let nextCustom = seats.custom;
+  if (customOverrides.length > 0) {
+    const resolvedCustom: Record<string, SeatConfigV1> = { ...(seats.custom ?? {}) };
+    for (const id of customOverrides) {
+      const base = seats.custom?.[id];
+      if (base === undefined) invalid('seat_overrides_invalid', `seat_overrides.${id}`);
+      resolvedCustom[id] = applySeatOverrideToConfig(id, base, overrides[id]!);
+    }
+    nextCustom = Object.freeze(resolvedCustom);
+  }
   return Object.freeze({
     ...seats,
     orchestrator: resolveRequiredSeat('orchestrator', seats, overrides),
@@ -454,6 +472,7 @@ export function applySeatOverrides(seats: SeatsConfigV1, overrides: SeatOverride
     'gatekeeper-fallback': resolveOptionalSeat('gatekeeper-fallback', seats, overrides),
     'gatekeeper-light': resolveRequiredSeat('gatekeeper-light', seats, overrides),
     reviewer: resolveRequiredSeat('reviewer', seats, overrides),
+    ...(nextCustom === undefined ? {} : { custom: nextCustom }),
   });
 }
 
@@ -478,5 +497,9 @@ export function decodeEffectiveSeats(config: Readonly<Record<string, unknown>>):
 }
 
 export function seatOverrideIds(overrides: SeatOverridesV1): readonly SeatId[] {
-  return SEAT_IDS.filter(id => overrides[id] !== undefined);
+  const builtin = SEAT_IDS.filter(id => overrides[id] !== undefined);
+  const custom = Object.keys(overrides)
+    .filter((id): id is CustomWorkerSeatId => isCustomWorkerSeatId(id) && overrides[id] !== undefined)
+    .sort();
+  return [...builtin, ...custom];
 }

@@ -1,8 +1,8 @@
 import { isRecord } from '../evidence/is-record';
 import { modelFamily } from '../review/model-family';
-import { SEAT_RECOMMENDED_MODELS } from './recommended-models';
+import { SEAT_RECOMMENDED_MODELS, recommendedModelsForSeat } from './recommended-models';
 import { seatAccount } from './seat-routing';
-import { RETIRED_SEAT_MODELS, SEAT_IDS, SEAT_RUNTIMES, unavailablePiSeat, type SeatId, type SeatConfigV1, type SeatModelEntryV1, type SeatRuntime, type SeatsConfigV1 } from './seats-settings';
+import { RETIRED_SEAT_MODELS, SEAT_IDS, SEAT_RUNTIMES, allSeatIds, getSeatConfig, isCustomWorkerSeatId, seatConfigField, unavailablePiSeat, type SeatId, type SeatConfigV1, type SeatModelEntryV1, type SeatRuntime, type SeatsConfigV1 } from './seats-settings';
 
 export const AGY_MINIMUM_VERSION = '1.5.8';
 export const SEAT_POOL_STALE_MS = 15 * 60_000;
@@ -130,7 +130,7 @@ function runtimeProbe(probes: readonly SeatPoolProbe[], id: SeatRuntime): SeatPo
 function availabilityBlock(id: SeatId, runtime: SeatRuntime, status: ModelStatus): string | null {
   if (available(status)) return null;
   const hint = entryHint(runtime, status);
-  return `${runtime}: ${SEAT_POOL_REASONS[status]}. See seats.${id}.model.${hint === null ? '' : ` ${hint}`}`;
+  return `${runtime}: ${SEAT_POOL_REASONS[status]}. See ${seatConfigField(id, 'model')}.${hint === null ? '' : ` ${hint}`}`;
 }
 
 export function seatRuntimeBlock(id: SeatId, runtime: SeatRuntime, probes: readonly SeatPoolProbe[]): string | null {
@@ -140,15 +140,15 @@ export function seatRuntimeBlock(id: SeatId, runtime: SeatRuntime, probes: reado
 /** Launch and dispatch share the live status. Free ids get the runtime check and stay out of the result. */
 export function seatModelBlock(id: SeatId, seat: SeatConfigV1, seats: SeatsConfigV1, probes: readonly SeatPoolProbe[], magpieInstalled: () => boolean): string | null {
   const probe = runtimeProbe(probes, seat.runtime);
-  const recommended = SEAT_RECOMMENDED_MODELS[id].some(entry => entry.model === seat.model && entry.runtime === seat.runtime);
+  const recommended = recommendedModelsForSeat(id).some(entry => entry.model === seat.model && entry.runtime === seat.runtime);
   const retired = RETIRED_SEAT_MODELS.some(entry => entry.runtime === seat.runtime && entry.model === seat.model);
   const status = modelStatus(seat, probe, seats.routing, recommended || retired);
-  if (status === 'pi_on_path' && seat.model?.startsWith('magpie/') && !magpieInstalled()) return `${MAGPIE_MISSING} See seats.${id}.model.`;
+  if (status === 'pi_on_path' && seat.model?.startsWith('magpie/') && !magpieInstalled()) return `${MAGPIE_MISSING} See ${seatConfigField(id, 'model')}.`;
   return availabilityBlock(id, seat.runtime, status);
 }
 
 function recommendedEntries(id: SeatId, routing: SeatsConfigV1['routing'], probes: readonly SeatPoolProbe[]): PoolEntry[] {
-  return SEAT_RECOMMENDED_MODELS[id].map(entry => poolEntry(entry, modelStatus(entry, runtimeProbe(probes, entry.runtime), routing, true)));
+  return recommendedModelsForSeat(id).map(entry => poolEntry(entry, modelStatus(entry, runtimeProbe(probes, entry.runtime), routing, true)));
 }
 
 export function seatPoolHint(id: SeatId, seats: SeatsConfigV1, probes: readonly SeatPoolProbe[]): string {
@@ -164,7 +164,7 @@ function poolRow(seat: SeatId, reason: SeatPoolReason, entries: readonly PoolEnt
   const tableEntry = reason !== 'outside_recommendations' && reason !== 'no_model';
   return {
     seat,
-    configured: { field: `seats.${seat}.model`, table_entry: tableEntry, in_pool: available(reason), reason },
+    configured: { field: seatConfigField(seat, 'model'), table_entry: tableEntry, in_pool: available(reason), reason },
     pool: entries.filter(entry => available(entry.status)),
     excluded: entries.filter(entry => !available(entry.status)),
   };
@@ -175,8 +175,8 @@ function report(collected_at: string, runtimes: readonly SeatPoolRuntimeV1[], se
 }
 
 export function buildSeatPool(seats: SeatsConfigV1, probes: readonly SeatPoolProbe[], collectedAt: string): SeatPoolV1 {
-  return report(collectedAt, SEAT_RUNTIMES.map(id => publicRuntime(runtimeProbe(probes, id))), SEAT_IDS.map(id => {
-    const seat = seats[id];
+  return report(collectedAt, SEAT_RUNTIMES.map(id => publicRuntime(runtimeProbe(probes, id))), allSeatIds(seats).map(id => {
+    const seat = getSeatConfig(seats, id);
     const entries = recommendedEntries(id, seats.routing, probes);
     const match = entries.find(entry => entry.runtime === seat?.runtime && entry.model === seat.model);
     return poolRow(id, match?.status ?? (seat?.model == null ? 'no_model' : 'outside_recommendations'), entries);
@@ -211,7 +211,7 @@ function decodePoolRow(seat: SeatId, value: unknown): SeatPoolRow {
   if (!isRecord(value) || value.seat !== seat || !isRecord(value.configured)
     || !Array.isArray(value.pool) || !Array.isArray(value.excluded)) throw new Error('seat_pool_invalid');
   const candidates: unknown[] = [...value.pool, ...value.excluded];
-  const table = SEAT_RECOMMENDED_MODELS[seat];
+  const table = recommendedModelsForSeat(seat);
   if (candidates.length !== table.length) throw new Error('seat_pool_invalid');
   const entries = table.map(entry => {
     const row = candidates.find(item => isRecord(item) && item.runtime === entry.runtime && item.model === entry.model);
@@ -229,11 +229,20 @@ function decodePoolRow(seat: SeatId, value: unknown): SeatPoolRow {
 export function decodeSeatPool(value: unknown): SeatPoolV1 {
   if (!isRecord(value) || value.protocol !== 1 || value.kind !== SEAT_POOL_KIND || typeof value.collected_at !== 'string'
     || !Array.isArray(value.runtimes) || value.runtimes.length !== SEAT_RUNTIMES.length
-    || !Array.isArray(value.seats) || value.seats.length !== SEAT_IDS.length) throw new Error('seat_pool_invalid');
+    || !Array.isArray(value.seats) || value.seats.length < SEAT_IDS.length) throw new Error('seat_pool_invalid');
   const stamp = new Date(value.collected_at);
   if (Number.isNaN(stamp.getTime()) || stamp.toISOString() !== value.collected_at) throw new Error('seat_pool_invalid');
   const { runtimes, seats } = value;
-  return report(value.collected_at, SEAT_RUNTIMES.map((id, index) => decodeRuntime(id, runtimes[index])), SEAT_IDS.map((id, index) => decodePoolRow(id, seats[index])));
+  const builtinRows = SEAT_IDS.map((id, index) => decodePoolRow(id, seats[index]));
+  const seenCustom = new Set<string>();
+  const customRows = seats.slice(SEAT_IDS.length).map((row) => {
+    if (!isRecord(row) || typeof row.seat !== 'string' || !isCustomWorkerSeatId(row.seat) || seenCustom.has(row.seat)) {
+      throw new Error('seat_pool_invalid');
+    }
+    seenCustom.add(row.seat);
+    return decodePoolRow(row.seat, row);
+  });
+  return report(value.collected_at, SEAT_RUNTIMES.map((id, index) => decodeRuntime(id, runtimes[index])), [...builtinRows, ...customRows]);
 }
 
 export function formatSeatPool(value: SeatPoolV1): string {

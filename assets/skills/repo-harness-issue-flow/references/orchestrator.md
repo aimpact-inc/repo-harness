@@ -293,7 +293,11 @@ the eligible seat with more quota left. Launch with
 `rh seats launch <seat> --repository-id <id> --issue <n> --cwd <worktree> --task <packet>`.
 State the boundary in the task. A `none` route waits, or it changes through the seats
 configuration: the owner sets the seat order and each fallback there, and
-the route line then names the first eligible seat. When the gatekeeper
+the route line then names the first eligible seat. When the user asks to add,
+change, or remove a seat, an agent may run `rh seats add <id> --runtime <r> --model <m>`,
+`rh seats set <id>`, or `rh seats remove <id>` (with `--dry-run` to preview
+before/after lines; custom worker seats live in `seats.custom` as `worker-<name>`
+and work in `rh seats launch`, `seats.routing`, `rh board dispatch`, and `rh quota`). When the gatekeeper
 account is exhausted and a `gatekeeper-fallback` seat is configured, the
 route line names the fallback seat, and `rh seats launch gatekeeper
 --repository-id <id> --pr <n> --cwd <worktree> --task <packet>` opens it.

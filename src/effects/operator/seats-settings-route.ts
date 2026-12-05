@@ -48,6 +48,12 @@ export const SEATS_CONFIGURATION_FAILURES: Readonly<Record<SeatsConfigurationErr
   owner_approval_required: { status: 422, next_action: 'Confirm explicit owner approval before authorizing or revoking a seat override.' },
   seat_override_instruction_invalid: { status: 422, next_action: 'Enter a single-line owner instruction between 1 and 280 characters.' },
   seat_not_configured: { status: 422, next_action: 'Configure the seat in Settings before authorizing a route override.' },
+  seat_id_invalid: { status: 422, next_action: 'Use a built-in seat id or a custom id matching ^worker-[a-z0-9][a-z0-9-]{0,30}$.' },
+  seat_already_exists: { status: 409, next_action: 'Choose a new custom seat id, or update the existing seat.' },
+  seat_not_found: { status: 404, next_action: 'Reload the seats configuration and verify the custom seat exists.' },
+  seat_builtin_protected: { status: 422, next_action: 'Only custom worker seats under seats.custom can be removed.' },
+  seat_in_use: { status: 409, next_action: 'Remove the seat from seats.routing and close its live terminals before removing it.' },
+  seat_terminal_check_failed: { status: 503, next_action: 'Check herdr-core (hc ls) and retry removing the custom seat.' },
   seat_override_not_found: { status: 404, next_action: 'Reload the seat overrides and verify the seat has an active override.' },
   seat_override_active: { status: 422, next_action: 'Revoke the active owner override on the seat before turning it off.' },
   seat_runtime_not_enabled: { status: 422, next_action: 'Change the named seat to an enabled runtime, or enable its runtime under Hosts and save.' },
@@ -65,7 +71,7 @@ export async function readSeatsSettings(env?: NodeJS.ProcessEnv): Promise<SeatsS
   const { revision, base_seats, enabled_runtimes } = readSeatsConfiguration(env);
   const agyModels = await agyCatalogModels(enabled_runtimes, env);
   const settings = decodeSeatsSettings({ protocol: 1, kind: 'operator_seats_settings', config: { revision, ...base_seats },
-    defaults: DEFAULT_SEATS_CONFIG, ranges: seatsRanges(enabled_runtimes, agyModels) });
+    defaults: DEFAULT_SEATS_CONFIG, ranges: seatsRanges(enabled_runtimes, agyModels, base_seats) });
   const pool = readSeatPoolCache(env);
   return pool === null ? settings : { ...settings, model_pool: pool };
 }

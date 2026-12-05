@@ -1442,3 +1442,61 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
     rmSync(repo, { recursive: true, force: true });
   }
 });
+
+test('planDispatch and executeDispatch pick a custom worker seat from seats.custom and track its occupancy (#3958)', async () => {
+  const workerClaude = {
+    runtime: 'agy' as const,
+    model: 'claude-opus-5-5-high',
+    advisor_model: null,
+    effort: null,
+    tools: ['edit', 'gh', 'net', 'read', 'shell'] as const,
+    fleet: [] as const,
+  };
+  const customSeats = {
+    ...DEFAULT_SEATS_CONFIG,
+    custom: { 'worker-claude': workerClaude },
+    routing: {
+      ...DEFAULT_SEATS_CONFIG.routing,
+      important_deep: ['worker-claude', 'worker-deep'] as const,
+    },
+  };
+  const plan = planDispatch({
+    parent: read([
+      issue(1, { labels: ['route:important_deep', 'tier:medium'] }),
+      issue(3, { labels: ['route:important_deep', 'tier:medium'] }),
+    ], 4, [1, 3]),
+    terminals: [{ state: 'live', status: 'working', labels: { seat: 'worker-claude', issue: '3', parent: '100' } }],
+    seats: customSeats,
+    quota: { ...NORMAL, agy_other: { state: 'normal', remaining: 80 } },
+  });
+  expect(plan.live_workers).toBe(1);
+  expect(plan.decisions).toEqual([
+    expect.objectContaining({
+      issue: 1,
+      action: 'dispatch',
+      route_class: 'important_deep',
+      seat: 'worker-claude',
+      route_line: expect.stringContaining('route important_deep: worker-claude (agy claude-opus-5-5-high'),
+    }),
+    expect.objectContaining({
+      issue: 3,
+      action: 'skip',
+      reason: 'claimed',
+    }),
+  ]);
+  const comments: { issue: number; body: string }[] = [];
+  const started = await executeDispatch(plan, {
+    repositoryId: '9', parent: 100, space: 's1', dry_run: false,
+    model: seat => (seat === 'worker-claude' ? 'claude-opus-5-5-high' : null),
+  }, {
+    startWorktree: number => ({ path: `/tmp/wt-${number}`, branch: `feat/${number}` }),
+    comment: (number, body) => { comments.push({ issue: number, body }); return `https://github.com/o/r/issues/${number}#issuecomment-1`; },
+    listSpaceTabs: () => [],
+    placePane: () => ({ tab: 'tb-1', terminal: 't1' }),
+    launch: async (seat) => ({ argv: ['agy', '--model', 'claude-opus-5-5-high'], tab: '#1', runtime: seat === 'worker-claude' ? 'agy' : 'pi' }),
+  });
+  expect(started).toEqual([{ issue: 1, seat: 'worker-claude', worktree: '/tmp/wt-1', claim_url: 'https://github.com/o/r/issues/1#issuecomment-1' }]);
+  expect(comments[0]?.body).toContain('Agent: worker-claude, session #1');
+  expect(comments[0]?.body).toContain('Runtime: agy');
+  expect(comments[0]?.body).toContain('Model: claude-opus-5-5-high');
+});

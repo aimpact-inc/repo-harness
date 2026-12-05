@@ -45,7 +45,7 @@ import { NOTIFY_INSTALL_COMMAND, NOTIFY_START_COMMAND } from '../../core/decisio
 import { CLI_NAME, RETIRED_CLI_NAME } from '../../core/skill-surface/cli-name';
 import { pluginSelected, readRecordedSelection, recordedPlugins } from '../installer/architecture-selection';
 import { decodeEffectiveSeats } from '../../core/board/seat-overrides';
-import { SEAT_IDS, seatRequiresEnabledHost } from '../../core/board/seats-settings';
+import { allSeatIds, getSeatConfig, seatRequiresEnabledHost } from '../../core/board/seats-settings';
 import { MAGPIE_BASE_URL, MAGPIE_PORT, MAGPIE_PROVIDER } from '../../effects/review/magpie-endpoint';
 import { checkAntigravityGlobalRules, checkAntigravityHooks, checkAntigravitySkills } from '../installer/targets/antigravity';
 import {
@@ -718,8 +718,8 @@ export function checkMagpie(port = MAGPIE_PORT): DoctorCheckResult {
 
   try {
     const { seats, overrides } = decodeEffectiveSeats(readGlobalConfiguration().config);
-    const seatUsesMagpie = SEAT_IDS.some(id => {
-      const seat = seats[id];
+    const seatUsesMagpie = allSeatIds(seats).some(id => {
+      const seat = getSeatConfig(seats, id);
       return seat !== null && seat.model?.startsWith(`${MAGPIE_PROVIDER}/`) === true
         && (overrides[id] !== undefined || seatRequiresEnabledHost(id, seat));
     });

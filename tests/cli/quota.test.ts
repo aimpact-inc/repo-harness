@@ -30,7 +30,7 @@ import { effectiveSeatConfig, formatSeatModes, formatSeatRoutes, seatAccount, se
 import { modelFamily } from '../../src/core/review/model-family';
 import { AGY_HYDROGEN_VARIANTS, LOGICAL_MODEL_IDS, MODEL_CATALOG, catalogEntry, catalogModelIds, isCatalogModelPermittedOnSeat, resolveCatalogRoute } from '../../src/core/board/model-catalog';
 import { SHIPPED_MODEL_IDS } from '../../src/core/board/recommended-models';
-import { decodeSeatPool, seatRuntimeBlock, type SeatPoolProbe } from '../../src/core/board/seat-pool';
+import { buildSeatPool, decodeSeatPool, emptySeatPoolProbe, seatRuntimeBlock, type SeatPoolProbe } from '../../src/core/board/seat-pool';
 import { DEFAULT_SEATS_CONFIG, NATIVE_SEATS_PRESET, type CodexCreditMode, type SeatConfigV1 } from '../../src/core/board/seats-settings';
 import { agyCatalogScript, type AgyCatalogFixture } from '../helpers/agy-cli-fixture';
 
@@ -1716,6 +1716,45 @@ ${agyCatalogScript('signed_out', '1.5.21')}`);
       ['claude', 'unknown', 'no capture'], ['chatgpt', 'unknown', reason],
       ['agy_gemini', 'unknown', AGY_QUOTA_DISABLED_REASON],
     ]);
+  });
+
+  test('a custom agy Claude worker seat adds its agy_other quota row, routes important_deep, and enters the seat pool (#3958)', () => {
+    const f = fixture(null);
+    const workerClaude = {
+      runtime: 'agy' as const,
+      model: 'claude-opus-5-5-high',
+      advisor_model: null,
+      effort: null,
+      tools: ['edit', 'gh', 'net', 'read', 'shell'] as const,
+      fleet: [] as const,
+    };
+    const seats = {
+      ...DEFAULT_SEATS_CONFIG,
+      custom: { 'worker-claude': workerClaude },
+      routing: {
+        ...DEFAULT_SEATS_CONFIG.routing,
+        important_deep: ['worker-claude', 'worker-deep'] as const,
+      },
+    };
+    writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({
+      agents: { enabled: ['claude', 'codex', 'pi'], uses: { docs: [], review: [] }, default_docs: null },
+      seats,
+    }));
+    const report = JSON.parse(quota(['--json'], f.env).stdout) as QuotaReport;
+    expect(report.accounts.map(account => account.account)).toContain('agy_other');
+    const text = quota([], f.env).stdout;
+    expect(text).toContain('agy_other: unknown');
+
+    const routes = formatSeatRoutes(seats, seatAccountQuotas(report.accounts, seats.routing), undefined, ['antigravity', 'claude', 'codex', 'pi']);
+    expect(routes).toContain('route important_deep: worker-claude (agy claude-opus-5-5-high; agy_other unknown)');
+
+    const pool = decodeSeatPool(buildSeatPool(seats, [
+      emptySeatPoolProbe('claude', 'not_installed'),
+      emptySeatPoolProbe('codex', 'not_installed'),
+      emptySeatPoolProbe('agy', 'not_installed'),
+      emptySeatPoolProbe('pi', 'not_installed'),
+    ], '2026-12-05T08:00:00.000Z'));
+    expect(pool.seats.find(row => row.seat === 'worker-claude')?.configured.field).toBe('seats.custom.worker-claude.model');
   });
 });
 

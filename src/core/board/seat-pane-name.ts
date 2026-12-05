@@ -1,7 +1,10 @@
 import { PANE_PREFIX } from '../terminal/pane-prefix';
 import { isCouncilSeat, isReviewSeat, isWorkerSeat, type LaunchSeatId } from './seats-settings';
 
-const PANE_ROLE = { orchestrator: 'orch', advisor: 'adv', council: 'cn', worker: 'w', 'worker-deep': 'w', 'worker-opus': 'w', 'worker-neon': 'w', 'worker-neon-deep': 'w', 'worker-light': 'w', gatekeeper: 'gk', 'gatekeeper-light': 'gkl', reviewer: 'rv' } as const;
+const NON_WORKER_PANE_ROLE: Readonly<Record<string, string>> = {
+  orchestrator: 'orch', advisor: 'adv', council: 'cn', gatekeeper: 'gk', 'gatekeeper-light': 'gkl', reviewer: 'rv',
+};
+const paneRole = (seat: LaunchSeatId): string | undefined => (isWorkerSeat(seat) ? 'w' : NON_WORKER_PANE_ROLE[seat]);
 const PANE_NAME_MAX = 32;
 const POSITIVE = /^[1-9][0-9]*$/u;
 const WORD = /^[a-z][a-z0-9]*$/u;
@@ -29,7 +32,7 @@ export function seatPaneName(input: SeatPaneNameInput): string {
   const fail = (why: string): never => { throw new SeatPaneNameError(`Pane name: ${why}.`); };
   const { prefix, seat, issue, pr, release, qualifier } = input;
   if (!PANE_PREFIX.test(prefix)) fail(`prefix ${JSON.stringify(prefix)} must match ${PANE_PREFIX.source}`);
-  const role: string | undefined = PANE_ROLE[seat];
+  const role: string | undefined = paneRole(seat);
   if (role === undefined) fail(`unknown seat ${JSON.stringify(seat)}`);
   let item: string | undefined;
   if (isWorkerSeat(seat)) {

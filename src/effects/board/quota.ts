@@ -22,7 +22,7 @@ import {
   type QuotaReport,
 } from '../../core/board/quota';
 import { seatAccount } from '../../core/board/seat-routing';
-import { SEAT_IDS, seatHostId } from '../../core/board/seats-settings';
+import { allSeatIds, getSeatConfig, seatHostId } from '../../core/board/seats-settings';
 import { SEAT_POOL_MEMBER_MS, agyEnvironment, agyProbeEnv } from './seats-catalog';
 import { readSeatsConfiguration, resolveAgyInstallation } from './seats-configuration';
 import { resolveWindowsPathCommand } from '../process-windows-launcher.mjs';
@@ -38,7 +38,10 @@ const AGY_USAGE_MAX_BYTES = 1024 * 1024;
 export async function readQuotaReport(env: NodeJS.ProcessEnv, exhaustedAtOrAboveUsed: number): Promise<QuotaReport> {
   const { seats, enabled_runtimes } = readSeatsConfiguration(env);
   const claude = readClaudeQuota(env);
-  const accounts = new Set(SEAT_IDS.flatMap(id => seats[id] === null ? [] : [seatAccount(seats[id])]));
+  const accounts = new Set(allSeatIds(seats).flatMap(id => {
+    const seat = getSeatConfig(seats, id);
+    return seat === null ? [] : [seatAccount(seat)];
+  }));
   const agyAccounts = (['agy_gemini', 'agy_other'] as const).filter(account => accounts.has(account));
   const [codex, agy] = await Promise.all([
     readCodexQuota(env, PACKAGE_VERSION, CODEX_READ_TIMEOUT_MS, seats.routing),

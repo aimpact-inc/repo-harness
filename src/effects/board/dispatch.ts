@@ -5,7 +5,7 @@ import { disabledAgySeat, effectiveSeatConfig, seatAccountQuotas, shownModel, ty
 import { seatModelBlock, type SeatPoolProbe } from '../../core/board/seat-pool';
 import { withSeatLine } from '../../core/board/seat-line';
 import { renderBundleLine } from '../../core/board/source';
-import { SEAT_IDS, isWorkerSeat, seatHostId, type SeatConfigV1, type SeatId } from '../../core/board/seats-settings';
+import { allSeatIds, getSeatConfig, isWorkerSeat, seatConfigField, seatHostId, type SeatConfigV1, type SeatId } from '../../core/board/seats-settings';
 import {
   HERDR_APP_NOT_SENT, HerdrCoreError, buildHerdrSeatPlacement, executeHerdrSeatPlacement, herdrAppSpaceTabs,
   planHerdrPlacement, recordPendingTabPlacement, withPendingTabPlacements,
@@ -90,7 +90,7 @@ function startWorktree(input: DispatchInput, issue: number): { readonly path: st
 const issueList = (unit: readonly DispatchedV1[]): string => unit.map(decision => `#${decision.issue}`).join(', ');
 
 /** The claim's `Model:` text (#3250): a shipped id, or else the seat field, which writer attribution reads as no known family. */
-const claimModel = (seat: SeatId, model: string | null): string | null => (model === null ? null : shownModel(`seats.${seat}.model`, model));
+const claimModel = (seat: SeatId, model: string | null): string | null => (model === null ? null : shownModel(seatConfigField(seat, 'model'), model));
 
 /** The claim of one issue of a unit. A bundle claim carries the `Issues:` line that the board reads (`issueClaim`). */
 function claimBody(decision: DispatchedV1, unit: readonly DispatchedV1[], branch: string, tab: string | null, runtime: SeatConfigV1['runtime'], model: string | null, coordinator: string): string {
@@ -229,7 +229,7 @@ export async function runDispatch(input: DispatchInput): Promise<DispatchResultV
   if (terminals.status === 'unavailable') throw new BoardCollectError(`hc could not list the seat terminals: ${terminals.reason}`);
   const { seats, overrides, enabled_runtimes } = readSeatsConfiguration(env);
   const agyEnabled = enabled_runtimes.includes(seatHostId('agy'));
-  const probes = collectSeatPoolProbes(env, agyEnabled && SEAT_IDS.some(id => seats[id]?.runtime === 'agy'));
+  const probes = collectSeatPoolProbes(env, agyEnabled && allSeatIds(seats).some(id => getSeatConfig(seats, id)?.runtime === 'agy'));
   const quota = seatAccountQuotas((await readQuotaReport(env, seats.routing.exhausted_at_or_above_used)).accounts, seats.routing);
   const plan = planDispatch({ parent,
     terminals: terminals.terminals.map(({ state, status, labels }) => ({ state, status, labels })),
@@ -237,7 +237,7 @@ export async function runDispatch(input: DispatchInput): Promise<DispatchResultV
     readIssueThread: (repository, number) => readIssueComments(input, repository, number),
     modelBlock: (id, seat) => disabledAgySeat(seat, enabled_runtimes)
       ?? (isWorkerSeat(id) && seat.runtime === 'agy' && !seat.tools.includes('edit')
-        ? `agy: ${id} is configured read-only (missing edit). Enable edit for seats.${id}.tools in Settings.`
+        ? `agy: ${id} is configured read-only (missing edit). Enable edit for ${seatConfigField(id, 'tools')} in Settings.`
         : seatModelBlock(id, seat, seats, probes, () => magpieExtensionInstalled(env))),
     ...(input.bundle === null ? {} : { bundle: input.bundle }) });
   const started = await executeDispatch(plan, { repositoryId, parent: input.parent, space: input.space, dry_run: input.dry_run,
