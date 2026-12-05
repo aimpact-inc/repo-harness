@@ -26,7 +26,7 @@ import {
   type QuotaReport,
 } from '../../core/board/quota';
 import { seatAccount } from '../../core/board/seat-routing';
-import { SEAT_IDS, seatHostId } from '../../core/board/seats-settings';
+import { allSeatIds, getSeatConfig, seatHostId } from '../../core/board/seats-settings';
 import { SEAT_POOL_MEMBER_MS, agyEnvironment, agyProbeEnv } from './seats-catalog';
 import { readSeatsConfiguration, resolveAgyInstallation } from './seats-configuration';
 import { quotaProviderKey, readQuotaCache, reusableCachedEntry, writeQuotaCache, type CachedAccountHit } from './quota-cache';
@@ -63,7 +63,10 @@ export async function readQuotaReport(
   const nowMs = now();
   const { seats, enabled_runtimes } = readSeatsConfiguration(env);
   const claude = readClaudeQuota(env);
-  const accounts = new Set<QuotaAccount | null>(SEAT_IDS.flatMap(id => seats[id] === null ? [] : [seatAccount(seats[id])]));
+  const accounts = new Set<QuotaAccount | null>(allSeatIds(seats).flatMap(id => {
+    const seat = getSeatConfig(seats, id);
+    return seat === null ? [] : [seatAccount(seat)];
+  }));
   for (const account of options.extraAccounts ?? []) accounts.add(account);
   const agyAccounts = (['agy_gemini', 'agy_other'] as const).filter(account => accounts.has(account));
   const agyEnabled = enabled_runtimes.includes(seatHostId('agy'));

@@ -1177,11 +1177,11 @@ test('attention rules use worker seats and delivery windows also count review se
   const board = replay();
   if (board.execution.status !== 'observed') throw new Error('the replay observes the seats');
   const [blocked, done] = board.execution.terminals;
-  for (const seat of ['worker', 'worker-deep', 'worker-opus', 'worker-neon', 'worker-neon-deep', 'worker-light', 'gatekeeper', 'gatekeeper-fallback', 'reviewer', 'orchestrator', 'council', 'worker-custom']) {
+  for (const seat of ['worker', 'worker-deep', 'worker-opus', 'worker-neon', 'worker-neon-deep', 'worker-light', 'worker-custom', 'gatekeeper', 'gatekeeper-fallback', 'reviewer', 'orchestrator', 'council', 'worker_invalid']) {
     const terminals = [{ ...blocked!, seat }, { ...done!, seat }] as BoardTerminalV1[];
     const candidate: BoardV1 = { ...board, items: board.items.map(item => item.number === 1475 ? { ...item, claim_status: { status_kind: 'none' } } : item), execution: { status: 'observed', terminals } };
     const attention = evaluateBoardAttention(candidate);
-    const worker = seat.startsWith('worker') && seat !== 'worker-custom';
+    const worker = seat.startsWith('worker') && seat !== 'worker_invalid';
     const review = ['gatekeeper', 'gatekeeper-fallback', 'reviewer'].includes(seat);
     expect(attention.findings.filter(finding => finding.rule === 'A3' || finding.rule === 'A4').map(finding => finding.rule)).toEqual(worker ? ['A3', 'A4'] : []);
     expect(planAttentionDeliveries(candidate, attention, 0).window_ms).toBe(worker || review ? WINDOW_WITH_WORKERS_MS : WINDOW_WITHOUT_WORKERS_MS);

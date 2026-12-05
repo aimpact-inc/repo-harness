@@ -1,5 +1,5 @@
 import { parseJsonText } from '../../core/evidence/file-syntax';
-import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, unlinkSync, writeFileSync } from 'fs';
+import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, unlinkSync } from 'fs';
 import { basename, dirname, join, resolve, sep } from 'path';
 import { renderManagedBlock } from '../../core/adoption/managed-block';
 import { markedBlock, markedBlockLayout, MARKED_BLOCK_FRAGMENTS } from '../../core/host-config/marked-block';
@@ -7,6 +7,8 @@ import { HostConfigError } from '../../core/host-config/types';
 import { removeRuntimeStateIgnoreBlock, runtimeStateIgnoreOperation, userExcludesFilePath } from '../../effects/adoption/gitignore-plan';
 import { decode, openRepositoryFileGate } from '../../effects/host-config/gate';
 import { repositoryConfigPaths, repositoryExcludePath, resolveHostConfigRepository, type HostConfigRepository } from '../../effects/host-config/repository';
+import { expectedOf, hostConfigPaths, legacyRepositoryExcludesPathAt, observeFile, replaceTarget, resolveHostPath } from '../../effects/host-config/store';
+import { snapshotHostConfigWrite } from '../../effects/host-config/transaction-files';
 import { isRepoHarnessAdoptedPath, readRepoHarnessRegistryStrictSnapshot } from '../../effects/repo-registry';
 import { repoHarnessHome } from '../../effects/repo-harness-home';
 import { readPathRecords } from '../../effects/host-config/path-records';
@@ -21,11 +23,11 @@ interface LegacyRepositoryExclude { readonly repo_id: string; readonly repo_path
 
 /** While this file exists, the import has not run: uninstall keeps every repository block and asks for `rh update` first. */
 export function legacyRepositoryExcludesPath(env: NodeJS.ProcessEnv): string {
-  return join(dirname(installProfileStatePath(env)), 'repository-excludes.json');
+  return legacyRepositoryExcludesPathAt(hostConfigPaths(env).harness);
 }
 
-function readLegacyLedger(path: string): LegacyRepositoryExclude[] {
-  const value = parseJsonText(readFileSync(path, 'utf8'), path) as { version?: unknown; entries?: unknown } | null;
+function readLegacyLedger(path: string, bytes: Buffer): LegacyRepositoryExclude[] {
+  const value = parseJsonText(bytes.toString('utf8'), path) as { version?: unknown; entries?: unknown } | null;
   const valid = (entry: Record<string, unknown>) => Object.keys(entry).sort().join(',') === 'exclude_path,repo_id,repo_path'
     && Object.values(entry).every((field) => typeof field === 'string');
   if (value?.version !== 1 || !Array.isArray(value.entries) || !value.entries.every(valid)) throw new Error(`repository_excludes_ledger_invalid: ${path}`);
@@ -47,8 +49,10 @@ function runtimeStateBlock(): string {
  */
 function importLegacyLedger(env: NodeJS.ProcessEnv, lines: string[]): void {
   const path = legacyRepositoryExcludesPath(env);
-  if (!lstatSync(path, { throwIfNoEntry: false })) return;
-  for (const entry of readLegacyLedger(path)) {
+  const { observation, bytes } = observeFile(path);
+  if (!observation.existed) return;
+  const current = expectedOf(observation, path);
+  for (const entry of readLegacyLedger(path, bytes!)) {
     const unclaimed = (reason: string) => lines.push(`${entry.exclude_path}: not imported (${reason}); rh does not claim or remove its block`);
     let repository: HostConfigRepository;
     try { repository = resolveHostConfigRepository(entry.repo_path); }
@@ -72,6 +76,7 @@ function importLegacyLedger(env: NodeJS.ProcessEnv, lines: string[]): void {
       unclaimed(error.message);
     }
   }
+  snapshotHostConfigWrite(path, current, bytes, null);
   unlinkSync(path);
 }
 
@@ -166,19 +171,25 @@ export function retireUserExcludesBlock(env: NodeJS.ProcessEnv, repositories: Re
   const path = excludes.path;
   try {
     if (!existsSync(path)) return { status: 'skipped', detail: `${path}: absent` };
-    const removal = removeRuntimeStateIgnoreBlock(readFileSync(path, 'latin1'));
+    const target = resolveHostPath(hostConfigPaths(env), path);
+    const { observation, bytes } = observeFile(target);
+    const current = expectedOf(observation, target);
+    if (bytes === null) return { status: 'skipped', detail: `${path}: absent` };
+    const removal = removeRuntimeStateIgnoreBlock(bytes.toString('latin1'));
     if (removal.status === 'none') return { status: 'skipped', detail: `${path}: no runtime-state block` };
     if (repositories.status !== 'ok' || repositories.incomplete.length) {
       return { status: 'skipped', detail: `${path}: kept the runtime-state block until every registered repository holds its own proved block` };
     }
-    if (repositories.targets.includes(followLinks(path))) {
+    if (repositories.targets.includes(target)) {
       return { status: 'skipped', detail: `${path}: kept the runtime-state block; this file is also a repository exclude file` };
     }
     if (removal.status !== 'removed') {
       return { status: 'skipped', detail: `${path}: kept the ${removal.status} runtime-state block; move your rules outside the markers, then delete the block` };
     }
-    assertWriteTarget(followLinks(path), env);
-    writeFileSync(path, removal.content, 'latin1');
+    assertWriteTarget(target, env);
+    const result = Buffer.from(removal.content, 'latin1');
+    snapshotHostConfigWrite(target, current, bytes, result);
+    replaceTarget(target, result, current);
     return { status: 'ok', detail: `${path}: removed the runtime-state block; each adopted repository holds it in .git/info/exclude` };
   } catch (error) {
     return { status: 'skipped', detail: `${path}: kept the runtime-state block: ${error instanceof Error ? error.message : String(error)}` };
