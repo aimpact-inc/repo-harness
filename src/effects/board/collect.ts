@@ -10,7 +10,7 @@ import { sha256Hex } from '../../core/evidence/sha256';
 import { prMergeNotes } from '../../core/board/merge';
 import {
   BOARD_PAGE, BOARD_PARENT_COMMENT_LIMIT, BOARD_PULL_REQUEST_FILE_LIMIT, BOARD_SUB_ISSUE_PAGES, BoardSourceError, decodeIssueComments, decodeRestBlockedBy,
-  decodeRestIssue, decodeRestPrCandidateMeta, decodeRestRepairCandidates, decodeRestRepository,
+  decodeRestIssue, decodeRestOpenPullRequest, decodeRestPrCandidateMeta, decodeRestRepairCandidates, decodeRestRepository,
   type BoardCommentPageV1, type BoardCommentV1, type BoardParentReadV1, type BoardPullRequestCandidateMetaV1, type BoardPullRequestFileV1, type BoardPullRequestReadV1, type BoardRollupContextV1,
 } from '../../core/board/source';
 import { decodeRestCheckRun, decodeRestHeadCommit, decodeRestPullRequest, decodeRestStatus, decodeRestWorkflow, decodeRestWorkflowRun } from '../../core/board/source-pull-request';
@@ -644,7 +644,7 @@ async function readKnownIssueCommentsAsync(gh: LeafGhAsync, repository: string, 
   return count === 0 ? { truncated: false, comments: [] } : readIssueCommentsAsync(gh, repository, number, limit);
 }
 
-function readBlockedBy(input: GhInput, repository: string, number: number, count: number) {
+export function readBlockedBy(input: GhInput, repository: string, number: number, count: number) {
   if (count === 0) return [];
   const blockedBy = decodeRestBlockedBy(readRestList(input, `repos/${repository}/issues/${number}/dependencies/blocked_by`), repository);
   if (blockedBy.length !== count) throw new BoardSourceError(`#${number} blocked-by links do not match the issue count`);
@@ -705,8 +705,27 @@ function decodeRestListPages(pages: unknown, path: string, pageLimit?: number): 
 
 /** gh consumes the REST Link header and returns one array per page. */
 function readRestList(input: GhInput, path: string, perPage = 100, pageLimit?: number): unknown[] {
-  const pages = readGhJson(input, ['api', '--hostname', 'github.com', `${path}?per_page=${perPage}`, '--paginate', '--slurp']);
+  const pages = readGhJson(input, ['api', '--hostname', 'github.com', `${path}${path.includes('?') ? '&' : '?'}per_page=${perPage}`, '--paginate', '--slurp']);
   return decodeRestListPages(pages, path, pageLimit);
+}
+
+export function readOpenPullRequests(input: GhInput, repository: string) {
+  return readRestList(input, `repos/${repository}/pulls?state=open&sort=updated&direction=desc`)
+    .map(row => decodeRestOpenPullRequest(row, repository));
+}
+
+function readCommitChecks(input: GhInput, repository: string, headSha: string): ReturnType<typeof decodeRestCheckRun>[] {
+  return readRestObjectList(input, `repos/${repository}/commits/${headSha}/check-runs?filter=all&per_page=100`, 'check_runs')
+    .map(row => decodeRestCheckRun(row, headSha));
+}
+
+function readCommitStatuses(input: GhInput, repository: string, headSha: string): BoardRollupContextV1[] {
+  return readRestList(input, `repos/${repository}/commits/${headSha}/statuses`).map(decodeRestStatus);
+}
+
+export function readCommitCheckStates(input: GhInput, repository: string, headSha: string) {
+  return [...readCommitChecks(input, repository, headSha), ...readCommitStatuses(input, repository, headSha)]
+    .map(({ name, status, conclusion }) => ({ name, status, conclusion }));
 }
 
 async function readRestListAsync(gh: LeafGhAsync, path: string, perPage = 100, pageLimit?: number): Promise<unknown[]> {
@@ -764,9 +783,7 @@ function assembleRollup(
 }
 
 function readRestRollup(input: GhInput, repository: string, headSha: string, workflowNames: () => ReadonlyMap<number, string>): readonly BoardRollupContextV1[] {
-  const commit = `repos/${repository}/commits/${headSha}`;
-  const checks = readRestObjectList(input, `${commit}/check-runs?filter=all&per_page=100`, 'check_runs')
-    .map(row => decodeRestCheckRun(row, headSha));
+  const checks = readCommitChecks(input, repository, headSha);
   const workflows = checks.some(check => check.actions)
     ? new Map(readRestObjectList(input, `repos/${repository}/actions/runs?head_sha=${headSha}&per_page=100`, 'workflow_runs')
       .map(row => {
@@ -776,8 +793,7 @@ function readRestRollup(input: GhInput, repository: string, headSha: string, wor
         return [run.suite_id, { name, event: run.event }] as const;
       }))
     : new Map<number, { readonly name: string; readonly event: string }>();
-  const statuses = readRestList(input, `${commit}/statuses`).map(decodeRestStatus);
-  return assembleRollup(checks, workflows, statuses);
+  return assembleRollup(checks, workflows, readCommitStatuses(input, repository, headSha));
 }
 
 async function readRestRollupAsync(

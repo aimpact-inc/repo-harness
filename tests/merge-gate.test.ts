@@ -33,10 +33,9 @@ function providerFixture(root: string, mode = 'ready', script = SCRIPT) {
   const decoy = join(tools, 'gh'); const marker = join(tools, 'caller-gh-ran');
   writeFileSync(decoy, `#!${process.execPath}\nimport {writeFileSync} from 'fs'; writeFileSync(${JSON.stringify(marker)}, 'unsafe'); process.exit(99);\n`, { mode: 0o755 });
   const head = git(root, 'rev-parse', 'HEAD'); const base = git(root, 'rev-parse', 'main');
-  const pr = { number: 7, url: 'https://github.com/example/repo/pull/7', state: 'OPEN', isDraft: false,
-    headRefOid: head, headRefName: 'codex/test', baseRefOid: base, baseRefName: 'main', body: '', reviewDecision: null, changedFiles: 0, mergeable: 'MERGEABLE' };
-  const graph = { data: { node: { id: 'R_fixture', pullRequest: { number: 7, headRefOid: head, baseRefOid: base, reviewDecision: null,
-    latestOpinionatedReviews: { pageInfo: { hasNextPage: false }, nodes: [] }, reviewThreads: { pageInfo: { hasNextPage: false }, nodes: [] } } } } };
+  const repository = { id: 1001, node_id: 'R_fixture', full_name: 'example/repo', default_branch: 'main' };
+  const pr = { number: 7, html_url: 'https://github.com/example/repo/pull/7', state: 'open', draft: false, merged: false,
+    head: { sha: head, ref: 'codex/test' }, base: { sha: base, ref: 'main', repo: repository }, body: '', changed_files: 0, mergeable: true };
   const run = { path: '.github/workflows/ci.yml', event: 'pull_request', head_sha: head, status: 'completed', conclusion: 'success',
     pull_requests: [{ number: 7, head: { sha: head }, base: { sha: base } }] };
   writeFileSync(cli, `#!${process.execPath}
@@ -48,10 +47,15 @@ let value, status = 0;
 if (${JSON.stringify(mode)} === 'failed') { console.error('fixture provider failed'); process.exit(73); }
 if (args[0] === 'repo') value = {id:'R_fixture', nameWithOwner:'example/repo'};
 else if (args[0] === 'pr' && args[1] === 'view') value = ${JSON.stringify(mode === 'malformed' ? { number: 'not-a-number' } : pr)};
-else if (args[0] === 'pr' && args[1] === 'checks') value = [{name:requiredContext,bucket:${JSON.stringify(mode === 'pending' ? 'pending' : 'pass')},link:'https://github.com/example/repo/actions/runs/1/job/2'}];
+else if (args[1] === 'repos/example/repo/pulls/7') value = ${JSON.stringify(mode === 'malformed' ? { number: 'not-a-number' } : pr)};
+else if (args[1].includes('/check-runs?')) value = [{total_count:1,check_runs:[{name:requiredContext,head_sha:${JSON.stringify(head)},
+  status:${JSON.stringify(mode === 'pending' ? 'in_progress' : 'completed')},conclusion:${JSON.stringify(mode === 'pending' ? null : 'success')},
+  details_url:'https://github.com/example/repo/actions/runs/1/job/2',app:{id:15368,slug:'github-actions'}}]}];
+else if (args[1].includes('/status?')) value = [{total_count:0,statuses:[]}];
+else if (args[1].includes('/reviews?') || args[1].includes('/comments?')) value = [[]];
+else if (args[1].includes('/rules/branches/')) value = [[]];
 else if (args[0] === 'api' && args[1] === 'repos/example/repo/branches/main/protection') value = {required_status_checks:{contexts:[requiredContext]}};
-else if (args[0] === 'api' && args[1] === 'repos/example/repo') value = {id:1001,node_id:'R_fixture',full_name:'example/repo',default_branch:'main'};
-else if (args[0] === 'api' && args[1] === 'graphql') value = ${JSON.stringify(graph)};
+else if (args[0] === 'api' && args[1] === 'repos/example/repo') value = ${JSON.stringify(repository)};
 else if (args[0] === 'api' && args[1].includes('/actions/runs/')) value = ${JSON.stringify(run)};
 else if (args[0] === 'api' && args[1].includes('/contents/')) {value={status:'404'};status=1;}
 else {console.error('unexpected fixture args');process.exit(98);}
@@ -116,8 +120,8 @@ describe('main automatic check boundary', () => {
     const calls = readFileSync(f.log, 'utf8').trim().split('\n').map(line => JSON.parse(line));
     expect(calls[0].args).toEqual(['pr', 'view', '--json', 'number']);
     expect(calls.every(call => call.ghRepo === null), 'all provider reads must use the protected environment').toBe(true);
-    expect(calls.some(call => call.args[0] === 'pr' && call.args[1] === 'checks')).toBe(true);
-    expect(calls.some(call => call.args[0] === 'api' && call.args[1] === 'graphql')).toBe(true);
+    expect(calls.some(call => call.args[0] === 'api' && call.args[1].includes('/check-runs?'))).toBe(true);
+    expect(calls.some(call => call.args[0] === 'api' && call.args[1].includes('/reviews?'))).toBe(true);
     expect(seals(f.home)).toHaveLength(1);
     expect(JSON.parse(readFileSync(seals(f.home)[0]!, 'utf8'))).toMatchObject({ head_sha: f.head, base_sha: f.base, pr_number: 7 });
   });

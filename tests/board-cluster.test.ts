@@ -167,46 +167,41 @@ const response = (value: unknown) => ({ status: 0, stdout: JSON.stringify(value)
 const forward = (nodes: readonly unknown[]) => ({ pageInfo: { hasNextPage: false }, nodes });
 const backward = (nodes: readonly unknown[]) => ({ pageInfo: { hasPreviousPage: false }, nodes });
 const openIssue = (number: number, fields: Record<string, unknown> = {}) => ({
-  number, title: `Issue ${number}`, body: '', parent: null, subIssuesSummary: { total: 0 },
-  labels: forward(labels().map(name => ({ name }))), blockedBy: forward([]), comments: backward([]), timelineItems: backward([]),
+  number, title: `Issue ${number}`, body: '', state: 'open', labels: labels().map(name => ({ name })),
+  repository_url: `https://api.github.com/repos/${repository}`, html_url: `https://github.com/${repository}/issues/${number}`,
+  created_at: '2026-11-19T00:00:00Z', updated_at: '2026-11-19T00:00:00Z',
+  sub_issues_summary: { total: 0, completed: 0 }, issue_dependencies_summary: { total_blocked_by: 0 },
   ...fields,
 });
-const openPage = (nodes: readonly unknown[], after: string | null) => ({ data: { repository: {
-  nameWithOwner: repository, issues: { nodes, pageInfo: { hasNextPage: after !== null, endCursor: after } },
-} } });
+const clusterRepo = { id: 1, full_name: repository, default_branch: 'main' };
+const openPr = (body: string) => ({ number: 99, draft: false, state: 'open', body,
+  head: { sha: 'a'.repeat(40) }, base: { repo: { full_name: repository } } });
 
-function readQuery(args: readonly string[]): string {
-  const query = args.find(arg => arg.startsWith('query='))?.slice('query='.length);
-  if (args[0] !== 'api' || args[1] !== 'graphql' || !query?.startsWith('query(')
-    || args.some(arg => ['--method', '-X', '--cache', '--input', '--paginate'].includes(arg))) {
-    throw new Error('unexpected gh call');
-  }
-  return query;
+function readOpenCluster(args: readonly string[], pages: readonly unknown[][], prBodies: readonly string[] = []) {
+  const path = args[3];
+  if (args[0] !== 'api' || args.some(arg => ['--method', '-X', '--cache', '--input'].includes(arg))) throw new Error('unexpected gh call');
+  if (path === 'repos/{owner}/{repo}') return response(clusterRepo);
+  if (path?.includes('/issues?')) return response(pages);
+  if (path?.includes('/pulls?')) return response([prBodies.map(openPr)]);
+  if (path?.includes('issues/2/dependencies/')) return response([[openIssue(90, { state: 'closed' }), openIssue(91)]]);
+  if (path?.includes('issues/3/comments')) return response([{
+    html_url: `https://github.com/${repository}/issues/3#issuecomment-1`, created_at: '2026-11-19T00:00:00Z',
+    author_association: 'MEMBER', body: 'repo-harness issue claim\nRole: writer',
+  }]);
+  if (path?.includes('/comments?')) return response([]);
+  throw new Error('unexpected gh call ' + path);
 }
 
-test('--open follows a bounded read-only scan and reports a truncated scope', () => {
+test('--open projects a bounded read-only scan and reports a truncated scope', () => {
   const checkout = workspace('board-cluster-checkout');
   const tracked = join(checkout, 'README.md');
   writeFileSync(tracked, 'unchanged\n');
-  const openPr = (body: string) => ({ source: { __typename: 'PullRequest', state: 'OPEN', body, repository: { nameWithOwner: repository } } });
-  const pages = [
-    [openIssue(1, { timelineItems: backward([null, { source: null }, {}, openPr('Closes #5')]) }),
-      openIssue(2, { blockedBy: forward([{ number: 90, state: 'CLOSED' }, { number: 91, state: 'OPEN' }]) }),
-      openIssue(3, { comments: backward([{
-        url: 'https://github.com/Ancienttwo/repo-harness/issues/3#issuecomment-1', createdAt: '2026-11-19T00:00:00Z',
-        authorAssociation: 'MEMBER', body: 'repo-harness issue claim\nRole: writer',
-      }]) }), openIssue(4, { parent: { number: 99 } })],
-    [openIssue(5)],
-  ];
-  let reads = 0;
-  const result = collectBoardCluster({ repo_root: checkout, parent: null, gh_runner: args => {
-    expect(readQuery(args)).toContain('issues(states: OPEN');
-    expect(args.find(arg => arg.startsWith('after='))).toBe(reads === 0 ? undefined : `after=page-${reads}`);
-    const nodes = pages[reads] ?? [openIssue(100 + reads, { parent: { number: 99 } })];
-    reads += 1;
-    return response(openPage(nodes, `page-${reads}`));
-  } });
-  expect(reads).toBe(10);
+  const parent_issue_url = `https://api.github.com/repos/${repository}/issues/99`;
+  const pages = [[openIssue(1), openIssue(2, { issue_dependencies_summary: { total_blocked_by: 2 } }),
+    openIssue(3), openIssue(4, { parent_issue_url })], [openIssue(5), ...Array.from({ length: 500 }, (_, index) => openIssue(index + 6, { parent_issue_url }))]];
+  const result = collectBoardCluster({ repo_root: checkout, parent: null,
+    gh_runner: args => readOpenCluster(args, pages, ['Closes #5']),
+  });
   expect(result.scope).toEqual({ ...scope, max_size: 5, truncated: true });
   expect(result.in_flight).toEqual([3, 5]);
   expect(result.suggested_merge_order).toEqual([[1, 2]]);
@@ -215,14 +210,11 @@ test('--open follows a bounded read-only scan and reports a truncated scope', ()
   expect(readFileSync(tracked, 'utf8')).toBe('unchanged\n');
 });
 
-test('--open skips a batch parent before it reads the truncated timeline', () => {
-  const batchParent = openIssue(1, {
-    subIssuesSummary: { total: 2 },
-    timelineItems: { pageInfo: { hasPreviousPage: true }, nodes: [] },
-  });
+test('--open skips a batch parent before it reads comment evidence', () => {
+  const batchParent = openIssue(1, { sub_issues_summary: { total: 2, completed: 0 } });
   const result = collectBoardCluster({ repo_root: workspace('board-cluster-open'), parent: null, gh_runner: args => {
-    expect(readQuery(args)).toContain('subIssuesSummary { total }');
-    return response(openPage([batchParent, openIssue(2)], null));
+    expect(args.join(' ')).not.toContain('issues/1/comments');
+    return readOpenCluster(args, [[batchParent, openIssue(2)]]);
   } });
   expect(result.suggested_merge_order).toEqual([2]);
 });
@@ -269,8 +261,8 @@ test('collectBoardCluster batches existing paths in one pathOwners call and --in
   issue1478.body = 'Touch `src/core/board/review.ts` and `src/operator-web/SeatsPage.tsx`';
   pulls.data.repository.pr1499.body = 'Refs #1474';
   const looseNodes = [
-    openIssue(1477, { labels: forward(['tier:medium', 'route:simple_fast'].map(name => ({ name }))) }),
-    openIssue(2001, { labels: forward(['tier:medium', 'route:simple_fast'].map(name => ({ name }))), body: 'See `src/effects/refactor/recommendations.ts`' }),
+    openIssue(1477, { labels: ['tier:medium', 'route:simple_fast'].map(name => ({ name })) }),
+    openIssue(2001, { labels: ['tier:medium', 'route:simple_fast'].map(name => ({ name })), body: 'See `src/effects/refactor/recommendations.ts`' }),
   ];
   let archctxCalls = 0;
   let requestedPaths: string[] = [];
@@ -282,12 +274,8 @@ test('collectBoardCluster batches existing paths in one pathOwners call and --in
   const result = collectBoardCluster({
     repo_root: checkout, parent: 1474, include_loose: true,
     gh_runner: args => {
-      if (args.join(' ') === 'repo view --json nameWithOwner') return response({ nameWithOwner: repository });
       const parent = boardRestFixture(args, [board]) ?? boardRestPullFixture(args, pulls.data.repository);
-      if (parent !== undefined) return parent;
-      const query = readQuery(args);
-      if (query.includes('issues(states: OPEN')) return response(openPage(looseNodes, null));
-      throw new Error('unexpected gh call');
+      return parent ?? readOpenCluster(args, [looseNodes]);
     },
     archctx: {
       run: (_bin, args) => {
@@ -334,11 +322,14 @@ test.skipIf(process.platform === 'win32')('CLI prints the cluster document with 
   const checkout = workspace('board-cluster-cli');
   const home = workspace('board-cluster-home');
   const gh = join(home, 'gh');
-  const page = openPage([openIssue(1), openIssue(2)], null);
+  const page = [[openIssue(1), openIssue(2)]];
   writeFileSync(gh, `#!${process.execPath}
-const args = process.argv.slice(2);
-if (args[0] !== 'api' || args[1] !== 'graphql' || !args.some(arg => arg.startsWith('query=query('))) process.exit(2);
-console.log(JSON.stringify(${JSON.stringify(page)}));
+const path = process.argv[5];
+if (path === 'repos/{owner}/{repo}') console.log(JSON.stringify(${JSON.stringify(clusterRepo)}));
+else if (path?.includes('/issues?')) console.log(JSON.stringify(${JSON.stringify(page)}));
+else if (path?.includes('/pulls?')) console.log('[[]]');
+else if (path?.includes('/comments?')) console.log('[]');
+else process.exit(2);
 `, { mode: 0o755 });
   const result = run(process.execPath, [cli, 'board', '--json', 'cluster', '--open', '--max-size', '1'], checkout, {
     HOME: home, REPO_HARNESS_HOME: join(home, 'rh'), REPO_HARNESS_GH_BIN: gh,

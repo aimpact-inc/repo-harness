@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { restCheckPages } from '../helpers/publication-merge-fake-gh';
 import { selectAttemptTestArtifacts, testArtifactAttempt, type RequiredCheckTestExecutionV1 } from '../../src/core/evidence/test-execution-evidence';
 import { readTestExecutionEvidence } from '../../src/effects/publication/test-execution-evidence';
 import { notStackMemberDetail, projectPullRequestMergeReadiness, type MergeReadinessBlockerCode } from '../../src/core/publication/merge-readiness';
@@ -53,32 +54,23 @@ interface FakeGhOptions {
 
 function fakeGh(options: FakeGhOptions = {}): NonNullable<PublicationReadinessInput['gh_runner']> {
   const pr = {
-    number: receipt.pr_number,
-    url: receipt.pr_url,
-    state: 'OPEN',
-    isDraft: false,
-    headRefOid: HEAD,
-    headRefName: receipt.branch,
-    baseRefOid: BASE,
-    baseRefName: receipt.target_ref,
+    number: receipt.pr_number, html_url: receipt.pr_url, state: 'open', merged: false, draft: false,
+    head: { sha: HEAD, ref: receipt.branch }, base: { sha: BASE, ref: receipt.target_ref, repo: restRepo },
     body: 'Provider PR description',
-    reviewDecision: '',
-    changedFiles: options.changedFilePages?.flat().length ?? options.changedPaths?.length ?? 0,
-    mergeable: 'MERGEABLE',
+    changed_files: options.changedFilePages?.flat().length ?? options.changedPaths?.length ?? 0,
+    mergeable: true,
   };
   const requiredBucket = options.requiredBucket ?? 'pending';
   const requiredChecks = [{ name: REQUIRED_CI, bucket: requiredBucket, link: REQUIRED_CI_LINK }];
   return (args) => {
     const command = `${args[0]} ${args[1]}`;
-    if (args[0] === 'api' && args[1] === 'repos/example/repo-harness') return { status: 0, stdout: JSON.stringify({ id: 1001, node_id: receipt.provider_repo_id, full_name: 'example/repo-harness', default_branch: receipt.target_ref }) };
-    if (command === 'api repos/example/repo-harness/branches/main/protection') return { status: 0, stdout: JSON.stringify({ required_status_checks: { contexts: [REQUIRED_CI] } }) };
-    if (command === 'repo view') return { status: 0, stdout: JSON.stringify({ id: receipt.provider_repo_id, nameWithOwner: 'example/repo-harness' }) };
-    if (command === 'pr view') return { status: 0, stdout: JSON.stringify(pr) };
-    if (command === 'pr checks') {
-      const checks = args.includes('--required') ? requiredChecks : (options.allChecks ?? requiredChecks);
-      return { status: checks.some(check => check.bucket === 'pending') ? 8 : 0, stdout: JSON.stringify(checks) };
-    }
-    if (command === 'api graphql') return { status: 0, stdout: JSON.stringify(reviewGraph()) };
+    if (args[1] === 'repos/example/repo-harness') return json(restRepo);
+    if (args[1] === PR_PATH) return json(pr);
+    if (command === 'api repos/example/repo-harness/branches/main/protection') return json({ required_status_checks: { contexts: [REQUIRED_CI] } });
+    if (isCheckRead(args)) return checkReply([...requiredChecks, ...(options.allChecks ?? []).filter(check => check.name !== REQUIRED_CI)]);
+    if (args[1]?.includes('/status?')) return json([{ total_count: 0, statuses: [] }]);
+    if (args[1]?.includes('/rules/branches/')) return json([[]]);
+    if (args[1]?.endsWith('/comments?per_page=100') || args[1]?.endsWith('/reviews?per_page=100')) return json([[]]);
     if (args[0] === 'api' && args[1]?.startsWith('repos/example/repo-harness/pulls/42/files?')) {
       const page = Number(new URLSearchParams(args[1].slice(args[1].indexOf('?') + 1)).get('page'));
       const pages = options.changedFilePages
@@ -101,26 +93,20 @@ function fakeGh(options: FakeGhOptions = {}): NonNullable<PublicationReadinessIn
 
 
 
-function reviewGraph() {
-  return { data: { node: { id: receipt.provider_repo_id, pullRequest: {
-    number: receipt.pr_number, headRefOid: HEAD, baseRefOid: BASE, reviewDecision: null,
-    latestOpinionatedReviews: { pageInfo: { hasNextPage: false }, nodes: [] as { state: string }[] },
-    reviewThreads: { pageInfo: { hasNextPage: false }, nodes: [] as { isResolved: boolean; comments: { pageInfo?: { hasNextPage: boolean }; nodes: { author: { __typename: string } | null }[] } }[] },
-  } } } };
-}
+const PR_PATH = 'repos/example/repo-harness/pulls/42';
+const restRepo = { id: 1001, node_id: receipt.provider_repo_id, full_name: 'example/repo-harness', default_branch: receipt.target_ref };
+const json = (value: unknown) => ({ status: 0, stdout: JSON.stringify(value) });
+const isPrRead = (args: readonly string[]) => args[1] === PR_PATH;
+const isCheckRead = (args: readonly string[]) => args[1]?.includes('/check-runs?') === true;
+const isStackRead = (args: readonly string[]) => args[1]?.includes('/pulls?head=') === true;
+const checkReply = (checks: Parameters<typeof restCheckPages>[0]) => json(restCheckPages(checks, HEAD));
 
 const input: PullRequestReadinessInput = { repo_root: '/tmp/merge-readiness-effect-fixture', repository: 'example/repo-harness',
   provider_repository_id: '1001', pr_number: 42, expected_head_sha: HEAD, expected_base_sha: BASE };
 
 
 function passingGh(): NonNullable<PublicationReadinessInput['gh_runner']> {
-  const source = fakeGh();
-  return args => {
-    const result = source(args);
-    if (args[0] === 'pr' && args[1] === 'checks') return { status: 0, stdout: JSON.stringify([{ name: 'Required / CI', bucket: 'pass', link: 'https://github.com/example/repo-harness/actions/runs/123/job/456' }]) };
-    if (args[1]?.includes('/actions/runs/')) return { ...result, stdout: JSON.stringify({ ...JSON.parse(result.stdout), status: 'completed', conclusion: 'success' }) };
-    return result;
-  };
+  return fakeGh({ requiredBucket: 'pass' });
 }
 
 interface StackParent {
@@ -144,20 +130,19 @@ function stackGh(options: {
   const memberBaseSha = options.member_base_sha ?? BASE;
   const defaultBranch = options.default_branch ?? 'main';
   return (args) => {
-    if (args[0] === 'pr' && args[1] === 'list') {
-      const head = args[args.indexOf('--head') + 1];
-      return { status: 0, stdout: JSON.stringify(options.parents.filter((parent) => parent.head_ref === head).map((parent) => ({
-        number: parent.number, state: parent.state ?? 'OPEN',
-        headRefOid: parent.head_sha, headRefName: parent.head_ref,
-        baseRefOid: parent.base_sha, baseRefName: parent.base_ref,
-        isCrossRepository: parent.cross_repository ?? false,
-      }))) };
+    if (isStackRead(args)) {
+      const head = new URLSearchParams(args[1]!.split('?')[1]).get('head')?.slice('example:'.length);
+      return json(options.parents.filter(parent => parent.head_ref === head).map(parent => ({
+        number: parent.number, state: parent.state === undefined || parent.state === 'OPEN' ? 'open' : 'closed',
+        merged_at: parent.state === 'MERGED' ? '2026-10-25T00:00:00Z' : null,
+        head: { sha: parent.head_sha, ref: parent.head_ref, repo: parent.cross_repository ? { id: 6 } : restRepo },
+        base: { sha: parent.base_sha, ref: parent.base_ref, repo: restRepo },
+      })));
     }
     const result = source(args);
-    if (args[0] === 'pr' && args[1] === 'view') {
-      return { ...result, stdout: JSON.stringify({
-        ...JSON.parse(result.stdout), baseRefOid: memberBaseSha, baseRefName: options.member_base_ref,
-      }) };
+    if (isPrRead(args)) {
+      const pr = JSON.parse(result.stdout);
+      return json({ ...pr, base: { ...pr.base, sha: memberBaseSha, ref: options.member_base_ref } });
     }
     if (args[0] === 'api' && args[1] === 'repos/example/repo-harness') {
       return { ...result, stdout: JSON.stringify({ ...JSON.parse(result.stdout), default_branch: defaultBranch }) };
@@ -175,11 +160,11 @@ describe('explicit PR readiness effects', () => {
     const source = passingGh(); let reads = 0;
     const verdict = collectPullRequestMergeReadiness({ ...input, gh_runner: args => {
       const result = source(args);
-      if (args[0] !== 'pr' || args[1] !== 'view') return result;
+      if (!isPrRead(args)) return result;
       reads++;
       const changed = scenario === 'torn' ? reads % 2 === 0 : scenario === 'one-torn' && reads === 2;
       return { ...result, stdout: JSON.stringify({ ...JSON.parse(result.stdout),
-        ...(changed ? { headRefOid: 'd'.repeat(40) } : {}), body: scenario === 'body-only' ? `body ${reads}` : '' }) };
+        ...(changed ? { head: { ...JSON.parse(result.stdout).head, sha: 'd'.repeat(40) } } : {}), body: scenario === 'body-only' ? `body ${reads}` : '' }) };
     } });
     expect(verdict.ready).toBe(scenario !== 'torn');
     expect(verdict.expected_head_sha).toBe(HEAD); expect(verdict.expected_base_sha).toBe(BASE);
@@ -207,13 +192,13 @@ describe('explicit PR readiness effects', () => {
     expect(wrongBase.ready).toBe(false);
     expect(wrongBase.blockers).toEqual([{ code: 'provider_data_incomplete', attention_owner: 'external',
       detail: 'required check run does not bind this PR/head/base' }]);
-    const withMergeable = (mergeable: string) => collectPullRequestMergeReadiness({ ...input, gh_runner: args => {
+    const withMergeable = (mergeable: string | null) => collectPullRequestMergeReadiness({ ...input, gh_runner: args => {
       const result = passing(args);
-      if (args[0] !== 'pr' || args[1] !== 'view') return result;
+      if (!isPrRead(args)) return result;
       return { ...result, stdout: JSON.stringify({ ...JSON.parse(result.stdout), mergeable }) };
     } });
     // GitHub answers UNKNOWN while it recomputes after a base move (#2383).
-    expect(withMergeable('UNKNOWN').blockers).toEqual([{ code: 'mergeability_pending', attention_owner: 'external' }]);
+    expect(withMergeable(null).blockers).toEqual([{ code: 'mergeability_pending', attention_owner: 'external' }]);
     expect(withMergeable('BOGUS').blockers).toEqual([{ code: 'provider_data_incomplete', attention_owner: 'external',
       detail: 'provider PR mergeable is invalid' }]);
   });
@@ -232,7 +217,7 @@ describe('stacked pull request readiness reads', () => {
     const verdict = collectPullRequestMergeReadiness({ ...input, gh_runner: args => { calls.push([...args]); return source(args); } });
     expect(verdict.ready).toBe(true);
     expect(verdict.stack).toEqual(notStackMemberDetail());
-    expect(calls.some(args => args[0] === 'pr' && args[1] === 'list')).toBe(false);
+    expect(calls.some(args => isStackRead(args))).toBe(false);
   });
 
   test('a one-level stack is blocked with the observed chain and no own-base facts', () => {
@@ -256,8 +241,8 @@ describe('stacked pull request readiness reads', () => {
     expect(verdict.check_failures).toEqual([]);
     expect(verdict.required_check_coverage).toBeNull();
     // The member is blocked without any own-base check, review or coverage read.
-    expect(calls.some(args => args[0] === 'pr' && args[1] === 'checks')).toBe(false);
-    expect(calls.some(args => args[0] === 'api' && (args[1]?.includes('/contents/') || args[1] === 'graphql'))).toBe(false);
+    expect(calls.some(args => isCheckRead(args))).toBe(false);
+    expect(calls.some(args => args[0] === 'api' && (args[1]?.includes('/contents/') || args[1]?.includes('/reviews?')))).toBe(false);
   });
 
   test('a multi-level chain is ordered from the PR to the default branch', () => {
@@ -337,11 +322,11 @@ describe('stacked pull request readiness reads', () => {
     const source = stackGh({ member_base_ref: ONE_LEVEL.head_ref, parents: [ONE_LEVEL] });
     let reads = 0;
     const verdict = collectPullRequestMergeReadiness({ ...input, gh_runner: (args) => {
-      if (args[0] !== 'pr' || args[1] !== 'list') return source(args);
+      if (!isStackRead(args)) return source(args);
       reads++;
       const observed = source(args);
       return { ...observed, stdout: JSON.stringify(JSON.parse(observed.stdout).map((entry: Record<string, unknown>) => ({
-        ...entry, headRefOid: reads.toString(16).padStart(40, '0'),
+        ...entry, head: { ...(entry.head as object), sha: reads.toString(16).padStart(40, '0') },
       }))) };
     } });
     expect(verdict.ready).toBe(false);
@@ -361,48 +346,12 @@ describe('stacked pull request readiness reads', () => {
   });
 });
 
-test.each([
-  ['missing', undefined], ['whitespace', ' '], ['unknown', 'UNKNOWN'],
-  ['boolean', false], ['number', 0], ['array', ['APPROVED']], ['object', { decision: 'APPROVED' }],
-] as const)('the identity adapter rejects malformed CLI reviewDecision: %s', (_label, decision) => {
+test.each([['missing', undefined], ['blank', ' '], ['unknown string', 'UNKNOWN'], ['array', []], ['object', {}]] as const)('the REST identity adapter rejects malformed mergeability %s', (_label, mergeable) => {
   const source = fakeGh();
-  const gh_runner: NonNullable<PublicationReadinessInput['gh_runner']> = args => {
-    const observed = source(args);
-    return args[0] === 'pr' && args[1] === 'view'
-      ? { ...observed, stdout: JSON.stringify({ ...JSON.parse(observed.stdout), reviewDecision: decision }) }
-      : observed;
-  };
-  expect(() => observeProviderReadinessIdentity({ ...input, gh_runner }))
-    .toThrow('provider PR reviewDecision is unknown');
-});
-
-test.each([null, '', 'APPROVED', 'CHANGES_REQUESTED', 'REVIEW_REQUIRED'] as const)(
-  'the identity adapter accepts valid CLI reviewDecision %j', decision => {
-    const source = fakeGh();
-    const gh_runner: NonNullable<PublicationReadinessInput['gh_runner']> = args => {
-      const observed = source(args);
-      return args[0] === 'pr' && args[1] === 'view'
-        ? { ...observed, stdout: JSON.stringify({ ...JSON.parse(observed.stdout), reviewDecision: decision }) }
-        : observed;
-    };
-    const synchronous = observeProviderReadinessIdentity({ ...input, gh_runner });
-    expect(synchronous.review_decision).toBe(decision === '' ? null : decision);
-  },
-);
-
-test.each([
-  ['missing', undefined], ['empty', ''], ['unknown', 'UNKNOWN'], ['changed', 'APPROVED'],
-] as const)('the facts adapter refuses GraphQL reviewDecision %s with empty CLI decision', (_label, decision) => {
-  const source = fakeGh();
-  const gh_runner: NonNullable<PublicationReadinessInput['gh_runner']> = args => {
-    if (args[0] !== 'api' || args[1] !== 'graphql') return source(args);
-    const graph = reviewGraph();
-    Object.assign(graph.data.node.pullRequest, { reviewDecision: decision });
-    return { status: 0, stdout: JSON.stringify(graph) };
-  };
-  const identity = observeProviderReadinessIdentity({ ...input, gh_runner });
-  expect(() => observeProviderReadinessFacts(identity, receipt, { ...input, gh_runner }))
-    .toThrow('provider review decision changed during read');
+  expect(() => observeProviderReadinessIdentity({ ...input, gh_runner: args => {
+    if (!isPrRead(args)) return source(args);
+    return json({ ...JSON.parse(source(args).stdout), mergeable });
+  } })).toThrow('provider PR mergeable is invalid');
 });
 
 test.each([
@@ -411,7 +360,7 @@ test.each([
   const source = fakeGh();
   const gh_runner: NonNullable<PublicationReadinessInput['gh_runner']> = args => {
     const observed = source(args);
-    if (args[0] === 'pr' && args[1] === 'view') return { ...observed, stdout: JSON.stringify({ ...JSON.parse(observed.stdout), baseRefName: baseRef }) };
+    if (isPrRead(args)) return { ...observed, stdout: JSON.stringify({ ...JSON.parse(observed.stdout), base: { ...JSON.parse(observed.stdout).base, ref: baseRef } }) };
     if (args[0] === 'api' && args[1] === 'repos/example/repo-harness') {
       const { default_branch: _ignored, ...repository } = JSON.parse(observed.stdout);
       return { ...observed, stdout: JSON.stringify(defaultBranch === undefined ? repository : { ...repository, default_branch: defaultBranch }) };
@@ -435,8 +384,8 @@ test.each([
     if (args[1] === 'repos/example/repo-harness/branches/main/protection') {
       return { status: 0, stdout: JSON.stringify({ required_status_checks: { contexts } }) };
     }
-    if (args[0] === 'pr' && args[1] === 'checks') {
-      return { status: 0, stdout: JSON.stringify([{ name: 'Governance Verify', bucket: 'pass' }]) };
+    if (isCheckRead(args)) {
+      return checkReply([{ name: 'Governance Verify', bucket: 'pass' }]);
     }
     return source(args);
   };
@@ -449,8 +398,8 @@ test('ordinary PR consumer uses trusted CI head/base once and needs no local art
   const source = fakeGh(); let ciCalls = 0;
   const gh_runner: NonNullable<PublicationReadinessInput['gh_runner']> = args => {
     const observed = source(args);
-    if (args[0] === 'pr' && args[1] === 'view') return { ...observed, stdout: JSON.stringify({ ...JSON.parse(observed.stdout), body: 'Ordinary PR goal/change/verification/risk/rollback' }) };
-    if (args[0] === 'pr' && args[1] === 'checks') { ciCalls++; return { status: 0, stdout: JSON.stringify([{ name: 'Required / CI', bucket: 'pass', link: 'https://github.com/example/repo-harness/actions/runs/123/job/456' }]) }; }
+    if (isPrRead(args)) return { ...observed, stdout: JSON.stringify({ ...JSON.parse(observed.stdout), body: 'Ordinary PR goal/change/verification/risk/rollback' }) };
+    if (isCheckRead(args)) { ciCalls++; return checkReply([{ name: REQUIRED_CI, bucket: 'pass', link: REQUIRED_CI_LINK }]); }
     if (args[0] === 'api' && args[1]?.includes('/actions/runs/')) return { ...observed, stdout: JSON.stringify({ ...JSON.parse(observed.stdout), status: 'completed', conclusion: 'success' }) };
     return observed;
   };
@@ -463,42 +412,42 @@ test('ordinary PR consumer uses trusted CI head/base once and needs no local art
   expect(moved.blockers.map(blocker => blocker.code)).toContain('base_moved_since_verification');
 });
 
-test.each(['changes', 'threads', 'bot-thread-unanswered', 'bot-thread-answered', 'bot-thread-resolved', 'deleted-author-threads', 'thread-comments-malformed', 'dismissed', 'approved', 'outdated-unresolved', 'review-truncated', 'threads-truncated', 'malformed', 'graphql-error', 'wrong-head', 'wrong-pr', 'wrong-repo', 'review-churn', 'unavailable'])('the ordinary consumer enforces provider review state: %s', scenario => {
-  const source = fakeGh();
+test.each(['changes', 'threads', 'bot-thread-unanswered', 'bot-thread-answered', 'bot-thread-resolved', 'deleted-author-threads',
+  'thread-comments-malformed', 'dismissed', 'approved', 'outdated-unresolved', 'review-truncated', 'threads-truncated', 'malformed',
+  'wrong-head', 'wrong-pr', 'wrong-repo', 'unavailable'])('the ordinary consumer enforces provider review state: %s', scenario => {
+  const source = passingGh();
   const gh_runner: NonNullable<PublicationReadinessInput['gh_runner']> = args => {
-    const observed = source(args);
-    if (args[0] === 'pr' && args[1] === 'checks') return { status: 0, stdout: JSON.stringify([{ name: 'Required / CI', bucket: 'pass', link: 'https://github.com/example/repo-harness/actions/runs/123/job/456' }]) };
-    if (args[1]?.includes('/actions/runs/')) return { ...observed, stdout: JSON.stringify({ ...JSON.parse(observed.stdout), status: 'completed', conclusion: 'success' }) };
-    if (args[0] !== 'api' || args[1] !== 'graphql') return observed;
-    const graph = reviewGraph();
-    const pr = graph.data.node.pullRequest;
-    if (scenario === 'changes') pr.latestOpinionatedReviews.nodes = [{ state: 'CHANGES_REQUESTED' }];
-    if (scenario === 'dismissed') pr.latestOpinionatedReviews.nodes = [{ state: 'DISMISSED' }];
-    if (scenario === 'approved') pr.latestOpinionatedReviews.nodes = [{ state: 'APPROVED' }];
-    if (scenario === 'threads' || scenario === 'outdated-unresolved') pr.reviewThreads.nodes = [{ isResolved: false, comments: { nodes: [{ author: { __typename: 'User' } }] } }];
-    const bot = { author: { __typename: 'Bot' } };
-    if (scenario === 'bot-thread-unanswered') pr.reviewThreads.nodes = [{ isResolved: false, comments: { pageInfo: { hasNextPage: false }, nodes: [bot, bot] } }];
-    if (scenario === 'bot-thread-answered') pr.reviewThreads.nodes = [{ isResolved: false, comments: { pageInfo: { hasNextPage: false }, nodes: [bot, { author: { __typename: 'User' } }] } }];
-    if (scenario === 'bot-thread-resolved') pr.reviewThreads.nodes = [{ isResolved: true, comments: { pageInfo: { hasNextPage: false }, nodes: [bot] } }];
-    if (scenario === 'deleted-author-threads') pr.reviewThreads.nodes = [{ isResolved: false, comments: { nodes: [{ author: null }] } }];
-    if (scenario === 'thread-comments-malformed') {
-      pr.reviewThreads.nodes = [{ isResolved: false, comments: { nodes: [] } }];
-      Object.assign(pr.reviewThreads.nodes[0]!, { comments: {} });
+    const path = args[1];
+    if (isPrRead(args)) {
+      const pr = JSON.parse(source(args).stdout);
+      if (scenario === 'wrong-pr') pr.number = 43;
+      if (scenario === 'wrong-repo') pr.base.repo.id = 999;
+      if (scenario === 'wrong-head') pr.head.sha = '9'.repeat(40);
+      return json(pr);
     }
-    if (scenario === 'outdated-unresolved') Object.assign(pr.reviewThreads.nodes[0]!, { isOutdated: true });
-    if (scenario === 'review-truncated') pr.latestOpinionatedReviews.pageInfo.hasNextPage = true;
-    if (scenario === 'threads-truncated') pr.reviewThreads.pageInfo.hasNextPage = true;
-    if (scenario === 'malformed') pr.latestOpinionatedReviews.nodes = [{ state: 'UNKNOWN' }];
-    if (scenario === 'wrong-head') pr.headRefOid = '9'.repeat(40);
-    if (scenario === 'wrong-pr') pr.number = 43;
-    if (scenario === 'wrong-repo') graph.data.node.id = 'R_other';
-    if (scenario === 'review-churn') Object.assign(pr, { reviewDecision: 'CHANGES_REQUESTED' });
-    if (scenario === 'graphql-error') Object.assign(graph, { errors: [{ message: 'partial response' }] });
-    if (scenario === 'unavailable') return { status: 1, stdout: '', stderr: 'provider unavailable' };
-    return { status: 0, stdout: JSON.stringify(graph) };
+    if (path?.includes('/reviews?')) {
+      if (scenario === 'unavailable') return { status: 1, stdout: '', stderr: 'provider unavailable' };
+      if (scenario === 'review-truncated') return json([]);
+      const reviewStates: Record<string, string> = { changes: 'CHANGES_REQUESTED', dismissed: 'DISMISSED', approved: 'APPROVED', malformed: 'UNKNOWN' };
+      const state = reviewStates[scenario];
+      return json([state === undefined ? [] : [{ id: 1, state, user: { id: 2 } }, { id: 2, state: 'COMMENTED', user: { id: 2 } }]]);
+    }
+    if (path?.includes('/comments?')) {
+      if (scenario === 'thread-comments-malformed') return json([{}]);
+      const bot = scenario.startsWith('bot-thread');
+      const thread = ['threads', 'outdated-unresolved', 'deleted-author-threads', 'threads-truncated'].includes(scenario) || bot;
+      if (!thread) return json([[]]);
+      const root = { id: 1, user: scenario === 'deleted-author-threads' ? null : { type: bot ? 'Bot' : 'User' } };
+      const reply = { id: 2, in_reply_to_id: 1, user: { type: scenario === 'bot-thread-answered' ? 'User' : 'Bot' } };
+      return json([bot ? [root, reply] : [root]]);
+    }
+    if (path?.endsWith('/ccr/review_threads')) {
+      if (scenario === 'threads-truncated') return json([]);
+      return json([{ comment_ids: scenario.startsWith('bot-thread') ? [1, 2] : [1], resolved: scenario === 'bot-thread-resolved' }]);
+    }
+    return source(args);
   };
-  const verdict = collectPullRequestMergeReadiness({ repository: 'example/repo-harness', provider_repository_id: '1001', repo_root: '/tmp/absent-local-artifacts', pr_number: 42,
-    expected_head_sha: HEAD, expected_base_sha: BASE, gh_runner });
+  const verdict = collectPullRequestMergeReadiness({ ...input, gh_runner });
   const expected: MergeReadinessBlockerCode[] = scenario === 'changes' ? ['changes_requested']
     : ['threads', 'deleted-author-threads', 'outdated-unresolved'].includes(scenario) ? ['unresolved_threads']
     : scenario === 'bot-thread-unanswered' ? ['unanswered_bot_threads']
@@ -507,26 +456,14 @@ test.each(['changes', 'threads', 'bot-thread-unanswered', 'bot-thread-answered',
   expect(verdict.blockers.map(blocker => blocker.code)).toEqual(expected);
 });
 
-test('ordinary provider collector blocks decision changes after normalized empty CLI reads', () => {
-  const source = fakeGh();
-  let identityReads = 0;
-  const gh_runner: NonNullable<PublicationReadinessInput['gh_runner']> = args => {
-    const observed = source(args);
-    if (args[0] === 'pr' && args[1] === 'view') return { ...observed, stdout: JSON.stringify({
-      ...JSON.parse(observed.stdout), reviewDecision: ++identityReads % 2 ? '' : 'APPROVED',
-    }) };
-    if (args[0] === 'pr' && args[1] === 'checks') return { status: 0, stdout: JSON.stringify([
-      { name: 'Required / CI', bucket: 'pass', link: 'https://github.com/example/repo-harness/actions/runs/123/job/456' },
-    ]) };
-    if (args[1]?.includes('/actions/runs/')) return { ...observed, stdout: JSON.stringify({
-      ...JSON.parse(observed.stdout), status: 'completed', conclusion: 'success',
-    }) };
-    return observed;
-  };
-  const verdict = collectPullRequestMergeReadiness({ ...input, repository: 'example/repo-harness', provider_repository_id: '1001', pr_number: 42,
-    expected_head_sha: HEAD, expected_base_sha: BASE, gh_runner });
+test('ordinary provider collector blocks changing REST review decisions', () => {
+  const source = passingGh();
+  let reviewReads = 0;
+  const verdict = collectPullRequestMergeReadiness({ ...input, gh_runner: args => args[1]?.includes('/reviews?')
+    ? json([++reviewReads % 2 ? [] : [{ id: 1, state: 'CHANGES_REQUESTED', user: { id: 2 } }]])
+    : source(args) });
   expect(verdict.blockers.map(blocker => blocker.code)).toEqual(['changed_during_read']);
-  expect(identityReads).toBe(4);
+  expect(reviewReads).toBe(4);
 });
 
 // Provider commit responses come from real Git objects, including root and merge commits.
@@ -565,8 +502,10 @@ test('rollback boundary binds the current base to one merged main PR and one rea
         const json = (value: unknown, status = 0) => ({ status, stdout: JSON.stringify(value) });
         const error = () => ({ status: 2, stdout: '', stderr: 'provider unavailable' });
         if (path === 'repos/example/repo-harness/branches/main/protection') return json({ required_status_checks: { contexts: [REQUIRED_CI] } });
-        if (path === 'graphql') { const graph = reviewGraph(); graph.data.node.pullRequest.baseRefOid = observedBase; return json(graph); }
-        if (args[0] === 'pr') return json([{ name: 'Required / CI', bucket: 'pass', link: 'https://github.com/example/repo-harness/actions/runs/123/job/456' }]);
+        if (path.includes('/reviews?') || path.includes('/comments?')) return json([[]]);
+        if (path.includes('/status?')) return json([{ total_count: 0, statuses: [] }]);
+        if (path.includes('/rules/branches/')) return json([[]]);
+        if (isCheckRead(args)) return checkReply([{ name: REQUIRED_CI, bucket: 'pass', link: REQUIRED_CI_LINK }]);
         if (path.includes('/actions/runs/123')) return json({ path: '.github/workflows/ci.yml', event: 'pull_request', head_sha: HEAD, status: 'completed', conclusion: 'success', pull_requests: [{ number: 42, head: { sha: HEAD }, base: { sha: observedBase } }] });
         if (path === `repos/example/repo-harness/contents/.ai/harness/policy.json?ref=${observedBase}`) {
           // No coverage block in this scenario: the pre-#1205 behavior must hold.
@@ -638,7 +577,7 @@ test('rollback boundary binds the current base to one merged main PR and one rea
         const verdict = projectPullRequestMergeReadiness({ expected_head_sha: HEAD, expected_base_sha: observedBase,
           integration_mode: 'unmerged', observation: 'stable', provider: syncFacts, stack: notStackMemberDetail() });
         expect(verdict.ready).toBe(true); expect(verdict.blockers).toEqual([]);
-        if (scenario === '404') expect(requests.some(path => path.includes('/pulls') || path.includes('/git/commits/'))).toBe(false);
+        if (scenario === '404') expect(requests.some(path => /\/commits\/[^ ]+\/pulls|\/git\/commits\/|\/pulls\/17 /u.test(path))).toBe(false);
       } else {
         const code = scenario.endsWith('-error') || ['forbidden', 'failed-file'].includes(scenario) ? 'provider_unavailable' : 'provider_data_incomplete';
         try { syncRead(); throw Error(`unexpected readiness: ${scenario}`); } catch (error) { expect(error).toMatchObject({ code }); }
@@ -657,7 +596,7 @@ test('merged provider PR remains blocked without local squash classification aut
   const source = passingGh();
   const verdict = collectPullRequestMergeReadiness({ ...input, gh_runner: args => {
     const result = source(args);
-    return args[0] === 'pr' && args[1] === 'view' ? { ...result, stdout: JSON.stringify({ ...JSON.parse(result.stdout), state: 'MERGED' }) } : result;
+    return isPrRead(args) ? { ...result, stdout: JSON.stringify({ ...JSON.parse(result.stdout), state: 'closed', merged: true }) } : result;
   } });
   expect(verdict.ready).toBe(false);
   expect(verdict.blockers.map(blocker => blocker.code)).toContain('already_integrated');
@@ -801,11 +740,11 @@ function evidenceGh(scenario: EvidenceScenario): NonNullable<PublicationReadines
     : 'https://api.github.com/repos/example/repo-harness/check-runs/77';
   return (args) => {
     const path = args[1] ?? '';
-    if (args[0] === 'pr' && args[1] === 'checks') {
-      return { status: failing ? 1 : 0, stdout: JSON.stringify([{
+    if (isCheckRead(args)) {
+      return checkReply([{
         name: SUMMARY_JOB, bucket: failing ? 'fail' : skipping || skippedRerun ? 'skipping' : rerunning ? 'pending' : 'pass',
         link: `https://github.com/example/repo-harness/actions/runs/123/job/${firstAttempt ? 456 : 789}`,
-      }]) };
+      }]);
     }
     if (path === 'repos/example/repo-harness/actions/runs/123') return { status: 0, stdout: JSON.stringify(run) };
     if (path === 'repos/example/repo-harness/actions/runs/123/attempts/1/jobs?per_page=100') {
@@ -1076,7 +1015,7 @@ describe('required-check coverage reads', () => {
     expect(verdict.ready).toBe(true);
     expect(verdict.required_check_coverage).toBeNull();
     expect(calls.some(args => args[1]?.startsWith('repos/example/repo-harness/pulls/42/files?'))).toBe(false);
-    expect(calls.filter(args => args[0] === 'pr' && args[1] === 'checks')).toHaveLength(1);
+    expect(calls.filter(isCheckRead)).toHaveLength(1);
     // One policy read is the whole extra cost when the block is inactive.
     expect(calls.filter(args => args[1]?.includes('/contents/.ai/harness/policy.json'))).toHaveLength(1);
   });
@@ -1099,8 +1038,7 @@ describe('required-check coverage reads', () => {
       { check: MATRIX, bucket: 'skipping', requirement: 'required' },
     ]);
     expect(verdict.required_check_coverage?.protected_paths).toEqual(['api-surface/entries.json']);
-    expect(calls.filter(args => args[0] === 'pr' && args[1] === 'checks' && args.includes('--required'))).toHaveLength(1);
-    expect(calls.filter(args => args[0] === 'pr' && args[1] === 'checks' && !args.includes('--required'))).toHaveLength(1);
+    expect(calls.filter(isCheckRead)).toHaveLength(1);
     expect(calls.filter(args => args[1]?.startsWith('repos/example/repo-harness/pulls/42/files?'))).toHaveLength(1);
     // Inactive-to-active: policy + one file page + one all-checks read.
     expect(calls.filter(args => args[1]?.includes('/contents/.ai/harness/policy.json'))).toHaveLength(1);
@@ -1157,7 +1095,7 @@ describe('required-check coverage reads', () => {
       expect(verdict.ready).toBe(true);
       // The policy read and the all-checks read happen once, whatever the page count.
       expect(calls.filter(args => args[1]?.includes('/contents/.ai/harness/policy.json'))).toHaveLength(1);
-      expect(calls.filter(args => args[0] === 'pr' && args[1] === 'checks' && !args.includes('--required'))).toHaveLength(1);
+      expect(calls.filter(isCheckRead)).toHaveLength(1);
     }
   });
 
@@ -1221,6 +1159,7 @@ describe('TestBudget telemetry', () => {
       enabled: true, ratio_cap: 2, file_cap: 1, test_paths: ['tests'], product_paths: ['src'] } } }) });
     const verdict = collectPullRequestMergeReadiness({ ...input, gh_runner: (args) => { calls.push([...args]); return source(args); } });
     expect(verdict.blockers).toEqual([]);
-    expect(calls.some(args => args[1]?.includes('/check-runs') || args[1]?.includes('/compare/'))).toBe(false);
+    expect(calls.filter(isCheckRead)).toHaveLength(1);
+    expect(calls.some(args => args[1]?.includes('/annotations') || args[1]?.includes('/compare/'))).toBe(false);
   });
 });

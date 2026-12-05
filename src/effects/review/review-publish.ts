@@ -23,6 +23,7 @@ import {
   createGhRunner,
   GhMutationUnknownError,
   ghJson,
+  ghValue,
   prHead,
   prDiffLines,
   prIssueComments,
@@ -33,12 +34,12 @@ import {
   findExistingReview,
   postComment,
   postReview,
-  field,
   checkConfirmedThreads,
   checkOwnerRecord,
   type ReviewPublishGhRunner,
   type PullRequestHead,
 } from './review-publish-gh';
+import { readRestReviewThreads } from '../publication/merge-readiness-reviews';
 
 export {
   ReviewPublishError,
@@ -56,9 +57,9 @@ export interface ReviewPublishResult {
   readonly review_url: string;
   readonly record_url: string;
   readonly threads: number;
-  /** Node ids of the earlier-round threads that publish replied on and resolved. */
+  /** Root comment IDs of the earlier-round threads that publish replied on and resolved. */
   readonly resolved_threads: readonly string[];
-  /** Confirmed node ids that were already resolved; publish left them unchanged. */
+  /** Confirmed root comment IDs that were already resolved; publish left them unchanged. */
   readonly already_resolved_threads: readonly string[];
 }
 
@@ -77,8 +78,6 @@ export interface ReviewPublishInput {
 
 const MAX_RECEIPT_BYTES = 1024 * 1024;
 const DEFAULT_LOCK_WAIT_MS = 60_000;
-const REPLY_MUTATION = 'mutation($id: ID!, $body: String!) { addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $id, body: $body }) { comment { url } } }';
-const RESOLVE_MUTATION = 'mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { thread { isResolved } } }';
 
 function canonicalReviewSeat(seat: string): ReviewRecordSeat | null {
   if (!isReviewSeat(seat as SeatId)) return null;
@@ -420,25 +419,32 @@ function publishReceiptLocked(
   const reply = renderConfirmedReply(receipt, recordUrl);
   const pending = receipt.confirmed_fixed.filter((id) => !alreadyResolved.has(id));
   const resolved: string[] = [];
+  const path = `repos/${pr.slug}/pulls/${input.prNumber}`;
   for (const id of pending) {
-    // Only the mutation payload confirms a thread write; any other answer may
-    // follow an accepted write, so it is an unknown outcome.
-    for (const [stage, args, confirmed] of [
-      ['reply', ['-f', 'query=' + REPLY_MUTATION, '-f', 'id=' + id, '-f', 'body=' + reply],
-        (data: unknown) => { const url = field(field(field(data, 'addPullRequestReviewThreadReply'), 'comment'), 'url'); return typeof url === 'string' && url !== ''; }],
-      ['resolve', ['-f', 'query=' + RESOLVE_MUTATION, '-f', 'id=' + id],
-        (data: unknown) => field(field(field(data, 'resolveReviewThread'), 'thread'), 'isResolved') === true],
-    ] as const) {
-      const done = 'record ' + recordUrl + '; resolved threads: ' + (resolved.join(', ') || 'none')
-        + '; unresolved threads: ' + pending.slice(resolved.length).join(', ');
+    let stage = 'reply';
+    const done = 'record ' + recordUrl + '; resolved threads: ' + (resolved.join(', ') || 'none')
+      + '; unresolved threads: ' + pending.slice(resolved.length).join(', ');
+    try {
       confirmHead(stage + ' on thread ' + id, '; ' + done);
-      try {
-        const response = ghJson(run, ['api', 'graphql', '--hostname', 'github.com', ...args], undefined, { mutation: true });
-        if (!confirmed(response.data)) throw new GhMutationUnknownError('the ' + stage + ' response does not confirm the write');
-      } catch (error) {
-        if (error instanceof GhMutationUnknownError) throw unknownOutcome('the ' + stage + ' outcome on thread ' + id + ' is unknown; ' + done + '; inspection is required before any retry: ' + errorMessage(error), posted, error);
-        throw partial('the ' + stage + ' on thread ' + id + ' failed after the record; ' + done + ': ' + errorMessage(error), posted, error);
+      const comment = ghJson(run, ['api', `${path}/comments/${id}/replies`, '--hostname', 'github.com', '--method', 'POST', '--input', '-'],
+        JSON.stringify({ body: reply }), { mutation: true });
+      if (comment.in_reply_to_id !== Number(id) || typeof comment.html_url !== 'string' || comment.html_url === '') {
+        throw new GhMutationUnknownError('the reply response does not confirm the write');
       }
+      stage = 'resolve';
+      confirmHead(stage + ' on thread ' + id, '; ' + done);
+      ghValue(run, ['api', `${path}/ccr/comments/${id}/resolve`, '--hostname', 'github.com', '--method', 'POST'],
+        undefined, { mutation: true, empty: true });
+      try {
+        const threads = readRestReviewThreads(args => ghValue(run, [...args, '--hostname', 'github.com']), path);
+        if (!threads.some(thread => thread.root_id === Number(id) && thread.resolved)) throw new Error('thread is not resolved');
+      } catch (error) {
+        throw new GhMutationUnknownError('the resolve readback does not confirm the write', error);
+      }
+    } catch (error) {
+      if (error instanceof ReviewPublishError) throw error;
+      if (error instanceof GhMutationUnknownError) throw unknownOutcome('the ' + stage + ' outcome on thread ' + id + ' is unknown; ' + done + '; inspection is required before any retry: ' + errorMessage(error), posted, error);
+      throw partial('the ' + stage + ' on thread ' + id + ' failed after the record; ' + done + ': ' + errorMessage(error), posted, error);
     }
     resolved.push(id);
   }

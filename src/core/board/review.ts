@@ -13,7 +13,7 @@ import { sha256Hex } from '../evidence/sha256';
 import { protectedPathMatches } from '../publication/required-check-coverage';
 import { REVIEW_SEVERITY_BAR } from '../review/finding-severity';
 import { modelFamily } from '../review/model-family';
-import { acceptanceReviewRound, receiptSkeleton, type SeatReviewHarness } from '../review/review-publish';
+import { acceptanceReviewRound, receiptSkeleton, REVIEW_ROOT_COMMENT_ID, type SeatReviewHarness } from '../review/review-publish';
 import { redactSecretAssignments, replaceSecrets } from '../security/secret-patterns';
 import {
   claimedRows,
@@ -271,39 +271,37 @@ export type ReviewOpenThreadsStateV1 =
   | { readonly status: 'observed'; readonly threads: readonly ReviewOpenThreadV1[] }
   | { readonly status: 'unavailable'; readonly reason: string };
 
-const REVIEW_THREAD_ID = /^PRRT_[A-Za-z0-9_=-]+$/u;
 const REVIEW_THREAD_FINDING = /^\*\*(P[0-2]\s+[^*\r\n]+)\*\*/u;
 
 /**
  * Open earlier-round `review publish` threads eligible for `confirmed_fixed`:
- * unresolved `PRRT_...` threads whose first comment belongs to a write-access
+ * unresolved threads identified by their REST root comment ID whose first comment belongs to a write-access
  * acceptance review from a round strictly before `beforeRound`. Duplicate
  * finding headers remain separate entries under their distinct thread IDs.
  */
-export function extractOpenReviewPublishThreads(rawThreads: readonly unknown[], beforeRound: number): ReviewOpenThreadV1[] {
+export interface ReviewPublishThreadSourceV1 {
+  readonly id: string;
+  readonly resolved: boolean;
+  readonly body: string;
+  readonly url: string;
+  readonly review_body: string;
+  readonly author_association: string;
+}
+
+export function extractOpenReviewPublishThreads(rawThreads: readonly ReviewPublishThreadSourceV1[], beforeRound: number): ReviewOpenThreadV1[] {
   if (!Number.isSafeInteger(beforeRound) || beforeRound < 1) return [];
   const threads: ReviewOpenThreadV1[] = [];
   const seenIds = new Set<string>();
   for (const node of rawThreads) {
-    if (!isRecord(node) || node.isResolved !== false) continue;
-    const id = node.id;
-    if (typeof id !== 'string' || id.length > 256 || !REVIEW_THREAD_ID.test(id) || seenIds.has(id)) continue;
-    const comments = isRecord(node.comments) && Array.isArray(node.comments.nodes) ? node.comments.nodes : null;
-    const first = comments !== null && comments.length > 0 && isRecord(comments[0]) ? comments[0] : null;
-    if (first === null) continue;
-    const review = isRecord(first.pullRequestReview) ? first.pullRequestReview : null;
-    if (review === null) continue;
-    const reviewBody = review.body;
-    const association = review.authorAssociation;
-    if (typeof reviewBody !== 'string' || typeof association !== 'string' || !WRITE_ACCESS.has(association)) continue;
+    if (node.resolved || !REVIEW_ROOT_COMMENT_ID.test(node.id) || seenIds.has(node.id)) continue;
+    const { id, review_body: reviewBody, author_association: association } = node;
+    if (!WRITE_ACCESS.has(association)) continue;
     const round = acceptanceReviewRound(reviewBody);
     if (round === null || !Number.isSafeInteger(round) || round < 1 || round >= beforeRound) continue;
-    const firstLine = typeof first.body === 'string'
-      ? (first.body.split(/\r?\n/u).find(line => line.trim() !== '')?.trim() ?? '')
-      : '';
+    const firstLine = node.body.split(/\r?\n/u).find(line => line.trim() !== '')?.trim() ?? '';
     const findingMatch = REVIEW_THREAD_FINDING.exec(firstLine);
     const finding = findingMatch === null ? null : findingMatch[1]!.trim();
-    const rawUrl = typeof first.url === 'string' ? first.url.trim() : '';
+    const rawUrl = node.url.trim();
     const url = rawUrl !== '' && !/[\r\n]/u.test(rawUrl) ? rawUrl : null;
     seenIds.add(id);
     threads.push(Object.freeze({ id, round, finding, url }));
@@ -1813,12 +1811,12 @@ function deltaOpenThreadsLines(pr: number, deltaFrom: string | null, openThreads
       return ['Open review-publish threads eligible for confirmed_fixed: none (use []).'];
     }
     return [
-      'Open review-publish threads eligible for confirmed_fixed (copy exact PRRT_... thread IDs below; never use PRRC_... comment IDs, finding names, or bot threads):',
+      'Open review-publish threads eligible for confirmed_fixed (copy the numeric root comment IDs below):',
       ...openThreads.threads.map(thread => `- ${thread.id} | ${thread.finding ?? '(no finding header)'} (round ${thread.round})${thread.url === null ? '' : ` | ${thread.url}`}`),
     ];
   }
   const reason = openThreads?.reason ?? 'thread list not queried';
-  return [`Open review-publish threads eligible for confirmed_fixed: unavailable (${reason}); inspect open PRRT_... review-publish threads on PR #${pr} before setting confirmed_fixed.`];
+  return [`Open review-publish threads eligible for confirmed_fixed: unavailable (${reason}); inspect open review-publish threads on PR #${pr} before setting confirmed_fixed.`];
 }
 
 /** The task text and receipt format for a read-only review seat. */

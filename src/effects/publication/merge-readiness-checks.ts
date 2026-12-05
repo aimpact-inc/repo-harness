@@ -18,29 +18,66 @@ export interface ProviderCheck {
   readonly workflow: string;
 }
 
-export function providerCheck(value: unknown, reader: ProviderReader): ProviderCheck {
-  const check = reader.object(value, 'provider required check');
-  if (typeof check.bucket !== 'string'
-    || !['pass', 'fail', 'pending', 'skipping', 'cancel'].includes(check.bucket)) {
-    reader.fail('provider_data_incomplete', 'provider required check bucket is unknown');
-  }
-  return Object.freeze({
-    name: reader.string(check.name, 'provider required check name'),
-    bucket: check.bucket as ProviderCheckBucket,
-    // External status checks need no Actions link.
-    link: typeof check.link === 'string' ? check.link : '',
-    workflow: typeof check.workflow === 'string' ? check.workflow : '',
-  });
+interface CommitCheck extends ProviderCheck {
+  readonly app_id: number | null;
 }
 
-export function checkArray(value: unknown, reader: ProviderReader): ProviderCheck[] {
-  if (!Array.isArray(value)) reader.fail('provider_data_incomplete', 'provider required checks must be an array');
-  return value.map(entry => providerCheck(entry, reader));
+function checkBucket(state: unknown, reader: ProviderReader): ProviderCheckBucket {
+  switch (state) {
+    case 'success': return 'pass';
+    case 'failure': case 'error': case 'timed_out': case 'action_required': return 'fail';
+    case 'cancelled': return 'cancel';
+    case 'skipped': case 'neutral': return 'skipping';
+    case 'queued': case 'in_progress': case 'pending': case 'requested': case 'waiting':
+    case 'expected': case 'stale': case 'startup_failure': return 'pending';
+    default: return reader.fail('provider_data_incomplete', 'provider check state is unknown');
+  }
+}
+
+function checkRows(pages: unknown, key: string, reader: ProviderReader): Record<string, unknown>[] {
+  if (!Array.isArray(pages) || pages.length === 0) reader.fail('provider_data_incomplete', `provider returned no ${key} pages`);
+  const rows = pages.flatMap(value => {
+    const page = reader.object(value, key);
+    if (!Array.isArray(page[key])) reader.fail('provider_data_incomplete', `provider ${key} is not an array`);
+    return page[key].map(entry => reader.object(entry, key));
+  });
+  if (rows.length !== reader.object(pages[0], key).total_count) {
+    reader.fail('provider_data_incomplete', `provider ${key} were not exhaustively observed`);
+  }
+  return rows;
+}
+
+/** One head rollup supplies both required checks and conditional coverage. */
+export function observeCommitChecks(identity: ProviderIdentityData, reader: ProviderReader): CommitCheck[] {
+  const path = `repos/${identity.repo_name_with_owner}/commits/${identity.head_sha}`;
+  const runs = checkRows(reader.gh(['api', `${path}/check-runs?filter=latest&per_page=100`, '--paginate', '--slurp']), 'check_runs', reader);
+  const statuses = checkRows(reader.gh(['api', `${path}/status?per_page=100`, '--paginate', '--slurp']), 'statuses', reader);
+  return [
+    ...runs.map(run => {
+      if (run.head_sha !== identity.head_sha) reader.fail('provider_data_incomplete', 'check run does not bind the selected head');
+      const app = run.app === null ? null : reader.object(run.app, 'check run app');
+      if (app !== null && !Number.isSafeInteger(app.id)) reader.fail('provider_data_incomplete', 'check run app ID is invalid');
+      return {
+        name: reader.string(run.name, 'check run name'),
+        bucket: checkBucket(run.status === 'completed' ? run.conclusion : run.status, reader),
+        link: typeof run.details_url === 'string' ? run.details_url : '',
+        workflow: app?.slug === 'github-actions' ? 'GitHub Actions' : '',
+        app_id: app === null ? null : Number(app.id),
+      };
+    }),
+    ...statuses.map(status => ({
+      name: reader.string(status.context, 'commit status context'),
+      bucket: checkBucket(status.state, reader),
+      link: typeof status.target_url === 'string' ? status.target_url : '',
+      workflow: '',
+      app_id: null,
+    })),
+  ];
 }
 
 export function protectedChecks(
   identity: ProviderIdentityData,
-  prNumber: number,
+  rollup: readonly CommitCheck[],
   requiredStatusChecksAtBase: unknown,
   reader: ProviderReader,
 ): ProviderCheck[] {
@@ -50,25 +87,53 @@ export function protectedChecks(
       'base protection',
     ).required_status_checks
     : requiredStatusChecksAtBase;
-  const contexts = reader.object(required, 'base required status checks').contexts;
+  const protection = reader.object(required, 'base required status checks');
+  const contexts = protection.contexts;
   if (!Array.isArray(contexts) || contexts.length === 0) {
     reader.fail('provider_data_incomplete', 'base protection must require at least one status check context');
   }
-  const names = new Set(contexts.map(context => reader.string(context, 'protected check context')));
-  const checks = checkArray(reader.gh([
-    'pr', 'checks', String(prNumber), '--required', '--json', 'name,bucket,link,workflow',
-  ], [0, 1, 8]), reader);
-  for (const name of names) {
-    if (!checks.some(check => check.name === name)) {
-      reader.fail(
-        'provider_data_incomplete',
-        `protected check context is missing: ${name}`,
-        undefined,
-        'a base protection required_status_checks context is missing from the required checks',
-      );
+  const requiredApps = new Map<string, Set<number | null>>();
+  const add = (context: unknown, app: unknown): void => {
+    const name = reader.string(context, 'protected check context');
+    if (app !== null && !Number.isSafeInteger(app)) reader.fail('provider_data_incomplete', 'required check app ID is invalid');
+    const apps = requiredApps.get(name) ?? new Set<number | null>();
+    apps.add(app === null || app === -1 ? null : Number(app));
+    requiredApps.set(name, apps);
+  };
+  if (protection.checks !== undefined) {
+    if (!Array.isArray(protection.checks)) reader.fail('provider_data_incomplete', 'base required checks are invalid');
+    for (const value of protection.checks) {
+      const check = reader.object(value, 'base required check');
+      add(check.context, check.app_id);
     }
   }
-  return checks;
+  for (const context of contexts) if (!requiredApps.has(reader.string(context, 'protected check context'))) add(context, null);
+  const path = `repos/${identity.repo_name_with_owner}/rules/branches/${encodeURIComponent(identity.base_ref)}?per_page=100`;
+  const pages = reader.gh(['api', path, '--paginate', '--slurp']);
+  if (!Array.isArray(pages) || pages.length === 0 || !pages.every(Array.isArray)) {
+    reader.fail('provider_data_incomplete', 'base branch rules are invalid');
+  }
+  const rules = pages.flat();
+  for (const value of rules) {
+    const rule = reader.object(value, 'base branch rule');
+    if (rule.type !== 'required_status_checks') continue;
+    const checks = reader.object(rule.parameters, 'base required branch rule').required_status_checks;
+    if (!Array.isArray(checks)) reader.fail('provider_data_incomplete', 'base required rule checks are invalid');
+    for (const row of checks) {
+      const check = reader.object(row, 'base required rule check');
+      add(check.context, check.integration_id ?? null);
+    }
+  }
+  const checks = new Set<CommitCheck>();
+  for (const [name, apps] of requiredApps) {
+    for (const app of apps) {
+      const matches = rollup.filter(check => check.name === name && (app === null || check.app_id === app));
+      if (matches.length === 0) reader.fail('provider_data_incomplete', `protected check context is missing: ${name}`,
+        undefined, 'a base protection required_status_checks context is missing from the required checks');
+      for (const check of matches) checks.add(check);
+    }
+  }
+  return [...checks];
 }
 
 interface RequiredCheckLink {

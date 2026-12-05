@@ -72,16 +72,11 @@ import type { SeatOverridesV1 } from '../../core/board/seat-overrides';
 import { seatAccountQuotas, type SeatAccountQuotas } from '../../core/board/seat-routing';
 import { isWorkerSeat, type SeatId, type SeatsConfigV1 } from '../../core/board/seats-settings';
 import {
-  BOARD_PAGE,
   BoardSourceError,
-  decodeOpenPullRequestsFingerprintPage,
-  decodeStandaloneCandidateDetail,
-  decodeStandaloneOpenIssuesMetadataPage,
   issueClaim,
   newestProtocolComment,
   type BoardCommentPageV1,
   type BoardOpenIssueSummaryV1,
-  type BoardStandaloneIssueMetadataV1,
 } from '../../core/board/source';
 import type { BoardParentsReadWithRepositoryV1 } from './parents';
 import { isRecord } from '../../core/evidence/is-record';
@@ -118,8 +113,7 @@ import {
 import { AttentionWatchError, startAttentionWatch } from './attention-watch';
 import { sleepFor } from './attention-window';
 import { readLastBoardDispatchAtIfGitRepo, type AutopilotStateReadV1 } from './autopilot-store';
-import { BoardCollectError, readGhJson, readIssueComments, readParent, type GhCallResult } from './collect';
-import { BLOCKED_BY, COMMENTS } from './collect-github';
+import { BoardCollectError, readBlockedBy, readCommitCheckStates, readIssueComments, readOpenPullRequests, readParent, type GhCallResult } from './collect';
 import { readDefaultGitHubRepository } from './triage-apply';
 
 /**
@@ -154,43 +148,6 @@ export const ISSUE_CHANGE_POLL_MS = 15 * 60_000;
 export const ADVISOR_TIMER_EVENTS_RELATIVE_PATH = 'repo-harness/advisor-timer-events.ndjson' as const;
 /** Lightweight backup stat interval (ms) alongside `fs.watch` in `createAdvisorTimerEventSpoolSubscriber`. */
 export const ADVISOR_TIMER_EVENT_SPOOL_POLL_MS = 1_000;
-const STANDALONE_OPEN_PAGE_SIZE = 50;
-
-/** Stage 1 lightweight metadata query (no comments or PR bodies) so oversized threads never blow one page read. */
-const OPEN_STANDALONE_METADATA_QUERY = `query($owner: String!, $name: String!, $after: String) {
-  repository(owner: $owner, name: $name) {
-    nameWithOwner
-    issues(states: OPEN, first: ${STANDALONE_OPEN_PAGE_SIZE}, after: $after, orderBy: { field: CREATED_AT, direction: ASC }) {
-      pageInfo { hasNextPage endCursor }
-      nodes {
-        number title url state
-        labels(first: ${BOARD_PAGE.labels}) { pageInfo { hasNextPage } nodes { name } }
-        parent { number }
-        subIssuesSummary { total }
-        ${BLOCKED_BY}
-      }
-    }
-  }
-}`;
-
-/** Stage 3 bounded per-candidate read: comments and cross-referenced open PR links for one surviving candidate issue. */
-const STANDALONE_CANDIDATE_DETAIL_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
-  repository(owner: $owner, name: $name) {
-    nameWithOwner
-    issue(number: $number) {
-      number
-      ${COMMENTS}
-      timelineItems(itemTypes: [CROSS_REFERENCED_EVENT], last: ${BOARD_PAGE.timeline}) {
-        pageInfo { hasPreviousPage }
-        nodes { ... on CrossReferencedEvent { source {
-          __typename
-          ... on PullRequest { state body repository { nameWithOwner } }
-        } } }
-      }
-    }
-  }
-}`;
-
 const CLI_ENTRY = fileURLToPath(new URL('../../cli/index.ts', import.meta.url));
 const verifiedWatchHosts = new WeakSet<object>();
 
@@ -437,96 +394,42 @@ function scanStandaloneCandidatesInternal(
   input: ScanStandaloneIntakeCandidatesInput,
   readyFilter?: { readonly seats: SeatsConfigV1; readonly quota: SeatAccountQuotas; readonly overrides?: SeatOverridesV1 },
 ): StandaloneIntakeScanResultV1 {
-  if (input.open_issues.length > 0 && input.open_issues.every(issue => issue.sub_issues.total > 0 || (typeof issue.parent_number === 'number' && issue.parent_number > 0))) {
-    return Object.freeze({ candidates: Object.freeze([]), unavailable_issue_numbers: Object.freeze([]) });
-  }
-  const [owner, name] = input.repository.split('/') as [string, string];
-  const candidates: BoardStandaloneIssueMetadataV1[] = [];
-  const cursors = new Set<string>();
-  let after: string | null = null;
-  for (;;) {
-    const response = readGhJson({ repo_root: input.repo_root, gh_runner: input.gh_runner }, [
-      'api', 'graphql', '--hostname', 'github.com',
-      '-f', `query=${OPEN_STANDALONE_METADATA_QUERY}`,
-      '-f', `owner=${owner}`,
-      '-f', `name=${name}`,
-      ...(after === null ? [] : ['-f', `after=${after}`]),
-    ]) as { data?: unknown; errors?: unknown } | null;
-    if (response === null || typeof response !== 'object' || response.errors !== undefined) {
-      throw new BoardSourceError('GitHub GraphQL returned errors for the standalone open issue metadata read');
-    }
-    const decoded = decodeStandaloneOpenIssuesMetadataPage(response.data, input.repository);
-    candidates.push(...decoded.candidates);
-    if (!decoded.has_next_page) break;
-    if (decoded.end_cursor === null || cursors.has(decoded.end_cursor)) {
-      throw new BoardSourceError('the standalone open issue cursor is empty or repeats');
-    }
-    cursors.add(decoded.end_cursor);
-    after = decoded.end_cursor;
-  }
+  const candidates = input.open_issues.filter(issue => issue.sub_issues.total === 0 && issue.parent_number == null);
   const liveIssues = new Set(input.terminals
     .filter(terminal => terminal.state === 'live' && terminal.labels.seat !== undefined && isWorkerSeat(terminal.labels.seat as SeatId))
     .map(terminal => terminal.labels.issue));
   const evaluated: StandaloneEvaluatedCandidateV1[] = [];
   const unavailableIssueNumbers = new Set<number>();
+  let linkedIssues: ReadonlySet<number> | undefined;
   for (const candidate of candidates) {
-    if (candidate.state !== 'open') continue;
-    const hasLiveWorker = liveIssues.has(String(candidate.number));
-    const stage2Status = readyFilter === undefined
-      ? classifyStandaloneCandidateStructural({
-        labels: candidate.labels,
-        has_live_worker: hasLiveWorker,
-        labels_truncated: candidate.labels_truncated,
-        blocked_by_truncated: candidate.blocked_by_truncated,
-      })
-      : classifyStandaloneCandidateMetadata({
-        labels: candidate.labels,
-        blocked_by: candidate.blocked_by,
-        has_live_worker: hasLiveWorker,
-        labels_truncated: candidate.labels_truncated,
-        blocked_by_truncated: candidate.blocked_by_truncated,
-        seats: readyFilter.seats,
-        quota: readyFilter.quota,
-        overrides: readyFilter.overrides,
-      });
-    if (stage2Status === 'unavailable') {
-      unavailableIssueNumbers.add(candidate.number);
-      continue;
-    }
-    if (stage2Status === 'ineligible') continue;
+    if (liveIssues.has(String(candidate.number))) continue;
     try {
-      const detailResponse = readGhJson({ repo_root: input.repo_root, gh_runner: input.gh_runner }, [
-        'api', 'graphql', '--hostname', 'github.com',
-        '-f', `query=${STANDALONE_CANDIDATE_DETAIL_QUERY}`,
-        '-f', `owner=${owner}`,
-        '-f', `name=${name}`,
-        '-F', `number=${candidate.number}`,
-      ]) as { data?: unknown; errors?: unknown } | null;
-      if (detailResponse === null || typeof detailResponse !== 'object' || detailResponse.errors !== undefined) {
-        throw new BoardSourceError(`GitHub GraphQL returned errors for standalone candidate #${candidate.number}`);
-      }
-      const detail = decodeStandaloneCandidateDetail(detailResponse.data, input.repository, candidate.number);
-      if (detail.timeline_truncated) {
+      if (candidate.labels === undefined || candidate.blocker_count === undefined) {
         unavailableIssueNumbers.add(candidate.number);
         continue;
       }
-      const hasOpenPr = detail.open_pr_bodies.some((body) => {
-        const { closes, refs } = bodyLinks(input.repository, body);
-        return closes.includes(candidate.number) || refs.includes(candidate.number);
-      });
-      if (hasOpenPr) continue;
-      const thread = detail.comments.truncated
-        ? readIssueComments({ repo_root: input.repo_root, gh_runner: input.gh_runner }, input.repository, candidate.number)
-        : detail.comments;
+      const metadata = { labels: candidate.labels, has_live_worker: false,
+        labels_truncated: false, blocked_by_truncated: false };
+      if (classifyStandaloneCandidateStructural(metadata) === 'ineligible') continue;
+      const blockedBy = readBlockedBy(input, input.repository, candidate.number, candidate.blocker_count);
+      if (readyFilter !== undefined && classifyStandaloneCandidateMetadata({
+        ...metadata, blocked_by: blockedBy, seats: readyFilter.seats, quota: readyFilter.quota, overrides: readyFilter.overrides,
+      }) === 'ineligible') continue;
+      linkedIssues ??= new Set(readOpenPullRequests(input, input.repository).flatMap(pr => {
+        const { closes, refs } = bodyLinks(input.repository, pr.body);
+        return [...closes, ...refs];
+      }));
+      if (linkedIssues.has(candidate.number)) continue;
+      const thread = readIssueComments(input, input.repository, candidate.number);
       const parked = readParkedItem('issue', candidate.number, thread) !== null
         || readMergeHold(thread, false).status !== 'none';
       if (parked || issueClaim(thread, candidate.number).status !== 'none') continue;
       const openLocalBlockers = [...new Set(
-        candidate.blocked_by
+        blockedBy
           .filter(blocker => blocker.state === 'open' && blocker.repository === undefined)
           .map(blocker => blocker.number),
       )].sort((left, right) => left - right);
-      const hasExternalOpenBlocker = candidate.blocked_by.some(
+      const hasExternalOpenBlocker = blockedBy.some(
         blocker => blocker.state === 'open' && blocker.repository !== undefined,
       );
       evaluated.push(Object.freeze({
@@ -705,37 +608,6 @@ export function readAdvisorTimerLogLatestSkip(
   return null;
 }
 
-const OPEN_PULL_REQUESTS_FINGERPRINT_PAGE_SIZE = 50;
-
-/** Lightweight paginated GraphQL read of open PR head SHAs and head check states for the board fingerprint (#3828). */
-export const OPEN_PULL_REQUESTS_FINGERPRINT_QUERY = `query($owner: String!, $name: String!, $after: String) {
-  repository(owner: $owner, name: $name) {
-    nameWithOwner
-    pullRequests(states: OPEN, first: ${OPEN_PULL_REQUESTS_FINGERPRINT_PAGE_SIZE}, after: $after, orderBy: { field: UPDATED_AT, direction: DESC }) {
-      pageInfo { hasNextPage endCursor }
-      nodes {
-        number isDraft headRefOid
-        commits(last: 1) {
-          nodes {
-            commit {
-              oid
-              statusCheckRollup {
-                contexts(first: ${BOARD_PAGE.checks}) {
-                  pageInfo { hasNextPage }
-                  nodes {
-                    ... on CheckRun { name status conclusion }
-                    ... on StatusContext { context state }
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-}`;
-
 export interface BoardFingerprintSnapshotV1 extends BoardFingerprintInputV1 {
   /** False when any PR check rollup or parent thread was truncated; never skip `board_unchanged` on an incomplete read. */
   readonly complete?: boolean;
@@ -754,39 +626,11 @@ export function readBoardFingerprintSnapshot(input: {
   readonly gh_runner?: (args: readonly string[]) => GhCallResult;
   readonly readIssueThread?: (repository: string, issue: number) => BoardCommentPageV1;
 }): BoardFingerprintSnapshotV1 {
-  const [owner, name] = input.repository.split('/') as [string, string];
-  const pullRequests: BoardFingerprintPullRequestV1[] = [];
   let complete = true;
-  const cursors = new Set<string>();
-  let after: string | null = null;
-  for (;;) {
-    const response = readGhJson({ repo_root: input.repo_root, gh_runner: input.gh_runner }, [
-      'api', 'graphql', '--hostname', 'github.com',
-      '-f', `query=${OPEN_PULL_REQUESTS_FINGERPRINT_QUERY}`,
-      '-f', `owner=${owner}`,
-      '-f', `name=${name}`,
-      ...(after === null ? [] : ['-f', `after=${after}`]),
-    ]) as { data?: unknown; errors?: unknown } | null;
-    if (response === null || typeof response !== 'object' || response.errors !== undefined) {
-      throw new BoardSourceError('GitHub GraphQL returned errors for the open pull requests fingerprint read');
-    }
-    const decoded = decodeOpenPullRequestsFingerprintPage(response.data, input.repository);
-    for (const pr of decoded.pull_requests) {
-      if (pr.checks_truncated) complete = false;
-      pullRequests.push(Object.freeze({
-        number: pr.number,
-        head_sha: pr.head_sha,
-        is_draft: pr.is_draft,
-        checks: pr.checks,
-      }));
-    }
-    if (!decoded.has_next_page) break;
-    if (decoded.end_cursor === null || cursors.has(decoded.end_cursor)) {
-      throw new BoardSourceError('the open pull requests fingerprint cursor is empty or repeats');
-    }
-    cursors.add(decoded.end_cursor);
-    after = decoded.end_cursor;
-  }
+  const pullRequests: BoardFingerprintPullRequestV1[] = readOpenPullRequests(input, input.repository).map(pr => ({
+    number: pr.number, head_sha: pr.head_sha, is_draft: pr.is_draft,
+    checks: readCommitCheckStates(input, input.repository, pr.head_sha),
+  }));
   const readThread = input.readIssueThread ?? ((repository: string, issue: number) =>
     readIssueComments({ repo_root: input.repo_root, gh_runner: input.gh_runner }, repository, issue));
   const plans: BoardFingerprintPlanV1[] = [];

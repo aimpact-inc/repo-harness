@@ -73,18 +73,13 @@ export interface PublicationMergeScenario {
   readonly unresolvedThreads?: number;
   /** Unresolved review threads that a bot started and no person answered. */
   readonly unansweredBotThreads?: number;
-  /** Review threads by node id that `node(id:)` returns; the first comment belongs to a review with `reviewBody`. */
+  /** Review threads keyed by the numeric ID of the root comment. */
   readonly threadNodes?: Readonly<Record<string, { readonly pr?: number; readonly isResolved?: boolean; readonly reviewBody: string; readonly association?: string }>>;
   /** Make one thread reply or resolve fail: a provider 4xx refusal, or a transport EOF with an unknown outcome. */
   readonly failThread?: { readonly stage: 'reply' | 'resolve'; readonly id: string; readonly outcome: 'rejected' | 'unknown' | 'unconfirmed' };
   readonly changesRequested?: boolean;
   readonly title?: string;
   readonly body?: string;
-  /** The body of the executor's own PR reads; defaults to `body`. */
-  readonly targetBody?: string;
-  /** `owner/repo#n` identifiers that closingIssuesReferences returns. */
-  readonly closing?: readonly string[];
-  readonly closingHasNextPage?: boolean;
   readonly merge?: 'ok' | 'head_conflict' | 'internal_error' | 'merge_refused' | 'kill' | 'truncated';
   /** The PR that `repos/<repo>/pulls/<n>` returns after the mutation; `fail` is a failed read. */
   readonly readback?: 'merged' | 'open' | 'fail';
@@ -118,7 +113,7 @@ function unknownPostResponse(scenario: PublicationMergeScenario, review: boolean
 }
 
 export function passingScenario(overrides: Partial<PublicationMergeScenario> = {}): PublicationMergeScenario {
-  return { policyBase: POLICY_ON, policyHead: POLICY_ON, title: 'Ship the executor', body: 'Closes #7\n\nDetails.', closing: [`${REPOSITORY}#7`], ...overrides };
+  return { policyBase: POLICY_ON, policyHead: POLICY_ON, title: 'Ship the executor', body: 'Closes #7\n\nDetails.', ...overrides };
 }
 
 export interface FakeGhResponse {
@@ -135,8 +130,13 @@ function policyFile(text: string | null): FakeGhResponse {
   return ok({ type: 'file', path: '.ai/harness/policy.json', encoding: 'base64', content: Buffer.from(text).toString('base64') });
 }
 
-function graphqlQuery(args: readonly string[]): string {
-  return args.find((arg) => arg.startsWith('query='))?.slice('query='.length) ?? '';
+export function restCheckPages(checks: readonly { readonly name: string; readonly bucket: string; readonly link?: string; readonly workflow?: string }[], headSha: string) {
+  const conclusions: Record<string, string> = { pass: 'success', fail: 'failure', skipping: 'skipped', cancel: 'cancelled' };
+  return [{ total_count: checks.length, check_runs: checks.map(check => ({
+    name: check.name, head_sha: headSha, status: check.bucket === 'pending' ? 'in_progress' : 'completed',
+    conclusion: conclusions[check.bucket] ?? null, details_url: check.link ?? null,
+    app: check.workflow || check.link?.includes('/actions/runs/') ? { id: 15368, slug: 'github-actions' } : null,
+  })) }];
 }
 
 export interface FakeGhStateEntry {
@@ -171,7 +171,7 @@ function maybeWaitBarrier(barrier: PublicationMergeScenario['postBarrier'], stag
 export function fakeGhResponse(
   args: readonly string[],
   scenario: PublicationMergeScenario,
-  prReadbackAttempt = 0,
+  prReadbackAttempt = -1,
   input = '',
   prViewAttempt = 0,
   statePath?: string,
@@ -183,25 +183,21 @@ export function fakeGhResponse(
   const mergeSha = scenario.mergeCommit ?? MERGE_COMMIT;
   const squashParent = scenario.squashParent ?? SQUASH_PARENT;
   const liveTip = scenario.liveTip ?? baseSha;
-  if (command === 'repo' && sub === 'view') return ok({ id: REPOSITORY_NODE, nameWithOwner: REPOSITORY });
-  if (command === 'pr' && sub === 'view') {
-    const sequence = scenario.headSequence;
-    const head = sequence?.length ? sequence[Math.min(prViewAttempt, sequence.length - 1)]! : headSha;
-    return ok({ number: PR, url: `https://github.com/${REPOSITORY}/pull/${PR}`, state: 'OPEN', isDraft: false,
-      headRefOid: head, headRefName: 'feat/executor', baseRefOid: baseSha, baseRefName: 'main', body: scenario.body ?? '',
-      reviewDecision: '', changedFiles: scenario.changedFiles?.length ?? 0, mergeable: 'MERGEABLE',
-      closingIssuesReferences: (scenario.closing ?? []).map((reference) => {
-        const [repository, number] = reference.split('#');
-        return { number: Number(number), url: `https://github.com/${repository}/issues/${number}` };
-      }) });
-  }
-  if (command === 'pr' && sub === 'checks') {
-    const bucket = scenario.checks ?? 'pass';
-    const defaults = [{ name: 'Required / CI', bucket, link: `https://github.com/${REPOSITORY}/actions/runs/123/job/456` }];
-    const checks = args.includes('--required') ? (scenario.requiredChecks ?? defaults) : (scenario.allChecks ?? defaults);
-    return { status: checks.some((check) => check.bucket === 'pending') ? 8 : 0, stdout: JSON.stringify(checks) };
-  }
   if (command !== 'api') return { status: 2, stdout: '', stderr: `unexpected fake gh args: ${args.join(' ')}` };
+  if (sub?.includes('/check-runs?')) {
+    const defaults = [{ name: 'Required / CI', bucket: scenario.checks ?? 'pass', link: `https://github.com/${REPOSITORY}/actions/runs/123/job/456` }];
+    const required = scenario.requiredChecks ?? defaults;
+    const checks = [...required, ...(scenario.allChecks ?? []).filter(check => !required.some(entry => entry.name === check.name))];
+    return ok(restCheckPages(checks, headSha));
+  }
+  if (sub?.includes('/status?')) return ok([{ total_count: 0, statuses: [] }]);
+  if (sub === `${root}/rules/branches/main?per_page=100`) {
+    const contexts = scenario.requiredContexts ?? ['Required / CI'];
+    const additional = (scenario.requiredChecks ?? []).filter(check => !contexts.includes(check.name));
+    return ok([additional.length === 0 ? [] : [{ type: 'required_status_checks', parameters: {
+      required_status_checks: additional.map(check => ({ context: check.name })),
+    } }]]);
+  }
   if (isMergeMutation(args)) {
     // A null status is a request that never completed; the script form dies by SIGKILL like a spawn timeout.
     if (scenario.merge === 'kill') return { status: null, stdout: '', stderr: '' };
@@ -217,51 +213,32 @@ export function fakeGhResponse(
     }
     return ok({ merged: true, sha: mergeSha, message: 'Pull Request successfully merged' });
   }
-  if (sub === 'graphql') {
-    const query = graphqlQuery(args);
-    const failThread = scenario.failThread;
-    if (failThread !== undefined && graphqlVariable(args, 'id') === failThread.id
-      && query.includes(failThread.stage === 'reply' ? 'addPullRequestReviewThreadReply' : 'resolveReviewThread')) {
-      // An exit-0 answer that does not confirm the write: no reply url, or a thread left unresolved.
-      if (failThread.outcome === 'unconfirmed') return ok(failThread.stage === 'reply' ? { data: { addPullRequestReviewThreadReply: null } } : { data: { resolveReviewThread: { thread: { isResolved: false } } } });
-      return { status: 1, stdout: '', stderr: failThread.outcome === 'rejected' ? 'gh: thread write refused (HTTP 422)' : 'gh: EOF' };
+  const pull = `${root}/pulls/${PR}`;
+  const threadNodes = Object.entries(scenario.threadNodes ?? {}).filter(([, thread]) => thread.pr === undefined || thread.pr === PR);
+  const reviewComments = [
+    ...threadNodes.map(([id]) => ({ id: Number(id), pull_request_review_id: Number(id) + 10000, user: { type: 'User' } })),
+    ...Array.from({ length: (scenario.unresolvedThreads ?? 0) + (scenario.unansweredBotThreads ?? 0) }, (_, index) => ({
+      id: 1000 + index, user: { type: index < (scenario.unresolvedThreads ?? 0) ? 'User' : 'Bot' },
+    })),
+  ];
+  if (sub === `${pull}/comments?per_page=100`) return ok([reviewComments]);
+  if (sub === `${pull}/ccr/review_threads`) {
+    const resolved = readStatefulEntries(statePath).filter(entry => entry.kind === 'resolved_thread').map(entry => entry.value.id);
+    return ok(reviewComments.map(comment => ({ comment_ids: [comment.id], resolved: resolved.includes(String(comment.id))
+      || scenario.threadNodes?.[String(comment.id)]?.isResolved === true })));
+  }
+  const threadWrite = sub?.match(/\/(\d+)\/(replies|resolve)$/u);
+  if (sub?.startsWith(pull) && threadWrite) {
+    const id = threadWrite[1]!;
+    const stage = threadWrite[2] === 'replies' ? 'reply' : 'resolve';
+    const fail = scenario.failThread;
+    if (fail?.id === id && fail.stage === stage) {
+      if (fail.outcome === 'unconfirmed') return ok({});
+      return { status: 1, stdout: '', stderr: fail.outcome === 'rejected' ? 'gh: thread write refused (HTTP 422)' : 'gh: EOF' };
     }
-    if (query.includes('addPullRequestReviewThreadReply')) return ok({ data: { addPullRequestReviewThreadReply: { comment: { url: `https://github.com/${REPOSITORY}/pull/${PR}#discussion_r1` } } } });
-    if (query.includes('resolveReviewThread')) {
-      const id = graphqlVariable(args, 'id');
-      if (scenario.stateful && id !== undefined) appendStatefulEntry(statePath, { kind: 'resolved_thread', value: { id } });
-      return ok({ data: { resolveReviewThread: { thread: { isResolved: true } } } });
-    }
-    if (query.includes('PullRequestReviewThread')) {
-      const threadId = graphqlVariable(args, 'id') ?? '';
-      const thread = scenario.threadNodes?.[threadId];
-      const resolvedInState = scenario.stateful === true
-        && readStatefulEntries(statePath).some((entry) => entry.kind === 'resolved_thread' && entry.value.id === threadId);
-      return ok({ data: { node: thread === undefined ? null : { __typename: 'PullRequestReviewThread', isResolved: (thread.isResolved ?? false) || resolvedInState,
-        pullRequest: { number: thread.pr ?? PR, repository: { nameWithOwner: REPOSITORY } },
-        comments: { nodes: [{ pullRequestReview: { authorAssociation: thread.association ?? 'MEMBER', body: thread.reviewBody } }] } } } });
-    }
-    if (query.includes('closingIssuesReferences')) {
-      return ok({ data: { repository: { nameWithOwner: REPOSITORY, pullRequest: {
-        id: PR_NODE, number: PR, title: scenario.title ?? '', body: scenario.targetBody ?? scenario.body ?? '', state: 'OPEN',
-        isCrossRepository: scenario.isCrossRepository ?? false, headRefOid: headSha, baseRefOid: baseSha, baseRefName: 'main',
-        autoMergeRequest: scenario.autoMerge ? { enabledAt: '2026-10-30T00:00:00Z' } : null,
-        closingIssuesReferences: { pageInfo: { hasNextPage: scenario.closingHasNextPage ?? false },
-          nodes: (scenario.closing ?? []).map((reference) => {
-            const [repository, number] = reference.split('#');
-            return { number: Number(number), repository: { nameWithOwner: repository } };
-          }) },
-      } } } });
-    }
-    return ok({ data: { node: { id: REPOSITORY_NODE, pullRequest: {
-      number: PR, headRefOid: headSha, baseRefOid: baseSha, reviewDecision: null,
-      latestOpinionatedReviews: { pageInfo: { hasNextPage: false }, nodes: scenario.changesRequested ? [{ state: 'CHANGES_REQUESTED' }] : [] },
-      reviewThreads: { pageInfo: { hasNextPage: false }, nodes: [
-        ...Array.from({ length: scenario.unresolvedThreads ?? 0 }, () => ({ isResolved: false, comments: { nodes: [] } })),
-        ...Array.from({ length: scenario.unansweredBotThreads ?? 0 }, () => ({ isResolved: false,
-          comments: { pageInfo: { hasNextPage: false }, nodes: [{ author: { __typename: 'Bot' } }] } })),
-      ] },
-    } } } });
+    if (stage === 'reply') return ok({ in_reply_to_id: Number(id), html_url: `https://github.com/${REPOSITORY}/pull/${PR}#discussion_r9` });
+    appendStatefulEntry(statePath, { kind: 'resolved_thread', value: { id } });
+    return ok({ resolved: true });
   }
   if (sub?.startsWith(`${root}/issues/${PR}/comments?`)) {
     const seeded = (scenario.existingComments ?? []).map((comment) => ({ author_association: 'MEMBER', ...comment }));
@@ -299,7 +276,12 @@ export function fakeGhResponse(
     const persisted = scenario.stateful
       ? readStatefulEntries(statePath).filter((entry) => entry.kind === 'review').map((entry) => entry.value)
       : [];
-    return ok([...seeded, ...persisted]);
+    const threadReviews = threadNodes.map(([id, thread]) => ({
+      id: Number(id) + 10000, body: thread.reviewBody, author_association: thread.association ?? 'MEMBER', state: 'COMMENTED',
+    }));
+    const reviews = [...seeded, ...persisted, ...threadReviews];
+    if (scenario.changesRequested) return ok([[...reviews, { id: 999, user: { id: 42 }, state: 'CHANGES_REQUESTED' }]]);
+    return ok(args.includes('--slurp') ? [reviews] : reviews);
   }
   if (sub === `${root}/pulls/${PR}/reviews`) {
     maybeWaitBarrier(scenario.postBarrier, 'review');
@@ -349,12 +331,23 @@ export function fakeGhResponse(
     if (protection === null) return notFound();
     return ok({ required_status_checks: { strict: protection.strict, contexts: scenario.requiredContexts ?? ['Required / CI'] }, enforce_admins: { enabled: protection.enforce_admins } });
   }
-  if (sub === `${root}/pulls/${PR}`) {
-    const sequence = scenario.readbackSequence;
-    const state = sequence === undefined ? scenario.readback : sequence[Math.min(prReadbackAttempt, sequence.length - 1)];
+  if (sub === `${root}/pulls/${PR}` || sub === `repos/{owner}/{repo}/pulls/${PR}`) {
+    const sequence = scenario.headSequence;
+    const head = sequence?.length ? sequence[Math.min(prViewAttempt, sequence.length - 1)]! : headSha;
+    const repository = { id: Number(REPOSITORY_ID), node_id: REPOSITORY_NODE, full_name: REPOSITORY };
+    const pr = { number: PR, id: PR_NODE, title: scenario.title ?? '', body: scenario.body ?? '',
+      html_url: `https://github.com/${REPOSITORY}/pull/${PR}`, draft: false, state: 'open', merged: false, mergeable: true,
+      auto_merge: scenario.autoMerge ? { enabled_at: '2026-10-30T00:00:00Z' } : null,
+      changed_files: scenario.changedFiles?.length ?? 0,
+      head: { sha: head, ref: 'feat/executor', repo: scenario.isCrossRepository ? { id: 1 } : repository },
+      base: { sha: baseSha, ref: 'main', repo: repository },
+    };
+    if (prReadbackAttempt < 0) return ok(pr);
+    const readback = scenario.readbackSequence;
+    const state = readback === undefined ? scenario.readback : readback[Math.min(prReadbackAttempt, readback.length - 1)];
     if (state === 'fail') return { status: 1, stdout: '', stderr: 'gh: connection reset' };
-    if (state === 'open') return ok({ number: PR, state: 'open', merged: false, merge_commit_sha: null, head: { sha: headSha }, base: { ref: 'main' } });
-    return ok({ number: PR, state: 'closed', merged: true, merge_commit_sha: scenario.readbackMergeSha ?? mergeSha, head: { sha: headSha }, base: { ref: 'main' } });
+    if (state === 'open') return ok({ ...pr, merge_commit_sha: null });
+    return ok({ ...pr, state: 'closed', merged: true, merge_commit_sha: scenario.readbackMergeSha ?? mergeSha });
   }
   if (sub === `${root}/compare/${baseSha}...${squashParent}` && args[args.indexOf('--jq') + 1] === '{status, behind_by}') {
     const status = scenario.squashParentStatus ?? 'ahead';
@@ -372,14 +365,6 @@ function numericId(value: string): number {
 
 export function isMergeMutation(args: readonly string[]): boolean {
   return args[0] === 'api' && args[1] === `repos/${REPOSITORY}/pulls/${PR}/merge`;
-}
-
-/** The value of one `-f name=value` GraphQL variable. */
-export function graphqlVariable(args: readonly string[], name: string): string | undefined {
-  for (let index = 0; index < args.length - 1; index++) {
-    if ((args[index] === '-f' || args[index] === '-F') && args[index + 1]!.startsWith(`${name}=`)) return args[index + 1]!.slice(name.length + 1);
-  }
-  return undefined;
 }
 
 export interface InstalledFakeGh {
@@ -437,17 +422,16 @@ if (import.meta.main) {
   appendFileSync(process.env.FAKE_GH_LOG!, `${JSON.stringify(args)}\n`);
   const input = args.includes('--input') ? readFileSync(0, 'utf-8') : '';
   appendFileSync(process.env.FAKE_GH_INPUT_LOG!, `${JSON.stringify({ args, input })}\n`);
-  let readbackAttempt = 0;
-  if (args[0] === 'api' && /\/pulls\/\d+$/u.test(args[1] ?? '')) {
-    const countPath = process.env.FAKE_GH_READBACKS!;
-    readbackAttempt = Number(readFileSync(countPath, 'utf-8')) || 0;
-    writeFileSync(countPath, String(readbackAttempt + 1));
-  }
+  let readbackAttempt = -1;
   let prViewAttempt = 0;
-  if (args[0] === 'pr' && args[1] === 'view') {
-    const countPath = process.env.FAKE_GH_PR_VIEWS!;
-    prViewAttempt = Number(readFileSync(countPath, 'utf-8')) || 0;
-    writeFileSync(countPath, String(prViewAttempt + 1));
+  if (args[0] === 'api' && /\/pulls\/\d+$/u.test(args[1] ?? '')) {
+    const calls = readFileSync(process.env.FAKE_GH_LOG!, 'utf-8').trim().split('\n').map(line => JSON.parse(line) as string[]);
+    const afterMutation = calls.some(isMergeMutation);
+    const countPath = afterMutation ? process.env.FAKE_GH_READBACKS! : process.env.FAKE_GH_PR_VIEWS!;
+    const count = Number(readFileSync(countPath, 'utf-8')) || 0;
+    writeFileSync(countPath, String(count + 1));
+    if (afterMutation) readbackAttempt = count;
+    else prViewAttempt = count;
   }
   const scenarioPath = process.env.FAKE_GH_SCENARIO!;
   const statePath = scenarioPath.replace(/fake-gh-scenario\.json$/u, 'fake-gh-state.jsonl');

@@ -8,6 +8,7 @@ import { isPathInside } from '../path-containment';
 import { piSeatStartupFailedMessage } from '../../core/board/pi-seat-startup';
 import {
   extractOpenReviewPublishThreads,
+  type ReviewPublishThreadSourceV1,
   isHarnessOwnedReviewInput,
   planReview,
   renderReviewInputDocument,
@@ -28,6 +29,7 @@ import {
 import type { BoardCommentPageV1 } from '../../core/board/source';
 import { errorMessage } from '../../core/evidence/error-message';
 import { isRecord } from '../../core/evidence/is-record';
+import { readRestReviewThreads, readReviewRows } from '../publication/merge-readiness-reviews';
 import { isWorkerSeat, type SeatConfigV1, type SeatId } from '../../core/board/seats-settings';
 import type { SeatRouteV1 } from '../../core/board/seat-routing';
 import { gitSpawnSync, withoutRepositorySelectingGitEnv } from '../git/runner';
@@ -219,68 +221,12 @@ function readComments(input: ReviewGhInput, pr: number): BoardCommentPageV1 {
   return { truncated: false, comments: pages.flat().map(({ html_url, created_at, author_association, body }) => ({ url: html_url, created_at, author_association, body })) };
 }
 
-export const OPEN_REVIEW_THREADS_PAGE_CAP = 20;
-
-const OPEN_REVIEW_THREADS_QUERY = `query($owner: String!, $name: String!, $pr: Int!, $cursor: String) {
-  repository(owner: $owner, name: $name) {
-    pullRequest(number: $pr) {
-      reviewThreads(first: 100, after: $cursor) {
-        pageInfo { hasNextPage endCursor }
-        nodes {
-          id
-          isResolved
-          comments(first: 1) {
-            nodes {
-              url
-              body
-              pullRequestReview {
-                body
-                authorAssociation
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-}`;
-
 function unavailableOpenThreads(reason: string): ReviewOpenThreadsStateV1 {
   const normalized = reason.replace(/\s+/gu, ' ').trim().slice(0, 300);
-  return { status: 'unavailable', reason: normalized === '' ? 'gh api graphql failed' : normalized };
+  return { status: 'unavailable', reason: normalized === '' ? 'GitHub review thread read failed' : normalized };
 }
 
-function validateReviewThreadNode(node: unknown, pr: number, index: number): string | null {
-  if (!isRecord(node)) return `PR #${pr} reviewThreads.nodes[${index}] is not an object`;
-  if (typeof node.id !== 'string' || node.id === '') return `PR #${pr} reviewThreads.nodes[${index}].id is missing`;
-  if (typeof node.isResolved !== 'boolean') return `PR #${pr} reviewThreads.nodes[${index}].isResolved is not a boolean`;
-  if (!isRecord(node.comments) || !Array.isArray(node.comments.nodes)) return `PR #${pr} reviewThreads.nodes[${index}].comments.nodes is missing`;
-  if (node.comments.nodes.length === 0) return null;
-  const first = node.comments.nodes[0];
-  if (!isRecord(first)) return `PR #${pr} reviewThreads.nodes[${index}].comments.nodes[0] is not an object`;
-  if (typeof first.body !== 'string') return `PR #${pr} reviewThreads.nodes[${index}].comments.nodes[0].body is not a string`;
-  if (first.url !== undefined && first.url !== null && typeof first.url !== 'string') {
-    return `PR #${pr} reviewThreads.nodes[${index}].comments.nodes[0].url is not a string`;
-  }
-  if (first.pullRequestReview !== undefined && first.pullRequestReview !== null) {
-    if (!isRecord(first.pullRequestReview)) {
-      return `PR #${pr} reviewThreads.nodes[${index}].comments.nodes[0].pullRequestReview is not an object`;
-    }
-    if (typeof first.pullRequestReview.body !== 'string') {
-      return `PR #${pr} reviewThreads.nodes[${index}].comments.nodes[0].pullRequestReview.body is not a string`;
-    }
-    if (typeof first.pullRequestReview.authorAssociation !== 'string') {
-      return `PR #${pr} reviewThreads.nodes[${index}].comments.nodes[0].pullRequestReview.authorAssociation is not a string`;
-    }
-  }
-  return null;
-}
-
-/**
- * Paginated GraphQL read of open earlier-round `review publish` threads for a delta review packet.
- * Any gh error, invalid JSON, GraphQL error, missing connection, malformed node, or incomplete pagination
- * fails closed as `unavailable` instead of collapsing into `observed: []`.
- */
+/** Join proxy resolution to the root comment and its REST review. */
 export function readOpenReviewThreads(
   input: ReviewGhInput,
   pr: number,
@@ -289,67 +235,35 @@ export function readOpenReviewThreads(
 ): ReviewOpenThreadsStateV1 {
   if (!Number.isSafeInteger(pr) || pr < 1) return unavailableOpenThreads('invalid PR number');
   if (!Number.isSafeInteger(beforeRound) || beforeRound < 1) return unavailableOpenThreads('invalid review round');
-  const allNodes: unknown[] = [];
-  const seenCursors = new Set<string>();
-  let cursor: string | null = null;
-  for (let page = 0; page < OPEN_REVIEW_THREADS_PAGE_CAP; page += 1) {
-    const args = [
-      'api', 'graphql', '--hostname', 'github.com',
-      '-f', `query=${OPEN_REVIEW_THREADS_QUERY}`,
-      '-F', 'owner={owner}',
-      '-F', 'name={repo}',
-      '-F', `pr=${pr}`,
-      ...(cursor === null ? [] : ['-f', `cursor=${cursor}`]),
-    ];
-    let raw: string;
+  const path = `repos/{owner}/{repo}/pulls/${pr}`;
+  const read = (args: readonly string[]) => {
+    const raw = runGhCall([...args, '--hostname', 'github.com']);
     try {
-      raw = runGhCall(args);
-    } catch (error) {
-      return unavailableOpenThreads(errorMessage(error));
-    }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(raw);
+      return JSON.parse(raw);
     } catch {
-      return unavailableOpenThreads('gh api graphql returned invalid JSON');
+      throw new Error(`GitHub returned invalid JSON for PR #${pr} review data`);
     }
-    if (!isRecord(parsed)) return unavailableOpenThreads('gh api graphql returned a non-object response');
-    if (parsed.errors !== undefined) {
-      return unavailableOpenThreads(`GitHub GraphQL returned errors: ${JSON.stringify(parsed.errors).slice(0, 200)}`);
+  };
+  try {
+    const open = readRestReviewThreads(read, path).filter(thread => !thread.resolved);
+    if (open.length === 0) return { status: 'observed', threads: [] };
+    const reviews = new Map(readReviewRows(read, `${path}/reviews`).map(review => [review.id, review]));
+    const sources: ReviewPublishThreadSourceV1[] = [];
+    for (const thread of open) {
+      const root = thread.comments[0]!;
+      const review = reviews.get(root.pull_request_review_id);
+      if (review === undefined && root.pull_request_review_id == null) continue;
+      if (typeof root.body !== 'string' || typeof root.html_url !== 'string'
+        || typeof review?.body !== 'string' || typeof review.author_association !== 'string') {
+        return unavailableOpenThreads(`PR #${pr} has an incomplete review for comment ${thread.root_id}`);
+      }
+      sources.push({ id: String(thread.root_id), resolved: false, body: root.body, url: root.html_url,
+        review_body: review.body, author_association: review.author_association });
     }
-    const data = isRecord(parsed.data) ? parsed.data : null;
-    const repository = data !== null && isRecord(data.repository) ? data.repository : null;
-    const pullRequest = repository !== null && isRecord(repository.pullRequest) ? repository.pullRequest : null;
-    const reviewThreads = pullRequest !== null && isRecord(pullRequest.reviewThreads) ? pullRequest.reviewThreads : null;
-    if (reviewThreads === null) return unavailableOpenThreads(`PR #${pr} reviewThreads missing from GraphQL response`);
-    const pageInfo = isRecord(reviewThreads.pageInfo) ? reviewThreads.pageInfo : null;
-    if (pageInfo === null || typeof pageInfo.hasNextPage !== 'boolean') {
-      return unavailableOpenThreads(`PR #${pr} reviewThreads.pageInfo is malformed`);
-    }
-    if (!Array.isArray(reviewThreads.nodes)) {
-      return unavailableOpenThreads(`PR #${pr} reviewThreads.nodes is not an array`);
-    }
-    for (let index = 0; index < reviewThreads.nodes.length; index += 1) {
-      const nodeError = validateReviewThreadNode(reviewThreads.nodes[index], pr, allNodes.length + index);
-      if (nodeError !== null) return unavailableOpenThreads(nodeError);
-    }
-    allNodes.push(...reviewThreads.nodes);
-    if (!pageInfo.hasNextPage) {
-      return { status: 'observed', threads: extractOpenReviewPublishThreads(allNodes, beforeRound) };
-    }
-    if (page + 1 >= OPEN_REVIEW_THREADS_PAGE_CAP) {
-      return unavailableOpenThreads(`PR #${pr} has more than ${OPEN_REVIEW_THREADS_PAGE_CAP} pages of review threads`);
-    }
-    if (typeof pageInfo.endCursor !== 'string' || pageInfo.endCursor === '') {
-      return unavailableOpenThreads(`PR #${pr} reviewThreads.pageInfo.endCursor is missing`);
-    }
-    if (seenCursors.has(pageInfo.endCursor)) {
-      return unavailableOpenThreads(`PR #${pr} reviewThreads cursor repeated`);
-    }
-    seenCursors.add(pageInfo.endCursor);
-    cursor = pageInfo.endCursor;
+    return { status: 'observed', threads: extractOpenReviewPublishThreads(sources, beforeRound) };
+  } catch (error) {
+    return unavailableOpenThreads(errorMessage(error));
   }
-  return unavailableOpenThreads(`PR #${pr} has more than ${OPEN_REVIEW_THREADS_PAGE_CAP} pages of review threads`);
 }
 
 function worktreeAt(input: Pick<ReviewInput, 'repo_root'>, headRef: string, headSha: string): { readonly path: string } | { readonly refusal: string } {
@@ -368,10 +282,10 @@ const REVIEW_INPUT_IGNORE_ENTRY = '.repo-harness/review-input/';
 
 function readGhPullRequestBody(input: ReviewGhInput, pr: number): ReviewTextReadV1 {
   try {
-    const raw = reviewGhText(input, ['pr', 'view', String(pr), '--json', 'body']);
+    const raw = reviewGhText(input, ['api', '--hostname', 'github.com', `repos/{owner}/{repo}/pulls/${pr}`]);
     const parsed = JSON.parse(raw) as unknown;
     if (!isRecord(parsed) || typeof parsed.body !== 'string') {
-      return { status: 'unavailable', reason: `gh pr view #${pr} returned no body field` };
+      return { status: 'unavailable', reason: `GitHub returned no body field for PR #${pr}` };
     }
     return { status: 'observed', text: parsed.body };
   } catch (error) {
@@ -381,10 +295,10 @@ function readGhPullRequestBody(input: ReviewGhInput, pr: number): ReviewTextRead
 
 function readGhIssueBody(input: ReviewGhInput, issue: number): ReviewIssueReadV1 {
   try {
-    const raw = reviewGhText(input, ['issue', 'view', String(issue), '--json', 'title,body']);
+    const raw = reviewGhText(input, ['api', '--hostname', 'github.com', `repos/{owner}/{repo}/issues/${issue}`]);
     const parsed = JSON.parse(raw) as unknown;
     if (!isRecord(parsed) || typeof parsed.body !== 'string') {
-      return { status: 'unavailable', issue, reason: `gh issue view #${issue} returned no body field` };
+      return { status: 'unavailable', issue, reason: `GitHub returned no body field for issue #${issue}` };
     }
     const title = typeof parsed.title === 'string' ? parsed.title : null;
     return { status: 'observed', issue, title, body: parsed.body };

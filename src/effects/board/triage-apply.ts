@@ -4,7 +4,7 @@ import type { AutopilotStateV1 } from '../../core/board/autopilot';
 import { GITHUB_REPOSITORY } from '../../core/board/github-repository';
 import { checkPlanAdopts, checkPlanSupersedes, checkPostBody } from '../../core/board/post';
 import { withSeatLine } from '../../core/board/seat-line';
-import { githubRemoteRepository, type BoardCommentPageV1 } from '../../core/board/source';
+import { decodeRestIssue, githubRemoteRepository, type BoardCommentPageV1 } from '../../core/board/source';
 import {
   computeLabelDelta,
   decodeTriageManifest,
@@ -19,15 +19,6 @@ import { BoardCollectError, readGhJson, type GhCallResult, type GhInput } from '
 
 const GH_TIMEOUT_MS = 30_000;
 const GH_MAX_BUFFER_BYTES = 10 * 1024 * 1024;
-const LABEL_PAGE = 100;
-
-const ADD_SUB_ISSUE_MUTATION = `mutation($parent: ID!, $child: ID!) {
-  addSubIssue(input: { issueId: $parent, subIssueId: $child, replaceParent: true }) {
-    issue { number }
-    subIssue { number }
-  }
-}`;
-
 export interface TriageApplyResultV1 {
   readonly dry_run: boolean;
   readonly operations: readonly TriageOperation[];
@@ -36,7 +27,7 @@ export interface TriageApplyResultV1 {
 }
 
 export interface IssuePreflightMetadata {
-  readonly id: string;
+  readonly id: number;
   readonly labels: readonly string[];
 }
 
@@ -44,7 +35,7 @@ export interface TriageApplyPorts {
   readonly comments: (repository: string, target: number) => BoardCommentPageV1;
   readonly read_issue_metadata: (repository: string, numbers: readonly number[]) => ReadonlyMap<number, IssuePreflightMetadata>;
   readonly set_labels: (repository: string, issue: number, add: readonly string[], remove: readonly string[]) => void;
-  readonly add_sub_issue: (parentId: string, childId: string) => void;
+  readonly add_sub_issue: (repository: string, parent: number, childId: number) => void;
   readonly bind_refactor?: (repository: string, issue: number, body: string) => void;
   readonly close_duplicate: (repository: string, issue: number, comment: string) => void;
   readonly post_plan: (repository: string, parent: number, body: string) => string;
@@ -116,43 +107,14 @@ function resolveIssueMetadata(
   repository: string,
   numbers: readonly number[],
 ): ReadonlyMap<number, IssuePreflightMetadata> {
-  const unique = [...new Set(numbers)].sort((left, right) => left - right);
-  if (unique.length === 0) return new Map();
-  const [owner, name] = repository.split('/') as [string, string];
-  const fields = unique
-    .map(num => `i${num}: issue(number: ${num}) { id number labels(first: ${LABEL_PAGE}) { pageInfo { hasNextPage } nodes { name } } }`)
-    .join('\n    ');
-  const query = `query($owner: String!, $name: String!) {\n  repository(owner: $owner, name: $name) {\n    ${fields}\n  }\n}`;
-  const response = readGhJson(input, [
-    'api', 'graphql', '--hostname', 'github.com',
-    '-f', `query=${query}`,
-    '-f', `owner=${owner}`,
-    '-f', `name=${name}`,
-  ]);
-  if (!isRecord(response) || response.errors !== undefined || !isRecord(response.data) || !isRecord(response.data.repository)) {
-    throw new BoardCollectError(`GitHub GraphQL failed to resolve issue metadata in ${repository}`);
-  }
-  const repo = response.data.repository;
   const metadata = new Map<number, IssuePreflightMetadata>();
-  for (const num of unique) {
-    const node = repo[`i${num}`];
-    if (!isRecord(node) || node.number !== num || typeof node.id !== 'string' || node.id === '') {
-      throw new BoardCollectError(`issue #${num} did not resolve to an issue in ${repository}`);
+  for (const number of [...new Set(numbers)].sort((left, right) => left - right)) {
+    const value = readGhJson(input, ['api', '--hostname', 'github.com', `repos/${repository}/issues/${number}`]);
+    if (!isRecord(value) || typeof value.id !== 'number' || !Number.isSafeInteger(value.id) || value.id < 1) {
+      throw new BoardCollectError(`issue #${number} has no database ID in ${repository}`);
     }
-    const labelsConn = node.labels;
-    if (!isRecord(labelsConn) || !isRecord(labelsConn.pageInfo) || typeof labelsConn.pageInfo.hasNextPage !== 'boolean' || !Array.isArray(labelsConn.nodes)) {
-      throw new BoardCollectError(`issue #${num} labels connection is invalid in ${repository}`);
-    }
-    if (labelsConn.pageInfo.hasNextPage) {
-      throw new BoardCollectError(`issue #${num} has more than ${LABEL_PAGE} labels in ${repository}`);
-    }
-    const labels = labelsConn.nodes.map((entry, idx) => {
-      if (!isRecord(entry) || typeof entry.name !== 'string') {
-        throw new BoardCollectError(`issue #${num} label[${idx}] is not a name in ${repository}`);
-      }
-      return entry.name;
-    });
-    metadata.set(num, { id: node.id, labels });
+    const { issue } = decodeRestIssue(value, repository, number);
+    metadata.set(number, { id: value.id, labels: issue.labels });
   }
   return metadata;
 }
@@ -161,40 +123,39 @@ export function gitHubTriageApplyPorts(
   repoRoot: string,
   ghInput: GhInput = { repo_root: repoRoot },
 ): TriageApplyPorts {
+  const postComment = (repository: string, number: number, body: string): string => runGhTextWithRunner(ghInput, [
+    'api', '--hostname', 'github.com', '--method', 'POST', `repos/${repository}/issues/${number}/comments`,
+    '--input', '-', '--jq', '.html_url',
+  ], JSON.stringify({ body }));
   return {
     comments: (repository, target) => readRepositoryComments(ghInput, repository, target),
     read_issue_metadata: (repository, numbers) => resolveIssueMetadata(ghInput, repository, numbers),
     set_labels: (repository, issue, add, remove) => {
-      if (add.length === 0 && remove.length === 0) return;
-      runGhTextWithRunner(ghInput, [
-        'issue', 'edit', String(issue), '--repo', repository,
-        ...add.flatMap(label => ['--add-label', label]),
-        ...remove.flatMap(label => ['--remove-label', label]),
-      ]);
-    },
-    add_sub_issue: (parentId, childId) => {
-      const response = readGhJson(ghInput, [
-        'api', 'graphql', '--hostname', 'github.com',
-        '-f', `query=${ADD_SUB_ISSUE_MUTATION}`,
-        '-f', `parent=${parentId}`,
-        '-f', `child=${childId}`,
-      ]);
-      if (!isRecord(response) || response.errors !== undefined) {
-        throw new BoardCollectError(`GitHub GraphQL addSubIssue failed: ${JSON.stringify((response as { errors?: unknown } | null)?.errors ?? response).slice(0, 300)}`);
+      const path = `repos/${repository}/issues/${issue}/labels`;
+      if (add.length > 0) {
+        runGhTextWithRunner(ghInput, ['api', '--hostname', 'github.com', '--method', 'POST', path, '--input', '-'],
+          JSON.stringify({ labels: add }));
+      }
+      for (const label of remove) {
+        runGhTextWithRunner(ghInput, ['api', '--hostname', 'github.com', '--method', 'DELETE', `${path}/${encodeURIComponent(label)}`]);
       }
     },
-    bind_refactor: (repository, issue, body) => {
-      runGhTextWithRunner(ghInput, ['issue', 'comment', String(issue), '--repo', repository, '--body-file', '-'], body);
-    },
-    close_duplicate: (repository, issue, comment) => {
-      runGhTextWithRunner(ghInput, [
-        'issue', 'close', String(issue), '--repo', repository,
-        '--reason', 'not planned',
-        '--comment', comment,
+    add_sub_issue: (repository, parent, childId) => {
+      const response = readGhJson(ghInput, [
+        'api', '--hostname', 'github.com', '--method', 'POST', `repos/${repository}/issues/${parent}/sub_issues`,
+        '-F', `sub_issue_id=${childId}`, '-F', 'replace_parent=true',
       ]);
+      if (!isRecord(response) || response.id !== childId) {
+        throw new BoardCollectError(`GitHub did not confirm attachment of sub-issue ID ${childId} to #${parent}`);
+      }
     },
-    post_plan: (repository, parent, body) =>
-      runGhTextWithRunner(ghInput, ['issue', 'comment', String(parent), '--repo', repository, '--body-file', '-'], body),
+    bind_refactor: postComment,
+    close_duplicate: (repository, issue, comment) => {
+      postComment(repository, issue, comment);
+      runGhTextWithRunner(ghInput, ['api', '--hostname', 'github.com', '--method', 'PATCH',
+        `repos/${repository}/issues/${issue}`, '-f', 'state=closed', '-f', 'state_reason=not_planned']);
+    },
+    post_plan: postComment,
   };
 }
 
@@ -229,15 +190,15 @@ export function readCheckoutGitHubRepository(repoRoot: string): string | null {
 
 /**
  * Default GitHub repository (`owner/name`) for this checkout (#3833): honors `gh` selection
- * (`gh repo view --json nameWithOwner`, including `gh repo set-default` upstream) and falls back
- * to checkout git remotes only when `gh repo view` is unavailable.
+ * (including `gh repo set-default` upstream) and falls back to checkout git remotes
+ * when the GitHub repository read is unavailable.
  */
 export function readDefaultGitHubRepository(
   input: Pick<GhInput, 'repo_root' | 'gh_bin' | 'gh_runner' | 'timeout_ms'>,
 ): string | null {
   try {
-    const data = readGhJson(input, ['repo', 'view', '--json', 'nameWithOwner']);
-    const nameWithOwner = isRecord(data) ? data.nameWithOwner : null;
+    const data = readGhJson(input, ['api', '--hostname', 'github.com', 'repos/{owner}/{repo}']);
+    const nameWithOwner = isRecord(data) ? data.full_name : null;
     if (typeof nameWithOwner === 'string' && GITHUB_REPOSITORY.test(nameWithOwner)) {
       return nameWithOwner;
     }
@@ -337,9 +298,9 @@ export function runTriageApply(input: {
         const parentMeta = issueMetadata.get(op.parent);
         const childMeta = issueMetadata.get(op.issue);
         if (parentMeta === undefined || childMeta === undefined) {
-          throw new BoardCollectError(`missing GitHub node ID for #${op.parent} or #${op.issue}`);
+          throw new BoardCollectError(`missing GitHub metadata for #${op.parent} or #${op.issue}`);
         }
-        ports.add_sub_issue(parentMeta.id, childMeta.id);
+        ports.add_sub_issue(plan.manifest.repository, op.parent, childMeta.id);
         break;
       }
       case 'bind_refactor':

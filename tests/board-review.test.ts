@@ -4,7 +4,7 @@ import { existsSync, linkSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, r
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { extractOpenReviewPublishThreads, parseReviewPacket, planReview, renderReviewInputDocument, reviewGateSkip, reviewInputRelativePath, reviewPacket, type ReviewDecisionV1, type ReviewOpenThreadsStateV1, type ReviewSeat } from '../src/core/board/review';
-import { ensureReviewInputExclude, ensureWorktreeReviewInputFile, executeReview, matchingWorkerTerminals, OPEN_REVIEW_THREADS_PAGE_CAP, readOpenReviewThreads, syncWorktreeCodeGraph, withReviewLock, type ReviewPorts } from '../src/effects/board/review';
+import { ensureReviewInputExclude, ensureWorktreeReviewInputFile, executeReview, matchingWorkerTerminals, readOpenReviewThreads, syncWorktreeCodeGraph, withReviewLock, type ReviewPorts } from '../src/effects/board/review';
 import { withoutRepositorySelectingGitEnv } from '../src/effects/git/runner';
 import { AGY_REVIEW_LAUNCH_ENV, AGY_REVIEW_LAUNCH_LINE, AGY_REVIEW_PROMPT_OPTION } from '../src/effects/board/agy-review-session';
 import { effectiveGatekeeper, reviewSeatRoute, seatAccountQuotas } from '../src/core/board/seat-routing';
@@ -1120,49 +1120,42 @@ test('executeReview checks Pi review startup after placement: releases marker an
 
 const reviewBody = (round: number) => `repo-harness acceptance review\nRound: ${round}\nSubject: ${OLD}\nTier: high\nVerdict: FAIL\n`;
 
-function gqlThread(options: {
+function threadSource(options: {
   id: string;
   isResolved?: boolean;
   body: string;
-  url?: string | null;
+  url?: string;
   reviewBody?: string;
   authorAssociation?: string;
-  nullReview?: boolean;
 }) {
   return {
     id: options.id,
-    isResolved: options.isResolved ?? false,
-    comments: {
-      nodes: [{
-        ...(options.url === undefined ? {} : { url: options.url }),
-        body: options.body,
-        pullRequestReview: options.nullReview ? null : {
-          body: options.reviewBody ?? reviewBody(1),
-          authorAssociation: options.authorAssociation ?? 'OWNER',
-        },
-      }],
-    },
+    resolved: options.isResolved ?? false,
+    body: options.body,
+    url: options.url ?? '',
+    review_body: options.reviewBody ?? reviewBody(1),
+    author_association: options.authorAssociation ?? 'OWNER',
   };
 }
 
-test('extractOpenReviewPublishThreads and delta reviewPacket list only eligible PRRT_... threads, keep duplicate finding names separate, and preserve full-review packets (#3789)', () => {
+test('extractOpenReviewPublishThreads and delta reviewPacket list only eligible root comment IDs, keep duplicate finding names separate, and preserve full-review packets (#3789)', () => {
   const rawThreads = [
-    gqlThread({ id: 'PRRT_kwDO_dup_b', body: '**P2 r9-path-overlap**\n\nSecond site.', url: 'https://github.com/o/r/pull/1#discussion_r102', authorAssociation: 'MEMBER' }),
-    gqlThread({ id: 'PRRT_kwDO_dup_a', body: '**P2 r9-path-overlap**\n\nFirst site.', url: 'https://github.com/o/r/pull/1#discussion_r101', authorAssociation: 'OWNER' }),
-    gqlThread({ id: 'PRRT_kwDO_r2_nohdr', body: 'Plain review comment without finding header.', url: '', reviewBody: reviewBody(2), authorAssociation: 'COLLABORATOR' }),
-    gqlThread({ id: 'PRRT_kwDO_resolved', isResolved: true, body: '**P1 already-fixed**\n\nDone.', url: 'https://github.com/o/r/pull/1#discussion_r103' }),
-    gqlThread({ id: 'PRRC_kwDO_comment_id', body: '**P1 wrong-prefix**\n\nComment ID.', url: 'https://github.com/o/r/pull/1#discussion_r104' }),
-    gqlThread({ id: 'PRRT_kwDO_codex_bot', body: '**P1 bot-comment**\n\nCodex review.', url: 'https://github.com/o/r/pull/1#discussion_r105', reviewBody: 'Codex Review: findings below.', authorAssociation: 'COLLABORATOR' }),
-    gqlThread({ id: 'PRRT_kwDO_no_write', body: '**P1 outsider**\n\nNo write access.', url: 'https://github.com/o/r/pull/1#discussion_r106', authorAssociation: 'CONTRIBUTOR' }),
-    gqlThread({ id: 'PRRT_kwDO_same_round', body: '**P1 current-round**\n\nRound 3.', url: 'https://github.com/o/r/pull/1#discussion_r107', reviewBody: reviewBody(3) }),
-    gqlThread({ id: 'PRRT_kwDO_later_round', body: '**P1 later-round**\n\nRound 4.', url: 'https://github.com/o/r/pull/1#discussion_r108', reviewBody: reviewBody(4) }),
+    threadSource({ id: '102', body: '**P2 r9-path-overlap**\n\nSecond site.', url: 'https://github.com/o/r/pull/1#discussion_r102', authorAssociation: 'MEMBER' }),
+    threadSource({ id: '101', body: '**P2 r9-path-overlap**\n\nFirst site.', url: 'https://github.com/o/r/pull/1#discussion_r101', authorAssociation: 'OWNER' }),
+    threadSource({ id: '109', body: 'Plain review comment without finding header.', url: '', reviewBody: reviewBody(2), authorAssociation: 'COLLABORATOR' }),
+    threadSource({ id: '103', isResolved: true, body: '**P1 already-fixed**\n\nDone.', url: 'https://github.com/o/r/pull/1#discussion_r103' }),
+    threadSource({ id: 'PRRC_kwDO_comment_id', body: '**P1 wrong-prefix**\n\nComment ID.', url: 'https://github.com/o/r/pull/1#discussion_r104' }),
+    threadSource({ id: '105', body: '**P1 bot-comment**\n\nCodex review.', url: 'https://github.com/o/r/pull/1#discussion_r105', reviewBody: 'Codex Review: findings below.', authorAssociation: 'COLLABORATOR' }),
+    threadSource({ id: '106', body: '**P1 outsider**\n\nNo write access.', url: 'https://github.com/o/r/pull/1#discussion_r106', authorAssociation: 'CONTRIBUTOR' }),
+    threadSource({ id: '107', body: '**P1 current-round**\n\nRound 3.', url: 'https://github.com/o/r/pull/1#discussion_r107', reviewBody: reviewBody(3) }),
+    threadSource({ id: '108', body: '**P1 later-round**\n\nRound 4.', url: 'https://github.com/o/r/pull/1#discussion_r108', reviewBody: reviewBody(4) }),
   ];
 
   const extracted = extractOpenReviewPublishThreads(rawThreads, 3);
   expect(extracted).toEqual([
-    { id: 'PRRT_kwDO_dup_a', round: 1, finding: 'P2 r9-path-overlap', url: 'https://github.com/o/r/pull/1#discussion_r101' },
-    { id: 'PRRT_kwDO_dup_b', round: 1, finding: 'P2 r9-path-overlap', url: 'https://github.com/o/r/pull/1#discussion_r102' },
-    { id: 'PRRT_kwDO_r2_nohdr', round: 2, finding: null, url: null },
+    { id: '101', round: 1, finding: 'P2 r9-path-overlap', url: 'https://github.com/o/r/pull/1#discussion_r101' },
+    { id: '102', round: 1, finding: 'P2 r9-path-overlap', url: 'https://github.com/o/r/pull/1#discussion_r102' },
+    { id: '109', round: 2, finding: null, url: null },
   ]);
   expect(extractOpenReviewPublishThreads(rawThreads, 2.5)).toEqual([]);
 
@@ -1172,12 +1165,12 @@ test('extractOpenReviewPublishThreads and delta reviewPacket list only eligible 
   const observedLines = observedPacket.split('\n');
   const doNotPublishIdx = observedLines.findIndex(line => line.startsWith('Do not publish. End your last reply with'));
   expect(observedLines.slice(doNotPublishIdx - 4, doNotPublishIdx)).toEqual([
-    'Open review-publish threads eligible for confirmed_fixed (copy exact PRRT_... thread IDs below; never use PRRC_... comment IDs, finding names, or bot threads):',
-    '- PRRT_kwDO_dup_a | P2 r9-path-overlap (round 1) | https://github.com/o/r/pull/1#discussion_r101',
-    '- PRRT_kwDO_dup_b | P2 r9-path-overlap (round 1) | https://github.com/o/r/pull/1#discussion_r102',
-    '- PRRT_kwDO_r2_nohdr | (no finding header) (round 2)',
+    'Open review-publish threads eligible for confirmed_fixed (copy the numeric root comment IDs below):',
+    '- 101 | P2 r9-path-overlap (round 1) | https://github.com/o/r/pull/1#discussion_r101',
+    '- 102 | P2 r9-path-overlap (round 1) | https://github.com/o/r/pull/1#discussion_r102',
+    '- 109 | (no finding header) (round 2)',
   ]);
-  for (const excluded of ['PRRT_kwDO_resolved', 'PRRC_kwDO_comment_id', 'PRRT_kwDO_codex_bot', 'PRRT_kwDO_no_write', 'PRRT_kwDO_same_round', 'PRRT_kwDO_later_round']) {
+  for (const excluded of ['103', 'PRRC_kwDO_comment_id', '105', '106', '107', '108']) {
     expect(observedPacket).not.toContain(excluded);
   }
 
@@ -1188,12 +1181,12 @@ test('extractOpenReviewPublishThreads and delta reviewPacket list only eligible 
 
   const unavailablePacket = reviewPacket(deltaDecision, deltaStart, 'codex', { status: 'unavailable', reason: 'gh api failed' });
   expect(unavailablePacket.split('\n')[unavailablePacket.split('\n').findIndex(line => line.startsWith('Do not publish.')) - 1]).toBe(
-    'Open review-publish threads eligible for confirmed_fixed: unavailable (gh api failed); inspect open PRRT_... review-publish threads on PR #42 before setting confirmed_fixed.',
+    'Open review-publish threads eligible for confirmed_fixed: unavailable (gh api failed); inspect open review-publish threads on PR #42 before setting confirmed_fixed.',
   );
 
   const omittedPacket = reviewPacket(deltaDecision, deltaStart, 'codex');
   expect(omittedPacket.split('\n')[omittedPacket.split('\n').findIndex(line => line.startsWith('Do not publish.')) - 1]).toBe(
-    'Open review-publish threads eligible for confirmed_fixed: unavailable (thread list not queried); inspect open PRRT_... review-publish threads on PR #42 before setting confirmed_fixed.',
+    'Open review-publish threads eligible for confirmed_fixed: unavailable (thread list not queried); inspect open review-publish threads on PR #42 before setting confirmed_fixed.',
   );
 
   // Full review (delta_from === null) stays byte-identical regardless of openThreads state.
@@ -1219,8 +1212,8 @@ test('executeReview queries openReviewThreads once per delta PR across seats and
   const state: ReviewOpenThreadsStateV1 = {
     status: 'observed',
     threads: [
-      { id: 'PRRT_kwDO_1', round: 1, finding: 'P2 r9-path-overlap', url: 'https://github.com/o/r/pull/77#discussion_r1' },
-      { id: 'PRRT_kwDO_2', round: 1, finding: 'P2 r9-path-overlap', url: 'https://github.com/o/r/pull/77#discussion_r2' },
+      { id: '1', round: 1, finding: 'P2 r9-path-overlap', url: 'https://github.com/o/r/pull/77#discussion_r1' },
+      { id: '2', round: 1, finding: 'P2 r9-path-overlap', url: 'https://github.com/o/r/pull/77#discussion_r2' },
     ],
   };
   const deltaPorts = ports({
@@ -1231,8 +1224,8 @@ test('executeReview queries openReviewThreads once per delta PR across seats and
   expect(deltaPorts.tabs).toHaveLength(2);
   for (const tab of deltaPorts.tabs) {
     const packet = (tab.argv as string[]).at(-1)!;
-    expect(packet).toContain('- PRRT_kwDO_1 | P2 r9-path-overlap (round 1) | https://github.com/o/r/pull/77#discussion_r1');
-    expect(packet).toContain('- PRRT_kwDO_2 | P2 r9-path-overlap (round 1) | https://github.com/o/r/pull/77#discussion_r2');
+    expect(packet).toContain('- 1 | P2 r9-path-overlap (round 1) | https://github.com/o/r/pull/77#discussion_r1');
+    expect(packet).toContain('- 2 | P2 r9-path-overlap (round 1) | https://github.com/o/r/pull/77#discussion_r2');
   }
 
   // Unavailable and empty states propagate cleanly into delta packets.
@@ -1243,7 +1236,7 @@ test('executeReview queries openReviewThreads once per delta PR across seats and
   const unavailPorts = ports({ openReviewThreads: () => ({ status: 'unavailable', reason: 'rate limited' }) });
   await executeReview([{ ...deltaDecision, seats: [deltaDecision.seats[0]!] }], context, unavailPorts);
   expect((unavailPorts.tabs[0]!.argv as string[]).at(-1)!).toContain(
-    'Open review-publish threads eligible for confirmed_fixed: unavailable (rate limited); inspect open PRRT_... review-publish threads on PR #77 before setting confirmed_fixed.',
+    'Open review-publish threads eligible for confirmed_fixed: unavailable (rate limited); inspect open review-publish threads on PR #77 before setting confirmed_fixed.',
   );
 
   // Full reviews make zero openReviewThreads calls and emit no thread block.
@@ -1254,63 +1247,41 @@ test('executeReview queries openReviewThreads once per delta PR across seats and
   expect((fullPorts.tabs[0]!.argv as string[]).at(-1)!).not.toContain('Open review-publish threads eligible for confirmed_fixed');
 });
 
-test('readOpenReviewThreads paginates GraphQL reviewThreads and fails closed as unavailable on every error or truncation (#3789)', () => {
+test('readOpenReviewThreads joins paginated REST comments and reviews to proxy resolution (#3880)', () => {
   const calls: (readonly string[])[] = [];
-  const pagePayload = (nodes: unknown[], hasNextPage: boolean, endCursor: string | null) =>
-    JSON.stringify({ data: { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage, endCursor }, nodes } } } } });
-
-  const paged = readOpenReviewThreads({ repo_root: '/tmp' }, 99, 2, (args) => {
+  const root = 'repos/{owner}/{repo}/pulls/99';
+  const comments = [[{ id: 1, pull_request_review_id: 10, body: '**P1 first-page**\n\nDetails.', html_url: 'https://github.com/o/r/pull/99#discussion_r1' }],
+    [{ id: 2, pull_request_review_id: 10, body: '**P2 second-page**', html_url: 'https://github.com/o/r/pull/99#discussion_r2' }]];
+  const reviews = [[{ id: 10, body: reviewBody(1), author_association: 'OWNER' }]];
+  const proxy = [{ comment_ids: [1], resolved: false }, { comment_ids: [2], resolved: false }];
+  const payload = (path: string | undefined) => {
+    if (path === root + '/comments?per_page=100') return comments;
+    if (path === root + '/reviews?per_page=100') return reviews;
+    if (path === root + '/ccr/review_threads') return proxy;
+    throw new Error('unexpected request ' + path);
+  };
+  const paged = readOpenReviewThreads({ repo_root: '/tmp' }, 99, 2, args => {
     calls.push(args);
-    if (calls.length === 1) {
-      return pagePayload([
-        gqlThread({ id: 'PRRT_kwDO_p1', body: '**P1 first-page**\n\nDetails.', url: 'https://github.com/o/r/pull/99#discussion_r1' }),
-        gqlThread({ id: 'PRRT_kwDO_bot', body: 'Bot note', reviewBody: '', authorAssociation: 'NONE' }),
-      ], true, 'cursor-1');
-    }
-    return pagePayload([
-      gqlThread({ id: 'PRRT_kwDO_p2', body: '**P2 second-page**\n\nDetails.', url: 'https://github.com/o/r/pull/99#discussion_r2' }),
-    ], false, null);
+    return JSON.stringify(payload(args[1]));
   });
-  expect(calls).toHaveLength(2);
-  expect(calls[0]).toContain('owner={owner}');
-  expect(calls[0]).toContain('name={repo}');
-  expect(calls[0]).toContain('pr=99');
-  expect(calls[0]!.some(arg => arg.startsWith('cursor='))).toBe(false);
-  expect(calls[1]).toContain('cursor=cursor-1');
-  expect(paged).toEqual({
-    status: 'observed',
-    threads: [
-      { id: 'PRRT_kwDO_p1', round: 1, finding: 'P1 first-page', url: 'https://github.com/o/r/pull/99#discussion_r1' },
-      { id: 'PRRT_kwDO_p2', round: 1, finding: 'P2 second-page', url: 'https://github.com/o/r/pull/99#discussion_r2' },
-    ],
-  });
-
-  // Fail-closed cases: none may collapse into observed: [].
-  const failCases: ReadonlyArray<readonly [string, () => string]> = [
-    ['gh command failure', () => { throw new Error('gh api failed: HTTP 502'); }],
-    ['invalid JSON', () => '{not-json'],
-    ['GraphQL errors', () => JSON.stringify({ data: null, errors: [{ message: 'API rate limit exceeded' }] })],
-    ['missing pullRequest', () => JSON.stringify({ data: { repository: { pullRequest: null } } })],
-    ['missing reviewThreads', () => JSON.stringify({ data: { repository: { pullRequest: {} } } })],
-    ['malformed node', () => pagePayload([{ id: 'PRRT_bad' }], false, null)],
-    ['missing endCursor when hasNextPage', () => pagePayload([], true, null)],
-  ];
-  for (const [labelText, responder] of failCases) {
-    const result = readOpenReviewThreads({ repo_root: '/tmp' }, 99, 2, responder);
-    expect(result.status, labelText).toBe('unavailable');
+  expect(calls.map(args => args.slice(0, 4))).toEqual([
+    ['api', root + '/comments?per_page=100', '--paginate', '--slurp'],
+    ['api', root + '/ccr/review_threads', '--hostname', 'github.com'],
+    ['api', root + '/reviews?per_page=100', '--paginate', '--slurp'],
+  ]);
+  expect(paged).toEqual({ status: 'observed', threads: [
+    { id: '1', round: 1, finding: 'P1 first-page', url: comments[0]![0]!.html_url },
+    { id: '2', round: 1, finding: 'P2 second-page', url: comments[1]![0]!.html_url },
+  ] });
+  for (const response of [[], [{ comment_ids: [1], resolved: false }], [{ comment_ids: [1, 2] }], {}]) {
+    expect(readOpenReviewThreads({ repo_root: '/tmp' }, 99, 2, args =>
+      JSON.stringify(args[1]?.endsWith('/ccr/review_threads') ? response : payload(args[1]))).status).toBe('unavailable');
   }
-
-  // Page cap exceeded while hasNextPage stays true fails closed as unavailable.
-  let pageCount = 0;
-  const capped = readOpenReviewThreads({ repo_root: '/tmp' }, 99, 2, () => {
-    pageCount += 1;
-    return pagePayload([], true, `cursor-${pageCount}`);
-  });
-  expect(pageCount).toBe(OPEN_REVIEW_THREADS_PAGE_CAP);
-  expect(capped).toEqual({
-    status: 'unavailable',
-    reason: `PR #99 has more than ${OPEN_REVIEW_THREADS_PAGE_CAP} pages of review threads`,
-  });
+  expect(readOpenReviewThreads({ repo_root: '/tmp' }, 99, 2, () => '{invalid-json').status).toBe('unavailable');
+  expect(readOpenReviewThreads({ repo_root: '/tmp' }, 99, 2, args => {
+    if (args[1]?.endsWith('/ccr/review_threads')) throw new Error('gh api failed: HTTP 404');
+    return JSON.stringify(payload(args[1]));
+  }).status).toBe('unavailable');
 });
 
 test('non-stacked unheld Medium/High draft PRs start review only when fast checks pass on the head (#3825)', () => {

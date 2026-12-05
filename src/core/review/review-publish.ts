@@ -18,7 +18,7 @@ import type { ModelRelation } from './acceptance-receipt';
  *   opens no issue (`finding-severity.ts`).
  * - P3 findings are NITs. They carry no location, so they can appear only in
  *   the review body.
- * - `confirmed_fixed` names, by GitHub node id, the earlier-round review
+ * - `confirmed_fixed` names, by REST root comment ID, the earlier-round review
  *   threads whose fix this round confirms. Publish resolves only those.
  *
  * The only way to build one is to pass the closed validator below. Published
@@ -103,7 +103,7 @@ const RECEIPT_EXAMPLE = {
   model_relation: '<different-family, same-family or unknown>',
   summary: '<one paragraph>',
   findings: [BLOCKING_EXAMPLE, P2_EXAMPLE, NIT_EXAMPLE],
-  confirmed_fixed: ['<node IDs of earlier-round threads whose fixes you confirmed at this head, or use []>'],
+  confirmed_fixed: ['<root comment IDs of earlier-round threads whose fixes you confirmed at this head, or use []>'],
 } satisfies Record<keyof ReviewPublishReceipt, unknown>;
 
 /** The one-line receipt example in the review packet. Its keys define the validator's closed shape. */
@@ -119,7 +119,7 @@ export function receiptSkeleton(values: {
 
 const MAX_TEXT = 20_000;
 const MAX_PATH = 1_024;
-const THREAD_ID = /^[A-Za-z0-9_=-]{1,256}$/;
+export const REVIEW_ROOT_COMMENT_ID = /^[1-9][0-9]*$/u;
 const REVIEW_MARKER = /^repo-harness acceptance review\nRound: ([1-9][0-9]*)\n/;
 
 function invalid(message: string): never {
@@ -211,7 +211,7 @@ export function validateReviewPublishReceipt(value: unknown): ReviewPublishRecei
   if (value.verdict === 'FAIL' && blocking.length === 0) invalid('FAIL requires at least one P0 or P1 finding');
   if (!Array.isArray(value.confirmed_fixed)) invalid('confirmed_fixed must be an array');
   const confirmed = value.confirmed_fixed.map((entry) => {
-    if (typeof entry !== 'string' || !THREAD_ID.test(entry)) invalid('confirmed_fixed entries must be review thread node ids');
+    if (typeof entry !== 'string' || !REVIEW_ROOT_COMMENT_ID.test(entry) || !Number.isSafeInteger(Number(entry))) invalid('confirmed_fixed entries must be review thread root comment IDs');
     return entry;
   });
   if (new Set(confirmed).size !== confirmed.length) invalid('confirmed_fixed ids must be unique');
