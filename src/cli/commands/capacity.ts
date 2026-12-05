@@ -1,4 +1,5 @@
 import { Command } from 'commander';
+import { declareCommandEnvironment } from '../installer/command-environment';
 import {
   CapacityError,
   formatCapacityPublishResult,
@@ -47,8 +48,8 @@ export function buildCapacityCommand(ports: CapacityCommandPorts = {}): Command 
   const capacity = new Command('capacity')
     .description('Read and publish hourly capacity snapshots to a private control repository');
 
-  capacity
-    .command('show')
+  // Mixed group: the parent declares nothing, so a new subcommand fails the declaration check until it declares.
+  declareCommandEnvironment(capacity.command('show'), 'both')
     .description('Read the latest repo-harness.capacity.v1 snapshot over GitHub REST (older than 2 hours is unknown)')
     .option('--repo <owner/repo>', 'Override capacity.repository from ~/.repo-harness/config.json')
     .option('--issue <number>', 'Override capacity.issue from ~/.repo-harness/config.json')
@@ -70,8 +71,7 @@ export function buildCapacityCommand(ports: CapacityCommandPorts = {}): Command 
       }
     });
 
-  capacity
-    .command('publish')
+  declareCommandEnvironment(capacity.command('publish'), 'local')
     .description('Collect local capacity via the shared quota cache and PATCH the private snapshot issue when changed')
     .option('--dry-run', 'Verify private visibility and build the snapshot without calling PATCH')
     .option('--force', 'PATCH even when snapshot content is unchanged')

@@ -31,13 +31,13 @@ import {
 } from '../src/cli/commands/board';
 import { buildCapacityCommand } from '../src/cli/commands/capacity';
 import { buildProgram } from '../src/cli/index';
-import { assertCommandRunsOnProfile, RemoteOnlyCommandError } from '../src/cli/installer/remote-only';
+import { assertCommandRunsInEnvironment, RemoteOnlyCommandError } from '../src/cli/installer/command-environment';
 import { tmpWorkspace } from './helpers/repo-fixture';
 
 const workspaces: string[] = [];
 
 afterEach(() => {
-  process.exitCode = undefined;
+  process.exitCode = 0;
   while (workspaces.length > 0) {
     rmSync(workspaces.pop()!, { recursive: true, force: true });
   }
@@ -704,8 +704,9 @@ printf '%s\\n' '${JSON.stringify(list)}'
   test('root CLI gates capacity publish on cloud', () => {
     const capacityCommand = buildProgram().commands.find(command => command.name() === 'capacity');
     expect(capacityCommand?.commands.map(command => command.name()).sort()).toEqual(['publish', 'show']);
-    expect(() => assertCommandRunsOnProfile('cloud', 'capacity publish')).toThrow(RemoteOnlyCommandError);
-    expect(() => assertCommandRunsOnProfile('cloud', 'capacity show')).not.toThrow();
-    expect(() => assertCommandRunsOnProfile('local', 'capacity publish')).not.toThrow();
+    const sub = (name: string) => capacityCommand!.commands.find(command => command.name() === name)!;
+    expect(() => assertCommandRunsInEnvironment('cloud', sub('publish'))).toThrow(RemoteOnlyCommandError);
+    expect(() => assertCommandRunsInEnvironment('cloud', sub('show'))).not.toThrow();
+    expect(() => assertCommandRunsInEnvironment('local', sub('publish'))).not.toThrow();
   });
 });
