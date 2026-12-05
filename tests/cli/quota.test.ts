@@ -584,6 +584,7 @@ describe('seat quota routing', () => {
     };
     const mixedSeats = {
       ...DEFAULT_SEATS_CONFIG,
+      'worker-light': PI_ACP_SEATS['worker-light'],
       custom: { 'worker-ds': workerDeepseek, 'worker-acp': workerAcp },
       routing: {
         ...DEFAULT_SEATS_CONFIG.routing,
@@ -593,7 +594,7 @@ describe('seat quota routing', () => {
     const codexNormal = seatAccountQuotas([codexWith5h(10, 4, 30, 84)], mixedSeats.routing);
     expect(selectSeatRoute('simple_fast', mixedSeats, codexNormal)).toMatchObject({
       id: 'worker',
-      line: 'route simple_fast: worker (pi magpie/codex/gpt-6.2-sol high; chatgpt normal, pace -20)',
+      line: 'route simple_fast: worker (codex gpt-6.2-sol high; chatgpt normal, pace -20)',
     });
     // Exclude chatgpt via 5h tight -> GLM (worker-light, unmetered) wins ahead of DeepSeek (list tiebreak) and antigravity-acp (unknown).
     const codex5hTight = seatAccountQuotas([codexWith5h(88, 2, 30, 84)], mixedSeats.routing);
@@ -613,12 +614,12 @@ describe('seat quota routing', () => {
 
     // Pool fallback ranks known surplus ahead of tight, excludes 5h-tight candidates via workerQuotaEligible,
     // and keeps pool order when quota is unknown so subscription seats do not downgrade to Flash API.
-    const pool = [workerAgyClaudePool(), NATIVE_SEATS_PRESET.worker, DEFAULT_SEATS_CONFIG['worker-light']!];
+    const pool = [workerAgyClaudePool(), NATIVE_SEATS_PRESET.worker, mixedSeats['worker-light']];
     const knownFallbackQuota = seatAccountQuotas([codexWith5h(10, 4, 25, 18), ...agyNormal], mixedSeats.routing);
     expect(rankWorkerPoolFallback('worker-opus', pool, knownFallbackQuota)[0]).toEqual(NATIVE_SEATS_PRESET.worker);
     expect(workerQuotaEligible('worker-opus', NATIVE_SEATS_PRESET.worker, fiveHourHeadroomTight)).toBe(false);
     const unknownFallbackQuota = seatAccountQuotas([], mixedSeats.routing);
-    expect(rankWorkerPoolFallback('worker-opus', [NATIVE_SEATS_PRESET.worker, DEFAULT_SEATS_CONFIG['worker-light']!], unknownFallbackQuota)[0])
+    expect(rankWorkerPoolFallback('worker-opus', [NATIVE_SEATS_PRESET.worker, mixedSeats['worker-light']], unknownFallbackQuota)[0])
       .toEqual(NATIVE_SEATS_PRESET.worker);
 
     function workerAgyClaudePool(): SeatConfigV1 {

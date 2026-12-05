@@ -629,11 +629,13 @@ test('Codex isolated home holds only the magpie config.toml and no auth.json', a
   expect(() => prepareCodexHome(output)).toThrow('review_codex_home_unsafe');
 });
 
-test('a codex review uses native codex when installed without magpie or an isolated codex home', async () => {
+test.each(['explicit', 'fallback'] as const)('a codex review admits the native runtime state and skips magpie on %s selection', async selection => {
   const f = packetRoundFixture();
   const launchError = process.platform === 'darwin' ? 'fixture_start_failure' : 'OAR_REVIEW_ISOLATION_UNSUPPORTED_PLATFORM';
-  await expect(runReviewRound({ ...f.options, harness: 'codex' }, {
+  await expect(runReviewRound({ ...f.options, harness: selection === 'explicit' ? 'codex' : undefined }, {
     ...f.effects,
+    owner: () => 'codex',
+    installation: async (kind, executable) => kind === 'claude' ? { kind: 'not_found' } : f.effects.installation(kind, executable),
     assertMagpieReachable: async () => { throw new Error('native codex must not check magpie'); },
   })).rejects.toThrow(launchError);
   const session = readSessionArtifact<Record<string, unknown>>(join(f.dir, 'session.json'));
@@ -647,6 +649,7 @@ test('a codex review uses native codex when installed without magpie or an isola
     expect(spec.options.effort).toBe('high');
     expect(spec.options.env).toBeUndefined();
     expect(spec.isolation.paths.magpie).toBeUndefined();
+    expect(spec.isolation.paths.nativeCodexHome).toBe(f.options.endpoint.home);
   }
 }, 60_000);
 

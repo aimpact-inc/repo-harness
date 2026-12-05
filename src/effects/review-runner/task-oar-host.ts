@@ -251,9 +251,11 @@ export function assertHostLaunchAdmitted(spec: ReviewHostSpec, claimed: boolean)
 
 export async function openReviewHost(spec: ReviewHostSpec, print: (event: unknown) => void): Promise<OarReviewHost> {
   assertOarHostNode();
+  const nativeCodexHome = spec.isolation.paths.nativeCodexHome;
   if (spec.controlDirectory !== spec.isolation.paths.journal || spec.output !== spec.isolation.paths.output
     || readFileSync(spec.isolation.policyFile, 'utf8') !== reviewIsolationPolicy(spec.isolation.paths)
     || spec.installation.via !== 'executable' || spec.installation.command !== spec.launcher
+    || (nativeCodexHome !== undefined) !== (spec.kind === 'codex' && !spec.isolation.paths.magpie)
     || (spec.kind === 'pi' && (!spec.isolation.paths.piAgentDirectory
       || spec.options.env?.PI_CODING_AGENT_DIR !== spec.isolation.paths.piAgentDirectory
       || spec.options.env?.OAR_PI_AGENT_DIR !== spec.isolation.paths.piAgentDirectory))
@@ -274,7 +276,9 @@ export async function openReviewHost(spec: ReviewHostSpec, print: (event: unknow
   // From here a native reviewer child can exist until disposal. Cleanup of an
   // unbound host that exits without disposed.json must stay pending.
   writeSessionArtifact(join(spec.controlDirectory, 'session-opening.json'), { pid: process.pid });
-  return new OarReviewHost(await openNativeSession(reviewRuntime(spec.kind, spec.launcher), spec.installation, spec.options, deadline), print);
+  const options = nativeCodexHome === undefined ? spec.options
+    : { ...spec.options, env: { ...spec.options.env, CODEX_HOME: nativeCodexHome } };
+  return new OarReviewHost(await openNativeSession(reviewRuntime(spec.kind, spec.launcher), spec.installation, options, deadline), print);
 }
 
 /**

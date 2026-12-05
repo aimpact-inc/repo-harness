@@ -841,7 +841,7 @@ function reviewFixture() {
   const calls: string[] = [];
   let request: TaskRequest; let domain: Record<string, unknown>; let sent = 0;
   let verdict: 'PASS' | 'FAIL' = 'FAIL'; let prior = false;
-  const effects: TaskReviewEffects = { ...taskReviewRunner,
+  const effects: TaskReviewEffects = { ...taskReviewRunner, nativeCodexHome: () => endpointHome,
     owner: () => 'codex', installation: async (_kind, executable) => ({ kind: 'available', via: 'executable', command: executable ?? '/usr/bin/true' }), model: () => 'fixture-model', assertBinding: () => {}, ready: async () => {}, dispose: async () => { calls.push('dispose'); },
     assertMagpieReachable: async () => {},
     start: async (repo, spec, _command, _ready, _guard, authority) => {

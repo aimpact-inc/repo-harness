@@ -31,12 +31,10 @@ import {
   isClaudeOrNeonSeat,
   isCouncilSeat,
   isOptionalSeat,
-  isRetiredSeatModel,
   isReviewSeat,
   isSeatScaffoldSubAgent,
   neonDeepSeatStarter,
   piSubAgentModel,
-  retiredSeatModelField,
   seatHostId,
   seatRequiresEnabledHost,
   type BuiltinSeatId,
@@ -554,7 +552,6 @@ function SeatCard(props: {
           const suggested = () =>
             range().models.filter((e) => e.runtime === draft().runtime);
           const selected = () => suggested().find((e) => e.model === draft().model);
-          const retired = () => isRetiredSeatModel(draft().model);
           const review = () => isReviewSeat(props.seat);
           const council = () => isCouncilSeat(props.seat);
 
@@ -567,10 +564,7 @@ function SeatCard(props: {
               ? [
                   {
                     value: draft().model as string | null,
-                    label: retired()
-                      ? t("seats.model.retired", { model: draft().model! })
-                      : draft().model!,
-                    off: retired(),
+                    label: draft().model!,
                   },
                 ]
               : []),
@@ -1134,10 +1128,6 @@ export function SeatsSection(props: SeatsSectionProps) {
       return (err as Error).message;
     }
   });
-  const retiredField = computed(() => {
-    const d = draft();
-    return d ? retiredSeatModelField(d) : null;
-  });
   const notEnabled = computed(() => {
     const s = readySettings();
     const d = draft();
@@ -1388,8 +1378,7 @@ export function SeatsSection(props: SeatsSectionProps) {
                     props.form.request() === null ||
                     formLocked(props.form) ||
                     notEnabled().length > 0 ||
-                    refusedCode() !== null ||
-                    retiredField() !== null
+                    refusedCode() !== null
                   }
                   label={
                     props.form.save().kind === "saving"

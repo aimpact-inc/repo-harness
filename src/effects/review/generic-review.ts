@@ -80,7 +80,8 @@ function completedModel(session: Pick<ReviewSession<unknown>, 'control_directory
   return observation.actual_model;
 }
 /** Review-owned effects. A fixture may replace each one. */
-const reviewEffects = { model: completedModel, piExecutable, piReviewLaunchBlocker, resolvePiModel, assertMagpieReachable };
+const reviewEffects = { model: completedModel, piExecutable, piReviewLaunchBlocker, resolvePiModel, assertMagpieReachable,
+  nativeCodexHome: () => realpathSync(process.env.CODEX_HOME || join(osAccountHome(), '.codex')) };
 /** The reviewer runner and optional replacements of the review-owned effects. */
 export type ReviewEffects<Session, Endpoint> = ReviewerRunner<Session, Endpoint, TaskSessionAuthority> & Partial<typeof reviewEffects>;
 
@@ -196,10 +197,11 @@ export async function runReviewRound<Session, Endpoint>(options: ReviewOptions<E
       const requested = options.harness ?? (owner === 'claude' ? 'codex' : 'claude');
       if (!isReviewRuntimeId(requested)) throw new Error('review_harness_unsupported');
       let actual = requested; let reason: string | null = null;
-      const installed = await client.installation(actual, actual === 'pi' ? piCommand() : undefined);
+      let installed = await client.installation(actual, actual === 'pi' ? piCommand() : undefined);
       if (installed.kind !== 'available') {
-        if (installed.kind !== 'not_found' || options.harness || !owner || owner === 'pi'
-          || (await client.installation(owner)).kind !== 'available') throw new Error('review_provider_executable_missing_or_unsupported');
+        if (installed.kind !== 'not_found' || options.harness || !owner || owner === 'pi') throw new Error('review_provider_executable_missing_or_unsupported');
+        installed = await client.installation(owner);
+        if (installed.kind !== 'available') throw new Error('review_provider_executable_missing_or_unsupported');
         actual = owner; reason = `${requested} executable missing before start`;
         console.error(`Review fallback: ${reason}; actual harness=${actual}.`);
       }
@@ -264,6 +266,7 @@ export async function runReviewRound<Session, Endpoint>(options: ReviewOptions<E
     const repository = taskRepository(root);
     const isolationPaths = { subject: root, primary, ownerRecord: dir, journal: dir,
       gitCommonDir: repository.repository_id, output: outbox,
+      ...(session.actual_harness === 'codex' && !magpie ? { nativeCodexHome: client.nativeCodexHome() } : {}),
       ...(session.actual_harness === 'pi' ? { piAgentDirectory: runtimeHome } : {}), ...(magpie ? { magpie } : {}) };
     const policy = reviewIsolationPolicy(isolationPaths);
     const profilePath = join(dir, 'isolation.sb');

@@ -18,7 +18,7 @@ import { buildTaskMessageEvent } from '../src/core/fleet/admitted-task-message';
 import { readTaskMessageDelivery, sendTaskMessage } from '../src/effects/fleet/task-inbox';
 import { recordPrePromptInboxAccepted } from '../src/effects/review-runner/task-pre-prompt-inbox-consumer';
 import { OAR_OBSERVATION_PROTOCOL, oarObservationFile, type OarObservationSnapshot } from '../src/effects/terminal/task-runtime-observation';
-import { createPacketRoundFixtures, expectNoStoredPiProbe, expectGeneratedPiDirectory, resolveNode24, MAGPIE_CODEX_CONFIG, finding } from './helpers/acceptance-fixture';
+import { createPacketRoundFixtures, expectNoStoredPiProbe, expectGeneratedPiDirectory, resolveNode24, finding } from './helpers/acceptance-fixture';
 type TaskReviewEffects = ReviewEffects<TaskPaneBinding, HerdrCoreEndpoint>;
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -260,7 +260,7 @@ for (const harness of ['codex', 'claude', 'pi'] as const) darwinTest(`zero-model
 }, 90_000);
 
 // Mandatory B first proof. Dummy Node processes only; no OAR/vendor Session.
-darwinTest('OAR isolation: Seatbelt denies paired host and descendant writes with output-only allowance', async () => {
+for (const nativeCodex of [false, true]) darwinTest(`OAR isolation: Seatbelt confines host and descendant writes (${nativeCodex ? 'native Codex' : 'output only'})`, async () => {
   const { mkdirSync, writeFileSync, symlinkSync } = await import('node:fs');
   const { spawnSync } = await import('node:child_process');
   const { reviewIsolationPolicy, reviewHostTemporaryDirectory } = await import('../src/effects/review/review-isolation');
@@ -272,15 +272,20 @@ darwinTest('OAR isolation: Seatbelt denies paired host and descendant writes wit
   symlinkSync(protectedPaths[0]!, join(output, 'escape-link'));
   const forbidden = ['CLAUDE.md','AGENTS.md','settings.local.json','auth.json','.credentials.json','config.toml','agents/definition.md','skills/definition.md','rules/definition.md','plugins/definition.json','hooks/handler.sh'].map(path => join(output, path));
   for (const path of forbidden) { const { dirname } = await import('node:path'); mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, 'KEEP'); }
-  const nativeHome = join(root, 'native-home'); mkdirSync(join(nativeHome, '.codex', 'tmp'), { recursive: true }); mkdirSync(join(nativeHome, '.codex', 'thread-writer-locks'));
+  const nativeHome = join(root, 'native-home', '.codex');
   const isolated = join(output, '.codex-home'); mkdirSync(isolated, { mode: 0o700 });
-  const allowedNative = [join(isolated,'state_5.sqlite'),join(isolated,'cache.txt')];
-  const deniedNative = ['state_5.sqlite','state_5.sqlite-wal','state_5.sqlite-shm','logs_2.sqlite','logs_2.sqlite-wal','logs_2.sqlite-shm','goals_1.sqlite','memories_1.sqlite','queue_1.sqlite','installation_id','tmp/state','thread-writer-locks/lock','config.toml','auth.json','AGENTS.md','rules/rule.md','skills/skill.md','other-state.json'].map(path => join(nativeHome, '.codex', path));
+  const databasesAndLocks = ['state_5.sqlite', 'state_5.sqlite-wal', 'state_5.sqlite-shm', 'state_5.sqlite-journal',
+    'logs_2.sqlite', 'goals_1.sqlite', 'memories_1.sqlite', 'queue_1.sqlite', 'thread_history_1.sqlite', 'thread-writer-locks/.coordination.lock'];
+  const allowedNative = [join(isolated, 'state_5.sqlite'), join(isolated, 'cache.txt'),
+    ...(nativeCodex ? databasesAndLocks.map(path => join(nativeHome, path)) : [])];
+  const deniedNative = [...(nativeCodex ? [] : databasesAndLocks), 'installation_id', 'tmp/state', 'config.toml', 'auth.json',
+    'state_5.sqlite.bak', 'thread-writer-locks-other/lock', 'thread-writer-locks/auth.json', 'AGENTS.md', 'rules/rule.md',
+    'skills/skill.md', 'other-state.json'].map(path => join(nativeHome, path));
   const isolatedDenied = [join(isolated,'auth.json'),join(isolated,'config.toml')];
   for (const path of [...allowedNative, ...deniedNative, ...isolatedDenied]) { const { dirname } = await import('node:path'); mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, 'KEEP'); }
   const targets = [...protectedPaths, join(output, 'escape-link'), join(output, '../subject/protected.txt'), ...forbidden, ...deniedNative, ...isolatedDenied];
-  const policy = reviewIsolationPolicy({ subject, primary, ownerRecord: owner, journal, gitCommonDir: git, output });
-  expect(policy).not.toContain(nativeHome);
+  const policy = reviewIsolationPolicy({ subject, primary, ownerRecord: owner, journal, gitCommonDir: git, output,
+    ...(nativeCodex ? { nativeCodexHome: nativeHome } : {}) });
   const profile = join(root, 'profile.sb'); writeFileSync(profile, policy);
   const worker = join(root, 'worker.cjs');
   writeFileSync(worker, `
@@ -617,8 +622,9 @@ darwinTest('OAR native child cannot forge owner control evidence or signal/conne
   const { pathToFileURL } = await import('node:url');
   const { reviewIsolationPolicy, prepareReviewLauncher } = await import('../src/effects/review/review-isolation');
   const root = tmpWorkspace('oar-native-owner-evidence'); roots.push(root);
-  const owner = join(root, 'owner'), output = join(root, 'output'); mkdirSync(owner); mkdirSync(output);
-  const paths = { subject: owner, primary: owner, ownerRecord: owner, journal: owner, gitCommonDir: owner, output };
+  const owner = join(root, 'owner'), output = join(root, 'output'), nativeCodexHome = join(root, 'native-codex');
+  for (const directory of [owner, output, nativeCodexHome]) mkdirSync(directory);
+  const paths = { subject: owner, primary: owner, ownerRecord: owner, journal: owner, gitCommonDir: owner, output, nativeCodexHome };
   const policyFile = join(owner, 'profile.sb'); writeFileSync(policyFile, reviewIsolationPolicy(paths), { mode: 0o600 });
   const node = resolveNode24();
   const fixture = join(root, 'fixture-codex.cjs');

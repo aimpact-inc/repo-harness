@@ -104,7 +104,7 @@ export function createPacketRoundFixtures(roots: string[]) {
     const location = reviewLocation(fixture.root, fixture.authority);
     const packetPath = (round = 1) => join(reviewerRepo, '.ai/harness/runs/generic-review-input', location.key, `packet-${round}.txt`);
     const calls: string[] = [];
-    const effects: TaskReviewEffects = { ...taskReviewRunner,
+    const effects: TaskReviewEffects = { ...taskReviewRunner, nativeCodexHome: () => endpointHome,
       installation: async (_kind, executable) => { calls.push('installation'); return { kind: 'available', via: 'executable', command: executable ?? '/usr/bin/true' }; },
       start: async (_repo, _spec, _command, _ready, _guard, taskAuthority) => {
         expect(taskAuthority?.source).toBe(fixture.authority);

@@ -130,6 +130,9 @@ function ownedOutput(output: string): string {
  */
 export type CleanupReviewIsolationPaths = ReviewIsolationPaths & { readonly cleanup?: { readonly readDenied: readonly string[] } };
 
+// Literal Codex SQLite paths keep the home, unrelated files and future database names closed.
+const CODEX_REVIEW_DATABASES = ['state_5', 'logs_1', 'logs_2', 'goals_1', 'memories_1', 'queue_1', 'thread_history_1'] as const;
+
 /** Seatbelt owns enforcement. This emits OS policy, never vendor CLI arguments. */
 export function reviewIsolationPolicy(paths: CleanupReviewIsolationPaths, platform = process.platform): string {
   if (!isAbsolute(paths.output) || lstatSync(paths.output).isSymbolicLink() || !lstatSync(paths.output).isDirectory()) {
@@ -156,6 +159,19 @@ export function reviewIsolationPolicy(paths: CleanupReviewIsolationPaths, platfo
   }
   // Seatbelt matches resolved paths, so a link would leave its target readable.
   if (readDenied.some(path => realpathSync(path) !== path)) throw new Error('OAR_REVIEW_PROTECTED_PATH_UNSAFE');
+  let codexStatePolicy = '';
+  const codexHome = paths.nativeCodexHome;
+  if (codexHome !== undefined) {
+    if (!isAbsolute(codexHome) || realpathSync(codexHome) !== codexHome || !lstatSync(codexHome).isDirectory()
+      || [output, paths.subject, ...protectedEntries].some(path => {
+        const canonical = realpathSync(path);
+        return inside(canonical, codexHome) || inside(codexHome, canonical);
+      })) throw new Error('OAR_REVIEW_CODEX_HOME_UNSAFE');
+    const databases = CODEX_REVIEW_DATABASES.flatMap(name => ['', '-shm', '-wal', '-journal']
+      .map(suffix => `(literal ${JSON.stringify(join(codexHome, `${name}.sqlite${suffix}`))})`));
+    const locks = `(subpath ${JSON.stringify(join(codexHome, 'thread-writer-locks'))})`;
+    codexStatePolicy = `(allow file-write* ${[...databases, locks].join(' ')})\n`;
+  }
   // Every review agent is denied the operator console routes (#1770, M82).
   // Seatbelt "localhost" also matches this host's own addresses. A tcp "localhost"
   // rule lets ::ffff:127.0.0.1 through, so IPv6 TCP is denied whole; remote IPv4 stays open.
@@ -164,15 +180,13 @@ export function reviewIsolationPolicy(paths: CleanupReviewIsolationPaths, platfo
   const modelPortPolicy = paths.magpie ? `(allow network-outbound (remote tcp4 "localhost:${MAGPIE_PORT}"))\n` : '';
   const readPolicy = readDenied.map(path => `(deny file-read* (subpath ${JSON.stringify(path)}))\n`).join('');
   if (platform !== 'darwin') throw new Error('OAR_REVIEW_ISOLATION_UNSUPPORTED_PLATFORM');
-  // Output alone is writable; every real CODEX_HOME state grant is retired.
-  // Definitions, trust, settings/hooks and credentials stay denied even inside
-  // an otherwise writable tree. Nothing in HOME or a native config root opens.
+  // Keep the credential and configuration denies after the native state grant.
   const forbiddenFiles = '/(CLAUDE\\.md|AGENTS\\.md|settings[^/]*\\.json|\\.claude\\.json|config\\.toml|auth\\.json|\\.?credentials\\.json|secrets\\.json|token\\.json)$';
   const forbiddenDirectories = '/(\\.?hooks|\\.?agents|\\.?skills|\\.?rules|\\.?plugins)(/|$)';
   const exceptions = `(require-not (subpath ${JSON.stringify(output)}))`;
   // macOS resolves DNS through this system socket. Other local services remain denied.
   const unixSockets = '(require-all (remote unix-socket) (require-not (remote unix-socket (path-literal "/private/var/run/mDNSResponder"))))';
-  return `(version 1)\n(allow default)\n(deny file-write* (require-all ${exceptions} (require-not (literal "/dev/null"))))\n(deny file-write* (regex #"${forbiddenFiles}"))\n(deny file-write* (regex #"${forbiddenDirectories}"))\n(deny signal)\n(deny network-outbound ${unixSockets})\n${piPolicy}${networkPolicy}${modelPortPolicy}${readPolicy}`;
+  return `(version 1)\n(allow default)\n(deny file-write* (require-all ${exceptions} (require-not (literal "/dev/null"))))\n${codexStatePolicy}(deny file-write* (regex #"${forbiddenFiles}"))\n(deny file-write* (regex #"${forbiddenDirectories}"))\n(deny signal)\n(deny network-outbound ${unixSockets})\n${piPolicy}${networkPolicy}${modelPortPolicy}${readPolicy}`;
 
 }
 
