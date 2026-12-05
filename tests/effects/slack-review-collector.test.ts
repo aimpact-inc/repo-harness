@@ -4,7 +4,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { registerBot } from '../../src/effects/bot-registry';
-import { readSlackReviewThreads, SLACK_REPLY_LIMIT, startSlackReviewCollector } from '../../src/effects/operator/slack-review-collector';
+import { readSlackReviewThreads, readWindowsAcl, SLACK_REPLY_LIMIT, startSlackReviewCollector } from '../../src/effects/operator/slack-review-collector';
 import { startOperatorServer } from '../../src/effects/operator/server';
 import { writePrivateFile } from '../../src/effects/terminal/herdr-notify-install';
 import { decodeSlackReviews, parseReviewRequest, type SlackReviewThreadV1 } from '../../src/core/operator/slack-review';
@@ -183,6 +183,17 @@ describe('Dot review collector', () => {
     const grant = spawnSync(join(process.env.SystemRoot!, 'System32', 'icacls.exe'), [path, '/grant', '*S-1-1-0:(R)']);
     expect(grant.status).toBe(0);
     writePrivateFile(path, JSON.stringify({ protocol: 1, token: TOKEN, channel_id: CHANNEL }));
+
+    const stdout = await readWindowsAcl(path);
+    let acl: Record<string, unknown> | null;
+    try { acl = JSON.parse(stdout); }
+    catch { throw new Error(`Windows ACL PowerShell returned invalid JSON: ${JSON.stringify(stdout)}`); }
+    expect(acl).toEqual({
+      current: expect.stringMatching(/^S-1(?:-\d+)+$/u),
+      owner: acl?.current,
+      rules: [{ sid: acl?.current, allowed: true, inherited: false, readsData: true }],
+    });
+
     const { fetch } = slack([], {});
     expect(await readSlackReviewThreads({ env, fetch })).toEqual({ threads: [], truncated: false });
   });

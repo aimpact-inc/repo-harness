@@ -4,7 +4,7 @@
 // posts. The bot token is read from `slack.local.json` each cycle and stays in
 // this process; the cache holds only the projected snapshot.
 
-import { execFile } from 'node:child_process';
+import { execFile, type ExecFileException } from 'node:child_process';
 import { lstat, readFile } from 'node:fs/promises';
 import { join, win32 } from 'node:path';
 import { promisify } from 'node:util';
@@ -54,7 +54,7 @@ interface SlackConfig {
 
 const execFileAsync = promisify(execFile);
 
-async function readWindowsAcl(path: string): Promise<string> {
+export async function readWindowsAcl(path: string): Promise<string> {
   const systemRoot = process.env.SystemRoot;
   if (!systemRoot) throw new SlackReviewError('slack_config_invalid');
   const powershellHome = win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0');
@@ -78,10 +78,15 @@ for ($i = 0; $i -lt $dacl.Count; $i++) {
 $result = @{ current = $user.Value; owner = $descriptor.Owner.Value; rules = $rules }
 [Console]::Out.Write((Microsoft.PowerShell.Utility\\ConvertTo-Json -InputObject $result -Compress -Depth 3))`;
   // Load the JSON cmdlet from the installed Windows PowerShell, without inheriting user module paths.
-  const { stdout } = await execFileAsync(win32.join(powershellHome, 'powershell.exe'),
-    ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
-    { env: { SystemRoot: systemRoot, PSModulePath: win32.join(powershellHome, 'Modules'), RH_PRIVATE_FILE: path }, timeout: 10_000, windowsHide: true });
-  return stdout;
+  try {
+    const { stdout } = await execFileAsync(win32.join(powershellHome, 'powershell.exe'),
+      ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
+      { env: { SystemRoot: systemRoot, PSModulePath: win32.join(powershellHome, 'Modules'), RH_PRIVATE_FILE: path }, timeout: 10_000, windowsHide: true });
+    return stdout;
+  } catch (error) {
+    const { code, signal, stderr } = error as ExecFileException & { stderr?: string };
+    throw new Error(`Windows ACL PowerShell failed (${code ?? signal ?? 'unknown status'}): ${stderr?.trim() || 'empty stderr'}`);
+  }
 }
 
 /** An inherited rule, a rule for another SID, an unknown ACE type, or a missing read grant fails closed. */
