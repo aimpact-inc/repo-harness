@@ -600,6 +600,30 @@ describe("Batch 3B workspaces headless UI", () => {
     await app.press("id:drawer-close");
     expect(app.shows("id:drawer-close")).toBe(false);
   });
+
+  test("BoardPage shows parents read-only with one banner when seats are unavailable", async () => {
+    const app = await open("./test-entries/Batch3BEntry.tsx");
+    await app.press("id:switch-board");
+    const banner = translate("en", "board.seats.unavailable.title");
+    const seatsText = translate("en", "board.parents.seatsNone");
+    expect(app.texts()).toContain(seatsText);
+    expect(app.texts()).not.toContain(banner);
+
+    await app.press("id:toggle-seats-unavailable");
+    expect(app.shows("id:board-parent-row-500")).toBe(true);
+    expect(app.texts()).not.toContain(seatsText);
+    expect(app.texts().filter((text) => text === banner)).toHaveLength(1);
+    expect(app.texts()).toContain(translate("en", "board.reason.parents_hc_failed"));
+    expect(app.texts()).toContain("rh update");
+
+    await app.press("id:switch-board-office-room");
+    expect(app.shows("id:board-office-room")).toBe(false);
+    expect(app.texts().filter((text) => text === banner)).toHaveLength(1);
+
+    await app.press("id:toggle-seats-unavailable");
+    expect(app.shows("id:board-office-room")).toBe(true);
+    expect(app.texts()).not.toContain(banner);
+  });
 });
 
 describe("Batch 3C pure helpers", () => {

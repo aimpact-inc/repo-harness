@@ -22,7 +22,7 @@ import type {
   BoardPullRequestV1,
   BoardV1,
 } from "../../contracts/src/core/board/board";
-import { joinBoardParents } from "../../contracts/src/core/board/parents";
+import { joinBoardParents, type BoardParentV1 } from "../../contracts/src/core/board/parents";
 import { primaryPullRequest } from "../../contracts/src/core/board/pull-requests";
 import { isTaskMessagesTaskId } from "../../contracts/src/core/operator/task-messages";
 import type { BotAccessSnapshotV1 } from "../../contracts/src/core/operator/bot-access";
@@ -32,6 +32,7 @@ import type { SetupSnapshotV2 } from "../../contracts/src/core/setup/types";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
 import {
+  CommandLine,
   ExternalLink,
   RhBadge,
   RhButton,
@@ -61,6 +62,7 @@ import {
   itemStage,
   itemTerminals,
   shippedToday,
+  type BoardParentsReason,
   type BoardParentsRead,
   type BoardRead,
   type BoardRepositoryOption,
@@ -76,7 +78,12 @@ import type {
   AdvisorTranscriptRead,
   AdvisorTranscriptReader,
 } from "./OfficeAdvisorDialog";
-import { OfficeSetupChecklist, officeSetupRows, officeToolingFails } from "./OfficeSetupChecklist";
+import {
+  OfficeSetupChecklist,
+  officeSetupRows,
+  officeToolingFails,
+  SKILL_UPDATE_COMMAND,
+} from "./OfficeSetupChecklist";
 import { createQuotaController } from "./quota-api";
 import {
   createSeatOverridesController,
@@ -106,6 +113,18 @@ function rowTime(item: BoardItemV1, pr: BoardPullRequestV1 | null): string | nul
   return item.claim_status.status_kind === "observed"
     ? item.claim_status.created_at
     : null;
+}
+
+/** One source banner for a seats read that ended `unavailable`: the parents stay readable without seats. */
+function SeatsUnavailableBanner(props: { readonly reason: BoardParentsReason }) {
+  return (
+    <RhErrorBanner
+      tone="warning"
+      title={t("board.seats.unavailable.title")}
+      detail={t(`board.reason.${props.reason}` as OperatorMessageKey)}
+      action={<CommandLine command={SKILL_UPDATE_COMMAND} />}
+    />
+  );
 }
 
 export interface BoardPageProps {
@@ -363,13 +382,23 @@ export function BoardPage(props: BoardPageProps) {
     () => (isSeatsSubpage() && props.origin ? `${props.origin}:${props.refreshTick}` : null),
   );
 
-  const joinedParents = computed(() => {
+  const seatsUnavailable = computed<BoardParentsReason | null>(() => {
+    const s = curSeats();
+    return s?.state === "unavailable" ? s.reason : null;
+  });
+
+  // `seats: null` marks a parent whose seats were not read; no count is synthesized.
+  const joinedParents = computed<readonly (BoardParentV1 & { readonly seats: number | null })[]>(() => {
     const p = curParents();
     const s = curSeats();
-    if (!p || p.state !== "ok" || !s || s.state !== "ok") return [];
+    if (!p || p.state !== "ok" || !s || s.state === "pending") return [];
+    const rows =
+      s.state === "ok"
+        ? joinBoardParents(p.list, s.seats).parents
+        : p.list.parents.map((parent) => ({ ...parent, seats: null }));
     const q = parentQuery().trim().toLowerCase();
     const num = q.replace(/^#/u, "");
-    return joinBoardParents(p.list, s.seats).parents.filter((row) => {
+    return rows.filter((row) => {
       if (q === "") return true;
       return (
         (/^[0-9]+$/u.test(num) && String(row.number).startsWith(num)) ||
@@ -518,23 +547,30 @@ export function BoardPage(props: BoardPageProps) {
             );
             return (
               <View class="gap-4">
-                <BoardOfficeRoom
-                  repository={repoName()}
-                  repositoryId={roomRepoId()}
-                  parent={officeRoomParent()}
-                  defaultBranch={defaultBranch()}
-                  room={roomModel()}
-                  reading={reading()}
-                  place={place()}
-                  origin={props.origin}
-                  setupRows={setupRowsList()}
-                  showSetup={!officeLit(roomModel()) || officeToolingFails(setupRowsList())}
-                  onOpen={props.onOpen}
-                  writeBoss={props.writeBoss}
-                  readAdvisor={props.readAdvisor}
-                  writeAdvisor={props.writeAdvisor}
-                  initialAdvisorTranscript={props.initialAdvisorTranscript}
-                />
+                <If
+                  when={seatsUnavailable()}
+                  else={
+                    <BoardOfficeRoom
+                      repository={repoName()}
+                      repositoryId={roomRepoId()}
+                      parent={officeRoomParent()}
+                      defaultBranch={defaultBranch()}
+                      room={roomModel()}
+                      reading={reading()}
+                      place={place()}
+                      origin={props.origin}
+                      setupRows={setupRowsList()}
+                      showSetup={!officeLit(roomModel()) || officeToolingFails(setupRowsList())}
+                      onOpen={props.onOpen}
+                      writeBoss={props.writeBoss}
+                      readAdvisor={props.readAdvisor}
+                      writeAdvisor={props.writeAdvisor}
+                      initialAdvisorTranscript={props.initialAdvisorTranscript}
+                    />
+                  }
+                >
+                  {(reason) => <SeatsUnavailableBanner reason={reason()} />}
+                </If>
 
                 <If
                   when={
@@ -622,102 +658,99 @@ export function BoardPage(props: BoardPageProps) {
                 }
               >
                 <If
-                  when={curSeats()!.state === "ok"}
-                  else={
-                    <If
-                      when={curSeats()!.state === "pending"}
-                      else={
-                        <RhEmptyState
-                          icon="board"
-                          title={t("board.parents.failed.title")}
-                          body={t(
-                            `board.reason.${
-                              (curSeats() as Extract<BoardSeatsRead, { state: "unavailable" }>)
-                                .reason
-                            }` as OperatorMessageKey,
-                          )}
-                        />
-                      }
-                    >
-                      <RhSpinner label={t("board.loading.title")} />
-                    </If>
-                  }
+                  when={curSeats()!.state !== "pending"}
+                  else={<RhSpinner label={t("board.loading.title")} />}
                 >
-                  <If
-                    when={
-                      (curParents() as Extract<BoardParentsRead, { state: "ok" }>).list
-                        .parents.length > 0
-                    }
-                    else={
-                      <RhEmptyState
-                        icon="board"
-                        title={t("board.parents.empty.title")}
-                        body={t("board.parents.empty.body")}
-                      />
-                    }
-                  >
+                  <View class="gap-4">
+                    <If when={seatsUnavailable()}>
+                      {(reason) => <SeatsUnavailableBanner reason={reason()} />}
+                    </If>
                     <If
-                      when={joinedParents().length > 0}
+                      when={
+                        (curParents() as Extract<BoardParentsRead, { state: "ok" }>).list
+                          .parents.length > 0
+                      }
                       else={
                         <RhEmptyState
                           icon="board"
-                          title={t("board.parents.noMatch.title")}
-                          body={t("board.parents.noMatch.body", {
-                            query: parentQuery().trim(),
-                          })}
+                          title={t("board.parents.empty.title")}
+                          body={t("board.parents.empty.body")}
                         />
                       }
                     >
-                      <RhCard class="p-0 overflow-hidden gap-0">
-                        <Each of={joinedParents()} key={(p) => p.number}>
-                          {(p) => (
-                            <Button
-                              testID={`board-parent-row-${p().number}`}
-                              onPress={() =>
-                                props.onOpen(
-                                  boardLocation({
-                                    repository_id: listRepository()!,
-                                    parent: p().number,
-                                    issue: null,
-                                    layout: "list",
-                                  }),
-                                )
-                              }
-                              class="px-4 py-3 border-b border-hairline flex-row flex-wrap items-center justify-between gap-3 hover:bg-fill-hover"
-                            >
-                              <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
-                                <RhStatusDot tone={p().seats > 0 ? "info" : "neutral"} />
-                                <Text
-                                  class="text-[12px] text-muted-foreground shrink-0"
-                                  style={{ fontFamily: FONT_MONO }}
-                                >
-                                  {`#${p().number}`}
-                                </Text>
-                                <Text class="text-[14px] font-medium text-strong flex-1 min-w-0">
-                                  {p().title}
-                                </Text>
-                              </View>
-                              <View class="flex-row items-center gap-4 shrink-0">
-                                <Text class="text-[13px] text-foreground">
-                                  {`${p().sub_issues.completed}/${p().sub_issues.total}`}
-                                </Text>
-                                <Text class="text-[12px] text-muted-foreground">
-                                  {p().seats === 0
-                                    ? t("board.parents.seatsNone")
-                                    : p().seats === 1
-                                      ? t("board.parents.seatsOne")
-                                      : t("board.parents.seats", { count: p().seats })}
-                                </Text>
-                                <Text class="text-[12px] text-muted-foreground">
-                                  {ageWords(p().updated_at, now())}
-                                </Text>
-                              </View>
-                            </Button>
-                          )}
-                        </Each>
-                      </RhCard>
+                      <If
+                        when={joinedParents().length > 0}
+                        else={
+                          <RhEmptyState
+                            icon="board"
+                            title={t("board.parents.noMatch.title")}
+                            body={t("board.parents.noMatch.body", {
+                              query: parentQuery().trim(),
+                            })}
+                          />
+                        }
+                      >
+                        <RhCard class="p-0 overflow-hidden gap-0">
+                          <Each of={joinedParents()} key={(p) => p.number}>
+                            {(p) => (
+                              <Button
+                                testID={`board-parent-row-${p().number}`}
+                                onPress={() =>
+                                  props.onOpen(
+                                    boardLocation({
+                                      repository_id: listRepository()!,
+                                      parent: p().number,
+                                      issue: null,
+                                      layout: "list",
+                                    }),
+                                  )
+                                }
+                                class="px-4 py-3 border-b border-hairline flex-row flex-wrap items-center justify-between gap-3 hover:bg-fill-hover"
+                              >
+                                <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
+                                  <RhStatusDot
+                                    tone={
+                                      p().seats === null
+                                        ? "unknown"
+                                        : p().seats! > 0
+                                          ? "info"
+                                          : "neutral"
+                                    }
+                                  />
+                                  <Text
+                                    class="text-[12px] text-muted-foreground shrink-0"
+                                    style={{ fontFamily: FONT_MONO }}
+                                  >
+                                    {`#${p().number}`}
+                                  </Text>
+                                  <Text class="text-[14px] font-medium text-strong flex-1 min-w-0">
+                                    {p().title}
+                                  </Text>
+                                </View>
+                                <View class="flex-row items-center gap-4 shrink-0">
+                                  <Text class="text-[13px] text-foreground">
+                                    {`${p().sub_issues.completed}/${p().sub_issues.total}`}
+                                  </Text>
+                                  <If when={p().seats !== null}>
+                                    <Text class="text-[12px] text-muted-foreground">
+                                      {p().seats === 0
+                                        ? t("board.parents.seatsNone")
+                                        : p().seats === 1
+                                          ? t("board.parents.seatsOne")
+                                          : t("board.parents.seats", { count: p().seats! })}
+                                    </Text>
+                                  </If>
+                                  <Text class="text-[12px] text-muted-foreground">
+                                    {ageWords(p().updated_at, now())}
+                                  </Text>
+                                </View>
+                              </Button>
+                            )}
+                          </Each>
+                        </RhCard>
+                      </If>
                     </If>
-                  </If>
+                  </View>
                 </If>
               </If>
             </If>
