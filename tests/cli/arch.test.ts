@@ -453,7 +453,7 @@ describe('rh arch', () => {
       expect(existsSync(join(spacedSibling, '.codegraph'))).toBe(false);
     }
 
-    // 8e. Real pinned archctx@0.18.5 read-only commands leave zero SQLite sidecars so subsequent public seed succeeds.
+    // 8e. Real pinned archctx@0.18.6 read-only commands leave zero SQLite sidecars so subsequent public seed succeeds.
     const readChecks: Array<{ args: readonly string[]; allowedStatuses: readonly number[] }> = [
       { args: ['doctor', '--json'], allowedStatuses: [0] },
       { args: ['prepare', '--task', 'verify-zero-sidecars', '--json'], allowedStatuses: [0] },
@@ -498,7 +498,7 @@ describe('rh arch', () => {
       expect(existsSync(join(crSibling, '.codegraph'))).toBe(false);
     }
 
-    // 8g. Real lockfile-installed archctx@0.18.5 fails closed on an unrelated SQLite DB with overlapping table names
+    // 8g. Real lockfile-installed archctx@0.18.6 fails closed on an unrelated SQLite DB with overlapping table names
     // (preserving exact DB, -wal, and -shm bytes when ARCHCONTEXT_LOCAL_STORE_PATH is passed via rh arch).
     const foreignStoreDir = mkdtempSync(join(tmpdir(), 'repo-harness-foreign-store-'));
     roots.push(foreignStoreDir);
@@ -656,7 +656,7 @@ describe('rh arch', () => {
       expect(readFileSync(targetLockPath, 'utf8')).toBe(targetLockPayload);
     }
 
-    // 8h. Real lockfile-installed archctx@0.18.5 fails closed when a WAL DB holds legacy v1 core tables +
+    // 8h. Real lockfile-installed archctx@0.18.6 fails closed when a WAL DB holds legacy v1 core tables +
     // custom/spoofed objects, or matches v1/v2 cache column layouts alongside generated columns and custom indexes.
     const legacyCoreSql = `
       PRAGMA journal_mode = WAL;

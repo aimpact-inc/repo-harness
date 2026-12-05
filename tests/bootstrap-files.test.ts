@@ -1688,7 +1688,7 @@ print(json.dumps({
       const rootPkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as {
         dependencies?: { archctx?: string };
       };
-      const pinnedArchctx = rootPkg.dependencies?.archctx ?? "0.18.5";
+      const pinnedArchctx = rootPkg.dependencies?.archctx ?? "0.18.6";
 
       const gitAt = (cwd: string, ...args: string[]) => {
         const res = spawnSync("git", args, { cwd, encoding: "utf-8" });

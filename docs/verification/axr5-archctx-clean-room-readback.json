@@ -3,20 +3,20 @@
   "status": "verified",
   "source": {
     "repository": "Ancienttwo/arch-context",
-    "revision": "0e87448fac5914539ade84b4a1a7e140641a9f7d",
+    "revision": "87af2b72400120c3dc8e697bfa5c669f6d27a56f",
     "archiveMode": "git-archive",
     "dirtySourceUsed": false
   },
   "packages": {
     "contracts": {
       "name": "archctx-contracts",
-      "version": "0.18.5",
-      "file": "archctx-contracts-0.18.5.tgz"
+      "version": "0.18.6",
+      "file": "archctx-contracts-0.18.6.tgz"
     },
     "archctx": {
       "name": "archctx",
-      "version": "0.18.5",
-      "file": "archctx-0.18.5.tgz"
+      "version": "0.18.6",
+      "file": "archctx-0.18.6.tgz"
     }
   },
   "consumer": {
@@ -35,7 +35,7 @@
       "schemaVersion": "archcontext.capabilities/v1",
       "package": {
         "name": "archctx",
-        "version": "0.18.5"
+        "version": "0.18.6"
       },
       "protocols": {
         "projectionRequest": "archcontext.projection-request/v1",
