@@ -1543,8 +1543,7 @@ ${agyCatalogScript('signed_out', '1.5.21')}`);
     const resets7d = new Date(clock + 84 * HOUR).toISOString();
     const agyState = join(f.home, 'agy-remaining');
     writeFileSync(agyState, '80');
-    writeFileSync(join(f.env.PATH, 'agy'), `#!${process.execPath}
-${agyCatalogScript(['gemini-4-neon', 'claude-opus-5-5-high', 'gemini-4-carbon-high'], '1.5.21', `
+    writeFixtureCommand(f.env.PATH, 'agy', agyCatalogScript(['gemini-4-neon', 'claude-opus-5-5-high', 'gemini-4-carbon-high'], '1.5.21', `
   const fs = require('node:fs');
   fs.appendFileSync(${JSON.stringify(f.agyLog)}, JSON.stringify(process.argv.slice(2)) + '\\n');
   const rem = fs.readFileSync(${JSON.stringify(agyState)}, 'utf8').trim();
@@ -1553,8 +1552,8 @@ ${agyCatalogScript(['gemini-4-neon', 'claude-opus-5-5-high', 'gemini-4-carbon-hi
   console.log('Claude and GPT models\\tWeekly Limit Remaining\\t70%\\t${resets7d}');
   console.log('Claude and GPT models\\tFive Hour Limit Remaining\\t90%\\t${resets5h}');
   process.exit(0);
-`)}`, { mode: 0o755 });
-    writeFileSync(join(f.env.PATH, 'codex'), `#!${process.execPath}
+`));
+    writeFixtureCommand(f.env.PATH, 'codex', `
 const fs = require('node:fs');
 const out = m => process.stdout.write(JSON.stringify(m) + '\\n');
 require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
@@ -1568,7 +1567,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
       credits: null, planType: 'pro', rateLimitReachedType: null,
     } } });
   }
-});`, { mode: 0o755 });
+});`);
     const count = (path: string) => existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n').filter(Boolean).length : 0;
 
     // Ten reads within the TTL interval spawn each provider once and write a 0600 repo-harness.quota.v1 cache.
@@ -1631,7 +1630,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     const profileB = join(f.home, 'codex-b');
     mkdirSync(profileA);
     mkdirSync(profileB);
-    writeFileSync(join(f.env.PATH, 'codex'), `#!${process.execPath}
+    writeFixtureCommand(f.env.PATH, 'codex', `
 const fs = require('node:fs');
 const out = m => process.stdout.write(JSON.stringify(m) + '\\n');
 require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
@@ -1646,16 +1645,15 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
       credits: null, planType: 'pro', rateLimitReachedType: null,
     } } });
   }
-});`, { mode: 0o755 });
-    writeFileSync(join(f.env.PATH, 'agy'), `#!${process.execPath}
-${agyCatalogScript(['gemini-4-neon', 'claude-opus-5-5-high', 'gemini-4-carbon-high'], '1.5.21', `
+});`);
+    writeFixtureCommand(f.env.PATH, 'agy', agyCatalogScript(['gemini-4-neon', 'claude-opus-5-5-high', 'gemini-4-carbon-high'], '1.5.21', `
   require('node:fs').appendFileSync(${JSON.stringify(f.agyLog)}, 'usage\\n');
   console.log('Gemini Models\\tWeekly Limit Remaining\\t80%\\t${resets7d}');
   console.log('Gemini Models\\tFive Hour Limit Remaining\\t90%\\t${resets5h}');
   console.log('Claude and GPT models\\tWeekly Limit Remaining\\t70%\\t${resets7d}');
   console.log('Claude and GPT models\\tFive Hour Limit Remaining\\t90%\\t${resets5h}');
   process.exit(0);
-`)}`, { mode: 0o755 });
+`));
     const count = (path: string) => existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n').filter(Boolean).length : 0;
 
     // 1. Different CODEX_HOME under the same HOME must not reuse another profile's cached chatgpt reading.
