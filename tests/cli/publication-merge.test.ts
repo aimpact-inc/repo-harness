@@ -36,7 +36,7 @@ interface MergeInProcessOptions {
   /** Internal seam: deterministic clock for the bounded readback window. */
   readonly readbackNow?: () => number;
   /** Internal seam: simulate a slow provider call before the fake answer. */
-  readonly beforeCall?: (args: readonly string[]) => void;
+  readonly beforeCall?: (args: readonly string[], afterMerge: boolean) => void;
   /** Internal seam: observe the timeout passed to each readback call. */
   readonly readbackTimeout?: (milliseconds: number) => void;
   /** The reviewed head and base; default HEAD and BASE. */
@@ -55,10 +55,10 @@ function mergeInProcessAt(root: string, scenario: PublicationMergeScenario, opti
     repo_root: root, repository: REPOSITORY, provider_repository_id: REPOSITORY_ID, pr_number: PR,
     expected_head_sha: options.head ?? HEAD, expected_base_sha: options.base ?? BASE,
     gh_runner: (args) => {
-      options.beforeCall?.(args);
+      options.beforeCall?.(args, calls.some(isMergeMutation));
       calls.push([...args]);
-      const prReadback = args[0] === 'api' && args[1] === `repos/${REPOSITORY}/pulls/${PR}`;
-      const response = fakeGhResponse(args, scenario, prReadback ? readbacks++ : 0);
+      const prReadback = args[0] === 'api' && args[1] === `repos/${REPOSITORY}/pulls/${PR}` && calls.some(isMergeMutation);
+      const response = fakeGhResponse(args, scenario, prReadback ? readbacks++ : -1);
       return { status: response.status as number, stdout: response.stdout, stderr: response.stderr };
     },
     ...(options.readbackWait ? { readback_wait: options.readbackWait } : {}),
@@ -88,6 +88,9 @@ function mergeCli(scenario: PublicationMergeScenario, head = HEAD) {
   return { status: result.status, document: JSON.parse(result.stdout) as Record<string, any>, calls, mutations: calls.filter(isMergeMutation), index };
 }
 
+const readbackCalls = (calls: readonly string[][]) => calls.slice(calls.findIndex(isMergeMutation) + 1)
+  .filter(args => args[0] === 'api' && args[1] === `repos/${REPOSITORY}/pulls/${PR}`);
+
 const policy = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
 
 describe('publication merge uses base protection contexts', () => {
@@ -109,6 +112,7 @@ describe('publication merge uses base protection contexts', () => {
     ['missing', checks.slice(0, 1), contexts, {}, 'provider_data_incomplete'],
     ['red', [checks[0]!, { ...checks[1]!, bucket: 'fail' }], contexts, {}, 'checks_failed'],
     ['ruleset red', [...checks, { name: 'Ruleset Check', bucket: 'fail', link: 'https://ci.example.com/ruleset/42' }], contexts, {}, 'checks_failed'],
+    ['ruleset startup failure', [...checks, { name: 'Ruleset Check', bucket: 'fail', conclusion: 'startup_failure', link: 'https://ci.example.com/ruleset/42' }], contexts, {}, 'checks_failed'],
     ['ruleset pending', [...checks, { name: 'Ruleset Check', bucket: 'pending', link: 'https://ci.example.com/ruleset/42' }], contexts, {}, 'checks_pending'],
     ['ruleset Actions head mismatch', [...checks.map(check => ({ ...check, link: 'https://ci.example.com/build/42' })), { name: 'Ruleset Check', bucket: 'pass', link: checks[0]!.link }], contexts, { head_sha: 'f'.repeat(40) }, 'provider_data_incomplete'],
     ['empty protection', checks, [], {}, 'provider_data_incomplete'],
@@ -194,15 +198,15 @@ describe('publication merge refusals send no merge request', () => {
     expect(mutations).toHaveLength(0);
   });
 
-  test('a body that only refers to a linked issue is a closing reference mismatch', () => {
-    const { result, mutations } = mergeInProcess(passingScenario({ body: 'Refs #12', closing: [`${REPOSITORY}#12`] }));
-    expect(result.document).toMatchObject({ ok: false, exit_code: 4, error: 'closing_references_mismatch' });
-    expect(failureOf(result).message).toContain(`GitHub links [${REPOSITORY}#12]`);
-    expect(mutations).toHaveLength(0);
+  test('the squash body preserves references without treating them as closing keywords', () => {
+    const { result, mutations } = mergeInProcess(passingScenario({ body: 'Refs #12' }));
+    expect(result.exit_code).toBe(0);
+    expect(mutations).toHaveLength(1);
+    expect(mutations[0]).toContain('commit_message=Refs #12');
   });
 
   test('a title closing keyword without a provider link is a closing reference mismatch', () => {
-    const { result, mutations } = mergeInProcess(passingScenario({ title: 'Ship it, fixes #9', body: '', closing: [] }));
+    const { result, mutations } = mergeInProcess(passingScenario({ title: 'Ship it, fixes #9', body: '' }));
     expect(result.document).toMatchObject({ ok: false, exit_code: 4, error: 'closing_references_mismatch' });
     expect(failureOf(result).message).toContain(`commit message closes [${REPOSITORY}#9]`);
     expect(mutations).toHaveLength(0);
@@ -210,7 +214,7 @@ describe('publication merge refusals send no merge request', () => {
 
   test('a closing keyword before a pull request URL is refused and names the target', () => {
     const pull = 'https://github.com/o/r/pull/9#issuecomment-123';
-    const { result, mutations } = mergeInProcess(passingScenario({ body: `Closes #7\nFixes ${pull}` }));
+    const { result, mutations } = mergeInProcess(passingScenario({ body: `Closes #7\nFixes ${pull}`, closingIssues: [{ number: 7 }] }));
     expect(result.document).toMatchObject({ ok: false, exit_code: 4, error: 'closing_references_mismatch' });
     expect(failureOf(result).message).toContain(`unsupported targets [${pull}]`);
     expect(mutations).toHaveLength(0);
@@ -223,9 +227,29 @@ describe('publication merge refusals send no merge request', () => {
     expect(mutations).toHaveLength(0);
   });
 
-  test('more than 100 closing links fail closed', () => {
-    const { result, mutations } = mergeInProcess(passingScenario({ closingHasNextPage: true }));
-    expect(result.document).toMatchObject({ ok: false, exit_code: 4, error: 'closing_references_incomplete' });
+  test('closing references compare the complete REST body to every provider page', () => {
+    const body = Array.from({ length: 101 }, (_, index) => `Closes #${index + 1}`).join('\n');
+    const closingIssues = Array.from({ length: 101 }, (_, index) => ({ number: index + 1 }));
+    const { result, mutations } = mergeInProcess(passingScenario({ body, closingIssues }));
+    expect(result.exit_code).toBe(0);
+    expect(mutations[0]).toContain(`commit_message=${body}`);
+  });
+
+  test('manual Development-sidebar closing connections are reconciled before merge', () => {
+    const closingIssues = [{ number: 12, manual: true }];
+    const mismatch = mergeInProcess(passingScenario({ body: 'Refs #12', closingIssues }));
+    expect(mismatch.result.document).toMatchObject({ ok: false, exit_code: 4, error: 'closing_references_mismatch' });
+    expect(failureOf(mismatch.result).message).toContain(`GitHub links [${REPOSITORY}#12]`);
+    expect(mismatch.mutations).toHaveLength(0);
+
+    const declared = mergeInProcess(passingScenario({ body: 'Closes #12', closingIssues }));
+    expect(declared.result.exit_code).toBe(0);
+    expect(declared.mutations).toHaveLength(1);
+  });
+
+  test('an issue named in the squash body must exist in the provider closing links', () => {
+    const { result, mutations } = mergeInProcess(passingScenario({ body: 'Closes #123456789' }));
+    expect(result.document).toMatchObject({ ok: false, exit_code: 4, error: 'closing_references_mismatch' });
     expect(mutations).toHaveLength(0);
   });
 
@@ -257,11 +281,17 @@ describe('publication merge execution', () => {
     expect(mutations[0]).toEqual(['api', `repos/${REPOSITORY}/pulls/${PR}/merge`, '--method', 'PUT',
       '-f', 'merge_method=squash', '-f', `sha=${HEAD}`, '-f', `commit_title=Ship the executor (#${PR})`,
       '-f', 'commit_message=Closes #7\n\nDetails.', '--hostname', 'github.com']);
-    // Every REST and CLI call names the repository; nothing reads the local remote.
+    // Both transports name the repository explicitly.
     for (const call of calls) {
-      if (call[0] === 'api' && call[1] !== 'graphql') expect(call[1]!.startsWith(`repos/${REPOSITORY}`)).toBe(true);
-      if (call[0] !== 'api') expect(call).toContain(`github.com/${REPOSITORY}`);
-      if (call[0] === 'api') expect(call.slice(-2)).toEqual(['--hostname', 'github.com']);
+      expect(call[0]).toBe('api');
+      if (call[1] === 'graphql') {
+        if (call.some(arg => arg.includes('closingIssuesReferences'))) {
+          const [owner, name] = REPOSITORY.split('/');
+          expect(call).toContain(`owner=${owner}`);
+          expect(call).toContain(`name=${name}`);
+        } else expect(call.some(arg => arg.startsWith('repoId='))).toBe(true);
+      } else expect(call[1]!.startsWith(`repos/${REPOSITORY}`)).toBe(true);
+      expect(call.slice(-2)).toEqual(['--hostname', 'github.com']);
     }
   });
 
@@ -293,7 +323,18 @@ describe('publication merge execution', () => {
     expect(run.status).toBe(0);
     expect(run.document).toMatchObject({ merge_commit_sha: MERGE_COMMIT, parent_sha: BASE });
     expect(run.mutations).toHaveLength(1);
-    expect(run.calls.filter((args) => args[0] === 'api' && args[1] === `repos/${REPOSITORY}/pulls/${PR}`)).toHaveLength(2);
+    expect(readbackCalls(run.calls)).toHaveLength(2);
+  }, 120_000);
+
+  test.each(['reviews', 'check runs'] as const)('the merge CLI handles large REST %s', (source) => {
+    const largeBody = 'x'.repeat(63_000);
+    const run = mergeCli(passingScenario(source === 'reviews' ? {
+      existingReviews: Array.from({ length: 17 }, (_, index) => ({
+        body: largeBody, html_url: `https://github.com/${REPOSITORY}/pull/${PR}#pullrequestreview-${index + 1}`,
+      })),
+    } : { largeCheckOutput: true }));
+    expect(run.document).toMatchObject({ merge_commit_sha: MERGE_COMMIT });
+    expect(run.mutations).toHaveLength(1);
   }, 120_000);
 
   test('the CLI exits 3 for an off switch without a mutation', () => {
@@ -395,7 +436,7 @@ describe('publication merge execution', () => {
     expect(result.exit_code).toBe(0);
     expect(result.document).toMatchObject({ merge_commit_sha: MERGE_COMMIT, parent_sha: BASE });
     expect(mutations).toHaveLength(1);
-    expect(calls.filter((args) => args[0] === 'api' && args[1] === `repos/${REPOSITORY}/pulls/${PR}`)).toHaveLength(2);
+    expect(readbackCalls(calls)).toHaveLength(2);
   });
 
   test('a readback that never shows the merge exits 5 with not-merged evidence', () => {
@@ -405,7 +446,7 @@ describe('publication merge execution', () => {
     expect(failureOf(result).message).toContain('merged=false');
     expect(failureOf(result).message).toContain('did not confirm the merge');
     expect(mutations).toHaveLength(1);
-    const readbacks = calls.filter((args) => args[0] === 'api' && args[1] === `repos/${REPOSITORY}/pulls/${PR}`);
+    const readbacks = readbackCalls(calls);
     expect(readbacks.length).toBeGreaterThan(1);
     expect(readbacks.length).toBeLessThanOrEqual(13);
   });
@@ -415,14 +456,14 @@ describe('publication merge execution', () => {
     const { result, calls, mutations } = mergeInProcess(passingScenario({ readback: 'merged' }), {
       readbackNow: () => now,
       readbackWait: () => { throw new Error('no wait after the deadline'); },
-      beforeCall: (args) => {
-        if (args[0] === 'api' && args[1] === `repos/${REPOSITORY}/pulls/${PR}`) now += 30_000;
+      beforeCall: (args, afterMerge) => {
+        if (afterMerge && args[0] === 'api' && args[1] === `repos/${REPOSITORY}/pulls/${PR}`) now += 30_000;
       },
     });
     expect(failureOf(result)).toMatchObject({ exit_code: 5, error: 'merge_outcome_unknown' });
     expect(failureOf(result).message).toContain('did not confirm the merge within 30000 ms');
     expect(mutations).toHaveLength(1);
-    expect(calls.filter((args) => args[0] === 'api' && args[1] === `repos/${REPOSITORY}/pulls/${PR}`)).toHaveLength(1);
+    expect(readbackCalls(calls)).toHaveLength(1);
     expect(calls.filter((args) => args[0] === 'api' && args[1] === `repos/${REPOSITORY}/git/commits/${MERGE_COMMIT}`)).toHaveLength(0);
   });
 
@@ -443,7 +484,7 @@ describe('publication merge execution', () => {
     expect(failureOf(result)).toMatchObject({ exit_code: 5, error: 'merge_outcome_unknown' });
     expect(failureOf(result).message).toContain(`merged at ${OTHER_COMMIT}`);
     expect(failureOf(result).message).toContain(`merge response reported ${MERGE_COMMIT}`);
-    expect(calls.filter((args) => args[0] === 'api' && args[1] === `repos/${REPOSITORY}/pulls/${PR}`)).toHaveLength(1);
+    expect(readbackCalls(calls)).toHaveLength(1);
   });
 });
 

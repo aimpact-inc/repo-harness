@@ -94,7 +94,7 @@ function machine() {
 }
 
 describe('cli inventory collector', () => {
-  test('lists PATH tools from read-only manager output, with stars and deprecation, and no local path', async () => {
+  test.skipIf(process.platform === 'win32')('lists PATH tools from read-only manager output, with stars and deprecation, and no local path', async () => {
     const { root, env, probe, calls } = machine();
     const repo = join(root, 'repo');
     mkdirSync(repo);
@@ -121,7 +121,7 @@ describe('cli inventory collector', () => {
     expect(calls.some(call => call.includes('history'))).toBe(false);
   });
 
-  test('a present manager whose listing fails fails the cycle, so the collector never shows a partial list as ready', async () => {
+  test.skipIf(process.platform === 'win32')('a present manager whose listing fails fails the cycle, so the collector never shows a partial list as ready', async () => {
     const { env, probe: base } = machine();
     let brewInfo: 'ok' | 'fail' = 'fail';
     const probe: CliProbe = async (argv) => (argv.join(' ') === 'brew info --json=v2 --installed' && brewInfo === 'fail' ? null : base(argv));
@@ -149,7 +149,7 @@ describe('cli inventory collector', () => {
     expect((await collectCliInventory({ env, probe: silent, now: () => NOW })).status).toBe('ready');
   });
 
-  test('a gh full_name is used only when it is a valid owner/repo slug', async () => {
+  test.skipIf(process.platform === 'win32')('a gh full_name is used only when it is a valid owner/repo slug', async () => {
     const { env, probe: base } = machine();
     const fullName = async (name: string) => {
       const probe: CliProbe = async (argv) => (argv[0] === 'gh' ? `{"archived":false,"full_name":${JSON.stringify(name)},"stars":1}\n` : base(argv));
@@ -165,7 +165,7 @@ describe('cli inventory collector', () => {
     }
   });
 
-  test('network lookups are cached for 24 hours', async () => {
+  test.skipIf(process.platform === 'win32')('network lookups are cached for 24 hours', async () => {
     const { env, probe, calls } = machine();
     const cache = createCliInventoryCache();
     const lookups = () => calls.filter(call => call.startsWith('gh api') || call.startsWith('npm view')).length;
@@ -191,7 +191,7 @@ describe('cli inventory collector', () => {
     }
   });
 
-  test('closing kills a running probe instead of waiting for its deadline', async () => {
+  test.skipIf(process.platform === 'win32')('closing kills a running probe instead of waiting for its deadline', async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'cli-inventory-close-')));
     scratch.push(root);
     const bin = join(root, 'bin');

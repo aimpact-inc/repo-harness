@@ -47,7 +47,7 @@ import {
 } from '../global-context';
 import { antigravitySeatAgentRecords, defaultPluginSelection, readInstallState, unrecordedAntigravitySeatAgents } from '../install-profile';
 import { installStatePendingMigration, planInstallStateMigration } from '../install-state-migration';
-import { enabledPlugins } from '../install-state';
+import { enabledPlugins } from '../../../effects/host-config/install-state';
 import { buildAntigravityHooks } from '../managed-entries';
 import { bunGlobalPackageRoot, skillLinkMatches } from '../skill-projection';
 import type { AgentTarget, InstallOptions, TargetId, WriteResult } from '../types';

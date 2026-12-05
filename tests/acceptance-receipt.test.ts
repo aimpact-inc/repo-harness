@@ -12,6 +12,7 @@ import { taskReviewRunner } from '../src/effects/review-runner/task-review-runne
 import { fixtureTemplate, recordFixtureAcceptance, fixtureReviewResult, run } from './helpers/repo-fixture';
 import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import { darwinTest } from './helpers/darwin-test';
+import { restCheckPages } from './helpers/publication-merge-fake-gh';
 import { existsSync, mkdtempSync, mkdirSync, realpathSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join, resolve } from 'path';
@@ -1232,6 +1233,15 @@ test('the filled protocol 3 receipt skeleton passes the publish validator', () =
   });
   expect(JSON.stringify(receipt)).not.toContain('<');
   expect(validateReviewPublishReceipt(receipt)).toEqual(receipt);
+  expect(() => validateReviewPublishReceipt({ ...receipt, confirmed_fixed: ['51001'] })).toThrow('node ids');
+  const cloudSkeleton = receiptSkeleton(values, 'cloud');
+  const cloudReceipt = JSON.parse(cloudSkeleton, (key, value) => {
+    if (key === 'confirmed_fixed') return ['51001'];
+    return typeof value === 'string' && Object.hasOwn(filled, value) ? filled[value] : value;
+  });
+  expect(JSON.stringify(cloudReceipt)).not.toContain('<');
+  expect(validateReviewPublishReceipt(cloudReceipt, 'cloud')).toEqual(cloudReceipt);
+  expect(() => validateReviewPublishReceipt({ ...cloudReceipt, confirmed_fixed: ['PRRT_fixed'] }, 'cloud')).toThrow('root comment IDs');
   expect(receipt).toMatchObject({
     protocol: 3, round: values.round, subject_sha: values.subject_sha, risk_tier: values.risk_tier,
     reviewer: { harness: values.harness }, findings: [{ severity: 'P1' }, { severity: 'P2' }, { severity: 'P3' }],
@@ -1275,8 +1285,9 @@ test('review publish turns a P1 receipt into one unresolved thread that merge re
     repoRoot: root, prNumber: PR_NUMBER, receiptPath, seat: 'gatekeeper',
     ghRunner: (args, input = '') => {
       writes.push({ args: [...args], input });
-      if (args[0] === 'pr' && args[1] === 'view') {
-        return { status: 0, stdout: JSON.stringify({ number: PR_NUMBER, headRefOid: PUBLISH_HEAD, url: `https://github.com/${SLUG}/pull/${PR_NUMBER}`, closingIssuesReferences: [] }), stderr: '' };
+      if (args[1] === `repos/{owner}/{repo}/pulls/${PR_NUMBER}`) {
+        return { status: 0, stdout: JSON.stringify({ number: PR_NUMBER, head: { sha: PUBLISH_HEAD },
+          html_url: `https://github.com/${SLUG}/pull/${PR_NUMBER}`, body: null }), stderr: '' };
       }
       // Read side of the publisher: no earlier claim, and a diff that shows lines 10-14 of src/example.ts.
       if (args[0] === 'api' && args[1]?.startsWith(`repos/${SLUG}/issues/${PR_NUMBER}/comments?`)) return { status: 0, stdout: '[]', stderr: '' };
@@ -1304,19 +1315,20 @@ test('review publish turns a P1 receipt into one unresolved thread that merge re
     repo_root: root, repository: SLUG, provider_repository_id: '1', pr_number: PR_NUMBER,
     expected_head_sha: PUBLISH_HEAD, expected_base_sha: PUBLISH_BASE,
     gh_runner: (args) => {
-      if (args[0] === 'repo' && args[1] === 'view') return { status: 0, stdout: JSON.stringify({ id: 'R_publish', nameWithOwner: SLUG }) };
-      if (args[0] === 'pr' && args[1] === 'view') {
-        return { status: 0, stdout: JSON.stringify({ number: PR_NUMBER, url: `https://github.com/${SLUG}/pull/${PR_NUMBER}`,
-          state: 'OPEN', isDraft: false, headRefOid: PUBLISH_HEAD, headRefName: 'feat/review-publish',
-          baseRefOid: PUBLISH_BASE, baseRefName: 'main', body: '', reviewDecision: '', changedFiles: 0, mergeable: 'MERGEABLE' }) };
-      }
-      if (args[0] === 'pr' && args[1] === 'checks') {
-        return { status: 0, stdout: JSON.stringify([{ name: 'Required / CI', bucket: 'pass',
-          link: `https://github.com/${SLUG}/actions/runs/123/job/456` }]) };
-      }
       if (args[0] !== 'api') return { status: 1, stdout: '', stderr: 'unexpected readiness call: ' + args.join(' ') };
       const path = args[1] ?? '';
-      if (path === `repos/${SLUG}`) return { status: 0, stdout: JSON.stringify({ id: 1, node_id: 'R_publish', full_name: SLUG, default_branch: 'main' }) };
+      const repo = { id: 1, node_id: 'R_publish', full_name: SLUG, default_branch: 'main' };
+      const json = (value: unknown) => ({ status: 0, stdout: JSON.stringify(value) });
+      if (path === `repos/${SLUG}`) return json(repo);
+      if (path === `repos/${SLUG}/pulls/${PR_NUMBER}`) return json({ number: PR_NUMBER,
+        html_url: `https://github.com/${SLUG}/pull/${PR_NUMBER}`, state: 'open', draft: false, merged: false,
+        head: { sha: PUBLISH_HEAD, ref: 'feat/review-publish' }, base: { sha: PUBLISH_BASE, ref: 'main', repo },
+        body: '', changed_files: 0, mergeable: true,
+      });
+      if (path.includes('/check-runs?')) return json(restCheckPages([{ name: 'Required / CI', bucket: 'pass',
+        link: `https://github.com/${SLUG}/actions/runs/123/job/456` }], PUBLISH_HEAD));
+      if (path.includes('/status?')) return json([{ total_count: 0, statuses: [] }]);
+      if (path.includes('/rules/branches/') || path.includes('/reviews?')) return json([[]]);
       if (path === `repos/${SLUG}/branches/main/protection`) return { status: 0, stdout: JSON.stringify({ required_status_checks: { contexts: ['Required / CI'] } }) };
       if (path === `repos/${SLUG}/actions/runs/123`) {
         return { status: 0, stdout: JSON.stringify({ path: '.github/workflows/ci.yml', event: 'pull_request', head_sha: PUBLISH_HEAD,
@@ -1329,12 +1341,22 @@ test('review publish turns a P1 receipt into one unresolved thread that merge re
         return { status: 1, stdout: JSON.stringify({ status: '404' }), stderr: 'gh: Not Found' };
       }
       if (path === 'graphql') {
-        return { status: 0, stdout: JSON.stringify({ data: { node: { id: 'R_publish', pullRequest: {
-          number: PR_NUMBER, headRefOid: PUBLISH_HEAD, baseRefOid: PUBLISH_BASE, reviewDecision: null,
-          latestOpinionatedReviews: { pageInfo: { hasNextPage: false }, nodes: [] },
-          reviewThreads: { pageInfo: { hasNextPage: false },
-            nodes: Array.from({ length: result.threads }, () => ({ isResolved: false, comments: { nodes: [] } })) },
-        } } } }) };
+        return json({
+          data: {
+            node: {
+              id: 'R_publish',
+              pullRequest: {
+                number: PR_NUMBER,
+                headRefOid: PUBLISH_HEAD,
+                baseRefOid: PUBLISH_BASE,
+                reviewThreads: {
+                  pageInfo: { hasNextPage: false },
+                  nodes: Array.from({ length: result.threads }, () => ({ isResolved: false, comments: { nodes: [{ author: { __typename: 'User' } }] } })),
+                },
+              },
+            },
+          },
+        });
       }
       return { status: 1, stdout: '', stderr: 'unexpected readiness api call: ' + args.join(' ') };
     },

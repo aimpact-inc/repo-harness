@@ -49,7 +49,7 @@ import { evaluateBoardAttention } from '../src/core/board/attention';
 import type { AdvisorTimerHostPortsV1, AttentionHostPortsV1, AttentionSentV1 } from '../src/core/board/attention-delivery';
 import { BOARD_PROTOCOL, type BoardPullRequestV1, type BoardSeatTerminalReadV1, type BoardTerminalV1, type BoardV1 } from '../src/core/board/board';
 import { sha256Hex } from '../src/core/evidence/sha256';
-import { ADVISOR_PLAN_HEADER, BoardSourceError, DECISION_HEADER, decodeStandaloneCandidateDetail, decodeStandaloneOpenIssuesMetadataPage } from '../src/core/board/source';
+import { ADVISOR_PLAN_HEADER, BoardSourceError, DECISION_HEADER } from '../src/core/board/source';
 import { BOARD_PARENTS_KIND, BOARD_PARENTS_PROTOCOL } from '../src/core/board/parents';
 import { SEAT_RESET_TRANSCRIPT_BYTES, seatResetClaimPath, seatResetDirectory } from '../src/core/board/seat-reset';
 import { DEFAULT_SEATS_CONFIG } from '../src/core/board/seats-settings';
@@ -1834,9 +1834,7 @@ import { appendFileSync } from 'node:fs';
 const args = process.argv.slice(2);
 appendFileSync(${JSON.stringify(ghCalls)}, JSON.stringify(args) + '\\n');
 const repository = { id: 111111111, full_name: 'aimpact-inc/repo-a', default_branch: 'main' };
-if (args[0] === 'repo' && args[1] === 'view') {
-  console.log(JSON.stringify({ nameWithOwner: repository.full_name }));
-} else if (args[0] === 'api' && args[3] === 'repos/{owner}/{repo}') {
+if (args[0] === 'api' && args[3] === 'repos/{owner}/{repo}') {
   console.log(JSON.stringify(repository));
 } else if (args[0] === 'api' && args[3] === 'repos/aimpact-inc/repo-a/issues?state=open&sort=updated&direction=desc&per_page=100') {
   console.log('[[]]');
@@ -1872,8 +1870,8 @@ if (args[0] === 'repo' && args[1] === 'view') {
   expect(existsSync(sendLog)).toBe(false);
   expect(readAutopilotState(repo).state.last_advisor_tick_at).toBeNull();
   const recordedGhCalls = readFileSync(ghCalls, 'utf8').trim().split('\n').map(line => JSON.parse(line) as string[]);
-  expect(recordedGhCalls.filter(args => args[0] === 'repo' && args[1] === 'view')).toHaveLength(1);
-  expect(recordedGhCalls.filter(args => args[0] === 'api')).toEqual([
+  expect(recordedGhCalls).toEqual([
+    ['api', '--hostname', 'github.com', 'repos/{owner}/{repo}'],
     ['api', '--hostname', 'github.com', 'repos/{owner}/{repo}'],
     ['api', '--hostname', 'github.com', 'repos/aimpact-inc/repo-a/issues?state=open&sort=updated&direction=desc&per_page=100', '--paginate', '--slurp'],
   ]);
@@ -2891,60 +2889,6 @@ test('formatCapacityReadyNotice, isStandaloneIssueReadyAfterIntake, and formatAd
     standalone_issues: [3840],
   })).toContain('ready=1 standalone=#3840');
 
-  const decodedMetadata = decodeStandaloneOpenIssuesMetadataPage({
-    repository: {
-      nameWithOwner: 'aimpact-inc/repo-harness',
-      issues: {
-        pageInfo: { hasNextPage: false, endCursor: null },
-        nodes: [
-          {
-            number: 3840,
-            title: 'Standalone candidate',
-            url: 'https://github.com/aimpact-inc/repo-harness/issues/3840',
-            state: 'OPEN',
-            labels: { pageInfo: { hasNextPage: false }, nodes: [{ name: 'tier:low' }, { name: 'route:simple_fast' }] },
-            parent: null,
-            subIssuesSummary: { total: 0 },
-            blockedBy: { pageInfo: { hasNextPage: false }, nodes: [] },
-          },
-          {
-            number: 3841,
-            title: 'Child issue ignored',
-            url: 'https://github.com/aimpact-inc/repo-harness/issues/3841',
-            state: 'OPEN',
-            labels: { pageInfo: { hasNextPage: false }, nodes: [{ name: 'tier:low' }] },
-            parent: { number: 3799 },
-            subIssuesSummary: { total: 0 },
-            blockedBy: { pageInfo: { hasNextPage: false }, nodes: [] },
-          },
-          {
-            number: 3842,
-            title: 'Standalone with open PR',
-            url: 'https://github.com/aimpact-inc/repo-harness/issues/3842',
-            state: 'OPEN',
-            labels: { pageInfo: { hasNextPage: false }, nodes: [{ name: 'tier:low' }] },
-            parent: null,
-            subIssuesSummary: { total: 0 },
-            blockedBy: { pageInfo: { hasNextPage: false }, nodes: [] },
-          },
-        ],
-      },
-    },
-  }, 'aimpact-inc/repo-harness');
-  expect(decodedMetadata.candidates.map(item => item.number)).toEqual([3840, 3842]);
-
-  const decodedDetail = decodeStandaloneCandidateDetail({
-    repository: {
-      nameWithOwner: 'aimpact-inc/repo-harness',
-      issue: {
-        number: 3842,
-        comments: { pageInfo: { hasPreviousPage: false }, nodes: [] },
-        timelineItems: { pageInfo: { hasPreviousPage: false }, nodes: [{ source: { __typename: 'PullRequest', state: 'OPEN', body: 'Closes #3842', repository: { nameWithOwner: 'aimpact-inc/repo-harness' } } }] },
-      },
-    },
-  }, 'aimpact-inc/repo-harness', 3842);
-  expect(decodedDetail.open_pr_bodies).toEqual(['Closes #3842']);
-
   const healthyQuotas = seatAccountQuotas(healthyQuotaReport(Date.parse(clockIso)).accounts, DEFAULT_SEATS_CONFIG.routing);
   const emptyComments = { comments: [], truncated: false, total_count: 0 };
   expect(isStandaloneIssueReadyAfterIntake({
@@ -3707,193 +3651,49 @@ test('multi-parent emitCapacityReadyIfEligible keeps standalone workshop intake 
   expect(mixedNotice?.text).toContain('workshop batch via orch-adv dual sign-off');
 });
 
-test('scanReadyStandaloneIssues splits lightweight metadata pages from bounded per-candidate detail reads and isolates output-limit failures (#3833)', () => {
-  const clockIso = '2026-12-03T10:00:00.000Z';
-  const makeMetadataNode = (num: number, overrides: Partial<{
-    labelsTruncated: boolean;
-    labels: readonly string[];
-    openBlocker: number;
-  }> = {}) => ({
-    number: num,
-    title: `Standalone #${num}`,
-    url: `https://github.com/aimpact-inc/repo-harness/issues/${num}`,
-    state: 'OPEN',
-    labels: {
-      pageInfo: { hasNextPage: overrides.labelsTruncated ?? false },
-      nodes: (overrides.labels ?? ['tier:low', 'route:simple_fast']).map(name => ({ name })),
-    },
-    parent: null,
-    subIssuesSummary: { total: 0 },
-    blockedBy: {
-      pageInfo: { hasNextPage: false },
-      nodes: overrides.openBlocker === undefined
-        ? []
-        : [{ number: overrides.openBlocker, state: 'OPEN', repository: { nameWithOwner: 'aimpact-inc/repo-harness' } }],
-    },
-  });
+const standbyRepo = 'aimpact-inc/repo-harness';
+const standbyTime = '2026-12-03T10:00:00.000Z';
+const standbyIssue = (number: number, blocker_count = 0, labels: readonly string[] | undefined = ['tier:low', 'route:simple_fast']) => ({
+  number, title: `Standalone #${number}`, url: `https://github.com/${standbyRepo}/issues/${number}`,
+  created_at: standbyTime, updated_at: standbyTime, parent_number: null, sub_issues: { total: 0, completed: 0 }, labels, blocker_count,
+});
+const standbyBlocker = (number: number, repository = standbyRepo) => ({ number, state: 'open', repository_url: `https://api.github.com/repos/${repository}` });
+const standbyPr = (number: number, body: string) => ({ number, body, state: 'open', draft: false, head: { sha: 'a'.repeat(40) }, base: { repo: { full_name: standbyRepo } } });
+const standbyQuota = () => seatAccountQuotas(healthyQuotaReport(Date.parse(standbyTime)).accounts, DEFAULT_SEATS_CONFIG.routing);
 
+test('scanReadyStandaloneIssues reuses issue metadata and isolates per-candidate REST failures (#3833)', () => {
   const detailCalls: number[] = [];
-  let sawMetadataCommentsOrTimeline = false;
-
   const result = scanReadyStandaloneIssues({
-    repo_root: '/tmp/unused',
-    repository: 'aimpact-inc/repo-harness',
-    open_issues: [{
-      number: 10,
-      title: 'Standalone #10',
-      url: 'https://github.com/aimpact-inc/repo-harness/issues/10',
-      created_at: clockIso,
-      updated_at: clockIso,
-      sub_issues: { total: 0, completed: 0 },
-    }],
-    terminals: [],
-    seats: DEFAULT_SEATS_CONFIG,
-    quota: seatAccountQuotas(healthyQuotaReport(Date.parse(clockIso)).accounts, DEFAULT_SEATS_CONFIG.routing),
-    gh_runner: (args) => {
-      if (args[2]?.includes('/comments')) {
-        return { status: 1, stdout: '', stderr: 'HTTP 404 Not Found' };
-      }
-      const numberArg = args.find(arg => arg.startsWith('number='));
-      if (numberArg !== undefined) {
-        const num = Number(numberArg.slice('number='.length));
-        detailCalls.push(num);
-        if (num === 15) {
-          throw new GhOutputLimitError('gh output exceeded GH_MAX_BUFFER_BYTES for candidate #15');
-        }
-        return {
-          status: 0,
-          stdout: JSON.stringify({
-            data: {
-              repository: {
-                nameWithOwner: 'aimpact-inc/repo-harness',
-                issue: {
-                  number: num,
-                  comments: { pageInfo: { hasPreviousPage: num === 12 }, nodes: [] },
-                  timelineItems: { pageInfo: { hasPreviousPage: num === 16 }, nodes: [] },
-                },
-              },
-            },
-          }),
-        };
-      }
-      const queryArg = args.find(arg => arg.startsWith('query=')) ?? '';
-      if (queryArg.includes('comments(') || queryArg.includes('timelineItems(')) {
-        sawMetadataCommentsOrTimeline = true;
-      }
-      const afterArg = args.find(arg => arg.startsWith('after=page-'));
-      const page = afterArg === undefined ? 1 : Number(afterArg.slice('after=page-'.length)) + 1;
-      const hasNextPage = page < 12;
-      const nodes = page === 1
-        ? [
-          makeMetadataNode(10),
-          makeMetadataNode(11, { labelsTruncated: true }),
-          makeMetadataNode(12),
-          makeMetadataNode(13, { openBlocker: 9 }),
-          makeMetadataNode(14, { labels: ['tier:low', 'status:deferred', 'route:simple_fast'] }),
-          makeMetadataNode(15),
-          makeMetadataNode(16),
-        ]
-        : page === 12
-          ? [makeMetadataNode(1200)]
-          : [];
-      return {
-        status: 0,
-        stdout: JSON.stringify({
-          data: {
-            repository: {
-              nameWithOwner: 'aimpact-inc/repo-harness',
-              issues: {
-                pageInfo: { hasNextPage, endCursor: hasNextPage ? `page-${page}` : null },
-                nodes,
-              },
-            },
-          },
-        }),
-      };
+    repo_root: '/tmp/unused', repository: standbyRepo, terminals: [], seats: DEFAULT_SEATS_CONFIG, quota: standbyQuota(),
+    open_issues: [standbyIssue(10), { ...standbyIssue(11), labels: undefined }, standbyIssue(12), standbyIssue(13, 1),
+      standbyIssue(14, 0, ['tier:low', 'status:deferred', 'route:simple_fast']), standbyIssue(15), standbyIssue(16), standbyIssue(1200)],
+    gh_runner: args => {
+      const path = args[3]!;
+      if (path.includes('/pulls?')) return { status: 0, stdout: JSON.stringify([standbyPr(88, 'Closes #16')]) };
+      if (path.includes('/dependencies/blocked_by')) return { status: 0, stdout: JSON.stringify([[standbyBlocker(9)]]) };
+      const num = Number(/issues\/(\d+)\/comments/u.exec(path)?.[1]);
+      if (!num) throw new Error('unexpected GitHub request ' + path);
+      detailCalls.push(num);
+      if (num === 15) throw new GhOutputLimitError('gh output exceeded GH_MAX_BUFFER_BYTES for candidate #15');
+      if (num === 12) return { status: 1, stdout: '', stderr: 'HTTP 404 Not Found' };
+      return { status: 0, stdout: '[]' };
     },
   });
-  expect(sawMetadataCommentsOrTimeline).toBe(false);
-  expect(detailCalls).toEqual([10, 12, 15, 16, 1200]);
+  expect(detailCalls).toEqual([10, 12, 15, 1200]);
   expect(result).toEqual([10, 1200]);
 });
 
 test('scanStandaloneIntakeCandidates returns local and external blockers quota-independently while scanReadyStandaloneIssues excludes blocked issues (#3833)', () => {
-  const clockIso = '2026-12-03T10:00:00.000Z';
+  const clockIso = standbyTime;
+  const openIssues = [standbyIssue(21), standbyIssue(22, 1), standbyIssue(23, 1)];
   const intakeGhRunner = (args: readonly string[]) => {
-    const numberArg = args.find(arg => arg.startsWith('number='));
-    if (numberArg !== undefined) {
-      return {
-        status: 0,
-        stdout: JSON.stringify({
-          data: {
-            repository: {
-              nameWithOwner: 'aimpact-inc/repo-harness',
-              issue: {
-                number: Number(numberArg.slice('number='.length)),
-                comments: { pageInfo: { hasPreviousPage: false }, nodes: [] },
-                timelineItems: { pageInfo: { hasPreviousPage: false }, nodes: [] },
-              },
-            },
-          },
-        }),
-      };
-    }
-    return {
-      status: 0,
-      stdout: JSON.stringify({
-        data: {
-          repository: {
-            nameWithOwner: 'aimpact-inc/repo-harness',
-            issues: {
-              pageInfo: { hasNextPage: false, endCursor: null },
-              nodes: [
-                {
-                  number: 21,
-                  title: 'Base standalone #21',
-                  url: 'https://github.com/aimpact-inc/repo-harness/issues/21',
-                  state: 'OPEN',
-                  labels: { pageInfo: { hasNextPage: false }, nodes: [{ name: 'tier:low' }, { name: 'route:simple_fast' }] },
-                  parent: null,
-                  subIssuesSummary: { total: 0 },
-                  blockedBy: { pageInfo: { hasNextPage: false }, nodes: [] },
-                },
-                {
-                  number: 22,
-                  title: 'Bundle member #22',
-                  url: 'https://github.com/aimpact-inc/repo-harness/issues/22',
-                  state: 'OPEN',
-                  labels: { pageInfo: { hasNextPage: false }, nodes: [{ name: 'tier:low' }, { name: 'route:simple_fast' }] },
-                  parent: null,
-                  subIssuesSummary: { total: 0 },
-                  blockedBy: { pageInfo: { hasNextPage: false }, nodes: [{ number: 21, state: 'OPEN', repository: { nameWithOwner: 'aimpact-inc/repo-harness' } }] },
-                },
-                {
-                  number: 23,
-                  title: 'External blocked #23',
-                  url: 'https://github.com/aimpact-inc/repo-harness/issues/23',
-                  state: 'OPEN',
-                  labels: { pageInfo: { hasNextPage: false }, nodes: [{ name: 'tier:low' }, { name: 'route:simple_fast' }] },
-                  parent: null,
-                  subIssuesSummary: { total: 0 },
-                  blockedBy: { pageInfo: { hasNextPage: false }, nodes: [{ number: 99, state: 'OPEN', repository: { nameWithOwner: 'other/repo' } }] },
-                },
-              ],
-            },
-          },
-        },
-      }),
-    };
+    const path = args[3]!;
+    if (path.includes('/pulls?')) return { status: 0, stdout: '[]' };
+    if (path.includes('issues/22/dependencies/')) return { status: 0, stdout: JSON.stringify([[standbyBlocker(21)]]) };
+    if (path.includes('issues/23/dependencies/')) return { status: 0, stdout: JSON.stringify([[standbyBlocker(99, 'other/repo')]]) };
+    if (path.includes('/comments?')) return { status: 0, stdout: '[]' };
+    throw new Error('unexpected GitHub request ' + path);
   };
-
-  const openIssues = [{
-    number: 21,
-    title: 'Base standalone #21',
-    url: 'https://github.com/aimpact-inc/repo-harness/issues/21',
-    created_at: clockIso,
-    updated_at: clockIso,
-    parent_number: null,
-    sub_issues: { total: 0, completed: 0 },
-  }];
 
   const intakeCandidates = scanStandaloneIntakeCandidates({
     repo_root: '/tmp/unused',
@@ -3921,69 +3721,20 @@ test('scanStandaloneIntakeCandidates returns local and external blockers quota-i
     gh_runner: intakeGhRunner,
   })).toEqual([21]);
 
-  // Truncated edges without a live worker or detail/comment failures record unavailable_issue_numbers instead of dropping silently.
+  const degradedIssues = [standbyIssue(21), { ...standbyIssue(24), labels: undefined }, standbyIssue(25, 1),
+    standbyIssue(26), standbyIssue(27), standbyIssue(28), { ...standbyIssue(29), labels: undefined },
+    standbyIssue(30, 1, ['status:deferred']), standbyIssue(31, 0, ['status:deferred']), { ...standbyIssue(32, 1), labels: undefined }];
   const degradedStandaloneGhRunner = (args: readonly string[]) => {
-    if (args.some(arg => arg.includes('issues/28/comments'))) {
-      return { status: 1, stdout: '', stderr: 'HTTP 502 comment read' };
-    }
-    const numberArg = args.find(arg => arg.startsWith('number='));
-    if (numberArg !== undefined) {
-      const num = Number(numberArg.slice('number='.length));
-      if (num === 27) return { status: 1, stdout: '', stderr: 'HTTP 502 detail read' };
-      return {
-        status: 0,
-        stdout: JSON.stringify({
-          data: {
-            repository: {
-              nameWithOwner: 'aimpact-inc/repo-harness',
-              issue: {
-                number: num,
-                comments: { pageInfo: { hasPreviousPage: num === 28 }, nodes: [] },
-                timelineItems: { pageInfo: { hasPreviousPage: num === 26 }, nodes: [] },
-              },
-            },
-          },
-        }),
-      };
-    }
-    return {
-      status: 0,
-      stdout: JSON.stringify({
-        data: {
-          repository: {
-            nameWithOwner: 'aimpact-inc/repo-harness',
-            issues: {
-              pageInfo: { hasNextPage: false, endCursor: null },
-              nodes: [21, 24, 25, 26, 27, 28, 29, 30, 31, 32].map(num => ({
-                number: num,
-                title: `Standalone #${num}`,
-                url: `https://github.com/aimpact-inc/repo-harness/issues/${num}`,
-                state: 'OPEN',
-                labels: {
-                  pageInfo: { hasNextPage: num === 24 || num === 29 || num === 31 || num === 32 },
-                  nodes: num === 30 || num === 31
-                    ? [{ name: 'tier:low' }, { name: 'route:simple_fast' }, { name: 'status:deferred' }]
-                    : [{ name: 'tier:low' }, { name: 'route:simple_fast' }],
-                },
-                parent: null,
-                subIssuesSummary: { total: 0 },
-                blockedBy: {
-                  pageInfo: { hasNextPage: num === 25 || num === 30 },
-                  nodes: num === 32
-                    ? [{ number: 5, state: 'OPEN', repository: { nameWithOwner: 'aimpact-inc/repo-harness' } }]
-                    : [],
-                },
-              })),
-            },
-          },
-        },
-      }),
-    };
+    const path = args[3]!;
+    if (path.includes('/pulls?')) return { status: 0, stdout: '[]' };
+    if (path.includes('issues/25/dependencies/')) return { status: 0, stdout: '[[]]' };
+    if (/issues\/(26|27|28)\/comments/u.test(path)) return { status: 1, stdout: '', stderr: 'HTTP 502 comment read' };
+    return { status: 0, stdout: '[]' };
   };
   const degradedScan = scanStandaloneIntakeCandidates({
     repo_root: '/tmp/unused',
     repository: 'aimpact-inc/repo-harness',
-    open_issues: openIssues,
+    open_issues: degradedIssues,
     terminals: [{
       address: 'tw-29',
       name: 'rh-w29',
@@ -4001,7 +3752,6 @@ test('scanStandaloneIntakeCandidates returns local and external blockers quota-i
     }],
     gh_runner: degradedStandaloneGhRunner,
   });
-  // #30 (status:deferred + blocked_by_truncated) and #31 (labels_truncated + status:deferred) stay ineligible and do NOT pollute unavailable_issue_numbers; #32 stays structurally unavailable for intake (blockedBy can contain local bundle blockers), while scanReadyStandaloneIssues rejects #32 as metadata-ineligible because it already observes an open blocker.
   expect(degradedScan).toEqual({
     candidates: [
       { number: 21, labels: ['tier:low', 'route:simple_fast'], open_local_blockers: [], has_external_open_blocker: false },
@@ -4009,11 +3759,32 @@ test('scanStandaloneIntakeCandidates returns local and external blockers quota-i
     unavailable_issue_numbers: [24, 25, 26, 27, 28, 32],
   });
 
+  let openPrCalls = 0;
+  const failedOpenPrScan = scanStandaloneIntakeCandidates({
+    repo_root: '/tmp/unused',
+    repository: 'aimpact-inc/repo-harness',
+    open_issues: [standbyIssue(41), standbyIssue(42), standbyIssue(43)],
+    terminals: [],
+    gh_runner: args => {
+      const path = args[3]!;
+      if (path.includes('/pulls?')) {
+        openPrCalls += 1;
+        return { status: 1, stdout: '', stderr: 'HTTP 502 open PR scan failed' };
+      }
+      throw new Error('unexpected GitHub request ' + path);
+    },
+  });
+  expect(openPrCalls).toBe(1);
+  expect(failedOpenPrScan).toEqual({
+    candidates: [],
+    unavailable_issue_numbers: [41, 42, 43],
+  });
+
   const normalQuota = seatAccountQuotas(healthyQuotaReport(Date.parse(clockIso)).accounts, DEFAULT_SEATS_CONFIG.routing);
   expect(scanReadyStandaloneIssues({
     repo_root: '/tmp/unused',
     repository: 'aimpact-inc/repo-harness',
-    open_issues: openIssues,
+    open_issues: degradedIssues,
     terminals: [],
     seats: DEFAULT_SEATS_CONFIG,
     quota: normalQuota,
@@ -4194,7 +3965,7 @@ test('createAdvisorTimerWatchConfig and ingestAdvisorTimerBotEvent honor gh upst
   const ghCalls: (readonly string[])[] = [];
   const upstreamGhRunner = (args: readonly string[]) => {
     ghCalls.push(args);
-    return { status: 0, stdout: JSON.stringify({ nameWithOwner: 'aimpact-inc/repo-harness' }) };
+    return { status: 0, stdout: JSON.stringify({ full_name: 'aimpact-inc/repo-harness' }) };
   };
 
   const watchConfig = createAdvisorTimerWatchConfig({
@@ -4205,7 +3976,7 @@ test('createAdvisorTimerWatchConfig and ingestAdvisorTimerBotEvent honor gh upst
     gh_runner: upstreamGhRunner,
   });
   expect(watchConfig.repository).toBe('aimpact-inc/repo-harness');
-  expect(ghCalls).toContainEqual(['repo', 'view', '--json', 'nameWithOwner']);
+  expect(ghCalls).toContainEqual(['api', '--hostname', 'github.com', 'repos/{owner}/{repo}']);
 
   // Ingest accepts upstream URL and rejects/ignores fork origin URL.
   expect(await ingestAdvisorTimerBotEvent({
@@ -4236,7 +4007,7 @@ test('createAdvisorTimerWatchConfig and ingestAdvisorTimerBotEvent honor gh upst
 
   // Verify the live CLI command `rh board advisor-timer event` honors REPO_HARNESS_GH_BIN (`gh repo set-default` upstream).
   const fakeGh = join(forkRepo, 'gh-upstream.sh');
-  writeFileSync(fakeGh, '#!/bin/sh\nif [ "$1" = "repo" ] && [ "$2" = "view" ]; then\n  echo \'{"nameWithOwner":"aimpact-inc/repo-harness"}\'\n  exit 0\nfi\nexit 1\n', { mode: 0o755 });
+  writeFileSync(fakeGh, '#!/bin/sh\nif [ "$1" = "api" ] && [ "$4" = "repos/{owner}/{repo}" ]; then\n  echo \'{"full_name":"aimpact-inc/repo-harness"}\'\n  exit 0\nfi\nexit 1\n', { mode: 0o755 });
   const prevGhBin = process.env.REPO_HARNESS_GH_BIN;
   const prevCwd = process.cwd();
   const prevExit = process.exitCode;
@@ -4523,7 +4294,7 @@ test('board fingerprint skips unchanged scheduled ticks (logged board_unchanged)
     pull_requests: [{ ...baseSnapshot.pull_requests[0]!, head_sha: 'b'.repeat(40) }],
   })).not.toBe(computeBoardFingerprint(baseSnapshot));
 
-  // 2. Wire-format reader decodes open PR GraphQL pages (CheckRun + StatusContext + truncation fail-closed) and normalized parent plan/hold state (ignoring URL receipts).
+  // 2. Wire-format reader decodes REST open PR, check-run and commit-status pages and normalized parent plan/hold state (ignoring URL receipts).
   const repo = createTempGitRepo('rh-autopilot-fingerprint-');
   const home = tmpWorkspace('rh-autopilot-fingerprint-home-');
   cleanupPaths.push(home);
@@ -4540,40 +4311,22 @@ test('board fingerprint skips unchanged scheduled ticks (logged board_unchanged)
       updated_at: '2026-12-03T08:00:00.000Z',
       sub_issues: { total: 2, completed: 0 },
     }],
-    gh_runner: () => ({
-      status: 0,
-      stdout: JSON.stringify({
-        data: {
-          repository: {
-            nameWithOwner: 'aimpact-inc/repo-harness',
-            pullRequests: {
-              pageInfo: { hasNextPage: false, endCursor: null },
-              nodes: [{
-                number: 3901,
-                isDraft: false,
-                headRefOid: 'a'.repeat(40),
-                commits: {
-                  nodes: [{
-                    commit: {
-                      oid: 'a'.repeat(40),
-                      statusCheckRollup: {
-                        contexts: {
-                          pageInfo: { hasNextPage: false },
-                          nodes: [
-                            { name: 'Required / CI', status: 'COMPLETED', conclusion: 'SUCCESS' },
-                            { context: 'deploy/preview', state: 'SUCCESS' },
-                          ],
-                        },
-                      },
-                    },
-                  }],
-                },
-              }],
-            },
-          },
-        },
-      }),
-    }),
+    gh_runner: args => {
+      const path = args[3]!;
+      const head_sha = 'a'.repeat(40);
+      if (path.includes('/pulls?')) return { status: 0, stdout: JSON.stringify([standbyPr(3901, '')]) };
+      if (path.includes('/check-runs?')) {
+        const check = { head_sha, name: 'Required / CI', status: 'completed', conclusion: 'success',
+          completed_at: standbyTime, started_at: standbyTime, details_url: null, app: null, check_suite: { id: 1 } };
+        const check_runs = path.includes('filter=latest') ? [check] : [check, { ...check, conclusion: 'failure' }];
+        return { status: 0, stdout: JSON.stringify([{ total_count: check_runs.length, check_runs }]) };
+      }
+      if (path.includes('/statuses?')) return { status: 0, stdout: JSON.stringify([
+        [{ context: 'deploy/preview', state: 'success', created_at: standbyTime, target_url: null }],
+        [{ context: 'deploy/preview', state: 'failure', created_at: '2026-12-02T10:00:00Z', target_url: null }],
+      ]) };
+      throw new Error('unexpected GitHub request ' + path);
+    },
     readIssueThread: () => ({
       truncated: false,
       comments: [

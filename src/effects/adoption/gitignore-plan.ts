@@ -19,7 +19,7 @@ export const LEGACY_GITIGNORE_MANAGED_MARKERS: readonly ManagedBlockMarker[] = [
 
 export const GITIGNORE_MANAGED_BLOCK_CONTENT = readFileSync(
   join(import.meta.dir, "../../../assets/templates/runtime.gitignore"), "utf8",
-).trimEnd();
+).replace(/\r\n/g, "\n").trimEnd();
 
 const RETIRED_RUNTIME_HEADER = "# Retired runtime state that still exists; rh upgrade lists these files";
 
@@ -81,7 +81,7 @@ export const RUNTIME_STATE_IGNORE_MARKER = "repo-harness runtime-state";
 // Runtime-state rules live in each adopted repository's .git/info/exclude, so a rule change needs no commit.
 export const RUNTIME_STATE_IGNORE_CONTENT = readFileSync(
   join(import.meta.dir, "../../../assets/templates/runtime-state.gitignore"), "utf8",
-).trimEnd();
+).replace(/\r\n/g, "\n").trimEnd();
 
 export function runtimeStateIgnoreOperation(path: string): AppendManagedBlockOperation {
   return {

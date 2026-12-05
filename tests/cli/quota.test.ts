@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, dirname, join } from 'node:path';
+import { delimiter, dirname, join, sep } from 'node:path';
 import { repoHarnessRepoIdFor } from '../../src/effects/repo-registry';
 import { lifecycleIndexPath } from '../../src/effects/board/lifecycle-index';
 import { readCodexQuota, readQuotaReport } from '../../src/effects/board/quota';
@@ -885,33 +885,60 @@ process.stderr.write('unexpected agy invocation: ' + args + '\\n');
 process.exit(99);
 `;
 
+function writeFixtureCommand(bin: string, name: string, script: string): void {
+  const body = script.replace(/^#!.*\r?\n/u, '');
+  if (process.platform === 'win32') {
+    writeFileSync(join(bin, `${name}.cjs`), body);
+    writeFileSync(join(bin, `${name}.cmd`), `@"${process.execPath}" "%~dp0${name}.cjs" %*\r\n`);
+    return;
+  }
+  writeFileSync(join(bin, name), `#!${process.execPath}\n${body}`, { mode: 0o755 });
+}
+
+function writePiFixture(bin: string, script: string): void {
+  const body = script.replace(/^#!.*\r?\n/u, '');
+  if (process.platform === 'win32') {
+    const pkgDir = join(bin, 'node_modules', '@earendil-works', 'pi-coding-agent');
+    mkdirSync(pkgDir, { recursive: true });
+    writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ name: '@earendil-works/pi-coding-agent', version: '1.5.0', bin: { pi: 'pi.cjs' } }));
+    writeFileSync(join(pkgDir, 'pi.cjs'), body);
+    writeFileSync(join(bin, 'pi.cmd'), `@"${process.execPath}" "%~dp0node_modules\\@earendil-works\\pi-coding-agent\\pi.cjs" %*\r\n`);
+    return;
+  }
+  writeFileSync(join(bin, 'pi'), `#!${process.execPath}\n${body}`, { mode: 0o755 });
+}
+
 function fixture(codexMode: string | null, withAgyTrap = false) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'quota-')));
   fixtures.push(root);
   const home = join(root, 'home'), bin = join(root, 'bin'), log = join(root, 'codex.jsonl');
   mkdirSync(join(home, '.repo-harness', 'quota'), { recursive: true });
   mkdirSync(bin);
-  if (codexMode !== null) {
-    writeFileSync(join(bin, 'codex'), FAKE_CODEX);
-    chmodSync(join(bin, 'codex'), 0o755);
-  }
+  if (codexMode !== null) writeFixtureCommand(bin, 'codex', FAKE_CODEX);
   const agyLog = join(root, 'agy.jsonl');
-  if (withAgyTrap) {
-    writeFileSync(join(bin, 'agy'), fakeAgyTrap(agyLog));
-    chmodSync(join(bin, 'agy'), 0o755);
-  }
-  const env = { HOME: home, PATH: bin, TMPDIR: tmpdir(), BUN_INSTALL: join(home, '.bun'),
-    FAKE_CODEX_LOG: log, FAKE_CODEX_MODE: codexMode ?? '' };
-  return { home, env, log, agyLog };
+  if (withAgyTrap) writeFixtureCommand(bin, 'agy', fakeAgyTrap(agyLog));
+  const nodePath = process.platform === 'win32' ? Bun.which('node') : null;
+  const pathEntries = nodePath ? [bin, dirname(nodePath)] : [bin];
+  const env = {
+    HOME: home, PATH: pathEntries.join(delimiter), TMPDIR: tmpdir(), BUN_INSTALL: join(home, '.bun'),
+    FAKE_CODEX_LOG: log, FAKE_CODEX_MODE: codexMode ?? '',
+    ...(process.platform === 'win32' ? {
+      PATHEXT: process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD',
+      ...(process.env.SYSTEMROOT ? { SYSTEMROOT: process.env.SYSTEMROOT } : {}),
+    } : {}),
+  };
+  return { home, bin, env, log, agyLog };
 }
 
 function fixtureMagpie(env: Record<string, string>, output: string, exitCode = 0, entry = 'magpie'): string {
+  const bin = env.PATH.split(delimiter)[0]!;
   const log = join(env.HOME, 'magpie.json');
-  writeFileSync(join(env.PATH, entry), `#!${process.execPath}
-require('node:fs').writeFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)));
+  const body = `require('node:fs').writeFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)));
 console.log(${JSON.stringify(output)});
 process.exit(${exitCode});
-`, { mode: 0o755 });
+`;
+  if (entry === 'magpie') writeFixtureCommand(bin, 'magpie', body);
+  else writeFileSync(join(bin, entry), `#!${process.execPath}\n${body}`, { mode: 0o755 });
   return log;
 }
 
@@ -951,7 +978,7 @@ function configureAgySeats(home: string): void {
 const FAKE_SEAT_CATALOG = `#!${process.execPath}
 const { appendFileSync } = require('node:fs');
 const { basename } = require('node:path');
-const id = basename(process.argv[1]);
+const id = basename(process.argv[1]).replace(/\.cjs$/u, '');
 const record = (call) => appendFileSync(process.env.SEAT_POOL_LOG, JSON.stringify({ id, call, cwd: process.cwd() }) + '\\n');
 const args = process.argv.slice(2).join(' ');
 record(args);
@@ -991,9 +1018,8 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
 
 function poolFixture(...runtimes: string[]) {
   const f = fixture(null);
-  const bin = f.env.PATH;
   const env = { ...f.env, BUN_INSTALL: mkdtempSync(join(f.home, 'bun-install-')), SEAT_POOL_LOG: join(f.home, 'pool-calls.jsonl') };
-  for (const id of runtimes) writeFileSync(join(bin, id), FAKE_SEAT_CATALOG, { mode: 0o755 });
+  for (const id of runtimes) writeFixtureCommand(f.bin, id, FAKE_SEAT_CATALOG);
   const cache = join(f.home, '.repo-harness', 'seats', 'pool.json');
   const run = (args: string[] = ['--json'], extra: Record<string, string> = {}) =>
     spawnSync(process.execPath, [CLI, 'seats', 'pool', ...args], { cwd: ROOT, env: { ...env, ...extra }, encoding: 'utf8', timeout: 40_000 });
@@ -1003,11 +1029,10 @@ function poolFixture(...runtimes: string[]) {
 describe('rh seats pool', () => {
   test('Pi verifies Magpie and excludes missing, blocked, and unknown providers', () => {
     const f = poolFixture();
-    const pi = join(f.env.PATH, 'pi');
-    writeFileSync(pi, `#!${process.execPath}
+    writePiFixture(f.bin, `
 if (process.argv.slice(2).join(' ') !== 'list') process.exit(1);
 console.log('No packages installed.');
-`, { mode: 0o755 });
+`);
     const extensions = join(f.home, '.pi', 'agent', 'extensions');
     mkdirSync(extensions, { recursive: true });
     writeFileSync(join(extensions, 'magpie.ts'), '');
@@ -1032,7 +1057,7 @@ console.log('No packages installed.');
     expect(result.stdout).not.toContain('signed in');
     expect(JSON.parse(readFileSync(f.cache, 'utf8'))).toEqual(JSON.parse(result.stdout));
 
-    writeFileSync(pi, `#!${process.execPath}\nprocess.exit(2);\n`, { mode: 0o755 });
+    writePiFixture(f.bin, 'process.exit(2);\n');
     const unknown = f.run();
     expect(unknown.status, unknown.stderr).toBe(0);
     const row = decodeSeatPool(JSON.parse(unknown.stdout)).seats.find(entry => entry.seat === 'worker');
@@ -1052,9 +1077,7 @@ console.log('No packages installed.');
         present: [{ id: 'gemini-4-neon', efforts: ['high'] }, free], missing: [], signed_out: 'signed_out',
         unsupported: [], timeout: 'timeout', malformed: 'malformed', empty: [],
       };
-      if (branch !== 'missing') writeFileSync(join(f.env.PATH, 'agy'), `#!${process.execPath}
-${agyCatalogScript(catalogs[branch], branch === 'unsupported' ? '1.4.9' : undefined)}
-`, { mode: 0o755 });
+      if (branch !== 'missing') writeFixtureCommand(f.bin, 'agy', agyCatalogScript(catalogs[branch], branch === 'unsupported' ? '1.4.9' : undefined));
       const fresh = f.run();
       expect(fresh.status, fresh.stderr).toBe(0);
       const report = decodeSeatPool(JSON.parse(fresh.stdout));
@@ -1107,7 +1130,7 @@ ${agyCatalogScript(catalogs[branch], branch === 'unsupported' ? '1.4.9' : undefi
       'codex initialize', 'codex initialized', 'codex model/list', 'codex config/read',
     ]);
     expect(new Set(calls.map(({ cwd }) => cwd)).size).toBe(1);
-    expect(calls[0].cwd).toContain('/rh-seat-pool-');
+    expect(calls[0].cwd).toContain(`${sep}rh-seat-pool-`);
     const human = f.run([]);
     expect(human.status, human.stderr).toBe(0);
     expect(human.stdout).toContain('seats.worker.model');
@@ -1157,7 +1180,7 @@ function launchSeat(seat: string, env: Record<string, string>) {
 }
 
 function fixtureHerdr(env: Record<string, string>, log: string): void {
-  writeFileSync(join(env.PATH!, 'herdr-app'), `#!${process.execPath}
+  writeFileSync(join(env.PATH!.split(delimiter)[0]!, 'herdr-app'), `#!${process.execPath}
 if (process.argv[2] === 'ls') {
   console.log(JSON.stringify({ spaces: [{ id: 'sp1', name: 'sp1', folder: null, active: true, tabs: [] }] }));
   process.exit(0);
@@ -1188,7 +1211,8 @@ describe('rh seats launch availability', () => {
     expect(existsSync(f.env.SEAT_POOL_LOG)).toBe(false);
   });
 
-  test('a saved retired worker uses the native runtime catalog before launch', () => {
+  // Launches that expect a POSIX herdr-app tab creation stay POSIX-only.
+  test.skipIf(process.platform === 'win32')('a saved retired worker uses the native runtime catalog before launch', () => {
     const f = poolFixture('codex');
     const model = 'gpt-6.1-terra';
     const seats = { ...DEFAULT_SEATS_CONFIG, worker: { ...NATIVE_SEATS_PRESET.worker, model } };
@@ -1223,7 +1247,7 @@ describe('rh seats launch availability', () => {
     expect(calls).toEqual(['app-server --help', '--version', 'login status']);
   });
 
-  test('launch checks the quota-selected advisor model when the configured model is absent from the catalog', () => {
+  test.skipIf(process.platform === 'win32')('launch checks the quota-selected advisor model when the configured model is absent from the catalog', () => {
     const f = poolFixture('claude');
     const seats = { ...DEFAULT_SEATS_CONFIG, advisor: { ...DEFAULT_SEATS_CONFIG.advisor, runtime: 'claude' as const, model: 'fable', effort: 'high' } };
     writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({ seats }));
@@ -1239,7 +1263,7 @@ describe('rh seats launch availability', () => {
     expect(argv.slice(argv.indexOf('--model'), argv.indexOf('--model') + 2)).toEqual(['--model', 'opus']);
   });
 
-  test('launch ignores a stale negative and sends the unchanged free id only to the tab', () => {
+  test.skipIf(process.platform === 'win32')('launch ignores a stale negative and sends the unchanged free id only to the tab', () => {
     const f = poolFixture('claude');
     const free = 'private-free-id';
     const seats = { ...DEFAULT_SEATS_CONFIG, orchestrator: { ...DEFAULT_SEATS_CONFIG.orchestrator, model: free } };
@@ -1258,7 +1282,7 @@ describe('rh seats launch availability', () => {
     expect(readFileSync(f.cache, 'utf8')).toBe(stale);
   });
 
-  test.each(['default', 'override'])('a Magpie launch checks the %s agent path without executing Pi', (source) => {
+  test.skipIf(process.platform === 'win32').each(['default', 'override'])('a Magpie launch checks the %s agent path without executing Pi', (source) => {
     const f = poolFixture('pi');
     const seats = { ...DEFAULT_SEATS_CONFIG, 'worker-light': { ...DEFAULT_SEATS_CONFIG['worker-light']!, model: 'magpie/group/deepseek-v4.1-flash' } };
     writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({ seats }));
@@ -1342,7 +1366,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
   }
 });
 `;
-    writeFileSync(join(f.env.PATH, 'codex'), codexScript, { mode: 0o755 });
+    writeFileSync(join(f.bin, 'codex'), codexScript, { mode: 0o755 });
     const seats = { ...DEFAULT_SEATS_CONFIG, worker: { ...NATIVE_SEATS_PRESET.worker, runtime: 'codex' as const, model: 'gpt-6.2-sol' } };
     writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({ seats }));
     const tab = join(f.home, 'tab.json');
@@ -1413,7 +1437,7 @@ describe.skipIf(process.platform === 'win32')('rh seats launch Pi early exit che
     writeFileSync(join(f.home, '.pi', 'agent', 'settings.json'), JSON.stringify({ shellPath: shell }));
     const herdrLog = join(f.home, 'herdr.jsonl');
     const placement = options.placement ?? { tab: 'tb1', terminal: 't9' };
-    writeFileSync(join(f.env.PATH, 'herdr-app'), `#!${process.execPath}
+    writeFileSync(join(f.bin, 'herdr-app'), `#!${process.execPath}
 const { appendFileSync } = require('node:fs');
 appendFileSync(${JSON.stringify(herdrLog)}, JSON.stringify(process.argv.slice(2)) + '\\n');
 if (process.argv[2] === 'ls') {
@@ -1423,7 +1447,7 @@ if (process.argv[2] === 'ls') {
 console.log(JSON.stringify(${JSON.stringify(placement)}));
 `, { mode: 0o755 });
     const hcLog = join(f.home, 'hc.jsonl');
-    writeFileSync(join(f.env.PATH, 'hc'), `#!${process.execPath}
+    writeFileSync(join(f.bin, 'hc'), `#!${process.execPath}
 const { appendFileSync } = require('node:fs');
 appendFileSync(${JSON.stringify(hcLog)}, JSON.stringify(process.argv.slice(2)) + '\\n');
 if (process.argv[2] === 'ls') {
@@ -1432,7 +1456,7 @@ if (process.argv[2] === 'ls') {
 }
 ${options.hcScript}
 `, { mode: 0o755 });
-    const env = { ...f.env, REPO_HARNESS_HOME: join(f.home, '.repo-harness'), PATH: [f.env.PATH, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter) };
+    const env = { ...f.env, REPO_HARNESS_HOME: join(f.home, '.repo-harness'), PATH: [f.bin, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter) };
     const readLog = (path: string) => existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as string[]) : [];
     const runLaunch = (args: string[]) => spawnSync(process.execPath, [CLI, 'seats', 'launch', ...args], { cwd: repo, env, encoding: 'utf8', timeout: 40_000 });
     return { ...f, repo, env, hcLog, herdrLog, readLog, runLaunch };
@@ -1652,8 +1676,8 @@ describe('rh quota', () => {
     const f = fixture(null);
     const entry = `${provider}.cjs`;
     const log = provider === 'codex' ? f.log : fixtureMagpie(f.env, JSON.stringify([magpieSubscription(Date.now())]), 0, entry);
-    if (provider === 'codex') writeFileSync(join(f.env.PATH, entry), FAKE_CODEX);
-    writeFileSync(join(f.env.PATH, `${provider}.cmd`), `@"${process.execPath}" "%~dp0${entry}" %*\r\n`);
+    if (provider === 'codex') writeFileSync(join(f.bin, entry), FAKE_CODEX);
+    writeFileSync(join(f.bin, `${provider}.cmd`), `@"${process.execPath}" "%~dp0${entry}" %*\r\n`);
     const reading = await readCodexQuota({ ...f.env, PATHEXT: '.cmd' }, '0.0.0-test', 5_000, DEFAULT_SEATS_CONFIG.routing, 'win32');
     expect(reading).toMatchObject({
       account: 'chatgpt', reason: null,
@@ -1700,8 +1724,7 @@ describe('rh quota', () => {
   test('a signed-out agy reports unknown without starting /usage', () => {
     const f = fixture(null, true);
     configureAgySeats(f.home);
-    writeFileSync(join(f.env.PATH, 'agy'), `#!${process.execPath}
-require('node:fs').appendFileSync(${JSON.stringify(f.agyLog)}, JSON.stringify(process.argv.slice(2)) + '\\n');
+    writeFixtureCommand(f.bin, 'agy', `require('node:fs').appendFileSync(${JSON.stringify(f.agyLog)}, JSON.stringify(process.argv.slice(2)) + '\\n');
 ${agyCatalogScript('signed_out', '1.5.21')}`);
     const result = quota(['--json'], f.env);
     expect(result.status, result.stderr).toBe(0);
@@ -1718,14 +1741,13 @@ ${agyCatalogScript('signed_out', '1.5.21')}`);
   test('agy exit 2 leaves both configured pools unknown and does not print stderr', () => {
     const f = fixture(null, true);
     configureAgySeats(f.home);
-    const agy = join(f.env.PATH, 'agy');
-    writeFileSync(agy, `#!${process.execPath}\n${agyCatalogScript(['gemini-4-neon'], '1.5.21', `
+    writeFixtureCommand(f.bin, 'agy', agyCatalogScript(['gemini-4-neon'], '1.5.21', `
       const { appendFileSync, fstatSync, readdirSync } = require('node:fs');
       appendFileSync(${JSON.stringify(f.agyLog)}, JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), files: readdirSync('.'),
         stdinIgnored: process.platform === 'win32' || fstatSync(0).isCharacterDevice() }) + '\\n');
       console.error('private-agy-stderr');
       process.exit(2);
-    `)}`);
+    `));
     const result = quota(['--json'], f.env);
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout + result.stderr).not.toContain('private-agy-stderr');
@@ -1761,8 +1783,8 @@ ${agyCatalogScript('signed_out', '1.5.21')}`);
     const resets7d = new Date(clock + 84 * HOUR).toISOString();
     const agyState = join(f.home, 'agy-remaining');
     writeFileSync(agyState, '80');
-    writeFileSync(join(f.env.PATH, 'agy'), `#!${process.execPath}
-${agyCatalogScript(['gemini-4-neon', 'claude-opus-5-5-high', 'gemini-4-carbon-high'], '1.5.21', `
+    const bin = f.env.PATH.split(delimiter)[0]!;
+    writeFixtureCommand(bin, 'agy', agyCatalogScript(['gemini-4-neon', 'claude-opus-5-5-high', 'gemini-4-carbon-high'], '1.5.21', `
   const fs = require('node:fs');
   fs.appendFileSync(${JSON.stringify(f.agyLog)}, JSON.stringify(process.argv.slice(2)) + '\\n');
   const rem = fs.readFileSync(${JSON.stringify(agyState)}, 'utf8').trim();
@@ -1771,8 +1793,8 @@ ${agyCatalogScript(['gemini-4-neon', 'claude-opus-5-5-high', 'gemini-4-carbon-hi
   console.log('Claude and GPT models\\tWeekly Limit Remaining\\t70%\\t${resets7d}');
   console.log('Claude and GPT models\\tFive Hour Limit Remaining\\t90%\\t${resets5h}');
   process.exit(0);
-`)}`, { mode: 0o755 });
-    writeFileSync(join(f.env.PATH, 'codex'), `#!${process.execPath}
+`));
+    writeFixtureCommand(bin, 'codex', `
 const fs = require('node:fs');
 const out = m => process.stdout.write(JSON.stringify(m) + '\\n');
 require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
@@ -1786,7 +1808,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
       credits: null, planType: 'pro', rateLimitReachedType: null,
     } } });
   }
-});`, { mode: 0o755 });
+});`);
     const count = (path: string) => existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n').filter(Boolean).length : 0;
 
     // Ten reads within the TTL interval spawn each provider once and write a 0600 repo-harness.quota.v1 cache.
@@ -1849,7 +1871,8 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     const profileB = join(f.home, 'codex-b');
     mkdirSync(profileA);
     mkdirSync(profileB);
-    writeFileSync(join(f.env.PATH, 'codex'), `#!${process.execPath}
+    const bin = f.env.PATH.split(delimiter)[0]!;
+    writeFixtureCommand(bin, 'codex', `
 const fs = require('node:fs');
 const out = m => process.stdout.write(JSON.stringify(m) + '\\n');
 require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
@@ -1864,16 +1887,15 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
       credits: null, planType: 'pro', rateLimitReachedType: null,
     } } });
   }
-});`, { mode: 0o755 });
-    writeFileSync(join(f.env.PATH, 'agy'), `#!${process.execPath}
-${agyCatalogScript(['gemini-4-neon', 'claude-opus-5-5-high', 'gemini-4-carbon-high'], '1.5.21', `
+});`);
+    writeFixtureCommand(bin, 'agy', agyCatalogScript(['gemini-4-neon', 'claude-opus-5-5-high', 'gemini-4-carbon-high'], '1.5.21', `
   require('node:fs').appendFileSync(${JSON.stringify(f.agyLog)}, 'usage\\n');
   console.log('Gemini Models\\tWeekly Limit Remaining\\t80%\\t${resets7d}');
   console.log('Gemini Models\\tFive Hour Limit Remaining\\t90%\\t${resets5h}');
   console.log('Claude and GPT models\\tWeekly Limit Remaining\\t70%\\t${resets7d}');
   console.log('Claude and GPT models\\tFive Hour Limit Remaining\\t90%\\t${resets5h}');
   process.exit(0);
-`)}`, { mode: 0o755 });
+`));
     const count = (path: string) => existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n').filter(Boolean).length : 0;
 
     // 1. Different CODEX_HOME under the same HOME must not reuse another profile's cached chatgpt reading.
@@ -2199,7 +2221,7 @@ describe('repo-harness-hook statusline', () => {
       expect([name, Object.keys(value), value.rate_limits]).toEqual([name, ['observed_at', 'rate_limits'], written]);
       expect(Date.parse(value.observed_at)).toBeGreaterThanOrEqual(Math.floor(before / 1000) * 1000);
       expect(decodeClaudeQuotaCapture(value).reason).toBeNull();
-      expect(statSync(capture).mode & 0o777).toBe(0o600);
+      if (process.platform !== 'win32') expect(statSync(capture).mode & 0o777).toBe(0o600);
       previous = text;
     }
     expect(statusline(JSON.stringify({ rate_limits: 'x' })).stderr).toBe('repo-harness-hook statusline: capture not written: rate_limits is not an object\n');
