@@ -2,12 +2,13 @@ import { beforeAll, describe, expect, test } from 'bun:test';
 import { recordInstallOwnership, seedGlobalPackageFixture } from './helpers/install-ownership';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
-import { dirname, isAbsolute, join } from 'path';
+import { basename, dirname, isAbsolute, join, resolve } from 'path';
 import { execFileSync, spawnSync } from 'child_process';
+import { test as testWithContext } from 'node:test';
 import { ANTIGRAVITY_GUARD_DENIAL } from '../src/cli/hook/host-adapter';
 import { runBashMutationGuard } from '../src/cli/hook/mutation-bash';
 import { runMutationGuard } from '../src/cli/hook/mutation-guard';
-import { bashSafetyDenial, ledgerCreated, registerInstallLedger } from '../src/cli/hook/safety-hook';
+import { bashSafetyDenial, ledgerCreated, registerInstallLedger, windowsAntigravitySafetyDenial } from '../src/cli/hook/safety-hook';
 import { createdPaths } from '../src/effects/host-config/path-records';
 import { hostConfigPaths } from '../src/effects/host-config/store';
 import { getRoute } from '../src/cli/hook/route-registry';
@@ -83,6 +84,28 @@ describe('safety hook: Windows Antigravity commands', () => {
     expect(run(`type "${source}"`)).toBe(0);
   }));
 
+  testWithContext('refuses a Windows short name for a credential store', { skip: process.platform !== 'win32' }, (context) =>
+    withWindowsAntigravityFixture(({ inside, outside }) => {
+      const parent = dirname(outside);
+      const credential = join(parent, 'credentials.json');
+      writeFileSync(credential, '{}\n');
+      const shortName = spawnSync('cmd.exe', ['/d', '/e:on', '/c', 'for %I in (credentials.json) do @echo %~sI'], {
+        cwd: parent, encoding: 'utf8', windowsVerbatimArguments: true,
+      });
+      if (shortName.error) throw shortName.error;
+      expect(shortName.status).toBe(0);
+      const spelling = shortName.stdout.trim();
+      expect(spelling).not.toBe('');
+      if (basename(spelling).toLowerCase() === basename(credential)) {
+        context.skip('The volume did not assign a short name to the fixture');
+        return;
+      }
+      const shortPath = resolve(parent, spelling);
+      const scope = { repoRoot: dirname(inside), env: {}, host: 'antigravity' } as const;
+      expect(windowsAntigravitySafetyDenial(`type "${shortPath}"`, scope)?.guard).toBe('CredentialGuard');
+      expect(windowsAntigravitySafetyDenial(`copy "${shortPath}" "${inside}"`, scope)?.guard).toBe('CredentialGuard');
+    }));
+
   test('refuses native wildcard reads', () => withWindowsAntigravityFixture(({ run }) => {
     for (const command of ['type *', 'Get-Content -Path *']) expect(run(command)).toBe(2);
   }));
@@ -101,6 +124,10 @@ describe('safety hook: Windows Antigravity commands', () => {
       `Copy-Item "${source}" -Destination "${outside}"`,
     ]) expect(run(command)).toBe(2);
     expect(run(`copy "${source}" "${inside}"`)).toBe(0);
+    if (process.platform === 'win32') {
+      const differentCase = join(dirname(outside), 'REPO', basename(inside));
+      expect(run(`copy "${source}" "${differentCase}"`)).toBe(0);
+    }
   }));
 
   test('allows quoted paths under a non-ASCII profile', () => withWindowsAntigravityFixture(({ run, inside, outside }) => {

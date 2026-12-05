@@ -1363,7 +1363,8 @@ function windowsReadDenial(value: string): Denial | null {
   if (credential(value) || /[*?\[\]]/.test(value)) return refusal;
   if (!windowsLiteralFile(value)) return WINDOWS_COMMAND_DENIAL;
   try {
-    const path = realpathSync(value);
+    // Native resolution expands DOS short names before the credential check.
+    const path = realpathSync.native(value);
     if (credential(path)) return refusal;
     const file = statSync(path);
     return file.isFile() && file.nlink === 1 ? null : WINDOWS_COMMAND_DENIAL;
@@ -1375,13 +1376,14 @@ function windowsReadDenial(value: string): Denial | null {
 function windowsWriteDenial(value: string, repoRoot: string): Denial | null {
   if (!windowsLiteralFile(value)) return WINDOWS_WRITE_DENIAL;
   try {
-    const root = segments(realpathSync(repoRoot));
-    const path = join(realpathSync(dirname(value)), basename(value));
-    if (!underRoot(root, path)) return WINDOWS_WRITE_DENIAL;
+    const root = realpathSync.native(repoRoot);
+    const parent = realpathSync.native(dirname(value));
+    if (!atOrBelow(root, parent)) return WINDOWS_WRITE_DENIAL;
+    const path = join(parent, basename(value));
     const file = lstatSync(path, { throwIfNoEntry: false });
     // Copy and delete can treat directories as many outputs. Links can reach a file outside the checkout.
-    if (file && (!file.isFile() || file.nlink !== 1 || !underRoot(root, realpathSync(path)))) return WINDOWS_WRITE_DENIAL;
-    return statSync(dirname(path)).isDirectory() ? null : WINDOWS_WRITE_DENIAL;
+    if (file && (!file.isFile() || file.nlink !== 1 || !atOrBelow(root, realpathSync.native(path)))) return WINDOWS_WRITE_DENIAL;
+    return statSync(parent).isDirectory() ? null : WINDOWS_WRITE_DENIAL;
   } catch {
     return WINDOWS_WRITE_DENIAL;
   }
