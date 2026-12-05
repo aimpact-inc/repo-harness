@@ -2,7 +2,6 @@ import { cleanup, computed, effect, signal, Text, View } from "nsh";
 import { AlertDialog } from "nsh/base";
 import { Application } from "nsh/desktop";
 import { OperatorHost, type HostStatus, type NativeActionResult } from "repo-harness-native";
-import { BOARD_PROTOCOL } from "@rh/core/board/board";
 import { createOperatorStore } from "../api/client";
 import { AttentionPoller } from "../desktop/attention";
 import { attachDeepLinkHandler } from "../desktop/deep-link";
@@ -101,7 +100,7 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
 
   const launchHost = () => {
     hostStatus.set({ phase: "starting" });
-    void OperatorHost.start(BOARD_PROTOCOL)
+    void OperatorHost.start()
       .then((next) => {
         if (!disposed) {
           hostStatus.set(next);

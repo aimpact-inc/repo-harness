@@ -41,7 +41,6 @@ import { ARCHITECTURE_FAILURES, parseArchitectureRequest, decodeArchitectureModu
 import { ARCHITECTURE_HISTORY_TIMEOUT_MS, decodeArchitectureHistoryPage } from '../architecture/architecture-read';
 export { OPERATOR_ARCHITECTURE_HISTORY_ROUTE, OPERATOR_ARCHITECTURE_MODULES_ROUTE, OPERATOR_ARCHITECTURE_MODULE_ROUTE, OPERATOR_ARCHITECTURE_REFACTOR_ROUTE, OPERATOR_ARCHITECTURE_REVIEW_PROMPT_ROUTE } from '../../core/operator/architecture';
 import { decodeNotifyStatus } from '../../core/operator/notify-status';
-import { BOARD_PROTOCOL } from '../../core/board/board';
 import { decodeQuotaReport, OPERATOR_QUOTA_PATH } from '../../core/board/quota';
 import { readQuotaReport } from '../board/quota';
 import { startBoardObserver, type BoardFactsCache, type BoardObserverOptions, type BoardObserverReads } from './board-observer';
@@ -309,7 +308,6 @@ export interface OperatorHealthResponseV2 {
   readonly ok: true;
   readonly service: typeof OPERATOR_SERVICE_NAME;
   readonly protocol: typeof OPERATOR_SERVER_PROTOCOL;
-  readonly board_protocol: typeof BOARD_PROTOCOL;
   readonly version: string;
 }
 
@@ -609,7 +607,6 @@ export async function startOperatorServer(
         ok: true,
         service: OPERATOR_SERVICE_NAME,
         protocol: OPERATOR_SERVER_PROTOCOL,
-        board_protocol: BOARD_PROTOCOL,
         version: PACKAGE_VERSION,
       };
       sendJson(response, 200, health, headOnly);

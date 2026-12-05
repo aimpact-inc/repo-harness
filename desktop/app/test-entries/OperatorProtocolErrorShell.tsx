@@ -1,7 +1,6 @@
 import "../theme/fonts";
 import { mount } from "nsh";
 import { Window } from "nsh/desktop";
-import { BOARD_PROTOCOL } from "@rh/core/board/board";
 import { RepoHarnessApp } from "../shell/RepoHarnessApp";
 
 mount(() => (
@@ -10,9 +9,9 @@ mount(() => (
       skipNativeStart
       statusOverride={{
         phase: "error",
-        errorCode: "board_protocol_unsupported",
+        errorCode: "serve_url_invalid",
         nextAction: 'Run "rh update", then reopen the app.',
-        detail: `Server Board Protocol ${BOARD_PROTOCOL - 1} is too old. Desktop requires Board Protocol ${BOARD_PROTOCOL}.`,
+        detail: "Desktop requires the Operator Protocol 4 startup handshake.",
       }}
     />
   </Window>

@@ -31,7 +31,6 @@ const SHELL_REPAIR: &str =
 const SERVE_REPAIR: &str =
     r#"Run "rh operator serve --port 0" in Terminal to see why it does not start."#;
 const UPDATE_REPAIR: &str = r#"Run "rh update", then reopen the app."#;
-const UPDATE_DESKTOP_REPAIR: &str = "Update Repo Harness Desktop so it matches the newer rh CLI.";
 
 #[derive(Debug, Clone)]
 pub enum StartError {
@@ -241,7 +240,6 @@ struct SpawnedServer {
 fn spawn_and_verify_server(
     session_id: u64,
     env: &RhEnvironment,
-    required_board_protocol: u32,
 ) -> Result<SpawnedServer, StartError> {
     let spawned = rh_command(env).and_then(|mut cmd| {
         ChildProcess::spawn(
@@ -397,24 +395,22 @@ fn spawn_and_verify_server(
                 "serve_start_timeout",
                 SERVE_REPAIR,
                 Some(format!(
-                    "rh operator serve did not print its protocol 4 handshake within {} ms",
+                    "rh operator serve did not print its Operator Protocol {SUPPORTED_PROTOCOL} handshake within {} ms",
                     SERVE_HANDSHAKE_TIMEOUT.as_millis()
                 )),
             ));
         }
     };
 
-    let Some(handshake) = parse_serve_handshake(&first_line) else {
-        terminate_early(&mut stdin_holder);
-        let preview: String = first_line.chars().take(OUTPUT_TAIL_CHARS).collect();
-        return Err(StartError::new(
-            "serve_url_invalid",
-            SERVE_REPAIR,
-            Some(preview),
-        ));
+    let handshake = match check_startup_handshake(&first_line) {
+        Ok(handshake) => handshake,
+        Err(err) => {
+            terminate_early(&mut stdin_holder);
+            return Err(err);
+        }
     };
 
-    let version = match verify_health(&handshake.url, required_board_protocol) {
+    let version = match verify_health(&handshake.url) {
         Ok(ver) => ver,
         Err(err) => {
             terminate_early(&mut stdin_holder);
@@ -449,7 +445,20 @@ fn exit_detail_or_stderr(
     }
 }
 
-fn verify_health(origin: &str, required_board_protocol: u32) -> Result<String, StartError> {
+fn check_startup_handshake(line: &str) -> Result<ServeHandshake, StartError> {
+    parse_serve_handshake(line).ok_or_else(|| {
+        StartError::new(
+            "serve_url_invalid",
+            UPDATE_REPAIR,
+            // The first stdout line can contain the server's write token.
+            Some(format!(
+                "Desktop requires the Operator Protocol {SUPPORTED_PROTOCOL} startup handshake."
+            )),
+        )
+    })
+}
+
+fn verify_health(origin: &str) -> Result<String, StartError> {
     let url = format!("{origin}/healthz");
     let agent = ureq::Agent::config_builder()
         .timeout_global(Some(HEALTH_TIMEOUT))
@@ -480,64 +489,31 @@ fn verify_health(origin: &str, required_board_protocol: u32) -> Result<String, S
         StartError::new("health_invalid", SERVE_REPAIR, Some(err.to_string()))
     })?;
 
-    check_health_response(&json, required_board_protocol)
-}
-
-fn check_health_response(json: &Value, required_board_protocol: u32) -> Result<String, StartError> {
-    let invalid_health = || {
-        StartError::new(
-            "health_invalid",
-            SERVE_REPAIR,
-            Some("GET /healthz did not match the repo-harness-operator schema".to_owned()),
-        )
-    };
-    match check_health(json) {
-        HealthCheck::Supported { version } => {
-            let reported = json
-                .get("board_protocol")
-                .map(|field| field.as_u64().ok_or_else(invalid_health))
-                .transpose()?;
-            let required = u64::from(required_board_protocol);
-            let (action, detail) = match reported {
-                Some(protocol) if protocol == required => return Ok(version),
-                Some(protocol) if protocol > required => (
-                    UPDATE_DESKTOP_REPAIR,
-                    format!("Server Board Protocol {protocol} is newer than this app supports."),
-                ),
-                Some(protocol) => (
-                    UPDATE_REPAIR,
-                    format!("Server Board Protocol {protocol} is too old."),
-                ),
-                None => (
-                    UPDATE_REPAIR,
-                    "The server is too old to report its Board Protocol.".to_owned(),
-                ),
-            };
-            Err(StartError::new(
-                "board_protocol_unsupported",
-                action,
-                Some(format!("{detail} Desktop requires Board Protocol {required}.")),
-            ))
-        }
+    match check_health(&json) {
+        HealthCheck::Supported { version } => Ok(version),
         HealthCheck::ServerOlder { protocol, .. } => Err(StartError::new(
             "protocol_unsupported",
             UPDATE_REPAIR,
             Some(format!(
-                "Desktop expects protocol {SUPPORTED_PROTOCOL}; server reported {protocol}"
+                "Desktop requires Operator Protocol {SUPPORTED_PROTOCOL}. The server reported {protocol}."
             )),
         )),
         HealthCheck::ServerNewer { protocol, .. } => Err(StartError::new(
             "protocol_unsupported",
-            UPDATE_DESKTOP_REPAIR,
+            "Update Repo Harness Desktop so it matches the newer rh CLI.",
             Some(format!(
-                "Desktop expects protocol {SUPPORTED_PROTOCOL}; server reported {protocol}"
+                "Desktop requires Operator Protocol {SUPPORTED_PROTOCOL}. The server reported {protocol}."
             )),
         )),
-        HealthCheck::Invalid => Err(invalid_health()),
+        HealthCheck::Invalid => Err(StartError::new(
+            "health_invalid",
+            SERVE_REPAIR,
+            Some("GET /healthz did not match the repo-harness-operator schema".to_owned()),
+        )),
     }
 }
 
-pub async fn start_host(required_board_protocol: u32) -> HostStatus {
+pub async fn start_host() -> HostStatus {
     // Stop any previous child before launching a fresh one.
     stop_child_process();
 
@@ -556,7 +532,7 @@ pub async fn start_host(required_board_protocol: u32) -> HostStatus {
             #[cfg(windows)]
             None => RhEnvironment,
         };
-        let spawned = spawn_and_verify_server(session_id, &env, required_board_protocol)?;
+        let spawned = spawn_and_verify_server(session_id, &env)?;
         Ok((env, spawned))
     })
     .await;
@@ -628,32 +604,64 @@ pub fn stop_host() {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::io::{BufRead, Write};
+    use std::net::TcpListener;
 
-    fn health() -> Value {
-        json!({ "ok": true, "service": "repo-harness-operator", "protocol": 4, "version": "0.39.1" })
+    fn verify_test_health(health: Value) -> Result<String, StartError> {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", server.local_addr().unwrap());
+        let body = health.to_string();
+        std::thread::spawn(move || {
+            let (mut stream, _) = server.accept().unwrap();
+            stream.set_read_timeout(Some(HEALTH_TIMEOUT)).unwrap();
+            let mut lines = BufReader::new(&stream).lines();
+            assert_eq!(lines.next().unwrap().unwrap(), "GET /healthz HTTP/1.1");
+            for line in lines {
+                if line.unwrap().is_empty() {
+                    break;
+                }
+            }
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len(),
+            ).unwrap();
+        });
+        verify_health(&origin)
     }
 
     #[test]
-    fn older_board_protocol_refuses_startup_and_recommends_rh_update() {
-        let mut older = health();
-        older["board_protocol"] = json!(15);
-
-        for response in [health(), older] {
-            let StartError::Failure(status) = check_health_response(&response, 16).unwrap_err();
-            assert_eq!(
-                status.error_code.as_deref(),
-                Some("board_protocol_unsupported")
-            );
+    fn older_operator_handshake_refuses_startup_and_recommends_rh_update() {
+        // Protocol 3 printed the URL alone. The HTTP check also refuses Protocol 3.
+        let older = json!({
+            "ok": true, "service": "repo-harness-operator", "protocol": 3, "version": "0.38.5"
+        });
+        for (StartError::Failure(status), code) in [
+            (
+                check_startup_handshake("http://127.0.0.1:43210\n").unwrap_err(),
+                "serve_url_invalid",
+            ),
+            (
+                verify_test_health(older).unwrap_err(),
+                "protocol_unsupported",
+            ),
+        ] {
+            assert_eq!(status.error_code.as_deref(), Some(code));
             assert!(status.next_action.unwrap().contains("rh update"));
-            assert!(status.detail.unwrap().contains("too old"));
+            assert!(status.detail.unwrap().contains("Operator Protocol 4"));
             assert!(status.origin.is_none());
         }
     }
 
     #[test]
-    fn matching_board_protocol_accepts_startup() {
-        let mut current = health();
-        current["board_protocol"] = json!(16);
-        assert_eq!(check_health_response(&current, 16).unwrap(), "0.39.1");
+    fn published_operator_protocol_4_accepts_startup() {
+        let line = r#"{"url":"http://127.0.0.1:43210","write_token":"test-token","protocol":4}"#;
+        let handshake = check_startup_handshake(line).unwrap();
+        for version in ["0.39.0", "0.39.1"] {
+            let health = json!({
+                "ok": true, "service": "repo-harness-operator", "protocol": handshake.protocol, "version": version
+            });
+            assert_eq!(verify_test_health(health).unwrap(), version);
+        }
     }
 }

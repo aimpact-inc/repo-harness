@@ -25,9 +25,9 @@ pub struct OperatorHost;
 #[module]
 impl OperatorHost {
     /// Starts (or restarts) `rh operator serve` using the user's login shell
-    /// environment. Publishes the server origin after it confirms both protocols.
-    pub async fn start(required_board_protocol: u32) -> HostStatus {
-        server::start_host(required_board_protocol).await
+    /// environment and the build's Operator Protocol.
+    pub async fn start() -> HostStatus {
+        server::start_host().await
     }
 
     /// Gracefully stops the managed `rh operator serve` process.

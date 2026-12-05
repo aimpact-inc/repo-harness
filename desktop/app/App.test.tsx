@@ -274,11 +274,11 @@ describe("NSH desktop shell rendering", () => {
     expect(allTexts).toContain("rh is not on PATH");
   });
 
-  test("shows the CLI update instructions before mounting the console for an older board protocol", async () => {
-    const app = await open("./test-entries/BoardProtocolErrorShell.tsx");
+  test("shows the CLI update instructions before mounting the console for an older Operator Protocol", async () => {
+    const app = await open("./test-entries/OperatorProtocolErrorShell.tsx");
     const allTexts = app.texts();
     expect(allTexts).toContain('Run "rh update", then reopen the app.');
-    expect(allTexts.join(" ")).toContain("is too old");
+    expect(allTexts).toContain("Desktop requires the Operator Protocol 4 startup handshake.");
     expect(app.shows("id:startup-error-view")).toBe(true);
     expect(app.shows("id:console-shell")).toBe(false);
   });
