@@ -7,14 +7,32 @@ export interface NativeRuntimeSourceConfig {
   source_id: string; provider: NativeRuntimeProvider; snapshot_path: string;
 }
 
+export interface NativeRuntimeReadOptions {
+  readonly platform?: NodeJS.Platform;
+  readonly fsConstants?: {
+    readonly O_RDONLY: number;
+    readonly O_NOFOLLOW?: number;
+    readonly O_NONBLOCK?: number;
+  };
+}
+
 /** Read only a bounded regular file. Atomic replacements are allowed between reads. */
-export async function readNativeRuntimeSnapshot(config: NativeRuntimeSourceConfig): Promise<RuntimeCaptureSnapshot> {
+export async function readNativeRuntimeSnapshot(
+  config: NativeRuntimeSourceConfig,
+  options: NativeRuntimeReadOptions = {},
+): Promise<RuntimeCaptureSnapshot> {
   if (!isAbsolute(config.snapshot_path)) throw new Error('runtime_native_path');
-  if (!Number.isInteger(constants.O_NOFOLLOW)) throw new Error('runtime_native_nofollow');
+  const platform = options.platform ?? process.platform;
+  const fsConstants = options.fsConstants ?? constants;
+  const windows = platform === 'win32';
+  if (!windows && !Number.isInteger(fsConstants.O_NOFOLLOW)) throw new Error('runtime_native_nofollow');
+  const openFlags = windows
+    ? fsConstants.O_RDONLY
+    : fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW! | (Number.isInteger(fsConstants.O_NONBLOCK) ? fsConstants.O_NONBLOCK! : 0);
   const maximum = BigInt(RUNTIME_CAPTURE_MAX_BYTES);
   const before = await lstat(config.snapshot_path, { bigint: true });
   if (!before.isFile() || before.isSymbolicLink() || before.size > maximum) throw new Error('runtime_native_file');
-  const handle = await open(config.snapshot_path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  const handle = await open(config.snapshot_path, openFlags);
   try {
     const opened = await handle.stat({ bigint: true });
     if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino || opened.size > maximum) throw new Error('runtime_native_file');
