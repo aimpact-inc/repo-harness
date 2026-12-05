@@ -139,7 +139,7 @@ function allowedRoots(scope: SafetyScope): Root[] {
 const segments = (path: string): string[] => resolve(path).split(sep);
 
 /** The path is strictly below the root, or also at it with `orAt`. */
-function underRoot(root: Root, path: string, orAt = false): boolean {
+export function underRoot(root: Root, path: string, orAt = false): boolean {
   const parts = segments(path);
   if (parts.length < root.length + (orAt ? 0 : 1)) return false;
   return root.every((part, n) => part === '*' ? parts[n] !== '..' && parts[n] !== '' : parts[n] === part);
@@ -1376,13 +1376,15 @@ function windowsReadDenial(value: string): Denial | null {
 function windowsWriteDenial(value: string, repoRoot: string): Denial | null {
   if (!windowsLiteralFile(value)) return WINDOWS_WRITE_DENIAL;
   try {
-    const root = realpathSync.native(repoRoot);
+    // Canonical components preserve distinct names in case-sensitive NTFS directories.
+    const root = segments(realpathSync.native(repoRoot));
+    if (root.at(-1) === '') root.pop(); // A drive root ends with a separator.
     const parent = realpathSync.native(dirname(value));
-    if (!atOrBelow(root, parent)) return WINDOWS_WRITE_DENIAL;
+    if (!underRoot(root, parent, true)) return WINDOWS_WRITE_DENIAL;
     const path = join(parent, basename(value));
     const file = lstatSync(path, { throwIfNoEntry: false });
     // Copy and delete can treat directories as many outputs. Links can reach a file outside the checkout.
-    if (file && (!file.isFile() || file.nlink !== 1 || !atOrBelow(root, realpathSync.native(path)))) return WINDOWS_WRITE_DENIAL;
+    if (file && (!file.isFile() || file.nlink !== 1 || !underRoot(root, realpathSync.native(path)))) return WINDOWS_WRITE_DENIAL;
     return statSync(parent).isDirectory() ? null : WINDOWS_WRITE_DENIAL;
   } catch {
     return WINDOWS_WRITE_DENIAL;

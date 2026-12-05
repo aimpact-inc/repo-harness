@@ -2,13 +2,13 @@ import { beforeAll, describe, expect, test } from 'bun:test';
 import { recordInstallOwnership, seedGlobalPackageFixture } from './helpers/install-ownership';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
-import { basename, dirname, isAbsolute, join, resolve } from 'path';
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'path';
 import { execFileSync, spawnSync } from 'child_process';
 import { test as testWithContext } from 'node:test';
 import { ANTIGRAVITY_GUARD_DENIAL } from '../src/cli/hook/host-adapter';
 import { runBashMutationGuard } from '../src/cli/hook/mutation-bash';
 import { runMutationGuard } from '../src/cli/hook/mutation-guard';
-import { bashSafetyDenial, ledgerCreated, registerInstallLedger, windowsAntigravitySafetyDenial } from '../src/cli/hook/safety-hook';
+import { bashSafetyDenial, ledgerCreated, registerInstallLedger, underRoot, windowsAntigravitySafetyDenial } from '../src/cli/hook/safety-hook';
 import { createdPaths } from '../src/effects/host-config/path-records';
 import { hostConfigPaths } from '../src/effects/host-config/store';
 import { getRoute } from '../src/cli/hook/route-registry';
@@ -124,6 +124,16 @@ describe('safety hook: Windows Antigravity commands', () => {
     ]) expect(run(command)).toBe(2);
     expect(run(`del "${inside}"`)).toBe(0);
   }));
+
+  test('keeps canonical checkout components case-sensitive', () => {
+    const checkout = resolve('Work', 'Repo');
+    const root = checkout.split(sep);
+    const sibling = join(dirname(checkout), 'REPO');
+    expect(underRoot(root, checkout, true)).toBe(true);
+    expect(underRoot(root, join(checkout, 'notes.txt'))).toBe(true);
+    expect(underRoot(root, sibling, true)).toBe(false);
+    expect(underRoot(root, join(sibling, 'notes.txt'))).toBe(false);
+  });
 
   test('checks the destination of a native copy', () => withWindowsAntigravityFixture(({ run, source, inside, outside }) => {
     for (const command of [
