@@ -1305,6 +1305,7 @@ test('auto-pilot attention watcher preserves unreported A22 age across <5m wakes
     files,
     cleared_hazard_paths: [],
     tier: 'low',
+    dual_review: false,
     required_check: { status: 'success', completed_at: new Date(startMs - 5 * min).toISOString(), contexts: [{ name: 'Required / CI', status: 'success' }] },
     review_fail: null,
     review_records: { status: 'observed', gatekeeper: null, reviewer: null, head: { gatekeeper: false, reviewer: false } },

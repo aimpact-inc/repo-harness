@@ -24,7 +24,7 @@ import {
   acceptanceMerge, boardReadinessTransport, defaultBranchPolicy, defaultBranchPolicyAsync, fixDeltaFiles, fixDeltaFilesAsync,
   generatedArtifactPaths, i3Paths, reviewScopeLineLimit, tierEvidence, tierEvidenceAsync,
 } from './collect-review-evidence';
-import { acceptance, carriedPassContext, effectiveTier, requiredCheck, reviewRule, round3FixCheckContext, tierOf, type BoardPullRequestTierEvidenceV1, type BoardReviewEvidenceV1, type FixDeltaInputV1 } from '../../core/board/review-rules';
+import { acceptance, carriedPassContext, dualReview, effectiveTier, requiredCheck, reviewedFixHop, reviewRule, round3FixCheckContext, tierOf, type BoardPullRequestTierEvidenceV1, type BoardReviewEvidenceV1, type FixDeltaInputV1 } from '../../core/board/review-rules';
 import type { RetroRunV1 } from '../../core/board/retro';
 import { execution, seatBranch, tooling } from './collect-seat-observations';
 import { closedPullRequestKey, createKeyedSources, readinessKey, type KeyedSources } from './keyed-sources';
@@ -849,8 +849,11 @@ function assemblePullRequestRead(
 ): BoardPullRequestReadV1 {
   const additions = details?.every(file => file.additions !== null)
     ? Object.fromEntries(details.map(file => [file.path, file.additions!])) : null;
-  const changedLines = details?.every(file => file.additions !== null && file.deletions !== null)
-    ? details.reduce((sum, file) => sum + file.additions! + file.deletions!, 0) : null;
+  // A rename across tests/ counts the whole moved file outside tests/ in `git diff --numstat`; REST gives only the content change, so the count is unknown.
+  const crossesTests = details?.some(file => file.previous_path !== null && file.previous_path.startsWith('tests/') !== file.path.startsWith('tests/')) === true;
+  const nonTest = details?.filter(file => !file.path.startsWith('tests/'));
+  const nonTestChangedLines = !crossesTests && nonTest?.every(file => file.additions !== null && file.deletions !== null)
+    ? nonTest.reduce((sum, file) => sum + file.additions! + file.deletions!, 0) : null;
   return {
     number,
     url: pr.url,
@@ -867,7 +870,7 @@ function assemblePullRequestRead(
     file_details: details,
     has_renamed_files: details?.some(file => file.previous_path !== null) ?? null,
     file_additions: additions,
-    changed_lines: changedLines,
+    non_test_changed_lines: nonTestChangedLines,
     comments,
     readiness_inputs: {
       changed_files: pr.changed_files, mergeable: pr.mergeable, cross_repository: pr.cross_repository,
@@ -1073,11 +1076,11 @@ async function readIssueBodyAsync(gh: LeafGhAsync, repository: string, number: n
   return parseIssueBodyResult(number, await gh(['api', '--hostname', 'github.com', `repos/${repository}/issues/${number}`]));
 }
 
+/** The carry hops, the round-3 hop and the hop since the newest reviewed head (`reviewedFixHop`, read whatever the carry), once each. */
 function fixDeltaHopsFor(read: BoardPullRequestReadV1) {
   const hops = [...carriedPassContext(read).hops];
-  const r3Hop = round3FixCheckContext(read)?.hop;
-  if (r3Hop !== undefined && r3Hop.blocking_paths !== null && r3Hop.blocking_paths.length > 0 && !hops.some(hop => hop.from === r3Hop.from && hop.to === r3Hop.to)) {
-    hops.push(r3Hop);
+  for (const extra of [round3FixCheckContext(read)?.hop, reviewedFixHop(read) ?? undefined]) {
+    if (extra !== undefined && !hops.some(hop => hop.from === extra.from && hop.to === extra.to)) hops.push(extra);
   }
   return hops;
 }
@@ -1103,13 +1106,13 @@ function neededIssueNumbersFor(
     if (required === undefined) continue;
     const check = requiredCheck(read, required);
     const tier = effectiveTier(read, closes, refs, parent, tiers, reviewEvidence);
-    const rule = reviewRule(read, tier, autopilotGate);
-    const effective = rule === 'dual' ? 'high' : tier ?? 'high';
-    if (effective === 'low') continue;
+    const touchesCredentials = linksTouchCredentials({ closes, refs }, parent.sub_issues);
+    const rule = reviewRule(read, tier, dualReview(read, reviewEvidence, touchesCredentials), autopilotGate);
+    if (rule === 'none' || rule === 'verified_low') continue;
     const notes = autopilotGate === undefined ? null : prMergeNotes(read.body);
     const prEvidence = evidence.get(read.number);
     const fixDelta: FixDeltaInputV1 = prEvidence?.fix_delta_hops ?? prEvidence?.fix_delta_files;
-    const carryOptions = { touches_credentials: linksTouchCredentials({ closes, refs }, parent.sub_issues) };
+    const carryOptions = { touches_credentials: touchesCredentials, i3_paths: reviewEvidence.i3_paths };
     const acc = acceptance(read, check, [tier], rule, notes?.verification, fixDelta, carryOptions);
     if (acc.status !== 'not_accepted') continue;
     for (const number of closes) neededIssueNumbers.add(number);
