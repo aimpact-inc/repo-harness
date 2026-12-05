@@ -1493,7 +1493,7 @@ describe("rh seats argv", () => {
             launch: [result.status, result.stdout, result.stderr ? JSON.parse(result.stderr).error : null],
           }).toEqual({
             routes: configured.runtime === 'pi'
-              ? ['route important_deep: worker-light (pi magpie/codex/gpt-6.2-sol high; chatgpt unknown)', 'route important_fast: worker-light (pi magpie/codex/gpt-6.2-sol high; chatgpt unknown)']
+              ? ['route important_deep: worker-light (pi magpie/codex/gpt-6.2-sol high; chatgpt unknown, 0 running)', 'route important_fast: worker-light (pi magpie/codex/gpt-6.2-sol high; chatgpt unknown, 0 running)']
               : [`route important_deep: none (claude ${used === 95 ? 'exhausted' : 'normal'}, reserved for advisor and orchestrator)`, `route important_fast: none (claude ${used === 95 ? 'exhausted' : 'normal'}, reserved for advisor and orchestrator)`],
             launch: configured.runtime === 'pi' ? [0, expect.any(String), null]
               : [1, '', used === 95 ? 'seat_quota_exhausted' : 'seat_quota_reserved'],
@@ -1631,13 +1631,13 @@ describe("rh seats argv", () => {
       expect([exhausted.status, JSON.parse(exhausted.stderr).error]).toEqual([1, "seat_quota_exhausted"]);
     });
     const seats = { ...DEFAULT_SEATS_CONFIG, worker };
-    expect(formatSeatRoutes(seats, seatAccountQuotas([], seats.routing))).toContain("route simple_fast: worker-light (pi zai/glm-5.3-flash)");
+    expect(formatSeatRoutes(seats, seatAccountQuotas([], seats.routing))).toContain("route simple_fast: worker-light (pi zai/glm-5.3-flash; no quota data)");
     // The rh quota routes show only a shipped recommended id; any other id, such as a pasted secret, shows as its seat field (#3250).
     const pasted = { ...seats, worker: { ...worker, model: "magpie/o3sk-live-0123456789" }, gatekeeper: { ...seats.gatekeeper, runtime: "codex" as const, model: "o3sk-live-0123456789" },
       routing: { ...seats.routing, simple_fast: ["worker"] as const } };
     const routes = formatSeatRoutes(pasted, seatAccountQuotas([], pasted.routing));
     expect(routes).not.toContain("o3sk-live-0123456789");
-    expect(routes).toContain("route simple_fast: worker (pi seats.worker.model high)");
+    expect(routes).toContain("route simple_fast: worker (pi seats.worker.model high; no quota data)");
     expect(routes).toContain("gatekeeper: gatekeeper (codex seats.gatekeeper.model");
     const reading = decodeCodexRateLimitsResult({ rateLimits: { primary: { usedPercent: 95, windowDurationMins: 10080, resetsAt: Math.floor(Date.now() / 1000) + 84 * 3600 } } }, new Date().toISOString());
     expect(formatSeatRoutes({ ...seats, routing: { ...seats.routing, simple_fast: ["worker"] as const } }, seatAccountQuotas([classifyQuotaReading(reading, Date.now())], seats.routing))).toContain("route simple_fast: none (chatgpt exhausted)");
