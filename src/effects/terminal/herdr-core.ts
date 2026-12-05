@@ -9,6 +9,8 @@ import type {
   AttentionWatcherV1,
 } from '../../core/board/attention-delivery';
 import type { BoardHostPortsV1, BoardLiveChildParentsResultV1, BoardReapHostPortsV1, BoardSeatTerminalReadV1 } from '../../core/board/board';
+import type { CapacityHerdrMachineInput, CapacityHerdrObservationInput, CapacityHerdrWorkerInput } from '../../core/board/capacity';
+import { isWorkerSeat, type SeatId } from '../../core/board/seats-settings';
 import { isRecord } from '../../core/evidence/is-record';
 import { NOTIFY_SECRET_KEYS } from '../../core/decision/notify-secret-keys';
 import { HC_LOCAL_ADDRESS, isRemoteHcAddress } from '../../core/terminal/hc-address';
@@ -947,6 +949,70 @@ function readRepositorySeats(repositoryId: string, all: boolean, options: HerdrC
     if (error instanceof HerdrCoreError) return { status: 'unavailable', reason: `hc_${error.reason}` };
     throw error;
   }
+}
+
+const CUSTOM_WORKER_SEAT_NAME = /^worker-[a-z0-9-]+$/u;
+
+/**
+ * Read-only Herdr observation for the private-repository capacity snapshot (#3976).
+ * Reads only machine connection state and live repo-harness worker seat labels/status words;
+ * never reads terminal text (`hc read`), `status.msg`, `cwd`, `argv`, or `space.folder`.
+ * Returns `null` when `hc` is unavailable.
+ */
+export function readCapacityHerdrObservation(options: HerdrCoreOptions = {}): CapacityHerdrObservationInput | null {
+  let list: Record<string, unknown>;
+  try {
+    list = hc('ls', [], options);
+  } catch (error) {
+    if (error instanceof HerdrCoreError) return null;
+    throw error;
+  }
+
+  const machines: CapacityHerdrMachineInput[] = [];
+  if (Array.isArray(list.machines)) {
+    for (const entry of list.machines) {
+      if (!isRecord(entry) || !isString(entry.name) || !isString(entry.state)) continue;
+      machines.push({ name: entry.name, online: entry.state === 'connected' });
+    }
+  }
+
+  const spaceNamesById = new Map<string, string>();
+  try {
+    for (const space of herdrAppList(options).spaces) {
+      if (space.machine === null) spaceNamesById.set(space.id, space.name);
+    }
+  } catch (error) {
+    if (!(error instanceof HerdrCoreError)) throw error;
+  }
+
+  const workers: CapacityHerdrWorkerInput[] = [];
+  if (Array.isArray(list.terminals)) {
+    for (const row of list.terminals) {
+      if (!isRecord(row) || !isString(row.address) || !isHcAddress(row.address) || row.state !== 'live') continue;
+      let detail: HcTerminal;
+      try {
+        detail = hcGet(row.address, options);
+      } catch (error) {
+        if (error instanceof HerdrCoreError) continue;
+        throw error;
+      }
+      if (detail.state !== 'live' || detail.labels[RH_LABEL.service] !== undefined) continue;
+      const seat = detail.labels[RH_LABEL.seat];
+      if (seat === undefined || (!isWorkerSeat(seat as SeatId) && !CUSTOM_WORKER_SEAT_NAME.test(seat))) continue;
+      const spaceId = detail.labels[HERDR_APP_LABEL.space] ?? null;
+      workers.push({
+        machine: null,
+        space_id: spaceId,
+        space_name: spaceId === null ? null : (spaceNamesById.get(spaceId) ?? null),
+        seat,
+        issue: detail.labels[RH_LABEL.issue] ?? null,
+        status: detail.status?.state ?? null,
+        status_ms: detail.status_ms ?? null,
+      });
+    }
+  }
+
+  return { machines, workers };
 }
 
 /** Local `t<n>` address, or remote `<machine>/.../t<n>` with non-empty parts, no whitespace/control bytes, and a valid local tail. */
