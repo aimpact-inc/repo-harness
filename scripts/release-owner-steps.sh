@@ -182,14 +182,20 @@ is_published_on_npm() {
   [[ "$(npm view "$spec" version --registry "$NPM_RELEASE_REGISTRY" 2>/dev/null || true)" == "$version" ]]
 }
 
-# Run right before each npm publish: the checkout must be the approved release commit, unchanged.
+# Before npm publish, verify the release checkout and where its tag will be pushed.
 # Before either package is on npm, refuse a saved <sha> that was superseded by a newer same-version amendment.
 guard() {
-  local version="$1" sha="$2" expected core_name latest_sha
+  local version="$1" sha="$2" expected core_name latest_sha fetch_url push_urls push_url
   expected="$(cd "$(release_worktree "$version")" 2>/dev/null && pwd -P)" || fail "$(release_worktree "$version") does not exist."
   # The publish that follows runs in the caller's directory, so the guard checks that directory and this script's checkout.
   [[ "$CALLER_DIR" == "$expected" && "$(pwd -P)" == "$expected" ]] || fail "the checkout is $CALLER_DIR, not $expected."
   checkout_is_release "$version" "$sha"
+  fetch_url="$(git remote get-url -- "$REMOTE" 2>/dev/null)" || fail "cannot resolve the fetch target for $REMOTE."
+  push_urls="$(git remote get-url --push --all -- "$REMOTE" 2>/dev/null)" || fail "cannot resolve push destinations for $REMOTE."
+  [[ -n "$fetch_url" && -n "$push_urls" ]] || fail "missing fetch target or push destinations for $REMOTE."
+  while IFS= read -r push_url; do
+    [[ "$push_url" == "$fetch_url" ]] || fail "$REMOTE push destination does not match its fetch target."
+  done <<<"$push_urls"
   core_name="$(package_name "$sha")"
   if ! is_published_on_npm "${core_name}@${version}" "$version"; then
     verify_remote_main_fresh

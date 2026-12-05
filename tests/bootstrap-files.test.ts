@@ -814,6 +814,26 @@ print(json.dumps({
     });
   });
 
+  test("release owner run stops before npm publish when origin also pushes to a fork (#4020)", () => {
+    withReleaseRunFixture(7, ({ dir, version, sha, worktree, git, runReleaseTty, readCalls }) => {
+      const upstream = join(dir, "remote.git");
+      const fork = join(dir, "fork.git");
+      git("init", "-q", "--bare", fork);
+      git("config", "extensions.worktreeConfig", "true");
+      git("worktree", "add", "-q", "--detach", worktree, sha);
+      git("-C", worktree, "config", "--worktree", "--add", "remote.origin.pushurl", upstream);
+      git("-C", worktree, "config", "--worktree", "--add", "remote.origin.pushurl", fork);
+
+      const result = runReleaseTty("yes");
+      expect(result.stderr).toContain("origin push destination does not match its fetch target.");
+      expect(result.status).toBe(1);
+      expect(readCalls()).toEqual(["bun install --frozen-lockfile"]);
+      expect(result.stderr).not.toContain(upstream);
+      expect(result.stderr).not.toContain(fork);
+      expect(git("tag", "-l", `v${version}`)).toBe("");
+    });
+  });
+
   test("release owner run stops immediately on mid-pipeline failure and prints failing step output (#3821)", () => {
     withReleaseRunFixture(5, ({ version, git, runReleaseTty, readCalls }) => {
       const failPublish = runReleaseTty("yes", { FAIL_STEP: "publish-repo-harness" });
