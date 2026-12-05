@@ -2461,7 +2461,7 @@ test('auto-pilot does not owner-park non-I1/I2 review-high-list paths while pres
 });
 
 test('auto-pilot requires high_security_uncertain parking for I2 worktree removal helpers (#3813)', () => {
-  for (const path of ['scripts/ship-worktrees.sh', 'scripts/worktree-merge-lib.sh']) {
+  for (const path of ['scripts/ship-worktrees.sh', 'src/effects/state/coordination-worktree-topology.ts']) {
     expect(autopilotParkRequirements([path], false)).toEqual([
       { category: 'high_security_uncertain', reason: `Decide the I1/I2 scope for ${path}.` },
     ]);
@@ -6391,6 +6391,7 @@ test('watch window --review: the message to a blocked orchestrator waits for it 
 
 test('watcher ticks share one locked board read for findings and review starts, and standalone runReview reads its own board (#3893, #3900)', async () => {
   const createFixture = () => {
+    let reviewHead = '';
     const base = replayInput({
       policy: POLICY_ON,
       parent: (data) => {
@@ -6402,6 +6403,7 @@ test('watcher ticks share one locked board read for findings and review starts, 
       },
       owners: (results) => { results.push({ path: DUAL_PATH, matched: false, ambiguous: false, owningCapabilityId: null }); },
       pulls: (data) => {
+        reviewHead = data.repository.pr1491.headRefOid;
         data.repository.pr1491.comments.nodes = [];
         data.repository.pr1491.files.nodes.push({ path: DUAL_PATH, additions: 1, deletions: 0 });
         data.repository.pr1491.files.totalCount += 1;
@@ -6411,8 +6413,8 @@ test('watcher ticks share one locked board read for findings and review starts, 
     const markers: { html_url: string; created_at: string; author_association: 'OWNER'; body: string }[] = [];
     const gh_runner: NonNullable<BoardCollectInput['gh_runner']> = (args) => {
       calls.push([...args]);
-      if (args[0] === 'api' && args.includes('--paginate') && args.some(arg => arg.includes('repos/{owner}/{repo}/issues/1491/comments'))) {
-        return { status: 0, stdout: JSON.stringify([markers]) };
+      if (args.includes('repos/{owner}/{repo}/issues/1491/comments?per_page=20&page=1')) {
+        return { status: 0, stdout: JSON.stringify(markers) };
       }
       if (args.includes('repos/{owner}/{repo}/pulls/1491')) return { status: 0, stdout: JSON.stringify({ body: 'Closes #1475' }) };
       if (args.includes('repos/{owner}/{repo}/issues/1475')) return { status: 0, stdout: JSON.stringify({ title: 'Issue 1475', body: 'Scope' }) };

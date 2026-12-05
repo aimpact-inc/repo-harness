@@ -245,7 +245,6 @@ function installFixture(container: string): Fixture {
   for (const helper of [
     "contract-worktree.sh",
     "ship-worktrees.sh",
-    "worktree-merge-lib.sh",
   ]) {
     copyFileSync(join(ROOT, "scripts", helper), join(primary, "scripts", helper));
     chmodSync(join(primary, "scripts", helper), 0o755);

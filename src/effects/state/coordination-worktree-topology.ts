@@ -245,11 +245,30 @@ export function localMergeMode(root: string, head: string, target: string, limit
     if (result.error || result.signal) throw new Error('cleanup merge is unproven');
     return result;
   };
-  if (run(['merge-base', '--is-ancestor', head, target]).status === 0) return 'ancestor';
-  const tree = run(['rev-parse', `${target}^{tree}`]);
-  if (tree.status !== 0) return 'unmerged';
-  const merged = run(['merge-tree', '--write-tree', target, head]);
-  return merged.status === 0 && merged.stdout.trimEnd() === tree.stdout.trimEnd() ? 'absorbed' : 'unmerged';
+  const ancestry = run(['merge-base', '--is-ancestor', '--', head, target]);
+  if (ancestry.status === 0) return 'ancestor';
+  if (ancestry.status !== 1) throw new Error('cleanup merge is unproven');
+  const tree = run(['rev-parse', '--verify', '--end-of-options', `${target}^{tree}`]);
+  if (tree.status !== 0 || !tree.stdout.trimEnd()) throw new Error('cleanup merge is unproven');
+  const merged = run(['merge-tree', '--write-tree', '--no-messages', '--', target, head]);
+  if (merged.status === 1) return 'unmerged';
+  if (merged.status !== 0 || !merged.stdout.trimEnd()) throw new Error('cleanup merge is unproven');
+  return merged.stdout.trimEnd() === tree.stdout.trimEnd() ? 'absorbed' : 'unmerged';
+}
+
+function withPreviewMergeObjects<T>(root: string, limits: Limits, inspect: (previewLimits: Limits) => T): T {
+  const alternates = git(root, ['rev-parse', '--path-format=absolute', '--git-path', 'objects'], limits);
+  const directory = mkdtempSync(join(tmpdir(), 'rh-worktree-merge-'));
+  try { return inspect({ ...limits, previewObjects: { directory, alternates } }); }
+  finally { rmSync(directory, { recursive: true, force: true }); }
+}
+
+/** Report the checkout's local merge mode without writing merge objects into the repository. */
+export function previewHeadMergeMode(root: string, targetRef: string): LocalMergeMode {
+  const limits = { deadline: Date.now() + 10_000 };
+  const head = git(root, ['rev-parse', '--verify', 'HEAD^{commit}'], limits);
+  const target = git(root, ['rev-parse', '--verify', '--end-of-options', `${targetRef}^{commit}`], limits);
+  return withPreviewMergeObjects(root, limits, previewLimits => localMergeMode(root, head, target, previewLimits));
 }
 
 /** A local proof binds the target OID. The provider proof runs only for an own-commit branch that the local proof cannot prove. */
@@ -1232,10 +1251,7 @@ export function planManagedWorktreeSweep(root: string, callerCwd: string, env: N
   const registered = registrations(common);
   if (live.length) {
     const processes = worktreeProcesses(limits.deadline);
-    const alternates = git(main, ['rev-parse', '--path-format=absolute', '--git-path', 'objects'], limits);
-    const directory = mkdtempSync(join(tmpdir(), 'rh-worktree-merge-'));
-    const previewLimits = { ...limits, previewObjects: { directory, alternates } };
-    try {
+    withPreviewMergeObjects(main, limits, previewLimits => {
       for (const entry of live) {
         const path = checkoutPath(entry.path);
         try {
@@ -1252,7 +1268,7 @@ export function planManagedWorktreeSweep(root: string, callerCwd: string, env: N
           items.push({ ...liveStep('remove', entry, registered), action: 'keep', reason: reasonOf(error) });
         }
       }
-    } finally { rmSync(directory, { recursive: true, force: true }); }
+    });
   }
   const plan: WorktreeSweepPlan = { target_oid: target.target, items };
   const blocker = pruneScopeBlocker(context, sweepApproval(plan), { topology, intents, registered });

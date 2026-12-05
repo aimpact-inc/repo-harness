@@ -65,10 +65,6 @@ describe("run command", () => {
       expect(spawnSync("git", ["worktree", "list", "--porcelain"], { cwd: tmp, encoding: "utf-8" }).stdout.match(/^worktree /gm)).toHaveLength(1);
       expect(existsSync(join(tmp, ".ai"))).toBe(false);
 
-      const library = spawnSync("bun", [CLI, "run", "worktree-merge-lib"], { cwd: tmp, encoding: "utf-8", env: packageRuntimeEnv() });
-      expect(library.status).toBe(2);
-      expect(library.stderr).toContain('rh run: helper "worktree-merge-lib" is internal. It has no public command.');
-
       expect(runHelper({ helper: "ship-worktrees.sh", args: ["--help"], cwd: tmp, stdio: "pipe" })).toMatchObject({ exitCode: 2, reason: "internal-helper" });
       expect(runInternalHelper({ helper: "new-spec", cwd: tmp, stdio: "pipe" })).toMatchObject({ exitCode: 2, reason: "missing-helper" });
       expect([...INTERNAL_HELPER_COMMANDS.keys()].sort()).toEqual(listInternalHelperIds(packageRuntimeEnv()));

@@ -15,6 +15,37 @@ import { commitAll, initGitRepo, run, tmpWorkspace } from "./helpers/repo-fixtur
 setDefaultTimeout(30000);
 
 describe("ship-worktrees helper integration", () => {
+  test.each(["ancestor", "absorbed", "unmerged"] as const)("merge mode reports %s", (mode) => withPlainShipFixture(({ cwd, log, ship }) => {
+    expect(run("git", ["switch", "-c", "feature/proof"], cwd).status).toBe(0);
+    if (mode !== "ancestor") {
+      writeFileSync(join(cwd, "README.md"), "feature change\n");
+      commitAll(cwd, "feature edit");
+      expect(run("git", ["switch", "main"], cwd).status).toBe(0);
+      if (mode === "absorbed") {
+        expect(run("git", ["merge", "--squash", "feature/proof"], cwd).status).toBe(0);
+      } else {
+        writeFileSync(join(cwd, "README.md"), "conflicting target change\n");
+      }
+      commitAll(cwd, "target edit");
+      expect(run("git", ["push", "origin", "main"], cwd).status).toBe(0);
+      expect(run("git", ["switch", "feature/proof"], cwd).status).toBe(0);
+    }
+    const objects = run("git", ["count-objects", "-v"], cwd).stdout;
+    const result = ship(["--merge-mode"]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim()).toBe(mode);
+    expect(existsSync(log)).toBe(false);
+    expect(run("git", ["ls-remote", "origin", "refs/heads/feature/proof"], cwd).stdout).toBe("");
+    expect(run("git", ["count-objects", "-v"], cwd).stdout).toBe(objects);
+  }));
+
+  test("merge mode fails without a local target ref", () => withPlainShipFixture(({ log, ship }) => {
+    const result = ship(["--merge-mode", "--target", "missing"]);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(existsSync(log)).toBe(false);
+  }));
+
   test("ordinary branch opens a Draft PR without workflow artifacts", () => withPlainShipFixture((fixture) => {
     expect(run("git", ["switch", "-c", "feature/plain"], fixture.cwd).status).toBe(0);
     writeFileSync(join(fixture.cwd,"change.txt"),"ordinary change\n");

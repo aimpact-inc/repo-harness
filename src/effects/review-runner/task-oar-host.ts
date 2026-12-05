@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { processIdentity, readSessionArtifact, writeSessionArtifact } from '../terminal/task-session-io';
+import { parseWindowsFiletime, processIdentity, readSessionArtifact, readSessionProcessIdentity, writeSessionArtifact } from '../terminal/task-session-io';
 import { HOST_DEADLINE_STOP, REVIEW_HOST_LAUNCH_FILE, type HostRoundObservation, type ProcessProof, type ReviewHostLaunch, type ReviewHostSpec, type ReviewIsolationAdmission, type TaskRequest } from '../../core/review/runner-port';
 import { dirname } from 'node:path';
 import { reviewHostTemporaryDirectory, reviewIsolationPolicy, prepareReviewLauncher, assertReviewIsolation } from '../review/review-isolation';
@@ -60,8 +60,8 @@ export class OarReviewHost {
   /** Set when a deadline stop could not prove that the native tree ended: the host writes no disposal receipt. */
   stopIncomplete = false;
   /** The round-deadline stop of a pending turn: the owned tree, then disposal and the turn, all bounded from `deadline`. */
-  async stopAtDeadline(deadline: number, turn: Promise<unknown>): Promise<void> {
-    try { await stopOwnedTree(deadline, async () => { await this.dispose(); await turn.catch(() => undefined); }); }
+  async stopAtDeadline(deadline: number, turn: Promise<unknown>, ports?: OarProcessPorts): Promise<void> {
+    try { await stopOwnedTree(deadline, async () => { await this.dispose(); await turn.catch(() => undefined); }, ports); }
     catch (error) { this.stopIncomplete = true; throw error; }
   }
   get sessionId(): string { return this.session.id; }
@@ -79,30 +79,55 @@ async function untilDeadline<T>(deadline: number, work: Promise<T>): Promise<T |
 
 /** The bound of the whole deadline stop, from the deadline: freeze, SIGKILL, disposal and the exit wait. */
 const DEADLINE_STOP_MS = 5000;
+export interface OarProcessEntry { readonly pid: number; readonly ppid: number; readonly start: string }
+export interface OarProcessPorts {
+  readonly platform?: NodeJS.Platform;
+  readonly pid?: number;
+  readonly now?: () => number;
+  readonly spawnProcess?: typeof spawnSync;
+  readonly signalProcess?: (pid: number, signal: NodeJS.Signals) => void;
+  readonly windowsProcessTable?: (timeoutMs: number) => readonly OarProcessEntry[];
+  readonly windowsStartTime?: (pid: number) => string | null;
+}
+
+const WINDOWS_PROCESS_TABLE_COMMAND =
+  'Get-CimInstance Win32_Process | ForEach-Object { if ($_.CreationDate) { "$($_.ProcessId) $($_.ParentProcessId) win32:$($_.CreationDate.ToFileTimeUtc())" } }';
+
 /**
  * The deadline stop of every process that this host started. OAR's own disposal records the tree
  * once and then signals it, so a descendant in another process group that forks after that record
- * escapes. Here a SIGSTOPped process cannot fork, so the host freezes the tree top-down, then
- * SIGKILLs the frozen set. Then `settle` (OAR disposal and the pending work) runs with a zero kill
- * grace, and the host awaits the exit of each frozen process by pid and start time. A process that
- * reparented to launchd before the stop is not in the tree. The whole stop ends at
- * `deadline + DEADLINE_STOP_MS`; past that bound it throws OAR_HOST_DEADLINE_STOP_INCOMPLETE.
+ * escapes. On POSIX a SIGSTOPped process cannot fork, so the host freezes the tree top-down, then
+ * SIGKILLs the frozen set. On Windows SIGSTOP does not exist, so the host reads the native process
+ * table without ps or bun:ffi, filters stale parent PIDs by creation time, and terminates owned
+ * descendants with SIGKILL. Then `settle` (OAR disposal and the pending work) runs with a zero kill
+ * grace, and the host awaits the exit of each tracked process by pid and start time. A process that
+ * reparented before the stop is not in the tree. The whole stop ends at `deadline + DEADLINE_STOP_MS`;
+ * past that bound it throws OAR_HOST_DEADLINE_STOP_INCOMPLETE.
  */
-async function stopOwnedTree(deadline: number, settle: () => Promise<unknown>): Promise<void> {
+export async function stopOwnedTree(deadline: number, settle: () => Promise<unknown>, ports: OarProcessPorts = {}): Promise<void> {
+  const now = ports.now ?? Date.now;
+  const windows = (ports.platform ?? process.platform) === 'win32';
+  const signal = ports.signalProcess ?? signalProcess;
   const end = deadline + DEADLINE_STOP_MS, grace = process.env.OAR_KILL_GRACE_MS;
   // OAR reads the grace when it stops a child; only this stop runs without it.
   process.env.OAR_KILL_GRACE_MS = '0';
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const frozen = freezeOwnedTree(end);
-    for (const entry of frozen) signalProcess(entry.pid, 'SIGKILL');
-    const expired = new Promise<false>(resolve => { timer = setTimeout(resolve, Math.max(0, end - Date.now()), false); });
+    const tracked = windows ? stopWindowsOwnedTree(end, ports) : freezeOwnedTree(end, ports);
+    if (!windows) for (const entry of tracked) signal(entry.pid, 'SIGKILL');
+    const expired = new Promise<false>(resolve => { timer = setTimeout(resolve, Math.max(0, end - now()), false); });
     const settled = await Promise.race([settle().then(() => true, () => true), expired]);
     for (; ;) {
-      const live = new Set(processTable(end).map(identityKey));
-      const left = frozen.filter(entry => live.has(identityKey(entry)));
+      const left = windows && tracked.length === 0
+        ? []
+        : windows && ports.windowsStartTime
+          ? tracked.filter(entry => readSessionProcessIdentity(entry.pid, { platform: 'win32', windowsStartTime: ports.windowsStartTime }) === entry.start)
+          : (() => {
+              const live = new Set(processTable(end, ports).map(identityKey));
+              return tracked.filter(entry => live.has(identityKey(entry)));
+            })();
       if (settled && left.length === 0) return;
-      if (!settled || Date.now() >= end) {
+      if (!settled || now() >= end) {
         throw new Error(`OAR_HOST_DEADLINE_STOP_INCOMPLETE: the native reviewer stop did not end within ${DEADLINE_STOP_MS} ms of the round deadline${
           left.length > 0 ? `; processes ${left.map(entry => entry.pid).join(',')} still run` : ''}; end them, then cancel the review`);
       }
@@ -114,13 +139,27 @@ async function stopOwnedTree(deadline: number, settle: () => Promise<unknown>): 
   }
 }
 
-interface ProcessEntry { pid: number; ppid: number; start: string }
-const identityKey = (entry: ProcessEntry) => `${entry.pid} ${entry.start}`;
-/** The process table without the ps process itself, bounded by `end`. */
-function processTable(end: number): ProcessEntry[] {
-  const ps = spawnSync('ps', ['-A', '-o', 'pid=,ppid=,lstart='], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' }, timeout: Math.max(1, end - Date.now()) });
+const identityKey = (entry: OarProcessEntry) => `${entry.pid} ${entry.start}`;
+/** The process table without the probe process itself, bounded by `end`. */
+function processTable(end: number, ports: OarProcessPorts = {}): OarProcessEntry[] {
+  const now = ports.now ?? Date.now;
+  const spawnProcess = ports.spawnProcess ?? spawnSync;
+  const timeout = Math.max(1, end - now());
+  if ((ports.platform ?? process.platform) === 'win32') {
+    if (ports.windowsProcessTable) return [...ports.windowsProcessTable(timeout)];
+    const probe = spawnProcess('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_PROCESS_TABLE_COMMAND],
+      { encoding: 'utf8', timeout, windowsHide: true });
+    if (probe.status !== 0) {
+      throw new Error(`OAR_HOST_DEADLINE_STOP_INCOMPLETE: Windows process table query failed (${probe.error?.message ?? `status ${probe.status}`}); end the native reviewer processes, then cancel the review`);
+    }
+    return String(probe.stdout ?? '').split(/\r?\n/u).flatMap(line => {
+      const match = /^\s*(\d+)\s+(\d+)\s+(win32:\d+)\s*$/u.exec(line);
+      return match && Number(match[1]) !== probe.pid ? [{ pid: Number(match[1]), ppid: Number(match[2]), start: match[3]! }] : [];
+    });
+  }
+  const ps = spawnProcess('ps', ['-A', '-o', 'pid=,ppid=,lstart='], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' }, timeout });
   if (ps.status !== 0) throw new Error(`OAR_HOST_DEADLINE_STOP_INCOMPLETE: ps could not read the process table (${ps.error?.message ?? `status ${ps.status}`}); end the native reviewer processes, then cancel the review`);
-  return ps.stdout.split('\n').flatMap(line => {
+  return String(ps.stdout ?? '').split('\n').flatMap(line => {
     const match = /^\s*(\d+)\s+(\d+)\s+(\S.*?)\s*$/.exec(line);
     return match && Number(match[1]) !== ps.pid ? [{ pid: Number(match[1]), ppid: Number(match[2]), start: match[3]! }] : [];
   });
@@ -134,14 +173,60 @@ function signalProcess(pid: number, signal: NodeJS.Signals): void {
  * reaps its own children only on an event-loop turn, which a synchronous pass does not yield.
  * The passes repeat until no child of the host or of a frozen process is unfrozen.
  */
-function freezeOwnedTree(end: number): ProcessEntry[] {
-  const frozen = new Map<string, ProcessEntry>();
+function freezeOwnedTree(end: number, ports: OarProcessPorts = {}): OarProcessEntry[] {
+  const hostPid = ports.pid ?? process.pid;
+  const now = ports.now ?? Date.now;
+  const signal = ports.signalProcess ?? signalProcess;
+  const frozen = new Map<string, OarProcessEntry>();
   for (; ;) {
-    const parents = new Set([process.pid, ...[...frozen.values()].map(entry => entry.pid)]);
-    const next = processTable(end).filter(entry => parents.has(entry.ppid) && !frozen.has(identityKey(entry)));
+    const parents = new Set([hostPid, ...[...frozen.values()].map(entry => entry.pid)]);
+    const next = processTable(end, ports).filter(entry => parents.has(entry.ppid) && !frozen.has(identityKey(entry)));
     if (next.length === 0) return [...frozen.values()];
-    if (Date.now() >= end) throw new Error(`OAR_HOST_DEADLINE_STOP_INCOMPLETE: the native reviewer tree did not freeze within ${DEADLINE_STOP_MS} ms of the round deadline; end it, then cancel the review`);
-    for (const entry of next) { signalProcess(entry.pid, 'SIGSTOP'); frozen.set(identityKey(entry), entry); }
+    if (now() >= end) throw new Error(`OAR_HOST_DEADLINE_STOP_INCOMPLETE: the native reviewer tree did not freeze within ${DEADLINE_STOP_MS} ms of the round deadline; end it, then cancel the review`);
+    for (const entry of next) { signal(entry.pid, 'SIGSTOP'); frozen.set(identityKey(entry), entry); }
+  }
+}
+/** Windows lacks SIGSTOP; terminate owned descendants in passes while rejecting stale parent PIDs. */
+function stopWindowsOwnedTree(end: number, ports: OarProcessPorts): OarProcessEntry[] {
+  const hostPid = ports.pid ?? process.pid;
+  const now = ports.now ?? Date.now;
+  const signal = ports.signalProcess ?? signalProcess;
+  const stopped = new Map<string, OarProcessEntry>();
+  const parentStarts = new Map<number, bigint>();
+  if (ports.windowsStartTime) {
+    const hostStart = parseWindowsFiletime(readSessionProcessIdentity(hostPid, { platform: 'win32', windowsStartTime: ports.windowsStartTime }));
+    if (hostStart !== null) parentStarts.set(hostPid, hostStart);
+  }
+  for (; ;) {
+    const table = processTable(end, ports);
+    if (!parentStarts.has(hostPid)) {
+      const self = table.find(entry => entry.pid === hostPid);
+      parentStarts.set(hostPid, parseWindowsFiletime(self?.start ?? null) ?? 0n);
+    }
+    const liveByPid = new Map<number, bigint>();
+    for (const entry of table) {
+      const started = parseWindowsFiletime(entry.start);
+      if (started !== null) liveByPid.set(entry.pid, started);
+    }
+    const next = table.filter(entry => {
+      if (entry.pid === hostPid || stopped.has(identityKey(entry))) return false;
+      const parentStart = parentStarts.get(entry.ppid);
+      if (parentStart === undefined) return false;
+      const liveParentStart = liveByPid.get(entry.ppid);
+      if (liveParentStart !== undefined && liveParentStart !== parentStart) return false;
+      const childStart = parseWindowsFiletime(entry.start);
+      return childStart !== null && childStart >= parentStart;
+    });
+    if (next.length === 0) return [...stopped.values()];
+    if (now() >= end) {
+      throw new Error(`OAR_HOST_DEADLINE_STOP_INCOMPLETE: the native reviewer tree did not freeze within ${DEADLINE_STOP_MS} ms of the round deadline; end it, then cancel the review`);
+    }
+    for (const entry of next) {
+      signal(entry.pid, 'SIGKILL');
+      stopped.set(identityKey(entry), entry);
+      const started = parseWindowsFiletime(entry.start);
+      if (started !== null) parentStarts.set(entry.pid, started);
+    }
   }
 }
 

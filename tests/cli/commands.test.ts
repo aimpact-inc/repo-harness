@@ -145,6 +145,7 @@ describe("rh commands", () => {
       "board reap",
       "board review",
       "board seats",
+      "capacity publish",
       "events",
       "herdr",
       "operator capture",
