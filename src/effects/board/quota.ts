@@ -14,10 +14,14 @@ import {
   decodeClaudeQuotaCapture,
   decodeCodexRateLimitsResult,
   decodeMagpieCodexQuota,
+  QUOTA_CACHE_TTL_MS,
+  quotaReadingFromReport,
   unknownQuotaReading,
   type AgyQuotaAccount,
   type ClaudeQuotaCapture,
   type CodexCreditRouting,
+  type QuotaAccount,
+  type QuotaCacheEntryMeta,
   type QuotaReading,
   type QuotaReport,
 } from '../../core/board/quota';
@@ -25,6 +29,7 @@ import { seatAccount } from '../../core/board/seat-routing';
 import { SEAT_IDS, seatHostId } from '../../core/board/seats-settings';
 import { SEAT_POOL_MEMBER_MS, agyEnvironment, agyProbeEnv } from './seats-catalog';
 import { readSeatsConfiguration, resolveAgyInstallation } from './seats-configuration';
+import { quotaProviderKey, readQuotaCache, reusableCachedEntry, writeQuotaCache, type CachedAccountHit } from './quota-cache';
 import { resolveWindowsPathCommand } from '../process-windows-launcher.mjs';
 
 const CODEX_READ_TIMEOUT_MS = 20_000;
@@ -32,17 +37,56 @@ const MAGPIE_READ_TIMEOUT_MS = 15_000;
 const AGY_USAGE_TIMEOUT_MS = 10_000;
 const AGY_USAGE_MAX_BYTES = 1024 * 1024;
 
+export interface ReadQuotaReportOptions {
+  /** Reuse a cached report younger than this interval (ms). `0` forces a live provider probe. */
+  readonly maxAgeMs?: number;
+  /** Clock source for cache TTL, probe timestamps, and staleness classification. */
+  readonly now?: () => number;
+  /** Additional provider accounts required by the caller (for example a resolved council member). */
+  readonly extraAccounts?: readonly QuotaAccount[];
+}
+
 /**
- * Classify the provider readings at the caller's exhaustion line.
+ * Classify the provider readings at the caller's exhaustion line, sharing one TTL cache under `~/.repo-harness/quota/`
+ * across callers so provider probes run at most once per interval per provider profile.
  */
-export async function readQuotaReport(env: NodeJS.ProcessEnv, exhaustedAtOrAboveUsed: number): Promise<QuotaReport> {
+export async function readQuotaReport(
+  env: NodeJS.ProcessEnv,
+  exhaustedAtOrAboveUsed: number,
+  options: ReadQuotaReportOptions = {},
+): Promise<QuotaReport> {
+  const maxAgeMs = options.maxAgeMs ?? QUOTA_CACHE_TTL_MS;
+  if (!Number.isFinite(maxAgeMs) || maxAgeMs < 0) {
+    throw new RangeError('maxAgeMs must be a non-negative finite number');
+  }
+  const now = options.now ?? Date.now;
+  const nowMs = now();
   const { seats, enabled_runtimes } = readSeatsConfiguration(env);
   const claude = readClaudeQuota(env);
-  const accounts = new Set(SEAT_IDS.flatMap(id => seats[id] === null ? [] : [seatAccount(seats[id])]));
+  const accounts = new Set<QuotaAccount | null>(SEAT_IDS.flatMap(id => seats[id] === null ? [] : [seatAccount(seats[id])]));
+  for (const account of options.extraAccounts ?? []) accounts.add(account);
   const agyAccounts = (['agy_gemini', 'agy_other'] as const).filter(account => accounts.has(account));
+  const agyEnabled = enabled_runtimes.includes(seatHostId('agy'));
+
+  const cached = maxAgeMs > 0 ? readQuotaCache(env) : null;
+  const codexKey = quotaProviderKey('chatgpt', env);
+  const agyKeys = new Map<AgyQuotaAccount, string>(agyAccounts.map(account => [account, quotaProviderKey(account, env)]));
+  const cachedCodex = reusableCachedEntry(cached, 'chatgpt', codexKey, nowMs, maxAgeMs);
+  const cachedAgy = !agyEnabled || agyAccounts.length === 0
+    ? null
+    : agyAccounts.map(account => reusableCachedEntry(cached, account, agyKeys.get(account)!, nowMs, maxAgeMs));
+  const reuseAgy = cachedAgy !== null
+    && cachedAgy.every((hit): hit is CachedAccountHit => hit !== null && hit.report.reason !== AGY_QUOTA_DISABLED_REASON);
+
   const [codex, agy] = await Promise.all([
-    readCodexQuota(env, PACKAGE_VERSION, CODEX_READ_TIMEOUT_MS, seats.routing),
-    readAgyQuota(env, agyAccounts, enabled_runtimes.includes(seatHostId('agy'))),
+    cachedCodex !== null
+      ? Promise.resolve(quotaReadingFromReport(cachedCodex.report, seats.routing))
+      : readCodexQuota(env, PACKAGE_VERSION, CODEX_READ_TIMEOUT_MS, seats.routing, process.platform, now),
+    !agyEnabled || agyAccounts.length === 0
+      ? readAgyQuota(env, agyAccounts, agyEnabled, now)
+      : reuseAgy
+        ? Promise.resolve(cachedAgy.map(hit => quotaReadingFromReport(hit.report)))
+        : readAgyQuota(env, agyAccounts, agyEnabled, now),
   ]);
   const readings = [claude, codex, ...agy];
   if (accounts.has('antigravity_acp')) {
@@ -51,10 +95,40 @@ export async function readQuotaReport(env: NodeJS.ProcessEnv, exhaustedAtOrAbove
   if (accounts.has('gemini_app')) {
     readings.push(unknownQuotaReading('gemini_app', 'no Gemini App quota reader'));
   }
-  return buildQuotaReport(readings, Date.now(), exhaustedAtOrAboveUsed);
+  const probed = cachedCodex === null || (agyEnabled && agyAccounts.length > 0 && !reuseAgy);
+  const reportNowMs = probed ? now() : nowMs;
+  const report = buildQuotaReport(readings, reportNowMs, exhaustedAtOrAboveUsed);
+  if (probed) {
+    const fetchedAt = new Date(reportNowMs).toISOString();
+    const cacheMeta: Partial<Record<QuotaAccount, QuotaCacheEntryMeta>> = {
+      claude: { fetched_at: fetchedAt, provider_key: quotaProviderKey('claude', env) },
+      chatgpt: cachedCodex !== null ? cachedCodex.meta : { fetched_at: fetchedAt, provider_key: codexKey },
+    };
+    for (let i = 0; i < agyAccounts.length; i += 1) {
+      const account = agyAccounts[i]!;
+      cacheMeta[account] = reuseAgy ? cachedAgy[i]!.meta : { fetched_at: fetchedAt, provider_key: agyKeys.get(account)! };
+    }
+    if (accounts.has('antigravity_acp')) {
+      cacheMeta.antigravity_acp = { fetched_at: fetchedAt, provider_key: quotaProviderKey('antigravity_acp', env) };
+    }
+    if (accounts.has('gemini_app')) {
+      cacheMeta.gemini_app = { fetched_at: fetchedAt, provider_key: quotaProviderKey('gemini_app', env) };
+    }
+    try {
+      writeQuotaCache({ ...report, cache: cacheMeta }, env, reportNowMs);
+    } catch {
+      // Preserve unowned files and keep quota reads available if the cache path is unwritable.
+    }
+  }
+  return report;
 }
 
-async function readAgyQuota(env: NodeJS.ProcessEnv, accounts: readonly AgyQuotaAccount[], enabled: boolean): Promise<QuotaReading[]> {
+async function readAgyQuota(
+  env: NodeJS.ProcessEnv,
+  accounts: readonly AgyQuotaAccount[],
+  enabled: boolean,
+  now: () => number = Date.now,
+): Promise<QuotaReading[]> {
   if (accounts.length === 0) return [];
   const unknown = (reason: string) => accounts.map(account => unknownQuotaReading(account, reason));
   if (!enabled) return unknown(AGY_QUOTA_DISABLED_REASON);
@@ -71,7 +145,7 @@ async function readAgyQuota(env: NodeJS.ProcessEnv, accounts: readonly AgyQuotaA
       if (catalog.kind !== 'ok') return unknown('agy sign-in could not be verified');
       const usage = await runAgyUsage(installation.command, cwd, agyProbeEnv(env));
       if (!usage.ok) return unknown(usage.reason);
-      const readings = decodeAgyUsage(usage.stdout, new Date().toISOString());
+      const readings = decodeAgyUsage(usage.stdout, new Date(now()).toISOString());
       return readings === null ? unknown('agy /usage returned invalid quota rows') : accounts.map(account => readings[account]);
     } finally {
       rmSync(cwd, { recursive: true, force: true });
@@ -186,8 +260,8 @@ export function runClaudeStatusLine(rateLimits: unknown, env: NodeJS.ProcessEnv 
 
 /** Keep the native account authoritative when it returns a quota signal. */
 export async function readCodexQuota(env: NodeJS.ProcessEnv, clientVersion: string, timeoutMs = CODEX_READ_TIMEOUT_MS,
-  routing?: CodexCreditRouting, platform = process.platform): Promise<QuotaReading> {
-  const native = await readCodexAppServerQuota(env, clientVersion, timeoutMs, platform);
+  routing?: CodexCreditRouting, platform = process.platform, now: () => number = Date.now): Promise<QuotaReading> {
+  const native = await readCodexAppServerQuota(env, clientVersion, timeoutMs, platform, now);
   const nativeAnswered = native.reason === null && (native.codex?.credits != null
     || native.codex?.rate_limit_reached_type != null || native.windows.some(window => window.used_percent !== null && window.resets_at !== null));
   const reading = nativeAnswered ? native : (await readMagpieCodexQuota(env, platform)) ?? native;
@@ -216,7 +290,7 @@ async function readMagpieCodexQuota(env: NodeJS.ProcessEnv, platform: NodeJS.Pla
  * no Codex rollout log. Every failure is an `unknown` reading with its reason.
  */
 async function readCodexAppServerQuota(env: NodeJS.ProcessEnv, clientVersion: string, timeoutMs: number,
-  platform: NodeJS.Platform): Promise<QuotaReading> {
+  platform: NodeJS.Platform, now: () => number = Date.now): Promise<QuotaReading> {
   const target = platform === 'win32' ? resolveWindowsPathCommand('codex', { env, platform }) : undefined;
   if (target === null) return unknownQuotaReading('chatgpt', 'codex not on PATH');
   if (target?.launchError) return unknownQuotaReading('chatgpt', target.launchError);
@@ -254,7 +328,7 @@ async function readCodexAppServerQuota(env: NodeJS.ProcessEnv, clientVersion: st
         send({ method: 'account/rateLimits/read', id: 1 });
       } else if (message.id === 1) {
         if (error) fail(`account/rateLimits/read error: ${String(error.message)}`);
-        else finish(decodeCodexRateLimitsResult(message.result, new Date().toISOString()));
+        else finish(decodeCodexRateLimitsResult(message.result, new Date(now()).toISOString()));
       }
     });
     send({ method: 'initialize', id: 0, params: { clientInfo: { name: 'repo-harness', version: clientVersion } } });

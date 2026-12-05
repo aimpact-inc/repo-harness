@@ -1,13 +1,14 @@
 import { describe, expect, test, spyOn } from 'bun:test';
 import * as childProcess from 'node:child_process';
 import * as fsPromises from 'node:fs/promises';
-import { mkdtempSync, writeFileSync, readFileSync, readdirSync, rmSync, renameSync, symlinkSync, mkdirSync } from 'node:fs';
+import { constants, mkdtempSync, writeFileSync, readFileSync, readdirSync, rmSync, renameSync, symlinkSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { decodeRuntimeOverlay, projectRuntimeOverlay, nativeRuntimeFreshness, RUNTIME_LIMIT, unavailableRuntimeOverlay, type RuntimeIdentity, type RuntimeObservation } from '../../src/core/operator/runtime-status';
 import { createRuntimeStatusObserver, createNativeRuntimeStatusObserver, observeHcTerminal, type RuntimeInvalidation, type RuntimeSnapshot } from '../../src/effects/operator/runtime-status';
 import { decodeRuntimeConfig, startRuntimeService, type NativeRuntimeConfig, type HerdrCoreRuntimeConfig } from '../../src/effects/operator/runtime-service';
 import { readNativeRuntimeSnapshot, type NativeRuntimeSourceConfig } from '../../src/effects/operator/native-runtime-source';
+import { RuntimeCaptureWriter } from '../../src/effects/operator/runtime-capture-writer';
 import { RUNTIME_CAPTURE_MAX_BYTES, type RuntimeCaptureSnapshot } from '../../src/core/operator/runtime-capture';
 import { configureRuntimeSource, RUNTIME_SOURCE_EVENTS, RUNTIME_SOURCE_PROTOCOL, type ConfiguredRuntimeSource } from '../../src/effects/operator/runtime-source';
 import { HC_MIN_VERSION, HcVersionMismatchError, hcVersionCheck } from '../../src/core/terminal/herdr-pin';
@@ -603,5 +604,42 @@ describe('native runtime observation cache', () => {
         { ...overlay, badges: project([observation()]).badges },
       ]) expect(() => decodeRuntimeOverlay(invalid)).toThrow();
     } finally { observer.stop(); rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('windows-shaped reader reads without O_NOFOLLOW while POSIX keeps requiring O_NOFOLLOW', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'rh-native-win-')), config = nativeFile(root), target = nativeFile(root, 'target');
+    const winRead = { platform: 'win32' as const, fsConstants: { O_RDONLY: constants.O_RDONLY } };
+    const actualOpen = fsPromises.open;
+    const seenFlags: unknown[] = [];
+    let spy: ReturnType<typeof spyOn> | null = null;
+    try {
+      const initial = nativeSnapshot({ sequence: 1 }), updated = nativeSnapshot({ sequence: 2 });
+      const writer = new RuntimeCaptureWriter(config.snapshot_path, initial, { platform: 'win32', getuid: null, readWindowsAcl: () => ({ user: 'S-1-5-21-1-2-3-1001', sddl: 'O:S-1-5-21-1-2-3-1001D:AI(A;OICIID;FA;;;SY)(A;OICIID;FA;;;S-1-5-21-1-2-3-1001)' }) });
+      writer.write(updated);
+      spy = spyOn(fsPromises, 'open').mockImplementation(async (path, flags, ...rest) => {
+        seenFlags.push(flags);
+        return actualOpen(path, flags, ...rest);
+      });
+      expect(await readNativeRuntimeSnapshot(config, winRead)).toEqual(updated);
+      expect(seenFlags).toEqual([constants.O_RDONLY]);
+      spy.mockRestore(); spy = null;
+      await expect(readNativeRuntimeSnapshot(config, { platform: 'linux', fsConstants: { O_RDONLY: constants.O_RDONLY } })).rejects.toThrow('runtime_native_nofollow');
+      replaceNativeFile(target, updated);
+      spy = spyOn(fsPromises, 'open').mockImplementation(async (...args: Parameters<typeof actualOpen>) => {
+        replaceNativeFile(config, nativeSnapshot({ sequence: 3 }));
+        return actualOpen(...args);
+      });
+      await expect(readNativeRuntimeSnapshot(config, winRead)).rejects.toThrow('runtime_native_file');
+      spy.mockRestore(); spy = null;
+      if (process.platform !== 'win32') {
+        spy = spyOn(fsPromises, 'open').mockImplementation(async (...args: Parameters<typeof actualOpen>) => {
+          rmSync(config.snapshot_path); symlinkSync(target.snapshot_path, config.snapshot_path);
+          return actualOpen(...args);
+        });
+        await expect(readNativeRuntimeSnapshot(config, winRead)).rejects.toThrow('runtime_native_file');
+        spy.mockRestore(); spy = null;
+        await expect(readNativeRuntimeSnapshot(config, winRead)).rejects.toThrow('runtime_native_file');
+      }
+    } finally { spy?.mockRestore(); rmSync(root, { recursive: true, force: true }); }
   });
 });

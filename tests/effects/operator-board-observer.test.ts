@@ -10,7 +10,7 @@ import { BOARD_FACTS_DEADLINE_MS, BOARD_LEASE_MS, BOARD_SEATS_DEBOUNCE_MS, start
 import { answerBoardWorkerRequest, type BoardWorkerRequest } from '../../src/effects/operator/board-observer-worker';
 import { createKeyedSources } from '../../src/effects/board/keyed-sources';
 import { startOperatorServer } from '../../src/effects/operator/server';
-import { RH_LABEL, type HcStreamItem, type HcTerminal } from '../../src/effects/terminal/herdr-core';
+import { HerdrCoreError, RH_LABEL, type HcStreamItem, type HcTerminal } from '../../src/effects/terminal/herdr-core';
 import { decodeBoardSeats } from '../../src/core/board/parents';
 import { decodeBoard } from '../../src/core/board/board';
 import board from '../fixtures/board/board-1474.json';
@@ -96,15 +96,24 @@ function fixture() {
     remove() { registered = false; }, register() { registered = true; }, gate(value: Promise<void> | null) { snapshotGate = value; } };
 }
 
-test('seats observer debounces snapshots, events and missed snapshots, reconnects and serves cached documents within one poll', async () => {
+test('seats route reports missing hc, then serves cached documents and follows stream changes after reconnect', async () => {
   const f = fixture();
+  const subscribe = f.ports.subscribe;
+  const startup = Promise.withResolvers<void>();
+  f.ports.subscribe = () => ({ done: startup.promise, close: startup.resolve });
   const observer = startBoardObserver({ ports: f.ports, clock: f.clock });
   const server = await startOperatorServer({ port: 0, board_cache: observer });
   const path = `${server.url}/api/v1/repositories/repo-a/board/seats`;
   const seats = async () => decodeBoardSeats(await (await fetch(path)).json());
   try {
     expect((await fetch(path)).status).toBe(202);
-    await f.tick(0); expect(f.streams).toHaveLength(1);
+    startup.reject(new HerdrCoreError('hc', 'missing'));
+    await f.tick(0);
+    const unavailable = await fetch(path);
+    expect(unavailable.status).toBe(503);
+    expect(await unavailable.json()).toMatchObject({ error: { code: 'parents_hc_failed' } });
+    f.ports.subscribe = subscribe;
+    await f.tick(1000); expect(f.streams).toHaveLength(1);
     f.rows([f.terminal('t1'), f.terminal('t2', { state: 'finished' }), f.terminal('t3', { labels: { [RH_LABEL.repository]: '1186405141', [RH_LABEL.service]: 'attention', [RH_LABEL.seat]: 'worker' } })]);
     f.emit('snapshot');
     await f.tick(BOARD_SEATS_DEBOUNCE_MS - 1); expect(f.reads()).toBe(0);
@@ -113,6 +122,7 @@ test('seats observer debounces snapshots, events and missed snapshots, reconnect
     expect(first.seats.map(row => [row.address, row.agent, row.branch, row.status])).toEqual([['t1', 'hc-agent', 'feat/one', 'working']]);
     expect(first.observed_at).toBe(new Date(f.now()).toISOString());
     const response = await fetch(path), tag = response.headers.get('etag')!;
+    expect(response.status).toBe(200);
     await response.text();
     expect((await fetch(path, { headers: { 'If-None-Match': tag } })).status).toBe(304);
     expect((await fetch(path, { method: 'HEAD' })).headers.get('etag')).toBe(tag);
@@ -149,6 +159,20 @@ test('seats observer debounces snapshots, events and missed snapshots, reconnect
     expect(f.streams[1]!.closed).toBe(true);
     expect((await fetch(path)).status).toBe(404);
   } finally { await observer.close(); await server.close(); }
+});
+
+test('seats observer maps a failed hc event stream rejection to parents_hc_failed', async () => {
+  const f = fixture();
+  const startup = Promise.withResolvers<void>();
+  f.ports.subscribe = () => ({ done: startup.promise, close: startup.resolve });
+  const observer = startBoardObserver({ ports: f.ports, clock: f.clock });
+  try {
+    await f.tick(0);
+    expect(observer.seats('repo-a')).toEqual({ state: 'pending' });
+    startup.reject(new HerdrCoreError('hc', 'failed', 1));
+    await f.tick(0);
+    expect(observer.seats('repo-a')).toEqual({ state: 'unavailable', reason: 'parents_hc_failed' });
+  } finally { await observer.close(); }
 });
 
 test('failed snapshot and list reads recover on an owned retry without a stream event', async () => {

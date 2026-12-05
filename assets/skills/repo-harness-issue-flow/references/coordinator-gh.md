@@ -493,11 +493,9 @@ each decision. Never poll CI with sleeps.
   guards that the issue did not ask for, even when the tests pass. Quote the
   boundary line. This is the most common reason to send a PR back.
 - **Review records, threads and review-bot comments.**
-  - Select the review depth by the diff's risk tier (`acceptor.md` §1, §2.2).
-    A Low PR that meets the Low accept-seat skip opens ready and takes no
-    accept seat. Medium needs one `different-family` `PASS` row on the head
-    (or confined carry); High needs two distinct claimed `PASS` rows on the
-    head, at least one `different-family`.
+  - Select the review depth, seats, rounds and carry from
+    [acceptor.md §1](acceptor.md#1-who-accepts) and
+    [acceptor.md §2.2](acceptor.md#22-rounds).
   - Read published `acceptance claim`, `acceptance record` and inline review
     threads on the exact PR head SHA. Apply the finding bar (`acceptor.md` §3).
   - Ship the whole verdict bundle of a round before the worker pushes: the
@@ -675,12 +673,13 @@ are true:
   is closed. A PR whose open issues span two units is refused: split it.
   The command checks unit boundaries only; closing every open issue of
   the unit is the worker's bundle rule (§7).
-- An acceptance record has a PASS row for the head, at every tier. The
-  provisional `tier_low` status is not enough: post the Low record after
-  you check the verification evidence.
-  A High PR needs the rows of the High rule in `acceptor.md` §2.2. On a
-  fix head, a round-1 `PASS` row that rule 2 of §2.2 carries forward
-  counts.
+- An acceptance record has a PASS row for the head, at every tier (except Low
+  PRs under the auto-pilot `low_tier_skip` bar in
+  [orchestrator.md §9.4](orchestrator.md#94-auto-pilot-mode)). Outside that
+  skip, the provisional `tier_low` status is not enough: post the Low record
+  after you check the verification evidence. Required review rows and carry on
+  fix heads follow [acceptor.md §1](acceptor.md#1-who-accepts) and
+  [acceptor.md §2.2](acceptor.md#22-rounds).
 - `Required / CI` passed on the head, and the readiness verdict is ready.
 
 The executor keeps all its own gates. Exit codes follow the §9 table; exit 4

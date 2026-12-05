@@ -2,8 +2,9 @@ import { FileSyntaxError, parseJsonText } from '../../core/evidence/file-syntax'
 import { existsSync, lstatSync, readFileSync } from 'fs';
 import { dirname, extname, isAbsolute, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
-import { runProcess as runBoundedProcess } from '../process-runner';
+import { capProcessOutput, redactProcessOutput, runProcess as runBoundedProcess } from '../process-runner';
 import { runGit } from '../git/run-git';
+import { MaintenanceTriageTimeoutError, runMaintenanceTriageCli } from './maintenance-triage';
 import { trustedNodeCandidates } from './node-candidates';
 import { selectCompatibleNode } from './node-runtime';
 import { engines } from '../../../package.json';
@@ -397,9 +398,62 @@ export function runInternalHelper(opts: Omit<RunHelperOptions, 'trustedPackage'>
   return executeHelper(opts, 'internal');
 }
 
+function runInProcessMaintenanceTriage(
+  opts: RunHelperOptions,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+): RunHelperResult {
+  try {
+    const protectedRuntime = opts.trustedPackage ? resolveProtectedHelperPlatform() : null;
+    const repoRoot = resolveRepoRoot(cwd, env, Boolean(opts.trustedPackage), protectedRuntime);
+    const effectiveEnv = opts.trustedPackage ? protectedChildEnv(env, protectedRuntime!) : env;
+    const stdio = opts.stdio ?? 'inherit';
+    const result = runMaintenanceTriageCli(opts.args ?? [], {
+      cwd: repoRoot,
+      env: effectiveEnv,
+      gitBin: protectedRuntime?.gitBin,
+      timeoutMs: opts.timeoutMs ?? helperTimeoutMs(opts.helper),
+      // Captured output reaches JSON consumers and issue bodies; apply the redactor that runProcess applies to piped child output.
+      redact: stdio === 'pipe' ? (value) => redactProcessOutput(value) : undefined,
+    });
+    if (stdio === 'inherit') {
+      if (result.stdout) process.stdout.write(result.stdout);
+      if (result.stderr) process.stderr.write(result.stderr);
+      return { exitCode: result.exitCode, reason: 'ok', helper: opts.helper };
+    }
+    if (stdio === 'ignore') {
+      return { exitCode: result.exitCode, reason: 'ok', helper: opts.helper };
+    }
+    const stdout = opts.maxOutputBytes === undefined
+      ? result.stdout
+      : capProcessOutput(result.stdout, opts.maxOutputBytes);
+    const stderr = opts.maxOutputBytes === undefined
+      ? result.stderr
+      : capProcessOutput(result.stderr, opts.maxOutputBytes);
+    return {
+      exitCode: result.exitCode,
+      reason: 'ok',
+      helper: opts.helper,
+      stdout: stdout || undefined,
+      stderr: stderr || undefined,
+    };
+  } catch (error) {
+    const timedOut = error instanceof MaintenanceTriageTimeoutError;
+    return {
+      exitCode: 1,
+      reason: timedOut ? 'timeout' : 'spawn-error',
+      helper: opts.helper,
+      stderr: redactProcessOutput(error instanceof Error ? error.message : String(error)),
+    };
+  }
+}
+
 function executeHelper(opts: RunHelperOptions, visibility: HelperVisibility): RunHelperResult {
   const cwd = opts.cwd ?? process.cwd();
   const env = opts.trustedPackage ? (opts.env ?? process.env) : { ...process.env, ...(opts.env ?? {}) };
+  if (visibility === 'public' && opts.helper === 'maintenance-triage') {
+    return runInProcessMaintenanceTriage(opts, cwd, env);
+  }
   let context: ResolvedHelperContext;
   try {
     context = resolveHelperContext(opts.helper, cwd, env, opts.trustedPackage, visibility);
