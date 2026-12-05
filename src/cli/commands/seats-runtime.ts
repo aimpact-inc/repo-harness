@@ -146,9 +146,9 @@ export function installedPiExtension(env: NodeJS.ProcessEnv): string {
 function councilMemberRoute(member: CouncilMember, seats: SeatsConfigV1) {
   const runtime = seats.council?.runtime;
   const nativeRoute = resolveCatalogRoute(member, 'native');
-  const magpieRoute = resolveCatalogRoute(member, 'magpie');
-  if (runtime === 'pi' && magpieRoute?.runtime === 'pi') return magpieRoute;
-  return nativeRoute ?? magpieRoute!;
+  const piRoute = resolveCatalogRoute(member, 'antigravity-acp') ?? resolveCatalogRoute(member, 'magpie');
+  if (runtime === 'pi' && piRoute?.runtime === 'pi') return piRoute;
+  return nativeRoute ?? piRoute!;
 }
 
 export function resolveCouncilMemberSeat(member: CouncilMember, seats: SeatsConfigV1, _env: NodeJS.ProcessEnv): SeatConfigV1 {

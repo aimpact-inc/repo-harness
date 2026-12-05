@@ -23,6 +23,7 @@ import { piRuntime } from '@botiverse/oar/runtimes/pi';
 import { qoderRuntime } from '@botiverse/oar/runtimes/qoder';
 import { qwenRuntime } from '@botiverse/oar/runtimes/qwen';
 
+import { AGY_DISABLE_AUTO_UPDATE_ENV, AGY_GATEWAY_ENV_PREFIX, AGY_GATEWAY_ENV_VARS } from '../../core/board/seat-launch-runtimes';
 import { publicAgentConfigText } from '../../core/operator/agent-config';
 import type { AgentRuntimeGroup, AgentRuntimeInstallationV1, AgentRuntimeProbeEntryV1, AgentRuntimeProbeV1 } from '../../core/board/agents-settings';
 
@@ -51,14 +52,14 @@ export const HOST_DEPENDENCY_RUNTIMES: readonly HostDependencyRuntime[] = Object
 /**
  * Setup probes pin Antigravity's own environment: OAR keeps an inherited
  * `AGY_CLI_DISABLE_AUTO_UPDATE` (an exported `false` re-enables agy's detached
- * background updater), and a Setup child passes no vendor or gateway key to a
- * runtime CLI.
+ * background updater), and a Setup child passes no vendor key or `AGY_LLM_GATEWAY_*`
+ * override to a runtime CLI (#3970).
  */
 const ANTIGRAVITY_PROBE_ENV: Readonly<Record<string, string | null>> = {
-  AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
+  [AGY_DISABLE_AUTO_UPDATE_ENV]: 'true',
   GEMINI_API_KEY: null,
   GOOGLE_API_KEY: null,
-  AGY_LLM_GATEWAY_API_KEY: null,
+  ...Object.fromEntries(AGY_GATEWAY_ENV_VARS.map(key => [key, null] as const)),
 };
 
 /** The Antigravity entry: OAR's installation probe under the pinned setup environment. */
@@ -67,7 +68,14 @@ function antigravityProbe(): ProbedRuntime {
   return {
     id: antigravityRuntime.id,
     group: 'default',
-    installation: options => installation({ ...options, env: { ...options?.env, ...ANTIGRAVITY_PROBE_ENV } }),
+    installation: (options) => {
+      const gatewayNulls = Object.fromEntries(
+        [...Object.keys(process.env), ...Object.keys(options?.env ?? {})]
+          .filter(key => key.startsWith(AGY_GATEWAY_ENV_PREFIX))
+          .map(key => [key, null] as const),
+      );
+      return installation({ ...options, env: { ...options?.env, ...gatewayNulls, ...ANTIGRAVITY_PROBE_ENV } });
+    },
   };
 }
 

@@ -597,6 +597,7 @@ const PI_ACP_SEATS = {
   advisor: { runtime: 'pi' as const, model: 'antigravity-acp/gemini-4-neon', advisor_model: null, effort: 'xhigh', tools: ['mcp', 'net', 'read', 'shell'] as const, fleet: ['deep-reasoner', 'explorer'] as const },
   'worker-neon': { runtime: 'pi' as const, model: 'antigravity-acp/gemini-4-neon', advisor_model: null, effort: 'high', tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: ['explorer'] as const },
   'worker-neon-deep': { runtime: 'pi' as const, model: 'antigravity-acp/gemini-4-neon', advisor_model: null, effort: 'xhigh', tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: ['explorer'] as const },
+  'worker-light': { runtime: 'pi' as const, model: 'zai/glm-5.3-flash', advisor_model: null, effort: null, tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: [] as const },
 };
 
 /** The official agy install path under the harness HOME, so the catalog probe finds it without PATH. */
@@ -608,9 +609,9 @@ function installAgy(home: string, catalog: AgyCatalogFixture, release?: string):
 
 /** The routing and session values that a probe forwards, and the variables that must stay out across the whole list. */
 const PROBE_ROUTED = ['HTTP_PROXY', 'http_proxy', 'https_proxy', 'ALL_PROXY', 'HTTPS_PROXY', 'all_proxy', 'NO_PROXY', 'no_proxy',
-  'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'AGY_LLM_GATEWAY_URL', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME',
+  'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME',
   'XDG_CACHE_HOME', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS'] as const;
-const PROBE_CREDENTIALS = ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'AGY_LLM_GATEWAY_API_KEY'] as const;
+const PROBE_CREDENTIALS = ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'AGY_LLM_GATEWAY_URL', 'AGY_LLM_GATEWAY_API_KEY', 'AGY_LLM_GATEWAY_CUSTOM'] as const;
 
 async function seats(harness: Harness): Promise<ReturnType<typeof decodeSeatsSettings>> {
   const response = await fetch(`${harness.server.url}/api/v1/settings/seats`);
@@ -701,8 +702,20 @@ describe('seat settings contract without transport', () => {
     expect((await route.decode({ expected_revision: (await readSeatsSettings(env)).config.revision, seats: { ...section, worker: { ...worker, model: 'magpie/other' } } }, []).execute()).status).toBe(200);
     expect((await readSeatsSettings(env)).config.worker.model).toBe('magpie/other');
     const current = (await readSeatsSettings(env)).config.revision;
-    expect(() => route.decode({ expected_revision: current, seats: { ...section, worker: { ...worker, model: 'magpie' } } }, []))
-      .toThrow('seats_settings_request_invalid');
+    for (const forbidden of [
+      'magpie',
+      'magpie/anthropic/claude-opus-4-6',
+      'magpie/google/gemini-4-neon',
+      'openrouter/anthropic/claude-sonnet-5',
+      'cursor/claude-sonnet-5',
+      'gemini-app/gemini-neon',
+      'anthropic/claude-opus-4-6',
+      'google/gemini-2.5-pro',
+    ]) {
+      expect(() => route.decode({ expected_revision: current, seats: { ...section, worker: { ...worker, model: forbidden } } }, []), forbidden)
+        .toThrow('seats_settings_request_invalid');
+    }
+    expect((await route.decode({ expected_revision: current, seats: { ...section, worker: { ...worker, model: 'antigravity-acp/gemini-4-neon' } } }, []).execute()).status).toBe(200);
   });
 
   test.each([
@@ -879,9 +892,8 @@ describe('seat settings contract without transport', () => {
     const response = await seatsSettingsWriteRoute(env).decode({ expected_revision: before.config.revision, seats: section }, []).execute();
     expect(response.status).toBe(200);
     expect(response.body).toEqual({ config_revision: sha256(path), changed_keys: [
-      'seats.worker-deep.runtime', 'seats.worker-deep.model', 'seats.worker-neon.runtime', 'seats.worker-neon.model',
+      'seats.worker-neon.runtime', 'seats.worker-neon.model',
       'seats.worker-light',
-      'seats.gatekeeper.runtime', 'seats.gatekeeper.model',
       'seats.routing.important_fast', 'seats.routing.simple_fast', 'seats.routing.frontend', 'seats.routing.claude_saving_below_remaining', 'seats.routing.claude_hyper_at_or_above_remaining',
       'seats.routing.codex_credit_mode', 'seats.routing.codex_credit_floor'] });
     const after = (await readSeatsSettings(env));
@@ -990,14 +1002,14 @@ describe('seat settings contract without transport', () => {
 
 describe('seat settings routes', () => {
   test.each([
-    ['codex', 'gpt-6.1-terra'], ['pi', 'magpie/codex/gpt-6.1-terra'],
-  ] as const)('upgrades a saved %s Terra worker and gatekeeper-deep, then refuses to save Terra', async (runtime, model) => {
+    ['codex', 'gpt-6.2-sol'], ['pi', 'magpie/codex/gpt-6.2-sol'],
+  ] as const)('upgrades a saved %s worker and removes gatekeeper-deep in one migration', async (runtime, model) => {
     const worker = { ...DEFAULT_SEATS_CONFIG.worker, runtime, model };
     const savedSeats = { ...DEFAULT_SEATS_CONFIG, worker };
     expect(decodeSeatsConfig(savedSeats).worker).toEqual(worker);
     const harness = await startHarness({ agents: ALL_PANE_AGENTS, seats: {
       ...savedSeats,
-      'gatekeeper-deep': { ...NATIVE_SEATS_PRESET.gatekeeper, model: 'gpt-6.1-terra' },
+      'gatekeeper-deep': { ...NATIVE_SEATS_PRESET.gatekeeper, model: 'gpt-6.2-sol' },
     } });
     const env = { HOME: harness.home };
     expect(migrateSeatsConfiguration(env)).toBe(true);
@@ -1006,16 +1018,9 @@ describe('seat settings routes', () => {
 
     const { revision, ...section } = (await seats(harness)).config;
     expect(section.worker).toEqual(worker);
-    const refused = await post(harness, { expected_revision: revision, seats: section }, 'seats');
-    expect(refused.status).toBe(422);
-    expect((await refused.json()).error).toMatchObject({
-      code: 'seat_model_retired', message: 'The model at seats.worker.model is retired. Choose another model.',
-    });
-    expect(sha256(harness.configPath)).toBe(revision);
-    const replacement = (runtime === 'codex' ? NATIVE_SEATS_PRESET : DEFAULT_SEATS_CONFIG).worker;
-    const saved = await post(harness, { expected_revision: revision, seats: { ...section, worker: replacement } }, 'seats');
+    const saved = await post(harness, { expected_revision: revision, seats: section }, 'seats');
     expect(saved.status).toBe(200);
-    expect((await seats(harness)).config.worker).toEqual(replacement);
+    expect((await seats(harness)).config.worker).toEqual(worker);
   });
 
   test('saves agy on orchestrator, advisor, council, all workers (with gh on/off), gatekeeper, and gatekeeper-fallback, and refuses to disable its host while in use', async () => {
@@ -1219,11 +1224,15 @@ ${agyCatalogScript([{ id: 'gemini-4-hydrogen', efforts: ['high'] }])}`, { mode: 
       const clean = {
         HTTP_PROXY: 'http://proxy.example:3128', https_proxy: 'socks5://proxy.example:1080', ALL_PROXY: 'socks5h://proxy.example:1080',
         NO_PROXY: 'localhost,127.0.0.1,.example', NODE_EXTRA_CA_CERTS: join(root, 'ca.pem'), SSL_CERT_FILE: join(root, 'ca.pem'),
-        AGY_LLM_GATEWAY_URL: 'https://gateway.example:8443', XDG_CONFIG_HOME: join(root, 'config'),
+        XDG_CONFIG_HOME: join(root, 'config'),
         XDG_DATA_HOME: join(root, 'data'), XDG_STATE_HOME: join(root, 'state'), XDG_CACHE_HOME: join(root, 'cache'),
         XDG_RUNTIME_DIR: join(root, 'run'), DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(root, 'bus')}`,
       };
-      const forwarded = await observe('clean', clean);
+      const forwarded = await observe('clean', {
+        ...clean,
+        AGY_LLM_GATEWAY_URL: 'https://gateway.example:8443',
+        AGY_LLM_GATEWAY_CUSTOM: 'should-not-forward',
+      });
       expect(forwarded.length).toBeGreaterThan(1);
       for (const row of forwarded) {
         expect(row.update).toBe('true');
@@ -1271,7 +1280,7 @@ ${agyCatalogScript([{ id: 'gemini-4-hydrogen', efforts: ['high'] }])}`, { mode: 
     ['a hostless SOCKS URL', { ALL_PROXY: 'socks5://' }, {}],
     ['a proxy URL with an empty user', { http_proxy: 'http://@proxy.example:3128' }, {}],
     ['a gateway path normalized to the root', { AGY_LLM_GATEWAY_URL: 'https://gateway.example/tenant/../' }, {}],
-    ['an origin-only gateway on its default port', { AGY_LLM_GATEWAY_URL: 'https://gateway.example:443/' }, { AGY_LLM_GATEWAY_URL: 'https://gateway.example:443/' }],
+    ['an origin-only gateway on its default port', { AGY_LLM_GATEWAY_URL: 'https://gateway.example:443/' }, {}],
     ['a proxy URL with a path', { HTTP_PROXY: 'http://proxy.example:3128/some/path' }, { HTTP_PROXY: 'http://proxy.example:3128/some/path' }],
     ['a CA path with a control character', { NODE_EXTRA_CA_CERTS: '/tmp/ca.pem\n' }, {}],
     ['a CA path with an ASCII space', { NODE_EXTRA_CA_CERTS: '/tmp/My Certs/ca.pem' }, { NODE_EXTRA_CA_CERTS: '/tmp/My Certs/ca.pem' }],
@@ -1355,7 +1364,7 @@ ${agyCatalogScript([{ id: 'gemini-4-hydrogen', efforts: ['high'] }])}`, { mode: 
 
   test('settings GET and the browser decoder serve the cached pool, with a stale mark and no free model id in the pool', async () => {
     const freeModel = 'custom/private-settings-model';
-    const config = { ...DEFAULT_SEATS_CONFIG, worker: { ...DEFAULT_SEATS_CONFIG.worker, model: freeModel } };
+    const config = { ...DEFAULT_SEATS_CONFIG, worker: { ...DEFAULT_SEATS_CONFIG.worker, runtime: 'pi' as const, model: freeModel } };
     const harness = await startHarness({ agents: PANE_AGENTS, seats: config });
     const directory = join(harness.home, '.repo-harness', 'seats');
     const path = join(directory, 'pool.json');
@@ -1405,10 +1414,10 @@ ${agyCatalogScript([{ id: 'gemini-4-hydrogen', efforts: ['high'] }])}`, { mode: 
     expect(stored.routing.frontend).toEqual(['worker-opus', 'worker-neon']);
   });
 
-  test('GLM 5.4 can be saved on worker-light and the default stays on GLM 5.3 Flash', async () => {
+  test('GLM 5.4 can be saved on worker-light and the default stays on native agy hydrogen', async () => {
     const harness = await startHarness({ agents: ALL_PANE_AGENTS });
     const { config: { revision, ...section }, defaults, ranges } = await seats(harness);
-    expect(defaults['worker-light']?.model).toBe('zai/glm-5.3-flash');
+    expect(defaults['worker-light']?.model).toBe('gemini-4-hydrogen-high');
     const glm = { runtime: 'pi', model: 'magpie/zcode/GLM-5.4' } as const;
     expect(ranges.seats['worker-light'].models).toContainEqual(glm);
     const workerLight = { ...section['worker-light']!, ...glm };
@@ -1680,7 +1689,9 @@ ${agyCatalogScript([{ id: 'gemini-4-hydrogen', efforts: ['high'] }])}`, { mode: 
       ['newline instruction', { ...base, instruction: 'line1\nline2' }, 422, 'seat_override_instruction_invalid'],
       ['disabled runtime', { ...base, runtime: 'agy', model: 'custom-model', effort: null }, 422, 'seat_runtime_not_enabled'],
       ['bad pi model shape', { ...base, model: 'no-slash' }, 422, 'seat_model_invalid'],
-      ['retired model', { ...base, runtime: 'codex', model: 'gpt-6.1-terra' }, 422, 'seat_model_retired'],
+      ['magpie claude pi model', { ...base, runtime: 'pi', model: 'magpie/anthropic/claude-opus-4-6' }, 422, 'seat_model_invalid'],
+      ['magpie google pi model', { ...base, runtime: 'pi', model: 'magpie/google/gemini-4-neon' }, 422, 'seat_model_invalid'],
+      ['openrouter claude pi model', { ...base, runtime: 'pi', model: 'openrouter/anthropic/claude-sonnet-5' }, 422, 'seat_model_invalid'],
       ['invalid effort', { ...base, effort: 'extreme' }, 422, 'seat_effort_invalid'],
       ['unconfigured optional seat', { ...base, seat: 'council' }, 422, 'seat_not_configured'],
       ['stale revision', { ...base, expected_revision: 'absent' }, 409, 'revision_conflict'],

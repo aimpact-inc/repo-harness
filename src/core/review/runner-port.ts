@@ -62,7 +62,9 @@ export interface ReviewIsolationPaths {
   readonly gitCommonDir: string;
   readonly output: string;
   readonly piAgentDirectory?: string;
-  /** Set for a codex or pi review: the policy allows the magpie port on loopback and no other local port. */
+  /** The canonical Codex home whose runtime databases and thread locks may be written by a native review. */
+  readonly nativeCodexHome?: string;
+  /** Allows the Magpie port on loopback and no other local port. */
   readonly magpie?: boolean;
 }
 /** The isolation policy as data. The host applies it and refuses a session it cannot isolate. */

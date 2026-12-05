@@ -1,4 +1,4 @@
-import { AGY_HYDROGEN_HIGH_MODEL, AGY_NEON_XHIGH_MODEL, AGY_OPUS_HIGH_MODEL, ASTRA_MODEL, MAGPIE_DEEPSEEK_FLASH_MODEL, MODEL_FAMILY_LABELS, PI_ASTRA_MODEL, PI_CODEX_MODEL_PREFIX, PI_GEMINI_APP_MODEL_PREFIX, WORKER_SEAT_IDS, isAstraModelPermittedOnSeat, isBuiltinWorkerSeatId, isCustomWorkerSeatId, type SeatId, type SeatModelEntryV1, type SeatRuntime } from './seats-settings';
+import { AGY_HYDROGEN_HIGH_MODEL, AGY_NEON_XHIGH_MODEL, AGY_OPUS_HIGH_MODEL, ASTRA_MODEL, MAGPIE_DEEPSEEK_FLASH_MODEL, MODEL_FAMILY_LABELS, PI_ASTRA_MODEL, PI_CODEX_MODEL_PREFIX, WORKER_SEAT_IDS, isAstraModelPermittedOnSeat, isBuiltinWorkerSeatId, isCustomWorkerSeatId, type SeatId, type SeatModelEntryV1, type SeatRuntime } from './seats-settings';
 import type { QuotaAccount } from './quota';
 import { PI_ANTIGRAVITY_ACP_MODELS, PI_ANTIGRAVITY_ACP_PREFIX } from './antigravity-acp-models';
 
@@ -50,8 +50,9 @@ export interface LogicalModelEntry {
   readonly id: LogicalModelId;
   readonly family: ModelVendorFamily;
   readonly account: ModelCatalogAccount;
-  readonly magpie: LogicalModelRoute | null;
   readonly native: LogicalModelRoute | null;
+  readonly 'antigravity-acp': LogicalModelRoute | null;
+  readonly magpie: LogicalModelRoute | null;
   readonly planes: readonly LogicalModelPlane[];
 }
 
@@ -68,64 +69,72 @@ export const MODEL_CATALOG: Readonly<Record<LogicalModelId, LogicalModelEntry>> 
     id: 'opus',
     family: 'anthropic',
     account: 'claude',
-    magpie: route('claude', 'opus', 'high'),
     native: route('claude', 'opus', 'high'),
+    'antigravity-acp': null,
+    magpie: null,
     planes: ['orchestrator', 'worker-opus', 'reviewer'],
   }),
   'agy-opus': defineModel({
     id: 'agy-opus',
     family: 'anthropic',
     account: 'agy_other',
-    magpie: null,
     native: route('agy', AGY_OPUS_HIGH_MODEL, null),
+    'antigravity-acp': null,
+    magpie: null,
     planes: WORKER_SEAT_IDS,
   }),
   fable: defineModel({
     id: 'fable',
     family: 'anthropic',
     account: 'claude',
-    magpie: route('claude', 'fable', 'high'),
     native: route('claude', 'fable', 'high'),
+    'antigravity-acp': null,
+    magpie: null,
     planes: ['council'],
   }),
   haiku: defineModel({
     id: 'haiku',
     family: 'anthropic',
     account: 'claude',
-    magpie: route('claude', 'haiku', 'high'),
     native: route('claude', 'haiku', 'high'),
+    'antigravity-acp': null,
+    magpie: null,
     planes: ['explorer'],
   }),
   carbon: defineModel({
     id: 'carbon',
     family: 'google',
     account: 'agy_gemini',
-    magpie: route('pi', PI_ANTIGRAVITY_ACP_MODELS.carbon, 'high'),
     native: route('agy', 'gemini-4-carbon-high', null),
+    'antigravity-acp': route('pi', PI_ANTIGRAVITY_ACP_MODELS.carbon, 'high'),
+    magpie: null,
     planes: ['council', 'advisor', 'gatekeeper'],
   }),
   neon: defineModel({
     id: 'neon',
     family: 'google',
     account: 'agy_gemini',
-    magpie: route('pi', PI_ANTIGRAVITY_ACP_MODELS.neon, 'xhigh'),
     native: route('agy', 'gemini-4-neon-high', null),
+    'antigravity-acp': route('pi', PI_ANTIGRAVITY_ACP_MODELS.neon, 'xhigh'),
+    magpie: null,
     planes: ['advisor', 'worker-neon', 'worker-neon-deep'],
   }),
   hydrogen: defineModel({
     id: 'hydrogen',
     family: 'google',
     account: 'agy_gemini',
-    magpie: route('pi', PI_ANTIGRAVITY_ACP_MODELS.hydrogen, 'high'),
     native: route('agy', AGY_HYDROGEN_HIGH_MODEL, null),
+    'antigravity-acp': route('pi', PI_ANTIGRAVITY_ACP_MODELS.hydrogen, 'high'),
+    magpie: null,
     planes: ['worker-light', 'gatekeeper-fallback', 'explorer'],
   }),
   astra: defineModel({
     id: 'astra',
     family: 'openai',
     account: 'chatgpt',
-    magpie: route('pi', PI_ASTRA_MODEL, 'high'),
     native: route('codex', ASTRA_MODEL, 'high'),
+    'antigravity-acp': null,
+    magpie: route('pi', PI_ASTRA_MODEL, 'high'),
     // Council is the shared plane. The seat rule also permits native Astra on backend workers.
     planes: ['council'],
   }),
@@ -133,45 +142,50 @@ export const MODEL_CATALOG: Readonly<Record<LogicalModelId, LogicalModelEntry>> 
     id: 'sol',
     family: 'openai',
     account: 'chatgpt',
-    magpie: route('pi', `${PI_CODEX_MODEL_PREFIX}gpt-6.2-sol`, 'high'),
     native: route('codex', 'gpt-6.2-sol', 'high'),
+    'antigravity-acp': null,
+    magpie: route('pi', `${PI_CODEX_MODEL_PREFIX}gpt-6.2-sol`, 'high'),
     planes: ['worker', 'worker-deep', 'gatekeeper', 'deep-reasoner', 'harness-evaluator'],
   }),
   luna: defineModel({
     id: 'luna',
     family: 'openai',
     account: 'chatgpt',
-    magpie: route('pi', `${PI_CODEX_MODEL_PREFIX}gpt-6-luna`, 'high'),
     native: route('codex', 'gpt-6-luna', 'high'),
+    'antigravity-acp': null,
+    magpie: route('pi', `${PI_CODEX_MODEL_PREFIX}gpt-6-luna`, 'high'),
     planes: ['explorer'],
   }),
   'glm-5.3-flash': defineModel({
     id: 'glm-5.3-flash',
     family: 'zhipu',
     account: 'flash_api',
-    magpie: route('pi', 'zai/glm-5.3-flash', null),
     native: null,
+    'antigravity-acp': null,
+    magpie: route('pi', 'zai/glm-5.3-flash', null),
     planes: ['worker-light', 'gatekeeper-fallback', 'explorer'],
   }),
   'glm-5.4': defineModel({
     id: 'glm-5.4',
     family: 'zhipu',
     account: 'flash_api',
-    magpie: route('pi', 'magpie/zcode/GLM-5.4', null),
     native: null,
+    'antigravity-acp': null,
+    magpie: route('pi', 'magpie/zcode/GLM-5.4', null),
     planes: ['worker-light', 'reviewer', 'gatekeeper-fallback'],
   }),
   'deepseek-v4.1-flash': defineModel({
     id: 'deepseek-v4.1-flash',
     family: 'deepseek',
     account: 'flash_api',
-    magpie: route('pi', MAGPIE_DEEPSEEK_FLASH_MODEL, null),
     native: null,
+    'antigravity-acp': null,
+    magpie: route('pi', MAGPIE_DEEPSEEK_FLASH_MODEL, null),
     planes: ['worker-light', 'gatekeeper-fallback', 'gatekeeper-light'],
   }),
 });
 
-export type TransportPreset = 'magpie' | 'native';
+export type TransportPreset = 'native' | 'antigravity-acp' | 'magpie';
 
 export function resolveCatalogRoute(id: LogicalModelId, preset: TransportPreset): LogicalModelRoute | null {
   return MODEL_CATALOG[id][preset];
@@ -235,8 +249,9 @@ export const CATALOG_AGENT_TARGET_OVERRIDES: Readonly<Record<string, AgentTarget
 export function catalogModelIds(): ReadonlySet<string> {
   const ids = new Set<string>(Object.values(PI_ANTIGRAVITY_ACP_MODELS));
   for (const entry of Object.values(MODEL_CATALOG)) {
-    if (entry.magpie !== null) ids.add(entry.magpie.model);
     if (entry.native !== null) ids.add(entry.native.model);
+    if (entry['antigravity-acp'] !== null) ids.add(entry['antigravity-acp'].model);
+    if (entry.magpie !== null) ids.add(entry.magpie.model);
   }
   for (const entry of [...AGY_NEON_VARIANTS, ...AGY_HYDROGEN_VARIANTS]) ids.add(entry.model);
   return ids;
@@ -254,13 +269,13 @@ export function catalogSeatAccount(seat: { readonly runtime: SeatRuntime; readon
   if (seat.runtime === 'agy' && seat.model !== null) {
     return seat.model.startsWith('gemini-') ? 'agy_gemini' : 'agy_other';
   }
-  if (seat.runtime === 'pi' && seat.model?.startsWith(PI_GEMINI_APP_MODEL_PREFIX)) return 'gemini_app';
   if (seat.runtime === 'pi' && seat.model?.startsWith(PI_ANTIGRAVITY_ACP_PREFIX)) return 'antigravity_acp';
   if (seat.model !== null) {
     for (const entry of Object.values(MODEL_CATALOG)) {
       if (entry.account === 'flash_api') continue;
-      if ((entry.magpie?.runtime === seat.runtime && entry.magpie.model === seat.model)
-        || (entry.native?.runtime === seat.runtime && entry.native.model === seat.model)) {
+      if ((entry.native?.runtime === seat.runtime && entry.native.model === seat.model)
+        || (entry['antigravity-acp']?.runtime === seat.runtime && entry['antigravity-acp'].model === seat.model)
+        || (entry.magpie?.runtime === seat.runtime && entry.magpie.model === seat.model)) {
         return entry.account;
       }
     }
@@ -274,8 +289,9 @@ export function catalogSeatAccount(seat: { readonly runtime: SeatRuntime; readon
  */
 export function isCatalogModelPermittedOnSeat(seatId: SeatId, entry: SeatModelEntryV1): boolean {
   const matched = Object.values(MODEL_CATALOG).filter(item =>
-    (item.magpie?.runtime === entry.runtime && item.magpie.model === entry.model)
-    || (item.native?.runtime === entry.runtime && item.native.model === entry.model),
+    (item.native?.runtime === entry.runtime && item.native.model === entry.model)
+    || (item['antigravity-acp']?.runtime === entry.runtime && item['antigravity-acp'].model === entry.model)
+    || (item.magpie?.runtime === entry.runtime && item.magpie.model === entry.model),
   );
   if (matched.length === 0) return true;
   return matched.some(item => {

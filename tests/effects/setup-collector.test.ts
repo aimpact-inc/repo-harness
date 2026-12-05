@@ -222,7 +222,7 @@ setInterval(() => {}, 1000);
   test('pins the agy probe to a disabled auto-updater and no API key, whatever the setup environment holds', async () => {
     const root = mkdtempSync(join(tmpdir(), 'repo-harness-agy-probe-'));
     const observed = join(root, 'agy-env.json');
-    const apiKeys = ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'AGY_LLM_GATEWAY_API_KEY'] as const;
+    const apiKeys = ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'AGY_LLM_GATEWAY_URL', 'AGY_LLM_GATEWAY_API_KEY', 'AGY_LLM_GATEWAY_CUSTOM'] as const;
     const saved = new Map<string, string | undefined>();
     for (const name of ['OAR_ANTIGRAVITY_BIN', 'AGY_PROBE_OBSERVED', 'AGY_CLI_DISABLE_AUTO_UPDATE', ...apiKeys]) saved.set(name, process.env[name]);
     try {

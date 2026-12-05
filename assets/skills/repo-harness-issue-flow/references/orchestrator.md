@@ -345,7 +345,7 @@ seat label `repo-harness.owner-exception` and the `--json` launch record keep
 the URL. The exception changes no model, tool or permission, and a launch
 that is not reserved refuses it.
 The owner lists Pi model prefixes with no budget, for example
-`magpie/anthropic`, in `routing.unavailable_pi_providers`. While the list
+`magpie/zcode`, in `routing.unavailable_pi_providers`. While the list
 is non-empty, a Pi seat with a null model is unavailable too: Pi would pick
 its own default provider. Routing skips those seats and the `rh quota` lines
 give the reason; their launch refuses with `seat_provider_unavailable`. Give

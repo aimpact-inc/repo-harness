@@ -1,4 +1,5 @@
 import { CLAUDE_BUILTIN_AGENT_TYPES, buildSeatLaunch, type SeatLaunchV1 } from '../../core/board/seat-launch';
+import { AGY_GATEWAY_ENV_PREFIX } from '../../core/board/seat-launch-runtimes';
 import type { SeatLaunchOverrideV1 } from '../../core/board/seat-overrides';
 import { SeatPaneNameError, seatPaneName, seatTabName } from '../../core/board/seat-pane-name';
 import {
@@ -135,8 +136,9 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
   const agy = effective.runtime === 'agy'
     ? { executable: prepareFleet ? agyProbe!.installation.command : 'agy', cwd }
     : undefined;
+  const extraUnsetEnv = Object.keys(env).filter(key => key.startsWith(AGY_GATEWAY_ENV_PREFIX)).sort();
   const launch = buildSeatLaunch(id, effective, config.seats === undefined ? 'defaults' : 'seats', agentTypes, {
-    paneName: name ?? undefined, repositoryId: labels.repositoryId, piRoleDirectory, piHookExtension, claudeSaving, agy,
+    paneName: name ?? undefined, repositoryId: labels.repositoryId, piRoleDirectory, piHookExtension, claudeSaving, agy, extraUnsetEnv,
   });
   const argv = [...launch.argv];
   if (terminal === 'existing' && effective.runtime !== 'agy' && effective.runtime !== 'codex') {

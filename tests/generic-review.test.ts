@@ -9,7 +9,7 @@ import { createHash } from 'crypto';
 import { join } from 'path';
 import { REVIEW_MAX_ROUNDS, validateReviewOutput } from '../src/core/review/generic-review';
 import { composeReviewPacket, type ReviewPacketInput } from '../src/core/review/review-packet';
-import { closeReview, reviewStatus, runReviewRound, type ReviewEffects } from '../src/effects/review/generic-review';
+import { closeReview, reviewStatus, runReviewRound, usesMagpie, type ReviewEffects } from '../src/effects/review/generic-review';
 import { reviewSessionOptions, taskReviewRunner } from '../src/effects/review-runner/task-review-runner';
 import { CURRENT_REVIEW_MODEL } from '../src/effects/review/review-isolation';
 import { resolvePiModel } from '../src/effects/pi-host-probe';
@@ -335,13 +335,24 @@ test('three-round accounting survives reopen; pending and duplicate subjects can
 test('OAR SessionOptions reuse fleet and authorize only file communication, without vendor argv', () => {
   const root = tmpWorkspace('generic-review-options'); roots.push(root);
   const home = join(root, '.codex-home');
-  const claude = reviewSessionOptions('claude', root), codex = reviewSessionOptions('codex', root, home);
-  expect(claude.cwd).toBe(root); expect(codex.cwd).toBe(root);
-  // Codex runs the review role's target model as its magpie model.
-  expect(claude.model).toBe('opus'); expect(codex.model).toBe('codex/gpt-6.2-sol');
-  expect(codex.effort).toBe('high'); expect(codex.env).toEqual({ CODEX_HOME: home });
-  expect(() => reviewSessionOptions('codex', root)).toThrow('review_runtime_home_required');
-  for (const [options, keys] of [[claude, ['appendSystemPrompt','cwd','effort','model']], [codex, ['appendSystemPrompt','cwd','effort','env','model']]] as const) {
+  const claude = reviewSessionOptions('claude', root);
+  const nativeCodex = reviewSessionOptions('codex', root);
+  const magpieCodex = reviewSessionOptions('codex', root, home);
+  expect(claude.cwd).toBe(root); expect(nativeCodex.cwd).toBe(root); expect(magpieCodex.cwd).toBe(root);
+  expect(claude.model).toBe('opus');
+  // Native codex uses the native review target model without CODEX_HOME; isolated magpie codex keeps CODEX_HOME.
+  expect(nativeCodex.model).toBe('gpt-6.2-sol'); expect(nativeCodex.effort).toBe('high'); expect(nativeCodex.env).toBeUndefined();
+  expect(magpieCodex.model).toBe('codex/gpt-6.2-sol'); expect(magpieCodex.effort).toBe('high'); expect(magpieCodex.env).toEqual({ CODEX_HOME: home });
+  expect(usesMagpie('codex', { nativeCodexAvailable: true })).toBe(false);
+  expect(usesMagpie('codex', { nativeCodexAvailable: false })).toBe(true);
+  expect(usesMagpie('pi', { piModel: 'magpie/codex/gpt-6.2-sol' })).toBe(true);
+  expect(usesMagpie('pi', { piModel: 'antigravity-acp/gemini-4-neon' })).toBe(false);
+  expect(usesMagpie('claude')).toBe(false);
+  for (const [options, keys] of [
+    [claude, ['appendSystemPrompt','cwd','effort','model']],
+    [nativeCodex, ['appendSystemPrompt','cwd','effort','model']],
+    [magpieCodex, ['appendSystemPrompt','cwd','effort','env','model']],
+  ] as const) {
     expect(options.appendSystemPrompt).toContain('RECOMMENDATION:');
     expect(options.appendSystemPrompt).toContain('exact result_ref');
     expect(Object.keys(options).sort()).toEqual([...keys]);
@@ -618,10 +629,34 @@ test('Codex isolated home holds only the magpie config.toml and no auth.json', a
   expect(() => prepareCodexHome(output)).toThrow('review_codex_home_unsafe');
 });
 
-test.each(['codex', 'pi'] as const)('a %s review keeps its round-1 model after the default model changes', async harness => {
+test.each(['explicit', 'fallback'] as const)('a codex review admits the native runtime state and skips magpie on %s selection', async selection => {
+  const f = packetRoundFixture();
+  const launchError = process.platform === 'darwin' ? 'fixture_start_failure' : 'OAR_REVIEW_ISOLATION_UNSUPPORTED_PLATFORM';
+  await expect(runReviewRound({ ...f.options, harness: selection === 'explicit' ? 'codex' : undefined }, {
+    ...f.effects,
+    owner: () => 'codex',
+    installation: async (kind, executable) => kind === 'claude' ? { kind: 'not_found' } : f.effects.installation(kind, executable),
+    assertMagpieReachable: async () => { throw new Error('native codex must not check magpie'); },
+  })).rejects.toThrow(launchError);
+  const session = readSessionArtifact<Record<string, unknown>>(join(f.dir, 'session.json'));
+  expect(session.actual_harness).toBe('codex');
+  expect(session.review_model).toBeUndefined();
+  const output = taskReviewRunner.outputDirectory(realpathSync(f.options.reviewerRepo), f.primary, f.key, 'deep-reasoner');
+  expect(existsSync(join(output, '.codex-home'))).toBe(false);
+  if (process.platform === 'darwin') {
+    const spec = readSessionArtifact<ReviewHostSpec>(join(f.dir, 'host.json'));
+    expect(spec.options.model).toBe('gpt-6.2-sol');
+    expect(spec.options.effort).toBe('high');
+    expect(spec.options.env).toBeUndefined();
+    expect(spec.isolation.paths.magpie).toBeUndefined();
+    expect(spec.isolation.paths.nativeCodexHome).toBe(f.options.endpoint.home);
+  }
+}, 60_000);
+
+test('a pi review keeps its round-1 model after the default model changes', async () => {
   const f = packetRoundFixture();
   const effects = { ...f.effects, piExecutable: () => '/usr/bin/true' };
-  const options = { ...f.options, harness };
+  const options = { ...f.options, harness: 'pi' as const };
   const launchError = process.platform === 'darwin' ? 'fixture_start_failure' : 'OAR_REVIEW_ISOLATION_UNSUPPORTED_PLATFORM';
   await expect(runReviewRound(options, effects)).rejects.toThrow(launchError);
   const sessionPath = join(f.dir, 'session.json');
@@ -630,8 +665,7 @@ test.each(['codex', 'pi'] as const)('a %s review keeps its round-1 model after t
   writeFileSync(sessionPath, JSON.stringify({ ...session, review_model: { model: 'codex/gpt-6-astra', effort: 'high' } }));
   const output = taskReviewRunner.outputDirectory(realpathSync(f.options.reviewerRepo), f.primary, f.key, 'deep-reasoner');
   const pinned = (path: string) => writeFileSync(path, readFileSync(path, 'utf8').replaceAll(CURRENT_REVIEW_MODEL.model, 'codex/gpt-6-astra'));
-  if (harness === 'codex') pinned(join(output, '.codex-home/config.toml'));
-  else for (const name of ['models.json', 'settings.json']) pinned(join(output, '.pi-agent', name));
+  for (const name of ['models.json', 'settings.json']) pinned(join(output, '.pi-agent', name));
   await expect(runReviewRound(options, effects)).rejects.toThrow(launchError);
   if (process.platform === 'darwin') {
     // A round-1 retry before the host spec exists does not start the host on the new default.
@@ -640,7 +674,7 @@ test.each(['codex', 'pi'] as const)('a %s review keeps its round-1 model after t
   }
   // A configuration that does not match the pin stays refused, and a session without a pin cannot prove its model.
   writeFileSync(sessionPath, JSON.stringify({ ...session, review_model: { model: 'codex/gpt-6.1-astra', effort: 'high' } }));
-  await expect(runReviewRound(options, effects)).rejects.toThrow(harness === 'codex' ? 'review_codex_config_changed' : 'review_pi_models_changed');
+  await expect(runReviewRound(options, effects)).rejects.toThrow('review_pi_models_changed');
   writeFileSync(sessionPath, JSON.stringify({ ...session, review_model: undefined }));
   await expect(runReviewRound(options, effects)).rejects.toThrow('review_model_unpinned');
   // The refusal names the exact cancel command of this admission and the fresh campaign that a restart needs.
@@ -651,21 +685,20 @@ test.each(['codex', 'pi'] as const)('a %s review keeps its round-1 model after t
   expect(session.review_model).toEqual({ model: 'codex/gpt-6.2-sol', effort: 'high' });
 }, 60_000);
 
-test.each(['codex', 'pi'] as const)('a %s review dispatches round 2 on its pin and refuses a configuration that leaves it', async harness => {
+test('a pi review dispatches round 2 on its pin and refuses a configuration that leaves it', async () => {
   const f = packetRoundFixture();
   const pinnedModel = 'codex/gpt-6-astra';
   // Round 1 of this session ran under an earlier default, so its pin, its host spec and its generated
   // configuration name the earlier model. The launch is a double: no provider runs.
   const effects: TaskReviewEffects = { ...f.effects, piExecutable: () => '/usr/bin/true' };
-  const options = { ...f.options, harness };
+  const options = { ...f.options, harness: 'pi' as const };
   await expect(runReviewRound(options, effects)).rejects.toThrow(process.platform === 'darwin' ? 'fixture_start_failure' : 'OAR_REVIEW_ISOLATION_UNSUPPORTED_PLATFORM');
   const sessionPath = join(f.dir, 'session.json');
   const session = readSessionArtifact<Record<string, unknown>>(sessionPath);
   expect(session.review_model).toEqual({ ...CURRENT_REVIEW_MODEL });
   writeFileSync(sessionPath, JSON.stringify({ ...session, review_model: { ...CURRENT_REVIEW_MODEL, model: pinnedModel } }));
   const output = taskReviewRunner.outputDirectory(realpathSync(f.options.reviewerRepo), f.primary, f.key, 'deep-reasoner');
-  const configFiles = harness === 'codex' ? [join(output, '.codex-home/config.toml')]
-    : ['models.json', 'settings.json'].map(name => join(output, '.pi-agent', name));
+  const configFiles = ['models.json', 'settings.json'].map(name => join(output, '.pi-agent', name));
   const pinnedConfig = new Map<string, string>();
   for (const file of configFiles) {
     const content = readFileSync(file, 'utf8').replaceAll(CURRENT_REVIEW_MODEL.model, pinnedModel);
@@ -677,7 +710,7 @@ test.each(['codex', 'pi'] as const)('a %s review dispatches round 2 on its pin a
   // The pin stays fixed. A configuration at the current default and one at a third model both refuse the round.
   for (const model of [CURRENT_REVIEW_MODEL.model, 'codex/gpt-6.1-astra']) {
     for (const file of configFiles) writeFileSync(file, pinnedConfig.get(file)!.replaceAll(pinnedModel, model));
-    await expect(runReviewRound(options, effects)).rejects.toThrow(harness === 'codex' ? 'review_codex_config_changed' : 'review_pi_models_changed');
+    await expect(runReviewRound(options, effects)).rejects.toThrow('review_pi_models_changed');
   }
   for (const file of configFiles) writeFileSync(file, pinnedConfig.get(file)!);
   if (process.platform === 'darwin') {

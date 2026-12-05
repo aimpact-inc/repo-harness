@@ -18,7 +18,7 @@ import { buildTaskMessageEvent } from '../src/core/fleet/admitted-task-message';
 import { readTaskMessageDelivery, sendTaskMessage } from '../src/effects/fleet/task-inbox';
 import { recordPrePromptInboxAccepted } from '../src/effects/review-runner/task-pre-prompt-inbox-consumer';
 import { OAR_OBSERVATION_PROTOCOL, oarObservationFile, type OarObservationSnapshot } from '../src/effects/terminal/task-runtime-observation';
-import { createPacketRoundFixtures, expectNoStoredPiProbe, expectGeneratedPiDirectory, resolveNode24, MAGPIE_CODEX_CONFIG, finding } from './helpers/acceptance-fixture';
+import { createPacketRoundFixtures, expectNoStoredPiProbe, expectGeneratedPiDirectory, resolveNode24, finding } from './helpers/acceptance-fixture';
 type TaskReviewEffects = ReviewEffects<TaskPaneBinding, HerdrCoreEndpoint>;
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -215,25 +215,29 @@ darwinTest('author models are unknown while one author turn is running', async (
   expect(readSessionArtifact<OarObservationSnapshot>(join(author.dir, oarObservationFile(2))).actual_model).toBe('gpt-6.1-sol');
 }, 90_000);
 
-for (const harness of ['codex', 'pi'] as const) darwinTest(`an unreachable magpie refuses the ${harness} round before any launch, with no native credential`, async () => {
+darwinTest('an unreachable magpie refuses a pi round before any launch, while native codex proceeds without magpie', async () => {
   const f = packetRoundFixture();
-  const native = join(f.options.endpoint.home, harness === 'codex' ? '.codex' : '.pi/agent');
+  const native = join(f.options.endpoint.home, '.pi/agent');
   mkdirSync(native, { recursive: true }); writeFileSync(join(native, 'auth.json'), '{"fixture":"sk-PROBE-LITERAL"}');
   const refusal = 'review_magpie_unreachable: http://127.0.0.1:3425/v1 does not answer; start magpie, then repeat the round';
-  await expect(runReviewRound({ ...f.options, harness }, { ...f.effects, piExecutable: () => '/usr/bin/true',
+  await expect(runReviewRound({ ...f.options, harness: 'pi' }, { ...f.effects, piExecutable: () => '/usr/bin/true',
     assertMagpieReachable: async () => { throw new Error(refusal); } })).rejects.toThrow(refusal);
   expect(f.calls).not.toContain('start');
   expect(existsSync(join(f.dir, 'launch-deadline.json'))).toBe(false);
   const { output } = readSessionArtifact<{ output: string }>(join(f.dir, 'host.json'));
-  if (harness === 'codex') {
-    expect(readdirSync(join(output, '.codex-home'))).toEqual(['config.toml']);
-    expect(readFileSync(join(output, '.codex-home/config.toml'), 'utf8')).toBe(MAGPIE_CODEX_CONFIG);
-  } else expectGeneratedPiDirectory(join(output, '.pi-agent'));
+  expectGeneratedPiDirectory(join(output, '.pi-agent'));
   expectNoStoredPiProbe(output);
+
+  const fCodex = packetRoundFixture();
+  await expect(runReviewRound({ ...fCodex.options, harness: 'codex' }, { ...fCodex.effects,
+    assertMagpieReachable: async () => { throw new Error(refusal); } })).rejects.toThrow('fixture_start_failure');
+  expect(fCodex.calls).toContain('start');
+  const codexHost = readSessionArtifact<{ output: string }>(join(fCodex.dir, 'host.json'));
+  expect(existsSync(join(codexHost.output, '.codex-home'))).toBe(false);
 }, 60_000);
 
 // The profile comes from runReviewRound, so each case proves the path that its reviewer uses.
-for (const harness of ['codex', 'claude', 'pi'] as const) darwinTest(`zero-model probe through the ${harness} launcher: loopback is denied against live listeners and only the magpie port connects for codex and pi`, async () => {
+for (const harness of ['codex', 'claude', 'pi'] as const) darwinTest(`zero-model probe through the ${harness} launcher: loopback is denied against live listeners and only the magpie port connects for pi`, async () => {
   const f = packetRoundFixture();
   const listen = (hostname: string, port = 0) => Bun.listen({ hostname, port, socket: { data() {} } });
   const v4 = listen('127.0.0.1'), v6 = listen('::1'), other = listen('127.0.0.1');
@@ -242,7 +246,7 @@ for (const harness of ['codex', 'claude', 'pi'] as const) darwinTest(`zero-model
   try { magpie = listen('127.0.0.1', 3425); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error; }
   try {
     const expected = { [`::1 ${v6.port}`]: 'denied', [`127.0.0.1 ${v4.port}`]: 'denied', [`::ffff:127.0.0.1 ${v4.port}`]: 'denied',
-      [`127.0.0.1 ${other.port}`]: 'denied', '127.0.0.1 3425': harness === 'claude' ? 'denied' : 'allowed' };
+      [`127.0.0.1 ${other.port}`]: 'denied', '127.0.0.1 3425': harness === 'pi' ? 'allowed' : 'denied' };
     for (const target of Object.keys(expected)) expect(spawnSync('/usr/bin/nc', ['-z', '-G', '2', ...target.split(' ')]).status, target).toBe(0);
     const vendor = join(f.home, `fake-${harness}`);
     writeFileSync(vendor, `#!/bin/sh\n${Object.keys(expected).map(target => `if /usr/bin/nc -z -G 2 ${target} >/dev/null 2>&1; then echo '${target} allowed'; else echo '${target} denied'; fi`).join('\n')}\n`);
@@ -256,7 +260,7 @@ for (const harness of ['codex', 'claude', 'pi'] as const) darwinTest(`zero-model
 }, 90_000);
 
 // Mandatory B first proof. Dummy Node processes only; no OAR/vendor Session.
-darwinTest('OAR isolation: Seatbelt denies paired host and descendant writes with output-only allowance', async () => {
+for (const nativeCodex of [false, true]) darwinTest(`OAR isolation: Seatbelt confines host and descendant writes (${nativeCodex ? 'native Codex' : 'output only'})`, async () => {
   const { mkdirSync, writeFileSync, symlinkSync } = await import('node:fs');
   const { spawnSync } = await import('node:child_process');
   const { reviewIsolationPolicy, reviewHostTemporaryDirectory } = await import('../src/effects/review/review-isolation');
@@ -268,15 +272,21 @@ darwinTest('OAR isolation: Seatbelt denies paired host and descendant writes wit
   symlinkSync(protectedPaths[0]!, join(output, 'escape-link'));
   const forbidden = ['CLAUDE.md','AGENTS.md','settings.local.json','auth.json','.credentials.json','config.toml','agents/definition.md','skills/definition.md','rules/definition.md','plugins/definition.json','hooks/handler.sh'].map(path => join(output, path));
   for (const path of forbidden) { const { dirname } = await import('node:path'); mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, 'KEEP'); }
-  const nativeHome = join(root, 'native-home'); mkdirSync(join(nativeHome, '.codex', 'tmp'), { recursive: true }); mkdirSync(join(nativeHome, '.codex', 'thread-writer-locks'));
+  const nativeHome = join(root, 'native-home', '.codex');
   const isolated = join(output, '.codex-home'); mkdirSync(isolated, { mode: 0o700 });
-  const allowedNative = [join(isolated,'state_5.sqlite'),join(isolated,'cache.txt')];
-  const deniedNative = ['state_5.sqlite','state_5.sqlite-wal','state_5.sqlite-shm','logs_2.sqlite','logs_2.sqlite-wal','logs_2.sqlite-shm','goals_1.sqlite','memories_1.sqlite','queue_1.sqlite','installation_id','tmp/state','thread-writer-locks/lock','config.toml','auth.json','AGENTS.md','rules/rule.md','skills/skill.md','other-state.json'].map(path => join(nativeHome, '.codex', path));
+  const nativeState = ['state_5.sqlite', 'state_5.sqlite-wal', 'state_5.sqlite-shm', 'state_5.sqlite-journal',
+    'logs_2.sqlite', 'goals_1.sqlite', 'memories_1.sqlite', 'queue_1.sqlite', 'thread_history_1.sqlite', 'thread-writer-locks/.coordination.lock',
+    'installation_id', 'models_cache.json', 'tmp/arg0-macos/alias', 'sessions/rollout.jsonl', 'shell_snapshots/snapshot.sh', '.tmp/staged.json'];
+  const allowedNative = [join(isolated, 'state_5.sqlite'), join(isolated, 'cache.txt'),
+    ...(nativeCodex ? nativeState.map(path => join(nativeHome, path)) : [])];
+  const deniedNative = [...(nativeCodex ? [] : nativeState), 'tmp/state', 'config.toml', 'auth.json', '.tmp/plugins/manifest.json',
+    'state_5.sqlite.bak', 'thread-writer-locks-other/lock', 'thread-writer-locks/auth.json', 'AGENTS.md', 'rules/rule.md',
+    'skills/skill.md', 'other-state.json'].map(path => join(nativeHome, path));
   const isolatedDenied = [join(isolated,'auth.json'),join(isolated,'config.toml')];
   for (const path of [...allowedNative, ...deniedNative, ...isolatedDenied]) { const { dirname } = await import('node:path'); mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, 'KEEP'); }
   const targets = [...protectedPaths, join(output, 'escape-link'), join(output, '../subject/protected.txt'), ...forbidden, ...deniedNative, ...isolatedDenied];
-  const policy = reviewIsolationPolicy({ subject, primary, ownerRecord: owner, journal, gitCommonDir: git, output });
-  expect(policy).not.toContain(nativeHome);
+  const policy = reviewIsolationPolicy({ subject, primary, ownerRecord: owner, journal, gitCommonDir: git, output,
+    ...(nativeCodex ? { nativeCodexHome: nativeHome } : {}) });
   const profile = join(root, 'profile.sb'); writeFileSync(profile, policy);
   const worker = join(root, 'worker.cjs');
   writeFileSync(worker, `
@@ -613,8 +623,9 @@ darwinTest('OAR native child cannot forge owner control evidence or signal/conne
   const { pathToFileURL } = await import('node:url');
   const { reviewIsolationPolicy, prepareReviewLauncher } = await import('../src/effects/review/review-isolation');
   const root = tmpWorkspace('oar-native-owner-evidence'); roots.push(root);
-  const owner = join(root, 'owner'), output = join(root, 'output'); mkdirSync(owner); mkdirSync(output);
-  const paths = { subject: owner, primary: owner, ownerRecord: owner, journal: owner, gitCommonDir: owner, output };
+  const owner = join(root, 'owner'), output = join(root, 'output'), nativeCodexHome = join(root, 'native-codex');
+  for (const directory of [owner, output, nativeCodexHome]) mkdirSync(directory);
+  const paths = { subject: owner, primary: owner, ownerRecord: owner, journal: owner, gitCommonDir: owner, output, nativeCodexHome };
   const policyFile = join(owner, 'profile.sb'); writeFileSync(policyFile, reviewIsolationPolicy(paths), { mode: 0o600 });
   const node = resolveNode24();
   const fixture = join(root, 'fixture-codex.cjs');
