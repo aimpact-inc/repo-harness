@@ -1584,10 +1584,11 @@ function identityRefreshMarker(transaction: string, key: string): string {
 
 function recordIdentityRefresh(transaction: string, key: string, record: PathRecord): void {
   const marker = identityRefreshMarker(transaction, key);
-  ensurePrivateDirectory(dirname(marker));
+  const directory = dirname(marker);
+  ensurePrivateDirectory(directory);
   const { observation } = observeFile(marker);
   replaceTarget(marker as HostPath, Buffer.from(sha256Hex(JSON.stringify(record))), expectedOf(observation, marker));
-  syncDirectoryDurably(dirname(marker));
+  syncDirectoryDurably(directory);
   syncDirectoryDurably(transaction);
 }
 
