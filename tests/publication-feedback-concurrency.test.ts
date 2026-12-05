@@ -32,43 +32,41 @@ async function fixture() {
   return subject;
 }
 
-function feedbackRunner(head: string, tornFirstRound = false, graphErrors = false): NonNullable<FeedbackObservationInput['gh_runner']> {
+function feedbackRunner(head: string, tornFirstRound = false, restErrors = false): NonNullable<FeedbackObservationInput['gh_runner']> {
   let prReads = 0;
+  const repo = { id: 123, node_id: 'R_feedback_concurrency', full_name: 'acme/widgets', default_branch: 'main' };
+  const ok = (value: unknown) => ({ status: 0, stdout: JSON.stringify(value) });
   return (args) => {
-    const query = args.find((arg) => arg.startsWith('query='));
-    if (args[0] === 'repo' && args[1] === 'view') return { status: 0, stdout: JSON.stringify({ id: 'R_feedback_concurrency', nameWithOwner: 'acme/widgets' }) };
-    if (args[0] === 'api' && args[1] === 'repos/acme/widgets') return { status: 0, stdout: JSON.stringify({ id: 123, node_id: 'R_feedback_concurrency', full_name: 'acme/widgets', default_branch: 'main' }) };
-    if (args[0] === 'pr' && args[1] === 'view') {
+    const endpoint = args[0] === 'api' ? (args[1] ?? '') : '';
+    if (endpoint === 'repos/acme/widgets') return ok(repo);
+    if (endpoint === 'repos/acme/widgets/pulls/9') {
       prReads += 1;
       const observedHead = tornFirstRound && prReads === 2 ? 'd'.repeat(40) : head;
-      return { status: 0, stdout: JSON.stringify({
-        number: 9, url: 'https://example.invalid/pr/9', state: 'OPEN', isDraft: false,
-        headRefOid: observedHead, headRefName: 'codex/feedback', baseRefOid: BASE, baseRefName: 'main', mergeable: 'MERGEABLE', reviewDecision: null, changedFiles: 0,
-      }) };
+      return ok({
+        number: 9, html_url: 'https://example.invalid/pr/9', state: 'open', draft: false, merged: false,
+        head: { sha: observedHead, ref: 'codex/feedback' },
+        base: { sha: BASE, ref: 'main', repo },
+        body: null, changed_files: 0, mergeable: true,
+      });
     }
-    if (query !== undefined && graphErrors) {
-      return { status: 0, stdout: JSON.stringify({ errors: [{ message: 'provider query failure' }] }) };
+    if (endpoint.includes('/check-runs?')) {
+      if (restErrors) return ok({ message: 'provider query failure' });
+      return ok([{
+        total_count: 1,
+        check_runs: [{
+          node_id: 'CHECK_9', head_sha: head, status: 'completed', conclusion: 'failure', completed_at: '2026-08-23T00:00:01Z',
+        }],
+      }]);
     }
-    if (query?.includes('checkSuites')) return { status: 0, stdout: JSON.stringify({
-      data: { node: { pullRequest: { commits: { nodes: [{ commit: {
-        oid: head, checkSuites: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ id: 'SUITE_9' }] },
-      } }] } } } },
-    }) };
-    if (query?.includes('checkRuns')) return { status: 0, stdout: JSON.stringify({
-      data: { node: { checkRuns: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{
-        id: 'CHECK_9', status: 'COMPLETED', conclusion: 'FAILURE', completedAt: '2026-08-23T00:00:01Z',
-      }] } } },
-    }) };
-    if (query?.includes('reviewThreads')) return { status: 0, stdout: JSON.stringify({
-      data: { node: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{
-        id: 'THREAD_9', isResolved: false, updatedAt: '2026-08-23T00:00:02Z',
-      }] } } } },
-    }) };
-    if (query?.includes('reviews(first:100')) return { status: 0, stdout: JSON.stringify({
-      data: { node: { pullRequest: { reviews: {
-        pageInfo: { hasNextPage: false, endCursor: null }, nodes: [],
-      } } } },
-    }) };
+    if (endpoint.includes('/pulls/9/comments?')) {
+      return ok([[{ id: 901, in_reply_to_id: null, updated_at: '2026-08-23T00:00:02Z' }]]);
+    }
+    if (endpoint === 'repos/acme/widgets/pulls/9/ccr/review_threads') {
+      return ok([{ comment_ids: [901], resolved: false }]);
+    }
+    if (endpoint.includes('/pulls/9/reviews?')) {
+      return ok([[]]);
+    }
     return { status: 2, stdout: '', stderr: `unexpected gh call: ${args.join(' ')}` };
   };
 }
@@ -152,8 +150,9 @@ describe('provider feedback intake fences', () => {
     const normal = feedbackRunner(subject.head);
     const mismatched: NonNullable<FeedbackObservationInput['gh_runner']> = (args) => {
       const result = normal(args);
-      if (args[0] !== 'pr' || args[1] !== 'view') return result;
-      return { ...result, stdout: JSON.stringify({ ...JSON.parse(result.stdout), headRefOid: 'd'.repeat(40) }) };
+      if (args[0] !== 'api' || args[1] !== 'repos/acme/widgets/pulls/9') return result;
+      const pr = JSON.parse(result.stdout);
+      return { ...result, stdout: JSON.stringify({ ...pr, head: { ...pr.head, sha: 'd'.repeat(40) } }) };
     };
     expect(() => intakeGitHubFeedback({ ...subject.input, gh_runner: mismatched }))
       .toThrow('provider PR head does not match');
@@ -162,7 +161,7 @@ describe('provider feedback intake fences', () => {
     expect(readFileSync(ownerPath, 'utf-8')).toBe(before);
   });
 
-  test('a GraphQL error fails closed before feedback persistence or admission binding mutation', async () => {
+  test('a REST error fails closed before feedback persistence or admission binding mutation', async () => {
     const subject = await fixture();
     const ownerPath = subject.bindingPath;
     const before = readFileSync(ownerPath, 'utf-8');
@@ -170,7 +169,7 @@ describe('provider feedback intake fences', () => {
       intakeGitHubFeedback({
         ...subject.input, gh_runner: feedbackRunner(subject.head, false, true),
       });
-      throw new Error('expected GraphQL error to fail closed');
+      throw new Error('expected REST error to fail closed');
     } catch (error) {
       expect((error as { code?: string }).code).toBe('feedback_provider_incomplete');
     }

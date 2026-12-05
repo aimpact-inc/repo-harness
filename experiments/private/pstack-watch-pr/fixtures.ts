@@ -112,42 +112,77 @@ export function watcherReader(f: Fixture) {
   });
   return { reader, calls, source };
 }
+function restCheckRun(c: RawCheck, headSha: string) {
+  const status = c.bucket === 'pending' ? 'in_progress' : 'completed';
+  const conclusion = c.bucket === 'pending' ? null
+    : c.bucket === 'pass' ? 'success'
+    : c.bucket === 'fail' ? 'failure'
+    : c.bucket === 'cancel' ? 'cancelled'
+    : c.bucket === 'skipping' ? 'skipped'
+    : c.state.toLowerCase();
+  return {
+    name: c.name, head_sha: headSha, status, conclusion, details_url: c.link,
+    app: { id: 15368, slug: 'github-actions' },
+  };
+}
 export function collectBaseline(f: Fixture) {
   const calls: string[] = [];
   const source = temporalProvider(f);
+  const repo = { id: 1001, node_id: 'R_fixture', full_name: 'fixture/offline', default_branch: 'main' };
   let current = source.current();
   const result = collectPullRequestMergeReadiness({
     repo_root: '.', repository: 'fixture/offline', provider_repository_id: '1001', pr_number: f.pr.number, expected_head_sha: f.expectedHead, expected_base_sha: f.expectedBase,
     gh_runner(args) {
       calls.push(args.slice(0, 3).join(' '));
       if (f.unavailable) return { status: 1, stdout: '', stderr: 'fixture unavailable' };
+      const endpoint = args[0] === 'api' ? (args[1] ?? '') : '';
       let value: unknown;
       let status = 0;
-      if (args[0] === 'repo' && args[1] === 'view') value = { id: 'R_fixture', nameWithOwner: 'fixture/offline' };
-      else if (args[0] === 'api' && args[1] === 'repos/fixture/offline') value = { id: 1001, node_id: 'R_fixture', full_name: 'fixture/offline', default_branch: 'main' };
-      else if (args[0] === 'api' && args[1] === 'repos/fixture/offline/branches/main/protection') value = { required_status_checks: { contexts: [REQUIRED_CONTEXT] } };
-      else if (args[0] === 'pr' && args[1] === 'view') {
+      if (endpoint === 'repos/fixture/offline') value = repo;
+      else if (endpoint === `repos/fixture/offline/pulls/${f.pr.number}`) {
         current = source.readIdentity();
-        value = current;
-      } else if (args[0] === 'pr' && args[1] === 'checks') value = f.checks;
-      else if (args[0] === 'api' && args[1]?.includes('/actions/runs/')) value = {
-        path: '.github/workflows/ci.yml', event: 'pull_request', head_sha: current.headRefOid,
-        pull_requests: [{ number: current.number, head: { sha: current.headRefOid }, base: { sha: current.baseRefOid } }],
-        status: 'completed', conclusion: 'success',
-      };
-      else if (args[0] === 'api' && args[1]?.includes('/contents/')) { value = { status: '404' }; status = 1; }
-      else if (args[0] === 'api' && args[1] === 'graphql') { value = {
-        ...(f.graphErrors ? { errors: f.graphErrors } : {}),
-        data: { node: { id: 'R_fixture', pullRequest: {
-          number: current.number, headRefOid: f.graphHead ?? current.headRefOid,
-          baseRefOid: f.graphBase ?? current.baseRefOid, reviewDecision: current.reviewDecision,
-          reviewThreads: { nodes: f.threads, pageInfo: { hasNextPage: f.hasNextPage } },
-          latestOpinionatedReviews: { nodes: [], pageInfo: { hasNextPage: false } },
-        } } },
-      };
+        value = {
+          number: current.number, html_url: current.url,
+          state: current.state === 'MERGED' ? 'closed' : current.state.toLowerCase(),
+          draft: current.isDraft, merged: current.state === 'MERGED',
+          head: { sha: current.headRefOid, ref: current.headRefName },
+          base: { sha: current.baseRefOid, ref: current.baseRefName, repo },
+          body: current.body, changed_files: 0,
+          mergeable: current.mergeable === 'UNKNOWN' ? null : current.mergeable === 'MERGEABLE',
+        };
+      } else if (endpoint.includes('/check-runs?')) {
+        const runs = f.checks.map(entry => restCheckRun(entry, current.headRefOid));
+        value = [{ total_count: runs.length, check_runs: runs }];
+      } else if (endpoint.includes('/status?')) value = [{ total_count: 0, statuses: [] }];
+      else if (endpoint === 'repos/fixture/offline/branches/main/protection') {
+        value = { required_status_checks: { contexts: [...new Set([REQUIRED_CONTEXT, ...f.checks.map(c => c.name)])] } };
+      } else if (endpoint.startsWith('repos/fixture/offline/rules/branches/')) value = [[]];
+      else if (endpoint.includes('/actions/runs/')) {
+        // REST binds secondary facts to head/base through the Actions run object.
+        const boundHead = f.graphHead ?? current.headRefOid;
+        const boundBase = f.graphBase ?? current.baseRefOid;
+        value = {
+          path: '.github/workflows/ci.yml', event: 'pull_request', head_sha: boundHead,
+          pull_requests: [{ number: current.number, head: { sha: boundHead }, base: { sha: boundBase } }],
+          status: 'completed', conclusion: 'success',
+        };
+      } else if (endpoint.includes('/contents/')) { value = { status: '404' }; status = 1; }
+      else if (endpoint.includes(`/pulls/${f.pr.number}/reviews?`)) {
+        value = f.graphErrors
+          ? { message: 'partial fixture response' }
+          : [current.reviewDecision === 'CHANGES_REQUESTED' || current.reviewDecision === 'APPROVED'
+            ? [{ id: 1, state: current.reviewDecision, user: { id: 2 } }] : []];
+      } else if (endpoint.includes(`/pulls/${f.pr.number}/comments?`)) {
+        const count = f.threads.length + (f.hasNextPage ? 1 : 0);
+        const comments = Array.from({ length: count }, (_, i) => ({
+          id: i + 1, in_reply_to_id: null, user: { type: 'User' },
+        }));
+        value = comments.length === 0 ? [[]] : [comments];
+        if (comments.length === 0) source.completeFacts();
+      } else if (endpoint === `repos/fixture/offline/pulls/${f.pr.number}/ccr/review_threads`) {
+        value = f.threads.map((entry, i) => ({ comment_ids: [i + 1], resolved: entry.isResolved }));
         source.completeFacts();
-      }
-      else throw new Error(`Unexpected offline collector request: ${args.join(' ')}`);
+      } else throw new Error(`Unexpected offline collector request: ${args.join(' ')}`);
       return { status, stdout: JSON.stringify(value) };
     },
   });

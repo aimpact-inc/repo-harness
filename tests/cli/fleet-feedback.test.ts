@@ -19,54 +19,52 @@ function fakeGh(root: string, head: string, base: string): string {
   const path = join(root, 'fake-gh.ts');
   writeFileSync(path, `#!/usr/bin/env bun
 const args = Bun.argv.slice(2);
-const query = args.find((value) => value.startsWith('query=')) ?? '';
+const endpoint = args[0] === 'api' ? (args[1] ?? '') : '';
 const body = process.env.GH_BODY_FILE ? await Bun.file(process.env.GH_BODY_FILE).text() : '';
 const observedHead = process.env.GH_HEAD_OVERRIDE ?? '${head}';
+const repo = { id: 123, node_id: 'R_feedback_cli', full_name: 'acme/widgets', default_branch: 'main' };
 let value;
-if (args[0] === 'repo' && args[1] === 'view') {
-  value = { id: 'R_feedback_cli', nameWithOwner: 'acme/widgets' };
-} else if (args[0] === 'api' && args[1] === 'repos/acme/widgets') {
-  value = { id: 123, node_id: 'R_feedback_cli', full_name: 'acme/widgets', default_branch: 'main' };
-} else if (args[0] === 'pr' && args[1] === 'view') {
+if (endpoint === 'repos/acme/widgets') {
+  value = repo;
+} else if (endpoint === 'repos/acme/widgets/pulls/7') {
   value = {
     number: 7,
-    url: 'https://example.invalid/pr/7',
-    state: 'OPEN',
-    isDraft: false,
-    headRefOid: observedHead,
-    headRefName: 'codex/feedback-cli',
-    baseRefOid: '${base}',
-    baseRefName: 'main',
-    mergeable: 'CONFLICTING', reviewDecision: null, changedFiles: 0,
+    html_url: 'https://example.invalid/pr/7',
+    state: 'open',
+    draft: false,
+    merged: false,
+    head: { sha: observedHead, ref: 'codex/feedback-cli' },
+    base: { sha: '${base}', ref: 'main', repo },
     body,
-    createdAt: '2026-08-23T00:00:00Z',
-    mergedAt: null,
-    mergeCommit: null,
+    changed_files: 0,
+    mergeable: false,
   };
-} else if (query.includes('checkSuites')) {
-  value = { data: { node: { pullRequest: { commits: { nodes: [{ commit: {
-    oid: observedHead,
-    checkSuites: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ id: 'SUITE_1' }] },
-  } }] } } } } };
-} else if (query.includes('checkRuns')) {
-  value = { data: { node: { checkRuns: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{
-    id: 'CHECK_1', status: 'COMPLETED', conclusion: 'FAILURE', completedAt: '2026-08-23T00:00:01Z',
-  }] } } } };
-} else if (query.includes('CheckRun')) {
-  value = { data: { node: {
-    id: 'CHECK_1', name: 'provider-check', detailsUrl: 'https://example.invalid/check/1',
-    status: 'COMPLETED', conclusion: 'FAILURE',
-    output: { title: 'Untrusted provider title', summary: 'UNTRUSTED-CHECK-BODY', text: null },
-  } } };
-} else if (query.includes('reviews(')) {
-  value = { data: { node: { pullRequest: { reviews: {
-    pageInfo: { hasNextPage: false, endCursor: null }, nodes: [],
-  } } } } };
-} else if (query.includes('reviewThreads')) {
-  value = { data: { node: { pullRequest: { reviewThreads: {
-    pageInfo: { hasNextPage: false, endCursor: null },
-    nodes: [{ id: 'THREAD_1', isResolved: false, updatedAt: '2026-08-23T00:00:02Z' }],
-  } } } } };
+} else if (endpoint.includes('/check-runs?')) {
+  value = [{
+    total_count: 1,
+    check_runs: [{
+      node_id: 'CHECK_1',
+      head_sha: observedHead,
+      name: 'provider-check',
+      details_url: 'https://example.invalid/check/1',
+      status: 'completed',
+      conclusion: 'failure',
+      completed_at: '2026-08-23T00:00:01Z',
+      output: { title: 'Untrusted provider title', summary: 'UNTRUSTED-CHECK-BODY', text: null },
+    }],
+  }];
+} else if (endpoint.includes('/pulls/7/comments?')) {
+  value = [[{
+    id: 101,
+    in_reply_to_id: null,
+    updated_at: '2026-08-23T00:00:02Z',
+    html_url: 'https://example.invalid/pr/7#discussion_r101',
+    body: 'review comment',
+  }]];
+} else if (endpoint === 'repos/acme/widgets/pulls/7/ccr/review_threads') {
+  value = [{ comment_ids: [101], resolved: false }];
+} else if (endpoint.includes('/pulls/7/reviews?')) {
+  value = [[]];
 } else {
   process.stderr.write('unexpected gh arguments: ' + args.join(' ') + '\\n');
   process.exit(2);
