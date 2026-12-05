@@ -39,8 +39,14 @@ function home(options: { readonly config?: unknown; readonly mode?: number; read
   const env = { ...process.env, REPO_HARNESS_HOME: root };
   if (options.config !== null) {
     const path = join(root, 'slack.local.json');
-    writeFileSync(path, JSON.stringify(options.config ?? { protocol: 1, token: TOKEN, channel_id: CHANNEL }));
-    chmodSync(path, options.mode ?? 0o600);
+    const config = JSON.stringify(options.config ?? { protocol: 1, token: TOKEN, channel_id: CHANNEL });
+    const mode = options.mode ?? 0o600;
+    if (process.platform === 'win32' && mode === 0o600) {
+      writePrivateFile(path, config);
+    } else {
+      writeFileSync(path, config);
+      if (process.platform !== 'win32') chmodSync(path, mode);
+    }
   }
   (options.bots ?? [DOT_BOT]).forEach((slackBotId, index) => registerBot({ bot_id: `bot-${index}`, name: `Bot ${index}`, host: 'chatgpt', slack_bot_id: slackBotId }, env));
   return env;
