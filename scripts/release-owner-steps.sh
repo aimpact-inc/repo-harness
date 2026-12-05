@@ -5,7 +5,7 @@ set -euo pipefail
 # Git, npm and GitHub. `run` asks for owner confirmation before executing steps 1-6 from the release worktree.
 
 CALLER_DIR="$(pwd -P)"
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$ROOT"
 
 REMOTE="${RELEASE_REMOTE:-origin}"
@@ -182,19 +182,31 @@ is_published_on_npm() {
   [[ "$(npm view "$spec" version --registry "$NPM_RELEASE_REGISTRY" 2>/dev/null || true)" == "$version" ]]
 }
 
-# Before npm publish, verify the release checkout and where its tag will be pushed.
-# Before either package is on npm, refuse a saved <sha> that was superseded by a newer same-version amendment.
+github_release_target() {
+  bun -e '
+    const url = (await Bun.stdin.text()).slice(0, -1);
+    const match = /^(?:https:\/\/(?:[^\/@?#\\\s]+@)?github\.com(?::443)?\/|ssh:\/\/git@github\.com(?::22)?\/|git@github\.com:)([a-z0-9-]+)\/([a-z0-9_.-]+)$/i.exec(url);
+    if (!match || match[0] !== url) process.exit(1);
+    const repo = match[2].toLowerCase().replace(/\.git$/, "");
+    if (!repo || repo === "." || repo === "..") process.exit(1);
+    console.log(`github.com/${match[1].toLowerCase()}/${repo}`);
+  ' 2>/dev/null <<<"$1"
+}
+
+# The launcher owns the guard because the pinned commit can predate the tag destination check.
+# Before publication, also refuse a saved SHA superseded by a newer same-version amendment.
 guard() {
-  local version="$1" sha="$2" expected core_name latest_sha fetch_url push_urls push_url
+  local version="$1" sha="$2" expected core_name latest_sha fetch_url push_urls push_url fetch_target push_target
   expected="$(cd "$(release_worktree "$version")" 2>/dev/null && pwd -P)" || fail "$(release_worktree "$version") does not exist."
-  # The publish that follows runs in the caller's directory, so the guard checks that directory and this script's checkout.
-  [[ "$CALLER_DIR" == "$expected" && "$(pwd -P)" == "$expected" ]] || fail "the checkout is $CALLER_DIR, not $expected."
+  [[ "$CALLER_DIR" == "$expected" ]] || fail "the checkout is $CALLER_DIR, not $expected."
+  cd "$expected"
   checkout_is_release "$version" "$sha"
-  fetch_url="$(git remote get-url -- "$REMOTE" 2>/dev/null)" || fail "cannot resolve the fetch target for $REMOTE."
+  fetch_url="$(git -C "$ROOT" remote get-url -- "$REMOTE" 2>/dev/null)" || fail "cannot resolve the fetch target for $REMOTE."
+  fetch_target="$(github_release_target "$fetch_url")" || fail "unsupported fetch target for $REMOTE."
   push_urls="$(git remote get-url --push --all -- "$REMOTE" 2>/dev/null)" || fail "cannot resolve push destinations for $REMOTE."
-  [[ -n "$fetch_url" && -n "$push_urls" ]] || fail "missing fetch target or push destinations for $REMOTE."
   while IFS= read -r push_url; do
-    [[ "$push_url" == "$fetch_url" ]] || fail "$REMOTE push destination does not match its fetch target."
+    push_target="$(github_release_target "$push_url")" || fail "unsupported push destination for $REMOTE."
+    [[ "$push_target" == "$fetch_target" ]] || fail "$REMOTE push destination does not match its fetch target."
   done <<<"$push_urls"
   core_name="$(package_name "$sha")"
   if ! is_published_on_npm "${core_name}@${version}" "$version"; then
@@ -251,7 +263,7 @@ repository_slug() {
 preflight() {
   local version="$1" sha core_name remote_tag local_tag
   sha="$(release_commit "$version")"
-  # guard, notes and the readbacks run from the release commit's own checkout.
+  # Notes and readbacks use the release commit's copy of the script.
   git cat-file -e "$sha:scripts/release-owner-steps.sh" 2>/dev/null || fail "the release commit $sha has no scripts/release-owner-steps.sh; release a commit that has it."
   release_notes "$version" "$sha" >/dev/null
   core_name="$(package_name "$sha")"
@@ -293,7 +305,9 @@ print_plan() {
   local repository_id="$PLAN_REPOSITORY_ID"
   local upgrade="$PLAN_UPGRADE"
   local worktree="$PLAN_WORKTREE"
-  local heading
+  local heading launcher_script release_remote
+  printf -v launcher_script '%q' "$ROOT/scripts/release-owner-steps.sh"
+  printf -v release_remote '%q' "$REMOTE"
 
   case "$mode" in
     go) heading="Release GO: ${core_name} ${version} at ${sha}" ;;
@@ -308,13 +322,13 @@ Owner steps. Run them in order. At the first failure, stop and report it; do not
 Keep this list and mark a step when its command exits 0. A marked step is done and never runs again. An unmarked step is unknown in a continued run. plan refuses once a package is on npm or the tag exists, so a continued run uses this list, not a new plan.
 Settle npm first: a continued run first runs bash scripts/release-owner-steps.sh wait <package> <version> for each package whose publish step has no mark, and only then reads the states of steps 1 and 2. In this settle, a wait that ends without the version means the package is not published: its publish step runs, and this is not the stop at the first failure.
 A step whose result shows it is done (npm shows the version, the tag is at ${sha}, the GitHub Release exists) is skipped. A wait inside step 3 follows publishes that exited 0: when it fails, run the same step again later; do not publish again.
-1. git fetch ${REMOTE} && git worktree add --detach ${worktree} ${sha} && cd ${worktree} && bun install --frozen-lockfile
+1. git fetch ${release_remote} && git worktree add --detach ${worktree} ${sha} && cd ${worktree} && bun install --frozen-lockfile
    Done state: a package of ${version} is on npm. Step 1 passed on ${sha} before the first publish, so a continued run skips it and runs only: cd ${worktree}
    When ${worktree} exists at ${sha}, skip the worktree add.
-2. bash scripts/release-owner-steps.sh guard ${version} ${sha} && npm publish --auth-type=web
+2. RELEASE_REMOTE=${release_remote} bash ${launcher_script} guard ${version} ${sha} && npm publish --auth-type=web
    Skip if ${core_name}@${version} is already on npm.
 3. bash scripts/release-owner-steps.sh wait ${core_name} ${version} && bash scripts/release-owner-steps.sh check published ${version}
-4. git tag -a v${version} ${sha} -m "${core_name} ${version}" && git push ${REMOTE} v${version}
+4. git tag -a v${version} ${sha} -m "${core_name} ${version}" && git push ${release_remote} v${version}
 5. bash scripts/release-owner-steps.sh notes ${version} ${sha} > ${worktree}.notes.md && gh release create v${version} --repo ${slug} --verify-tag --title "${core_name} ${version}" --notes-file ${worktree}.notes.md
 6. bash scripts/release-owner-steps.sh check tagged ${version} ${sha}
 
@@ -445,7 +459,7 @@ run_release() {
   run_step "bun install --frozen-lockfile" bun install --frozen-lockfile
   echo "Release GO: ${core_name} ${version} at ${sha}"
 
-  run_step "guard before ${core_name} publish" bash scripts/release-owner-steps.sh guard "$version" "$sha"
+  run_step "guard before ${core_name} publish" bash "$ROOT/scripts/release-owner-steps.sh" guard "$version" "$sha"
   run_step "publish ${core_name}@${version}" run_with_caller_npm_env npm publish --auth-type=web
 
   run_step "wait ${core_name}@${version}" bash scripts/release-owner-steps.sh wait "$core_name" "$version"

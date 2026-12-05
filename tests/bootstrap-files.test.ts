@@ -267,6 +267,29 @@ describe("Bootstrap Script Contracts", () => {
     }
   });
 
+  const releaseFetchUrl = "https://github.com/owner/repo.git";
+  const releaseSshUrl = "git@github.com:owner/repo";
+  const releaseForkUrl = "git@github.com:fork/repo.git";
+
+  function writeReleaseFixtureGit(dir: string, checks = "") {
+    const wrapper = join(dir, "bin/git");
+    mkdirSync(join(dir, "bin"), { recursive: true });
+    // Use local repositories for transport while Git resolves the configured URLs normally for the guard.
+    writeFileSync(wrapper, `#!/bin/bash
+export GIT_ALLOW_PROTOCOL=file
+${checks}
+case "$1" in
+  fetch|ls-remote|push)
+    set -- -c "url.$HOME/remote.git.insteadOf=${releaseFetchUrl}" \\
+      -c "url.$HOME/remote.git.insteadOf=${releaseSshUrl}" \\
+      -c "url.$HOME/fork.git.insteadOf=${releaseForkUrl}" "$@"
+    ;;
+esac
+exec "${Bun.which("git")!}" "$@"
+`, { mode: 0o755 });
+    return wrapper;
+  }
+
   test("release owner steps bind the command list and the tag readback to the release commit (#2006)", () => {
     const dir = mkdtempSync(join(tmpdir(), "release-owner-"));
     // guard accepts only the worktree path that plan prints; the pid keeps parallel runs apart.
@@ -279,8 +302,12 @@ describe("Bootstrap Script Contracts", () => {
     const ownedWorktrees: string[] = [];
     try {
       const repo = join(dir, "repo");
+      const gitBin = writeReleaseFixtureGit(dir, `
+[[ -n "$FAIL_TAGS" && "$1 $2" == "ls-remote --tags" ]] && exit 128
+[[ -n "$FAIL_TAG_PARSE" && "$1 $4" == "rev-parse refs/tags/"* ]] && exit 128
+`);
       const git = (...args: string[]) => {
-        const result = spawnSync("git", args, { cwd: repo, encoding: "utf8", env: { ...process.env, HOME: dir, GIT_CONFIG_GLOBAL: "/dev/null" } });
+        const result = spawnSync(gitBin, args, { cwd: repo, encoding: "utf8", env: { ...process.env, HOME: dir, GIT_CONFIG_GLOBAL: "/dev/null" } });
         expect(result.status).toBe(0);
         return result.stdout.trim();
       };
@@ -307,19 +334,16 @@ describe("Bootstrap Script Contracts", () => {
       const first = release("1.0.0");
       const second = release("1.1.0");
       git("init", "-q", "--bare", join(dir, "remote.git"));
-      git("remote", "add", "origin", join(dir, "remote.git"));
+      git("remote", "add", "origin", releaseFetchUrl);
       git("push", "-q", "origin", "main");
       git("fetch", "-q", "origin");
       git("tag", "-a", "v1.0.0", first, "-m", "v1.0.0");
       git("push", "-q", "origin", "v1.0.0");
       git("tag", "-a", "v1.1.0", first, "-m", "v1.1.0");
       git("push", "-q", "origin", "v1.1.0");
-      mkdirSync(join(dir, "bin"));
       // The real npm config loader runs with the script's env; it needs no network.
       const realNpm = Bun.which("npm")!;
       writeFileSync(join(dir, "bin/npm"), `#!/bin/bash\n[[ -f \"$npm_config_userconfig\" && ! -s \"$npm_config_userconfig\" && -f \"$npm_config_globalconfig\" && ! -s \"$npm_config_globalconfig\" && \"$npm_config_globalconfig\" != \"$npm_config_userconfig\" ]] && echo \"$npm_config_userconfig\" >> \"$HOME/npm-config\"\n${realNpm} config get registry >/dev/null && echo loaded >> \"$HOME/npm-loader\"\n[[ \"$NPM_VIEW\" == published ]] && exit 0\n[[ \"$NPM_VIEW\" == third ]] && { n=$(( $(cat \"$HOME/npm-polls\" 2>/dev/null || echo 0) + 1 )); echo $n > \"$HOME/npm-polls\"; (( n >= 3 )) && { echo \"$2\" | sed 's/.*@//'; exit 0; }; }\n[[ \"$NPM_VIEW\" == error ]] && { echo 'npm error code ETIMEDOUT' >&2; exit 1; }\necho 'npm error code E404 not in this registry' >&2\nexit 1\n`, { mode: 0o755 });
-      const realGit = Bun.which("git")!;
-      writeFileSync(join(dir, "bin/git"), `#!/bin/bash\n[[ -n "$FAIL_TAGS" && "$1 $2" == "ls-remote --tags" ]] && exit 128\n[[ -n "$FAIL_TAG_PARSE" && "$1 $4" == "rev-parse refs/tags/"* ]] && exit 128\nexec ${realGit} "$@"\n`, { mode: 0o755 });
       writeFileSync(join(dir, "bin/gh"), `#!/bin/bash\ncase "$1 $2" in\n  "repo view") echo owner/repo ;;\n  "api repos/owner/repo") echo 42 ;;\n  "release view") case "$RELEASE_STATE" in missing) exit 1 ;; draft) d=true p=false ;; prerelease) d=false p=true ;; *) d=false p=false ;; esac; echo "{\\"tagName\\":\\"$3\\",\\"isDraft\\":$d,\\"isPrerelease\\":$p}" ;;\n  *) exit 1 ;;\nesac\n`, { mode: 0o755 });
       const runIn = (cwd: string, args: string[], env: Record<string, string> = {}) => spawnSync("bash", ["scripts/release-owner-steps.sh", ...args], {
         cwd, encoding: "utf8", env: { ...process.env, HOME: dir, GIT_CONFIG_GLOBAL: "/dev/null", PATH: `${join(dir, "bin")}:${process.env.PATH}`, ...env },
@@ -337,7 +361,7 @@ describe("Bootstrap Script Contracts", () => {
       expect(plan.stderr).toBe("");
       expect(plan.stdout).toContain(`Release GO: repo-harness ${planVersion} at ${third}`);
       expect(plan.stdout).toContain(`git worktree add --detach ${worktree} ${third}`);
-      expect(plan.stdout).toContain(`2. bash scripts/release-owner-steps.sh guard ${planVersion} ${third} && npm publish --auth-type=web`);
+      expect(plan.stdout).toContain(`2. RELEASE_REMOTE=origin bash ${realpathSync(repo)}/scripts/release-owner-steps.sh guard ${planVersion} ${third} && npm publish --auth-type=web`);
       expect(plan.stdout).toContain(`Skip if repo-harness@${planVersion} is already on npm.`);
       expect(plan.stdout).toContain(`cd ${worktree} && bun install --frozen-lockfile\n`);
       expect(plan.stdout).toContain("mark a step when its command exits 0. A marked step is done and never runs again. An unmarked step is unknown in a continued run.");
@@ -588,8 +612,10 @@ print(json.dumps({
       runReleasePiped: (input: string, env?: Record<string, string>) => ReleaseRunResult;
       runReleaseFromFile: (filePath: string, env?: Record<string, string>) => ReleaseRunResult;
       runReleaseTty: (reply: string | null, env?: Record<string, string>) => ReleaseRunResult;
+      runPrintedPublishStep: () => ReleaseRunResult;
       readCalls: () => string[];
     }) => void,
+    pinnedScript?: string,
   ) {
     const dir = mkdtempSync(join(tmpdir(), "release-owner-run-"));
     const nonce = basename(dir).replace(/[^A-Za-z0-9]/g, "");
@@ -600,8 +626,9 @@ print(json.dumps({
     try {
       const calls = join(dir, "calls");
       writeFileSync(calls, "");
+      const gitBin = writeReleaseFixtureGit(dir);
       const git = (...args: string[]) => {
-        const result = spawnSync("git", args, { cwd: repo, encoding: "utf8", env: { ...process.env, HOME: dir, GIT_CONFIG_GLOBAL: "/dev/null" } });
+        const result = spawnSync(gitBin, args, { cwd: repo, encoding: "utf8", env: { ...process.env, HOME: dir, GIT_CONFIG_GLOBAL: "/dev/null" } });
         expect(result.status).toBe(0);
         return result.stdout.trim();
       };
@@ -609,7 +636,8 @@ print(json.dumps({
       mkdirSync(join(repo, "docs"));
       mkdirSync(join(repo, ".archcontext"));
       writeFileSync(join(repo, ".archcontext/manifest.yaml"), "schemaVersion: archcontext.manifest/v1\n");
-      copyFileSync(join(ROOT, "scripts/release-owner-steps.sh"), join(repo, "scripts/release-owner-steps.sh"));
+      const releaseScript = "scripts/release-owner-steps.sh";
+      writeFileSync(join(repo, releaseScript), pinnedScript ?? read(releaseScript));
       writeFileSync(
         join(repo, "scripts/check-release-published.sh"),
         "#!/bin/bash\necho \"check-release-published $*\" >> \"$CALLS\"\nif [[ \"${FAIL_STEP:-}\" == check-published ]]; then echo 'FAIL_CHECK_PUBLISHED_OUTPUT' >&2; exit 1; fi\nexit 0\n",
@@ -628,11 +656,15 @@ print(json.dumps({
       const priorSha = commitVersion("1.0.0");
       const sha = commitVersion(version);
       git("init", "-q", "--bare", join(dir, "remote.git"));
-      git("remote", "add", "origin", join(dir, "remote.git"));
+      git("remote", "add", "origin", releaseFetchUrl);
       git("push", "-q", "origin", "main");
       git("fetch", "-q", "origin");
+      if (pinnedScript !== undefined) {
+        copyFileSync(join(ROOT, releaseScript), join(repo, releaseScript));
+        git("add", releaseScript);
+        git("commit", "-qm", "update release launcher after release prep");
+      }
 
-      mkdirSync(join(dir, "bin"));
       const realBun = Bun.which("bun")!;
       writeFileSync(
         join(dir, "bin/bun"),
@@ -706,9 +738,17 @@ print(json.dumps({
         expect(driver.status).toBe(0);
         return JSON.parse(driver.stdout) as ReleaseRunResult;
       };
+      const runPrintedPublishStep = (): ReleaseRunResult => {
+        const env = baseEnv();
+        const plan = spawnSync("bash", [releaseScript, "plan", version], { cwd: repo, encoding: "utf8", env });
+        expect(plan.status).toBe(0);
+        const command = /^2\. (.+)$/m.exec(plan.stdout)?.[1];
+        if (!command) throw new Error("Release plan has no publish step");
+        return spawnSync("bash", ["-c", command], { cwd: worktree, encoding: "utf8", env });
+      };
       const readCalls = () => readFileSync(calls, "utf8").trim().split("\n").filter(Boolean);
 
-      fn({ dir, repo, version, sha, priorSha, worktree, calls, git, runReleasePiped, runReleaseFromFile, runReleaseTty, readCalls });
+      fn({ dir, repo, version, sha, priorSha, worktree, calls, git, runReleasePiped, runReleaseFromFile, runReleaseTty, runPrintedPublishStep, readCalls });
     } finally {
       if (existsSync(worktree) && existsSync(repo)) {
         const gitEnv = { ...process.env, HOME: dir, GIT_CONFIG_GLOBAL: "/dev/null" };
@@ -814,23 +854,36 @@ print(json.dumps({
     });
   });
 
-  test("release owner run stops before npm publish when origin also pushes to a fork (#4020)", () => {
-    withReleaseRunFixture(7, ({ dir, version, sha, worktree, git, runReleaseTty, readCalls }) => {
-      const upstream = join(dir, "remote.git");
-      const fork = join(dir, "fork.git");
-      git("init", "-q", "--bare", fork);
+  test("the release launcher blocks a fork push URL even when the pinned guard would pass (#4020)", () => {
+    withReleaseRunFixture(7, ({ dir, version, sha, worktree, git, runReleaseTty, runPrintedPublishStep, readCalls }) => {
+      git("init", "-q", "--bare", join(dir, "fork.git"));
       git("config", "extensions.worktreeConfig", "true");
       git("worktree", "add", "-q", "--detach", worktree, sha);
-      git("-C", worktree, "config", "--worktree", "--add", "remote.origin.pushurl", upstream);
-      git("-C", worktree, "config", "--worktree", "--add", "remote.origin.pushurl", fork);
+      git("-C", worktree, "config", "--worktree", "--add", "remote.origin.pushurl", releaseFetchUrl);
+      git("-C", worktree, "config", "--worktree", "--add", "remote.origin.pushurl", releaseForkUrl);
+
+      const planned = runPrintedPublishStep();
+      expect(planned.stderr).toContain("origin push destination does not match its fetch target.");
+      expect(planned.status).toBe(1);
+      expect(readCalls()).toEqual([]);
 
       const result = runReleaseTty("yes");
       expect(result.stderr).toContain("origin push destination does not match its fetch target.");
       expect(result.status).toBe(1);
       expect(readCalls()).toEqual(["bun install --frozen-lockfile"]);
-      expect(result.stderr).not.toContain(upstream);
-      expect(result.stderr).not.toContain(fork);
+      expect(result.stderr).not.toContain(releaseFetchUrl);
+      expect(result.stderr).not.toContain(releaseForkUrl);
       expect(git("tag", "-l", `v${version}`)).toBe("");
+    }, "#!/bin/bash\n[[ \"$1\" == guard ]]\n");
+  });
+
+  test("the release guard accepts HTTPS fetch and SSH push for the same GitHub repository (#4020)", () => {
+    withReleaseRunFixture(8, ({ sha, worktree, git, runPrintedPublishStep, readCalls }) => {
+      git("worktree", "add", "-q", "--detach", worktree, sha);
+      git("remote", "set-url", "--push", "origin", releaseSshUrl);
+
+      expect(runPrintedPublishStep().status).toBe(0);
+      expect(readCalls()).toEqual(["npm publish repo-harness publish --auth-type=web RELEASE_CONSOLE_PUBLISHED="]);
     });
   });
 
