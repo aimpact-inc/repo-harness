@@ -13,7 +13,7 @@ import { terminateProcessGroup } from '../process-group-termination';
 import type { BoardWorkerAnswer, BoardWorkerQuery, GitHubRateLimit } from './board-observer-worker';
 import { executionChildEnvironment } from './execution-collector';
 import { readRepoHarnessRegistryStrictSnapshot } from '../repo-registry';
-import { boardSeatTerminals, hcEvents, hcListAsync, RH_LABEL, type HcEventStream, type HcLabels, type HcListTerminal, type HcStreamItem } from '../terminal/herdr-core';
+import { boardSeatTerminals, hcEvents, hcListAsync, HerdrCoreError, RH_LABEL, type HcEventStream, type HcLabels, type HcListTerminal, type HcStreamItem } from '../terminal/herdr-core';
 import { readHcSnapshot, type HcSnapshot } from './herdr-runtime-transport';
 import { replaceObservation, startObservationLoop, type ObservationCycleResult } from '../observation-loop';
 
@@ -262,12 +262,15 @@ export function startBoardObserver(options: BoardObserverOptions = {}) {
     if (!active(state)) return;
     const generation = ++state.generation;
     state.seq = -1; state.connected = false;
-    const lost = () => {
+    const lost = (error?: unknown) => {
       if (!current(state, generation)) return;
       state.generation++; state.connected = false; state.stream = null;
       state.request?.abort();
       state.debounce?.(); state.debounce = null;
-      state.cache = { state: 'pending' }; state.dirty = true;
+      state.cache = error instanceof HerdrCoreError && error.reason === 'missing'
+        ? { state: 'unavailable', reason: 'parents_hc_failed' }
+        : { state: 'pending' };
+      state.dirty = true;
       retry(state, state.connectRetry, () => connect(state));
     };
     try {
@@ -280,7 +283,7 @@ export function startBoardObserver(options: BoardObserverOptions = {}) {
       }, state.abort.signal);
       state.stream = stream;
       track(state, stream.done.then(lost, lost));
-    } catch { lost(); }
+    } catch (error) { lost(error); }
   }
   function identify(state: RepositoryState) {
     if (!active(state) || state.identifying) return;
