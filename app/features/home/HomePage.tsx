@@ -128,7 +128,7 @@ export function HomePage(props: HomePageProps) {
   const lead = computed(() => t(greetingKey(now())));
 
   return (
-    <Scroll testID="home-page" class="flex-1 bg-background" contentClass="p-6 gap-5 max-w-6xl">
+    <Scroll testID="home-page" class="flex-1 bg-background" contentClass="px-8 pt-6 pb-12 gap-6 max-w-6xl">
       <If
         when={props.devActivity}
         else={
@@ -267,7 +267,7 @@ export function HomePage(props: HomePageProps) {
                 />
                 <If
                   when={waiting().length > 0}
-                  else={<Text class="text-[13px] text-muted-foreground">{t("attention.empty")}</Text>}
+                  else={<Text class="text-[14px] text-muted-foreground">{t("attention.empty")}</Text>}
                 >
                   <View class="gap-1">
                     <Each
@@ -283,7 +283,7 @@ export function HomePage(props: HomePageProps) {
                             <View class="flex-row items-start gap-2.5 flex-1 min-w-0">
                               <RhStatusDot tone="accent" />
                               <View class="flex-1 min-w-0 gap-0.5">
-                                <Text class="text-[13px] font-medium text-strong">
+                                <Text class="text-[14px] font-medium text-strong">
                                   {row().summary}
                                 </Text>
                                 <Text class="text-[11px] text-muted-foreground">
@@ -347,7 +347,7 @@ export function HomePage(props: HomePageProps) {
                 />
                 <If
                   when={continuing().length > 0}
-                  else={<Text class="text-[13px] text-muted-foreground">{t("board.empty.title")}</Text>}
+                  else={<Text class="text-[14px] text-muted-foreground">{t("board.empty.title")}</Text>}
                 >
                   <View class="gap-1">
                     <Each
@@ -359,7 +359,7 @@ export function HomePage(props: HomePageProps) {
                           <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
                             <RhStatusDot tone="info" />
                             <View class="flex-1 min-w-0">
-                              <Text class="text-[13px] font-medium text-strong">{item().title}</Text>
+                              <Text class="text-[14px] font-medium text-strong">{item().title}</Text>
                               <Text class="text-[11px] text-muted-foreground">
                                 {itemWhere(ready(), item(), item().repository_id)}
                               </Text>
@@ -449,7 +449,7 @@ export function HomePage(props: HomePageProps) {
                       {(item) => (
                         <View class="py-2 flex-row items-center justify-between gap-3">
                           <View class="flex-1 min-w-0">
-                            <Text class="text-[13px] font-medium text-strong">
+                            <Text class="text-[14px] font-medium text-strong">
                               {`#${item().pull_request?.number ?? ""} ${item().title}`}
                             </Text>
                             <Text class="text-[11px] text-muted-foreground">

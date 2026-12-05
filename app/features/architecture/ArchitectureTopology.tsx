@@ -297,7 +297,7 @@ export function ArchitectureTopology(props: {
       <If when={layout().unplaced.length > 0}>
         <Note part="topology.unplaced" reason="deployment_undeclared">
           <View class="gap-1">
-            <Text class="text-[12px] font-medium text-strong">
+            <Text class="text-[13px] font-medium text-strong">
               {t("architecture.topology.unplaced", { count: layout().unplaced.length })}
             </Text>
             <Each of={layout().unplaced} key={(id) => id}>
@@ -306,7 +306,7 @@ export function ArchitectureTopology(props: {
                 return (
                   <View class="flex-row items-center gap-1.5">
                     <RhBadge tone="neutral" mono label={rel().kind} />
-                    <Text class="text-[12px] text-foreground">
+                    <Text class="text-[13px] text-foreground">
                       {names().get(rel().source) ?? rel().source} → {names().get(rel().target) ?? rel().target}
                     </Text>
                   </View>
@@ -350,12 +350,12 @@ export function ArchitectureTopology(props: {
                     onModule={props.onModule}
                   >
                     <If when={runsIn !== null}>
-                      <Text class="text-[12px] text-foreground">
+                      <Text class="text-[13px] text-foreground">
                         {t("architecture.topology.in", { name: names().get(runsIn!) ?? runsIn! })}
                       </Text>
                     </If>
                     <If when={where?.kind === "process"}>
-                      <Text class="text-[12px] text-foreground">
+                      <Text class="text-[13px] text-foreground">
                         {t("architecture.sequence.runsIn", {
                           place:
                             names().get((where as { readonly process: string }).process)
@@ -400,7 +400,7 @@ export function ArchitectureTopology(props: {
                         >
                           <Each of={selectedWriters()} key={(w) => w.id}>
                             {(rel) => (
-                              <Text class="text-[12px] text-foreground">
+                              <Text class="text-[13px] text-foreground">
                                 {names().get(rel().source) ?? rel().source}
                               </Text>
                             )}
@@ -419,7 +419,7 @@ export function ArchitectureTopology(props: {
                           {(member) => {
                             const s = () => nodeSize(props.map, member().id);
                             return (
-                              <Text class="text-[12px] text-foreground">
+                              <Text class="text-[13px] text-foreground">
                                 {member().name}
                                 {s()
                                   ? ` · ${t("architecture.map.sizeValue", { lines: s()!.lines, files: s()!.files })}`

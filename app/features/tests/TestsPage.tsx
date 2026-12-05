@@ -33,7 +33,7 @@ const ROLLUP_TONE: Readonly<Record<FileRollup["kind"], SemanticTone>> = {
   passed: "ok",
   failed: "danger",
   skipped: "warning",
-  none: "neutral",
+  none: "unknown",
 };
 
 const WAITING_REASONS = new Set([
@@ -178,12 +178,12 @@ export function TestsPage(props: TestsPageProps) {
   };
 
   return (
-    <Scroll testID="tests-page" class="flex-1 bg-background" contentClass="p-6 gap-5 max-w-6xl">
+    <Scroll testID="tests-page" class="flex-1 bg-background" contentClass="px-8 pt-6 pb-12 gap-6 max-w-6xl">
       <View class="gap-1 border-b border-hairline pb-4">
         <Text class="text-[20px] font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
           {t("nav.tests")}
         </Text>
-        <Text class="text-[13px] text-muted-foreground">{t("tests.boundary")}</Text>
+        <Text class="text-[14px] text-muted-foreground">{t("tests.boundary")}</Text>
       </View>
 
       <If
@@ -199,7 +199,7 @@ export function TestsPage(props: TestsPageProps) {
               <RhCard class="gap-2">
                 <View class="flex-row items-center gap-2">
                   <RhStatusDot tone={WAITING_REASONS.has(reason()) ? "warning" : "danger"} />
-                  <Text class="text-[13px] text-foreground">
+                  <Text class="text-[14px] text-foreground">
                     {t(`tests.reason.${reason()}`)}
                   </Text>
                 </View>
@@ -212,7 +212,7 @@ export function TestsPage(props: TestsPageProps) {
               <View class="gap-4">
                 <RhCard class="gap-2.5">
                   <View class="flex-row flex-wrap items-center gap-2.5">
-                    <Text class="text-[14px] font-semibold text-strong">
+                    <Text class="text-[15px] font-semibold text-strong">
                       {t("tests.run.heading")}
                     </Text>
                     <RhBadge tone="neutral" mono label={`#${snapshot().run.id}`} />
@@ -229,25 +229,25 @@ export function TestsPage(props: TestsPageProps) {
                   <View class="flex-row flex-wrap items-center gap-4 pt-1">
                     <View class="flex-row items-center gap-1.5">
                       <RhStatusDot tone="ok" />
-                      <Text class="text-[13px] text-foreground">
+                      <Text class="text-[14px] text-foreground">
                         {t("tests.count.passed", { count: counts().passed })}
                       </Text>
                     </View>
                     <View class="flex-row items-center gap-1.5">
                       <RhStatusDot tone="danger" />
-                      <Text class="text-[13px] text-foreground">
+                      <Text class="text-[14px] text-foreground">
                         {t("tests.count.failed", { count: counts().failed })}
                       </Text>
                     </View>
                     <View class="flex-row items-center gap-1.5">
                       <RhStatusDot tone="warning" />
-                      <Text class="text-[13px] text-foreground">
+                      <Text class="text-[14px] text-foreground">
                         {t("tests.count.skipped", { count: counts().skipped })}
                       </Text>
                     </View>
                     <View class="flex-row items-center gap-1.5">
                       <RhStatusDot tone="neutral" />
-                      <Text class="text-[13px] text-foreground">
+                      <Text class="text-[14px] text-foreground">
                         {t("tests.count.noResult", { count: counts().noResult })}
                       </Text>
                     </View>
@@ -314,7 +314,7 @@ export function TestsPage(props: TestsPageProps) {
                                 <View class="flex-row items-center gap-2 flex-1 min-w-0">
                                   <RhStatusDot tone={ROLLUP_TONE[row().rollup.kind]} />
                                   <Text
-                                    class="text-[13px] font-medium text-strong"
+                                    class="text-[14px] font-medium text-strong"
                                     style={{ fontFamily: FONT_MONO }}
                                   >
                                     {row().file}
@@ -362,7 +362,7 @@ export function TestsPage(props: TestsPageProps) {
                                   >
                                     {(tc) => (
                                       <Text
-                                        class="text-[12px] text-danger-text"
+                                        class="text-[13px] text-danger-text"
                                         style={{ fontFamily: FONT_MONO }}
                                       >
                                         {tc().suite ? `${tc().suite} > ${tc().name}` : tc().name}

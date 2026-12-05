@@ -220,7 +220,7 @@ function LossDetailsSection(props: { readonly item: CleanupPlanItem }) {
     <If
       when={props.item.loss !== null}
       else={
-        <Text class="text-[12px] text-warning-text">{t("worktrees.plan.lossUnknown")}</Text>
+        <Text class="text-[13px] text-warning-text">{t("worktrees.plan.lossUnknown")}</Text>
       }
     >
       <If
@@ -528,7 +528,7 @@ export function CleanupPlanReview(props: CleanupPlanReviewProps) {
 
       <If when={result() !== null && plan() !== null}>
         <RhCard class="gap-2.5">
-          <Text class="text-[14px] font-semibold text-strong">
+          <Text class="text-[15px] font-semibold text-strong">
             {(["removed", "skipped", "reconcile_required"] as const)
               .map((outcome) => {
                 const count =
@@ -544,10 +544,10 @@ export function CleanupPlanReview(props: CleanupPlanReviewProps) {
                 <View class="gap-0.5">
                   <View class="flex-row flex-wrap items-center gap-2">
                     <RhStatusDot tone={OUTCOME_TONE[item().outcome]} />
-                    <Text class="text-[12px] font-medium text-strong">
+                    <Text class="text-[13px] font-medium text-strong">
                       {t(`worktrees.plan.outcome.${item().outcome}`)}
                     </Text>
-                    <Text class="text-[12px] text-foreground" style={{ fontFamily: FONT_MONO }}>
+                    <Text class="text-[13px] text-foreground" style={{ fontFamily: FONT_MONO }}>
                       {plan()?.items.find((p) => p.worktree.id === item().id)?.worktree.directory ??
                         item().id}
                     </Text>
@@ -589,7 +589,7 @@ export function CleanupPlanReview(props: CleanupPlanReviewProps) {
                 <If when={investigation()}>
                   {(inv) => (
                     <Text
-                      class={`text-[13px] ${
+                      class={`text-[14px] ${
                         inv().state === "failed" ? "text-danger-text" : "text-foreground"
                       }`}
                     >
@@ -649,11 +649,11 @@ export function CleanupPlanReview(props: CleanupPlanReviewProps) {
                     <View class="px-4 py-3 gap-2">
                       <View class="flex-row flex-wrap items-center gap-2.5">
                         <RhStatusDot tone={JUDGMENT_TONE[tree().judgment]} />
-                        <Text class="text-[12px] font-medium text-strong">
+                        <Text class="text-[13px] font-medium text-strong">
                           {t(`worktrees.judgment.${tree().judgment}`)}
                         </Text>
                         <Text
-                          class="text-[13px] font-medium text-strong"
+                          class="text-[14px] font-medium text-strong"
                           style={{ fontFamily: FONT_MONO }}
                         >
                           {tree().directory}
@@ -665,7 +665,7 @@ export function CleanupPlanReview(props: CleanupPlanReviewProps) {
                           {tree().branch ?? t("worktrees.noBranch")}
                         </Text>
                         <If when={tree().process_count === null || (tree().process_count ?? 0) > 0}>
-                          <Text class="text-[12px] text-warning-text">
+                          <Text class="text-[13px] text-warning-text">
                             {tree().process_count === null
                               ? t("worktrees.processesUnknown")
                               : t("worktrees.processes", { count: tree().process_count! })}
@@ -684,7 +684,7 @@ export function CleanupPlanReview(props: CleanupPlanReviewProps) {
                       </If>
 
                       <View class="gap-1">
-                        <Text class="text-[12px] text-foreground">
+                        <Text class="text-[13px] text-foreground">
                           <Text class="font-semibold text-strong">
                             {t("worktrees.plan.advice", {
                               choice: t(`worktrees.plan.choice.${item().advice.recommendation}`),
@@ -712,7 +712,7 @@ export function CleanupPlanReview(props: CleanupPlanReviewProps) {
                           <If
                             when={canEdit()}
                             else={
-                              <Text class="text-[12px] font-medium text-danger-text">
+                              <Text class="text-[13px] font-medium text-danger-text">
                                 {t("worktrees.plan.locked")}
                               </Text>
                             }
@@ -775,7 +775,7 @@ export function CleanupPlanReview(props: CleanupPlanReviewProps) {
                                             }}
                                           />
                                           <Text
-                                            class="text-[12px] text-foreground flex-1 min-w-0"
+                                            class="text-[13px] text-foreground flex-1 min-w-0"
                                             style={{ fontFamily: FONT_MONO }}
                                           >
                                             {path()}
@@ -794,7 +794,7 @@ export function CleanupPlanReview(props: CleanupPlanReviewProps) {
 
                               <If when={noteKey()}>
                                 {(key) => (
-                                  <Text class="text-[12px] text-warning-text">
+                                  <Text class="text-[13px] text-warning-text">
                                     {t(`worktrees.plan.choice.${key()}`)}
                                   </Text>
                                 )}
@@ -812,7 +812,7 @@ export function CleanupPlanReview(props: CleanupPlanReviewProps) {
                         <View class="rounded-md border border-hairline bg-recessed px-3 py-2 gap-1.5">
                           <If when={item().advice.archive.git}>
                             {(git) => (
-                              <Text class="text-[12px] text-foreground">
+                              <Text class="text-[13px] text-foreground">
                                 {t("worktrees.plan.bound.git", {
                                   directory: git().directory,
                                   branch: git().branch,
@@ -823,7 +823,7 @@ export function CleanupPlanReview(props: CleanupPlanReviewProps) {
                           </If>
                           <If when={item().advice.archive.private}>
                             {(priv) => (
-                              <Text class="text-[12px] text-foreground">
+                              <Text class="text-[13px] text-foreground">
                                 {t("worktrees.plan.bound.private", {
                                   count: priv().paths.length,
                                 })}
@@ -859,7 +859,7 @@ export function CleanupPlanReview(props: CleanupPlanReviewProps) {
                       </If>
 
                       <If when={canEdit() && !bound() && item().advice.recommendation !== "keep"}>
-                        <Text class="text-[12px] text-warning-text">
+                        <Text class="text-[13px] text-warning-text">
                           {t("worktrees.plan.stale")}
                         </Text>
                       </If>

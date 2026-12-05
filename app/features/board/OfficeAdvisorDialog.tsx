@@ -121,7 +121,7 @@ function sendNoticeText(
 const TURN_TONE: Readonly<Record<ReturnType<typeof advisorTurnState>, SemanticTone>> = {
   over: "ok",
   running: "info",
-  unknown: "neutral",
+  unknown: "unknown",
 };
 
 export interface OfficeAdvisorDialogProps {
@@ -239,7 +239,7 @@ export function OfficeAdvisorDialog(props: OfficeAdvisorDialogProps) {
             paths={() => agentPortrait(sceneAgent(props.agentRaw), stageOutfit("advisor"), 1)}
           />
           <View class="flex-1 min-w-0 gap-0.5">
-            <Text class="text-[16px] font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
+            <Text class="text-[18px] font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
               {t("board.office.lead.advisor")}
             </Text>
             <Text class="text-[12px] text-muted-foreground" style={{ fontFamily: FONT_MONO }}>
@@ -278,7 +278,7 @@ export function OfficeAdvisorDialog(props: OfficeAdvisorDialogProps) {
             else={
               <View class="flex-row items-center gap-2 py-4">
                 <RhSpinner />
-                <Text class="text-[13px] text-muted-foreground">
+                <Text class="text-[14px] text-muted-foreground">
                   {t(sending() ? "board.office.advisor.sending" : "board.office.advisor.loading")}
                 </Text>
               </View>
@@ -289,7 +289,7 @@ export function OfficeAdvisorDialog(props: OfficeAdvisorDialogProps) {
                 when={tr().state === "ok"}
                 else={
                   <RhCard class="p-3.5 bg-card">
-                    <Text class="text-[13px] text-foreground">
+                    <Text class="text-[14px] text-foreground">
                       {tr().state === "refused"
                         ? refusalText(
                             (tr() as Extract<AdvisorTranscriptRead, { state: "refused" }>).error,
@@ -317,13 +317,13 @@ export function OfficeAdvisorDialog(props: OfficeAdvisorDialogProps) {
                       <If
                         when={ok().lines.length > 0}
                         else={
-                          <Text class="text-[13px] text-muted-foreground">
+                          <Text class="text-[14px] text-muted-foreground">
                             {t("board.office.advisor.empty")}
                           </Text>
                         }
                       >
                         <Text
-                          class="text-[12px] text-foreground"
+                          class="text-[13px] text-foreground"
                           style={{ fontFamily: FONT_MONO }}
                         >
                           {ok().lines.join("\n")}
@@ -340,7 +340,7 @@ export function OfficeAdvisorDialog(props: OfficeAdvisorDialogProps) {
         <If when={sent()}>
           {(s) => (
             <View class="px-5 py-2 border-t border-hairline bg-success-tint">
-              <Text class="text-[12px] text-success-text">
+              <Text class="text-[13px] text-success-text">
                 {t("board.office.advisor.sent", { terminal: s().terminal, turn: s().turn })}
               </Text>
             </View>

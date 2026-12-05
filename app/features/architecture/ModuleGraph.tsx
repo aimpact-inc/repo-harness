@@ -267,7 +267,7 @@ export function ModuleGraph(props: {
       <Each of={openGroups()} key={(g) => g.id}>
         {(group) => (
           <View class="gap-1.5 rounded border border-hairline bg-recessed p-2.5">
-            <Text class="text-[12px] font-semibold text-strong">
+            <Text class="text-[13px] font-semibold text-strong">
               {t(`architecture.graph.group.${group().role}` as OperatorMessageKey, { count: group().count })}
             </Text>
             <Each of={group().members} key={(m) => m.id}>
@@ -275,7 +275,7 @@ export function ModuleGraph(props: {
                 <View class="flex-row items-center gap-2">
                   <If
                     when={CAPABILITY_ID.test(member().id)}
-                    else={<Text class="text-[12px] text-foreground">{member().name}</Text>}
+                    else={<Text class="text-[13px] text-foreground">{member().name}</Text>}
                   >
                     <RhButton
                       size="sm"
@@ -299,7 +299,7 @@ export function ModuleGraph(props: {
           <Each of={props.graph.edges} key={(e, idx) => `${e.source}->${e.target}-${idx}`}>
             {(edge) => (
               <View class="flex-row flex-wrap items-center gap-1.5">
-                <Text class="text-[12px] font-medium text-strong">
+                <Text class="text-[13px] font-medium text-strong">
                   {names().get(edge().source) ?? edge().source} → {names().get(edge().target) ?? edge().target}
                 </Text>
                 <Text class="text-[12px] text-muted-foreground">{edge().intent}</Text>

@@ -1,11 +1,10 @@
-import { computed, Text, token, View } from "nsh";
+import { computed, Text, View } from "nsh";
 import { TitleBar } from "nsh/base";
-import { workspaceGroup, workspaceHash, type Workspace } from "../api/location";
+import { workspaceGroup, type Workspace } from "../api/location";
 import type { OperatorStore } from "../api/client";
 import { t, type OperatorMessageKey } from "../i18n";
-import { FONT_DISPLAY, FONT_MONO } from "../theme/fonts";
 import { LAYOUT } from "../theme/tokens";
-import { Icon, RhBadge, RhButton } from "../ui";
+import { RhButton } from "../ui";
 
 const WORKSPACE_TITLE_KEY: Readonly<Record<Workspace, OperatorMessageKey>> = {
   home: "nav.home",
@@ -35,55 +34,31 @@ export interface OperatorHeaderProps {
 export function OperatorHeader(props: OperatorHeaderProps) {
   const currentWorkspace = computed(() => props.store.location().workspace);
   const currentGroup = computed(() => workspaceGroup(currentWorkspace()));
-  const selectedRepo = computed(() => {
-    const id = props.store.selectedRepoId();
-    return props.store.repositories().find((r) => r.repository_id === id) ?? null;
-  });
   const attentionCount = computed(() => props.store.devActivity()?.attention.length ?? 0);
 
   return (
     <TitleBar
-      class="border-b border-border bg-background items-center justify-between px-4"
+      class="border-b border-border bg-background items-center justify-between pl-8 pr-4"
       style={{ minHeight: LAYOUT.titleBarHeight }}
     >
       <View class="flex-row items-center gap-2 min-w-0">
         <If when={currentGroup()}>
           {(grp) => (
-            <View class="flex-row items-center gap-1.5">
-              <Text class="text-[12px] text-muted-foreground">{t(`nav.group.${grp()}`)}</Text>
-              <Icon name="chevron-right" size={12} color={token("placeholder")} />
+            <View class="flex-row items-center gap-2">
+              <Text class="text-[14px] text-muted-foreground">{t(`nav.group.${grp()}`)}</Text>
+              <Text class="text-[14px] text-placeholder">/</Text>
             </View>
           )}
         </If>
-        <Text
-          testID="header-workspace-title"
-          class="text-[15px] font-semibold text-strong"
-          style={{ fontFamily: FONT_DISPLAY }}
-        >
+        <Text testID="header-workspace-title" class="text-[14px] font-medium text-strong">
           {t(WORKSPACE_TITLE_KEY[currentWorkspace()])}
-        </Text>
-        <Text
-          class="text-[11px] text-muted-foreground"
-          style={{ fontFamily: FONT_MONO }}
-        >
-          {workspaceHash(props.store.location())}
         </Text>
       </View>
 
       <View class="flex-row items-center gap-2">
-        <If when={selectedRepo()}>
-          {(repo) => (
-            <RhBadge
-              tone="neutral"
-              mono
-              label={repo().display_name || repo().repository_id}
-            />
-          )}
-        </If>
         <If when={attentionCount() > 0}>
           <RhButton
-            size="sm"
-            variant="secondary"
+            variant="ghost"
             icon="alert"
             label={`${attentionCount()} waiting`}
             onPress={() => props.store.navigate({ workspace: "home", module: null, item: null })}
@@ -91,8 +66,7 @@ export function OperatorHeader(props: OperatorHeaderProps) {
         </If>
         <RhButton
           testID="header-refresh"
-          size="sm"
-          variant="outline"
+          variant="secondary"
           icon="refresh"
           busy={props.store.refreshing()}
           disabled={props.store.refreshing() || props.origin === null}

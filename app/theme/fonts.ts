@@ -21,4 +21,5 @@ export const REGISTERED_FONTS = [
 
 export const FONT_SANS = IbmPlexSans400;
 export const FONT_DISPLAY = SpaceGrotesk600;
+export const FONT_DISPLAY_BOLD = SpaceGrotesk700;
 export const FONT_MONO = JetBrainsMono400;

@@ -183,7 +183,7 @@ function ReadStatusBanner(props: {
   if (props.read.error !== null) {
     return (
       <RhCard testID="arch-read-error" class="p-3 border-border bg-danger-tint">
-        <Text class="text-[12px] text-danger-text">
+        <Text class="text-[13px] text-danger-text">
           {t(
             props.read.value === null ? "architecture.failed" : "architecture.refreshFailed",
             { code: props.read.error },
@@ -209,7 +209,7 @@ const STATE_TONE: Readonly<Record<string, SemanticTone>> = {
   invalid: "danger",
   stale: "warning",
   pending: "warning",
-  unknown: "neutral",
+  unknown: "unknown",
 };
 
 function ModuleStates(props: { readonly state: ModuleState }) {
@@ -255,7 +255,7 @@ function ModuleList(props: {
           {(entry) => (
             <RhCard class="p-4 gap-3">
               <View class="flex-row items-center justify-between border-b border-hairline pb-2">
-                <Text class="text-[14px] font-semibold text-strong">{entry()[0]}</Text>
+                <Text class="text-[15px] font-semibold text-strong">{entry()[0]}</Text>
                 <RhBadge tone="neutral" mono label={String(entry()[1].length)} />
               </View>
               <View class="gap-2">
@@ -314,7 +314,7 @@ function ReviewPromptPanel(props: {
 
   return (
     <RhCard testID="arch-review-prompt" class="p-4 gap-2.5">
-      <Text class="text-[14px] font-semibold text-strong">{t("architecture.prompt.title")}</Text>
+      <Text class="text-[15px] font-semibold text-strong">{t("architecture.prompt.title")}</Text>
       <Text class="text-[12px] text-muted-foreground">{t("architecture.prompt.boundary")}</Text>
       <ReadStatusBanner read={read()} loadingKey="architecture.prompt.loading" />
       <If when={read().value}>
@@ -336,7 +336,7 @@ function ReviewPromptPanel(props: {
                   {prompt().digest}
                 </Text>
               </Text>
-              <Text class="text-[12px] text-foreground">
+              <Text class="text-[13px] text-foreground">
                 {t("architecture.prompt.budget")}:{" "}
                 {t("architecture.prompt.budgetValue", {
                   used: prompt().budget.used_bytes,
@@ -417,7 +417,7 @@ function FlowLineRow(props: { readonly value: Json; readonly outcome: boolean })
       <If when={lead()}>
         {(badge) => <RhBadge tone="neutral" mono label={badge()} />}
       </If>
-      <Text class="text-[12px] text-foreground">{label()}</Text>
+      <Text class="text-[13px] text-foreground">{label()}</Text>
     </View>
   );
 }
@@ -443,14 +443,14 @@ function ModulePage(props: {
         <Text class="text-[18px] font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
           {mod().name}
         </Text>
-        <Text class="text-[13px] text-foreground">{mod().summary}</Text>
+        <Text class="text-[14px] text-foreground">{mod().summary}</Text>
         <ModuleStates state={props.detail.state} />
       </RhCard>
 
       <ModuleGraph graph={props.detail.graph} onSelect={props.onModule} />
 
       <RhCard class="p-4 gap-2">
-        <Text class="text-[14px] font-semibold text-strong">{t("architecture.facts")}</Text>
+        <Text class="text-[15px] font-semibold text-strong">{t("architecture.facts")}</Text>
         <InspectorSectionHeading title={t("architecture.responsibilities")} />
         <If
           when={mod().responsibilities.length > 0}
@@ -458,7 +458,7 @@ function ModulePage(props: {
         >
           <View class="gap-1">
             <Each of={mod().responsibilities} key={(r, idx) => `${idx}:${r}`}>
-              {(item) => <Text class="text-[12px] text-foreground">• {item()}</Text>}
+              {(item) => <Text class="text-[13px] text-foreground">• {item()}</Text>}
             </Each>
           </View>
         </If>
@@ -476,7 +476,7 @@ function ModulePage(props: {
               key={({ entry, symbol }) => `${entry.id}:${symbol.name}`}
             >
               {(row) => (
-                <Text class="text-[12px] text-foreground">
+                <Text class="text-[13px] text-foreground">
                   <Text style={{ fontFamily: FONT_MONO }}>{row().entry.path}</Text> {row().symbol.name}
                   {row().symbol.sinks.map((s) => ` → ${s.path} ${s.symbol}`).join("")}
                 </Text>
@@ -499,7 +499,7 @@ function ModulePage(props: {
       </RhCard>
 
       <RhCard class="p-4 gap-2">
-        <Text class="text-[14px] font-semibold text-strong">{t("architecture.flows")}</Text>
+        <Text class="text-[15px] font-semibold text-strong">{t("architecture.flows")}</Text>
         <If
           when={props.detail.flows.length > 0}
           else={<Text class="text-[12px] text-muted-foreground">{none}</Text>}
@@ -507,7 +507,7 @@ function ModulePage(props: {
           <Each of={props.detail.flows} key={(f) => f.id}>
             {(flow) => (
               <View class="gap-1.5 rounded border border-hairline bg-recessed p-3">
-                <Text class="text-[13px] font-semibold text-strong">
+                <Text class="text-[14px] font-medium text-strong">
                   {flow().name}{" "}
                   <Text class="text-[11px] text-muted-foreground" style={{ fontFamily: FONT_MONO }}>
                     {flow().id}
@@ -551,13 +551,13 @@ function ModulePage(props: {
       </RhCard>
 
       <RhCard class="p-4 gap-2">
-        <Text class="text-[14px] font-semibold text-strong">{t("architecture.section3")}</Text>
+        <Text class="text-[15px] font-semibold text-strong">{t("architecture.section3")}</Text>
         <If
           when={props.detail.section3 !== null}
           else={<Text class="text-[12px] text-muted-foreground">{t("architecture.section3.pending")}</Text>}
         >
           <Text
-            class="rounded border border-hairline bg-recessed p-3 text-[12px] text-foreground"
+            class="rounded border border-hairline bg-recessed p-3 text-[13px] text-foreground"
             style={{ fontFamily: FONT_MONO }}
           >
             {props.detail.section3 ?? ""}
@@ -566,7 +566,7 @@ function ModulePage(props: {
       </RhCard>
 
       <RhCard class="p-4 gap-2">
-        <Text class="text-[14px] font-semibold text-strong">{t("architecture.docs")}</Text>
+        <Text class="text-[15px] font-semibold text-strong">{t("architecture.docs")}</Text>
         <If
           when={props.detail.linked_docs.length > 0}
           else={<Text class="text-[12px] text-muted-foreground">{t("architecture.docs.none")}</Text>}
@@ -575,7 +575,7 @@ function ModulePage(props: {
             <Each of={props.detail.linked_docs} key={(d) => d.path}>
               {(doc) => (
                 <View class="flex-row flex-wrap items-center gap-2">
-                  <Text class="text-[12px] text-foreground" style={{ fontFamily: FONT_MONO }}>
+                  <Text class="text-[13px] text-foreground" style={{ fontFamily: FONT_MONO }}>
                     {doc().path}
                   </Text>
                   <RhBadge tone="neutral" label={doc().kind} />
@@ -660,7 +660,7 @@ function RefactorDecisionsView(props: {
                         label={t(`architecture.refactor.status.${item().status}` as OperatorMessageKey)}
                       />
                       <RhBadge tone="neutral" mono label={item().kind ?? item().category} />
-                      <Text class="text-[13px] font-semibold text-strong">{item().subject}</Text>
+                      <Text class="text-[14px] font-medium text-strong">{item().subject}</Text>
                       <Text class="text-[11px] text-muted-foreground" style={{ fontFamily: FONT_MONO }}>
                         {item().recommendation_id}
                       </Text>
@@ -693,7 +693,7 @@ function RefactorDecisionsView(props: {
                         {metrics().map(([key, metric]) => `${key}=${metric ?? "null"}`).join(" · ")}
                       </Text>
                     </If>
-                    <Text class="text-[12px] text-foreground">{item().reason}</Text>
+                    <Text class="text-[13px] text-foreground">{item().reason}</Text>
                     <Text class="text-[11px] text-muted-foreground">
                       {item().decided_at} ·{" "}
                       <Text style={{ fontFamily: FONT_MONO }}>{item().head_sha.slice(0, 7)}</Text>

@@ -58,7 +58,7 @@ const STATE_TONE: Readonly<Record<OfficeSetupState, SemanticTone>> = {
   partial: "warning",
   missing: "warning",
   failed: "danger",
-  unknown: "neutral",
+  unknown: "unknown",
   optional: "neutral",
 };
 
@@ -371,12 +371,12 @@ export function OfficeSetupChecklist(props: { readonly rows: readonly OfficeSetu
         title={t("board.office.setup.title")}
         subtitle={t("board.office.setup.body")}
       />
-      <View class="gap-3">
+      <View>
         <Each of={props.rows} key={(r) => r.id}>
           {(row) => (
-            <View class="rounded-lg border border-hairline p-3 gap-2">
+            <View class="border-t border-hairline py-4 gap-2.5">
               <View class="flex-row flex-wrap items-center justify-between gap-2">
-                <Text class="text-[13px] font-semibold text-strong">
+                <Text class="text-[14px] font-medium text-strong">
                   {t(`board.office.setup.row.${row().id}`)}
                 </Text>
                 <View class="flex-row items-center gap-1.5">
@@ -386,7 +386,7 @@ export function OfficeSetupChecklist(props: { readonly rows: readonly OfficeSetu
                   </Text>
                 </View>
               </View>
-              <Text class="text-[12px] text-foreground">{row().detail}</Text>
+              <Text class="text-[13px] text-foreground">{row().detail}</Text>
               <View class="gap-1.5">
                 <Each of={row().commands} key={(c) => c}>
                   {(cmd) => <CommandLine command={cmd()} />}

@@ -61,7 +61,7 @@ const HC_STATUS_TONE: Readonly<Record<HcTerminalStatus, SemanticTone>> = {
   blocked: "warning",
   done: "ok",
   error: "danger",
-  unknown: "neutral",
+  unknown: "unknown",
 };
 
 const REVIEW_TONE: Readonly<Record<SlackReviewState, SemanticTone>> = {
@@ -86,7 +86,7 @@ function ReviewThreadRow(props: { readonly thread: SlackReviewThreadV1 }) {
       <View class="flex-row flex-wrap items-center justify-between gap-2">
         <View class="flex-row flex-wrap items-center gap-2.5 flex-1 min-w-0">
           <RhStatusDot tone={REVIEW_TONE[props.thread.state]} />
-          <Text class="text-[13px] font-medium text-strong">
+          <Text class="text-[14px] font-medium text-strong">
             {t(`bots.reviews.state.${props.thread.state}`)}
           </Text>
           <If when={count() !== null}>
@@ -130,11 +130,11 @@ function ReviewThreadRow(props: { readonly thread: SlackReviewThreadV1 }) {
             <Text class="text-[12px] text-muted-foreground">{t("bots.reviews.text.none")}</Text>
           </If>
           <If when={props.thread.text.state === "text_withheld"}>
-            <Text class="text-[12px] text-warning-text">{t("bots.reviews.text.withheld")}</Text>
+            <Text class="text-[13px] text-warning-text">{t("bots.reviews.text.withheld")}</Text>
           </If>
           <If when={props.thread.text.state === "shown"}>
             <View class="rounded-md bg-recessed p-3 gap-1">
-              <Text class="text-[12px] text-foreground" style={{ fontFamily: FONT_MONO }}>
+              <Text class="text-[13px] text-foreground" style={{ fontFamily: FONT_MONO }}>
                 {props.thread.text.state === "shown" ? props.thread.text.value : ""}
               </Text>
               <If
@@ -159,7 +159,7 @@ function McpOkView(props: { readonly mcp: Extract<BotAccessSnapshotV1["mcp"], { 
     <View class="gap-2">
       <View class="flex-row items-center gap-2">
         <RhStatusDot tone={props.mcp.doctor.status === "not_adopted" ? "warning" : "ok"} />
-        <Text class="text-[13px] font-medium text-strong">
+        <Text class="text-[14px] font-medium text-strong">
           {t(props.mcp.doctor.status === "not_adopted" ? "bots.mcp.notAdopted" : "bots.mcp.ready")}
         </Text>
         <If when={props.mcp.doctor.package_version}>
@@ -169,15 +169,15 @@ function McpOkView(props: { readonly mcp: Extract<BotAccessSnapshotV1["mcp"], { 
         </If>
       </View>
       <If when={props.mcp.doctor.legacy_full_disk_read}>
-        <Text class="text-[12px] text-warning-text">{t("bots.mcp.warn.legacyFullDisk")}</Text>
+        <Text class="text-[13px] text-warning-text">{t("bots.mcp.warn.legacyFullDisk")}</Text>
       </If>
       <If when={props.mcp.doctor.unsafe_allowed_root_count > 0}>
-        <Text class="text-[12px] text-warning-text">
+        <Text class="text-[13px] text-warning-text">
           {t("bots.mcp.warn.unsafeRoots", { count: props.mcp.doctor.unsafe_allowed_root_count })}
         </Text>
       </If>
       <If when={!props.mcp.doctor.config_version_ok}>
-        <Text class="text-[12px] text-warning-text">{t("bots.mcp.warn.configVersion")}</Text>
+        <Text class="text-[13px] text-warning-text">{t("bots.mcp.warn.configVersion")}</Text>
       </If>
     </View>
   );
@@ -199,7 +199,7 @@ function LastAuditView(props: {
     <View class="flex-row flex-wrap items-center gap-1.5">
       <RhStatusDot tone={AUDIT_TONE[props.entry.entry.status]} />
       <Text class="text-[12px] text-muted-foreground">{t("bots.mcp.lastCall")}</Text>
-      <Text class="text-[12px] text-foreground" style={{ fontFamily: FONT_MONO }}>
+      <Text class="text-[13px] text-foreground" style={{ fontFamily: FONT_MONO }}>
         {props.entry.entry.tool}
       </Text>
       <Text class="text-[12px] text-muted-foreground">
@@ -221,7 +221,7 @@ function HcOkView(props: { readonly hc: Extract<BotAccessSnapshotV1["hc"], { sta
           <View class="gap-2">
             <View class="flex-row items-center gap-2">
               <RhStatusDot tone="warning" />
-              <Text class="text-[13px] font-medium text-strong">
+              <Text class="text-[14px] font-medium text-strong">
                 {t("bots.hc.mismatch", {
                   version: ver().actual.version,
                   min: ver().expected.min_version,
@@ -236,7 +236,7 @@ function HcOkView(props: { readonly hc: Extract<BotAccessSnapshotV1["hc"], { sta
       >
         <View class="flex-row items-center gap-2">
           <RhStatusDot tone="ok" />
-          <Text class="text-[13px] text-foreground">
+          <Text class="text-[14px] text-foreground">
             {t("bots.hc.aligned", {
               version: ver().actual.version,
               min: ver().expected.min_version,
@@ -258,7 +258,7 @@ function HcOkView(props: { readonly hc: Extract<BotAccessSnapshotV1["hc"], { sta
           >
             <View class="flex-row items-center gap-2">
               <RhStatusDot tone="danger" />
-              <Text class="text-[13px] text-foreground">
+              <Text class="text-[14px] text-foreground">
                 {t("bots.hc.reason.hc_terminals_failed")}
               </Text>
             </View>
@@ -274,10 +274,10 @@ function HcOkView(props: { readonly hc: Extract<BotAccessSnapshotV1["hc"], { sta
           <If
             when={props.hc.terminals.state === "ok" && props.hc.terminals.value.length > 0}
             else={
-              <Text class="text-[13px] text-muted-foreground">{t("bots.hc.terminalsEmpty")}</Text>
+              <Text class="text-[14px] text-muted-foreground">{t("bots.hc.terminalsEmpty")}</Text>
             }
           >
-            <View class="rounded-md border border-hairline">
+            <View class="border-t border-hairline">
               <Each
                 of={props.hc.terminals.state === "ok" ? props.hc.terminals.value : []}
                 key={(term) => term.address}
@@ -286,7 +286,7 @@ function HcOkView(props: { readonly hc: Extract<BotAccessSnapshotV1["hc"], { sta
                   <View class="px-3 py-2 flex-row flex-wrap items-center gap-3 border-b border-hairline">
                     <View class="flex-row items-center gap-1.5 w-28 shrink-0">
                       <RhStatusDot tone={HC_STATUS_TONE[term().status]} />
-                      <Text class="text-[13px] text-foreground">
+                      <Text class="text-[14px] text-foreground">
                         {t(`bots.hc.status.${term().status}`)}
                       </Text>
                     </View>
@@ -295,7 +295,7 @@ function HcOkView(props: { readonly hc: Extract<BotAccessSnapshotV1["hc"], { sta
                     </Text>
                     <If when={term().name}>
                       {(name) => (
-                        <Text class="text-[12px] text-foreground" style={{ fontFamily: FONT_MONO }}>
+                        <Text class="text-[13px] text-foreground" style={{ fontFamily: FONT_MONO }}>
                           {name()}
                         </Text>
                       )}
@@ -400,7 +400,7 @@ export function BotsPage(props: BotsPageProps) {
   });
 
   return (
-    <Scroll testID="bots-page" class="flex-1 bg-background" contentClass="p-6 gap-5 max-w-6xl">
+    <Scroll testID="bots-page" class="flex-1 bg-background" contentClass="px-8 pt-6 pb-12 gap-6 max-w-6xl">
       <View class="border-b border-hairline pb-4">
         <Text class="text-[20px] font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
           {t("nav.bots")}
@@ -442,7 +442,7 @@ export function BotsPage(props: BotsPageProps) {
                   <View class="gap-2">
                     <View class="flex-row items-center gap-2">
                       <RhStatusDot tone="danger" />
-                      <Text class="text-[13px] text-foreground">
+                      <Text class="text-[14px] text-foreground">
                         {snap().mcp.state !== "ok"
                           ? t(`bots.mcp.reason.${(snap().mcp as Extract<BotAccessSnapshotV1["mcp"], { state: "unavailable" }>).reason}`)
                           : ""}
@@ -477,7 +477,7 @@ export function BotsPage(props: BotsPageProps) {
                 else={
                   <View class="flex-row items-center gap-2">
                     <RhStatusDot tone="danger" />
-                    <Text class="text-[13px] text-foreground">
+                    <Text class="text-[14px] text-foreground">
                       {snap().registry.state !== "ok"
                         ? t(`bots.mcp.registry.${(snap().registry as Extract<BotAccessSnapshotV1["registry"], { state: "unavailable" }>).reason}`)
                         : ""}
@@ -490,9 +490,9 @@ export function BotsPage(props: BotsPageProps) {
                     snap().registry.state === "ok" &&
                     (snap().registry as Extract<BotAccessSnapshotV1["registry"], { state: "ok" }>).repos.length > 0
                   }
-                  else={<Text class="text-[13px] text-muted-foreground">{t("bots.mcp.repositoriesEmpty")}</Text>}
+                  else={<Text class="text-[14px] text-muted-foreground">{t("bots.mcp.repositoriesEmpty")}</Text>}
                 >
-                  <View class="rounded-md border border-hairline">
+                  <View class="border-t border-hairline">
                     <Each
                       of={
                         snap().registry.state === "ok"
@@ -506,7 +506,7 @@ export function BotsPage(props: BotsPageProps) {
                         return (
                           <View class="px-3 py-2.5 flex-row flex-wrap items-center justify-between gap-2 border-b border-hairline">
                             <View class="flex-row items-center gap-2">
-                              <Text class="text-[13px] font-medium text-strong">
+                              <Text class="text-[14px] font-medium text-strong">
                                 {repo().label ?? repo().repo_id}
                               </Text>
                               <RhBadge tone="neutral" label={t(`bots.mcp.mode.${repo().access_mode}`)} />
@@ -515,7 +515,7 @@ export function BotsPage(props: BotsPageProps) {
                               <Text class="text-[12px] text-muted-foreground">{t("bots.mcp.noCall")}</Text>
                             </If>
                             <If when={audit().state === "unavailable"}>
-                              <Text class="text-[12px] text-warning-text">{t("bots.mcp.auditUnreadable")}</Text>
+                              <Text class="text-[13px] text-warning-text">{t("bots.mcp.auditUnreadable")}</Text>
                             </If>
                             <If when={audit().state === "ok"}>
                               <LastAuditView
@@ -553,7 +553,7 @@ export function BotsPage(props: BotsPageProps) {
                             : "danger"
                         }
                       />
-                      <Text class="text-[13px] text-foreground">
+                      <Text class="text-[14px] text-foreground">
                         {snap().notify.state === "unavailable"
                           ? t(`bots.notify.reason.${(snap().notify as Extract<BotAccessSnapshotV1["notify"], { state: "unavailable" }>).reason}`)
                           : ""}
@@ -582,9 +582,9 @@ export function BotsPage(props: BotsPageProps) {
                 <View class="gap-2">
                   <View class="flex-row items-center gap-2">
                     <RhStatusDot tone="ok" />
-                    <Text class="text-[13px] text-foreground">{t("bots.notify.relay")}</Text>
+                    <Text class="text-[14px] text-foreground">{t("bots.notify.relay")}</Text>
                   </View>
-                  <View class="rounded-md border border-hairline">
+                  <View class="border-t border-hairline">
                     {NOTIFY_CHANNELS.map((ch) => {
                       const n = () =>
                         snap().notify as Extract<BotAccessSnapshotV1["notify"], { state: "ok" }>;
@@ -592,7 +592,7 @@ export function BotsPage(props: BotsPageProps) {
                       const delivery = () => n().deliveries[ch];
                       return (
                         <View class="px-3 py-2 flex-row flex-wrap items-center gap-3 border-b border-hairline">
-                          <Text class="text-[13px] font-medium text-strong w-28">
+                          <Text class="text-[14px] font-medium text-strong w-28">
                             {t(`bots.notify.channel.${ch}`)}
                           </Text>
                           <Text class="text-[12px] text-muted-foreground w-28">
@@ -601,7 +601,7 @@ export function BotsPage(props: BotsPageProps) {
                           <If when={configured() || delivery().result !== "missing"}>
                             <View class="flex-row items-center gap-1.5">
                               <RhStatusDot tone={DELIVERY_TONE[delivery().result]} />
-                              <Text class="text-[12px] text-foreground">
+                              <Text class="text-[13px] text-foreground">
                                 {`${t(`notify.delivery.${delivery().result}`)}${
                                   delivery().at
                                     ? ` · ${t("bots.ago", { age: ageWords(delivery().at!, now()) })}`
@@ -632,7 +632,7 @@ export function BotsPage(props: BotsPageProps) {
                           : "warning"
                       }
                     />
-                    <Text class="text-[13px] text-foreground">
+                    <Text class="text-[14px] text-foreground">
                       {snap().hc.state === "unavailable"
                         ? t(`bots.hc.reason.${(snap().hc as Extract<BotAccessSnapshotV1["hc"], { state: "unavailable" }>).reason}`)
                         : ""}
@@ -662,7 +662,7 @@ export function BotsPage(props: BotsPageProps) {
             <If
               when={reviewsState().kind === "loading"}
               else={
-                <Text class="text-[13px] text-danger-text">
+                <Text class="text-[14px] text-danger-text">
                   {t(
                     `bots.reviews.read.${
                       reviewsState().kind === "unavailable"
@@ -683,22 +683,22 @@ export function BotsPage(props: BotsPageProps) {
                 {(reason) => (
                   <View class="flex-row items-center gap-2">
                     <RhStatusDot tone={reviewReasonTone(reason())} />
-                    <Text class="text-[13px] text-foreground">
+                    <Text class="text-[14px] text-foreground">
                       {t(`bots.reviews.reason.${reason()}`)}
                     </Text>
                   </View>
                 )}
               </If>
               <If when={rv().stale && rv().collected_at !== null}>
-                <Text class="text-[12px] text-warning-text">
+                <Text class="text-[13px] text-warning-text">
                   {t("bots.reviews.stale", { age: ageWords(rv().collected_at!, now()) })}
                 </Text>
               </If>
               <If
                 when={(rv().reason === null || rv().stale) && rv().threads.length > 0}
-                else={<Text class="text-[13px] text-muted-foreground">{t("bots.reviews.empty")}</Text>}
+                else={<Text class="text-[14px] text-muted-foreground">{t("bots.reviews.empty")}</Text>}
               >
-                <View class="rounded-md border border-hairline">
+                <View class="border-t border-hairline">
                   <Each of={rv().threads} key={(th) => th.thread_ts}>
                     {(thread) => <ReviewThreadRow thread={thread()} />}
                   </Each>

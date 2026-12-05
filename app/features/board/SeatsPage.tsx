@@ -116,10 +116,10 @@ const LIMIT_TONE: Readonly<Record<SeatLimitLevel, SemanticTone>> = {
 export const QUOTA_TONE: Readonly<Record<QuotaWindowState, SemanticTone>> = {
   exhausted: "danger",
   tight: "warning",
-  unknown: "neutral",
+  unknown: "unknown",
   normal: "ok",
   surplus: "ok",
-  absent: "neutral",
+  absent: "unknown",
 };
 
 const QUOTA_ATTENTION_STATES = new Set<QuotaWindowState>(["exhausted", "tight", "unknown"]);
@@ -171,7 +171,7 @@ export function QuotaWindow(props: {
 
   return (
     <View class="flex-row flex-wrap items-center gap-2">
-      <Text class="text-[12px] font-medium text-strong" style={{ fontFamily: FONT_MONO }}>
+      <Text class="text-[13px] font-medium text-strong" style={{ fontFamily: FONT_MONO }}>
         {props.window.window}
       </Text>
       <If when={props.window.window_minutes !== null}>
@@ -182,13 +182,13 @@ export function QuotaWindow(props: {
       <If when={!props.bare}>
         <View class="flex-row items-center gap-1">
           <RhStatusDot tone={QUOTA_TONE[props.window.state]} />
-          <Text class="text-[12px] text-foreground">
+          <Text class="text-[13px] text-foreground">
             {t(`setup.quota.state.${props.window.state}`)}
           </Text>
         </View>
       </If>
       <If when={details().length > 0}>
-        <Text class="text-[12px] text-foreground">{details()}</Text>
+        <Text class="text-[13px] text-foreground">{details()}</Text>
       </If>
       <If
         when={
@@ -279,12 +279,12 @@ function SeatHeader(props: {
     <View class="px-4 py-3 border-b border-hairline flex-row flex-wrap items-center justify-between gap-2">
       <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
         <View class="w-8 h-8 rounded-md bg-recessed items-center justify-center shrink-0">
-          <Text class="text-[14px] font-semibold text-strong">
+          <Text class="text-[15px] font-semibold text-strong">
             {props.seat[0]!.toUpperCase()}
           </Text>
         </View>
         <View class="flex-1 min-w-0">
-          <Text class="text-[14px] font-semibold text-strong">
+          <Text class="text-[15px] font-semibold text-strong">
             {t(`seats.${props.seat}.title`)}
           </Text>
           <Text class="text-[12px] text-muted-foreground">
@@ -524,7 +524,7 @@ function SeatCard(props: {
 
       <If when={isOptionalSeat(props.seat)}>
         <View class="px-4 py-3 border-b border-hairline flex-row items-center justify-between gap-3">
-          <Text class="text-[13px] text-muted-foreground">{t("seats.field.configured")}</Text>
+          <Text class="text-[14px] text-muted-foreground">{t("seats.field.configured")}</Text>
           <RhSwitch
             checked={configured() !== null}
             disabled={
@@ -710,7 +710,7 @@ function SeatCard(props: {
                     <Text class="text-[12px] text-muted-foreground">
                       {t("seats.field.launchModel")}
                     </Text>
-                    <Text class="text-[12px] font-medium text-strong" style={{ fontFamily: FONT_MONO }}>
+                    <Text class="text-[13px] font-medium text-strong" style={{ fontFamily: FONT_MONO }}>
                       {al().model ?? t("seats.model.hostDefault")}
                     </Text>
                     <If when={seatAccount(al()) === "antigravity_acp"}>
@@ -754,7 +754,7 @@ function SeatCard(props: {
               </View>
 
               <View class="px-4 py-2 bg-recessed border-b border-hairline">
-                <Text class="text-[12px] font-semibold text-strong">
+                <Text class="text-[13px] font-semibold text-strong">
                   {t("seats.tools.title")}
                 </Text>
               </View>
@@ -783,7 +783,7 @@ function SeatCard(props: {
                   return (
                     <View class="px-4 py-2 border-b border-hairline flex-row flex-wrap items-center justify-between gap-2">
                       <View class="flex-row items-center gap-2 flex-1 min-w-0">
-                        <Text class="text-[13px] font-medium text-strong w-32">
+                        <Text class="text-[14px] font-medium text-strong w-32">
                           {t(`seats.tool.${tool()}`)}
                         </Text>
                         <If when={level()}>
@@ -815,7 +815,7 @@ function SeatCard(props: {
               <If when={!review()}>
                 <View>
                   <View class="px-4 py-2 bg-recessed border-b border-hairline">
-                    <Text class="text-[12px] font-semibold text-strong">
+                    <Text class="text-[13px] font-semibold text-strong">
                       {t("seats.fleet.title")}
                     </Text>
                   </View>
@@ -837,7 +837,7 @@ function SeatCard(props: {
                         <View class="px-4 py-2 border-b border-hairline flex-row flex-wrap items-center justify-between gap-2">
                           <View class="flex-row items-center gap-2 flex-1 min-w-0">
                             <Text
-                              class="text-[13px] text-strong w-36"
+                              class="text-[14px] text-strong w-36"
                               style={{ fontFamily: FONT_MONO }}
                             >
                               {role().name}
@@ -874,7 +874,7 @@ function SeatCard(props: {
               </If>
 
               <View class="px-4 py-3 gap-2">
-                <Text class="text-[12px] font-semibold text-strong">
+                <Text class="text-[13px] font-semibold text-strong">
                   {t("seats.launch.title")}
                 </Text>
                 <CommandLine command={launchOf(props.seat, draft().runtime)} />
@@ -944,7 +944,7 @@ function RoutingEditor(props: {
                 <Each of={route()} key={(id) => id}>
                   {(id, index) => (
                     <View class="flex-row items-center gap-1 rounded-md border border-border bg-recessed px-2 py-1">
-                      <Text class="text-[12px] text-strong" style={{ fontFamily: FONT_MONO }}>
+                      <Text class="text-[13px] text-strong" style={{ fontFamily: FONT_MONO }}>
                         {`${index() + 1}. ${id()}`}
                       </Text>
                       <RhButton
@@ -1175,11 +1175,11 @@ export function SeatsSection(props: SeatsSectionProps) {
       <If when={readySettings()}>
         {(settings) => (
           <View class="gap-5">
-            <Text class="text-[13px] text-muted-foreground">{t("seats.lead")}</Text>
+            <Text class="text-[14px] text-muted-foreground">{t("seats.lead")}</Text>
 
             <View class="gap-2.5">
               <View class="flex-row flex-wrap items-center gap-2">
-                <Text class="text-[14px] font-semibold text-strong">
+                <Text class="text-[15px] font-semibold text-strong">
                   {t("seats.layout.title")}
                 </Text>
                 <Text class="text-[12px] text-muted-foreground">{t("seats.layout.hint")}</Text>
@@ -1216,7 +1216,7 @@ export function SeatsSection(props: SeatsSectionProps) {
 
             <RhCard class="p-0 overflow-hidden gap-0">
               <View class="px-4 py-3 border-b border-hairline">
-                <Text class="text-[14px] font-semibold text-strong">
+                <Text class="text-[15px] font-semibold text-strong">
                   {t("seats.routes.title")}
                 </Text>
               </View>
@@ -1237,7 +1237,7 @@ export function SeatsSection(props: SeatsSectionProps) {
                     <View class="px-4 py-2.5 border-b border-hairline flex-row flex-wrap items-center justify-between gap-3">
                       <View class="flex-1 min-w-0 gap-0.5">
                         <View class="flex-row items-center gap-2">
-                          <Text class="text-[13px] font-medium text-strong">
+                          <Text class="text-[14px] font-medium text-strong">
                             {t(`seats.${id()}.short`)}
                           </Text>
                           <Text
@@ -1320,14 +1320,14 @@ export function SeatsSection(props: SeatsSectionProps) {
 
                 <RhCard class="p-0 overflow-hidden gap-0">
                   <View class="px-4 py-3 border-b border-hairline">
-                    <Text class="text-[14px] font-semibold text-strong">
+                    <Text class="text-[15px] font-semibold text-strong">
                       {t("seats.piModels.title")}
                     </Text>
                   </View>
                   <Each of={SEAT_SCAFFOLD_SUB_AGENTS} key={(r) => r}>
                     {(role) => (
                       <View class="px-4 py-2.5 border-b border-hairline flex-row flex-wrap items-center justify-between gap-2">
-                        <Text class="text-[13px] text-foreground w-36">{role()}</Text>
+                        <Text class="text-[14px] text-foreground w-36">{role()}</Text>
                         <RhInput
                           class="flex-1 min-w-60"
                           mono

@@ -147,7 +147,7 @@ function ImpactNotes(props: {
             </Gap>
           }
         >
-          <Text class="text-[12px] text-foreground">
+          <Text class="text-[13px] text-foreground">
             {t("architecture.layer.flow_steps.known", {
               count: steps().items?.length ?? 0,
             })}
@@ -203,7 +203,7 @@ function ChangesLayerSummary(props: {
 
   return (
     <View testID="arch-layer-summary-changes" class="gap-1.5">
-      <Text class="text-[12px] text-foreground">
+      <Text class="text-[13px] text-foreground">
         {t("architecture.layer.changes.summary", {
           commits: counted(changes.commits.length, "commit"),
           files: counted(changes.paths.length, "file", changes.truncated.paths),
@@ -253,7 +253,7 @@ function ViolationsLayerSummary(props: { readonly map: ArchitectureMapV1 }) {
   return (
     <View testID="arch-layer-summary-violations" class="gap-1.5">
       {debt.state === "ok" ? (
-        <Text class="text-[12px] text-foreground">
+        <Text class="text-[13px] text-foreground">
           {t("architecture.layer.violations.debt", { count: debt.items.length })}
         </Text>
       ) : (
@@ -277,7 +277,7 @@ function ViolationsLayerSummary(props: { readonly map: ArchitectureMapV1 }) {
         </View>
       </If>
       {flows.state === "ok" ? (
-        <Text class="text-[12px] text-foreground">
+        <Text class="text-[13px] text-foreground">
           {t("architecture.layer.violations.flows", {
             proven: flows.proven,
             selectors: flows.selectors,
@@ -288,7 +288,7 @@ function ViolationsLayerSummary(props: { readonly map: ArchitectureMapV1 }) {
         <ViolationPartGap part="flows" missing={flows} />
       )}
       {anchors.state === "ok" ? (
-        <Text class="text-[12px] text-foreground">
+        <Text class="text-[13px] text-foreground">
           {t("architecture.layer.violations.anchors", {
             findings: anchors.nodes.reduce((sum, item) => sum + item.findings.length, 0),
             citations: anchors.citations,
@@ -298,14 +298,14 @@ function ViolationsLayerSummary(props: { readonly map: ArchitectureMapV1 }) {
         <ViolationPartGap part="anchors" missing={anchors} />
       )}
       {dependencies.state === "ok" ? (
-        <Text class="text-[12px] text-foreground">
+        <Text class="text-[13px] text-foreground">
           {t("architecture.layer.violations.dependencies", { count: dependencies.edges.length })}
         </Text>
       ) : (
         <ViolationPartGap part="dependencies" missing={dependencies} />
       )}
       {layerDirection.state === "ok" ? (
-        <Text class="text-[12px] text-foreground">
+        <Text class="text-[13px] text-foreground">
           {t("architecture.layer.violations.layer_direction", {
             count: layerDirection.edges.length,
             imports: layerDirection.edges.reduce((sum, edge) => sum + edge.imports, 0),
@@ -370,7 +370,7 @@ function LayerSummary(props: {
     const capabilities = props.map.nodes.filter((node) => node.kind === "capability").length;
     return (
       <View testID="arch-layer-summary-tests" class="gap-1.5">
-        <Text class="text-[12px] text-foreground">
+        <Text class="text-[13px] text-foreground">
           {t("architecture.layer.tests.summary", {
             run: tests.run.id,
             failed: tests.capabilities.filter((item) => item.failed > 0).length,
@@ -404,7 +404,7 @@ function LayerSummary(props: {
     }));
     return (
       <View testID="arch-layer-summary-pull-requests" class="gap-2">
-        <Text class="text-[12px] text-foreground">
+        <Text class="text-[13px] text-foreground">
           {t("architecture.layer.pull_requests.summary", { count: pullRequests.pull_requests.length })}{" "}
           {new Date(pullRequests.observed_at).toLocaleString()}
         </Text>
@@ -431,7 +431,7 @@ function LayerSummary(props: {
                 </Text>
               </If>
               <If when={pr().impact.state === "ok"}>
-                <Text class="text-[12px] text-foreground">
+                <Text class="text-[13px] text-foreground">
                   {pullRequestImpactSummaryText(
                     pr().impact as Extract<
                       ArchitecturePullRequestImpactV1["impact"],
@@ -467,7 +467,7 @@ function LayerSummary(props: {
   const unapplied = decisions.items.filter((item) => item.applies_to.length === 0);
   return (
     <View testID="arch-layer-summary-decisions" class="gap-1.5">
-      <Text class="text-[12px] text-foreground">
+      <Text class="text-[13px] text-foreground">
         {t("architecture.layer.decisions.summary", {
           count: counted(decisions.items.length, "decision"),
           applied: decisions.items.length - unapplied.length,
@@ -504,9 +504,9 @@ function MapUnavailable(props: {
       class={pending() ? "p-3 gap-1" : "p-3 gap-1 border-border bg-danger-tint"}
     >
       <If when={props.kept}>
-        <Text class="text-[12px] font-medium text-strong">{t("architecture.map.kept")}</Text>
+        <Text class="text-[13px] font-medium text-strong">{t("architecture.map.kept")}</Text>
       </If>
-      <Text class={pending() ? "text-[12px] text-foreground" : "text-[12px] text-danger-text"}>
+      <Text class={pending() ? "text-[13px] text-foreground" : "text-[13px] text-danger-text"}>
         {t(
           `architecture.map.unavailable.${props.read.reason}` as OperatorMessageKey,
           code() === undefined ? undefined : { code: code()! },

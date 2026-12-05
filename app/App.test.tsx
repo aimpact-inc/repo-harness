@@ -290,7 +290,7 @@ describe("NSH desktop shell rendering", () => {
 
     await app.press("id:nav-item-architecture");
     expect(app.texts()).toContain("架构");
-    expect(app.texts()).toContain("#architecture");
+    expect(app.texts()).toContain("观测");
   });
 });
 

@@ -92,7 +92,7 @@ export function Gap(props: {
       testID={props.part ? `arch-gap-${props.part}` : undefined}
       class="rounded-md border border-border bg-danger-tint px-3 py-2"
     >
-      <Text class="text-[12px] text-danger-text">{props.children}</Text>
+      <Text class="text-[13px] text-danger-text">{props.children}</Text>
     </View>
   );
 }
@@ -264,7 +264,7 @@ export function FactList(props: {
       <Each of={props.facts} key={(fact) => fact.key}>
         {(fact) => (
           <View class="gap-0.5 rounded bg-recessed px-2.5 py-1.5">
-            <Text class="text-[12px] text-foreground">{fact().text}</Text>
+            <Text class="text-[13px] text-foreground">{fact().text}</Text>
             <If when={(fact().paths?.length ?? 0) > 0}>
               <View class="gap-0.5 pl-2">
                 <Each of={fact().paths ?? []} key={(p) => p}>
@@ -281,7 +281,7 @@ export function FactList(props: {
             </If>
             <If when={props.source && fact().part !== undefined}>
               <Text
-                class="text-[10px] text-muted-foreground"
+                class="text-[11px] text-muted-foreground"
                 style={{ fontFamily: FONT_MONO }}
               >
                 {violationSource(fact().part!)}
@@ -295,7 +295,7 @@ export function FactList(props: {
 }
 
 export function InspectorSectionHeading(props: { readonly title: string }) {
-  return <Text class="text-[12px] font-semibold text-strong pt-2">{props.title}</Text>;
+  return <Text class="text-[13px] font-semibold text-strong pt-2">{props.title}</Text>;
 }
 
 export function LayerFacts(props: {
@@ -511,7 +511,7 @@ export function NodeRelations(props: {
             {(row) => (
               <View class="flex-row flex-wrap items-center gap-1.5">
                 <RhBadge tone="neutral" mono label={row().kind} />
-                <Text class="text-[12px] text-foreground">{row().otherName}</Text>
+                <Text class="text-[13px] text-foreground">{row().otherName}</Text>
                 <If when={row().count !== undefined}>
                   <Text class="text-[11px] text-muted-foreground tabular-nums" style={{ fontFamily: FONT_MONO }}>
                     · {t("architecture.map.imports", { count: row().count! })}
@@ -533,7 +533,7 @@ export function NodeRelations(props: {
             {(row) => (
               <View class="flex-row flex-wrap items-center gap-1.5">
                 <RhBadge tone="neutral" mono label={row().kind} />
-                <Text class="text-[12px] text-foreground">{row().otherName}</Text>
+                <Text class="text-[13px] text-foreground">{row().otherName}</Text>
                 <If when={row().count !== undefined}>
                   <Text class="text-[11px] text-muted-foreground tabular-nums" style={{ fontFamily: FONT_MONO }}>
                     · {t("architecture.map.imports", { count: row().count! })}
@@ -571,7 +571,7 @@ export function NodeDetails(props: {
               {item().id}
             </Text>
             <If when={item().summary.length > 0}>
-              <Text class="text-[12px] text-foreground">{item().summary}</Text>
+              <Text class="text-[13px] text-foreground">{item().summary}</Text>
             </If>
             <View class="gap-1 rounded-md border border-hairline bg-recessed p-2.5">
               <DetailRow label={t("architecture.map.kind")} value={item().kind} />
@@ -627,7 +627,7 @@ export function DetailRow(props: { readonly label: string; readonly value: strin
   return (
     <View class="flex-row items-center justify-between gap-2">
       <Text class="text-[11px] text-muted-foreground">{props.label}</Text>
-      <Text class="text-[12px] text-strong tabular-nums">{props.value}</Text>
+      <Text class="text-[13px] text-strong tabular-nums">{props.value}</Text>
     </View>
   );
 }

@@ -134,7 +134,7 @@ function DiskBar(props: { readonly worktrees: readonly WorktreeView[] }) {
           return (
             <View class="flex-row items-center gap-1.5">
               <RhStatusDot tone={JUDGMENT_TONE[j]} />
-              <Text class="text-[12px] text-foreground">
+              <Text class="text-[13px] text-foreground">
                 {`${t(`worktrees.judgment.${j}`)} ${count()}`}
               </Text>
               <If when={count() > 0}>
@@ -205,18 +205,18 @@ function WorktreeRow(props: {
           <View class="flex-row flex-wrap items-center gap-2 flex-1 min-w-0">
             <View class="flex-row items-center gap-1.5">
               <RhStatusDot tone={JUDGMENT_TONE[props.tree.judgment]} />
-              <Text class="text-[12px] font-medium text-strong">
+              <Text class="text-[13px] font-medium text-strong">
                 {t(`worktrees.judgment.${props.tree.judgment}`)}
               </Text>
             </View>
-            <Text class="text-[13px] font-medium text-strong" style={{ fontFamily: FONT_MONO }}>
+            <Text class="text-[14px] font-medium text-strong" style={{ fontFamily: FONT_MONO }}>
               {props.tree.directory}
             </Text>
             <Text class="text-[12px] text-muted-foreground" style={{ fontFamily: FONT_MONO }}>
               {props.tree.branch ?? t("worktrees.noBranch")}
             </Text>
           </View>
-          <Text class="text-[12px] text-foreground shrink-0" style={{ fontFamily: FONT_MONO }}>
+          <Text class="text-[13px] text-foreground shrink-0" style={{ fontFamily: FONT_MONO }}>
             {sizeWords(props.tree, now())}
           </Text>
         </View>
@@ -230,7 +230,7 @@ function WorktreeRow(props: {
           </Text>
           <If when={props.tree.process_count === null || (props.tree.process_count ?? 0) > 0}>
             <Text
-              class={`text-[12px] ${
+              class={`text-[13px] ${
                 props.tree.process_count === null ? "text-muted-foreground" : "text-warning-text"
               }`}
             >
@@ -253,12 +253,12 @@ function WorktreeRow(props: {
           </View>
         </If>
 
-        <Text class="text-[12px] text-foreground">
+        <Text class="text-[13px] text-foreground">
           {`${t("worktrees.loss")}: ${lossWords(props.tree)}`}
         </Text>
 
         <If when={props.removed}>
-          <Text class="text-[12px] font-medium text-success-text">
+          <Text class="text-[13px] font-medium text-success-text">
             {t("worktrees.removedPending")}
           </Text>
         </If>
@@ -425,13 +425,13 @@ function WorktreeGroup(props: {
               </View>
             }
           >
-            <Text class="px-4 py-3 text-[13px] text-muted-foreground">
+            <Text class="px-4 py-3 text-[14px] text-muted-foreground">
               {t("worktrees.repository.empty")}
             </Text>
           </If>
         }
       >
-        <Text class="px-4 py-3 text-[13px] text-danger-text">
+        <Text class="px-4 py-3 text-[14px] text-danger-text">
           {t("worktrees.repository.unavailable")}
         </Text>
       </If>
@@ -563,7 +563,7 @@ export function WorktreesPage(props: WorktreesPageProps) {
   };
 
   return (
-    <Scroll testID="worktrees-page" class="flex-1 bg-background" contentClass="p-6 gap-5 max-w-6xl">
+    <Scroll testID="worktrees-page" class="flex-1 bg-background" contentClass="px-8 pt-6 pb-12 gap-6 max-w-6xl">
       <If
         when={reviewing()}
         else={
@@ -629,7 +629,7 @@ export function WorktreesPage(props: WorktreesPageProps) {
                       >
                         <View class="gap-4">
                           <View class="flex-row flex-wrap items-center justify-between gap-3">
-                            <Text class="text-[13px] text-foreground">
+                            <Text class="text-[14px] text-foreground">
                               <Text class="font-semibold text-strong">
                                 {t("worktrees.reclaimable")}
                               </Text>
@@ -670,12 +670,12 @@ export function WorktreesPage(props: WorktreesPageProps) {
                           </View>
 
                           <If when={overLimit()}>
-                            <Text class="text-[13px] text-warning-text">
+                            <Text class="text-[14px] text-warning-text">
                               {t("worktrees.cleanLimit", { max: WORKTREE_CLEANUP_MAX_IDS })}
                             </Text>
                           </If>
                           <If when={planOverLimit()}>
-                            <Text class="text-[13px] text-warning-text">
+                            <Text class="text-[14px] text-warning-text">
                               {t("worktrees.plan.limit", { max: WORKTREE_CLEANUP_MAX_IDS })}
                             </Text>
                           </If>
@@ -683,7 +683,7 @@ export function WorktreesPage(props: WorktreesPageProps) {
                           <If when={cleanedResult()}>
                             {(res) => (
                               <RhCard class="gap-2">
-                                <Text class="text-[13px] font-semibold text-strong">
+                                <Text class="text-[14px] font-medium text-strong">
                                   {(["removed", "skipped", "failed"] as const)
                                     .map((o) => {
                                       const c = res().items.filter((i) => i.outcome === o).length;
@@ -696,11 +696,11 @@ export function WorktreesPage(props: WorktreesPageProps) {
                                   {(item) => (
                                     <View class="flex-row flex-wrap items-center gap-2">
                                       <RhStatusDot tone={OUTCOME_TONE[item().outcome]} />
-                                      <Text class="text-[12px] font-medium text-strong">
+                                      <Text class="text-[13px] font-medium text-strong">
                                         {t(`worktrees.outcome.${item().outcome}`)}
                                       </Text>
                                       <Text
-                                        class="text-[12px] text-foreground"
+                                        class="text-[13px] text-foreground"
                                         style={{ fontFamily: FONT_MONO }}
                                       >
                                         {item().directory}

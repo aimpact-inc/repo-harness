@@ -39,7 +39,7 @@ const SOURCE_TONE: Readonly<Record<DevActivitySourceHealth["status"], SemanticTo
   ok: "ok",
   stale: "warning",
   unavailable: "danger",
-  not_configured: "neutral",
+  not_configured: "unknown",
 };
 
 const BOUNDARY_KEYS: readonly OperatorMessageKey[] = [
@@ -122,7 +122,7 @@ export function SystemPage(props: SystemPageProps) {
   });
 
   return (
-    <Scroll testID="system-page" class="flex-1 bg-background" contentClass="p-6 gap-5 max-w-6xl">
+    <Scroll testID="system-page" class="flex-1 bg-background" contentClass="px-8 pt-6 pb-12 gap-6 max-w-6xl">
       <Text class="text-[20px] font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
         {t("nav.system")}
       </Text>
@@ -133,7 +133,7 @@ export function SystemPage(props: SystemPageProps) {
           else={
             <View class="gap-1">
               <Text class="text-[15px] font-semibold text-strong">{t("system.collector")}</Text>
-              <Text class="text-[13px] text-muted-foreground">{t("board.loading.title")}</Text>
+              <Text class="text-[14px] text-muted-foreground">{t("board.loading.title")}</Text>
             </View>
           }
         >
@@ -163,11 +163,11 @@ export function SystemPage(props: SystemPageProps) {
                   })}`}
                 </Text>
                 <If when={sortedRepos().length > 0}>
-                  <View class="rounded-md border border-hairline gap-0">
+                  <View class="border-t border-hairline gap-0">
                     <Each of={sortedRepos()} key={(r) => r.repository_id}>
                       {(repo) => (
                         <View class="px-3 py-2.5 flex-row flex-wrap items-center justify-between gap-3">
-                          <Text class="text-[13px] font-medium text-strong w-52">
+                          <Text class="text-[14px] font-medium text-strong w-52">
                             {repositoryLabel(snap().repositories, repo().repository_id)}
                           </Text>
                           <View class="flex-row flex-wrap items-center gap-3">
@@ -175,7 +175,7 @@ export function SystemPage(props: SystemPageProps) {
                               {(src) => (
                                 <View class="flex-row items-center gap-1.5">
                                   <RhStatusDot tone={SOURCE_TONE[src().status]} />
-                                  <Text class="text-[12px] text-foreground">
+                                  <Text class="text-[13px] text-foreground">
                                     {t(`source.kind.${src().kind}`)}
                                   </Text>
                                   <If when={src().status !== "ok"}>
@@ -236,7 +236,7 @@ export function SystemPage(props: SystemPageProps) {
           </View>
         </View>
         <If when={langSaveState() === "saved"}>
-          <Text class="text-[12px] font-medium text-success-text">{t("language.saved")}</Text>
+          <Text class="text-[13px] font-medium text-success-text">{t("language.saved")}</Text>
         </If>
         <If when={langSaveError() || langReadError()}>
           {(err) => <RhErrorBanner title={t("settings.refused.title")} detail={err()} />}
@@ -275,7 +275,7 @@ export function SystemPage(props: SystemPageProps) {
           <RhKeyValue label="CLI Version" mono value={props.version ?? "—"} />
           <View class="gap-1.5 pt-1">
             {BOUNDARY_KEYS.map((key) => (
-              <Text class="text-[12px] text-foreground">{`• ${t(key)}`}</Text>
+              <Text class="text-[13px] text-foreground">{`• ${t(key)}`}</Text>
             ))}
           </View>
         </RhCard>

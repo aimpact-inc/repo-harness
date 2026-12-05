@@ -78,7 +78,7 @@ export function RuntimeBadges(props: RuntimeBadgesProps) {
           if (!reason || reason.code !== "hc_version_mismatch") return null;
           return (
             <View class="gap-2 rounded-md border border-border bg-recessed p-3">
-              <Text class="text-[12px] text-foreground">
+              <Text class="text-[13px] text-foreground">
                 {t("runtimeObservation.reason.hc_version_mismatch", {
                   version: reason.actual.version,
                   min: reason.expected.min_version,
@@ -114,9 +114,9 @@ export function RuntimeBadges(props: RuntimeBadgesProps) {
                   ? nativeRuntimeFreshness(source(), now())
                   : source().freshness;
               return (
-                <View class="rounded-md border border-hairline p-3 gap-2">
+                <View class="border-t border-hairline py-4 gap-2.5">
                   <View class="flex-row flex-wrap items-center gap-2">
-                    <Text class="text-[12px] font-semibold text-strong" style={{ fontFamily: FONT_MONO }}>
+                    <Text class="text-[13px] font-semibold text-strong" style={{ fontFamily: FONT_MONO }}>
                       {`${source().provider} · ${source().source_id}`}
                     </Text>
                     <RhBadge
@@ -144,7 +144,7 @@ export function RuntimeBadges(props: RuntimeBadgesProps) {
                         {(obs) => (
                           <View class="rounded-sm bg-recessed px-2.5 py-2 gap-1">
                             <View class="flex-row flex-wrap items-center gap-2">
-                              <Text class="text-[12px] text-foreground">
+                              <Text class="text-[13px] text-foreground">
                                 {t(`runtimeNative.scope.${obs().scope}`)}
                               </Text>
                               <If when={obs().session_id}>

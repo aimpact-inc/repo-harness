@@ -48,7 +48,7 @@ const STEP_OF_STAGE: Readonly<Record<Exclude<BoardStage, "closed">, number>> = {
 const TEST_PATH = /(^|\/)tests?\//u;
 
 const RECEIPT_TONE: Readonly<Record<string, SemanticTone>> = {
-  none: "neutral",
+  none: "unknown",
   pending: "info",
   delivered: "ok",
   acknowledged: "neutral",
@@ -63,7 +63,7 @@ function VerifiedSessionView(props: { readonly task: VerifiedTask }) {
     <RhCard class="p-3 gap-2">
       <View class="flex-row flex-wrap items-center gap-2">
         <RhStatusDot tone="info" />
-        <Text class="text-[13px] font-semibold text-strong">
+        <Text class="text-[14px] font-medium text-strong">
           {t(`setup.host.${props.task.agent}`)}
         </Text>
         <Text class="text-[12px] text-muted-foreground">
@@ -102,7 +102,7 @@ function InboxRowView(props: { readonly message: TaskMessageView }) {
 
   return (
     <View class="px-3 py-2.5 border-b border-hairline gap-1.5">
-      <Text class="text-[13px] text-strong">{props.message.body}</Text>
+      <Text class="text-[14px] text-strong">{props.message.body}</Text>
       <View class="flex-row flex-wrap items-center justify-between gap-2">
         <Text class="text-[11px] text-muted-foreground">
           {`${sender()} -> ${t(`drawer.inbox.audience.${props.message.audience}`)} · ${ageWords(
@@ -245,7 +245,7 @@ export function TaskDrawer(props: TaskDrawerProps) {
         when={props.item}
         else={
           <If when={props.issue !== null}>
-            <Text class="text-[13px] text-muted-foreground">
+            <Text class="text-[14px] text-muted-foreground">
               {t("board.drawer.missingBody", { parent: props.board.parent.number })}
             </Text>
           </If>
@@ -318,7 +318,7 @@ export function TaskDrawer(props: TaskDrawerProps) {
                           }
                         />
                         <Text
-                          class="text-[12px] text-strong flex-1 min-w-0"
+                          class="text-[13px] text-strong flex-1 min-w-0"
                           style={{ fontFamily: FONT_MONO }}
                         >
                           {requiredCheckDetail(pullReq().required_check)}
@@ -334,7 +334,7 @@ export function TaskDrawer(props: TaskDrawerProps) {
                         <RhStatusDot
                           tone={pullReq().acceptance.status === "accepted" ? "ok" : "neutral"}
                         />
-                        <Text class="text-[12px] text-strong">{t("board.drawer.acceptance")}</Text>
+                        <Text class="text-[13px] text-strong">{t("board.drawer.acceptance")}</Text>
                       </View>
                       <Text class="text-[12px] text-muted-foreground">
                         {acceptanceLabel(pullReq().acceptance)}
@@ -351,7 +351,7 @@ export function TaskDrawer(props: TaskDrawerProps) {
                                 {(blocker) => (
                                   <View class="flex-row items-center gap-2">
                                     <RhStatusDot tone="warning" />
-                                    <Text class="text-[12px] text-foreground">
+                                    <Text class="text-[13px] text-foreground">
                                       {t(`blocker.${blocker().code}` as OperatorMessageKey)}
                                     </Text>
                                   </View>
@@ -362,7 +362,7 @@ export function TaskDrawer(props: TaskDrawerProps) {
                         >
                           <View class="flex-row items-center gap-2">
                             <RhStatusDot tone="ok" />
-                            <Text class="text-[12px] font-medium text-success-text">
+                            <Text class="text-[13px] font-medium text-success-text">
                               {t("board.drawer.mergeReady")}
                             </Text>
                           </View>
@@ -409,7 +409,7 @@ export function TaskDrawer(props: TaskDrawerProps) {
                   <RhCard class="p-2.5 gap-1">
                     <Each of={testFiles()!} key={(p) => p}>
                       {(path) => (
-                        <Text class="text-[12px] text-foreground" style={{ fontFamily: FONT_MONO }}>
+                        <Text class="text-[13px] text-foreground" style={{ fontFamily: FONT_MONO }}>
                           {path()}
                         </Text>
                       )}
@@ -442,7 +442,7 @@ export function TaskDrawer(props: TaskDrawerProps) {
                 <Each of={terminals()} key={(term) => term.address}>
                   {(term) => (
                     <View class="rounded-md bg-recessed px-3 py-2 flex-row flex-wrap items-center justify-between gap-2">
-                      <Text class="text-[12px] font-medium text-strong">
+                      <Text class="text-[13px] font-medium text-strong">
                         {`${term().name ?? term().address} (${term().seat})`}
                       </Text>
                       <View class="flex-row items-center gap-1.5">
@@ -479,7 +479,7 @@ export function TaskDrawer(props: TaskDrawerProps) {
                 <Text class="text-[12px] text-muted-foreground">{t("drawer.followUp.reading")}</Text>
               </If>
               <If when={props.owner.state === "unavailable"}>
-                <Text class="text-[12px] text-danger-text">
+                <Text class="text-[13px] text-danger-text">
                   {props.owner.state === "unavailable" &&
                   props.owner.reason === "execution_state_pending"
                     ? t("execution.reason.execution_state_pending")
@@ -503,7 +503,7 @@ export function TaskDrawer(props: TaskDrawerProps) {
                 >
                   <Each of={failedInbox()} key={(r) => r.task_id}>
                     {(r) => (
-                      <Text class="text-[12px] text-danger-text">
+                      <Text class="text-[13px] text-danger-text">
                         {t("drawer.inbox.unavailable", {
                           reason: t(
                             `drawer.inbox.reason.${
@@ -551,7 +551,7 @@ export function TaskDrawer(props: TaskDrawerProps) {
                 }
               >
                 <View class="flex-row flex-wrap items-center gap-2">
-                  <Text class="text-[13px] font-medium text-strong">
+                  <Text class="text-[14px] font-medium text-strong">
                     {(item().claim_status as { status: string }).status}
                   </Text>
                   <Text class="text-[12px] text-muted-foreground">

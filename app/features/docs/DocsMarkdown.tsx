@@ -92,7 +92,7 @@ function DiagramBlock(props: {
             <If when={check().state === "image"}>
               <View class="gap-2">
                 <If when={(check() as Extract<DiagramCheck, { state: "image" }>).stale}>
-                  <Text class="text-[12px] text-warning-text">{t("docs.diagram.stale")}</Text>
+                  <Text class="text-[13px] text-warning-text">{t("docs.diagram.stale")}</Text>
                 </If>
                 <Image
                   src={svgDataUrl((check() as Extract<DiagramCheck, { state: "image" }>).svg)}
@@ -116,10 +116,10 @@ function DiagramBlock(props: {
             </If>
             <If when={check().state === "invalid"}>
               <View class="gap-1.5">
-                <Text class="text-[12px] text-danger-text">{t("docs.diagram.invalid")}</Text>
+                <Text class="text-[13px] text-danger-text">{t("docs.diagram.invalid")}</Text>
                 <Each of={(check() as Extract<DiagramCheck, { state: "invalid" }>).issues} key={(_i, idx) => String(idx)}>
                   {(issue) => (
-                    <Text class="text-[12px] text-foreground">
+                    <Text class="text-[13px] text-foreground">
                       {t("docs.diagram.issue", {
                         element: issue().element,
                         field: issue().field,
@@ -143,7 +143,7 @@ function DiagramBlock(props: {
             </If>
             <If when={check().state !== "image"}>
               <View class="rounded-md border border-hairline bg-card p-3 gap-2">
-                <Text class="text-[12px] text-foreground" style={{ fontFamily: FONT_MONO }}>
+                <Text class="text-[13px] text-foreground" style={{ fontFamily: FONT_MONO }}>
                   {props.source}
                 </Text>
                 <CopyButton label="Copy source" value={props.source} />
@@ -200,7 +200,7 @@ function MermaidBlock(props: {
       <If
         when={props.renderMermaid}
         else={
-          <Text class="text-[12px] text-foreground" style={{ fontFamily: FONT_MONO }}>
+          <Text class="text-[13px] text-foreground" style={{ fontFamily: FONT_MONO }}>
             {props.source}
           </Text>
         }
@@ -214,8 +214,8 @@ function MermaidBlock(props: {
               when={state().svg}
               else={
                 <View class="gap-2">
-                  <Text class="text-[12px] text-danger-text">{t("docs.mermaid.failed")}</Text>
-                  <Text class="text-[12px] text-foreground" style={{ fontFamily: FONT_MONO }}>
+                  <Text class="text-[13px] text-danger-text">{t("docs.mermaid.failed")}</Text>
+                  <Text class="text-[13px] text-foreground" style={{ fontFamily: FONT_MONO }}>
                     {props.source}
                   </Text>
                 </View>
@@ -275,7 +275,7 @@ export function DocsMarkdown(props: DocsMarkdownProps) {
     }
     return (
       <RhCard class="p-3 bg-recessed">
-        <Text class="text-[12px] text-foreground" style={{ fontFamily: FONT_MONO }}>
+        <Text class="text-[13px] text-foreground" style={{ fontFamily: FONT_MONO }}>
           {source}
         </Text>
       </RhCard>

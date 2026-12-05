@@ -99,8 +99,8 @@ const SKILL_CELL: Readonly<
     tone: "danger",
   },
   not_supported: { key: "setup.skillState.notSupported", tone: "neutral" },
-  not_installed: { key: "setup.skillState.notInstalled", tone: "neutral" },
-  not_judged: { key: "setup.skillState.notJudged", tone: "neutral" },
+  not_installed: { key: "setup.skillState.notInstalled", tone: "unknown" },
+  not_judged: { key: "setup.skillState.notJudged", tone: "unknown" },
 };
 
 const SKILL_PROJECTION_CHECK = "doctor.skill-projection";
@@ -170,7 +170,7 @@ function CheckRow(props: { readonly check: SetupCheck }) {
       <View class="flex-row flex-wrap items-center justify-between gap-2">
         <View class="flex-row items-center gap-2 flex-1 min-w-0">
           <RhStatusDot tone={CHECK_TONE[props.check.status]} />
-          <Text class="text-[13px] font-medium text-strong">{props.check.title}</Text>
+          <Text class="text-[14px] font-medium text-strong">{props.check.title}</Text>
           <Text class="text-[12px] text-muted-foreground">
             {t(`setup.check.status.${props.check.status}`)}
           </Text>
@@ -194,7 +194,7 @@ function CheckRow(props: { readonly check: SetupCheck }) {
       </If>
       <If when={open()}>
         <View class="ml-4 rounded-md bg-recessed p-2.5">
-          <Text class="text-[12px] text-foreground" style={{ fontFamily: FONT_MONO }}>
+          <Text class="text-[13px] text-foreground" style={{ fontFamily: FONT_MONO }}>
             {props.check.detail}
           </Text>
         </View>
@@ -224,7 +224,7 @@ function SetupFrame(props: {
     <Scroll
       testID={`setup-page-${props.page}`}
       class="flex-1 bg-background"
-      contentClass="p-6 gap-5 max-w-6xl"
+      contentClass="px-8 pt-6 pb-12 gap-6 max-w-6xl"
     >
       <View class="border-b border-hairline pb-4">
         <Text class="text-[20px] font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
@@ -360,7 +360,7 @@ function ReportingLanguageCard(props: {
         }}
       />
       <If when={saveState() === "saved"}>
-        <Text class="text-[12px] font-medium text-success-text">{t("language.saved")}</Text>
+        <Text class="text-[13px] font-medium text-success-text">{t("language.saved")}</Text>
       </If>
       <If when={errorText()}>
         {(err) => <RhErrorBanner title={t("settings.refused.title")} detail={err()} />}
@@ -431,20 +431,20 @@ function QuotaSectionCard(props: { readonly quota: QuotaController }) {
           <If
             when={report().accounts.length > 0}
             else={
-              <Text class="text-[13px] text-muted-foreground">{t("setup.quota.empty")}</Text>
+              <Text class="text-[14px] text-muted-foreground">{t("setup.quota.empty")}</Text>
             }
           >
-            <View class="rounded-lg border border-hairline">
+            <View class="border-t border-hairline">
               <Each of={report().accounts} key={(a) => a.account}>
                 {(account) => (
                   <View class="px-3 py-3 border-b border-hairline gap-2">
                     <View class="flex-row flex-wrap items-center justify-between gap-2">
                       <View class="flex-row items-center gap-2">
-                        <Text class="text-[13px] font-semibold text-strong">
+                        <Text class="text-[14px] font-medium text-strong">
                           {t(`setup.quota.account.${account().account}`)}
                         </Text>
                         <RhStatusDot tone={QUOTA_TONE[account().state]} />
-                        <Text class="text-[12px] font-medium text-foreground">
+                        <Text class="text-[13px] font-medium text-foreground">
                           {t(`setup.quota.state.${account().state}`)}
                         </Text>
                       </View>
@@ -572,7 +572,7 @@ export function AgentsPage(props: AgentsPageProps) {
                     </If>
                   </View>
                   <If when={checks().length > 0}>
-                    <View class="rounded-lg border border-hairline">
+                    <View class="border-t border-hairline">
                       <Each of={shownChecks()} key={(c) => c.id}>
                         {(check) => <CheckRow check={check()} />}
                       </Each>
@@ -610,7 +610,7 @@ export function AgentsPage(props: AgentsPageProps) {
               <RhSectionHeader title={t("setup.hosts.title")} />
               <If when={snap()}>
                 {(s) => (
-                  <View class="rounded-lg border border-hairline">
+                  <View class="border-t border-hairline">
                     <Each of={s().hosts} key={(h) => h.host}>
                       {(facts) => {
                         const repair = () => hostCommand(s().checks, facts().host);
@@ -618,7 +618,7 @@ export function AgentsPage(props: AgentsPageProps) {
                           <View class="px-3 py-3 border-b border-hairline gap-2">
                             <View class="flex-row flex-wrap items-center justify-between gap-2">
                               <View class="flex-row items-center gap-2">
-                                <Text class="text-[14px] font-semibold text-strong">
+                                <Text class="text-[15px] font-semibold text-strong">
                                   {hostName(facts().host)}
                                 </Text>
                                 <If when={facts().cli_version}>
@@ -636,7 +636,7 @@ export function AgentsPage(props: AgentsPageProps) {
                             </View>
                             <View class="flex-row items-center gap-2">
                               <RhStatusDot tone={hostTone(facts())} />
-                              <Text class="text-[13px] text-foreground">{sentenceText(facts())}</Text>
+                              <Text class="text-[14px] text-foreground">{sentenceText(facts())}</Text>
                             </View>
                             <If when={repair()?.command}>
                               {(cmd) => <CommandLine command={cmd()} />}
@@ -670,19 +670,19 @@ export function AgentsPage(props: AgentsPageProps) {
                   <If
                     when={s().fleet.length > 0}
                     else={
-                      <Text class="text-[13px] text-muted-foreground">
+                      <Text class="text-[14px] text-muted-foreground">
                         {t("setup.fleet.empty")}
                       </Text>
                     }
                   >
-                    <View class="rounded-lg border border-hairline">
+                    <View class="border-t border-hairline">
                       <Each of={s().fleet} key={(r) => r.name}>
                         {(role) => (
                           <View class="px-3 py-2.5 border-b border-hairline gap-1.5">
                             <View class="flex-row flex-wrap items-center justify-between gap-2">
                               <View class="flex-row items-center gap-2">
                                 <Text
-                                  class="text-[13px] font-semibold text-strong"
+                                  class="text-[14px] font-medium text-strong"
                                   style={{ fontFamily: FONT_MONO }}
                                 >
                                   {role().name}
@@ -809,7 +809,7 @@ export function SkillsPage(props: SkillsPageProps) {
 
                     <If when={projection()}>
                       {(proj) => (
-                        <View class="rounded-lg border border-hairline">
+                        <View class="border-t border-hairline">
                           <CheckRow check={proj()} />
                         </View>
                       )}
@@ -817,7 +817,7 @@ export function SkillsPage(props: SkillsPageProps) {
 
                     <If when={abnormal() > 0 && s().install_selection !== null}>
                       <View class="gap-1.5">
-                        <Text class="text-[13px] text-foreground">
+                        <Text class="text-[14px] text-foreground">
                           {t("setup.skills.repair", {
                             selection:
                               s().install_selection === "all"
@@ -834,7 +834,7 @@ export function SkillsPage(props: SkillsPageProps) {
                     <If
                       when={skills().length > 0}
                       else={
-                        <Text class="text-[13px] text-muted-foreground">
+                        <Text class="text-[14px] text-muted-foreground">
                           {t("setup.skills.empty")}
                         </Text>
                       }
@@ -846,20 +846,20 @@ export function SkillsPage(props: SkillsPageProps) {
                         >
                           {(group) => (
                             <View class="gap-1.5">
-                              <Text class="text-[12px] font-semibold text-strong">
+                              <Text class="text-[13px] font-semibold text-strong">
                                 {t(
                                   group().tier === null
                                     ? "setup.skills.unknownTier"
                                     : `skills.tier.${group().tier!}`,
                                 )}
                               </Text>
-                              <View class="rounded-lg border border-hairline">
+                              <View class="border-t border-hairline">
                                 <Each of={group().rows} key={(sk) => sk.name}>
                                   {(skill) => (
                                     <View class="px-3 py-2.5 border-b border-hairline gap-1.5">
                                       <View class="flex-row flex-wrap items-center justify-between gap-2">
                                         <Text
-                                          class="text-[13px] font-medium text-strong"
+                                          class="text-[14px] font-medium text-strong"
                                           style={{ fontFamily: FONT_MONO }}
                                         >
                                           {skill().name}
@@ -912,7 +912,7 @@ export function SkillsPage(props: SkillsPageProps) {
                     <If
                       when={s().skill_roots.length > 0}
                       else={
-                        <Text class="text-[13px] text-muted-foreground">
+                        <Text class="text-[14px] text-muted-foreground">
                           {t("setup.skills.otherUnknown")}
                         </Text>
                       }
@@ -925,7 +925,7 @@ export function SkillsPage(props: SkillsPageProps) {
                           {(root) => (
                             <View class="gap-1.5">
                               <View class="flex-row flex-wrap items-center gap-2">
-                                <Text class="text-[12px] font-semibold text-strong">
+                                <Text class="text-[13px] font-semibold text-strong">
                                   {hostName(root().host)}
                                 </Text>
                                 <Text
@@ -950,7 +950,7 @@ export function SkillsPage(props: SkillsPageProps) {
                                   </Text>
                                 }
                               >
-                                <View class="rounded-lg border border-hairline">
+                                <View class="border-t border-hairline">
                                   <Each
                                     of={root().other_skills ?? []}
                                     key={(name) => name}
@@ -958,7 +958,7 @@ export function SkillsPage(props: SkillsPageProps) {
                                     {(name) => (
                                       <View class="px-3 py-2 border-b border-hairline flex-row flex-wrap items-center gap-3">
                                         <Text
-                                          class="text-[13px] text-strong w-52"
+                                          class="text-[14px] text-strong w-52"
                                           style={{ fontFamily: FONT_MONO }}
                                         >
                                           {name()}
@@ -1014,16 +1014,16 @@ export function HooksPage(props: HooksPageProps) {
             <View class="gap-4">
               <RhCard class="gap-3">
                 <RhSectionHeader title={t("setup.hooks.managed")} />
-                <View class="rounded-lg border border-hairline">
+                <View class="border-t border-hairline">
                   <Each of={s().hosts} key={(h) => h.host}>
                     {(facts) => (
                       <View class="px-3 py-2.5 border-b border-hairline gap-1">
                         <View class="flex-row flex-wrap items-center gap-2">
-                          <Text class="text-[13px] font-semibold text-strong w-40">
+                          <Text class="text-[14px] font-medium text-strong w-40">
                             {hostName(facts().host)}
                           </Text>
                           <RhStatusDot tone={hostTone(facts())} />
-                          <Text class="text-[13px] text-foreground">
+                          <Text class="text-[14px] text-foreground">
                             {sentenceText(facts())}
                           </Text>
                         </View>
@@ -1055,7 +1055,7 @@ export function HooksPage(props: HooksPageProps) {
                 <If
                   when={s().hook_usage}
                   else={
-                    <Text class="text-[13px] text-muted-foreground">
+                    <Text class="text-[14px] text-muted-foreground">
                       {t("setup.hooks.usageUnknown")}
                     </Text>
                   }
@@ -1068,7 +1068,7 @@ export function HooksPage(props: HooksPageProps) {
                       <If
                         when={usage().routes.length > 0}
                         else={
-                          <Text class="text-[13px] text-muted-foreground">
+                          <Text class="text-[14px] text-muted-foreground">
                             {t("setup.hooks.noCalls")}
                           </Text>
                         }
@@ -1081,7 +1081,7 @@ export function HooksPage(props: HooksPageProps) {
                             {(row) => (
                               <View class="flex-row flex-wrap items-center justify-between gap-2 py-1 border-b border-hairline">
                                 <Text
-                                  class="text-[12px] text-strong"
+                                  class="text-[13px] text-strong"
                                   style={{ fontFamily: FONT_MONO }}
                                 >
                                   {`${row().event}.${row().route_id} · ${hostName(row().host)}`}
@@ -1100,13 +1100,13 @@ export function HooksPage(props: HooksPageProps) {
                         </View>
                       </If>
 
-                      <Text class="text-[13px] font-medium text-strong">
+                      <Text class="text-[14px] font-medium text-strong">
                         {t("setup.hooks.denials")}
                       </Text>
                       <If
                         when={usage().recent_denials.length > 0}
                         else={
-                          <Text class="text-[13px] text-muted-foreground">
+                          <Text class="text-[14px] text-muted-foreground">
                             {t("setup.hooks.noDenials")}
                           </Text>
                         }
@@ -1121,7 +1121,7 @@ export function HooksPage(props: HooksPageProps) {
                                 <Text class="text-[11px] text-muted-foreground">
                                   {`${denial().at} · ${denial().guard}`}
                                 </Text>
-                                <Text class="text-[12px] text-foreground">
+                                <Text class="text-[13px] text-foreground">
                                   {denial().reason}
                                 </Text>
                               </View>
@@ -1150,7 +1150,7 @@ export function HooksPage(props: HooksPageProps) {
                 <If
                   when={s().hooks.length > 0}
                   else={
-                    <Text class="text-[13px] text-muted-foreground">
+                    <Text class="text-[14px] text-muted-foreground">
                       {t("setup.hooks.empty")}
                     </Text>
                   }
@@ -1161,7 +1161,7 @@ export function HooksPage(props: HooksPageProps) {
                         <View class="gap-1.5">
                           <View class="flex-row items-center gap-2">
                             <Text
-                              class="text-[12px] font-semibold text-strong"
+                              class="text-[13px] font-semibold text-strong"
                               style={{ fontFamily: FONT_MONO }}
                             >
                               {event().event}
@@ -1172,13 +1172,13 @@ export function HooksPage(props: HooksPageProps) {
                               label={String(event().routes.length)}
                             />
                           </View>
-                          <View class="rounded-lg border border-hairline">
+                          <View class="border-t border-hairline">
                             <Each of={event().routes} key={(r) => r.route_id}>
                               {(route) => (
                                 <View class="px-3 py-2 border-b border-hairline gap-1">
                                   <View class="flex-row flex-wrap items-center justify-between gap-2">
                                     <Text
-                                      class="text-[13px] text-strong"
+                                      class="text-[14px] text-strong"
                                       style={{ fontFamily: FONT_MONO }}
                                     >
                                       {route().route_id}

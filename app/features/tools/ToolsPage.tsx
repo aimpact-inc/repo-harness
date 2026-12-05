@@ -55,7 +55,7 @@ export function ToolGroup(props: ToolGroupProps) {
                 class="flex-row items-center justify-between gap-4 px-3 py-2 hover:bg-fill-hover rounded-sm"
               >
                 <View class="flex-1 min-w-0 gap-0.5">
-                  <Text class="text-[13px] font-medium text-strong">{tool().name}</Text>
+                  <Text class="text-[14px] font-medium text-strong">{tool().name}</Text>
                   <Text class="text-[11px] text-muted-foreground">
                     {t(`tools.category.${tool().category}`)}
                   </Text>
@@ -118,15 +118,15 @@ export function ToolsPage(props: ToolsPageProps) {
             class="flex-row items-center justify-between gap-4 px-3 py-2.5 hover:bg-fill-hover rounded-sm"
           >
             <View class="flex-1 min-w-0 gap-0.5">
-              <Text class="text-[13px] font-medium text-strong">{tool().name}</Text>
+              <Text class="text-[14px] font-medium text-strong">{tool().name}</Text>
               <Text class="text-[11px] text-muted-foreground">
                 {t(`tools.category.${tool().category}`)}
               </Text>
             </View>
             <View class="flex-row items-center gap-3 shrink-0">
               <View class="flex-row items-center gap-1.5">
-                <RhStatusDot tone="neutral" />
-                <Text class="text-[12px] text-foreground">
+                <RhStatusDot tone="unknown" />
+                <Text class="text-[13px] text-foreground">
                   {t(`tools.status.${toolStatus(tool())}`)}
                 </Text>
               </View>
@@ -142,12 +142,12 @@ export function ToolsPage(props: ToolsPageProps) {
   );
 
   return (
-    <Scroll testID="tools-page" class="flex-1 bg-background" contentClass="p-6 gap-5 max-w-6xl">
+    <Scroll testID="tools-page" class="flex-1 bg-background" contentClass="px-8 pt-6 pb-12 gap-6 max-w-6xl">
       <View class="gap-1 border-b border-hairline pb-4">
         <Text class="text-[20px] font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
           {t("nav.tools")}
         </Text>
-        <Text class="text-[13px] text-muted-foreground">{t("tools.boundary")}</Text>
+        <Text class="text-[14px] text-muted-foreground">{t("tools.boundary")}</Text>
       </View>
 
       <View class="gap-2">
@@ -199,7 +199,7 @@ export function ToolsPage(props: ToolsPageProps) {
                       const tierEntries = () => entries().filter((item) => item.tier === tier);
                       return (
                         <View class="gap-1.5">
-                          <Text class="px-2 text-[12px] font-semibold text-strong">
+                          <Text class="px-2 text-[13px] font-semibold text-strong">
                             {t(`skills.tier.${tier}`)}
                           </Text>
                           <If
@@ -232,7 +232,7 @@ export function ToolsPage(props: ToolsPageProps) {
         <If when={selected()}>
           {(tool) => (
             <View class="gap-4">
-              <Text class="text-[13px] text-foreground">{tool().summary[operatorLocale()]}</Text>
+              <Text class="text-[14px] text-foreground">{tool().summary[operatorLocale()]}</Text>
               <View class="gap-1">
                 <RhKeyValue label={t("tools.column.category")} value={t(`tools.category.${tool().category}`)} />
                 <RhKeyValue label={t("tools.column.license")} value={tool().license ?? t("tools.licenseUnknown")} />

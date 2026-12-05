@@ -53,7 +53,7 @@ function RulesFailureCard(props: {
               : "danger"
           }
         />
-        <Text class="text-[13px] text-foreground">
+        <Text class="text-[14px] text-foreground">
           {props.read.state === "unavailable"
             ? t(`rules.reason.${props.read.reason}`)
             : t("rules.refused.unknown", {
@@ -136,12 +136,12 @@ export function RulesPage(props: RulesPageProps) {
   const now = () => Date.now();
 
   return (
-    <Scroll testID="rules-page" class="flex-1 bg-background" contentClass="p-6 gap-5 max-w-6xl">
+    <Scroll testID="rules-page" class="flex-1 bg-background" contentClass="px-8 pt-6 pb-12 gap-6 max-w-6xl">
       <View class="border-b border-hairline pb-4 gap-1">
         <Text class="text-[20px] font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
           {t("nav.rules")}
         </Text>
-        <Text class="text-[13px] text-muted-foreground">{t("rules.boundary")}</Text>
+        <Text class="text-[14px] text-muted-foreground">{t("rules.boundary")}</Text>
       </View>
 
       <If
@@ -303,7 +303,7 @@ export function RulesPage(props: RulesPageProps) {
                                   <View class="flex-row flex-wrap items-center justify-between gap-2">
                                     <View class="flex-1 min-w-0">
                                       <Text
-                                        class="text-[13px] font-semibold text-strong"
+                                        class="text-[14px] font-medium text-strong"
                                         style={{ fontFamily: FONT_MONO }}
                                       >
                                         {theme().key}
@@ -325,7 +325,7 @@ export function RulesPage(props: RulesPageProps) {
                                     <Each of={theme().actions} key={(a) => a.candidate_id}>
                                       {(action) => (
                                         <View class="flex-row items-center gap-1.5">
-                                          <Text class="text-[12px] text-foreground">
+                                          <Text class="text-[13px] text-foreground">
                                             {t(`rules.action.${action().kind}`)}
                                           </Text>
                                           <ProgressLabel task={action().task} />
@@ -351,7 +351,7 @@ export function RulesPage(props: RulesPageProps) {
                                 <View class="flex-row flex-wrap items-center justify-between gap-2">
                                   <View class="flex-1 min-w-0">
                                     <Text
-                                      class="text-[13px] font-semibold text-strong"
+                                      class="text-[14px] font-medium text-strong"
                                       style={{ fontFamily: FONT_MONO }}
                                     >
                                       {theme().key}
@@ -367,7 +367,7 @@ export function RulesPage(props: RulesPageProps) {
                                     {t("rules.seen", { count: theme().seen })}
                                   </Text>
                                   <Text
-                                    class="text-[12px] text-foreground"
+                                    class="text-[13px] text-foreground"
                                     style={{ fontFamily: FONT_MONO }}
                                   >
                                     {theme().enforced_by}
@@ -395,7 +395,7 @@ export function RulesPage(props: RulesPageProps) {
                               <View class="flex-row items-center gap-2">
                                 <RhStatusDot tone="danger" />
                                 <Text
-                                  class="text-[13px] font-semibold text-strong"
+                                  class="text-[14px] font-medium text-strong"
                                   style={{ fontFamily: FONT_MONO }}
                                 >
                                   {t("rules.ledger.error.line", { line: err().line })}
@@ -410,7 +410,7 @@ export function RulesPage(props: RulesPageProps) {
                                 </If>
                               </View>
                               <Text
-                                class="text-[12px] text-foreground"
+                                class="text-[13px] text-foreground"
                                 style={{ fontFamily: FONT_MONO }}
                               >
                                 {`${err().field}: ${err().value}`}

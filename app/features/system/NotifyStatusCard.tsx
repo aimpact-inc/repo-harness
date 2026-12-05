@@ -55,7 +55,7 @@ export function NotifyStatusCard(props: NotifyStatusCardProps) {
             when={loader.state() === "error"}
             else={<RhSpinner label={t("notify.loading")} />}
           >
-            <Text class="text-[13px] text-muted-foreground">{t("notify.unavailable")}</Text>
+            <Text class="text-[14px] text-muted-foreground">{t("notify.unavailable")}</Text>
           </If>
         }
       >

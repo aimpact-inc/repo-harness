@@ -396,7 +396,7 @@ export function BoardPage(props: BoardPageProps) {
   };
 
   return (
-    <Scroll testID="board-page" class="flex-1 bg-background" contentClass="p-6 gap-5 max-w-6xl">
+    <Scroll testID="board-page" class="flex-1 bg-background" contentClass="px-8 pt-6 pb-12 gap-6 max-w-6xl">
       <View class="flex-row flex-wrap items-center justify-between gap-3 border-b border-hairline pb-4">
         <View class="flex-row items-center gap-3">
           <Text
@@ -566,7 +566,7 @@ export function BoardPage(props: BoardPageProps) {
       <If when={!isSeatsSubpage() && layout() === "list" && place() === null}>
         <View class="gap-4">
           <View class="flex-row flex-wrap items-center justify-between gap-3">
-            <Text class="text-[16px] font-semibold text-strong">
+            <Text class="text-[18px] font-semibold text-strong">
               {t("board.subject.title")}
             </Text>
             <View class="flex-row flex-wrap items-center gap-2">
@@ -698,7 +698,7 @@ export function BoardPage(props: BoardPageProps) {
                                 </Text>
                               </View>
                               <View class="flex-row items-center gap-4 shrink-0">
-                                <Text class="text-[12px] text-foreground">
+                                <Text class="text-[13px] text-foreground">
                                   {`${p().sub_issues.completed}/${p().sub_issues.total}`}
                                 </Text>
                                 <Text class="text-[12px] text-muted-foreground">
@@ -820,7 +820,7 @@ export function BoardPage(props: BoardPageProps) {
               <View class="gap-4">
                 <View class="flex-row flex-wrap items-center justify-between gap-3">
                   <View class="flex-row flex-wrap items-center gap-2">
-                    <Text class="text-[16px] font-semibold text-strong">
+                    <Text class="text-[18px] font-semibold text-strong">
                       {t("board.parent", { number: b().parent.number })}
                     </Text>
                     <ExternalLink href={b().parent.url} label={b().parent.title} />
@@ -867,7 +867,7 @@ export function BoardPage(props: BoardPageProps) {
                 <If when={findings().length > 0}>
                   <RhCard class="p-0 overflow-hidden gap-0">
                     <View class="px-4 py-3 border-b border-hairline flex-row items-center justify-between">
-                      <Text class="text-[14px] font-semibold text-strong">
+                      <Text class="text-[15px] font-semibold text-strong">
                         {t("board.attention.title")}
                       </Text>
                       <RhBadge tone="warning" mono label={String(findings().length)} />
@@ -894,7 +894,7 @@ export function BoardPage(props: BoardPageProps) {
                                 tone={f().route === "orchestrator" ? "accent" : "warning"}
                               />
                               <View class="flex-1 min-w-0 gap-0.5">
-                                <Text class="text-[13px] font-medium text-strong">
+                                <Text class="text-[14px] font-medium text-strong">
                                   {it() ? it()!.title : f().message}
                                 </Text>
                                 <Text class="text-[12px] text-muted-foreground">
@@ -931,7 +931,7 @@ export function BoardPage(props: BoardPageProps) {
                 <If when={inflight().length > 0}>
                   <RhCard class="p-0 overflow-hidden gap-0">
                     <View class="px-4 py-3 border-b border-hairline flex-row items-center justify-between">
-                      <Text class="text-[14px] font-semibold text-strong">
+                      <Text class="text-[15px] font-semibold text-strong">
                         {t("board.inflight.title")}
                       </Text>
                       <RhBadge tone="neutral" mono label={String(inflight().length)} />
@@ -953,7 +953,7 @@ export function BoardPage(props: BoardPageProps) {
                             <View class="flex-row items-start gap-2.5 flex-1 min-w-0">
                               <RhStatusDot tone={STAGE_TONE[st()]} />
                               <View class="flex-1 min-w-0 gap-0.5">
-                                <Text class="text-[13px] font-medium text-strong">
+                                <Text class="text-[14px] font-medium text-strong">
                                   {it().title}
                                 </Text>
                                 <Text class="text-[11px] text-muted-foreground">
@@ -1027,7 +1027,7 @@ export function BoardPage(props: BoardPageProps) {
                             <View class="px-4 py-2.5 border-b border-hairline flex-row items-center justify-between gap-3">
                               <View class="flex-row items-center gap-2 flex-1 min-w-0">
                                 <RhStatusDot tone="neutral" />
-                                <Text class="text-[13px] text-foreground flex-1 min-w-0">
+                                <Text class="text-[14px] text-foreground flex-1 min-w-0">
                                   {b().items.find((it) => pr().closes.includes(it.number))
                                     ?.title ?? pr().head_ref}
                                 </Text>

@@ -83,7 +83,7 @@ function SizeBars(props: { readonly band: LayerBand }) {
           {(row) => (
             <View class="gap-0.5">
               <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-[12px] text-foreground truncate">{row().name}</Text>
+                <Text class="text-[13px] text-foreground truncate">{row().name}</Text>
                 <Text class="text-[11px] text-muted-foreground tabular-nums" style={{ fontFamily: FONT_MONO }}>
                   {compactLines(row().lines)}
                 </Text>
@@ -154,7 +154,7 @@ function LayerDirectionViolations(props: {
             <Each of={pairs()} key={(p) => `${p.source}->${p.target}`}>
               {(pair) => (
                 <View class="flex-row items-center gap-2">
-                  <Text class="text-[12px] text-foreground">
+                  <Text class="text-[13px] text-foreground">
                     {pair().source} → {pair().target}
                   </Text>
                   <Text class="text-[11px] tabular-nums" style={{ fontFamily: FONT_MONO }}>
@@ -211,7 +211,7 @@ function LayerDetails(props: {
                     mono
                     label={t(`architecture.modules.direction.${direction()}` as OperatorMessageKey)}
                   />
-                  <Text class="text-[12px] text-foreground">
+                  <Text class="text-[13px] text-foreground">
                     {direction() === "out" ? lane().target : lane().source}
                   </Text>
                   <If when={lane().protocols.length > 0}>
@@ -242,7 +242,7 @@ function LayerDetails(props: {
       <View class="gap-1">
         <Each of={props.band.members} key={(m) => m.node.id}>
           {(member) => (
-            <Text class="text-[12px] text-foreground">
+            <Text class="text-[13px] text-foreground">
               {member().node.name} <Text class="text-muted-foreground">{member().node.kind}</Text>
             </Text>
           )}

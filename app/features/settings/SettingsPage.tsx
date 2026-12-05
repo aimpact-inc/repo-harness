@@ -52,7 +52,7 @@ function refusalText(error: OperatorApiErrorV1): {
 
 const INSTALL_TONE: Readonly<Record<AgentRuntimeSettingsEntryV1["installation"]["kind"], SemanticTone>> = {
   available: "ok",
-  not_found: "neutral",
+  not_found: "unknown",
   unsupported: "neutral",
   dependency_missing: "warning",
   host_setup_required: "warning",
@@ -265,7 +265,7 @@ export function SaveResult(props: {
       </If>
 
       <If when={props.save.kind === "saved"}>
-        <Text class="text-[13px] font-medium text-success-text">
+        <Text class="text-[14px] font-medium text-success-text">
           {props.save.kind === "saved"
             ? props.save.changed === 0
               ? t("settings.savedNone")
@@ -289,13 +289,13 @@ function RuntimeGroup(props: {
     <If when={props.rows.length > 0}>
       <View class="gap-2">
         <Text class="text-[12px] font-medium text-muted-foreground">{props.title}</Text>
-        <View class="rounded-lg border border-hairline">
+        <View class="border-t border-hairline">
           <Each of={props.rows} key={(row) => row.id}>
             {(row) => (
               <View class="px-3 py-3 flex-row flex-wrap items-center justify-between gap-3 border-b border-hairline">
                 <View class="flex-1 min-w-0 gap-1">
                   <View class="flex-row items-center gap-2">
-                    <Text class="text-[13px] font-medium text-strong" style={{ fontFamily: FONT_MONO }}>
+                    <Text class="text-[14px] font-medium text-strong" style={{ fontFamily: FONT_MONO }}>
                       {row().id}
                     </Text>
                     <If when={props.docsAvailable && props.draft.default_docs === row().id}>
@@ -507,7 +507,7 @@ export function AgentSettings(props: {
 
                 <If when={docsAvailable()}>
                   <View class="gap-2">
-                    <Text class="text-[13px] font-semibold text-strong">
+                    <Text class="text-[14px] font-medium text-strong">
                       {t("settings.defaultDocs.title")}
                     </Text>
                     <If

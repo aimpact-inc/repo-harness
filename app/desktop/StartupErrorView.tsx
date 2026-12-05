@@ -65,10 +65,10 @@ export function StartupErrorView(props: StartupErrorViewProps) {
         </View>
 
         <View class="rounded-md border border-border bg-recessed p-3.5 gap-1.5">
-          <Text class="text-[12px] font-semibold text-strong">
+          <Text class="text-[13px] font-semibold text-strong">
             {t("desktop.nextActionLabel")}
           </Text>
-          <Text class="text-[13px] text-foreground">
+          <Text class="text-[14px] text-foreground">
             {props.status.nextAction ?? ""}
           </Text>
         </View>

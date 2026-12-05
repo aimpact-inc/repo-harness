@@ -32,7 +32,7 @@ const SOURCE_TONE: Readonly<Record<DevActivitySourceHealth["status"], SemanticTo
   ok: "ok",
   stale: "warning",
   unavailable: "danger",
-  not_configured: "neutral",
+  not_configured: "unknown",
 };
 
 export interface RepositoriesPageProps {
@@ -56,14 +56,14 @@ export function RepositoriesPage(props: RepositoriesPageProps) {
   const now = () => Date.now();
 
   return (
-    <Scroll testID="repositories-page" class="flex-1 bg-background" contentClass="p-6 gap-4 max-w-6xl">
+    <Scroll testID="repositories-page" class="flex-1 bg-background" contentClass="px-8 pt-6 pb-12 gap-6 max-w-6xl">
       <RhSectionHeader
         title={t("nav.repositories")}
         right={<RhBadge tone="neutral" mono label={String(props.repositories.length)} />}
       />
 
       <If when={props.error}>
-        <Text class="text-[12px] text-warning-text">{t("freshness.repositories.refreshFailed")}</Text>
+        <Text class="text-[13px] text-warning-text">{t("freshness.repositories.refreshFailed")}</Text>
       </If>
 
       <If
@@ -110,7 +110,7 @@ export function RepositoriesPage(props: RepositoriesPageProps) {
                       class="flex-row items-center gap-3 flex-1 min-w-0 hover:opacity-85"
                     >
                       <View class="w-8 h-8 rounded-md bg-recessed items-center justify-center shrink-0">
-                        <Text class="text-[14px] font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
+                        <Text class="text-[15px] font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
                           {repo().display_name.slice(0, 1).toUpperCase()}
                         </Text>
                       </View>
@@ -227,7 +227,7 @@ export function RepositoriesPage(props: RepositoriesPageProps) {
                 <View class="flex-row items-center gap-3 flex-1 min-w-0">
                   <Mascot name="buddy-sleep" size={32} />
                   <View class="flex-1 min-w-0">
-                    <Text class="text-[13px] font-medium text-strong">
+                    <Text class="text-[14px] font-medium text-strong">
                       {t("repositories.stale", { count: props.staleCount })}
                     </Text>
                     <Text class="text-[12px] text-muted-foreground">
@@ -245,7 +245,7 @@ export function RepositoriesPage(props: RepositoriesPageProps) {
                 <View class="gap-2 pl-11">
                   <Text class="text-[12px] text-muted-foreground">{t("repositories.staleBody")}</Text>
                   <CommandLine command="rh fleet prune" />
-                  <Text class="text-[12px] text-danger-text">{t("repositories.staleApply")}</Text>
+                  <Text class="text-[13px] text-danger-text">{t("repositories.staleApply")}</Text>
                   <CommandLine command="rh fleet prune --apply --expected-revision <digest>" />
                 </View>
               </If>

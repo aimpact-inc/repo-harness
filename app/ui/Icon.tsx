@@ -1,5 +1,5 @@
 import { Canvas, Image, token, type CanvasRenderingContext2D } from "nsh";
-import CarrotMark from "../../assets/logos/repo-harness-carrot-mark.svg";
+import CarrotMark from "../../assets/logos/repo-harness-carrot-mark-transparent.svg";
 
 export type IconName =
   | "carrot"
@@ -430,7 +430,8 @@ export function Icon(props: IconProps) {
       <Image
         src={CarrotMark}
         class={props.class}
-        style={{ width: size(), height: size(), borderRadius: 4 }}
+        // Transparent 9 x 12 pixel mark (design system logo rule for in-app use).
+        style={{ width: Math.round((size() * 3) / 4), height: size() }}
       />
     </If>
   );

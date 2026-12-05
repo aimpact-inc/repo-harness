@@ -46,7 +46,7 @@ const TOOL_ACTIVITY_MODES = [
 const AUTH_TONE: Readonly<Record<AntigravityAcpStatusV1["auth"]["status"], SemanticTone>> = {
   authenticated: "ok",
   unauthenticated: "warning",
-  unknown: "neutral",
+  unknown: "unknown",
 };
 
 function AcpWriteFeedback(props: {
@@ -95,7 +95,7 @@ function AcpWriteFeedback(props: {
               />
             }
           >
-            <Text class="text-[12px] font-medium text-success-text">{msg() as string}</Text>
+            <Text class="text-[13px] font-medium text-success-text">{msg() as string}</Text>
           </If>
         )}
       </If>
@@ -203,7 +203,7 @@ export function AntigravityAcpPage(props: AntigravityAcpPageProps) {
   };
 
   return (
-    <Scroll testID="antigravity-acp-page" class="flex-1 bg-background" contentClass="p-6 gap-5 max-w-6xl">
+    <Scroll testID="antigravity-acp-page" class="flex-1 bg-background" contentClass="px-8 pt-6 pb-12 gap-6 max-w-6xl">
       <View class="border-b border-hairline pb-4 flex-row items-center justify-between gap-3">
         <Text
           class="text-[20px] font-semibold text-strong"
@@ -302,7 +302,7 @@ export function AntigravityAcpPage(props: AntigravityAcpPageProps) {
                         {t("acp.plugin.pi")}
                       </Text>
                       <RhStatusDot tone={s().pi.installed ? "ok" : "warning"} />
-                      <Text class="text-[13px] text-foreground">
+                      <Text class="text-[14px] text-foreground">
                         {s().pi.version ?? t(s().pi.installed ? "acp.installed" : "acp.missing")}
                       </Text>
                     </View>
@@ -311,7 +311,7 @@ export function AntigravityAcpPage(props: AntigravityAcpPageProps) {
                         {t("acp.plugin.installedVersion")}
                       </Text>
                       <RhStatusDot tone={pkg().pin_matches ? "ok" : "warning"} />
-                      <Text class="text-[13px] text-foreground">
+                      <Text class="text-[14px] text-foreground">
                         {pkg().version ??
                           t(pkg().installed ? "acp.unknownVersion" : "acp.missing")}
                       </Text>
@@ -352,7 +352,7 @@ export function AntigravityAcpPage(props: AntigravityAcpPageProps) {
                   <RhSectionHeader title={t("acp.login.title")} />
                   <View class="flex-row items-center gap-2">
                     <RhStatusDot tone={AUTH_TONE[s().auth.status]} />
-                    <Text class="text-[13px] font-medium text-strong">
+                    <Text class="text-[14px] font-medium text-strong">
                       {t(`acp.auth.${s().auth.status}`)}
                     </Text>
                   </View>
@@ -512,11 +512,11 @@ export function AntigravityAcpPage(props: AntigravityAcpPageProps) {
               <RhCard class="gap-2.5">
                 <RhSectionHeader title={t("acp.runtime.title")} />
                 <View class="flex-row flex-wrap items-center gap-3">
-                  <Text class="text-[13px] font-medium text-strong" style={{ fontFamily: FONT_MONO }}>
+                  <Text class="text-[14px] font-medium text-strong" style={{ fontFamily: FONT_MONO }}>
                     {t("acp.runtime.binary")}
                   </Text>
                   <RhStatusDot tone={s().acp_runtime.installed ? "ok" : "warning"} />
-                  <Text class="text-[13px] text-foreground">
+                  <Text class="text-[14px] text-foreground">
                     {s().acp_runtime.version ??
                       t(s().acp_runtime.installed ? "acp.unknownVersion" : "acp.missing")}
                   </Text>

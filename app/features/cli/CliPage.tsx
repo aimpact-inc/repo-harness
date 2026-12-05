@@ -46,7 +46,7 @@ function CliRow(props: { readonly entry: CliInventoryEntry }) {
   return (
     <View class="py-3.5 gap-2 border-b border-hairline">
       <View class="flex-row flex-wrap items-center gap-2">
-        <Text class="text-[14px] font-semibold text-strong" style={{ fontFamily: FONT_MONO }}>
+        <Text class="text-[15px] font-semibold text-strong" style={{ fontFamily: FONT_MONO }}>
           {props.entry.commands.join(", ")}
         </Text>
         <Text class="text-[12px] text-muted-foreground">
@@ -196,7 +196,7 @@ export function CliPage(props: CliPageProps) {
   const now = () => Date.now();
 
   return (
-    <Scroll testID="cli-page" class="flex-1 bg-background" contentClass="p-6 gap-5 max-w-6xl">
+    <Scroll testID="cli-page" class="flex-1 bg-background" contentClass="px-8 pt-6 pb-12 gap-6 max-w-6xl">
       <View class="border-b border-hairline pb-4 gap-1">
         <Text
           class="text-[20px] font-semibold text-strong"
@@ -204,7 +204,7 @@ export function CliPage(props: CliPageProps) {
         >
           {t("nav.cli")}
         </Text>
-        <Text class="text-[13px] text-muted-foreground">{t("cli.scope")}</Text>
+        <Text class="text-[14px] text-muted-foreground">{t("cli.scope")}</Text>
       </View>
 
       <If

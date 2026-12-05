@@ -55,7 +55,7 @@ const PROGRESS_TONE: Readonly<Record<RuleTaskV1["progress"], SemanticTone>> = {
   closed_unfinished: "neutral",
   pr_rejected: "warning",
   failed: "danger",
-  unknown: "neutral",
+  unknown: "unknown",
 };
 
 const OPEN_PROGRESS: readonly RuleTaskV1["progress"][] = [
@@ -88,7 +88,7 @@ export function ProgressLabel(props: { readonly task: RuleTaskV1 | null | undefi
           <RhStatusDot tone={PROGRESS_TONE[task().progress]} />
           <If
             when={task().progress === "merged" && task().pull_request !== null}
-            else={<Text class="text-[12px] text-foreground">{progressText(task())}</Text>}
+            else={<Text class="text-[13px] text-foreground">{progressText(task())}</Text>}
           >
             <ExternalLink href={task().pull_request!.url} label={progressText(task())} />
           </If>
@@ -352,7 +352,7 @@ function CandidateActionBody(props: {
           <If
             when={parts()}
             else={
-              <Text class="text-[13px] text-muted-foreground">
+              <Text class="text-[14px] text-muted-foreground">
                 {t("rules.drawer.prompt.none")}
               </Text>
             }
@@ -435,7 +435,7 @@ function CandidateActionBody(props: {
       </If>
 
       <If when={outcome().kind === "not_filed"}>
-        <Text class="text-[13px] text-muted-foreground">{t("rules.reconcile.notFiled")}</Text>
+        <Text class="text-[14px] text-muted-foreground">{t("rules.reconcile.notFiled")}</Text>
       </If>
 
       <View class="flex-row flex-wrap items-center gap-2 border-t border-hairline pt-3">
@@ -520,7 +520,7 @@ export function RulesCandidateDrawer(props: RulesCandidateDrawerProps) {
       <If
         when={match()?.theme && match()?.action}
         else={
-          <Text class="text-[13px] text-foreground">{t("rules.drawer.notFound")}</Text>
+          <Text class="text-[14px] text-foreground">{t("rules.drawer.notFound")}</Text>
         }
       >
         {() => {

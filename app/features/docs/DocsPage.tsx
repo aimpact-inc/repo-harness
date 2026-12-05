@@ -49,7 +49,7 @@ function DocsRefusal(props: {
       <View class="flex-row items-start gap-2.5">
         <RhStatusDot tone={isWaiting() ? "warning" : "danger"} />
         <View class="flex-1 min-w-0 gap-1">
-          <Text class="text-[13px] text-foreground">
+          <Text class="text-[14px] text-foreground">
             {t(`docs.reason.${props.read.reason}` as OperatorMessageKey)}
           </Text>
           <If when={props.read.reason === "github_remote_missing" && props.read.detail}>
@@ -124,7 +124,7 @@ function DirectoryRows(props: {
                   >
                     {isOpen() ? "▾" : "▸"}
                   </Text>
-                  <Text class="text-[13px] font-medium text-strong truncate">
+                  <Text class="text-[14px] font-medium text-strong truncate">
                     {child().name}
                   </Text>
                 </View>
@@ -163,7 +163,7 @@ function DirectoryRows(props: {
               style={{ paddingLeft: fileIndent() }}
             >
               <Text
-                class={`text-[13px] truncate ${
+                class={`text-[14px] truncate ${
                   active() ? "font-medium text-strong" : "text-foreground"
                 }`}
               >
@@ -190,7 +190,7 @@ function SourceLines(props: { readonly file: DocsFileV1 }) {
               {String(line().number)}
             </Text>
             <View class="flex-1 min-w-0">
-              <Text class="text-[12px] text-foreground" style={{ fontFamily: FONT_MONO }}>
+              <Text class="text-[13px] text-foreground" style={{ fontFamily: FONT_MONO }}>
                 {line().text.replace(/\r?\n$/u, "")}
               </Text>
             </View>
@@ -301,7 +301,7 @@ export function DocsPage(props: DocsPageProps) {
           else={
             <View class="p-6 flex-row items-center gap-2">
               <RhSpinner />
-              <Text class="text-[13px] text-muted-foreground">{t("docs.loading")}</Text>
+              <Text class="text-[14px] text-muted-foreground">{t("docs.loading")}</Text>
             </View>
           }
         >
@@ -331,7 +331,7 @@ export function DocsPage(props: DocsPageProps) {
                       <View class="pb-2 border-b border-hairline gap-0.5">
                         <View class="flex-row items-baseline justify-between gap-2">
                           <Text
-                            class="text-[13px] font-semibold text-strong"
+                            class="text-[14px] font-medium text-strong"
                             style={{ fontFamily: FONT_MONO }}
                           >
                             docs/
@@ -357,7 +357,7 @@ export function DocsPage(props: DocsPageProps) {
                       <If
                         when={tree().files.length > 0}
                         else={
-                          <Text class="py-2 text-[13px] text-muted-foreground">
+                          <Text class="py-2 text-[14px] text-muted-foreground">
                             {t("docs.tree.empty")}
                           </Text>
                         }
@@ -388,7 +388,7 @@ export function DocsPage(props: DocsPageProps) {
                             else={
                               <View class="flex-row items-center gap-2">
                                 <RhSpinner />
-                                <Text class="text-[13px] text-muted-foreground">
+                                <Text class="text-[14px] text-muted-foreground">
                                   {t("docs.file.loading")}
                                 </Text>
                               </View>
@@ -400,7 +400,7 @@ export function DocsPage(props: DocsPageProps) {
                                 else={
                                   <View class="gap-3">
                                     <Text
-                                      class="text-[14px] font-semibold text-strong"
+                                      class="text-[15px] font-semibold text-strong"
                                       style={{ fontFamily: FONT_MONO }}
                                     >
                                       {selectedPath()}
@@ -428,7 +428,7 @@ export function DocsPage(props: DocsPageProps) {
                                     <View class="w-full gap-4">
                                       <View class="pb-3 border-b border-hairline gap-1.5">
                                         <Text
-                                          class="text-[14px] font-semibold text-strong"
+                                          class="text-[15px] font-semibold text-strong"
                                           style={{ fontFamily: FONT_MONO }}
                                         >
                                           {file().path}

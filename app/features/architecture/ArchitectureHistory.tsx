@@ -391,7 +391,7 @@ function HistoryInspector(props: {
     return (
       <RhCard class="w-80 shrink-0 p-3">
         <View class="gap-1 rounded border border-border bg-danger-tint p-3">
-          <Text class="text-[12px] font-semibold text-danger-text">
+          <Text class="text-[13px] font-semibold text-danger-text">
             {t("architecture.history.error")} {props.milestone.error.code}
           </Text>
           <If when={props.milestone.error.path}>
@@ -422,7 +422,7 @@ function HistoryInspector(props: {
                 {cap().id}
               </Text>
               <InspectorSectionHeading title={t("architectureHistory.milestone")} />
-              <Text class="text-[12px] text-foreground">
+              <Text class="text-[13px] text-foreground">
                 {whatChanged(cap().id, valid, props.marks!, props.shape!)}
               </Text>
               <InspectorSectionHeading title={t("architectureHistory.relations")} />
@@ -439,7 +439,7 @@ function HistoryInspector(props: {
                           mono
                           label={row().diff === "added" ? "+" : "−"}
                         />
-                        <Text class="text-[12px] text-foreground">
+                        <Text class="text-[13px] text-foreground">
                           {endpoint(row().edge.source)} → {endpoint(row().edge.target)}
                         </Text>
                       </View>
@@ -461,7 +461,7 @@ function HistoryInspector(props: {
               <If
                 when={props.github}
                 else={
-                  <Text class="text-[12px] text-foreground" style={{ fontFamily: FONT_MONO }}>
+                  <Text class="text-[13px] text-foreground" style={{ fontFamily: FONT_MONO }}>
                     {short(rev())}
                   </Text>
                 }
@@ -710,7 +710,7 @@ export function ArchitectureHistory(props: {
                 }
               >
                 <RhCard class="p-3 border-border bg-danger-tint">
-                  <Text class="text-[12px] text-danger-text">
+                  <Text class="text-[13px] text-danger-text">
                     {t("architecture.failed", { code: shown().error! })}
                   </Text>
                 </RhCard>
@@ -721,7 +721,7 @@ export function ArchitectureHistory(props: {
               <Text class="text-[12px] text-muted-foreground" style={{ fontFamily: FONT_MONO }}>
                 history-shallow-repository
               </Text>
-              <Text class="text-[13px] text-foreground">{t("architecture.history.shallow")}</Text>
+              <Text class="text-[14px] text-foreground">{t("architecture.history.shallow")}</Text>
               <CommandLine command="git fetch --unshallow" />
             </RhCard>
           </If>
@@ -731,7 +731,7 @@ export function ArchitectureHistory(props: {
           <View class="flex-1 flex-col gap-3 min-h-0">
             <If when={shown().error !== null}>
               <View class="flex-row items-center justify-between gap-2 rounded border border-border bg-danger-tint px-3 py-2">
-                <Text class="text-[12px] text-danger-text">
+                <Text class="text-[13px] text-danger-text">
                   {t("architecture.refreshFailed", { code: shown().error! })}
                 </Text>
                 <RhButton
@@ -746,7 +746,7 @@ export function ArchitectureHistory(props: {
             <If
               when={currentMilestone()}
               else={
-                <Text class="text-[13px] text-muted-foreground">{t("architecture.history.empty")}</Text>
+                <Text class="text-[14px] text-muted-foreground">{t("architecture.history.empty")}</Text>
               }
             >
               {(milestone) => (
@@ -783,7 +783,7 @@ export function ArchitectureHistory(props: {
                                     {item().date.slice(5, 10)}
                                   </Text>
                                 </View>
-                                <Text class="text-[12px] text-foreground truncate w-full text-left">
+                                <Text class="text-[13px] text-foreground truncate w-full text-left">
                                   {item().subject}
                                 </Text>
                                 <MilestoneChips milestone={item()} skipped={itemSkipped()} />
@@ -818,10 +818,10 @@ export function ArchitectureHistory(props: {
                     when={!milestone().error}
                     else={
                       <RhCard class="flex-1 p-4 gap-2">
-                        <Text class="text-[13px] font-semibold text-strong">
+                        <Text class="text-[14px] font-medium text-strong">
                           {t("architectureHistory.caption.error", { rev: short(milestone().rev) })}
                         </Text>
-                        <Text class="text-[12px] text-danger-text" style={{ fontFamily: FONT_MONO }}>
+                        <Text class="text-[13px] text-danger-text" style={{ fontFamily: FONT_MONO }}>
                           {(milestone() as Extract<HistoryMilestone, { error: unknown }>).error?.code ?? ""}
                         </Text>
                       </RhCard>

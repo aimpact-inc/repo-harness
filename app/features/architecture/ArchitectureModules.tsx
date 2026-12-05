@@ -247,7 +247,7 @@ function TodayCommits(props: { readonly map: ArchitectureMapV1; readonly ids: Re
         <View class="gap-1">
           <Each of={commits()} key={(c) => c.sha}>
             {(commit) => (
-              <Text class="text-[12px] text-foreground">
+              <Text class="text-[13px] text-foreground">
                 <Text style={{ fontFamily: FONT_MONO }}>{commit().sha.slice(0, 7)}</Text> {commit().subject}
               </Text>
             )}
@@ -360,7 +360,7 @@ function PullRequestImpact(props: {
     >
       <View class="gap-1">
         <Each of={prFacts()} key={(f) => f.key}>
-          {(f) => <Text class="text-[12px] text-foreground">{f().text}</Text>}
+          {(f) => <Text class="text-[13px] text-foreground">{f().text}</Text>}
         </Each>
       </View>
     </If>
@@ -444,7 +444,7 @@ function ModuleDetails(props: {
           else={<Text class="text-[12px] text-muted-foreground">{t("architecture.modules.tests.none")}</Text>}
         >
           {(entry) => (
-            <Text class="text-[12px] text-foreground">
+            <Text class="text-[13px] text-foreground">
               {t("architecture.layer.node.tests", {
                 files: entry().files,
                 passed: entry().passed,
@@ -465,7 +465,7 @@ function ModuleDetails(props: {
         <View class="gap-1">
           <Each of={decisions()} key={(item) => item.id}>
             {(item) => (
-              <Text class="text-[12px] text-foreground">
+              <Text class="text-[13px] text-foreground">
                 {item().status === null
                   ? item().title
                   : t("architecture.layer.node.decision", { title: item().title, status: item().status! })}{" "}
@@ -509,7 +509,7 @@ function ModuleDetails(props: {
                   mono
                   label={t(`architecture.modules.direction.${row().direction}` as OperatorMessageKey)}
                 />
-                <Text class="text-[12px] text-foreground">
+                <Text class="text-[13px] text-foreground">
                   {names().get(row().other) ?? row().other}
                   {row().holder !== row().other && row().holder !== props.node.id
                     ? ` (${names().get(row().holder) ?? row().holder})`

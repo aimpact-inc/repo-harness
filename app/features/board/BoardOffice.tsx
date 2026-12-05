@@ -143,7 +143,7 @@ function LegendDialog(props: { readonly open: boolean; readonly onClose: () => v
     >
       <View testID="office-legend-dialog" class="flex-col max-h-full" style={{ maxHeight: 620 }}>
         <View class="px-5 py-4 border-b border-border flex-row items-center justify-between gap-3">
-          <Text class="text-[16px] font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
+          <Text class="text-[18px] font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
             {t("board.office.legend.title")}
           </Text>
           <Button
@@ -167,7 +167,7 @@ function LegendDialog(props: { readonly open: boolean; readonly onClose: () => v
                   displayHeight={92}
                   paths={() => vignette.paths}
                 />
-                <Text class="text-[13px] font-semibold text-strong">{stateName(state)}</Text>
+                <Text class="text-[14px] font-medium text-strong">{stateName(state)}</Text>
                 <Text class="text-[11px] text-muted-foreground">
                   {t(`board.office.state.${state}.rule` as OperatorMessageKey)}
                 </Text>
@@ -305,7 +305,7 @@ function RepositoryCard(props: {
         <RhCard testID={`office-card-${props.repository.id}`} class="w-64 p-3 gap-2.5">
           <View class="w-[224px] h-[144px] self-center rounded-md bg-recessed border border-hairline" />
           <View class="flex-row items-baseline gap-2">
-            <Text class="text-[14px] font-semibold text-strong" style={{ fontFamily: FONT_MONO }}>
+            <Text class="text-[15px] font-semibold text-strong" style={{ fontFamily: FONT_MONO }}>
               {props.repository.label}
             </Text>
             <If when={props.view.kind === "loading"}>
@@ -313,7 +313,7 @@ function RepositoryCard(props: {
             </If>
           </View>
           <If when={props.view.kind === "failed"}>
-            <Text class="text-[12px] text-danger-text">
+            <Text class="text-[13px] text-danger-text">
               {t(
                 `board.reason.${(props.view as Extract<OfficeRepositoryView, { kind: "failed" }>).reason}` as OperatorMessageKey,
               )}
@@ -349,7 +349,7 @@ function RepositoryCard(props: {
           >
             <MiniRoom card={c()} frame={props.frame} />
             <View class="flex-row flex-wrap items-baseline gap-2">
-              <Text class="text-[14px] font-semibold text-strong" style={{ fontFamily: FONT_MONO }}>
+              <Text class="text-[15px] font-semibold text-strong" style={{ fontFamily: FONT_MONO }}>
                 {props.repository.label}
               </Text>
               <Text class="text-[12px] text-muted-foreground">{parentLabel()}</Text>
@@ -363,7 +363,7 @@ function RepositoryCard(props: {
               </If>
             </View>
             <If when={c().parents.kind === "failed"}>
-              <Text class="text-[12px] text-danger-text">
+              <Text class="text-[13px] text-danger-text">
                 {t(
                   `board.reason.${(c().parents as Extract<OfficeCard["parents"], { kind: "failed" }>).reason}` as OperatorMessageKey,
                 )}
@@ -436,7 +436,7 @@ export function BoardOfficeOverview(props: BoardOfficeOverviewProps) {
             />
           </View>
           <View class="gap-1">
-            <Text class="text-[16px] font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
+            <Text class="text-[18px] font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
               {t("board.office.layout.office")}
             </Text>
             <If when={props.repositories.length > 0}>
@@ -538,11 +538,11 @@ function BossConfirmDialog(props: {
                   displayHeight={58}
                   paths={() => bossPortrait(BOSS_SPRITE[cmd()], props.frame >> 1)}
                 />
-                <Text class="text-[16px] font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
+                <Text class="text-[18px] font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
                   {t(`board.office.boss.${cmd()}.full`)}
                 </Text>
               </View>
-              <Text class="text-[13px] text-foreground" style={{ fontFamily: FONT_MONO }}>
+              <Text class="text-[14px] text-foreground" style={{ fontFamily: FONT_MONO }}>
                 {advisorBossCommandText(cmd(), p())}
               </Text>
               <View class="gap-1.5 rounded-lg border border-hairline bg-recessed p-3">
@@ -634,7 +634,7 @@ function SeatMeter(props: { readonly room: OfficeRoom; readonly idle: boolean })
         </Each>
       </View>
       <Text
-        class={`text-[12px] ${full() ? "text-warning-text" : "text-foreground"}`}
+        class={`text-[13px] ${full() ? "text-warning-text" : "text-foreground"}`}
         style={{ fontFamily: FONT_MONO }}
       >
         {text()}
@@ -1017,7 +1017,7 @@ export function BoardOfficeRoom(props: BoardOfficeRoomProps) {
           onPress={() => props.onOpen(boardHomeLocation("office"))}
         />
         <Text class="text-[12px] text-muted-foreground">/</Text>
-        <Text class="text-[13px] font-semibold text-strong" style={{ fontFamily: FONT_MONO }}>
+        <Text class="text-[14px] font-medium text-strong" style={{ fontFamily: FONT_MONO }}>
           {repoShort()}
         </Text>
         <RhBadge
@@ -1072,7 +1072,7 @@ export function BoardOfficeRoom(props: BoardOfficeRoomProps) {
                   class="flex-row items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 py-1.5 hover:bg-fill-hover disabled:opacity-50"
                 >
                   <BossIconCanvas command={cmd} night={night()} />
-                  <Text class="text-[12px] font-medium text-strong" style={{ fontFamily: FONT_MONO }}>
+                  <Text class="text-[13px] font-medium text-strong" style={{ fontFamily: FONT_MONO }}>
                     {label()}
                   </Text>
                 </Button>
@@ -1142,7 +1142,7 @@ export function BoardOfficeRoom(props: BoardOfficeRoomProps) {
                     ...(w() !== undefined ? { width: w()! * ROOM_SCALE } : {}),
                   }}
                 >
-                  <Text class="text-[10px] font-semibold text-strong" style={{ fontFamily: FONT_MONO }}>
+                  <Text class="text-[11px] font-semibold text-strong" style={{ fontFamily: FONT_MONO }}>
                     {lbl().text}
                   </Text>
                 </View>
@@ -1161,11 +1161,11 @@ export function BoardOfficeRoom(props: BoardOfficeRoomProps) {
                   top: lbl().y * ROOM_SCALE,
                 }}
               >
-                <Text class="text-[10px] font-semibold text-strong" style={{ fontFamily: FONT_MONO }}>
+                <Text class="text-[11px] font-semibold text-strong" style={{ fontFamily: FONT_MONO }}>
                   {lbl().number}
                 </Text>
                 <Text
-                  class={`text-[10px] ${SCENE_TONE_COLOR[lbl().tone]}`}
+                  class={`text-[11px] ${SCENE_TONE_COLOR[lbl().tone]}`}
                   style={{ fontFamily: FONT_MONO }}
                 >
                   {lbl().text}
@@ -1204,7 +1204,7 @@ export function BoardOfficeRoom(props: BoardOfficeRoomProps) {
                   top: tg().y * ROOM_SCALE,
                 }}
               >
-                <Text class="text-[10px] font-semibold text-strong" style={{ fontFamily: FONT_MONO }}>
+                <Text class="text-[11px] font-semibold text-strong" style={{ fontFamily: FONT_MONO }}>
                   {tg().text}
                 </Text>
               </View>
@@ -1229,7 +1229,7 @@ export function BoardOfficeRoom(props: BoardOfficeRoomProps) {
               </If>
               <View class="flex-1 min-w-0 gap-0.5">
                 <Text
-                  class="text-[10px] font-semibold text-muted-foreground"
+                  class="text-[11px] font-semibold text-muted-foreground"
                   style={{ fontFamily: FONT_MONO }}
                 >
                   {view().eyebrow}
@@ -1265,7 +1265,7 @@ export function BoardOfficeRoom(props: BoardOfficeRoomProps) {
                           {row()[0]}
                         </Text>
                         <Button onPress={() => picked.set(pickKey())}>
-                          <Text class="text-[12px] text-primary">{row()[1]}</Text>
+                          <Text class="text-[13px] text-primary">{row()[1]}</Text>
                         </Button>
                       </View>
                     )}
@@ -1284,7 +1284,7 @@ export function BoardOfficeRoom(props: BoardOfficeRoomProps) {
             >
               {(cmd) => (
                 <View class="flex-row items-center justify-between gap-2 rounded-md border border-hairline bg-recessed px-2.5 py-1.5">
-                  <Text class="flex-1 min-w-0 text-[12px] text-strong truncate" style={{ fontFamily: FONT_MONO }}>
+                  <Text class="flex-1 min-w-0 text-[13px] text-strong truncate" style={{ fontFamily: FONT_MONO }}>
                     {`$ ${cmd()}`}
                   </Text>
                   <CopyButton label={t("copy.commandLabel")} value={cmd()} />
@@ -1329,7 +1329,7 @@ export function BoardOfficeRoom(props: BoardOfficeRoomProps) {
                 {(ev) => (
                   <View class="flex-row items-center gap-2">
                     <RhStatusDot tone={FEED_TONE[ev().kind]} />
-                    <Text class="text-[12px] text-foreground">{feedText(ev())}</Text>
+                    <Text class="text-[13px] text-foreground">{feedText(ev())}</Text>
                   </View>
                 )}
               </Each>

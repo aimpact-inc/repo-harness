@@ -258,7 +258,7 @@ function StepDetails(props: {
       <Text class="text-[15px] font-semibold text-strong">
         {names().get(fromId()) ?? fromId()} → {names().get(toId()) ?? toId()}
       </Text>
-      <Text class="text-[12px] text-foreground">{props.step.label}</Text>
+      <Text class="text-[13px] text-foreground">{props.step.label}</Text>
       <Text class="text-[11px] text-muted-foreground" style={{ fontFamily: FONT_MONO }}>
         {props.flow.id} · {props.outcome ?? t("architecture.sequence.main")} · {props.step.id}
       </Text>
@@ -282,7 +282,7 @@ function StepDetails(props: {
         when={flowsLayer().state === "ok"}
         else={<Gap part="proof">{flowsProofUnavailableText()}</Gap>}
       >
-        <Text class="text-[12px] text-foreground">
+        <Text class="text-[13px] text-foreground">
           {status() === null
             ? t("architecture.sequence.proof.missing")
             : t(
@@ -311,7 +311,7 @@ function StepDetails(props: {
 
       <InspectorSectionHeading title={t("architecture.inspector.pullRequests")} />
       <If when={today()}>
-        <Text class="text-[12px] text-foreground">{t("architecture.sequence.today")}</Text>
+        <Text class="text-[13px] text-foreground">{t("architecture.sequence.today")}</Text>
       </If>
       <If
         when={prs().length > 0}
@@ -347,7 +347,7 @@ function StepDetails(props: {
               return (
                 <View class="flex-row flex-wrap items-center gap-1.5">
                   <RhBadge tone="neutral" mono label={relation().kind} />
-                  <Text class="text-[12px] text-foreground">
+                  <Text class="text-[13px] text-foreground">
                     {names().get(relation().source) ?? relation().source} →{" "}
                     {names().get(relation().target) ?? relation().target}
                   </Text>
@@ -596,7 +596,7 @@ export function ArchitectureSequence(props: {
                       nodeId={nodeId()}
                       onModule={props.onModule}
                     >
-                      <Text class="text-[12px] text-foreground">
+                      <Text class="text-[13px] text-foreground">
                         {t("architecture.sequence.runsIn", {
                           place: placementText(runtimePlacement(props.map)(nodeId()), namesMap()),
                         })}
