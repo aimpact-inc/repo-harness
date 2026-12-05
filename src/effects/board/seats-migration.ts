@@ -1,6 +1,6 @@
 import { decodeEffectiveSeats } from '../../core/board/seat-overrides';
 import {
-  DEFAULT_SEATS_CONFIG, INTRODUCED_ROUTING_DEFAULTS, ROUTING_CLASSES, SEAT_IDS, decodeSeatsConfig,
+  DEFAULT_SEATS_CONFIG, INTRODUCED_ROUTING_DEFAULTS, ROUTING_CLASSES, decodeSeatsConfig, isSeatId,
   mapLegacyAgySeats, migrateLegacySeatsRecord, seatModelShapeValid, stripRetiredSeatFleetRoles,
 } from '../../core/board/seats-settings';
 import { mapLegacyAgySeatModels, migrateAgyPiRoute, SeatsConfigMigrationRequiredError } from '../../core/board/seats-settings-migration';
@@ -72,7 +72,7 @@ export function migrateSeatsConfiguration(env: NodeJS.ProcessEnv, runtimeLock?: 
   return mutateGlobalConfiguration(env, config => {
     const mappedSeats = isRecord(config.seats) ? mapLegacyAgySeats(config.seats, migrateAgyPiRoute) : config.seats;
     const mappedOverrides = isRecord(config.seat_overrides)
-      ? mapLegacyAgySeatModels(config.seat_overrides, 'seat_overrides', SEAT_IDS, migrateAgyPiRoute)
+      ? mapLegacyAgySeatModels(config.seat_overrides, 'seat_overrides', Object.keys(config.seat_overrides).filter(isSeatId), migrateAgyPiRoute)
       : config.seat_overrides;
     const seats = migrateSeatLayout(mappedSeats);
     if (seats === config.seats && mappedOverrides === config.seat_overrides) return { value: false };

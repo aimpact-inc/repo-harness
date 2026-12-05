@@ -1,4 +1,4 @@
-// Type-only declarations for dead branches in synced upstream files
+// Type-only declarations for dead branches in root `src/core` files
 // (such as `evidence/file-syntax.ts`, `capabilities/registry.ts`, and
 // `archctx-contracts/src/native-context.ts`) so TypeScript checks them
 // without Node/Bun runtime polyfills.

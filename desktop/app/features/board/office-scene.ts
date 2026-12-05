@@ -1,6 +1,6 @@
-import type { AdvisorBossCommand } from '../../contracts/src/core/board/advisor-boss-commands';
-import type { BoardAcceptanceMergeV1 } from '../../contracts/src/core/board/board';
-import type { DeskState } from '../../contracts/src/core/board/desk';
+import type { AdvisorBossCommand } from '@rh/core/board/advisor-boss-commands';
+import type { BoardAcceptanceMergeV1 } from '@rh/core/board/board';
+import type { DeskState } from '@rh/core/board/desk';
 import {
   agentBody, agentPalette, BOSS, BOSS_PALETTE, CARROT, CARROT_PALETTE, miniAgent, SHADE_DARK, SHADE_LIGHT, SHADE_SUN, textWidth,
   type BossPose, type FrontPose, type Outfit, type PxColor, type PxMap, type SceneAgent,

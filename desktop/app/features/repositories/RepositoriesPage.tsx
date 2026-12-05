@@ -1,7 +1,7 @@
 import { computed, Scroll, signal, Text, token, View } from "nsh";
 import { Button } from "nsh/base";
-import type { DevActivitySnapshotV2, DevActivitySourceHealth } from "../../contracts/src/core/dev-activity/types";
-import type { OperatorRepositoryV1 } from "../../contracts/src/core/operator/repositories";
+import type { DevActivitySnapshotV2, DevActivitySourceHealth } from "@rh/core/dev-activity/types";
+import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
 import {
   ageWords,
   openPullRequests,

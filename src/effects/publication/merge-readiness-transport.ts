@@ -1,5 +1,12 @@
-import { spawnSync } from 'child_process';
+import { spawnSync, type SpawnSyncOptionsWithStringEncoding } from 'child_process';
+import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { isRecord } from '../../core/evidence/is-record';
 import type { RequiredCheckTestExecutionV1 } from '../../core/evidence/test-execution-evidence';
+import type { LinkedClosingReferences } from '../../core/publication/closing-references';
+import type { InstallProfile } from '../../core/skill-surface/plugin-manifest';
+import { readRecordedInstallProfile } from '../host-config/install-state';
 import { readTestExecutionEvidence } from './test-execution-evidence';
 
 export type ReadinessErrorCode =
@@ -23,6 +30,7 @@ export interface ProviderTransportInput {
   readonly repo_root: string;
   readonly repository?: string;
   readonly gh_bin?: string;
+  readonly env?: NodeJS.ProcessEnv;
   readonly gh_runner?: (args: readonly string[]) => { readonly status: number; readonly stdout: string; readonly stderr?: string };
   readonly test_execution_reader?: (request: ProviderTestExecutionRequest) => RequiredCheckTestExecutionV1;
   readonly fatal_read_error?: (error: unknown) => boolean;
@@ -63,6 +71,7 @@ export type ProviderJsonValue =
   | { readonly [key: string]: ProviderJsonValue };
 
 export interface ProviderReader {
+  readonly profile: InstallProfile;
   readonly fail: ReadinessFail;
   readonly object: (value: unknown, label: string) => Record<string, unknown>;
   readonly string: (value: unknown, label: string) => string;
@@ -92,6 +101,26 @@ interface GhObservation {
   readonly value: ProviderJsonValue;
 }
 
+function spawnProviderRead(bin: string, args: readonly string[], options: SpawnSyncOptionsWithStringEncoding) {
+  if (!args.includes('--slurp')) return spawnSync(bin, args, options);
+
+  // Paginated reviews, comments and checks can exceed the subprocess pipe limit.
+  const dir = mkdtempSync(join(tmpdir(), 'rh-publication-read-'));
+  const path = join(dir, 'stdout.json');
+  try {
+    const fd = openSync(path, 'wx', 0o600);
+    let result;
+    try {
+      result = spawnSync(bin, args, { ...options, stdio: ['ignore', fd, 'pipe'] });
+    } finally {
+      closeSync(fd);
+    }
+    return { ...result, stdout: result.error ? '' : readFileSync(path, 'utf8') };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 function ghObserve(
   input: ProviderTransportInput,
   args: readonly string[],
@@ -100,7 +129,7 @@ function ghObserve(
 ): GhObservation {
   args = githubArguments(input, args);
   const injected = input.gh_runner?.(args);
-  const result = injected ?? spawnSync(input.gh_bin ?? process.env.REPO_HARNESS_GH_BIN ?? 'gh', [...args], {
+  const result = injected ?? spawnProviderRead(input.gh_bin ?? process.env.REPO_HARNESS_GH_BIN ?? 'gh', args, {
     cwd: input.repo_root,
     env: { ...process.env, GH_HOST: 'github.com' },
     encoding: 'utf-8',
@@ -147,6 +176,7 @@ function readTestExecutionSync(
 }
 
 export function createProviderReader(input: ProviderTransportInput, fail: ReadinessFail): ProviderReader {
+  const profile = readRecordedInstallProfile(input.env);
   const object = (value: unknown, label: string): Record<string, unknown> => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
       fail('provider_data_incomplete', `${label} must be an object`);
@@ -204,5 +234,52 @@ export function createProviderReader(input: ProviderTransportInput, fail: Readin
     return request.value;
   };
 
-  return { fail, object, string, gh, ghOptional, driveRequests };
+  return { profile, fail, object, string, gh, ghOptional, driveRequests };
+}
+
+const REPOSITORY_SLUG = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u;
+const CLOSING_ISSUES_QUERY = 'query($owner:String!,$name:String!,$number:Int!,$manualOnly:Boolean!,$endCursor:String)'
+  + '{repository(owner:$owner,name:$name){nameWithOwner pullRequest(number:$number){number headRefOid baseRefOid'
+  + ' closingIssuesReferences(first:100,after:$endCursor,userLinkedOnly:$manualOnly)'
+  + '{pageInfo{hasNextPage endCursor} nodes{number repository{nameWithOwner}}}}}}';
+
+/** GitHub supplies the current closing links, including active Development-sidebar links. */
+export function readClosingIssueReferences(
+  read: (args: readonly string[]) => unknown,
+  selection: {
+    readonly repository: string; readonly number: number; readonly head: string;
+    readonly base: string; readonly manualOnly?: boolean;
+  },
+  invalid: (message: string) => never,
+): LinkedClosingReferences {
+  const [owner, name] = selection.repository.split('/');
+  const pages = read(['api', 'graphql', '-f', `query=${CLOSING_ISSUES_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`,
+    '-F', `number=${selection.number}`, '-F', `manualOnly=${selection.manualOnly ?? false}`, '--paginate', '--slurp']);
+  if (!Array.isArray(pages) || pages.length === 0) invalid('provider closing issues returned no pages');
+
+  let hasNextPage = true;
+  const references = pages.flatMap((page: unknown) => {
+    if (!hasNextPage || !isRecord(page) || page.errors !== undefined || !isRecord(page.data)) {
+      invalid('provider closing issue page is invalid');
+    }
+    const repository = page.data.repository;
+    const pr = isRecord(repository) ? repository.pullRequest : null;
+    if (!isRecord(repository) || typeof repository.nameWithOwner !== 'string'
+      || repository.nameWithOwner.toLowerCase() !== selection.repository.toLowerCase()
+      || !isRecord(pr) || pr.number !== selection.number || pr.headRefOid !== selection.head
+      || pr.baseRefOid !== selection.base) {
+      invalid('provider closing issues do not match the selected PR');
+    }
+    const links = pr.closingIssuesReferences;
+    if (!isRecord(links) || !Array.isArray(links.nodes) || !isRecord(links.pageInfo)
+      || typeof links.pageInfo.hasNextPage !== 'boolean') invalid('provider closing issue list is invalid');
+    hasNextPage = links.pageInfo.hasNextPage;
+    return links.nodes.map((node: unknown) => {
+      const slug = isRecord(node) && isRecord(node.repository) ? node.repository.nameWithOwner : null;
+      if (!isRecord(node) || !Number.isSafeInteger(node.number) || Number(node.number) < 1
+        || typeof slug !== 'string' || !REPOSITORY_SLUG.test(slug)) invalid('provider closing issue is invalid');
+      return { repository: slug, number: Number(node.number) };
+    });
+  });
+  return { references, has_next_page: hasNextPage };
 }

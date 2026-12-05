@@ -9,6 +9,8 @@ import type {
   AttentionWatcherV1,
 } from '../../core/board/attention-delivery';
 import type { BoardHostPortsV1, BoardLiveChildParentsResultV1, BoardReapHostPortsV1, BoardSeatTerminalReadV1 } from '../../core/board/board';
+import type { CapacityHerdrMachineInput, CapacityHerdrObservationInput, CapacityHerdrWorkerInput } from '../../core/board/capacity';
+import { isWorkerSeat } from '../../core/board/seats-settings';
 import { isRecord } from '../../core/evidence/is-record';
 import { NOTIFY_SECRET_KEYS } from '../../core/decision/notify-secret-keys';
 import { HC_LOCAL_ADDRESS, isRemoteHcAddress } from '../../core/terminal/hc-address';
@@ -366,8 +368,8 @@ function status(value: unknown, where: string): HcStatus | null {
   return { state: value.state, ...(app === undefined ? {} : { app }), ...(kind === undefined ? {} : { kind }), ...(msg === undefined ? {} : { msg }) };
 }
 
-function terminalSummary(value: unknown): HcTerminalSummary {
-  if (!isRecord(value) || !isString(value.address) || !isHcAddress(value.address) || (value.state !== 'live' && value.state !== 'finished')) {
+function terminalSummary(value: unknown, isAddress = isHcAddress): HcTerminalSummary {
+  if (!isRecord(value) || !isString(value.address) || !isAddress(value.address) || (value.state !== 'live' && value.state !== 'finished')) {
     throw invalidResponse('terminal is missing address or state');
   }
   // `run` and `ls` rows omit the name of an unnamed terminal; `get` reports it as null.
@@ -375,7 +377,11 @@ function terminalSummary(value: unknown): HcTerminalSummary {
 }
 
 function terminal(value: unknown): HcTerminal {
-  const summary = terminalSummary(value);
+  return decodeTerminal(value, isHcAddress);
+}
+
+function decodeTerminal(value: unknown, isAddress: (value: string) => boolean): HcTerminal {
+  const summary = terminalSummary(value, isAddress);
   const record = value as Record<string, unknown>;
   const where = `terminal ${summary.address}`;
   const { labels } = record;
@@ -395,8 +401,8 @@ function terminal(value: unknown): HcTerminal {
   };
 }
 
-function ownedTerminal(value: unknown): HcTerminal {
-  const result = terminal(value);
+function ownedTerminal(value: unknown, isAddress = isHcAddress): HcTerminal {
+  const result = decodeTerminal(value, isAddress);
   if (!Object.keys(result.labels).some(key => RH_KEYS.has(key))) {
     throw new HerdrCoreError('hc', 'unowned', undefined, undefined, `terminal ${result.address} has no repo-harness label`);
   }
@@ -947,6 +953,88 @@ function readRepositorySeats(repositoryId: string, all: boolean, options: HerdrC
     if (error instanceof HerdrCoreError) return { status: 'unavailable', reason: `hc_${error.reason}` };
     throw error;
   }
+}
+
+/**
+ * Read-only Herdr observation for the private-repository capacity snapshot (#3976).
+ * Reads only machine connection state and live repo-harness worker seat labels/status words;
+ * never reads terminal text (`hc read`), `status.msg`, `cwd`, `argv`, or `space.folder`.
+ * Returns `null` when `hc` is unavailable.
+ */
+export function readCapacityHerdrObservation(
+  options: HerdrCoreOptions = {},
+  allowedMachineAliases: readonly string[] = [],
+): CapacityHerdrObservationInput | null {
+  let list: Record<string, unknown>;
+  try {
+    list = hc('ls', [], options);
+  } catch (error) {
+    if (error instanceof HerdrCoreError) return null;
+    throw error;
+  }
+
+  const machines: CapacityHerdrMachineInput[] = [];
+  if (Array.isArray(list.machines)) {
+    for (const entry of list.machines) {
+      if (!isRecord(entry) || !isString(entry.name) || !isString(entry.state)) continue;
+      machines.push({ name: entry.name, online: entry.state === 'connected' });
+    }
+  }
+
+  const allowedMachines = new Set(allowedMachineAliases);
+  const spaceNamesById = new Map<string, string>();
+  try {
+    for (const space of herdrAppList(options).spaces) {
+      if (space.machine === null) {
+        spaceNamesById.set(`/${space.id}`, space.name);
+      } else if (allowedMachines.has(space.machine) && space.id.startsWith(`${space.machine}/`)) {
+        spaceNamesById.set(space.id, space.name);
+      }
+    }
+  } catch (error) {
+    if (!(error instanceof HerdrCoreError)) throw error;
+  }
+
+  const workers: CapacityHerdrWorkerInput[] = [];
+  if (!Array.isArray(list.terminals)) return { machines, workers, local_inventory_complete: false };
+  let localInventoryComplete = true;
+  for (const row of list.terminals) {
+    if (!isRecord(row) || !isString(row.address)) {
+      localInventoryComplete = false;
+      continue;
+    }
+    const terminalAddress = row.address;
+    const separator = terminalAddress.indexOf('/');
+    const machine = separator === -1 ? null : terminalAddress.slice(0, separator);
+    if (machine !== null && !allowedMachines.has(machine)) continue;
+    if (!isHcAddress(terminalAddress.slice(separator + 1)) || (row.state !== 'live' && row.state !== 'finished')) {
+      if (machine === null) localInventoryComplete = false;
+      continue;
+    }
+    if (row.state === 'finished') continue;
+    let detail: HcTerminal;
+    try {
+      detail = ownedTerminal(hc('get', ['--', terminalAddress], options), value => value === terminalAddress);
+    } catch (error) {
+      if (!(error instanceof HerdrCoreError)) throw error;
+      if (machine === null && error.reason !== 'unowned') localInventoryComplete = false;
+      continue;
+    }
+    if (detail.state !== 'live' || detail.labels[RH_LABEL.service] !== undefined) continue;
+    const seat = detail.labels[RH_LABEL.seat];
+    if (seat === undefined || !isWorkerSeat(seat)) continue;
+    const spaceId = detail.labels[HERDR_APP_LABEL.space] ?? null;
+    workers.push({
+      machine,
+      space_id: spaceId,
+      space_name: spaceId === null ? null : (spaceNamesById.get(`${machine ?? ''}/${spaceId}`) ?? null),
+      issue: detail.labels[RH_LABEL.issue] ?? null,
+      status: detail.status?.state ?? null,
+      status_ms: detail.status_ms ?? null,
+    });
+  }
+
+  return { machines, workers, local_inventory_complete: localInventoryComplete };
 }
 
 /** Local `t<n>` address, or remote `<machine>/.../t<n>` with non-empty parts, no whitespace/control bytes, and a valid local tail. */

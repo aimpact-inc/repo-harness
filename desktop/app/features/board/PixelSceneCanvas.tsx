@@ -3,7 +3,7 @@ import { bossIconColor, officePalette } from "../../theme/office-palette";
 import { resolvedColorScheme } from "../../theme/theme";
 import type { ScenePath } from "./office-scene-primitives";
 import { BOSS_ICONS } from "./office-sprites";
-import type { AdvisorBossCommand } from "../../contracts/src/core/board/advisor-boss-commands";
+import type { AdvisorBossCommand } from "@rh/core/board/advisor-boss-commands";
 
 export interface PixelSceneCanvasProps {
   readonly width: number;

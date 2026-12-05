@@ -2,12 +2,12 @@ import { computed, effect, signal, type Accessor } from "nsh";
 import {
   evaluateBoardAttention,
   type BoardAttentionV1,
-} from "../../contracts/src/core/board/attention";
+} from "@rh/core/board/attention";
 import type {
   BoardAcceptanceMergeV1,
   BoardItemV1,
   BoardV1,
-} from "../../contracts/src/core/board/board";
+} from "@rh/core/board/board";
 import {
   deskState,
   hasDesk,
@@ -19,13 +19,13 @@ import {
   workerLimit,
   type BoardSeatTerminal,
   type DeskState,
-} from "../../contracts/src/core/board/desk";
+} from "@rh/core/board/desk";
 import {
   joinBoardParents,
   type BoardParentsV1,
   type BoardSeatsV1,
-} from "../../contracts/src/core/board/parents";
-import { planOrderIssues } from "../../contracts/src/core/board/plan-block";
+} from "@rh/core/board/parents";
+import { planOrderIssues } from "@rh/core/board/plan-block";
 import {
   BOARD_CACHE_POLL_MS,
   fetchBoard,

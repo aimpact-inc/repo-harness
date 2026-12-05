@@ -19,7 +19,7 @@ import {
   shouldNotifyHumanChannel,
 } from '../../core/board/owner-inbox';
 import { contextReports, joinStatuses, reportStatus } from '../../core/board/review-required-checks';
-import { SEAT_IDS, isReviewSeat, type SeatId } from '../../core/board/seats-settings';
+import { isReviewSeat, isSeatId, type SeatId } from '../../core/board/seats-settings';
 import { BoardSourceError } from '../../core/board/source';
 import { obj } from '../../core/board/source-primitives';
 import { decodeRestCheckRun } from '../../core/board/source-pull-request';
@@ -201,8 +201,9 @@ export function attentionQuotaWatcher(ports: AttentionQuotaPorts): (board: Board
     const next = new Map<SeatId, string>();
     const resets = new Map<string, string>();
     let wakeAt = Infinity;
-    for (const id of SEAT_IDS) {
-      if (!live.has(id)) continue;
+    for (const rawId of live) {
+      if (!isSeatId(rawId)) continue;
+      const id = rawId;
       const previous = pending.get(id);
       const observedReset = lookup?.(id);
       // A quota read can cross a reset before the board observation does.

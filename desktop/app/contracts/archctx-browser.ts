@@ -2,6 +2,10 @@ import type * as ArchitectureDebtMod from "archctx-contracts-upstream/architectu
 import type * as DocsAnchorsMod from "archctx-contracts-upstream/docs-anchors";
 import type * as IndexSeedMod from "archctx-contracts-upstream/index-seed";
 import type * as ProjectionMod from "archctx-contracts-upstream/projection";
+import type * as ProjectionWriterMod from "archctx-contracts-upstream/projection-writer";
+import type { RefImpactBatchUnavailableReason } from "archctx-contracts-upstream/ref-impact";
+import type { RefactorDecisionStatus } from "archctx-contracts-upstream/refactor-constants";
+import type { ALL_REFACTOR_DECISION_KINDS as UpstreamRefactorDecisionKinds } from "archctx-contracts-upstream/refactor-v2";
 import type * as ValidatorMod from "archctx-contracts-upstream/validator";
 
 export type * from "archctx-contracts-upstream/architecture";
@@ -35,12 +39,47 @@ export type * from "archctx-contracts-upstream/changeset-recovery";
 export type * from "archctx-contracts-upstream/layers";
 export type * from "archctx-contracts-upstream/schema";
 export type * from "archctx-contracts-upstream/failure";
-export {
-  ALL_REFACTOR_DECISION_KINDS,
-  PROJECTION_WRITER_DEFAULT_BRANCH,
-  REFACTOR_DECISION_STATUSES,
-  REF_IMPACT_BATCH_UNAVAILABLE_REASONS,
-} from "./archctx-browser-values";
+
+// Pure-data runtime values mirrored from archctx-contracts so the desktop QuickJS
+// bundle avoids loading @sinclair/typebox schema builders at module evaluation.
+export const PROJECTION_WRITER_DEFAULT_BRANCH: typeof ProjectionWriterMod.PROJECTION_WRITER_DEFAULT_BRANCH = "archctx/projection";
+export const REF_IMPACT_BATCH_UNAVAILABLE_REASONS: readonly RefImpactBatchUnavailableReason[] = [
+  "batch-response-bytes",
+  "head-ref-unavailable",
+  "base-ref-unavailable",
+  "diff-limit-exceeded",
+  "model-invalid",
+  "path-invalid",
+  "worktree-error",
+] as const;
+export const REFACTOR_DECISION_STATUSES: readonly RefactorDecisionStatus[] = [
+  "acknowledged",
+  "accepted",
+  "deferred",
+  "rejected",
+  "resolved",
+  "waived",
+] as const;
+export const ALL_REFACTOR_DECISION_KINDS = [
+  "co-change-coupling",
+  "component-cycle",
+  "cycle",
+  "dead-public-export",
+  "direction-violation",
+  "entrypoint-bypass",
+  "evidence-gap",
+  "file-cycle",
+  "god-file",
+  "low-cohesion-god-file",
+  "ownership-ambiguous",
+  "purity-violation",
+  "residual-cycle",
+  "shotgun-surgery-hotspot",
+  "undeclared-dependency",
+  "undeclared-footprint",
+  "unowned-paths",
+  "unstable-dependency",
+] as unknown as typeof UpstreamRefactorDecisionKinds;
 
 // Type-checked unreachable stubs for server-only modules pulled in transitively via `import type`
 // (`src/core/architecture/projection.ts` + `projection-schemas.ts`). None execute in the desktop UI.

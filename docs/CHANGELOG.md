@@ -2,6 +2,44 @@
 
 All notable changes to this skill are documented here.
 
+## [0.39.1] - 2026-12-05
+
+### Added
+
+- Custom worker seats: `seats.custom` in `~/.repo-harness/config.json` holds worker seats named `worker-<name>`. `rh seats add`, `rh seats set` and `rh seats remove` write them, and `rh seats set` also edits built-in seats, through the same revision-checked writer as the Settings page. `--dry-run` prints the change without a write. `rh seats remove` refuses a seat that `seats.routing` or a live terminal still uses. Routing, launch, dispatch, quota, pool and doctor accept custom seats (#3958).
+- Provider quota reads share one cache at `~/.repo-harness/quota/report.json` (mode `0600`, 15-minute TTL), so `rh quota`, `rh seats launch` and `rh board dispatch` stop probing each provider again on every call. `rh quota` shows the age of each reading, marks stale readings and names the reason for an unknown window. `rh seats launch` reads seat quotas through the same reader (#3971).
+
+### Changed
+
+- Seat pool fallback and `rh seats use`: board dispatch and review probe Pi provider installation (Magpie and Antigravity ACP) and fall back in pool order to the next available entry of that seat kind when the configured route is unavailable or exits with a confirmed Pi unknown-provider error, while keeping quota, tool and review cross-family rules and recording substitutions on the item and in board JSON. Agents can select any entry in a seat's pool (shipped catalog routes or the owner's authorized override) with `rh seats use <seat> <runtime/model|owner> --issue <n>` (or `--parent <n>`), which updates the `#3641` CLI read-only note; the operator app stays the only path to authorize routes outside the catalog. (#3925)
+- The `maintenance-triage` rules helper runs in-process without `bash`, so `rh rules status`, the console rules collector and `POST /rules/promotions` work on a default Git for Windows `PATH` (#3935).
+- The board plans two review seats for a head that changes `src/effects/runtime/helper-runner.ts`, `src/cli/installer/targets/antigravity.ts` or `src/cli/hook/safety-hook.ts`, because these files enforce I1 or I2 guards (#3985).
+- `rh board dispatch` ranks the worker seats of `seats.routing[<task>]` by quota instead of list order: healthy accounts first, by running workers and weekly pace, then constrained accounts, then seats without quota data, then unknown accounts. A seat whose 5-hour window is tight or exhausted is skipped unless Codex credits cover it. The `route <task>:` line names the reason for the choice and for each skipped seat (#3972).
+- Board observations and writes, publication readiness and merge, and fleet feedback read and write GitHub through REST on both hosts. Review-thread reads, replies and resolution follow the recorded install profile: `local` keeps GraphQL, `cloud` uses the Claude Code `ccr` proxy, with no fallback between them. The publication merge and `rh review publish` still read closing links through GraphQL, so on the `cloud` profile they fail closed (#3880).
+
+### Fixed
+
+- The board seats route returns a recoverable error when `hc` is not on `PATH` (#3931).
+- On Windows, the CLI inventory finds executables with the platform `PATH` delimiter and `PATHEXT`, trims quoted `PATH` entries, and probes `.cmd` shims through the shared Windows launcher (#3932). A checkout-local `pnpm` no longer counts as the global package manager (#3988).
+- On Windows, the Herdr notify install and the Slack review collector write their credential files with access for the current user only (#3938). The Slack review collector reads the access list of its own private config on Windows instead of refusing it, and also refuses a config that inherits its access (#4004).
+- On a Windows host with Bun and no Node, rh installs a compatible Node (`>=24 <27`) for `archctx` (#3940).
+- On Windows, native runtime capture reads and writes its snapshots safely and does not start the POSIX Python PTY relay (#3941).
+- `rh seats launch` and `rh board dispatch` refuse to open worker tabs in a Herdr space that belongs to another repository (#3973).
+- `rh update` from `0.38.5` to `0.39.0` failed on a host whose Claude hooks rh wrote earlier: the gate compared each recorded hook byte for byte, so the same hook with another JSON member order was kept as a user value, and a recorded hook that was absent from the file could not be added again. Hook entries now compare as JSON values, and an absent recorded hook is added as a new record. A hook whose value changed stays the user's. A failed update now restores each host config file byte for byte, and a file that was absent before the run stays absent. When a restore is blocked, for example because the file changed again during the run, rh keeps the current file and prints the path of a recovery copy (#3984).
+- `rh doctor` runs `agy --version` with the agy probe environment, which removes API keys and turns off the agy auto-update (#3986).
+- On native Windows, rh installs the Antigravity hook, and the hook guards read native CMD and PowerShell command forms: they refuse wildcard credential reads, reads through 8.3 short names of credential files and copies outside the checkout. Relative paths, shell expansion and unsupported PowerShell forms fail closed. No live Antigravity session on native Windows has run yet (#3989).
+- On Windows, rh renders the managed Codex hooks as native PowerShell commands, because Codex runs Windows hooks through PowerShell. Claude Code hooks keep the POSIX `sh` form, because Claude Code runs them through Git Bash. POSIX output does not change. An unproved PowerShell-tagged entry in a config file from before the ledger is refused (#3939).
+- `rh update` refused `~/.codex/skills/repo-harness` and `~/.gemini/config/skills/repo-harness` when either path was a symlink into the repo-harness global package that the host-config ledger did not record. rh now records or replaces such a link. A link to another target, a regular file and a directory without a record stay refused (#4015).
+
+### Documentation
+
+- The issue-flow acceptor reference is the one written source for review depth, rounds, carry and the P0–P3 finding bar, and the orchestrator reference is the one source for the auto-pilot merge bar. Root `CLAUDE.md`, `AGENTS.md` and the other copies link to them (#3886).
+- A production deployment runs as one GitHub Actions run with `environment: production`; the owner's approval of that run authorizes only that deployment. Releases keep the separate owner release step (#3977).
+
+### Upgrade
+
+- A host that stayed on `0.38.5` because `rh update` to `0.39.0` refused its Claude hooks or its repo-harness skill links can run `rh update` to `0.39.1`. The skill links under `~/.codex/skills` and `~/.gemini/config/skills` do not need to move aside first (#3984, #4015).
+
 ## [0.39.0] - 2026-12-05
 
 ### Breaking

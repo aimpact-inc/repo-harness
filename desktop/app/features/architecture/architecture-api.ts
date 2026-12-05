@@ -5,8 +5,8 @@ import {
   decodeArchitectureMapRefusal,
   type ArchitectureMapUnavailableV1,
   type ArchitectureMapV1,
-} from "../../contracts/src/core/operator/architecture-map";
-import type { ModuleReviewPromptV1 } from "../../contracts/src/core/review/module-review-prompt";
+} from "@rh/core/operator/architecture-map";
+import type { ModuleReviewPromptV1 } from "@rh/core/review/module-review-prompt";
 import { sceneSvg, type PlacedScene, type SceneBox } from "./architecture-scene";
 
 /** The route's typed refusal. */

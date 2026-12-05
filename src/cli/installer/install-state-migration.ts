@@ -6,7 +6,7 @@ import { partitionPathRecords, pathRecordHost, pathRecordIsCurrent, pathRecordKe
 import { adoptedIdentity } from '../../effects/host-config/whole-path';
 import { migrateCodexConfigRecords } from './codex-config-migration';
 import { agentFleetTargetPaths, fleetReceiptPath, isHistoricalRetiredAgentRecord, isLegacyOwnershipSurface, recoverRetiredAgentFleet, retiredAgentFleetTargets, retiredAgentRecordCheck, validPiPackage, writeState, type InstallState } from './install-profile';
-import { enabledPlugins, installProfileStatePath, InstallStateError, invalidOwnership, parseProtocol3InstallState, parseProtocol4InstallState, readRawInstallState, type Protocol3Snapshot, type RecordedInstallSnapshot } from './install-state';
+import { enabledPlugins, installProfileStatePath, InstallStateError, invalidOwnership, parseProtocol3InstallState, parseProtocol4InstallState, readRawInstallState, type Protocol3Snapshot, type RecordedInstallSnapshot } from '../../effects/host-config/install-state';
 import { adoptPiPackage, piPackageEntryPresent } from './pi-package';
 import { migrateJsonConfigRecords } from './json-config-migration';
 

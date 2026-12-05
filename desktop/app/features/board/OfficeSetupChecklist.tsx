@@ -1,13 +1,13 @@
 import { Text, View } from "nsh";
-import type { BoardPlanV1 } from "../../contracts/src/core/board/board";
-import type { BoardSeatsV1 } from "../../contracts/src/core/board/parents";
+import type { BoardPlanV1 } from "@rh/core/board/board";
+import type { BoardSeatsV1 } from "@rh/core/board/parents";
 import {
   isTruncatedDevActivityReason,
   type DevActivitySnapshotV2,
   type DevActivitySourceHealth,
-} from "../../contracts/src/core/dev-activity/types";
-import type { BotAccessSnapshotV1 } from "../../contracts/src/core/operator/bot-access";
-import type { OperatorRepositoryV1 } from "../../contracts/src/core/operator/repositories";
+} from "@rh/core/dev-activity/types";
+import type { BotAccessSnapshotV1 } from "@rh/core/operator/bot-access";
+import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { CommandLine, RhCard, RhSectionHeader, RhStatusDot, type SemanticTone } from "../../ui";
 import { hcRepairCommands, HC_RESTART_COMMAND } from "../system/RuntimeBadges";

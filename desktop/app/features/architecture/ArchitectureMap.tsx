@@ -6,7 +6,7 @@ import type {
   ArchitectureLayerDirectionReason,
   ArchitectureMapV1,
   ArchitecturePullRequestImpactV1,
-} from "../../contracts/src/core/operator/architecture-map";
+} from "@rh/core/operator/architecture-map";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { FONT_MONO } from "../../theme/fonts";
 import { ExternalLink, RhButton, RhCard, RhSelect, RhSpinner } from "../../ui";

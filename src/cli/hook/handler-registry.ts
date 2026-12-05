@@ -17,7 +17,7 @@ import { collectArchitectureNotice } from './hook-protocol';
 import { payloadString, payloadValue } from './hook-input';
 import { isSeatSessionSource, SEAT_ENV, seatLaunchModel, seatResetIdentity } from '../../core/board/seat-reset';
 import { agySeatBrief } from '../../core/board/seat-launch';
-import { LAUNCH_SEAT_IDS, SEAT_TOOLS, WORKER_SEAT_IDS, type SeatTool } from '../../core/board/seats-settings';
+import { SEAT_TOOLS, isLaunchSeatId, isWorkerSeat, type SeatTool } from '../../core/board/seats-settings';
 import { recordSeatSession } from '../../effects/board/seat-reset';
 import { AGY_REVIEW_LAUNCH_ENV, recordAgyReviewSession } from '../../effects/board/agy-review-session';
 
@@ -75,14 +75,8 @@ function parseAntigravitySeatTools(value: string | undefined): readonly SeatTool
   return tools.every((tool): tool is SeatTool => SEAT_TOOLS.includes(tool as SeatTool)) ? tools : null;
 }
 
-const ANTIGRAVITY_RESEARCH_SUBAGENT_SEATS: ReadonlySet<string> = new Set([
-  'advisor',
-  'orchestrator',
-  ...WORKER_SEAT_IDS.filter(seat => seat !== 'worker-light'),
-]);
-
 function isAllowedAntigravityResearchSubagent(seat: string, payload: HookHandlerContext['payload']): boolean {
-  if (!ANTIGRAVITY_RESEARCH_SUBAGENT_SEATS.has(seat)) return false;
+  if (seat !== 'advisor' && seat !== 'orchestrator' && !(isWorkerSeat(seat) && seat !== 'worker-light')) return false;
   if (payloadString(payload, 'tool_name') !== 'invoke_subagent') return false;
   if (payloadValue(payload, 'tool_input.TypeName') !== 'research') return false;
   const workspace = payloadValue(payload, 'tool_input.Workspace');
@@ -104,7 +98,7 @@ function antigravitySeatBrief(context: HookHandlerContext): SessionContextSectio
   const seatValue = context.env[SEAT_ENV];
   const toolList = context.env.REPO_HARNESS_SEAT_TOOLS;
   if (context.identity.host !== 'antigravity' || seatValue === undefined || toolList === undefined) return null;
-  const seat = LAUNCH_SEAT_IDS.find(value => value === seatValue);
+  const seat = isLaunchSeatId(seatValue) ? seatValue : undefined;
   const tools = parseAntigravitySeatTools(toolList);
   const section = { id: 'agy-seat-brief', priority: 1, mandatory: true, source: 'rh seats argv' };
   if (seat === undefined) return { ...section, content: '[SeatBrief] Invalid REPO_HARNESS_SEAT. Start the seat with rh seats launch.' };

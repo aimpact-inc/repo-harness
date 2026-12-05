@@ -3,7 +3,7 @@ import { OperatorHost } from "repo-harness-native";
 import {
   DEV_ACTIVITY_PROJECTION,
   type DevActivityAttention,
-} from "../contracts/src/core/dev-activity/types";
+} from "@rh/core/dev-activity/types";
 
 export const ATTENTION_TIMEOUT_MS = 5_000;
 export const ATTENTION_INTERVAL_MS = 60_000;

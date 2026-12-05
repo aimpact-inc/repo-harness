@@ -2,7 +2,7 @@ import { computed, effect, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import type { WorkspaceLocation } from "../../api/location";
 import { ageWords } from "../../api/reads";
-import type { DocsFileV1, DocsTreeV1 } from "../../contracts/src/core/operator/docs";
+import type { DocsFileV1, DocsTreeV1 } from "@rh/core/operator/docs";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { resolvedColorScheme } from "../../theme/theme";
 import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";

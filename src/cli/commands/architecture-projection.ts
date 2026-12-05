@@ -1,4 +1,5 @@
 import { Command } from 'commander';
+import { declareCommandEnvironment } from '../installer/command-environment';
 
 export interface ProjectionCommandOptions {
   json?: boolean;
@@ -11,7 +12,7 @@ export interface ProjectionCommandOptions {
 const actions = () => import('./architecture-projection-actions');
 
 export function buildArchitectureProjectionCommand(): Command {
-  const command = new Command('projection').description('Run the configured deterministic architecture projection provider');
+  const command = declareCommandEnvironment(new Command('projection'), 'both').description('Run the configured deterministic architecture projection provider');
   command.command('policy').requiredOption('--json', 'Output the global execution policy without invoking the provider').action(async () => (await actions()).policy());
   command.command('status').requiredOption('--json', 'Output readiness JSON').action(async () => (await actions()).status());
   for (const name of ['check', 'plan', 'apply'] as const) {

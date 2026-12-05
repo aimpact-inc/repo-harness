@@ -6,17 +6,17 @@ import {
   workspaceHash,
 } from "./api/location";
 import { writeFailureFromResult } from "./api/write-result";
-import type { BoardAttentionV1 } from "./contracts/src/core/board/attention";
-import type { BoardV1 } from "./contracts/src/core/board/board";
-import type { BoardSeatsV1 } from "./contracts/src/core/board/parents";
+import type { BoardAttentionV1 } from "@rh/core/board/attention";
+import type { BoardV1 } from "@rh/core/board/board";
+import type { BoardSeatsV1 } from "@rh/core/board/parents";
 import {
   DEFAULT_SEATS_CONFIG,
   SEAT_IDS,
   type SeatsSettingsV1,
-} from "./contracts/src/core/board/seats-settings";
-import type { ArchitectureMapV1 } from "./contracts/src/core/operator/architecture-map";
-import type { WorktreeView } from "./contracts/src/core/public-projections/worktrees";
-import { TOOL_CATALOG } from "./contracts/src/core/tools/catalog";
+} from "@rh/core/board/seats-settings";
+import type { ArchitectureMapV1 } from "@rh/core/operator/architecture-map";
+import type { WorktreeView } from "@rh/core/public-projections/worktrees";
+import { TOOL_CATALOG } from "@rh/core/tools/catalog";
 import { decodeAttention, selectNew } from "./desktop/attention";
 import { formatDiagnosticsText } from "./desktop/StartupErrorView";
 import type { ArchitectureSelect } from "./features/architecture/ArchitectureMap";

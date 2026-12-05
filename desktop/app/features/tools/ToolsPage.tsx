@@ -1,13 +1,13 @@
 import { computed, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import { SKILL_TIERS } from "../../contracts/src/core/skill-surface/plugin-manifest";
+import { SKILL_TIERS } from "@rh/core/skill-surface/plugin-manifest";
 import {
   EXTERNAL_TOOLING_DOC_URL,
   TOOL_CATALOG,
   toolStatus,
   type ToolCatalogEntry,
   type ToolKind,
-} from "../../contracts/src/core/tools/catalog";
+} from "@rh/core/tools/catalog";
 import { operatorLocale, t } from "../../i18n";
 import { FONT_DISPLAY } from "../../theme/fonts";
 import {

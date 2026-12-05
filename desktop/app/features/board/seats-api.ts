@@ -1,17 +1,18 @@
 import { batch, effect, signal, type Accessor } from "nsh";
 import { OperatorHost } from "repo-harness-native";
-import { isRecord } from "../../contracts/src/core/evidence/is-record";
-import { decodeSeatPool } from "../../contracts/src/core/board/seat-pool";
+import { isRecord } from "@rh/core/evidence/is-record";
+import { decodeSeatPool } from "@rh/core/board/seat-pool";
 import {
   decodeSeatOverrideResult,
   decodeSeatOverridesResponse,
   normalizeOverrideInstruction,
+  seatOverrideIds,
   type SeatOverrideResultV1,
   type SeatOverrideRevokeRequestV1,
   type SeatOverrideSetRequestV1,
   type SeatOverridesResponseV1,
   type SeatOverridesV1,
-} from "../../contracts/src/core/board/seat-overrides";
+} from "@rh/core/board/seat-overrides";
 import {
   AGY_READONLY_SEAT_TOOLS,
   COUNCIL_TOOLS,
@@ -27,6 +28,7 @@ import {
   isAgyToolsValid,
   isWorkerSeat,
   seatTakesFleet,
+  type BuiltinSeatId,
   type OptionalSeatId,
   type RoutingClass,
   type SeatConfigV1,
@@ -40,8 +42,8 @@ import {
   type SeatsSettingsRequestV1,
   type SeatsSettingsV1,
   type WorkerSeatId,
-} from "../../contracts/src/core/board/seats-settings";
-import { agySeatStarter } from "../../contracts/src/core/board/recommended-models";
+} from "@rh/core/board/seats-settings";
+import { agySeatStarter } from "@rh/core/board/recommended-models";
 import { postDecodedWrite, type OperatorWriteAnswer } from "../../api/write-result";
 import {
   createSettingsForm,
@@ -141,7 +143,7 @@ const OVERRIDE_RETRY_SAME_REQUEST = new Set(["busy", "audit_unavailable"]);
 
 function withoutOverride(overrides: SeatOverridesV1, seat: SeatId): SeatOverridesV1 {
   const next: Partial<Record<SeatId, NonNullable<SeatOverridesV1[SeatId]>>> = {};
-  for (const id of SEAT_IDS) {
+  for (const id of seatOverrideIds(overrides)) {
     if (id !== seat && overrides[id] !== undefined) next[id] = overrides[id];
   }
   return next;
@@ -352,7 +354,7 @@ const toggled = <T extends string>(items: readonly T[], item: T, on: boolean): r
 
 const patch = (
   draft: SeatsConfigV1,
-  seat: SeatId,
+  seat: BuiltinSeatId,
   change: Partial<SeatConfigV1>,
 ): SeatsConfigV1 => ({
   ...draft,
@@ -361,7 +363,7 @@ const patch = (
 
 export function setSeatRuntime(
   draft: SeatsConfigV1,
-  seat: SeatId,
+  seat: BuiltinSeatId,
   runtime: SeatRuntime,
   ranges: SeatsSettingsV1["ranges"],
 ): SeatsConfigV1 {
@@ -410,7 +412,7 @@ export function agyEffortMenu(
 
 export function setSeatModel(
   draft: SeatsConfigV1,
-  seat: SeatId,
+  seat: BuiltinSeatId,
   model: string | null,
   agyModels: SeatsSettingsV1["ranges"]["agy_models"],
   recommendedEffort?: string,
@@ -428,19 +430,19 @@ export function setSeatModel(
 
 export const setSeatAdvisorModel = (
   draft: SeatsConfigV1,
-  seat: SeatId,
+  seat: BuiltinSeatId,
   advisor_model: string | null,
 ): SeatsConfigV1 => patch(draft, seat, { advisor_model });
 
 export const setSeatEffort = (
   draft: SeatsConfigV1,
-  seat: SeatId,
+  seat: BuiltinSeatId,
   effort: string | null,
 ): SeatsConfigV1 => patch(draft, seat, { effort });
 
 export const setSeatTool = (
   draft: SeatsConfigV1,
-  seat: SeatId,
+  seat: BuiltinSeatId,
   tool: SeatTool,
   on: boolean,
 ): SeatsConfigV1 => patch(draft, seat, { tools: toggled(draft[seat]!.tools, tool, on) });
@@ -456,7 +458,7 @@ export function agyToolLocked(
 
 export const setSeatRole = (
   draft: SeatsConfigV1,
-  seat: SeatId,
+  seat: BuiltinSeatId,
   role: string,
   on: boolean,
 ): SeatsConfigV1 => patch(draft, seat, { fleet: toggled(draft[seat]!.fleet, role, on) });

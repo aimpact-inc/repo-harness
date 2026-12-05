@@ -33,7 +33,7 @@ import {
   InstallStateError,
   installProfileStatePath,
   type InstallStateErrorCode,
-} from '../installer/install-state';
+} from '../../effects/host-config/install-state';
 import { selectionLabel, type PluginId, type PluginSelection } from '../../core/skill-surface/plugin-manifest';
 import { architecturePort, isArchitectureUnavailable, type ArchitectureProjectionReadinessV1 } from '../../core/architecture/contracts';
 import { globalArchitectureSectionPresent } from '../../effects/configuration/global-configuration';
@@ -199,7 +199,6 @@ function antigravityStatus(): StatusReport['targets'][number] {
   const expectedEntryCount = routesForHost(id).length;
   const target = { id, displayName: antigravityTarget.displayName, location: 'global' as const,
     installed: false, alreadyConfigured: false, managedEntryCount: 0, expectedEntryCount };
-  if (process.platform === 'win32') return target;
   const env = process.env;
   try {
     const recorded = hasRecordedAntigravityState(env, true);

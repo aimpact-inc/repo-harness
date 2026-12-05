@@ -3,11 +3,11 @@ import {
   decodeBotAccessSnapshot,
   type BotAccessSnapshotV1,
   type BotAttribution,
-} from "../../contracts/src/core/operator/bot-access";
+} from "@rh/core/operator/bot-access";
 import {
   decodeSlackReviews,
   type SlackReviewsSnapshotV1,
-} from "../../contracts/src/core/operator/slack-review";
+} from "@rh/core/operator/slack-review";
 
 export type BotAccessReason =
   | "bot_access_pending"

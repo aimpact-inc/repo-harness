@@ -7,7 +7,7 @@ import {
   type ArchitectureImpactV1,
   type ArchitectureMapV1,
   type ArchitectureViolationsLayerV1,
-} from "../../contracts/src/core/operator/architecture-map";
+} from "@rh/core/operator/architecture-map";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { FONT_MONO } from "../../theme/fonts";
 import { CommandLine, ExternalLink, RhBadge, RhButton } from "../../ui";

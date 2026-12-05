@@ -5,7 +5,7 @@ import type {
   AntigravityAcpPermissionMode,
   AntigravityAcpStatusV1,
   AntigravityAcpToolActivityMode,
-} from "../../contracts/src/core/operator/antigravity-acp";
+} from "@rh/core/operator/antigravity-acp";
 import { t } from "../../i18n";
 import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
 import {

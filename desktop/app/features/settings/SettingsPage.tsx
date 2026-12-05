@@ -5,7 +5,7 @@ import type {
   AgentRuntimeSettingsEntryV1,
   AgentUse,
   AgentsSettingsV1,
-} from "../../contracts/src/core/board/agents-settings";
+} from "@rh/core/board/agents-settings";
 import { isOperatorMessageKey, t, type OperatorMessageKey } from "../../i18n";
 import { FONT_MONO } from "../../theme/fonts";
 import {

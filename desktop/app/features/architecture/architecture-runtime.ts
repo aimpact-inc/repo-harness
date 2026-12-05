@@ -4,7 +4,7 @@
 // self-or-ancestor `deployed-on` relation names. The sequence and topology
 // base maps share this one reading. It adds no fact to the map.
 
-import type { ArchitectureMapV1 } from '../../contracts/src/core/operator/architecture-map';
+import type { ArchitectureMapV1 } from '@rh/core/operator/architecture-map';
 
 /** `deployment_undeclared`: no node on the parent chain is deployed on a process; `deployment_ambiguous`: the nearest one is deployed on two or more. */
 export type RuntimePlacementReason = 'deployment_undeclared' | 'deployment_ambiguous';

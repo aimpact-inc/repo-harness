@@ -1,15 +1,15 @@
 import "../theme/fonts";
 import { mount, signal, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
-import type { DevActivitySnapshotV2 } from "../contracts/src/core/dev-activity/types";
-import type { NotifyStatusV1 } from "../contracts/src/core/operator/notify-status";
-import type { OperatorRepositoryV1 } from "../contracts/src/core/operator/repositories";
+import type { DevActivitySnapshotV2 } from "@rh/core/dev-activity/types";
+import type { NotifyStatusV1 } from "@rh/core/operator/notify-status";
+import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
 import {
   RUNTIME_OVERLAY_VERSION,
   type RuntimeOverlay,
-} from "../contracts/src/core/operator/runtime-status";
-import type { WorktreesSnapshot } from "../contracts/src/core/public-projections/worktrees";
-import type { CleanupInvestigationStatus, CleanupPlan } from "../contracts/src/core/operator/worktree-cleanup-plan";
+} from "@rh/core/operator/runtime-status";
+import type { WorktreesSnapshot } from "@rh/core/public-projections/worktrees";
+import type { CleanupInvestigationStatus, CleanupPlan } from "@rh/core/operator/worktree-cleanup-plan";
 import type { TestsRead } from "../api/reads";
 import { RhButton } from "../ui";
 import { HomePage } from "../features/home/HomePage";

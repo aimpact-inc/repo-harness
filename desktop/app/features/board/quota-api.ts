@@ -3,7 +3,7 @@ import {
   decodeQuotaReport,
   OPERATOR_QUOTA_PATH,
   type QuotaReport,
-} from "../../contracts/src/core/board/quota";
+} from "@rh/core/board/quota";
 import { fetchSettings, type SettingsReason } from "../settings/settings-api";
 
 export type QuotaView =

@@ -5,11 +5,11 @@ import {
   WORKTREE_CLEANUP_MAX_IDS,
   type WorktreeCleanupItem,
   type WorktreeCleanupResult,
-} from "../../contracts/src/core/operator/worktree-cleanup";
+} from "@rh/core/operator/worktree-cleanup";
 import type {
   WorktreeView,
   WorktreesSnapshot,
-} from "../../contracts/src/core/public-projections/worktrees";
+} from "@rh/core/public-projections/worktrees";
 import { ageWords } from "../../api/reads";
 import { showNativeActionFailure } from "../../shell/RepoHarnessApp";
 import { t, type OperatorMessageKey } from "../../i18n";

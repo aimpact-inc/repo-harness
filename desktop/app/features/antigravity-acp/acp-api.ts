@@ -18,7 +18,7 @@ import {
   type AntigravityAcpStatusV1,
   type AntigravityAcpToolActivityMode,
   type AntigravityAcpToolActivityResponse,
-} from "../../contracts/src/core/operator/antigravity-acp";
+} from "@rh/core/operator/antigravity-acp";
 
 export type AcpReadError = "unreachable" | "unavailable" | "invalid";
 export type AcpStatusRead =

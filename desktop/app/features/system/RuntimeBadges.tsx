@@ -1,12 +1,12 @@
 import { effect, Text, View } from "nsh";
 import { createSnapshotLoader } from "../../api/observation";
 import { fetchRuntimeOverlay } from "../../api/reads";
-import type { NativeRuntimeState } from "../../contracts/src/core/operator/runtime-capture";
+import type { NativeRuntimeState } from "@rh/core/operator/runtime-capture";
 import {
   nativeRuntimeFreshness,
   unavailableRuntimeOverlay,
   type RuntimeOverlay,
-} from "../../contracts/src/core/operator/runtime-status";
+} from "@rh/core/operator/runtime-status";
 import { formatRelativeAge, t, type OperatorMessageKey } from "../../i18n";
 import { FONT_MONO } from "../../theme/fonts";
 import { CommandLine, RhBadge, RhCard, type SemanticTone } from "../../ui";

@@ -12,7 +12,7 @@
 // boxes and the top-level namespace frames, and their edges follow the dagre
 // routes; mounters are columns. This module adds no fact to the map.
 
-import type { ArchitectureMapNodeV1, ArchitectureMapV1 } from '../../contracts/src/core/operator/architecture-map';
+import type { ArchitectureMapNodeV1, ArchitectureMapV1 } from '@rh/core/operator/architecture-map';
 import { DASHED_KINDS } from './architecture-map-layout';
 import { runtimePlacement, type RuntimePlacement } from './architecture-runtime';
 import { borderPoint, labelAt, placeLayered, repairRoute, routeMiddle, sceneExtent, type PlacedScene, type Point, type SceneBox, type SceneRoute } from './architecture-scene';

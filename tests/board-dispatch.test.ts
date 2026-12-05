@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { DispatchError, bundleRouteClass, isAdvisorPlanActiveForPlan, planDispatch, selectActiveAdvisorPlan, type DispatchPlanV1 } from '../src/core/board/dispatch';
-import { ADVISOR_PLAN_HEADER } from '../src/core/board/source';
+import { ADVISOR_PLAN_HEADER, decodeIssueComments } from '../src/core/board/source';
 import { HC_MIN_VERSION } from '../src/core/terminal/herdr-pin';
 import { ISSUE_FLOW_LIVE_WORKER_LIMIT, ISSUE_FLOW_WORKER_LIMIT } from '../src/core/board/desk';
 import { WORKER_AUTHORITY, executeDispatch, runDispatch, type DispatchPorts } from '../src/effects/board/dispatch';
@@ -12,9 +12,10 @@ import { repoHarnessRepoIdFor } from '../src/effects/repo-registry';
 import { withSeatLine } from '../src/core/board/seat-line';
 import { HerdrCoreError, RH_LABEL, seatLoginShell, type HcTerminal, type HerdrAppTab, type HerdrSeatPlacement } from '../src/effects/terminal/herdr-core';
 import { classifyQuotaReading, decodeClaudeQuotaCapture } from '../src/core/board/quota';
-import { seatAccountQuotas, type SeatAccountQuotas } from '../src/core/board/seat-routing';
+import { issueClaim } from '../src/core/board/protocol-comments';
+import { seatAccountQuotas, seatSubstitution, type SeatAccountQuotas, type SeatRouteV1 } from '../src/core/board/seat-routing';
 import { emptySeatPoolProbe, seatModelBlock, type SeatPoolProbe } from '../src/core/board/seat-pool';
-import { DEFAULT_SEATS_CONFIG, NATIVE_SEATS_PRESET } from '../src/core/board/seats-settings';
+import { DEFAULT_SEATS_CONFIG, NATIVE_SEATS_PRESET, getSeatConfig } from '../src/core/board/seats-settings';
 import type { BoardCommentV1, BoardParentReadV1, BoardSubIssueReadV1 } from '../src/core/board/source';
 import parentFixture from './fixtures/board/parent-1474.graphql.json';
 import { agyCatalogScript } from './helpers/agy-cli-fixture';
@@ -106,6 +107,62 @@ test('a ready issue dispatches to its route seat; every other state is skipped w
   });
   expect(reasons(plan)).toEqual(['1:dispatch', '2:held', '3:blocked', '4:claimed', '5:kind_label_invalid', '6:closed', '7:dispatch', '8:not_sub_issue']);
   expect(plan.decisions[0]).toMatchObject({ seat: 'worker-opus', route_class: 'important_deep' });
+});
+
+test('a Claude Cloud claim blocks dispatch of its issue without holding a local seat or a bundle', () => {
+  const cloud = {
+    ...comment('repo-harness issue claim\nSeat: cloud\nStatus: active\nRole: coordinator\nIssues: #1, #3'),
+    performed_via_github_app: { slug: 'claude' },
+  };
+  const thread = withComments(cloud);
+  const plan = planDispatch({
+    seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [],
+    parent: read([issue(1, thread), issue(3)], 4, [1, 3]),
+  });
+  expect(reasons(plan)).toEqual(['1:claimed', '3:dispatch']);
+  expect(issueClaim(thread.comments, 1).status).toBe('none');
+});
+
+test.each([
+  ['cloud claim with no cloud seat', { performed_via_github_app: { slug: 'claude' }, body: 'repo-harness issue claim\nRole: writer' }],
+  ['cloud claim from a non-seat account', { performed_via_github_app: { slug: 'claude' }, author_association: 'NONE' }],
+] as const)('%s leaves the issue open for dispatch', (_name, fields) => {
+  const thread = withComments({ ...comment('repo-harness issue claim\nSeat: cloud'), ...fields });
+  const plan = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent: read([issue(1, thread)], 4, [1]) });
+  expect(reasons(plan)).toEqual(['1:dispatch']);
+});
+
+test('a local claim status can close a cloud claim', () => {
+  const cloud = { ...comment('repo-harness issue claim\nSeat: cloud'), performed_via_github_app: { slug: 'claude' } };
+  const release = comment(`repo-harness issue claim status\nClaim: ${cloud.url}\nStatus: released`, '2026-11-09T11:00:00Z');
+  const plan = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent: read([issue(1, withComments(cloud, release))], 4, [1]) });
+  expect(reasons(plan)).toEqual(['1:dispatch']);
+});
+
+test('a cloud claim status cannot close a local claim', () => {
+  const claim = comment('repo-harness issue claim\nStatus: active\nRole: writer');
+  const release = {
+    ...comment(`repo-harness issue claim status\nClaim: ${claim.url}\nStatus: released`, '2026-11-09T11:00:00Z'),
+    performed_via_github_app: { slug: 'claude' },
+  };
+  const plan = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent: read([issue(1, withComments(claim, release))], 4, [1]) });
+  expect(reasons(plan)).toEqual(['1:claimed']);
+});
+
+test('a REST cloud claim status closes only the cloud claim URL it names', () => {
+  const comments = (number: number) => {
+    const url = `https://github.com/o/r/issues/${number}#issuecomment-${number}`;
+    return decodeIssueComments([
+      { html_url: url, created_at: '2026-11-09T10:00:00Z', author_association: 'MEMBER',
+        body: 'repo-harness issue claim\nSeat: cloud', performed_via_github_app: { slug: 'claude' } },
+      { html_url: `${url}0`, created_at: '2026-11-09T11:00:00Z', author_association: 'MEMBER',
+        body: `repo-harness issue claim status\nClaim: ${number === 1 ? url : `${url}9`}\nStatus: done`, performed_via_github_app: { slug: 'claude' } },
+    ], 'cloud issue thread');
+  };
+  const parent = read([issue(1, withComments(...comments(1))), issue(3, withComments(...comments(3)))], 4, [1, 3]);
+  const plan = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent });
+  expect(reasons(plan)).toEqual(['1:dispatch', '3:claimed']);
+  expect(issueClaim(parent.sub_issues[1]!.comments, 3).status).toBe('none');
 });
 
 test('a typed park skips its unit and dispatch continues to the next ready unit', () => {
@@ -223,7 +280,7 @@ test('dispatch skips a signed-out worker and uses the next available seat in tha
     { id: 'codex', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: 'gpt-6.2-sol', disabled: false }] },
   ];
   const plan = planDispatch({ seats, quota: NORMAL, terminals: [], parent: read([issue(1), issue(3, { labels: ['route:frontend'] })]),
-    modelBlock: (id, seat) => seatModelBlock(id, seat, seats, probes, () => false) });
+    modelBlock: (id, seat) => seatModelBlock(id, seat, seats, probes) });
   expect(plan.decisions[0]).toMatchObject({ action: 'dispatch', seat: 'worker-deep',
     route_line: expect.stringContaining('skipped worker-opus: claude: Runtime signed out. See seats.worker-opus.model.') });
   expect(plan.decisions.find(decision => decision.issue === 3)).toMatchObject({ action: 'skip', reason: 'no_route',
@@ -235,7 +292,7 @@ test('dispatch skips a retired worker model that the native catalog disables', (
   const seats = { ...DEFAULT_SEATS_CONFIG, worker, routing: { ...DEFAULT_SEATS_CONFIG.routing, simple_fast: ['worker'] as const } };
   const probe: SeatPoolProbe = { id: 'codex', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: worker.model, disabled: true }] };
   const plan = planDispatch({ seats, quota: NORMAL, terminals: [], parent: read([issue(1, { labels: ['route:simple_fast'] })]),
-    modelBlock: (id, seat) => seatModelBlock(id, seat, seats, [probe], () => false) });
+    modelBlock: (id, seat) => seatModelBlock(id, seat, seats, [probe]) });
   expect(plan.decisions[0]).toMatchObject({ action: 'skip', reason: 'no_route',
     detail: expect.stringContaining('codex: Model disabled by the runtime. See seats.worker.model.') });
 });
@@ -463,6 +520,9 @@ test('rh board dispatch --issues accepts one singleton issue and still validates
                 createdAt: '2026-11-09T10:00:00Z',
                 authorAssociation: 'OWNER',
                 body: planBody(4, [[1491, 1494], 1499]),
+              }, {
+                url: 'https://github.com/Ancienttwo/repo-harness/issues/1474#issuecomment-3',
+                createdAt: '2026-11-09T10:01:00Z', authorAssociation: 'OWNER', body: coordinator.body,
               }],
             },
             subIssues: {
@@ -1087,7 +1147,7 @@ ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high'] }, { id: 'gemini-4-
   }
 });
 
-test.skipIf(process.platform === 'win32')('runDispatch skips default native agy seats across all Neon routes when Antigravity is disabled in Hosts (#3694)', async () => {
+test.skipIf(process.platform === 'win32')('runDispatch excludes disabled Antigravity and considers available substitutes for the same seat', async () => {
   const home = mkdtempSync(join(tmpdir(), 'dispatch-agy-disabled-'));
   try {
     const bin = join(home, 'bin');
@@ -1159,23 +1219,23 @@ ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high', 'xhigh'] }], undefi
       expect.objectContaining({
         action: 'dispatch',
         issue: 1,
-        seat: 'worker-deep',
+        seat: 'worker-neon-deep',
         route_class: 'simple_deep',
-        route_line: expect.stringContaining('skipped worker-neon-deep: Antigravity is disabled in Hosts'),
+        substitution: expect.objectContaining({ seat: 'worker-neon-deep', configured: expect.stringMatching(/^agy /u), used: 'pi magpie/codex/gpt-6.2-sol' }),
       }),
       expect.objectContaining({
         action: 'dispatch',
         issue: 2,
-        seat: 'worker-deep',
+        seat: 'worker-opus',
         route_class: 'important_deep',
-        route_line: expect.stringContaining('skipped worker-neon-deep: Antigravity is disabled in Hosts'),
+        substitution: expect.objectContaining({ seat: 'worker-opus', configured: expect.stringMatching(/^claude /u), used: 'pi magpie/codex/gpt-6.2-sol' }),
       }),
       expect.objectContaining({
         action: 'dispatch',
         issue: 3,
         seat: 'worker-light',
         route_class: 'important_fast',
-        route_line: expect.stringContaining('skipped worker-neon: Antigravity is disabled in Hosts'),
+        route_line: expect.stringContaining('pi zai/glm-5.3-flash'),
       }),
       expect.objectContaining({
         action: 'skip',
@@ -1273,6 +1333,38 @@ test('executeDispatch checks Pi worker startup after placement: fails closed on 
   });
   expect((await executeDispatch(planOf(['route:important_deep']), context, nonPiRun.base)).map(entry => entry.issue)).toEqual([1]);
   expect(nonPiCheck.calls).toBe(0);
+});
+
+test('dispatch retries after a confirmed Pi provider exit and claims the actual replacement', async () => {
+  const configured = { ...DEFAULT_SEATS_CONFIG['worker-opus'], runtime: 'pi' as const, model: 'antigravity-acp/gemini-4-neon' };
+  const used = { ...configured, runtime: 'codex' as const, model: 'gpt-6.2-sol' };
+  const route = { id: 'worker-opus', seat: configured, line: 'configured' } as const;
+  const comments: string[] = [];
+  const runtimes: string[] = [];
+  const run = ports({
+    comment: (_issue, body) => { comments.push(body); return `https://example.test/claim-${comments.length}`; },
+    launch: async (_seat, _labels, _cwd, next) => {
+      if (next === undefined || next.id === null) throw new Error('Expected a planned seat');
+      runtimes.push(next.seat.runtime);
+      return { argv: [next.seat.runtime], tab: '#1', runtime: next.seat.runtime };
+    },
+    placePane: () => ({ tab: 'tb1', terminal: 't9' }),
+    piStartup: {
+      readTerminal: () => ({ address: 't9', name: null, state: 'finished', turn: 0, status: null, pid: null, reason: 'exited', foreground: null,
+        labels: { [RH_LABEL.repository]: '9', [RH_LABEL.seat]: 'worker-opus', [RH_LABEL.issue]: '1' } }),
+      readOutput: () => ({ text: 'Error: Unknown provider "antigravity-acp"', complete: true, why: null }),
+    },
+  });
+  const result = await executeDispatch(planOf(['route:important_deep']), {
+    ...context, route: (): SeatRouteV1 => route,
+    alternatives: (_decision, _attempted, reason) => [{ ...route, seat: used, substitution: seatSubstitution(route.id, configured, used, reason) }],
+  }, run.base);
+  expect(runtimes).toEqual(['pi', 'codex']);
+  expect(run.calls.filter(call => call.startsWith('worktree'))).toEqual(['worktree 1']);
+  expect(comments[1]).toContain('Claim: https://example.test/claim-1\nStatus: released');
+  expect(comments[2]).toContain('Runtime: codex\nModel: gpt-6.2-sol');
+  expect(comments[2]).toContain('Seat substitution: worker-opus | pi antigravity-acp/gemini-4-neon high | codex gpt-6.2-sol high | Pi exited with unknown provider');
+  expect(result).toMatchObject([{ claim_url: 'https://example.test/claim-3', substitution: { seat: 'worker-opus', used: 'codex gpt-6.2-sol high' } }]);
 });
 
 test('executeDispatch records dispatch telemetry per confirmed unit start before a later unit fails (#3828 R2)', async () => {
@@ -1443,6 +1535,64 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
   }
 });
 
+test('planDispatch and executeDispatch pick a custom worker seat from seats.custom and track its occupancy (#3958)', async () => {
+  const workerClaude = {
+    runtime: 'agy' as const,
+    model: 'claude-opus-5-5-high',
+    advisor_model: null,
+    effort: null,
+    tools: ['edit', 'gh', 'net', 'read', 'shell'] as const,
+    fleet: [] as const,
+  };
+  const customSeats = {
+    ...DEFAULT_SEATS_CONFIG,
+    custom: { 'worker-claude': workerClaude },
+    routing: {
+      ...DEFAULT_SEATS_CONFIG.routing,
+      important_deep: ['worker-claude', 'worker-deep'] as const,
+    },
+  };
+  const plan = planDispatch({
+    parent: read([
+      issue(1, { labels: ['route:important_deep', 'tier:medium'] }),
+      issue(3, { labels: ['route:important_deep', 'tier:medium'] }),
+    ], 4, [1, 3]),
+    terminals: [{ state: 'live', status: 'working', labels: { seat: 'worker-claude', issue: '3', parent: '100' } }],
+    seats: customSeats,
+    quota: { ...NORMAL, agy_other: { state: 'surplus', remaining: 80, pace: -40 } },
+  });
+  expect(plan.live_workers).toBe(1);
+  expect(plan.decisions).toEqual([
+    expect.objectContaining({
+      issue: 1,
+      action: 'dispatch',
+      route_class: 'important_deep',
+      seat: 'worker-claude',
+      route_line: expect.stringContaining('route important_deep: worker-claude (agy claude-opus-5-5-high'),
+    }),
+    expect.objectContaining({
+      issue: 3,
+      action: 'skip',
+      reason: 'claimed',
+    }),
+  ]);
+  const comments: { issue: number; body: string }[] = [];
+  const started = await executeDispatch(plan, {
+    repositoryId: '9', parent: 100, space: 's1', dry_run: false,
+    model: seat => (seat === 'worker-claude' ? 'claude-opus-5-5-high' : null),
+  }, {
+    startWorktree: number => ({ path: `/tmp/wt-${number}`, branch: `feat/${number}` }),
+    comment: (number, body) => { comments.push({ issue: number, body }); return `https://github.com/o/r/issues/${number}#issuecomment-1`; },
+    listSpaceTabs: () => [],
+    placePane: () => ({ tab: 'tb-1', terminal: 't1' }),
+    launch: async (seat) => ({ argv: ['agy', '--model', 'claude-opus-5-5-high'], tab: '#1', runtime: seat === 'worker-claude' ? 'agy' : 'pi' }),
+  });
+  expect(started).toEqual([{ issue: 1, seat: 'worker-claude', worktree: '/tmp/wt-1', claim_url: 'https://github.com/o/r/issues/1#issuecomment-1' }]);
+  expect(comments[0]?.body).toContain('Agent: worker-claude, session #1');
+  expect(comments[0]?.body).toContain('Runtime: agy');
+  expect(comments[0]?.body).toContain('Model: claude-opus-5-5-high');
+});
+
 test.skipIf(process.platform === 'win32')('runDispatch refuses a Herdr space bound to another repository before creating a worktree, posting claims, or opening a tab (#3973)', async () => {
   const home = mkdtempSync(join(tmpdir(), 'dispatch-space-guard-'));
   const repo = tmpWorkspace('dispatch-space-repo-');
@@ -1497,5 +1647,175 @@ test.skipIf(process.platform === 'win32')('runDispatch refuses a Herdr space bou
     rmSync(home, { recursive: true, force: true });
     rmSync(repo, { recursive: true, force: true });
     rmSync(other, { recursive: true, force: true });
+  }
+});
+
+test('planDispatch and executeDispatch spread a five-issue wave across accounts by running workers, ignore done/idle panes, and log one reason line per issue (#3972)', async () => {
+  const waveQuota: SeatAccountQuotas = {
+    claude: { state: 'tight', remaining: 25, mode: 'normal', pace: 38, weekly_state: 'tight', five_hour_state: 'normal' },
+    chatgpt: { state: 'normal', remaining: 75, mode: 'normal', credits: 'off', pace: -64.3, weekly_state: 'surplus', five_hour_state: 'normal' },
+    agy_gemini: { state: 'normal', remaining: 66, pace: -16, weekly_state: 'normal', five_hour_state: 'normal' },
+    agy_other: { state: 'unknown', remaining: null, pace: null, weekly_state: 'unknown', five_hour_state: 'absent' },
+    antigravity_acp: { state: 'unknown', remaining: null, pace: null, weekly_state: 'unknown', five_hour_state: 'absent' },
+    gemini_app: { state: 'unknown', remaining: null, pace: null, weekly_state: 'unknown', five_hour_state: 'absent' },
+  };
+  const fiveIssues = [1, 3, 4, 5, 6].map(number => issue(number, { labels: ['route:important_deep', 'tier:medium'] }));
+  const wavePlan = planDispatch({
+    seats: NATIVE_SEATS_PRESET,
+    quota: waveQuota,
+    terminals: [],
+    parent: read(fiveIssues, 5, [1, 3, 4, 5, 6]),
+  });
+  const dispatched = wavePlan.decisions.filter((decision): decision is Extract<typeof decision, { action: 'dispatch' }> => decision.action === 'dispatch');
+  expect(dispatched.map(decision => decision.seat)).toEqual([
+    'worker-deep',
+    'worker-deep',
+    'worker-neon-deep',
+    'worker-deep',
+    'worker-neon-deep',
+  ]);
+  expect(new Set(dispatched.map(decision => decision.seat)).size).toBeGreaterThan(1);
+
+  // Each issue claim logs one Dispatch reading reason line showing state, pace, and running count at pick time.
+  const claimBodies: string[] = [];
+  await executeDispatch(wavePlan, {
+    repositoryId: '1', parent: 100, space: 's1', dry_run: false,
+    model: seat => getSeatConfig(NATIVE_SEATS_PRESET, seat)?.model ?? null,
+  }, {
+    startWorktree: number => ({ path: `/tmp/wt-${number}`, branch: `feat/${number}` }),
+    comment: (number, body) => { claimBodies.push(body); return `https://example.test/claim-${number}`; },
+    listSpaceTabs: () => [],
+    placePane: () => ({ tab: 'tb1', terminal: 't1' }),
+    launch: async (seat) => ({ argv: ['codex'], tab: '#1', runtime: seat === 'worker-neon-deep' ? 'agy' : 'codex' }),
+  });
+  expect(claimBodies.map(body => body.split('\n').find(line => line.startsWith('Dispatch reading:')))).toEqual([
+    'Dispatch reading: route important_deep: worker-deep (codex gpt-6.2-sol high; chatgpt surplus, pace -64.3, 0 running)',
+    'Dispatch reading: route important_deep: worker-deep (codex gpt-6.2-sol high; chatgpt surplus, pace -64.3, 1 running)',
+    'Dispatch reading: route important_deep: worker-neon-deep (agy gemini-4-neon-xhigh; agy_gemini normal, pace -16, 0 running)',
+    'Dispatch reading: route important_deep: worker-deep (codex gpt-6.2-sol high; chatgpt surplus, pace -64.3, 2 running)',
+    'Dispatch reading: route important_deep: worker-neon-deep (agy gemini-4-neon-xhigh; agy_gemini normal, pace -16, 1 running)',
+  ]);
+
+  // Existing live busy workers across parents count against their account; done/idle workers do not.
+  const preloaded = planDispatch({
+    seats: NATIVE_SEATS_PRESET,
+    quota: waveQuota,
+    terminals: [
+      { state: 'live', status: 'working', labels: { seat: 'worker-deep', issue: '50', parent: '100' } },
+      { state: 'live', status: 'working', labels: { seat: 'worker', issue: '51', parent: '999' } },
+      { state: 'live', status: 'done', labels: { seat: 'worker-neon-deep', issue: '52', parent: '100' } },
+      { state: 'live', status: 'idle', labels: { seat: 'worker-neon', issue: '53', parent: '100' } },
+    ],
+    parent: read([issue(1, { labels: ['route:important_deep', 'tier:medium'] })], 5, [1]),
+  });
+  expect(preloaded.decisions[0]).toMatchObject({
+    action: 'dispatch',
+    seat: 'worker-neon-deep',
+    route_line: 'route important_deep: worker-neon-deep (agy gemini-4-neon-xhigh; agy_gemini normal, pace -16, 0 running)',
+  });
+});
+
+test.skipIf(process.platform === 'win32')('runDispatch spreads multiple same-class units across accounts instead of memoizing one route (#3972)', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'dispatch-rank-wave-'));
+  const repo = tmpWorkspace('dispatch-rank-repo-');
+  try {
+    initGitRepo(repo);
+    const bin = join(home, 'bin');
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(join(home, '.repo-harness', 'quota'), { recursive: true });
+    const nowSec = Math.floor(Date.now() / 1000);
+    writeFileSync(join(home, '.repo-harness', 'quota', 'claude.json'), JSON.stringify({
+      observed_at: new Date().toISOString(),
+      rate_limits: {
+        five_hour: { used_percentage: 10, resets_at: nowSec + 4 * 3600 },
+        seven_day: { used_percentage: 30, resets_at: nowSec + 84 * 3600 },
+      },
+    }));
+    const seats = {
+      ...NATIVE_SEATS_PRESET,
+      'worker-neon-deep': null,
+      routing: {
+        ...NATIVE_SEATS_PRESET.routing,
+        important_deep: ['worker-opus', 'worker-deep'] as const,
+        simple_deep: ['worker-deep'] as const,
+      },
+    };
+    writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({
+      agents: { enabled: ['claude', 'codex'], uses: { docs: [], review: [] }, default_docs: null },
+      seats,
+    }));
+    const fakeCli = `#!${process.execPath}
+const { basename } = require('node:path');
+const id = basename(process.argv[1]);
+const args = process.argv.slice(2).join(' ');
+if (args === '--version') { console.log(id === 'claude' ? '99.0.0 (Claude Code)' : 'codex-cli 99.0.0'); process.exit(0); }
+if (args === 'app-server --help') { console.log('Usage: codex app-server'); process.exit(0); }
+if (args === 'auth status --json') { console.log(JSON.stringify({ loggedIn: true, email: 'fixture@example.invalid' })); process.exit(0); }
+if (args === 'login status') { console.error('Logged in using ChatGPT'); process.exit(0); }
+if (!args.startsWith('-p --input-format stream-json') && args !== 'app-server --listen stdio://' && args !== 'app-server') process.exit(9);
+const out = (payload) => process.stdout.write(JSON.stringify(payload) + '\\n');
+require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  const message = JSON.parse(line);
+  const method = id === 'claude' ? message.request.subtype : message.method;
+  if (method === 'list_models') out({ type: 'control_response', response: { request_id: message.request_id, subtype: 'success', response: { models: [{ value: 'opus' }] } } });
+  else if (method === 'initialize') out({ id: message.id, result: {} });
+  else if (method === 'model/list') out({ id: message.id, result: { data: [{ model: 'gpt-6.2-sol' }], nextCursor: null } });
+  else if (method === 'config/read') out({ id: message.id, result: { config: { model: 'gpt-6.2-sol' } } });
+  else if (method === 'account/rateLimits/read') {
+    out({ id: message.id, result: { rateLimits: {
+      primary: { usedPercent: 10, windowDurationMins: 300, resetsAt: Math.floor(Date.now() / 1000) + 4 * 3600 },
+      secondary: { usedPercent: 25, windowDurationMins: 10080, resetsAt: Math.floor(Date.now() / 1000) + 18 * 3600 },
+      credits: { hasCredits: false, unlimited: false, balance: null },
+      planType: 'pro',
+      rateLimitReachedType: null,
+    } } });
+  }
+});
+`;
+    writeFileSync(join(bin, 'claude'), fakeCli, { mode: 0o755 });
+    writeFileSync(join(bin, 'codex'), fakeCli, { mode: 0o755 });
+    const env: NodeJS.ProcessEnv = { HOME: home, PATH: [bin, '/usr/bin', '/bin'].join(delimiter), TMPDIR: home };
+    const fiveUnitPlan = `repo-harness plan\n\n\`\`\`json\n${JSON.stringify({
+      protocol: 3, kind: 'repo-harness.plan', merge_order: [1, 2, 3, 4, 5], holds: [], seat_limits: { worker: 5 },
+    })}\n\`\`\``;
+    const launchedRoutes: Array<{ issue: string; seat: string; plannedSeat: string | null | undefined }> = [];
+    const result = await runDispatch({
+      repo_root: repo,
+      repository: 'o/r',
+      parent: 100,
+      space: 's1',
+      host: { seatTerminals: () => ({ status: 'observed', terminals: [] }) } as unknown as Parameters<typeof runDispatch>[0]['host'],
+      launch: async (seat, labels, _cwd, preflight) => {
+        launchedRoutes.push({ issue: labels.issue, seat, plannedSeat: preflight.route?.id });
+        return { argv: [seat === 'worker-opus' ? 'claude' : 'codex'], tab: `#${labels.issue}`, runtime: seat === 'worker-opus' ? 'claude' : 'codex' };
+      },
+      dry_run: false,
+      bundle: null,
+      gh_runner: routeDispatchGh(Array.from({ length: 5 }, () => 'route:important_deep'), fiveUnitPlan),
+      ports: {
+        startWorktree: issueNumber => ({ path: repo, branch: `feat/issue-${issueNumber}` }),
+        comment: issueNumber => `https://github.com/o/r/issues/${issueNumber}#issuecomment-1`,
+        listSpaceTabs: () => [],
+        placePane: () => ({ tab: 'tb1', terminal: 't1' }),
+      },
+      env,
+    });
+    expect(result.started.map(entry => entry.seat)).toEqual([
+      'worker-deep',
+      'worker-deep',
+      'worker-opus',
+      'worker-deep',
+      'worker-opus',
+    ]);
+    expect(launchedRoutes).toEqual([
+      { issue: '1', seat: 'worker-deep', plannedSeat: 'worker-deep' },
+      { issue: '2', seat: 'worker-deep', plannedSeat: 'worker-deep' },
+      { issue: '3', seat: 'worker-opus', plannedSeat: 'worker-opus' },
+      { issue: '4', seat: 'worker-deep', plannedSeat: 'worker-deep' },
+      { issue: '5', seat: 'worker-opus', plannedSeat: 'worker-opus' },
+    ]);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+    rmSync(repo, { recursive: true, force: true });
   }
 });

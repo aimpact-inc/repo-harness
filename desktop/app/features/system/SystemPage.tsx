@@ -1,7 +1,7 @@
 import { computed, effect, Scroll, signal, Text, View } from "nsh";
-import type { DevActivitySnapshotV2, DevActivitySourceHealth } from "../../contracts/src/core/dev-activity/types";
-import type { NotifyStatusV1 } from "../../contracts/src/core/operator/notify-status";
-import type { RuntimeOverlay } from "../../contracts/src/core/operator/runtime-status";
+import type { DevActivitySnapshotV2, DevActivitySourceHealth } from "@rh/core/dev-activity/types";
+import type { NotifyStatusV1 } from "@rh/core/operator/notify-status";
+import type { RuntimeOverlay } from "@rh/core/operator/runtime-status";
 import {
   ageWords,
   fetchReportingLanguage,

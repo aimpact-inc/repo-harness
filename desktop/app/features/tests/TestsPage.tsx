@@ -5,8 +5,8 @@ import {
   testRunCommand,
   type TestCaseV1,
   type TestFileResultV1,
-} from "../../contracts/src/core/ci/test-report";
-import type { TestsSnapshotV1 } from "../../contracts/src/core/operator/tests";
+} from "@rh/core/ci/test-report";
+import type { TestsSnapshotV1 } from "@rh/core/operator/tests";
 import { t } from "../../i18n";
 import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
 import {

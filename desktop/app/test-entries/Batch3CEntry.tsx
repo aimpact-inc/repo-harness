@@ -2,14 +2,14 @@ import "../theme/fonts";
 import { mount, signal, View } from "nsh";
 import { Window } from "nsh/desktop";
 import { RhButton } from "../ui";
-import type { BoardAttentionV1 } from "../contracts/src/core/board/attention";
-import type { BoardV1 } from "../contracts/src/core/board/board";
-import type { BoardParentsV1, BoardSeatsV1 } from "../contracts/src/core/board/parents";
-import type { ArchitectureRefactorDecisionsV1 } from "../contracts/src/core/operator/architecture";
-import type { ArchitectureMapV1 } from "../contracts/src/core/operator/architecture-map";
-import type { ModuleDetailV1, ModuleIndexV1 } from "../contracts/src/core/architecture/module-view";
-import type { ModuleReviewPromptV1 } from "../contracts/src/core/review/module-review-prompt";
-import { docsLines, type DocsFileV1, type DocsTreeV1 } from "../contracts/src/core/operator/docs";
+import type { BoardAttentionV1 } from "@rh/core/board/attention";
+import type { BoardV1 } from "@rh/core/board/board";
+import type { BoardParentsV1, BoardSeatsV1 } from "@rh/core/board/parents";
+import type { ArchitectureRefactorDecisionsV1 } from "@rh/core/operator/architecture";
+import type { ArchitectureMapV1 } from "@rh/core/operator/architecture-map";
+import type { ModuleDetailV1, ModuleIndexV1 } from "@rh/core/architecture/module-view";
+import type { ModuleReviewPromptV1 } from "@rh/core/review/module-review-prompt";
+import { docsLines, type DocsFileV1, type DocsTreeV1 } from "@rh/core/operator/docs";
 import { ArchitectureWorkspace } from "../features/architecture/ArchitectureWorkspace";
 import type { Timeline } from "../features/architecture/ArchitectureHistory";
 import { BoardOfficeOverview, BoardOfficeRoom } from "../features/board/BoardOffice";
@@ -142,6 +142,7 @@ const SAMPLE_BOARD: BoardV1 = {
       merge_readiness: null,
       merge_readiness_observed_at: null,
       tier: "medium",
+      dual_review: false,
       second_review: "not_required",
       gatekeeper_review: "none",
       writer_models: ["gpt-6.2-sol"],

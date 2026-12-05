@@ -9,21 +9,14 @@ import { fromMarkdown } from 'mdast-util-from-markdown';
 import { GITHUB_NAME_PATTERN, GITHUB_OWNER_PATTERN } from './github-repository';
 import { commentId, field, type BoardCommentPageV1, type BoardCommentV1 } from './protocol-comments';
 import {
-  blockedByEntries,
-  comments,
-  connectionNodes,
   count,
   fail,
   int,
-  issueState,
-  nodes,
-  nullableStr,
   obj,
   repositoryName,
   sha,
   str,
   time,
-  type Json,
 } from './source-primitives';
 
 export * from './protocol-comments';
@@ -145,6 +138,15 @@ export interface BoardPullRequestCandidateMetaV1 {
   readonly updated_at: string | null;
 }
 
+function restAppOrigin(value: unknown, label: string): Pick<BoardCommentV1, 'performed_via_github_app'> {
+  if (value === undefined) return {};
+  return { performed_via_github_app: value === null ? null : { slug: str(obj(value, label).slug, `${label}.slug`) } };
+}
+
+function restAccountLogin(value: unknown, label: string): string | null {
+  return value == null ? null : str(obj(value, label).login, `${label}.login`);
+}
+
 /** One REST comment page shared by hold collection, park status and board posts. */
 export function decodeIssueComments(page: unknown, label: string): readonly BoardCommentV1[] {
   if (!Array.isArray(page)) fail(`${label} has no comment list`);
@@ -153,8 +155,23 @@ export function decodeIssueComments(page: unknown, label: string): readonly Boar
     return {
       url: str(comment.html_url, `${label} comment URL`), created_at: time(comment.created_at, `${label} comment time`),
       author_association: str(comment.author_association, `${label} comment author association`), body: str(comment.body, `${label} comment body`),
+      ...restAppOrigin(comment.performed_via_github_app, `${label} comment GitHub App`),
     };
   });
+}
+
+/** Reconstruct the active label applications from all issue event pages. */
+export function decodeRestIssueLabelers(rows: readonly unknown[]): ReadonlyMap<string, string | null> {
+  const active = new Map<string, unknown>();
+  // GitHub lists issue events oldest first, including across REST pages.
+  for (const row of rows) {
+    const event = obj(row, 'issue event');
+    if (event.event !== 'labeled' && event.event !== 'unlabeled') continue;
+    const name = str(obj(event.label, 'issue event label').name, 'issue event label name');
+    if (event.event === 'labeled') active.set(name, event.actor);
+    else active.delete(name);
+  }
+  return new Map([...active].map(([name, actor]) => [name, restAccountLogin(actor, `actor for label ${name}`)]));
 }
 
 function restIssueRepository(value: unknown, label: string): string {
@@ -241,15 +258,17 @@ export function decodeRestRepairCandidates(value: unknown): BoardParentReadV1['r
 
 
 /** One open issue of the parent list read, with its creation/update times, body/labels, optional parent issue number, and sub-issue counts. */
-export interface BoardOpenIssueSummaryV1 {
+export interface BoardOpenIssueSummaryV1 extends Pick<BoardCommentV1, 'performed_via_github_app'> {
   readonly number: number;
   readonly title: string;
   readonly url: string;
   readonly created_at: string;
   readonly updated_at: string;
   readonly body?: string;
+  readonly author_login?: string;
   readonly labels?: readonly string[];
   readonly parent_number?: number | null;
+  readonly blocker_count?: number;
   readonly sub_issues: { readonly total: number; readonly completed: number };
 }
 
@@ -290,6 +309,7 @@ export function decodeOpenIssuesRead(repository: BoardRepositoryReadV1, pages: u
       seen.add(number);
       const summary = obj(node.sub_issues_summary, `${label}.sub_issues_summary`);
       const parent = node.parent_issue_url == null ? null : parseRestIssueUrl(node.parent_issue_url, `${label}.parent_issue_url`);
+      const author = restAccountLogin(node.user, `${label}.user`);
       return [Object.freeze({
         number,
         title: str(node.title, `${label}.title`),
@@ -297,8 +317,11 @@ export function decodeOpenIssuesRead(repository: BoardRepositoryReadV1, pages: u
         created_at: time(node.created_at, `${label}.created_at`),
         updated_at: time(node.updated_at, `${label}.updated_at`),
         body: node.body === null ? '' : str(node.body, `${label}.body`),
+        ...(author === null ? {} : { author_login: author }),
+        ...restAppOrigin(node.performed_via_github_app, `${label} GitHub App`),
         labels: Object.freeze([...new Set(restIssueLabels(node.labels, label))].sort()),
         parent_number: parent?.number ?? null,
+        blocker_count: count(obj(node.issue_dependencies_summary, `${label}.issue_dependencies_summary`).total_blocked_by, `${label} blocker count`),
         sub_issues: Object.freeze({ total: count(summary.total, `${label} sub-issue total`), completed: count(summary.completed, `${label} sub-issues completed`) }),
       })];
     });
@@ -314,235 +337,19 @@ function parseRestIssueUrl(value: unknown, label: string): { readonly repository
   return { repository: match[1]!, number: int(Number(match[2]), `${label} number`) };
 }
 
-export interface BoardStandaloneIssueMetadataV1 {
-  readonly number: number;
-  readonly title: string;
-  readonly url: string;
-  readonly state: 'open' | 'closed';
-  readonly labels: readonly string[];
-  readonly blocked_by: readonly BoardIssueDependencyV1[];
-  readonly labels_truncated: boolean;
-  readonly blocked_by_truncated: boolean;
-}
-
-export interface BoardStandaloneOpenIssuesMetadataPageV1 {
-  readonly repository: string;
-  readonly has_next_page: boolean;
-  readonly end_cursor: string | null;
-  readonly candidates: readonly BoardStandaloneIssueMetadataV1[];
-}
-
-export interface BoardStandaloneCandidateDetailV1 {
-  readonly number: number;
-  readonly comments: BoardCommentPageV1;
-  readonly open_pr_bodies: readonly string[];
-  readonly timeline_truncated: boolean;
-}
-
-export interface BoardOpenPullRequestCheckFingerprintV1 {
-  readonly name: string;
-  readonly status: string;
-  readonly conclusion: string | null;
-}
-
-export interface BoardOpenPullRequestFingerprintV1 {
-  readonly number: number;
-  readonly head_sha: string;
-  readonly is_draft: boolean;
-  readonly checks: readonly BoardOpenPullRequestCheckFingerprintV1[];
-  readonly checks_truncated: boolean;
-}
-
-export interface BoardOpenPullRequestsFingerprintPageV1 {
-  readonly repository: string;
-  readonly has_next_page: boolean;
-  readonly end_cursor: string | null;
-  readonly pull_requests: readonly BoardOpenPullRequestFingerprintV1[];
-}
-
-function decodeOpenCrossReferencedPrBodies(
-  timelineNode: unknown,
-  label: string,
-  expectedRepository: string,
-): { readonly open_pr_bodies: readonly string[]; readonly timeline_truncated: boolean } {
-  const timelineConn = connectionNodes(timelineNode, `${label}.timelineItems`, 'hasPreviousPage', true);
-  const openPrBodies: string[] = [];
-  for (const item of timelineConn.items) {
-    if (item === null) continue;
-    const source = (item as Json).source as Json | undefined;
-    if (source == null) continue;
-    const pr = obj(source, `${label}.timelineItems.source`);
-    if (str(pr.__typename, `${label}.timelineItems.source.__typename`) !== 'PullRequest') continue;
-    if (pr.state === 'CLOSED' || pr.state === 'MERGED') continue;
-    if (pr.state !== 'OPEN') fail(`${label}.timelineItems.source has an invalid pull request state`);
-    const prRepo = str(obj(pr.repository, `${label}.pullRequest.repository`).nameWithOwner, `${label}.pullRequest.repository.nameWithOwner`);
-    if (prRepo.toLowerCase() === expectedRepository.toLowerCase()) openPrBodies.push(str(pr.body, `${label}.pullRequest.body`));
-  }
-  return Object.freeze({
-    open_pr_bodies: Object.freeze(openPrBodies),
-    timeline_truncated: timelineConn.truncated,
-  });
-}
-
-function decodeStandaloneNodeMetadata(
-  node: Json,
-  label: string,
-  repository: string,
-): BoardStandaloneIssueMetadataV1 | null {
-  if (node.parent !== null) {
-    int(obj(node.parent, `${label}.parent`).number, `${label}.parent.number`);
-    return null;
-  }
-  const summary = obj(node.subIssuesSummary, `${label}.subIssuesSummary`);
-  if (count(summary.total, `${label}.subIssuesSummary.total`) > 0) return null;
-  const labelsConn = connectionNodes(node.labels, `${label}.labels`, 'hasNextPage', true);
-  const blockedByConn = connectionNodes(node.blockedBy, `${label}.blockedBy`, 'hasNextPage', true);
-  return Object.freeze({
-    number: int(node.number, `${label}.number`),
-    title: str(node.title, `${label}.title`),
-    url: str(node.url, `${label}.url`),
-    state: issueState(node.state, `${label}.state`),
-    labels: Object.freeze(labelsConn.items.map((rawLabel, labelIndex) => str(obj(rawLabel, `${label}.labels[${labelIndex}]`).name, `${label}.labels[${labelIndex}].name`))),
-    blocked_by: blockedByEntries(blockedByConn.items, `${label}.blockedBy`, repository),
-    labels_truncated: labelsConn.truncated,
-    blocked_by_truncated: blockedByConn.truncated,
-  });
-}
-
-function decodeStandaloneIssuesConnection(data: unknown, expectedRepository: string): {
-  readonly repository: string;
-  readonly has_next_page: boolean;
-  readonly end_cursor: string | null;
-  readonly raw_nodes: readonly unknown[];
-} {
-  const repo = obj(obj(data, 'standalone open issues data').repository, 'repository');
-  const repository = str(repo.nameWithOwner, 'repository.nameWithOwner');
-  if (repository.toLowerCase() !== expectedRepository.toLowerCase()) {
-    fail(`repository is ${repository}, expected ${expectedRepository}`);
-  }
-  const connection = obj(repo.issues, 'repository.issues');
-  const pageInfo = obj(connection.pageInfo, 'repository.issues.pageInfo');
-  if (typeof pageInfo.hasNextPage !== 'boolean') fail('repository.issues.pageInfo.hasNextPage is not a boolean');
-  let endCursor: string | null = null;
-  if (pageInfo.hasNextPage) {
-    if (typeof pageInfo.endCursor !== 'string' || pageInfo.endCursor === '') fail('repository.issues.pageInfo.endCursor is not a cursor');
-    endCursor = pageInfo.endCursor;
+export function decodeRestOpenPullRequest(value: unknown, repository: string) {
+  const pr = obj(value, 'open pull request');
+  const base = obj(pr.base, 'open PR base');
+  const canonical = repositoryName({ nameWithOwner: obj(base.repo, 'open PR repository').full_name }, 'open PR repository');
+  if (canonical.toLowerCase() !== repository.toLowerCase() || pr.state !== 'open' || typeof pr.draft !== 'boolean') {
+    fail('open PR does not match the repository or state selection');
   }
   return {
-    repository,
-    has_next_page: pageInfo.hasNextPage,
-    end_cursor: endCursor,
-    raw_nodes: nodes(connection, 'repository.issues', null),
+    number: int(pr.number, 'open PR number'),
+    head_sha: sha(obj(pr.head, 'open PR head').sha, 'open PR head SHA'),
+    is_draft: pr.draft,
+    body: pr.body === null ? '' : str(pr.body, 'open PR body'),
   };
-}
-
-/** Decode one lightweight GraphQL metadata page of open non-parent standalone issue candidates (`advisor-timer` Stage 1). */
-export function decodeStandaloneOpenIssuesMetadataPage(data: unknown, expectedRepository: string): BoardStandaloneOpenIssuesMetadataPageV1 {
-  const { repository, has_next_page, end_cursor, raw_nodes } = decodeStandaloneIssuesConnection(data, expectedRepository);
-  const candidates: BoardStandaloneIssueMetadataV1[] = [];
-  raw_nodes.forEach((entry, index) => {
-    const label = `repository.issues[${index}]`;
-    const meta = decodeStandaloneNodeMetadata(obj(entry, label), label, repository);
-    if (meta !== null) candidates.push(meta);
-  });
-  return Object.freeze({
-    repository,
-    has_next_page,
-    end_cursor,
-    candidates: Object.freeze(candidates),
-  });
-}
-
-/** Decode one bounded per-candidate GraphQL comment + cross-referenced PR link read (`advisor-timer` Stage 3). */
-export function decodeStandaloneCandidateDetail(
-  data: unknown,
-  expectedRepository: string,
-  expectedNumber: number,
-): BoardStandaloneCandidateDetailV1 {
-  const repo = obj(obj(data, 'standalone candidate detail data').repository, 'repository');
-  const repository = str(repo.nameWithOwner, 'repository.nameWithOwner');
-  if (repository.toLowerCase() !== expectedRepository.toLowerCase()) {
-    fail(`repository is ${repository}, expected ${expectedRepository}`);
-  }
-  const label = `repository.issue(#${expectedNumber})`;
-  const node = obj(repo.issue, label);
-  const issueNumber = int(node.number, `${label}.number`);
-  if (issueNumber !== expectedNumber) fail(`${label}.number is ${issueNumber}, expected ${expectedNumber}`);
-  const timeline = decodeOpenCrossReferencedPrBodies(node.timelineItems, label, repository);
-  return Object.freeze({
-    number: issueNumber,
-    comments: comments(node.comments, `${label}.comments`),
-    open_pr_bodies: timeline.open_pr_bodies,
-    timeline_truncated: timeline.timeline_truncated,
-  });
-}
-
-/** Decode one lightweight GraphQL page of open pull requests (head SHA + check states) for the advisor-timer board fingerprint (#3828). */
-export function decodeOpenPullRequestsFingerprintPage(
-  data: unknown,
-  expectedRepository: string,
-): BoardOpenPullRequestsFingerprintPageV1 {
-  const repo = obj(obj(data, 'open pull requests data').repository, 'repository');
-  const repository = str(repo.nameWithOwner, 'repository.nameWithOwner');
-  if (repository.toLowerCase() !== expectedRepository.toLowerCase()) {
-    fail(`repository is ${repository}, expected ${expectedRepository}`);
-  }
-  const connection = obj(repo.pullRequests, 'repository.pullRequests');
-  const pageInfo = obj(connection.pageInfo, 'repository.pullRequests.pageInfo');
-  if (typeof pageInfo.hasNextPage !== 'boolean') fail('repository.pullRequests.pageInfo.hasNextPage is not a boolean');
-  let endCursor: string | null = null;
-  if (pageInfo.hasNextPage) {
-    if (typeof pageInfo.endCursor !== 'string' || pageInfo.endCursor === '') fail('repository.pullRequests.pageInfo.endCursor is not a cursor');
-    endCursor = pageInfo.endCursor;
-  }
-  const pullRequests: BoardOpenPullRequestFingerprintV1[] = nodes(connection, 'repository.pullRequests', null).map((entry, index) => {
-    const label = `repository.pullRequests[${index}]`;
-    const node = obj(entry, label);
-    const number = int(node.number, `${label}.number`);
-    const headSha = sha(node.headRefOid, `${label}.headRefOid`);
-    if (typeof node.isDraft !== 'boolean') fail(`${label}.isDraft is not a boolean`);
-    const commitNode = obj(obj(nodes(node.commits, `${label}.commits`, null)[0], `${label}.commits[0]`).commit, `${label} head commit`);
-    if (commitNode.oid !== headSha) fail(`${label} last commit is not the head`);
-    let checksTruncated = false;
-    let checks: BoardOpenPullRequestCheckFingerprintV1[] = [];
-    if (commitNode.statusCheckRollup !== null) {
-      const rollup = obj(commitNode.statusCheckRollup, `${label}.statusCheckRollup`);
-      const contexts = connectionNodes(rollup.contexts, `${label}.statusCheckRollup.contexts`, 'hasNextPage', true);
-      checksTruncated = contexts.truncated;
-      checks = contexts.items.map((rawContext, ctxIndex) => {
-        const at = `${label}.contexts[${ctxIndex}]`;
-        const ctx = obj(rawContext, at);
-        if (ctx.name !== undefined) {
-          return Object.freeze({
-            name: str(ctx.name, `${at}.name`),
-            status: str(ctx.status, `${at}.status`),
-            conclusion: nullableStr(ctx.conclusion, `${at}.conclusion`),
-          });
-        }
-        if (ctx.context !== undefined) {
-          return Object.freeze({
-            name: str(ctx.context, `${at}.context`),
-            status: str(ctx.state, `${at}.state`),
-            conclusion: null,
-          });
-        }
-        return fail(`${at} is neither a check run nor a commit status`);
-      });
-    }
-    return Object.freeze({
-      number,
-      head_sha: headSha,
-      is_draft: node.isDraft,
-      checks: Object.freeze(checks),
-      checks_truncated: checksTruncated,
-    });
-  });
-  return Object.freeze({
-    repository,
-    has_next_page: pageInfo.hasNextPage,
-    end_cursor: endCursor,
-    pull_requests: Object.freeze(pullRequests),
-  });
 }
 
 const REFS = /(?<![A-Za-z0-9_])refs?\s*:?\s*#([1-9][0-9]*)/giu;

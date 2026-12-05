@@ -11,8 +11,8 @@ import {
   type AdvisorSeatRequestV1,
   type AdvisorSeatSendV1,
   type AdvisorSeatTranscriptV1,
-} from "../../contracts/src/core/board/advisor-seat";
-import { advisorTurnState } from "../../contracts/src/core/board/advisor-turn-state";
+} from "@rh/core/board/advisor-seat";
+import { advisorTurnState } from "@rh/core/board/advisor-turn-state";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
 import {

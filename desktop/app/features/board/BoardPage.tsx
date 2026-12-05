@@ -16,19 +16,19 @@ import {
   type ExecutionRead,
   type ItemOwner,
 } from "../../api/reads";
-import type { BoardFindingV1 } from "../../contracts/src/core/board/attention";
+import type { BoardFindingV1 } from "@rh/core/board/attention";
 import type {
   BoardItemV1,
   BoardPullRequestV1,
   BoardV1,
-} from "../../contracts/src/core/board/board";
-import { joinBoardParents, type BoardParentV1 } from "../../contracts/src/core/board/parents";
-import { primaryPullRequest } from "../../contracts/src/core/board/pull-requests";
-import { isTaskMessagesTaskId } from "../../contracts/src/core/operator/task-messages";
-import type { BotAccessSnapshotV1 } from "../../contracts/src/core/operator/bot-access";
-import type { DevActivitySnapshotV2 } from "../../contracts/src/core/dev-activity/types";
-import type { OperatorRepositoryV1 } from "../../contracts/src/core/operator/repositories";
-import type { SetupSnapshotV2 } from "../../contracts/src/core/setup/types";
+} from "@rh/core/board/board";
+import { joinBoardParents, type BoardParentV1 } from "@rh/core/board/parents";
+import { primaryPullRequest } from "@rh/core/board/pull-requests";
+import { isTaskMessagesTaskId } from "@rh/core/operator/task-messages";
+import type { BotAccessSnapshotV1 } from "@rh/core/operator/bot-access";
+import type { DevActivitySnapshotV2 } from "@rh/core/dev-activity/types";
+import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
+import type { SetupSnapshotV2 } from "@rh/core/setup/types";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
 import {

@@ -9,7 +9,7 @@
 // text takes its width from `textWidth`, so no text is cut. This module
 // computes positions only and adds no fact to the map.
 
-import type { ArchitectureMapFlowOutcomeV1, ArchitectureMapFlowStepV1, ArchitectureMapFlowV1 } from '../../contracts/src/core/operator/architecture-map';
+import type { ArchitectureMapFlowOutcomeV1, ArchitectureMapFlowStepV1, ArchitectureMapFlowV1 } from '@rh/core/operator/architecture-map';
 import type { RuntimePlacement } from './architecture-runtime';
 import { labelAt, sceneExtent, textWidth, type PlacedScene, type Point, type SceneBox, type SceneLabel, type SceneRoute } from './architecture-scene';
 

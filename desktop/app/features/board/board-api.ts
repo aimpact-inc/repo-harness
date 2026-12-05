@@ -3,35 +3,35 @@ import {
   evaluateBoardAttention,
   type BoardAttentionV1,
   type BoardFindingV1,
-} from "../../contracts/src/core/board/attention";
+} from "@rh/core/board/attention";
 import {
   decodeBoard,
   type BoardItemV1,
   type BoardPullRequestV1,
   type BoardTerminalV1,
   type BoardV1,
-} from "../../contracts/src/core/board/board";
+} from "@rh/core/board/board";
 import {
   decodeBoardParents,
   decodeBoardSeats,
   type BoardParentsV1,
   type BoardSeatsV1,
-} from "../../contracts/src/core/board/parents";
-import { primaryPullRequest } from "../../contracts/src/core/board/pull-requests";
+} from "@rh/core/board/parents";
+import { primaryPullRequest } from "@rh/core/board/pull-requests";
 import {
   BOARD_PARENTS_READ_FAILURES,
   BOARD_READ_FAILURES,
   type BoardParentsReadFailure,
   type BoardReadFailure,
-} from "../../contracts/src/core/operator/board-read";
-import type { ExecutionStateUnavailableReason } from "../../contracts/src/core/operator/execution-state";
+} from "@rh/core/operator/board-read";
+import type { ExecutionStateUnavailableReason } from "@rh/core/operator/execution-state";
 import {
   decodeTaskMessagesView,
   type TaskMessagesFailure,
   type TaskMessagesRefusal,
   type TaskMessagesRequest,
   type TaskMessagesViewV1,
-} from "../../contracts/src/core/operator/task-messages";
+} from "@rh/core/operator/task-messages";
 
 export type BoardReason = BoardReadFailure | "unreachable";
 export type BoardRead =

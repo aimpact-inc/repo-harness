@@ -12,7 +12,7 @@ import {
   type DocsRemoteMismatchV1,
   type DocsTreeV1,
   type DocsUnavailableReason,
-} from "../../contracts/src/core/operator/docs";
+} from "@rh/core/operator/docs";
 
 export type DocsReason =
   | DocsUnavailableReason
