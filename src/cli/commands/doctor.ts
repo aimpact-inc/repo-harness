@@ -38,6 +38,7 @@ import { architecturePort, isArchitectureUnavailable, type ArchitectureDoctorChe
 import { globalArchitectureSectionPresent, readGlobalConfiguration } from '../../effects/configuration/global-configuration';
 import { capabilitySourceMode, loadRegistryAuthority, readWorkflowPolicy } from '../../effects/state/resolve-effective-state';
 import { readText } from '../../effects/state/collect-state-inputs';
+import { resolveWindowsPathCommand } from '../../effects/process-windows-launcher.mjs';
 import { hcList } from '../../effects/terminal/herdr-core';
 import { readNotifyInstallRecord, relayIsLive } from '../../effects/terminal/notify-read';
 import { NOTIFY_INSTALL_COMMAND, NOTIFY_START_COMMAND } from '../../core/decision/notify-relay-record';
@@ -118,10 +119,10 @@ function homeDir(): string {
   return process.env.HOME ?? process.env.USERPROFILE ?? os.homedir();
 }
 
-function findCommandOnPath(command: string): string | null {
-  const pathValue = process.env.PATH ?? '';
+function findCommandOnPath(command: string, env = process.env): string | null {
+  const pathValue = env.PATH ?? '';
   const pathExt = process.platform === 'win32'
-    ? (process.env.PATHEXT ?? '.EXE;.CMD;.BAT;.COM').split(';').filter(Boolean)
+    ? (env.PATHEXT ?? '.EXE;.CMD;.BAT;.COM').split(';').filter(Boolean)
     : [''];
   for (const dir of pathValue.split(path.delimiter)) {
     if (!dir) continue;
@@ -303,18 +304,20 @@ function checkVersion(): DoctorCheckResult {
   return { id: 'cli-version', describe: 'repo-harness CLI version', status: 'ok', detail: CLI_VERSION };
 }
 
-function checkCodexCliVersion(): DoctorCheckResult {
+export function checkCodexCliVersion(env = process.env, platform = process.platform): DoctorCheckResult {
   const id = 'codex-cli-version';
   const describe = `Codex CLI supports generated GPT-5.6 agent profiles (>= ${MIN_CODEX_CLI_VERSION})`;
-  const resolved = findCommandOnPath('codex');
+  const target = platform === 'win32' ? resolveWindowsPathCommand('codex', { env, platform }) : undefined;
+  const resolved = target === undefined ? findCommandOnPath('codex', env) : target?.path;
   if (!resolved) {
     return { id, describe, status: 'na', detail: 'codex not found on PATH' };
   }
+  if (target?.launchError) return { id, describe, status: 'warn', detail: target.launchError };
 
-  const result = spawnSync(resolved, ['--version'], {
+  const result = spawnSync(target?.command ?? resolved, [...(target?.args ?? []), '--version'], {
     encoding: 'utf-8',
     timeout: 5000,
-    env: process.env,
+    env,
   });
   if (result.status !== 0 || result.error) {
     const error = result.stderr || result.stdout || String(result.error?.message ?? result.error ?? 'codex --version failed');

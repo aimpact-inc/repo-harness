@@ -290,18 +290,6 @@ export function parseRecordFindings(comment: BoardCommentV1): readonly string[] 
   return entries === null ? null : Object.freeze(entries.map(entry => entry.id));
 }
 
-/**
- * Unique repo-relative file paths named by P0/P1 blocking findings in an `acceptance record`.
- * Returns null if `Findings:` cannot be parsed or any blocking finding omits `at <path>:<line>: `.
- */
-export function recordBlockingFindingPaths(comment: BoardCommentV1): readonly string[] | null {
-  const entries = parseRecordFindingEntries(comment);
-  if (entries === null) return null;
-  const blocking = entries.filter(entry => entry.severity === 'P0' || entry.severity === 'P1');
-  if (blocking.some(entry => entry.path === null)) return null;
-  return Object.freeze([...new Set(blocking.map(entry => entry.path!))]);
-}
-
 export interface AcceptanceDispositionV1 {
   /** The comment id of the FAIL record that the disposition names. */
   readonly record: string;

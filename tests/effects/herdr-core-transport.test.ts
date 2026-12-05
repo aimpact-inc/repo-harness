@@ -55,6 +55,37 @@ async function asyncFailure(call: () => Promise<unknown>): Promise<HerdrCoreErro
     (error: unknown) => { expect(error).toBeInstanceOf(HerdrCoreError); return error as HerdrCoreError; });
 }
 
+test('win32 child counts use one process snapshot without spawning ps', () => {
+  const ports = boardHostPorts({}, {
+    platform: 'win32',
+    windowsProcessParents: () => [{ pid: 12, ppid: 10 }, { pid: 13, ppid: 10 }, { pid: 14, ppid: 12 }],
+    spawnProcess: () => { throw new Error('unexpected ps'); },
+  });
+  expect(ports.childProcessCounts()).toEqual({
+    status: 'observed', counts: new Map([[10, 2], [12, 1]]), child_pids: new Map([[10, [12, 13]], [12, [14]]]),
+  });
+  expect(boardHostPorts({}, { platform: 'win32', windowsProcessParents: () => null }).childProcessCounts())
+    .toEqual({ status: 'unavailable', reason: 'windows_process_table_unavailable' });
+});
+
+test('POSIX child counts retain the ps command and its unavailable result', () => {
+  let status = 0;
+  const ports = boardHostPorts({ env: { PATH: '/bin' }, timeoutMs: 500 }, {
+    platform: 'darwin',
+    windowsProcessParents: () => { throw new Error('unexpected Windows snapshot'); },
+    spawnProcess: (file, args, options) => {
+      expect([file, ...args]).toEqual(['ps', '-A', '-o', 'pid=,ppid=']);
+      expect(options).toMatchObject({ encoding: 'utf8', env: { PATH: '/bin', LC_ALL: 'C' }, timeout: 500 });
+      return { status, stdout: ' 12 10\nignored\n 13 10\n', stderr: '', pid: 99, signal: null, output: [] };
+    },
+  });
+  expect(ports.childProcessCounts()).toEqual({
+    status: 'observed', counts: new Map([[10, 2]]), child_pids: new Map([[10, [12, 13]]]),
+  });
+  status = 1;
+  expect(ports.childProcessCounts()).toEqual({ status: 'unavailable', reason: 'ps_unavailable' });
+});
+
 const GET = ['get', '--json', '--', 't4'];
 
 test('aborting an async list reaps its hc child before the read settles', async () => {

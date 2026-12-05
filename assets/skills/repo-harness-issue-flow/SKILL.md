@@ -174,7 +174,8 @@ map ─▶ split ─▶ gap review ─▶ publish ─▶ dispatch ─▶ worker 
 - Merge by rule, every tier. In an owner-approved batch, the orchestrator
   merges a Medium or High PR when its acceptance record is PASS for the
   head, `Required / CI` passed and each review-bot comment has a response.
-  A High PR also needs its cross-model review PASS. A Low PR that meets the
+  A dual head (an I1/I2 or I3 path, a `touches:credentials` link, or
+  incomplete evidence) also needs its cross-model review PASS. A Low PR that meets the
   Low accept-seat skip merges on `Required / CI` and its verification
   evidence, with no acceptance record. The board `tier_low` status is
   provisional; confirm the evidence before the merge (`references/acceptor.md` §1). The rolling projection PR
@@ -186,16 +187,16 @@ map ─▶ split ─▶ gap review ─▶ publish ─▶ dispatch ─▶ worker 
   has at most three rounds (round 3 only as one same-branch focused fix check
   after a round-2 blocking finding). Round 2 and round 3 are fix checks under
   `references/acceptor.md` §2.2. An earlier-round `PASS` row carries forward
-  while each hop delta stays observed and inside the failing reviewer's P0/P1
-  finding files plus `tests/` (never past round 3; under auto-pilot High, only
-  when touching no I1/I2 path). A fix outside those files takes a delta check.
+  while each hop delta is observed and touches no I1/I2 or I3 path (never past
+  round 3), so a fix round reruns only the failing seat. An unobserved delta
+  or a delta on an I1/I2 or I3 path requires both seats on the current head.
   Apply the finding bar in `references/acceptor.md` §3.
   The orchestrator merges on round 2 (or after a passing round-3 fix check) when
   only P2 or P3 findings remain. After a round-2 blocking finding, order one
   focused fix check (`Round: 3`, `Reading: fix check`) by the failing reviewer
-  only; close and redispatch when round 3 fails, the fix leaves the failing
-  reviewer's P0/P1 finding files plus `tests/` (or `fix_delta_files === null`),
-  or `orchestrator` + `advisor` log a joint scope-wrong decision. P2 and P3 findings stay in the review
+  only; close and redispatch when round 3 fails, the fix touches an I1/I2 or
+  I3 path (or `fix_delta_files === null`), or `orchestrator` + `advisor` log a
+  joint scope-wrong decision. P2 and P3 findings stay in the review
   record; only a P0 or P1 defect or an owner-named item opens an issue. A
   new P0 finding, or a new P1 finding on I1 or I2, goes to the owner as a
   notice. Details: `references/acceptor.md` §2.2. For issue-flow review
@@ -300,14 +301,13 @@ map ─▶ split ─▶ gap review ─▶ publish ─▶ dispatch ─▶ worker 
   as its executor. The orchestrator never calls `rh publication merge`
   directly to skip that bar. Under that bar, every PR requires `Required / CI`,
   zero unresolved human review threads, answered review-bot comments, and a
-  rollback line; Medium PRs keep one claimed `different-family` `PASS` row plus
-  confined carry across fix or conflict delta checks, while High and
-  unknown-tier PRs require two distinct claimed `PASS` rows including at
-  least one `different-family` row, allowing confined carry on R1->R2 and
-  R2->R3 only when every hop's `fix_delta_files` is observed, strictly inside
-  the failing reviewer's P0/P1 finding files plus `tests/`, and touches no
-  I1/I2 path (any delta touching an I1/I2 path requires both seats on the
-  current head). Low PRs keep the verified accept-seat skip
+  rollback line; a PR off I1/I2 paths (Medium, High or unknown tier) keeps one
+  claimed `different-family` `PASS` row, while a dual head (I1/I2 or I3 path,
+  `touches:credentials`, or incomplete evidence) requires two distinct claimed
+  `PASS` rows including at least one `different-family` row. An earlier-round
+  `PASS` row carries on R1->R2 and R2->R3 only when every hop's
+  `fix_delta_files` is observed and touches no I1/I2 or I3 path (any delta
+  touching such a path requires both seats on the current head). Low PRs keep the verified accept-seat skip
   (`Required / CI`, executed verification commands in the PR body, and a
   rollback line). While auto-pilot is on, keep `rh seats council` at zero
   members by default, start with one cross-family member when needed, and
