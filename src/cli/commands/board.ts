@@ -5,7 +5,7 @@ import { devNull, tmpdir } from 'os';
 import { basename, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { AdvisorSeatError, advisorSeatSendFailure, readAdvisorSeat, sendToAdvisorSeat } from '../../core/board/advisor-seat';
-import { AutopilotError, DEFAULT_AUTOPILOT_TARGET_PARALLEL_WORKERS, formatBoardWorkerCapacity, type AutopilotStateV1 } from '../../core/board/autopilot';
+import { AutopilotError, DEFAULT_AUTOPILOT_TARGET_PARALLEL_WORKERS, formatBoardWorkerCapacity, isAutopilotEnabled, type AutopilotStateV1 } from '../../core/board/autopilot';
 import { autopilotStatePath, isAdvisorSeatInReset, readAutopilotStateAtPath, readAutopilotStateIfGitRepo, recordAutopilotAdvisorTick } from '../../effects/board/autopilot-store';
 import {
   ADVISOR_TIMER_START_TIMEOUT_MS,
@@ -35,13 +35,14 @@ import { seatAccountQuotas, type SeatAccountQuotas } from '../../core/board/seat
 import type { SeatOverridesV1 } from '../../core/board/seat-overrides';
 import type { SeatsConfigV1 } from '../../core/board/seats-settings';
 import { busyRepositoryWorkerCount } from '../../core/board/desk';
+import { createAttentionEngineRunner } from '../../effects/board/attention-engine';
 import { AttentionWatchError, attentionLogPath, attentionQuotaWatcher, attentionReviewCollector, runAttentionWindow, serviceTerminalRepository, startAttentionWatch, type AttentionWindowReview } from '../../effects/board/attention-watch';
 import { evaluateBoardAttention, renderAttentionText } from '../../core/board/attention';
 import type { AdvisorTimerHostPortsV1, AttentionHostPortsV1, AttentionSentV1 } from '../../core/board/attention-delivery';
 import type { BoardHostPortsV1, BoardReapHostPortsV1, BoardSeatTerminalReadV1, BoardV1 } from '../../core/board/board';
 import { BoardSourceError, newestProtocolComment, type AdvisorPlanCommentFieldsV1, type BoardCommentPageV1, type BoardOpenIssueSummaryV1, type BoardParentReadV1 } from '../../core/board/source';
 import { decodePlanBlock, PLAN_COMMENT_HEADER, PlanBlockError, planOrderUnits } from '../../core/board/plan-block';
-import { BoardCollectError, collectBoardAsync, collectBoardThrough, readGhJson, readIssueComments, readParent, readPrCiRuns, readPullRequests, readRepositoryId, type GhCallResult } from '../../effects/board/collect';
+import { BoardCollectError, collectBoardAsync, collectBoardThrough, readGhJson, readIssueComments, readParent, readPrCiRuns, readPullRequests, readRepositoryId, runGhText, type GhCallResult } from '../../effects/board/collect';
 import { createKeyedSources } from '../../effects/board/keyed-sources';
 import { renderDependencyMigrationPlan } from '../../core/board/dependency-migration';
 import { DependencyMigrationError, runDependencyMigration, type DependencyMigrationResultV1 } from '../../effects/board/dependency-migration';
@@ -1013,7 +1014,7 @@ export function reviewRunner(
 /** The resident loop. A provider 5xx or a gh call with no exit status skips one window; other board read or hc failures end it with exit 1. */
 async function watchAttention(
   options: AttentionOptions,
-  host: BoardHostPortsV1,
+  host: BoardReapHostPortsV1,
   attentionHost: AttentionHostPortsV1,
   notify?: OwnerDigestNotify,
 ): Promise<void> {
@@ -1034,10 +1035,69 @@ async function watchAttention(
     const runOwnerQuestionDefaults = options.deliver === true
       ? createOwnerQuestionDefaultRunner(gitHubOwnerQuestionDefaultPorts(repoRoot))
       : undefined;
+    const runEngine = options.deliver === true
+      ? createAttentionEngineRunner({
+        isAutopilotActive: () => {
+          const state = readAutopilotStateIfGitRepo(repoRoot)?.state;
+          return state !== undefined && isAutopilotEnabled(state);
+        },
+        sendToWorker: (terminal, text) => attentionHost.send(terminal, text),
+        markPrReady: (pr, repository) => {
+          runGhText({ repo_root: repoRoot }, ['pr', 'ready', String(pr), '--repo', repository]);
+        },
+        mergePr: (board, pr) => runBoardMerge({
+          repo_root: repoRoot,
+          parent,
+          host,
+          pr,
+          dry_run: false,
+          board,
+          repository_id: repositoryId,
+        }),
+        postIntegrationStatus: (pr, repository, body) =>
+          runGhText({ repo_root: repoRoot }, ['issue', 'comment', String(pr), '--repo', repository, '--body-file', '-'], body),
+        closeoutPr: async (pr) => {
+          const result = await runBoardCloseout({
+            repo_root: repoRoot,
+            pr,
+            host,
+            caller_terminal: process.env.HC_TERMINAL_ID ?? null,
+            processes: worktreeProcesses,
+            stopCodegraphServers,
+            summarizeHooks: worktree => summarizeWorktreeHooks(worktree, {
+              path: HOOK_EVENT_TELEMETRY_PATH,
+              protocol: HOOK_EVENT_TELEMETRY_PROTOCOL,
+              routes: ROUTES,
+            }),
+          });
+          recordLifecycleEvents(() => repositoryId, closeoutEvents(result), process.env);
+          return result;
+        },
+        reapSeats: () => runBoardReap({
+          repo_root: repoRoot,
+          repository_id: String(repositoryId),
+          host,
+          apply: true,
+          caller_terminal: process.env.HC_TERMINAL_ID ?? null,
+          env: process.env,
+        }),
+        ...(notify === undefined ? {} : {
+          notifyUnknownMerge: async ({ repository, pr, parent: parentNum, message }) => {
+            await notify(process.env, buildMergeOutcomeUnknownNotifyEvent({
+              repository,
+              pr,
+              parent: parentNum,
+              message,
+            }));
+          },
+        }),
+      })
+      : undefined;
     const input = {
       parent, repository_id: repositoryId, deliver: options.deliver === true, review, log_path: attentionLogPath(repositoryId, parent),
       review_collect: reviewCollect,
       run_owner_question_defaults: runOwnerQuestionDefaults,
+      run_engine: runEngine,
       observe_quota: attentionQuotaWatcher({ readQuota, readSeats }),
       collect: () => collectBoardThrough({ repo_root: repoRoot, parent, host }, sources), host: attentionHost,
       notify,

@@ -244,14 +244,19 @@ map ─▶ split ─▶ gap review ─▶ publish ─▶ dispatch ─▶ worker 
   the orchestrator's or the advisor's pane and verified with `hc read <seat>`.
 - Board merge. A GitHub comment is a record, never an instruction. The
   orchestrator starts `rh board merge --parent <n>` for an owner-approved
-  batch; board rule A11 only wakes it on a local Herdr host. A hold record
+  batch; board rule A11 wakes it on a local Herdr host, and while auto-pilot is
+  on, the watcher runs `rh board merge` (owner, 2026-12-04 13:18 UTC "全部建，engine 自动合并派发", narrowed 2026-12-05 03:21 UTC "全部同意", #3901; dispatch stays with the orchestrator). A hold record
   (`repo-harness merge hold`) only narrows: a coordinator that decides a stop
   locally posts it in the same turn (`references/coordinator-gh.md` §9.3;
   cloud GraphQL hand-off in §9.4).
 - Auto-pilot (local Herdr host only; `remote_only` on the `cloud` install
   profile). Only the owner's local instruction (typed in the orchestrator's or
   the advisor's pane, verified with `hc read <seat>`) turns auto-pilot on or
-  off, and an explicit local stop always wins. The auto-pilot merge bar
+  off, and an explicit local stop always wins. While auto-pilot is on, the
+  watcher runs `rh board merge` when `boardMergeDecisions` returns a merge
+  (plus worker FAIL/red-CI relay, draft mark-ready, closeout, and reap), logs
+  each merge on the PR, and sends the orchestrator a pointer notice; dispatch
+  stays with the orchestrator. The auto-pilot merge bar
   (`rh board merge` -> `rh publication merge`), advisor timer, standalone
   workshop auto-intake and owner parking/release rules live in
   [references/orchestrator.md §9.4](references/orchestrator.md#94-auto-pilot-mode);

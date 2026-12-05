@@ -22,6 +22,8 @@ import { readBoardWorkerCapacity } from './attention-autopilot';
 
 export interface BoardReapInput {
   readonly repo_root: string;
+  /** Optional numeric GitHub repository id string when already resolved by the caller. */
+  readonly repository_id?: string;
   readonly gh_bin?: string;
   readonly host: Pick<BoardReapHostPortsV1, 'seatTerminals' | 'liveChildParents' | 'closeTerminal'>;
   readonly apply: boolean;
@@ -293,7 +295,7 @@ export async function runBoardReap(input: BoardReapInput): Promise<BoardReapResu
   const env = input.env ?? process.env;
   const now = input.now ?? (() => new Date());
   const lstat = input.lstat ?? lstatSync;
-  const repositoryId = await resolveReapRepositoryId(input, env);
+  const repositoryId = input.repository_id ?? await resolveReapRepositoryId(input, env);
   const initialRead = input.host.seatTerminals(repositoryId);
   if (initialRead.status === 'unavailable') {
     throw new BoardCollectError(`the seat terminals are unavailable: ${initialRead.reason}`);

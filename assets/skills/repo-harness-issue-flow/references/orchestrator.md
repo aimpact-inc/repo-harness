@@ -597,8 +597,9 @@ Follow `coordinator-gh.md` §9.2.
 ### 9.3 Board merge
 
 Follow `coordinator-gh.md` §9.3 for `rh board merge --parent <n>`, eligibility
-and hold/release rules. Board rule A11 wakes you when a PR is eligible; the
-watcher never merges. When an owner stop arrives in the advisor's pane, verify
+and hold/release rules. Board rule A11 wakes you when a PR is eligible; while
+auto-pilot is off the watcher never merges, and while auto-pilot is on, the
+watcher runs `rh board merge` (owner, 2026-12-04 13:18 UTC "全部建，engine 自动合并派发", narrowed 2026-12-05 03:21 UTC "全部同意", #3901). When an owner stop arrives in the advisor's pane, verify
 it with `hc read <advisor>` before posting `rh board post hold`. When local
 auto-pilot is enabled, §9.4 sets the merge bar and non-blocking parking rules.
 
@@ -635,7 +636,11 @@ auto-pilot is enabled, §9.4 sets the merge bar and non-blocking parking rules.
   for per-parent attention findings and reviews, not advisor ticks.
 - **Merge bar while auto-pilot is on.** `rh board merge` enforces the
   auto-pilot merge bar for batch-parent PRs only and calls
-  `rh publication merge` as its executor. Non-I1/I2/deployment standalone open
+  `rh publication merge` as its executor. While auto-pilot is on, the attention
+  watcher runs `rh board merge` when `boardMergeDecisions` returns a merge
+  (plus worker FAIL/red-CI relay, draft mark-ready, closeout, and reap), logs
+  each merge on the PR, and sends you a pointer notice; dispatch stays with the
+  orchestrator. Non-I1/I2/deployment standalone open
   issues enter the workshop batch automatically via `orch-adv` dual sign-off
   (`rh board post advisor-plan`, `rh board post decision`,
   `rh board triage-apply`) with no owner approval gate; unattended dispatch

@@ -17,6 +17,10 @@ export interface BoardMergeInput extends BoardCollectInput {
   readonly all?: boolean;
   /** Decide only: no merge request. */
   readonly dry_run: boolean;
+  /** Optional freshly collected board snapshot from the same attention engine tick (#3901). */
+  readonly board?: BoardV1;
+  /** Optional GitHub numeric repository id when already resolved by the caller. */
+  readonly repository_id?: number;
   /** Effect seam for tests: the merge executor. */
   readonly merge?: typeof executePublicationMerge;
 }
@@ -138,7 +142,7 @@ function runBoardMergeAll(input: BoardMergeInput, board: BoardV1): BoardMergeRes
       merged: [], refused: null, remaining: targets.map(pr => pr.number),
     };
   }
-  const providerRepositoryId = String(readRepositoryId(input));
+  const providerRepositoryId = String(input.repository_id ?? readRepositoryId(input));
   const merge = input.merge ?? executePublicationMerge;
   const merged: BoardMergeMergedEntryV1[] = [];
   const stop = (prNumber: number, failure: PublicationMergeFailure, exitCode: 3 | 4 | 5 | 6, index: number): BoardMergeResultV1 => ({
@@ -175,7 +179,7 @@ function runBoardMergeAll(input: BoardMergeInput, board: BoardV1): BoardMergeRes
  */
 export function runBoardMerge(input: BoardMergeInput): BoardMergeResultV1 {
   if (input.all === true && input.pr !== null) throw new BoardCollectError('--all cannot be combined with --pr');
-  const board = collectBoard(input);
+  const board = input.board ?? collectBoard(input);
   if (input.all === true) return runBoardMergeAll(input, board);
   const decisions = boardMergeDecisions(board);
   const chosen = input.pr === null ? decisions.find(decision => decision.eligible) : decisions.find(decision => decision.pr === input.pr);
@@ -183,7 +187,7 @@ export function runBoardMerge(input: BoardMergeInput): BoardMergeResultV1 {
   if (input.dry_run) return { repository: board.repository, decisions, target: chosen.pr, merge: null, exit_code: 0 };
   const pr = board.pull_requests.find(entry => entry.number === chosen.pr)!;
   const result = (input.merge ?? executePublicationMerge)({
-    repo_root: input.repo_root, repository: board.repository, provider_repository_id: String(readRepositoryId(input)),
+    repo_root: input.repo_root, repository: board.repository, provider_repository_id: String(input.repository_id ?? readRepositoryId(input)),
     pr_number: pr.number, expected_head_sha: pr.head_sha, expected_base_sha: pr.base_sha, gh_bin: input.gh_bin,
   });
   return { repository: board.repository, decisions, target: pr.number, merge: result.document, exit_code: result.exit_code };
