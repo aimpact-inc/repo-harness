@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { DispatchError, bundleRouteClass, isAdvisorPlanActiveForPlan, planDispatch, selectActiveAdvisorPlan, type DispatchPlanV1 } from '../src/core/board/dispatch';
-import { ADVISOR_PLAN_HEADER } from '../src/core/board/source';
+import { ADVISOR_PLAN_HEADER, decodeIssueComments } from '../src/core/board/source';
 import { HC_MIN_VERSION } from '../src/core/terminal/herdr-pin';
 import { ISSUE_FLOW_LIVE_WORKER_LIMIT, ISSUE_FLOW_WORKER_LIMIT } from '../src/core/board/desk';
 import { WORKER_AUTHORITY, executeDispatch, runDispatch, type DispatchPorts } from '../src/effects/board/dispatch';
@@ -12,6 +12,7 @@ import { repoHarnessRepoIdFor } from '../src/effects/repo-registry';
 import { withSeatLine } from '../src/core/board/seat-line';
 import { HerdrCoreError, RH_LABEL, seatLoginShell, type HcTerminal, type HerdrAppTab, type HerdrSeatPlacement } from '../src/effects/terminal/herdr-core';
 import { classifyQuotaReading, decodeClaudeQuotaCapture } from '../src/core/board/quota';
+import { issueClaim } from '../src/core/board/protocol-comments';
 import { seatAccountQuotas, seatSubstitution, type SeatAccountQuotas, type SeatRouteV1 } from '../src/core/board/seat-routing';
 import { emptySeatPoolProbe, seatModelBlock, type SeatPoolProbe } from '../src/core/board/seat-pool';
 import { DEFAULT_SEATS_CONFIG, NATIVE_SEATS_PRESET, getSeatConfig } from '../src/core/board/seats-settings';
@@ -106,6 +107,62 @@ test('a ready issue dispatches to its route seat; every other state is skipped w
   });
   expect(reasons(plan)).toEqual(['1:dispatch', '2:held', '3:blocked', '4:claimed', '5:kind_label_invalid', '6:closed', '7:dispatch', '8:not_sub_issue']);
   expect(plan.decisions[0]).toMatchObject({ seat: 'worker-opus', route_class: 'important_deep' });
+});
+
+test('a Claude Cloud claim blocks dispatch of its issue without holding a local seat or a bundle', () => {
+  const cloud = {
+    ...comment('repo-harness issue claim\nSeat: cloud\nStatus: active\nRole: coordinator\nIssues: #1, #3'),
+    performed_via_github_app: { slug: 'claude' },
+  };
+  const thread = withComments(cloud);
+  const plan = planDispatch({
+    seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [],
+    parent: read([issue(1, thread), issue(3)], 4, [1, 3]),
+  });
+  expect(reasons(plan)).toEqual(['1:claimed', '3:dispatch']);
+  expect(issueClaim(thread.comments, 1).status).toBe('none');
+});
+
+test.each([
+  ['cloud claim with no cloud seat', { performed_via_github_app: { slug: 'claude' }, body: 'repo-harness issue claim\nRole: writer' }],
+  ['cloud claim from a non-seat account', { performed_via_github_app: { slug: 'claude' }, author_association: 'NONE' }],
+] as const)('%s leaves the issue open for dispatch', (_name, fields) => {
+  const thread = withComments({ ...comment('repo-harness issue claim\nSeat: cloud'), ...fields });
+  const plan = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent: read([issue(1, thread)], 4, [1]) });
+  expect(reasons(plan)).toEqual(['1:dispatch']);
+});
+
+test('a local claim status can close a cloud claim', () => {
+  const cloud = { ...comment('repo-harness issue claim\nSeat: cloud'), performed_via_github_app: { slug: 'claude' } };
+  const release = comment(`repo-harness issue claim status\nClaim: ${cloud.url}\nStatus: released`, '2026-11-09T11:00:00Z');
+  const plan = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent: read([issue(1, withComments(cloud, release))], 4, [1]) });
+  expect(reasons(plan)).toEqual(['1:dispatch']);
+});
+
+test('a cloud claim status cannot close a local claim', () => {
+  const claim = comment('repo-harness issue claim\nStatus: active\nRole: writer');
+  const release = {
+    ...comment(`repo-harness issue claim status\nClaim: ${claim.url}\nStatus: released`, '2026-11-09T11:00:00Z'),
+    performed_via_github_app: { slug: 'claude' },
+  };
+  const plan = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent: read([issue(1, withComments(claim, release))], 4, [1]) });
+  expect(reasons(plan)).toEqual(['1:claimed']);
+});
+
+test('a REST cloud claim status closes only the cloud claim URL it names', () => {
+  const comments = (number: number) => {
+    const url = `https://github.com/o/r/issues/${number}#issuecomment-${number}`;
+    return decodeIssueComments([
+      { html_url: url, created_at: '2026-11-09T10:00:00Z', author_association: 'MEMBER',
+        body: 'repo-harness issue claim\nSeat: cloud', performed_via_github_app: { slug: 'claude' } },
+      { html_url: `${url}0`, created_at: '2026-11-09T11:00:00Z', author_association: 'MEMBER',
+        body: `repo-harness issue claim status\nClaim: ${number === 1 ? url : `${url}9`}\nStatus: done`, performed_via_github_app: { slug: 'claude' } },
+    ], 'cloud issue thread');
+  };
+  const parent = read([issue(1, withComments(...comments(1))), issue(3, withComments(...comments(3)))], 4, [1, 3]);
+  const plan = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent });
+  expect(reasons(plan)).toEqual(['1:dispatch', '3:claimed']);
+  expect(issueClaim(parent.sub_issues[1]!.comments, 3).status).toBe('none');
 });
 
 test('a typed park skips its unit and dispatch continues to the next ready unit', () => {

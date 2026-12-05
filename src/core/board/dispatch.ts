@@ -1,6 +1,7 @@
 import { ISSUE_FLOW_LIVE_WORKER_LIMIT, isBusyWorkerStatus, parentWorkerCounts } from './desk';
 import { readParkedItem } from './merge';
 import { PlanBlockError, canonicalSubjectKey, decodePlanBlock, parsePlanEntrySubject, planOrderUnits, type PlanBlockV3 } from './plan-block';
+import { activeCloudIssueClaim } from './protocol-comments';
 import type { QuotaAccount } from './quota';
 import { tierOf } from './review-rules';
 import type { SeatOverridesV1 } from './seat-overrides';
@@ -318,7 +319,10 @@ export function planDispatch(input: DispatchInputV1): DispatchPlanV1 {
       if (!earlyStart && blockers.length > 0) {
         return { number, failure: { reason: 'blocked', detail: `blocked by ${blockers.map(blocker => `#${blocker.number}`).join(', ')}` } };
       }
-      const claim = claimHolder(issueClaim(issue.comments, number)) ?? (liveIssues.has(String(number)) ? 'a live worker seat carries the issue label' : null);
+      const cloudClaim = activeCloudIssueClaim(issue.comments);
+      const claim = claimHolder(issueClaim(issue.comments, number))
+        ?? (cloudClaim === null ? null : `active cloud claim ${cloudClaim.url}`)
+        ?? (liveIssues.has(String(number)) ? 'a live worker seat carries the issue label' : null);
       if (claim !== null) return { number, failure: { reason: 'claimed', detail: claim } };
       const thread = issueThread(number);
       if (thread === undefined) return { number, failure: { reason: 'claimed', detail: 'older issue comments were not read, so a park cannot be ruled out' } };

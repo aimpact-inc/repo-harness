@@ -49,7 +49,7 @@ import { evaluateBoardAttention } from '../src/core/board/attention';
 import type { AdvisorTimerHostPortsV1, AttentionHostPortsV1, AttentionSentV1 } from '../src/core/board/attention-delivery';
 import { BOARD_PROTOCOL, type BoardPullRequestV1, type BoardSeatTerminalReadV1, type BoardTerminalV1, type BoardV1 } from '../src/core/board/board';
 import { sha256Hex } from '../src/core/evidence/sha256';
-import { ADVISOR_PLAN_HEADER, BoardSourceError, DECISION_HEADER } from '../src/core/board/source';
+import { ADVISOR_PLAN_HEADER, BoardSourceError, DECISION_HEADER, decodeOpenIssuesRead } from '../src/core/board/source';
 import { BOARD_PARENTS_KIND, BOARD_PARENTS_PROTOCOL } from '../src/core/board/parents';
 import { SEAT_RESET_TRANSCRIPT_BYTES, seatResetClaimPath, seatResetDirectory } from '../src/core/board/seat-reset';
 import { DEFAULT_SEATS_CONFIG } from '../src/core/board/seats-settings';
@@ -3653,13 +3653,77 @@ test('multi-parent emitCapacityReadyIfEligible keeps standalone workshop intake 
 
 const standbyRepo = 'aimpact-inc/repo-harness';
 const standbyTime = '2026-12-03T10:00:00.000Z';
-const standbyIssue = (number: number, blocker_count = 0, labels: readonly string[] | undefined = ['tier:low', 'route:simple_fast']) => ({
+const standbyLabels = ['tier:low', 'route:simple_fast'];
+const standbyIssue = (number: number, blocker_count = 0, labels: readonly string[] = standbyLabels) => ({
   number, title: `Standalone #${number}`, url: `https://github.com/${standbyRepo}/issues/${number}`,
-  created_at: standbyTime, updated_at: standbyTime, parent_number: null, sub_issues: { total: 0, completed: 0 }, labels, blocker_count,
+  created_at: standbyTime, updated_at: standbyTime, parent_number: null, sub_issues: { total: 0, completed: 0 }, labels, blocker_count, author_login: 'owner',
 });
 const standbyBlocker = (number: number, repository = standbyRepo) => ({ number, state: 'open', repository_url: `https://api.github.com/repos/${repository}` });
 const standbyPr = (number: number, body: string) => ({ number, body, state: 'open', draft: false, head: { sha: 'a'.repeat(40) }, base: { repo: { full_name: standbyRepo } } });
 const standbyQuota = () => seatAccountQuotas(healthyQuotaReport(Date.parse(standbyTime)).accounts, DEFAULT_SEATS_CONFIG.routing);
+const labelEvent = (name: string, login = 'owner', event = 'labeled') => ({ event, label: { name }, actor: { login } });
+const ghJsonResponse = (body: unknown) => ({ status: 0, stdout: JSON.stringify(body) });
+
+function standbyIntakeAuthority(path: string) {
+  if (path.endsWith('/collaborators/owner/permission')) return ghJsonResponse({ permission: 'admin', user: { login: 'owner' } });
+  if (path.endsWith('/events?per_page=100')) return ghJsonResponse([standbyLabels.map(label => labelEvent(label))]);
+  return undefined;
+}
+
+test('standalone intake requires REST write authority for the author and active labelers', () => {
+  const app = { slug: 'claude' };
+  const request = 'rh:run-local';
+  const cloudLabels = [...standbyLabels, request];
+  const restIssue = (number: number, labels: readonly string[], user: { login: string } | null = { login: 'owner' }, cloud = false) => ({
+    ...standbyIssue(number), state: 'open', html_url: `https://github.com/${standbyRepo}/issues/${number}`,
+    repository_url: `https://api.github.com/repos/${standbyRepo}`, body: null, user,
+    labels: labels.map(name => ({ name })), sub_issues_summary: { total: 0, completed: 0 },
+    issue_dependencies_summary: { total_blocked_by: 0 }, performed_via_github_app: cloud ? app : null,
+  });
+  const { issues } = decodeOpenIssuesRead({ database_id: 1, name_with_owner: standbyRepo, default_branch: 'main' }, [[
+    restIssue(51, standbyLabels),
+    restIssue(52, standbyLabels, { login: 'outsider' }),
+    restIssue(53, cloudLabels, undefined, true),
+    restIssue(54, cloudLabels, undefined, true),
+    restIssue(55, standbyLabels, undefined, true),
+    restIssue(56, cloudLabels, undefined, true),
+    restIssue(57, standbyLabels, { login: 'unavailable' }),
+    restIssue(58, standbyLabels, null),
+    restIssue(59, cloudLabels, undefined, true),
+  ]]);
+  const scan = scanStandaloneIntakeCandidates({
+    repo_root: '/tmp/unused', repository: standbyRepo, terminals: [], open_issues: issues,
+    gh_runner: args => {
+      const path = args[3]!;
+      if (path.endsWith('/collaborators/outsider/permission')) return ghJsonResponse({ permission: 'read', role_name: 'triage' });
+      if (path.endsWith('/collaborators/unavailable/permission')) return { status: 1, stdout: '', stderr: 'HTTP 503' };
+      if (path.includes('/pulls?')) return ghJsonResponse([]);
+      const number = Number(/issues\/(\d+)\//u.exec(path)?.[1]);
+      if (path.endsWith('/events?per_page=100')) {
+        expect(args.slice(4)).toEqual(['--paginate', '--slurp']);
+        const initial = standbyLabels.map(label => labelEvent(label));
+        if (number === 53 || number === 54) {
+          return ghJsonResponse([[...initial, labelEvent(request)], [labelEvent(request, 'owner', 'unlabeled'),
+            labelEvent(request, number === 53 ? 'outsider' : 'owner')]]);
+        }
+        if (number === 56) return ghJsonResponse([[...initial, labelEvent(request)]]);
+        if (number === 51 || number === 59) return ghJsonResponse([initial]);
+        throw new Error(`unexpected event read for #${number}`);
+      }
+      if (path.includes('/comments?')) {
+        return ghJsonResponse(number === 56 ? [{
+          html_url: `https://github.com/${standbyRepo}/issues/56#issuecomment-1`, created_at: standbyTime,
+          author_association: 'MEMBER', body: 'repo-harness issue claim\nSeat: cloud', performed_via_github_app: app,
+        }] : []);
+      }
+      const authority = standbyIntakeAuthority(path);
+      if (authority !== undefined) return authority;
+      throw new Error('unexpected GitHub request ' + path);
+    },
+  });
+  expect(scan.candidates.map(candidate => candidate.number)).toEqual([51, 54]);
+  expect(scan.unavailable_issue_numbers).toEqual([]);
+});
 
 test('scanReadyStandaloneIssues reuses issue metadata and isolates per-candidate REST failures (#3833)', () => {
   const detailCalls: number[] = [];
@@ -3669,6 +3733,8 @@ test('scanReadyStandaloneIssues reuses issue metadata and isolates per-candidate
       standbyIssue(14, 0, ['tier:low', 'status:deferred', 'route:simple_fast']), standbyIssue(15), standbyIssue(16), standbyIssue(1200)],
     gh_runner: args => {
       const path = args[3]!;
+      const authority = standbyIntakeAuthority(path);
+      if (authority !== undefined) return authority;
       if (path.includes('/pulls?')) return { status: 0, stdout: JSON.stringify([standbyPr(88, 'Closes #16')]) };
       if (path.includes('/dependencies/blocked_by')) return { status: 0, stdout: JSON.stringify([[standbyBlocker(9)]]) };
       const num = Number(/issues\/(\d+)\/comments/u.exec(path)?.[1]);
@@ -3688,6 +3754,8 @@ test('scanStandaloneIntakeCandidates returns local and external blockers quota-i
   const openIssues = [standbyIssue(21), standbyIssue(22, 1), standbyIssue(23, 1)];
   const intakeGhRunner = (args: readonly string[]) => {
     const path = args[3]!;
+    const authority = standbyIntakeAuthority(path);
+    if (authority !== undefined) return authority;
     if (path.includes('/pulls?')) return { status: 0, stdout: '[]' };
     if (path.includes('issues/22/dependencies/')) return { status: 0, stdout: JSON.stringify([[standbyBlocker(21)]]) };
     if (path.includes('issues/23/dependencies/')) return { status: 0, stdout: JSON.stringify([[standbyBlocker(99, 'other/repo')]]) };
@@ -3721,11 +3789,13 @@ test('scanStandaloneIntakeCandidates returns local and external blockers quota-i
     gh_runner: intakeGhRunner,
   })).toEqual([21]);
 
-  const degradedIssues = [standbyIssue(21), { ...standbyIssue(24), labels: undefined }, standbyIssue(25, 1),
-    standbyIssue(26), standbyIssue(27), standbyIssue(28), { ...standbyIssue(29), labels: undefined },
-    standbyIssue(30, 1, ['status:deferred']), standbyIssue(31, 0, ['status:deferred']), { ...standbyIssue(32, 1), labels: undefined }];
+  const degradedIssues = [standbyIssue(21), { ...standbyIssue(24), blocker_count: undefined }, standbyIssue(25, 1),
+    standbyIssue(26), standbyIssue(27), standbyIssue(28), { ...standbyIssue(29), blocker_count: undefined },
+    standbyIssue(30, 1, ['status:deferred']), standbyIssue(31, 0, ['status:deferred']), { ...standbyIssue(32, 1), blocker_count: undefined }];
   const degradedStandaloneGhRunner = (args: readonly string[]) => {
     const path = args[3]!;
+    const authority = standbyIntakeAuthority(path);
+    if (authority !== undefined) return authority;
     if (path.includes('/pulls?')) return { status: 0, stdout: '[]' };
     if (path.includes('issues/25/dependencies/')) return { status: 0, stdout: '[[]]' };
     if (/issues\/(26|27|28)\/comments/u.test(path)) return { status: 1, stdout: '', stderr: 'HTTP 502 comment read' };
@@ -3767,6 +3837,8 @@ test('scanStandaloneIntakeCandidates returns local and external blockers quota-i
     terminals: [],
     gh_runner: args => {
       const path = args[3]!;
+      const authority = standbyIntakeAuthority(path);
+      if (authority !== undefined) return authority;
       if (path.includes('/pulls?')) {
         openPrCalls += 1;
         return { status: 1, stdout: '', stderr: 'HTTP 502 open PR scan failed' };

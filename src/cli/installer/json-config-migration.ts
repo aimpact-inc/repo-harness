@@ -2,7 +2,12 @@ import { parseJsonText } from '../../core/evidence/file-syntax';
 import { existsSync, lstatSync, readFileSync } from 'fs';
 import { basename, dirname, isAbsolute, join, normalize, sep } from 'path';
 import { isDeepStrictEqual } from 'node:util';
-import { MANAGED_TAG, isRepoHarnessManagedHookCommand } from '../../core/adoption/managed-hook-config';
+import {
+  MANAGED_TAG,
+  isRepoHarnessLegacyTypedHookCommand,
+  isRepoHarnessManagedHookCommand,
+  retiredHookCommands,
+} from '../../core/adoption/managed-hook-config';
 import { CLAUDE_ROOT_CONFIG_BACKUP, CODEGRAPH_MCP_SELECTOR, LEGACY_CODEGRAPH_ALLOWED_TOOLS_SELECTOR, claudeFragmentOwner } from '../../core/host-config/claude-config';
 import { jsonFragment, jsonFragmentValue, managedHookSelectors, removeJsonFragment } from '../../core/host-config/json-fragment';
 import { HostConfigError, type FragmentEdit } from '../../core/host-config/types';
@@ -189,7 +194,8 @@ function isReleasedHookEntry(selector: string, value: unknown, host: HookHost): 
   const hook = hooks[0];
   if (!isObjectValue(hook) || !ONLY(hook, ['type', 'command', 'timeout']) || hook.type !== 'command' || typeof hook.command !== 'string'
     || (hook.timeout !== undefined && typeof hook.timeout !== 'number')) return false;
-  if (!hook.command.startsWith(TAGGED)) return true;
+  if (isRepoHarnessLegacyTypedHookCommand(hook.command) || retiredHookCommands().has(hook.command)) return true;
+  if (!hook.command.startsWith(TAGGED)) return false;
   const [, event, routeId] = /^hooks\.([^.[\]]+)\[([^[\]]+)\]$/.exec(selector) ?? [];
   return event !== undefined && isReleasedHookCommand(hook.command, host, event, routeId!);
 }

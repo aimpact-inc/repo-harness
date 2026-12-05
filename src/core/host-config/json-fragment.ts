@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { isRepoHarnessManagedHookCommand } from '../adoption/managed-hook-config';
+import { POWERSHELL_EXIT_SUFFIX, isRepoHarnessManagedHookCommand } from '../adoption/managed-hook-config';
 import { HostConfigError, type FragmentEdit, type HostConfigStrategy, type TextRange } from './types';
 
 /**
@@ -113,7 +113,7 @@ function parseSelector(selector: string): Selector {
   return { path: segments, element: parts[2] ?? null };
 }
 
-const ROUTE_COMMAND = / (\S+) --route (\S+)$/;
+const ROUTE_COMMAND = new RegExp(` (\\S+) --route ([^\\s;]+)(?:${POWERSHELL_EXIT_SUFFIX.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})?$`);
 
 /**
  * The managed route commands of one hook entry, as `<event> <routeId>`;

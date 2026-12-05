@@ -138,6 +138,15 @@ export interface BoardPullRequestCandidateMetaV1 {
   readonly updated_at: string | null;
 }
 
+function restAppOrigin(value: unknown, label: string): Pick<BoardCommentV1, 'performed_via_github_app'> {
+  if (value === undefined) return {};
+  return { performed_via_github_app: value === null ? null : { slug: str(obj(value, label).slug, `${label}.slug`) } };
+}
+
+function restAccountLogin(value: unknown, label: string): string | null {
+  return value == null ? null : str(obj(value, label).login, `${label}.login`);
+}
+
 /** One REST comment page shared by hold collection, park status and board posts. */
 export function decodeIssueComments(page: unknown, label: string): readonly BoardCommentV1[] {
   if (!Array.isArray(page)) fail(`${label} has no comment list`);
@@ -146,8 +155,23 @@ export function decodeIssueComments(page: unknown, label: string): readonly Boar
     return {
       url: str(comment.html_url, `${label} comment URL`), created_at: time(comment.created_at, `${label} comment time`),
       author_association: str(comment.author_association, `${label} comment author association`), body: str(comment.body, `${label} comment body`),
+      ...restAppOrigin(comment.performed_via_github_app, `${label} comment GitHub App`),
     };
   });
+}
+
+/** Reconstruct the active label applications from all issue event pages. */
+export function decodeRestIssueLabelers(rows: readonly unknown[]): ReadonlyMap<string, string | null> {
+  const active = new Map<string, unknown>();
+  // GitHub lists issue events oldest first, including across REST pages.
+  for (const row of rows) {
+    const event = obj(row, 'issue event');
+    if (event.event !== 'labeled' && event.event !== 'unlabeled') continue;
+    const name = str(obj(event.label, 'issue event label').name, 'issue event label name');
+    if (event.event === 'labeled') active.set(name, event.actor);
+    else active.delete(name);
+  }
+  return new Map([...active].map(([name, actor]) => [name, restAccountLogin(actor, `actor for label ${name}`)]));
 }
 
 function restIssueRepository(value: unknown, label: string): string {
@@ -234,13 +258,14 @@ export function decodeRestRepairCandidates(value: unknown): BoardParentReadV1['r
 
 
 /** One open issue of the parent list read, with its creation/update times, body/labels, optional parent issue number, and sub-issue counts. */
-export interface BoardOpenIssueSummaryV1 {
+export interface BoardOpenIssueSummaryV1 extends Pick<BoardCommentV1, 'performed_via_github_app'> {
   readonly number: number;
   readonly title: string;
   readonly url: string;
   readonly created_at: string;
   readonly updated_at: string;
   readonly body?: string;
+  readonly author_login?: string;
   readonly labels?: readonly string[];
   readonly parent_number?: number | null;
   readonly blocker_count?: number;
@@ -284,6 +309,7 @@ export function decodeOpenIssuesRead(repository: BoardRepositoryReadV1, pages: u
       seen.add(number);
       const summary = obj(node.sub_issues_summary, `${label}.sub_issues_summary`);
       const parent = node.parent_issue_url == null ? null : parseRestIssueUrl(node.parent_issue_url, `${label}.parent_issue_url`);
+      const author = restAccountLogin(node.user, `${label}.user`);
       return [Object.freeze({
         number,
         title: str(node.title, `${label}.title`),
@@ -291,6 +317,8 @@ export function decodeOpenIssuesRead(repository: BoardRepositoryReadV1, pages: u
         created_at: time(node.created_at, `${label}.created_at`),
         updated_at: time(node.updated_at, `${label}.updated_at`),
         body: node.body === null ? '' : str(node.body, `${label}.body`),
+        ...(author === null ? {} : { author_login: author }),
+        ...restAppOrigin(node.performed_via_github_app, `${label} GitHub App`),
         labels: Object.freeze([...new Set(restIssueLabels(node.labels, label))].sort()),
         parent_number: parent?.number ?? null,
         blocker_count: count(obj(node.issue_dependencies_summary, `${label}.issue_dependencies_summary`).total_blocked_by, `${label} blocker count`),
