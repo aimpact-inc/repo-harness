@@ -181,6 +181,49 @@ jobs:
           source scripts/lib/ci-run-tests.sh
           run_bun_test_file tests/architecture-projection-provider.test.ts
 
+  # Windows evidence for the Windows-path suites added under #3942 (#3950).
+  # Not in the needs of `required`, so Required / CI does not change.
+  windows-path-tests:
+    name: Windows path tests (windows-latest)
+    needs: selection
+    if: github.event_name != 'push' && needs.selection.outputs.mode != 'documentation' && github.event.pull_request.draft != true
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.selection.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-install-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-install-${{ runner.os }}-
+      - run: bun install --frozen-lockfile
+      - name: Run the Windows path tests
+        shell: bash
+        env:
+          BUN_TEST_MAX_CONCURRENCY: '1'
+        run: |
+          source scripts/lib/ci-run-tests.sh
+          BUN_TEST_ISOLATE_FILES=1
+          BUN_TEST_JOBS=1
+          BUN_TEST_FILES="
+            tests/effects/herdr-core-transport.test.ts
+            tests/effects/native-task-session.test.ts
+            tests/effects/operator-worktrees.test.ts
+            tests/cli/doctor.test.ts
+            tests/cli/quota.test.ts
+            tests/cli/setup-check.test.ts
+          "
+          run_bun_tests
+
   native-oar:
     name: Native OAR acceptance (macOS)
     needs: selection
