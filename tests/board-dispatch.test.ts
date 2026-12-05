@@ -12,7 +12,7 @@ import { repoHarnessRepoIdFor } from '../src/effects/repo-registry';
 import { withSeatLine } from '../src/core/board/seat-line';
 import { HerdrCoreError, RH_LABEL, seatLoginShell, type HcTerminal, type HerdrAppTab, type HerdrSeatPlacement } from '../src/effects/terminal/herdr-core';
 import { classifyQuotaReading, decodeClaudeQuotaCapture } from '../src/core/board/quota';
-import { seatAccountQuotas, type SeatAccountQuotas } from '../src/core/board/seat-routing';
+import { seatAccountQuotas, seatSubstitution, type SeatAccountQuotas, type SeatRouteV1 } from '../src/core/board/seat-routing';
 import { emptySeatPoolProbe, seatModelBlock, type SeatPoolProbe } from '../src/core/board/seat-pool';
 import { DEFAULT_SEATS_CONFIG, NATIVE_SEATS_PRESET } from '../src/core/board/seats-settings';
 import type { BoardCommentV1, BoardParentReadV1, BoardSubIssueReadV1 } from '../src/core/board/source';
@@ -223,7 +223,7 @@ test('dispatch skips a signed-out worker and uses the next available seat in tha
     { id: 'codex', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: 'gpt-6.2-sol', disabled: false }] },
   ];
   const plan = planDispatch({ seats, quota: NORMAL, terminals: [], parent: read([issue(1), issue(3, { labels: ['route:frontend'] })]),
-    modelBlock: (id, seat) => seatModelBlock(id, seat, seats, probes, () => false) });
+    modelBlock: (id, seat) => seatModelBlock(id, seat, seats, probes) });
   expect(plan.decisions[0]).toMatchObject({ action: 'dispatch', seat: 'worker-deep',
     route_line: expect.stringContaining('skipped worker-opus: claude: Runtime signed out. See seats.worker-opus.model.') });
   expect(plan.decisions.find(decision => decision.issue === 3)).toMatchObject({ action: 'skip', reason: 'no_route',
@@ -235,7 +235,7 @@ test('dispatch skips a retired worker model that the native catalog disables', (
   const seats = { ...DEFAULT_SEATS_CONFIG, worker, routing: { ...DEFAULT_SEATS_CONFIG.routing, simple_fast: ['worker'] as const } };
   const probe: SeatPoolProbe = { id: 'codex', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: worker.model, disabled: true }] };
   const plan = planDispatch({ seats, quota: NORMAL, terminals: [], parent: read([issue(1, { labels: ['route:simple_fast'] })]),
-    modelBlock: (id, seat) => seatModelBlock(id, seat, seats, [probe], () => false) });
+    modelBlock: (id, seat) => seatModelBlock(id, seat, seats, [probe]) });
   expect(plan.decisions[0]).toMatchObject({ action: 'skip', reason: 'no_route',
     detail: expect.stringContaining('codex: Model disabled by the runtime. See seats.worker.model.') });
 });
@@ -463,6 +463,9 @@ test('rh board dispatch --issues accepts one singleton issue and still validates
                 createdAt: '2026-11-09T10:00:00Z',
                 authorAssociation: 'OWNER',
                 body: planBody(4, [[1491, 1494], 1499]),
+              }, {
+                url: 'https://github.com/Ancienttwo/repo-harness/issues/1474#issuecomment-3',
+                createdAt: '2026-11-09T10:01:00Z', authorAssociation: 'OWNER', body: coordinator.body,
               }],
             },
             subIssues: {
@@ -1087,7 +1090,7 @@ ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high'] }, { id: 'gemini-4-
   }
 });
 
-test.skipIf(process.platform === 'win32')('runDispatch skips default native agy seats across all Neon routes when Antigravity is disabled in Hosts (#3694)', async () => {
+test.skipIf(process.platform === 'win32')('runDispatch excludes disabled Antigravity and considers available substitutes for the same seat', async () => {
   const home = mkdtempSync(join(tmpdir(), 'dispatch-agy-disabled-'));
   try {
     const bin = join(home, 'bin');
@@ -1159,23 +1162,23 @@ ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high', 'xhigh'] }], undefi
       expect.objectContaining({
         action: 'dispatch',
         issue: 1,
-        seat: 'worker-deep',
+        seat: 'worker-neon-deep',
         route_class: 'simple_deep',
-        route_line: expect.stringContaining('skipped worker-neon-deep: Antigravity is disabled in Hosts'),
+        substitution: expect.objectContaining({ seat: 'worker-neon-deep', configured: expect.stringMatching(/^agy /u), used: 'pi magpie/codex/gpt-6.2-sol' }),
       }),
       expect.objectContaining({
         action: 'dispatch',
         issue: 2,
-        seat: 'worker-deep',
+        seat: 'worker-opus',
         route_class: 'important_deep',
-        route_line: expect.stringContaining('skipped worker-neon-deep: Antigravity is disabled in Hosts'),
+        substitution: expect.objectContaining({ seat: 'worker-opus', configured: expect.stringMatching(/^claude /u), used: 'pi magpie/codex/gpt-6.2-sol' }),
       }),
       expect.objectContaining({
         action: 'dispatch',
         issue: 3,
         seat: 'worker-light',
         route_class: 'important_fast',
-        route_line: expect.stringContaining('skipped worker-neon: Antigravity is disabled in Hosts'),
+        route_line: expect.stringContaining('pi zai/glm-5.3-flash'),
       }),
       expect.objectContaining({
         action: 'skip',
@@ -1273,6 +1276,38 @@ test('executeDispatch checks Pi worker startup after placement: fails closed on 
   });
   expect((await executeDispatch(planOf(['route:important_deep']), context, nonPiRun.base)).map(entry => entry.issue)).toEqual([1]);
   expect(nonPiCheck.calls).toBe(0);
+});
+
+test('dispatch retries after a confirmed Pi provider exit and claims the actual replacement', async () => {
+  const configured = { ...DEFAULT_SEATS_CONFIG['worker-opus'], runtime: 'pi' as const, model: 'antigravity-acp/gemini-4-neon' };
+  const used = { ...configured, runtime: 'codex' as const, model: 'gpt-6.2-sol' };
+  const route = { id: 'worker-opus', seat: configured, line: 'configured' } as const;
+  const comments: string[] = [];
+  const runtimes: string[] = [];
+  const run = ports({
+    comment: (_issue, body) => { comments.push(body); return `https://example.test/claim-${comments.length}`; },
+    launch: async (_seat, _labels, _cwd, next) => {
+      if (next === undefined || next.id === null) throw new Error('Expected a planned seat');
+      runtimes.push(next.seat.runtime);
+      return { argv: [next.seat.runtime], tab: '#1', runtime: next.seat.runtime };
+    },
+    placePane: () => ({ tab: 'tb1', terminal: 't9' }),
+    piStartup: {
+      readTerminal: () => ({ address: 't9', name: null, state: 'finished', turn: 0, status: null, pid: null, reason: 'exited', foreground: null,
+        labels: { [RH_LABEL.repository]: '9', [RH_LABEL.seat]: 'worker-opus', [RH_LABEL.issue]: '1' } }),
+      readOutput: () => ({ text: 'Error: Unknown provider "antigravity-acp"', complete: true, why: null }),
+    },
+  });
+  const result = await executeDispatch(planOf(['route:important_deep']), {
+    ...context, route: (): SeatRouteV1 => route,
+    alternatives: (_decision, _attempted, reason) => [{ ...route, seat: used, substitution: seatSubstitution(route.id, configured, used, reason) }],
+  }, run.base);
+  expect(runtimes).toEqual(['pi', 'codex']);
+  expect(run.calls.filter(call => call.startsWith('worktree'))).toEqual(['worktree 1']);
+  expect(comments[1]).toContain('Claim: https://example.test/claim-1\nStatus: released');
+  expect(comments[2]).toContain('Runtime: codex\nModel: gpt-6.2-sol');
+  expect(comments[2]).toContain('Seat substitution: worker-opus | pi antigravity-acp/gemini-4-neon high | codex gpt-6.2-sol high | Pi exited with unknown provider');
+  expect(result).toMatchObject([{ claim_url: 'https://example.test/claim-3', substitution: { seat: 'worker-opus', used: 'codex gpt-6.2-sol high' } }]);
 });
 
 test('executeDispatch records dispatch telemetry per confirmed unit start before a later unit fails (#3828 R2)', async () => {

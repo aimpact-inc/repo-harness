@@ -27,7 +27,7 @@ import {
   type SeatRuntime,
   type SeatTool,
 } from '../../core/board/seats-settings';
-import { shownModel, type SeatRouteV1 } from '../../core/board/seat-routing';
+import { seatRouteLabel, shownModel, type SeatRouteV1 } from '../../core/board/seat-routing';
 import { readAntigravityTranscriptBytes } from '../../effects/board/antigravity-transcript';
 import { setRepoHarnessPanePrefix } from '../../effects/repo-registry';
 import { HerdrCoreError, seatLoginShell } from '../../effects/terminal/herdr-core';
@@ -39,6 +39,8 @@ import { runCouncilConsult } from '../../effects/board/planner-consult';
 import { formatSeatPool } from '../../core/board/seat-pool';
 import { applySeatsSettings, readSeatsConfiguration, refreshSeatPool, SeatsConfigurationError, type SeatsConfigurationErrorCode } from '../../effects/board/seats-configuration';
 import { SeatsCommandError, consultIssueNumber, labelInput, labelOwnTerminal, selfLabelingArgv, withSeatLabelOptions, type SeatLabelInput } from './seats-labels';
+import { runGhText } from '../../effects/board/collect';
+import { withSeatLine } from '../../core/board/seat-line';
 import { configuredSeats, probeClaudeResetStartup, quotaCheckedSeat, resolveCouncilMemberSeat } from './seats-runtime';
 import { callerSpace, effectiveSeatLaunch, openSeatTab, seatTabLaunch, writeLaunchError, type SeatLaunchPreflight, type SeatLaunchResult } from './seats-launch';
 
@@ -553,6 +555,41 @@ export function buildSeatsCommand(loadNotify?: () => Promise<SeatResetNotify>): 
       try {
         const output = await removeCustomSeat(id, options, process.env);
         writeSeatMutationOutput(output, options.json === true);
+      } catch (error) {
+        writeLaunchError(error);
+      }
+    });
+  seats.command('use <seat> <pool-entry>')
+    .description('Select a seat pool route as runtime/model, or owner for its Settings override')
+    .option('--issue <n>', 'Record the change on this issue')
+    .option('--parent <n>', 'Record the change on this parent issue')
+    .option('--reason <reason>', 'Record route-preference, provider-unavailable or operator-request', 'route-preference')
+    .action(async (seat: string, selector: string, options: { issue?: string; parent?: string; reason: string }) => {
+      try {
+        if (!isSeatId(seat)) throw new SeatsCommandError('seat_unknown', 'Choose a configured seat.');
+        const id = seat;
+        if ((options.issue === undefined) === (options.parent === undefined)) {
+          throw new SeatsCommandError('label_value_invalid', 'Pass exactly one of --issue or --parent to record the route change.');
+        }
+        const target = options.issue === undefined ? consultIssueNumber(options.parent!, '--parent') : consultIssueNumber(options.issue, '--issue');
+        const reason = ['route-preference', 'provider-unavailable', 'operator-request'].find(value => value === options.reason);
+        if (reason === undefined) throw new SeatsCommandError('label_value_invalid', 'Choose route-preference, provider-unavailable or operator-request.');
+        const env = process.env;
+        const { revision } = readSeatsConfiguration(env);
+        const agent = env.REPO_HARNESS_SEAT !== undefined && isSeatId(env.REPO_HARNESS_SEAT) ? env.REPO_HARNESS_SEAT : 'local operator';
+        let commentUrl: string | undefined;
+        const result = await applySeatsSettings({ expected_revision: revision, selection: { seat: id, selector,
+          audit: (previous, next) => {
+            const body = ['repo-harness seat use', `Seat kind: ${id}`, `Old route: ${seatRouteLabel(id, previous)}`,
+              `New route: ${seatRouteLabel(id, next)}`, `Reason: ${reason}`, `Agent: ${agent}`].join('\n');
+            try {
+              commentUrl = runGhText({ repo_root: process.cwd() }, ['issue', 'comment', String(target), '--body-file', '-'], withSeatLine(body, env));
+            } catch {
+              throw new SeatsCommandError('config_invalid', 'Could not record the seat change on GitHub. The configuration was not changed.');
+            }
+          },
+        } }, env);
+        process.stdout.write(`${JSON.stringify({ ok: true, seat: id, ...result, comment_url: commentUrl })}\n`);
       } catch (error) {
         writeLaunchError(error);
       }

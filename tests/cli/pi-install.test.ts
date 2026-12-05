@@ -4,7 +4,7 @@ import { delimiter, dirname, join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { copyPackageRuntimeFixture, tmpWorkspace, writeBunWrapper } from '../helpers/repo-fixture';
-import { PI_ANTIGRAVITY_SOURCE, PI_ANTIGRAVITY_VERSION, installPiAntigravityPackage, installPiPackage, ownedPiPackages, piPackagePresent, piUserPackageSources, runPi, planPiPackage } from '../../src/cli/installer/pi-package';
+import { PI_ANTIGRAVITY_SOURCE, PI_ANTIGRAVITY_VERSION, installPiAntigravityPackage, installPiPackage, ownedPiPackages, piPackagePresent, planPiPackage } from '../../src/cli/installer/pi-package';
 import { installStateStatus, prepareInstallSelectionSwitch, readInstallState, versions } from '../../src/cli/installer/install-profile';
 import { ownedPath } from '../../src/effects/host-config/path-records';
 import { openHostConfigGate } from '../../src/effects/host-config/gate';
@@ -22,7 +22,7 @@ import { bunGlobalPackageRoot } from '../../src/cli/installer/skill-projection';
 import { piAgentDir } from '../../src/effects/pi-agent-dir';
 import { PI_PACKAGE_BIN, piExecutable } from '../../src/effects/pi-executable';
 import { configureRequiredHerdrSkill } from '../../src/cli/commands/herdr-skill';
-import { piReviewLaunchBlocker, probeInstalledPi } from '../../src/effects/pi-host-probe';
+import { piReviewLaunchBlocker, piUserPackageSources, probeInstalledPi, runPi } from '../../src/effects/pi-host-probe';
 import { resolveWindowsLaunchTarget } from '../../src/effects/process-windows-launcher.mjs';
 import { writeFakeHc } from '../helpers/fake-hc';
 

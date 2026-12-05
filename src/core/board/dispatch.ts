@@ -3,7 +3,7 @@ import { readParkedItem } from './merge';
 import { PlanBlockError, canonicalSubjectKey, decodePlanBlock, parsePlanEntrySubject, planOrderUnits, type PlanBlockV3 } from './plan-block';
 import { tierOf } from './review-rules';
 import type { SeatOverridesV1 } from './seat-overrides';
-import { selectSeatRoute, type SeatAccountQuotas, type SeatModelCheck } from './seat-routing';
+import { selectSeatRoute, type SeatAccountQuotas, type SeatModelCheck, type SeatRouteV1, type SeatSubstitution } from './seat-routing';
 import { ROUTING_CLASSES, isWorkerSeat, type RoutingClass, type SeatId, type SeatsConfigV1 } from './seats-settings';
 import { ADVISOR_PLAN_HEADER, closedClaimUrls, commentId, field, issueClaim, newestProtocolComment, parseAdvisorPlanComment, protocolComments, type AdvisorPlanCommentV1, type BoardCommentPageV1, type BoardCommentV1, type BoardParentReadV1, type BoardSubIssueReadV1, type IssueClaimV1 } from './source';
 
@@ -26,7 +26,7 @@ export class DispatchError extends Error {
 export type DispatchSkipReason = 'not_sub_issue' | 'closed' | 'held' | 'parked' | 'blocked' | 'claimed' | 'kind_label_invalid' | 'tier_invalid' | 'tier_mixed' | 'route_conflict' | 'no_route' | 'over_limit';
 
 export type DispatchDecisionV1 =
-  | { readonly issue: number; readonly action: 'dispatch'; readonly title: string; readonly route_class: RoutingClass; readonly credentials: boolean; readonly seat: SeatId; readonly route_line: string }
+  | { readonly issue: number; readonly action: 'dispatch'; readonly title: string; readonly route_class: RoutingClass; readonly credentials: boolean; readonly seat: SeatId; readonly route_line: string; readonly substitution?: SeatSubstitution }
   | { readonly issue: number; readonly action: 'skip'; readonly reason: DispatchSkipReason; readonly detail: string };
 
 /** A live terminal with its hc status and raw labels, as the board host reads it. */
@@ -43,6 +43,7 @@ export interface DispatchInputV1 {
   readonly overrides?: SeatOverridesV1;
   readonly quota: SeatAccountQuotas;
   readonly modelBlock?: SeatModelCheck;
+  readonly route?: (kind: RoutingClass, credentials: boolean) => SeatRouteV1;
   /** `--issues`: the member set of one plan unit; absent dispatches every unit of the plan. */
   readonly bundle?: readonly number[];
   /** Allow the selected bundle to start before its unparked blockers close. */
@@ -340,7 +341,8 @@ export function planDispatch(input: DispatchInputV1): DispatchPlanV1 {
       kind = joined.kind;
     }
     const credentials = open.some(entry => entry.issue.labels.includes(CREDENTIALS_LABEL));
-    const route = selectSeatRoute(kind, seats, quota, credentials ? seat => seat.runtime !== 'pi' : undefined, input.modelBlock, input.overrides);
+    const route = input.route?.(kind, credentials)
+      ?? selectSeatRoute(kind, seats, quota, credentials ? seat => seat.runtime !== 'pi' : undefined, input.modelBlock, input.overrides);
     if (route.id === null) {
       skipAll({ reason: 'no_route', detail: route.line });
       continue;
@@ -358,7 +360,8 @@ export function planDispatch(input: DispatchInputV1): DispatchPlanV1 {
     const route_line = earlyStart ? `${route.line} (early start)` : route.line;
     for (const entry of checked) {
       decisions.push('issue' in entry
-        ? { issue: entry.number, action: 'dispatch', title: entry.issue.title, route_class: kind, credentials, seat: route.id, route_line }
+        ? { issue: entry.number, action: 'dispatch', title: entry.issue.title, route_class: kind, credentials, seat: route.id, route_line,
+          ...(route.substitution === undefined ? {} : { substitution: route.substitution }) }
         : { issue: entry.number, action: 'skip', ...CLOSED });
     }
     ready.push(Object.freeze(open.map(entry => entry.number)));

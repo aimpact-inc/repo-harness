@@ -57,7 +57,7 @@ const AGY_ORCHESTRATOR_COMMAND_PREFIXES: readonly string[] = [
   'rh board read', 'rh board attention', 'rh board parents', 'rh board cluster', 'rh board triage-check', 'rh board triage-apply',
   'rh board dispatch', 'rh board review', 'rh board merge', 'rh board seats', 'rh board retro',
   'rh board closeout', 'rh board reap', 'rh board post', 'rh board migrate-dependencies', 'rh board advisor-timer', 'rh autopilot',
-  'rh seats argv', 'rh seats launch', 'rh seats add', 'rh seats set', 'rh seats remove', 'rh seats council', 'rh seats pool', 'rh seats reset', 'rh seats handoff',
+  'rh seats argv', 'rh seats launch', 'rh seats add', 'rh seats set', 'rh seats remove', 'rh seats council', 'rh seats pool', 'rh seats use', 'rh seats reset', 'rh seats handoff',
   'rh publication readiness', 'rh publication merge', 'rh review collect', 'rh review publish',
   'rh worktrees start', 'rh worktrees list', 'rh worktrees clean',
   'rh arch projection status', 'rh arch projection slice', 'rh arch projection publish', 'rh quota', 'rh doctor',

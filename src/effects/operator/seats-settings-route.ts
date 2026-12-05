@@ -47,6 +47,7 @@ export const SEATS_CONFIGURATION_FAILURES: Readonly<Record<SeatsConfigurationErr
   revision_conflict: { status: 409, next_action: 'Reload the settings, then apply your change again.' },
   owner_approval_required: { status: 422, next_action: 'Confirm explicit owner approval before authorizing or revoking a seat override.' },
   seat_override_instruction_invalid: { status: 422, next_action: 'Enter a single-line owner instruction between 1 and 280 characters.' },
+  seat_pool_entry_invalid: { status: 422, next_action: CHOOSE_FROM_RANGES },
   seat_not_configured: { status: 422, next_action: 'Configure the seat in Settings before authorizing a route override.' },
   seat_id_invalid: { status: 422, next_action: 'Use a built-in seat id or a custom id matching ^worker-[a-z0-9][a-z0-9-]{0,30}$.' },
   seat_already_exists: { status: 409, next_action: 'Choose a new custom seat id, or update the existing seat.' },
@@ -76,14 +77,14 @@ export async function readSeatsSettings(env?: NodeJS.ProcessEnv): Promise<SeatsS
   return pool === null ? settings : { ...settings, model_pool: pool };
 }
 
-/** GET: active owner-authorized seat route overrides and the current config revision (#3641). */
+/** GET: owner-authorized routes and active state at the current configuration revision. */
 export function readSeatOverridesSettings(env?: NodeJS.ProcessEnv): SeatOverridesResponseV1 {
-  const { revision, overrides } = readSeatsConfiguration(env);
+  const { revision, pool_overrides } = readSeatsConfiguration(env);
   return decodeSeatOverridesResponse({
     protocol: SEAT_OVERRIDES_PROTOCOL,
     kind: SEAT_OVERRIDES_KIND,
     config_revision: revision,
-    overrides,
+    overrides: pool_overrides,
   });
 }
 
