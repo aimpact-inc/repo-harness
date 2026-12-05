@@ -15,7 +15,7 @@ import {
 import { isRecord } from '../../core/evidence/is-record';
 import { gitSpawnSync } from '../git/runner';
 import { readAutopilotStateIfGitRepo } from './autopilot-store';
-import { BoardCollectError, readGhJson, type GhCallResult, type GhInput } from './collect';
+import { BoardCollectError, readGhJson, readIssueComments, type GhCallResult, type GhInput } from './collect';
 
 const GH_TIMEOUT_MS = 30_000;
 const GH_MAX_BUFFER_BYTES = 10 * 1024 * 1024;
@@ -80,28 +80,6 @@ function runGhTextWithRunner(input: GhInput, args: readonly string[], stdin?: st
   return result.stdout.trim();
 }
 
-function readRepositoryComments(input: GhInput, repository: string, target: number): BoardCommentPageV1 {
-  const printed = runGhTextWithRunner(input, [
-    'api', '--hostname', 'github.com', '--paginate', '--slurp',
-    `repos/${repository}/issues/${target}/comments?per_page=100`,
-  ]);
-  let pages: { html_url: string; created_at: string; author_association: string; body: string }[][];
-  try {
-    pages = JSON.parse(printed) as typeof pages;
-  } catch {
-    throw new BoardCollectError(`gh api printed no comment page list for ${repository}#${target}`);
-  }
-  return {
-    truncated: false,
-    comments: pages.flat().map(({ html_url, created_at, author_association, body }) => ({
-      url: html_url,
-      created_at,
-      author_association,
-      body,
-    })),
-  };
-}
-
 function resolveIssueMetadata(
   input: GhInput,
   repository: string,
@@ -128,7 +106,7 @@ export function gitHubTriageApplyPorts(
     '--input', '-', '--jq', '.html_url',
   ], JSON.stringify({ body }));
   return {
-    comments: (repository, target) => readRepositoryComments(ghInput, repository, target),
+    comments: (repository, target) => readIssueComments(ghInput, repository, target),
     read_issue_metadata: (repository, numbers) => resolveIssueMetadata(ghInput, repository, numbers),
     set_labels: (repository, issue, add, remove) => {
       const path = `repos/${repository}/issues/${issue}/labels`;

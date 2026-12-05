@@ -32,6 +32,7 @@ import {
 import {
   ACCEPTANCE_DISPOSITION_HEADER,
   claimStatusTarget,
+  isCloudOrigin,
   parseAcceptanceDisposition,
   parseAcceptanceRecord,
   parseClaimStatus,
@@ -2243,7 +2244,8 @@ function extractApprovedLineCap(clause: string): number | null {
 }
 
 function jointDecisionClears(page: BoardCommentPageV1, violations: readonly ScopeViolation[]): boolean {
-  const comments = page.comments.filter(comment => WRITE_ACCESS.has(comment.author_association) && JOINT_DECISION_MARKER.test(comment.body));
+  const comments = page.comments.filter(comment => !isCloudOrigin(comment)
+    && WRITE_ACCESS.has(comment.author_association) && JOINT_DECISION_MARKER.test(comment.body));
   if (comments.length === 0) return false;
   const parsed = comments.map((comment) => {
     const affirmative: string[] = [];

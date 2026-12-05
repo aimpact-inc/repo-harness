@@ -165,10 +165,12 @@ export type OpenQuestionsV1 =
  * The `boundary question` comments to the coordinator (`templates.md`) with no answer: no later comment of the thread has a `Re:`
  * line that names the question. One `Re:` line can answer several questions. URLs compare by comment id, so a `pull` and an `issues`
  * path of one comment match.
+ * A question is a request, so a comment from the cloud app can open one.
  */
 export function openQuestions(page: BoardCommentPageV1): OpenQuestionsV1 {
   if (page.truncated) return { status: 'unknown' };
-  const questions = protocolComments(page, BOUNDARY_QUESTION_HEADER).filter(comment => field(comment.body, 'To') === 'coordinator');
+  const questions = page.comments.filter(comment => hasSeatProtocolHeader(comment, BOUNDARY_QUESTION_HEADER)
+    && field(comment.body, 'To') === 'coordinator');
   const open = questions.filter((question) => {
     const id = commentId(question.url);
     return id === null || !page.comments.some(comment => comment !== question && comment.created_at >= question.created_at

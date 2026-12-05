@@ -6391,6 +6391,7 @@ test('watch window --review: the message to a blocked orchestrator waits for it 
 
 test('watch window --review reads the board once per window under the review lock and standalone runReview still reads the board itself (#3893)', async () => {
   const createFixture = () => {
+    let reviewHead = '';
     const base = replayInput({
       policy: POLICY_ON,
       parent: (data) => {
@@ -6402,6 +6403,7 @@ test('watch window --review reads the board once per window under the review loc
       },
       owners: (results) => { results.push({ path: DUAL_PATH, matched: false, ambiguous: false, owningCapabilityId: null }); },
       pulls: (data) => {
+        reviewHead = data.repository.pr1491.headRefOid;
         data.repository.pr1491.comments.nodes = [];
         data.repository.pr1491.files.nodes.push({ path: DUAL_PATH, additions: 1, deletions: 0 });
         data.repository.pr1491.files.totalCount += 1;
@@ -6410,8 +6412,12 @@ test('watch window --review reads the board once per window under the review loc
     const calls: string[][] = [];
     const gh_runner: NonNullable<BoardCollectInput['gh_runner']> = (args) => {
       calls.push([...args]);
-      if (args[0] === 'api' && args.includes('--paginate') && args.some(arg => arg.includes('repos/{owner}/{repo}/issues/1491/comments'))) {
-        return { status: 0, stdout: '[[]]' };
+      if (args.includes('repos/{owner}/{repo}/issues/1491/comments?per_page=20&page=1')) {
+        return { status: 0, stdout: JSON.stringify([{
+          html_url: 'https://github.com/Ancienttwo/repo-harness/pull/1491#issuecomment-98',
+          created_at: REPLAY_NOW.toISOString(), author_association: 'MEMBER', performed_via_github_app: { slug: 'claude' },
+          body: `repo-harness review start\nSubject: ${reviewHead}\nSeat: gatekeeper`,
+        }]) };
       }
       if (args.includes('repos/{owner}/{repo}/pulls/1491')) return { status: 0, stdout: JSON.stringify({ body: 'Closes #1475' }) };
       if (args.includes('repos/{owner}/{repo}/issues/1475')) return { status: 0, stdout: JSON.stringify({ title: 'Issue 1475', body: 'Scope' }) };

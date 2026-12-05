@@ -172,7 +172,13 @@ test('runTriageApply shares one operation list between --dry-run and apply, bind
     repo_root: process.cwd(),
     gh_runner: (args) => {
       ghCalls.push([...args]);
-      if (args[0] === 'api' && args.at(-1)?.includes('/comments')) return { status: 0, stdout: '[[]]' };
+      if (args[0] === 'api' && args.at(-1)?.includes('/comments')) {
+        return { status: 0, stdout: JSON.stringify([{
+          html_url: 'https://github.com/other-org/other-repo/issues/3343#issuecomment-3',
+          created_at: '2026-12-06T10:00:00Z', author_association: 'MEMBER',
+          body: planTriageApply(baseManifest()).rendered_plan, performed_via_github_app: { slug: 'claude' },
+        }]) };
+      }
       if (args.at(-1) === 'repos/other-org/other-repo/issues/101') {
         return { status: 0, stdout: JSON.stringify({ id: 10101, number: 101, state: 'open', title: 'Child', body: '',
           repository_url: 'https://api.github.com/repos/other-org/other-repo', html_url: 'https://github.com/other-org/other-repo/issues/101',
@@ -198,7 +204,7 @@ test('runTriageApply shares one operation list between --dry-run and apply, bind
   });
   expect(foreignResult.plan_comment_url).toBe(PLAN_URL);
   expect(ghCalls).toEqual([
-    ['api', '--hostname', 'github.com', '--paginate', '--slurp', 'repos/other-org/other-repo/issues/3343/comments?per_page=100'],
+    ['api', '--hostname', 'github.com', 'repos/other-org/other-repo/issues/3343/comments?per_page=20&page=1'],
     ['api', '--hostname', 'github.com', 'repos/other-org/other-repo/issues/101'],
     ['api', '--hostname', 'github.com', '--method', 'POST', 'repos/other-org/other-repo/issues/101/labels', '--input', '-'],
     ['api', '--hostname', 'github.com', '--method', 'DELETE', 'repos/other-org/other-repo/issues/101/labels/pattern%3Aold'],
