@@ -295,7 +295,7 @@ export function resolveProtectedHelperPlatform(options: ResolveOptions = {}): Pr
 }
 
 function executableFromPath(name: string, env: NodeJS.ProcessEnv, access: ProtectedHelperFileAccess): string {
-  const path = env.PATH ?? Object.entries(env).find(([key]) => key.toUpperCase() === 'PATH')?.[1] ?? '';
+  const path = env.PATH ?? Object.entries(env).find(([key, value]) => value !== undefined && key.toUpperCase() === 'PATH')?.[1] ?? '';
   for (const rawDirectory of path.split(';').filter(Boolean)) {
     const directory = rawDirectory.replace(/^"(.*)"$/, '$1');
     const candidate = win32.join(directory, `${name}.exe`);
