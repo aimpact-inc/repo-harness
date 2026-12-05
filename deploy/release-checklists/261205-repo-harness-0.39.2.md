@@ -40,7 +40,7 @@ Local checks ran on 2026-12-05 in a Claude Code on the web container (Linux x86_
 | `bun scripts/check-skill-version.ts` | Pass (`repo-harness=0.39.2, template=0.39.2`) |
 | `bun scripts/check-changelog-released-sections.ts --base origin/main` | Pass (142 released sections keep their bytes) |
 | `bun scripts/check-archimap-links.ts` | Pass (`{"dead":[],"missing":[]}`) |
-| `bun scripts/check-released-managed-values.ts` | RESULT_MV |
+| `bun scripts/check-released-managed-values.ts` | Pass (matches 118 release tags) |
 | `bash scripts/check-context-files.sh` | Pass (`[ContextScan] SAFE`) |
 | `bun run check:reference-configs` | Pass (`projection OK: 23 docs`) |
 
