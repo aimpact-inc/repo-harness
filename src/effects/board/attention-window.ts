@@ -44,24 +44,23 @@ function isTrackedSeatLabel(labels: unknown): { readonly service: boolean; reado
   };
 }
 
-export type AttentionWaitWakeReason = 'event' | 'deadline' | 'aborted';
+export type AttentionWaitWakeReason = 'event' | 'check' | 'deadline' | 'aborted';
+export type AttentionWindowTick = () => 'check' | void | Promise<'check' | void>;
 
 export interface SleepUntilHcEventOptions {
   readonly repositoryId: number;
   readonly end: number;
   readonly now: () => Date;
   readonly reviewIntervalMs?: number;
-  readonly tick?: () => void;
+  readonly tick?: AttentionWindowTick;
   readonly subscribeEvents?: AttentionEventSubscriber;
   readonly signal?: AbortSignal;
 }
 
 /**
  * Wait until either a seat status/lifecycle transition arrives on `hcEvents({ 'repo-harness.repository': String(repositoryId) })`
- * or the polling deadline `end` elapses. Returns `'event'` on a seat/missed wake so callers refresh and replan without flushing
- * deferred `window_end` deliveries, `'deadline'` when `end` expires, or `'aborted'` when `signal` aborts. Runs `tick` on
- * `reviewIntervalMs` while waiting. If the event stream cannot start or closes early, preserves the polling deadline instead of
- * tight-looping.
+ * or the polling deadline `end` elapses. Seat transitions and a `'check'` from `tick` refresh the board without flushing
+ * deferred `window_end` deliveries. If the event stream cannot start or closes early, the deadline and tick still run.
  */
 export function sleepUntilHcEventOrDeadline(options: SleepUntilHcEventOptions): Promise<AttentionWaitWakeReason> {
   const { repositoryId, end, now, reviewIntervalMs, tick, signal } = options;
@@ -107,12 +106,18 @@ export function sleepUntilHcEventOrDeadline(options: SleepUntilHcEventOptions): 
       if (settled || tick === undefined || reviewIntervalMs === undefined || reviewIntervalMs <= 0) return;
       const remaining = end - now().getTime();
       if (remaining <= reviewIntervalMs) return;
-      tickTimer = setTimeout(() => {
+      tickTimer = setTimeout(async () => {
         tickTimer = null;
-        if (settled) return;
-        if (now().getTime() < end) {
-          tick();
-          scheduleTick();
+        if (settled || now().getTime() >= end) return;
+        try {
+          const wake = await tick();
+          if (wake === 'check') finish(wake);
+          else scheduleTick();
+        } catch (error) {
+          if (!settled) {
+            cleanup();
+            reject(error);
+          }
         }
       }, reviewIntervalMs);
     };
@@ -180,18 +185,19 @@ export async function sleepThroughWindow(
   now: () => Date,
   sleep: (ms: number) => Promise<void>,
   reviewIntervalMs: number,
-  tick?: () => void,
-): Promise<void> {
+  tick?: AttentionWindowTick,
+): Promise<'check' | 'deadline'> {
   if (tick === undefined) {
     await sleep(Math.max(0, end - now().getTime()));
-    return;
+    return 'deadline';
   }
   for (let current = now().getTime(); current < end; current = now().getTime()) {
     await sleep(Math.min(reviewIntervalMs, end - current));
     const after = now().getTime();
     if (after <= current) break;
-    if (after < end) tick();
+    if (after < end && await tick() === 'check') return 'check';
   }
+  return 'deadline';
 }
 
 export function waitForAttentionWindow(input: {
@@ -202,7 +208,7 @@ export function waitForAttentionWindow(input: {
   readonly subscribeEvents?: AttentionEventSubscriber;
   readonly signal?: AbortSignal;
   readonly reviewIntervalMs: number;
-  readonly tick?: () => void;
+  readonly tick?: AttentionWindowTick;
 }): Promise<AttentionWaitWakeReason> {
   if (input.signal?.aborted) return Promise.resolve('aborted');
   if (input.repositoryId !== null && (input.subscribeEvents !== undefined || input.sleep === undefined)) {
@@ -217,7 +223,7 @@ export function waitForAttentionWindow(input: {
     });
   }
   return sleepThroughWindow(input.end, input.now, input.sleep ?? sleepFor, input.reviewIntervalMs, input.tick)
-    .then(() => (input.signal?.aborted ? 'aborted' : 'deadline'));
+    .then(wake => (input.signal?.aborted ? 'aborted' : wake));
 }
 
 export function notifyReviewReceipts(input: AttentionWindowInput, tick: ReturnType<NonNullable<AttentionWindowInput['review_collect']>>, log: (record: Record<string, unknown>) => void): void {
@@ -264,9 +270,9 @@ export async function reviewWindow(review: (observe: ReviewObserver) => Promise<
 export interface DeliverAttentionWindowResult {
   readonly wake_reason: AttentionWaitWakeReason;
   readonly deferred_pending: boolean;
-  /** Unsent review notices carried per destination orchestrator terminal after an early event wake. */
+  /** Unsent review notices carried per destination orchestrator terminal after an early wake. */
   readonly pending_review_by_terminal: ReadonlyMap<string, readonly ReviewWindowNoticeV1[]>;
-  /** Refusal notice texts attempted per destination orchestrator terminal before an early event wake. */
+  /** Refusal notice texts attempted per destination orchestrator terminal before an early wake. */
   readonly attempted_refusals_by_terminal: ReadonlyMap<string, readonly string[]>;
 }
 
@@ -283,11 +289,11 @@ export async function deliverAttentionWindow(input: {
   readonly signal?: AbortSignal;
   readonly end: number;
   readonly reviewNoticesByTerminal: ReadonlyMap<string, readonly ReviewWindowNoticeV1[]>;
-  readonly reviewTick?: () => void;
+  readonly tick?: AttentionWindowTick;
   readonly reviewIntervalMs: number;
   readonly log: (record: Record<string, unknown>) => void;
 }): Promise<DeliverAttentionWindowResult> {
-  const { repositoryId, board, plan, next, now, sleep, subscribeEvents, signal, end, reviewNoticesByTerminal, reviewTick, reviewIntervalMs, log } = input;
+  const { repositoryId, board, plan, next, now, sleep, subscribeEvents, signal, end, reviewNoticesByTerminal, tick, reviewIntervalMs, log } = input;
   for (const skip of plan.skipped) log({ kind: 'skip', route: skip.route, reason: skip.reason });
   const record = (delivery: AttentionDeliveryV1, outcome: AttentionSendOutcome, detail: string | null = null) =>
     log({ kind: 'send', route: delivery.route, terminal: delivery.terminal, rules: delivery.rules, outcome, detail });
@@ -357,19 +363,20 @@ export async function deliverAttentionWindow(input: {
     return map;
   };
   const windowEndDeliveries = deliveries.filter(entry => entry.timing === 'window_end');
-  const wakeReason = await waitForAttentionWindow({ repositoryId, end, now, sleep, subscribeEvents, signal, reviewIntervalMs, tick: reviewTick });
+  const wakeReason = await waitForAttentionWindow({ repositoryId, end, now, sleep, subscribeEvents, signal, reviewIntervalMs, tick });
   if (wakeReason !== 'deadline') {
+    const refresh = wakeReason !== 'aborted';
     const pendingReviewByTerminal = new Map<string, readonly ReviewWindowNoticeV1[]>();
-    if (wakeReason === 'event') {
+    if (refresh) {
       for (const [terminal, notices] of reviewNoticesByTerminal) {
         if (!attemptedReviewTerminals.has(terminal)) pendingReviewByTerminal.set(terminal, notices);
       }
     }
     return {
       wake_reason: wakeReason,
-      deferred_pending: wakeReason === 'event' && (stillBlocked.length > 0 || windowEndDeliveries.length > 0),
+      deferred_pending: refresh && (stillBlocked.length > 0 || windowEndDeliveries.length > 0),
       pending_review_by_terminal: pendingReviewByTerminal,
-      attempted_refusals_by_terminal: wakeReason === 'event' ? collectAttemptedRefusals() : new Map(),
+      attempted_refusals_by_terminal: refresh ? collectAttemptedRefusals() : new Map(),
     };
   }
   for (const delivery of stillBlocked) {
