@@ -85,25 +85,32 @@ describe('safety hook: Windows Antigravity commands', () => {
   }));
 
   testWithContext('refuses a Windows short name for a credential store', { skip: process.platform !== 'win32' }, (context) =>
-    withWindowsAntigravityFixture(({ inside, outside }) => {
-      const parent = dirname(outside);
-      const credential = join(parent, 'credentials.json');
-      writeFileSync(credential, '{}\n');
-      const shortName = spawnSync('cmd.exe', ['/d', '/e:on', '/c', 'for %I in (credentials.json) do @echo %~sI'], {
-        cwd: parent, encoding: 'utf8', windowsVerbatimArguments: true,
-      });
-      if (shortName.error) throw shortName.error;
-      expect(shortName.status).toBe(0);
-      const spelling = shortName.stdout.trim();
-      expect(spelling).not.toBe('');
-      if (basename(spelling).toLowerCase() === basename(credential)) {
-        context.skip('The volume did not assign a short name to the fixture');
-        return;
+    withWindowsAntigravityFixture(({ inside }) => {
+      // HOME isolation puts os.tmpdir() on the checkout drive, which can have 8.3 names disabled.
+      const systemRoot = process.env.SystemRoot;
+      if (!systemRoot || !isAbsolute(systemRoot)) throw new Error('Expected an absolute Windows SystemRoot');
+      const parent = mkdtempSync(join(systemRoot, 'Temp', 'agy-credential-short-name-'));
+      try {
+        const credential = join(parent, 'credentials.json');
+        writeFileSync(credential, '{}\n');
+        const shortName = spawnSync('cmd.exe', ['/d', '/e:on', '/c', 'for %I in (credentials.json) do @echo %~sI'], {
+          cwd: parent, encoding: 'utf8', windowsVerbatimArguments: true,
+        });
+        if (shortName.error) throw shortName.error;
+        expect(shortName.status).toBe(0);
+        const spelling = shortName.stdout.trim();
+        expect(spelling).not.toBe('');
+        if (basename(spelling).toLowerCase() === basename(credential)) {
+          context.skip('The volume did not assign a short name to the fixture');
+          return;
+        }
+        const shortPath = resolve(parent, spelling);
+        const scope = { repoRoot: dirname(inside), env: {}, host: 'antigravity' } as const;
+        expect(windowsAntigravitySafetyDenial(`type "${shortPath}"`, scope)?.guard).toBe('CredentialGuard');
+        expect(windowsAntigravitySafetyDenial(`copy "${shortPath}" "${inside}"`, scope)?.guard).toBe('CredentialGuard');
+      } finally {
+        rmSync(parent, { recursive: true, force: true });
       }
-      const shortPath = resolve(parent, spelling);
-      const scope = { repoRoot: dirname(inside), env: {}, host: 'antigravity' } as const;
-      expect(windowsAntigravitySafetyDenial(`type "${shortPath}"`, scope)?.guard).toBe('CredentialGuard');
-      expect(windowsAntigravitySafetyDenial(`copy "${shortPath}" "${inside}"`, scope)?.guard).toBe('CredentialGuard');
     }));
 
   test('refuses native wildcard reads', () => withWindowsAntigravityFixture(({ run }) => {
