@@ -51,6 +51,7 @@ import {
   type InstallProfile,
 } from "../../effects/host-config/install-state";
 import { installSelectionCommand, ownerEnabled, type PluginId } from "../../core/skill-surface/plugin-manifest";
+import { REMOTE_ONLY_GUIDANCE } from "../installer/command-environment";
 import { compareHcVersions, HC_MIN_VERSION, HC_RELEASE_ASSETS, type HcReleaseAsset } from "../../core/terminal/herdr-pin";
 import {
   parseSkillSurfaceCatalog,
@@ -1614,7 +1615,6 @@ function ensureCodegraphCli(cwd: string, bunExecutable: string, codegraphVersion
 }
 
 export const HERDR_CORE_STEP = "ensure herdr-core (hc)";
-const CLOUD_PROFILE_HERDR_DETAIL = "remote-only: the cloud profile does not install Herdr; run Herdr work on a local host through Remote Control";
 export const BUN_BOOTSTRAP_STEP = "import Bun bootstrap record";
 
 /** Node `<platform>-<arch>` to the pin's release asset name. */
@@ -2106,8 +2106,9 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
   }
 
   if (profile === 'cloud') {
-    steps.push({ step: HERDR_CORE_STEP, status: "skipped", detail: CLOUD_PROFILE_HERDR_DETAIL });
-    steps.push({ step: HERDR_SKILL_STEP, status: "skipped", detail: CLOUD_PROFILE_HERDR_DETAIL });
+    const cloudHerdrDetail = `remote-only: the cloud profile does not install Herdr; ${REMOTE_ONLY_GUIDANCE}`;
+    steps.push({ step: HERDR_CORE_STEP, status: "skipped", detail: cloudHerdrDetail });
+    steps.push({ step: HERDR_SKILL_STEP, status: "skipped", detail: cloudHerdrDetail });
   } else if (steps.every((step) => step.status !== "failed")) {
     const herdr = loadSkillSurfaceCatalog(sourceRoot).packages.find((pkg) => pkg.name === "herdr");
     if (herdr === undefined) steps.push({ step: HERDR_CORE_STEP, status: "failed", detail: "the skill-surface catalog has no herdr package" });

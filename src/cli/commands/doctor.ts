@@ -10,7 +10,7 @@ import { bunGlobalPackageRoot, expectedSkillProjections, skillLinkMatches, type 
 import { defaultPluginSelection, installStateStatus, readInstallState, type InstallState } from '../installer/install-profile';
 import { ownedPath, pathRecordIsCurrent, pathRecordKey, readPathRecords } from '../../effects/host-config/path-records';
 import { enabledPlugins, readRecordedInstallState, type InstallProfile } from '../../effects/host-config/install-state';
-import { REMOTE_ONLY_COMMANDS, REMOTE_ONLY_GUIDANCE } from '../installer/remote-only';
+import { REMOTE_ONLY_GUIDANCE } from '../installer/command-environment';
 import { installSelectionCommand, type PluginId, type PluginSelection } from '../../core/skill-surface/plugin-manifest';
 import { hashManagedTree, installedCopyTreeOptions } from '../../effects/managed-tree';
 import { parseSkillSurfaceCatalog } from '../../core/skill-surface/catalog';
@@ -98,6 +98,8 @@ export interface DoctorPorts {
   readonly attentionWatchCheck: (cwd: string) => DoctorCheckResult;
   /** The per-repository advisor timer check at `cwd` (read-only: checks hc timers and live orchestrators first, then GitHub repo id only when needed). */
   readonly advisorTimerCheck: (cwd: string) => DoctorCheckResult;
+  /** The collapsed local-only command list derived from the registered CLI tree. */
+  readonly localOnlyCommands: () => readonly string[];
 }
 
 export interface DoctorReport {
@@ -762,7 +764,7 @@ export function decorateAdvisorTimerDoctorCheck(
 }
 
 /** The recorded install profile, and on the cloud profile the commands that fail closed there. */
-function checkInstallProfile(env: NodeJS.ProcessEnv): DoctorCheckResult & { profile: InstallProfile | null } {
+function checkInstallProfile(env: NodeJS.ProcessEnv, localOnlyCommands: () => readonly string[]): DoctorCheckResult & { profile: InstallProfile | null } {
   const id = 'install-profile';
   const describe = 'Recorded install profile and its remote-only commands';
   let profile: InstallProfile | null;
@@ -770,9 +772,10 @@ function checkInstallProfile(env: NodeJS.ProcessEnv): DoctorCheckResult & { prof
   catch (error) { return { id, describe, status: 'fail', detail: (error as Error).message, profile: null }; }
   if (profile === null) return { id, describe, status: 'na', detail: 'no install state; run: rh install', profile };
   if (profile === 'local') return { id, describe, status: 'ok', detail: 'local: every command runs on this host', profile };
+  const remoteOnly = localOnlyCommands();
   return {
-    id, describe, status: 'ok', profile, remote_only: REMOTE_ONLY_COMMANDS,
-    detail: `cloud: remote-only (${REMOTE_ONLY_GUIDANCE}): ${REMOTE_ONLY_COMMANDS.join(', ')}`,
+    id, describe, status: 'ok', profile, remote_only: remoteOnly,
+    detail: `cloud: remote-only (${REMOTE_ONLY_GUIDANCE}): ${remoteOnly.join(', ')}`,
   };
 }
 
@@ -791,7 +794,7 @@ export function runDoctor(ports: DoctorPorts, cwd: string = process.cwd(), targe
   const checks: DoctorCheckResult[] = [];
   const codegraphChecks = codegraphDoctorChecks(cwd);
   const securityReport = runSecurityScan({ cwd });
-  const { profile, ...installProfile } = checkInstallProfile(process.env);
+  const { profile, ...installProfile } = checkInstallProfile(process.env, ports.localOnlyCommands);
   const cloud = profile === 'cloud';
   checks.push(checkPath());
   checks.push(checkVersion());

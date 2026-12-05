@@ -162,10 +162,8 @@ not add a personal access token, a Codex, Gemini or magpie credential, or a
 Keychain credential to the environment (owner decision, #3875).
 
 The proxy refuses GitHub GraphQL from these sessions (HTTP 403, "use the REST
-API"). Commands that read the board through GraphQL, for example
-`rh board parents`, `board read`, `board triage-apply`, `board merge`,
-`rh review publish` and `rh publication merge`, fail there until they move to
-REST.
+API"). Board, review, and publication commands use GitHub REST (#3880) so they
+run in cloud containers without GraphQL.
 
 ## Update
 

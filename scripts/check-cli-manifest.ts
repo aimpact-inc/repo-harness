@@ -9,6 +9,7 @@ import { readFileSync } from "fs";
 import { resolve } from "path";
 import type { Command, Option } from "commander";
 import { allowsUnknownOptions, effectiveOptions, implicitHelpCommand } from "../src/cli/commands/commands";
+import { undeclaredCommandPaths } from "../src/cli/installer/command-environment";
 import { archctxRefusal } from "../src/core/architecture/projection";
 import { buildProgram } from "../src/cli/index";
 
@@ -267,14 +268,22 @@ export function checkDocument(root: Command, file: string, text: string): string
   return findings;
 }
 
+/** Findings for commands in `root` that omit an environment declaration (`local`, `cloud`, or `both`). */
+export function checkCommandEnvironments(root: Command): string[] {
+  return undeclaredCommandPaths(root).map(path => `undeclared command environment for "rh ${path}"`);
+}
+
 function main(): void {
   const repoIndex = process.argv.indexOf("--repo");
   const repo = resolve(repoIndex === -1 ? "." : process.argv[repoIndex + 1] ?? ".");
   const tracked = execFileSync("git", ["-C", repo, "ls-files", "-z"], { encoding: "utf8" }).split("\0").filter(Boolean);
   const root = buildProgram();
-  const findings = tracked
-    .filter(file => SCANNED.some(pattern => pattern.test(file)))
-    .flatMap(file => checkDocument(root, file, readFileSync(resolve(repo, file), "utf8")));
+  const findings = [
+    ...checkCommandEnvironments(root).map(finding => `src/cli/index.ts: ${finding}`),
+    ...tracked
+      .filter(file => SCANNED.some(pattern => pattern.test(file)))
+      .flatMap(file => checkDocument(root, file, readFileSync(resolve(repo, file), "utf8"))),
+  ];
   for (const finding of findings) console.log(finding);
   process.exit(findings.length > 0 ? 1 : 0);
 }

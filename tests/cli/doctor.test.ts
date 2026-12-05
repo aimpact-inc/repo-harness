@@ -1,5 +1,5 @@
-import { CLI_PORTS } from '../../src/cli/index';
-import { REMOTE_ONLY_COMMANDS } from '../../src/cli/installer/remote-only';
+import { buildProgram, CLI_PORTS } from '../../src/cli/index';
+import { localOnlyCommandPaths } from '../../src/cli/installer/command-environment';
 import { registerArchitecturePlugin } from '../../src/cli/runtime-transaction';
 import { ownerForInstallPath, versions } from '../../src/cli/installer/install-profile';
 import { installSelectionCommand, type PluginId } from '../../src/core/skill-surface/plugin-manifest';
@@ -1210,7 +1210,7 @@ describe('doctor install profile', () => {
       };
       write('cloud');
       expect(rows()).toEqual({
-        'install-profile': ['ok', [...REMOTE_ONLY_COMMANDS]],
+        'install-profile': ['ok', localOnlyCommandPaths(buildProgram())],
         magpie: 'na', 'herdr-notify-relay': 'na', 'board-attention-watcher': 'na', 'board-advisor-timer': 'na',
       });
       // Only the read-only tool inventory asks hc for its version; no check reads seats or timers.
@@ -1688,6 +1688,7 @@ describe('board-advisor-timer consecutive skip detection', () => {
     const ports: DoctorPorts = {
       attentionWatchCheck: () => ({ id: 'board-attention-watcher', describe: 'Board attention watcher', status: 'na', detail: 'No watcher.' }),
       advisorTimerCheck: () => ({ id: 'board-advisor-timer', describe: 'Board advisor timer', status: 'ok', detail: `The advisor timer of repository ${REPO_ID} is live (t9).` }),
+      localOnlyCommands: () => [],
     };
     const prev = process.env.REPO_HARNESS_HOME;
     process.env.REPO_HARNESS_HOME = rhHome;

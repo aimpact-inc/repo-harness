@@ -1,6 +1,6 @@
 import { Command, type Option } from 'commander';
 import type { PluginId } from '../../core/skill-surface/plugin-manifest';
-import { commandEnvironmentFromChain, declareCommandEnvironment, type CommandEnvironment } from '../installer/command-environment';
+import { declareCommandEnvironment, requireCommandEnvironment, type CommandEnvironment } from '../installer/command-environment';
 import { CLI_VERSION } from './status';
 
 /** The plugin that owns a command. The registration site records it; a command without a record takes its nearest ancestor's. */
@@ -20,7 +20,7 @@ export interface ManifestCommand {
   readonly path: readonly string[];
   readonly description: string;
   readonly plugin: PluginId | 'core';
-  readonly environment: CommandEnvironment | null;
+  readonly environment: CommandEnvironment;
   readonly passthrough: boolean;
   readonly arguments: readonly string[];
   readonly options: readonly ManifestOption[];
@@ -82,7 +82,7 @@ function collectLeaves(root: Command): Array<ManifestCommand & { readonly hidden
         path: childChain.slice(1).map(node => node.name()),
         description: child.description(),
         plugin: pluginOf(childChain),
-        environment: commandEnvironmentFromChain(childChain) ?? null,
+        environment: requireCommandEnvironment(child),
         passthrough: allowsUnknownOptions(child),
         arguments: child.registeredArguments.map(argumentLabel),
         options: effectiveOptions(childChain).map(option => ({ flags: option.flags, required: option.mandatory, description: option.description })),

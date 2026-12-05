@@ -12,10 +12,9 @@ import {
   UndeclaredCommandEnvironmentError,
   type CommandEnvironment,
 } from "../../src/cli/installer/command-environment";
-import { REMOTE_ONLY_COMMANDS } from "../../src/cli/installer/remote-only";
-import { checkSpan } from "../../scripts/check-cli-manifest";
+import { checkCommandEnvironments, checkSpan } from "../../scripts/check-cli-manifest";
 
-type Manifest = { kind: string; protocol: number; commands: { path: string[]; plugin: string; environment: CommandEnvironment | null; options: { flags: string }[] }[] };
+type Manifest = { kind: string; protocol: number; commands: { path: string[]; plugin: string; environment: CommandEnvironment; options: { flags: string }[] }[] };
 
 function leafPaths(command: Command, prefix: string[] = []): string[] {
   return command.commands.flatMap(child => {
@@ -104,8 +103,10 @@ describe("rh commands", () => {
     expect(checkSpan(root, "rh arch projection status --bogus")).toEqual(['unknown option "--bogus" for "rh arch projection status"']);
   });
 
-  test("commands --json exposes each command's declared environment and every non-index command is declared", async () => {
-    const environments = new Map((await manifest()).commands.map(entry => [entry.path.join(" "), entry.environment]));
+  test("commands --json exposes a non-null declared environment on every command", async () => {
+    const entries = (await manifest()).commands;
+    expect(entries.every(entry => entry.environment === "local" || entry.environment === "cloud" || entry.environment === "both")).toBe(true);
+    const environments = new Map(entries.map(entry => [entry.path.join(" "), entry.environment]));
     expect(environments.get("seats council")).toBe("local");
     expect(environments.get("board dispatch")).toBe("local");
     expect(environments.get("board advisor send")).toBe("local");
@@ -119,32 +120,42 @@ describe("rh commands", () => {
     expect(environments.get("operator cleanup-investigation-job")).toBe("local");
     expect(environments.get("operator diagram")).toBe("both");
     expect(environments.get("arch module list")).toBe("both");
+    for (const inlinePath of ["__reconcile-installed-runtime", "doctor", "init", "install", "security scan", "status", "uninstall", "update"]) {
+      expect(environments.get(inlinePath), inlinePath).toBe("both");
+    }
 
-    // Only the 8 inline commands in src/cli/index.ts wait for PR 3948 before declaring their environment.
-    expect(undeclaredCommandPaths(buildProgram())).toEqual([
-      "__reconcile-installed-runtime",
-      "doctor",
-      "init",
-      "install",
-      "security scan",
-      "status",
-      "uninstall",
-      "update",
-    ]);
+    const root = buildProgram();
+    expect(undeclaredCommandPaths(root)).toEqual([]);
+    expect(checkCommandEnvironments(root)).toEqual([]);
+    expect(() => assertCommandTreeEnvironmentsDeclared(root)).not.toThrow();
   });
 
-  test("localOnlyCommandPaths collapses uniform local subtrees and covers every retiring REMOTE_ONLY_COMMANDS entry", () => {
+  test("localOnlyCommandPaths collapses uniform local subtrees from the live command tree", () => {
     const localOnly = localOnlyCommandPaths(buildProgram());
-    for (const legacy of REMOTE_ONLY_COMMANDS) {
-      expect(localOnly, `missing legacy remote-only entry: ${legacy}`).toContain(legacy);
-    }
-    expect(localOnly).toContain("review collect");
-    expect(localOnly).toContain("worktrees runtime");
-    expect(localOnly).toContain("worktrees notify-merged");
-    expect(localOnly).toContain("operator serve");
-    expect(localOnly).toContain("operator capture");
-    expect(localOnly).not.toContain("operator cleanup-investigation-job");
-    expect(localOnly).not.toContain("board read");
+    expect(localOnly).toEqual([
+      "autopilot",
+      "board advisor",
+      "board advisor-timer",
+      "board attention",
+      "board closeout",
+      "board dispatch",
+      "board reap",
+      "board review",
+      "board seats",
+      "events",
+      "herdr",
+      "operator capture",
+      "operator serve",
+      "quota",
+      "review cancel",
+      "review close",
+      "review collect",
+      "review round",
+      "review status",
+      "seats",
+      "worktrees notify-merged",
+      "worktrees runtime",
+    ]);
 
     // Commander's synthetic `help` command must not block collapsing a group whose visible children are all local.
     const synthetic = new Command("rh");
@@ -177,6 +188,7 @@ describe("rh commands", () => {
     }
 
     expect(() => assertCommandTreeEnvironmentsDeclared(root)).toThrow(UndeclaredCommandEnvironmentError);
+    expect(checkCommandEnvironments(root)).toEqual(['undeclared command environment for "rh mixed forgotten"']);
     expect(() => declareCommandEnvironment(localCmd, "both")).toThrow(/already declares environment/);
 
     declareCommandEnvironment(undeclaredChild, "local");

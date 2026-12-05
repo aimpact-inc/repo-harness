@@ -54,25 +54,13 @@ rh commands --json   # path, plugin, environment (local | cloud | both)
 rh doctor --json     # install-profile.profile and install-profile.remote_only
 ```
 
-## Current GitHub GraphQL Limit (Until #3880 Lands)
+## GitHub GraphQL Boundary
 
 The cloud egress proxy refuses GitHub GraphQL requests with HTTP 403 (`use the
-REST API`), while `gh api` REST calls succeed. Until the REST migration in
-#3880 lands, commands that call `gh api graphql` fail in Claude cloud
-containers even though they are not `remote_only`:
-
-- **Board:** `rh board parents`, `rh board read`, `rh board cluster`,
-  `rh board triage-apply`, `rh board migrate-dependencies`, `rh board merge`,
-  `rh board retro`, `rh board post advisor-plan`, and
-  `rh board post disposition` (calls `gh pr view`).
-- **Publication & review:** `rh publication readiness`, `rh publication merge`,
-  `rh review publish`, `rh review collect`.
-- **Owner inbox, rules & feedback:** `rh owner inbox`, `rh owner digest`,
-  `rh rules check`, `rh rules promote`, `rh fleet feedback intake`.
-
-Do not bypass `rh board merge` or `rh publication merge` with `gh pr merge`.
-Bring PRs to merge-ready in the cloud, then hand policy-gated merges to the
-local Mac host until #3880 lands.
+REST API`), while `gh api` REST calls succeed. Board, review, and publication
+reads and writes use GitHub REST (#3880). Do not call `gh api graphql` from a
+cloud container, and do not bypass `rh board merge` or `rh publication merge`
+with `gh pr merge`.
 
 ## Hand-Off to the Local Mac Host
 
