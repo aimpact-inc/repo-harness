@@ -1,14 +1,17 @@
-import { expect, test } from 'bun:test';
+import { expect, spyOn, test } from 'bun:test';
 import { execFileSync, spawnSync } from 'node:child_process';
+import * as fs from 'node:fs';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   CLEANUP_INVESTIGATION_MANIFEST, cleanupSelection, decodeAuthorizedCleanupRequest, WORKTREE_CLEANUP_INVESTIGATION_MAX_ITEMS,
   type CleanupAdvice, type CleanupArchivePlan, type CleanupPlan,
 } from '../../src/core/operator/worktree-cleanup-plan';
+import { worktreeDigestRow } from '../../src/core/operator/worktree-cleanup';
 import { DEFAULT_SEATS_CONFIG } from '../../src/core/board/seats-settings';
 import type { TaskRequest } from '../../src/core/review/runner-port';
 import { resolveGitCommonDirectory } from '../../src/effects/git/common-directory';
+import { entries } from '../../src/effects/state/coordination-worktree-topology';
 import { worktreeId } from '../../src/effects/git/worktree-record';
 import type { WorktreeProcess } from '../../src/effects/git/worktree-processes';
 import type { GithubCommandRunner } from '../../src/effects/github/command';
@@ -17,6 +20,8 @@ import { runSetupProcess } from '../../src/effects/setup/collector';
 import { startOperatorServer } from '../../src/effects/operator/server';
 import { windowsPowershellPath } from '../../src/effects/host-config/tools';
 import { cleanupPlanSelectionDigest, createCleanupPlan } from '../../src/effects/operator/worktree-cleanup-plan';
+import { runWorktreeCleanup, selectionDigest } from '../../src/effects/operator/worktree-cleanup';
+import { repositoryWorktreeRow } from '../../src/effects/operator/worktree-collector-worker';
 import {
   CleanupInvestigationError, prepareCleanupInvestigation, readCleanupInvestigationStatus, runCleanupInvestigation, startCleanupInvestigation,
   worktreeCleanupInvestigationWriteRoute, type CleanupInvestigator,
@@ -77,8 +82,8 @@ function fixture() {
   git(repo, 'worktree', 'add', '-q', '-b', 'feature', tree);
   writeFileSync(join(tree, 'tracked.txt'), 'reviewed change\n'); writeFileSync(join(tree, '.env'), 'SYNTHETIC=fixture\n');
   const repoId = repoHarnessRepoIdFor(repo);
-  writeFileSync(join(home, 'registered-repos.json'), JSON.stringify({ version: 1, authorizationRevision: 1, repos: [
-    { id: repoId, path: repo, accessMode: 'read_only', source: 'adopt', registeredAt: '2026-11-04T00:00:00.000Z', lastSeenAt: '2026-11-04T00:00:00.000Z' }] }));
+  const registered = { id: repoId, path: repo, accessMode: 'read_only', source: 'adopt', registeredAt: '2026-11-04T00:00:00.000Z', lastSeenAt: '2026-11-04T00:00:00.000Z' } as const;
+  writeFileSync(join(home, 'registered-repos.json'), JSON.stringify({ version: 1, authorizationRevision: 1, repos: [registered] }));
   const env = { ...pluginSelectionEnv(['operator', 'peer-runtime']), REPO_HARNESS_HOME: home, REPO_HARNESS_WORKTREE_ROOT: parent };
   const id = worktreeId(resolveGitCommonDirectory(repo), realpathSync(tree));
 
@@ -103,7 +108,7 @@ function fixture() {
       approvals: [change({ id, plan_sha256: value.items[0]!.plan_sha256, loss_sha256: value.items[0]!.loss_sha256! })] });
   const execute = async (value: CleanupPlan, change?: Parameters<typeof authorize>[1]) => (await runAuthorizedCleanup(authorize(value, change), options())).items[0]!;
   const ghState = () => JSON.parse(readFileSync(stateFile, 'utf8')) as { calls: string[]; pulls: unknown[]; fail_create: boolean };
-  return { parent, repo, tree, home, remote, env, id, repoId, git, options, plan, authorize, execute, ghState,
+  return { parent, repo, tree, home, remote, env, id, repoId, registered, git, options, plan, authorize, execute, ghState,
     failCreate: () => writeFileSync(stateFile, JSON.stringify({ ...ghState(), fail_create: true })),
     setProcesses: (value: WorktreeProcess[]) => { processes = value; },
     cleanup: () => rmSync(parent, { recursive: true, force: true }) };
@@ -127,6 +132,56 @@ test.skipIf(process.platform !== 'win32')('Windows persists a plan, archives app
     const archive = join(f.home, 'archive', f.repoId);
     expect(readFileSync(join(archive, readdirSync(archive)[0]!, '.env'), 'utf8')).toBe('SYNTHETIC=fixture\n');
   } finally { f.cleanup(); }
+}, 60_000);
+
+test.skipIf(process.platform !== 'win32')('Windows removes a selected green worktree beside a stale managed registration', () => {
+  const f = fixture();
+  try {
+    rmSync(join(f.tree, '.env'));
+    commitAll(f.tree, 'feature');
+    f.git(f.tree, 'push', 'origin', 'HEAD:main');
+    const sibling = join(f.parent, 'repo-wt-missing');
+    f.git(f.repo, 'worktree', 'add', '-b', 'missing', sibling);
+    rmSync(sibling, { recursive: true });
+    const row = repositoryWorktreeRow({ repo: f.registered, common: resolveGitCommonDirectory(f.repo), managed_root: f.parent,
+      id: f.id, path: f.tree, entry: entries(f.repo).find(entry => entry.branch === 'refs/heads/feature'),
+      size_bytes: null, size_observed_at: null, caller_cwd: f.repo, env: f.env, deadline: Date.now() + 10_000, processes: [] });
+    expect(row.judgment).toBe('green');
+    const result = runWorktreeCleanup({ ids: [f.id], expected_digest: selectionDigest([worktreeDigestRow(row)]) },
+      { env: f.env, caller_cwd: f.repo, deadline_ms: 30_000, processes: () => [] });
+    expect(result.items[0]).toMatchObject({ outcome: 'removed', reason: null });
+    expect(existsSync(f.tree)).toBe(false);
+    expect(f.git(f.repo, 'branch', '--list', 'feature')).toBe('');
+    expect(entries(f.repo).find(entry => entry.branch === 'refs/heads/missing')?.prunable).toBe(true);
+  } finally { f.cleanup(); }
+}, 60_000);
+
+test.skipIf(process.platform !== 'win32')('Windows observes and persists a cleanup plan with full-width file IDs', () => {
+  const f = fixture();
+  const file = join(f.tree, 'tracked.txt'), fileId = fs.lstatSync(file, { bigint: true }).ino;
+  const wideFileId = 2n ** 53n + 3n, wideDirectoryId = 2n ** 53n + 5n;
+  const lstat = fs.lstatSync, fstat = fs.fstatSync;
+  // Inject only the NTFS identity fields. The cleanup still uses real files, handles, ACLs and receipts.
+  const pathStat = spyOn(fs, 'lstatSync').mockImplementation(((path: fs.PathLike, options?: { bigint?: boolean }) => {
+    const stat = lstat(path, options ?? {});
+    if (!stat) return stat;
+    if (path === file) return Object.assign(stat, { ino: options?.bigint ? wideFileId : Number(wideFileId) });
+    if (path === f.tree && options?.bigint) return Object.assign(stat, { ino: wideDirectoryId });
+    return stat;
+  }) as typeof lstat);
+  const fdStat = spyOn(fs, 'fstatSync').mockImplementation(((fd: number, options?: { bigint?: boolean }) => {
+    const stat = fstat(fd, options ?? {});
+    return options?.bigint && stat.ino === fileId ? Object.assign(stat, { ino: wideFileId }) : stat;
+  }) as typeof fstat);
+  try {
+    // Observe the file and verify that the root ID survives session JSON exactly.
+    const plan = f.plan();
+    const loss = loadCleanupSession(f.env, plan.session_id).items[f.id]!.loss;
+    expect(loss?.files.find(entry => entry.path === 'tracked.txt')?.kind).toBe('file');
+    expect(loss?.identity.ino).toBe(String(wideDirectoryId));
+  } finally {
+    fdStat.mockRestore(); pathStat.mockRestore(); f.cleanup();
+  }
 }, 60_000);
 
 // Assigning the Administrators SID as owner requires an elevated Windows token.

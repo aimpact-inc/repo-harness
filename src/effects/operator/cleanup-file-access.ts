@@ -1,7 +1,7 @@
 import { dlopen, FFIType, toArrayBuffer, type Pointer } from 'bun:ffi';
-import { closeSync, constants, fsyncSync, fstatSync, linkSync, openSync, readdirSync, realpathSync, type Stats } from 'node:fs';
+import { closeSync, constants, fsyncSync, fstatSync, linkSync, openSync, readdirSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
-import { openWindowsCleanupPath, removeWindowsCleanupPath, type WindowsCleanupPath } from '../git/windows-cleanup-path';
+import { openWindowsCleanupPath, removeWindowsCleanupPath, windowsCleanupStat, type CleanupStat, type WindowsCleanupPath } from '../git/windows-cleanup-path';
 
 export class UnsupportedCleanupPath extends Error {}
 export class CleanupDirectoryTooLarge extends Error {}
@@ -53,8 +53,8 @@ export function closeCleanup(handle: CleanupHandle): void {
   if (typeof handle === 'number') return closeSync(handle);
   try { if (handle.file !== undefined) closeSync(handle.file); } finally { handle.windows.close(); }
 }
-export function statCleanup(handle: CleanupHandle): Stats {
-  return typeof handle === 'number' ? fstatSync(handle) : handle.file === undefined ? handle.windows.stat : fstatSync(handle.file);
+export function statCleanup(handle: CleanupHandle): CleanupStat {
+  return typeof handle === 'number' ? fstatSync(handle) : handle.file === undefined ? handle.windows.stat : windowsCleanupStat(handle.file);
 }
 export function cleanupFileDescriptor(handle: CleanupHandle): number {
   if (typeof handle === 'number') return handle;
@@ -130,7 +130,7 @@ export function cleanupDirectoryNames(fd: CleanupHandle, limit = 20_000): string
   } finally { api.closedir(dir); }
   return names.sort();
 }
-export interface CleanupOpenedFile { readonly fd: CleanupHandle; readonly stat: Stats; readonly link: Buffer | null }
+export interface CleanupOpenedFile { readonly fd: CleanupHandle; readonly stat: CleanupStat; readonly link: Buffer | null }
 export function openCleanupChild(parent: CleanupHandle, name: string): CleanupOpenedFile {
   if (typeof parent !== 'number') {
     const windows = parent.windows.child(name);

@@ -1,10 +1,11 @@
 import { dlopen, ptr, toArrayBuffer, type Pointer } from 'bun:ffi';
-import { closeSync, fsyncSync, lstatSync, openSync, readFileSync, readdirSync, writeFileSync, type Stats } from 'node:fs';
+import { closeSync, fsyncSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, writeFileSync, type Stats } from 'node:fs';
 import { win32 } from 'node:path';
 
 const READ_CONTROL = 0x00020000;
 const DELETE = 0x00010000;
 const FILE_WRITE_ATTRIBUTES = 0x100;
+const REMOVE_ACCESS = READ_CONTROL | DELETE | FILE_WRITE_ATTRIBUTES;
 const FILE_READ_DATA_AND_ATTRIBUTES = 0x81;
 const FILE_ATTRIBUTE_REPARSE_POINT = 0x400;
 const FILE_DIRECTORY_AND_NO_FOLLOW = 0x02200000;
@@ -116,11 +117,7 @@ export class WindowsCleanupPath {
   constructor(readonly path: string, private readonly handle: Pointer, private readonly parent?: WindowsCleanupPath) {
     if (parent) parent.references++;
   }
-  get stat(): Stats {
-    const stat = lstatSync(this.path);
-    if (!Number.isSafeInteger(stat.dev) || !Number.isSafeInteger(stat.ino) || stat.ino <= 0) throw new Error('Windows cleanup file identity unavailable');
-    return stat;
-  }
+  get stat(): CleanupStat { return windowsCleanupStat(this.path); }
   owner(privatePath = false): string { return assertAcl(this.handle, privatePath); }
   close(): void {
     if (--this.references !== 0) return;
@@ -160,6 +157,25 @@ export class WindowsCleanupPath {
   }
 }
 
+export type CleanupStat = Pick<Stats, 'dev' | 'uid' | 'mode' | 'size' | 'birthtimeMs' | 'mtimeMs' | 'ctimeMs'
+  | 'isDirectory' | 'isFile' | 'isSymbolicLink'> & { readonly ino: number | string };
+
+/** Node's number-valued stats can round NTFS file IDs before a caller sees them. */
+export function windowsCleanupStat(pathOrFd: string | number): CleanupStat {
+  const stat = typeof pathOrFd === 'number' ? fstatSync(pathOrFd, { bigint: true }) : lstatSync(pathOrFd, { bigint: true });
+  const dev = Number(stat.dev);
+  if (!Number.isSafeInteger(dev) || stat.ino <= 0n) throw new Error('Windows cleanup file identity unavailable');
+  return {
+    dev, ino: stat.ino.toString(), uid: Number(stat.uid), mode: Number(stat.mode), size: Number(stat.size),
+    birthtimeMs: Number(stat.birthtimeNs) / 1e6, mtimeMs: Number(stat.mtimeNs) / 1e6, ctimeMs: Number(stat.ctimeNs) / 1e6,
+    isDirectory: () => stat.isDirectory(), isFile: () => stat.isFile(), isSymbolicLink: () => stat.isSymbolicLink(),
+  };
+}
+
+export function validCleanupInode(ino: unknown): boolean {
+  return process.platform === 'win32' ? typeof ino === 'string' && /^[1-9][0-9]{0,19}$/u.test(ino) : Number.isSafeInteger(ino);
+}
+
 function open(path: string, access: number, parent?: WindowsCleanupPath, attributes: Pointer | null = null): WindowsCleanupPath {
   const windows = api(), name = wide(win32.toNamespacedPath(path));
   const handle = Number(windows.CreateFileW(ptr(name), access | FILE_READ_DATA_AND_ATTRIBUTES, SHARE_READ_WRITE, attributes,
@@ -192,22 +208,24 @@ export function openWindowsCleanupPath(path: string, access = READ_CONTROL): Win
   } catch (error) { held.close(); throw error; }
 }
 
-function assertTree(current: WindowsCleanupPath, deadline: number): void {
-  if (Date.now() >= deadline) throw new Error('Windows cleanup ownership check timed out');
+function visitTree(current: WindowsCleanupPath, deadline: number, remove = false): void {
+  if (Date.now() >= deadline) throw new Error('Windows cleanup tree operation timed out');
   current.owner();
-  if (!current.stat.isDirectory()) return;
-  for (const name of readdirSync(current.path)) {
-    const child = current.child(name);
-    try { assertTree(child, deadline); } finally { child.close(); }
+  if (current.stat.isDirectory()) {
+    for (const name of readdirSync(current.path)) {
+      const child = current.child(name, remove ? REMOVE_ACCESS : READ_CONTROL);
+      try { visitTree(child, deadline, remove); } finally { child.close(); }
+    }
   }
+  if (remove) current.remove();
 }
 
 export function assertWindowsCleanupTree(path: string, deadline: number): void {
   const root = openWindowsCleanupPath(path);
-  try { assertTree(root, deadline); } finally { root.close(); }
+  try { visitTree(root, deadline); } finally { root.close(); }
 }
 
-export function windowsCleanupOwner(path: string, privatePath = false): { stat: Stats; sid: string } {
+export function windowsCleanupOwner(path: string, privatePath = false): { stat: CleanupStat; sid: string } {
   const held = openWindowsCleanupPath(path);
   try { return { stat: held.stat, sid: held.owner(privatePath) }; } finally { held.close(); }
 }
@@ -240,7 +258,7 @@ export function readWindowsCleanupFile(path: string, privatePath: boolean): stri
   return readWindowsCleanupBytes(path, privatePath).toString('utf8');
 }
 
-export function writeWindowsCleanupFile(path: string, content: Buffer, privateParent = true): Stats {
+export function writeWindowsCleanupFile(path: string, content: Buffer, privateParent = true): CleanupStat {
   const parent = openWindowsCleanupPath(win32.dirname(path));
   try {
     parent.owner(privateParent);
@@ -255,9 +273,9 @@ export function writeWindowsCleanupFile(path: string, content: Buffer, privatePa
   } finally { parent.close(); }
 }
 
-export function moveWindowsCleanupPath(source: string, destination: string, expected: Stats,
+export function moveWindowsCleanupPath(source: string, destination: string, expected: CleanupStat,
   options: { readonly replace?: boolean; readonly treeDeadline?: number; readonly privateDestination?: boolean;
-    readonly parentIdentity?: Pick<Stats, 'dev' | 'ino'> } = {}): void {
+    readonly parentIdentity?: Pick<CleanupStat, 'dev' | 'ino'> } = {}): void {
   const parent = openWindowsCleanupPath(win32.dirname(destination));
   try {
     const privateDestination = options.privateDestination ?? true;
@@ -280,7 +298,7 @@ export function moveWindowsCleanupPath(source: string, destination: string, expe
     const from = openWindowsCleanupPath(source, READ_CONTROL | DELETE);
     try {
       if (options.treeDeadline === undefined) from.owner(true);
-      else assertTree(from, options.treeDeadline);
+      else visitTree(from, options.treeDeadline);
       const stat = from.stat;
       if (stat.dev !== expected.dev || stat.ino !== expected.ino || stat.birthtimeMs !== expected.birthtimeMs) throw new Error('Windows cleanup source changed');
       from.renameTo(parent, win32.basename(destination), replace);
@@ -288,13 +306,14 @@ export function moveWindowsCleanupPath(source: string, destination: string, expe
   } finally { parent.close(); }
 }
 
-export function removeWindowsCleanupPath(path: string, expected: Stats): void {
-  const held = openWindowsCleanupPath(path, READ_CONTROL | DELETE | FILE_WRITE_ATTRIBUTES);
+export function removeWindowsCleanupPath(path: string, expected: CleanupStat, treeDeadline?: number): void {
+  const held = openWindowsCleanupPath(path, REMOVE_ACCESS);
   try {
     held.owner();
     const stat = held.stat;
     if (stat.dev !== expected.dev || stat.ino !== expected.ino || stat.birthtimeMs !== expected.birthtimeMs) throw new Error('Windows cleanup deletion target changed');
-    held.remove();
+    if (treeDeadline === undefined) held.remove();
+    else visitTree(held, treeDeadline, true);
   } finally { held.close(); }
 }
 

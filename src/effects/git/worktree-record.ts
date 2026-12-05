@@ -22,19 +22,19 @@ export function worktreeId(common: string, path: string): string {
 }
 
 function recordFile(common: string, id: string): string { return join(common, 'repo-harness', 'worktree-records', id + '.json'); }
-export function readWorktreeRecord(common: string, path: string): WorktreeRecord | null {
-  const record = readWorktreeRecordById(common, worktreeId(common, path));
+export function readWorktreeRecord(common: string, path: string, access: 'read' | 'cleanup' = 'read'): WorktreeRecord | null {
+  const record = readWorktreeRecordById(common, worktreeId(common, path), access);
   if (record && record.path !== realpathSync(path)) throw new Error('worktree record path invalid');
   return record;
 }
 
-export function readWorktreeRecordById(common: string, id: string): WorktreeRecord | null {
+export function readWorktreeRecordById(common: string, id: string, access: 'read' | 'cleanup' = 'read'): WorktreeRecord | null {
   if (!/^wt_[a-f0-9]{64}$/u.test(id)) throw new Error('worktree record id invalid');
   const file = recordFile(common, id);
   if (!existsSync(file)) return null;
   const stat = lstatSync(file);
   if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('worktree record invalid');
-  const value = JSON.parse(process.platform === 'win32' ? readWindowsCleanupFile(file, false) : readFileSync(file, 'utf8')) as WorktreeRecord;
+  const value = JSON.parse(process.platform === 'win32' && access === 'cleanup' ? readWindowsCleanupFile(file, false) : readFileSync(file, 'utf8')) as WorktreeRecord;
   if (value.version !== 1 || value.id !== id || typeof value.path !== 'string') throw new Error('worktree record identity invalid');
   return value;
 }
@@ -75,7 +75,7 @@ export function recordWorktree(root: string, path: string, input: Pick<WorktreeL
 /** Capture before removal; publish the end state only after the caller proves closeout. */
 export function endWorktreeRecord(common: string, record: WorktreeRecord | null, state: 'closed' | 'removed'): void {
   if (!record) return;
-  const current = readWorktreeRecordById(common, record.id);
+  const current = readWorktreeRecordById(common, record.id, state === 'removed' ? 'cleanup' : 'read');
   if (!current || current.path !== record.path) throw new Error('worktree record disappeared');
   if (current.end_state !== state) save(common, { ...current, end_state: state, ended_at: new Date().toISOString() });
 }

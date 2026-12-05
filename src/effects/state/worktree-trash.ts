@@ -7,7 +7,7 @@ import type { ExactWorktreeCleanup } from './coordination-worktree-topology';
 import { worktreeTrashPrefix } from '../git/repository-identity';
 import { readWorktreeRecord } from '../git/worktree-record';
 import { assertWindowsCleanupTree, createWindowsCleanupDirectory, moveWindowsCleanupPath, readWindowsCleanupFile,
-  removeWindowsCleanupPath, windowsCleanupOwner, writeWindowsCleanupFile } from '../git/windows-cleanup-path';
+  removeWindowsCleanupPath, validCleanupInode, windowsCleanupOwner, writeWindowsCleanupFile, type CleanupStat } from '../git/windows-cleanup-path';
 
 /** Windows has no POSIX uid proof, even if a runtime exposes a compatibility method. */
 export function worktreeUid(platform: NodeJS.Platform = process.platform, probe: () => number | undefined = () => process.getuid?.()): number | undefined {
@@ -27,12 +27,12 @@ export type WorktreeTrashReceipt = TrashOwner & {
   readonly directory: string;
   readonly expected: ExactWorktreeCleanup;
   readonly container_dev: number;
-  readonly container_ino: number;
+  readonly container_ino: CleanupStat['ino'];
   readonly worktree_dev: number;
-  readonly worktree_ino: number;
+  readonly worktree_ino: CleanupStat['ino'];
   readonly git_directory: string;
   readonly git_directory_dev: number;
-  readonly git_directory_ino: number;
+  readonly git_directory_ino: CleanupStat['ino'];
   readonly worktree_record_id?: string;
 };
 const RECEIPT = 'receipt.json';
@@ -47,7 +47,7 @@ export function worktreeTrashNames(common: string, managedRoot: string): string[
   return readdirSync(managedRoot).filter(name => pattern.test(name)).sort().map(name => join(managedRoot, name));
 }
 
-function ownedDirectory(path: string, privatePath = false): { stat: Stats; owner: TrashOwner } {
+function ownedDirectory(path: string, privatePath = false): { stat: CleanupStat; owner: TrashOwner } {
   const windows = process.platform === 'win32' ? windowsCleanupOwner(path, privatePath) : null;
   const stat = windows?.stat ?? lstatSync(path);
   if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error('trash is not a real directory');
@@ -57,7 +57,7 @@ function ownedDirectory(path: string, privatePath = false): { stat: Stats; owner
   if (stat.uid !== uid) throw new Error('trash is foreign-owned');
   return { stat, owner: { uid } };
 }
-export function assertOwnedTrashDirectory(path: string): Stats { return ownedDirectory(path).stat; }
+export function assertOwnedTrashDirectory(path: string): CleanupStat { return ownedDirectory(path).stat; }
 
 function sameOwner(receipt: TrashOwner, owner: TrashOwner): boolean {
   return receipt.uid === owner.uid && receipt.owner_sid === owner.owner_sid;
@@ -90,7 +90,7 @@ function publishTrashReceipt(directory: string, receipt: WorktreeTrashReceipt | 
     renameSync(temporary, target);
   }
 }
-function payloadDirectory(path: string, owner: TrashOwner): Stats | null {
+function payloadDirectory(path: string, owner: TrashOwner): CleanupStat | null {
   if (!present(path)) return null;
   const payload = ownedDirectory(path);
   if (!sameOwner(owner, payload.owner)) throw new Error('trash payload owner changed');
@@ -106,7 +106,7 @@ export function trashPayload(receipt: { readonly directory: string }): string {
 
 /** Publish the immutable approval before the first visible mutation. */
 export function prepareWorktreeTrash(common: string, managedRoot: string, expected: ExactWorktreeCleanup, gitDirectory: string): WorktreeTrashReceipt {
-  const lifecycle = readWorktreeRecord(common, expected.worktree);
+  const lifecycle = readWorktreeRecord(common, expected.worktree, 'cleanup');
   const { stat: original, owner } = ownedDirectory(expected.worktree);
   const registration = assertOwnedTrashDirectory(gitDirectory);
   if (dirname(gitDirectory) !== join(common, 'worktrees')) throw new Error('worktree registration is outside the documented Git layout');
@@ -114,7 +114,8 @@ export function prepareWorktreeTrash(common: string, managedRoot: string, expect
   createTrashDirectory(directory);
   const { stat: container } = ownedDirectory(directory, true);
   if (container.dev !== original.dev) throw new Error('trash is on another filesystem');
-  if (![container.dev, container.ino, original.dev, original.ino, registration.dev, registration.ino].every(Number.isSafeInteger)) throw new Error('trash filesystem identity is unavailable');
+  if (![container.dev, original.dev, registration.dev].every(Number.isSafeInteger)
+    || ![container.ino, original.ino, registration.ino].every(validCleanupInode)) throw new Error('trash filesystem identity is unavailable');
   const receipt: WorktreeTrashReceipt = {
     protocol: 1, kind: 'repo-harness-worktree-trash', common, directory, expected,
     ...owner, container_dev: container.dev, container_ino: container.ino,
@@ -148,9 +149,9 @@ export function readWorktreeTrash(common: string, managedRoot: string, directory
   const record = JSON.parse(readOwnedTrashFile(path, owner, process.platform === 'win32')) as WorktreeTrashReceipt;
   if (record.protocol !== 1 || record.kind !== 'repo-harness-worktree-trash' || record.common !== common || record.directory !== directory
     || !sameOwner(record, owner) || record.container_dev !== container.dev || record.container_ino !== container.ino
-    || !Number.isSafeInteger(record.worktree_dev) || !Number.isSafeInteger(record.worktree_ino)
+    || !Number.isSafeInteger(record.worktree_dev) || !validCleanupInode(record.worktree_ino)
     || typeof record.git_directory !== 'string' || dirname(record.git_directory) !== join(common, 'worktrees')
-    || !Number.isSafeInteger(record.git_directory_dev) || !Number.isSafeInteger(record.git_directory_ino)) throw new Error('trash receipt identity changed');
+    || !Number.isSafeInteger(record.git_directory_dev) || !validCleanupInode(record.git_directory_ino)) throw new Error('trash receipt identity changed');
   const expected = record.expected;
   if (record.worktree_record_id !== undefined && !/^wt_[a-f0-9]{64}$/u.test(record.worktree_record_id)) throw new Error('trash lifecycle identity invalid');
   if (!expected || typeof expected.worktree !== 'string' || dirname(expected.worktree) !== managedRoot
@@ -263,7 +264,7 @@ export interface AuthorizedWorktreeCleanup {
   readonly loss_sha256: string;
   readonly worktree: string;
   readonly source_dev: number;
-  readonly source_ino: number;
+  readonly source_ino: CleanupStat['ino'];
   readonly source_birthtime_ms: number;
   readonly branch: string | null;
   readonly head_sha: string | null;
@@ -277,12 +278,12 @@ export type AuthorizedWorktreeTrashReceipt = TrashOwner & {
   readonly directory: string;
   readonly expected: AuthorizedWorktreeCleanup;
   readonly container_dev: number;
-  readonly container_ino: number;
+  readonly container_ino: CleanupStat['ino'];
   readonly worktree_dev: number;
-  readonly worktree_ino: number;
+  readonly worktree_ino: CleanupStat['ino'];
   readonly git_directory: string | null;
   readonly git_directory_dev: number | null;
-  readonly git_directory_ino: number | null;
+  readonly git_directory_ino: CleanupStat['ino'] | null;
   readonly registration_locked: boolean;
   readonly worktree_record_id: string | null;
 };
@@ -304,7 +305,7 @@ function validAuthorization(expected: AuthorizedWorktreeCleanup, parent: string)
     && expected.key.split(':')[1] === expected.id && expected.key.split(':')[2] === expected.plan_sha256
     && digest(expected.plan_sha256) && digest(expected.loss_sha256)
     && typeof expected.worktree === 'string' && dirname(expected.worktree) === parent
-    && Number.isSafeInteger(expected.source_dev) && Number.isSafeInteger(expected.source_ino) && Number.isFinite(expected.source_birthtime_ms)
+    && Number.isSafeInteger(expected.source_dev) && validCleanupInode(expected.source_ino) && Number.isFinite(expected.source_birthtime_ms)
     && (expected.head_sha === null || /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(expected.head_sha))
     && (expected.branch === null || (typeof expected.branch === 'string' && expected.branch.length > 0 && !/[\n\r\0]/u.test(expected.branch)))
     && (expected.archive_manifest_sha256 === null || digest(expected.archive_manifest_sha256))
@@ -321,6 +322,7 @@ export function prepareAuthorizedWorktreeTrash(common: string, expected: Authori
   if (gitDirectory !== null && dirname(gitDirectory) !== join(common, 'worktrees')) throw new Error('invalid authorized registration');
   const directory = authorizedTrashDirectory(common, parent, expected.key);
   if (process.platform === 'win32' && gitDirectory !== null) assertWindowsCleanupTree(gitDirectory, deadline);
+  const lifecycle = readWorktreeRecord(common, expected.worktree, 'cleanup');
   createTrashDirectory(directory); // Exclusive operation key; an existing intent must reconcile.
   const { stat: container } = ownedDirectory(directory, true);
   if (container.dev !== source.dev || (process.platform !== 'win32' && (container.mode & 0o777) !== 0o700)) throw new Error('unsafe authorized trash');
@@ -328,7 +330,7 @@ export function prepareAuthorizedWorktreeTrash(common: string, expected: Authori
     ...owner, container_dev: container.dev, container_ino: container.ino, worktree_dev: source.dev, worktree_ino: source.ino,
     git_directory: gitDirectory, git_directory_dev: registration?.dev ?? null, git_directory_ino: registration?.ino ?? null,
     registration_locked: locked,
-    worktree_record_id: readWorktreeRecord(common, expected.worktree)?.id ?? null };
+    worktree_record_id: lifecycle?.id ?? null };
   publishTrashReceipt(directory, receipt);
   syncDirectoryDurably(directory); syncDirectoryDurably(parent);
   return receipt;
@@ -345,12 +347,12 @@ export function readAuthorizedWorktreeTrash(common: string, expected: Authorized
   const receipt = JSON.parse(readOwnedTrashFile(join(directory, RECEIPT), owner, true)) as AuthorizedWorktreeTrashReceipt;
   if (receipt.protocol !== 1 || receipt.kind !== 'repo-harness-authorized-worktree-trash' || receipt.common !== common || receipt.directory !== directory
     || !sameOwner(receipt, owner) || receipt.container_dev !== container.dev || receipt.container_ino !== container.ino
-    || !Number.isSafeInteger(receipt.worktree_dev) || !Number.isSafeInteger(receipt.worktree_ino)
+    || !Number.isSafeInteger(receipt.worktree_dev) || !validCleanupInode(receipt.worktree_ino)
     || receipt.worktree_dev !== expected.source_dev || receipt.worktree_ino !== expected.source_ino || typeof receipt.registration_locked !== 'boolean'
     || !validAuthorization(receipt.expected, parent) || JSON.stringify(receipt.expected) !== JSON.stringify(expected)
     || (receipt.git_directory === null ? receipt.git_directory_dev !== null || receipt.git_directory_ino !== null
       : typeof receipt.git_directory !== 'string' || dirname(receipt.git_directory) !== join(common, 'worktrees')
-        || !Number.isSafeInteger(receipt.git_directory_dev) || !Number.isSafeInteger(receipt.git_directory_ino))
+        || !Number.isSafeInteger(receipt.git_directory_dev) || !validCleanupInode(receipt.git_directory_ino))
     || (receipt.worktree_record_id !== null && !/^wt_[a-f0-9]{64}$/u.test(receipt.worktree_record_id))) throw new Error('authorized receipt identity changed');
   const payload = payloadDirectory(trashPayload(receipt), receipt);
   if (payload && (payload.dev !== receipt.worktree_dev || payload.ino !== receipt.worktree_ino)) throw new Error('authorized payload identity changed');

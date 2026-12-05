@@ -19,7 +19,8 @@ import { taskWorktreeRuntimeClosed } from '../terminal/task-session-record';
 import { parseWorktreeTopology } from '../git/worktree-topology';
 import { observeProviderBranchMergeCommit } from './coordination-provider-merge';
 import { resolveTrustedGhExecutable } from '../runtime/trusted-executable';
-import { assertWindowsCleanupTree, windowsCleanupOwner } from '../git/windows-cleanup-path';
+import { assertWindowsCleanupTree, readWindowsCleanupFile, removeWindowsCleanupPath, validCleanupInode, windowsCleanupOwner, windowsCleanupStat,
+  type CleanupStat } from '../git/windows-cleanup-path';
 import { worktreeUid, assertOwnedTrashDirectory, discardWorktreeTrashApproval, deleteUnpublishedTrash, deleteWorktreeTrash, prepareWorktreeTrash, readWorktreeTrash, renameWorktreeToTrash, trashPayload, worktreeTrashNames, WorktreeTrashBudgetReached, type WorktreeRemovalOptions, type WorktreeTrashReceipt } from './worktree-trash';
 import { authorizedWorktreeTrashCompleted, completeAuthorizedWorktreeTrash, prepareAuthorizedWorktreeTrash, readAuthorizedWorktreeTrash, recordAuthorizedWorktreeTrashRename,
   readOwnedTrashFile, type AuthorizedWorktreeCleanup, type AuthorizedWorktreeTrashReceipt } from './worktree-trash';
@@ -437,7 +438,7 @@ export function cleanupExactWorktree(root: string, expected: ExactWorktreeCleanu
         || (expected.worktree !== '' && renamed.expected.worktree !== expected.worktree)) throw new Error('renamed cleanup approval does not match');
     }
     const lifecycle = renamed ? trashLifecycle(common, renamed)
-      : expected.worktree && existsSync(expected.worktree) ? readWorktreeRecord(common, expected.worktree) : null;
+      : expected.worktree && existsSync(expected.worktree) ? readWorktreeRecord(common, expected.worktree, 'cleanup') : null;
     // A renamed receipt binds the original inode. Its old name may now belong
     // to another user; registration cleanup must never traverse that new data.
     const path = expected.worktree ? (renamed ? expected.worktree : checkoutPath(expected.worktree)) : '';
@@ -675,7 +676,8 @@ function assertPruneMetadata(context: SweepContext, approval?: PruneApproval): M
     if (!link.isFile() || link.isSymbolicLink()) throw new Error('prune has unsafe Git registration metadata');
     const value = readFileSync(backpointer, 'utf8').trim();
     if (!isAbsolute(value) || basename(value) !== '.git' || !paths.includes(checkoutPath(dirname(value)))) throw new Error('prune has unknown Git registration metadata');
-    proofs.set(checkoutPath(dirname(value)), { git_directory: path, git_directory_dev: stat.dev, git_directory_ino: stat.ino });
+    // Only POSIX records standalone prune intents. Windows requires an existing receipt.
+    if (typeof stat.ino === 'number') proofs.set(checkoutPath(dirname(value)), { git_directory: path, git_directory_dev: stat.dev, git_directory_ino: stat.ino });
   }
   return proofs;
 }
@@ -687,6 +689,7 @@ function assertPruneScope(context: SweepContext, approval?: PruneApproval) {
   const missing = entries(main, limits).filter(item => item.prunable && !item.locked);
   for (const item of missing) {
     const path = checkoutPath(item.path);
+    if (process.platform === 'win32' && path !== approval?.expected.worktree) throw new Error('Windows cleanup cannot prune a worktree without an approval receipt');
     if (!managed(path) || protectsCwd(path, cwd)) throw new Error('prune would affect a protected path');
     const branch = item.branch?.replace(/^refs\/heads\//, '') ?? (approval?.expected.worktree === path ? approval.expected.branch : null);
     if (!branch) throw new Error('missing branch ownership');
@@ -697,7 +700,6 @@ function assertPruneScope(context: SweepContext, approval?: PruneApproval) {
 }
 function pruneManagedWorktrees(context: SweepContext, approval?: PruneApproval): number {
   const { missing, proofs } = assertPruneScope(context, approval);
-  if (process.platform === 'win32' && missing.some(item => checkoutPath(item.path) !== approval?.expected.worktree)) throw new Error('Windows cleanup cannot prune a worktree without an approval receipt');
   const pending = readPrunedWorktreeIntents(context.common);
   for (const entry of missing) {
     const worktree = checkoutPath(entry.path);
@@ -714,6 +716,29 @@ function pruneManagedWorktrees(context: SweepContext, approval?: PruneApproval):
   git(context.main, ['worktree', 'prune', '--expire', 'now'], context.limits);
   context.options.afterRemovalStep?.('pruned-registrations', context.common);
   return missing.length;
+}
+
+/** The receipt covers one Git admin directory. Leave registrations without that approval in place. */
+function removeWindowsSweepRegistration(context: SweepContext, receipt: WorktreeTrashReceipt): void {
+  const directory = receipt.git_directory;
+  if (!pathExists(directory)) return;
+  windowsCleanupOwner(dirname(directory));
+  const stat = assertOwnedTrashDirectory(directory);
+  if (stat.dev !== receipt.git_directory_dev || stat.ino !== receipt.git_directory_ino
+    || pathExists(join(directory, 'locked'))) throw new Error('cleanup registration changed');
+  // Recovery can resume a partial deletion. Any metadata still present must
+  // bind this checkout, branch and clone.
+  const field = (name: string) => {
+    const path = join(directory, name);
+    return pathExists(path) ? readWindowsCleanupFile(path, false).trim() : null;
+  };
+  const backpointer = field('gitdir'), head = field('HEAD'), common = field('commondir');
+  if ((backpointer !== null && resolve(directory, backpointer) !== join(receipt.expected.worktree, '.git'))
+    || (head !== null && head !== `ref: refs/heads/${receipt.expected.branch}`)
+    || (common !== null && realpathSync(resolve(directory, common)) !== context.common)) throw new Error('cleanup registration metadata changed');
+  if (pathExists(join(receipt.expected.worktree, '.git'))) throw new Error('cleanup registration points to a live checkout');
+  if (!taskWorktreeRuntimeClosed({ repository_id: context.common, primary_root: context.main, execution_root: receipt.expected.worktree })) throw new Error('missing runtime is open');
+  removeWindowsCleanupPath(directory, stat, context.limits.deadline);
 }
 function assertTrashIsUnregistered(context: SweepContext, directory: string): void {
   if (protectsCwd(directory, context.cwd)) throw new Error('session cwd is in trash');
@@ -758,8 +783,9 @@ function commitSweepRemoval(context: SweepContext, expected: ExactWorktreeCleanu
   cleanupExactWorktree(context.main, identity, () => {
     if (!pending) verify?.();
     if (receipt) assertTrashIsUnregistered(context, receipt.directory);
-    // Refuse a whole-prune conflict before renaming any visible checkout.
-    assertPruneScope(context, receipt);
+    // Windows removes the receipt's exact registration. Git's whole prune
+    // requires approval for every missing checkout it can affect.
+    if (process.platform !== 'win32') assertPruneScope(context, receipt);
     if (pending && !payloadExists) {
       assertBranchHasCommits(context.main, expected.branch, context.limits);
       assertNoSubmodules(context, expected.worktree);
@@ -767,6 +793,8 @@ function commitSweepRemoval(context: SweepContext, expected: ExactWorktreeCleanu
     if (!receipt) {
       const gitDirectory = resolve(git(context.main, ['-C', expected.worktree, 'rev-parse', '--absolute-git-dir'], context.limits));
       if (process.platform === 'win32') {
+        if (dirname(gitDirectory) !== join(context.common, 'worktrees')) throw new Error('cleanup registration is outside the documented Git layout');
+        windowsCleanupOwner(dirname(gitDirectory));
         assertWindowsCleanupTree(gitDirectory, context.limits.deadline ?? Infinity);
         assertWindowsBranchRemoval(context.main, expected.branch, context.limits);
       }
@@ -778,7 +806,8 @@ function commitSweepRemoval(context: SweepContext, expected: ExactWorktreeCleanu
       renameWorktreeToTrash(receipt, context.limits.deadline);
       context.options.afterRemovalStep?.('renamed', receipt.directory);
     }
-    pruneManagedWorktrees(context, receipt);
+    if (process.platform === 'win32') removeWindowsSweepRegistration(context, receipt);
+    else pruneManagedWorktrees(context, receipt);
     if (entries(context.main, context.limits).some(entry => checkoutPath(entry.path) === expected.worktree)) throw new Error('cleanup registration removal is unproven');
     context.options.afterRemovalStep?.('unregistered', receipt.directory);
     deleteCheckedBranch(context.main, snapshot, context.limits);
@@ -788,7 +817,7 @@ function commitSweepRemoval(context: SweepContext, expected: ExactWorktreeCleanu
 }
 function trashLifecycle(common: string, receipt: WorktreeTrashReceipt) {
   if (!receipt.worktree_record_id) return null;
-  const record = readWorktreeRecordById(common, receipt.worktree_record_id);
+  const record = readWorktreeRecordById(common, receipt.worktree_record_id, 'cleanup');
   if (!record || record.path !== receipt.expected.worktree) throw new Error('trash lifecycle record changed');
   return record;
 }
@@ -1014,15 +1043,16 @@ function sweepApproval(plan: WorktreeSweepPlan): SweepApproval {
   return { target_oid: bound.target_oid, allows: step => isBoundSweepStep(step) && keys.has(stepKey(step)) };
 }
 
-const registrationId = (directory: string, stat: { readonly dev: number; readonly ino: number }) => `${directory}@${stat.dev}:${stat.ino}`;
+const registrationId = (directory: string, stat: Pick<CleanupStat, 'dev' | 'ino'>) => `${directory}@${stat.dev}:${stat.ino}`;
 /** Git admin directories keyed by the checkout path that their `gitdir` backpointer names. Read only. */
 function registrations(common: string): Map<string, string> {
   const directory = join(common, 'worktrees');
   const found = new Map<string, string>();
   if (!pathExists(directory)) return found;
   for (const name of readdirSync(directory)) {
-    const admin = join(directory, name), stat = lstatSync(admin), pointer = join(admin, 'gitdir');
-    if (!stat.isDirectory() || !Number.isSafeInteger(stat.dev) || !Number.isSafeInteger(stat.ino) || stat.ino <= 0
+    const admin = join(directory, name), pointer = join(admin, 'gitdir');
+    const stat = process.platform === 'win32' ? windowsCleanupStat(admin) : lstatSync(admin);
+    if (!stat.isDirectory() || !Number.isSafeInteger(stat.dev) || !validCleanupInode(stat.ino) || (typeof stat.ino === 'number' && stat.ino <= 0)
       || !pathExists(pointer) || !lstatSync(pointer).isFile()) continue;
     const value = readFileSync(pointer, 'utf8').trim();
     if (basename(value) !== '.git') continue;
@@ -1186,6 +1216,7 @@ export function removeGreenWorktrees(root: string, callerCwd: string, env: NodeJ
 }
 
 function selectMissingWorktree(context: SweepContext, entry: ReturnType<typeof entries>[number], ignoredTrash: boolean): string {
+  if (process.platform === 'win32') throw new Error('Windows cleanup cannot prune a worktree without an approval receipt');
   const { main, cwd, common, limits } = context;
   const path = checkoutPath(entry.path);
   if (path === main || protectsCwd(path, cwd)) throw new Error('session cwd');
@@ -1214,7 +1245,7 @@ function removeDetachedWorktree(context: SweepContext, path: string, head: strin
     }));
     verify?.();
     assertCleanupTarget(main, target, limits);
-    const lifecycle = readWorktreeRecord(common, path);
+    const lifecycle = readWorktreeRecord(common, path, 'cleanup');
     onRemoval?.();
     git(main, ['worktree', 'remove', path], limits);
     if (existsSync(path) || entries(main, limits).some(item => checkoutPath(item.path) === path)) throw new Error('cleanup worktree removal is unproven');
@@ -1292,6 +1323,7 @@ export function planManagedWorktreeSweep(root: string, callerCwd: string, env: N
     } finally { rmSync(directory, { recursive: true, force: true }); }
   }
   const plan: WorktreeSweepPlan = { target_oid: target.target, items };
+  if (process.platform === 'win32') return plan;
   const blocker = pruneScopeBlocker(context, sweepApproval(plan), { topology, intents, registered });
   if (blocker === null) return plan;
   const reason = `prune blocked by unapproved registration: ${blocker}`;
@@ -1347,7 +1379,7 @@ export function sweepManagedWorktrees(root: string, callerCwd: string, env: Node
     if (approval && approval.target_oid !== null && !targetApproved) notes.push(`merge target moved since the preview (${approval.target_oid} -> ${target})`);
     // Save every missing registration before global prune, including deferred refs.
     const beforePrune = readPrunedWorktreeIntents(common);
-    if (!ignoredTrash && (candidates.some(entry => !pathExists(checkoutPath(entry.path))) || beforePrune.some(entry => pathExists(entry.git_directory)))) {
+    if (process.platform !== 'win32' && !ignoredTrash && (candidates.some(entry => !pathExists(checkoutPath(entry.path))) || beforePrune.some(entry => pathExists(entry.git_directory)))) {
       if (approval && !pruneScopeApproved(context, approval)) notes.push(`prune: kept; ${NOT_IN_PREVIEW}`);
       else withWorktreeTopologyLock(main, () => { pruned += pruneManagedWorktrees(context); }, limits);
     }
@@ -1397,9 +1429,9 @@ export function sweepManagedWorktrees(root: string, callerCwd: string, env: Node
         if (approval && protectsCwd(path, cwd)) throw new WorktreeNotGreenError(['session_cwd']);
         const missing = !existsSync(path);
         const detached = entry.detached && !entry.branch;
-        // Linked branch removal also runs Git's whole prune. Detached removal is scoped to its registration.
+        const usesWholePrune = process.platform !== 'win32' && (missing || !detached);
         if (approval && (!approval.allows(liveStep(missing ? 'prune' : 'remove', entry, registered!)) || (!missing && !targetApproved)
-          || ((missing || !detached) && !pruneScopeApproved(context, approval)))) throw new Error(NOT_IN_PREVIEW);
+          || (usesWholePrune && !pruneScopeApproved(context, approval)))) throw new Error(NOT_IN_PREVIEW);
         if (missing) {
           const branch = selectMissingWorktree(context, entry, ignoredTrash);
           withWorktreeTopologyLock(main, () => { pruned += pruneManagedWorktrees(context); }, limits);
@@ -1410,7 +1442,7 @@ export function sweepManagedWorktrees(root: string, callerCwd: string, env: Node
         const verify = approval && (() => {
           const current = entries(main, limits).find(item => checkoutPath(item.path) === path);
           if (!current || !approval.allows(liveStep('remove', current, registrations(common)))
-            || (!detached && !pruneScopeApproved(context, approval))) throw new Error(NOT_IN_PREVIEW);
+            || (usesWholePrune && !pruneScopeApproved(context, approval))) throw new Error(NOT_IN_PREVIEW);
         });
         if (detached) {
           removeDetachedWorktree(context, path, entry.head, { targetRef, target }, verify);
@@ -1625,7 +1657,7 @@ async function cleanupAuthorizedWorktree(root: string, expected: AuthorizedWorkt
     options.afterRemovalStep?.('branch-deleted', receipt.directory);
     authorizedReadback(main, receipt, limits);
     if (receipt.worktree_record_id) {
-      const record = readWorktreeRecordById(common, receipt.worktree_record_id);
+      const record = readWorktreeRecordById(common, receipt.worktree_record_id, 'cleanup');
       if (!record || record.path !== expected.worktree) throw new Error('authorized lifecycle changed');
       endWorktreeRecord(common, record, 'removed');
     }

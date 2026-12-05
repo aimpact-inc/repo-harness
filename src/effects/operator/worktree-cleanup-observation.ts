@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { lstatSync, readSync, realpathSync, type Stats } from 'node:fs';
+import { lstatSync, readSync, realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
   CLEANUP_GIT_OUTPUT_MAX_BYTES, cleanupContentsDigestInput, isRepositoryRelativePath,
@@ -8,6 +8,7 @@ import {
 import { CLEANUP_PLAN_MAX_PATHS } from '../../core/operator/worktree-cleanup-plan';
 import { configuredGitBinary, gitSpawnSync, withoutRepositorySelectingGitEnv } from '../git/runner';
 import { worktreeId } from '../git/worktree-record';
+import { windowsCleanupStat, type CleanupStat } from '../git/windows-cleanup-path';
 import { cleanupDirectoryNames, cleanupFileDescriptor, closeCleanup, openCleanupChild, openCleanupDirectory, statCleanup,
   UnsupportedCleanupPath, CleanupDirectoryTooLarge, type CleanupHandle } from './cleanup-file-access';
 
@@ -75,12 +76,13 @@ export interface CleanupObservationOptions {
   /** Deterministic race fixture seam; no public route accepts this option. */
   readonly after_directory_open?: (relative: string) => void;
 }
-const sameStat = (a: Stats, b: Stats) =>
+const sameStat = (a: CleanupStat, b: CleanupStat) =>
   a.dev === b.dev && a.ino === b.ino && a.mode === b.mode && a.size === b.size && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
 const oidPattern = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
 const nul = (value: string) => value === '' ? [] : value.endsWith('\0') ? value.slice(0, -1).split('\0') : fail('unavailable');
+const pathStat = (path: string) => process.platform === 'win32' ? windowsCleanupStat(path) : lstatSync(path);
 const canonicalDirectory = (path: string) => {
-  const stat = lstatSync(path);
+  const stat = pathStat(path);
   if (!stat.isDirectory() || stat.isSymbolicLink() || realpathSync(path) !== path) fail('unsupported');
   return stat;
 };
@@ -231,7 +233,7 @@ function once(target: CleanupObservationTarget, options: CleanupObservationOptio
   // `archivable` is a subset of changed and ignored paths, so their union bounds it too.
   if (changed.size > CLEANUP_PLAN_MAX_PATHS || ignored.length > CLEANUP_PLAN_MAX_PATHS || commits.length > CLEANUP_PLAN_MAX_PATHS
     || new Set([...changed, ...ignored]).size > CLEANUP_PLAN_MAX_PATHS) fail('too_large');
-  if (!sameStat(stat, lstatSync(target.worktree))) fail('changed');
+  if (!sameStat(stat, pathStat(target.worktree))) fail('changed');
   return { kind: target.kind, identity: { dev: stat.dev, ino: stat.ino, birthtime_ms: stat.birthtimeMs }, branch, head_commit: head,
     files, index, changed_paths: [...changed].sort(), ignored, commits, remote_refs: remoteRefs };
 }

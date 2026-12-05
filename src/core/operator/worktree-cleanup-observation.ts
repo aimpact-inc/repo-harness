@@ -36,7 +36,7 @@ export interface CleanupIndexEntry {
 }
 export interface CleanupLossEvidence {
   readonly kind: 'registered' | 'orphan';
-  readonly identity: { readonly dev: number; readonly ino: number; readonly birthtime_ms: number };
+  readonly identity: { readonly dev: number; readonly ino: number | string; readonly birthtime_ms: number };
   readonly branch: string | null;
   readonly head_commit: string | null;
   readonly files: readonly CleanupFileEvidence[];
