@@ -3,7 +3,7 @@
 ## Release scope
 
 - Release date: 2026-12-05. The release includes `repo-harness` only.
-- Parent release: `v0.39.0` at `28b5975e3ae7c5d8e63f31880ba72b465eceb9e3`. Base source: `2f642b9a6` (main after PR #3998). Git lists 18 commits in this range.
+- Parent release: `v0.39.0` at `28b5975e3ae7c5d8e63f31880ba72b465eceb9e3`. Base source: `8a5637455` (main after PR #4011). Git lists 19 commits in this range.
 - Reason: `rh update` from `0.38.5` to `0.39.0` fails on a host whose Claude hooks rh wrote earlier (#3984). The owner's Mac mini stays on `0.38.5`. PR #4005 fixes the Claude hook cause. #3984 also recorded two refusals that PR #4005 does not change: `~/.codex/skills/repo-harness` and `~/.gemini/config/skills/repo-harness` as symlinks to the global package. In the owner's run 2 these refusals stopped after the two symlinks moved aside; the hook refusal stayed.
 - Version: patch bump. No command, protocol or install-state format changes incompatibly.
 - Changelog: the prep PR adds fragments for the user-visible commits that merged without one. The desktop move (#3959) changes no file in the npm package, and the retired-docs deletion (#3999) changes no shipped behavior; neither has an entry.
@@ -28,6 +28,7 @@
 | [#3999](https://github.com/aimpact-inc/repo-harness/pull/3999) | `cc1fcc625` | docs: delete retired and unreferenced docs (#3986 split a) |
 | [#4001](https://github.com/aimpact-inc/repo-harness/pull/4001) | `62e79b722` | chore: add script typecheck, boss-command AST lint, CLI manifest checks, and doctor agy env (#3986 split c) |
 | [#3998](https://github.com/aimpact-inc/repo-harness/pull/3998) | `2f642b9a6` | feat(seats): support custom worker seats and rh seats add/set/remove (#3958) |
+| [#4011](https://github.com/aimpact-inc/repo-harness/pull/4011) | `8a5637455` | feat(seats): rank worker candidates by quota state (#3972) |
 
 ## Upgrade
 
