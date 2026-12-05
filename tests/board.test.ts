@@ -6424,6 +6424,7 @@ test('watch window --review reads the board once per window under the review loc
       probeSeatPool: () => [
         { id: 'pi', installation: 'available', sign_in: 'not_checked', models: 'not_checked', listed: [], piProviders: { magpie: 'available' } },
         { id: 'claude', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: 'opus', disabled: false }] },
+        { id: 'codex', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: 'gpt-6.2-sol', disabled: false }] },
       ] as const,
       worktree: () => ({ path: base.repo_root }),
       syncCodeGraph: () => ({ status: 'unavailable' as const, reason: 'test' }),
