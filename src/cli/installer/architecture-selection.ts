@@ -1,7 +1,7 @@
 import { declareArchitectureAbsent, registerArchitecturePorts, type ArchitecturePorts } from '../../core/architecture/contracts';
 import { installSelectionCommand, PLUGIN_IDS, UPDATE_COMMAND, type PluginId, type PluginSelection } from '../../core/skill-surface/plugin-manifest';
 import { requireHome } from '../../effects/repo-harness-home';
-import { enabledPlugins, installProfileStatePath, InstallStateError, readRecordedInstallState, type InstallProfile } from './install-state';
+import { enabledPlugins, installProfileStatePath, InstallStateError, readRecordedInstallState, type InstallProfile } from '../../effects/host-config/install-state';
 
 /**
  * The recorded install selection as one process root reads it, once. No

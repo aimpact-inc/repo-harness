@@ -128,7 +128,7 @@ export function globalContextPath(home: string, host: GlobalContextHost): string
 
 function readGlobalRulesTemplate(sourceRoot: string): string {
   const file = join(sourceRoot, 'assets', 'reference-configs', 'global-working-rules.md');
-  const raw = readFileSync(file, 'utf-8');
+  const raw = readFileSync(file, 'utf-8').replace(/\r\n/g, '\n');
   const match = raw.match(/```md\n([\s\S]*?)\n```/);
   return match?.[1] ?? raw;
 }

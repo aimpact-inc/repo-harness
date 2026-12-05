@@ -54,7 +54,7 @@ import type { OwnedPathLookup } from '../../effects/upgrade/legacy-inventory';
 import { HostConfigError, type Sha256 } from '../../core/host-config/types';
 import {
   installProfileStatePath,
-} from '../installer/install-state';
+} from '../../effects/host-config/install-state';
 import { globalRuntimeScope, withRuntimeTransactionLock, type RuntimeTransactionContext } from '../../effects/locking/runtime-transaction-lock';
 import { atomicWriteFileSync, formatJson } from '../installer/shared';
 import { removeJsonHookCommand, type HookCommandPosition } from '../../core/host-config/json-fragment';

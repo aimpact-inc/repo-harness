@@ -1,7 +1,7 @@
 import { A13_IDLE_MS } from './attention';
 import { formatBoardWorkerCapacity, type BoardWorkerCapacityV1 } from './autopilot';
 import type { BoardSeatTerminalReadV1 } from './board';
-import { SEAT_IDS, isReviewSeat, isWorkerSeat, type SeatId } from './seats-settings';
+import { isReviewSeat, isWorkerSeat } from './seats-settings';
 
 /**
  * Pure selection rule for `rh board reap` (#3738): identifies finished live worker and review seats whose bound
@@ -129,12 +129,9 @@ export interface BoardReapResultV1 {
 }
 
 const POSITIVE = /^[1-9][0-9]*$/u;
-const KNOWN_SEATS: ReadonlySet<string> = new Set<string>(SEAT_IDS);
 
 function isReapableSeat(seat: string): boolean {
-  if (!KNOWN_SEATS.has(seat)) return false;
-  const id = seat as SeatId;
-  return isWorkerSeat(id) || isReviewSeat(id);
+  return isWorkerSeat(seat) || isReviewSeat(seat);
 }
 
 /** Pure selection rule for one repository seat. Every unreadable, unbound or ambiguous condition keeps the seat. */

@@ -105,7 +105,7 @@ describe("install script contracts", () => {
 // install.sh with a fake curl that serves a fake Bun installer: it logs its arguments, installs a bun that reports `version`
 // (other calls go to the real Bun, so the record writer runs), adds rh, and appends two lines to an existing ~/.zshrc.
 describe("install.sh Bun bootstrap record", () => {
-  test.each([
+  test.skipIf(process.platform === "win32").each([
     { label: "a fresh Bun at the measured version gets a 0600 record", bun: "absent", version: "1.4.4" },
     { label: "a Bun that was there gets no record and no installer run", bun: "present", version: "1.4.4" },
     { label: "another installer version stops with a named error and no record", bun: "absent", version: "1.5.0" },

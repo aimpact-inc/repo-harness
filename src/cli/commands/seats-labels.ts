@@ -2,7 +2,7 @@ import { Command } from 'commander';
 import { delimiter, dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { SeatPaneNameError } from '../../core/board/seat-pane-name';
-import { LAUNCH_SEAT_IDS, isCouncilSeat, isReviewSeat, type LaunchSeatId } from '../../core/board/seats-settings';
+import { LAUNCH_SEAT_IDS, isCouncilSeat, isLaunchSeatId, isReviewSeat, type LaunchSeatId } from '../../core/board/seats-settings';
 import { githubRemoteRepository } from '../../core/board/source';
 import { resolveGitCommonDirectory } from '../../effects/git/common-directory';
 import { gitExecFileSync } from '../../effects/git/runner';
@@ -107,8 +107,10 @@ export function seatLabels(seat: LaunchSeatId, input: SeatLabelInput): HcLabels 
 
 /** The gatekeeper-fallback seat is no launch target: `seats argv gatekeeper` launches it when it is the effective gatekeeper. */
 export function seatId(seat: string): LaunchSeatId {
-  if (!LAUNCH_SEAT_IDS.includes(seat as LaunchSeatId)) throw new SeatsCommandError('seat_unknown', `Unknown seat ${seat}. Use one of: ${LAUNCH_SEAT_IDS.join(', ')}.`);
-  return seat as LaunchSeatId;
+  if (!isLaunchSeatId(seat)) {
+    throw new SeatsCommandError('seat_unknown', `Unknown seat ${seat}. Use one of: ${LAUNCH_SEAT_IDS.join(', ')}, or a custom worker-<name> seat.`);
+  }
+  return seat;
 }
 
 /**
@@ -172,7 +174,7 @@ export function panePrefix(cwd: string, env: NodeJS.ProcessEnv): string {
 /** The label and pane name options that `seats argv` and `seats launch` share. */
 export function withSeatLabelOptions(command: Command): Command {
   return command
-    .argument('<seat>', LAUNCH_SEAT_IDS.join('|'))
+    .argument('<seat>', `${LAUNCH_SEAT_IDS.join('|')}|worker-<name>`)
     .option('--repository-id <id>', 'GitHub numeric repository id; the argv then labels its own terminal before the agent starts')
     .option('--issue <n>', 'Issue number for the seat labels')
     .option('--pr <n>', 'PR number for the seat labels')

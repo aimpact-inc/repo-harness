@@ -20,7 +20,7 @@ import {
   type PolicyFileAtRef,
   type PublicationPolicy,
 } from '../../core/publication/acceptance-merge-policy';
-import { checkClosingReferences, type ClosingIssueReference } from '../../core/publication/closing-references';
+import { checkClosingReferences } from '../../core/publication/closing-references';
 import { gitSpawnSync, withoutRepositorySelectingGitEnv } from '../git/runner';
 import type { MergeReadinessBlockerV1 } from '../../core/publication/merge-readiness';
 import {
@@ -29,6 +29,7 @@ import {
   validatePullRequestSelection,
   type PullRequestReadinessInput,
 } from './merge-readiness';
+import { readClosingIssueReferences, validSha } from './merge-readiness-transport';
 
 export { PUBLICATION_POLICY_PATH };
 
@@ -198,50 +199,32 @@ interface MergeTarget {
   readonly head_sha: string;
   readonly base_sha: string;
   readonly base_ref: string;
-  readonly closing_references: readonly ClosingIssueReference[];
-  readonly closing_has_next_page: boolean;
 }
 
-const TARGET_QUERY = 'query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){nameWithOwner pullRequest(number:$number){number title body state isCrossRepository headRefOid baseRefOid baseRefName autoMergeRequest{enabledAt} closingIssuesReferences(first:100){pageInfo{hasNextPage} nodes{number repository{nameWithOwner}}}}}}';
-
-/** One read of the PR fields the executor owns: fork, auto-merge, message text and closing links. */
+/** Read the merge message and auto-merge state together at the selected PR. */
 function readMergeTarget(input: PullRequestReadinessInput): MergeTarget {
-  const [owner, name] = input.repository.split('/');
-  const graph = field(read(input, ['api', 'graphql', '-f', `query=${TARGET_QUERY}`,
-    '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${input.pr_number}`]), 'provider GraphQL result');
-  if (graph.errors !== undefined) throw new Refusal('provider_data_incomplete', 'provider PR query has errors');
-  const repository = field(field(graph.data, 'provider GraphQL data').repository, 'provider repository');
-  const pr = field(repository.pullRequest, 'provider PR');
-  const closing = field(pr.closingIssuesReferences, 'provider closingIssuesReferences');
-  const pageInfo = field(closing.pageInfo, 'provider closingIssuesReferences pageInfo');
-  if (repository.nameWithOwner !== input.repository || pr.number !== input.pr_number
-    || typeof pr.title !== 'string' || typeof pr.body !== 'string'
-    || !['OPEN', 'CLOSED', 'MERGED'].includes(String(pr.state)) || typeof pr.isCrossRepository !== 'boolean'
-    || typeof pr.headRefOid !== 'string'
-    || typeof pr.baseRefOid !== 'string' || typeof pr.baseRefName !== 'string' || pr.baseRefName === ''
-    || (pr.autoMergeRequest !== null && !isObject(pr.autoMergeRequest))
-    || typeof pageInfo.hasNextPage !== 'boolean' || !Array.isArray(closing.nodes)) {
+  const pr = field(read(input, ['api', `repos/${input.repository}/pulls/${input.pr_number}`]), 'provider PR');
+  const base = field(pr.base, 'provider PR base');
+  const head = field(pr.head, 'provider PR head');
+  const repository = field(base.repo, 'provider PR base repository');
+  const headRepository = head.repo === null ? null : field(head.repo, 'provider PR head repository');
+  if (repository.full_name !== input.repository || String(repository.id) !== input.provider_repository_id
+    || pr.number !== input.pr_number || typeof pr.title !== 'string' || (pr.body !== null && typeof pr.body !== 'string')
+    || (pr.state !== 'open' && pr.state !== 'closed') || typeof pr.merged !== 'boolean'
+    || !validSha(head.sha) || !validSha(base.sha) || typeof base.ref !== 'string' || base.ref === ''
+    || (headRepository !== null && !Number.isSafeInteger(headRepository.id))
+    || (pr.auto_merge !== null && !isObject(pr.auto_merge))) {
     throw new Refusal('provider_data_incomplete', 'provider PR identity is incomplete');
   }
-  const references = closing.nodes.map((entry) => {
-    const node = field(entry, 'provider closing reference');
-    const nameWithOwner = field(node.repository, 'provider closing reference repository').nameWithOwner;
-    if (!Number.isSafeInteger(node.number) || Number(node.number) < 1 || typeof nameWithOwner !== 'string' || nameWithOwner === '') {
-      throw new Refusal('provider_data_incomplete', 'provider closing reference is incomplete');
-    }
-    return { repository: nameWithOwner, number: Number(node.number) };
-  });
   return {
     title: pr.title,
-    body: pr.body,
-    state: String(pr.state),
-    is_cross_repository: pr.isCrossRepository,
-    auto_merge_enabled: pr.autoMergeRequest !== null,
-    head_sha: pr.headRefOid,
-    base_sha: pr.baseRefOid,
-    base_ref: pr.baseRefName,
-    closing_references: references,
-    closing_has_next_page: pageInfo.hasNextPage,
+    body: pr.body ?? '',
+    state: pr.merged ? 'MERGED' : pr.state.toUpperCase(),
+    is_cross_repository: headRepository?.id !== repository.id,
+    auto_merge_enabled: pr.auto_merge !== null,
+    head_sha: head.sha,
+    base_sha: base.sha,
+    base_ref: base.ref,
   };
 }
 
@@ -593,7 +576,7 @@ function prepareMerge(input: PublicationMergeInput): PreparedMerge {
   if (!verdict.ready) {
     throw new Refusal('merge_readiness_blocked', `readiness blockers: ${verdict.blockers.map((blocker) => blocker.code).join(', ')}`, verdict.blockers);
   }
-  // Message text and closing links come from one read bound to the expected head and base.
+  // Bind the message and its closing references to the expected head and base.
   const target = readMergeTarget(input);
   assertSameRepositoryTarget(target);
   if (target.state !== 'OPEN' || target.head_sha !== input.expected_head_sha
@@ -601,8 +584,12 @@ function prepareMerge(input: PublicationMergeInput): PreparedMerge {
     throw new Refusal('pr_changed_after_readiness', 'the PR state, head or base changed after the readiness verdict');
   }
   const headline = `${target.title} (#${input.pr_number})`;
-  const closing = checkClosingReferences({ repository: input.repository, commit_headline: headline, commit_body: target.body,
-    linked: { references: target.closing_references, has_next_page: target.closing_has_next_page } });
+  const linked = readClosingIssueReferences(
+    args => read(input, args),
+    { repository: input.repository, number: input.pr_number, head: target.head_sha, base: target.base_sha },
+    message => { throw new Refusal('provider_data_incomplete', message); },
+  );
+  const closing = checkClosingReferences({ repository: input.repository, commit_headline: headline, commit_body: target.body, linked });
   if (!closing.ok) throw new Refusal(closing.code, closing.message);
   return { target, headline, base_ref: defaultBranch, gating };
 }

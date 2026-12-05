@@ -4,10 +4,12 @@ import { SeatPaneNameError, seatPaneName, seatTabName } from '../../core/board/s
 import {
   AgySeatSettingsError,
   RETIRED_SEAT_FLEET_ROLES,
-  SEAT_IDS,
+  allSeatIds,
+  getSeatConfig,
   isCouncilSeat,
   isReviewSeat,
   isWorkerSeat,
+  seatConfigField,
   seatHostId,
   unavailablePiSeat,
   type SeatConfigV1,
@@ -63,7 +65,7 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
   planned ??= preflight?.route;
   const id = seatId(seat);
   const { config, seats, overrides } = configuredSeats(env);
-  const configured = configuredOverride ?? seats[id];
+  const configured = configuredOverride ?? getSeatConfig(seats, id);
   if (configured === null) throw new SeatsCommandError('seat_not_configured', `The ${id} seat is not configured. Configure it in the seats section before launch.`);
   // The board review passes the gatekeeper route that its plan checked: the launched seat is the planned one, with no second quota read.
   // The config is still read for the source of the brief and for the migration error.
@@ -87,7 +89,7 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
   }
   const checkPool = checkAvailability && agyProbe === undefined;
   const probes = checkPool
-    ? (preflight?.probes ?? collectSeatPoolProbes(env, SEAT_IDS.some(seatId => seats[seatId]?.runtime === 'agy')))
+    ? (preflight?.probes ?? collectSeatPoolProbes(env, allSeatIds(seats).some(seatId => getSeatConfig(seats, seatId)?.runtime === 'agy')))
     : [];
   const unavailable = (modelSeat: SeatId, reason: string) => {
     throw providerUnavailable(`The ${id} seat cannot launch. ${reason} ${seatPoolHint(modelSeat, seats, probes)}`);
@@ -148,7 +150,7 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
   const ownerOverride: SeatLaunchOverrideV1 | undefined = activeOverride === undefined ? undefined : {
     seat: effectiveId,
     runtime: activeOverride.runtime,
-    model: shownModel(`seats.${effectiveId}.model`, activeOverride.model),
+    model: shownModel(seatConfigField(effectiveId, 'model'), activeOverride.model),
     effort: activeOverride.effort,
     authorized_at: activeOverride.authorized_at,
   };
@@ -208,7 +210,7 @@ export async function seatTabLaunch(
     throw new SeatsCommandError('seat_space_missing', `No Herdr.app space: ${space === null ? 'the calling terminal has no herdr.space label, so no Herdr.app pane shows it' : 'the space is blank'}. Pass --space <id>, or run the launch in a terminal that a Herdr.app pane shows.`);
   }
   const { launch, effective, effectiveId } = await effectiveSeatLaunch(seat, labels, env, input.cwd, { checkAvailability: true, providerUnavailable });
-  const field = `seats.${effectiveId}.model`;
+  const field = seatConfigField(effectiveId, 'model');
   const modelField = shownModel(field, effective.model) === field ? field : null;
   const agy = launch.runtime === 'agy';
   const review = isReviewSeat(launch.seat);

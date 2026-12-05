@@ -5,7 +5,7 @@
  */
 
 import type { Command } from 'commander';
-import type { InstallProfile } from './install-state';
+import type { InstallProfile } from '../../effects/host-config/install-state';
 
 /** Command paths without the program name. A path covers its subcommands. */
 export const REMOTE_ONLY_COMMANDS = [

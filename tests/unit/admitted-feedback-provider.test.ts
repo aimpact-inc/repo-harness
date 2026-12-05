@@ -7,17 +7,23 @@ const subject: FeedbackSubject = { publication_id: `sha256:${'1'.repeat(64)}`,
   claim: { reference: 'claim-fixture', revision: `sha256:${'3'.repeat(64)}` },
   admission_sha256: `sha256:${'4'.repeat(64)}`, head_sha: head, base_sha: base, pr_number: 7 };
 function provider(options: { repositoryId?: number; head?: string; base?: string; truncated?: boolean; baseRef?: string; defaultBranch?: string } = {}): NonNullable<FeedbackObservationInput['gh_runner']> {
+  const repo = { id: options.repositoryId ?? 42, node_id: 'R_widgets', full_name: 'acme/widgets', default_branch: options.defaultBranch ?? 'main' };
   return args => {
     const json = (value: unknown) => ({ status: 0, stdout: JSON.stringify(value) });
-    if (args[0] === 'repo') return json({ id: 'R_widgets', nameWithOwner: 'acme/widgets' });
-    if (args[0] === 'pr') return json({ number: 7, url: 'https://github.com/acme/widgets/pull/7', state: 'OPEN', isDraft: false,
-      headRefOid: options.head ?? head, headRefName: 'work', baseRefOid: options.base ?? base, baseRefName: options.baseRef ?? 'main', body: '', reviewDecision: null, changedFiles: 0, mergeable: 'MERGEABLE' });
-    if (args[1] === 'repos/acme/widgets') return json({ id: options.repositoryId ?? 42, node_id: 'R_widgets', full_name: 'acme/widgets', default_branch: options.defaultBranch ?? 'main' });
-    const query = args.find(arg => arg.startsWith('query=')) ?? '';
-    const pageInfo = { hasNextPage: false, endCursor: null };
-    if (query.includes('checkSuites')) return json({ data: { node: { pullRequest: { commits: { nodes: [{ commit: { oid: head, checkSuites: { pageInfo, nodes: [] } } }] } } } } });
-    if (query.includes('reviewThreads')) return json({ data: { node: { pullRequest: { reviewThreads: { pageInfo: { ...pageInfo, hasNextPage: options.truncated ?? false }, nodes: [{ id: 'THREAD_1', isResolved: false, updatedAt: '2026-10-25T00:00:00Z' }] } } } } });
-    if (query.includes('reviews(first:100')) return json({ data: { node: { pullRequest: { reviews: { pageInfo, nodes: [] } } } } });
+    const endpoint = args[0] === 'api' ? (args[1] ?? '') : '';
+    if (endpoint === 'repos/acme/widgets') return json(repo);
+    if (endpoint === 'repos/acme/widgets/pulls/7') return json({
+      number: 7, html_url: 'https://github.com/acme/widgets/pull/7', state: 'open', draft: false, merged: false,
+      head: { sha: options.head ?? head, ref: 'work' },
+      base: { sha: options.base ?? base, ref: options.baseRef ?? 'main', repo },
+      body: '', changed_files: 0, mergeable: true,
+    });
+    if (endpoint.includes('/check-runs?')) return json([{ total_count: 0, check_runs: [] }]);
+    if (endpoint === 'graphql') return json({ data: { node: { pullRequest: { reviewThreads: {
+      pageInfo: { hasNextPage: Boolean(options.truncated), endCursor: null },
+      nodes: [{ id: 'THREAD_1', isResolved: false, updatedAt: '2026-10-25T00:00:00Z' }],
+    } } } } });
+    if (endpoint.includes('/pulls/7/reviews?')) return json([[]]);
     return { status: 1, stdout: '', stderr: 'unexpected fixture request' };
   };
 }

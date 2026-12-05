@@ -1,11 +1,11 @@
 import { DispatchError, planDispatch, type DispatchDecisionV1, type DispatchPlanV1 } from '../../core/board/dispatch';
 import { piSeatStartupFailedMessage } from '../../core/board/pi-seat-startup';
 import type { BoardHostPortsV1 } from '../../core/board/board';
-import { disabledAgySeat, effectiveSeatConfig, formatSeatSubstitution, isSeatProviderUnavailable, seatAccountQuotas, seatSubstitution, selectSeatRoute, shownModel, type SeatAccountQuotas, type SeatRouteV1, type SeatSubstitution } from '../../core/board/seat-routing';
+import { disabledAgySeat, effectiveSeatConfig, formatSeatSubstitution, isSeatProviderUnavailable, rankWorkerPoolFallback, seatAccountQuotas, seatSubstitution, selectSeatRoute, shownModel, workerQuotaEligible, type RunningWorkersByAccount, type SeatAccountQuotas, type SeatRouteV1, type SeatSubstitution } from '../../core/board/seat-routing';
 import { seatModelBlock, seatPoolRoutes, type SeatPoolProbe } from '../../core/board/seat-pool';
 import { withSeatLine } from '../../core/board/seat-line';
 import { renderBundleLine } from '../../core/board/source';
-import { frontendSeatModelFamily, isWorkerSeat, seatHostId, type RoutingClass, type SeatConfigV1, type SeatId } from '../../core/board/seats-settings';
+import { frontendSeatModelFamily, isWorkerSeat, seatConfigField, seatHostId, type SeatConfigV1, type SeatId } from '../../core/board/seats-settings';
 import {
   HERDR_APP_NOT_SENT, HERDR_SPACE_MISMATCH_CODE, HerdrCoreError, HerdrSpaceMismatchError, buildHerdrSeatPlacement, executeHerdrSeatPlacement, herdrAppSpaceTabs,
   planHerdrPlacement, recordPendingTabPlacement, withPendingTabPlacements,
@@ -110,7 +110,7 @@ function startWorktree(input: DispatchInput, issue: number): { readonly path: st
 const issueList = (unit: readonly DispatchedV1[]): string => unit.map(decision => `#${decision.issue}`).join(', ');
 
 /** The claim's `Model:` text (#3250): a shipped id, or else the seat field, which writer attribution reads as no known family. */
-const claimModel = (seat: SeatId, model: string | null): string | null => (model === null ? null : shownModel(`seats.${seat}.model`, model));
+const claimModel = (seat: SeatId, model: string | null): string | null => (model === null ? null : shownModel(seatConfigField(seat, 'model'), model));
 
 /** The claim of one issue of a unit. A bundle claim carries the `Issues:` line that the board reads (`issueClaim`). */
 function claimBody(decision: DispatchedV1, unit: readonly DispatchedV1[], branch: string, tab: string | null, runtime: SeatConfigV1['runtime'], model: string | null, coordinator: string, substitution?: SeatSubstitution): string {
@@ -287,19 +287,26 @@ export async function runDispatch(input: DispatchInput): Promise<DispatchResultV
   const quota = seatAccountQuotas((await readQuotaReport(env, seats.routing.exhausted_at_or_above_used)).accounts, seats.routing);
   const modelBlock = (id: SeatId, seat: SeatConfigV1) => disabledAgySeat(seat, enabled_runtimes)
     ?? (isWorkerSeat(id) && seat.runtime === 'agy' && !seat.tools.includes('edit')
-      ? `agy: ${id} is configured read-only (missing edit). Enable edit for seats.${id}.tools in Settings.`
+      ? `agy: ${id} is configured read-only (missing edit). Enable edit for ${seatConfigField(id, 'tools')} in Settings.`
       : seatModelBlock(id, seat, seats, probes));
-  const routes = new Map<string, SeatRouteV1>();
-  const routeKey = (kind: RoutingClass, credentials: boolean) => `${kind}:${credentials}`;
+  const plannedRoutes = new Map<number, SeatRouteV1>();
+  const plannedRunning = new Map<number, RunningWorkersByAccount>();
   const plan = planDispatch({ parent,
     terminals: terminals.terminals.map(({ state, status, labels }) => ({ state, status, labels })),
     seats, overrides, quota, earlyStart: input.earlyStart,
     readIssueThread: (repository, number) => readIssueComments(input, repository, number),
-    route: (kind, credentials) => {
-      const key = routeKey(kind, credentials);
-      const route = routes.get(key) ?? selectSeatRoute(kind, seats, quota, credentials ? seat => seat.runtime !== 'pi' : undefined,
-        modelBlock, overrides, (id, seat, accept) => seatPoolRoutes(id, seat, configuration, probes, quota).find(accept));
-      routes.set(key, route);
+    route: (kind, credentials, runningWorkers, leadIssue) => {
+      const route = selectSeatRoute(kind, seats, quota, credentials ? seat => seat.runtime !== 'pi' : undefined,
+        modelBlock, overrides,
+        (id, seat, accept) => rankWorkerPoolFallback(
+          id,
+          seatPoolRoutes(id, seat, configuration, probes, quota).filter(accept),
+          quota,
+          runningWorkers,
+        )[0],
+        runningWorkers);
+      plannedRoutes.set(leadIssue, route);
+      plannedRunning.set(leadIssue, runningWorkers);
       return route;
     },
     ...(input.bundle === null ? {} : { bundle: input.bundle }) });
@@ -308,13 +315,15 @@ export async function runDispatch(input: DispatchInput): Promise<DispatchResultV
   const started = await executeDispatch(plan, { repositoryId, parent: input.parent, space: input.space, dry_run: input.dry_run,
     // The same projection that `seatLaunch` uses for the argv, so the claim names the model that runs.
     model: seat => effectiveSeatConfig(seat, seats, quota, overrides)?.model ?? null,
-    route: decision => routes.get(routeKey(decision.route_class, decision.credentials)),
+    route: decision => plannedRoutes.get(decision.issue),
     alternatives: (decision, attempted, reason) => {
       const configured = effectiveSeatConfig(attempted.id, seats, quota, overrides)!;
-      return seatPoolRoutes(attempted.id, configured, configuration, probes, quota)
+      const eligible = seatPoolRoutes(attempted.id, configured, configuration, probes, quota)
         .filter(seat => (seat.runtime !== attempted.seat.runtime || seat.model !== attempted.seat.model)
           && (!decision.credentials || seat.runtime !== 'pi')
-          && (decision.route_class !== 'frontend' || frontendSeatModelFamily(seat) !== null))
+          && (decision.route_class !== 'frontend' || frontendSeatModelFamily(seat) !== null)
+          && workerQuotaEligible(attempted.id, seat, quota));
+      return rankWorkerPoolFallback(attempted.id, eligible, quota, plannedRunning.get(decision.issue))
         .map(seat => ({ id: attempted.id, seat, line: attempted.line, substitution: seatSubstitution(attempted.id, configured, seat, reason) }));
     },
   }, {

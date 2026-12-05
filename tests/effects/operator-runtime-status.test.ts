@@ -262,7 +262,7 @@ describe('snapshot lifecycle', () => {
   });
 });
 
-test('runtime service retains a core-below-pin reason without probing on reads', async () => {
+test.skipIf(process.platform === 'win32')('runtime service retains a core-below-pin reason without probing on reads', async () => {
   const f = fakeHc('rh-runtime-reason'), configPath = join(f.root, 'runtime.json');
   let service: Awaited<ReturnType<typeof startRuntimeService>> | null = null;
   try {

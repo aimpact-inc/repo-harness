@@ -33,7 +33,7 @@ import {
   InstallStateError,
   installProfileStatePath,
   type InstallStateErrorCode,
-} from '../installer/install-state';
+} from '../../effects/host-config/install-state';
 import { selectionLabel, type PluginId, type PluginSelection } from '../../core/skill-surface/plugin-manifest';
 import { architecturePort, isArchitectureUnavailable, type ArchitectureProjectionReadinessV1 } from '../../core/architecture/contracts';
 import { globalArchitectureSectionPresent } from '../../effects/configuration/global-configuration';
