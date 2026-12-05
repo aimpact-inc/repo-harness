@@ -170,6 +170,14 @@ describe('single affected verification and daily fallback', () => {
     expect(await analyzeAffectedTests([fixture], withoutConsumer, [])).toMatchObject({ tests: [], uncovered: [fixture] });
   });
 
+  test('desktop paths are covered by the desktop workflow and fail closed without it', async () => {
+    const paths = ['desktop/app/App.tsx', '.github/workflows/desktop.yml'];
+    const withWorkflow = new Map([['desktop/app/App.tsx', ''], ['.github/workflows/desktop.yml', '']]);
+    expect(await analyzeAffectedTests(paths, withWorkflow, [])).toMatchObject({ tests: [], uncovered: [] });
+    const withoutWorkflow = new Map([['desktop/app/App.tsx', '']]);
+    expect(await analyzeAffectedTests(paths, withoutWorkflow, [])).toMatchObject({ tests: [], uncovered: paths });
+  });
+
   test('round 2: directory audit cites the matching reference and does not hide an execution edge', async () => {
     const root = 'src/base.ts', dependency = 'src/entry.ts', consumer = 'tests/final.test.ts';
     const baseline = new Map([[root, new Set([dependency])], [dependency, new Set([consumer])]]);
