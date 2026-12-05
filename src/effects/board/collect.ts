@@ -9,9 +9,9 @@ import { GITHUB_REPOSITORY } from '../../core/board/github-repository';
 import { sha256Hex } from '../../core/evidence/sha256';
 import { prMergeNotes } from '../../core/board/merge';
 import {
-  BOARD_PAGE, BOARD_PARENT_COMMENT_LIMIT, BOARD_SUB_ISSUE_PAGES, BoardSourceError, decodeIssueComments, decodeRestBlockedBy,
-  decodeRestIssue, decodeRestPrCandidates, decodeRestRepairCandidates, decodeRestRepository,
-  type BoardCommentPageV1, type BoardCommentV1, type BoardParentReadV1, type BoardPullRequestFileV1, type BoardPullRequestReadV1, type BoardRollupContextV1,
+  BOARD_PAGE, BOARD_PARENT_COMMENT_LIMIT, BOARD_PULL_REQUEST_FILE_LIMIT, BOARD_SUB_ISSUE_PAGES, BoardSourceError, decodeIssueComments, decodeRestBlockedBy,
+  decodeRestIssue, decodeRestPrCandidateMeta, decodeRestRepairCandidates, decodeRestRepository,
+  type BoardCommentPageV1, type BoardCommentV1, type BoardParentReadV1, type BoardPullRequestCandidateMetaV1, type BoardPullRequestFileV1, type BoardPullRequestReadV1, type BoardRollupContextV1,
 } from '../../core/board/source';
 import { decodeRestCheckRun, decodeRestHeadCommit, decodeRestPullRequest, decodeRestStatus, decodeRestWorkflow, decodeRestWorkflowRun } from '../../core/board/source-pull-request';
 import { normalizeCapabilityPath } from '../../core/capabilities/registry';
@@ -19,14 +19,19 @@ import type { PullRequestReadinessV2, PullRequestSelectionV2 } from '../../core/
 import { gitExecFile, gitSpawnSync, withoutRepositorySelectingGitEnv } from '../git/runner';
 import { collectPullRequestMergeReadiness } from '../publication/merge-readiness';
 import { readAutopilotStateIfGitRepo } from './autopilot-store';
-import { decodeDailyRun, decodeRequiredContexts, readExternalBlockers } from './collect-github';
-import { acceptanceMerge, boardReadinessTransport, defaultBranchPolicy, fixDeltaFiles, generatedArtifactPaths, i3Paths, reviewScopeLineLimit, tierEvidence } from './collect-review-evidence';
-import { acceptance, carriedPassContext, dualReview, effectiveTier, requiredCheck, reviewRule, round3FixCheckContext, tierOf, type BoardReviewEvidenceV1, type FixDeltaInputV1 } from '../../core/board/review-rules';
+import { decodeDailyRun, decodeRequiredContexts, readExternalBlockers, readExternalBlockersAsync } from './collect-github';
+import {
+  acceptanceMerge, boardReadinessTransport, defaultBranchPolicy, defaultBranchPolicyAsync, fixDeltaFiles, fixDeltaFilesAsync,
+  generatedArtifactPaths, i3Paths, reviewScopeLineLimit, tierEvidence, tierEvidenceAsync,
+} from './collect-review-evidence';
+import { acceptance, carriedPassContext, dualReview, effectiveTier, requiredCheck, reviewRule, round3FixCheckContext, tierOf, type BoardPullRequestTierEvidenceV1, type BoardReviewEvidenceV1, type FixDeltaInputV1 } from '../../core/board/review-rules';
 import type { RetroRunV1 } from '../../core/board/retro';
 import { execution, seatBranch, tooling } from './collect-seat-observations';
-import { createKeyedSources, readinessKey, type KeyedSources } from './keyed-sources';
+import { closedPullRequestKey, createKeyedSources, readinessKey, type KeyedSources } from './keyed-sources';
 
 const GH_TIMEOUT_MS = 30_000;
+/** Default concurrency ceiling for parallel `gh` reads within one board read. */
+export const BOARD_GH_CONCURRENCY = 6;
 /**
  * The stdout limit of one gh call. A read that reaches it fails with this
  * number, because the child is killed and its cut output is no JSON. The
@@ -82,6 +87,86 @@ export interface BoardCollectInput {
 }
 
 export type GhInput = Pick<BoardCollectInput, 'repo_root' | 'gh_bin' | 'gh_runner' | 'timeout_ms'>;
+export type GhAsyncRunner = (args: readonly string[]) => GhCallResult | Promise<GhCallResult>;
+export type GhAsyncInput = Omit<GhInput, 'gh_runner'> & { readonly gh_runner?: GhAsyncRunner };
+export type BoardCollectAsyncInput = Omit<BoardCollectInput, 'gh_runner'> & { readonly gh_runner?: GhAsyncRunner };
+
+type LeafGhAsync = (args: readonly string[]) => Promise<GhCallResult>;
+type ConcurrencyLimiter = <T>(task: () => Promise<T>) => Promise<T>;
+
+function createConcurrencyLimiter(limit: number): ConcurrencyLimiter {
+  let active = 0;
+  const queue: (() => void)[] = [];
+  return async <T>(task: () => Promise<T>): Promise<T> => {
+    if (active < limit) {
+      active += 1;
+    } else {
+      await new Promise<void>(resolve => { queue.push(resolve); });
+    }
+    try {
+      return await task();
+    } finally {
+      const next = queue.shift();
+      if (next !== undefined) next();
+      else active -= 1;
+    }
+  };
+}
+
+function preferFatalError(current: unknown, hasCurrent: boolean, next: unknown): boolean {
+  return !hasCurrent || (next instanceof GhOutputLimitError && !(current instanceof GhOutputLimitError));
+}
+
+async function allSettledOrThrow<T extends readonly unknown[] | []>(
+  promises: T,
+): Promise<{ -readonly [K in keyof T]: Awaited<T[K]> }> {
+  const settled = await Promise.allSettled(promises);
+  let hasError = false;
+  let firstError: unknown;
+  for (const entry of settled) {
+    if (entry.status === 'rejected' && preferFatalError(firstError, hasError, entry.reason)) {
+      hasError = true;
+      firstError = entry.reason;
+    }
+  }
+  if (hasError) throw firstError;
+  return settled.map(entry => (entry as PromiseFulfilledResult<unknown>).value) as { -readonly [K in keyof T]: Awaited<T[K]> };
+}
+
+async function mapConcurrent<T, R>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  let hasError = false;
+  let firstError: unknown;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (!hasError) {
+      const index = nextIndex;
+      if (index >= items.length) return;
+      nextIndex += 1;
+      try {
+        results[index] = await worker(items[index]!, index);
+      } catch (error) {
+        if (preferFatalError(firstError, hasError, error)) {
+          hasError = true;
+          firstError = error;
+        }
+      }
+    }
+  });
+  await Promise.all(workers);
+  if (hasError) throw firstError;
+  return results;
+}
+
+function isBufferLimitError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return code === 'ENOBUFS' || code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
+}
 
 function bufferLimitError(args: readonly string[]): GhOutputLimitError {
   return new GhOutputLimitError(`gh ${args.slice(0, 2).join(' ')} printed more than the ${GH_MAX_BUFFER_BYTES}-byte maxBuffer limit`);
@@ -92,13 +177,53 @@ export function runGh(input: GhInput, args: readonly string[]): GhCallResult {
   const result = input.gh_runner?.(args) ?? spawnSync(input.gh_bin ?? process.env.REPO_HARNESS_GH_BIN ?? 'gh', [...args], {
     cwd: input.repo_root, env: { ...process.env, GH_HOST: 'github.com' }, encoding: 'utf-8', timeout: input.timeout_ms ?? GH_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: GH_MAX_BUFFER_BYTES,
   });
-  if ((result.error as NodeJS.ErrnoException | undefined)?.code === 'ENOBUFS') throw bufferLimitError(args);
+  if (isBufferLimitError(result.error)) throw bufferLimitError(args);
+  return result;
+}
+
+/** Async counterpart of `runGh`: uses `execFile` with the same timeout, SIGKILL, `GH_MAX_BUFFER_BYTES` and `gh_runner` seam. */
+export async function runGhAsync(input: GhAsyncInput, args: readonly string[]): Promise<GhCallResult> {
+  if (input.gh_runner !== undefined) {
+    const result = await input.gh_runner(args);
+    if (isBufferLimitError(result.error)) throw bufferLimitError(args);
+    return result;
+  }
+  const result = await new Promise<GhCallResult>((resolve) => {
+    execFile(input.gh_bin ?? process.env.REPO_HARNESS_GH_BIN ?? 'gh', [...args], {
+      cwd: input.repo_root,
+      env: { ...process.env, GH_HOST: 'github.com' },
+      encoding: 'utf-8',
+      timeout: input.timeout_ms ?? GH_TIMEOUT_MS,
+      killSignal: 'SIGKILL',
+      maxBuffer: GH_MAX_BUFFER_BYTES,
+    }, (error: ExecFileException | null, stdout: string, stderr: string) => {
+      if (error === null) {
+        resolve({ status: 0, stdout, stderr, signal: null });
+        return;
+      }
+      if (typeof error.code === 'number') {
+        resolve({ status: error.code, stdout, stderr, signal: error.signal ?? null });
+        return;
+      }
+      resolve({ status: null, stdout, stderr, signal: error.signal ?? null, error });
+    });
+  });
+  if (isBufferLimitError(result.error)) throw bufferLimitError(args);
   return result;
 }
 
 /** One gh call that prints JSON; a failed call or invalid JSON is a `BoardCollectError`. */
 export function readGhJson(input: GhInput, args: readonly string[]): unknown {
   return ghJson(args, runGh(input, args));
+}
+
+async function readGhJsonWith(gh: LeafGhAsync, args: readonly string[]): Promise<unknown> {
+  return ghJson(args, await gh(args));
+}
+
+/** Async counterpart of `readGhJson`; preserves `BoardCollectError` and `GhOutputLimitError`. */
+export async function readGhJsonAsync(input: GhAsyncInput, args: readonly string[]): Promise<unknown> {
+  return ghJson(args, await runGhAsync(input, args));
 }
 
 // A page of 20 comment bodies fits under the gh stdout limit even with JSON escaping.
@@ -212,6 +337,18 @@ function dailyRun(input: BoardCollectInput, repository: string, branch: string):
   return decodeDailyRun(body, branch);
 }
 
+async function dailyRunAsync(gh: LeafGhAsync, repository: string, branch: string): Promise<BoardDailyRunInputV1> {
+  let body: unknown;
+  try {
+    body = await readGhJsonWith(gh, ['api', '--hostname', 'github.com',
+      `repos/${repository}/actions/workflows/ci.yml/runs?event=schedule&status=completed&per_page=1&branch=${encodeURIComponent(branch)}`]);
+  } catch (error) {
+    if (error instanceof BoardCollectError && !(error instanceof GhOutputLimitError)) return { status: 'unavailable', reason: 'github_unavailable' };
+    throw error;
+  }
+  return decodeDailyRun(body, branch);
+}
+
 /**
  * The required status contexts of one base branch: `required_status_checks.contexts` of its protection, the read that the publication
  * readiness also makes. GitHub is the only authority for the names, so a failed read or a missing, empty or non-string list is
@@ -223,6 +360,17 @@ function requiredContexts(input: BoardCollectInput, repository: string, base: st
     body = readGhJson(input, ['api', '--hostname', 'github.com', `repos/${repository}/branches/${encodeURIComponent(base)}/protection`]);
   } catch (error) {
     // Every failed protection read, an output-limit one included, is the board state `unavailable`; the message keeps the cause.
+    if (error instanceof BoardCollectError) return { status: 'unavailable', reason: error.message };
+    throw error;
+  }
+  return decodeRequiredContexts(body, base);
+}
+
+async function requiredContextsAsync(gh: LeafGhAsync, repository: string, base: string): Promise<BoardRequiredContextsV1> {
+  let body: unknown;
+  try {
+    body = await readGhJsonWith(gh, ['api', '--hostname', 'github.com', `repos/${repository}/branches/${encodeURIComponent(base)}/protection`]);
+  } catch (error) {
     if (error instanceof BoardCollectError) return { status: 'unavailable', reason: error.message };
     throw error;
   }
@@ -330,12 +478,54 @@ export async function readLocalRepositoryIdAsync(input: {
   return repositoryId(ghJson(REPOSITORY_ID_ARGS, result));
 }
 
-/** The parent, its sub-issues and their protocol evidence, via GitHub REST. */
-export function readParent(input: GhInput & Pick<BoardCollectInput, 'repository' | 'parent' | 'now'>): {
+function mergePrCandidateMeta(
+  target: Map<number, BoardPullRequestCandidateMetaV1>,
+  entry: BoardPullRequestCandidateMetaV1,
+): void {
+  const existing = target.get(entry.number);
+  if (existing === undefined) {
+    target.set(entry.number, entry);
+    return;
+  }
+  const state = existing.state === 'open' || entry.state === 'open'
+    ? 'open'
+    : existing.state === 'closed' && entry.state === 'closed'
+      ? 'closed'
+      : null;
+  const updated_at = existing.updated_at !== null && entry.updated_at !== null && existing.updated_at === entry.updated_at
+    ? existing.updated_at
+    : null;
+  target.set(entry.number, { number: entry.number, state, updated_at });
+}
+
+function validateSubIssues(
+  children: readonly ReturnType<typeof decodeRestIssue>[],
+  expectedCount: number,
+  parentNumber: number,
+  repository: string,
+): Map<number, string> {
+  if (children.length !== expectedCount) throw new BoardSourceError('the sub-issue read does not match the parent count');
+  const bodies = new Map<number, string>();
+  for (const child of children) {
+    const number = child.issue.number;
+    if (bodies.has(number)) throw new BoardSourceError(`sub-issue #${number} is on more than one page`);
+    if (child.parent?.number !== parentNumber || child.parent.repository.toLowerCase() !== repository.toLowerCase()) {
+      throw new BoardSourceError(`sub-issue #${number} does not name the selected parent`);
+    }
+    bodies.set(number, child.body);
+  }
+  return bodies;
+}
+
+export interface BoardParentCollectResult {
   readonly parent: BoardParentReadV1;
   readonly observed_at: string;
   readonly bodies: ReadonlyMap<number, string>;
-} {
+  readonly candidate_meta: ReadonlyMap<number, BoardPullRequestCandidateMetaV1>;
+}
+
+/** The parent, its sub-issues and their protocol evidence, via GitHub REST. */
+export function readParent(input: GhInput & Pick<BoardCollectInput, 'repository' | 'parent' | 'now'>): BoardParentCollectResult {
   if (input.repository !== undefined && !GITHUB_REPOSITORY.test(input.repository)) throw new BoardCollectError('the GitHub repository is invalid');
   const observedAt = (input.now?.() ?? new Date()).toISOString();
   const get = (endpoint: string) => readGhJson(input, ['api', '--hostname', 'github.com', endpoint]);
@@ -348,21 +538,20 @@ export function readParent(input: GhInput & Pick<BoardCollectInput, 'repository'
   const root = decodeRestIssue(get(issuePath), repository, input.parent);
   const children = readRestList(input, `${issuePath}/sub_issues`, BOARD_PAGE.sub_issues, BOARD_SUB_ISSUE_PAGES)
     .map(row => decodeRestIssue(row, repository));
-  if (children.length !== root.sub_issue_count) throw new BoardSourceError('the sub-issue read does not match the parent count');
-  const bodies = new Map<number, string>();
+  const bodies = validateSubIssues(children, root.sub_issue_count, input.parent, repository);
   const parentComments = readKnownIssueComments(input, repository, input.parent, root.comment_count, BOARD_PARENT_COMMENT_LIMIT);
+  const candidateMeta = new Map<number, BoardPullRequestCandidateMetaV1>();
   const subIssues = children.map(child => {
     const number = child.issue.number;
-    if (bodies.has(number)) throw new BoardSourceError(`sub-issue #${number} is on more than one page`);
-    if (child.parent?.number !== input.parent || child.parent.repository.toLowerCase() !== repository.toLowerCase()) {
-      throw new BoardSourceError(`sub-issue #${number} does not name the selected parent`);
-    }
-    bodies.set(number, child.body);
+    const comments = readKnownIssueComments(input, repository, number, child.comment_count);
+    const blocked_by = readBlockedBy(input, repository, number, child.blocker_count);
+    const timeline = readTimelinePullRequests(input, repository, number);
+    for (const entry of timeline.meta) mergePrCandidateMeta(candidateMeta, entry);
     return {
       ...child.issue,
-      comments: readKnownIssueComments(input, repository, number, child.comment_count),
-      blocked_by: readBlockedBy(input, repository, number, child.blocker_count),
-      pull_request_candidates: readTimelinePullRequests(input, repository, number),
+      comments,
+      blocked_by,
+      pull_request_candidates: timeline.numbers,
     };
   });
   const search = encodeURIComponent(`repo:${repository} is:issue is:open in:title "CI repair"`);
@@ -370,11 +559,89 @@ export function readParent(input: GhInput & Pick<BoardCollectInput, 'repository'
   const parent: BoardParentReadV1 = {
     repository: repo, parent: { ...root.issue, comments: parentComments }, sub_issues: subIssues, repair_candidates: repairs,
   };
-  return { parent, observed_at: observedAt, bodies };
+  return { parent, observed_at: observedAt, bodies, candidate_meta: candidateMeta };
+}
+
+async function readParentWithRunner(
+  input: Pick<BoardCollectInput, 'repository' | 'parent' | 'now'>,
+  gh: LeafGhAsync,
+): Promise<BoardParentCollectResult> {
+  if (input.repository !== undefined && !GITHUB_REPOSITORY.test(input.repository)) throw new BoardCollectError('the GitHub repository is invalid');
+  const observedAt = (input.now?.() ?? new Date()).toISOString();
+  const get = (endpoint: string) => readGhJsonWith(gh, ['api', '--hostname', 'github.com', endpoint]);
+  const repo = decodeRestRepository(await get(`repos/${input.repository ?? '{owner}/{repo}'}`));
+  const repository = repo.name_with_owner;
+  if (input.repository !== undefined && input.repository.toLowerCase() !== repository.toLowerCase()) {
+    throw new BoardSourceError(`repository is ${repository}, expected ${input.repository}`);
+  }
+  const issuePath = `repos/${repository}/issues/${input.parent}`;
+  const search = encodeURIComponent(`repo:${repository} is:issue is:open in:title "CI repair"`);
+  const [rawRoot, rawChildren, rawRepairs] = await allSettledOrThrow([
+    get(issuePath),
+    readRestListAsync(gh, `${issuePath}/sub_issues`, BOARD_PAGE.sub_issues, BOARD_SUB_ISSUE_PAGES),
+    get(`search/issues?q=${search}&per_page=${BOARD_PAGE.repairs}`),
+  ]);
+  const root = decodeRestIssue(rawRoot, repository, input.parent);
+  const children = rawChildren.map(row => decodeRestIssue(row, repository));
+  const bodies = validateSubIssues(children, root.sub_issue_count, input.parent, repository);
+  const repairs = decodeRestRepairCandidates(rawRepairs);
+  const [parentComments, subResults] = await allSettledOrThrow([
+    readKnownIssueCommentsAsync(gh, repository, input.parent, root.comment_count, BOARD_PARENT_COMMENT_LIMIT),
+    mapConcurrent(children, BOARD_GH_CONCURRENCY, async child => {
+      const number = child.issue.number;
+      const [comments, blocked_by, timeline] = await allSettledOrThrow([
+        readKnownIssueCommentsAsync(gh, repository, number, child.comment_count),
+        readBlockedByAsync(gh, repository, number, child.blocker_count),
+        readTimelinePullRequestsAsync(gh, repository, number),
+      ]);
+      return {
+        subIssue: {
+          ...child.issue,
+          comments,
+          blocked_by,
+          pull_request_candidates: timeline.numbers,
+        },
+        meta: timeline.meta,
+      };
+    }),
+  ]);
+  const candidateMeta = new Map<number, BoardPullRequestCandidateMetaV1>();
+  for (const result of subResults) {
+    for (const entry of result.meta) mergePrCandidateMeta(candidateMeta, entry);
+  }
+  const parent: BoardParentReadV1 = {
+    repository: repo,
+    parent: { ...root.issue, comments: parentComments },
+    sub_issues: subResults.map(result => result.subIssue),
+    repair_candidates: repairs,
+  };
+  return { parent, observed_at: observedAt, bodies, candidate_meta: candidateMeta };
+}
+
+/** Async counterpart of `readParent`: reads independent sub-issue threads, blockers and timelines with bounded concurrency. */
+export async function readParentAsync(input: GhAsyncInput & Pick<BoardCollectInput, 'repository' | 'parent' | 'now'>): Promise<BoardParentCollectResult> {
+  const limiter = createConcurrencyLimiter(BOARD_GH_CONCURRENCY);
+  return readParentWithRunner(input, args => limiter(() => runGhAsync(input, args)));
 }
 
 function readKnownIssueComments(input: GhInput, repository: string, number: number, count: number, limit?: number): BoardCommentPageV1 {
   return count === 0 ? { truncated: false, comments: [] } : readIssueComments(input, repository, number, limit);
+}
+
+async function readIssueCommentsAsync(gh: LeafGhAsync, repository: string, number: number, limit?: number): Promise<BoardCommentPageV1> {
+  const subject = `repos/${repository}/issues/${number}/comments`;
+  const comments: BoardCommentV1[] = [];
+  for (let page = 1; ; page += 1) {
+    const endpoint = `${subject}?per_page=${ISSUE_COMMENT_PAGE_SIZE}&page=${page}`;
+    const batch = decodeIssueComments(await readGhJsonWith(gh, ['api', '--hostname', 'github.com', endpoint]), endpoint);
+    comments.push(...batch);
+    if (limit !== undefined && comments.length > limit) throw new BoardSourceError(`#${number} has more than ${limit} comments`);
+    if (batch.length < ISSUE_COMMENT_PAGE_SIZE) return { truncated: false, comments };
+  }
+}
+
+async function readKnownIssueCommentsAsync(gh: LeafGhAsync, repository: string, number: number, count: number, limit?: number): Promise<BoardCommentPageV1> {
+  return count === 0 ? { truncated: false, comments: [] } : readIssueCommentsAsync(gh, repository, number, limit);
 }
 
 function readBlockedBy(input: GhInput, repository: string, number: number, count: number) {
@@ -384,22 +651,51 @@ function readBlockedBy(input: GhInput, repository: string, number: number, count
   return blockedBy;
 }
 
+async function readBlockedByAsync(gh: LeafGhAsync, repository: string, number: number, count: number) {
+  if (count === 0) return [];
+  const blockedBy = decodeRestBlockedBy(await readRestListAsync(gh, `repos/${repository}/issues/${number}/dependencies/blocked_by`), repository);
+  if (blockedBy.length !== count) throw new BoardSourceError(`#${number} blocked-by links do not match the issue count`);
+  return blockedBy;
+}
+
 /** REST timeline pages carry comment bodies alongside cross-references. Keep one page in the subprocess buffer. */
-function readTimelinePullRequests(input: GhInput, repository: string, number: number): readonly number[] {
-  const candidates = new Set<number>();
+function readTimelinePullRequests(input: GhInput, repository: string, number: number): {
+  readonly numbers: readonly number[];
+  readonly meta: readonly BoardPullRequestCandidateMetaV1[];
+} {
+  const candidates = new Map<number, BoardPullRequestCandidateMetaV1>();
   const path = `repos/${repository}/issues/${number}/timeline`;
   for (let page = 1; ; page++) {
     const endpoint = `${path}?per_page=${ISSUE_COMMENT_PAGE_SIZE}&page=${page}`;
     const rows = readGhJson(input, ['api', '--hostname', 'github.com', endpoint]);
     if (!Array.isArray(rows)) throw new BoardSourceError(`${path} has no timeline event list`);
-    for (const candidate of decodeRestPrCandidates(rows, repository)) candidates.add(candidate);
-    if (rows.length < ISSUE_COMMENT_PAGE_SIZE) return [...candidates].sort((left, right) => left - right);
+    for (const entry of decodeRestPrCandidateMeta(rows, repository)) mergePrCandidateMeta(candidates, entry);
+    if (rows.length < ISSUE_COMMENT_PAGE_SIZE) {
+      const numbers = [...candidates.keys()].sort((left, right) => left - right);
+      return { numbers, meta: numbers.map(candidate => candidates.get(candidate)!) };
+    }
   }
 }
 
-/** gh consumes the REST Link header and returns one array per page. */
-function readRestList(input: GhInput, path: string, perPage = 100, pageLimit?: number): unknown[] {
-  const pages = readGhJson(input, ['api', '--hostname', 'github.com', `${path}?per_page=${perPage}`, '--paginate', '--slurp']);
+async function readTimelinePullRequestsAsync(gh: LeafGhAsync, repository: string, number: number): Promise<{
+  readonly numbers: readonly number[];
+  readonly meta: readonly BoardPullRequestCandidateMetaV1[];
+}> {
+  const candidates = new Map<number, BoardPullRequestCandidateMetaV1>();
+  const path = `repos/${repository}/issues/${number}/timeline`;
+  for (let page = 1; ; page++) {
+    const endpoint = `${path}?per_page=${ISSUE_COMMENT_PAGE_SIZE}&page=${page}`;
+    const rows = await readGhJsonWith(gh, ['api', '--hostname', 'github.com', endpoint]);
+    if (!Array.isArray(rows)) throw new BoardSourceError(`${path} has no timeline event list`);
+    for (const entry of decodeRestPrCandidateMeta(rows, repository)) mergePrCandidateMeta(candidates, entry);
+    if (rows.length < ISSUE_COMMENT_PAGE_SIZE) {
+      const numbers = [...candidates.keys()].sort((left, right) => left - right);
+      return { numbers, meta: numbers.map(candidate => candidates.get(candidate)!) };
+    }
+  }
+}
+
+function decodeRestListPages(pages: unknown, path: string, pageLimit?: number): unknown[] {
   if (!Array.isArray(pages) || pages.length === 0 || !pages.every(Array.isArray)) {
     throw new BoardSourceError(`${path} has no REST page list`);
   }
@@ -407,25 +703,64 @@ function readRestList(input: GhInput, path: string, perPage = 100, pageLimit?: n
   return pages.flat();
 }
 
-function readRestObjectList(input: GhInput, endpoint: string, key: string): unknown[] {
-  const pages = readGhJson(input, ['api', '--hostname', 'github.com', endpoint, '--paginate', '--slurp']);
+/** gh consumes the REST Link header and returns one array per page. */
+function readRestList(input: GhInput, path: string, perPage = 100, pageLimit?: number): unknown[] {
+  const pages = readGhJson(input, ['api', '--hostname', 'github.com', `${path}?per_page=${perPage}`, '--paginate', '--slurp']);
+  return decodeRestListPages(pages, path, pageLimit);
+}
+
+async function readRestListAsync(gh: LeafGhAsync, path: string, perPage = 100, pageLimit?: number): Promise<unknown[]> {
+  const pages = await readGhJsonWith(gh, ['api', '--hostname', 'github.com', `${path}?per_page=${perPage}`, '--paginate', '--slurp']);
+  return decodeRestListPages(pages, path, pageLimit);
+}
+
+function decodeRestObjectListPages(pages: unknown, endpoint: string, key: string): unknown[] {
   if (!Array.isArray(pages) || pages.length === 0) throw new BoardSourceError(`${endpoint} has no pages`);
   const rows = pages.flatMap(page => {
     if (!Array.isArray(page?.[key])) throw new BoardSourceError(`${endpoint} has no ${key} list`);
     return page[key] as unknown[];
   });
-  if (rows.length !== pages[0].total_count) throw new BoardSourceError(`${endpoint} has incomplete ${key}`);
+  if (rows.length !== (pages[0] as { total_count?: unknown }).total_count) throw new BoardSourceError(`${endpoint} has incomplete ${key}`);
   return rows;
+}
+
+function readRestObjectList(input: GhInput, endpoint: string, key: string): unknown[] {
+  const pages = readGhJson(input, ['api', '--hostname', 'github.com', endpoint, '--paginate', '--slurp']);
+  return decodeRestObjectListPages(pages, endpoint, key);
+}
+
+async function readRestObjectListAsync(gh: LeafGhAsync, endpoint: string, key: string): Promise<unknown[]> {
+  const pages = await readGhJsonWith(gh, ['api', '--hostname', 'github.com', endpoint, '--paginate', '--slurp']);
+  return decodeRestObjectListPages(pages, endpoint, key);
+}
+
+function decodeWorkflowMap(rows: readonly unknown[]): ReadonlyMap<number, string> {
+  return new Map(rows.map(row => {
+    const workflow = decodeRestWorkflow(row);
+    return [workflow.id, workflow.name] as const;
+  }));
 }
 
 /** The workflow names of the repository by workflow id, read once per board read on first use. */
 function workflowNameReader(input: GhInput, repository: string): () => ReadonlyMap<number, string> {
   let names: ReadonlyMap<number, string> | undefined;
-  return () => names ??= new Map(readRestObjectList(input, `repos/${repository}/actions/workflows?per_page=100`, 'workflows')
-    .map(row => {
-      const workflow = decodeRestWorkflow(row);
-      return [workflow.id, workflow.name] as const;
-    }));
+  return () => names ??= decodeWorkflowMap(readRestObjectList(input, `repos/${repository}/actions/workflows?per_page=100`, 'workflows'));
+}
+
+function workflowNameReaderAsync(gh: LeafGhAsync, repository: string): () => Promise<ReadonlyMap<number, string>> {
+  let pending: Promise<ReadonlyMap<number, string>> | undefined;
+  return () => pending ??= readRestObjectListAsync(gh, `repos/${repository}/actions/workflows?per_page=100`, 'workflows').then(decodeWorkflowMap);
+}
+
+function assembleRollup(
+  checks: readonly ReturnType<typeof decodeRestCheckRun>[],
+  workflows: ReadonlyMap<number, { readonly name: string; readonly event: string }>,
+  statuses: readonly BoardRollupContextV1[],
+): readonly BoardRollupContextV1[] {
+  return [...checks.map(({ actions, suite_id, ...check }) => {
+    const workflow = actions ? workflows.get(suite_id) ?? null : null;
+    return { ...check, workflow, ...(actions && workflow === null ? { unbound_workflow_suite: suite_id } : {}) };
+  }), ...statuses];
 }
 
 function readRestRollup(input: GhInput, repository: string, headSha: string, workflowNames: () => ReadonlyMap<number, string>): readonly BoardRollupContextV1[] {
@@ -440,12 +775,38 @@ function readRestRollup(input: GhInput, repository: string, headSha: string, wor
         if (name === undefined) throw new BoardSourceError(`Actions workflow ${run.workflow_id} of ${headSha} is not in the workflow list`);
         return [run.suite_id, { name, event: run.event }] as const;
       }))
-    : new Map();
+    : new Map<number, { readonly name: string; readonly event: string }>();
   const statuses = readRestList(input, `${commit}/statuses`).map(decodeRestStatus);
-  return [...checks.map(({ actions, suite_id, ...check }) => {
-    const workflow = actions ? workflows.get(suite_id) ?? null : null;
-    return { ...check, workflow, ...(actions && workflow === null ? { unbound_workflow_suite: suite_id } : {}) };
-  }), ...statuses];
+  return assembleRollup(checks, workflows, statuses);
+}
+
+async function readRestRollupAsync(
+  gh: LeafGhAsync,
+  repository: string,
+  headSha: string,
+  workflowNames: () => Promise<ReadonlyMap<number, string>>,
+): Promise<readonly BoardRollupContextV1[]> {
+  const commit = `repos/${repository}/commits/${headSha}`;
+  const [rawChecks, rawStatuses] = await allSettledOrThrow([
+    readRestObjectListAsync(gh, `${commit}/check-runs?filter=all&per_page=100`, 'check_runs'),
+    readRestListAsync(gh, `${commit}/statuses`),
+  ]);
+  const checks = rawChecks.map(row => decodeRestCheckRun(row, headSha));
+  const statuses = rawStatuses.map(decodeRestStatus);
+  let workflows = new Map<number, { readonly name: string; readonly event: string }>();
+  if (checks.some(check => check.actions)) {
+    const [rawRuns, names] = await allSettledOrThrow([
+      readRestObjectListAsync(gh, `repos/${repository}/actions/runs?head_sha=${headSha}&per_page=100`, 'workflow_runs'),
+      workflowNames(),
+    ]);
+    workflows = new Map(rawRuns.map(row => {
+      const run = decodeRestWorkflowRun(row, headSha);
+      const name = names.get(run.workflow_id);
+      if (name === undefined) throw new BoardSourceError(`Actions workflow ${run.workflow_id} of ${headSha} is not in the workflow list`);
+      return [run.suite_id, { name, event: run.event }] as const;
+    }));
+  }
+  return assembleRollup(checks, workflows, statuses);
 }
 
 function readPullRequestComments(input: GhInput, repository: string, number: number, count: number): BoardCommentPageV1 {
@@ -458,55 +819,166 @@ function readPullRequestComments(input: GhInput, repository: string, number: num
   }
 }
 
+async function readPullRequestCommentsAsync(gh: LeafGhAsync, repository: string, number: number, count: number): Promise<BoardCommentPageV1> {
+  try {
+    const thread = await readKnownIssueCommentsAsync(gh, repository, number, count);
+    return { truncated: thread.comments.length < count, comments: thread.comments };
+  } catch (error) {
+    if (!(error instanceof BoardCollectError) || error instanceof GhOutputLimitError) throw error;
+    return { truncated: true, comments: [] };
+  }
+}
+
+function assertPullRequestHeadPinned(
+  number: number,
+  before: { readonly head_sha: string; readonly base_sha: string; readonly changed_files: number },
+  after: { readonly head_sha: string; readonly base_sha: string; readonly changed_files: number },
+): void {
+  if (after.head_sha !== before.head_sha || after.base_sha !== before.base_sha || after.changed_files !== before.changed_files) {
+    throw new BoardSourceError(`PR #${number} changed while reading files`);
+  }
+}
+
+function assemblePullRequestRead(
+  number: number,
+  pr: ReturnType<typeof decodeRestPullRequest>,
+  headCommittedAt: string,
+  details: readonly BoardPullRequestFileV1[] | null,
+  comments: BoardCommentPageV1,
+  rollup: readonly BoardRollupContextV1[],
+): BoardPullRequestReadV1 {
+  const additions = details?.every(file => file.additions !== null)
+    ? Object.fromEntries(details.map(file => [file.path, file.additions!])) : null;
+  const nonTest = details?.filter(file => !file.path.startsWith('tests/'));
+  const nonTestChangedLines = nonTest?.every(file => file.additions !== null && file.deletions !== null)
+    ? nonTest.reduce((sum, file) => sum + file.additions! + file.deletions!, 0) : null;
+  return {
+    number,
+    url: pr.url,
+    state: pr.state,
+    is_draft: pr.is_draft,
+    body: pr.body,
+    base_ref: pr.base_ref,
+    base_sha: pr.base_sha,
+    head_ref: pr.head_ref,
+    head_sha: pr.head_sha,
+    merged_at: pr.merged_at,
+    head_committed_at: headCommittedAt,
+    files: details?.map(file => file.path) ?? null,
+    file_details: details,
+    has_renamed_files: details?.some(file => file.previous_path !== null) ?? null,
+    file_additions: additions,
+    non_test_changed_lines: nonTestChangedLines,
+    comments,
+    readiness_inputs: {
+      changed_files: pr.changed_files, mergeable: pr.mergeable, cross_repository: pr.cross_repository,
+      updated_at: pr.updated_at, review_comment_count: pr.review_comment_count, rollup,
+    },
+  };
+}
+
+export interface ReadPullRequestsOptions {
+  readonly sources?: KeyedSources;
+  readonly candidate_meta?: ReadonlyMap<number, BoardPullRequestCandidateMetaV1>;
+  readonly now?: () => Date;
+}
+
+function cachedClosedPullRequest(
+  repository: string,
+  number: number,
+  options: ReadPullRequestsOptions | undefined,
+): BoardPullRequestReadV1 | undefined {
+  const sources = options?.sources;
+  const meta = options?.candidate_meta?.get(number);
+  if (sources === undefined || meta === undefined) return undefined;
+  const key = closedPullRequestKey({ repository, number, updated_at: meta.updated_at, state: meta.state });
+  return sources.getPullRequest(key, options?.now?.() ?? new Date());
+}
+
 /** Read one metadata record per cross-referenced PR. Head-addressed checks and the file comparison use that selection. */
-export function readPullRequests(input: GhInput, owner: string, name: string, numbers: readonly number[]): BoardPullRequestReadV1[] {
+export function readPullRequests(
+  input: GhInput,
+  owner: string,
+  name: string,
+  numbers: readonly number[],
+  options?: ReadPullRequestsOptions,
+): BoardPullRequestReadV1[] {
   const repository = `${owner}/${name}`;
   const get = (path: string) => readGhJson(input, ['api', '--hostname', 'github.com', `repos/${repository}/${path}`]);
   const rollups = new Map<string, readonly BoardRollupContextV1[]>();
   const workflowNames = workflowNameReader(input, repository);
   return numbers.map(number => {
+    const cached = cachedClosedPullRequest(repository, number, options);
+    if (cached !== undefined) return cached;
     const target = () => decodeRestPullRequest(get(`pulls/${number}`), repository, number);
     const pr = target();
     const headCommittedAt = decodeRestHeadCommit(get(`git/commits/${pr.head_sha}`), pr.head_sha);
     const details = pagedPullRequestFiles(input, repository, number, pr.changed_files);
     if (details !== null && details.length > 0) {
-      const after = target();
-      if (after.head_sha !== pr.head_sha || after.base_sha !== pr.base_sha || after.changed_files !== pr.changed_files) {
-        throw new BoardSourceError(`PR #${number} changed while reading files`);
-      }
+      assertPullRequestHeadPinned(number, pr, target());
     }
     const comments = readPullRequestComments(input, repository, number, pr.comment_count);
     const rollup = rollups.get(pr.head_sha) ?? readRestRollup(input, repository, pr.head_sha, workflowNames);
     rollups.set(pr.head_sha, rollup);
-    const additions = details?.every(file => file.additions !== null)
-      ? Object.fromEntries(details.map(file => [file.path, file.additions!])) : null;
-    const nonTest = details?.filter(file => !file.path.startsWith('tests/'));
-    const nonTestChangedLines = nonTest?.every(file => file.additions !== null && file.deletions !== null)
-      ? nonTest.reduce((sum, file) => sum + file.additions! + file.deletions!, 0) : null;
-    return {
-      number,
-      url: pr.url,
-      state: pr.state,
-      is_draft: pr.is_draft,
-      body: pr.body,
-      base_ref: pr.base_ref,
-      base_sha: pr.base_sha,
-      head_ref: pr.head_ref,
-      head_sha: pr.head_sha,
-      merged_at: pr.merged_at,
-      head_committed_at: headCommittedAt,
-      files: details?.map(file => file.path) ?? null,
-      file_details: details,
-      has_renamed_files: details?.some(file => file.previous_path !== null) ?? null,
-      file_additions: additions,
-      non_test_changed_lines: nonTestChangedLines,
-      comments,
-      readiness_inputs: {
-        changed_files: pr.changed_files, mergeable: pr.mergeable, cross_repository: pr.cross_repository,
-        updated_at: pr.updated_at, review_comment_count: pr.review_comment_count, rollup,
-      },
-    };
+    const read = assemblePullRequestRead(number, pr, headCommittedAt, details, comments, rollup);
+    options?.sources?.setPullRequest(repository, read, options.now?.() ?? new Date());
+    return read;
   });
+}
+
+async function readPullRequestsWithRunner(
+  gh: LeafGhAsync,
+  owner: string,
+  name: string,
+  numbers: readonly number[],
+  options?: ReadPullRequestsOptions,
+): Promise<BoardPullRequestReadV1[]> {
+  const repository = `${owner}/${name}`;
+  const get = (path: string) => readGhJsonWith(gh, ['api', '--hostname', 'github.com', `repos/${repository}/${path}`]);
+  const rollups = new Map<string, Promise<readonly BoardRollupContextV1[]>>();
+  const workflowNames = workflowNameReaderAsync(gh, repository);
+  const rollupFor = (headSha: string): Promise<readonly BoardRollupContextV1[]> => {
+    let pending = rollups.get(headSha);
+    if (pending === undefined) {
+      pending = readRestRollupAsync(gh, repository, headSha, workflowNames);
+      rollups.set(headSha, pending);
+    }
+    return pending;
+  };
+  return mapConcurrent(numbers, BOARD_GH_CONCURRENCY, async number => {
+    const cached = cachedClosedPullRequest(repository, number, options);
+    if (cached !== undefined) return cached;
+    const target = async () => decodeRestPullRequest(await get(`pulls/${number}`), repository, number);
+    const pr = await target();
+    const filesAndPin = async (): Promise<readonly BoardPullRequestFileV1[] | null> => {
+      const details = await pagedPullRequestFilesAsync(gh, repository, number, pr.changed_files);
+      if (details !== null && details.length > 0) {
+        assertPullRequestHeadPinned(number, pr, await target());
+      }
+      return details;
+    };
+    const [headCommittedAt, details, comments, rollup] = await allSettledOrThrow([
+      get(`git/commits/${pr.head_sha}`).then(raw => decodeRestHeadCommit(raw, pr.head_sha)),
+      filesAndPin(),
+      readPullRequestCommentsAsync(gh, repository, number, pr.comment_count),
+      rollupFor(pr.head_sha),
+    ]);
+    const read = assemblePullRequestRead(number, pr, headCommittedAt, details, comments, rollup);
+    options?.sources?.setPullRequest(repository, read, options.now?.() ?? new Date());
+    return read;
+  });
+}
+
+/** Async counterpart of `readPullRequests`: reads PRs with bounded concurrency and reuses stored closed/merged reads. */
+export async function readPullRequestsAsync(
+  input: GhAsyncInput,
+  owner: string,
+  name: string,
+  numbers: readonly number[],
+  options?: ReadPullRequestsOptions,
+): Promise<BoardPullRequestReadV1[]> {
+  const limiter = createConcurrencyLimiter(BOARD_GH_CONCURRENCY);
+  return readPullRequestsWithRunner(args => limiter(() => runGhAsync(input, args)), owner, name, numbers, options);
 }
 
 /** One board read through a fresh keyed source store: the path of every act. */
@@ -514,39 +986,55 @@ export function collectBoard(input: BoardCollectInput): BoardV1 {
   return collectBoardThrough(input, createKeyedSources());
 }
 
+/** Async board read through a fresh keyed source store with bounded concurrent `gh` calls. */
+export async function collectBoardAsync(input: BoardCollectAsyncInput): Promise<BoardV1> {
+  return collectBoardThroughAsync(input, createKeyedSources());
+}
+
 const PULL_REQUEST_FILE_PAGE = 100;
-const PULL_REQUEST_FILE_LIMIT = 3000;
 const lineCount = (value: unknown): number | null => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+
+function appendPullRequestFilesPage(files: Map<string, BoardPullRequestFileV1>, result: GhCallResult): boolean {
+  let entries: unknown;
+  try { entries = result.status === 0 ? JSON.parse(result.stdout) : null; } catch { return false; }
+  if (!Array.isArray(entries)) return false;
+  for (const entry of entries as { filename?: unknown; status?: unknown; previous_filename?: unknown; additions?: unknown; deletions?: unknown }[]) {
+    if (typeof entry?.filename !== 'string' || entry.filename === '' || typeof entry.status !== 'string' || files.has(entry.filename)) return false;
+    const previous = typeof entry.previous_filename === 'string' && entry.previous_filename !== '' ? entry.previous_filename : null;
+    if ((entry.status === 'renamed' || entry.status === 'copied') && previous === null) return false;
+    files.set(entry.filename, {
+      path: entry.filename, status: entry.status, previous_path: previous,
+      additions: lineCount(entry.additions), deletions: lineCount(entry.deletions),
+    });
+  }
+  return true;
+}
 
 /** The file list feeds both scope and rename evidence. */
 function pagedPullRequestFiles(input: GhInput, repository: string, number: number, count: number): readonly BoardPullRequestFileV1[] | null {
-  if (count > PULL_REQUEST_FILE_LIMIT) return null;
+  if (count > BOARD_PULL_REQUEST_FILE_LIMIT) return null;
   const files = new Map<string, BoardPullRequestFileV1>();
   for (let page = 1; page <= Math.ceil(count / PULL_REQUEST_FILE_PAGE); page += 1) {
     const result = runGh(input, ['api', '--hostname', 'github.com', `repos/${repository}/pulls/${number}/files?per_page=${PULL_REQUEST_FILE_PAGE}&page=${page}`]);
-    let entries: unknown;
-    try { entries = result.status === 0 ? JSON.parse(result.stdout) : null; } catch { return null; }
-    if (!Array.isArray(entries)) return null;
-    for (const entry of entries as { filename?: unknown; status?: unknown; previous_filename?: unknown; additions?: unknown; deletions?: unknown }[]) {
-      if (typeof entry?.filename !== 'string' || entry.filename === '' || typeof entry.status !== 'string' || files.has(entry.filename)) return null;
-      const previous = typeof entry.previous_filename === 'string' && entry.previous_filename !== '' ? entry.previous_filename : null;
-      if ((entry.status === 'renamed' || entry.status === 'copied') && previous === null) return null;
-      files.set(entry.filename, {
-        path: entry.filename, status: entry.status, previous_path: previous,
-        additions: lineCount(entry.additions), deletions: lineCount(entry.deletions),
-      });
-    }
+    if (!appendPullRequestFilesPage(files, result)) return null;
   }
   return files.size === count ? [...files.values()] : null;
 }
 
-/** Read one closed issue body via REST; any HTTP, parse, or field failure records `unavailable` explicitly. */
-function readIssueBody(
-  runGh: (args: readonly string[]) => GhCallResult,
-  repository: string,
-  number: number,
-): BoardIssueBodyStateV1 {
-  const result = runGh(['api', '--hostname', 'github.com', `repos/${repository}/issues/${number}`]);
+async function pagedPullRequestFilesAsync(gh: LeafGhAsync, repository: string, number: number, count: number): Promise<readonly BoardPullRequestFileV1[] | null> {
+  if (count > BOARD_PULL_REQUEST_FILE_LIMIT) return null;
+  const pageCount = Math.ceil(count / PULL_REQUEST_FILE_PAGE);
+  if (pageCount === 0) return [];
+  const results = await allSettledOrThrow(Array.from({ length: pageCount }, (_, index) =>
+    gh(['api', '--hostname', 'github.com', `repos/${repository}/pulls/${number}/files?per_page=${PULL_REQUEST_FILE_PAGE}&page=${index + 1}`])));
+  const files = new Map<string, BoardPullRequestFileV1>();
+  for (const result of results) {
+    if (!appendPullRequestFilesPage(files, result)) return null;
+  }
+  return files.size === count ? [...files.values()] : null;
+}
+
+function parseIssueBodyResult(number: number, result: GhCallResult): BoardIssueBodyStateV1 {
   if (result.status !== 0) {
     return Object.freeze({ status: 'unavailable', reason: `gh api issue #${number} failed (exit ${result.status ?? 'signal'})` });
   }
@@ -573,64 +1061,39 @@ function readIssueBody(
   });
 }
 
-/** One board read through `sources`. Only the attention watcher keeps a store across reads. */
-export function collectBoardThrough(input: BoardCollectInput, sources: KeyedSources): BoardV1 {
-  const autopilot = readAutopilotStateIfGitRepo(input.repo_root)?.state ?? null;
-  const autopilotEnabled = autopilot !== null && isAutopilotEnabled(autopilot);
-  const { parent, observed_at: observedAt } = readParent(input);
-  const repository = parent.repository.name_with_owner;
-  const [owner, name] = repository.split('/') as [string, string];
-  const candidates = [...new Set(parent.sub_issues.flatMap(issue => issue.pull_request_candidates))].sort((left, right) => left - right);
-  const reads = readPullRequests(input, owner, name, candidates);
-  const linked = linkedPullRequests(parent, reads);
-  const open = linked.filter(read => read.state === 'open');
-  const externalBlockers = autopilotEnabled && planFromComments(parent.parent.comments).status === 'observed'
-    ? readExternalBlockers(parent, open, (repo, number) => {
-      const read = decodeRestIssue(readGhJson(input, ['api', '--hostname', 'github.com', `repos/${repo}/issues/${number}`]), repo, number);
-      return { state: read.issue.state, blocked_by: readBlockedBy(input, repo, number, read.blocker_count),
-        comments: readKnownIssueComments(input, repo, number, read.issue.state === 'open' ? read.comment_count : 0) };
-    }) : [];
-  const gh = (args: readonly string[]) => runGh(input, args);
-  const readinessTransport = boardReadinessTransport(gh, repository);
-  const readiness = open.map((read) => {
-    const selection: PullRequestSelectionV2 = {
-      provider_repository_id: String(parent.repository.database_id), repository, pr_number: read.number,
-      expected_head_sha: read.head_sha, expected_base_sha: read.base_sha,
-    };
-    const key = readinessKey({ repository_id: parent.repository.database_id, default_branch: parent.repository.default_branch, read, reads });
-    const now = input.now?.() ?? new Date();
-    return sources.readiness(key, now, () => input.readiness?.(selection) ?? collectPullRequestMergeReadiness({
-      ...selection, repo_root: input.repo_root, gh_bin: input.gh_bin, gh_runner: sources.transport(read, now, readinessTransport),
-      fatal_read_error: error => error instanceof GhOutputLimitError,
-    }));
-  });
-  const policy = defaultBranchPolicy(gh, repository, parent.repository.default_branch);
-  const i3 = i3Paths(policy);
-  const scopeLineLimit = reviewScopeLineLimit(policy);
-  const generatedPaths = generatedArtifactPaths(policy);
-  const evidence = new Map(open.map(read => [read.number, tierEvidence(gh, repository, read, i3, autopilotEnabled)] as const));
-  const pullRequests = reads;
-  for (const read of pullRequests) {
-    if (read.state !== 'open') continue;
-    const hops = [...carriedPassContext(read).hops];
-    const r3Hop = round3FixCheckContext(read)?.hop;
-    if (r3Hop !== undefined && !hops.some(hop => hop.from === r3Hop.from && hop.to === r3Hop.to)) {
-      hops.push(r3Hop);
-    }
-    if (hops.length === 0) continue;
-    const current = evidence.get(read.number);
-    if (current === undefined) continue;
-    const collectedHops = hops.map(hop => ({ from: hop.from, to: hop.to, files: fixDeltaFiles(gh, repository, hop.from, hop.to) }));
-    evidence.set(read.number, {
-      ...current,
-      fix_delta_files: collectedHops.length === 1 ? collectedHops[0]!.files : undefined,
-      fix_delta_hops: collectedHops,
-    });
+/** Read one closed issue body via REST; any HTTP, parse, or field failure records `unavailable` explicitly. */
+function readIssueBody(
+  runGh: (args: readonly string[]) => GhCallResult,
+  repository: string,
+  number: number,
+): BoardIssueBodyStateV1 {
+  return parseIssueBodyResult(number, runGh(['api', '--hostname', 'github.com', `repos/${repository}/issues/${number}`]));
+}
+
+async function readIssueBodyAsync(gh: LeafGhAsync, repository: string, number: number): Promise<BoardIssueBodyStateV1> {
+  return parseIssueBodyResult(number, await gh(['api', '--hostname', 'github.com', `repos/${repository}/issues/${number}`]));
+}
+
+function fixDeltaHopsFor(read: BoardPullRequestReadV1) {
+  const hops = [...carriedPassContext(read).hops];
+  const r3Hop = round3FixCheckContext(read)?.hop;
+  if (r3Hop !== undefined && !hops.some(hop => hop.from === r3Hop.from && hop.to === r3Hop.to)) {
+    hops.push(r3Hop);
   }
-  const requiredContextsMap = new Map([...new Set(linked.map(read => read.base_ref))].map(base => [base, requiredContexts(input, repository, base)] as const));
-  const reviewEvidence: BoardReviewEvidenceV1 = { i3_paths: i3, pull_requests: evidence };
+  return hops;
+}
+
+function neededIssueNumbersFor(
+  repository: string,
+  parent: BoardParentReadV1,
+  open: readonly BoardPullRequestReadV1[],
+  pullRequests: readonly BoardPullRequestReadV1[],
+  requiredContextsMap: ReadonlyMap<string, BoardRequiredContextsV1>,
+  evidence: ReadonlyMap<number, BoardPullRequestTierEvidenceV1>,
+  reviewEvidence: BoardReviewEvidenceV1,
+  autopilotGate: AutopilotMergeGateV1 | undefined,
+): number[] {
   const tiers = new Map(parent.sub_issues.map(issue => [issue.number, tierOf(issue.labels)] as const));
-  const autopilotGate: AutopilotMergeGateV1 | undefined = autopilotEnabled && autopilot !== null ? { low_tier_skip: autopilot.low_tier_skip } : undefined;
   const neededIssueNumbers = new Set<number>();
   for (const raw of open) {
     const read = pullRequests.find(entry => entry.number === raw.number) ?? raw;
@@ -647,40 +1110,221 @@ export function collectBoardThrough(input: BoardCollectInput, sources: KeyedSour
     const notes = autopilotGate === undefined ? null : prMergeNotes(read.body);
     const prEvidence = evidence.get(read.number);
     const fixDelta: FixDeltaInputV1 = prEvidence?.fix_delta_hops ?? prEvidence?.fix_delta_files;
-    const carryOptions = { touches_credentials: touchesCredentials, i3_paths: i3 };
+    const carryOptions = { touches_credentials: touchesCredentials, i3_paths: reviewEvidence.i3_paths };
     const acc = acceptance(read, check, [tier], rule, notes?.verification, fixDelta, carryOptions);
     if (acc.status !== 'not_accepted') continue;
     for (const number of closes) neededIssueNumbers.add(number);
     for (const number of scopeRefs) neededIssueNumbers.add(number);
   }
+  return [...neededIssueNumbers].sort((left, right) => left - right);
+}
+
+function freezeIssueBodies(entries: readonly (readonly [number, BoardIssueBodyStateV1])[]): Readonly<Record<string, BoardIssueBodyStateV1>> {
   const issueBodies: Record<string, BoardIssueBodyStateV1> = {};
-  for (const issueNumber of [...neededIssueNumbers].sort((left, right) => left - right)) {
+  for (const [issueNumber, state] of entries) {
     Object.defineProperty(issueBodies, String(issueNumber), {
-      value: readIssueBody(gh, repository, issueNumber),
+      value: state,
       enumerable: true,
       configurable: true,
       writable: true,
     });
   }
-  const seats = execution(input.host, String(input.parent), parent.repository.database_id, new Set(parent.sub_issues.map(issue => String(issue.number))),
-    new Set(linked.map(read => String(read.number))), observedAt, seatTerminalsWithBranches, seatScreenHash);
+  return Object.freeze(issueBodies);
+}
+
+function collectOpenReadiness(
+  input: Pick<BoardCollectInput, 'repo_root' | 'gh_bin' | 'readiness' | 'now'>,
+  syncGh: (args: readonly string[]) => GhCallResult,
+  sources: KeyedSources,
+  parent: BoardParentReadV1,
+  open: readonly BoardPullRequestReadV1[],
+  reads: readonly BoardPullRequestReadV1[],
+) {
+  const repository = parent.repository.name_with_owner;
+  const readinessTransport = boardReadinessTransport(syncGh, repository);
+  return open.map((read) => {
+    const selection: PullRequestSelectionV2 = {
+      provider_repository_id: String(parent.repository.database_id), repository, pr_number: read.number,
+      expected_head_sha: read.head_sha, expected_base_sha: read.base_sha,
+    };
+    const key = readinessKey({ repository_id: parent.repository.database_id, default_branch: parent.repository.default_branch, read, reads });
+    const now = input.now?.() ?? new Date();
+    return sources.readiness(key, now, () => input.readiness?.(selection) ?? collectPullRequestMergeReadiness({
+      ...selection, repo_root: input.repo_root, gh_bin: input.gh_bin, gh_runner: sources.transport(read, now, readinessTransport),
+      fatal_read_error: error => error instanceof GhOutputLimitError,
+    }));
+  });
+}
+
+function finalizeBoard(args: {
+  readonly input: Pick<BoardCollectInput, 'repo_root' | 'parent' | 'archctx' | 'host'>;
+  readonly observedAt: string;
+  readonly parent: BoardParentReadV1;
+  readonly policy: ReturnType<typeof defaultBranchPolicy>;
+  readonly autopilot: ReturnType<typeof readAutopilotStateIfGitRepo> extends { state: infer S } | null ? S | null : never;
+  readonly externalBlockers: ReturnType<typeof readExternalBlockers>;
+  readonly reviewEvidence: BoardReviewEvidenceV1;
+  readonly scopeLineLimit: number | null;
+  readonly i3: readonly string[] | null;
+  readonly generatedPaths: readonly string[];
+  readonly issueBodies: Readonly<Record<string, BoardIssueBodyStateV1>>;
+  readonly pullRequests: readonly BoardPullRequestReadV1[];
+  readonly linked: readonly BoardPullRequestReadV1[];
+  readonly readiness: ReturnType<typeof collectOpenReadiness>;
+  readonly requiredContextsMap: ReadonlyMap<string, BoardRequiredContextsV1>;
+  readonly evidence: ReadonlyMap<number, BoardPullRequestTierEvidenceV1>;
+  readonly daily: BoardDailyRunInputV1;
+}): BoardV1 {
+  const seats = execution(
+    args.input.host,
+    String(args.input.parent),
+    args.parent.repository.database_id,
+    new Set(args.parent.sub_issues.map(issue => String(issue.number))),
+    new Set(args.linked.map(read => String(read.number))),
+    args.observedAt,
+    seatTerminalsWithBranches,
+    seatScreenHash,
+  );
   return projectBoard({
-    observed_at: observedAt,
-    parent,
-    acceptance_merge: acceptanceMerge(policy),
-    autopilot,
-    ...(externalBlockers.length === 0 ? {} : { autopilot_external_blockers: externalBlockers }),
-    review_evidence: reviewEvidence,
-    review_scope_line_limit: scopeLineLimit,
-    review_i3_paths: i3,
-    generated_artifact_paths: generatedPaths,
-    issue_bodies: Object.freeze(issueBodies),
-    pull_requests: pullRequests,
-    readiness,
-    required_contexts: requiredContextsMap,
-    path_owners: pathOwners(input, linked, new Map([...evidence].map(([number, entry]) => [number, entry.rename_sources]))),
+    observed_at: args.observedAt,
+    parent: args.parent,
+    acceptance_merge: acceptanceMerge(args.policy),
+    autopilot: args.autopilot,
+    ...(args.externalBlockers.length === 0 ? {} : { autopilot_external_blockers: args.externalBlockers }),
+    review_evidence: args.reviewEvidence,
+    review_scope_line_limit: args.scopeLineLimit,
+    review_i3_paths: args.i3,
+    generated_artifact_paths: args.generatedPaths,
+    issue_bodies: args.issueBodies,
+    pull_requests: args.pullRequests,
+    readiness: args.readiness,
+    required_contexts: args.requiredContextsMap,
+    path_owners: pathOwners(args.input, args.linked, new Map([...args.evidence].map(([number, entry]) => [number, entry.rename_sources]))),
     ...seats,
-    daily_run: dailyRun(input, repository, parent.repository.default_branch),
-    tooling: tooling(input.host),
+    daily_run: args.daily,
+    tooling: tooling(args.input.host),
+  });
+}
+
+/** One board read through `sources`. Only the attention watcher keeps a store across reads. */
+export function collectBoardThrough(input: BoardCollectInput, sources: KeyedSources): BoardV1 {
+  const autopilot = readAutopilotStateIfGitRepo(input.repo_root)?.state ?? null;
+  const autopilotEnabled = autopilot !== null && isAutopilotEnabled(autopilot);
+  const { parent, observed_at: observedAt, candidate_meta: candidateMeta } = readParent(input);
+  const repository = parent.repository.name_with_owner;
+  const [owner, name] = repository.split('/') as [string, string];
+  const candidates = [...new Set(parent.sub_issues.flatMap(issue => issue.pull_request_candidates))].sort((left, right) => left - right);
+  const reads = readPullRequests(input, owner, name, candidates, { sources, candidate_meta: candidateMeta, now: input.now });
+  const linked = linkedPullRequests(parent, reads);
+  const open = linked.filter(read => read.state === 'open');
+  const externalBlockers = autopilotEnabled && planFromComments(parent.parent.comments).status === 'observed'
+    ? readExternalBlockers(parent, open, (repo, number) => {
+      const read = decodeRestIssue(readGhJson(input, ['api', '--hostname', 'github.com', `repos/${repo}/issues/${number}`]), repo, number);
+      return { state: read.issue.state, blocked_by: readBlockedBy(input, repo, number, read.blocker_count),
+        comments: readKnownIssueComments(input, repo, number, read.issue.state === 'open' ? read.comment_count : 0) };
+    }) : [];
+  const gh = (args: readonly string[]) => runGh(input, args);
+  const readiness = collectOpenReadiness(input, gh, sources, parent, open, reads);
+  const policy = defaultBranchPolicy(gh, repository, parent.repository.default_branch);
+  const i3 = i3Paths(policy);
+  const scopeLineLimit = reviewScopeLineLimit(policy);
+  const generatedPaths = generatedArtifactPaths(policy);
+  const evidence = new Map(open.map(read => [read.number, tierEvidence(gh, repository, read, i3, autopilotEnabled)] as const));
+  const pullRequests = reads;
+  for (const read of pullRequests) {
+    if (read.state !== 'open') continue;
+    const hops = fixDeltaHopsFor(read);
+    if (hops.length === 0) continue;
+    const current = evidence.get(read.number);
+    if (current === undefined) continue;
+    const collectedHops = hops.map(hop => ({ from: hop.from, to: hop.to, files: fixDeltaFiles(gh, repository, hop.from, hop.to) }));
+    evidence.set(read.number, {
+      ...current,
+      fix_delta_files: collectedHops.length === 1 ? collectedHops[0]!.files : undefined,
+      fix_delta_hops: collectedHops,
+    });
+  }
+  const requiredContextsMap = new Map([...new Set(linked.map(read => read.base_ref))].map(base => [base, requiredContexts(input, repository, base)] as const));
+  const reviewEvidence: BoardReviewEvidenceV1 = { i3_paths: i3, pull_requests: evidence };
+  const autopilotGate: AutopilotMergeGateV1 | undefined = autopilotEnabled && autopilot !== null ? { low_tier_skip: autopilot.low_tier_skip } : undefined;
+  const neededIssueNumbers = neededIssueNumbersFor(repository, parent, open, pullRequests, requiredContextsMap, evidence, reviewEvidence, autopilotGate);
+  const issueBodies = freezeIssueBodies(neededIssueNumbers.map(issueNumber => [issueNumber, readIssueBody(gh, repository, issueNumber)] as const));
+  return finalizeBoard({
+    input, observedAt, parent, policy, autopilot, externalBlockers, reviewEvidence, scopeLineLimit, i3, generatedPaths,
+    issueBodies, pullRequests, linked, readiness, requiredContextsMap, evidence,
+    daily: dailyRun(input, repository, parent.repository.default_branch),
+  });
+}
+
+/** Async counterpart of `collectBoardThrough`: runs independent `gh` reads with bounded concurrency and reuses stored closed/merged PRs. */
+export async function collectBoardThroughAsync(input: BoardCollectAsyncInput, sources: KeyedSources): Promise<BoardV1> {
+  const autopilot = readAutopilotStateIfGitRepo(input.repo_root)?.state ?? null;
+  const autopilotEnabled = autopilot !== null && isAutopilotEnabled(autopilot);
+  const limiter = createConcurrencyLimiter(BOARD_GH_CONCURRENCY);
+  const gh: LeafGhAsync = args => limiter(() => runGhAsync(input, args));
+  const { parent, observed_at: observedAt, candidate_meta: candidateMeta } = await readParentWithRunner(input, gh);
+  const repository = parent.repository.name_with_owner;
+  const [owner, name] = repository.split('/') as [string, string];
+  const candidates = [...new Set(parent.sub_issues.flatMap(issue => issue.pull_request_candidates))].sort((left, right) => left - right);
+  const reads = await readPullRequestsWithRunner(gh, owner, name, candidates, { sources, candidate_meta: candidateMeta, now: input.now });
+  const linked = linkedPullRequests(parent, reads);
+  const open = linked.filter(read => read.state === 'open');
+  const uniqueBaseRefs = [...new Set(linked.map(read => read.base_ref))];
+  const [externalBlockers, policy, requiredContextEntries, daily] = await allSettledOrThrow([
+    autopilotEnabled && planFromComments(parent.parent.comments).status === 'observed'
+      ? readExternalBlockersAsync(parent, open, async (repo, number) => {
+        const read = decodeRestIssue(await readGhJsonWith(gh, ['api', '--hostname', 'github.com', `repos/${repo}/issues/${number}`]), repo, number);
+        const [blocked_by, comments] = await allSettledOrThrow([
+          readBlockedByAsync(gh, repo, number, read.blocker_count),
+          readKnownIssueCommentsAsync(gh, repo, number, read.issue.state === 'open' ? read.comment_count : 0),
+        ]);
+        return { state: read.issue.state, blocked_by, comments };
+      })
+      : Promise.resolve([]),
+    defaultBranchPolicyAsync(gh, repository, parent.repository.default_branch),
+    mapConcurrent(uniqueBaseRefs, BOARD_GH_CONCURRENCY, async base => [base, await requiredContextsAsync(gh, repository, base)] as const),
+    dailyRunAsync(gh, repository, parent.repository.default_branch),
+  ]);
+  const i3 = i3Paths(policy);
+  const scopeLineLimit = reviewScopeLineLimit(policy);
+  const generatedPaths = generatedArtifactPaths(policy);
+  const evidenceEntries = await mapConcurrent(open, BOARD_GH_CONCURRENCY, async read => {
+    const hops = fixDeltaHopsFor(read);
+    const [baseEvidence, collectedHops] = await allSettledOrThrow([
+      tierEvidenceAsync(gh, repository, read, i3, autopilotEnabled),
+      hops.length === 0
+        ? Promise.resolve(null)
+        : allSettledOrThrow(hops.map(async hop => ({ from: hop.from, to: hop.to, files: await fixDeltaFilesAsync(gh, repository, hop.from, hop.to) }))),
+    ]);
+    if (collectedHops === null) return [read.number, baseEvidence] as const;
+    return [read.number, {
+      ...baseEvidence,
+      fix_delta_files: collectedHops.length === 1 ? collectedHops[0]!.files : undefined,
+      fix_delta_hops: collectedHops,
+    }] as const;
+  });
+  const evidence = new Map<number, BoardPullRequestTierEvidenceV1>(evidenceEntries);
+  const requiredContextsMap = new Map(requiredContextEntries);
+  const reviewEvidence: BoardReviewEvidenceV1 = { i3_paths: i3, pull_requests: evidence };
+  const autopilotGate: AutopilotMergeGateV1 | undefined = autopilotEnabled && autopilot !== null ? { low_tier_skip: autopilot.low_tier_skip } : undefined;
+  const neededIssueNumbers = neededIssueNumbersFor(repository, parent, open, reads, requiredContextsMap, evidence, reviewEvidence, autopilotGate);
+  const issueBodyEntries = await mapConcurrent(neededIssueNumbers, BOARD_GH_CONCURRENCY, async issueNumber =>
+    [issueNumber, await readIssueBodyAsync(gh, repository, issueNumber)] as const);
+  const issueBodies = freezeIssueBodies(issueBodyEntries);
+  // Run synchronous readiness after every async gh batch settles so spawnSync never blocks in-flight async children.
+  const syncGh = (args: readonly string[]): GhCallResult => {
+    if (input.gh_runner === undefined) return runGh({ repo_root: input.repo_root, gh_bin: input.gh_bin, timeout_ms: input.timeout_ms }, args);
+    const result = input.gh_runner(args);
+    if (result !== null && typeof (result as PromiseLike<GhCallResult>).then === 'function') {
+      throw new BoardCollectError('async gh_runner requires an explicit readiness seam');
+    }
+    const syncResult = result as GhCallResult;
+    if (isBufferLimitError(syncResult.error)) throw bufferLimitError(args);
+    return syncResult;
+  };
+  const readiness = collectOpenReadiness(input, syncGh, sources, parent, open, reads);
+  return finalizeBoard({
+    input, observedAt, parent, policy, autopilot, externalBlockers, reviewEvidence, scopeLineLimit, i3, generatedPaths,
+    issueBodies, pullRequests: reads, linked, readiness, requiredContextsMap, evidence, daily,
   });
 }

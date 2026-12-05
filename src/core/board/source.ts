@@ -133,7 +133,17 @@ export const BOARD_SUB_ISSUE_PAGES = 20;
 /** A parent thread above this size fails the board read. */
 export const BOARD_PARENT_COMMENT_LIMIT = 10_000;
 
+/** GitHub REST returns at most 3000 files per pull request (30 pages of 100). */
+export const BOARD_PULL_REQUEST_FILE_LIMIT = 3000;
+
 export const BOARD_PAGE = { labels: 50, comments: 50, sub_issues: 50, blocked_by: 50, timeline: 100, files: 100, checks: 100, repairs: 50, reviews: 20, threads: 50 } as const;
+
+/** Timeline cross-reference metadata for one same-repository PR candidate. */
+export interface BoardPullRequestCandidateMetaV1 {
+  readonly number: number;
+  readonly state: 'open' | 'closed' | null;
+  readonly updated_at: string | null;
+}
 
 /** One REST comment page shared by hold collection, park status and board posts. */
 export function decodeIssueComments(page: unknown, label: string): readonly BoardCommentV1[] {
@@ -192,8 +202,8 @@ export function decodeRestBlockedBy(rows: readonly unknown[], repository: string
   });
 }
 
-/** Same-repository PRs with provider-recorded cross-references to the issue. */
-export function decodeRestPrCandidates(rows: readonly unknown[], repository: string): readonly number[] {
+/** Same-repository PR cross-references with their timeline state and `updated_at` when present. */
+export function decodeRestPrCandidateMeta(rows: readonly unknown[], repository: string): readonly BoardPullRequestCandidateMetaV1[] {
   return rows.flatMap(row => {
     const event = obj(row, 'issue timeline event');
     if (event.event !== 'cross-referenced' || event.source == null) return [];
@@ -201,8 +211,20 @@ export function decodeRestPrCandidates(rows: readonly unknown[], repository: str
     if (source.type !== 'issue') return [];
     const referenced = obj(source.issue, 'cross-referenced issue');
     if (referenced.pull_request == null || restIssueRepository(referenced.repository_url, 'cross-reference').toLowerCase() !== repository.toLowerCase()) return [];
-    return [int(referenced.number, 'cross-referenced PR number')];
+    const number = int(referenced.number, 'cross-referenced PR number');
+    const state = referenced.state == null
+      ? null
+      : referenced.state === 'open' || referenced.state === 'closed'
+        ? referenced.state
+        : fail(`cross-referenced PR #${number} has an invalid state`);
+    const updated_at = referenced.updated_at == null ? null : time(referenced.updated_at, `cross-referenced PR #${number} updated_at`);
+    return [{ number, state, updated_at }];
   });
+}
+
+/** Same-repository PRs with provider-recorded cross-references to the issue. */
+export function decodeRestPrCandidates(rows: readonly unknown[], repository: string): readonly number[] {
+  return decodeRestPrCandidateMeta(rows, repository).map(entry => entry.number);
 }
 
 export function decodeRestRepairCandidates(value: unknown): BoardParentReadV1['repair_candidates'] {
