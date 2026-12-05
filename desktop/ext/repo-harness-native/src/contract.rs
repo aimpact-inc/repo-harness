@@ -1,0 +1,506 @@
+use serde::Deserialize;
+use serde_json::Value;
+#[cfg(any(unix, test))]
+use std::collections::HashMap;
+use std::io;
+use std::path::Path;
+#[cfg(any(windows, test))]
+use std::path::PathBuf;
+use std::process::Command;
+
+pub const SUPPORTED_PROTOCOL: u32 = 4;
+pub const OPERATOR_SERVICE: &str = "repo-harness-operator";
+pub const DEEP_LINK_FRAGMENT_MAX_CHARS: usize = 2_048;
+#[cfg(test)]
+const DEV_ACTIVITY_PROJECTION: &str = "repo-harness.dev-activity.v2";
+
+pub const CLI_NOT_FOUND: &str = "cli_not_found";
+#[cfg(unix)]
+pub const CLI_NOT_FOUND_ACTION: &str =
+    r#"Install rh so that "rh" runs in Terminal, then reopen the app."#;
+#[cfg(any(windows, test))]
+const WINDOWS_CLI_NOT_FOUND_ACTION: &str =
+    r#"Install rh so that "rh" runs in PowerShell, then reopen the app."#;
+#[cfg(windows)]
+pub const CLI_NOT_FOUND_ACTION: &str = WINDOWS_CLI_NOT_FOUND_ACTION;
+#[cfg(unix)]
+pub const CLI_NOT_FOUND_DETAIL: &str = "rh is not on the login shell PATH";
+#[cfg(windows)]
+pub const CLI_NOT_FOUND_DETAIL: &str = "rh.exe and rh.cmd are not on the app process PATH";
+
+#[cfg(any(windows, test))]
+fn resolve_windows_rh(
+    dirs: impl IntoIterator<Item = PathBuf>,
+    mut is_file: impl FnMut(&Path) -> bool,
+) -> io::Result<PathBuf> {
+    for dir in dirs {
+        for program in ["rh.exe", "rh.cmd"] {
+            let candidate = dir.join(program);
+            if is_file(&candidate) {
+                return Ok(candidate);
+            }
+        }
+    }
+    Err(io::Error::new(io::ErrorKind::NotFound, WINDOWS_CLI_NOT_FOUND_ACTION))
+}
+
+#[cfg(unix)]
+pub type RhEnvironment = HashMap<String, String>;
+
+#[cfg(windows)]
+#[derive(Clone)]
+pub struct RhEnvironment;
+
+#[cfg(unix)]
+pub fn rh_command(env: &RhEnvironment) -> io::Result<Command> {
+    let mut cmd = Command::new("rh");
+    cmd.env_clear().envs(env.iter());
+    Ok(cmd)
+}
+
+#[cfg(windows)]
+pub fn rh_command(_: &RhEnvironment) -> io::Result<Command> {
+    let path = std::env::var_os("PATH");
+    let dirs = path
+        .iter()
+        .flat_map(std::env::split_paths)
+        .filter_map(|dir| std::path::absolute(dir).ok());
+    let found = resolve_windows_rh(dirs, Path::is_file)?;
+    Ok(Command::new(found))
+}
+
+#[cfg(unix)]
+pub fn login_shell_command(marker: &str) -> String {
+    format!("printf '%s' '{marker}'; /usr/bin/env -0; printf '%s' '{marker}'")
+}
+
+#[cfg(any(unix, test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoginShellParse {
+    Complete(HashMap<String, String>),
+    Incomplete,
+    Invalid(&'static str),
+}
+
+#[cfg(any(unix, test))]
+pub fn parse_login_shell_output(stdout: &str, marker: &str) -> LoginShellParse {
+    let Some(start) = stdout.find(marker) else {
+        return LoginShellParse::Incomplete;
+    };
+    let rest = &stdout[start + marker.len()..];
+    let Some(end) = rest.find(marker) else {
+        return LoginShellParse::Incomplete;
+    };
+    let slice = &rest[..end];
+    let mut env = HashMap::new();
+    for entry in slice.split('\0') {
+        if entry.is_empty() {
+            continue;
+        }
+        let Some(eq) = entry.find('=') else {
+            return LoginShellParse::Invalid("login_shell_output_invalid");
+        };
+        if eq == 0 {
+            return LoginShellParse::Invalid("login_shell_output_invalid");
+        }
+        let key = &entry[..eq];
+        let val = &entry[eq + 1..];
+        env.insert(key.to_owned(), val.to_owned());
+    }
+    LoginShellParse::Complete(env)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServeHandshake {
+    pub url: String,
+    pub write_token: String,
+    pub protocol: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawServeHandshake {
+    url: String,
+    write_token: String,
+    protocol: u32,
+}
+
+pub fn parse_serve_url(url: &str) -> Option<String> {
+    let port_str = url.strip_prefix("http://127.0.0.1:")?;
+    if port_str.is_empty() || port_str.len() > 5 || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let port: u16 = port_str.parse().ok()?;
+    if port >= 1 {
+        Some(url.to_owned())
+    } else {
+        None
+    }
+}
+
+pub fn is_valid_write_token(token: &str) -> bool {
+    !token.is_empty()
+        && !token.contains(',')
+        && !token.chars().any(char::is_whitespace)
+}
+
+pub fn parse_serve_handshake(line: &str) -> Option<ServeHandshake> {
+    let parsed: RawServeHandshake = serde_json::from_str(line.trim_end_matches(['\r', '\n'])).ok()?;
+    if parsed.protocol != SUPPORTED_PROTOCOL {
+        return None;
+    }
+    let url = parse_serve_url(&parsed.url)?;
+    if !is_valid_write_token(&parsed.write_token) {
+        return None;
+    }
+    Some(ServeHandshake {
+        url,
+        write_token: parsed.write_token,
+        protocol: parsed.protocol,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HealthCheck {
+    Supported { version: String },
+    ServerOlder { protocol: i64, version: Option<String> },
+    ServerNewer { protocol: i64, version: Option<String> },
+    Invalid,
+}
+
+pub fn check_health(body: &Value) -> HealthCheck {
+    let Some(obj) = body.as_object() else {
+        return HealthCheck::Invalid;
+    };
+    if obj.get("ok").and_then(Value::as_bool) != Some(true) {
+        return HealthCheck::Invalid;
+    }
+    if obj.get("service").and_then(Value::as_str) != Some(OPERATOR_SERVICE) {
+        return HealthCheck::Invalid;
+    }
+    let Some(proto_val) = obj.get("protocol") else {
+        return HealthCheck::Invalid;
+    };
+    let Some(protocol) = proto_val.as_i64() else {
+        return HealthCheck::Invalid;
+    };
+    let version = obj.get("version").and_then(Value::as_str).map(str::to_owned);
+    if protocol == i64::from(SUPPORTED_PROTOCOL) {
+        match version {
+            Some(v) => HealthCheck::Supported { version: v },
+            None => HealthCheck::Invalid,
+        }
+    } else if protocol < i64::from(SUPPORTED_PROTOCOL) {
+        HealthCheck::ServerOlder { protocol, version }
+    } else {
+        HealthCheck::ServerNewer { protocol, version }
+    }
+}
+
+/// Parses `repo-harness://console/#<fragment>` rejecting credentials, ports,
+/// non-empty/non-`/` paths, queries (including bare `?`), and oversized fragments.
+pub fn parse_deep_link(raw: &str) -> Option<String> {
+    let rest = raw.strip_prefix("repo-harness://")?;
+    let (authority_and_path, fragment) = match rest.split_once('#') {
+        Some((before, frag)) => (before, frag),
+        None => (rest, ""),
+    };
+    if authority_and_path.contains('?') {
+        return None;
+    }
+    let (authority, path) = match authority_and_path.split_once('/') {
+        Some((auth, tail)) => (auth, Some(tail)),
+        None => (authority_and_path, None),
+    };
+    if authority != "console" {
+        return None;
+    }
+    if let Some(p) = path {
+        if !p.is_empty() {
+            return None;
+        }
+    }
+    if fragment.chars().count() > DEEP_LINK_FRAGMENT_MAX_CHARS {
+        return None;
+    }
+    Some(fragment.to_owned())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenTarget {
+    Terminal,
+    Editor,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenWorktreeRequest {
+    pub repository_id: String,
+    pub worktree_id: String,
+    pub target: OpenTarget,
+}
+
+pub fn is_valid_repository_id(id: &str) -> bool {
+    id.strip_prefix("repo_")
+        .is_some_and(|hex| hex.len() == 16 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+}
+
+pub fn is_valid_worktree_id(id: &str) -> bool {
+    id.strip_prefix("wt_")
+        .is_some_and(|hex| hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+}
+
+pub fn decode_open_worktree_request(
+    repository_id: &str,
+    worktree_id: &str,
+    target: &str,
+) -> Option<OpenWorktreeRequest> {
+    if !is_valid_repository_id(repository_id) || !is_valid_worktree_id(worktree_id) {
+        return None;
+    }
+    let parsed_target = match target {
+        "terminal" => OpenTarget::Terminal,
+        "editor" => OpenTarget::Editor,
+        _ => return None,
+    };
+    Some(OpenWorktreeRequest {
+        repository_id: repository_id.to_owned(),
+        worktree_id: worktree_id.to_owned(),
+        target: parsed_target,
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawWorktreePathOutput {
+    protocol: u32,
+    kind: String,
+    repository_id: String,
+    worktree_id: String,
+    path: String,
+}
+
+pub fn decode_worktree_path_output(stdout: &str, request: &OpenWorktreeRequest) -> Option<String> {
+    let output: RawWorktreePathOutput = serde_json::from_str(stdout.trim()).ok()?;
+    if output.protocol != 1 || output.kind != "operator_worktree_path" {
+        return None;
+    }
+    if output.repository_id != request.repository_id || output.worktree_id != request.worktree_id {
+        return None;
+    }
+    if !Path::new(&output.path).is_absolute() {
+        return None;
+    }
+    Some(output.path)
+}
+
+pub fn decode_cli_error_code(stderr: &str) -> Option<String> {
+    let val: Value = serde_json::from_str(stderr.trim()).ok()?;
+    let err = val.get("error")?.as_object()?;
+    err.get("code")?.as_str().map(str::to_owned)
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttentionItem {
+    pub key: String,
+    pub summary: String,
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AttentionRead {
+    Count(Vec<AttentionItem>),
+    Unknown,
+    Invalid,
+}
+
+#[cfg(test)]
+pub fn decode_attention(body: &Value) -> AttentionRead {
+    let Some(obj) = body.as_object() else {
+        return AttentionRead::Invalid;
+    };
+    if obj.get("projection_version").and_then(Value::as_str) != Some(DEV_ACTIVITY_PROJECTION) {
+        return AttentionRead::Invalid;
+    }
+    let Some(rows) = obj.get("attention").and_then(Value::as_array) else {
+        return AttentionRead::Invalid;
+    };
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows {
+        let Some(row_obj) = row.as_object() else {
+            return AttentionRead::Invalid;
+        };
+        let Some(kind) = row_obj.get("kind").and_then(Value::as_str) else {
+            return AttentionRead::Invalid;
+        };
+        let Some(subject_id) = row_obj.get("subject_id").and_then(Value::as_str) else {
+            return AttentionRead::Invalid;
+        };
+        let Some(summary) = row_obj.get("summary").and_then(Value::as_str) else {
+            return AttentionRead::Invalid;
+        };
+        let key = serde_json::to_string(&(kind, subject_id)).unwrap_or_default();
+        items.push(AttentionItem {
+            key,
+            summary: summary.to_owned(),
+        });
+    }
+    match obj.get("status").and_then(Value::as_str) {
+        Some("ready") | Some("partial") => AttentionRead::Count(items),
+        Some("unavailable") => AttentionRead::Unknown,
+        _ => AttentionRead::Invalid,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn login_shell_output_ignores_noise_outside_markers_and_rejects_bad_entries() {
+        let marker = "m-123";
+        assert_eq!(parse_login_shell_output("hello", marker), LoginShellParse::Incomplete);
+        assert_eq!(parse_login_shell_output("m-123PATH=/bin", marker), LoginShellParse::Incomplete);
+
+        let good = format!("rc chatter\n{marker}PATH=/usr/local/bin\0SHELL=/bin/zsh\0{marker}trailing");
+        match parse_login_shell_output(&good, marker) {
+            LoginShellParse::Complete(map) => {
+                assert_eq!(map.get("PATH").map(String::as_str), Some("/usr/local/bin"));
+                assert_eq!(map.get("SHELL").map(String::as_str), Some("/bin/zsh"));
+            }
+            other => panic!("unexpected parse: {other:?}"),
+        }
+
+        let bad = format!("{marker}BROKEN_ENTRY\0{marker}");
+        assert_eq!(parse_login_shell_output(&bad, marker), LoginShellParse::Invalid("login_shell_output_invalid"));
+    }
+
+    #[test]
+    fn windows_rh_resolution_checks_each_path_entry_exe_then_cmd() {
+        let dirs = [PathBuf::from("first"), PathBuf::from("second")];
+        let first_exe = dirs[0].join("rh.exe");
+        let first_cmd = dirs[0].join("rh.cmd");
+        let second_exe = dirs[1].join("rh.exe");
+        assert_eq!(
+            resolve_windows_rh(dirs.clone(), |_| true).unwrap(),
+            first_exe,
+        );
+        assert_eq!(
+            resolve_windows_rh(dirs, |candidate| candidate == first_cmd || candidate == second_exe).unwrap(),
+            first_cmd,
+        );
+    }
+
+    #[test]
+    fn windows_rh_resolution_returns_the_powershell_action_when_no_candidate_matches() {
+        let err = resolve_windows_rh([PathBuf::from("first")], |_| false).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        assert_eq!(
+            err.to_string(),
+            r#"Install rh so that "rh" runs in PowerShell, then reopen the app."#,
+        );
+    }
+
+    #[test]
+    fn handshake_requires_exact_protocol_4_loopback_and_clean_token() {
+        let valid = r#"{"url":"http://127.0.0.1:43210","write_token":"abc_DEF-123","protocol":4}"#;
+        let hs = parse_serve_handshake(valid).expect("valid handshake");
+        assert_eq!(hs.url, "http://127.0.0.1:43210");
+        assert_eq!(hs.write_token, "abc_DEF-123");
+        assert_eq!(hs.protocol, 4);
+
+        assert!(parse_serve_handshake(r#"{"url":"http://127.0.0.1:43210","write_token":"abc","protocol":3}"#).is_none());
+        assert!(parse_serve_handshake(r#"{"url":"http://localhost:43210","write_token":"abc","protocol":4}"#).is_none());
+        assert!(parse_serve_handshake(r#"{"url":"http://127.0.0.1:0","write_token":"abc","protocol":4}"#).is_none());
+        assert!(parse_serve_handshake(r#"{"url":"http://127.0.0.1:43210","write_token":"a,b","protocol":4}"#).is_none());
+        assert!(parse_serve_handshake(r#"{"url":"http://127.0.0.1:43210","write_token":"a b","protocol":4}"#).is_none());
+        assert!(parse_serve_handshake(r#"{"url":"http://127.0.0.1:43210","write_token":"abc","protocol":4,"extra":1}"#).is_none());
+        assert!(parse_serve_handshake("http://127.0.0.1:43210").is_none());
+    }
+
+    #[test]
+    fn health_check_enforces_exact_protocol_4() {
+        assert_eq!(
+            check_health(&json!({"ok": true, "service": "repo-harness-operator", "protocol": 4, "version": "0.38.4"})),
+            HealthCheck::Supported { version: "0.38.4".to_owned() }
+        );
+        assert_eq!(
+            check_health(&json!({"ok": true, "service": "repo-harness-operator", "protocol": 3, "version": "0.37.0"})),
+            HealthCheck::ServerOlder { protocol: 3, version: Some("0.37.0".to_owned()) }
+        );
+        assert_eq!(
+            check_health(&json!({"ok": true, "service": "repo-harness-operator", "protocol": 5, "version": "0.39.0"})),
+            HealthCheck::ServerNewer { protocol: 5, version: Some("0.39.0".to_owned()) }
+        );
+        assert_eq!(check_health(&json!({"ok": true, "service": "other", "protocol": 4})), HealthCheck::Invalid);
+    }
+
+    #[test]
+    fn deep_link_accepts_only_console_fragment_without_query_credentials_or_path() {
+        assert_eq!(parse_deep_link("repo-harness://console/#workspace=board"), Some("workspace=board".to_owned()));
+        assert_eq!(parse_deep_link("repo-harness://console#overview"), Some("overview".to_owned()));
+        assert_eq!(parse_deep_link("repo-harness://console"), Some(String::new()));
+        assert_eq!(parse_deep_link("repo-harness://console/?#a"), None);
+        assert_eq!(parse_deep_link("repo-harness://console?foo=1#a"), None);
+        assert_eq!(parse_deep_link("repo-harness://user@console/#a"), None);
+        assert_eq!(parse_deep_link("repo-harness://console:8080/#a"), None);
+        assert_eq!(parse_deep_link("repo-harness://console/extra#a"), None);
+        assert_eq!(parse_deep_link("https://console/#a"), None);
+        let too_long = format!("repo-harness://console/#{}", "x".repeat(DEEP_LINK_FRAGMENT_MAX_CHARS + 1));
+        assert_eq!(parse_deep_link(&too_long), None);
+    }
+
+    #[test]
+    fn worktree_decoders_validate_ids_and_absolute_paths() {
+        let repo = "repo_0123456789abcdef";
+        let wt = format!("wt_{}", "a".repeat(64));
+        let req = decode_open_worktree_request(repo, &wt, "editor").expect("valid open request");
+        assert!(decode_open_worktree_request("repo_xyz", &wt, "editor").is_none());
+        assert!(decode_open_worktree_request(repo, &wt, "finder").is_none());
+
+        #[cfg(unix)]
+        let absolute_path = "/tmp/wt-1";
+        #[cfg(windows)]
+        let absolute_path = "C:/tmp/wt-1";
+        let valid_out = json!({
+            "protocol": 1,
+            "kind": "operator_worktree_path",
+            "repository_id": repo,
+            "worktree_id": wt,
+            "path": absolute_path
+        }).to_string();
+        assert_eq!(decode_worktree_path_output(&valid_out, &req), Some(absolute_path.to_owned()));
+
+        let rel_out = json!({
+            "protocol": 1,
+            "kind": "operator_worktree_path",
+            "repository_id": repo,
+            "worktree_id": wt,
+            "path": "relative/wt-1"
+        }).to_string();
+        assert_eq!(decode_worktree_path_output(&rel_out, &req), None);
+    }
+
+    #[test]
+    fn attention_decoder_matches_dev_activity_v2() {
+        let ready = json!({
+            "projection_version": "repo-harness.dev-activity.v2",
+            "status": "ready",
+            "attention": [{"kind": "review", "subject_id": "pr-1", "summary": "Needs review"}]
+        });
+        assert_eq!(
+            decode_attention(&ready),
+            AttentionRead::Count(vec![AttentionItem {
+                key: r#"["review","pr-1"]"#.to_owned(),
+                summary: "Needs review".to_owned(),
+            }])
+        );
+        let unavail = json!({
+            "projection_version": "repo-harness.dev-activity.v2",
+            "status": "unavailable",
+            "attention": []
+        });
+        assert_eq!(decode_attention(&unavail), AttentionRead::Unknown);
+    }
+}

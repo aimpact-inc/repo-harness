@@ -30,11 +30,17 @@ return the result schema can accept.
   one review from a model family different from the writer's (`gatekeeper`
   when `gatekeeperFamily !== writer_family`, or `reviewer` when
   `writer_family === 'openai'`).
-- A dual head is a diff that touches I1, I2 or a repository-configured I3
-  path, links a `touches:credentials` issue, or has incomplete evidence (an
-  incomplete file list or an unread I3 list). Two reviews (`Seat: gatekeeper`
-  and `Seat: reviewer`) run in parallel on the head (§2.2); at least one
-  comes from a model family different from the writer's.
+- A dual head is a diff that touches an I1 or I2 path (the High-list `secrets`
+  and `deletion` rows, `src/effects/evidence/secret-env.ts`,
+  `src/effects/host-config/gate.ts`,
+  `src/effects/operator/worktree-cleanup-removal.ts`), a repository-configured
+  I3 path (server-side auth, row-level security, entitlement or release SQL
+  paths named by policy), an observed fix delta since the newest reviewed head
+  on such a path, a linked `touches:credentials` issue, or incomplete evidence
+  (an incomplete file list, an unread I3 list, or missing rename sources while
+  I3 globs exist). Two reviews (`Seat: gatekeeper` and `Seat: reviewer`) run in
+  parallel on the head (§2.2); at least one comes from a model family different
+  from the writer's. The second review covers I1, I2 and I3.
 - The other dual review can use a fresh context of the writer's family.
   Record `model_relation: same-family` in its receipt.
 - When the author model or the reviewer model is unknown, record
@@ -123,12 +129,12 @@ the PR changes.
    records `Model relation: different-family`, and no `FAIL` row. A
    `same-family` or `unknown` row does not count for that one review.
 
-   **Auto-pilot.** When local auto-pilot is on (`orchestrator.md` §9.4), the
-   same two rules apply: one cross-family seat with carry for a head off
-   I1/I2 paths, and two distinct claimed `PASS` rows (at least one
-   `different-family`) for a dual head. A Low head uses the verified
-   accept-seat skip when `low_tier_skip` is on, or the one-review rule when
-   `low_tier_skip` is off.
+   **Auto-pilot.** When local auto-pilot is on
+   ([orchestrator.md §9.4](orchestrator.md#94-auto-pilot-mode)), the same two
+   rules apply: one cross-family seat with carry for a head off I1/I2 paths,
+   and two distinct claimed `PASS` rows (at least one `different-family`) for a
+   dual head. A Low head uses the verified accept-seat skip when
+   `low_tier_skip` is on, or the one-review rule when `low_tier_skip` is off.
 
    The full-review packet groups findings by bug family. List every sibling
    case in one finding. The High second review packet limits the reviewer

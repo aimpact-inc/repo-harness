@@ -4,9 +4,10 @@ import { existsSync, linkSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, r
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { extractOpenReviewPublishThreads, parseReviewPacket, planReview, renderReviewInputDocument, reviewGateSkip, reviewInputRelativePath, reviewPacket, type ReviewDecisionV1, type ReviewOpenThreadsStateV1, type ReviewSeat } from '../src/core/board/review';
-import { ensureReviewInputExclude, ensureWorktreeReviewInputFile, executeReview, matchingWorkerTerminals, OPEN_REVIEW_THREADS_PAGE_CAP, readOpenReviewThreads, syncWorktreeCodeGraph, withReviewLock, type ReviewPorts } from '../src/effects/board/review';
+import { ensureReviewInputExclude, ensureWorktreeReviewInputFile, executeReview, matchingWorkerTerminals, OPEN_REVIEW_THREADS_PAGE_CAP, planReviewSeatPool, readOpenReviewThreads, syncWorktreeCodeGraph, withReviewLock, type ReviewPorts } from '../src/effects/board/review';
 import { withoutRepositorySelectingGitEnv } from '../src/effects/git/runner';
 import { AGY_REVIEW_LAUNCH_ENV, AGY_REVIEW_LAUNCH_LINE, AGY_REVIEW_PROMPT_OPTION } from '../src/effects/board/agy-review-session';
+import { emptySeatPoolProbe, type SeatPoolProbe } from '../src/core/board/seat-pool';
 import { effectiveGatekeeper, reviewSeatRoute, seatAccountQuotas } from '../src/core/board/seat-routing';
 import { HerdrCoreError, RH_LABEL, seatLoginShell, type HcTerminal, type HerdrAppTab, type HerdrSeatPlacement } from '../src/effects/terminal/herdr-core';
 import type { BoardPullRequestV1, BoardSeatTerminalReadV1, BoardV1 } from '../src/core/board/board';
@@ -201,6 +202,73 @@ function ports(overrides: Partial<ReviewPorts> = {}): ReviewPorts & { comments: 
 }
 const high = plan([pr(1)]);
 const context = { repositoryId: '1', parent: 100, space: 's', dry_run: false, gatekeeper: GATEKEEPER, reviewer: DEFAULT_SEATS_CONFIG.reviewer };
+
+const poolGatekeeper = { ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: 'pi' as const, model: 'antigravity-acp/gemini-4-neon' };
+const nativePoolCodex: SeatPoolProbe = {
+  ...emptySeatPoolProbe('codex', 'available'), sign_in: 'logged_in', models: 'ok', listed: [{ id: 'gpt-6.2-sol', disabled: false }],
+};
+const poolPi: SeatPoolProbe = {
+  ...emptySeatPoolProbe('pi', 'available'), piProviders: { 'antigravity-acp': 'provider_missing' },
+};
+function poolReview(prs: BoardPullRequestV1[], probes: readonly SeatPoolProbe[]) {
+  const seats = { ...DEFAULT_SEATS_CONFIG, gatekeeper: poolGatekeeper };
+  return planReviewSeatPool(board(prs), new Map(prs.map(entry => [entry.number, page()])),
+    { revision: 'absent', seats, base_seats: seats, overrides: {}, pool_overrides: {}, enabled_runtimes: [] },
+    probes, seatAccountQuotas([], seats.routing), false);
+}
+
+test('missing Pi gatekeeper provider starts native Codex and records the substitution', async () => {
+  const selected = poolReview([pr(1)], [poolPi, nativePoolCodex]);
+  const launchRoutes: SeatRouteV1[] = [];
+  const p = ports({ launch: async (_seat, _labels, _cwd, route) => {
+    launchRoutes.push(route);
+    return { argv: ['codex'], tab: 'review', runtime: 'codex' };
+  } });
+  const result = await executeReview(selected.decisions, { ...context, ...selected }, p);
+  expect(launchRoutes).toMatchObject([{ id: 'gatekeeper', seat: { runtime: 'codex', model: 'gpt-6.2-sol' } }]);
+  expect(result.started).toMatchObject([{ pr: 1, seat: 'gatekeeper', substitution: {
+    seat: 'gatekeeper', configured: 'pi antigravity-acp/gemini-4-neon high', used: 'codex gpt-6.2-sol', reason: 'seat_provider_unavailable',
+  } }]);
+  expect(p.comments[0]).toContain('Seat substitution: gatekeeper | pi antigravity-acp/gemini-4-neon high | codex gpt-6.2-sol | seat_provider_unavailable');
+});
+
+test('review refuses an empty pool, unknown availability, and two rows in the writer family', () => {
+  for (const probes of [[poolPi], [poolPi, { ...nativePoolCodex, models: 'unknown' as const }]]) {
+    expect(poolReview([pr(1)], probes).decisions).toMatchObject([{
+      action: 'skip', reason: 'review_family_unavailable', detail: expect.stringContaining('gatekeeper: none ('),
+    }]);
+  }
+  const writer = pr(1, { tier: 'medium', writer_family: 'openai' });
+  expect(poolReview([writer], [poolPi, nativePoolCodex]).decisions).toMatchObject([{ action: 'skip', reason: 'review_family_unavailable' }]);
+  const twoRows = pr(2, { second_review: 'pending', writer_family: 'anthropic' });
+  const claude: SeatPoolProbe = { ...emptySeatPoolProbe('claude', 'available'), sign_in: 'logged_in', models: 'ok', listed: [{ id: 'opus', disabled: false }] };
+  expect(poolReview([twoRows], [poolPi, claude]).decisions).toMatchObject([{ action: 'skip', reason: 'review_family_unavailable' }]);
+});
+
+test('a Pi unknown-provider exit releases its review marker and retries the next available route', async () => {
+  const pi = { ...poolPi, piProviders: { 'antigravity-acp': 'available' as const } };
+  const selected = poolReview([pr(1)], [pi, nativePoolCodex]);
+  const launchRuntimes: string[] = [];
+  const p = ports({
+    launch: async (_seat, _labels, _cwd, route) => {
+      if (route.id === null) throw new Error('Expected an available review route');
+      launchRuntimes.push(route.seat.runtime);
+      return { argv: [route.seat.runtime], tab: 'review', runtime: route.seat.runtime };
+    },
+    placePane: () => ({ tab: 'tb1', terminal: 't9' }),
+    piStartup: {
+      readTerminal: () => ({ address: 't9', name: null, state: 'finished', turn: 0, status: null, pid: null, reason: 'exited',
+        labels: { [RH_LABEL.repository]: '1', [RH_LABEL.seat]: 'gatekeeper', [RH_LABEL.pr]: '1' }, foreground: null }),
+      readOutput: () => ({ text: 'Error: Unknown provider "antigravity-acp"', complete: true, why: null }),
+    },
+  });
+  const result = await executeReview(selected.decisions, { ...context, ...selected }, p);
+  expect(launchRuntimes).toEqual(['pi', 'codex']);
+  expect(p.comments[1]).toContain('Status: released');
+  expect(p.comments[2]).toContain('Pi exited with unknown provider');
+  expect(result.started).toHaveLength(1);
+  expect(result.refused).toEqual([]);
+});
 
 test('each required seat opens its tab with its launch argv in the writer worktree, after its own marker; the launch gets the planned gatekeeper', async () => {
   const seats: string[] = [];

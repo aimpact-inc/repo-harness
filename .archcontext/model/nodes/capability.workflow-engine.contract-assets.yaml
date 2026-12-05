@@ -48,7 +48,6 @@ source:
     - scripts/cutover-closure.ts
     - scripts/new-spec.sh
     - scripts/summarize-failures.sh
-    - scripts/maintenance-triage.sh
     - scripts/heartbeat-triage.sh
     - scripts/check-deploy-sql-order.sh
     - scripts/factor-lab-new.sh

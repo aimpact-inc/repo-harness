@@ -2,7 +2,7 @@ import { weeklyRemainingPercent, type QuotaAccount, type QuotaAccountReport, typ
 import { catalogSeatAccount } from './model-catalog';
 import { SHIPPED_MODEL_IDS } from './recommended-models';
 import type { SeatOverridesV1 } from './seat-overrides';
-import { ROUTING_CLASSES, frontendSeatModelFamily, isCouncilSeat, isReviewSeat, seatHostId, unavailablePiSeat, type CodexCreditMode, type RoutingClass, type SeatConfigV1, type SeatId, type SeatRoutingV1, type SeatsConfigV1 } from './seats-settings';
+import { ROUTING_CLASSES, SEAT_IDS, SEAT_RUNTIMES, frontendSeatModelFamily, isCouncilSeat, isReviewSeat, seatHostId, unavailablePiSeat, type CodexCreditMode, type RoutingClass, type SeatConfigV1, type SeatId, type SeatRoutingV1, type SeatsConfigV1 } from './seats-settings';
 
 interface AccountQuota { readonly state: QuotaState; readonly remaining: number | null }
 export interface SeatAccountQuotas {
@@ -132,25 +132,77 @@ export function formatSeatModes(seats: SeatsConfigV1, quota: SeatAccountQuotas):
   ].join('\n');
 }
 
+export const isSeatProviderUnavailable = (error: unknown): boolean =>
+  error instanceof Error && 'code' in error && error.code === 'seat_provider_unavailable';
+
+const SUBSTITUTION_REASONS = ['seat_provider_unavailable', 'Pi exited with unknown provider'] as const;
+const PUBLIC_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+
+export function seatRouteLabel(id: SeatId, seat: SeatConfigV1): string {
+  const effort = PUBLIC_EFFORTS.find(value => value === seat.effort);
+  return [seat.runtime, shownModel(`seats.${id}.model`, seat.model), effort].filter(value => value !== undefined).join(' ');
+}
+
+export interface SeatSubstitution {
+  readonly seat: SeatId;
+  readonly configured: string;
+  readonly used: string;
+  readonly reason: typeof SUBSTITUTION_REASONS[number];
+}
+
+export function seatSubstitution(id: SeatId, configured: SeatConfigV1, used: SeatConfigV1, reason: string): SeatSubstitution {
+  return { seat: id, configured: seatRouteLabel(id, configured), used: seatRouteLabel(id, used),
+    reason: SUBSTITUTION_REASONS.find(value => value === reason) ?? 'seat_provider_unavailable' };
+}
+
+export const formatSeatSubstitution = (change: SeatSubstitution): string =>
+  `Seat substitution: ${change.seat} | ${change.configured} | ${change.used} | ${change.reason}`;
+
+export function parseSeatSubstitution(line: string): SeatSubstitution | null {
+  if (!line.startsWith('Seat substitution: ')) return null;
+  const parts = line.slice('Seat substitution: '.length).split(' | ');
+  if (parts.length !== 4) return null;
+  const [seat, configured, used, reason] = parts;
+  const id = SEAT_IDS.find(value => value === seat);
+  const cause = SUBSTITUTION_REASONS.find(value => value === reason);
+  if (id === undefined || cause === undefined || configured === undefined || used === undefined) return null;
+  const validRoute = (route: string) => {
+    const [runtime, model, effort, extra] = route.split(' ');
+    return SEAT_RUNTIMES.some(value => value === runtime) && model !== undefined
+      && (SHIPPED_MODEL_IDS.has(model) || model === 'default' || model === `seats.${id}.model`)
+      && (effort === undefined || PUBLIC_EFFORTS.some(value => value === effort)) && extra === undefined;
+  };
+  return validRoute(configured) && validRoute(used) ? { seat: id, configured, used, reason: cause } : null;
+}
+
 export type SeatRouteV1 =
-  | { readonly id: SeatId; readonly seat: SeatConfigV1; readonly line: string }
+  | { readonly id: SeatId; readonly seat: SeatConfigV1; readonly line: string; readonly substitution?: SeatSubstitution }
   | { readonly id: null; readonly line: string };
 
 export type SeatModelCheck = (id: SeatId, seat: SeatConfigV1) => string | null;
+export type SeatPoolFallback = (id: SeatId, seat: SeatConfigV1, accept: (candidate: SeatConfigV1) => boolean) => SeatConfigV1 | undefined;
 
 /**
  * The seat for one task class: the one source of the `route` line and of dispatch.
  * Evaluates configured route chains strictly left-to-right after filtering reserved or exhausted accounts (ADR-0006 §2).
  */
 export function selectSeatRoute(task: RoutingClass, seats: SeatsConfigV1, quota: SeatAccountQuotas, allow: (seat: SeatConfigV1) => boolean = () => true,
-  modelBlock: SeatModelCheck = (_id, seat) => unavailablePiSeat(seat, seats.routing), overrides?: SeatOverridesV1): SeatRouteV1 {
+  modelBlock: SeatModelCheck = (_id, seat) => unavailablePiSeat(seat, seats.routing), overrides?: SeatOverridesV1, fallback?: SeatPoolFallback): SeatRouteV1 {
   const reservedClaude = claudeReserved(quota);
   const ids = seats.routing[task];
-  const candidates = ids
-    .map(id => ({ id, seat: effectiveSeatConfig(id, seats, quota, overrides)! })).filter(({ seat }) => allow(seat))
-    .map(({ id, seat }) => ({ id, seat, modelBlock: task === 'frontend' && overrides?.[id] === undefined && frontendSeatModelFamily(seat) === null
-      ? 'model is not eligible for frontend routing'
-      : modelBlock(id, seat) }));
+  const candidates = ids.flatMap(id => {
+    const configured = effectiveSeatConfig(id, seats, quota, overrides);
+    if (configured === null) return [];
+    const frontendAllowed = (seat: SeatConfigV1) => task !== 'frontend' || frontendSeatModelFamily(seat) !== null;
+    const blocked = modelBlock(id, configured);
+    const replacement = blocked === null ? undefined : fallback?.(id, configured, seat => allow(seat) && frontendAllowed(seat));
+    const seat = replacement ?? configured;
+    if (!allow(seat)) return [];
+    const reason = replacement !== undefined ? null : overrides?.[id] === undefined && !frontendAllowed(seat)
+      ? 'model is not eligible for frontend routing' : blocked;
+    const substitution = replacement === undefined ? undefined : seatSubstitution(id, configured, replacement, blocked!);
+    return [{ id, seat, modelBlock: reason, substitution }];
+  });
   if (candidates.length === 0) return { id: null, line: `route ${task}: none (no seat in the route may take this task)` };
   const isAvailable = ({ id, seat, modelBlock }: typeof candidates[number]) => {
     const account = seatAccount(seat);
@@ -170,18 +222,20 @@ export function selectSeatRoute(task: RoutingClass, seats: SeatsConfigV1, quota:
     return { id: null, line: `route ${task}: none (${reasons}${waiting})` };
   }
   const selectedState = seatState(selected.id, selected.seat, quota);
-  const isOverridden = overrides?.[selected.id] !== undefined;
+  const isOverridden = selected.substitution === undefined && overrides?.[selected.id] !== undefined;
   const showAccount = isOverridden || isAgyAccount(seatAccount(selected.seat)) || selectedState === 'unknown' || selectedState === 'tight';
   const warning = showAccount ? accountSuffix(selected.id, selected.seat, quota, overrides) : '';
   const skipped = candidates.slice(0, candidates.indexOf(selected)).map(candidate => `; skipped ${candidate.id}: ${reason(candidate)}`).join('');
-  return { id: selected.id, seat: selected.seat, line: `route ${task}: ${selected.id} (${launchText(selected.id, selected.seat, overrides)}${warning})${skipped}` };
+  const { id, seat, substitution } = selected;
+  return { id, seat, line: `route ${task}: ${id} (${launchText(id, seat, isOverridden ? overrides : undefined)}${warning})${skipped}`,
+    ...(substitution === undefined ? {} : { substitution }) };
 }
 
 /**
  * A review seat waits while its account is exhausted and it is not on credits, while Claude is
  * reserved, or while the owner lists its Pi provider as unavailable.
  */
-function reviewSeatBlocked(id: SeatId, seat: SeatConfigV1, quota: SeatAccountQuotas, routing: SeatRoutingV1): boolean {
+export function seatRoutingBlocked(id: SeatId, seat: SeatConfigV1, quota: SeatAccountQuotas, routing: SeatRoutingV1): boolean {
   const account = seatAccount(seat);
   return unavailablePiSeat(seat, routing) !== null
     || account !== null && (
@@ -202,14 +256,14 @@ const accountSuffix = (id: SeatId, seat: SeatConfigV1, quota: SeatAccountQuotas,
  */
 export function effectiveGatekeeper(seats: SeatsConfigV1, quota: SeatAccountQuotas, overrides?: SeatOverridesV1): SeatRouteV1 {
   const gatekeeper = effectiveSeatConfig('gatekeeper', seats, quota, overrides);
-  if (!reviewSeatBlocked('gatekeeper', gatekeeper, quota, seats.routing)) {
+  if (!seatRoutingBlocked('gatekeeper', gatekeeper, quota, seats.routing)) {
     return { id: 'gatekeeper', seat: gatekeeper, line: `gatekeeper: gatekeeper (${launchText('gatekeeper', gatekeeper, overrides)}${accountSuffix('gatekeeper', gatekeeper, quota, overrides)})` };
   }
   const cause = blockText('gatekeeper', gatekeeper, quota, seats.routing);
   const fallback = effectiveSeatConfig('gatekeeper-fallback', seats, quota, overrides);
   const account = seatAccount(gatekeeper);
   if (fallback === null || account === null || quota[account].state !== 'exhausted') return { id: null, line: `gatekeeper: none (${cause})` };
-  if (reviewSeatBlocked('gatekeeper-fallback', fallback, quota, seats.routing)) {
+  if (seatRoutingBlocked('gatekeeper-fallback', fallback, quota, seats.routing)) {
     return { id: null, line: `gatekeeper: none (${cause}; gatekeeper-fallback: ${blockText('gatekeeper-fallback', fallback, quota, seats.routing)})` };
   }
   return { id: 'gatekeeper-fallback', seat: fallback,
@@ -222,7 +276,7 @@ export function reviewSeatRoute(id: 'gatekeeper-light' | 'reviewer', seats: Seat
   if (enabledRuntimes !== undefined && !enabledRuntimes.includes(seatHostId(seat.runtime))) {
     return { id: null, line: `${id}: none (${seatHostId(seat.runtime)} is disabled in Hosts)` };
   }
-  return reviewSeatBlocked(id, seat, quota, seats.routing)
+  return seatRoutingBlocked(id, seat, quota, seats.routing)
     ? { id: null, line: `${id}: none (${blockText(id, seat, quota, seats.routing)})` }
     : { id, seat, line: `${id}: ${id} (${launchText(id, seat, overrides)}${accountSuffix(id, seat, quota, overrides)})` };
 }

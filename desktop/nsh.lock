@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "packages": [
+    {
+      "name": "repo-harness-native",
+      "version": "0.2.0",
+      "path": "ext/repo-harness-native",
+      "module": "repo-harness-native"
+    }
+  ]
+}
