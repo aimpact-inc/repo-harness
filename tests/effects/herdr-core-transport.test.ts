@@ -313,6 +313,15 @@ test('environment: no notify secret key reaches a sync, async or event-stream ch
   expect(leaked(keys)).toEqual([]);
 });
 
+test('environment: Windows notify secret keys are stripped regardless of case', () => {
+  const run = fake('ok', { terminals: [] });
+  const options = { env: { ...run.env, webhook_key: 'dummy' }, platform: 'win32' as const };
+  hcList(RH_NOTIFY_LABELS, options);
+  const keys = run.envKeys();
+  expect(keys).toContain('FAKE_MODE');
+  expect(keys).not.toContain('webhook_key');
+});
+
 test('environment: no notify secret key reaches the child from the process.env default', () => {
   const run = fake('ok', TERMINAL);
   const saved = { ...process.env };

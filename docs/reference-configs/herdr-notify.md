@@ -173,8 +173,7 @@ Human channels (Slack, Discord, Telegram) receive immediate pushes only for new 
 
 ## Install
 
-Use macOS or Linux. Install repo-harness, Bun, and herdr-core (`hc`).
-Windows is not supported because this command requires POSIX file permissions.
+Install repo-harness, Bun, and herdr-core (`hc`) on macOS, Linux, or Windows.
 Run this command in a terminal. The hc core must run.
 
 ```sh
@@ -185,7 +184,8 @@ Enter the required Bot URL and key. Then enter each optional channel value.
 Press Enter to skip an optional value. Input is hidden.
 Each active channel has an “also notify on done” question. Its default is no.
 
-The command writes the config to `~/.repo-harness/herdr/notify.env` with file mode `600`.
+The command writes the config to `~/.repo-harness/herdr/notify.env`.
+Notify files use mode `600` on macOS and Linux. On Windows, the file ACL grants access only to the current user.
 Then it starts the relay with `hc run --bg --no-parent` in an hc terminal named `rh-notify-relay` with the label `repo-harness.role=notify-relay`.
 The relay terminal has no parent, so it stays when the install terminal ends.
 An hc terminal starts with the core's environment, so install passes the repo-harness home to the relay as `--home <absolute path>`.
@@ -193,7 +193,7 @@ The relay child runs `rh herdr notify relay`, a `peer-runtime` command. Its plug
 When a live relay terminal already exists, install starts no second one.
 The relay reads the config again on each event, so a new config takes effect without a restart.
 Each read applies the install rules: HTTPS URLs without user information, a Bot URL and key, a complete Telegram target and done flags of `0` or `1`. An invalid config sends nothing, and the relay screen names the broken rule without its value.
-Last, the command writes `~/.repo-harness/herdr/notify-install.json` with file mode `600`. It names the relay terminal and its label.
+Last, the command writes `~/.repo-harness/herdr/notify-install.json`. It names the relay terminal and its label.
 The operator console finds the relay only through that record and reads it on each collection.
 Without the record, the console shows `notify_session_missing`. A record that names a session in place of a relay terminal is refused as `notify_session_invalid`. Run install once to write a new record.
 Run the command again to replace the config.
@@ -322,7 +322,7 @@ The next hc turn is a new notice and is sent at once.
 A failed channel can retry on the next event of the same turn.
 There is no background retry queue.
 
-The relay writes the newest result of each channel, and the result of the newest event, to `~/.repo-harness/herdr/notify-deliveries.json` with file mode `600`.
+The relay writes the newest result of each channel, and the result of the newest event, to `~/.repo-harness/herdr/notify-deliveries.json`.
 The operator console reads each channel's result from that record. A failed channel does not change the result of another channel.
 The relay terminal screen shows one line per attempt, for example `[notify-relay] SLACK: HTTP 200`. Read it with `hc read rh-notify-relay`.
 Slack, Discord, and Telegram messages end with the same repository name, task, and request id when known.

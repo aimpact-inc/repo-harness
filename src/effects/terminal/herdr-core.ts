@@ -45,6 +45,7 @@ export class HerdrCoreError extends Error {
 export interface HerdrCoreOptions {
   /** The environment for the child; `HC_SESSION` / `HC_SOCKET` select the core. Defaults to `process.env`. The notify secret keys never reach the child. */
   readonly env?: NodeJS.ProcessEnv;
+  readonly platform?: NodeJS.Platform;
   readonly timeoutMs?: number;
   /** Async reads and subscriptions stop and reap their child on abort. */
   readonly signal?: AbortSignal;
@@ -198,6 +199,7 @@ export const RH_ATTENTION_SERVICE_LABELS: HcLabels = { [RH_LABEL.service]: 'atte
 /** The terminal of the repository advisor timer (#3762) carries this pair, with the repository label. */
 export const RH_ADVISOR_TIMER_SERVICE_LABELS: HcLabels = { [RH_LABEL.service]: 'advisor-timer' };
 
+const NOTIFY_SECRET_KEY_SET: ReadonlySet<string> = new Set(NOTIFY_SECRET_KEYS);
 const RH_PREFIX = 'repo-harness.';
 const RH_KEYS: ReadonlySet<string> = new Set(Object.values(RH_LABEL));
 const RH_ROLES: ReadonlySet<string> = new Set(Object.values(RH_ROLE));
@@ -217,7 +219,10 @@ function environment(program: HerdrCoreProgram, options: HerdrCoreOptions): Node
   if (env.HC_TERMINAL_ID && env.HERDR_ENV === '1') throw new HerdrCoreError(program, 'nested', undefined, undefined, 'HC_TERMINAL_ID and HERDR_ENV=1 are both set');
   // A call can start a stopped core. The core keeps this environment and gives it to every terminal it starts later.
   const child = { ...env };
-  for (const key of NOTIFY_SECRET_KEYS) delete child[key];
+  const windows = (options.platform ?? process.platform) === 'win32';
+  for (const key of Object.keys(child)) {
+    if (NOTIFY_SECRET_KEY_SET.has(windows ? key.toUpperCase() : key)) delete child[key];
+  }
   return child;
 }
 
