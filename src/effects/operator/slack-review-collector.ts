@@ -57,34 +57,41 @@ const execFileAsync = promisify(execFile);
 async function readWindowsAcl(path: string): Promise<string> {
   const systemRoot = process.env.SystemRoot;
   if (!systemRoot) throw new SlackReviewError('slack_config_invalid');
+  const powershellHome = win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0');
   const script = `
 $ErrorActionPreference = 'Stop'
 $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
 $acl = [System.IO.File]::GetAccessControl($env:RH_PRIVATE_FILE)
 $descriptor = [System.Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
-if ($null -eq $descriptor.DiscretionaryAcl) { exit 1 }
-$rules = @(foreach ($ace in $descriptor.DiscretionaryAcl) {
-  @{
+$dacl = $descriptor.DiscretionaryAcl
+if ($null -eq $dacl) { exit 1 }
+$rules = [object[]]::new($dacl.Count)
+for ($i = 0; $i -lt $dacl.Count; $i++) {
+  $ace = $dacl[$i]
+  $rules[$i] = @{
     sid = $ace.SecurityIdentifier.Value
     allowed = $ace.AceType -eq 'AccessAllowed'
+    inherited = ($ace.AceFlags -band [System.Security.AccessControl.AceFlags]::Inherited) -ne 0
     readsData = ($ace.AccessMask -band [System.Security.AccessControl.FileSystemRights]::ReadData) -ne 0 -and ($ace.AceFlags -band [System.Security.AccessControl.AceFlags]::InheritOnly) -eq 0
   }
-})
-@{ current = $user.Value; owner = $descriptor.Owner.Value; rules = $rules } | ConvertTo-Json -Compress -Depth 3`;
-  const { stdout } = await execFileAsync(win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+}
+$result = @{ current = $user.Value; owner = $descriptor.Owner.Value; rules = $rules }
+[Console]::Out.Write((Microsoft.PowerShell.Utility\\ConvertTo-Json -InputObject $result -Compress -Depth 3))`;
+  // Load the JSON cmdlet from the installed Windows PowerShell, without inheriting user module paths.
+  const { stdout } = await execFileAsync(win32.join(powershellHome, 'powershell.exe'),
     ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
-    { env: { SystemRoot: systemRoot, RH_PRIVATE_FILE: path }, timeout: 10_000, windowsHide: true });
+    { env: { SystemRoot: systemRoot, PSModulePath: win32.join(powershellHome, 'Modules'), RH_PRIVATE_FILE: path }, timeout: 10_000, windowsHide: true });
   return stdout;
 }
 
-/** A rule for another SID, an unknown ACE type, or a missing read grant fails closed. */
+/** An inherited rule, a rule for another SID, an unknown ACE type, or a missing read grant fails closed. */
 async function hasPrivateWindowsAcl(path: string, readAcl = readWindowsAcl): Promise<boolean> {
-  let acl: { current?: string; owner?: string; rules?: { sid: string; allowed: boolean; readsData: boolean }[] } | null;
+  let acl: { current?: string; owner?: string; rules?: { sid: string; allowed: boolean; inherited: boolean; readsData: boolean }[] } | null;
   try { acl = JSON.parse(await readAcl(path)); }
   catch { return false; }
   const current = acl?.current;
   return typeof current === 'string' && current !== '' && acl?.owner === current && Array.isArray(acl.rules)
-    && acl.rules.every(rule => rule?.allowed === true && rule.sid === current)
+    && acl.rules.every(rule => rule?.allowed === true && rule.inherited === false && rule.sid === current)
     && acl.rules.some(rule => rule.readsData === true);
 }
 

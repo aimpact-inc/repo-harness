@@ -154,7 +154,7 @@ describe('Dot review collector', () => {
     const env = home({ mode: 0o644 });
     const { fetch, calls } = slack([], {});
     const current = 'S-1-5-21-100-200-300-1001';
-    const ownRule = { sid: current, allowed: true, readsData: true };
+    const ownRule = { sid: current, allowed: true, inherited: false, readsData: true };
     const ownerOnly = { current, owner: current, rules: [ownRule] };
     const collect = (acl: unknown) => readSlackReviewThreads({
       env, fetch, platform: 'win32', readAcl: async (path) => {
@@ -165,6 +165,7 @@ describe('Dot review collector', () => {
     for (const acl of [
       ...['S-1-1-0', 'S-1-5-18', 'S-1-5-32-544'].map(sid => ({ ...ownerOnly, rules: [ownRule, { ...ownRule, sid }] })),
       { ...ownerOnly, owner: 'S-1-5-21-100-200-300-1002' },
+      { ...ownerOnly, rules: [ownRule, { ...ownRule, inherited: true }] },
       { ...ownerOnly, rules: null },
       { ...ownerOnly, rules: [{ ...ownRule, readsData: false }] },
     ]) {
