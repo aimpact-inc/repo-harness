@@ -64,7 +64,7 @@ export interface CapacityCollectPorts {
     readonly enabled_runtimes: readonly string[];
   };
   readonly collect_runtime_probes?: (env: NodeJS.ProcessEnv, includeAgy: boolean) => readonly SeatPoolProbe[];
-  readonly read_herdr?: (env: NodeJS.ProcessEnv) => CapacityHerdrObservationInput | null;
+  readonly read_herdr?: (env: NodeJS.ProcessEnv, allowedMachineAliases: readonly string[]) => CapacityHerdrObservationInput | null;
   readonly worker_slot_limit?: number;
 }
 
@@ -77,6 +77,7 @@ export interface ReadCapacitySnapshotOptions extends CapacityGhInput {
 export interface PublishCapacitySnapshotOptions extends CapacityGhInput, CapacityCollectPorts {
   readonly dry_run?: boolean;
   readonly force?: boolean;
+  readonly next_check_in_ms?: number;
 }
 
 export type ScheduledCapacitySnapshotOutcome =
@@ -189,20 +190,19 @@ export async function assertPrivateCapacityRepository(
     undefined,
     'capacity_visibility_check_failed',
   );
-  if (!isRecord(response)) {
+  if (!isRecord(response) || typeof response.full_name !== 'string' || typeof response.visibility !== 'string') {
     throw new CapacityError(
       'capacity_visibility_check_failed',
       `Refused to publish capacity snapshot: visibility response for ${repository} is invalid.`,
     );
   }
-  if (typeof response.full_name === 'string' && response.full_name.toLowerCase() !== repository.toLowerCase()) {
+  if (response.full_name.toLowerCase() !== repository.toLowerCase()) {
     throw new CapacityError(
       'capacity_visibility_check_failed',
       `Refused to publish capacity snapshot: repository ${repository} resolved to a different repository.`,
     );
   }
-  const visibility = typeof response.visibility === 'string' ? response.visibility.toLowerCase() : undefined;
-  if (response.private !== true || (visibility !== undefined && visibility !== 'private')) {
+  if (response.private !== true || response.visibility !== 'private') {
     throw new CapacityError(
       'capacity_public_repo_refused',
       `Refused to publish capacity snapshot: target repository ${repository} is not private.`,
@@ -225,7 +225,7 @@ async function readIssueBodyRest(
   if (response.pull_request !== undefined) {
     throw new CapacityError('capacity_target_not_issue', `Target ${repository}#${issue} is a pull request, not an issue.`);
   }
-  if (response.body === null || response.body === undefined) return '';
+  if (response.body === null) return '';
   if (typeof response.body !== 'string') {
     throw new CapacityError('capacity_github_failed', `GitHub REST returned a non-string body for ${repository}#${issue}.`);
   }
@@ -276,8 +276,8 @@ export async function collectLocalCapacitySnapshot(
   const includeAgy = enabled_runtimes.includes(seatHostId('agy'));
   const probes = (ports.collect_runtime_probes ?? collectSeatPoolProbes)(env, includeAgy);
   const herdr = ports.read_herdr !== undefined
-    ? ports.read_herdr(env)
-    : readCapacityHerdrObservation({ env });
+    ? ports.read_herdr(env, config.allowed_machine_aliases)
+    : readCapacityHerdrObservation({ env }, config.allowed_machine_aliases);
 
   return buildCapacitySnapshot({
     observed_at: new Date(nowMs).toISOString(),
@@ -316,16 +316,19 @@ export async function publishCapacitySnapshot(
 
   const existingBody = await readIssueBodyRest(repository, issue, options);
   let existing: CapacitySnapshotV1 | null = null;
-  if (existingBody.trim() !== '') {
+  if (existingBody !== '') {
     try {
       existing = decodeCapacitySnapshotBody(existingBody);
     } catch (error) {
       if (!(error instanceof CapacityError && error.code === 'capacity_snapshot_invalid')) throw error;
-      existing = null;
+      throw new CapacityError(
+        'capacity_snapshot_invalid',
+        `Refused to replace ${repository}#${issue}. The issue body must be empty or contain a valid capacity snapshot.`,
+      );
     }
   }
 
-  if (shouldSkipUnchangedCapacitySnapshot(existing, snapshot, nowMs, options.force === true)) {
+  if (shouldSkipUnchangedCapacitySnapshot(existing, snapshot, nowMs, options.force === true, options.next_check_in_ms)) {
     return Object.freeze({
       outcome: 'skipped_unchanged',
       repository,
@@ -521,6 +524,7 @@ export function createScheduledCapacitySnapshotRunner(
             env,
             now: () => nowMs,
             dry_run: false,
+            next_check_in_ms: intervalMs,
           });
           const nextState: CapacityPublishStateV1 = {
             protocol: CAPACITY_PUBLISH_STATE_PROTOCOL,

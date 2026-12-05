@@ -22,7 +22,7 @@ import {
 } from './quota';
 import { SEAT_RECOMMENDED_MODELS, SHIPPED_MODEL_IDS } from './recommended-models';
 import { emptySeatPoolProbe, type SeatPoolProbe } from './seat-pool';
-import { getSeatConfig, isWorkerSeat, SEAT_RUNTIMES, unavailablePiSeat, type SeatRuntime, type SeatsConfigV1 } from './seats-settings';
+import { SEAT_RUNTIMES, unavailablePiSeat, type SeatRuntime, type SeatsConfigV1 } from './seats-settings';
 
 export const CAPACITY_PROTOCOL = 'repo-harness.capacity.v1' as const;
 /** Hourly resident publish cadence (ms). */
@@ -170,13 +170,13 @@ export interface CapacityHerdrWorkerInput {
   readonly machine: string | null;
   readonly space_id: string | null;
   readonly space_name: string | null;
-  readonly seat: string;
   readonly issue: string | null;
   readonly status: string | null;
   readonly status_ms: number | null;
 }
 
 export interface CapacityHerdrObservationInput {
+  readonly local_inventory_complete: boolean;
   readonly machines: readonly CapacityHerdrMachineInput[];
   readonly workers: readonly CapacityHerdrWorkerInput[];
 }
@@ -244,13 +244,8 @@ export function sanitizeCapacitySpace(
   candidates: readonly (string | null | undefined)[],
   allowedSpaces: readonly string[] | null,
 ): string | null {
-  const allowed = allowedSpaces === null ? null : new Set(allowedSpaces);
   for (const raw of candidates) {
-    if (typeof raw !== 'string') continue;
-    const trimmed = raw.trim();
-    if (!isSafeCapacitySpace(trimmed)) continue;
-    if (allowed !== null && !allowed.has(trimmed)) continue;
-    return trimmed;
+    if (typeof raw === 'string' && allowedSpaces?.includes(raw)) return raw;
   }
   return null;
 }
@@ -334,6 +329,10 @@ export function decodeCapacityConfig(raw: unknown): CapacityConfigV1 {
   });
 }
 
+function projectUsedPercent(value: number | null | undefined): number | null {
+  return value == null ? null : Math.min(100, Math.max(0, value));
+}
+
 function projectAccount(report: QuotaAccountReport): CapacityAccountV1 {
   const weekly = report.windows.find(window => window.window_minutes === WEEKLY_WINDOW_MINUTES);
   const fiveHour = report.windows.find(window => window.window_minutes === FIVE_HOUR_WINDOW_MINUTES);
@@ -341,12 +340,12 @@ function projectAccount(report: QuotaAccountReport): CapacityAccountV1 {
     account: report.account,
     model_families: CAPACITY_ACCOUNT_MODEL_FAMILIES[report.account],
     state: report.state,
-    weekly_used_percent: weekly?.used_percent ?? null,
+    weekly_used_percent: projectUsedPercent(weekly?.used_percent),
     weekly_resets_at: weekly !== undefined && isValidIsoUtc(weekly.resets_at) ? weekly.resets_at : null,
     weekly_pace: weekly?.pace ?? null,
     five_hour: Object.freeze({
       state: fiveHour?.state ?? 'absent',
-      used_percent: fiveHour?.used_percent ?? null,
+      used_percent: projectUsedPercent(fiveHour?.used_percent),
       resets_at: fiveHour !== undefined && isValidIsoUtc(fiveHour.resets_at) ? fiveHour.resets_at : null,
       pace: fiveHour?.pace ?? null,
     }),
@@ -450,24 +449,19 @@ export function buildCapacitySnapshot(input: BuildCapacitySnapshotInput): Capaci
       alias: localAlias,
       online: true,
       runtimes: Object.freeze(installedRuntimes),
-      free_slots: Math.max(0, slotLimit - localBusyWorkers),
+      free_slots: input.herdr?.local_inventory_complete === true ? Math.max(0, slotLimit - localBusyWorkers) : null,
     }),
     ...remoteMachines,
   ];
-  const knownMachines = new Set(machines.map(machine => machine.alias));
-
   const activeWorkers: CapacityActiveWorkerV1[] = [];
   for (const worker of rawWorkers) {
+    if (worker.machine !== null && !seenRemote.has(worker.machine)) continue;
     const machineAlias = worker.machine === null ? localAlias : worker.machine;
-    if (!knownMachines.has(machineAlias)) continue;
-    const configuredSeat = isWorkerSeat(worker.seat) ? getSeatConfig(input.seats, worker.seat) : null;
-    const rawModel = configuredSeat?.model ?? null;
-    const model = configuredSeat !== null && isAllowedSnapshotModel(configuredSeat.runtime, rawModel) ? rawModel : null;
     const space = sanitizeCapacitySpace([worker.space_name, worker.space_id], input.config.allowed_spaces);
     activeWorkers.push(Object.freeze({
       machine: machineAlias,
       space,
-      model,
+      model: null, // Herdr's worker metadata has no launch-time model.
       issue: parseIssueNumber(worker.issue),
       state: hcStatusClass(worker.status),
       last_activity_at: formatActivityIso(worker.status_ms),
@@ -768,19 +762,20 @@ export function capacitySnapshotContentDigest(snapshot: CapacitySnapshotV1): str
 
 /**
  * True when `next` has the same content digest as `existing` and `existing` is still
- * inside the unchanged refresh horizon (`CAPACITY_UNCHANGED_REFRESH_MS`), so a PATCH
- * can be skipped without letting a healthy machine age past the 2-hour stale threshold.
+ * inside the refresh horizon through the next scheduled check. The horizon leaves
+ * time before the stale threshold for collection and the GitHub write.
  */
 export function shouldSkipUnchangedCapacitySnapshot(
   existing: CapacitySnapshotV1 | null,
   next: CapacitySnapshotV1,
   nowMs: number,
   force = false,
+  nextCheckInMs = 0,
 ): boolean {
   if (force || existing === null) return false;
   if (capacitySnapshotContentDigest(existing) !== capacitySnapshotContentDigest(next)) return false;
   const ageMs = nowMs - Date.parse(existing.observed_at);
-  return Number.isFinite(ageMs) && ageMs >= 0 && ageMs < CAPACITY_UNCHANGED_REFRESH_MS;
+  return Number.isFinite(ageMs) && ageMs >= 0 && ageMs + nextCheckInMs < CAPACITY_UNCHANGED_REFRESH_MS;
 }
 
 /**

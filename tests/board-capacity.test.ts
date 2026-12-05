@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import {
   buildCapacitySnapshot,
   CAPACITY_PROTOCOL,
+  CAPACITY_PUBLISH_INTERVAL_MS,
   CAPACITY_STALE_MS,
   CapacityError,
   decodeCapacityConfig,
@@ -14,14 +15,16 @@ import {
   type CapacitySnapshotV1,
 } from '../src/core/board/capacity';
 import { CLAUDE_QUOTA_CAPTURE_PATH, QUOTA_PROTOCOL, type QuotaReport } from '../src/core/board/quota';
+import { SEAT_ENV } from '../src/core/board/seat-reset';
 import type { SeatPoolProbe } from '../src/core/board/seat-pool';
 import { DEFAULT_SEATS_CONFIG, type SeatsConfigV1 } from '../src/core/board/seats-settings';
 import {
+  assertPrivateCapacityRepository,
+  collectLocalCapacitySnapshot,
   publishCapacitySnapshot,
   readCapacitySnapshot,
   type CapacityGhRunner,
 } from '../src/effects/board/capacity';
-import { readCapacityHerdrObservation } from '../src/effects/terminal/herdr-core';
 import {
   buildAdvisorTimerCapacitySnapshotRunner,
   runAdvisorTimerCapacitySnapshotSafely,
@@ -194,6 +197,7 @@ describe('capacity snapshot (#3976)', () => {
     ];
 
     const dirtyHerdr: CapacityHerdrObservationInput = {
+      local_inventory_complete: true,
       machines: [
         { name: 'mini', online: true },
         { name: 'studio.tailnet.ts.net', online: true },
@@ -206,7 +210,6 @@ describe('capacity snapshot (#3976)', () => {
           machine: null,
           space_id: 'ghp_secretToken1234567890',
           space_name: '/Users/alice/.claude/settings.json',
-          seat: 'worker',
           issue: '3976',
           status: 'SECRET TERMINAL TEXT',
           status_ms: Date.parse(observedAt) - 60_000,
@@ -216,7 +219,6 @@ describe('capacity snapshot (#3976)', () => {
           machine: null,
           space_id: 'sp-1',
           space_name: 'repo-harness',
-          seat: 'worker-neon',
           issue: '3975',
           status: 'working',
           status_ms: Date.parse(observedAt) - 30_000,
@@ -229,6 +231,7 @@ describe('capacity snapshot (#3976)', () => {
       issue: 1,
       machine_alias: 'studio',
       allowed_machine_aliases: ['mini'],
+      allowed_spaces: ['repo-harness'],
     });
 
     const snapshot = buildCapacitySnapshot({
@@ -248,7 +251,7 @@ describe('capacity snapshot (#3976)', () => {
     expect(snapshot.machines.map(machine => machine.alias)).toEqual(['studio', 'mini']);
     expect(snapshot.active_workers).toEqual([
       { machine: 'studio', space: null, model: null, issue: 3976, state: 'other', last_activity_at: '2026-12-05T09:59:00.000Z' },
-      { machine: 'studio', space: 'repo-harness', model: 'gemini-4-neon-high', issue: 3975, state: 'working', last_activity_at: '2026-12-05T09:59:30.000Z' },
+      { machine: 'studio', space: 'repo-harness', model: null, issue: 3975, state: 'working', last_activity_at: '2026-12-05T09:59:30.000Z' },
     ]);
 
     // Negative decoder checks: any disallowed key or unsafe value fails closed.
@@ -276,6 +279,63 @@ describe('capacity snapshot (#3976)', () => {
     expect(() => decodeCapacityConfig({ machine_alias: '192.168.1.42' })).toThrow(CapacityError);
     expect(() => decodeCapacityConfig({ machine_alias: 'sk-ant-123' })).toThrow(CapacityError);
     expect(() => decodeCapacityConfig({ repository: 'not-a-repo' })).toThrow(CapacityError);
+  });
+
+  test('publishes no worker space value when allowed_spaces is unset', async () => {
+    const { env } = scratchHome({ capacity: { repository: 'aimpact-inc/rh-control', issue: 1 } });
+    const gh = fakePrivateGitHub();
+    const hexSpace = '0123456789abcdef0123456789abcdef';
+    const observedAt = '2026-12-05T10:00:00.000Z';
+    await publishCapacitySnapshot({
+      env,
+      gh_runner: gh.runner,
+      now: () => Date.parse(observedAt),
+      read_quota: async () => sampleQuotaReport(observedAt),
+      collect_runtime_probes: sampleProbes,
+      read_herdr: () => ({
+        local_inventory_complete: true,
+        machines: [],
+        workers: [{ machine: null, space_name: hexSpace, space_id: 'sp-1', issue: '3976', status: 'working', status_ms: null }],
+      }),
+    });
+    const body = gh.getBody()!;
+    expect(body).not.toContain(hexSpace);
+    expect(decodeCapacitySnapshotBody(body).active_workers[0]?.space).toBeNull();
+  });
+
+  test('force publish leaves a non-snapshot issue body intact', async () => {
+    const { env } = scratchHome({ capacity: { repository: 'aimpact-inc/rh-control', issue: 1 } });
+    const body = 'Ordinary issue description';
+    const gh = fakePrivateGitHub(body);
+    const observedAt = '2026-12-05T10:00:00.000Z';
+    await expect(publishCapacitySnapshot({
+      env,
+      gh_runner: gh.runner,
+      force: true,
+      now: () => Date.parse(observedAt),
+      read_quota: async () => sampleQuotaReport(observedAt),
+      collect_runtime_probes: sampleProbes,
+      read_herdr: () => null,
+    })).rejects.toMatchObject({ code: 'capacity_snapshot_invalid' });
+    expect(gh.calls.some(call => call.method === 'PATCH')).toBe(false);
+    expect(gh.getBody()).toBe(body);
+  });
+
+  test('manual publish refuses advisor writes before contacting GitHub', async () => {
+    const gh = fakePrivateGitHub();
+    const { env } = scratchHome({ capacity: { repository: 'aimpact-inc/rh-control', issue: 1 } });
+    const errors: string[] = [];
+    await buildCapacityCommand({
+      env: { ...env, [SEAT_ENV]: 'advisor' },
+      gh_runner: gh.runner,
+      stderr: text => errors.push(text),
+      stdout: () => {},
+      read_quota: async () => sampleQuotaReport('2026-12-05T10:00:00.000Z'),
+      collect_runtime_probes: sampleProbes,
+      read_herdr: () => null,
+    }).parseAsync(['publish', '--force'], { from: 'user' });
+    expect(JSON.parse(errors[0] ?? '{}')).toMatchObject({ error: 'board_write_seat_refused' });
+    expect(gh.calls).toEqual([]);
   });
 
   test('publish fails closed when target is unset or repository is not private, re-checking visibility before each write', async () => {
@@ -325,6 +385,16 @@ describe('capacity snapshot (#3976)', () => {
     })).rejects.toMatchObject({ code: 'capacity_public_repo_refused' });
     expect(flipGh.calls.filter(call => call.method === 'PATCH')).toHaveLength(1);
     expect(flipGh.calls.filter(call => call.endpoint === 'repos/aimpact-inc/rh-control')).toHaveLength(2);
+
+  });
+
+  test.each([
+    { private: true, full_name: 'aimpact-inc/rh-control' },
+    { private: true, visibility: 'private' },
+  ])('refuses an incomplete repository visibility response %j', async response => {
+    await expect(assertPrivateCapacityRepository('aimpact-inc/rh-control', {
+      gh_runner: () => ({ status: 0, stdout: JSON.stringify(response), stderr: '' }),
+    })).rejects.toMatchObject({ code: 'capacity_visibility_check_failed' });
   });
 
   test('publish reads quota only through the shared PR #3980 TTL cache without spawning a second reader', async () => {
@@ -360,8 +430,8 @@ rl.createInterface({ input: process.stdin }).on('line', (line) => {
   else if (msg.method === 'account/rateLimits/read') {
     const base = ${Math.floor(clockMs / 1000)};
     out({ id: msg.id, result: { rateLimits: {
-      primary: { usedPercent: 10, windowDurationMins: 300, resetsAt: base + 7200 },
-      secondary: { usedPercent: 20, windowDurationMins: 10080, resetsAt: base + 86400 * 4 },
+      primary: { usedPercent: 101, windowDurationMins: 300, resetsAt: base + 7200 },
+      secondary: { usedPercent: 102, windowDurationMins: 10080, resetsAt: base + 86400 * 4 },
       credits: { hasCredits: false, unlimited: false, balance: null },
       planType: 'pro',
       rateLimitReachedType: null,
@@ -382,7 +452,10 @@ rl.createInterface({ input: process.stdin }).on('line', (line) => {
       read_herdr: () => null,
     });
     expect(first.outcome).toBe('published');
-    expect(first.snapshot.accounts.find(a => a.account === 'chatgpt')?.weekly_used_percent).toBe(20);
+    expect(first.snapshot.accounts.find(a => a.account === 'chatgpt')).toMatchObject({
+      state: 'exhausted', weekly_used_percent: 100, five_hour: { state: 'exhausted', used_percent: 100 },
+    });
+    expect(first.snapshot.machines[0]?.free_slots).toBeNull();
 
     clockMs += 5 * 60_000;
     const second = await publishCapacitySnapshot({
@@ -519,12 +592,16 @@ rl.createInterface({ input: process.stdin }).on('line', (line) => {
     expect(parsed.status).toBe('fresh');
     expect(parsed.snapshot.machines[0]?.alias).toBe('studio');
 
+    const nextTick = t0.getTime() + CAPACITY_PUBLISH_INTERVAL_MS;
+    const refreshed = await runAdvisorTimerCapacitySnapshotSafely(repoBRunner, new Date(nextTick));
+    expect(refreshed).toMatchObject({ outcome: 'published', observed_at: new Date(nextTick).toISOString() });
+
     // Resident wrapper catches public-repo refusal non-fatally and emits structured stderr warning.
     gh.setVisibility({ private: false, visibility: 'public' });
     const warnings: string[] = [];
     const failed = await runAdvisorTimerCapacitySnapshotSafely(
       repoARunner,
-      new Date(t0.getTime() + 61 * 60_000),
+      new Date(nextTick + CAPACITY_PUBLISH_INTERVAL_MS),
       text => warnings.push(text),
     );
     expect(failed).toBeNull();
@@ -535,7 +612,7 @@ rl.createInterface({ input: process.stdin }).on('line', (line) => {
     });
   });
 
-  test('readCapacityHerdrObservation reads machine/worker labels without calling hc read or exposing cwd/status_msg/folder', () => {
+  test('collects a remote worker and its machine-specific space without reading terminal text', async () => {
     const { root, env } = scratchHome({});
     const bin = join(root, 'bin');
     const log = join(root, 'hc.log');
@@ -549,11 +626,11 @@ fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + '\\n');
 if (args[0] === 'ls') {
   console.log(JSON.stringify({
     machines: [{ name: 'mini', state: 'connected' }, { name: 'offline-box', state: 'disconnected' }],
-    terminals: [{ address: 't1', state: 'live' }, { address: 't2', state: 'live' }],
+    terminals: ['t1', 't2', 'mini/t1', 'offline-box/t1'].map(address => ({ address, state: 'live' })),
   }));
-} else if (args[0] === 'get' && args.at(-1) === 't1') {
+} else if (args[0] === 'get' && ['t1', 'mini/t1'].includes(args.at(-1))) {
   console.log(JSON.stringify({
-    address: 't1', name: 'worker-secret', state: 'live', turn: 2, pid: 100, foreground: null, reason: null,
+    address: args.at(-1), name: 'worker-secret', state: 'live', turn: 2, pid: 100, foreground: null, reason: null,
     cwd: '/Users/alice/private',
     status: { state: 'working', msg: 'SECRET TERMINAL TEXT' },
     status_ms: 1733392800000,
@@ -570,7 +647,10 @@ if (args[0] === 'ls') {
 `;
     const fakeHerdrApp = `#!${process.execPath}
 console.log(JSON.stringify({
-  spaces: [{ id: 'sp-1', name: 'repo-harness', folder: '/Users/alice/private', machine: null, active: true, tabs: [] }],
+  spaces: [
+    { id: 'sp-1', name: 'repo-harness', folder: '/Users/alice/private', machine: null, active: true, tabs: [] },
+    { id: 'mini/sp-1', name: 'remote-space', machine: 'mini', tabs: [] },
+  ],
 }));
 `;
     writeFileSync(join(bin, 'hc'), fakeHc, { mode: 0o755 });
@@ -578,60 +658,50 @@ console.log(JSON.stringify({
     chmodSync(join(bin, 'hc'), 0o755);
     chmodSync(join(bin, 'herdr-app'), 0o755);
 
-    const observed = readCapacityHerdrObservation({ env: { ...env, PATH: `${bin}:/bin:/usr/bin` } });
-    expect(observed).toEqual({
-      machines: [
-        { name: 'mini', online: true },
-        { name: 'offline-box', online: false },
-      ],
-      workers: [
-        {
-          machine: null,
-          space_id: 'sp-1',
-          space_name: 'repo-harness',
-          seat: 'worker-neon',
-          issue: '3976',
-          status: 'working',
-          status_ms: 1733392800000,
-        },
-      ],
+    const observedAt = '2026-12-05T10:00:00.000Z';
+    const snapshot = await collectLocalCapacitySnapshot(decodeCapacityConfig({
+      allowed_machine_aliases: ['mini'],
+      allowed_spaces: ['repo-harness', 'remote-space'],
+    }), {
+      env: { ...env, PATH: `${bin}:/bin:/usr/bin` },
+      now: () => Date.parse(observedAt),
+      read_quota: async () => sampleQuotaReport(observedAt),
+      collect_runtime_probes: sampleProbes,
+      worker_slot_limit: 3,
     });
-    const serialized = JSON.stringify(observed);
+    expect(snapshot.active_workers).toMatchObject([
+      { machine: 'local', space: 'repo-harness', model: null, issue: 3976, state: 'working' },
+      { machine: 'mini', space: 'remote-space', model: null, issue: 3976, state: 'working' },
+    ]);
+    expect(snapshot.machines[0]?.free_slots).toBe(2);
+    const serialized = encodeCapacitySnapshotBody(snapshot);
     expect(serialized).not.toContain('SECRET TERMINAL TEXT');
     expect(serialized).not.toContain('/Users/alice/private');
     const calls = readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line) as string[]);
     expect(calls.some(call => call[0] === 'read')).toBe(false);
+    expect(calls.some(call => call.includes('offline-box/t1'))).toBe(false);
   });
 
-  test('custom worker seats resolve shipped models through getSeatConfig and root CLI gates capacity publish on cloud', () => {
+  test.each([
+    ['missing terminal list', {}],
+    ['failed local detail read', { terminals: [{ address: 't1', state: 'live' }] }],
+  ] as const)('leaves free slots unknown after %s', async (_scenario, list) => {
+    const { root, env } = scratchHome({});
+    writeFileSync(join(root, 'hc'), `#!/bin/sh
+[ "$1" = ls ] || exit 9
+printf '%s\\n' '${JSON.stringify(list)}'
+`, { mode: 0o755 });
     const observedAt = '2026-12-05T10:00:00.000Z';
-    const customSeats: SeatsConfigV1 = {
-      ...DEFAULT_SEATS_CONFIG,
-      custom: {
-        'worker-fast': { ...DEFAULT_SEATS_CONFIG.worker, runtime: 'codex', model: 'gpt-6.2-sol' },
-        'worker-secret': { ...DEFAULT_SEATS_CONFIG.worker, runtime: 'claude', model: 'sk-ant-custom-secret-999' },
-      },
-    };
-    const snapshot = buildCapacitySnapshot({
-      observed_at: observedAt,
-      quota: sampleQuotaReport(observedAt),
-      probes: sampleProbes(),
-      seats: customSeats,
-      config: decodeCapacityConfig({ repository: 'aimpact-inc/rh-control', issue: 1, machine_alias: 'studio' }),
-      herdr: {
-        machines: [],
-        workers: [
-          { machine: null, space_id: 'sp-1', space_name: 'repo-harness', seat: 'worker-fast', issue: '3976', status: 'working', status_ms: Date.parse(observedAt) },
-          { machine: null, space_id: 'sp-1', space_name: 'repo-harness', seat: 'worker-secret', issue: '3977', status: 'working', status_ms: Date.parse(observedAt) },
-        ],
-      },
+    const snapshot = await collectLocalCapacitySnapshot(decodeCapacityConfig(undefined), {
+      env: { ...env, PATH: `${root}:/bin:/usr/bin` },
+      now: () => Date.parse(observedAt),
+      read_quota: async () => sampleQuotaReport(observedAt),
+      collect_runtime_probes: sampleProbes,
     });
-    expect(snapshot.active_workers).toEqual([
-      { machine: 'studio', space: 'repo-harness', model: 'gpt-6.2-sol', issue: 3976, state: 'working', last_activity_at: observedAt },
-      { machine: 'studio', space: 'repo-harness', model: null, issue: 3977, state: 'working', last_activity_at: observedAt },
-    ]);
-    expect(encodeCapacitySnapshotBody(snapshot)).not.toContain('sk-ant-custom-secret-999');
+    expect(snapshot.machines[0]?.free_slots).toBeNull();
+  });
 
+  test('root CLI gates capacity publish on cloud', () => {
     const capacityCommand = buildProgram().commands.find(command => command.name() === 'capacity');
     expect(capacityCommand?.commands.map(command => command.name()).sort()).toEqual(['publish', 'show']);
     expect(() => assertCommandRunsOnProfile('cloud', 'capacity publish')).toThrow(RemoteOnlyCommandError);
