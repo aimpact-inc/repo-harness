@@ -2,6 +2,48 @@
 
 All notable changes to this skill are documented here.
 
+## [0.39.0] - 2026-12-05
+
+### Breaking
+
+- `rh operator serve` speaks only the native Protocol 4 handshake: it prints `{ protocol: 4, url, write_token }` on stdout and accepts a `POST` write only with the `X-Repo-Harness-Write-Token` header. A desktop shell or script that reads the older handshake must update (#3922).
+
+### Added
+
+- `rh board merge --parent <n> --all` merges every eligible PR in plan merge order from one board read (#3895).
+
+### Changed
+
+- Slim board review: a fix round reruns only the failing seat when the fix delta is observed and touches no I1/I2 or I3 path, also outside the finding files (#3884); two reviews run only on a dual head (an I1/I2 or I3 path, a `touches:credentials` link, or incomplete evidence), while a High head off I1/I2 paths and a head of unknown tier take one cross-family review (#3885); the diff sets the Low floor, so a fix of at most 50 changed lines outside `tests/` reaches the Low skip under a `tier:medium` label, while a `tier:high` label, a rename across `tests/` and an unresolved review `FAIL` keep it off Low (#3887); a fix delta on an I1/I2 or I3 path since the newest reviewed head also takes two reviews. The board projects the new `dual_review` field on each pull request.
+- The attention watcher reads the board within about 30 seconds after `Required / CI` changes on an open PR head, so an eligible PR starts its review without waiting for the next window (#3894).
+- One locked board read serves each attention watcher window and its `--review` start (#3893). Board reads keep merged and closed PR answers across passes and run independent `gh` REST calls six at a time; one measured read fell from 219 s to 64 s (#3892). Unchanged open PRs reuse their REST merge readiness (#3891). `rh board dispatch` probes the seat pool and reads quotas once per run (#3896).
+- `affected` host test runs from different worktrees run in parallel up to an N-slot limit; `full` and `release` runs still take all slots (#3897).
+- The architecture notice hook runs only at `SessionStart`, not on each tool call (#3919).
+
+### Fixed
+
+- A Pi review seat that exits at startup frees its PR start marker, so later PRs in the same `rh board review` run still start (#3903).
+- One review receipt makes at most one acceptance claim, one PR review and one acceptance record, also on concurrent runs and retries (#3904).
+- The board names REST workflow runs by workflow, so a PR whose newest CI run passed reads `Required / CI` as green after an older draft run on the same head failed (#3921).
+- An Antigravity conversation with no workspace, or whose workspace list names a deleted folder, no longer has every tool call refused by the hook (#3917, #3920).
+- `archctx` and `archctx-contracts` move from `0.18.5` to `0.18.6`. A CodeGraph read that rh kills at a timeout no longer leaves its `codegraph.db` copy in `$TMPDIR/archctx-verify-*`: the next read removes the copies of dead processes. One Mac host had kept 434 copies (76 GiB) in three days. (#3929)
+- On Windows, board liveness counts direct child processes and task sessions verify their provider without POSIX process probes (#3933).
+- On Windows, the Codex version and quota probes run `.cmd` shims, and `rh setup check` finds Git for Windows bash on a fresh home (#3936).
+- On Windows, the operator worktree listing shows sizes, local merge judgments and Codex orphans (#3934).
+
+### Removed
+
+- The `repo-harness-operator-web` package and the browser console that `rh operator serve` served are removed. This release does not publish `repo-harness-operator-web`; its last version stays `0.38.5` (#3922).
+
+### Upgrade
+
+- Run `rh update` once on each host after installing `0.39.0`. The update installs `archctx` `0.18.6` (#3929). Copies left by `archctx` `0.18.5` in `$TMPDIR/archctx-verify-*` have no process id in their name and stay; remove them by hand when no `archctx` process runs.
+- A desktop shell built for the retired Operator Web handshake needs the Protocol 4 build (#3922).
+
+### Rollback
+
+- Before publication, close the prep PR or run `git revert <squash-commit>` after merge. After publication, keep the tag and release a corrective patch.
+
 ## [0.38.5] - 2026-12-04
 
 ### Added
