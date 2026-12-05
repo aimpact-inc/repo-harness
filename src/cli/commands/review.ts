@@ -3,6 +3,7 @@ import { approveDelegatedReviewAdmission } from '../../effects/admission/control
 import { readReviewAdmissionSource } from '../../effects/admission/admission-source';
 import { revokeActiveReviewAdmission } from '../../effects/admission/admission-store';
 import { Command } from 'commander';
+import { declareCommandEnvironment } from '../installer/command-environment';
 import { readFileSync } from 'fs';
 import { closeReview, reviewLocation, reviewStatus, runReviewRound, type ReviewEffects } from '../../effects/review/generic-review';
 import { osAccountHome } from '../../effects/runtime/os-account-home';
@@ -38,7 +39,7 @@ export function pullRequestSelectionFromOptions(opts: Record<string, string | un
 /** The composition root loads the reviewer runner only after its selection guard. */
 export function buildReviewCommand<Session, Endpoint>(loadRunner: () => Promise<ReviewEffects<Session, Endpoint>> | ReviewEffects<Session, Endpoint>): Command {
   const command = new Command('review').description('Generic domain acceptance review by a persistent task session that runs the deep-reasoner role');
-  command.command('admit').description('Apply an already-authorized upstream Bot request (trusted integration only)')
+  declareCommandEnvironment(command.command('admit'), 'both').description('Apply an already-authorized upstream Bot request (trusted integration only)')
     .requiredOption('--request <file>', 'JSON {admission, approval, expectedRevision}; approval requires upstream authorization_ref and bound scope')
     .option('--repo <path>', 'Execution repository', process.cwd())
     .action(opts => {
@@ -51,7 +52,7 @@ export function buildReviewCommand<Session, Endpoint>(loadRunner: () => Promise<
         process.exitCode = 1;
       }
     });
-  command.command('revoke').description('Apply an upstream Bot revocation to the exact active grant (trusted integration only)')
+  declareCommandEnvironment(command.command('revoke'), 'both').description('Apply an upstream Bot revocation to the exact active grant (trusted integration only)')
     .requiredOption('--request <file>', 'JSON {repository_id, issue_id, campaign_id, expectedGrantSha256, expectedRevision}')
     .option('--repo <path>', 'Execution repository', process.cwd())
     .action(opts => {
@@ -82,7 +83,7 @@ export function buildReviewCommand<Session, Endpoint>(loadRunner: () => Promise<
       process.exitCode = 1;
     }
   };
-  command.command('publish').description('Publish a gatekeeper or reviewer receipt as an acceptance claim, one COMMENT PR review, and an acceptance record')
+  declareCommandEnvironment(command.command('publish'), 'both').description('Publish a gatekeeper or reviewer receipt as an acceptance claim, one COMMENT PR review, and an acceptance record')
     .requiredOption('--pr <number>', 'Pull request number')
     .requiredOption('--receipt <path>', 'Review publish receipt JSON')
     .option('--seat <gatekeeper|reviewer>', 'Required review seat recorded on the claim and record')
@@ -94,14 +95,14 @@ export function buildReviewCommand<Session, Endpoint>(loadRunner: () => Promise<
       }
       return publishReview({ repoRoot: opts.repo, prNumber: Number(opts.pr), receiptPath: opts.receipt, ownerRecord: opts.ownerRecord, seat: opts.seat });
     }));
-  command.command('collect').description('Publish the last RECEIPT-JSON block of a review seat session record (Pi, Claude Code or Codex) through the same path as publish')
+  declareCommandEnvironment(command.command('collect'), 'local').description('Publish the last RECEIPT-JSON block of a review seat session record (Pi, Claude Code or Codex) through the same path as publish')
     .requiredOption('--seat <terminal>', 'The review seat hc terminal; its session record is the one whose packet names the seat label, this PR and the PR head')
     .requiredOption('--pr <number>', 'Pull request number')
     .option('--owner-record <url>', 'Owner decision comment URL on the PR or an issue it closes; required for a round above 5')
     .option('--repo <path>', 'Owner repository worktree', process.cwd()).option('--json', 'Print compact JSON')
     .action(publishAction('collect', opts => collectReview({ repoRoot: opts.repo, prNumber: Number(opts.pr), seat: opts.seat, ownerRecord: opts.ownerRecord }, agyReviewSource)));
   for (const operation of ['round', 'status', 'close', 'cancel'] as const) {
-    const child = command.command(operation).requiredOption('--repository-id <id>', 'Approved provider repository identity')
+    const child = declareCommandEnvironment(command.command(operation), 'local').requiredOption('--repository-id <id>', 'Approved provider repository identity')
       .requiredOption('--issue-id <id>', 'Approved provider issue identity')
       .requiredOption('--campaign-id <id>', 'Stable review campaign')
       .requiredOption('--grant-sha256 <sha256>', 'Protected active approval')

@@ -32,7 +32,7 @@ describe("install script contracts", () => {
     expect(script).not.toMatch(/\bnode\b/);
   }, 30_000);
 
-  test("Windows installer is Bun-owned and version-pinnable", () => {
+  test("Windows installer is Bun-owned, version-pinnable, and bootstraps a private Node for archctx", () => {
     const script = read("install.ps1");
 
     expect(script).toContain("REPO_HARNESS_VERSION");
@@ -43,10 +43,40 @@ describe("install script contracts", () => {
     // The Bun installer runs at the version whose writes win-ci measured (#2853); macOS CI cannot run install.ps1.
     expect(script).toContain('$BunBootstrapVersion = "1.4.4"');
     expect(script).toContain("-Version $BunBootstrapVersion");
+    expect(script).toContain('$MinimumNodeVersion = [Version]"24.0.0"');
+    expect(script).toContain('$MaximumNodeVersion = [Version]"27.0.0"');
+    expect(script).toContain('$NodeBootstrapVersion = "24.23.0"');
+    expect(script).toContain('https://nodejs.org/dist/v$NodeBootstrapVersion/$ArchiveName');
+    expect(script).toMatch(/"x64"\s*=\s*"[a-f0-9]{64}"/);
+    expect(script).toMatch(/"arm64"\s*=\s*"[a-f0-9]{64}"/);
+    expect(script).toContain('runtime\\node');
+    expect(script).toContain("node_bootstrap_sha256_mismatch");
+    expect(script).toContain("node_bootstrap_version_mismatch");
+    expect(script).toContain("node_bootstrap_target_exists");
+    expect(script).toContain("Install-CompatibleNode");
     expect(script).toContain("rh --version");
     expect(script).not.toMatch(/\bnpm\b/i);
     expect(script).not.toMatch(/\bnpx\b/i);
-    expect(script).not.toMatch(/\bnode\b/i);
+
+    if (process.platform === "win32") {
+      const escapedPath = join(ROOT, "install.ps1").replaceAll("'", "''");
+      const parseScript = `$errors = $null; [void][System.Management.Automation.Language.Parser]::ParseFile('${escapedPath}', [ref]$null, [ref]$errors); if ($errors.Count -gt 0) { $errors | ForEach-Object { [Console]::Error.WriteLine($_.Message) }; exit 1 }`;
+      const parse = spawnSync(
+        "powershell.exe",
+        ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(parseScript, "utf16le").toString("base64")],
+        { cwd: ROOT, encoding: "utf-8" },
+      );
+      expect(parse.status, parse.stderr).toBe(0);
+
+      const dryRun = spawnSync(
+        "powershell.exe",
+        ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", join(ROOT, "install.ps1")],
+        { cwd: ROOT, encoding: "utf-8", env: { ...process.env, REPO_HARNESS_DRY_RUN: "1" } },
+      );
+      expect(dryRun.status, dryRun.stderr).toBe(0);
+      expect(dryRun.stdout).toContain("DRY RUN:");
+      expect(dryRun.stdout).toContain("Node >= 24.0.0 and < 27.0.0");
+    }
   });
 
   // Scope: the shell-installer surface only. The bunx / bun add -g / npx command
@@ -75,7 +105,7 @@ describe("install script contracts", () => {
 // install.sh with a fake curl that serves a fake Bun installer: it logs its arguments, installs a bun that reports `version`
 // (other calls go to the real Bun, so the record writer runs), adds rh, and appends two lines to an existing ~/.zshrc.
 describe("install.sh Bun bootstrap record", () => {
-  test.each([
+  test.skipIf(process.platform === "win32").each([
     { label: "a fresh Bun at the measured version gets a 0600 record", bun: "absent", version: "1.4.4" },
     { label: "a Bun that was there gets no record and no installer run", bun: "present", version: "1.4.4" },
     { label: "another installer version stops with a named error and no record", bun: "absent", version: "1.5.0" },

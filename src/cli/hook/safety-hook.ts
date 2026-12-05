@@ -10,7 +10,7 @@
  * - Recursive delete: refuse `rm -r`, `find -delete`/`-exec` and `git clean -x` from the repository root or an ancestor.
  *
  * The threat model is accidents. A target built at run time, a script or binary that writes, and a hidden alias are accepted
- * residuals; only a removal whose target is not known fails closed.
+ * residuals of Bash inspection. Windows Antigravity commands must establish their reads and writes before they run.
  */
 import { existsSync, lstatSync, readdirSync, realpathSync, statSync, type Dirent } from 'fs';
 import { homedir, tmpdir } from 'os';
@@ -139,7 +139,7 @@ function allowedRoots(scope: SafetyScope): Root[] {
 const segments = (path: string): string[] => resolve(path).split(sep);
 
 /** The path is strictly below the root, or also at it with `orAt`. */
-function underRoot(root: Root, path: string, orAt = false): boolean {
+export function underRoot(root: Root, path: string, orAt = false): boolean {
   const parts = segments(path);
   if (parts.length < root.length + (orAt ? 0 : 1)) return false;
   return root.every((part, n) => part === '*' ? parts[n] !== '..' && parts[n] !== '' : parts[n] === part);
@@ -1327,4 +1327,91 @@ export function bashSafetyDenial(command: string, cwd: string | null, scope: Saf
   const home = scope.env.HOME ?? homedir();
   const targets = parsed.flatMap(({ command: cmd, dirs }) => (dirs ?? [null]).flatMap(dir => commandTargets(cmd, dir, home)));
   return writeTargetDenial(targets, scope, BASH_USER_STEP);
+}
+
+// ---------------------------------------------------------------------------
+// Windows Antigravity command decision
+// ---------------------------------------------------------------------------
+
+const WINDOWS_COMMAND_DENIAL: Denial = {
+  guard: 'WindowsCommandGuard',
+  reason: 'The Windows command does not establish which files it reads and writes.',
+  fix: 'Use a supported command with literal absolute file paths, or ask the user to run it locally.',
+};
+const WINDOWS_WRITE_DENIAL: Denial = {
+  guard: 'UserFileGuard',
+  reason: 'I2: the Windows command does not establish a file write inside the checkout.',
+  fix: 'Use a literal checkout file with an existing parent directory.',
+};
+
+// Admit a single command with plain words, double-quoted paths, or a separate output redirect.
+// Shell expansions, PowerShell expressions, and command chaining have no authority in this grammar.
+const WINDOWS_COMMAND = /^[ \t]*[A-Za-z-]+(?:[ \t]+(?:"[\p{L}\p{M}\p{Nd}_.:\/\\ *?\[\]()'~-]+"|[A-Za-z0-9_.:\/\\*?\[\]-]+|>))*[ \t]*$/u;
+const WINDOWS_DEVICE = /^(?:aux|con|nul|prn|com[0-9]|lpt[0-9]) *(?:\.|$)/i;
+const WINDOWS_PATH_PART = /^[\p{L}\p{M}\p{Nd}_. ()'~-]*[\p{L}\p{M}\p{Nd}_()'~-]$/u;
+
+function windowsLiteralFile(value: string): boolean {
+  // An absolute drive path avoids drive-relative paths, UNC shares, devices, streams and an unverified shell cwd.
+  const root = sep === '\\' ? /^[a-z]:\\/i.exec(value)?.[0] : (value.startsWith('/') ? '/' : undefined);
+  return root !== undefined && value.slice(root.length).split(sep).every(part =>
+    WINDOWS_PATH_PART.test(part) && !WINDOWS_DEVICE.test(part));
+}
+
+function windowsReadDenial(value: string): Denial | null {
+  const credential = (path: string) => namesCredentialStore(path.toLowerCase());
+  const refusal = credentialDenial('the Windows read may include a credential store');
+  if (credential(value) || /[*?\[\]]/.test(value)) return refusal;
+  if (!windowsLiteralFile(value)) return WINDOWS_COMMAND_DENIAL;
+  try {
+    // Native resolution expands DOS short names before the credential check.
+    const path = realpathSync.native(value);
+    if (credential(path)) return refusal;
+    const file = statSync(path);
+    return file.isFile() && file.nlink === 1 ? null : WINDOWS_COMMAND_DENIAL;
+  } catch {
+    return WINDOWS_COMMAND_DENIAL;
+  }
+}
+
+function windowsWriteDenial(value: string, repoRoot: string): Denial | null {
+  if (!windowsLiteralFile(value)) return WINDOWS_WRITE_DENIAL;
+  try {
+    // Canonical components preserve distinct names in case-sensitive NTFS directories.
+    const root = segments(realpathSync.native(repoRoot));
+    if (root.at(-1) === '') root.pop(); // A drive root ends with a separator.
+    const parent = realpathSync.native(dirname(value));
+    if (!underRoot(root, parent, true)) return WINDOWS_WRITE_DENIAL;
+    const path = join(parent, basename(value));
+    const file = lstatSync(path, { throwIfNoEntry: false });
+    // Copy and delete can treat directories as many outputs. Links can reach a file outside the checkout.
+    if (file && (!file.isFile() || file.nlink !== 1 || !underRoot(root, realpathSync.native(path)))) return WINDOWS_WRITE_DENIAL;
+    return statSync(parent).isDirectory() ? null : WINDOWS_WRITE_DENIAL;
+  } catch {
+    return WINDOWS_WRITE_DENIAL;
+  }
+}
+
+/** Admit only literal forms of native commands shared by CMD and PowerShell. Other forms are opaque. */
+export function windowsAntigravitySafetyDenial(command: string, scope: SafetyScope): Denial | null {
+  if (WINDOWS_COMMAND.exec(command)?.[0] !== command) return WINDOWS_COMMAND_DENIAL;
+  const [program, ...args] = (command.match(/"[^"]+"|[^ \t]+/g) ?? []).map(word => word.replace(/^"|"$/g, ''));
+  const write = (path: string) => windowsWriteDenial(path, scope.repoRoot);
+  switch (program?.toLowerCase()) {
+    case 'type':
+      if (args.length === 1) return windowsReadDenial(args[0]!);
+      break;
+    case 'copy':
+      if (args.length === 2) return windowsReadDenial(args[0]!) ?? write(args[1]!);
+      break;
+    case 'del': case 'erase':
+      if (args.length === 1) return write(args[0]!);
+      break;
+    case 'echo':
+      if (/^[a-z0-9_-]+$/i.test(args[0] ?? '')) {
+        if (args.length === 1) return null;
+        if (args.length === 3 && args[1] === '>') return write(args[2]!);
+      }
+      break;
+  }
+  return WINDOWS_COMMAND_DENIAL;
 }

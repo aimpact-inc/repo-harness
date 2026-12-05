@@ -4,7 +4,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { copyFileSync, cpSync, chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { basename, join, resolve, sep } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   ARCHCONTEXT_NODE_RANGE,
@@ -69,6 +69,7 @@ import {
   sanitizeGitDiscoveryEnv,
   syncPackageLocalCodeGraph,
   usesArchctxLocalStore,
+  windowsArchitectureNodeCandidates,
 } from '../src/effects/architecture/archctx-provider';
 import { DEFAULT_GLOBAL_ARCHITECTURE } from '../src/effects/architecture/projection-config';
 import { architectureModelReady, readArchitectureNativeContext, readArchitectureHandEdits } from '../src/effects/architecture/architecture-read';
@@ -1695,6 +1696,96 @@ describe('package-local ArchContext projection provider', () => {
     expect(selectCompatibleNode({ ...input, platform: 'win32' }))
       .toEqual({ status: 'selected', path: realpathSync(candidate) });
     expect(selectCompatibleNode({ ...input, platform: 'darwin' })).toEqual({ status: 'not-found' });
+  });
+
+  test('resolves a Windows install.ps1 bootstrapped Node in newest-semver order without POSIX execute bits', () => {
+    const f = fixture();
+    const home = join(f.root, 'win-home');
+    const bootstrapRoot = join(home, '.repo-harness', 'runtime', 'node');
+    const writeFakeNodeExe = (path: string) => {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, 'fake-node-exe', { mode: 0o644 });
+      return path;
+    };
+    const v9 = writeFakeNodeExe(join(bootstrapRoot, 'v24.9.0', 'node.exe'));
+    const v18 = writeFakeNodeExe(join(bootstrapRoot, 'v24.18.0', 'node.exe'));
+    const v23 = writeFakeNodeExe(join(bootstrapRoot, 'v24.23.0', 'node.exe'));
+    writeFakeNodeExe(join(bootstrapRoot, '.staging-abc', 'node.exe'));
+    if (process.platform !== 'win32') {
+      const symlinkTarget = join(f.root, 'outside-node');
+      writeFakeNodeExe(join(symlinkTarget, 'node.exe'));
+      symlinkSync(symlinkTarget, join(bootstrapRoot, 'v25.0.0'));
+    }
+
+    expect(windowsArchitectureNodeCandidates(home, { ProgramFiles: '', LOCALAPPDATA: '' }, 'darwin')).toEqual([]);
+    expect(windowsArchitectureNodeCandidates(home, { ProgramFiles: '', LOCALAPPDATA: '' }, 'win32')).toEqual([v23, v18, v9]);
+
+    const versions = new Map<string, string>([
+      [realpathSync(v23), '24.23.0'],
+      [realpathSync(v18), '24.18.0'],
+      [realpathSync(v9), '24.9.0'],
+    ]);
+    expect(resolveCompatibleNodeRuntime(
+      { PATH: '', USERPROFILE: home, ProgramFiles: '', LOCALAPPDATA: '' },
+      undefined,
+      { platform: 'win32', versionOf: (candidate) => versions.get(candidate) ?? null },
+    )).toBe(realpathSync(v23));
+
+    // When the newest bootstrapped version is incompatible, selection falls through to the next compatible version.
+    versions.set(realpathSync(v23), '27.0.0');
+    expect(resolveCompatibleNodeRuntime(
+      { PATH: '', USERPROFILE: home, ProgramFiles: '', LOCALAPPDATA: '' },
+      undefined,
+      { platform: 'win32', versionOf: (candidate) => versions.get(candidate) ?? null },
+    )).toBe(realpathSync(v18));
+  });
+
+  test('honors REPO_HARNESS_HOME, standard Windows Node directories, and case-insensitive Windows Path precedence', () => {
+    const f = fixture();
+    const home = join(f.root, 'win-home');
+    const customHarnessHome = join(f.root, 'custom-rh');
+    const programFiles = join(f.root, 'ProgramFiles');
+    const localAppData = join(f.root, 'LocalAppData');
+    const pathBin = join(f.root, 'path-bin');
+    const writeFakeNodeExe = (path: string) => {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, 'fake-node-exe', { mode: 0o644 });
+      return path;
+    };
+    const customBootstrapped = writeFakeNodeExe(join(customHarnessHome, 'runtime', 'node', 'v24.23.0', 'node.exe'));
+    const programFilesNode = writeFakeNodeExe(join(programFiles, 'nodejs', 'node.exe'));
+    const localAppDataNode = writeFakeNodeExe(join(localAppData, 'Programs', 'nodejs', 'node.exe'));
+    const pathNode = writeFakeNodeExe(join(pathBin, 'node.exe'));
+
+    expect(resolveCompatibleNodeRuntime(
+      { PATH: '', USERPROFILE: home, REPO_HARNESS_HOME: customHarnessHome, ProgramFiles: programFiles, LOCALAPPDATA: localAppData },
+      undefined,
+      { platform: 'win32', versionOf: () => '24.23.0' },
+    )).toBe(realpathSync(customBootstrapped));
+
+    expect(resolveCompatibleNodeRuntime(
+      { PATH: '', USERPROFILE: home, ProgramFiles: programFiles, LOCALAPPDATA: localAppData },
+      undefined,
+      { platform: 'win32', versionOf: (candidate) => (candidate === realpathSync(programFilesNode) ? '20.11.0' : '24.23.0') },
+    )).toBe(realpathSync(localAppDataNode));
+
+    // Compatible Node on case-insensitive Windows Path outranks bootstrapped and standard locations.
+    expect(resolveCompatibleNodeRuntime(
+      { Path: `${join(f.root, 'missing')};${pathBin}`, PATHEXT: '.exe;.cmd', USERPROFILE: home, REPO_HARNESS_HOME: customHarnessHome, ProgramFiles: '', LOCALAPPDATA: '' },
+      undefined,
+      { platform: 'win32', versionOf: (candidate) => (realpathSync(candidate) === realpathSync(pathNode) ? '24.20.0' : '24.23.0') },
+    )).toBe(realpathSync(pathNode));
+  });
+
+  test('reports an actionable Windows install fix when no compatible Node runtime is found', () => {
+    const f = fixture();
+    const home = join(f.root, 'empty-win-home');
+    mkdirSync(home, { recursive: true });
+    expect(() => resolveCompatibleNodeRuntime(
+      { PATH: '', USERPROFILE: home, ProgramFiles: '', LOCALAPPDATA: '' },
+      undefined,
+      { platform: 'win32', versionOf: () => null },
+    )).toThrow(/requires Node >=22\.22 <27[\s\S]*install\.ps1[\s\S]*winget install OpenJS\.NodeJS\.LTS[\s\S]*REPO_HARNESS_NODE_BIN/);
   });
 
   test('handshakes capabilities then maps a validated projection result', () => {

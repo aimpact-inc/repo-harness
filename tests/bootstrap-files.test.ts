@@ -126,6 +126,16 @@ describe("Bootstrap Script Contracts", () => {
     expect(agents).toContain("~/.codex/skills");
   });
 
+  test("CI workflow bun-version pins stay aligned with bun-types and retired docs/plans stays absent", () => {
+    const workflow = read(".github/workflows/ci.yml");
+    const pkg = JSON.parse(read("package.json")) as { devDependencies: Record<string, string> };
+    const expectedBun = pkg.devDependencies["bun-types"];
+    const pins = [...workflow.matchAll(/^\s*bun-version:\s*(\S+)\s*$/gm)].map((m) => m[1]);
+    expect(pins.length).toBeGreaterThan(0);
+    for (const pin of pins) expect(pin).toBe(expectedBun);
+    expect(existsSync(join(ROOT, "docs/plans"))).toBe(false);
+  });
+
   test("the retired-command detector matches each call and prose, and skips the closed exclusion list", async () => {
     expect(buildProgram().name()).toBe("rh");
     const { PROTOCOL_HEADERS } = await import(join(ROOT, "assets/herdr/github-events/filter.mjs"));
@@ -883,7 +893,7 @@ print(json.dumps({
     expect(content).toContain("mkdir -p .ai/context");
     expect(content).not.toContain(".ai/harness/policy.json");
     expect(content).not.toContain(".ai/context/context-map.json");
-    expect(contract.helpers.scripts).toContain("maintenance-triage.sh");
+    expect(contract.helpers.scripts).not.toContain("maintenance-triage.sh");
     expect(contract.helpers.scripts).toContain("heartbeat-triage.sh");
     expect(contract.helpers.scripts).toContain("verification-plan.ts");
     expect(contract.helpers.scripts).toContain("acceptance-receipt.ts");
@@ -1033,7 +1043,7 @@ print(json.dumps({
     expect(content).toContain(".ai/context");
     expect(content).not.toContain(".ai/harness/policy.json");
     expect(content).not.toContain(".ai/context/context-map.json");
-    expect(contract.helpers.scripts).toContain("maintenance-triage.sh");
+    expect(contract.helpers.scripts).not.toContain("maintenance-triage.sh");
     expect(contract.helpers.scripts).toContain("heartbeat-triage.sh");
     expect(contract.helpers.scripts).toContain("verification-plan.ts");
     expect(contract.helpers.scripts).toContain("acceptance-receipt.ts");

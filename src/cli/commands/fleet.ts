@@ -2,6 +2,7 @@ import { parseJsonText } from '../../core/evidence/file-syntax';
 import { TaskMessageError } from '../../core/messages/task-message-error';
 import { readReviewAdmissionSource } from '../../effects/admission/admission-source';
 import { Command } from 'commander';
+import { declareCommandEnvironment } from '../installer/command-environment';
 import { migrateTaskInboxLayout, TaskInboxMigrationError } from '../../effects/fleet/task-inbox-layout-migration';
 import { TaskInboxLayoutError } from '../../effects/fleet/task-inbox-layout';
 import { backfillRepoHarnessRegistry, pruneRepoHarnessRegistry } from '../../effects/repo-registry';
@@ -146,7 +147,7 @@ function feedbackContext(contextFile: string, publicationId?: string) {
 }
 
 export function buildFleetCommand(): Command {
-  const fleet = new Command('fleet').description('Project fleet workflow views and task acquisition');
+  const fleet = declareCommandEnvironment(new Command('fleet'), 'both').description('Project fleet workflow views and task acquisition');
   fleet.command('register')
     .description('Register explicit adopted primary checkouts with source manual; never scans directories')
     .argument('<paths...>', 'Repository roots to register; each is checked and reported on its own')

@@ -9,17 +9,18 @@
 import { bunGlobalPackageRoot, expectedSkillProjections, skillLinkMatches, type SkillProjection } from '../installer/skill-projection';
 import { defaultPluginSelection, installStateStatus, readInstallState, type InstallState } from '../installer/install-profile';
 import { ownedPath, pathRecordIsCurrent, pathRecordKey, readPathRecords } from '../../effects/host-config/path-records';
-import { enabledPlugins, readRecordedInstallState, type InstallProfile } from '../installer/install-state';
-import { REMOTE_ONLY_COMMANDS, REMOTE_ONLY_GUIDANCE } from '../installer/remote-only';
+import { enabledPlugins, readRecordedInstallState, type InstallProfile } from '../../effects/host-config/install-state';
+import { REMOTE_ONLY_GUIDANCE } from '../installer/command-environment';
 import { installSelectionCommand, type PluginId, type PluginSelection } from '../../core/skill-surface/plugin-manifest';
 import { hashManagedTree, installedCopyTreeOptions } from '../../effects/managed-tree';
 import { parseSkillSurfaceCatalog } from '../../core/skill-surface/catalog';
 import type { SkillProjectionState } from '../../core/skill-surface/projection-state';
 import { MIN_PI_VERSION, PI_UPGRADE_HINT, piVersionSupported, type PiCapability, type PiHostUnavailableCode } from '../../pi/compat';
-import { PI_ANTIGRAVITY_VERSION, piAntigravityPackages, piPackagePresent } from '../installer/pi-package';
+import { PI_ANTIGRAVITY_VERSION, piPackagePresent } from '../installer/pi-package';
 import { piExecutable, piExecutableIssue, type PiResolutionOptions } from '../../effects/pi-executable';
-import { PiProbeTimeoutError, probeInstalledPi } from '../../effects/pi-host-probe';
+import { PiProbeTimeoutError, piAntigravityPackages, probeInstalledPi } from '../../effects/pi-host-probe';
 import { piAgentDir } from '../../effects/pi-agent-dir';
+import { agyProbeEnv } from '../../effects/board/seats-catalog';
 
 import * as fs from 'fs';
 import { parseJsonText } from '../../core/evidence/file-syntax';
@@ -38,13 +39,14 @@ import { architecturePort, isArchitectureUnavailable, type ArchitectureDoctorChe
 import { globalArchitectureSectionPresent, readGlobalConfiguration } from '../../effects/configuration/global-configuration';
 import { capabilitySourceMode, loadRegistryAuthority, readWorkflowPolicy } from '../../effects/state/resolve-effective-state';
 import { readText } from '../../effects/state/collect-state-inputs';
+import { resolveWindowsPathCommand } from '../../effects/process-windows-launcher.mjs';
 import { hcList } from '../../effects/terminal/herdr-core';
 import { readNotifyInstallRecord, relayIsLive } from '../../effects/terminal/notify-read';
 import { NOTIFY_INSTALL_COMMAND, NOTIFY_START_COMMAND } from '../../core/decision/notify-relay-record';
 import { CLI_NAME, RETIRED_CLI_NAME } from '../../core/skill-surface/cli-name';
 import { pluginSelected, readRecordedSelection, recordedPlugins } from '../installer/architecture-selection';
 import { decodeEffectiveSeats } from '../../core/board/seat-overrides';
-import { SEAT_IDS, seatRequiresEnabledHost } from '../../core/board/seats-settings';
+import { allSeatIds, getSeatConfig, seatRequiresEnabledHost } from '../../core/board/seats-settings';
 import { MAGPIE_BASE_URL, MAGPIE_PORT, MAGPIE_PROVIDER } from '../../effects/review/magpie-endpoint';
 import { checkAntigravityGlobalRules, checkAntigravityHooks, checkAntigravitySkills } from '../installer/targets/antigravity';
 import {
@@ -96,6 +98,8 @@ export interface DoctorPorts {
   readonly attentionWatchCheck: (cwd: string) => DoctorCheckResult;
   /** The per-repository advisor timer check at `cwd` (read-only: checks hc timers and live orchestrators first, then GitHub repo id only when needed). */
   readonly advisorTimerCheck: (cwd: string) => DoctorCheckResult;
+  /** The collapsed local-only command list derived from the registered CLI tree. */
+  readonly localOnlyCommands: () => readonly string[];
 }
 
 export interface DoctorReport {
@@ -118,10 +122,10 @@ function homeDir(): string {
   return process.env.HOME ?? process.env.USERPROFILE ?? os.homedir();
 }
 
-function findCommandOnPath(command: string): string | null {
-  const pathValue = process.env.PATH ?? '';
+function findCommandOnPath(command: string, env = process.env): string | null {
+  const pathValue = env.PATH ?? '';
   const pathExt = process.platform === 'win32'
-    ? (process.env.PATHEXT ?? '.EXE;.CMD;.BAT;.COM').split(';').filter(Boolean)
+    ? (env.PATHEXT ?? '.EXE;.CMD;.BAT;.COM').split(';').filter(Boolean)
     : [''];
   for (const dir of pathValue.split(path.delimiter)) {
     if (!dir) continue;
@@ -288,7 +292,11 @@ export function checkAgyHost(): DoctorCheckResult[] {
   }
 
   const found: DoctorCheckResult = { ...pathCheck, status: 'ok', detail: executable };
-  const result = spawnSync(executable, ['--version'], { encoding: 'utf8', timeout: 5000 });
+  const result = spawnSync(executable, ['--version'], {
+    encoding: 'utf8',
+    timeout: 5000,
+    env: agyProbeEnv(process.env),
+  });
   if (result.status !== 0 || result.error) {
     return [found, { ...versionCheck, status: 'warn', detail: 'agy --version failed.' }];
   }
@@ -303,18 +311,20 @@ function checkVersion(): DoctorCheckResult {
   return { id: 'cli-version', describe: 'repo-harness CLI version', status: 'ok', detail: CLI_VERSION };
 }
 
-function checkCodexCliVersion(): DoctorCheckResult {
+export function checkCodexCliVersion(env = process.env, platform = process.platform): DoctorCheckResult {
   const id = 'codex-cli-version';
   const describe = `Codex CLI supports generated GPT-5.6 agent profiles (>= ${MIN_CODEX_CLI_VERSION})`;
-  const resolved = findCommandOnPath('codex');
+  const target = platform === 'win32' ? resolveWindowsPathCommand('codex', { env, platform }) : undefined;
+  const resolved = target === undefined ? findCommandOnPath('codex', env) : target?.path;
   if (!resolved) {
     return { id, describe, status: 'na', detail: 'codex not found on PATH' };
   }
+  if (target?.launchError) return { id, describe, status: 'warn', detail: target.launchError };
 
-  const result = spawnSync(resolved, ['--version'], {
+  const result = spawnSync(target?.command ?? resolved, [...(target?.args ?? []), '--version'], {
     encoding: 'utf-8',
     timeout: 5000,
-    env: process.env,
+    env,
   });
   if (result.status !== 0 || result.error) {
     const error = result.stderr || result.stdout || String(result.error?.message ?? result.error ?? 'codex --version failed');
@@ -715,8 +725,8 @@ export function checkMagpie(port = MAGPIE_PORT): DoctorCheckResult {
 
   try {
     const { seats, overrides } = decodeEffectiveSeats(readGlobalConfiguration().config);
-    const seatUsesMagpie = SEAT_IDS.some(id => {
-      const seat = seats[id];
+    const seatUsesMagpie = allSeatIds(seats).some(id => {
+      const seat = getSeatConfig(seats, id);
       return seat !== null && seat.model?.startsWith(`${MAGPIE_PROVIDER}/`) === true
         && (overrides[id] !== undefined || seatRequiresEnabledHost(id, seat));
     });
@@ -754,7 +764,7 @@ export function decorateAdvisorTimerDoctorCheck(
 }
 
 /** The recorded install profile, and on the cloud profile the commands that fail closed there. */
-function checkInstallProfile(env: NodeJS.ProcessEnv): DoctorCheckResult & { profile: InstallProfile | null } {
+function checkInstallProfile(env: NodeJS.ProcessEnv, localOnlyCommands: () => readonly string[]): DoctorCheckResult & { profile: InstallProfile | null } {
   const id = 'install-profile';
   const describe = 'Recorded install profile and its remote-only commands';
   let profile: InstallProfile | null;
@@ -762,9 +772,10 @@ function checkInstallProfile(env: NodeJS.ProcessEnv): DoctorCheckResult & { prof
   catch (error) { return { id, describe, status: 'fail', detail: (error as Error).message, profile: null }; }
   if (profile === null) return { id, describe, status: 'na', detail: 'no install state; run: rh install', profile };
   if (profile === 'local') return { id, describe, status: 'ok', detail: 'local: every command runs on this host', profile };
+  const remoteOnly = localOnlyCommands();
   return {
-    id, describe, status: 'ok', profile, remote_only: REMOTE_ONLY_COMMANDS,
-    detail: `cloud: remote-only (${REMOTE_ONLY_GUIDANCE}): ${REMOTE_ONLY_COMMANDS.join(', ')}`,
+    id, describe, status: 'ok', profile, remote_only: remoteOnly,
+    detail: `cloud: remote-only (${REMOTE_ONLY_GUIDANCE}): ${remoteOnly.join(', ')}`,
   };
 }
 
@@ -783,7 +794,7 @@ export function runDoctor(ports: DoctorPorts, cwd: string = process.cwd(), targe
   const checks: DoctorCheckResult[] = [];
   const codegraphChecks = codegraphDoctorChecks(cwd);
   const securityReport = runSecurityScan({ cwd });
-  const { profile, ...installProfile } = checkInstallProfile(process.env);
+  const { profile, ...installProfile } = checkInstallProfile(process.env, ports.localOnlyCommands);
   const cloud = profile === 'cloud';
   checks.push(checkPath());
   checks.push(checkVersion());

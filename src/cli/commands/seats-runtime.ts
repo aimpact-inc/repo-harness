@@ -14,7 +14,9 @@ import {
   COUNCIL_TOOLS,
   isCouncilSeat,
   isWorkerSeat,
+  seatConfigField,
   seatHostId,
+  withSeatConfig,
   type AgyCatalogModel,
   type LaunchSeatId,
   type SeatConfigV1,
@@ -25,9 +27,8 @@ import { SeatsConfigMigrationRequiredError } from '../../core/board/seats-settin
 import { resolveCatalogRoute } from '../../core/board/model-catalog';
 import { AGY_MINIMUM_VERSION } from '../../core/board/seat-pool';
 import { claudeReserved, effectiveGatekeeper, effectiveSeatConfig, seatAccount, seatAccountQuotas, seatState, type SeatAccountQuotas, type SeatRouteV1 } from '../../core/board/seat-routing';
-import { classifyQuotaReading, type QuotaAccount, type QuotaReading } from '../../core/board/quota';
-import { readClaudeQuota, readCodexQuota } from '../../effects/board/quota';
-import { version as PACKAGE_VERSION } from '../../../package.json';
+import { type QuotaAccount } from '../../core/board/quota';
+import { readQuotaReport } from '../../effects/board/quota';
 import { readGlobalConfiguration } from '../../effects/configuration/global-configuration';
 import { bunGlobalPackageRoot } from '../installer/skill-projection';
 import { SEAT_ENV, SEAT_REPOSITORY_ENV } from '../../core/board/seat-reset';
@@ -58,29 +59,17 @@ export async function quotaCheckedSeat(id: LaunchSeatId, seats: SeatsConfigV1, c
   if (prefetchedQuota !== undefined) {
     quota = prefetchedQuota;
   } else {
-    const readings: QuotaReading[] = [];
-    const done = new Set<QuotaAccount>();
-    const read = async (account: QuotaAccount | null) => {
-      if (account !== null && !done.has(account)) {
-        done.add(account);
-        if (account === 'claude') readings.push(readClaudeQuota(env));
-        else if (account === 'chatgpt') readings.push(await readCodexQuota(env, PACKAGE_VERSION));
-      }
-      return seatAccountQuotas(readings.map(reading => classifyQuotaReading(reading, Date.now(), seats.routing.exhausted_at_or_above_used)), seats.routing);
-    };
     const own = seatAccount(configured);
-    quota = await read(own);
-    // The fallback account is read only when the gatekeeper account is exhausted, the one state in which the fallback can launch.
-    const fallback = seats['gatekeeper-fallback'];
-    if (id === 'gatekeeper' && fallback !== null && own !== null && quota[own].state === 'exhausted' && seatAccount(fallback) !== own) {
-      quota = await read(seatAccount(fallback));
-    }
+    const fallback = id === 'gatekeeper' && seats['gatekeeper-fallback'] !== null ? seatAccount(seats['gatekeeper-fallback']) : null;
+    const extraAccounts = [own, fallback].filter((account): account is QuotaAccount => account !== null);
+    const report = await readQuotaReport(env, seats.routing.exhausted_at_or_above_used, { extraAccounts });
+    quota = seatAccountQuotas(report.accounts, seats.routing);
   }
   const gatekeeper = id === 'gatekeeper' ? effectiveGatekeeper(seats, quota, overrides) : null;
   const launchedId = gatekeeper?.id === 'gatekeeper-fallback' ? 'gatekeeper-fallback' : id;
   const seat = gatekeeper?.id === 'gatekeeper-fallback'
     ? gatekeeper.seat
-    : isCouncilSeat(id) ? configured : effectiveSeatConfig(id, { ...seats, [id]: configured }, quota, overrides)!;
+    : isCouncilSeat(id) ? configured : effectiveSeatConfig(id, withSeatConfig(seats, id, configured), quota, overrides)!;
   const account = seatAccount(seat);
   if (account !== null && seatState(launchedId, seat, quota) === 'exhausted') {
     throw new SeatsCommandError('seat_quota_exhausted', `The ${account} account is exhausted. Wait for quota before launching ${id}.${gatekeeper === null ? '' : ` Route ${gatekeeper.line}`}`);
@@ -197,7 +186,7 @@ export function checkAgySeatConfig(id: SeatId, config: Record<string, unknown>, 
   if (isWorkerSeat(id) && !seat.tools.includes('edit')) {
     throw new SeatsConfigurationError(
       'seat_tool_not_allowed',
-      `The ${id} agy worker seat is configured read-only (missing edit). Enable edit for seats.${id}.tools in Settings before launching it.`,
+      `The ${id} agy worker seat is configured read-only (missing edit). Enable edit for ${seatConfigField(id, 'tools')} in Settings before launching it.`,
     );
   }
   if (!enabledRuntimesOf(config).includes(seatHostId('agy'))) {
@@ -208,12 +197,13 @@ export function checkAgySeatConfig(id: SeatId, config: Record<string, unknown>, 
 export function checkedAgyRuntime(id: SeatId, config: Record<string, unknown>, seat: SeatConfigV1, env: NodeJS.ProcessEnv) {
   checkAgySeatConfig(id, config, seat);
   const probe = probeAgySeat(env);
+  const field = seatConfigField(id, 'model');
   switch (probe.kind) {
-    case 'not_installed': throw new SeatsCommandError('seat_runtime_missing', `Install agy before launching the ${id}. See seats.${id}.model.`);
-    case 'unsupported': throw new SeatsCommandError('seat_runtime_unsupported', `The ${id} requires stable agy ${AGY_MINIMUM_VERSION} or later. See seats.${id}.model.`);
-    case 'signed_out': throw new SeatsCommandError('seat_runtime_signed_out', `Sign in through agy before launching the ${id}. See seats.${id}.model.`);
+    case 'not_installed': throw new SeatsCommandError('seat_runtime_missing', `Install agy before launching the ${id}. See ${field}.`);
+    case 'unsupported': throw new SeatsCommandError('seat_runtime_unsupported', `The ${id} requires stable agy ${AGY_MINIMUM_VERSION} or later. See ${field}.`);
+    case 'signed_out': throw new SeatsCommandError('seat_runtime_signed_out', `Sign in through agy before launching the ${id}. See ${field}.`);
     case 'unknown':
-    case 'catalog_unknown': throw new SeatsCommandError('seat_runtime_unknown', `The agy installation or model catalog could not be checked. Retry the launch. See seats.${id}.model.`);
+    case 'catalog_unknown': throw new SeatsCommandError('seat_runtime_unknown', `The agy installation or model catalog could not be checked. Retry the launch. See ${field}.`);
     case 'available': return probe;
   }
 }
@@ -221,7 +211,7 @@ export function checkedAgyRuntime(id: SeatId, config: Record<string, unknown>, s
 export function checkAgyLaunchTarget(id: SeatId, seat: SeatConfigV1, models: readonly AgyCatalogModel[], env: NodeJS.ProcessEnv, cwd: string): void {
   const model = models.find(item => item.id === seat.model);
   if (model === undefined) {
-    throw new SeatsCommandError('seat_model_unavailable', `agy does not list the selected ${id} model. See seats.${id}.model.`);
+    throw new SeatsCommandError('seat_model_unavailable', `agy does not list the selected ${id} model. See ${seatConfigField(id, 'model')}.`);
   }
   if (seat.effort !== null && !(model.efforts ?? []).includes(seat.effort)) {
     throw new AgySeatSettingsError('seat_effort_invalid', id, 'effort');

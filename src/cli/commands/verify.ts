@@ -1,4 +1,5 @@
 import { Command } from 'commander';
+import { declareCommandEnvironment } from '../installer/command-environment';
 import { runInternalHelper } from '../../effects/runtime/helper-runner';
 
 function runVerification(helper: string, args: string[]): void {
@@ -8,7 +9,7 @@ function runVerification(helper: string, args: string[]): void {
 }
 
 export function buildVerifyCommand(): Command {
-  const verify = new Command('verify')
+  const verify = declareCommandEnvironment(new Command('verify'), 'both')
     .description('Run selected checks or work with the Verification Plan')
     .helpOption(false)
     .allowUnknownOption(true)

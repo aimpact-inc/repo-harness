@@ -11,7 +11,6 @@ import {
 const STACK_DEPTH_LIMIT = 20;
 /** GitHub returns at most 100 PRs for one list request; a full page is not exhaustive. */
 const STACK_PR_LIST_LIMIT = 100;
-const STACK_PR_FIELDS = 'number,state,headRefOid,headRefName,baseRefOid,baseRefName,isCrossRepository';
 
 interface ProviderStackPullRequest {
   readonly pr_number: number;
@@ -25,18 +24,22 @@ interface ProviderStackPullRequest {
 
 function providerStackPullRequest(value: unknown, reader: ProviderReader): ProviderStackPullRequest {
   const pr = reader.object(value, 'provider stack pull request');
+  const head = reader.object(pr.head, 'provider stack PR head');
+  const base = reader.object(pr.base, 'provider stack PR base');
+  const baseRepo = reader.object(base.repo, 'provider stack PR base repository');
+  const headRepo = head.repo === null ? null : reader.object(head.repo, 'provider stack PR head repository');
   if (!Number.isSafeInteger(pr.number) || Number(pr.number) < 1
-    || !['OPEN', 'CLOSED', 'MERGED'].includes(String(pr.state))
-    || typeof pr.headRefName !== 'string' || pr.headRefName.trim() === ''
-    || typeof pr.baseRefName !== 'string' || pr.baseRefName.trim() === ''
-    || !validSha(pr.headRefOid) || !validSha(pr.baseRefOid)
-    || typeof pr.isCrossRepository !== 'boolean') {
+    || (pr.state !== 'open' && pr.state !== 'closed')
+    || typeof head.ref !== 'string' || head.ref.trim() === ''
+    || typeof base.ref !== 'string' || base.ref.trim() === ''
+    || !validSha(head.sha) || !validSha(base.sha)
+    || !Number.isSafeInteger(baseRepo.id) || (headRepo !== null && !Number.isSafeInteger(headRepo.id))) {
     reader.fail('provider_data_incomplete', 'provider stack pull request is incomplete');
   }
   return Object.freeze({
-    pr_number: Number(pr.number), state: String(pr.state) as ProviderStackPullRequest['state'],
-    head_ref: pr.headRefName, head_sha: pr.headRefOid, base_ref: pr.baseRefName, base_sha: pr.baseRefOid,
-    cross_repository: pr.isCrossRepository,
+    pr_number: Number(pr.number), state: pr.state === 'open' ? 'OPEN' : pr.merged_at == null ? 'CLOSED' : 'MERGED',
+    head_ref: head.ref, head_sha: head.sha, base_ref: base.ref, base_sha: base.sha,
+    cross_repository: headRepo?.id !== baseRepo.id,
   });
 }
 
@@ -118,7 +121,9 @@ export function observeStack(
   const protocol = stackProtocol(identity, defaultBranch, reader);
   let request = protocol.next();
   while (!request.done) {
-    const list = reader.gh(['pr', 'list', '--head', request.value, '--state', 'all', '--json', STACK_PR_FIELDS, '--limit', String(STACK_PR_LIST_LIMIT)]);
+    const owner = identity.repo_name_with_owner.split('/')[0]!;
+    const query = new URLSearchParams({ head: `${owner}:${request.value}`, state: 'all', per_page: String(STACK_PR_LIST_LIMIT) });
+    const list = reader.gh(['api', `repos/${identity.repo_name_with_owner}/pulls?${query}`]);
     request = protocol.next(providerStackList(list, reader));
   }
   return request.value;

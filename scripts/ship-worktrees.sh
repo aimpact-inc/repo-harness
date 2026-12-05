@@ -51,11 +51,13 @@ usage() {
   cat <<'USAGE_EOF'
 Usage:
   scripts/ship-worktrees.sh [--target <branch>] [--remote <name>] [--slug <slug>] [--ready] [--dry-run]
+  scripts/ship-worktrees.sh --merge-mode [--target <branch>] [--remote <name>]
   scripts/ship-worktrees.sh --recover <inspect|abort|reconcile> [--key <transaction-key>]
 
 Default mode commits the authorized branch diff, scans it for private data,
 pushes its frozen head and opens a Draft PR. Workflow artifacts are optional.
 The GitHub issue and PR own task state. This command does not merge main.
+--merge-mode reports the current HEAD's merge state against the local remote-tracking ref.
 USAGE_EOF
 }
 
@@ -1113,8 +1115,14 @@ while [[ $# -gt 0 ]]; do
       DRY_RUN=1
       shift
       ;;
+    --merge-mode)
+      [[ "$MODE" == "pr" ]] || fail "choose one ship operation"
+      MODE="merge-mode"
+      shift
+      ;;
     --recover)
       [[ -n "${2:-}" ]] || fail "--recover requires inspect, abort, or reconcile"
+      [[ "$MODE" == "pr" ]] || fail "choose one ship operation"
       MODE="recover"
       RECOVER_ACTION="$2"
       shift 2
@@ -1151,6 +1159,10 @@ case "$MODE" in
     ;;
   recover)
     recover_ship
+    ;;
+  merge-mode)
+    [[ -n "$BUN_BIN" ]] || fail "Bun runtime is unavailable; use 'rh worktrees ship --merge-mode'"
+    "$BUN_BIN" "$helper_dir/contract-worktree-runtime.ts" local-merge-mode --repo "$REPO_ROOT" --target "refs/remotes/$REMOTE_NAME/$TARGET_BRANCH"
     ;;
   *)
     fail "unsupported mode: $MODE"

@@ -1,4 +1,5 @@
 import { Command } from 'commander';
+import { declareCommandEnvironment } from '../installer/command-environment';
 import * as fs from 'fs';
 import * as path from 'path';
 import {
@@ -427,7 +428,7 @@ function printResult(value: unknown, lines: string[], json?: boolean): void {
 }
 
 export function buildCapabilityCommand(): Command {
-  const command = new Command('capability')
+  const command = declareCommandEnvironment(new Command('capability'), 'both')
     .description('Resolve, register and manage capability context');
 
   for (const [name, helper, description] of [

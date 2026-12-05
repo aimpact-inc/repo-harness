@@ -24,7 +24,7 @@ import { buildSetupCommand } from './commands/setup-check';
 import { buildReviewCommand } from './commands/review';
 import { buildUpgradeCommand } from './commands/upgrade-command';
 import { assertPluginCommandSelected, declareArchitectureSelection, pluginSelected, readRecordedSelection, recordedPlugins, recordedProfile } from './installer/architecture-selection';
-import { assertCommandRunsOnProfile, commandPath } from './installer/remote-only';
+import { assertCommandRunsInEnvironment, declareCommandEnvironment, localOnlyCommandPaths } from './installer/command-environment';
 import { buildHerdrCommand } from './commands/herdr';
 import { buildEventsCommand } from './commands/events';
 import { buildCapabilityCommand } from './commands/capability';
@@ -50,6 +50,7 @@ import { buildWorktreesCommand } from './commands/worktrees';
 import { buildSeatsCommand } from './commands/seats';
 import { buildCatchUpCommand } from './commands/catch-up';
 import { buildQuotaCommand } from './commands/quota';
+import { buildCapacityCommand } from './commands/capacity';
 import { buildRulesCommand } from './commands/rules';
 import { buildArchCommand } from './commands/arch';
 import { buildArchitectureDebtCommand } from './commands/architecture-debt';
@@ -64,7 +65,7 @@ import { formatSecurityScan, runSecurityScan } from './commands/security';
 import { MIN_BUN_VERSION, bunVersionIsSupported, installAntigravityRuntime, runGlobalRuntimeSetup, updateLeftoverSummary, updateRegisteredUpgradeSummary, type GlobalRuntimeOptions, type GlobalRuntimeResult } from './commands/global-runtime';
 import { parseReportLanguageFlag, REPORT_LANGUAGE_FLAG_VALUES, type ReportLanguageFlag } from './installer/global-context';
 import { installStateStatus, readInstallState, rollbackInstallSelection, withHostConfigTransaction } from './installer/install-profile';
-import { CLOUD_PROFILE_PLUGINS, enabledPlugins, INSTALL_PROFILES } from './installer/install-state';
+import { CLOUD_PROFILE_PLUGINS, enabledPlugins, INSTALL_PROFILES } from '../effects/host-config/install-state';
 import { antigravitySeatAgentUpdateItems, applyAntigravitySeatAgentRetirement, planAntigravitySeatAgentUpdate } from './installer/targets/antigravity';
 import { runAdoptionPlan } from './commands/adoption-plan';
 import { buildCommandsCommand, recordCommandPlugin } from './commands/commands';
@@ -102,6 +103,7 @@ export const CLI_PORTS: {
   doctor: {
     attentionWatchCheck: (cwd) => attentionWatchDoctorCheck(attentionHostPorts(), () => readLocalRepositoryId({ repo_root: cwd }, url => githubRemoteRepository(url) !== null)),
     advisorTimerCheck: (cwd) => advisorTimerDoctorCheck(advisorTimerHostPorts(), () => readLocalRepositoryId({ repo_root: cwd }, url => githubRemoteRepository(url) !== null)),
+    localOnlyCommands: () => localOnlyCommandPaths(buildProgram()),
   },
   retention: {
     rotatingLogs: selectedMcpLogs(),
@@ -209,11 +211,10 @@ export function buildProgram(): Command {
     .description('Make Claude/Codex work resumable, reviewable, and repo-local')
     .addHelpText('after', '\nGlobal shortcuts:\n  -V, --version  output the version number')
     .exitOverride()
-    // An ancestor hook runs before the hooks of the command, so a remote-only command stops before its plugin guard.
-    .hook('preAction', (_program, action) => assertCommandRunsOnProfile(recordedProfile(recordedSelection), commandPath(action)));
+    // An ancestor hook runs before the hooks of the command, so an environment refusal stops before any plugin guard.
+    .hook('preAction', (_program, action) => assertCommandRunsInEnvironment(recordedProfile(recordedSelection), action));
 
-  program
-    .command('install')
+  declareCommandEnvironment(program.command('install'), 'both')
     .description('Install the global runtime or, for --location global or --target antigravity, only hook adapters')
     .option('--target <target>', `Target host: ${ADAPTER_TARGET_HELP}`, 'both')
     .option('--plugins <ids>', `Enable exactly these comma-separated plugins (${PLUGIN_IDS.join('|')}). By default, enable runnable hard-dependency plugins`)
@@ -321,8 +322,7 @@ export function buildProgram(): Command {
       process.exit(result.exitCode);
     });
 
-  program
-    .command('init')
+  declareCommandEnvironment(program.command('init'), 'both')
     .description('Install or refresh the repo-local harness workflow in an existing repo')
     .option('--repo <path>', 'Target repository path (defaults to cwd)')
     .option('--dry-run', 'Plan repo harness changes without applying them')
@@ -377,8 +377,7 @@ export function buildProgram(): Command {
       process.exit(result.exitCode);
     });
 
-  program
-    .command('update')
+  declareCommandEnvironment(program.command('update'), 'both')
     .description('Update the global repo-harness CLI and user-level managed runtime')
     .option('--target <target>', `Host target: ${ADAPTER_TARGET_HELP}. Antigravity refreshes its recorded hook locally`, 'both')
     .option('--version <version>', 'Install a specific repo-harness package version')
@@ -495,8 +494,7 @@ export function buildProgram(): Command {
       process.exit(result.exitCode);
     });
 
-  program
-    .command('uninstall')
+  declareCommandEnvironment(program.command('uninstall'), 'both')
     .description('Remove owned user-level configuration; preserve user changes and static history')
     .option('--target <target>', `Target host: ${ADAPTER_TARGET_HELP}`, 'both')
     .option('--location <location>', `Install location: ${LOCATION_HELP}`, 'global')
@@ -518,8 +516,7 @@ export function buildProgram(): Command {
       process.exit(result.exitCode);
     });
 
-  program
-    .command('status')
+  declareCommandEnvironment(program.command('status'), 'both')
     .description('Show CLI version, host install status, route coverage, and repo opt-in state')
     .option('--json', 'Output JSON instead of human-readable text')
     .action((rawOpts: { json?: boolean }) => {
@@ -528,8 +525,7 @@ export function buildProgram(): Command {
       process.exit(0);
     });
 
-  program
-    .command('doctor')
+  declareCommandEnvironment(program.command('doctor'), 'both')
     .description('Run read-only readiness diagnostics (PATH, version, hosts, trust state)')
     .option('--json', 'Output JSON instead of human-readable text')
     .action((rawOpts: { json?: boolean }) => {
@@ -549,8 +545,7 @@ export function buildProgram(): Command {
   program.addCommand(buildSetupCommand(CLI_PORTS.doctor));
   program.addCommand(buildUpgradeCommand());
 
-  const security = program
-    .command('security')
+  const security = declareCommandEnvironment(program.command('security'), 'both')
     .description('Read-only security checks for local hook and editor task configs');
   security
     .command('scan')
@@ -626,6 +621,7 @@ export function buildProgram(): Command {
   program.addCommand(worktrees);
   program.addCommand(pluginCommand(buildCatchUpCommand(), 'operator'));
   program.addCommand(buildQuotaCommand());
+  program.addCommand(buildCapacityCommand());
   program.addCommand(buildRulesCommand(boardHostPorts()));
   const arch = buildArchCommand();
   // addCommand, not command(): a child made by command() copies the settings of `rh arch` and would lose its help and strict options.
@@ -637,8 +633,7 @@ export function buildProgram(): Command {
   // The seat reset posts notices through the notify relay only when peer-runtime is selected.
   program.addCommand(buildSeatsCommand(pluginSelected(recordedSelection, 'peer-runtime')
     ? async () => (await import('../effects/terminal/notify-relay')).postNotifyEvent : undefined));
-  program
-    .command('__reconcile-installed-runtime', { hidden: true })
+  declareCommandEnvironment(program.command('__reconcile-installed-runtime', { hidden: true }), 'both')
     .description('Internal candidate-owned managed runtime reconciliation')
     .requiredOption('--request <base64url>', 'Parent transaction capability payload')
     .action((rawOpts: { request: string }) => {

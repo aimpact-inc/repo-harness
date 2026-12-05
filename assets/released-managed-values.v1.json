@@ -115,7 +115,9 @@
     "v0.38.2",
     "v0.38.3",
     "v0.38.4",
-    "v0.38.5"
+    "v0.38.5",
+    "v0.39.0",
+    "v0.39.1"
   ],
   "packageScripts": {
     "check:architecture-sync": [

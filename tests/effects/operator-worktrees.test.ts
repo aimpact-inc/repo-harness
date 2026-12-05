@@ -14,7 +14,7 @@ import { startWorktreeCollector } from '../../src/effects/operator/worktree-coll
 import { collectOrphanWorktrees } from '../../src/effects/operator/worktree-orphans-worker';
 import { repoHarnessRepoIdFor, type RepoHarnessRegisteredRepo } from '../../src/effects/repo-registry';
 import * as processProbe from '../../src/effects/git/worktree-processes';
-import { classifyWindowsOpenFailure, worktreeProcesses, type LinuxWorktreeProcessProbe, type WindowsDirectoryAncestry, type WindowsProcessInspection, type WindowsWorktreeProcessProbe } from '../../src/effects/git/worktree-processes';
+import { classifyWindowsOpenFailure, readWindowsDirectoryAncestry, worktreeProcesses, type LinuxWorktreeProcessProbe, type WindowsDirectoryAncestry, type WindowsProcessInspection, type WindowsWorktreeProcessProbe } from '../../src/effects/git/worktree-processes';
 import { decodeWorktreeCleanupRequest, decodeWorktreeCleanupResult, worktreeDigestRow } from '../../src/core/operator/worktree-cleanup';
 import { decodeWorktreeCleanupChildOutput, runWorktreeCleanup, selectionDigest, type WorktreeProcessProbe } from '../../src/effects/operator/worktree-cleanup';
 import { OperatorWriteRefusal } from '../../src/effects/operator/write-run';
@@ -347,11 +347,14 @@ describe('read-only worktree judgment and lifecycle', () => {
       expect(f.inspect()).toMatchObject({ judgment: 'yellow', reasons: ['ignored_data'] });
       writeFileSync(join(f.tree, 'feature.txt'), 'changed');
       expect(f.inspect().reasons).toContain('dirty');
-      expect(inspectWorktree(f.main, f.tree, f.main, { env: f.env, processes: [{ pid: 99, cwd: join(f.tree, 'subdir') }] })).toMatchObject({ judgment: 'red', process_count: 1 });
+      const occupiedProcess = process.platform === 'win32'
+        ? { pid: 99, cwd: join(f.tree, 'subdir'), windowsDirectory: readWindowsDirectoryAncestry(f.tree) ?? undefined }
+        : { pid: 99, cwd: join(f.tree, 'subdir') };
+      expect(inspectWorktree(f.main, f.tree, f.main, { env: f.env, processes: [occupiedProcess] })).toMatchObject({ judgment: 'red', process_count: 1 });
       expect(inspectWorktree(f.main, f.tree, f.main, { env: f.env, processes: null }).reasons).toContain('process_unknown');
       f.git(f.main, 'worktree', 'lock', f.tree);
       expect(f.inspect().reasons).toContain('locked');
-      expect(f.git(f.main, 'worktree', 'list', '--porcelain')).toContain(f.tree);
+      expect(f.git(f.main, 'worktree', 'list', '--porcelain')).toContain(f.tree.replaceAll('\\', '/'));
     } finally { f.cleanup(); }
   });
 
@@ -397,7 +400,24 @@ describe('read-only worktree judgment and lifecycle', () => {
     } finally { f.cleanup(); }
   });
 
-  test('judges a pushed squash merge before directory sizing spends the collection budget', () => {
+  test('lists a merged worktree with its Windows byte size using Git directly', () => {
+    const f = fixture();
+    const processes = spyOn(processProbe, 'worktreeProcesses').mockReturnValue([]);
+    const commands = spyOn(childProcess, 'execFileSync');
+    try {
+      mkdirSync(join(f.tree, 'node_modules'));
+      writeFileSync(join(f.tree, 'node_modules', 'output'), 'rebuild');
+      const bytes = ['.git', '.gitignore', 'feature.txt', 'node_modules/output']
+        .reduce((total, name) => total + readFileSync(join(f.tree, name)).length, 0);
+      const rows = collectRepositoryWorktrees(f.repo, {}, f.env, 'win32').snapshot.repositories[0]!.worktrees;
+      expect({
+        row: rows.find(row => row.directory === 'repo-wt-feature'),
+        externalTools: commands.mock.calls.map(([bin]) => bin).filter(bin => bin === 'bash' || bin === 'du'),
+      }).toMatchObject({ row: { judgment: 'green', merge: 'ancestor', reasons: [], size_bytes: bytes }, externalTools: [] });
+    } finally { commands.mockRestore(); processes.mockRestore(); f.cleanup(); }
+  });
+
+  test.skipIf(process.platform === 'win32')('judges a pushed squash merge before directory sizing spends the collection budget', () => {
     const f = fixture();
     const processes = spyOn(processProbe, 'worktreeProcesses').mockReturnValue([]);
     const du = join(f.parent, 'du');
@@ -420,7 +440,7 @@ describe('read-only worktree judgment and lifecycle', () => {
     }
   });
 
-  test('projects basenames, discovers orphan directories, caches du and rejects private egress', () => {
+  test('projects basenames, discovers orphan directories, caches sizes and rejects private egress', () => {
     const f = fixture();
     try {
       recordWorktree(f.main, f.tree, { creator: 'contract', purpose: `plan at ${f.main}/plans/secret.md`, task_id: `${f.main}/task` });
@@ -443,6 +463,21 @@ describe('read-only worktree judgment and lifecycle', () => {
       extra.repositories[0].worktrees[0].path = f.tree;
       expect(() => decodeWorktrees(extra)).toThrow('worktrees_invalid');
     } finally { f.cleanup(); }
+  });
+
+  test('finds registered and orphaned Codex worktrees under USERPROFILE without HOME', () => {
+    const f = fixture();
+    const processes = spyOn(processProbe, 'worktreeProcesses').mockReturnValue([]);
+    try {
+      const env = { ...f.env, HOME: undefined, CODEX_HOME: undefined, USERPROFILE: f.home };
+      const generation = join(f.home, '.codex', 'worktrees', 'generation');
+      mkdirSync(join(generation, 'codex-orphan'), { recursive: true });
+      f.git(f.main, 'worktree', 'add', '-b', 'codex-feature', join(generation, 'codex-feature'));
+      const orphans = collectOrphanWorktrees([f.repo], {}, env).snapshot.unassigned;
+      expect(orphans).toContainEqual(expect.objectContaining({ directory: 'codex-orphan', source: 'codex' }));
+      const rows = collectRepositoryWorktrees(f.repo, {}, env).snapshot.repositories[0]!.worktrees;
+      expect(rows).toContainEqual(expect.objectContaining({ directory: 'codex-feature', source: 'codex' }));
+    } finally { processes.mockRestore(); f.cleanup(); }
   });
 
   test('orphan discovery uses retained Git pointers and leaves unknown directories unassigned', () => {
@@ -504,7 +539,10 @@ function cleanupFixture() {
 }
 
 describe('green worktree cleanup effect', () => {
-  test('removes the selected green worktree and its local branch, and keeps the remote refs', () => {
+  // Worktree cleanup writes fail closed without POSIX uid trash ownership until #3937 adds Windows ACL ownership.
+  const posixCleanupTest = test.skipIf(process.platform === 'win32');
+
+  posixCleanupTest('removes the selected green worktree and its local branch, and keeps the remote refs', () => {
     const f = cleanupFixture();
     try {
       f.git(f.main, 'update-ref', 'refs/remotes/origin/feature', f.git(f.tree, 'rev-parse', 'HEAD'));
@@ -522,7 +560,7 @@ describe('green worktree cleanup effect', () => {
     } finally { f.cleanup(); }
   });
 
-  test('a non-green, in-use, unknown or changed selection removes nothing', () => {
+  posixCleanupTest('a non-green, in-use, unknown or changed selection removes nothing', () => {
     const f = cleanupFixture();
     try {
       const other = join(f.root, 'repo-wt-other');
@@ -547,7 +585,7 @@ describe('green worktree cleanup effect', () => {
     } finally { f.cleanup(); }
   });
 
-  test('a row that becomes in use inside the topology barrier is skipped and kept', () => {
+  posixCleanupTest('a row that becomes in use inside the topology barrier is skipped and kept', () => {
     const f = cleanupFixture();
     try {
       const row = f.row('repo-wt-feature');
@@ -575,7 +613,7 @@ describe('green worktree cleanup effect', () => {
     return { other, receipt, common };
   }
 
-  test.each(['ignored data', 'occupying process'])('an unused trash approval of an unselected tree that later gained %s does not remove it', change => {
+  posixCleanupTest.each(['ignored data', 'occupying process'])('an unused trash approval of an unselected tree that later gained %s does not remove it', change => {
     const f = cleanupFixture();
     try {
       const { other, receipt } = interruptedApproval(f);
@@ -593,7 +631,7 @@ describe('green worktree cleanup effect', () => {
     } finally { f.cleanup(); }
   });
 
-  test('a trash approval whose payload was already renamed still completes before the selected removal', () => {
+  posixCleanupTest('a trash approval whose payload was already renamed still completes before the selected removal', () => {
     const f = cleanupFixture();
     try {
       const { other, receipt, common } = interruptedApproval(f);

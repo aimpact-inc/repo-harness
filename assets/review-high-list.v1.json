@@ -3,15 +3,27 @@
   "signals": [
     {
       "id": "secrets",
-      "text": "Reads, moves or exposes credentials, tokens or secrets.",
+      "text": "Reads, moves or exposes credentials, tokens or secrets, or changes guards for these operations.",
       "path_visible": true,
-      "paths": ["src/core/security/**"]
+      "paths": [
+        "src/core/security/**",
+        "src/effects/runtime/helper-runner.ts",
+        "src/cli/installer/targets/antigravity.ts",
+        "src/cli/hook/safety-hook.ts"
+      ]
     },
     {
       "id": "deletion",
-      "text": "Changes a path that deletes files, worktrees, branches or seats.",
+      "text": "Changes paths that delete files, worktrees, branches or seats, or guard against deletion or overwrite.",
       "path_visible": true,
-      "paths": ["src/effects/board/closeout.ts", "src/cli/installer/uninstall.ts", "scripts/ship-worktrees.sh", "scripts/worktree-merge-lib.sh"]
+      "paths": [
+        "src/effects/board/closeout.ts",
+        "src/cli/installer/uninstall.ts",
+        "scripts/ship-worktrees.sh",
+        "src/effects/state/coordination-worktree-topology.ts",
+        "src/cli/installer/targets/antigravity.ts",
+        "src/cli/hook/safety-hook.ts"
+      ]
     },
     {
       "id": "release",

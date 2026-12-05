@@ -14,7 +14,6 @@ responsibilities:
 source:
   include:
     - scripts/contract-*
-    - scripts/worktree-merge-lib.sh
     - scripts/ship-worktrees.sh
     - scripts/merge-gate.ts
     - scripts/cutover-closure.ts

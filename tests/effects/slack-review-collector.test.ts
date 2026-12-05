@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { registerBot } from '../../src/effects/bot-registry';
-import { readSlackReviewThreads, SLACK_REPLY_LIMIT, startSlackReviewCollector } from '../../src/effects/operator/slack-review-collector';
+import { readSlackReviewThreads, readWindowsAcl, SLACK_REPLY_LIMIT, startSlackReviewCollector } from '../../src/effects/operator/slack-review-collector';
 import { startOperatorServer } from '../../src/effects/operator/server';
+import { writePrivateFile } from '../../src/effects/terminal/herdr-notify-install';
 import { decodeSlackReviews, parseReviewRequest, type SlackReviewThreadV1 } from '../../src/core/operator/slack-review';
 
 const TOKEN = 'xoxb-1111-2222-fixturetokenvalue';
@@ -37,8 +39,14 @@ function home(options: { readonly config?: unknown; readonly mode?: number; read
   const env = { ...process.env, REPO_HARNESS_HOME: root };
   if (options.config !== null) {
     const path = join(root, 'slack.local.json');
-    writeFileSync(path, JSON.stringify(options.config ?? { protocol: 1, token: TOKEN, channel_id: CHANNEL }));
-    chmodSync(path, options.mode ?? 0o600);
+    const config = JSON.stringify(options.config ?? { protocol: 1, token: TOKEN, channel_id: CHANNEL });
+    const mode = options.mode ?? 0o600;
+    if (process.platform === 'win32' && mode === 0o600) {
+      writePrivateFile(path, config);
+    } else {
+      writeFileSync(path, config);
+      if (process.platform !== 'win32') chmodSync(path, mode);
+    }
   }
   (options.bots ?? [DOT_BOT]).forEach((slackBotId, index) => registerBot({ bot_id: `bot-${index}`, name: `Bot ${index}`, host: 'chatgpt', slack_bot_id: slackBotId }, env));
   return env;
@@ -146,6 +154,54 @@ describe('Dot review collector', () => {
     expect(calls.every(call => call.authorization === `Bearer ${TOKEN}`)).toBe(true);
     expect(calls.find(call => call.method === 'conversations.history')!.params).toEqual({ channel: CHANNEL, oldest: '1793059200.000000', limit: '200' });
     expect(calls.filter(call => call.method === 'conversations.replies').map(call => call.params.ts).sort()).toEqual(Object.keys(replies).sort());
+  });
+
+  test('Windows accepts a current-user ACL and refuses other readers before any Slack request', async () => {
+    const env = home({ mode: 0o644 });
+    const { fetch, calls } = slack([], {});
+    const current = 'S-1-5-21-100-200-300-1001';
+    const ownRule = { sid: current, allowed: true, inherited: false, readsData: true };
+    const ownerOnly = { current, owner: current, rules: [ownRule] };
+    const collect = (acl: unknown) => readSlackReviewThreads({
+      env, fetch, platform: 'win32', readAcl: async (path) => {
+        expect(path).toBe(join(env.REPO_HARNESS_HOME!, 'slack.local.json'));
+        return JSON.stringify(acl);
+      },
+    });
+    for (const acl of [
+      ...['S-1-1-0', 'S-1-5-18', 'S-1-5-32-544'].map(sid => ({ ...ownerOnly, rules: [ownRule, { ...ownRule, sid }] })),
+      { ...ownerOnly, owner: 'S-1-5-21-100-200-300-1002' },
+      { ...ownerOnly, rules: [ownRule, { ...ownRule, inherited: true }] },
+      { ...ownerOnly, rules: null },
+      { ...ownerOnly, rules: [{ ...ownRule, readsData: false }] },
+    ]) {
+      await expect(collect(acl)).rejects.toThrow('slack_config_invalid');
+      expect(calls).toHaveLength(0);
+    }
+    expect(await collect(ownerOnly)).toEqual({ threads: [], truncated: false });
+    expect(calls.map(call => call.method)).toEqual(['bots.info', 'conversations.history']);
+  });
+
+  test.skipIf(process.platform !== 'win32')('native Windows Slack accepts the private DACL after notify writer replacement', async () => {
+    const env = home({ config: null });
+    const path = join(env.REPO_HARNESS_HOME!, 'slack.local.json');
+    writeFileSync(path, '');
+    const grant = spawnSync(join(process.env.SystemRoot!, 'System32', 'icacls.exe'), [path, '/grant', '*S-1-1-0:(R)']);
+    expect(grant.status).toBe(0);
+    writePrivateFile(path, JSON.stringify({ protocol: 1, token: TOKEN, channel_id: CHANNEL }));
+
+    const stdout = await readWindowsAcl(path);
+    let acl: Record<string, unknown> | null;
+    try { acl = JSON.parse(stdout); }
+    catch { throw new Error(`Windows ACL PowerShell returned invalid JSON: ${JSON.stringify(stdout)}`); }
+    expect(acl).toEqual({
+      current: expect.stringMatching(/^S-1(?:-\d+)+$/u),
+      owner: acl?.current,
+      rules: [{ sid: acl?.current, allowed: true, inherited: false, readsData: true }],
+    });
+
+    const { fetch } = slack([], {});
+    expect(await readSlackReviewThreads({ env, fetch })).toEqual({ threads: [], truncated: false });
   });
 
   test('names every unavailable reason and keeps the previous threads stale on a rate limit', async () => {

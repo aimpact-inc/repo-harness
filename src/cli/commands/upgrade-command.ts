@@ -1,4 +1,5 @@
 import { Command } from 'commander';
+import { declareCommandEnvironment } from '../installer/command-environment';
 import { UPGRADE_DECISIONS_PATH } from '../../effects/upgrade/operator-decisions';
 import {
   formatUpgradeDecideResult,
@@ -48,7 +49,7 @@ function runRegisteredUpgradeCommand(opts: UpgradeCommandOptions, command: Comma
 }
 
 export function buildUpgradeCommand(): Command {
-  return new Command('upgrade')
+  return declareCommandEnvironment(new Command('upgrade'), 'both')
     .description('Check retired repo-harness surfaces and remove only verified owned copies')
     .option('--scope <scope>', 'project|global|all', 'all')
     .option('--apply', 'Back up and remove verified owned leftovers')

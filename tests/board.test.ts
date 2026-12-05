@@ -42,7 +42,7 @@ import { AUTOPILOT_LOCAL_AUTHORITY, isAutopilotEnabled } from '../src/core/board
 import { readAutopilotState, startAutopilot, stopAutopilot } from '../src/effects/board/autopilot-store';
 import { runBoardCloseout, stopCodegraphServers } from '../src/effects/board/closeout';
 import type { RunArchctxProcess } from '../src/core/architecture/contracts';
-import { githubRemoteRepository, parseDecisionComment, parseRecordFindingEntries, parseRecordFindings, parseRefs, recordBlockingFindingPaths } from '../src/core/board/source';
+import { githubRemoteRepository, parseDecisionComment, parseRecordFindingEntries, parseRecordFindings, parseRefs } from '../src/core/board/source';
 import { renderDependencyMigrationPlan } from '../src/core/board/dependency-migration';
 import { applyDependencyMigration, planDependencyMigration, runDependencyMigration } from '../src/effects/board/dependency-migration';
 import { advisorTimerHostPorts, attentionHostPorts, boardHostPorts, HerdrCoreError, type HcEventStream, type HcLabels, type HcStreamItem } from '../src/effects/terminal/herdr-core';
@@ -333,10 +333,14 @@ function withoutHazards(pr: Json): void {
   pr.files.totalCount = pr.files.nodes.length;
 }
 
-/** Keeps the first three recorded files of #1494 (20 changed lines, no hazard path), so its Low label holds for a fix within the Low bound. */
+/**
+ * Keeps the first three recorded files of #1494 (20 changed lines, no hazard path) and drops its recorded FAIL records of an older
+ * head, so its Low label holds for a fix within the Low bound: a blocking review keeps the review rule.
+ */
 function asSmallFix(pr: Json): void {
   pr.files.nodes = pr.files.nodes.slice(0, 3);
   pr.files.totalCount = 3;
+  pr.comments.nodes = [];
 }
 
 test('Low acceptance uses the effective tier of every linked issue: a Low closing issue with a High or unobserved ref is not accepted by tier', () => {
@@ -353,14 +357,21 @@ test('Low acceptance uses the effective tier of every linked issue: a Low closin
   expect([via(''), via('\nRefs #1476\n'), via('\nRefs #1460\n')]).toEqual(['accepted', 'not_accepted', 'not_accepted']);
 });
 
-test('Low labels give Low to a fix of at most 50 changed lines, and to docs only, tests only or the projection PR at any size', () => {
-  // #1494 closes only #1479, which is tier:low.
-  const tier = (files: Json[], head = 'feat/1479-notify-relay') => replay({
-    owners: (results) => { results.push(...files.map(file => ({ path: file.path, matched: false, ambiguous: false, owningCapabilityId: null }))); },
-    parent: (data) => { issueNode(data, 1479).labels.nodes.push({ name: 'tier:low' }); },
-    pulls: (data) => { Object.assign(data.repository.pr1494, { headRefName: head, files: { totalCount: files.length, nodes: files } }); },
+test('the diff sets the Low floor: a fix of at most 50 changed lines outside tests/, docs only, tests only or the projection PR is Low under a Low or Medium label; a High label raises it (#3887)', () => {
+  // #1494 closes only #1479.
+  const tier = (files: Json[], head = 'feat/1479-notify-relay', label = 'tier:low', extra: { renamed?: Record<string, string>; comments?: Json[] } = {}) => replay({
+    owners: (results) => { results.push(...[...files.map(file => file.path), ...Object.values(extra.renamed ?? {})].map(path => ({ path, matched: false, ambiguous: false, owningCapabilityId: null }))); },
+    parent: (data) => { issueNode(data, 1479).labels.nodes.push({ name: label }); },
+    pulls: (data) => {
+      Object.assign(data.repository.pr1494, { headRefName: head, files: { totalCount: files.length, nodes: files } });
+      // The fixture has unresolved FAIL records of an older head; a review history keeps the review rule, so the size cases start without one.
+      data.repository.pr1494.comments.nodes = extra.comments ?? [];
+    },
+    renamed: path => extra.renamed?.[path],
   }).pull_requests.find(pr => pr.number === 1494)!.tier;
   const file = (path: string, additions: number, deletions: number) => ({ path, additions, deletions });
+  const fix = [file('src/a.ts', 30, 10), file('tests/a.test.ts', 300, 0)];
+  expect([tier(fix, undefined, 'tier:medium'), tier(fix, undefined, 'tier:high'), tier([file('src/a.ts', 100, 20)], undefined, 'tier:medium')]).toEqual(['low', 'high', 'medium']);
   expect([
     tier([file('src/a.ts', 30, 20)]),
     tier([file('src/a.ts', 30, 21)]),
@@ -373,6 +384,24 @@ test('Low labels give Low to a fix of at most 50 changed lines, and to docs only
     tier([file('tests/a.test.ts', 300, 0)]),
     tier([file('src/a.ts', 300, 0)], 'archctx/projection'),
   ]).toEqual(['low', 'medium', 'medium', 'low', 'low', 'medium', 'low', 'low']);
+  // A rename across tests/ hides the moved file's lines from the count, and a rename source sets the floor too: none is Low.
+  expect([
+    tier([file('tests/moved.ts', 0, 0)], undefined, 'tier:medium', { renamed: { 'tests/moved.ts': 'src/moved.ts' } }),
+    tier([file('src/helper.ts', 0, 0)], undefined, 'tier:medium', { renamed: { 'src/helper.ts': 'tests/helper.ts' } }),
+    tier([file('scripts/owner-steps.sh', 1, 0)], undefined, 'tier:medium', { renamed: { 'scripts/owner-steps.sh': 'scripts/release-owner-steps.sh' } }),
+  ]).toEqual(['medium', 'medium', 'medium']);
+  // A blocking review keeps the review rule: a fix that shrinks to the Low size after a FAIL is not Low.
+  const failReceipt: ReviewPublishReceipt = {
+    protocol: 3, kind: 'repo-harness-review-publish-receipt', confirmed_fixed: [], round: 1, subject_sha: 'e'.repeat(40), risk_tier: 'medium',
+    reviewer: { harness: 'codex', actual_model: 'gpt-6.2-sol' }, verdict: 'FAIL', model_relation: 'different-family', summary: 'Failed.',
+    findings: [{ id: 'R1-1', severity: 'P1', path: 'src/a.ts', line: 1, trigger: 'Run it.', evidence: 'Broken.', fix: 'Fix it.' }],
+  };
+  const claimAt = '2026-11-02T20:00:00Z';
+  const failed = [
+    comment(renderAcceptanceClaim(failReceipt), claimAt),
+    comment(renderAcceptanceRecord(failReceipt, `https://github.com/Ancienttwo/repo-harness/pull/1494#issuecomment-${Date.parse(claimAt)}`), '2026-11-02T20:01:00Z'),
+  ];
+  expect([tier(fix, undefined, 'tier:medium', { comments: failed }), tier(fix, undefined, 'tier:low', { comments: failed })]).toEqual(['medium', 'medium']);
 });
 
 test('High acceptance: PASS rows of the head from two distinct claims, one recorded different-family; second_review and A10 project the same rule', () => {
@@ -392,10 +421,15 @@ test('High acceptance: PASS rows of the head from two distinct claims, one recor
       node.comments.nodes.push(claim(runtime, branch));
     }
   };
+  // An I1 path makes #1491 a dual head: two reviews of its head, one different-family (#3885).
+  const dualPath = (pr: Json) => { pr.files.nodes.push({ path: 'src/core/security/credentials.ts', additions: 1, deletions: 0 }); pr.files.totalCount += 1; };
+  const owners = (results: Json[]) => { results.push({ path: 'src/core/security/credentials.ts', matched: false, ambiguous: false, owningCapabilityId: null }); };
   const board = replay({
+    owners,
     parent,
     pulls: (data) => {
-      const { pr1494, pr1499 } = data.repository;
+      const { pr1491, pr1494, pr1499 } = data.repository;
+      dualPath(pr1491);
       withoutHazards(pr1494);
       pr1494.body += '\nCloses #1460\n';
       for (const [pr, harness] of [[pr1494, 'pi'], [pr1499, 'claude']] as const) {
@@ -405,9 +439,9 @@ test('High acceptance: PASS rows of the head from two distinct claims, one recor
       }
     },
   });
-  // One different-family PASS is one review: #1494 (unknown tier, counted as High) and #1499 are not accepted.
-  expect(board.pull_requests.map(pr => [pr.number, pr.tier, pr.second_review, pr.acceptance.status])).toEqual([
-    [1491, 'high', 'pending', 'not_accepted'], [1494, null, 'pending', 'not_accepted'], [1499, 'high', 'recorded', 'not_accepted'],
+  // One different-family PASS accepts a head off I1/I2 paths: #1494 (unknown tier) and #1499 (a `.github/**` change, High tier) take the Medium rule.
+  expect(board.pull_requests.map(pr => [pr.number, pr.tier, pr.dual_review, pr.second_review, pr.acceptance.status])).toEqual([
+    [1491, 'high', true, 'pending', 'not_accepted'], [1494, null, false, 'not_required', 'accepted'], [1499, 'high', false, 'not_required', 'accepted'],
   ]);
   // A Claude writer claim no longer skips the second review: A10 reads the open, non-draft #1491, whose gatekeeper passed the head.
   expect(evaluateBoardAttention(board).findings.filter(finding => finding.rule === 'A10').map(finding => finding.pull_requests)).toEqual([[1491]]);
@@ -424,10 +458,12 @@ test('High acceptance: PASS rows of the head from two distinct claims, one recor
   type Row = readonly [harness: 'claude' | 'codex' | 'pi', claimLine: string, relation?: ModelRelation | null, verdict?: 'PASS' | 'FAIL', sha?: string, round?: number, model?: string, seat?: 'gatekeeper' | 'reviewer'];
   const OLD = 'e'.repeat(40);
   const head = (rows: readonly Row[], tier = 'tier:high', compareFiles: readonly Json[] = [{ filename: 'src/a.ts', status: 'modified' }]) => replay({
+    owners,
     parent: (data) => { parent(data); const labels = issueNode(data, 1475).labels.nodes; labels[labels.length - 1] = { name: tier }; },
     compare: () => ({ status: 0, stdout: JSON.stringify({ status: 'ahead', behind_by: 0, files: compareFiles }) }),
     pulls: (data) => {
       const { pr1491 } = data.repository;
+      if (tier === 'tier:high') dualPath(pr1491);
       // Claims 1-3 are round 1 of the head; claims 4 and 6 are round 1 of an earlier head; claim 5 is round 2 and claims 7-8 round 4 of the head.
       const claims: readonly (readonly [number, string, number])[] = [[1, pr1491.headRefOid, 1], [2, pr1491.headRefOid, 1], [3, pr1491.headRefOid, 1], [4, OLD, 1], [5, pr1491.headRefOid, 2], [6, OLD, 1], [7, pr1491.headRefOid, 4], [8, pr1491.headRefOid, 4]];
       pr1491.comments.nodes.push(...claims.map(([n, sha, round]) => comment(renderAcceptanceClaim(receipt('codex', sha, 'different-family', 'PASS', round)), claimAt(n))));
@@ -468,7 +504,13 @@ test('High acceptance: PASS rows of the head from two distinct claims, one recor
   const pr1491 = (projection: BoardV1) => projection.pull_requests.find(pr => pr.number === 1491)!;
   expect(projected.map(pr1491).map(pr => [pr.acceptance.status, pr.second_review] as string[])).toEqual(cases.map(([, status, claude]) => [status, claude]));
   expect(pr1491(projected[projected.length - 1]!).carried_fix_confined).toBe(true);
-  const unconfinedCompare = [{ filename: 'src/a.ts', status: 'modified' }, { filename: 'src/other.ts', status: 'modified' }];
+  // A fix delta outside the finding files carries (#3884); a fix delta on an I1/I2 path does not.
+  expect(pr1491(head(
+    [['pi', claimUrl(4), 'different-family', 'PASS', OLD], ['claude', claimUrl(6), 'same-family', 'FAIL', OLD], ['claude', claimUrl(5), 'same-family', 'PASS', undefined, 2]],
+    'tier:high',
+    [{ filename: 'src/a.ts', status: 'modified' }, { filename: 'src/other.ts', status: 'modified' }],
+  ))).toMatchObject({ acceptance: { status: 'accepted' }, carried_fix_confined: true });
+  const unconfinedCompare = [{ filename: 'src/a.ts', status: 'modified' }, { filename: 'src/core/security/credentials.ts', status: 'modified' }];
   const unconfinedPending = pr1491(head(
     [['pi', claimUrl(4), 'different-family', 'PASS', OLD], ['claude', claimUrl(6), 'same-family', 'FAIL', OLD]],
     'tier:high',
@@ -547,7 +589,7 @@ test('replay: the recorded #1474 reads project to a board, and its findings come
   expect(attention.findings.map(finding => [finding.rule, finding.route, finding.pull_requests, finding.terminals])).toEqual([
     ['A3', 'orchestrator', [], ['t1']],
     ['A7', 'orchestrator', [], []],
-    ['A10', 'orchestrator', [1491], []],
+    // #1491 links an issue without a tier label: the Medium rule takes one review, so A10 has no second review to start (#3885).
     // #1475 and #1479 hold boundary questions whose `Re:` answer is in another thread or missing.
     ['A16', 'orchestrator', [], []],
     ['A16', 'orchestrator', [], []],
@@ -589,18 +631,41 @@ function recordedReadinessGh(failRepository: () => boolean): (args: readonly str
   const json = (value: unknown, status = 0) => ({ status, stdout: JSON.stringify(value) });
   return (args) => {
     const path = args[0] === 'api' ? args[1]! : '';
-    if (args[0] === 'repo' && args[1] === 'view') return json({ id: node, nameWithOwner: repository });
-    if (args[0] === 'pr' && args[1] === 'view') {
-      const read = pr(Number(args[2]));
-      return json({ number: read.number, url: read.url, state: read.state, isDraft: read.isDraft, headRefOid: read.headRefOid, headRefName: read.headRefName,
-        baseRefOid: read.baseRefOid, baseRefName: read.baseRefName, body: read.body, reviewDecision: '', changedFiles: 0, mergeable: 'MERGEABLE' });
+    const repo = { id: 1186405141, node_id: node, full_name: repository, default_branch: 'main' };
+    const detail = (read: Json) => ({
+      number: read.number, html_url: read.url, state: read.state === 'OPEN' ? 'open' : 'closed', merged: read.state === 'MERGED', draft: read.isDraft,
+      head: { sha: read.headRefOid, ref: read.headRefName, repo }, base: { sha: read.baseRefOid, ref: read.baseRefName, repo },
+      body: read.body, changed_files: 0, mergeable: true,
+    });
+    const match = /\/pulls\/(1491|1494|1499)$/u.exec(path);
+    if (match !== null) return json(detail(pr(Number(match[1]))));
+    if (path.includes('/pulls?head=')) {
+      const head = new URLSearchParams(path.split('?')[1]).get('head')?.slice('Ancienttwo:'.length);
+      return json(pulls.filter(read => read.headRefName === head).map(detail));
     }
-    if (args[0] === 'pr' && args[1] === 'list') {
-      const head = args[args.indexOf('--head') + 1];
-      return json(pulls.filter(read => read.headRefName === head).map(read => ({ number: read.number, state: read.state, headRefOid: read.headRefOid,
-        headRefName: read.headRefName, baseRefOid: read.baseRefOid, baseRefName: read.baseRefName, isCrossRepository: false })));
+    if (path.includes('/check-runs?')) return json([{ total_count: 1, check_runs: [{ name: 'Required / CI', head_sha: pr(1491).headRefOid,
+      status: 'completed', conclusion: 'success', app: { id: 15368, slug: 'github-actions' }, details_url: `https://github.com/${repository}/actions/runs/41/job/42`,
+    }] }]);
+    if (path.includes('/status?')) return json([{ total_count: 0, statuses: [] }]);
+    if (path.includes('/rules/branches/')) return json([[]]);
+    if (path.includes('/reviews?')) return json([[]]);
+    if (path === 'graphql') {
+      const number = Number(args.find(arg => arg.startsWith('number='))?.slice('number='.length) ?? '1491');
+      const target = pr(number);
+      return json({
+        data: {
+          node: {
+            id: node,
+            pullRequest: {
+              number: target.number,
+              headRefOid: target.headRefOid,
+              baseRefOid: target.baseRefOid,
+              reviewThreads: { pageInfo: { hasNextPage: false }, nodes: [] },
+            },
+          },
+        },
+      });
     }
-    if (args[0] === 'pr' && args[1] === 'checks') return json([{ name: 'Required / CI', bucket: 'pass', link: `https://github.com/${repository}/actions/runs/41/job/42` }]);
     if (path === `repos/${repository}`) {
       return failRepository() ? { status: 1, stdout: '', stderr: 'gh: Bad Gateway (HTTP 502)' }
         : json({ id: 1186405141, node_id: node, full_name: repository, default_branch: 'main' });
@@ -616,11 +681,6 @@ function recordedReadinessGh(failRepository: () => boolean): (args: readonly str
     if (path === `repos/${repository}/git/commits/${base}`) return json({ sha: base, parents: [{ sha: before }] });
     if (path === `repos/${repository}/pulls/1488`) return json({ number: 1488, merged: true, merge_commit_sha: base, base: { ref: 'main' }, head: { ref: 'feat/1488', sha: 'd'.repeat(40) } });
     if (path === `repos/${repository}/commits/${before}/pulls?per_page=100`) return json([{ number: 1487 }]);
-    if (path === 'graphql' && args.includes('-F')) {
-      const number = Number(args.find(arg => arg.startsWith('number='))!.slice('number='.length));
-      return json({ data: { node: { id: node, pullRequest: { number, headRefOid: pr(number).headRefOid, baseRefOid: pr(number).baseRefOid, reviewDecision: null,
-        latestOpinionatedReviews: { pageInfo: { hasNextPage: false }, nodes: [] }, reviewThreads: { pageInfo: { hasNextPage: false }, nodes: [] } } } } });
-    }
     throw new Error(`unexpected readiness call: ${args.join(' ')}`);
   };
 }
@@ -643,10 +703,9 @@ test('board read: the readiness reads of one board share one answer for the repo
   const linkedIssueReads = calls.filter(call => /\/issues\/(1475|1476|1479)$/u.test(call));
   expect(linkedIssueReads).toHaveLength(3);
   expect(count(calls, 'api repos/Ancienttwo/repo-harness/branches/main/protection ')).toBe(1);
-  expect(count(calls, 'repo view github.com/Ancienttwo/repo-harness --json id,nameWithOwner')).toBe(1);
   expect(count(calls, 'api repos/Ancienttwo/repo-harness --hostname')).toBe(1);
-  for (const number of [1491, 1494, 1499]) expect(count(calls, `pr view ${number} `)).toBe(2);
-  expect(count(calls, 'pr list --head feat/1475-hc-transport ')).toBe(4);
+  for (const number of [1491, 1494, 1499]) expect(count(calls, `api repos/Ancienttwo/repo-harness/pulls/${number} --hostname`)).toBe(2);
+  expect(count(calls, 'api repos/Ancienttwo/repo-harness/pulls?head=Ancienttwo%3Afeat%2F1475-hc-transport')).toBe(4);
   for (const pr of board.pull_requests.filter(read => read.state === 'open')) {
     const own = collectPullRequestMergeReadiness({ provider_repository_id: '1186405141', repository: 'Ancienttwo/repo-harness', pr_number: pr.number,
       expected_head_sha: pr.head_sha, expected_base_sha: pr.base_sha, repo_root: '/nonexistent', gh_runner: readiness });
@@ -707,8 +766,8 @@ test('keyed sources: an unchanged REST board runs readiness once; a new review, 
   const tReview = now;
   editPull1499 = pr => { pr.updated_at = '2026-11-02T21:30:00Z'; };
   const third = read();
-  expect(calls.filter(call => call.startsWith('pr view 1499 '))).toHaveLength(2);
-  expect(calls.filter(call => /^pr view (1491|1494) /u.test(call))).toEqual([]);
+  expect(calls.filter(call => call.startsWith('api repos/Ancienttwo/repo-harness/pulls/1499 --hostname'))).toHaveLength(2);
+  expect(calls.filter(call => /^api repos\/Ancienttwo\/repo-harness\/pulls\/(1491|1494) --hostname/u.test(call))).toEqual([]);
   expect(observed(third)).toEqual([[1491, REPLAY_NOW.toISOString()], [1494, REPLAY_NOW.toISOString()], [1499, tReview.toISOString()]]);
 
   // A review thread reply or resolved-with-reply increments review_comments even at the same updated_at.
@@ -717,8 +776,8 @@ test('keyed sources: an unchanged REST board runs readiness once; a new review, 
   const tThread = now;
   editPull1499 = pr => { pr.updated_at = '2026-11-02T21:30:00Z'; pr.review_comments = 1; };
   const fourth = read();
-  expect(calls.filter(call => call.startsWith('pr view 1499 '))).toHaveLength(2);
-  expect(calls.filter(call => /^pr view (1491|1494) /u.test(call))).toEqual([]);
+  expect(calls.filter(call => call.startsWith('api repos/Ancienttwo/repo-harness/pulls/1499 --hostname'))).toHaveLength(2);
+  expect(calls.filter(call => /^api repos\/Ancienttwo\/repo-harness\/pulls\/(1491|1494) --hostname/u.test(call))).toEqual([]);
   expect(observed(fourth)).toEqual([[1491, REPLAY_NOW.toISOString()], [1494, REPLAY_NOW.toISOString()], [1499, tThread.toISOString()]]);
 
   // A new check conclusion on #1491 changes its key even when updated_at and review_comments do not move.
@@ -727,15 +786,15 @@ test('keyed sources: an unchanged REST board runs readiness once; a new review, 
   const tCheck = now;
   editChecks1491 = pages => { pages[0].check_runs.find((run: Json) => run.name === 'Required / CI').conclusion = 'failure'; };
   const fifth = read();
-  expect(calls.filter(call => call.startsWith('pr view 1491 '))).toHaveLength(2);
-  expect(calls.filter(call => /^pr view (1494|1499) /u.test(call))).toEqual([]);
+  expect(calls.filter(call => call.startsWith('api repos/Ancienttwo/repo-harness/pulls/1491 --hostname'))).toHaveLength(2);
+  expect(calls.filter(call => /^api repos\/Ancienttwo\/repo-harness\/pulls\/(1494|1499) --hostname/u.test(call))).toEqual([]);
   expect(observed(fifth)).toEqual([[1491, tCheck.toISOString()], [1494, REPLAY_NOW.toISOString()], [1499, tThread.toISOString()]]);
 
   // Stored entries expire at KEYED_SOURCE_MAX_AGE_MS.
   calls = [];
   now = new Date(REPLAY_NOW.getTime() + KEYED_SOURCE_MAX_AGE_MS);
   read();
-  expect(calls.filter(call => call.startsWith('pr view 1494 '))).toHaveLength(2);
+  expect(calls.filter(call => call.startsWith('api repos/Ancienttwo/repo-harness/pulls/1494 --hostname'))).toHaveLength(2);
 });
 
 test('keyed sources reuse an observed key until it changes or ages out, skip thread-resolution blockers, and fail closed on missing inputs', () => {
@@ -787,7 +846,7 @@ test('keyed sources reuse an observed key until it changes or ages out, skip thr
   const baseRead = {
     number: 1, url: 'https://github.com/o/r/pull/1', state: 'open' as const, is_draft: false, body: '',
     base_ref: 'main', base_sha: 'a'.repeat(40), head_ref: 'feat/1', head_sha: 'b'.repeat(40),
-    head_committed_at: '2026-11-02T20:00:00Z', merged_at: null, files: [], changed_lines: 0,
+    head_committed_at: '2026-11-02T20:00:00Z', merged_at: null, files: [], non_test_changed_lines: 0,
     comments: { truncated: false, comments: [] },
     readiness_inputs: { changed_files: 0, mergeable: 'MERGEABLE', cross_repository: false, updated_at: '2026-11-02T20:00:00Z', review_comment_count: 0, rollup: [] },
   };
@@ -1120,11 +1179,11 @@ test('attention rules use worker seats and delivery windows also count review se
   const board = replay();
   if (board.execution.status !== 'observed') throw new Error('the replay observes the seats');
   const [blocked, done] = board.execution.terminals;
-  for (const seat of ['worker', 'worker-deep', 'worker-opus', 'worker-neon', 'worker-neon-deep', 'worker-light', 'gatekeeper', 'gatekeeper-fallback', 'reviewer', 'orchestrator', 'council', 'worker-custom']) {
+  for (const seat of ['worker', 'worker-deep', 'worker-opus', 'worker-neon', 'worker-neon-deep', 'worker-light', 'worker-custom', 'gatekeeper', 'gatekeeper-fallback', 'reviewer', 'orchestrator', 'council', 'worker_invalid']) {
     const terminals = [{ ...blocked!, seat }, { ...done!, seat }] as BoardTerminalV1[];
     const candidate: BoardV1 = { ...board, items: board.items.map(item => item.number === 1475 ? { ...item, claim_status: { status_kind: 'none' } } : item), execution: { status: 'observed', terminals } };
     const attention = evaluateBoardAttention(candidate);
-    const worker = seat.startsWith('worker') && seat !== 'worker-custom';
+    const worker = seat.startsWith('worker') && seat !== 'worker_invalid';
     const review = ['gatekeeper', 'gatekeeper-fallback', 'reviewer'].includes(seat);
     expect(attention.findings.filter(finding => finding.rule === 'A3' || finding.rule === 'A4').map(finding => finding.rule)).toEqual(worker ? ['A3', 'A4'] : []);
     expect(planAttentionDeliveries(candidate, attention, 0).window_ms).toBe(worker || review ? WINDOW_WITH_WORKERS_MS : WINDOW_WITHOUT_WORKERS_MS);
@@ -1343,6 +1402,29 @@ test('decoders refuse a missing or invalid plan revision, merge policy or seat b
   }
 });
 
+test('board JSON projects dispatch and review substitutions from write-access comments', () => {
+  const reason = 'seat_provider_unavailable';
+  const observed = replay({
+    parent: data => issueNode(data, 1475).comments.nodes.push(comment(
+      `repo-harness issue claim\nStatus: active\nSeat substitution: worker | pi magpie/codex/gpt-6.2-sol high | codex gpt-6.2-sol | ${reason}`, '2026-11-02T21:50:00Z')),
+    pulls: data => {
+      const pr = data.repository.pr1491;
+      const marker = `repo-harness review start\nSubject: ${pr.headRefOid}\nSeat: gatekeeper`;
+      const line = `Seat substitution: gatekeeper | pi antigravity-acp/gemini-4-neon high | codex gpt-6.2-sol | ${reason}`;
+      pr.comments.nodes.push(comment(`${marker}\n${line}`, '2026-11-02T21:51:00Z'), {
+        ...comment(`${marker}\n${line}`, '2026-11-02T21:52:00Z'), authorAssociation: 'NONE',
+      }, comment(`${marker}\n${line.replace('codex gpt-6.2-sol', 'codex private-unlisted-model')}`, '2026-11-02T21:53:00Z'));
+    },
+  });
+  const result = decodeBoard(JSON.parse(JSON.stringify(observed)));
+  expect(result.items.find(entry => entry.number === 1475)?.seat_substitutions).toEqual([
+    { seat: 'worker', configured: 'pi magpie/codex/gpt-6.2-sol high', used: 'codex gpt-6.2-sol', reason },
+  ]);
+  expect(result.pull_requests.find(entry => entry.number === 1491)?.seat_substitutions).toEqual([
+    { seat: 'gatekeeper', configured: 'pi antigravity-acp/gemini-4-neon high', used: 'codex gpt-6.2-sol', reason },
+  ]);
+});
+
 test('projectBoard projects optional advisor_plan and decisions from parent comments while keeping plan for orchestrator plan comments (#3797)', () => {
   const advisorBlock = {
     protocol: 1,
@@ -1452,15 +1534,23 @@ test('plan revision: the ordinal of the newest plan comment among the write-acce
 
 const POLICY_ON = { status: 0, stdout: JSON.stringify({ type: 'file', path: '.ai/harness/policy.json', encoding: 'base64', content: Buffer.from('{"publication":{"acceptance_merge":"on"}}').toString('base64') }) };
 
-/** #1491 (closes #1475) is accepted by record, green and ready; the plan orders #1475 first and #1475 is tier:medium. */
-function mergeReplay(edit: { parent?: (data: Json) => void; pulls?: (data: Json) => void; order?: (number | number[])[]; holds?: Json[] } = {}, options: Replay = {}): Replay {
+/** An I2 path that is no auto-pilot owner-park path: it makes #1491 a dual-review head without a park (#3885). */
+const DUAL_PATH = 'src/effects/board/closeout.ts';
+
+/** #1491 (closes #1475) is accepted by record, green and ready; the plan orders #1475 first and #1475 is tier:medium. `dual` adds `DUAL_PATH` to #1491. */
+function mergeReplay(edit: { parent?: (data: Json) => void; pulls?: (data: Json) => void; order?: (number | number[])[]; holds?: Json[]; dual?: boolean } = {}, options: Replay = {}): Replay {
   return {
     policy: POLICY_ON,
     ...options,
+    ...(edit.dual === true ? { owners: (results: Json[]) => {
+      options.owners?.(results);
+      results.push({ path: DUAL_PATH, matched: false, ambiguous: false, owningCapabilityId: null });
+    } } : {}),
     parent: (data) => {
       const block = { protocol: 3, kind: 'repo-harness.plan', merge_order: edit.order ?? [1475, 1479], holds: edit.holds ?? [], seat_limits: { worker: 4 } };
       data.repository.issue.comments.nodes.push(comment(`repo-harness plan\n\n\`\`\`json\n${JSON.stringify(block)}\n\`\`\``, '2026-11-02T22:00:00Z'));
       issueNode(data, 1475).labels.nodes.push({ name: 'tier:medium' });
+      if (edit.dual === true) issueNode(data, 1475).body += `\n\nAlso changes \`${DUAL_PATH}\`.\n`;
       edit.parent?.(data);
     },
     pulls: (data) => {
@@ -1470,6 +1560,10 @@ function mergeReplay(edit: { parent?: (data: Json) => void; pulls?: (data: Json)
       const claimAt = '2026-11-02T21:01:00Z';
       pr1491.comments.nodes.push(comment(renderAcceptanceClaim(receipt), claimAt));
       pr1491.comments.nodes.push(comment(renderAcceptanceRecord(receipt, `https://github.com/Ancienttwo/repo-harness/pull/1491#issuecomment-${Date.parse(claimAt)}`), '2026-11-02T21:02:00Z'));
+      if (edit.dual === true) {
+        pr1491.files.nodes.push({ path: DUAL_PATH, additions: 1, deletions: 0 });
+        pr1491.files.totalCount += 1;
+      }
       edit.pulls?.(data);
     },
   };
@@ -1732,7 +1826,7 @@ test('parked dependency of an earlier unit lets an independent PR merge', () => 
   });
 });
 
-test('auto-pilot accepts Medium on one claimed cross-family PASS (with round-1 carry) while High requires two current-head claims', () => {
+test('auto-pilot accepts Medium and a High head off I1/I2 paths on one claimed cross-family PASS (with round-1 carry) while a dual head requires two current-head claims', () => {
   expect(mergeReason()).toBe('eligible');
   expect(mergeReason({}, AUTOPILOT_ON)).toBe('eligible');
   const setTier = (tierLabel: 'tier:medium' | 'tier:high') => (data: Json) => {
@@ -1740,21 +1834,26 @@ test('auto-pilot accepts Medium on one claimed cross-family PASS (with round-1 c
     labels[labels.length - 1] = { name: tierLabel };
   };
   const highParent = setTier('tier:high');
-  expect(mergeReason({ parent: highParent }, AUTOPILOT_ON)).toBe('not_accepted');
-  expect(mergeReason({ parent: highParent, pulls: secondPass }, AUTOPILOT_ON)).toBe('eligible');
+  // A `tier:high` label off I1/I2 paths takes one cross-family review (#3885); an I1/I2 path takes two.
+  expect(mergeReason({ parent: highParent }, AUTOPILOT_ON)).toBe('eligible');
+  expect(mergeReason({ parent: highParent, dual: true }, AUTOPILOT_ON)).toBe('not_accepted');
+  expect(mergeReason({ parent: highParent, dual: true, pulls: secondPass }, AUTOPILOT_ON)).toBe('eligible');
 
-  // Round-1 carry across a fix head: Medium accepts only when the fix delta stays within round-1 blocking finding files (both seat orientations).
+  // Round-1 carry across a fix head: Medium accepts when the fix delta is observed and touches no I1/I2 path (both seat orientations), also outside the finding files (#3884).
   const OLD = 'e'.repeat(40);
   const compareAnswer = (files: Json[], status = 'ahead', behind_by = 0) => ({ status: 0, stdout: JSON.stringify({ status, behind_by, files }) });
   const insideCompare = () => compareAnswer([{ filename: 'src/a.ts', status: 'modified' }]);
   const outsideCompare = () => compareAnswer([{ filename: 'src/a.ts', status: 'modified' }, { filename: 'src/b.ts', status: 'modified' }]);
+  const i2Compare = () => compareAnswer([{ filename: 'src/a.ts', status: 'modified' }, { filename: DUAL_PATH, status: 'modified' }]);
   const carryFix = (
     tierLabel: 'tier:medium' | 'tier:high',
     options: {
       readonly orientation?: 'gatekeeper_pass' | 'reviewer_pass';
       readonly includeR2Pass?: boolean;
+      readonly includeR1Pass?: boolean;
     } = {},
   ) => ({
+    dual: tierLabel === 'tier:high',
     parent: (data: Json) => {
       setTier(tierLabel)(data);
       const model = options.orientation === 'reviewer_pass' ? 'gpt-6.2-sol' : 'claude-sonnet-5-5';
@@ -1792,8 +1891,10 @@ test('auto-pilot accepts Medium on one claimed cross-family PASS (with round-1 c
       pr1491.comments.nodes = [
         comment(`repo-harness review start\nSubject: ${OLD}\nSeat: gatekeeper`, '2026-11-02T19:58:00Z'),
         comment(`repo-harness review start\nSubject: ${OLD}\nSeat: reviewer`, '2026-11-02T19:59:00Z'),
-        comment(renderAcceptanceClaim(passReceipt, undefined, passSeat), '2026-11-02T20:00:00Z'),
-        comment(renderAcceptanceRecord(passReceipt, claimUrl('2026-11-02T20:00:00Z'), undefined, passSeat), '2026-11-02T20:01:00Z'),
+        ...(options.includeR1Pass === false ? [] : [
+          comment(renderAcceptanceClaim(passReceipt, undefined, passSeat), '2026-11-02T20:00:00Z'),
+          comment(renderAcceptanceRecord(passReceipt, claimUrl('2026-11-02T20:00:00Z'), undefined, passSeat), '2026-11-02T20:01:00Z'),
+        ]),
         comment(renderAcceptanceClaim(failReceipt, undefined, failSeat), '2026-11-02T20:02:00Z'),
         comment(renderAcceptanceRecord(failReceipt, claimUrl('2026-11-02T20:02:00Z'), undefined, failSeat), '2026-11-02T20:03:00Z'),
         ...(options.includeR2Pass === false ? [] : [
@@ -1815,9 +1916,10 @@ test('auto-pilot accepts Medium on one claimed cross-family PASS (with round-1 c
   expect(boardMergeDecisions(mediumBoard).find(entry => entry.pr === 1491)).toEqual({ pr: 1491, eligible: true });
   expect(mergeReason(carryFix('tier:medium', { orientation: 'reviewer_pass' }), { ...AUTOPILOT_ON, compare: insideCompare })).toBe('eligible');
 
-  // Modifying a file outside round-1 blocking finding paths blocks same-family R2 PASS from accepting Medium in both seat orientations.
+  expect(mergeReason(carryFix('tier:medium'), { ...AUTOPILOT_ON, compare: outsideCompare })).toBe('eligible');
+  // A fix delta on an I1/I2 path blocks same-family R2 PASS from accepting Medium in both seat orientations.
   for (const orientation of ['gatekeeper_pass', 'reviewer_pass'] as const) {
-    const unconfinedBoard = replay(mergeReplay(carryFix('tier:medium', { orientation }), { ...AUTOPILOT_ON, compare: outsideCompare }));
+    const unconfinedBoard = replay(mergeReplay(carryFix('tier:medium', { orientation }), { ...AUTOPILOT_ON, compare: i2Compare }));
     expect(unconfinedBoard.pull_requests.find(pr => pr.number === 1491)).toMatchObject({
       tier: 'medium',
       gatekeeper_review: orientation === 'gatekeeper_pass' ? 'none' : 'pass',
@@ -1826,12 +1928,17 @@ test('auto-pilot accepts Medium on one claimed cross-family PASS (with round-1 c
     });
     expect(boardMergeDecisions(unconfinedBoard).find(entry => entry.pr === 1491)).toMatchObject({ eligible: false, reason: 'not_accepted' });
   }
-  // Diverged history, failed compare API, or rename outside blocking paths also fail closed.
+  // A fix delta on an I1/I2 path makes the head dual although the net diff no longer has the path, also when only the FAIL arrived.
+  for (const includeR1Pass of [true, false]) {
+    const board = replay(mergeReplay(carryFix('tier:medium', { includeR2Pass: false, includeR1Pass }), { ...AUTOPILOT_ON, compare: i2Compare }));
+    expect(board.pull_requests.find(pr => pr.number === 1491)).toMatchObject({ dual_review: true, acceptance: { status: 'not_accepted' } });
+  }
+  // Diverged history, failed compare API, or a rename onto an I1/I2 path also fail closed.
   expect(mergeReason(carryFix('tier:medium'), { ...AUTOPILOT_ON, compare: () => compareAnswer([{ filename: 'src/a.ts', status: 'modified' }], 'diverged', 1) })).toBe('not_accepted');
   expect(mergeReason(carryFix('tier:medium'), { ...AUTOPILOT_ON, compare: () => ({ status: 1, stdout: '', stderr: 'not found' }) })).toBe('not_accepted');
-  expect(mergeReason(carryFix('tier:medium'), { ...AUTOPILOT_ON, compare: () => compareAnswer([{ filename: 'src/b.ts', status: 'renamed', previous_filename: 'src/a.ts' }]) })).toBe('not_accepted');
+  expect(mergeReason(carryFix('tier:medium'), { ...AUTOPILOT_ON, compare: () => compareAnswer([{ filename: DUAL_PATH, status: 'renamed', previous_filename: 'src/a.ts' }]) })).toBe('not_accepted');
 
-  // Pending Medium fix-head planning through collectBoard -> planReview routes confined fixes to the failing seat and unconfined fixes to cross-family delta review.
+  // Pending Medium fix-head planning through collectBoard -> planReview routes carried fixes to the failing seat and I1/I2 fixes to both seats (the delta makes the head dual).
   const gkRoute = { id: 'gatekeeper' as const, seat: { ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: 'codex' as const, model: 'gpt-6.2-sol' }, line: 'gatekeeper: gatekeeper (codex gpt-6.2-sol high)' };
   const deepseekReviewer = { ...DEFAULT_SEATS_CONFIG.reviewer, runtime: 'pi' as const, model: 'magpie/group/deepseek-v4.1-flash', effort: null };
   const planFor = (edit: ReturnType<typeof carryFix>, compare: Replay['compare'], reviewerSeat = DEFAULT_SEATS_CONFIG.reviewer) => {
@@ -1843,26 +1950,25 @@ test('auto-pilot accepts Medium on one claimed cross-family PASS (with round-1 c
     return planReview({ board: collected, comments: commentsMap, gatekeeper: gkRoute, reviewer: reviewerSeat }).find(entry => entry.pr === 1491);
   };
   expect(planFor(carryFix('tier:medium', { orientation: 'gatekeeper_pass', includeR2Pass: false }), insideCompare)).toMatchObject({ action: 'start', seats: [{ seat: 'reviewer', reviewer_family: 'anthropic', delta_from: OLD }] });
-  expect(planFor(carryFix('tier:medium', { orientation: 'gatekeeper_pass', includeR2Pass: false }), outsideCompare)).toMatchObject({ action: 'start', seats: [{ seat: 'gatekeeper', reviewer_family: 'openai', delta_from: OLD }] });
+  expect(planFor(carryFix('tier:medium', { orientation: 'gatekeeper_pass', includeR2Pass: false }), i2Compare)).toMatchObject({ action: 'start', seats: [{ seat: 'gatekeeper', reviewer_family: 'openai', delta_from: OLD }, { seat: 'reviewer', reviewer_family: 'anthropic', delta_from: OLD }] });
   expect(planFor(carryFix('tier:medium', { orientation: 'reviewer_pass', includeR2Pass: false }), insideCompare, deepseekReviewer)).toMatchObject({ action: 'start', seats: [{ seat: 'gatekeeper', reviewer_family: 'openai', delta_from: OLD }] });
-  expect(planFor(carryFix('tier:medium', { orientation: 'reviewer_pass', includeR2Pass: false }), outsideCompare, deepseekReviewer)).toMatchObject({ action: 'start', seats: [{ seat: 'reviewer', reviewer_family: 'deepseek', delta_from: OLD }] });
+  expect(planFor(carryFix('tier:medium', { orientation: 'reviewer_pass', includeR2Pass: false }), i2Compare, deepseekReviewer)).toMatchObject({ action: 'start', seats: [{ seat: 'gatekeeper', reviewer_family: 'openai', delta_from: OLD }, { seat: 'reviewer', reviewer_family: 'deepseek', delta_from: OLD }] });
 
-  expect(mergeReason(carryFix('tier:high'), { compare: insideCompare })).toBe('eligible');
-  expect(mergeReason(carryFix('tier:high'), { compare: outsideCompare })).toBe('not_accepted');
-  expect(mergeReason(carryFix('tier:high'), { compare: () => ({ status: 1, stdout: '', stderr: 'not found' }) })).toBe('not_accepted');
-  // #3862: auto-pilot High (rule === 'dual') allows confined carry on non-I1/I2 paths and rejects unconfined, missing, or I1/I2 deltas.
-  expect(mergeReason(carryFix('tier:high'), { ...AUTOPILOT_ON, compare: insideCompare })).toBe('eligible');
-  expect(mergeReason(carryFix('tier:high'), { ...AUTOPILOT_ON, compare: outsideCompare })).toBe('not_accepted');
-  expect(mergeReason(carryFix('tier:high'), { ...AUTOPILOT_ON, compare: () => ({ status: 1, stdout: '', stderr: 'not found' }) })).toBe('not_accepted');
-  const i1Compare = () => compareAnswer([{ filename: 'src/core/security/credentials.ts', status: 'modified' }]);
-  expect(mergeReason(carryFix('tier:high'), { ...AUTOPILOT_ON, compare: i1Compare })).toBe('not_accepted');
+  // A dual head (`carryFix('tier:high')` adds an I2 path) carries over an observed delta off I1/I2 paths, with or without auto-pilot (#3884).
+  for (const options of [{}, AUTOPILOT_ON]) {
+    expect(mergeReason(carryFix('tier:high'), { ...options, compare: insideCompare })).toBe('eligible');
+    expect(mergeReason(carryFix('tier:high'), { ...options, compare: outsideCompare })).toBe('eligible');
+    expect(mergeReason(carryFix('tier:high'), { ...options, compare: i2Compare })).toBe('not_accepted');
+    expect(mergeReason(carryFix('tier:high'), { ...options, compare: () => ({ status: 1, stdout: '', stderr: 'not found' }) })).toBe('not_accepted');
+  }
 
-  // Non-auto-pilot rule === 'high' regression for #3869 t6kt finding (both seat orientations):
-  // unconfined R1->R2 delta starts BOTH seats in R2, then R2 PASS + FAIL -> confined R2->R3 delta triggers single-seat R3 fix check and accepts.
+  // Non-auto-pilot dual regression for #3869 t6kt finding (both seat orientations):
+  // an I1/I2 R1->R2 delta starts BOTH seats in R2, then R2 PASS + FAIL -> an R2->R3 delta off I1/I2 paths triggers single-seat R3 fix check and accepts.
   for (const orientation of ['gatekeeper_pass', 'reviewer_pass'] as const) {
     const SHA1 = 'e'.repeat(40);
     const SHA2 = 'd'.repeat(40);
     const t6ktEdit = (stage: 'r2_pending' | 'r3_pending' | 'r3_passed') => ({
+      dual: true,
       parent: (data: Json) => {
         setTier('tier:high')(data);
         const model = orientation === 'reviewer_pass' ? 'gpt-6.2-sol' : 'claude-sonnet-5-5';
@@ -1918,7 +2024,7 @@ test('auto-pilot accepts Medium on one claimed cross-family PASS (with round-1 c
       },
     });
     const t6ktCompare = (base: string) => base === SHA1
-      ? compareAnswer([{ filename: 'src/a.ts', status: 'modified' }, { filename: 'src/outside.ts', status: 'modified' }])
+      ? compareAnswer([{ filename: 'src/a.ts', status: 'modified' }, { filename: DUAL_PATH, status: 'modified' }])
       : compareAnswer([{ filename: 'src/b.ts', status: 'modified' }]);
     const runPlan = (stage: 'r2_pending' | 'r3_pending' | 'r3_passed') => {
       const edit = t6ktEdit(stage);
@@ -1954,6 +2060,7 @@ test('collectBoard collects per-hop fix deltas for multi-hop R1->R2->R3 carry un
   const SHA4 = 'f'.repeat(40);
   const compareAnswer = (files: Json[]) => ({ status: 0, stdout: JSON.stringify({ status: 'ahead', behind_by: 0, files }) });
   const multiHop = (options: { readonly includeR3Pass: boolean; readonly headOverride?: string }) => ({
+    dual: true,
     parent: (data: Json) => {
       const labels = issueNode(data, 1475).labels.nodes;
       labels[labels.length - 1] = { name: 'tier:high' };
@@ -2046,9 +2153,9 @@ test('collectBoard collects per-hop fix deltas for multi-hop R1->R2->R3 carry un
   });
   expect(boardMergeDecisions(passed).find(entry => entry.pr === 1491)).toEqual({ pr: 1491, eligible: true });
 
-  // Unconfined hop 1, missing fix_delta_files, or I1/I2 hop 2 fails closed at R3: carried_fix_confined false, not_accepted, and planReview skips with review_round_cap for close/narrow and redispatch.
+  // An I1/I2 hop 1, missing fix_delta_files, or I1/I2 hop 2 fails closed at R3: carried_fix_confined false, not_accepted, and planReview skips with review_round_cap for close/narrow and redispatch.
   const badHop1 = (base: string, head: string) => base === SHA1
-    ? compareAnswer([{ filename: 'src/a.ts', status: 'modified' }, { filename: 'src/outside.ts', status: 'modified' }])
+    ? compareAnswer([{ filename: 'src/a.ts', status: 'modified' }, { filename: DUAL_PATH, status: 'modified' }])
     : compareAnswer([{ filename: 'src/b.ts', status: 'modified' }]);
   const badPending = planBoard(multiHop({ includeR3Pass: false }), badHop1);
   expect(badPending.collected.pull_requests.find(pr => pr.number === 1491)?.carried_fix_confined).toBe(false);
@@ -2069,6 +2176,7 @@ test('collectBoard collects per-hop fix deltas for multi-hop R1->R2->R3 carry un
 
   // Single-seat Medium R1 FAIL -> R2 FAIL -> confined R3 fix schedules gatekeeper on SHA3 (delta_from: SHA2), accepts & becomes eligible (#3862 F4).
   const mediumR2R3 = (includeR3Pass: boolean) => ({
+    dual: false,
     parent: (data: Json) => {
       const labels = issueNode(data, 1475).labels.nodes;
       labels[labels.length - 1] = { name: 'tier:medium' };
@@ -2122,6 +2230,7 @@ test('collectBoard collects per-hop fix deltas for multi-hop R1->R2->R3 carry un
 
   // #3862 F5: auto-pilot High PR linked to touches:credentials editing a non-I1/I2/I3 path never carries even after owner park release.
   const credCarryBlocked = (includeR2Pass: boolean) => ({
+    dual: false,
     parent: (data: Json) => {
       const labels = issueNode(data, 1475).labels.nodes;
       labels[labels.length - 1] = { name: 'tier:high' };
@@ -2354,7 +2463,7 @@ test('auto-pilot does not owner-park non-I1/I2 review-high-list paths while pres
 });
 
 test('auto-pilot requires high_security_uncertain parking for I2 worktree removal helpers (#3813)', () => {
-  for (const path of ['scripts/ship-worktrees.sh', 'scripts/worktree-merge-lib.sh']) {
+  for (const path of ['scripts/ship-worktrees.sh', 'src/effects/state/coordination-worktree-topology.ts']) {
     expect(autopilotParkRequirements([path], false)).toEqual([
       { category: 'high_security_uncertain', reason: `Decide the I1/I2 scope for ${path}.` },
     ]);
@@ -2774,16 +2883,16 @@ test('round 3 a large hold history uses bounded requests and leaves the unrelate
   expect(result.target).toBe(1491);
 });
 
-test('round 3 auto-pilot off keeps the standard tier for parking-only paths', () => {
-  const paths = ['src/effects/evidence/secret-env.ts', 'src/effects/operator/worktree-cleanup-removal.ts', 'scripts/release-owner-steps.sh'];
-  for (const path of paths) {
+test('round 3 auto-pilot off keeps the standard tier for parking-only paths; the I1/I2 park paths take two reviews and a deployment path takes one (#3885)', () => {
+  const paths = [['src/effects/evidence/secret-env.ts', true], ['src/effects/operator/worktree-cleanup-removal.ts', true], ['scripts/release-owner-steps.sh', false]] as const;
+  for (const [path, dual] of paths) {
     const board = replay(mergeReplay({ pulls: data => {
       const { pr1491 } = data.repository;
       pr1491.changedFiles = 1;
       pr1491.files = { totalCount: 1, nodes: [{ path, additions: 1, deletions: 1 }] };
     } }, { owners: results => { results.push({ path, matched: false, ambiguous: false, owningCapabilityId: null }); } }));
-    expect(board.pull_requests.find(pr => pr.number === 1491)).toMatchObject({ tier: 'medium', acceptance: { status: 'accepted', via: 'record' } });
-    expect(boardMergeDecisions(board).find(entry => entry.pr === 1491)).toEqual({ pr: 1491, eligible: true });
+    expect(board.pull_requests.find(pr => pr.number === 1491)).toMatchObject({ tier: 'medium', dual_review: dual, acceptance: { status: dual ? 'not_accepted' : 'accepted' } });
+    expect(boardMergeDecisions(board).find(entry => entry.pr === 1491)).toMatchObject(dual ? { eligible: false, reason: 'not_accepted' } : { eligible: true });
   }
 });
 
@@ -2854,7 +2963,10 @@ test('board read: an optional readiness read over the gh stdout limit fails the 
   const readWith = (annotations: { status: number | null; stdout: string; stderr?: string; error?: Error }) => {
     const runner: BoardCollectInput['gh_runner'] = (args) => {
       const path = args[0] === 'api' ? args[1]! : '';
-      if (args[0] === 'pr' && args[1] === 'checks') return { status: 1, stdout: JSON.stringify([{ name: 'Required / CI', bucket: 'fail', link: `https://github.com/${repository}/actions/runs/41/job/42` }]) };
+      if (args[1]?.includes('/check-runs?')) return { status: 0, stdout: JSON.stringify([{ total_count: 1, check_runs: [{
+        name: 'Required / CI', head_sha: args[1].split('/')[4], status: 'completed', conclusion: 'failure',
+        app: { id: 15368, slug: 'github-actions' }, details_url: `https://github.com/${repository}/actions/runs/41/job/42`,
+      }] }]) };
       if (path === `repos/${repository}/actions/runs/41/attempts/1/jobs?per_page=100`) return { status: 0, stdout: JSON.stringify({ total_count: 1, jobs: [failedJob] }) };
       if (path === `repos/${repository}/check-runs/77/annotations?per_page=100`) return annotations;
       return args.at(-1) === 'github.com' || args.includes(`github.com/${repository}`) ? readiness(args) : board(args);
@@ -2991,11 +3103,13 @@ test('board merge: no plan, a draft, plan holds, plan order for every linked ite
     mergeReason({ order: [1476, 1475], pulls: (data) => { data.repository.pr1491.body += '\nRefs #1476\n'; } }),
     mergeReason({ order: [1479] }),
     mergeReason({ ...lowGreen, order: [1479, 1475] }, {}, 1494),
-    mergeReason({ parent: (data) => { issueNode(data, 1475).labels.nodes = []; } }),
+    mergeReason({ dual: true }),
     mergeReason({ pulls: (data) => { for (const check of data.repository.pr1491.commits.nodes[0].commit.statusCheckRollup.contexts.nodes) if (check.name === 'Required / CI') check.conclusion = 'FAILURE'; } }),
     mergeReason({}, { ready: [] }),
     mergeReason({}, { policy: POLICY_ABSENT }),
   ]).toEqual(['plan_unavailable', 'draft', 'plan_hold', 'merge_order', 'merge_order', 'merge_order', 'not_in_merge_order', 'not_accepted', 'not_accepted', 'required_check', 'not_ready', 'acceptance_merge_off']);
+  // An issue without a tier label takes the Medium rule: one claimed different-family PASS accepts it (#3885).
+  expect(mergeReason({ parent: (data) => { issueNode(data, 1475).labels.nodes = []; } })).toBe('eligible');
   // A PR whose items span two plan units can never see the earlier unit closed first; a linked issue outside the board fails closed.
   const decision = (edit: Parameters<typeof mergeReplay>[0]) => boardMergeDecisions(replay(mergeReplay(edit))).find(entry => entry.pr === 1491);
   expect(decision({ order: [1475, 1479], pulls: (data) => { data.repository.pr1491.body += '\nCloses #1479\n'; } }))
@@ -3035,7 +3149,8 @@ test('board merge: no plan, a draft, plan holds, plan order for every linked ite
   expect([planless(null), planless('CLOSED'), planless('OPEN')].map(parent => mergeReason({ parent }))).toEqual(['eligible', 'eligible', 'merge_order']);
   expect(decision({ parent: planless('OPEN'), pulls: (data) => { data.repository.pr1491.body += '\nCloses #1479\n'; } }))
     .toMatchObject({ reason: 'merge_order', detail: 'blocker #1479 is closed only by this PR; split the PR' });
-  expect(decision({ parent: (data) => { planless('OPEN')(data); bundleClaims('feat/1475-hc-transport')(data); }, pulls: closesBoth })).toMatchObject({ reason: 'not_accepted' });
+  // A bundle that closes its own blocker passes the order; #1479 has no tier label, so the Medium rule accepts it on one PASS (#3885).
+  expect(decision({ parent: (data) => { planless('OPEN')(data); bundleClaims('feat/1475-hc-transport')(data); }, pulls: closesBoth })).toEqual({ pr: 1491, eligible: true });
   // The Low PR is accepted on the provisional tier_low path, which an unattended merge does not take.
   expect(replay(mergeReplay({ ...lowGreen, order: [1479, 1475] })).pull_requests.find(pr => pr.number === 1494)!.acceptance).toMatchObject({ status: 'accepted', via: 'tier_low' });
 });
@@ -3184,6 +3299,7 @@ test('parent list reads REST issue progress and joins the existing seat projecti
     created_at: node.createdAt,
     updated_at: node.updatedAt,
     sub_issues_summary: node.subIssuesSummary,
+    issue_dependencies_summary: { total_blocked_by: 0 },
     state: 'open',
     repository_url: repositoryUrl,
     body: null,
@@ -3196,6 +3312,7 @@ test('parent list reads REST issue progress and joins the existing seat projecti
     created_at: '2026-11-02T22:00:00Z',
     updated_at: '2026-11-02T23:00:00Z',
     sub_issues_summary: { total: 9, completed: 2 },
+    issue_dependencies_summary: { total_blocked_by: 0 },
     state: 'open',
     repository_url: repositoryUrl,
     body: null,
@@ -3241,6 +3358,7 @@ test('parent list reads REST issue progress and joins the existing seat projecti
     body: '',
     labels: [],
     parent_number: null,
+    blocker_count: 0,
   });
   expect(withRepo.open_issues?.[0]).toMatchObject({
     body: 'Issue specification v2', labels: ['P1', 'bug'], parent_number: 1651,
@@ -3368,6 +3486,8 @@ test('one hit for each rule that the recorded state does not trigger', () => {
       pr1499.baseRefName = 'main';
       pr1499.isDraft = false;
       pr1499.files = { totalCount: 1, nodes: [{ path: 'src/effects/terminal/task-session.ts', additions: 10, deletions: 2 }] };
+      // The recorded FAIL rows of an older head would keep #1499 on its review rule; R4 reads it as a Low PR accepted by tier.
+      pr1499.comments.nodes = [];
       pr1499.commits.nodes[0].commit.statusCheckRollup.contexts.nodes.push({ name: 'Required / CI', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: '2026-11-02T21:30:00Z', detailsUrl: null, startedAt: null, checkSuite: { workflowRun: null } });
       // #1494 (tier:medium #1479) changes a deletion path: R5.
       data.repository.pr1494.files.nodes.push({ path: hook });
@@ -3486,7 +3606,7 @@ test('A9 binds an issue-labeled seat to a merged pull request only when its bran
   expect(a9Hits(closingMergedBoard)).toEqual([[['t15'], [1494]], [['t16'], [1494]]]);
 });
 
-test('R5 and the effective tier read the High list: board record-writing code is Medium on one PASS row; an I1/I2, I3 or change hazard path is High and needs two', () => {
+test('R5 and the effective tier read the High list: board record-writing code is Medium on one PASS row; a change hazard path is High on one PASS row; an I1/I2 or I3 path or incomplete evidence is High and needs two (#3885)', () => {
   const [hook, boardWriter] = ['src/cli/installer/uninstall.ts', 'src/effects/board/review.ts'];
   const receipt = (subject_sha: string): ReviewPublishReceipt => ({
     protocol: 3, kind: 'repo-harness-review-publish-receipt', confirmed_fixed: [], round: 1, subject_sha, risk_tier: 'medium', reviewer: { harness: 'codex', actual_model: null }, verdict: 'PASS', model_relation: 'different-family', summary: 'Reviewed.', findings: [],
@@ -3518,14 +3638,14 @@ test('R5 and the effective tier read the High list: board record-writing code is
   expect(view([boardWriter])).toEqual(['medium', 'accepted']);
   expect(view([boardWriter, hook])).toEqual(['high', 'not_accepted', `#1499 changes ${hook} (deletion), a High signal, but #1476 is tier:medium`]);
   expect(view([hook], 'tier:high')).toEqual(['high', 'not_accepted']);
-  // A change hazard path sets the High tier too, with its second row, whatever the label; R3 names the label.
-  expect(view(['.github/workflows/x.yml'])).toEqual(['high', 'not_accepted']);
+  // A change hazard path sets the High tier whatever the label, but off I1/I2 paths one different-family PASS accepts it; R3 names the label.
+  expect(view(['.github/workflows/ci.yml'])).toEqual(['high', 'accepted']);
   // A modified workflow whose YAML changes only allowlisted keys has no hazard hit: its labels set the tier and R3 stays quiet. Another key stays High.
   const job = (extra: string) => (_path: string, side: string) => `on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n${side === 'head' ? extra : ''}    steps:\n      - run: bun test\n`;
   expect(view(['.github/workflows/x.yml'], 'tier:medium', false, undefined, undefined, job('    timeout-minutes: 5\n'))).toEqual(['medium', 'accepted']);
   expect(rules(board(['.github/workflows/x.yml'], 'tier:medium', false, undefined, undefined, job('    timeout-minutes: 5\n')))).not.toContain('R3');
   expect(view(['.github/workflows/x.yml'], 'tier:low', false, undefined, undefined, job('    timeout-minutes: 5\n'))[0]).toBe('medium');
-  expect(view(['.github/workflows/x.yml'], 'tier:medium', false, undefined, undefined, job('    permissions: write-all\n'))).toEqual(['high', 'not_accepted']);
+  expect(view(['.github/workflows/x.yml'], 'tier:medium', false, undefined, undefined, job('    permissions: write-all\n'))).toEqual(['high', 'accepted']);
   // The old side is the merge base: a run change that the base tip shares with a stale head stays High, and R3 names it.
   const stale = (_path: string, side: 'merge_base' | 'base' | 'head') => `on: push\njobs:\n  test:\n${side === 'head' ? '    timeout-minutes: 5\n' : ''}    steps:\n      - run: ${side === 'merge_base' ? 'bun test' : 'bun run test:unit'}\n`;
   const advanced = board(['.github/workflows/x.yml'], 'tier:medium', false, undefined, undefined, stale, 'c'.repeat(40));
@@ -3541,6 +3661,35 @@ test('R5 and the effective tier read the High list: board record-writing code is
   expect(view([boardWriter], 'tier:medium', false, { status: 1, stdout: 'HTTP 502' })).toEqual(['high', 'not_accepted']);
   // An incomplete file list can hide a High path: High, and R5 lists it as unevaluated.
   expect(view([boardWriter], 'tier:medium', true)).toEqual(['high', 'not_accepted', 'files_incomplete: #1499']);
+});
+
+test('board review plans two seats for a change to the helper runner', () => {
+  const path = 'src/effects/runtime/helper-runner.ts';
+  const board = replay(mergeReplay({
+    parent: (data) => {
+      const issue = issueNode(data, 1475);
+      issue.body = `## Do\nChange \`${path}\`.`;
+      issue.comments.nodes.push(comment(
+        'repo-harness issue claim\nStatus: active\nRole: writer\nBranch: feat/1475-hc-transport\nRuntime: claude\nModel: claude-sonnet-5-5',
+        '2026-11-02T21:15:00Z',
+      ));
+    },
+    pulls: ({ repository: { pr1491 } }) => {
+      pr1491.files = { totalCount: 1, nodes: [{ path, additions: 51, deletions: 0 }] };
+      pr1491.comments.nodes = [];
+    },
+  }, {
+    owners: (results) => { results.push({ path, matched: false, ambiguous: false, owningCapabilityId: null }); },
+  }));
+  const decisions = planReview({
+    board,
+    comments: new Map([[1491, { truncated: false, comments: [] }]]),
+    gatekeeper: { id: 'gatekeeper', seat: DEFAULT_SEATS_CONFIG.gatekeeper, line: 'gatekeeper' },
+    reviewer: DEFAULT_SEATS_CONFIG.reviewer,
+  });
+  expect(decisions.find(decision => decision.pr === 1491)).toMatchObject({
+    action: 'start', seats: [{ seat: 'gatekeeper' }, { seat: 'reviewer' }],
+  });
 });
 
 test('acceptance disposition: a FAIL row is ignored only when every finding of its record is resolved for that record and subject', () => {
@@ -3644,7 +3793,6 @@ test('a rendered record with multiline finding values parses to its finding IDs'
     'multi\nline',
     'nit: bar',
   ]);
-  expect(recordBlockingFindingPaths(complexComment)).toEqual(['src/a.ts']);
   expect(parseRecordFindingEntries(complexComment)?.at(-1)).toEqual({ severity: 'P3', id: 'nit: bar', path: null });
   for (const malformedBody of [
     'repo-harness acceptance record\n\nFindings:\n\n- P1 broken bullet',
@@ -3657,7 +3805,6 @@ test('a rendered record with multiline finding values parses to its finding IDs'
   ]) {
     const malformed = { url: 'u3', created_at: '2026-11-02T22:00:00Z', author_association: 'OWNER', body: malformedBody };
     expect(parseRecordFindings(malformed)).toBeNull();
-    expect(recordBlockingFindingPaths(malformed)).toBeNull();
   }
 });
 
@@ -3676,6 +3823,8 @@ test('a plan hold removes a PR from A1 and R4', () => {
         pr.files = { totalCount: paths.length, nodes: paths.map(path => ({ path, additions: 1, deletions: 0 })) };
         if (pr.number === 1491) continue;
         Object.assign(pr, { baseRefName: 'main', isDraft: false });
+        // Recorded FAIL rows of an older head would keep the PR on its review rule; these Low PRs are accepted by tier.
+        pr.comments.nodes = [];
         pr.commits.nodes[0].commit.statusCheckRollup.contexts.nodes.push(green);
       }
     },
@@ -4231,11 +4380,11 @@ test('watch window: idle sends at once, blocked waits, working sends at window e
   await window();
   expect(slept).toEqual([WINDOW_WITH_WORKERS_MS]);
   // One line per seat terminal: all findings of its route in this window.
-  // Each entry carries the priority of its finding: the three A16 findings are P1, so they come first; A7 and A10 are P2, so they keep the rule order of `evaluateBoardAttention`.
+  // Each entry carries the priority of its finding: the three A16 findings are P1, so they come first; A7 is P2.
   const questions = 'P1 A16: #1475 has a question to the coordinator with no answer for 286 min (https://github.com/Ancienttwo/repo-harness/issues/1475#issuecomment-6585298933); '
     + 'P1 A16: #1479 has a question to the coordinator with no answer for 282 min (https://github.com/Ancienttwo/repo-harness/issues/1479#issuecomment-6585387749); '
     + 'P1 A16: #1479 has a question to the coordinator with no answer for 273 min (https://github.com/Ancienttwo/repo-harness/issues/1479#issuecomment-6585624819); ';
-  const orchestrator = `[rh-attention] #1474 ${questions}P2 A7: the daily full run is failure (https://github.com/Ancienttwo/repo-harness/actions/runs/41358255043) and no CI repair issue is open; P2 A10: #1491 is of unknown tier (counted as High), the gatekeeper passed 20e2cbd21, and it has no review of that head from the reviewer seat; start the reviewer seat`;
+  const orchestrator = `[rh-attention] #1474 ${questions}P2 A7: the daily full run is failure (https://github.com/Ancienttwo/repo-harness/actions/runs/41358255043) and no CI repair issue is open`;
   expect(hc.calls().filter(args => args[0] !== 'get')).toEqual([
     ['send', '--json', '--', 't3', orchestrator],
     ['send', '--json', '--', 't9', expect.stringMatching(/^\[rh-attention\] #1474 P2 R2: #1494 and #1499 both change .+ with no dependency edge$/u)],
@@ -4256,7 +4405,7 @@ test('watch window: idle sends at once, blocked waits, working sends at window e
     ['t12', 'terminal_ended', new Date(start + WINDOW_WITH_WORKERS_MS).toISOString()],
     ['t8', 'sent', new Date(start + WINDOW_WITH_WORKERS_MS).toISOString()],
   ]);
-  expect(records().filter(record => record.kind === 'finding').map(record => record.rule)).toEqual(['A7', 'A10', 'A16', 'A16', 'A16', 'R2']);
+  expect(records().filter(record => record.kind === 'finding').map(record => record.rule)).toEqual(['A7', 'A16', 'A16', 'A16', 'R2']);
 
   await runAttentionWindow({ parent: 1475, deliver: true, log_path: otherLogPath, collect: () => ({ ...watched, parent: { ...watched.parent, number: 1475 } }), host: hc.host,
     now: () => new Date(clock), sleep: async () => {} });
@@ -4300,7 +4449,7 @@ test('watch window sends a finding once to each seat terminal until its subject 
   let logIndex = 0;
 
   // Window 1: the send to t4 fails, so only t3 and t9 hold their findings.
-  const orchestratorRules = ['A7', 'A10', 'A16', 'A16', 'A16'];
+  const orchestratorRules = ['A7', 'A16', 'A16', 'A16'];
   expect(await window(watched)).toEqual([['t3', 'sent', orchestratorRules], ['t4', 'send_failed', orchestratorRules], ['t9', 'sent', ['R2']]]);
   failT4 = false;
   expect(await window(watched)).toEqual([['t4', 'sent', orchestratorRules]]);
@@ -4312,8 +4461,8 @@ test('watch window sends a finding once to each seat terminal until its subject 
   expect(planAttentionDeliveries(watched, evaluateBoardAttention(watched), 8, sent).skipped).toEqual([]);
   // A finding with a new subject is new; the finding that stays is not in its message.
   const attention = evaluateBoardAttention(watched);
-  const moved = { ...attention, findings: attention.findings.map(finding => finding.rule === 'A10' ? { ...finding, pull_requests: [...finding.pull_requests, 1500] } : finding) };
-  expect(planAttentionDeliveries(watched, moved, 0, sent).deliveries.map(delivery => [delivery.terminal, delivery.rules])).toEqual([['t3', ['A10']], ['t4', ['A10']]]);
+  const moved = { ...attention, findings: attention.findings.map(finding => finding.rule === 'R2' ? { ...finding, pull_requests: [...finding.pull_requests, 1500] } : finding) };
+  expect(planAttentionDeliveries(watched, moved, 0, sent).deliveries.map(delivery => [delivery.terminal, delivery.rules])).toEqual([['t9', ['R2']]]);
   // A7 is gone in window 4 and back in window 5: it is new again.
   expect(await window({ ...watched, daily_run: { ...watched.daily_run, conclusion: 'success' } } as BoardV1)).toEqual([]);
   expect(await window(watched)).toEqual([['t3', 'sent', ['A7']], ['t4', 'sent', ['A7']]]);
@@ -4352,10 +4501,10 @@ test('watch window: persistent P0/P1 findings re-remind up to MAX_SENDS_PER_FIND
     };
   };
 
-  // t = 0: initial send includes P0 (A3), P1 (A16), P2 (A7, A10), P3 (A8) on orchestrator, and P2 (R2) on advisor.
+  // t = 0: initial send includes P0 (A3), P1 (A16), P2 (A7), P3 (A8) on orchestrator, and P2 (R2) on advisor.
   const first = await step();
   expect(first.sends).toEqual([
-    ['orchestrator', 't3', 'sent', ['A3', 'A7', 'A8', 'A10', 'A16', 'A16', 'A16']],
+    ['orchestrator', 't3', 'sent', ['A3', 'A7', 'A8', 'A16', 'A16', 'A16']],
     ['advisor', 't9', 'sent', ['R2']],
   ]);
   expect(first.skips).toEqual([]);
@@ -4364,7 +4513,7 @@ test('watch window: persistent P0/P1 findings re-remind up to MAX_SENDS_PER_FIND
   // t = 15m: inside RENUDGE_INTERVAL_MS, nothing sends and no renudge_cap skip emits.
   expect(await step()).toEqual({ sends: [], skips: [] });
 
-  // t = 30m: 2nd send carries only P0 (A3) and P1 (A16) on orchestrator; P2 (A7, A10, R2) and P3 (A8) never re-remind.
+  // t = 30m: 2nd send carries only P0 (A3) and P1 (A16) on orchestrator; P2 (A7, R2) and P3 (A8) never re-remind.
   const second = await step();
   expect(second.sends).toEqual([['orchestrator', 't3', 'sent', ['A3', 'A16', 'A16', 'A16']]]);
   expect(second.skips).toEqual([]);
@@ -4915,6 +5064,18 @@ test('sleepUntilHcEventOrDeadline returns wake reason and seat events skip defer
   abort.abort();
   expect(await abortWait).toBe('aborted');
 
+  // An async check tick wakes the live event wait and closes its subscription.
+  const closedBeforeCheck = closedCount;
+  expect(await sleepUntilHcEventOrDeadline({
+    repositoryId: 1186405141,
+    end: Date.now() + 60_000,
+    now: () => new Date(),
+    reviewIntervalMs: 1,
+    tick: async () => 'check' as const,
+    subscribeEvents,
+  })).toBe('check');
+  expect(closedCount).toBe(closedBeforeCheck + 1);
+
   // 4. An unrelated worker status event wakes runAttentionWindow early WITHOUT flushing a queued window_end advisor delivery
   // or running the deadline check on a blocked orchestrator; the deadline path flushes only when the deadline expires.
   const baseBoard = replay();
@@ -4996,6 +5157,117 @@ test('sleepUntilHcEventOrDeadline returns wake reason and seat events skip defer
   expect(stateChecks).toBe(1);
   expect(sentDeliveries).toEqual(['t9']);
   expect(sentAfterDeadline.has('advisor t9')).toBe(true);
+});
+
+test.each(['first tick', 'after 304'] as const)('attention watcher wakes for Required / CI success (%s) and the next board read emits A11', async transition => {
+  const root = tmpWorkspace('attention-check-wake');
+  roots.push(root);
+  const log_path = attentionLogPath(1186405141, 1474, { REPO_HARNESS_HOME: root });
+  const host = watchHc({}).host;
+  const start = REPLAY_NOW.getTime();
+  let clock = start;
+  let green = false;
+  const boardReads: number[] = [];
+  const collect = (): BoardV1 => {
+    boardReads.push(clock);
+    const board = replay(mergeReplay({ pulls: ({ repository: { pr1491 } }) => {
+      if (green) return;
+      const check = pr1491.commits.nodes[0].commit.statusCheckRollup.contexts.nodes.find((row: Json) => row.name === 'Required / CI');
+      Object.assign(check, { status: 'IN_PROGRESS', conclusion: null, completedAt: null });
+    } }));
+    return { ...board, pull_requests: board.pull_requests.filter(pr => pr.number === 1491) };
+  };
+  const checks: number[] = [];
+  const check_gh = (args: readonly string[]) => {
+    checks.push(clock);
+    expect(args.slice(0, 4)).toEqual(['api', '--hostname', 'github.com', '--include']);
+    const sha = '20e2cbd211ea41450e47dd3fb470c388b0238b62';
+    expect(args.at(-1)).toBe(`repos/Ancienttwo/repo-harness/commits/${sha}/check-runs?check_name=Required%20%2F%20CI&filter=latest&per_page=100`);
+    expect(args.slice(4, -1)).toEqual(checks.length === 1 ? [] : ['-H', 'If-None-Match: W/"pending"']);
+    if (transition === 'after 304' && checks.length === 2) {
+      return { status: 1, stdout: 'HTTP/2.0 304 Not Modified\r\n\r\n', stderr: 'gh: HTTP 304' };
+    }
+    green = transition === 'first tick' || checks.length === 3;
+    const check = {
+      name: 'Required / CI', head_sha: sha, app: { slug: 'github-actions' }, check_suite: { id: 1 },
+      status: green ? 'completed' : 'in_progress', conclusion: green ? 'success' : null,
+      started_at: REPLAY_NOW.toISOString(), completed_at: green ? new Date(clock).toISOString() : null, details_url: null,
+    };
+    return { status: 0, stdout: `HTTP/2.0 200 OK\r\nEtag: W/"${green ? 'green' : 'pending'}"\r\n\r\n${JSON.stringify({ total_count: 1, check_runs: [check] })}` };
+  };
+  const input = { parent: 1474, deliver: true, log_path, collect, check_gh, host, now: () => new Date(clock) };
+  const ticks = (transition === 'first tick' ? [1] : [1, 2, 3]).map(tick => start + tick * REVIEW_COLLECT_TICK_MS);
+  const sent = await runAttentionWindow({ ...input, sleep: async ms => { clock += ms; } });
+  expect(checks).toEqual(ticks);
+  expect(clock).toBe(ticks.at(-1)!);
+  expect(boardReads).toEqual([start]);
+  const records = () => readFileSync(log_path, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  expect(records().filter(record => record.kind === 'wake')).toEqual([
+    expect.objectContaining({ reason: 'check', at: new Date(clock).toISOString() }),
+  ]);
+  expect(records().filter(record => record.rule === 'A11')).toEqual([]);
+
+  await runAttentionWindow({ ...input, sent, sleep: async () => {} });
+  expect(boardReads).toEqual([start, ticks.at(-1)!]);
+  expect(records().filter(record => record.rule === 'A11')).toEqual([
+    expect.objectContaining({ message: 'eligible: run rh board merge --parent 1474 --pr 1491' }),
+  ]);
+});
+
+test('attention watcher first poll keeps full CI success over an older draft-fast failure on the same head', async () => {
+  const root = tmpWorkspace('attention-check-workflow');
+  roots.push(root);
+  const log_path = attentionLogPath(1186405141, 1474, { REPO_HARNESS_HOME: root });
+  const start = REPLAY_NOW.getTime();
+  let clock = start;
+  const attempts = [
+    { suite: 1, name: 'CI (draft-fast)', conclusion: 'failure', started: '2026-11-02T21:10:00Z', finished: '2026-11-02T21:11:00Z' },
+    { suite: 2, name: 'CI (full)', conclusion: 'success', started: '2026-11-02T21:20:00Z', finished: '2026-11-02T21:21:00Z' },
+  ];
+  const board = replay(mergeReplay({ pulls: ({ repository: { pr1491 } }) => {
+    const contexts = pr1491.commits.nodes[0].commit.statusCheckRollup.contexts;
+    contexts.nodes = attempts.map(attempt => ({
+      name: 'Required / CI', status: 'COMPLETED', conclusion: attempt.conclusion.toUpperCase(),
+      startedAt: attempt.started, completedAt: attempt.finished, detailsUrl: null,
+      checkSuite: { workflowRun: { event: 'pull_request', runName: attempt.name, workflow: { name: 'CI' } } },
+    }));
+  } }));
+  const pr = board.pull_requests.find(entry => entry.number === 1491)!;
+  expect(pr.required_check).toMatchObject({ status: 'success' });
+  const repository = `repos/${board.repository}`;
+  const checksPath = `${repository}/commits/${pr.head_sha}/check-runs?check_name=Required%20%2F%20CI&filter=latest&per_page=100`;
+  const runsPath = `${repository}/actions/runs?head_sha=${pr.head_sha}&per_page=100`;
+  const workflowsPath = `${repository}/actions/workflows?per_page=100`;
+  const requests: string[] = [];
+  const check_gh = (args: readonly string[]) => {
+    if (args.includes(checksPath)) {
+      requests.push(checksPath);
+      const check_runs = attempts.map(attempt => ({
+        name: 'Required / CI', head_sha: pr.head_sha, app: { slug: 'github-actions' }, check_suite: { id: attempt.suite },
+        status: 'completed', conclusion: attempt.conclusion, started_at: attempt.started, completed_at: attempt.finished, details_url: null,
+      }));
+      return { status: 0, stdout: `HTTP/2.0 200 OK\r\nEtag: W/"green"\r\n\r\n${JSON.stringify({ total_count: check_runs.length, check_runs })}` };
+    }
+    const path = args[3]!;
+    requests.push(path);
+    if (path === runsPath) {
+      const workflow_runs = attempts.map(attempt => ({
+        head_sha: pr.head_sha, check_suite_id: attempt.suite, workflow_id: 42, event: 'pull_request', name: attempt.name,
+      }));
+      return { status: 0, stdout: JSON.stringify([{ total_count: workflow_runs.length, workflow_runs }]) };
+    }
+    if (path === workflowsPath) return { status: 0, stdout: JSON.stringify([{ total_count: 1, workflows: [{ id: 42, name: 'CI' }] }]) };
+    throw new Error(`unexpected gh call: ${args.join(' ')}`);
+  };
+  await runAttentionWindow({
+    parent: 1474, deliver: false, log_path, check_gh, host: watchHc({}).host,
+    collect: () => ({ ...board, pull_requests: [pr], execution: { status: 'observed', terminals: [] } }),
+    now: () => new Date(clock), sleep: async ms => { clock = clock === start ? clock + ms : start + WINDOW_WITHOUT_WORKERS_MS; },
+  });
+  expect(clock).toBe(start + WINDOW_WITHOUT_WORKERS_MS);
+  expect(requests.sort()).toEqual([checksPath, runsPath, workflowsPath].sort());
+  const records = readFileSync(log_path, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  expect(records.filter(record => record.kind === 'wake' || record.kind === 'error')).toEqual([]);
 });
 
 test('recurring 4m worker status events preserve the original delivery deadline so deferred reported-working A22 still flushes from the latest board', async () => {
@@ -5559,7 +5831,7 @@ test('board seats: the issue or pr label of a board item selects a seat with no 
 });
 
 // One-shot dependency migration (#1504): a stateful gh stub answers the reads and records every write.
-// Node ids are `I<n>` for issues of the parent's repository; `blocked_by` seeds links to other node ids.
+// The fixture keeps issue numbers and database IDs distinct across repositories.
 interface MigrationSubIssue {
   readonly number: number;
   readonly state: 'OPEN' | 'CLOSED';
@@ -5573,38 +5845,40 @@ function migrationStub(initial: readonly MigrationSubIssue[], missing: readonly 
   const labels = new Set<string>();
   let blockerReads = 0;
   let calls = 0;
-  const edges = new Set(subIssues.flatMap(node => (node.blocked_by ?? []).map(blocker => `I${node.number}:${blocker}`)));
+  const edges = new Set(subIssues.flatMap(node => (node.blocked_by ?? []).map(blocker => `${node.number}:${Number(blocker.replace('FOREIGN', '9'))}`)));
   const writes: string[] = [];
   const answer = (value: unknown) => ({ status: 0, stdout: JSON.stringify(value) });
-  const number = (id: string) => Number(id.replace(/^[A-Z]+/u, ''));
+  const repo = 'Ancienttwo/repo-harness';
+  const issueJson = (node: MigrationSubIssue, id = node.number + 10000) => ({
+    id, number: node.number, title: `Issue #${node.number}`, state: node.state.toLowerCase(), body: node.body,
+    html_url: `https://github.com/${node.repository ?? repo}/issues/${node.number}`, repository_url: `https://api.github.com/repos/${node.repository ?? repo}`,
+    labels: [], comments: 0, milestone: null, sub_issues_summary: { total: node.number === 1503 ? subIssues.length : 0 },
+    issue_dependencies_summary: { total_blocked_by: [...edges].filter(edge => edge.startsWith(`${node.number}:`)).length },
+  });
   const runner = (args: readonly string[]) => {
     calls += 1;
-    if (args[0] === 'repo') return answer({ nameWithOwner: 'Ancienttwo/repo-harness' });
-    if (args.includes('POST')) {
+    const path = args[args.includes('POST') ? 5 : 3]!;
+    if (path === 'repos/{owner}/{repo}') return answer({ id: 1, full_name: repo, default_branch: 'main' });
+    if (path.endsWith('/labels') && args.includes('POST')) {
       const name = args.find(arg => arg.startsWith('name='))!.slice(5);
       labels.add(name); writes.push(`label ${name}`);
       return answer({ name });
     }
-    const query = args.find(arg => arg.startsWith('query='))!.slice(6);
-    const variable = (key: string) => args.find(arg => arg.startsWith(`${key}=`))!.slice(key.length + 1);
-    if (query.includes('addBlockedBy')) {
-      edges.add(`${variable('issue')}:${variable('blocker')}`); writes.push(`#${number(variable('issue'))} blocked by #${number(variable('blocker'))}`);
-      return answer({ data: { addBlockedBy: { issue: { number: number(variable('issue')) } } } });
+    if (path.endsWith('/labels?per_page=100')) return answer([[...labels].map(name => ({ name }))]);
+    if (path.endsWith('/sub_issues?per_page=100')) return answer(subIssues.map(node => issueJson(node)));
+    const number = Number(/issues\/(\d+)/u.exec(path)?.[1]);
+    if (path.endsWith('/dependencies/blocked_by') && args.includes('POST')) {
+      const id = Number(args.find(arg => arg.startsWith('issue_id='))!.slice(9));
+      edges.add(`${number}:${id}`); writes.push(`#${number} blocked by #${id - 10000}`);
+      return answer(issueJson({ number: id - 10000, state: 'OPEN', body: '' }, id));
     }
-    if (query.includes('subIssues')) {
-      const repository: Json = { issue: { subIssues: { pageInfo: { hasNextPage: false }, nodes: subIssues.map(node => ({
-        id: `I${node.number}`, number: node.number, state: node.state, body: node.body,
-        repository: { nameWithOwner: node.repository ?? 'Ancienttwo/repo-harness' },
-        blockedBy: { pageInfo: { hasNextPage: false }, nodes: [...edges].filter(edge => edge.startsWith(`I${node.number}:`))
-          .map(edge => ({ id: edge.split(':')[1], number: number(edge.split(':')[1]!) })) },
-      })) } } };
-      ['tier:low', 'tier:medium', 'tier:high'].forEach((name, index) => { repository[`t${index}`] = labels.has(name) ? { name } : null; });
-      return answer({ data: { repository } });
-    }
-    blockerReads += 1;
-    const repository = Object.fromEntries([...query.matchAll(/b([0-9]+): issue/gu)]
-      .map(match => [`b${match[1]}`, missing.includes(Number(match[1])) ? null : { id: `I${match[1]}`, number: Number(match[1]) }]));
-    return answer({ data: { repository } });
+    if (path.includes('/dependencies/blocked_by?')) return answer([...edges].flatMap(edge => {
+      const [target, id] = edge.split(':').map(Number);
+      return target === number ? [{ id }] : [];
+    }));
+    if (number !== 1503) blockerReads++;
+    return missing.includes(number) ? { status: 1, stdout: '', stderr: 'HTTP 404' }
+      : answer(issueJson({ number, state: 'OPEN', body: '' }));
   };
   const input = { repo_root: '/nonexistent', parent: 1503, gh_runner: runner };
   // `plan` is the run without --apply. `migrate` is `--apply --plan <digest>`: a fresh plan, the digest check, then exactly its writes;
@@ -6119,39 +6393,53 @@ test('watch window --review: the message to a blocked orchestrator waits for it 
 
 test('watcher ticks share one locked board read for findings and review starts, and standalone runReview reads its own board (#3893, #3900)', async () => {
   const createFixture = () => {
+    let reviewHead = '';
     const base = replayInput({
       policy: POLICY_ON,
       parent: (data) => {
         const block = { protocol: 3, kind: 'repo-harness.plan', merge_order: [1475, 1479], holds: [], seat_limits: { worker: 4 } };
         data.repository.issue.comments.nodes.push(comment(`repo-harness plan\n\n\`\`\`json\n${JSON.stringify(block)}\n\`\`\``, '2026-11-02T22:00:00Z'));
         issueNode(data, 1475).labels.nodes.push({ name: 'tier:high' });
+        // Two seats start only on a dual head (#3885): `DUAL_PATH` makes #1491 one.
+        issueNode(data, 1475).body += `\n\nAlso changes \`${DUAL_PATH}\`.\n`;
       },
+      owners: (results) => { results.push({ path: DUAL_PATH, matched: false, ambiguous: false, owningCapabilityId: null }); },
       pulls: (data) => {
+        reviewHead = data.repository.pr1491.headRefOid;
         data.repository.pr1491.comments.nodes = [];
+        data.repository.pr1491.files.nodes.push({ path: DUAL_PATH, additions: 1, deletions: 0 });
+        data.repository.pr1491.files.totalCount += 1;
       },
     });
     const calls: string[][] = [];
     const markers: { html_url: string; created_at: string; author_association: 'OWNER'; body: string }[] = [];
     const gh_runner: NonNullable<BoardCollectInput['gh_runner']> = (args) => {
       calls.push([...args]);
-      if (args[0] === 'api' && args.includes('--paginate') && args.some(arg => arg.includes('repos/{owner}/{repo}/issues/1491/comments'))) {
-        return { status: 0, stdout: JSON.stringify([markers]) };
+      if (args.includes('repos/{owner}/{repo}/issues/1491/comments?per_page=20&page=1')) {
+        return { status: 0, stdout: JSON.stringify(markers) };
       }
-      if (args[0] === 'pr' && args[1] === 'view' && args[2] === '1491') return { status: 0, stdout: JSON.stringify({ body: 'Closes #1475' }) };
-      if (args[0] === 'issue' && args[1] === 'view' && args[2] === '1475') return { status: 0, stdout: JSON.stringify({ title: 'Issue 1475', body: 'Scope' }) };
+      if (args.includes('repos/{owner}/{repo}/pulls/1491')) return { status: 0, stdout: JSON.stringify({ body: 'Closes #1475' }) };
+      if (args.includes('repos/{owner}/{repo}/issues/1475')) return { status: 0, stdout: JSON.stringify({ title: 'Issue 1475', body: 'Scope' }) };
       if (args[0] === 'pr' && args[1] === 'comment' && args[2] === '1491') return { status: 0, stdout: 'https://github.com/Ancienttwo/repo-harness/pull/1491#issuecomment-99\n' };
       return base.gh_runner!(args);
     };
     const env: NodeJS.ProcessEnv = { HOME: base.repo_root, REPO_HARNESS_HOME: base.repo_root, PATH: base.repo_root };
     const placed: unknown[] = [];
     const ports = {
+      probeSeatPool: () => [
+        { id: 'pi', installation: 'available', sign_in: 'not_checked', models: 'not_checked', listed: [], piProviders: { magpie: 'available' } },
+        { id: 'claude', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: 'opus', disabled: false }] },
+      ] as const,
       worktree: () => ({ path: base.repo_root }),
       syncCodeGraph: () => ({ status: 'unavailable' as const, reason: 'test' }),
       writeReviewInputFile: (worktreePath: string, pr: number, round: number) => join(worktreePath, `${pr}-${round}.md`),
       listSpaceTabs: () => [],
       placePane: (placement: unknown) => { placed.push(placement); },
     };
-    const launch = async () => ({ argv: ['codex'], tab: 'review', runtime: 'codex' as const });
+    const launch: Parameters<typeof runReview>[0]['launch'] = async (_seat, _labels, _cwd, route) => {
+      if (route.id === null) throw new Error('Expected an available review route');
+      return { argv: [route.seat.runtime], tab: 'review', runtime: route.seat.runtime };
+    };
     return { base, calls, gh_runner, env, placed, ports, launch, markers };
   };
 
@@ -8084,7 +8372,7 @@ describe('non-owner gates (#3820) and default bundling (#3823)', () => {
       read: {
         number, url: `https://github.com/o/r/pull/${number}`, state: 'merged' as const, is_draft: false, body: '',
         base_ref: 'main', base_sha: 'a'.repeat(40), head_ref: `feat/${number}`, head_sha: 'b'.repeat(40),
-        head_committed_at: '2026-11-02T19:55:00Z', merged_at: '2026-11-02T21:00:00Z', files: [], changed_lines: 10,
+        head_committed_at: '2026-11-02T19:55:00Z', merged_at: '2026-11-02T21:00:00Z', files: [], non_test_changed_lines: 10,
         comments: { truncated: false, comments: [] },
         readiness_inputs: { changed_files: 0, mergeable: 'MERGEABLE', cross_repository: false, updated_at: '2026-11-02T21:00:00Z', review_comment_count: 0, rollup: [] },
       },
@@ -8182,7 +8470,8 @@ test('collectBoard reads closed-issue bodies only for open non-Low unaccepted PR
       pr1494.commits.nodes[0].commit.statusCheckRollup.contexts.nodes = [green];
       pr1499.isDraft = false;
       pr1499.changedFiles = 1;
-      pr1499.files = { totalCount: 1, nodes: [{ path: 'src/effects/terminal/herdr-core.ts', additions: 20, deletions: 0 }] };
+      // 200 changed lines outside tests/ keep #1499 above the Low bound.
+      pr1499.files = { totalCount: 1, nodes: [{ path: 'src/effects/terminal/herdr-core.ts', additions: 200, deletions: 0 }] };
       pr1499.commits.nodes[0].commit.statusCheckRollup.contexts.nodes = [green];
       pr1499.comments.nodes = [];
     },
