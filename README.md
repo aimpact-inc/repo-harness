@@ -21,10 +21,17 @@ bun run typecheck
 bun run test
 bun run start      # run with NSH dev host and hot reload
 bun run build      # compile TSX bundle into .nsh/out/
-bun run package    # build signed/ad-hoc macOS app bundle
 ```
 
-Package explicitly for Apple Silicon into an output folder:
+Run the package command on the target OS. Packages go to `.nsh/out/` by default.
+
+| OS | Command | Output |
+| --- | --- | --- |
+| macOS | `bun run package:macos` | Ad hoc signed `.app` bundle |
+| Windows | `bun run package:windows` | `.zip` archive |
+| Linux | `bun run package:linux` | `.tar.gz` archive |
+
+To package for Apple silicon in a custom output folder, run this command.
 
 ```bash
 nsh package --target macos --arch arm64 -o /tmp/rh-nsh-pkg

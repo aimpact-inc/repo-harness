@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+env:
+  NSH_VERSION: v0.8.1
+  BUN_VERSION: 1.4.3
+
 jobs:
   verify:
     name: Verify
@@ -27,31 +31,133 @@ jobs:
             ~/.cargo/git/db
             target
             ext/repo-harness-native/target
-          key: ${{ runner.os }}-${{ runner.arch }}-nsh-v0.8.1-cargo-${{ hashFiles('ext/repo-harness-native/Cargo.lock', 'ext/repo-harness-native/Cargo.toml') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-nsh-v0.8.1-cargo-
+          key: >-
+            ${{ format('{0}-{1}-nsh-{2}-cargo-{3}', runner.os, runner.arch,
+            env.NSH_VERSION, hashFiles('ext/repo-harness-native/Cargo.lock',
+            'ext/repo-harness-native/Cargo.toml')) }}
+          restore-keys: >-
+            ${{ format('{0}-{1}-nsh-{2}-cargo-', runner.os, runner.arch,
+            env.NSH_VERSION) }}
       - name: Install NSH
-        env:
-          NSH_VERSION: v0.8.1
         run: |
           curl -fsSL https://nsh.dev/install.sh | sh
           echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.3
+          bun-version: ${{ env.BUN_VERSION }}
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun run test
       - run: bun run build
 
+  verify-windows:
+    runs-on: windows-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable-x86_64-pc-windows-msvc
+      - name: Cache Cargo and NSH Rust targets
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+            ext/repo-harness-native/target
+          key: >-
+            ${{ format('{0}-{1}-nsh-{2}-cargo-{3}', runner.os, runner.arch,
+            env.NSH_VERSION, hashFiles('ext/repo-harness-native/Cargo.lock',
+            'ext/repo-harness-native/Cargo.toml')) }}
+          restore-keys: >-
+            ${{ format('{0}-{1}-nsh-{2}-cargo-', runner.os, runner.arch,
+            env.NSH_VERSION) }}
+      - name: Install NSH
+        shell: pwsh
+        run: |
+          irm https://nsh.dev/install.ps1 | iex
+          Join-Path $env:LOCALAPPDATA 'nsh/bin' >> $env:GITHUB_PATH
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun run test
+      - run: bun run build
+      - name: Package Windows app
+        run: bun run package:windows --out "$env:RUNNER_TEMP/package"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: repo-harness-windows
+          path: ${{ runner.temp }}/package/*.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  verify-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libclang-dev libgtk-4-1 libwebkitgtk-6.0-4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Cache Cargo and NSH Rust targets
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+            ext/repo-harness-native/target
+          key: >-
+            ${{ format('{0}-{1}-nsh-{2}-cargo-{3}', runner.os, runner.arch,
+            env.NSH_VERSION, hashFiles('ext/repo-harness-native/Cargo.lock',
+            'ext/repo-harness-native/Cargo.toml')) }}
+          restore-keys: >-
+            ${{ format('{0}-{1}-nsh-{2}-cargo-', runner.os, runner.arch,
+            env.NSH_VERSION) }}
+      - name: Install NSH
+        shell: bash
+        run: |
+          curl -fsSL https://nsh.dev/install.sh | sh
+          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun run test
+      - run: bun run build
+      - name: Package Linux app
+        run: bun run package:linux --out "$RUNNER_TEMP/package"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: repo-harness-linux
+          path: ${{ runner.temp }}/package/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
   required:
     name: Required / CI
     if: always()
-    needs: [verify]
+    needs: [verify, verify-windows, verify-linux]
     runs-on: ubuntu-latest
     steps:
       - name: Require all checks to pass
         env:
-          VERIFY_RESULT: ${{ needs.verify.result }}
+          MACOS_RESULT: ${{ needs.verify.result }}
+          WINDOWS_RESULT: ${{ needs.verify-windows.result }}
+          LINUX_RESULT: ${{ needs.verify-linux.result }}
         run: |
-          [ "$VERIFY_RESULT" = success ]
+          [ "$MACOS_RESULT" = success ] &&
+          [ "$WINDOWS_RESULT" = success ] &&
+          [ "$LINUX_RESULT" = success ]
