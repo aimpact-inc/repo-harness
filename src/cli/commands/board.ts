@@ -34,7 +34,7 @@ import type { AdvisorTimerHostPortsV1, AttentionHostPortsV1, AttentionSentV1 } f
 import type { BoardHostPortsV1, BoardReapHostPortsV1, BoardSeatTerminalReadV1, BoardV1 } from '../../core/board/board';
 import { BoardSourceError, newestProtocolComment, type AdvisorPlanCommentFieldsV1, type BoardCommentPageV1, type BoardOpenIssueSummaryV1, type BoardParentReadV1 } from '../../core/board/source';
 import { decodePlanBlock, PLAN_COMMENT_HEADER, PlanBlockError, planOrderUnits } from '../../core/board/plan-block';
-import { BoardCollectError, collectBoard, collectBoardThrough, readGhJson, readIssueComments, readParent, readPrCiRuns, readPullRequests, readRepositoryId, type GhCallResult } from '../../effects/board/collect';
+import { BoardCollectError, collectBoardAsync, collectBoardThrough, readGhJson, readIssueComments, readParent, readPrCiRuns, readPullRequests, readRepositoryId, type GhCallResult } from '../../effects/board/collect';
 import { createKeyedSources } from '../../effects/board/keyed-sources';
 import { renderDependencyMigrationPlan } from '../../core/board/dependency-migration';
 import { DependencyMigrationError, runDependencyMigration, type DependencyMigrationResultV1 } from '../../effects/board/dependency-migration';
@@ -196,10 +196,10 @@ function readFieldsFile(path: string): Record<string, unknown> {
 }
 
 /** A collect or source failure is the whole result; the board has no partial form. */
-function guarded<T extends BoardOptions>(action: (options: T) => void): (options: T) => void {
-  return (options) => {
+function guarded<T extends BoardOptions>(action: (options: T) => void | Promise<void>): (options: T) => Promise<void> {
+  return async (options) => {
     try {
-      action(options);
+      await action(options);
     } catch (error) {
       if (!(error instanceof BoardCollectError || error instanceof BoardSourceError || error instanceof AttentionWatchError || error instanceof AdvisorTimerError || error instanceof AutopilotError)) throw error;
       process.stderr.write(`${JSON.stringify({ ok: false, error: error.name, message: error.message })}\n`);
@@ -501,14 +501,14 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
     .description('Read a parent issue board, or list the parents and seats of this repository')
     .option('--parent <number>', 'Parent issue number')
     .option('--json', 'Output JSON: the repo-harness.board document, or with attention the repo-harness.board-attention document')
-    .action(guarded((options: BoardOptions) => {
+    .action(guarded(async (options: BoardOptions) => {
       if (options.json !== true) throw new BoardCollectError('board prints JSON only; pass --json');
-      process.stdout.write(`${JSON.stringify(collectBoard({ repo_root: process.cwd(), parent: parentNumber(options), host }))}\n`);
+      process.stdout.write(`${JSON.stringify(await collectBoardAsync({ repo_root: process.cwd(), parent: parentNumber(options), host }))}\n`);
     }));
   board.command('read')
     .description('Read one parent issue board without mutating state (takes --parent and --json)')
-    .action((_options: BoardOptions, command: Command) => guarded((options: BoardOptions) => {
-      const boardRead = collectBoard({ repo_root: process.cwd(), parent: parentNumber(options), host });
+    .action((_options: BoardOptions, command: Command) => guarded(async (options: BoardOptions) => {
+      const boardRead = await collectBoardAsync({ repo_root: process.cwd(), parent: parentNumber(options), host });
       process.stdout.write(options.json === true ? `${JSON.stringify(boardRead)}\n` : renderBoardText(boardRead));
     })(command.optsWithGlobals<BoardOptions>()));
   const attention = board.command('attention')
@@ -520,10 +520,10 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
     .action(async (_options: AttentionOptions, command: Command) => {
       const options = command.optsWithGlobals<AttentionOptions>();
       if (options.watch === true) return watchAttention(options, host, attentionHost, notify);
-      guarded((options: AttentionOptions) => {
+      return guarded(async (options: AttentionOptions) => {
         if (options.deliver === true) throw new AttentionWatchError('--deliver needs --watch');
         if (options.review === true) throw new AttentionWatchError('--review needs --watch');
-        const attention = evaluateBoardAttention(collectBoard({ repo_root: process.cwd(), parent: parentNumber(options), host }));
+        const attention = evaluateBoardAttention(await collectBoardAsync({ repo_root: process.cwd(), parent: parentNumber(options), host }));
         process.stdout.write(options.json === true ? `${JSON.stringify(attention)}\n` : renderAttentionText(attention));
       })(options);
     });
@@ -555,7 +555,7 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
     .option('--times <HH:MM,HH:MM>', 'Two local owner digest times as HH:MM,HH:MM (default REPO_HARNESS_OWNER_DIGEST_TIMES or 09:00,18:00)')
     .action(async (options: { watch?: boolean; times?: string }) => {
       if (options.watch === true) return watchAdvisorTimer(host, advisorTimerHost, notify, options.times);
-      guarded(() => {
+      return guarded(() => {
         throw new AdvisorTimerError('pass --watch (inside an advisor-timer hc terminal) or run `rh board advisor-timer start`');
       })({});
     });

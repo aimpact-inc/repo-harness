@@ -9,13 +9,9 @@ import type { GhCallResult } from './collect';
 import type { GhRunner } from './keyed-sources';
 
 type RunGh = (args: readonly string[]) => GhCallResult;
+type RunGhAsync = (args: readonly string[]) => Promise<GhCallResult>;
 
-/**
- * The policy file on the default branch. GitHub answers an absent file with
- * exit 1 and a JSON body of status 404; every other failure is null.
- */
-export function defaultBranchPolicy(runGh: RunGh, repository: string, branch: string): PolicyFileAtRef | null {
-  const result = runGh(['api', '--hostname', 'github.com', `repos/${repository}/contents/${PUBLICATION_POLICY_PATH}?ref=${encodeURIComponent(branch)}`]);
+function parseDefaultBranchPolicy(result: GhCallResult): PolicyFileAtRef | null {
   let body: unknown;
   try {
     body = JSON.parse(result.stdout);
@@ -24,6 +20,18 @@ export function defaultBranchPolicy(runGh: RunGh, repository: string, branch: st
   }
   const absent = result.status === 1 && (body as { status?: unknown } | null)?.status === '404';
   return absent ? { status: 'missing' } : result.status === 0 ? policyFileFromContents(body) : null;
+}
+
+/**
+ * The policy file on the default branch. GitHub answers an absent file with
+ * exit 1 and a JSON body of status 404; every other failure is null.
+ */
+export function defaultBranchPolicy(runGh: RunGh, repository: string, branch: string): PolicyFileAtRef | null {
+  return parseDefaultBranchPolicy(runGh(['api', '--hostname', 'github.com', `repos/${repository}/contents/${PUBLICATION_POLICY_PATH}?ref=${encodeURIComponent(branch)}`]));
+}
+
+export async function defaultBranchPolicyAsync(runGh: RunGhAsync, repository: string, branch: string): Promise<PolicyFileAtRef | null> {
+  return parseDefaultBranchPolicy(await runGh(['api', '--hostname', 'github.com', `repos/${repository}/contents/${PUBLICATION_POLICY_PATH}?ref=${encodeURIComponent(branch)}`]));
 }
 
 /** `publication.acceptance_merge`, decoded only by the publication policy parser; an unread file leaves it unknown. */
@@ -71,9 +79,7 @@ export function generatedArtifactPaths(file: PolicyFileAtRef | null): readonly s
 /** GitHub REST compare endpoints return at most 300 changed files per call. */
 const COMPARE_FILE_LIMIT = 300;
 
-/** The parsed YAML of a file at a commit; null when the read fails, GitHub returns no inline content, or the text does not parse. */
-function yamlAt(runGh: RunGh, repository: string, path: string, sha: string): { readonly value: unknown } | null {
-  const result = runGh(['api', '--hostname', 'github.com', `repos/${repository}/contents/${path.split('/').map(encodeURIComponent).join('/')}?ref=${sha}`]);
+function parseYamlContent(result: GhCallResult): { readonly value: unknown } | null {
   try {
     const body = result.status === 0 ? JSON.parse(result.stdout) as { type?: unknown; encoding?: unknown; content?: unknown } : null;
     if (body?.type !== 'file' || body.encoding !== 'base64' || typeof body.content !== 'string') return null;
@@ -83,12 +89,20 @@ function yamlAt(runGh: RunGh, repository: string, path: string, sha: string): { 
   }
 }
 
-/**
- * Changed paths between `baseSha` and `headSha` (`baseSha...headSha`) from GitHub's compare API.
- * Fails closed (returns null) on API errors, non-linear history (`diverged`/`behind`), malformed entries, or 300+ file truncation.
- */
-export function fixDeltaFiles(runGh: RunGh, repository: string, baseSha: string, headSha: string): readonly string[] | null {
-  const result = runGh(['api', '--hostname', 'github.com', `repos/${repository}/compare/${baseSha}...${headSha}`]);
+function yamlAtArgs(repository: string, path: string, sha: string): readonly string[] {
+  return ['api', '--hostname', 'github.com', `repos/${repository}/contents/${path.split('/').map(encodeURIComponent).join('/')}?ref=${sha}`];
+}
+
+/** The parsed YAML of a file at a commit; null when the read fails, GitHub returns no inline content, or the text does not parse. */
+function yamlAt(runGh: RunGh, repository: string, path: string, sha: string): { readonly value: unknown } | null {
+  return parseYamlContent(runGh(yamlAtArgs(repository, path, sha)));
+}
+
+async function yamlAtAsync(runGh: RunGhAsync, repository: string, path: string, sha: string): Promise<{ readonly value: unknown } | null> {
+  return parseYamlContent(await runGh(yamlAtArgs(repository, path, sha)));
+}
+
+function parseFixDeltaFiles(result: GhCallResult): readonly string[] | null {
   let body: unknown;
   try {
     body = result.status === 0 ? JSON.parse(result.stdout) : null;
@@ -111,16 +125,35 @@ export function fixDeltaFiles(runGh: RunGh, repository: string, baseSha: string,
 }
 
 /**
- * The merge base of a pull request's base and head commits, the old side of its REST file diff; null when the compare read fails.
+ * Changed paths between `baseSha` and `headSha` (`baseSha...headSha`) from GitHub's compare API.
+ * Fails closed (returns null) on API errors, non-linear history (`diverged`/`behind`), malformed entries, or 300+ file truncation.
  */
-function mergeBase(runGh: RunGh, repository: string, read: BoardPullRequestReadV1): string | null {
-  const result = runGh(['api', '--hostname', 'github.com', `repos/${repository}/compare/${read.base_sha}...${read.head_sha}?per_page=1`]);
+export function fixDeltaFiles(runGh: RunGh, repository: string, baseSha: string, headSha: string): readonly string[] | null {
+  return parseFixDeltaFiles(runGh(['api', '--hostname', 'github.com', `repos/${repository}/compare/${baseSha}...${headSha}`]));
+}
+
+export async function fixDeltaFilesAsync(runGh: RunGhAsync, repository: string, baseSha: string, headSha: string): Promise<readonly string[] | null> {
+  return parseFixDeltaFiles(await runGh(['api', '--hostname', 'github.com', `repos/${repository}/compare/${baseSha}...${headSha}`]));
+}
+
+function parseMergeBase(result: GhCallResult): string | null {
   try {
     const sha: unknown = result.status === 0 ? (JSON.parse(result.stdout) as { merge_base_commit?: { sha?: unknown } }).merge_base_commit?.sha : null;
     return typeof sha === 'string' && /^[0-9a-f]{40}$/u.test(sha) ? sha : null;
   } catch {
     return null;
   }
+}
+
+/**
+ * The merge base of a pull request's base and head commits, the old side of its REST file diff; null when the compare read fails.
+ */
+function mergeBase(runGh: RunGh, repository: string, read: BoardPullRequestReadV1): string | null {
+  return parseMergeBase(runGh(['api', '--hostname', 'github.com', `repos/${repository}/compare/${read.base_sha}...${read.head_sha}?per_page=1`]));
+}
+
+async function mergeBaseAsync(runGh: RunGhAsync, repository: string, read: BoardPullRequestReadV1): Promise<string | null> {
+  return parseMergeBase(await runGh(['api', '--hostname', 'github.com', `repos/${repository}/compare/${read.base_sha}...${read.head_sha}?per_page=1`]));
 }
 
 /**
@@ -140,6 +173,36 @@ export function tierEvidence(runGh: RunGh, repository: string, read: BoardPullRe
     const head = base === null ? null : yamlAt(runGh, repository, file.path, read.head_sha);
     return base !== null && head !== null && workflowEditAllowed(file.path, base.value, head.value) ? [file.path] : [];
   });
+  const sources = files === null ? null : files.flatMap(file => (file.previous_path === null ? [] : [file.previous_path]));
+  return { rename_sources: renames ? sources : [], cleared_paths: cleared };
+}
+
+export async function tierEvidenceAsync(runGh: RunGhAsync, repository: string, read: BoardPullRequestReadV1, i3: readonly string[] | null, autopilotEnabled: boolean): Promise<BoardPullRequestTierEvidenceV1> {
+  const renames = autopilotEnabled || (i3 !== null && i3.length > 0) || read.has_renamed_files === true;
+  if (read.files === null) return { rename_sources: null, cleared_paths: [] };
+  if (!renames && !read.files.some(isAllowedEditPath)) return { rename_sources: [], cleared_paths: [] };
+  const files = read.file_details ?? null;
+  const candidates = (files ?? []).filter(file => file.status === 'modified' && isAllowedEditPath(file.path));
+  const old = candidates.length === 0 ? null : await mergeBaseAsync(runGh, repository, read);
+  let cleared: string[] = [];
+  if (old !== null) {
+    const settled = await Promise.allSettled(candidates.map(async (file) => {
+      const pair = await Promise.allSettled([
+        yamlAtAsync(runGh, repository, file.path, old),
+        yamlAtAsync(runGh, repository, file.path, read.head_sha),
+      ]);
+      const pairErr = pair.find((entry): entry is PromiseRejectedResult => entry.status === 'rejected');
+      if (pairErr !== undefined) throw pairErr.reason;
+      const base = (pair[0] as PromiseFulfilledResult<{ readonly value: unknown } | null>).value;
+      const head = (pair[1] as PromiseFulfilledResult<{ readonly value: unknown } | null>).value;
+      return base !== null && head !== null && workflowEditAllowed(file.path, base.value, head.value) ? file.path : null;
+    }));
+    const failed = settled.find((entry): entry is PromiseRejectedResult => entry.status === 'rejected');
+    if (failed !== undefined) throw failed.reason;
+    cleared = settled
+      .map(entry => (entry as PromiseFulfilledResult<string | null>).value)
+      .filter((path): path is string => path !== null);
+  }
   const sources = files === null ? null : files.flatMap(file => (file.previous_path === null ? [] : [file.previous_path]));
   return { rename_sources: renames ? sources : [], cleared_paths: cleared };
 }
