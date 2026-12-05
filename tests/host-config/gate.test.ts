@@ -1446,59 +1446,6 @@ test.skipIf(process.platform === 'win32')('Antigravity AGENTS.md and narrow skil
   expect(readFileSync(join(userSkill, 'SKILL.md'), 'utf8')).toBe('# user skill\n');
 });
 
-test.skipIf(process.platform === 'win32')('package skill symlinks are accepted on write and delegate, roll back cleanly, and foreign/escaped/non-skill links stay refused', () => {
-  const f = fixture();
-  const pkgRoot = join(f.home, '.bun', 'install', 'global', 'node_modules', 'repo-harness');
-  const foreign = join(f.home, 'foreign-skill');
-  const prefixCollision = `${pkgRoot}-other`;
-  for (const dir of [pkgRoot, foreign, prefixCollision, join(f.home, '.codex', 'skills'), join(f.home, '.gemini', 'config', 'skills'), join(f.home, '.claude', 'agents')]) {
-    mkdirSync(dir, { recursive: true });
-  }
-  symlinkSync(foreign, join(pkgRoot, 'escape'));
-  const agSkill = join(f.home, '.gemini', 'config', 'skills', 'repo-harness');
-  const codexSkill = join(f.home, '.codex', 'skills', 'repo-harness');
-  const writeLink = (path: string) => ({ path, owner: 'core', entry: { type: 'symlink' as const, target: pkgRoot } });
-
-  // Unrecorded package symlink is accepted in a transaction and restored unrecorded on rollback.
-  symlinkSync(`${pkgRoot}/`, agSkill);
-  const tx1 = mkdtempSync(join(f.home, 'tx-pkg-link-'));
-  expect(f.gate().planPaths([writeLink(agSkill)])).toEqual({
-    entries: [{ path: agSkill, key: agSkill, host: 'antigravity', action: 'update' }], refusals: [],
-  });
-  expect(f.gate().writePaths([writeLink(agSkill)], { transaction: tx1 })).toEqual([agSkill]);
-  expect(readlinkSync(agSkill)).toBe(pkgRoot);
-  expect(rollbackHostConfigTransaction(hostConfigPathsAt(join(f.home, '.repo-harness')), null, tx1).unresolved).toEqual([]);
-  expect(readlinkSync(agSkill)).toBe(`${pkgRoot}/`);
-  expect(existsSync(join(f.root, 'ledger.json'))).toBe(false);
-
-  // Stale-identity recorded package symlink is accepted and refreshes its identity; failed delegate before touching leaves rollback clean.
-  expect(f.gate().writePaths([writeLink(codexSkill)])).toEqual([codexSkill]);
-  const staleId = f.ledger().paths[codexSkill].identity;
-  const parked = `${codexSkill}.old`;
-  renameSync(codexSkill, parked);
-  symlinkSync(pkgRoot, codexSkill);
-  rmSync(parked);
-  const snap = readFileSync(join(f.root, 'ledger.json'));
-  const tx2 = mkdtempSync(join(f.home, 'tx-delegate-fail-'));
-  expect(() => f.gate().delegate([{ path: codexSkill, owner: 'core' }], () => { throw new Error('boom'); }, { transaction: tx2 })).toThrow('boom');
-  expect(rollbackHostConfigTransaction(hostConfigPathsAt(join(f.home, '.repo-harness')), snap, tx2).unresolved).toEqual([]);
-  expect(f.ledger().paths[codexSkill].identity).toBe(staleId);
-  f.gate().delegate([{ path: codexSkill, owner: 'core' }], () => {}, { transaction: mkdtempSync(join(f.home, 'tx-delegate-ok-')) });
-  expect(f.ledger().paths[codexSkill].identity).toBe(observeEntryIdentity(codexSkill)!);
-
-  // Foreign, prefix-collision, package-escape, dangling, and non-skill symlinks all stay refused.
-  const badSkill = join(f.home, '.gemini', 'config', 'skills', 'repo-harness-check');
-  for (const target of [foreign, prefixCollision, join(pkgRoot, 'escape'), join(pkgRoot, 'missing-target')]) {
-    rmSync(badSkill, { force: true });
-    symlinkSync(target, badSkill);
-    expect(() => f.gate().writePaths([writeLink(badSkill)])).toThrow('rh has no record of it');
-    expect(readlinkSync(badSkill)).toBe(target);
-  }
-  const nonSkill = join(f.home, '.claude', 'agents', 'a.md');
-  symlinkSync(pkgRoot, nonSkill);
-  expect(() => f.gate().writePaths([writeLink(nonSkill)])).toThrow('rh has no record of it');
-});
-
 test.skipIf(process.platform === 'win32')('Antigravity agentsDir enforces root-specific no-symlink guards independently of skillsDir and tracks file + container identities', () => {
   const f = fixture();
   const env = { HOME: f.home };

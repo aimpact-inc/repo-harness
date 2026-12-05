@@ -424,24 +424,10 @@ test.skipIf(process.platform === 'win32')('doctor reports matching-but-unmanaged
     expect(fs.readFileSync(ledgerPath)).toEqual(ledgerBytesBefore);
     expect(fs.readlinkSync(checkSkill)).toBe(linkTargetBefore);
 
-    // Package symlinks at managed skill paths are now adopted and recorded by rh update; doctor then reports ok.
+    // Confirm rh update refuses to manage the same unrecorded symlink.
     const update = run('update', '--target', 'antigravity');
-    expect(update.status, update.stdout + update.stderr).toBe(0);
-    const afterUpdate = JSON.parse(run('doctor', '--json').stdout) as ReturnType<typeof runDoctor>;
-    expect(afterUpdate.checks.find((check) => check.id === 'antigravity-skills')?.status).toBe('ok');
-
-    // A foreign unrecorded symlink at the same path still fails closed on rh update.
-    const foreign = path.join(root, 'foreign-skill');
-    fs.mkdirSync(foreign, { recursive: true });
-    fs.unlinkSync(checkSkill);
-    fs.symlinkSync(foreign, checkSkill, 'dir');
-    const updatedLedger = JSON.parse(fs.readFileSync(ledgerPath, 'utf8'));
-    delete updatedLedger.paths[skillKey];
-    fs.writeFileSync(ledgerPath, `${JSON.stringify(updatedLedger, null, 2)}\n`);
-    const refused = run('update', '--target', 'antigravity');
-    expect(refused.status).not.toBe(0);
-    expect(refused.stdout + refused.stderr).toContain('rh has no record of it');
-    expect(fs.readlinkSync(checkSkill)).toBe(foreign);
+    expect(update.status).not.toBe(0);
+    expect(update.stdout + update.stderr).toContain('rh has no record of it');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

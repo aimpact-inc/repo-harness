@@ -1,9 +1,9 @@
 import { requireHome } from '../repo-harness-home';
 import { sha256Prefixed } from '../../core/evidence/sha256';
-import { lstatSync, realpathSync, statSync } from 'node:fs';
+import { lstatSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { PathRecord, PathRecordHost } from '../../core/host-config/types';
-import { antigravityAgentRoot, antigravitySkillRoot, bunGlobalPackageRoot, hostSkillRoot, stagedSkillRoot, syncSkillRoots } from '../host-skill-roots';
+import { antigravityAgentRoot, antigravitySkillRoot, hostSkillRoot, stagedSkillRoot, syncSkillRoots } from '../host-skill-roots';
 import { isPathInside } from '../path-containment';
 import { hostConfigPaths, hostPathKey, readLedger, resolveHostPath, writeLedger } from './store';
 import { observeEntryIdentity, pathRecordContentHolds, pathRecordEntry } from './whole-path';
@@ -249,69 +249,6 @@ export function pathRecordProof(key: string, record: PathRecord): PathRecordProo
 
 export function pathRecordIsCurrent(key: string, record: PathRecord): boolean {
   return pathRecordProof(key, record) === 'current';
-}
-
-function isRealAntigravitySkillsDir(resolvedHome: string, candidate: string): boolean {
-  const skillsDir = canonicalAntigravityDir(resolvedHome, 'skills');
-  if (!antigravityDirMatches(skillsDir, candidate)) return false;
-  for (const dir of [dirname(dirname(skillsDir)), dirname(skillsDir), skillsDir]) {
-    if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return false;
-  }
-  return true;
-}
-
-function isManagedSkillKey(env: NodeJS.ProcessEnv, key: string): boolean {
-  let home: string;
-  let paths: ReturnType<typeof hostConfigPaths>;
-  let resolvedHome: string;
-  try {
-    home = requireHome(env);
-    paths = hostConfigPaths(env);
-    resolvedHome = resolveHostPath(paths, home);
-  } catch {
-    return false;
-  }
-  const parent = dirname(key);
-  if (isRealAntigravitySkillsDir(resolvedHome, parent)) return true;
-  const sync = syncSkillRoots(env, home, []);
-  const skillRoots = new Set<string>([
-    hostSkillRoot(home, 'codex', env),
-    hostSkillRoot(home, 'claude', env),
-    sync.codex,
-    ...(sync.claude ? [sync.claude] : []),
-  ]);
-  try { skillRoots.add(hostSkillRoot(home, 'pi', env)); } catch { /* ignore invalid PI_CODING_AGENT_DIR */ }
-  for (const root of skillRoots) {
-    try {
-      if (resolveHostPath(paths, root) === parent) return true;
-    } catch {
-      // Skip invalid or unresolvable root overrides.
-    }
-  }
-  return false;
-}
-
-/**
- * True when `key` is a direct child of a managed host skill root (`codex`, `claude`, `pi`, or `antigravity`)
- * and is a symbolic link whose resolved target lies inside the repo-harness global package directory.
- * A foreign symlink, a dangling symlink, and any regular file or directory return false.
- */
-export function isPackageSkillSymlink(env: NodeJS.ProcessEnv, key: string): boolean {
-  let stat: ReturnType<typeof lstatSync>;
-  try { stat = lstatSync(key, { throwIfNoEntry: false }); }
-  catch { return false; }
-  if (!stat?.isSymbolicLink()) return false;
-  if (!isManagedSkillKey(env, key)) return false;
-  const globalPackageRoot = bunGlobalPackageRoot(env);
-  if (globalPackageRoot === null) return false;
-  try {
-    const resolvedPackageRoot = realpathSync.native(globalPackageRoot);
-    if (!statSync(resolvedPackageRoot).isDirectory()) return false;
-    const resolvedTarget = realpathSync.native(key);
-    return isPathInside(resolvedPackageRoot, resolvedTarget);
-  } catch {
-    return false;
-  }
 }
 
 /** Replace the path records and return whether they changed; the keys are sorted so that an unchanged set writes no bytes. */

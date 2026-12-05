@@ -1,15 +1,15 @@
 import { describe, expect, test } from "bun:test";
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "fs";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { dirname, join, relative } from "path";
 import { spawnSync } from "child_process";
 import { planSkillSync } from "../src/cli/installer/install-profile";
-import { stageInstalledSkillCopy } from "../src/cli/installer/skill-sync";
+import { stageInstalledSkillCopy, syncInstalledSkillCopies } from "../src/cli/installer/skill-sync";
 import { pathRecordHost, pathRecordKey, writePathRecords } from "../src/effects/host-config/path-records";
 import { hostConfigPaths, readLedger } from "../src/effects/host-config/store";
 import { observeEntryIdentity, observePathEntry } from "../src/effects/host-config/whole-path";
 import { PLUGIN_IDS } from "../src/core/skill-surface/plugin-manifest";
-import { recordPluginSelection, seedGlobalPackageFixture } from "./helpers/install-ownership";
+import { recordPluginSelection, withTempHome } from "./helpers/install-ownership";
 import { writeBunWrapper } from "./helpers/repo-fixture";
 
 const ROOT = join(import.meta.dir, "..");
@@ -315,70 +315,45 @@ describe("Codex installed copy sync", () => {
     }
   }, 30_000);
 
-  test("accepts unrecorded and stale-identity package symlinks at ~/.codex/skills/repo-harness", () => {
-    const tmp = realpathSync(mkdtempSync(join(tmpdir(), "rh-pkg-symlink-accept-")));
-    const home = join(tmp, "home");
-    try {
-      mkdirSync(join(home, ".codex/skills"), { recursive: true });
-      const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, BUN_INSTALL: join(home, ".bun"), REPO_HARNESS_INSTALL_PLUGINS: "" };
-      delete env.CODEX_SKILLS_ROOT; delete env.CLAUDE_SKILLS_ROOT; delete env.PI_CODING_AGENT_DIR;
-      const pkgRoot = seedGlobalPackageFixture(env);
+  test.skipIf(process.platform === "win32").each(["unrecorded package", "restored package", "foreign"])(
+    "checks ownership of a Codex repo-harness link (%s)",
+    (kind) => withTempHome("rh-codex-package-link", (home) => {
+      const env = { HOME: home, BUN_INSTALL: join(home, ".bun"), PATH: process.env.PATH, REPO_HARNESS_INSTALL_PLUGINS: "" };
       recordPluginSelection(env, []);
+      const packageRoot = join(env.BUN_INSTALL, "install/global/node_modules/repo-harness");
       const link = join(home, ".codex/skills/repo-harness");
+      mkdirSync(dirname(link), { recursive: true });
+      // The foreign directory shares the package's path prefix.
+      const foreign = `${packageRoot}-other`;
+      mkdirSync(foreign);
+      const priorTarget = kind === "restored package" ? packageRoot
+        : relative(dirname(link), kind === "foreign" ? foreign : packageRoot);
+      symlinkSync(priorTarget, link);
       const key = pathRecordKey(env, link);
-      const sync = () => spawnSync("bash", [join(ROOT, "scripts/sync-codex-installed-copies.sh")], {
-        cwd: ROOT, encoding: "utf-8", env: { ...env, REPO_HARNESS_SOURCE_ROOT: pkgRoot },
-      });
+      const record = () => readLedger(hostConfigPaths(env)).paths[key];
+      if (kind === "restored package") {
+        seedSyncOwnership([link], env);
+        renameSync(link, link + ".parked");
+        symlinkSync(priorTarget, link);
+        expect(record()?.identity).not.toBe(observeEntryIdentity(link));
+      } else {
+        expect(record()).toBeUndefined();
+      }
 
-      // Unrecorded package symlink with relative target resolves into the global package dir.
-      symlinkSync(relative(dirname(link), pkgRoot), link);
-      const first = sync();
-      expect(first.status, first.stderr).toBe(0);
-      expect(readlinkSync(link)).toBe(pkgRoot);
-      expect(readLedger(hostConfigPaths(env)).paths[key]).toMatchObject({
-        owner: "core", kind: "created", committed: { type: "symlink", target: pkgRoot }, identity: observeEntryIdentity(link)!,
-      });
+      const transaction = mkdtempSync(join(home, "skill-transaction-"));
+      const sync = () => syncInstalledSkillCopies(packageRoot, env, transaction);
 
-      // Recreated symlink at the same path (stale identity in ledger) is also accepted and updated.
-      const parked = `${link}.old`;
-      symlinkSync(pkgRoot, parked);
-      rmSync(link);
-      symlinkSync(pkgRoot, link);
-      rmSync(parked);
-      const second = sync();
-      expect(second.status, second.stderr).toBe(0);
-      expect(readLedger(hostConfigPaths(env)).paths[key]?.identity).toBe(observeEntryIdentity(link)!);
-    } finally {
-      rmSync(tmp, { recursive: true, force: true });
-    }
-  }, 30_000);
-
-  test("refuses a foreign symlink at ~/.codex/skills/repo-harness without modifying it", () => {
-    const tmp = realpathSync(mkdtempSync(join(tmpdir(), "rh-foreign-symlink-refuse-")));
-    const home = join(tmp, "home");
-    try {
-      mkdirSync(join(home, ".codex/skills"), { recursive: true });
-      const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, BUN_INSTALL: join(home, ".bun"), REPO_HARNESS_INSTALL_PLUGINS: "" };
-      delete env.CODEX_SKILLS_ROOT; delete env.CLAUDE_SKILLS_ROOT; delete env.PI_CODING_AGENT_DIR;
-      const pkgRoot = seedGlobalPackageFixture(env);
-      recordPluginSelection(env, []);
-      const foreign = join(home, "foreign-skill");
-      mkdirSync(foreign, { recursive: true });
-      writeFileSync(join(foreign, "SKILL.md"), "# user skill\n");
-      const link = join(home, ".codex/skills/repo-harness");
-      symlinkSync(foreign, link);
-
-      const result = spawnSync("bash", [join(ROOT, "scripts/sync-codex-installed-copies.sh")], {
-        cwd: ROOT, encoding: "utf-8", env: { ...env, REPO_HARNESS_SOURCE_ROOT: pkgRoot },
-      });
-      expect(result.status).toBe(1);
-      expect(result.stderr).toContain("path was not declared by the host-config gate");
-      expect(readlinkSync(link)).toBe(foreign);
-      expect(readLedger(hostConfigPaths(env)).paths[pathRecordKey(env, link)]).toBeUndefined();
-    } finally {
-      rmSync(tmp, { recursive: true, force: true });
-    }
-  }, 30_000);
+      if (kind !== "foreign") {
+        expect(sync().ok).toBe(true);
+        expect(readlinkSync(link)).toBe(packageRoot);
+        expect(record()).toMatchObject({ owner: "core", committed: { type: "symlink", target: packageRoot }, identity: observeEntryIdentity(link)! });
+      } else {
+        expect(sync).toThrow("path was not declared by the host-config gate");
+        expect(readlinkSync(link)).toBe(priorTarget);
+        expect(record()).toBeUndefined();
+      }
+    }),
+  );
 
   test("does not delete an unrecorded dangling link through a package ancestor that points outside", () => {
     const temporary = mkdtempSync(join(tmpdir(), 'rh-dangling-escape-'));
