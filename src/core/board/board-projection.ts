@@ -1,13 +1,16 @@
 import { isCiRepairIssueBody } from '../ci/test-report';
 import { isAutopilotEnabled, type AutopilotMergeGateV1 } from './autopilot';
 import { CREDENTIALS_LABEL } from './dispatch';
+import { parseSeatSubstitution, type SeatSubstitution } from './seat-routing';
 import { autopilotParkRequirement, autopilotParkRequirements, isAutopilotParkReleased, prMergeNotes, readMergeHold, type BoardMergeHoldParkV1 } from './merge';
 import {
+  REVIEW_START_HEADER,
   acceptance,
   carriedPassContext,
   clearedHazardPaths,
   confinedCarriedPasses,
   draftFastCheck,
+  dualReview,
   effectiveTier,
   gatekeeperReview,
   isRound3FixCheckConfined,
@@ -28,6 +31,7 @@ import {
   newestProtocolComment,
   openQuestions,
   parseClaimStatus,
+  protocolComments,
   writerCompletion,
   type BoardCommentPageV1,
   type BoardParentReadV1,
@@ -45,6 +49,15 @@ import type {
 } from './board';
 
 const CLAIM_STATUS_HEADER = 'repo-harness issue claim status';
+
+function seatSubstitutions(page: BoardCommentPageV1, header: string): { readonly seat_substitutions?: readonly SeatSubstitution[] } {
+  const changes = protocolComments(page, header).flatMap(comment => {
+    const line = comment.body.split(/\r?\n/u).find(text => text.startsWith('Seat substitution: '));
+    const change = line === undefined ? null : parseSeatSubstitution(line);
+    return change === null ? [] : [change];
+  });
+  return changes.length === 0 ? {} : { seat_substitutions: Object.freeze(changes) };
+}
 
 function claimStatus(issue: BoardSubIssueReadV1): BoardClaimStatusV1 {
   const comment = newestProtocolComment(issue.comments, CLAIM_STATUS_HEADER);
@@ -130,27 +143,24 @@ function projectBoardPullRequest(
   if (required === undefined) throw new Error(`board input has no required contexts for base ${read.base_ref} of PR #${read.number}`);
   const check = requiredCheck(read, required);
   const tier = effectiveTier(read, closes, refs, input.parent, tiers, input.review_evidence);
-  const rule = reviewRule(read, tier, autopilot);
+  const touchesCredentials = linksTouchCredentials(links, input.parent.sub_issues);
+  const dual = dualReview(read, input.review_evidence, touchesCredentials);
+  const rule = reviewRule(read, tier, dual, autopilot);
   const prEvidence = input.review_evidence.pull_requests.get(read.number);
   const cleared = [...clearedHazardPaths(read, input.review_evidence)];
   const fixDelta: FixDeltaInputV1 = prEvidence?.fix_delta_hops ?? prEvidence?.fix_delta_files;
-  const touchesCredentials = linksTouchCredentials(links, input.parent.sub_issues);
-  const carryOptions = { touches_credentials: touchesCredentials };
+  const carryOptions = { touches_credentials: touchesCredentials, i3_paths: input.review_evidence.i3_paths };
   const carryCtx = carriedPassContext(read);
   const carried = resolveCarriedPassesForRule(read, rule, fixDelta, carryOptions);
-  const second = secondReview(read, tier, autopilot, fixDelta, carryOptions);
+  const second = secondReview(read, rule, fixDelta, carryOptions);
   const carriedFixConfined = read.state === 'open'
     && carryCtx.hops.length > 0
-    && (rule === 'medium' || rule === 'dual' || rule === 'high')
-    ? confinedCarriedPasses(read, fixDelta, {
-      ...carryOptions,
-      forbidI1I2: rule === 'dual',
-      differentFamilyOnly: rule === 'medium',
-    }).length > 0
+    && (rule === 'medium' || rule === 'dual')
+    ? confinedCarriedPasses(read, fixDelta, { ...carryOptions, differentFamilyOnly: rule === 'medium' }).length > 0
     : undefined;
   const r3Ctx = round3FixCheckContext(read);
   const round3FixConfined = read.state === 'open' && rule !== 'none' && r3Ctx !== null
-    ? isRound3FixCheckConfined(read, fixDelta, { ...carryOptions, forbidI1I2: rule === 'dual' })
+    ? isRound3FixCheckConfined(read, fixDelta, carryOptions)
     : undefined;
   const prComments = input.hold_comments?.get(read.number) ?? read.comments;
   const notes = autopilot === undefined || read.state !== 'open' ? null : prMergeNotes(read.body);
@@ -189,9 +199,11 @@ function projectBoardPullRequest(
     review_fail: reviewFail(read),
     review_records: reviewRecords(read),
     open_questions: openQuestions(read.comments),
+    ...seatSubstitutions(read.comments, REVIEW_START_HEADER),
     merge_readiness: readiness?.readiness ?? null,
     merge_readiness_observed_at: readiness?.observed_at ?? null,
     tier,
+    dual_review: dual,
     second_review: second,
     gatekeeper_review: gatekeeperReview(read, carried),
     ...(carriedFixConfined === undefined ? {} : { carried_fix_confined: carriedFixConfined }),
@@ -221,6 +233,7 @@ function projectBoardItem(
     claim_status: claimStatus(issue),
     writer_completion: writerCompletion(issue.comments, issue.number),
     open_questions: openQuestions(issue.comments),
+    ...seatSubstitutions(issue.comments, 'repo-harness issue claim'),
     pull_requests: Object.freeze(pullRequests.filter(pr => pr.closes.includes(issue.number) || pr.refs.includes(issue.number)).map(pr => pr.number)),
     merge_hold: readMergeHold(holdComments?.get(issue.number) ?? issue.comments, false),
   });

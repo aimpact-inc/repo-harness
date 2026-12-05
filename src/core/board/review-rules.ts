@@ -2,7 +2,7 @@ import { PROJECTION_WRITER_DEFAULT_BRANCH } from 'archctx-contracts';
 import { documentationOnly } from '../ci/documentation-path';
 import { modelFamily } from '../review/model-family';
 import { AUTOPILOT_OWNER_PARK_PATHS, matchedOwnerParkPaths, type AutopilotMergeGateV1 } from './autopilot';
-import { pathHighHits, pathInvariantHits, pathSecondReviewHits } from './hazards';
+import { pathHighHits, pathHighTierHits, pathInvariantHits } from './hazards';
 import { ACCEPTANCE_CLAIM_HEADER, claimedRows, highRuleMet, mediumRuleMet, resolvedFail } from './review-acceptance-predicates';
 import { contextReports, joinStatuses, reportStatus } from './review-required-checks';
 import {
@@ -16,7 +16,6 @@ import {
   parseAcceptanceRecord,
   parseClaimStatus,
   protocolComments,
-  recordBlockingFindingPaths,
   type BoardCommentPageV1,
   type BoardCommentV1,
   type BoardParentReadV1,
@@ -250,11 +249,10 @@ export function gatekeeperReview(read: BoardPullRequestReadV1, carry: boolean | 
 /** Only a known family differs from another family: an unknown family, such as a custom model id (#3250), is never the other family. */
 const otherFamily = (family: string | null, than: string | null): boolean => family !== null && family !== than;
 
-/** One carry hop between an earlier FAIL head (`from`) and a later head (`to`) with its P0/P1 finding files. */
+/** One carry hop between an earlier FAIL head (`from`) and a later head (`to`). */
 export interface CarryHopV1 {
   readonly from: string;
   readonly to: string;
-  readonly blocking_paths: readonly string[] | null;
 }
 
 /** Observed changed files for one carry hop (`from...to`); `files` is null when compare failed, diverged, or truncated. */
@@ -270,9 +268,10 @@ export type FixDeltaInputV1 =
   | null
   | undefined;
 
-export interface CarryConfinementOptionsV1 {
-  readonly forbidI1I2?: boolean;
+/** The PR-level carry inputs: a `touches:credentials` link and the repository I3 globs (null when the policy read failed). */
+export interface CarryOptionsV1 {
   readonly touches_credentials?: boolean;
+  readonly i3_paths?: readonly string[] | null;
   readonly differentFamilyOnly?: boolean;
 }
 
@@ -283,18 +282,16 @@ export interface Round3FixCheckContextV1 {
   readonly fail_seat: 'gatekeeper' | 'reviewer' | null;
   readonly fail_family: string | null;
   readonly fail_rows: readonly AcceptanceRowV1[];
-  readonly blocking_paths: readonly string[] | null;
   readonly hop: CarryHopV1;
 }
 
-/** Resolved carry context of a PR head (`carriedPasses`, failing rows, P0/P1 blocking finding paths, and ordered fix hops). */
+/** Resolved carry context of a PR head (`carriedPasses`, failing rows, and ordered fix hops). */
 export interface CarriedPassContextV1 {
   readonly source_round: 1 | 2 | null;
   readonly target_round: 2 | 3 | null;
   readonly subject_sha: string | null;
   readonly rows: readonly AcceptanceRowV1[];
   readonly fail_rows: readonly AcceptanceRowV1[];
-  readonly blocking_paths: readonly string[] | null;
   readonly hops: readonly CarryHopV1[];
 }
 
@@ -304,20 +301,8 @@ const NO_CARRY_CONTEXT: CarriedPassContextV1 = Object.freeze({
   subject_sha: null,
   rows: Object.freeze([]),
   fail_rows: Object.freeze([]),
-  blocking_paths: null,
   hops: Object.freeze([]),
 });
-
-function blockingPathsForFailItems(failItems: readonly { readonly record: BoardCommentV1; readonly row: AcceptanceRowV1 }[]): readonly string[] | null {
-  if (failItems.length === 0) return null;
-  const paths: string[] = [];
-  for (const item of failItems) {
-    const itemPaths = recordBlockingFindingPaths(item.record);
-    if (itemPaths === null || itemPaths.length === 0) return null;
-    paths.push(...itemPaths);
-  }
-  return Object.freeze([...new Set(paths)]);
-}
 
 function hasExternalRound3OrBeyondBinding(
   read: Pick<BoardPullRequestReadV1, 'head_sha' | 'comments'>,
@@ -339,7 +324,7 @@ function hasExternalRound3OrBeyondBinding(
 }
 
 /**
- * Single-seat Round-2 blocking FAIL context eligible for a confined Round-3 fix check (`#3862`), independent of whether
+ * Single-seat Round-2 blocking FAIL context eligible for a Round-3 fix check (`#3862`), independent of whether
  * an earlier PASS row exists to carry. Returns null when comments are truncated, Round 2 covers head_sha, Round 3+ already
  * bound another SHA, or Round 2 fails on multiple SHAs / roles / unknown role.
  */
@@ -379,15 +364,13 @@ export function round3FixCheckContext(read: Pick<BoardPullRequestReadV1, 'head_s
   }
   if (roleKeys.size !== 1) return null;
   if (failSeats.size > 1 || (failSeats.size === 0 && failFamilies.size !== 1)) return null;
-  const blocking2 = blockingPathsForFailItems(sha2FailItems);
   return Object.freeze({
     source_sha: sha2,
     target_sha: read.head_sha,
     fail_seat: failSeats.size === 1 ? [...failSeats][0]! : null,
     fail_family: failFamilies.size === 1 ? [...failFamilies][0]! : null,
     fail_rows: Object.freeze(sha2FailItems.map(item => item.row)),
-    blocking_paths: blocking2,
-    hop: Object.freeze({ from: sha2, to: read.head_sha, blocking_paths: blocking2 }),
+    hop: Object.freeze({ from: sha2, to: read.head_sha }),
   });
 }
 
@@ -433,15 +416,13 @@ export function carriedPassContext(read: Pick<BoardPullRequestReadV1, 'head_sha'
         : [];
       if (carried2.length > 0) {
         const failItems2 = failRows2.filter(item => !resolvedFail(item.record, item.row, dispositions));
-        const blocking2 = blockingPathsForFailItems(failItems2);
         return Object.freeze({
           source_round: 2,
           target_round: 3,
           subject_sha: sha2,
           rows: Object.freeze(carried2),
           fail_rows: Object.freeze(failItems2.map(item => item.row)),
-          blocking_paths: blocking2,
-          hops: Object.freeze([Object.freeze({ from: sha2, to: read.head_sha, blocking_paths: blocking2 })]),
+          hops: Object.freeze([Object.freeze({ from: sha2, to: read.head_sha })]),
         });
       }
     }
@@ -456,7 +437,6 @@ export function carriedPassContext(read: Pick<BoardPullRequestReadV1, 'head_sha'
   if (sha1 === read.head_sha) return NO_CARRY_CONTEXT;
   const r1FailRows = round1.filter(item => item.row.subject_sha === sha1 && item.row.verdict === 'FAIL');
   const failItems1 = r1FailRows.filter(item => !resolvedFail(item.record, item.row, dispositions));
-  const blocking1 = blockingPathsForFailItems(failItems1);
   const r2Failing = round2.filter(item => r1FailRows.some(fail => sameReviewerRole(item.row, fail.row)));
 
   if (r2Failing.every(item => item.row.subject_sha === read.head_sha)) {
@@ -473,8 +453,7 @@ export function carriedPassContext(read: Pick<BoardPullRequestReadV1, 'head_sha'
       subject_sha: sha1,
       rows: Object.freeze(carried1),
       fail_rows: Object.freeze(failItems1.map(item => item.row)),
-      blocking_paths: blocking1,
-      hops: Object.freeze([Object.freeze({ from: sha1, to: read.head_sha, blocking_paths: blocking1 })]),
+      hops: Object.freeze([Object.freeze({ from: sha1, to: read.head_sha })]),
     });
   }
 
@@ -497,17 +476,15 @@ export function carriedPassContext(read: Pick<BoardPullRequestReadV1, 'head_sha'
     item => item.row.subject_sha === sha1 && hasAnsweredPass(round1, item.row) && !hasRoleOnSubject(sha2, item.row) && !hasRoleOnSubject(read.head_sha, item.row),
   ).map(item => item.row);
   if (carriedMulti.length === 0) return NO_CARRY_CONTEXT;
-  const blocking2 = blockingPathsForFailItems(failItems2);
   return Object.freeze({
     source_round: 1,
     target_round: 3,
     subject_sha: sha1,
     rows: Object.freeze(carriedMulti),
     fail_rows: Object.freeze(failItems2.map(item => item.row)),
-    blocking_paths: blocking2,
     hops: Object.freeze([
-      Object.freeze({ from: sha1, to: sha2, blocking_paths: blocking1 }),
-      Object.freeze({ from: sha2, to: read.head_sha, blocking_paths: blocking2 }),
+      Object.freeze({ from: sha1, to: sha2 }),
+      Object.freeze({ from: sha2, to: read.head_sha }),
     ]),
   });
 }
@@ -517,12 +494,15 @@ export function carriedPasses(read: Pick<BoardPullRequestReadV1, 'head_sha' | 'c
   return carriedPassContext(read).rows;
 }
 
-const isCarryTestPath = (path: string): boolean => path.startsWith('tests/');
-
-function touchesDualRestrictedPath(paths: readonly string[]): boolean {
-  if (pathInvariantHits(paths).length > 0) return true;
-  return matchedOwnerParkPaths(paths, AUTOPILOT_OWNER_PARK_PATHS.high_security_uncertain).length > 0
-    || matchedOwnerParkPaths(paths, AUTOPILOT_OWNER_PARK_PATHS.deployment_request).length > 0;
+/**
+ * The changed paths that take two reviews, one different-family (#3885): the I1 (credentials) and I2 (deletion) High-list signals,
+ * the auto-pilot `high_security_uncertain` owner-park paths and the repository I3 globs.
+ */
+export function dualReviewPaths(paths: readonly string[], i3Paths: readonly string[]): readonly string[] {
+  return [...new Set([
+    ...pathInvariantHits(paths, i3Paths).map(hit => hit.path),
+    ...matchedOwnerParkPaths(paths, AUTOPILOT_OWNER_PARK_PATHS.high_security_uncertain),
+  ])];
 }
 
 function isHopDeltaList(value: FixDeltaInputV1): value is readonly CarryHopDeltaFilesV1[] {
@@ -538,80 +518,65 @@ function resolveHopDeltaFiles(hop: CarryHopV1, totalHops: number, fixDelta: FixD
   return totalHops === 1 ? (fixDelta as readonly string[]) : null;
 }
 
-function isHopConfined(
-  hop: CarryHopV1,
-  totalHops: number,
-  fixDelta: FixDeltaInputV1,
-  options: CarryConfinementOptionsV1,
-): boolean {
-  if (hop.blocking_paths === null || hop.blocking_paths.length === 0) return false;
+/** A PASS carries over a hop only when its delta is observed and touches no I1/I2 or I3 path; an unknown delta or I3 list never carries. */
+function hopCarries(hop: CarryHopV1, totalHops: number, fixDelta: FixDeltaInputV1, options: CarryOptionsV1): boolean {
   const deltaFiles = resolveHopDeltaFiles(hop, totalHops, fixDelta);
-  if (deltaFiles === null) return false;
-  const allowed = new Set(hop.blocking_paths);
-  if (!deltaFiles.every(path => allowed.has(path) || isCarryTestPath(path))) return false;
-  if (options.forbidI1I2 === true && touchesDualRestrictedPath(deltaFiles)) {
-    return false;
-  }
-  return true;
+  const i3 = options.i3_paths === undefined ? [] : options.i3_paths;
+  if (deltaFiles === null || i3 === null) return false;
+  return dualReviewPaths(deltaFiles, i3).length === 0;
 }
 
 /**
- * True when the Round-2 FAIL -> Round-3 fix-check delta is observed, stays inside Round-2 P0/P1 finding files + `tests/`,
- * and (when `forbidI1I2` is set under `rule === 'dual'`) touches no I1/I2 path or `touches:credentials` scope.
+ * True when the Round-2 FAIL -> Round-3 fix-check delta is observed and touches no I1/I2 or I3 path, and no linked issue
+ * carries `touches:credentials`.
  */
 export function isRound3FixCheckConfined(
   read: Pick<BoardPullRequestReadV1, 'head_sha' | 'comments'>,
   fixDelta: FixDeltaInputV1,
-  options: CarryConfinementOptionsV1 = {},
+  options: CarryOptionsV1 = {},
 ): boolean {
-  if (fixDelta == null) return false;
-  if (options.forbidI1I2 === true && options.touches_credentials === true) return false;
+  if (fixDelta == null || options.touches_credentials === true) return false;
   const ctx = round3FixCheckContext(read);
   if (ctx === null) return false;
-  return isHopConfined(ctx.hop, 1, fixDelta, options);
+  return hopCarries(ctx.hop, 1, fixDelta, options);
 }
 
 /**
- * Carried earlier-round PASS rows when every hop delta is observed, strictly inside that hop's P0/P1 finding files
- * plus `tests/`, and (when `forbidI1I2` is enabled under `rule === 'dual'`) touches no I1/I2, `touches:credentials`, or policy-restricted path.
+ * Carried earlier-round PASS rows when every hop delta is observed and touches no I1/I2 or I3 path, and no linked issue carries
+ * `touches:credentials` (#3884): a fix round reruns only the seat that failed.
  */
 export function confinedCarriedPasses(
   read: Pick<BoardPullRequestReadV1, 'head_sha' | 'comments'>,
   fixDelta: FixDeltaInputV1,
-  options: CarryConfinementOptionsV1 = {},
+  options: CarryOptionsV1 = {},
 ): readonly AcceptanceRowV1[] {
-  if (fixDelta == null) return [];
-  if (options.forbidI1I2 === true && options.touches_credentials === true) return [];
+  if (fixDelta == null || options.touches_credentials === true) return [];
   const ctx = carriedPassContext(read);
   if (ctx.hops.length === 0 || ctx.rows.length === 0) return [];
   for (const hop of ctx.hops) {
-    if (!isHopConfined(hop, ctx.hops.length, fixDelta, options)) return [];
+    if (!hopCarries(hop, ctx.hops.length, fixDelta, options)) return [];
   }
   return options.differentFamilyOnly === true ? ctx.rows.filter(row => row.different_family) : ctx.rows;
 }
 
-/**
- * Carried earlier-round `different-family` PASS rows eligible under the Medium rule: requires observed hop-delta paths
- * confined strictly to each hop's P0/P1 finding files plus `tests/`.
- */
+/** Carried earlier-round `different-family` PASS rows under the Medium rule. */
 export function mediumCarriedPasses(
   read: Pick<BoardPullRequestReadV1, 'head_sha' | 'comments'>,
   fixDeltaFiles: FixDeltaInputV1,
-  options: Omit<CarryConfinementOptionsV1, 'differentFamilyOnly'> = {},
+  options: Omit<CarryOptionsV1, 'differentFamilyOnly'> = {},
 ): readonly AcceptanceRowV1[] {
   return confinedCarriedPasses(read, fixDeltaFiles, { ...options, differentFamilyOnly: true });
 }
 
-/** Carried PASS rows allowed by `rule`: `medium`, `high`, and `dual` all require confined hop deltas. */
+/** Carried PASS rows allowed by `rule`: `medium` carries `different-family` rows, `dual` carries every row. */
 export function resolveCarriedPassesForRule(
   read: Pick<BoardPullRequestReadV1, 'head_sha' | 'comments'>,
   rule: ReviewRule,
   fixDeltaFiles?: FixDeltaInputV1,
-  options: Omit<CarryConfinementOptionsV1, 'forbidI1I2' | 'differentFamilyOnly'> = {},
+  options: Omit<CarryOptionsV1, 'differentFamilyOnly'> = {},
 ): readonly AcceptanceRowV1[] {
   if (rule === 'medium') return mediumCarriedPasses(read, fixDeltaFiles, options);
-  if (rule === 'dual') return confinedCarriedPasses(read, fixDeltaFiles, { ...options, forbidI1I2: true });
-  if (rule === 'high') return confinedCarriedPasses(read, fixDeltaFiles, options);
+  if (rule === 'dual') return confinedCarriedPasses(read, fixDeltaFiles, options);
   return [];
 }
 
@@ -640,9 +605,9 @@ export function acceptance(
   rule: ReviewRule,
   verified = false,
   fixDeltaFiles?: FixDeltaInputV1,
-  carryOptions: Omit<CarryConfinementOptionsV1, 'forbidI1I2' | 'differentFamilyOnly'> = {},
+  carryOptions: Omit<CarryOptionsV1, 'differentFamilyOnly'> = {},
 ): BoardAcceptanceV1 {
-  // One round is one subject SHA, and a High round has two reviews of it (`acceptor.md`, section 2): every record counts.
+  // One round is one subject SHA, and a dual round has two reviews of it (`acceptor.md`, section 2): every record counts.
   const records = protocolComments(read.comments, ACCEPTANCE_RECORD_HEADER);
   const passes: BoardCommentV1[] = [];
   const head: AcceptanceRowV1[] = [];
@@ -666,7 +631,7 @@ export function acceptance(
       if (claimedHead.some(row => row.round === 3)) {
         const r3 = round3FixCheckContext(read);
         if (r3 === null) return { status: 'not_accepted' };
-        if (!isRound3FixCheckConfined(read, fixDeltaFiles, { ...carryOptions, forbidI1I2: rule === 'dual' })) {
+        if (!isRound3FixCheckConfined(read, fixDeltaFiles, carryOptions)) {
           return { status: 'not_accepted' };
         }
         const matchingR3Pass = claimedHead.some((row) => {
@@ -676,7 +641,7 @@ export function acceptance(
           return r3.fail_family !== null && rowFamily === r3.fail_family;
         });
         if (!matchingR3Pass) return { status: 'not_accepted' };
-        if ((rule === 'high' || rule === 'dual') && carried.length === 0) {
+        if (rule === 'dual' && carried.length === 0) {
           return { status: 'not_accepted' };
         }
       }
@@ -689,27 +654,29 @@ export function acceptance(
   }
   if (records.length === 0 && read.comments.truncated) return { status: 'unknown', reason: 'comments_truncated', evidence_url: null };
   // A Low pull request has no accept seat (`agentic-development-flow.md`, Review by risk).
-  const skipAllowed = rule === 'verified_low' ? verified && !failed && !read.comments.truncated : rule !== 'dual';
+  const skipAllowed = rule === 'verified_low' ? verified && !failed && !read.comments.truncated : rule === 'none';
   if (skipAllowed && check.status === 'success' && closedTiers.length > 0 && closedTiers.every(tier => tier === 'low')) {
     return { status: 'accepted', via: 'tier_low', accepted_at: check.completed_at, evidence_url: read.url };
   }
   return { status: 'not_accepted' };
 }
 
-export type ReviewRule = 'high' | 'medium' | 'none' | 'dual' | 'verified_low';
+export type ReviewRule = 'dual' | 'medium' | 'none' | 'verified_low';
 
-/** Auto-pilot keeps the ordinary Medium rule (one different-family review and round-1 carry) and verified Low skip; High and unknown tiers require dual current-head sign-off. */
-export function reviewRule(read: Pick<BoardPullRequestReadV1, 'state'>, tier: BoardTier | null, autopilot?: AutopilotMergeGateV1): ReviewRule {
+/**
+ * `dual`: two reviews of the head, one different-family, only when `dualReview` holds (#3885). Every other tier, the High tier and an
+ * unknown tier included, takes the Medium rule: one different-family review. A Low tier takes no review seat: `none` outside auto-pilot,
+ * `verified_low` under auto-pilot with the Low skip, and the Medium rule under auto-pilot without it.
+ */
+export function reviewRule(read: Pick<BoardPullRequestReadV1, 'state'>, tier: BoardTier | null, dual: boolean, autopilot?: AutopilotMergeGateV1): ReviewRule {
   if (read.state !== 'open') return 'none';
-  if (autopilot !== undefined) {
-    if (tier === 'medium') return 'medium';
-    return tier === 'low' && autopilot.low_tier_skip ? 'verified_low' : 'dual';
-  }
-  if (tier === null || tier === 'high') return 'high';
-  return tier === 'medium' ? 'medium' : 'none';
+  if (dual) return 'dual';
+  if (tier !== 'low') return 'medium';
+  if (autopilot === undefined) return 'none';
+  return autopilot.low_tier_skip ? 'verified_low' : 'medium';
 }
 
-/** The Low bound of a fix in added plus deleted lines (`agentic-development-flow.md`, Review by risk). */
+/** The Low bound of a fix in added plus deleted lines outside `tests/` (`agentic-development-flow.md`, Review by risk). */
 const LOW_FIX_MAX_LINES = 50;
 
 /** Docs only, tests only and the projection pull request are Low at any size; every other change is a fix that the size bound applies to. */
@@ -750,45 +717,94 @@ export function clearedHazardPaths(read: BoardPullRequestReadV1, evidence: Board
   return (read.state === 'open' ? evidence.pull_requests.get(read.number) : NO_DIFF_EVIDENCE)?.cleared_paths ?? [];
 }
 
-/**
- * The one effective tier of a pull request, for the Low acceptance path and the review planner alike; High takes the second review
- * row (#3190 section 2.3). High, whatever the labels say: a changed path, or the source of a renamed path, on the I1/I2 High-list
- * signals, on a path-visible change hazard (`.github/**`, except a file that the workflow edit allowlist cleared) or on a repository
- * I3 glob. Incomplete evidence can hide such a hit, so it
- * sets High too: an incomplete file list, an I3 list that the board could not read, or no rename sources while I3 globs exist. Any
- * other High-list hit, or a cleared workflow edit, sets at least Medium; R3 and R5 name the labels to fix. Otherwise null
- * unless every linked issue (the parent excluded) is on the board with a tier label. Low labels on a fix of more than 50 changed lines,
- * or of unknown size, give Medium.
- */
-export function effectiveTier(read: BoardPullRequestReadV1, closes: readonly number[], refs: readonly number[], parent: BoardParentReadV1, tiers: ReadonlyMap<number, BoardTier | null>, evidence: BoardReviewEvidenceV1): BoardTier | null {
-  const files = read.files;
+/** Every changed path and renamed source of a pull request, or null when incomplete evidence can hide a path hit. */
+function observedPaths(read: BoardPullRequestReadV1, evidence: BoardReviewEvidenceV1): { readonly paths: readonly string[]; readonly i3: readonly string[]; readonly diff: BoardPullRequestTierEvidenceV1 } | null {
   const diff = read.state === 'open' ? evidence.pull_requests.get(read.number) : NO_DIFF_EVIDENCE;
   const i3 = evidence.i3_paths;
-  if (files === null || i3 === null || diff === undefined) return 'high';
-  if (i3.length > 0 && diff.rename_sources === null) return 'high';
-  if (pathSecondReviewHits([...files, ...(diff.rename_sources ?? [])], i3, diff.cleared_paths).length > 0) return 'high';
+  if (read.files === null || i3 === null || diff === undefined) return null;
+  if (i3.length > 0 && diff.rename_sources === null) return null;
+  const renamed = read.file_details?.flatMap(file => (file.previous_path === null ? [] : [file.previous_path])) ?? [];
+  return { paths: [...new Set([...read.files, ...(diff.rename_sources ?? []), ...renamed])], i3, diff };
+}
+
+/**
+ * The hop from the newest reviewed head before `read.head_sha` to the head: a review that ran on a protected path takes two reviews
+ * of the fix head even when the fix removed the path from the net diff. Null when no earlier head has an acceptance record.
+ */
+export function reviewedFixHop(read: Pick<BoardPullRequestReadV1, 'head_sha' | 'comments'>): CarryHopV1 | null {
+  let newest: { readonly at: string; readonly subject: string } | null = null;
+  for (const record of protocolComments(read.comments, ACCEPTANCE_RECORD_HEADER)) {
+    for (const row of parseAcceptanceRecord(record) ?? []) {
+      if (row.subject_sha !== read.head_sha && (newest === null || record.created_at > newest.at)) newest = { at: record.created_at, subject: row.subject_sha };
+    }
+  }
+  return newest === null ? null : { from: newest.subject, to: read.head_sha };
+}
+
+/**
+ * True when the head takes two reviews, one different-family (#3885): a changed path, or the source of a renamed path, on an I1/I2
+ * or I3 path (`dualReviewPaths`), an observed fix delta since the newest reviewed head (`reviewedFixHop`) on such a path, a linked
+ * issue with `touches:credentials`, or incomplete evidence that can hide such a hit (an incomplete file list, an I3 list that the
+ * board could not read, or no rename sources while I3 globs exist).
+ */
+export function dualReview(read: BoardPullRequestReadV1, evidence: BoardReviewEvidenceV1, touchesCredentials: boolean): boolean {
+  const observed = observedPaths(read, evidence);
+  if (observed === null || touchesCredentials || dualReviewPaths(observed.paths, observed.i3).length > 0) return true;
+  const hop = read.state === 'open' ? reviewedFixHop(read) : null;
+  const delta = hop === null ? null : resolveHopDeltaFiles(hop, 1, observed.diff.fix_delta_hops ?? observed.diff.fix_delta_files);
+  return delta !== null && dualReviewPaths(delta, observed.i3).length > 0;
+}
+
+/**
+ * An acceptance FAIL that no disposition resolved, an acceptance record that does not parse, or comments that the board did not
+ * read in full: the open pull request keeps its review rule through the fix check and the round cap, so it is never Low.
+ */
+function blockingReview(read: BoardPullRequestReadV1): boolean {
+  if (read.state !== 'open') return false;
+  if (read.comments.truncated) return true;
+  const dispositions = protocolComments(read.comments, ACCEPTANCE_DISPOSITION_HEADER).flatMap(comment => parseAcceptanceDisposition(comment) ?? []);
+  return protocolComments(read.comments, ACCEPTANCE_RECORD_HEADER).some((record) => {
+    const rows = parseAcceptanceRecord(record);
+    return rows === null || rows.some(row => row.verdict === 'FAIL' && !resolvedFail(record, row, dispositions));
+  });
+}
+
+/**
+ * The one effective tier of a pull request. High, whatever the labels say: a changed path, or the source of a renamed path, on the
+ * I1/I2 High-list signals, on a path-visible change hazard (`.github/**`, except a file that the workflow edit allowlist cleared) or
+ * on an I3 glob, or incomplete evidence (`observedPaths`). Any other High-list hit, an auto-pilot owner-park path, or a cleared
+ * workflow edit, sets at least Medium; R3 and R5 name the labels to fix. Otherwise null unless every linked issue (the parent
+ * excluded) is on the board with a tier label. Then the diff sets the floor and a `tier:high` label raises it (#3887): docs only,
+ * tests only, the projection pull request, or a fix of at most 50 changed lines outside `tests/` is Low; a fix of unknown size is
+ * Medium, and so is an open pull request with a blocking review (`blockingReview`). The tier selects the Low skip; `dualReview`
+ * selects two reviews.
+ */
+export function effectiveTier(read: BoardPullRequestReadV1, closes: readonly number[], refs: readonly number[], parent: BoardParentReadV1, tiers: ReadonlyMap<number, BoardTier | null>, evidence: BoardReviewEvidenceV1): BoardTier | null {
+  const observed = observedPaths(read, evidence);
+  if (observed === null) return 'high';
+  const { paths, i3, diff } = observed;
+  if (pathHighTierHits(paths, i3, diff.cleared_paths).length > 0) return 'high';
   const linked = [...new Set([...closes, ...refs])].filter(number => number !== parent.parent.number);
   const known = linked.map(number => tiers.get(number) ?? null);
   if (linked.length === 0 || known.includes(null)) return null;
   if (known.includes('high')) return 'high';
-  if (known.includes('medium') || pathHighHits(files).length > 0 || diff.cleared_paths.length > 0) return 'medium';
-  return sizeExempt(read, files) || (read.changed_lines !== null && read.changed_lines <= LOW_FIX_MAX_LINES) ? 'low' : 'medium';
+  if (pathHighHits(paths).length > 0 || diff.cleared_paths.length > 0 || matchedOwnerParkPaths(paths, [...AUTOPILOT_OWNER_PARK_PATHS.high_security_uncertain, ...AUTOPILOT_OWNER_PARK_PATHS.deployment_request]).length > 0) return 'medium';
+  if (blockingReview(read)) return 'medium';
+  return sizeExempt(read, paths) || (read.non_test_changed_lines !== null && read.non_test_changed_lines <= LOW_FIX_MAX_LINES) ? 'low' : 'medium';
 }
 
 /**
- * The second-review state of a pull request: a projection of the High rule, not a second rule. `recorded`: a reviewer row
- * (`acceptanceRowSeat(row, read.comments) === 'reviewer'`) exists for the head, or carries to it (`carriedPasses`). `pending`: the High rule is
+ * The second-review state of a pull request: a projection of the dual rule, not a second rule. `recorded`: a reviewer row
+ * (`acceptanceRowSeat(row, read.comments) === 'reviewer'`) exists for the head, or carries to it (`carriedPasses`). `pending`: the dual rule is
  * not met for the head and no such row exists, so the reviewer seat supplies the missing review.
  */
 export function secondReview(
   read: BoardPullRequestReadV1,
-  tier: BoardTier | null,
-  autopilot?: AutopilotMergeGateV1,
+  rule: ReviewRule,
   fixDeltaFiles?: FixDeltaInputV1,
-  carryOptions: Omit<CarryConfinementOptionsV1, 'forbidI1I2' | 'differentFamilyOnly'> = {},
+  carryOptions: Omit<CarryOptionsV1, 'differentFamilyOnly'> = {},
 ): BoardSecondReviewV1 {
-  const rule = reviewRule(read, tier, autopilot);
-  if (rule !== 'high' && rule !== 'dual') return 'not_required';
+  if (rule !== 'dual') return 'not_required';
   const head = protocolComments(read.comments, ACCEPTANCE_RECORD_HEADER).flatMap(record => parseAcceptanceRecord(record) ?? [])
     .filter(row => row.subject_sha === read.head_sha);
   head.push(...resolveCarriedPassesForRule(read, rule, fixDeltaFiles, carryOptions));

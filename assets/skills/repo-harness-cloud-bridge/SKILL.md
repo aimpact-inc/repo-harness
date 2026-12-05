@@ -19,116 +19,56 @@ Run `rh doctor --json` and inspect the `install-profile` check (`profile` and
 
 - If `profile` is not `cloud`, stop: this host runs the local profile and does
   not use this bridge.
-- Treat `install-profile.remote_only` (backed by `REMOTE_ONLY_COMMANDS` in
-  `src/cli/installer/remote-only.ts`) as the runtime authority for commands
-  that fail closed on this container.
+- Each CLI command declares its environment (`local`, `cloud`, or `both`) at its
+  registration site. Run `rh commands --json` and inspect `environment` and
+  `plugin` for the exact command list, or read `install-profile.remote_only`
+  from `rh doctor --json` for the collapsed local-only command list.
 
 ## Command Boundaries on the Cloud Profile
 
-### Available in the container
-
 The `cloud` profile installs `core` plus the fixed plugins `architecture` and
 `product`, the Claude hook routes, the agent fleet, Waza, Mermaid, and the
-CodeGraph CLI and MCP entry (without pre-building a CodeGraph index).
+CodeGraph CLI and MCP entry without pre-building a CodeGraph index. It refuses
+`--plugins` and `--no-plugins`.
 
-- **State, verification, setup & diagnostics:** `rh state resolve`,
-  `rh state next`, `rh state attempt`, `rh state attempt-repair`,
-  `rh verify plan`, `rh run <helper>`, `rh capability resolve`,
-  `rh capability blocks`, `rh capability register`,
-  `rh capability context status`, `rh capability context sync`, `rh docs list`,
-  `rh docs path`, `rh docs show`, `rh commands`, `rh status`, `rh doctor`,
-  `rh setup check`, `rh security scan`, `rh config status`, `rh config diff`,
-  `rh config restore`, `rh config gc`, `rh retention`, `rh bots list`,
-  `rh bots show`, `rh bots register`, `rh init`, `rh install`, `rh update`,
-  `rh uninstall`, `rh upgrade decide`, `rh mcp access set`.
-- **Architecture & CodeGraph (`architecture` plugin):** `rh arch verify`,
-  `rh arch debt`, `rh arch module list`, `rh arch module review-prompt`,
-  `rh arch projection status`, `rh arch projection check`,
-  `rh arch projection plan`, `rh arch projection apply`,
-  `rh arch projection adopt`, `rh arch projection anchors`,
-  `rh arch projection hand-edits`, `rh arch projection policy`,
-  `rh arch projection render-check`, `rh arch projection slice`,
-  `rh arch projection publish`, `rh arch refactor list`,
-  `rh arch refactor show`, `rh arch refactor decide`,
-  `rh arch refactor resolve`, `rh arch refactor recommendations`,
-  `rh arch refactor verify`, `rh arch codegraph ensure`,
-  `rh arch codegraph configure`. Build the CodeGraph index on demand when a
-  task needs it (`rh init` or `rh arch codegraph ensure --init`).
-- **Local worktrees (ephemeral when the container exits):**
-  `rh worktrees start`, `rh worktrees status`, `rh worktrees ship`,
-  `rh worktrees cleanup`, `rh worktrees sweep`. Do not run
-  `rh worktrees runtime` or `rh worktrees notify-merged` in the cloud; both
-  expect Herdr terminals.
-- **Offline & REST-only board, fleet & review helpers:**
-  `rh board triage-check`, `rh board post <kind>` for `plan`, `hold`,
-  `release`, `question`, `decision`, and `release-set-go`, `rh rules status`,
-  `rh fleet inbox list`, `rh fleet inbox ack`,
-  `rh fleet inbox migrate-layout`, `rh fleet message send`,
-  `rh fleet register`, `rh fleet prune`, `rh fleet remove`,
-  `rh fleet feedback ack`, `rh fleet feedback offers`,
-  `rh fleet feedback show`, `rh review admit`, `rh review revoke`.
-- **GitHub REST CLI:** `gh api` (REST endpoints), `gh issue create`,
-  `gh issue edit`, `gh issue comment`, `gh pr create`, `gh pr edit`,
-  `gh pr comment`.
+- **Available in the container:** commands with `environment: "both"` (or
+  `"cloud"`) whose `plugin` is `"core"`, `"architecture"`, or `"product"`, plus
+  GitHub REST CLI calls (`gh api` REST endpoints, `gh issue create|edit|comment`,
+  `gh pr create|edit|comment`). Build the CodeGraph index on demand when a task
+  needs it (`rh init` or `rh arch codegraph ensure --init`). Worktrees created
+  in the container are ephemeral and disappear when the container exits.
+- **Fail closed with `remote_only`:** commands with `environment: "local"` fail
+  with exit code 1 and `remote_only` in the root `preAction` gate before any
+  action or plugin check. `rh doctor` reports `magpie`, `herdr-notify-relay`,
+  `board-attention-watcher`, and `board-advisor-timer` as `na` (remote-only)
+  without probing them.
+- **Refused as unselected plugins (`install_plugin_unavailable`):** commands
+  with `environment: "both"` owned by `operator`, `mcp`, `peer-runtime`, or
+  `strategy-memory` fail closed because the `cloud` profile locks plugins to
+  `architecture,product`.
 
-### Fail closed with `remote_only`
+Query the live command tree instead of keeping a second list:
 
-The CLI root `preAction` hook refuses these commands on the `cloud` profile
-with exit code 1 and `remote_only` before any action or plugin check:
+```bash
+rh commands --json   # path, plugin, environment (local | cloud | both)
+rh doctor --json     # install-profile.profile and install-profile.remote_only
+```
 
-- **Seats & council:** `rh seats` (`argv`, `council`, `handoff`, `label`,
-  `launch`, `overrides`, `pool`, `prefix`, `reset`).
-- **Auto-pilot & quota:** `rh autopilot` (`start`, `status`, `stop`),
-  `rh quota`.
-- **Herdr & events:** `rh herdr` (`notify install`, `notify relay`,
-  `notify start`, `notify uninstall`), `rh events install`.
-- **Review runner:** `rh review round`, `rh review status`, `rh review close`,
-  `rh review cancel`.
-- **Board seat, dispatch & watch commands:** `rh board dispatch`,
-  `rh board review`, `rh board seats`, `rh board attention start`,
-  `rh board advisor send`, `rh board advisor transcript`,
-  `rh board advisor-timer start`, `rh board advisor-timer event`,
-  `rh board closeout`, `rh board reap`.
-
-`rh doctor` reports `magpie`, `herdr-notify-relay`, `board-attention-watcher`,
-and `board-advisor-timer` as `na` (remote-only) without probing them.
-
-### Refused as unselected plugins (`install_plugin_unavailable`)
-
-The `cloud` profile locks plugins to `architecture,product` and refuses
-`--plugins` and `--no-plugins`. Commands owned by unselected plugins fail
-closed with `install_plugin_unavailable`:
-
-- `operator`: `rh operator serve`, `rh operator capture`,
-  `rh operator diagram`, `rh catch-up`, `rh worktrees list`,
-  `rh worktrees clean`, `rh worktrees path`.
-- `mcp`: `rh mcp serve`, `rh mcp doctor`.
-- `peer-runtime`: `rh operator cleanup-investigation-job` (`herdr`, `events`,
-  and `review round`, `review status`, `review close`, `review cancel` fail
-  earlier with `remote_only`).
-- `strategy-memory`: `rh strategy context`, `rh strategy status`,
-  `rh strategy validate`, `rh strategy pilot`, `rh strategy install-skill`,
-  `rh strategy uninstall-skill`.
-
-## Current GitHub GraphQL Limit (Until #3880 Lands)
+## GitHub GraphQL Boundary
 
 The cloud egress proxy refuses GitHub GraphQL requests with HTTP 403 (`use the
-REST API`), while `gh api` REST calls succeed. Until the REST migration in
-#3880 lands, commands that call `gh api graphql` fail in Claude cloud
-containers even though they are not `remote_only`:
+REST API`), while `gh api` REST calls succeed. Most board, review, and
+publication operations use GitHub REST (#3880). Hand off these GraphQL-dependent
+operations to the local Mac host:
 
-- **Board:** `rh board parents`, `rh board read`, `rh board cluster`,
-  `rh board triage-apply`, `rh board migrate-dependencies`, `rh board merge`,
-  `rh board retro`, `rh board post advisor-plan`, and
-  `rh board post disposition` (calls `gh pr view`).
-- **Publication & review:** `rh publication readiness`, `rh publication merge`,
-  `rh review publish`, `rh review collect`.
-- **Owner inbox, rules & feedback:** `rh owner inbox`, `rh owner digest`,
-  `rh rules check`, `rh rules promote`, `rh fleet feedback intake`.
+- `rh board merge` for live merges, including `--all`.
+- `rh publication merge` for live merges.
+- `rh board post disposition`, which checks the PR target with `gh pr view`.
+- `rh review publish` above round 5 when `--owner-record` points to a comment
+  on an issue the PR closes.
 
-Do not bypass `rh board merge` or `rh publication merge` with `gh pr merge`.
-Bring PRs to merge-ready in the cloud, then hand policy-gated merges to the
-local Mac host until #3880 lands.
+Do not call `gh api graphql` from a cloud container or bypass the merge commands
+with `gh pr merge`.
 
 ## Hand-Off to the Local Mac Host
 

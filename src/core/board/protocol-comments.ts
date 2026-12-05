@@ -1,3 +1,4 @@
+import { isRecord } from '../evidence/is-record';
 import { parseAcceptanceRecordFindingLine } from '../review/review-publish';
 
 export class BoardSourceError extends Error {
@@ -12,6 +13,7 @@ export interface BoardCommentV1 {
   readonly created_at: string;
   readonly author_association: string;
   readonly body: string;
+  readonly performed_via_github_app?: { readonly slug: string } | null;
 }
 
 /** The newest comments of a thread. `truncated` is true when older comments exist that the read did not return. */
@@ -23,17 +25,32 @@ export interface BoardCommentPageV1 {
 /** Only an account with write access holds a seat (`board.md`, Claims); other protocol comments are requests. */
 export const WRITE_ACCESS: ReadonlySet<string> = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 
-/** The comments of one protocol kind from accounts with write access. */
-export function protocolComments(page: BoardCommentPageV1, header: string): BoardCommentV1[] {
-  return page.comments.filter(comment => WRITE_ACCESS.has(comment.author_association)
-    && comment.body.replace(/\r\n/gu, '\n').split('\n', 1)[0]!.trim() === header);
+/** GitHub can report the same author login for Claude Cloud and local writes. */
+export function isCloudOrigin(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  const app = value.performed_via_github_app;
+  return isRecord(app) && app.slug === 'claude';
 }
 
-/** The newest comment of one protocol kind from an account with write access. */
-export function newestProtocolComment(page: BoardCommentPageV1, header: string, matches: (comment: BoardCommentV1) => boolean = () => true): BoardCommentV1 | null {
-  return protocolComments(page, header).reduce<BoardCommentV1 | null>((newest, comment) => (
+function hasSeatProtocolHeader(comment: BoardCommentV1, header: string): boolean {
+  return WRITE_ACCESS.has(comment.author_association)
+    && comment.body.replace(/\r\n/gu, '\n').split('\n', 1)[0]!.trim() === header;
+}
+
+/** Local protocol comments of one kind from accounts that hold seats. */
+export function protocolComments(page: BoardCommentPageV1, header: string): BoardCommentV1[] {
+  return page.comments.filter(comment => !isCloudOrigin(comment) && hasSeatProtocolHeader(comment, header));
+}
+
+function newestComment(comments: readonly BoardCommentV1[], matches: (comment: BoardCommentV1) => boolean): BoardCommentV1 | null {
+  return comments.reduce<BoardCommentV1 | null>((newest, comment) => (
     matches(comment) && (newest === null || comment.created_at >= newest.created_at) ? comment : newest
   ), null);
+}
+
+/** The newest local comment of one protocol kind from an account that holds a seat. */
+export function newestProtocolComment(page: BoardCommentPageV1, header: string, matches: (comment: BoardCommentV1) => boolean = () => true): BoardCommentV1 | null {
+  return newestComment(protocolComments(page, header), matches);
 }
 
 export function field(body: string, name: string): string | null {
@@ -52,12 +69,24 @@ const CLAIM_STATUS_HEADER = 'repo-harness issue claim status';
 /** The first line of a boundary question to the coordinator (`templates.md`); `openQuestions` reads it. */
 export const BOUNDARY_QUESTION_HEADER = 'repo-harness boundary question';
 
-/** The claim URLs that an `issue claim status` with `done` or `released` closes. A status closes only the claim it names, even if it arrives late. */
+function isClosingClaimStatus(comment: BoardCommentV1): boolean {
+  const status = parseClaimStatus(comment)?.status;
+  return status === 'done' || status?.startsWith('released') === true;
+}
+
+/** The claim URLs that a local `issue claim status` with `done` or `released` closes. */
 export function closedClaimUrls(page: BoardCommentPageV1): Set<string | null> {
-  return new Set(protocolComments(page, CLAIM_STATUS_HEADER).filter((comment) => {
-    const status = parseClaimStatus(comment)?.status;
-    return status === 'done' || status?.startsWith('released');
-  }).map(claimStatusTarget));
+  return new Set(protocolComments(page, CLAIM_STATUS_HEADER).filter(isClosingClaimStatus).map(claimStatusTarget));
+}
+
+/** Only cloud claim reservations can close through a cloud claim status. */
+export function activeCloudIssueClaim(page: BoardCommentPageV1): BoardCommentV1 | null {
+  const claim = newestComment(page.comments, comment => isCloudOrigin(comment)
+    && hasSeatProtocolHeader(comment, CLAIM_HEADER) && field(comment.body, 'Seat') === 'cloud');
+  if (claim === null) return null;
+  const closed = page.comments.some(comment => hasSeatProtocolHeader(comment, CLAIM_STATUS_HEADER)
+    && claimStatusTarget(comment) === claim.url && isClosingClaimStatus(comment));
+  return closed ? null : claim;
 }
 
 export type IssueClaimV1 =
@@ -288,18 +317,6 @@ export function parseRecordFindingEntries(comment: BoardCommentV1): readonly Acc
 export function parseRecordFindings(comment: BoardCommentV1): readonly string[] | null {
   const entries = parseRecordFindingEntries(comment);
   return entries === null ? null : Object.freeze(entries.map(entry => entry.id));
-}
-
-/**
- * Unique repo-relative file paths named by P0/P1 blocking findings in an `acceptance record`.
- * Returns null if `Findings:` cannot be parsed or any blocking finding omits `at <path>:<line>: `.
- */
-export function recordBlockingFindingPaths(comment: BoardCommentV1): readonly string[] | null {
-  const entries = parseRecordFindingEntries(comment);
-  if (entries === null) return null;
-  const blocking = entries.filter(entry => entry.severity === 'P0' || entry.severity === 'P1');
-  if (blocking.some(entry => entry.path === null)) return null;
-  return Object.freeze([...new Set(blocking.map(entry => entry.path!))]);
 }
 
 export interface AcceptanceDispositionV1 {

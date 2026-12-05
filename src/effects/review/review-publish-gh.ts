@@ -1,4 +1,7 @@
 import { spawnSync } from 'child_process';
+import type { InstallProfile } from '../../core/skill-surface/plugin-manifest';
+import { readRestReviewThreads } from '../publication/merge-readiness-reviews';
+import { readClosingIssueReferences, type ProviderJsonValue } from '../publication/merge-readiness-transport';
 import {
   acceptanceReviewRound,
   patchRightLines,
@@ -8,6 +11,7 @@ import {
   type ReviewPublishReceipt,
   type ReviewRecordSeat,
 } from '../../core/review/review-publish';
+import { isRecord } from '../../core/evidence/is-record';
 import { errorMessage } from '../../core/evidence/error-message';
 import {
   commentId,
@@ -50,7 +54,6 @@ const GH_TIMEOUT_MS = 30_000;
 const GH_MAX_BUFFER = 4 * 1024 * 1024;
 const PAGE_SIZE = 100;
 const MAX_PAGES = 30;
-const PR_FIELDS = 'number,headRefOid,url,closingIssuesReferences';
 const HARD_STOP_ROUND = 5;
 const THREAD_QUERY = 'query($id: ID!) { node(id: $id) { __typename ... on PullRequestReviewThread { isResolved '
   + 'pullRequest { number repository { nameWithOwner } } comments(first: 1) { nodes { pullRequestReview { authorAssociation body } } } } } }';
@@ -92,12 +95,12 @@ class GhMutationRejectedError extends Error {
   }
 }
 
-export function ghJson(
+export function ghValue(
   run: ReviewPublishGhRunner,
   args: readonly string[],
   input?: string,
-  options: { readonly mutation?: boolean } = {},
-): Record<string, unknown> {
+  options: { readonly mutation?: boolean; readonly empty?: boolean } = {},
+): ProviderJsonValue {
   const result = run(args, input);
   if (result.error || result.status === null) {
     const detail = result.error?.message ?? 'request ended without a provider status';
@@ -119,14 +122,23 @@ export function ghJson(
     }
     throw new Error(message);
   }
-  let value: unknown;
+  if (options.empty && result.stdout.trim() === '') return null;
   try {
-    value = JSON.parse(result.stdout);
+    return JSON.parse(result.stdout);
   } catch {
     const message = 'gh ' + args.join(' ') + ' returned invalid JSON';
     if (options.mutation) throw new GhMutationUnknownError(message);
     throw new Error(message);
   }
+}
+
+export function ghJson(
+  run: ReviewPublishGhRunner,
+  args: readonly string[],
+  input?: string,
+  options: { readonly mutation?: boolean } = {},
+): Record<string, unknown> {
+  const value = ghValue(run, args, input, options);
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     const message = 'gh ' + args.join(' ') + ' returned a non-object';
     if (options.mutation) throw new GhMutationUnknownError(message);
@@ -138,25 +150,24 @@ export function ghJson(
 export interface PullRequestHead {
   readonly slug: string;
   readonly headSha: string;
-  /** `owner/repo#number` of every issue the PR closes; the repository can differ from the PR's. */
-  readonly closingIssues: readonly string[];
+  readonly base: { readonly sha: string; readonly isDefault: boolean } | null;
 }
 
 export function prHead(run: ReviewPublishGhRunner, prNumber: number): PullRequestHead {
-  const value = ghJson(run, ['pr', 'view', String(prNumber), '--json', PR_FIELDS]);
-  if (value.number !== prNumber) throw new Error('gh pr view returned PR ' + String(value.number) + ' for ' + prNumber);
-  if (typeof value.headRefOid !== 'string' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value.headRefOid)) throw new Error('gh pr view returned an invalid head SHA');
-  if (typeof value.url !== 'string') throw new Error('gh pr view returned no URL');
-  const match = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/pull\/([0-9]+)$/.exec(value.url);
-  if (!match || Number(match[2]) !== prNumber) throw new Error('gh pr view returned a URL that does not match the requested PR');
-  const closing = value.closingIssuesReferences;
-  if (!Array.isArray(closing)) throw new Error('gh pr view returned invalid closing issue references');
-  const closingIssues = closing.map((entry) => {
-    const issue = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/issues\/([0-9]+)$/.exec(typeof entry?.url === 'string' ? entry.url : '');
-    if (issue === null) throw new Error('gh pr view returned a closing issue reference without a valid URL');
-    return issue[1] + '#' + issue[2];
-  });
-  return { slug: match[1]!, headSha: value.headRefOid, closingIssues };
+  const value = ghJson(run, ['api', `repos/{owner}/{repo}/pulls/${prNumber}`, '--hostname', 'github.com']);
+  const head = value.head;
+  const headSha = isRecord(head) ? head.sha : undefined;
+  if (value.number !== prNumber || typeof headSha !== 'string' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(headSha)) {
+    throw new Error('GitHub returned an invalid PR number or head SHA');
+  }
+  const match = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/pull\/([0-9]+)$/.exec(typeof value.html_url === 'string' ? value.html_url : '');
+  if (!match || Number(match[2]) !== prNumber) throw new Error('GitHub returned a URL that does not match the requested PR');
+  const base = value.base;
+  const closingBase = isRecord(base) && typeof base.sha === 'string' && typeof base.ref === 'string'
+    && isRecord(base.repo) && typeof base.repo.default_branch === 'string'
+    ? { sha: base.sha, isDefault: base.ref === base.repo.default_branch }
+    : null;
+  return { slug: match[1]!, headSha, base: closingBase };
 }
 
 /** Read every page of a list endpoint; a read that ends early or exceeds the page cap fails. */
@@ -164,11 +175,7 @@ function ghPages(run: ReviewPublishGhRunner, endpoint: string): Record<string, u
   const items: Record<string, unknown>[] = [];
   for (let page = 1; page <= MAX_PAGES; page++) {
     const args = ['api', endpoint + '?per_page=' + PAGE_SIZE + '&page=' + page, '--hostname', 'github.com'];
-    const result = run(args);
-    if (result.error || result.status !== 0) {
-      throw new Error('gh ' + args.join(' ') + ' failed: ' + (result.error?.message ?? (result.stderr.trim() || 'exit ' + String(result.status))));
-    }
-    const value: unknown = JSON.parse(result.stdout);
+    const value = ghValue(run, args);
     if (!Array.isArray(value) || value.some((entry) => typeof entry !== 'object' || entry === null)) throw new Error('gh ' + args.join(' ') + ' returned a non-list');
     items.push(...(value as Record<string, unknown>[]));
     if (value.length < PAGE_SIZE) return items;
@@ -440,8 +447,35 @@ export function field(value: unknown, key: string): unknown {
  * A thread that passes the rule but is already resolved (an overlapping
  * confirmation from another reviewer) is returned, and publish leaves it as is.
  */
-export function checkConfirmedThreads(run: ReviewPublishGhRunner, slug: string, prNumber: number, receipt: ReviewPublishReceipt): ReadonlySet<string> {
+export function checkConfirmedThreads(
+  run: ReviewPublishGhRunner,
+  slug: string,
+  prNumber: number,
+  receipt: ReviewPublishReceipt,
+  profile: InstallProfile,
+): ReadonlySet<string> {
   const alreadyResolved = new Set<string>();
+  if (receipt.confirmed_fixed.length === 0) return alreadyResolved;
+  if (profile === 'cloud') {
+    const path = `repos/${slug}/pulls/${prNumber}`;
+    const threads = readRestReviewThreads(args => ghValue(run, [...args, '--hostname', 'github.com']), path);
+    const reviews = new Map(prReviews(run, slug, prNumber).map(review => [review.id, review]));
+    for (const id of receipt.confirmed_fixed) {
+      const thread = threads.find(entry => String(entry.root_id) === id);
+      const review = reviews.get(thread?.comments[0]?.pull_request_review_id);
+      const body = review?.body;
+      const association = review?.author_association;
+      const round = typeof body === 'string' ? acceptanceReviewRound(body) : null;
+      const reason = thread === undefined ? 'is not a review thread on PR ' + slug + '#' + prNumber
+        : round === null ? 'was not opened by review publish'
+          : typeof association !== 'string' || !WRITE_ACCESS.has(association) ? 'was opened by an account without write access (' + String(association) + ')'
+            : round >= receipt.round ? 'is from round ' + round + ', not an earlier round than ' + receipt.round
+              : null;
+      if (reason !== null) throw new ReviewPublishError('review_receipt_invalid', 'confirmed_fixed root comment ' + id + ' ' + reason + '; nothing was posted', 2);
+      if (thread?.resolved) alreadyResolved.add(id);
+    }
+    return alreadyResolved;
+  }
   for (const id of receipt.confirmed_fixed) {
     const node = field(field(ghJson(run, ['api', 'graphql', '--hostname', 'github.com', '-f', 'query=' + THREAD_QUERY, '-f', 'id=' + id]), 'data'), 'node');
     const pr = field(node, 'pullRequest');
@@ -455,8 +489,8 @@ export function checkConfirmedThreads(run: ReviewPublishGhRunner, slug: string, 
         : typeof field(node, 'isResolved') !== 'boolean' ? 'has no resolved state'
           : round === null ? 'was not opened by review publish'
             : typeof association !== 'string' || !WRITE_ACCESS.has(association) ? 'was opened by an account without write access (' + String(association) + ')'
-            : round >= receipt.round ? 'is from round ' + round + ', not an earlier round than ' + receipt.round
-              : null;
+              : round >= receipt.round ? 'is from round ' + round + ', not an earlier round than ' + receipt.round
+                : null;
     if (reason !== null) throw new ReviewPublishError('review_receipt_invalid', 'confirmed_fixed thread ' + id + ' ' + reason + '; nothing was posted', 2);
     if (field(node, 'isResolved') === true) alreadyResolved.add(id);
   }
@@ -465,9 +499,16 @@ export function checkConfirmedThreads(run: ReviewPublishGhRunner, slug: string, 
 
 /**
  * Round above the hard stop needs the owner's decision comment on this PR or
- * on an issue the PR closes. The round cap itself stays the receipt's rule.
+ * on an issue GitHub links for closing. On other bases GitHub ignores closing
+ * keywords, so require a manual link.
  */
-export function checkOwnerRecord(ownerRecord: string | undefined, round: number, pr: PullRequestHead, prNumber: number): void {
+export function checkOwnerRecord(
+  ownerRecord: string | undefined,
+  round: number,
+  pr: PullRequestHead,
+  prNumber: number,
+  run?: ReviewPublishGhRunner,
+): void {
   if (round <= HARD_STOP_ROUND) {
     if (ownerRecord !== undefined) throw new ReviewPublishError('review_receipt_invalid', '--owner-record applies only to a round above ' + HARD_STOP_ROUND, 2);
     return;
@@ -476,8 +517,25 @@ export function checkOwnerRecord(ownerRecord: string | undefined, round: number,
     throw new ReviewPublishError('review_receipt_invalid', 'round must be an integer from 1 to ' + HARD_STOP_ROUND + ' unless --owner-record names the owner decision comment', 2);
   }
   const match = OWNER_RECORD_PATTERN.exec(ownerRecord);
-  const onThisTarget = match !== null && match[1] === pr.slug
-    && (match[2] === 'pull' ? Number(match[3]) === prNumber : pr.closingIssues.includes(match[1] + '#' + match[3]));
+  let onThisTarget = false;
+  if (match !== null && match[1] === pr.slug) {
+    if (match[2] === 'pull') {
+      onThisTarget = Number(match[3]) === prNumber;
+    } else if (run !== undefined) {
+      try {
+        if (pr.base === null) throw new Error('GitHub returned no base and default branch for the PR');
+        const linked = readClosingIssueReferences(
+          args => ghValue(run, [...args, '--hostname', 'github.com']),
+          { repository: pr.slug, number: prNumber, head: pr.headSha, base: pr.base.sha, manualOnly: !pr.base.isDefault },
+          message => { throw new Error(message); },
+        );
+        if (linked.has_next_page) throw new Error('GitHub closing issues were not exhaustively observed');
+        onThisTarget = linked.references.some(ref => ref.repository.toLowerCase() === pr.slug.toLowerCase() && ref.number === Number(match[3]));
+      } catch (error) {
+        throw new ReviewPublishError('review_publish_provider_unavailable', errorMessage(error), 1);
+      }
+    }
+  }
   if (!onThisTarget) {
     throw new ReviewPublishError('review_receipt_invalid', '--owner-record must be a comment URL on PR ' + prNumber + ' or an issue it closes in ' + pr.slug, 2);
   }

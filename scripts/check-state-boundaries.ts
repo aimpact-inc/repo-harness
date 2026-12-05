@@ -13,6 +13,7 @@ import {
   SyntaxKind,
   isAssignmentOperator,
   isArrayBindingPattern,
+  isAwaitExpression,
   isBinaryExpression,
   isCallExpression,
   isClassDeclaration,
@@ -45,6 +46,7 @@ import {
   isTypeAliasDeclaration,
   isVariableDeclaration,
   isVariableStatement,
+  isYieldExpression,
   type BindingName,
   type CallExpression,
   type Identifier,
@@ -78,7 +80,13 @@ const CAPABILITY_SOURCE = 'src/core/capabilities/registry.ts';
 const CAPABILITY_SCRIPT = 'scripts/capability-resolver.ts';
 const CAPABILITY_PROJECTION = 'assets/templates/helpers/capability-resolver.ts';
 const STATE_SNAPSHOT_ADAPTER = 'src/cli/hook/state-snapshot.ts';
-const RETIRED_WORKFLOW_PROFILE_ADAPTER = 'src/cli/hook/workflow-profile.ts';
+const BOSS_WRITE_RUN_SOURCE = 'src/effects/operator/write-run.ts';
+const BOSS_ADVISOR_ROUTE_SOURCE = 'src/effects/operator/advisor-seat-route.ts';
+const RETIRED_ADAPTER_PATHS = [
+  'src/cli/hook/workflow-profile.ts',
+  'src/operator-web',
+  'packages/operator-web',
+] as const;
 
 const CANONICAL_SYMBOL_OWNERS: Readonly<Record<string, string>> = {
   WorkflowProfile: 'src/core/workflow/profile.ts',
@@ -886,6 +894,93 @@ function checkGeneratedCapabilityProjection(
   }
 }
 
+/**
+ * Enforces the BossCommandSend.tla single-step atomicity assumptions directly in AST:
+ * 1) `runOperatorWrite` (`write-run.ts`) holds `withAuditLock` callbacks synchronously with zero `await`/`yield`.
+ * 2) `advisorBossCommandWriteRoute` (`advisor-seat-route.ts`) computes `earlierSends` + `advisorBossCooldownSeconds`
+ *    synchronously at the start of `execute` before any `await`.
+ */
+function checkBossCommandAtomicity(
+  repoRoot: string,
+  writeRunSource: SourceFile | undefined,
+  advisorRouteSource: SourceFile | undefined,
+  violations: StateBoundaryViolation[],
+): void {
+  if (writeRunSource) {
+    let lockCalls = 0;
+    visit(writeRunSource, (node) => {
+      if (!isCallExpression(node) || callName(node.expression) !== 'withAuditLock') return;
+      lockCalls += 1;
+      const callback = node.arguments[1];
+      if (!callback) return;
+      visit(callback, (inner) => {
+        if (isAwaitExpression(inner) || isYieldExpression(inner)) {
+          violations.push(nodeViolation(
+            repoRoot,
+            writeRunSource,
+            inner,
+            'BOSS_COMMAND_AWAIT_UNDER_LOCK',
+            'withAuditLock critical section in write-run.ts must stay synchronous (BossCommandSend.tla Admit/Record invariant)',
+          ));
+        }
+      });
+    });
+    if (lockCalls < 2) {
+      violations.push(violation(
+        'BOSS_COMMAND_LOCK_MISSING',
+        BOSS_WRITE_RUN_SOURCE,
+        'runOperatorWrite must guard both intent admission and result recording through withAuditLock',
+      ));
+    }
+  }
+
+  if (advisorRouteSource) {
+    let checkedExecute = false;
+    visit(advisorRouteSource, (node) => {
+      if (!isFunctionDeclaration(node) || node.name?.text !== 'advisorBossCommandWriteRoute') return;
+      visit(node, (prop) => {
+        if (!isPropertyAssignment(prop) || !isIdentifier(prop.name) || prop.name.text !== 'execute') return;
+        checkedExecute = true;
+        let cooldownPos = -1;
+        visit(prop.initializer, (inner) => {
+          if (isCallExpression(inner) && callName(inner.expression) === 'advisorBossCooldownSeconds') {
+            cooldownPos = inner.getStart(advisorRouteSource);
+          }
+        });
+        if (cooldownPos < 0) {
+          violations.push(nodeViolation(
+            repoRoot,
+            advisorRouteSource,
+            prop,
+            'BOSS_COMMAND_COOLDOWN_MISSING',
+            'advisorBossCommandWriteRoute execute must evaluate advisorBossCooldownSeconds synchronously under the target lock',
+          ));
+          return;
+        }
+        visit(prop.initializer, (inner) => {
+          // Nested callbacks passed to input.admit(...) run after cooldown evaluation; check only outer execute statements before cooldownPos.
+          if ((isAwaitExpression(inner) || isYieldExpression(inner)) && inner.getStart(advisorRouteSource) < cooldownPos) {
+            violations.push(nodeViolation(
+              repoRoot,
+              advisorRouteSource,
+              inner,
+              'BOSS_COMMAND_AWAIT_UNDER_LOCK',
+              'advisorBossCommandWriteRoute must not await before advisorBossCooldownSeconds completes (BossCommandSend.tla Admit invariant)',
+            ));
+          }
+        });
+      });
+    });
+    if (!checkedExecute) {
+      violations.push(violation(
+        'BOSS_COMMAND_COOLDOWN_MISSING',
+        BOSS_ADVISOR_ROUTE_SOURCE,
+        'advisorBossCommandWriteRoute execute handler was not found',
+      ));
+    }
+  }
+}
+
 function isTierSource(file: string): boolean {
   return !file.endsWith('.d.ts') && !/\.test\.tsx?$/.test(file);
 }
@@ -1180,12 +1275,14 @@ export async function checkStateBoundaries(
         violations.push(violation('REQUIRED_PATH_MISSING', file, `required architecture file is missing: ${file}`));
       }
     }
-    if (existsSync(resolve(repoRoot, RETIRED_WORKFLOW_PROFILE_ADAPTER))) {
-      violations.push(violation(
-        'RETIRED_ADAPTER_PATH',
-        RETIRED_WORKFLOW_PROFILE_ADAPTER,
-        'temporary workflow-profile adapter/re-export is forbidden at Sprint close',
-      ));
+    for (const retiredPath of RETIRED_ADAPTER_PATHS) {
+      if (existsSync(resolve(repoRoot, retiredPath))) {
+        violations.push(violation(
+          'RETIRED_ADAPTER_PATH',
+          retiredPath,
+          `retired path ${retiredPath} is forbidden`,
+        ));
+      }
     }
 
     const sourceFiles = [...new Set([
@@ -1230,6 +1327,12 @@ export async function checkStateBoundaries(
     checkCapabilityScript(repoRoot, parsed.sources.get(CAPABILITY_SCRIPT), violations);
     checkStateSnapshotAdapter(repoRoot, parsed.sources.get(STATE_SNAPSHOT_ADAPTER), violations);
     checkGeneratedCapabilityProjection(repoRoot, violations);
+    checkBossCommandAtomicity(
+      repoRoot,
+      parsed.sources.get(BOSS_WRITE_RUN_SOURCE),
+      parsed.sources.get(BOSS_ADVISOR_ROUTE_SOURCE),
+      violations,
+    );
 
     const sorted = sortedViolations(violations);
     return { ok: sorted.length === 0, filesChecked: parsed.sources.size, violations: sorted };

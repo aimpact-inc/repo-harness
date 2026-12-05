@@ -2,12 +2,13 @@ import { beforeAll, describe, expect, test } from 'bun:test';
 import { recordInstallOwnership, seedGlobalPackageFixture } from './helpers/install-ownership';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
-import { dirname, isAbsolute, join } from 'path';
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'path';
 import { execFileSync, spawnSync } from 'child_process';
+import { test as testWithContext } from 'node:test';
 import { ANTIGRAVITY_GUARD_DENIAL } from '../src/cli/hook/host-adapter';
 import { runBashMutationGuard } from '../src/cli/hook/mutation-bash';
 import { runMutationGuard } from '../src/cli/hook/mutation-guard';
-import { bashSafetyDenial, ledgerCreated, registerInstallLedger } from '../src/cli/hook/safety-hook';
+import { bashSafetyDenial, ledgerCreated, registerInstallLedger, underRoot, windowsAntigravitySafetyDenial } from '../src/cli/hook/safety-hook';
 import { createdPaths } from '../src/effects/host-config/path-records';
 import { hostConfigPaths } from '../src/effects/host-config/store';
 import { getRoute } from '../src/cli/hook/route-registry';
@@ -53,6 +54,124 @@ function failureRecords(cwd: string): Array<Record<string, unknown>> {
 
 const HOOK_ENTRY = join(import.meta.dir, '../src/cli/hook-entry.ts');
 beforeAll(() => { seedGlobalPackageFixture(); });
+
+function withWindowsAntigravityFixture(check: (fixture: {
+  run: (command: string) => number;
+  source: string;
+  inside: string;
+  outside: string;
+}) => void) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agy-windows-guard-')));
+  try {
+    const repoRoot = join(root, 'repo');
+    mkdirSync(repoRoot);
+    const [source, inside, outside] = [join(repoRoot, 'README.txt'), join(repoRoot, 'output.txt'), join(root, 'output.txt')];
+    writeFileSync(join(repoRoot, '.env'), 'FAKE=synthetic-fixture\n');
+    for (const file of [source, inside, outside]) writeFileSync(file, 'fixture\n');
+    const run = (command: string) => runBashMutationGuard({
+      repoRoot, payload: { cwd: repoRoot, tool_input: { command } },
+      identity: hookIdentity({ host: 'antigravity' }), env: {},
+    }, 'win32').exitCode;
+    check({ run, source, inside, outside });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+describe('safety hook: Windows Antigravity commands', () => {
+  test('refuses case aliases of credential stores', () => withWindowsAntigravityFixture(({ run, source }) => {
+    expect(run(`type "${join(dirname(source), '.ENV')}"`)).toBe(2);
+    expect(run(`type "${source}"`)).toBe(0);
+  }));
+
+  testWithContext('refuses a Windows short name for a credential store', { skip: process.platform !== 'win32' }, (context) =>
+    withWindowsAntigravityFixture(({ inside }) => {
+      // HOME isolation puts os.tmpdir() on the checkout drive, which can have 8.3 names disabled.
+      const systemRoot = process.env.SystemRoot;
+      if (!systemRoot || !isAbsolute(systemRoot)) throw new Error('Expected an absolute Windows SystemRoot');
+      const parent = mkdtempSync(join(systemRoot, 'Temp', 'agy-credential-short-name-'));
+      try {
+        const credential = join(parent, 'credentials.json');
+        writeFileSync(credential, '{}\n');
+        const shortName = spawnSync('cmd.exe', ['/d', '/e:on', '/c', 'for %I in (credentials.json) do @echo %~sI'], {
+          cwd: parent, encoding: 'utf8', windowsVerbatimArguments: true,
+        });
+        if (shortName.error) throw shortName.error;
+        expect(shortName.status).toBe(0);
+        const spelling = shortName.stdout.trim();
+        expect(spelling).not.toBe('');
+        if (basename(spelling).toLowerCase() === basename(credential)) {
+          context.skip('The volume did not assign a short name to the fixture');
+          return;
+        }
+        const shortPath = resolve(parent, spelling);
+        const scope = { repoRoot: dirname(inside), env: {}, host: 'antigravity' } as const;
+        expect(windowsAntigravitySafetyDenial(`type "${shortPath}"`, scope)?.guard).toBe('CredentialGuard');
+        expect(windowsAntigravitySafetyDenial(`copy "${shortPath}" "${inside}"`, scope)?.guard).toBe('CredentialGuard');
+      } finally {
+        rmSync(parent, { recursive: true, force: true });
+      }
+    }));
+
+  test('refuses native wildcard reads', () => withWindowsAntigravityFixture(({ run }) => {
+    for (const command of ['type *', 'Get-Content -Path *']) expect(run(command)).toBe(2);
+  }));
+
+  test('refuses run_command writes outside the checkout', () => withWindowsAntigravityFixture(({ run, inside, outside }) => {
+    for (const command of [
+      `del "${outside}"`, `erase "${outside}"`, `Remove-Item "${outside}"`,
+      `Set-Content "${outside}" fixture`, `Clear-Content "${outside}"`, `echo fixture > "${outside}"`,
+    ]) expect(run(command)).toBe(2);
+    expect(run(`del "${inside}"`)).toBe(0);
+  }));
+
+  test('keeps canonical checkout components case-sensitive', () => {
+    const checkout = resolve('Work', 'Repo');
+    const root = checkout.split(sep);
+    const sibling = join(dirname(checkout), 'REPO');
+    expect(underRoot(root, checkout, true)).toBe(true);
+    expect(underRoot(root, join(checkout, 'notes.txt'))).toBe(true);
+    expect(underRoot(root, sibling, true)).toBe(false);
+    expect(underRoot(root, join(sibling, 'notes.txt'))).toBe(false);
+  });
+
+  test('checks the destination of a native copy', () => withWindowsAntigravityFixture(({ run, source, inside, outside }) => {
+    for (const command of [
+      `copy "${source}" "${outside}"`, `copy /Y "${source}" "${outside}"`,
+      `Copy-Item "${source}" -Destination "${outside}"`,
+    ]) expect(run(command)).toBe(2);
+    expect(run(`copy "${source}" "${inside}"`)).toBe(0);
+    if (process.platform === 'win32') {
+      const differentCase = join(dirname(outside), 'REPO', basename(inside));
+      expect(run(`copy "${source}" "${differentCase}"`)).toBe(0);
+    }
+  }));
+
+  test('allows quoted paths under a non-ASCII profile', () => withWindowsAntigravityFixture(({ run, inside, outside }) => {
+    const profile = join(dirname(outside), "Renée's (QA)~");
+    mkdirSync(profile);
+    const source = join(profile, 'source.txt');
+    writeFileSync(source, 'fixture\n');
+    expect(run(`type "${source}"`)).toBe(0);
+    expect(run(`copy "${source}" "${inside}"`)).toBe(0);
+  }));
+
+  test('allows quoted paths with an Arabic-Indic digit', () => withWindowsAntigravityFixture(({ run, outside }) => {
+    const release = join(dirname(outside), 'Release ٢');
+    mkdirSync(release);
+    const source = join(release, 'source.txt');
+    writeFileSync(source, 'fixture\n');
+    expect(run(`type "${source}"`)).toBe(0);
+  }));
+
+  test('refuses a quoted path whose parent resolves outside the checkout', () => withWindowsAntigravityFixture(({ run, source, inside, outside }) => {
+    const alias = join(dirname(inside), "Renée's (QA)~");
+    symlinkSync(dirname(outside), alias, 'junction');
+    const target = join(alias, 'output.txt');
+    expect(run(`type "${target}"`)).toBe(0);
+    expect(run(`copy "${source}" "${target}"`)).toBe(2);
+  }));
+});
 
 describe('safety hook: Bash host route', () => {
   posixOnly('refuses credential reads, outside overwrites and whole-repository deletes; creates, appends and worktree writes pass', () => {

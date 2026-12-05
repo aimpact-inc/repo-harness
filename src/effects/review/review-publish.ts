@@ -14,7 +14,9 @@ import {
   type ReviewPublishReceipt,
   type ReviewRecordSeat,
 } from '../../core/review/review-publish';
+import type { InstallProfile } from '../../core/skill-surface/plugin-manifest';
 import { errorMessage } from '../../core/evidence/error-message';
+import { readRecordedInstallProfile } from '../host-config/install-state';
 import { acquireExclusiveDirectoryLock, ExclusiveLockContentionError } from '../locking/exclusive-directory-lock';
 import { repoHarnessHome } from '../repo-harness-home';
 import { hcGet, hcList, HerdrCoreError, RH_ATTENTION_SERVICE_LABELS, RH_LABEL, type HcTerminal } from '../terminal/herdr-core';
@@ -23,6 +25,7 @@ import {
   createGhRunner,
   GhMutationUnknownError,
   ghJson,
+  ghValue,
   prHead,
   prDiffLines,
   prIssueComments,
@@ -39,6 +42,7 @@ import {
   type ReviewPublishGhRunner,
   type PullRequestHead,
 } from './review-publish-gh';
+import { readRestReviewThreads } from '../publication/merge-readiness-reviews';
 
 export {
   ReviewPublishError,
@@ -56,9 +60,9 @@ export interface ReviewPublishResult {
   readonly review_url: string;
   readonly record_url: string;
   readonly threads: number;
-  /** Node ids of the earlier-round threads that publish replied on and resolved. */
+  /** Thread IDs of the earlier-round threads that publish replied on and resolved (`PRRT_` on local, root comment IDs on cloud). */
   readonly resolved_threads: readonly string[];
-  /** Confirmed node ids that were already resolved; publish left them unchanged. */
+  /** Confirmed thread IDs that were already resolved; publish left them unchanged. */
   readonly already_resolved_threads: readonly string[];
 }
 
@@ -69,6 +73,7 @@ export interface ReviewPublishInput {
   readonly ownerRecord?: string;
   readonly seat: ReviewRecordSeat;
   readonly ghBin?: string;
+  readonly env?: NodeJS.ProcessEnv;
   /** Test seam. Production runs the configured gh binary. */
   readonly ghRunner?: ReviewPublishGhRunner;
   /** Test seam. Defaults to 60s wait for concurrent publishers of the same receipt. */
@@ -168,9 +173,10 @@ function withPublishLock<T>(
   seat: ReviewRecordSeat,
   receipt: ReviewPublishReceipt,
   waitTimeoutMs: number,
+  env: NodeJS.ProcessEnv | undefined,
   run: () => T,
 ): T {
-  const root = join(repoHarnessHome(), 'review-publish');
+  const root = join(repoHarnessHome(env), 'review-publish');
   mkdirSync(root, { recursive: true, mode: 0o700 });
   const canonicalRoot = realpathSync(root);
   const key = sha256Hex(`${slug.toLowerCase()}#${prNumber}#${seat}#r${receipt.round}#${receipt.subject_sha}`);
@@ -202,7 +208,7 @@ function withPublishLock<T>(
   }
 }
 
-function readReceipt(path: string): ReviewPublishReceipt {
+function readReceipt(path: string, profile: InstallProfile): ReviewPublishReceipt {
   let bytes: Buffer;
   try {
     const stat = lstatSync(path);
@@ -220,13 +226,13 @@ function readReceipt(path: string): ReviewPublishReceipt {
     if (!(error instanceof FileSyntaxError)) throw error;
     throw new ReviewPublishError('review_receipt_invalid', 'review receipt is not valid JSON', 2);
   }
-  return parseReceipt(value);
+  return parseReceipt(value, profile);
 }
 
 /** The one receipt validator; `review publish` and `review collect` both end here. */
-export function parseReceipt(value: unknown): ReviewPublishReceipt {
+export function parseReceipt(value: unknown, profile: InstallProfile): ReviewPublishReceipt {
   try {
-    return validateReviewPublishReceipt(value);
+    return validateReviewPublishReceipt(value, profile);
   } catch (error) {
     throw new ReviewPublishError('review_receipt_invalid', errorMessage(error), 2);
   }
@@ -254,17 +260,20 @@ export function readPrHeadSha(input: Omit<ReviewPublishInput, 'seat'>): string {
 }
 
 export function publishReview(input: ReviewPublishInput & { readonly receiptPath: string }): ReviewPublishResult {
-  return publishReceiptInternal(input, readReceipt(input.receiptPath), true);
+  const profile = readRecordedInstallProfile(input.env);
+  return publishReceiptInternal(input, readReceipt(input.receiptPath, profile), true, profile);
 }
 
-export function publishReceipt(input: ReviewPublishInput, receipt: ReviewPublishReceipt): ReviewPublishResult {
-  return publishReceiptInternal(input, receipt, false);
+/** Publish a receipt that `parseReceipt` already validated under `profile`. */
+export function publishReceipt(input: ReviewPublishInput, receipt: ReviewPublishReceipt, profile: InstallProfile): ReviewPublishResult {
+  return publishReceiptInternal(input, receipt, false, profile);
 }
 
 function publishReceiptInternal(
   input: ReviewPublishInput,
   receipt: ReviewPublishReceipt,
   rejectLiveAutoCollect: boolean,
+  profile: InstallProfile,
 ): ReviewPublishResult {
   if (!Number.isSafeInteger(input.prNumber) || input.prNumber < 1) {
     throw new ReviewPublishError('review_receipt_invalid', 'review publish requires a positive PR number', 2);
@@ -280,7 +289,7 @@ function publishReceiptInternal(
     throw new ReviewPublishError('review_subject_stale',
       'review receipt subject ' + receipt.subject_sha + ' is not the PR head ' + pr.headSha + '; nothing was posted', 2);
   }
-  checkOwnerRecord(input.ownerRecord, receipt.round, pr, input.prNumber);
+  checkOwnerRecord(input.ownerRecord, receipt.round, pr, input.prNumber, run);
   if (rejectLiveAutoCollect) {
     let binding: { readonly seatTerminal: string; readonly watcherTerminal: string } | null;
     try {
@@ -299,8 +308,8 @@ function publishReceiptInternal(
     }
   }
   const claimBody = renderAcceptanceClaim(receipt, input.ownerRecord, input.seat);
-  return withPublishLock(pr.slug, input.prNumber, input.seat, receipt, input.lockWaitTimeoutMs ?? DEFAULT_LOCK_WAIT_MS,
-    () => publishReceiptLocked(input, receipt, run, pr, claimBody));
+  return withPublishLock(pr.slug, input.prNumber, input.seat, receipt, input.lockWaitTimeoutMs ?? DEFAULT_LOCK_WAIT_MS, input.env,
+    () => publishReceiptLocked(input, receipt, run, pr, claimBody, profile));
 }
 
 function publishReceiptLocked(
@@ -309,6 +318,7 @@ function publishReceiptLocked(
   run: ReviewPublishGhRunner,
   pr: PullRequestHead,
   claimBody: string,
+  profile: InstallProfile,
 ): ReviewPublishResult {
   let diffLines: ReviewDiffLines;
   let comments: readonly Record<string, unknown>[];
@@ -316,7 +326,7 @@ function publishReceiptLocked(
   try {
     diffLines = prDiffLines(run, pr.slug, input.prNumber);
     comments = prIssueComments(run, pr.slug, input.prNumber);
-    alreadyResolved = checkConfirmedThreads(run, pr.slug, input.prNumber, receipt);
+    alreadyResolved = checkConfirmedThreads(run, pr.slug, input.prNumber, receipt, profile);
   } catch (error) {
     if (error instanceof ReviewPublishError) throw error;
     throw new ReviewPublishError('review_publish_provider_unavailable', 'nothing was posted: ' + errorMessage(error), 1);
@@ -420,27 +430,59 @@ function publishReceiptLocked(
   const reply = renderConfirmedReply(receipt, recordUrl);
   const pending = receipt.confirmed_fixed.filter((id) => !alreadyResolved.has(id));
   const resolved: string[] = [];
-  for (const id of pending) {
-    // Only the mutation payload confirms a thread write; any other answer may
-    // follow an accepted write, so it is an unknown outcome.
-    for (const [stage, args, confirmed] of [
-      ['reply', ['-f', 'query=' + REPLY_MUTATION, '-f', 'id=' + id, '-f', 'body=' + reply],
-        (data: unknown) => { const url = field(field(field(data, 'addPullRequestReviewThreadReply'), 'comment'), 'url'); return typeof url === 'string' && url !== ''; }],
-      ['resolve', ['-f', 'query=' + RESOLVE_MUTATION, '-f', 'id=' + id],
-        (data: unknown) => field(field(field(data, 'resolveReviewThread'), 'thread'), 'isResolved') === true],
-    ] as const) {
+  if (profile === 'cloud') {
+    const path = `repos/${pr.slug}/pulls/${input.prNumber}`;
+    for (const id of pending) {
+      let stage = 'reply';
       const done = 'record ' + recordUrl + '; resolved threads: ' + (resolved.join(', ') || 'none')
         + '; unresolved threads: ' + pending.slice(resolved.length).join(', ');
-      confirmHead(stage + ' on thread ' + id, '; ' + done);
       try {
-        const response = ghJson(run, ['api', 'graphql', '--hostname', 'github.com', ...args], undefined, { mutation: true });
-        if (!confirmed(response.data)) throw new GhMutationUnknownError('the ' + stage + ' response does not confirm the write');
+        confirmHead(stage + ' on thread ' + id, '; ' + done);
+        const comment = ghJson(run, ['api', `${path}/comments/${id}/replies`, '--hostname', 'github.com', '--method', 'POST', '--input', '-'],
+          JSON.stringify({ body: reply }), { mutation: true });
+        if (comment.in_reply_to_id !== Number(id) || typeof comment.html_url !== 'string' || comment.html_url === '') {
+          throw new GhMutationUnknownError('the reply response does not confirm the write');
+        }
+        stage = 'resolve';
+        confirmHead(stage + ' on thread ' + id, '; ' + done);
+        ghValue(run, ['api', `${path}/ccr/comments/${id}/resolve`, '--hostname', 'github.com', '--method', 'POST'],
+          undefined, { mutation: true, empty: true });
+        try {
+          const threads = readRestReviewThreads(args => ghValue(run, [...args, '--hostname', 'github.com']), path);
+          if (!threads.some(thread => thread.root_id === Number(id) && thread.resolved)) throw new Error('thread is not resolved');
+        } catch (error) {
+          throw new GhMutationUnknownError('the resolve readback does not confirm the write', error);
+        }
       } catch (error) {
+        if (error instanceof ReviewPublishError) throw error;
         if (error instanceof GhMutationUnknownError) throw unknownOutcome('the ' + stage + ' outcome on thread ' + id + ' is unknown; ' + done + '; inspection is required before any retry: ' + errorMessage(error), posted, error);
         throw partial('the ' + stage + ' on thread ' + id + ' failed after the record; ' + done + ': ' + errorMessage(error), posted, error);
       }
+      resolved.push(id);
     }
-    resolved.push(id);
+  } else {
+    for (const id of pending) {
+      // Only the mutation payload confirms a thread write; any other answer may
+      // follow an accepted write, so it is an unknown outcome.
+      for (const [stage, args, confirmed] of [
+        ['reply', ['-f', 'query=' + REPLY_MUTATION, '-f', 'id=' + id, '-f', 'body=' + reply],
+          (data: unknown) => { const url = field(field(field(data, 'addPullRequestReviewThreadReply'), 'comment'), 'url'); return typeof url === 'string' && url !== ''; }],
+        ['resolve', ['-f', 'query=' + RESOLVE_MUTATION, '-f', 'id=' + id],
+          (data: unknown) => field(field(field(data, 'resolveReviewThread'), 'thread'), 'isResolved') === true],
+      ] as const) {
+        const done = 'record ' + recordUrl + '; resolved threads: ' + (resolved.join(', ') || 'none')
+          + '; unresolved threads: ' + pending.slice(resolved.length).join(', ');
+        confirmHead(stage + ' on thread ' + id, '; ' + done);
+        try {
+          const response = ghJson(run, ['api', 'graphql', '--hostname', 'github.com', ...args], undefined, { mutation: true });
+          if (!confirmed(response.data)) throw new GhMutationUnknownError('the ' + stage + ' response does not confirm the write');
+        } catch (error) {
+          if (error instanceof GhMutationUnknownError) throw unknownOutcome('the ' + stage + ' outcome on thread ' + id + ' is unknown; ' + done + '; inspection is required before any retry: ' + errorMessage(error), posted, error);
+          throw partial('the ' + stage + ' on thread ' + id + ' failed after the record; ' + done + ': ' + errorMessage(error), posted, error);
+        }
+      }
+      resolved.push(id);
+    }
   }
   return Object.freeze({
     ok: true as const,

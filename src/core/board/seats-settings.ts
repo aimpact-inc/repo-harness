@@ -21,21 +21,31 @@ import {
 } from './seats-settings-migration';
 
 export const WORKER_SEAT_IDS = ['worker', 'worker-deep', 'worker-opus', 'worker-neon', 'worker-neon-deep', 'worker-light'] as const;
-export type WorkerSeatId = typeof WORKER_SEAT_IDS[number];
+export type BuiltinWorkerSeatId = typeof WORKER_SEAT_IDS[number];
+export const CUSTOM_WORKER_SEAT_ID = /^worker-[a-z0-9][a-z0-9-]{0,30}$/u;
+export type CustomWorkerSeatId = `worker-${string}`;
+export type WorkerSeatId = BuiltinWorkerSeatId | CustomWorkerSeatId;
 export const FRONTEND_SEAT_IDS = ['worker-opus', 'worker-neon'] as const;
 export const ROUTING_CLASSES = ['important_deep', 'important_fast', 'simple_deep', 'simple_fast', 'frontend'] as const;
 export type RoutingClass = typeof ROUTING_CLASSES[number];
 export const SEAT_IDS = ['orchestrator', 'advisor', 'council', ...WORKER_SEAT_IDS, 'gatekeeper', 'gatekeeper-fallback', 'gatekeeper-light', 'reviewer'] as const;
-export type SeatId = typeof SEAT_IDS[number];
+export type BuiltinSeatId = typeof SEAT_IDS[number];
+export type SeatId = BuiltinSeatId | CustomWorkerSeatId;
 /** The gatekeeper-fallback seat launches only as the effective gatekeeper (#2253), under the gatekeeper label and brief. */
 export type LaunchSeatId = Exclude<SeatId, 'gatekeeper-fallback'>;
-export const LAUNCH_SEAT_IDS = SEAT_IDS.filter((id): id is LaunchSeatId => id !== 'gatekeeper-fallback');
+export const LAUNCH_SEAT_IDS = SEAT_IDS.filter((id): id is Exclude<BuiltinSeatId, 'gatekeeper-fallback'> => id !== 'gatekeeper-fallback');
 /** The seats that may be null in the section. */
 export type OptionalSeatId = 'worker-neon-deep' | 'worker-light' | 'gatekeeper-fallback' | 'council';
-export const isCouncilSeat = (id: SeatId): boolean => id === 'council';
-export const isOptionalSeat = (id: SeatId): id is OptionalSeatId => id === 'worker-neon-deep' || id === 'worker-light' || id === 'gatekeeper-fallback' || isCouncilSeat(id);
-export const isReviewSeat = (id: SeatId): boolean => id === 'gatekeeper' || id === 'gatekeeper-fallback' || id === 'gatekeeper-light' || id === 'reviewer';
-export const isWorkerSeat = (seat: SeatId): seat is WorkerSeatId => WORKER_SEAT_IDS.includes(seat as WorkerSeatId);
+export const isBuiltinSeatId = (id: string): id is BuiltinSeatId => (SEAT_IDS as readonly string[]).includes(id);
+export const isBuiltinWorkerSeatId = (id: string): id is BuiltinWorkerSeatId => (WORKER_SEAT_IDS as readonly string[]).includes(id);
+export const isCustomWorkerSeatId = (id: string): id is CustomWorkerSeatId => CUSTOM_WORKER_SEAT_ID.test(id) && !isBuiltinSeatId(id);
+export const isSeatId = (id: string): id is SeatId => isBuiltinSeatId(id) || isCustomWorkerSeatId(id);
+export const isLaunchSeatId = (id: string): id is LaunchSeatId => id !== 'gatekeeper-fallback' && isSeatId(id);
+export const isCouncilSeat = (id: string): id is 'council' => id === 'council';
+export const isOptionalSeat = (id: string): id is OptionalSeatId => id === 'worker-neon-deep' || id === 'worker-light' || id === 'gatekeeper-fallback' || isCouncilSeat(id);
+export const isReviewSeat = (id: string): id is 'gatekeeper' | 'gatekeeper-fallback' | 'gatekeeper-light' | 'reviewer' =>
+  id === 'gatekeeper' || id === 'gatekeeper-fallback' || id === 'gatekeeper-light' || id === 'reviewer';
+export const isWorkerSeat = (seat: string): seat is WorkerSeatId => isBuiltinWorkerSeatId(seat) || isCustomWorkerSeatId(seat);
 
 /** The runtimes that run in a Herdr pane. */
 export const SEAT_RUNTIMES = ['claude', 'codex', 'pi', 'agy'] as const;
@@ -182,13 +192,56 @@ export type SeatRoutingV1 = { readonly [task in RoutingClass]: readonly WorkerSe
 };
 export const ROUTING_KEYS = [...ROUTING_CLASSES, 'claude_saving_below_remaining', 'claude_hyper_at_or_above_remaining',
   'exhausted_at_or_above_used', 'codex_credit_mode', 'codex_credit_floor', 'low_quota_explorer', 'unavailable_pi_providers'] as const satisfies readonly (keyof SeatRoutingV1)[];
-export type SeatsConfigV1 = { readonly [seat in Exclude<SeatId, OptionalSeatId>]: SeatConfigV1 } & {
+export type SeatsConfigV1 = { readonly [seat in Exclude<BuiltinSeatId, OptionalSeatId>]: SeatConfigV1 } & {
   readonly [seat in OptionalSeatId]: SeatConfigV1 | null;
 } & {
   readonly routing: SeatRoutingV1;
+  /** Custom worker seats keyed by `worker-<name>` (`^worker-[a-z0-9][a-z0-9-]{0,30}$`), never a built-in id. */
+  readonly custom?: Readonly<Record<string, SeatConfigV1>>;
   /** Pi role model overrides. An omitted role uses its recommended model. */
   readonly pi_sub_agent_models?: PiSubAgentModels;
 };
+
+export function customSeatIds(seats: Pick<SeatsConfigV1, 'custom'>): readonly CustomWorkerSeatId[] {
+  return seats.custom === undefined ? [] : (Object.keys(seats.custom) as CustomWorkerSeatId[]).sort();
+}
+
+export function allSeatIds(seats: Pick<SeatsConfigV1, 'custom'>): readonly SeatId[] {
+  return [...SEAT_IDS, ...customSeatIds(seats)];
+}
+
+export function getSeatConfig<Id extends Exclude<BuiltinSeatId, OptionalSeatId>>(seats: SeatsConfigV1, id: Id): SeatConfigV1;
+export function getSeatConfig(seats: SeatsConfigV1, id: SeatId): SeatConfigV1 | null;
+export function getSeatConfig(seats: SeatsConfigV1, id: SeatId): SeatConfigV1 | null {
+  if (isBuiltinSeatId(id)) return seats[id];
+  return seats.custom?.[id] ?? null;
+}
+
+export function withSeatConfig(seats: SeatsConfigV1, id: SeatId, config: SeatConfigV1 | null): SeatsConfigV1 {
+  if (isBuiltinSeatId(id)) {
+    return { ...seats, [id]: config } as SeatsConfigV1;
+  }
+  const nextCustom: Record<string, SeatConfigV1> = { ...(seats.custom ?? {}) };
+  if (config === null) {
+    delete nextCustom[id];
+  } else {
+    nextCustom[id] = config;
+  }
+  const keys = Object.keys(nextCustom).sort();
+  if (keys.length === 0) {
+    const { custom: _removed, ...rest } = seats;
+    return rest;
+  }
+  return {
+    ...seats,
+    custom: Object.fromEntries(keys.map(key => [key, nextCustom[key]!])),
+  };
+}
+
+export function seatConfigField(id: SeatId, field?: string): string {
+  const base = isBuiltinSeatId(id) ? `seats.${id}` : `seats.custom.${id}`;
+  return field === undefined ? base : `${base}.${field}`;
+}
 
 export const SEAT_SCAFFOLD_SUB_AGENTS = Object.freeze(['deep-reasoner', 'explorer'] as const);
 export type SeatScaffoldSubAgent = typeof SEAT_SCAFFOLD_SUB_AGENTS[number];
@@ -211,7 +264,7 @@ export function isSeatScaffoldSubAgent(role: string): role is SeatScaffoldSubAge
 const EXPLORER_ONLY_FLEET = Object.freeze(['explorer'] as const satisfies readonly SeatScaffoldSubAgent[]);
 const EMPTY_FLEET = Object.freeze([] as const satisfies readonly SeatScaffoldSubAgent[]);
 
-export const ALLOWED_SEAT_FLEET_ROLES: Readonly<Record<SeatId, readonly SeatScaffoldSubAgent[]>> = Object.freeze({
+export const ALLOWED_SEAT_FLEET_ROLES: Readonly<Record<BuiltinSeatId, readonly SeatScaffoldSubAgent[]>> = Object.freeze({
   orchestrator: EXPLORER_ONLY_FLEET,
   advisor: SEAT_SCAFFOLD_SUB_AGENTS,
   council: EXPLORER_ONLY_FLEET,
@@ -227,12 +280,16 @@ export const ALLOWED_SEAT_FLEET_ROLES: Readonly<Record<SeatId, readonly SeatScaf
   reviewer: EMPTY_FLEET,
 });
 
-const WORKER_TOOLS = Object.freeze(['edit', 'gh', 'mcp', 'net', 'read', 'shell', 'tasks'] as const);
+export function allowedSeatFleetRoles(id: SeatId): readonly SeatScaffoldSubAgent[] {
+  return isBuiltinSeatId(id) ? ALLOWED_SEAT_FLEET_ROLES[id] : EXPLORER_ONLY_FLEET;
+}
+
+export const WORKER_TOOLS: readonly SeatTool[] = Object.freeze(['edit', 'gh', 'mcp', 'net', 'read', 'shell', 'tasks'] as const);
 export const RETIRED_SEAT_FLEET_ROLES = Object.freeze(['deep-worker', 'fast-worker', 'gatekeeper', 'root-cause-prover'] as const);
 const isRetiredFleetRole = (id: SeatId, role: unknown): boolean =>
   RETIRED_SEAT_FLEET_ROLES.some(retired => retired === role)
   || (role === 'harness-evaluator' && isWorkerSeat(id))
-  || (!isReviewSeat(id) && typeof role === 'string' && isSeatScaffoldSubAgent(role) && !(ALLOWED_SEAT_FLEET_ROLES[id] as readonly string[]).includes(role));
+  || (!isReviewSeat(id) && typeof role === 'string' && isSeatScaffoldSubAgent(role) && !(allowedSeatFleetRoles(id) as readonly string[]).includes(role));
 export const REVIEW_TOOLS: readonly SeatTool[] = Object.freeze(['net', 'read', 'shell'] as const);
 export const MAGPIE_DEEPSEEK_FLASH_MODEL = 'magpie/group/deepseek-v4.1-flash';
 const GATEKEEPER_LIGHT_DEFAULT = Object.freeze({
@@ -389,11 +446,11 @@ export interface SeatsRangesV1 {
   /** The agy catalog with each model's effort menu, or null when Antigravity is off or its catalog cannot be read. */
   readonly agy_models: readonly AgyCatalogModel[] | null;
   readonly roles: readonly SeatRoleV1[];
-  readonly seats: { readonly [seat in SeatId]: SeatRangeV1 };
+  readonly seats: { readonly [seat in BuiltinSeatId]: SeatRangeV1 } & { readonly [seat: CustomWorkerSeatId]: SeatRangeV1 | undefined };
   readonly routing: {
     readonly classes: readonly RoutingClass[];
     readonly worker_seats: readonly WorkerSeatId[];
-    readonly frontend_seats: readonly typeof FRONTEND_SEAT_IDS[number][];
+    readonly frontend_seats: readonly (typeof FRONTEND_SEAT_IDS[number] | CustomWorkerSeatId)[];
   };
 }
 
@@ -431,7 +488,7 @@ type AgySeatErrorCode = 'seat_model_invalid' | 'seat_effort_invalid' | 'seat_too
 
 export class AgySeatSettingsError extends SeatsDecodeError {
   constructor(readonly code: AgySeatErrorCode, id: SeatId, field: string) {
-    super(code, `seats.${id}.${field}`);
+    super(code, seatConfigField(id, field));
   }
 }
 
@@ -508,7 +565,7 @@ export function seatModelShapeValid(runtime: SeatRuntime, model: unknown): model
 }
 
 function decodeSeat(id: SeatId, value: unknown, code: string, fromSettingsRequest: boolean): SeatConfigV1 {
-  const at = (name: string | null): never => invalid(code, name === null ? `seats.${id}` : `seats.${id}.${name}`);
+  const at = (name: string | null): never => invalid(code, seatConfigField(id, name ?? undefined));
   // A helper refusal carries no field, so each call names the field it decodes.
   const field = <T>(name: string | null, decode: () => T): T => { try { return decode(); } catch { return at(name); } };
   const record = field(null, () => object(value, ['runtime', 'model', 'advisor_model', 'effort', 'tools', 'fleet'], code, ['runtime', 'model', 'effort', 'tools', 'fleet']));
@@ -532,7 +589,7 @@ function decodeSeat(id: SeatId, value: unknown, code: string, fromSettingsReques
   // Let the Settings save return its typed fleet refusal when the request contains a retired role.
   const retiredFleetRequest = fromSettingsRequest && fleet.some(role => isRetiredFleetRole(id, role));
   if (fleet.length > 0 && !retiredFleetRequest && isReviewSeat(id)) at('fleet');
-  if (runtime !== 'agy' && !fromSettingsRequest && fleet.some(role => !(ALLOWED_SEAT_FLEET_ROLES[id] as readonly string[]).includes(role))) at('fleet');
+  if (runtime !== 'agy' && !fromSettingsRequest && fleet.some(role => !(allowedSeatFleetRoles(id) as readonly string[]).includes(role))) at('fleet');
   const seat: SeatConfigV1 = {
     runtime,
     model,
@@ -546,7 +603,7 @@ function decodeSeat(id: SeatId, value: unknown, code: string, fromSettingsReques
 }
 
 const REQUIRED_SECTION_KEYS = [...SEAT_IDS, 'routing'];
-const SECTION_KEYS = [...REQUIRED_SECTION_KEYS, 'pi_sub_agent_models'];
+const SECTION_KEYS = [...REQUIRED_SECTION_KEYS, 'custom', 'pi_sub_agent_models'];
 const LEGACY_SEAT_RENAMES = Object.freeze([
   ['planner', 'council'],
   ['worker-important', 'worker-opus'],
@@ -561,6 +618,11 @@ export function mapLegacyAgySeats(
   replaceAdvisorTools: ReplaceRetiredAdvisorTools = migrateAdvisorTools,
 ): Record<string, unknown> {
   let next = mapLegacyAgySeatModels(stored, 'seats', [...SEAT_IDS, ...LEGACY_SEAT_IDS], replace);
+  if (isRecord(stored.custom)) {
+    const customIds = Object.keys(stored.custom).filter(isCustomWorkerSeatId);
+    const updatedCustom = mapLegacyAgySeatModels(stored.custom, 'seats.custom', customIds, replace);
+    if (updatedCustom !== stored.custom) next = { ...next, custom: updatedCustom };
+  }
   const subAgents = stored.pi_sub_agent_models;
   if (isRecord(subAgents)) {
     let updated: Record<string, unknown> | undefined;
@@ -599,7 +661,18 @@ function decodeModel(value: unknown, code: string): SeatModelV1 {
   return { model: nullableToken(record.model, code), effort: nullableToken(record.effort, code) };
 }
 
-function decodeRouting(value: unknown, code: string): SeatRoutingV1 {
+function decodeCustomSeats(value: unknown, code: string, fromSettingsRequest: boolean): Readonly<Record<string, SeatConfigV1>> {
+  if (!isRecord(value)) invalid(code, 'seats.custom');
+  const custom: Record<string, SeatConfigV1> = {};
+  for (const id of Object.keys(value).sort()) {
+    // Never echo an untrusted invalid key into `field` (I1).
+    if (!isCustomWorkerSeatId(id)) invalid(code, 'seats.custom');
+    custom[id] = decodeSeat(id, value[id], code, fromSettingsRequest);
+  }
+  return custom;
+}
+
+function decodeRouting(value: unknown, code: string, customIds: readonly CustomWorkerSeatId[] = []): SeatRoutingV1 {
   const record = object(value, ROUTING_KEYS, code);
   const percent = (value: unknown): number => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 100 ? value : invalid(code);
   // The exhaustion line has its own range (#2909); see EXHAUSTED_AT_OR_ABOVE_USED_RANGE.
@@ -608,9 +681,9 @@ function decodeRouting(value: unknown, code: string): SeatRoutingV1 {
     && record.exhausted_at_or_above_used <= EXHAUSTED_AT_OR_ABOVE_USED_RANGE.max ? record.exhausted_at_or_above_used : invalid(code);
   const routes = Object.fromEntries(ROUTING_CLASSES.map(task => {
     const seats = record[task];
-    const allowed = task === 'frontend' ? FRONTEND_SEAT_IDS : WORKER_SEAT_IDS;
+    const allowed: readonly string[] = task === 'frontend' ? [...FRONTEND_SEAT_IDS, ...customIds] : [...WORKER_SEAT_IDS, ...customIds];
     if (!Array.isArray(seats) || seats.length === 0 || new Set(seats).size !== seats.length
-      || seats.some(seat => !(allowed as readonly unknown[]).includes(seat))) invalid(code);
+      || seats.some(seat => typeof seat !== 'string' || !allowed.includes(seat))) invalid(code);
     return [task, seats as readonly WorkerSeatId[]];
   })) as Pick<SeatRoutingV1, RoutingClass>;
   return { ...routes, claude_saving_below_remaining: percent(record.claude_saving_below_remaining),
@@ -625,16 +698,19 @@ function decodeRouting(value: unknown, code: string): SeatRoutingV1 {
 
 function decodeSeatsRecord(record: Record<string, unknown>, code: string, fromSettingsRequest = false): SeatsConfigV1 {
   const seats = Object.fromEntries(SEAT_IDS.filter(id => id in record)
-    .map(id => [id, isOptionalSeat(id) && record[id] === null ? null : decodeSeat(id, record[id], code, fromSettingsRequest)])) as Partial<Pick<SeatsConfigV1, SeatId>>;
-  const routing = 'routing' in record ? decodeRouting(record.routing, code) : undefined;
+    .map(id => [id, isOptionalSeat(id) && record[id] === null ? null : decodeSeat(id, record[id], code, fromSettingsRequest)])) as Partial<Pick<SeatsConfigV1, BuiltinSeatId>>;
+  const custom = 'custom' in record ? decodeCustomSeats(record.custom, code, fromSettingsRequest) : undefined;
+  const customIds = custom === undefined ? [] : (Object.keys(custom) as CustomWorkerSeatId[]);
+  const routing = 'routing' in record ? decodeRouting(record.routing, code, customIds) : undefined;
   if (routing !== undefined) {
     if (!fromSettingsRequest && routing.low_quota_explorer.model === null) invalid(code);
-    if (ROUTING_CLASSES.some(task => routing[task].some(id => seats[id] === null))) invalid(code);
+    if (ROUTING_CLASSES.some(task => routing[task].some(id => isBuiltinSeatId(id) ? seats[id] === null : custom?.[id] === undefined))) invalid(code);
   }
   if (REQUIRED_SECTION_KEYS.some(key => !(key in record))) throw new SeatsConfigMigrationRequiredError();
   const piModels = 'pi_sub_agent_models' in record ? decodePiSubAgentModels(record.pi_sub_agent_models, code) : undefined;
   return {
-    ...(seats as Pick<SeatsConfigV1, SeatId>), routing: routing!,
+    ...(seats as Pick<SeatsConfigV1, BuiltinSeatId>), routing: routing!,
+    ...(custom === undefined || customIds.length === 0 ? {} : { custom }),
     ...(piModels === undefined || Object.keys(piModels).length === 0 ? {} : { pi_sub_agent_models: piModels }),
   };
 }
@@ -645,8 +721,8 @@ function decodeSeats(value: unknown, code: string): SeatsConfigV1 {
 
 /** Find a retired model in a section submitted for save. */
 export function retiredSeatModelField(seats: SeatsConfigV1): string | null {
-  const id = SEAT_IDS.find(seat => isRetiredSeatModel(seats[seat]?.model));
-  if (id !== undefined) return `seats.${id}.model`;
+  const id = allSeatIds(seats).find(seat => isRetiredSeatModel(getSeatConfig(seats, seat)?.model));
+  if (id !== undefined) return seatConfigField(id, 'model');
   if (isRetiredSeatModel(seats.routing.low_quota_explorer.model)) return 'seats.routing.low_quota_explorer.model';
   const role = SEAT_SCAFFOLD_SUB_AGENTS.find(name => isRetiredSeatModel(seats.pi_sub_agent_models?.[name]));
   return role === undefined ? null : `seats.pi_sub_agent_models.${role}`;
@@ -691,13 +767,17 @@ export function migrateLegacySeatsRecord(record: Record<string, unknown>, code =
     delete copy()['gatekeeper-deep'];
   }
   const routing = record.routing;
+  const customKeys = isRecord(record.custom) ? record.custom : undefined;
   if (typeof routing === 'object' && routing !== null && !Array.isArray(routing)) {
     let nextRouting: Record<string, unknown> | undefined;
     const row = routing as Record<string, unknown>;
     for (const task of ROUTING_CLASSES) {
       const list = row[task];
       if (!Array.isArray(list)) continue;
-      const mapped = list.map(entry => entry === 'worker-important' ? 'worker-opus' : entry === 'worker-important-fast' ? 'worker-neon' : entry);
+      const mapped = list.map(entry =>
+        entry === 'worker-important' && !(customKeys !== undefined && Object.hasOwn(customKeys, entry)) ? 'worker-opus'
+          : entry === 'worker-important-fast' && !(customKeys !== undefined && Object.hasOwn(customKeys, entry)) ? 'worker-neon'
+          : entry);
       if (mapped.some((entry, index) => entry !== list[index])) (nextRouting ??= { ...row })[task] = mapped;
     }
     if (nextRouting !== undefined) copy().routing = nextRouting;
@@ -715,6 +795,17 @@ export function stripRetiredSeatFleetRoles(record: Record<string, unknown>): Rec
     if (!Array.isArray(seat.fleet)) continue;
     const fleet = seat.fleet.filter(role => !isRetiredFleetRole(id, role));
     if (fleet.length !== seat.fleet.length) (changed ??= { ...record })[id] = { ...seat, fleet };
+  }
+  if (isRecord(record.custom)) {
+    let changedCustom: Record<string, unknown> | undefined;
+    for (const id of Object.keys(record.custom)) {
+      if (!isCustomWorkerSeatId(id)) continue;
+      const value = record.custom[id];
+      if (!isRecord(value) || !Array.isArray(value.fleet)) continue;
+      const fleet = value.fleet.filter(role => !isRetiredFleetRole(id, role));
+      if (fleet.length !== value.fleet.length) (changedCustom ??= { ...record.custom })[id] = { ...value, fleet };
+    }
+    if (changedCustom !== undefined) (changed ??= { ...record }).custom = changedCustom;
   }
   return changed ?? record;
 }
@@ -763,9 +854,13 @@ export function decodeSeatsConfig(value: unknown): SeatsConfigV1 {
   return seats;
 }
 
-function decodeRoutingRanges(value: unknown, code: string): SeatsRangesV1['routing'] {
+function decodeRoutingRanges(value: unknown, code: string, customIds: readonly CustomWorkerSeatId[] = []): SeatsRangesV1['routing'] {
   const record = object(value, ['classes', 'worker_seats', 'frontend_seats'], code);
-  const ranges = { classes: ROUTING_CLASSES, worker_seats: WORKER_SEAT_IDS, frontend_seats: FRONTEND_SEAT_IDS };
+  const ranges: SeatsRangesV1['routing'] = {
+    classes: ROUTING_CLASSES,
+    worker_seats: [...WORKER_SEAT_IDS, ...customIds],
+    frontend_seats: [...FRONTEND_SEAT_IDS, ...customIds],
+  };
   for (const key of Object.keys(ranges) as (keyof typeof ranges)[]) {
     if (JSON.stringify(record[key]) !== JSON.stringify(ranges[key])) invalid(code);
   }
@@ -781,7 +876,7 @@ function decodeAgyModels(value: unknown, code: string): readonly AgyCatalogModel
   });
 }
 
-function decodeRanges(value: unknown, code: string): SeatsRangesV1 {
+function decodeRanges(value: unknown, code: string, customIds: readonly CustomWorkerSeatId[] = []): SeatsRangesV1 {
   const record = object(value, ['runtimes', 'efforts', 'agy_models', 'roles', 'seats', 'routing'], code);
   if (!Array.isArray(record.runtimes) || !Array.isArray(record.efforts) || !Array.isArray(record.roles)) invalid(code);
   const runtimes = record.runtimes.map((entry) => {
@@ -796,7 +891,8 @@ function decodeRanges(value: unknown, code: string): SeatsRangesV1 {
     if (!isRole(role.name) || typeof role.writable !== 'boolean') invalid(code);
     return { name: role.name, writable: role.writable };
   });
-  const seats = object(record.seats, SEAT_IDS, code);
+  const seatIds: readonly SeatId[] = [...SEAT_IDS, ...customIds];
+  const seats = object(record.seats, seatIds, code);
   const seat = (id: SeatId): SeatRangeV1 => {
     const range = object(seats[id], ['models', 'fleet', 'tools'], code);
     if (!Array.isArray(range.models) || !Array.isArray(range.fleet) || !Array.isArray(range.tools)) invalid(code);
@@ -814,8 +910,8 @@ function decodeRanges(value: unknown, code: string): SeatsRangesV1 {
     efforts: record.efforts.map(effort => text(effort, code)),
     agy_models: record.agy_models === null ? null : decodeAgyModels(record.agy_models, code),
     roles,
-    seats: Object.fromEntries(SEAT_IDS.map(id => [id, seat(id)])) as SeatsRangesV1['seats'],
-    routing: decodeRoutingRanges(record.routing, code),
+    seats: Object.fromEntries(seatIds.map(id => [id, seat(id)])) as SeatsRangesV1['seats'],
+    routing: decodeRoutingRanges(record.routing, code, customIds),
   };
 }
 
@@ -827,9 +923,10 @@ export function decodeSeatsSettings(value: unknown): SeatsSettingsV1 {
   const revision = text(config.revision, code);
   if (!REVISION.test(revision)) invalid(code);
   const { revision: _revision, ...section } = config;
+  const decodedConfig = decodeSeats(section, code);
   return {
-    protocol: 1, kind: 'operator_seats_settings', config: { revision, ...decodeSeats(section, code) },
-    defaults: decodeSeats(record.defaults, code), ranges: decodeRanges(record.ranges, code),
+    protocol: 1, kind: 'operator_seats_settings', config: { revision, ...decodedConfig },
+    defaults: decodeSeats(record.defaults, code), ranges: decodeRanges(record.ranges, code, customSeatIds(decodedConfig)),
   };
 }
 

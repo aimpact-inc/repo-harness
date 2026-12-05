@@ -8,7 +8,7 @@ import { openHostConfigGate } from '../../effects/host-config/gate';
 import { runProcess } from '../../effects/process-runner';
 import { resolvePlatformBashBin } from '../../effects/runtime/protected-helper-platform';
 import { planSkillSync, withHostConfigTransaction } from './install-profile';
-import { parseInstallProfile } from './install-state';
+import { parseInstallProfile } from '../../effects/host-config/install-state';
 import { atomicWriteFileSync } from './shared';
 
 /** Build a new copy in rh's transaction directory. Host publication stays at the gate. */

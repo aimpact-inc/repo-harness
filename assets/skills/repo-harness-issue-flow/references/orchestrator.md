@@ -8,8 +8,8 @@ split, boundaries, parent and child publishing, claims, CI and review-record
 reading, thread resolution, controlled merge eligibility and parent closeout);
 this file does not repeat those rules.
 
-Every Herdr-seat command below is `remote_only` on the `cloud` install profile
-(`src/cli/installer/remote-only.ts`). A coordinator with only `gh` and `git`
+Every Herdr-seat command below declares environment `local` and fails closed
+with `remote_only` on the `cloud` install profile (`rh commands --json`). A coordinator with only `gh` and `git`
 follows `coordinator-gh.md` and hands off the steps in this file to the local
 host.
 
@@ -293,14 +293,18 @@ the eligible seat with more quota left. Launch with
 `rh seats launch <seat> --repository-id <id> --issue <n> --cwd <worktree> --task <packet>`.
 State the boundary in the task. A `none` route waits, or it changes through the seats
 configuration: the owner sets the seat order and each fallback there, and
-the route line then names the first eligible seat. When the gatekeeper
+the route line then names the first eligible seat. When the user asks to add,
+change, or remove a seat, an agent may run `rh seats add <id> --runtime <r> --model <m>`,
+`rh seats set <id>`, or `rh seats remove <id>` (with `--dry-run` to preview
+before/after lines; custom worker seats live in `seats.custom` as `worker-<name>`
+and work in `rh seats launch`, `seats.routing`, `rh board dispatch`, and `rh quota`). When the gatekeeper
 account is exhausted and a `gatekeeper-fallback` seat is configured, the
 route line names the fallback seat, and `rh seats launch gatekeeper
 --repository-id <id> --pr <n> --cwd <worktree> --task <packet>` opens it.
 Never start a seat with an argv that `rh seats argv` did not print, and
 never outside a Herdr.app tab.
 `rh board dispatch --parent <n> --space <id>` applies this step to every ready issue of the plan: it reads the `route:<class>` label of each issue (and `touches:credentials`), starts the worktree, posts the claim and opens the worker tab. `--dry-run` prints the decisions only. An issue without one `route:<class>` label is reported and not dispatched.
-`rh board review --parent <n> --space <id>` starts the `gatekeeper` (`Sol`) and/or `reviewer` (`Opus`) seats for ready pull requests with green `Required / CI` and for non-stacked, unheld Medium/High draft pull requests targeting the default branch (`main`) whose current head passes the four fast CI checks (`Select test coverage`, `State boundaries`, `Typecheck`, `LedgerEnforcement`). Ready-first PRs in downstream repositories lacking those four fast checks and `ready_for_review` handling, and non-stacked PRs targeting non-default maintenance/release branches (`base_ref !== default_branch`, which `reviewGateSkip` classifies as stacked drafts), require green `Required / CI` on a ready PR. Stacked consumer draft PRs stay skipped as `draft` until their producer merges. For a High PR with no start marker for its head, `gatekeeper` and `reviewer` start in parallel on the same head; each carries its own `Seat: gatekeeper | reviewer` marker, so one missed seat retries without restarting the other. In round 2 or a confined round-3 fix check (`Round: 3`, `Reading: fix check`), only the seat that raised a blocking finding restarts (and the passing seat runs a delta check only when the fix leaves the failing reviewer's P0/P1 finding files plus `tests/` or touches an I1/I2 path under auto-pilot High; `acceptor.md` §2.2; `review_round_cap` stops round 4). A Medium PR prefers `gatekeeper` (`Sol`) whenever `gatekeeperFamily !== writer_family` (covering `Opus`, `Neon`, and Flash writers) and selects `reviewer` (`Opus`) when `writer_family === 'openai'` (or when `gatekeeper` cannot launch and `reviewer` differs from `writer_family`). An unknown writer family (no claim `Model:` line, an unmatched model, or linked issues that disagree) skips as `writer_family_unknown`; start one different-family reviewer seat by hand and record its `Model relation:`. `--pr <n>` reviews that pull request only. A pull request that links a plan-held issue skips as `plan_hold`. `--dry-run` prints the decisions only.
+`rh board review --parent <n> --space <id>` starts the `gatekeeper` (`Sol`) and/or `reviewer` (`Opus`) seats for ready pull requests with green `Required / CI` and for non-stacked, unheld Medium/High draft pull requests targeting the default branch (`main`) whose current head passes the four fast CI checks (`Select test coverage`, `State boundaries`, `Typecheck`, `LedgerEnforcement`). Ready-first PRs in downstream repositories lacking those four fast checks and `ready_for_review` handling, and non-stacked PRs targeting non-default maintenance/release branches (`base_ref !== default_branch`, which `reviewGateSkip` classifies as stacked drafts), require green `Required / CI` on a ready PR. Stacked consumer draft PRs stay skipped as `draft` until their producer merges. For a dual PR (an I1/I2 or I3 path in the diff or in the fix delta since the newest reviewed head, a `touches:credentials` link, or incomplete evidence) with no start marker for its head, `gatekeeper` and `reviewer` start in parallel on the same head; each carries its own `Seat: gatekeeper | reviewer` marker, so one missed seat retries without restarting the other. In round 2 or a confined round-3 fix check (`Round: 3`, `Reading: fix check`), only the seat that raised a blocking finding restarts (the passing seat runs again only when the fix delta is unobserved or touches an I1/I2 or I3 path; `acceptor.md` §2.2; `review_round_cap` stops round 4). Every other PR (Medium, High off I1/I2 paths, unknown tier, or Low without the auto-pilot Low skip) takes one seat: it prefers `gatekeeper` (`Sol`) whenever `gatekeeperFamily !== writer_family` (covering `Opus`, `Neon`, and Flash writers) and selects `reviewer` (`Opus`) when `writer_family === 'openai'` (or when `gatekeeper` cannot launch and `reviewer` differs from `writer_family`). An unknown writer family (no claim `Model:` line, an unmatched model, or linked issues that disagree) skips as `writer_family_unknown`; start one different-family reviewer seat by hand and record its `Model relation:`. `--pr <n>` reviews that pull request only. A pull request that links a plan-held issue skips as `plan_hold`. `--dry-run` prints the decisions only.
 Apply the `explorer` line through the sub-agent call when Claude is reserved (`routing.low_quota_explorer`, default `haiku` high).
 
 Claude saving mode applies when weekly remaining quota is below
@@ -319,15 +323,21 @@ run `rh seats reset advisor --no-reset`. For a handoff reply, add
 `pi` `magpie/codex/*` and native `codex` seats keep their configured model
 and effort at every quota level. Quota modes are derived, never stored.
 
-Routes evaluate strictly left-to-right across configured seats after excluding
-reserved or exhausted accounts (for example `important_deep`:
-`['worker-opus', 'worker-neon-deep', 'worker-deep']`; `important_fast`:
-`['worker-opus', 'worker-neon', 'worker', 'worker-light']`; `simple_deep`:
-`['worker-neon-deep', 'worker-deep']`; `simple_fast`: `['worker-light', 'worker']`;
-`frontend`: `['worker-opus', 'worker-neon']`). Claude in saving mode or
-exhausted is reserved for `advisor` and `orchestrator`; routing skips
-`worker-opus` and selects the next eligible non-Claude seat. `frontend` waits for an eligible
-Claude or Neon seat.
+Worker routing evaluates only the user's configured seat specs in
+`seats.routing` (built-in and custom `worker-<name>` seats, for example
+`important_deep`: `['worker-opus', 'worker-neon-deep', 'worker-deep']`;
+`important_fast`: `['worker-opus', 'worker-neon', 'worker', 'worker-light']`;
+`simple_deep`: `['worker-neon-deep', 'worker-deep']`; `simple_fast`:
+`['worker-light', 'worker']`; `frontend`: `['worker-opus', 'worker-neon']`).
+It excludes exhausted accounts, reserved Claude seats, and accounts whose
+5-hour window is `tight` or `exhausted` (unless Codex credits cover usage).
+Eligible seats rank by quota state (`surplus` > `normal` > `tight`), subtracting
+running busy workers per account, then weekly `pace` ascending, then configured
+order. Accounts with no quota data (unmetered Flash APIs such as GLM or DeepSeek,
+then `unknown` accounts such as `antigravity-acp`) rank in fixed tiers below
+known metered accounts. Claude in saving mode or exhausted is reserved for
+`advisor` and `orchestrator`; routing skips `worker-opus` and ranks the
+remaining eligible seats. `frontend` waits for an eligible Claude or Neon seat.
 `rh seats launch <seat> --repository-id <id> --owner-exception <url> --cwd <worktree> --task <packet>` lifts the
 reservation refusal (`seat_quota_reserved`) for one launch. The URL must be an
 owner decision on an issue or PR of the checkout's origin repository. The
@@ -348,24 +358,26 @@ credits at or above `routing.codex_credit_floor`, `review` admits `gatekeeper`,
 admits every ChatGPT-bound seat. Those route and seat lines say `on credits`;
 name it in the dispatch note. Only the owner sets `codex_credit_mode`; a seat
 does not write it, and a joint decision does not cover it.
-`tight` is a display state only; it does not reserve Claude or change routing.
+A 5-hour window at `tight` or `exhausted` excludes a worker seat; weekly `tight`
+ranks below `surplus` and `normal` and does not reserve Claude.
 
 Claude seats use `claude`; native `codex` and `pi` `magpie/codex/*` seats use
-`chatgpt`. Native `agy` seats use `agy_gemini` or `agy_other`; Antigravity quota
-is in-app only, so `rh quota` reports `unknown` without polling `agy`. Pi
+`chatgpt`. Native `agy` seats use `agy_gemini` or `agy_other`. Pi
 `antigravity-acp/*` seats use `antigravity_acp`. Run `/antigravity-acp quota` in
 Pi to read that account. The provider also exposes `antigravity-acp:quota:request`
-in process. `rh quota` reports `unknown` for ACP. Dispatch can select native `agy`
-or ACP after eligible known accounts and account-free API seats. Direct native
-`agy` and ACP launches do not reserve unknown quota. Flash API `worker-light` and `gatekeeper-fallback` seats have no
-account reading. Put the reading in the `Dispatch reading:` line of each claim.
+in process. `rh quota` reports `unknown` for ACP. Dispatch can select unmetered
+Flash API seats or `unknown` accounts below known metered accounts. Direct native
+`agy` and ACP launches do not reserve unknown quota. Flash API `worker-light` and
+`gatekeeper-fallback` seats have no account reading. Put the route line in the
+`Dispatch reading:` line of each claim.
 
 | Account state | Route rule | Coordinator action |
 |---|---|---|
-| normal or surplus | First pass, in configured seat order | Dispatch to the named seat. |
-| unknown | Second pass; the line names the state | Dispatch to the named seat and record the unknown state. |
-| tight | Display only; the seat stays eligible unless Claude is reserved | Follow the named route. |
-| exhausted | The account is excluded | Start no new turn on that account. |
+| surplus | Ranked first (offset `-1` running worker), then weekly `pace` ascending | Dispatch to the ranked seat. |
+| normal | Ranked below `surplus` at equal load, by running workers then weekly `pace` ascending | Dispatch to the ranked seat. |
+| tight (weekly) | Ranked below `surplus` and `normal` unless Claude is reserved; 5-hour `tight` is excluded | Follow the named route. |
+| no quota data / unknown | Fixed tiers below known metered accounts (unmetered API seats before `unknown`) | Dispatch to the named seat and record the reading. |
+| exhausted / 5h tight | The account is excluded (unless Codex credits cover usage) | Start no new turn on that account. |
 
 ## 8. Follow up
 
@@ -630,24 +642,17 @@ auto-pilot is enabled, §9.4 sets the merge bar and non-blocking parking rules.
   and merge execute batch-parent units once attached. Never call
   `rh publication merge` directly to skip the auto-pilot merge bar. When
   `publication.acceptance_merge` is `on`, `rh board merge` enforces:
-  - Medium PRs keep the ordinary Medium rule (`acceptor.md` §2.2): one
-    claimed `PASS` acceptance row recorded `Model relation: different-family`
-    (including confined carry on a fix head), with a delta check only on a
-    fix or conflict head and no `FAIL` row.
-  - High and unknown-tier PRs require two distinct claimed `PASS` acceptance
-    rows, including at least one `Model relation: different-family` row.
-    Auto-pilot allows confined carry on R1->R2 and R2->R3 only when every
-    hop's `fix_delta_files` is observed, strictly inside the failing
-    reviewer's P0/P1 finding files plus `tests/`, and touches no I1/I2 path;
-    any delta touching an I1/I2 path requires both seats on the current head.
+  - Review depth and seats follow
+    [acceptor.md §1](acceptor.md#1-who-accepts); rounds and carry across fix
+    hops follow [acceptor.md §2.2](acceptor.md#22-rounds).
   - Low PRs keep the verified accept-seat skip when `low_tier_skip` is on
     (default): `Required / CI` passed on the head and the PR body records
     executed verification commands with passing outcomes, with no
-    acceptance record needed (when `low_tier_skip` is off, dual sign-off
-    applies).
+    acceptance record needed (when `low_tier_skip` is off, the one-review
+    rule in [acceptor.md §2.2](acceptor.md#22-rounds) applies).
   - Every PR also requires `Required / CI` `SUCCESS` on the head, a
     `Rollback:` instruction in the PR body, zero unresolved human review
-    threads, and answered review-bot comments.
+    threads, answered review-bot comments, and no active hold or required park.
   - Hard owner boundaries fail closed (`autopilot_park_required`). Only
     explicit I1 (`touches:credentials`, `paths === null`,
     `src/core/security/**`, `src/effects/evidence/secret-env.ts`), I2
@@ -655,11 +660,12 @@ auto-pilot is enabled, §9.4 sets the merge bar and non-blocking parking rules.
     `src/effects/operator/worktree-cleanup-removal.ts`,
     `scripts/ship-worktrees.sh`, `scripts/worktree-merge-lib.sh`), and production
     release/deployment paths (`scripts/release-owner-steps.sh`,
-    `deploy/sql/**`) require owner parking. Non-I1/I2
-    `assets/review-high-list.v1.json` paths (such as `closeout.ts`,
-    `src/core/release/**`, `src/effects/release/**`, and CI scripts) keep
-    High-tier review and CI + cross-family dual sign-off without owner
-    parking.
+    `deploy/sql/**`) require owner parking. Other
+    `assets/review-high-list.v1.json` paths, such as the I2 path
+    `src/effects/board/closeout.ts`, `src/core/release/**`,
+    `src/effects/release/**` and CI scripts, keep the High tier without owner
+    parking; their review depth follows
+    [acceptor.md §1](acceptor.md#1-who-accepts).
 - **Non-blocking parking.** Only High security / I1 / I2 uncertainty
   (`high_security_uncertain`) and production release or deployment requests
   (`deployment_request`) ask the owner. The hold protocol also accepts

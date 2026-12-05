@@ -1,5 +1,6 @@
 import { GITHUB_REPOSITORY } from './github-repository';
 import { isMergePark } from './merge';
+import { parseSeatSubstitution } from './seat-routing';
 import type { BoardGatekeeperReviewV1, BoardSecondReviewV1 } from './review-rules';
 import type { BoardAcceptanceMergeV1, BoardItemV1, BoardPullRequestV1, BoardV1 } from './board';
 import { AdvisorPlanBlockError, decodeAdvisorPlanBlockValue } from './source';
@@ -140,8 +141,18 @@ export function validateBoardEnvelope(board: Partial<BoardV1>): void {
   }
 }
 
+function validSeatSubstitutions(value: unknown): boolean {
+  return value === undefined || Array.isArray(value) && value.every(change => {
+    if (!isBoardRecord(change) || Object.keys(change).length !== 4) return false;
+    const { seat, configured, used, reason } = change;
+    return [seat, configured, used, reason].every(part => typeof part === 'string')
+      && parseSeatSubstitution(`Seat substitution: ${seat} | ${configured} | ${used} | ${reason}`) !== null;
+  });
+}
+
 export function validateBoardItems(items: readonly BoardItemV1[]): void {
   for (const item of items) {
+    if (!validSeatSubstitutions(item.seat_substitutions)) throw new Error(`invalid board seat_substitutions on #${item.number}`);
     if (!isIssueClaim(item.claim)) throw new Error(`invalid board claim on #${item.number}`);
     if (!isWriterCompletion(item.writer_completion)) throw new Error(`invalid board writer_completion on #${item.number}`);
     if (!isOpenQuestions(item.open_questions)) throw new Error(`invalid board open_questions on #${item.number}`);
@@ -162,6 +173,7 @@ function isRequiredCheckValue(value: unknown): boolean {
 
 export function validateBoardPullRequests(pullRequests: readonly BoardPullRequestV1[], autopilotEnabled: boolean): void {
   for (const pr of pullRequests) {
+    if (!validSeatSubstitutions(pr.seat_substitutions)) throw new Error(`invalid board seat_substitutions on PR #${pr.number}`);
     if (!isOpenQuestions(pr.open_questions)) throw new Error(`invalid board open_questions on PR #${pr.number}`);
     if (pr.draft_fast_check !== undefined && !isRequiredCheckValue(pr.draft_fast_check)) {
       throw new Error(`invalid board draft_fast_check on PR #${pr.number}`);
@@ -173,6 +185,7 @@ export function validateBoardPullRequests(pullRequests: readonly BoardPullReques
     if (fail !== null && !(isBoardRecord(fail) && typeof fail.url === 'string' && isTime(fail.recorded_at))) throw new Error(`invalid board review_fail on PR #${pr.number}`);
     const cleared: unknown = pr.cleared_hazard_paths;
     if (!Array.isArray(cleared) || !cleared.every(path => typeof path === 'string')) throw new Error(`invalid board cleared_hazard_paths on PR #${pr.number}`);
+    if (typeof pr.dual_review !== 'boolean') throw new Error(`invalid board dual_review on PR #${pr.number}`);
     if (!SECOND_REVIEWS.has(pr.second_review)) throw new Error(`invalid board second_review on PR #${pr.number}`);
     if (!GATEKEEPER_REVIEWS.has(pr.gatekeeper_review)) throw new Error(`invalid board gatekeeper_review on PR #${pr.number}`);
     if (pr.carried_fix_confined !== undefined && typeof pr.carried_fix_confined !== 'boolean') {

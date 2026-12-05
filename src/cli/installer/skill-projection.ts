@@ -2,15 +2,9 @@ import { existsSync, lstatSync, realpathSync } from 'fs';
 import { join, resolve } from 'path';
 import { facadesForSelection, hostSkillPlacements, type SkillSurfaceCatalog } from '../../core/skill-surface/catalog';
 import { ownerEnabled, type InstallProfile, type PluginId } from '../../core/skill-surface/plugin-manifest';
-import { hostSkillRoot, stagedSkillRoot, SKILL_HOSTS, type SkillHost } from '../../effects/host-skill-roots';
+import { bunGlobalPackageRoot, hostSkillRoot, stagedSkillRoot, SKILL_HOSTS, type SkillHost } from '../../effects/host-skill-roots';
 
-export function bunGlobalPackageRoot(env?: NodeJS.ProcessEnv): string | null {
-  const selected = env === undefined ? process.env : env;
-  const bunInstall = selected.BUN_INSTALL;
-  const home = selected.HOME ?? selected.USERPROFILE;
-  const bunRoot = bunInstall ? resolve(bunInstall) : home ? join(resolve(home), ".bun") : null;
-  return bunRoot ? join(bunRoot, "install", "global", "node_modules", "repo-harness") : null;
-}
+export { bunGlobalPackageRoot };
 
 export function isBunGlobalPackageSource(sourceRoot: string, env?: NodeJS.ProcessEnv): boolean {
   const globalPackageRoot = bunGlobalPackageRoot(env);

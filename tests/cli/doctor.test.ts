@@ -1,5 +1,5 @@
-import { CLI_PORTS } from '../../src/cli/index';
-import { REMOTE_ONLY_COMMANDS } from '../../src/cli/installer/remote-only';
+import { buildProgram, CLI_PORTS } from '../../src/cli/index';
+import { localOnlyCommandPaths } from '../../src/cli/installer/command-environment';
 import { registerArchitecturePlugin } from '../../src/cli/runtime-transaction';
 import { ownerForInstallPath, versions } from '../../src/cli/installer/install-profile';
 import { installSelectionCommand, type PluginId } from '../../src/core/skill-surface/plugin-manifest';
@@ -15,6 +15,7 @@ import { execFileSync, execSync, spawnSync } from 'child_process';
 import {
   checkAdvisorTimerLogStall,
   checkAgyHost,
+  checkCodexCliVersion,
   checkRetiredPiExtension,
   checkSkillProjection,
   clearRegisteredChecks,
@@ -76,6 +77,27 @@ function writeExecutable(temporaryRoot: string, filePath: string, content: strin
   writeShellExecutableFixture(temporaryRoot, filePath, content);
 }
 
+/** Write a POSIX shell stub or a Windows `.cmd` shim for cross-platform PATH probes. */
+function writePathCommand(temporaryRoot: string, dir: string, name: string, posixScript: string, winCmd: string): string {
+  if (process.platform === 'win32') {
+    const target = path.join(dir, name.endsWith('.cmd') ? name : `${name}.cmd`);
+    fs.writeFileSync(target, winCmd);
+    return target;
+  }
+  const target = path.join(dir, name);
+  writeExecutable(temporaryRoot, target, posixScript);
+  return target;
+}
+
+/** Write a Windows `.cmd` + `.cjs` shim pair that runs a JS body under the current Bun runtime. */
+function writeWindowsJsShim(dir: string, name: string, jsBody: string): string {
+  const entry = `${name}.cjs`;
+  const shim = path.join(dir, `${name}.cmd`);
+  fs.writeFileSync(path.join(dir, entry), jsBody);
+  fs.writeFileSync(shim, `@"${process.execPath}" "%~dp0${entry}" %*\r\n`);
+  return shim;
+}
+
 function withTempRepo(
   opts: { optIn: boolean; scripts?: readonly string[] },
   fn: (repoRoot: string) => void,
@@ -130,6 +152,22 @@ test.skipIf(process.platform === 'win32')('doctor measures agy on PATH with a ve
       expect(checkAgyHost()[1]).toMatchObject({ status: 'ok', version: '1.4.9' });
       writeExecutable(root, executable, '#!/bin/sh\nprintf "unexpected version output\\n"\n');
       expect(checkAgyHost()[1]).toMatchObject({ status: 'warn', detail: 'agy --version did not return a release version.' });
+      writeExecutable(
+        root,
+        executable,
+        '#!/bin/sh\n[ "$AGY_CLI_DISABLE_AUTO_UPDATE" = "true" ] || exit 3\n[ -z "$GEMINI_API_KEY$GOOGLE_API_KEY$AGY_LLM_GATEWAY_API_KEY" ] || exit 4\nprintf "1.5.16\\n"\n',
+      );
+      withEnv(
+        {
+          AGY_CLI_DISABLE_AUTO_UPDATE: 'false',
+          GEMINI_API_KEY: 'secret-1',
+          GOOGLE_API_KEY: 'secret-2',
+          AGY_LLM_GATEWAY_API_KEY: 'secret-3',
+        },
+        () => {
+          expect(checkAgyHost()[1]).toMatchObject({ status: 'ok', version: '1.5.16' });
+        },
+      );
     });
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
@@ -434,8 +472,8 @@ afterEach(() => {
 const fakeHcBin = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'repo-harness-doctor-hc-')));
 const pathBeforeFakeHc = process.env.PATH;
 beforeAll(() => {
-  writeExecutable(fakeHcBin, path.join(fakeHcBin, 'hc'), `#!/bin/sh\nprintf 'hc ${HC_MIN_VERSION}\\n'\n`);
-  process.env.PATH = `${fakeHcBin}:${pathBeforeFakeHc ?? ''}`;
+  writePathCommand(fakeHcBin, fakeHcBin, 'hc', `#!/bin/sh\nprintf 'hc ${HC_MIN_VERSION}\\n'\n`, `@echo hc ${HC_MIN_VERSION}\r\n`);
+  process.env.PATH = pathBeforeFakeHc ? `${fakeHcBin}${path.delimiter}${pathBeforeFakeHc}` : fakeHcBin;
 });
 afterAll(() => {
   process.env.PATH = pathBeforeFakeHc;
@@ -476,7 +514,7 @@ describe('magpie readiness', () => {
     } });
     try {
       const invocation = path.join(root, 'magpie-invoked');
-      writeExecutable(root, path.join(fakeBin, magpieBinary), `#!/bin/sh\nprintf invoked > '${invocation}'\n`);
+      writePathCommand(root, fakeBin, magpieBinary, `#!/bin/sh\nprintf invoked > '${invocation}'\n`, `@echo invoked > "${invocation}"\r\n`);
       if (status !== 'ok') {
         const nonMagpie = { runtime: 'claude' as const, model: 'opus', advisor_model: null, effort: 'high', tools: DEFAULT_SEATS_CONFIG.gatekeeper.tools, fleet: [] };
         const seats = {
@@ -544,7 +582,7 @@ describe('magpie readiness', () => {
         fs.mkdirSync(path.dirname(configPath), { recursive: true });
         fs.writeFileSync(configPath, JSON.stringify({ seats }));
       }
-      if (config === 'seat') writeExecutable(root, path.join(fakeBin, magpieBinary), '#!/bin/sh\nexit 1\n');
+      if (config === 'seat') writePathCommand(root, fakeBin, magpieBinary, '#!/bin/sh\nexit 1\n', '@exit /b 1\r\n');
 
       const { stdout } = await runMagpieCheck(fixture, port);
       const check = JSON.parse(stdout);
@@ -564,7 +602,7 @@ describe('doctor command (Phase 1C)', () => {
       const f = setupFakeEnvironment(`repo-harness-doctor-${target}-pi`);
       const log = path.join(f.root, 'host-probes');
       try {
-        writeExecutable(f.root, path.join(f.fakeBin, 'pi'), `#!/bin/sh\necho pi >> '${log}'\nexit 99\n`);
+        writePathCommand(f.root, f.fakeBin, 'pi', `#!/bin/sh\necho pi >> '${log}'\nexit 99\n`, `@echo pi >> "${log}"\r\n@exit /b 99\r\n`);
         withEnv({ HOME: f.home, PATH: f.fakeBin }, () => {
           const report = runDoctor(CLI_PORTS.doctor, f.root, target);
           expect(report.checks.some(check => check.id.startsWith('pi-'))).toBe(false);
@@ -584,29 +622,32 @@ describe('doctor command (Phase 1C)', () => {
       const ids = r.checks.map((c) => c.id);
       expect(r.checks.find((c) => c.id === 'herdr-notify-relay')).toMatchObject({ status: 'na', detail: 'Herdr notify is not installed.' });
       // With an install record, the relay check reads one `hc ls` and names the start command when no relay is live.
-      const rhHome = path.join(home, '.repo-harness');
-      writeNotifyInstallRecord({ REPO_HARNESS_HOME: rhHome });
-      const bin = path.join(home, 'bin');
-      fs.mkdirSync(bin);
-      writeExecutable(home, path.join(bin, 'hc'), [
-        '#!/bin/sh',
-        `env | grep -E '^(WEBHOOK|SLACK|DISCORD|TELEGRAM)_' >> '${path.join(home, 'hc-env')}'`,
-        'case "$FIXTURE_HC" in',
-        `  live) echo '{"terminals":[{"address":"t5","name":"rh-notify-relay","state":"live"}]}' ;;`,
-        `  stopped) echo '{"terminals":[]}' ;;`,
-        '  *) exit 1 ;;',
-        'esac',
-        '',
-      ].join('\n'));
-      // Notify values exported in the caller's shell never reach the hc child: hc can keep them in a core it starts.
-      const exported = { WEBHOOK_URL: 'https://bot.example/x', WEBHOOK_KEY: 'k', SLACK_WEBHOOK_URL: 'https://slack.example/x',
-        DISCORD_WEBHOOK_URL: 'https://discord.example/x', TELEGRAM_BOT_TOKEN: '1:t', TELEGRAM_CHAT_ID: '-1' };
-      const relay = (mode: string) => { let result; withEnv({ ...exported, PATH: `${bin}:${process.env.PATH}`, REPO_HARNESS_HOME: rhHome, FIXTURE_HC: mode }, () => { result = notifyRelayDoctorCheck(); }); return result; };
-      expect(relay('live')).toMatchObject({ status: 'ok', detail: 'Relay terminal rh-notify-relay is live.' });
-      expect(relay('stopped')).toMatchObject({ status: 'warn',
-        detail: 'Relay terminal rh-notify-relay is not live (relay_stopped). Notifications are paused. Run: rh herdr notify start' });
-      expect(relay('fail')).toMatchObject({ status: 'warn', detail: 'hc did not answer, so the relay state is unknown (hc_unavailable).' });
-      expect(fs.readFileSync(path.join(home, 'hc-env'), 'utf8')).toBe('');
+      // hc is POSIX-only (spawned with shell: false), so the fake hc relay probe runs only on POSIX.
+      if (process.platform !== 'win32') {
+        const rhHome = path.join(home, '.repo-harness');
+        writeNotifyInstallRecord({ REPO_HARNESS_HOME: rhHome });
+        const bin = path.join(home, 'bin');
+        fs.mkdirSync(bin);
+        writeExecutable(home, path.join(bin, 'hc'), [
+          '#!/bin/sh',
+          `env | grep -E '^(WEBHOOK|SLACK|DISCORD|TELEGRAM)_' >> '${path.join(home, 'hc-env')}'`,
+          'case "$FIXTURE_HC" in',
+          `  live) echo '{"terminals":[{"address":"t5","name":"rh-notify-relay","state":"live"}]}' ;;`,
+          `  stopped) echo '{"terminals":[]}' ;;`,
+          '  *) exit 1 ;;',
+          'esac',
+          '',
+        ].join('\n'));
+        // Notify values exported in the caller's shell never reach the hc child: hc can keep them in a core it starts.
+        const exported = { WEBHOOK_URL: 'https://bot.example/x', WEBHOOK_KEY: 'k', SLACK_WEBHOOK_URL: 'https://slack.example/x',
+          DISCORD_WEBHOOK_URL: 'https://discord.example/x', TELEGRAM_BOT_TOKEN: '1:t', TELEGRAM_CHAT_ID: '-1' };
+        const relay = (mode: string) => { let result; withEnv({ ...exported, PATH: `${bin}:${process.env.PATH}`, REPO_HARNESS_HOME: rhHome, FIXTURE_HC: mode }, () => { result = notifyRelayDoctorCheck(); }); return result; };
+        expect(relay('live')).toMatchObject({ status: 'ok', detail: 'Relay terminal rh-notify-relay is live.' });
+        expect(relay('stopped')).toMatchObject({ status: 'warn',
+          detail: 'Relay terminal rh-notify-relay is not live (relay_stopped). Notifications are paused. Run: rh herdr notify start' });
+        expect(relay('fail')).toMatchObject({ status: 'warn', detail: 'hc did not answer, so the relay state is unknown (hc_unavailable).' });
+        expect(fs.readFileSync(path.join(home, 'hc-env'), 'utf8')).toBe('');
+      }
       expect(ids).toContain('cli-on-path');
       expect(ids).toContain('cli-version');
       expect(ids).toContain('codex-cli-version');
@@ -632,22 +673,21 @@ describe('doctor command (Phase 1C)', () => {
       try {
         const fakeBin = path.join(tmp, 'bin');
         fs.mkdirSync(fakeBin, { recursive: true });
-        const fakeCli = path.join(fakeBin, 'rh');
-        writeExecutable(tmp, fakeCli, '#!/bin/bash\nexit 0\n');
-        const fakeHook = path.join(fakeBin, 'repo-harness-hook');
-        writeExecutable(tmp, fakeHook, '#!/bin/bash\nexit 0\n');
+        const fakeCli = writePathCommand(tmp, fakeBin, 'rh', '#!/bin/bash\nexit 0\n', '@exit /b 0\r\n');
+        const fakeHook = writePathCommand(tmp, fakeBin, 'repo-harness-hook', '#!/bin/bash\nexit 0\n', '@exit /b 0\r\n');
+        const pathEnv = process.platform === 'win32' ? { PATH: fakeBin, PATHEXT: '.cmd' } : { PATH: fakeBin };
 
-        withEnv({ PATH: fakeBin }, () => {
+        withEnv(pathEnv, () => {
           const r = runDoctor(CLI_PORTS.doctor, tmp);
           const pathCheck = r.checks.find((c) => c.id === 'cli-on-path')!;
           expect(pathCheck.status).toBe('ok');
           expect(pathCheck.detail).toBe(`${fakeCli}; repo-harness-hook: ${fakeHook}`);
         });
-        writeExecutable(tmp, path.join(fakeBin, 'repo-harness'), '#!/bin/bash\nexit 0\n');
-        withEnv({ PATH: fakeBin }, () => {
+        const retiredCli = writePathCommand(tmp, fakeBin, 'repo-harness', '#!/bin/bash\nexit 0\n', '@exit /b 0\r\n');
+        withEnv(pathEnv, () => {
           const pathCheck = runDoctor(CLI_PORTS.doctor, tmp).checks.find((c) => c.id === 'cli-on-path')!;
           expect(pathCheck.status).toBe('warn');
-          expect(pathCheck.detail).toBe(`The retired command repo-harness is still on PATH at ${path.join(fakeBin, 'repo-harness')}; run rh update, or remove it if update reports it as not managed.`);
+          expect(pathCheck.detail).toBe(`The retired command repo-harness is still on PATH at ${retiredCli}; run rh update, or remove it if update reports it as not managed.`);
         });
       } finally {
         fs.rmSync(tmp, { recursive: true, force: true });
@@ -659,7 +699,7 @@ describe('doctor command (Phase 1C)', () => {
     withTempHome('repo-harness-doctor', home => {
       const bin = path.join(home, 'bin');
       fs.mkdirSync(bin);
-      writeExecutable(home, path.join(bin, 'rh'), '#!/bin/sh\nexit 0\n');
+      writePathCommand(home, bin, 'rh', '#!/bin/sh\nexit 0\n', '@exit /b 0\r\n');
       const hooks = buildManagedHooks('codex');
       hooks.Stop[0].hooks[0].timeout = 150;
       hooks.UserPromptSubmit.push({ hooks: [{ type: 'command', timeout: 30,
@@ -667,7 +707,7 @@ describe('doctor command (Phase 1C)', () => {
       fs.mkdirSync(path.join(home, '.codex'));
       fs.writeFileSync(path.join(home, '.codex/hooks.json'), JSON.stringify({ hooks }));
       const before = fs.readFileSync(path.join(home, '.codex/hooks.json'), 'utf8');
-      withEnv({ PATH: bin }, () => {
+      withEnv(process.platform === 'win32' ? { PATH: bin, PATHEXT: '.cmd' } : { PATH: bin }, () => {
         const report = runDoctor(CLI_PORTS.doctor, home, 'codex');
         const pathCheck = report.checks.find(check => check.id === 'cli-on-path')!;
         expect(pathCheck.status).toBe('warn');
@@ -691,6 +731,21 @@ describe('doctor command (Phase 1C)', () => {
     });
   }, DOCTOR_CHECK_TIMEOUT_MS);
 
+  test('codex-cli-version runs a Windows .cmd shim through its interpreter', () => {
+    const { root, fakeBin, home } = setupFakeEnvironment('doctor-codex-cmd');
+    const shim = path.join(fakeBin, 'codex.cmd');
+    try {
+      fs.writeFileSync(shim, `@"${process.execPath}" "%~dp0codex.cjs" %*\r\n`);
+      fs.writeFileSync(path.join(fakeBin, 'codex.cjs'),
+        `if (process.argv[2] === '--version') console.log('codex-cli 0.144.0');`);
+      expect(checkCodexCliVersion({ PATH: fakeBin, PATHEXT: '.cmd', HOME: home }, 'win32')).toMatchObject({
+        status: 'ok', version: '0.144.0', detail: expect.stringContaining(`path=${shim}`),
+      });
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test('codex-cli-version reports n/a when codex is absent from PATH', () => {
     const envRoot = setupFakeEnvironment('repo-harness-doctor-codex-absent');
     try {
@@ -712,10 +767,18 @@ describe('doctor command (Phase 1C)', () => {
   ] as const) {
     test(`codex-cli-version reports ${expected.status} for Codex ${expected.version}`, () => {
       const envRoot = setupFakeEnvironment(`repo-harness-doctor-codex-${expected.version}`);
-      const fakeCodex = path.join(envRoot.fakeBin, 'codex');
       try {
-        writeExecutable(envRoot.root, fakeCodex, `#!/bin/bash\nprintf 'codex-cli ${expected.version}\\n'\n`);
-        withEnv({ HOME: envRoot.home, PATH: envRoot.fakeBin }, () => {
+        const fakeCodex = process.platform === 'win32'
+          ? writeWindowsJsShim(envRoot.fakeBin, 'codex', `console.log(${JSON.stringify(`codex-cli ${expected.version}`)});`)
+          : (() => {
+            const p = path.join(envRoot.fakeBin, 'codex');
+            writeExecutable(envRoot.root, p, `#!/bin/bash\nprintf 'codex-cli ${expected.version}\\n'\n`);
+            return p;
+          })();
+        const env = process.platform === 'win32'
+          ? { HOME: envRoot.home, PATH: envRoot.fakeBin, PATHEXT: '.cmd' }
+          : { HOME: envRoot.home, PATH: envRoot.fakeBin };
+        withEnv(env, () => {
           const r = runDoctor(CLI_PORTS.doctor, envRoot.root);
           const codex = r.checks.find((c) => c.id === 'codex-cli-version')!;
           expect(codex.status).toBe(expected.status);
@@ -857,7 +920,7 @@ describe('doctor command (Phase 1C)', () => {
     });
   }, DOCTOR_CHECK_TIMEOUT_MS);
 
-  test('registry version lookup uses the running Bun and ignores repo PATH package-manager shims', () => {
+  test.skipIf(process.platform === 'win32')('registry version lookup uses the running Bun and ignores repo PATH package-manager shims', () => {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'repo-harness-version-lookup-')));
     const fakeBin = path.join(root, 'bin');
     const probe = path.join(root, 'bun-probe');
@@ -1047,7 +1110,7 @@ describe('doctor command (Phase 1C)', () => {
     });
   }, DOCTOR_CHECK_TIMEOUT_MS);
 
-  test('CLI doctor includes CodeGraph readiness without mutating CodeGraph state', () => {
+  test.skipIf(process.platform === 'win32')('CLI doctor includes CodeGraph readiness without mutating CodeGraph state', () => {
     const envRoot = setupFakeEnvironment('repo-harness-doctor-codegraph');
     const logFile = path.join(envRoot.root, 'tool.log');
     try {
@@ -1130,9 +1193,9 @@ describe('doctor install profile', () => {
     const envRoot = setupFakeEnvironment('repo-harness-doctor-profile');
     const log = path.join(envRoot.root, 'hc.log');
     try {
-      writeExecutable(envRoot.root, path.join(envRoot.fakeBin, 'hc'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\nexit 1\n`);
+      writePathCommand(envRoot.root, envRoot.fakeBin, 'hc', `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\nexit 1\n`, `@echo %* >> "${log}"\r\n@exit /b 1\r\n`);
       const root = path.join(import.meta.dir, '..', '..');
-      const env = { ...process.env, HOME: envRoot.home, REPO_HARNESS_HOME: path.join(envRoot.home, '.repo-harness'), PATH: `${envRoot.fakeBin}:${process.env.PATH ?? ''}` };
+      const env = { ...process.env, HOME: envRoot.home, REPO_HARNESS_HOME: path.join(envRoot.home, '.repo-harness'), PATH: `${envRoot.fakeBin}${path.delimiter}${process.env.PATH ?? ''}` };
       const statePath = installStateFixturePath(env);
       const write = (profile: string) => {
         fs.mkdirSync(path.dirname(statePath), { recursive: true });
@@ -1147,7 +1210,7 @@ describe('doctor install profile', () => {
       };
       write('cloud');
       expect(rows()).toEqual({
-        'install-profile': ['ok', [...REMOTE_ONLY_COMMANDS]],
+        'install-profile': ['ok', localOnlyCommandPaths(buildProgram())],
         magpie: 'na', 'herdr-notify-relay': 'na', 'board-attention-watcher': 'na', 'board-advisor-timer': 'na',
       });
       // Only the read-only tool inventory asks hc for its version; no check reads seats or timers.
@@ -1195,7 +1258,7 @@ describe('doctor skill projection', () => {
   function seed(home: string) {
     const source = path.join(home, '.bun/install/global/node_modules/repo-harness');
     // These cases need a mutable package copy rather than the shared runtime link.
-    fs.unlinkSync(source);
+    fs.rmSync(source, { recursive: true, force: true });
     fs.mkdirSync(path.join(source, 'assets/skill-commands'), { recursive: true });
     fs.cpSync(path.join(root, 'assets/skill-commands/manifest.json'), path.join(source, 'assets/skill-commands/manifest.json'));
     fs.cpSync(path.join(root, 'assets/workflow-contract.v1.json'), path.join(source, 'assets/workflow-contract.v1.json'));
@@ -1301,7 +1364,7 @@ describe('doctor skill projection', () => {
         expect(detailLines.slice(0, projections.length)).toEqual(skillLines);
         expect(detailLines).toHaveLength(projections.length + 1);
         if (ledger) {
-          expect(detailLines[projections.length]).toContain('"surface_drift":["' + driftedDestination + '"]');
+          expect(detailLines[projections.length]).toContain('"surface_drift":[' + JSON.stringify(driftedDestination) + ']');
         } else {
           expect(detailLines[projections.length]).toBe('install ledger: missing; run: rh install');
         }
@@ -1342,7 +1405,7 @@ describe('doctor skill projection', () => {
     expect(result.detail).toContain('"surface_drift":[]');
 
     const [deleted] = claude;
-    fs.rmSync(deleted!.destination);
+    fs.rmSync(deleted!.destination, { recursive: true, force: true });
     const afterDelete = checkSkillProjection('both', f.env);
     expect(afterDelete.skills!.find(row => row.name === deleted!.name)).toMatchObject({ host: 'claude', state: 'missing', ok: false });
     expect(afterDelete.detail).toContain(`${deleted!.destination}: missing; expected ${deleted!.source}`);
@@ -1422,7 +1485,7 @@ describe('doctor skill projection', () => {
     const result = checkSkillProjection('codex', f.env);
     expect(result.status).toBe('warn');
     expect(result.detail).toContain(`${f.destination}: ok link -> ${f.source}; ledger drift`);
-    expect(result.detail).toContain('"surface_drift":["' + f.destination + '"]');
+    expect(result.detail).toContain('"surface_drift":[' + JSON.stringify(f.destination) + ']');
     expect(result.detail).toContain('rh install --state');
     expect(fs.readFileSync(ledger, 'utf8')).toBe(before);
     // Keep the on-disk type as symlink, but change its recorded target.
@@ -1441,7 +1504,7 @@ describe('doctor skill projection', () => {
     const dest = path.join(home, '.codex/skills/think');
     fs.symlinkSync('../../.agents/skills/think', dest);
     expect(checkSkillProjection('codex', f.env).detail).toContain(`${dest}: ok link -> ${staging}`);
-    fs.rmSync(dest);
+    fs.rmSync(dest, { recursive: true, force: true });
     fs.cpSync(staging, dest, { recursive: true });
     const result = checkSkillProjection('codex', f.env);
     expect(result.detail).toContain(`${dest}: unowned real directory; expected ${staging}; preserve or move ${dest}`);
@@ -1473,9 +1536,20 @@ test('each skill-projection repair command keeps the recorded selection and pass
   for (const row of rows) withTempHome('repo-harness-doctor', home => {
     const tools = path.join(home, 'tool-bin');
     fs.mkdirSync(tools, { recursive: true });
-    if (row.pi) writeExecutable(home, path.join(tools, 'pi'), '#!/bin/sh\ncase "$1" in --version) echo 1.5.0 ;; list) echo "No packages installed." ;; esac\n');
+    if (row.pi) {
+      if (process.platform === 'win32') {
+        const piPkg = path.join(tools, 'node_modules', '@earendil-works', 'pi-coding-agent');
+        fs.mkdirSync(piPkg, { recursive: true });
+        fs.writeFileSync(path.join(piPkg, 'package.json'), JSON.stringify({ name: '@earendil-works/pi-coding-agent', version: '1.5.0', bin: { pi: 'pi.cjs' } }));
+        fs.writeFileSync(path.join(piPkg, 'pi.cjs'), 'if (process.argv[2] === "--version") console.log("1.5.0"); else if (process.argv[2] === "list") console.log("No packages installed.");');
+        fs.writeFileSync(path.join(tools, 'pi.cmd'), `@"${process.execPath}" "%~dp0node_modules\\@earendil-works\\pi-coding-agent\\pi.cjs" %*\r\n`);
+      } else {
+        writeExecutable(home, path.join(tools, 'pi'), '#!/bin/sh\ncase "$1" in --version) echo 1.5.0 ;; list) echo "No packages installed." ;; esac\n');
+      }
+    }
     const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, BUN_INSTALL: path.join(home, '.bun'), XDG_STATE_HOME: path.join(home, '.local/state'),
-      REPO_HARNESS_HOME: path.join(home, '.repo-harness'), PATH: `${tools}:/usr/bin:/bin` };
+      REPO_HARNESS_HOME: path.join(home, '.repo-harness'), PATH: process.platform === 'win32' ? tools : `${tools}:/usr/bin:/bin`,
+      ...(process.platform === 'win32' ? { PATHEXT: '.cmd' } : {}) };
     for (const key of ['CODEX_SKILLS_ROOT', 'CLAUDE_SKILLS_ROOT', 'PI_CODING_AGENT_DIR', 'REPO_HARNESS_INSTALL_PLUGINS']) delete env[key];
     // One broken projection that the ledger owns: the Codex router link points at the wrong tree.
     const router = path.join(home, '.codex/skills/repo-harness');
@@ -1493,7 +1567,7 @@ test('each skill-projection repair command keeps the recorded selection and pass
   });
 }, 60_000);
 
-test('pi-retired-extension warns with a runnable mv -n only for a loaded extension that uses the old hook argv protocol', () => withTempHome('repo-harness-doctor', home => {
+test.skipIf(process.platform === 'win32')('pi-retired-extension warns with a runnable mv -n only for a loaded extension that uses the old hook argv protocol', () => withTempHome('repo-harness-doctor', home => {
   const agentDir = path.join(home, 'pi agent');
   const extensions = path.join(agentDir, 'extensions');
   fs.mkdirSync(extensions, { recursive: true });
@@ -1614,6 +1688,7 @@ describe('board-advisor-timer consecutive skip detection', () => {
     const ports: DoctorPorts = {
       attentionWatchCheck: () => ({ id: 'board-attention-watcher', describe: 'Board attention watcher', status: 'na', detail: 'No watcher.' }),
       advisorTimerCheck: () => ({ id: 'board-advisor-timer', describe: 'Board advisor timer', status: 'ok', detail: `The advisor timer of repository ${REPO_ID} is live (t9).` }),
+      localOnlyCommands: () => [],
     };
     const prev = process.env.REPO_HARNESS_HOME;
     process.env.REPO_HARNESS_HOME = rhHome;

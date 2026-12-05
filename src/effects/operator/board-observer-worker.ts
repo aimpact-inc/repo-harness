@@ -31,7 +31,7 @@ export type BoardWorkerAnswer =
   | { readonly id: number; readonly ok: true; readonly value: unknown }
   | { readonly id: number; readonly ok: false; readonly code: BoardWorkerFailure };
 
-/** The lowest share of the GitHub REST and GraphQL budgets that remains. */
+/** The remaining GitHub REST budget. */
 export interface GitHubRateLimit { readonly remaining: number; readonly limit: number }
 
 function boardFailure(error: unknown): BoardReadFailure {
@@ -44,16 +44,21 @@ function parentsFailure(error: unknown): BoardParentsReadFailure {
   return error instanceof BoardParentsError ? error.code : 'parents_unavailable';
 }
 
-/** `gh api rate_limit` costs no budget. The lower remaining share of REST and GraphQL sets the cycle gap. */
+/** `gh api rate_limit` costs no budget. The remaining REST budget sets the cycle gap. */
 function readRateLimit(): GitHubRateLimit {
   const result = spawnSync(process.env.REPO_HARNESS_GH_BIN ?? 'gh', ['api', 'rate_limit', '--hostname', 'github.com'], {
     env: { ...process.env, GH_HOST: 'github.com' }, encoding: 'utf-8', timeout: 30_000, killSignal: 'SIGKILL',
   });
   if (result.status !== 0) throw new Error('rate limit read failed');
-  const resources = (JSON.parse(result.stdout) as { resources?: Record<string, { remaining?: unknown; limit?: unknown }> }).resources;
-  const budgets = [resources?.core, resources?.graphql].map(budget => ({ remaining: budget?.remaining, limit: budget?.limit }));
-  if (budgets.some(budget => typeof budget.remaining !== 'number' || typeof budget.limit !== 'number' || budget.limit <= 0)) throw new Error('rate limit invalid');
-  return (budgets as GitHubRateLimit[]).reduce((low, budget) => budget.remaining / budget.limit < low.remaining / low.limit ? budget : low);
+  let resources: Record<string, { remaining?: unknown; limit?: unknown }> | undefined;
+  try {
+    resources = JSON.parse(result.stdout).resources;
+  } catch {
+    throw new Error('rate limit response is invalid');
+  }
+  const { remaining, limit } = resources?.core ?? {};
+  if (typeof remaining !== 'number' || typeof limit !== 'number' || limit <= 0) throw new Error('rate limit invalid');
+  return { remaining, limit };
 }
 
 export function answerBoardWorkerRequest(request: BoardWorkerRequest, stores: Map<string, KeyedSources>, host = boardHostPorts()): BoardWorkerAnswer {
@@ -86,7 +91,13 @@ if (import.meta.main) {
   // The supervisor owns this process: a closed stdin means the server went away.
   reader.once('close', () => process.exit(0));
   reader.on('line', line => {
-    const answer = answerBoardWorkerRequest(JSON.parse(line) as BoardWorkerRequest, stores, host);
+    let request: BoardWorkerRequest;
+    try {
+      request = JSON.parse(line);
+    } catch {
+      process.exit(1);
+    }
+    const answer = answerBoardWorkerRequest(request, stores, host);
     process.stdout.write(`${JSON.stringify(answer)}\n`);
   });
 }

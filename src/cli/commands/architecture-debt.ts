@@ -1,10 +1,11 @@
 import { Command } from 'commander';
+import { declareCommandEnvironment } from '../installer/command-environment';
 
 interface ArchitectureDebtCommandOptions { json?: boolean; base?: string }
 
 export function buildArchitectureDebtCommand(): Command {
   // A signal, not a gate: measured debt keeps exit 0. Only an operational failure exits 1.
-  return new Command('debt')
+  return declareCommandEnvironment(new Command('debt'), 'both')
     .description('Report ArchContext architecture debt at HEAD, and the debt that is new since a base ref')
     .option('--json', 'Output the debt report JSON')
     .option('--base <ref>', 'Compare with this Git ref')

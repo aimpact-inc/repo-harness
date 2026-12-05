@@ -1,4 +1,5 @@
 import { Command } from 'commander';
+import { declareCommandEnvironment } from '../installer/command-environment';
 import { resolve } from 'node:path';
 import { globalRuntimeScope, withRuntimeTransactionLock } from '../../effects/locking/runtime-transaction-lock';
 import { openHostConfigGate, planPathRevert, resolveUserConfigFile } from '../../effects/host-config/gate';
@@ -129,7 +130,7 @@ function emit(result: ConfigCommandResult, json: boolean | undefined): never {
 }
 
 export function buildConfigCommand(): Command {
-  const config = new Command('config').description('Show and revert what rh changed in host configuration files');
+  const config = declareCommandEnvironment(new Command('config'), 'both').description('Show and revert what rh changed in host configuration files');
   config.command('status').description('Paths, sha256 and states of every file and path that rh records; no values')
     .option('--json', 'Output JSON').action((opts: { json?: boolean }) => emit(runConfigStatus(process.env), opts.json));
   config.command('diff <path>').description("rh's fragments in one file, by hash")

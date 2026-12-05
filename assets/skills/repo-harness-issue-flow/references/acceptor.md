@@ -14,7 +14,7 @@ Review by risk). The board marks such a PR `accepted` via `tier_low` from
 provisional: the merging seat confirms the verification evidence in the PR
 body before the merge.
 
-The `gatekeeper` (`Sol`) is the default Medium acceptor for non-OpenAI writers and High parallel acceptor #1. `reviewer` (`Opus`) is the Medium acceptor for OpenAI writers and High parallel acceptor #2. Each review seat is read-only and has no sub-agents (`fleet: []`); because it has no `net` write path, the coordinator publishes its receipt via `rh review collect`.
+The `gatekeeper` (`Sol`) is the default single acceptor for non-OpenAI writers and dual parallel acceptor #1. `reviewer` (`Opus`) is the single acceptor for OpenAI writers and dual parallel acceptor #2. Each review seat is read-only and has no sub-agents (`fleet: []`); because it has no `net` write path, the coordinator publishes its receipt via `rh review collect`.
 
 No host and no model is mandatory. Any host that can read the PR and
 return the result schema can accept.
@@ -23,15 +23,25 @@ return the result schema can accept.
 - The tier comes from the High list, the change hazard list and the Low
   rules in `docs/reference-configs/agentic-development-flow.md`, Review by
   risk. Code that writes comments, records, reviews or labels to GitHub is
-  Medium unless it also hits the High list.
-- For the Medium tier, the one review comes from a model family different
-  from the writer's (`gatekeeper` when `gatekeeperFamily !== writer_family`,
-  or `reviewer` when `writer_family === 'openai'`).
-- The High tier is a diff that touches I1, I2 or a repository-configured
-  I3 path. Two reviews (`Seat: gatekeeper` and `Seat: reviewer`) run in
-  parallel on the head (§2.2); at least one comes from a model family
-  different from the writer's.
-- The other High review can use a fresh context of the writer's family.
+  Medium unless it also hits the High list. The diff sets the Low floor: a
+  `tier:medium` label does not hold a Low diff at Medium, and a `tier:high`
+  label raises it.
+- A Medium head, a High head off I1/I2 paths and a head of unknown tier take
+  one review from a model family different from the writer's (`gatekeeper`
+  when `gatekeeperFamily !== writer_family`, or `reviewer` when
+  `writer_family === 'openai'`).
+- A dual head is a diff that touches an I1 or I2 path (the High-list `secrets`
+  and `deletion` rows, `src/effects/evidence/secret-env.ts`,
+  `src/effects/host-config/gate.ts`,
+  `src/effects/operator/worktree-cleanup-removal.ts`), a repository-configured
+  I3 path (server-side auth, row-level security, entitlement or release SQL
+  paths named by policy), an observed fix delta since the newest reviewed head
+  on such a path, a linked `touches:credentials` issue, or incomplete evidence
+  (an incomplete file list, an unread I3 list, or missing rename sources while
+  I3 globs exist). Two reviews (`Seat: gatekeeper` and `Seat: reviewer`) run in
+  parallel on the head (§2.2); at least one comes from a model family different
+  from the writer's. The second review covers I1, I2 and I3.
+- The other dual review can use a fresh context of the writer's family.
   Record `model_relation: same-family` in its receipt.
 - When the author model or the reviewer model is unknown, record
   `model_relation: unknown`. An `unknown` row does not count as the
@@ -102,32 +112,29 @@ the PR changes.
 
 1. **Round 1** is the full tier review of one subject SHA. A Medium head
    has one reviewer (`gatekeeper` for non-OpenAI writers, `reviewer` for
-   OpenAI writers). A High head has two: `gatekeeper` and `reviewer`, at
-   least one of them from a model family different from the writer's (§1).
+   OpenAI writers), and so do a High head off I1/I2 paths and a head of
+   unknown tier. A dual head (§1) has two: `gatekeeper` and `reviewer`, at
+   least one of them from a model family different from the writer's.
    The two start in parallel on the same SHA and take the same round number.
    Each review has its own `acceptance claim` (carrying `Seat: gatekeeper`
    or `Seat: reviewer`) and its own record row (`Seat: gatekeeper` or
    `Seat: reviewer`). `review publish` keys a claim by round, subject,
    `Seat:`, and `Agent:` line. This is the one row rule for every head.
-   The board accepts a High head, or a head of unknown tier, only when it
+   The board accepts a dual head only when it
    has `PASS` rows (its own, or carried to it by rule 2) that cite two
    distinct `acceptance claim` comments of the PR, each with the row's
    `Subject` and `Round`, at least one of them with `Model relation:
-   different-family`, and no `FAIL` row. A Medium head needs one `PASS`
+   different-family`, and no `FAIL` row. Every other reviewed head needs one `PASS`
    row that cites an `acceptance claim` comment of the PR the same way and
    records `Model relation: different-family`, and no `FAIL` row. A
-   `same-family` or `unknown` row does not count for Medium.
+   `same-family` or `unknown` row does not count for that one review.
 
-   **Auto-pilot.** When local auto-pilot is on (`orchestrator.md` §9.4), a
-   Medium head keeps this ordinary Medium rule (one cross-family seat, delta
-   check only on a fix or conflict head, and confined carry). A High or
-   unknown-tier head requires two distinct claimed `PASS` rows (at least one
-   `different-family`), allowing confined carry on R1->R2 and R2->R3 only when
-   every hop's `fix_delta_files` is observed, strictly inside the failing
-   reviewer's P0/P1 finding files plus `tests/`, and touches no I1/I2 path (any
-   delta touching an I1/I2 path continues to require both seats on the current
-   head). A Low head uses the verified accept-seat skip when `low_tier_skip`
-   is on, or dual current-head sign-off when `low_tier_skip` is off.
+   **Auto-pilot.** When local auto-pilot is on
+   ([orchestrator.md §9.4](orchestrator.md#94-auto-pilot-mode)), the same two
+   rules apply: one cross-family seat with carry for a head off I1/I2 paths,
+   and two distinct claimed `PASS` rows (at least one `different-family`) for a
+   dual head. A Low head uses the verified accept-seat skip when
+   `low_tier_skip` is on, or the one-review rule when `low_tier_skip` is off.
 
    The full-review packet groups findings by bug family. List every sibling
    case in one finding. The High second review packet limits the reviewer
@@ -156,8 +163,8 @@ the PR changes.
    needs no review row: cite the empty range-diff of the PR's own commits.
    A head that resolves a conflict is a new head. It needs its own CI run
    and a delta check: a review of the delta from the reviewed head that
-   writes one record row for the new head. A Medium head needs one delta
-   check row under the Medium rule above. A High head needs two delta
+   writes one record row for the new head. A one-review head needs one delta
+   check row under the one-review rule above. A dual head needs two delta
    check rows from distinct claims, at least one different-family, started
    in parallel.
 2. **Round 2 is a fix check.** The reviewer that raised a blocking finding
@@ -168,22 +175,24 @@ the PR changes.
    and does not reach it at the round-1 head. Every other new finding is at
    most a P2, also when the fix moved or rewrote the lines of a defect that
    the round-1 head already had. The exceptions are a P0, and an I1 or I2
-   finding with a trigger. An earlier-round `PASS` row counts for the fix head when each hop delta
-   stays observed and inside the failing reviewer's P0/P1 finding files plus `tests/` (and under auto-pilot High, touches no I1/I2 path). A fix outside
-   those files takes a delta check from the passing reviewer (or requires both seats on an I1/I2 delta).
+   finding with a trigger. An earlier-round `PASS` row counts for the fix
+   head when each hop delta is observed and touches no I1/I2 or I3 path, also
+   when the fix changes a file outside the finding files: the passing seat
+   does not run again. An unobserved delta (`fix_delta_files === null`) or a
+   delta on an I1/I2 or I3 path carries nothing and requires both seats on
+   the fix head.
 3. **Round 3 or stop.** The orchestrator merges on round 2 (or after a passing
    round-3 fix check) when only P2 or P3 findings remain. After a round-2
    blocking finding, order one focused fix check on the same PR (`Round: 3`,
    `Reading: fix check`) by the failing reviewer only, covering round-2
    findings and hunks changed since the round-2 head. An earlier-round `PASS`
    row carries into round 3 only when every hop's `fix_delta_files` is observed
-   and stays inside the failing reviewer's P0/P1 finding files plus `tests/`
-   (and under auto-pilot High, touches no I1/I2 path), both seats did not fail
-   round 2, and no round-3 row exists on an earlier head (`review_round_cap`
-   stops round 4). Close and redispatch (or narrow the PR) when any holds:
+   and touches no I1/I2 or I3 path, both seats did not fail round 2, and no
+   round-3 row exists on an earlier head (`review_round_cap` stops round 4).
+   Close and redispatch (or narrow the PR) when any holds:
    - the round-3 fix check fails;
-   - the fix modifies files outside the failing reviewer's P0/P1 finding
-     files plus `tests/` (or `fix_delta_files === null` fail-closed);
+   - the fix touches an I1/I2 or I3 path (or `fix_delta_files === null`
+     fail-closed);
    - `orchestrator` and `advisor` log a joint decision that scope is wrong;
    - both seats fail round 2.
    A joint decision is needed only to grow the scope of the open PR, to

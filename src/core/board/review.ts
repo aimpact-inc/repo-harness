@@ -2,7 +2,7 @@ import type { Nodes, PhrasingContent, RootContent } from 'mdast';
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import { ACCEPTANCE_RECORD_HEADER, type BoardPathOwnerV1, type BoardPullRequestV1, type BoardRequiredCheckV1, type BoardV1 } from './board';
 import { capabilityModuleId, extractIssueScopePaths, MODULE_LABEL_PREFIX, walkPositiveIssueMarkdown } from './cluster';
-import { DEFAULT_REVIEW_SCOPE_LINE_LIMIT, pathHighHits, pathSecondReviewHits } from './hazards';
+import { DEFAULT_REVIEW_SCOPE_LINE_LIMIT, pathHighHits, pathHighTierHits } from './hazards';
 import { planRefusal, prHasCommentHold, requiredCheckDetail } from './merge';
 import type { SeatRouteV1 } from './seat-routing';
 import { DEFAULT_SEATS_CONFIG, isReviewSeat, SEAT_IDS, type SeatConfigV1, type SeatId } from './seats-settings';
@@ -13,7 +13,8 @@ import { sha256Hex } from '../evidence/sha256';
 import { protectedPathMatches } from '../publication/required-check-coverage';
 import { REVIEW_SEVERITY_BAR } from '../review/finding-severity';
 import { modelFamily } from '../review/model-family';
-import { acceptanceReviewRound, receiptSkeleton, type SeatReviewHarness } from '../review/review-publish';
+import { acceptanceReviewRound, isReviewThreadId, receiptSkeleton, type SeatReviewHarness } from '../review/review-publish';
+import type { InstallProfile } from '../skill-surface/plugin-manifest';
 import { redactSecretAssignments, replaceSecrets } from '../security/secret-patterns';
 import {
   claimedRows,
@@ -271,39 +272,42 @@ export type ReviewOpenThreadsStateV1 =
   | { readonly status: 'observed'; readonly threads: readonly ReviewOpenThreadV1[] }
   | { readonly status: 'unavailable'; readonly reason: string };
 
-const REVIEW_THREAD_ID = /^PRRT_[A-Za-z0-9_=-]+$/u;
 const REVIEW_THREAD_FINDING = /^\*\*(P[0-2]\s+[^*\r\n]+)\*\*/u;
 
 /**
  * Open earlier-round `review publish` threads eligible for `confirmed_fixed`:
- * unresolved `PRRT_...` threads whose first comment belongs to a write-access
- * acceptance review from a round strictly before `beforeRound`. Duplicate
- * finding headers remain separate entries under their distinct thread IDs.
+ * unresolved threads (`PRRT_...` node IDs on `local`, REST root comment IDs on `cloud`)
+ * whose first comment belongs to a write-access acceptance review from a round strictly
+ * before `beforeRound`. Duplicate finding headers remain separate entries under their
+ * distinct thread IDs.
  */
-export function extractOpenReviewPublishThreads(rawThreads: readonly unknown[], beforeRound: number): ReviewOpenThreadV1[] {
+export interface ReviewPublishThreadSourceV1 {
+  readonly id: string;
+  readonly resolved: boolean;
+  readonly body: string;
+  readonly url: string;
+  readonly review_body: string;
+  readonly author_association: string;
+}
+
+export function extractOpenReviewPublishThreads(
+  rawThreads: readonly ReviewPublishThreadSourceV1[],
+  beforeRound: number,
+  profile: InstallProfile = 'local',
+): ReviewOpenThreadV1[] {
   if (!Number.isSafeInteger(beforeRound) || beforeRound < 1) return [];
   const threads: ReviewOpenThreadV1[] = [];
   const seenIds = new Set<string>();
   for (const node of rawThreads) {
-    if (!isRecord(node) || node.isResolved !== false) continue;
-    const id = node.id;
-    if (typeof id !== 'string' || id.length > 256 || !REVIEW_THREAD_ID.test(id) || seenIds.has(id)) continue;
-    const comments = isRecord(node.comments) && Array.isArray(node.comments.nodes) ? node.comments.nodes : null;
-    const first = comments !== null && comments.length > 0 && isRecord(comments[0]) ? comments[0] : null;
-    if (first === null) continue;
-    const review = isRecord(first.pullRequestReview) ? first.pullRequestReview : null;
-    if (review === null) continue;
-    const reviewBody = review.body;
-    const association = review.authorAssociation;
-    if (typeof reviewBody !== 'string' || typeof association !== 'string' || !WRITE_ACCESS.has(association)) continue;
+    if (node.resolved || !isReviewThreadId(node.id, profile) || seenIds.has(node.id)) continue;
+    const { id, review_body: reviewBody, author_association: association } = node;
+    if (!WRITE_ACCESS.has(association)) continue;
     const round = acceptanceReviewRound(reviewBody);
     if (round === null || !Number.isSafeInteger(round) || round < 1 || round >= beforeRound) continue;
-    const firstLine = typeof first.body === 'string'
-      ? (first.body.split(/\r?\n/u).find(line => line.trim() !== '')?.trim() ?? '')
-      : '';
+    const firstLine = node.body.split(/\r?\n/u).find(line => line.trim() !== '')?.trim() ?? '';
     const findingMatch = REVIEW_THREAD_FINDING.exec(firstLine);
     const finding = findingMatch === null ? null : findingMatch[1]!.trim();
-    const rawUrl = typeof first.url === 'string' ? first.url.trim() : '';
+    const rawUrl = node.url.trim();
     const url = rawUrl !== '' && !/[\r\n]/u.test(rawUrl) ? rawUrl : null;
     seenIds.add(id);
     threads.push(Object.freeze({ id, round, finding, url }));
@@ -1806,19 +1810,29 @@ export function renderReviewInputDocument(input: ReviewInputDocumentV1): string 
   return withReviewInputOwnershipMarker(input.pr, input.round, redactReviewInputText(sections.join('\n')));
 }
 
-function deltaOpenThreadsLines(pr: number, deltaFrom: string | null, openThreads?: ReviewOpenThreadsStateV1): readonly string[] {
+function deltaOpenThreadsLines(
+  pr: number,
+  deltaFrom: string | null,
+  openThreads?: ReviewOpenThreadsStateV1,
+  profile: InstallProfile = 'local',
+): readonly string[] {
   if (deltaFrom === null) return [];
   if (openThreads?.status === 'observed') {
     if (openThreads.threads.length === 0) {
       return ['Open review-publish threads eligible for confirmed_fixed: none (use []).'];
     }
+    const header = profile === 'cloud'
+      ? 'Open review-publish threads eligible for confirmed_fixed (copy the numeric root comment IDs below):'
+      : 'Open review-publish threads eligible for confirmed_fixed (copy exact PRRT_... thread IDs below; never use PRRC_... comment IDs, finding names, or bot threads):';
     return [
-      'Open review-publish threads eligible for confirmed_fixed (copy exact PRRT_... thread IDs below; never use PRRC_... comment IDs, finding names, or bot threads):',
+      header,
       ...openThreads.threads.map(thread => `- ${thread.id} | ${thread.finding ?? '(no finding header)'} (round ${thread.round})${thread.url === null ? '' : ` | ${thread.url}`}`),
     ];
   }
   const reason = openThreads?.reason ?? 'thread list not queried';
-  return [`Open review-publish threads eligible for confirmed_fixed: unavailable (${reason}); inspect open PRRT_... review-publish threads on PR #${pr} before setting confirmed_fixed.`];
+  return [profile === 'cloud'
+    ? `Open review-publish threads eligible for confirmed_fixed: unavailable (${reason}); inspect open review-publish threads on PR #${pr} before setting confirmed_fixed.`
+    : `Open review-publish threads eligible for confirmed_fixed: unavailable (${reason}); inspect open PRRT_... review-publish threads on PR #${pr} before setting confirmed_fixed.`];
 }
 
 /** The task text and receipt format for a read-only review seat. */
@@ -1828,8 +1842,9 @@ export function reviewPacket(
   harness: SeatReviewHarness,
   openThreads?: ReviewOpenThreadsStateV1,
   codegraph?: ReviewCodeGraphStateV1,
+  profile: InstallProfile = 'local',
 ): string {
-  const receipt = receiptSkeleton({ round: decision.round, subject_sha: decision.head_sha, risk_tier: decision.tier, harness });
+  const receipt = receiptSkeleton({ round: decision.round, subject_sha: decision.head_sha, risk_tier: decision.tier, harness }, profile);
   const inputPath = reviewInputRelativePath(decision.pr, decision.round);
   const baseLabel = decision.base_ref !== undefined || decision.base_sha !== undefined
     ? (decision.base_ref && decision.base_sha ? `${decision.base_ref} (${decision.base_sha})` : (decision.base_sha ?? decision.base_ref!))
@@ -1851,7 +1866,7 @@ export function reviewPacket(
     'In each P0 or P1 finding, "trigger" holds that command or input, or those steps in order, and "fix" names the smallest change that removes the trigger. Do not ask for a guard that the trigger does not need.',
     'Write at most five P3 notes, one line each.',
     ...(codegraph?.status === 'unavailable' ? ['codegraph: unavailable'] : []),
-    ...deltaOpenThreadsLines(decision.pr, start.delta_from, openThreads),
+    ...deltaOpenThreadsLines(decision.pr, start.delta_from, openThreads, profile),
     'Do not publish. End your last reply with the line RECEIPT-JSON and then this receipt as one JSON object, with your values in place of each <...>. Include only your findings and write each line number as an integer.',
     receipt,
   ].join('\n');
@@ -2315,7 +2330,7 @@ function checkScopeGrowth(
   const allPaths = [...new Set([...pr.files, ...(pr.rename_sources ?? [])])];
   const nonExemptFiles = allPaths.filter(path => !isExemptFromModuleCheck(path, generatedPaths));
   const i3 = board.review_i3_paths ?? [];
-  const highHits = [...pathHighHits(allPaths), ...pathSecondReviewHits(allPaths, i3, pr.cleared_hazard_paths)];
+  const highHits = [...pathHighHits(allPaths), ...pathHighTierHits(allPaths, i3, pr.cleared_hazard_paths)];
   if (unavailableBody && (highHits.length > 0 || (declaredModules.size === 0 && nonExemptFiles.length > 0))) {
     return {
       reason: 'scope_growth',
@@ -2434,10 +2449,10 @@ export function planReview(input: ReviewInputV1): readonly ReviewDecisionV1[] {
     const skip = (reason: ReviewSkipReason, detail: string): ReviewDecisionV1 => ({ pr: pr.number, action: 'skip', reason, detail });
     const gated = reviewGateSkip(board, pr);
     if (gated !== null) return skip(gated.reason, gated.detail);
-    // Dual sign-off uses both seats for High/unknown tiers (and Low without skip); Medium keeps its single cross-family seat.
-    const rule = reviewRule(pr, pr.tier, board.autopilot);
-    const tier = rule === 'dual' ? 'high' : pr.tier ?? 'high';
-    if (tier === 'low') return skip('accepted', 'a Low pull request takes no review seat');
+    // Dual sign-off uses both seats only for an I1/I2, I3 or incomplete-evidence head; every other head takes one cross-family seat.
+    const rule = reviewRule(pr, pr.tier, pr.dual_review, board.autopilot);
+    if (rule === 'none' || rule === 'verified_low') return skip('accepted', 'a Low pull request takes no review seat');
+    const tier = rule === 'dual' ? 'high' : 'medium';
     if (tier === 'medium' && pr.writer_family === null) return skip('writer_family_unknown', 'no writer claim of the head branch has a Model line with a known family, so no seat is sure to be the other family');
     const page = input.comments.get(pr.number);
     if (page === undefined) return skip('started', 'the comments of the pull request were not read');
@@ -2468,13 +2483,11 @@ export function planReview(input: ReviewInputV1): readonly ReviewDecisionV1[] {
       ? []
       : rule === 'medium'
         ? carryCtx.rows.filter(row => row.different_family)
-        : rule === 'high' || rule === 'dual'
-          ? carryCtx.rows
-          : [];
+        : carryCtx.rows;
     const r3Ctx = round === 3 ? round3FixCheckContext({ head_sha: pr.head_sha, comments: page }) : null;
     const r3Seat = r3Ctx === null ? null : r3Ctx.fail_seat ?? resolveSingleFailSeat(r3Ctx.fail_rows, carried, page, reviewer, gkFamily);
     if (round === 3 && (r3Ctx === null || pr.round3_fix_confined !== true || (tier === 'high' && (carryCtx.target_round !== 3 || pr.carried_fix_confined !== true || carried.length === 0)) || r3Seat === null)) {
-      return skip('review_round_cap', 'round 3 only runs as a confined single-seat fix check (no unconfined, missing-delta, dual-fail, or I1/I2 carry bypass); close/narrow and redispatch');
+      return skip('review_round_cap', 'round 3 only runs as a single-seat fix check on an observed delta that touches no I1/I2 or I3 path (no missing-delta, dual-fail, or I1/I2 carry bypass); close/narrow and redispatch');
     }
     const carriedFamilies = carried.map(row => (row.model === null ? null : modelFamily(row.model))).filter((family): family is string => family !== null);
     // When a High head carries an unattributed legacy carried PASS (`pr.gatekeeper_review === 'none'` and `pr.second_review === 'pending'`),

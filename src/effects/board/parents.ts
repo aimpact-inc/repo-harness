@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import type { BoardHostPortsV1 } from '../../core/board/board';
 import { projectBoardParents, type BoardParentsV1 } from '../../core/board/parents';
 import { decodeOpenIssuesRead, decodeRestRepository, type BoardOpenIssuesReadV1, type BoardOpenIssueSummaryV1 } from '../../core/board/source';
-import { GH_MAX_BUFFER_BYTES } from './collect';
+import type { ProviderJsonValue } from '../publication/merge-readiness-transport';
+import { GH_MAX_BUFFER_BYTES, type GhInput } from './collect';
 
 const GH_TIMEOUT_MS = 60_000;
 
@@ -32,7 +33,7 @@ export interface BoardParentsReadWithRepositoryV1 {
   readonly open_issues?: readonly BoardOpenIssueSummaryV1[];
 }
 
-function readJson(input: BoardParentsCollectInput, endpoint: string, paginated = false): unknown {
+function readJson(input: Pick<GhInput, 'repo_root' | 'gh_runner' | 'gh_bin'>, endpoint: string, paginated = false): ProviderJsonValue {
   const args = ['api', '--hostname', 'github.com', endpoint, ...(paginated ? ['--paginate', '--slurp'] : [])];
   let status: number | null;
   let stdoutText: string;
@@ -50,7 +51,7 @@ function readJson(input: BoardParentsCollectInput, endpoint: string, paginated =
     let stdoutFd: number | null = null;
     try {
       stdoutFd = openSync(outPath, 'wx', 0o600);
-      const result = spawnSync(process.env.REPO_HARNESS_GH_BIN ?? 'gh', args, {
+      const result = spawnSync(input.gh_bin ?? process.env.REPO_HARNESS_GH_BIN ?? 'gh', args, {
         cwd: input.repo_root,
         env: { ...process.env, GH_HOST: 'github.com' },
         encoding: 'utf-8',
@@ -67,7 +68,9 @@ function readJson(input: BoardParentsCollectInput, endpoint: string, paginated =
       stdoutText = status === 0 ? readFileSync(outPath, 'utf-8') : '';
     } finally {
       if (stdoutFd !== null) {
-        try { closeSync(stdoutFd); } catch {}
+        try { closeSync(stdoutFd); } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EBADF') throw error;
+        }
       }
       rmSync(tempDir, { recursive: true, force: true });
     }
@@ -84,7 +87,7 @@ function readJson(input: BoardParentsCollectInput, endpoint: string, paginated =
 }
 
 /** Resolve the checkout repository once, then read its full open issue list. */
-function readBoardOpenIssues(input: BoardParentsCollectInput): {
+export function readBoardOpenIssues(input: Pick<GhInput, 'repo_root' | 'gh_runner' | 'gh_bin'> & Pick<BoardParentsCollectInput, 'now'>): {
   readonly observed_at: string;
   readonly issues: BoardOpenIssuesReadV1;
 } {

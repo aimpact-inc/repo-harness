@@ -3,6 +3,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { darwinTest } from '../helpers/darwin-test';
+import { restCheckPages } from '../helpers/publication-merge-fake-gh';
 import { commitAll, initGitRepo, run, tmpWorkspace } from '../helpers/repo-fixture';
 import {
   parseGeneratedArtifactsBlock,
@@ -422,7 +423,6 @@ function readinessGh(options: { head: string; base: string; policy: string | nul
   const repository = { id: 1001, node_id: 'R_generated_artifacts', full_name: 'example/repo-harness', default_branch: 'main' };
   return (args: readonly string[]): { status: number; stdout: string; stderr?: string } => {
     const [command, sub] = args;
-    if (command === 'repo' && sub === 'view') return { status: 0, stdout: JSON.stringify({ id: repository.node_id, nameWithOwner: repository.full_name }) };
     if (command === 'api' && sub === 'repos/example/repo-harness') return { status: 0, stdout: JSON.stringify(repository) };
     if (command === 'api' && sub === 'repos/example/repo-harness/branches/main/protection') return { status: 0, stdout: JSON.stringify({ required_status_checks: { contexts: ['Required / CI'] } }) };
     if (command === 'api' && sub?.startsWith('repos/example/repo-harness/contents/.ai/harness/policy.json')) {
@@ -430,28 +430,36 @@ function readinessGh(options: { head: string; base: string; policy: string | nul
       return { status: 0, stdout: JSON.stringify({ type: 'file', path: '.ai/harness/policy.json', encoding: 'base64', content: Buffer.from(options.policy).toString('base64') }) };
     }
     if (command === 'api' && sub?.includes('/contents/.github/workflows/ci-report.yml')) return { status: 1, stdout: JSON.stringify({ status: '404' }) };
-    if (command === 'pr' && sub === 'view') {
-      return { status: 0, stdout: JSON.stringify({
-        number: 42, url: 'https://github.com/example/repo-harness/pull/42', state: 'OPEN', isDraft: false,
-        headRefOid: options.head, headRefName: 'feat/generated', baseRefOid: options.base, baseRefName: 'main',
-        body: 'Closes #1257', reviewDecision: '', changedFiles: 0, mergeable: 'MERGEABLE',
+    if (sub === 'repos/example/repo-harness/pulls/42') {
+      return { status: 0, stdout: JSON.stringify({ number: 42, html_url: 'https://github.com/example/repo-harness/pull/42',
+        state: 'open', draft: false, merged: false, head: { sha: options.head, ref: 'feat/generated' },
+        base: { sha: options.base, ref: 'main', repo: repository }, body: 'Closes #1257', changed_files: 0, mergeable: true,
       }) };
     }
-    if (command === 'pr' && sub === 'checks') {
-      return { status: 0, stdout: JSON.stringify([{ name: 'Required / CI', bucket: 'pass', link: E2E_REQUIRED_LINK }]) };
+    if (sub?.includes('/check-runs?')) return { status: 0, stdout: JSON.stringify(restCheckPages([{ name: 'Required / CI', bucket: 'pass', link: E2E_REQUIRED_LINK }], options.head)) };
+    if (sub?.includes('/status?')) return { status: 0, stdout: JSON.stringify([{ total_count: 0, statuses: [] }]) };
+    if (sub?.includes('/rules/branches/')) return { status: 0, stdout: '[[]]' };
+    if (sub?.includes('/reviews?')) return { status: 0, stdout: '[[]]' };
+    if (command === 'api' && sub === 'graphql') {
+      return { status: 0, stdout: JSON.stringify({
+        data: {
+          node: {
+            id: repository.node_id,
+            pullRequest: {
+              number: 42,
+              headRefOid: options.head,
+              baseRefOid: options.base,
+              reviewThreads: { pageInfo: { hasNextPage: false }, nodes: [] },
+            },
+          },
+        },
+      }) };
     }
     if (command === 'api' && sub === 'repos/example/repo-harness/actions/runs/123') {
       return { status: 0, stdout: JSON.stringify({
         path: '.github/workflows/ci.yml', event: 'pull_request', head_sha: options.head, status: 'completed', conclusion: 'success',
         pull_requests: [{ number: 42, head: { sha: options.head }, base: { sha: options.base } }],
       }) };
-    }
-    if (command === 'api' && sub === 'graphql') {
-      return { status: 0, stdout: JSON.stringify({ data: { node: { id: repository.node_id, pullRequest: {
-        number: 42, headRefOid: options.head, baseRefOid: options.base, reviewDecision: null,
-        latestOpinionatedReviews: { pageInfo: { hasNextPage: false }, nodes: [] },
-        reviewThreads: { pageInfo: { hasNextPage: false }, nodes: [] },
-      } } } }) };
     }
     return { status: 2, stdout: '', stderr: `unexpected fake gh args: ${args.join(' ')}` };
   };

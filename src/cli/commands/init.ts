@@ -1,6 +1,6 @@
 import { bunGlobalPackageRoot, isBunGlobalPackageSource } from "../installer/skill-projection";
-import type { InstallProfile } from '../installer/install-state';
-import { REMOTE_ONLY_GUIDANCE } from '../installer/remote-only';
+import type { InstallProfile } from '../../effects/host-config/install-state';
+import { REMOTE_ONLY_GUIDANCE } from '../installer/command-environment';
 import { architecturePort, isArchitectureUnavailable } from '../../core/architecture/contracts';
 /**
  * Existing-repo harness adoption implementation.

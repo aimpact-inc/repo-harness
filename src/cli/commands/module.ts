@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { Command } from 'commander';
+import { declareCommandEnvironment } from '../installer/command-environment';
 import { ModuleReadError } from '../../core/architecture/module-view';
 import { decodeDocsAnchorsReport, decodeProjectionCheckFreshness } from '../../core/architecture/projection';
 
@@ -25,7 +26,7 @@ function savedResult<T>(path: string | undefined, code: string, decode: (value: 
 const loadModelReader = async () => (await import('../../effects/architecture/model-reader')).ArchitectureModelReader;
 
 export function buildModuleCommand(): Command {
-  const command = new Command('module').description('Read committed architecture facts and export a review prompt.');
+  const command = declareCommandEnvironment(new Command('module'), 'both').description('Read committed architecture facts and export a review prompt.');
   command.command('list').option('--json', 'Output JSON')
     .option('--projection-check <file>', 'Saved `rh arch projection check --json` output for HEAD; sets generated_summary')
     .action(async (options: { json?: boolean; projectionCheck?: string }) => {

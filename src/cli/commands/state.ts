@@ -1,4 +1,5 @@
 import { Command } from 'commander';
+import { declareCommandEnvironment } from '../installer/command-environment';
 import {
   ATTEMPT_OUTCOME_VALUES,
   buildAttemptReceipt,
@@ -190,7 +191,7 @@ function writeOutcome(outcome: CommandOutcome): void {
 }
 
 export function buildStateCommand(): Command {
-  const state = new Command('state').description('Resolve authoritative repo workflow state');
+  const state = declareCommandEnvironment(new Command('state'), 'both').description('Resolve authoritative repo workflow state');
 
   state
     .command('resolve')

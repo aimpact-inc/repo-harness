@@ -6,6 +6,7 @@ import { byteCompare } from '../../core/evidence/byte-compare';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { withTaskLock } from '../locking/task-lock';
+import { InstallStateError } from '../host-config/install-state';
 import { FeedbackStoreError, readFeedbackDeliveryReceipt, readFeedbackDeliveryReceipts, readFeedbackEvent, readFeedbackEvents, readReactionAttemptReceipts, writeFeedbackDeliveryReceipt, writeFeedbackEvent } from '../publication/feedback-store';
 import { publicationSha256, stablePublicationJson } from '../../core/publication/publication-receipt';
 import { validatePullRequestSelection } from '../publication/merge-readiness';
@@ -111,7 +112,7 @@ export function showGitHubFeedback(input: ShowGitHubFeedbackInput): ShowGitHubFe
         ? reviewThreadBody(input, event.provider_event_id)
         : reviewBody(input, event.provider_event_id);
   } catch (error) {
-    if (error instanceof FeedbackError) throw error;
+    if (error instanceof FeedbackError || error instanceof InstallStateError) throw error;
     throw new FeedbackError('feedback_provider_incomplete', 'cannot fetch the requested provider feedback body', error);
   }
   const after = currentPublication(input);
@@ -233,7 +234,7 @@ export function intakeGitHubFeedback(input: FeedbackIntakeInput): FeedbackIntake
         lastTorn = error;
         continue;
       }
-      if (error instanceof FeedbackError) throw error;
+      if (error instanceof FeedbackError || error instanceof InstallStateError) throw error;
       throw new FeedbackError('feedback_incomplete', 'feedback observation failed', error);
     }
     try {

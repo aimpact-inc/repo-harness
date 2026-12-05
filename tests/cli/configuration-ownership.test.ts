@@ -7,7 +7,7 @@ import { migrateCodexConfigRecords, planCodexConfigMigration } from '../../src/c
 import { migrateJsonConfigRecords, planJsonConfigMigration } from '../../src/cli/installer/json-config-migration';
 import { buildManagedHooks, canonicalManagedHookProjection, managedStatusLine } from '../../src/cli/installer/managed-entries';
 import { beginInstallHostTransaction, installProfileTransactionPaths, prepareInstallSelectionSwitch, rollbackInstallHostTransaction, versions } from '../../src/cli/installer/install-profile';
-import { installProfileStatePath } from '../../src/cli/installer/install-state';
+import { installProfileStatePath } from '../../src/effects/host-config/install-state';
 import { MANAGED_TAG } from '../../src/core/adoption/managed-hook-config';
 import { sha256Prefixed } from '../../src/core/evidence/sha256';
 import { jsonFragment, removeJsonFragment } from '../../src/core/host-config/json-fragment';

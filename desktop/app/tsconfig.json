@@ -1,0 +1,37 @@
+{
+  "extends": "./.nsh/tsconfig.json",
+  "compilerOptions": {
+    "resolveJsonModule": true,
+    "paths": {
+      "nsh": ["./.nsh/types/nsh/index.d.ts"],
+      "nsh/*": ["./.nsh/types/nsh/*.d.ts"],
+      "@rh/core/*": ["../../src/core/*"],
+      "@rh/assets/*": ["../../assets/*"],
+      "@rh/design-tokens": ["../../docs/design/operator-console/design-system/tokens.json"],
+      "@botiverse/oar": ["../node_modules/@botiverse/oar/dist/index.d.ts"],
+      "archctx-contracts": ["./contracts/archctx-browser.ts"],
+      "archctx-contracts/schemas/*": ["../node_modules/archctx-contracts/schemas/*"],
+      "archctx-contracts-upstream/*": ["../node_modules/archctx-contracts/src/*"],
+      "mdast": ["../node_modules/@types/mdast/index.d.ts"],
+      "mdast-util-from-markdown": ["../node_modules/mdast-util-from-markdown/index.d.ts"],
+      "crypto": ["./contracts/shims/crypto.ts"],
+      "node:crypto": ["./contracts/shims/crypto.ts"],
+      "node:util/types": ["./contracts/shims/util-types.ts"],
+      "*": ["./.nsh/types/*.d.ts"]
+    }
+  },
+  "include": [
+    "App.tsx",
+    "App.test.tsx",
+    "api/**/*",
+    "contracts/archctx-browser.ts",
+    "contracts/shims/**/*",
+    "desktop/**/*",
+    "features/**/*",
+    "i18n/**/*",
+    "shell/**/*",
+    "test-entries/**/*",
+    "theme/**/*",
+    "ui/**/*"
+  ]
+}

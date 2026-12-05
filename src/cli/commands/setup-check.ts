@@ -8,12 +8,13 @@
  */
 
 import { FileSyntaxError, parseJsonText } from '../../core/evidence/file-syntax';
-import { spawnSync } from 'child_process';
+import { spawnSync, type SpawnSyncOptionsWithStringEncoding, type SpawnSyncReturns } from 'child_process';
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'fs';
 import * as os from 'os';
 import { basename, dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { Command } from 'commander';
+import { declareCommandEnvironment } from '../installer/command-environment';
 import { shellQuote } from '../../core/shell-quote';
 import { runDoctor, type CheckStatus, type DoctorPorts, type DoctorReport, type DoctorTarget } from './doctor';
 import {
@@ -29,7 +30,7 @@ import { planAdoption } from '../../effects/adoption/plan';
 import { ReviewBaseUnresolvedError } from '../../effects/adoption/standard-plan';
 import type { AdoptionPlan } from '../../core/adoption/operations';
 import { isRepoHarnessSourceCheckout } from '../../effects/source-checkout';
-import { resolvePlatformBashBin } from '../../effects/runtime/protected-helper-platform';
+import { resolveToolingBashBin, type ProtectedHelperFileAccess } from '../../effects/runtime/protected-helper-platform';
 import { resolveRepoRoot } from '../hook/runtime';
 import { piRulesPrecedenceConflict, resolveUserConfigFile } from '../../effects/host-config/gate';
 import {
@@ -127,6 +128,13 @@ export interface InitHookOptions {
   statusReport?: StatusReport;
   doctorReport?: DoctorReport;
   toolingReport?: ToolingReport;
+  toolingRuntime?: ToolingRuntime;
+}
+
+interface ToolingRuntime {
+  platform?: NodeJS.Platform;
+  fileAccess?: ProtectedHelperFileAccess;
+  spawn?: (command: string, args: string[], options: SpawnSyncOptionsWithStringEncoding) => SpawnSyncReturns<string>;
 }
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
@@ -689,7 +697,8 @@ function commandForToolGap(tool: ToolingTool, target: InitHookTarget): string | 
   );
 }
 
-function collectToolingReport(sourceRoot: string, cwd: string, target: InitHookTarget, checkUpdates: boolean, env?: NodeJS.ProcessEnv): {
+function collectToolingReport(sourceRoot: string, cwd: string, target: InitHookTarget, checkUpdates: boolean,
+  env?: NodeJS.ProcessEnv, runtime: ToolingRuntime = {}): {
   report?: ToolingReport;
   error?: string;
   command: string[];
@@ -699,16 +708,17 @@ function collectToolingReport(sourceRoot: string, cwd: string, target: InitHookT
   if (checkUpdates) args.push('--check-updates');
   if (!existsSync(script)) return { command: ['bash', ...args], error: `script not found: ${script}` };
 
+  const childEnv = { ...process.env, ...env };
   let bashBin: string;
   try {
-    bashBin = resolvePlatformBashBin();
+    bashBin = resolveToolingBashBin(childEnv, runtime.platform, runtime.fileAccess);
   } catch (error) {
     return { command: ['bash', ...args], error: error instanceof Error ? error.message : String(error) };
   }
-  const result = spawnSync(bashBin, args, {
+  const result = (runtime.spawn ?? spawnSync)(bashBin, args, {
     cwd,
     encoding: 'utf-8',
-    env: { ...process.env, ...(env ?? {}) },
+    env: childEnv,
     timeout: 30000,
   });
   if (result.stdout?.trim()) {
@@ -925,7 +935,7 @@ export function buildSetupCheck(ports: DoctorPorts, opts: InitHookOptions = {}):
   const doctorReport = opts.doctorReport ?? withProcessEnv(doctorEnv, () => runDoctor(ports, cwd, target as DoctorTarget));
   const toolingProbe = opts.toolingReport
     ? { report: opts.toolingReport, error: undefined }
-    : collectToolingReport(sourceRoot, cwd, target, checkUpdates, opts.env);
+    : collectToolingReport(sourceRoot, cwd, target, checkUpdates, opts.env, opts.toolingRuntime);
 
   const antigravityAdapter = target === 'both' ? antigravityAdapterCheck(statusReport) : null;
   const antigravityOptedIn = antigravityAdapter !== null && antigravityAdapter.status !== 'na';
@@ -1012,7 +1022,7 @@ export function formatInitHook(report: InitHookReport, asJson = false): string {
 }
 
 export function buildSetupCommand(ports: DoctorPorts): Command {
-  const command = new Command('setup');
+  const command = declareCommandEnvironment(new Command('setup'), 'both');
   command.description('User-level rh setup utilities');
 
   command

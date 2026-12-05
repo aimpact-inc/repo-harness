@@ -1,4 +1,5 @@
 import { Command } from 'commander';
+import { declareCommandEnvironment } from '../installer/command-environment';
 import { readFileSync, realpathSync } from 'fs';
 import { devNull, tmpdir } from 'os';
 import { basename, resolve } from 'path';
@@ -497,7 +498,7 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
     readonly advisor_plan_fields?: AdvisorPlanCommentFieldsV1;
   }) => Promise<AdvisorPlanPostContextV1> = buildAdvisorPlanPostContext,
   notify?: OwnerDigestNotify): Command {
-  const board = new Command('board')
+  const board = declareCommandEnvironment(new Command('board'), 'both', { inherit: false })
     .description('Read a parent issue board, or list the parents and seats of this repository')
     .option('--parent <number>', 'Parent issue number')
     .option('--json', 'Output JSON: the repo-harness.board document, or with attention the repo-harness.board-attention document')
@@ -505,13 +506,13 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
       if (options.json !== true) throw new BoardCollectError('board prints JSON only; pass --json');
       process.stdout.write(`${JSON.stringify(await collectBoardAsync({ repo_root: process.cwd(), parent: parentNumber(options), host }))}\n`);
     }));
-  board.command('read')
+  declareCommandEnvironment(board.command('read'), 'both')
     .description('Read one parent issue board without mutating state (takes --parent and --json)')
     .action((_options: BoardOptions, command: Command) => guarded(async (options: BoardOptions) => {
       const boardRead = await collectBoardAsync({ repo_root: process.cwd(), parent: parentNumber(options), host });
       process.stdout.write(options.json === true ? `${JSON.stringify(boardRead)}\n` : renderBoardText(boardRead));
     })(command.optsWithGlobals<BoardOptions>()));
-  const attention = board.command('attention')
+  const attention = declareCommandEnvironment(board.command('attention'), 'local')
     .description('Run the attention rules on the board of one parent issue (takes the board options --parent and --json)')
     .option('--watch', 'Stay resident: one board read per window (15 min while a worker seat runs, else 60 min); runs only in the terminal that `attention start` opens')
     .option('--deliver', 'With --watch: send the findings to the seat terminals with hc send')
@@ -549,7 +550,7 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
         process.exitCode = 1;
       }
     });
-  const advisorTimer = board.command('advisor-timer')
+  const advisorTimer = declareCommandEnvironment(board.command('advisor-timer'), 'local')
     .description('Resident per-repository timer that asks the live advisor for a dispatch plan (cadence_minutes when auto-pilot is on, event wakes only when off)')
     .option('--watch', 'Stay resident inside the hc terminal that `advisor-timer start` opens')
     .option('--times <HH:MM,HH:MM>', 'Two local owner digest times as HH:MM,HH:MM (default REPO_HARNESS_OWNER_DIGEST_TIMES or 09:00,18:00)')
@@ -618,7 +619,7 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
         process.exitCode = 1;
       }
     });
-  board.command('parents')
+  declareCommandEnvironment(board.command('parents'), 'both')
     .description('List the open parent issues of this repository: open issues with sub-issues, their progress and live hc seat count (takes --json)')
     .action((_options: BoardOptions, command: Command) => {
       try {
@@ -631,7 +632,7 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
         process.exitCode = 1;
       }
     });
-  board.command('cluster')
+  declareCommandEnvironment(board.command('cluster'), 'both')
     .description('Group loose open issues or one parent’s open sub-issues (takes --parent and --json)')
     .option('--open', 'Scan loose open issues of this repository')
     .option('--include-loose', 'With --parent: combine unclaimed parent sub-issues with loose open issues')
@@ -646,13 +647,13 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
       if (parent !== null && !Number.isSafeInteger(parent)) throw new BoardCollectError('--parent must be an issue number');
       process.stdout.write(`${JSON.stringify(collectBoardCluster({ repo_root: process.cwd(), parent, max_size, include_loose: options.includeLoose === true }))}\n`);
     })(command.optsWithGlobals<ClusterOptions>()));
-  board.command('triage-check')
+  declareCommandEnvironment(board.command('triage-check'), 'both')
     .description('Validate a triage bundle manifest offline against ADR-0006 §6 split red lines without writing to GitHub')
     .requiredOption('--manifest <path>', 'Path to the repo-harness.triage-manifest/v1 JSON file')
     .action((_options: TriageCheckOptions, command: Command) => {
       runTriageCommand(command.optsWithGlobals<TriageCheckOptions>(), false, triagePorts);
     });
-  board.command('triage-apply')
+  declareCommandEnvironment(board.command('triage-apply'), 'both')
     .description('Validate a triage bundle manifest against ADR-0006 §6 split red lines and apply labels, sub-issue links, duplicate closures, and the plan comment')
     .requiredOption('--manifest <path>', 'Path to the repo-harness.triage-manifest/v1 JSON file')
     .option('--dry-run', 'Validate manifest and print the planned operations without writing to GitHub')
@@ -660,7 +661,7 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
       const options = command.optsWithGlobals<TriageApplyOptions>();
       runTriageCommand(options, options.dryRun !== true, triagePorts, 'board triage-apply');
     });
-  board.command('dispatch')
+  declareCommandEnvironment(board.command('dispatch'), 'local')
     .description('Start a seat for each ready unit of the plan (takes --parent): worktree, claim comment on each open issue of the unit and worker tab, on the seat that the quota route names')
     .requiredOption('--space <id>', 'Herdr space that receives the worker tabs')
     .option('--dry-run', 'Print the decision for each plan issue and start nothing')
@@ -689,7 +690,7 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
         process.exitCode = 1;
       }
     });
-  board.command('review')
+  declareCommandEnvironment(board.command('review'), 'local')
     .description('Start the review seat of each ready, green pull request with no start marker for its head (takes --parent): marker comment and review tab in the writer worktree')
     .requiredOption('--space <id>', 'Herdr space that receives the review tabs')
     .option('--pr <number>', 'Review this pull request only')
@@ -701,7 +702,7 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
         const result = await runReview({
           repo_root: process.cwd(), parent: parentNumber(command.optsWithGlobals<BoardOptions>()), space: options.space, host, dry_run: options.dryRun === true,
           ...(options.pr === undefined ? {} : { pr: Number(options.pr) }), gatekeeper_light: options.gatekeeperLight === true,
-          launch: (seat, labels, cwd, gatekeeper) => seatLaunch(seat, labels, process.env, cwd, gatekeeper),
+          launch: (seat, labels, cwd, route, probes) => seatLaunch(seat, labels, process.env, cwd, route, { probes }),
         });
         process.stdout.write(reviewText(result));
         if (options.dryRun !== true) recordLifecycleEvents(() => readRepositoryId({ repo_root: process.cwd() }), reviewEvents(result), process.env);
@@ -712,7 +713,7 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
         process.exitCode = 1;
       }
     });
-  board.command('merge')
+  declareCommandEnvironment(board.command('merge'), 'both')
     .description('Merge one eligible pull request of the parent (or every eligible pull request in plan merge order with --all) with publication merge (takes --parent): PASS record for the head, Required / CI, readiness, plan order and no hold. Start it from the orchestrator seat; exit codes follow publication merge, 4 when none is eligible')
     .option('--pr <number>', 'The pull request to merge; default: the first eligible one in plan merge order')
     .option('--all', 'Merge every eligible pull request in plan merge order after one board read; stop at the first executor refusal')
@@ -751,7 +752,7 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
         process.exitCode = 1;
       }
     });
-  board.command('seats')
+  declareCommandEnvironment(board.command('seats'), 'local')
     .description('List every live seat of this repository, with or without a parent label (takes --json)')
     .action((_options: BoardOptions, command: Command) => {
       try {
@@ -764,14 +765,14 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
         process.exitCode = 1;
       }
     });
-  board.command('retro')
+  declareCommandEnvironment(board.command('retro'), 'both')
     .description('Read-only retro of one parent (--parent) or of a window (--since 48h|14d): merged pull requests, their Actions runs and the lifecycle index; prints JSON')
     .option('--since <duration>', 'The window that ends now, in hours or days, such as 48h or 14d')
     .action((_options: { since?: string }, command: Command) => guarded((options: BoardOptions & { since?: string }) => {
       if (options.json !== true) throw new BoardCollectError('board retro prints JSON only; pass --json');
       process.stdout.write(`${JSON.stringify(collectRetro(options, process.env))}\n`);
     })(command.optsWithGlobals()));
-  board.command('closeout')
+  declareCommandEnvironment(board.command('closeout'), 'local')
     .description('After a merge, in the primary checkout: close each seat terminal of the pull request whose checkout is clean and pushed, then remove its merged worktree; prints JSON, exit 1 when anything is kept')
     .requiredOption('--pr <number>', 'The merged pull request')
     .action(async (options: { pr: string }) => {
@@ -796,7 +797,7 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
         process.exitCode = 1;
       }
     });
-  board.command('reap')
+  declareCommandEnvironment(board.command('reap'), 'local')
     .description('Plan or close finished worker and review seats of this repository whose managed worktree root is gone (takes --apply and --json)')
     .option('--apply', 'Re-check each selected seat immediately before closing it; without --apply only print the plan')
     .action(async (_options: { apply?: boolean }, command: Command) => {
@@ -823,7 +824,7 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
       }
     });
   // The operator advisor seat routes (#1756) run these two commands in the registered root.
-  const advisor = board.command('advisor')
+  const advisor = declareCommandEnvironment(board.command('advisor'), 'local')
     .description('The advisor seat of one parent issue: the one live terminal with the advisor seat label (takes --parent and --json)');
   // A failed send also reports the scope and the resolved terminal, so the operator audit names the seat.
   const advisorAction = (action: (scope: Parameters<typeof readAdvisorSeat>[0]) => unknown, reportsSend = false) => (_options: BoardOptions, command: Command) => {
@@ -848,7 +849,7 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
   advisor.command('transcript')
     .description('Read the last lines of the advisor seat terminal with hc read; every line is redacted')
     .action(advisorAction(readAdvisorSeat));
-  board.command('post <kind>')
+  declareCommandEnvironment(board.command('post <kind>'), 'both')
     .description(`Write one protocol comment that the board parses (${BOARD_POST_KINDS.join(', ')}), checked with its parser before it is posted`)
     .requiredOption('--target <number>', 'The issue or pull request number that receives the comment')
     .option('--fields-file <path>', 'A JSON object of the fields for the comment')
@@ -958,7 +959,7 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
         process.exitCode = error instanceof BoardPostFieldsError || error instanceof BoardPostSupersedesError ? 2 : 1;
       }
     });
-  board.command('migrate-dependencies')
+  declareCommandEnvironment(board.command('migrate-dependencies'), 'both')
     .description('One-shot operator migration: plan the blocked-by links for the Depends on / 依赖 lines of the open sub-issues of one parent and the tier labels, with no write; --apply applies the plan (takes --parent and --json)')
     .option('--apply', 'Apply the plan: create the planned labels and blocked-by links (requires --plan)')
     .option('--plan <digest>', 'The plan digest that the checked run without --apply printed')
@@ -989,7 +990,7 @@ export function reviewRunner(
   const space = options.space;
   if (space === undefined) throw new AttentionWatchError('--review needs --space');
   const repoRoot = overrides?.repo_root ?? process.cwd();
-  const launch: ReviewLaunch = overrides?.launch ?? ((seat, labels, cwd, gatekeeper) => seatLaunch(seat, labels, overrides?.env ?? process.env, cwd, gatekeeper));
+  const launch: ReviewLaunch = overrides?.launch ?? ((seat, labels, cwd, route, probes) => seatLaunch(seat, labels, overrides?.env ?? process.env, cwd, route, { probes }));
   return (observe, lockedBoard) => runReview({
     ...overrides,
     repo_root: repoRoot,
