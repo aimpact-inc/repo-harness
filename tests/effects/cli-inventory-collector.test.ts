@@ -9,6 +9,8 @@ import { appendSegmentedLog } from '../../src/effects/segmented-log';
 import {
   collectCliInventory,
   createCliInventoryCache,
+  createCliProbe,
+  scanPath,
   startCliInventoryCollector,
   type CliProbe,
 } from '../../src/effects/setup/cli-inventory';
@@ -185,5 +187,84 @@ describe('cli inventory collector', () => {
     const started = Date.now();
     await collector.close();
     expect(Date.now() - started).toBeLessThan(5_000);
+  });
+
+  test('lists Windows PATH executables using ; delimiter, PATHEXT and GOPATH, and keeps POSIX mode checks', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'cli-inventory-win-')));
+    scratch.push(root);
+    const home = join(root, 'home');
+    const binA = join(home, 'bin-a');
+    const binB = join(home, 'bin-b');
+    const gopath1 = join(home, 'go1');
+    const gopath2 = join(home, 'go2');
+    const goBin = join(gopath1, 'bin');
+    for (const dir of [binA, binB, goBin, join(gopath2, 'bin')]) mkdirSync(dir, { recursive: true });
+
+    const plainFile = (filePath: string, content = '@echo off\r\n') => {
+      writeFileSync(filePath, content);
+      chmodSync(filePath, 0o644);
+    };
+    plainFile(join(binA, 'mytool.cmd'));
+    plainFile(join(binA, 'notes.txt'), 'not executable');
+    plainFile(join(binA, 'dup.cmd'));
+    plainFile(join(binA, 'dup.exe'), 'exe');
+    executable(join(binA, 'unixonly'));
+    plainFile(join(binB, 'other.CMD'));
+    plainFile(join(goBin, 'gotool.exe'), 'exe');
+
+    const winEnv: NodeJS.ProcessEnv = {
+      USERPROFILE: home,
+      PATH: `${binA};"${binB}";${goBin}`,
+      PATHEXT: '.EXE;.CMD',
+    };
+    const scanned = await scanPath(winEnv.PATH!, { env: winEnv, platform: 'win32' });
+    expect(scanned.map(item => [item.name, item.path])).toEqual([
+      ['dup', join(binA, 'dup.exe')],
+      ['dup', join(binA, 'dup.cmd')],
+      ['mytool', join(binA, 'mytool.cmd')],
+      ['other', join(binB, 'other.CMD')],
+      ['gotool', join(goBin, 'gotool.exe')],
+    ]);
+
+    const probe: CliProbe = async (argv) => {
+      if (argv.join(' ') === 'go env GOBIN GOPATH') return `\r\n${gopath1};${gopath2}\r\n`;
+      if (argv[0] === 'go' && argv[1] === 'version' && argv[2] === '-m' && argv[3] === join(goBin, 'gotool.exe')) {
+        return '\tmod\texample.com/gotool\tv1.2.3\t(devel)\r\n';
+      }
+      return null;
+    };
+    const snapshot = decodeCliInventory(await collectCliInventory({ env: winEnv, probe, now: () => NOW, platform: 'win32' }));
+    const entries = new Map(snapshot.entries.map(entry => [entry.id, entry]));
+    expect([...entries.keys()]).toEqual(['manual:dup', 'manual:mytool', 'manual:other', 'go:example.com/gotool']);
+    expect(entries.get('manual:mytool')).toMatchObject({ commands: ['mytool'], location: '~/bin-a' });
+    expect(entries.get('go:example.com/gotool')).toMatchObject({ version: 'v1.2.3', commands: ['gotool'], location: '~/go1/bin' });
+
+    // A failing manager present as a .cmd shim on the Windows PATH fails the cycle.
+    plainFile(join(binB, 'pnpm.cmd'));
+    await expect(collectCliInventory({ env: winEnv, probe, now: () => NOW, platform: 'win32' })).rejects.toThrow('cli_listing_failed: pnpm');
+
+    // Negative: on POSIX a file without an execute bit (even with a .cmd suffix) is still not listed.
+    const posixScanned = await scanPath(`${binA}:${binB}`, { env: { PATH: `${binA}:${binB}`, PATHEXT: '.EXE;.CMD' }, platform: 'linux' });
+    expect(posixScanned.map(item => item.name)).toEqual(process.platform === 'win32' ? [] : ['unixonly']);
+  });
+
+  test('probes Windows .cmd shims through the Windows launcher and refuses unlaunchable shims', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'cli-inventory-shim-')));
+    scratch.push(root);
+    const dirA = join(root, 'a');
+    const dirB = join(root, 'b');
+    mkdirSync(dirA, { recursive: true });
+    mkdirSync(dirB, { recursive: true });
+
+    writeFileSync(join(dirB, 'pnpm-entry.cjs'), 'console.log(JSON.stringify(process.argv.slice(2)));\n');
+    writeFileSync(join(dirB, 'pnpm.cmd'), `@"${process.execPath}" "%~dp0pnpm-entry.cjs" %*\r\n`);
+    chmodSync(join(dirB, 'pnpm.cmd'), 0o644);
+    writeFileSync(join(dirB, 'bad.cmd'), '@echo off\r\necho unsafe & whoami\r\n');
+    chmodSync(join(dirB, 'bad.cmd'), 0o644);
+
+    const probe = createCliProbe({ PATH: `${dirA};${dirB}`, PATHEXT: '.EXE;.CMD' }, undefined, 'win32');
+    expect(JSON.parse((await probe(['pnpm', 'ls', '-g', '--json', '--depth=0'])) ?? 'null')).toEqual(['ls', '-g', '--json', '--depth=0']);
+    expect(await probe(['bad', '--version'])).toBeNull();
+    expect(await probe(['absent-tool', '--version'])).toBeNull();
   });
 });
