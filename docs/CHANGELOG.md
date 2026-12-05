@@ -6,6 +6,7 @@ All notable changes to this skill are documented here.
 
 ### Added
 
+- Custom worker seats: `seats.custom` in `~/.repo-harness/config.json` holds worker seats named `worker-<name>`. `rh seats add`, `rh seats set` and `rh seats remove` write them, and `rh seats set` also edits built-in seats, through the same revision-checked writer as the Settings page. `--dry-run` prints the change without a write. `rh seats remove` refuses a seat that `seats.routing` or a live terminal still uses. Routing, launch, dispatch, quota, pool and doctor accept custom seats (#3958).
 - Provider quota reads share one cache at `~/.repo-harness/quota/report.json` (mode `0600`, 15-minute TTL), so `rh quota`, `rh seats launch` and `rh board dispatch` stop probing each provider again on every call. `rh quota` shows the age of each reading, marks stale readings and names the reason for an unknown window. `rh seats launch` reads seat quotas through the same reader (#3971).
 
 ### Changed
@@ -23,6 +24,7 @@ All notable changes to this skill are documented here.
 - On Windows, native runtime capture reads and writes its snapshots safely and does not start the POSIX Python PTY relay (#3941).
 - `rh seats launch` and `rh board dispatch` refuse to open worker tabs in a Herdr space that belongs to another repository (#3973).
 - `rh update` from `0.38.5` to `0.39.0` failed on a host whose Claude hooks rh wrote earlier: the gate compared each recorded hook byte for byte, so the same hook with another JSON member order was kept as a user value, and a recorded hook that was absent from the file could not be added again. Hook entries now compare as JSON values, and an absent recorded hook is added as a new record. A hook whose value changed stays the user's. A failed update now restores each host config file byte for byte, and a file that was absent before the run stays absent (#3984).
+- `rh doctor` runs `agy --version` with the agy probe environment, which removes API keys and turns off the agy auto-update (#3986).
 
 ### Documentation
 

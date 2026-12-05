@@ -3,10 +3,10 @@
 ## Release scope
 
 - Release date: 2026-12-05. The release includes `repo-harness` only.
-- Parent release: `v0.39.0` at `28b5975e3ae7c5d8e63f31880ba72b465eceb9e3`. Base source: `aecb306392b6e0bbb2aff22da09329f16ea2be04`. Git lists 15 commits in this range.
+- Parent release: `v0.39.0` at `28b5975e3ae7c5d8e63f31880ba72b465eceb9e3`. Base source: `2f642b9a6` (main after PR #3998). Git lists 18 commits in this range.
 - Reason: `rh update` from `0.38.5` to `0.39.0` fails on a host whose Claude hooks rh wrote earlier (#3984). The owner's Mac mini stays on `0.38.5` until this patch. PR #4005 fixes it.
 - Version: patch bump. No command, protocol or install-state format changes incompatibly.
-- Changelog: the prep PR adds fragments for the user-visible commits that merged without one. The desktop move (#3959) changes no file in the npm package and has no entry.
+- Changelog: the prep PR adds fragments for the user-visible commits that merged without one. The desktop move (#3959) changes no file in the npm package, and the retired-docs deletion (#3999) changes no shipped behavior; neither has an entry.
 
 | PR | Commit | Change |
 |---|---|---|
@@ -25,6 +25,9 @@
 | [#3997](https://github.com/aimpact-inc/repo-harness/pull/3997) | `e83aceb44` | fix(windows): support PATH delimiter, PATHEXT, and .cmd probes in cli inventory (#3932) |
 | [#4008](https://github.com/aimpact-inc/repo-harness/pull/4008) | `3e194fa89` | fix(windows): Slack review collector reads its private DACL on Windows (#4004) |
 | [#4005](https://github.com/aimpact-inc/repo-harness/pull/4005) | `aecb30639` | fix(host-config): rh update accepts reformatted recorded hooks and restores host files on rollback (#3984) |
+| [#3999](https://github.com/aimpact-inc/repo-harness/pull/3999) | `cc1fcc625` | docs: delete retired and unreferenced docs (#3986 split a) |
+| [#4001](https://github.com/aimpact-inc/repo-harness/pull/4001) | `62e79b722` | chore: add script typecheck, boss-command AST lint, CLI manifest checks, and doctor agy env (#3986 split c) |
+| [#3998](https://github.com/aimpact-inc/repo-harness/pull/3998) | `2f642b9a6` | feat(seats): support custom worker seats and rh seats add/set/remove (#3958) |
 
 ## Upgrade
 
@@ -32,7 +35,7 @@
 
 ## Verification
 
-Local checks ran on 2026-12-05 in a Claude Code on the web container (Linux x86_64) on commit `54c333264`.
+Local checks ran on 2026-12-05 in a Claude Code on the web container (Linux x86_64) on commit `54c333264`; rerun after the main merge of PR #3998 with the same results.
 
 | Command | Result |
 |---|---|
