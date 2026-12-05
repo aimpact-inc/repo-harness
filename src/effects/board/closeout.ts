@@ -1,5 +1,6 @@
 import { execFileSync } from 'child_process';
-import { lstatSync, readdirSync, readlinkSync, realpathSync } from 'fs';
+import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from 'fs';
+import { join } from 'path';
 import { parseRefs } from '../../core/board/source';
 import type { BoardWorkerCapacityV1 } from '../../core/board/autopilot';
 import type { BoardHostPortsV1, BoardSeatTerminalReadV1 } from '../../core/board/board';
@@ -64,6 +65,12 @@ export interface BoardCloseoutInput extends GhInput {
   readonly caller_terminal: string | null;
   /** The hook event counts of a worktree (`summarizeWorktreeHooks`): it writes no log record, holds the log's rotation lock at most 1 s and never throws. */
   readonly summarizeHooks: (worktree: string) => WorktreeHookCounts | null;
+  /**
+   * Unattended automatic closeout guard (I2, #3901): when true, refuse worktree
+   * removal if any ignored file, directory, or symlink exists other than this
+   * worktree's verified `.ai/harness/active-worktree` self-marker.
+   */
+  readonly fail_closed_on_ignored?: boolean;
 }
 
 interface MergedPullRequest {
@@ -246,6 +253,67 @@ async function processesGone(input: BoardCloseoutInput, path: string): Promise<s
   }
 }
 
+const ACTIVE_WORKTREE_MARKER = '.ai/harness/active-worktree';
+const IGNORED_CHECK_TIMEOUT_MS = 3_000;
+
+function isRealNonSymlink(path: string, kind: 'dir' | 'file'): boolean {
+  const stat = lstatSync(path);
+  if (stat.isSymbolicLink()) return false;
+  return kind === 'dir' ? stat.isDirectory() : stat.isFile();
+}
+
+function isVerifiedSelfMarker(worktree: string): boolean {
+  return isRealNonSymlink(join(worktree, '.ai'), 'dir')
+    && isRealNonSymlink(join(worktree, '.ai', 'harness'), 'dir')
+    && isRealNonSymlink(join(worktree, ACTIVE_WORKTREE_MARKER), 'file')
+    && readFileSync(join(worktree, ACTIVE_WORKTREE_MARKER), 'utf8').trim() === worktree;
+}
+
+/**
+ * Unattended closeout guard (I2, #3901): refuse worktree removal if any ignored
+ * file, directory, or symlink exists without content-level provenance. Directory-
+ * name (`dist/`, `node_modules/`, etc.) and filename-only allowlists require
+ * explicit interactive `rh board closeout`.
+ */
+function assertNoUnverifiedIgnoredEntries(worktree: string): void {
+  const run = gitSpawnSync(
+    ['--no-optional-locks', 'ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z'],
+    { cwd: worktree, env: withoutRepositorySelectingGitEnv(), encoding: 'utf8', timeout: IGNORED_CHECK_TIMEOUT_MS },
+  );
+  const stdout = run.stdout ?? '';
+  const stderr = run.stderr ?? '';
+  if (run.error !== undefined || run.status !== 0 || stderr !== '' || (stdout !== '' && !stdout.endsWith('\0'))) {
+    throw new Error(`unattended closeout blocked: ignored worktree inventory failed for ${worktree}`);
+  }
+  if (stdout === '') return;
+  const blocked = new Set<string>();
+  const inspect = (entry: string): void => {
+    if (entry === '.ai/' || entry === '.ai/harness/') {
+      const dirPath = join(worktree, entry.slice(0, -1));
+      if (!isRealNonSymlink(dirPath, 'dir')) {
+        blocked.add(entry);
+        return;
+      }
+      for (const child of readdirSync(dirPath, { withFileTypes: true })) {
+        if (child.isSymbolicLink()) {
+          blocked.add(`${entry}${child.name}`);
+          continue;
+        }
+        inspect(`${entry}${child.name}${child.isDirectory() ? '/' : ''}`);
+      }
+      return;
+    }
+    if (entry === ACTIVE_WORKTREE_MARKER && isVerifiedSelfMarker(worktree)) return;
+    blocked.add(entry);
+  };
+  for (const entry of stdout.slice(0, -1).split('\0').filter(Boolean)) inspect(entry);
+  if (blocked.size === 0) return;
+  const paths = [...blocked];
+  const preview = paths.slice(0, 5).map(entry => JSON.stringify(entry)).join(', ');
+  const overflow = paths.length > 5 ? ` (+${paths.length - 5} more)` : '';
+  throw new Error(`unattended closeout blocked by ignored worktree data: ${preview}${overflow}. Inspect with git status --ignored and run explicit rh board closeout.`);
+}
+
 /** The exact closeout path of `contract-worktree cleanup`: runtime cleanup, CodeGraph MCP server stop, then the exact removal, which drops only this worktree's own marker. */
 async function removeWorktree(input: BoardCloseoutInput, pr: MergedPullRequest, proof: CloseoutProof, panes: readonly BoardCloseoutPaneV1[]): Promise<WorktreeOutcome> {
   if (panes.some(pane => pane.outcome === 'kept')) return observed(proof, pr, 'a pane of the pull request is kept', []);
@@ -265,8 +333,11 @@ async function removeWorktree(input: BoardCloseoutInput, pr: MergedPullRequest, 
     }
     const busy = await processesGone(input, proof.path);
     if (busy !== null) return observed(proof, pr, busy, failures, stopped);
+    const precondition = input.fail_closed_on_ignored === true
+      ? () => assertNoUnverifiedIgnoredEntries(proof.path)
+      : undefined;
     removeExactWorktree(proof.main, { worktree: proof.path, branch: pr.head_ref, head_sha: pr.head_oid, target_ref: TARGET_REF, target_oid: proof.target_oid,
-      merge_commit_sha: pr.merge_commit }, { closeout: true, closeoutMergeFromProvider: true, closeoutProcesses: input.processes });
+      merge_commit_sha: pr.merge_commit }, { closeout: true, closeoutMergeFromProvider: true, closeoutProcesses: input.processes }, precondition);
     return observed(proof, pr, null, failures, stopped);
   } catch (error) {
     return observed(proof, pr, (error as Error).message.split('\n')[0]!, failures, stopped);

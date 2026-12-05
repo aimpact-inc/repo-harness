@@ -7,7 +7,7 @@ import { boardRestFixture, boardRestPullFixture } from './helpers/board-rest-fix
 import { A12_NO_PR_MS, A13_IDLE_MS, A14_RED_MS, A15_FAIL_MS, A16_QUESTION_MS, A17_BLOCKED_MS, A20_STUCK_MS, STALLED_WORKING_MS, BOARD_PRIORITY_ORDER, BOARD_RULE_PRIORITY, advanceA22ProbeObservations, evaluateBoardAttention, renderAttentionText, type BoardPriority, type BoardRuleId } from '../src/core/board/attention';
 import { ADVISOR_WAKES_PER_DAY, MAX_SENDS_PER_FINDING, RENUDGE_INTERVAL_MS, WINDOW_WITH_WORKERS_MS, WINDOW_WITHOUT_WORKERS_MS, attentionEscalationKey, attentionFindingKey, planAttentionDeliveries, type AttentionHostPortsV1, type AttentionSentV1 } from '../src/core/board/attention-delivery';
 import { planAttentionEngineTick, renderEngineMergeIntegrationStatus } from '../src/core/board/attention-engine';
-import { createAttentionEngineRunner, type AttentionEnginePortsV1 } from '../src/effects/board/attention-engine';
+import { ENGINE_MERGE_REFUSAL_RETRY_MS, createAttentionEngineRunner, type AttentionEnginePortsV1 } from '../src/effects/board/attention-engine';
 import { REVIEW_COLLECT_TICK_MS, WATCHER_COLLECT_BACKOFF_MS, attentionLogPath, attentionQuotaWatcher, attentionWatchDoctorCheck, collectFinishedReviews, runAttentionWindow, serviceTerminalRepository, startAttentionWatch, type ReviewCollectPorts } from '../src/effects/board/attention-watch';
 import { sleepUntilHcEventOrDeadline } from '../src/effects/board/attention-window';
 import { childPidsDigest } from '../src/effects/board/collect-seat-observations';
@@ -8956,15 +8956,23 @@ test('attention engine tick: auto-pilot on merges one eligible PR with integrati
     ['reap', 'closed'],
   ]);
 
-  // Wake 2 on the same board state deduplicates relays, mark_ready, merge and closeout.
-  await runAttentionWindow({
+  // Wake 2 on the same board state deduplicates relays, mark_ready, already-merged #1491 and completed A9 #2006, and advances to the second eligible PR #1494.
+  const sent2 = await runAttentionWindow({
     parent: 1474, repository_id: 1186405141, deliver: true, log_path: logPath, sent: sent1,
     collect: () => board, host, run_engine: runner, now: () => REPLAY_NOW, sleep: async () => {},
   });
   expect(workerRelays).toHaveLength(2);
   expect(markedReady).toHaveLength(2);
-  expect(mergedPrs).toEqual([1491]);
-  expect(closeouts).toEqual([1491, 2006]);
+  expect(mergedPrs).toEqual([1491, 1494]);
+  expect(closeouts).toEqual([1491, 2006, 1494]);
+
+  // Wake 3 deduplicates both merged PRs and completed closeouts.
+  await runAttentionWindow({
+    parent: 1474, repository_id: 1186405141, deliver: true, log_path: logPath, sent: sent2,
+    collect: () => board, host, run_engine: runner, now: () => REPLAY_NOW, sleep: async () => {},
+  });
+  expect(mergedPrs).toEqual([1491, 1494]);
+  expect(closeouts).toEqual([1491, 2006, 1494]);
 
   // Exit 5 (merge_outcome_unknown): posts integration status without Merge SHA/Revert, calls notifyUnknownMerge, emits P0 notice, never retries.
   const unknownNotifies: { pr: number; message: string }[] = [];
@@ -8987,7 +8995,11 @@ test('attention engine tick: auto-pilot on merges one eligible PR with integrati
     reapSeats: async () => ({ kind: BOARD_REAP_KIND, repository_id: '1186405141', apply: true, observed_at: REPLAY_NOW.toISOString(), seats: [], close_failures: [] }),
     notifyUnknownMerge: async (event) => { unknownNotifies.push({ pr: event.pr, message: event.message }); },
   });
-  const singlePrBoard: BoardV1 = { ...baseBoard, execution: { status: 'observed', terminals: [orchTerminal] } };
+  const singlePrBoard: BoardV1 = {
+    ...baseBoard,
+    execution: { status: 'observed', terminals: [orchTerminal] },
+    pull_requests: baseBoard.pull_requests.filter(pr => pr.number !== 1494),
+  };
   const unknownLogPath = attentionLogPath(1186405141, 1475, { REPO_HARNESS_HOME: dir });
   const unknownHost: AttentionHostPortsV1 = { ...host, send: (terminal, text) => { unknownSent.push({ terminal, text }); return { status: 'sent' }; } };
   const uSent = await runAttentionWindow({
@@ -9094,7 +9106,7 @@ test('attention engine tick negatives: auto-pilot off, local stop, parked/held P
   };
   for (const blockedBoard of [heldBoard, parkedBoard]) {
     const plan = planAttentionEngineTick(blockedBoard, evaluateBoardAttention(blockedBoard));
-    expect([plan.merge, plan.mark_ready, plan.relays]).toEqual([null, [], []]);
+    expect([plan.merges, plan.mark_ready, plan.relays]).toEqual([[], [], []]);
     await runAttentionWindow({
       parent: 1474, repository_id: 1186405141, deliver: true,
       log_path: attentionLogPath(1186405141, 1476, { REPO_HARNESS_HOME: dir }),
@@ -9124,7 +9136,7 @@ test('attention engine tick negatives: auto-pilot off, local stop, parked/held P
     };
     expect(boardMergeDecisions(deployBoard).find(entry => entry.pr === 1491))
       .toMatchObject({ eligible: false, reason: 'autopilot_park_required', detail: expect.stringContaining('[deployment_request]') });
-    expect(planAttentionEngineTick(deployBoard, evaluateBoardAttention(deployBoard)).merge).toBeNull();
+    expect(planAttentionEngineTick(deployBoard, evaluateBoardAttention(deployBoard)).merges).toEqual([]);
     expect(planAttentionEngineTick(deployDraftBoard, evaluateBoardAttention(deployDraftBoard)).mark_ready).toEqual([]);
   }
   expect(calls.filter(entry => entry !== 'reap')).toEqual([]);
@@ -9135,6 +9147,489 @@ test('attention engine tick negatives: auto-pilot off, local stop, parked/held P
     ...offPolicyBoard,
     pull_requests: offPolicyBoard.pull_requests.map(pr => (pr.number === 1491 ? { ...pr, is_draft: true } : pr)),
   };
-  expect(planAttentionEngineTick(offPolicyBoard, evaluateBoardAttention(offPolicyBoard)).merge).toBeNull();
+  expect(planAttentionEngineTick(offPolicyBoard, evaluateBoardAttention(offPolicyBoard)).merges).toEqual([]);
   expect(planAttentionEngineTick(offPolicyDraftBoard, evaluateBoardAttention(offPolicyDraftBoard)).mark_ready).toEqual([]);
+});
+
+test('auto-closeout fail-closed on ignored worktree data keeps dist/repro-notes.txt, node_modules and unverified runtime files while removing clean self-marked worktrees (I2, #3901)', async () => {
+  const root = tmpWorkspace('auto-closeout-ignored-'); roots.push(root);
+  const main = join(root, 'main'), origin = join(root, 'origin.git');
+  const git = (cwd: string, ...args: string[]) => {
+    const result = run('git', args, cwd);
+    expect(result.status).toBe(0);
+    return result.stdout.trim();
+  };
+  git(root, 'init', '-q', '--bare', '-b', 'main', origin);
+  mkdirSync(main); initGitRepo(main);
+  writeFileSync(join(main, '.gitignore'), 'dist/\nnode_modules/\n.ai/\n');
+  git(main, 'add', '.'); git(main, 'commit', '-q', '-m', 'base');
+  git(main, 'remote', 'add', 'origin', origin); git(main, 'push', '-q', '-u', 'origin', 'main');
+
+  const pullRequests: Record<string, Json> = {};
+  const makeMergedWorktree = (name: string, pr: number, issue: number) => {
+    const path = join(root, name);
+    git(main, 'worktree', 'add', '-q', '-b', `feat/${name}`, path);
+    writeFileSync(join(path, `${name}.txt`), name);
+    git(path, 'add', '.'); git(path, 'commit', '-q', '-m', name); git(path, 'push', '-q', '-u', 'origin', `feat/${name}`);
+    mkdirSync(join(path, '.ai/harness'), { recursive: true });
+    writeFileSync(join(path, '.ai/harness/active-worktree'), `${path}\n`);
+    const head = git(path, 'rev-parse', 'HEAD');
+    git(main, 'merge', '-q', '--no-ff', '-m', `merge ${name}`, `feat/${name}`); git(main, 'push', '-q', 'origin', 'main');
+    pullRequests[String(pr)] = {
+      number: pr, state: 'MERGED', baseRefName: 'main', headRefName: `feat/${name}`, headRefOid: head,
+      mergeCommit: { oid: git(main, 'rev-parse', 'HEAD') }, closingIssuesReferences: [{ number: issue, repository: { id: 'R_this' } }], body: '',
+    };
+    return path;
+  };
+
+  const withDistNote = makeMergedWorktree('dist-note', 31, 101);
+  mkdirSync(join(withDistNote, 'dist'), { recursive: true });
+  writeFileSync(join(withDistNote, 'dist/repro-notes.txt'), 'handwritten only copy\n');
+
+  const withNodeModules = makeMergedWorktree('nm-note', 32, 102);
+  mkdirSync(join(withNodeModules, 'node_modules/pkg'), { recursive: true });
+  writeFileSync(join(withNodeModules, 'node_modules/pkg/notes.txt'), 'unverified dep file\n');
+
+  const withRuntimeLog = makeMergedWorktree('runtime-log', 33, 103);
+  mkdirSync(join(withRuntimeLog, '.ai/harness/runs'), { recursive: true });
+  writeFileSync(join(withRuntimeLog, '.ai/harness/runs/verification-notes.log'), 'unverified log\n');
+
+  const cleanSelfMarked = makeMergedWorktree('clean-marked', 34, 104);
+
+  const closed: string[] = [];
+  const terminals: BoardSeatTerminalReadV1[] = [
+    { address: 't1', name: null, agent: 'codex', state: 'live', status: 'done', status_kind: null, status_msg: null, status_ms: null, turn: 1, cwd: withDistNote, where: 'repo / #1', agent_pid: null, labels: { seat: 'worker', issue: '101', pr: '31' } },
+    { address: 't2', name: null, agent: 'codex', state: 'live', status: 'done', status_kind: null, status_msg: null, status_ms: null, turn: 1, cwd: cleanSelfMarked, where: 'repo / #1', agent_pid: null, labels: { seat: 'worker', issue: '104', pr: '34' } },
+  ];
+  const autoCloseout = (pr: number) => runBoardCloseout({
+    repo_root: main,
+    pr,
+    caller_terminal: 't0',
+    processes: () => [],
+    stopCodegraphServers: () => ({ stopped: [], failures: [] }),
+    summarizeHooks: () => null,
+    fail_closed_on_ignored: true,
+    host: {
+      closeoutTerminals: () => ({ status: 'observed', terminals: terminals.filter(row => !closed.includes(row.address)) }),
+      closeTerminal: (address) => { closed.push(address); return { status: 'closed' }; },
+    },
+    gh_runner: args => ({ status: 0, stdout: JSON.stringify(args[0] === 'pr' ? pullRequests[args[2]!] : args[0] === 'repo' ? { id: 'R_this' } : { id: 1186405141 }) }),
+  });
+
+  // Trigger: dist/repro-notes.txt closes the clean pane but keeps the worktree, branch, and file bytes intact.
+  const distResult = await autoCloseout(31);
+  expect(distResult.panes).toEqual([{ address: 't1', seat: 'worker', outcome: 'closed', reason: null }]);
+  expect(distResult.worktree).toMatchObject({
+    path: withDistNote, outcome: 'kept', checkout_present: true, branch_present: true,
+    reason: expect.stringContaining('unattended closeout blocked by ignored worktree data: "dist/"'),
+  });
+  expect(readFileSync(join(withDistNote, 'dist/repro-notes.txt'), 'utf8')).toBe('handwritten only copy\n');
+
+  // Ignored node_modules/ and filename-matched .ai/harness/runs/ files also fail closed without explicit authorization.
+  const nmResult = await autoCloseout(32);
+  expect(nmResult.worktree).toMatchObject({ path: withNodeModules, outcome: 'kept', checkout_present: true, branch_present: true });
+  expect(readFileSync(join(withNodeModules, 'node_modules/pkg/notes.txt'), 'utf8')).toBe('unverified dep file\n');
+
+  const rtResult = await autoCloseout(33);
+  expect(rtResult.worktree).toMatchObject({ path: withRuntimeLog, outcome: 'kept', checkout_present: true, branch_present: true });
+  expect(readFileSync(join(withRuntimeLog, '.ai/harness/runs/verification-notes.log'), 'utf8')).toBe('unverified log\n');
+
+  // Clean worktree with only its verified .ai/harness/active-worktree self-marker is removed.
+  const cleanResult = await autoCloseout(34);
+  expect(cleanResult.worktree).toEqual({ path: cleanSelfMarked, outcome: 'removed', reason: null, checkout_present: false, branch_present: false });
+  expect(existsSync(cleanSelfMarked)).toBe(false);
+
+  // Removing the ignored dist/ directory lets a later unattended closeout finish removing the worktree.
+  rmSync(join(withDistNote, 'dist'), { recursive: true, force: true });
+  const retriedDist = await autoCloseout(31);
+  expect(retriedDist.worktree).toEqual({ path: withDistNote, outcome: 'removed', reason: null, checkout_present: false, branch_present: false });
+  expect(existsSync(withDistNote)).toBe(false);
+});
+
+test('attention engine draft promotion allows unresolved_threads on round1_fix while keeping it blocked for round1_pass and merges (#3901)', () => {
+  const baseBoard = replay(mergeReplay({
+    pulls: (data) => {
+      data.repository.pr1491.body = `${data.repository.pr1491.body}\n\n## Rollback\nRollback: git revert.`;
+    },
+  }, { ...AUTOPILOT_ON, ready: [1491] }));
+  const templatePr = baseBoard.pull_requests.find(pr => pr.number === 1491)!;
+  const board: BoardV1 = {
+    ...baseBoard,
+    pull_requests: [
+      // 3001: default-branch draft on Round-1 fix head with open inline finding thread -> MUST mark ready (`round1_fix`).
+      {
+        ...templatePr,
+        number: 3001, url: 'https://github.com/Ancienttwo/repo-harness/pull/3001',
+        is_draft: true, base_ref: 'main', head_ref: 'feat/r1-fix', head_sha: '1'.repeat(40), closes: [1475], refs: [],
+        acceptance: { status: 'not_accepted' }, review_fail: null,
+        draft_fast_check: { status: 'success', completed_at: '2026-11-02T21:43:00Z', contexts: [{ name: 'Typecheck', status: 'success' }] },
+        review_records: { status: 'observed', gatekeeper: '2026-11-02T21:00:00Z', reviewer: null, head: { gatekeeper: false, reviewer: false } },
+        required_check: { status: 'missing', contexts: [{ name: 'Required / CI', status: 'missing' }] },
+        merge_readiness: {
+          ...templatePr.merge_readiness!,
+          pr_number: 3001, ready: false,
+          blockers: [
+            { code: 'draft', attention_owner: 'agent' },
+            { code: 'unresolved_threads', attention_owner: 'agent' },
+            { code: 'provider_data_incomplete', attention_owner: 'agent', detail: 'a base protection required_status_checks context is missing from the required checks' },
+          ],
+        },
+      },
+      // 3002: round1_fix draft that also has a real mergeability conflict -> must NOT mark ready.
+      {
+        ...templatePr,
+        number: 3002, url: 'https://github.com/Ancienttwo/repo-harness/pull/3002',
+        is_draft: true, base_ref: 'main', head_ref: 'feat/r1-fix-conflict', head_sha: '2'.repeat(40), closes: [1475], refs: [],
+        acceptance: { status: 'not_accepted' }, review_fail: null,
+        draft_fast_check: { status: 'success', completed_at: '2026-11-02T21:43:00Z', contexts: [{ name: 'Typecheck', status: 'success' }] },
+        review_records: { status: 'observed', gatekeeper: '2026-11-02T21:00:00Z', reviewer: null, head: { gatekeeper: false, reviewer: false } },
+        merge_readiness: {
+          ...templatePr.merge_readiness!,
+          pr_number: 3002, ready: false,
+          blockers: [{ code: 'draft', attention_owner: 'agent' }, { code: 'unresolved_threads', attention_owner: 'agent' }, { code: 'not_mergeable', attention_owner: 'agent' }],
+        },
+      },
+      // 3003: round1_pass draft with unresolved human threads -> must NOT mark ready.
+      {
+        ...templatePr,
+        number: 3003, url: 'https://github.com/Ancienttwo/repo-harness/pull/3003',
+        is_draft: true, base_ref: 'main', head_ref: 'feat/r1-pass-threads', head_sha: '3'.repeat(40), closes: [1475], refs: [],
+        merge_readiness: {
+          ...templatePr.merge_readiness!,
+          pr_number: 3003, ready: false,
+          blockers: [{ code: 'draft', attention_owner: 'agent' }, { code: 'unresolved_threads', attention_owner: 'agent' }],
+        },
+      },
+      // 3004: ready PR with unresolved threads -> merge must STILL refuse.
+      {
+        ...templatePr,
+        number: 3004, url: 'https://github.com/Ancienttwo/repo-harness/pull/3004',
+        is_draft: false, base_ref: 'main', head_ref: 'feat/ready-threads', head_sha: '4'.repeat(40), closes: [1475], refs: [],
+        merge_readiness: {
+          ...templatePr.merge_readiness!,
+          pr_number: 3004, ready: false,
+          blockers: [{ code: 'unresolved_threads', attention_owner: 'agent' }],
+        },
+      },
+    ],
+  };
+
+  const plan = planAttentionEngineTick(board, evaluateBoardAttention(board));
+  expect(plan.mark_ready).toEqual([{ pr: 3001, head_sha: '1'.repeat(40), reason: 'round1_fix' }]);
+  expect(plan.merges).toEqual([]);
+  expect(boardMergeDecisions(board).find(entry => entry.pr === 3004)).toMatchObject({ eligible: false, reason: 'not_ready' });
+});
+
+test('attention engine merge refusal cools down exits 3/4/6 so later eligible PRs advance and retries after interval while never replaying exit 5 (#3901)', async () => {
+  const baseBoard = replay(mergeReplay({
+    order: [[1475, 1479]],
+    parent: (data) => { issueNode(data, 1479).labels.nodes.push({ name: 'tier:medium' }); },
+    pulls: (data) => {
+      const { pr1491, pr1494 } = data.repository;
+      pr1491.body = `${pr1491.body}\n\n## Rollback\nRollback: git revert.`;
+      pr1494.isDraft = false; pr1494.baseRefName = 'main'; pr1494.baseRefOid = pr1491.baseRefOid;
+      pr1494.body = `${pr1494.body}\n\n## Rollback\nRollback: git revert.`;
+      pr1494.files = { totalCount: 1, nodes: [{ path: 'src/effects/terminal/notify-relay.ts', changeType: 'MODIFIED', additions: 4, deletions: 1 }] };
+      pr1494.commits.nodes[0].commit.statusCheckRollup.contexts.nodes.push({
+        name: 'Required / CI', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: '2026-11-02T21:30:00Z',
+        detailsUrl: null, startedAt: null, checkSuite: { workflowRun: null },
+      });
+      const claimAt = '2026-11-02T21:05:00Z';
+      const receipt: ReviewPublishReceipt = {
+        protocol: 3, kind: 'repo-harness-review-publish-receipt', confirmed_fixed: [], round: 1,
+        subject_sha: pr1494.headRefOid, risk_tier: 'medium', reviewer: { harness: 'codex', actual_model: null },
+        verdict: 'PASS', model_relation: 'different-family', summary: 'Reviewed.', findings: [],
+      };
+      pr1494.comments.nodes.push(comment(renderAcceptanceClaim(receipt), claimAt));
+      pr1494.comments.nodes.push(comment(renderAcceptanceRecord(receipt, `https://github.com/Ancienttwo/repo-harness/pull/1494#issuecomment-${Date.parse(claimAt)}`), '2026-11-02T21:06:00Z'));
+    },
+  }, { ...AUTOPILOT_ON, ready: [1491, 1494] }));
+
+  const attention = evaluateBoardAttention(baseBoard);
+  expect(planAttentionEngineTick(baseBoard, attention).merges.map(entry => entry.pr)).toEqual([1491, 1494]);
+
+  const attempts: number[] = [];
+  let pr1491Fixed = false;
+  const posted: { pr: number; body: string }[] = [];
+  const mergedDoc = (pr: number) => ({
+    protocol: 1 as const, kind: 'repo-harness-publication-merge' as const, repository: baseBoard.repository,
+    provider_repository_id: '1186405141', pr, head_sha: 'a'.repeat(40), base_ref: 'main', base_sha: 'b'.repeat(40),
+    merge_commit_sha: 'c'.repeat(40), parent_sha: 'b'.repeat(40), policy_ref: 'b'.repeat(40), revert: `git revert ${'c'.repeat(40)}`,
+  });
+  const closeoutRemoved = async (pr: number) => ({
+    kind: 'repo-harness.board-closeout' as const, pr, merge_commit: 'c'.repeat(40), panes: [], stale_terminals: [],
+    worktree: { path: `/tmp/wt-${pr}`, outcome: 'removed' as const, reason: null, checkout_present: false, branch_present: false },
+    codegraph_stop_failures: [], stopped_codegraph_servers: [], hook_summary: null,
+  });
+  const emptyReap = async () => ({
+    kind: BOARD_REAP_KIND, repository_id: '1186405141', apply: true, observed_at: REPLAY_NOW.toISOString(), seats: [], close_failures: [],
+  });
+
+  // Exits 4 (and 3/6): first wake refuses #1491, second wake inside cooldown advances to #1494, third wake after cooldown retries #1491 and merges it.
+  const t0 = REPLAY_NOW.getTime();
+  const runner = createAttentionEngineRunner({
+    isAutopilotActive: () => true,
+    sendToWorker: () => ({ status: 'sent' }),
+    markPrReady: () => {},
+    mergePr: (_board, pr) => {
+      attempts.push(pr);
+      if (pr === 1491 && !pr1491Fixed) {
+        return {
+          repository: baseBoard.repository, decisions: [{ pr: 1491, eligible: true }], target: 1491, exit_code: 4,
+          merge: { ok: false, exit_code: 4, error: 'closing_references_mismatch', message: 'PR title references a pull request URL as a closing target' },
+        };
+      }
+      return { repository: baseBoard.repository, decisions: [{ pr, eligible: true }], target: pr, exit_code: 0, merge: mergedDoc(pr) };
+    },
+    postIntegrationStatus: (pr, _repo, body) => { posted.push({ pr, body }); return `https://example.test/${pr}/${posted.length}`; },
+    closeoutPr: closeoutRemoved,
+    reapSeats: emptyReap,
+  });
+
+  const wake1 = await runner(baseBoard, attention, new Date(t0));
+  expect(attempts).toEqual([1491]);
+  expect(wake1.next_wake_at_ms).toBe(t0 + ENGINE_MERGE_REFUSAL_RETRY_MS);
+
+  // Wake 2 inside cooldown skips #1491 and merges independently eligible #1494.
+  const wake2 = await runner(baseBoard, attention, new Date(t0 + 60_000));
+  expect(attempts).toEqual([1491, 1494]);
+  expect(wake2.acts.some(act => act.action === 'merge' && act.pr === 1494 && act.outcome === 'merged')).toBe(true);
+  expect(wake2.next_wake_at_ms).toBe(t0 + ENGINE_MERGE_REFUSAL_RETRY_MS);
+
+  // Title fixed without pushing (same head SHA); Wake 3 at cooldown boundary retries and merges #1491.
+  pr1491Fixed = true;
+  const wake3 = await runner(baseBoard, attention, new Date(t0 + ENGINE_MERGE_REFUSAL_RETRY_MS));
+  expect(attempts).toEqual([1491, 1494, 1491]);
+  expect(wake3.acts.some(act => act.action === 'merge' && act.pr === 1491 && act.outcome === 'merged')).toBe(true);
+
+  // Exits 3 and 6 retry after cooldown; exit 5 never replays automatically while still letting #1494 proceed.
+  for (const exitCode of [3, 6] as const) {
+    let calls = 0;
+    const retryRunner = createAttentionEngineRunner({
+      isAutopilotActive: () => true, sendToWorker: () => ({ status: 'sent' }), markPrReady: () => {},
+      mergePr: (_board, pr) => {
+        calls += 1;
+        if (calls === 1) {
+          return {
+            repository: baseBoard.repository, decisions: [{ pr, eligible: true }], target: pr, exit_code: exitCode,
+            merge: { ok: false, exit_code: exitCode, error: exitCode === 3 ? 'acceptance_merge_off' : 'provider_rejected', message: 'retryable' },
+          };
+        }
+        return { repository: baseBoard.repository, decisions: [{ pr, eligible: true }], target: pr, exit_code: 0, merge: mergedDoc(pr) };
+      },
+      postIntegrationStatus: () => 'https://example.test/c', closeoutPr: closeoutRemoved, reapSeats: emptyReap,
+    });
+    const single = { ...baseBoard, pull_requests: baseBoard.pull_requests.filter(pr => pr.number !== 1494) };
+    const singleAttention = evaluateBoardAttention(single);
+    await retryRunner(single, singleAttention, new Date(t0));
+    await retryRunner(single, singleAttention, new Date(t0 + 60_000));
+    expect(calls).toBe(1);
+    const afterCooldown = await retryRunner(single, singleAttention, new Date(t0 + ENGINE_MERGE_REFUSAL_RETRY_MS));
+    expect(calls).toBe(2);
+    expect(afterCooldown.acts.some(act => act.action === 'merge' && act.outcome === 'merged')).toBe(true);
+  }
+
+  const exit5Attempts: number[] = [];
+  const exit5Runner = createAttentionEngineRunner({
+    isAutopilotActive: () => true, sendToWorker: () => ({ status: 'sent' }), markPrReady: () => {},
+    mergePr: (_board, pr) => {
+      exit5Attempts.push(pr);
+      if (pr === 1491) {
+        return {
+          repository: baseBoard.repository, decisions: [{ pr: 1491, eligible: true }], target: 1491, exit_code: 5,
+          merge: { ok: false, exit_code: 5, error: 'merge_outcome_unknown', message: 'timeout after PUT' },
+        };
+      }
+      return { repository: baseBoard.repository, decisions: [{ pr, eligible: true }], target: pr, exit_code: 0, merge: mergedDoc(pr) };
+    },
+    postIntegrationStatus: () => 'https://example.test/c', closeoutPr: closeoutRemoved, reapSeats: emptyReap,
+  });
+  await exit5Runner(baseBoard, attention, new Date(t0));
+  await exit5Runner(baseBoard, attention, new Date(t0 + 60_000));
+  await exit5Runner(baseBoard, attention, new Date(t0 + ENGINE_MERGE_REFUSAL_RETRY_MS * 10));
+  expect(exit5Attempts).toEqual([1491, 1494]);
+});
+
+test('attention engine keeps incomplete closeouts pending across wakes after errors, kept panes, and pane closure until worktree removal is confirmed (#3901)', async () => {
+  const baseBoard = replay(mergeReplay({}, { ...AUTOPILOT_ON, ready: [] }));
+  const templatePr = baseBoard.pull_requests.find(pr => pr.number === 1491)!;
+  const mergedPr: BoardPullRequestV1 = {
+    ...templatePr, number: 2006, url: 'https://github.com/Ancienttwo/repo-harness/pull/2006',
+    state: 'merged', merged_at: '2026-11-02T21:30:00Z', head_ref: 'feat/merged-pr', head_sha: '6'.repeat(40),
+    closes: [1476], refs: [], merge_readiness: null, merge_readiness_observed_at: null,
+  };
+  const a9Seat: BoardTerminalV1 = {
+    address: 't7', name: null, agent: 'codex', state: 'live', status: 'done', status_kind: null,
+    status_msg: null, status_ms: null, turn: 1, where: 'repo-harness / #1474', branch: 'feat/merged-pr',
+    seat_status: 'observed', seat: 'worker', issue: null, pr: 2006,
+  };
+  const boardWithA9: BoardV1 = {
+    ...baseBoard,
+    execution: { status: 'observed', terminals: [a9Seat] },
+    pull_requests: [mergedPr],
+  };
+  const boardNoA9: BoardV1 = {
+    ...baseBoard,
+    execution: { status: 'observed', terminals: [] },
+    pull_requests: [mergedPr],
+  };
+
+  let attempt = 0;
+  const runner = createAttentionEngineRunner({
+    isAutopilotActive: () => true,
+    sendToWorker: () => ({ status: 'sent' }),
+    markPrReady: () => {},
+    mergePr: () => ({ decisions: [], target: null, merge: null, exit_code: 4 }),
+    postIntegrationStatus: () => 'https://example.test/c',
+    closeoutPr: async (pr) => {
+      attempt += 1;
+      if (attempt === 1) throw new BoardCollectError(`closeout of #${pr} stopped before any side effect: worktree /tmp/wt is dirty or unreadable`);
+      if (attempt === 2) {
+        return {
+          kind: 'repo-harness.board-closeout', pr, merge_commit: 'a'.repeat(40),
+          panes: [{ address: 't7', seat: 'worker', outcome: 'kept', reason: 'dirty' }],
+          stale_terminals: [],
+          worktree: { path: '/tmp/wt', outcome: 'kept', reason: 'a pane of the pull request is kept', checkout_present: true, branch_present: true },
+          codegraph_stop_failures: [], stopped_codegraph_servers: [], hook_summary: null,
+        };
+      }
+      if (attempt === 3) {
+        return {
+          kind: 'repo-harness.board-closeout', pr, merge_commit: 'a'.repeat(40),
+          panes: [{ address: 't7', seat: 'worker', outcome: 'closed', reason: null }],
+          stale_terminals: [],
+          worktree: { path: '/tmp/wt', outcome: 'kept', reason: 'process_in_use', checkout_present: true, branch_present: true },
+          codegraph_stop_failures: [], stopped_codegraph_servers: [], hook_summary: null,
+        };
+      }
+      return {
+        kind: 'repo-harness.board-closeout', pr, merge_commit: 'a'.repeat(40),
+        panes: [], stale_terminals: [],
+        worktree: { path: '/tmp/wt', outcome: 'removed', reason: null, checkout_present: false, branch_present: false },
+        codegraph_stop_failures: [], stopped_codegraph_servers: [], hook_summary: null,
+      };
+    },
+    reapSeats: async () => ({ kind: BOARD_REAP_KIND, repository_id: '1186405141', apply: true, observed_at: REPLAY_NOW.toISOString(), seats: [], close_failures: [] }),
+  });
+
+  // Wake 1: dirty checkout throws -> stays pending.
+  const w1 = await runner(boardWithA9, evaluateBoardAttention(boardWithA9));
+  expect(w1.acts).toEqual([{ action: 'closeout', pr: 2006, outcome: 'failed', detail: expect.stringContaining('dirty or unreadable') }]);
+  // Wake 2: unchanged terminal label t7 still retries; kept pane keeps it pending.
+  const w2 = await runner(boardWithA9, evaluateBoardAttention(boardWithA9));
+  expect(w2.acts).toEqual([{ action: 'closeout', pr: 2006, outcome: 'kept', detail: expect.stringContaining('kept: t7(dirty)') }]);
+  // Wake 3: pane t7 closes while process keeps worktree -> A9 suppressed, but closeout stays pending.
+  const w3 = await runner(boardWithA9, evaluateBoardAttention(boardWithA9));
+  expect(w3.acts).toEqual([{ action: 'closeout', pr: 2006, outcome: 'kept', detail: expect.stringContaining('process_in_use') }]);
+  // Wake 4: A9 is gone (no panes left) -> runner STILL retries until worktree removal is confirmed.
+  const w4 = await runner(boardNoA9, evaluateBoardAttention(boardNoA9));
+  expect(w4.acts).toEqual([{ action: 'closeout', pr: 2006, outcome: 'closed', detail: '0 pane(s) closed, worktree removed' }]);
+  // Wake 5: confirmed removed -> no more retries.
+  const w5 = await runner(boardNoA9, evaluateBoardAttention(boardNoA9));
+  expect(w5.acts).toEqual([]);
+  expect(attempt).toBe(4);
+});
+
+test('attention watcher retains undelivered engine pointer notices across missing, replaced, failing, and blocked orchestrators until sent (#3901)', async () => {
+  const dir = tmpWorkspace('rh-engine-notice-carry-'); roots.push(dir);
+  const baseBoard = replay(mergeReplay({}, { ...AUTOPILOT_ON, ready: [] }));
+  const makeOrch = (address: string, status: 'idle' | 'working' | 'blocked'): BoardTerminalV1 => ({
+    address, name: null, agent: 'claude', state: 'live', status, status_kind: null,
+    status_msg: null, status_ms: null, turn: 1, where: 'repo-harness / #1474', branch: null,
+    seat_status: 'observed', seat: 'orchestrator', issue: null, pr: null,
+  });
+  const oneShotEngine = (text: string) => {
+    let emitted = false;
+    return async () => {
+      if (emitted) return { acts: [], notices: [], suppressed_finding_keys: new Set<string>() };
+      emitted = true;
+      return { acts: [], notices: [{ priority: 'P3' as const, text }], suppressed_finding_keys: new Set<string>() };
+    };
+  };
+
+  // Case 1: Missing orchestrator on Wake 1 -> delivered to new live orchestrator t9 on Wake 2, then cleared on Wake 3.
+  const logMissing = attentionLogPath(1186405141, 4001, { REPO_HARNESS_HOME: dir });
+  const sentMissing: { terminal: string; text: string }[] = [];
+  const hostMissing: AttentionHostPortsV1 = {
+    ownTerminal: () => ({ status: 'failed', reason: 'unused', detail: 'unused' }),
+    watchers: () => ({ status: 'observed', watchers: [] }),
+    startWatcher: () => ({ status: 'failed', reason: 'unused', detail: 'unused' }),
+    send: (terminal, text) => { sentMissing.push({ terminal, text }); return { status: 'sent' }; },
+    state: () => ({ status: 'observed', ended: false, state: 'idle' }),
+    wait: () => ({ status: 'observed', ended: false, reason: 'status', state: 'idle' }),
+  };
+  const missingEngine = oneShotEngine('PR #1491 merged (aaaaaaaaa)');
+  let now = REPLAY_NOW;
+  const s1 = await runAttentionWindow({
+    parent: 1474, repository_id: 1186405141, deliver: true, log_path: logMissing,
+    collect: () => ({ ...baseBoard, execution: { status: 'observed', terminals: [] } }),
+    host: hostMissing, run_engine: missingEngine, now: () => now, sleep: async () => {},
+  });
+  expect(sentMissing).toEqual([]);
+  now = new Date(now.getTime() + 60_000);
+  const s2 = await runAttentionWindow({
+    parent: 1474, repository_id: 1186405141, deliver: true, log_path: logMissing, sent: s1,
+    collect: () => ({ ...baseBoard, execution: { status: 'observed', terminals: [makeOrch('t9', 'idle')] } }),
+    host: hostMissing, run_engine: missingEngine, now: () => now, sleep: async () => {},
+  });
+  expect(sentMissing.filter(entry => entry.terminal === 't9' && entry.text.includes('PR #1491 merged (aaaaaaaaa)'))).toHaveLength(1);
+  now = new Date(now.getTime() + 60_000);
+  await runAttentionWindow({
+    parent: 1474, repository_id: 1186405141, deliver: true, log_path: logMissing, sent: s2,
+    collect: () => ({ ...baseBoard, execution: { status: 'observed', terminals: [makeOrch('t9', 'idle')] } }),
+    host: hostMissing, run_engine: missingEngine, now: () => now, sleep: async () => {},
+  });
+  expect(sentMissing.filter(entry => entry.text.includes('PR #1491 merged (aaaaaaaaa)'))).toHaveLength(1);
+
+  // Case 2: Orchestrator send_failed on Wake 1, then replaced by t10 on Wake 2 -> delivered to t10.
+  const logFailed = attentionLogPath(1186405141, 4002, { REPO_HARNESS_HOME: dir });
+  const sentFailed: { terminal: string; text: string }[] = [];
+  let failSend = true;
+  const hostFailed: AttentionHostPortsV1 = {
+    ...hostMissing,
+    send: (terminal, text) => {
+      if (failSend) return { status: 'failed', reason: 'hc_failed', detail: 'transient' };
+      sentFailed.push({ terminal, text });
+      return { status: 'sent' };
+    },
+  };
+  const failedEngine = oneShotEngine('PR #1494 merged (bbbbbbbbb)');
+  const f1 = await runAttentionWindow({
+    parent: 1474, repository_id: 1186405141, deliver: true, log_path: logFailed,
+    collect: () => ({ ...baseBoard, execution: { status: 'observed', terminals: [makeOrch('t3', 'idle')] } }),
+    host: hostFailed, run_engine: failedEngine, now: () => now, sleep: async () => {},
+  });
+  expect(sentFailed).toEqual([]);
+  failSend = false;
+  now = new Date(now.getTime() + 60_000);
+  await runAttentionWindow({
+    parent: 1474, repository_id: 1186405141, deliver: true, log_path: logFailed, sent: f1,
+    collect: () => ({ ...baseBoard, execution: { status: 'observed', terminals: [makeOrch('t10', 'idle')] } }),
+    host: hostFailed, run_engine: failedEngine, now: () => now, sleep: async () => {},
+  });
+  expect(sentFailed.filter(entry => entry.terminal === 't10' && entry.text.includes('PR #1494 merged (bbbbbbbbb)'))).toHaveLength(1);
+
+  // Case 3: Orchestrator blocked through full deadline (`skipped_blocked`) -> retained and delivered on Wake 2 when idle.
+  const logBlocked = attentionLogPath(1186405141, 4003, { REPO_HARNESS_HOME: dir });
+  const sentBlocked: { terminal: string; text: string }[] = [];
+  const hostBlocked: AttentionHostPortsV1 = {
+    ...hostMissing,
+    send: (terminal, text) => { sentBlocked.push({ terminal, text }); return { status: 'sent' }; },
+    wait: () => ({ status: 'observed', ended: false, reason: 'timeout', state: 'blocked' }),
+    state: () => ({ status: 'observed', ended: false, state: 'blocked' }),
+  };
+  const blockedEngine = oneShotEngine('PR #2006 closeout: 1 pane(s) closed, worktree removed');
+  const b1 = await runAttentionWindow({
+    parent: 1474, repository_id: 1186405141, deliver: true, log_path: logBlocked,
+    collect: () => ({ ...baseBoard, execution: { status: 'observed', terminals: [makeOrch('t3', 'blocked')] } }),
+    host: hostBlocked, run_engine: blockedEngine, now: () => now, sleep: async () => {},
+  });
+  expect(sentBlocked).toEqual([]);
+  now = new Date(now.getTime() + 60_000);
+  await runAttentionWindow({
+    parent: 1474, repository_id: 1186405141, deliver: true, log_path: logBlocked, sent: b1,
+    collect: () => ({ ...baseBoard, execution: { status: 'observed', terminals: [makeOrch('t3', 'idle')] } }),
+    host: hostBlocked, run_engine: blockedEngine, now: () => now, sleep: async () => {},
+  });
+  expect(sentBlocked.filter(entry => entry.terminal === 't3' && entry.text.includes('PR #2006 closeout'))).toHaveLength(1);
 });

@@ -273,8 +273,8 @@ export interface DeliverAttentionWindowResult {
   readonly deferred_pending: boolean;
   /** Unsent review notices carried per destination orchestrator terminal after an early wake. */
   readonly pending_review_by_terminal: ReadonlyMap<string, readonly ReviewWindowNoticeV1[]>;
-  /** Unsent engine pointer notices carried per destination orchestrator terminal after an early wake. */
-  readonly pending_engine_by_terminal: ReadonlyMap<string, readonly AttentionEngineNoticeV1[]>;
+  /** Engine pointer notices still undelivered to any live orchestrator terminal. */
+  readonly pending_engine_notices: readonly AttentionEngineNoticeV1[];
   /** Refusal notice texts attempted per destination orchestrator terminal before an early wake. */
   readonly attempted_refusals_by_terminal: ReadonlyMap<string, readonly string[]>;
 }
@@ -294,30 +294,30 @@ export async function deliverAttentionWindow(input: {
   readonly signal?: AbortSignal;
   readonly end: number;
   readonly reviewNoticesByTerminal: ReadonlyMap<string, readonly ReviewWindowNoticeV1[]>;
-  readonly engineNoticesByTerminal?: ReadonlyMap<string, readonly AttentionEngineNoticeV1[]>;
+  readonly engineNotices?: readonly AttentionEngineNoticeV1[];
   readonly tick?: AttentionWindowTick;
   readonly reviewIntervalMs: number;
   readonly log: (record: Record<string, unknown>) => void;
 }): Promise<DeliverAttentionWindowResult> {
-  const { repositoryId, board, plan, next, now, sleep, subscribeEvents, signal, end, reviewNoticesByTerminal, engineNoticesByTerminal, tick, reviewIntervalMs, log } = input;
+  const { repositoryId, board, plan, next, now, sleep, subscribeEvents, signal, end, reviewNoticesByTerminal, engineNotices, tick, reviewIntervalMs, log } = input;
   for (const skip of plan.skipped) log({ kind: 'skip', route: skip.route, reason: skip.reason });
   const record = (delivery: AttentionDeliveryV1, outcome: AttentionSendOutcome, detail: string | null = null) =>
     log({ kind: 'send', route: delivery.route, terminal: delivery.terminal, rules: delivery.rules, outcome, detail });
   // A failed host call is one failed send: the log keeps the host's message, and the other seats still get theirs.
   const attemptedReviewTerminals = new Set<string>();
-  const attemptedEngineGroups = new Set<string>();
+  const deliveredEnginePriorities = new Set<AttentionEngineNoticeV1['priority']>();
   const engineDeliveryPriority = new Map<AttentionDeliveryV1, AttentionEngineNoticeV1['priority']>();
   const isReviewDelivery = (delivery: AttentionDeliveryV1): boolean => delivery.keys.length === 0 && delivery.rules.includes('review');
   const markAttempted = (delivery: AttentionDeliveryV1): void => {
     if (isReviewDelivery(delivery)) attemptedReviewTerminals.add(delivery.terminal);
-    const enginePriority = engineDeliveryPriority.get(delivery);
-    if (enginePriority !== undefined) attemptedEngineGroups.add(`${delivery.terminal}:${enginePriority}`);
   };
   const send = (delivery: AttentionDeliveryV1) => {
     markAttempted(delivery);
     const sent = input.host.send(delivery.terminal, delivery.text);
     if (sent.status === 'sent') {
       record(delivery, 'sent');
+      const enginePriority = engineDeliveryPriority.get(delivery);
+      if (enginePriority !== undefined) deliveredEnginePriorities.add(enginePriority);
       // The review and engine deliveries carry no key: they hold no finding, so they set no slot.
       if (delivery.keys.length > 0) {
         const slot = attentionSentSlot(delivery.route, delivery.terminal);
@@ -348,7 +348,6 @@ export async function deliverAttentionWindow(input: {
         text: `[rh-attention] #${input.parent} P3 review: ${notices.map(notice => notice.text).join(' · ')}`,
       });
     }
-    const engineNotices = engineNoticesByTerminal?.get(terminal.address);
     if (engineNotices !== undefined && engineNotices.length > 0) {
       for (const priority of ENGINE_NOTICE_PRIORITIES) {
         const group = engineNotices.filter(notice => notice.priority === priority);
@@ -394,28 +393,23 @@ export async function deliverAttentionWindow(input: {
     }
     return map;
   };
+  const remainingEngineNotices = (): readonly AttentionEngineNoticeV1[] =>
+    (engineNotices ?? []).filter(notice => !deliveredEnginePriorities.has(notice.priority));
   const windowEndDeliveries = deliveries.filter(entry => entry.timing === 'window_end');
   const wakeReason = await waitForAttentionWindow({ repositoryId, end, now, sleep, subscribeEvents, signal, reviewIntervalMs, tick });
   if (wakeReason !== 'deadline') {
     const refresh = wakeReason !== 'aborted';
     const pendingReviewByTerminal = new Map<string, readonly ReviewWindowNoticeV1[]>();
-    const pendingEngineByTerminal = new Map<string, readonly AttentionEngineNoticeV1[]>();
     if (refresh) {
       for (const [terminal, notices] of reviewNoticesByTerminal) {
         if (!attemptedReviewTerminals.has(terminal)) pendingReviewByTerminal.set(terminal, notices);
-      }
-      if (engineNoticesByTerminal !== undefined) {
-        for (const [terminal, notices] of engineNoticesByTerminal) {
-          const remaining = notices.filter(notice => !attemptedEngineGroups.has(`${terminal}:${notice.priority}`));
-          if (remaining.length > 0) pendingEngineByTerminal.set(terminal, remaining);
-        }
       }
     }
     return {
       wake_reason: wakeReason,
       deferred_pending: refresh && (stillBlocked.length > 0 || windowEndDeliveries.length > 0),
       pending_review_by_terminal: pendingReviewByTerminal,
-      pending_engine_by_terminal: pendingEngineByTerminal,
+      pending_engine_notices: refresh ? remainingEngineNotices() : [],
       attempted_refusals_by_terminal: refresh ? collectAttemptedRefusals() : new Map(),
     };
   }
@@ -437,7 +431,7 @@ export async function deliverAttentionWindow(input: {
     wake_reason: 'deadline',
     deferred_pending: false,
     pending_review_by_terminal: new Map(),
-    pending_engine_by_terminal: new Map(),
+    pending_engine_notices: remainingEngineNotices(),
     attempted_refusals_by_terminal: collectAttemptedRefusals(),
   };
 }

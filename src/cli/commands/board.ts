@@ -1069,6 +1069,7 @@ async function watchAttention(
               protocol: HOOK_EVENT_TELEMETRY_PROTOCOL,
               routes: ROUTES,
             }),
+            fail_closed_on_ignored: true,
           });
           recordLifecycleEvents(() => repositoryId, closeoutEvents(result), process.env);
           return result;

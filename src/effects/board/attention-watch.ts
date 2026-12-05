@@ -255,7 +255,7 @@ interface DeferredWindowCarry {
   readonly started_ms: number;
   readonly deadline_ms: number | null;
   readonly pending_review_by_terminal: ReadonlyMap<string, readonly ReviewWindowNoticeV1[]>;
-  readonly pending_engine_by_terminal: ReadonlyMap<string, readonly AttentionEngineNoticeV1[]>;
+  readonly pending_engine_notices: readonly AttentionEngineNoticeV1[];
   readonly suppressed_refusals_by_terminal: ReadonlyMap<string, ReadonlyMap<string, number>>;
 }
 const deferredWindowCarries = new Map<string, DeferredWindowCarry>();
@@ -596,7 +596,7 @@ async function runAttentionTick(
   });
   a22ProbeTrackers.set(input.log_path, { board, probes: advanceA22ProbeObservations(priorA22 ?? new Map(), board) });
   const engine = input.deliver && board.autopilot !== undefined && input.run_engine !== undefined
-    ? await input.run_engine(board, attention)
+    ? await input.run_engine(board, attention, started)
     : null;
   const deliverableAttention = engine !== null && engine.suppressed_finding_keys.size > 0
     ? { ...attention, findings: attention.findings.filter(finding => !engine.suppressed_finding_keys.has(attentionFindingKey(finding))) }
@@ -726,8 +726,14 @@ export async function runAttentionWindow(input: AttentionWindowInput): Promise<A
   const carry = rawCarry !== undefined && nowMs >= rawCarry.started_ms ? rawCarry : undefined;
   const liveOrchestrators = liveSeatTerminals(board, 'orchestrator');
   const reviewNoticesByTerminal = new Map<string, readonly ReviewWindowNoticeV1[]>();
-  const engineNoticesByTerminal = new Map<string, readonly AttentionEngineNoticeV1[]>();
-  const newEngineNotices = engine?.notices ?? [];
+  const pendingEngineNotices: AttentionEngineNoticeV1[] = [];
+  const seenEngine = new Set<string>();
+  for (const notice of [...(carry?.pending_engine_notices ?? []), ...(engine?.notices ?? [])]) {
+    const key = `${notice.priority}:${notice.text}`;
+    if (seenEngine.has(key)) continue;
+    seenEngine.add(key);
+    pendingEngineNotices.push(notice);
+  }
   for (const terminal of liveOrchestrators) {
     const address = terminal.address;
     const suppressed = carry?.suppressed_refusals_by_terminal.get(address);
@@ -749,28 +755,22 @@ export async function runAttentionWindow(input: AttentionWindowInput): Promise<A
       merged.push(notice);
     }
     if (merged.length > 0) reviewNoticesByTerminal.set(address, merged);
-
-    const carriedEngine = carry?.pending_engine_by_terminal.get(address) ?? [];
-    const mergedEngine: AttentionEngineNoticeV1[] = [];
-    const seenEngine = new Set<string>();
-    for (const notice of [...carriedEngine, ...newEngineNotices]) {
-      const key = `${notice.priority}:${notice.text}`;
-      if (seenEngine.has(key)) continue;
-      seenEngine.add(key);
-      mergedEngine.push(notice);
-    }
-    if (mergedEngine.length > 0) engineNoticesByTerminal.set(address, mergedEngine);
   }
   const pollingDeadlineMs = nowMs + plan.window_ms;
   const nextDefaultDueMs = input.deliver && board.autopilot !== undefined && input.run_owner_question_defaults !== undefined
     ? nextOwnerQuestionDefaultDueMs(board, nowMs)
     : null;
-  const naturalEnd = Math.min(pollingDeadlineMs, quotaWakeAtMs ?? Infinity, nextDefaultDueMs ?? Infinity);
+  const naturalEnd = Math.min(
+    pollingDeadlineMs,
+    quotaWakeAtMs ?? Infinity,
+    nextDefaultDueMs ?? Infinity,
+    engine?.next_wake_at_ms ?? Infinity,
+  );
   const hasDeferredWork = input.deliver && (
     plan.deliveries.some(entry => entry.timing !== 'now')
     || liveOrchestrators.some(terminal => (
       ((reviewNoticesByTerminal.get(terminal.address)?.length ?? 0) > 0
-        || (engineNoticesByTerminal.get(terminal.address)?.length ?? 0) > 0)
+        || pendingEngineNotices.length > 0)
       && deliveryTiming(terminal.status) !== 'now'
     ))
   );
@@ -805,7 +805,7 @@ export async function runAttentionWindow(input: AttentionWindowInput): Promise<A
     signal: input.signal,
     end,
     reviewNoticesByTerminal,
-    engineNoticesByTerminal,
+    engineNotices: pendingEngineNotices,
     reviewIntervalMs: REVIEW_COLLECT_TICK_MS,
     tick: windowTick,
     log,
@@ -813,6 +813,7 @@ export async function runAttentionWindow(input: AttentionWindowInput): Promise<A
   if (deliveryResult.wake_reason === 'check') log({ kind: 'wake', reason: deliveryResult.wake_reason });
   const keepSuppressed = deliveryResult.wake_reason === 'event' || deliveryResult.wake_reason === 'check'
     || (deliveryResult.wake_reason === 'deadline' && end < pollingDeadlineMs);
+  const remainingEngineNotices = deliveryResult.pending_engine_notices;
   if (keepSuppressed) {
     const cutoffMs = deliveryResult.wake_reason === 'deadline' ? Math.max(nowMs, now().getTime()) : nowMs;
     const nextSuppressed = new Map<string, Map<string, number>>();
@@ -834,18 +835,26 @@ export async function runAttentionWindow(input: AttentionWindowInput): Promise<A
     }
     if (deliveryResult.deferred_pending
       || deliveryResult.pending_review_by_terminal.size > 0
-      || deliveryResult.pending_engine_by_terminal.size > 0
+      || remainingEngineNotices.length > 0
       || nextSuppressed.size > 0) {
       deferredWindowCarries.set(input.log_path, {
         started_ms: carry?.started_ms ?? nowMs,
         deadline_ms: deliveryResult.deferred_pending ? end : null,
         pending_review_by_terminal: deliveryResult.pending_review_by_terminal,
-        pending_engine_by_terminal: deliveryResult.pending_engine_by_terminal,
+        pending_engine_notices: remainingEngineNotices,
         suppressed_refusals_by_terminal: nextSuppressed,
       });
     } else {
       deferredWindowCarries.delete(input.log_path);
     }
+  } else if (remainingEngineNotices.length > 0) {
+    deferredWindowCarries.set(input.log_path, {
+      started_ms: carry?.started_ms ?? nowMs,
+      deadline_ms: null,
+      pending_review_by_terminal: new Map(),
+      pending_engine_notices: remainingEngineNotices,
+      suppressed_refusals_by_terminal: new Map(),
+    });
   } else {
     deferredWindowCarries.delete(input.log_path);
   }

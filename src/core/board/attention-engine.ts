@@ -51,7 +51,7 @@ export interface EngineTickPlanV1 {
   readonly active: boolean;
   readonly relays: readonly EngineWorkerRelayV1[];
   readonly mark_ready: readonly EngineMarkReadyV1[];
-  readonly merge: EngineMergeV1 | null;
+  readonly merges: readonly EngineMergeV1[];
   readonly closeout: readonly EngineCloseoutV1[];
   readonly run_reap: boolean;
 }
@@ -60,7 +60,7 @@ const INACTIVE_PLAN: EngineTickPlanV1 = Object.freeze({
   active: false,
   relays: Object.freeze([]),
   mark_ready: Object.freeze([]),
-  merge: null,
+  merges: Object.freeze([]),
   closeout: Object.freeze([]),
   run_reap: false,
 });
@@ -87,7 +87,15 @@ const BLOCKING_READY_CODES: ReadonlySet<string> = new Set([
 /** Detail emitted by `collectPullRequestMergeReadiness` on draft PRs before `gh pr ready` triggers full `Required / CI`. */
 const MISSING_REQUIRED_CHECK_DETAIL = 'a base protection required_status_checks context is missing from the required checks';
 
-function isBlockingMarkReadyBlocker(pr: BoardPullRequestV1, blocker: { readonly code: string; readonly detail?: string }): boolean {
+function isBlockingMarkReadyBlocker(
+  pr: BoardPullRequestV1,
+  blocker: { readonly code: string; readonly detail?: string },
+  reason: EngineMarkReadyV1['reason'],
+): boolean {
+  // Round-1 FAIL inline threads remain open for the Round-2 reviewer to confirm after full CI runs.
+  if (reason === 'round1_fix' && blocker.code === 'unresolved_threads') {
+    return false;
+  }
   if (blocker.code === 'provider_data_incomplete'
     && pr.required_check.status === 'missing'
     && blocker.detail === MISSING_REQUIRED_CHECK_DETAIL) {
@@ -197,27 +205,27 @@ export function planAttentionEngineTick(board: BoardV1, attention: BoardAttentio
       && linked.length > 0
       && linked.every(number => onBoard.has(number))
       && planRefusal(board, pr) === null
-      && pr.merge_readiness !== null
-      && !pr.merge_readiness.blockers.some(blocker => isBlockingMarkReadyBlocker(pr, blocker))) {
+      && pr.merge_readiness !== null) {
       const reason = markReadyReason(board, pr);
-      if (reason !== null) {
+      if (reason !== null
+        && !pr.merge_readiness.blockers.some(blocker => isBlockingMarkReadyBlocker(pr, blocker, reason))) {
         mark_ready.push(Object.freeze({ pr: pr.number, head_sha: pr.head_sha, reason }));
       }
     }
   }
 
-  const eligible = boardMergeDecisions(board).find(decision => decision.eligible);
-  const mergePr = eligible === undefined
-    ? undefined
-    : board.pull_requests.find(entry => entry.number === eligible.pr);
-  const merge: EngineMergeV1 | null = mergePr === undefined
-    ? null
-    : Object.freeze({
+  const merges: EngineMergeV1[] = [];
+  for (const decision of boardMergeDecisions(board)) {
+    if (!decision.eligible) continue;
+    const mergePr = board.pull_requests.find(entry => entry.number === decision.pr);
+    if (mergePr === undefined) continue;
+    merges.push(Object.freeze({
       pr: mergePr.number,
       url: mergePr.url,
       head_sha: mergePr.head_sha,
       base_sha: mergePr.base_sha,
-    });
+    }));
+  }
 
   const closeoutByPr = new Map<number, Set<string>>();
   for (const finding of attention.findings) {
@@ -239,7 +247,7 @@ export function planAttentionEngineTick(board: BoardV1, attention: BoardAttentio
     active: true,
     relays: Object.freeze(relays),
     mark_ready: Object.freeze(mark_ready),
-    merge,
+    merges: Object.freeze(merges),
     closeout: Object.freeze(closeout),
     run_reap: true,
   });
