@@ -827,8 +827,16 @@ function poolFixture(...runtimes: string[]) {
 }
 
 describe('rh seats pool', () => {
-  test('Pi uses PATH and the configured provider prefix without running Pi or agy', () => {
-    const f = poolFixture('pi');
+  test('Pi verifies Magpie and excludes missing, blocked, and unknown providers', () => {
+    const f = poolFixture();
+    const pi = join(f.env.PATH, 'pi');
+    writeFileSync(pi, `#!${process.execPath}
+if (process.argv.slice(2).join(' ') !== 'list') process.exit(1);
+console.log('No packages installed.');
+`, { mode: 0o755 });
+    const extensions = join(f.home, '.pi', 'agent', 'extensions');
+    mkdirSync(extensions, { recursive: true });
+    writeFileSync(join(extensions, 'magpie.ts'), '');
     const seats = { ...PI_ACP_SEATS, routing: { ...PI_ACP_SEATS.routing, unavailable_pi_providers: ['magpie/group'] } };
     writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({ seats }));
     const result = f.run();
@@ -836,20 +844,25 @@ describe('rh seats pool', () => {
     const pool = decodeSeatPool(JSON.parse(result.stdout));
     expect(pool.runtimes.find(entry => entry.id === 'pi')).toEqual({ id: 'pi', installation: 'available', sign_in: 'not_checked', models: 'not_checked' });
     expect(pool.seats.find(row => row.seat === 'worker')?.pool).toMatchObject([
-      { model: 'antigravity-acp/gemini-4-neon', account: 'antigravity_acp', reason: 'pi on PATH; provider not checked' },
-      { model: 'magpie/codex/gpt-6.2-sol', account: 'chatgpt', reason: 'pi on PATH; provider not checked' },
-      { model: 'zai/glm-5.3-flash', reason: 'pi on PATH; provider not checked' },
-      { model: 'antigravity-acp/gemini-4-hydrogen', account: 'antigravity_acp', reason: 'pi on PATH; provider not checked' },
+      { model: 'magpie/codex/gpt-6.2-sol', account: 'chatgpt', status: 'available' },
+      { model: 'zai/glm-5.3-flash', status: 'available' },
     ]);
-    expect(pool.seats.find(row => row.seat === 'worker')?.excluded).toContainEqual(expect.objectContaining({ model: 'magpie/group/deepseek-v4.1-flash', status: 'provider_unavailable' }));
-    expect(pool.seats.find(row => row.seat === 'advisor')?.pool.map(entry => [entry.model, entry.account])).toEqual([
-      ['antigravity-acp/gemini-4-neon', 'antigravity_acp'], ['antigravity-acp/gemini-4-carbon', 'antigravity_acp'],
-    ]);
-    expect(pool.seats.find(row => row.seat === 'worker-neon-deep')?.configured).toMatchObject({ in_pool: true });
+    expect(pool.seats.find(row => row.seat === 'worker')?.excluded).toEqual(expect.arrayContaining([
+      expect.objectContaining({ model: 'antigravity-acp/gemini-4-neon', status: 'provider_missing' }),
+      expect.objectContaining({ model: 'antigravity-acp/gemini-4-hydrogen', status: 'provider_missing' }),
+      expect.objectContaining({ model: 'magpie/group/deepseek-v4.1-flash', status: 'provider_unavailable' }),
+    ]));
+    expect(pool.seats.find(row => row.seat === 'advisor')?.pool).toEqual([]);
+    expect(pool.seats.find(row => row.seat === 'worker-neon-deep')?.configured).toMatchObject({ in_pool: false, reason: 'provider_missing' });
     expect(pool.seats.find(row => row.seat === 'worker-light')?.pool).toContainEqual(expect.objectContaining({ model: 'magpie/zcode/GLM-5.4' }));
     expect(result.stdout).not.toContain('signed in');
-    expect(existsSync(f.env.SEAT_POOL_LOG)).toBe(false);
     expect(JSON.parse(readFileSync(f.cache, 'utf8'))).toEqual(JSON.parse(result.stdout));
+
+    writeFileSync(pi, `#!${process.execPath}\nprocess.exit(2);\n`, { mode: 0o755 });
+    const unknown = f.run();
+    expect(unknown.status, unknown.stderr).toBe(0);
+    const row = decodeSeatPool(JSON.parse(unknown.stdout)).seats.find(entry => entry.seat === 'worker');
+    expect(row?.excluded).toContainEqual(expect.objectContaining({ model: 'antigravity-acp/gemini-4-neon', status: 'unknown' }));
   });
 
   test.each([
@@ -993,7 +1006,7 @@ describe('rh seats launch availability', () => {
     const refused = launchSeat('worker', f.env);
     expect([refused.status, refused.stdout, JSON.parse(refused.stderr)]).toEqual([1, '', {
       ok: false, error: 'seat_provider_unavailable',
-      message: expect.stringMatching(/The worker seat cannot launch\. codex: Runtime not found on PATH\. See seats\.worker\.model\..*Available pool for worker: pi antigravity-acp\/gemini-4-neon, pi magpie\/codex\/gpt-6\.2-sol, pi zai\/glm-5\.3-flash, pi magpie\/group\/deepseek-v4\.1-flash, pi antigravity-acp\/gemini-4-hydrogen/u),
+      message: expect.stringMatching(/The worker seat cannot launch\. codex: Runtime not found on PATH\. See seats\.worker\.model\..*Available pool for worker: pi zai\/glm-5\.3-flash\.$/u),
     }]);
     expect(existsSync(tab)).toBe(false);
     expect(existsSync(f.env.SEAT_POOL_LOG)).toBe(false);
@@ -1093,6 +1106,32 @@ describe('rh seats launch availability', () => {
     expect(result.status, result.stderr).toBe(0);
     expect(JSON.parse(readFileSync(tab, 'utf8')).argv).toContain('magpie');
     expect(existsSync(f.env.SEAT_POOL_LOG)).toBe(false);
+  });
+
+  test('planned worker and reviewer launches honor the Claude saving reservation', async () => {
+    const f = poolFixture();
+    const worker = DEFAULT_SEATS_CONFIG['worker-opus'];
+    const reviewer = { ...DEFAULT_SEATS_CONFIG.reviewer, advisor_model: 'fable' };
+    const seats = { ...DEFAULT_SEATS_CONFIG, reviewer };
+    writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({ seats }));
+    const now = Date.now();
+    const capture = { observed_at: new Date(now).toISOString(), rate_limits: {
+      seven_day: { used_percentage: 81, resets_at: Math.floor(now / 1000) + 3600 },
+    } };
+    writeFileSync(join(f.home, '.repo-harness', 'quota', 'claude.json'), JSON.stringify(capture));
+    const quota = seatAccountQuotas([classifyQuotaReading(decodeClaudeQuotaCapture(capture), now)], seats.routing);
+    const probes: SeatPoolProbe[] = [{ id: 'claude', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: 'opus', disabled: false }] }];
+
+    const dispatch = seatLaunch('worker-opus', {}, f.env, ROOT, undefined, {
+      probes, quota, route: { id: 'worker-opus', seat: worker, line: 'route: worker-opus' },
+    });
+    const review = seatLaunch('reviewer', { pr: '42' }, f.env, ROOT,
+      { id: 'reviewer', seat: reviewer, line: 'reviewer: reviewer' }, { probes });
+    const outcomes = await Promise.allSettled([dispatch, review]);
+    expect(outcomes).toMatchObject([
+      { status: 'rejected', reason: { code: 'seat_quota_reserved' } },
+      { status: 'rejected', reason: { code: 'seat_quota_reserved' } },
+    ]);
   });
 
   test.skipIf(process.platform === 'win32')('rh seats launch probes pool and reads quota on its own while seatLaunch with preflight reuses supplied probes and quota (#3896)', async () => {

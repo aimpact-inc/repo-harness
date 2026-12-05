@@ -1,11 +1,11 @@
 import { DispatchError, planDispatch, type DispatchDecisionV1, type DispatchPlanV1 } from '../../core/board/dispatch';
 import { piSeatStartupFailedMessage } from '../../core/board/pi-seat-startup';
 import type { BoardHostPortsV1 } from '../../core/board/board';
-import { disabledAgySeat, effectiveSeatConfig, seatAccountQuotas, shownModel, type SeatAccountQuotas } from '../../core/board/seat-routing';
-import { seatModelBlock, type SeatPoolProbe } from '../../core/board/seat-pool';
+import { disabledAgySeat, effectiveSeatConfig, formatSeatSubstitution, isSeatProviderUnavailable, seatAccountQuotas, seatSubstitution, selectSeatRoute, shownModel, type SeatAccountQuotas, type SeatRouteV1, type SeatSubstitution } from '../../core/board/seat-routing';
+import { seatModelBlock, seatPoolRoutes, type SeatPoolProbe } from '../../core/board/seat-pool';
 import { withSeatLine } from '../../core/board/seat-line';
 import { renderBundleLine } from '../../core/board/source';
-import { SEAT_IDS, isWorkerSeat, seatHostId, type SeatConfigV1, type SeatId } from '../../core/board/seats-settings';
+import { frontendSeatModelFamily, isWorkerSeat, seatHostId, type RoutingClass, type SeatConfigV1, type SeatId } from '../../core/board/seats-settings';
 import {
   HERDR_APP_NOT_SENT, HERDR_SPACE_MISMATCH_CODE, HerdrCoreError, HerdrSpaceMismatchError, buildHerdrSeatPlacement, executeHerdrSeatPlacement, herdrAppSpaceTabs,
   planHerdrPlacement, recordPendingTabPlacement, withPendingTabPlacements,
@@ -14,8 +14,8 @@ import {
 import { runInternalHelper } from '../runtime/helper-runner';
 import { recordBoardDispatch } from './autopilot-store';
 import { readQuotaReport } from './quota';
-import { waitForPiSeatStartup, type PiSeatStartupOptions } from './pi-seat-startup';
-import { collectSeatPoolProbes, magpieExtensionInstalled, readSeatsConfiguration } from './seats-configuration';
+import { piExitedWithUnknownProvider, waitForPiSeatStartup, type PiSeatStartupOptions } from './pi-seat-startup';
+import { collectSeatPoolProbes, readSeatsConfiguration } from './seats-configuration';
 import { BoardCollectError, readIssueComments, readParent, readRepositoryId, runGhText, type BoardCollectInput } from './collect';
 
 type DispatchedV1 = Extract<DispatchDecisionV1, { action: 'dispatch' }>;
@@ -42,6 +42,7 @@ function withSpaceGuard<T>(fn: () => T): T {
 export interface DispatchLaunchPreflight {
   readonly probes: readonly SeatPoolProbe[];
   readonly quota: SeatAccountQuotas;
+  readonly route?: SeatRouteV1;
 }
 
 /** What `seatLaunch` (the `seats argv` command) answers for one seat; the command layer owns it, so the caller passes it in. */
@@ -81,7 +82,7 @@ export interface DispatchPorts {
   readonly listSpaceTabs: (space: string) => readonly HerdrAppTab[];
   /** Place one seat via `herdr-app do tab.new` or `hc run --keep --no-parent --cwd` tab adoption. */
   readonly placePane: (placement: HerdrSeatPlacement) => Record<string, unknown> | void;
-  readonly launch: (seat: SeatId, labels: { readonly repositoryId: string; readonly issue: string; readonly parent: string }, cwd: string) =>
+  readonly launch: (seat: SeatId, labels: { readonly repositoryId: string; readonly issue: string; readonly parent: string }, cwd: string, route?: SeatRouteV1) =>
     Promise<{ readonly argv: readonly string[]; readonly tab: string | null; readonly runtime: SeatConfigV1['runtime'] }>;
   /** Optional post-placement Pi startup check overrides. */
   readonly piStartup?: PiSeatStartupOptions;
@@ -91,7 +92,7 @@ export interface DispatchPorts {
 
 export interface DispatchResultV1 {
   readonly plan: DispatchPlanV1;
-  readonly started: readonly { readonly issue: number; readonly seat: SeatId; readonly worktree: string; readonly claim_url: string }[];
+  readonly started: readonly { readonly issue: number; readonly seat: SeatId; readonly worktree: string; readonly claim_url: string; readonly substitution?: SeatSubstitution }[];
 }
 
 function startWorktree(input: DispatchInput, issue: number): { readonly path: string; readonly branch: string } {
@@ -112,7 +113,7 @@ const issueList = (unit: readonly DispatchedV1[]): string => unit.map(decision =
 const claimModel = (seat: SeatId, model: string | null): string | null => (model === null ? null : shownModel(`seats.${seat}.model`, model));
 
 /** The claim of one issue of a unit. A bundle claim carries the `Issues:` line that the board reads (`issueClaim`). */
-function claimBody(decision: DispatchedV1, unit: readonly DispatchedV1[], branch: string, tab: string | null, runtime: SeatConfigV1['runtime'], model: string | null, coordinator: string): string {
+function claimBody(decision: DispatchedV1, unit: readonly DispatchedV1[], branch: string, tab: string | null, runtime: SeatConfigV1['runtime'], model: string | null, coordinator: string, substitution?: SeatSubstitution): string {
   const bundle = unit.length > 1;
   return [
     'repo-harness issue claim',
@@ -127,6 +128,7 @@ function claimBody(decision: DispatchedV1, unit: readonly DispatchedV1[], branch
     'Not in scope: anything the issue body does not name',
     `Coordinator: ${coordinator}`,
     `Dispatch reading: ${decision.route_line}`,
+    ...(substitution === undefined ? [] : [formatSeatSubstitution(substitution)]),
   ].join('\n');
 }
 
@@ -171,7 +173,10 @@ function units(plan: DispatchPlanV1): DispatchedV1[][] {
  * (`seats argv`). A launch that failed before the request keeps no claim; one that may have created the tab keeps it and
  * stops, because a retry could start a second worker.
  */
-export async function executeDispatch(plan: DispatchPlanV1, context: { readonly repositoryId: string; readonly parent: number; readonly space: string; readonly dry_run: boolean; readonly model: (seat: SeatId) => string | null }, ports: DispatchPorts): Promise<DispatchResultV1['started']> {
+export async function executeDispatch(plan: DispatchPlanV1, context: { readonly repositoryId: string; readonly parent: number; readonly space: string; readonly dry_run: boolean; readonly model: (seat: SeatId) => string | null;
+  readonly route?: (decision: DispatchedV1) => SeatRouteV1 | undefined;
+  readonly alternatives?: (decision: DispatchedV1, attempted: Extract<SeatRouteV1, { id: SeatId }>, reason: string) => readonly Extract<SeatRouteV1, { id: SeatId }>[];
+}, ports: DispatchPorts): Promise<DispatchResultV1['started']> {
   const started: Array<DispatchResultV1['started'][number]> = [];
   if (plan.decisions.some(decision => decision.action === 'dispatch') && plan.coordinator === null) throw new DispatchError(`#${context.parent} has no active coordinator claim${plan.parent_comments_truncated ? ' in the comments that were read; older parent comments were not read' : ''}; nothing was started`);
   if (context.dry_run) return started;
@@ -185,56 +190,81 @@ export async function executeDispatch(plan: DispatchPlanV1, context: { readonly 
     const lead = unit[0]!;
     const worktree = ports.startWorktree(lead.issue);
     const labels = { repositoryId: context.repositoryId, issue: String(lead.issue), parent: String(context.parent) };
-    const launch = await ports.launch(lead.seat, labels, worktree.path);
-    // The launch reads the seats configuration again, so the runtime that will run is checked here, not the planned one.
-    if (lead.credentials && launch.runtime === 'pi') throw new DispatchError(`${issueList(unit)} touches credentials and its launch resolved to a Pi seat; nothing was started`);
-    // Read the target space layout before posting claims so a failing `herdr-app ls` or space mismatch leaves no orphaned claim.
-    const tabs = withPendingTabPlacements(withSpaceGuard(() => ports.listSpaceTabs(context.space)), pendingByTab);
-    const preview = planHerdrPlacement({ tabs, baseTabName: launch.tab });
-    const resolvedTab = preview.action === 'tab.new' ? preview.name : (preview.tabName ?? launch.tab);
-    const claims: { readonly issue: number; readonly url: string }[] = [];
-    try {
-      for (const decision of unit) claims.push({ issue: decision.issue, url: ports.comment(decision.issue, claimBody(decision, unit, worktree.branch, resolvedTab, launch.runtime, claimModel(lead.seat, context.model(lead.seat)), plan.coordinator!)) });
-    } catch (error) {
-      // No tab opened yet, so the claims of a bundle that posted only in part hold no seat.
-      releaseClaims(ports, claims);
-      throw error;
-    }
-    const task = packet(unit, worktree.path, claims.map(claim => claim.url));
-    let placed: Record<string, unknown> | void;
-    try {
-      const placement = buildHerdrSeatPlacement({
-        space: context.space,
-        folder: worktree.path,
-        baseTabName: launch.tab,
-        tabs,
-        ...(launch.runtime === 'agy' ? { argv: [...launch.argv, '-i', task] } : { argv: launch.argv, task }),
-      });
-      placed = ports.placePane(placement);
-      recordPendingTabPlacement(pendingByTab, placement, placed);
-    } catch (error) {
-      if (error instanceof HerdrCoreError && HERDR_APP_NOT_SENT.has(error.reason)) {
+    const planned = context.route?.(lead);
+    let route = planned?.id === null ? undefined : planned;
+    let alternatives: readonly Extract<SeatRouteV1, { id: SeatId }>[] | undefined;
+    const nextRoute = (reason: string) => {
+      if (route === undefined) return undefined;
+      alternatives ??= context.alternatives?.(lead, route, reason) ?? [];
+      const [next, ...remaining] = alternatives;
+      alternatives = remaining;
+      return next;
+    };
+    for (;;) {
+      let launch: Awaited<ReturnType<DispatchPorts['launch']>>;
+      try {
+        launch = await ports.launch(lead.seat, labels, worktree.path, route);
+      } catch (error) {
+        const next = isSeatProviderUnavailable(error) ? nextRoute('seat_provider_unavailable') : undefined;
+        if (next === undefined) throw error;
+        route = next;
+        continue;
+      }
+      // The launch reads the seats configuration again, so the runtime that will run is checked here, not the planned one.
+      if (lead.credentials && launch.runtime === 'pi') throw new DispatchError(`${issueList(unit)} touches credentials and its launch resolved to a Pi seat; nothing was started`);
+      // Read the target space layout before posting claims so a failing `herdr-app ls` or space mismatch leaves no orphaned claim.
+      const tabs = withPendingTabPlacements(withSpaceGuard(() => ports.listSpaceTabs(context.space)), pendingByTab);
+      const preview = planHerdrPlacement({ tabs, baseTabName: launch.tab });
+      const resolvedTab = preview.action === 'tab.new' ? preview.name : (preview.tabName ?? launch.tab);
+      const claims: { readonly issue: number; readonly url: string }[] = [];
+      const model = claimModel(lead.seat, route === undefined ? context.model(lead.seat) : route.seat.model);
+      const substitution = route?.substitution;
+      try {
+        for (const decision of unit) claims.push({ issue: decision.issue, url: ports.comment(decision.issue,
+          claimBody(decision, unit, worktree.branch, resolvedTab, launch.runtime, model, plan.coordinator!, substitution)) });
+      } catch (error) {
+        // No tab opened yet, so the claims of a bundle that posted only in part hold no seat.
         releaseClaims(ports, claims);
         throw error;
       }
-      throw new DispatchError(`launch_unknown for ${issueList(unit)}: ${(error as Error).message}. The claims ${claims.map(claim => claim.url).join(' ')} stay; check hc ls for the tab before a retry`);
-    }
-    if (launch.runtime === 'pi') {
-      const startup = await waitForPiSeatStartup({
-        placement: placed,
-        expected: { repository: context.repositoryId, seat: lead.seat, issue: String(lead.issue) },
-      }, ports.piStartup);
-      if (startup.status === 'exited') {
-        throw new DispatchError(
-          `launch_failed for ${issueList(unit)}: ${piSeatStartupFailedMessage({
-            seat: lead.seat,
-            terminal: startup.terminal!,
-            keep: `The claims ${claims.map(claim => claim.url).join(' ')} stay.`,
-          })}`,
-        );
+      const task = packet(unit, worktree.path, claims.map(claim => claim.url));
+      let placed: Record<string, unknown> | void;
+      try {
+        const placement = buildHerdrSeatPlacement({
+          space: context.space, folder: worktree.path, baseTabName: launch.tab, tabs,
+          ...(launch.runtime === 'agy' ? { argv: [...launch.argv, '-i', task] } : { argv: launch.argv, task }),
+        });
+        placed = ports.placePane(placement);
+        recordPendingTabPlacement(pendingByTab, placement, placed);
+      } catch (error) {
+        if (error instanceof HerdrCoreError && HERDR_APP_NOT_SENT.has(error.reason)) {
+          releaseClaims(ports, claims);
+          throw error;
+        }
+        throw new DispatchError(`launch_unknown for ${issueList(unit)}: ${(error as Error).message}. The claims ${claims.map(claim => claim.url).join(' ')} stay; check hc ls for the tab before a retry`);
       }
+      if (launch.runtime === 'pi') {
+        const startup = await waitForPiSeatStartup({
+          placement: placed,
+          expected: { repository: context.repositoryId, seat: lead.seat, issue: String(lead.issue) },
+        }, ports.piStartup);
+        if (startup.status === 'exited') {
+          const next = context.alternatives !== undefined && route !== undefined && piExitedWithUnknownProvider(startup.terminal!, route.seat.model, ports.piStartup)
+            ? nextRoute('Pi exited with unknown provider') : undefined;
+          if (next !== undefined) {
+            releaseClaims(ports, claims);
+            route = next;
+            continue;
+          }
+          throw new DispatchError(`launch_failed for ${issueList(unit)}: ${piSeatStartupFailedMessage({
+            seat: lead.seat, terminal: startup.terminal!, keep: `The claims ${claims.map(claim => claim.url).join(' ')} stay.`,
+          })}`);
+        }
+      }
+      started.push(...unit.map((decision, index) => ({ issue: decision.issue, seat: decision.seat, worktree: worktree.path,
+        claim_url: claims[index]!.url, ...(substitution === undefined ? {} : { substitution }) })));
+      break;
     }
-    started.push(...unit.map((decision, index) => ({ issue: decision.issue, seat: decision.seat, worktree: worktree.path, claim_url: claims[index]!.url })));
     try {
       ports.recordDispatch?.();
     } catch {
@@ -251,31 +281,49 @@ export async function runDispatch(input: DispatchInput): Promise<DispatchResultV
   const repositoryId = String(readRepositoryId(input));
   const terminals = input.host.seatTerminals(repositoryId);
   if (terminals.status === 'unavailable') throw new BoardCollectError(`hc could not list the seat terminals: ${terminals.reason}`);
-  const { seats, overrides, enabled_runtimes } = readSeatsConfiguration(env);
-  const agyEnabled = enabled_runtimes.includes(seatHostId('agy'));
-  const probes = collectSeatPoolProbes(env, agyEnabled && SEAT_IDS.some(id => seats[id]?.runtime === 'agy'));
+  const configuration = readSeatsConfiguration(env);
+  const { seats, overrides, enabled_runtimes } = configuration;
+  const probes = collectSeatPoolProbes(env, enabled_runtimes.includes(seatHostId('agy')));
   const quota = seatAccountQuotas((await readQuotaReport(env, seats.routing.exhausted_at_or_above_used)).accounts, seats.routing);
+  const modelBlock = (id: SeatId, seat: SeatConfigV1) => disabledAgySeat(seat, enabled_runtimes)
+    ?? (isWorkerSeat(id) && seat.runtime === 'agy' && !seat.tools.includes('edit')
+      ? `agy: ${id} is configured read-only (missing edit). Enable edit for seats.${id}.tools in Settings.`
+      : seatModelBlock(id, seat, seats, probes));
+  const routes = new Map<string, SeatRouteV1>();
+  const routeKey = (kind: RoutingClass, credentials: boolean) => `${kind}:${credentials}`;
   const plan = planDispatch({ parent,
     terminals: terminals.terminals.map(({ state, status, labels }) => ({ state, status, labels })),
     seats, overrides, quota, earlyStart: input.earlyStart,
     readIssueThread: (repository, number) => readIssueComments(input, repository, number),
-    modelBlock: (id, seat) => disabledAgySeat(seat, enabled_runtimes)
-      ?? (isWorkerSeat(id) && seat.runtime === 'agy' && !seat.tools.includes('edit')
-        ? `agy: ${id} is configured read-only (missing edit). Enable edit for seats.${id}.tools in Settings.`
-        : seatModelBlock(id, seat, seats, probes, () => magpieExtensionInstalled(env))),
+    route: (kind, credentials) => {
+      const key = routeKey(kind, credentials);
+      const route = routes.get(key) ?? selectSeatRoute(kind, seats, quota, credentials ? seat => seat.runtime !== 'pi' : undefined,
+        modelBlock, overrides, (id, seat, accept) => seatPoolRoutes(id, seat, configuration, probes, quota).find(accept));
+      routes.set(key, route);
+      return route;
+    },
     ...(input.bundle === null ? {} : { bundle: input.bundle }) });
   const listSpaceTabs = input.ports?.listSpaceTabs ?? (space => herdrAppSpaceTabs(space, { env, repoPath: input.repo_root }));
   const validateSpace = input.ports?.validateSpace ?? (input.ports?.listSpaceTabs === undefined ? (space => { listSpaceTabs(space); }) : undefined);
   const started = await executeDispatch(plan, { repositoryId, parent: input.parent, space: input.space, dry_run: input.dry_run,
     // The same projection that `seatLaunch` uses for the argv, so the claim names the model that runs.
     model: seat => effectiveSeatConfig(seat, seats, quota, overrides)?.model ?? null,
+    route: decision => routes.get(routeKey(decision.route_class, decision.credentials)),
+    alternatives: (decision, attempted, reason) => {
+      const configured = effectiveSeatConfig(attempted.id, seats, quota, overrides)!;
+      return seatPoolRoutes(attempted.id, configured, configuration, probes, quota)
+        .filter(seat => (seat.runtime !== attempted.seat.runtime || seat.model !== attempted.seat.model)
+          && (!decision.credentials || seat.runtime !== 'pi')
+          && (decision.route_class !== 'frontend' || frontendSeatModelFamily(seat) !== null))
+        .map(seat => ({ id: attempted.id, seat, line: attempted.line, substitution: seatSubstitution(attempted.id, configured, seat, reason) }));
+    },
   }, {
     startWorktree: input.ports?.startWorktree ?? (issue => startWorktree(input, issue)),
     comment: input.ports?.comment ?? ((issue, body) => runGhText(input, ['issue', 'comment', String(issue), '--body-file', '-'], withSeatLine(body, env))),
     ...(validateSpace === undefined ? {} : { validateSpace }),
     listSpaceTabs,
     placePane: input.ports?.placePane ?? (placement => executeHerdrSeatPlacement(placement, { env })),
-    launch: (seat, labels, cwd) => input.launch(seat, labels, cwd, { probes, quota }),
+    launch: (seat, labels, cwd, route) => input.launch(seat, labels, cwd, { probes, quota, route }),
     piStartup: { env },
     recordDispatch: input.dry_run ? undefined : () => recordBoardDispatch({ repo_root: input.repo_root }),
   });

@@ -1,7 +1,8 @@
 import { isRecord } from '../evidence/is-record';
 import { modelFamily } from '../review/model-family';
 import { SEAT_RECOMMENDED_MODELS } from './recommended-models';
-import { seatAccount } from './seat-routing';
+import { applySeatOverrideToConfig, SeatOverrideValidationError, type SeatOverridesV1 } from './seat-overrides';
+import { disabledAgySeat, seatAccount, seatRoutingBlocked, type SeatAccountQuotas } from './seat-routing';
 import { RETIRED_SEAT_MODELS, SEAT_IDS, SEAT_RUNTIMES, unavailablePiSeat, type SeatId, type SeatConfigV1, type SeatModelEntryV1, type SeatRuntime, type SeatsConfigV1 } from './seats-settings';
 
 export const AGY_MINIMUM_VERSION = '1.5.8';
@@ -10,8 +11,9 @@ export const SEAT_POOL_KIND = 'seat_pool' as const;
 export const SEAT_POOL_QUOTA_HINT = 'Run rh quota for account and route state.';
 
 export const SEAT_POOL_REASONS = {
-  available: 'Listed by the signed-in runtime',
+  available: 'Listed by the runtime or verified Pi provider',
   pi_on_path: 'pi on PATH; provider not checked',
+  provider_missing: 'Pi provider is not installed',
   not_installed: 'Runtime not found on PATH',
   signed_out: 'Runtime signed out',
   not_listed: 'Model missing from the runtime catalog',
@@ -24,7 +26,7 @@ export const SEAT_POOL_REASONS = {
 
 type SeatPoolReason = keyof typeof SEAT_POOL_REASONS;
 type ModelStatus = Exclude<SeatPoolReason, 'outside_recommendations' | 'no_model'>;
-const available = (status: SeatPoolReason): boolean => status === 'available' || status === 'pi_on_path';
+const available = (status: SeatPoolReason): boolean => status === 'available';
 
 const installHints = { claude: 'Install Claude Code and add claude to PATH.', codex: 'Install Codex and add codex to PATH.', pi: 'Install Pi and add pi to PATH.', agy: `Install a stable agy release of ${AGY_MINIMUM_VERSION} or later.` };
 const loginHints = { claude: 'Run claude auth login.', codex: 'Run codex login.', pi: '', agy: 'Sign in through agy.' };
@@ -52,7 +54,10 @@ export interface SeatPoolRuntimeV1 {
 }
 
 /** Child projection. Catalog detail is limited to checked IDs and the disabled bit. */
+export type PiProviderStatus = 'available' | 'provider_missing' | 'unknown';
+
 export interface SeatPoolProbe extends SeatPoolRuntimeV1 {
+  readonly piProviders?: Readonly<Partial<Record<string, PiProviderStatus>>>;
   readonly listed: readonly { readonly id: string; readonly disabled: boolean }[];
 }
 
@@ -62,6 +67,7 @@ interface PoolEntry extends SeatModelEntryV1 {
   readonly hint: string | null;
   readonly account: ReturnType<typeof seatAccount>;
   readonly family: ReturnType<typeof modelFamily>;
+  readonly selector?: 'owner';
 }
 
 interface ConfiguredModel {
@@ -114,7 +120,12 @@ function runtimeStatus(probe: SeatPoolProbe): ModelStatus {
 
 function modelStatus(entry: Pick<SeatConfigV1, 'runtime' | 'model'>, probe: SeatPoolProbe, routing: SeatsConfigV1['routing'], checkCatalog: boolean): ModelStatus {
   const status = runtimeStatus(probe);
-  if (status === 'pi_on_path') return unavailablePiSeat(entry, routing) === null ? status : 'provider_unavailable';
+  if (status === 'pi_on_path') {
+    if (unavailablePiSeat(entry, routing) !== null) return 'provider_unavailable';
+    const provider = entry.model?.split('/', 1)[0];
+    const providers = probe.piProviders;
+    return providers !== undefined && provider !== undefined && Object.hasOwn(providers, provider) ? providers[provider]! : 'unknown';
+  }
   if (status !== 'available') return status;
   if (!checkCatalog) return status;
   if (probe.models !== 'ok') return 'unknown';
@@ -134,16 +145,21 @@ function availabilityBlock(id: SeatId, runtime: SeatRuntime, status: ModelStatus
 }
 
 export function seatRuntimeBlock(id: SeatId, runtime: SeatRuntime, probes: readonly SeatPoolProbe[]): string | null {
-  return availabilityBlock(id, runtime, runtimeStatus(runtimeProbe(probes, runtime)));
+  const status = runtimeStatus(runtimeProbe(probes, runtime));
+  return status === 'pi_on_path' ? null : availabilityBlock(id, runtime, status);
 }
 
 /** Launch and dispatch share the live status. Free ids get the runtime check and stay out of the result. */
-export function seatModelBlock(id: SeatId, seat: SeatConfigV1, seats: SeatsConfigV1, probes: readonly SeatPoolProbe[], magpieInstalled: () => boolean): string | null {
+export function seatModelBlock(id: SeatId, seat: SeatConfigV1, seats: SeatsConfigV1, probes: readonly SeatPoolProbe[]): string | null {
   const probe = runtimeProbe(probes, seat.runtime);
   const recommended = SEAT_RECOMMENDED_MODELS[id].some(entry => entry.model === seat.model && entry.runtime === seat.runtime);
   const retired = RETIRED_SEAT_MODELS.some(entry => entry.runtime === seat.runtime && entry.model === seat.model);
   const status = modelStatus(seat, probe, seats.routing, recommended || retired);
-  if (status === 'pi_on_path' && seat.model?.startsWith('magpie/') && !magpieInstalled()) return `${MAGPIE_MISSING} See seats.${id}.model.`;
+  if (seat.runtime === 'pi') {
+    if (status === 'provider_missing' && seat.model?.startsWith('magpie/')) return `${MAGPIE_MISSING} See seats.${id}.model.`;
+    // An unverified configured Pi route can still start. It is never a pool candidate.
+    if (status === 'unknown' && probe.installation === 'available') return null;
+  }
   return availabilityBlock(id, seat.runtime, status);
 }
 
@@ -151,8 +167,39 @@ function recommendedEntries(id: SeatId, routing: SeatsConfigV1['routing'], probe
   return SEAT_RECOMMENDED_MODELS[id].map(entry => poolEntry(entry, modelStatus(entry, runtimeProbe(probes, entry.runtime), routing, true)));
 }
 
+export function seatPoolSelection(id: SeatId, selector: string, overrides: SeatOverridesV1) {
+  return selector === 'owner' ? overrides[id]
+    : SEAT_RECOMMENDED_MODELS[id].find(entry => `${entry.runtime}/${entry.model}` === selector);
+}
+
+export function seatPoolRoutes(id: SeatId, configured: SeatConfigV1, { seats, base_seats, pool_overrides, enabled_runtimes }: {
+  readonly seats: SeatsConfigV1; readonly base_seats: SeatsConfigV1; readonly pool_overrides: SeatOverridesV1;
+  readonly enabled_runtimes: readonly string[];
+}, probes: readonly SeatPoolProbe[], quota: SeatAccountQuotas): SeatConfigV1[] {
+  const owner = pool_overrides[id];
+  const entries = owner === undefined ? SEAT_RECOMMENDED_MODELS[id] : [...SEAT_RECOMMENDED_MODELS[id], owner];
+  const base = base_seats[id] ?? configured;
+  return entries.flatMap(entry => {
+    if (entry.runtime === configured.runtime && entry.model === configured.model) return [];
+    if (!available(modelStatus(entry, runtimeProbe(probes, entry.runtime), seats.routing, true))) return [];
+    try {
+      const route = { ...entry, effort: entry.effort ?? null };
+      const seat = applySeatOverrideToConfig(id, base, route);
+      applySeatOverrideToConfig(id, configured, route);
+      return disabledAgySeat(seat, enabled_runtimes) === null && !seatRoutingBlocked(id, seat, quota, seats.routing) ? [seat] : [];
+    } catch (error) {
+      if (error instanceof SeatOverrideValidationError) return [];
+      throw error;
+    }
+  });
+}
+
+export function availableSeatPoolEntries(id: SeatId, seats: SeatsConfigV1, probes: readonly SeatPoolProbe[]): readonly SeatModelEntryV1[] {
+  return recommendedEntries(id, seats.routing, probes).filter(entry => available(entry.status));
+}
+
 export function seatPoolHint(id: SeatId, seats: SeatsConfigV1, probes: readonly SeatPoolProbe[]): string {
-  const pool = recommendedEntries(id, seats.routing, probes).filter(entry => available(entry.status));
+  const pool = availableSeatPoolEntries(id, seats, probes);
   return `Available pool for ${id}: ${pool.map(entry => `${entry.runtime} ${entry.model}`).join(', ') || 'empty'}.`;
 }
 
@@ -174,13 +221,20 @@ function report(collected_at: string, runtimes: readonly SeatPoolRuntimeV1[], se
   return { protocol: 1, kind: SEAT_POOL_KIND, collected_at, runtimes, seats, quota_hint: SEAT_POOL_QUOTA_HINT };
 }
 
-export function buildSeatPool(seats: SeatsConfigV1, probes: readonly SeatPoolProbe[], collectedAt: string): SeatPoolV1 {
+export function buildSeatPool(seats: SeatsConfigV1, probes: readonly SeatPoolProbe[], collectedAt: string, overrides: SeatOverridesV1 = {}): SeatPoolV1 {
   return report(collectedAt, SEAT_RUNTIMES.map(id => publicRuntime(runtimeProbe(probes, id))), SEAT_IDS.map(id => {
     const seat = seats[id];
     const entries = recommendedEntries(id, seats.routing, probes);
-    const match = entries.find(entry => entry.runtime === seat?.runtime && entry.model === seat.model);
+    const owner = overrides[id];
+    if (owner !== undefined) entries.push(ownerPoolEntry(id, owner.runtime, modelStatus(owner, runtimeProbe(probes, owner.runtime), seats.routing, true)));
+    const match = entries.find(entry => entry.selector === 'owner' ? seat?.runtime === owner?.runtime && seat?.model === owner?.model
+      : entry.runtime === seat?.runtime && entry.model === seat.model);
     return poolRow(id, match?.status ?? (seat?.model == null ? 'no_model' : 'outside_recommendations'), entries);
   }));
+}
+
+function ownerPoolEntry(id: SeatId, runtime: SeatRuntime, status: ModelStatus): PoolEntry {
+  return { ...poolEntry({ runtime, model: `seats.${id}.model` }, status), selector: 'owner' };
 }
 
 function oneOf<T extends string>(values: readonly T[], value: unknown): value is T {
@@ -205,22 +259,27 @@ export function decodeSeatPoolProbe(id: SeatRuntime, value: unknown): SeatPoolPr
   return { ...runtime, listed };
 }
 
-const MODEL_STATUSES = ['available', 'pi_on_path', 'not_installed', 'signed_out', 'not_listed', 'disabled', 'provider_unavailable', 'unknown'] as const satisfies readonly ModelStatus[];
+const MODEL_STATUSES = ['available', 'pi_on_path', 'not_installed', 'signed_out', 'not_listed', 'disabled', 'provider_unavailable', 'provider_missing', 'unknown'] as const satisfies readonly ModelStatus[];
 
 function decodePoolRow(seat: SeatId, value: unknown): SeatPoolRow {
   if (!isRecord(value) || value.seat !== seat || !isRecord(value.configured)
     || !Array.isArray(value.pool) || !Array.isArray(value.excluded)) throw new Error('seat_pool_invalid');
   const candidates: unknown[] = [...value.pool, ...value.excluded];
   const table = SEAT_RECOMMENDED_MODELS[seat];
-  if (candidates.length !== table.length) throw new Error('seat_pool_invalid');
+  const owner = candidates.find(item => isRecord(item) && item.selector === 'owner');
+  if (candidates.length !== table.length + (owner === undefined ? 0 : 1)) throw new Error('seat_pool_invalid');
   const entries = table.map(entry => {
     const row = candidates.find(item => isRecord(item) && item.runtime === entry.runtime && item.model === entry.model);
     if (!isRecord(row) || !oneOf(MODEL_STATUSES, row.status)) throw new Error('seat_pool_invalid');
-    if (entry.runtime === 'pi' ? !oneOf(['pi_on_path', 'provider_unavailable', 'not_installed', 'unknown'], row.status)
-      : row.status === 'pi_on_path' || row.status === 'provider_unavailable') throw new Error('seat_pool_invalid');
-    return poolEntry(entry, row.status);
+    if (entry.runtime === 'pi' ? !oneOf(['available', 'pi_on_path', 'provider_unavailable', 'provider_missing', 'not_installed', 'unknown'], row.status)
+      : row.status === 'pi_on_path' || row.status === 'provider_unavailable' || row.status === 'provider_missing') throw new Error('seat_pool_invalid');
+    return poolEntry(entry, row.status === 'pi_on_path' ? 'unknown' : row.status);
   });
-  const reason = value.configured.reason;
+  if (owner !== undefined) {
+    if (!isRecord(owner) || !oneOf(SEAT_RUNTIMES, owner.runtime) || !oneOf(MODEL_STATUSES, owner.status) || owner.status === 'pi_on_path') throw new Error('seat_pool_invalid');
+    entries.push(ownerPoolEntry(seat, owner.runtime, owner.status));
+  }
+  const reason = value.configured.reason === 'pi_on_path' ? 'unknown' : value.configured.reason;
   if (reason !== 'no_model' && reason !== 'outside_recommendations' && !entries.some(entry => entry.status === reason)) throw new Error('seat_pool_invalid');
   return poolRow(seat, reason as SeatPoolReason, entries);
 }
@@ -237,7 +296,7 @@ export function decodeSeatPool(value: unknown): SeatPoolV1 {
 }
 
 export function formatSeatPool(value: SeatPoolV1): string {
-  const model = (entry: PoolEntry) => `${entry.runtime} ${entry.model} (${entry.reason}${entry.account === null ? '' : `, ${entry.account}`}${entry.hint === null ? '' : `. ${entry.hint}`})`;
+  const model = (entry: PoolEntry) => `${entry.runtime} ${entry.selector ?? entry.model} (${entry.reason}${entry.account === null ? '' : `, ${entry.account}`}${entry.hint === null ? '' : `. ${entry.hint}`})`;
   return [
     `Collected at ${value.collected_at}`,
     ...value.seats.map(row => `pool ${row.seat}: ${row.pool.map(model).join(', ') || 'empty'}; ${row.configured.field} (${SEAT_POOL_REASONS[row.configured.reason]})${row.excluded.length === 0 ? '' : `; excluded: ${row.excluded.map(model).join(', ')}`}`),

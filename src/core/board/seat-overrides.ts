@@ -42,6 +42,7 @@ export interface SeatRouteOverrideV1 {
   readonly effort: string | null;
   readonly authorized_at: string;
   readonly instruction: string;
+  readonly active?: false;
 }
 
 export type SeatOverridesV1 = Readonly<Partial<Record<SeatId, SeatRouteOverrideV1>>>;
@@ -187,7 +188,10 @@ function decodeOverrideEffort(id: SeatId, runtime: SeatRuntime, model: string | 
 
 function decodeSeatOverrideEntry(id: SeatId, value: unknown, code: string): SeatRouteOverrideV1 {
   const prefix = `seat_overrides.${id}`;
-  const record = exactObject(value, OVERRIDE_KEYS, code, prefix);
+  const record = isRecord(value) && Object.hasOwn(value, 'active')
+    ? exactObject(value, [...OVERRIDE_KEYS, 'active'], code, prefix)
+    : exactObject(value, OVERRIDE_KEYS, code, prefix);
+  if (record.active !== undefined && record.active !== false) invalid(code, `${prefix}.active`);
   if (!isSeatRuntime(record.runtime)) invalid(code, `${prefix}.runtime`);
   const runtime = record.runtime;
   const model = decodeOverrideModel(id, runtime, record.model, code, prefix);
@@ -203,6 +207,7 @@ function decodeSeatOverrideEntry(id: SeatId, value: unknown, code: string): Seat
     effort,
     authorized_at: record.authorized_at,
     instruction: normalizedInstruction,
+    ...(record.active === false ? { active: false as const } : {}),
   });
 }
 
@@ -410,7 +415,7 @@ function assertRuntimePreservesRestrictions(id: SeatId, base: SeatConfigV1, targ
 }
 
 /** Overlay one owner-authorized route override onto a configured base seat without widening tool or fleet grants. */
-export function applySeatOverrideToConfig(id: SeatId, base: SeatConfigV1, override: SeatRouteOverrideV1): SeatConfigV1 {
+export function applySeatOverrideToConfig(id: SeatId, base: SeatConfigV1, override: Pick<SeatRouteOverrideV1, 'runtime' | 'model' | 'effort'>): SeatConfigV1 {
   assertRuntimePreservesRestrictions(id, base, override.runtime);
   const tools = override.runtime === 'agy' ? agyOverrideTools(id, base.tools) : base.tools;
   return Object.freeze({
@@ -425,13 +430,13 @@ export function applySeatOverrideToConfig(id: SeatId, base: SeatConfigV1, overri
 
 function resolveRequiredSeat(id: Exclude<SeatId, 'worker-neon-deep' | 'worker-light' | 'gatekeeper-fallback' | 'council'>, seats: SeatsConfigV1, overrides: SeatOverridesV1): SeatConfigV1 {
   const override = overrides[id];
-  return override === undefined ? seats[id] : applySeatOverrideToConfig(id, seats[id], override);
+  return override === undefined || override.active === false ? seats[id] : applySeatOverrideToConfig(id, seats[id], override);
 }
 
 function resolveOptionalSeat(id: 'worker-neon-deep' | 'worker-light' | 'gatekeeper-fallback' | 'council', seats: SeatsConfigV1, overrides: SeatOverridesV1): SeatConfigV1 | null {
   const base = seats[id];
   const override = overrides[id];
-  if (override === undefined) return base;
+  if (override === undefined || override.active === false) return base;
   if (base === null) invalid('seat_overrides_invalid', `seat_overrides.${id}`);
   return applySeatOverrideToConfig(id, base, override);
 }
@@ -464,6 +469,7 @@ export interface EffectiveSeatsDocumentV1 {
   readonly base_seats: SeatsConfigV1;
   /** Active owner-authorized route overrides. */
   readonly overrides: SeatOverridesV1;
+  readonly pool_overrides: SeatOverridesV1;
 }
 
 /**
@@ -472,9 +478,12 @@ export interface EffectiveSeatsDocumentV1 {
  */
 export function decodeEffectiveSeats(config: Readonly<Record<string, unknown>>): EffectiveSeatsDocumentV1 {
   const base_seats = decodeSeatsConfig(config.seats);
-  const overrides = decodeSeatOverrides(config.seat_overrides);
+  const pool_overrides = decodeSeatOverrides(config.seat_overrides);
+  const overrides: SeatOverridesV1 = Object.freeze(Object.fromEntries(
+    Object.entries(pool_overrides).filter(([, route]) => route.active !== false),
+  ));
   const seats = applySeatOverrides(base_seats, overrides);
-  return Object.freeze({ seats, base_seats, overrides });
+  return Object.freeze({ seats, base_seats, overrides, pool_overrides });
 }
 
 export function seatOverrideIds(overrides: SeatOverridesV1): readonly SeatId[] {
