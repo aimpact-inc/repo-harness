@@ -16,9 +16,9 @@ import { hashManagedTree, installedCopyTreeOptions } from '../../effects/managed
 import { parseSkillSurfaceCatalog } from '../../core/skill-surface/catalog';
 import type { SkillProjectionState } from '../../core/skill-surface/projection-state';
 import { MIN_PI_VERSION, PI_UPGRADE_HINT, piVersionSupported, type PiCapability, type PiHostUnavailableCode } from '../../pi/compat';
-import { PI_ANTIGRAVITY_VERSION, piAntigravityPackages, piPackagePresent } from '../installer/pi-package';
+import { PI_ANTIGRAVITY_VERSION, piPackagePresent } from '../installer/pi-package';
 import { piExecutable, piExecutableIssue, type PiResolutionOptions } from '../../effects/pi-executable';
-import { PiProbeTimeoutError, probeInstalledPi } from '../../effects/pi-host-probe';
+import { PiProbeTimeoutError, piAntigravityPackages, probeInstalledPi } from '../../effects/pi-host-probe';
 import { piAgentDir } from '../../effects/pi-agent-dir';
 
 import * as fs from 'fs';

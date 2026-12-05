@@ -3,7 +3,6 @@ import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { decodeAgentsConfig } from '../../core/board/agents-settings';
-import { piAntigravityPackages } from '../../cli/installer/pi-package';
 import { AGY_MINIMUM_VERSION, MAGPIE_EXTENSION_PATH, SEAT_POOL_STALE_MS, buildSeatPool, catalogProbeModelIds, decodeSeatPool, decodeSeatPoolProbe, emptySeatPoolProbe, seatPoolSelection, type PiProviderStatus, type SeatPoolCacheV1, type SeatPoolProbe, type SeatPoolV1 } from '../../core/board/seat-pool';
 import {
   SeatOverrideValidationError,
@@ -31,6 +30,7 @@ import { SeatsConfigMigrationRequiredError } from '../../core/board/seats-settin
 import { isRecord } from '../../core/evidence/is-record';
 import { renderJsonObjectUpdate } from '../../core/evidence/json-object-update';
 import { GlobalConfigurationError, mutateGlobalConfiguration, readGlobalConfiguration } from '../configuration/global-configuration';
+import { piAntigravityPackages } from '../pi-host-probe';
 import { runProcess } from '../process-runner';
 import { EFFORT_LEVELS } from '../terminal/task-role-profiles';
 import {
