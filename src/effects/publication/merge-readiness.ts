@@ -12,6 +12,7 @@ import {
 import type { PolicyFileAtRef } from '../../core/publication/acceptance-merge-policy';
 import {
   collectRequiredCheckFailures,
+  observeCommitChecks,
   protectedChecks,
 } from './merge-readiness-checks';
 import { observeBasePolicyFacts } from './merge-readiness-policy';
@@ -19,7 +20,8 @@ import {
   identityBytes,
   parseProviderPullRequestIdentity,
   parseProviderReadinessFacts,
-  providerReviewArgs,
+  observeProviderReviewDecision,
+  observeProviderReviews,
 } from './merge-readiness-reviews';
 import { observeRollbackBoundary } from './merge-readiness-rollback';
 import { observeStack } from './merge-readiness-stack';
@@ -85,6 +87,7 @@ export interface PublicationReadinessInput {
   readonly repository?: string;
   readonly gh_bin?: string;
   readonly git_bin?: string;
+  readonly env?: NodeJS.ProcessEnv;
   /** Internal effect/test seam; HTTP callers never choose an authority store. */
   readonly authority_home?: string;
   readonly now_ms?: number;
@@ -129,21 +132,23 @@ export function observeProviderReadinessFacts(
   identity: ProviderIdentity,
   receipt: Pick<PullRequestSelectionV2, 'pr_number'>,
   input: PublicationReadinessInput,
+  existingReader?: ProviderReader,
 ): ProviderMergeReadinessFactsV1 {
-  const reader = readerFor(input);
-  const checks = protectedChecks(identity, receipt.pr_number, input.required_status_checks_at_base, reader);
+  const reader = existingReader ?? readerFor(input);
+  if (receipt.pr_number !== identity.pr_number) reader.fail('provider_data_incomplete', 'review target does not match the selected PR');
+  const rollup = observeCommitChecks(identity, reader);
+  const checks = protectedChecks(identity, rollup, input.required_status_checks_at_base, reader);
   const checkFailures = collectRequiredCheckFailures(identity, checks, reader);
-  const { coverage, generated } = observeBasePolicyFacts(identity, input, reader);
+  const { coverage, generated } = observeBasePolicyFacts(identity, input, rollup, reader);
   const boundary = observeRollbackBoundary(identity, reader);
   return parseProviderReadinessFacts(
     identity,
     checks,
     boundary,
-    reader.gh(providerReviewArgs(identity)),
+    observeProviderReviews(identity, reader),
     checkFailures,
     coverage,
     generated,
-    reader,
   );
 }
 
@@ -215,8 +220,6 @@ function confirmRepositoryIdentity(
  * all observe their identity through it, so every field here must be answered
  * by any provider stand-in: `changedFiles` sets the exact coverage page count.
  */
-const PR_IDENTITY_FIELDS = 'number,url,state,isDraft,headRefOid,headRefName,baseRefOid,baseRefName,body,reviewDecision,changedFiles,mergeable';
-
 /**
  * The readiness target keeps the repository default branch. Stack detection
  * needs it to decide membership; the strict identity adapter below rejects a
@@ -224,13 +227,10 @@ const PR_IDENTITY_FIELDS = 'number,url,state,isDraft,headRefOid,headRefName,base
  */
 function observeProviderReadinessTarget(input: PullRequestReadinessInput, reader: ProviderReader): ProviderReadinessTarget {
   selectionOf(input);
-  const identity = parseProviderPullRequestIdentity(
-    input.pr_number,
-    reader.gh(['repo', 'view', '--json', 'id,nameWithOwner']),
-    reader.gh(['pr', 'view', String(input.pr_number), '--json', PR_IDENTITY_FIELDS]),
-    reader,
-  );
-  return { identity, default_branch: confirmRepositoryIdentity(input, identity, reader.gh(['api', `repos/${input.repository}`]), reader) };
+  const path = `repos/${input.repository}`;
+  const repository = reader.gh(['api', path]);
+  const identity = parseProviderPullRequestIdentity(input.pr_number, repository, reader.gh(['api', `${path}/pulls/${input.pr_number}`]), reader);
+  return { identity, default_branch: confirmRepositoryIdentity(input, identity, repository, reader) };
 }
 
 export function observeProviderReadinessIdentity(input: PullRequestReadinessInput): ProviderIdentity {
@@ -273,11 +273,12 @@ function stablePullRequestRound<T>(
     const before = observeProviderReadinessTarget(input, reader);
     const extra = observeExtra(before.identity);
     const stack = observeStack(before.identity, before.default_branch, reader);
-    const facts = observeProviderReadinessFacts(before.identity, input, input);
+    const facts = observeProviderReadinessFacts(before.identity, input, input, reader);
     const after = observeProviderReadinessTarget(input, reader);
     const extraAfter = observeExtra(after.identity);
     const stackAfter = observeStack(after.identity, after.default_branch, reader);
     if (identityBytes(before.identity) === identityBytes(after.identity)
+      && facts.review_decision === observeProviderReviewDecision(after.identity, reader)
       && JSON.stringify(extra) === JSON.stringify(extraAfter)
       && JSON.stringify(stack) === JSON.stringify(stackAfter)) {
       return { identity: after.identity, facts, extra, stack: stackAfter };
@@ -307,10 +308,11 @@ function stableReadinessRound(input: PullRequestReadinessInput, reader: Provider
         && JSON.stringify(stack) === JSON.stringify(stackAfter)) return { facts: null, stack: stackAfter };
       continue;
     }
-    const facts = observeProviderReadinessFacts(before.identity, input, input);
+    const facts = observeProviderReadinessFacts(before.identity, input, input, reader);
     const after = observeProviderReadinessTarget(input, reader);
     const stackAfter = observeStack(after.identity, after.default_branch, reader);
     if (identityBytes(before.identity) === identityBytes(after.identity)
+      && facts.review_decision === observeProviderReviewDecision(after.identity, reader)
       && JSON.stringify(stack) === JSON.stringify(stackAfter)) return { facts, stack: stackAfter };
   }
   return null;

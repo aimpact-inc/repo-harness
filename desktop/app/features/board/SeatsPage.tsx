@@ -27,6 +27,7 @@ import {
   SEAT_TOOLS,
   decodeSeatsSettingsRequest,
   frontendSeatModelFamily,
+  getSeatConfig,
   isClaudeOrNeonSeat,
   isCouncilSeat,
   isOptionalSeat,
@@ -38,10 +39,10 @@ import {
   retiredSeatModelField,
   seatHostId,
   seatRequiresEnabledHost,
+  type BuiltinSeatId,
   type OptionalSeatId,
   type RoutingClass,
   type SeatConfigV1,
-  type SeatId,
   type SeatRuntime,
   type SeatsConfigV1,
   type SeatsSettingsV1,
@@ -202,7 +203,7 @@ export function QuotaWindow(props: {
   );
 }
 
-function launchOf(seat: SeatId, runtime: SeatRuntime): string {
+function launchOf(seat: BuiltinSeatId, runtime: SeatRuntime): string {
   if (seat === "orchestrator") {
     return `herdr-app do tab.new --name "$(${ARGV.orchestrator} --json | jq -r .tab)" --space <id> --folder <repo> --argv "$(${ARGV.orchestrator})"`;
   }
@@ -272,7 +273,7 @@ function InPlaceEnable(props: {
 }
 
 function SeatHeader(props: {
-  readonly seat: SeatId;
+  readonly seat: BuiltinSeatId;
   readonly overridden?: boolean;
 }) {
   return (
@@ -303,7 +304,7 @@ function SeatHeader(props: {
 }
 
 function SeatOverrideDialog(props: {
-  readonly seat: SeatId;
+  readonly seat: BuiltinSeatId;
   readonly base: SeatConfigV1;
   readonly current: SeatRouteOverrideV1 | undefined;
   readonly settings: SeatsSettingsV1;
@@ -492,7 +493,7 @@ function SeatOverrideDialog(props: {
 }
 
 function SeatCard(props: {
-  readonly seat: SeatId;
+  readonly seat: BuiltinSeatId;
   readonly form: SeatsSettingsForm;
   readonly agents: AgentsSettingsForm;
   readonly settings: SeatsSettingsV1;
@@ -923,7 +924,7 @@ function RoutingEditor(props: {
               ? props.settings.ranges.routing.frontend_seats
               : props.settings.ranges.routing.worker_seats
             ).filter((id) => {
-              const s = draft()[id];
+              const s = getSeatConfig(draft(), id);
               return (
                 s !== null &&
                 !route().includes(id) &&
@@ -1081,8 +1082,8 @@ export interface SeatsSectionProps {
 }
 
 export function SeatsSection(props: SeatsSectionProps) {
-  const selectedSeat = signal<SeatId>("advisor");
-  const overrideTarget = signal<SeatId | null>(null);
+  const selectedSeat = signal<BuiltinSeatId>("advisor");
+  const overrideTarget = signal<BuiltinSeatId | null>(null);
 
   const view = props.form.view;
   const draft = props.form.draft;

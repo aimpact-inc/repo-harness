@@ -15,7 +15,7 @@ import { buildStrategyCommand } from '../src/cli/commands/strategy';
 import { facadesForSelection, hostSkillPlacements, parseSkillSurfaceCatalog } from '../src/core/skill-surface/catalog';
 import { PLUGIN_IDS, type PluginId } from '../src/core/skill-surface/plugin-manifest';
 import { assertPluginCommandSelected } from '../src/cli/installer/architecture-selection';
-import { InstallStateError } from '../src/cli/installer/install-state';
+import { InstallStateError } from '../src/effects/host-config/install-state';
 import { installStateFixturePath, pluginSelectionEnv } from './helpers/install-ownership';
 
 const roots: string[] = [];

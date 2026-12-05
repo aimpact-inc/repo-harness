@@ -17,6 +17,7 @@
   "exclude": ["tests/fixtures/upgrade-*/**"],
   "include": [
     "src/**/*.ts",
+    "scripts/**/*.ts",
     "tests/**/*.ts"
   ]
 }

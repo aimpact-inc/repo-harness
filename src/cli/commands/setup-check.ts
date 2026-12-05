@@ -14,6 +14,7 @@ import * as os from 'os';
 import { basename, dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { Command } from 'commander';
+import { declareCommandEnvironment } from '../installer/command-environment';
 import { shellQuote } from '../../core/shell-quote';
 import { runDoctor, type CheckStatus, type DoctorPorts, type DoctorReport, type DoctorTarget } from './doctor';
 import {
@@ -1021,7 +1022,7 @@ export function formatInitHook(report: InitHookReport, asJson = false): string {
 }
 
 export function buildSetupCommand(ports: DoctorPorts): Command {
-  const command = new Command('setup');
+  const command = declareCommandEnvironment(new Command('setup'), 'both');
   command.description('User-level rh setup utilities');
 
   command

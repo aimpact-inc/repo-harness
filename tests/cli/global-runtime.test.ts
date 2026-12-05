@@ -362,7 +362,7 @@ describe('runtime ignore rules step', () => {
   const OLD_BLOCK = renderManagedBlock(runtimeStateIgnoreOperation(''));
   const RETIRE = 'retire user-level runtime ignore block';
   /** A registry fixture with an update runner, a repository maker and a user-level excludes file that holds the old block. */
-  function withIgnoreFixture(run: (f: RegisteredReposFixture, update: (extra?: NodeJS.ProcessEnv) => ReturnType<typeof runGlobalRuntimeSetup>, repo: (name: string, adopted?: boolean, ...init: string[]) => string, userExcludes: string) => void): void {
+  function withIgnoreFixture(run: (f: RegisteredReposFixture, update: (extra?: NodeJS.ProcessEnv, obsidianSkills?: boolean) => ReturnType<typeof runGlobalRuntimeSetup>, repo: (name: string, adopted?: boolean, ...init: string[]) => string, userExcludes: string) => void): void {
     const f = registeredReposFixture(realpathSync(mkdtempSync(join(tmpdir(), 'runtime-ignore-'))));
     const env = { ...f.env, BUN_INSTALL: join(f.root, 'bun') };
     const userExcludes = join(f.env.XDG_CONFIG_HOME!, 'git', 'ignore');
@@ -376,11 +376,34 @@ describe('runtime ignore rules step', () => {
       return path;
     };
     try {
-      run(f, (extra = {}) => runGlobalRuntimeSetup({ cwd: f.root, env: { ...env, ...extra }, plugins: [], updateMode: true, installCli: false, syncSkill: false, hostAdapters: false, externalSkills: false, codegraph: false }), repo, userExcludes);
+      run(f, (extra = {}, obsidianSkills) => runGlobalRuntimeSetup({ cwd: f.root, env: { ...env, ...extra }, plugins: [], updateMode: true, installCli: false, syncSkill: false, hostAdapters: false, externalSkills: false, codegraph: false, obsidianSkills }), repo, userExcludes);
     } finally { rmSync(f.root, { recursive: true, force: true }); }
   }
   const step = (result: ReturnType<typeof runGlobalRuntimeSetup>, name: string) => result.steps.find(entry => entry.step === name);
   const exclude = (repo: string) => join(repo, '.git', 'info', 'exclude');
+
+  test('failed update restores both levels of Git excludes and the repository ownership ledgers', () => withIgnoreFixture((f, update, repo, userExcludes) => {
+    const fresh = repo('fresh'), listed = repo('listed');
+    writeRegistry(f, [fresh, listed]);
+    const userBytes = readFileSync(userExcludes);
+    const freshBytes = readFileSync(exclude(fresh));
+    const listedBytes = `*.tmp\n\n${OLD_BLOCK}\n`;
+    writeFileSync(exclude(listed), listedBytes);
+    const legacyLedger = join(f.env.HOME!, '.repo-harness', 'repository-excludes.json');
+    const legacyBytes = JSON.stringify({ version: 1, entries: [{ repo_id: 'id', repo_path: listed, exclude_path: exclude(listed) }] });
+    writeFileSync(legacyLedger, legacyBytes);
+
+    const result = update({}, true);
+    expect(result.exitCode).toBe(1);
+    expect(step(result, 'configure Obsidian companion Skills')?.status).toBe('failed');
+    expect(step(result, 'write runtime ignore rules')?.status).toBe('ok');
+    expect(step(result, RETIRE)?.status).toBe('ok');
+    expect(readFileSync(userExcludes)).toEqual(userBytes);
+    expect(readFileSync(exclude(fresh))).toEqual(freshBytes);
+    expect(readFileSync(exclude(listed), 'utf8')).toBe(listedBytes);
+    expect(readFileSync(legacyLedger, 'utf8')).toBe(legacyBytes);
+    for (const path of [fresh, listed]) expect(existsSync(repositoryConfigPaths(f.env, resolveHostConfigRepository(path)).ledger)).toBe(false);
+  }));
 
   test('update writes the block into each adopted repository through the ledger of its clone and then retires the user-level block; uninstall reverts each repository ledger', () => withIgnoreFixture((f, update, repo, userExcludes) => {
     const adopted = repo('adopted'), other = repo('not-adopted', false), away = repo('away'), gone = repo('gone'), moved = repo('moved'), fresh = repo('fresh');

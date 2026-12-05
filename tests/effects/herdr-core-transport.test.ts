@@ -1,10 +1,10 @@
 import { afterEach, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, watch, writeFileSync } from 'fs';
-import { join } from 'path';
-import { tmpWorkspace } from '../helpers/repo-fixture';
+import { delimiter, join } from 'path';
+import { commitAll, initGitRepo, run as runCmd, tmpWorkspace } from '../helpers/repo-fixture';
 import {
-  HERDR_APP_NOT_SENT, HerdrCoreError, MAX_PANES_PER_TAB, RH_LABEL, RH_NOTIFY_LABELS, RH_NOTIFY_RELAY,
+  HERDR_APP_NOT_SENT, HerdrCoreError, HerdrSpaceMismatchError, MAX_PANES_PER_TAB, RH_LABEL, RH_NOTIFY_LABELS, RH_NOTIFY_RELAY,
   boardHostPorts, boardSeatTerminals, buildHerdrSeatPlacement, executeHerdrSeatPlacement, hcEvents, hcGet, hcKill, hcLabel, hcList, hcListAsync,
   hcRead, hcRm, hcRun, hcKeys, hcSend, hcServerStatusAsync, hcWait, herdrAppCommand, herdrAppDo,
   herdrAppList, herdrAppSpaceTabs, planHerdrPlacement, prepareSplitArgv, recordPendingTabPlacement,
@@ -86,9 +86,39 @@ test('POSIX child counts retain the ps command and its unavailable result', () =
   expect(ports.childProcessCounts()).toEqual({ status: 'unavailable', reason: 'ps_unavailable' });
 });
 
+test.if(process.platform === 'win32')('win32 child counts read a live child process from the native Tool Help snapshot', async () => {
+  const child = Bun.spawn([process.execPath, '-e', 'console.log("ready"); await Bun.sleep(30_000);'], {
+    stdout: 'pipe', stderr: 'ignore',
+  });
+  try {
+    const reader = child.stdout.getReader();
+    await reader.read();
+    reader.releaseLock();
+    const observed = boardHostPorts().childProcessCounts();
+    expect(observed.status).toBe('observed');
+    if (observed.status !== 'observed') throw new Error('expected observed snapshot');
+    expect(observed.child_pids?.get(process.pid)).toContain(child.pid);
+    expect(observed.counts.get(process.pid)).toBeGreaterThanOrEqual(1);
+    child.kill();
+    await child.exited;
+    const after = boardHostPorts().childProcessCounts();
+    expect(after.status).toBe('observed');
+    if (after.status !== 'observed') throw new Error('expected observed snapshot');
+    expect(after.child_pids?.get(process.pid) ?? []).not.toContain(child.pid);
+  } finally {
+    if (child.exitCode === null) {
+      child.kill();
+      await child.exited;
+    }
+  }
+});
+
+// hc and herdr-app are POSIX-only binaries spawned with shell: false; fake POSIX scripts cannot run on win32.
+const posixTest = test.skipIf(process.platform === 'win32');
+
 const GET = ['get', '--json', '--', 't4'];
 
-test('aborting an async list reaps its hc child before the read settles', async () => {
+posixTest('aborting an async list reaps its hc child before the read settles', async () => {
   const run = fake('hang');
   const ready = join(run.root, 'ready');
   writeFileSync(join(run.root, 'bin/hc'), `#!${process.execPath}\nconst fs = require('node:fs');\nprocess.on('SIGTERM', () => {});\nfs.writeFileSync(${JSON.stringify(ready + '.tmp')}, String(process.pid));\nfs.renameSync(${JSON.stringify(ready + '.tmp')}, ${JSON.stringify(ready)});\nsetInterval(() => {}, 1000);\n`);
@@ -105,7 +135,7 @@ test('aborting an async list reaps its hc child before the read settles', async 
   } finally { controller.abort(); watcher.close(); }
 });
 
-test('success: labels go in on run and list, and come back out of get', async () => {
+posixTest('success: labels go in on run and list, and come back out of get', async () => {
   const run = fake('ok', { address: 't4', agent: 'claude', cwd: '/w', name: 'rh-worker', state: 'live', turn: 0 });
   expect(hcRun({ argv: ['claude', '--resume'], labels: { ...RH_NOTIFY_RELAY.labels, [RH_LABEL.task]: '1475' }, name: RH_NOTIFY_RELAY.name, cwd: '/w', noParent: true }, { env: run.env }))
     .toEqual({ address: 't4', name: 'rh-worker', state: 'live' });
@@ -141,7 +171,7 @@ test('success: labels go in on run and list, and come back out of get', async ()
   expect(label.argv()).toEqual(['label', '--json', '--', 't4', 'repo-harness.task=1475']);
 });
 
-test('hc get decodes launch argv separately from foreground argv', () => {
+posixTest('hc get decodes launch argv separately from foreground argv', () => {
   const argv = ['/bin/zsh', '-lic', 'exec "$@"', '--', 'pi', 'review task'];
   const foreground = { pid: 9, name: 'pi', argv: ['pi', '', ''], cwd: '/w' };
   for (const launch of [argv, null]) {
@@ -150,7 +180,7 @@ test('hc get decodes launch argv separately from foreground argv', () => {
   }
 });
 
-test('boardSeatTerminals and boardHostPorts expose foreground_cwd separately from launch cwd', () => {
+posixTest('boardSeatTerminals and boardHostPorts expose foreground_cwd separately from launch cwd', () => {
   const seatLabels = { [RH_LABEL.repository]: '1186405141', [RH_LABEL.seat]: 'worker', [RH_LABEL.issue]: '3738' };
   const withForeground = { ...TERMINAL, state: 'live' as const, address: 't4', cwd: '/Users/dev', labels: seatLabels,
     foreground: { pid: 9, name: 'claude', argv: ['claude'], cwd: '/private/tmp/repo-harness-wt-3738-reap' } };
@@ -169,7 +199,7 @@ test('boardSeatTerminals and boardHostPorts expose foreground_cwd separately fro
     .toEqual([{ address: 't4', cwd: '/Users/dev', foreground_cwd: '/private/tmp/repo-harness-wt-3738-reap' }]);
 });
 
-test('boardHostPorts.liveChildParents reads live die_with_parent children without label ownership and fails closed on invalid or disconnected answers', () => {
+posixTest('boardHostPorts.liveChildParents reads live die_with_parent children without label ownership and fails closed on invalid or disconnected answers', () => {
   const makeChildHc = (lsReply: unknown, gets: Readonly<Record<string, unknown>>, options: { failLs?: boolean; failGet?: string } = {}) => {
     const root = tmpWorkspace('hc-children'); roots.push(root);
     const bin = join(root, 'bin');
@@ -273,7 +303,7 @@ if (args[0] === 'ls') {
   }
 });
 
-test('acting on one terminal: send, keys, read, wait, kill and rm check it with get first', () => {
+posixTest('acting on one terminal: send, keys, read, wait, kill and rm check it with get first', () => {
   const { foreground: _, ...finished } = TERMINAL;
   const act = fake('ok', TERMINAL, {
     send: { started: true, status: 'idle', turn: 3 },
@@ -297,7 +327,7 @@ test('acting on one terminal: send, keys, read, wait, kill and rm check it with 
     ...GET, 'wait', '--json', '--timeout', '1', '--', 't4', ...GET, 'kill', '--json', '--', 't4', ...GET, 'rm', '--json', '--', 't4']);
 });
 
-test('timeout: a hung hc is killed at the transport timeout', async () => {
+posixTest('timeout: a hung hc is killed at the transport timeout', async () => {
   const hang = fake('hang');
   const started = Date.now();
   expect(failure(() => hcGet('t4', { env: hang.env, timeoutMs: 200 })).reason).toBe('timeout');
@@ -305,7 +335,7 @@ test('timeout: a hung hc is killed at the transport timeout', async () => {
   expect(Date.now() - started).toBeLessThan(4_000);
 });
 
-test('hc error: the exit code and hc error kind are kept; malformed replies fail closed', async () => {
+posixTest('hc error: the exit code and hc error kind are kept; malformed replies fail closed', async () => {
   const error = failure(() => hcGet('t9', { env: fake('hc-error').env }));
   expect([error.program, error.reason, error.exitCode, error.kind]).toEqual(['hc', 'failed', 3, 'not_found']);
   expect(error.message).toContain('no terminal "t9"');
@@ -328,7 +358,7 @@ test('hc error: the exit code and hc error kind are kept; malformed replies fail
 const SECRETS = Object.fromEntries(NOTIFY_SECRET_KEYS.map(key => [key, `fake-${key.toLowerCase()}`]));
 const leaked = (keys: readonly string[]) => NOTIFY_SECRET_KEYS.filter(key => keys.includes(key));
 
-test('environment: no notify secret key reaches a sync, async or event-stream child from an explicit env', async () => {
+posixTest('environment: no notify secret key reaches a sync, async or event-stream child from an explicit env', async () => {
   const run = fake('stream', JSON.stringify({ channel: null, seq: 1, terminals: [TERMINAL] }), { get: TERMINAL, ls: { hidden_finished: 0, terminals: [] } });
   const env: NodeJS.ProcessEnv = { ...run.env, ...SECRETS, HC_SOCKET: '/tmp/hc-fake.sock' };
   hcGet('t4', { env: { ...env, FAKE_MODE: 'ok' } });
@@ -344,7 +374,7 @@ test('environment: no notify secret key reaches a sync, async or event-stream ch
   expect(leaked(keys)).toEqual([]);
 });
 
-test('environment: Windows notify secret keys are stripped regardless of case', () => {
+posixTest('environment: Windows notify secret keys are stripped regardless of case', () => {
   const run = fake('ok', { terminals: [] });
   const options = { env: { ...run.env, webhook_key: 'dummy' }, platform: 'win32' as const };
   hcList(RH_NOTIFY_LABELS, options);
@@ -353,7 +383,7 @@ test('environment: Windows notify secret keys are stripped regardless of case', 
   expect(keys).not.toContain('webhook_key');
 });
 
-test('environment: no notify secret key reaches the child from the process.env default', () => {
+posixTest('environment: no notify secret key reaches the child from the process.env default', () => {
   const run = fake('ok', TERMINAL);
   const saved = { ...process.env };
   Object.assign(process.env, run.env, SECRETS);
@@ -389,7 +419,7 @@ test('scope: nested runtimes, labels outside the repo-harness set and addresses 
   expect(run.argv()).toEqual([]);
 });
 
-test('scope: a terminal without a repo-harness label is refused, and kill and rm never reach it', () => {
+posixTest('scope: a terminal without a repo-harness label is refused, and kill and rm never reach it', () => {
   const personal = fake('ok', { ...TERMINAL, labels: { 'herdr.space': 's1' } });
   for (const call of [() => hcGet('t4', { env: personal.env }), () => hcKill('t4', { env: personal.env }), () => hcRm('t4', { env: personal.env }),
     () => hcSend('t4', 'hello', { env: personal.env })]) {
@@ -398,7 +428,7 @@ test('scope: a terminal without a repo-harness label is refused, and kill and rm
   expect(personal.argv()).toEqual([...GET, ...GET, ...GET, ...GET]);
 });
 
-test('herdr-app do sends one JSON object and reads its stdout error', () => {
+posixTest('herdr-app do sends one JSON object and reads its stdout error', () => {
   const ok = fake('ok', { pane: 'p12', terminal: 't5' });
   expect(herdrAppDo('pane.split', { direction: 'right', pane: 'p3', argv: ['claude'] }, { env: ok.env })).toEqual({ pane: 'p12', terminal: 't5' });
   expect(ok.argv()).toEqual(['do', 'pane.split', '{"direction":"right","pane":"p3","argv":["claude"]}']);
@@ -416,7 +446,7 @@ test('herdr-app do sends one JSON object and reads its stdout error', () => {
   }
 });
 
-test('herdrAppList decodes local and remote spaces with tab pane counts and rejects malformed responses', () => {
+posixTest('herdrAppList decodes local and remote spaces with tab pane counts and rejects malformed responses', () => {
   const layout = {
     spaces: [
       {
@@ -461,6 +491,35 @@ test('herdrAppList decodes local and remote spaces with tab pane counts and reje
     { spaces: [{ id: 'sp1', name: 'r', tabs: [{ id: 'tb1', terminals: [{ terminal: 't1', pane: ' ' }] }] }] },
   ]) {
     expect(failure(() => herdrAppList({ env: fake('ok', bad).env })).reason).toBe('invalid_response');
+  }
+});
+
+posixTest('herdrAppSpaceTabs matches space folder through git common dir and fails closed on mismatch (#3973)', () => {
+  const repo = tmpWorkspace('herdr-space-main-');
+  const other = tmpWorkspace('herdr-space-other-');
+  const nonGit = tmpWorkspace('herdr-space-nongit-');
+  const worktree = join(tmpWorkspace('herdr-space-wt-'), 'wt');
+  roots.push(repo, other, nonGit, join(worktree, '..'));
+  initGitRepo(repo);
+  writeFileSync(join(repo, 'README.md'), 'main\n');
+  commitAll(repo, 'init');
+  expect(runCmd('git', ['worktree', 'add', '-b', 'feat/wt', worktree], repo).status).toBe(0);
+  initGitRepo(other);
+  const layout = {
+    spaces: [
+      { id: 'sp-main', name: 'repo', folder: repo, machine: null, active: true, tabs: [{ id: 'tb1', name: '#1', active: true, terminals: [] }] },
+      { id: 'sp-other', name: 'other', folder: other, machine: null, active: false, tabs: [] },
+      { id: 'sp-nongit', name: 'nongit', folder: nonGit, machine: null, active: false, tabs: [] },
+    ],
+  };
+  const ok = fake('ok', layout);
+  const env = { ...ok.env, PATH: `${ok.env.PATH}${delimiter}${process.env.PATH ?? '/usr/bin:/bin'}`, GIT_DIR: join(other, '.git') };
+  expect(herdrAppSpaceTabs('sp-main', { env, repoPath: worktree }).map(tab => tab.id)).toEqual(['tb1']);
+  for (const spaceId of ['sp-other', 'sp-nongit']) {
+    let caught: unknown;
+    try { herdrAppSpaceTabs(spaceId, { env, repoPath: worktree }); } catch (error) { caught = error; }
+    expect(caught).toBeInstanceOf(HerdrSpaceMismatchError);
+    expect((caught as HerdrSpaceMismatchError).code).toBe('seat_space_mismatch');
   }
 });
 
@@ -687,7 +746,7 @@ test.skipIf(process.platform === 'win32' || Bun.which('hc') === null)('real hc: 
   }
 });
 
-test('server status: the core id and version are read; a bad version, a missing core id or an hc error fail', async () => {
+posixTest('server status: the core id and version are read; a bad version, a missing core id or an hc error fail', async () => {
   const STATUS = { core: { id: 'c-1', name: 'host' }, finished: 0, holder: null, holders: [], installed_by: null, live: 2, pid: 9, uptime_ms: 5, version: '0.1.17' };
   const ok = fake('ok', STATUS);
   expect(await hcServerStatusAsync({ env: ok.env })).toEqual({ version: '0.1.17', core: { id: 'c-1', name: 'host' }, live: 2, finished: 0 });
@@ -698,7 +757,7 @@ test('server status: the core id and version are read; a bad version, a missing 
   expect((await asyncFailure(() => hcServerStatusAsync({ env: fake('hc-error').env }))).kind).toBe('not_found');
 });
 
-test('events: snapshot, heartbeat, missed and event; close resolves, and a bad line or a throwing onItem stops the stream', async () => {
+posixTest('events: snapshot, heartbeat, missed and event; close resolves, and a bad line or a throwing onItem stops the stream', async () => {
   const terminals = [TERMINAL, { ...TERMINAL, address: 'mini-cf/t11' }, { address: 'lab/odd?terminal', labels: null }];
   const lines = [JSON.stringify({ channel: null, seq: 3, terminals }),
     JSON.stringify({ jsonrpc: '2.0', method: 'heartbeat', params: { seq: 3 } }),

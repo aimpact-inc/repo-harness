@@ -12,6 +12,8 @@ import type { BoardHostPortsV1, BoardLiveChildParentsResultV1, BoardReapHostPort
 import { isRecord } from '../../core/evidence/is-record';
 import { NOTIFY_SECRET_KEYS } from '../../core/decision/notify-secret-keys';
 import { HC_LOCAL_ADDRESS, isRemoteHcAddress } from '../../core/terminal/hc-address';
+import { configuredGitBinary, resolveGitCommonDirectory } from '../git/common-directory';
+import { withoutRepositorySelectingGitEnv } from '../git/runner';
 
 /**
  * herdr-core transport: typed `hc` CLI calls with `--json`, its event stream, and `herdr-app do` for pane
@@ -40,6 +42,16 @@ export class HerdrCoreError extends Error {
   ) {
     super(`${program}_${reason}${exitCode === undefined ? '' : ` (exit ${exitCode})`}${detail ? `: ${detail}` : ''}`);
     this.name = 'HerdrCoreError';
+  }
+}
+
+export const HERDR_SPACE_MISMATCH_CODE = 'seat_space_mismatch' as const;
+
+export class HerdrSpaceMismatchError extends Error {
+  readonly code = HERDR_SPACE_MISMATCH_CODE;
+  constructor(message: string) {
+    super(message);
+    this.name = 'HerdrSpaceMismatchError';
   }
 }
 
@@ -695,9 +707,41 @@ export function herdrAppList(options: HerdrCoreOptions = {}): HerdrAppListResult
   return { spaces: result.spaces.map(herdrAppSpace) };
 }
 
+export interface HerdrSpaceTabsOptions extends HerdrCoreOptions {
+  /** When set, refuse a local space whose folder resolves to a different git common directory (#3973). */
+  readonly repoPath?: string;
+}
+
+function gitCommonDirectory(cwd: string, env: NodeJS.ProcessEnv | undefined): string | null {
+  try {
+    const gitEnv = withoutRepositorySelectingGitEnv(env);
+    return resolveGitCommonDirectory(cwd, configuredGitBinary(gitEnv), undefined, gitEnv);
+  } catch {
+    return null;
+  }
+}
+
+/** Fail closed when a local Herdr space's configured folder belongs to a different repository than `repoPath`. */
+export function assertHerdrSpaceMatchesRepo(
+  space: HerdrAppSpace | undefined,
+  repoPath: string,
+  options: HerdrCoreOptions = {},
+): void {
+  if (space === undefined || space.machine !== null || space.folder === null || space.folder.trim() === '') return;
+  const targetCommonDir = gitCommonDirectory(repoPath, options.env);
+  const spaceCommonDir = gitCommonDirectory(space.folder, options.env);
+  if (targetCommonDir === null || spaceCommonDir === null || spaceCommonDir !== targetCommonDir) {
+    throw new HerdrSpaceMismatchError(
+      `Herdr space ${space.id} (${space.name}) belongs to ${space.folder}, not the repository of ${repoPath}. Pass the --space id of this repository.`,
+    );
+  }
+}
+
 /** Read-only tabs of one Herdr space from `herdr-app ls`, or an empty list when the space is not yet listed. */
-export function herdrAppSpaceTabs(spaceId: string, options: HerdrCoreOptions = {}): readonly HerdrAppTab[] {
-  return herdrAppList(options).spaces.find(space => space.id === spaceId)?.tabs ?? [];
+export function herdrAppSpaceTabs(spaceId: string, options: HerdrSpaceTabsOptions = {}): readonly HerdrAppTab[] {
+  const space = herdrAppList(options).spaces.find(entry => entry.id === spaceId);
+  if (options.repoPath !== undefined) assertHerdrSpaceMatchesRepo(space, options.repoPath, options);
+  return space?.tabs ?? [];
 }
 
 const TAB_SUFFIX = /^(?:[2-9]|[1-9][0-9]+)$/u;

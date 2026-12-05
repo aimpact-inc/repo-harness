@@ -1,10 +1,11 @@
 import { Command } from 'commander';
+import { declareCommandEnvironment } from '../installer/command-environment';
 import type { NotifyOptions } from './herdr-actions';
 
 const actions = () => import('./herdr-actions');
 
 export function buildHerdrCommand(): Command {
-  const command = new Command('herdr').description('Set up Herdr tools');
+  const command = declareCommandEnvironment(new Command('herdr'), 'local').description('Set up Herdr tools');
   const notify = command.command('notify').description('Set up Bot and human notifications');
   notify.command('install').description('Write the notify config and start the relay in an hc terminal')
     .option('--non-interactive', 'Use flags or environment values without prompts')
