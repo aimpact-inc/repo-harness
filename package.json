@@ -85,8 +85,8 @@
   "dependencies": {
     "@botiverse/oar": "0.140.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "archctx": "0.18.5",
-    "archctx-contracts": "0.18.5",
+    "archctx": "0.18.6",
+    "archctx-contracts": "0.18.6",
     "commander": "^15.1.0",
     "mdast-util-from-markdown": "2.1.0"
   }

@@ -3807,7 +3807,7 @@ describe('bootstrapWorktreeCodeGraph index seed cutover', () => {
     const indexBytes = readFileSync(join(adminDir, 'index'));
     rmSync(missingWt, { recursive: true, force: true });
 
-    // End-to-end I2 check against real pinned archctx@0.18.5: writer runs `git worktree prune` and `worktree add`
+    // End-to-end I2 check against real pinned archctx@0.18.6: writer runs `git worktree prune` and `worktree add`
     // in the isolated writer repo under stateDir, leaving user worktree admin state untouched.
     const writerEnv: NodeJS.ProcessEnv = { ...process.env, ARCHCONTEXT_STATE_DIR: stateDir };
     const statusExit = await runArchitectureWriter(linkedWt, 'status', writerEnv);
