@@ -274,8 +274,18 @@ describe("NSH desktop shell rendering", () => {
     expect(allTexts).toContain("rh is not on PATH");
   });
 
+  test("shows the CLI update instructions before mounting the console for an older board protocol", async () => {
+    const app = await open("./test-entries/BoardProtocolErrorShell.tsx");
+    const allTexts = app.texts();
+    expect(allTexts).toContain('Run "rh update", then reopen the app.');
+    expect(allTexts.join(" ")).toContain("is too old");
+    expect(app.shows("id:startup-error-view")).toBe(true);
+    expect(app.shows("id:console-shell")).toBe(false);
+  });
+
   test("renders shell, navigates across workspaces, and switches locale/theme", async () => {
     const app = await open("./test-entries/ReadyShell.tsx");
+    expect(app.shows("id:console-shell")).toBe(true);
     expect(app.texts()).toContain("Board");
     expect(app.texts()).toContain("Office");
 

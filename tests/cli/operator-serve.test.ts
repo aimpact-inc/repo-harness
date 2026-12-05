@@ -35,7 +35,7 @@ import type { DocsRepositoryCache } from '../../src/effects/operator/docs-collec
 import type { DocsTreeV1 } from '../../src/core/operator/docs';
 import type { TestsSnapshotV1 } from '../../src/core/operator/tests';
 import type { TestsRepositoryCache } from '../../src/effects/operator/tests-collector';
-import { decodeBoard } from '../../src/core/board/board';
+import { BOARD_PROTOCOL, decodeBoard } from '../../src/core/board/board';
 import { BoardReadError, readRepositoryAdvisorTranscript, sendRepositoryAdvisor, type BoardReadInput } from '../../src/effects/operator/board-read';
 import { spawnBoardWorker, type BoardDocumentCache, type BoardObserverReads, type BoardParentsCache } from '../../src/effects/operator/board-observer';
 import type { BoardWorkerRequest } from '../../src/effects/operator/board-observer-worker';
@@ -567,7 +567,9 @@ describe('operator serve command and HTTP boundary', () => {
     try {
       const health = await fetch(`${server.url}/healthz`);
       expect(health.status).toBe(200);
-      expect(await health.json()).toEqual({ ok: true, service: 'repo-harness-operator', protocol: 4, version: PACKAGE_VERSION });
+      expect(await health.json()).toEqual({
+        ok: true, service: 'repo-harness-operator', protocol: 4, version: PACKAGE_VERSION, board_protocol: BOARD_PROTOCOL,
+      });
 
       const rejectedHost = await fetch(`${server.url}/api/v1/repositories`, {
         headers: { Host: 'attacker.example' },
@@ -624,7 +626,9 @@ describe('operator serve command and HTTP boundary', () => {
         headers: { Origin: server.url },
       });
       expect(health.status).toBe(200);
-      expect(await health.json()).toEqual({ ok: true, service: 'repo-harness-operator', protocol: 4, version: PACKAGE_VERSION });
+      expect(await health.json()).toEqual({
+        ok: true, service: 'repo-harness-operator', protocol: 4, version: PACKAGE_VERSION, board_protocol: BOARD_PROTOCOL,
+      });
 
       const api = await fetch(`${server.url}/api/v1/dev-activity`, {
         headers: { Host: `[::1]:${server.port}`, Origin: server.url },
