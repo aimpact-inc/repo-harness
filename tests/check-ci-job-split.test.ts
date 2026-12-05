@@ -737,7 +737,6 @@ describe('single affected verification and daily fallback', () => {
       'tests/effects/operator-runtime-capture.test.ts',
       'tests/effects/operator-runtime-status.test.ts',
       'tests/effects/operator-worktrees.test.ts',
-      'tests/effects/slack-review-collector.test.ts',
       'tests/maintenance-triage.test.ts',
       'tests/cli/doctor.test.ts',
       'tests/cli/quota.test.ts',

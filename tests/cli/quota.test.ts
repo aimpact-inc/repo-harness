@@ -1543,7 +1543,8 @@ ${agyCatalogScript('signed_out', '1.5.21')}`);
     const resets7d = new Date(clock + 84 * HOUR).toISOString();
     const agyState = join(f.home, 'agy-remaining');
     writeFileSync(agyState, '80');
-    writeFixtureCommand(f.env.PATH, 'agy', agyCatalogScript(['gemini-4-neon', 'claude-opus-5-5-high', 'gemini-4-carbon-high'], '1.5.21', `
+    const bin = f.env.PATH.split(delimiter)[0]!;
+    writeFixtureCommand(bin, 'agy', agyCatalogScript(['gemini-4-neon', 'claude-opus-5-5-high', 'gemini-4-carbon-high'], '1.5.21', `
   const fs = require('node:fs');
   fs.appendFileSync(${JSON.stringify(f.agyLog)}, JSON.stringify(process.argv.slice(2)) + '\\n');
   const rem = fs.readFileSync(${JSON.stringify(agyState)}, 'utf8').trim();
@@ -1553,7 +1554,7 @@ ${agyCatalogScript('signed_out', '1.5.21')}`);
   console.log('Claude and GPT models\\tFive Hour Limit Remaining\\t90%\\t${resets5h}');
   process.exit(0);
 `));
-    writeFixtureCommand(f.env.PATH, 'codex', `
+    writeFixtureCommand(bin, 'codex', `
 const fs = require('node:fs');
 const out = m => process.stdout.write(JSON.stringify(m) + '\\n');
 require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
@@ -1630,7 +1631,8 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     const profileB = join(f.home, 'codex-b');
     mkdirSync(profileA);
     mkdirSync(profileB);
-    writeFixtureCommand(f.env.PATH, 'codex', `
+    const bin = f.env.PATH.split(delimiter)[0]!;
+    writeFixtureCommand(bin, 'codex', `
 const fs = require('node:fs');
 const out = m => process.stdout.write(JSON.stringify(m) + '\\n');
 require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
@@ -1646,7 +1648,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     } } });
   }
 });`);
-    writeFixtureCommand(f.env.PATH, 'agy', agyCatalogScript(['gemini-4-neon', 'claude-opus-5-5-high', 'gemini-4-carbon-high'], '1.5.21', `
+    writeFixtureCommand(bin, 'agy', agyCatalogScript(['gemini-4-neon', 'claude-opus-5-5-high', 'gemini-4-carbon-high'], '1.5.21', `
   require('node:fs').appendFileSync(${JSON.stringify(f.agyLog)}, 'usage\\n');
   console.log('Gemini Models\\tWeekly Limit Remaining\\t80%\\t${resets7d}');
   console.log('Gemini Models\\tFive Hour Limit Remaining\\t90%\\t${resets5h}');

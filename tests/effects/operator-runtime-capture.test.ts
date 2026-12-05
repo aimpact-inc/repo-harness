@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { constants, mkdtempSync, readFileSync, readdirSync, existsSync, writeFileSync, chmodSync, symlinkSync, renameSync, lstatSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -510,6 +510,22 @@ describe('Windows-safe native runtime capture', () => {
 
   test.skipIf(process.platform !== 'win32')('native Windows runs codex capture and rejects PTY providers before spawn', async () => {
     const dir = root(), codexPath = join(dir, 'codex.json'), ptyPath = join(dir, 'pty.json'), marker = join(dir, 'pty-started');
+    // CI isolates TMP on D:\tmp, which inherits non-private volume ACEs; lock down the capture directory to the current user.
+    const aclScript = [
+      "$ErrorActionPreference = 'Stop'",
+      '$u = [System.Security.Principal.WindowsIdentity]::GetCurrent().User',
+      '$a = [System.Security.AccessControl.DirectorySecurity]::new()',
+      '$a.SetOwner($u)',
+      '$a.SetAccessRuleProtection($true, $false)',
+      "$a.SetAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($u, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))",
+      '[System.IO.Directory]::SetAccessControl($env:RH_TEST_DIR, $a)',
+    ].join('\n');
+    const tighten = spawnSync(
+      join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+      ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(aclScript, 'utf16le').toString('base64')],
+      { env: { ...process.env, RH_TEST_DIR: dir }, windowsHide: true },
+    );
+    expect(tighten.status).toBe(0);
     const input = new PassThrough(), output = collect(), diagnostics = collect();
     const script = 'console.log(JSON.stringify({method:"thread/started",params:{thread:{id:"t-win",status:{type:"idle"}}}}));';
     const code = await runRuntimeCapture({ provider: 'codex', source_id: 'win-codex', snapshot_path: codexPath, argv: [process.execPath, '-e', script] }, { input, output: output.stream, diagnostics: diagnostics.stream });

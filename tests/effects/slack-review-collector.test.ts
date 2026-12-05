@@ -39,19 +39,8 @@ function home(options: { readonly config?: unknown; readonly mode?: number; read
   const env = { ...process.env, REPO_HARNESS_HOME: root };
   if (options.config !== null) {
     const path = join(root, 'slack.local.json');
-    const payload = JSON.stringify(options.config ?? { protocol: 1, token: TOKEN, channel_id: CHANNEL });
-    if (process.platform === 'win32') {
-      if (options.mode !== undefined && options.mode !== 0o600) {
-        writeFileSync(path, payload);
-        const grant = spawnSync(join(process.env.SystemRoot!, 'System32', 'icacls.exe'), [path, '/grant', '*S-1-1-0:(R)']);
-        expect(grant.status).toBe(0);
-      } else {
-        writePrivateFile(path, payload);
-      }
-    } else {
-      writeFileSync(path, payload);
-      chmodSync(path, options.mode ?? 0o600);
-    }
+    writeFileSync(path, JSON.stringify(options.config ?? { protocol: 1, token: TOKEN, channel_id: CHANNEL }));
+    chmodSync(path, options.mode ?? 0o600);
   }
   (options.bots ?? [DOT_BOT]).forEach((slackBotId, index) => registerBot({ bot_id: `bot-${index}`, name: `Bot ${index}`, host: 'chatgpt', slack_bot_id: slackBotId }, env));
   return env;

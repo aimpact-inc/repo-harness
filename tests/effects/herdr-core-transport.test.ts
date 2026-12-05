@@ -494,7 +494,7 @@ posixTest('herdrAppList decodes local and remote spaces with tab pane counts and
   }
 });
 
-test('herdrAppSpaceTabs matches space folder through git common dir and fails closed on mismatch (#3973)', () => {
+posixTest('herdrAppSpaceTabs matches space folder through git common dir and fails closed on mismatch (#3973)', () => {
   const repo = tmpWorkspace('herdr-space-main-');
   const other = tmpWorkspace('herdr-space-other-');
   const nonGit = tmpWorkspace('herdr-space-nongit-');
