@@ -10,7 +10,7 @@ import { sha256Hex } from '../../core/evidence/sha256';
 import { prMergeNotes } from '../../core/board/merge';
 import {
   BOARD_PAGE, BOARD_PARENT_COMMENT_LIMIT, BOARD_PULL_REQUEST_FILE_LIMIT, BOARD_SUB_ISSUE_PAGES, BoardSourceError, decodeIssueComments, decodeRestBlockedBy,
-  decodeRestIssue, decodeRestOpenPullRequest, decodeRestPrCandidateMeta, decodeRestRepairCandidates, decodeRestRepository,
+  decodeRestIssue, decodeRestIssueLabelers, decodeRestOpenPullRequest, decodeRestPrCandidateMeta, decodeRestRepairCandidates, decodeRestRepository,
   type BoardCommentPageV1, type BoardCommentV1, type BoardParentReadV1, type BoardPullRequestCandidateMetaV1, type BoardPullRequestFileV1, type BoardPullRequestReadV1, type BoardRollupContextV1,
 } from '../../core/board/source';
 import { decodeRestCheckRun, decodeRestHeadCommit, decodeRestPullRequest, decodeRestStatus, decodeRestWorkflow, decodeRestWorkflowRun } from '../../core/board/source-pull-request';
@@ -707,6 +707,10 @@ function decodeRestListPages(pages: unknown, path: string, pageLimit?: number): 
 function readRestList(input: GhInput, path: string, perPage = 100, pageLimit?: number): unknown[] {
   const pages = readGhJson(input, ['api', '--hostname', 'github.com', `${path}${path.includes('?') ? '&' : '?'}per_page=${perPage}`, '--paginate', '--slurp']);
   return decodeRestListPages(pages, path, pageLimit);
+}
+
+export function readIssueLabelers(input: GhInput, repository: string, number: number): ReadonlyMap<string, string | null> {
+  return decodeRestIssueLabelers(readRestList(input, `repos/${repository}/issues/${number}/events`));
 }
 
 const OPEN_PR_PAGE_SIZE = 100;

@@ -32,13 +32,14 @@ export function isCloudOrigin(value: unknown): boolean {
   return isRecord(app) && app.slug === 'claude';
 }
 
-function hasProtocolHeader(comment: BoardCommentV1, header: string): boolean {
-  return comment.body.replace(/\r\n/gu, '\n').split('\n', 1)[0]!.trim() === header;
+function hasSeatProtocolHeader(comment: BoardCommentV1, header: string): boolean {
+  return WRITE_ACCESS.has(comment.author_association)
+    && comment.body.replace(/\r\n/gu, '\n').split('\n', 1)[0]!.trim() === header;
 }
 
 /** Local protocol comments of one kind from accounts that hold seats. */
 export function protocolComments(page: BoardCommentPageV1, header: string): BoardCommentV1[] {
-  return page.comments.filter(comment => WRITE_ACCESS.has(comment.author_association) && !isCloudOrigin(comment) && hasProtocolHeader(comment, header));
+  return page.comments.filter(comment => !isCloudOrigin(comment) && hasSeatProtocolHeader(comment, header));
 }
 
 function newestComment(comments: readonly BoardCommentV1[], matches: (comment: BoardCommentV1) => boolean): BoardCommentV1 | null {
@@ -68,19 +69,24 @@ const CLAIM_STATUS_HEADER = 'repo-harness issue claim status';
 /** The first line of a boundary question to the coordinator (`templates.md`); `openQuestions` reads it. */
 export const BOUNDARY_QUESTION_HEADER = 'repo-harness boundary question';
 
-/** The claim URLs that an `issue claim status` with `done` or `released` closes. A status closes only the claim it names, even if it arrives late. */
-export function closedClaimUrls(page: BoardCommentPageV1): Set<string | null> {
-  return new Set(protocolComments(page, CLAIM_STATUS_HEADER).filter((comment) => {
-    const status = parseClaimStatus(comment)?.status;
-    return status === 'done' || status?.startsWith('released');
-  }).map(claimStatusTarget));
+function isClosingClaimStatus(comment: BoardCommentV1): boolean {
+  const status = parseClaimStatus(comment)?.status;
+  return status === 'done' || status?.startsWith('released') === true;
 }
 
-/** A cloud claim holds its issue for dispatch until a local claim status closes it. */
+/** The claim URLs that a local `issue claim status` with `done` or `released` closes. */
+export function closedClaimUrls(page: BoardCommentPageV1): Set<string | null> {
+  return new Set(protocolComments(page, CLAIM_STATUS_HEADER).filter(isClosingClaimStatus).map(claimStatusTarget));
+}
+
+/** Only cloud claim reservations can close through a cloud claim status. */
 export function activeCloudIssueClaim(page: BoardCommentPageV1): BoardCommentV1 | null {
-  const claim = newestComment(page.comments, comment => WRITE_ACCESS.has(comment.author_association)
-    && isCloudOrigin(comment) && hasProtocolHeader(comment, CLAIM_HEADER) && field(comment.body, 'Seat') === 'cloud');
-  return claim !== null && !closedClaimUrls(page).has(claim.url) ? claim : null;
+  const claim = newestComment(page.comments, comment => isCloudOrigin(comment)
+    && hasSeatProtocolHeader(comment, CLAIM_HEADER) && field(comment.body, 'Seat') === 'cloud');
+  if (claim === null) return null;
+  const closed = page.comments.some(comment => hasSeatProtocolHeader(comment, CLAIM_STATUS_HEADER)
+    && claimStatusTarget(comment) === claim.url && isClosingClaimStatus(comment));
+  return closed ? null : claim;
 }
 
 export type IssueClaimV1 =

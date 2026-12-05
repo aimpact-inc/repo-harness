@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { DispatchError, bundleRouteClass, isAdvisorPlanActiveForPlan, planDispatch, selectActiveAdvisorPlan, type DispatchPlanV1 } from '../src/core/board/dispatch';
-import { ADVISOR_PLAN_HEADER } from '../src/core/board/source';
+import { ADVISOR_PLAN_HEADER, decodeIssueComments } from '../src/core/board/source';
 import { HC_MIN_VERSION } from '../src/core/terminal/herdr-pin';
 import { ISSUE_FLOW_LIVE_WORKER_LIMIT, ISSUE_FLOW_WORKER_LIMIT } from '../src/core/board/desk';
 import { WORKER_AUTHORITY, executeDispatch, runDispatch, type DispatchPorts } from '../src/effects/board/dispatch';
@@ -147,6 +147,22 @@ test('a cloud claim status cannot close a local claim', () => {
   };
   const plan = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent: read([issue(1, withComments(claim, release))], 4, [1]) });
   expect(reasons(plan)).toEqual(['1:claimed']);
+});
+
+test('a REST cloud claim status closes only the cloud claim URL it names', () => {
+  const comments = (number: number) => {
+    const url = `https://github.com/o/r/issues/${number}#issuecomment-${number}`;
+    return decodeIssueComments([
+      { html_url: url, created_at: '2026-11-09T10:00:00Z', author_association: 'MEMBER',
+        body: 'repo-harness issue claim\nSeat: cloud', performed_via_github_app: { slug: 'claude' } },
+      { html_url: `${url}0`, created_at: '2026-11-09T11:00:00Z', author_association: 'MEMBER',
+        body: `repo-harness issue claim status\nClaim: ${number === 1 ? url : `${url}9`}\nStatus: done`, performed_via_github_app: { slug: 'claude' } },
+    ], 'cloud issue thread');
+  };
+  const parent = read([issue(1, withComments(...comments(1))), issue(3, withComments(...comments(3)))], 4, [1, 3]);
+  const plan = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent });
+  expect(reasons(plan)).toEqual(['1:dispatch', '3:claimed']);
+  expect(issueClaim(parent.sub_issues[1]!.comments, 3).status).toBe('none');
 });
 
 test('a typed park skips its unit and dispatch continues to the next ready unit', () => {

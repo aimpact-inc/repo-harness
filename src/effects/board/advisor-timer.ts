@@ -72,7 +72,9 @@ import type { SeatOverridesV1 } from '../../core/board/seat-overrides';
 import { seatAccountQuotas, type SeatAccountQuotas } from '../../core/board/seat-routing';
 import { isWorkerSeat, type SeatId, type SeatsConfigV1 } from '../../core/board/seats-settings';
 import {
+  activeCloudIssueClaim,
   BoardSourceError,
+  isCloudOrigin,
   issueClaim,
   newestProtocolComment,
   type BoardCommentPageV1,
@@ -113,7 +115,8 @@ import {
 import { AttentionWatchError, startAttentionWatch } from './attention-watch';
 import { sleepFor } from './attention-window';
 import { readLastBoardDispatchAtIfGitRepo, type AutopilotStateReadV1 } from './autopilot-store';
-import { BoardCollectError, readBlockedBy, readCommitCheckStates, readIssueComments, readOpenPullRequests, readParent, type GhCallResult } from './collect';
+import { BoardCollectError, readBlockedBy, readCommitCheckStates, readIssueComments, readIssueLabelers, readOpenPullRequests, readParent, type GhCallResult } from './collect';
+import { readCollaboratorWritePermission } from './collaborator-permission';
 import { readDefaultGitHubRepository } from './triage-apply';
 
 /**
@@ -390,6 +393,36 @@ export interface ScanReadyStandaloneIssuesInput extends ScanStandaloneIntakeCand
   readonly overrides?: SeatOverridesV1;
 }
 
+const RUN_LOCAL_LABEL = 'rh:run-local';
+
+function standaloneIntakeAuthority(input: ScanStandaloneIntakeCandidatesInput) {
+  const permissions = new Map<string, boolean>();
+  const canWrite = (login: string): boolean => {
+    const key = login.toLowerCase();
+    const existing = permissions.get(key);
+    if (existing !== undefined) return existing;
+    const allowed = readCollaboratorWritePermission(input, input.repository, login);
+    permissions.set(key, allowed);
+    return allowed;
+  };
+  return (candidate: BoardOpenIssueSummaryV1, labels: readonly string[]): boolean => {
+    if (isCloudOrigin(candidate) && !labels.includes(RUN_LOCAL_LABEL)) return false;
+    try {
+      if (candidate.author_login === undefined || !canWrite(candidate.author_login)) return false;
+      if (labels.length === 0) return true;
+      const labelers = readIssueLabelers(input, input.repository, candidate.number);
+      return labelers.size === labels.length && labels.every(label => {
+        const login = labelers.get(label);
+        return login != null && canWrite(login);
+      });
+    } catch (error) {
+      // The plan validator accepts degraded candidates. Missing authority must exclude the issue instead.
+      if (error instanceof BoardCollectError || error instanceof BoardSourceError) return false;
+      throw error;
+    }
+  };
+}
+
 function scanStandaloneCandidatesInternal(
   input: ScanStandaloneIntakeCandidatesInput,
   readyFilter?: { readonly seats: SeatsConfigV1; readonly quota: SeatAccountQuotas; readonly overrides?: SeatOverridesV1 },
@@ -400,6 +433,7 @@ function scanStandaloneCandidatesInternal(
     .map(terminal => terminal.labels.issue));
   const evaluated: StandaloneEvaluatedCandidateV1[] = [];
   const unavailableIssueNumbers = new Set<number>();
+  const hasIntakeAuthority = standaloneIntakeAuthority(input);
   let openPullRequestsScan:
     | { readonly ok: true; readonly linked: ReadonlySet<number> }
     | { readonly ok: false; readonly error: unknown }
@@ -423,14 +457,15 @@ function scanStandaloneCandidatesInternal(
   };
   for (const candidate of candidates) {
     if (liveIssues.has(String(candidate.number))) continue;
+    if (candidate.labels === undefined) continue;
+    const metadata = { labels: candidate.labels, has_live_worker: false,
+      labels_truncated: false, blocked_by_truncated: false };
+    if (classifyStandaloneCandidateStructural(metadata) === 'ineligible' || !hasIntakeAuthority(candidate, candidate.labels)) continue;
     try {
-      if (candidate.labels === undefined || candidate.blocker_count === undefined) {
+      if (candidate.blocker_count === undefined) {
         unavailableIssueNumbers.add(candidate.number);
         continue;
       }
-      const metadata = { labels: candidate.labels, has_live_worker: false,
-        labels_truncated: false, blocked_by_truncated: false };
-      if (classifyStandaloneCandidateStructural(metadata) === 'ineligible') continue;
       const blockedBy = readBlockedBy(input, input.repository, candidate.number, candidate.blocker_count);
       if (readyFilter !== undefined && classifyStandaloneCandidateMetadata({
         ...metadata, blocked_by: blockedBy, seats: readyFilter.seats, quota: readyFilter.quota, overrides: readyFilter.overrides,
@@ -439,7 +474,7 @@ function scanStandaloneCandidatesInternal(
       const thread = readIssueComments(input, input.repository, candidate.number);
       const parked = readParkedItem('issue', candidate.number, thread) !== null
         || readMergeHold(thread, false).status !== 'none';
-      if (parked || issueClaim(thread, candidate.number).status !== 'none') continue;
+      if (parked || issueClaim(thread, candidate.number).status !== 'none' || activeCloudIssueClaim(thread) !== null) continue;
       const openLocalBlockers = [...new Set(
         blockedBy
           .filter(blocker => blocker.state === 'open' && blocker.repository === undefined)
