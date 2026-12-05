@@ -20,6 +20,7 @@ function input(overrides: Partial<CliInventoryInput> = {}): CliInventoryInput {
   return {
     collected_at: new Date(NOW).toISOString(),
     home: HOME,
+    posix_shell: true,
     seed: CLI_SEED,
     packages: [
       { source: 'brew', dependency: false, name: 'gh', version: '2.60.0', roots: ['/opt/homebrew/Cellar/gh'], files: [], deprecated: false,
@@ -163,6 +164,8 @@ describe('cli inventory projection', () => {
     expect(entries.get('npm:@openai/codex')?.location).toBe('~/.nvm/bin');
     expect(entries.get('brew:gh')?.location).toBe('[private path]');
     expect(entries.get('manual:secretcli')?.location).toBe('[private path]');
+    // The whole directory is hidden, also the text after a space.
+    expect(projectCliInventory(input({ path_executables: [exe('C:/Program Files/Git/cmd/git.exe')] })).entries[0]?.location).toBe('[private path]');
     const text = JSON.stringify(snapshot);
     for (const leak of [HOME, '/opt/', '/usr/bin', 'left-pad', 'wrangler', 'openssl']) expect(text).not.toContain(leak);
   });

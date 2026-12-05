@@ -10,7 +10,7 @@ import type {
   RequiredCheckCoverageFactsV1,
 } from '../../core/publication/merge-readiness';
 import { observeGeneratedArtifacts } from './generated-artifacts';
-import { checkArray, type ProviderCheck } from './merge-readiness-checks';
+import type { ProviderCheck } from './merge-readiness-checks';
 import type { ProviderIdentityData, ProviderReader, ProviderRequest } from './merge-readiness-transport';
 
 export interface PolicyObservationInput {
@@ -119,35 +119,19 @@ function publicationPolicyFile(input: PolicyObservationInput, ref: string, reade
   return contents === null ? { status: 'missing' } : policyAtRef(contents, ref, reader);
 }
 
-/**
- * The all-checks read is the only view that shows a declared check which branch
- * protection does not require. A declared matrix job is usually such a check:
- * it appears in the PR rollup as skipped, and the required list never names it.
- *
- * Read budget for one readiness round:
- * - inactive block: zero extra reads when the executor passes
- *   `policy_file_at_base`, otherwise one policy contents read;
- * - active block: that policy read, exactly ceil(changed_files / 100) REST file
- *   pages from the provider's changed-file count (0 files cost no page, 100
- *   files cost one, 3000 files cost 30) and one all-checks read.
- * So an active PR costs two extra reads with one file page and three with two
- * pages on the executor path, plus the policy read on the standalone path.
- */
 function observedCheckFacts(checks: readonly ProviderCheck[]): readonly { readonly name: string; readonly bucket: RequiredCheckBucketV1 }[] {
   return Object.freeze(checks.map(({ name, bucket }) => Object.freeze({ name, bucket })));
 }
 
-const ALL_CHECKS_ARGS = (identity: ProviderIdentityData): string[] =>
-  ['pr', 'checks', String(identity.pr_number), '--json', 'name,bucket,link'];
-
 function coverageFacts(
   identity: ProviderIdentityData,
   policy: PublicationPolicyBlocks,
+  rollup: readonly ProviderCheck[],
   reader: ProviderReader,
 ): RequiredCheckCoverageFactsV1 {
   if (policy.coverage.status !== 'active') return policy.coverage;
   const changed = reader.driveRequests(changedPaths(identity, reader));
-  const observed = observedCheckFacts(checkArray(reader.gh(ALL_CHECKS_ARGS(identity), [0, 1, 8]), reader));
+  const observed = observedCheckFacts(rollup);
   return Object.freeze({ status: 'active', policy: policy.coverage.policy, changed_paths: Object.freeze(changed), observed_checks: observed });
 }
 
@@ -180,12 +164,13 @@ function generatedArtifactsFacts(
 export function observeBasePolicyFacts(
   identity: ProviderIdentityData,
   input: PolicyObservationInput,
+  rollup: readonly ProviderCheck[],
   reader: ProviderReader,
 ): { readonly coverage: RequiredCheckCoverageFactsV1; readonly generated: GeneratedArtifactsFactsV1 } {
   const policyFile = publicationPolicyFile(input, identity.base_sha, reader);
   const policy = publicationPolicyBlocksAtRef(policyFile);
   return {
-    coverage: coverageFacts(identity, policy, reader),
+    coverage: coverageFacts(identity, policy, rollup, reader),
     generated: generatedArtifactsFacts(identity, input, policy),
   };
 }

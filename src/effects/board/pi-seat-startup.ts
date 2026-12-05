@@ -6,7 +6,7 @@ import {
   type PiSeatExpectedLabels,
   type PiSeatStartupResult,
 } from '../../core/board/pi-seat-startup';
-import { HERDR_CORE_TIMEOUT_MS, HerdrCoreError, RH_LABEL, hcGet, type HcTerminal, type HerdrCoreOptions } from '../terminal/herdr-core';
+import { HERDR_CORE_TIMEOUT_MS, HerdrCoreError, RH_LABEL, hcGet, hcRead, type HcReadResult, type HcTerminal, type HerdrCoreOptions } from '../terminal/herdr-core';
 
 export interface PiSeatStartupOptions {
   readonly env?: NodeJS.ProcessEnv;
@@ -15,6 +15,20 @@ export interface PiSeatStartupOptions {
   readonly now?: () => number;
   readonly wait?: (ms: number) => Promise<void>;
   readonly readTerminal?: (address: string, options: HerdrCoreOptions) => HcTerminal;
+  readonly readOutput?: (address: string, lines: number, options: HerdrCoreOptions) => HcReadResult;
+}
+
+/** Match the startup diagnostic for the exact provider. The terminal text stays private. */
+export function piExitedWithUnknownProvider(terminal: string, model: string | null, options: PiSeatStartupOptions = {}): boolean {
+  const provider = model?.split('/', 1)[0];
+  if (provider === undefined) return false;
+  try {
+    const output = (options.readOutput ?? hcRead)(terminal, 0, { env: options.env });
+    return output.text.split(/\r?\n/u).some(line => line.trim() === `Error: Unknown provider "${provider}"`);
+  } catch (error) {
+    if (error instanceof HerdrCoreError) return false;
+    throw error;
+  }
 }
 
 export interface PiSeatStartupCheckResult {

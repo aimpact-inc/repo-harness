@@ -15,9 +15,12 @@ interface CaptureCache {
   disconnected(): void;
   transportIncomplete(): void;
 }
+export function isRuntimePtySupported(platform: NodeJS.Platform = process.platform): boolean {
+  return platform === 'darwin' || platform === 'linux';
+}
 /** Validate the actual interpreter before a provider or snapshot can exist. */
-export async function prepareRuntimePty(options: RuntimeCaptureOptions): Promise<PreparedRuntimePty> {
-  if (!['darwin', 'linux'].includes(process.platform)) throw new Error(RUNTIME_CAPTURE_PYTHON_UNAVAILABLE);
+export async function prepareRuntimePty(options: RuntimeCaptureOptions, platform: NodeJS.Platform = process.platform): Promise<PreparedRuntimePty> {
+  if (!isRuntimePtySupported(platform)) throw new Error(RUNTIME_CAPTURE_PYTHON_UNAVAILABLE);
   const python = Bun.which('python3', { PATH: options.env?.PATH ?? process.env.PATH });
   if (!python) throw new Error(RUNTIME_CAPTURE_PYTHON_UNAVAILABLE);
   await new Promise<void>((resolve, reject) => {
@@ -49,7 +52,8 @@ function dimensions(): { cols: number; rows: number } {
   return { cols: Math.min(1000, Math.max(1, process.stdout.columns || 80)), rows: Math.min(1000, Math.max(1, process.stdout.rows || 24)) };
 }
 /** One owned relay. Python alone manages the provider PID and its fixed PTY buffers. */
-export async function captureRuntimePty(options: RuntimeCaptureOptions, io: RuntimeCaptureIO, cache: CaptureCache, prepared: PreparedRuntimePty): Promise<number> {
+export async function captureRuntimePty(options: RuntimeCaptureOptions, io: RuntimeCaptureIO, cache: CaptureCache, prepared: PreparedRuntimePty, platform: NodeJS.Platform = process.platform): Promise<number> {
+  if (!isRuntimePtySupported(platform)) throw new Error(RUNTIME_CAPTURE_PYTHON_UNAVAILABLE);
   const size = dimensions();
   // Listen before spawn: a signal while spawn() runs would take the default action and orphan the helper.
   const interrupt = () => stop('SIGINT'), terminate = () => stop('SIGTERM');

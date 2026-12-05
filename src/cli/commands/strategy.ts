@@ -1,4 +1,5 @@
 import { Command } from 'commander';
+import { declareCommandEnvironment } from '../installer/command-environment';
 
 export interface StrategyCommandOptions { repo: string; document?: string; load?: string[]; topic?: string[]; target?: string; dryRun?: boolean }
 
@@ -10,7 +11,7 @@ function contextOptions(command: Command): Command {
     .option('--topic <topic...>', 'Exact applicability topics');
 }
 export function buildStrategyCommand(): Command {
-  const strategy = new Command('strategy').description('Explicit read-only strategic reflection; proposals never authorize execution');
+  const strategy = declareCommandEnvironment(new Command('strategy'), 'both').description('Explicit read-only strategic reflection; proposals never authorize execution');
   strategy.command('status').option('--repo <path>', 'Exact project worktree root', '.')
     .action(async (o: StrategyCommandOptions) => (await actions()).status(o));
   contextOptions(strategy.command('pilot').argument('[proposal]', 'Optional project-local proposal to validate against the canonical pilot'))

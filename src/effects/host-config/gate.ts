@@ -62,7 +62,7 @@ import {
   type HostConfigPaths,
 } from './store';
 import { isPathInside } from '../path-containment';
-import { antigravityAgentRoot, antigravitySkillRoot } from '../host-skill-roots';
+import { antigravityAgentRoot, antigravitySkillRoot, resolvesIntoGlobalPackage, syncSkillRoots } from '../host-skill-roots';
 import { requireHome } from '../repo-harness-home';
 import { jsonFragment } from '../../core/host-config/json-fragment';
 import { CODEGRAPH_MCP_SELECTOR } from '../../core/host-config/claude-config';
@@ -83,6 +83,7 @@ import {
   type PathEntry,
 } from './whole-path';
 import { locatedText, observeDeclaredFragments, settleDelegatedFragments, type HostConfigFragmentDeclaration, type HostConfigUnattributedDiff } from './delegated';
+import { restoreHostConfigFiles, snapshotHostConfigWrite } from './transaction-files';
 
 export interface HostConfigFileChange {
   readonly path: string;
@@ -790,11 +791,6 @@ function fragmentChanges(fragment: PlannedFragment): boolean {
   return !fragment.previous || fragment.previous.inserted !== fragment.text;
 }
 
-/** True when the edit replaces no bytes, or only the text that rh recorded at the selector. */
-function keepsUserBytes(fragment: PlannedFragment): boolean {
-  return fragment.edit.removed === '' || fragment.previous?.inserted === fragment.edit.removed;
-}
-
 /**
  * The whole file goes to the vault before rh writes over bytes that rh did not
  * write. A file as rh recorded it needs no copy when its backup already holds
@@ -808,15 +804,15 @@ function backupUserBytes(paths: HostConfigPaths, previous: FileRecord | undefine
 }
 
 /**
- * The fragment records of one file after its plan: a planned fragment replaces
- * the record of its owner and selector. The first kind stays, so a refresh of
- * an `add` is still removable by the per-fragment revert.
+ * A planned fragment replaces its earlier record. A refresh keeps the first
+ * kind for revert. A re-added selector starts a new record.
  */
 function fileFragments(plan: FilePlan, recorded: readonly FragmentRecord[]): FragmentRecord[] {
   const replaced = new Set(plan.fragments.map((fragment) => fragment.previous));
   return [
     ...recorded.filter((entry) => !replaced.has(entry)),
-    ...plan.fragments.map(({ owner, selector, kind, previous, text, created }): FragmentRecord => {
+    ...plan.fragments.map(({ owner, selector, kind, previous: record, readded, text, created }): FragmentRecord => {
+      const previous = readded ? null : record;
       const container = previous?.created ?? created;
       return { file: plan.file, owner, selector, kind: previous?.kind ?? kind, inserted: text, ...(container ? { created: container } : {}),
         ...(previous?.separator !== undefined ? { separator: previous.separator } : {}),
@@ -827,6 +823,11 @@ function fileFragments(plan: FilePlan, recorded: readonly FragmentRecord[]): Fra
 
 /** The admission of the files of one call: the user scope admits any host path, a repository scope only its own files. */
 type FileAdmission = (paths: HostConfigPaths, targets: readonly string[]) => HostPath[];
+
+interface FileMutationScope {
+  readonly admit: FileAdmission;
+  readonly saveLedger?: typeof writeLedger;
+}
 
 function planGuardedJsonFile(path: HostPath, content: string, fragments: readonly FragmentRequest[], recorded: readonly FragmentRecord[], mcp: boolean): FilePlan {
   const requests = fragments.map((request): FragmentRequest => {
@@ -852,19 +853,19 @@ function previewAntigravityMcp(path: HostPath, change: HostConfigFileChange, led
   const files = { ...ledger.files };
   const ledgerAction = changed || plan.fragments.some(fragmentChanges) ? (edit?.previous ? 'refresh' : 'record')
     : markExternalChange(files, path, expectedOf(observation, path)) ? 'mark-external-change' : undefined;
-  return { path, selector: CODEGRAPH_MCP_SELECTOR, action: changed ? (edit?.previous ? 'refresh' : 'add') : plan.skipped[0]?.code, ledgerAction };
+  return { path, selector: CODEGRAPH_MCP_SELECTOR, action: changed ? (edit?.action === 'refresh' ? 'refresh' : 'add') : plan.skipped[0]?.code, ledgerAction };
 }
 
 /** Each record reaches the ledger before its write, so every write has its record. */
-function applyChanges(paths: HostConfigPaths, changes: readonly HostConfigFileChange[], admit: FileAdmission = admitPaths, user?: UserConfigFiles,
-  options?: HostConfigApplyOptions): HostConfigApplyResult {
+function applyChanges(paths: HostConfigPaths, changes: readonly HostConfigFileChange[], { admit, saveLedger = writeLedger }: FileMutationScope,
+  user?: UserConfigFiles, options?: HostConfigApplyOptions): HostConfigApplyResult {
   const antigravity = user?.antigravity;
   const targets = admit(paths, changes.map((change) => change.path));
   const ledger = readLedger(paths);
   const files = { ...ledger.files };
-  let { fragments, directories } = ledger;
+  let { fragments, directories, retired } = ledger;
   refuseRecordedPaths(ledger, targets);
-  const persist = () => writeLedger(paths, { ...ledger, files, fragments, directories });
+  const persist = () => saveLedger(paths, { ...ledger, files, fragments, directories, retired });
   const skipped: SkippedOverride[] = [];
   const written: HostPath[] = [];
   for (const [index, change] of changes.entries()) {
@@ -891,15 +892,25 @@ function applyChanges(paths: HostConfigPaths, changes: readonly HostConfigFileCh
       continue;
     }
     const previous = files[path];
-    const before = { fragments, directories };
+    const format = fileFormatOf(change.path);
+    // Once every recorded fragment is gone, a file that exists has no remaining creation proof.
+    const resetBaseline = previous?.kind === 'created' && preimage.existed && recorded.length > 0
+      && recorded.every(({ selector }) => {
+        const registered = fragmentFormat(previous.format ?? format, selector);
+        return registered !== null && locatedText(registered, content, selector) === null;
+      });
+    const before = { fragments, directories, retired };
+    const baseline = resetBaseline ? undefined : previous;
     const result = Buffer.from(plan.result, 'utf8');
     const createdDirs = unchanged ? [] : missingDirectories(path);
     user?.checkFile(path);
-    const removesUserBytes = !plan.fragments.every(keepsUserBytes);
-    const backup = isMcp || (change.backup === 'overrides-only' && !removesUserBytes) ? null : backupUserBytes(paths, previous, preimage, bytes, removesUserBytes);
+    const removesUserBytes = plan.fragments.some((fragment) => fragment.action === 'override');
+    const backup = isMcp || (change.backup === 'overrides-only' && !removesUserBytes) ? null : backupUserBytes(paths, baseline, preimage, bytes, removesUserBytes);
+    if (unchanged || !(isMcp && options?.onAntigravityMcpWrite)) snapshotHostConfigWrite(path, preimage, bytes, unchanged ? bytes : result);
     fragments = [...fragments.filter((entry) => entry.file !== path), ...fileFragments(plan, recorded)];
     if (!guarded) directories = [...directories, ...createdDirs];
-    files[path] = nextFileRecord(previous, { kind: preimage.existed ? 'text_block' : 'created', backup, baselineUnknown: change.baselineUnknown === true, format: fileFormatOf(change.path) },
+    if (resetBaseline) retired = retire(retired, materialOf(previous));
+    files[path] = nextFileRecord(baseline, { kind: preimage.existed ? 'text_block' : 'created', backup, baselineUnknown: !resetBaseline && change.baselineUnknown === true, format },
       preimage, unchanged ? preimage : { existed: true, sha256: sha256Prefixed(result) });
     persist();
     if (unchanged) continue;
@@ -910,7 +921,7 @@ function applyChanges(paths: HostConfigPaths, changes: readonly HostConfigFileCh
       } else replaceTarget(path, result, preimage);
     } catch (error) {
       removeCreatedDirectories(createdDirs);
-      ({ fragments, directories } = before);
+      ({ fragments, directories, retired } = before);
       if (previous) files[path] = previous; else delete files[path];
       persist();
       throw error;
@@ -979,6 +990,17 @@ function admitUserWrite(env: NodeJS.ProcessEnv, paths: HostConfigPaths, ledger: 
 /** True when the entry at the key is rh's to replace for `owner`: a current record of that owner that the user does not keep. */
 export function ownsPathEntry(record: PathRecord | undefined, owner: string, key: string): boolean {
   return record !== undefined && record.owner === owner && record.kind !== 'user_managed' && pathRecordIsCurrent(key, record);
+}
+
+/** A symlink at the canonical skill path can prove its own ownership after a restore changes its identity. */
+export function canAdoptPackageSkillLink(env: NodeJS.ProcessEnv, key: string, host: PathRecord['host'], owner: string, record: PathRecord | undefined): boolean {
+  if (owner !== 'core' || basename(key) !== 'repo-harness' || (host !== 'codex' && host !== 'antigravity')) return false;
+  if (record && (record.owner !== owner || record.host !== host || record.kind !== 'created' || record.committed.type !== 'symlink')) return false;
+  const paths = hostConfigPaths(env);
+  const atSkillRoot = host === 'codex'
+    ? dirname(key) === resolveHostPath(paths, syncSkillRoots(env, requireHome(env), []).codex)
+    : antigravityDirMatches(antigravitySkillsDirHostPath(env, paths), dirname(key));
+  return atSkillRoot && resolvesIntoGlobalPackage(key, env);
 }
 
 /**
@@ -1053,12 +1075,13 @@ interface WholePathPlan {
   readonly entry: string;
   readonly linkTarget: string | undefined;
   readonly observed: PathCommitted | null;
+  readonly current: boolean;
   /** The user file that `replace` lets rh write over; it goes to the vault first. */
   readonly replaces: Extract<PathCommitted, { type: 'file' }> | undefined;
 }
 
 /** Every refusal of one write, with no change on disk. */
-function planWholePath(paths: HostConfigPaths, write: HostConfigPathWrite, key: string, host: PathRecord['host'], previous: PathRecord | undefined): WholePathPlan {
+function planWholePath(paths: HostConfigPaths, write: HostConfigPathWrite, key: string, host: PathRecord['host'], previous: PathRecord | undefined, env?: NodeJS.ProcessEnv): WholePathPlan {
   const linkTarget = linkTargetOf(paths, key, previous, write.entry);
   const entry = linkTarget ?? key;
   // A record binds to its entry. When the key now reaches another file (a re-pointed link), the record does not
@@ -1076,17 +1099,22 @@ function planWholePath(paths: HostConfigPaths, write: HostConfigPathWrite, key: 
     throw new HostConfigError('host_config_target_changed', `the file changed since rh planned its write, so rh writes nothing to it: ${write.path}`);
   }
   let replaces: WholePathPlan['replaces'];
-  if (observed !== null && !ownsPathEntry(prior, write.owner, key)) {
-    if (!write.replace) throw refusal(write.path, prior, write.owner, key, observed.type === 'file' && linkTarget === undefined);
-    if (observed.type !== 'file') throw new HostConfigError('host_config_invalid_state', `only a file can be replaced on the user's word: ${write.path}`);
-    if (linkTarget !== undefined) throw new HostConfigError('host_config_replacement_refused', `this path is a link to ${linkTarget}, and the user's word to replace a file does not reach through a link: ${write.path}`);
-    replaces = observed;
+  const current = observed !== null && ownsPathEntry(prior, write.owner, key);
+  if (observed !== null && !current) {
+    const adopt = env !== undefined && observed.type === 'symlink' && write.entry.type === 'symlink'
+      && canAdoptPackageSkillLink(env, key, host, write.owner, previous);
+    if (!adopt) {
+      if (!write.replace) throw refusal(write.path, prior, write.owner, key, observed.type === 'file' && linkTarget === undefined);
+      if (observed.type !== 'file') throw new HostConfigError('host_config_invalid_state', `only a file can be replaced on the user's word: ${write.path}`);
+      if (linkTarget !== undefined) throw new HostConfigError('host_config_replacement_refused', `this path is a link to ${linkTarget}, and the user's word to replace a file does not reach through a link: ${write.path}`);
+      replaces = observed;
+    }
   }
   // `validPathRecord` holds a `replaced` record to a file: the user file that it replaced comes back as a file.
   if ((replaces || prior?.kind === 'replaced') && write.entry.type !== 'file') {
     throw new HostConfigError('host_config_invalid_state', `rh replaced a user file here, so it writes only a file at this path: ${write.path}`);
   }
-  return { write, key, host, previous, prior, entry, linkTarget, observed, replaces };
+  return { write, key, host, previous, prior, entry, linkTarget, observed, current, replaces };
 }
 
 function expectedWriteCommitted(entry: PathEntry): PathCommitted | null {
@@ -1106,6 +1134,7 @@ function planWholePaths(
   writes: readonly HostConfigPathWrite[],
   read: LedgerReader,
   antigravity?: AntigravityGuardedPaths,
+  env?: NodeJS.ProcessEnv,
 ): HostConfigPathPlan {
   if (writes.length === 0) return { entries: [], refusals: [] };
   const ledger = read(paths);
@@ -1137,11 +1166,11 @@ function planWholePaths(
   for (const { write, key, host } of admitted) {
     try {
       if (host === 'antigravity' && antigravity) checkAntigravityGuardedRecord(key, antigravity);
-      const plan = planWholePath(paths, write, key, host, ledger.paths[key]);
+      const plan = planWholePath(paths, write, key, host, ledger.paths[key], env);
       let action: HostConfigPlannedPath['action'];
       if (plan.observed === null) {
         action = 'create';
-      } else if (!plan.replaces && plan.prior) {
+      } else if (plan.current && plan.prior) {
         const committed = expectedWriteCommitted(write.entry);
         const unchanged = committed !== null
           && sameCommitted(plan.observed, committed)
@@ -1165,7 +1194,7 @@ function planWholePaths(
  * Each record reaches the ledger before its entry is published, so every whole-path write has its record. Every write is
  * checked before the first one lands (#3266): a refusal of any destination leaves every entry and record as it was.
  */
-function writeWholePaths(admit: WholePathAdmit, paths: HostConfigPaths, writes: readonly HostConfigPathWrite[], options: HostConfigPathOptions, antigravity?: AntigravityGuardedPaths): string[] {
+function writeWholePaths(admit: WholePathAdmit, paths: HostConfigPaths, writes: readonly HostConfigPathWrite[], options: HostConfigPathOptions, antigravity?: AntigravityGuardedPaths, env?: NodeJS.ProcessEnv): string[] {
   const ledger = readLedger(paths);
   const records = { ...ledger.paths };
   let directories = ledger.directories;
@@ -1173,9 +1202,9 @@ function writeWholePaths(admit: WholePathAdmit, paths: HostConfigPaths, writes: 
   const persist = () => writeLedger(paths, withDirectoryIdentities({ ...ledger, paths: records }, directories, directoryIdentities));
   const admitted = writes.map((write) => ({ write, ...admit(ledger, write.path) }));
   refuseOverlappingPaths(admitted.map(({ write, key }) => ({ path: write.path, key })));
-  const plans = admitted.map(({ write, key, host }) => planWholePath(paths, write, key, host, records[key]));
+  const plans = admitted.map(({ write, key, host }) => planWholePath(paths, write, key, host, records[key], env));
   const written: string[] = [];
-  for (const { write, key, host, previous, prior, entry, linkTarget, observed, replaces } of plans) {
+  for (const { write, key, host, previous, prior, entry, linkTarget, observed, current, replaces } of plans) {
     if (host === 'antigravity' && antigravity) checkAntigravityGuardedRecord(key, antigravity);
     const backup = replaces ? vaultUserFile(paths, entry, replaces, write.path) : undefined;
     const createdDirs = missingDirectories(entry as HostPath);
@@ -1191,7 +1220,7 @@ function writeWholePaths(admit: WholePathAdmit, paths: HostConfigPaths, writes: 
       staged = stage.staged;
       const next = nextPathRecord(prior, write.owner, host, observed, stage.committed, backup, observeEntryIdentity(staged), linkTarget);
       // A forced replacement always publishes, so its record follows the entry that it writes.
-      if (!replaces && sameCommitted(observed, stage.committed) && prior && sameApartFromIdentity(prior, next)) {
+      if (current && prior && sameCommitted(observed, stage.committed) && sameApartFromIdentity(prior, next)) {
         discardStagedEntry(staged);
         continue;
       }
@@ -1306,10 +1335,12 @@ function delegateWrites(env: NodeJS.ProcessEnv, paths: HostConfigPaths, declared
   const checked = admitted.map(({ declaration, key, host }) => {
     const previous = ledger.paths[key];
     const observed = observePathEntry(key);
+    const current = ownsPathEntry(previous, declaration.owner, key);
     // Adoption needs the transaction's preimage: a failure must put the link back.
-    const adopted = previous === undefined && options.transaction !== undefined && observed?.type === 'symlink'
-      && declaration.adopt !== undefined && observed.target === declaration.adopt;
-    const owned = observed === null || adopted || ownsPathEntry(previous, declaration.owner, key);
+    const adopted = !current && options.transaction !== undefined && observed?.type === 'symlink'
+      && ((previous === undefined && declaration.adopt !== undefined && observed.target === declaration.adopt)
+        || canAdoptPackageSkillLink(env, key, host, declaration.owner, previous));
+    const owned = observed === null || current || adopted;
     if (!owned && !(declaration.replace && observed.type === 'file')) {
       throw observed.type === 'file' || !declaration.replace ? refusal(declaration.path, previous, declaration.owner, key, observed.type === 'file')
         : new HostConfigError('host_config_invalid_state', `only a file can be replaced on the user's word: ${declaration.path}`);
@@ -1335,14 +1366,15 @@ function delegateWrites(env: NodeJS.ProcessEnv, paths: HostConfigPaths, declared
   const invalid: string[] = [];
   for (const { declaration, key, host, previous, observed, owned, adopted, backup } of before) {
     const now = observePathEntry(key);
-    if (adopted && failure !== null) {
+    if (adopted && previous === undefined && failure !== null) {
       // No record names the link, so the transaction rollback does not see it: a failed writer leaves it as rh found it.
       if (!sameCommitted(now, observed)) restorePreimage(options.transaction!, key);
       continue;
     }
-    if (sameCommitted(now, observed) && !(adopted && records[key] === undefined)) {
+    const kept = records[key];
+    const needsAdoptionRecord = adopted && (kept === undefined || (previous !== undefined && JSON.stringify(kept) === JSON.stringify(previous)));
+    if (sameCommitted(now, observed) && !needsAdoptionRecord) {
       // A writer that put rh's bytes back as a new entry keeps rh's claim on it: the record follows the entry that it owned.
-      const kept = records[key];
       const identity = observeEntryIdentity(key);
       if (owned && observed !== null && previous?.identity !== undefined && kept && JSON.stringify(kept) === JSON.stringify(previous) && identity !== null && identity !== previous.identity) {
         records[key] = { ...previous, identity };
@@ -2008,8 +2040,8 @@ function planRevertWrite(input: FileRevertInput): FileRevertPlan {
   }
   // A changed file with no fragment to take out (a created file) stays with its record.
   if (!removed.size && !(kind === 'text_block' && !input.hasBackup)) return { entry: withKept('kept_edited'), write: null, record: 'keep', removed: [] };
-  // An empty created file goes only when this revert took out all of rh's text: a fragment that the user already took out proves the file is the user's now.
-  const empty = kind === 'created' && result.atInverse === 0 && all.some((record) => fragmentFormat(format, record.selector)?.empty(result.content) === true);
+  // An outside edit or a fragment the user already removed leaves the file in the user's control.
+  const empty = kind === 'created' && !input.externalChange && result.atInverse === 0 && all.some((record) => fragmentFormat(format, record.selector)?.empty(result.content) === true);
   const write = empty ? { kind: 'remove' as const } : changed ? { kind: 'replace' as const, content, restores: result.restored } : null;
   return { entry: withKept(empty ? 'removed' : changed ? 'text_removed' : 'released'), write, record: 'drop', removed: result.removed };
 }
@@ -2145,6 +2177,9 @@ function revertFiles(paths: HostConfigPaths, only: readonly string[] | undefined
     report.push(plan.entry);
     const removed = new Set(plan.removed);
     const write = plan.write;
+    if (!dryRun && write !== null && !(isMcp && options.onAntigravityMcpRemoval)) {
+      snapshotHostConfigWrite(path, current, bytes, write.kind === 'remove' ? null : write.content);
+    }
     const commit = (state: HostConfigLedger): HostConfigLedger => {
       const files = { ...state.files };
       if (plan.record === 'drop') delete files[path];
@@ -2187,7 +2222,8 @@ function retire(retired: readonly RetiredMaterial[], released: readonly Sha256[]
   return [...retired.filter((entry) => !fresh.includes(entry.sha256)), ...fresh.map((sha256) => ({ sha256, at }))];
 }
 
-function adoptFile(paths: HostConfigPaths, target: string, adoption: HostConfigAdoption, admit: FileAdmission = admitPaths): 'adopted' | 'recorded' {
+function adoptFile(paths: HostConfigPaths, target: string, adoption: HostConfigAdoption,
+  { admit, saveLedger = writeLedger }: FileMutationScope): 'adopted' | 'recorded' {
   const [path] = admit(paths, [target]) as [HostPath];
   const ledger = readLedger(paths);
   refuseRecordedPaths(ledger, [path]);
@@ -2205,7 +2241,7 @@ function adoptFile(paths: HostConfigPaths, target: string, adoption: HostConfigA
     ...(format ? { format } : {}),
   };
   const fragments = adoption.fragments.map((fragment) => ({ file: path, ...fragment }));
-  writeLedger(paths, { ...ledger, files: { ...ledger.files, [path]: record }, fragments: [...ledger.fragments, ...fragments] });
+  saveLedger(paths, { ...ledger, files: { ...ledger.files, [path]: record }, fragments: [...ledger.fragments, ...fragments] });
   return 'adopted';
 }
 
@@ -2250,7 +2286,7 @@ function removeUnrecordedText(paths: HostConfigPaths, target: string, expectedSh
   return committed.sha256;
 }
 
-/** The entries that a transaction rollback could not prove, as `<path>: <selector>`. */
+/** Diagnostics for entries that a transaction rollback could not restore. */
 export interface HostConfigRollbackResult {
   readonly unresolved: readonly string[];
 }
@@ -2261,7 +2297,7 @@ function restoreAntigravityMcp(undo: AntigravityMcpUndo, unresolved: string[]): 
   } catch (error) {
     if (!(error instanceof HostConfigError || error instanceof AntigravityHooksPathError)) throw error;
   }
-  unresolved.push(`${undo.path}: ${CODEGRAPH_MCP_SELECTOR}`);
+  unresolved.push(`${undo.path}: ${CODEGRAPH_MCP_SELECTOR}: rh cannot prove this host configuration entry`);
   return false;
 }
 
@@ -2275,7 +2311,9 @@ const fragmentKey = (record: FragmentRecord): string => `${record.owner}\0${reco
  * writes the host files and then the ledger: the snapshot's records, except
  * the path record of each entry that it cannot undo, which stays so that the
  * entry keeps its owner.
- * For each file whose records changed, an intact fragment goes back to its
+ * Runtime fragment writes restore their pre-transaction file copies first.
+ * A file can change even when its new fragment records match the old ones.
+ * For other files whose records changed, an intact fragment goes back to its
  * state before the transaction: to its snapshot text after a refresh, to its
  * adopted text when the transaction adopted it, out when the transaction
  * added it, and to its backup text when the transaction overrode a user
@@ -2293,17 +2331,18 @@ export function rollbackHostConfigTransaction(paths: HostConfigPaths, snapshot: 
   readonly antigravityMcpUndo?: AntigravityMcpUndo;
   readonly piRules?: HostPath;
 } = {}): HostConfigRollbackResult {
+  const unresolved: string[] = [];
   const before = snapshot === null ? EMPTY_LEDGER : parseSnapshotLedger(snapshot, `${paths.ledger} (transaction snapshot)`);
   const now = readLedger(paths);
-  const unresolved: string[] = [];
+  const snapshotted = restoreHostConfigFiles(paths, transaction, unresolved);
   const undo = options.antigravityMcpUndo;
   const restoredMcp = undo && restoreAntigravityMcp(undo, unresolved) ? undo.path : undefined;
-  const releasedFiles = new Set(Object.keys(before.files).filter(path => !now.files[path] && path !== restoredMcp));
+  const releasedFiles = new Set(Object.keys(before.files).filter(path => !now.files[path] && path !== restoredMcp && !snapshotted.has(path)));
   const files = Object.fromEntries(Object.entries(before.files).filter(([path]) => !releasedFiles.has(path)));
   const releasedMaterial = new Set([...releasedFiles].flatMap((path) => materialOf(before.files[path]!)));
   for (const path of Object.keys(now.files) as HostPath[]) {
     // A refused MCP undo also bypasses fragment reconstruction. Its new claim leaves with the failed write.
-    if (path === undo?.path) continue;
+    if (path === undo?.path || snapshotted.has(path)) continue;
     const record = now.files[path]!;
     const previous = before.files[path];
     const all = now.fragments.filter((entry) => entry.file === path);
@@ -2544,6 +2583,7 @@ export function openHostConfigGate(options: HostConfigGateOptions = {}): HostCon
   const user = userConfigFiles(env, paths, antigravity);
   const { resolveFile } = user;
   const admitUserFiles: FileAdmission = (layout, targets) => admitPaths(layout, targets, resolveFile);
+  const scope = { admit: admitUserFiles };
   const previewMcp = (change: HostConfigFileChange) => {
     const path = resolveFile(change.path);
     if (path !== antigravity.mcp) throw new HostConfigError('host_config_invalid_path', `not the Antigravity MCP file: ${path}`);
@@ -2554,7 +2594,7 @@ export function openHostConfigGate(options: HostConfigGateOptions = {}): HostCon
     return read(paths).fragments.filter((entry) => entry.file === resolved);
   };
   const planPaths = (writes: readonly HostConfigPathWrite[]) =>
-    planWholePaths((ledger, path) => admitUserWrite(env, paths, ledger, path), paths, writes, read, antigravity);
+    planWholePaths((ledger, path) => admitUserWrite(env, paths, ledger, path), paths, writes, read, antigravity, env);
   if (preview) {
     return {
       apply: refusePreview, planPaths, writePaths: refusePreview, delegate: refusePreview, revertPaths: refusePreview, addUserPathEntry: refusePreview,
@@ -2568,9 +2608,9 @@ export function openHostConfigGate(options: HostConfigGateOptions = {}): HostCon
     };
   }
   return {
-    apply: (changes, applyOptions) => applyChanges(paths, changes, admitUserFiles, user, applyOptions),
+    apply: (changes, applyOptions) => applyChanges(paths, changes, scope, user, applyOptions),
     planPaths,
-    writePaths: (writes, pathOptions) => writeWholePaths((ledger, path) => admitUserWrite(env, paths, ledger, path), paths, writes, pathOptions ?? {}, antigravity),
+    writePaths: (writes, pathOptions) => writeWholePaths((ledger, path) => admitUserWrite(env, paths, ledger, path), paths, writes, pathOptions ?? {}, antigravity, env),
     delegate: (declared, run, pathOptions) => delegateWrites(env, paths, declared, run, pathOptions ?? {}),
     addUserPathEntry: (tool, entry, port) => addUserPathEntry(paths, tool, entry, port),
     releaseAbsentTools: (port, releaseOptions) => releaseAbsentTools(paths, port, releaseOptions?.dryRun === true, read),
@@ -2587,7 +2627,7 @@ export function openHostConfigGate(options: HostConfigGateOptions = {}): HostCon
     adoptReplacedPath: (path, owner, backup, transaction) => adoptReplacedPath(env, paths, path, owner, backup, transaction),
     revert: (only, revertOptions) => revertFiles(paths, only, revertOptions ?? {}, read, user),
     previewAntigravityMcp: previewMcp,
-    adopt: (path, adoption) => adoptFile(paths, path, adoption, admitUserFiles),
+    adopt: (path, adoption) => adoptFile(paths, path, adoption, scope),
     removeUnrecordedText: (path, expectedSha256, removals) => removeUnrecordedText(paths, path, expectedSha256, removals),
     recorded,
     removeEditedBlock: (path, removeOptions) => removeEditedBlock(paths, path, removeOptions?.dryRun === true, read, resolveFile),
@@ -2728,9 +2768,14 @@ export function openRepositoryFileGate(env: NodeJS.ProcessEnv, paths: HostConfig
     ensurePrivateDirectory(paths.root);
     return admitted;
   };
+  const saveLedger = (paths: HostConfigPaths, ledger: HostConfigLedger) => writeLedger(paths, ledger, (next) => {
+    const { observation, bytes } = observeFile(paths.ledger);
+    snapshotHostConfigWrite(paths.ledger, expectedOf(observation, paths.ledger), bytes, next);
+  });
+  const scope = { admit, saveLedger };
   return {
-    apply: (changes) => applyChanges(paths, changes, admit),
-    adopt: (path, adoption) => adoptFile(paths, path, adoption, admit),
+    apply: (changes) => applyChanges(paths, changes, scope),
+    adopt: (path, adoption) => adoptFile(paths, path, adoption, scope),
     revert: (options) => {
       // A dry run reads an older ledger as the move leaves it; a revert reads only the current protocol.
       const read = options?.dryRun === true ? readProjectedLedger : readLedger;

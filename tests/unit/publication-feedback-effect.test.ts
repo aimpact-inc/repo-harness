@@ -1,7 +1,9 @@
 import { describe, expect, test } from 'bun:test';
-import { chmodSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { admittedFeedbackFixture } from '../helpers/admitted-feedback-fixture';
+import { recordPluginSelection } from '../helpers/install-ownership';
 import { buildFeedbackDeliveryReceipt, buildFeedbackEvent } from '../../src/core/publication/feedback';
 import { FeedbackError, intakeGitHubFeedback, observeGitHubFeedback, projectPendingFeedbackOffer, showGitHubFeedback, transitionFeedbackDelivery, type FeedbackSubject, type FeedbackObservationInput } from '../../src/effects/fleet/provider-feedback';
 import { commitAll } from '../helpers/repo-fixture';
@@ -30,83 +32,55 @@ function runner(overrides: {
   readonly mergeability?: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN' | null;
 } = {}): NonNullable<FeedbackObservationInput['gh_runner']> {
   let prReads = 0;
-  let checkSuitePages = 0;
-  return (args) => {
-    const query = args.find((entry) => entry.startsWith('query='));
-    if (args[0] === 'repo' && args[1] === 'view') return { status: 0, stdout: JSON.stringify({ id: 'R_feedback', nameWithOwner: 'acme/widgets' }) };
-    if (args[0] === 'api' && args[1] === 'repos/acme/widgets') return { status: 0, stdout: JSON.stringify({ id: 123, node_id: 'R_feedback', full_name: 'acme/widgets', default_branch: 'main' }) };
-    if (args[0] === 'pr' && args[1] === 'view') {
-      prReads += 1;
-      const mergeStateStatus = overrides.mergeability === undefined ? 'MERGEABLE' : overrides.mergeability;
-      return {
-        status: 0,
-        stdout: JSON.stringify({
-          number: receipt.pr_number, url: 'https://example.invalid/pr/7', state: 'OPEN', isDraft: false,
-          headRefOid: overrides.changed_head && prReads > 1 ? 'd'.repeat(40) : HEAD,
-          headRefName: 'codex/feedback', baseRefOid: BASE, baseRefName: 'main', reviewDecision: null, changedFiles: 0,
-          ...(mergeStateStatus === null ? {} : { mergeable: mergeStateStatus }),
-        }),
-      };
+  const ok = (value: unknown) => ({ status: 0, stdout: JSON.stringify(value) });
+  return args => {
+    const path = args[1];
+    if (path === 'repos/acme/widgets') return ok(feedbackRepo);
+    if (path === 'repos/acme/widgets/pulls/7') {
+      prReads++;
+      const state = overrides.mergeability === undefined ? 'MERGEABLE' : overrides.mergeability;
+      const head = overrides.changed_head && prReads > 1 ? 'd'.repeat(40) : HEAD;
+      return ok({ ...feedbackPull(7, head, BASE), mergeable: state === null ? undefined : state === 'UNKNOWN' ? null : state === 'MERGEABLE' });
     }
-    if (args[0] === 'api' && args[1] === 'graphql' && overrides.graph_errors) {
-      return { status: 0, stdout: JSON.stringify({ errors: [{ message: 'provider refused query' }] }) };
+    if (path?.includes('/check-runs?')) {
+      if (overrides.graph_errors) return ok({ message: 'provider refused query' });
+      if (overrides.repeated_check_suite_cursor) return ok([{ total_count: 2, check_runs: [] }]);
+      if (overrides.unbounded_check_suite_pages) return ok(Array.from({ length: 101 }, () => ({ total_count: 0, check_runs: [] })));
+      return ok([{ total_count: 1, check_runs: [{ node_id: 'CHECK_1', head_sha: HEAD, name: 'test', details_url: null, output: null,
+        status: overrides.incomplete_check_conclusion ? 'in_progress' : 'completed',
+        conclusion: (overrides.incomplete_check_conclusion ?? 'FAILURE').toLowerCase(), completed_at: '2026-08-23T00:00:01Z',
+      }] }]);
     }
-    if (args[0] === 'api' && args[1] === 'graphql' && query?.includes('checkSuites')) {
-      checkSuitePages += 1;
-      if (overrides.repeated_check_suite_cursor || overrides.unbounded_check_suite_pages) {
-        return { status: 0, stdout: JSON.stringify({
-          data: { node: { pullRequest: { commits: { nodes: [{ commit: {
-            oid: HEAD,
-            checkSuites: {
-              pageInfo: {
-                hasNextPage: true,
-                endCursor: overrides.repeated_check_suite_cursor ? 'suite-cursor' : `suite-cursor-${checkSuitePages}`,
+    if (args[0] === 'api' && path === 'graphql') {
+      return ok({
+        data: {
+          node: {
+            pullRequest: {
+              reviewThreads: {
+                pageInfo: { hasNextPage: overrides.truncated_reviews === true, endCursor: null },
+                nodes: [{ id: 'THREAD_1', isResolved: false, updatedAt: '2026-08-23T00:00:02Z' }],
               },
-              nodes: [],
             },
-          } }] } } } },
-        }) };
-      }
-      return { status: 0, stdout: JSON.stringify({
-        data: { node: { pullRequest: { commits: { nodes: [{ commit: {
-          oid: HEAD,
-          checkSuites: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ id: 'SUITE_1' }] },
-        } }] } } } },
-      }) };
+          },
+        },
+      });
     }
-    if (args[0] === 'api' && args[1] === 'graphql' && query?.includes('checkRuns')) {
-      return { status: 0, stdout: JSON.stringify({
-        data: { node: { checkRuns: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{
-          id: 'CHECK_1',
-          status: overrides.incomplete_check_conclusion ? 'IN_PROGRESS' : 'COMPLETED',
-          conclusion: overrides.incomplete_check_conclusion ?? 'FAILURE',
-          completedAt: '2026-08-23T00:00:01Z',
-        }] } } },
-      }) };
-    }
-    if (args[0] === 'api' && args[1] === 'graphql' && query?.includes('reviewThreads')) {
-      return { status: 0, stdout: JSON.stringify({
-        data: { node: { pullRequest: { reviewThreads: {
-          pageInfo: { hasNextPage: overrides.truncated_reviews ?? false, endCursor: null },
-          nodes: [{ id: 'THREAD_1', isResolved: false, updatedAt: '2026-08-23T00:00:02Z' }],
-        } } } },
-      }) };
-    }
-    if (args[0] === 'api' && args[1] === 'graphql' && query?.includes('reviews(first:100')) {
-      return { status: 0, stdout: JSON.stringify({
-        data: { node: { pullRequest: { reviews: {
-          pageInfo: { hasNextPage: overrides.truncated_changes_requested_reviews ?? false, endCursor: null },
-          nodes: [{
-            id: overrides.missing_changes_requested_review_id ? undefined : 'REVIEW_1',
-            state: overrides.unknown_review_state ? 'UNKNOWN' : overrides.changes_requested ? 'CHANGES_REQUESTED' : 'APPROVED',
-            submittedAt: '2026-08-23T00:00:03Z',
-          }],
-        } } } },
-      }) };
+    if (path?.includes('/pulls/7/reviews?')) {
+      if (overrides.truncated_changes_requested_reviews) return ok([]);
+      return ok([[{ id: 701, node_id: overrides.missing_changes_requested_review_id ? undefined : 'REVIEW_1',
+        state: overrides.unknown_review_state ? 'UNKNOWN' : overrides.changes_requested ? 'CHANGES_REQUESTED' : 'APPROVED',
+        submitted_at: '2026-08-23T00:00:03Z',
+      }]]);
     }
     return { status: 2, stdout: '', stderr: `unexpected gh arguments: ${args.join(' ')}` };
   };
 }
+
+const feedbackRepo = { id: 123, node_id: 'R_feedback', full_name: 'acme/widgets', default_branch: 'main' };
+const feedbackPull = (number: number, head: string, base: string) => ({
+  number, html_url: `https://github.com/acme/widgets/pull/${number}`, state: 'open', draft: false, merged: false,
+  head: { sha: head, ref: 'work' }, base: { sha: base, ref: 'main', repo: feedbackRepo }, body: null, changed_files: 0, mergeable: true,
+});
 
 describe('GitHub provider feedback observation', () => {
   test('uses exact provider object IDs and complete page observations', () => {
@@ -121,6 +95,36 @@ describe('GitHub provider feedback observation', () => {
     expect(events[1]?.unresolved_review_thread_ids).toEqual(['THREAD_1']);
     expect(events.every((event) => event.mergeability === 'MERGEABLE')).toBe(true);
     expect(events.every((event) => event.head_sha === HEAD)).toBe(true);
+  });
+
+  test('splits review-thread reads by recorded install profile (local GraphQL vs cloud CCR, no fallback)', () => {
+    const tempHome = mkdtempSync(join(tmpdir(), 'feedback-cloud-home-'));
+    try {
+      const cloudEnv = { ...process.env, HOME: tempHome };
+      recordPluginSelection(cloudEnv, ['architecture', 'product'], ['architecture', 'product'], 'cloud');
+      const ok = (value: unknown) => ({ status: 0, stdout: JSON.stringify(value) });
+      const calls: string[][] = [];
+      const cloudEvents = observeGitHubFeedback(receipt, {
+        repo_root: '/tmp',
+        env: cloudEnv,
+        gh_runner: args => {
+          calls.push([...args]);
+          const path = args[1] ?? '';
+          if (path === 'repos/acme/widgets') return ok(feedbackRepo);
+          if (path === 'repos/acme/widgets/pulls/7') return ok(feedbackPull(7, HEAD, BASE));
+          if (path.includes('/check-runs?')) return ok([{ total_count: 0, check_runs: [] }]);
+          if (path.includes('/pulls/7/comments?')) return ok([[{ id: 101, updated_at: '2026-08-23T00:00:02Z', html_url: 'https://example.invalid/c/101', body: 'cloud comment' }]]);
+          if (path === 'repos/acme/widgets/pulls/7/ccr/review_threads') return ok([{ comment_ids: [101], resolved: false }]);
+          if (path.includes('/pulls/7/reviews?')) return ok([[]]);
+          return { status: 2, stdout: '', stderr: `unexpected gh arguments: ${args.join(' ')}` };
+        },
+      });
+      expect(cloudEvents.map(event => event.provider_event_id)).toEqual(['101']);
+      expect(calls.some(args => args[1] === 'repos/acme/widgets/pulls/7/ccr/review_threads')).toBe(true);
+      expect(calls.some(args => args[0] === 'api' && args[1] === 'graphql')).toBe(false);
+    } finally {
+      rmSync(tempHome, { recursive: true, force: true });
+    }
   });
 
   test('fails closed for pagination truncation and a provider head torn read', () => {
@@ -193,11 +197,8 @@ async function installRepairFixture() {
     delivered_at: null, acknowledged_at: null, superseded_at: null,
   }));
   const identityRunner: NonNullable<FeedbackObservationInput['gh_runner']> = args => {
-    if (args[0] === 'repo') return { status: 0, stdout: JSON.stringify({ id: 'R_feedback', nameWithOwner: 'acme/widgets' }) };
-    if (args[0] === 'pr') return { status: 0, stdout: JSON.stringify({ number: 12, url: receipt.pr_url,
-      state: 'OPEN', isDraft: false, headRefOid: receipt.head_sha, baseRefOid: receipt.base_sha,
-      headRefName: 'main', baseRefName: 'main', mergeable: 'MERGEABLE', reviewDecision: null, changedFiles: 0 }) };
-    if (args[1] === 'repos/acme/widgets') return { status: 0, stdout: JSON.stringify({ id: 123, node_id: 'R_feedback', full_name: 'acme/widgets', default_branch: 'main' }) };
+    if (args[1] === 'repos/acme/widgets') return { status: 0, stdout: JSON.stringify(feedbackRepo) };
+    if (args[1] === 'repos/acme/widgets/pulls/12') return { status: 0, stdout: JSON.stringify(feedbackPull(12, receipt.head_sha, receipt.base_sha)) };
     return { status: 2, stdout: '' };
   };
   return { ...fixture, receipt, identityRunner };
@@ -223,16 +224,12 @@ describe('feedback repair lifecycle integration', () => {
         gh_runner: (args) => {
           const identity = fixture.identityRunner(args);
           if (identity.status === 0) return identity;
-          const query = args.find((entry) => entry.startsWith('query='));
-          if (query?.includes('on CheckRun')) {
-            return {
-              status: 0,
-              stdout: JSON.stringify({ data: { node: {
-                id: 'CHECK_REPAIR_12', name: 'unit', detailsUrl: 'https://example.invalid/check/12',
-                status: 'COMPLETED', conclusion: 'FAILURE',
-                output: { title: 'unit failed', summary: 'assertion failed', text: 'private-looking provider output' },
-              } } }),
-            };
+          if (args[1]?.includes('/check-runs?')) {
+            return { status: 0, stdout: JSON.stringify([{ total_count: 1, check_runs: [{
+              node_id: 'CHECK_REPAIR_12', name: 'unit', details_url: 'https://example.invalid/check/12', head_sha: fixture.receipt.head_sha,
+              status: 'completed', conclusion: 'failure',
+              output: { title: 'unit failed', summary: 'assertion failed', text: 'private-looking provider output' },
+            }] }]) };
           }
           return { status: 2, stdout: '', stderr: `unexpected gh arguments: ${args.join(' ')}` };
         },
@@ -257,10 +254,7 @@ describe('feedback repair lifecycle integration', () => {
         ...fixture.input, publication_id: fixture.receipt.publication_id, provider_event_id: 'THREAD_REPAIR_12',
         gh_runner: (args) => fixture.identityRunner(args).status === 0 ? fixture.identityRunner(args) : ({
           status: 0,
-          stdout: JSON.stringify({ data: { node: {
-            id: 'THREAD_REPAIR_12', isResolved: false,
-            comments: { pageInfo: { hasNextPage: true, endCursor: null }, nodes: [] },
-          } } }),
+          stdout: JSON.stringify({ data: { node: { id: 'THREAD_REPAIR_12', isResolved: false, comments: { pageInfo: { hasNextPage: true, endCursor: null }, nodes: [] } } } }),
         }),
       })).toThrow(FeedbackError);
       expect(() => showGitHubFeedback({
@@ -293,30 +287,12 @@ const reply = value => { process.stdout.write(JSON.stringify(value)); process.ex
 if (args[0] === 'api' && (args.at(-2) !== '--hostname' || args.at(-1) !== 'github.com')) {
   process.stderr.write('fixture refused unpinned API host'); process.exit(9);
 }
-if (args[0] === 'repo') {
-  if (args[2] !== 'github.com/acme/widgets') process.exit(8);
-  reply({ id: 'R_feedback', nameWithOwner: 'acme/widgets' });
-}
-if (args[0] === 'pr') {
-  if (args.at(-2) !== '--repo' || args.at(-1) !== 'github.com/acme/widgets') process.exit(8);
-  reply({ number: 12, url: 'https://github.com/acme/widgets/pull/12', state: 'OPEN', isDraft: false,
-    headRefOid: ${JSON.stringify(fixture.head)}, baseRefOid: ${JSON.stringify(fixture.base)},
-    headRefName: 'main', baseRefName: 'main', mergeable: 'MERGEABLE', reviewDecision: null, changedFiles: 0 });
-}
-if (args[1] === 'repos/acme/widgets') reply({ id: 123, node_id: 'R_feedback', full_name: 'acme/widgets', default_branch: 'main' });
-const query = args.find(arg => arg.startsWith('query=')) ?? '';
-const pageInfo = { hasNextPage: false, endCursor: null };
-if (query.includes('checkSuites')) reply({ data: { node: { pullRequest: { commits: { nodes: [{ commit: {
-  oid: ${JSON.stringify(fixture.head)}, checkSuites: { pageInfo, nodes: [] }
-} }] } } } } });
-if (query.includes('reviewThreads')) reply({ data: { node: { pullRequest: { reviewThreads: { pageInfo, nodes: [] } } } } });
-if (query.includes('reviews(first:100')) reply({ data: { node: { pullRequest: { reviews: { pageInfo, nodes: [{
-  id: 'REVIEW_HOST', state: 'CHANGES_REQUESTED', submittedAt: '2026-10-25T00:00:00Z'
-}] } } } } });
-if (query.includes('on PullRequestReview')) reply({ data: { node: {
-  id: 'REVIEW_HOST', state: 'CHANGES_REQUESTED', url: ${JSON.stringify(reviewUrl)},
-  submittedAt: '2026-10-25T00:00:00Z', body: 'host-pinned untrusted body'
-} } });
+if (args[1] === 'repos/acme/widgets') reply(${JSON.stringify(feedbackRepo)});
+if (args[1] === 'repos/acme/widgets/pulls/12') reply(${JSON.stringify(feedbackPull(12, fixture.head, fixture.base))});
+if (args[1].includes('/check-runs?')) reply([{ total_count: 0, check_runs: [] }]);
+if (args[1] === 'graphql') reply({ data: { node: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } } });
+if (args[1].includes('/reviews?')) reply([[{ node_id: 'REVIEW_HOST', state: 'CHANGES_REQUESTED', html_url: ${JSON.stringify(reviewUrl)},
+  submitted_at: '2026-10-25T00:00:00Z', body: 'host-pinned untrusted body' }]]);
 process.stderr.write('unexpected fixture arguments'); process.exit(7);
 `);
   chmodSync(executable, 0o700);
@@ -334,14 +310,9 @@ process.stderr.write('unexpected fixture arguments'); process.exit(7);
     const calls = readFileSync(callsPath, 'utf8').trim().split('\n')
       .map(line => JSON.parse(line) as { args: string[]; host: string });
     for (const phase of [calls.slice(0, callsBeforeShow), calls.slice(callsBeforeShow)]) {
-      const graph = phase.filter(call => call.args[0] === 'api' && call.args[1] === 'graphql');
-      expect(graph.length).toBeGreaterThan(0);
-      for (const call of graph) {
-        expect(call.host).toBe('hostile.example.invalid');
-        expect(call.args.slice(-2)).toEqual(['--hostname', 'github.com']);
-      }
-      expect(phase.some(call => call.args[0] === 'repo')).toBe(true);
-      expect(phase.some(call => call.args[0] === 'pr')).toBe(true);
+      expect(phase.length).toBeGreaterThan(0);
+      expect(phase.every(call => call.args[0] === 'api' && (call.args[1] === 'graphql' || call.args[1]?.startsWith('repos/acme/widgets')))).toBe(true);
+      for (const call of phase) expect(call.args.slice(-2)).toEqual(['--hostname', 'github.com']);
     }
   } finally {
     if (originalHost === undefined) delete process.env.GH_HOST;
@@ -355,18 +326,13 @@ test('a local commit before push blocks only intake, not show, offers or ack', a
   const reviewUrl = 'https://github.com/acme/widgets/pull/12#pullrequestreview-2';
   const gh_runner: NonNullable<FeedbackObservationInput['gh_runner']> = args => {
     const json = (value: unknown) => ({ status: 0, stdout: JSON.stringify(value) });
-    if (args[0] === 'repo') return json({ id: 'R_feedback', nameWithOwner: 'acme/widgets' });
-    if (args[0] === 'pr') return json({ number: 12, url: 'https://github.com/acme/widgets/pull/12', state: 'OPEN', isDraft: false,
-      headRefOid: fixture.head, baseRefOid: fixture.base, headRefName: 'work', baseRefName: 'main', mergeable: 'MERGEABLE', reviewDecision: null, changedFiles: 0 });
-    if (args[1] === 'repos/acme/widgets') return json({ id: 123, node_id: 'R_feedback', full_name: 'acme/widgets', default_branch: 'main' });
-    const query = args.find(arg => arg.startsWith('query=')) ?? '';
-    const pageInfo = { hasNextPage: false, endCursor: null };
-    if (query.includes('checkSuites')) return json({ data: { node: { pullRequest: { commits: { nodes: [{ commit: { oid: fixture.head, checkSuites: { pageInfo, nodes: [] } } }] } } } } });
-    if (query.includes('reviewThreads')) return json({ data: { node: { pullRequest: { reviewThreads: { pageInfo, nodes: [] } } } } });
-    if (query.includes('reviews(first:100')) return json({ data: { node: { pullRequest: { reviews: { pageInfo, nodes: [
-      { id: 'REVIEW_LOCAL', state: 'CHANGES_REQUESTED', submittedAt: '2026-10-25T00:00:00Z' }] } } } } });
-    if (query.includes('on PullRequestReview')) return json({ data: { node: { id: 'REVIEW_LOCAL', state: 'CHANGES_REQUESTED',
-      url: reviewUrl, submittedAt: '2026-10-25T00:00:00Z', body: 'please fix' } } });
+    const path = args[1];
+    if (path === 'repos/acme/widgets') return json(feedbackRepo);
+    if (path === 'repos/acme/widgets/pulls/12') return json(feedbackPull(12, fixture.head, fixture.base));
+    if (path?.includes('/check-runs?')) return json([{ total_count: 0, check_runs: [] }]);
+    if (path === 'graphql') return json({ data: { node: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } } });
+    if (path?.includes('/reviews?')) return json([[{ node_id: 'REVIEW_LOCAL', state: 'CHANGES_REQUESTED',
+      html_url: reviewUrl, submitted_at: '2026-10-25T00:00:00Z', body: 'please fix' }]]);
     return { status: 2, stdout: '', stderr: `unexpected gh arguments: ${args.join(' ')}` };
   };
   const input = { ...fixture.input, gh_runner };

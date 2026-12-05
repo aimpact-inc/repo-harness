@@ -1,14 +1,27 @@
 import { describe, expect, test } from "bun:test";
-import type { Command } from "commander";
+import { Command } from "commander";
 import { buildProgram } from "../../src/cli/index";
-import { checkSpan } from "../../scripts/check-cli-manifest";
+import {
+  assertCommandRunsInEnvironment,
+  assertCommandTreeEnvironmentsDeclared,
+  CloudOnlyCommandError,
+  declareCommandEnvironment,
+  hasCommandAction,
+  localOnlyCommandPaths,
+  RemoteOnlyCommandError,
+  undeclaredCommandPaths,
+  UndeclaredCommandEnvironmentError,
+  type CommandEnvironment,
+} from "../../src/cli/installer/command-environment";
+import { checkCommandEnvironments, checkSpan } from "../../scripts/check-cli-manifest";
 
-type Manifest = { kind: string; protocol: number; commands: { path: string[]; plugin: string; options: { flags: string }[] }[] };
+type Manifest = { kind: string; protocol: number; commands: { path: string[]; plugin: string; environment: CommandEnvironment; options: { flags: string }[] }[] };
 
-function leafPaths(command: Command, prefix: string[] = []): string[] {
+function executablePaths(command: Command, prefix: string[] = []): string[] {
   return command.commands.flatMap(child => {
     const path = [...prefix, child.name()];
-    return child.commands.length > 0 ? leafPaths(child, path) : [path.join(" ")];
+    const entry = child.commands.length === 0 || hasCommandAction(child) ? [path.join(" ")] : [];
+    return [...entry, ...executablePaths(child, path)];
   });
 }
 
@@ -29,11 +42,11 @@ async function manifest(): Promise<Manifest> {
 }
 
 describe("rh commands", () => {
-  test("--json lists every leaf of the commander tree, hidden included", async () => {
+  test("--json lists every leaf and action-bearing parent, hidden included", async () => {
     const document = await manifest();
     expect(document.kind).toBe("repo-harness.commands");
     expect(document.protocol).toBe(1);
-    expect(document.commands.map(entry => entry.path.join(" "))).toEqual(leafPaths(buildProgram()).sort((a, b) => a.localeCompare(b)));
+    expect(document.commands.map(entry => entry.path.join(" "))).toEqual(executablePaths(buildProgram()).sort((a, b) => a.localeCompare(b)));
     expect(document.commands.some(entry => entry.path[0] === "__reconcile-installed-runtime")).toBe(true);
   });
 
@@ -90,5 +103,99 @@ describe("rh commands", () => {
     expect(checkSpan(root, "rh arch projection verify-pr --base origin/main --json")).toEqual([]);
     // A registered subcommand under the pass-through keeps its option check.
     expect(checkSpan(root, "rh arch projection status --bogus")).toEqual(['unknown option "--bogus" for "rh arch projection status"']);
+  });
+
+  test("commands --json exposes a non-null declared environment on every command", async () => {
+    const entries = (await manifest()).commands;
+    expect(entries.every(entry => entry.environment === "local" || entry.environment === "cloud" || entry.environment === "both")).toBe(true);
+    const environments = new Map(entries.map(entry => [entry.path.join(" "), entry.environment]));
+    expect(environments.get("seats council")).toBe("local");
+    expect(environments.get("board advisor-timer")).toBe("local");
+    expect(environments.get("board dispatch")).toBe("local");
+    expect(environments.get("board advisor send")).toBe("local");
+    expect(environments.get("board read")).toBe("both");
+    expect(environments.get("review collect")).toBe("local");
+    expect(environments.get("review publish")).toBe("both");
+    expect(environments.get("worktrees runtime")).toBe("local");
+    expect(environments.get("worktrees notify-merged")).toBe("local");
+    expect(environments.get("worktrees start")).toBe("both");
+    expect(environments.get("operator serve")).toBe("local");
+    expect(environments.get("operator cleanup-investigation-job")).toBe("local");
+    expect(environments.get("operator diagram")).toBe("both");
+    expect(environments.get("arch module list")).toBe("both");
+    for (const inlinePath of ["__reconcile-installed-runtime", "doctor", "init", "install", "security scan", "status", "uninstall", "update"]) {
+      expect(environments.get(inlinePath), inlinePath).toBe("both");
+    }
+
+    const root = buildProgram();
+    expect(undeclaredCommandPaths(root)).toEqual([]);
+    expect(checkCommandEnvironments(root)).toEqual([]);
+    expect(() => assertCommandTreeEnvironmentsDeclared(root)).not.toThrow();
+  });
+
+  test("localOnlyCommandPaths collapses uniform local subtrees from the live command tree", () => {
+    const localOnly = localOnlyCommandPaths(buildProgram());
+    expect(localOnly).toEqual([
+      "autopilot",
+      "board advisor",
+      "board advisor-timer",
+      "board attention",
+      "board closeout",
+      "board dispatch",
+      "board reap",
+      "board review",
+      "board seats",
+      "capacity publish",
+      "events",
+      "herdr",
+      "operator capture",
+      "operator serve",
+      "quota",
+      "review cancel",
+      "review close",
+      "review collect",
+      "review round",
+      "review status",
+      "seats",
+      "worktrees notify-merged",
+      "worktrees runtime",
+    ]);
+
+    // Commander's synthetic `help` command must not block collapsing a group whose visible children are all local.
+    const synthetic = new Command("rh");
+    const group = synthetic.command("all-local");
+    declareCommandEnvironment(group.command("one"), "local").action(() => {});
+    declareCommandEnvironment(group.command("two"), "local").action(() => {});
+    expect(localOnlyCommandPaths(synthetic)).toEqual(["all-local"]);
+  });
+
+  test("environment gate enforces local, cloud, both and fails closed on undeclared commands", () => {
+    const root = new Command("rh");
+    const localCmd = declareCommandEnvironment(root.command("local-cmd"), "local").action(() => {});
+    const cloudCmd = declareCommandEnvironment(root.command("cloud-cmd"), "cloud").action(() => {});
+    const bothCmd = declareCommandEnvironment(root.command("both-cmd"), "both").action(() => {});
+    const parent = declareCommandEnvironment(root.command("mixed"), "both", { inherit: false }).action(() => {});
+    const undeclaredChild = parent.command("forgotten").action(() => {});
+
+    expect(() => assertCommandRunsInEnvironment("cloud", localCmd)).toThrow(RemoteOnlyCommandError);
+    expect(() => assertCommandRunsInEnvironment("local", localCmd)).not.toThrow();
+    expect(() => assertCommandRunsInEnvironment(null, localCmd)).not.toThrow();
+
+    expect(() => assertCommandRunsInEnvironment("cloud", cloudCmd)).not.toThrow();
+    expect(() => assertCommandRunsInEnvironment("local", cloudCmd)).toThrow(CloudOnlyCommandError);
+    expect(() => assertCommandRunsInEnvironment(null, cloudCmd)).toThrow(CloudOnlyCommandError);
+
+    for (const profile of ["cloud", "local", null] as const) {
+      expect(() => assertCommandRunsInEnvironment(profile, bothCmd)).not.toThrow();
+      expect(() => assertCommandRunsInEnvironment(profile, parent)).not.toThrow();
+      expect(() => assertCommandRunsInEnvironment(profile, undeclaredChild)).toThrow(UndeclaredCommandEnvironmentError);
+    }
+
+    expect(() => assertCommandTreeEnvironmentsDeclared(root)).toThrow(UndeclaredCommandEnvironmentError);
+    expect(checkCommandEnvironments(root)).toEqual(['undeclared command environment for "rh mixed forgotten"']);
+    expect(() => declareCommandEnvironment(localCmd, "both")).toThrow(/already declares environment/);
+
+    declareCommandEnvironment(undeclaredChild, "local");
+    expect(() => assertCommandTreeEnvironmentsDeclared(root)).not.toThrow();
   });
 });

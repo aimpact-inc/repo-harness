@@ -1,12 +1,6 @@
 import { bodyLinks, type BoardDailyRunInputV1, type BoardRequiredContextsV1 } from '../../core/board/board';
 import { blockerKey, reachableOpenBlockers, readParkedItem, type BoardExternalBlockerV1 } from '../../core/board/merge';
-import { BOARD_PAGE, type BoardParentReadV1, type BoardPullRequestReadV1, type BoardSubIssueReadV1 } from '../../core/board/source';
-
-const COMMENT_NODES = 'nodes { url createdAt authorAssociation body }';
-export const COMMENTS = `comments(last: ${BOARD_PAGE.comments}) { pageInfo { hasPreviousPage } ${COMMENT_NODES} }`;
-export const BLOCKED_BY = `blockedBy(first: ${BOARD_PAGE.blocked_by}) { pageInfo { hasNextPage } nodes { number state repository { nameWithOwner } } }`;
-
-
+import type { BoardParentReadV1, BoardPullRequestReadV1, BoardSubIssueReadV1 } from '../../core/board/source';
 
 export function decodeDailyRun(body: unknown, branch: string): BoardDailyRunInputV1 {
   const runs = (body as { workflow_runs?: unknown } | null)?.workflow_runs;

@@ -61,6 +61,8 @@ export interface InstallOptions {
   /** The enclosing runtime transaction keeps whole-path preimages here. */
   readonly transaction?: string;
   readonly syncSkill?: boolean;
+  /** Platform override for hook command rendering; defaults to `process.platform`. */
+  readonly platform?: NodeJS.Platform;
 }
 
 export interface TargetPathPreview {

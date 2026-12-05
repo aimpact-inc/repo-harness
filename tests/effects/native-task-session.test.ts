@@ -10,7 +10,8 @@ import { isSafeContextRef } from '../../src/effects/terminal/task-session';
 import { reviewOutputDirectory } from '../../src/effects/review-runner/task-review-runner';
 import { bindTaskRuntimeFixture } from '../helpers/engineer-runtime-fixture';
 import { tmpWorkspace, initGitRepo, commitAll, run } from '../helpers/repo-fixture';
-test.each(['ESRCH', 'EPERM', 'EINVAL', undefined])('process liveness: provider probe %s retains identity checks', code => {
+// POSIX process.kill(pid, 0) probe error handling; win32 verifies kernel creation time via windowsStartTime instead (#3933).
+test.skipIf(process.platform === 'win32').each(['ESRCH', 'EPERM', 'EINVAL', undefined])('process liveness: provider probe %s retains identity checks', code => {
   const proof = { pid: process.pid, identity: processIdentity(process.pid) };
   const error = Object.assign(new Error('provider probe failed'), { code });
   const probe = spyOn(process, 'kill').mockImplementation(() => { throw error; });
@@ -26,6 +27,31 @@ test.each(['ESRCH', 'EPERM', 'EINVAL', undefined])('process liveness: provider p
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
+test.if(process.platform === 'win32')('win32 process liveness verifies a real child start time and clears on exit', async () => {
+  const child = Bun.spawn([process.execPath, '-e', 'console.log("ready"); await Bun.sleep(30_000);'], {
+    stdout: 'pipe', stderr: 'ignore',
+  });
+  try {
+    const reader = child.stdout.getReader();
+    await reader.read();
+    reader.releaseLock();
+    const proof = { pid: child.pid, identity: processIdentity(child.pid) };
+    expect(proof.identity).toMatch(/^win32:\d+$/u);
+    expect(() => assertProcessProof(proof)).not.toThrow();
+    expect(processProofAlive(proof)).toBe(true);
+    expect(() => processProofAlive({ ...proof, identity: `${proof.identity}-changed` })).toThrow('task_agent_process_identity_lost');
+    child.kill();
+    await child.exited;
+    expect(processProofAlive(proof)).toBe(false);
+    expect(() => assertProcessProof(proof)).toThrow('task_agent_process_identity_lost');
+  } finally {
+    if (child.exitCode === null) {
+      child.kill();
+      await child.exited;
+    }
+  }
+});
+
 test('win32 task-session verification uses the process start time without ps', () => {
   let startTime: string | null = 'win32:134000000000000000';
   const ports: SessionProcessPorts = {

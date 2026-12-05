@@ -170,6 +170,14 @@ describe('single affected verification and daily fallback', () => {
     expect(await analyzeAffectedTests([fixture], withoutConsumer, [])).toMatchObject({ tests: [], uncovered: [fixture] });
   });
 
+  test('desktop paths are covered by the desktop workflow and fail closed without it', async () => {
+    const paths = ['desktop/app/App.tsx', '.github/workflows/desktop.yml'];
+    const withWorkflow = new Map([['desktop/app/App.tsx', ''], ['.github/workflows/desktop.yml', '']]);
+    expect(await analyzeAffectedTests(paths, withWorkflow, [])).toMatchObject({ tests: [], uncovered: [] });
+    const withoutWorkflow = new Map([['desktop/app/App.tsx', '']]);
+    expect(await analyzeAffectedTests(paths, withoutWorkflow, [])).toMatchObject({ tests: [], uncovered: paths });
+  });
+
   test('round 2: directory audit cites the matching reference and does not hide an execution edge', async () => {
     const root = 'src/base.ts', dependency = 'src/entry.ts', consumer = 'tests/final.test.ts';
     const baseline = new Map([[root, new Set([dependency])], [dependency, new Set([consumer])]]);
@@ -691,6 +699,58 @@ describe('single affected verification and daily fallback', () => {
       const syntax = spawnSync('/bin/bash', ['-n'], { input: step.run, encoding: 'utf8' });
       expect(syntax.status, syntax.stderr).toBe(0);
     }
+  });
+
+  test('windows-path-tests job runs the #3942 Windows suites on windows-latest without changing Linux or macOS selections', () => {
+    const { jobs } = workflow;
+    const job = jobs['windows-path-tests'];
+    expect(job).toBeDefined();
+    expect(job.name).toBe('Windows path tests (windows-latest)');
+    expect(job.needs).toBe('selection');
+    expect(job['runs-on']).toBe('windows-latest');
+    expect(job['continue-on-error']).toBeUndefined();
+    expect(job['timeout-minutes']).toBeGreaterThan(0);
+    expect(job.if).toBe("github.event_name != 'push' && needs.selection.outputs.mode != 'documentation' && github.event.pull_request.draft != true");
+    expect(jobs.required.needs).not.toContain('windows-path-tests');
+    const cache = job.steps.find((step: any) => step.uses === 'actions/cache@v4');
+    expect(cache.with).toEqual({
+      path: '~/.bun/install/cache',
+      key: "bun-install-${{ runner.os }}-${{ hashFiles('bun.lock') }}",
+      'restore-keys': 'bun-install-${{ runner.os }}-',
+    });
+    expect(job.steps.indexOf(cache)).toBeLessThan(job.steps.findIndex((step: any) => step.run === 'bun install --frozen-lockfile'));
+    const runStep = job.steps.find((step: any) => step.name === 'Run the Windows path tests');
+    expect(runStep.shell).toBe('bash');
+    expect(runStep.env.BUN_TEST_MAX_CONCURRENCY).toBe('1');
+    const syntax = spawnSync('/bin/bash', ['-n'], { input: runStep.run, encoding: 'utf8' });
+    expect(syntax.status, syntax.stderr).toBe(0);
+    const listed = runStep.run.match(/tests\/[\w/.-]+\.test\.tsx?/g) ?? [];
+    expect(listed.length).toBeGreaterThan(0);
+    for (const file of listed) {
+      expect(existsSync(join(ROOT, file)), file).toBe(true);
+    }
+    expect(listed).toEqual(expect.arrayContaining([
+      'tests/core/cli-inventory.test.ts',
+      'tests/effects/cli-inventory-collector.test.ts',
+      'tests/effects/herdr-core-transport.test.ts',
+      'tests/effects/native-task-session.test.ts',
+      'tests/effects/notify-relay.test.ts',
+      'tests/effects/operator-board-observer.test.ts',
+      'tests/effects/operator-runtime-capture.test.ts',
+      'tests/effects/operator-runtime-status.test.ts',
+      'tests/effects/operator-worktrees.test.ts',
+      'tests/install-scripts.test.ts',
+      'tests/maintenance-triage.test.ts',
+      'tests/cli/doctor.test.ts',
+      'tests/cli/quota.test.ts',
+      'tests/cli/setup-check.test.ts',
+    ]));
+    // Negative: Linux and macOS job selections stay unchanged.
+    expect(jobs['home-isolation'].steps.find((step: any) => step.name === 'Run the isolation tests').run.match(/tests\/[\w/.-]+\.test\.tsx?/g)).toEqual([
+      'tests/preload-home-isolation.test.ts',
+      'tests/unit/trusted-gh-executable.test.ts',
+    ]);
+    expect(jobs['mcp-path-matrix'].strategy.matrix.os).toEqual(['macos-latest', 'windows-latest']);
   });
 
   test('real aggregate shell rejects failure, cancellation, omission, draft PRs and invalid coverage', () => {

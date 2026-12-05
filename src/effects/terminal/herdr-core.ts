@@ -9,10 +9,14 @@ import type {
   AttentionWatcherV1,
 } from '../../core/board/attention-delivery';
 import type { BoardHostPortsV1, BoardLiveChildParentsResultV1, BoardReapHostPortsV1, BoardSeatTerminalReadV1 } from '../../core/board/board';
+import type { CapacityHerdrMachineInput, CapacityHerdrObservationInput, CapacityHerdrWorkerInput } from '../../core/board/capacity';
+import { isWorkerSeat } from '../../core/board/seats-settings';
 import { isRecord } from '../../core/evidence/is-record';
 import { NOTIFY_SECRET_KEYS } from '../../core/decision/notify-secret-keys';
 import { HC_LOCAL_ADDRESS, isRemoteHcAddress } from '../../core/terminal/hc-address';
 import { parseWindowsFiletime, readSessionProcessIdentity } from './task-session-io';
+import { configuredGitBinary, resolveGitCommonDirectory } from '../git/common-directory';
+import { withoutRepositorySelectingGitEnv } from '../git/runner';
 
 /**
  * herdr-core transport: typed `hc` CLI calls with `--json`, its event stream, and `herdr-app do` for pane
@@ -44,9 +48,20 @@ export class HerdrCoreError extends Error {
   }
 }
 
+export const HERDR_SPACE_MISMATCH_CODE = 'seat_space_mismatch' as const;
+
+export class HerdrSpaceMismatchError extends Error {
+  readonly code = HERDR_SPACE_MISMATCH_CODE;
+  constructor(message: string) {
+    super(message);
+    this.name = 'HerdrSpaceMismatchError';
+  }
+}
+
 export interface HerdrCoreOptions {
   /** The environment for the child; `HC_SESSION` / `HC_SOCKET` select the core. Defaults to `process.env`. The notify secret keys never reach the child. */
   readonly env?: NodeJS.ProcessEnv;
+  readonly platform?: NodeJS.Platform;
   readonly timeoutMs?: number;
   /** Async reads and subscriptions stop and reap their child on abort. */
   readonly signal?: AbortSignal;
@@ -200,6 +215,7 @@ export const RH_ATTENTION_SERVICE_LABELS: HcLabels = { [RH_LABEL.service]: 'atte
 /** The terminal of the repository advisor timer (#3762) carries this pair, with the repository label. */
 export const RH_ADVISOR_TIMER_SERVICE_LABELS: HcLabels = { [RH_LABEL.service]: 'advisor-timer' };
 
+const NOTIFY_SECRET_KEY_SET: ReadonlySet<string> = new Set(NOTIFY_SECRET_KEYS);
 const RH_PREFIX = 'repo-harness.';
 const RH_KEYS: ReadonlySet<string> = new Set(Object.values(RH_LABEL));
 const RH_ROLES: ReadonlySet<string> = new Set(Object.values(RH_ROLE));
@@ -219,7 +235,10 @@ function environment(program: HerdrCoreProgram, options: HerdrCoreOptions): Node
   if (env.HC_TERMINAL_ID && env.HERDR_ENV === '1') throw new HerdrCoreError(program, 'nested', undefined, undefined, 'HC_TERMINAL_ID and HERDR_ENV=1 are both set');
   // A call can start a stopped core. The core keeps this environment and gives it to every terminal it starts later.
   const child = { ...env };
-  for (const key of NOTIFY_SECRET_KEYS) delete child[key];
+  const windows = (options.platform ?? process.platform) === 'win32';
+  for (const key of Object.keys(child)) {
+    if (NOTIFY_SECRET_KEY_SET.has(windows ? key.toUpperCase() : key)) delete child[key];
+  }
   return child;
 }
 
@@ -350,8 +369,8 @@ function status(value: unknown, where: string): HcStatus | null {
   return { state: value.state, ...(app === undefined ? {} : { app }), ...(kind === undefined ? {} : { kind }), ...(msg === undefined ? {} : { msg }) };
 }
 
-function terminalSummary(value: unknown): HcTerminalSummary {
-  if (!isRecord(value) || !isString(value.address) || !isHcAddress(value.address) || (value.state !== 'live' && value.state !== 'finished')) {
+function terminalSummary(value: unknown, isAddress = isHcAddress): HcTerminalSummary {
+  if (!isRecord(value) || !isString(value.address) || !isAddress(value.address) || (value.state !== 'live' && value.state !== 'finished')) {
     throw invalidResponse('terminal is missing address or state');
   }
   // `run` and `ls` rows omit the name of an unnamed terminal; `get` reports it as null.
@@ -359,7 +378,11 @@ function terminalSummary(value: unknown): HcTerminalSummary {
 }
 
 function terminal(value: unknown): HcTerminal {
-  const summary = terminalSummary(value);
+  return decodeTerminal(value, isHcAddress);
+}
+
+function decodeTerminal(value: unknown, isAddress: (value: string) => boolean): HcTerminal {
+  const summary = terminalSummary(value, isAddress);
   const record = value as Record<string, unknown>;
   const where = `terminal ${summary.address}`;
   const { labels } = record;
@@ -379,8 +402,8 @@ function terminal(value: unknown): HcTerminal {
   };
 }
 
-function ownedTerminal(value: unknown): HcTerminal {
-  const result = terminal(value);
+function ownedTerminal(value: unknown, isAddress = isHcAddress): HcTerminal {
+  const result = decodeTerminal(value, isAddress);
   if (!Object.keys(result.labels).some(key => RH_KEYS.has(key))) {
     throw new HerdrCoreError('hc', 'unowned', undefined, undefined, `terminal ${result.address} has no repo-harness label`);
   }
@@ -691,9 +714,41 @@ export function herdrAppList(options: HerdrCoreOptions = {}): HerdrAppListResult
   return { spaces: result.spaces.map(herdrAppSpace) };
 }
 
+export interface HerdrSpaceTabsOptions extends HerdrCoreOptions {
+  /** When set, refuse a local space whose folder resolves to a different git common directory (#3973). */
+  readonly repoPath?: string;
+}
+
+function gitCommonDirectory(cwd: string, env: NodeJS.ProcessEnv | undefined): string | null {
+  try {
+    const gitEnv = withoutRepositorySelectingGitEnv(env);
+    return resolveGitCommonDirectory(cwd, configuredGitBinary(gitEnv), undefined, gitEnv);
+  } catch {
+    return null;
+  }
+}
+
+/** Fail closed when a local Herdr space's configured folder belongs to a different repository than `repoPath`. */
+export function assertHerdrSpaceMatchesRepo(
+  space: HerdrAppSpace | undefined,
+  repoPath: string,
+  options: HerdrCoreOptions = {},
+): void {
+  if (space === undefined || space.machine !== null || space.folder === null || space.folder.trim() === '') return;
+  const targetCommonDir = gitCommonDirectory(repoPath, options.env);
+  const spaceCommonDir = gitCommonDirectory(space.folder, options.env);
+  if (targetCommonDir === null || spaceCommonDir === null || spaceCommonDir !== targetCommonDir) {
+    throw new HerdrSpaceMismatchError(
+      `Herdr space ${space.id} (${space.name}) belongs to ${space.folder}, not the repository of ${repoPath}. Pass the --space id of this repository.`,
+    );
+  }
+}
+
 /** Read-only tabs of one Herdr space from `herdr-app ls`, or an empty list when the space is not yet listed. */
-export function herdrAppSpaceTabs(spaceId: string, options: HerdrCoreOptions = {}): readonly HerdrAppTab[] {
-  return herdrAppList(options).spaces.find(space => space.id === spaceId)?.tabs ?? [];
+export function herdrAppSpaceTabs(spaceId: string, options: HerdrSpaceTabsOptions = {}): readonly HerdrAppTab[] {
+  const space = herdrAppList(options).spaces.find(entry => entry.id === spaceId);
+  if (options.repoPath !== undefined) assertHerdrSpaceMatchesRepo(space, options.repoPath, options);
+  return space?.tabs ?? [];
 }
 
 const TAB_SUFFIX = /^(?:[2-9]|[1-9][0-9]+)$/u;
@@ -899,6 +954,88 @@ function readRepositorySeats(repositoryId: string, all: boolean, options: HerdrC
     if (error instanceof HerdrCoreError) return { status: 'unavailable', reason: `hc_${error.reason}` };
     throw error;
   }
+}
+
+/**
+ * Read-only Herdr observation for the private-repository capacity snapshot (#3976).
+ * Reads only machine connection state and live repo-harness worker seat labels/status words;
+ * never reads terminal text (`hc read`), `status.msg`, `cwd`, `argv`, or `space.folder`.
+ * Returns `null` when `hc` is unavailable.
+ */
+export function readCapacityHerdrObservation(
+  options: HerdrCoreOptions = {},
+  allowedMachineAliases: readonly string[] = [],
+): CapacityHerdrObservationInput | null {
+  let list: Record<string, unknown>;
+  try {
+    list = hc('ls', [], options);
+  } catch (error) {
+    if (error instanceof HerdrCoreError) return null;
+    throw error;
+  }
+
+  const machines: CapacityHerdrMachineInput[] = [];
+  if (Array.isArray(list.machines)) {
+    for (const entry of list.machines) {
+      if (!isRecord(entry) || !isString(entry.name) || !isString(entry.state)) continue;
+      machines.push({ name: entry.name, online: entry.state === 'connected' });
+    }
+  }
+
+  const allowedMachines = new Set(allowedMachineAliases);
+  const spaceNamesById = new Map<string, string>();
+  try {
+    for (const space of herdrAppList(options).spaces) {
+      if (space.machine === null) {
+        spaceNamesById.set(`/${space.id}`, space.name);
+      } else if (allowedMachines.has(space.machine) && space.id.startsWith(`${space.machine}/`)) {
+        spaceNamesById.set(space.id, space.name);
+      }
+    }
+  } catch (error) {
+    if (!(error instanceof HerdrCoreError)) throw error;
+  }
+
+  const workers: CapacityHerdrWorkerInput[] = [];
+  if (!Array.isArray(list.terminals)) return { machines, workers, local_inventory_complete: false };
+  let localInventoryComplete = true;
+  for (const row of list.terminals) {
+    if (!isRecord(row) || !isString(row.address)) {
+      localInventoryComplete = false;
+      continue;
+    }
+    const terminalAddress = row.address;
+    const separator = terminalAddress.indexOf('/');
+    const machine = separator === -1 ? null : terminalAddress.slice(0, separator);
+    if (machine !== null && !allowedMachines.has(machine)) continue;
+    if (!isHcAddress(terminalAddress.slice(separator + 1)) || (row.state !== 'live' && row.state !== 'finished')) {
+      if (machine === null) localInventoryComplete = false;
+      continue;
+    }
+    if (row.state === 'finished') continue;
+    let detail: HcTerminal;
+    try {
+      detail = ownedTerminal(hc('get', ['--', terminalAddress], options), value => value === terminalAddress);
+    } catch (error) {
+      if (!(error instanceof HerdrCoreError)) throw error;
+      if (machine === null && error.reason !== 'unowned') localInventoryComplete = false;
+      continue;
+    }
+    if (detail.state !== 'live' || detail.labels[RH_LABEL.service] !== undefined) continue;
+    const seat = detail.labels[RH_LABEL.seat];
+    if (seat === undefined || !isWorkerSeat(seat)) continue;
+    const spaceId = detail.labels[HERDR_APP_LABEL.space] ?? null;
+    workers.push({
+      machine,
+      space_id: spaceId,
+      space_name: spaceId === null ? null : (spaceNamesById.get(`${machine ?? ''}/${spaceId}`) ?? null),
+      issue: detail.labels[RH_LABEL.issue] ?? null,
+      status: detail.status?.state ?? null,
+      status_ms: detail.status_ms ?? null,
+    });
+  }
+
+  return { machines, workers, local_inventory_complete: localInventoryComplete };
 }
 
 /** Local `t<n>` address, or remote `<machine>/.../t<n>` with non-empty parts, no whitespace/control bytes, and a valid local tail. */

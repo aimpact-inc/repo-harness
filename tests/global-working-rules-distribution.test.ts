@@ -317,12 +317,14 @@ function sectionBody(content: string, title: string): string {
 }
 
 describe("root rule invariants", () => {
-  test("root rule files stay standalone regular files within the 60-line budget", () => {
+  test("root rule files stay standalone regular files within the 35-line and 4000-byte budget", () => {
     for (const file of RULE_FILES) {
       const stat = lstatSync(join(ROOT, file));
+      const content = rootRules(file);
       expect(stat.isFile(), file).toBe(true);
       expect(stat.isSymbolicLink(), file).toBe(false);
-      expect(ruleLineCount(rootRules(file)), file).toBeLessThanOrEqual(60);
+      expect(ruleLineCount(content), file).toBeLessThanOrEqual(35);
+      expect(Buffer.byteLength(content, "utf-8"), file).toBeLessThanOrEqual(4000);
     }
   });
 

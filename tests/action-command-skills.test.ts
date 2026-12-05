@@ -4,7 +4,6 @@ import { existsSync, readFileSync } from "fs";
 import { join, posix } from "path";
 import { decodePlanBlock } from "../src/core/board/plan-block";
 import { REVIEW_SEVERITY_BAR } from "../src/core/review/finding-severity";
-import { REMOTE_ONLY_COMMANDS } from "../src/cli/installer/remote-only";
 
 // SSD-06 migration: the pre-cutover 19-facade public action command surface
 // (all living flat under assets/skill-commands/) collapses into the plan's
@@ -633,11 +632,35 @@ describe("repo-harness action command skills", () => {
     expect(acceptor).toContain("review_publish_unknown");
     expect(acceptor).toContain("model_relation");
     // M32: reviewers read CI and the recorded evidence. #2936: a FAIL needs a P0 or P1; a merge needs a PASS. #3190: two rounds; a P2 stays in the review record.
+    // #3886: acceptor.md §1/§2.2/§3 owns review depth, rounds, carry and REVIEW_SEVERITY_BAR; orchestrator.md §9.4 owns the auto-pilot merge bar.
     const flat = (text: string) => text.replace(/\s+/g, " ");
     expect(flat(acceptor)).toContain(REVIEW_SEVERITY_BAR);
+    expect(flat(acceptor)).toContain("fix_delta_files");
     for (const file of ["AGENTS.md", "CLAUDE.md"]) {
-      expect(flat(readFileSync(join(ROOT, file), "utf8"))).toContain(REVIEW_SEVERITY_BAR);
+      const rootDoc = flat(readFileSync(join(ROOT, file), "utf8"));
+      expect(rootDoc).toContain("(assets/skills/repo-harness-issue-flow/references/acceptor.md#1-who-accepts)");
+      expect(rootDoc).toContain("(assets/skills/repo-harness-issue-flow/references/acceptor.md#22-rounds)");
+      expect(rootDoc).toContain("(assets/skills/repo-harness-issue-flow/references/acceptor.md#3-findings)");
+      expect(rootDoc).toContain("(assets/skills/repo-harness-issue-flow/references/orchestrator.md#94-auto-pilot-mode)");
+      expect(rootDoc).not.toContain("fix_delta_files");
+      expect(rootDoc).not.toContain(REVIEW_SEVERITY_BAR);
     }
+    const issueFlowSkill = flat(readSkillPackage("repo-harness-issue-flow"));
+    expect(issueFlowSkill).toContain("(references/acceptor.md#1-who-accepts)");
+    expect(issueFlowSkill).toContain("(references/acceptor.md#22-rounds)");
+    expect(issueFlowSkill).toContain("(references/acceptor.md#3-findings)");
+    expect(issueFlowSkill).toContain("(references/orchestrator.md#94-auto-pilot-mode)");
+    expect(issueFlowSkill).not.toContain("fix_delta_files");
+    const flowDoc = flat(readFileSync(join(ROOT, "docs/reference-configs/agentic-development-flow.md"), "utf8"));
+    expect(flowDoc).toContain("(../../assets/skills/repo-harness-issue-flow/references/acceptor.md#1-who-accepts)");
+    expect(flowDoc).toContain("(../../assets/skills/repo-harness-issue-flow/references/acceptor.md#22-rounds)");
+    expect(flowDoc).toContain("(../../assets/skills/repo-harness-issue-flow/references/acceptor.md#3-findings)");
+    expect(flowDoc).toContain("(../../assets/skills/repo-harness-issue-flow/references/orchestrator.md#94-auto-pilot-mode)");
+    expect(flowDoc).not.toContain("fix_delta_files");
+    expect(flowDoc).not.toContain(REVIEW_SEVERITY_BAR);
+    expect(flat(orchestrator)).not.toContain("fix_delta_files");
+    expect(flat(orchestrator)).toContain("(acceptor.md#1-who-accepts)");
+    expect(flat(orchestrator)).toContain("(acceptor.md#22-rounds)");
     expect(flat(acceptor)).toContain("Never rerun a passing typecheck or test.");
     expect(flat(acceptor)).toContain("After a round-2 blocking finding, order one focused fix check on the same PR (`Round: 3`, `Reading: fix check`) by the failing reviewer only");
     expect(flat(acceptor)).toContain("A `FAIL` has at least one P0 or P1 finding. A P2 and a P3 do not block a merge: a `PASS` record carries them in the review record. Rule 3 decides what follows a `FAIL` in round 2. A merge always needs a `PASS` record.");
@@ -721,7 +744,7 @@ describe("repo-harness action command skills", () => {
     expect(skill).toContain("Never call `rh publication merge`");
   });
 
-  test("repo-harness-cloud-bridge covers every remote_only command, Remote Control hand-off, token boundary, and #3880 GraphQL limit", () => {
+  test("repo-harness-cloud-bridge points to rh commands --json and rh doctor --json without duplicating command lists", () => {
     const skill = readSkillPackage("repo-harness-cloud-bridge");
     const frontmatter = skill.match(/^---\n([\s\S]*?)\n---/)?.[1] ?? "";
     const flagged = skill.split("\n").filter((line) => RUNTIME_RED_FLAGS.some((pattern) => pattern.test(line)));
@@ -732,10 +755,8 @@ describe("repo-harness action command skills", () => {
     expect(flagged).toEqual([]);
     expect(skill).toContain("Bot entrypoint.");
     expect(skill).toContain("rh doctor --json");
-    expect(skill).toContain("REMOTE_ONLY_COMMANDS");
-    for (const command of REMOTE_ONLY_COMMANDS) {
-      expect(skill, `missing remote_only command: ${command}`).toContain(`rh ${command}`);
-    }
+    expect(skill).toContain("rh commands --json");
+    expect(skill).not.toContain("REMOTE_ONLY_COMMANDS");
     expect(skill).toContain("Remote Control");
     expect(skill).toContain("GitHub App");
     expect(skill).toContain("personal access token (PAT)");

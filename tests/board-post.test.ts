@@ -8,6 +8,8 @@ import {
 } from '../src/core/board/post';
 import { decodePlanBlock, PLAN_COMMENT_HEADER } from '../src/core/board/plan-block';
 import { isAutopilotParkReleased, MERGE_HOLD_HEADER, MERGE_HOLD_RELEASED_HEADER, parseHoldDurationMs, parseMergeHoldRelease, readMergeHold, renderMergeHoldComment } from '../src/core/board/merge';
+import { RELEASE_SET_GO_HEADER } from '../src/core/board/owner-inbox';
+import { protocolComments } from '../src/core/board/protocol-comments';
 import {
   ACCEPTANCE_DISPOSITION_HEADER,
   ADVISOR_PLAN_HEADER,
@@ -136,6 +138,31 @@ describe('each kind renders one comment that its own parser reads back with the 
     expect(readMergeHold(page([{ url: PLAN_URL, body: stop, created_at: '2026-11-16T09:00:00Z' }, { url: DECISION, body, created_at: '2026-11-16T10:00:00Z' }]), false, SHA).status).toBe('held');
   });
 
+  test('a Claude Cloud park release does not clear an owner park', () => {
+    const park = renderPostBody(decodePostFields('hold', { park: 'high_security_uncertain', reason: 'confirm I1' }));
+    const release = renderPostBody(decodePostFields('release', { category: 'high_security_uncertain', subject: SHA, reason: 'go' }));
+    const thread = page([{ url: PLAN_URL, body: park, created_at: '2026-11-16T09:00:00Z' }, { url: DECISION, body: release }]);
+    const [hold, reply] = thread.comments;
+    const cloudThread = { ...thread, comments: [hold!, { ...reply!, performed_via_github_app: { slug: 'claude' } }] };
+    expect(isAutopilotParkReleased(cloudThread, 'high_security_uncertain', SHA)).toBe(false);
+    expect(readMergeHold(cloudThread, false, SHA).status).toBe('held');
+  });
+
+  test('a Claude Cloud release does not clear a merge hold', () => {
+    const hold = renderPostBody(decodePostFields('hold', { reason: 'owner said stop' }));
+    const release = renderPostBody(decodePostFields('release', { reason: 'go' }));
+    const thread = page([{ url: PLAN_URL, body: hold }, { url: DECISION, body: release, created_at: '2026-11-16T10:05:00Z' }]);
+    const [record, reply] = thread.comments;
+    expect(readMergeHold({ ...thread, comments: [record!, { ...reply!, performed_via_github_app: { slug: 'claude' } }] }, false).status).toBe('held');
+  });
+
+  test('a Claude Cloud release-set-go comment supplies no local protocol entry', () => {
+    const body = renderPostBody(decodePostFields('release-set-go', { reason: 'Ship the release' }));
+    const thread = page([{ url: PLAN_URL, body }]);
+    const cloud = { ...thread.comments[0]!, performed_via_github_app: { slug: 'claude' } };
+    expect(protocolComments({ ...thread, comments: [cloud] }, RELEASE_SET_GO_HEADER)).toEqual([]);
+  });
+
   test('disposition: the parser returns the record, subject and findings of the fields', () => {
     const body = renderPostBody(decodePostFields('disposition', DISPOSITION_FIELDS));
     expect(body.split('\n')[0]).toBe(ACCEPTANCE_DISPOSITION_HEADER);
@@ -147,6 +174,15 @@ describe('each kind renders one comment that its own parser reads back with the 
     const body = renderPostBody(decodePostFields('question', QUESTION_FIELDS));
     expect(body.split('\n')[0]).toBe(BOUNDARY_QUESTION_HEADER);
     expect(openQuestions(page([{ url: PLAN_URL, body }]))).toEqual({ status: 'observed', questions: [{ url: PLAN_URL, created_at: '2026-11-16T10:00:00Z' }] });
+  });
+
+  test('an unanswered Claude Cloud boundary question appears in openQuestions', () => {
+    const body = renderPostBody(decodePostFields('question', QUESTION_FIELDS));
+    const thread = page([{ url: QUESTION_URL, body }]);
+    const cloud = { ...thread.comments[0]!, performed_via_github_app: { slug: 'claude' } };
+    expect(openQuestions({ ...thread, comments: [cloud] })).toEqual({
+      status: 'observed', questions: [{ url: cloud.url, created_at: cloud.created_at }],
+    });
   });
 
   test('decision: round-trips through parseDecisionComment and closes the referenced boundary question', () => {

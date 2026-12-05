@@ -79,20 +79,114 @@ export function resolvePackageLocalArchctx(consumerRoot?: string, requiredVersio
   return { binaryPath: realBinary, nodeRange: ARCHCONTEXT_NODE_RANGE, packageRoot: realPackage, version: requiredVersion };
 }
 
-const DEFAULT_TRUSTED_NODE_CANDIDATE_SOURCE = () => trustedNodeCandidates(userInfo().homedir);
 const compatibleNodeRuntimeCache = new Map<string, string>();
+const WINDOWS_NODE_VERSION_DIR = /^v(\d+)\.(\d+)\.(\d+)$/;
 
-function compatibleNodeRuntimeCacheKey(env: NodeJS.ProcessEnv): string {
-  return JSON.stringify([env.REPO_HARNESS_NODE_BIN ?? '', env.PATH ?? '', env.PATHEXT ?? '']);
+function envLookup(env: NodeJS.ProcessEnv, key: string, platform: NodeJS.Platform): string | undefined {
+  if (env[key] !== undefined) return env[key];
+  if (platform !== 'win32') return undefined;
+  const lower = key.toLowerCase();
+  for (const [entryKey, value] of Object.entries(env)) {
+    if (entryKey.toLowerCase() === lower && value !== undefined) return value;
+  }
+  return undefined;
+}
+
+function windowsNodeHome(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string {
+  for (const key of ['HOME', 'USERPROFILE'] as const) {
+    const value = envLookup(env, key, platform)?.trim();
+    if (value && isAbsolute(value)) return value;
+  }
+  return userInfo().homedir;
+}
+
+function compareVersionDirsDesc(left: string, right: string): number {
+  const a = WINDOWS_NODE_VERSION_DIR.exec(left);
+  const b = WINDOWS_NODE_VERSION_DIR.exec(right);
+  if (!a || !b) return right.localeCompare(left);
+  for (let i = 1; i <= 3; i += 1) {
+    const diff = Number(b[i]) - Number(a[i]);
+    if (diff !== 0) return diff;
+  }
+  return right.localeCompare(left);
+}
+
+/**
+ * Windows Node candidates outside PATH: first the private runtime bootstrapped
+ * by `install.ps1` under `<repoHarnessHome>/runtime/node/v<version>/node.exe`
+ * (newest semver first), then standard Windows Node install directories.
+ */
+export function windowsArchitectureNodeCandidates(
+  home: string,
+  env: NodeJS.ProcessEnv = {},
+  platform: NodeJS.Platform = process.platform,
+): string[] {
+  if (platform !== 'win32') return [];
+  const candidates: string[] = [];
+  const explicitHarnessHome = envLookup(env, 'REPO_HARNESS_HOME', platform)?.trim();
+  const harnessHome = explicitHarnessHome && isAbsolute(explicitHarnessHome)
+    ? explicitHarnessHome
+    : isAbsolute(home) ? join(home, '.repo-harness') : null;
+  const bootstrapRoot = harnessHome === null ? null : join(harnessHome, 'runtime', 'node');
+  const bootstrapStat = bootstrapRoot === null ? undefined : lstatSync(bootstrapRoot, { throwIfNoEntry: false });
+  if (bootstrapRoot !== null && bootstrapStat?.isDirectory() && !bootstrapStat.isSymbolicLink()) {
+    const versionDirs = readdirSync(bootstrapRoot, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && !entry.isSymbolicLink() && WINDOWS_NODE_VERSION_DIR.test(entry.name))
+      .map((entry) => entry.name)
+      .sort(compareVersionDirsDesc);
+    for (const dir of versionDirs) {
+      candidates.push(join(bootstrapRoot, dir, 'node.exe'));
+    }
+  }
+  const programFiles = envLookup(env, 'ProgramFiles', platform);
+  if (programFiles === undefined) {
+    if (process.platform === 'win32') candidates.push('C:\\Program Files\\nodejs\\node.exe');
+  } else if (programFiles.trim() && isAbsolute(programFiles.trim())) {
+    candidates.push(join(programFiles.trim(), 'nodejs', 'node.exe'));
+  }
+  const localAppData = envLookup(env, 'LOCALAPPDATA', platform);
+  if (localAppData === undefined) {
+    if (isAbsolute(home)) candidates.push(join(home, 'AppData', 'Local', 'Programs', 'nodejs', 'node.exe'));
+  } else if (localAppData.trim() && isAbsolute(localAppData.trim())) {
+    candidates.push(join(localAppData.trim(), 'Programs', 'nodejs', 'node.exe'));
+  }
+  return [...new Set(candidates)];
+}
+
+function defaultTrustedNodeCandidates(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string[] {
+  if (platform !== 'win32') return trustedNodeCandidates(userInfo().homedir);
+  const home = windowsNodeHome(env, platform);
+  return [...new Set([
+    ...windowsArchitectureNodeCandidates(home, env, platform),
+    ...(process.platform === 'win32' ? trustedNodeCandidates(home) : []),
+  ])];
+}
+
+function compatibleNodeRuntimeCacheKey(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string {
+  const base = [
+    envLookup(env, 'REPO_HARNESS_NODE_BIN', platform) ?? '',
+    envLookup(env, 'PATH', platform) ?? '',
+    envLookup(env, 'PATHEXT', platform) ?? '',
+  ];
+  if (platform === 'win32') {
+    base.push(
+      envLookup(env, 'REPO_HARNESS_HOME', platform) ?? '',
+      envLookup(env, 'HOME', platform) ?? '',
+      envLookup(env, 'USERPROFILE', platform) ?? '',
+      envLookup(env, 'ProgramFiles', platform) ?? '',
+      envLookup(env, 'LOCALAPPDATA', platform) ?? '',
+    );
+  }
+  return JSON.stringify(base);
 }
 
 export function clearCompatibleNodeRuntimeCacheForTests(): void {
   compatibleNodeRuntimeCache.clear();
 }
 
-function isCachedNodeRuntimeUsable(path: string): boolean {
+function isCachedNodeRuntimeUsable(path: string, platform: NodeJS.Platform): boolean {
   if (!existsSync(path)) return false;
-  if (process.platform === 'win32') return true;
+  if (platform === 'win32') return true;
   try {
     accessSync(path, fsConstants.X_OK);
     return true;
@@ -101,31 +195,40 @@ function isCachedNodeRuntimeUsable(path: string): boolean {
   }
 }
 
+export interface ResolveCompatibleNodeOptions extends Pick<ArchctxProviderOptions, 'deadlineMs' | 'nowMs'> {
+  readonly platform?: NodeJS.Platform;
+  readonly versionOf?: (candidate: string) => string | null;
+}
+
 /**
  * Resolution order: the explicit `REPO_HARNESS_NODE_BIN` authority, then the
- * inherited PATH, then the shared trusted-candidate scan. The third tier exists
- * because the bounded verifier's env scrub strips the `REPO_HARNESS_` prefix
- * whole, so a gate that reaches the architecture projection inside the sandbox
- * sees neither the explicit runtime nor an nvm-managed Node on its protected
- * PATH. Every tier applies the same `ARCHCONTEXT_NODE_RANGE` check and the
- * exhausted case still fails closed.
+ * inherited PATH, then the shared trusted-candidate scan (on Windows, starting
+ * with the private Node runtime bootstrapped by `install.ps1`). The third tier
+ * exists because the bounded verifier's env scrub strips `REPO_HARNESS_*` and
+ * Bun-only Windows keeps the bootstrapped Node off the user's PATH. Every tier
+ * applies the same `ARCHCONTEXT_NODE_RANGE` check and fails closed when none
+ * matches.
  */
 export function resolveCompatibleNodeRuntime(
   env: NodeJS.ProcessEnv,
-  trustedCandidateSource: () => readonly string[] = DEFAULT_TRUSTED_NODE_CANDIDATE_SOURCE,
-  budget: Pick<ArchctxProviderOptions, 'deadlineMs' | 'nowMs'> = {},
+  trustedCandidateSource?: () => readonly string[],
+  budget: ResolveCompatibleNodeOptions = {},
 ): string {
+  const platform = budget.platform ?? process.platform;
   const callerLimitsProbe = budget.deadlineMs !== undefined && budget.deadlineMs - (budget.nowMs ?? Date.now)() <= 5_000;
-  const cacheable = trustedCandidateSource === DEFAULT_TRUSTED_NODE_CANDIDATE_SOURCE && !callerLimitsProbe;
-  const cacheKey = cacheable ? compatibleNodeRuntimeCacheKey(env) : null;
+  const cacheable = trustedCandidateSource === undefined
+    && budget.platform === undefined
+    && budget.versionOf === undefined
+    && !callerLimitsProbe;
+  const cacheKey = cacheable ? compatibleNodeRuntimeCacheKey(env, platform) : null;
   if (cacheKey !== null) {
     const cached = compatibleNodeRuntimeCache.get(cacheKey);
     if (cached !== undefined) {
-      if (isCachedNodeRuntimeUsable(cached)) return cached;
+      if (isCachedNodeRuntimeUsable(cached, platform)) return cached;
       compatibleNodeRuntimeCache.delete(cacheKey);
     }
   }
-  const version = (candidate: string): string | null => {
+  const version = budget.versionOf ?? ((candidate: string): string | null => {
     const timeoutMs = remainingTimeout(budget, 5_000, 'Node runtime selection');
     const deadlineMs = budget.deadlineMs === undefined ? undefined : budget.nowMs === undefined
       ? Math.min(budget.deadlineMs, Date.now() + timeoutMs)
@@ -142,16 +245,20 @@ export function resolveCompatibleNodeRuntime(
       throw new ArchctxClientError({ code: 'RH_ARCHCTX_TIMEOUT', action: 'retry', message: 'architecture projection timeout before Node runtime selection' });
     }
     return result.ok ? result.stdout.trim().replace(/^v/, '') : null;
-  };
-  const pathValue = env.PATH ?? '';
+  });
+  const explicit = envLookup(env, 'REPO_HARNESS_NODE_BIN', platform);
+  const pathValue = envLookup(env, 'PATH', platform) ?? '';
+  const pathExt = envLookup(env, 'PATHEXT', platform);
+  const candidateSource = trustedCandidateSource ?? (() => defaultTrustedNodeCandidates(env, platform));
   let trustedCandidates: readonly string[] = [];
   const selected = selectCompatibleNode({
     range: ARCHCONTEXT_NODE_RANGE,
-    explicit: env.REPO_HARNESS_NODE_BIN,
+    explicit,
     pathValue,
-    pathExt: env.PATHEXT,
-    candidates: () => (trustedCandidates = trustedCandidateSource()),
+    pathExt,
+    candidates: () => (trustedCandidates = candidateSource()),
     versionOf: version,
+    platform,
   });
   if (selected.status === 'selected') {
     if (cacheKey !== null) compatibleNodeRuntimeCache.set(cacheKey, selected.path);
@@ -162,11 +269,15 @@ export function resolveCompatibleNodeRuntime(
     if (selected.reason === 'not-executable') throw new Error('REPO_HARNESS_NODE_BIN is not an executable file');
     throw new Error(`REPO_HARNESS_NODE_BIN must satisfy Node ${ARCHCONTEXT_NODE_RANGE}`);
   }
+  const windowsFix = platform === 'win32'
+    ? ' Fix: rerun `irm https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/install.ps1 | iex` (or run `winget install OpenJS.NodeJS.LTS`), or set REPO_HARNESS_NODE_BIN.'
+    : '';
   throw new Error(
     `archctx requires Node ${ARCHCONTEXT_NODE_RANGE}; no compatible node executable was found. `
     + `Scanned sources: REPO_HARNESS_NODE_BIN (unset), `
     + `PATH (${pathValue || '(empty)'}), `
-    + `trusted candidates (${trustedCandidates.length > 0 ? trustedCandidates.join(', ') : '(none)'})`,
+    + `trusted candidates (${trustedCandidates.length > 0 ? trustedCandidates.join(', ') : '(none)'})`
+    + windowsFix,
   );
 }
 

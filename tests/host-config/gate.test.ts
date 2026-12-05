@@ -2,6 +2,7 @@ import { afterEach, expect, test } from 'bun:test';
 import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { MANAGED_TAG } from '../../src/core/adoption/managed-hook-config';
 import type { FragmentEdit, HostConfigStrategy, HostPath } from '../../src/core/host-config/types';
 import {
   AntigravityHooksPathError,
@@ -28,7 +29,8 @@ import {
   type WholePathLinkOps,
 } from '../../src/effects/host-config/whole-path';
 import { hostConfigPaths, hostConfigPathsAt, migrateLedgerSchema, parseLedger, putVault, readProjectedLedger, replaceTarget } from '../../src/effects/host-config/store';
-import { hookRenderingKey, jsonFragment, removeJsonHookCommand } from '../../src/core/host-config/json-fragment';
+import { CODEGRAPH_PERMISSION_RULE, CODEGRAPH_PERMISSION_SELECTOR } from '../../src/core/host-config/claude-config';
+import { hookRenderingKey, jsonFragment, removeJsonFragment, removeJsonHookCommand } from '../../src/core/host-config/json-fragment';
 import { sha256Prefixed } from '../../src/core/evidence/sha256';
 import { tomlFragment } from '../../src/core/host-config/toml-fragment';
 import { markedBlock } from '../../src/core/host-config/marked-block';
@@ -350,6 +352,68 @@ test.each([
   expect(f.gate().revert([path], { dryRun: true })).toEqual([{ path, action: 'released' }]);
   expect(f.gate().revert([path])).toEqual([{ path, action: 'released' }]);
   expect({ bytes: readFileSync(path, 'utf8'), recorded: Object.keys(f.ledger().files) }).toEqual({ bytes: reset, recorded: [] });
+});
+
+test('reinstall across separate apply calls keeps a user-reset Claude settings file on revert', () => {
+  const f = fixture();
+  const path = join(f.home, '.claude', 'settings.json');
+  const reset = '{}\n';
+  const install = () => {
+    expect(f.gate().apply([{ path, fragments: [
+      { owner: 'core', selector: 'statusLine', kind: 'add', strategy: jsonFragment, value: { type: 'command', command: 'rh statusline' } },
+    ] }]).written).toEqual([path]);
+    expect(f.gate().apply([{ path, fragments: [
+      { owner: 'architecture', selector: CODEGRAPH_PERMISSION_SELECTOR, kind: 'add', strategy: jsonFragment, value: CODEGRAPH_PERMISSION_RULE },
+    ] }]).written).toEqual([path]);
+  };
+  install();
+  writeFileSync(path, reset);
+  install();
+  expect(f.gate().revert([path])).toMatchObject([{ path, action: 'text_removed' }]);
+  expect(readFileSync(path, 'utf8')).toBe(reset);
+});
+
+test.each([
+  ['a partial JSON reset', (content: string) => {
+    const { at, removed, inserted } = removeJsonFragment(content, 'statusLine');
+    return content.slice(0, at) + inserted + content.slice(at + removed.length);
+  }],
+  ['a whitespace-only hook change', (content: string) => {
+    const { start } = jsonFragment.locate(content, 'hooks.Stop[default]')!;
+    return content.slice(0, start + 1) + ' ' + content.slice(start + 1);
+  }],
+] as const)('reinstall after %s keeps the file on revert', (_trigger, edit) => {
+  const f = fixture();
+  const path = join(f.home, '.claude', 'settings.json');
+  const stop = { hooks: [{ type: 'command', command: `: ${MANAGED_TAG}; repo-harness-hook Stop --route default` }] };
+  const install = () => f.gate().apply([{ path, fragments: [
+    { owner: 'core', selector: 'hooks.Stop[default]', kind: 'add', strategy: jsonFragment, value: stop },
+    { owner: 'core', selector: 'statusLine', kind: 'add', strategy: jsonFragment, value: { type: 'command', command: 'rh statusline' } },
+  ] }]);
+
+  install();
+  writeFileSync(path, edit(readFileSync(path, 'utf8')));
+  install();
+  f.gate().revert([path]);
+  expect(existsSync(path)).toBe(true);
+  expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({});
+});
+
+test('reinstall after a partial TOML reset keeps the file on revert', () => {
+  const f = fixture();
+  const path = join(f.home, '.codex', 'config.toml');
+  const root = 'default_mode_request_user_input = true\n';
+  const install = () => f.gate().apply([{ path, fragments: [
+    { owner: 'core', selector: 'default_mode_request_user_input', kind: 'add', strategy: tomlFragment, value: root },
+    { owner: 'architecture', selector: 'mcp_servers.codegraph', kind: 'add', strategy: tomlFragment, value: '[mcp_servers.codegraph]\ncommand = "cg"\n' },
+  ] }]);
+
+  install();
+  writeFileSync(path, root);
+  install();
+  f.gate().revert([path]);
+  expect(existsSync(path)).toBe(true);
+  expect(readFileSync(path, 'utf8').trim()).toBe('');
 });
 
 test('a created file with one fragment the user took out and one intact: the revert takes out the intact text and keeps the file', () => {

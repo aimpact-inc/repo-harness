@@ -344,8 +344,10 @@ export function projectedLedgerPaths(paths: HostConfigPaths, exclude?: LegacyIde
   return readProjectedLedger(paths, exclude).paths;
 }
 
-export function writeLedger(paths: HostConfigPaths, ledger: HostConfigLedger): void {
-  writeLedgerBytes(paths, Buffer.from(`${JSON.stringify(ledger, null, 2)}\n`, 'utf8'));
+export function writeLedger(paths: HostConfigPaths, ledger: HostConfigLedger, beforeWrite?: (bytes: Buffer) => void): void {
+  const bytes = Buffer.from(`${JSON.stringify(ledger, null, 2)}\n`, 'utf8');
+  beforeWrite?.(bytes);
+  writeLedgerBytes(paths, bytes);
 }
 
 /** Put back a transaction's ledger snapshot byte for byte, in the protocol that its writer reads. */
@@ -357,6 +359,10 @@ export function writeLedgerBytes(paths: HostConfigPaths, bytes: Buffer): void {
 export function repositoryLedgerLayout(harness: string, key: string): HostConfigPaths {
   const root = join(harness, 'config', 'repos', key);
   return { harness, root, ledger: join(root, 'ledger.json'), vault: join(root, 'vault') };
+}
+
+export function legacyRepositoryExcludesPathAt(harness: string): string {
+  return join(harness, 'repository-excludes.json');
 }
 
 /** Every repository ledger, also of a repository that left the registry or is gone: uninstall reverts each. */

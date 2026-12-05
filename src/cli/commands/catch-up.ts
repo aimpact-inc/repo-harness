@@ -1,4 +1,5 @@
 import { Command, InvalidArgumentError } from 'commander';
+import { declareCommandEnvironment } from '../installer/command-environment';
 import type { CatchUpOptions } from './catch-up-actions';
 
 const actions = () => import('./catch-up-actions');
@@ -11,7 +12,7 @@ function maxItems(value: string): number {
 }
 
 export function buildCatchUpCommand(): Command {
-  return new Command('catch-up')
+  return declareCommandEnvironment(new Command('catch-up'), 'both')
     .description('Read a cross-repository brief from the development activity snapshot')
     .option('--json', 'Print the snapshot as one JSON line')
     .option('--repo <path>', 'Show a registered root; repeat to select more roots', (value: string, previous: string[]) => [...previous, value], [])
