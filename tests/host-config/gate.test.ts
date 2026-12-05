@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from 'bun:test';
 import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { MANAGED_TAG } from '../../src/core/adoption/managed-hook-config';
 import type { FragmentEdit, HostConfigStrategy, HostPath } from '../../src/core/host-config/types';
 import {
@@ -791,6 +791,46 @@ test.skipIf(process.platform === 'win32')('a projected package skill link to a f
   expect(readlinkSync(path)).toBe(foreign);
   expect(readProjectedLedger(hostConfigPaths({ HOME: f.home })).paths[path]).toBeUndefined();
 });
+
+test.skipIf(process.platform === 'win32').each(['same target', 'another target string', 'regular file', 'no record'] as const)(
+  'checks the ledger before refreshing an Antigravity staged link (%s)',
+  (kind) => {
+    const f = fixture();
+    const path = join(f.home, '.gemini/config/skills/think');
+    const target = join(f.home, '.agents/skills/think');
+    mkdirSync(target, { recursive: true });
+    writeFileSync(join(target, 'SKILL.md'), '# staged\n');
+    const gate = f.gate();
+    const write = { path, owner: 'core', entry: { type: 'symlink' as const, target } };
+    if (kind === 'no record') {
+      mkdirSync(dirname(path), { recursive: true });
+    } else {
+      gate.writePaths([write]);
+      renameSync(path, path + '.parked');
+    }
+    const currentTarget = kind === 'another target string' ? relative(dirname(path), target) : target;
+    if (kind === 'regular file') writeFileSync(path, target);
+    else symlinkSync(currentTarget, path);
+    const identity = observeEntryIdentity(path)!;
+    const paths = hostConfigPaths({ HOME: f.home });
+    const before = readProjectedLedger(paths).paths[path];
+    expect(identity).not.toBe(before?.identity);
+    const preview = gate.planPaths([write]);
+    expect(readProjectedLedger(paths).paths[path]).toEqual(before);
+    if (kind === 'same target') {
+      expect(preview.refusals).toEqual([]);
+      gate.writePaths([write]);
+      expect(readProjectedLedger(paths).paths[path]).toEqual({ ...before, identity });
+    } else {
+      expect(preview.refusals).toHaveLength(1);
+      expect(() => gate.writePaths([write])).toThrow(expect.objectContaining({ code: 'host_config_replacement_refused' }));
+      expect(readProjectedLedger(paths).paths[path]).toEqual(before);
+    }
+    expect(observeEntryIdentity(path)).toBe(identity);
+    if (kind === 'regular file') expect(readFileSync(path, 'utf8')).toBe(target);
+    else expect(readlinkSync(path)).toBe(currentTarget);
+  },
+);
 
 test('a delegated writer runs only on paths that rh may write; a replaced path stays a file; a rollback undoes a revert of a replaced file', () => {
   const f = fixture();

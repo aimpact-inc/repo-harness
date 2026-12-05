@@ -5,7 +5,7 @@ import { bunGlobalPackageRoot, expectedSkillProjections } from './skill-projecti
 import { configurationReceiptPath } from './configuration-ownership';
 import { expectedOf, hostConfigPaths, hostConfigPathsAt, observeFile, putVault, readLedger, removeTarget, replaceTarget, resolveHostPath } from '../../effects/host-config/store';
 import { ensureSelfIgnoringDirectory, isSelfIgnoreGuard, SELF_IGNORE_NAME } from '../../effects/self-ignoring-directory';
-import { antigravityAgentsDirHostPath, antigravityMcpConfigHostPath, AntigravityHooksPathError, antigravitySkillsDirHostPath, canAdoptPackageSkillLink, openHostConfigGate, ownsPathEntry, piGlobalRulesHostPath, planPathRevert, recoverRetiredPathWrites, rollbackHostConfigTransaction, type AntigravityMcpUndo } from '../../effects/host-config/gate';
+import { antigravityAgentsDirHostPath, antigravityMcpConfigHostPath, AntigravityHooksPathError, antigravitySkillsDirHostPath, canAdoptHostSymlink, openHostConfigGate, ownsPathEntry, piGlobalRulesHostPath, planPathRevert, recoverRetiredPathWrites, rollbackHostConfigTransaction, type AntigravityMcpUndo } from '../../effects/host-config/gate';
 import { withHostConfigFileTransaction } from '../../effects/host-config/transaction-files';
 import { AGY_SEAT_AGENT_DIR_PATTERN } from '../../core/board/seat-launch';
 import { namingTomlFile } from '../../core/host-config/toml-fragment';
@@ -560,13 +560,14 @@ export function planSkillSync(
       const owner = ownerForInstallPath(path, env, catalog) ?? (record && isSurfaceOwner(record.owner) ? record.owner : null);
       if (owner === null || (!ownerEnabled(owner, plugins) && !record)) continue;
       const entry = lstatSync(path, { throwIfNoEntry: false });
+      const target = entry?.isSymbolicLink() ? readlinkSync(path) : undefined;
       const adopt = name === 'repo-harness' || selectedForHost(host, name) ? linkSources.get(name) : undefined;
-      if (entry?.isSymbolicLink() && !record && adopt !== undefined && readlinkSync(path) === adopt) {
+      if (!record && adopt !== undefined && target === adopt) {
         declared.set(key, { path, owner, adopt });
         continue;
       }
       if (entry && !ownsPathEntry(record, owner, key)
-        && !(entry.isSymbolicLink() && canAdoptPackageSkillLink(env, key, host, owner, record))) continue;
+        && !(target !== undefined && canAdoptHostSymlink(env, key, host, owner, record, target))) continue;
       if (!entry && name !== 'repo-harness' && !selectedForHost(host, name)) continue;
       declared.set(key, { path, owner });
     }
