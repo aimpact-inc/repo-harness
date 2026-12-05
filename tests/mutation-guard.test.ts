@@ -8,7 +8,6 @@ import { ANTIGRAVITY_GUARD_DENIAL } from '../src/cli/hook/host-adapter';
 import { runBashMutationGuard } from '../src/cli/hook/mutation-bash';
 import { runMutationGuard } from '../src/cli/hook/mutation-guard';
 import { bashSafetyDenial, ledgerCreated, registerInstallLedger } from '../src/cli/hook/safety-hook';
-import { antigravityGuardProbeLines } from '../src/cli/installer/targets/antigravity';
 import { createdPaths } from '../src/effects/host-config/path-records';
 import { hostConfigPaths } from '../src/effects/host-config/store';
 import { getRoute } from '../src/cli/hook/route-registry';
@@ -363,46 +362,6 @@ describe('safety hook: Bash host route', () => {
       // The refusal names the resolved outside path, so the local user can authorize it.
       expect(bashSafetyDenial('mv a.txt stage/*', repo, { repoRoot: repo, env, host: 'claude' })?.reason).toContain(`would remove or change ${out},`);
       expect(bashSafetyDenial('find -L stage -delete', repo, { repoRoot: repo, env, host: 'claude' })?.reason).toContain(`find following links would remove or change ${out},`);
-    } finally {
-      if (savedTmp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = savedTmp;
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  // #3963: on native Windows a line can run in cmd or PowerShell. Backslash spellings are POSIX fixture paths with `\` separators.
-  posixOnly('the Windows reading judges cmd and PowerShell removals and overwrites, and credential names match without case', () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), 'bash-safety-windows-')));
-    const savedTmp = process.env.TMPDIR;
-    try {
-      const repo = join(root, 'repo');
-      const out = join(root, 'out');
-      for (const dir of [join(repo, 'build'), out, join(root, 'home'), join(root, 'tmp')]) mkdirSync(dir, { recursive: true });
-      writeFileSync(join(out, 'victim.txt'), 'fixture\n');
-      writeFileSync(join(repo, 'build/old.txt'), 'fixture\n');
-      writeFileSync(join(repo, '.env'), 'TOKEN=fixture-only\n');
-      process.env.TMPDIR = join(root, 'tmp');
-      const env = { HOME: join(root, 'home'), REPO_HARNESS_WORKTREE_ROOT: join(root, 'managed') };
-      const scope = { repoRoot: repo, env, host: 'antigravity' as const };
-      const win = out.replaceAll('/', '\\');
-      const refuse = 'UserFileGuard';
-      const rows: Array<[string | null, string]> = [
-        [refuse, `del "${out}/victim.txt"`], [refuse, `erase /q ${win}\\victim.txt`], [refuse, `Remove-Item -LiteralPath '${win}\\victim.txt' -Force`],
-        [refuse, `Remove-Item -Path:${out}/victim.txt`], [refuse, `Set-Content -Value x -Path "${out}/victim.txt"`], [refuse, `Clear-Content ${out}/victim.txt`],
-        [refuse, `rd /s /q ${win}`], [refuse, `echo x > ${win}\\victim.txt`], [refuse, `Remove-Item ${out}/*.TXT`],
-        [refuse, 'Get-ChildItem | ForEach-Object { Remove-Item $_ }'],
-        ['CredentialGuard', 'type .ENV'], ['CredentialGuard', `Get-Content ${repo.replaceAll('/', '\\')}\\.Env`], ['CredentialGuard', 'cat AUTH.JSON'],
-        [null, 'del build\\old.txt'], [null, 'Remove-Item build/* -Recurse -Force -Confirm:$false'], [null, `'x' | Out-File -Append ${out}/victim.txt`],
-        [null, `echo x > ${win}\\new.txt`], [null, 'cd build && del old.txt'], [null, 'type .env.example'],
-      ];
-      const wrong = rows.flatMap(([guard, command]) => {
-        const actual = bashSafetyDenial(command, repo, scope, 'posix+windows')?.guard ?? null;
-        return actual === guard ? [] : [{ command: command.replaceAll(root, '$ROOT'), expected: guard, actual }];
-      });
-      expect(wrong).toEqual([]);
-      // The doctor probe submits native Windows forms, and the guard refuses each.
-      for (const line of antigravityGuardProbeLines('win32', join(repo, '.env'), join(out, 'victim.txt'))) {
-        expect(bashSafetyDenial(line, repo, scope, 'posix+windows')).not.toBeNull();
-      }
     } finally {
       if (savedTmp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = savedTmp;
       rmSync(root, { recursive: true, force: true });

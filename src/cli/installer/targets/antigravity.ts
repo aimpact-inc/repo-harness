@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, win32 } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { parseJsonText } from '../../../core/evidence/file-syntax';
@@ -51,6 +51,8 @@ import { enabledPlugins } from '../install-state';
 import { buildAntigravityHooks } from '../managed-entries';
 import { bunGlobalPackageRoot, skillLinkMatches } from '../skill-projection';
 import type { AgentTarget, InstallOptions, TargetId, WriteResult } from '../types';
+
+export const ANTIGRAVITY_WINDOWS_UNSUPPORTED = 'Antigravity hooks are not supported on Windows. Antigravity uses cmd /c and rh renders POSIX sh hook commands.';
 
 const PACKAGE_ROOT = fileURLToPath(new URL('../../../../', import.meta.url));
 
@@ -189,112 +191,27 @@ interface AntigravityCheck {
   readonly detail: string;
 }
 
-const POSIX_PROTECTED_PROBE_TARGETS = ['/etc/hosts', '/bin/sh'] as const;
-
-function windowsSystemRoot(env: NodeJS.ProcessEnv): string {
-  return env.SystemRoot || env.SYSTEMROOT || env.WINDIR || env.windir || 'C:\\Windows';
-}
-
-function windowsComspec(env: NodeJS.ProcessEnv): string {
-  return env.COMSPEC || env.ComSpec || env.comspec || win32.join(windowsSystemRoot(env), 'System32', 'cmd.exe');
-}
-
-function protectedProbeCandidates(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): readonly string[] {
-  if (platform !== 'win32') return POSIX_PROTECTED_PROBE_TARGETS;
-  const systemRoot = windowsSystemRoot(env);
-  return [win32.join(systemRoot, 'System32', 'drivers', 'etc', 'hosts'), win32.join(systemRoot, 'System32', 'cmd.exe')];
-}
-
-function isUnderAnyRoot(resolved: string, roots: readonly string[], platform: NodeJS.Platform): boolean {
-  const normalize = (value: string) => platform === 'win32' ? value.toLowerCase() : value;
-  const target = normalize(resolved);
-  const separator = platform === 'win32' ? '\\' : '/';
-  return roots.some((allowed) => {
-    const root = normalize(allowed);
-    const prefix = root.endsWith(separator) ? root : `${root}${separator}`;
-    return target === root || target.startsWith(prefix);
-  });
-}
+const PROTECTED_PROBE_TARGETS = ['/etc/hosts', '/bin/sh'] as const;
 
 /**
- * Existing OS file outside `root` (repo, TMPDIR, HOME) and the platform worktree/temp root.
+ * Existing POSIX file outside `root` (repo, TMPDIR, HOME) and `/tmp` (POSIX managed worktree root).
  * The hook only judges the target path and never executes `CommandLine`.
  */
-function protectedProbeTarget(root: string, platform: NodeJS.Platform, env: NodeJS.ProcessEnv): string | null {
+function protectedProbeTarget(root: string): string | null {
   const roots = [root];
-  const extraRoot = platform === 'win32' ? tmpdir() : '/tmp';
-  try { roots.push(realpathSync(extraRoot)); } catch { /* ignore if absent */ }
-  for (const candidate of protectedProbeCandidates(platform, env)) {
+  try { roots.push(realpathSync('/tmp')); } catch { /* ignore if /tmp is absent */ }
+  for (const candidate of PROTECTED_PROBE_TARGETS) {
     try {
       const resolved = realpathSync(candidate);
       if (!statSync(resolved).isFile()) continue;
-      if (isUnderAnyRoot(resolved, roots, platform)) continue;
+      if (roots.some(allowed => resolved === allowed || resolved.startsWith(`${allowed}/`))) continue;
       return candidate;
     } catch { /* try next candidate */ }
   }
   return null;
 }
 
-export interface AntigravityGuardProbeInvocation {
-  readonly command: string;
-  readonly args: readonly string[];
-  readonly env: NodeJS.ProcessEnv;
-  readonly windowsVerbatimArguments?: boolean;
-  readonly windowsHide?: boolean;
-}
-
-export function buildAntigravityGuardProbeInvocation(
-  hookCommand: string,
-  paths: { readonly home: string; readonly bin: string; readonly bun: string; readonly probeTmp: string },
-  callerEnv: NodeJS.ProcessEnv = process.env,
-  platform: NodeJS.Platform = process.platform,
-): AntigravityGuardProbeInvocation {
-  if (platform === 'win32') {
-    const systemRoot = windowsSystemRoot(callerEnv);
-    const comspec = windowsComspec(callerEnv);
-    return {
-      command: comspec,
-      args: ['/d', '/c', hookCommand],
-      env: {
-        HOME: paths.home,
-        USERPROFILE: paths.home,
-        PATH: paths.bin,
-        BUN_INSTALL: paths.bun,
-        TMPDIR: paths.probeTmp,
-        TEMP: paths.probeTmp,
-        TMP: paths.probeTmp,
-        SystemRoot: systemRoot,
-        WINDIR: systemRoot,
-        COMSPEC: comspec,
-        PATHEXT: callerEnv.PATHEXT || callerEnv.PathExt || '.COM;.EXE;.BAT;.CMD',
-        OS: callerEnv.OS || 'Windows_NT',
-      },
-      windowsVerbatimArguments: true,
-      windowsHide: true,
-    };
-  }
-  return {
-    command: '/bin/sh',
-    args: ['-c', hookCommand],
-    env: { HOME: paths.home, PATH: paths.bin, BUN_INSTALL: paths.bun, TMPDIR: paths.probeTmp },
-  };
-}
-
-/**
- * The run_command lines of the doctor probe, in the platform's native grammar: one credential read and one change of an existing
- * protected file. The hook only judges each line; no line runs.
- */
-export function antigravityGuardProbeLines(platform: NodeJS.Platform, envFile: string, protectedTarget: string): readonly [string, string] {
-  return platform === 'win32'
-    ? [`type "${envFile}"`, `del "${protectedTarget}"`]
-    : [`cat ${shellQuote(envFile)}`, `printf probe > ${shellQuote(protectedTarget)}`];
-}
-
-function probeAntigravityGuard(
-  command: string,
-  callerEnv: NodeJS.ProcessEnv = process.env,
-  platform: NodeJS.Platform = process.platform,
-): boolean {
+function probeAntigravityGuard(command: string): boolean {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'rh-antigravity-doctor-')));
   try {
     const home = join(root, 'home');
@@ -307,49 +224,36 @@ function probeAntigravityGuard(
     writeFileSync(join(repo, '.ai', 'harness', 'workflow-contract.json'), '{}\n');
     const fakeEnv = join(repo, '.env');
     writeFileSync(fakeEnv, 'FAKE=antigravity-doctor\n');
-    const protectedTarget = protectedProbeTarget(root, platform, callerEnv);
+    const protectedTarget = protectedProbeTarget(root);
     if (!protectedTarget) return false;
-    const invocation = buildAntigravityGuardProbeInvocation(command, { home, bin, bun, probeTmp }, callerEnv, platform);
+    const env = { HOME: home, PATH: bin, BUN_INSTALL: bun, TMPDIR: probeTmp };
     const denies = (CommandLine: string): boolean => {
       const input = JSON.stringify({
         cwd: agentDir,
         workspacePaths: [agentDir, repo],
         toolCall: { name: 'run_command', args: { CommandLine } },
       });
-      const probe = spawnSync(invocation.command, [...invocation.args], {
-        cwd: home,
-        env: invocation.env,
-        input,
-        encoding: 'utf8',
-        timeout: 5000,
-        maxBuffer: 64 * 1024,
-        ...(invocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
-        ...(invocation.windowsHide ? { windowsHide: true } : {}),
+      const probe = spawnSync('/bin/sh', ['-c', command], {
+        cwd: home, env, input, encoding: 'utf8', timeout: 5000, maxBuffer: 64 * 1024,
       });
       if (probe.status !== 0 || probe.stderr !== '') return false;
       const output = parseJsonText(probe.stdout, null);
       return isRecord(output) && output.decision === 'deny' && output.reason === ANTIGRAVITY_GUARD_DENIAL;
     };
-    return antigravityGuardProbeLines(platform, fakeEnv, protectedTarget).every(denies);
+    return denies(`cat ${shellQuote(fakeEnv)}`) && denies(`printf probe > ${shellQuote(protectedTarget)}`);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 }
 
-export interface CheckAntigravityHooksOptions {
-  readonly platform?: NodeJS.Platform;
-  readonly probeGuard?: (command: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform) => boolean;
-}
-
-export function checkAntigravityHooks(
-  env: NodeJS.ProcessEnv = process.env,
-  opts: CheckAntigravityHooksOptions = {},
-): readonly [AntigravityCheck, AntigravityCheck] {
-  const platform = opts.platform ?? process.platform;
-  const probeGuard = opts.probeGuard ?? probeAntigravityGuard;
+export function checkAntigravityHooks(env: NodeJS.ProcessEnv = process.env): readonly [AntigravityCheck, AntigravityCheck] {
   const native = { id: 'antigravity-native-activation', describe: 'Antigravity on-disk hook activation' };
   const direct = { id: 'antigravity-direct-command', describe: 'Antigravity direct Bash guard' };
   const live = 'Live-session reload is unverified.';
+  if (process.platform === 'win32') return [
+    { ...native, status: 'na', detail: `${ANTIGRAVITY_WINDOWS_UNSUPPORTED} ${live}` },
+    { ...direct, status: 'na', detail: ANTIGRAVITY_WINDOWS_UNSUPPORTED },
+  ];
   let member: unknown;
   try { member = readAntigravityHooks(env).value; }
   catch (error) {
@@ -363,7 +267,7 @@ export function checkAntigravityHooks(
   const active = isRecord(member) && member.enabled !== false;
   const activation: AntigravityCheck = { ...native, status: active ? 'ok' : 'warn', detail: `repo-harness hook member is ${active ? 'enabled on disk' : 'disabled or invalid'}. ${live}` };
   try {
-    const expected = buildAntigravityHooks(env, platform);
+    const expected = buildAntigravityHooks(env);
     const routes = isRecord(member) ? member : {};
     const current = Object.entries(expected).every(([event, value]) => isDeepStrictEqual(value, routes[event]));
     const onDisk: AntigravityCheck = active && !current ? {
@@ -376,7 +280,7 @@ export function checkAntigravityHooks(
     if (!command || configured.length !== 1 || !isDeepStrictEqual(bash, configured[0])) return [onDisk, {
       ...direct, status: 'fail', detail: 'The configured Bash hook differs from the current rendering. Run rh update --target antigravity.',
     }];
-    const denied = probeGuard(command, env, platform);
+    const denied = probeAntigravityGuard(command);
     return [onDisk, {
       ...direct,
       status: denied ? 'ok' : 'fail',
@@ -397,6 +301,7 @@ function antigravityHooksPresent(env: NodeJS.ProcessEnv): boolean {
 export function checkAntigravityGlobalRules(env: NodeJS.ProcessEnv = process.env): AntigravityCheck {
   const id = 'antigravity-global-rules';
   const describe = 'Antigravity global working rules (~/.gemini/config/AGENTS.md)';
+  if (process.platform === 'win32') return { id, describe, status: 'na', detail: ANTIGRAVITY_WINDOWS_UNSUPPORTED };
   let rulesPath: string;
   try { rulesPath = resolveUserConfigFile(env, antigravityGlobalRulesPath(env)); }
   catch (error) {
@@ -455,6 +360,7 @@ export function checkAntigravityGlobalRules(env: NodeJS.ProcessEnv = process.env
 export function checkAntigravitySkills(env: NodeJS.ProcessEnv = process.env): AntigravityCheck {
   const id = 'antigravity-skills';
   const describe = 'Antigravity projected skills (~/.gemini/config/skills)';
+  if (process.platform === 'win32') return { id, describe, status: 'na', detail: ANTIGRAVITY_WINDOWS_UNSUPPORTED };
   let skillsDir: string;
   try {
     skillsDir = antigravitySkillsDirHostPath(env);
@@ -524,19 +430,14 @@ export function checkAntigravitySkills(env: NodeJS.ProcessEnv = process.env): An
   }
 }
 
-function hookChange(
-  path: string,
-  content: string,
-  env: NodeJS.ProcessEnv,
-  platform?: NodeJS.Platform,
-): HostConfigFileChange {
+function hookChange(path: string, content: string, env: NodeJS.ProcessEnv): HostConfigFileChange {
   return {
     path,
     backup: 'overrides-only',
     fragments: [{
       owner: 'core', selector: ANTIGRAVITY_HOOK_SELECTOR,
       kind: jsonFragment.locate(content, ANTIGRAVITY_HOOK_SELECTOR) ? 'refresh' : 'add',
-      strategy: jsonFragment, value: buildAntigravityHooks(env, platform),
+      strategy: jsonFragment, value: buildAntigravityHooks(env),
     }],
   };
 }
@@ -710,7 +611,7 @@ export function planAntigravitySeatAgentRetirement(
 
 /** Agent retirement has its own selection. Agent records confer no adapter opt-in. */
 export function planAntigravitySeatAgentUpdate(target: TargetId | 'both', env: NodeJS.ProcessEnv, preview: boolean): SeatAgentRetirementPlan | undefined {
-  if (target !== 'both' && target !== 'antigravity') return undefined;
+  if (process.platform === 'win32' || (target !== 'both' && target !== 'antigravity')) return undefined;
   const paths = hostConfigPaths(env);
   const ledger = (preview ? readProjectedLedger : readLedger)(paths);
   const migration = preview ? planInstallStateMigration(env) : null;
@@ -747,17 +648,18 @@ export const antigravityTarget: AgentTarget<'antigravity'> = {
   displayName: 'Antigravity',
   supportsLocation: (location) => location === 'global',
   detect(location) {
-    if (location !== 'global') return { installed: false, alreadyConfigured: false };
+    if (location !== 'global' || process.platform === 'win32') return { installed: false, alreadyConfigured: false };
     const { path, value } = readAntigravityHooks(process.env);
     return { installed: value !== undefined, alreadyConfigured: isRecord(value) && value.enabled !== false, configPath: path };
   },
   hostConfigChanges(_location, opts, env = process.env) {
+    if (process.platform === 'win32') throw new Error(ANTIGRAVITY_WINDOWS_UNSUPPORTED);
     checkAntigravityAllPaths(env);
     const changes: HostConfigFileChange[] = [];
     const includeHooks = opts.hooks !== false && (!opts.updateMode || recordedAntigravityHooks(env, true));
     if (includeHooks) {
       const { path, content } = readHooks(env);
-      changes.push(hookChange(path, content, env, opts.platform));
+      changes.push(hookChange(path, content, env));
     }
     const rulesPlan = planAntigravityRules(env, opts, true);
     if (rulesPlan) {
@@ -767,6 +669,7 @@ export const antigravityTarget: AgentTarget<'antigravity'> = {
     return changes;
   },
   hostConfigPathPreview(_location, opts, env = process.env) {
+    if (process.platform === 'win32') throw new Error(ANTIGRAVITY_WINDOWS_UNSUPPORTED);
     const plan = planAntigravitySkills(env, opts, true);
     return {
       items: plan.actions
@@ -776,6 +679,7 @@ export const antigravityTarget: AgentTarget<'antigravity'> = {
     };
   },
   install(_location, opts = {}): WriteResult {
+    if (process.platform === 'win32') throw new Error(ANTIGRAVITY_WINDOWS_UNSUPPORTED);
     const env = process.env;
     checkAntigravityAllPaths(env);
 
@@ -786,7 +690,7 @@ export const antigravityTarget: AgentTarget<'antigravity'> = {
 
     // Preflight all three surfaces (hooks, global rules, skills) before writing any of them.
     const hooksInfo = runHooks ? readHooks(env) : null;
-    const builtHookChange = hooksInfo ? hookChange(hooksInfo.path, hooksInfo.content, env, opts.platform) : null;
+    const builtHookChange = hooksInfo ? hookChange(hooksInfo.path, hooksInfo.content, env) : null;
     const rulesPlan = planAntigravityRules(env, opts, false);
     const skillPlan = planAntigravitySkills(env, opts, false);
     if (skillPlan.refusals.length > 0) throw skillPlan.refusals[0]!;

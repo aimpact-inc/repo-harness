@@ -15,14 +15,7 @@ import { hostConfigPaths, readLedger } from '../../src/effects/host-config/store
 import { supportedPathRecord } from '../../src/cli/installer/install-profile';
 import { runTransactionalRuntimeRefresh } from '../../src/cli/runtime-transaction';
 import { observeEntryIdentity } from '../../src/effects/host-config/whole-path';
-import {
-  antigravityHookCommands,
-  antigravityTarget,
-  buildAntigravityGuardProbeInvocation,
-  checkAntigravityHooks,
-  checkAntigravitySkills,
-  hasRecordedAntigravityState,
-} from '../../src/cli/installer/targets/antigravity';
+import { checkAntigravitySkills, hasRecordedAntigravityState } from '../../src/cli/installer/targets/antigravity';
 import { configureAntigravityCodegraphStep } from '../../src/cli/tools/codegraph';
 import { isRepoHarnessManagedHookCommand } from '../../src/core/adoption/managed-hook-config';
 import { planJsonConfigMigration } from '../../src/cli/installer/json-config-migration';
@@ -1368,64 +1361,6 @@ describe('managed-first hook order', () => {
 });
 
 describe('Windows native hook rendering (#3939)', () => {
-  test('Antigravity install on a Windows-shaped home writes cmd /c hook entries without sh and passes Windows guard checks', () => {
-    withTempHome('rh-win32-antigravity', (home) => {
-      const prevHome = process.env.HOME;
-      const prevUserProfile = process.env.USERPROFILE;
-      const prevBunInstall = process.env.BUN_INSTALL;
-      delete process.env.HOME;
-      delete process.env.BUN_INSTALL;
-      process.env.USERPROFILE = home;
-      try {
-        const hooksPath = path.join(home, '.gemini', 'config', 'hooks.json');
-        const changes = antigravityTarget.hostConfigChanges!('global', { platform: 'win32' }, process.env);
-        expect(changes.map((c) => c.path)).toContain(hooksPath);
-        expect(antigravityTarget.hostConfigPathPreview!('global', { platform: 'win32' }, process.env).refusals).toEqual([]);
-
-        const first = runInstall({ target: 'antigravity', location: 'global', platform: 'win32' });
-        expect(first.exitCode, first.lines.join('\n')).toBe(0);
-        const second = runInstall({ target: 'antigravity', location: 'global', platform: 'win32' });
-        expect(second.exitCode).toBe(0);
-        expect(second.lines).toContain(`[antigravity] unchanged: ${hooksPath}`);
-
-        expect(antigravityTarget.detect('global')).toEqual({ installed: true, alreadyConfigured: true, configPath: hooksPath });
-        const member = JSON.parse(fs.readFileSync(hooksPath, 'utf8'))['repo-harness'];
-        const commands = antigravityHookCommands(member);
-        expect(commands.length).toBe(routesForHost('antigravity').length);
-        for (const { command } of commands) {
-          expect(command.startsWith('set "HOOK_HOST=antigravity" && ')).toBe(true);
-          expect(command).toContain('--no-env-file --config=\\\\.\\nul');
-          expect(command).not.toMatch(/\bsh\b|exec |\/dev\/null/);
-        }
-
-        const probed: string[] = [];
-        const [nativeCheck, directCheck] = checkAntigravityHooks(process.env, {
-          platform: 'win32',
-          probeGuard: (cmd, _env, platform) => { probed.push(`${platform}:${cmd}`); return true; },
-        });
-        expect(nativeCheck.status).toBe('ok');
-        expect(directCheck.status).toBe('ok');
-        expect(probed).toEqual([`win32:${commands.find((c) => c.command.endsWith('PreToolUse --route bash'))!.command}`]);
-
-        const winProbe = buildAntigravityGuardProbeInvocation(
-          probed[0]!.slice('win32:'.length),
-          { home, bin: path.join(home, 'bin'), bun: path.join(home, '.bun'), probeTmp: path.join(home, 'tmp') },
-          { SystemRoot: 'C:\\Windows', COMSPEC: 'C:\\Windows\\System32\\cmd.exe' },
-          'win32',
-        );
-        expect(winProbe.command).toBe('C:\\Windows\\System32\\cmd.exe');
-        expect(winProbe.args.slice(0, 2)).toEqual(['/d', '/c']);
-        expect(winProbe.windowsVerbatimArguments).toBe(true);
-        expect(winProbe.env.USERPROFILE).toBe(home);
-        expect(buildAntigravityGuardProbeInvocation('echo ok', { home, bin: home, bun: home, probeTmp: home }, {}, 'darwin').command).toBe('/bin/sh');
-      } finally {
-        if (prevHome === undefined) delete process.env.HOME; else process.env.HOME = prevHome;
-        if (prevUserProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = prevUserProfile;
-        if (prevBunInstall === undefined) delete process.env.BUN_INSTALL; else process.env.BUN_INSTALL = prevBunInstall;
-      }
-    });
-  });
-
   test('Codex renders PowerShell on win32, Claude keeps Git Bash POSIX sh, and POSIX output stays unchanged', () => {
     withTempHome('rh-win32-claude-codex', (home) => {
       const codexInstall = runInstall({ target: 'codex', location: 'global', platform: 'win32' });

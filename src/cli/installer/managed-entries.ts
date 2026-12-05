@@ -121,15 +121,12 @@ function psQuote(value: string): string {
 }
 
 /** Antigravity groups tool handlers by matcher and uses flat lists for lifecycle events. */
-export function buildAntigravityHooks(
-  env: NodeJS.ProcessEnv,
-  platform: NodeJS.Platform = process.platform,
-): AntigravityHooks {
+export function buildAntigravityHooks(env: NodeJS.ProcessEnv): AntigravityHooks {
   const { bun, entry } = resolveHookRuntime(env);
   const hooks: AntigravityHooks = { SessionStart: [], PreToolUse: [], PreInvocation: [], Stop: [] };
   for (const { event, routeId } of routesForHost('antigravity')) {
     const handler: HookCommand = {
-      type: 'command', command: renderAntigravityHookCommand(bun, entry, event, routeId, platform), timeout: ANTIGRAVITY_HOOK_TIMEOUT_SECONDS,
+      type: 'command', command: renderAntigravityHookCommand(bun, entry, event, routeId), timeout: ANTIGRAVITY_HOOK_TIMEOUT_SECONDS,
     };
     if (event === 'PreToolUse' && (routeId === 'bash' || routeId === 'edit' || routeId === 'question' || routeId === 'seat-tools')) {
       hooks.PreToolUse.push({ matcher: antigravityHookMatcher(routeId), hooks: [handler] });

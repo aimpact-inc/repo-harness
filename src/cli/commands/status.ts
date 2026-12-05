@@ -199,6 +199,7 @@ function antigravityStatus(): StatusReport['targets'][number] {
   const expectedEntryCount = routesForHost(id).length;
   const target = { id, displayName: antigravityTarget.displayName, location: 'global' as const,
     installed: false, alreadyConfigured: false, managedEntryCount: 0, expectedEntryCount };
+  if (process.platform === 'win32') return target;
   const env = process.env;
   try {
     const recorded = hasRecordedAntigravityState(env, true);

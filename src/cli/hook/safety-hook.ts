@@ -23,7 +23,6 @@ import {
   escapePattern, expandBraces, globIndex, segmentMatches, simpleCommands, unescapePattern, writeThroughPath,
   type Command, type Dirs, type Word,
 } from './shell-words';
-import { windowsProgram, windowsSimpleCommands, windowsWord } from './windows-words';
 
 export interface SafetyScope {
   readonly repoRoot: string;
@@ -409,15 +408,12 @@ const BASH_USER_STEP = 'the user can run the command themselves in their own she
 const ENV_FILE = /^\.env(?:$|[.\-_]|rc$)/;
 const ENV_TEMPLATE = /\.(?:example|sample|template)$/i;
 
-/**
- * True when a literal path names a credential store: an SSH private key or the .ssh directory, auth.json, *credentials*.json or
- * .env*. Names compare without case: the default macOS and Windows volumes open `.ENV` as `.env`.
- */
+/** True when a literal path names a credential store: an SSH private key or the .ssh directory, auth.json, *credentials*.json or .env*. */
 export function namesCredentialStore(path: string): boolean {
-  const parts = path.replace(/[\\/]+$/, '').split(/[\\/]/).map(part => part.toLowerCase());
+  const parts = path.replace(/[\\/]+$/, '').split(/[\\/]/);
   const name = parts.at(-1) ?? '';
   if (parts.at(-2) === '.ssh') return name.startsWith('id_') && !name.endsWith('.pub');
-  return name === '.ssh' || name === 'auth.json' || /credentials.*\.json$/.test(name)
+  return name === '.ssh' || name === 'auth.json' || /credentials.*\.json$/i.test(name)
     || (ENV_FILE.test(name) && !ENV_TEMPLATE.test(name));
 }
 
@@ -1218,67 +1214,6 @@ function commandTargets(cmd: Command, cwd: string | null, home: string, template
 
 
 // ---------------------------------------------------------------------------
-// I2: the write targets of one cmd or PowerShell command
-// ---------------------------------------------------------------------------
-
-/**
- * cmd builtins and PowerShell cmdlets and aliases that remove, empty or replace a file, by the kind of their path operands.
- * Set-Content and Out-File bind only their first positional word to the path; the next one is the value or the encoding.
- */
-interface WindowsWriter { readonly kind: TargetKind; readonly first?: true }
-const writers = (names: string, writer: WindowsWriter) => names.split(' ').map((name): [string, WindowsWriter] => [name, writer]);
-const WINDOWS_WRITERS: ReadonlyMap<string, WindowsWriter> = new Map([
-  ...writers('del erase rd rmdir remove-item ri', { kind: 'destroy' }),
-  ...writers('clear-content clc', { kind: 'change' }),
-  ...writers('set-content sc out-file', { kind: 'overwrite', first: true }),
-]);
-const PATH_PARAMETERS = ['path', 'literalpath', 'pspath', 'lp', 'filepath'];
-const VALUED_PARAMETERS = ['filter', 'include', 'exclude', 'credential', 'stream', 'value', 'encoding', 'width', 'inputobject', 'delimiter'];
-/** A cmd switch is one letter, or /A with attributes; a longer word after `/` is an absolute path. */
-const CMD_SWITCH = /^\/(?:[a-z?]|a:?[-a-z]*)$/i;
-/** PowerShell binds any unambiguous prefix of a parameter name. */
-const parameterIn = (names: readonly string[], name: string) => names.some(full => full.startsWith(name));
-/** A leading HOME in cmd or PowerShell spelling. */
-const WINDOWS_HOME = /^(?:~|\$home|\$env:userprofile|\$\{env:userprofile\}|%userprofile%)(?=\/|$)/i;
-
-/**
- * One cmd or PowerShell path word as a target argument. The program expands a wildcard, so a wildcard word is an unknown set:
- * inside a root only its link children are judged, outside a root it refuses.
- */
-function windowsArg(word: Word, home: string): Arg {
-  const lead = WINDOWS_HOME.exec(word.value);
-  const value = lead ? home.replaceAll('\\', '/') + word.value.slice(lead[0].length) : word.value;
-  const expand = lead ? /[$%]/.test(value) : word.expand;
-  const { pattern, glob } = windowsWord(value, expand, word.quoted);
-  const arg: Arg = { value: expand ? null : value, pattern, expand, spelled: word.value, word: -1, matched: false };
-  return glob ? unbounded(arg) : arg;
-}
-
-/** The write targets of one simple command read as cmd or PowerShell, run from `cwd` (null when it is not known). */
-function windowsTargets(cmd: Command, cwd: string | null, home: string): WriteTarget[] {
-  const targets = cmd.redirects.flatMap(redirect => redirect.target && /^[\d*]?>$/.test(redirect.op)
-    ? [targetOf('overwrite', 'a redirect', windowsArg(redirect.target, home), cwd)] : []);
-  const [program, ...rest] = cmd.words;
-  const writer = program ? WINDOWS_WRITERS.get(windowsProgram(program)) : undefined;
-  if (!writer) return targets;
-  const named: Word[] = [], positional: Word[] = [];
-  for (let i = 0; i < rest.length; i++) {
-    const word = rest[i]!;
-    if (CMD_SWITCH.test(word.value)) continue;
-    const parameter = /^-([a-z]+)(?::(.*))?$/is.exec(word.value);
-    if (!parameter) { positional.push(word); continue; }
-    const name = parameter[1]!.toLowerCase();
-    // Out-File -Append adds to a file and replaces nothing.
-    if (writer.kind === 'overwrite' && name.length > 1 && 'append'.startsWith(name)) return targets;
-    const valued = parameterIn(PATH_PARAMETERS, name) || parameterIn(VALUED_PARAMETERS, name);
-    const value = !valued ? undefined : parameter[2] !== undefined ? windowsWord(parameter[2], word.expand, word.quoted) : rest[++i];
-    if (value && parameterIn(PATH_PARAMETERS, name)) named.push(value);
-  }
-  const operands = writer.first ? (named.length ? named : positional.slice(0, 1)) : [...named, ...positional];
-  return [...targets, ...operands.map(word => targetOf(writer.kind, program!.value, windowsArg(word, home), cwd))];
-}
-
-// ---------------------------------------------------------------------------
 // Recursive delete
 // ---------------------------------------------------------------------------
 
@@ -1374,32 +1309,22 @@ function recursionFinding(args: readonly Word[], dirs: Dirs, resolver: StartReso
 // The Bash decision
 // ---------------------------------------------------------------------------
 
-/**
- * The command grammars that the hook reads. On native Windows the host can run a line in cmd, PowerShell or Git Bash, so the line
- * is read as POSIX sh and as cmd and PowerShell, and a denial in either reading refuses.
- */
-export type CommandSyntax = 'posix' | 'posix+windows';
-
 /** The first denial for a Bash command line: recursive delete, then I1, then I2. `cwd` null means the directory is not known. */
-export function bashSafetyDenial(command: string, cwd: string | null, scope: SafetyScope, syntax: CommandSyntax = 'posix'): Denial | null {
+export function bashSafetyDenial(command: string, cwd: string | null, scope: SafetyScope): Denial | null {
   const resolver = new StartResolver(scope.repoRoot);
   const parsed = simpleCommands(command, cwd);
-  const windows = syntax === 'posix+windows' ? windowsSimpleCommands(command, cwd) : [];
   for (const { command: cmd, dirs } of parsed) {
     const recursion = recursionFinding(cmd.words, dirs, resolver);
     if (recursion) {
       return { guard: 'RecursiveDeleteGuard', reason: `The command runs ${recursion}.`, fix: 'Name the directories to clean below the repository root.' };
     }
   }
-  for (const { command: cmd, dirs } of [...parsed, ...windows]) {
+  for (const { command: cmd, dirs } of parsed) {
     const denial = credentialFinding(cmd, dirs);
     if (denial) return denial;
   }
   // HOME comes from the scope, the same source as the allowed roots.
   const home = scope.env.HOME ?? homedir();
-  const targets = [
-    ...parsed.flatMap(({ command: cmd, dirs }) => (dirs ?? [null]).flatMap(dir => commandTargets(cmd, dir, home))),
-    ...windows.flatMap(({ command: cmd, dirs }) => (dirs ?? [null]).flatMap(dir => windowsTargets(cmd, dir, home))),
-  ];
+  const targets = parsed.flatMap(({ command: cmd, dirs }) => (dirs ?? [null]).flatMap(dir => commandTargets(cmd, dir, home)));
   return writeTargetDenial(targets, scope, BASH_USER_STEP);
 }
