@@ -1,8 +1,8 @@
 import { DispatchError, planDispatch, type DispatchDecisionV1, type DispatchPlanV1 } from '../../core/board/dispatch';
 import { piSeatStartupFailedMessage } from '../../core/board/pi-seat-startup';
 import type { BoardHostPortsV1 } from '../../core/board/board';
-import { disabledAgySeat, effectiveSeatConfig, seatAccountQuotas, shownModel } from '../../core/board/seat-routing';
-import { seatModelBlock } from '../../core/board/seat-pool';
+import { disabledAgySeat, effectiveSeatConfig, seatAccountQuotas, shownModel, type SeatAccountQuotas } from '../../core/board/seat-routing';
+import { seatModelBlock, type SeatPoolProbe } from '../../core/board/seat-pool';
 import { withSeatLine } from '../../core/board/seat-line';
 import { renderBundleLine } from '../../core/board/source';
 import { SEAT_IDS, isWorkerSeat, seatHostId, type SeatConfigV1, type SeatId } from '../../core/board/seats-settings';
@@ -21,9 +21,19 @@ import { BoardCollectError, readIssueComments, readParent, readRepositoryId, run
 type DispatchedV1 = Extract<DispatchDecisionV1, { action: 'dispatch' }>;
 type SkippedV1 = Extract<DispatchDecisionV1, { action: 'skip' }>;
 
+/** Pool probes and account quotas that `runDispatch` collected once for the run. */
+export interface DispatchLaunchPreflight {
+  readonly probes: readonly SeatPoolProbe[];
+  readonly quota: SeatAccountQuotas;
+}
+
 /** What `seatLaunch` (the `seats argv` command) answers for one seat; the command layer owns it, so the caller passes it in. */
-export type DispatchLaunch = (seat: SeatId, labels: { readonly repositoryId: string; readonly issue: string; readonly parent: string }, cwd: string) =>
-  Promise<{ readonly argv: readonly string[]; readonly tab: string | null; readonly runtime: SeatConfigV1['runtime'] }>;
+export type DispatchLaunch = (
+  seat: SeatId,
+  labels: { readonly repositoryId: string; readonly issue: string; readonly parent: string },
+  cwd: string,
+  preflight: DispatchLaunchPreflight,
+) => Promise<{ readonly argv: readonly string[]; readonly tab: string | null; readonly runtime: SeatConfigV1['runtime'] }>;
 
 export interface DispatchInput {
   readonly repo_root: string;
@@ -39,6 +49,7 @@ export interface DispatchInput {
   readonly bundle: readonly number[] | null;
   readonly earlyStart?: boolean;
   readonly gh_runner?: BoardCollectInput['gh_runner'];
+  readonly ports?: Partial<Pick<DispatchPorts, 'startWorktree' | 'comment' | 'listSpaceTabs' | 'placePane'>>;
   readonly env?: NodeJS.ProcessEnv;
 }
 
@@ -51,7 +62,8 @@ export interface DispatchPorts {
   readonly listSpaceTabs: (space: string) => readonly HerdrAppTab[];
   /** Place one seat via `herdr-app do tab.new` or `hc run --keep --no-parent --cwd` tab adoption. */
   readonly placePane: (placement: HerdrSeatPlacement) => Record<string, unknown> | void;
-  readonly launch: DispatchLaunch;
+  readonly launch: (seat: SeatId, labels: { readonly repositoryId: string; readonly issue: string; readonly parent: string }, cwd: string) =>
+    Promise<{ readonly argv: readonly string[]; readonly tab: string | null; readonly runtime: SeatConfigV1['runtime'] }>;
   /** Optional post-placement Pi startup check overrides. */
   readonly piStartup?: PiSeatStartupOptions;
   /** Optional dispatch telemetry hook invoked as soon as each unit confirms startup. */
@@ -232,11 +244,11 @@ export async function runDispatch(input: DispatchInput): Promise<DispatchResultV
     // The same projection that `seatLaunch` uses for the argv, so the claim names the model that runs.
     model: seat => effectiveSeatConfig(seat, seats, quota, overrides)?.model ?? null,
   }, {
-    startWorktree: issue => startWorktree(input, issue),
-    comment: (issue, body) => runGhText(input, ['issue', 'comment', String(issue), '--body-file', '-'], withSeatLine(body, env)),
-    listSpaceTabs: space => herdrAppSpaceTabs(space, { env }),
-    placePane: placement => executeHerdrSeatPlacement(placement, { env }),
-    launch: input.launch,
+    startWorktree: input.ports?.startWorktree ?? (issue => startWorktree(input, issue)),
+    comment: input.ports?.comment ?? ((issue, body) => runGhText(input, ['issue', 'comment', String(issue), '--body-file', '-'], withSeatLine(body, env))),
+    listSpaceTabs: input.ports?.listSpaceTabs ?? (space => herdrAppSpaceTabs(space, { env })),
+    placePane: input.ports?.placePane ?? (placement => executeHerdrSeatPlacement(placement, { env })),
+    launch: (seat, labels, cwd) => input.launch(seat, labels, cwd, { probes, quota }),
     piStartup: { env },
     recordDispatch: input.dry_run ? undefined : () => recordBoardDispatch({ repo_root: input.repo_root }),
   });

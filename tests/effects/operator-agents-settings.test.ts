@@ -13,9 +13,8 @@ import {
   type AgentRuntimesCacheV1,
 } from '../../src/core/board/agents-settings';
 import { decodeSeatOverridesResponse } from '../../src/core/board/seat-overrides';
-import { DEFAULT_SEATS_CONFIG, MODEL_FAMILY_LABELS, NATIVE_SEATS_PRESET, ROUTING_CLASSES, SEAT_IDS, WORKER_SEAT_IDS, decodeSeatsConfig, decodeSeatsSettings, neonDeepSeatStarter, type SeatRoutingV1 } from '../../src/core/board/seats-settings';
-import { SEAT_POOL_STALE_MS, buildSeatPool, emptySeatPoolProbe } from '../../src/core/board/seat-pool';
-import { fetchSeatsSettings } from '../../src/operator-web/seats';
+import { decodeSeatsConfig, decodeSeatsSettings, DEFAULT_SEATS_CONFIG, MODEL_FAMILY_LABELS, NATIVE_SEATS_PRESET, ROUTING_CLASSES, SEAT_IDS, WORKER_SEAT_IDS, neonDeepSeatStarter, type SeatRoutingV1 } from '../../src/core/board/seats-settings';
+import { SEAT_POOL_STALE_MS, buildSeatPool, decodeSeatPool, emptySeatPoolProbe } from '../../src/core/board/seat-pool';
 import { readSeatsSettings, seatsSettingsWriteRoute, SEATS_CONFIGURATION_FAILURES } from '../../src/effects/operator/seats-settings-route';
 import { applySeatsSettings, probeAgySeat, readSeatsConfiguration, resolveAgyInstallation } from '../../src/effects/board/seats-configuration';
 import { agyProbeEnv, readAgyCatalogOffThread } from '../../src/effects/board/seats-catalog';
@@ -52,7 +51,7 @@ interface Harness {
   readonly home: string;
   readonly harnessHome: string;
   readonly configPath: string;
-  readonly cookie: string;
+  readonly writeToken: string;
   cache: AgentRuntimesCacheV1;
 }
 
@@ -65,8 +64,6 @@ afterEach(async () => {
 async function startHarness(config?: unknown, readQuota = async (): Promise<unknown> => buildQuotaReport([unknownQuotaReading('claude', 'no capture')], Date.now()), sourceRoot?: string): Promise<Harness> {
   const home = mkdtempSync(join(tmpdir(), 'repo-harness-agents-home-'));
   const harnessHome = mkdtempSync(join(tmpdir(), 'repo-harness-agents-state-'));
-  const staticRoot = mkdtempSync(join(tmpdir(), 'repo-harness-agents-ui-'));
-  writeFileSync(join(staticRoot, 'index.html'), '<!doctype html><main>operator</main>');
   const configPath = join(home, '.repo-harness', 'config.json');
   if (config !== undefined) {
     mkdirSync(join(home, '.repo-harness'), { recursive: true });
@@ -74,18 +71,17 @@ async function startHarness(config?: unknown, readQuota = async (): Promise<unkn
   }
   const state: { cache: AgentRuntimesCacheV1 } = { cache: { status: 'ready', probe: PROBE } };
   const server = await startOperatorServer({
-    port: 0, static_root: staticRoot,
+    port: 0,
     env: { HOME: home, REPO_HARNESS_HOME: harnessHome },
     language_settings: createOperatorLanguageSettings({ HOME: home, REPO_HARNESS_HOME: harnessHome }, sourceRoot),
     read_agent_runtimes: () => state.cache,
     read_quota: readQuota,
   });
-  const cookie = ((await fetch(`${server.url}/`)).headers.get('set-cookie') ?? '').split(';')[0]!;
   cleanups.push(async () => {
     await server.close();
-    for (const path of [home, harnessHome, staticRoot]) rmSync(path, { recursive: true, force: true });
+    for (const path of [home, harnessHome]) rmSync(path, { recursive: true, force: true });
   });
-  return Object.defineProperty({ server, home, harnessHome, configPath, cookie } as Harness, 'cache', {
+  return Object.defineProperty({ server, home, harnessHome, configPath, writeToken: server.write_token } as Harness, 'cache', {
     get: () => state.cache, set: (value: AgentRuntimesCacheV1) => { state.cache = value; },
   });
 }
@@ -93,7 +89,7 @@ async function startHarness(config?: unknown, readQuota = async (): Promise<unkn
 function post(harness: Harness, body: Record<string, unknown>, section: 'agents' | 'seats' = 'agents'): Promise<Response> {
   return fetch(`${harness.server.url}/api/v1/settings/${section}`, {
     method: 'POST',
-    headers: { Origin: harness.server.url, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json', Cookie: harness.cookie },
+    headers: { 'Content-Type': 'application/json', 'X-Repo-Harness-Write-Token': harness.writeToken },
     body: JSON.stringify({ request_id: randomUUID(), ...body }),
   });
 }
@@ -110,7 +106,7 @@ describe('language settings routes', () => {
   const reportPath = '/api/v1/settings/report-language';
   const send = (h: Harness, path: string, body: unknown, requestId = randomUUID()) => fetch(`${h.server.url}${path}`, {
     method: 'POST',
-    headers: { Origin: h.server.url, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json', Cookie: h.cookie },
+    headers: { 'Content-Type': 'application/json', 'X-Repo-Harness-Write-Token': h.writeToken },
     body: JSON.stringify({ request_id: requestId, ...body as object }),
   });
   function repository(h: Harness) {
@@ -296,8 +292,8 @@ describe('language settings routes', () => {
       expect((await send(h, path, invalid)).status).toBe(400);
       expect((await send(h, path, { ...valid, extra: true })).status).toBe(400);
       const guardHeaders: Record<string, string>[] = [
-        { Origin: h.server.url, 'Sec-Fetch-Site': 'same-origin' },
-        { Origin: 'http://other.invalid', 'Sec-Fetch-Site': 'same-origin', Cookie: h.cookie },
+        {},
+        { Origin: 'http://other.invalid', 'X-Repo-Harness-Write-Token': h.writeToken },
       ];
       for (const headers of guardHeaders) {
         const denied = await fetch(`${h.server.url}${path}`, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' },
@@ -1384,22 +1380,19 @@ ${agyCatalogScript([{ id: 'gemini-4-hydrogen', efforts: ['high'] }])}`, { mode: 
     }) };
     const written = JSON.stringify(edited);
     writeFileSync(path, written);
-    const realFetch = globalThis.fetch;
-    const browserFetch = spyOn(globalThis, 'fetch').mockImplementation(Object.assign(
-      (...[url, init]: Parameters<typeof fetch>) => realFetch(url === '/api/v1/settings/seats' ? endpoint : url, init),
-      { preconnect: realFetch.preconnect },
-    ));
-    try {
-      const read = await fetchSeatsSettings(new AbortController().signal);
-      expect(read.state).toBe('ok');
-      if (read.state !== 'ok') throw new Error('Expected settings');
-      expect(read.settings.model_pool).toEqual({ status: 'stale', report: old });
-      expect(read.settings.model_pool?.report.seats.find(row => row.seat === 'worker')?.configured).toEqual({
-        field: 'seats.worker.model', table_entry: false, in_pool: false, reason: 'outside_recommendations',
-      });
-      expect(JSON.stringify(read.settings.model_pool)).not.toContain(freeModel);
-      expect(readFileSync(path, 'utf8')).toBe(written);
-    } finally { browserFetch.mockRestore(); }
+    const response = await fetch(endpoint);
+    expect(response.status).toBe(200);
+    const { model_pool, ...rest } = await response.json() as { model_pool?: { status: 'ready' | 'stale'; report: unknown }; [k: string]: unknown };
+    const base = decodeSeatsSettings(rest);
+    const settings = model_pool === undefined
+      ? base
+      : { ...base, model_pool: { status: model_pool.status, report: decodeSeatPool(model_pool.report) } };
+    expect(settings.model_pool).toEqual({ status: 'stale', report: old });
+    expect(settings.model_pool?.report.seats.find(row => row.seat === 'worker')?.configured).toEqual({
+      field: 'seats.worker.model', table_entry: false, in_pool: false, reason: 'outside_recommendations',
+    });
+    expect(JSON.stringify(settings.model_pool)).not.toContain(freeModel);
+    expect(readFileSync(path, 'utf8')).toBe(written);
   });
   test('a frontend route with a Pi Neon worker saves and reads back', async () => {
     const harness = await startHarness({ agents: ALL_PANE_AGENTS });
@@ -1569,7 +1562,7 @@ ${agyCatalogScript([{ id: 'gemini-4-hydrogen', efforts: ['high'] }])}`, { mode: 
     const sendOverride = (path: '/api/v1/settings/seats/overrides' | '/api/v1/settings/seats/overrides/revoke', body: Record<string, unknown>) =>
       fetch(`${harness.server.url}${path}`, {
         method: 'POST',
-        headers: { Origin: harness.server.url, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json', Cookie: harness.cookie },
+        headers: { 'Content-Type': 'application/json', 'X-Repo-Harness-Write-Token': harness.writeToken },
         body: JSON.stringify({ request_id: randomUUID(), ...body }),
       });
 
@@ -1676,7 +1669,7 @@ ${agyCatalogScript([{ id: 'gemini-4-hydrogen', efforts: ['high'] }])}`, { mode: 
     const { revision } = (await seats(harness)).config;
     const sendSet = (body: Record<string, unknown>) => fetch(`${harness.server.url}/api/v1/settings/seats/overrides`, {
       method: 'POST',
-      headers: { Origin: harness.server.url, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json', Cookie: harness.cookie },
+      headers: { 'Content-Type': 'application/json', 'X-Repo-Harness-Write-Token': harness.writeToken },
       body: JSON.stringify({ request_id: randomUUID(), expected_revision: revision, ...body }),
     });
     const base = { seat: 'worker-opus', runtime: 'pi', model: 'example-provider/custom-model', effort: 'high', instruction: 'Owner approved', owner_approved: true };
@@ -1711,7 +1704,7 @@ ${agyCatalogScript([{ id: 'gemini-4-hydrogen', efforts: ['high'] }])}`, { mode: 
     const { revision } = (await seats(harness)).config;
     const sendSet = (body: Record<string, unknown>) => fetch(`${harness.server.url}/api/v1/settings/seats/overrides`, {
       method: 'POST',
-      headers: { Origin: harness.server.url, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json', Cookie: harness.cookie },
+      headers: { 'Content-Type': 'application/json', 'X-Repo-Harness-Write-Token': harness.writeToken },
       body: JSON.stringify({ request_id: randomUUID(), expected_revision: revision, ...body }),
     });
     const base = { seat: 'worker-opus', runtime: 'codex', model: 'custom-model', effort: 'high', instruction: 'Owner approved', owner_approved: true };
@@ -1783,7 +1776,7 @@ ${agyCatalogScript([{ id: 'gemini-4-hydrogen', efforts: ['high'] }])}`, { mode: 
     const env = { HOME: harness.home };
     const sendSet = (expectedRevision: string, body: Record<string, unknown>) => fetch(`${harness.server.url}/api/v1/settings/seats/overrides`, {
       method: 'POST',
-      headers: { Origin: harness.server.url, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json', Cookie: harness.cookie },
+      headers: { 'Content-Type': 'application/json', 'X-Repo-Harness-Write-Token': harness.writeToken },
       body: JSON.stringify({ request_id: randomUUID(), expected_revision: expectedRevision, owner_approved: true, ...body }),
     });
 
@@ -1880,7 +1873,7 @@ ${agyCatalogScript([{ id: 'gemini-4-hydrogen', efforts: ['high'] }])}`, { mode: 
     const { revision, ...section } = (await seats(harness)).config;
     const send = (requestId: string, effort: string) => fetch(`${harness.server.url}/api/v1/settings/seats`, {
       method: 'POST',
-      headers: { Origin: harness.server.url, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json', Cookie: harness.cookie },
+      headers: { 'Content-Type': 'application/json', 'X-Repo-Harness-Write-Token': harness.writeToken },
       body: JSON.stringify({ request_id: requestId, expected_revision: revision, seats: { ...section, orchestrator: { ...section.orchestrator, effort } } }),
     });
     const requestId = randomUUID();

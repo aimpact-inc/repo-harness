@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// @generated-from src/core/capabilities/registry.ts sha256:752268abdb299b72d69da8345238a62952bb98de0d5e697834acb54c8c533a40
+// @generated-from src/core/capabilities/registry.ts sha256:9006e22bc33df5bd2bc8c818c689fd2dafa479f07565867c15d00a7a8807ca6d
 // Standalone typed Bun projection. Regenerate from the capability resolver library; do not edit by hand.
 export const CAPABILITY_REGISTRY_VERSION = 1 as const;
 
@@ -146,8 +146,16 @@ function isRecord(value: unknown): value is UnknownRecord {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
+const UTF8_ENCODER = new TextEncoder();
+
 function byteCompare(left: string, right: string): number {
-  return Buffer.compare(Buffer.from(left), Buffer.from(right));
+  const a = UTF8_ENCODER.encode(left);
+  const b = UTF8_ENCODER.encode(right);
+  const len = Math.min(a.length, b.length);
+  for (let i = 0; i < len; i += 1) {
+    if (a[i]! !== b[i]!) return a[i]! < b[i]! ? -1 : 1;
+  }
+  return a.length === b.length ? 0 : a.length < b.length ? -1 : 1;
 }
 
 function diagnostic(

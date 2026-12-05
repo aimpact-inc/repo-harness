@@ -140,9 +140,8 @@ function headPreparedVersion(repoRoot: string): string | null {
   return version === null ? null : `v${version}`;
 }
 
-function manifestsAtVersion(repoRoot: string, ref: string, version: string, checkConsole: boolean): boolean {
-  if (manifestVersionAt(repoRoot, ref, 'package.json') !== version) return false;
-  return !checkConsole || manifestVersionAt(repoRoot, ref, 'packages/operator-web/package.json') === version;
+function manifestsAtVersion(repoRoot: string, ref: string, version: string): boolean {
+  return manifestVersionAt(repoRoot, ref, 'package.json') === version;
 }
 
 function changelogSection(repoRoot: string, ref: string, version: string): string | null {
@@ -207,18 +206,17 @@ function sideAmendedPendingRelease(repoRoot: string, tip: string, base: string, 
  * feature branches (rebased, merged, or CI-prospective merges off `main`) pinned to `main`'s prep/amendment commit.
  */
 function findPreparedReleaseCommit(repoRoot: string, version: string): string {
-  const hasConsoleManifest = gitFileExists(repoRoot, 'HEAD', 'packages/operator-web/package.json');
   const headSha = git(repoRoot, ['rev-parse', '--verify', 'HEAD']).toString('utf8').trim();
   let cur: string | null = headSha;
   let fallback: string | null = null;
-  while (cur !== null && manifestsAtVersion(repoRoot, cur, version, hasConsoleManifest)) {
+  while (cur !== null && manifestsAtVersion(repoRoot, cur, version)) {
     const parents = commitParents(repoRoot, cur);
     const firstParent: string | null = parents[0] ?? null;
     const section = changelogSection(repoRoot, cur, version);
     let integrateMerge = false;
     if (parents.length >= 2 && firstParent !== null) {
-      const p1Has = manifestsAtVersion(repoRoot, firstParent, version, hasConsoleManifest);
-      const otherWithVersion = parents.slice(1).find((parent) => manifestsAtVersion(repoRoot, parent, version, hasConsoleManifest)) ?? null;
+      const p1Has = manifestsAtVersion(repoRoot, firstParent, version);
+      const otherWithVersion = parents.slice(1).find((parent) => manifestsAtVersion(repoRoot, parent, version)) ?? null;
       const mainRefs = resolveMainRefsOutsideHead(repoRoot, headSha, cur);
       if (p1Has && otherWithVersion === null) {
         const olderParents = parents.slice(1);
@@ -241,7 +239,7 @@ function findPreparedReleaseCommit(repoRoot: string, version: string): string {
         }
       }
     }
-    const introducedHere = firstParent === null || !manifestsAtVersion(repoRoot, firstParent, version, hasConsoleManifest);
+    const introducedHere = firstParent === null || !manifestsAtVersion(repoRoot, firstParent, version);
     const amendedNotesHere = section !== null && (firstParent === null || changelogSection(repoRoot, firstParent, version) !== section);
     const amendedChecklistHere = commitChangesVersionChecklist(repoRoot, cur, firstParent, version);
     if (integrateMerge || introducedHere || amendedNotesHere || amendedChecklistHere) {

@@ -52,13 +52,11 @@ import { readOperatorRepositories } from './repositories';
 import type { OperatorRepositoriesV1 } from '../../core/operator/repositories';
 import { sha256Hex } from '../../core/evidence/sha256';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { readFileSync } from 'node:fs';
 import { reapOrphanedProcessGroups } from '../process-group-registry';
-import { resolve } from 'node:path';
 import { createBoundedTaskReadHandler, OPERATOR_READ_ONLY_GIT_ENVIRONMENT, repositoryWorkerEnvironment } from './supervised-read-process';
-import { architectureStatus, assertCollectionOption, assertLoopbackHost, assertPort, contentType, errorBody, expectedRequestAuthority, fallbackIndex, fileIfSafe, isHtmlNavigation, jsonHeaders, OperatorServerError, OPERATOR_SERVICE_NAME, sendJson, sendRefusal, staticHeaders } from './http-helpers';
-export { architectureStatus, OperatorServerError, OPERATOR_SERVICE_NAME, OPERATOR_STATIC_CONTENT_SECURITY_POLICY } from './http-helpers';
-import { createOperatorWriteToken, handleOperatorWrite, operatorWriteTokenCookie, type OperatorWriteRoute } from './write-channel';
+import { architectureStatus, assertCollectionOption, assertLoopbackHost, assertPort, errorBody, expectedRequestAuthority, jsonHeaders, OperatorServerError, OPERATOR_SERVICE_NAME, sendJson, sendRefusal } from './http-helpers';
+export { architectureStatus, OperatorServerError, OPERATOR_SERVICE_NAME } from './http-helpers';
+import { createOperatorWriteToken, handleOperatorWrite, type OperatorWriteRoute } from './write-channel';
 import { AGENTS_CONFIGURATION_FAILURES, OPERATOR_SETTINGS_AGENTS_PATH, OPERATOR_SETTINGS_AGENTS_ROUTE, agentsSettingsWriteRoute, readAgentsSettings } from './agents-settings-route';
 import { OPERATOR_REPORT_LANGUAGE_PATH, OPERATOR_REPORT_LANGUAGE_ROUTE, OPERATOR_DOCUMENTATION_LANGUAGE_ROUTE, requireLanguageSettings, readDocumentationLanguage, reportingLanguageWriteRoute, documentationLanguageWriteRoute, type OperatorLanguageSettingsAdapter } from './language-settings-route';
 export type { OperatorLanguageSettingsAdapter } from './language-settings-route';
@@ -90,8 +88,7 @@ import {
   OPERATOR_ADOPT_ACTION, OPERATOR_REGISTRY_ACTION, RULES_UNAVAILABLE, TASK_MESSAGES_REFUSALS, TESTS_UNAVAILABLE,
 } from './unavailable-responses';
 
-export const OPERATOR_SERVER_PROTOCOL = 3 as const;
-const OPERATOR_ASSET_ACTION = 'Run `rh update`, restart the server and reload the page.';
+export const OPERATOR_SERVER_PROTOCOL = 4 as const;
 
 /**
  * The dispatcher's own matchers, exported so the inventory below and the test
@@ -100,8 +97,6 @@ const OPERATOR_ASSET_ACTION = 'Run `rh update`, restart the server and reload th
  */
 export const OPERATOR_HEALTH_PATH = '/healthz' as const;
 export const OPERATOR_API_PATH_PREFIX = '/api' as const;
-/** The static fallback has no path shape of its own; it is whatever is left. */
-export const OPERATOR_STATIC_ASSET_PATTERN = '/*' as const;
 /**
  * The repository id is matched loosely and resolved strictly: the registry is
  * the authority on which ids exist, and duplicating its shape here would be a
@@ -208,7 +203,6 @@ export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   Object.freeze({ id: 'architecture_history', method: 'GET', pattern: OPERATOR_ARCHITECTURE_HISTORY_ROUTE.source, write: false }),
   Object.freeze({ id: 'architecture_refactor', method: 'GET', pattern: OPERATOR_ARCHITECTURE_REFACTOR_ROUTE.source, write: false }),
   Object.freeze({ id: 'architecture_map', method: 'GET', pattern: OPERATOR_ARCHITECTURE_MAP_ROUTE.source, write: false }),
-  Object.freeze({ id: 'static_asset', method: 'GET', pattern: OPERATOR_STATIC_ASSET_PATTERN, write: false }),
 ] as const);
 
 export type OperatorServerHost = '127.0.0.1' | '::1';
@@ -287,8 +281,6 @@ export interface OperatorServerOptions {
   /** Port 0 is accepted by the effect for ephemeral test servers. */
   readonly port?: number;
   readonly env?: NodeJS.ProcessEnv;
-  readonly static_root?: string;
-  readonly static_error?: 'operator_assets_version_mismatch';
   readonly max_concurrency?: number;
   readonly timeout_ms?: number;
   /**
@@ -307,6 +299,8 @@ export interface OperatorServerHandle {
   readonly host: OperatorServerHost;
   readonly port: number;
   readonly url: string;
+  /** Per-process secret presented in `X-Repo-Harness-Write-Token` for POST writes; never serialize in HTTP responses or logs. */
+  readonly write_token: string;
   readonly close: () => Promise<void>;
 }
 
@@ -338,7 +332,6 @@ export async function startOperatorServer(
   const port = assertPort(options.port);
   const maxConcurrency = assertCollectionOption(options.max_concurrency, 'max_concurrency', 1, 16);
   const timeoutMs = assertCollectionOption(options.timeout_ms, 'timeout_ms', 1_000, 30_000);
-  const staticRoot = options.static_root === undefined ? null : resolve(options.static_root);
   const activeTaskReadCancellers = new Set<() => void>();
   const activeTaskReadCompletions = new Set<Promise<void>>();
   const activeBoardReads = new Set<AbortController>();
@@ -520,17 +513,9 @@ export async function startOperatorServer(
       sendRefusal(request, response, 403, errorBody('origin_not_allowed', 'The request Origin is not allowed.'), headOnly);
       return;
     }
-    // A write is identified before it is routed: it must name this service as
-    // its Origin and come from a same-origin fetch, whatever path it targets.
+    // A write is identified before it is routed: cross-origin requests and
+    // non-GET/HEAD/POST verbs (including CORS OPTIONS preflight) are refused.
     const write = method === 'POST';
-    if (write && requestOrigin === undefined) {
-      sendRefusal(request, response, 403, errorBody('origin_required', 'A write request must send the Origin of this service.', 'Send the request from the operator page.'));
-      return;
-    }
-    if (write && request.headers['sec-fetch-site'] !== 'same-origin') {
-      sendRefusal(request, response, 403, errorBody('fetch_site_not_allowed', 'A write request must be a same-origin fetch.', 'Send the request from the operator page.'));
-      return;
-    }
     if (!write && method !== 'GET' && method !== 'HEAD') {
       sendRefusal(request, response, 405, errorBody('method_not_allowed', 'Only GET and HEAD are supported.'), false, {
         Allow: OPERATOR_ALLOWED_METHODS,
@@ -563,7 +548,6 @@ export async function startOperatorServer(
         route: writeMatch.route,
         params: writeMatch.params,
         token: writeToken,
-        port: request.socket.localPort!,
         env: options.env,
       });
       const replyHeaders: Readonly<Record<string, string>> = reply.close ? { Connection: 'close' } : {};
@@ -1159,41 +1143,7 @@ export async function startOperatorServer(
       return;
     }
 
-    if (options.static_error || staticRoot === null) {
-      const code = options.static_error ?? 'operator_assets_unavailable';
-      const message = options.static_error ? 'Operator UI version does not match the CLI.' : 'Operator UI assets are unavailable.';
-      sendRefusal(request, response, 503, errorBody(code, message, OPERATOR_ASSET_ACTION), headOnly);
-      return;
-    }
-
-    const requestedFile = fileIfSafe(staticRoot, pathname);
-    const file = requestedFile ?? (isHtmlNavigation(request, pathname) ? fallbackIndex(staticRoot) : null);
-    if (file === null) {
-      if (pathname === '/' || isHtmlNavigation(request, pathname)) {
-        sendRefusal(request, response, 503, errorBody('operator_assets_unavailable', 'Operator UI assets are unavailable.', OPERATOR_ASSET_ACTION), headOnly);
-      } else {
-        sendRefusal(request, response, 404, errorBody('not_found', 'The requested operator asset does not exist.'), headOnly);
-      }
-      return;
-    }
-
-    let body: Buffer;
-    try {
-      body = readFileSync(file);
-    } catch (_error) {
-      sendRefusal(request, response, 503, errorBody('operator_assets_unavailable', 'Operator UI assets are unavailable.', OPERATOR_ASSET_ACTION), headOnly);
-      return;
-    }
-    const fileType = contentType(file);
-    const headers = {
-      ...staticHeaders(fileType),
-      'Content-Length': body.byteLength.toString(),
-      // The page response is the only place the write token is handed out.
-      ...(fileType.startsWith('text/html') ? { 'Set-Cookie': operatorWriteTokenCookie(request.socket.localPort!, writeToken) } : {}),
-    };
-    response.writeHead(200, headers);
-    if (headOnly) response.end();
-    else response.end(body);
+    sendRefusal(request, response, 404, errorBody('not_found', 'The requested operator route does not exist.'), headOnly);
   };
 
   if (options.runtime_status_config && options.read_runtime_status) throw new OperatorServerError('invalid_argument', 'Select runtime config or cache reader.', 400);
@@ -1317,6 +1267,7 @@ export async function startOperatorServer(
     host,
     port: actualPort,
     url: `http://${urlHost}:${actualPort}`,
+    write_token: writeToken,
     close,
   });
 }

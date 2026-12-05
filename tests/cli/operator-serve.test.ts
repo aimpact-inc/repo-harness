@@ -9,7 +9,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { repoHarnessRepoIdFor } from '../../src/effects/repo-registry';
 import { taskReviewRunner } from '../../src/effects/review-runner/task-review-runner';
-import { OPERATOR_WEB_PACKAGE_NAME, type PluginId } from '../../src/core/skill-surface/plugin-manifest';
+import type { PluginId } from '../../src/core/skill-surface/plugin-manifest';
 import { MODULE_ID, MODULE_DOC, MODULE_NODE, moduleRepository, fixtureYaml, fixtureWrite, fixtureCommit, fixtureGit, isNativeExportGitRead } from '../helpers/module-repository';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, watch, lstatSync, renameSync } from 'node:fs';
@@ -39,9 +39,9 @@ import { decodeBoard } from '../../src/core/board/board';
 import { BoardReadError, readRepositoryAdvisorTranscript, sendRepositoryAdvisor, type BoardReadInput } from '../../src/effects/operator/board-read';
 import { spawnBoardWorker, type BoardDocumentCache, type BoardObserverReads, type BoardParentsCache } from '../../src/effects/operator/board-observer';
 import type { BoardWorkerRequest } from '../../src/effects/operator/board-observer-worker';
-import board1474 from '../../src/operator-web/fixtures/board-1474.json';
-import boardParents from '../../src/operator-web/fixtures/board-parents.json';
-import boardSeats from '../../src/operator-web/fixtures/board-seats.json';
+import board1474 from '../fixtures/board/board-1474.json';
+import boardParents from '../fixtures/board/board-parents.json';
+import boardSeats from '../fixtures/board/board-seats.json';
 import { decodeBoardParents, decodeBoardSeats } from '../../src/core/board/parents';
 
 import {
@@ -50,7 +50,7 @@ import {
 } from '../../src/effects/operator/server';
 import { buildOperatorCommand } from '../../src/cli/commands/operator';
 import { RENDER_LIBRARY_VERSION } from '../../src/effects/operator/diagram-render';
-import { diagram as diagramCommand, createOperatorAntigravityAcpAdapter, parseOperatorServeOptions, resolveOperatorAssets } from '../../src/cli/commands/operator-actions';
+import { diagram as diagramCommand, createOperatorAntigravityAcpAdapter, parseOperatorServeOptions } from '../../src/cli/commands/operator-actions';
 import { ANTIGRAVITY_ACP_LOGIN_COMMAND, OPERATOR_SETTINGS_ANTIGRAVITY_ACP_PATH } from '../../src/core/operator/antigravity-acp';
 import { PI_ANTIGRAVITY_SOURCE, PI_ANTIGRAVITY_VERSION } from '../../src/cli/installer/pi-package';
 import { acquireRuntimeTransactionLock, globalRuntimeScope } from '../../src/effects/locking/runtime-transaction-lock';
@@ -84,15 +84,14 @@ describe('Antigravity ACP CLI adapter', () => {
     writeFileSync(join(ui, 'index.html'), '<!doctype html><main>Operator</main>');
     const env: NodeJS.ProcessEnv = { HOME: home, PATH: bin };
     if (profile === 'custom') env.PI_CODING_AGENT_DIR = agentDir;
-    const server = await startOperatorServer({ port: 0, static_root: ui, env, antigravity_acp: createOperatorAntigravityAcpAdapter(env) });
+    const server = await startOperatorServer({ port: 0, env, antigravity_acp: createOperatorAntigravityAcpAdapter(env) });
     const base = `${server.url}${OPERATOR_SETTINGS_ANTIGRAVITY_ACP_PATH}`;
-    const cookie = (await fetch(`${server.url}/`)).headers.get('set-cookie')!.split(';')[0]!;
     return {
       home, bin, agentDir, defaultAgentDir, config, env,
       status: () => fetch(base),
       post: (action: string, body: object = {}) => fetch(`${base}/${action}`, {
         method: 'POST', body: JSON.stringify({ request_id: randomUUID(), ...body }),
-        headers: { Origin: server.url, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json', Cookie: cookie },
+        headers: { 'Content-Type': 'application/json', 'X-Repo-Harness-Write-Token': server.write_token },
       }),
       close: async () => { await server.close(); rmSync(home, { recursive: true, force: true }); },
     };
@@ -556,65 +555,7 @@ describe('operator serve command and HTTP boundary', () => {
     }
   });
 
-  test('resolves the console beside the CLI and binds only an equal version', () => {
-    const root = mkdtempSync(join(tmpdir(), 'repo-harness-console-resolve-'));
-    const cliRoot = join(root, 'node_modules/repo-harness');
-    const consoleRoot = join(root, 'node_modules', OPERATOR_WEB_PACKAGE_NAME);
-    try {
-      mkdirSync(cliRoot, { recursive: true });
-      expect(resolveOperatorAssets(cliRoot)).toEqual({});
-      mkdirSync(consoleRoot);
-      const manifestPath = join(consoleRoot, 'package.json');
-      mkdirSync(manifestPath);
-      expect(resolveOperatorAssets(cliRoot)).toEqual({});
-      rmSync(manifestPath, { recursive: true });
-      for (const manifest of ['{', 'null', '{}', '{"version":1}']) {
-        writeFileSync(manifestPath, manifest);
-        expect(resolveOperatorAssets(cliRoot)).toEqual({});
-      }
-      writeFileSync(join(consoleRoot, 'package.json'), JSON.stringify({ version: '0.0.0' }));
-      expect(resolveOperatorAssets(cliRoot)).toEqual({ static_error: 'operator_assets_version_mismatch' });
-      writeFileSync(join(consoleRoot, 'package.json'), JSON.stringify({ version: PACKAGE_VERSION }));
-      expect(resolveOperatorAssets(cliRoot)).toEqual({ static_root: join(consoleRoot, 'dist') });
-    } finally { rmSync(root, { recursive: true, force: true }); }
-  });
-
-  test('absent, invalid and mismatched consoles refuse pages while health and repositories still answer', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'repo-harness-console-refusal-'));
-    const cliRoot = join(root, 'node_modules/repo-harness');
-    const consoleRoot = join(root, 'node_modules', OPERATOR_WEB_PACKAGE_NAME);
-    const registry = registryHome([]);
-    try {
-      mkdirSync(cliRoot, { recursive: true });
-      for (const [manifest, code] of [
-        [undefined, 'operator_assets_unavailable'],
-        ['{', 'operator_assets_unavailable'],
-        ['null', 'operator_assets_unavailable'],
-        [JSON.stringify({ version: '0.0.0' }), 'operator_assets_version_mismatch'],
-      ] as const) {
-        if (manifest !== undefined) {
-          mkdirSync(join(consoleRoot, 'dist'), { recursive: true });
-          writeFileSync(join(consoleRoot, 'package.json'), manifest);
-          writeFileSync(join(consoleRoot, 'dist/index.html'), '<!doctype html><main>wrong version</main>');
-        }
-        const server = await startOperatorServer({ port: 0, ...resolveOperatorAssets(cliRoot), env: registry.env });
-        try {
-          const page = await fetch(`${server.url}/`);
-          expect(page.status).toBe(503);
-          const body = await page.json();
-          expect(body.error.code).toBe(code);
-          expect(body.error.next_action).toContain('rh update');
-          const health = await fetch(`${server.url}/healthz`);
-          expect(health.status).toBe(200);
-          expect(await health.json()).toEqual({ ok: true, service: 'repo-harness-operator', protocol: 3, version: PACKAGE_VERSION });
-          expect((await fetch(`${server.url}/api/v1/repositories`)).status).toBe(200);
-        } finally { await server.close(); }
-      }
-    } finally { for (const path of [root, registry.home]) rmSync(path, { recursive: true, force: true }); }
-  });
-
-  test('UX-local-human-control-board-v1-P1 serves health, the registered repositories without their roots, and static fallback', async () => {
-    const staticRoot = mkdtempSync(join(tmpdir(), 'repo-harness-operator-ui-'));
+  test('UX-local-human-control-board-v1-P1 serves health and registered repositories without exposing their roots', async () => {
     const parent = realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-operator-registry-roots-')));
     for (const name of ['beta', 'alpha']) mkdirSync(join(parent, name));
     const registry = registryHome([
@@ -622,18 +563,11 @@ describe('operator serve command and HTTP boundary', () => {
       { path: join(parent, 'alpha'), accessMode: 'read_only' },
       { path: join(parent, 'gone'), accessMode: 'read_write' },
     ]);
-    writeFileSync(join(staticRoot, 'index.html'), '<!doctype html><main>operator</main>');
-    writeFileSync(join(staticRoot, 'app.js'), 'console.log("operator");');
-    const consoleRoot = join(staticRoot, 'node_modules', OPERATOR_WEB_PACKAGE_NAME);
-    mkdirSync(consoleRoot, { recursive: true });
-    writeFileSync(join(consoleRoot, 'package.json'), JSON.stringify({ version: PACKAGE_VERSION }));
-    mkdirSync(join(consoleRoot, 'dist'));
-    for (const file of ['index.html', 'app.js']) renameSync(join(staticRoot, file), join(consoleRoot, 'dist', file));
-    const server = await startOperatorServer({ port: 0, ...resolveOperatorAssets(staticRoot), env: registry.env });
+    const server = await startOperatorServer({ port: 0, env: registry.env });
     try {
       const health = await fetch(`${server.url}/healthz`);
       expect(health.status).toBe(200);
-      expect(await health.json()).toEqual({ ok: true, service: 'repo-harness-operator', protocol: 3, version: PACKAGE_VERSION });
+      expect(await health.json()).toEqual({ ok: true, service: 'repo-harness-operator', protocol: 4, version: PACKAGE_VERSION });
 
       const rejectedHost = await fetch(`${server.url}/api/v1/repositories`, {
         headers: { Host: 'attacker.example' },
@@ -662,31 +596,24 @@ describe('operator serve command and HTTP boundary', () => {
       expect(query.status).toBe(400);
       expect(await query.json()).toMatchObject({ error: { code: 'invalid_request' } });
 
-      const staticResponse = await fetch(`${server.url}/app.js`);
-      expect(staticResponse.status).toBe(200);
-      expect(staticResponse.headers.get('x-frame-options')).toBe('DENY');
-      expect(staticResponse.headers.get('x-content-type-options')).toBe('nosniff');
-      expect(await staticResponse.text()).toContain('operator');
-
-      const navigation = await fetch(`${server.url}/dashboard`, { headers: { accept: 'text/html' } });
-      expect(navigation.status).toBe(200);
-      expect(await navigation.text()).toContain('<main>operator</main>');
+      const rootRefusal = await fetch(`${server.url}/`);
+      expect(rootRefusal.status).toBe(404);
+      expect(rootRefusal.headers.get('x-frame-options')).toBe('DENY');
+      expect(rootRefusal.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(await rootRefusal.json()).toMatchObject({ error: { code: 'not_found' } });
     } finally {
       await server.close();
-      for (const path of [staticRoot, parent, registry.home]) rmSync(path, { recursive: true, force: true });
+      for (const path of [parent, registry.home]) rmSync(path, { recursive: true, force: true });
     }
   });
 
-  test('uses the bracketed IPv6 authority for real ::1 health/API/static requests', async () => {
-    const staticRoot = mkdtempSync(join(tmpdir(), 'repo-harness-operator-ipv6-'));
-    writeFileSync(join(staticRoot, 'index.html'), '<!doctype html><main>ipv6</main>');
+  test('uses the bracketed IPv6 authority for real ::1 health and API requests', async () => {
     let server: Awaited<ReturnType<typeof startOperatorServer>> | undefined;
     try {
       try {
         server = await startOperatorServer({
           host: '::1',
           port: 0,
-          static_root: staticRoot,
         });
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
@@ -697,22 +624,15 @@ describe('operator serve command and HTTP boundary', () => {
         headers: { Origin: server.url },
       });
       expect(health.status).toBe(200);
-      expect(await health.json()).toEqual({ ok: true, service: 'repo-harness-operator', protocol: 3, version: PACKAGE_VERSION });
+      expect(await health.json()).toEqual({ ok: true, service: 'repo-harness-operator', protocol: 4, version: PACKAGE_VERSION });
 
       const api = await fetch(`${server.url}/api/v1/dev-activity`, {
         headers: { Host: `[::1]:${server.port}`, Origin: server.url },
       });
       expect(api.status).toBe(200);
       expect(await api.json()).toMatchObject({ projection_version: 'repo-harness.dev-activity.v2' });
-
-      const html = await fetch(`${server.url}/dashboard`, {
-        headers: { Host: `[::1]:${server.port}`, Origin: server.url, Accept: 'text/html' },
-      });
-      expect(html.status).toBe(200);
-      expect(await html.text()).toContain('ipv6');
     } finally {
       await server?.close();
-      rmSync(staticRoot, { recursive: true, force: true });
     }
   });
 
@@ -744,23 +664,14 @@ describe('operator serve command and HTTP boundary', () => {
         ...['context', 'activity', 'diff', 'messages'].map(route => `/api/v1/fleet/tasks/repo-a/${TASK_ID}/${route}`)];
       for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
         for (const path of paths) {
-          for (const headers of [new Headers(), new Headers({ Origin: server.url })]) {
+          const crossOrigin = await fetch(server.url + path, { method, headers: { Origin: 'http://attacker.example' }, body: 'ignored' });
+          expect(crossOrigin.status).toBe(403);
+          expect(await crossOrigin.json()).toMatchObject({ error: { code: 'origin_not_allowed' } });
+          for (const headers of [new Headers(), new Headers({ Origin: server.url }), new Headers({ Origin: server.url, 'Sec-Fetch-Site': 'same-origin' })]) {
             const response = await fetch(server.url + path, { method, headers, body: 'ignored' });
-            if (method === 'POST') {
-              // A write is identified before it is routed: Origin, then Sec-Fetch-Site.
-              expect(response.status).toBe(403);
-              expect(await response.json()).toMatchObject({ error: { code: headers.has('origin') ? 'fetch_site_not_allowed' : 'origin_required' } });
-              continue;
-            }
             expect(response.status).toBe(405);
             expect(response.headers.get('allow')).toBe('GET, HEAD');
             expect(await response.json()).toMatchObject({ error: { code: 'method_not_allowed' } });
-          }
-          if (method === 'POST') {
-            const identified = await fetch(server.url + path, { method, headers: { Origin: server.url, 'Sec-Fetch-Site': 'same-origin' }, body: 'ignored' });
-            expect(identified.status).toBe(405);
-            expect(identified.headers.get('allow')).toBe('GET, HEAD');
-            expect(await identified.json()).toMatchObject({ error: { code: 'method_not_allowed' } });
           }
         }
       }
@@ -1144,13 +1055,12 @@ describe('operator serve command and HTTP boundary', () => {
     let read: () => Promise<unknown> = async () => transcript;
     const sends: (BoardReadInput & { text: string })[] = [];
     const reads: BoardReadInput[] = [];
-    const server = await startOperatorServer({ port: 0, max_concurrency: 1, static_root: ui, env: { REPO_HARNESS_HOME: home },
+    const server = await startOperatorServer({ port: 0, max_concurrency: 1, env: { REPO_HARNESS_HOME: home },
       send_advisor: input => { sends.push(input); return send(); }, read_advisor_transcript: input => { reads.push(input); return read(); } });
-    const cookie = ((await fetch(`${server.url}/`)).headers.get('set-cookie') ?? '').split(';')[0]!;
     let next = 0;
     const post = (body: Record<string, unknown>, route = 'messages') => fetch(`${server.url}/api/v1/seats/advisor/${route}`, { method: 'POST',
       body: JSON.stringify({ request_id: `123e4567-e89b-42d3-a456-${String(next++).padStart(12, '0')}`, ...body }),
-      headers: { Origin: server.url, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json', Cookie: cookie } });
+      headers: { 'Content-Type': 'application/json', 'X-Repo-Harness-Write-Token': server.write_token } });
     const get = (query: string) => fetch(`${server.url}/api/v1/seats/advisor/transcript${query}`);
     const answer = async (response: Response) => [response.status, ((await response.json()) as { error?: { code: string } }).error?.code ?? 'ok'];
     const audit = () => readFileSync(join(home, 'operator/audit.jsonl'), 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
@@ -1472,50 +1382,17 @@ describe('operator serve command and HTTP boundary', () => {
     }
   });
 
-  test('refuses static assets that escape through an intermediate symlink', async () => {
-    const staticRoot = mkdtempSync(join(tmpdir(), 'repo-harness-operator-ui-'));
-    const outsideRoot = mkdtempSync(join(tmpdir(), 'repo-harness-operator-outside-'));
-    mkdirSync(join(outsideRoot, 'assets'));
-    writeFileSync(join(staticRoot, 'index.html'), '<!doctype html><main>operator</main>');
-    writeFileSync(join(outsideRoot, 'assets', 'secret.js'), 'machine-local-secret');
-    symlinkSync(join(outsideRoot, 'assets'), join(staticRoot, 'assets'));
+  test('returns JSON 404 for unknown API and non-API paths and pins refusal headers', async () => {
     const server = await startOperatorServer({
       port: 0,
-      static_root: staticRoot,
     });
     try {
-      const response = await fetch(`${server.url}/assets/secret.js`);
-      expect(response.status).toBe(404);
-      expect(await response.text()).not.toContain('machine-local-secret');
-    } finally {
-      await server.close();
-      rmSync(staticRoot, { recursive: true, force: true });
-      rmSync(outsideRoot, { recursive: true, force: true });
-    }
-  });
-
-  test('keeps a case-variant API path off the SPA shell and pins the refusal headers', async () => {
-    const staticRoot = mkdtempSync(join(tmpdir(), 'repo-harness-operator-headers-'));
-    writeFileSync(join(staticRoot, 'index.html'), '<!doctype html><main>operator</main>');
-    const server = await startOperatorServer({
-      port: 0,
-      static_root: staticRoot,
-    });
-    try {
-      for (const variant of ['/API/v1/dev-activity', '/Api/v1/repository/repo-write/snapshot', '/API']) {
+      for (const variant of ['/API/v1/dev-activity', '/Api/v1/repository/repo-write/snapshot', '/API', '/']) {
         const response = await fetch(`${server.url}${variant}`, { headers: { Accept: 'text/html' } });
         expect(response.status).toBe(404);
         expect(response.headers.get('content-type')).toBe('application/json; charset=utf-8');
-        const text = await response.text();
-        expect(text).not.toContain('<main>operator</main>');
-        expect(JSON.parse(text)).toMatchObject({ error: { code: 'not_found' } });
+        expect(await response.json()).toMatchObject({ error: { code: 'not_found' } });
       }
-
-      const document = await fetch(`${server.url}/`);
-      expect(document.status).toBe(200);
-      expect(document.headers.get('content-security-policy')).toBe(
-        "default-src 'self'; base-uri 'none'; connect-src 'self'; font-src 'self'; form-action 'none'; img-src 'self' data:; script-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
-      );
 
       const options = await fetch(`${server.url}/api/v1/dev-activity`, { method: 'OPTIONS' });
       expect(options.status).toBe(405);
@@ -1524,7 +1401,6 @@ describe('operator serve command and HTTP boundary', () => {
       expect(await options.json()).toMatchObject({ error: { code: 'method_not_allowed' } });
     } finally {
       await server.close();
-      rmSync(staticRoot, { recursive: true, force: true });
     }
   });
 
@@ -1739,9 +1615,8 @@ test('architecture diff mode resolves owners only when the thread root has the s
 test('architecture rejects F-01 query injections before any child and refuses cross-site API calls', async () => {
   const root = realpathSync(moduleRepository()), scratch = mkdtempSync('/tmp/oui-b-reject-');
   const registry = registryHome([{ path: root, accessMode: 'read_only' }]), git = architectureGit(scratch);
-  writeFileSync(join(scratch, 'index.html'), '<!doctype html><title>Static fixture</title>');
   const processSpy = spyOn(childProcess, 'spawn');
-  const server = await startOperatorServer({ port: 0, static_root: scratch, board_cache: PENDING_BOARD_CACHE, env: { ...process.env, ...registry.env, ...git.env } });
+  const server = await startOperatorServer({ port: 0, board_cache: PENDING_BOARD_CACHE, env: { ...process.env, ...registry.env, ...git.env } });
   const path = `/api/v1/repositories/${registry.ids[0]}/architecture/modules/${MODULE_ID}/review-prompt`;
   try {
     for (const method of ['GET', 'HEAD']) {
@@ -1755,8 +1630,9 @@ test('architecture rejects F-01 query injections before any child and refuses cr
     }
     expect(architectureArgv(git.log)).toEqual([]); expect(processSpy.mock.calls).toHaveLength(0);
     expect(existsSync(join(root, 'output'))).toBe(false);
-    expect((await fetch(server.url + '/', { headers: { 'Sec-Fetch-Site': 'cross-site' } })).status).toBe(200);
-    expect((await fetch(server.url + path + '?shard=1', { method: 'POST', headers: { 'Sec-Fetch-Site': 'cross-site' } })).status).toBe(403);
+    expect((await fetch(server.url + '/', { headers: { 'Sec-Fetch-Site': 'cross-site' } })).status).toBe(404);
+    expect((await fetch(server.url + path + '?shard=1', { method: 'POST', headers: { Origin: 'http://attacker.example' } })).status).toBe(403);
+    expect((await fetch(server.url + path + '?shard=1', { method: 'POST' })).status).toBe(405);
     for (const site of ['none', 'same-origin']) expect((await fetch(server.url + path + '?shard=1', { headers: { 'Sec-Fetch-Site': site } })).status).toBe(200);
     expect((await fetch(server.url + '/healthz', { headers: { 'Sec-Fetch-Site': 'cross-site' } })).status).toBe(200);
     const missing = await fetch(server.url + path + `?shard=1&mode=diff&base=${'0'.repeat(40)}&head=${'0'.repeat(40)}`);
@@ -1869,10 +1745,13 @@ test('operator serve admits explicit native capture snapshots without Herdr or p
   child.stdout.on('data', bytes => { stdout += bytes.toString(); }); child.stderr.on('data', bytes => { stderr += bytes.toString(); });
   const exited = new Promise<number | null>(resolve => child.once('exit', code => resolve(code)));
   try {
-    await waitFor(() => /http:\/\/127\.0\.0\.1:\d+\n/.test(stdout) || child.exitCode !== null, 'native CLI readiness', 500);
+    await waitFor(() => /\{"url":"http:\/\/127\.0\.0\.1:\d+".*\}\n/.test(stdout) || child.exitCode !== null, 'native CLI readiness', 500);
     expect(stderr).toBe(''); expect(child.exitCode).toBeNull();
     const filesBeforeGet = readdirSync(root).sort();
-    const url = stdout.trim();
+    const handshake = JSON.parse(stdout.trim()) as { url: string; write_token: string; protocol: number };
+    expect(handshake.protocol).toBe(4);
+    expect(handshake.write_token.length).toBeGreaterThanOrEqual(32);
+    const url = handshake.url;
     const response = await fetch(`${url}/api/v1/runtime/status`); expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ projection_version: 'repo-harness.runtime-overlay.v7', status: 'ready',
       badges: [], native_sources: [{ source_id: 'cli-source', provider: 'pi', freshness: 'fresh',
@@ -1896,7 +1775,7 @@ test.skipIf(process.platform === 'win32')('operator serve stops on stdin EOF onl
   const serving = async (flag: boolean) => {
     const child = spawn(process.execPath, argv(flag), { cwd: home, env, stdio: ['pipe', 'pipe', 'ignore'] }); started.push(child);
     let out = ''; child.stdout.on('data', bytes => { out += bytes.toString(); }); const exit = exited(child), close = new Promise<void>(resolve => child.stdin!.once('close', resolve));
-    await waitFor(() => /http:\/\/127\.0\.0\.1:\d+\n/.test(out), 'ready line', 500); return { child, exit, close, url: out.trim() };
+    await waitFor(() => /\{"url":"http:\/\/127\.0\.0\.1:\d+".*\}\n/.test(out), 'ready line', 500); return { child, exit, close, url: (JSON.parse(out.trim()) as { url: string }).url };
   };
   try {
     // Without the flag stdin is unread, so only SIGTERM stops the server. With it, the pipe closure alone is a clean exit.
@@ -1909,8 +1788,8 @@ test.skipIf(process.platform === 'win32')('operator serve stops on stdin EOF onl
     const script = join(home, 'holder.mjs'); writeFileSync(script, [`const c = require('node:child_process').spawn(process.execPath, ${JSON.stringify(argv(true))}, { stdio: ['pipe', 'pipe', 'inherit'] });`, 'process.stdout.write(`${c.pid}\n`); c.stdout.pipe(process.stdout); setInterval(() => {}, 1000);'].join('\n'));
     holder = spawn(process.execPath, [script], { cwd: home, env, stdio: ['ignore', 'pipe', 'ignore'] }); const holderExit = exited(holder);
     drain = new Promise<void>(resolve => { if (holder!.stdout!.readableEnded) resolve(); else holder!.stdout!.once('end', resolve); }); holder.stdout!.on('data', bytes => { holderOut += bytes.toString(); if (serverPid === undefined && holderOut.includes('\n')) serverPid = Number(holderOut.split('\n')[0]); });
-    await waitFor(() => /^\d+\nhttp:\/\/127\.0\.0\.1:\d+\n/.test(holderOut), 'holder readiness', 500);
-    const url = holderOut.trim().split('\n')[1]!; expect((await fetch(`${url}/healthz`)).status).toBe(200);
+    await waitFor(() => /^\d+\n\{"url":"http:\/\/127\.0\.0\.1:\d+".*\}\n/.test(holderOut), 'holder readiness', 500);
+    const url = (JSON.parse(holderOut.trim().split('\n')[1]!) as { url: string }).url; expect((await fetch(`${url}/healthz`)).status).toBe(200);
     holder.kill('SIGKILL'); expect(await holderExit).toBeNull();
     for (let attempt = 0; attempt < 500 && (alive(serverPid!) || await answering(url)); attempt += 1) await Bun.sleep(10); expect([alive(serverPid!), await answering(url)]).toEqual([false, false]);
   } finally {
@@ -2153,10 +2032,9 @@ describe('worktree cleanup write route', () => {
     const repo = { id: repoHarnessRepoIdFor(main), path: main, accessMode: 'read_only' as const, source: 'adopt' as const, registeredAt: '2026-10-28T00:00:00.000Z', lastSeenAt: '2026-10-28T00:00:00.000Z' };
     writeFileSync(join(home, 'registered-repos.json'), JSON.stringify({ version: 1, authorizationRevision: 1, repos: [repo] }));
     const env = { REPO_HARNESS_HOME: home, REPO_HARNESS_WORKTREE_ROOT: root, ...extraEnv };
-    const server = await startOperatorServer({ port: 0, static_root: ui, env, write_routes: writeRoutes(env) });
-    const cookie = ((await fetch(`${server.url}/`)).headers.get('set-cookie') ?? '').split(';')[0]!;
+    const server = await startOperatorServer({ port: 0, env, write_routes: writeRoutes(env) });
     const post = (body: unknown) => fetch(`${server.url}/api/v1/worktrees/cleanup`, { method: 'POST', body: JSON.stringify(body),
-      headers: { Origin: server.url, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json', Cookie: cookie } });
+      headers: { 'Content-Type': 'application/json', 'X-Repo-Harness-Write-Token': server.write_token } });
     const audit = () => readFileSync(join(home, 'operator/audit.jsonl'), 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
     return { parent, main, root, tree, repo, env, server, post, audit, close: async () => { await server.close(); rmSync(parent, { recursive: true, force: true }); } };
   }

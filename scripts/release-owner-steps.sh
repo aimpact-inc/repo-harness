@@ -12,7 +12,6 @@ cd "$ROOT"
 
 REMOTE="${RELEASE_REMOTE:-origin}"
 NPM_RELEASE_REGISTRY="${NPM_RELEASE_REGISTRY:-https://registry.npmjs.org/}"
-CONSOLE_DIR="packages/operator-web"
 
 # Save caller npm config variables before isolating public registry reads so `run` can restore the owner's npm auth
 # environment exclusively for `npm publish --auth-type=web`.
@@ -84,10 +83,9 @@ manifest_version_at() {
   git show "$sha:$file" | json_field version
 }
 
-both_manifests_at_version() {
+package_at_version() {
   local version="$1" sha="$2"
-  [[ "$(manifest_version_at "$sha" package.json)" == "$version" \
-    && "$(manifest_version_at "$sha" "$CONSOLE_DIR/package.json")" == "$version" ]]
+  [[ "$(manifest_version_at "$sha" package.json)" == "$version" ]]
 }
 
 commit_changes_version_checklist() {
@@ -109,7 +107,7 @@ commit_changes_version_checklist() {
 commit_changes_release_surface() {
   local version="$1" sha="$2" cur prev
   git rev-parse -q --verify "$sha^1" >/dev/null || return 0
-  both_manifests_at_version "$version" "$sha^1" || return 0
+  package_at_version "$version" "$sha^1" || return 0
   cur="$(changelog_section "$version" "$sha" 1 1)"
   if [[ -n "$cur" ]]; then
     prev="$(changelog_section "$version" "$sha^1" 1 1)"
@@ -128,15 +126,15 @@ verify_remote_main_fresh() {
 }
 
 # The release commit is the newest first-parent commit on the remote main that touches the
-# version's manifests, ## [<version>] section, or -repo-harness-<version>.md checklist while
-# holding the version in both package manifests.
+# version's manifest, ## [<version>] section, or -repo-harness-<version>.md checklist while
+# holding the version in package.json.
 release_commit() {
   local version="$1" sha fallback_sha candidate
   verify_remote_main_fresh
   sha=""
   fallback_sha=""
-  for candidate in $(git log "$REMOTE/main" --first-parent --format=%H -- package.json "$CONSOLE_DIR/package.json" docs/CHANGELOG.md deploy/release-checklists); do
-    both_manifests_at_version "$version" "$candidate" || continue
+  for candidate in $(git log "$REMOTE/main" --first-parent --format=%H -- package.json docs/CHANGELOG.md deploy/release-checklists); do
+    package_at_version "$version" "$candidate" || continue
     commit_changes_release_surface "$version" "$candidate" || continue
     if has_release_notes "$version" "$candidate"; then
       sha="$candidate"
@@ -145,7 +143,7 @@ release_commit() {
     [[ -n "$fallback_sha" ]] || fallback_sha="$candidate"
   done
   sha="${sha:-$fallback_sha}"
-  [[ -n "$sha" ]] || fail "no first-parent commit on $REMOTE/main sets package.json and $CONSOLE_DIR/package.json to version ${version}."
+  [[ -n "$sha" ]] || fail "no first-parent commit on $REMOTE/main sets package.json to version ${version}."
   echo "$sha"
 }
 
@@ -157,9 +155,8 @@ release_notes() {
   printf '%s\n' "$notes"
 }
 
-package_names() {
+package_name() {
   local sha="$1"
-  git show "$sha:$CONSOLE_DIR/package.json" | json_field name
   git show "$sha:package.json" | json_field name
 }
 
@@ -190,13 +187,13 @@ is_published_on_npm() {
 # Run right before each npm publish: the checkout must be the approved release commit, unchanged.
 # Before either package is on npm, refuse a saved <sha> that was superseded by a newer same-version amendment.
 guard() {
-  local version="$1" sha="$2" expected console_name core_name latest_sha
+  local version="$1" sha="$2" expected core_name latest_sha
   expected="$(cd "$(release_worktree "$version")" 2>/dev/null && pwd -P)" || fail "$(release_worktree "$version") does not exist."
   # The publish that follows runs in the caller's directory, so the guard checks that directory and this script's checkout.
   [[ "$CALLER_DIR" == "$expected" && "$(pwd -P)" == "$expected" ]] || fail "the checkout is $CALLER_DIR, not $expected."
   checkout_is_release "$version" "$sha"
-  { read -r console_name; read -r core_name; } < <(package_names "$sha")
-  if [[ "${RELEASE_CONSOLE_PUBLISHED:-}" != "$version" ]] && ! is_published_on_npm "${console_name}@${version}" "$version" && ! is_published_on_npm "${core_name}@${version}" "$version"; then
+  core_name="$(package_name "$sha")"
+  if ! is_published_on_npm "${core_name}@${version}" "$version"; then
     verify_remote_main_fresh
     latest_sha="$(release_commit "$version")"
     [[ "$latest_sha" == "$sha" ]] || fail "saved release commit $sha is superseded by $latest_sha on $REMOTE/main; regenerate the plan with: bash scripts/release-owner-steps.sh plan ${version}"
@@ -206,16 +203,14 @@ guard() {
 
 # The publish runs from this checkout, so it must be the release commit, unchanged, at the version.
 checkout_is_release() {
-  local version="$1" sha="$2" head status file got
+  local version="$1" sha="$2" head status got
   head="$(git rev-parse HEAD)" || fail "git rev-parse HEAD failed."
   [[ "$head" == "$sha" ]] || fail "HEAD is $head, not the release commit $sha."
   # No optional locks: git status must not refresh the index of the release checkout.
   status="$(GIT_OPTIONAL_LOCKS=0 git status --porcelain)" || fail "git status failed."
   [[ -z "$status" ]] || fail "the checkout has changes; publish only the release commit."
-  for file in package.json "$CONSOLE_DIR/package.json"; do
-    got="$(json_field version < "$file")"
-    [[ "$got" == "$version" ]] || fail "$file has version $got, not ${version}."
-  done
+  got="$(json_field version < package.json)"
+  [[ "$got" == "$version" ]] || fail "package.json has version $got, not ${version}."
 }
 
 # npm shows a package some minutes after its publish. Poll `npm view` until it shows the version. A wait that ends
@@ -248,16 +243,15 @@ repository_slug() {
   gh repo view --json nameWithOwner --jq .nameWithOwner || fail "gh repo view failed."
 }
 
-# The release commit of the version, with its CHANGELOG section, both packages unpublished and no tag. Prints the commit.
+# The release commit of the version, with its CHANGELOG section, package unpublished and no tag. Prints the commit.
 preflight() {
-  local version="$1" sha console_name core_name remote_tag local_tag
+  local version="$1" sha core_name remote_tag local_tag
   sha="$(release_commit "$version")"
   # guard, notes and the readbacks run from the release commit's own checkout.
   git cat-file -e "$sha:scripts/release-owner-steps.sh" 2>/dev/null || fail "the release commit $sha has no scripts/release-owner-steps.sh; release a commit that has it."
   release_notes "$version" "$sha" >/dev/null
-  { read -r console_name; read -r core_name; } < <(package_names "$sha")
-  [[ -n "$console_name" && -n "$core_name" ]] || fail "the package manifests at $sha name no package."
-  require_unpublished "${console_name}@${version}"
+  core_name="$(package_name "$sha")"
+  [[ -n "$core_name" ]] || fail "package.json at $sha names no package."
   require_unpublished "${core_name}@${version}"
   remote_tag="$(remote_tag_refs "$version")"
   [[ -z "$remote_tag" ]] || fail "tag v${version} already exists on $REMOTE."
@@ -547,15 +541,14 @@ publish_release_projection() {
 }
 
 plan_prepare() {
-  local version="$1" sha slug repository_id console_name core_name upgrade worktree
+  local version="$1" sha slug repository_id core_name upgrade worktree
   sha="$(preflight "$version")"
-  { read -r console_name; read -r core_name; } < <(package_names "$sha")
+  core_name="$(package_name "$sha")"
   slug="$(repository_slug)"
   repository_id="$(gh api "repos/$slug" --jq .id)" || fail "gh api repos/$slug failed."
   upgrade="$(release_notes "$version" "$sha" | awk '/^### Upgrade/ { found = 1; next } /^### / { found = 0 } found { print }')"
   worktree="$(release_worktree "$version")"
   PLAN_SHA="$sha"
-  PLAN_CONSOLE_NAME="$console_name"
   PLAN_CORE_NAME="$core_name"
   PLAN_SLUG="$slug"
   PLAN_REPOSITORY_ID="$repository_id"
@@ -567,7 +560,6 @@ print_plan() {
   local version="$1"
   local mode="${2:-go}"
   local sha="$PLAN_SHA"
-  local console_name="$PLAN_CONSOLE_NAME"
   local core_name="$PLAN_CORE_NAME"
   local slug="$PLAN_SLUG"
   local repository_id="$PLAN_REPOSITORY_ID"
@@ -591,10 +583,9 @@ A step whose result shows it is done (npm shows the version, the tag is at ${sha
 1. git fetch ${REMOTE} && git worktree add --detach ${worktree} ${sha} && cd ${worktree} && bun install --frozen-lockfile && bun run check:release
    Done state: a package of ${version} is on npm. Step 1 passed on ${sha} before the first publish, so a continued run skips it and runs only: cd ${worktree}
    Not done: bun run check:release passes before the first publish. When ${worktree} exists at ${sha}, skip the worktree add.
-2. bash scripts/release-owner-steps.sh guard ${version} ${sha} && (cd ${CONSOLE_DIR} && npm publish --auth-type=web) && RELEASE_CONSOLE_PUBLISHED=${version} bash scripts/release-owner-steps.sh guard ${version} ${sha} && RELEASE_CONSOLE_PUBLISHED=${version} npm publish --auth-type=web
-   Consecutive publish: both packages run back-to-back within npm's 5-minute web-auth window (keep "Remember me for 5 minutes" checked if prompted) so one publish authorization covers both.
-   Skip if ${console_name}@${version} and ${core_name}@${version} are already on npm. Resume if only ${console_name}@${version} is on npm after settle: bash scripts/release-owner-steps.sh guard ${version} ${sha} && npm publish --auth-type=web
-3. bash scripts/release-owner-steps.sh wait ${console_name} ${version} && bash scripts/release-owner-steps.sh wait ${core_name} ${version} && bash scripts/release-owner-steps.sh check published ${version}
+2. bash scripts/release-owner-steps.sh guard ${version} ${sha} && npm publish --auth-type=web
+   Skip if ${core_name}@${version} is already on npm.
+3. bash scripts/release-owner-steps.sh wait ${core_name} ${version} && bash scripts/release-owner-steps.sh check published ${version}
 4. git tag -a v${version} ${sha} -m "${core_name} ${version}" && git push ${REMOTE} v${version}
 5. bash scripts/release-owner-steps.sh notes ${version} ${sha} > ${worktree}.notes.md && gh release create v${version} --repo ${slug} --verify-tag --title "${core_name} ${version}" --notes-file ${worktree}.notes.md
 6. bash scripts/release-owner-steps.sh check tagged ${version} ${sha}
@@ -613,7 +604,7 @@ check_published() {
   local version="$1"
   release_commit "$version" >/dev/null
   bash scripts/check-release-published.sh "$version" --before-tag
-  echo "[release-owner] OK: step 3. Both packages read back at ${version}; create the tag next."
+  echo "[release-owner] OK: step 3. Package read back at ${version}; create the tag next."
 }
 
 resolve_expected_release_commit() {
@@ -622,7 +613,7 @@ resolve_expected_release_commit() {
   sha="$(git rev-parse -q --verify "${expected_sha}^{commit}" || true)"
   [[ -n "$sha" ]] || fail "expected release commit ${expected_sha} does not exist."
   git merge-base --is-ancestor "$sha" "refs/remotes/$REMOTE/main" 2>/dev/null || fail "$sha is not on $REMOTE/main."
-  both_manifests_at_version "$version" "$sha" || fail "package.json and $CONSOLE_DIR/package.json at $sha are not both version ${version}."
+  package_at_version "$version" "$sha" || fail "package.json at $sha is not version ${version}."
   echo "$sha"
 }
 
@@ -654,8 +645,8 @@ run_with_caller_npm_env() {
 # Ask for one explicit interactive owner confirmation before mutating anything. Requires an interactive terminal
 # and fails closed on non-TTY stdin, non-"yes", empty, or EOF.
 confirm_release() {
-  local version="$1" sha="$2" console_name="$3" core_name="$4" prompt answer=""
-  prompt="Confirm release of ${console_name}@${version} and ${core_name}@${version} at ${sha}? Type 'yes' to continue: "
+  local version="$1" sha="$2" core_name="$3" prompt answer=""
+  prompt="Confirm release of ${core_name}@${version} at ${sha}? Type 'yes' to continue: "
   if [[ ! -t 0 ]] || ! (: <>/dev/tty) 2>/dev/null; then
     fail "release ${version} at ${sha} requires an interactive terminal for owner confirmation; nothing was published."
   fi
@@ -695,19 +686,14 @@ ensure_release_worktree() {
   fi
 }
 
-run_publish_console() {
-  (unset RELEASE_CONSOLE_PUBLISHED && cd "$CONSOLE_DIR" && run_with_caller_npm_env npm publish --auth-type=web)
-}
-
 write_release_notes() {
   local version="$1" sha="$2" out="$3"
   bash scripts/release-owner-steps.sh notes "$version" "$sha" > "$out"
 }
 
 run_release() {
-  local version="$1" sha console_name core_name slug worktree notes_file
+  local version="$1" sha core_name slug worktree notes_file
   PLAN_SHA=""
-  PLAN_CONSOLE_NAME=""
   PLAN_CORE_NAME=""
   PLAN_SLUG=""
   PLAN_REPOSITORY_ID=""
@@ -716,14 +702,13 @@ run_release() {
 
   plan_prepare "$version"
   sha="$PLAN_SHA"
-  console_name="$PLAN_CONSOLE_NAME"
   core_name="$PLAN_CORE_NAME"
   slug="$PLAN_SLUG"
   worktree="$PLAN_WORKTREE"
-  [[ -n "$sha" && -n "$console_name" && -n "$core_name" && -n "$slug" && -n "$worktree" ]] || fail "plan did not bind release metadata for ${version}."
+  [[ -n "$sha" && -n "$core_name" && -n "$slug" && -n "$worktree" ]] || fail "plan did not bind release metadata for ${version}."
   print_plan "$version" pending
 
-  confirm_release "$version" "$sha" "$console_name" "$core_name"
+  confirm_release "$version" "$sha" "$core_name"
 
   run_step "fetch ${REMOTE}" git fetch "$REMOTE"
   ensure_release_worktree "$worktree" "$sha"
@@ -734,12 +719,9 @@ run_release() {
   echo "Release GO: ${core_name} ${version} at ${sha}"
   run_step "bun run check:release" bun run check:release
 
-  run_step "guard before ${console_name} publish" bash scripts/release-owner-steps.sh guard "$version" "$sha"
-  run_step "publish ${console_name}@${version}" run_publish_console
-  run_step "guard before ${core_name} publish" env "RELEASE_CONSOLE_PUBLISHED=${version}" bash scripts/release-owner-steps.sh guard "$version" "$sha"
-  run_step "publish ${core_name}@${version}" run_with_caller_npm_env env "RELEASE_CONSOLE_PUBLISHED=${version}" npm publish --auth-type=web
+  run_step "guard before ${core_name} publish" bash scripts/release-owner-steps.sh guard "$version" "$sha"
+  run_step "publish ${core_name}@${version}" run_with_caller_npm_env npm publish --auth-type=web
 
-  run_step "wait ${console_name}@${version}" bash scripts/release-owner-steps.sh wait "$console_name" "$version"
   run_step "wait ${core_name}@${version}" bash scripts/release-owner-steps.sh wait "$core_name" "$version"
   run_step "check published ${version}" bash scripts/release-owner-steps.sh check published "$version"
 

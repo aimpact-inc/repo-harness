@@ -12,17 +12,16 @@
 #
 # What it proves that scripts/check-tarball-install-smoke.sh does not: the
 # published parent (the version npm serves as "latest") runs
-# `update --version <candidate>` with its own command name, installs both
-# candidate packages, the candidate reconciles the runtime, `rh --version`
+# `update --version <candidate>` with its own command name, installs the
+# candidate package, the candidate reconciles the runtime, `rh --version`
 # then gives the candidate, no command link of another name stays, and the
 # managed archctx link moves from the parent's archctx pin to the candidate's
 # pin. The parent's own `update --version <parent> --no-cli` makes that managed link
 # first: `install` does not link archctx, only the update path does.
 #
-# How: it packs repo-harness and repo-harness-operator-web from a
-# `git archive` copy of HEAD, serves the candidate version of both from a
-# registry on 127.0.0.1, and passes every other request to
-# registry.npmjs.org. The registry log has one line for each served tarball.
+# How: it packs repo-harness from a `git archive` copy of HEAD, serves the
+# candidate version from a registry on 127.0.0.1, and passes every other
+# request to registry.npmjs.org. The registry log has one line for the served tarball.
 #
 # Not covered: the npm publish path and provenance, codegraph, the external
 # skills, the `hc` binary, and the refusal cases of one release (for example a
@@ -88,18 +87,16 @@ grep -q 'E404' "$WORK/view-candidate.out" \
   || { cat "$WORK/view-candidate.out" >&2; fail "npm view of the candidate failed with an error other than E404"; }
 echo "[rehearsal] parent $PARENT -> candidate $CANDIDATE (archctx pin $ARCHCTX_PIN)"
 
-# The pack scripts build dist/ for both packages in the copy, with a Bun cache
-# of their own, so the parent install below starts from the runner's cache.
+# The pack script builds dist/ in the copy with a Bun cache of its own,
+# so the parent install below starts from the runner's cache.
 build() { env "BUN_INSTALL_CACHE_DIR=$WORK/bun-cache-build" "$@"; }
 (cd "$SRC" && build bun install --frozen-lockfile >"$WORK/candidate-install.log" 2>&1) \
   || { cat "$WORK/candidate-install.log" >&2; fail "bun install of the candidate source failed"; }
 PACK_DIR="$WORK/pack"
 mkdir -p "$PACK_DIR"
 (cd "$SRC" && build npm pack --silent --pack-destination "$PACK_DIR" >/dev/null)
-(cd "$SRC/packages/operator-web" && build npm pack --silent --pack-destination "$PACK_DIR" >/dev/null)
 CORE_TGZ="$PACK_DIR/repo-harness-$CANDIDATE.tgz"
-WEB_TGZ="$PACK_DIR/repo-harness-operator-web-$CANDIDATE.tgz"
-[[ -f "$CORE_TGZ" && -f "$WEB_TGZ" ]] || fail "pack did not produce both candidate tarballs"
+[[ -f "$CORE_TGZ" ]] || fail "pack did not produce the candidate tarball"
 
 cat >"$WORK/registry.ts" <<'TS_EOF'
 // Args: <version> <port-file> <name>=<tarball>=<package.json> ...
@@ -151,7 +148,6 @@ TS_EOF
 
 bun "$WORK/registry.ts" "$CANDIDATE" "$WORK/port" \
   "repo-harness=$CORE_TGZ=$SRC/package.json" \
-  "repo-harness-operator-web=$WEB_TGZ=$SRC/packages/operator-web/package.json" \
   >"$WORK/registry.log" 2>&1 &
 REGISTRY_PID=$!
 for _ in $(seq 1 100); do
@@ -215,14 +211,10 @@ echo "[rehearsal] 3/3 check the result"
 [[ "$(command -v rh)" == "$HOME/.bun/bin/rh" ]] || fail "rh resolves to '$(command -v rh || true)', not $HOME/.bun/bin/rh"
 [[ "$(rh --version)" == "$CANDIDATE" ]] || fail "rh --version is not $CANDIDATE after update"
 [[ ! -e "$HOME/.bun/bin/repo-harness" && ! -L "$HOME/.bun/bin/repo-harness" ]] || fail "the retired repo-harness command link stays after update"
-WEB_VERSION="$(bun -e 'console.log((await Bun.file(process.argv[1]).json()).version)' "$HOME/.bun/install/global/node_modules/repo-harness-operator-web/package.json" 2>/dev/null || true)"
-[[ "$WEB_VERSION" == "$CANDIDATE" ]] || fail "global repo-harness-operator-web is '${WEB_VERSION:-missing}', not $CANDIDATE"
 LINK_VERSION="$(archctx_link_version 2>/dev/null || true)"
 [[ "$LINK_VERSION" == "$ARCHCTX_PIN" ]] || fail "$HOME/.bun/bin/archctx resolves to archctx '${LINK_VERSION:-missing}', not the pin $ARCHCTX_PIN"
 echo "[rehearsal] archctx link: $BEFORE_LINK_VERSION -> $LINK_VERSION"
-for name in repo-harness repo-harness-operator-web; do
-  count="$(grep -c "^TARBALL SERVED $name $CANDIDATE\$" "$WORK/registry.log" || true)"
-  [[ "$count" == 1 ]] || fail "registry served the $name@$CANDIDATE tarball $count times, expected 1"
-done
+count="$(grep -c "^TARBALL SERVED repo-harness $CANDIDATE\$" "$WORK/registry.log" || true)"
+[[ "$count" == 1 ]] || fail "registry served the repo-harness@$CANDIDATE tarball $count times, expected 1"
 grep '^TARBALL SERVED' "$WORK/registry.log"
 echo "[rehearsal] OK: $PARENT -> $CANDIDATE"

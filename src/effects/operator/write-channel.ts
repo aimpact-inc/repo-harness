@@ -38,18 +38,11 @@ export interface OperatorWriteReply extends OperatorWriteResponse {
   readonly close: boolean;
 }
 
-/** Fresh for every serve process; a restarted server invalidates old pages. */
+export const OPERATOR_WRITE_TOKEN_HEADER = 'x-repo-harness-write-token' as const;
+
+/** Fresh for every serve process; a restarted server invalidates prior handles. */
 export function createOperatorWriteToken(): string {
   return randomBytes(32).toString('base64url');
-}
-
-/** Cookies are not port-scoped, so two servers on one host need two names. */
-export function operatorWriteTokenCookieName(port: number): string {
-  return `repo_harness_operator_write_${port}`;
-}
-
-export function operatorWriteTokenCookie(port: number, token: string): string {
-  return `${operatorWriteTokenCookieName(port)}=${token}; HttpOnly; SameSite=Strict; Path=/`;
 }
 
 function refuse(status: number, code: string, message: string, nextAction: string, close = false): OperatorWriteReply {
@@ -63,15 +56,11 @@ function isJsonContentType(value: string | undefined): boolean {
   return parameters.every(parameter => parameter === 'charset=utf-8');
 }
 
-/** Exactly one cookie with the expected name; a duplicate is ambiguous and refused. */
-function presentedToken(request: IncomingMessage, cookieName: string): string | null {
-  const header = request.headers.cookie;
-  if (header === undefined) return null;
-  const values = header.split(';')
-    .map(part => part.trim())
-    .filter(part => part.startsWith(`${cookieName}=`))
-    .map(part => part.slice(cookieName.length + 1));
-  return values.length === 1 ? values[0]! : null;
+/** Exactly one non-empty write-token header; duplicates or comma-joined values are refused. */
+function presentedWriteToken(request: IncomingMessage): string | null {
+  const value = request.headers[OPERATOR_WRITE_TOKEN_HEADER];
+  if (typeof value !== 'string' || value.length === 0 || value.includes(',') || /\s/u.test(value)) return null;
+  return value;
 }
 
 function tokenMatches(presented: string, expected: string): boolean {
@@ -128,7 +117,6 @@ export interface OperatorWriteAdmission {
   readonly route: OperatorWriteRoute;
   readonly params: readonly string[];
   readonly token: string;
-  readonly port: number;
   readonly env?: NodeJS.ProcessEnv;
   readonly body_deadline_ms?: number;
 }
@@ -142,9 +130,9 @@ export async function handleOperatorWrite(input: OperatorWriteAdmission): Promis
   const body = await readBody(request, input.body_deadline_ms ?? OPERATOR_WRITE_BODY_DEADLINE_MS);
   if (!body.ok) return body.reply;
 
-  const presented = presentedToken(request, operatorWriteTokenCookieName(input.port));
+  const presented = presentedWriteToken(request);
   if (presented === null || !tokenMatches(presented, input.token)) {
-    return refuse(403, 'write_token_invalid', 'The write token is missing or not valid.', 'Reload the operator page, then retry.');
+    return refuse(403, 'write_token_invalid', 'The write token is missing or not valid.', 'Restart the operator server or reopen the desktop app, then retry.');
   }
 
   let parsed: unknown;

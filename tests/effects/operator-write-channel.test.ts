@@ -12,7 +12,7 @@ import * as atomicAppend from '../../src/effects/atomic-append';
 import { acquireExclusiveDirectoryLock } from '../../src/effects/locking/exclusive-directory-lock';
 import { OPERATOR_ROUTES, OperatorServerError, startOperatorServer, type OperatorRouteV1, type OperatorServerHandle } from '../../src/effects/operator/server';
 import { operatorAuditPath } from '../../src/effects/operator/write-audit';
-import { handleOperatorWrite, operatorWriteTokenCookieName, type OperatorWriteRoute } from '../../src/effects/operator/write-channel';
+import { handleOperatorWrite, OPERATOR_WRITE_TOKEN_HEADER, type OperatorWriteRoute } from '../../src/effects/operator/write-channel';
 import { OperatorWriteRefusal, runOperatorWrite } from '../../src/effects/operator/write-run';
 import { runWorktreeCleanupChild, worktreeCleanupOperation } from '../../src/effects/operator/worktree-cleanup';
 
@@ -26,7 +26,7 @@ interface Harness {
   readonly env: NodeJS.ProcessEnv;
   readonly home: string;
   readonly executions: string[];
-  cookie: string;
+  writeToken: string;
   release: () => void;
   /** The audit log as it stood when `break_result_audit` replaced it. */
   auditAtBreak: string;
@@ -78,33 +78,26 @@ function echoRoute(harness: () => Harness): OperatorWriteRoute {
 
 async function startHarness(homeOf: () => string = () => mkdtempSync(join(tmpdir(), 'repo-harness-operator-write-'))): Promise<Harness> {
   const home = homeOf();
-  const staticRoot = mkdtempSync(join(tmpdir(), 'repo-harness-operator-write-ui-'));
-  writeFileSync(join(staticRoot, 'index.html'), '<!doctype html><main>operator</main>');
   let current: Harness | null = null;
   const env = { REPO_HARNESS_HOME: home };
   const server = await startOperatorServer({
-    port: 0, static_root: staticRoot, env,
+    port: 0, env,
     route_inventory: [...OPERATOR_ROUTES, ECHO_INVENTORY],
     write_routes: [echoRoute(() => current!)],
   });
-  const page = await fetch(`${server.url}/`);
-  const setCookie = page.headers.get('set-cookie') ?? '';
-  current = { server, env, home, executions: [], cookie: setCookie.split(';')[0]!, release: () => {}, auditAtBreak: '' };
+  current = { server, env, home, executions: [], writeToken: server.write_token, release: () => {}, auditAtBreak: '' };
   cleanups.push(async () => {
     current!.release();
     await server.close();
     rmSync(home, { recursive: true, force: true });
-    rmSync(staticRoot, { recursive: true, force: true });
   });
   return current;
 }
 
 function writeHeaders(harness: Harness, overrides: Record<string, string | null> = {}): Headers {
   const headers = new Headers({
-    Origin: harness.server.url,
-    'Sec-Fetch-Site': 'same-origin',
     'Content-Type': 'application/json',
-    Cookie: harness.cookie,
+    [OPERATOR_WRITE_TOKEN_HEADER]: harness.writeToken,
   });
   for (const [name, value] of Object.entries(overrides)) {
     if (value === null) headers.delete(name);
@@ -128,39 +121,34 @@ function auditRecords(harness: Harness): Record<string, unknown>[] {
 }
 
 describe('operator write channel', () => {
-  test('the page response hands out a per-serve HttpOnly SameSite=Strict write token', async () => {
+  test('issues a distinct per-serve write_token without leaking it over HTTP', async () => {
     const first = await startHarness();
     const second = await startHarness();
-    const port = new URL(first.server.url).port;
-    expect(first.cookie.startsWith(`${operatorWriteTokenCookieName(Number(port))}=`)).toBe(true);
-    const header = (await fetch(`${first.server.url}/`)).headers.get('set-cookie')!;
-    expect(header).toContain('HttpOnly');
-    expect(header).toContain('SameSite=Strict');
-    expect(header).toContain('Path=/');
-    expect(first.cookie.split('=')[1]).not.toBe(second.cookie.split('=')[1]);
-    expect((await fetch(`${first.server.url}/healthz`)).headers.get('set-cookie')).toBeNull();
+    expect(first.writeToken.length).toBeGreaterThanOrEqual(32);
+    expect(first.writeToken).not.toBe(second.writeToken);
+    const health = await fetch(`${first.server.url}/healthz`);
+    expect(health.headers.get('set-cookie')).toBeNull();
+    expect(await health.text()).not.toContain(first.writeToken);
   });
 
-  test('refuses cross-site, missing-token and wrong-media writes before anything runs', async () => {
+  test('refuses cross-origin, missing-token, duplicate-token and wrong-media writes before anything runs', async () => {
     const harness = await startHarness();
     const body = { request_id: randomUUID(), mode: 'ok', value: 'v' };
     const refusals: [Record<string, string | null>, number, string][] = [
-      [{ Origin: null }, 403, 'origin_required'],
       [{ Origin: 'http://attacker.example' }, 403, 'origin_not_allowed'],
-      [{ 'Sec-Fetch-Site': null }, 403, 'fetch_site_not_allowed'],
-      [{ 'Sec-Fetch-Site': 'cross-site' }, 403, 'fetch_site_not_allowed'],
-      [{ 'Sec-Fetch-Site': 'same-site' }, 403, 'fetch_site_not_allowed'],
       [{ 'Content-Type': 'text/plain' }, 415, 'unsupported_media_type'],
       [{ 'Content-Type': 'application/x-www-form-urlencoded' }, 415, 'unsupported_media_type'],
       [{ 'Content-Type': 'application/json; charset=latin1' }, 415, 'unsupported_media_type'],
-      [{ Cookie: null }, 403, 'write_token_invalid'],
-      [{ Cookie: `${harness.cookie.split('=')[0]}=wrong` }, 403, 'write_token_invalid'],
-      [{ Cookie: `${harness.cookie}; ${harness.cookie}` }, 403, 'write_token_invalid'],
+      [{ [OPERATOR_WRITE_TOKEN_HEADER]: null }, 403, 'write_token_invalid'],
+      [{ [OPERATOR_WRITE_TOKEN_HEADER]: 'wrong' }, 403, 'write_token_invalid'],
+      [{ [OPERATOR_WRITE_TOKEN_HEADER]: `${harness.writeToken}, ${harness.writeToken}` }, 403, 'write_token_invalid'],
     ];
     for (const [overrides, status, code] of refusals) {
       const response = await post(harness, body, overrides);
       expect([status, (await response.json()).error.code]).toEqual([status, code]);
     }
+    const preflight = await fetch(harness.server.url + '/api/v1/test-echo/alpha', { method: 'OPTIONS' });
+    expect(preflight.status).toBe(405);
     const oversized = await post(harness, { request_id: randomUUID(), mode: 'ok', value: 'x'.repeat(64 * 1024) });
     expect(oversized.status).toBe(413);
     expect((await oversized.json()).error.code).toBe('body_too_large');
@@ -216,7 +204,7 @@ describe('operator write channel', () => {
     expect(records[1]).toMatchObject({ request_id: requestId, status: 200, body: { echoed: 'v1' } });
     const text = readFileSync(operatorAuditPath(harness.env), 'utf-8');
     expect(text).not.toContain(harness.home);
-    expect(text).not.toContain(harness.cookie.split('=')[1]);
+    expect(text).not.toContain(harness.writeToken);
   });
 
   test('the same request_id with different content returns 409 request_mismatch', async () => {
@@ -310,14 +298,14 @@ describe('operator write channel', () => {
 
   test('a body that misses the deadline is refused', async () => {
     const stream = new PassThrough() as unknown as IncomingMessage;
-    Object.assign(stream, { headers: { 'content-type': 'application/json', cookie: 'repo_harness_operator_write_1=t' } });
+    Object.assign(stream, { headers: { 'content-type': 'application/json', [OPERATOR_WRITE_TOKEN_HEADER]: 't' } });
     let executed = false;
     const route: OperatorWriteRoute = {
       id: 'deadline', path: /^\/x$/u,
       decode: () => ({ operation: 'deadline', target: 'deadline', input: null, execute: async () => { executed = true; return { status: 200, body: null }; } }),
     };
     (stream as unknown as PassThrough).write('{"request_id":');
-    const reply = await handleOperatorWrite({ request: stream, route, params: [], token: 't', port: 1, body_deadline_ms: 20 });
+    const reply = await handleOperatorWrite({ request: stream, route, params: [], token: 't', body_deadline_ms: 20 });
     expect(reply).toMatchObject({ status: 408, refused: true, close: true });
     expect(executed).toBe(false);
   });
@@ -336,10 +324,8 @@ describe('operator write channel', () => {
       socket.write([
         'POST /api/v1/test-echo/alpha HTTP/1.1',
         `Host: 127.0.0.1:${port}`,
-        `Origin: ${harness.server.url}`,
-        'Sec-Fetch-Site: same-origin',
         'Content-Type: application/json',
-        `Cookie: ${harness.cookie}`,
+        `X-Repo-Harness-Write-Token: ${harness.writeToken}`,
         'Content-Length: 100',
         '', partial,
       ].join('\r\n'));

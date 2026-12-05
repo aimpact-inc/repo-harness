@@ -6,7 +6,6 @@ cd "$ROOT"
 
 PACKAGE_NAME="$(bun -e 'const pkg = await Bun.file("package.json").json(); console.log(pkg.name)')"
 PACKAGE_VERSION="${1:-$(bun -e 'const pkg = await Bun.file("package.json").json(); console.log(pkg.version)')}"
-CONSOLE_NAME="$(bun -e 'import { OPERATOR_WEB_PACKAGE_NAME } from "./src/core/skill-surface/plugin-manifest.ts"; console.log(OPERATOR_WEB_PACKAGE_NAME)')"
 # `--before-tag` skips only the Git tag check: the owner reads the registry back before the tag (#2006).
 TAG_CHECK=1
 if [[ "${2:-}" == "--before-tag" ]]; then
@@ -57,7 +56,6 @@ if (packed.shasum !== view["dist.shasum"]) fail("packed tarball shasum does not 
 JS_EOF
 }
 
-check_package "$CONSOLE_NAME"
 check_package "$PACKAGE_NAME"
 VIEW_JSON="$TMP_DIR/${PACKAGE_NAME}-view.json"
 PACK_JSON="$TMP_DIR/${PACKAGE_NAME}-pack.json"

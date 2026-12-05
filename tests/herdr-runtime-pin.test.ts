@@ -140,7 +140,7 @@ describe("herdr runtime pin has one source of truth", () => {
   });
 
   test("the browser bundle can read the hc pin check", () => {
-    // operator-web builds without Node built-ins, so the hc version check must stay in core.
+    // Browser/desktop contract bundles run without Node built-ins, so the hc version check must stay in core.
     const pin = readFileSync(join(ROOT, 'src/core/terminal/herdr-pin.ts'), 'utf8');
     expect(pin).not.toMatch(/from '(node:|\.[^']*(effects|operator-web)\b)/);
   });

@@ -1173,7 +1173,7 @@ describe('install selection', () => {
     const bin = join(env.HOME!, 'fake-bin');
     mkdirSync(bin, { recursive: true });
     writeShellExecutableFixture(env.HOME!, join(bin, 'bun'), '#!/bin/sh\nif [ "$1" = "--version" ]; then echo 1.4.0; exit 0; fi\nexit 0\n');
-    writeShellExecutableFixture(env.HOME!, join(bin, 'bunx'), '#!/bin/sh\nprintf "{\\"skills\\":{\\"think\\":{}}}\\n" > "$XDG_STATE_HOME/skills/.skill-lock.json"\nexit 19\n');
+    writeShellExecutableFixture(env.HOME!, join(bin, 'bunx'), '#!/bin/sh\nprintf "{\\"skills\\":{\\"user-skill\\":{},\\"think\\":{}}}\\n" > "$XDG_STATE_HOME/skills/.skill-lock.json"\nexit 19\n');
     const stateHome = join(env.HOME!, 'custom-state');
     const lock = join(stateHome, 'skills', '.skill-lock.json');
     const before = '{"skills":{"user-skill":{}}}\n';

@@ -38,7 +38,7 @@ import {
 import { BoardCollectError, GhOutputLimitError } from './collect';
 import type { OwnerQuestionDefaultOutcomeV1 } from './owner-question-defaults';
 import type { OwnerDigestNotify } from './owner-inbox';
-import type { ReviewObserver } from './review';
+import { REVIEW_LOCK_CONTENTION_MESSAGE, withReviewLock, type ReviewLockedBoardInput, type ReviewObserver } from './review';
 
 /**
  * The resident attention watcher (#1509, #3796). It runs in an hc terminal that
@@ -306,13 +306,18 @@ function resolveCollectErrorStageTargets(
   return { orchestrators: [], advisors: [] };
 }
 
+export type AttentionWindowReview = (
+  observe: ReviewObserver,
+  lockedBoard?: ReviewLockedBoardInput,
+) => Promise<unknown>;
+
 export interface AttentionWindowInput {
   readonly parent: number;
   /** Optional numeric GitHub repository id for `hcEvents` subscription; defaults to parsing `log_path`. */
   readonly repository_id?: number;
   readonly deliver: boolean;
-  /** The same code path as `board review --parent <n>`; set only when the watcher starts with `--review`, which needs `deliver`. */
-  readonly review?: (observe: ReviewObserver) => Promise<unknown>;
+  /** The same code path as `board review --parent <n>`; set only when the watcher starts with `--review`, which needs `deliver`. Receives the window's locked board read when `repository_id` is known. */
+  readonly review?: AttentionWindowReview;
   /** The local receipt collector, retained across windows when --review is on. */
   readonly review_collect?: () => AttentionReviewTick;
   /** Optional runtime executor for expired `owner_question` defaults (#3820), invoked only when `deliver` is true. */
@@ -335,6 +340,163 @@ export interface AttentionWindowInput {
   /** Optional `hcEvents` subscriber for tests; defaults to `hcEvents` when `sleep` is omitted and `repository_id` is known. */
   readonly subscribe_events?: AttentionEventSubscriber;
   readonly signal?: AbortSignal;
+}
+
+async function handleRecoverableCollectError(
+  error: unknown,
+  input: AttentionWindowInput,
+  repositoryId: number | null,
+  prior: AttentionSentV1,
+  now: () => Date,
+  sleep: (ms: number) => Promise<void>,
+  log: (record: Record<string, unknown>) => void,
+  reviewTick: (() => void) | undefined,
+): Promise<AttentionSentV1> {
+  if (!isRecoverableCollectError(error)) throw error;
+  const message = error.message.slice(0, 300);
+  const prevFailure = collectFailureStates.get(input.log_path);
+  const failures = (prevFailure?.failures ?? 0) + 1;
+  const alreadyNotified = prevFailure?.notified ?? false;
+  let findingLogged = prevFailure?.finding_logged ?? false;
+  let notified = alreadyNotified;
+  const backoffMs = WATCHER_COLLECT_BACKOFF_MS[Math.min(failures - 1, WATCHER_COLLECT_BACKOFF_MS.length - 1)]!;
+  process.stderr.write(`${JSON.stringify({ ok: false, error: error.name, message })}\n`);
+  log({ kind: 'error', message });
+  if (failures >= WATCHER_COLLECT_ALERT_ATTEMPT && !alreadyNotified) {
+    const notice = `[rh-attention] P1 watcher-collect-error #${input.parent}: ${failures} consecutive board read failures (${error.name}): ${message}`;
+    const targets = resolveCollectErrorStageTargets(input, repositoryId);
+    const fallbackRoute: 'orchestrator' | 'advisor' = targets.orchestrators.length > 0
+      ? 'orchestrator'
+      : targets.advisors.length > 0 ? 'advisor' : 'orchestrator';
+    if (!input.deliver) {
+      if (!findingLogged) {
+        log({ kind: 'finding', rule: 'watcher-collect-error', route: fallbackRoute, message: notice });
+        findingLogged = true;
+      }
+      notified = true;
+    } else {
+      const sendRecords: { readonly route: 'orchestrator' | 'advisor'; readonly terminal: string; readonly outcome: 'sent' | 'send_failed'; readonly detail: string | null }[] = [];
+      let deliveredRoute: 'orchestrator' | 'advisor' | null = null;
+      for (const terminal of targets.orchestrators) {
+        const result = input.host.send(terminal, notice);
+        sendRecords.push({
+          route: 'orchestrator',
+          terminal,
+          outcome: result.status === 'sent' ? 'sent' : 'send_failed',
+          detail: result.status === 'sent' ? null : result.detail,
+        });
+        if (result.status === 'sent') {
+          notified = true;
+          deliveredRoute = 'orchestrator';
+        }
+      }
+      if (!notified) {
+        for (const terminal of targets.advisors) {
+          const result = input.host.send(terminal, notice);
+          sendRecords.push({
+            route: 'advisor',
+            terminal,
+            outcome: result.status === 'sent' ? 'sent' : 'send_failed',
+            detail: result.status === 'sent' ? null : result.detail,
+          });
+          if (result.status === 'sent') {
+            notified = true;
+            deliveredRoute = 'advisor';
+          }
+        }
+      }
+      if (!findingLogged) {
+        log({ kind: 'finding', rule: 'watcher-collect-error', route: deliveredRoute ?? fallbackRoute, message: notice });
+        findingLogged = true;
+      }
+      for (const entry of sendRecords) {
+        log({
+          kind: 'send',
+          route: entry.route,
+          terminal: entry.terminal,
+          rules: ['watcher-collect-error'],
+          outcome: entry.outcome,
+          detail: entry.detail,
+        });
+      }
+    }
+  }
+  collectFailureStates.set(input.log_path, { failures, notified, finding_logged: findingLogged });
+  await sleepThroughWindow(now().getTime() + backoffMs, now, sleep, REVIEW_COLLECT_TICK_MS, reviewTick);
+  return prior;
+}
+
+/**
+ * Read the window board once and, when `--review` is on, run the review start under `withReviewLock`
+ * taken before the board read so eligibility and markers stay guarded while the lock releases before
+ * attention delivery and window sleep.
+ */
+async function collectWindowBoardAndReview(
+  input: AttentionWindowInput,
+  repositoryId: number | null,
+  env: NodeJS.ProcessEnv,
+  log: (record: Record<string, unknown>) => void,
+): Promise<{ readonly board: BoardV1; readonly review_notices: ReviewWindowNoticeV1[] } | { readonly collect_error: unknown }> {
+  const collectOnce = (): BoardV1 => {
+    const collected = input.collect();
+    collectFailureStates.delete(input.log_path);
+    return collected;
+  };
+  if (input.review === undefined) {
+    try {
+      return { board: collectOnce(), review_notices: [] };
+    } catch (error) {
+      return { collect_error: error };
+    }
+  }
+  if (repositoryId === null) {
+    let board: BoardV1;
+    try {
+      board = collectOnce();
+    } catch (error) {
+      return { collect_error: error };
+    }
+    const review_notices = await reviewWindow(observe => input.review!(observe), log);
+    return { board, review_notices };
+  }
+  let enteredLock = false;
+  let collectFailed = false;
+  let collectError: unknown = null;
+  let lockError: unknown = null;
+  let lockedResult: { readonly board: BoardV1; readonly review_notices: ReviewWindowNoticeV1[] } | null = null;
+  try {
+    lockedResult = await withReviewLock(String(repositoryId), async (lock) => {
+      enteredLock = true;
+      let board: BoardV1;
+      try {
+        board = collectOnce();
+      } catch (error) {
+        collectFailed = true;
+        collectError = error;
+        throw error;
+      }
+      const review_notices = await reviewWindow(observe => input.review!(observe, { board, lock }), log);
+      return { board, review_notices };
+    }, env);
+  } catch (error) {
+    if (collectFailed && error === collectError) {
+      return { collect_error: collectError };
+    }
+    if (enteredLock) throw error;
+    lockError = error;
+  }
+  if (lockedResult !== null) return lockedResult;
+  // Lock is held by another review run (or could not be acquired): still read the board once for
+  // attention rules, and report the refusal without passing an unlocked board to review.
+  let board: BoardV1;
+  try {
+    board = collectOnce();
+  } catch (error) {
+    return { collect_error: error };
+  }
+  const refusalError = lockError ?? new BoardCollectError(REVIEW_LOCK_CONTENTION_MESSAGE);
+  const review_notices = await reviewWindow(async () => { throw refusalError; }, log);
+  return { board, review_notices };
 }
 
 /**
@@ -363,84 +525,11 @@ export async function runAttentionWindow(input: AttentionWindowInput): Promise<A
   const readReviews = input.review_collect;
   const reviewTick = readReviews === undefined ? undefined : () => notifyReviewReceipts(input, readReviews(), log);
   reviewTick?.();
-  let board: BoardV1;
-  try {
-    board = input.collect();
-    collectFailureStates.delete(input.log_path);
-  } catch (error) {
-    if (!isRecoverableCollectError(error)) throw error;
-    const message = error.message.slice(0, 300);
-    const prevFailure = collectFailureStates.get(input.log_path);
-    const failures = (prevFailure?.failures ?? 0) + 1;
-    const alreadyNotified = prevFailure?.notified ?? false;
-    let findingLogged = prevFailure?.finding_logged ?? false;
-    let notified = alreadyNotified;
-    const backoffMs = WATCHER_COLLECT_BACKOFF_MS[Math.min(failures - 1, WATCHER_COLLECT_BACKOFF_MS.length - 1)]!;
-    process.stderr.write(`${JSON.stringify({ ok: false, error: error.name, message })}\n`);
-    log({ kind: 'error', message });
-    if (failures >= WATCHER_COLLECT_ALERT_ATTEMPT && !alreadyNotified) {
-      const notice = `[rh-attention] P1 watcher-collect-error #${input.parent}: ${failures} consecutive board read failures (${error.name}): ${message}`;
-      const targets = resolveCollectErrorStageTargets(input, repositoryId);
-      const fallbackRoute: 'orchestrator' | 'advisor' = targets.orchestrators.length > 0
-        ? 'orchestrator'
-        : targets.advisors.length > 0 ? 'advisor' : 'orchestrator';
-      if (!input.deliver) {
-        if (!findingLogged) {
-          log({ kind: 'finding', rule: 'watcher-collect-error', route: fallbackRoute, message: notice });
-          findingLogged = true;
-        }
-        notified = true;
-      } else {
-        const sendRecords: { readonly route: 'orchestrator' | 'advisor'; readonly terminal: string; readonly outcome: 'sent' | 'send_failed'; readonly detail: string | null }[] = [];
-        let deliveredRoute: 'orchestrator' | 'advisor' | null = null;
-        for (const terminal of targets.orchestrators) {
-          const result = input.host.send(terminal, notice);
-          sendRecords.push({
-            route: 'orchestrator',
-            terminal,
-            outcome: result.status === 'sent' ? 'sent' : 'send_failed',
-            detail: result.status === 'sent' ? null : result.detail,
-          });
-          if (result.status === 'sent') {
-            notified = true;
-            deliveredRoute = 'orchestrator';
-          }
-        }
-        if (!notified) {
-          for (const terminal of targets.advisors) {
-            const result = input.host.send(terminal, notice);
-            sendRecords.push({
-              route: 'advisor',
-              terminal,
-              outcome: result.status === 'sent' ? 'sent' : 'send_failed',
-              detail: result.status === 'sent' ? null : result.detail,
-            });
-            if (result.status === 'sent') {
-              notified = true;
-              deliveredRoute = 'advisor';
-            }
-          }
-        }
-        if (!findingLogged) {
-          log({ kind: 'finding', rule: 'watcher-collect-error', route: deliveredRoute ?? fallbackRoute, message: notice });
-          findingLogged = true;
-        }
-        for (const entry of sendRecords) {
-          log({
-            kind: 'send',
-            route: entry.route,
-            terminal: entry.terminal,
-            rules: ['watcher-collect-error'],
-            outcome: entry.outcome,
-            detail: entry.detail,
-          });
-        }
-      }
-    }
-    collectFailureStates.set(input.log_path, { failures, notified, finding_logged: findingLogged });
-    await sleepThroughWindow(now().getTime() + backoffMs, now, sleep, REVIEW_COLLECT_TICK_MS, reviewTick);
-    return prior;
+  const collected = await collectWindowBoardAndReview(input, repositoryId, input.env ?? process.env, log);
+  if ('collect_error' in collected) {
+    return handleRecoverableCollectError(collected.collect_error, input, repositoryId, prior, now, sleep, log, reviewTick);
   }
+  const { board, review_notices: newReviewNotices } = collected;
   const quota = await input.observe_quota?.(board);
   const previousObserved = input.previous != null && input.previous.seat_liveness.status === 'observed';
   const tracker = previousObserved ? a22ProbeTrackers.get(input.log_path) : undefined;
@@ -541,7 +630,6 @@ export async function runAttentionWindow(input: AttentionWindowInput): Promise<A
   }
   const rawCarry = deferredWindowCarries.get(input.log_path);
   const carry = rawCarry !== undefined && nowMs >= rawCarry.started_ms ? rawCarry : undefined;
-  const newReviewNotices = input.review === undefined ? [] : await reviewWindow(input.review, log);
   const liveOrchestrators = liveSeatTerminals(board, 'orchestrator');
   const reviewNoticesByTerminal = new Map<string, readonly ReviewWindowNoticeV1[]>();
   for (const terminal of liveOrchestrators) {

@@ -3,7 +3,6 @@
     "allowImportingTsExtensions": true,
     "allowJs": false,
     "isolatedModules": true,
-    "jsx": "react-jsx",
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "module": "Preserve",
     "moduleDetection": "force",
@@ -18,9 +17,6 @@
   "exclude": ["tests/fixtures/upgrade-*/**"],
   "include": [
     "src/**/*.ts",
-    "src/**/*.tsx",
-    "tests/**/*.ts",
-    "tests/**/*.tsx",
-    "vite.operator.config.ts"
+    "tests/**/*.ts"
   ]
 }

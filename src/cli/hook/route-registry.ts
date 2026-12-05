@@ -52,7 +52,7 @@ export type HookHandlerId =
   | 'question-guard'
   | 'antigravity-seat-tools'
   | 'subagent-context'
-  | 'agent-notice'
+  | 'noop'
   | 'stop';
 
 export interface Route {
@@ -127,7 +127,7 @@ export const ROUTES: readonly Route[] = Object.freeze([
     event: 'UserPromptSubmit' as const,
     routeId: 'inbox' as const,
     // Preserve the installed tuple and adapter order.
-    handler: 'agent-notice',
+    handler: 'noop',
     hosts: ['claude', 'codex', 'pi', 'antigravity'] as const,
   }),
   Object.freeze({

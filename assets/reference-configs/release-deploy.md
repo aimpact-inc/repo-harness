@@ -31,16 +31,11 @@ gate; a release depends on green CI for the release SHA. `prepublishOnly`
 stays a fast pre-publish check that never runs tests.
 A bare `bash scripts/check-ci.sh` defaults to `affected`; it is not a release gate.
 
-The core and operator web packages use the same version. `check:release`
-requires both versions to be unpublished. Publish `repo-harness-operator-web`
-first, then publish `repo-harness` back-to-back in the same consecutive
-command (`RELEASE_CONSOLE_PUBLISHED=<version>`): one browser authorization
-covers both within npm's 5-minute web-auth window, and the core
-`prepublishOnly` gate skips waiting for CDN propagation of the web package. On
-a core-only resume without `RELEASE_CONSOLE_PUBLISHED`, the core gate still
-requires the matching operator web version on npm. After both publishes,
-`check:release-published` verifies both registry tarballs and latest tags, the
-Git version tag, and the core runtime receipt.
+The package uses the same single-package release flow. `check:release` requires
+the candidate version to be unpublished, then `npm publish --auth-type=web`
+publishes `repo-harness`. After publishing, `check:release-published` verifies
+the registry tarball and latest tag, the Git version tag, and the core runtime
+receipt.
 
 ## Owner Release GO
 
@@ -71,18 +66,13 @@ published: its publish step runs, and this is not the stop at the first failure.
    first publish, so a continued run skips it and runs only
    `cd /tmp/repo-harness-wt-release-<version>`. When step 1 is not done and
    the worktree exists at `<sha>`, skip the `git worktree add`.
-2. Consecutive publish: when `npm view repo-harness-operator-web@<version> version`
-   and `npm view repo-harness@<version> version` both print the version, skip
-   this step. When neither is published, run from the worktree root so one web
-   authorization ("Remember me for 5 minutes") covers both packages:
-   `bash scripts/release-owner-steps.sh guard <version> <sha> && (cd packages/operator-web && npm publish --auth-type=web) && RELEASE_CONSOLE_PUBLISHED=<version> bash scripts/release-owner-steps.sh guard <version> <sha> && RELEASE_CONSOLE_PUBLISHED=<version> npm publish --auth-type=web`
-   When only `repo-harness-operator-web@<version>` is on npm after settle,
-   resume core alone without `RELEASE_CONSOLE_PUBLISHED`:
+2. Publish: when `npm view repo-harness@<version> version` prints the version,
+   skip this step. Otherwise run from the worktree root:
    `bash scripts/release-owner-steps.sh guard <version> <sha> && npm publish --auth-type=web`
-   Before the first publish, `guard` also stops if `release_commit` moved to a
+   Before the publish, `guard` also stops if `release_commit` moved to a
    newer same-version amendment; regenerate the plan and replace the release
    worktree.
-3. `bash scripts/release-owner-steps.sh wait repo-harness-operator-web <version> && bash scripts/release-owner-steps.sh wait repo-harness <version> && bash scripts/release-owner-steps.sh check published <version>`
+3. `bash scripts/release-owner-steps.sh wait repo-harness <version> && bash scripts/release-owner-steps.sh check published <version>`
 4. Tag: run `git ls-remote --tags origin "refs/tags/v<version>" "refs/tags/v<version>^{}"`.
    No output: run `git tag -a v<version> <sha> -m "repo-harness <version>" && git push origin v<version>`.
    A `^{}` line that names `<sha>`: the tag is done; skip.
@@ -153,10 +143,8 @@ Lane `release-rehearsal` runs `scripts/check-release-upgrade-rehearsal.sh` on a
 GitHub-hosted runner that GitHub discards after the job; no host runs the
 script. Run it before the first publish: the script fails when the candidate
 version is on npm. The section records the run URL, the line
-`[rehearsal] OK: <parent> -> <candidate>`, and the two served lines
-`TARBALL SERVED repo-harness <candidate>` and
-`TARBALL SERVED repo-harness-operator-web <candidate>`. It records no
-hand-made rehearsal.
+`[rehearsal] OK: <parent> -> <candidate>`, and the served line
+`TARBALL SERVED repo-harness <candidate>`. It records no hand-made rehearsal.
 
 The filing also records the consumer architecture smoke. A new consumer with a
 capability registry, no `.codegraph/`, no projection manifest and a branch

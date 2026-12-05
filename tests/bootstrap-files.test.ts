@@ -200,21 +200,19 @@ describe("Bootstrap Script Contracts", () => {
     expect(releaseGate.indexOf("bash scripts/check-ci.sh")).toBeGreaterThan(
       releaseGate.indexOf('npm view "${name}@${PACKAGE_VERSION}"')
     );
-    for (const name of ["PACKAGE_NAME", "CONSOLE_NAME"]) {
-      expect(releaseGate.indexOf(`check_unpublished "$${name}"`)).toBeGreaterThan(-1);
-      expect(releaseGate.indexOf("bash scripts/check-ci.sh release")).toBeGreaterThan(
-        releaseGate.indexOf(`check_unpublished "$${name}"`)
-      );
-    }
+    expect(releaseGate.indexOf('check_unpublished "$PACKAGE_NAME"')).toBeGreaterThan(-1);
+    expect(releaseGate.indexOf("bash scripts/check-ci.sh release")).toBeGreaterThan(
+      releaseGate.indexOf('check_unpublished "$PACKAGE_NAME"')
+    );
     expect(ciGate).toContain("bash scripts/check-tarball-install-smoke.sh");
     expect(pkg.scripts["check:release-published"]).toBe("bash scripts/check-release-published.sh");
     expect(pkg.scripts["smoke:tarball-install"]).toBe("bash scripts/check-tarball-install-smoke.sh");
   });
 
-  test("two-package release gates enforce publication order and registry evidence", () => {
+  test("release gates enforce unpublished gate and registry evidence", () => {
     const dir = mkdtempSync(join(tmpdir(), "release-gate-"));
     try {
-      for (const file of ["scripts/check-npm-release.sh", "scripts/check-release-published.sh", "package.json", "packages/operator-web/package.json", "src/core/skill-surface/plugin-manifest.ts"]) {
+      for (const file of ["scripts/check-npm-release.sh", "scripts/check-release-published.sh", "package.json", "src/core/skill-surface/plugin-manifest.ts"]) {
         mkdirSync(join(dir, file, ".."), { recursive: true });
         copyFileSync(join(ROOT, file), join(dir, file));
       }
@@ -233,21 +231,12 @@ describe("Bootstrap Script Contracts", () => {
       writeFileSync(calls, "");
       expect(runGate("check-npm-release.sh", ["--prepublish"], { npm_package_name: "unknown" }).status).not.toBe(0);
       expect(readFileSync(calls, "utf8")).toBe("");
-      const missing = runGate("check-npm-release.sh", ["--prepublish"], core);
-      expect(missing.status).not.toBe(0);
-      expect(missing.stderr).toContain(`repo-harness-operator-web@${version}`);
-      expect(missing.stderr).toContain("E404 not in this registry");
-      const consoleGate = runGate("check-npm-release.sh", ["--prepublish"], { npm_package_name: "repo-harness-operator-web", PUBLISHED: `repo-harness@${version}` });
-      expect(consoleGate.status).toBe(0);
-      expect(runGate("check-npm-release.sh", ["--prepublish"], { ...core, PUBLISHED: `repo-harness-operator-web@${version}` }).status).toBe(0);
-      expect(runGate("check-npm-release.sh", ["--prepublish"], { ...core, RELEASE_CONSOLE_PUBLISHED: version }).status).toBe(0);
-      expect(runGate("check-npm-release.sh", ["--prepublish"], { ...core, RELEASE_CONSOLE_PUBLISHED: version, PUBLISHED: `repo-harness@${version}` }).status).not.toBe(0);
-      expect(runGate("check-npm-release.sh", ["--prepublish"], { ...core, RELEASE_CONSOLE_PUBLISHED: "0.0.0" }).status).not.toBe(0);
+      expect(runGate("check-npm-release.sh", ["--prepublish"], core).status).toBe(0);
+      expect(runGate("check-npm-release.sh", ["--prepublish"], { ...core, PUBLISHED: `repo-harness@${version}` }).status).not.toBe(0);
       expect(runGate("check-npm-release.sh", [], {}).status).toBe(0);
-      expect(runGate("check-npm-release.sh", [], { PUBLISHED: `repo-harness-operator-web@${version}` }).status).not.toBe(0);
+      expect(runGate("check-npm-release.sh", [], { PUBLISHED: `repo-harness@${version}` }).status).not.toBe(0);
       const verified = runGate("check-release-published.sh", [version], { PUBLISHED: "both" });
       expect(verified.status).toBe(0);
-      expect(verified.stdout).toContain(`checking repo-harness-operator-web@${version}`);
       expect(verified.stdout).toContain(`checking repo-harness@${version}`);
       const beforeTag = runGate("check-release-published.sh", [version, "--before-tag"], { PUBLISHED: "both" });
       expect(beforeTag.status).toBe(0);
@@ -261,18 +250,11 @@ describe("Bootstrap Script Contracts", () => {
       }
       const badIntegrity = runGate("check-release-published.sh", [version], { PUBLISHED: "both", INTEGRITY: "wrong" });
       expect(badIntegrity.status).not.toBe(0);
-      expect(badIntegrity.stderr).toContain(`repo-harness-operator-web@${version}`);
-      const manifest = join(dir, "packages/operator-web/package.json");
-      const pkg = JSON.parse(readFileSync(manifest, "utf8"));
-      pkg.version = "0.0.0";
-      writeFileSync(manifest, JSON.stringify(pkg));
-      writeFileSync(calls, "");
-      expect(runGate("check-npm-release.sh", ["--prepublish"], core).status).not.toBe(0);
-      expect(readFileSync(calls, "utf8")).toBe("");
+      expect(badIntegrity.stderr).toContain(`repo-harness@${version}`);
       const published = runGate("check-release-published.sh", ["0.26.5"], {});
       expect(published.status).not.toBe(0);
-      expect(published.stdout).toContain("repo-harness-operator-web@0.26.5");
-      expect(published.stderr).toContain("repo-harness-operator-web@0.26.5");
+      expect(published.stdout).toContain("repo-harness@0.26.5");
+      expect(published.stderr).toContain("repo-harness@0.26.5");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -301,12 +283,10 @@ describe("Bootstrap Script Contracts", () => {
         ownedWorktrees.push(wtPath);
       };
       mkdirSync(join(repo, "scripts"), { recursive: true });
-      mkdirSync(join(repo, "packages/operator-web"), { recursive: true });
       mkdirSync(join(repo, "docs"));
       copyFileSync(join(ROOT, "scripts/release-owner-steps.sh"), join(repo, "scripts/release-owner-steps.sh"));
       const release = (version: string, section = true) => {
         writeFileSync(join(repo, "package.json"), `{\n  "name": "repo-harness",\n  "version": "${version}"\n}\n`);
-        writeFileSync(join(repo, "packages/operator-web/package.json"), `{\n  "name": "repo-harness-operator-web",\n  "version": "${version}"\n}\n`);
         writeFileSync(join(repo, "docs/CHANGELOG.md"), `# Changelog\n\n## [${section ? version : "0.0.2"}] - 2026-11-09\n\nRelease ${version}.\n\n### Upgrade\n\nRun step ${version}.\n\n### Changed\n\n- Change.\n\n## [0.0.1]\n\nOld.\n`);
         git("add", "-A");
         git("commit", "-qm", `release ${version}`);
@@ -328,7 +308,7 @@ describe("Bootstrap Script Contracts", () => {
       mkdirSync(join(dir, "bin"));
       // The real npm config loader runs with the script's env; it needs no network.
       const realNpm = Bun.which("npm")!;
-      writeFileSync(join(dir, "bin/npm"), `#!/bin/bash\n[[ -f \"$npm_config_userconfig\" && ! -s \"$npm_config_userconfig\" && -f \"$npm_config_globalconfig\" && ! -s \"$npm_config_globalconfig\" && \"$npm_config_globalconfig\" != \"$npm_config_userconfig\" ]] && echo \"$npm_config_userconfig\" >> \"$HOME/npm-config\"\n${realNpm} config get registry >/dev/null && echo loaded >> \"$HOME/npm-loader\"\n[[ \"$NPM_VIEW\" == published ]] && exit 0\n[[ \"$NPM_VIEW\" == console && \"$2\" == repo-harness-operator-web@* ]] && { echo \"\${2#*@}\"; exit 0; }\n[[ \"$NPM_VIEW\" == third ]] && { n=$(( $(cat \"$HOME/npm-polls\" 2>/dev/null || echo 0) + 1 )); echo $n > \"$HOME/npm-polls\"; (( n >= 3 )) && { echo \"$2\" | sed 's/.*@//'; exit 0; }; }\n[[ \"$NPM_VIEW\" == error ]] && { echo 'npm error code ETIMEDOUT' >&2; exit 1; }\necho 'npm error code E404 not in this registry' >&2\nexit 1\n`, { mode: 0o755 });
+      writeFileSync(join(dir, "bin/npm"), `#!/bin/bash\n[[ -f \"$npm_config_userconfig\" && ! -s \"$npm_config_userconfig\" && -f \"$npm_config_globalconfig\" && ! -s \"$npm_config_globalconfig\" && \"$npm_config_globalconfig\" != \"$npm_config_userconfig\" ]] && echo \"$npm_config_userconfig\" >> \"$HOME/npm-config\"\n${realNpm} config get registry >/dev/null && echo loaded >> \"$HOME/npm-loader\"\n[[ \"$NPM_VIEW\" == published ]] && exit 0\n[[ \"$NPM_VIEW\" == third ]] && { n=$(( $(cat \"$HOME/npm-polls\" 2>/dev/null || echo 0) + 1 )); echo $n > \"$HOME/npm-polls\"; (( n >= 3 )) && { echo \"$2\" | sed 's/.*@//'; exit 0; }; }\n[[ \"$NPM_VIEW\" == error ]] && { echo 'npm error code ETIMEDOUT' >&2; exit 1; }\necho 'npm error code E404 not in this registry' >&2\nexit 1\n`, { mode: 0o755 });
       const realGit = Bun.which("git")!;
       writeFileSync(join(dir, "bin/git"), `#!/bin/bash\n[[ -n "$FAIL_TAGS" && "$1 $2" == "ls-remote --tags" ]] && exit 128\n[[ -n "$FAIL_TAG_PARSE" && "$1 $4" == "rev-parse refs/tags/"* ]] && exit 128\nexec ${realGit} "$@"\n`, { mode: 0o755 });
       writeFileSync(join(dir, "bin/gh"), `#!/bin/bash\ncase "$1 $2" in\n  "repo view") echo owner/repo ;;\n  "api repos/owner/repo") echo 42 ;;\n  "release view") case "$RELEASE_STATE" in missing) exit 1 ;; draft) d=true p=false ;; prerelease) d=false p=true ;; *) d=false p=false ;; esac; echo "{\\"tagName\\":\\"$3\\",\\"isDraft\\":$d,\\"isPrerelease\\":$p}" ;;\n  *) exit 1 ;;\nesac\n`, { mode: 0o755 });
@@ -344,13 +324,13 @@ describe("Bootstrap Script Contracts", () => {
       expect(plan.stderr).toBe("");
       expect(plan.stdout).toContain(`Release GO: repo-harness ${planVersion} at ${third}`);
       expect(plan.stdout).toContain(`git worktree add --detach ${worktree} ${third}`);
-      expect(plan.stdout).toContain(`2. bash scripts/release-owner-steps.sh guard ${planVersion} ${third} && (cd packages/operator-web && npm publish --auth-type=web) && RELEASE_CONSOLE_PUBLISHED=${planVersion} bash scripts/release-owner-steps.sh guard ${planVersion} ${third} && RELEASE_CONSOLE_PUBLISHED=${planVersion} npm publish --auth-type=web`);
-      expect(plan.stdout).toContain(`Resume if only repo-harness-operator-web@${planVersion} is on npm after settle: bash scripts/release-owner-steps.sh guard ${planVersion} ${third} && npm publish --auth-type=web`);
+      expect(plan.stdout).toContain(`2. bash scripts/release-owner-steps.sh guard ${planVersion} ${third} && npm publish --auth-type=web`);
+      expect(plan.stdout).toContain(`Skip if repo-harness@${planVersion} is already on npm.`);
       expect(plan.stdout).toContain(`cd ${worktree} && bun install --frozen-lockfile && bun run check:release`);
       expect(plan.stdout).toContain("mark a step when its command exits 0. A marked step is done and never runs again. An unmarked step is unknown in a continued run.");
       expect(plan.stdout).toContain("Settle npm first: a continued run first runs bash scripts/release-owner-steps.sh wait <package> <version> for each package whose publish step has no mark, and only then reads the states of steps 1 and 2.");
       expect(plan.stdout).toContain(`Done state: a package of ${planVersion} is on npm. Step 1 passed on ${third} before the first publish, so a continued run skips it and runs only: cd ${worktree}`);
-      expect(plan.stdout).toContain(`3. bash scripts/release-owner-steps.sh wait repo-harness-operator-web ${planVersion} && bash scripts/release-owner-steps.sh wait repo-harness ${planVersion} && bash scripts/release-owner-steps.sh check published ${planVersion}`);
+      expect(plan.stdout).toContain(`3. bash scripts/release-owner-steps.sh wait repo-harness ${planVersion} && bash scripts/release-owner-steps.sh check published ${planVersion}`);
       expect(plan.stdout).toContain(`4. git tag -a v${planVersion} ${third}`);
       expect(plan.stdout).toContain(`5. bash scripts/release-owner-steps.sh notes ${planVersion} ${third} > ${worktree}.notes.md && gh release create v${planVersion}`);
       expect(plan.stdout).toContain(`6. bash scripts/release-owner-steps.sh check tagged ${planVersion} ${third}`);
@@ -362,14 +342,14 @@ describe("Bootstrap Script Contracts", () => {
       expect(plan.stdout).toContain("--repository-id 42");
       // Each npm call saw an empty scratch npmrc outside HOME, never the owner's.
       const npmConfigs = readFileSync(join(dir, "npm-config"), "utf8").trim().split("\n");
-      expect(npmConfigs).toHaveLength(2);
-      expect(readFileSync(join(dir, "npm-loader"), "utf8")).toBe("loaded\nloaded\n");
+      expect(npmConfigs).toHaveLength(1);
+      expect(readFileSync(join(dir, "npm-loader"), "utf8")).toBe("loaded\n");
       for (const config of npmConfigs) expect(config.startsWith(dir)).toBe(false);
       const planRefusals: Array<[Record<string, string>, string]> = [
         [{ FAIL_TAGS: "1" }, "git ls-remote --tags origin failed"],
         [{ FAIL_TAG_PARSE: "1" }, `git rev-parse of tag v${planVersion} failed`],
-        [{ NPM_VIEW: "published" }, `repo-harness-operator-web@${planVersion} is already on npm`],
-        [{ NPM_VIEW: "error" }, `unable to prove repo-harness-operator-web@${planVersion} is unpublished`],
+        [{ NPM_VIEW: "published" }, `repo-harness@${planVersion} is already on npm`],
+        [{ NPM_VIEW: "error" }, `unable to prove repo-harness@${planVersion} is unpublished`],
       ];
       for (const [env, message] of planRefusals) expect(runIn(repo, ["plan", planVersion], env).stderr).toContain(message);
       git("tag", `v${planVersion}`, third);
@@ -414,15 +394,6 @@ describe("Bootstrap Script Contracts", () => {
       expect(stale.stderr).toContain("Run git fetch origin first");
       git("fetch", "-q", "origin");
       expect(run("plan", "1.3.0").stderr).toContain("has no [1.3.0] section");
-      writeFileSync(join(repo, "packages/operator-web/package.json"), `{\n  "name": "repo-harness-operator-web",\n  "version": "1.6.0"\n}\n`);
-      git("commit", "-qam", "web version only");
-      git("push", "-q", "origin", "main");
-      git("fetch", "-q", "origin");
-      expect(run("plan", "1.6.0").stderr).toContain("no first-parent commit on origin/main sets package.json and packages/operator-web/package.json to version 1.6.0");
-      const coreBump = release("1.6.0");
-      git("push", "-q", "origin", "main");
-      git("fetch", "-q", "origin");
-      expect(run("plan", "1.6.0").stdout).toContain(`Release GO: repo-harness 1.6.0 at ${coreBump}`);
       release("1.5.0");
       git("rm", "-q", "--cached", "scripts/release-owner-steps.sh");
       git("commit", "-q", "--amend", "-m", "release 1.5.0 without the owner steps");
@@ -431,7 +402,6 @@ describe("Bootstrap Script Contracts", () => {
       expect(run("plan", "1.5.0").stderr).toContain("has no scripts/release-owner-steps.sh");
       // A release section ends at the next heading: an [Unreleased] section before it and a longer version after it stay out.
       writeFileSync(join(repo, "package.json"), `{\n  "name": "repo-harness",\n  "version": "1.7.0"\n}\n`);
-      writeFileSync(join(repo, "packages/operator-web/package.json"), `{\n  "name": "repo-harness-operator-web",\n  "version": "1.7.0"\n}\n`);
       writeFileSync(join(repo, "docs/CHANGELOG.md"), "# Changelog\n\n## [Unreleased]\n\n- Not yet.\n\n## [1.7.0] - 2026-11-12\n\n- Seven.\n\n## [1.7.00]\n\n- Later patch.\n");
       git("commit", "-qam", "release 1.7.0");
       git("push", "-q", "origin", "main");
@@ -480,7 +450,7 @@ describe("Bootstrap Script Contracts", () => {
       expect(run("notes", "1.8.0", crlfSha).stdout).not.toContain("\r");
       expect(run("notes", "1.8.0", crlfSha).stdout).toBe(run("notes", "1.8.0", amendedSha).stdout);
       expect(run("notes", "1.8.0", prep180).stdout).toContain("- Change.");
-      expect(run("notes", "1.8.0", first).stderr).toContain(`package.json and packages/operator-web/package.json at ${first} are not both version 1.8.0`);
+      expect(run("notes", "1.8.0", first).stderr).toContain(`package.json at ${first} is not version 1.8.0`);
       git("tag", "-a", "v1.8.0", prep180, "-m", "v1.8.0 accidental stale tag");
       git("push", "-q", "origin", "v1.8.0");
       const wrongExplicitTag = run("check", "tagged", "1.8.0", amendedSha);
@@ -503,13 +473,12 @@ describe("Bootstrap Script Contracts", () => {
       git("fetch", "-q", "origin");
       expect(run("check", "tagged", "1.8.0", amendedSha).stdout).toContain(`Tag v1.8.0 and its GitHub Release are at ${amendedSha}`);
       expect(run("notes", "1.8.0").stdout).toContain("- Amended.");
-      expect(run("check", "tagged", "1.8.0", first).stderr).toContain(`package.json and packages/operator-web/package.json at ${first} are not both version 1.8.0`);
+      expect(run("check", "tagged", "1.8.0", first).stderr).toContain(`package.json at ${first} is not version 1.8.0`);
       git("update-ref", "refs/remotes/origin/main", amendedSha);
       expect(run("check", "tagged", "1.8.0", amendedSha).stderr).toContain("Run git fetch origin first");
       git("fetch", "-q", "origin");
 
-      // #3830 P1 superseded-release-plan: guard refuses a superseded saved SHA before either package is on npm,
-      // while allowing resume when the operator web package is already on npm.
+      // #3830 P1 superseded-release-plan: guard refuses a superseded saved SHA before package is on npm.
       const prepGuard = release(guardVersion);
       addWorktree(guardWorktree, prepGuard);
       git("push", "-q", "origin", "main");
@@ -523,12 +492,9 @@ describe("Bootstrap Script Contracts", () => {
       const supersededGuard = runIn(guardWorktree, ["guard", guardVersion, prepGuard]);
       expect(supersededGuard.status).toBe(1);
       expect(supersededGuard.stderr).toContain(`saved release commit ${prepGuard} is superseded by ${amendedGuard} on origin/main`);
-      expect(runIn(guardWorktree, ["guard", guardVersion, prepGuard], { NPM_VIEW: "console" }).status).toBe(0);
-      expect(runIn(guardWorktree, ["guard", guardVersion, prepGuard], { RELEASE_CONSOLE_PUBLISHED: guardVersion }).status).toBe(0);
-      expect(runIn(guardWorktree, ["guard", guardVersion, prepGuard], { RELEASE_CONSOLE_PUBLISHED: "0.0.0" }).status).toBe(1);
       // The wait polls npm until it shows the version; one that never shows fails with the package name.
       const waitEnv = { RELEASE_WAIT_INTERVAL: "0", RELEASE_WAIT_POLLS: "5" };
-      const shown = runIn(repo, ["wait", "repo-harness-operator-web", "9.9.9"], { ...waitEnv, NPM_VIEW: "third" });
+      const shown = runIn(repo, ["wait", "repo-harness", "9.9.9"], { ...waitEnv, NPM_VIEW: "third" });
       expect(shown.status).toBe(0);
       expect(readFileSync(join(dir, "npm-polls"), "utf8").trim()).toBe("3");
       const never = runIn(repo, ["wait", "repo-harness", "9.9.9"], waitEnv);
@@ -628,7 +594,6 @@ print(json.dumps({
         return result.stdout.trim();
       };
       mkdirSync(join(repo, "scripts"), { recursive: true });
-      mkdirSync(join(repo, "packages/operator-web"), { recursive: true });
       mkdirSync(join(repo, "docs"));
       copyFileSync(join(ROOT, "scripts/release-owner-steps.sh"), join(repo, "scripts/release-owner-steps.sh"));
       writeFileSync(
@@ -647,7 +612,6 @@ print(json.dumps({
             2,
           ) + "\n",
         );
-        writeFileSync(join(repo, "packages/operator-web/package.json"), `{\n  "name": "repo-harness-operator-web",\n  "version": "${ver}"\n}\n`);
         writeFileSync(join(repo, "docs/CHANGELOG.md"), `# Changelog\n\n## [${ver}] - 2026-12-03\n\nRelease ${ver}.\n\n### Upgrade\n\nRun step ${ver}.\n\n## [0.0.1]\n\nOld.\n`);
         if (opts.withArchcontext) {
           writeFileSync(join(repo, ".gitignore"), "node_modules/\n");
@@ -799,7 +763,7 @@ print(json.dumps({
         expect(res.status).toBe(1);
         expect(res.stdout).toContain(`Release preview (pending owner confirmation and gates): repo-harness ${version} at ${sha}`);
         expect(res.stdout).not.toContain("Release GO:");
-        expect(res.tty).toContain(`Confirm release of repo-harness-operator-web@${version} and repo-harness@${version} at ${sha}? Type 'yes' to continue: `);
+        expect(res.tty).toContain(`Confirm release of repo-harness@${version} at ${sha}? Type 'yes' to continue: `);
         expect(res.stderr).toContain(`release ${version} at ${sha} not confirmed; nothing was published.`);
         expect(readCalls()).toEqual([]);
         expect(existsSync(worktree)).toBe(false);
@@ -823,7 +787,7 @@ print(json.dumps({
       const dirtyGuard = runReleaseTty("yes", { DIRTY_ON_CHECK_RELEASE: "1" });
       expect(dirtyGuard.status).toBe(1);
       expect(dirtyGuard.stderr).toContain("the checkout has changes; publish only the release commit.");
-      expect(dirtyGuard.stderr).toContain("step failed (guard before repo-harness-operator-web publish)");
+      expect(dirtyGuard.stderr).toContain("step failed (guard before repo-harness publish)");
       expect(readCalls()).toEqual(["bun install --frozen-lockfile", "bun run check:release"]);
       expect(git("tag", "-l", `v${version}`)).toBe("");
       expect(git("ls-remote", "--tags", "origin", `refs/tags/v${version}`)).toBe("");
@@ -835,24 +799,22 @@ print(json.dumps({
       const callerNpmrc = join(dir, "caller-npmrc");
       writeFileSync(callerNpmrc, "//registry.npmjs.org/:_authToken=stub\n");
       const res = runReleaseTty("yes", { npm_config_userconfig: callerNpmrc, EXPECTED_CALLER_NPMRC: callerNpmrc });
-      expect(res.tty).toContain(`Confirm release of repo-harness-operator-web@${version} and repo-harness@${version} at ${sha}?`);
+      expect(res.tty).toContain(`Confirm release of repo-harness@${version} at ${sha}?`);
       expect(res.status).toBe(0);
       expect(res.stdout).toContain(`Release GO: repo-harness ${version} at ${sha}`);
       expect(res.stdout).toContain(`[release-owner] OK: guard.`);
-      expect(res.stdout).toContain(`[release-owner] OK: npm shows repo-harness-operator-web@${version}.`);
       expect(res.stdout).toContain(`[release-owner] OK: npm shows repo-harness@${version}.`);
       expect(res.stdout).toContain(`[release-owner] OK: step 3.`);
       expect(res.stdout).toContain(`[release-owner] OK: step 6. Tag v${version} and its GitHub Release are at ${sha}.`);
       const callList = readCalls();
-      expect(callList.slice(0, 5)).toEqual([
+      expect(callList.slice(0, 4)).toEqual([
         "bun install --frozen-lockfile",
         "bun run check:release",
-        "npm publish repo-harness-operator-web publish --auth-type=web RELEASE_CONSOLE_PUBLISHED=",
-        `npm publish repo-harness publish --auth-type=web RELEASE_CONSOLE_PUBLISHED=${version}`,
+        `npm publish repo-harness publish --auth-type=web RELEASE_CONSOLE_PUBLISHED=`,
         `check-release-published ${version} --before-tag`,
       ]);
-      expect(callList).toHaveLength(6);
-      expect(callList[5]).toContain(`gh release create v${version} --repo owner/repo --verify-tag --title repo-harness ${version} --notes-file `);
+      expect(callList).toHaveLength(5);
+      expect(callList[4]).toContain(`gh release create v${version} --repo owner/repo --verify-tag --title repo-harness ${version} --notes-file `);
       expect(readFileSync(join(dir, "release-notes.txt"), "utf8")).toContain(`Run step ${version}.`);
       expect(git("ls-remote", "--tags", "origin", `refs/tags/v${version}^{}`)).toBe(`${sha}\trefs/tags/v${version}^{}`);
     });
@@ -862,21 +824,21 @@ print(json.dumps({
       const res = runReleaseTty("yes");
       expect(res.status).toBe(0);
       expect(res.stdout).toContain(`[release-owner] step: reuse worktree ${worktree} at ${sha}`);
-      expect(readCalls()).toHaveLength(6);
+      expect(readCalls()).toHaveLength(5);
       expect(git("ls-remote", "--tags", "origin", `refs/tags/v${version}^{}`)).toBe(`${sha}\trefs/tags/v${version}^{}`);
     });
   });
 
   test("release owner run stops immediately on mid-pipeline failure and prints failing step output (#3821)", () => {
     withReleaseRunFixture(5, ({ version, git, runReleaseTty, readCalls }) => {
-      const failPublish = runReleaseTty("yes", { FAIL_STEP: "publish-repo-harness-operator-web" });
+      const failPublish = runReleaseTty("yes", { FAIL_STEP: "publish-repo-harness" });
       expect(failPublish.status).toBe(1);
-      expect(failPublish.stderr).toContain("SIMULATED_PUBLISH_FAIL_repo-harness-operator-web");
-      expect(failPublish.stderr).toContain(`step failed (publish repo-harness-operator-web@${version})`);
+      expect(failPublish.stderr).toContain("SIMULATED_PUBLISH_FAIL_repo-harness");
+      expect(failPublish.stderr).toContain(`step failed (publish repo-harness@${version})`);
       expect(readCalls()).toEqual([
         "bun install --frozen-lockfile",
         "bun run check:release",
-        "npm publish repo-harness-operator-web publish --auth-type=web RELEASE_CONSOLE_PUBLISHED=",
+        "npm publish repo-harness publish --auth-type=web RELEASE_CONSOLE_PUBLISHED=",
       ]);
       expect(git("tag", "-l", `v${version}`)).toBe("");
       expect(git("ls-remote", "--tags", "origin", `refs/tags/v${version}`)).toBe("");
@@ -890,8 +852,7 @@ print(json.dumps({
       expect(readCalls()).toEqual([
         "bun install --frozen-lockfile",
         "bun run check:release",
-        "npm publish repo-harness-operator-web publish --auth-type=web RELEASE_CONSOLE_PUBLISHED=",
-        `npm publish repo-harness publish --auth-type=web RELEASE_CONSOLE_PUBLISHED=${version}`,
+        "npm publish repo-harness publish --auth-type=web RELEASE_CONSOLE_PUBLISHED=",
         `check-release-published ${version} --before-tag`,
       ]);
       expect(git("tag", "-l", `v${version}`)).toBe("");
@@ -1204,13 +1165,11 @@ print(json.dumps({
       gitAt(repo, "config", "user.name", "Release Test");
       gitAt(repo, "remote", "add", "origin", remote);
 
-      mkdirSync(join(repo, "packages", "operator-web"), { recursive: true });
       mkdirSync(join(repo, "docs"), { recursive: true });
       mkdirSync(join(repo, "scripts"), { recursive: true });
       mkdirSync(join(repo, ".archcontext"), { recursive: true });
 
       writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "repo-harness", version: "1.4.0" }, null, 2));
-      writeFileSync(join(repo, "packages", "operator-web", "package.json"), JSON.stringify({ name: "repo-harness-operator-web", version: "1.4.0" }, null, 2));
       writeFileSync(join(repo, "docs", "CHANGELOG.md"), "# Changelog\n");
       gitAt(repo, "add", ".");
       gitAt(repo, "commit", "-m", "base 1.4.0");
@@ -1219,7 +1178,6 @@ print(json.dumps({
         join(repo, "package.json"),
         JSON.stringify({ name: "repo-harness", version: "1.5.0", dependencies: { archctx: ROOT_ARCHCTX_PIN } }, null, 2),
       );
-      writeFileSync(join(repo, "packages", "operator-web", "package.json"), JSON.stringify({ name: "repo-harness-operator-web", version: "1.5.0" }, null, 2));
       writeFileSync(join(repo, "docs", "CHANGELOG.md"), "# Changelog\n\n## [1.5.0]\n\n### Upgrade\n- None.\n");
       copyFileSync(join(ROOT, "scripts", "release-owner-steps.sh"), join(repo, "scripts", "release-owner-steps.sh"));
       writeFileSync(join(repo, ".archcontext", "manifest.yaml"), "schemaVersion: archcontext.manifest/v1\n");
@@ -1618,7 +1576,6 @@ print(json.dumps({
       gitAt(repo, "config", "user.name", "Release Test");
       gitAt(repo, "remote", "add", "origin", remote);
 
-      mkdirSync(join(repo, "packages", "operator-web"), { recursive: true });
       mkdirSync(join(repo, "docs"), { recursive: true });
       mkdirSync(join(repo, "scripts"), { recursive: true });
       mkdirSync(join(repo, "src", "cli"), { recursive: true });
@@ -1627,7 +1584,6 @@ print(json.dumps({
         join(repo, "package.json"),
         JSON.stringify({ name: "repo-harness", version: "1.5.0", dependencies: { archctx: ROOT_ARCHCTX_PIN } }, null, 2),
       );
-      writeFileSync(join(repo, "packages", "operator-web", "package.json"), JSON.stringify({ name: "repo-harness-operator-web", version: "1.5.0" }, null, 2));
       writeFileSync(join(repo, "docs", "CHANGELOG.md"), "# Changelog\n\n## [1.5.0]\n\n### Upgrade\n- None.\n");
       writeFileSync(join(repo, "bun.lock"), "{}\n");
       writeFileSync(join(repo, "src", "cli", "index.ts"), "// source checkout marker\n");
@@ -1745,7 +1701,6 @@ print(json.dumps({
       gitAt(repo, "config", "user.name", "Release Test");
       gitAt(repo, "remote", "add", "origin", remote);
 
-      mkdirSync(join(repo, "packages", "operator-web"), { recursive: true });
       mkdirSync(join(repo, "docs"), { recursive: true });
       mkdirSync(join(repo, "scripts"), { recursive: true });
       mkdirSync(join(repo, "src", "cli"), { recursive: true });
@@ -1754,7 +1709,6 @@ print(json.dumps({
         join(repo, "package.json"),
         JSON.stringify({ name: "repo-harness", version: "1.5.0", dependencies: { archctx: pinnedArchctx } }, null, 2),
       );
-      writeFileSync(join(repo, "packages", "operator-web", "package.json"), JSON.stringify({ name: "repo-harness-operator-web", version: "1.5.0" }, null, 2));
       writeFileSync(join(repo, "docs", "CHANGELOG.md"), "# Changelog\n\n## [1.5.0]\n\n### Upgrade\n- None.\n");
       writeFileSync(join(repo, "bun.lock"), "{}\n");
       writeFileSync(join(repo, "src", "cli", "index.ts"), "// source checkout marker\n");

@@ -7,6 +7,8 @@ import { ADVISOR_PLAN_HEADER } from '../src/core/board/source';
 import { HC_MIN_VERSION } from '../src/core/terminal/herdr-pin';
 import { ISSUE_FLOW_LIVE_WORKER_LIMIT, ISSUE_FLOW_WORKER_LIMIT } from '../src/core/board/desk';
 import { WORKER_AUTHORITY, executeDispatch, runDispatch, type DispatchPorts } from '../src/effects/board/dispatch';
+import { seatLaunch } from '../src/cli/commands/seats';
+import { repoHarnessRepoIdFor } from '../src/effects/repo-registry';
 import { withSeatLine } from '../src/core/board/seat-line';
 import { HerdrCoreError, RH_LABEL, seatLoginShell, type HcTerminal, type HerdrAppTab, type HerdrSeatPlacement } from '../src/effects/terminal/herdr-core';
 import { classifyQuotaReading, decodeClaudeQuotaCapture } from '../src/core/board/quota';
@@ -17,7 +19,7 @@ import type { BoardCommentV1, BoardParentReadV1, BoardSubIssueReadV1 } from '../
 import parentFixture from './fixtures/board/parent-1474.graphql.json';
 import { agyCatalogScript } from './helpers/agy-cli-fixture';
 import { boardRestFixture } from './helpers/board-rest-fixture';
-import { run, withTempRepo } from './helpers/repo-fixture';
+import { initGitRepo, run, tmpWorkspace, withTempRepo } from './helpers/repo-fixture';
 
 const NORMAL: SeatAccountQuotas = {
   claude: { state: 'normal', remaining: 80, mode: 'normal' },
@@ -1298,4 +1300,145 @@ test('executeDispatch records dispatch telemetry per confirmed unit start before
     model: () => 'claude-opus-4-7',
   }, runPorts)).rejects.toBeInstanceOf(HerdrCoreError);
   expect(recordedDispatches).toBe(1);
+});
+
+test.skipIf(process.platform === 'win32')('runDispatch starting three units probes the seat pool once and reads quota once (#3896)', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'dispatch-reuse-preflight-'));
+  const repo = tmpWorkspace('dispatch-reuse-repo-');
+  try {
+    initGitRepo(repo);
+    const bin = join(home, 'bin');
+    const logPath = join(home, 'pool-and-quota.jsonl');
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(join(home, '.repo-harness', 'quota'), { recursive: true });
+    const at = '2026-12-04T00:00:00.000Z';
+    writeFileSync(join(home, '.repo-harness', 'registered-repos.json'), JSON.stringify({
+      version: 1,
+      authorizationRevision: 0,
+      repos: [{ id: repoHarnessRepoIdFor(repo), path: repo, accessMode: 'read_only', source: 'manual', registeredAt: at, lastSeenAt: at, panePrefix: 'rh' }],
+    }));
+    const claudeQuotaPath = join(home, '.repo-harness', 'quota', 'claude.json');
+    const resetsAt = Math.floor(Date.now() / 1000) + 84 * 3600;
+    writeFileSync(claudeQuotaPath, JSON.stringify({
+      observed_at: new Date().toISOString(),
+      rate_limits: { five_hour: { used_percentage: 20, resets_at: resetsAt }, seven_day: { used_percentage: 20, resets_at: resetsAt } },
+    }));
+    const seats = {
+      ...DEFAULT_SEATS_CONFIG,
+      worker: { ...DEFAULT_SEATS_CONFIG.worker, runtime: 'codex' as const, model: 'gpt-6.2-sol', effort: 'medium' },
+      'worker-deep': { ...DEFAULT_SEATS_CONFIG['worker-deep'], runtime: 'codex' as const, model: 'gpt-6.2-sol', effort: 'high' },
+      'worker-opus': { ...DEFAULT_SEATS_CONFIG['worker-opus'], runtime: 'claude' as const, model: 'opus', effort: 'high', fleet: [] },
+      routing: {
+        ...DEFAULT_SEATS_CONFIG.routing,
+        simple_deep: ['worker-deep'] as const,
+        important_deep: ['worker-opus'] as const,
+        simple_fast: ['worker'] as const,
+      },
+    };
+    writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({
+      agents: { enabled: ['claude', 'codex'], uses: { docs: [], review: [] }, default_docs: null },
+      seats,
+    }));
+    const fakeCli = `#!${process.execPath}
+const { appendFileSync } = require('node:fs');
+const { basename } = require('node:path');
+const id = basename(process.argv[1]);
+const record = (call) => appendFileSync(process.env.SEAT_POOL_LOG, JSON.stringify({ id, call }) + '\\n');
+const args = process.argv.slice(2).join(' ');
+record(args);
+if (args === '--version') { console.log(id === 'claude' ? '99.0.0 (Claude Code)' : 'codex-cli 99.0.0'); process.exit(0); }
+if (args === 'app-server --help') { console.log('Usage: codex app-server'); process.exit(0); }
+if (args === 'auth status --json') { console.log(JSON.stringify({ loggedIn: true, email: 'fixture@example.invalid' })); process.exit(0); }
+if (args === 'login status') { console.error('Logged in using ChatGPT'); process.exit(0); }
+if (!args.startsWith('-p --input-format stream-json') && args !== 'app-server --listen stdio://' && args !== 'app-server') process.exit(9);
+const out = (payload) => process.stdout.write(JSON.stringify(payload) + '\\n');
+require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  const message = JSON.parse(line);
+  const method = id === 'claude' ? message.request.subtype : message.method;
+  record(method);
+  switch (method) {
+    case 'list_models':
+      out({ type: 'control_response', response: { request_id: message.request_id, subtype: 'success', response: { models: [{ value: 'opus' }] } } });
+      break;
+    case 'initialize':
+      out({ id: message.id, result: {} });
+      break;
+    case 'initialized':
+      break;
+    case 'model/list':
+      out({ id: message.id, result: { data: [{ model: 'gpt-6.2-sol' }], nextCursor: null } });
+      break;
+    case 'config/read':
+      out({ id: message.id, result: { config: { model: 'gpt-6.2-sol' } } });
+      break;
+    case 'account/rateLimits/read':
+      out({ id: message.id, result: { rateLimits: {
+        primary: { usedPercent: 20, windowDurationMins: 300, resetsAt: Math.floor(Date.now() / 1000) + 2 * 3600 },
+        secondary: { usedPercent: 20, windowDurationMins: 10080, resetsAt: Math.floor(Date.now() / 1000) + 84 * 3600 },
+        credits: { hasCredits: false, unlimited: false, balance: null },
+        planType: 'pro',
+        rateLimitReachedType: null,
+      } } });
+      break;
+    default:
+      process.exit(9);
+  }
+});
+`;
+    writeFileSync(join(bin, 'claude'), fakeCli, { mode: 0o755 });
+    writeFileSync(join(bin, 'codex'), fakeCli, { mode: 0o755 });
+    const env: NodeJS.ProcessEnv = {
+      HOME: home,
+      PATH: [bin, '/usr/bin', '/bin'].join(delimiter),
+      TMPDIR: home,
+      SEAT_POOL_LOG: logPath,
+    };
+    const threeUnitPlan = `repo-harness plan\n\n\`\`\`json\n${JSON.stringify({
+      protocol: 3, kind: 'repo-harness.plan', merge_order: [1, 2, 3], holds: [], seat_limits: { worker: 4 },
+    })}\n\`\`\``;
+    const placed: HerdrSeatPlacement[] = [];
+    const result = await runDispatch({
+      repo_root: repo,
+      repository: 'o/r',
+      parent: 100,
+      space: 's1',
+      host: { seatTerminals: () => ({ status: 'observed', terminals: [] }) } as unknown as Parameters<typeof runDispatch>[0]['host'],
+      launch: (seat, labels, cwd, preflight) => seatLaunch(seat, labels, env, cwd, undefined, preflight),
+      dry_run: false,
+      bundle: null,
+      gh_runner: routeDispatchGh(['route:simple_deep', 'route:important_deep', 'route:simple_fast'], threeUnitPlan),
+      ports: {
+        startWorktree: issueNumber => {
+          // Mutate Claude capture to exhausted before unit 2 launches: if seatLaunch re-read Claude quota, unit 2 would refuse.
+          if (issueNumber === 2) {
+            writeFileSync(claudeQuotaPath, JSON.stringify({
+              observed_at: new Date().toISOString(),
+              rate_limits: { five_hour: { used_percentage: 100, resets_at: resetsAt }, seven_day: { used_percentage: 100, resets_at: resetsAt } },
+            }));
+          }
+          return { path: repo, branch: `feat/issue-${issueNumber}` };
+        },
+        comment: issueNumber => `https://github.com/o/r/issues/${issueNumber}#issuecomment-1`,
+        listSpaceTabs: () => [],
+        placePane: placement => {
+          placed.push(placement);
+          return { tab: `tb-${placed.length}`, terminal: `t${placed.length}` };
+        },
+      },
+      env,
+    });
+    expect(result.started.map(entry => [entry.issue, entry.seat])).toEqual([
+      [1, 'worker-deep'],
+      [2, 'worker-opus'],
+      [3, 'worker'],
+    ]);
+    expect(placed).toHaveLength(3);
+    const calls = readFileSync(logPath, 'utf8').trim().split('\n').map(line => JSON.parse(line) as { id: string; call: string });
+    expect(calls.filter(entry => entry.id === 'claude' && entry.call === 'list_models')).toHaveLength(1);
+    expect(calls.filter(entry => entry.id === 'codex' && entry.call === 'model/list')).toHaveLength(1);
+    expect(calls.filter(entry => entry.id === 'codex' && entry.call === 'account/rateLimits/read')).toHaveLength(1);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+    rmSync(repo, { recursive: true, force: true });
+  }
 });

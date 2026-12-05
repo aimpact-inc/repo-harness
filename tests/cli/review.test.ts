@@ -2,13 +2,13 @@ import { afterEach, expect, spyOn, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { taskReviewRunner } from '../../src/effects/review-runner/task-review-runner';
 import { buildReviewCommand, pullRequestSelectionFromOptions } from '../../src/cli/commands/review';
-import { renderAcceptanceClaim, validateReviewPublishReceipt } from '../../src/core/review/review-publish';
-import { parseReceipt } from '../../src/effects/review/review-publish';
+import { renderAcceptanceClaim, renderAcceptanceRecord, validateReviewPublishReceipt } from '../../src/core/review/review-publish';
+import { parseReceipt, publishReview } from '../../src/effects/review/review-publish';
 import { AGY_REVIEW_LAUNCH_LINE, AGY_REVIEW_PROMPT_OPTION, agyReviewSource, recordAgyReviewSession } from '../../src/effects/board/agy-review-session';
 import { readAntigravityTranscriptBytes, withAntigravityTranscript } from '../../src/effects/board/antigravity-transcript';
 import { createReviewAdmission, reviewCampaignKey, type ReviewAdmissionInput } from '../../src/core/review/authority-context';
@@ -1089,6 +1089,299 @@ test('collect writes Seat: gatekeeper or Seat: reviewer into acceptance claim an
   expect(refused.status).toBe(2);
   expect(JSON.parse(refused.stdout)).toMatchObject({ ok: false, error: 'review_receipt_invalid', posted: [] });
   expect(JSON.parse(refused.stdout).message).toContain('non-review seat worker');
+});
+
+async function waitForSignal(ready: () => boolean, label: string, timeoutMs = 15_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!ready()) {
+    if (Date.now() >= deadline) throw new Error(`timed out waiting for ${label}`);
+    await Bun.sleep(10);
+  }
+}
+
+function postCounts(fixture: ReturnType<typeof publishFixture>) {
+  const inputs = fixture.gh.inputs().filter((entry) => entry.input !== '');
+  return {
+    claims: inputs.filter((entry) => entry.input.includes('repo-harness acceptance claim')).length,
+    reviews: inputs.filter((entry) => entry.args.some((arg) => arg.endsWith('/reviews'))).length,
+    records: inputs.filter((entry) => entry.input.includes('repo-harness acceptance record')).length,
+  };
+}
+
+test('publish is idempotent for the same receipt, rejects conflicting verdicts, ignores non-write records, and still posts for a new round or head', async () => {
+  const spoofedClaimUrl = `https://github.com/example/repo-harness/pull/${PUBLISH_PR}#issuecomment-1`;
+  const spoofedRecord = renderAcceptanceRecord(validateReviewPublishReceipt(publishReceipt()), spoofedClaimUrl, undefined, 'gatekeeper');
+  const fixture = publishFixture(publishScenario({
+    stateful: true,
+    existingComments: [{ body: spoofedRecord, html_url: `https://github.com/example/repo-harness/pull/${PUBLISH_PR}#issuecomment-2`, author_association: 'NONE' }],
+  }));
+
+  const first = await runPublish(fixture, 'gatekeeper', publishReceipt());
+  expect(first.status, first.stderr).toBe(0);
+  const firstOut = JSON.parse(first.stdout);
+  expect(postCounts(fixture)).toEqual({ claims: 1, reviews: 1, records: 1 });
+
+  const second = await runPublish(fixture, 'gatekeeper', publishReceipt());
+  expect(second.status, second.stderr).toBe(0);
+  const secondOut = JSON.parse(second.stdout);
+  expect(secondOut).toMatchObject({
+    ok: true, claim_url: firstOut.claim_url, review_url: firstOut.review_url, record_url: firstOut.record_url, threads: 1,
+  });
+  expect(postCounts(fixture)).toEqual({ claims: 1, reviews: 1, records: 1 });
+
+  const conflicting = await runPublish(fixture, 'gatekeeper', publishReceipt({ verdict: 'PASS', findings: [] }));
+  expect(conflicting.status).toBe(2);
+  expect(JSON.parse(conflicting.stdout)).toMatchObject({ ok: false, error: 'review_publish_conflict', posted: [] });
+  expect(postCounts(fixture)).toEqual({ claims: 1, reviews: 1, records: 1 });
+
+  const round2 = await runPublish(fixture, 'gatekeeper', publishReceipt({ round: 2 }));
+  expect(round2.status, round2.stderr).toBe(0);
+  const round2Out = JSON.parse(round2.stdout);
+  expect(round2Out.review_url).not.toBe(firstOut.review_url);
+  expect(round2Out.record_url).not.toBe(firstOut.record_url);
+  expect(postCounts(fixture)).toEqual({ claims: 2, reviews: 2, records: 2 });
+
+  const nextHead = 'd'.repeat(40);
+  fixture.gh.setScenario(publishScenario({ stateful: true, head: nextHead }));
+  const newHead = await runPublish(fixture, 'gatekeeper', publishReceipt({ subject_sha: nextHead }));
+  expect(newHead.status, newHead.stderr).toBe(0);
+  const newHeadOut = JSON.parse(newHead.stdout);
+  expect(newHeadOut.review_url).not.toBe(firstOut.review_url);
+  expect(newHeadOut.record_url).not.toBe(firstOut.record_url);
+  expect(postCounts(fixture)).toEqual({ claims: 3, reviews: 3, records: 3 });
+});
+
+test('retry after review succeeds and record fails posts only the missing record', async () => {
+  const fixture = publishFixture(publishScenario({ stateful: true, failPost: 'record' }));
+  const first = await runPublish(fixture, 'gatekeeper', publishReceipt());
+  expect(first.status).toBe(5);
+  const firstOut = JSON.parse(first.stdout);
+  expect(firstOut).toMatchObject({ ok: false, error: 'review_publish_partial', exit_code: 5 });
+  expect(firstOut.posted).toHaveLength(2);
+  expect(postCounts(fixture)).toEqual({ claims: 1, reviews: 1, records: 1 });
+
+  fixture.gh.setScenario(publishScenario({ stateful: true }));
+  const retry = await runPublish(fixture, 'gatekeeper', publishReceipt());
+  expect(retry.status, retry.stderr).toBe(0);
+  const retryOut = JSON.parse(retry.stdout);
+  expect(retryOut).toMatchObject({
+    ok: true, claim_url: firstOut.posted[0], review_url: firstOut.posted[1], threads: 1,
+  });
+  expect(retryOut.record_url).toContain('/pull/' + PUBLISH_PR + '#issuecomment-');
+  expect(postCounts(fixture)).toEqual({ claims: 1, reviews: 1, records: 2 });
+});
+
+test('retry after thread reply fails reuses the existing record and resolves pending confirmed_fixed threads', async () => {
+  const threadNodes = { PRRT_one: { reviewBody: earlierReview(1) }, PRRT_two: { reviewBody: earlierReview(1) } };
+  const fixture = publishFixture(publishScenario({
+    stateful: true, threadNodes, failThread: { stage: 'reply', id: 'PRRT_two', outcome: 'rejected' },
+  }));
+  const first = await runPublish(fixture, 'gatekeeper', confirmReceipt(['PRRT_one', 'PRRT_two']));
+  expect(first.status).toBe(5);
+  const firstOut = JSON.parse(first.stdout);
+  expect(firstOut).toMatchObject({ ok: false, error: 'review_publish_partial', exit_code: 5 });
+  expect(firstOut.posted).toHaveLength(3);
+  expect(postCounts(fixture)).toEqual({ claims: 1, reviews: 1, records: 1 });
+  const mutationsBeforeRetry = threadMutations(fixture).length;
+
+  fixture.gh.setScenario(publishScenario({ stateful: true, threadNodes }));
+  const retry = await runPublish(fixture, 'gatekeeper', confirmReceipt(['PRRT_one', 'PRRT_two']));
+  expect(retry.status, retry.stderr).toBe(0);
+  const retryOut = JSON.parse(retry.stdout);
+  expect(retryOut).toMatchObject({
+    ok: true,
+    claim_url: firstOut.posted[0],
+    review_url: firstOut.posted[1],
+    record_url: firstOut.posted[2],
+    resolved_threads: ['PRRT_two'],
+    already_resolved_threads: ['PRRT_one'],
+  });
+  expect(postCounts(fixture)).toEqual({ claims: 1, reviews: 1, records: 1 });
+  expect(threadMutations(fixture).slice(mutationsBeforeRetry)).toEqual([
+    ['addPullRequestReviewThreadReply', expect.stringContaining('Why: ' + firstOut.posted[2])],
+    ['resolveReviewThread', undefined],
+  ]);
+
+  const mutationsAfterRetry = threadMutations(fixture).length;
+  const third = await runPublish(fixture, 'gatekeeper', confirmReceipt(['PRRT_one', 'PRRT_two']));
+  expect(third.status, third.stderr).toBe(0);
+  expect(JSON.parse(third.stdout)).toMatchObject({
+    ok: true, claim_url: firstOut.posted[0], review_url: firstOut.posted[1], record_url: firstOut.posted[2],
+    resolved_threads: [], already_resolved_threads: ['PRRT_one', 'PRRT_two'],
+  });
+  expect(postCounts(fixture)).toEqual({ claims: 1, reviews: 1, records: 1 });
+  expect(threadMutations(fixture).length).toBe(mutationsAfterRetry);
+});
+
+test('retry after an unknown review POST reconciles GitHub before posting', async () => {
+  // Landed before transport drop: retry skips review POST and posts only the record.
+  const landed = publishFixture(publishScenario({ stateful: true, unknownPost: 'review', unknownPostMode: 'transport', unknownPostPersisted: true }));
+  const landedFirst = await runPublish(landed, 'gatekeeper', publishReceipt());
+  expect(landedFirst.status).toBe(5);
+  expect(JSON.parse(landedFirst.stdout)).toMatchObject({ ok: false, error: 'review_publish_unknown', inspect_required: true });
+  landed.gh.setScenario(publishScenario({ stateful: true }));
+  const landedRetry = await runPublish(landed, 'gatekeeper', publishReceipt());
+  expect(landedRetry.status, landedRetry.stderr).toBe(0);
+  expect(JSON.parse(landedRetry.stdout).review_url).toContain('#pullrequestreview-');
+  expect(postCounts(landed)).toEqual({ claims: 1, reviews: 1, records: 1 });
+
+  // Dropped before reaching GitHub: retry reconciles absence and completes with one review and one record.
+  const absent = publishFixture(publishScenario({ stateful: true, unknownPost: 'review', unknownPostMode: 'transport', unknownPostPersisted: false }));
+  expect((await runPublish(absent, 'gatekeeper', publishReceipt())).status).toBe(5);
+  absent.gh.setScenario(publishScenario({ stateful: true }));
+  const absentRetry = await runPublish(absent, 'gatekeeper', publishReceipt());
+  expect(absentRetry.status, absentRetry.stderr).toBe(0);
+  expect(postCounts(absent)).toEqual({ claims: 1, reviews: 2, records: 1 });
+
+  // Landed with wrong commit binding: reconciliation refuses instead of posting a second review.
+  const misbound = publishFixture(publishScenario({ stateful: true, reviewBinding: 'wrong_commit' }));
+  expect((await runPublish(misbound, 'gatekeeper', publishReceipt())).status).toBe(5);
+  misbound.gh.setScenario(publishScenario({ stateful: true }));
+  const misboundRetry = await runPublish(misbound, 'gatekeeper', publishReceipt());
+  expect(misboundRetry.status).toBe(2);
+  expect(JSON.parse(misboundRetry.stdout)).toMatchObject({ ok: false, error: 'review_publish_conflict' });
+  expect(postCounts(misbound)).toEqual({ claims: 1, reviews: 1, records: 0 });
+});
+
+test('two publishers meeting the same receipt concurrently serialize and leave one review and one record', async () => {
+  const fixture = publishFixture();
+  const lockHome = join(fixture.root, 'rh-home');
+  const arrivedFile = join(fixture.root, 'barrier-arrived');
+  const releaseFile = join(fixture.root, 'barrier-release');
+  const receipt = publishReceipt();
+  writeFileSync(fixture.receipt, JSON.stringify(receipt));
+  fixture.gh.setScenario(publishScenario({ stateful: true, postBarrier: { stage: 'review', arrivedFile, releaseFile } }));
+
+  const env = { ...process.env, REPO_HARNESS_HOME: lockHome, REPO_HARNESS_GH_BIN: fixture.gh.bin };
+  const collectModule = join(import.meta.dir, '../../src/effects/review/review-collect.ts');
+  const publishModule = join(import.meta.dir, '../../src/effects/review/review-publish.ts');
+  const spawnEntry = (script: string) => Bun.spawn([process.execPath, '-e', script], {
+    cwd: fixture.root, env, stdout: 'pipe', stderr: 'pipe',
+  });
+
+  // Entry A (watcher / collect path) holds the publish lock across the review POST barrier.
+  const entryA = spawnEntry(`
+    import { readFileSync } from 'node:fs';
+    import { publishSeatReceipt } from ${JSON.stringify(collectModule)};
+    const receipt = JSON.parse(readFileSync(${JSON.stringify(fixture.receipt)}, 'utf8'));
+    const terminal = { address: 't9', name: null, state: 'live', turn: 1, pid: 1, status: { state: 'working' }, foreground: null, reason: null, labels: { 'repo-harness.seat': 'gatekeeper' } };
+    console.log(JSON.stringify(publishSeatReceipt({ repoRoot: ${JSON.stringify(fixture.root)}, seat: 't9', prNumber: ${PUBLISH_PR}, ghBin: ${JSON.stringify(fixture.gh.bin)} }, { terminal, seat: 'gatekeeper', reviewSeat: 'gatekeeper', receipt })));
+  `);
+  let entryB: ReturnType<typeof spawnEntry> | undefined;
+  try {
+    await waitForSignal(() => existsSync(arrivedFile), 'entry A review POST barrier');
+
+    // A short-timeout contender fails closed without posting while the lock is held.
+    const previousHome = process.env.REPO_HARNESS_HOME;
+    process.env.REPO_HARNESS_HOME = lockHome;
+    try {
+      expect(() => publishReview({
+        repoRoot: fixture.root, prNumber: PUBLISH_PR, receiptPath: fixture.receipt, seat: 'gatekeeper',
+        ghBin: fixture.gh.bin, lockWaitTimeoutMs: 50,
+      })).toThrow(/holds the publish lock/);
+    } finally {
+      if (previousHome === undefined) delete process.env.REPO_HARNESS_HOME;
+      else process.env.REPO_HARNESS_HOME = previousHome;
+    }
+
+    // Entry B (manual review publish path) arrives while Entry A is mid-flight, waits on the lock, and reuses Entry A's URLs.
+    const prViewsBeforeB = fixture.gh.calls().filter((args) => args[0] === 'pr' && args[1] === 'view').length;
+    entryB = spawnEntry(`
+      import { publishReview } from ${JSON.stringify(publishModule)};
+      console.log(JSON.stringify(publishReview({ repoRoot: ${JSON.stringify(fixture.root)}, prNumber: ${PUBLISH_PR}, receiptPath: ${JSON.stringify(fixture.receipt)}, seat: 'gatekeeper', ghBin: ${JSON.stringify(fixture.gh.bin)} })));
+    `);
+    await waitForSignal(() => fixture.gh.calls().filter((args) => args[0] === 'pr' && args[1] === 'view').length > prViewsBeforeB, 'entry B pre-lock pr view');
+  } finally {
+    writeFileSync(releaseFile, 'go\n');
+  }
+
+  const [codeA, codeB, outA, errA, outB, errB] = await Promise.all([
+    entryA.exited, entryB!.exited,
+    new Response(entryA.stdout).text(), new Response(entryA.stderr).text(),
+    new Response(entryB!.stdout).text(), new Response(entryB!.stderr).text(),
+  ]);
+  expect(codeA, errA).toBe(0);
+  expect(codeB, errB).toBe(0);
+  const resA = JSON.parse(outA);
+  const resB = JSON.parse(outB);
+  expect(resB).toMatchObject({ ok: true, claim_url: resA.claim_url, review_url: resA.review_url, record_url: resA.record_url });
+  expect(postCounts(fixture)).toEqual({ claims: 1, reviews: 1, records: 1 });
+});
+
+test('publish refuses when the PR and seat have a live auto-collect binding and allows unbound or non-review watchers', async () => {
+  const seatTerminal = (overrides: Partial<herdrCore.HcTerminal> = {}): herdrCore.HcTerminal => ({
+    address: 't9', name: null, state: 'live', turn: 1, pid: 1, status: { state: 'done' }, foreground: null, reason: null,
+    argv: piLaunchArgv(PUBLISH_HEAD, 'gatekeeper'),
+    labels: { [herdrCore.RH_LABEL.seat]: 'gatekeeper-light', [herdrCore.RH_LABEL.pr]: String(PUBLISH_PR), [herdrCore.RH_LABEL.repository]: PUBLISH_REPOSITORY },
+    ...overrides,
+  });
+  const watcherTerminal = (reviewFlag: boolean): herdrCore.HcTerminal => ({
+    address: 't5', name: null, state: 'live', turn: 1, pid: 2, status: { state: 'working' }, foreground: null, reason: null,
+    argv: ['bun', 'rh', 'board', 'attention', '--parent', '3902', '--watch', '--deliver', ...(reviewFlag ? ['--review', '--space', 'main'] : [])],
+    labels: { ...herdrCore.RH_ATTENTION_SERVICE_LABELS, [herdrCore.RH_LABEL.repository]: PUBLISH_REPOSITORY, [herdrCore.RH_LABEL.parent]: '3902' },
+  });
+
+  let activeSeat = seatTerminal();
+  let activeWatcher = watcherTerminal(true);
+  const listSpy = spyOn(herdrCore, 'hcList').mockImplementation((labels) => {
+    if (labels[herdrCore.RH_LABEL.pr] === String(PUBLISH_PR)) return [{ address: activeSeat.address, name: null, state: activeSeat.state, agent: null }];
+    if (labels[herdrCore.RH_LABEL.service] === 'attention' && labels[herdrCore.RH_LABEL.repository] === PUBLISH_REPOSITORY) {
+      return [{ address: activeWatcher.address, name: null, state: activeWatcher.state, agent: null }];
+    }
+    return [];
+  });
+  const getSpy = spyOn(herdrCore, 'hcGet').mockImplementation((address) => {
+    if (address === activeSeat.address) return activeSeat;
+    if (address === activeWatcher.address) return activeWatcher;
+    throw new herdrCore.HerdrCoreError('hc', 'failed', 1, 'not_found');
+  });
+  try {
+    // Live JSONL seat + --review watcher -> refused without posting.
+    const blocked = publishFixture();
+    const refused = await runPublish(blocked, 'gatekeeper', publishReceipt());
+    expect(refused.status).toBe(2);
+    const refusedOut = JSON.parse(refused.stdout);
+    expect(refusedOut).toMatchObject({ ok: false, error: 'review_publish_conflict', exit_code: 2, posted: [] });
+    expect(refusedOut.message).toContain('live auto-collect binding');
+    expect(refusedOut.message).toContain('seat t9, watcher t5');
+    expect(refusedOut.message).toContain(`rh review collect --seat t9 --pr ${PUBLISH_PR}`);
+    expect(postCounts(blocked)).toEqual({ claims: 0, reviews: 0, records: 0 });
+
+    // Live native agy review seat + --review watcher -> also refused.
+    activeSeat = seatTerminal({
+      argv: ['/bin/zsh'],
+      labels: {
+        [herdrCore.RH_LABEL.seat]: 'gatekeeper',
+        [herdrCore.RH_LABEL.pr]: String(PUBLISH_PR),
+        [herdrCore.RH_LABEL.repository]: PUBLISH_REPOSITORY,
+        [herdrCore.RH_LABEL.agyReview]: `${randomUUID()} ${seatPacket('gatekeeper', PUBLISH_HEAD)}`,
+      },
+    });
+    const agyBlocked = publishFixture();
+    const agyRefused = await runPublish(agyBlocked, 'gatekeeper', publishReceipt());
+    expect(agyRefused.status).toBe(2);
+    expect(postCounts(agyBlocked)).toEqual({ claims: 0, reviews: 0, records: 0 });
+
+    // Different seat (`reviewer`) is not bound by `gatekeeper` seat and still publishes.
+    const otherSeat = publishFixture();
+    expect((await runPublish(otherSeat, 'reviewer', publishReceipt())).status).toBe(0);
+    expect(postCounts(otherSeat)).toEqual({ claims: 1, reviews: 1, records: 1 });
+
+    // Watcher without `--review` does not auto-collect, so publish is allowed.
+    activeSeat = seatTerminal();
+    activeWatcher = watcherTerminal(false);
+    const noReviewFlag = publishFixture();
+    expect((await runPublish(noReviewFlag, 'gatekeeper', publishReceipt())).status).toBe(0);
+
+    // Seat bound to an older head does not block a new head publish.
+    activeSeat = seatTerminal({ argv: piLaunchArgv('b'.repeat(40), 'gatekeeper') });
+    activeWatcher = watcherTerminal(true);
+    const staleSeat = publishFixture();
+    expect((await runPublish(staleSeat, 'gatekeeper', publishReceipt())).status).toBe(0);
+  } finally {
+    listSpy.mockRestore();
+    getSpy.mockRestore();
+  }
 });
 
 function agyTranscriptFixture() {

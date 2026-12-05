@@ -28,7 +28,7 @@ import { seatAccountQuotas, type SeatAccountQuotas } from '../../core/board/seat
 import type { SeatOverridesV1 } from '../../core/board/seat-overrides';
 import type { SeatsConfigV1 } from '../../core/board/seats-settings';
 import { busyRepositoryWorkerCount } from '../../core/board/desk';
-import { AttentionWatchError, attentionLogPath, attentionQuotaWatcher, attentionReviewCollector, runAttentionWindow, serviceTerminalRepository, startAttentionWatch } from '../../effects/board/attention-watch';
+import { AttentionWatchError, attentionLogPath, attentionQuotaWatcher, attentionReviewCollector, runAttentionWindow, serviceTerminalRepository, startAttentionWatch, type AttentionWindowReview } from '../../effects/board/attention-watch';
 import { evaluateBoardAttention, renderAttentionText } from '../../core/board/attention';
 import type { AdvisorTimerHostPortsV1, AttentionHostPortsV1, AttentionSentV1 } from '../../core/board/attention-delivery';
 import type { BoardHostPortsV1, BoardReapHostPortsV1, BoardSeatTerminalReadV1, BoardV1 } from '../../core/board/board';
@@ -51,7 +51,7 @@ import { decodeTriageManifest, TriageApplyValidationError, type TriageManifestV1
 import { gitHubTriageApplyPorts, readDefaultGitHubRepository, readTriageManifestFile, runTriageApply, type TriageApplyPorts, type TriageApplyResultV1 } from '../../effects/board/triage-apply';
 import { DispatchError, planDispatch, type DispatchPlanV1 } from '../../core/board/dispatch';
 import { runDispatch } from '../../effects/board/dispatch';
-import { runReview, type ReviewObserver, type ReviewResultV1 } from '../../effects/board/review';
+import { runReview, type ReviewInput, type ReviewLaunch, type ReviewResultV1 } from '../../effects/board/review';
 import { publishSeatReceipt, readSeatReceipt } from '../../effects/review/review-collect';
 import { agyReviewSource } from '../../effects/board/agy-review-session';
 import { ReviewPublishError } from '../../effects/review/review-publish';
@@ -230,12 +230,33 @@ function reviewText(result: ReviewResultV1): string {
   return `${lines.join('\n')}\n`;
 }
 
-function mergeText(result: BoardMergeResultV1, requested: number | null, dryRun: boolean): string {
+function mergeText(result: BoardMergeResultV1, requested: number | null, dryRun: boolean, all = false): string {
   const lines = result.decisions.map(decision => (decision.eligible ? `PR #${decision.pr} eligible` : `PR #${decision.pr} not eligible (${decision.reason}): ${decision.detail}`));
   if (requested !== null && !result.decisions.some(decision => decision.pr === requested)) lines.push(`PR #${requested} is not an open pull request of the board`);
-  if (result.target === null) lines.push('no eligible pull request selected; nothing merged');
-  else if (dryRun) lines.push(`PR #${result.target} would merge`);
-  else lines.push(JSON.stringify(result.merge));
+  if (!all) {
+    if (result.target === null) lines.push('no eligible pull request selected; nothing merged');
+    else if (dryRun) lines.push(`PR #${result.target} would merge`);
+    else lines.push(JSON.stringify(result.merge));
+    return `${lines.join('\n')}\n`;
+  }
+  const merged = result.merged ?? [];
+  const refused = result.refused ?? null;
+  const remaining = result.remaining ?? [];
+  if (result.target === null) {
+    lines.push('no eligible pull request selected; nothing merged');
+  } else if (dryRun) {
+    for (const pr of remaining) lines.push(`PR #${pr} would merge`);
+  } else {
+    for (const entry of merged) lines.push(JSON.stringify(entry.merge));
+    if (refused !== null) {
+      lines.push(`PR #${refused.pr} ${refused.exit_code === 5 ? 'outcome unknown' : 'refused'}: ${JSON.stringify(refused.merge)}`);
+    }
+    const mergedList = merged.length === 0 ? 'none' : merged.map(entry => `#${entry.pr}`).join(', ');
+    const remainingList = remaining.length === 0 ? 'none' : remaining.map(pr => `#${pr}`).join(', ');
+    lines.push(refused === null
+      ? `merged: ${mergedList}; remaining: ${remainingList}`
+      : `merged: ${mergedList}; stopped at PR #${refused.pr}; remaining: ${remainingList}`);
+  }
   return `${lines.join('\n')}\n`;
 }
 
@@ -653,7 +674,7 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
         const result = await runDispatch({
           repo_root: process.cwd(), parent, space: options.space, host, dry_run: options.dryRun === true,
           bundle: options.issues === undefined ? null : bundleIssues(options.issues), earlyStart: options.earlyStart,
-          launch: (seat, labels, cwd) => seatLaunch(seat, labels, process.env, cwd),
+          launch: (seat, labels, cwd, preflight) => seatLaunch(seat, labels, process.env, cwd, undefined, preflight),
         });
         process.stdout.write(dispatchText(result.plan, result.started.map(entry => entry.issue)));
         if (options.dryRun !== true) recordLifecycleEvents(() => readRepositoryId({ repo_root: process.cwd() }), dispatchEvents(result), process.env);
@@ -692,17 +713,20 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
       }
     });
   board.command('merge')
-    .description('Merge one eligible pull request of the parent with publication merge (takes --parent): PASS record for the head, Required / CI, readiness, plan order and no hold. Start it from the orchestrator seat; exit codes follow publication merge, 4 when none is eligible')
+    .description('Merge one eligible pull request of the parent (or every eligible pull request in plan merge order with --all) with publication merge (takes --parent): PASS record for the head, Required / CI, readiness, plan order and no hold. Start it from the orchestrator seat; exit codes follow publication merge, 4 when none is eligible')
     .option('--pr <number>', 'The pull request to merge; default: the first eligible one in plan merge order')
+    .option('--all', 'Merge every eligible pull request in plan merge order after one board read; stop at the first executor refusal')
     .option('--dry-run', 'Print the decision for each pull request and merge nothing')
-    .action(async (options: { pr?: string; dryRun?: boolean }, command: Command) => {
+    .action(async (options: { pr?: string; all?: boolean; dryRun?: boolean }, command: Command) => {
       try {
         assertBoardWriteSeat(process.env, 'board merge');
         if (options.pr !== undefined && !/^[1-9][0-9]*$/u.test(options.pr)) throw new BoardCollectError('--pr must be a pull request number');
+        const all = options.all === true;
+        if (all && options.pr !== undefined) throw new BoardCollectError('--all cannot be combined with --pr');
         const pr = options.pr === undefined ? null : Number(options.pr);
         const parent = parentNumber(command.optsWithGlobals<BoardOptions>());
-        const result = runBoardMerge({ repo_root: process.cwd(), parent, host, pr, dry_run: options.dryRun === true });
-        process.stdout.write(mergeText(result, pr, options.dryRun === true));
+        const result = runBoardMerge({ repo_root: process.cwd(), parent, host, pr, all, dry_run: options.dryRun === true });
+        process.stdout.write(mergeText(result, pr, options.dryRun === true, all));
         if (result.exit_code === 5 && notify !== undefined && result.target !== null) {
           const message = result.merge !== null && 'message' in result.merge ? result.merge.message : 'merge outcome unknown';
           try {
@@ -954,11 +978,29 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
   return board;
 }
 
-function reviewRunner(options: AttentionOptions, parent: number, host: BoardHostPortsV1): (observe: ReviewObserver) => Promise<unknown> {
+/** Build the attention watcher's review runner, reusing the window's locked board read (#3893). */
+export function reviewRunner(
+  options: Pick<AttentionOptions, 'deliver' | 'space'>,
+  parent: number,
+  host: BoardHostPortsV1,
+  overrides?: Partial<Pick<ReviewInput, 'repo_root' | 'launch' | 'gh_bin' | 'timeout_ms' | 'gh_runner' | 'readiness' | 'archctx' | 'now' | 'env' | 'ports'>>,
+): AttentionWindowReview {
   if (options.deliver !== true) throw new AttentionWatchError('--review needs --deliver');
   const space = options.space;
   if (space === undefined) throw new AttentionWatchError('--review needs --space');
-  return observe => runReview({ repo_root: process.cwd(), parent, space, host, dry_run: false, observe, launch: (seat, labels, cwd, gatekeeper) => seatLaunch(seat, labels, process.env, cwd, gatekeeper) });
+  const repoRoot = overrides?.repo_root ?? process.cwd();
+  const launch: ReviewLaunch = overrides?.launch ?? ((seat, labels, cwd, gatekeeper) => seatLaunch(seat, labels, overrides?.env ?? process.env, cwd, gatekeeper));
+  return (observe, lockedBoard) => runReview({
+    ...overrides,
+    repo_root: repoRoot,
+    parent,
+    space,
+    host,
+    dry_run: false,
+    observe,
+    locked_board: lockedBoard,
+    launch,
+  });
 }
 
 /** The resident loop. A provider 5xx or a gh call with no exit status skips one window; other board read or hc failures end it with exit 1. */
@@ -971,8 +1013,8 @@ async function watchAttention(
   try {
     const parent = parentNumber(options);
     const repositoryId = serviceTerminalRepository(parent, attentionHost);
-    const review = options.review === true ? reviewRunner(options, parent, host) : undefined;
     const repoRoot = process.cwd();
+    const review = options.review === true ? reviewRunner(options, parent, host, { repo_root: repoRoot }) : undefined;
     const reviewCollect = review === undefined ? undefined : attentionReviewCollector(repositoryId, host, {
       read: (seat, prNumber) => readSeatReceipt({ repoRoot, seat, prNumber }, agyReviewSource, repositoryId),
       publish: (seat, prNumber, read) => publishSeatReceipt({ repoRoot, seat, prNumber }, read),
@@ -980,13 +1022,13 @@ async function watchAttention(
     });
     const readSeats = () => readSeatsConfiguration(process.env);
     const readQuota = () => readQuotaReport(process.env, readSeats().seats.routing.exhausted_at_or_above_used);
-    // The watcher keeps one keyed source store for its process lifetime; its review run reads its own board through a fresh one.
+    // The watcher keeps one keyed source store for its process lifetime; each window reads the board once (under the review lock when --review is on) and passes that read to review.
     const sources = createKeyedSources();
     const runOwnerQuestionDefaults = options.deliver === true
       ? createOwnerQuestionDefaultRunner(gitHubOwnerQuestionDefaultPorts(repoRoot))
       : undefined;
     const input = {
-      parent, deliver: options.deliver === true, review, log_path: attentionLogPath(repositoryId, parent),
+      parent, repository_id: repositoryId, deliver: options.deliver === true, review, log_path: attentionLogPath(repositoryId, parent),
       review_collect: reviewCollect,
       run_owner_question_defaults: runOwnerQuestionDefaults,
       observe_quota: attentionQuotaWatcher({ readQuota, readSeats }),
