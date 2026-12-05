@@ -144,8 +144,14 @@ export function antigravityEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEn
     'HC_TERMINAL_ID',
     'REPO_HARNESS_HOME',
   ]);
-  return Object.fromEntries(Object.entries(env).filter(([key]) =>
-    allowed.has(key) || key === 'REPO_HARNESS_SEAT' || key.startsWith('REPO_HARNESS_SEAT_')));
+  const windows = process.platform === 'win32';
+  if (windows) {
+    for (const name of ['USERPROFILE', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'COMSPEC', 'PATHEXT']) allowed.add(name);
+  }
+  return Object.fromEntries(Object.entries(env).filter(([key]) => {
+    const name = windows ? key.toUpperCase() : key;
+    return allowed.has(name) || name === 'REPO_HARNESS_SEAT' || name.startsWith('REPO_HARNESS_SEAT_');
+  }));
 }
 
 type AntigravityRepository =
@@ -262,5 +268,12 @@ export const HOST_ADAPTERS: Readonly<Record<RouteHost, HostAdapter>> = Object.fr
 
 /** Command used for one Antigravity handler in hooks.json. */
 export function renderAntigravityHookCommand(bun: string, entry: string, event: HookEvent, routeId: RouteId): string {
+  if (process.platform === 'win32') {
+    // CMD expands percent and (with delayed expansion) exclamation marks inside quotes.
+    if (/["%!\x00-\x1f]/.test(bun) || /["%!\x00-\x1f]/.test(entry)) {
+      throw new Error('Cannot render the Antigravity hook for a runtime path with CMD expansion or control characters.');
+    }
+    return `set "HOOK_HOST=antigravity" && "${bun}" --no-env-file --config=${devNull} "${entry}" ${event} --route ${routeId}`;
+  }
   return `HOOK_HOST=antigravity exec ${shellQuote(bun)} --no-env-file --config=${shellQuote(devNull)} ${shellQuote(entry)} ${event} --route ${routeId}`;
 }
