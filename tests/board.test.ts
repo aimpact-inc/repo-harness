@@ -2421,7 +2421,7 @@ test('auto-pilot does not owner-park non-I1/I2 review-high-list paths while pres
 });
 
 test('auto-pilot requires high_security_uncertain parking for I2 worktree removal helpers (#3813)', () => {
-  for (const path of ['scripts/ship-worktrees.sh', 'scripts/worktree-merge-lib.sh']) {
+  for (const path of ['scripts/ship-worktrees.sh', 'src/effects/state/coordination-worktree-topology.ts']) {
     expect(autopilotParkRequirements([path], false)).toEqual([
       { category: 'high_security_uncertain', reason: `Decide the I1/I2 scope for ${path}.` },
     ]);

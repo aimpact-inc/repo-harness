@@ -122,7 +122,6 @@
       "runtime-evidence-receipt.ts",
       "merge-gate.ts",
       "ship-worktrees.sh",
-      "worktree-merge-lib.sh",
       "verification-plan.ts",
       "validate-harness-profile-benchmark.ts",
       "summarize-failures.sh",
@@ -156,8 +155,7 @@
       "select-agent-context-blocks",
       "ship-worktrees",
       "verification-plan",
-      "verify-sprint",
-      "worktree-merge-lib"
+      "verify-sprint"
     ],
     "descriptions": {
       "new-spec": "Create docs/spec.md from the product spec template",
@@ -168,7 +166,6 @@
       "runtime-evidence-receipt": "Verify release-side tarball, clean-install, and installed-hook runtime evidence",
       "merge-gate": "Create or verify the provider-free SHA-bound local merge seal for an exact merge candidate",
       "ship-worktrees": "Commit, push, and open draft PRs for finished contract worktrees",
-      "worktree-merge-lib": "Decide whether a contract worktree branch is already merged into its target",
       "verification-plan": "Validate, evaluate, or explicitly execute the canonical Verification Plan",
       "validate-harness-profile-benchmark": "Validate a harness profile benchmark report and emit its byte-bound evidence hash",
       "summarize-failures": "Summarize recorded workflow failure log entries",

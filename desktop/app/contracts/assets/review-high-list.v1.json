@@ -11,7 +11,7 @@
       "id": "deletion",
       "text": "Changes a path that deletes files, worktrees, branches or seats.",
       "path_visible": true,
-      "paths": ["src/effects/board/closeout.ts", "src/cli/installer/uninstall.ts", "scripts/ship-worktrees.sh", "scripts/worktree-merge-lib.sh"]
+      "paths": ["src/effects/board/closeout.ts", "src/cli/installer/uninstall.ts", "scripts/ship-worktrees.sh", "src/effects/state/coordination-worktree-topology.ts"]
     },
     {
       "id": "release",

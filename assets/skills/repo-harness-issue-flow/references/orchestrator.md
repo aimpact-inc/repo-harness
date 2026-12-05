@@ -646,7 +646,7 @@ auto-pilot is enabled, §9.4 sets the merge bar and non-blocking parking rules.
     `src/core/security/**`, `src/effects/evidence/secret-env.ts`), I2
     (`src/effects/host-config/gate.ts`, `src/cli/installer/uninstall.ts`,
     `src/effects/operator/worktree-cleanup-removal.ts`,
-    `scripts/ship-worktrees.sh`, `scripts/worktree-merge-lib.sh`), and production
+    `scripts/ship-worktrees.sh`, `src/effects/state/coordination-worktree-topology.ts`), and production
     release/deployment paths (`scripts/release-owner-steps.sh`,
     `deploy/sql/**`) require owner parking. Other
     `assets/review-high-list.v1.json` paths, such as the I2 path
