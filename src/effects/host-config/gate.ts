@@ -2250,7 +2250,7 @@ function removeUnrecordedText(paths: HostConfigPaths, target: string, expectedSh
   return committed.sha256;
 }
 
-/** The entries that a transaction rollback could not prove, as `<path>: <selector>`. */
+/** Diagnostics for entries that a transaction rollback could not restore. */
 export interface HostConfigRollbackResult {
   readonly unresolved: readonly string[];
 }
@@ -2261,7 +2261,7 @@ function restoreAntigravityMcp(undo: AntigravityMcpUndo, unresolved: string[]): 
   } catch (error) {
     if (!(error instanceof HostConfigError || error instanceof AntigravityHooksPathError)) throw error;
   }
-  unresolved.push(`${undo.path}: ${CODEGRAPH_MCP_SELECTOR}`);
+  unresolved.push(`${undo.path}: ${CODEGRAPH_MCP_SELECTOR}: rh cannot prove this host configuration entry`);
   return false;
 }
 
