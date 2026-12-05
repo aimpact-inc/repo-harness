@@ -23,7 +23,7 @@ All notable changes to this skill are documented here.
 - On a Windows host with Bun and no Node, rh installs a compatible Node (`>=24 <27`) for `archctx` (#3940).
 - On Windows, native runtime capture reads and writes its snapshots safely and does not start the POSIX Python PTY relay (#3941).
 - `rh seats launch` and `rh board dispatch` refuse to open worker tabs in a Herdr space that belongs to another repository (#3973).
-- `rh update` from `0.38.5` to `0.39.0` failed on a host whose Claude hooks rh wrote earlier: the gate compared each recorded hook byte for byte, so the same hook with another JSON member order was kept as a user value, and a recorded hook that was absent from the file could not be added again. Hook entries now compare as JSON values, and an absent recorded hook is added as a new record. A hook whose value changed stays the user's. A failed update now restores each host config file byte for byte, and a file that was absent before the run stays absent (#3984).
+- `rh update` from `0.38.5` to `0.39.0` failed on a host whose Claude hooks rh wrote earlier: the gate compared each recorded hook byte for byte, so the same hook with another JSON member order was kept as a user value, and a recorded hook that was absent from the file could not be added again. Hook entries now compare as JSON values, and an absent recorded hook is added as a new record. A hook whose value changed stays the user's. A failed update now restores each host config file byte for byte, and a file that was absent before the run stays absent. When a restore is blocked, for example because the file changed again during the run, rh keeps the current file and prints the path of a recovery copy (#3984).
 - `rh doctor` runs `agy --version` with the agy probe environment, which removes API keys and turns off the agy auto-update (#3986).
 
 ### Documentation
@@ -33,7 +33,7 @@ All notable changes to this skill are documented here.
 
 ### Upgrade
 
-- A host that stayed on `0.38.5` because `rh update` to `0.39.0` failed can update directly to `0.39.1` with `rh update` (#3984).
+- A host that stayed on `0.38.5` because `rh update` to `0.39.0` refused its Claude hooks can run `rh update` to `0.39.1`. The skill-link refusals of #3984 are not changed: when `~/.codex/skills/repo-harness` or `~/.gemini/config/skills/repo-harness` is a symlink to the global package, move it aside with a backup before `rh update` (#3984).
 
 ## [0.39.0] - 2026-12-05
 

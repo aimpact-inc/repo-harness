@@ -4,7 +4,7 @@
 
 - Release date: 2026-12-05. The release includes `repo-harness` only.
 - Parent release: `v0.39.0` at `28b5975e3ae7c5d8e63f31880ba72b465eceb9e3`. Base source: `2f642b9a6` (main after PR #3998). Git lists 18 commits in this range.
-- Reason: `rh update` from `0.38.5` to `0.39.0` fails on a host whose Claude hooks rh wrote earlier (#3984). The owner's Mac mini stays on `0.38.5` until this patch. PR #4005 fixes it.
+- Reason: `rh update` from `0.38.5` to `0.39.0` fails on a host whose Claude hooks rh wrote earlier (#3984). The owner's Mac mini stays on `0.38.5`. PR #4005 fixes the Claude hook cause. #3984 also recorded two refusals that PR #4005 does not change: `~/.codex/skills/repo-harness` and `~/.gemini/config/skills/repo-harness` as symlinks to the global package. In the owner's run 2 these refusals stopped after the two symlinks moved aside; the hook refusal stayed.
 - Version: patch bump. No command, protocol or install-state format changes incompatibly.
 - Changelog: the prep PR adds fragments for the user-visible commits that merged without one. The desktop move (#3959) changes no file in the npm package, and the retired-docs deletion (#3999) changes no shipped behavior; neither has an entry.
 
@@ -31,7 +31,8 @@
 
 ## Upgrade
 
-- Run `rh update` once on each host after installing `0.39.1`. A host on `0.38.5` updates directly. [0.39.1 upgrade instructions](../../docs/CHANGELOG.md#0391---2026-12-05)
+- Run `rh update` once on each host after installing `0.39.1`. [0.39.1 upgrade instructions](../../docs/CHANGELOG.md#0391---2026-12-05)
+- Pending acceptance: the direct update `0.38.5 -> 0.39.1` on macOS with Claude hooks that rh `0.38.5` wrote. It runs in an isolated HOME on the owner's Mac and its result goes on the prep PR. A host whose `~/.codex/skills/repo-harness` or `~/.gemini/config/skills/repo-harness` is a symlink to the global package can still get the #3984 skill refusals; move those two links aside (with a backup) before `rh update`.
 
 ## Verification
 
@@ -48,13 +49,20 @@ Local checks ran on 2026-12-05 in a Claude Code on the web container (Linux x86_
 | `bash scripts/check-context-files.sh` | Pass (`[ContextScan] SAFE`) |
 | `bun run check:reference-configs` | Pass (`projection OK: 22 docs`) |
 
-The npm registry returned HTTP 404 for `repo-harness@0.39.1`. The remote `v0.39.1` tag was absent. `Required / CI` and the upgrade rehearsal (`0.39.0 -> 0.39.1`) run on the prep PR. The owner host runs `bun run check:release` on the merged release commit (step 1 of `release-owner-steps.sh run`).
+| `bun run test:files tests/hook-runtime.test.ts -t '#850'` | Pass (2 pass): consumer architecture smoke, "a registry consumer without code facts or a projection manifest gets one architecture line (#850)" |
+
+The npm registry returned HTTP 404 for `repo-harness@0.39.1`. The remote `v0.39.1` tag was absent. `Required / CI` passed on `45a20ac1e`. Skill eval evidence (`full_test_count`, `dry_run_ratio`, `grader_pass_rate`, `effectiveness_authority`) is unavailable: no skill eval ran for this patch.
+
+## Acceptance environment
+
+- Upgrade rehearsal: [probe run 47533293016](https://github.com/aimpact-inc/repo-harness/actions/runs/47533293016) (ubuntu-latest, `release-rehearsal`, head `45a20ac1e`): `TARBALL SERVED repo-harness 0.39.1` and `[rehearsal] OK: 0.39.0 -> 0.39.1`.
+- The rehearsal installs the npm `latest` parent (`0.39.0`). It does not cover `0.38.5 -> 0.39.1` or the macOS hooks of #3984; that check is pending (see Upgrade). The owner host runs `bun run check:release` on the merged release commit (step 1 of `release-owner-steps.sh run`).
 
 ## Owner steps
 
-After the prep PR merges, run `bash scripts/release-owner-steps.sh run 0.39.1` on the owner's host. The script finds the release commit on `origin/main` and builds its own worktree, so later merges on `main` stay out of the release. It asks for one `yes`, runs the release checks, publishes `repo-harness` (browser npm login), verifies the package version, then creates and verifies the tag and GitHub Release. The prep PR already records `v0.39.1` in `assets/released-managed-values.v1.json`. [Release process](../../docs/reference-configs/release-deploy.md#owner-release-go)
+After the prep PR merges, run `git fetch origin` and then `bash scripts/release-owner-steps.sh run 0.39.1` on the owner's host. The script's freshness check runs before its own fetch, so a checkout fetched before the merge stops there. The script finds the release commit on `origin/main` and builds its own worktree, so later merges on `main` stay out of the release. It asks for one `yes`, runs the release checks, publishes `repo-harness` (browser npm login), verifies the package version, then creates and verifies the tag and GitHub Release. The prep PR already records `v0.39.1` in `assets/released-managed-values.v1.json`. [Release process](../../docs/reference-configs/release-deploy.md#owner-release-go)
 
-Then run `rh update` on the Mac mini, which is still on `0.38.5`.
+Then run `rh update` on the Mac mini, which is still on `0.38.5`, after the pending macOS check passes.
 
 ## Rollback
 
