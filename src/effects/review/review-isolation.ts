@@ -130,7 +130,8 @@ function ownedOutput(output: string): string {
  */
 export type CleanupReviewIsolationPaths = ReviewIsolationPaths & { readonly cleanup?: { readonly readDenied: readonly string[] } };
 
-// Literal Codex SQLite paths keep the home, unrelated files and future database names closed.
+// Native Codex can write named SQLite files and sidecars, its installation ID and model cache,
+// and the directories for writer locks, PATH aliases, sessions, shell snapshots and staging.
 const CODEX_REVIEW_DATABASES = ['state_5', 'logs_1', 'logs_2', 'goals_1', 'memories_1', 'queue_1', 'thread_history_1'] as const;
 
 /** Seatbelt owns enforcement. This emits OS policy, never vendor CLI arguments. */
@@ -169,8 +170,11 @@ export function reviewIsolationPolicy(paths: CleanupReviewIsolationPaths, platfo
       })) throw new Error('OAR_REVIEW_CODEX_HOME_UNSAFE');
     const databases = CODEX_REVIEW_DATABASES.flatMap(name => ['', '-shm', '-wal', '-journal']
       .map(suffix => `(literal ${JSON.stringify(join(codexHome, `${name}.sqlite${suffix}`))})`));
-    const locks = `(subpath ${JSON.stringify(join(codexHome, 'thread-writer-locks'))})`;
-    codexStatePolicy = `(allow file-write* ${[...databases, locks].join(' ')})\n`;
+    const files = ['installation_id', 'models_cache.json']
+      .map(name => `(literal ${JSON.stringify(join(codexHome, name))})`);
+    const directories = ['thread-writer-locks', 'tmp/arg0-macos', 'sessions', 'shell_snapshots', '.tmp']
+      .map(name => `(subpath ${JSON.stringify(join(codexHome, name))})`);
+    codexStatePolicy = `(allow file-write* ${[...databases, ...files, ...directories].join(' ')})\n`;
   }
   // Every review agent is denied the operator console routes (#1770, M82).
   // Seatbelt "localhost" also matches this host's own addresses. A tcp "localhost"

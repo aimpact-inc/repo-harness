@@ -274,11 +274,12 @@ for (const nativeCodex of [false, true]) darwinTest(`OAR isolation: Seatbelt con
   for (const path of forbidden) { const { dirname } = await import('node:path'); mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, 'KEEP'); }
   const nativeHome = join(root, 'native-home', '.codex');
   const isolated = join(output, '.codex-home'); mkdirSync(isolated, { mode: 0o700 });
-  const databasesAndLocks = ['state_5.sqlite', 'state_5.sqlite-wal', 'state_5.sqlite-shm', 'state_5.sqlite-journal',
-    'logs_2.sqlite', 'goals_1.sqlite', 'memories_1.sqlite', 'queue_1.sqlite', 'thread_history_1.sqlite', 'thread-writer-locks/.coordination.lock'];
+  const nativeState = ['state_5.sqlite', 'state_5.sqlite-wal', 'state_5.sqlite-shm', 'state_5.sqlite-journal',
+    'logs_2.sqlite', 'goals_1.sqlite', 'memories_1.sqlite', 'queue_1.sqlite', 'thread_history_1.sqlite', 'thread-writer-locks/.coordination.lock',
+    'installation_id', 'models_cache.json', 'tmp/arg0-macos/alias', 'sessions/rollout.jsonl', 'shell_snapshots/snapshot.sh', '.tmp/staged.json'];
   const allowedNative = [join(isolated, 'state_5.sqlite'), join(isolated, 'cache.txt'),
-    ...(nativeCodex ? databasesAndLocks.map(path => join(nativeHome, path)) : [])];
-  const deniedNative = [...(nativeCodex ? [] : databasesAndLocks), 'installation_id', 'tmp/state', 'config.toml', 'auth.json',
+    ...(nativeCodex ? nativeState.map(path => join(nativeHome, path)) : [])];
+  const deniedNative = [...(nativeCodex ? [] : nativeState), 'tmp/state', 'config.toml', 'auth.json', '.tmp/plugins/manifest.json',
     'state_5.sqlite.bak', 'thread-writer-locks-other/lock', 'thread-writer-locks/auth.json', 'AGENTS.md', 'rules/rule.md',
     'skills/skill.md', 'other-state.json'].map(path => join(nativeHome, path));
   const isolatedDenied = [join(isolated,'auth.json'),join(isolated,'config.toml')];
