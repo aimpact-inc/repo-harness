@@ -468,6 +468,7 @@ export function createScheduledCapacitySnapshotRunner(
   const intervalMs = Math.max(1, options.interval_ms ?? CAPACITY_PUBLISH_INTERVAL_MS);
   const retryBackoffMs = Math.max(0, options.retry_backoff_ms ?? CAPACITY_RETRY_BACKOFF_MS);
   let retryAfterMs = 0;
+  let retryTarget: string | null = null;
 
   return async (at: Date): Promise<ScheduledCapacitySnapshotOutcome> => {
     const nowMs = at.getTime();
@@ -475,20 +476,24 @@ export function createScheduledCapacitySnapshotRunner(
     try {
       config = readCapacityConfiguration(env);
     } catch (error) {
+      retryTarget = null;
       retryAfterMs = nowMs + intervalMs;
       throw error;
     }
     if (config.repository === null || config.issue === null) {
+      retryTarget = null;
+      retryAfterMs = 0;
       const result: ScheduledCapacitySnapshotOutcome = { outcome: 'not_configured' };
       options.on_result?.(result);
       return result;
     }
-    if (nowMs < retryAfterMs) {
+    const { repository, issue } = config;
+    const targetKey = `${repository}#${issue}`;
+    if (retryTarget === targetKey && nowMs < retryAfterMs) {
       const result: ScheduledCapacitySnapshotOutcome = { outcome: 'skipped_not_due' };
       options.on_result?.(result);
       return result;
     }
-    const { repository, issue } = config;
     const precheck = readPublishState(env);
     if (!isPublishDue(precheck, repository, issue, nowMs, intervalMs)) {
       const result: ScheduledCapacitySnapshotOutcome = { outcome: 'skipped_not_due' };
@@ -538,10 +543,12 @@ export function createScheduledCapacitySnapshotRunner(
       } finally {
         lock.release();
       }
+      retryTarget = null;
       retryAfterMs = 0;
     } catch (error) {
       const permanent = error instanceof CapacityError
         && (error.code === 'capacity_public_repo_refused' || error.code === 'capacity_config_invalid');
+      retryTarget = targetKey;
       retryAfterMs = nowMs + (permanent ? intervalMs : retryBackoffMs);
       throw error;
     }

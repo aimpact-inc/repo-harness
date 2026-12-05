@@ -1,0 +1,603 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import {
+  buildCapacitySnapshot,
+  CAPACITY_PROTOCOL,
+  CAPACITY_STALE_MS,
+  CapacityError,
+  decodeCapacityConfig,
+  decodeCapacitySnapshot,
+  decodeCapacitySnapshotBody,
+  encodeCapacitySnapshotBody,
+  type CapacityHerdrObservationInput,
+  type CapacitySnapshotV1,
+} from '../src/core/board/capacity';
+import { CLAUDE_QUOTA_CAPTURE_PATH, QUOTA_PROTOCOL, type QuotaReport } from '../src/core/board/quota';
+import type { SeatPoolProbe } from '../src/core/board/seat-pool';
+import { DEFAULT_SEATS_CONFIG, type SeatsConfigV1 } from '../src/core/board/seats-settings';
+import {
+  publishCapacitySnapshot,
+  readCapacitySnapshot,
+  type CapacityGhRunner,
+} from '../src/effects/board/capacity';
+import { readCapacityHerdrObservation } from '../src/effects/terminal/herdr-core';
+import {
+  buildAdvisorTimerCapacitySnapshotRunner,
+  runAdvisorTimerCapacitySnapshotSafely,
+} from '../src/cli/commands/board';
+import { buildCapacityCommand } from '../src/cli/commands/capacity';
+import { tmpWorkspace } from './helpers/repo-fixture';
+
+const workspaces: string[] = [];
+
+afterEach(() => {
+  process.exitCode = undefined;
+  while (workspaces.length > 0) {
+    rmSync(workspaces.pop()!, { recursive: true, force: true });
+  }
+});
+
+function scratchHome(config?: Record<string, unknown>): { readonly root: string; readonly home: string; readonly env: NodeJS.ProcessEnv } {
+  const root = tmpWorkspace('board-capacity');
+  workspaces.push(root);
+  const home = join(root, 'home');
+  mkdirSync(join(home, '.repo-harness'), { recursive: true });
+  if (config !== undefined) {
+    writeFileSync(join(home, '.repo-harness', 'config.json'), `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
+  }
+  return { root, home, env: { HOME: home, USERPROFILE: home, PATH: '/bin:/usr/bin' } };
+}
+
+function sampleQuotaReport(observedAt: string, weeklyUsed = 24, pace = -12.5): QuotaReport {
+  const reset = new Date(Date.parse(observedAt) + 48 * 3_600_000).toISOString();
+  const fiveHourReset = new Date(Date.parse(observedAt) + 2 * 3_600_000).toISOString();
+  return {
+    protocol: QUOTA_PROTOCOL,
+    read_at: observedAt,
+    accounts: [
+      {
+        account: 'claude',
+        source: 'claude_capture_file',
+        observed_at: observedAt,
+        state: 'normal',
+        reason: null,
+        windows: [
+          { window: 'five_hour', window_minutes: 300, used_percent: 15, resets_at: fiveHourReset, elapsed_percent: 60, pace: -45, state: 'normal', reason: null },
+          { window: 'seven_day', window_minutes: 10_080, used_percent: weeklyUsed, resets_at: reset, elapsed_percent: 36.5, pace, state: 'normal', reason: null },
+        ],
+      },
+      {
+        account: 'chatgpt',
+        source: 'codex_app_server',
+        observed_at: observedAt,
+        state: 'surplus',
+        reason: null,
+        windows: [
+          { window: 'primary', window_minutes: 300, used_percent: 5, resets_at: fiveHourReset, elapsed_percent: 60, pace: -55, state: 'normal', reason: null },
+          { window: 'secondary', window_minutes: 10_080, used_percent: 10, resets_at: reset, elapsed_percent: 70, pace: -60, state: 'surplus', reason: null },
+        ],
+        codex: { plan_type: 'pro', credits: { has_credits: true, unlimited: false, balance: '500.00' }, rate_limit_reached_type: null, field_errors: [] },
+      },
+    ],
+  };
+}
+
+function sampleProbes(): readonly SeatPoolProbe[] {
+  return [
+    { id: 'claude', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: 'opus', disabled: false }] },
+    { id: 'codex', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: 'gpt-6.2-sol', disabled: false }] },
+    { id: 'agy', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: 'gemini-4-neon-high', disabled: false }] },
+    { id: 'pi', installation: 'available', sign_in: 'not_checked', models: 'not_checked', listed: [], piProviders: { 'antigravity-acp': 'available', magpie: 'available', zai: 'available' } },
+  ];
+}
+
+function fakePrivateGitHub(initialBody: string | null = '', visibility: { private: boolean; visibility?: string; full_name?: string } = { private: true, visibility: 'private' }) {
+  const calls: { readonly method: string; readonly endpoint: string; readonly stdin?: string }[] = [];
+  let issueBody = initialBody;
+  let repoVisibility = { ...visibility };
+
+  const runner: CapacityGhRunner = (args, stdin) => {
+    const methodIndex = args.indexOf('--method');
+    const method = methodIndex >= 0 ? (args[methodIndex + 1] ?? 'GET') : 'GET';
+    const endpoint = args.find(arg => arg.startsWith('repos/')) ?? '';
+    calls.push({ method, endpoint, ...(stdin === undefined ? {} : { stdin }) });
+
+    if (method === 'GET' && /^repos\/[^/]+\/[^/]+$/u.test(endpoint)) {
+      const repoName = endpoint.slice('repos/'.length);
+      return {
+        status: 0,
+        stdout: JSON.stringify({
+          full_name: repoVisibility.full_name ?? repoName,
+          private: repoVisibility.private,
+          ...(repoVisibility.visibility === undefined ? {} : { visibility: repoVisibility.visibility }),
+        }),
+        stderr: '',
+      };
+    }
+    if (method === 'GET' && /^repos\/[^/]+\/[^/]+\/issues\/\d+$/u.test(endpoint)) {
+      return { status: 0, stdout: JSON.stringify({ number: 1, state: 'open', body: issueBody }), stderr: '' };
+    }
+    if (method === 'PATCH' && /^repos\/[^/]+\/[^/]+\/issues\/\d+$/u.test(endpoint)) {
+      const parsed = JSON.parse(stdin ?? '{}') as { body?: string };
+      issueBody = parsed.body ?? '';
+      return { status: 0, stdout: JSON.stringify({ number: 1, state: 'open', body: issueBody }), stderr: '' };
+    }
+    return { status: 1, stdout: '', stderr: `unexpected gh call: ${args.join(' ')}` };
+  };
+
+  return {
+    runner,
+    calls,
+    getBody: () => issueBody,
+    setVisibility: (next: { private: boolean; visibility?: string; full_name?: string }) => {
+      repoVisibility = { ...next };
+    },
+  };
+}
+
+describe('capacity snapshot (#3976)', () => {
+  test('strict field allowlist blocks emails, account names, tokens, paths, IPs, hostnames, tunnel addresses, and terminal text', () => {
+    const observedAt = '2026-12-05T10:00:00.000Z';
+    const canaries = [
+      'alice@example.com',
+      'Alice Smith',
+      'sk-ant-api03-secret123',
+      'ghp_secretToken1234567890',
+      '/Users/alice/.claude/settings.json',
+      '192.168.1.42',
+      '2001:db8::1',
+      'mac-studio.local',
+      'studio.tailnet.ts.net',
+      'SECRET TERMINAL TEXT',
+      'magpie/anthropic/claude-opus-4-6',
+      'unlisted-host',
+    ];
+
+    const dirtyQuota: QuotaReport = {
+      protocol: QUOTA_PROTOCOL,
+      read_at: observedAt,
+      accounts: [
+        {
+          ...sampleQuotaReport(observedAt).accounts[0]!,
+          reason: 'failed reading /Users/alice/.claude/settings.json for alice@example.com (sk-ant-api03-secret123)',
+          // Untyped extra fields must never pass through projection.
+          ...({ email: 'alice@example.com', account_name: 'Alice Smith', token: 'ghp_secretToken1234567890' } as Record<string, unknown>),
+        },
+        sampleQuotaReport(observedAt).accounts[1]!,
+      ],
+    };
+
+    const dirtySeats: SeatsConfigV1 = {
+      ...DEFAULT_SEATS_CONFIG,
+      worker: { ...DEFAULT_SEATS_CONFIG.worker!, runtime: 'claude', model: 'sk-ant-api03-secret123' },
+      'worker-neon': { ...DEFAULT_SEATS_CONFIG['worker-neon']!, runtime: 'agy', model: 'gemini-4-neon-high' },
+    };
+
+    const dirtyProbes: readonly SeatPoolProbe[] = [
+      {
+        id: 'claude',
+        installation: 'available',
+        sign_in: 'logged_in',
+        models: 'ok',
+        listed: [
+          { id: 'opus', disabled: false },
+          { id: 'sk-ant-api03-secret123', disabled: false },
+          { id: 'magpie/anthropic/claude-opus-4-6', disabled: false },
+        ],
+      },
+      { id: 'codex', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: 'gpt-6.2-sol', disabled: false }] },
+      { id: 'agy', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: 'gemini-4-neon-high', disabled: false }] },
+      { id: 'pi', installation: 'available', sign_in: 'not_checked', models: 'not_checked', listed: [], piProviders: { 'antigravity-acp': 'available' } },
+    ];
+
+    const dirtyHerdr: CapacityHerdrObservationInput = {
+      machines: [
+        { name: 'mini', online: true },
+        { name: 'studio.tailnet.ts.net', online: true },
+        { name: '192.168.1.42', online: true },
+        { name: 'alice@example.com', online: true },
+        { name: 'unlisted-host', online: true },
+      ],
+      workers: [
+        {
+          machine: null,
+          space_id: 'ghp_secretToken1234567890',
+          space_name: '/Users/alice/.claude/settings.json',
+          seat: 'worker',
+          issue: '3976',
+          status: 'SECRET TERMINAL TEXT',
+          status_ms: Date.parse(observedAt) - 60_000,
+          ...({ cwd: '/Users/alice/.claude/settings.json', terminal_text: 'SECRET TERMINAL TEXT', ip: '2001:db8::1', hostname: 'mac-studio.local' } as Record<string, unknown>),
+        },
+        {
+          machine: null,
+          space_id: 'sp-1',
+          space_name: 'repo-harness',
+          seat: 'worker-neon',
+          issue: '3975',
+          status: 'working',
+          status_ms: Date.parse(observedAt) - 30_000,
+        },
+      ],
+    };
+
+    const config = decodeCapacityConfig({
+      repository: 'aimpact-inc/rh-control',
+      issue: 1,
+      machine_alias: 'studio',
+      allowed_machine_aliases: ['mini'],
+    });
+
+    const snapshot = buildCapacitySnapshot({
+      observed_at: observedAt,
+      quota: dirtyQuota,
+      probes: dirtyProbes,
+      seats: dirtySeats,
+      config,
+      herdr: dirtyHerdr,
+    });
+    const serialized = encodeCapacitySnapshotBody(snapshot);
+    expect(decodeCapacitySnapshotBody(serialized)).toEqual(snapshot);
+
+    for (const canary of canaries) {
+      expect(serialized).not.toContain(canary);
+    }
+    expect(snapshot.machines.map(machine => machine.alias)).toEqual(['studio', 'mini']);
+    expect(snapshot.active_workers).toEqual([
+      { machine: 'studio', space: null, model: null, issue: 3976, state: 'other', last_activity_at: '2026-12-05T09:59:00.000Z' },
+      { machine: 'studio', space: 'repo-harness', model: 'gemini-4-neon-high', issue: 3975, state: 'working', last_activity_at: '2026-12-05T09:59:30.000Z' },
+    ]);
+
+    // Negative decoder checks: any disallowed key or unsafe value fails closed.
+    const base = structuredClone(snapshot) as unknown as Record<string, unknown>;
+    for (const [field, value] of [
+      ['email', 'alice@example.com'],
+      ['account_name', 'Alice Smith'],
+      ['token', 'sk-ant-api03-secret123'],
+      ['path', '/Users/alice/.claude'],
+      ['ip', '192.168.1.42'],
+      ['hostname', 'mac-studio.local'],
+      ['tunnel', 'studio.tailnet.ts.net'],
+      ['terminal_text', 'SECRET TERMINAL TEXT'],
+    ] as const) {
+      expect(() => decodeCapacitySnapshot({ ...base, [field]: value })).toThrow(CapacityError);
+    }
+    expect(() => decodeCapacitySnapshot({
+      ...base,
+      machines: [{ alias: 'studio.tailnet.ts.net', online: true, runtimes: [], free_slots: 0 }],
+    })).toThrow(CapacityError);
+    expect(() => decodeCapacitySnapshot({
+      ...base,
+      runtimes: [{ id: 'pi', installed: true, signed_in: null, models: ['magpie/anthropic/claude-opus-4-6'] }],
+    })).toThrow(CapacityError);
+    expect(() => decodeCapacityConfig({ machine_alias: '192.168.1.42' })).toThrow(CapacityError);
+    expect(() => decodeCapacityConfig({ machine_alias: 'sk-ant-123' })).toThrow(CapacityError);
+    expect(() => decodeCapacityConfig({ repository: 'not-a-repo' })).toThrow(CapacityError);
+  });
+
+  test('publish fails closed when target is unset or repository is not private, re-checking visibility before each write', async () => {
+    const unset = scratchHome({});
+    const gh = fakePrivateGitHub('');
+    await expect(publishCapacitySnapshot({
+      env: unset.env,
+      gh_runner: gh.runner,
+      now: () => Date.parse('2026-12-05T10:00:00.000Z'),
+    })).rejects.toMatchObject({ code: 'capacity_target_unset' });
+    expect(gh.calls).toEqual([]);
+
+    const configured = scratchHome({ capacity: { repository: 'aimpact-inc/rh-public', issue: 1, machine_alias: 'studio' } });
+    const publicGh = fakePrivateGitHub('', { private: false, visibility: 'public' });
+    await expect(publishCapacitySnapshot({
+      env: configured.env,
+      gh_runner: publicGh.runner,
+      now: () => Date.parse('2026-12-05T10:00:00.000Z'),
+      read_quota: async () => sampleQuotaReport('2026-12-05T10:00:00.000Z'),
+      collect_runtime_probes: sampleProbes,
+      read_herdr: () => null,
+    })).rejects.toMatchObject({ code: 'capacity_public_repo_refused' });
+    expect(publicGh.calls.map(call => `${call.method} ${call.endpoint}`)).toEqual(['GET repos/aimpact-inc/rh-public']);
+
+    // Visibility is re-checked before every write: flipping private -> public blocks the second write.
+    const flipped = scratchHome({ capacity: { repository: 'aimpact-inc/rh-control', issue: 1, machine_alias: 'studio' } });
+    const flipGh = fakePrivateGitHub('', { private: true, visibility: 'private' });
+    const first = await publishCapacitySnapshot({
+      env: flipped.env,
+      gh_runner: flipGh.runner,
+      now: () => Date.parse('2026-12-05T10:00:00.000Z'),
+      read_quota: async () => sampleQuotaReport('2026-12-05T10:00:00.000Z'),
+      collect_runtime_probes: sampleProbes,
+      read_herdr: () => null,
+    });
+    expect(first.outcome).toBe('published');
+
+    flipGh.setVisibility({ private: false, visibility: 'public' });
+    await expect(publishCapacitySnapshot({
+      env: flipped.env,
+      gh_runner: flipGh.runner,
+      force: true,
+      now: () => Date.parse('2026-12-05T10:15:00.000Z'),
+      read_quota: async () => sampleQuotaReport('2026-12-05T10:15:00.000Z', 40),
+      collect_runtime_probes: sampleProbes,
+      read_herdr: () => null,
+    })).rejects.toMatchObject({ code: 'capacity_public_repo_refused' });
+    expect(flipGh.calls.filter(call => call.method === 'PATCH')).toHaveLength(1);
+    expect(flipGh.calls.filter(call => call.endpoint === 'repos/aimpact-inc/rh-control')).toHaveLength(2);
+  });
+
+  test('publish reads quota only through the shared PR #3980 TTL cache without spawning a second reader', async () => {
+    const { root, home, env } = scratchHome({
+      capacity: { repository: 'aimpact-inc/rh-control', issue: 1, machine_alias: 'studio' },
+    });
+    const bin = join(root, 'bin');
+    const countFile = join(root, 'codex-count.log');
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(join(home, '.repo-harness', 'quota'), { recursive: true });
+
+    let clockMs = Date.parse('2026-12-05T10:00:00.000Z');
+    writeFileSync(
+      join(home, ...CLAUDE_QUOTA_CAPTURE_PATH),
+      JSON.stringify({
+        observed_at: new Date(clockMs).toISOString(),
+        rate_limits: {
+          five_hour: { used_percentage: 12, resets_at: Math.floor(clockMs / 1000) + 7200 },
+          seven_day: { used_percentage: 25, resets_at: Math.floor(clockMs / 1000) + 86400 * 3 },
+        },
+      }),
+      { mode: 0o600 },
+    );
+
+    const fakeCodex = `#!${process.execPath}
+const fs = require('node:fs');
+const rl = require('node:readline');
+fs.appendFileSync(${JSON.stringify(countFile)}, '1\\n');
+const out = (v) => process.stdout.write(JSON.stringify(v) + '\\n');
+rl.createInterface({ input: process.stdin }).on('line', (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') out({ id: msg.id, result: {} });
+  else if (msg.method === 'account/rateLimits/read') {
+    const base = ${Math.floor(clockMs / 1000)};
+    out({ id: msg.id, result: { rateLimits: {
+      primary: { usedPercent: 10, windowDurationMins: 300, resetsAt: base + 7200 },
+      secondary: { usedPercent: 20, windowDurationMins: 10080, resetsAt: base + 86400 * 4 },
+      credits: { hasCredits: false, unlimited: false, balance: null },
+      planType: 'pro',
+      rateLimitReachedType: null,
+    } } });
+  }
+});
+`;
+    writeFileSync(join(bin, 'codex'), fakeCodex, { mode: 0o755 });
+    chmodSync(join(bin, 'codex'), 0o755);
+
+    const cachedEnv: NodeJS.ProcessEnv = { ...env, PATH: `${bin}:/bin:/usr/bin` };
+    const gh = fakePrivateGitHub('');
+    const first = await publishCapacitySnapshot({
+      env: cachedEnv,
+      gh_runner: gh.runner,
+      now: () => clockMs,
+      collect_runtime_probes: sampleProbes,
+      read_herdr: () => null,
+    });
+    expect(first.outcome).toBe('published');
+    expect(first.snapshot.accounts.find(a => a.account === 'chatgpt')?.weekly_used_percent).toBe(20);
+
+    clockMs += 5 * 60_000;
+    const second = await publishCapacitySnapshot({
+      env: cachedEnv,
+      gh_runner: gh.runner,
+      force: true,
+      now: () => clockMs,
+      collect_runtime_probes: sampleProbes,
+      read_herdr: () => null,
+    });
+    expect(second.outcome).toBe('published');
+    const spawns = readFileSync(countFile, 'utf8').trim().split('\n').filter(Boolean);
+    expect(spawns).toHaveLength(1);
+  });
+
+  test('publish skips unchanged snapshots, refreshes on change or near expiry, and show marks >2h snapshots unknown', async () => {
+    const { env } = scratchHome({ capacity: { repository: 'aimpact-inc/rh-control', issue: 7, machine_alias: 'studio' } });
+    const gh = fakePrivateGitHub(null);
+    const t0 = Date.parse('2026-12-05T10:00:00.000Z');
+    const fixedReport = sampleQuotaReport('2026-12-05T10:00:00.000Z', 30, -15);
+
+    const dry = await publishCapacitySnapshot({
+      env,
+      gh_runner: gh.runner,
+      dry_run: true,
+      now: () => t0,
+      read_quota: async () => fixedReport,
+      collect_runtime_probes: sampleProbes,
+      read_herdr: () => null,
+    });
+    expect(dry.outcome).toBe('dry_run');
+    expect(gh.calls.filter(call => call.method === 'PATCH')).toHaveLength(0);
+
+    const pub = await publishCapacitySnapshot({
+      env,
+      gh_runner: gh.runner,
+      now: () => t0,
+      read_quota: async () => fixedReport,
+      collect_runtime_probes: sampleProbes,
+      read_herdr: () => null,
+    });
+    expect(pub.outcome).toBe('published');
+    expect(gh.calls.filter(call => call.method === 'PATCH')).toHaveLength(1);
+
+    // Identical content within 90m skips PATCH.
+    const skipped = await publishCapacitySnapshot({
+      env,
+      gh_runner: gh.runner,
+      now: () => t0 + 60 * 60_000,
+      read_quota: async () => fixedReport,
+      collect_runtime_probes: sampleProbes,
+      read_herdr: () => null,
+    });
+    expect(skipped.outcome).toBe('skipped_unchanged');
+    expect(gh.calls.filter(call => call.method === 'PATCH')).toHaveLength(1);
+
+    // Same content past 90m refreshes observed_at before the 2-hour stale threshold.
+    const refreshed = await publishCapacitySnapshot({
+      env,
+      gh_runner: gh.runner,
+      now: () => t0 + 95 * 60_000,
+      read_quota: async () => fixedReport,
+      collect_runtime_probes: sampleProbes,
+      read_herdr: () => null,
+    });
+    expect(refreshed.outcome).toBe('published');
+    expect(gh.calls.filter(call => call.method === 'PATCH')).toHaveLength(2);
+
+    // Read over REST with the same decoder: exact 2h boundary stays fresh; 2h + 1s becomes unknown.
+    const publishedMs = Date.parse(refreshed.observed_at);
+    const freshRead = await readCapacitySnapshot({
+      env,
+      gh_runner: gh.runner,
+      now: () => publishedMs + CAPACITY_STALE_MS,
+    });
+    expect(freshRead.status).toBe('fresh');
+    expect(freshRead.stale).toBe(false);
+    expect(freshRead.snapshot.protocol).toBe(CAPACITY_PROTOCOL);
+    expect(freshRead.snapshot.accounts[0]?.state).toBe('normal');
+    expect(freshRead.snapshot.machines[0]?.online).toBe(true);
+
+    const staleRead = await readCapacitySnapshot({
+      env,
+      gh_runner: gh.runner,
+      now: () => publishedMs + CAPACITY_STALE_MS + 1_000,
+    });
+    expect(staleRead.status).toBe('unknown');
+    expect(staleRead.stale).toBe(true);
+    expect(staleRead.reason).toBe('snapshot older than 2 hours');
+    expect(staleRead.snapshot.accounts.every(account => account.state === 'unknown')).toBe(true);
+    expect(staleRead.snapshot.machines.every(machine => machine.online === false && machine.free_slots === null)).toBe(true);
+  });
+
+  test('CLI command builder and resident advisor-timer runner share one owner-global hourly cadence and fail safely', async () => {
+    const unset = scratchHome({});
+    const unsetRunner = buildAdvisorTimerCapacitySnapshotRunner({
+      env: unset.env,
+      gh_runner: () => { throw new Error('must not call gh when unconfigured'); },
+    });
+    expect(await unsetRunner(new Date('2026-12-05T10:00:00.000Z'))).toEqual({ outcome: 'not_configured' });
+
+    const { env } = scratchHome({ capacity: { repository: 'aimpact-inc/rh-control', issue: 3, machine_alias: 'studio' } });
+    const gh = fakePrivateGitHub('');
+    const t0 = new Date('2026-12-05T10:00:00.000Z');
+    const sharedPorts = {
+      env,
+      gh_runner: gh.runner,
+      read_quota: async () => sampleQuotaReport('2026-12-05T10:00:00.000Z'),
+      collect_runtime_probes: sampleProbes,
+      read_herdr: () => null,
+    };
+    const repoARunner = buildAdvisorTimerCapacitySnapshotRunner(sharedPorts);
+    const repoBRunner = buildAdvisorTimerCapacitySnapshotRunner(sharedPorts);
+
+    const first = await runAdvisorTimerCapacitySnapshotSafely(repoARunner, t0);
+    expect(first?.outcome).toBe('published');
+    // A second repository timer sharing the same HOME skips inside the 1-hour cadence.
+    const deduped = await runAdvisorTimerCapacitySnapshotSafely(repoBRunner, new Date(t0.getTime() + 30 * 60_000));
+    expect(deduped).toEqual({ outcome: 'skipped_not_due' });
+
+    // CLI `capacity show` reads the published snapshot with --repo/--issue overrides and --json.
+    const out: string[] = [];
+    const err: string[] = [];
+    const cmd = buildCapacityCommand({
+      env: unset.env,
+      gh_runner: gh.runner,
+      now: () => t0.getTime() + 10 * 60_000,
+      stdout: text => out.push(text),
+      stderr: text => err.push(text),
+    });
+    await cmd.parseAsync(['show', '--repo', 'aimpact-inc/rh-control', '--issue', '3', '--json'], { from: 'user' });
+    expect(err).toEqual([]);
+    const parsed = JSON.parse(out.join('')) as { status: string; snapshot: CapacitySnapshotV1 };
+    expect(parsed.status).toBe('fresh');
+    expect(parsed.snapshot.machines[0]?.alias).toBe('studio');
+
+    // Resident wrapper catches public-repo refusal non-fatally and emits structured stderr warning.
+    gh.setVisibility({ private: false, visibility: 'public' });
+    const warnings: string[] = [];
+    const failed = await runAdvisorTimerCapacitySnapshotSafely(
+      repoARunner,
+      new Date(t0.getTime() + 61 * 60_000),
+      text => warnings.push(text),
+    );
+    expect(failed).toBeNull();
+    expect(JSON.parse(warnings[0] ?? '{}')).toMatchObject({
+      ok: false,
+      warning: 'capacity_snapshot_failed',
+      code: 'capacity_public_repo_refused',
+    });
+  });
+
+  test('readCapacityHerdrObservation reads machine/worker labels without calling hc read or exposing cwd/status_msg/folder', () => {
+    const { root, env } = scratchHome({});
+    const bin = join(root, 'bin');
+    const log = join(root, 'hc.log');
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(log, '');
+
+    const fakeHc = `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + '\\n');
+if (args[0] === 'ls') {
+  console.log(JSON.stringify({
+    machines: [{ name: 'mini', state: 'connected' }, { name: 'offline-box', state: 'disconnected' }],
+    terminals: [{ address: 't1', state: 'live' }, { address: 't2', state: 'live' }],
+  }));
+} else if (args[0] === 'get' && args.at(-1) === 't1') {
+  console.log(JSON.stringify({
+    address: 't1', name: 'worker-secret', state: 'live', turn: 2, pid: 100, foreground: null, reason: null,
+    cwd: '/Users/alice/private',
+    status: { state: 'working', msg: 'SECRET TERMINAL TEXT' },
+    status_ms: 1733392800000,
+    labels: { 'repo-harness.seat': 'worker-neon', 'repo-harness.issue': '3976', 'herdr.space': 'sp-1' },
+  }));
+} else if (args[0] === 'get' && args.at(-1) === 't2') {
+  console.log(JSON.stringify({
+    address: 't2', name: 'shell', state: 'live', turn: 1, pid: 101, foreground: null, reason: null,
+    labels: {},
+  }));
+} else {
+  process.exit(9);
+}
+`;
+    const fakeHerdrApp = `#!${process.execPath}
+console.log(JSON.stringify({
+  spaces: [{ id: 'sp-1', name: 'repo-harness', folder: '/Users/alice/private', machine: null, active: true, tabs: [] }],
+}));
+`;
+    writeFileSync(join(bin, 'hc'), fakeHc, { mode: 0o755 });
+    writeFileSync(join(bin, 'herdr-app'), fakeHerdrApp, { mode: 0o755 });
+    chmodSync(join(bin, 'hc'), 0o755);
+    chmodSync(join(bin, 'herdr-app'), 0o755);
+
+    const observed = readCapacityHerdrObservation({ env: { ...env, PATH: `${bin}:/bin:/usr/bin` } });
+    expect(observed).toEqual({
+      machines: [
+        { name: 'mini', online: true },
+        { name: 'offline-box', online: false },
+      ],
+      workers: [
+        {
+          machine: null,
+          space_id: 'sp-1',
+          space_name: 'repo-harness',
+          seat: 'worker-neon',
+          issue: '3976',
+          status: 'working',
+          status_ms: 1733392800000,
+        },
+      ],
+    });
+    const serialized = JSON.stringify(observed);
+    expect(serialized).not.toContain('SECRET TERMINAL TEXT');
+    expect(serialized).not.toContain('/Users/alice/private');
+    const calls = readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line) as string[]);
+    expect(calls.some(call => call[0] === 'read')).toBe(false);
+  });
+});

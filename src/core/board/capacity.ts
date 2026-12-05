@@ -219,12 +219,14 @@ export function isSafeCapacitySpace(value: unknown): value is string {
 
 /** Reject Claude or non-ACP Antigravity models routed through Pi (native-route rule). */
 export function isForbiddenPiGatewayModel(model: string): boolean {
-  const slash = model.indexOf('/');
-  if (slash <= 0) return true;
-  const provider = model.slice(0, slash).toLowerCase();
+  const firstSlash = model.indexOf('/');
+  const lastSlash = model.lastIndexOf('/');
+  if (firstSlash <= 0) return true;
+  const provider = model.slice(0, firstSlash).toLowerCase();
+  const routePrefix = model.slice(0, lastSlash).toLowerCase();
   const family = modelFamily(model);
-  if (family === 'anthropic' || provider.includes('anthropic') || provider.includes('claude')) return true;
-  if (family === 'google' || provider.includes('agy') || provider.includes('antigravity') || provider.includes('gemini')) {
+  if (family === 'anthropic' || routePrefix.includes('anthropic') || routePrefix.includes('claude')) return true;
+  if (family === 'google' || routePrefix.includes('agy') || routePrefix.includes('antigravity') || routePrefix.includes('gemini')) {
     return provider !== 'antigravity-acp';
   }
   return false;
@@ -232,7 +234,8 @@ export function isForbiddenPiGatewayModel(model: string): boolean {
 
 function isAllowedSnapshotModel(runtime: SeatRuntime | null, model: unknown): model is string {
   if (typeof model !== 'string' || !SHIPPED_MODEL_IDS.has(model)) return false;
-  if (runtime === 'pi' && isForbiddenPiGatewayModel(model)) return false;
+  if (runtime === 'pi') return !isForbiddenPiGatewayModel(model);
+  if (runtime !== null && model.includes('/')) return false;
   if (runtime === null && model.includes('/') && isForbiddenPiGatewayModel(model)) return false;
   return true;
 }
