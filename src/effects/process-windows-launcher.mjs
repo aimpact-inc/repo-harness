@@ -21,7 +21,7 @@ export function windowsPathDirectories(env = process.env, platform = process.pla
   const pathValue = envValue(env, 'PATH', platform) ?? '';
   const directories = [];
   for (const rawDir of pathValue.split(delimiter)) {
-    const dir = platform === 'win32' ? rawDir.replace(/^"(.*)"$/, '$1') : rawDir;
+    const dir = platform === 'win32' ? rawDir.trim().replace(/^"(.*)"$/, '$1') : rawDir;
     if (dir) directories.push(dir);
   }
   return directories;

@@ -4,11 +4,13 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 import { HOOK_EVENT_TELEMETRY_PATH } from '../../src/cli/hook/event-telemetry';
-import { decodeCliInventory } from '../../src/core/setup/cli-inventory';
+import { CLI_SEED, decodeCliInventory } from '../../src/core/setup/cli-inventory';
 import { appendSegmentedLog } from '../../src/effects/segmented-log';
 import {
   collectCliInventory,
   createCliInventoryCache,
+  createCliProbe,
+  scanPath,
   startCliInventoryCollector,
   type CliProbe,
 } from '../../src/effects/setup/cli-inventory';
@@ -26,6 +28,23 @@ function executable(path: string): void {
 function link(target: string, path: string): void {
   mkdirSync(dirname(path), { recursive: true });
   symlinkSync(target, path);
+}
+
+function windowsFixture() {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'cli-inventory-win-')));
+  scratch.push(root);
+  return { root, home: join(root, 'Home'), platform: 'win32' as const, now: () => NOW };
+}
+
+function packageShim(bin: string, packageName: string, command: string, entry: string): string {
+  const relativePackage = `node_modules/${packageName}`;
+  const pkg = join(bin, relativePackage);
+  const script = join(pkg, entry);
+  mkdirSync(dirname(script), { recursive: true });
+  writeFileSync(script, 'console.log("[]");\n');
+  writeFileSync(join(pkg, 'package.json'), JSON.stringify({ name: packageName, version: '1.2.3', bin: { [command]: entry } }));
+  writeFileSync(join(bin, `${command}.cmd`), `@"${process.execPath}" "%~dp0${relativePackage}/${entry}" %*\r\n`);
+  return pkg;
 }
 
 /** A HOME with one npm global package and one Homebrew formula, and canned manager output. */
@@ -185,5 +204,172 @@ describe('cli inventory collector', () => {
     const started = Date.now();
     await collector.close();
     expect(Date.now() - started).toBeLessThan(5_000);
+  });
+
+  test('lists Windows PATH executables using ; delimiter, PATHEXT and GOPATH, and keeps POSIX mode checks', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'cli-inventory-win-')));
+    scratch.push(root);
+    const home = join(root, 'home');
+    const binA = join(home, 'Bin-A');
+    const binB = join(home, 'bin-b');
+    const gopath1 = join(home, 'go1');
+    const gopath2 = join(home, 'go2');
+    const goBin = join(gopath1, 'bin');
+    for (const dir of [binA, binB, goBin, join(gopath2, 'bin')]) mkdirSync(dir, { recursive: true });
+
+    const plainFile = (filePath: string, content = '@echo off\r\n') => {
+      writeFileSync(filePath, content);
+      chmodSync(filePath, 0o644);
+    };
+    plainFile(join(binA, 'mytool.cmd'));
+    plainFile(join(binA, 'notes.txt'), 'not executable');
+    plainFile(join(binA, 'Tool.cmd'));
+    plainFile(join(binA, 'tool.exe'), 'exe');
+    executable(join(binA, 'unixonly'));
+    plainFile(join(binB, 'other.CMD'));
+    plainFile(join(binB, 'TOOL.EXE'), 'exe');
+    plainFile(join(goBin, 'gotool.exe'), 'exe');
+
+    const winEnv: NodeJS.ProcessEnv = {
+      USERPROFILE: home.toUpperCase(),
+      PATH: ` "${binA}" ;${binB};${binA}/.;${goBin}`,
+      PATHEXT: '.EXE;.CMD',
+    };
+    const scanned = await scanPath(winEnv.PATH!, { env: winEnv, platform: 'win32' });
+    expect(scanned.map(item => [item.name, item.path])).toEqual([
+      ['mytool', join(binA, 'mytool.cmd')],
+      ['tool', join(binA, 'tool.exe')],
+      ['other', join(binB, 'other.CMD')],
+      ['gotool', join(goBin, 'gotool.exe')],
+    ]);
+
+    const seed = { ...CLI_SEED, tools: [{
+      id: 'tool', commands: ['TOOL'], repo: 'example/tool', monorepo: false, packages: [],
+      install_roots: [], install_files: ['~/BIN-A/./TOOL.EXE'],
+      script_uninstall: [], before_uninstall: [], config_uninstall: null,
+    }] };
+    appendSegmentedLog(join(root, HOOK_EVENT_TELEMETRY_PATH), JSON.stringify({ started_at: '2026-10-25T00:00:00.000Z', command_names: ['TOOL.EXE'] }) + '\n', root);
+    const usageSources = () => [{ repo_root: root, telemetry_path: HOOK_EVENT_TELEMETRY_PATH }];
+
+    const probe: CliProbe = async (argv) => {
+      if (argv.join(' ') === 'go env GOBIN GOPATH') return `\r\n${gopath1.toUpperCase().replaceAll('/', '\\')}\\.;${gopath2}\r\n`;
+      if (argv[0] === 'go' && argv[1] === 'version' && argv[2] === '-m' && argv[3] === join(goBin, 'gotool.exe')) {
+        return '\tmod\texample.com/gotool\tv1.2.3\t(devel)\r\n';
+      }
+      return null;
+    };
+    const snapshot = decodeCliInventory(await collectCliInventory({
+      env: winEnv, probe, now: () => NOW, platform: 'win32', seed, usage_sources: usageSources,
+    }));
+    const entries = new Map(snapshot.entries.map(entry => [entry.id, entry]));
+    expect([...entries.keys()]).toEqual(['manual:mytool', 'script:tool', 'manual:other', 'go:example.com/gotool']);
+    expect(entries.get('manual:mytool')).toMatchObject({ commands: ['mytool'], location: '~/Bin-A' });
+    expect(entries.get('script:tool')).toMatchObject({ commands: ['tool'], location: '~/Bin-A', last_used_at: '2026-10-25T00:00:00.000Z' });
+    // PowerShell `rm` reads a path as a wildcard, so Windows gets no Go removal command.
+    expect(entries.get('go:example.com/gotool')).toMatchObject({ version: 'v1.2.3', commands: ['gotool'], location: '~/go1/bin', uninstall: null });
+
+    // Negative: on POSIX a file without an execute bit (even with a .cmd suffix) is still not listed.
+    const posixScanned = await scanPath(`${binA}:${binB}`, { env: { PATH: `${binA}:${binB}`, PATHEXT: '.EXE;.CMD' }, platform: 'linux' });
+    expect(posixScanned.map(item => item.name)).toEqual(process.platform === 'win32' ? [] : ['unixonly']);
+  });
+
+  test('probes Windows .cmd shims through the Windows launcher and refuses unlaunchable shims', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'cli-inventory-shim-')));
+    scratch.push(root);
+    const dirA = join(root, 'a');
+    const dirB = join(root, 'b');
+    mkdirSync(dirA, { recursive: true });
+    mkdirSync(dirB, { recursive: true });
+
+    writeFileSync(join(dirB, 'pnpm-entry.cjs'), 'console.log(JSON.stringify(process.argv.slice(2)));\n');
+    writeFileSync(join(dirB, 'pnpm.cmd'), `@"${process.execPath}" "%~dp0pnpm-entry.cjs" %*\r\n`);
+    chmodSync(join(dirB, 'pnpm.cmd'), 0o644);
+    writeFileSync(join(dirB, 'bad.cmd'), '@echo off\r\necho unsafe & whoami\r\n');
+    chmodSync(join(dirB, 'bad.cmd'), 0o644);
+
+    const probe = createCliProbe({ PATH: `${dirA}; "${dirB}" `, PATHEXT: '.EXE;.CMD' }, undefined, 'win32');
+    expect(JSON.parse((await probe(['pnpm', 'ls', '-g', '--json', '--depth=0'])) ?? 'null')).toEqual(['ls', '-g', '--json', '--depth=0']);
+    expect(await probe(['bad', '--version'])).toBeNull();
+    expect(await probe(['absent-tool', '--version'])).toBeNull();
+  });
+
+  test('a failing Windows manager shim in a quoted PATH entry fails the cycle', async () => {
+    const { root, home, platform, now } = windowsFixture();
+    writeFileSync(join(root, 'pnpm.cmd'), '@echo off\r\n');
+    const env = { USERPROFILE: home, PATH: ` "${root}" `, PATHEXT: '.CMD' };
+    await expect(collectCliInventory({ env, platform, now })).rejects.toThrow('cli_listing_failed: pnpm');
+  });
+
+  test.each(['padded PATH entry', 'shadowed standalone pnpm'] as const)('keeps the Windows inventory ready with Corepack and %s', async (scenario) => {
+    const { root, home, platform, now } = windowsFixture();
+    const nodeBin = join(root, 'Node');
+    packageShim(nodeBin, 'corepack', 'pnpm', 'dist/pnpm.js');
+    let path = ` ${nodeBin}`;
+    if (scenario === 'shadowed standalone pnpm') {
+      const npmBin = join(home, 'npm');
+      packageShim(npmBin, 'pnpm', 'pnpm', 'bin/pnpm.cjs');
+      path = `${nodeBin};${npmBin}`;
+    }
+    const env = { USERPROFILE: home, Path: path, PATHEXT: '.EXE;.CMD' };
+    const probe = createCliProbe(env, undefined, platform);
+    expect(await probe(['pnpm', 'ls', '-g', '--json', '--depth=0'])).toBeNull();
+    expect((await collectCliInventory({ env, probe, platform, now })).status).toBe('ready');
+  });
+
+  test('keeps the Windows inventory ready when an npm script adds checkout-local pnpm to PATH', async () => {
+    const { root, home, platform, now } = windowsFixture();
+    const bin = join(root, 'node_modules', '.bin');
+    const pkg = join(root, 'node_modules', 'pnpm');
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(join(pkg, 'bin'), { recursive: true });
+    writeFileSync(join(pkg, 'package.json'), JSON.stringify({ name: 'pnpm', bin: { pnpm: 'bin/pnpm.cjs' } }));
+    writeFileSync(join(pkg, 'bin', 'pnpm.cjs'), 'console.log("[]");\n');
+    writeFileSync(join(bin, 'pnpm.cmd'), `@"${process.execPath}" "%~dp0../pnpm/bin/pnpm.cjs" %*\r\n`);
+    const env = { USERPROFILE: home, PATH: bin, PATHEXT: '.CMD' };
+    const cwd = process.cwd();
+    try {
+      process.chdir(root);
+      const probe = createCliProbe(env, undefined, platform);
+      expect(await probe(['pnpm', 'ls', '-g', '--json', '--depth=0'])).toBeNull();
+      expect((await collectCliInventory({ env, probe, platform, now })).status).toBe('ready');
+    } finally {
+      process.chdir(cwd);
+    }
+  });
+
+  test('attributes a Windows Go binary when GOBIN has forward slashes and a trailing separator', async () => {
+    const { home, platform, now } = windowsFixture();
+    const bin = join(home, 'GoBin');
+    const tool = join(bin, 'gotool.exe');
+    executable(tool);
+    const env = { USERPROFILE: home, PATH: bin, PATHEXT: '.EXE' };
+    const probe: CliProbe = async ([command, subcommand, flag, path]) => {
+      if (command !== 'go') return null;
+      if (subcommand === 'env') return `${bin.replaceAll('\\', '/')}/\r\n\r\n`;
+      return subcommand === 'version' && flag === '-m' && path === tool ? '\tmod\texample.com/gotool\tv1.2.3\r\n' : null;
+    };
+
+    const snapshot = await collectCliInventory({ env, probe, platform, now });
+    expect(snapshot.entries).toMatchObject([{ id: 'go:example.com/gotool', location: '~/GoBin' }]);
+  });
+
+  test('attributes regular Windows npm and pnpm shims from the resolved package entry', async () => {
+    const { home, platform, now } = windowsFixture();
+    const npmBin = join(home, 'Npm');
+    const pnpmBin = join(home, 'Pnpm');
+    packageShim(npmBin, 'npm-tool', 'npm-tool', 'bin/tool.js');
+    const pnpmPackage = packageShim(pnpmBin, 'pnpm-tool', 'pnpm-tool', 'bin/tool.cjs');
+    const env = { HOME: home, PATH: `${npmBin};${pnpmBin}`, PATHEXT: '.CMD' };
+    const outputs = new Map([
+      ['npm root -g', join(npmBin, 'node_modules')],
+      ['npm ls -g --json --depth=0', JSON.stringify({ dependencies: { 'npm-tool': {} } })],
+      ['pnpm ls -g --json --depth=0', JSON.stringify([{ dependencies: { 'pnpm-tool': { path: `${pnpmPackage}/./` } } }])],
+    ]);
+    const probe: CliProbe = async argv => outputs.get(argv.join(' ')) ?? null;
+    const snapshot = decodeCliInventory(await collectCliInventory({ env, probe, platform, now }));
+    expect(snapshot.entries).toMatchObject([
+      { id: 'npm:npm-tool', version: '1.2.3', commands: ['npm-tool'], uninstall: { steps: ['npm rm -g npm-tool'] } },
+      { id: 'pnpm:pnpm-tool', version: '1.2.3', commands: ['pnpm-tool'], size_bytes: expect.any(Number), uninstall: { steps: ['pnpm rm -g pnpm-tool'] } },
+    ]);
   });
 });
