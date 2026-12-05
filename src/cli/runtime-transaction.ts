@@ -22,6 +22,7 @@ import { sha256Prefixed } from '../core/evidence/sha256';
 import { windowsProtectedHelperConfigPath } from '../effects/runtime/protected-helper-platform';
 import { providerSkillLock } from '../effects/host-skill-roots';
 import type { AntigravityMcpUndo } from '../effects/host-config/gate';
+import { withHostConfigFileTransaction } from '../effects/host-config/transaction-files';
 import { applyInstallSelection, assertArchitecturePolicySelection, beginInstallHostTransaction, commitInstallHostTransaction, planSkillSync, installProfileTransactionPaths, planInstallSelection, prepareInstallSelectionSwitch, readInstallState, requireInstallState, resolveRecordedSelection, rollbackInstallHostTransaction, type InstallState, type SelectionResolution } from './installer/install-profile';
 import { commandPluginRepairLines, keptPluginLine, notAddedPluginLine, skippedPluginLine } from './installer/selection-lines';
 import { CLOUD_PROFILE_PLUGINS, enabledPlugins, parseInstallProfile, type InstallProfile } from './installer/install-state';
@@ -145,7 +146,9 @@ export function runTransactionalSelectionProjection(
     const rollback = (cause: unknown) => rollbackRuntimeTransaction(transaction, cause, antigravityMcpRevert);
     let result: GlobalRuntimeResult;
     try {
-      prepareInstallSelectionSwitch(selected.record, transactionEnv, transaction.backup_root, undo => { antigravityMcpRevert = undo; });
+      withHostConfigFileTransaction(transaction.backup_root, () => {
+        prepareInstallSelectionSwitch(selected.record, transactionEnv, transaction.backup_root, undo => { antigravityMcpRevert = undo; });
+      });
       if (plugins.includes('architecture')) registerArchitecturePlugin();
       result = runGlobalRuntimeSetup({ ...options, plugins, runtimeLock: lock, transaction: transaction.backup_root });
     } catch (error) {
@@ -266,7 +269,8 @@ export function runTransactionalRuntimeRefresh(
     let cleanup: (() => void) | undefined;
     try {
       cleanup = retirement && applyAntigravitySeatAgentRetirement(retirement, transactionEnv, transaction.backup_root);
-      result = setup({ ...options, plugins, runtimeLock: lock, transaction: transaction.backup_root, candidateHandoff: candidateHandoffContext(transaction, lock), mcpLocalConfigCheck });
+      result = withHostConfigFileTransaction(transaction.backup_root, () =>
+        setup({ ...options, plugins, runtimeLock: lock, transaction: transaction.backup_root, candidateHandoff: candidateHandoffContext(transaction, lock), mcpLocalConfigCheck }));
     } catch (error) {
       rollbackRuntimeTransaction(transaction, error);
       throw error;
