@@ -121,12 +121,12 @@ function psQuote(value: string): string {
 }
 
 /** Antigravity groups tool handlers by matcher and uses flat lists for lifecycle events. */
-export function buildAntigravityHooks(env: NodeJS.ProcessEnv): AntigravityHooks {
+export function buildAntigravityHooks(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): AntigravityHooks {
   const { bun, entry } = resolveHookRuntime(env);
   const hooks: AntigravityHooks = { SessionStart: [], PreToolUse: [], PreInvocation: [], Stop: [] };
   for (const { event, routeId } of routesForHost('antigravity')) {
     const handler: HookCommand = {
-      type: 'command', command: renderAntigravityHookCommand(bun, entry, event, routeId), timeout: ANTIGRAVITY_HOOK_TIMEOUT_SECONDS,
+      type: 'command', command: renderAntigravityHookCommand(bun, entry, event, routeId, platform), timeout: ANTIGRAVITY_HOOK_TIMEOUT_SECONDS,
     };
     if (event === 'PreToolUse' && (routeId === 'bash' || routeId === 'edit' || routeId === 'question' || routeId === 'seat-tools')) {
       hooks.PreToolUse.push({ matcher: antigravityHookMatcher(routeId), hooks: [handler] });
@@ -143,7 +143,7 @@ export function buildAntigravityHooks(env: NodeJS.ProcessEnv): AntigravityHooks 
 
 export function buildHookCommand(
   route: Route,
-  host: HookHost,
+  host: HookHost | 'antigravity',
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
 ): string {
@@ -153,6 +153,10 @@ export function buildHookCommand(
     const { bun, entry } = resolveHookRuntime(env);
     // Windows PowerShell 5.1 decodes native output with the console code page; Git and Bun write UTF-8.
     return `<# ${MANAGED_TAG} #> [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $repo = (git rev-parse --show-toplevel 2>$null); if (-not $repo -or -not (Test-Path -LiteralPath (Join-Path $repo '.ai/harness/workflow-contract.json') -PathType Leaf)) { exit 0 }; $env:HOOK_REPO_ROOT = $repo; $env:HOOK_HOST = '${host}'; & ${psQuote(bun)} ${psQuote(entry)} ${route.event} --route ${route.routeId}${POWERSHELL_EXIT_SUFFIX}`;
+  }
+  if (platform === 'win32' && host === 'antigravity') {
+    const { bun, entry } = resolveHookRuntime(env);
+    return renderAntigravityHookCommand(bun, entry, route.event, route.routeId, platform);
   }
   return `: ${MANAGED_TAG}; repo=$(git rev-parse --show-toplevel 2>/dev/null) && [ -f "$repo/.ai/harness/workflow-contract.json" ] || exit 0; export HOOK_REPO_ROOT="$repo"; HOOK_HOST=${host} ${buildHookExecCommand(env)} ${route.event} --route ${route.routeId}`;
 }

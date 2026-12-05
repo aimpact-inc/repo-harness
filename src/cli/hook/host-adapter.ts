@@ -1,6 +1,6 @@
 import { lstatSync, realpathSync, statSync } from 'fs';
-import { devNull } from 'os';
 import { dirname, isAbsolute, join } from 'path';
+import { CMD_MANAGED_HOOK_PREFIX } from '../../core/adoption/managed-hook-config';
 import { WORKFLOW_CONTRACT_MARKER_PATH } from '../../core/adoption/minimum-harness-version';
 import { shellQuote } from '../../core/shell-quote';
 import { ANTIGRAVITY_BRAIN_ROOTS } from '../../effects/board/antigravity-transcript';
@@ -267,13 +267,19 @@ export const HOST_ADAPTERS: Readonly<Record<RouteHost, HostAdapter>> = Object.fr
 });
 
 /** Command used for one Antigravity handler in hooks.json. */
-export function renderAntigravityHookCommand(bun: string, entry: string, event: HookEvent, routeId: RouteId): string {
-  if (process.platform === 'win32') {
+export function renderAntigravityHookCommand(
+  bun: string,
+  entry: string,
+  event: HookEvent,
+  routeId: RouteId,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  if (platform === 'win32') {
     // CMD expands percent and (with delayed expansion) exclamation marks inside quotes.
     if (/["%!\x00-\x1f]/.test(bun) || /["%!\x00-\x1f]/.test(entry)) {
       throw new Error('Cannot render the Antigravity hook for a runtime path with CMD expansion or control characters.');
     }
-    return `set "HOOK_HOST=antigravity" && "${bun}" --no-env-file --config=${devNull} "${entry}" ${event} --route ${routeId}`;
+    return String.raw`${CMD_MANAGED_HOOK_PREFIX}set "HOOK_HOST=antigravity" && "${bun}" --no-env-file --config=\\.\nul "${entry}" ${event} --route ${routeId}`;
   }
-  return `HOOK_HOST=antigravity exec ${shellQuote(bun)} --no-env-file --config=${shellQuote(devNull)} ${shellQuote(entry)} ${event} --route ${routeId}`;
+  return `HOOK_HOST=antigravity exec ${shellQuote(bun)} --no-env-file --config='/dev/null' ${shellQuote(entry)} ${event} --route ${routeId}`;
 }

@@ -15,11 +15,12 @@ import { hostConfigPaths, readLedger } from '../../src/effects/host-config/store
 import { supportedPathRecord } from '../../src/cli/installer/install-profile';
 import { runTransactionalRuntimeRefresh } from '../../src/cli/runtime-transaction';
 import { observeEntryIdentity } from '../../src/effects/host-config/whole-path';
-import { checkAntigravitySkills, hasRecordedAntigravityState } from '../../src/cli/installer/targets/antigravity';
+import { antigravityHookCommands, checkAntigravitySkills, hasRecordedAntigravityState } from '../../src/cli/installer/targets/antigravity';
 import { configureAntigravityCodegraphStep } from '../../src/cli/tools/codegraph';
 import { isRepoHarnessManagedHookCommand } from '../../src/core/adoption/managed-hook-config';
 import { planJsonConfigMigration } from '../../src/cli/installer/json-config-migration';
-import { buildHookCommand, buildManagedHooks, compareManagedHookProjection, hookSelector, managedStatusLine } from '../../src/cli/installer/managed-entries';
+import { buildAntigravityHooks, buildHookCommand, buildManagedHooks, compareManagedHookProjection, hookSelector, managedStatusLine } from '../../src/cli/installer/managed-entries';
+import { runUserUninstall } from '../../src/cli/installer/uninstall';
 
 const ROOT = path.join(import.meta.dir, '..', '..');
 const CLI = path.join(ROOT, 'src/cli/index.ts');
@@ -1407,6 +1408,31 @@ describe('managed-first hook order', () => {
 });
 
 describe('Windows native hook rendering (#3939)', () => {
+  test('Antigravity installs the win32 hook projection and recognizes it for uninstall', () => {
+    withTempHome('rh-win32-antigravity', (home) => {
+      const hooksPath = path.join(home, '.gemini', 'config', 'hooks.json');
+      const userHooks = { personal: { SessionStart: [{ command: 'echo personal' }] } };
+      fs.mkdirSync(path.dirname(hooksPath), { recursive: true });
+      fs.writeFileSync(hooksPath, JSON.stringify(userHooks));
+
+      const options = { target: 'antigravity', location: 'global' } as const;
+      const install = runInstall({ ...options, platform: 'win32', syncSkill: false });
+      expect(install.exitCode, install.lines.join('\n')).toBe(0);
+      const installed = JSON.parse(fs.readFileSync(hooksPath, 'utf8'));
+      expect(installed.personal).toEqual(userHooks.personal);
+      const group = installed['repo-harness'];
+      const commands = antigravityHookCommands(group).map(({ command }) => command);
+      expect(commands[0]).toStartWith('>NUL echo repo-harness-managed-hook-v1 & set "HOOK_HOST=antigravity" && ');
+      expect(group).toEqual(buildAntigravityHooks(process.env, 'win32'));
+      expect(commands.sort()).toEqual(routesForHost('antigravity').map(route =>
+        buildHookCommand(route, 'antigravity', process.env, 'win32')).sort());
+
+      const uninstall = runUserUninstall({ target: options.target, dryRun: true });
+      expect(uninstall.exitCode, uninstall.lines.join('\n')).toBe(0);
+      expect(uninstall.items).toContainEqual(expect.objectContaining({ path: hooksPath, action: 'reverted' }));
+    });
+  });
+
   test('Codex renders PowerShell on win32, Claude keeps Git Bash POSIX sh, and POSIX output stays unchanged', () => {
     withTempHome('rh-win32-claude-codex', (home) => {
       const codexInstall = runInstall({ target: 'codex', location: 'global', platform: 'win32' });
