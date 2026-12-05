@@ -1054,11 +1054,12 @@ const codexHome = (f: ReturnType<typeof reviewFixture>) => {
 // Every close path removes them before it returns; a copy that stays refuses the close.
 for (const path of ['close', 'refused close', 'saved closed result', 'launch with no binding'] as const) darwinTest(`a Codex review starts with no auth.json, and the ${path} path removes the credential copy and links of an earlier version`, async () => {
   const f=reviewFixture();f.verdict('PASS');
-  let atStart: string[] = [];
-  await runReviewRound({...f.options,harness:'codex'},{...f.effects,start:async(...args)=>{atStart=readdirSync(codexHome(f));return f.effects.start(...args);}});
-  expect(atStart).toEqual(['config.toml']);
+  let codexHomeExistsAtStart = true;
+  await runReviewRound({...f.options,harness:'codex'},{...f.effects,start:async(...args)=>{codexHomeExistsAtStart=existsSync(codexHome(f));return f.effects.start(...args);}});
+  expect(codexHomeExistsAtStart).toBe(false);
   const native = join(f.home, 'native'), pi = join(codexHome(f), '..', '.pi-agent'), copy = join(codexHome(f), 'auth.json');
   const closed = join(reviewLocation(f.root,f.options.authority).dir,'closed.json');
+  mkdirSync(codexHome(f), { mode: 0o700 }); writeFileSync(join(codexHome(f), 'config.toml'), 'model = "fixture"\n', { mode: 0o600 });
   mkdirSync(native); mkdirSync(pi, { mode: 0o700 });
   for (const name of ['auth.json', 'models.json']) { writeFileSync(join(native, name), '{"fixture":"native"}'); symlinkSync(join(native, name), join(pi, name)); }
   if (path === 'refused close') mkdirSync(join(copy, 'inner'), { recursive: true });
