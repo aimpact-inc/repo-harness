@@ -1,13 +1,14 @@
 import { spawn } from 'node:child_process';
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, readdirSync, existsSync, writeFileSync, chmodSync, symlinkSync, renameSync, lstatSync, rmSync } from 'node:fs';
+import { constants, mkdtempSync, readFileSync, readdirSync, existsSync, writeFileSync, chmodSync, symlinkSync, renameSync, lstatSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
 import { decodeRuntimeCaptureSnapshot, RUNTIME_CAPTURE_PROTOCOL, RUNTIME_CAPTURE_MAX_FRAME_BYTES, type RuntimeCaptureSnapshot } from '../../src/core/operator/runtime-capture';
 import { CodexRuntimeDecoder, OscRuntimeDecoder, OSC7501_QUERY } from '../../src/core/operator/runtime-capture-decoders';
-import { RuntimeCaptureWriter, RUNTIME_CAPTURE_OWNERSHIP_UNSUPPORTED } from '../../src/effects/operator/runtime-capture-writer';
-import { RUNTIME_CAPTURE_PYTHON_UNAVAILABLE } from '../../src/effects/operator/runtime-capture-pty';
+import { RuntimeCaptureWriter, runtimeCaptureUid, RUNTIME_CAPTURE_OWNERSHIP_UNSUPPORTED } from '../../src/effects/operator/runtime-capture-writer';
+import { captureRuntimePty, isRuntimePtySupported, prepareRuntimePty, RUNTIME_CAPTURE_PYTHON_UNAVAILABLE } from '../../src/effects/operator/runtime-capture-pty';
+import { readNativeRuntimeSnapshot } from '../../src/effects/operator/native-runtime-source';
 import { runRuntimeCapture } from '../../src/effects/operator/runtime-capture';
 import { pluginSelectionEnv } from '../helpers/install-ownership';
 
@@ -381,8 +382,8 @@ describe.skipIf(!HAS_CAPTURE_OWNERSHIP)('review regression: bounded capture reti
 
 });
 
-// This is a native unsupported-platform check. POSIX does not simulate Windows.
-test.skipIf(HAS_CAPTURE_OWNERSHIP)('missing uid rejects real capture before snapshot creation and child spawn', async () => {
+// Non-Windows platforms without POSIX uid still reject before snapshot creation and child spawn.
+test.skipIf(HAS_CAPTURE_OWNERSHIP || process.platform === 'win32')('missing uid rejects real capture before snapshot creation and child spawn', async () => {
   const dir = root(), path = join(dir, 'capture.json'), marker = join(dir, 'child-started');
   const childScript = `await Bun.write(${JSON.stringify(marker)}, 'started');`;
   const p = Bun.spawn([process.execPath, 'src/cli/index.ts', 'operator', 'capture', '--provider', 'codex', '--source-id', 'unsupported', '--snapshot', path, '--', process.execPath, '-e', childScript], { cwd: process.cwd(), env: pluginSelectionEnv(['operator']), stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
@@ -451,5 +452,76 @@ describe.skipIf(!HAS_CAPTURE_PTY)('Python owned PTY transport', () => {
       expect(Buffer.concat(output).toString()).not.toContain('child_exit');
       expect(Buffer.concat(control).toString()).toContain('"type":"child_exit"');
     } finally { if (p.exitCode === null) p.kill('SIGTERM'); p.stdin!.destroy(); (p.stdio[3] as PassThrough).destroy(); await exited; }
+  });
+});
+
+describe('Windows-safe native runtime capture', () => {
+  test('Windows-shaped env writes atomically without getuid or POSIX modes, reads back, and refuses replacement', async () => {
+    const user = 'S-1-5-21-1-2-3-1001';
+    const winEnv = { platform: 'win32' as const, getuid: null, readWindowsAcl: () => ({ user, sddl: `O:${user}G:${user}D:AI(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIID;FA;;;${user})` }) };
+    const winRead = { platform: 'win32' as const, fsConstants: { O_RDONLY: constants.O_RDONLY } };
+    expect(runtimeCaptureUid(winEnv)).toBeNull();
+    expect(() => runtimeCaptureUid({ platform: 'linux', getuid: null })).toThrow(RUNTIME_CAPTURE_OWNERSHIP_UNSUPPORTED);
+    const dir = root(), path = join(dir, 'capture.json'), s = snapshot();
+    if (process.platform !== 'win32') {
+      chmodSync(dir, 0o777);
+      expect(() => new RuntimeCaptureWriter(join(dir, 'posix.json'), s)).toThrow('runtime_capture_output_directory');
+    }
+    const shared = join(dir, 'shared.json');
+    expect(() => new RuntimeCaptureWriter(shared, s, { ...winEnv, readWindowsAcl: () => ({ user, sddl: `O:${user}D:AI(A;OICIID;FA;;;${user})(A;OICIID;FR;;;WD)` }) })).toThrow('runtime_capture_output_directory');
+    expect(existsSync(shared)).toBe(false);
+    const writer = new RuntimeCaptureWriter(path, s, winEnv);
+    expect(await readNativeRuntimeSnapshot({ source_id: s.source_id, provider: s.provider, snapshot_path: path }, winRead)).toEqual(s);
+    if (process.platform !== 'win32') chmodSync(path, 0o666);
+    const next = { ...s, sequence: 1 };
+    writer.write(next);
+    expect(await readNativeRuntimeSnapshot({ source_id: s.source_id, provider: s.provider, snapshot_path: path }, winRead)).toEqual(next);
+    expect(readdirSync(dir)).toEqual(['capture.json']);
+    expect(() => new RuntimeCaptureWriter(path, s, winEnv)).toThrow();
+    if (process.platform !== 'win32') {
+      const link = join(dir, 'link.json'), dangling = join(dir, 'dangling.json');
+      symlinkSync(path, link); symlinkSync(join(dir, 'missing.json'), dangling);
+      expect(() => new RuntimeCaptureWriter(link, s, winEnv)).toThrow();
+      expect(() => new RuntimeCaptureWriter(dangling, s, winEnv)).toThrow();
+      expect(existsSync(join(dir, 'missing.json'))).toBe(false);
+    }
+    const other = join(dir, 'other.json');
+    writeFileSync(other, 'untouched'); renameSync(other, path);
+    expect(() => writer.write({ ...s, sequence: 2 })).toThrow('runtime_capture_snapshot_unavailable');
+    expect(readFileSync(path, 'utf8')).toBe('untouched');
+    const path2 = join(dir, 'capture2.json'), writer2 = new RuntimeCaptureWriter(path2, s, winEnv);
+    writeFileSync(path2, JSON.stringify({ ...s, sequence: 99 }));
+    expect(() => writer2.write({ ...s, sequence: 1 })).toThrow('runtime_capture_snapshot_unavailable');
+    expect(JSON.parse(readFileSync(path2, 'utf8')).sequence).toBe(99);
+  });
+
+  test('PTY capture path is gated on platform before helper lookup or spawn', async () => {
+    expect(isRuntimePtySupported('win32')).toBe(false);
+    expect(isRuntimePtySupported('darwin')).toBe(true);
+    expect(isRuntimePtySupported('linux')).toBe(true);
+    const dir = root(), path = join(dir, 'capture.json'), marker = join(dir, 'child-started');
+    const opts = { provider: 'pi' as const, source_id: 'win-pty', snapshot_path: path, argv: [process.execPath, '-e', `await Bun.write(${JSON.stringify(marker)},'started')`] };
+    await expect(prepareRuntimePty(opts, 'win32')).rejects.toThrow(RUNTIME_CAPTURE_PYTHON_UNAVAILABLE);
+    const input = new PassThrough(), output = collect(), diagnostics = collect();
+    await expect(captureRuntimePty(opts, { input, output: output.stream, diagnostics: diagnostics.stream }, { observe() {}, disconnected() {}, transportIncomplete() {} }, { python: 'python3' }, 'win32')).rejects.toThrow(RUNTIME_CAPTURE_PYTHON_UNAVAILABLE);
+    expect(existsSync(path)).toBe(false); expect(existsSync(marker)).toBe(false);
+    input.destroy();
+  });
+
+  test.skipIf(process.platform !== 'win32')('native Windows runs codex capture and rejects PTY providers before spawn', async () => {
+    const dir = root(), codexPath = join(dir, 'codex.json'), ptyPath = join(dir, 'pty.json'), marker = join(dir, 'pty-started');
+    const input = new PassThrough(), output = collect(), diagnostics = collect();
+    const script = 'console.log(JSON.stringify({method:"thread/started",params:{thread:{id:"t-win",status:{type:"idle"}}}}));';
+    const code = await runRuntimeCapture({ provider: 'codex', source_id: 'win-codex', snapshot_path: codexPath, argv: [process.execPath, '-e', script] }, { input, output: output.stream, diagnostics: diagnostics.stream });
+    expect(code).toBe(0);
+    expect(await readNativeRuntimeSnapshot({ source_id: 'win-codex', provider: 'codex', snapshot_path: codexPath })).toMatchObject({ capture_status: 'disconnected', observations: [{ session_id: 't-win', state: 'idle' }] });
+    await expect(runRuntimeCapture({ provider: 'pi', source_id: 'win-pty', snapshot_path: ptyPath, argv: [process.execPath, '-e', `await Bun.write(${JSON.stringify(marker)},'started')`] }, { input, output: output.stream, diagnostics: diagnostics.stream })).rejects.toThrow(RUNTIME_CAPTURE_PYTHON_UNAVAILABLE);
+    expect(existsSync(ptyPath)).toBe(false); expect(existsSync(marker)).toBe(false);
+    // Bun looks in the working directory before PATH; a checkout-local launcher must not start.
+    const localPath = join(dir, 'local.json'), localMarker = join(dir, 'local-started');
+    writeFileSync(join(dir, 'rh-capture-local.cmd'), `@echo started> "${localMarker}"\r\n`);
+    await expect(runRuntimeCapture({ provider: 'codex', source_id: 'win-local', snapshot_path: localPath, argv: ['rh-capture-local'], cwd: dir }, { input, output: output.stream, diagnostics: diagnostics.stream })).rejects.toThrow('runtime_capture_child_unavailable');
+    expect(existsSync(localPath)).toBe(false); expect(existsSync(localMarker)).toBe(false);
+    input.destroy();
   });
 });

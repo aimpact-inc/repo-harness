@@ -4,6 +4,7 @@ import { constants as osConstants } from 'node:os';
 import { type Readable, type Writable } from 'node:stream';
 import { CodexRuntimeDecoder } from '../../core/operator/runtime-capture-decoders';
 import { RUNTIME_CAPTURE_PROTOCOL, runtimeCaptureId, type NativeRuntimeProvider, type RuntimeCaptureSnapshot } from '../../core/operator/runtime-capture';
+import { resolveWindowsLaunchTarget, resolveWindowsPathCommand } from '../process-windows-launcher.mjs';
 import { captureRuntimePty, prepareRuntimePty } from './runtime-capture-pty';
 export { RUNTIME_CAPTURE_PYTHON_UNAVAILABLE } from './runtime-capture-pty';
 import { RuntimeCaptureWriter, runtimeCaptureUid } from './runtime-capture-writer';
@@ -71,13 +72,29 @@ function writeOutput(output: Writable, bytes: Uint8Array, signal?: AbortSignal):
   });
 }
 
-async function captureCodex(options: RuntimeCaptureOptions, io: RuntimeCaptureIO, cache: CaptureCache): Promise<number> {
+interface RuntimeChild { readonly command: string; readonly args: readonly string[] }
+
+/**
+ * Bun on Windows looks for a bare command in the working directory before PATH.
+ * Resolve it through the shared launcher, which skips the target checkout and
+ * unwraps supported command shims. An explicit path stays the user's choice.
+ */
+function runtimeChild(options: RuntimeCaptureOptions): RuntimeChild {
+  const [command, ...args] = options.argv;
+  if (process.platform !== 'win32') return { command, args };
+  const launch = { env: options.env ?? process.env, label: 'runtime capture child', repoRoot: options.cwd ?? process.cwd(), requireDirectLaunch: true };
+  const target = /[\\/:]/.test(command) ? resolveWindowsLaunchTarget(command, { ...launch, allowCheckoutLocal: true }) : resolveWindowsPathCommand(command, launch);
+  if (!target || target.launchError) throw new Error('runtime_capture_child_unavailable');
+  return { command: target.command, args: [...target.args, ...args] };
+}
+
+async function captureCodex(options: RuntimeCaptureOptions, launch: RuntimeChild, io: RuntimeCaptureIO, cache: CaptureCache): Promise<number> {
   // Listen before spawn: a signal while spawn() runs would take the default action and orphan the child.
   const interrupt = () => stop('SIGINT'), terminate = () => stop('SIGTERM');
   process.on('SIGINT', interrupt); process.on('SIGTERM', terminate);
   let child: ChildProcessByStdio<Writable, Readable, null>;
   // stderr bypasses the tap. Capture cannot mistake diagnostics for JSON-RPC.
-  try { child = spawn(options.argv[0], options.argv.slice(1), { cwd: options.cwd, env: options.env, stdio: ['pipe', 'pipe', 'inherit'] }); }
+  try { child = spawn(launch.command, [...launch.args], { cwd: options.cwd, env: options.env, stdio: ['pipe', 'pipe', 'inherit'] }); }
   catch (error) { process.removeListener('SIGINT', interrupt); process.removeListener('SIGTERM', terminate); throw error; }
   let forceStop: ReturnType<typeof setTimeout> | undefined;
   const outputAbort = new AbortController();
@@ -131,10 +148,11 @@ async function captureCodex(options: RuntimeCaptureOptions, io: RuntimeCaptureIO
 export async function runRuntimeCapture(options: RuntimeCaptureOptions, io: RuntimeCaptureIO = { input: process.stdin, output: process.stdout, diagnostics: process.stderr }): Promise<number> {
   runtimeCaptureUid(); // Refuse unsupported ownership before snapshot creation or child spawn.
   if (!['codex', 'claude', 'pi'].includes(options.provider) || !options.argv.length || options.argv.some(arg => typeof arg !== 'string' || arg.includes('\0'))) throw new Error('runtime_capture_arguments');
+  const launch = options.provider === 'codex' ? runtimeChild(options) : null;
   const pty = options.provider === 'codex' ? null : await prepareRuntimePty(options);
   const diagnostic = (code: string) => { io.diagnostics.write(`${JSON.stringify({ ok: false, error: code })}\n`); };
   const cache = new CaptureCache(options, diagnostic);
-  try { return await (options.provider === 'codex' ? captureCodex(options, io, cache) : captureRuntimePty(options, io, cache, pty!)); }
+  try { return await (options.provider === 'codex' ? captureCodex(options, launch!, io, cache) : captureRuntimePty(options, io, cache, pty!)); }
   catch (error) { cache.transportIncomplete(); throw error; }
   finally { cache.close(); }
 }
