@@ -308,7 +308,7 @@ function resolveCollectErrorStageTargets(
 
 export type AttentionWindowReview = (
   observe: ReviewObserver,
-  lockedBoard?: ReviewLockedBoardInput,
+  lockedBoard: ReviewLockedBoardInput,
 ) => Promise<unknown>;
 
 export interface AttentionWindowInput {
@@ -316,7 +316,7 @@ export interface AttentionWindowInput {
   /** Optional numeric GitHub repository id for `hcEvents` subscription; defaults to parsing `log_path`. */
   readonly repository_id?: number;
   readonly deliver: boolean;
-  /** The same code path as `board review --parent <n>`; set only when the watcher starts with `--review`, which needs `deliver`. Receives the window's locked board read when `repository_id` is known. */
+  /** The same review path as `board review --parent <n>`, using the tick's locked board snapshot. */
   readonly review?: AttentionWindowReview;
   /** The local receipt collector, retained across windows when --review is on. */
   readonly review_collect?: () => AttentionReviewTick;
@@ -449,16 +449,7 @@ async function collectWindowBoardAndReview(
       return { collect_error: error };
     }
   }
-  if (repositoryId === null) {
-    let board: BoardV1;
-    try {
-      board = collectOnce();
-    } catch (error) {
-      return { collect_error: error };
-    }
-    const review_notices = await reviewWindow(observe => input.review!(observe), log);
-    return { board, review_notices };
-  }
+  if (repositoryId === null) throw new AttentionWatchError('attention review needs a repository id');
   let enteredLock = false;
   let collectFailed = false;
   let collectError: unknown = null;
@@ -499,6 +490,36 @@ async function collectWindowBoardAndReview(
   return { board, review_notices };
 }
 
+/** Plan findings and review starts from one snapshot before the watcher waits for another wake. */
+async function runAttentionTick(
+  input: AttentionWindowInput,
+  repositoryId: number | null,
+  started: Date,
+  prior: AttentionSentV1,
+  log: (record: Record<string, unknown>) => void,
+) {
+  const collected = await collectWindowBoardAndReview(input, repositoryId, input.env ?? process.env, log);
+  if ('collect_error' in collected) return collected;
+  const { board } = collected;
+  const quota = await input.observe_quota?.(board);
+  const previous = input.previous ?? null;
+  const previousObserved = previous !== null && previous.seat_liveness.status === 'observed';
+  const tracker = previousObserved ? a22ProbeTrackers.get(input.log_path) : undefined;
+  const trackerMatchesPrevious = tracker !== undefined && previous !== null
+    && (tracker.board === previous
+      || (tracker.board.observed_at === previous.observed_at && tracker.board.seat_liveness === previous.seat_liveness));
+  const priorA22 = previousObserved
+    ? (trackerMatchesPrevious ? tracker.probes : advanceA22ProbeObservations(new Map(), previous))
+    : undefined;
+  const attention = evaluateBoardAttention(board, previous, {
+    seat_quota_resets_at: quota?.resets,
+    a22_probes: priorA22,
+  });
+  a22ProbeTrackers.set(input.log_path, { board, probes: advanceA22ProbeObservations(priorA22 ?? new Map(), board) });
+  const plan = planAttentionDeliveries(board, attention, advisorWakes(input.log_path, started), prior, started.getTime());
+  return { ...collected, attention, plan, quotaWakeAtMs: quota?.wake_at_ms };
+}
+
 /**
  * One window. A blocked terminal gets `hc wait` up to the window end. When the
  * wait ends with the terminal still blocked, the watcher reads its status
@@ -525,28 +546,11 @@ export async function runAttentionWindow(input: AttentionWindowInput): Promise<A
   const readReviews = input.review_collect;
   const reviewTick = readReviews === undefined ? undefined : () => notifyReviewReceipts(input, readReviews(), log);
   reviewTick?.();
-  const collected = await collectWindowBoardAndReview(input, repositoryId, input.env ?? process.env, log);
-  if ('collect_error' in collected) {
-    return handleRecoverableCollectError(collected.collect_error, input, repositoryId, prior, now, sleep, log, reviewTick);
+  const tick = await runAttentionTick(input, repositoryId, started, prior, log);
+  if ('collect_error' in tick) {
+    return handleRecoverableCollectError(tick.collect_error, input, repositoryId, prior, now, sleep, log, reviewTick);
   }
-  const { board, review_notices: newReviewNotices } = collected;
-  const quota = await input.observe_quota?.(board);
-  const previousObserved = input.previous != null && input.previous.seat_liveness.status === 'observed';
-  const tracker = previousObserved ? a22ProbeTrackers.get(input.log_path) : undefined;
-  const trackerMatchesPrevious = tracker !== undefined && input.previous != null
-    && (tracker.board === input.previous
-      || (tracker.board.observed_at === input.previous.observed_at && tracker.board.seat_liveness === input.previous.seat_liveness));
-  const priorA22 = previousObserved
-    ? (trackerMatchesPrevious ? tracker.probes : advanceA22ProbeObservations(new Map(), input.previous!))
-    : undefined;
-  const attention = evaluateBoardAttention(board, input.previous ?? null, {
-    seat_quota_resets_at: quota?.resets,
-    a22_probes: priorA22,
-  });
-  a22ProbeTrackers.set(input.log_path, {
-    board,
-    probes: advanceA22ProbeObservations(priorA22 ?? new Map(), board),
-  });
+  const { board, attention, plan, quotaWakeAtMs, review_notices: newReviewNotices } = tick;
   const open = new Set(attention.findings.map(attentionFindingKey));
   // A slot that keeps no open key leaves the map: a watcher that runs for days keeps no empty slot for each terminal.
   const next = new Map<string, Map<string, AttentionSentEntryV1>>();
@@ -654,12 +658,11 @@ export async function runAttentionWindow(input: AttentionWindowInput): Promise<A
     }
     if (merged.length > 0) reviewNoticesByTerminal.set(address, merged);
   }
-  const plan = planAttentionDeliveries(board, attention, advisorWakes(input.log_path, started), prior, nowMs);
   const pollingDeadlineMs = nowMs + plan.window_ms;
   const nextDefaultDueMs = input.deliver && board.autopilot !== undefined && input.run_owner_question_defaults !== undefined
     ? nextOwnerQuestionDefaultDueMs(board, nowMs)
     : null;
-  const naturalEnd = Math.min(pollingDeadlineMs, quota?.wake_at_ms ?? Infinity, nextDefaultDueMs ?? Infinity);
+  const naturalEnd = Math.min(pollingDeadlineMs, quotaWakeAtMs ?? Infinity, nextDefaultDueMs ?? Infinity);
   const hasDeferredWork = input.deliver && (
     plan.deliveries.some(entry => entry.timing !== 'now')
     || liveOrchestrators.some(terminal => (reviewNoticesByTerminal.get(terminal.address)?.length ?? 0) > 0 && deliveryTiming(terminal.status) !== 'now')
