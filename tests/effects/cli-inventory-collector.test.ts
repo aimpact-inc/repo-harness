@@ -237,7 +237,8 @@ describe('cli inventory collector', () => {
     const entries = new Map(snapshot.entries.map(entry => [entry.id, entry]));
     expect([...entries.keys()]).toEqual(['manual:dup', 'manual:mytool', 'manual:other', 'go:example.com/gotool']);
     expect(entries.get('manual:mytool')).toMatchObject({ commands: ['mytool'], location: '~/bin-a' });
-    expect(entries.get('go:example.com/gotool')).toMatchObject({ version: 'v1.2.3', commands: ['gotool'], location: '~/go1/bin' });
+    // PowerShell `rm` reads a path as a wildcard, so Windows gets no Go removal command.
+    expect(entries.get('go:example.com/gotool')).toMatchObject({ version: 'v1.2.3', commands: ['gotool'], location: '~/go1/bin', uninstall: null });
 
     // A failing manager present as a .cmd shim on the Windows PATH fails the cycle.
     plainFile(join(binB, 'pnpm.cmd'));
@@ -266,5 +267,16 @@ describe('cli inventory collector', () => {
     expect(JSON.parse((await probe(['pnpm', 'ls', '-g', '--json', '--depth=0'])) ?? 'null')).toEqual(['ls', '-g', '--json', '--depth=0']);
     expect(await probe(['bad', '--version'])).toBeNull();
     expect(await probe(['absent-tool', '--version'])).toBeNull();
+
+    // A Corepack pnpm shim is neither launched nor counted as pnpm on PATH, so the cycle does not fail.
+    const corepack = join(root, 'nodejs');
+    mkdirSync(join(corepack, 'node_modules/corepack/dist'), { recursive: true });
+    writeFileSync(join(corepack, 'node_modules/corepack/package.json'), JSON.stringify({ name: 'corepack', bin: { pnpm: './dist/pnpm.js' } }));
+    writeFileSync(join(corepack, 'node_modules/corepack/dist/pnpm.js'), 'console.log("[]");\n');
+    writeFileSync(join(corepack, 'pnpm.cmd'), `@"${process.execPath}" "%~dp0node_modules\\corepack\\dist\\pnpm.js" %*\r\n`);
+    const corepackEnv = { USERPROFILE: root, PATH: corepack, PATHEXT: '.EXE;.CMD' };
+    const corepackProbe = createCliProbe(corepackEnv, undefined, 'win32');
+    expect(await corepackProbe(['pnpm', 'ls', '-g', '--json', '--depth=0'])).toBeNull();
+    await expect(collectCliInventory({ env: corepackEnv, probe: corepackProbe, now: () => NOW, platform: 'win32' })).resolves.toMatchObject({ status: 'ready' });
   });
 });

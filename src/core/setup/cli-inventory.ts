@@ -151,6 +151,11 @@ export interface CliGithubFacts {
 export interface CliInventoryInput {
   readonly collected_at: string;
   readonly home: string;
+  /**
+   * The user pastes a rendered file removal into a POSIX shell. False on Windows: PowerShell `rm`
+   * reads its path as a wildcard and does not bind space-separated paths, so no Go removal renders.
+   */
+  readonly posix_shell: boolean;
   readonly packages: readonly CliPackageRecord[];
   readonly path_executables: readonly CliPathExecutable[];
   readonly seed: CliSeedCatalog;
@@ -229,10 +234,14 @@ const dirname = (path: string): string => path.slice(0, Math.max(1, path.lastInd
 const inside = (path: string, root: string): boolean => path === root || path.startsWith(`${root.replace(/\/+$/u, '')}/`);
 const expandHome = (path: string, home: string): string => (path.startsWith('~/') ? `${home}${path.slice(1)}` : path);
 
-/** `~/...` for a path under HOME; every other absolute path becomes `[private path]`. */
+/**
+ * `~/...` for a path under HOME; every other path is the constant `[private path]`. The public-text
+ * filter alone would stop at the first space and leave the rest of a path such as `C:/Program Files/Git/cmd`.
+ */
 export function displayPath(path: string, home: string): string {
-  const shown = home !== '' && home !== '/' && inside(path, home) ? `~${path.slice(home.replace(/\/+$/u, '').length)}` : path;
-  return publicAgentConfigText(shown);
+  return home !== '' && home !== '/' && inside(path, home)
+    ? publicAgentConfigText(`~${path.slice(home.replace(/\/+$/u, '').length)}`)
+    : '[private path]';
 }
 
 function uninstallCommand(record: CliPackageRecord): string | null {
@@ -331,7 +340,7 @@ export function projectCliInventory(input: CliInventoryInput): CliInventorySnaps
     const github = resolveGithub(record, seedTool, commands, input);
     const removal = record !== null ? uninstallCommand(record)
       : source === 'script' && seedTool!.script_uninstall.length > 0 ? seedTool!.script_uninstall.join(' && ') : null;
-    const goRemoval = record?.source === 'go' ? removeFiles(files.map(file => file.path), home) : null;
+    const goRemoval = record?.source === 'go' && input.posix_shell ? removeFiles(files.map(file => file.path), home) : null;
     const steps = removal ?? goRemoval;
     const root = record?.roots[0];
     return {

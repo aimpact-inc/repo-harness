@@ -102,6 +102,16 @@ function windowsLauncherEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return { ...env, PATH: normalizedPath, PATHEXT: extensions.join(';') };
 }
 
+/**
+ * A Corepack shim (`corepack enable`) runs `node_modules/corepack/dist/<manager>.js`. That dispatcher
+ * can download the manager and rewrite Corepack's lastKnownGood.json, and inside a project pinned to
+ * another manager it rejects the call. The inventory never launches it and does not count it as the
+ * manager on PATH.
+ */
+function corepackDispatcher(target: { readonly entryPath: string; readonly launchError: string | null } | null): boolean {
+  return target !== null && target.launchError === null && /[\\/]node_modules[\\/]corepack[\\/]dist[\\/]/iu.test(target.entryPath);
+}
+
 /** An aborted `signal` kills the running probe and makes every later one return null at once. */
 export function createCliProbe(env: NodeJS.ProcessEnv, signal?: AbortSignal, platform: NodeJS.Platform = process.platform): CliProbe {
   const childEnv = probeEnv(env);
@@ -117,7 +127,7 @@ export function createCliProbe(env: NodeJS.ProcessEnv, signal?: AbortSignal, pla
       const target = isPath
         ? resolveWindowsLaunchTarget(command, { env: launcherEnv, platform, requireDirectLaunch: true })
         : resolveWindowsPathCommand(command, { env: launcherEnv, platform, requireDirectLaunch: true });
-      if (target === null || target.launchError !== null) { settle(null); return; }
+      if (target === null || target.launchError !== null || corepackDispatcher(target)) { settle(null); return; }
       file = target.command;
       args = [...target.args, ...args];
     }
@@ -179,6 +189,7 @@ async function onPath(name: string, env: NodeJS.ProcessEnv, platform: NodeJS.Pla
     return false;
   }
   const extOrder = windowsExtensionOrder(env);
+  const launcherEnv = windowsLauncherEnv(env);
   const lowerName = name.toLowerCase();
   const hasExt = extOrder.has(extname(lowerName));
   for (const dir of dirs) {
@@ -194,9 +205,11 @@ async function onPath(name: string, env: NodeJS.ProcessEnv, platform: NodeJS.Pla
           return ext !== '' && extOrder.has(ext) && lowerEntry.slice(0, -ext.length) === lowerName;
         })();
       if (!matched) continue;
+      const path = join(dir, entry);
       try {
-        if ((await stat(join(dir, entry))).isFile()) return true;
-      } catch { /* vanished */ }
+        if (!(await stat(path)).isFile()) continue;
+      } catch { continue; /* vanished */ }
+      if (!corepackDispatcher(resolveWindowsLaunchTarget(path, { env: launcherEnv, platform, requireDirectLaunch: true }))) return true;
     }
   }
   return false;
@@ -496,6 +509,7 @@ export async function collectCliInventory(options: CliInventoryOptions = {}): Pr
   const input = {
     collected_at: new Date(now).toISOString(),
     home: toPosix(home),
+    posix_shell: platform !== 'win32',
     packages: platform === 'win32'
       ? packages.map(pkg => ({ ...pkg, roots: pkg.roots.map(toPosix), files: pkg.files.map(toPosix) }))
       : packages,
