@@ -28,6 +28,8 @@ All notable changes to this skill are documented here.
 - `rh update` from `0.38.5` to `0.39.0` failed on a host whose Claude hooks rh wrote earlier: the gate compared each recorded hook byte for byte, so the same hook with another JSON member order was kept as a user value, and a recorded hook that was absent from the file could not be added again. Hook entries now compare as JSON values, and an absent recorded hook is added as a new record. A hook whose value changed stays the user's. A failed update now restores each host config file byte for byte, and a file that was absent before the run stays absent. When a restore is blocked, for example because the file changed again during the run, rh keeps the current file and prints the path of a recovery copy (#3984).
 - `rh doctor` runs `agy --version` with the agy probe environment, which removes API keys and turns off the agy auto-update (#3986).
 - On native Windows, rh installs the Antigravity hook, and the hook guards read native CMD and PowerShell command forms: they refuse wildcard credential reads, reads through 8.3 short names of credential files and copies outside the checkout. Relative paths, shell expansion and unsupported PowerShell forms fail closed. No live Antigravity session on native Windows has run yet (#3989).
+- On Windows, rh renders the managed Codex hooks as native PowerShell commands, because Codex runs Windows hooks through PowerShell. Claude Code hooks keep the POSIX `sh` form, because Claude Code runs them through Git Bash. POSIX output does not change. An unproved PowerShell-tagged entry in a config file from before the ledger is refused (#3939).
+- `rh update` refused `~/.codex/skills/repo-harness` and `~/.gemini/config/skills/repo-harness` when either path was a symlink into the repo-harness global package that the host-config ledger did not record. rh now records or replaces such a link. A link to another target, a regular file and a directory without a record stay refused (#4015).
 
 ### Documentation
 
@@ -36,7 +38,7 @@ All notable changes to this skill are documented here.
 
 ### Upgrade
 
-- A host that stayed on `0.38.5` because `rh update` to `0.39.0` refused its Claude hooks can run `rh update` to `0.39.1`. The skill-link refusals of #3984 are not changed: when `~/.codex/skills/repo-harness` or `~/.gemini/config/skills/repo-harness` is a symlink to the global package, move it aside with a backup before `rh update` (#3984).
+- A host that stayed on `0.38.5` because `rh update` to `0.39.0` refused its Claude hooks or its repo-harness skill links can run `rh update` to `0.39.1`. The skill links under `~/.codex/skills` and `~/.gemini/config/skills` do not need to move aside first (#3984, #4015).
 
 ## [0.39.0] - 2026-12-05
 

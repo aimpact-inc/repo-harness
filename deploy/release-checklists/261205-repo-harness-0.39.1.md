@@ -3,8 +3,8 @@
 ## Release scope
 
 - Release date: 2026-12-05. The release includes `repo-harness` only.
-- Parent release: `v0.39.0` at `28b5975e3ae7c5d8e63f31880ba72b465eceb9e3`. Base source: `c905c0e8a` (main after PR #4009). Git lists 22 commits in this range.
-- Reason: `rh update` from `0.38.5` to `0.39.0` fails on a host whose Claude hooks rh wrote earlier (#3984). The owner's Mac mini stays on `0.38.5`. PR #4005 fixes the Claude hook cause. #3984 also recorded two refusals that PR #4005 does not change: `~/.codex/skills/repo-harness` and `~/.gemini/config/skills/repo-harness` as symlinks to the global package. In the owner's run 2 these refusals stopped after the two symlinks moved aside; the hook refusal stayed.
+- Parent release: `v0.39.0` at `28b5975e3ae7c5d8e63f31880ba72b465eceb9e3`. Base source: `ad92acc73` (main after PR #4017). Git lists 24 commits in this range.
+- Reason: `rh update` from `0.38.5` to `0.39.0` fails on a host whose Claude hooks rh wrote earlier (#3984). The owner's Mac mini stays on `0.38.5`. PR #4005 fixes the Claude hook cause. #3984 also recorded two refusals of `~/.codex/skills/repo-harness` and `~/.gemini/config/skills/repo-harness` as unrecorded symlinks to the global package. PR #4017 (#4015) fixes them: rh records or replaces such a link.
 - Version: patch bump. No command, protocol or install-state format changes incompatibly.
 - Changelog: the prep PR adds fragments for the user-visible commits that merged without one. The desktop move (#3959) changes no file in the npm package, the retired-docs deletion (#3999) changes no shipped behavior, and the Windows CI lane (#3950) changes CI only; none has an entry.
 
@@ -32,11 +32,13 @@
 | [#4012](https://github.com/aimpact-inc/repo-harness/pull/4012) | `eb78330a6` | fix(github): move board, review and publication calls to REST (Refs #3880) |
 | [#3965](https://github.com/aimpact-inc/repo-harness/pull/3965) | `9e2e496dc` | ci: run #3942 Windows-path tests on windows-latest (#3950) |
 | [#4009](https://github.com/aimpact-inc/repo-harness/pull/4009) | `c905c0e8a` | fix(windows): enforce Antigravity hook guards on native Windows (#3989) |
+| [#4003](https://github.com/aimpact-inc/repo-harness/pull/4003) | `7617b345a` | feat(hook-adapters): render native Windows hooks (#3939) |
+| [#4017](https://github.com/aimpact-inc/repo-harness/pull/4017) | `ad92acc73` | fix(update): own repo-harness skill links into the global package (#4015) |
 
 ## Upgrade
 
 - Run `rh update` once on each host after installing `0.39.1`. [0.39.1 upgrade instructions](../../docs/CHANGELOG.md#0391---2026-12-05)
-- Pending acceptance: the direct update `0.38.5 -> 0.39.1` on macOS with Claude hooks that rh `0.38.5` wrote. It runs in an isolated HOME on the owner's Mac and its result goes on the prep PR. A host whose `~/.codex/skills/repo-harness` or `~/.gemini/config/skills/repo-harness` is a symlink to the global package can still get the #3984 skill refusals; move those two links aside (with a backup) before `rh update`.
+- The direct update `0.38.5 -> 0.39.1` passed on macOS in an isolated HOME on head `0923a951a`, with reordered Claude hooks and with package skill links ([PR #4014 comment](https://github.com/aimpact-inc/repo-harness/pull/4014#issuecomment-7440480769)). A fresh `0.38.5` HOME records the Codex link itself, so it does not make the owner's unrecorded links; the #4015 tests in `tests/cli/install.test.ts` and `tests/installed-copy-sync.test.ts` build that state.
 
 ## Verification
 
@@ -60,7 +62,7 @@ The npm registry returned HTTP 404 for `repo-harness@0.39.1`. The remote `v0.39.
 ## Acceptance environment
 
 - Upgrade rehearsal: [probe run 47533293016](https://github.com/aimpact-inc/repo-harness/actions/runs/47533293016) (ubuntu-latest, `release-rehearsal`, head `45a20ac1e`): `TARBALL SERVED repo-harness 0.39.1` and `[rehearsal] OK: 0.39.0 -> 0.39.1`.
-- The rehearsal installs the npm `latest` parent (`0.39.0`). It does not cover `0.38.5 -> 0.39.1` or the macOS hooks of #3984; that check is pending (see Upgrade). The owner host runs `bun run check:release` on the merged release commit (step 1 of `release-owner-steps.sh run`).
+- The rehearsal installs the npm `latest` parent (`0.39.0`). It does not cover `0.38.5 -> 0.39.1` or the macOS hooks of #3984; the macOS check under Upgrade covers them. The owner host runs `bun run check:release` on the merged release commit (step 1 of `release-owner-steps.sh run`).
 
 ## Owner steps
 
