@@ -285,7 +285,7 @@ export function lex(text: string): Streams {
 // Commands
 // ---------------------------------------------------------------------------
 
-interface Redirect { readonly op: string; readonly target: Word | null; readonly body?: string }
+export interface Redirect { readonly op: string; readonly target: Word | null; readonly body?: string }
 
 export interface Command {
   readonly kind: 'command';

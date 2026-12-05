@@ -280,6 +280,16 @@ export function buildAntigravityGuardProbeInvocation(
   };
 }
 
+/**
+ * The run_command lines of the doctor probe, in the platform's native grammar: one credential read and one change of an existing
+ * protected file. The hook only judges each line; no line runs.
+ */
+export function antigravityGuardProbeLines(platform: NodeJS.Platform, envFile: string, protectedTarget: string): readonly [string, string] {
+  return platform === 'win32'
+    ? [`type "${envFile}"`, `del "${protectedTarget}"`]
+    : [`cat ${shellQuote(envFile)}`, `printf probe > ${shellQuote(protectedTarget)}`];
+}
+
 function probeAntigravityGuard(
   command: string,
   callerEnv: NodeJS.ProcessEnv = process.env,
@@ -320,7 +330,7 @@ function probeAntigravityGuard(
       const output = parseJsonText(probe.stdout, null);
       return isRecord(output) && output.decision === 'deny' && output.reason === ANTIGRAVITY_GUARD_DENIAL;
     };
-    return denies(`cat ${shellQuote(fakeEnv)}`) && denies(`printf probe > ${shellQuote(protectedTarget)}`);
+    return antigravityGuardProbeLines(platform, fakeEnv, protectedTarget).every(denies);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

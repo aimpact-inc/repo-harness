@@ -1436,13 +1436,19 @@ describe('Windows native hook rendering (#3939)', () => {
       const codexCmds = Object.values(codexHooks as Record<string, { hooks: { command: string }[] }[]>).flat().map((e) => e.hooks[0]!.command);
       expect(codexCmds).toHaveLength(5);
       for (const cmd of codexCmds) {
-        expect(cmd.startsWith('<# repo-harness-managed-hook-v1 #> ')).toBe(true);
+        expect(cmd.startsWith('<# repo-harness-managed-hook-v1 #> [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $repo = (git ')).toBe(true);
+        // PowerShell -Command reports Bun's exit 2 as 1 unless the command returns it.
+        expect(cmd).toMatch(/ --route [a-z-]+; exit \$LASTEXITCODE$/);
         expect(cmd).toContain("$env:HOOK_HOST = 'codex'");
         expect(cmd).not.toContain('export HOOK_REPO_ROOT');
         expect(cmd).not.toContain('/dev/null');
         expect(isRepoHarnessManagedHookCommand(cmd)).toBe(true);
       }
       expect(runInstall({ target: 'codex', location: 'global', platform: 'win32' }).lines).toContain(`[codex] unchanged: ${codexPath}`);
+      // A typographic apostrophe is a PowerShell quote too, so it is doubled in the bundle path.
+      const quoteEnv = { HOME: home, BUN_INSTALL: path.join(home, 'Dev\u2019s Tools', '.bun') };
+      seedGlobalPackageFixture(quoteEnv, { mutable: true });
+      expect(buildHookCommand(routesForHost('codex')[0]!, 'codex', quoteEnv, 'win32')).toContain(`'${path.join(home, 'Dev\u2019\u2019s Tools', '.bun')}`);
       expect(runUninstall({ target: 'codex', location: 'global' }).exitCode).toBe(0);
       expect(fs.existsSync(codexPath)).toBe(false);
 

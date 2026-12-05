@@ -21,7 +21,7 @@ import { shellQuote } from '../../core/shell-quote';
 import { bunGlobalPackageRoot } from './skill-projection';
 import { routesForHost, type AdapterHost, type Route } from '../hook/route-registry';
 import { antigravityHookMatcher, renderAntigravityHookCommand } from '../hook/host-adapter';
-import { MANAGED_TAG, isRepoHarnessManagedHookCommand } from '../../core/adoption/managed-hook-config';
+import { MANAGED_TAG, POWERSHELL_EXIT_SUFFIX, isRepoHarnessManagedHookCommand } from '../../core/adoption/managed-hook-config';
 import { jsonFragment, jsonFragmentValue } from '../../core/host-config/json-fragment';
 import { HostConfigError, type FragmentRecord, type FragmentRequest } from '../../core/host-config/types';
 import { NO_OVERRIDES, selected, type OverrideSelection } from '../../core/host-config/override';
@@ -109,12 +109,15 @@ interface AntigravityHooks {
   Stop: HookCommand[];
 }
 
-/** Quote one PowerShell single-quoted literal string; every character except `'` is literal. */
+/**
+ * Quote one PowerShell single-quoted literal string. PowerShell reads `'` and the typographic single quotes U+2018 to U+201B as
+ * the same delimiter, and a doubled delimiter is one literal character.
+ */
 function psQuote(value: string): string {
   if (/[\r\n\0]/.test(value)) {
     throw new Error(`Cannot render Windows PowerShell hook argument containing control characters: ${value}`);
   }
-  return `'${value.replaceAll("'", "''")}'`;
+  return `'${value.replace(/['\u2018-\u201B]/g, '$&$&')}'`;
 }
 
 /** Antigravity groups tool handlers by matcher and uses flat lists for lifecycle events. */
@@ -151,7 +154,8 @@ export function buildHookCommand(
   // Claude Code on Windows runs hooks through Git Bash (POSIX sh).
   if (platform === 'win32' && host === 'codex') {
     const { bun, entry } = resolveHookRuntime(env);
-    return `<# ${MANAGED_TAG} #> $repo = (git rev-parse --show-toplevel 2>$null); if (-not $repo -or -not (Test-Path -LiteralPath (Join-Path $repo '.ai/harness/workflow-contract.json') -PathType Leaf)) { exit 0 }; $env:HOOK_REPO_ROOT = $repo; $env:HOOK_HOST = '${host}'; & ${psQuote(bun)} ${psQuote(entry)} ${route.event} --route ${route.routeId}`;
+    // Windows PowerShell 5.1 decodes native output with the console code page; Git and Bun write UTF-8.
+    return `<# ${MANAGED_TAG} #> [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $repo = (git rev-parse --show-toplevel 2>$null); if (-not $repo -or -not (Test-Path -LiteralPath (Join-Path $repo '.ai/harness/workflow-contract.json') -PathType Leaf)) { exit 0 }; $env:HOOK_REPO_ROOT = $repo; $env:HOOK_HOST = '${host}'; & ${psQuote(bun)} ${psQuote(entry)} ${route.event} --route ${route.routeId}${POWERSHELL_EXIT_SUFFIX}`;
   }
   return `: ${MANAGED_TAG}; repo=$(git rev-parse --show-toplevel 2>/dev/null) && [ -f "$repo/.ai/harness/workflow-contract.json" ] || exit 0; export HOOK_REPO_ROOT="$repo"; HOOK_HOST=${host} ${buildHookExecCommand(env)} ${route.event} --route ${route.routeId}`;
 }
