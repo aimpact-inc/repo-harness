@@ -190,6 +190,8 @@ async function onPath(name: string, env: NodeJS.ProcessEnv, platform: NodeJS.Pla
   }
   const extOrder = windowsExtensionOrder(env);
   const launcherEnv = windowsLauncherEnv(env);
+  // The probe resolves the bare command the same way; a Corepack selection shadows every later PATH entry.
+  if (corepackDispatcher(resolveWindowsPathCommand(name, { env: launcherEnv, platform, requireDirectLaunch: true }))) return false;
   const lowerName = name.toLowerCase();
   const hasExt = extOrder.has(extname(lowerName));
   for (const dir of dirs) {
@@ -205,11 +207,9 @@ async function onPath(name: string, env: NodeJS.ProcessEnv, platform: NodeJS.Pla
           return ext !== '' && extOrder.has(ext) && lowerEntry.slice(0, -ext.length) === lowerName;
         })();
       if (!matched) continue;
-      const path = join(dir, entry);
       try {
-        if (!(await stat(path)).isFile()) continue;
-      } catch { continue; /* vanished */ }
-      if (!corepackDispatcher(resolveWindowsLaunchTarget(path, { env: launcherEnv, platform, requireDirectLaunch: true }))) return true;
+        if ((await stat(join(dir, entry))).isFile()) return true;
+      } catch { /* vanished */ }
     }
   }
   return false;
