@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { seedGlobalPackageFixture } from '../helpers/install-ownership';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, type Stats } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { spawnSync } from 'child_process';
@@ -141,6 +141,35 @@ function baseToolingReport(tools: ToolingReport['tools'] = {}): ToolingReport {
 }
 
 describe('setup check command', () => {
+  test.each(['win32', 'linux'] as const)('collects tooling readiness for a fresh %s home', platform => {
+    withTempHome((home, repo) => {
+      const git = 'C:\\Program Files\\Git';
+      const files = [`${git}\\cmd\\git.exe`, `${git}\\bin\\bash.exe`];
+      const result = buildSetupCheck(CLI_PORTS.doctor, {
+        cwd: repo, sourceRoot: ROOT, target: 'codex', checkUpdates: true,
+        env: { HOME: home, USERPROFILE: home, PATH: undefined, Path: `"${git}\\cmd"` },
+        statusReport: statusReportForRepo(repo, false), doctorReport: baseDoctorReport(),
+        toolingRuntime: {
+          platform,
+          fileAccess: {
+            exists: file => files.includes(file),
+            lstat: file => ({ isFile: () => files.includes(file), isSymbolicLink: () => false }) as Stats,
+            realpath: file => file,
+            readFile: () => { throw new Error('unexpected protected-helper config read'); },
+          },
+          spawn: (command, args, opts) => {
+            expect(command).toBe(platform === 'win32' ? files[1]! : 'bash');
+            expect(args).toEqual([join(ROOT, 'scripts', 'check-agent-tooling.sh'), '--json', '--host', 'codex', '--check-updates']);
+            expect(opts.env?.HOME).toBe(home);
+            const stdout = JSON.stringify(baseToolingReport({ agent_fleet: { status: 'present' } }));
+            return { pid: 1, status: 0, signal: null, stdout, stderr: '', output: [null, stdout, ''] };
+          },
+        },
+      });
+      expect(result.report.checks).toContainEqual(expect.objectContaining({ id: 'tooling.agent_fleet', status: 'ok' }));
+      expect(existsSync(join(home, '.repo-harness', 'config.json'))).toBe(false);
+    });
+  });
   test('reports Antigravity CLI and adapter readiness only for an opted-in setup', () => {
     withTempHome((home, repo) => {
       const statusReport = baseStatusReport();
