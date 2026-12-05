@@ -40,7 +40,20 @@
 
 ## Verification
 
-VERIFICATION_PLACEHOLDER
+Local checks ran on 2026-12-05 in a Claude Code on the web container (Linux x86_64, Bun 1.4.4) on commit `69508ce55`.
+
+| Command | Result |
+|---|---|
+| `git diff --check origin/main...HEAD` | Pass (exit 0) |
+| `bun run check:type` | Pass (exit 0) |
+| `bun scripts/check-skill-version.ts` | Pass (`repo-harness=0.39.0, template=0.39.0`) |
+| `bun scripts/check-changelog-released-sections.ts --base origin/main` | Pass (140 released sections keep their bytes) |
+| `bun scripts/check-archimap-links.ts` | Pass (`{"dead":[],"missing":[]}`) |
+| `bun scripts/check-released-managed-values.ts` | Pass (matches 116 release tags) |
+| `bash scripts/check-context-files.sh` | Pass (`[ContextScan] SAFE`) |
+| `bun run check:reference-configs` | Pass (`projection OK: 22 docs`) |
+
+The npm registry returned HTTP 404 for `repo-harness@0.39.0`. The remote `v0.39.0` tag was absent. `Required / CI` and the upgrade rehearsal run on the prep PR. The owner host runs `bun run check:release` on the merged release commit (step 1 of `release-owner-steps.sh run`).
 
 ## Owner steps
 
