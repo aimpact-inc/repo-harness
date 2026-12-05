@@ -1612,6 +1612,73 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     expect(readFileSync(cacheFile, 'utf8')).toBe(unowned);
   });
 
+  test('different CODEX_HOME gets a live read under the same HOME and a partial refresh preserves another provider TTL', async () => {
+    const f = fixture(null, true);
+    let clock = Date.parse('2026-12-05T10:00:00.000Z');
+    const resets5h = new Date(clock + 4 * HOUR).toISOString();
+    const resets7d = new Date(clock + 84 * HOUR).toISOString();
+    const profileA = join(f.home, 'codex-a');
+    const profileB = join(f.home, 'codex-b');
+    mkdirSync(profileA);
+    mkdirSync(profileB);
+    writeFileSync(join(f.env.PATH, 'codex'), `#!${process.execPath}
+const fs = require('node:fs');
+const out = m => process.stdout.write(JSON.stringify(m) + '\\n');
+require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+  const m = JSON.parse(line);
+  if (m.method === 'initialize') out({ id: m.id, result: {} });
+  else if (m.method === 'account/rateLimits/read') {
+    fs.appendFileSync(${JSON.stringify(f.log)}, (process.env.CODEX_HOME || 'default') + '\\n');
+    const used = process.env.CODEX_HOME === ${JSON.stringify(profileB)} ? 97 : 10;
+    out({ id: m.id, result: { rateLimits: {
+      primary: { usedPercent: used, windowDurationMins: 300, resetsAt: ${Date.parse(resets5h) / 1000} },
+      secondary: { usedPercent: used, windowDurationMins: 10080, resetsAt: ${Date.parse(resets7d) / 1000} },
+      credits: null, planType: 'pro', rateLimitReachedType: null,
+    } } });
+  }
+});`, { mode: 0o755 });
+    writeFileSync(join(f.env.PATH, 'agy'), `#!${process.execPath}
+${agyCatalogScript(['gemini-4-neon', 'claude-opus-5-5-high', 'gemini-4-carbon-high'], '1.5.21', `
+  require('node:fs').appendFileSync(${JSON.stringify(f.agyLog)}, 'usage\\n');
+  console.log('Gemini Models\\tWeekly Limit Remaining\\t80%\\t${resets7d}');
+  console.log('Gemini Models\\tFive Hour Limit Remaining\\t90%\\t${resets5h}');
+  console.log('Claude and GPT models\\tWeekly Limit Remaining\\t70%\\t${resets7d}');
+  console.log('Claude and GPT models\\tFive Hour Limit Remaining\\t90%\\t${resets5h}');
+  process.exit(0);
+`)}`, { mode: 0o755 });
+    const count = (path: string) => existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n').filter(Boolean).length : 0;
+
+    // 1. Different CODEX_HOME under the same HOME must not reuse another profile's cached chatgpt reading.
+    const envA = { ...f.env, CODEX_HOME: profileA };
+    const envB = { ...f.env, CODEX_HOME: profileB };
+    const reportA = await readQuotaReport(envA, 95, { now: () => clock });
+    expect(reportA.accounts.find(a => a.account === 'chatgpt')?.state).toBe('normal');
+    expect(count(f.log)).toBe(1);
+
+    clock += 60_000;
+    const reportB = await readQuotaReport(envB, 95, { now: () => clock });
+    expect(reportB.accounts.find(a => a.account === 'chatgpt')?.state).toBe('exhausted');
+    expect(count(f.log)).toBe(2);
+
+    clock += 60_000;
+    expect((await readQuotaReport(envB, 95, { now: () => clock })).accounts.find(a => a.account === 'chatgpt')?.state).toBe('exhausted');
+    expect(count(f.log)).toBe(2);
+
+    // 2. Partial refresh (enabling Antigravity at 10:14) must not extend Codex's 10:01 fetched_at past the 15 min TTL.
+    clock = Date.parse('2026-12-05T10:14:00.000Z');
+    configureAgySeats(f.home);
+    await readQuotaReport(envB, 95, { now: () => clock });
+    expect([count(f.log), count(f.agyLog)]).toEqual([2, 1]);
+    const midCache = decodeQuotaReport(JSON.parse(readFileSync(quotaCachePath(envB), 'utf8')));
+    expect(midCache.cache?.chatgpt?.fetched_at).toBe('2026-12-05T10:01:00.000Z');
+    expect(midCache.cache?.agy_gemini?.fetched_at).toBe('2026-12-05T10:14:00.000Z');
+
+    // At 10:16, Codex is 15 min old (expired -> re-probed), while Agy is 2 min old (still cached).
+    clock = Date.parse('2026-12-05T10:16:00.000Z');
+    await readQuotaReport(envB, 95, { now: () => clock });
+    expect([count(f.log), count(f.agyLog)]).toEqual([3, 1]);
+  });
+
   test('skips default native agy seats in route preview and advisor when Antigravity is disabled in Hosts (#3694)', () => {
     const f = fixture('90-left', true);
     writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({

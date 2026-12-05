@@ -1,15 +1,72 @@
 import { randomUUID } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { decodeQuotaReport, QUOTA_CACHE_PATH, type QuotaReport } from '../../core/board/quota';
+import { dirname, join, resolve } from 'node:path';
+import {
+  CLAUDE_QUOTA_CAPTURE_PATH,
+  decodeQuotaReport,
+  QUOTA_CACHE_PATH,
+  QUOTA_STALE_MS,
+  type QuotaAccount,
+  type QuotaAccountReport,
+  type QuotaCacheEntryMeta,
+  type QuotaReport,
+} from '../../core/board/quota';
+import { sha256Prefixed } from '../../core/evidence/sha256';
 import { publishFileByRename, retryWindowsSharingRace } from '../atomic-append';
 import { withExclusiveDirectoryLock } from '../locking/exclusive-directory-lock';
 import { requireHome } from '../repo-harness-home';
+import { agyProbeEnv } from './seats-catalog';
 
 const QUOTA_CACHE_FILE_LIMIT = 64 * 1024;
 
+export interface CachedAccountHit {
+  readonly report: QuotaAccountReport;
+  readonly meta: QuotaCacheEntryMeta;
+}
+
 export function quotaCachePath(env: NodeJS.ProcessEnv = process.env): string {
   return join(requireHome(env), ...QUOTA_CACHE_PATH);
+}
+
+function resolvedPath(value: string | undefined, fallback: string): string {
+  return resolve(value && value.length > 0 ? value : fallback);
+}
+
+/**
+ * Deterministic digest binding a cached provider entry to the active provider profile
+ * (resolved `CODEX_HOME` for Codex, probe profile env for Antigravity, capture path for Claude).
+ */
+export function quotaProviderKey(account: QuotaAccount, env: NodeJS.ProcessEnv): string {
+  const home = requireHome(env);
+  switch (account) {
+    case 'claude':
+      return sha256Prefixed(JSON.stringify({
+        account,
+        capture: resolve(join(env.HOME ?? home, ...CLAUDE_QUOTA_CAPTURE_PATH)),
+      }));
+    case 'chatgpt':
+      return sha256Prefixed(JSON.stringify({
+        account,
+        codex_home: resolvedPath(env.CODEX_HOME, join(home, '.codex')),
+      }));
+    case 'agy_gemini':
+    case 'agy_other': {
+      const probe = agyProbeEnv(env);
+      return sha256Prefixed(JSON.stringify({
+        account,
+        home: resolve(probe.HOME ?? home),
+        xdg_config_home: probe.XDG_CONFIG_HOME ? resolve(probe.XDG_CONFIG_HOME) : null,
+        xdg_data_home: probe.XDG_DATA_HOME ? resolve(probe.XDG_DATA_HOME) : null,
+        xdg_state_home: probe.XDG_STATE_HOME ? resolve(probe.XDG_STATE_HOME) : null,
+        xdg_cache_home: probe.XDG_CACHE_HOME ? resolve(probe.XDG_CACHE_HOME) : null,
+        agy_bin: probe.OAR_ANTIGRAVITY_BIN ? resolve(probe.OAR_ANTIGRAVITY_BIN) : null,
+        gateway_url: probe.AGY_LLM_GATEWAY_URL ?? null,
+      }));
+    }
+    case 'antigravity_acp':
+    case 'gemini_app':
+      return sha256Prefixed(JSON.stringify({ account, home: resolve(home) }));
+  }
 }
 
 function checkQuotaCacheDirectories(path: string, create: boolean): void {
@@ -49,12 +106,40 @@ export function readQuotaCache(env: NodeJS.ProcessEnv = process.env): QuotaRepor
   }
 }
 
-export function readFreshQuotaCache(env: NodeJS.ProcessEnv, nowMs: number, maxAgeMs: number): QuotaReport | null {
-  if (maxAgeMs <= 0) return null;
-  const report = readQuotaCache(env);
-  if (report === null) return null;
-  const ageMs = nowMs - Date.parse(report.read_at);
-  return ageMs >= 0 && ageMs < maxAgeMs ? report : null;
+/**
+ * Returns the cached entry only when its bound provider identity matches, its own `fetched_at`
+ * is within `maxAgeMs`, no active window has crossed its reset since fetch, and a fresh reading
+ * has not aged past `QUOTA_STALE_MS`.
+ */
+export function reusableCachedEntry(
+  cached: QuotaReport | null,
+  account: QuotaAccount,
+  expectedProviderKey: string,
+  nowMs: number,
+  maxAgeMs: number,
+): CachedAccountHit | null {
+  if (cached === null || maxAgeMs <= 0) return null;
+  const entry = cached.accounts.find(item => item.account === account);
+  const meta = cached.cache?.[account];
+  if (entry === undefined || meta === undefined || meta.provider_key !== expectedProviderKey) return null;
+  const fetchedAtMs = Date.parse(meta.fetched_at);
+  if (!Number.isFinite(fetchedAtMs)) return null;
+  const ageMs = nowMs - fetchedAtMs;
+  if (ageMs < 0 || ageMs >= maxAgeMs) return null;
+  // Re-probe if an active window reset since this provider was fetched so callers do not stall on post-reset unknown.
+  if (entry.windows.some(window => {
+    if (window.resets_at === null) return false;
+    const resetMs = Date.parse(window.resets_at);
+    return !Number.isFinite(resetMs) || (resetMs > fetchedAtMs && resetMs <= nowMs);
+  })) {
+    return null;
+  }
+  const observedMs = entry.observed_at === null ? null : Date.parse(entry.observed_at);
+  if (observedMs !== null && (!Number.isFinite(observedMs)
+    || (fetchedAtMs - observedMs <= QUOTA_STALE_MS && nowMs - observedMs > QUOTA_STALE_MS))) {
+    return null;
+  }
+  return { report: entry, meta };
 }
 
 /**

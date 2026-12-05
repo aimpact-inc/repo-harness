@@ -119,7 +119,18 @@ export interface QuotaAccountReport {
   codex?: QuotaReading['codex'];
 }
 
-export interface QuotaReport { protocol: typeof QUOTA_PROTOCOL; read_at: string; accounts: QuotaAccountReport[] }
+export interface QuotaCacheEntryMeta {
+  readonly fetched_at: string;
+  readonly provider_key: string;
+}
+
+export interface QuotaReport {
+  protocol: typeof QUOTA_PROTOCOL;
+  read_at: string;
+  accounts: QuotaAccountReport[];
+  /** Per-account cache metadata stored on disk in `report.json`; omitted on live wire responses. */
+  cache?: Partial<Record<QuotaAccount, QuotaCacheEntryMeta>>;
+}
 
 /** Only a valid weekly window can decide a seat mode. Other windows still set the hard stop. */
 export function weeklyRemainingPercent(account: QuotaAccountReport | undefined): number | null {
@@ -145,7 +156,7 @@ export function decodeQuotaReport(value: unknown): QuotaReport {
   const nullableNumber = (value: unknown) => value === null || (typeof value === 'number' && Number.isFinite(value));
   const state = (value: unknown) => QUOTA_STATE_ORDER.includes(value as QuotaState);
   const expectValid = (valid: boolean): void => { if (!valid) throw new Error('Invalid quota report value'); };
-  const report = object(value, ['protocol', 'read_at', 'accounts']);
+  const report = object(value, ['protocol', 'read_at', 'accounts'], ['cache']);
   expectValid(report.protocol === QUOTA_PROTOCOL && string(report.read_at) && Array.isArray(report.accounts));
   for (const value of report.accounts as unknown[]) {
     const account = object(value, ['account', 'source', 'observed_at', 'state', 'reason', 'windows'], ['codex']);
@@ -167,6 +178,16 @@ export function decodeQuotaReport(value: unknown): QuotaReport {
         const credits = object(codex.credits, ['has_credits', 'unlimited', 'balance']);
         expectValid(typeof credits.has_credits === 'boolean' && typeof credits.unlimited === 'boolean' && nullableString(credits.balance));
       }
+    }
+  }
+  if (Object.hasOwn(report, 'cache')) {
+    const cache = record(report.cache);
+    expectValid(cache !== null);
+    for (const [key, entryValue] of Object.entries(cache!)) {
+      expectValid(Object.hasOwn(QUOTA_ACCOUNT_SOURCES, key));
+      const entry = object(entryValue, ['fetched_at', 'provider_key']);
+      expectValid(string(entry.fetched_at) && ISO_UTC.test(entry.fetched_at) && Number.isFinite(Date.parse(entry.fetched_at))
+        && string(entry.provider_key) && /^sha256:[0-9a-f]{64}$/u.test(entry.provider_key));
     }
   }
   return value as QuotaReport;
