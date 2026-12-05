@@ -2,7 +2,7 @@
   "schema": 1,
   "source_commit": "5d0af140b5ffd7c646bd7c32ccc4c5bbe55b5ea6",
   "files": {
-    "archctx-browser-values.ts": "14463bf0dcf52c264a2c5751a4ebb56165450c6e32916a9ced2b32fc89ca7438",
+    "archctx-browser-values.ts": "49418233204904e997709ebf8d498f5c53f9508a0c7273459587f99bc152132e",
     "assets/herdr/github-events/bot-event.d.mts": "add8583d7d664fe3225fe956cbbc3dd292a2421ef3ebc805fa221f26aa7f02d2",
     "assets/herdr/github-events/bot-event.mjs": "f370174e46e7168d9b1d9c4cb817e78e4e1ba70179db0d03b5d2e5b3fde10204",
     "assets/review-hazards.v1.json": "ef05200667436ccc391cd5deecf88d843ba6974511b467ee189fbd085f2ecb63",

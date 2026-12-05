@@ -6,6 +6,7 @@
       "nsh": ["./.nsh/types/nsh/index.d.ts"],
       "nsh/*": ["./.nsh/types/nsh/*.d.ts"],
       "archctx-contracts": ["./contracts/archctx-browser.ts"],
+      "archctx-contracts-upstream/*": ["../node_modules/archctx-contracts/src/*"],
       "crypto": ["./contracts/shims/crypto.ts"],
       "node:crypto": ["./contracts/shims/crypto.ts"],
       "node:util/types": ["./contracts/shims/util-types.ts"],
