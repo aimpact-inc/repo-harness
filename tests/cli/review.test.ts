@@ -179,8 +179,8 @@ function publishReceipt(overrides: Record<string, unknown> = {}) {
 
 test('parseReceipt accepts the native agy seat harness and refuses an unknown harness', () => {
   const reviewer = { harness: 'agy', actual_model: 'gemini-4-hydrogen-thinking' };
-  expect(parseReceipt(publishReceipt({ reviewer }))).toMatchObject({ reviewer });
-  expect(() => parseReceipt(publishReceipt({ reviewer: { ...reviewer, harness: 'other' } }))).toThrow('reviewer.harness is invalid');
+  expect(parseReceipt(publishReceipt({ reviewer }), 'local')).toMatchObject({ reviewer });
+  expect(() => parseReceipt(publishReceipt({ reviewer: { ...reviewer, harness: 'other' } }), 'local')).toThrow('reviewer.harness is invalid');
 });
 
 // Lines 10-14 of src/example.ts are in the PR diff; the default F1 finding sits on line 12.
@@ -317,24 +317,36 @@ test('a round above 5 with an owner record on the PR names it in the claim and t
 });
 
 test('a round above 5 accepts an owner record on an issue the PR closes and refuses other issues', async () => {
-  const closing = publishFixture(publishScenario({ closing: ['example/repo-harness#2000'] }));
+  const closingIssue = { body: 'Closes #2000', closingIssues: [{ number: 2000 }] };
+  const closing = publishFixture(publishScenario(closingIssue));
   const accepted = await runPublish(closing, 'gatekeeper', publishReceipt({ round: 6 }), ['--owner-record', ownerRecord('/issues/2000')]);
   expect(accepted.status, accepted.stderr).toBe(0);
-  const other = publishFixture(publishScenario({ closing: ['example/repo-harness#2000'] }));
+  const other = publishFixture(publishScenario(closingIssue));
   const refused = await runPublish(other, 'gatekeeper', publishReceipt({ round: 6 }), ['--owner-record', ownerRecord('/issues/2001')]);
   expect(refused.status).toBe(2);
   expect(other.gh.inputs().some((entry) => entry.input !== '')).toBe(false);
+
+  const manualFixture = publishFixture(publishScenario({
+    baseRef: 'feat/parent', body: 'Refs #2002', closingIssues: [{ number: 2002, manual: true }],
+  }));
+  const manualAccepted = await runPublish(manualFixture, 'gatekeeper', publishReceipt({ round: 6 }), ['--owner-record', ownerRecord('/issues/2002')]);
+  expect(manualAccepted.status, manualAccepted.stderr).toBe(0);
+
+  const stacked = publishFixture(publishScenario({ ...closingIssue, baseRef: 'feat/parent' }));
+  const stackedRefused = await runPublish(stacked, 'gatekeeper', publishReceipt({ round: 6 }), ['--owner-record', ownerRecord('/issues/2000')]);
+  expect(stackedRefused.status).toBe(2);
+  expect(stacked.gh.inputs().some((entry) => entry.input !== '')).toBe(false);
 });
 
 test('an owner record must match the closing issue repository and the path kind', async () => {
-  const refuse = async (closing: string, path: string) => {
-    const fixture = publishFixture(publishScenario({ closing: [closing] }));
+  const refuse = async (repository: string, path: string) => {
+    const fixture = publishFixture(publishScenario({ body: `Closes ${repository}#2000`, closingIssues: [{ repository, number: 2000 }] }));
     const result = await runPublish(fixture, 'gatekeeper', publishReceipt({ round: 6 }), ['--owner-record', ownerRecord(path)]);
     expect(result.status).toBe(2);
     expect(fixture.gh.inputs().some((entry) => entry.input !== '')).toBe(false);
   };
-  await refuse('other/repo#2000', '/issues/2000');
-  await refuse('example/repo-harness#2000', '/pull/2000');
+  await refuse('other/repo', '/issues/2000');
+  await refuse('example/repo-harness', '/pull/2000');
 });
 
 test('an owner record with a round up to 5 is refused', async () => {
@@ -368,10 +380,15 @@ test('a PASS receipt with no P1/P2 opens no review thread', async () => {
 
 const earlierReview = (round: number) => 'repo-harness acceptance review\nRound: ' + round + '\nSubject: ' + 'b'.repeat(40) + '\n';
 const confirmReceipt = (ids: readonly string[]) => publishReceipt({ round: 2, verdict: 'PASS', findings: [], confirmed_fixed: ids });
-// The thread mutations in call order: the mutation name and its body variable, if any.
+// Local GraphQL thread mutations in call order: the mutation name and its body variable, if any.
 const threadMutations = (fixture: ReturnType<typeof publishFixture>) => fixture.gh.calls()
   .filter((args) => args.some((arg) => arg.startsWith('query=mutation')))
   .map((args) => [/\{ (\w+)\(/.exec(args.find((arg) => arg.startsWith('query='))!)![1], args.find((arg) => arg.startsWith('body='))?.slice(5)]);
+// Cloud REST/CCR thread writes in request order, with the REST reply body when present.
+const cloudThreadMutations = (fixture: ReturnType<typeof publishFixture>) => fixture.gh.inputs().flatMap(({ args, input }) => {
+  const stage = args[1]?.match(/\/(replies|resolve)$/u)?.[1];
+  return stage === undefined ? [] : [[stage, input === '' ? undefined : JSON.parse(input).body]];
+});
 
 test('publish replies on and resolves an earlier-round thread that its receipt confirms, after the record', async () => {
   const fixture = publishFixture(publishScenario({ threadNodes: { PRRT_one: { reviewBody: earlierReview(1) } } }));
@@ -387,6 +404,73 @@ test('publish replies on and resolves an earlier-round thread that its receipt c
   // The reply cites the record, so the record POST comes first.
   expect(calls.findIndex((args) => args.some((arg) => arg.includes('addPullRequestReviewThreadReply'))))
     .toBeGreaterThan(calls.map((args) => args.some((arg) => arg.endsWith('/issues/' + PUBLISH_PR + '/comments'))).lastIndexOf(true));
+  expect(calls.some((args) => args.some((arg) => arg.includes('/ccr/')))).toBe(false);
+});
+
+test('publish splits thread confirmation and resolution by recorded install profile (local GraphQL vs cloud CCR, no fallback)', () => {
+  const localHome = tmpWorkspace('review-publish-local-home'); roots.push(localHome);
+  const cloudHome = tmpWorkspace('review-publish-cloud-home'); roots.push(cloudHome);
+  const localEnv = { ...process.env, HOME: localHome, REPO_HARNESS_HOME: join(localHome, '.repo-harness') };
+  const cloudEnv = { ...process.env, HOME: cloudHome, REPO_HARNESS_HOME: join(cloudHome, '.repo-harness') };
+  recordPluginSelection(localEnv, ['architecture'], ['architecture'], 'local');
+  recordPluginSelection(cloudEnv, ['architecture', 'product'], ['architecture', 'product'], 'cloud');
+
+  // Local rejects cloud numeric root comment IDs before touching GitHub.
+  const localRejected = publishFixture(publishScenario({ threadNodes: { '101': { reviewBody: earlierReview(1) } } }));
+  writeFileSync(localRejected.receipt, JSON.stringify(confirmReceipt(['101'])));
+  expect(() => publishReview({
+    repoRoot: localRejected.root, prNumber: PUBLISH_PR, receiptPath: localRejected.receipt, seat: 'gatekeeper',
+    ghBin: localRejected.gh.bin, env: localEnv,
+  })).toThrow('node ids');
+  expect(localRejected.gh.calls()).toEqual([]);
+
+  // Local resolves PRRT_ IDs through GraphQL without calling CCR.
+  const localOk = publishFixture(publishScenario({ threadNodes: { PRRT_one: { reviewBody: earlierReview(1) } } }));
+  writeFileSync(localOk.receipt, JSON.stringify(confirmReceipt(['PRRT_one'])));
+  const localResult = publishReview({
+    repoRoot: localOk.root, prNumber: PUBLISH_PR, receiptPath: localOk.receipt, seat: 'gatekeeper',
+    ghBin: localOk.gh.bin, env: localEnv,
+  });
+  expect(localResult.resolved_threads).toEqual(['PRRT_one']);
+  expect(threadMutations(localOk).map(([name]) => name)).toEqual(['addPullRequestReviewThreadReply', 'resolveReviewThread']);
+  expect(localOk.gh.calls().some(args => args.some(arg => arg.includes('/ccr/')))).toBe(false);
+
+  // Cloud rejects local PRRT_ IDs before touching GitHub.
+  const cloudRejected = publishFixture(publishScenario({ threadNodes: { PRRT_one: { reviewBody: earlierReview(1) } } }));
+  writeFileSync(cloudRejected.receipt, JSON.stringify(confirmReceipt(['PRRT_one'])));
+  expect(() => publishReview({
+    repoRoot: cloudRejected.root, prNumber: PUBLISH_PR, receiptPath: cloudRejected.receipt, seat: 'gatekeeper',
+    ghBin: cloudRejected.gh.bin, env: cloudEnv,
+  })).toThrow('root comment IDs');
+  expect(cloudRejected.gh.calls()).toEqual([]);
+
+  // Cloud resolves numeric root comment IDs via REST replies + CCR resolve + CCR readback, never calling GraphQL.
+  const cloudOk = publishFixture(publishScenario({ stateful: true, threadNodes: { '101': { reviewBody: earlierReview(1) } } }));
+  writeFileSync(cloudOk.receipt, JSON.stringify(confirmReceipt(['101'])));
+  const cloudResult = publishReview({
+    repoRoot: cloudOk.root, prNumber: PUBLISH_PR, receiptPath: cloudOk.receipt, seat: 'gatekeeper',
+    ghBin: cloudOk.gh.bin, env: cloudEnv,
+  });
+  expect(cloudResult.resolved_threads).toEqual(['101']);
+  expect(cloudThreadMutations(cloudOk)).toEqual([
+    ['replies', 'repo-harness review reply\nAgent: codex (gpt-5.1-codex), read-only\nDisposition: confirmed fixed in round 2 on '
+      + PUBLISH_HEAD + '\nWhy: ' + cloudResult.record_url + '\n'],
+    ['resolve', undefined],
+  ]);
+  expect(cloudOk.gh.calls().some(args => args[1] === 'graphql')).toBe(false);
+  expect(cloudOk.gh.calls().some(args => args[1]?.endsWith('/ccr/comments/101/resolve'))).toBe(true);
+
+  // Cloud fails closed on CCR resolve failure without falling back to GraphQL.
+  const cloudFailed = publishFixture(publishScenario({
+    stateful: true, threadNodes: { '101': { reviewBody: earlierReview(1) } },
+    failThread: { stage: 'resolve', id: '101', outcome: 'unknown' },
+  }));
+  writeFileSync(cloudFailed.receipt, JSON.stringify(confirmReceipt(['101'])));
+  expect(() => publishReview({
+    repoRoot: cloudFailed.root, prNumber: PUBLISH_PR, receiptPath: cloudFailed.receipt, seat: 'gatekeeper',
+    ghBin: cloudFailed.gh.bin, env: cloudEnv,
+  })).toThrow('resolve outcome on thread 101 is unknown');
+  expect(cloudFailed.gh.calls().some(args => args[1] === 'graphql')).toBe(false);
 });
 
 test('a confirmed id that is not an earlier publish thread of this PR is refused and nothing is posted', async () => {
@@ -1285,12 +1369,12 @@ test('two publishers meeting the same receipt concurrently serialize and leave o
     }
 
     // Entry B (manual review publish path) arrives while Entry A is mid-flight, waits on the lock, and reuses Entry A's URLs.
-    const prViewsBeforeB = fixture.gh.calls().filter((args) => args[0] === 'pr' && args[1] === 'view').length;
+    const prViewsBeforeB = fixture.gh.calls().filter((args) => args[0] === 'api' && args[1] === `repos/{owner}/{repo}/pulls/${PUBLISH_PR}`).length;
     entryB = spawnEntry(`
       import { publishReview } from ${JSON.stringify(publishModule)};
       console.log(JSON.stringify(publishReview({ repoRoot: ${JSON.stringify(fixture.root)}, prNumber: ${PUBLISH_PR}, receiptPath: ${JSON.stringify(fixture.receipt)}, seat: 'gatekeeper', ghBin: ${JSON.stringify(fixture.gh.bin)} })));
     `);
-    await waitForSignal(() => fixture.gh.calls().filter((args) => args[0] === 'pr' && args[1] === 'view').length > prViewsBeforeB, 'entry B pre-lock pr view');
+    await waitForSignal(() => fixture.gh.calls().filter((args) => args[0] === 'api' && args[1] === `repos/{owner}/{repo}/pulls/${PUBLISH_PR}`).length > prViewsBeforeB, 'entry B pre-lock REST PR read');
   } finally {
     writeFileSync(releaseFile, 'go\n');
   }

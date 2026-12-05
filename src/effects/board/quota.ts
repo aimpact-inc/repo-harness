@@ -30,7 +30,7 @@ import { allSeatIds, getSeatConfig, seatHostId } from '../../core/board/seats-se
 import { SEAT_POOL_MEMBER_MS, agyEnvironment, agyProbeEnv } from './seats-catalog';
 import { readSeatsConfiguration, resolveAgyInstallation } from './seats-configuration';
 import { quotaProviderKey, readQuotaCache, reusableCachedEntry, writeQuotaCache, type CachedAccountHit } from './quota-cache';
-import { resolveWindowsPathCommand } from '../process-windows-launcher.mjs';
+import { resolveWindowsLaunchTarget, resolveWindowsPathCommand } from '../process-windows-launcher.mjs';
 
 const CODEX_READ_TIMEOUT_MS = 20_000;
 const MAGPIE_READ_TIMEOUT_MS = 15_000;
@@ -162,8 +162,15 @@ function runAgyUsage(command: string, cwd: string, env: NodeJS.ProcessEnv): Prom
   { ok: true; stdout: string } | { ok: false; reason: string }
 > {
   return new Promise(resolve => {
+    const target = process.platform === 'win32'
+      ? resolveWindowsLaunchTarget(command, { env, platform: process.platform })
+      : null;
+    if (target?.launchError) {
+      resolve({ ok: false, reason: 'agy quota probe failed' });
+      return;
+    }
     // agy can open the controlling terminal even when stdin is closed.
-    const child = spawn(command, ['-p', '/usage'], { cwd, env, stdio: ['ignore', 'pipe', 'ignore'], detached: true, windowsHide: true });
+    const child = spawn(target?.command ?? command, [...(target?.args ?? []), '-p', '/usage'], { cwd, env, stdio: ['ignore', 'pipe', 'ignore'], detached: true, windowsHide: true });
     const chunks: Buffer[] = [];
     let size = 0;
     const finish = (result: { ok: true; stdout: string } | { ok: false; reason: string }) => {

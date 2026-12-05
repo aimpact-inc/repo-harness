@@ -10,7 +10,7 @@ import { openHostConfigGate, planFileRevert, type AdoptedFragment, type HostConf
 import { configurationReceiptPath, hostConfigurationRoot, readRawConfigurationReceipt, saveConfigurationReceipt, type ConfigurationReceipt } from './configuration-ownership';
 import { sha256Prefixed } from '../../core/evidence/sha256';
 import { CODEGRAPH_CONFIG_MARKER } from './install-profile';
-import { readLegacyManifest, type LegacyManifestSurface } from './install-state';
+import { readLegacyManifest, type LegacyManifestSurface } from '../../effects/host-config/install-state';
 import { canonicalManagedHookProjection, type HookHost } from './managed-entries';
 
 /**

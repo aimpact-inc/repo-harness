@@ -1,0 +1,2 @@
+# SHA-1-addressed Git blob fixtures must keep exact raw bytes on Windows checkouts.
+tests/fixtures/upgrade-release-blobs/* -text
