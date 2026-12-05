@@ -152,6 +152,22 @@ test.skipIf(process.platform === 'win32')('doctor measures agy on PATH with a ve
       expect(checkAgyHost()[1]).toMatchObject({ status: 'ok', version: '1.4.9' });
       writeExecutable(root, executable, '#!/bin/sh\nprintf "unexpected version output\\n"\n');
       expect(checkAgyHost()[1]).toMatchObject({ status: 'warn', detail: 'agy --version did not return a release version.' });
+      writeExecutable(
+        root,
+        executable,
+        '#!/bin/sh\n[ "$AGY_CLI_DISABLE_AUTO_UPDATE" = "true" ] || exit 3\n[ -z "$GEMINI_API_KEY$GOOGLE_API_KEY$AGY_LLM_GATEWAY_API_KEY" ] || exit 4\nprintf "1.5.16\\n"\n',
+      );
+      withEnv(
+        {
+          AGY_CLI_DISABLE_AUTO_UPDATE: 'false',
+          GEMINI_API_KEY: 'secret-1',
+          GOOGLE_API_KEY: 'secret-2',
+          AGY_LLM_GATEWAY_API_KEY: 'secret-3',
+        },
+        () => {
+          expect(checkAgyHost()[1]).toMatchObject({ status: 'ok', version: '1.5.16' });
+        },
+      );
     });
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });

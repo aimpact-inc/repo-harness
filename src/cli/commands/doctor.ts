@@ -20,6 +20,7 @@ import { PI_ANTIGRAVITY_VERSION, piPackagePresent } from '../installer/pi-packag
 import { piExecutable, piExecutableIssue, type PiResolutionOptions } from '../../effects/pi-executable';
 import { PiProbeTimeoutError, piAntigravityPackages, probeInstalledPi } from '../../effects/pi-host-probe';
 import { piAgentDir } from '../../effects/pi-agent-dir';
+import { agyProbeEnv } from '../../effects/board/seats-catalog';
 
 import * as fs from 'fs';
 import { parseJsonText } from '../../core/evidence/file-syntax';
@@ -45,7 +46,7 @@ import { NOTIFY_INSTALL_COMMAND, NOTIFY_START_COMMAND } from '../../core/decisio
 import { CLI_NAME, RETIRED_CLI_NAME } from '../../core/skill-surface/cli-name';
 import { pluginSelected, readRecordedSelection, recordedPlugins } from '../installer/architecture-selection';
 import { decodeEffectiveSeats } from '../../core/board/seat-overrides';
-import { SEAT_IDS, seatRequiresEnabledHost } from '../../core/board/seats-settings';
+import { allSeatIds, getSeatConfig, seatRequiresEnabledHost } from '../../core/board/seats-settings';
 import { MAGPIE_BASE_URL, MAGPIE_PORT, MAGPIE_PROVIDER } from '../../effects/review/magpie-endpoint';
 import { checkAntigravityGlobalRules, checkAntigravityHooks, checkAntigravitySkills } from '../installer/targets/antigravity';
 import {
@@ -289,7 +290,11 @@ export function checkAgyHost(): DoctorCheckResult[] {
   }
 
   const found: DoctorCheckResult = { ...pathCheck, status: 'ok', detail: executable };
-  const result = spawnSync(executable, ['--version'], { encoding: 'utf8', timeout: 5000 });
+  const result = spawnSync(executable, ['--version'], {
+    encoding: 'utf8',
+    timeout: 5000,
+    env: agyProbeEnv(process.env),
+  });
   if (result.status !== 0 || result.error) {
     return [found, { ...versionCheck, status: 'warn', detail: 'agy --version failed.' }];
   }
@@ -718,8 +723,8 @@ export function checkMagpie(port = MAGPIE_PORT): DoctorCheckResult {
 
   try {
     const { seats, overrides } = decodeEffectiveSeats(readGlobalConfiguration().config);
-    const seatUsesMagpie = SEAT_IDS.some(id => {
-      const seat = seats[id];
+    const seatUsesMagpie = allSeatIds(seats).some(id => {
+      const seat = getSeatConfig(seats, id);
       return seat !== null && seat.model?.startsWith(`${MAGPIE_PROVIDER}/`) === true
         && (overrides[id] !== undefined || seatRequiresEnabledHost(id, seat));
     });
