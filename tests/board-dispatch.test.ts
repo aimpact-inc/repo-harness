@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test';
+import { expect, mock, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -1443,7 +1443,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
   }
 });
 
-test.skipIf(process.platform === 'win32')('runDispatch refuses a Herdr space bound to another repository before posting claims or opening a tab (#3973)', async () => {
+test.skipIf(process.platform === 'win32')('runDispatch refuses a Herdr space bound to another repository before creating a worktree, posting claims, or opening a tab (#3973)', async () => {
   const home = mkdtempSync(join(tmpdir(), 'dispatch-space-guard-'));
   const repo = tmpWorkspace('dispatch-space-repo-');
   const other = tmpWorkspace('dispatch-space-other-');
@@ -1468,8 +1468,9 @@ test.skipIf(process.platform === 'win32')('runDispatch refuses a Herdr space bou
     };
     writeFileSync(join(bin, 'herdr-app'), `#!/bin/sh\nprintf '%s' '${JSON.stringify(layout)}'\n`, { mode: 0o755 });
     const env: NodeJS.ProcessEnv = { HOME: home, PATH: [bin, '/usr/bin', '/bin'].join(delimiter), TMPDIR: home };
-    const comments: number[] = [];
-    const placed: HerdrSeatPlacement[] = [];
+    const startWorktree = mock((issueNumber: number) => ({ path: repo, branch: `feat/issue-${issueNumber}` }));
+    const comment = mock((issueNumber: number) => `https://github.com/o/r/issues/${issueNumber}#issuecomment-1`);
+    const placePane = mock((_placement: HerdrSeatPlacement) => ({ tab: 'tb1', terminal: 't1' }));
     const runFor = (space: string) => runDispatch({
       repo_root: repo,
       repository: 'o/r',
@@ -1480,19 +1481,18 @@ test.skipIf(process.platform === 'win32')('runDispatch refuses a Herdr space bou
       dry_run: false,
       bundle: null,
       gh_runner: routeDispatchGh(['route:simple_fast'], planBody(4, [1])),
-      ports: {
-        startWorktree: issueNumber => ({ path: repo, branch: `feat/issue-${issueNumber}` }),
-        comment: issueNumber => { comments.push(issueNumber); return `https://github.com/o/r/issues/${issueNumber}#issuecomment-1`; },
-        placePane: placement => { placed.push(placement); return { tab: 'tb1', terminal: 't1' }; },
-      },
+      ports: { startWorktree, comment, placePane },
       env,
     });
     await expect(runFor('sp-other')).rejects.toMatchObject({ name: 'seat_space_mismatch', code: 'seat_space_mismatch' });
-    expect([comments, placed]).toEqual([[], []]);
+    expect(startWorktree).not.toHaveBeenCalled();
+    expect(comment).not.toHaveBeenCalled();
+    expect(placePane).not.toHaveBeenCalled();
     const matched = await runFor('sp-same');
     expect(matched.started.map(entry => entry.issue)).toEqual([1]);
-    expect(comments).toEqual([1]);
-    expect(placed).toHaveLength(1);
+    expect(startWorktree).toHaveBeenCalledTimes(1);
+    expect(comment).toHaveBeenCalledTimes(1);
+    expect(placePane).toHaveBeenCalledTimes(1);
   } finally {
     rmSync(home, { recursive: true, force: true });
     rmSync(repo, { recursive: true, force: true });
