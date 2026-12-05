@@ -102,7 +102,7 @@ export interface BoardPullRequestV1 {
   readonly merge_readiness: PullRequestReadinessV2 | null;
   /** The read time of `merge_readiness`: a stored answer keeps the time of its read. Null when `merge_readiness` is null. */
   readonly merge_readiness_observed_at: string | null;
-  /** `effectiveTier`: `high` for an I1/I2, change hazard or I3 path, or incomplete evidence, or a `tier:high` link; null when the pull request links none, or one is outside the board or has no tier label; `low` when the diff meets the Low rule (docs only, tests only, the projection PR, or at most 150 changed lines outside `tests/`); otherwise `medium`. */
+  /** `effectiveTier`: `high` for an I1/I2, change hazard or I3 path, or incomplete evidence, or a `tier:high` link; null when the pull request links none, or one is outside the board or has no tier label; `low` when the diff meets the Low rule (docs only, tests only, the projection PR, or at most 50 changed lines outside `tests/`); otherwise `medium`. */
   readonly tier: BoardTier | null;
   /** `dualReview`: the head takes two reviews, one different-family (an I1/I2 or I3 path, a `touches:credentials` link, or incomplete evidence). Every other head takes one different-family review. */
   readonly dual_review: boolean;

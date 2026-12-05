@@ -153,7 +153,7 @@ The diff sets the tier. The author does not: a human change and a model change w
 
 | Tier | Signals |
 | --- | --- |
-| Low | Docs only; tests only; the generated projection PR (`archctx/projection`); or a fix of at most 150 changed lines outside `tests/` (added plus deleted, `git diff --numstat` without `tests/**`). A hit on the High list, the change hazard list, an I3 path or an auto-pilot owner-park path, or an incomplete file list, is never Low. |
+| Low | Docs only; tests only; the generated projection PR (`archctx/projection`); or a fix of at most 50 changed lines outside `tests/` (added plus deleted, `git diff --numstat` without `tests/**`). A hit on the High list, the change hazard list, an I3 path or an auto-pilot owner-park path, or an incomplete file list, is never Low. |
 | Medium | Every change that is not Low or High. This includes code that writes comments, records, reviews or labels to GitHub, cross-module behavior, public API and shared runtime changes, and a change across more than one capability boundary. |
 | High | Any hit on the [change hazard list](#change-hazards) or the [High list](#high-list): credentials, tokens and secrets (I1); deletion paths (I2); release, publish and deploy, including `deploy/sql/`. A `tier:high` label. |
 

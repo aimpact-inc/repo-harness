@@ -347,7 +347,7 @@ test('Low acceptance uses the effective tier of every linked issue: a Low closin
   expect([via(''), via('\nRefs #1476\n'), via('\nRefs #1460\n')]).toEqual(['accepted', 'not_accepted', 'not_accepted']);
 });
 
-test('the diff sets the Low floor: a fix of at most 150 changed lines outside tests/, docs only, tests only or the projection PR is Low under a Low or Medium label; a High label raises it (#3887)', () => {
+test('the diff sets the Low floor: a fix of at most 50 changed lines outside tests/, docs only, tests only or the projection PR is Low under a Low or Medium label; a High label raises it (#3887)', () => {
   // #1494 closes only #1479.
   const tier = (files: Json[], head = 'feat/1479-notify-relay', label = 'tier:low') => replay({
     owners: (results) => { results.push(...files.map(file => ({ path: file.path, matched: false, ambiguous: false, owningCapabilityId: null }))); },
@@ -355,11 +355,11 @@ test('the diff sets the Low floor: a fix of at most 150 changed lines outside te
     pulls: (data) => { Object.assign(data.repository.pr1494, { headRefName: head, files: { totalCount: files.length, nodes: files } }); },
   }).pull_requests.find(pr => pr.number === 1494)!.tier;
   const file = (path: string, additions: number, deletions: number) => ({ path, additions, deletions });
-  const fix = [file('src/a.ts', 100, 20), file('tests/a.test.ts', 300, 0)];
-  expect([tier(fix, undefined, 'tier:medium'), tier(fix, undefined, 'tier:high'), tier([file('src/a.ts', 100, 51)], undefined, 'tier:medium')]).toEqual(['low', 'high', 'medium']);
+  const fix = [file('src/a.ts', 30, 10), file('tests/a.test.ts', 300, 0)];
+  expect([tier(fix, undefined, 'tier:medium'), tier(fix, undefined, 'tier:high'), tier([file('src/a.ts', 100, 20)], undefined, 'tier:medium')]).toEqual(['low', 'high', 'medium']);
   expect([
-    tier([file('src/a.ts', 100, 50)]),
-    tier([file('src/a.ts', 100, 51)]),
+    tier([file('src/a.ts', 30, 20)]),
+    tier([file('src/a.ts', 30, 21)]),
     // A file without a deletion count makes the size unknown.
     tier([{ path: 'src/a.ts', additions: 1 }]),
     tier([file('docs/a.md', 300, 0)]),

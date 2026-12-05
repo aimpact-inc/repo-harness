@@ -677,7 +677,7 @@ export function reviewRule(read: Pick<BoardPullRequestReadV1, 'state'>, tier: Bo
 }
 
 /** The Low bound of a fix in added plus deleted lines outside `tests/` (`agentic-development-flow.md`, Review by risk). */
-const LOW_FIX_MAX_LINES = 150;
+const LOW_FIX_MAX_LINES = 50;
 
 /** Docs only, tests only and the projection pull request are Low at any size; every other change is a fix that the size bound applies to. */
 function sizeExempt(read: BoardPullRequestReadV1, files: readonly string[]): boolean {
@@ -742,7 +742,7 @@ export function dualReview(read: BoardPullRequestReadV1, evidence: BoardReviewEv
  * on an I3 glob, or incomplete evidence (`observedPaths`). Any other High-list hit, an auto-pilot owner-park path, or a cleared
  * workflow edit, sets at least Medium; R3 and R5 name the labels to fix. Otherwise null unless every linked issue (the parent
  * excluded) is on the board with a tier label. Then the diff sets the floor and a `tier:high` label raises it (#3887): docs only,
- * tests only, the projection pull request, or a fix of at most 150 changed lines outside `tests/` is Low; a fix of unknown size is
+ * tests only, the projection pull request, or a fix of at most 50 changed lines outside `tests/` is Low; a fix of unknown size is
  * Medium. The tier selects the Low skip; `dualReview` selects two reviews.
  */
 export function effectiveTier(read: BoardPullRequestReadV1, closes: readonly number[], refs: readonly number[], parent: BoardParentReadV1, tiers: ReadonlyMap<number, BoardTier | null>, evidence: BoardReviewEvidenceV1): BoardTier | null {
