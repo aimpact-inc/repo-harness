@@ -1,4 +1,4 @@
-import { Command, Option } from 'commander';
+import { Command } from 'commander';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'path';
 import { SeatPaneNameError } from '../../core/board/seat-pane-name';
@@ -219,8 +219,7 @@ export function buildSeatsCommand(loadNotify?: () => Promise<SeatResetNotify>): 
     .description('Select a seat pool route as runtime/model, or owner for its Settings override')
     .option('--issue <n>', 'Record the change on this issue')
     .option('--parent <n>', 'Record the change on this parent issue')
-    .addOption(new Option('--reason <reason>', 'Reason for changing the route')
-      .choices(['route-preference', 'provider-unavailable', 'operator-request']).default('route-preference'))
+    .option('--reason <reason>', 'Record route-preference, provider-unavailable or operator-request', 'route-preference')
     .action(async (seat: string, selector: string, options: { issue?: string; parent?: string; reason: string }) => {
       try {
         const id = SEAT_IDS.find(candidate => candidate === seat);
@@ -229,6 +228,8 @@ export function buildSeatsCommand(loadNotify?: () => Promise<SeatResetNotify>): 
           throw new SeatsCommandError('label_value_invalid', 'Pass exactly one of --issue or --parent to record the route change.');
         }
         const target = options.issue === undefined ? consultIssueNumber(options.parent!, '--parent') : consultIssueNumber(options.issue, '--issue');
+        const reason = ['route-preference', 'provider-unavailable', 'operator-request'].find(value => value === options.reason);
+        if (reason === undefined) throw new SeatsCommandError('label_value_invalid', 'Choose route-preference, provider-unavailable or operator-request.');
         const env = process.env;
         const { revision } = readSeatsConfiguration(env);
         const agent = SEAT_IDS.find(candidate => candidate === env.REPO_HARNESS_SEAT) ?? 'local operator';
@@ -236,7 +237,7 @@ export function buildSeatsCommand(loadNotify?: () => Promise<SeatResetNotify>): 
         const result = await applySeatsSettings({ expected_revision: revision, selection: { seat: id, selector,
           audit: (previous, next) => {
             const body = ['repo-harness seat use', `Seat kind: ${id}`, `Old route: ${seatRouteLabel(id, previous)}`,
-              `New route: ${seatRouteLabel(id, next)}`, `Reason: ${options.reason}`, `Agent: ${agent}`].join('\n');
+              `New route: ${seatRouteLabel(id, next)}`, `Reason: ${reason}`, `Agent: ${agent}`].join('\n');
             try {
               commentUrl = runGhText({ repo_root: process.cwd() }, ['issue', 'comment', String(target), '--body-file', '-'], withSeatLine(body, env));
             } catch {

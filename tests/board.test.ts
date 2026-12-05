@@ -6165,13 +6165,20 @@ test('watch window --review reads the board once per window under the review loc
     const env: NodeJS.ProcessEnv = { HOME: base.repo_root, REPO_HARNESS_HOME: base.repo_root, PATH: base.repo_root };
     const placed: unknown[] = [];
     const ports = {
+      probeSeatPool: () => [
+        { id: 'pi', installation: 'available', sign_in: 'not_checked', models: 'not_checked', listed: [], piProviders: { magpie: 'available' } },
+        { id: 'claude', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: 'opus', disabled: false }] },
+      ] as const,
       worktree: () => ({ path: base.repo_root }),
       syncCodeGraph: () => ({ status: 'unavailable' as const, reason: 'test' }),
       writeReviewInputFile: (worktreePath: string, pr: number, round: number) => join(worktreePath, `${pr}-${round}.md`),
       listSpaceTabs: () => [],
       placePane: (placement: unknown) => { placed.push(placement); },
     };
-    const launch = async () => ({ argv: ['codex'], tab: 'review', runtime: 'codex' as const });
+    const launch: Parameters<typeof runReview>[0]['launch'] = async (_seat, _labels, _cwd, route) => {
+      if (route.id === null) throw new Error('Expected an available review route');
+      return { argv: [route.seat.runtime], tab: 'review', runtime: route.seat.runtime };
+    };
     return { base, calls, gh_runner, env, placed, ports, launch };
   };
 

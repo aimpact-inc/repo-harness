@@ -98,7 +98,7 @@ export type ReviewPortOverrides = Partial<Pick<
   | 'placePane'
   | 'agy'
   | 'piStartup'
->>;
+>> & { readonly probeSeatPool?: typeof collectSeatPoolProbes };
 
 export interface ReviewInput extends Pick<BoardCollectInput, 'repo_root' | 'parent' | 'host' | 'gh_bin' | 'timeout_ms' | 'gh_runner' | 'readiness' | 'archctx' | 'now'> {
   /** The Herdr space that receives the review tabs. */
@@ -955,7 +955,7 @@ async function runReviewLocked(
   const comments = new Map(open.map(pr => [pr.number, readComments(input, pr.number)]));
   const configuration = readSeatsConfiguration(env);
   const { seats, enabled_runtimes } = configuration;
-  const probes = open.length === 0 ? [] : collectSeatPoolProbes(env, enabled_runtimes.includes(seatHostId('agy')));
+  const probes = open.length === 0 ? [] : (input.ports?.probeSeatPool ?? collectSeatPoolProbes)(env, enabled_runtimes.includes(seatHostId('agy')));
   const quota = seatAccountQuotas((await readQuotaReport(env, seats.routing.exhausted_at_or_above_used)).accounts, seats.routing);
   const selected = planReviewSeatPool(board, comments, configuration, probes, quota, input.gatekeeper_light === true);
   const decisions = selected.decisions.filter(decision => input.pr === undefined || decision.pr === input.pr);
