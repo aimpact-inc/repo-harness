@@ -2,6 +2,37 @@
 
 All notable changes to this skill are documented here.
 
+## [0.39.1] - 2026-12-05
+
+### Added
+
+- Provider quota reads share one cache at `~/.repo-harness/quota/report.json` (mode `0600`, 15-minute TTL), so `rh quota`, `rh seats launch` and `rh board dispatch` stop probing each provider again on every call. `rh quota` shows the age of each reading, marks stale readings and names the reason for an unknown window. `rh seats launch` reads seat quotas through the same reader (#3971).
+
+### Changed
+
+- Seat pool fallback and `rh seats use`: board dispatch and review probe Pi provider installation (Magpie and Antigravity ACP) and fall back in pool order to the next available entry of that seat kind when the configured route is unavailable or exits with a confirmed Pi unknown-provider error, while keeping quota, tool and review cross-family rules and recording substitutions on the item and in board JSON. Agents can select any entry in a seat's pool (shipped catalog routes or the owner's authorized override) with `rh seats use <seat> <runtime/model|owner> --issue <n>` (or `--parent <n>`), which updates the `#3641` CLI read-only note; the operator app stays the only path to authorize routes outside the catalog. (#3925)
+- The `maintenance-triage` rules helper runs in-process without `bash`, so `rh rules status`, the console rules collector and `POST /rules/promotions` work on a default Git for Windows `PATH` (#3935).
+- The board plans two review seats for a head that changes `src/effects/runtime/helper-runner.ts`, `src/cli/installer/targets/antigravity.ts` or `src/cli/hook/safety-hook.ts`, because these files enforce I1 or I2 guards (#3985).
+
+### Fixed
+
+- The board seats route returns a recoverable error when `hc` is not on `PATH` (#3931).
+- On Windows, the CLI inventory finds executables with the platform `PATH` delimiter and `PATHEXT`, trims quoted `PATH` entries, and probes `.cmd` shims through the shared Windows launcher (#3932). A checkout-local `pnpm` no longer counts as the global package manager (#3988).
+- On Windows, the Herdr notify install and the Slack review collector write their credential files with access for the current user only (#3938). The Slack review collector reads the access list of its own private config on Windows instead of refusing it, and also refuses a config that inherits its access (#4004).
+- On a Windows host with Bun and no Node, rh installs a compatible Node (`>=24 <27`) for `archctx` (#3940).
+- On Windows, native runtime capture reads and writes its snapshots safely and does not start the POSIX Python PTY relay (#3941).
+- `rh seats launch` and `rh board dispatch` refuse to open worker tabs in a Herdr space that belongs to another repository (#3973).
+- `rh update` from `0.38.5` to `0.39.0` failed on a host whose Claude hooks rh wrote earlier: the gate compared each recorded hook byte for byte, so the same hook with another JSON member order was kept as a user value, and a recorded hook that was absent from the file could not be added again. Hook entries now compare as JSON values, and an absent recorded hook is added as a new record. A hook whose value changed stays the user's. A failed update now restores each host config file byte for byte, and a file that was absent before the run stays absent (#3984).
+
+### Documentation
+
+- The issue-flow acceptor reference is the one written source for review depth, rounds, carry and the P0–P3 finding bar, and the orchestrator reference is the one source for the auto-pilot merge bar. Root `CLAUDE.md`, `AGENTS.md` and the other copies link to them (#3886).
+- A production deployment runs as one GitHub Actions run with `environment: production`; the owner's approval of that run authorizes only that deployment. Releases keep the separate owner release step (#3977).
+
+### Upgrade
+
+- A host that stayed on `0.38.5` because `rh update` to `0.39.0` failed can update directly to `0.39.1` with `rh update` (#3984).
+
 ## [0.39.0] - 2026-12-05
 
 ### Breaking

@@ -1,0 +1,45 @@
+# repo-harness 0.39.1 publication record
+
+## Release scope
+
+- Release date: 2026-12-05. The release includes `repo-harness` only.
+- Parent release: `v0.39.0` at `28b5975e3ae7c5d8e63f31880ba72b465eceb9e3`. Base source: `aecb306392b6e0bbb2aff22da09329f16ea2be04`. Git lists 15 commits in this range.
+- Reason: `rh update` from `0.38.5` to `0.39.0` fails on a host whose Claude hooks rh wrote earlier (#3984). The owner's Mac mini stays on `0.38.5` until this patch. PR #4005 fixes it.
+- Version: patch bump. No command, protocol or install-state format changes incompatibly.
+- Changelog: the prep PR adds fragments for the user-visible commits that merged without one. The desktop move (#3959) changes no file in the npm package and has no entry.
+
+| PR | Commit | Change |
+|---|---|---|
+| [#3959](https://github.com/aimpact-inc/repo-harness/pull/3959) | `55c663f85` | desktop: move the NSH desktop console into desktop/ (#3952) |
+| [#3947](https://github.com/aimpact-inc/repo-harness/pull/3947) | `b599edc16` | fix(board): report missing hc in the seats route (#3931) |
+| [#3951](https://github.com/aimpact-inc/repo-harness/pull/3951) | `20c5d7bba` | fix(windows): protect Herdr notify and Slack credential files (#3938) |
+| [#3961](https://github.com/aimpact-inc/repo-harness/pull/3961) | `8e1b95d95` | feat(windows): bootstrap compatible Node for archctx on Windows (#3940) |
+| [#3957](https://github.com/aimpact-inc/repo-harness/pull/3957) | `449a109b1` | fix(operator): make native runtime capture Windows-safe (#3941) |
+| [#3962](https://github.com/aimpact-inc/repo-harness/pull/3962) | `e739d7232` | docs(issue-flow): keep one source for review round and merge-bar rules (#3886) |
+| [#3979](https://github.com/aimpact-inc/repo-harness/pull/3979) | `0e5718f4f` | seats: refuse to launch workers into another repository's Herdr space (#3973) |
+| [#3980](https://github.com/aimpact-inc/repo-harness/pull/3980) | `bd9513fa8` | feat(quota): add shared TTL cache, freshness output, and single seat-quota reader (#3971) |
+| [#3982](https://github.com/aimpact-inc/repo-harness/pull/3982) | `a86b94913` | release: require GitHub Environment approval for production deploys (#3977) |
+| [#3960](https://github.com/aimpact-inc/repo-harness/pull/3960) | `522b6aa13` | feat(runtime): run maintenance-triage in-process without bash (#3935) |
+| [#3990](https://github.com/aimpact-inc/repo-harness/pull/3990) | `8f9719b48` | fix(board): count helper-runner and agy/Claude hook guard files as I1/I2 review paths (#3985) |
+| [#3943](https://github.com/aimpact-inc/repo-harness/pull/3943) | `b39a150ca` | fix(seats): use available pool routes when providers fail (#3925) |
+| [#3997](https://github.com/aimpact-inc/repo-harness/pull/3997) | `e83aceb44` | fix(windows): support PATH delimiter, PATHEXT, and .cmd probes in cli inventory (#3932) |
+| [#4008](https://github.com/aimpact-inc/repo-harness/pull/4008) | `3e194fa89` | fix(windows): Slack review collector reads its private DACL on Windows (#4004) |
+| [#4005](https://github.com/aimpact-inc/repo-harness/pull/4005) | `aecb30639` | fix(host-config): rh update accepts reformatted recorded hooks and restores host files on rollback (#3984) |
+
+## Upgrade
+
+- Run `rh update` once on each host after installing `0.39.1`. A host on `0.38.5` updates directly. [0.39.1 upgrade instructions](../../docs/CHANGELOG.md#0391---2026-12-05)
+
+## Verification
+
+VERIFICATION_PLACEHOLDER
+
+## Owner steps
+
+After the prep PR merges, run `bash scripts/release-owner-steps.sh run 0.39.1` on the owner's host. The script finds the release commit on `origin/main` and builds its own worktree, so later merges on `main` stay out of the release. It asks for one `yes`, runs the release checks, publishes `repo-harness` (browser npm login), verifies the package version, then creates and verifies the tag and GitHub Release. The prep PR already records `v0.39.1` in `assets/released-managed-values.v1.json`. [Release process](../../docs/reference-configs/release-deploy.md#owner-release-go)
+
+Then run `rh update` on the Mac mini, which is still on `0.38.5`.
+
+## Rollback
+
+Before publication, close the prep PR or run `git revert <squash-commit>` after merge. After publication, keep the tag and release a corrective patch.
