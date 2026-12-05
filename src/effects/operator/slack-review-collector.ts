@@ -68,11 +68,16 @@ if ($null -eq $dacl) { exit 1 }
 $rules = [object[]]::new($dacl.Count)
 for ($i = 0; $i -lt $dacl.Count; $i++) {
   $ace = $dacl[$i]
+  $accessMask = [long]$ace.AccessMask
+  $aceFlags = [int]$ace.AceFlags
+  $hasReadData = ($accessMask -band [long][System.Security.AccessControl.FileSystemRights]::ReadData) -ne 0
+  $inherited = ($aceFlags -band [int][System.Security.AccessControl.AceFlags]::Inherited) -ne 0
+  $inheritOnly = ($aceFlags -band [int][System.Security.AccessControl.AceFlags]::InheritOnly) -ne 0
   $rules[$i] = @{
     sid = $ace.SecurityIdentifier.Value
-    allowed = $ace.AceType -eq 'AccessAllowed'
-    inherited = ($ace.AceFlags -band [System.Security.AccessControl.AceFlags]::Inherited) -ne 0
-    readsData = ($ace.AccessMask -band [System.Security.AccessControl.FileSystemRights]::ReadData) -ne 0 -and ($ace.AceFlags -band [System.Security.AccessControl.AceFlags]::InheritOnly) -eq 0
+    allowed = ([string]$ace.AceType) -eq 'AccessAllowed'
+    inherited = $inherited
+    readsData = $hasReadData -and !$inheritOnly
   }
 }
 $result = @{ current = $user.Value; owner = $descriptor.Owner.Value; rules = $rules }
