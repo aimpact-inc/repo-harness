@@ -46,7 +46,8 @@ const REGISTER_COMMAND = "rh init";
 const OPERATOR_COMMAND = "rh operator serve";
 const ADD_REMOTE_COMMAND = "git remote add origin <url>";
 const GITHUB_ID_COMMAND = "gh api repos/{owner}/{repo} --jq .id";
-const SKILL_UPDATE_COMMAND = "rh update";
+/** `rh update` installs hc when it is missing and updates it to the pinned floor. */
+export const SKILL_UPDATE_COMMAND = "rh update";
 const SEAT_ARGV_COMMAND = ARGV.advisor
   .replace("advisor", "<seat>")
   .replace("<repository-id>", "<id>");

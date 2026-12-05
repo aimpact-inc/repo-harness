@@ -571,6 +571,7 @@ function Batch3BTestRoot() {
   const rulesSegment = signal<RulesSegment>("candidates");
   const rulesCandidate = signal<string | null>(null);
   const boardItem = signal<string | null>(null);
+  const seatsUnavailable = signal(false);
   const openedTools = signal(0);
 
   const sharedSaves = signal(0);
@@ -622,6 +623,20 @@ function Batch3BTestRoot() {
           <RhButton testID="switch-bots" label="Bots" size="sm" onPress={() => tab.set("bots")} />
           <RhButton testID="switch-rules" label="Rules" size="sm" onPress={() => tab.set("rules")} />
           <RhButton testID="switch-board" label="Board" size="sm" onPress={() => tab.set("board")} />
+          <RhButton
+            testID="toggle-seats-unavailable"
+            label="Seats unavailable"
+            size="sm"
+            variant="outline"
+            onPress={() => seatsUnavailable.set(!seatsUnavailable())}
+          />
+          <RhButton
+            testID="switch-board-office-room"
+            label="Office room"
+            size="sm"
+            variant="outline"
+            onPress={() => boardItem.set(`office/${REPO_ID}`)}
+          />
           <RhButton
             testID="toggle-setup-state"
             label="Toggle Setup"
@@ -716,7 +731,11 @@ function Batch3BTestRoot() {
               onSelectRepo={() => {}}
               onOpen={handleOpen}
               initialParents={{ state: "ok", list: SAMPLE_PARENTS }}
-              initialSeats={{ state: "ok", seats: SAMPLE_SEATS_BOARD }}
+              initialSeats={
+                seatsUnavailable()
+                  ? { state: "unavailable", reason: "parents_hc_failed" }
+                  : { state: "ok", seats: SAMPLE_SEATS_BOARD }
+              }
               initialBoard={{ state: "ok", board: SAMPLE_BOARD }}
               initialBotAccess={SAMPLE_BOT_ACCESS}
             />
