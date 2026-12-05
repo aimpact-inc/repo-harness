@@ -439,7 +439,22 @@ function readinessGh(options: { head: string; base: string; policy: string | nul
     if (sub?.includes('/check-runs?')) return { status: 0, stdout: JSON.stringify(restCheckPages([{ name: 'Required / CI', bucket: 'pass', link: E2E_REQUIRED_LINK }], options.head)) };
     if (sub?.includes('/status?')) return { status: 0, stdout: JSON.stringify([{ total_count: 0, statuses: [] }]) };
     if (sub?.includes('/rules/branches/')) return { status: 0, stdout: '[[]]' };
-    if (sub?.includes('/reviews?') || sub?.includes('/comments?')) return { status: 0, stdout: '[[]]' };
+    if (sub?.includes('/reviews?')) return { status: 0, stdout: '[[]]' };
+    if (command === 'api' && sub === 'graphql') {
+      return { status: 0, stdout: JSON.stringify({
+        data: {
+          node: {
+            id: repository.node_id,
+            pullRequest: {
+              number: 42,
+              headRefOid: options.head,
+              baseRefOid: options.base,
+              reviewThreads: { pageInfo: { hasNextPage: false }, nodes: [] },
+            },
+          },
+        },
+      }) };
+    }
     if (command === 'api' && sub === 'repos/example/repo-harness/actions/runs/123') {
       return { status: 0, stdout: JSON.stringify({
         path: '.github/workflows/ci.yml', event: 'pull_request', head_sha: options.head, status: 'completed', conclusion: 'success',

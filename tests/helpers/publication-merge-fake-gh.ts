@@ -55,7 +55,7 @@ export interface PublicationMergeScenario {
   readonly head?: string;
   readonly base?: string;
   /** The required-check view; defaults to one Required / CI check with `checks`. */
-  readonly requiredChecks?: readonly { readonly name: string; readonly bucket: string; readonly link?: string; readonly workflow?: string }[];
+  readonly requiredChecks?: readonly { readonly name: string; readonly bucket: string; readonly link?: string; readonly workflow?: string; readonly conclusion?: string }[];
   /** The unfiltered check view the coverage rule reads. */
   readonly allChecks?: readonly { readonly name: string; readonly bucket: string }[];
   /** The REST pull-request files view; `previous_filename` marks a rename source. */
@@ -73,7 +73,7 @@ export interface PublicationMergeScenario {
   readonly unresolvedThreads?: number;
   /** Unresolved review threads that a bot started and no person answered. */
   readonly unansweredBotThreads?: number;
-  /** Review threads keyed by the numeric ID of the root comment. */
+  /** Review threads keyed by GraphQL `PRRT_` node ID (local) or numeric root comment ID (cloud). */
   readonly threadNodes?: Readonly<Record<string, { readonly pr?: number; readonly isResolved?: boolean; readonly reviewBody: string; readonly association?: string }>>;
   /** Make one thread reply or resolve fail: a provider 4xx refusal, or a transport EOF with an unknown outcome. */
   readonly failThread?: { readonly stage: 'reply' | 'resolve'; readonly id: string; readonly outcome: 'rejected' | 'unknown' | 'unconfirmed' };
@@ -130,11 +130,12 @@ function policyFile(text: string | null): FakeGhResponse {
   return ok({ type: 'file', path: '.ai/harness/policy.json', encoding: 'base64', content: Buffer.from(text).toString('base64') });
 }
 
-export function restCheckPages(checks: readonly { readonly name: string; readonly bucket: string; readonly link?: string; readonly workflow?: string }[], headSha: string) {
+/** `conclusion` overrides the REST conclusion that `bucket` implies for a completed run. */
+export function restCheckPages(checks: readonly { readonly name: string; readonly bucket: string; readonly link?: string; readonly workflow?: string; readonly conclusion?: string }[], headSha: string) {
   const conclusions: Record<string, string> = { pass: 'success', fail: 'failure', skipping: 'skipped', cancel: 'cancelled' };
   return [{ total_count: checks.length, check_runs: checks.map(check => ({
     name: check.name, head_sha: headSha, status: check.bucket === 'pending' ? 'in_progress' : 'completed',
-    conclusion: conclusions[check.bucket] ?? null, details_url: check.link ?? null,
+    conclusion: check.conclusion ?? conclusions[check.bucket] ?? null, details_url: check.link ?? null,
     app: check.workflow || check.link?.includes('/actions/runs/') ? { id: 15368, slug: 'github-actions' } : null,
   })) }];
 }
@@ -165,6 +166,14 @@ function maybeWaitBarrier(barrier: PublicationMergeScenario['postBarrier'], stag
   while (!existsSync(barrier.releaseFile) && Date.now() < deadline) {
     Atomics.wait(wait, 0, 0, 10);
   }
+}
+
+function graphqlQuery(args: readonly string[]): string {
+  return args.find(arg => arg.startsWith('query='))?.slice('query='.length) ?? '';
+}
+
+function graphqlVariable(args: readonly string[], name: string): string | undefined {
+  return args.find(arg => arg.startsWith(`${name}=`))?.slice(name.length + 1);
 }
 
 /** One fake provider answer. Unknown calls fail loudly so a test sees the missing fixture. */
@@ -213,10 +222,54 @@ export function fakeGhResponse(
     }
     return ok({ merged: true, sha: mergeSha, message: 'Pull Request successfully merged' });
   }
+  if (sub === 'graphql') {
+    const query = graphqlQuery(args);
+    const failThread = scenario.failThread;
+    if (failThread !== undefined && graphqlVariable(args, 'id') === failThread.id
+      && query.includes(failThread.stage === 'reply' ? 'addPullRequestReviewThreadReply' : 'resolveReviewThread')) {
+      if (failThread.outcome === 'unconfirmed') {
+        return ok(failThread.stage === 'reply'
+          ? { data: { addPullRequestReviewThreadReply: null } }
+          : { data: { resolveReviewThread: { thread: { isResolved: false } } } });
+      }
+      return { status: 1, stdout: '', stderr: failThread.outcome === 'rejected' ? 'gh: thread write refused (HTTP 422)' : 'gh: EOF' };
+    }
+    if (query.includes('addPullRequestReviewThreadReply')) {
+      return ok({ data: { addPullRequestReviewThreadReply: { comment: { url: `https://github.com/${REPOSITORY}/pull/${PR}#discussion_r1` } } } });
+    }
+    if (query.includes('resolveReviewThread')) {
+      const id = graphqlVariable(args, 'id');
+      if (scenario.stateful && id !== undefined) appendStatefulEntry(statePath, { kind: 'resolved_thread', value: { id } });
+      return ok({ data: { resolveReviewThread: { thread: { isResolved: true } } } });
+    }
+    if (query.includes('PullRequestReviewThread')) {
+      const threadId = graphqlVariable(args, 'id') ?? '';
+      const thread = scenario.threadNodes?.[threadId];
+      const resolvedInState = scenario.stateful === true
+        && readStatefulEntries(statePath).some(entry => entry.kind === 'resolved_thread' && entry.value.id === threadId);
+      return ok({ data: { node: thread === undefined ? null : {
+        __typename: 'PullRequestReviewThread',
+        isResolved: (thread.isResolved ?? false) || resolvedInState,
+        pullRequest: { number: thread.pr ?? PR, repository: { nameWithOwner: REPOSITORY } },
+        comments: { nodes: [{ pullRequestReview: { authorAssociation: thread.association ?? 'MEMBER', body: thread.reviewBody } }] },
+      } } });
+    }
+    return ok({ data: { node: { id: REPOSITORY_NODE, pullRequest: {
+      number: PR, headRefOid: headSha, baseRefOid: baseSha,
+      reviewThreads: { pageInfo: { hasNextPage: false }, nodes: [
+        ...Array.from({ length: scenario.unresolvedThreads ?? 0 }, () => ({ isResolved: false, comments: { nodes: [] } })),
+        ...Array.from({ length: scenario.unansweredBotThreads ?? 0 }, () => ({
+          isResolved: false,
+          comments: { pageInfo: { hasNextPage: false }, nodes: [{ author: { __typename: 'Bot' } }] },
+        })),
+      ] },
+    } } } });
+  }
   const pull = `${root}/pulls/${PR}`;
-  const threadNodes = Object.entries(scenario.threadNodes ?? {}).filter(([, thread]) => thread.pr === undefined || thread.pr === PR);
+  const numericThreadNodes = Object.entries(scenario.threadNodes ?? {})
+    .filter(([id, thread]) => /^[1-9][0-9]*$/u.test(id) && (thread.pr === undefined || thread.pr === PR));
   const reviewComments = [
-    ...threadNodes.map(([id]) => ({ id: Number(id), pull_request_review_id: Number(id) + 10000, user: { type: 'User' } })),
+    ...numericThreadNodes.map(([id]) => ({ id: Number(id), pull_request_review_id: Number(id) + 10000, user: { type: 'User' } })),
     ...Array.from({ length: (scenario.unresolvedThreads ?? 0) + (scenario.unansweredBotThreads ?? 0) }, (_, index) => ({
       id: 1000 + index, user: { type: index < (scenario.unresolvedThreads ?? 0) ? 'User' : 'Bot' },
     })),
@@ -276,7 +329,7 @@ export function fakeGhResponse(
     const persisted = scenario.stateful
       ? readStatefulEntries(statePath).filter((entry) => entry.kind === 'review').map((entry) => entry.value)
       : [];
-    const threadReviews = threadNodes.map(([id, thread]) => ({
+    const threadReviews = numericThreadNodes.map(([id, thread]) => ({
       id: Number(id) + 10000, body: thread.reviewBody, author_association: thread.association ?? 'MEMBER', state: 'COMMENTED',
     }));
     const reviews = [...seeded, ...persisted, ...threadReviews];

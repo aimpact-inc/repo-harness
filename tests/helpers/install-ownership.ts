@@ -2,11 +2,11 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSy
 import { tmpdir } from 'os';
 import { dirname, isAbsolute, join, relative, resolve } from 'path';
 import { versions } from '../../src/cli/installer/install-profile';
-import { installProfileStatePath } from '../../src/cli/installer/install-state';
+import { installProfileStatePath } from '../../src/effects/host-config/install-state';
 import { bunGlobalPackageRoot } from '../../src/cli/installer/skill-projection';
 import { sha256Prefixed } from '../../src/core/evidence/sha256';
 import type { PathRecord } from '../../src/core/host-config/types';
-import type { PluginId, PluginSelection } from '../../src/core/skill-surface/plugin-manifest';
+import type { InstallProfile, PluginId, PluginSelection } from '../../src/core/skill-surface/plugin-manifest';
 import { pathRecordHost, pathRecordKey, writePathRecords } from '../../src/effects/host-config/path-records';
 import { observeEntryIdentity, pathRecordEntry } from '../../src/effects/host-config/whole-path';
 import { hashManagedTree } from '../../src/effects/managed-tree';
@@ -118,10 +118,17 @@ export function recordLegacyInstallOwnership(paths: string[], env: NodeJS.Proces
     transaction_id: 'owned-upgrade-fixture', applied_at: new Date().toISOString(), ownership_manifest, previous: null }));
 }
 
-function writeInstallState(env: NodeJS.ProcessEnv, plugins: readonly PluginId[], selection: PluginSelection, transactionId: string): void {
+function writeInstallState(
+  env: NodeJS.ProcessEnv,
+  plugins: readonly PluginId[],
+  selection: PluginSelection,
+  transactionId: string,
+  profile?: InstallProfile,
+): void {
   const statePath = installStateFixturePath(env);
   mkdirSync(dirname(statePath), { recursive: true });
   writeFileSync(statePath, JSON.stringify({ protocol: 5, ...versions(plugins), selection,
+    ...(profile === undefined ? {} : { profile }),
     transaction_id: transactionId, applied_at: new Date().toISOString(), previous: null }));
 }
 
@@ -129,8 +136,13 @@ function writeInstallState(env: NodeJS.ProcessEnv, plugins: readonly PluginId[],
  * Record an install selection without managed surfaces, as `rh install --plugins <plugins>` leaves it.
  * `selection: 'all'` with a subset is an `all` state recorded before the other plugin ids existed.
  */
-export function recordPluginSelection(env: NodeJS.ProcessEnv, plugins: readonly PluginId[] = ['architecture'], selection: PluginSelection = [...plugins]): void {
-  writeInstallState(env, plugins, selection, 'plugin-selection-fixture');
+export function recordPluginSelection(
+  env: NodeJS.ProcessEnv,
+  plugins: readonly PluginId[] = ['architecture'],
+  selection: PluginSelection = [...plugins],
+  profile?: InstallProfile,
+): void {
+  writeInstallState(env, plugins, selection, 'plugin-selection-fixture', profile);
 }
 
 /**

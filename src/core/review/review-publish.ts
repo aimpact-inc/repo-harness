@@ -1,4 +1,5 @@
 import { isRecord } from '../evidence/is-record';
+import type { InstallProfile } from '../skill-surface/plugin-manifest';
 import { isReviewRuntimeId, type ReviewRuntimeId } from './review-runtimes';
 import { isBlockingSeverity, type ReviewSeverity } from './finding-severity';
 import type { ModelRelation } from './acceptance-receipt';
@@ -18,8 +19,9 @@ import type { ModelRelation } from './acceptance-receipt';
  *   opens no issue (`finding-severity.ts`).
  * - P3 findings are NITs. They carry no location, so they can appear only in
  *   the review body.
- * - `confirmed_fixed` names, by REST root comment ID, the earlier-round review
- *   threads whose fix this round confirms. Publish resolves only those.
+ * - `confirmed_fixed` names, by GraphQL `PRRT_` thread node ID on `local` or
+ *   REST root comment ID on `cloud`, the earlier-round review threads whose
+ *   fix this round confirms. Publish resolves only those.
  *
  * The only way to build one is to pass the closed validator below. Published
  * text is rendered from this document alone; caller arguments never change it.
@@ -103,8 +105,12 @@ const RECEIPT_EXAMPLE = {
   model_relation: '<different-family, same-family or unknown>',
   summary: '<one paragraph>',
   findings: [BLOCKING_EXAMPLE, P2_EXAMPLE, NIT_EXAMPLE],
-  confirmed_fixed: ['<root comment IDs of earlier-round threads whose fixes you confirmed at this head, or use []>'],
+  confirmed_fixed: ['<node IDs of earlier-round threads whose fixes you confirmed at this head, or use []>'],
 } satisfies Record<keyof ReviewPublishReceipt, unknown>;
+
+const CLOUD_CONFIRMED_FIXED_EXAMPLE = [
+  '<root comment IDs of earlier-round threads whose fixes you confirmed at this head, or use []>',
+] as const;
 
 /** The one-line receipt example in the review packet. Its keys define the validator's closed shape. */
 export function receiptSkeleton(values: {
@@ -112,15 +118,24 @@ export function receiptSkeleton(values: {
   readonly subject_sha: string;
   readonly risk_tier: 'medium' | 'high';
   readonly harness: SeatReviewHarness;
-}): string {
+}, profile: InstallProfile = 'local'): string {
   const { round, subject_sha, risk_tier, harness } = values;
-  return JSON.stringify({ ...RECEIPT_EXAMPLE, round, subject_sha, risk_tier, reviewer: { ...RECEIPT_EXAMPLE.reviewer, harness } });
+  const confirmed_fixed = profile === 'cloud' ? CLOUD_CONFIRMED_FIXED_EXAMPLE : RECEIPT_EXAMPLE.confirmed_fixed;
+  return JSON.stringify({ ...RECEIPT_EXAMPLE, round, subject_sha, risk_tier, reviewer: { ...RECEIPT_EXAMPLE.reviewer, harness }, confirmed_fixed });
 }
 
 const MAX_TEXT = 20_000;
 const MAX_PATH = 1_024;
+export const REVIEW_THREAD_NODE_ID = /^PRRT_[A-Za-z0-9_=-]{1,251}$/u;
 export const REVIEW_ROOT_COMMENT_ID = /^[1-9][0-9]*$/u;
 const REVIEW_MARKER = /^repo-harness acceptance review\nRound: ([1-9][0-9]*)\n/;
+
+export function isReviewThreadId(value: unknown, profile: InstallProfile = 'local'): value is string {
+  if (typeof value !== 'string') return false;
+  return profile === 'cloud'
+    ? REVIEW_ROOT_COMMENT_ID.test(value) && Number.isSafeInteger(Number(value))
+    : REVIEW_THREAD_NODE_ID.test(value);
+}
 
 function invalid(message: string): never {
   throw new Error('review publish receipt is invalid: ' + message);
@@ -186,7 +201,7 @@ function finding(value: unknown, index: number): ReviewPublishFinding {
     : Object.freeze({ ...location, severity, trigger: text(value.trigger, 'finding.trigger') });
 }
 
-export function validateReviewPublishReceipt(value: unknown): ReviewPublishReceipt {
+export function validateReviewPublishReceipt(value: unknown, profile: InstallProfile = 'local'): ReviewPublishReceipt {
   if (!isRecord(value)) invalid('document must be an object');
   if (value.protocol !== PROTOCOL) invalid(`protocol must be ${PROTOCOL}; a P0 or P1 finding requires trigger`);
   exactFields(value, Object.keys(RECEIPT_EXAMPLE), 'receipt');
@@ -211,7 +226,11 @@ export function validateReviewPublishReceipt(value: unknown): ReviewPublishRecei
   if (value.verdict === 'FAIL' && blocking.length === 0) invalid('FAIL requires at least one P0 or P1 finding');
   if (!Array.isArray(value.confirmed_fixed)) invalid('confirmed_fixed must be an array');
   const confirmed = value.confirmed_fixed.map((entry) => {
-    if (typeof entry !== 'string' || !REVIEW_ROOT_COMMENT_ID.test(entry) || !Number.isSafeInteger(Number(entry))) invalid('confirmed_fixed entries must be review thread root comment IDs');
+    if (!isReviewThreadId(entry, profile)) {
+      invalid(profile === 'cloud'
+        ? 'confirmed_fixed entries must be review thread root comment IDs'
+        : 'confirmed_fixed entries must be review thread node ids');
+    }
     return entry;
   });
   if (new Set(confirmed).size !== confirmed.length) invalid('confirmed_fixed ids must be unique');

@@ -1,5 +1,7 @@
 import { spawnSync } from 'child_process';
 import type { RequiredCheckTestExecutionV1 } from '../../core/evidence/test-execution-evidence';
+import type { InstallProfile } from '../../core/skill-surface/plugin-manifest';
+import { readRecordedInstallProfile } from '../host-config/install-state';
 import { readTestExecutionEvidence } from './test-execution-evidence';
 
 export type ReadinessErrorCode =
@@ -23,6 +25,7 @@ export interface ProviderTransportInput {
   readonly repo_root: string;
   readonly repository?: string;
   readonly gh_bin?: string;
+  readonly env?: NodeJS.ProcessEnv;
   readonly gh_runner?: (args: readonly string[]) => { readonly status: number; readonly stdout: string; readonly stderr?: string };
   readonly test_execution_reader?: (request: ProviderTestExecutionRequest) => RequiredCheckTestExecutionV1;
   readonly fatal_read_error?: (error: unknown) => boolean;
@@ -63,6 +66,7 @@ export type ProviderJsonValue =
   | { readonly [key: string]: ProviderJsonValue };
 
 export interface ProviderReader {
+  readonly profile: InstallProfile;
   readonly fail: ReadinessFail;
   readonly object: (value: unknown, label: string) => Record<string, unknown>;
   readonly string: (value: unknown, label: string) => string;
@@ -147,6 +151,7 @@ function readTestExecutionSync(
 }
 
 export function createProviderReader(input: ProviderTransportInput, fail: ReadinessFail): ProviderReader {
+  const profile = readRecordedInstallProfile(input.env);
   const object = (value: unknown, label: string): Record<string, unknown> => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
       fail('provider_data_incomplete', `${label} must be an object`);
@@ -204,5 +209,5 @@ export function createProviderReader(input: ProviderTransportInput, fail: Readin
     return request.value;
   };
 
-  return { fail, object, string, gh, ghOptional, driveRequests };
+  return { profile, fail, object, string, gh, ghOptional, driveRequests };
 }

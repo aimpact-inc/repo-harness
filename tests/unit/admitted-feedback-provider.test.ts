@@ -19,8 +19,10 @@ function provider(options: { repositoryId?: number; head?: string; base?: string
       body: '', changed_files: 0, mergeable: true,
     });
     if (endpoint.includes('/check-runs?')) return json([{ total_count: 0, check_runs: [] }]);
-    if (endpoint.includes('/pulls/7/comments?')) return json([[{ id: 101, in_reply_to_id: null, updated_at: '2026-10-25T00:00:00Z' }]]);
-    if (endpoint === 'repos/acme/widgets/pulls/7/ccr/review_threads') return json(options.truncated ? [] : [{ comment_ids: [101], resolved: false }]);
+    if (endpoint === 'graphql') return json({ data: { node: { pullRequest: { reviewThreads: {
+      pageInfo: { hasNextPage: Boolean(options.truncated), endCursor: null },
+      nodes: [{ id: 'THREAD_1', isResolved: false, updatedAt: '2026-10-25T00:00:00Z' }],
+    } } } } });
     if (endpoint.includes('/pulls/7/reviews?')) return json([[]]);
     return { status: 1, stdout: '', stderr: 'unexpected fixture request' };
   };
@@ -28,7 +30,7 @@ function provider(options: { repositoryId?: number; head?: string; base?: string
 test('feedback observes selected provider identity and retains complete event facts', () => {
   const events = observeGitHubFeedback(subject, { repo_root: '.', gh_runner: provider() });
   expect(events).toHaveLength(1);
-  expect(events[0]).toMatchObject({ publication_id: subject.publication_id, provider_event_id: '101', head_sha: head });
+  expect(events[0]).toMatchObject({ publication_id: subject.publication_id, provider_event_id: 'THREAD_1', head_sha: head });
   expect(() => observeGitHubFeedback(subject, { repo_root: '.', gh_runner: provider({ repositoryId: 43 }) })).toThrow();
   expect(() => observeGitHubFeedback(subject, { repo_root: '.', gh_runner: provider({ head: 'c'.repeat(40) }) })).toThrow();
   expect(() => observeGitHubFeedback(subject, { repo_root: '.', gh_runner: provider({ base: 'c'.repeat(40) }) })).toThrow();
@@ -36,6 +38,6 @@ test('feedback observes selected provider identity and retains complete event fa
 });
 test('feedback accepts a PR into a default branch other than main and refuses other targets', () => {
   const trunk = observeGitHubFeedback(subject, { repo_root: '.', gh_runner: provider({ baseRef: 'trunk', defaultBranch: 'trunk' }) });
-  expect(trunk.map(event => event.provider_event_id)).toEqual(['101']);
+  expect(trunk.map(event => event.provider_event_id)).toEqual(['THREAD_1']);
   expect(() => observeGitHubFeedback(subject, { repo_root: '.', gh_runner: provider({ baseRef: 'main', defaultBranch: 'trunk' }) })).toThrow();
 });

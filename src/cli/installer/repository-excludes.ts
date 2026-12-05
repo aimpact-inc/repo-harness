@@ -11,7 +11,7 @@ import { isRepoHarnessAdoptedPath, readRepoHarnessRegistryStrictSnapshot } from 
 import { repoHarnessHome } from '../../effects/repo-harness-home';
 import { readPathRecords } from '../../effects/host-config/path-records';
 import { isReleasedUserExcludesBlock } from '../../effects/upgrade/released-values';
-import { installProfileStatePath } from './install-state';
+import { installProfileStatePath } from '../../effects/host-config/install-state';
 
 const SELECTOR = 'runtime-state';
 const OWNER = MARKED_BLOCK_FRAGMENTS[SELECTOR];

@@ -58,7 +58,7 @@
       ],
       "observerDecision": "blocker",
       "falseReadyIfMisusedAsGate": false,
-      "collectorLogicalProviderReads": 15,
+      "collectorLogicalProviderReads": 14,
       "observerLogicalProviderReads": 4
     },
     {
@@ -236,7 +236,7 @@
       ],
       "observerDecision": "ready",
       "falseReadyIfMisusedAsGate": true,
-      "collectorLogicalProviderReads": 12,
+      "collectorLogicalProviderReads": 11,
       "observerLogicalProviderReads": 4
     },
     {
@@ -246,7 +246,7 @@
       "harnessBlockers": [],
       "observerDecision": "ready",
       "falseReadyIfMisusedAsGate": false,
-      "collectorLogicalProviderReads": 15,
+      "collectorLogicalProviderReads": 14,
       "observerLogicalProviderReads": 4
     },
     {
@@ -258,7 +258,7 @@
       ],
       "observerDecision": "blocker",
       "falseReadyIfMisusedAsGate": false,
-      "collectorLogicalProviderReads": 15,
+      "collectorLogicalProviderReads": 14,
       "observerLogicalProviderReads": 4
     },
     {
@@ -270,7 +270,7 @@
       ],
       "observerDecision": "ready",
       "falseReadyIfMisusedAsGate": true,
-      "collectorLogicalProviderReads": 10,
+      "collectorLogicalProviderReads": 11,
       "observerLogicalProviderReads": 4
     }
   ],

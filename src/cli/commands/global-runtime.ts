@@ -48,7 +48,7 @@ import {
   enabledPlugins,
   readRecordedInstallState,
   type InstallProfile,
-} from "../installer/install-state";
+} from "../../effects/host-config/install-state";
 import { installSelectionCommand, ownerEnabled, type PluginId } from "../../core/skill-surface/plugin-manifest";
 import { compareHcVersions, HC_MIN_VERSION, HC_RELEASE_ASSETS, type HcReleaseAsset } from "../../core/terminal/herdr-pin";
 import {

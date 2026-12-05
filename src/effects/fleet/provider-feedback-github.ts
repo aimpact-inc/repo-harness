@@ -5,6 +5,8 @@ import { MergeReadinessError, observeProviderReadinessIdentity } from '../public
 import type { PullRequestSelectionV2 } from '../../core/publication/merge-readiness';
 import { buildFeedbackEvent, type FeedbackCheckConclusion, type FeedbackEventV1, type FeedbackMergeability } from '../../core/publication/feedback';
 import { type TaskMessageClaim } from '../../core/messages/task-message-claim';
+import type { InstallProfile } from '../../core/skill-surface/plugin-manifest';
+import { readRecordedInstallProfile } from '../host-config/install-state';
 import { readRestReviewThreads, readReviewRows } from '../publication/merge-readiness-reviews';
 import type { ProviderJsonValue } from '../publication/merge-readiness-transport';
 
@@ -44,6 +46,7 @@ export interface GhRunResult {
 export interface FeedbackObservationInput {
   readonly repo_root: string;
   readonly gh_bin?: string;
+  readonly env?: NodeJS.ProcessEnv;
   /** Test seam. Production invokes the configured gh binary. */
   readonly gh_runner?: (args: readonly string[]) => GhRunResult;
 }
@@ -83,6 +86,17 @@ export class TornReadError extends Error {
   }
 }
 
+const REVIEW_THREAD_QUERY = [
+  'query($repoId:ID!,$number:Int!,$after:String){',
+  'node(id:$repoId){... on Repository{pullRequest(number:$number){reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor}nodes{id isResolved updatedAt}}}}}}',
+].join('');
+
+const SHOW_REVIEW_THREAD_QUERY = [
+  'query($id:ID!,$after:String){',
+  'node(id:$id){... on PullRequestReviewThread{id isResolved comments(first:100,after:$after){pageInfo{hasNextPage endCursor}nodes{id body url}}}}',
+  '}',
+].join('');
+
 const MAX_PROVIDER_PAGES = 100;
 const CHECK_RUN_STATUSES = new Set(['QUEUED', 'IN_PROGRESS', 'COMPLETED', 'WAITING', 'PENDING', 'REQUESTED']);
 const CHECK_RUN_CONCLUSIONS = new Set([
@@ -114,6 +128,11 @@ function requiredString(value: unknown, label: string, id = false): string {
   return value;
 }
 
+function requiredBoolean(value: unknown, label: string): boolean {
+  if (typeof value !== 'boolean') throw providerShape(`${label} must be a boolean`);
+  return value;
+}
+
 function ghJson(input: FeedbackObservationInput, args: readonly string[]): ProviderJsonValue {
   args = [...args, '--hostname', 'github.com'];
   const result = input.gh_runner?.(args) ?? spawnSync(input.gh_bin ?? process.env.REPO_HARNESS_GH_BIN ?? 'gh', [...args], {
@@ -140,7 +159,7 @@ function identityBytes(identity: ProviderIdentity): string {
 export function observeIdentity(receipt: FeedbackSubject, input: FeedbackObservationInput): ProviderIdentity {
   let selected: ReturnType<typeof observeProviderReadinessIdentity>;
   try { selected = observeProviderReadinessIdentity({ ...receipt.selection, repo_root: input.repo_root,
-    gh_bin: input.gh_bin, gh_runner: input.gh_runner ? args => {
+    gh_bin: input.gh_bin, env: input.env, gh_runner: input.gh_runner ? args => {
       const result = input.gh_runner!(args);
       if (result.error || result.status === null) throw providerFailure('provider identity observation failed', result.error);
       return { status: result.status, stdout: result.stdout, stderr: result.stderr };
@@ -231,6 +250,67 @@ function pullPath(selection: PullRequestSelectionV2): string {
   return `repos/${selection.repository}/pulls/${selection.pr_number}`;
 }
 
+function graphValue(
+  input: FeedbackObservationInput,
+  query: string,
+  scalars: readonly [string, string][],
+  after: string | null,
+): Record<string, unknown> {
+  const args = ['api', 'graphql', '-f', `query=${query}`];
+  for (const [name, value] of scalars) args.push('-F', `${name}=${value}`);
+  if (after !== null) args.push('-F', `after=${after}`);
+  const graph = asObject(ghJson(input, args), 'provider GraphQL result');
+  if (Object.hasOwn(graph, 'errors')) {
+    if (!Array.isArray(graph.errors)) throw providerShape('provider GraphQL errors must be an array');
+    if (graph.errors.length > 0) throw providerIncomplete('provider GraphQL response contains errors');
+  }
+  return graph;
+}
+
+function graphPage(value: unknown, label: string): { readonly has_next_page: boolean; readonly end_cursor: string | null; readonly nodes: readonly unknown[] } {
+  const connection = asObject(value, label);
+  const info = asObject(connection.pageInfo, `${label}.pageInfo`);
+  const hasNextPage = requiredBoolean(info.hasNextPage, `${label}.pageInfo.hasNextPage`);
+  const endCursor = info.endCursor;
+  if (endCursor !== null && (typeof endCursor !== 'string' || endCursor.length === 0)) {
+    throw providerShape(`${label}.pageInfo.endCursor is invalid`);
+  }
+  if (hasNextPage && endCursor === null) throw providerIncomplete(`${label} pagination is incomplete`);
+  if (!Array.isArray(connection.nodes)) throw providerShape(`${label}.nodes must be an array`);
+  return Object.freeze({ has_next_page: hasNextPage, end_cursor: endCursor as string | null, nodes: connection.nodes });
+}
+
+function nextPageCursor(
+  value: ReturnType<typeof graphPage>,
+  label: string,
+  seenCursors: Set<string>,
+): string | null {
+  if (!value.has_next_page) return null;
+  const cursor = value.end_cursor;
+  if (cursor === null) throw providerIncomplete(`${label} pagination is incomplete`);
+  if (seenCursors.has(cursor)) throw providerIncomplete(`${label} pagination cursor repeated`);
+  seenCursors.add(cursor);
+  return cursor;
+}
+
+function showGraphNode(
+  input: FeedbackObservationInput,
+  query: string,
+  id: string,
+  after: string | null = null,
+): Record<string, unknown> {
+  const graph = graphValue(input, query, [['id', id]], after);
+  if (Array.isArray(graph.errors) && graph.errors.length > 0) {
+    throw providerIncomplete('provider GraphQL response contains errors');
+  }
+  const data = asObject(graph.data, 'provider GraphQL data');
+  const node = asObject(data.node, 'provider feedback node');
+  if (requiredString(node.id, 'provider feedback node id', true) !== id) {
+    throw providerShape('provider feedback node does not match the requested provider event id');
+  }
+  return node;
+}
+
 function reviewThreads(input: FeedbackObservationInput, selection: PullRequestSelectionV2) {
   try {
     return readRestReviewThreads(args => ghJson(input, args), pullPath(selection));
@@ -240,18 +320,51 @@ function reviewThreads(input: FeedbackObservationInput, selection: PullRequestSe
   }
 }
 
-function unresolvedReviewEvents(identity: ProviderIdentity, receipt: FeedbackSubject, input: FeedbackObservationInput): readonly FeedbackEventV1[] {
-  return reviewThreads(input, receipt.selection).flatMap(thread => {
-    if (thread.resolved) return [];
-    const id = String(thread.root_id);
-    const updatedAt = thread.comments.map(comment => requiredString(comment.updated_at, 'review thread comment updated_at')).sort().at(-1)!;
-    return [buildFeedbackEvent({
-      provider: 'github', provider_event_id: id, publication_id: receipt.publication_id, head_sha: receipt.head_sha,
-      failing_check_ids: [], failing_checks: [], unresolved_review_thread_ids: [id], changes_requested_review_ids: [],
-      mergeability: identity.mergeability, summary: `GitHub review thread ${id} remains unresolved`,
-      provider_url: identity.provider_url, observed_at: updatedAt,
-    })];
-  });
+function unresolvedReviewEvents(
+  identity: ProviderIdentity,
+  receipt: FeedbackSubject,
+  input: FeedbackObservationInput,
+  profile: InstallProfile,
+): readonly FeedbackEventV1[] {
+  if (profile === 'cloud') {
+    return reviewThreads(input, receipt.selection).flatMap(thread => {
+      if (thread.resolved) return [];
+      const id = String(thread.root_id);
+      const updatedAt = thread.comments.map(comment => requiredString(comment.updated_at, 'review thread comment updated_at')).sort().at(-1)!;
+      return [buildFeedbackEvent({
+        provider: 'github', provider_event_id: id, publication_id: receipt.publication_id, head_sha: receipt.head_sha,
+        failing_check_ids: [], failing_checks: [], unresolved_review_thread_ids: [id], changes_requested_review_ids: [],
+        mergeability: identity.mergeability, summary: `GitHub review thread ${id} remains unresolved`,
+        provider_url: identity.provider_url, observed_at: updatedAt,
+      })];
+    });
+  }
+  const events: FeedbackEventV1[] = [];
+  let after: string | null = null;
+  let pageCount = 0;
+  const seenCursors = new Set<string>();
+  do {
+    if (pageCount >= MAX_PROVIDER_PAGES) throw providerIncomplete(`provider review threads pagination exceeds ${MAX_PROVIDER_PAGES} pages`);
+    pageCount += 1;
+    const graph = graphValue(input, REVIEW_THREAD_QUERY, [['repoId', identity.provider_repo_id], ['number', String(receipt.pr_number)]], after);
+    const data = asObject(graph.data, 'provider GraphQL data');
+    const repository = asObject(data.node, 'provider repository node');
+    const pr = asObject(repository.pullRequest, 'provider pull request node');
+    const threads = graphPage(pr.reviewThreads, 'provider review threads');
+    for (const entry of threads.nodes) {
+      const thread = asObject(entry, 'provider review thread');
+      const id = requiredString(thread.id, 'provider review thread id', true);
+      if (requiredBoolean(thread.isResolved, 'provider review thread isResolved')) continue;
+      events.push(buildFeedbackEvent({
+        provider: 'github', provider_event_id: id, publication_id: receipt.publication_id, head_sha: receipt.head_sha,
+        failing_check_ids: [], failing_checks: [], unresolved_review_thread_ids: [id], changes_requested_review_ids: [],
+        mergeability: identity.mergeability, summary: `GitHub review thread ${id} remains unresolved`,
+        provider_url: identity.provider_url, observed_at: requiredString(thread.updatedAt, 'provider review thread updatedAt'),
+      }));
+    }
+    after = nextPageCursor(threads, 'provider review threads', seenCursors);
+  } while (after !== null);
+  return events;
 }
 
 function reviews(input: FeedbackObservationInput, selection: PullRequestSelectionV2) {
@@ -285,10 +398,11 @@ function changesRequestedReviewEvents(identity: ProviderIdentity, receipt: Feedb
  * identity read changes; partial pages and unknown enums are never accepted.
  */
 export function observeGitHubFeedback(receipt: FeedbackSubject, input: FeedbackObservationInput): readonly FeedbackEventV1[] {
+  const profile = readRecordedInstallProfile(input.env);
   const before = observeIdentity(receipt, input);
   const events = [
     ...failedCheckEvents(before, receipt, input),
-    ...unresolvedReviewEvents(before, receipt, input),
+    ...unresolvedReviewEvents(before, receipt, input, profile),
     ...changesRequestedReviewEvents(before, receipt, input),
   ];
   const after = observeIdentity(receipt, input);
@@ -328,12 +442,34 @@ export function checkRunBody(input: FeedbackDetailInput, providerEventId: string
 }
 
 export function reviewThreadBody(input: FeedbackDetailInput, providerEventId: string): string {
-  const thread = reviewThreads(input, input.selection).find(value => String(value.root_id) === providerEventId);
-  if (thread === undefined) throw providerIncomplete('provider review thread is unavailable');
-  return thread.comments.map(comment => {
-    const url = requiredString(comment.html_url, 'provider review thread comment URL');
-    return `${url}\n${optionalDisplayText(comment.body, 'provider review thread comment body')}`;
-  }).join('\n\n');
+  const profile = readRecordedInstallProfile(input.env);
+  if (profile === 'cloud') {
+    const thread = reviewThreads(input, input.selection).find(value => String(value.root_id) === providerEventId);
+    if (thread === undefined) throw providerIncomplete('provider review thread is unavailable');
+    return thread.comments.map(comment => {
+      const url = requiredString(comment.html_url, 'provider review thread comment URL');
+      return `${url}\n${optionalDisplayText(comment.body, 'provider review thread comment body')}`;
+    }).join('\n\n');
+  }
+  const bodies: string[] = [];
+  let after: string | null = null;
+  let pageCount = 0;
+  const seenCursors = new Set<string>();
+  do {
+    if (pageCount >= MAX_PROVIDER_PAGES) throw providerIncomplete(`provider review thread comments pagination exceeds ${MAX_PROVIDER_PAGES} pages`);
+    pageCount += 1;
+    const node = showGraphNode(input, SHOW_REVIEW_THREAD_QUERY, providerEventId, after);
+    const comments = graphPage(node.comments, 'provider review thread comments');
+    for (const entry of comments.nodes) {
+      const comment = asObject(entry, 'provider review thread comment');
+      requiredString(comment.id, 'provider review thread comment id', true);
+      const url = requiredString(comment.url, 'provider review thread comment URL');
+      const body = optionalDisplayText(comment.body, 'provider review thread comment body');
+      bodies.push(`${url}\n${body}`);
+    }
+    after = nextPageCursor(comments, 'provider review thread comments', seenCursors);
+  } while (after !== null);
+  return bodies.join('\n\n');
 }
 
 export function reviewBody(input: FeedbackDetailInput, providerEventId: string): string {

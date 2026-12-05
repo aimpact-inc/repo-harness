@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { recordPluginSelection } from '../helpers/install-ownership';
 import { restCheckPages } from '../helpers/publication-merge-fake-gh';
 import { selectAttemptTestArtifacts, testArtifactAttempt, type RequiredCheckTestExecutionV1 } from '../../src/core/evidence/test-execution-evidence';
 import { readTestExecutionEvidence } from '../../src/effects/publication/test-execution-evidence';
@@ -70,7 +71,8 @@ function fakeGh(options: FakeGhOptions = {}): NonNullable<PublicationReadinessIn
     if (isCheckRead(args)) return checkReply([...requiredChecks, ...(options.allChecks ?? []).filter(check => check.name !== REQUIRED_CI)]);
     if (args[1]?.includes('/status?')) return json([{ total_count: 0, statuses: [] }]);
     if (args[1]?.includes('/rules/branches/')) return json([[]]);
-    if (args[1]?.endsWith('/comments?per_page=100') || args[1]?.endsWith('/reviews?per_page=100')) return json([[]]);
+    if (args[1]?.endsWith('/reviews?per_page=100')) return json([[]]);
+    if (command === 'api graphql') return json(reviewGraph());
     if (args[0] === 'api' && args[1]?.startsWith('repos/example/repo-harness/pulls/42/files?')) {
       const page = Number(new URLSearchParams(args[1].slice(args[1].indexOf('?') + 1)).get('page'));
       const pages = options.changedFilePages
@@ -95,6 +97,19 @@ function fakeGh(options: FakeGhOptions = {}): NonNullable<PublicationReadinessIn
 
 const PR_PATH = 'repos/example/repo-harness/pulls/42';
 const restRepo = { id: 1001, node_id: receipt.provider_repo_id, full_name: 'example/repo-harness', default_branch: receipt.target_ref };
+const reviewGraph = (baseSha = BASE) => ({
+  data: {
+    node: {
+      id: receipt.provider_repo_id,
+      pullRequest: {
+        number: receipt.pr_number,
+        headRefOid: HEAD,
+        baseRefOid: baseSha,
+        reviewThreads: { pageInfo: { hasNextPage: false }, nodes: [] as Record<string, unknown>[] },
+      },
+    },
+  },
+});
 const json = (value: unknown) => ({ status: 0, stdout: JSON.stringify(value) });
 const isPrRead = (args: readonly string[]) => args[1] === PR_PATH;
 const isCheckRead = (args: readonly string[]) => args[1]?.includes('/check-runs?') === true;
@@ -414,17 +429,10 @@ test('ordinary PR consumer uses trusted CI head/base once and needs no local art
 
 test.each(['changes', 'threads', 'bot-thread-unanswered', 'bot-thread-answered', 'bot-thread-resolved', 'deleted-author-threads',
   'thread-comments-malformed', 'dismissed', 'approved', 'outdated-unresolved', 'review-truncated', 'threads-truncated', 'malformed',
-  'wrong-head', 'wrong-pr', 'wrong-repo', 'unavailable'])('the ordinary consumer enforces provider review state: %s', scenario => {
+  'graphql-error', 'wrong-head', 'wrong-pr', 'wrong-repo', 'unavailable'])('the ordinary consumer enforces provider review state: %s', scenario => {
   const source = passingGh();
   const gh_runner: NonNullable<PublicationReadinessInput['gh_runner']> = args => {
     const path = args[1];
-    if (isPrRead(args)) {
-      const pr = JSON.parse(source(args).stdout);
-      if (scenario === 'wrong-pr') pr.number = 43;
-      if (scenario === 'wrong-repo') pr.base.repo.id = 999;
-      if (scenario === 'wrong-head') pr.head.sha = '9'.repeat(40);
-      return json(pr);
-    }
     if (path?.includes('/reviews?')) {
       if (scenario === 'unavailable') return { status: 1, stdout: '', stderr: 'provider unavailable' };
       if (scenario === 'review-truncated') return json([]);
@@ -432,18 +440,23 @@ test.each(['changes', 'threads', 'bot-thread-unanswered', 'bot-thread-answered',
       const state = reviewStates[scenario];
       return json([state === undefined ? [] : [{ id: 1, state, user: { id: 2 } }, { id: 2, state: 'COMMENTED', user: { id: 2 } }]]);
     }
-    if (path?.includes('/comments?')) {
-      if (scenario === 'thread-comments-malformed') return json([{}]);
-      const bot = scenario.startsWith('bot-thread');
-      const thread = ['threads', 'outdated-unresolved', 'deleted-author-threads', 'threads-truncated'].includes(scenario) || bot;
-      if (!thread) return json([[]]);
-      const root = { id: 1, user: scenario === 'deleted-author-threads' ? null : { type: bot ? 'Bot' : 'User' } };
-      const reply = { id: 2, in_reply_to_id: 1, user: { type: scenario === 'bot-thread-answered' ? 'User' : 'Bot' } };
-      return json([bot ? [root, reply] : [root]]);
-    }
-    if (path?.endsWith('/ccr/review_threads')) {
-      if (scenario === 'threads-truncated') return json([]);
-      return json([{ comment_ids: scenario.startsWith('bot-thread') ? [1, 2] : [1], resolved: scenario === 'bot-thread-resolved' }]);
+    if (args[0] === 'api' && path === 'graphql') {
+      const graph = reviewGraph();
+      const pr = graph.data.node.pullRequest;
+      const bot = { author: { __typename: 'Bot' } };
+      if (scenario === 'threads' || scenario === 'outdated-unresolved') pr.reviewThreads.nodes = [{ isResolved: false, comments: { nodes: [{ author: { __typename: 'User' } }] } }];
+      if (scenario === 'bot-thread-unanswered') pr.reviewThreads.nodes = [{ isResolved: false, comments: { pageInfo: { hasNextPage: false }, nodes: [bot, bot] } }];
+      if (scenario === 'bot-thread-answered') pr.reviewThreads.nodes = [{ isResolved: false, comments: { pageInfo: { hasNextPage: false }, nodes: [bot, { author: { __typename: 'User' } }] } }];
+      if (scenario === 'bot-thread-resolved') pr.reviewThreads.nodes = [{ isResolved: true, comments: { pageInfo: { hasNextPage: false }, nodes: [bot] } }];
+      if (scenario === 'deleted-author-threads') pr.reviewThreads.nodes = [{ isResolved: false, comments: { nodes: [{ author: null }] } }];
+      if (scenario === 'thread-comments-malformed') pr.reviewThreads.nodes = [{ isResolved: false, comments: {} }];
+      if (scenario === 'outdated-unresolved') Object.assign(pr.reviewThreads.nodes[0]!, { isOutdated: true });
+      if (scenario === 'threads-truncated') pr.reviewThreads.pageInfo.hasNextPage = true;
+      if (scenario === 'wrong-head') pr.headRefOid = '9'.repeat(40);
+      if (scenario === 'wrong-pr') pr.number = 43;
+      if (scenario === 'wrong-repo') graph.data.node.id = 'R_other';
+      if (scenario === 'graphql-error') Object.assign(graph, { errors: [{ message: 'partial response' }] });
+      return json(graph);
     }
     return source(args);
   };
@@ -454,6 +467,87 @@ test.each(['changes', 'threads', 'bot-thread-unanswered', 'bot-thread-answered',
     : ['bot-thread-answered', 'bot-thread-resolved', 'dismissed', 'approved'].includes(scenario) ? []
     : [scenario === 'unavailable' ? 'provider_unavailable' : 'provider_data_incomplete'];
   expect(verdict.blockers.map(blocker => blocker.code)).toEqual(expected);
+});
+
+test('merge-readiness review threads split by recorded install profile with no cross-path fallback', () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), 'readiness-profile-split-'));
+  try {
+    const localHome = join(tempRoot, 'local-home');
+    const cloudHome = join(tempRoot, 'cloud-home');
+    const localEnv = { ...process.env, HOME: localHome };
+    const cloudEnv = { ...process.env, HOME: cloudHome };
+    recordPluginSelection(localEnv, ['architecture'], ['architecture'], 'local');
+    recordPluginSelection(cloudEnv, ['architecture', 'product'], ['architecture', 'product'], 'cloud');
+    const source = passingGh();
+
+    // Local profile: reads GraphQL reviewThreads, never touches ccr/review_threads, fails closed on GraphQL outage.
+    const localCalls: string[][] = [];
+    const localVerdict = collectPullRequestMergeReadiness({
+      ...input,
+      env: localEnv,
+      gh_runner: args => {
+        localCalls.push([...args]);
+        if (args[0] === 'api' && args[1] === 'graphql') {
+          const graph = reviewGraph();
+          graph.data.node.pullRequest.reviewThreads.nodes = [{ isResolved: false, comments: { nodes: [{ author: { __typename: 'User' } }] } }];
+          return json(graph);
+        }
+        return source(args);
+      },
+    });
+    expect(localVerdict.blockers.map(blocker => blocker.code)).toEqual(['unresolved_threads']);
+    expect(localCalls.some(args => args[0] === 'api' && args[1] === 'graphql')).toBe(true);
+    expect(localCalls.some(args => args[1]?.includes('/ccr/review_threads') || args[1]?.endsWith('/comments?per_page=100'))).toBe(false);
+
+    const localFailedCalls: string[][] = [];
+    const localFailed = collectPullRequestMergeReadiness({
+      ...input,
+      env: localEnv,
+      gh_runner: args => {
+        localFailedCalls.push([...args]);
+        if (args[0] === 'api' && args[1] === 'graphql') return { status: 1, stdout: '', stderr: 'gh: HTTP 403' };
+        return source(args);
+      },
+    });
+    expect(localFailed.blockers.map(blocker => blocker.code)).toEqual(['provider_unavailable']);
+    expect(localFailedCalls.some(args => args[1]?.includes('/ccr/review_threads'))).toBe(false);
+
+    // Cloud profile: reads REST comments + ccr/review_threads, never calls GraphQL, fails closed on CCR failure.
+    for (const [scenario, expected] of [
+      ['threads', ['unresolved_threads']],
+      ['bot-unanswered', ['unanswered_bot_threads']],
+      ['bot-answered', []],
+      ['truncated', ['provider_data_incomplete']],
+      ['ccr-404', ['provider_unavailable']],
+    ] as const) {
+      const cloudCalls: string[][] = [];
+      const verdict = collectPullRequestMergeReadiness({
+        ...input,
+        env: cloudEnv,
+        gh_runner: args => {
+          cloudCalls.push([...args]);
+          const path = args[1] ?? '';
+          if (path.endsWith('/comments?per_page=100')) {
+            const bot = scenario.startsWith('bot-');
+            const root = { id: 1, user: { type: bot ? 'Bot' : 'User' } };
+            const reply = { id: 2, in_reply_to_id: 1, user: { type: scenario === 'bot-answered' ? 'User' : 'Bot' } };
+            return json([bot ? [root, reply] : [root]]);
+          }
+          if (path.endsWith('/ccr/review_threads')) {
+            if (scenario === 'ccr-404') return { status: 1, stdout: '', stderr: 'gh: Not Found (HTTP 404)' };
+            if (scenario === 'truncated') return json([]);
+            return json([{ comment_ids: scenario.startsWith('bot-') ? [1, 2] : [1], resolved: false }]);
+          }
+          return source(args);
+        },
+      });
+      expect(verdict.blockers.map(blocker => blocker.code), scenario).toEqual([...expected]);
+      expect(cloudCalls.some(args => args[1]?.endsWith('/ccr/review_threads')), scenario).toBe(true);
+      expect(cloudCalls.some(args => args[0] === 'api' && args[1] === 'graphql'), scenario).toBe(false);
+    }
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
 });
 
 test('ordinary provider collector blocks changing REST review decisions', () => {
@@ -502,7 +596,8 @@ test('rollback boundary binds the current base to one merged main PR and one rea
         const json = (value: unknown, status = 0) => ({ status, stdout: JSON.stringify(value) });
         const error = () => ({ status: 2, stdout: '', stderr: 'provider unavailable' });
         if (path === 'repos/example/repo-harness/branches/main/protection') return json({ required_status_checks: { contexts: [REQUIRED_CI] } });
-        if (path.includes('/reviews?') || path.includes('/comments?')) return json([[]]);
+        if (path.includes('/reviews?')) return json([[]]);
+        if (args[0] === 'api' && path === 'graphql') return json(reviewGraph(observedBase));
         if (path.includes('/status?')) return json([{ total_count: 0, statuses: [] }]);
         if (path.includes('/rules/branches/')) return json([[]]);
         if (isCheckRead(args)) return checkReply([{ name: REQUIRED_CI, bucket: 'pass', link: REQUIRED_CI_LINK }]);

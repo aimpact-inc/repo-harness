@@ -1,5 +1,6 @@
 import { spawnSync } from 'child_process';
 import { parseClosingReferences } from '../../core/publication/closing-references';
+import type { InstallProfile } from '../../core/skill-surface/plugin-manifest';
 import { readRestReviewThreads } from '../publication/merge-readiness-reviews';
 import type { ProviderJsonValue } from '../publication/merge-readiness-transport';
 import {
@@ -55,6 +56,8 @@ const GH_MAX_BUFFER = 4 * 1024 * 1024;
 const PAGE_SIZE = 100;
 const MAX_PAGES = 30;
 const HARD_STOP_ROUND = 5;
+const THREAD_QUERY = 'query($id: ID!) { node(id: $id) { __typename ... on PullRequestReviewThread { isResolved '
+  + 'pullRequest { number repository { nameWithOwner } } comments(first: 1) { nodes { pullRequestReview { authorAssociation body } } } } } }';
 const OWNER_RECORD_PATTERN = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/(pull|issues)\/([0-9]+)#issuecomment-[0-9]+$/;
 
 export function createGhRunner(repoRoot: string, ghBin?: string): ReviewPublishGhRunner {
@@ -429,6 +432,10 @@ export function postReview(
   return { url: reviewUrl, threads: rendered.comments.length };
 }
 
+export function field(value: unknown, key: string): unknown {
+  return typeof value === 'object' && value !== null ? (value as Record<string, unknown>)[key] : undefined;
+}
+
 /**
  * Each confirmed id must be a thread of this PR that an earlier round
  * of `review publish` opened: its first comment belongs to a review whose
@@ -439,25 +446,52 @@ export function postReview(
  * A thread that passes the rule but is already resolved (an overlapping
  * confirmation from another reviewer) is returned, and publish leaves it as is.
  */
-export function checkConfirmedThreads(run: ReviewPublishGhRunner, slug: string, prNumber: number, receipt: ReviewPublishReceipt): ReadonlySet<string> {
+export function checkConfirmedThreads(
+  run: ReviewPublishGhRunner,
+  slug: string,
+  prNumber: number,
+  receipt: ReviewPublishReceipt,
+  profile: InstallProfile,
+): ReadonlySet<string> {
   const alreadyResolved = new Set<string>();
   if (receipt.confirmed_fixed.length === 0) return alreadyResolved;
-  const path = `repos/${slug}/pulls/${prNumber}`;
-  const threads = readRestReviewThreads(args => ghValue(run, [...args, '--hostname', 'github.com']), path);
-  const reviews = new Map(prReviews(run, slug, prNumber).map(review => [review.id, review]));
+  if (profile === 'cloud') {
+    const path = `repos/${slug}/pulls/${prNumber}`;
+    const threads = readRestReviewThreads(args => ghValue(run, [...args, '--hostname', 'github.com']), path);
+    const reviews = new Map(prReviews(run, slug, prNumber).map(review => [review.id, review]));
+    for (const id of receipt.confirmed_fixed) {
+      const thread = threads.find(entry => String(entry.root_id) === id);
+      const review = reviews.get(thread?.comments[0]?.pull_request_review_id);
+      const body = review?.body;
+      const association = review?.author_association;
+      const round = typeof body === 'string' ? acceptanceReviewRound(body) : null;
+      const reason = thread === undefined ? 'is not a review thread on PR ' + slug + '#' + prNumber
+        : round === null ? 'was not opened by review publish'
+          : typeof association !== 'string' || !WRITE_ACCESS.has(association) ? 'was opened by an account without write access (' + String(association) + ')'
+            : round >= receipt.round ? 'is from round ' + round + ', not an earlier round than ' + receipt.round
+              : null;
+      if (reason !== null) throw new ReviewPublishError('review_receipt_invalid', 'confirmed_fixed root comment ' + id + ' ' + reason + '; nothing was posted', 2);
+      if (thread?.resolved) alreadyResolved.add(id);
+    }
+    return alreadyResolved;
+  }
   for (const id of receipt.confirmed_fixed) {
-    const thread = threads.find(entry => String(entry.root_id) === id);
-    const review = reviews.get(thread?.comments[0]?.pull_request_review_id);
-    const body = review?.body;
-    const association = review?.author_association;
+    const node = field(field(ghJson(run, ['api', 'graphql', '--hostname', 'github.com', '-f', 'query=' + THREAD_QUERY, '-f', 'id=' + id]), 'data'), 'node');
+    const pr = field(node, 'pullRequest');
+    const first = field(field(field(node, 'comments'), 'nodes'), '0');
+    const review = field(first, 'pullRequestReview');
+    const body = field(review, 'body');
+    const association = field(review, 'authorAssociation');
     const round = typeof body === 'string' ? acceptanceReviewRound(body) : null;
-    const reason = thread === undefined ? 'is not a review thread on PR ' + slug + '#' + prNumber
-      : round === null ? 'was not opened by review publish'
-        : typeof association !== 'string' || !WRITE_ACCESS.has(association) ? 'was opened by an account without write access (' + String(association) + ')'
-          : round >= receipt.round ? 'is from round ' + round + ', not an earlier round than ' + receipt.round
-            : null;
-    if (reason !== null) throw new ReviewPublishError('review_receipt_invalid', 'confirmed_fixed root comment ' + id + ' ' + reason + '; nothing was posted', 2);
-    if (thread?.resolved) alreadyResolved.add(id);
+    const reason = field(node, '__typename') !== 'PullRequestReviewThread' ? 'is not a review thread'
+      : field(pr, 'number') !== prNumber || field(field(pr, 'repository'), 'nameWithOwner') !== slug ? 'is not on PR ' + slug + '#' + prNumber
+        : typeof field(node, 'isResolved') !== 'boolean' ? 'has no resolved state'
+          : round === null ? 'was not opened by review publish'
+            : typeof association !== 'string' || !WRITE_ACCESS.has(association) ? 'was opened by an account without write access (' + String(association) + ')'
+              : round >= receipt.round ? 'is from round ' + round + ', not an earlier round than ' + receipt.round
+                : null;
+    if (reason !== null) throw new ReviewPublishError('review_receipt_invalid', 'confirmed_fixed thread ' + id + ' ' + reason + '; nothing was posted', 2);
+    if (field(node, 'isResolved') === true) alreadyResolved.add(id);
   }
   return alreadyResolved;
 }

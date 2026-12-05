@@ -646,7 +646,24 @@ function recordedReadinessGh(failRepository: () => boolean): (args: readonly str
     }] }]);
     if (path.includes('/status?')) return json([{ total_count: 0, statuses: [] }]);
     if (path.includes('/rules/branches/')) return json([[]]);
-    if (path.includes('/reviews?') || path.includes('/comments?')) return json([[]]);
+    if (path.includes('/reviews?')) return json([[]]);
+    if (path === 'graphql') {
+      const number = Number(args.find(arg => arg.startsWith('number='))?.slice('number='.length) ?? '1491');
+      const target = pr(number);
+      return json({
+        data: {
+          node: {
+            id: node,
+            pullRequest: {
+              number: target.number,
+              headRefOid: target.headRefOid,
+              baseRefOid: target.baseRefOid,
+              reviewThreads: { pageInfo: { hasNextPage: false }, nodes: [] },
+            },
+          },
+        },
+      });
+    }
     if (path === `repos/${repository}`) {
       return failRepository() ? { status: 1, stdout: '', stderr: 'gh: Bad Gateway (HTTP 502)' }
         : json({ id: 1186405141, node_id: node, full_name: repository, default_branch: 'main' });

@@ -30,6 +30,8 @@ import type { BoardCommentPageV1 } from '../../core/board/source';
 import { errorMessage } from '../../core/evidence/error-message';
 import { isRecord } from '../../core/evidence/is-record';
 import { readRestReviewThreads, readReviewRows } from '../publication/merge-readiness-reviews';
+import type { InstallProfile } from '../../core/skill-surface/plugin-manifest';
+import { readRecordedInstallProfile } from '../host-config/install-state';
 import { isWorkerSeat, type SeatConfigV1, type SeatId } from '../../core/board/seats-settings';
 import type { SeatRouteV1 } from '../../core/board/seat-routing';
 import { gitSpawnSync, withoutRepositorySelectingGitEnv } from '../git/runner';
@@ -221,20 +223,152 @@ function readComments(input: ReviewGhInput, pr: number): BoardCommentPageV1 {
   return { truncated: false, comments: pages.flat().map(({ html_url, created_at, author_association, body }) => ({ url: html_url, created_at, author_association, body })) };
 }
 
+export const OPEN_REVIEW_THREADS_PAGE_CAP = 20;
+
+const OPEN_REVIEW_THREADS_QUERY = `query($owner: String!, $name: String!, $pr: Int!, $cursor: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $pr) {
+      reviewThreads(first: 100, after: $cursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id
+          isResolved
+          comments(first: 1) {
+            nodes {
+              url
+              body
+              pullRequestReview {
+                body
+                authorAssociation
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}`;
+
 function unavailableOpenThreads(reason: string): ReviewOpenThreadsStateV1 {
   const normalized = reason.replace(/\s+/gu, ' ').trim().slice(0, 300);
   return { status: 'unavailable', reason: normalized === '' ? 'GitHub review thread read failed' : normalized };
 }
 
-/** Join proxy resolution to the root comment and its REST review. */
-export function readOpenReviewThreads(
-  input: ReviewGhInput,
+function validateReviewThreadNode(node: unknown, pr: number, index: number): string | null {
+  if (!isRecord(node)) return `PR #${pr} reviewThreads.nodes[${index}] is not an object`;
+  if (typeof node.id !== 'string' || node.id === '') return `PR #${pr} reviewThreads.nodes[${index}].id is missing`;
+  if (typeof node.isResolved !== 'boolean') return `PR #${pr} reviewThreads.nodes[${index}].isResolved is not a boolean`;
+  if (!isRecord(node.comments) || !Array.isArray(node.comments.nodes)) return `PR #${pr} reviewThreads.nodes[${index}].comments.nodes is missing`;
+  if (node.comments.nodes.length === 0) return null;
+  const first = node.comments.nodes[0];
+  if (!isRecord(first)) return `PR #${pr} reviewThreads.nodes[${index}].comments.nodes[0] is not an object`;
+  if (typeof first.body !== 'string') return `PR #${pr} reviewThreads.nodes[${index}].comments.nodes[0].body is not a string`;
+  if (first.url !== undefined && first.url !== null && typeof first.url !== 'string') {
+    return `PR #${pr} reviewThreads.nodes[${index}].comments.nodes[0].url is not a string`;
+  }
+  if (first.pullRequestReview !== undefined && first.pullRequestReview !== null) {
+    if (!isRecord(first.pullRequestReview)) {
+      return `PR #${pr} reviewThreads.nodes[${index}].comments.nodes[0].pullRequestReview is not an object`;
+    }
+    if (typeof first.pullRequestReview.body !== 'string') {
+      return `PR #${pr} reviewThreads.nodes[${index}].comments.nodes[0].pullRequestReview.body is not a string`;
+    }
+    if (typeof first.pullRequestReview.authorAssociation !== 'string') {
+      return `PR #${pr} reviewThreads.nodes[${index}].comments.nodes[0].pullRequestReview.authorAssociation is not a string`;
+    }
+  }
+  return null;
+}
+
+function readLocalOpenReviewThreads(
   pr: number,
   beforeRound: number,
-  runGhCall: (args: readonly string[]) => string = args => reviewGhText(input, args),
+  runGhCall: (args: readonly string[]) => string,
 ): ReviewOpenThreadsStateV1 {
-  if (!Number.isSafeInteger(pr) || pr < 1) return unavailableOpenThreads('invalid PR number');
-  if (!Number.isSafeInteger(beforeRound) || beforeRound < 1) return unavailableOpenThreads('invalid review round');
+  const sources: ReviewPublishThreadSourceV1[] = [];
+  const seenCursors = new Set<string>();
+  let cursor: string | null = null;
+  let observedNodes = 0;
+  for (let page = 0; page < OPEN_REVIEW_THREADS_PAGE_CAP; page += 1) {
+    const args = [
+      'api', 'graphql', '--hostname', 'github.com',
+      '-f', `query=${OPEN_REVIEW_THREADS_QUERY}`,
+      '-F', 'owner={owner}',
+      '-F', 'name={repo}',
+      '-F', `pr=${pr}`,
+      ...(cursor === null ? [] : ['-f', `cursor=${cursor}`]),
+    ];
+    let raw: string;
+    try {
+      raw = runGhCall(args);
+    } catch (error) {
+      return unavailableOpenThreads(errorMessage(error));
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return unavailableOpenThreads('gh api graphql returned invalid JSON');
+    }
+    if (!isRecord(parsed)) return unavailableOpenThreads('gh api graphql returned a non-object response');
+    if (parsed.errors !== undefined) {
+      return unavailableOpenThreads(`GitHub GraphQL returned errors: ${JSON.stringify(parsed.errors).slice(0, 200)}`);
+    }
+    const data = isRecord(parsed.data) ? parsed.data : null;
+    const repository = data !== null && isRecord(data.repository) ? data.repository : null;
+    const pullRequest = repository !== null && isRecord(repository.pullRequest) ? repository.pullRequest : null;
+    const reviewThreads = pullRequest !== null && isRecord(pullRequest.reviewThreads) ? pullRequest.reviewThreads : null;
+    if (reviewThreads === null) return unavailableOpenThreads(`PR #${pr} reviewThreads missing from GraphQL response`);
+    const pageInfo = isRecord(reviewThreads.pageInfo) ? reviewThreads.pageInfo : null;
+    if (pageInfo === null || typeof pageInfo.hasNextPage !== 'boolean') {
+      return unavailableOpenThreads(`PR #${pr} reviewThreads.pageInfo is malformed`);
+    }
+    if (!Array.isArray(reviewThreads.nodes)) {
+      return unavailableOpenThreads(`PR #${pr} reviewThreads.nodes is not an array`);
+    }
+    for (let index = 0; index < reviewThreads.nodes.length; index += 1) {
+      const node = reviewThreads.nodes[index];
+      const nodeError = validateReviewThreadNode(node, pr, observedNodes + index);
+      if (nodeError !== null) return unavailableOpenThreads(nodeError);
+      const record = node as Record<string, unknown>;
+      const comments = (record.comments as { nodes: unknown[] }).nodes;
+      const first = comments[0] as Record<string, unknown> | undefined;
+      const review = first !== undefined && isRecord(first.pullRequestReview) ? first.pullRequestReview : null;
+      if (first !== undefined && review !== null) {
+        sources.push({
+          id: record.id as string,
+          resolved: record.isResolved as boolean,
+          body: first.body as string,
+          url: typeof first.url === 'string' ? first.url : '',
+          review_body: review.body as string,
+          author_association: review.authorAssociation as string,
+        });
+      }
+    }
+    observedNodes += reviewThreads.nodes.length;
+    if (!pageInfo.hasNextPage) {
+      return { status: 'observed', threads: extractOpenReviewPublishThreads(sources, beforeRound, 'local') };
+    }
+    if (page + 1 >= OPEN_REVIEW_THREADS_PAGE_CAP) {
+      return unavailableOpenThreads(`PR #${pr} has more than ${OPEN_REVIEW_THREADS_PAGE_CAP} pages of review threads`);
+    }
+    if (typeof pageInfo.endCursor !== 'string' || pageInfo.endCursor === '') {
+      return unavailableOpenThreads(`PR #${pr} reviewThreads.pageInfo.endCursor is missing`);
+    }
+    if (seenCursors.has(pageInfo.endCursor)) {
+      return unavailableOpenThreads(`PR #${pr} reviewThreads cursor repeated`);
+    }
+    seenCursors.add(pageInfo.endCursor);
+    cursor = pageInfo.endCursor;
+  }
+  return unavailableOpenThreads(`PR #${pr} has more than ${OPEN_REVIEW_THREADS_PAGE_CAP} pages of review threads`);
+}
+
+function readCloudOpenReviewThreads(
+  pr: number,
+  beforeRound: number,
+  runGhCall: (args: readonly string[]) => string,
+): ReviewOpenThreadsStateV1 {
   const path = `repos/{owner}/{repo}/pulls/${pr}`;
   const read = (args: readonly string[]) => {
     const raw = runGhCall([...args, '--hostname', 'github.com']);
@@ -260,10 +394,34 @@ export function readOpenReviewThreads(
       sources.push({ id: String(thread.root_id), resolved: false, body: root.body, url: root.html_url,
         review_body: review.body, author_association: review.author_association });
     }
-    return { status: 'observed', threads: extractOpenReviewPublishThreads(sources, beforeRound) };
+    return { status: 'observed', threads: extractOpenReviewPublishThreads(sources, beforeRound, 'cloud') };
   } catch (error) {
     return unavailableOpenThreads(errorMessage(error));
   }
+}
+
+function readOpenReviewThreadsForProfile(
+  pr: number,
+  beforeRound: number,
+  profile: InstallProfile,
+  runGhCall: (args: readonly string[]) => string,
+): ReviewOpenThreadsStateV1 {
+  if (!Number.isSafeInteger(pr) || pr < 1) return unavailableOpenThreads('invalid PR number');
+  if (!Number.isSafeInteger(beforeRound) || beforeRound < 1) return unavailableOpenThreads('invalid review round');
+  return profile === 'cloud'
+    ? readCloudOpenReviewThreads(pr, beforeRound, runGhCall)
+    : readLocalOpenReviewThreads(pr, beforeRound, runGhCall);
+}
+
+/** Read open earlier-round `review publish` threads via GraphQL on `local` or CCR proxy join on `cloud`. */
+export function readOpenReviewThreads(
+  input: ReviewGhInput & { readonly env?: NodeJS.ProcessEnv },
+  pr: number,
+  beforeRound: number,
+  runGhCall: (args: readonly string[]) => string = args => reviewGhText(input, args),
+): ReviewOpenThreadsStateV1 {
+  const profile = readRecordedInstallProfile(input.env);
+  return readOpenReviewThreadsForProfile(pr, beforeRound, profile, runGhCall);
 }
 
 function worktreeAt(input: Pick<ReviewInput, 'repo_root'>, headRef: string, headSha: string): { readonly path: string } | { readonly refusal: string } {
@@ -554,7 +712,7 @@ function agyBinding(header: string, ports: ReviewPorts): AgyReviewBinding & { re
  * without a second one of the other. A launch that may have created the tab keeps its marker and stops, because a retry could
  * start a second seat of that role for the head.
  */
-export async function executeReview(decisions: readonly ReviewDecisionV1[], context: { readonly repositoryId: string; readonly parent: number; readonly space: string; readonly dry_run: boolean; readonly gatekeeper: SeatRouteV1; readonly reviewer: SeatConfigV1; readonly observe?: ReviewObserver }, ports: ReviewPorts): Promise<Omit<ReviewResultV1, 'decisions'>> {
+export async function executeReview(decisions: readonly ReviewDecisionV1[], context: { readonly repositoryId: string; readonly parent: number; readonly space: string; readonly dry_run: boolean; readonly gatekeeper: SeatRouteV1; readonly reviewer: SeatConfigV1; readonly profile?: InstallProfile; readonly observe?: ReviewObserver }, ports: ReviewPorts): Promise<Omit<ReviewResultV1, 'decisions'>> {
   const started: Array<ReviewResultV1['started'][number]> = [];
   const refused: Array<ReviewResultV1['refused'][number]> = [];
   if (context.dry_run) return { started, refused };
@@ -625,7 +783,7 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
       const native = configured?.runtime === 'agy' ? agyBinding(reviewPacketHeader(decisionWithBase, start), ports) : undefined;
       const launchLabels = native === undefined ? labels : { ...labels, agyReview: native };
       const { runtime, argv, tab } = await ports.launch(start.seat, launchLabels, worktree.path, gatekeeper);
-      const packet = reviewPacket(decisionWithBase, start, runtime, openThreads, codegraph);
+      const packet = reviewPacket(decisionWithBase, start, runtime, openThreads, codegraph, context.profile);
       if (runtime === 'agy') {
         if (native === undefined) throw new BoardCollectError('The review launch returned agy for a seat planned on another runtime.');
         const { launchId, startup } = native;
@@ -759,15 +917,16 @@ async function runReviewLocked(
   const seatTerminals = terminalsRead.status === 'observed' ? terminalsRead.terminals : [];
   const closingIssues = new Map(board.pull_requests.map(pr => [pr.number, pr.closes]));
   const pullRequests = new Map(open.map(pr => [pr.number, pr]));
+  const profile = readRecordedInstallProfile(env);
   return {
     decisions,
     ...await executeReview(
       decisions,
-      { repositoryId, parent: input.parent, space: input.space, dry_run: input.dry_run, gatekeeper, reviewer: seats.reviewer, observe: input.observe },
+      { repositoryId, parent: input.parent, space: input.space, dry_run: input.dry_run, gatekeeper, reviewer: seats.reviewer, profile, observe: input.observe },
       {
         worktree: (ref, sha) => worktreeAt(input, ref, sha),
         comment: (pr, body) => reviewGhText(input, ['pr', 'comment', String(pr), '--body-file', '-'], body),
-        openReviewThreads: (pr, beforeRound) => readOpenReviewThreads(input, pr, beforeRound),
+        openReviewThreads: (pr, beforeRound) => readOpenReviewThreadsForProfile(pr, beforeRound, profile, args => reviewGhText(input, args)),
         readPullRequestBody: pr => readGhPullRequestBody(input, pr),
         readIssueBody: issue => readGhIssueBody(input, issue),
         syncCodeGraph: worktreePath => syncWorktreeCodeGraph(worktreePath),

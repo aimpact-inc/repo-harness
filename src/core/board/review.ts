@@ -13,7 +13,8 @@ import { sha256Hex } from '../evidence/sha256';
 import { protectedPathMatches } from '../publication/required-check-coverage';
 import { REVIEW_SEVERITY_BAR } from '../review/finding-severity';
 import { modelFamily } from '../review/model-family';
-import { acceptanceReviewRound, receiptSkeleton, REVIEW_ROOT_COMMENT_ID, type SeatReviewHarness } from '../review/review-publish';
+import { acceptanceReviewRound, isReviewThreadId, receiptSkeleton, type SeatReviewHarness } from '../review/review-publish';
+import type { InstallProfile } from '../skill-surface/plugin-manifest';
 import { redactSecretAssignments, replaceSecrets } from '../security/secret-patterns';
 import {
   claimedRows,
@@ -275,9 +276,10 @@ const REVIEW_THREAD_FINDING = /^\*\*(P[0-2]\s+[^*\r\n]+)\*\*/u;
 
 /**
  * Open earlier-round `review publish` threads eligible for `confirmed_fixed`:
- * unresolved threads identified by their REST root comment ID whose first comment belongs to a write-access
- * acceptance review from a round strictly before `beforeRound`. Duplicate
- * finding headers remain separate entries under their distinct thread IDs.
+ * unresolved threads (`PRRT_...` node IDs on `local`, REST root comment IDs on `cloud`)
+ * whose first comment belongs to a write-access acceptance review from a round strictly
+ * before `beforeRound`. Duplicate finding headers remain separate entries under their
+ * distinct thread IDs.
  */
 export interface ReviewPublishThreadSourceV1 {
   readonly id: string;
@@ -288,12 +290,16 @@ export interface ReviewPublishThreadSourceV1 {
   readonly author_association: string;
 }
 
-export function extractOpenReviewPublishThreads(rawThreads: readonly ReviewPublishThreadSourceV1[], beforeRound: number): ReviewOpenThreadV1[] {
+export function extractOpenReviewPublishThreads(
+  rawThreads: readonly ReviewPublishThreadSourceV1[],
+  beforeRound: number,
+  profile: InstallProfile = 'local',
+): ReviewOpenThreadV1[] {
   if (!Number.isSafeInteger(beforeRound) || beforeRound < 1) return [];
   const threads: ReviewOpenThreadV1[] = [];
   const seenIds = new Set<string>();
   for (const node of rawThreads) {
-    if (node.resolved || !REVIEW_ROOT_COMMENT_ID.test(node.id) || seenIds.has(node.id)) continue;
+    if (node.resolved || !isReviewThreadId(node.id, profile) || seenIds.has(node.id)) continue;
     const { id, review_body: reviewBody, author_association: association } = node;
     if (!WRITE_ACCESS.has(association)) continue;
     const round = acceptanceReviewRound(reviewBody);
@@ -1804,19 +1810,29 @@ export function renderReviewInputDocument(input: ReviewInputDocumentV1): string 
   return withReviewInputOwnershipMarker(input.pr, input.round, redactReviewInputText(sections.join('\n')));
 }
 
-function deltaOpenThreadsLines(pr: number, deltaFrom: string | null, openThreads?: ReviewOpenThreadsStateV1): readonly string[] {
+function deltaOpenThreadsLines(
+  pr: number,
+  deltaFrom: string | null,
+  openThreads?: ReviewOpenThreadsStateV1,
+  profile: InstallProfile = 'local',
+): readonly string[] {
   if (deltaFrom === null) return [];
   if (openThreads?.status === 'observed') {
     if (openThreads.threads.length === 0) {
       return ['Open review-publish threads eligible for confirmed_fixed: none (use []).'];
     }
+    const header = profile === 'cloud'
+      ? 'Open review-publish threads eligible for confirmed_fixed (copy the numeric root comment IDs below):'
+      : 'Open review-publish threads eligible for confirmed_fixed (copy exact PRRT_... thread IDs below; never use PRRC_... comment IDs, finding names, or bot threads):';
     return [
-      'Open review-publish threads eligible for confirmed_fixed (copy the numeric root comment IDs below):',
+      header,
       ...openThreads.threads.map(thread => `- ${thread.id} | ${thread.finding ?? '(no finding header)'} (round ${thread.round})${thread.url === null ? '' : ` | ${thread.url}`}`),
     ];
   }
   const reason = openThreads?.reason ?? 'thread list not queried';
-  return [`Open review-publish threads eligible for confirmed_fixed: unavailable (${reason}); inspect open review-publish threads on PR #${pr} before setting confirmed_fixed.`];
+  return [profile === 'cloud'
+    ? `Open review-publish threads eligible for confirmed_fixed: unavailable (${reason}); inspect open review-publish threads on PR #${pr} before setting confirmed_fixed.`
+    : `Open review-publish threads eligible for confirmed_fixed: unavailable (${reason}); inspect open PRRT_... review-publish threads on PR #${pr} before setting confirmed_fixed.`];
 }
 
 /** The task text and receipt format for a read-only review seat. */
@@ -1826,8 +1842,9 @@ export function reviewPacket(
   harness: SeatReviewHarness,
   openThreads?: ReviewOpenThreadsStateV1,
   codegraph?: ReviewCodeGraphStateV1,
+  profile: InstallProfile = 'local',
 ): string {
-  const receipt = receiptSkeleton({ round: decision.round, subject_sha: decision.head_sha, risk_tier: decision.tier, harness });
+  const receipt = receiptSkeleton({ round: decision.round, subject_sha: decision.head_sha, risk_tier: decision.tier, harness }, profile);
   const inputPath = reviewInputRelativePath(decision.pr, decision.round);
   const baseLabel = decision.base_ref !== undefined || decision.base_sha !== undefined
     ? (decision.base_ref && decision.base_sha ? `${decision.base_ref} (${decision.base_sha})` : (decision.base_sha ?? decision.base_ref!))
@@ -1849,7 +1866,7 @@ export function reviewPacket(
     'In each P0 or P1 finding, "trigger" holds that command or input, or those steps in order, and "fix" names the smallest change that removes the trigger. Do not ask for a guard that the trigger does not need.',
     'Write at most five P3 notes, one line each.',
     ...(codegraph?.status === 'unavailable' ? ['codegraph: unavailable'] : []),
-    ...deltaOpenThreadsLines(decision.pr, start.delta_from, openThreads),
+    ...deltaOpenThreadsLines(decision.pr, start.delta_from, openThreads, profile),
     'Do not publish. End your last reply with the line RECEIPT-JSON and then this receipt as one JSON object, with your values in place of each <...>. Include only your findings and write each line number as an integer.',
     receipt,
   ].join('\n');

@@ -90,7 +90,7 @@ import {
   type InstallProfile,
   type RecordedInstallSnapshot,
   type RecordedInstallState,
-} from './install-state';
+} from '../../effects/host-config/install-state';
 
 /**
  * Parses this package's own skill-surface manifest. Not parameterized by

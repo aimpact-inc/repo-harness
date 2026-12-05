@@ -1228,12 +1228,20 @@ test('the filled protocol 3 receipt skeleton passes the publish validator', () =
     '<one-line note>': 'Rename the helper.',
   };
   const receipt = JSON.parse(skeleton, (key, value) => {
-    if (key === 'confirmed_fixed') return ['51001'];
+    if (key === 'confirmed_fixed') return ['PRRT_fixed'];
     return typeof value === 'string' && Object.hasOwn(filled, value) ? filled[value] : value;
   });
   expect(JSON.stringify(receipt)).not.toContain('<');
   expect(validateReviewPublishReceipt(receipt)).toEqual(receipt);
-  expect(() => validateReviewPublishReceipt({ ...receipt, confirmed_fixed: ['PRRT_fixed'] })).toThrow('root comment IDs');
+  expect(() => validateReviewPublishReceipt({ ...receipt, confirmed_fixed: ['51001'] })).toThrow('node ids');
+  const cloudSkeleton = receiptSkeleton(values, 'cloud');
+  const cloudReceipt = JSON.parse(cloudSkeleton, (key, value) => {
+    if (key === 'confirmed_fixed') return ['51001'];
+    return typeof value === 'string' && Object.hasOwn(filled, value) ? filled[value] : value;
+  });
+  expect(JSON.stringify(cloudReceipt)).not.toContain('<');
+  expect(validateReviewPublishReceipt(cloudReceipt, 'cloud')).toEqual(cloudReceipt);
+  expect(() => validateReviewPublishReceipt({ ...cloudReceipt, confirmed_fixed: ['PRRT_fixed'] }, 'cloud')).toThrow('root comment IDs');
   expect(receipt).toMatchObject({
     protocol: 3, round: values.round, subject_sha: values.subject_sha, risk_tier: values.risk_tier,
     reviewer: { harness: values.harness }, findings: [{ severity: 'P1' }, { severity: 'P2' }, { severity: 'P3' }],
@@ -1332,9 +1340,24 @@ test('review publish turns a P1 receipt into one unresolved thread that merge re
       if (path.startsWith(`repos/${SLUG}/contents/.github/workflows/ci-report.yml`)) {
         return { status: 1, stdout: JSON.stringify({ status: '404' }), stderr: 'gh: Not Found' };
       }
-      const comments = Array.from({ length: result.threads }, (_, index) => ({ id: index + 1, user: { type: 'User' } }));
-      if (path.includes('/comments?')) return json([comments]);
-      if (path.endsWith('/ccr/review_threads')) return json(comments.map(comment => ({ comment_ids: [comment.id], resolved: false })));
+      if (path === 'graphql') {
+        return json({
+          data: {
+            node: {
+              id: 'R_publish',
+              pullRequest: {
+                number: PR_NUMBER,
+                headRefOid: PUBLISH_HEAD,
+                baseRefOid: PUBLISH_BASE,
+                reviewThreads: {
+                  pageInfo: { hasNextPage: false },
+                  nodes: Array.from({ length: result.threads }, () => ({ isResolved: false, comments: { nodes: [{ author: { __typename: 'User' } }] } })),
+                },
+              },
+            },
+          },
+        });
+      }
       return { status: 1, stdout: '', stderr: 'unexpected readiness api call: ' + args.join(' ') };
     },
   });

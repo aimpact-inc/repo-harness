@@ -58,11 +58,19 @@ function feedbackRunner(head: string, tornFirstRound = false, restErrors = false
         }],
       }]);
     }
-    if (endpoint.includes('/pulls/9/comments?')) {
-      return ok([[{ id: 901, in_reply_to_id: null, updated_at: '2026-08-23T00:00:02Z' }]]);
-    }
-    if (endpoint === 'repos/acme/widgets/pulls/9/ccr/review_threads') {
-      return ok([{ comment_ids: [901], resolved: false }]);
+    if (endpoint === 'graphql') {
+      return ok({
+        data: {
+          node: {
+            pullRequest: {
+              reviewThreads: {
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: [{ id: 'THREAD_9', isResolved: false, updatedAt: '2026-08-23T00:00:02Z' }],
+              },
+            },
+          },
+        },
+      });
     }
     if (endpoint.includes('/pulls/9/reviews?')) {
       return ok([[]]);

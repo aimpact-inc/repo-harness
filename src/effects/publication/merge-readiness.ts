@@ -87,6 +87,7 @@ export interface PublicationReadinessInput {
   readonly repository?: string;
   readonly gh_bin?: string;
   readonly git_bin?: string;
+  readonly env?: NodeJS.ProcessEnv;
   /** Internal effect/test seam; HTTP callers never choose an authority store. */
   readonly authority_home?: string;
   readonly now_ms?: number;
@@ -131,8 +132,9 @@ export function observeProviderReadinessFacts(
   identity: ProviderIdentity,
   receipt: Pick<PullRequestSelectionV2, 'pr_number'>,
   input: PublicationReadinessInput,
+  existingReader?: ProviderReader,
 ): ProviderMergeReadinessFactsV1 {
-  const reader = readerFor(input);
+  const reader = existingReader ?? readerFor(input);
   if (receipt.pr_number !== identity.pr_number) reader.fail('provider_data_incomplete', 'review target does not match the selected PR');
   const rollup = observeCommitChecks(identity, reader);
   const checks = protectedChecks(identity, rollup, input.required_status_checks_at_base, reader);
@@ -271,7 +273,7 @@ function stablePullRequestRound<T>(
     const before = observeProviderReadinessTarget(input, reader);
     const extra = observeExtra(before.identity);
     const stack = observeStack(before.identity, before.default_branch, reader);
-    const facts = observeProviderReadinessFacts(before.identity, input, input);
+    const facts = observeProviderReadinessFacts(before.identity, input, input, reader);
     const after = observeProviderReadinessTarget(input, reader);
     const extraAfter = observeExtra(after.identity);
     const stackAfter = observeStack(after.identity, after.default_branch, reader);
@@ -306,7 +308,7 @@ function stableReadinessRound(input: PullRequestReadinessInput, reader: Provider
         && JSON.stringify(stack) === JSON.stringify(stackAfter)) return { facts: null, stack: stackAfter };
       continue;
     }
-    const facts = observeProviderReadinessFacts(before.identity, input, input);
+    const facts = observeProviderReadinessFacts(before.identity, input, input, reader);
     const after = observeProviderReadinessTarget(input, reader);
     const stackAfter = observeStack(after.identity, after.default_branch, reader);
     if (identityBytes(before.identity) === identityBytes(after.identity)

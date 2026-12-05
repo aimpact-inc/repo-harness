@@ -179,8 +179,8 @@ function publishReceipt(overrides: Record<string, unknown> = {}) {
 
 test('parseReceipt accepts the native agy seat harness and refuses an unknown harness', () => {
   const reviewer = { harness: 'agy', actual_model: 'gemini-4-hydrogen-thinking' };
-  expect(parseReceipt(publishReceipt({ reviewer }))).toMatchObject({ reviewer });
-  expect(() => parseReceipt(publishReceipt({ reviewer: { ...reviewer, harness: 'other' } }))).toThrow('reviewer.harness is invalid');
+  expect(parseReceipt(publishReceipt({ reviewer }), 'local')).toMatchObject({ reviewer });
+  expect(() => parseReceipt(publishReceipt({ reviewer: { ...reviewer, harness: 'other' } }), 'local')).toThrow('reviewer.harness is invalid');
 });
 
 // Lines 10-14 of src/example.ts are in the PR diff; the default F1 finding sits on line 12.
@@ -368,33 +368,104 @@ test('a PASS receipt with no P1/P2 opens no review thread', async () => {
 
 const earlierReview = (round: number) => 'repo-harness acceptance review\nRound: ' + round + '\nSubject: ' + 'b'.repeat(40) + '\n';
 const confirmReceipt = (ids: readonly string[]) => publishReceipt({ round: 2, verdict: 'PASS', findings: [], confirmed_fixed: ids });
-// Thread writes in request order, with the REST reply body when present.
-const threadMutations = (fixture: ReturnType<typeof publishFixture>) => fixture.gh.inputs().flatMap(({ args, input }) => {
+// Local GraphQL thread mutations in call order: the mutation name and its body variable, if any.
+const threadMutations = (fixture: ReturnType<typeof publishFixture>) => fixture.gh.calls()
+  .filter((args) => args.some((arg) => arg.startsWith('query=mutation')))
+  .map((args) => [/\{ (\w+)\(/.exec(args.find((arg) => arg.startsWith('query='))!)![1], args.find((arg) => arg.startsWith('body='))?.slice(5)]);
+// Cloud REST/CCR thread writes in request order, with the REST reply body when present.
+const cloudThreadMutations = (fixture: ReturnType<typeof publishFixture>) => fixture.gh.inputs().flatMap(({ args, input }) => {
   const stage = args[1]?.match(/\/(replies|resolve)$/u)?.[1];
   return stage === undefined ? [] : [[stage, input === '' ? undefined : JSON.parse(input).body]];
 });
 
 test('publish replies on and resolves an earlier-round thread that its receipt confirms, after the record', async () => {
-  const fixture = publishFixture(publishScenario({ threadNodes: { '101': { reviewBody: earlierReview(1) } } }));
-  const result = await runPublish(fixture, 'gatekeeper', confirmReceipt(['101']));
+  const fixture = publishFixture(publishScenario({ threadNodes: { PRRT_one: { reviewBody: earlierReview(1) } } }));
+  const result = await runPublish(fixture, 'gatekeeper', confirmReceipt(['PRRT_one']));
   expect(result.status, result.stderr).toBe(0);
   const output = JSON.parse(result.stdout);
-  expect(output.resolved_threads).toEqual(['101']);
+  expect(output.resolved_threads).toEqual(['PRRT_one']);
   expect(threadMutations(fixture)).toEqual([
-    ['replies', 'repo-harness review reply\nAgent: codex (gpt-5.1-codex), read-only\nDisposition: confirmed fixed in round 2 on '
+    ['addPullRequestReviewThreadReply', 'repo-harness review reply\nAgent: codex (gpt-5.1-codex), read-only\nDisposition: confirmed fixed in round 2 on '
       + PUBLISH_HEAD + '\nWhy: ' + output.record_url + '\n'],
-    ['resolve', undefined]]);
+    ['resolveReviewThread', undefined]]);
   const calls = fixture.gh.calls();
   // The reply cites the record, so the record POST comes first.
-  expect(calls.findIndex((args) => args.some((arg) => arg.includes('replies'))))
+  expect(calls.findIndex((args) => args.some((arg) => arg.includes('addPullRequestReviewThreadReply'))))
     .toBeGreaterThan(calls.map((args) => args.some((arg) => arg.endsWith('/issues/' + PUBLISH_PR + '/comments'))).lastIndexOf(true));
+  expect(calls.some((args) => args.some((arg) => arg.includes('/ccr/')))).toBe(false);
+});
+
+test('publish splits thread confirmation and resolution by recorded install profile (local GraphQL vs cloud CCR, no fallback)', () => {
+  const localHome = tmpWorkspace('review-publish-local-home'); roots.push(localHome);
+  const cloudHome = tmpWorkspace('review-publish-cloud-home'); roots.push(cloudHome);
+  const localEnv = { ...process.env, HOME: localHome, REPO_HARNESS_HOME: join(localHome, '.repo-harness') };
+  const cloudEnv = { ...process.env, HOME: cloudHome, REPO_HARNESS_HOME: join(cloudHome, '.repo-harness') };
+  recordPluginSelection(localEnv, ['architecture'], ['architecture'], 'local');
+  recordPluginSelection(cloudEnv, ['architecture', 'product'], ['architecture', 'product'], 'cloud');
+
+  // Local rejects cloud numeric root comment IDs before touching GitHub.
+  const localRejected = publishFixture(publishScenario({ threadNodes: { '101': { reviewBody: earlierReview(1) } } }));
+  writeFileSync(localRejected.receipt, JSON.stringify(confirmReceipt(['101'])));
+  expect(() => publishReview({
+    repoRoot: localRejected.root, prNumber: PUBLISH_PR, receiptPath: localRejected.receipt, seat: 'gatekeeper',
+    ghBin: localRejected.gh.bin, env: localEnv,
+  })).toThrow('node ids');
+  expect(localRejected.gh.calls()).toEqual([]);
+
+  // Local resolves PRRT_ IDs through GraphQL without calling CCR.
+  const localOk = publishFixture(publishScenario({ threadNodes: { PRRT_one: { reviewBody: earlierReview(1) } } }));
+  writeFileSync(localOk.receipt, JSON.stringify(confirmReceipt(['PRRT_one'])));
+  const localResult = publishReview({
+    repoRoot: localOk.root, prNumber: PUBLISH_PR, receiptPath: localOk.receipt, seat: 'gatekeeper',
+    ghBin: localOk.gh.bin, env: localEnv,
+  });
+  expect(localResult.resolved_threads).toEqual(['PRRT_one']);
+  expect(threadMutations(localOk).map(([name]) => name)).toEqual(['addPullRequestReviewThreadReply', 'resolveReviewThread']);
+  expect(localOk.gh.calls().some(args => args.some(arg => arg.includes('/ccr/')))).toBe(false);
+
+  // Cloud rejects local PRRT_ IDs before touching GitHub.
+  const cloudRejected = publishFixture(publishScenario({ threadNodes: { PRRT_one: { reviewBody: earlierReview(1) } } }));
+  writeFileSync(cloudRejected.receipt, JSON.stringify(confirmReceipt(['PRRT_one'])));
+  expect(() => publishReview({
+    repoRoot: cloudRejected.root, prNumber: PUBLISH_PR, receiptPath: cloudRejected.receipt, seat: 'gatekeeper',
+    ghBin: cloudRejected.gh.bin, env: cloudEnv,
+  })).toThrow('root comment IDs');
+  expect(cloudRejected.gh.calls()).toEqual([]);
+
+  // Cloud resolves numeric root comment IDs via REST replies + CCR resolve + CCR readback, never calling GraphQL.
+  const cloudOk = publishFixture(publishScenario({ stateful: true, threadNodes: { '101': { reviewBody: earlierReview(1) } } }));
+  writeFileSync(cloudOk.receipt, JSON.stringify(confirmReceipt(['101'])));
+  const cloudResult = publishReview({
+    repoRoot: cloudOk.root, prNumber: PUBLISH_PR, receiptPath: cloudOk.receipt, seat: 'gatekeeper',
+    ghBin: cloudOk.gh.bin, env: cloudEnv,
+  });
+  expect(cloudResult.resolved_threads).toEqual(['101']);
+  expect(cloudThreadMutations(cloudOk)).toEqual([
+    ['replies', 'repo-harness review reply\nAgent: codex (gpt-5.1-codex), read-only\nDisposition: confirmed fixed in round 2 on '
+      + PUBLISH_HEAD + '\nWhy: ' + cloudResult.record_url + '\n'],
+    ['resolve', undefined],
+  ]);
+  expect(cloudOk.gh.calls().some(args => args[1] === 'graphql')).toBe(false);
+  expect(cloudOk.gh.calls().some(args => args[1]?.endsWith('/ccr/comments/101/resolve'))).toBe(true);
+
+  // Cloud fails closed on CCR resolve failure without falling back to GraphQL.
+  const cloudFailed = publishFixture(publishScenario({
+    stateful: true, threadNodes: { '101': { reviewBody: earlierReview(1) } },
+    failThread: { stage: 'resolve', id: '101', outcome: 'unknown' },
+  }));
+  writeFileSync(cloudFailed.receipt, JSON.stringify(confirmReceipt(['101'])));
+  expect(() => publishReview({
+    repoRoot: cloudFailed.root, prNumber: PUBLISH_PR, receiptPath: cloudFailed.receipt, seat: 'gatekeeper',
+    ghBin: cloudFailed.gh.bin, env: cloudEnv,
+  })).toThrow('resolve outcome on thread 101 is unknown');
+  expect(cloudFailed.gh.calls().some(args => args[1] === 'graphql')).toBe(false);
 });
 
 test('a confirmed id that is not an earlier publish thread of this PR is refused and nothing is posted', async () => {
   for (const thread of [{ reviewBody: 'Looks good to me.' }, { pr: PUBLISH_PR + 1, reviewBody: earlierReview(1) }, { reviewBody: earlierReview(2) },
     { association: 'NONE', reviewBody: earlierReview(1) }]) {
-    const fixture = publishFixture(publishScenario({ threadNodes: { '101': thread } }));
-    const result = await runPublish(fixture, 'gatekeeper', confirmReceipt(['101']));
+    const fixture = publishFixture(publishScenario({ threadNodes: { PRRT_one: thread } }));
+    const result = await runPublish(fixture, 'gatekeeper', confirmReceipt(['PRRT_one']));
     expect(result.status, JSON.stringify(thread)).toBe(2);
     expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, error: 'review_receipt_invalid', posted: [] });
     expect(fixture.gh.inputs().some((entry) => entry.input !== '')).toBe(false);
@@ -403,45 +474,45 @@ test('a confirmed id that is not an earlier publish thread of this PR is refused
 });
 
 test('an already-resolved confirmed thread is left as is only when it passes the provenance rule', async () => {
-  const fixture = publishFixture(publishScenario({ threadNodes: { '101': { reviewBody: earlierReview(1) }, '104': { isResolved: true, reviewBody: earlierReview(1) } } }));
-  const result = await runPublish(fixture, 'gatekeeper', confirmReceipt(['104', '101']));
+  const fixture = publishFixture(publishScenario({ threadNodes: { PRRT_one: { reviewBody: earlierReview(1) }, PRRT_done: { isResolved: true, reviewBody: earlierReview(1) } } }));
+  const result = await runPublish(fixture, 'gatekeeper', confirmReceipt(['PRRT_done', 'PRRT_one']));
   expect(result.status, result.stderr).toBe(0);
-  expect(JSON.parse(result.stdout)).toMatchObject({ resolved_threads: ['101'], already_resolved_threads: ['104'] });
-  expect(fixture.gh.calls().filter((args) => args.some(arg => arg.endsWith('/104/replies') || arg.endsWith('/104/resolve')))).toEqual([]);
-  const outside = publishFixture(publishScenario({ threadNodes: { '104': { isResolved: true, association: 'NONE', reviewBody: earlierReview(1) } } }));
-  const refused = await runPublish(outside, 'gatekeeper', confirmReceipt(['104']));
+  expect(JSON.parse(result.stdout)).toMatchObject({ resolved_threads: ['PRRT_one'], already_resolved_threads: ['PRRT_done'] });
+  expect(fixture.gh.calls().filter((args) => args.includes('id=PRRT_done') && args.some((arg) => arg.startsWith('query=mutation')))).toEqual([]);
+  const outside = publishFixture(publishScenario({ threadNodes: { PRRT_done: { isResolved: true, association: 'NONE', reviewBody: earlierReview(1) } } }));
+  const refused = await runPublish(outside, 'gatekeeper', confirmReceipt(['PRRT_done']));
   expect(JSON.parse(refused.stdout)).toMatchObject({ ok: false, error: 'review_receipt_invalid', posted: [] });
   expect(outside.gh.inputs().some((entry) => entry.input !== '')).toBe(false);
   expect(threadMutations(outside)).toEqual([]);
 });
 
 test('a failed or unknown thread write stops publish, names the record and both thread sets, and is not retried', async () => {
-  const threadNodes = { '101': { reviewBody: earlierReview(1) }, '102': { reviewBody: earlierReview(1) }, '103': { reviewBody: earlierReview(1) } };
+  const threadNodes = { PRRT_one: { reviewBody: earlierReview(1) }, PRRT_two: { reviewBody: earlierReview(1) }, PRRT_three: { reviewBody: earlierReview(1) } };
   for (const [stage, outcome, error] of [['reply', 'rejected', 'review_publish_partial'], ['resolve', 'unknown', 'review_publish_unknown'],
     ['reply', 'unconfirmed', 'review_publish_unknown'], ['resolve', 'unconfirmed', 'review_publish_unknown']] as const) {
-    const fixture = publishFixture(publishScenario({ threadNodes, failThread: { stage, id: '102', outcome } }));
-    const result = await runPublish(fixture, 'gatekeeper', confirmReceipt(['101', '102', '103']));
+    const fixture = publishFixture(publishScenario({ threadNodes, failThread: { stage, id: 'PRRT_two', outcome } }));
+    const result = await runPublish(fixture, 'gatekeeper', confirmReceipt(['PRRT_one', 'PRRT_two', 'PRRT_three']));
     expect(result.status, stage).toBe(5);
     const output = JSON.parse(result.stdout);
     expect(output).toMatchObject({ ok: false, error });
     const recordUrl = output.posted.at(-1);
     expect(recordUrl).toContain('/pull/' + PUBLISH_PR + '#issuecomment-');
-    expect(output.message).toContain('record ' + recordUrl + '; resolved threads: 101; unresolved threads: 102, 103');
+    expect(output.message).toContain('record ' + recordUrl + '; resolved threads: PRRT_one; unresolved threads: PRRT_two, PRRT_three');
     expect(threadMutations(fixture).map(([name]) => name)).toEqual(stage === 'reply'
-      ? ['replies', 'resolve', 'replies']
-      : ['replies', 'resolve', 'replies', 'resolve']);
+      ? ['addPullRequestReviewThreadReply', 'resolveReviewThread', 'addPullRequestReviewThreadReply']
+      : ['addPullRequestReviewThreadReply', 'resolveReviewThread', 'addPullRequestReviewThreadReply', 'resolveReviewThread']);
   }
 });
 
 test('head movement between thread writes stops before the next write with the thread progress', async () => {
-  const fixture = publishFixture(publishScenario({ threadNodes: { '101': { reviewBody: earlierReview(1) }, '102': { reviewBody: earlierReview(1) } },
+  const fixture = publishFixture(publishScenario({ threadNodes: { PRRT_one: { reviewBody: earlierReview(1) }, PRRT_two: { reviewBody: earlierReview(1) } },
     headSequence: [PUBLISH_HEAD, PUBLISH_HEAD, PUBLISH_HEAD, PUBLISH_HEAD, PUBLISH_HEAD, 'f'.repeat(40)] }));
-  const result = await runPublish(fixture, 'gatekeeper', confirmReceipt(['101', '102']));
+  const result = await runPublish(fixture, 'gatekeeper', confirmReceipt(['PRRT_one', 'PRRT_two']));
   expect(result.status).toBe(5);
   const output = JSON.parse(result.stdout);
   expect(output).toMatchObject({ ok: false, error: 'review_publish_partial' });
-  expect(output.message).toContain('to the reply on thread 102; record ' + output.posted.at(-1) + '; resolved threads: 101; unresolved threads: 102');
-  expect(threadMutations(fixture).map(([name]) => name)).toEqual(['replies', 'resolve']);
+  expect(output.message).toContain('to the reply on thread PRRT_two; record ' + output.posted.at(-1) + '; resolved threads: PRRT_one; unresolved threads: PRRT_two');
+  expect(threadMutations(fixture).map(([name]) => name)).toEqual(['addPullRequestReviewThreadReply', 'resolveReviewThread']);
 });
 
 test('a finding outside the diff goes into the review body, not an inline comment', async () => {
@@ -1173,11 +1244,11 @@ test('retry after review succeeds and record fails posts only the missing record
 });
 
 test('retry after thread reply fails reuses the existing record and resolves pending confirmed_fixed threads', async () => {
-  const threadNodes = { '101': { reviewBody: earlierReview(1) }, '102': { reviewBody: earlierReview(1) } };
+  const threadNodes = { PRRT_one: { reviewBody: earlierReview(1) }, PRRT_two: { reviewBody: earlierReview(1) } };
   const fixture = publishFixture(publishScenario({
-    stateful: true, threadNodes, failThread: { stage: 'reply', id: '102', outcome: 'rejected' },
+    stateful: true, threadNodes, failThread: { stage: 'reply', id: 'PRRT_two', outcome: 'rejected' },
   }));
-  const first = await runPublish(fixture, 'gatekeeper', confirmReceipt(['101', '102']));
+  const first = await runPublish(fixture, 'gatekeeper', confirmReceipt(['PRRT_one', 'PRRT_two']));
   expect(first.status).toBe(5);
   const firstOut = JSON.parse(first.stdout);
   expect(firstOut).toMatchObject({ ok: false, error: 'review_publish_partial', exit_code: 5 });
@@ -1186,7 +1257,7 @@ test('retry after thread reply fails reuses the existing record and resolves pen
   const mutationsBeforeRetry = threadMutations(fixture).length;
 
   fixture.gh.setScenario(publishScenario({ stateful: true, threadNodes }));
-  const retry = await runPublish(fixture, 'gatekeeper', confirmReceipt(['101', '102']));
+  const retry = await runPublish(fixture, 'gatekeeper', confirmReceipt(['PRRT_one', 'PRRT_two']));
   expect(retry.status, retry.stderr).toBe(0);
   const retryOut = JSON.parse(retry.stdout);
   expect(retryOut).toMatchObject({
@@ -1194,21 +1265,21 @@ test('retry after thread reply fails reuses the existing record and resolves pen
     claim_url: firstOut.posted[0],
     review_url: firstOut.posted[1],
     record_url: firstOut.posted[2],
-    resolved_threads: ['102'],
-    already_resolved_threads: ['101'],
+    resolved_threads: ['PRRT_two'],
+    already_resolved_threads: ['PRRT_one'],
   });
   expect(postCounts(fixture)).toEqual({ claims: 1, reviews: 1, records: 1 });
   expect(threadMutations(fixture).slice(mutationsBeforeRetry)).toEqual([
-    ['replies', expect.stringContaining('Why: ' + firstOut.posted[2])],
-    ['resolve', undefined],
+    ['addPullRequestReviewThreadReply', expect.stringContaining('Why: ' + firstOut.posted[2])],
+    ['resolveReviewThread', undefined],
   ]);
 
   const mutationsAfterRetry = threadMutations(fixture).length;
-  const third = await runPublish(fixture, 'gatekeeper', confirmReceipt(['101', '102']));
+  const third = await runPublish(fixture, 'gatekeeper', confirmReceipt(['PRRT_one', 'PRRT_two']));
   expect(third.status, third.stderr).toBe(0);
   expect(JSON.parse(third.stdout)).toMatchObject({
     ok: true, claim_url: firstOut.posted[0], review_url: firstOut.posted[1], record_url: firstOut.posted[2],
-    resolved_threads: [], already_resolved_threads: ['101', '102'],
+    resolved_threads: [], already_resolved_threads: ['PRRT_one', 'PRRT_two'],
   });
   expect(postCounts(fixture)).toEqual({ claims: 1, reviews: 1, records: 1 });
   expect(threadMutations(fixture).length).toBe(mutationsAfterRetry);

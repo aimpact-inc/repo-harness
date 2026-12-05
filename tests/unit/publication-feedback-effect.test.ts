@@ -1,7 +1,9 @@
 import { describe, expect, test } from 'bun:test';
-import { chmodSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { admittedFeedbackFixture } from '../helpers/admitted-feedback-fixture';
+import { recordPluginSelection } from '../helpers/install-ownership';
 import { buildFeedbackDeliveryReceipt, buildFeedbackEvent } from '../../src/core/publication/feedback';
 import { FeedbackError, intakeGitHubFeedback, observeGitHubFeedback, projectPendingFeedbackOffer, showGitHubFeedback, transitionFeedbackDelivery, type FeedbackSubject, type FeedbackObservationInput } from '../../src/effects/fleet/provider-feedback';
 import { commitAll } from '../helpers/repo-fixture';
@@ -49,8 +51,20 @@ function runner(overrides: {
         conclusion: (overrides.incomplete_check_conclusion ?? 'FAILURE').toLowerCase(), completed_at: '2026-08-23T00:00:01Z',
       }] }]);
     }
-    if (path?.endsWith('/ccr/review_threads')) return ok(overrides.truncated_reviews ? [] : [{ comment_ids: [101], resolved: false }]);
-    if (path?.includes('/pulls/7/comments?')) return ok([[{ id: 101, updated_at: '2026-08-23T00:00:02Z' }]]);
+    if (args[0] === 'api' && path === 'graphql') {
+      return ok({
+        data: {
+          node: {
+            pullRequest: {
+              reviewThreads: {
+                pageInfo: { hasNextPage: overrides.truncated_reviews === true, endCursor: null },
+                nodes: [{ id: 'THREAD_1', isResolved: false, updatedAt: '2026-08-23T00:00:02Z' }],
+              },
+            },
+          },
+        },
+      });
+    }
     if (path?.includes('/pulls/7/reviews?')) {
       if (overrides.truncated_changes_requested_reviews) return ok([]);
       return ok([[{ id: 701, node_id: overrides.missing_changes_requested_review_id ? undefined : 'REVIEW_1',
@@ -75,12 +89,42 @@ describe('GitHub provider feedback observation', () => {
       if (args[0] === 'api') expect(args.slice(-2)).toEqual(['--hostname', 'github.com']);
       return read(args);
     } });
-    expect(events.map((event) => event.provider_event_id)).toEqual(['CHECK_1', '101']);
+    expect(events.map((event) => event.provider_event_id)).toEqual(['CHECK_1', 'THREAD_1']);
     expect(events[0]?.failing_check_ids).toEqual(['CHECK_1']);
     expect(events[0]?.failing_checks).toEqual([{ id: 'CHECK_1', conclusion: 'FAILURE' }]);
-    expect(events[1]?.unresolved_review_thread_ids).toEqual(['101']);
+    expect(events[1]?.unresolved_review_thread_ids).toEqual(['THREAD_1']);
     expect(events.every((event) => event.mergeability === 'MERGEABLE')).toBe(true);
     expect(events.every((event) => event.head_sha === HEAD)).toBe(true);
+  });
+
+  test('splits review-thread reads by recorded install profile (local GraphQL vs cloud CCR, no fallback)', () => {
+    const tempHome = mkdtempSync(join(tmpdir(), 'feedback-cloud-home-'));
+    try {
+      const cloudEnv = { ...process.env, HOME: tempHome };
+      recordPluginSelection(cloudEnv, ['architecture', 'product'], ['architecture', 'product'], 'cloud');
+      const ok = (value: unknown) => ({ status: 0, stdout: JSON.stringify(value) });
+      const calls: string[][] = [];
+      const cloudEvents = observeGitHubFeedback(receipt, {
+        repo_root: '/tmp',
+        env: cloudEnv,
+        gh_runner: args => {
+          calls.push([...args]);
+          const path = args[1] ?? '';
+          if (path === 'repos/acme/widgets') return ok(feedbackRepo);
+          if (path === 'repos/acme/widgets/pulls/7') return ok(feedbackPull(7, HEAD, BASE));
+          if (path.includes('/check-runs?')) return ok([{ total_count: 0, check_runs: [] }]);
+          if (path.includes('/pulls/7/comments?')) return ok([[{ id: 101, updated_at: '2026-08-23T00:00:02Z', html_url: 'https://example.invalid/c/101', body: 'cloud comment' }]]);
+          if (path === 'repos/acme/widgets/pulls/7/ccr/review_threads') return ok([{ comment_ids: [101], resolved: false }]);
+          if (path.includes('/pulls/7/reviews?')) return ok([[]]);
+          return { status: 2, stdout: '', stderr: `unexpected gh arguments: ${args.join(' ')}` };
+        },
+      });
+      expect(cloudEvents.map(event => event.provider_event_id)).toEqual(['101']);
+      expect(calls.some(args => args[1] === 'repos/acme/widgets/pulls/7/ccr/review_threads')).toBe(true);
+      expect(calls.some(args => args[0] === 'api' && args[1] === 'graphql')).toBe(false);
+    } finally {
+      rmSync(tempHome, { recursive: true, force: true });
+    }
   });
 
   test('fails closed for pagination truncation and a provider head torn read', () => {
@@ -99,7 +143,7 @@ describe('GitHub provider feedback observation', () => {
 
   test('turns each changes-requested review object into an immutable provider event', () => {
     const events = observeGitHubFeedback(receipt, { repo_root: '/tmp', gh_runner: runner({ changes_requested: true }) });
-    expect(events.map((event) => event.provider_event_id)).toEqual(['CHECK_1', '101', 'REVIEW_1']);
+    expect(events.map((event) => event.provider_event_id)).toEqual(['CHECK_1', 'THREAD_1', 'REVIEW_1']);
     expect(events[2]).toMatchObject({
       provider_event_id: 'REVIEW_1', failing_check_ids: [], failing_checks: [], unresolved_review_thread_ids: [],
       changes_requested_review_ids: ['REVIEW_1'], mergeability: 'MERGEABLE',
@@ -165,8 +209,8 @@ describe('feedback repair lifecycle integration', () => {
     const fixture = await installRepairFixture();
     try {
       const threadEvent = buildFeedbackEvent({
-        provider: 'github', provider_event_id: '401', publication_id: fixture.receipt.publication_id,
-        head_sha: fixture.receipt.head_sha, failing_check_ids: [], failing_checks: [], unresolved_review_thread_ids: ['401'],
+        provider: 'github', provider_event_id: 'THREAD_REPAIR_12', publication_id: fixture.receipt.publication_id,
+        head_sha: fixture.receipt.head_sha, failing_check_ids: [], failing_checks: [], unresolved_review_thread_ids: ['THREAD_REPAIR_12'],
         changes_requested_review_ids: [], mergeability: 'MERGEABLE',
         summary: 'unresolved thread', provider_url: fixture.receipt.pr_url, observed_at: '2026-08-23T06:31:01Z',
       });
@@ -210,7 +254,7 @@ describe('feedback repair lifecycle integration', () => {
         ...fixture.input, publication_id: fixture.receipt.publication_id, provider_event_id: 'THREAD_REPAIR_12',
         gh_runner: (args) => fixture.identityRunner(args).status === 0 ? fixture.identityRunner(args) : ({
           status: 0,
-          stdout: JSON.stringify(args[1]?.endsWith('/ccr/review_threads') ? [] : [[{ id: 401 }]]),
+          stdout: JSON.stringify({ data: { node: { id: 'THREAD_REPAIR_12', isResolved: false, comments: { pageInfo: { hasNextPage: true, endCursor: null }, nodes: [] } } } }),
         }),
       })).toThrow(FeedbackError);
       expect(() => showGitHubFeedback({
@@ -246,7 +290,7 @@ if (args[0] === 'api' && (args.at(-2) !== '--hostname' || args.at(-1) !== 'githu
 if (args[1] === 'repos/acme/widgets') reply(${JSON.stringify(feedbackRepo)});
 if (args[1] === 'repos/acme/widgets/pulls/12') reply(${JSON.stringify(feedbackPull(12, fixture.head, fixture.base))});
 if (args[1].includes('/check-runs?')) reply([{ total_count: 0, check_runs: [] }]);
-if (args[1].includes('/comments?')) reply([[]]);
+if (args[1] === 'graphql') reply({ data: { node: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } } });
 if (args[1].includes('/reviews?')) reply([[{ node_id: 'REVIEW_HOST', state: 'CHANGES_REQUESTED', html_url: ${JSON.stringify(reviewUrl)},
   submitted_at: '2026-10-25T00:00:00Z', body: 'host-pinned untrusted body' }]]);
 process.stderr.write('unexpected fixture arguments'); process.exit(7);
@@ -267,7 +311,7 @@ process.stderr.write('unexpected fixture arguments'); process.exit(7);
       .map(line => JSON.parse(line) as { args: string[]; host: string });
     for (const phase of [calls.slice(0, callsBeforeShow), calls.slice(callsBeforeShow)]) {
       expect(phase.length).toBeGreaterThan(0);
-      expect(phase.every(call => call.args[0] === 'api' && call.args[1]?.startsWith('repos/acme/widgets'))).toBe(true);
+      expect(phase.every(call => call.args[0] === 'api' && (call.args[1] === 'graphql' || call.args[1]?.startsWith('repos/acme/widgets')))).toBe(true);
       for (const call of phase) expect(call.args.slice(-2)).toEqual(['--hostname', 'github.com']);
     }
   } finally {
@@ -286,7 +330,7 @@ test('a local commit before push blocks only intake, not show, offers or ack', a
     if (path === 'repos/acme/widgets') return json(feedbackRepo);
     if (path === 'repos/acme/widgets/pulls/12') return json(feedbackPull(12, fixture.head, fixture.base));
     if (path?.includes('/check-runs?')) return json([{ total_count: 0, check_runs: [] }]);
-    if (path?.includes('/comments?')) return json([[]]);
+    if (path === 'graphql') return json({ data: { node: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } } });
     if (path?.includes('/reviews?')) return json([[{ node_id: 'REVIEW_LOCAL', state: 'CHANGES_REQUESTED',
       html_url: reviewUrl, submitted_at: '2026-10-25T00:00:00Z', body: 'please fix' }]]);
     return { status: 2, stdout: '', stderr: `unexpected gh arguments: ${args.join(' ')}` };

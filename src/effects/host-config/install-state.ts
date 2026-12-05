@@ -1,6 +1,6 @@
 import { FileSyntaxError, parseJsonText } from '../../core/evidence/file-syntax';
 import { existsSync, readFileSync } from 'fs';
-import { requireHome } from '../../effects/repo-harness-home';
+import { requireHome } from '../repo-harness-home';
 import { join } from 'path';
 import { version as PACKAGE_VERSION } from '../../../package.json';
 import { isRecord } from '../../core/evidence/is-record';
@@ -16,10 +16,10 @@ import {
 
 /**
  * The install-state read model: the state path, the protocol, the plugins and
- * the selection. It has no package-asset and no host-path dependency, so a
- * hook process can read the recorded selection. The installer
- * (install-profile.ts) builds on this parser. Host path ownership lives in
- * the host-config ledger's path records, not here.
+ * the selection. It has no package-asset and no host-path dependency, so both
+ * hook processes and effects can read the recorded selection and host profile.
+ * The installer (install-profile.ts) builds on this parser. Host path ownership
+ * lives in the host-config ledger's path records, not here.
  */
 
 export const INSTALL_STATE_PROTOCOL = 5 as const;
@@ -253,6 +253,11 @@ export function readRawInstallState(env: NodeJS.ProcessEnv = process.env): unkno
 export function readRecordedInstallState(env: NodeJS.ProcessEnv = process.env): RecordedInstallState | null {
   const raw = readRawInstallState(env);
   return raw === undefined ? null : parseRecordedInstallState(raw, installProfileStatePath(env));
+}
+
+/** The recorded host profile at the HOME of `env`, defaulting to `local` when no install state exists. */
+export function readRecordedInstallProfile(env: NodeJS.ProcessEnv = process.env): InstallProfile {
+  return readRecordedInstallState(env)?.profile ?? 'local';
 }
 
 /** The fields of a protocol 3 manifest surface that the host-file migrations (#2847, #2848) read. */

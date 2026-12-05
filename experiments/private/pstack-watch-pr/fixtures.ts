@@ -168,19 +168,23 @@ export function collectBaseline(f: Fixture) {
         };
       } else if (endpoint.includes('/contents/')) { value = { status: '404' }; status = 1; }
       else if (endpoint.includes(`/pulls/${f.pr.number}/reviews?`)) {
-        value = f.graphErrors
-          ? { message: 'partial fixture response' }
-          : [current.reviewDecision === 'CHANGES_REQUESTED' || current.reviewDecision === 'APPROVED'
-            ? [{ id: 1, state: current.reviewDecision, user: { id: 2 } }] : []];
-      } else if (endpoint.includes(`/pulls/${f.pr.number}/comments?`)) {
-        const count = f.threads.length + (f.hasNextPage ? 1 : 0);
-        const comments = Array.from({ length: count }, (_, i) => ({
-          id: i + 1, in_reply_to_id: null, user: { type: 'User' },
-        }));
-        value = comments.length === 0 ? [[]] : [comments];
-        if (comments.length === 0) source.completeFacts();
-      } else if (endpoint === `repos/fixture/offline/pulls/${f.pr.number}/ccr/review_threads`) {
-        value = f.threads.map((entry, i) => ({ comment_ids: [i + 1], resolved: entry.isResolved }));
+        value = [current.reviewDecision === 'CHANGES_REQUESTED' || current.reviewDecision === 'APPROVED'
+          ? [{ id: 1, state: current.reviewDecision, user: { id: 2 } }] : []];
+      } else if (endpoint === 'graphql') {
+        value = {
+          ...(f.graphErrors ? { errors: f.graphErrors } : {}),
+          data: {
+            node: {
+              id: 'R_fixture',
+              pullRequest: {
+                number: current.number,
+                headRefOid: f.graphHead ?? current.headRefOid,
+                baseRefOid: f.graphBase ?? current.baseRefOid,
+                reviewThreads: { nodes: f.threads, pageInfo: { hasNextPage: f.hasNextPage } },
+              },
+            },
+          },
+        };
         source.completeFacts();
       } else throw new Error(`Unexpected offline collector request: ${args.join(' ')}`);
       return { status, stdout: JSON.stringify(value) };

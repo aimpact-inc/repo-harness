@@ -112,6 +112,7 @@ describe('publication merge uses base protection contexts', () => {
     ['missing', checks.slice(0, 1), contexts, {}, 'provider_data_incomplete'],
     ['red', [checks[0]!, { ...checks[1]!, bucket: 'fail' }], contexts, {}, 'checks_failed'],
     ['ruleset red', [...checks, { name: 'Ruleset Check', bucket: 'fail', link: 'https://ci.example.com/ruleset/42' }], contexts, {}, 'checks_failed'],
+    ['ruleset startup failure', [...checks, { name: 'Ruleset Check', bucket: 'fail', conclusion: 'startup_failure', link: 'https://ci.example.com/ruleset/42' }], contexts, {}, 'checks_failed'],
     ['ruleset pending', [...checks, { name: 'Ruleset Check', bucket: 'pending', link: 'https://ci.example.com/ruleset/42' }], contexts, {}, 'checks_pending'],
     ['ruleset Actions head mismatch', [...checks.map(check => ({ ...check, link: 'https://ci.example.com/build/42' })), { name: 'Ruleset Check', bucket: 'pass', link: checks[0]!.link }], contexts, { head_sha: 'f'.repeat(40) }, 'provider_data_incomplete'],
     ['empty protection', checks, [], {}, 'provider_data_incomplete'],
@@ -261,10 +262,11 @@ describe('publication merge execution', () => {
     expect(mutations[0]).toEqual(['api', `repos/${REPOSITORY}/pulls/${PR}/merge`, '--method', 'PUT',
       '-f', 'merge_method=squash', '-f', `sha=${HEAD}`, '-f', `commit_title=Ship the executor (#${PR})`,
       '-f', 'commit_message=Closes #7\n\nDetails.', '--hostname', 'github.com']);
-    // Every REST and CLI call names the repository; nothing reads the local remote.
+    // Every REST call names the repository and GraphQL binds repoId; nothing reads the local remote.
     for (const call of calls) {
       expect(call[0]).toBe('api');
-      expect(call[1]!.startsWith(`repos/${REPOSITORY}`)).toBe(true);
+      if (call[1] === 'graphql') expect(call.some(arg => arg.startsWith('repoId='))).toBe(true);
+      else expect(call[1]!.startsWith(`repos/${REPOSITORY}`)).toBe(true);
       expect(call.slice(-2)).toEqual(['--hostname', 'github.com']);
     }
   });

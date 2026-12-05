@@ -25,11 +25,11 @@ interface CommitCheck extends ProviderCheck {
 function checkBucket(state: unknown, reader: ProviderReader): ProviderCheckBucket {
   switch (state) {
     case 'success': return 'pass';
-    case 'failure': case 'error': case 'timed_out': case 'action_required': return 'fail';
+    case 'failure': case 'error': case 'timed_out': case 'action_required': case 'startup_failure': return 'fail';
     case 'cancelled': return 'cancel';
     case 'skipped': case 'neutral': return 'skipping';
     case 'queued': case 'in_progress': case 'pending': case 'requested': case 'waiting':
-    case 'expected': case 'stale': case 'startup_failure': return 'pending';
+    case 'expected': case 'stale': return 'pending';
     default: return reader.fail('provider_data_incomplete', 'provider check state is unknown');
   }
 }

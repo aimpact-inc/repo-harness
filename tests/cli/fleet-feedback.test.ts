@@ -53,16 +53,19 @@ if (endpoint === 'repos/acme/widgets') {
       output: { title: 'Untrusted provider title', summary: 'UNTRUSTED-CHECK-BODY', text: null },
     }],
   }];
-} else if (endpoint.includes('/pulls/7/comments?')) {
-  value = [[{
-    id: 101,
-    in_reply_to_id: null,
-    updated_at: '2026-08-23T00:00:02Z',
-    html_url: 'https://example.invalid/pr/7#discussion_r101',
-    body: 'review comment',
-  }]];
-} else if (endpoint === 'repos/acme/widgets/pulls/7/ccr/review_threads') {
-  value = [{ comment_ids: [101], resolved: false }];
+} else if (endpoint === 'graphql') {
+  value = {
+    data: {
+      node: {
+        pullRequest: {
+          reviewThreads: {
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: [{ id: 'THREAD_1', isResolved: false, updatedAt: '2026-08-23T00:00:02Z' }],
+          },
+        },
+      },
+    },
+  };
 } else if (endpoint.includes('/pulls/7/reviews?')) {
   value = [[]];
 } else {

@@ -7,7 +7,7 @@ import { readbackDiagram, readbackExitCode, type RenderPassOptions, type RenderP
 import { fileURLToPath } from 'node:url';
 import { hostConfigurationRoot, assertConfigurationPath } from '../installer/configuration-ownership';
 import { globalRuntimeContextHosts, inspectGlobalContext, parseReportLanguageFlag, preflightGlobalContextRefresh, setReportingLanguage, type GlobalContextHost } from '../installer/global-context';
-import { readRecordedInstallState } from '../installer/install-state';
+import { readRecordedInstallState } from '../../effects/host-config/install-state';
 import { recordedAntigravityRules } from '../installer/targets/antigravity';
 import { antigravityGlobalRulesPath, resolveUserConfigFile } from '../../effects/host-config/gate';
 import { OperatorWriteRefusal } from '../../effects/operator/write-run';

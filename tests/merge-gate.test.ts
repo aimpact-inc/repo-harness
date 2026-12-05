@@ -38,6 +38,8 @@ function providerFixture(root: string, mode = 'ready', script = SCRIPT) {
     head: { sha: head, ref: 'codex/test' }, base: { sha: base, ref: 'main', repo: repository }, body: '', changed_files: 0, mergeable: true };
   const run = { path: '.github/workflows/ci.yml', event: 'pull_request', head_sha: head, status: 'completed', conclusion: 'success',
     pull_requests: [{ number: 7, head: { sha: head }, base: { sha: base } }] };
+  const graph = { data: { node: { id: 'R_fixture', pullRequest: { number: 7, headRefOid: head, baseRefOid: base,
+    reviewThreads: { pageInfo: { hasNextPage: false }, nodes: [] } } } } };
   writeFileSync(cli, `#!${process.execPath}
 import {appendFileSync} from 'fs';
 const args = process.argv.slice(2);
@@ -52,8 +54,9 @@ else if (args[1].includes('/check-runs?')) value = [{total_count:1,check_runs:[{
   status:${JSON.stringify(mode === 'pending' ? 'in_progress' : 'completed')},conclusion:${JSON.stringify(mode === 'pending' ? null : 'success')},
   details_url:'https://github.com/example/repo/actions/runs/1/job/2',app:{id:15368,slug:'github-actions'}}]}];
 else if (args[1].includes('/status?')) value = [{total_count:0,statuses:[]}];
-else if (args[1].includes('/reviews?') || args[1].includes('/comments?')) value = [[]];
+else if (args[1].includes('/reviews?')) value = [[]];
 else if (args[1].includes('/rules/branches/')) value = [[]];
+else if (args[0] === 'api' && args[1] === 'graphql') value = ${JSON.stringify(graph)};
 else if (args[0] === 'api' && args[1] === 'repos/example/repo/branches/main/protection') value = {required_status_checks:{contexts:[requiredContext]}};
 else if (args[0] === 'api' && args[1] === 'repos/example/repo') value = ${JSON.stringify(repository)};
 else if (args[0] === 'api' && args[1].includes('/actions/runs/')) value = ${JSON.stringify(run)};

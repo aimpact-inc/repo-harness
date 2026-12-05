@@ -157,9 +157,81 @@ export function observeProviderReviewDecision(identity: ProviderIdentityData, re
     .some(review => review.state === 'CHANGES_REQUESTED') ? 'CHANGES_REQUESTED' : null);
 }
 
-export function observeProviderReviews(identity: ProviderIdentityData, reader: ProviderReader) {
+function graphThreadComments(
+  thread: Record<string, unknown>,
+  reader: ProviderReader,
+): { readonly connection: Record<string, unknown>; readonly nodes: readonly unknown[] } {
+  const connection = reader.object(thread.comments, 'provider review thread comments');
+  if (!Array.isArray(connection.nodes)) reader.fail('provider_data_incomplete', 'provider review thread comments are invalid');
+  return { connection, nodes: connection.nodes };
+}
+
+function graphCommentAuthorType(comment: unknown, reader: ProviderReader): string | null {
+  const author = reader.object(comment, 'provider review thread comment').author;
+  if (author === null) return null;
+  const type = reader.object(author, 'provider review thread comment author').__typename;
+  if (typeof type !== 'string') reader.fail('provider_data_incomplete', 'provider review thread comment author type is invalid');
+  return type;
+}
+
+/**
+ * Review bots (Codex, Copilot, CodeRabbit and others) post advisory threads, so
+ * a thread that a GitHub App account started does not count as unresolved. A
+ * thread with no first comment or a deleted author still does.
+ */
+function graphBotStartedThread(comments: readonly unknown[], reader: ProviderReader): boolean {
+  return comments[0] !== undefined && graphCommentAuthorType(comments[0], reader) === 'Bot';
+}
+
+/**
+ * Life-cycle rule (2) needs a response to each review-bot thread: a later
+ * comment from an author that is not a bot. A deleted author is not proof of a
+ * response. The comment pages matter only when the read nodes hold no response.
+ */
+function graphBotThreadAnswered(comments: ReturnType<typeof graphThreadComments>, reader: ProviderReader): boolean {
+  if (comments.nodes.slice(1).some(comment => { const type = graphCommentAuthorType(comment, reader); return type !== null && type !== 'Bot'; })) return true;
+  if (reader.object(comments.connection.pageInfo, 'provider review thread comments pageInfo').hasNextPage !== false) {
+    reader.fail('provider_data_incomplete', 'provider review thread comments were not exhaustively observed');
+  }
+  return false;
+}
+
+const LOCAL_REVIEW_THREADS_QUERY = 'query($repoId:ID!,$number:Int!){node(id:$repoId){id ... on Repository{pullRequest(number:$number){number headRefOid baseRefOid reviewThreads(first:100){pageInfo{hasNextPage}nodes{isResolved comments(first:100){pageInfo{hasNextPage}nodes{author{__typename}}}}}}}}}';
+
+export function providerReviewThreadsArgs(identity: ProviderIdentityData): string[] {
+  return ['api', 'graphql', '-f', `query=${LOCAL_REVIEW_THREADS_QUERY}`, '-F', `repoId=${identity.provider_repo_id}`, '-F', `number=${identity.pr_number}`];
+}
+
+function observeGraphReviewThreads(identity: ProviderIdentityData, reader: ProviderReader) {
+  const graph = reader.object(reader.gh(providerReviewThreadsArgs(identity)), 'provider GraphQL result');
+  if (graph.errors !== undefined && (!Array.isArray(graph.errors) || graph.errors.length > 0)) {
+    reader.fail('provider_data_incomplete', 'provider review query has errors');
+  }
+  const node = reader.object(reader.object(graph.data, 'provider GraphQL data').node, 'provider repository node');
+  const pr = reader.object(node.pullRequest, 'provider review PR');
+  if (node.id !== identity.provider_repo_id || pr.number !== identity.pr_number
+    || pr.headRefOid !== identity.head_sha || pr.baseRefOid !== identity.base_sha) {
+    reader.fail('provider_data_incomplete', 'provider reviews do not bind this PR/head/base');
+  }
+  const threads = reader.object(pr.reviewThreads, 'provider review threads');
+  if (reader.object(threads.pageInfo, 'provider review pageInfo').hasNextPage !== false || !Array.isArray(threads.nodes)) {
+    reader.fail('provider_data_incomplete', 'provider reviews and threads were not exhaustively observed');
+  }
+  let unresolved = 0;
+  let unansweredBot = 0;
+  for (const entry of threads.nodes as unknown[]) {
+    const thread = reader.object(entry, 'provider review thread');
+    if (typeof thread.isResolved !== 'boolean') reader.fail('provider_data_incomplete', 'provider review thread isResolved is invalid');
+    if (thread.isResolved) continue;
+    const comments = graphThreadComments(thread, reader);
+    if (!graphBotStartedThread(comments.nodes, reader)) unresolved++;
+    else if (!graphBotThreadAnswered(comments, reader)) unansweredBot++;
+  }
+  return { unresolved_thread_count: unresolved, unanswered_bot_thread_count: unansweredBot };
+}
+
+function observeRestReviewThreads(identity: ProviderIdentityData, reader: ProviderReader) {
   const path = `repos/${identity.repo_name_with_owner}/pulls/${identity.pr_number}`;
-  const reviewDecision = observeProviderReviewDecision(identity, reader);
   const threads = requireReviewSource(reader, () => readRestReviewThreads(reader.gh, path));
   let unresolved = 0;
   let unansweredBot = 0;
@@ -171,10 +243,17 @@ export function observeProviderReviews(identity: ProviderIdentityData, reader: P
       return type !== null && type !== 'Bot';
     })) unansweredBot++;
   }
+  return { unresolved_thread_count: unresolved, unanswered_bot_thread_count: unansweredBot };
+}
+
+export function observeProviderReviews(identity: ProviderIdentityData, reader: ProviderReader) {
+  const reviewDecision = observeProviderReviewDecision(identity, reader);
+  const threadCounts = reader.profile === 'cloud'
+    ? observeRestReviewThreads(identity, reader)
+    : observeGraphReviewThreads(identity, reader);
   return {
     review_decision: reviewDecision,
-    unresolved_thread_count: unresolved,
-    unanswered_bot_thread_count: unansweredBot,
+    ...threadCounts,
   };
 }
 
