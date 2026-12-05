@@ -289,6 +289,8 @@ export interface TextRange {
 export interface HostConfigStrategy<V = unknown> {
   locate(content: string, selector: string): TextRange | null;
   apply(content: string, selector: string, value: V): FragmentEdit;
+  /** Compare two renderings of the same selector in formats with a defined value equality. */
+  sameValue?(selector: string, left: string, right: string): boolean;
   /** The outermost container that an insert at the selector would create in the content; null when there is none. */
   created?(content: string, selector: string): string | null;
 }

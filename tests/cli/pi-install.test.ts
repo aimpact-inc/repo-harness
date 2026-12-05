@@ -1,16 +1,17 @@
 import { describe, expect, test } from 'bun:test';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { copyPackageRuntimeFixture, tmpWorkspace, writeBunWrapper } from '../helpers/repo-fixture';
-import { PI_ANTIGRAVITY_SOURCE, PI_ANTIGRAVITY_VERSION, installPiAntigravityPackage, installPiPackage, ownedPiPackages, piPackagePresent, piUserPackageSources, runPi, planPiPackage } from '../../src/cli/installer/pi-package';
+import { PI_ANTIGRAVITY_SOURCE, PI_ANTIGRAVITY_VERSION, installPiAntigravityPackage, installPiPackage, ownedPiPackages, piPackagePresent, planPiPackage } from '../../src/cli/installer/pi-package';
 import { installStateStatus, prepareInstallSelectionSwitch, readInstallState, versions } from '../../src/cli/installer/install-profile';
 import { ownedPath } from '../../src/effects/host-config/path-records';
-import { openHostConfigGate } from '../../src/effects/host-config/gate';
+import { openHostConfigGate, rollbackHostConfigTransaction } from '../../src/effects/host-config/gate';
+import { withHostConfigFileTransaction } from '../../src/effects/host-config/transaction-files';
 import { hostConfigPaths } from '../../src/effects/host-config/store';
 import { jsonFragment } from '../../src/core/host-config/json-fragment';
-import { buildManagedHooks } from '../../src/cli/installer/managed-entries';
+import { applyManagedHooks, buildManagedHooks } from '../../src/cli/installer/managed-entries';
 import { hostSkillRoot } from '../../src/effects/host-skill-roots';
 import { checkPiHost } from '../../src/cli/commands/doctor';
 import { dependencies } from '../../package.json';
@@ -22,7 +23,7 @@ import { bunGlobalPackageRoot } from '../../src/cli/installer/skill-projection';
 import { piAgentDir } from '../../src/effects/pi-agent-dir';
 import { PI_PACKAGE_BIN, piExecutable } from '../../src/effects/pi-executable';
 import { configureRequiredHerdrSkill } from '../../src/cli/commands/herdr-skill';
-import { piReviewLaunchBlocker, probeInstalledPi } from '../../src/effects/pi-host-probe';
+import { piReviewLaunchBlocker, piUserPackageSources, probeInstalledPi, runPi } from '../../src/effects/pi-host-probe';
 import { resolveWindowsLaunchTarget } from '../../src/effects/process-windows-launcher.mjs';
 import { writeFakeHc } from '../helpers/fake-hc';
 
@@ -285,6 +286,59 @@ describe('Pi package and skill installation', () => {
     expect(f.argv().some(args => args[0] === 'install')).toBe(false);
   }));
 
+  test.each(['same values in matcher-first order', 'managed hooks removed'])('refreshes recorded 0.38.5 Claude hooks with %s', (state) => fixture(f => {
+    const claude = join(f.home, '.claude/settings.json');
+    const user = { matcher: 'Custom', hooks: [{ type: 'command', command: 'echo user' }] };
+    f.write(claude, JSON.stringify({ theme: 'user', hooks: { PreToolUse: [user] } }));
+    // The release and this candidate render the same Claude route tuples, commands and matchers.
+    applyManagedHooks(claude, 'claude', [], f.env);
+    const managed = buildManagedHooks('claude', f.env);
+    const document = JSON.parse(readFileSync(claude, 'utf8'));
+    document.hooks.PreToolUse = state === 'managed hooks removed' ? [user]
+      : [...managed.PreToolUse!.map(({ matcher, hooks }) => ({ matcher, hooks })), user];
+    if (state === 'managed hooks removed') {
+      delete document.hooks.SessionStart;
+      delete document.hooks.UserPromptSubmit;
+      delete document.hooks.Stop;
+    }
+    f.write(claude, JSON.stringify(document));
+    expect(applyManagedHooks(claude, 'claude', [], f.env).skipped).toEqual([]);
+    expect(JSON.parse(readFileSync(claude, 'utf8'))).toEqual({ theme: 'user', hooks: {
+      ...managed, PreToolUse: [...managed.PreToolUse!, user],
+    } });
+  }));
+
+  test('reinstalling all Claude hooks into a reset settings file preserves that file on revert', () => fixture(f => {
+    const claude = join(f.home, '.claude/settings.json');
+    applyManagedHooks(claude, 'claude', [], f.env);
+    f.write(claude, '{}\n');
+    expect(applyManagedHooks(claude, 'claude', [], f.env).skipped).toEqual([]);
+    const gate = openHostConfigGate({ env: f.env });
+    expect(gate.revert([claude]).map(entry => entry.action)).toEqual(['text_removed']);
+    expect(readFileSync(claude, 'utf8')).toBe('{}\n');
+    expect(gate.recorded(claude)).toEqual([]);
+  }));
+
+  test('failed refresh rolls back ledger-only hook changes and keeps user formatting', () => fixture(f => {
+    const claude = join(f.home, '.claude/settings.json');
+    applyManagedHooks(claude, 'claude', [], f.env);
+    const paths = hostConfigPaths(f.env);
+    const ledger = readFileSync(paths.ledger);
+    const document = JSON.parse(readFileSync(claude, 'utf8'));
+    document.hooks.PreToolUse[0] = Object.fromEntries(Object.entries(document.hooks.PreToolUse[0]).reverse());
+    const reformatted = JSON.stringify(document);
+    f.write(claude, reformatted);
+
+    const result = runTransactionalRuntimeRefresh({ cwd: f.root, env: f.env, plugins: [] }, () => {
+      expect(applyManagedHooks(claude, 'claude', [], f.env).written).toEqual([]);
+      expect(readFileSync(paths.ledger)).not.toEqual(ledger);
+      return { exitCode: 1, steps: [], lines: [], stdout: '', stderr: 'candidate reconciliation failed' };
+    });
+    expect(result.exitCode).toBe(1);
+    expect(readFileSync(claude, 'utf8')).toBe(reformatted);
+    expect(readFileSync(paths.ledger)).toEqual(ledger);
+  }));
+
   test('a failed refresh takes out the Pi entry that it recorded through the ledger rollback, with no pi remove', () => fixture(f => {
     recordPiSelection(f.env);
     const codex = join(f.home, '.codex/hooks.json');
@@ -294,6 +348,9 @@ describe('Pi package and skill installation', () => {
     const originalClaude = '{"theme":"original claude"}\n';
     const originalPackage = readFileSync(join(f.source, 'package.json'), 'utf8');
     f.write(codex, originalCodex);
+    f.write(claude, originalClaude);
+    writeAdapterHook(f.env, claude, 'claude');
+    // Leave the 0.38.x Stop record active after the host file has been restored by the user.
     f.write(claude, originalClaude);
     const writeSkill = (content: string, transaction?: string) => {
       const source = join(f.root, 'managed-skill-source');
@@ -306,6 +363,7 @@ describe('Pi package and skill installation', () => {
       expect(installPiPackage(f.source, true, env).created).toBe(true);
       writeAdapterHook(env, codex, 'codex');
       writeAdapterHook(env, claude, 'claude');
+      expect(readFileSync(claude, 'utf8')).toContain('Stop');
       writeSkill('# failed update\n', transaction);
       f.write(join(f.source, 'package.json'), '{"name":"repo-harness","version":"failed-update"}');
       return { exitCode: 1, steps: [], lines: ['candidate reconciliation failed'], stdout: '', stderr: 'candidate reconciliation failed' };
@@ -332,6 +390,49 @@ describe('Pi package and skill installation', () => {
     expect(readFileSync(claude, 'utf8')).toBe('{"theme":"original claude"}\n');
     expect(readFileSync(codex, 'utf8')).toBe('{"theme":"original codex"}\n');
     expect([piPackagePresent(f.source, f.env), ownedPiPackages(f.env), f.argv().some(args => args[0] === 'remove')]).toEqual([false, [], false]);
+  }));
+
+  test('host rollback restores a settings.json removed by the transaction', () => fixture(f => {
+    const claude = join(f.home, '.claude/settings.json');
+    writeAdapterHook(f.env, claude, 'claude');
+    const original = readFileSync(claude);
+    const paths = hostConfigPaths(f.env);
+    const ledger = readFileSync(paths.ledger);
+    const transaction = mkdtempSync(join(f.root, 'rollback-'));
+    withHostConfigFileTransaction(transaction, () => openHostConfigGate({ env: f.env }).revert([claude]));
+    expect(existsSync(claude)).toBe(false);
+    expect(rollbackHostConfigTransaction(paths, ledger, transaction).unresolved).toEqual([]);
+    expect(readFileSync(claude)).toEqual(original);
+    expect(readFileSync(paths.ledger)).toEqual(ledger);
+  }));
+
+  test('host rollback puts back pre-run absence even with an older settings.json record', () => fixture(f => {
+    const claude = join(f.home, '.claude/settings.json');
+    writeAdapterHook(f.env, claude, 'claude');
+    unlinkSync(claude);
+    const paths = hostConfigPaths(f.env);
+    const ledger = readFileSync(paths.ledger);
+    const transaction = mkdtempSync(join(f.root, 'rollback-'));
+    withHostConfigFileTransaction(transaction, () => writeAdapterHook(f.env, claude, 'claude'));
+    expect(existsSync(claude)).toBe(true);
+    expect(rollbackHostConfigTransaction(paths, ledger, transaction).unresolved).toEqual([]);
+    expect(existsSync(claude)).toBe(false);
+  }));
+
+  test('host rollback retains a recovery copy when it cannot restore settings.json', () => fixture(f => {
+    const claude = join(f.home, '.claude/settings.json');
+    const original = '{\r\n  "theme": "original"\r\n}\r\n';
+    const edited = '{"theme":"user edit after reconcile"}\n';
+    f.write(claude, original);
+    const paths = hostConfigPaths(f.env);
+    const transaction = mkdtempSync(join(f.root, 'rollback-'));
+    withHostConfigFileTransaction(transaction, () => writeAdapterHook(f.env, claude, 'claude'));
+    f.write(claude, edited);
+    const { unresolved } = rollbackHostConfigTransaction(paths, null, transaction);
+    expect(unresolved).toHaveLength(1);
+    const recovery = unresolved[0]!.match(/Recovery copy: (.*)$/)?.[1];
+    expect(readFileSync(recovery!, 'utf8')).toBe(original);
+    expect(readFileSync(claude, 'utf8')).toBe(edited);
   }));
 
   test('filesystem rollback errors are reported with the reconciliation error', () => fixture(f => {
@@ -362,6 +463,7 @@ describe('Pi package and skill installation', () => {
     expect((failure as Error).message).toContain('candidate reconciliation failed');
     expect((failure as Error).message).toContain('install transaction compensation failed');
     expect((failure as Error).message).toContain(codex);
+    expect((failure as Error).message).toContain(backupRoot);
     expect([f.packages(), ownedPiPackages(f.env)]).toEqual([['npm:other-package'], []]);
   }));
 

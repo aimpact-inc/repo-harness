@@ -1,7 +1,14 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
-export function cleanRoomEnvironment(workspace: string, inherited: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+export interface CleanRoomEnv extends NodeJS.ProcessEnv {
+  readonly HOME: string;
+  readonly ARCHCONTEXT_STATE_DIR: string;
+  readonly NPM_CONFIG_REGISTRY: string;
+  readonly BUN_CONFIG_REGISTRY: string;
+}
+
+export function cleanRoomEnvironment(workspace: string, inherited: NodeJS.ProcessEnv): CleanRoomEnv {
   const env = { ...inherited };
   delete env.ARCHCONTEXT_LOCAL_STORE_PATH;
   return {

@@ -7,7 +7,7 @@ import { hcStatusClass, liveSeats, seatItem, seatPullRequest } from './desk';
 import { branchPullRequests } from './pull-requests';
 import { pathHazardHits, pathHighHits } from './hazards';
 import { compareHcVersions } from '../terminal/herdr-pin';
-import { SEAT_IDS, WORKER_SEAT_IDS, isReviewSeat } from './seats-settings';
+import { SEAT_IDS, isReviewSeat, isWorkerSeat } from './seats-settings';
 
 /**
  * Attention rules over one board. Each rule is a pure function of the board
@@ -43,12 +43,11 @@ export const STALLED_WORKING_MS = 5 * MINUTE;
 export const R1_UNPLANNED_ITEMS = 3;
 /** R4: an accepted pull request in the merge order waits this long unmerged. */
 export const R4_STALLED_MS = 4 * 60 * MINUTE;
-const WORKER_SEATS = new Set<string>(WORKER_SEAT_IDS);
 /** The review seat ids of the seats config; the gatekeeper-fallback seat launches under the gatekeeper label (#2253). */
 const REVIEW_SEATS = new Set<string>(SEAT_IDS.filter(isReviewSeat));
 const STAGE_SEATS: ReadonlySet<string> = new Set(['orchestrator', ADVISOR_SEAT]);
 /** Worker and review task seats monitored for quota reset recovery (A23). */
-export const isTaskSeat = (seat: string): boolean => WORKER_SEATS.has(seat) || REVIEW_SEATS.has(seat);
+export const isTaskSeat = (seat: string): boolean => isWorkerSeat(seat) || REVIEW_SEATS.has(seat);
 /** Every seat observed by A22 liveness monitoring, including `orchestrator` and `advisor` (#3796). */
 export const isA22ObservedSeat = (seat: string): boolean => isTaskSeat(seat) || STAGE_SEATS.has(seat);
 const RED_CONCLUSIONS = new Set(['failure', 'timed_out', 'startup_failure']);
@@ -196,10 +195,10 @@ function a1(context: Context): void {
 type SeatTerminal = BoardTerminalV1 & { readonly seat_status: 'observed' };
 
 function workerTerminals(context: Context, rule: BoardRuleId): SeatTerminal[] {
-  return seatTerminals(context, rule, WORKER_SEATS);
+  return seatTerminals(context, rule, isWorkerSeat);
 }
 
-function seatTerminals(context: Context, rule: BoardRuleId, seats: ReadonlySet<string>): SeatTerminal[] {
+function seatTerminals(context: Context, rule: BoardRuleId, matches: (seat: string) => boolean): SeatTerminal[] {
   const execution = context.board.execution;
   if (execution.status === 'unavailable') {
     skip(context, rule, execution.reason);
@@ -210,7 +209,7 @@ function seatTerminals(context: Context, rule: BoardRuleId, seats: ReadonlySet<s
       skip(context, rule, terminal.reason, terminal.address);
       return [];
     }
-    return seats.has(terminal.seat) && terminal.state === 'live' ? [terminal] : [];
+    return matches(terminal.seat) && terminal.state === 'live' ? [terminal] : [];
   });
 }
 
@@ -585,7 +584,7 @@ function reviewRecordedAfterStatus(terminal: SeatTerminal, pr: BoardPullRequestV
  * A seat without the `net` tool cannot publish its row, and only the session that started it reads the pane (`acceptor.md`).
  */
 function a19(context: Context): void {
-  for (const terminal of seatTerminals(context, 'A19', REVIEW_SEATS)) {
+  for (const terminal of seatTerminals(context, 'A19', seat => REVIEW_SEATS.has(seat))) {
     if (waitingForQuota(context, terminal)) continue;
     const word = hcStatusClass(terminal.status);
     if (word !== 'done' && word !== 'idle') continue;
