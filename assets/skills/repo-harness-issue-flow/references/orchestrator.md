@@ -634,24 +634,17 @@ auto-pilot is enabled, §9.4 sets the merge bar and non-blocking parking rules.
   and merge execute batch-parent units once attached. Never call
   `rh publication merge` directly to skip the auto-pilot merge bar. When
   `publication.acceptance_merge` is `on`, `rh board merge` enforces:
-  - A PR off I1/I2 paths (Medium, High or unknown tier) keeps the one-review
-    rule (`acceptor.md` §2.2): one claimed `PASS` acceptance row recorded
-    `Model relation: different-family`, with a delta check only on a fix or
-    conflict head and no `FAIL` row.
-  - A dual head (an I1/I2 or I3 path, a `touches:credentials` link, or
-    incomplete evidence) requires two distinct claimed `PASS` acceptance
-    rows, including at least one `Model relation: different-family` row.
-  - An earlier-round `PASS` row carries on R1->R2 and R2->R3 only when every
-    hop's `fix_delta_files` is observed and touches no I1/I2 or I3 path; any
-    delta touching such a path requires both seats on the current head.
+  - Review depth and seats follow
+    [acceptor.md §1](acceptor.md#1-who-accepts); rounds and carry across fix
+    hops follow [acceptor.md §2.2](acceptor.md#22-rounds).
   - Low PRs keep the verified accept-seat skip when `low_tier_skip` is on
     (default): `Required / CI` passed on the head and the PR body records
     executed verification commands with passing outcomes, with no
     acceptance record needed (when `low_tier_skip` is off, the one-review
-    rule applies).
+    rule in [acceptor.md §2.2](acceptor.md#22-rounds) applies).
   - Every PR also requires `Required / CI` `SUCCESS` on the head, a
     `Rollback:` instruction in the PR body, zero unresolved human review
-    threads, and answered review-bot comments.
+    threads, answered review-bot comments, and no active hold or required park.
   - Hard owner boundaries fail closed (`autopilot_park_required`). Only
     explicit I1 (`touches:credentials`, `paths === null`,
     `src/core/security/**`, `src/effects/evidence/secret-env.ts`), I2
@@ -659,11 +652,12 @@ auto-pilot is enabled, §9.4 sets the merge bar and non-blocking parking rules.
     `src/effects/operator/worktree-cleanup-removal.ts`,
     `scripts/ship-worktrees.sh`, `scripts/worktree-merge-lib.sh`), and production
     release/deployment paths (`scripts/release-owner-steps.sh`,
-    `deploy/sql/**`) require owner parking. Non-I1/I2
-    `assets/review-high-list.v1.json` paths (such as `closeout.ts`,
-    `src/core/release/**`, `src/effects/release/**`, and CI scripts) keep
-    High-tier review and CI + cross-family dual sign-off without owner
-    parking.
+    `deploy/sql/**`) require owner parking. Other
+    `assets/review-high-list.v1.json` paths, such as the I2 path
+    `src/effects/board/closeout.ts`, `src/core/release/**`,
+    `src/effects/release/**` and CI scripts, keep the High tier without owner
+    parking; their review depth follows
+    [acceptor.md §1](acceptor.md#1-who-accepts).
 - **Non-blocking parking.** Only High security / I1 / I2 uncertainty
   (`high_security_uncertain`) and production release or deployment requests
   (`deployment_request`) ask the owner. The hold protocol also accepts

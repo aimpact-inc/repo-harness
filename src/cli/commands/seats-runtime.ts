@@ -27,9 +27,8 @@ import { SeatsConfigMigrationRequiredError } from '../../core/board/seats-settin
 import { resolveCatalogRoute } from '../../core/board/model-catalog';
 import { AGY_MINIMUM_VERSION } from '../../core/board/seat-pool';
 import { claudeReserved, effectiveGatekeeper, effectiveSeatConfig, seatAccount, seatAccountQuotas, seatState, type SeatAccountQuotas, type SeatRouteV1 } from '../../core/board/seat-routing';
-import { classifyQuotaReading, type QuotaAccount, type QuotaReading } from '../../core/board/quota';
-import { readClaudeQuota, readCodexQuota } from '../../effects/board/quota';
-import { version as PACKAGE_VERSION } from '../../../package.json';
+import { type QuotaAccount } from '../../core/board/quota';
+import { readQuotaReport } from '../../effects/board/quota';
 import { readGlobalConfiguration } from '../../effects/configuration/global-configuration';
 import { bunGlobalPackageRoot } from '../installer/skill-projection';
 import { SEAT_ENV, SEAT_REPOSITORY_ENV } from '../../core/board/seat-reset';
@@ -60,23 +59,11 @@ export async function quotaCheckedSeat(id: LaunchSeatId, seats: SeatsConfigV1, c
   if (prefetchedQuota !== undefined) {
     quota = prefetchedQuota;
   } else {
-    const readings: QuotaReading[] = [];
-    const done = new Set<QuotaAccount>();
-    const read = async (account: QuotaAccount | null) => {
-      if (account !== null && !done.has(account)) {
-        done.add(account);
-        if (account === 'claude') readings.push(readClaudeQuota(env));
-        else if (account === 'chatgpt') readings.push(await readCodexQuota(env, PACKAGE_VERSION));
-      }
-      return seatAccountQuotas(readings.map(reading => classifyQuotaReading(reading, Date.now(), seats.routing.exhausted_at_or_above_used)), seats.routing);
-    };
     const own = seatAccount(configured);
-    quota = await read(own);
-    // The fallback account is read only when the gatekeeper account is exhausted, the one state in which the fallback can launch.
-    const fallback = seats['gatekeeper-fallback'];
-    if (id === 'gatekeeper' && fallback !== null && own !== null && quota[own].state === 'exhausted' && seatAccount(fallback) !== own) {
-      quota = await read(seatAccount(fallback));
-    }
+    const fallback = id === 'gatekeeper' && seats['gatekeeper-fallback'] !== null ? seatAccount(seats['gatekeeper-fallback']) : null;
+    const extraAccounts = [own, fallback].filter((account): account is QuotaAccount => account !== null);
+    const report = await readQuotaReport(env, seats.routing.exhausted_at_or_above_used, { extraAccounts });
+    quota = seatAccountQuotas(report.accounts, seats.routing);
   }
   const gatekeeper = id === 'gatekeeper' ? effectiveGatekeeper(seats, quota, overrides) : null;
   const launchedId = gatekeeper?.id === 'gatekeeper-fallback' ? 'gatekeeper-fallback' : id;

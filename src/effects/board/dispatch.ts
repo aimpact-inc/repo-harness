@@ -7,7 +7,7 @@ import { withSeatLine } from '../../core/board/seat-line';
 import { renderBundleLine } from '../../core/board/source';
 import { allSeatIds, getSeatConfig, isWorkerSeat, seatConfigField, seatHostId, type SeatConfigV1, type SeatId } from '../../core/board/seats-settings';
 import {
-  HERDR_APP_NOT_SENT, HerdrCoreError, buildHerdrSeatPlacement, executeHerdrSeatPlacement, herdrAppSpaceTabs,
+  HERDR_APP_NOT_SENT, HERDR_SPACE_MISMATCH_CODE, HerdrCoreError, HerdrSpaceMismatchError, buildHerdrSeatPlacement, executeHerdrSeatPlacement, herdrAppSpaceTabs,
   planHerdrPlacement, recordPendingTabPlacement, withPendingTabPlacements,
   type HerdrAppTab, type HerdrSeatPlacement,
 } from '../terminal/herdr-core';
@@ -20,6 +20,23 @@ import { BoardCollectError, readIssueComments, readParent, readRepositoryId, run
 
 type DispatchedV1 = Extract<DispatchDecisionV1, { action: 'dispatch' }>;
 type SkippedV1 = Extract<DispatchDecisionV1, { action: 'skip' }>;
+
+class DispatchSpaceMismatchError extends DispatchError {
+  readonly code = HERDR_SPACE_MISMATCH_CODE;
+  constructor(message: string) {
+    super(message);
+    this.name = HERDR_SPACE_MISMATCH_CODE;
+  }
+}
+
+function withSpaceGuard<T>(fn: () => T): T {
+  try {
+    return fn();
+  } catch (error) {
+    if (error instanceof HerdrSpaceMismatchError) throw new DispatchSpaceMismatchError(error.message);
+    throw error;
+  }
+}
 
 /** Pool probes and account quotas that `runDispatch` collected once for the run. */
 export interface DispatchLaunchPreflight {
@@ -49,7 +66,7 @@ export interface DispatchInput {
   readonly bundle: readonly number[] | null;
   readonly earlyStart?: boolean;
   readonly gh_runner?: BoardCollectInput['gh_runner'];
-  readonly ports?: Partial<Pick<DispatchPorts, 'startWorktree' | 'comment' | 'listSpaceTabs' | 'placePane'>>;
+  readonly ports?: Partial<Pick<DispatchPorts, 'startWorktree' | 'comment' | 'validateSpace' | 'listSpaceTabs' | 'placePane'>>;
   readonly env?: NodeJS.ProcessEnv;
 }
 
@@ -58,6 +75,8 @@ export interface DispatchPorts {
   readonly startWorktree: (issue: number) => { readonly path: string; readonly branch: string };
   /** Posts an issue comment and returns its URL. */
   readonly comment: (issue: number, body: string) => string;
+  /** Optional pre-worktree space check so a mismatched target space creates no worktree (#3973). */
+  readonly validateSpace?: (space: string) => void;
   /** Read the current tabs of `space` from `herdr-app ls`. */
   readonly listSpaceTabs: (space: string) => readonly HerdrAppTab[];
   /** Place one seat via `herdr-app do tab.new` or `hc run --keep --no-parent --cwd` tab adoption. */
@@ -156,16 +175,21 @@ export async function executeDispatch(plan: DispatchPlanV1, context: { readonly 
   const started: Array<DispatchResultV1['started'][number]> = [];
   if (plan.decisions.some(decision => decision.action === 'dispatch') && plan.coordinator === null) throw new DispatchError(`#${context.parent} has no active coordinator claim${plan.parent_comments_truncated ? ' in the comments that were read; older parent comments were not read' : ''}; nothing was started`);
   if (context.dry_run) return started;
+  const dispatchUnits = units(plan);
+  // Validate the target space before creating any worktree so a mismatched space leaves no unowned worktree (#3973).
+  if (dispatchUnits.length > 0 && ports.validateSpace !== undefined) {
+    withSpaceGuard(() => ports.validateSpace!(context.space));
+  }
   const pendingByTab = new Map<string, Set<string>>();
-  for (const unit of units(plan)) {
+  for (const unit of dispatchUnits) {
     const lead = unit[0]!;
     const worktree = ports.startWorktree(lead.issue);
     const labels = { repositoryId: context.repositoryId, issue: String(lead.issue), parent: String(context.parent) };
     const launch = await ports.launch(lead.seat, labels, worktree.path);
     // The launch reads the seats configuration again, so the runtime that will run is checked here, not the planned one.
     if (lead.credentials && launch.runtime === 'pi') throw new DispatchError(`${issueList(unit)} touches credentials and its launch resolved to a Pi seat; nothing was started`);
-    // Read the target space layout before posting claims so a failing `herdr-app ls` leaves no orphaned claim.
-    const tabs = withPendingTabPlacements(ports.listSpaceTabs(context.space), pendingByTab);
+    // Read the target space layout before posting claims so a failing `herdr-app ls` or space mismatch leaves no orphaned claim.
+    const tabs = withPendingTabPlacements(withSpaceGuard(() => ports.listSpaceTabs(context.space)), pendingByTab);
     const preview = planHerdrPlacement({ tabs, baseTabName: launch.tab });
     const resolvedTab = preview.action === 'tab.new' ? preview.name : (preview.tabName ?? launch.tab);
     const claims: { readonly issue: number; readonly url: string }[] = [];
@@ -240,13 +264,16 @@ export async function runDispatch(input: DispatchInput): Promise<DispatchResultV
         ? `agy: ${id} is configured read-only (missing edit). Enable edit for ${seatConfigField(id, 'tools')} in Settings.`
         : seatModelBlock(id, seat, seats, probes, () => magpieExtensionInstalled(env))),
     ...(input.bundle === null ? {} : { bundle: input.bundle }) });
+  const listSpaceTabs = input.ports?.listSpaceTabs ?? (space => herdrAppSpaceTabs(space, { env, repoPath: input.repo_root }));
+  const validateSpace = input.ports?.validateSpace ?? (input.ports?.listSpaceTabs === undefined ? (space => { listSpaceTabs(space); }) : undefined);
   const started = await executeDispatch(plan, { repositoryId, parent: input.parent, space: input.space, dry_run: input.dry_run,
     // The same projection that `seatLaunch` uses for the argv, so the claim names the model that runs.
     model: seat => effectiveSeatConfig(seat, seats, quota, overrides)?.model ?? null,
   }, {
     startWorktree: input.ports?.startWorktree ?? (issue => startWorktree(input, issue)),
     comment: input.ports?.comment ?? ((issue, body) => runGhText(input, ['issue', 'comment', String(issue), '--body-file', '-'], withSeatLine(body, env))),
-    listSpaceTabs: input.ports?.listSpaceTabs ?? (space => herdrAppSpaceTabs(space, { env })),
+    ...(validateSpace === undefined ? {} : { validateSpace }),
+    listSpaceTabs,
     placePane: input.ports?.placePane ?? (placement => executeHerdrSeatPlacement(placement, { env })),
     launch: (seat, labels, cwd) => input.launch(seat, labels, cwd, { probes, quota }),
     piStartup: { env },
