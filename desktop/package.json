@@ -1,0 +1,33 @@
+{
+  "name": "repo-harness-desktop",
+  "productName": "Repo Harness",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Native desktop shell for the repo-harness Operator console",
+  "type": "module",
+  "scripts": {
+    "build": "nsh build",
+    "typecheck": "nsh check && tsc -p tsconfig.json",
+    "test": "nsh test",
+    "start": "nsh dev",
+    "package:macos": "nsh package --target macos",
+    "package:windows": "nsh package --target windows",
+    "package:linux": "nsh package --target linux",
+    "check:brain": "repo-harness brain check",
+    "check:context-files": "repo-harness run check-context-files",
+    "check:deploy-sql": "repo-harness run check-deploy-sql-order",
+    "sync:brain": "repo-harness brain sync"
+  },
+  "devDependencies": {
+    "@botiverse/oar": "0.140.0",
+    "@types/bun": "1.4.4",
+    "@types/mdast": "4.0.4",
+    "@types/node": "24.19.2",
+    "typescript": "7.0.2"
+  },
+  "dependencies": {
+    "@dagrejs/dagre": "3.1.3",
+    "archctx-contracts": "0.18.5",
+    "mdast-util-from-markdown": "2.1.0"
+  }
+}
