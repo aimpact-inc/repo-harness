@@ -493,6 +493,10 @@ describe('Windows-safe native runtime capture', () => {
     writeFileSync(path2, JSON.stringify({ ...s, sequence: 99 }));
     expect(() => writer2.write({ ...s, sequence: 1 })).toThrow('runtime_capture_snapshot_unavailable');
     expect(JSON.parse(readFileSync(path2, 'utf8')).sequence).toBe(99);
+    // Windows Get-Acl.Sddl encodes the built-in local administrator (RID -500) as LA.
+    const adminPath = join(dir, 'capture-admin.json');
+    new RuntimeCaptureWriter(adminPath, s, { ...winEnv, readWindowsAcl: () => ({ user: 'S-1-5-21-1-2-3-500', sddl: 'O:LAG:S-1-5-21-1-2-3-513D:P(A;OICI;FA;;;LA)' }) });
+    expect(await readNativeRuntimeSnapshot({ source_id: s.source_id, provider: s.provider, snapshot_path: adminPath }, winRead)).toEqual(s);
   });
 
   test('PTY capture path is gated on platform before helper lookup or spawn', async () => {

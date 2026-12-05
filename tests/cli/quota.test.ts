@@ -708,6 +708,19 @@ function writeFixtureCommand(bin: string, name: string, script: string): void {
   writeFileSync(join(bin, name), `#!${process.execPath}\n${body}`, { mode: 0o755 });
 }
 
+function writePiFixture(bin: string, script: string): void {
+  const body = script.replace(/^#!.*\r?\n/u, '');
+  if (process.platform === 'win32') {
+    const pkgDir = join(bin, 'node_modules', '@earendil-works', 'pi-coding-agent');
+    mkdirSync(pkgDir, { recursive: true });
+    writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ name: '@earendil-works/pi-coding-agent', version: '1.5.0', bin: { pi: 'pi.cjs' } }));
+    writeFileSync(join(pkgDir, 'pi.cjs'), body);
+    writeFileSync(join(bin, 'pi.cmd'), `@"${process.execPath}" "%~dp0node_modules\\@earendil-works\\pi-coding-agent\\pi.cjs" %*\r\n`);
+    return;
+  }
+  writeFileSync(join(bin, 'pi'), `#!${process.execPath}\n${body}`, { mode: 0o755 });
+}
+
 function fixture(codexMode: string | null, withAgyTrap = false) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'quota-')));
   fixtures.push(root);
@@ -829,11 +842,10 @@ function poolFixture(...runtimes: string[]) {
 describe('rh seats pool', () => {
   test('Pi verifies Magpie and excludes missing, blocked, and unknown providers', () => {
     const f = poolFixture();
-    const pi = join(f.env.PATH, 'pi');
-    writeFileSync(pi, `#!${process.execPath}
+    writePiFixture(f.bin, `
 if (process.argv.slice(2).join(' ') !== 'list') process.exit(1);
 console.log('No packages installed.');
-`, { mode: 0o755 });
+`);
     const extensions = join(f.home, '.pi', 'agent', 'extensions');
     mkdirSync(extensions, { recursive: true });
     writeFileSync(join(extensions, 'magpie.ts'), '');
@@ -858,7 +870,7 @@ console.log('No packages installed.');
     expect(result.stdout).not.toContain('signed in');
     expect(JSON.parse(readFileSync(f.cache, 'utf8'))).toEqual(JSON.parse(result.stdout));
 
-    writeFileSync(pi, `#!${process.execPath}\nprocess.exit(2);\n`, { mode: 0o755 });
+    writePiFixture(f.bin, 'process.exit(2);\n');
     const unknown = f.run();
     expect(unknown.status, unknown.stderr).toBe(0);
     const row = decodeSeatPool(JSON.parse(unknown.stdout)).seats.find(entry => entry.seat === 'worker');
