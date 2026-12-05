@@ -1,13 +1,35 @@
 name: Desktop
 
-# The NSH desktop console in desktop/. Runs only when desktop/ or this workflow changes.
+# The NSH desktop console in desktop/. Runs when desktop/, this workflow, or the root contracts/assets it imports change.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-    paths: ['desktop/**', '.github/workflows/desktop.yml']
+    paths:
+      - 'desktop/**'
+      - '.github/workflows/desktop.yml'
+      - 'src/core/**'
+      - 'assets/herdr/github-events/bot-event.mjs'
+      - 'assets/herdr/github-events/bot-event.d.mts'
+      - 'assets/review-hazards.v1.json'
+      - 'assets/review-high-list.v1.json'
+      - 'assets/skill-commands/manifest.json'
+      - 'assets/tool-catalog.v1.json'
+      - 'docs/design/operator-console/design-system/tokens.json'
+      - 'package.json'
   push:
     branches: [main]
-    paths: ['desktop/**', '.github/workflows/desktop.yml']
+    paths:
+      - 'desktop/**'
+      - '.github/workflows/desktop.yml'
+      - 'src/core/**'
+      - 'assets/herdr/github-events/bot-event.mjs'
+      - 'assets/herdr/github-events/bot-event.d.mts'
+      - 'assets/review-hazards.v1.json'
+      - 'assets/review-high-list.v1.json'
+      - 'assets/skill-commands/manifest.json'
+      - 'assets/tool-catalog.v1.json'
+      - 'docs/design/operator-console/design-system/tokens.json'
+      - 'package.json'
   workflow_dispatch:
 
 permissions:
