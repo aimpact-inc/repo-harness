@@ -57,9 +57,17 @@ rh doctor --json     # install-profile.profile and install-profile.remote_only
 ## GitHub GraphQL Boundary
 
 The cloud egress proxy refuses GitHub GraphQL requests with HTTP 403 (`use the
-REST API`), while `gh api` REST calls succeed. Board, review, and publication
-reads and writes use GitHub REST (#3880). Do not call `gh api graphql` from a
-cloud container, and do not bypass `rh board merge` or `rh publication merge`
+REST API`), while `gh api` REST calls succeed. Most board, review, and
+publication operations use GitHub REST (#3880). Hand off these GraphQL-dependent
+operations to the local Mac host:
+
+- `rh board merge` for live merges, including `--all`.
+- `rh publication merge` for live merges.
+- `rh board post disposition`, which checks the PR target with `gh pr view`.
+- `rh review publish` above round 5 when `--owner-record` points to a comment
+  on an issue the PR closes.
+
+Do not call `gh api graphql` from a cloud container or bypass the merge commands
 with `gh pr merge`.
 
 ## Hand-Off to the Local Mac Host

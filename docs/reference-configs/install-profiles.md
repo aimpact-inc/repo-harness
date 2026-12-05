@@ -125,7 +125,7 @@ it. A host that switches from `local` to `cloud` keeps its Herdr skill copy and
 `hc`; the cloud profile only stops installing them.
 
 Each command declares its environment (`local`, `cloud`, or `both`) at its
-Commander registration site in `src/cli/installer/command-environment.ts`. On
+Commander registration site in `src/cli/commands/` or `src/cli/index.ts`. On
 the `cloud` profile, `local`-only commands fail closed with `remote_only` before
 any action or plugin guard. On the `local` profile (or with no recorded state),
 `cloud`-only commands fail closed with `cloud_only`. Run `rh commands --json`
@@ -162,8 +162,14 @@ not add a personal access token, a Codex, Gemini or magpie credential, or a
 Keychain credential to the environment (owner decision, #3875).
 
 The proxy refuses GitHub GraphQL from these sessions (HTTP 403, "use the REST
-API"). Board, review, and publication commands use GitHub REST (#3880) so they
-run in cloud containers without GraphQL.
+API"). Most board, review, and publication operations use GitHub REST (#3880).
+Hand off these GraphQL-dependent operations to the local Mac host:
+
+- `rh board merge` for live merges, including `--all`.
+- `rh publication merge` for live merges.
+- `rh board post disposition`, which checks the PR target with `gh pr view`.
+- `rh review publish` above round 5 when `--owner-record` points to a comment
+  on an issue the PR closes.
 
 ## Update
 

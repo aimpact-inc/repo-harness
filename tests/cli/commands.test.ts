@@ -6,6 +6,7 @@ import {
   assertCommandTreeEnvironmentsDeclared,
   CloudOnlyCommandError,
   declareCommandEnvironment,
+  hasCommandAction,
   localOnlyCommandPaths,
   RemoteOnlyCommandError,
   undeclaredCommandPaths,
@@ -16,10 +17,11 @@ import { checkCommandEnvironments, checkSpan } from "../../scripts/check-cli-man
 
 type Manifest = { kind: string; protocol: number; commands: { path: string[]; plugin: string; environment: CommandEnvironment; options: { flags: string }[] }[] };
 
-function leafPaths(command: Command, prefix: string[] = []): string[] {
+function executablePaths(command: Command, prefix: string[] = []): string[] {
   return command.commands.flatMap(child => {
     const path = [...prefix, child.name()];
-    return child.commands.length > 0 ? leafPaths(child, path) : [path.join(" ")];
+    const entry = child.commands.length === 0 || hasCommandAction(child) ? [path.join(" ")] : [];
+    return [...entry, ...executablePaths(child, path)];
   });
 }
 
@@ -40,11 +42,11 @@ async function manifest(): Promise<Manifest> {
 }
 
 describe("rh commands", () => {
-  test("--json lists every leaf of the commander tree, hidden included", async () => {
+  test("--json lists every leaf and action-bearing parent, hidden included", async () => {
     const document = await manifest();
     expect(document.kind).toBe("repo-harness.commands");
     expect(document.protocol).toBe(1);
-    expect(document.commands.map(entry => entry.path.join(" "))).toEqual(leafPaths(buildProgram()).sort((a, b) => a.localeCompare(b)));
+    expect(document.commands.map(entry => entry.path.join(" "))).toEqual(executablePaths(buildProgram()).sort((a, b) => a.localeCompare(b)));
     expect(document.commands.some(entry => entry.path[0] === "__reconcile-installed-runtime")).toBe(true);
   });
 
@@ -108,6 +110,7 @@ describe("rh commands", () => {
     expect(entries.every(entry => entry.environment === "local" || entry.environment === "cloud" || entry.environment === "both")).toBe(true);
     const environments = new Map(entries.map(entry => [entry.path.join(" "), entry.environment]));
     expect(environments.get("seats council")).toBe("local");
+    expect(environments.get("board advisor-timer")).toBe("local");
     expect(environments.get("board dispatch")).toBe("local");
     expect(environments.get("board advisor send")).toBe("local");
     expect(environments.get("board read")).toBe("both");

@@ -1,6 +1,6 @@
 import { Command, type Option } from 'commander';
 import type { PluginId } from '../../core/skill-surface/plugin-manifest';
-import { declareCommandEnvironment, requireCommandEnvironment, type CommandEnvironment } from '../installer/command-environment';
+import { declareCommandEnvironment, hasCommandAction, requireCommandEnvironment, type CommandEnvironment } from '../installer/command-environment';
 import { CLI_VERSION } from './status';
 
 /** The plugin that owns a command. The registration site records it; a command without a record takes its nearest ancestor's. */
@@ -65,8 +65,8 @@ function argumentLabel(argument: Command['registeredArguments'][number]): string
   return argument.required ? `<${name}>` : `[${name}]`;
 }
 
-/** One walk of the commander tree gives every listing: the JSON manifest, the plain `rh commands` list and, through `implicitHelpCommand()`, the drift gate. A leaf is a registered command without subcommands, so Commander's implicit help command is never a leaf. */
-function collectLeaves(root: Command): Array<ManifestCommand & { readonly hidden: boolean }> {
+/** Walk registered commands. The JSON manifest also includes parents with their own action. */
+function collectCommands(root: Command, includeActionParents: boolean): Array<ManifestCommand & { readonly hidden: boolean }> {
   const entries: Array<ManifestCommand & { readonly hidden: boolean }> = [];
   const help = root.createHelp();
   const walk = (chain: readonly Command[], hidden: boolean): void => {
@@ -76,7 +76,7 @@ function collectLeaves(root: Command): Array<ManifestCommand & { readonly hidden
       const childChain = [...chain, child];
       if (child.commands.length > 0) {
         walk(childChain, childHidden);
-        continue;
+        if (!includeActionParents || !hasCommandAction(child)) continue;
       }
       entries.push({
         path: childChain.slice(1).map(node => node.name()),
@@ -94,14 +94,14 @@ function collectLeaves(root: Command): Array<ManifestCommand & { readonly hidden
   return entries.sort((a, b) => a.path.join(' ').localeCompare(b.path.join(' ')));
 }
 
-/** Every leaf command of the tree, hidden ones included, sorted by its path. */
+/** Every leaf and action-bearing parent, including hidden commands, sorted by path. */
 export function collectCommandManifest(root: Command): ManifestCommand[] {
-  return collectLeaves(root).map(({ hidden: _hidden, ...entry }) => entry);
+  return collectCommands(root, true).map(({ hidden: _hidden, ...entry }) => entry);
 }
 
-/** `rh commands` text: the visible leaves of the same walk as the JSON manifest, so the plain list and the JSON name one set of leaves. */
+/** `rh commands` text lists the visible leaves. */
 function visiblePaths(root: Command): string[] {
-  return collectLeaves(root).filter(entry => !entry.hidden).map(entry => entry.path.join(' '));
+  return collectCommands(root, false).filter(entry => !entry.hidden).map(entry => entry.path.join(' '));
 }
 
 /** `rh commands`: the command tree as data, derived from the commander tree at run time. */
