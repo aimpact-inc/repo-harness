@@ -2584,7 +2584,7 @@ if (cmd === 'tab.new') {
         writeFileSync(join(bin, "herdr-app"), `#!/bin/sh\nprintf 'herdr-app %s\\n' "$*" >> "${log}"\n`
           + `if [ "$1" = "ls" ]; then\n`
           + `  if [ -n "$FAKE_HERDR_LS_FAIL" ]; then printf '%s' '{"error":"no window"}'; exit 1; fi\n`
-          + `  printf '%s' '{"spaces":[]}'\n  exit 0\nfi\n`
+          + `  if [ -n "$FAKE_HERDR_LS_JSON" ]; then printf '%s' "$FAKE_HERDR_LS_JSON"; else printf '%s' '{"spaces":[]}'; fi\n  exit 0\nfi\n`
           + `if [ -n "$FAKE_HERDR_FAIL" ]; then printf '%s' '{"error":"no window"}'; exit 1; fi\nprintf '%s' '{"tab":"tb1","terminal":"t9"}'\n`);
         chmodSync(join(piBin, "pi"), 0o755);
         for (const name of ["hc", "herdr-app"]) chmodSync(join(bin, name), 0o755);
@@ -2623,6 +2623,21 @@ if (cmd === 'tab.new') {
         // No herdr-app on PATH: no request was sent, so the tab surely does not exist.
         const absent = seats({ PATH: `${piBin}${delimiter}${join(home, ".quota-bin")}${delimiter}${dirname(process.execPath)}${delimiter}/bin${delimiter}/usr/bin` }, ["launch", ...launchArgs, "--space", "sp1"]);
         expect([absent.status, absent.error, absent.calls]).toEqual([1, "seat_tab_failed", []]);
+
+        // Space guard (#3973): matching main checkout allows launch from linked worktree; another repository fails closed before tab.new.
+        const otherRepo = join(home, "other-repo");
+        mkdirSync(otherRepo);
+        git(otherRepo, "init");
+        const spaceLayout = JSON.stringify({
+          spaces: [
+            { id: "sp-same", name: "rh", folder: repo, machine: null, active: true, tabs: [] },
+            { id: "sp-other", name: "other", folder: otherRepo, machine: null, active: false, tabs: [] },
+          ],
+        });
+        const matched = seats({ FAKE_HERDR_LS_JSON: spaceLayout }, ["launch", ...launchArgs, "--space", "sp-same"]);
+        expect(matched.status).toBe(0);
+        const mismatched = seats({ FAKE_HERDR_LS_JSON: spaceLayout }, ["launch", ...launchArgs, "--space", "sp-other"]);
+        expect([mismatched.status, mismatched.error, mismatched.calls]).toEqual([1, "seat_space_mismatch", ["herdr-app ls"]]);
       });
     });
   });

@@ -7,7 +7,7 @@ import { withSeatLine } from '../../core/board/seat-line';
 import { renderBundleLine } from '../../core/board/source';
 import { SEAT_IDS, isWorkerSeat, seatHostId, type SeatConfigV1, type SeatId } from '../../core/board/seats-settings';
 import {
-  HERDR_APP_NOT_SENT, HerdrCoreError, buildHerdrSeatPlacement, executeHerdrSeatPlacement, herdrAppSpaceTabs,
+  HERDR_APP_NOT_SENT, HERDR_SPACE_MISMATCH_CODE, HerdrCoreError, HerdrSpaceMismatchError, buildHerdrSeatPlacement, executeHerdrSeatPlacement, herdrAppSpaceTabs,
   planHerdrPlacement, recordPendingTabPlacement, withPendingTabPlacements,
   type HerdrAppTab, type HerdrSeatPlacement,
 } from '../terminal/herdr-core';
@@ -20,6 +20,14 @@ import { BoardCollectError, readIssueComments, readParent, readRepositoryId, run
 
 type DispatchedV1 = Extract<DispatchDecisionV1, { action: 'dispatch' }>;
 type SkippedV1 = Extract<DispatchDecisionV1, { action: 'skip' }>;
+
+class DispatchSpaceMismatchError extends DispatchError {
+  readonly code = HERDR_SPACE_MISMATCH_CODE;
+  constructor(message: string) {
+    super(message);
+    this.name = HERDR_SPACE_MISMATCH_CODE;
+  }
+}
 
 /** Pool probes and account quotas that `runDispatch` collected once for the run. */
 export interface DispatchLaunchPreflight {
@@ -164,8 +172,15 @@ export async function executeDispatch(plan: DispatchPlanV1, context: { readonly 
     const launch = await ports.launch(lead.seat, labels, worktree.path);
     // The launch reads the seats configuration again, so the runtime that will run is checked here, not the planned one.
     if (lead.credentials && launch.runtime === 'pi') throw new DispatchError(`${issueList(unit)} touches credentials and its launch resolved to a Pi seat; nothing was started`);
-    // Read the target space layout before posting claims so a failing `herdr-app ls` leaves no orphaned claim.
-    const tabs = withPendingTabPlacements(ports.listSpaceTabs(context.space), pendingByTab);
+    // Read the target space layout before posting claims so a failing `herdr-app ls` or space mismatch leaves no orphaned claim.
+    let spaceTabs: readonly HerdrAppTab[];
+    try {
+      spaceTabs = ports.listSpaceTabs(context.space);
+    } catch (error) {
+      if (error instanceof HerdrSpaceMismatchError) throw new DispatchSpaceMismatchError(error.message);
+      throw error;
+    }
+    const tabs = withPendingTabPlacements(spaceTabs, pendingByTab);
     const preview = planHerdrPlacement({ tabs, baseTabName: launch.tab });
     const resolvedTab = preview.action === 'tab.new' ? preview.name : (preview.tabName ?? launch.tab);
     const claims: { readonly issue: number; readonly url: string }[] = [];
@@ -246,7 +261,7 @@ export async function runDispatch(input: DispatchInput): Promise<DispatchResultV
   }, {
     startWorktree: input.ports?.startWorktree ?? (issue => startWorktree(input, issue)),
     comment: input.ports?.comment ?? ((issue, body) => runGhText(input, ['issue', 'comment', String(issue), '--body-file', '-'], withSeatLine(body, env))),
-    listSpaceTabs: input.ports?.listSpaceTabs ?? (space => herdrAppSpaceTabs(space, { env })),
+    listSpaceTabs: input.ports?.listSpaceTabs ?? (space => herdrAppSpaceTabs(space, { env, repoPath: input.repo_root })),
     placePane: input.ports?.placePane ?? (placement => executeHerdrSeatPlacement(placement, { env })),
     launch: (seat, labels, cwd) => input.launch(seat, labels, cwd, { probes, quota }),
     piStartup: { env },
