@@ -213,7 +213,6 @@ export function createProviderReader(input: ProviderTransportInput, fail: Readin
 }
 
 const MANUAL_CLOSING_PAGE_SIZE = 100;
-const MANUAL_CLOSING_MAX_PAGES = 30;
 const REPOSITORY_SLUG = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u;
 
 /** Project each timeline page to connection events while keeping full array length for pagination. */
@@ -264,7 +263,7 @@ export function readManualClosingConnections(
   const active = new Map<string, ManualClosingReference>();
   let unidentified = 0;
   let ambiguousDisconnect = false;
-  for (let page = 1; page <= MANUAL_CLOSING_MAX_PAGES; page++) {
+  for (let page = 1; ; page++) {
     const rows = readPage(page);
     if (!Array.isArray(rows)) onInvalidPage('PR timeline page must be an array');
     for (const entry of rows) {
@@ -282,19 +281,12 @@ export function readManualClosingConnections(
         ambiguousDisconnect = true;
       }
     }
-    if (rows.length < MANUAL_CLOSING_PAGE_SIZE) {
-      return {
-        references: [...active.values()],
-        has_unreconciled_connection: unidentified > 0 || ambiguousDisconnect,
-        ambiguous_disconnect: ambiguousDisconnect,
-        truncated: false,
-      };
-    }
+    if (rows.length < MANUAL_CLOSING_PAGE_SIZE) break;
   }
   return {
     references: [...active.values()],
     has_unreconciled_connection: unidentified > 0 || ambiguousDisconnect,
     ambiguous_disconnect: ambiguousDisconnect,
-    truncated: true,
+    truncated: false,
   };
 }

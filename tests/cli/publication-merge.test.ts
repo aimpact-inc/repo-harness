@@ -255,12 +255,16 @@ describe('publication merge refusals send no merge request', () => {
     expect(declared.result.exit_code).toBe(0);
     expect(declared.mutations).toHaveLength(1);
 
-    const truncated = mergeInProcess(passingScenario({
+    const longTimeline = mergeInProcess(passingScenario({
       body: 'Refs #12',
-      timelineEvents: Array.from({ length: 3_000 }, () => ({ event: 'commented' })),
+      timelineEvents: [
+        connected(12),
+        ...Array.from({ length: 3_099 }, () => ({ event: 'commented' })),
+        disconnected(12),
+      ],
     }));
-    expect(truncated.result.document).toMatchObject({ ok: false, exit_code: 4, error: 'closing_references_incomplete' });
-    expect(truncated.mutations).toHaveLength(0);
+    expect(longTimeline.result).toMatchObject({ exit_code: 0, document: { merge_commit_sha: MERGE_COMMIT } });
+    expect(longTimeline.mutations).toHaveLength(1);
   });
 
   test('provider read failures before the mutation exit 4', () => {
