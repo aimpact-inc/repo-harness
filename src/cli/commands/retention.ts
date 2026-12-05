@@ -1,5 +1,6 @@
 import { resolve } from 'node:path';
 import { Command } from 'commander';
+import { declareCommandEnvironment } from '../installer/command-environment';
 import { RETENTION_CLASSES, runArtifactRetention, type RetentionConfig, type RetentionReport } from '../../effects/artifact-retention';
 import { gitExecFileSync } from '../../effects/git/runner';
 import { FEEDBACK_ROOT_RELATIVE_PATH } from '../../effects/publication/feedback-store';
@@ -62,7 +63,7 @@ export function retentionRoots(config: RetentionConfig, ports: RetentionPorts): 
 }
 
 export function buildRetentionCommand(ports: RetentionPorts): Command {
-  return new Command('retention')
+  return declareCommandEnvironment(new Command('retention'), 'both')
     .description('Move closed harness artifacts older than the retention window to the local archive root and delete archived entries past the archive window (dry-run unless --apply)')
     .option('--repo <path>', 'Repository root (default: the Git top level of the current directory)')
     .option('--apply', 'Move and delete the selected entries; without it nothing changes')

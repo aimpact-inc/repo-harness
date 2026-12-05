@@ -1,4 +1,5 @@
 import { Command } from 'commander';
+import { declareCommandEnvironment } from '../installer/command-environment';
 import { listHelperIds, listHelpers, runHelper } from '../../effects/runtime/helper-runner';
 
 export const RUN_HELP_MAX_HELPERS = 60;
@@ -120,7 +121,7 @@ function renderHelpersSection(): string {
 }
 
 export function buildRunCommand(): Command {
-  const run = new Command('run')
+  const run = declareCommandEnvironment(new Command('run'), 'both')
     .description('Run a bundled repo-harness workflow helper')
     .allowUnknownOption(true);
 

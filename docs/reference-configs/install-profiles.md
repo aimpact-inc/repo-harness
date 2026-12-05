@@ -124,15 +124,13 @@ CodeGraph index: `rh init` or `rh arch codegraph` builds one when a task needs
 it. A host that switches from `local` to `cloud` keeps its Herdr skill copy and
 `hc`; the cloud profile only stops installing them.
 
-Remote-only commands fail closed with `remote_only` before any action and
-before a plugin guard. The list is `REMOTE_ONLY_COMMANDS` in
-`src/cli/installer/remote-only.ts`; `rh doctor --json` prints it in the
-`install-profile` check as `remote_only`:
-
-- `seats` (including `seats council`), `autopilot`, `quota`, `herdr`, `events`
-- `review round`, `review status`, `review close`, `review cancel`
-- `board dispatch`, `board review`, `board seats`, `board attention`,
-  `board advisor`, `board advisor-timer`, `board closeout`, `board reap`
+Each command declares its environment (`local`, `cloud`, or `both`) at its
+Commander registration site in `src/cli/installer/command-environment.ts`. On
+the `cloud` profile, `local`-only commands fail closed with `remote_only` before
+any action or plugin guard. On the `local` profile (or with no recorded state),
+`cloud`-only commands fail closed with `cloud_only`. Run `rh commands --json`
+to inspect every command's `environment` and `plugin`, or `rh doctor --json`
+to read the collapsed `install-profile.remote_only` list.
 
 On the cloud profile, `rh doctor` reports `magpie`, `herdr-notify-relay`,
 `board-attention-watcher` and `board-advisor-timer` as `na` and does not probe
@@ -395,7 +393,9 @@ global package.
 | `install_state_invalid_ownership` | A ledger entry has an unknown path, a malformed shape, or an owner that is not enabled. | `rh install --state` |
 | `install_plugin_unknown` | `--plugins` names an unknown id. | Use an id from the table above. |
 | `install_plugin_unavailable` | An explicit plugin is unavailable (no host program, or no host for its skills in the target), or a CodeGraph policy without `architecture`. | Install the host program, choose a target with its host, or drop the plugin. |
-| `remote_only` | A remote-only command runs on the cloud profile. | Run the command on a local host with Herdr, for example through Remote Control. |
+| `remote_only` | A `local`-only command runs on the cloud profile. | Run the command on a local host with Herdr, for example through Remote Control. |
+| `cloud_only` | A `cloud`-only command runs on a local host. | Run the command in a cloud-profile container. |
+| `command_environment_undeclared` | A command has no declared environment (`local`, `cloud`, or `both`). | Declare the command environment at its Commander registration site. |
 | `candidate_request_protocol_retired` | An older parent sent a protocol 1 candidate request. | `bun add -g repo-harness@<version> --no-cache && rh update` |
 
 ## Retired Protocols

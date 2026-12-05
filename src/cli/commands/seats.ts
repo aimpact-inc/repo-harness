@@ -1,4 +1,5 @@
 import { Command } from 'commander';
+import { declareCommandEnvironment } from '../installer/command-environment';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'path';
 import { SeatPaneNameError } from '../../core/board/seat-pane-name';
@@ -170,7 +171,7 @@ async function runResetCommand(target: string, sha256: string | undefined, optio
 
 /** `loadNotify` comes from the composition root, only when peer-runtime is selected. */
 export function buildSeatsCommand(loadNotify?: () => Promise<SeatResetNotify>): Command {
-  const seats = new Command('seats').description('Seat model pools and launch commands for Herdr panes');
+  const seats = declareCommandEnvironment(new Command('seats'), 'local').description('Seat model pools and launch commands for Herdr panes');
   seats.command('pool')
     .description('Check which recommended seat models are available in this environment')
     .option('--json', 'Print the seat pools and exclusions as JSON')

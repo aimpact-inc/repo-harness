@@ -1,4 +1,5 @@
 import { Command } from 'commander';
+import { declareCommandEnvironment } from '../installer/command-environment';
 import { devNull } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import {
@@ -106,7 +107,7 @@ export function buildAutopilotCommand(ports: AutopilotCommandPorts = {}): Comman
     }
   };
 
-  const autopilot = new Command('autopilot')
+  const autopilot = declareCommandEnvironment(new Command('autopilot'), 'local')
     .description('Manage local repository auto-pilot state and inspect status');
 
   autopilot.command('start')
@@ -214,7 +215,7 @@ export function buildOwnerCommand(ports: OwnerCommandPorts = {}): Command {
   const env = ports.env ?? (() => process.env);
   const resolveHost = () => ports.host ?? boardHostPorts();
 
-  const owner = new Command('owner')
+  const owner = declareCommandEnvironment(new Command('owner'), 'both')
     .description('Inspect the owner inbox and send scheduled morning/evening digests');
 
   owner.command('inbox')

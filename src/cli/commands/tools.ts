@@ -9,6 +9,7 @@
  */
 
 import { Command } from 'commander';
+import { declareCommandEnvironment } from '../installer/command-environment';
 import { globalRuntimeScope, withRuntimeTransactionLock } from '../../effects/locking/runtime-transaction-lock';
 import type { CodegraphHostTarget } from '../../core/architecture/contracts';
 import type { CodegraphConfigureLocation, CodegraphConfigureResult, CodegraphEnsureResult } from '../tools/codegraph';
@@ -103,7 +104,7 @@ function parseLocation(value: string): CodegraphConfigureLocation {
 }
 
 export function buildCodegraphCommand(): Command {
-  const codegraph = new Command('codegraph').description('Check, ensure or configure CodeGraph readiness');
+  const codegraph = declareCommandEnvironment(new Command('codegraph'), 'both').description('Check, ensure or configure CodeGraph readiness');
 
   codegraph
     .command('ensure')
