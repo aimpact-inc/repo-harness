@@ -5,7 +5,7 @@ import { disabledAgySeat, effectiveSeatConfig, formatSeatSubstitution, isSeatPro
 import { seatModelBlock, seatPoolRoutes, type SeatPoolProbe } from '../../core/board/seat-pool';
 import { withSeatLine } from '../../core/board/seat-line';
 import { renderBundleLine } from '../../core/board/source';
-import { frontendSeatModelFamily, isWorkerSeat, seatHostId, type RoutingClass, type SeatConfigV1, type SeatId } from '../../core/board/seats-settings';
+import { frontendSeatModelFamily, isWorkerSeat, seatConfigField, seatHostId, type RoutingClass, type SeatConfigV1, type SeatId } from '../../core/board/seats-settings';
 import {
   HERDR_APP_NOT_SENT, HERDR_SPACE_MISMATCH_CODE, HerdrCoreError, HerdrSpaceMismatchError, buildHerdrSeatPlacement, executeHerdrSeatPlacement, herdrAppSpaceTabs,
   planHerdrPlacement, recordPendingTabPlacement, withPendingTabPlacements,
@@ -110,7 +110,7 @@ function startWorktree(input: DispatchInput, issue: number): { readonly path: st
 const issueList = (unit: readonly DispatchedV1[]): string => unit.map(decision => `#${decision.issue}`).join(', ');
 
 /** The claim's `Model:` text (#3250): a shipped id, or else the seat field, which writer attribution reads as no known family. */
-const claimModel = (seat: SeatId, model: string | null): string | null => (model === null ? null : shownModel(`seats.${seat}.model`, model));
+const claimModel = (seat: SeatId, model: string | null): string | null => (model === null ? null : shownModel(seatConfigField(seat, 'model'), model));
 
 /** The claim of one issue of a unit. A bundle claim carries the `Issues:` line that the board reads (`issueClaim`). */
 function claimBody(decision: DispatchedV1, unit: readonly DispatchedV1[], branch: string, tab: string | null, runtime: SeatConfigV1['runtime'], model: string | null, coordinator: string, substitution?: SeatSubstitution): string {
@@ -287,7 +287,7 @@ export async function runDispatch(input: DispatchInput): Promise<DispatchResultV
   const quota = seatAccountQuotas((await readQuotaReport(env, seats.routing.exhausted_at_or_above_used)).accounts, seats.routing);
   const modelBlock = (id: SeatId, seat: SeatConfigV1) => disabledAgySeat(seat, enabled_runtimes)
     ?? (isWorkerSeat(id) && seat.runtime === 'agy' && !seat.tools.includes('edit')
-      ? `agy: ${id} is configured read-only (missing edit). Enable edit for seats.${id}.tools in Settings.`
+      ? `agy: ${id} is configured read-only (missing edit). Enable edit for ${seatConfigField(id, 'tools')} in Settings.`
       : seatModelBlock(id, seat, seats, probes));
   const routes = new Map<string, SeatRouteV1>();
   const routeKey = (kind: RoutingClass, credentials: boolean) => `${kind}:${credentials}`;
