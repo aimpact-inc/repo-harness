@@ -560,15 +560,17 @@ export function planSkillSync(
       const owner = ownerForInstallPath(path, env, catalog) ?? (record && isSurfaceOwner(record.owner) ? record.owner : null);
       if (owner === null || (!ownerEnabled(owner, plugins) && !record)) continue;
       const entry = lstatSync(path, { throwIfNoEntry: false });
+      const projects = name === 'repo-harness' || selectedForHost(host, name);
+      // An unrecorded entry can be declared for projection only. Retirement needs a ledger record.
+      if ((!entry || !record) && !projects) continue;
       const target = entry?.isSymbolicLink() ? readlinkSync(path) : undefined;
-      const adopt = name === 'repo-harness' || selectedForHost(host, name) ? linkSources.get(name) : undefined;
+      const adopt = projects ? linkSources.get(name) : undefined;
       if (!record && adopt !== undefined && target === adopt) {
         declared.set(key, { path, owner, adopt });
         continue;
       }
       if (entry && !ownsPathEntry(record, owner, key)
         && !(target !== undefined && canAdoptHostSymlink(env, key, host, owner, record, target))) continue;
-      if (!entry && name !== 'repo-harness' && !selectedForHost(host, name)) continue;
       declared.set(key, { path, owner });
     }
   }

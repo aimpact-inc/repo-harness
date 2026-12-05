@@ -65,7 +65,7 @@ import {
   type HostConfigPaths,
 } from './store';
 import { isPathInside } from '../path-containment';
-import { antigravityAgentRoot, antigravitySkillRoot, resolvesIntoGlobalPackage, syncSkillRoots } from '../host-skill-roots';
+import { antigravityAgentRoot, antigravitySkillRoot, bunGlobalPackageRoot, resolvesIntoGlobalPackage, syncSkillRoots } from '../host-skill-roots';
 import { requireHome } from '../repo-harness-home';
 import { jsonFragment } from '../../core/host-config/json-fragment';
 import { CODEGRAPH_MCP_SELECTOR } from '../../core/host-config/claude-config';
@@ -1005,15 +1005,26 @@ export function canAdoptHostSymlink(env: NodeJS.ProcessEnv, key: string, host: P
   const atSkillRoot = host === 'antigravity'
     ? antigravityDirMatches(antigravitySkillsDirHostPath(env, paths), dirname(key))
     : syncRoot !== null && dirname(key) === resolveHostPath(paths, syncRoot);
-  if (!atSkillRoot || !resolvesIntoGlobalPackage(key, env)) return false;
+  const root = bunGlobalPackageRoot(env);
+  if (!atSkillRoot || root === null) return false;
   const catalog = loadSkillSurfaceCatalog();
   const name = basename(key);
-  if (name === catalog.router) return true;
-  const pkg = catalog.packages.find((entry) => entry.name === name);
-  if (!pkg || pkg.owner !== owner || pkg.source === null || !pkg.hosts.includes(host)) return false;
-  const profiles = host === 'antigravity' ? ['local'] as const : INSTALL_PROFILES;
-  return profiles.some((profile) => facadesForSelection(catalog, [], profile).includes(name)
-    || hostSkillPlacements(catalog, [], profile)[host].includes(name));
+  let source = root;
+  if (name !== catalog.router) {
+    const pkg = catalog.packages.find((entry) => entry.name === name);
+    if (!pkg || pkg.owner !== owner || pkg.source === null || !pkg.hosts.includes(host)) return false;
+    const profiles = host === 'antigravity' ? ['local'] as const : INSTALL_PROFILES;
+    const projected = profiles.some((profile) => facadesForSelection(catalog, [], profile).includes(name)
+      || hostSkillPlacements(catalog, [], profile)[host].includes(name));
+    if (!projected) return false;
+    source = join(root, pkg.source);
+  }
+  try {
+    const actual = realpathSync.native(key);
+    return actual === realpathSync.native(source) && resolvesIntoGlobalPackage(actual, env);
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -1223,12 +1234,13 @@ function writeWholePaths(admit: WholePathAdmit, paths: HostConfigPaths, writes: 
   for (const { write, key, host, previous, prior, entry, linkTarget, observed, current, refreshIdentity, replaces } of plans) {
     if (host === 'antigravity' && antigravity) checkAntigravityGuardedRecord(key, antigravity);
     if (refreshIdentity && prior) {
-      if (options.transaction) keepPreimage(options.transaction, entry);
       const identity = observeEntryIdentity(entry);
       if (identity === null || !sameCommitted(observed, observePathEntry(entry)) || observeEntryIdentity(entry) !== identity) {
         throw new HostConfigError('host_config_target_changed', `the link changed since rh planned its write, so rh writes nothing to it: ${write.path}`);
       }
-      records[key] = { ...prior, identity };
+      const refreshed = { ...prior, identity };
+      if (options.transaction) recordIdentityRefresh(options.transaction, key, refreshed);
+      records[key] = refreshed;
       persist();
       written.push(key);
       continue;
@@ -1564,6 +1576,19 @@ function keepUserPaths(env: NodeJS.ProcessEnv, paths: HostConfigPaths, owner: st
 
 function replacedPathAdoption(transaction: string, key: string): string {
   return join(transaction, 'host-config-path-adoptions', sha256Hex(key));
+}
+
+function identityRefreshMarker(transaction: string, key: string): string {
+  return join(transaction, 'host-config-path-identity-refreshes', sha256Hex(key));
+}
+
+function recordIdentityRefresh(transaction: string, key: string, record: PathRecord): void {
+  const marker = identityRefreshMarker(transaction, key);
+  ensurePrivateDirectory(dirname(marker));
+  const { observation } = observeFile(marker);
+  replaceTarget(marker as HostPath, Buffer.from(sha256Hex(JSON.stringify(record))), expectedOf(observation, marker));
+  syncDirectoryDurably(dirname(marker));
+  syncDirectoryDurably(transaction);
 }
 
 function adoptReplacedPath(env: NodeJS.ProcessEnv, paths: HostConfigPaths, path: string, owner: string, backup: Buffer, transaction?: string): void {
@@ -2504,6 +2529,11 @@ function rollbackWholePaths(paths: HostConfigPaths, before: HostConfigLedger, no
     const adopted = lstatSync(marker, { throwIfNoEntry: false })?.isFile() ? readFileSync(marker, 'utf8') : null;
     // The imported record alone changed no live entry. A later force that backed up the live file changes the record.
     if (!preimage && adopted !== null && (!current || adopted === sha256Hex(JSON.stringify(current)))) continue;
+    if (!preimage && old && current?.committed.type === 'symlink' && old.identity !== current.identity) {
+      const refreshed = observeFile(identityRefreshMarker(transaction, key)).bytes?.toString('utf8');
+      // The snapshot already holds the prior record. Keep the restored link in place.
+      if (refreshed === sha256Hex(JSON.stringify(current))) continue;
+    }
     if (old && current && !preimage
       && (JSON.stringify(old) === JSON.stringify(current) || (old.identity === undefined && sameApartFromIdentity(old, current)))) {
       // A protocol 4 snapshot has no identities: the record keeps the one that the move of the live ledger gave it.

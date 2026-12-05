@@ -362,6 +362,28 @@ describe("Codex installed copy sync", () => {
     }),
   );
 
+  test.skipIf(process.platform === "win32")("local sync preserves an unrecorded cloud-profile facade", () => {
+    withTempHome("rh-unrecorded-cloud-facade", home => {
+      const env = {
+        HOME: home, BUN_INSTALL: join(home, ".bun"), PATH: process.env.PATH,
+        REPO_HARNESS_INSTALL_PLUGINS: "", REPO_HARNESS_HOST_PROFILE: "local",
+      };
+      recordPluginSelection(env, []);
+      const packageRoot = join(env.BUN_INSTALL, "install/global/node_modules/repo-harness");
+      const path = join(home, ".claude/skills/repo-harness-cloud-bridge");
+      const target = join(packageRoot, "assets/skills/repo-harness-cloud-bridge");
+      mkdirSync(dirname(path), { recursive: true });
+      symlinkSync(target, path);
+      const identity = observeEntryIdentity(path);
+      const transaction = mkdtempSync(join(home, "skill-transaction-"));
+
+      expect(syncInstalledSkillCopies(packageRoot, env, transaction).ok).toBe(true);
+      expect(observeEntryIdentity(path)).toBe(identity);
+      expect(readlinkSync(path)).toBe(target);
+      expect(readLedger(hostConfigPaths(env)).paths[pathRecordKey(env, path)]).toBeUndefined();
+    });
+  });
+
   test("does not delete an unrecorded dangling link through a package ancestor that points outside", () => {
     const temporary = mkdtempSync(join(tmpdir(), 'rh-dangling-escape-'));
     try {

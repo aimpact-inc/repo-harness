@@ -792,6 +792,48 @@ test.skipIf(process.platform === 'win32')('a projected package skill link to a f
   expect(readProjectedLedger(hostConfigPaths({ HOME: f.home })).paths[path]).toBeUndefined();
 });
 
+test.skipIf(process.platform === 'win32')('a package link must resolve to the source for its projected skill name', () => {
+  const f = fixture();
+  const bundled = join(f.home, '.bun/install/global/node_modules/repo-harness/assets/skill-commands');
+  const path = join(f.home, '.codex/skills/repo-harness-check');
+  const target = join(bundled, 'repo-harness-check');
+  const other = join(bundled, 'repo-harness-ship');
+  for (const directory of [dirname(path), target, other]) mkdirSync(directory, { recursive: true });
+  symlinkSync(other, path);
+
+  const gate = f.gate();
+  const write = { path, owner: 'core', entry: { type: 'symlink' as const, target } };
+  expect(gate.planPaths([write]).refusals).toHaveLength(1);
+  expect(() => gate.writePaths([write])).toThrow(expect.objectContaining({ code: 'host_config_replacement_refused' }));
+  expect(readlinkSync(path)).toBe(other);
+  expect(readProjectedLedger(hostConfigPaths({ HOME: f.home })).paths[path]).toBeUndefined();
+});
+
+test.skipIf(process.platform === 'win32')('rollback restores a stale symlink record without replacing the link', () => {
+  const f = fixture();
+  const paths = hostConfigPaths({ HOME: f.home });
+  const path = join(f.home, '.gemini/config/skills/think');
+  const target = join(f.home, '.agents/skills/think');
+  mkdirSync(target, { recursive: true });
+  const gate = f.gate();
+  const write = { path, owner: 'core', entry: { type: 'symlink' as const, target } };
+  gate.writePaths([write]);
+  renameSync(path, path + '.parked');
+  symlinkSync(target, path);
+  const restoredIdentity = observeEntryIdentity(path)!;
+  const snapshot = readFileSync(paths.ledger);
+  const before = f.ledger().paths[path];
+  expect(before.identity).not.toBe(restoredIdentity);
+
+  const transaction = mkdtempSync(join(f.home, 'tx-'));
+  gate.writePaths([write], { transaction });
+  expect(f.ledger().paths[path]).toEqual({ ...before, identity: restoredIdentity });
+  expect(rollbackHostConfigTransaction(paths, snapshot, transaction).unresolved).toEqual([]);
+  expect(observeEntryIdentity(path)).toBe(restoredIdentity);
+  expect(readlinkSync(path)).toBe(target);
+  expect(readFileSync(paths.ledger)).toEqual(snapshot);
+});
+
 test.skipIf(process.platform === 'win32').each(['same target', 'another target string', 'regular file', 'no record'] as const)(
   'checks the ledger before refreshing an Antigravity staged link (%s)',
   (kind) => {
