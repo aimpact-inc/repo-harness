@@ -174,7 +174,7 @@ const openIssue = (number: number, fields: Record<string, unknown> = {}) => ({
   ...fields,
 });
 const clusterRepo = { id: 1, full_name: repository, default_branch: 'main' };
-const openPr = (body: string) => ({ number: 99, draft: false, state: 'open', body,
+const openPr = (body: string, number = 99) => ({ number, draft: false, state: 'open', body,
   head: { sha: 'a'.repeat(40) }, base: { repo: { full_name: repository } } });
 
 function readOpenCluster(args: readonly string[], pages: readonly unknown[][], prBodies: readonly string[] = []) {
@@ -182,7 +182,7 @@ function readOpenCluster(args: readonly string[], pages: readonly unknown[][], p
   if (args[0] !== 'api' || args.some(arg => ['--method', '-X', '--cache', '--input'].includes(arg))) throw new Error('unexpected gh call');
   if (path === 'repos/{owner}/{repo}') return response(clusterRepo);
   if (path?.includes('/issues?')) return response(pages);
-  if (path?.includes('/pulls?')) return response([prBodies.map(openPr)]);
+  if (path?.includes('/pulls?')) return response(prBodies.map((body, index) => openPr(body, 99 + index)));
   if (path?.includes('issues/2/dependencies/')) return response([[openIssue(90, { state: 'closed' }), openIssue(91)]]);
   if (path?.includes('issues/3/comments')) return response([{
     html_url: `https://github.com/${repository}/issues/3#issuecomment-1`, created_at: '2026-11-19T00:00:00Z',
@@ -217,6 +217,34 @@ test('--open skips a batch parent before it reads comment evidence', () => {
     return readOpenCluster(args, [[batchParent, openIssue(2)]]);
   } });
   expect(result.suggested_merge_order).toEqual([2]);
+});
+
+test('--open paginates open PRs one bounded page at a time without --paginate --slurp', () => {
+  const prCalls: string[][] = [];
+  const page1 = Array.from({ length: 100 }, (_, index) => openPr(index === 0 ? 'Closes #1' : '', 1000 + index));
+  const page2 = [openPr('Closes #1', 1000), openPr('Refs #2', 2000)];
+  const result = collectBoardCluster({
+    repo_root: workspace('board-cluster-pr-pages'),
+    parent: null,
+    gh_runner: args => {
+      const path = args[3];
+      if (path?.includes('/pulls?')) {
+        prCalls.push([...args]);
+        expect(args).not.toContain('--paginate');
+        expect(args).not.toContain('--slurp');
+        expect(args).toContain('--jq');
+        const page = Number(new URLSearchParams(path.slice(path.indexOf('?') + 1)).get('page'));
+        return response(page === 1 ? page1 : page2);
+      }
+      return readOpenCluster(args, [[openIssue(1), openIssue(2), openIssue(3)]]);
+    },
+  });
+  expect(prCalls).toHaveLength(2);
+  expect(prCalls.map(call => call[3])).toEqual([
+    `repos/${repository}/pulls?state=open&sort=updated&direction=desc&per_page=100&page=1`,
+    `repos/${repository}/pulls?state=open&sort=updated&direction=desc&per_page=100&page=2`,
+  ]);
+  expect(result.in_flight).toEqual([1, 2, 3]);
 });
 
 test('--parent reuses the board read for open sub-issues, claims and PR body links', () => {
@@ -327,7 +355,7 @@ test.skipIf(process.platform === 'win32')('CLI prints the cluster document with 
 const path = process.argv[5];
 if (path === 'repos/{owner}/{repo}') console.log(JSON.stringify(${JSON.stringify(clusterRepo)}));
 else if (path?.includes('/issues?')) console.log(JSON.stringify(${JSON.stringify(page)}));
-else if (path?.includes('/pulls?')) console.log('[[]]');
+else if (path?.includes('/pulls?')) console.log('[]');
 else if (path?.includes('/comments?')) console.log('[]');
 else process.exit(2);
 `, { mode: 0o755 });

@@ -80,6 +80,8 @@ export interface PublicationMergeScenario {
   readonly changesRequested?: boolean;
   readonly title?: string;
   readonly body?: string;
+  /** REST `/issues/<pr>/timeline` events for manual closing-link checks; paginated by 100. */
+  readonly timelineEvents?: readonly Record<string, unknown>[];
   readonly merge?: 'ok' | 'head_conflict' | 'internal_error' | 'merge_refused' | 'kill' | 'truncated';
   /** The PR that `repos/<repo>/pulls/<n>` returns after the mutation; `fail` is a failed read. */
   readonly readback?: 'merged' | 'open' | 'fail';
@@ -292,6 +294,14 @@ export function fakeGhResponse(
     if (stage === 'reply') return ok({ in_reply_to_id: Number(id), html_url: `https://github.com/${REPOSITORY}/pull/${PR}#discussion_r9` });
     appendStatefulEntry(statePath, { kind: 'resolved_thread', value: { id } });
     return ok({ resolved: true });
+  }
+  if (sub?.startsWith(`${root}/issues/${PR}/timeline?`)) {
+    const query = new URLSearchParams(sub.slice(sub.indexOf('?') + 1));
+    const page = Number(query.get('page') ?? '1');
+    const perPage = Number(query.get('per_page') ?? '100');
+    const events = scenario.timelineEvents ?? [];
+    const start = (page - 1) * perPage;
+    return ok(events.slice(start, start + perPage));
   }
   if (sub?.startsWith(`${root}/issues/${PR}/comments?`)) {
     const seeded = (scenario.existingComments ?? []).map((comment) => ({ author_association: 'MEMBER', ...comment }));

@@ -4,7 +4,7 @@ import { existsSync, linkSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, r
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { extractOpenReviewPublishThreads, parseReviewPacket, planReview, renderReviewInputDocument, reviewGateSkip, reviewInputRelativePath, reviewPacket, type ReviewDecisionV1, type ReviewOpenThreadsStateV1, type ReviewSeat } from '../src/core/board/review';
-import { ensureReviewInputExclude, ensureWorktreeReviewInputFile, executeReview, matchingWorkerTerminals, OPEN_REVIEW_THREADS_PAGE_CAP, readOpenReviewThreads, syncWorktreeCodeGraph, withReviewLock, type ReviewPorts } from '../src/effects/board/review';
+import { ensureReviewInputExclude, ensureWorktreeReviewInputFile, executeReview, matchingWorkerTerminals, OPEN_REVIEW_THREADS_PAGE_CAP, readGhIssueBody, readGhPullRequestBody, readOpenReviewThreads, syncWorktreeCodeGraph, withReviewLock, type ReviewPorts } from '../src/effects/board/review';
 import { recordPluginSelection } from './helpers/install-ownership';
 import { withoutRepositorySelectingGitEnv } from '../src/effects/git/runner';
 import { AGY_REVIEW_LAUNCH_ENV, AGY_REVIEW_LAUNCH_LINE, AGY_REVIEW_PROMPT_OPTION } from '../src/effects/board/agy-review-session';
@@ -2760,4 +2760,21 @@ test('planReview flags scope_growth for unlisted archctx modules, unlisted high-
     owners: [owner('src/core/board/review.ts', 'capability.organization.board')],
     issue_bodies: unrelatedRefBodies,
   })).toMatchObject({ action: 'skip', reason: 'scope_growth' });
+});
+
+test('readGhPullRequestBody and readGhIssueBody normalize null REST bodies to empty strings and reject missing or malformed bodies', () => {
+  const withPayload = (payload: unknown) => ({
+    repo_root: '/tmp/unused',
+    gh_runner: () => ({ status: 0, stdout: JSON.stringify(payload), stderr: '' }),
+  });
+
+  expect(readGhPullRequestBody(withPayload({ body: null }), 42)).toEqual({ status: 'observed', text: '' });
+  expect(readGhPullRequestBody(withPayload({ body: 'Closes #10' }), 42)).toEqual({ status: 'observed', text: 'Closes #10' });
+  expect(readGhPullRequestBody(withPayload({}), 42)).toMatchObject({ status: 'unavailable' });
+  expect(readGhPullRequestBody(withPayload({ body: 123 }), 42)).toMatchObject({ status: 'unavailable' });
+
+  expect(readGhIssueBody(withPayload({ title: 'Empty issue', body: null }), 10)).toEqual({ status: 'observed', issue: 10, title: 'Empty issue', body: '' });
+  expect(readGhIssueBody(withPayload({ title: 'Filled', body: 'Details' }), 10)).toEqual({ status: 'observed', issue: 10, title: 'Filled', body: 'Details' });
+  expect(readGhIssueBody(withPayload({ title: 'Missing' }), 10)).toMatchObject({ status: 'unavailable', issue: 10 });
+  expect(readGhIssueBody(withPayload({ title: 'Bad', body: ['nope'] }), 10)).toMatchObject({ status: 'unavailable', issue: 10 });
 });

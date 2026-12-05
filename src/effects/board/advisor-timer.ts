@@ -400,7 +400,27 @@ function scanStandaloneCandidatesInternal(
     .map(terminal => terminal.labels.issue));
   const evaluated: StandaloneEvaluatedCandidateV1[] = [];
   const unavailableIssueNumbers = new Set<number>();
-  let linkedIssues: ReadonlySet<number> | undefined;
+  let openPullRequestsScan:
+    | { readonly ok: true; readonly linked: ReadonlySet<number> }
+    | { readonly ok: false; readonly error: unknown }
+    | undefined;
+  const readLinkedIssues = (): ReadonlySet<number> => {
+    if (openPullRequestsScan === undefined) {
+      try {
+        openPullRequestsScan = {
+          ok: true,
+          linked: new Set(readOpenPullRequests(input, input.repository).flatMap(pr => {
+            const { closes, refs } = bodyLinks(input.repository, pr.body);
+            return [...closes, ...refs];
+          })),
+        };
+      } catch (error) {
+        openPullRequestsScan = { ok: false, error };
+      }
+    }
+    if (!openPullRequestsScan.ok) throw openPullRequestsScan.error;
+    return openPullRequestsScan.linked;
+  };
   for (const candidate of candidates) {
     if (liveIssues.has(String(candidate.number))) continue;
     try {
@@ -415,11 +435,7 @@ function scanStandaloneCandidatesInternal(
       if (readyFilter !== undefined && classifyStandaloneCandidateMetadata({
         ...metadata, blocked_by: blockedBy, seats: readyFilter.seats, quota: readyFilter.quota, overrides: readyFilter.overrides,
       }) === 'ineligible') continue;
-      linkedIssues ??= new Set(readOpenPullRequests(input, input.repository).flatMap(pr => {
-        const { closes, refs } = bodyLinks(input.repository, pr.body);
-        return [...closes, ...refs];
-      }));
-      if (linkedIssues.has(candidate.number)) continue;
+      if (readLinkedIssues().has(candidate.number)) continue;
       const thread = readIssueComments(input, input.repository, candidate.number);
       const parked = readParkedItem('issue', candidate.number, thread) !== null
         || readMergeHold(thread, false).status !== 'none';

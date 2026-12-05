@@ -1258,3 +1258,107 @@ describe('TestBudget telemetry', () => {
     expect(calls.some(args => args[1]?.includes('/annotations') || args[1]?.includes('/compare/'))).toBe(false);
   });
 });
+
+describe('App-pinned commit status checks', () => {
+  const CLA = 'EasyCLA';
+  const CLA_APP_ID = 17893;
+  const claBot = { login: 'linux-foundation-easycla[bot]', type: 'Bot', html_url: 'https://github.com/apps/linux-foundation-easycla' };
+  const otherBot = { login: 'other-ci[bot]', type: 'Bot', html_url: 'https://github.com/apps/other-ci' };
+  const humanUser = { login: 'alice', type: 'User', html_url: 'https://github.com/alice' };
+
+  function pinnedStatusGh(options: {
+    readonly classicChecks?: readonly { readonly context: string; readonly app_id: number | null }[];
+    readonly rulesetChecks?: readonly { readonly context: string; readonly integration_id?: number | null }[];
+    readonly combinedStatuses: readonly { readonly context: string; readonly state: string; readonly target_url?: string | null }[];
+    readonly statusPages: readonly (readonly Record<string, unknown>[])[];
+    readonly apps?: Readonly<Record<string, { readonly id: number; readonly slug: string } | null>>;
+  }): NonNullable<PublicationReadinessInput['gh_runner']> {
+    const base = passingGh();
+    return (args) => {
+      const path = args[1] ?? '';
+      if (path === 'repos/example/repo-harness/branches/main/protection') {
+        const contexts = options.classicChecks?.map(check => check.context) ?? [REQUIRED_CI];
+        return json({
+          required_status_checks: {
+            contexts,
+            ...(options.classicChecks === undefined ? {} : { checks: options.classicChecks }),
+          },
+        });
+      }
+      if (path.includes('/rules/branches/')) {
+        return json([options.rulesetChecks === undefined ? [] : [{
+          type: 'required_status_checks',
+          parameters: { required_status_checks: options.rulesetChecks },
+        }]]);
+      }
+      if (path.includes('/status?')) {
+        return json([{ total_count: options.combinedStatuses.length, statuses: options.combinedStatuses }]);
+      }
+      if (path.includes('/statuses?')) {
+        const page = Number(new URLSearchParams(path.slice(path.indexOf('?') + 1)).get('page') ?? '1');
+        return json(options.statusPages[page - 1] ?? []);
+      }
+      if (path.startsWith('apps/')) {
+        const slug = decodeURIComponent(path.slice('apps/'.length));
+        const app = options.apps?.[slug];
+        if (app === undefined || app === null) return { status: 1, stdout: JSON.stringify({ status: '404', message: 'Not Found' }) };
+        return json(app);
+      }
+      return base(args);
+    };
+  }
+
+  test('classic branch protection app_id pin matches a GitHub App commit status via /statuses creator', () => {
+    const verdict = collectPullRequestMergeReadiness({
+      ...input,
+      gh_runner: pinnedStatusGh({
+        classicChecks: [{ context: REQUIRED_CI, app_id: null }, { context: CLA, app_id: CLA_APP_ID }],
+        combinedStatuses: [{ context: CLA, state: 'success', target_url: 'https://easycla.example/check' }],
+        statusPages: [[{ id: 101, context: CLA, state: 'success', target_url: 'https://easycla.example/check', creator: claBot }]],
+        apps: { 'linux-foundation-easycla': { id: CLA_APP_ID, slug: 'linux-foundation-easycla' } },
+      }),
+    });
+    expect(verdict.ready).toBe(true);
+    expect(verdict.blockers).toEqual([]);
+  });
+
+  test('ruleset integration_id pin matches a GitHub App commit status and rejects wrong app or user creators', () => {
+    const passing = collectPullRequestMergeReadiness({
+      ...input,
+      gh_runner: pinnedStatusGh({
+        rulesetChecks: [{ context: CLA, integration_id: CLA_APP_ID }],
+        combinedStatuses: [{ context: CLA, state: 'success' }],
+        statusPages: [[{ id: 102, context: CLA, state: 'success', creator: claBot }]],
+        apps: { 'linux-foundation-easycla': { id: CLA_APP_ID, slug: 'linux-foundation-easycla' } },
+      }),
+    });
+    expect(passing.ready).toBe(true);
+
+    const wrongApp = collectPullRequestMergeReadiness({
+      ...input,
+      gh_runner: pinnedStatusGh({
+        rulesetChecks: [{ context: CLA, integration_id: CLA_APP_ID }],
+        combinedStatuses: [{ context: CLA, state: 'success' }],
+        statusPages: [[{ id: 103, context: CLA, state: 'success', creator: otherBot }]],
+        apps: { 'other-ci': { id: 99999, slug: 'other-ci' } },
+      }),
+    });
+    expect(wrongApp.ready).toBe(false);
+    expect(wrongApp.blockers.map(blocker => blocker.code)).toContain('provider_data_incomplete');
+
+    const userSpoofedOverFailure = collectPullRequestMergeReadiness({
+      ...input,
+      gh_runner: pinnedStatusGh({
+        classicChecks: [{ context: REQUIRED_CI, app_id: null }, { context: CLA, app_id: CLA_APP_ID }],
+        combinedStatuses: [{ context: CLA, state: 'success' }],
+        statusPages: [[
+          { id: 202, context: CLA, state: 'success', creator: humanUser },
+          { id: 201, context: CLA, state: 'failure', creator: claBot },
+        ]],
+        apps: { 'linux-foundation-easycla': { id: CLA_APP_ID, slug: 'linux-foundation-easycla' } },
+      }),
+    });
+    expect(userSpoofedOverFailure.ready).toBe(false);
+    expect(userSpoofedOverFailure.blockers.map(blocker => blocker.code)).toContain('checks_failed');
+  });
+});

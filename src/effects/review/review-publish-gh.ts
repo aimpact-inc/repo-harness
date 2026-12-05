@@ -2,7 +2,7 @@ import { spawnSync } from 'child_process';
 import { parseClosingReferences } from '../../core/publication/closing-references';
 import type { InstallProfile } from '../../core/skill-surface/plugin-manifest';
 import { readRestReviewThreads } from '../publication/merge-readiness-reviews';
-import type { ProviderJsonValue } from '../publication/merge-readiness-transport';
+import { MANUAL_CLOSING_TIMELINE_JQ, readManualClosingConnections, type ProviderJsonValue } from '../publication/merge-readiness-transport';
 import {
   acceptanceReviewRound,
   patchRightLines,
@@ -496,11 +496,30 @@ export function checkConfirmedThreads(
   return alreadyResolved;
 }
 
+function prManualClosingIssues(run: ReviewPublishGhRunner, slug: string, prNumber: number): readonly string[] {
+  const manual = readManualClosingConnections(
+    page => ghValue(run, ['api', `repos/${slug}/issues/${prNumber}/timeline?per_page=100&page=${page}`, '--hostname', 'github.com', '--jq', MANUAL_CLOSING_TIMELINE_JQ]),
+    message => { throw new Error(message); },
+  );
+  if (manual.truncated) {
+    throw new Error(`PR ${slug}#${prNumber} timeline exceeded the page limit while verifying closing connections`);
+  }
+  if (manual.ambiguous_disconnect) return [];
+  return manual.references.map(ref => `${ref.repository.toLowerCase()}#${ref.number}`);
+}
+
 /**
  * Round above the hard stop needs the owner's decision comment on this PR or
- * on an issue the PR closes. The round cap itself stays the receipt's rule.
+ * on an issue the PR closes (via body closing keywords or provider-confirmed
+ * manual closing connections). The round cap itself stays the receipt's rule.
  */
-export function checkOwnerRecord(ownerRecord: string | undefined, round: number, pr: PullRequestHead, prNumber: number): void {
+export function checkOwnerRecord(
+  ownerRecord: string | undefined,
+  round: number,
+  pr: PullRequestHead,
+  prNumber: number,
+  run?: ReviewPublishGhRunner,
+): void {
   if (round <= HARD_STOP_ROUND) {
     if (ownerRecord !== undefined) throw new ReviewPublishError('review_receipt_invalid', '--owner-record applies only to a round above ' + HARD_STOP_ROUND, 2);
     return;
@@ -509,8 +528,25 @@ export function checkOwnerRecord(ownerRecord: string | undefined, round: number,
     throw new ReviewPublishError('review_receipt_invalid', 'round must be an integer from 1 to ' + HARD_STOP_ROUND + ' unless --owner-record names the owner decision comment', 2);
   }
   const match = OWNER_RECORD_PATTERN.exec(ownerRecord);
-  const onThisTarget = match !== null && match[1] === pr.slug
-    && (match[2] === 'pull' ? Number(match[3]) === prNumber : pr.closingIssues.includes(match[1].toLowerCase() + '#' + match[3]));
+  let onThisTarget = false;
+  if (match !== null && match[1] === pr.slug) {
+    if (match[2] === 'pull') {
+      onThisTarget = Number(match[3]) === prNumber;
+    } else {
+      const target = match[1].toLowerCase() + '#' + match[3];
+      if (pr.closingIssues.includes(target)) {
+        onThisTarget = true;
+      } else if (run !== undefined) {
+        let manual: readonly string[];
+        try {
+          manual = prManualClosingIssues(run, pr.slug, prNumber);
+        } catch (error) {
+          throw new ReviewPublishError('review_publish_provider_unavailable', errorMessage(error), 1);
+        }
+        onThisTarget = manual.includes(target);
+      }
+    }
+  }
   if (!onThisTarget) {
     throw new ReviewPublishError('review_receipt_invalid', '--owner-record must be a comment URL on PR ' + prNumber + ' or an issue it closes in ' + pr.slug, 2);
   }

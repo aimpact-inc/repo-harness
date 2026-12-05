@@ -211,3 +211,90 @@ export function createProviderReader(input: ProviderTransportInput, fail: Readin
 
   return { profile, fail, object, string, gh, ghOptional, driveRequests };
 }
+
+const MANUAL_CLOSING_PAGE_SIZE = 100;
+const MANUAL_CLOSING_MAX_PAGES = 30;
+const REPOSITORY_SLUG = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u;
+
+/** Project each timeline page to connection events while keeping full array length for pagination. */
+export const MANUAL_CLOSING_TIMELINE_JQ =
+  'if type == "array" then map(if type == "object" and (.event == "connected" or .event == "disconnected") '
+  + 'then {event, subject: (if (.subject | type) == "object" then {number: .subject.number, '
+  + 'repository: (if (.subject.repository | type) == "object" then {full_name: .subject.repository.full_name} else .subject.repository end)} '
+  + 'else .subject end)} else (if type == "object" then {event: .event} else . end) end) else . end';
+
+export interface ManualClosingReference {
+  readonly repository: string;
+  readonly number: number;
+}
+
+export interface ManualClosingConnections {
+  readonly references: readonly ManualClosingReference[];
+  readonly has_unreconciled_connection: boolean;
+  readonly ambiguous_disconnect: boolean;
+  readonly truncated: boolean;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function parseManualConnectionSubject(
+  subject: unknown,
+): { readonly kind: 'identified'; readonly key: string; readonly reference: ManualClosingReference } | { readonly kind: 'absent' } {
+  if (!isPlainObject(subject)) return { kind: 'absent' };
+  const repository = isPlainObject(subject.repository) ? subject.repository.full_name : undefined;
+  if (!Number.isSafeInteger(subject.number) || Number(subject.number) < 1
+    || typeof repository !== 'string' || !REPOSITORY_SLUG.test(repository)) {
+    return { kind: 'absent' };
+  }
+  const number = Number(subject.number);
+  return { kind: 'identified', key: `${repository.toLowerCase()}#${number}`, reference: { repository, number } };
+}
+
+/**
+ * Derive active manual Development-sidebar closing connections from chronological
+ * PR timeline pages (`connected` / `disconnected`). Unidentifiable or ambiguous
+ * events stay observable so callers fail closed.
+ */
+export function readManualClosingConnections(
+  readPage: (page: number) => unknown,
+  onInvalidPage: (message: string) => never,
+): ManualClosingConnections {
+  const active = new Map<string, ManualClosingReference>();
+  let unidentified = 0;
+  let ambiguousDisconnect = false;
+  for (let page = 1; page <= MANUAL_CLOSING_MAX_PAGES; page++) {
+    const rows = readPage(page);
+    if (!Array.isArray(rows)) onInvalidPage('PR timeline page must be an array');
+    for (const entry of rows) {
+      if (!isPlainObject(entry)) onInvalidPage('PR timeline event must be an object');
+      if (entry.event !== 'connected' && entry.event !== 'disconnected') continue;
+      const subject = parseManualConnectionSubject(entry.subject);
+      if (entry.event === 'connected') {
+        if (subject.kind === 'identified') active.set(subject.key, subject.reference);
+        else unidentified += 1;
+      } else if (subject.kind === 'identified') {
+        active.delete(subject.key);
+      } else if (unidentified > 0 && active.size === 0) {
+        unidentified -= 1;
+      } else {
+        ambiguousDisconnect = true;
+      }
+    }
+    if (rows.length < MANUAL_CLOSING_PAGE_SIZE) {
+      return {
+        references: [...active.values()],
+        has_unreconciled_connection: unidentified > 0 || ambiguousDisconnect,
+        ambiguous_disconnect: ambiguousDisconnect,
+        truncated: false,
+      };
+    }
+  }
+  return {
+    references: [...active.values()],
+    has_unreconciled_connection: unidentified > 0 || ambiguousDisconnect,
+    ambiguous_disconnect: ambiguousDisconnect,
+    truncated: true,
+  };
+}

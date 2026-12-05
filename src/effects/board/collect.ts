@@ -709,9 +709,28 @@ function readRestList(input: GhInput, path: string, perPage = 100, pageLimit?: n
   return decodeRestListPages(pages, path, pageLimit);
 }
 
+const OPEN_PR_PAGE_SIZE = 100;
+const MAX_OPEN_PR_PAGES = 200;
+const OPEN_PR_JQ = 'if type == "array" then map(if type == "object" then {number, state, draft, body, '
+  + 'head: (if (.head | type) == "object" then {sha: .head.sha} else .head end), '
+  + 'base: (if (.base | type) == "object" then {repo: (if (.base.repo | type) == "object" then {full_name: .base.repo.full_name} else .base.repo end)} else .base end)} '
+  + 'else . end) else . end';
+
+/** Read open PRs one bounded page at a time and project each row before assembling the list. */
 export function readOpenPullRequests(input: GhInput, repository: string) {
-  return readRestList(input, `repos/${repository}/pulls?state=open&sort=updated&direction=desc`)
-    .map(row => decodeRestOpenPullRequest(row, repository));
+  const path = `repos/${repository}/pulls?state=open&sort=updated&direction=desc`;
+  const byNumber = new Map<number, ReturnType<typeof decodeRestOpenPullRequest>>();
+  for (let page = 1; page <= MAX_OPEN_PR_PAGES; page += 1) {
+    const endpoint = `${path}&per_page=${OPEN_PR_PAGE_SIZE}&page=${page}`;
+    const rows = readGhJson(input, ['api', '--hostname', 'github.com', endpoint, '--jq', OPEN_PR_JQ]);
+    if (!Array.isArray(rows)) throw new BoardSourceError(`${path} has no open PR list`);
+    for (const row of rows) {
+      const pr = decodeRestOpenPullRequest(row, repository);
+      if (!byNumber.has(pr.number)) byNumber.set(pr.number, pr);
+    }
+    if (rows.length < OPEN_PR_PAGE_SIZE) return [...byNumber.values()];
+  }
+  throw new BoardSourceError(`${path} has more than ${MAX_OPEN_PR_PAGES} pages`);
 }
 
 function readCommitChecks(input: GhInput, repository: string, headSha: string): ReturnType<typeof decodeRestCheckRun>[] {

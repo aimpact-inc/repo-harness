@@ -234,6 +234,35 @@ describe('publication merge refusals send no merge request', () => {
     expect(mutations[0]).toContain(`commit_message=${body}`);
   });
 
+  test('manual Development-sidebar closing connections are reconciled before merge', () => {
+    const connected = (number: number) => ({ event: 'connected', subject: { number, repository: { full_name: REPOSITORY } } });
+    const disconnected = (number: number) => ({ event: 'disconnected', subject: { number, repository: { full_name: REPOSITORY } } });
+
+    const mismatch = mergeInProcess(passingScenario({ body: 'Refs #12', timelineEvents: [connected(12)] }));
+    expect(mismatch.result.document).toMatchObject({ ok: false, exit_code: 4, error: 'closing_references_mismatch' });
+    expect(failureOf(mismatch.result).message).toContain(`GitHub links [${REPOSITORY}#12]`);
+    expect(mismatch.mutations).toHaveLength(0);
+
+    const unreconciled = mergeInProcess(passingScenario({ body: 'Closes #12', timelineEvents: [{ event: 'connected' }] }));
+    expect(unreconciled.result.document).toMatchObject({ ok: false, exit_code: 4, error: 'closing_references_mismatch' });
+    expect(unreconciled.mutations).toHaveLength(0);
+
+    const unlinked = mergeInProcess(passingScenario({ body: 'Refs #12', timelineEvents: [connected(12), disconnected(12)] }));
+    expect(unlinked.result.exit_code).toBe(0);
+    expect(unlinked.mutations).toHaveLength(1);
+
+    const declared = mergeInProcess(passingScenario({ body: 'Closes #12', timelineEvents: [connected(12)] }));
+    expect(declared.result.exit_code).toBe(0);
+    expect(declared.mutations).toHaveLength(1);
+
+    const truncated = mergeInProcess(passingScenario({
+      body: 'Refs #12',
+      timelineEvents: Array.from({ length: 3_000 }, () => ({ event: 'commented' })),
+    }));
+    expect(truncated.result.document).toMatchObject({ ok: false, exit_code: 4, error: 'closing_references_incomplete' });
+    expect(truncated.mutations).toHaveLength(0);
+  });
+
   test('provider read failures before the mutation exit 4', () => {
     const calls: string[][] = [];
     const result = executePublicationMerge({ repo_root: scratch, repository: REPOSITORY, provider_repository_id: REPOSITORY_ID,

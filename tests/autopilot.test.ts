@@ -3669,7 +3669,7 @@ test('scanReadyStandaloneIssues reuses issue metadata and isolates per-candidate
       standbyIssue(14, 0, ['tier:low', 'status:deferred', 'route:simple_fast']), standbyIssue(15), standbyIssue(16), standbyIssue(1200)],
     gh_runner: args => {
       const path = args[3]!;
-      if (path.includes('/pulls?')) return { status: 0, stdout: JSON.stringify([[standbyPr(88, 'Closes #16')]]) };
+      if (path.includes('/pulls?')) return { status: 0, stdout: JSON.stringify([standbyPr(88, 'Closes #16')]) };
       if (path.includes('/dependencies/blocked_by')) return { status: 0, stdout: JSON.stringify([[standbyBlocker(9)]]) };
       const num = Number(/issues\/(\d+)\/comments/u.exec(path)?.[1]);
       if (!num) throw new Error('unexpected GitHub request ' + path);
@@ -3688,7 +3688,7 @@ test('scanStandaloneIntakeCandidates returns local and external blockers quota-i
   const openIssues = [standbyIssue(21), standbyIssue(22, 1), standbyIssue(23, 1)];
   const intakeGhRunner = (args: readonly string[]) => {
     const path = args[3]!;
-    if (path.includes('/pulls?')) return { status: 0, stdout: '[[]]' };
+    if (path.includes('/pulls?')) return { status: 0, stdout: '[]' };
     if (path.includes('issues/22/dependencies/')) return { status: 0, stdout: JSON.stringify([[standbyBlocker(21)]]) };
     if (path.includes('issues/23/dependencies/')) return { status: 0, stdout: JSON.stringify([[standbyBlocker(99, 'other/repo')]]) };
     if (path.includes('/comments?')) return { status: 0, stdout: '[]' };
@@ -3726,7 +3726,7 @@ test('scanStandaloneIntakeCandidates returns local and external blockers quota-i
     standbyIssue(30, 1, ['status:deferred']), standbyIssue(31, 0, ['status:deferred']), { ...standbyIssue(32, 1), labels: undefined }];
   const degradedStandaloneGhRunner = (args: readonly string[]) => {
     const path = args[3]!;
-    if (path.includes('/pulls?')) return { status: 0, stdout: '[[]]' };
+    if (path.includes('/pulls?')) return { status: 0, stdout: '[]' };
     if (path.includes('issues/25/dependencies/')) return { status: 0, stdout: '[[]]' };
     if (/issues\/(26|27|28)\/comments/u.test(path)) return { status: 1, stdout: '', stderr: 'HTTP 502 comment read' };
     return { status: 0, stdout: '[]' };
@@ -3757,6 +3757,27 @@ test('scanStandaloneIntakeCandidates returns local and external blockers quota-i
       { number: 21, labels: ['tier:low', 'route:simple_fast'], open_local_blockers: [], has_external_open_blocker: false },
     ],
     unavailable_issue_numbers: [24, 25, 26, 27, 28, 32],
+  });
+
+  let openPrCalls = 0;
+  const failedOpenPrScan = scanStandaloneIntakeCandidates({
+    repo_root: '/tmp/unused',
+    repository: 'aimpact-inc/repo-harness',
+    open_issues: [standbyIssue(41), standbyIssue(42), standbyIssue(43)],
+    terminals: [],
+    gh_runner: args => {
+      const path = args[3]!;
+      if (path.includes('/pulls?')) {
+        openPrCalls += 1;
+        return { status: 1, stdout: '', stderr: 'HTTP 502 open PR scan failed' };
+      }
+      throw new Error('unexpected GitHub request ' + path);
+    },
+  });
+  expect(openPrCalls).toBe(1);
+  expect(failedOpenPrScan).toEqual({
+    candidates: [],
+    unavailable_issue_numbers: [41, 42, 43],
   });
 
   const normalQuota = seatAccountQuotas(healthyQuotaReport(Date.parse(clockIso)).accounts, DEFAULT_SEATS_CONFIG.routing);
@@ -4293,7 +4314,7 @@ test('board fingerprint skips unchanged scheduled ticks (logged board_unchanged)
     gh_runner: args => {
       const path = args[3]!;
       const head_sha = 'a'.repeat(40);
-      if (path.includes('/pulls?')) return { status: 0, stdout: JSON.stringify([[standbyPr(3901, '')]]) };
+      if (path.includes('/pulls?')) return { status: 0, stdout: JSON.stringify([standbyPr(3901, '')]) };
       if (path.includes('/check-runs?')) return { status: 0, stdout: JSON.stringify([{ total_count: 1, check_runs: [{
         head_sha, name: 'Required / CI', status: 'completed', conclusion: 'success', completed_at: standbyTime, started_at: standbyTime,
         details_url: null, app: null, check_suite: { id: 1 },

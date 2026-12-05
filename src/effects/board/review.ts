@@ -438,28 +438,28 @@ function worktreeAt(input: Pick<ReviewInput, 'repo_root'>, headRef: string, head
 const CODEGRAPH_SYNC_TIMEOUT_MS = 30_000;
 const REVIEW_INPUT_IGNORE_ENTRY = '.repo-harness/review-input/';
 
-function readGhPullRequestBody(input: ReviewGhInput, pr: number): ReviewTextReadV1 {
+export function readGhPullRequestBody(input: ReviewGhInput, pr: number): ReviewTextReadV1 {
   try {
     const raw = reviewGhText(input, ['api', '--hostname', 'github.com', `repos/{owner}/{repo}/pulls/${pr}`]);
     const parsed = JSON.parse(raw) as unknown;
-    if (!isRecord(parsed) || typeof parsed.body !== 'string') {
+    if (!isRecord(parsed) || (parsed.body !== null && typeof parsed.body !== 'string')) {
       return { status: 'unavailable', reason: `GitHub returned no body field for PR #${pr}` };
     }
-    return { status: 'observed', text: parsed.body };
+    return { status: 'observed', text: parsed.body ?? '' };
   } catch (error) {
     return { status: 'unavailable', reason: errorMessage(error) };
   }
 }
 
-function readGhIssueBody(input: ReviewGhInput, issue: number): ReviewIssueReadV1 {
+export function readGhIssueBody(input: ReviewGhInput, issue: number): ReviewIssueReadV1 {
   try {
     const raw = reviewGhText(input, ['api', '--hostname', 'github.com', `repos/{owner}/{repo}/issues/${issue}`]);
     const parsed = JSON.parse(raw) as unknown;
-    if (!isRecord(parsed) || typeof parsed.body !== 'string') {
+    if (!isRecord(parsed) || (parsed.body !== null && typeof parsed.body !== 'string')) {
       return { status: 'unavailable', issue, reason: `GitHub returned no body field for issue #${issue}` };
     }
     const title = typeof parsed.title === 'string' ? parsed.title : null;
-    return { status: 'observed', issue, title, body: parsed.body };
+    return { status: 'observed', issue, title, body: parsed.body ?? '' };
   } catch (error) {
     return { status: 'unavailable', issue, reason: errorMessage(error) };
   }

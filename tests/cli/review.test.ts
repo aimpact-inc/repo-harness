@@ -324,6 +324,17 @@ test('a round above 5 accepts an owner record on an issue the PR closes and refu
   const refused = await runPublish(other, 'gatekeeper', publishReceipt({ round: 6 }), ['--owner-record', ownerRecord('/issues/2001')]);
   expect(refused.status).toBe(2);
   expect(other.gh.inputs().some((entry) => entry.input !== '')).toBe(false);
+
+  const manualConnected = { event: 'connected', subject: { number: 2002, repository: { full_name: 'example/repo-harness' } } };
+  const manualDisconnected = { event: 'disconnected', subject: { number: 2002, repository: { full_name: 'example/repo-harness' } } };
+  const manualFixture = publishFixture(publishScenario({ body: 'Refs #2002', timelineEvents: [manualConnected] }));
+  const manualAccepted = await runPublish(manualFixture, 'gatekeeper', publishReceipt({ round: 6 }), ['--owner-record', ownerRecord('/issues/2002')]);
+  expect(manualAccepted.status, manualAccepted.stderr).toBe(0);
+
+  const unlinkedFixture = publishFixture(publishScenario({ body: 'Refs #2002', timelineEvents: [manualConnected, manualDisconnected] }));
+  const unlinkedRefused = await runPublish(unlinkedFixture, 'gatekeeper', publishReceipt({ round: 6 }), ['--owner-record', ownerRecord('/issues/2002')]);
+  expect(unlinkedRefused.status).toBe(2);
+  expect(unlinkedFixture.gh.inputs().some((entry) => entry.input !== '')).toBe(false);
 });
 
 test('an owner record must match the closing issue repository and the path kind', async () => {
