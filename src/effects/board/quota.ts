@@ -25,6 +25,7 @@ import { seatAccount } from '../../core/board/seat-routing';
 import { SEAT_IDS, seatHostId } from '../../core/board/seats-settings';
 import { SEAT_POOL_MEMBER_MS, agyEnvironment, agyProbeEnv } from './seats-catalog';
 import { readSeatsConfiguration, resolveAgyInstallation } from './seats-configuration';
+import { resolveWindowsPathCommand } from '../process-windows-launcher.mjs';
 
 const CODEX_READ_TIMEOUT_MS = 20_000;
 const MAGPIE_READ_TIMEOUT_MS = 15_000;
@@ -185,19 +186,22 @@ export function runClaudeStatusLine(rateLimits: unknown, env: NodeJS.ProcessEnv 
 
 /** Keep the native account authoritative when it returns a quota signal. */
 export async function readCodexQuota(env: NodeJS.ProcessEnv, clientVersion: string, timeoutMs = CODEX_READ_TIMEOUT_MS,
-  routing?: CodexCreditRouting): Promise<QuotaReading> {
-  const native = await readCodexAppServerQuota(env, clientVersion, timeoutMs);
+  routing?: CodexCreditRouting, platform = process.platform): Promise<QuotaReading> {
+  const native = await readCodexAppServerQuota(env, clientVersion, timeoutMs, platform);
   const nativeAnswered = native.reason === null && (native.codex?.credits != null
     || native.codex?.rate_limit_reached_type != null || native.windows.some(window => window.used_percent !== null && window.resets_at !== null));
-  const reading = nativeAnswered ? native : (await readMagpieCodexQuota(env)) ?? native;
+  const reading = nativeAnswered ? native : (await readMagpieCodexQuota(env, platform)) ?? native;
   if (!reading.codex?.credits) return reading;
   const { codex_credit_mode, codex_credit_floor } = routing ?? readSeatsConfiguration(env).seats.routing;
   return { ...reading, credit_routing: { codex_credit_mode, codex_credit_floor } };
 }
 
-function readMagpieCodexQuota(env: NodeJS.ProcessEnv): Promise<QuotaReading | null> {
+async function readMagpieCodexQuota(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): Promise<QuotaReading | null> {
+  const target = platform === 'win32' ? resolveWindowsPathCommand('magpie', { env, platform, requireDirectLaunch: true }) : undefined;
+  if (target === null) return null;
+  const args = [...(target?.args ?? []), 'quota', 'codex', '--json'];
   return new Promise(resolve => {
-    execFile('magpie', ['quota', 'codex', '--json'], { env, timeout: MAGPIE_READ_TIMEOUT_MS, killSignal: 'SIGKILL' }, (error, stdout) => {
+    execFile(target?.command ?? 'magpie', args, { env, timeout: MAGPIE_READ_TIMEOUT_MS, killSignal: 'SIGKILL' }, (error, stdout) => {
       if (error) { resolve(null); return; }
       let value: unknown;
       try { value = JSON.parse(stdout); } catch { resolve(null); return; }
@@ -211,9 +215,14 @@ function readMagpieCodexQuota(env: NodeJS.ProcessEnv): Promise<QuotaReading | nu
  * `account/rateLimits/read`. It starts no thread and no model turn, and reads
  * no Codex rollout log. Every failure is an `unknown` reading with its reason.
  */
-function readCodexAppServerQuota(env: NodeJS.ProcessEnv, clientVersion: string, timeoutMs: number): Promise<QuotaReading> {
+async function readCodexAppServerQuota(env: NodeJS.ProcessEnv, clientVersion: string, timeoutMs: number,
+  platform: NodeJS.Platform): Promise<QuotaReading> {
+  const target = platform === 'win32' ? resolveWindowsPathCommand('codex', { env, platform }) : undefined;
+  if (target === null) return unknownQuotaReading('chatgpt', 'codex not on PATH');
+  if (target?.launchError) return unknownQuotaReading('chatgpt', target.launchError);
+  const args = [...(target?.args ?? []), 'app-server'];
   return new Promise(resolve => {
-    const child = spawn('codex', ['app-server'], { env, stdio: ['pipe', 'pipe', 'ignore'] });
+    const child = spawn(target?.command ?? 'codex', args, { env, stdio: ['pipe', 'pipe', 'ignore'] });
     let settled = false;
     const finish = (reading: QuotaReading) => {
       if (settled) return;

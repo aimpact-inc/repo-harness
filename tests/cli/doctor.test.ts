@@ -15,6 +15,7 @@ import { execFileSync, execSync, spawnSync } from 'child_process';
 import {
   checkAdvisorTimerLogStall,
   checkAgyHost,
+  checkCodexCliVersion,
   checkRetiredPiExtension,
   checkSkillProjection,
   clearRegisteredChecks,
@@ -690,6 +691,21 @@ describe('doctor command (Phase 1C)', () => {
       expect(fs.readFileSync(path.join(home, '.codex/hooks.json'), 'utf8')).toBe(before);
     });
   }, DOCTOR_CHECK_TIMEOUT_MS);
+
+  test('codex-cli-version runs a Windows .cmd shim through its interpreter', () => {
+    const { root, fakeBin, home } = setupFakeEnvironment('doctor-codex-cmd');
+    const shim = path.join(fakeBin, 'codex.cmd');
+    try {
+      fs.writeFileSync(shim, `@"${process.execPath}" "%~dp0codex.cjs" %*\r\n`);
+      fs.writeFileSync(path.join(fakeBin, 'codex.cjs'),
+        `if (process.argv[2] === '--version') console.log('codex-cli 0.144.0');`);
+      expect(checkCodexCliVersion({ PATH: fakeBin, PATHEXT: '.cmd', HOME: home }, 'win32')).toMatchObject({
+        status: 'ok', version: '0.144.0', detail: expect.stringContaining(`path=${shim}`),
+      });
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 
   test('codex-cli-version reports n/a when codex is absent from PATH', () => {
     const envRoot = setupFakeEnvironment('repo-harness-doctor-codex-absent');
