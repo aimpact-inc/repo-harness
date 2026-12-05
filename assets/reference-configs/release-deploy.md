@@ -24,7 +24,8 @@ to move those entries into `## [x.y.z]` and delete the fragment files.
 A release depends on green CI for the release SHA. The daily functional CI
 lane runs the expensive benchmark tests and tarball install smoke. Use
 `bun run check:release` to repeat those checks locally on an unpublished
-candidate when needed.
+candidate when needed. Both lanes set `REPO_HARNESS_TEST_EXPENSIVE=1` to enable
+the real install cases.
 
 `npm publish --auth-type=web` publishes `repo-harness`. Its `prepublishOnly`
 hook checks helper drift and verifies that the version is unpublished.
