@@ -214,7 +214,7 @@ describe('cli inventory collector', () => {
 
     const winEnv: NodeJS.ProcessEnv = {
       USERPROFILE: home,
-      PATH: `${binA};"${binB}";${goBin}`,
+      PATH: `${binA};${binB};${goBin}`,
       PATHEXT: '.EXE;.CMD',
     };
     const scanned = await scanPath(winEnv.PATH!, { env: winEnv, platform: 'win32' });
@@ -267,22 +267,5 @@ describe('cli inventory collector', () => {
     expect(JSON.parse((await probe(['pnpm', 'ls', '-g', '--json', '--depth=0'])) ?? 'null')).toEqual(['ls', '-g', '--json', '--depth=0']);
     expect(await probe(['bad', '--version'])).toBeNull();
     expect(await probe(['absent-tool', '--version'])).toBeNull();
-
-    // A Corepack pnpm shim is neither launched nor counted as pnpm on PATH, so the cycle does not fail.
-    const corepack = join(root, 'nodejs');
-    mkdirSync(join(corepack, 'node_modules/corepack/dist'), { recursive: true });
-    writeFileSync(join(corepack, 'node_modules/corepack/package.json'), JSON.stringify({ name: 'corepack', bin: { pnpm: './dist/pnpm.js' } }));
-    writeFileSync(join(corepack, 'node_modules/corepack/dist/pnpm.js'), 'console.log("[]");\n');
-    writeFileSync(join(corepack, 'pnpm.cmd'), `@"${process.execPath}" "%~dp0node_modules\\corepack\\dist\\pnpm.js" %*\r\n`);
-    const corepackEnv = { USERPROFILE: root, PATH: corepack, PATHEXT: '.EXE;.CMD' };
-    const corepackProbe = createCliProbe(corepackEnv, undefined, 'win32');
-    expect(await corepackProbe(['pnpm', 'ls', '-g', '--json', '--depth=0'])).toBeNull();
-    await expect(collectCliInventory({ env: corepackEnv, probe: corepackProbe, now: () => NOW, platform: 'win32' })).resolves.toMatchObject({ status: 'ready' });
-
-    // A standalone pnpm later on PATH is shadowed by the Corepack shim, so it does not count as present either.
-    const shadowedEnv = { USERPROFILE: root, PATH: `${corepack};${dirB}`, PATHEXT: '.EXE;.CMD' };
-    const shadowedProbe = createCliProbe(shadowedEnv, undefined, 'win32');
-    expect(await shadowedProbe(['pnpm', 'ls', '-g', '--json', '--depth=0'])).toBeNull();
-    await expect(collectCliInventory({ env: shadowedEnv, probe: shadowedProbe, now: () => NOW, platform: 'win32' })).resolves.toMatchObject({ status: 'ready' });
   });
 });

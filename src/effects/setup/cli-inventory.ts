@@ -70,10 +70,7 @@ function envValue(env: NodeJS.ProcessEnv, name: string, platform: NodeJS.Platfor
 }
 
 function splitPathEntries(value: string, platform: NodeJS.Platform): string[] {
-  return value
-    .split(pathDelimiter(platform))
-    .map(entry => (platform === 'win32' ? entry.trim().replace(/^"(.*)"$/u, '$1') : entry))
-    .filter(entry => entry !== '');
+  return value.split(pathDelimiter(platform)).filter(entry => entry !== '');
 }
 
 function windowsExtensionOrder(env: NodeJS.ProcessEnv): Map<string, number> {
@@ -88,7 +85,7 @@ function windowsExtensionOrder(env: NodeJS.ProcessEnv): Map<string, number> {
 function windowsLauncherEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   if (process.platform === 'win32') return env;
   // On POSIX hosts running win32 tests, process-windows-launcher splits PATH on host delimiter and stats exact PATHEXT casing.
-  const normalizedPath = splitPathEntries(envValue(env, 'PATH', 'win32') ?? '', 'win32').join(delimiter);
+  const hostPath = splitPathEntries(envValue(env, 'PATH', 'win32') ?? '', 'win32').join(delimiter);
   const extensions: string[] = [];
   const seen = new Set<string>();
   for (const ext of windowsPathExtensions(env)) {
@@ -99,17 +96,7 @@ function windowsLauncherEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
       }
     }
   }
-  return { ...env, PATH: normalizedPath, PATHEXT: extensions.join(';') };
-}
-
-/**
- * A Corepack shim (`corepack enable`) runs `node_modules/corepack/dist/<manager>.js`. That dispatcher
- * can download the manager and rewrite Corepack's lastKnownGood.json, and inside a project pinned to
- * another manager it rejects the call. The inventory never launches it and does not count it as the
- * manager on PATH.
- */
-function corepackDispatcher(target: { readonly entryPath: string; readonly launchError: string | null } | null): boolean {
-  return target !== null && target.launchError === null && /[\\/]node_modules[\\/]corepack[\\/]dist[\\/]/iu.test(target.entryPath);
+  return { ...env, PATH: hostPath, PATHEXT: extensions.join(';') };
 }
 
 /** An aborted `signal` kills the running probe and makes every later one return null at once. */
@@ -127,7 +114,7 @@ export function createCliProbe(env: NodeJS.ProcessEnv, signal?: AbortSignal, pla
       const target = isPath
         ? resolveWindowsLaunchTarget(command, { env: launcherEnv, platform, requireDirectLaunch: true })
         : resolveWindowsPathCommand(command, { env: launcherEnv, platform, requireDirectLaunch: true });
-      if (target === null || target.launchError !== null || corepackDispatcher(target)) { settle(null); return; }
+      if (target === null || target.launchError !== null) { settle(null); return; }
       file = target.command;
       args = [...target.args, ...args];
     }
@@ -189,9 +176,6 @@ async function onPath(name: string, env: NodeJS.ProcessEnv, platform: NodeJS.Pla
     return false;
   }
   const extOrder = windowsExtensionOrder(env);
-  const launcherEnv = windowsLauncherEnv(env);
-  // The probe resolves the bare command the same way; a Corepack selection shadows every later PATH entry.
-  if (corepackDispatcher(resolveWindowsPathCommand(name, { env: launcherEnv, platform, requireDirectLaunch: true }))) return false;
   const lowerName = name.toLowerCase();
   const hasExt = extOrder.has(extname(lowerName));
   for (const dir of dirs) {
@@ -354,8 +338,7 @@ export async function scanPath(pathValue: string, options: ScanPathOptions = {})
   const extOrder = platform === 'win32' ? windowsExtensionOrder(env) : null;
   const out: CliPathExecutable[] = [];
   for (const dir of [...new Set(splitPathEntries(pathValue, platform))]) {
-    const normalizedDir = platform === 'win32' ? dir.replaceAll('\\', '/').toLowerCase() : dir;
-    if (!isAbsolute(dir) || CLI_SYSTEM_DIRS.includes(dir) || normalizedDir.includes('/node_modules/.bin')) continue;
+    if (!isAbsolute(dir) || CLI_SYSTEM_DIRS.includes(dir) || dir.includes('/node_modules/.bin')) continue;
     let names: string[];
     try { names = await readdir(dir); } catch { continue; }
     if (extOrder !== null) {
