@@ -3,7 +3,7 @@
 ## Release scope
 
 - Release date: 2026-12-05. The release includes `repo-harness` only.
-- Parent release: `v0.39.0` at `28b5975e3ae7c5d8e63f31880ba72b465eceb9e3`. Base source: `9e2e496dc` (main after PR #3965). Git lists 21 commits in this range.
+- Parent release: `v0.39.0` at `28b5975e3ae7c5d8e63f31880ba72b465eceb9e3`. Base source: `c905c0e8a` (main after PR #4009). Git lists 22 commits in this range.
 - Reason: `rh update` from `0.38.5` to `0.39.0` fails on a host whose Claude hooks rh wrote earlier (#3984). The owner's Mac mini stays on `0.38.5`. PR #4005 fixes the Claude hook cause. #3984 also recorded two refusals that PR #4005 does not change: `~/.codex/skills/repo-harness` and `~/.gemini/config/skills/repo-harness` as symlinks to the global package. In the owner's run 2 these refusals stopped after the two symlinks moved aside; the hook refusal stayed.
 - Version: patch bump. No command, protocol or install-state format changes incompatibly.
 - Changelog: the prep PR adds fragments for the user-visible commits that merged without one. The desktop move (#3959) changes no file in the npm package, the retired-docs deletion (#3999) changes no shipped behavior, and the Windows CI lane (#3950) changes CI only; none has an entry.
@@ -31,6 +31,7 @@
 | [#4011](https://github.com/aimpact-inc/repo-harness/pull/4011) | `8a5637455` | feat(seats): rank worker candidates by quota state (#3972) |
 | [#4012](https://github.com/aimpact-inc/repo-harness/pull/4012) | `eb78330a6` | fix(github): move board, review and publication calls to REST (Refs #3880) |
 | [#3965](https://github.com/aimpact-inc/repo-harness/pull/3965) | `9e2e496dc` | ci: run #3942 Windows-path tests on windows-latest (#3950) |
+| [#4009](https://github.com/aimpact-inc/repo-harness/pull/4009) | `c905c0e8a` | fix(windows): enforce Antigravity hook guards on native Windows (#3989) |
 
 ## Upgrade
 

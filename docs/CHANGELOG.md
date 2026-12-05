@@ -27,6 +27,7 @@ All notable changes to this skill are documented here.
 - `rh seats launch` and `rh board dispatch` refuse to open worker tabs in a Herdr space that belongs to another repository (#3973).
 - `rh update` from `0.38.5` to `0.39.0` failed on a host whose Claude hooks rh wrote earlier: the gate compared each recorded hook byte for byte, so the same hook with another JSON member order was kept as a user value, and a recorded hook that was absent from the file could not be added again. Hook entries now compare as JSON values, and an absent recorded hook is added as a new record. A hook whose value changed stays the user's. A failed update now restores each host config file byte for byte, and a file that was absent before the run stays absent. When a restore is blocked, for example because the file changed again during the run, rh keeps the current file and prints the path of a recovery copy (#3984).
 - `rh doctor` runs `agy --version` with the agy probe environment, which removes API keys and turns off the agy auto-update (#3986).
+- On native Windows, rh installs the Antigravity hook, and the hook guards read native CMD and PowerShell command forms: they refuse wildcard credential reads, reads through 8.3 short names of credential files and copies outside the checkout. Relative paths, shell expansion and unsupported PowerShell forms fail closed. No live Antigravity session on native Windows has run yet (#3989).
 
 ### Documentation
 
