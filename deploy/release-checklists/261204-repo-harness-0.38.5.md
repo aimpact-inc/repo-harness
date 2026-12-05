@@ -52,7 +52,7 @@
 
 ## Upgrade
 
-- Run `rh update` once on each host after installing `0.38.5`. On a Claude Code on the web container, install with `rh install --target claude --profile cloud`. [0.38.5 upgrade instructions](../../docs/CHANGELOG.md#upgrade)
+- Run `rh update` once on each host after installing `0.38.5`. On a Claude Code on the web container, install with `rh install --target claude --profile cloud`. [0.38.5 upgrade instructions](../../docs/CHANGELOG.md#0385---2026-12-04)
 
 ## Verification
 
@@ -69,20 +69,30 @@ Local checks ran on 2026-12-04 in a Claude Code on the web container (Linux x86_
 | `bash scripts/check-context-files.sh` | Pass (`[ContextScan] SAFE`) |
 | `bun run check:reference-configs` | Pass (`projection OK: 22 docs`, `sha256:30180b122c3cad13d9fb5b3cf53e67a356fb549f4405f0cf16ad7d86bf788774`) |
 
-The npm registry returned HTTP 404 for `repo-harness@0.38.5` and `repo-harness-operator-web@0.38.5`. The remote `v0.38.5` tag was absent. `Required / CI` runs on the prep PR. The owner host runs `bun run check:release` on the merged release commit (step 1 of `release-owner-steps.sh run`). The upgrade rehearsal (`probe.yml`, `release-rehearsal`) and skill eval evidence are not recorded for this cut.
+The npm registry returned HTTP 404 for `repo-harness@0.38.5` and `repo-harness-operator-web@0.38.5`. The remote `v0.38.5` tag was absent. `Required / CI` runs on the prep PR. The owner host runs `bun run check:release` on the merged release commit (step 1 of `release-owner-steps.sh run`). Skill eval evidence for this cut is unavailable. The consumer architecture smoke did not run for this cut.
+
+## Acceptance environment
+
+The upgrade rehearsal passed on GitHub-hosted `ubuntu-latest` (`probe.yml`, `release-rehearsal`, branch `claude/project-thread-dnk564`) on both prep heads: commit `6566802b1c7313325e0acc0fd86fbda055eec2fa` ([run 47326299397](https://github.com/aimpact-inc/repo-harness/actions/runs/47326299397)) and the merged-base head `1a206b1d4fa1aafb5cf2e01d067aea9e864972de` ([run 47330391675](https://github.com/aimpact-inc/repo-harness/actions/runs/47330391675)).
+
+```text
+[rehearsal] OK: 0.38.4 -> 0.38.5
+TARBALL SERVED repo-harness 0.38.5
+TARBALL SERVED repo-harness-operator-web 0.38.5
+```
 
 ## Owner steps
 
-After the prep PR merges, fetch `origin` and run `bash scripts/release-owner-steps.sh run 0.38.5` on the owner's host. It binds the plan to the merge commit, asks for one `yes`, runs the release checks, publishes Operator Web and core in one consecutive step (browser npm login), verifies both package versions, then creates and verifies the tag and GitHub Release. After verification, rebuild the released managed values in a separate Low PR. [Release process](../../docs/reference-configs/release-deploy.md#owner-release-go)
+After the prep PR merges, update the owner's main checkout to the merge commit (`git checkout main && git pull`; a fetch alone leaves the `v0.38.4` script without `run`) and run `bash scripts/release-owner-steps.sh run 0.38.5` on the owner's host. It binds the plan to the merge commit, asks for one `yes`, runs the release checks, publishes Operator Web and core in one consecutive step (browser npm login), verifies both package versions, then creates and verifies the tag and GitHub Release. The prep PR already records `v0.38.5` in `assets/released-managed-values.v1.json`, so no follow-up ledger PR is needed. [Release process](../../docs/reference-configs/release-deploy.md#owner-release-go)
 
 ## Publication
 
-Release merge SHA, tag `v0.38.5`, and GitHub Release are pending.
+Release merge SHA: `91115a71b16799f0e0a505e6dfa0cae2e56fb837` ([#3889](https://github.com/aimpact-inc/repo-harness/pull/3889), merged 2026-12-04 13:41 UTC). Tag `v0.38.5` names that commit. GitHub Release: [v0.38.5](https://github.com/aimpact-inc/repo-harness/releases/tag/v0.38.5). The owner reported the publication at 2026-12-04 14:58 UTC; the values below are from the public npm registry.
 
 | Order | Name | Shasum | Integrity | File count |
 |---|---|---|---|---|
-| 1 | `repo-harness-operator-web@0.38.5` | Pending | Pending | Pending |
-| 2 | `repo-harness@0.38.5` | Pending | Pending | Pending |
+| 1 | `repo-harness-operator-web@0.38.5` | `71841acff174774472c1a30cc4086795e863c257` | `sha512-uiUAhjispEMk0CNJS+x1V8oDQrBp6kMSBaYocCg5b97e6303rFilmw9ndy5SM9EhSi3PabXNZQHXAcmTtMEJKg==` | 129 |
+| 2 | `repo-harness@0.38.5` | `b73670d2e7bb8aac5e76a5fd74936effb27ced4c` | `sha512-kkuk2Q9dyngQ8FuiI7WI9eeehbt7L0RJdlyFF5oI+TH7SHb7B+l67GWzHAcGncfnpGH2j1WMhqvkGTF58E6Rig==` | 924 |
 
 ## Rollback
 

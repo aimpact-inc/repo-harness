@@ -18,7 +18,7 @@
 
 ## Upgrade
 
-- Run `rh update` once on each host after installing `0.38.4`. End or restart a `rh board attention --watch --deliver` process that started before the update. It keeps the old code and can send the old advisor ticks. [0.38.4 upgrade instructions](../../docs/CHANGELOG.md#upgrade)
+- Run `rh update` once on each host after installing `0.38.4`. End or restart a `rh board attention --watch --deliver` process that started before the update. It keeps the old code and can send the old advisor ticks. [0.38.4 upgrade instructions](../../docs/CHANGELOG.md#0384---2026-12-02)
 
 ## Verification
 

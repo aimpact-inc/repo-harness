@@ -387,6 +387,13 @@ function installedPackagePath(scope: string, name: string): string {
   throw new Error(`installed package is missing: ${scope}/${name}`);
 }
 
+/** On Linux a scope can install both `-gnu` and `-musl` builds; npm refuses the one that does not match the host libc. */
+function foreignLibcSuffix(): string {
+  if (process.platform !== 'linux') return '\0';
+  const header = (process.report?.getReport() as { header?: { glibcVersionRuntime?: string } } | undefined)?.header;
+  return header?.glibcVersionRuntime ? '-musl' : '-gnu';
+}
+
 function installedPlatformPackage(scope: string, baseName: string): { name: string; path: string } {
   const expectedPrefix = `${baseName}-${process.platform}-${process.arch}`;
   const roots = [
@@ -397,7 +404,7 @@ function installedPlatformPackage(scope: string, baseName: string): { name: stri
   ];
   for (const root of roots) {
     if (!existsSync(root)) continue;
-    const name = readdirSync(root).find((entry) => entry === expectedPrefix || entry.startsWith(`${expectedPrefix}-`));
+    const name = readdirSync(root).find((entry) => (entry === expectedPrefix || entry.startsWith(`${expectedPrefix}-`)) && !entry.endsWith(foreignLibcSuffix()));
     if (name) return { name: `${scope}/${name}`, path: realpathSync(join(root, name)) };
   }
   throw new Error(`installed platform package is missing: ${scope}/${expectedPrefix}*`);
