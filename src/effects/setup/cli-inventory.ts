@@ -11,7 +11,7 @@ import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { lstat, readdir, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { delimiter, dirname, extname, isAbsolute, join } from 'node:path';
+import { delimiter, dirname, extname, isAbsolute, join, win32 } from 'node:path';
 
 import {
   CLI_SEED,
@@ -21,6 +21,7 @@ import {
   projectCliInventory,
   unavailableCliInventory,
   type CliGithubFacts,
+  type CliInventoryInput,
   type CliInventoryReason,
   type CliInventorySnapshotV1,
   type CliPackageRecord,
@@ -29,12 +30,14 @@ import {
 } from '../../core/setup/cli-inventory';
 import { GITHUB_REPOSITORY } from '../../core/board/github-repository';
 import { isRecord } from '../../core/evidence/is-record';
+import { publicAgentConfigText } from '../../core/operator/agent-config';
 import { readSegmentedLog } from '../segmented-log';
 import { startObservationLoop } from '../observation-loop';
 import {
   resolveWindowsLaunchTarget,
   resolveWindowsPathCommand,
   windowsPathExtensions,
+  type WindowsLaunchTarget,
 } from '../process-windows-launcher.mjs';
 
 export const CLI_INVENTORY_INTERVAL_MS = 6 * 3_600_000;
@@ -71,6 +74,19 @@ function envValue(env: NodeJS.ProcessEnv, name: string, platform: NodeJS.Platfor
 
 function splitPathEntries(value: string, platform: NodeJS.Platform): string[] {
   return value.split(pathDelimiter(platform)).filter(entry => entry !== '');
+}
+
+function scanPathEntries(value: string, platform: NodeJS.Platform): string[] {
+  const entries = splitPathEntries(value, platform);
+  return platform === 'win32' ? entries.map(dir => dir.trim().replace(/^"(.*)"$/u, '$1')).filter(Boolean) : entries;
+}
+
+const windowsPathKey = (path: string): string => win32.normalize(path).replaceAll('\\', '/').replace(/\/+$/u, '').toLowerCase();
+const windowsCommandKey = (name: string): string => name.toLowerCase();
+
+/** The dispatcher can download pnpm and update Corepack state during a listing. */
+function isCorepackDispatcher(target: WindowsLaunchTarget | null): boolean {
+  return target !== null && target.launchError === null && windowsPathKey(target.entryPath).includes('/node_modules/corepack/dist/');
 }
 
 function windowsExtensionOrder(env: NodeJS.ProcessEnv): Map<string, number> {
@@ -114,7 +130,7 @@ export function createCliProbe(env: NodeJS.ProcessEnv, signal?: AbortSignal, pla
       const target = isPath
         ? resolveWindowsLaunchTarget(command, { env: launcherEnv, platform, requireDirectLaunch: true })
         : resolveWindowsPathCommand(command, { env: launcherEnv, platform, requireDirectLaunch: true });
-      if (target === null || target.launchError !== null) { settle(null); return; }
+      if (target === null || target.launchError !== null || isCorepackDispatcher(target)) { settle(null); return; }
       file = target.command;
       args = [...target.args, ...args];
     }
@@ -164,7 +180,7 @@ export class CliListingError extends Error {
 
 /** True when `name` is an executable file in a PATH directory. A probe that returns null cannot tell "absent" from "failed". */
 async function onPath(name: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): Promise<boolean> {
-  const dirs = splitPathEntries(envValue(env, 'PATH', platform) ?? '', platform);
+  const dirs = scanPathEntries(envValue(env, 'PATH', platform) ?? '', platform);
   if (platform !== 'win32') {
     for (const dir of dirs) {
       if (!isAbsolute(dir)) continue;
@@ -176,14 +192,17 @@ async function onPath(name: string, env: NodeJS.ProcessEnv, platform: NodeJS.Pla
     return false;
   }
   const extOrder = windowsExtensionOrder(env);
-  const lowerName = name.toLowerCase();
+  const launch = { env: windowsLauncherEnv(env), platform, requireDirectLaunch: true };
+  // A Corepack selection shadows every later copy of the manager on PATH.
+  if (isCorepackDispatcher(resolveWindowsPathCommand(name, launch))) return false;
+  const lowerName = windowsCommandKey(name);
   const hasExt = extOrder.has(extname(lowerName));
   for (const dir of dirs) {
     if (!isAbsolute(dir)) continue;
     let entries: string[];
     try { entries = await readdir(dir); } catch { continue; }
     for (const entry of entries) {
-      const lowerEntry = entry.toLowerCase();
+      const lowerEntry = windowsCommandKey(entry);
       const matched = hasExt
         ? lowerEntry === lowerName
         : (() => {
@@ -191,9 +210,12 @@ async function onPath(name: string, env: NodeJS.ProcessEnv, platform: NodeJS.Pla
           return ext !== '' && extOrder.has(ext) && lowerEntry.slice(0, -ext.length) === lowerName;
         })();
       if (!matched) continue;
+      const path = join(dir, entry);
       try {
-        if ((await stat(join(dir, entry))).isFile()) return true;
-      } catch { /* vanished */ }
+        if (!(await stat(path)).isFile()) continue;
+      } catch { continue; }
+      // A padded entry can be visible to the scan after the bare lookup skipped it.
+      if (!isCorepackDispatcher(resolveWindowsLaunchTarget(path, launch))) return true;
     }
   }
   return false;
@@ -315,7 +337,7 @@ async function goPackages({ probe, platform }: ProbeContext, executables: readon
   const firstGopath = gopath ? splitPathEntries(gopath, platform)[0] : undefined;
   const bin = gobin || (firstGopath ? join(firstGopath, 'bin') : '');
   if (bin === '') return [];
-  const sameDir = (a: string, b: string) => (platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
+  const sameDir = (a: string, b: string) => (platform === 'win32' ? windowsPathKey(a) === windowsPathKey(b) : a === b);
   const records: CliPackageRecord[] = [];
   for (const file of executables.filter(item => sameDir(dirname(item.path), bin))) {
     const info = await probe(['go', 'version', '-m', file.path]);
@@ -336,28 +358,38 @@ export async function scanPath(pathValue: string, options: ScanPathOptions = {})
   const platform = options.platform ?? process.platform;
   const env = options.env ?? process.env;
   const extOrder = platform === 'win32' ? windowsExtensionOrder(env) : null;
+  const launch = platform === 'win32' ? { env: windowsLauncherEnv({ ...env, PATH: pathValue }), platform, requireDirectLaunch: true } : null;
+  const seenDirs = new Set<string>();
+  const seenCommands = new Set<string>();
   const out: CliPathExecutable[] = [];
-  for (const dir of [...new Set(splitPathEntries(pathValue, platform))]) {
-    if (!isAbsolute(dir) || CLI_SYSTEM_DIRS.includes(dir) || dir.includes('/node_modules/.bin')) continue;
+  for (const dir of scanPathEntries(pathValue, platform)) {
+    const dirKey = platform === 'win32' ? windowsPathKey(dir) : dir;
+    if (!isAbsolute(dir) || seenDirs.has(dirKey) || CLI_SYSTEM_DIRS.includes(dirKey) || dirKey.includes('/node_modules/.bin')) continue;
+    seenDirs.add(dirKey);
     let names: string[];
     try { names = await readdir(dir); } catch { continue; }
     if (extOrder !== null) {
       const candidates = names.flatMap((fileName) => {
         const ext = extname(fileName).toLowerCase();
         const rank = ext !== '' ? extOrder.get(ext) : undefined;
-        return rank === undefined ? [] : [{ fileName, name: fileName.slice(0, -ext.length), rank }];
+        if (rank === undefined) return [];
+        const name = fileName.slice(0, -ext.length);
+        return [{ fileName, name, key: windowsCommandKey(name), rank }];
       });
       candidates.sort((a, b) => (
-        a.name < b.name ? -1 : a.name > b.name ? 1
+        a.key < b.key ? -1 : a.key > b.key ? 1
           : a.rank - b.rank || (a.fileName < b.fileName ? -1 : a.fileName > b.fileName ? 1 : 0)
       ));
-      for (const { fileName, name } of candidates) {
+      for (const { fileName, name, key } of candidates) {
         if (out.length >= PATH_FILE_LIMIT) return out;
+        if (seenCommands.has(key)) continue;
         const path = join(dir, fileName);
         try {
           const target = await stat(path);
           if (!target.isFile()) continue;
-          out.push({ name, path, real_path: await realpath(path) });
+          const shim = launch !== null && /\.(cmd|bat)$/iu.test(fileName) ? resolveWindowsLaunchTarget(path, launch) : null;
+          out.push({ name, path, real_path: shim?.entryPath ?? await realpath(path) });
+          seenCommands.add(key);
         } catch { /* dangling link or vanished file */ }
       }
       continue;
@@ -453,6 +485,49 @@ export interface CliInventoryOptions {
   readonly platform?: NodeJS.Platform;
 }
 
+type LocalInventoryInput = Omit<CliInventoryInput, 'github' | 'registry_deprecated'>;
+
+/** The projector compares exact strings. Match Windows paths by key and keep the selected command spelling. */
+function windowsProjectionInput(input: LocalInventoryInput, env: NodeJS.ProcessEnv): LocalInventoryInput {
+  const { path_executables: files, home, seed } = input;
+  const names = new Map(files.map(file => [windowsCommandKey(file.name), file.name]));
+  const extensions = windowsExtensionOrder(env);
+  const displayName = (name: string) => {
+    const key = windowsCommandKey(name);
+    const ext = extname(key);
+    return names.get(extensions.has(ext) ? key.slice(0, -ext.length) : key) ?? name;
+  };
+  const seedPath = (value: string) => {
+    const path = value.replaceAll('\\', '/');
+    return windowsPathKey(path.startsWith('~/') ? `${home}/${path.slice(2)}` : path);
+  };
+  const lastUsed = new Map<string, number>();
+  for (const [name, at] of input.last_used) {
+    const command = displayName(name);
+    lastUsed.set(command, Math.max(at, lastUsed.get(command) ?? -Infinity));
+  }
+  return {
+    ...input,
+    home: windowsPathKey(home),
+    path_executables: files.map(file => ({ ...file, path: windowsPathKey(file.path), real_path: windowsPathKey(file.real_path) })),
+    packages: input.packages.map(pkg => ({ ...pkg, roots: pkg.roots.map(windowsPathKey), files: pkg.files.map(windowsPathKey) })),
+    sizes: new Map([...input.sizes].map(([path, bytes]) => [windowsPathKey(path), bytes])),
+    seed: { ...seed, tools: seed.tools.map(tool => ({
+      ...tool,
+      commands: tool.commands.map(displayName),
+      install_roots: tool.install_roots.map(seedPath),
+      install_files: tool.install_files.map(seedPath),
+    })) },
+    last_used: lastUsed,
+  };
+}
+
+function windowsDisplayLocation(path: string, home: string): string {
+  const relative = win32.relative(home, dirname(path));
+  if (!win32.isAbsolute(home) || win32.isAbsolute(relative) || relative === '..' || relative.startsWith('..\\')) return '[private path]';
+  return publicAgentConfigText(relative === '' ? '~' : `~/${relative.replaceAll('\\', '/')}`);
+}
+
 async function githubFacts(probe: CliProbe, repo: string): Promise<CliGithubFacts | null> {
   const facts = record(json(await probe(['gh', 'api', `repos/${repo}`, '--jq', '{full_name: .full_name, stars: .stargazers_count, archived: .archived}'])));
   // gh output is external: a name that is not `owner/repo` is no fact.
@@ -488,24 +563,18 @@ export async function collectCliInventory(options: CliInventoryOptions = {}): Pr
   }
 
   const usage = readCommandUsage(options.usage_sources?.() ?? [], now);
-  const toPosix = (p: string): string => (platform === 'win32' ? p.replaceAll('\\', '/') : p);
-  const input = {
+  const localInput: LocalInventoryInput = {
     collected_at: new Date(now).toISOString(),
-    home: toPosix(home),
+    home,
     posix_shell: platform !== 'win32',
-    packages: platform === 'win32'
-      ? packages.map(pkg => ({ ...pkg, roots: pkg.roots.map(toPosix), files: pkg.files.map(toPosix) }))
-      : packages,
-    path_executables: platform === 'win32'
-      ? pathExecutables.map(item => ({ ...item, path: toPosix(item.path), real_path: toPosix(item.real_path) }))
-      : pathExecutables,
+    packages,
+    path_executables: pathExecutables,
     seed: options.seed ?? CLI_SEED,
     last_used: usage.last_used,
     usage_since: usage.since,
-    sizes: platform === 'win32'
-      ? new Map([...sizes].map(([root, bytes]) => [toPosix(root), bytes]))
-      : sizes,
+    sizes,
   };
+  const input = platform === 'win32' ? windowsProjectionInput(localInput, env) : localInput;
   const local = projectCliInventory({ ...input, github: new Map(), registry_deprecated: new Map() });
 
   let lookups = 0;
@@ -531,7 +600,13 @@ export async function collectCliInventory(options: CliInventoryOptions = {}): Pr
     }
     registryDeprecated.set(entry.id, cache.deprecated.get(key)!.value);
   }
-  return projectCliInventory({ ...input, github, registry_deprecated: registryDeprecated });
+  const snapshot = projectCliInventory({ ...input, github, registry_deprecated: registryDeprecated });
+  if (platform !== 'win32') return snapshot;
+  const paths = new Map(pathExecutables.map(file => [file.name, file.path]));
+  return { ...snapshot, entries: snapshot.entries.map(entry => ({
+    ...entry,
+    location: windowsDisplayLocation(paths.get(entry.commands[0]!)!, home),
+  })) };
 }
 
 export interface CliInventoryCollectorHandle {
