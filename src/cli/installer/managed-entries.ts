@@ -109,13 +109,24 @@ interface AntigravityHooks {
   Stop: HookCommand[];
 }
 
+/** Quote one PowerShell single-quoted literal string; every character except `'` is literal. */
+function psQuote(value: string): string {
+  if (/[\r\n\0]/.test(value)) {
+    throw new Error(`Cannot render Windows PowerShell hook argument containing control characters: ${value}`);
+  }
+  return `'${value.replaceAll("'", "''")}'`;
+}
+
 /** Antigravity groups tool handlers by matcher and uses flat lists for lifecycle events. */
-export function buildAntigravityHooks(env: NodeJS.ProcessEnv): AntigravityHooks {
+export function buildAntigravityHooks(
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
+): AntigravityHooks {
   const { bun, entry } = resolveHookRuntime(env);
   const hooks: AntigravityHooks = { SessionStart: [], PreToolUse: [], PreInvocation: [], Stop: [] };
   for (const { event, routeId } of routesForHost('antigravity')) {
     const handler: HookCommand = {
-      type: 'command', command: renderAntigravityHookCommand(bun, entry, event, routeId), timeout: ANTIGRAVITY_HOOK_TIMEOUT_SECONDS,
+      type: 'command', command: renderAntigravityHookCommand(bun, entry, event, routeId, platform), timeout: ANTIGRAVITY_HOOK_TIMEOUT_SECONDS,
     };
     if (event === 'PreToolUse' && (routeId === 'bash' || routeId === 'edit' || routeId === 'question' || routeId === 'seat-tools')) {
       hooks.PreToolUse.push({ matcher: antigravityHookMatcher(routeId), hooks: [handler] });
@@ -130,13 +141,29 @@ export function buildAntigravityHooks(env: NodeJS.ProcessEnv): AntigravityHooks 
   return hooks;
 }
 
-export function buildHookCommand(route: Route, host: HookHost, env: NodeJS.ProcessEnv = process.env): string {
+export function buildHookCommand(
+  route: Route,
+  host: HookHost,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  // Codex on Windows runs hooks through PowerShell (pwsh/powershell -NoProfile -Command);
+  // Claude Code on Windows runs hooks through Git Bash (POSIX sh).
+  if (platform === 'win32' && host === 'codex') {
+    const { bun, entry } = resolveHookRuntime(env);
+    return `<# ${MANAGED_TAG} #> $repo = (git rev-parse --show-toplevel 2>$null); if (-not $repo -or -not (Test-Path -LiteralPath (Join-Path $repo '.ai/harness/workflow-contract.json') -PathType Leaf)) { exit 0 }; $env:HOOK_REPO_ROOT = $repo; $env:HOOK_HOST = '${host}'; & ${psQuote(bun)} ${psQuote(entry)} ${route.event} --route ${route.routeId}`;
+  }
   return `: ${MANAGED_TAG}; repo=$(git rev-parse --show-toplevel 2>/dev/null) && [ -f "$repo/.ai/harness/workflow-contract.json" ] || exit 0; export HOOK_REPO_ROOT="$repo"; HOOK_HOST=${host} ${buildHookExecCommand(env)} ${route.event} --route ${route.routeId}`;
 }
 
-export function buildHookEntry(route: Route, host: HookHost, env: NodeJS.ProcessEnv = process.env): HookEntry {
+export function buildHookEntry(
+  route: Route,
+  host: HookHost,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): HookEntry {
   const entry: HookEntry = {
-    hooks: [{ type: 'command', command: buildHookCommand(route, host, env), timeout: 30 }],
+    hooks: [{ type: 'command', command: buildHookCommand(route, host, env, platform), timeout: 30 }],
   };
   if (route.matcher !== undefined) entry.matcher = route.matcher;
   return entry;
@@ -153,11 +180,15 @@ export function managedStatusLine(env: NodeJS.ProcessEnv = process.env): { type:
 }
 
 /** Every hook route is core: each install projects every route that the host supports. */
-export function buildManagedHooks(host: HookHost, env: NodeJS.ProcessEnv = process.env): HooksByEvent {
+export function buildManagedHooks(
+  host: HookHost,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): HooksByEvent {
   const out: HooksByEvent = {};
   for (const route of routesForHost(host)) {
     if (!out[route.event]) out[route.event] = [];
-    out[route.event].push(buildHookEntry(route, host, env));
+    out[route.event].push(buildHookEntry(route, host, env, platform));
   }
   return out;
 }
@@ -392,10 +423,11 @@ export function compareManagedHookProjection(
   actual: unknown,
   host: HookHost,
   env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
 ): ManagedHookProjectionReport {
   let expected: HooksByEvent;
   try {
-    expected = buildManagedHooks(host, env);
+    expected = buildManagedHooks(host, env, platform);
   } catch (error) {
     return {
       status: 'drift',
@@ -461,15 +493,27 @@ export function overridesOf(selection: OverrideSelection, filePath: string, env:
 }
 
 /** The managed entry request of each route of the host, for the file content; `isSelected` is the override lookup of the file. */
-export function managedHookRequests(host: HookHost, content: string, isSelected: (selector: string) => boolean, env: NodeJS.ProcessEnv = process.env): FragmentRequest[] {
+export function managedHookRequests(
+  host: HookHost,
+  content: string,
+  isSelected: (selector: string) => boolean,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): FragmentRequest[] {
   return routesForHost(host).map((route): FragmentRequest => {
     const selector = hookSelector(route);
-    return { owner: 'core', selector, kind: jsonFragment.locate(content, selector) ? 'refresh' : 'add', strategy: jsonFragment, value: buildHookEntry(route, host, env), selected: isSelected(selector) };
+    return { owner: 'core', selector, kind: jsonFragment.locate(content, selector) ? 'refresh' : 'add', strategy: jsonFragment, value: buildHookEntry(route, host, env, platform), selected: isSelected(selector) };
   });
 }
 
-export function applyManagedHooks(filePath: string, host: HookHost, extra: readonly FragmentRequest[] = [], env: NodeJS.ProcessEnv = process.env,
-  overrides: OverrideSelection = NO_OVERRIDES): ManagedHooksResult {
+export function applyManagedHooks(
+  filePath: string,
+  host: HookHost,
+  extra: readonly FragmentRequest[] = [],
+  env: NodeJS.ProcessEnv = process.env,
+  overrides: OverrideSelection = NO_OVERRIDES,
+  platform: NodeJS.Platform = process.platform,
+): ManagedHooksResult {
   const gate = openHostConfigGate({ env });
   const current = new Set(routesForHost(host).map(hookSelector));
   const retired = gate.recorded(filePath)
@@ -477,7 +521,7 @@ export function applyManagedHooks(filePath: string, host: HookHost, extra: reado
     .map((record) => record.selector);
   if (retired.length) gate.revert([filePath], { selectors: retired });
   const content = existsSync(filePath) ? readFileSync(filePath, 'utf8') : '';
-  const requests = [...managedHookRequests(host, content, overridesOf(overrides, filePath, env), env), ...extra];
+  const requests = [...managedHookRequests(host, content, overridesOf(overrides, filePath, env), env, platform), ...extra];
   const report = adoptedRefreshes(filePath, content, requests, gate.recorded(filePath));
   const result = gate.apply([{ path: filePath, fragments: requests }]);
   const skipped = new Set(result.skipped.map((skip) => skip.selector));

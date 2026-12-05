@@ -105,7 +105,7 @@ class ClaudeTarget implements AgentTarget {
     const filePath = userConfigPath(loc);
     const content = readSettings(filePath);
     const isSelected = overridesOf(opts.overrides ?? NO_OVERRIDES, filePath, process.env);
-    return [{ path: filePath, fragments: [...managedHookRequests('claude', content, isSelected), statusLineFragment(content, isSelected)] }];
+    return [{ path: filePath, fragments: [...managedHookRequests('claude', content, isSelected, process.env, opts.platform), statusLineFragment(content, isSelected)] }];
   }
 
   install(loc: Location, opts: InstallOptions): WriteResult {
@@ -116,7 +116,7 @@ class ClaudeTarget implements AgentTarget {
     migrateJsonConfigRecords(process.env);
     const created = !fs.existsSync(filePath);
     const statusLine = statusLineFragment(readSettings(filePath), overridesOf(overrides, filePath, process.env));
-    const result = applyManagedHooks(filePath, 'claude', [statusLine], process.env, overrides);
+    const result = applyManagedHooks(filePath, 'claude', [statusLine], process.env, overrides, opts.platform);
     const notes = [...result.refreshed, ...(result.skipped.some((entry) => entry.selector === 'statusLine')
       ? [`statusLine exists and is not changed. To capture Claude quota, set its command to: ${CLAUDE_STATUS_LINE_PIPE}`]
       : [])];

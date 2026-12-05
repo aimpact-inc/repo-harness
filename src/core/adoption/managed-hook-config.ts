@@ -45,7 +45,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  */
 export function isRepoHarnessManagedHookCommand(command: unknown): command is string {
   if (typeof command !== 'string') return false;
-  if (command.startsWith(`: ${MANAGED_TAG}; `)) return true;
+  if (command.startsWith(`: ${MANAGED_TAG}; `) || command.startsWith(`<# ${MANAGED_TAG} #> `)) return true;
   if (isRepoHarnessLegacyTypedHookCommand(command)) return true;
   return retiredHookCommands().has(command);
 }

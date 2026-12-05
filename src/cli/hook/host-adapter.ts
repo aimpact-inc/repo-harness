@@ -1,5 +1,4 @@
 import { lstatSync, realpathSync, statSync } from 'fs';
-import { devNull } from 'os';
 import { dirname, isAbsolute, join } from 'path';
 import { WORKFLOW_CONTRACT_MARKER_PATH } from '../../core/adoption/minimum-harness-version';
 import { shellQuote } from '../../core/shell-quote';
@@ -132,20 +131,44 @@ function decodeAntigravity(input: string | Buffer | undefined, tuple: Pick<Route
   return payload;
 }
 
-export function antigravityEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const allowed = new Set([
-    'HOME',
-    'PATH',
-    'TMPDIR',
-    'BUN_INSTALL',
-    'HOOK_HOST',
-    'HC_SOCKET',
-    'HC_SESSION',
-    'HC_TERMINAL_ID',
-    'REPO_HARNESS_HOME',
-  ]);
+const ANTIGRAVITY_ALLOWED_ENV = new Set([
+  'HOME',
+  'PATH',
+  'TMPDIR',
+  'BUN_INSTALL',
+  'HOOK_HOST',
+  'HC_SOCKET',
+  'HC_SESSION',
+  'HC_TERMINAL_ID',
+  'REPO_HARNESS_HOME',
+]);
+
+const ANTIGRAVITY_WINDOWS_ALLOWED_ENV = new Set([
+  ...ANTIGRAVITY_ALLOWED_ENV,
+  'USERPROFILE',
+  'TEMP',
+  'TMP',
+  'SYSTEMROOT',
+  'WINDIR',
+  'COMSPEC',
+  'PATHEXT',
+  'OS',
+]);
+
+export function antigravityEnvironment(
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
+): NodeJS.ProcessEnv {
+  if (platform === 'win32') {
+    return Object.fromEntries(Object.entries(env).filter(([key]) => {
+      const upper = key.toUpperCase();
+      return ANTIGRAVITY_WINDOWS_ALLOWED_ENV.has(upper)
+        || upper === 'REPO_HARNESS_SEAT'
+        || upper.startsWith('REPO_HARNESS_SEAT_');
+    }));
+  }
   return Object.fromEntries(Object.entries(env).filter(([key]) =>
-    allowed.has(key) || key === 'REPO_HARNESS_SEAT' || key.startsWith('REPO_HARNESS_SEAT_')));
+    ANTIGRAVITY_ALLOWED_ENV.has(key) || key === 'REPO_HARNESS_SEAT' || key.startsWith('REPO_HARNESS_SEAT_')));
 }
 
 type AntigravityRepository =
@@ -260,7 +283,31 @@ export const HOST_ADAPTERS: Readonly<Record<RouteHost, HostAdapter>> = Object.fr
   },
 });
 
+const WINDOWS_DEV_NULL = '\\\\.\\nul';
+
+/**
+ * Quote one argument for Windows `cmd.exe /c` and `CommandLineToArgvW`.
+ * Double quotes protect spaces and cmd metacharacters; literal `%` splits outside
+ * quotes with `^%` so `cmd /c` never expands `%VAR%`, and trailing backslashes
+ * double so they do not escape the closing quote.
+ */
+function cmdQuote(value: string): string {
+  if (/["\r\n\0]/.test(value)) {
+    throw new Error(`Cannot render Windows cmd hook argument containing quotes or control characters: ${value}`);
+  }
+  return value.split('%').map((segment) => `"${segment.replace(/(\\+)$/, '$1$1')}"`).join('^%');
+}
+
 /** Command used for one Antigravity handler in hooks.json. */
-export function renderAntigravityHookCommand(bun: string, entry: string, event: HookEvent, routeId: RouteId): string {
-  return `HOOK_HOST=antigravity exec ${shellQuote(bun)} --no-env-file --config=${shellQuote(devNull)} ${shellQuote(entry)} ${event} --route ${routeId}`;
+export function renderAntigravityHookCommand(
+  bun: string,
+  entry: string,
+  event: HookEvent,
+  routeId: RouteId,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  if (platform === 'win32') {
+    return `set "HOOK_HOST=antigravity" && ${cmdQuote(bun)} --no-env-file --config=${WINDOWS_DEV_NULL} ${cmdQuote(entry)} ${event} --route ${routeId}`;
+  }
+  return `HOOK_HOST=antigravity exec ${shellQuote(bun)} --no-env-file --config=${shellQuote('/dev/null')} ${shellQuote(entry)} ${event} --route ${routeId}`;
 }

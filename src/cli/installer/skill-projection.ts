@@ -7,7 +7,7 @@ import { hostSkillRoot, stagedSkillRoot, SKILL_HOSTS, type SkillHost } from '../
 export function bunGlobalPackageRoot(env?: NodeJS.ProcessEnv): string | null {
   const selected = env === undefined ? process.env : env;
   const bunInstall = selected.BUN_INSTALL;
-  const home = selected.HOME ?? selected.USERPROFILE;
+  const home = selected.HOME || selected.USERPROFILE;
   const bunRoot = bunInstall ? resolve(bunInstall) : home ? join(resolve(home), ".bun") : null;
   return bunRoot ? join(bunRoot, "install", "global", "node_modules", "repo-harness") : null;
 }
