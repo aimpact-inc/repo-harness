@@ -5,7 +5,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSyn
 import { join, resolve } from 'node:path';
 import type { WorktreeLifecycle } from '../../core/public-projections/worktrees';
 import { resolveGitCommonDirectory } from './common-directory';
-import { readWindowsCleanupFile, replaceWindowsCleanupFile, windowsCleanupOwner } from '../windows-cleanup-path';
+import { readWindowsCleanupFile, replaceWindowsCleanupFile, windowsCleanupOwner } from './windows-cleanup-path';
 
 export interface WorktreeRecord extends WorktreeLifecycle { version: 1; id: string; path: string }
 

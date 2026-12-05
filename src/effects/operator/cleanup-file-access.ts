@@ -1,7 +1,7 @@
 import { dlopen, FFIType, toArrayBuffer, type Pointer } from 'bun:ffi';
 import { closeSync, constants, fsyncSync, fstatSync, linkSync, openSync, readdirSync, realpathSync, type Stats } from 'node:fs';
 import { join } from 'node:path';
-import { openWindowsCleanupPath, removeWindowsCleanupPath, type WindowsCleanupPath } from '../windows-cleanup-path';
+import { openWindowsCleanupPath, removeWindowsCleanupPath, type WindowsCleanupPath } from '../git/windows-cleanup-path';
 
 export class UnsupportedCleanupPath extends Error {}
 export class CleanupDirectoryTooLarge extends Error {}

@@ -7,7 +7,7 @@ import {
   decodeCleanupInvestigationJob, decodeCleanupPlan, type CleanupInvestigationJob, type CleanupPlan, type CleanupPlanItem,
 } from '../../core/operator/worktree-cleanup-plan';
 import { createFileExclusiveDurably, publishFileByRename, syncDirectoryDurably } from '../atomic-append';
-import { createWindowsCleanupDirectory, readWindowsCleanupFile, replaceWindowsCleanupFile, windowsCleanupOwner, writeWindowsCleanupFile } from '../windows-cleanup-path';
+import { createWindowsCleanupDirectory, readWindowsCleanupFile, replaceWindowsCleanupFile, windowsCleanupOwner, writeWindowsCleanupFile } from '../git/windows-cleanup-path';
 import type { CleanupObservationTarget } from './worktree-cleanup-observation';
 import { cleanupLossSha256 } from './worktree-cleanup-plan';
 import { operatorStateDir, prepareOperatorStateDir } from './write-audit';

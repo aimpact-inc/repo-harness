@@ -7,7 +7,7 @@ import type { ExactWorktreeCleanup } from './coordination-worktree-topology';
 import { worktreeTrashPrefix } from '../git/repository-identity';
 import { readWorktreeRecord } from '../git/worktree-record';
 import { assertWindowsCleanupTree, createWindowsCleanupDirectory, moveWindowsCleanupPath, readWindowsCleanupFile,
-  removeWindowsCleanupPath, windowsCleanupOwner, writeWindowsCleanupFile } from '../windows-cleanup-path';
+  removeWindowsCleanupPath, windowsCleanupOwner, writeWindowsCleanupFile } from '../git/windows-cleanup-path';
 
 /** Windows has no POSIX uid proof, even if a runtime exposes a compatibility method. */
 export function worktreeUid(platform: NodeJS.Platform = process.platform, probe: () => number | undefined = () => process.getuid?.()): number | undefined {

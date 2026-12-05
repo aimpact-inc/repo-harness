@@ -1,7 +1,7 @@
 /** Production archive ports of CleanupExecutionPorts. They write the archive branch and its Draft PR, never the source worktree. */
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readFileSync, unlinkSync } from 'node:fs';
-import { readWindowsCleanupBytes, removeWindowsCleanupPath, windowsCleanupOwner } from '../windows-cleanup-path';
+import { readWindowsCleanupBytes, removeWindowsCleanupPath, windowsCleanupOwner } from '../git/windows-cleanup-path';
 import { join } from 'node:path';
 import { githubRemoteRepository } from '../../core/board/source';
 import type { CleanupPlanItem } from '../../core/operator/worktree-cleanup-plan';
