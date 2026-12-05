@@ -1,4 +1,4 @@
-import type { BoardPullRequestReadV1, BoardRollupContextV1 } from './source';
+import type { BoardRollupContextV1 } from './source';
 
 type RequiredContextStatus = 'success' | 'failure' | 'pending' | 'missing';
 
@@ -10,7 +10,10 @@ const reportTime = (report: BoardRollupContextV1): string => (report.type === 'S
  * the newest commit status of the context by creation, and the newest check run of each workflow name and event by start. A check
  * run and a commit status of one name both stay.
  */
-export function contextReports(read: BoardPullRequestReadV1, name: string): BoardRollupContextV1[] {
+export function contextReports(
+  read: { readonly readiness_inputs: { readonly rollup: readonly BoardRollupContextV1[] } },
+  name: string,
+): BoardRollupContextV1[] {
   const kept = new Map<string, BoardRollupContextV1>();
   for (const report of read.readiness_inputs.rollup.filter(context => context.name === name)) {
     const key = report.type === 'StatusContext' ? 'status' : JSON.stringify(['run', report.workflow?.name ?? '', report.workflow?.event ?? '', report.unbound_workflow_suite]);
