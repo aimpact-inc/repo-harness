@@ -117,7 +117,8 @@
     "v0.38.4",
     "v0.38.5",
     "v0.39.0",
-    "v0.39.1"
+    "v0.39.1",
+    "v0.39.2"
   ],
   "packageScripts": {
     "check:architecture-sync": [
@@ -1558,6 +1559,9 @@
       "sha256:fa9f2b3435d87583a30451e027fc55271ca8c1cbe4165ddab42f9a64ecbd4b04",
       "sha256:fdcaab98c5596278939b7e371b656b992227776a12b0e0ab87d15c78dd42356f",
       "sha256:fe45b1eb891db4d20acf93a8e6ec2634c1aefd081ac54c09fc7686491e7caa7b"
+    ],
+    "install-profiles": [
+      "sha256:44f6aea2693d23506becd0b7d831154b6a5f7d6b12127ff6b6eb1c05eaa10baf"
     ],
     "issue-pipeline": [
       "sha256:0424441e692a82c830f647d747d09a345645e2506d3826b1a7981f2a3b94cde0",
