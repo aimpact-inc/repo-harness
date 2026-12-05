@@ -1073,6 +1073,32 @@ describe('rh seats launch availability', () => {
     expect(existsSync(f.env.SEAT_POOL_LOG)).toBe(false);
   });
 
+  test('planned worker and reviewer launches honor the Claude saving reservation', async () => {
+    const f = poolFixture();
+    const worker = DEFAULT_SEATS_CONFIG['worker-opus'];
+    const reviewer = { ...DEFAULT_SEATS_CONFIG.reviewer, advisor_model: 'fable' };
+    const seats = { ...DEFAULT_SEATS_CONFIG, reviewer };
+    writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({ seats }));
+    const now = Date.now();
+    const capture = { observed_at: new Date(now).toISOString(), rate_limits: {
+      seven_day: { used_percentage: 81, resets_at: Math.floor(now / 1000) + 3600 },
+    } };
+    writeFileSync(join(f.home, '.repo-harness', 'quota', 'claude.json'), JSON.stringify(capture));
+    const quota = seatAccountQuotas([classifyQuotaReading(decodeClaudeQuotaCapture(capture), now)], seats.routing);
+    const probes: SeatPoolProbe[] = [{ id: 'claude', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: 'opus', disabled: false }] }];
+
+    const dispatch = seatLaunch('worker-opus', {}, f.env, ROOT, undefined, {
+      probes, quota, route: { id: 'worker-opus', seat: worker, line: 'route: worker-opus' },
+    });
+    const review = seatLaunch('reviewer', { pr: '42' }, f.env, ROOT,
+      { id: 'reviewer', seat: reviewer, line: 'reviewer: reviewer' }, { probes });
+    const outcomes = await Promise.allSettled([dispatch, review]);
+    expect(outcomes).toMatchObject([
+      { status: 'rejected', reason: { code: 'seat_quota_reserved' } },
+      { status: 'rejected', reason: { code: 'seat_quota_reserved' } },
+    ]);
+  });
+
   test.skipIf(process.platform === 'win32')('rh seats launch probes pool and reads quota on its own while seatLaunch with preflight reuses supplied probes and quota (#3896)', async () => {
     const f = poolFixture();
     const codexScript = `#!${process.execPath}

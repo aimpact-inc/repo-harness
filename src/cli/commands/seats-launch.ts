@@ -76,6 +76,7 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
     : planned.id === id ? planned : null;
   const runtimeSeat = plannedSeat?.id ?? id;
   const initialCandidate = plannedSeat?.seat ?? configured;
+  const launchOverrides = plannedSeat?.substitution === undefined ? overrides : undefined;
   if (runtimeSeat === 'gatekeeper-light' && initialCandidate.runtime !== 'agy' && !enabledRuntimesOf(config).includes(seatHostId(initialCandidate.runtime))) {
     throw new SeatsConfigurationError('seat_runtime_not_enabled', `Enable ${initialCandidate.runtime} in Hosts before launching gatekeeper-light.`);
   }
@@ -95,10 +96,10 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
     const reason = seatRuntimeBlock(runtimeSeat, initialCandidate.runtime, probes);
     if (reason !== null) unavailable(runtimeSeat, reason);
   }
-  // A planned gatekeeper route reserves no Claude seat while Claude is saving or exhausted.
-  const { id: effectiveId, seat: effective, modeKnown, claudeSaving } = plannedSeat !== null
+  // The gatekeeper plan already checked the quota for its selected seat, including any fallback.
+  const { id: effectiveId, seat: effective, modeKnown, claudeSaving } = id === 'gatekeeper' && plannedSeat !== null
     ? { id: runtimeSeat, seat: plannedSeat.seat, modeKnown: true, claudeSaving: false }
-    : await quotaCheckedSeat(id, seats, configured, env, labels.ownerException, overrides, preflight?.quota);
+    : await quotaCheckedSeat(id, seats, initialCandidate, env, labels.ownerException, launchOverrides, preflight?.quota);
   if (effective.runtime === 'agy') {
     if (isReviewSeat(effectiveId) && effectiveId !== 'gatekeeper-fallback' && (labels.agyReview === undefined || labelSet === undefined)) {
       throw new SeatsCommandError('seat_runtime_unsupported', 'Use rh board review to launch this agy review seat with a bound review session.');
@@ -143,7 +144,7 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
     argv[argv.indexOf(effective.runtime)] = executable;
   }
   const labeledArgv = labelSet === undefined ? argv : selfLabelingArgv(id, labels, argv, env);
-  const activeOverride = configuredOverride === undefined && (planned?.id === null || planned?.substitution === undefined) ? overrides[effectiveId] : undefined;
+  const activeOverride = configuredOverride === undefined ? launchOverrides?.[effectiveId] : undefined;
   const ownerOverride: SeatLaunchOverrideV1 | undefined = activeOverride === undefined ? undefined : {
     seat: effectiveId,
     runtime: activeOverride.runtime,

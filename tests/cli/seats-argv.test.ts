@@ -292,7 +292,6 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
         "command(rh doctor)",
         "command(rh quota)",
         "command(rh seats pool)",
-        "command(rh seats use)",
         "command(rh arch projection status)",
         "command(rh arch debt)",
         "command(rh arch refactor recommendations)",
@@ -689,7 +688,7 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
       ...[
         "rh arch projection status", "rh arch projection slice", "rh arch prepare", "rh arch checkpoint", "rh arch complete",
         "rh arch verify", "rh arch debt", "rh arch refactor verify", "rh arch refactor resolve", "rh capability resolve",
-        "rh state", "rh doctor", "rh quota", "rh seats pool", "rh seats use", "rh run", "bash scripts/check-ci.sh",
+        "rh state", "rh doctor", "rh quota", "rh seats pool", "rh run", "bash scripts/check-ci.sh",
         "git worktree list", "git merge-tree",
         "git restore --staged -- ./", "git mv -- ./", "git stash push", "git stash list", "git stash show",
       ].map(command => `command(${command})`),
@@ -1036,6 +1035,16 @@ try {
     const { allow, deny } = agySeatCommandRules("council", AGY_FALLBACK);
     expect(deny).toContain("rh seats reset");
     expect(["rh seats reset", "rh seats handoff"].some(command => allow.some(prefix => command.startsWith(prefix)))).toBe(false);
+  });
+
+  test("Antigravity grants rh seats use to the orchestrator and requires approval for read-only seats and workers", () => {
+    const command = "rh seats use worker-opus claude/opus --issue 3925";
+    const allows = (rules: ReturnType<typeof agySeatCommandRules>) => rules.allow.some(prefix => command.startsWith(prefix));
+    expect([
+      allows(agySeatCommandRules("orchestrator", AGY_ORCHESTRATOR)),
+      allows(agySeatCommandRules("reviewer", AGY_FALLBACK)),
+      allows(agySeatCommandRules("worker-light", AGY_WORKER_NO_GH)),
+    ]).toEqual([true, false, false]);
   });
 
   test("agySeatCommandRules refuses bare command names and mutation-capable prefixes across all allowed seats", () => {

@@ -87,7 +87,7 @@ export const AGY_READONLY_COMMAND_PREFIXES: readonly string[] = [
   'gh pr view', 'gh pr list', 'gh pr checks', 'gh pr diff',
   'gh issue view', 'gh issue list', 'gh run view', 'gh run list',
   'rh board read', 'rh board attention --parent', 'rh board parents', 'rh board cluster', 'rh board seats', 'rh board retro',
-  'rh doctor', 'rh quota', 'rh seats pool', 'rh seats use',
+  'rh doctor', 'rh quota', 'rh seats pool',
   'rh arch projection status', 'rh arch debt',
   'rh arch refactor recommendations', 'rh arch refactor list', 'rh arch refactor show',
   'rh arch module list', 'rh arch module review-prompt',
@@ -112,7 +112,7 @@ export const AGY_WORKER_COMMAND_PREFIXES: readonly string[] = [
   'gh issue view', 'gh issue list', 'gh run view', 'gh run list',
   'rh arch projection status', 'rh arch projection slice', 'rh arch prepare', 'rh arch checkpoint',
   'rh arch complete', 'rh arch verify', 'rh arch debt', 'rh arch refactor verify', 'rh arch refactor resolve',
-  'rh capability resolve', 'rh state', 'rh doctor', 'rh quota', 'rh seats pool', 'rh seats use', 'rh run',
+  'rh capability resolve', 'rh state', 'rh doctor', 'rh quota', 'rh seats pool', 'rh run',
   'bash scripts/check-ci.sh', 'bun', 'node', 'npm',
   'rg', 'ls', 'cat',
 ];
