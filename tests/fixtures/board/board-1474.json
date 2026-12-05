@@ -386,6 +386,7 @@
       "merge_hold": {
         "status": "none"
       },
+      "dual_review": false,
       "second_review": "not_required",
       "gatekeeper_review": "pass"
     },
@@ -511,6 +512,7 @@
       "merge_hold": {
         "status": "none"
       },
+      "dual_review": false,
       "second_review": "not_required",
       "gatekeeper_review": "none"
     },
@@ -615,6 +617,7 @@
       "merge_hold": {
         "status": "none"
       },
+      "dual_review": false,
       "second_review": "not_required",
       "gatekeeper_review": "none"
     }

@@ -2,7 +2,7 @@ import type { Nodes, PhrasingContent, RootContent } from 'mdast';
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import { ACCEPTANCE_RECORD_HEADER, type BoardPathOwnerV1, type BoardPullRequestV1, type BoardRequiredCheckV1, type BoardV1 } from './board';
 import { capabilityModuleId, extractIssueScopePaths, MODULE_LABEL_PREFIX, walkPositiveIssueMarkdown } from './cluster';
-import { DEFAULT_REVIEW_SCOPE_LINE_LIMIT, pathHighHits, pathSecondReviewHits } from './hazards';
+import { DEFAULT_REVIEW_SCOPE_LINE_LIMIT, pathHighHits, pathHighTierHits } from './hazards';
 import { planRefusal, prHasCommentHold, requiredCheckDetail } from './merge';
 import type { SeatRouteV1 } from './seat-routing';
 import { DEFAULT_SEATS_CONFIG, isReviewSeat, SEAT_IDS, type SeatConfigV1, type SeatId } from './seats-settings';
@@ -2313,7 +2313,7 @@ function checkScopeGrowth(
   const allPaths = [...new Set([...pr.files, ...(pr.rename_sources ?? [])])];
   const nonExemptFiles = allPaths.filter(path => !isExemptFromModuleCheck(path, generatedPaths));
   const i3 = board.review_i3_paths ?? [];
-  const highHits = [...pathHighHits(allPaths), ...pathSecondReviewHits(allPaths, i3, pr.cleared_hazard_paths)];
+  const highHits = [...pathHighHits(allPaths), ...pathHighTierHits(allPaths, i3, pr.cleared_hazard_paths)];
   if (unavailableBody && (highHits.length > 0 || (declaredModules.size === 0 && nonExemptFiles.length > 0))) {
     return {
       reason: 'scope_growth',
@@ -2432,10 +2432,10 @@ export function planReview(input: ReviewInputV1): readonly ReviewDecisionV1[] {
     const skip = (reason: ReviewSkipReason, detail: string): ReviewDecisionV1 => ({ pr: pr.number, action: 'skip', reason, detail });
     const gated = reviewGateSkip(board, pr);
     if (gated !== null) return skip(gated.reason, gated.detail);
-    // Dual sign-off uses both seats for High/unknown tiers (and Low without skip); Medium keeps its single cross-family seat.
-    const rule = reviewRule(pr, pr.tier, board.autopilot);
-    const tier = rule === 'dual' ? 'high' : pr.tier ?? 'high';
-    if (tier === 'low') return skip('accepted', 'a Low pull request takes no review seat');
+    // Dual sign-off uses both seats only for an I1/I2, I3 or incomplete-evidence head; every other head takes one cross-family seat.
+    const rule = reviewRule(pr, pr.tier, pr.dual_review, board.autopilot);
+    if (rule === 'none' || rule === 'verified_low') return skip('accepted', 'a Low pull request takes no review seat');
+    const tier = rule === 'dual' ? 'high' : 'medium';
     if (tier === 'medium' && pr.writer_family === null) return skip('writer_family_unknown', 'no writer claim of the head branch has a Model line with a known family, so no seat is sure to be the other family');
     const page = input.comments.get(pr.number);
     if (page === undefined) return skip('started', 'the comments of the pull request were not read');
@@ -2466,13 +2466,11 @@ export function planReview(input: ReviewInputV1): readonly ReviewDecisionV1[] {
       ? []
       : rule === 'medium'
         ? carryCtx.rows.filter(row => row.different_family)
-        : rule === 'high' || rule === 'dual'
-          ? carryCtx.rows
-          : [];
+        : carryCtx.rows;
     const r3Ctx = round === 3 ? round3FixCheckContext({ head_sha: pr.head_sha, comments: page }) : null;
     const r3Seat = r3Ctx === null ? null : r3Ctx.fail_seat ?? resolveSingleFailSeat(r3Ctx.fail_rows, carried, page, reviewer, gkFamily);
     if (round === 3 && (r3Ctx === null || pr.round3_fix_confined !== true || (tier === 'high' && (carryCtx.target_round !== 3 || pr.carried_fix_confined !== true || carried.length === 0)) || r3Seat === null)) {
-      return skip('review_round_cap', 'round 3 only runs as a confined single-seat fix check (no unconfined, missing-delta, dual-fail, or I1/I2 carry bypass); close/narrow and redispatch');
+      return skip('review_round_cap', 'round 3 only runs as a single-seat fix check on an observed delta that touches no I1/I2 or I3 path (no missing-delta, dual-fail, or I1/I2 carry bypass); close/narrow and redispatch');
     }
     const carriedFamilies = carried.map(row => (row.model === null ? null : modelFamily(row.model))).filter((family): family is string => family !== null);
     // When a High head carries an unattributed legacy carried PASS (`pr.gatekeeper_review === 'none'` and `pr.second_review === 'pending'`),

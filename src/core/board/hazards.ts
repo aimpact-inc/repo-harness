@@ -117,8 +117,8 @@ export const REVIEW_HIGH_LIST: ReviewHighListV1 = decodeReviewHighList(highListJ
 
 /**
  * The High-list signals of invariant I1 (credentials) and I2 (deletion). A hit on
- * one of them, on a path-visible change hazard or on a repository I3 path takes the
- * second review row; another High-list signal alone takes one row (#3190 section 2.3).
+ * one of them or on a repository I3 path takes the second review row (#3885); a
+ * change hazard or another High-list signal takes one row.
  */
 const INVARIANT_SIGNALS: readonly ReviewPathEntry[] = ['secrets', 'deletion'].map((id) => {
   const signal = REVIEW_HIGH_LIST.signals.find(entry => entry.id === id);
@@ -228,9 +228,12 @@ export function readReviewI3Paths(document: DecodedWorkflowPolicy): ReviewI3Path
   return { status: 'present', paths: value };
 }
 
-/** Hits of repository-relative paths on the invariant I1 (credentials) and I2 (deletion) High-list signals. */
-export function pathInvariantHits(paths: readonly string[]): PathHighHitV1[] {
-  return pathHits(INVARIANT_SIGNALS, paths).map(hit => ({ signal: hit.id, path: hit.path }));
+const i3Entries = (i3Paths: readonly string[]): ReviewPathEntry[] =>
+  (i3Paths.length > 0 ? [{ id: 'i3', text: 'Repository I3 path.', path_visible: true, paths: i3Paths }] : []);
+
+/** Hits of repository-relative paths on the invariant I1 (credentials) and I2 (deletion) High-list signals and on the I3 globs (id `i3`). */
+export function pathInvariantHits(paths: readonly string[], i3Paths: readonly string[]): PathHighHitV1[] {
+  return pathHits([...INVARIANT_SIGNALS, ...i3Entries(i3Paths)], paths).map(hit => ({ signal: hit.id, path: hit.path }));
 }
 
 export const DEFAULT_REVIEW_SCOPE_LINE_LIMIT = 1500;
@@ -258,11 +261,10 @@ export function readReviewScopeLineLimit(document: DecodedWorkflowPolicy): Revie
 }
 
 /**
- * Hits of repository-relative paths that take a second review row: the I1/I2 High-list signals, the path-visible change hazards
- * (`.github/**`, except the `cleared` paths) and the I3 globs (id `i3`).
+ * Hits of repository-relative paths that set the High tier whatever the labels say: the I1/I2 High-list signals, the path-visible
+ * change hazards (`.github/**`, except the `cleared` paths) and the I3 globs (id `i3`).
  */
-export function pathSecondReviewHits(paths: readonly string[], i3Paths: readonly string[], cleared: readonly string[]): PathHighHitV1[] {
-  const entries: ReviewPathEntry[] = [...INVARIANT_SIGNALS, ...REVIEW_HAZARDS.hazards];
-  if (i3Paths.length > 0) entries.push({ id: 'i3', text: 'Repository I3 path.', path_visible: true, paths: i3Paths });
+export function pathHighTierHits(paths: readonly string[], i3Paths: readonly string[], cleared: readonly string[]): PathHighHitV1[] {
+  const entries: ReviewPathEntry[] = [...INVARIANT_SIGNALS, ...REVIEW_HAZARDS.hazards, ...i3Entries(i3Paths)];
   return uncleared(pathHits(entries, paths), cleared).map(hit => ({ signal: hit.id, path: hit.path }));
 }
