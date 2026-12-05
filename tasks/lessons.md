@@ -536,7 +536,7 @@ reviewed-through: ac37cd44fbc1312c24e02be1c5f91f7b8756e855
 - Name: Match CI Bun on lockfiles
 - Mistake pattern: match-ci-bun-version-on-lockfile-writes
 - Prevention rule: Regenerate `bun.lock` with the exact Bun version pinned in `.github/workflows/ci.yml` and inspect the full lockfile diff for unrelated metadata drops before opening the PR.
-- Enforced by: judgment
+- Enforced by: tests/bootstrap-files.test.ts
 - Missed by: self-verify
 - Why: PR #3572 bumped `archctx` with local Bun 1.4.3 instead of CI's Bun 1.4.4 and claimed the lockfile changed only two entries, while dropping `hasInstallScript` from `@google/genai` and `libc` filters from six `@rolldown/binding-linux-*` entries (#3573). PR #3572 gatekeeper review caught the drop as P2 (`unrelated-lockfile-metadata`) before merge, and #3582 restored the seven entries with Bun 1.4.4; CI on `ubuntu-latest` x64 glibc did not catch the dropped musl and arch metadata.
 - Triggered by correction: 486b03cf1, #3582
@@ -596,7 +596,7 @@ reviewed-through: ac37cd44fbc1312c24e02be1c5f91f7b8756e855
 - Name: Pin agy probe env cleanly
 - Mistake pattern: pin-antigravity-probe-env-and-strip-api-keys
 - Prevention rule: Pin `AGY_CLI_DISABLE_AUTO_UPDATE=true` explicitly, strip `GEMINI_API_KEY`, `GOOGLE_API_KEY`, and `AGY_LLM_GATEWAY_API_KEY`, and allowlist validated non-secret routing vars on every Antigravity launch and probe.
-- Enforced by: judgment
+- Enforced by: tests/cli/doctor.test.ts
 - Missed by: unknown
 - Why: Setup's `agent-runtime-probe.ts` relied on OAR's default-only overlay, letting an exported `AGY_CLI_DISABLE_AUTO_UPDATE=false` and three API-key env vars reach the `agy` probe child (#3706), while Board launches and `agyProbeEnv` did not pin auto-update off and dropped credential-free proxy, CA, and XDG vars (#3705). Earlier PR #3420 records do not show probing `agent-runtime-probe.ts` with API keys or `AGY_CLI_DISABLE_AUTO_UPDATE=false`, so the missed layer is unknown. No single test covers all Antigravity surfaces: `tests/effects/setup-collector.test.ts` (POSIX shebang fixture), `tests/effects/operator-agents-settings.test.ts`, and `tests/cli/seats-argv.test.ts` cover separate paths, and PR #3710 review (`P3-existing-doctor-probe-env`) noted `src/cli/commands/doctor.ts:278` still runs `agy --version` with the inherited environment.
 - Triggered by correction: 6792bb787, #3710, 17dabb71b, #3711

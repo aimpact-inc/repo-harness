@@ -1,7 +1,7 @@
 // The launch of one seat in a Herdr pane (#1473): the argv for its runtime and
 // the seat brief. Each limit names what the host does with it, so the output
 // never claims a limit that the host cannot apply.
-import { AgySeatSettingsError, agyEffortValid, isWorkerSeat, type LaunchSeatId, type SeatConfigV1, type SeatTool } from './seats-settings';
+import { AgySeatSettingsError, agyEffortValid, isWorkerSeat, seatConfigField, type LaunchSeatId, type SeatConfigV1, type SeatTool } from './seats-settings';
 import { SEAT_EFFORT_ENV, SEAT_ENV, SEAT_MODEL_ENV, SEAT_REPOSITORY_ENV, isResetSeat } from './seat-reset';
 import { brief } from './seat-launch-brief';
 import { ADVISOR_DENIED_POST_COMMANDS, ADVISOR_GH_WRITE_COMMANDS, AGY_DISABLE_AUTO_UPDATE_ENV, GITHUB_WRITE_COMMANDS, SEAT_TOOLS_ENV, claudeLaunch, codexLaunch, piLaunch, seatEnv } from './seat-launch-runtimes';
@@ -57,7 +57,7 @@ const AGY_ORCHESTRATOR_COMMAND_PREFIXES: readonly string[] = [
   'rh board read', 'rh board attention', 'rh board parents', 'rh board cluster', 'rh board triage-check', 'rh board triage-apply',
   'rh board dispatch', 'rh board review', 'rh board merge', 'rh board seats', 'rh board retro',
   'rh board closeout', 'rh board reap', 'rh board post', 'rh board migrate-dependencies', 'rh board advisor-timer', 'rh autopilot',
-  'rh seats argv', 'rh seats launch', 'rh seats council', 'rh seats pool', 'rh seats use', 'rh seats reset', 'rh seats handoff',
+  'rh seats argv', 'rh seats launch', 'rh seats add', 'rh seats set', 'rh seats remove', 'rh seats council', 'rh seats pool', 'rh seats use', 'rh seats reset', 'rh seats handoff',
   'rh publication readiness', 'rh publication merge', 'rh review collect', 'rh review publish',
   'rh worktrees start', 'rh worktrees list', 'rh worktrees clean',
   'rh arch projection status', 'rh arch projection slice', 'rh arch projection publish', 'rh quota', 'rh doctor',
@@ -224,7 +224,7 @@ function agyLaunch(seat: LaunchSeatId, config: SeatConfigV1, repositoryId: strin
   const canEdit = config.tools.includes('edit');
   const worker = isWorkerSeat(seat);
   if (worker && !canEdit) {
-    throw new Error(`The ${seat} agy worker seat is configured read-only (missing edit). Enable edit for seats.${seat}.tools in Settings before launching it.`);
+    throw new Error(`The ${seat} agy worker seat is configured read-only (missing edit). Enable edit for ${seatConfigField(seat, 'tools')} in Settings before launching it.`);
   }
   let editScope = 'none';
   if (canEdit) editScope = worker ? 'workspace' : 'tmp_only';

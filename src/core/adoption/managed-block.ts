@@ -63,7 +63,7 @@ export function upsertManagedBlock(
   operation: AppendManagedBlockOperation,
   isManaged: (block: string) => boolean,
 ): ManagedBlockUpdate {
-  const block = renderManagedBlock(operation);
+  const block = normalizeLineEndings(renderManagedBlock(operation));
   const newline = newlineFor(existing);
   const normalizedExisting = normalizeLineEndings(existing.trimEnd());
   if (normalizedExisting === block) {

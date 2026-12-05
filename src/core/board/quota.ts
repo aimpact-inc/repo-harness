@@ -36,6 +36,8 @@ const FIVE_HOUR_WINDOW_MINUTES = 300;
 const NO_WEEKLY_REASON = `no window of ${WEEKLY_WINDOW_MINUTES} min`;
 const RESET_AFTER_READING_REASON = 'window reset after the reading';
 const RESET_BEYOND_WINDOW_REASON = 'resets_at is beyond the window length';
+const UNLIMITED_CREDITS_REASON = 'unlimited credits cover usage';
+const AVAILABLE_CREDITS_REASON = 'available credits cover usage';
 
 const QUOTA_ACCOUNT_SOURCES = {
   claude: 'claude_capture_file',
@@ -136,6 +138,30 @@ export interface QuotaReport {
 export function weeklyRemainingPercent(account: QuotaAccountReport | undefined): number | null {
   const weekly = account?.windows.find(window => window.window_minutes === WEEKLY_WINDOW_MINUTES);
   return weekly === undefined || weekly.state === 'unknown' || weekly.used_percent === null ? null : 100 - weekly.used_percent;
+}
+
+/** Weekly pace (`used - elapsed`) from a valid weekly window, or null when unmeasured or unknown. */
+export function weeklyQuotaPace(account: QuotaAccountReport | undefined): number | null {
+  const weekly = account?.windows.find(window => window.window_minutes === WEEKLY_WINDOW_MINUTES);
+  return weekly === undefined || weekly.state === 'unknown' || weekly.state === 'absent' ? null : weekly.pace;
+}
+
+/** State of the weekly window, or `'unknown'` when absent or unmeasured. */
+export function weeklyQuotaState(account: QuotaAccountReport | undefined): QuotaState {
+  const weekly = account?.windows.find(window => window.window_minutes === WEEKLY_WINDOW_MINUTES);
+  return weekly === undefined || weekly.state === 'absent' ? 'unknown' : weekly.state;
+}
+
+/** State of the 5-hour window, or `'absent'` when the reading has no 5-hour window. */
+export function fiveHourQuotaState(account: QuotaAccountReport | undefined): QuotaWindowState {
+  const fiveHour = account?.windows.find(window => window.window_minutes === FIVE_HOUR_WINDOW_MINUTES);
+  return fiveHour === undefined ? 'absent' : fiveHour.state;
+}
+
+/** True when `classifyQuotaReading` cleared a tight or exhausted ChatGPT account via configured credits. */
+export function accountCoveredByCredits(account: QuotaAccountReport | undefined): boolean {
+  return account?.account === 'chatgpt'
+    && (account.reason === UNLIMITED_CREDITS_REASON || account.reason === AVAILABLE_CREDITS_REASON);
 }
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -367,10 +393,10 @@ function classifyWindow(sample: WindowSample, nowMs: number, readingReason: stri
 function codexCreditReason(reading: QuotaReading, reached: string | null): string | null {
   const routing = reading.credit_routing, credits = reading.codex?.credits;
   if (reading.account !== 'chatgpt' || routing?.codex_credit_mode !== 'all' || !credits) return null;
-  if (credits.unlimited) return 'unlimited credits cover usage';
+  if (credits.unlimited) return UNLIMITED_CREDITS_REASON;
   const balance = Number(credits.balance);
   return reached === null && Number.isFinite(balance) && balance > 0 && balance >= routing.codex_credit_floor
-    ? 'available credits cover usage' : null;
+    ? AVAILABLE_CREDITS_REASON : null;
 }
 
 /** The worst window state wins unless all seats can use credits. A missing weekly window counts as unknown. */

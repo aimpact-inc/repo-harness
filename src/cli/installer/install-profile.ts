@@ -6,6 +6,7 @@ import { configurationReceiptPath } from './configuration-ownership';
 import { expectedOf, hostConfigPaths, hostConfigPathsAt, observeFile, putVault, readLedger, removeTarget, replaceTarget, resolveHostPath } from '../../effects/host-config/store';
 import { ensureSelfIgnoringDirectory, isSelfIgnoreGuard, SELF_IGNORE_NAME } from '../../effects/self-ignoring-directory';
 import { antigravityAgentsDirHostPath, antigravityMcpConfigHostPath, AntigravityHooksPathError, antigravitySkillsDirHostPath, openHostConfigGate, piGlobalRulesHostPath, planPathRevert, recoverRetiredPathWrites, rollbackHostConfigTransaction, type AntigravityMcpUndo } from '../../effects/host-config/gate';
+import { withHostConfigFileTransaction } from '../../effects/host-config/transaction-files';
 import { AGY_SEAT_AGENT_DIR_PATTERN } from '../../core/board/seat-launch';
 import { namingTomlFile } from '../../core/host-config/toml-fragment';
 import { migrateCodexConfigRecords } from './codex-config-migration';
@@ -21,6 +22,7 @@ import { windowsProtectedHelperConfigPath } from '../../effects/runtime/protecte
 import { isRecord } from '../../core/evidence/is-record';
 import {
   cpSync,
+  chmodSync,
   existsSync,
   lstatSync,
   mkdtempSync,
@@ -90,7 +92,7 @@ import {
   type InstallProfile,
   type RecordedInstallSnapshot,
   type RecordedInstallState,
-} from './install-state';
+} from '../../effects/host-config/install-state';
 
 /**
  * Parses this package's own skill-surface manifest. Not parameterized by
@@ -613,18 +615,18 @@ export function withHostConfigTransaction<T>(env: NodeJS.ProcessEnv, transaction
   run: (root: string, runtimeLock?: RuntimeTransactionContext) => T, beforeSnapshot?: () => void,
   held?: { readonly runtimeLock: RuntimeTransactionContext; readonly snapshotPaths: readonly string[]; readonly antigravityMcpUndo?: () => AntigravityMcpUndo | undefined }): T {
   requireHome(env);
-  if (transaction !== undefined) return run(transaction);
+  if (transaction !== undefined) return withHostConfigFileTransaction(transaction, () => run(transaction));
   return withRuntimeTransactionContext(globalRuntimeScope(env), held?.runtimeLock, runtimeLock => {
     beforeSnapshot?.();
     const paths = held?.snapshotPaths ?? installProfileTransactionPaths(env);
     const current = beginInstallHostTransaction(paths, env, { runtimeLock });
     try {
-      const result = run(current.backup_root, runtimeLock);
+      const result = withHostConfigFileTransaction(current.backup_root, () => run(current.backup_root, runtimeLock));
       commitInstallHostTransaction(current);
       return result;
     } catch (error) {
       try { rollbackInstallHostTransaction(current, { antigravityMcpUndo: held?.antigravityMcpUndo?.() }); }
-      catch (restore) { throw new AggregateError([error, restore], 'host writer rollback failed'); }
+      catch (restore) { throw new AggregateError([error, restore], `host writer rollback failed: ${String(restore)}`); }
       throw error;
     }
   });
@@ -813,6 +815,16 @@ function restoreSnapshot(transaction: InstallHostTransaction, snapshot: HostSurf
   }
   if (!snapshot.existed && lstatSync(dirname(snapshot.path), { throwIfNoEntry: false })?.isFile()) return;
   if (snapshot.existed && snapshot.backup_path !== null && !lstatExists(snapshot.backup_path)) throw new Error('its backup ' + snapshot.backup_path + ' is missing, so the path stays as it is');
+  const backup = snapshot.backup_path === null ? null : lstatSync(snapshot.backup_path);
+  if (snapshot.backup_path !== null && backup?.isFile()) {
+    const bytes = readFileSync(snapshot.backup_path);
+    const current = observeFile(snapshot.path);
+    const expected = expectedOf(current.observation, snapshot.path);
+    if (current.bytes?.equals(bytes) && (lstatSync(snapshot.path).mode & 0o777) === (backup.mode & 0o777)) return;
+    mkdirSync(dirname(snapshot.path), { recursive: true });
+    replaceTarget(snapshot.path as HostPath, bytes, expected, undefined, staged => chmodSync(staged, backup.mode & 0o777));
+    return;
+  }
   rmSync(snapshot.path, { recursive: true, force: true });
   if (snapshot.existed && snapshot.backup_path !== null) {
     mkdirSync(dirname(snapshot.path), { recursive: true });
@@ -849,21 +861,21 @@ export function rollbackInstallHostTransaction(
         const result = rollbackHostConfigTransaction(hostConfigPathsAt(dirname(dirname(ledger.path))),
           ledger.existed && ledger.backup_path !== null ? readFileSync(ledger.backup_path) : null, transaction.backup_root,
           { antigravityMcpUndo: options.antigravityMcpUndo, piRules: transactionLocks.get(transaction)?.piRules });
-        failures.push(...result.unresolved.map(entry => entry + ': rh cannot prove this host configuration entry; run rh update'));
-      } catch (error) { failures.push('host configuration rollback: ' + String((error as Error).message ?? error) + '; run rh update'); }
+        failures.push(...result.unresolved);
+      } catch (error) { failures.push('host configuration rollback: ' + String((error as Error).message ?? error)); }
     }
     for (const snapshot of [...transaction.snapshots].reverse()) {
       if (snapshot === ledger) continue;
       try {
         restoreSnapshot(transaction, snapshot, options.runtimeLock);
       } catch (error) {
-        failures.push(`${snapshot.path}: ${String((error as Error).message ?? error)}`);
+        failures.push(`${snapshot.path}: ${String((error as Error).message ?? error)}${snapshot.backup_path === null ? '' : ` (backup: ${snapshot.backup_path})`}`);
       }
     }
     if (failures.length === 0) {
       rmSync(transaction.backup_root, { recursive: true, force: true });
     }
-    if (failures.length > 0) throw new Error(`install transaction compensation failed:\n${failures.join('\n')}`);
+    if (failures.length > 0) throw new Error(`install transaction compensation failed (backup: ${transaction.backup_root}):\n${failures.join('\n')}`);
   } finally {
     transactionLocks.get(transaction)?.owned?.release();
     transactionLocks.delete(transaction);
@@ -934,9 +946,14 @@ export function rollbackRuntimeHostConfig(backupRoot: string, env: NodeJS.Proces
     const backup = join(backupRoot, String(index));
     snapshot = lstatExists(backup) ? readFileSync(backup) : null;
   }
+  let result: ReturnType<typeof rollbackHostConfigTransaction>;
+  try {
+    result = rollbackHostConfigTransaction(hostConfigPathsAt(dirname(dirname(ledger))), snapshot, backupRoot, { piRules: piGlobalRulesHostPath(env) });
+  } catch (error) {
+    throw new Error(`host configuration rollback failed (backup: ${backupRoot}): ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+  }
   const kept = restoreMovedRepositoryLedgers(backupRoot, env);
-  const result = rollbackHostConfigTransaction(hostConfigPathsAt(dirname(dirname(ledger))), snapshot, backupRoot, { piRules: piGlobalRulesHostPath(env) });
-  if (result.unresolved.length) throw new Error(['host configuration rollback unresolved: ' + result.unresolved.join(', ') + '; run rh update', ...(kept.length ? [movedLedgersKept(kept)] : [])].join('; '));
+  if (result.unresolved.length) throw new Error([`host configuration rollback unresolved (backup: ${backupRoot}): ${result.unresolved.join('; ')}`, ...(kept.length ? [movedLedgersKept(kept)] : [])].join('; '));
   if (owner === 'none') restoreOlderParentFiles(backupRoot, olderParentFiles(env));
   if (kept.length) throw new Error(movedLedgersKept(kept));
 }

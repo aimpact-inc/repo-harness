@@ -41,7 +41,7 @@ import {
   InstallStateError,
   parseInstallProfile,
   type InstallProfile,
-} from '../src/cli/installer/install-state';
+} from '../src/effects/host-config/install-state';
 import { isCommandPlugin, ownerEnabled, PLUGIN_IDS, PLUGIN_TIERS, type PluginId, type PluginSelection, type SurfaceOwner } from '../src/core/skill-surface/plugin-manifest';
 import { installSelection, runTransactionalRuntimeRefresh } from '../src/cli/runtime-transaction';
 import { assertCommandRunsOnProfile, RemoteOnlyCommandError } from '../src/cli/installer/remote-only';

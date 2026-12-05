@@ -10,8 +10,9 @@ import {
   effectiveSeatsInvalidMessage,
 } from '../../core/board/seat-overrides';
 import {
-  SEAT_IDS,
   SEAT_RUNTIMES,
+  allSeatIds,
+  getSeatConfig,
   seatHostId,
   seatRequiresEnabledHost,
 } from '../../core/board/seats-settings';
@@ -126,8 +127,8 @@ function checkSeatRuntimes(config: Record<string, unknown>, before: readonly str
     if (error instanceof SeatsConfigMigrationRequiredError) throw new AgentsConfigurationError(error.code, error.message);
     throw new AgentsConfigurationError('seats_config_invalid', effectiveSeatsInvalidMessage(error));
   }
-  const affected = SEAT_IDS.flatMap(id => {
-    const runtimes = new Set([resolved.base_seats[id], resolved.seats[id]].flatMap(seat =>
+  const affected = allSeatIds(resolved.base_seats).flatMap(id => {
+    const runtimes = new Set([getSeatConfig(resolved.base_seats, id), getSeatConfig(resolved.seats, id)].flatMap(seat =>
       seat !== null && disabled.includes(seat.runtime) && (resolved.overrides[id] !== undefined || seatRequiresEnabledHost(id, seat))
         ? [seat.runtime] : []));
     return [...runtimes].map(runtime => `${id} (${runtime})`);

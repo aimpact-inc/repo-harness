@@ -2,6 +2,7 @@ import { requireHome } from "../../effects/repo-harness-home";
 import { parseJsonText } from "../../core/evidence/file-syntax";
 import { syncInstalledSkillCopies } from "../installer/skill-sync";
 import { antigravitySkillsDirHostPath, checkAntigravityPath, openHostConfigGate, resolveUserConfigFile } from "../../effects/host-config/gate";
+import { withHostConfigFileTransaction } from '../../effects/host-config/transaction-files';
 import { importBunBootstrapRecord, recordedToolIsCurrent, windowsPowershellPath, windowsUserPathPort } from "../../effects/host-config/tools";
 import { hostConfigPaths, readLedger } from "../../effects/host-config/store";
 import { configureRequiredHerdrSkill, HERDR_SKILL_STEP } from "./herdr-skill";
@@ -48,7 +49,7 @@ import {
   enabledPlugins,
   readRecordedInstallState,
   type InstallProfile,
-} from "../installer/install-state";
+} from "../../effects/host-config/install-state";
 import { installSelectionCommand, ownerEnabled, type PluginId } from "../../core/skill-surface/plugin-manifest";
 import { compareHcVersions, HC_MIN_VERSION, HC_RELEASE_ASSETS, type HcReleaseAsset } from "../../core/terminal/herdr-pin";
 import {
@@ -1850,7 +1851,7 @@ class RuntimeSetupFailure extends Error {
 export function runGlobalRuntimeSetup(opts: GlobalRuntimeOptions = {}): GlobalRuntimeResult {
   const env = opts.env ?? process.env;
   requireHome(env);
-  if (opts.transaction !== undefined) return runGlobalRuntimeSetupInTransaction(opts);
+  if (opts.transaction !== undefined) return withHostConfigFileTransaction(opts.transaction, () => runGlobalRuntimeSetupInTransaction(opts));
   if (opts.plugins === undefined) requireInstallState(env);
   try {
     return withHostConfigTransaction(env, undefined, (transaction, runtimeLock) => {
