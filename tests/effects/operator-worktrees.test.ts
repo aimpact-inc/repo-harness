@@ -397,7 +397,24 @@ describe('read-only worktree judgment and lifecycle', () => {
     } finally { f.cleanup(); }
   });
 
-  test('judges a pushed squash merge before directory sizing spends the collection budget', () => {
+  test('lists a merged worktree with its Windows byte size using Git directly', () => {
+    const f = fixture();
+    const processes = spyOn(processProbe, 'worktreeProcesses').mockReturnValue([]);
+    const commands = spyOn(childProcess, 'execFileSync');
+    try {
+      mkdirSync(join(f.tree, 'node_modules'));
+      writeFileSync(join(f.tree, 'node_modules', 'output'), 'rebuild');
+      const bytes = ['.git', '.gitignore', 'feature.txt', 'node_modules/output']
+        .reduce((total, name) => total + readFileSync(join(f.tree, name)).length, 0);
+      const rows = collectRepositoryWorktrees(f.repo, {}, f.env, 'win32').snapshot.repositories[0]!.worktrees;
+      expect({
+        row: rows.find(row => row.directory === 'repo-wt-feature'),
+        externalTools: commands.mock.calls.map(([bin]) => bin).filter(bin => bin === 'bash' || bin === 'du'),
+      }).toMatchObject({ row: { judgment: 'green', merge: 'ancestor', reasons: [], size_bytes: bytes }, externalTools: [] });
+    } finally { commands.mockRestore(); processes.mockRestore(); f.cleanup(); }
+  });
+
+  test.skipIf(process.platform === 'win32')('judges a pushed squash merge before directory sizing spends the collection budget', () => {
     const f = fixture();
     const processes = spyOn(processProbe, 'worktreeProcesses').mockReturnValue([]);
     const du = join(f.parent, 'du');
@@ -420,7 +437,7 @@ describe('read-only worktree judgment and lifecycle', () => {
     }
   });
 
-  test('projects basenames, discovers orphan directories, caches du and rejects private egress', () => {
+  test('projects basenames, discovers orphan directories, caches sizes and rejects private egress', () => {
     const f = fixture();
     try {
       recordWorktree(f.main, f.tree, { creator: 'contract', purpose: `plan at ${f.main}/plans/secret.md`, task_id: `${f.main}/task` });
@@ -443,6 +460,21 @@ describe('read-only worktree judgment and lifecycle', () => {
       extra.repositories[0].worktrees[0].path = f.tree;
       expect(() => decodeWorktrees(extra)).toThrow('worktrees_invalid');
     } finally { f.cleanup(); }
+  });
+
+  test('finds registered and orphaned Codex worktrees under USERPROFILE without HOME', () => {
+    const f = fixture();
+    const processes = spyOn(processProbe, 'worktreeProcesses').mockReturnValue([]);
+    try {
+      const env = { ...f.env, HOME: undefined, CODEX_HOME: undefined, USERPROFILE: f.home };
+      const generation = join(f.home, '.codex', 'worktrees', 'generation');
+      mkdirSync(join(generation, 'codex-orphan'), { recursive: true });
+      f.git(f.main, 'worktree', 'add', '-b', 'codex-feature', join(generation, 'codex-feature'));
+      const orphans = collectOrphanWorktrees([f.repo], {}, env).snapshot.unassigned;
+      expect(orphans).toContainEqual(expect.objectContaining({ directory: 'codex-orphan', source: 'codex' }));
+      const rows = collectRepositoryWorktrees(f.repo, {}, env).snapshot.repositories[0]!.worktrees;
+      expect(rows).toContainEqual(expect.objectContaining({ directory: 'codex-feature', source: 'codex' }));
+    } finally { processes.mockRestore(); f.cleanup(); }
   });
 
   test('orphan discovery uses retained Git pointers and leaves unknown directories unassigned', () => {

@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { lstatSync, realpathSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { lstatSync, readdirSync, realpathSync } from 'node:fs';
+import { basename, isAbsolute, join, relative, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { systemWorktreeRoot } from '../../core/worktree-location.mjs';
 import { publicDevActivityText } from '../../core/public-projections/public-text';
@@ -11,6 +11,7 @@ import { readWorktreeRecord, worktreeId } from '../git/worktree-record';
 import { worktreeProcesses, type WorktreeProcess } from '../git/worktree-processes';
 import { entries, inspectWorktree } from '../state/coordination-worktree-topology';
 import { readRepoHarnessRegistryStrictSnapshot, type RepoHarnessRegisteredRepo } from '../repo-registry';
+import { requireHome } from '../repo-harness-home';
 
 export interface WorktreeSize { bytes: number | null; observed_at: string; mtime: number }
 export type WorktreeSizes = Record<string, WorktreeSize>;
@@ -18,20 +19,34 @@ const SIZE_INTERVAL_MS = 15 * 60_000;
 export const publicWorktreeText = (text: string): string => publicDevActivityText(text.replace(/[\x00-\x1f\x7f\\]/gu, ' ')).slice(0, 1024) || 'unknown';
 const safe = publicWorktreeText;
 
-/** Cache by incarnation and directory mtime, with a minimum interval between du attempts. */
-export function worktreeSize(path: string, previous: WorktreeSize | undefined, deadline: number): { cache?: WorktreeSize; bytes: number | null } {
+function directoryBytes(path: string, deadline: number): number {
+  if (Date.now() >= deadline) throw new Error('directory size budget reached');
+  let bytes = 0;
+  for (const entry of readdirSync(path, { withFileTypes: true })) {
+    if (Date.now() >= deadline) throw new Error('directory size budget reached');
+    const child = join(path, entry.name);
+    if (entry.isDirectory()) bytes += directoryBytes(child, deadline);
+    else if (entry.isFile()) bytes += lstatSync(child).size;
+  }
+  return bytes;
+}
+
+/** Cache by incarnation and directory mtime, with a minimum interval between size probes. */
+export function worktreeSize(path: string, previous: WorktreeSize | undefined, deadline: number, platform = process.platform): { cache?: WorktreeSize; bytes: number | null } {
   try {
     const stat = lstatSync(path);
     if (!stat.isDirectory() || stat.isSymbolicLink()) return { bytes: null };
     if (previous && Date.now() - Date.parse(previous.observed_at) < SIZE_INTERVAL_MS) {
       return { cache: previous, bytes: previous.mtime === stat.mtimeMs ? previous.bytes : null };
     }
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) return { bytes: null };
+    const now = Date.now();
+    if (now >= deadline) return { bytes: null };
+    const sizeDeadline = Math.min(deadline, now + 2_000);
     let bytes: number | null = null;
     try {
-      const output = execFileSync('du', ['-sk', path], { encoding: 'utf8', timeout: Math.min(2_000, remaining), stdio: ['ignore', 'pipe', 'pipe'] });
-      const count = Number(output.split(/\s/u)[0]) * 1024;
+      const count = platform === 'win32' ? directoryBytes(path, sizeDeadline) : Number(execFileSync('du', ['-sk', path], {
+        encoding: 'utf8', timeout: sizeDeadline - now, stdio: ['ignore', 'pipe', 'pipe'],
+      }).split(/\s/u)[0]) * 1024;
       if (Number.isSafeInteger(count) && count >= 0) bytes = count;
     } catch { /* Failed attempts also observe the low-frequency retry interval. */ }
     return { cache: { bytes, observed_at: new Date().toISOString(), mtime: stat.mtimeMs }, bytes };
@@ -44,6 +59,11 @@ export function registeredWorktreePaths(topology: readonly WorktreeTopologyEntry
   const canonical = (path: string) => { try { return realpathSync(path); } catch { return path; } };
   return [...new Set(topology.map(entry => canonical(entry.path)))].sort()
     .map(path => ({ path, entry: topology.find(row => row.path === path || canonical(row.path) === path) }));
+}
+
+function isDescendant(root: string, path: string): boolean {
+  const child = relative(root, path);
+  return child !== '' && child !== '..' && !child.startsWith(`..${sep}`) && !isAbsolute(child);
 }
 
 /**
@@ -63,16 +83,16 @@ export function repositoryWorktreeRow(input: {
   let source: WorktreeSource = saved?.creator ?? 'unknown';
   if (!saved) {
     if (isManagedWorktreePath(path, input.managed_root, basename(repo.path))) source = 'manual';
-    else if (path.startsWith(join(repo.path, '.claude/worktrees') + '/')) source = 'claude';
-    else if (path.startsWith(join(env.HOME ?? '', '.codex/worktrees') + '/')) source = 'codex';
-    else if (path.startsWith(join(systemWorktreeRoot(process.platform, tmpdir()), 'repo-harness-mcp-worktrees') + '/')) source = 'mcp';
+    else if (isDescendant(join(repo.path, '.claude', 'worktrees'), path)) source = 'claude';
+    else if ((env.HOME || env.USERPROFILE) && isDescendant(join(requireHome(env), '.codex', 'worktrees'), path)) source = 'codex';
+    else if (isDescendant(join(systemWorktreeRoot(process.platform, tmpdir()), 'repo-harness-mcp-worktrees'), path)) source = 'mcp';
   }
   return { id: input.id, repository_id: repo.id, directory: safe(basename(path)), branch: input.entry?.branch ? safe(input.entry.branch.replace(/^refs\/heads\//u, '')) : null,
     source, record, size_bytes: input.size_bytes, size_observed_at: input.size_observed_at,
     ...inspectWorktree(repo.path, path, input.caller_cwd, { env, deadline: input.deadline, processes: input.processes }) };
 }
 
-export function collectRepositoryWorktrees(repo: RepoHarnessRegisteredRepo, previous: WorktreeSizes = {}, env: NodeJS.ProcessEnv = process.env) {
+export function collectRepositoryWorktrees(repo: RepoHarnessRegisteredRepo, previous: WorktreeSizes = {}, env: NodeJS.ProcessEnv = process.env, platform = process.platform) {
   const deadline = Date.now() + 20_000;
   const common = resolveGitCommonDirectory(repo.path);
   const topology = entries(repo.path, { deadline });
@@ -86,7 +106,7 @@ export function collectRepositoryWorktrees(repo: RepoHarnessRegisteredRepo, prev
   });
   const sizes: WorktreeSizes = {};
   const worktrees = inspected.map(({ path, row }) => {
-    const size = worktreeSize(path, previous[row.id], deadline);
+    const size = worktreeSize(path, previous[row.id], deadline, platform);
     if (size.cache) sizes[row.id] = size.cache;
     return { ...row, size_bytes: size.bytes, size_observed_at: size.cache?.observed_at ?? null };
   });

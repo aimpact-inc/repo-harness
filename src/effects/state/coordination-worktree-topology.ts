@@ -5,8 +5,7 @@ import { readWorktreeRecord, readWorktreeRecordById, endWorktreeRecord } from '.
 import { randomUUID } from 'crypto';
 import { sha256Hex } from '../../core/evidence/sha256';
 import { CHANGE_ASSESSMENT_EVIDENCE_PATH } from '../../core/review/check-records';
-import { execFileSync } from 'child_process';
-import { gitExecFileSync, gitSpawnSync, withoutProviderTokens, withoutRepositorySelectingGitEnv } from '../git/runner';
+import { gitExecFileSync, gitSpawnSync, withoutRepositorySelectingGitEnv } from '../git/runner';
 import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, readdirSync, rmSync, unlinkSync, mkdirSync } from 'fs';
 import { tmpdir } from 'os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'path';
@@ -24,26 +23,6 @@ import { worktreeUid, assertOwnedTrashDirectory, discardWorktreeTrashApproval, d
 import { authorizedWorktreeTrashCompleted, completeAuthorizedWorktreeTrash, prepareAuthorizedWorktreeTrash, readAuthorizedWorktreeTrash, recordAuthorizedWorktreeTrashRename,
   type AuthorizedWorktreeCleanup, type AuthorizedWorktreeTrashReceipt } from './worktree-trash';
 
-/** Locate the owning package in source and in the shipped hook bundle. */
-function mergeLibraryPath(): string {
-  let directory = realpathSync(import.meta.dir);
-  while (true) {
-    const manifest = join(directory, 'package.json');
-    if (existsSync(manifest)) {
-      const stat = lstatSync(manifest);
-      if (!stat.isFile() || stat.isSymbolicLink() || JSON.parse(readFileSync(manifest, 'utf8')).name !== 'repo-harness') throw new Error('worktree merge package is invalid');
-      const library = join(directory, 'scripts/worktree-merge-lib.sh');
-      let file;
-      try { file = lstatSync(library); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error('worktree merge library is unavailable'); throw error; }
-      if (!file.isFile() || file.isSymbolicLink()) throw new Error('worktree merge library is invalid');
-      return library;
-    }
-    const parent = dirname(directory);
-    if (parent === directory) throw new Error('worktree merge package is unavailable');
-    directory = parent;
-  }
-}
 type Limits = { deadline?: number; gitBin?: string; closeout?: boolean; ghBin?: string;
   liveSweep?: Pick<SweepContext, 'cwd' | 'env' | 'processes'>;
   closeoutProcesses?: (deadline: number) => WorktreeProcess[] | null;
@@ -252,20 +231,25 @@ type LiveRemovalOptions = {
 
 export type LocalMergeMode = 'ancestor' | 'absorbed' | 'unmerged';
 
-/** The offline merge-library verdict for `head` against the target OID. Any other library output throws. */
+/** Prove that the target contains the head by ancestry or by a conflict-free merge with the same tree. */
 export function localMergeMode(root: string, head: string, target: string, limits: Limits): LocalMergeMode {
+  if (!head) throw new Error('cleanup merge is unproven');
   const objects = limits.previewObjects;
-  const env = { ...withoutProviderTokens(withoutRepositorySelectingGitEnv()), REPO_HARNESS_GIT_BIN: gitBinary(limits), ...objects && {
+  const env = { ...withoutRepositorySelectingGitEnv(), ...objects && {
     GIT_OBJECT_DIRECTORY: objects.directory, GIT_ALTERNATE_OBJECT_DIRECTORIES: JSON.stringify(objects.alternates),
   } };
-  const output = execFileSync('bash', [mergeLibraryPath(), '--target', target, head], {
-    cwd: root, encoding: 'utf8', timeout: timeout(limits), stdio: ['ignore', 'pipe', 'pipe'],
-    // The library runs only local git. A merge driver cannot inherit provider tokens.
-    env,
-  }).trim();
-  const mode = output.split('\t')[1];
-  if (mode === 'ancestor' || mode === 'absorbed' || mode === 'unmerged') return mode;
-  throw new Error('cleanup merge is unproven');
+  const run = (args: string[]) => {
+    const result = gitSpawnSync(args, {
+      cwd: root, gitBin: gitBinary(limits), env, encoding: 'utf8', timeout: timeout(limits), stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    if (result.error || result.signal) throw new Error('cleanup merge is unproven');
+    return result;
+  };
+  if (run(['merge-base', '--is-ancestor', head, target]).status === 0) return 'ancestor';
+  const tree = run(['rev-parse', `${target}^{tree}`]);
+  if (tree.status !== 0) return 'unmerged';
+  const merged = run(['merge-tree', '--write-tree', target, head]);
+  return merged.status === 0 && merged.stdout.trimEnd() === tree.stdout.trimEnd() ? 'absorbed' : 'unmerged';
 }
 
 /** A local proof binds the target OID. The provider proof runs only for an own-commit branch that the local proof cannot prove. */
