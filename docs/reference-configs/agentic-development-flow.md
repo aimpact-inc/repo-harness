@@ -168,7 +168,7 @@ The board rule R5 reads only the rows with `path_visible: true`: a changed path 
 | Changes release, publish or deploy, including `deploy/sql/`. | `deploy/sql/**`, `src/core/release/**`, `src/effects/release/**`, `scripts/check-npm-release.sh`, `scripts/check-release-published.sh` |
 <!-- review-high-list:list:end -->
 
-Review depth, seats (one cross-family review off I1/I2/I3 paths; two parallel reviews on dual heads), rounds, carry and the finding bar live in [references/acceptor.md §1](../../assets/skills/repo-harness-issue-flow/references/acceptor.md#1-who-accepts), [§2.2](../../assets/skills/repo-harness-issue-flow/references/acceptor.md#22-rounds) and [§3](../../assets/skills/repo-harness-issue-flow/references/acceptor.md#3-findings). The Acceptor SOP owns the round, findings and publish steps.
+Review depth, seats, rounds, carry and the finding bar live in [references/acceptor.md §1](../../assets/skills/repo-harness-issue-flow/references/acceptor.md#1-who-accepts), [§2.2](../../assets/skills/repo-harness-issue-flow/references/acceptor.md#22-rounds) and [§3](../../assets/skills/repo-harness-issue-flow/references/acceptor.md#3-findings). The Acceptor SOP owns the round, findings and publish steps.
 
 Low accept-seat skip: a Low PR whose `Required / CI` is SUCCESS on the PR head and whose PR body holds the author verification evidence (the commands and their outcomes) takes no accept seat and no acceptance record. Do not dispatch a Codex, Herdr or OAR accept seat for it. `Required / CI` and that evidence are the proof surface. A Low PR that lacks either condition is not eligible to merge until both hold. Medium and High keep the full Acceptor SOP.
 

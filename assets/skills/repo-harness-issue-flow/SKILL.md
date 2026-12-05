@@ -251,8 +251,10 @@ map ─▶ split ─▶ gap review ─▶ publish ─▶ dispatch ─▶ worker 
   the advisor's pane, verified with `hc read <seat>`) turns auto-pilot on or
   off, and an explicit local stop always wins. The auto-pilot merge bar
   (`rh board merge` -> `rh publication merge`), advisor timer, standalone
-  workshop auto-intake, owner parking/release rules and council restraint live
-  in [references/orchestrator.md §9.4](references/orchestrator.md#94-auto-pilot-mode)
+  workshop auto-intake and owner parking/release rules live in
+  [references/orchestrator.md §9.4](references/orchestrator.md#94-auto-pilot-mode);
+  council restraint lives in
+  [references/orchestrator.md §3.1](references/orchestrator.md#31-planning-tiers-and-council)
   (with review depth, rounds and carry in
   [references/acceptor.md §1](references/acceptor.md#1-who-accepts) and
   [§2.2](references/acceptor.md#22-rounds), and advisor tick mechanics in
