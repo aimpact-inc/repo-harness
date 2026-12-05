@@ -457,7 +457,8 @@ describe.skipIf(!HAS_CAPTURE_PTY)('Python owned PTY transport', () => {
 
 describe('Windows-safe native runtime capture', () => {
   test('Windows-shaped env writes atomically without getuid or POSIX modes, reads back, and refuses replacement', async () => {
-    const winEnv = { platform: 'win32' as const, getuid: null };
+    const user = 'S-1-5-21-1-2-3-1001';
+    const winEnv = { platform: 'win32' as const, getuid: null, readWindowsAcl: () => ({ user, sddl: `O:${user}G:${user}D:AI(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIID;FA;;;${user})` }) };
     const winRead = { platform: 'win32' as const, fsConstants: { O_RDONLY: constants.O_RDONLY } };
     expect(runtimeCaptureUid(winEnv)).toBeNull();
     expect(() => runtimeCaptureUid({ platform: 'linux', getuid: null })).toThrow(RUNTIME_CAPTURE_OWNERSHIP_UNSUPPORTED);
@@ -466,6 +467,9 @@ describe('Windows-safe native runtime capture', () => {
       chmodSync(dir, 0o777);
       expect(() => new RuntimeCaptureWriter(join(dir, 'posix.json'), s)).toThrow('runtime_capture_output_directory');
     }
+    const shared = join(dir, 'shared.json');
+    expect(() => new RuntimeCaptureWriter(shared, s, { ...winEnv, readWindowsAcl: () => ({ user, sddl: `O:${user}D:AI(A;OICIID;FA;;;${user})(A;OICIID;FR;;;WD)` }) })).toThrow('runtime_capture_output_directory');
+    expect(existsSync(shared)).toBe(false);
     const writer = new RuntimeCaptureWriter(path, s, winEnv);
     expect(await readNativeRuntimeSnapshot({ source_id: s.source_id, provider: s.provider, snapshot_path: path }, winRead)).toEqual(s);
     if (process.platform !== 'win32') chmodSync(path, 0o666);
@@ -513,6 +517,11 @@ describe('Windows-safe native runtime capture', () => {
     expect(await readNativeRuntimeSnapshot({ source_id: 'win-codex', provider: 'codex', snapshot_path: codexPath })).toMatchObject({ capture_status: 'disconnected', observations: [{ session_id: 't-win', state: 'idle' }] });
     await expect(runRuntimeCapture({ provider: 'pi', source_id: 'win-pty', snapshot_path: ptyPath, argv: [process.execPath, '-e', `await Bun.write(${JSON.stringify(marker)},'started')`] }, { input, output: output.stream, diagnostics: diagnostics.stream })).rejects.toThrow(RUNTIME_CAPTURE_PYTHON_UNAVAILABLE);
     expect(existsSync(ptyPath)).toBe(false); expect(existsSync(marker)).toBe(false);
+    // Bun looks in the working directory before PATH; a checkout-local launcher must not start.
+    const localPath = join(dir, 'local.json'), localMarker = join(dir, 'local-started');
+    writeFileSync(join(dir, 'rh-capture-local.cmd'), `@echo started> "${localMarker}"\r\n`);
+    await expect(runRuntimeCapture({ provider: 'codex', source_id: 'win-local', snapshot_path: localPath, argv: ['rh-capture-local'], cwd: dir }, { input, output: output.stream, diagnostics: diagnostics.stream })).rejects.toThrow('runtime_capture_child_unavailable');
+    expect(existsSync(localPath)).toBe(false); expect(existsSync(localMarker)).toBe(false);
     input.destroy();
   });
 });

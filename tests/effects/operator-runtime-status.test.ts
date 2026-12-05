@@ -614,7 +614,7 @@ describe('native runtime observation cache', () => {
     let spy: ReturnType<typeof spyOn> | null = null;
     try {
       const initial = nativeSnapshot({ sequence: 1 }), updated = nativeSnapshot({ sequence: 2 });
-      const writer = new RuntimeCaptureWriter(config.snapshot_path, initial, { platform: 'win32', getuid: null });
+      const writer = new RuntimeCaptureWriter(config.snapshot_path, initial, { platform: 'win32', getuid: null, readWindowsAcl: () => ({ user: 'S-1-5-21-1-2-3-1001', sddl: 'O:S-1-5-21-1-2-3-1001D:AI(A;OICIID;FA;;;SY)(A;OICIID;FA;;;S-1-5-21-1-2-3-1001)' }) });
       writer.write(updated);
       spy = spyOn(fsPromises, 'open').mockImplementation(async (path, flags, ...rest) => {
         seenFlags.push(flags);
