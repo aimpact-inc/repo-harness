@@ -17,7 +17,7 @@ import { SeatsConfigMigrationRequiredError } from '../../core/board/seats-settin
 import { shownModel, type SeatAccountQuotas, type SeatRouteV1 } from '../../core/board/seat-routing';
 import { ClaudeAgentTypesError, claudeHostAgentTypes } from '../../effects/board/claude-agent-types';
 import { RepoHarnessRegistryStrictError } from '../../effects/repo-registry';
-import { HERDR_APP_NOT_SENT, HerdrCoreError, boardHostPorts, buildHerdrSeatPlacement, executeHerdrSeatPlacement, hcCallerSpace, hcLabelPairs, herdrAppSpaceTabs, recordPendingTabPlacement, seatLoginShell, withPendingTabPlacements, type HerdrAppTab } from '../../effects/terminal/herdr-core';
+import { HERDR_APP_NOT_SENT, HerdrCoreError, HerdrSpaceMismatchError, boardHostPorts, buildHerdrSeatPlacement, executeHerdrSeatPlacement, hcCallerSpace, hcLabelPairs, herdrAppSpaceTabs, recordPendingTabPlacement, seatLoginShell, withPendingTabPlacements, type HerdrAppTab } from '../../effects/terminal/herdr-core';
 import { jsonlReviewLaunchArgv, matchingWorkerTerminals } from '../../effects/board/review';
 import { PiFleetRolesError, writePiFleetRoles } from '../../effects/board/pi-fleet-roles';
 import { PiShellError, assertPiShell } from '../../effects/board/pi-shell';
@@ -273,7 +273,7 @@ export function openSeatTab(
     modelField !== null ? `${error.reason}. See ${modelField}` : privateTask ? error.reason : error.message;
   let tabs: readonly HerdrAppTab[];
   try {
-    tabs = herdrAppSpaceTabs(space, { env });
+    tabs = herdrAppSpaceTabs(space, { env, repoPath: request.folder });
   } catch (error) {
     if (!(error instanceof HerdrCoreError)) throw error;
     // `herdr-app ls` is read-only: no tab or split request was sent yet.
@@ -309,7 +309,7 @@ export function writeLaunchError(error: unknown): void {
   const code = error instanceof SeatsCommandError || error instanceof ClaudeAgentTypesError || error instanceof PiFleetRolesError || error instanceof PiShellError || error instanceof SeatPaneNameError
     || error instanceof RepoHarnessRegistryStrictError || error instanceof SeatsConfigMigrationRequiredError || error instanceof CouncilConsultError
     || error instanceof SeatsConfigurationError || error instanceof AgySeatSettingsError
-    || error instanceof AntigravityHooksPathError ? error.code : 'seat_launch_failed';
+    || error instanceof AntigravityHooksPathError || error instanceof HerdrSpaceMismatchError ? error.code : 'seat_launch_failed';
   process.stderr.write(`${JSON.stringify({ ok: false, error: code, message: (error as Error).message,
     ...(error instanceof SeatsConfigMigrationRequiredError ? { next_action: error.next_action } : {}) })}\n`);
   process.exitCode = 1;
