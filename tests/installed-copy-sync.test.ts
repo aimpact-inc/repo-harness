@@ -315,19 +315,25 @@ describe("Codex installed copy sync", () => {
     }
   }, 30_000);
 
-  test.skipIf(process.platform === "win32").each(["unrecorded package", "restored package", "foreign"])(
-    "checks ownership of a Codex repo-harness link (%s)",
-    (kind) => withTempHome("rh-codex-package-link", (home) => {
+  test.skipIf(process.platform === "win32").each([
+    ["repo-harness", "", "unrecorded package"],
+    ["repo-harness", "", "restored package"],
+    ["repo-harness", "", "foreign"],
+    ["repo-harness-check", "assets/skill-commands/repo-harness-check", "unrecorded package"],
+  ])(
+    "checks ownership of a Codex %s link at source %s (%s)",
+    (name, source, kind) => withTempHome("rh-codex-package-link", (home) => {
       const env = { HOME: home, BUN_INSTALL: join(home, ".bun"), PATH: process.env.PATH, REPO_HARNESS_INSTALL_PLUGINS: "" };
       recordPluginSelection(env, []);
       const packageRoot = join(env.BUN_INSTALL, "install/global/node_modules/repo-harness");
-      const link = join(home, ".codex/skills/repo-harness");
+      const link = join(home, ".codex/skills", name);
+      const target = join(packageRoot, source);
       mkdirSync(dirname(link), { recursive: true });
       // The foreign directory shares the package's path prefix.
       const foreign = `${packageRoot}-other`;
       mkdirSync(foreign);
-      const priorTarget = kind === "restored package" ? packageRoot
-        : relative(dirname(link), kind === "foreign" ? foreign : packageRoot);
+      const priorTarget = kind === "restored package" ? target
+        : relative(dirname(link), kind === "foreign" ? foreign : target);
       symlinkSync(priorTarget, link);
       const key = pathRecordKey(env, link);
       const record = () => readLedger(hostConfigPaths(env)).paths[key];
@@ -345,8 +351,8 @@ describe("Codex installed copy sync", () => {
 
       if (kind !== "foreign") {
         expect(sync().ok).toBe(true);
-        expect(readlinkSync(link)).toBe(packageRoot);
-        expect(record()).toMatchObject({ owner: "core", committed: { type: "symlink", target: packageRoot }, identity: observeEntryIdentity(link)! });
+        expect(readlinkSync(link)).toBe(target);
+        expect(record()).toMatchObject({ owner: "core", committed: { type: "symlink", target }, identity: observeEntryIdentity(link)! });
       } else {
         expect(sync).toThrow("path was not declared by the host-config gate");
         expect(readlinkSync(link)).toBe(priorTarget);

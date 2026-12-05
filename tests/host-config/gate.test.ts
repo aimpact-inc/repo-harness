@@ -772,6 +772,26 @@ test('the protocol 5 move adopts each record that its entry still proves, once; 
   expect({ ledger: readFileSync(join(f.root, 'ledger.json')).equals(protocol4), added: existsSync(added) }).toEqual({ ledger: true, added: false });
 });
 
+test.skipIf(process.platform === 'win32')('a projected package skill link to a foreign target is refused', () => {
+  const f = fixture();
+  const name = 'repo-harness-check';
+  const path = join(f.home, '.codex', 'skills', name);
+  const packageRoot = join(f.home, '.bun/install/global/node_modules/repo-harness');
+  const target = join(packageRoot, 'assets/skill-commands', name);
+  const foreign = `${packageRoot}-foreign`;
+  mkdirSync(target, { recursive: true });
+  mkdirSync(foreign);
+  mkdirSync(dirname(path), { recursive: true });
+  symlinkSync(foreign, path);
+
+  const gate = f.gate();
+  const write = { path, owner: 'core', entry: { type: 'symlink' as const, target } };
+  expect(gate.planPaths([write]).refusals).toHaveLength(1);
+  expect(() => gate.writePaths([write])).toThrow(expect.objectContaining({ code: 'host_config_replacement_refused' }));
+  expect(readlinkSync(path)).toBe(foreign);
+  expect(readProjectedLedger(hostConfigPaths({ HOME: f.home })).paths[path]).toBeUndefined();
+});
+
 test('a delegated writer runs only on paths that rh may write; a replaced path stays a file; a rollback undoes a revert of a replaced file', () => {
   const f = fixture();
   const agents = join(f.home, '.claude', 'agents');

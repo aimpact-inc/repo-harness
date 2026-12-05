@@ -450,23 +450,30 @@ test.skipIf(process.platform === 'win32')('Antigravity refuses symlinked AGENTS.
   });
 }, 30_000);
 
-test.skipIf(process.platform === 'win32').each(['unrecorded package', 'restored package', 'foreign'])(
-  'Antigravity update checks ownership of a repo-harness link (%s)',
-  (kind) => withTempHome('rh-antigravity-package-link', (home) => {
+test.skipIf(process.platform === 'win32').each([
+  ['repo-harness', '', 'unrecorded package'],
+  ['repo-harness', '', 'restored package'],
+  ['repo-harness', '', 'foreign'],
+  ['repo-harness-check', 'assets/skill-commands/repo-harness-check', 'unrecorded package'],
+  ['repo-harness-check', 'assets/skill-commands/repo-harness-check', 'restored package'],
+])(
+  'Antigravity update checks ownership of a %s link at source %s (%s)',
+  (name, source, kind) => withTempHome('rh-antigravity-package-link', (home) => {
     const bunInstall = path.join(home, '.bun');
     const packageRoot = path.join(bunInstall, 'install/global/node_modules/repo-harness');
-    const skillLink = path.join(home, '.gemini/config/skills/repo-harness');
+    const skillLink = path.join(home, '.gemini/config/skills', name);
+    const target = path.join(packageRoot, source);
     const env = { HOME: home, BUN_INSTALL: bunInstall };
     const record = () => readLedger(hostConfigPaths(env)).paths[skillLink];
     recordPluginSelection(env, []);
     const adapter = { target: 'antigravity', location: 'global' } as const;
     const setup = runInstall({ ...adapter, syncSkill: false });
     expect(setup.exitCode, setup.lines.join('\n')).toBe(0);
-    const priorTarget = kind === 'foreign' ? path.join(home, 'foreign-skill') : packageRoot;
+    const priorTarget = kind === 'foreign' ? path.join(home, 'foreign-skill') : target;
     if (kind === 'foreign') fs.mkdirSync(priorTarget);
     fs.mkdirSync(path.dirname(skillLink), { recursive: true });
     if (kind === 'restored package') {
-      openHostConfigGate({ env }).writePaths([{ path: skillLink, owner: 'core', entry: { type: 'symlink', target: packageRoot } }]);
+      openHostConfigGate({ env }).writePaths([{ path: skillLink, owner: 'core', entry: { type: 'symlink', target } }]);
       fs.renameSync(skillLink, skillLink + '.parked');
     }
     fs.symlinkSync(priorTarget, skillLink, 'dir');
@@ -485,7 +492,7 @@ test.skipIf(process.platform === 'win32').each(['unrecorded package', 'restored 
       expect(apply.exitCode, apply.lines.join('\n')).toBe(0);
       expect(preview.unplanned).toEqual([]);
       expect(preview.items).toContainEqual({ path: skillLink, selector: 'symlink', action: 'update' });
-      expect(record()).toMatchObject({ owner: 'core', committed: { type: 'symlink', target: packageRoot }, identity: observeEntryIdentity(skillLink)! });
+      expect(record()).toMatchObject({ owner: 'core', committed: { type: 'symlink', target }, identity: observeEntryIdentity(skillLink)! });
     } else {
       expect(preview.unplanned).toHaveLength(1);
       expect(apply.exitCode).toBe(1);

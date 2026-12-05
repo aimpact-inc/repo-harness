@@ -46,7 +46,6 @@ import {
   mutationPathSkillNames as catalogMutationPathSkillNames,
   packageEnabledOnProfile,
   requiredExplicitExternalDependencyInstallGroups,
-  validateSkillSurfaceCatalogValue,
   selectionOwnedSkillNames,
   facadesForSelection,
   hostSkillPlacements,
@@ -74,7 +73,7 @@ import { POLICY_ABSENT, POLICY_PATH, isPolicyObject, policyValue } from '../../c
 import { capabilitySourceModeOf } from '../../effects/architecture/capability-resolver';
 import { ownedPiPackages, piPackagePresent, piPackageRemoval, planPiAntigravityPackage, planPiPackage, recordedPiPackages, removePiPackage, type PiPackageStep } from './pi-package';
 import { piExecutable } from '../../effects/pi-executable';
-import skillSurfaceManifest from '../../../assets/skill-commands/manifest.json';
+import { loadSkillSurfaceCatalog } from '../../core/skill-surface/bundled-catalog';
 import { version as PACKAGE_VERSION } from '../../../package.json';
 import { pluginRepair } from './architecture-selection';
 import type { KeptPlugin, SkippedPlugin } from './selection-lines';
@@ -93,23 +92,6 @@ import {
   type RecordedInstallSnapshot,
   type RecordedInstallState,
 } from '../../effects/host-config/install-state';
-
-/**
- * Parses this package's own skill-surface manifest. Not parameterized by
- * env/sourceRoot: install-profile.ts manages installed state at the user's
- * HOME, not a foreign source tree, so its manifest is always the running
- * package's own file. The module system resolves it at build time in a bundle
- * and at load time in source. Fails closed before any caller mutates host
- * state. Deliberately does not pass an `exists` callback for package sources.
- */
-export function loadSkillSurfaceCatalog(): SkillSurfaceCatalog {
-  const resolution = validateSkillSurfaceCatalogValue(skillSurfaceManifest, { declared: true });
-  if (resolution.status !== 'valid') {
-    const detail = resolution.diagnostics.map((d) => `${d.code} ${d.path}: ${d.message}`).join('; ');
-    throw new Error(`invalid skill-surface catalog assets/skill-commands/manifest.json: ${detail}`);
-  }
-  return resolution.catalog;
-}
 
 export const INSTALL_HOSTS = ['claude', 'codex', 'pi'] as const;
 const AGENT_FLEET_FILE = new RegExp(
@@ -530,8 +512,8 @@ export function installProfileTransactionPaths(env: NodeJS.ProcessEnv = process.
 
 /**
  * The script receives only absent paths, current paths of the selected owner,
- * and unrecorded links that already name the exact source that the script
- * links there. 0.34.0 linked some facades into every root but recorded one.
+ * and links that the gate can adopt. 0.34.0 linked some facades into every
+ * root but recorded one.
  * `sourceRoot` is the exact root string that the writer gets: the targets are
  * built as the writer builds them (`$SOURCE_ROOT/$source`).
  */

@@ -37,6 +37,9 @@ import {
   type ToolRecord,
 } from '../../core/host-config/types';
 import { insertUserPathEntry, listsUserPathEntry, type UserPathPort } from '../../core/host-config/path-entry';
+import { loadSkillSurfaceCatalog } from '../../core/skill-surface/bundled-catalog';
+import { facadesForSelection, hostSkillPlacements } from '../../core/skill-surface/catalog';
+import { INSTALL_PROFILES } from '../../core/skill-surface/plugin-manifest';
 import {
   createDirectories,
   ensurePrivateDirectory,
@@ -301,8 +304,8 @@ export interface HostConfigGate {
   /**
    * Write whole entries (a file, a link, a directory tree) and record each as
    * a path record before it is published. An existing path must be rh's (a
-   * current record of the same owner); any other existing path is refused,
-   * except a file under `replace`, which goes to the vault first.
+   * current record of the same owner), an adoptable package skill link, or
+   * a file under `replace`, which goes to the vault first.
    */
   writePaths(writes: readonly HostConfigPathWrite[], options?: HostConfigPathOptions): readonly string[];
   /**
@@ -992,15 +995,23 @@ export function ownsPathEntry(record: PathRecord | undefined, owner: string, key
   return record !== undefined && record.owner === owner && record.kind !== 'user_managed' && pathRecordIsCurrent(key, record);
 }
 
-/** A symlink at the canonical skill path can prove its own ownership after a restore changes its identity. */
+/** A package link at a projected skill path can prove ownership without a current record. */
 export function canAdoptPackageSkillLink(env: NodeJS.ProcessEnv, key: string, host: PathRecord['host'], owner: string, record: PathRecord | undefined): boolean {
-  if (owner !== 'core' || basename(key) !== 'repo-harness' || (host !== 'codex' && host !== 'antigravity')) return false;
+  if (owner !== 'core' || (host !== 'codex' && host !== 'antigravity')) return false;
   if (record && (record.owner !== owner || record.host !== host || record.kind !== 'created' || record.committed.type !== 'symlink')) return false;
   const paths = hostConfigPaths(env);
   const atSkillRoot = host === 'codex'
     ? dirname(key) === resolveHostPath(paths, syncSkillRoots(env, requireHome(env), []).codex)
     : antigravityDirMatches(antigravitySkillsDirHostPath(env, paths), dirname(key));
-  return atSkillRoot && resolvesIntoGlobalPackage(key, env);
+  if (!atSkillRoot || !resolvesIntoGlobalPackage(key, env)) return false;
+  const catalog = loadSkillSurfaceCatalog();
+  const name = basename(key);
+  if (name === catalog.router) return true;
+  const pkg = catalog.packages.find((entry) => entry.name === name);
+  if (!pkg || pkg.owner !== owner || pkg.source === null || !pkg.hosts.includes(host)) return false;
+  const profiles = host === 'codex' ? INSTALL_PROFILES : ['local'] as const;
+  return profiles.some((profile) => facadesForSelection(catalog, [], profile).includes(name)
+    || hostSkillPlacements(catalog, [], profile)[host].includes(name));
 }
 
 /**
@@ -1315,9 +1326,9 @@ function settleDelegatedFiles(after: HostConfigLedger, observed: readonly Delega
 /**
  * The out-of-process form of `writeWholePaths`, with the declared fragments
  * of shared host files. Every destination is checked before `run`: an
- * existing entry must be rh's, an unrecorded link that holds the
- * declaration's `adopt` target, or a file under `replace`, which goes to the
- * vault first; a declared file must be one that its strategy reads; any other
+ * existing entry must be rh's, an adoptable package skill link, an unrecorded
+ * link that holds the declaration's `adopt` target, or a file under `replace`,
+ * which goes to the vault first; a declared file must be one that its strategy reads; any other
  * destination stops the call before the writer runs. Records follow the
  * writer: a path that it did not change keeps the record that the ledger then
  * holds, so the writer's own record changes (a `user_managed` claim) stay; an

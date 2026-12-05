@@ -3,6 +3,7 @@ import { syncCrossReviewSkills } from '../src/cli/commands/init';
 import { architectureSelectionReport, assertPluginCommandSelected, readRecordedSelection } from '../src/cli/installer/architecture-selection';
 import { configureRequiredHerdrSkill } from '../src/cli/commands/herdr-skill';
 import { ownedSkillIsIntact } from '../src/effects/host-config/herdr-skill-marker';
+import { loadSkillSurfaceCatalog } from '../src/core/skill-surface/bundled-catalog';
 import { describe, expect, spyOn, test } from 'bun:test';
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { spawnSync, type SpawnSyncReturns } from 'child_process';
@@ -21,7 +22,6 @@ import {
   installProfileHostMutationPaths,
   installProfileTransactionPaths,
   installStateStatus,
-  loadSkillSurfaceCatalog,
   migrateInParentTransaction,
   migrateRuntimeHostConfig,
   planInstallSelection,
