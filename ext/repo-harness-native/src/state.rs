@@ -1,12 +1,27 @@
+use crate::contract::RhEnvironment;
 use nsh_core::prelude::*;
-use std::collections::HashMap;
 use std::future::poll_fn;
-use std::process::ChildStdin;
+use std::io;
+#[cfg(windows)]
+use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
+#[cfg(windows)]
+use std::os::windows::process::{ChildExt, CommandExt};
+use std::process::{Child, ChildStdin, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Once, OnceLock};
+#[cfg(unix)]
+use std::sync::Once;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Poll, Waker};
+#[cfg(windows)]
+use windows_sys::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+    SetInformationJobObject,
+};
+#[cfg(windows)]
+use windows_sys::Win32::System::Threading::{CREATE_SUSPENDED, ResumeThread, TerminateProcess};
 
-/// Reactive host status exposed to TSX (never contains `write_token` or `login_env`).
+/// Reactive host status exposed to TSX (never contains `write_token` or `rh_environment`).
 #[derive(Debug, Clone, PartialEq, JsObject)]
 pub struct HostStatus {
     /// "idle" | "starting" | "ready" | "error" | "stopped"
@@ -79,9 +94,104 @@ impl HostStatus {
     }
 }
 
+pub struct ChildProcess {
+    #[cfg(unix)]
+    pid: u32,
+    #[cfg(windows)]
+    handle: OwnedHandle,
+    #[cfg(windows)]
+    _job: OwnedHandle,
+}
+
+impl ChildProcess {
+    #[cfg(unix)]
+    pub fn spawn(cmd: &mut Command) -> io::Result<(Child, Self)> {
+        let child = cmd.spawn()?;
+        let process = Self { pid: child.id() };
+        Ok((child, process))
+    }
+
+    #[cfg(windows)]
+    pub fn spawn(cmd: &mut Command) -> io::Result<(Child, Self)> {
+        use std::ptr::null;
+
+        // SAFETY: Null attributes create a non-inheritable handle and no name.
+        let raw_job = unsafe { CreateJobObjectW(null(), null()) };
+        if raw_job.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: CreateJobObjectW returned a valid handle owned by this process.
+        let job = unsafe { OwnedHandle::from_raw_handle(raw_job) };
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // SAFETY: The initialized limits buffer matches the information class and size.
+        if unsafe {
+            SetInformationJobObject(
+                job.as_raw_handle(),
+                JobObjectExtendedLimitInformation,
+                std::ptr::from_ref(&limits).cast(),
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+
+        // Assign the job before the main thread can start any descendants.
+        let mut child = cmd.creation_flags(CREATE_SUSPENDED).spawn()?;
+        let attach = (|| {
+            let handle = child.as_handle().try_clone_to_owned()?;
+            // SAFETY: Both handles are owned and valid for the call.
+            if unsafe { AssignProcessToJobObject(job.as_raw_handle(), handle.as_raw_handle()) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: This is the main thread handle of the child spawned suspended above.
+            if unsafe { ResumeThread(child.main_thread_handle().as_raw_handle()) } == u32::MAX {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(handle)
+        })();
+        match attach {
+            Ok(handle) => Ok((child, Self { handle, _job: job })),
+            Err(err) => {
+                let _ = child.kill();
+                Err(err)
+            }
+        }
+    }
+
+    pub fn terminate_if_alive(&self, reaped: &AtomicBool) {
+        if !reaped.load(Ordering::SeqCst) {
+            #[cfg(unix)]
+            self.signal(libc::SIGTERM);
+            #[cfg(windows)]
+            self.kill();
+        }
+    }
+
+    pub fn kill(&self) {
+        #[cfg(unix)]
+        self.signal(libc::SIGKILL);
+        #[cfg(windows)]
+        // SAFETY: The owned handle refers to this child even after it exits.
+        unsafe {
+            TerminateProcess(self.handle.as_raw_handle(), 1);
+        }
+    }
+
+    #[cfg(unix)]
+    fn signal(&self, signal: libc::c_int) {
+        if let Ok(raw_pid) = i32::try_from(self.pid) {
+            unsafe {
+                libc::kill(raw_pid, signal);
+            }
+        }
+    }
+}
+
 pub struct ActiveChild {
     pub id: u64,
-    pub pid: u32,
+    pub process: ChildProcess,
     pub stdin: Option<ChildStdin>,
     pub reaped: Arc<AtomicBool>,
     pub stopping: Arc<AtomicBool>,
@@ -92,7 +202,7 @@ pub struct HostRuntime {
     pub session_id: u64,
     pub origin: Option<String>,
     pub write_token: Option<String>,
-    pub login_env: Option<HashMap<String, String>>,
+    pub rh_environment: Option<RhEnvironment>,
     pub child: Option<ActiveChild>,
     pub status: HostStatus,
     pub status_seq: u32,
@@ -101,9 +211,11 @@ pub struct HostRuntime {
 }
 
 static RUNTIME: OnceLock<Mutex<HostRuntime>> = OnceLock::new();
+#[cfg(unix)]
 static ATEXIT_INIT: Once = Once::new();
 
 pub fn runtime() -> &'static Mutex<HostRuntime> {
+    #[cfg(unix)]
     ATEXIT_INIT.call_once(|| unsafe {
         libc::atexit(cleanup_child_on_exit);
     });
@@ -116,22 +228,13 @@ pub fn stop_child_process() {
     guard.write_token = None;
     if let Some(mut active) = guard.child.take() {
         active.stopping.store(true, Ordering::SeqCst);
-        // Drop stdin first so `--exit-on-stdin-close` exits even if SIGTERM is delayed.
+        // Close stdin before signaling the child.
         drop(active.stdin.take());
-        terminate_if_alive(active.pid, &active.reaped);
+        active.process.terminate_if_alive(&active.reaped);
     }
 }
 
-pub fn terminate_if_alive(pid: u32, reaped: &AtomicBool) {
-    if !reaped.load(Ordering::SeqCst) {
-        if let Ok(raw_pid) = i32::try_from(pid) {
-            unsafe {
-                libc::kill(raw_pid, libc::SIGTERM);
-            }
-        }
-    }
-}
-
+#[cfg(unix)]
 extern "C" fn cleanup_child_on_exit() {
     if let Some(rt) = RUNTIME.get() {
         if let Ok(mut guard) = rt.try_lock() {
@@ -140,7 +243,7 @@ extern "C" fn cleanup_child_on_exit() {
             if let Some(mut active) = guard.child.take() {
                 active.stopping.store(true, Ordering::SeqCst);
                 drop(active.stdin.take());
-                terminate_if_alive(active.pid, &active.reaped);
+                active.process.terminate_if_alive(&active.reaped);
             }
         }
     }

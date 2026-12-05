@@ -1,7 +1,12 @@
 use serde::Deserialize;
 use serde_json::Value;
+#[cfg(any(unix, test))]
 use std::collections::HashMap;
+use std::io;
 use std::path::Path;
+#[cfg(any(windows, test))]
+use std::path::PathBuf;
+use std::process::Command;
 
 pub const SUPPORTED_PROTOCOL: u32 = 4;
 pub const OPERATOR_SERVICE: &str = "repo-harness-operator";
@@ -9,10 +14,67 @@ pub const DEEP_LINK_FRAGMENT_MAX_CHARS: usize = 2_048;
 #[cfg(test)]
 const DEV_ACTIVITY_PROJECTION: &str = "repo-harness.dev-activity.v2";
 
+pub const CLI_NOT_FOUND: &str = "cli_not_found";
+#[cfg(unix)]
+pub const CLI_NOT_FOUND_ACTION: &str =
+    r#"Install rh so that "rh" runs in Terminal, then reopen the app."#;
+#[cfg(any(windows, test))]
+const WINDOWS_CLI_NOT_FOUND_ACTION: &str =
+    r#"Install rh so that "rh" runs in PowerShell, then reopen the app."#;
+#[cfg(windows)]
+pub const CLI_NOT_FOUND_ACTION: &str = WINDOWS_CLI_NOT_FOUND_ACTION;
+#[cfg(unix)]
+pub const CLI_NOT_FOUND_DETAIL: &str = "rh is not on the login shell PATH";
+#[cfg(windows)]
+pub const CLI_NOT_FOUND_DETAIL: &str = "rh.exe and rh.cmd are not on the app process PATH";
+
+#[cfg(any(windows, test))]
+fn resolve_windows_rh(
+    dirs: impl IntoIterator<Item = PathBuf>,
+    mut is_file: impl FnMut(&Path) -> bool,
+) -> io::Result<PathBuf> {
+    for dir in dirs {
+        for program in ["rh.exe", "rh.cmd"] {
+            let candidate = dir.join(program);
+            if is_file(&candidate) {
+                return Ok(candidate);
+            }
+        }
+    }
+    Err(io::Error::new(io::ErrorKind::NotFound, WINDOWS_CLI_NOT_FOUND_ACTION))
+}
+
+#[cfg(unix)]
+pub type RhEnvironment = HashMap<String, String>;
+
+#[cfg(windows)]
+#[derive(Clone)]
+pub struct RhEnvironment;
+
+#[cfg(unix)]
+pub fn rh_command(env: &RhEnvironment) -> io::Result<Command> {
+    let mut cmd = Command::new("rh");
+    cmd.env_clear().envs(env.iter());
+    Ok(cmd)
+}
+
+#[cfg(windows)]
+pub fn rh_command(_: &RhEnvironment) -> io::Result<Command> {
+    let path = std::env::var_os("PATH");
+    let dirs = path
+        .iter()
+        .flat_map(std::env::split_paths)
+        .filter_map(|dir| std::path::absolute(dir).ok());
+    let found = resolve_windows_rh(dirs, Path::is_file)?;
+    Ok(Command::new(found))
+}
+
+#[cfg(unix)]
 pub fn login_shell_command(marker: &str) -> String {
     format!("printf '%s' '{marker}'; /usr/bin/env -0; printf '%s' '{marker}'")
 }
 
+#[cfg(any(unix, test))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoginShellParse {
     Complete(HashMap<String, String>),
@@ -20,6 +82,7 @@ pub enum LoginShellParse {
     Invalid(&'static str),
 }
 
+#[cfg(any(unix, test))]
 pub fn parse_login_shell_output(stdout: &str, marker: &str) -> LoginShellParse {
     let Some(start) = stdout.find(marker) else {
         return LoginShellParse::Incomplete;
@@ -314,6 +377,32 @@ mod tests {
     }
 
     #[test]
+    fn windows_rh_resolution_checks_each_path_entry_exe_then_cmd() {
+        let dirs = [PathBuf::from("first"), PathBuf::from("second")];
+        let first_exe = dirs[0].join("rh.exe");
+        let first_cmd = dirs[0].join("rh.cmd");
+        let second_exe = dirs[1].join("rh.exe");
+        assert_eq!(
+            resolve_windows_rh(dirs.clone(), |_| true).unwrap(),
+            first_exe,
+        );
+        assert_eq!(
+            resolve_windows_rh(dirs, |candidate| candidate == first_cmd || candidate == second_exe).unwrap(),
+            first_cmd,
+        );
+    }
+
+    #[test]
+    fn windows_rh_resolution_returns_the_powershell_action_when_no_candidate_matches() {
+        let err = resolve_windows_rh([PathBuf::from("first")], |_| false).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        assert_eq!(
+            err.to_string(),
+            r#"Install rh so that "rh" runs in PowerShell, then reopen the app."#,
+        );
+    }
+
+    #[test]
     fn handshake_requires_exact_protocol_4_loopback_and_clean_token() {
         let valid = r#"{"url":"http://127.0.0.1:43210","write_token":"abc_DEF-123","protocol":4}"#;
         let hs = parse_serve_handshake(valid).expect("valid handshake");
@@ -370,14 +459,18 @@ mod tests {
         assert!(decode_open_worktree_request("repo_xyz", &wt, "editor").is_none());
         assert!(decode_open_worktree_request(repo, &wt, "finder").is_none());
 
+        #[cfg(unix)]
+        let absolute_path = "/tmp/wt-1";
+        #[cfg(windows)]
+        let absolute_path = "C:/tmp/wt-1";
         let valid_out = json!({
             "protocol": 1,
             "kind": "operator_worktree_path",
             "repository_id": repo,
             "worktree_id": wt,
-            "path": "/tmp/wt-1"
+            "path": absolute_path
         }).to_string();
-        assert_eq!(decode_worktree_path_output(&valid_out, &req), Some("/tmp/wt-1".to_owned()));
+        assert_eq!(decode_worktree_path_output(&valid_out, &req), Some(absolute_path.to_owned()));
 
         let rel_out = json!({
             "protocol": 1,

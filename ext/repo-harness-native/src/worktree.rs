@@ -1,14 +1,16 @@
 use crate::async_bridge::run_blocking;
 use crate::contract::{
-    decode_cli_error_code, decode_open_worktree_request, decode_worktree_path_output, OpenTarget,
-    OpenWorktreeRequest,
+    CLI_NOT_FOUND, CLI_NOT_FOUND_ACTION, CLI_NOT_FOUND_DETAIL, OpenTarget, OpenWorktreeRequest,
+    RhEnvironment, decode_cli_error_code, decode_open_worktree_request, decode_worktree_path_output,
+    rh_command,
 };
-use crate::state::runtime;
+use crate::state::{ChildProcess, runtime};
 use nsh_core::file_dialog::{FileFilter, OpenDialog, SaveDialog};
 use nsh_core::prelude::{data_dir, pick_paths, pick_save_path, JsObject};
 use serde_json::{json, Value};
-use std::collections::HashMap;
-use std::io::Read;
+use std::io::{self, Read};
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -16,7 +18,21 @@ use std::time::{Duration, Instant};
 
 const WORKTREE_PATH_TIMEOUT: Duration = Duration::from_secs(10);
 const OUTPUT_MAX_CHARS: usize = 16_384;
+#[cfg(target_os = "macos")]
 const TERMINAL_APP: &str = "Terminal";
+#[cfg(windows)]
+const TERMINAL_APP: &str = "wt.exe";
+#[cfg(target_os = "linux")]
+const TERMINAL_APP: &str = "x-terminal-emulator";
+
+#[cfg(target_os = "macos")]
+const EDITOR_PATH_DESCRIPTION: &str = "an .app bundle";
+#[cfg(windows)]
+const EDITOR_PATH_DESCRIPTION: &str = "an .exe file";
+#[cfg(target_os = "linux")]
+const EDITOR_PATH_DESCRIPTION: &str = "an executable file";
+#[cfg(not(target_os = "macos"))]
+const CHOOSE_EDITOR_REPAIR: &str = "Choose another editor with Repo Harness > Choose Editor…, then try again.";
 
 #[derive(Debug, Clone, Default, PartialEq, JsObject)]
 pub struct NativeActionResult {
@@ -75,6 +91,26 @@ fn preferences_file_path() -> Result<PathBuf, NativeActionResult> {
         })
 }
 
+#[cfg(target_os = "macos")]
+fn valid_editor_path(path: &str) -> bool {
+    path.starts_with('/') && path.ends_with(".app")
+}
+
+#[cfg(windows)]
+fn valid_editor_path(path: &str) -> bool {
+    let path = Path::new(path);
+    path.is_absolute() && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+}
+
+#[cfg(target_os = "linux")]
+fn valid_editor_path(path: &str) -> bool {
+    let path = Path::new(path);
+    path.is_absolute()
+        && path.metadata().is_ok_and(|metadata| {
+            metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+        })
+}
+
 fn read_editor_preference(file: &Path) -> Result<Option<String>, NativeActionResult> {
     let text = match std::fs::read_to_string(file) {
         Ok(content) => content,
@@ -104,7 +140,7 @@ fn read_editor_preference(file: &Path) -> Result<Option<String>, NativeActionRes
 
     let editor = parsed.as_object().and_then(|o| o.get("editor_app")).and_then(Value::as_str);
     match editor {
-        Some(path) if path.starts_with('/') && path.ends_with(".app") => Ok(Some(path.to_owned())),
+        Some(path) if valid_editor_path(path) => Ok(Some(path.to_owned())),
         _ => Err(NativeActionResult::err(
             "open_failed",
             &format!(
@@ -112,7 +148,7 @@ fn read_editor_preference(file: &Path) -> Result<Option<String>, NativeActionRes
                 file.display()
             ),
             format!(
-                "{}: editor_app is not the absolute path of an .app bundle",
+                "{}: editor_app is not the absolute path of {EDITOR_PATH_DESCRIPTION}",
                 file.display()
             ),
         )),
@@ -145,14 +181,12 @@ pub async fn choose_editor() -> NativeActionResult {
         Err(err) => return err,
     };
 
-    let picked = pick_paths(
-        OpenDialog::files()
-            .title("Choose Editor")
-            .button_label("Choose")
-            .directory("/Applications")
-            .filter(FileFilter::new("Applications", ["app"])),
-    )
-    .await;
+    let dialog = OpenDialog::files().title("Choose Editor").button_label("Choose");
+    #[cfg(target_os = "macos")]
+    let dialog = dialog.directory("/Applications").filter(FileFilter::new("Applications", ["app"]));
+    #[cfg(windows)]
+    let dialog = dialog.directory(r"C:\Program Files").filter(FileFilter::new("Executables", ["exe"]));
+    let picked = pick_paths(dialog).await;
 
     let path = match picked {
         Ok(Some(paths)) if !paths.is_empty() => paths[0].to_string_lossy().into_owned(),
@@ -165,6 +199,15 @@ pub async fn choose_editor() -> NativeActionResult {
             )
         }
     };
+
+    #[cfg(not(target_os = "macos"))]
+    if !valid_editor_path(&path) {
+        return NativeActionResult::err(
+            "open_failed",
+            CHOOSE_EDITOR_REPAIR,
+            format!("The selected path must be the absolute path of {EDITOR_PATH_DESCRIPTION}."),
+        );
+    }
 
     match write_editor_preference(&pref_file, &path) {
         Ok(()) => NativeActionResult::success(Some(path)),
@@ -214,23 +257,12 @@ struct CmdOutput {
     stderr: String,
 }
 
-fn run_bounded_command(
-    program: &str,
-    args: &[&str],
-    env: Option<&HashMap<String, String>>,
-    timeout: Duration,
-) -> std::io::Result<CmdOutput> {
-    let mut cmd = Command::new(program);
-    cmd.args(args)
-        .stdin(Stdio::null())
+fn run_bounded_command(cmd: &mut Command, timeout: Duration) -> io::Result<CmdOutput> {
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if let Some(vars) = env {
-        cmd.env_clear().envs(vars.iter());
-    }
 
-    let mut child = cmd.spawn()?;
-    let pid = child.id();
+    let (mut child, process) = ChildProcess::spawn(cmd)?;
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
 
@@ -247,16 +279,14 @@ fn run_bounded_command(
         Ok(res) => Some(res?),
         Err(mpsc::RecvTimeoutError::Timeout) => {
             timed_out = true;
-            if let Ok(raw) = i32::try_from(pid) {
-                unsafe {
-                    libc::kill(raw, libc::SIGKILL);
-                }
-            }
+            process.kill();
             let _ = done_rx.recv_timeout(Duration::from_secs(2));
             None
         }
         Err(mpsc::RecvTimeoutError::Disconnected) => None,
     };
+    #[cfg(windows)]
+    drop(process); // Close the job before joining readers whose pipes may be held by descendants.
     let _ = wait_handle.join();
     let stdout_str = stdout_handle.join().unwrap_or_default();
     let stderr_str = stderr_handle.join().unwrap_or_default();
@@ -299,7 +329,7 @@ const OUTPUT_TAIL_CAP: usize = OUTPUT_MAX_CHARS;
 
 fn lookup_worktree_path(
     req: &OpenWorktreeRequest,
-    env: &HashMap<String, String>,
+    env: &RhEnvironment,
 ) -> Result<String, NativeActionResult> {
     let args = [
         "worktrees",
@@ -309,13 +339,15 @@ fn lookup_worktree_path(
         "--worktree",
         req.worktree_id.as_str(),
     ];
-    let out = match run_bounded_command("rh", &args, Some(env), WORKTREE_PATH_TIMEOUT) {
+    let output = rh_command(env)
+        .and_then(|mut cmd| run_bounded_command(cmd.args(args), WORKTREE_PATH_TIMEOUT));
+    let out = match output {
         Ok(output) => output,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             return Err(NativeActionResult::err(
-                "cli_not_found",
-                r#"Install rh so that "rh" runs in Terminal, then reopen the app."#,
-                "rh is not on the login shell PATH",
+                CLI_NOT_FOUND,
+                CLI_NOT_FOUND_ACTION,
+                CLI_NOT_FOUND_DETAIL,
             ))
         }
         Err(err) => {
@@ -368,13 +400,16 @@ pub async fn open_worktree(
 
     let env = {
         let guard = runtime().lock().unwrap_or_else(|e| e.into_inner());
-        guard.login_env.clone()
+        guard.rh_environment.clone()
     };
     let Some(env) = env else {
         return NativeActionResult::err(
             "server_unavailable",
             "Wait for startup to complete, then try again.",
+            #[cfg(unix)]
             "Login shell environment is not initialized yet.",
+            #[cfg(windows)]
+            "The rh command is not initialized yet.",
         );
     };
 
@@ -384,22 +419,22 @@ pub async fn open_worktree(
         Err(err) => return err,
     };
 
-    let app = match req.target {
-        OpenTarget::Terminal => TERMINAL_APP.to_owned(),
+    let editor = match req.target {
+        OpenTarget::Terminal => None,
         OpenTarget::Editor => {
             let pref_file = match preferences_file_path() {
                 Ok(p) => p,
                 Err(err) => return err,
             };
             match read_editor_preference(&pref_file) {
-                Ok(Some(existing)) => existing,
+                Ok(Some(existing)) => Some(existing),
                 Ok(None) => {
                     let chosen = choose_editor().await;
                     if !chosen.ok {
                         return chosen;
                     }
                     match chosen.value {
-                        Some(v) => v,
+                        Some(v) => Some(v),
                         None => return NativeActionResult::cancelled(),
                     }
                 }
@@ -408,43 +443,70 @@ pub async fn open_worktree(
         }
     };
 
-    let target_kind = req.target;
-    run_blocking(move || {
-        match run_bounded_command(
-            "/usr/bin/open",
-            &["-a", &app, &path],
-            None,
-            WORKTREE_PATH_TIMEOUT,
-        ) {
-            Ok(out) if !out.timed_out && out.code == Some(0) => {
-                NativeActionResult::success(Some(path))
-            }
-            Ok(out) => {
-                let reason = out.stderr.trim();
-                let detail = if reason.is_empty() {
-                    format!(
-                        "open -a {app}: {}",
-                        out.code.map_or_else(|| "timeout".to_owned(), |c| format!("exit {c}"))
-                    )
-                } else {
-                    format!("open -a {app}: {reason}")
-                };
-                NativeActionResult::err(
-                    "open_failed",
-                    if target_kind == OpenTarget::Terminal {
-                        "Check that Terminal opens, then try again."
-                    } else {
-                        "Choose another editor with Repo Harness > Choose Editor…, then try again."
-                    },
-                    detail,
+    run_blocking(move || launch_worktree(path, editor)).await
+}
+
+#[cfg(target_os = "macos")]
+fn launch_worktree(path: String, editor: Option<String>) -> NativeActionResult {
+    let app = editor.as_deref().unwrap_or(TERMINAL_APP);
+    match run_bounded_command(
+        Command::new("/usr/bin/open").args(["-a", app, &path]),
+        WORKTREE_PATH_TIMEOUT,
+    ) {
+        Ok(out) if !out.timed_out && out.code == Some(0) => NativeActionResult::success(Some(path)),
+        Ok(out) => {
+            let reason = out.stderr.trim();
+            let detail = if reason.is_empty() {
+                format!(
+                    "open -a {app}: {}",
+                    out.code.map_or_else(|| "timeout".to_owned(), |c| format!("exit {c}"))
                 )
-            }
-            Err(err) => NativeActionResult::err(
+            } else {
+                format!("open -a {app}: {reason}")
+            };
+            NativeActionResult::err(
                 "open_failed",
-                "Try again. If it fails again, reopen the app.",
-                err.to_string(),
-            ),
+                if editor.is_none() {
+                    "Check that Terminal opens, then try again."
+                } else {
+                    "Choose another editor with Repo Harness > Choose Editor…, then try again."
+                },
+                detail,
+            )
         }
-    })
-    .await
+        Err(err) => NativeActionResult::err(
+            "open_failed",
+            "Try again. If it fails again, reopen the app.",
+            err.to_string(),
+        ),
+    }
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn launch_worktree(path: String, editor: Option<String>) -> NativeActionResult {
+    let (mut cmd, next_action) = if let Some(editor) = editor {
+        let mut cmd = Command::new(editor);
+        cmd.arg(&path);
+        (cmd, CHOOSE_EDITOR_REPAIR.to_owned())
+    } else {
+        let mut cmd = Command::new(TERMINAL_APP);
+        #[cfg(windows)]
+        cmd.args(["-d", &path]);
+        #[cfg(target_os = "linux")]
+        cmd.current_dir(&path);
+        (cmd, format!("Check that {TERMINAL_APP} is installed and on PATH, then try again."))
+    };
+    match cmd.spawn() {
+        Ok(child) => {
+            #[cfg(target_os = "linux")]
+            std::thread::spawn(move || {
+                let mut child = child;
+                let _ = child.wait();
+            });
+            #[cfg(windows)]
+            drop(child);
+            NativeActionResult::success(Some(path))
+        }
+        Err(err) => NativeActionResult::err("open_failed", &next_action, err.to_string()),
+    }
 }

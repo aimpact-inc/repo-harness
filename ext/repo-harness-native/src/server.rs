@@ -1,26 +1,31 @@
 use crate::async_bridge::run_blocking;
 use crate::contract::{
-    check_health, login_shell_command, parse_login_shell_output, parse_serve_handshake,
-    HealthCheck, LoginShellParse, ServeHandshake, SUPPORTED_PROTOCOL,
+    CLI_NOT_FOUND, CLI_NOT_FOUND_ACTION, CLI_NOT_FOUND_DETAIL, HealthCheck, RhEnvironment,
+    SUPPORTED_PROTOCOL, ServeHandshake, check_health, parse_serve_handshake, rh_command,
 };
+#[cfg(unix)]
+use crate::contract::{LoginShellParse, login_shell_command, parse_login_shell_output};
 use crate::state::{
-    current_host_status, mark_child_exited, runtime, set_host_status, stop_child_process,
-    terminate_if_alive, ActiveChild, HostStatus,
+    ActiveChild, ChildProcess, HostStatus, current_host_status, mark_child_exited, runtime,
+    set_host_status, stop_child_process,
 };
 use serde_json::Value;
-use std::collections::HashMap;
 use std::io::{BufReader, Read};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{ChildStdin, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(unix)]
+use std::time::Instant;
 
+#[cfg(unix)]
 const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_millis(10_000);
 const SERVE_HANDSHAKE_TIMEOUT: Duration = Duration::from_millis(30_000);
 const HEALTH_TIMEOUT: Duration = Duration::from_millis(5_000);
 const OUTPUT_TAIL_CHARS: usize = 2_000;
 const HANDSHAKE_LINE_MAX_BYTES: usize = 8_192;
 
+#[cfg(unix)]
 const SHELL_REPAIR: &str =
     r#"Check that "$SHELL -ilc true" finishes quickly in Terminal, then reopen the app."#;
 const SERVE_REPAIR: &str =
@@ -49,7 +54,8 @@ fn push_tail_chars(buf: &mut String, chunk: &str, max_chars: usize) {
     }
 }
 
-fn read_login_shell_env() -> Result<HashMap<String, String>, StartError> {
+#[cfg(unix)]
+fn read_login_shell_env() -> Result<RhEnvironment, StartError> {
     let shell = std::env::var("SHELL").unwrap_or_default();
     if shell.is_empty() {
         return Err(StartError::new(
@@ -61,7 +67,7 @@ fn read_login_shell_env() -> Result<HashMap<String, String>, StartError> {
     let marker = format!("repo-harness-desktop-env-{}", uuid::Uuid::new_v4());
     let cmd_str = login_shell_command(&marker);
 
-    let mut child = Command::new(&shell)
+    let mut child = std::process::Command::new(&shell)
         .args(["-ilc", &cmd_str])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -222,7 +228,7 @@ fn format_exit_status(status: &std::process::ExitStatus) -> String {
 
 struct SpawnedServer {
     session_id: u64,
-    pid: u32,
+    process: ChildProcess,
     stdin: Option<ChildStdin>,
     reaped: Arc<AtomicBool>,
     stopping: Arc<AtomicBool>,
@@ -233,29 +239,28 @@ struct SpawnedServer {
 
 fn spawn_and_verify_server(
     session_id: u64,
-    env: &HashMap<String, String>,
+    env: &RhEnvironment,
 ) -> Result<SpawnedServer, StartError> {
-    let mut cmd = Command::new("rh");
-    cmd.args(["operator", "serve", "--port", "0", "--exit-on-stdin-close"])
-        .env_clear()
-        .envs(env.iter())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    let mut child: Child = cmd.spawn().map_err(|err| {
+    let spawned = rh_command(env).and_then(|mut cmd| {
+        ChildProcess::spawn(
+            cmd.args(["operator", "serve", "--port", "0", "--exit-on-stdin-close"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped()),
+        )
+    });
+    let (mut child, process) = spawned.map_err(|err| {
         if err.kind() == std::io::ErrorKind::NotFound {
             StartError::new(
-                "cli_not_found",
-                r#"Install rh so that "rh" runs in Terminal, then reopen the app."#,
-                Some("rh is not on the login shell PATH".to_owned()),
+                CLI_NOT_FOUND,
+                CLI_NOT_FOUND_ACTION,
+                Some(CLI_NOT_FOUND_DETAIL.to_owned()),
             )
         } else {
             StartError::new("serve_start_failed", SERVE_REPAIR, Some(err.to_string()))
         }
     })?;
 
-    let pid = child.id();
     let stdin = child.stdin.take();
     let stdout = child.stdout.take().ok_or_else(|| {
         StartError::new(
@@ -362,7 +367,7 @@ fn spawn_and_verify_server(
     let terminate_early = |stdin_opt: &mut Option<ChildStdin>| {
         stopping.store(true, Ordering::SeqCst);
         drop(stdin_opt.take());
-        terminate_if_alive(pid, &reaped);
+        process.terminate_if_alive(&reaped);
     };
 
     let mut stdin_holder = stdin;
@@ -417,7 +422,7 @@ fn spawn_and_verify_server(
 
     Ok(SpawnedServer {
         session_id,
-        pid,
+        process,
         stdin: stdin_holder,
         reaped,
         stopping,
@@ -504,14 +509,17 @@ pub async fn start_host() -> HostStatus {
     let (session_id, cached_env) = {
         let mut guard = runtime().lock().unwrap_or_else(|e| e.into_inner());
         guard.session_id = guard.session_id.saturating_add(1);
-        (guard.session_id, guard.login_env.clone())
+        (guard.session_id, guard.rh_environment.clone())
     };
     set_host_status(HostStatus::starting());
 
-    let started = run_blocking(move || -> Result<(HashMap<String, String>, SpawnedServer), StartError> {
+    let started = run_blocking(move || -> Result<(RhEnvironment, SpawnedServer), StartError> {
         let env = match cached_env {
             Some(existing) => existing,
+            #[cfg(unix)]
             None => read_login_shell_env()?,
+            #[cfg(windows)]
+            None => RhEnvironment,
         };
         let spawned = spawn_and_verify_server(session_id, &env)?;
         Ok((env, spawned))
@@ -528,14 +536,14 @@ pub async fn start_host() -> HostStatus {
             let stale = {
                 let mut guard = runtime().lock().unwrap_or_else(|e| e.into_inner());
                 if guard.session_id != spawned.session_id {
-                    Some((spawned.pid, spawned.reaped, spawned.stdin))
+                    Some((spawned.process, spawned.reaped, spawned.stdin))
                 } else {
-                    guard.login_env = Some(env);
+                    guard.rh_environment = Some(env);
                     guard.origin = Some(origin.clone());
                     guard.write_token = Some(spawned.handshake.write_token.clone());
                     guard.child = Some(ActiveChild {
                         id: spawned.session_id,
-                        pid: spawned.pid,
+                        process: spawned.process,
                         stdin: spawned.stdin,
                         reaped: spawned.reaped,
                         stopping: spawned.stopping,
@@ -544,10 +552,10 @@ pub async fn start_host() -> HostStatus {
                 }
             };
 
-            if let Some((pid, reaped, stdin)) = stale {
+            if let Some((process, reaped, stdin)) = stale {
                 stopping_flag.store(true, Ordering::SeqCst);
                 drop(stdin);
-                terminate_if_alive(pid, &reaped);
+                process.terminate_if_alive(&reaped);
                 let stopped = HostStatus::stopped();
                 set_host_status(stopped.clone());
                 return stopped;
