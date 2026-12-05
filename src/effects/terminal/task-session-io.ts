@@ -3,12 +3,38 @@
 import { constants, closeSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { dirname, isAbsolute, join, relative } from 'node:path';
+import { createRequire } from 'node:module';
+import { dirname, join, posix, win32 } from 'node:path';
 
-export function processIdentity(pid: number): string {
+declare const REPO_HARNESS_SINGLE_FILE_BUNDLE: boolean | undefined;
+const IS_SINGLE_FILE_HOOK_BUNDLE = typeof REPO_HARNESS_SINGLE_FILE_BUNDLE === 'boolean' && REPO_HARNESS_SINGLE_FILE_BUNDLE;
+
+export interface SessionProcessPorts {
+  readonly platform?: NodeJS.Platform;
+  readonly windowsStartTime?: (pid: number) => string | null;
+  readonly execFile?: (file: string, args: readonly string[], options: { encoding: 'utf8' }) => string;
+}
+
+function windowsStartTime(pid: number): string | null {
+  // Only Bun reaches the Windows probe. Keep Bun's FFI out of the Node OAR bundle.
+  const load = createRequire(import.meta.url);
+  const { readProcessStartTime } = load(IS_SINGLE_FILE_HOOK_BUNDLE
+    ? '../src/effects/locking/process-start-time.ts'
+    : '../locking/process-start-time.ts') as typeof import('../locking/process-start-time');
+  return readProcessStartTime(pid);
+}
+
+export function readSessionProcessIdentity(pid: number, ports: SessionProcessPorts): string | null {
   if (!Number.isSafeInteger(pid) || pid < 1) throw new Error('task_agent_invalid_process');
-  const identity = execFileSync('ps', ['-p', String(pid), '-o', 'pid=,pgid=,lstart=,comm='], { encoding: 'utf8' }).trim();
-  if (!identity) throw new Error('task_agent_process_identity_lost');
+  if ((ports.platform ?? process.platform) === 'win32') return (ports.windowsStartTime ?? windowsStartTime)(pid);
+  const execFile: NonNullable<SessionProcessPorts['execFile']> = ports.execFile ?? execFileSync;
+  const identity = execFile('ps', ['-p', String(pid), '-o', 'pid=,pgid=,lstart=,comm='], { encoding: 'utf8' }).trim();
+  return identity || null;
+}
+
+export function processIdentity(pid: number, ports: SessionProcessPorts = {}): string {
+  const identity = readSessionProcessIdentity(pid, ports);
+  if (identity === null) throw new Error('task_agent_process_identity_lost');
   return identity;
 }
 export function readSessionArtifact<T>(path: string): T {
@@ -18,20 +44,25 @@ export function readSessionArtifact<T>(path: string): T {
 export function writeSessionArtifact(path: string, value: unknown, immutable = true): void {
   writeSessionBytes(path, `${JSON.stringify(value, null, 2)}\n`, immutable);
 }
-export function writeSessionBytes(path: string, bytes: string, immutable = true): void {
+export function writeSessionBytes(path: string, bytes: string, immutable = true, platform = process.platform): void {
   const temporary = `${path}.${randomUUID()}.tmp`;
   const fd = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
   try { writeFileSync(fd, bytes); fsyncSync(fd); } finally { closeSync(fd); }
   try { if (immutable) linkSync(temporary, path); else renameSync(temporary, path); }
   finally { if (existsSync(temporary)) unlinkSync(temporary); }
+  if (platform === 'win32') return;
   const directory = openSync(dirname(path), constants.O_RDONLY);
   try { fsyncSync(directory); } finally { closeSync(directory); }
 }
-export function ensureSessionDirectory(root: string, path: string): void {
-  const parts = relative(root, path).split('/');
-  if (parts.includes('..') || isAbsolute(relative(root, path))) throw new Error('task_agent_unsafe_directory');
+export function sessionDirectoryParts(root: string, path: string, platform: NodeJS.Platform): string[] {
+  const { relative, isAbsolute, sep } = platform === 'win32' ? win32 : posix;
+  const rel = relative(root, path);
+  if (rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel)) throw new Error('task_agent_unsafe_directory');
+  return rel.split(sep);
+}
+export function ensureSessionDirectory(root: string, path: string, platform = process.platform): void {
   let current = root;
-  for (const part of parts) {
+  for (const part of sessionDirectoryParts(root, path, platform)) {
     current = join(current, part);
     try { mkdirSync(current, { mode: 0o700 }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
     if (!lstatSync(current).isDirectory() || lstatSync(current).isSymbolicLink()) throw new Error('task_agent_unsafe_directory');

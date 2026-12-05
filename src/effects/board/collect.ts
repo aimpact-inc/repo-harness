@@ -793,6 +793,17 @@ async function readRestRollupAsync(
   ]);
   const checks = rawChecks.map(row => decodeRestCheckRun(row, headSha));
   const statuses = rawStatuses.map(decodeRestStatus);
+  return [...await readRestCheckRunRollup(gh, repository, headSha, checks, workflowNames), ...statuses];
+}
+
+/** Attach workflow names and events to decoded REST check runs before selecting the newest reports. */
+export async function readRestCheckRunRollup(
+  gh: LeafGhAsync,
+  repository: string,
+  headSha: string,
+  checks: readonly ReturnType<typeof decodeRestCheckRun>[],
+  workflowNames = workflowNameReaderAsync(gh, repository),
+): Promise<readonly BoardRollupContextV1[]> {
   let workflows = new Map<number, { readonly name: string; readonly event: string }>();
   if (checks.some(check => check.actions)) {
     const [rawRuns, names] = await allSettledOrThrow([
@@ -806,7 +817,7 @@ async function readRestRollupAsync(
       return [run.suite_id, { name, event: run.event }] as const;
     }));
   }
-  return assembleRollup(checks, workflows, statuses);
+  return assembleRollup(checks, workflows, []);
 }
 
 function readPullRequestComments(input: GhInput, repository: string, number: number, count: number): BoardCommentPageV1 {
