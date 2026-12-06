@@ -175,7 +175,7 @@ function manifestAllowsReceipt(raw: string, packageDir: string): { safe: boolean
       }
     }
   }
-  if (parsed.gypfile !== false && hasBindingGyp(packageDir)) {
+  if (hasBindingGyp(packageDir)) {
     return { safe: false, hasWorkspaces: false };
   }
   if (parsed.trustedDependencies !== undefined) {
