@@ -1038,6 +1038,7 @@ export async function runReview(input: ReviewInput): Promise<ReviewResultV1> {
       repo_root: input.repo_root,
       parent: input.parent,
       host: input.host,
+      ...(input.env === undefined ? {} : { env: input.env }),
       ...(input.gh_bin === undefined ? {} : { gh_bin: input.gh_bin }),
       ...(input.timeout_ms === undefined ? {} : { timeout_ms: input.timeout_ms }),
       ...(input.gh_runner === undefined ? {} : { gh_runner: input.gh_runner }),

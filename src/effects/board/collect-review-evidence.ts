@@ -215,11 +215,17 @@ export async function tierEvidenceAsync(runGh: RunGhAsync, repository: string, r
  * identity and stack fences of each read stay. A failure is not stored. The
  * answers live only as long as this function's return value.
  */
-export function boardReadinessTransport(runGh: RunGh, repository: string): GhRunner {
+export function boardReadinessTransport(runGh: RunGh, repository: string, seedRepositoryJson?: string): GhRunner {
   const root = `repos/${repository}`;
+  const rulesPrefix = `${root}/rules/branches/`;
   const reusable = (args: readonly string[]): boolean => (args[0] === 'repo' && args[1] === 'view')
-    || (args.length === 4 && args[0] === 'api' && args[1] === root && args[2] === '--hostname' && args[3] === 'github.com');
+    || (args.length === 4 && args[0] === 'api' && args[1] === root && args[2] === '--hostname' && args[3] === 'github.com')
+    || (args.length === 6 && args[0] === 'api' && args[1]?.startsWith(rulesPrefix) === true
+      && args[2] === '--paginate' && args[3] === '--slurp' && args[4] === '--hostname' && args[5] === 'github.com');
   const answers = new Map<string, ReturnType<GhRunner>>();
+  if (seedRepositoryJson !== undefined) {
+    answers.set(JSON.stringify(['api', root, '--hostname', 'github.com']), { status: 0, stdout: seedRepositoryJson, stderr: '' });
+  }
   return (args) => {
     const key = reusable(args) ? JSON.stringify(args) : null;
     const stored = key === null ? undefined : answers.get(key);

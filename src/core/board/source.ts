@@ -138,7 +138,27 @@ export interface BoardPullRequestCandidateMetaV1 {
   readonly updated_at: string | null;
 }
 
-function restAppOrigin(value: unknown, label: string): Pick<BoardCommentV1, 'performed_via_github_app'> {
+export function mergePrCandidateMeta(
+  target: Map<number, BoardPullRequestCandidateMetaV1>,
+  entry: BoardPullRequestCandidateMetaV1,
+): void {
+  const existing = target.get(entry.number);
+  if (existing === undefined) {
+    target.set(entry.number, entry);
+    return;
+  }
+  const state = existing.state === 'open' || entry.state === 'open'
+    ? 'open'
+    : existing.state === 'closed' && entry.state === 'closed'
+      ? 'closed'
+      : null;
+  const updated_at = existing.updated_at !== null && entry.updated_at !== null && existing.updated_at === entry.updated_at
+    ? existing.updated_at
+    : null;
+  target.set(entry.number, { number: entry.number, state, updated_at });
+}
+
+export function restAppOrigin(value: unknown, label: string): Pick<BoardCommentV1, 'performed_via_github_app'> {
   if (value === undefined) return {};
   return { performed_via_github_app: value === null ? null : { slug: str(obj(value, label).slug, `${label}.slug`) } };
 }

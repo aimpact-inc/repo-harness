@@ -21,6 +21,7 @@ import {
   type BoardSubIssueReadV1,
 } from '../../core/board/source';
 import { decodeRestCheckRun, decodeRestStatus } from '../../core/board/source-pull-request';
+import { isRecord } from '../../core/evidence/is-record';
 import { gitExecFile, gitSpawnSync, withoutRepositorySelectingGitEnv } from '../git/runner';
 import {
   BoardCollectError,
@@ -84,32 +85,52 @@ export async function dailyRunAsync(gh: LeafGhAsync, repository: string, branch:
   return decodeDailyRun(body, branch);
 }
 
+export interface BaseProtectionReadV1 {
+  readonly contexts: BoardRequiredContextsV1;
+  /** Raw `required_status_checks` from a successful protection read, reused by merge readiness. */
+  readonly required_status_checks?: Record<string, unknown>;
+}
+
+function decodeBaseProtection(body: unknown, base: string): BaseProtectionReadV1 {
+  const contexts = decodeRequiredContexts(body, base);
+  const rawChecks = isRecord(body) && isRecord(body.required_status_checks) ? body.required_status_checks : undefined;
+  return rawChecks === undefined ? { contexts } : { contexts, required_status_checks: rawChecks };
+}
+
 /**
  * The required status contexts of one base branch: `required_status_checks.contexts` of its protection, the read that the publication
  * readiness also makes. GitHub is the only authority for the names, so a failed read or a missing, empty or non-string list is
  * `unavailable`, never a default name.
  */
-export function requiredContexts(input: GhInput, repository: string, base: string): BoardRequiredContextsV1 {
+export function readBaseProtection(input: GhInput, repository: string, base: string): BaseProtectionReadV1 {
   let body: unknown;
   try {
     body = readGhJson(input, ['api', '--hostname', 'github.com', `repos/${repository}/branches/${encodeURIComponent(base)}/protection`]);
   } catch (error) {
     // Every failed protection read, an output-limit one included, is the board state `unavailable`; the message keeps the cause.
-    if (error instanceof BoardCollectError) return { status: 'unavailable', reason: error.message };
+    if (error instanceof BoardCollectError) return { contexts: { status: 'unavailable', reason: error.message } };
     throw error;
   }
-  return decodeRequiredContexts(body, base);
+  return decodeBaseProtection(body, base);
 }
 
-export async function requiredContextsAsync(gh: LeafGhAsync, repository: string, base: string): Promise<BoardRequiredContextsV1> {
+export async function readBaseProtectionAsync(gh: LeafGhAsync, repository: string, base: string): Promise<BaseProtectionReadV1> {
   let body: unknown;
   try {
     body = await readGhJsonWith(gh, ['api', '--hostname', 'github.com', `repos/${repository}/branches/${encodeURIComponent(base)}/protection`]);
   } catch (error) {
-    if (error instanceof BoardCollectError) return { status: 'unavailable', reason: error.message };
+    if (error instanceof BoardCollectError) return { contexts: { status: 'unavailable', reason: error.message } };
     throw error;
   }
-  return decodeRequiredContexts(body, base);
+  return decodeBaseProtection(body, base);
+}
+
+export function requiredContexts(input: GhInput, repository: string, base: string): BoardRequiredContextsV1 {
+  return readBaseProtection(input, repository, base).contexts;
+}
+
+export async function requiredContextsAsync(gh: LeafGhAsync, repository: string, base: string): Promise<BoardRequiredContextsV1> {
+  return (await readBaseProtectionAsync(gh, repository, base)).contexts;
 }
 
 const REPOSITORY_ID_ARGS = ['api', '--hostname', 'github.com', 'repos/{owner}/{repo}'] as const;

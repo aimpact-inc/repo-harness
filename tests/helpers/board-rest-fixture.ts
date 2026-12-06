@@ -1,4 +1,30 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { installProfileStatePath } from '../../src/effects/host-config/install-state';
+
 type Fixture = Record<string, any>;
+
+/** Build an isolated HOME environment with a recorded `local` or `cloud` install profile. */
+export function profileEnv(root: string, profile: 'local' | 'cloud'): NodeJS.ProcessEnv {
+  const home = join(root, `profile-home-${profile}`);
+  mkdirSync(home, { recursive: true });
+  const env: NodeJS.ProcessEnv = { ...process.env, HOME: home };
+  if (profile === 'cloud') {
+    const statePath = installProfileStatePath(env);
+    mkdirSync(dirname(statePath), { recursive: true });
+    writeFileSync(statePath, JSON.stringify({
+      protocol: 5,
+      core: { version: '1.0.0' },
+      plugins: [],
+      selection: [],
+      profile: 'cloud',
+      transaction_id: 'test-cloud',
+      applied_at: '2026-12-07T00:00:00.000Z',
+      previous: null,
+    }));
+  }
+  return env;
+}
 
 /** Replay the historical parent fixture through the GitHub REST wire format. */
 export function boardRestFixture(
@@ -45,8 +71,16 @@ export function boardRestFixture(
     const size = Number(options.get('per_page'));
     const page = Number(options.get('page'));
     const comments = [...(node === parent ? [...olderComments].reverse().flat() : []), ...node.comments.nodes];
-    return ok(comments.slice((page - 1) * size, page * size).map(entry => ({
+    const slice = comments.slice((page - 1) * size, page * size);
+    if (args.includes('--jq')) {
+      return ok(slice.map(entry => ({
+        html_url: entry.url,
+        performed_via_github_app: entry.performed_via_github_app === undefined ? null : entry.performed_via_github_app,
+      })));
+    }
+    return ok(slice.map(entry => ({
       html_url: entry.url, created_at: entry.createdAt, author_association: entry.authorAssociation, body: entry.body,
+      ...(entry.performed_via_github_app === undefined ? {} : { performed_via_github_app: entry.performed_via_github_app }),
     })));
   }
   if (resource === 'dependencies/blocked_by') {
@@ -139,8 +173,16 @@ export function boardRestPullFixture(
     const pr = pulls[`pr${issuePath[1]}`];
     if (pr === undefined) return;
     const size = Number(issuePath[2]), page = Number(issuePath[3]);
-    return ok(pr.comments.nodes.slice((page - 1) * size, page * size).map((entry: Fixture) => ({
+    const slice = pr.comments.nodes.slice((page - 1) * size, page * size);
+    if (args.includes('--jq')) {
+      return ok(slice.map((entry: Fixture) => ({
+        html_url: entry.url,
+        performed_via_github_app: entry.performed_via_github_app === undefined ? null : entry.performed_via_github_app,
+      })));
+    }
+    return ok(slice.map((entry: Fixture) => ({
       html_url: entry.url, created_at: entry.createdAt, author_association: entry.authorAssociation, body: entry.body,
+      ...(entry.performed_via_github_app === undefined ? {} : { performed_via_github_app: entry.performed_via_github_app }),
     })));
   }
   const head = /\/commits\/([a-f0-9]{40})(?:\/|$)/u.exec(endpoint)?.[1]
@@ -169,4 +211,136 @@ export function boardRestPullFixture(
     }] : []);
     return ok([{ total_count: runs.length, workflow_runs: runs }]);
   }
+}
+
+/** Replay the historical parent fixture through the local-profile GitHub GraphQL wire format (self-contained for `.toString()`). */
+export function boardGraphqlFixture(
+  args: readonly string[],
+  pages: readonly Fixture[],
+  olderComments: readonly Fixture[][] = [],
+  pulls?: Fixture,
+): { status: number; stdout: string } | undefined {
+  if (args[0] !== 'api' || args[1] !== 'graphql') return;
+  const field = (name: string): string | undefined => {
+    for (let i = 0; i < args.length - 1; i += 1) {
+      if ((args[i] === '-f' || args[i] === '-F') && args[i + 1]!.startsWith(`${name}=`)) {
+        return args[i + 1]!.slice(name.length + 1);
+      }
+    }
+    return undefined;
+  };
+  const query = field('query') ?? '';
+  const ok = (data: unknown) => ({ status: 0, stdout: JSON.stringify({ data }) });
+  const before = field('before');
+  if (query.includes('issue(number: $number)') && query.includes('comments(last:') && before !== undefined) {
+    const match = /^parent-c-(\d+)$/u.exec(before);
+    if (match === null) return;
+    const idx = Number(match[1]);
+    const batch = olderComments[idx];
+    if (batch === undefined) return;
+    return ok({
+      repository: {
+        issue: {
+          comments: {
+            pageInfo: { hasPreviousPage: idx + 1 < olderComments.length, startCursor: idx + 1 < olderComments.length ? `parent-c-${idx + 1}` : null },
+            nodes: batch,
+          },
+        },
+      },
+    });
+  }
+  if (!query.includes('subIssues(')) return;
+  const after = field('after');
+  const pageIdx = after === undefined
+    ? 0
+    : pages.findIndex((p, idx) => idx > 0 && pages[idx - 1]?.data?.repository?.issue?.subIssues?.pageInfo?.endCursor === after);
+  const rawPage = pageIdx >= 0 ? pages[pageIdx] : undefined;
+  if (rawPage === undefined) return;
+  const page = JSON.parse(JSON.stringify(rawPage)) as Fixture;
+  const repo = page.data.repository;
+  const parent = repo.issue;
+  if (olderComments.length > 0 && pageIdx === 0) {
+    parent.comments.pageInfo = { hasPreviousPage: true, startCursor: 'parent-c-0' };
+  } else if (parent.comments?.pageInfo && !('startCursor' in parent.comments.pageInfo)) {
+    parent.comments.pageInfo.startCursor = null;
+  }
+  for (const child of parent.subIssues.nodes as Fixture[]) {
+    if (child.body === undefined) child.body = '';
+    if (child.comments?.pageInfo && !('startCursor' in child.comments.pageInfo)) child.comments.pageInfo.startCursor = null;
+    if (child.blockedBy?.pageInfo && !('endCursor' in child.blockedBy.pageInfo)) child.blockedBy.pageInfo.endCursor = null;
+    if (child.timelineItems?.pageInfo && !('startCursor' in child.timelineItems.pageInfo)) child.timelineItems.pageInfo.startCursor = null;
+    for (const event of (child.timelineItems?.nodes ?? []) as Fixture[]) {
+      if (!event?.source || event.source.number === undefined) continue;
+      const refPr = pulls?.[`pr${event.source.number}`];
+      if (event.source.state === undefined && refPr !== undefined) {
+        event.source.state = refPr.state;
+      }
+      if (event.source.updatedAt === undefined) {
+        if ('updated_at' in event.source) {
+          event.source.updatedAt = event.source.updated_at;
+        } else if (refPr !== undefined) {
+          event.source.updatedAt = 'updated_at' in refPr
+            ? refPr.updated_at
+            : refPr.updatedAt ?? refPr.mergedAt ?? refPr.commits?.nodes?.[0]?.commit?.committedDate ?? null;
+        }
+      }
+    }
+  }
+  return ok(page.data);
+}
+
+/** Replay the historical PR recordings through the local-profile GitHub GraphQL wire format (self-contained for `.toString()`). */
+export function boardGraphqlPullFixture(
+  args: readonly string[],
+  pulls: Fixture,
+  renamed?: (path: string) => string | undefined,
+): { status: number; stdout: string } | undefined {
+  if (args[0] !== 'api' || args[1] !== 'graphql') return;
+  let query = '';
+  for (let i = 0; i < args.length - 1; i += 1) {
+    if ((args[i] === '-f' || args[i] === '-F') && args[i + 1]!.startsWith('query=')) {
+      query = args[i + 1]!.slice('query='.length);
+      break;
+    }
+  }
+  const matches = [...query.matchAll(/\bpr(\d+):\s*pullRequest\(number:\s*\1\)/gu)];
+  if (matches.length === 0) return;
+  const repository: Fixture = {};
+  for (const match of matches) {
+    const num = match[1]!;
+    const raw = pulls[`pr${num}`];
+    if (raw === undefined) return;
+    const pr = JSON.parse(JSON.stringify(raw)) as Fixture;
+    pr.updatedAt = 'updated_at' in raw
+      ? (raw.updated_at ?? null)
+      : (raw.updatedAt ?? raw.mergedAt ?? raw.commits?.nodes?.[0]?.commit?.committedDate ?? null);
+    if ('review_comments' in raw) {
+      const rc = raw.review_comments;
+      pr.reviewThreads = typeof rc === 'number'
+        ? { totalCount: rc > 0 ? 1 : 0, pageInfo: { hasNextPage: false }, nodes: rc > 0 ? [{ comments: { totalCount: rc } }] : [] }
+        : { totalCount: 0, pageInfo: { hasNextPage: true }, nodes: [] };
+    } else if (pr.reviewThreads) {
+      pr.reviewThreads.nodes = (pr.reviewThreads.nodes ?? []).map((thread: Fixture) => ({
+        ...thread,
+        comments: thread.comments ?? { totalCount: 1 },
+      }));
+    }
+    if (pr.files) {
+      if (typeof pr.files.totalCount === 'number') pr.changedFiles = pr.files.totalCount;
+      pr.files.pageInfo = pr.files.pageInfo ?? { hasNextPage: pr.files.nodes.length < pr.files.totalCount };
+      pr.files.nodes = (pr.files.nodes ?? []).map((file: Fixture) => ({
+        ...file,
+        changeType: file.changeType ?? (renamed?.(file.path) !== undefined ? 'RENAMED' : 'MODIFIED'),
+      }));
+    }
+    if (pr.comments?.pageInfo && !('startCursor' in pr.comments.pageInfo)) {
+      pr.comments.pageInfo.startCursor = null;
+    }
+    const rollup = pr.commits?.nodes?.[0]?.commit?.statusCheckRollup;
+    if (rollup?.contexts?.pageInfo && !('endCursor' in rollup.contexts.pageInfo)) {
+      rollup.contexts.pageInfo.endCursor = null;
+    }
+    repository[`pr${num}`] = pr;
+  }
+  return { status: 0, stdout: JSON.stringify({ data: { repository } }) };
 }

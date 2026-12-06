@@ -25,11 +25,26 @@ export interface BoardCommentPageV1 {
 /** Only an account with write access holds a seat (`board.md`, Claims); other protocol comments are requests. */
 export const WRITE_ACCESS: ReadonlySet<string> = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 
+/** Phrase marking an orchestrator + advisor scope-growth joint decision in a PR thread. */
+export const JOINT_DECISION_MARKER = /joint\s+decision\s*\(\s*orchestrator\s*\+\s*advisor\s*\)/iu;
+
 /** GitHub can report the same author login for Claude Cloud and local writes. */
 export function isCloudOrigin(value: unknown): boolean {
   if (!isRecord(value)) return false;
   const app = value.performed_via_github_app;
   return isRecord(app) && app.slug === 'claude';
+}
+
+/**
+ * Whether a comment can participate in a seat-authority or cloud-origin rule
+ * (`protocolComments`, `activeCloudIssueClaim`, or `jointDecisionClears`).
+ * GraphQL `IssueComment` omits `performed_via_github_app`, so the local-profile
+ * GraphQL collector hydrates REST app provenance for any thread containing one.
+ */
+export function commentNeedsAppProvenance(comment: BoardCommentV1): boolean {
+  if (!WRITE_ACCESS.has(comment.author_association)) return false;
+  const firstLine = comment.body.replace(/\r\n/gu, '\n').split('\n', 1)[0]!.trim();
+  return firstLine.startsWith('repo-harness ') || JOINT_DECISION_MARKER.test(comment.body);
 }
 
 function hasSeatProtocolHeader(comment: BoardCommentV1, header: string): boolean {
