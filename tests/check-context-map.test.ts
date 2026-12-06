@@ -461,7 +461,7 @@ describe("check-cli-manifest", () => {
   });
 
   test("tokens after the -- terminator are not option names", () => {
-    expect(run("`rh operator capture --provider pi -- pi --nosuch`\n").status).toBe(0);
+    expect(run("`rh status -- --nosuch`\n").status).toBe(0);
     expect(run("`rh -- nosuch`\n").stdout).toContain('unknown command "rh nosuch"');
   });
 
@@ -499,7 +499,7 @@ describe("check-cli-manifest", () => {
       "`FOO=\"unclosed rh nosuch`",
       "`FOO='rh nosuch' echo ok`",
       "`rh verify --custom=1`",
-      "`rh operator capture --provider=pi --source-id=s --snapshot=/tmp/s -- pi --json=true`",
+      "`rh operator serve --port=0 -- --json=true`",
       "```bash",
       "$ REPO_HARNESS_SEAT=advisor rh doctor --json # check",
       "A=1 # comment only",

@@ -134,4 +134,23 @@ describe('herdr-core runtime observation', () => {
       expect(() => decodeRuntimeConfig({ ...config, socket_path: '/tmp/x.sock' })).toThrow('runtime_config_invalid');
     } finally { await server.close(); f.cleanup(); }
   });
+
+  test('default herdr-core runtime_collector serves runtime status without a config file; retired native config fails closed', async () => {
+    const f = fakeHc('hc-runtime-default-server'); f.setSnapshot(2, [terminal]);
+    const server = await startOperatorServer({ port: 0, runtime_collector: true, env: f.env });
+    try {
+      const before = f.argv().length;
+      const response = await fetch(`${server.url}/api/v1/runtime/status`), body = await response.json();
+      expect(response.status).toBe(200);
+      expect(body).toMatchObject({ projection_version: 'repo-harness.runtime-overlay.v7', status: 'ready', unclaimed: 1, badges: [], native_sources: [] });
+      expect(f.argv().length).toBe(before);
+      const retiredPath = join(f.root, 'retired-native.json');
+      writeFileSync(retiredPath, JSON.stringify({
+        protocol: 'repo-harness.runtime-config.v2',
+        kind: 'native',
+        sources: [{ source_id: 'cli-source', provider: 'pi', snapshot_path: join(f.root, 'capture.json') }],
+      }));
+      await expect(startOperatorServer({ port: 0, runtime_status_config: retiredPath, env: f.env })).rejects.toThrow('runtime_config_native_capture_retired');
+    } finally { await server.close(); f.cleanup(); }
+  });
 });

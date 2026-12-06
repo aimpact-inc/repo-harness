@@ -1,7 +1,7 @@
 import { Command } from 'commander';
 import { declareCommandEnvironment } from '../installer/command-environment';
 import { OPERATOR_DEFAULT_HOST, OPERATOR_DEFAULT_MAX_CONCURRENCY, OPERATOR_DEFAULT_PORT, OPERATOR_DEFAULT_TIMEOUT_MS } from '../../core/review/operator-console-port';
-import type { CleanupReviewHost, OperatorCaptureRawOptions, OperatorServeRawOptions } from './operator-actions';
+import type { CleanupReviewHost, OperatorServeRawOptions } from './operator-actions';
 
 const actions = () => import('./operator-actions');
 
@@ -15,17 +15,9 @@ export function buildOperatorCommand(loadReviewHost: () => Promise<CleanupReview
     .option('--port <port>', 'TCP port (0 selects an ephemeral test port)', String(OPERATOR_DEFAULT_PORT))
     .option('--max-concurrency <count>', 'Bounded Fleet collection concurrency (1-16)', String(OPERATOR_DEFAULT_MAX_CONCURRENCY))
     .option('--timeout-ms <milliseconds>', 'Fleet collection deadline (1000-30000)', String(OPERATOR_DEFAULT_TIMEOUT_MS))
-    .option('--runtime-status-config <path>', 'Explicit read-only runtime source configuration; disabled when absent')
+    .option('--runtime-status-config <path>', 'Optional read-only herdr-core runtime source configuration; uses default herdr-core source when absent')
     .option('--exit-on-stdin-close', 'Shut down when stdin reaches EOF, so a killed parent leaves no server behind')
     .action(async (raw: OperatorServeRawOptions) => (await actions()).serve(raw));
-  declareCommandEnvironment(operator
-    .command('capture'), 'local')
-    .description('Capture native runtime status from one explicit owned child')
-    .requiredOption('--provider <provider>', 'Native provider (codex, claude, pi)')
-    .requiredOption('--source-id <id>', 'Bounded source identity')
-    .requiredOption('--snapshot <path>', 'New absolute snapshot path in an owned private directory')
-    .argument('<argv...>', 'Child command and arguments after --')
-    .action(async (argv: string[], raw: OperatorCaptureRawOptions) => (await actions()).capture(argv, raw));
   declareCommandEnvironment(operator
     .command('diagram'), 'both')
     .description('Draw one eraser-diagram block and print its PNG path, or the errors (needs the optional render capability)')

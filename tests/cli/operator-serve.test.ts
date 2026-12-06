@@ -519,7 +519,6 @@ describe('operator serve command and HTTP boundary', () => {
       ];
       const commands: [string, string[]][] = [
         ['operator', ['operator', 'serve', '--port', '0']],
-        ['operator', ['operator', 'capture', '--provider', 'codex', '--source-id', 'gate', '--snapshot', join(root, 'capture.json'), '--', 'true']],
         ['operator', ['operator', 'cleanup-investigation-job', 'a', 'b', '1']],
         // The operator gate is on the subcommand: `rh worktrees` is core and its lifecycle subcommands need no plugin.
         ['worktrees list', ['worktrees', 'list']],
@@ -537,7 +536,6 @@ describe('operator serve command and HTTP boundary', () => {
           expect(result.loaded, label).toBe(0);
         }
       }
-      expect(existsSync(join(root, 'capture.json'))).toBe(false);
 
       const coreOnly = selected([]);
       for (const args of [['operator', '--help'], ['operator', 'serve', '--help'], ['worktrees', '--help'], ['catch-up', '--help'], ['status', '--json'], ['quota', '--json']]) {
@@ -1722,35 +1720,38 @@ test('architecture prompt keeps public absolute-path examples in CLI digest pari
   } finally { await server.close(); for (const path of [root, registry.home]) rmSync(path, { recursive: true, force: true }); }
 });
 
-test('operator serve admits explicit native capture snapshots without Herdr or pipeline setup', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'rh-operator-native-cli-'));
+test.skipIf(process.platform === 'win32')('operator serve defaults to herdr-core runtime observations and refuses retired native configs', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'rh-operator-runtime-cli-'));
   // The server's own HOME: its background collectors (setup, Bot access, CLI inventory) and their
-  // child tools write caches there, so `root` holds only the two inputs and any write a GET makes.
-  const home = mkdtempSync(join(tmpdir(), 'rh-operator-native-home-'));
-  const configPath = join(root, 'runtime.json'), sourcePath = join(root, 'capture.json');
-  const heartbeat = new Date().toISOString();
-  writeFileSync(sourcePath, JSON.stringify({ protocol: 'repo-harness.runtime-capture.v1', source_id: 'cli-source',
-    generation: '123e4567-e89b-42d3-a456-426614174000', sequence: 1, provider: 'pi', format: 'osc7501',
-    capture_status: 'connected', heartbeat_at: heartbeat, observations: [{ scope: 'terminal', session_id: null, turn_id: null,
-      state: 'idle', reason: 'unknown', event_received_at: heartbeat, changed_at: null }] }));
-  writeFileSync(configPath, JSON.stringify({ protocol: 'repo-harness.runtime-config.v2', kind: 'native',
-    sources: [{ source_id: 'cli-source', provider: 'pi', snapshot_path: sourcePath }] }));
-  const sourceBefore = readFileSync(sourcePath), configBefore = readFileSync(configPath);
+  // child tools write caches there, so `root` holds only the retired config input.
+  const home = mkdtempSync(join(tmpdir(), 'rh-operator-runtime-home-'));
+  const retiredConfigPath = join(root, 'retired-native.json');
+  writeFileSync(retiredConfigPath, JSON.stringify({ protocol: 'repo-harness.runtime-config.v2', kind: 'native',
+    sources: [{ source_id: 'cli-source', provider: 'pi', snapshot_path: join(root, 'capture.json') }] }));
   const cli = new URL('../../src/cli/index.ts', import.meta.url).pathname;
   // The collectors read hc; a fake one comes first on PATH, so the server never reaches a real core.
   const hc = fakeHc('operator-serve-hc');
+  hc.setSnapshot(2, [{ address: 't12', name: 'task-1f0c2a9e4b7d3c5a8e61', status: { state: 'working' } }]);
   recordPluginSelection({ HOME: home }, ['operator']);
-  const child = spawn(process.execPath, [cli, 'operator', 'serve', '--port', '0', '--runtime-status-config', configPath], {
-    cwd: home, env: { ...process.env, HOME: home, TMPDIR: home, REPO_HARNESS_HOME: home, FAKE_HC: hc.env.FAKE_HC, PATH: `${hc.env.PATH}:${process.env.PATH}` },
-    stdio: ['ignore', 'pipe', 'pipe'],
+  const env = { ...process.env, HOME: home, TMPDIR: home, REPO_HARNESS_HOME: home, FAKE_HC: hc.env.FAKE_HC, PATH: `${hc.env.PATH}:${process.env.PATH}` };
+  // Negative: an old runtime config naming the retired native capture source fails closed with a repair message.
+  const refused = spawnSync(process.execPath, [cli, 'operator', 'serve', '--port', '0', '--runtime-status-config', retiredConfigPath], {
+    cwd: home, env, encoding: 'utf8',
+  });
+  expect(refused.status).toBe(1);
+  expect(refused.stdout).toBe('');
+  expect(refused.stderr).toContain('runtime_config_native_capture_retired');
+  expect(refused.stderr).toContain('herdr-core');
+
+  const child = spawn(process.execPath, [cli, 'operator', 'serve', '--port', '0'], {
+    cwd: home, env, stdio: ['ignore', 'pipe', 'pipe'],
   });
   let stdout = '', stderr = '';
   child.stdout.on('data', bytes => { stdout += bytes.toString(); }); child.stderr.on('data', bytes => { stderr += bytes.toString(); });
   const exited = new Promise<number | null>(resolve => child.once('exit', code => resolve(code)));
   try {
-    await waitFor(() => /\{"url":"http:\/\/127\.0\.0\.1:\d+".*\}\n/.test(stdout) || child.exitCode !== null, 'native CLI readiness', 500);
+    await waitFor(() => /\{"url":"http:\/\/127\.0\.0\.1:\d+".*\}\n/.test(stdout) || child.exitCode !== null, 'default herdr-core CLI readiness', 500);
     expect(stderr).toBe(''); expect(child.exitCode).toBeNull();
-    const filesBeforeGet = readdirSync(root).sort();
     const handshake = JSON.parse(stdout.trim()) as { url: string; write_token: string; protocol: number };
     expect(handshake.protocol).toBe(4);
     expect(handshake.write_token.length).toBeGreaterThanOrEqual(32);
@@ -1761,11 +1762,13 @@ test('operator serve admits explicit native capture snapshots without Herdr or p
       ok: true, service: 'repo-harness-operator', protocol: handshake.protocol, version: PACKAGE_VERSION,
     });
     const response = await fetch(`${url}/api/v1/runtime/status`); expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ projection_version: 'repo-harness.runtime-overlay.v7', status: 'ready',
-      badges: [], native_sources: [{ source_id: 'cli-source', provider: 'pi', freshness: 'fresh',
-        observations: [{ scope: 'terminal', state: 'idle', event_received_at: heartbeat }] }] });
-    expect(readFileSync(sourcePath)).toEqual(sourceBefore); expect(readFileSync(configPath)).toEqual(configBefore);
-    expect(readdirSync(root).sort()).toEqual(filesBeforeGet);
+    expect(await response.json()).toMatchObject({
+      projection_version: 'repo-harness.runtime-overlay.v7',
+      status: 'ready',
+      unclaimed: 1,
+      badges: [],
+      native_sources: [],
+    });
     child.kill('SIGTERM'); expect(await exited).toBe(0);
   } finally { if (child.exitCode === null) { child.kill('SIGTERM'); await exited; } for (const path of [root, home, hc.root]) rmSync(path, { recursive: true, force: true }); }
 });

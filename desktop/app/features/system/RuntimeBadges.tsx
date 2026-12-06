@@ -1,36 +1,16 @@
 import { effect, Text, View } from "nsh";
 import { createSnapshotLoader } from "../../api/observation";
 import { fetchRuntimeOverlay } from "../../api/reads";
-import type { NativeRuntimeState } from "@rh/core/operator/runtime-capture";
 import {
-  nativeRuntimeFreshness,
   unavailableRuntimeOverlay,
   type RuntimeOverlay,
 } from "@rh/core/operator/runtime-status";
-import { formatRelativeAge, t, type OperatorMessageKey } from "../../i18n";
-import { FONT_MONO } from "../../theme/fonts";
-import { CommandLine, RhBadge, RhCard, type SemanticTone } from "../../ui";
+import { formatRelativeAge, t } from "../../i18n";
+import { CommandLine, RhBadge, RhCard } from "../../ui";
 
 export const HC_RESTART_COMMAND = "hc server restart";
 export const hcRepairCommands = (min: string) =>
   [`hc update --version ${min}`, HC_RESTART_COMMAND] as const;
-
-const STATE_LABEL: Readonly<Record<NativeRuntimeState, OperatorMessageKey>> = {
-  unknown: "runtimeObservation.state.unknown",
-  idle: "runtimeObservation.state.idle",
-  working: "runtimeObservation.state.working",
-  blocked: "runtimeObservation.state.blocked",
-  settled: "runtimeNative.settled",
-  error: "runtimeObservation.state.error",
-  cancelled: "runtimeObservation.state.cancelled",
-};
-
-function stateTone(state: NativeRuntimeState): SemanticTone {
-  if (state === "blocked" || state === "error") return "danger";
-  if (state === "working") return "info";
-  if (state === "settled") return "ok";
-  return "neutral";
-}
 
 export interface RuntimeBadgesProps {
   readonly origin: string | null;
@@ -91,11 +71,9 @@ export function RuntimeBadges(props: RuntimeBadgesProps) {
       </If>
 
       <View class="flex-row flex-wrap items-center gap-3">
-        <If when={overlay().native_sources.length === 0}>
-          <Text class="text-[12px] text-muted-foreground">
-            {t("runtimeObservation.unclaimed", { count: overlay().unclaimed })}
-          </Text>
-        </If>
+        <Text class="text-[12px] text-muted-foreground">
+          {t("runtimeObservation.unclaimed", { count: overlay().unclaimed })}
+        </Text>
         <If when={overlay().observed_at}>
           {(at) => (
             <Text class="text-[12px] text-muted-foreground">
@@ -104,75 +82,6 @@ export function RuntimeBadges(props: RuntimeBadgesProps) {
           )}
         </If>
       </View>
-
-      <If when={overlay().native_sources.length > 0}>
-        <View class="gap-2.5">
-          <Each of={overlay().native_sources} key={(s) => s.source_id}>
-            {(source) => {
-              const freshness = () =>
-                source().freshness === "fresh"
-                  ? nativeRuntimeFreshness(source(), now())
-                  : source().freshness;
-              return (
-                <View class="border-t border-hairline py-4 gap-2.5">
-                  <View class="flex-row flex-wrap items-center gap-2">
-                    <Text class="text-[13px] font-semibold text-strong" style={{ fontFamily: FONT_MONO }}>
-                      {`${source().provider} · ${source().source_id}`}
-                    </Text>
-                    <RhBadge
-                      tone="neutral"
-                      label={t(`runtimeNative.capture.${source().capture_status}`)}
-                    />
-                    <RhBadge
-                      tone={freshness() === "fresh" ? "ok" : "danger"}
-                      label={t(`runtimeNative.freshness.${freshness()}`)}
-                    />
-                  </View>
-                  <Text class="text-[12px] text-muted-foreground">
-                    {`${t("runtimeNative.heartbeat")}: ${
-                      source().heartbeat_at ? formatRelativeAge(source().heartbeat_at!, now()) : t("field.none")
-                    }`}
-                  </Text>
-                  <If
-                    when={source().observations.length > 0}
-                    else={
-                      <Text class="text-[12px] text-muted-foreground">{t("runtimeNative.empty")}</Text>
-                    }
-                  >
-                    <View class="gap-1.5">
-                      <Each of={source().observations} key={(obs) => `${obs.scope}:${obs.session_id}:${obs.turn_id}`}>
-                        {(obs) => (
-                          <View class="rounded-sm bg-recessed px-2.5 py-2 gap-1">
-                            <View class="flex-row flex-wrap items-center gap-2">
-                              <Text class="text-[13px] text-foreground">
-                                {t(`runtimeNative.scope.${obs().scope}`)}
-                              </Text>
-                              <If when={obs().session_id}>
-                                {(sid) => (
-                                  <Text class="text-[11px] text-muted-foreground" style={{ fontFamily: FONT_MONO }}>
-                                    {sid()}
-                                  </Text>
-                                )}
-                              </If>
-                              <RhBadge tone={stateTone(obs().state)} label={t(STATE_LABEL[obs().state])} />
-                              <If when={obs().state === "blocked"}>
-                                <RhBadge tone="warning" label={t(`runtimeObservation.reason.${obs().reason}`)} />
-                              </If>
-                            </View>
-                            <Text class="text-[11px] text-muted-foreground">
-                              {`${t("runtimeNative.eventReceived")}: ${formatRelativeAge(obs().event_received_at, now())}`}
-                            </Text>
-                          </View>
-                        )}
-                      </Each>
-                    </View>
-                  </If>
-                </View>
-              );
-            }}
-          </Each>
-        </View>
-      </If>
     </RhCard>
   );
 }

@@ -30,8 +30,6 @@ import {
 import type { OperatorAntigravityAcpAdapter } from '../../effects/operator/antigravity-acp-route';
 import { acquireRuntimeTransactionLock, globalRuntimeScope } from '../../effects/locking/runtime-transaction-lock';
 import { ExclusiveLockContentionError } from '../../effects/locking/exclusive-directory-lock';
-import { runRuntimeCapture, RUNTIME_CAPTURE_OWNERSHIP_UNSUPPORTED, RUNTIME_CAPTURE_PYTHON_UNAVAILABLE } from '../../effects/operator/runtime-capture';
-import { runtimeCaptureId, type NativeRuntimeProvider } from '../../core/operator/runtime-capture';
 import { readRepoHarnessRegistryStrictSnapshot } from '../../effects/repo-registry';
 import type { CliUsageSource } from '../../effects/setup/cli-inventory';
 import { HOOK_EVENT_TELEMETRY_PATH } from '../hook/event-telemetry';
@@ -500,6 +498,7 @@ export async function runOperatorServe(options: OperatorServeOptions): Promise<v
     ...options,
     language_settings: createOperatorLanguageSettings(options.env),
     antigravity_acp: createOperatorAntigravityAcpAdapter(options.env),
+    runtime_collector: true,
     dev_activity_collector: true,
     setup_collector: true,
     notify_collector: true,
@@ -551,21 +550,6 @@ export async function serve(raw: OperatorServeRawOptions): Promise<void> {
     await runOperatorServe(parseOperatorServeOptions(raw));
   } catch (error) {
     outputOperatorError(error);
-  }
-}
-
-export interface OperatorCaptureRawOptions { readonly provider: string; readonly sourceId: string; readonly snapshot: string }
-
-export async function capture(argv: string[], raw: OperatorCaptureRawOptions): Promise<void> {
-  try {
-    if (!['codex', 'claude', 'pi'].includes(raw.provider) || !isAbsolute(raw.snapshot)) throw new OperatorArgumentError('Invalid capture options');
-    runtimeCaptureId(raw.sourceId);
-    process.exitCode = await runRuntimeCapture({ provider: raw.provider as NativeRuntimeProvider, source_id: raw.sourceId, snapshot_path: raw.snapshot, argv });
-  } catch (error) {
-    // Publish only fixed codes. Native payloads, paths and argv stay private.
-    const code = error instanceof Error && (error.message === RUNTIME_CAPTURE_OWNERSHIP_UNSUPPORTED || error.message === RUNTIME_CAPTURE_PYTHON_UNAVAILABLE) ? error.message : 'runtime_capture_unavailable';
-    process.stderr.write(`${JSON.stringify({ ok: false, error: code })}\n`);
-    process.exitCode = 1;
   }
 }
 
