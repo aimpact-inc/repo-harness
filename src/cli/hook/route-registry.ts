@@ -23,7 +23,9 @@ export type HookEvent =
   | 'SubagentStart'
   | 'Stop';
 
-export type RouteHost = 'claude' | 'codex' | 'pi' | 'antigravity';
+export const ROUTE_HOSTS = ['claude', 'codex', 'pi', 'antigravity'] as const;
+
+export type RouteHost = (typeof ROUTE_HOSTS)[number];
 
 /**
  * Hosts that read a JSON hook adapter file written by the installer
@@ -73,6 +75,16 @@ export interface Route {
    * the user. Installer projections do not read this field.
    */
   readonly failClosed?: true;
+  /**
+   * Human-readable matcher label for documentation when `matcher` is unset or
+   * host adapters add a non-derived alias. Installer projections do not read this field.
+   */
+  readonly docMatcher?: string;
+  /**
+   * Canonical route responsibility projected into `hook-operations.md`.
+   * Installer projections do not read this field.
+   */
+  readonly responsibility: string;
 }
 
 export const ROUTES: readonly Route[] = Object.freeze([
@@ -82,6 +94,9 @@ export const ROUTES: readonly Route[] = Object.freeze([
     // HRD-04: context assembly is owned by the in-process session-context
     // handler and is invoked directly by the runtime.
     handler: 'session-context',
+    docMatcher: 'all sessions',
+    responsibility:
+      'Emit the Effective State section first, then edit-guard-scope, optional Antigravity seat brief, and architecture-debt under one budget; record reset-seat session state and start the advisor timer when applicable.',
   }),
   Object.freeze({
     event: 'PreToolUse' as const,
@@ -90,6 +105,8 @@ export const ROUTES: readonly Route[] = Object.freeze([
     // HRD-03: mutation decisions are owned by the in-process guard handler.
     handler: 'mutation-guard',
     failClosed: true as const,
+    responsibility:
+      'Safety hook: enforce seat edit scope and block an `Edit`, `Write`, Codex `apply_patch`, or Antigravity `write_file`/`edit_file` removal or overwrite of an existing user file outside the worktree and temp roots (I2), or input without a parseable target path. See [Safety hook coverage](#safety-hook-coverage).',
   }),
   Object.freeze({
     event: 'PreToolUse' as const,
@@ -97,6 +114,7 @@ export const ROUTES: readonly Route[] = Object.freeze([
     matcher: 'Agent',
     hosts: ['claude'] as const,
     handler: 'return-channel',
+    responsibility: 'Append the return-channel contract and standing orders to a Claude `Agent` prompt.',
   }),
   Object.freeze({
     event: 'PreToolUse' as const,
@@ -107,6 +125,8 @@ export const ROUTES: readonly Route[] = Object.freeze([
     // Exit 2 denies a credential read (I1), a removal or overwrite of an existing user file (I2) and a whole-repository recursive delete.
     // A crash must deny too: on exit 1 Claude runs the command with neither guard (#3267).
     failClosed: true as const,
+    responsibility:
+      'Safety hook: deny a credential read (I1), a removal or overwrite of an existing user file outside the worktree and temp roots (I2), and whole-repository recursion (`git clean -x`, `find -delete`, `rm -r` of the root).',
   }),
   Object.freeze({
     event: 'PreToolUse' as const,
@@ -114,6 +134,9 @@ export const ROUTES: readonly Route[] = Object.freeze([
     matcher: 'AskUserQuestion',
     hosts: Object.freeze(['claude', 'pi', 'antigravity'] as const),
     handler: 'question-guard',
+    docMatcher: 'Pi: `ask_user_question`',
+    responsibility:
+      'Deny blocking question modals (`AskUserQuestion`, `ask_user_question`, `ask_question`) only when `REPO_HARNESS_SEAT=orchestrator`, so the orchestrator asks the owner in plain text instead of blocking asynchronous notices.',
   }),
   Object.freeze({
     event: 'PreToolUse' as const,
@@ -122,6 +145,8 @@ export const ROUTES: readonly Route[] = Object.freeze([
     hosts: ['antigravity'] as const,
     handler: 'antigravity-seat-tools',
     failClosed: true as const,
+    responsibility:
+      'Enforce Antigravity native seat tool scope when `REPO_HARNESS_SEAT` is set: permit only research `invoke_subagent` with unset or `inherit` workspace on advisor, orchestrator, and non-light worker seats, and deny all other matched delegation and `schedule` tools.',
   }),
   Object.freeze({
     event: 'UserPromptSubmit' as const,
@@ -129,18 +154,26 @@ export const ROUTES: readonly Route[] = Object.freeze([
     // Preserve the installed tuple and adapter order.
     handler: 'noop',
     hosts: ['claude', 'codex', 'pi', 'antigravity'] as const,
+    docMatcher: 'all prompts (Antigravity: `PreInvocation`)',
+    responsibility:
+      'No work. The tuple stays installed: removing it changes the Codex adapter order, which asks for trust again.',
   }),
   Object.freeze({
     event: 'SubagentStart' as const,
     routeId: 'context' as const,
     hosts: Object.freeze(['codex'] as const),
     handler: 'subagent-context',
+    docMatcher: 'subagent start',
+    responsibility: 'Record the native role and model observation. Add the bounded child context and standing orders.',
   }),
   Object.freeze({
     event: 'Stop' as const,
     routeId: 'default' as const,
     // HRD-06: Stop orchestration is owned by the in-process stop-handler.
     handler: 'stop',
+    docMatcher: 'session stop',
+    responsibility:
+      'Publish the evidence checkpoint, request a seat handoff reset when a reset seat reaches the transcript size bound, and report protected path changes.',
   }),
 ]);
 
@@ -153,6 +186,6 @@ export function routeSupportsHost(route: Route, host: RouteHost): boolean {
   return route.hosts === undefined || route.hosts.includes(host);
 }
 
-export function routesForHost(host: RouteHost): readonly Route[] {
-  return ROUTES.filter((route) => routeSupportsHost(route, host));
+export function routesForHost(host: RouteHost, routes: readonly Route[] = ROUTES): readonly Route[] {
+  return routes.filter((route) => routeSupportsHost(route, host));
 }
