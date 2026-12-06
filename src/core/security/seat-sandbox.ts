@@ -1,0 +1,488 @@
+/**
+ * Single source of truth for OS-level I1/I2 seat sandbox profiles (#4049).
+ *
+ * Pure core module (zero I/O or cross-capability imports): validates canonical
+ * POSIX inputs and projects them into macOS Seatbelt SBPL, Linux bubblewrap
+ * (`bwrap`) argv, and a structured Linux Landlock ABI >= 3 ruleset descriptor.
+ * Windows has no Seatbelt or Landlock backend and fails closed so the hook
+ * remains the active guard there.
+ */
+
+export const SEAT_SANDBOX_PROTOCOL = 1 as const;
+
+export const SEAT_SANDBOX_HOSTS = ['claude', 'codex', 'pi', 'antigravity'] as const;
+export type SeatSandboxHost = (typeof SEAT_SANDBOX_HOSTS)[number];
+
+export const SEAT_SANDBOX_EDIT_SCOPES = ['workspace', 'tmp_only', 'none'] as const;
+export type SeatSandboxEditScope = (typeof SEAT_SANDBOX_EDIT_SCOPES)[number];
+
+export type SeatSandboxPlatform = 'darwin' | 'linux';
+
+export type SeatSandboxErrorCode =
+  | 'seat_sandbox_unsupported_platform'
+  | 'seat_sandbox_invalid_path'
+  | 'seat_sandbox_invalid_host'
+  | 'seat_sandbox_invalid_scope'
+  | 'seat_sandbox_invalid_argv'
+  | 'seat_sandbox_symlink_rejected'
+  | 'seat_sandbox_policy_write_failed';
+
+export class SeatSandboxError extends Error {
+  constructor(readonly code: SeatSandboxErrorCode, message: string) {
+    super(`${code}: ${message}`);
+    this.name = 'SeatSandboxError';
+  }
+}
+
+export interface SeatSandboxProfileInput {
+  readonly host: SeatSandboxHost;
+  readonly editScope: SeatSandboxEditScope;
+  /** Canonical absolute POSIX HOME directory. */
+  readonly homeDir: string;
+  /** Canonical absolute POSIX temp root (e.g. resolved TMPDIR). */
+  readonly tmpDir: string;
+  /** Required when `editScope === 'workspace'`; omitted from writable roots otherwise. */
+  readonly repoRoot?: string | null;
+  /** Optional canonical managed worktree root writable when `editScope === 'workspace'`. */
+  readonly managedWorktreeRoot?: string | null;
+  /** Optional verified extra writable directories (e.g. hc socket dir or handoff dir). */
+  readonly extraWritableDirs?: readonly string[];
+  /** Existing non-template credential files discovered for Linux `bwrap --ro-bind /dev/null` masks. */
+  readonly discoveredMaskedFiles?: readonly string[];
+  /** Existing `~/.ssh/id_*.pub` files discovered for Linux `bwrap` re-bind inside `--tmpfs ~/.ssh`. */
+  readonly discoveredSshPublicKeys?: readonly string[];
+}
+
+export interface SeatSandboxProfileV1 {
+  readonly protocol: typeof SEAT_SANDBOX_PROTOCOL;
+  readonly host: SeatSandboxHost;
+  readonly editScope: SeatSandboxEditScope;
+  readonly homeDir: string;
+  readonly tmpDir: string;
+  readonly repoRoot: string | null;
+  readonly managedWorktreeRoot: string | null;
+  /** Required workspace/temp/extra writable roots (must exist on Linux `--bind`). */
+  readonly requiredWritableDirs: readonly string[];
+  /** Optional host runtime state & AGENT_OUTPUT directories (created lazily by host CLIs). */
+  readonly hostWritableDirs: readonly string[];
+  /** All writable directories (`requiredWritableDirs` + `hostWritableDirs`), deduplicated. */
+  readonly writableDirs: readonly string[];
+  /** Specific writable host state files outside writable directories. */
+  readonly writableLiteralFiles: readonly string[];
+  /** Config/hook/skill directories always write-denied even if below a writable ancestor. */
+  readonly protectedWriteDirs: readonly string[];
+  /** Config/auth files always write-denied even if below a writable ancestor. */
+  readonly protectedWriteFiles: readonly string[];
+  /** Active host's own runtime auth file(s) allowed for `file-read-data`. */
+  readonly allowedAuthFiles: readonly string[];
+  /** The other 3 hosts' runtime auth files denied for `file-read-data`. */
+  readonly deniedAuthFiles: readonly string[];
+  /** Keychain directories/files denied on macOS. */
+  readonly deniedKeychainDirs: readonly string[];
+  readonly deniedKeychainFiles: readonly string[];
+  /** Existing credential files masked with `/dev/null` under Linux `bwrap`. */
+  readonly maskedReadFiles: readonly string[];
+  readonly sshDir: string;
+  readonly sshPublicKeys: readonly string[];
+  readonly denySecurityExec: true;
+}
+
+export const LANDLOCK_FS_ACCESS_FLAGS = [
+  'LANDLOCK_ACCESS_FS_EXECUTE',
+  'LANDLOCK_ACCESS_FS_WRITE_FILE',
+  'LANDLOCK_ACCESS_FS_READ_FILE',
+  'LANDLOCK_ACCESS_FS_READ_DIR',
+  'LANDLOCK_ACCESS_FS_REMOVE_DIR',
+  'LANDLOCK_ACCESS_FS_REMOVE_FILE',
+  'LANDLOCK_ACCESS_FS_MAKE_CHAR',
+  'LANDLOCK_ACCESS_FS_MAKE_DIR',
+  'LANDLOCK_ACCESS_FS_MAKE_REG',
+  'LANDLOCK_ACCESS_FS_MAKE_SOCK',
+  'LANDLOCK_ACCESS_FS_MAKE_FIFO',
+  'LANDLOCK_ACCESS_FS_MAKE_BLOCK',
+  'LANDLOCK_ACCESS_FS_MAKE_SYM',
+  'LANDLOCK_ACCESS_FS_REFER',
+  'LANDLOCK_ACCESS_FS_TRUNCATE',
+] as const;
+
+export interface SeatLandlockRulesetV1 {
+  readonly protocol: typeof SEAT_SANDBOX_PROTOCOL;
+  readonly minAbi: 3;
+  readonly handledAccessFs: readonly (typeof LANDLOCK_FS_ACCESS_FLAGS)[number][];
+  readonly readOnlyPaths: readonly string[];
+  readonly readWritePaths: readonly string[];
+  readonly protectedWritePaths: readonly string[];
+  readonly deniedReadPaths: readonly string[];
+  readonly allowedAuthPaths: readonly string[];
+}
+
+const HOST_SET: ReadonlySet<string> = new Set(SEAT_SANDBOX_HOSTS);
+const SCOPE_SET: ReadonlySet<string> = new Set(SEAT_SANDBOX_EDIT_SCOPES);
+
+const CODEX_SQLITE_BASENAMES = [
+  'state_5',
+  'logs_1',
+  'logs_2',
+  'goals_1',
+  'memories_1',
+  'queue_1',
+  'thread_history_1',
+] as const;
+const SQLITE_SUFFIXES = ['', '-shm', '-wal', '-journal'] as const;
+
+const HOST_AUTH_RELATIVE: Readonly<Record<SeatSandboxHost, readonly string[]>> = {
+  claude: ['.claude/.credentials.json'],
+  codex: ['.codex/auth.json'],
+  pi: ['.pi/agent/auth.json'],
+  antigravity: ['.gemini/antigravity-cli/antigravity-oauth-token'],
+};
+
+const HOST_WRITABLE_DIRS_RELATIVE: Readonly<Record<SeatSandboxHost, readonly string[]>> = {
+  claude: [
+    '.claude/projects',
+    '.claude/plans',
+    '.claude/todos',
+    '.claude/debug',
+    '.claude/statsig',
+    '.claude/shell-snapshots',
+    '.claude/session-env',
+    '.claude/ide',
+    '.claude/cache',
+  ],
+  codex: [
+    '.codex/memories',
+    '.codex/sessions',
+    '.codex/tmp',
+    '.codex/.tmp',
+    '.codex/thread-writer-locks',
+    '.codex/log',
+  ],
+  pi: [
+    '.pi/agent/sessions',
+    '.pi/agent/cache',
+    '.pi/agent/logs',
+  ],
+  antigravity: [
+    '.gemini/antigravity/brain',
+    '.gemini/antigravity-cli/brain',
+    '.gemini/antigravity-ide/brain',
+    '.gemini/antigravity/code_tracker',
+    '.gemini/antigravity-cli/cache',
+    '.gemini/antigravity-cli/logs',
+  ],
+};
+
+const HOST_WRITABLE_FILES_RELATIVE: Readonly<Record<SeatSandboxHost, readonly string[]>> = {
+  claude: [
+    '.claude.json',
+    '.claude.json.backup',
+  ],
+  codex: [
+    '.codex/installation_id',
+    '.codex/models_cache.json',
+    ...CODEX_SQLITE_BASENAMES.flatMap(name => SQLITE_SUFFIXES.map(suffix => `.codex/${name}.sqlite${suffix}`)),
+  ],
+  pi: [],
+  antigravity: [],
+};
+
+const PROTECTED_WRITE_DIRS_RELATIVE: readonly string[] = [
+  '.gemini/config',
+  '.claude/hooks',
+  '.claude/skills',
+  '.codex/skills',
+  '.agents/skills',
+];
+
+const PROTECTED_WRITE_FILES_RELATIVE: readonly string[] = [
+  '.claude/settings.json',
+  '.claude/settings.local.json',
+  '.codex/config.toml',
+  '.pi/agent/settings.json',
+  '.pi/agent/models.json',
+  '.pi/agent/auth.json',
+  '.codex/auth.json',
+  '.claude/.credentials.json',
+  '.gemini/antigravity-cli/antigravity-oauth-token',
+];
+
+export function isSeatSandboxSupportedPlatform(platform: string): platform is SeatSandboxPlatform {
+  return platform === 'darwin' || platform === 'linux';
+}
+
+function assertCanonicalPosixPath(value: unknown, label: string, options?: { readonly forbidRoot?: boolean }): string {
+  if (typeof value !== 'string' || value.length === 0) {
+    throw new SeatSandboxError('seat_sandbox_invalid_path', `${label} must be a non-empty POSIX path.`);
+  }
+  if (!value.startsWith('/') || value.includes('\0') || value.includes('\n') || value.includes('\r')) {
+    throw new SeatSandboxError('seat_sandbox_invalid_path', `${label} must be a canonical absolute POSIX path without control characters.`);
+  }
+  const trimmed = value.length > 1 ? value.replace(/\/+$/u, '') : value;
+  if (options?.forbidRoot && trimmed === '/') {
+    throw new SeatSandboxError('seat_sandbox_invalid_path', `${label} cannot be the filesystem root '/'.`);
+  }
+  const parts = trimmed.split('/').slice(1);
+  if (trimmed !== '/' && parts.some(part => part === '' || part === '.' || part === '..')) {
+    throw new SeatSandboxError('seat_sandbox_invalid_path', `${label} contains unnormalized segments: ${value}`);
+  }
+  return trimmed;
+}
+
+function joinHome(homeDir: string, relativePath: string): string {
+  return `${homeDir}/${relativePath}`;
+}
+
+function dedupe(paths: readonly string[]): readonly string[] {
+  return Object.freeze([...new Set(paths)]);
+}
+
+function isUnderOrEqual(path: string, dir: string): boolean {
+  return path === dir || path.startsWith(`${dir}/`);
+}
+
+/** Validate inputs and build the single canonical OS sandbox profile for one seat launch. */
+export function buildSeatSandboxProfile(input: SeatSandboxProfileInput): SeatSandboxProfileV1 {
+  if (!HOST_SET.has(input.host)) {
+    throw new SeatSandboxError('seat_sandbox_invalid_host', `Unsupported seat sandbox host: ${String(input.host)}`);
+  }
+  if (!SCOPE_SET.has(input.editScope)) {
+    throw new SeatSandboxError('seat_sandbox_invalid_scope', `Unsupported seat sandbox edit scope: ${String(input.editScope)}`);
+  }
+
+  const homeDir = assertCanonicalPosixPath(input.homeDir, 'homeDir', { forbidRoot: true });
+  const tmpDir = assertCanonicalPosixPath(input.tmpDir, 'tmpDir', { forbidRoot: true });
+  const repoRoot = input.repoRoot == null
+    ? null
+    : assertCanonicalPosixPath(input.repoRoot, 'repoRoot', { forbidRoot: true });
+  const managedWorktreeRoot = input.managedWorktreeRoot == null
+    ? null
+    : assertCanonicalPosixPath(input.managedWorktreeRoot, 'managedWorktreeRoot', { forbidRoot: true });
+
+  if (input.editScope === 'workspace' && repoRoot === null) {
+    throw new SeatSandboxError('seat_sandbox_invalid_path', 'repoRoot is required when editScope is workspace.');
+  }
+
+  const extraWritableDirs = (input.extraWritableDirs ?? []).map((dir, index) =>
+    assertCanonicalPosixPath(dir, `extraWritableDirs[${index}]`, { forbidRoot: true }),
+  );
+  const discoveredMaskedFiles = (input.discoveredMaskedFiles ?? []).map((file, index) =>
+    assertCanonicalPosixPath(file, `discoveredMaskedFiles[${index}]`, { forbidRoot: true }),
+  );
+  const discoveredSshPublicKeys = (input.discoveredSshPublicKeys ?? []).map((file, index) =>
+    assertCanonicalPosixPath(file, `discoveredSshPublicKeys[${index}]`, { forbidRoot: true }),
+  );
+
+  const requiredWritable: string[] = [];
+  if (input.editScope === 'workspace') {
+    requiredWritable.push(repoRoot!);
+    if (managedWorktreeRoot !== null) requiredWritable.push(managedWorktreeRoot);
+    requiredWritable.push(tmpDir);
+  } else if (input.editScope === 'tmp_only') {
+    requiredWritable.push(tmpDir);
+  }
+  requiredWritable.push(...extraWritableDirs);
+
+  const hostWritableDirs = dedupe(HOST_WRITABLE_DIRS_RELATIVE[input.host].map(rel => joinHome(homeDir, rel)));
+  const writableLiteralFiles = dedupe(HOST_WRITABLE_FILES_RELATIVE[input.host].map(rel => joinHome(homeDir, rel)));
+  const requiredWritableDirs = dedupe(requiredWritable);
+  const writableDirs = dedupe([...requiredWritableDirs, ...hostWritableDirs]);
+
+  const protectedWriteDirs = dedupe(PROTECTED_WRITE_DIRS_RELATIVE.map(rel => joinHome(homeDir, rel)));
+  const protectedWriteFiles = dedupe(PROTECTED_WRITE_FILES_RELATIVE.map(rel => joinHome(homeDir, rel)));
+
+  const allowedAuthFiles = dedupe(HOST_AUTH_RELATIVE[input.host].map(rel => joinHome(homeDir, rel)));
+  const allowedAuthSet = new Set(allowedAuthFiles);
+  const deniedAuthFiles = dedupe(
+    SEAT_SANDBOX_HOSTS
+      .filter(candidate => candidate !== input.host)
+      .flatMap(candidate => HOST_AUTH_RELATIVE[candidate].map(rel => joinHome(homeDir, rel)))
+      .filter(path => !allowedAuthSet.has(path)),
+  );
+
+  const maskedReadFiles = dedupe(discoveredMaskedFiles.filter(path => !allowedAuthSet.has(path)));
+  const sshDir = joinHome(homeDir, '.ssh');
+  const sshPublicKeys = dedupe(discoveredSshPublicKeys.filter(path => isUnderOrEqual(path, sshDir)));
+
+  return Object.freeze({
+    protocol: SEAT_SANDBOX_PROTOCOL,
+    host: input.host,
+    editScope: input.editScope,
+    homeDir,
+    tmpDir,
+    repoRoot,
+    managedWorktreeRoot,
+    requiredWritableDirs,
+    hostWritableDirs,
+    writableDirs,
+    writableLiteralFiles,
+    protectedWriteDirs,
+    protectedWriteFiles,
+    allowedAuthFiles,
+    deniedAuthFiles,
+    deniedKeychainDirs: Object.freeze([joinHome(homeDir, 'Library/Keychains')]),
+    deniedKeychainFiles: Object.freeze(['/Library/Keychains/System.keychain']),
+    maskedReadFiles,
+    sshDir,
+    sshPublicKeys,
+    denySecurityExec: true as const,
+  });
+}
+
+function sbplString(value: string): string {
+  return JSON.stringify(value);
+}
+
+/**
+ * Render macOS Seatbelt SBPL from a validated `SeatSandboxProfileV1`.
+ *
+ * Uses `file-read-data` (not `file-read*`) for I1 credential denies so metadata
+ * lookups (`ls -la ~/.ssh`, `git status -- .env`) keep working while reading
+ * any byte of a credential store fails closed with `EPERM`. Separate regex
+ * predicates avoid `$` inside parentheses, which macOS `sandbox-exec` rejects.
+ * `com.apple.SecurityServer` Mach IPC stays open so TLS/HTTPS keeps working.
+ */
+export function renderSeatbeltProfile(profile: SeatSandboxProfileV1): string {
+  const allowWritePredicates: string[] = [
+    '(literal "/dev/null")',
+    '(literal "/dev/tty")',
+    '(literal "/dev/ptmx")',
+    '(subpath "/dev/fd")',
+    '(regex #"^/dev/ttys[0-9]+$")',
+    ...profile.writableDirs.map(dir => `(subpath ${sbplString(dir)})`),
+    ...profile.writableLiteralFiles.map(file => `(literal ${sbplString(file)})`),
+  ];
+
+  const denyWritePredicates: string[] = [
+    ...profile.protectedWriteDirs.map(dir => `(subpath ${sbplString(dir)})`),
+    ...profile.protectedWriteFiles.map(file => `(literal ${sbplString(file)})`),
+  ];
+
+  const allHostAuthLiterals = dedupe([...profile.allowedAuthFiles, ...profile.deniedAuthFiles]);
+  const denyReadDataPredicates: string[] = [
+    '(regex #"/\\.[Ee][Nn][Vv]$")',
+    '(regex #"/\\.[Ee][Nn][Vv][Rr][Cc]$")',
+    '(regex #"/\\.[Ee][Nn][Vv]\\.[^/]+$")',
+    '(regex #"/\\.[Ee][Nn][Vv]_[^/]+$")',
+    '(regex #"/\\.[Ee][Nn][Vv]-[^/]+$")',
+    '(regex #"/\\.[Ss][Ss][Hh]/[Ii][Dd]_[^/]+$")',
+    '(regex #"/[Aa][Uu][Tt][Hh]\\.[Jj][Ss][Oo][Nn]$")',
+    '(regex #"/[^/]*[Cc][Rr][Ee][Dd][Ee][Nn][Tt][Ii][Aa][Ll][Ss][^/]*\\.[Jj][Ss][Oo][Nn]$")',
+    '(regex #"/[Ss][Ee][Cc][Rr][Ee][Tt][Ss]\\.[Jj][Ss][Oo][Nn]$")',
+    '(regex #"/[Tt][Oo][Kk][Ee][Nn]\\.[Jj][Ss][Oo][Nn]$")',
+    ...allHostAuthLiterals.map(file => `(literal ${sbplString(file)})`),
+    ...profile.deniedKeychainDirs.map(dir => `(subpath ${sbplString(dir)})`),
+    ...profile.deniedKeychainFiles.map(file => `(literal ${sbplString(file)})`),
+  ];
+
+  const allowReadDataPredicates: string[] = [
+    '(regex #"/\\.[Ee][Nn][Vv]\\.[Ee][Xx][Aa][Mm][Pp][Ll][Ee]$")',
+    '(regex #"/\\.[Ee][Nn][Vv]\\.[Ss][Aa][Mm][Pp][Ll][Ee]$")',
+    '(regex #"/\\.[Ee][Nn][Vv]\\.[Tt][Ee][Mm][Pp][Ll][Aa][Tt][Ee]$")',
+    '(regex #"/\\.[Ss][Ss][Hh]/[Ii][Dd]_[^/]+\\.[Pp][Uu][Bb]$")',
+    ...profile.allowedAuthFiles.map(file => `(literal ${sbplString(file)})`),
+  ];
+
+  const lines = [
+    '(version 1)',
+    '(allow default)',
+    '(deny file-write*)',
+    `(allow file-write*\n  ${allowWritePredicates.join('\n  ')})`,
+    `(deny file-write*\n  ${denyWritePredicates.join('\n  ')})`,
+    `(deny file-read-data\n  ${denyReadDataPredicates.join('\n  ')})`,
+    `(allow file-read-data\n  ${allowReadDataPredicates.join('\n  ')})`,
+    '(deny process-exec (literal "/usr/bin/security"))',
+    '',
+  ];
+  return lines.join('\n');
+}
+
+function assertCommandArgv(commandArgv: readonly string[]): void {
+  if (commandArgv.length === 0 || commandArgv.some(arg => typeof arg !== 'string' || arg.includes('\0')) || commandArgv[0]!.length === 0) {
+    throw new SeatSandboxError('seat_sandbox_invalid_argv', 'Sandboxed command argv must contain a non-empty executable and no NUL bytes.');
+  }
+}
+
+/**
+ * Build the Linux `bwrap` argv from a validated `SeatSandboxProfileV1`.
+ *
+ * Mounts `/` read-only, re-binds allowed roots writable, re-binds protected
+ * paths read-only when nested inside a writable root, overlays `~/.ssh` with a
+ * tmpfs containing only discovered `id_*.pub` keys, and masks discovered
+ * credential files and other hosts' auth files with `/dev/null`.
+ */
+export function buildBwrapArgv(
+  profile: SeatSandboxProfileV1,
+  commandArgv: readonly string[],
+  options: { readonly bwrapBin?: string } = {},
+): readonly string[] {
+  assertCommandArgv(commandArgv);
+  const bwrapBin = options.bwrapBin ?? 'bwrap';
+  if (!bwrapBin || bwrapBin.includes('\0')) {
+    throw new SeatSandboxError('seat_sandbox_invalid_argv', 'bwrapBin must be a non-empty executable path.');
+  }
+
+  const args: string[] = [
+    bwrapBin,
+    '--ro-bind', '/', '/',
+    '--dev', '/dev',
+    '--proc', '/proc',
+    '--die-with-parent',
+  ];
+
+  for (const dir of profile.requiredWritableDirs) {
+    args.push('--bind', dir, dir);
+  }
+  for (const dir of profile.hostWritableDirs) {
+    args.push('--bind-try', dir, dir);
+  }
+  for (const file of profile.writableLiteralFiles) {
+    args.push('--bind-try', file, file);
+  }
+
+  for (const dir of profile.protectedWriteDirs) {
+    if (profile.writableDirs.some(writable => isUnderOrEqual(dir, writable))) {
+      args.push('--ro-bind-try', dir, dir);
+    }
+  }
+  for (const file of profile.protectedWriteFiles) {
+    if (profile.writableDirs.some(writable => isUnderOrEqual(file, writable))) {
+      args.push('--ro-bind-try', file, file);
+    }
+  }
+
+  args.push('--tmpfs', profile.sshDir);
+  for (const pubKey of profile.sshPublicKeys) {
+    args.push('--ro-bind-try', pubKey, pubKey);
+  }
+
+  for (const deniedAuth of profile.deniedAuthFiles) {
+    args.push('--ro-bind-try', '/dev/null', deniedAuth);
+  }
+  const deniedAuthSet = new Set(profile.deniedAuthFiles);
+  for (const maskedFile of profile.maskedReadFiles) {
+    if (!deniedAuthSet.has(maskedFile)) {
+      args.push('--ro-bind-try', '/dev/null', maskedFile);
+    }
+  }
+
+  args.push('--', ...commandArgv);
+  return Object.freeze(args);
+}
+
+/**
+ * Project a structured Linux Landlock ABI >= 3 ruleset descriptor from the
+ * same `SeatSandboxProfileV1` so Linux Landlock enforcement shares one policy
+ * authority with Seatbelt and `bwrap`.
+ */
+export function buildLandlockRuleset(profile: SeatSandboxProfileV1): SeatLandlockRulesetV1 {
+  return Object.freeze({
+    protocol: SEAT_SANDBOX_PROTOCOL,
+    minAbi: 3 as const,
+    handledAccessFs: Object.freeze([...LANDLOCK_FS_ACCESS_FLAGS]),
+    readOnlyPaths: Object.freeze(['/']),
+    readWritePaths: dedupe([...profile.writableDirs, ...profile.writableLiteralFiles]),
+    protectedWritePaths: dedupe([...profile.protectedWriteDirs, ...profile.protectedWriteFiles]),
+    deniedReadPaths: dedupe([profile.sshDir, ...profile.deniedAuthFiles, ...profile.maskedReadFiles]),
+    allowedAuthPaths: profile.allowedAuthFiles,
+  });
+}

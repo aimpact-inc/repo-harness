@@ -28,6 +28,7 @@ source:
     - src/effects/repo-harness-home.ts
     - src/effects/terminal/osc7577.ts
     - src/effects/runtime/os-account-home.ts
+    - src/effects/runtime/seat-sandbox.ts
     - src/effects/runtime/trusted-executable.ts
     - src/effects/locking/**
     - src/effects/git/**
