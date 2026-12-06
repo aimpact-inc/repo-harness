@@ -61,8 +61,10 @@ published: its publish step runs, and this is not the stop at the first failure.
    `cd /tmp/repo-harness-wt-release-<version>`. When step 1 is not done and
    the worktree exists at `<sha>`, skip the `git worktree add`.
 2. Publish: when `npm view repo-harness@<version> version` prints the version,
-   skip this step. Otherwise run from the worktree root:
-   `bash scripts/release-owner-steps.sh guard <version> <sha> && npm publish --auth-type=web`
+   skip this step. If it does not, run this command from the worktree root:
+   `RELEASE_REMOTE=origin bash <launcher-checkout>/scripts/release-owner-steps.sh guard <version> <sha> && npm publish --auth-type=web`
+   Run `guard` from the launcher checkout script, not the worktree copy. An
+   older release commit does not have the tag destination check.
    Before the publish, `guard` also stops if `release_commit` moved to a
    newer same-version amendment; regenerate the plan and replace the release
    worktree.
