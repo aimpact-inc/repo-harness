@@ -162,13 +162,33 @@ describe("hook route table projection", () => {
       expect(authority).toContain(`\`${route.event}.${route.routeId}\``);
     }
 
-    const editedSummary = doc.replace(`lists the ${ROUTES.length} entries`, "lists the 8 entries");
-    expect(editedSummary).not.toBe(doc);
-    expect(renderHookRoutesRegion(editedSummary, ROUTES)).not.toBe(editedSummary);
+    const editedCount = doc
+      .replace(`lists the ${ROUTES.length} entries`, "lists the 8 entries")
+      .replace(`Antigravity installs ${routesForHost("antigravity").length}`, "Antigravity installs 5");
+    expect(editedCount).not.toBe(doc);
+    expect(renderHookRoutesRegion(editedCount, ROUTES)).not.toBe(editedCount);
+    expect(renderHookRoutesRegion(editedCount, ROUTES)).toBe(doc);
+
+    const editedHostCell = doc.replace("| Claude, Pi, Antigravity | `question-guard` |", "| Claude, Pi | `question-guard` |");
+    expect(editedHostCell).not.toBe(doc);
+    expect(renderHookRoutesRegion(editedHostCell, ROUTES)).not.toBe(editedHostCell);
+    expect(renderHookRoutesRegion(editedHostCell, ROUTES)).toBe(doc);
+
+    const docWithoutRow = doc.replace(/^\| `PreToolUse\.seat-tools` \|.*\n/m, "");
+    expect(docWithoutRow).not.toBe(doc);
+    expect(renderHookRoutesRegion(docWithoutRow, ROUTES)).not.toBe(docWithoutRow);
+    expect(renderHookRoutesRegion(docWithoutRow, ROUTES)).toBe(doc);
 
     const editedRow = doc.replace("| `PreToolUse.seat-tools` |", "| `PreToolUse.seat-tools` | edited |");
     expect(editedRow).not.toBe(doc);
     expect(renderHookRoutesRegion(editedRow, ROUTES)).not.toBe(editedRow);
+
+    const routesWithHostDrift = ROUTES.map((route) =>
+      route.event === "PreToolUse" && route.routeId === "question"
+        ? { ...route, hosts: ["claude", "pi"] as const }
+        : route,
+    );
+    expect(renderHookRoutesRegion(doc, routesWithHostDrift)).not.toBe(doc);
 
     const changedRoutes = ROUTES.slice(0, -1);
     expect(renderHookRoutesRegion(doc, changedRoutes)).not.toBe(doc);
