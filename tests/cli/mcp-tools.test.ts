@@ -9,7 +9,6 @@ import { stableJson } from '../../src/core/review/acceptance-receipt';
 import { assessChange, buildReviewSelectionPacket, type ChangeAssessment } from '../../src/core/review/change-assessment';
 import { buildMcpToolDefinitions, callMcpTool, type McpToolContext } from '../../src/cli/mcp/tools';
 import { WorkspaceManager } from '../../src/cli/mcp/workspaces';
-import { createCodeGraphCliAdapter } from '../../src/cli/tools/codegraph-reader';
 
 async function withRepo<T>(fn: (repoRoot: string, ctx: McpToolContext) => Promise<T>): Promise<T> {
   const repoRoot = mkdtempSync(join(tmpdir(), 'repo-harness-mcp-tools-'));
@@ -29,7 +28,6 @@ async function withRepo<T>(fn: (repoRoot: string, ctx: McpToolContext) => Promis
       repoRoot,
       policy,
       workspaceManager: new WorkspaceManager({ allowedRoots: [repoRoot], policy }),
-      codeGraphAdapter: createCodeGraphCliAdapter(),
     });
   } finally {
     rmSync(repoRoot, { recursive: true, force: true });
@@ -138,7 +136,6 @@ describe('mcp tools', () => {
         repoRoot,
         policy,
         workspaceManager: new WorkspaceManager({ allowedRoots: [repoRoot], policy }),
-        codeGraphAdapter: createCodeGraphCliAdapter(),
       };
 
       const toolNames = buildMcpToolDefinitions(ctx.policy).map((tool) => tool.name);
@@ -226,7 +223,6 @@ describe('mcp tools', () => {
           repoRoot: scanRoot,
           policy,
           workspaceManager: new WorkspaceManager({ allowedRoots: [], policy }),
-          codeGraphAdapter: createCodeGraphCliAdapter(),
         };
         expect(buildMcpToolDefinitions(ctx.policy).some((tool) => tool.name === 'discover_harness_repos')).toBe(true);
 
@@ -528,7 +524,7 @@ describe('mcp tools', () => {
       expect(prdContent).not.toContain('checklist Sprint');
 
       const toolNames = buildMcpToolDefinitions(ctx.policy).map((tool) => tool.name);
-      for (const removed of ['write_sprint', 'write_checklist_sprint', 'write_plan', 'list_sprints', 'prepare_task_goal_from_sprint']) {
+      for (const removed of ['write_sprint', 'write_checklist_sprint', 'write_plan', 'list_sprints', 'prepare_task_goal_from_sprint', 'refresh_repo_index']) {
         expect(toolNames).not.toContain(removed);
         const call = await jsonTool(ctx, removed, {});
         expect(call.error.code).toBe('UNKNOWN_TOOL');

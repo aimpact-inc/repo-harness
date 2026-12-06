@@ -1,10 +1,11 @@
 import { describe, test, expect } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "fs";
 import { join } from "path";
-import { renderHazardRegion, renderHighListRegion } from "../scripts/sync-reference-configs";
+import { renderHazardRegion, renderHighListRegion, renderHookRoutesRegion } from "../scripts/sync-reference-configs";
 import { checkSpan } from "../scripts/check-cli-manifest";
 import { buildProgram } from "../src/cli/index";
 import { REVIEW_HAZARDS, REVIEW_HIGH_LIST } from "../src/core/board/hazards";
+import { ROUTES, routesForHost } from "../src/cli/hook/route-registry";
 
 const ROOT = join(import.meta.dir, "..");
 const SOURCE_DIR = join(ROOT, "assets/reference-configs");
@@ -140,6 +141,69 @@ describe("change hazard list", () => {
     for (const marker of ["- changes `.github/`", "adds a network endpoint", "adds an encoded or opaque blob"]) {
       expect(check).not.toContain(marker);
     }
+  });
+});
+
+const HOOK_DOC = "hook-operations.md";
+
+describe("hook route table projection", () => {
+  test("src/cli/hook/route-registry.ts owns the route summary and table: a hand edit, registry change, or missing marker is drift", () => {
+    const doc = readFileSync(join(SOURCE_DIR, HOOK_DOC), "utf-8");
+    const projected = readFileSync(join(PROJECTION_DIR, HOOK_DOC), "utf-8");
+    expect(renderHookRoutesRegion(doc, ROUTES)).toBe(doc);
+    expect(projected).toBe(doc);
+
+    const authority = section(doc, "## Hook Authority Map");
+    expect(authority).toContain(`lists the ${ROUTES.length} entries of \`ROUTES\``);
+    expect(authority).toContain(
+      `Claude installs ${routesForHost("claude").length} routes, Pi uses ${routesForHost("pi").length}, Codex installs ${routesForHost("codex").length} and Antigravity installs ${routesForHost("antigravity").length}.`,
+    );
+    for (const route of ROUTES) {
+      expect(authority).toContain(`\`${route.event}.${route.routeId}\``);
+    }
+
+    const editedCount = doc
+      .replace(`lists the ${ROUTES.length} entries`, "lists the 8 entries")
+      .replace(`Antigravity installs ${routesForHost("antigravity").length}`, "Antigravity installs 5");
+    expect(editedCount).not.toBe(doc);
+    expect(renderHookRoutesRegion(editedCount, ROUTES)).not.toBe(editedCount);
+    expect(renderHookRoutesRegion(editedCount, ROUTES)).toBe(doc);
+
+    const editedHostCell = doc.replace("| Claude, Pi, Antigravity | `question-guard` |", "| Claude, Pi | `question-guard` |");
+    expect(editedHostCell).not.toBe(doc);
+    expect(renderHookRoutesRegion(editedHostCell, ROUTES)).not.toBe(editedHostCell);
+    expect(renderHookRoutesRegion(editedHostCell, ROUTES)).toBe(doc);
+
+    const docWithoutRow = doc.replace(/^\| `PreToolUse\.seat-tools` \|.*\n/m, "");
+    expect(docWithoutRow).not.toBe(doc);
+    expect(renderHookRoutesRegion(docWithoutRow, ROUTES)).not.toBe(docWithoutRow);
+    expect(renderHookRoutesRegion(docWithoutRow, ROUTES)).toBe(doc);
+
+    const editedRow = doc.replace("| `PreToolUse.seat-tools` |", "| `PreToolUse.seat-tools` | edited |");
+    expect(editedRow).not.toBe(doc);
+    expect(renderHookRoutesRegion(editedRow, ROUTES)).not.toBe(editedRow);
+
+    const routesWithHostDrift = ROUTES.map((route) =>
+      route.event === "PreToolUse" && route.routeId === "question"
+        ? { ...route, hosts: ["claude", "pi"] as const }
+        : route,
+    );
+    expect(renderHookRoutesRegion(doc, routesWithHostDrift)).not.toBe(doc);
+
+    const changedRoutes = ROUTES.slice(0, -1);
+    expect(renderHookRoutesRegion(doc, changedRoutes)).not.toBe(doc);
+
+    expect(() => renderHookRoutesRegion(doc.replace("<!-- hook-routes:table:end -->", ""), ROUTES)).toThrow("exactly one");
+    expect(() => renderHookRoutesRegion(`${doc}\n<!-- hook-routes:table:begin -->`, ROUTES)).toThrow("exactly one");
+  });
+
+  test("Architecture Drift and Parity reflects SessionStart-only notice delivery", () => {
+    const doc = readFileSync(join(PROJECTION_DIR, HOOK_DOC), "utf-8");
+    const driftSection = section(doc, "## Architecture Drift and Parity");
+    expect(driftSection).toContain("Only\n`SessionStart.default` calls `collectArchitectureNotice(..., 'session-start')`");
+    expect(driftSection).toContain("`Stop.default` and\n`UserPromptSubmit.inbox` (`noop`) make no ownership lookup");
+    expect(driftSection).not.toContain("Claude Stop and Codex UserPromptSubmit make one");
+    expect(driftSection).not.toContain("each Codex prompt and each Claude Stop pays one");
   });
 });
 

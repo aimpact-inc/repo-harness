@@ -6,10 +6,10 @@ export function buildRepoToolSchemas() {
     additionalProperties: false,
   };
   return [
-    { name: 'get_repo_capabilities', description: 'Return read/write mode, index capabilities, and limits for a registered repo.', inputSchema: repoSchema },
+    { name: 'get_repo_capabilities', description: 'Return read/write mode and limits for a registered repo.', inputSchema: repoSchema },
     {
       name: 'repo_manifest',
-      description: 'Return the complete non-.ignore repo inventory with indexed/readable metadata.',
+      description: 'Return the complete non-.ignore repo inventory with readable/writable metadata.',
       inputSchema: {
         type: 'object',
         properties: { repo_id: { type: 'string' }, snapshot_id: { type: 'string' }, cursor: { type: 'string' }, page_size: { type: 'number' } },
@@ -29,7 +29,7 @@ export function buildRepoToolSchemas() {
     },
     {
       name: 'search_text',
-      description: 'Search allowed repo text using CodeGraph first and policy-consistent fallback when needed.',
+      description: 'Search allowed repo text over the authorized .ignore-filtered filesystem.',
       inputSchema: {
         type: 'object',
         properties: { repo_id: { type: 'string' }, query: { type: 'string' }, mode: { enum: ['literal', 'regex'] }, paths: { type: 'array', items: { type: 'string' } }, cursor: { type: 'string' }, snapshot_id: { type: 'string' }, max_results: { type: 'number' } },
@@ -140,20 +140,6 @@ export function buildRepoToolSchemas() {
           recursive: { type: 'boolean' },
         },
         required: ['repo_id', 'path', 'expected_sha256'],
-        additionalProperties: false,
-      },
-    },
-    {
-      name: 'refresh_repo_index',
-      description: 'Synchronize CodeGraph for a read_write repo after mutations and return the new index/snapshot state.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          repo_id: { type: 'string' },
-          paths: { type: 'array', items: { type: 'string' } },
-          mutation_id: { type: 'string' },
-        },
-        required: ['repo_id'],
         additionalProperties: false,
       },
     },

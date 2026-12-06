@@ -151,10 +151,7 @@ function formatCloseoutSummary(result: BoardCloseoutV1): { readonly allClean: bo
   if (result.worktree.outcome !== 'removed' && result.worktree.reason !== null) {
     parts.push(result.worktree.reason);
   }
-  if (result.codegraph_stop_failures.length > 0) {
-    parts.push(`codegraph: ${result.codegraph_stop_failures.join('; ')}`);
-  }
-  const allClean = keptPanes.length === 0 && result.worktree.outcome === 'removed' && result.codegraph_stop_failures.length === 0;
+  const allClean = keptPanes.length === 0 && result.worktree.outcome === 'removed';
   return { allClean, detail: parts.join(', ') };
 }
 

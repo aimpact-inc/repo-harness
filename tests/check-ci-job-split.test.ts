@@ -736,7 +736,6 @@ describe('single affected verification and daily fallback', () => {
       'tests/effects/native-task-session.test.ts',
       'tests/effects/notify-relay.test.ts',
       'tests/effects/operator-board-observer.test.ts',
-      'tests/effects/operator-runtime-capture.test.ts',
       'tests/effects/operator-runtime-status.test.ts',
       'tests/effects/operator-worktrees.test.ts',
       'tests/install-scripts.test.ts',

@@ -8,7 +8,6 @@ import { repoHarnessRepoIdFor, type RepoHarnessAccessMode } from '../../src/effe
 import { getMcpPolicy } from '../../src/cli/mcp/policy';
 import { buildReaderToolDefinitions, callReaderTool, createReaderToolContext, type ReaderToolContext } from '../../src/cli/mcp/reader-tools';
 import { WorkspaceManager } from '../../src/cli/mcp/workspaces';
-import { createCodeGraphCliAdapter, type GeneralRepoCodeGraphAdapter } from '../../src/cli/tools/codegraph-reader';
 import { currentProcessStartTime } from '../../src/effects/locking/process-start-time';
 
 async function jsonTool(ctx: ReaderToolContext, name: string, args: Record<string, unknown> = {}) {
@@ -111,7 +110,7 @@ async function withReaderRepo<T>(fn: (repoRoot: string, ctx: ReaderToolContext) 
       enableReader: true,
       allowedRoots: [repoRoot],
     });
-    const ctx = createReaderToolContext(repoRoot, policy, createCodeGraphCliAdapter(), new WorkspaceManager({ allowedRoots: [repoRoot], policy }));
+    const ctx = createReaderToolContext(repoRoot, policy, new WorkspaceManager({ allowedRoots: [repoRoot], policy }));
     return await fn(repoRoot, ctx);
   } finally {
     if (previousRepoHarnessHome === undefined) {
@@ -145,10 +144,10 @@ describe('MCP reader tools', () => {
         'apply_patch',
         'move_path',
         'delete_path',
-        'refresh_repo_index',
       ]);
+      expect(definitions.map((tool) => tool.name)).not.toContain('refresh_repo_index');
       for (const definition of definitions) {
-        if (definition.name === 'write_file' || definition.name === 'apply_patch' || definition.name === 'move_path' || definition.name === 'delete_path' || definition.name === 'refresh_repo_index') {
+        if (definition.name === 'write_file' || definition.name === 'apply_patch' || definition.name === 'move_path' || definition.name === 'delete_path') {
           expect(definition.annotations).toMatchObject({
             readOnlyHint: false,
             destructiveHint: true,
@@ -164,6 +163,21 @@ describe('MCP reader tools', () => {
           });
         }
         expect(definition.inputSchema.additionalProperties).toBe(false);
+      }
+
+      const generalDefinitions = definitions.slice(5);
+      const schema = JSON.parse(readFileSync(join(import.meta.dir, '..', '..', 'assets/mcp/general-repo-reader-tools.v1.schema.json'), 'utf-8'));
+      expect(schema.properties.tools.minItems).toBe(generalDefinitions.length);
+      expect(schema.$defs.tool.properties.name.enum).toEqual(generalDefinitions.map((tool) => tool.name));
+      expect(schema.tools.map((tool: { name: string }) => tool.name)).toEqual(generalDefinitions.map((tool) => tool.name));
+      expect(schema.properties.common_response_fields.items.enum).toContain('backend');
+      expect(schema.properties.common_response_fields.items.enum).not.toContain('index_revision');
+      expect(schema.properties.error_codes.items.enum).not.toContain('INDEX_UNAVAILABLE');
+      expect(schema.properties.error_codes.items.enum).not.toContain('INDEX_STALE');
+      for (const tool of schema.tools) {
+        const runtime = generalDefinitions.find((entry) => entry.name === tool.name);
+        expect(tool.description).toBe(runtime?.description);
+        expect(tool.annotations).toEqual(runtime?.annotations);
       }
 
       const status = await jsonTool(ctx, 'reader_status');
@@ -182,9 +196,12 @@ describe('MCP reader tools', () => {
       expect(opened.workspace_id).toMatch(/^ws_/);
 
       const otherPolicy = getMcpPolicy('planner', { enableReader: true, allowedRoots: [repoRoot] });
-      const otherCtx = createReaderToolContext(repoRoot, otherPolicy, createCodeGraphCliAdapter(), new WorkspaceManager({ allowedRoots: [repoRoot], policy: otherPolicy }));
+      const otherCtx = createReaderToolContext(repoRoot, otherPolicy, new WorkspaceManager({ allowedRoots: [repoRoot], policy: otherPolicy }));
       const denied = await jsonTool(otherCtx, 'tree', { workspace_id: opened.workspace_id });
       expect(denied.error.code).toBe('WORKSPACE_NOT_FOUND');
+
+      const removedRefresh = await jsonTool(ctx, 'refresh_repo_index', { repo_id: root.repo_id });
+      expect(removedRefresh.error.code).toBe('TOOL_NOT_AVAILABLE_FOR_CAPABILITY');
     });
   });
 
@@ -199,8 +216,8 @@ describe('MCP reader tools', () => {
       expect(readOnlyTools).toContain('repo_manifest');
       expect(readOnlyTools).toContain('read_file');
       expect(readOnlyTools).toContain('write_file');
-      expect(readOnlyTools).toContain('refresh_repo_index');
-      const readOnlyCtx = createReaderToolContext(repoRoot, readOnlyPolicy, createCodeGraphCliAdapter(), new WorkspaceManager({ allowedRoots: [repoRoot], policy: readOnlyPolicy }));
+      expect(readOnlyTools).not.toContain('refresh_repo_index');
+      const readOnlyCtx = createReaderToolContext(repoRoot, readOnlyPolicy, new WorkspaceManager({ allowedRoots: [repoRoot], policy: readOnlyPolicy }));
       const blockedWrite = await jsonTool(readOnlyCtx, 'write_file', {
         repo_id: repoId,
         path: 'docs/generated.txt',
@@ -210,10 +227,14 @@ describe('MCP reader tools', () => {
       expect(blockedWrite.error.code).toBe('WRITE_DISABLED');
 
       const manifest = await jsonTool(readOnlyCtx, 'repo_manifest', { repo_id: repoId, page_size: 1000 });
+      expect(manifest.backend).toBe('filesystem');
+      expect(manifest.codegraph).toBeUndefined();
+      expect(manifest.index_revision).toBeUndefined();
       expect(manifest.entries.some((entry: { path: string }) => entry.path === 'src/index.ts')).toBe(true);
-      const unindexedRead = await jsonTool(readOnlyCtx, 'read_file', { repo_id: repoId, path: 'src/index.ts' });
-      expect(unindexedRead.content).toContain('readerFixture');
-      expect(unindexedRead.backend).toBe('filesystem-fallback');
+      const read = await jsonTool(readOnlyCtx, 'read_file', { repo_id: repoId, path: 'src/index.ts' });
+      expect(read.content).toContain('readerFixture');
+      expect(read.backend).toBe('filesystem');
+      expect(Object.hasOwn(read, 'indexed')).toBe(false);
     }, { accessMode: 'read_only' });
   });
 
@@ -225,7 +246,7 @@ describe('MCP reader tools', () => {
       process.env.REPO_HARNESS_HOME = repoHarnessHome;
       writeFileSync(join(repoRoot, '.env'), 'SENTINEL=not-registered\n');
       const policy = getMcpPolicy('planner', { enableReader: true, allowedRoots: [repoRoot] });
-      const ctx = createReaderToolContext(repoRoot, policy, createCodeGraphCliAdapter(), new WorkspaceManager({ allowedRoots: [repoRoot], policy }));
+      const ctx = createReaderToolContext(repoRoot, policy, new WorkspaceManager({ allowedRoots: [repoRoot], policy }));
       const roots = await jsonTool(ctx, 'list_allowed_roots');
       expect(roots.roots[0].repo_id).toBeUndefined();
       expect(roots.repos).toEqual([]);
@@ -315,8 +336,8 @@ describe('MCP reader tools', () => {
           expected_sha256: 'unused',
         });
         expect(readOnlyDelete.error.code).toBe('WRITE_DISABLED');
-        const readOnlyRefresh = await jsonTool(ctx, 'refresh_repo_index', { repo_id: repoId, paths: ['docs/design.md'] });
-        expect(readOnlyRefresh.error.code).toBe('WRITE_DISABLED');
+        const removedRefresh = await jsonTool(ctx, 'refresh_repo_index', { repo_id: repoId, paths: ['docs/design.md'] });
+        expect(removedRefresh.error.code).toBe('TOOL_NOT_AVAILABLE_FOR_CAPABILITY');
 
         const manifest = await jsonTool(ctx, 'repo_manifest', { repo_id: repoId, page_size: 1000 });
         const visiblePaths = manifest.entries.map((entry: { path: string }) => entry.path);
@@ -365,7 +386,8 @@ describe('MCP reader tools', () => {
         expect(treePaths).not.toContain('ignored-dir/note.md');
 
         const stat = await jsonTool(ctx, 'stat_file', { repo_id: repoId, path: '.env' });
-        expect(stat).toMatchObject({ path: '.env', type: 'file', indexed: false, readable: true, binary: false });
+        expect(stat).toMatchObject({ path: '.env', type: 'file', readable: true, binary: false, backend: 'filesystem' });
+        expect(Object.hasOwn(stat, 'indexed')).toBe(false);
         expect(stat.sha256).toMatch(/^[a-f0-9]{64}$/);
         const longStat = await jsonTool(ctx, 'stat_file', { repo_id: repoId, path: longRelativePath });
         expect(longStat).toMatchObject({ path: longRelativePath, type: 'file', readable: true });
@@ -389,7 +411,9 @@ describe('MCP reader tools', () => {
 
         const search = await jsonTool(ctx, 'search_text', { repo_id: repoId, query: 'sk-testsecret', paths: ['.env'] });
         expect(search.matches[0].snippet).toContain('sk-testsecret');
-        expect(search.backend).toBe('filesystem-fallback');
+        expect(search.backend).toBe('filesystem');
+        expect(search.matches[0].backend).toBe('filesystem');
+        expect(Object.hasOwn(search.matches[0], 'indexed')).toBe(false);
 
         const batch = await jsonTool(ctx, 'read_files', {
           repo_id: repoId,
@@ -511,7 +535,6 @@ describe('MCP reader tools', () => {
       expectDenied(await jsonTool(ctx, 'read_file', { repo_id: repoId, path: 'docs/gitdir/config' }));
       expectDenied(await jsonTool(ctx, 'stat_file', { repo_id: repoId, path: '.git/HEAD' }));
       expectDenied(await jsonTool(ctx, 'search_text', { repo_id: repoId, query: 'repositoryformatversion', paths: ['.git/config'] }));
-      expectDenied(await jsonTool(ctx, 'refresh_repo_index', { repo_id: repoId, paths: ['.git/config'] }));
       const batch = await jsonTool(ctx, 'read_files', { repo_id: repoId, requests: [{ path: '.git/config' }] });
       expect(batch.results[0].error.code).toBe('PATH_DENIED');
 
@@ -553,49 +576,16 @@ describe('MCP reader tools', () => {
   test('write_file is capability-gated, atomic, and guarded by revision preconditions', async () => {
     await withReaderRepo(async (repoRoot, ctx) => {
       writeFileSync(join(repoRoot, '.ignore'), 'ignored.md\n');
-      let indexedAfterRefresh = false;
-      const refreshCalls: string[][] = [];
-      const fakeCodeGraph: GeneralRepoCodeGraphAdapter = {
-        discoverRepo() {
-          const generatedPath = join(repoRoot, 'docs', 'generated.txt');
-          return {
-            available: true,
-            integrated: true,
-            source: 'test-double',
-            indexRevision: indexedAfterRefresh ? 'index_after_write' : 'index_before_write',
-            latencyMs: 1,
-            files: indexedAfterRefresh && existsSync(generatedPath)
-              ? [{ path: 'docs/generated.txt', language: 'text', nodeCount: 1, size: readFileSync(generatedPath).length }]
-              : [],
-          };
-        },
-        refreshRepo(_repoRoot, opts = {}) {
-          refreshCalls.push(opts.paths ?? []);
-          indexedAfterRefresh = true;
-          return {
-            available: true,
-            refreshed: true,
-            integrated: true,
-            source: 'test-double',
-            indexRevision: 'index_after_write',
-            latencyMs: 2,
-            strategy: 'repo-sync',
-            requestedPaths: opts.paths ?? [],
-            pathRefreshSupported: false,
-            files: 1,
-          };
-        },
-      };
       const writeCtx = createReaderToolContext(
         repoRoot,
         ctx.policy,
-        fakeCodeGraph,
         new WorkspaceManager({ allowedRoots: [repoRoot], policy: ctx.policy }),
       );
       const repoId = (await jsonTool(writeCtx, 'list_allowed_roots')).roots[0].repo_id;
       const capabilities = await jsonTool(writeCtx, 'get_repo_capabilities', { repo_id: repoId });
       expect(capabilities.access_mode).toBe('read_write');
-      expect(capabilities.write_tools).toEqual(['write_file', 'apply_patch', 'move_path', 'delete_path', 'refresh_repo_index']);
+      expect(capabilities.write_tools).toEqual(['write_file', 'apply_patch', 'move_path', 'delete_path']);
+      expect(capabilities.codegraph).toBeUndefined();
 
       const missingCreatePrecondition = await jsonTool(writeCtx, 'write_file', {
         repo_id: repoId,
@@ -615,41 +605,24 @@ describe('MCP reader tools', () => {
       expect(created).toMatchObject({
         path: 'docs/generated.txt',
         operation: 'create',
-        index_state: 'pending',
+        backend: 'filesystem',
         before: { existed: false, sha256: null, size: 0 },
-        index: { action: 'refresh_repo_index_required', changed_paths: ['docs/generated.txt'] },
       });
       expect(created.mutation_id).toMatch(/^mut_[a-f0-9]{16}$/);
-      expect(created.index.invalidation_id).toMatch(/^idxinv_[a-f0-9]{16}$/);
-      expect(created.index.refresh_tool).toBe('refresh_repo_index');
+      expect(Object.hasOwn(created, 'index_state')).toBe(false);
+      expect(Object.hasOwn(created, 'index')).toBe(false);
+      expect(Object.hasOwn(created, 'codegraph')).toBe(false);
+      expect(Object.hasOwn(created.after, 'indexed')).toBe(false);
       expect(created.after.sha256).toMatch(/^[a-f0-9]{64}$/);
-	      expect(created.diff.after_sha256).toBe(created.after.sha256);
-	      expect(readFileSync(join(repoRoot, 'docs', 'generated.txt'), 'utf-8')).toBe('first\n');
-	      expect(readdirSync(join(repoRoot, 'docs')).some((name) => name.includes('.repo-harness-'))).toBe(false);
-	      const indexEventsAfterCreate = readJsonLines(join(repoRoot, '.ai', 'harness', 'mcp', 'index-events.jsonl'));
-	      const createdIndexEvent = indexEventsAfterCreate.find((entry) => entry.mutation_id === created.mutation_id);
-	      expect(created.index.event_id).toBe(createdIndexEvent?.event_id);
-	      expect(createdIndexEvent).toMatchObject({
-	        event_type: 'index_invalidation',
-	        status: 'pending',
-	        repo_id: repoId,
-	        operation: 'create',
-	        mutation_id: created.mutation_id,
-	        invalidation_id: created.index.invalidation_id,
-	        relative_paths: ['docs/generated.txt'],
-	        before_index_revision: 'index_before_write',
-	        retry: {
-	          retryable: true,
-	          retry_tool: 'refresh_repo_index',
-	          retry_paths: ['docs/generated.txt'],
-	          manual_recovery: 'bash scripts/ensure-codegraph.sh --sync',
-	        },
-	      });
-	      expect(JSON.stringify(createdIndexEvent)).not.toContain('first\n');
+      expect(created.diff.after_sha256).toBe(created.after.sha256);
+      expect(readFileSync(join(repoRoot, 'docs', 'generated.txt'), 'utf-8')).toBe('first\n');
+      expect(readdirSync(join(repoRoot, 'docs')).some((name) => name.includes('.repo-harness-'))).toBe(false);
+      expect(existsSync(join(repoRoot, '.ai', 'harness', 'mcp', 'index-events.jsonl'))).toBe(false);
 
-	      const readCreated = await jsonTool(writeCtx, 'read_file', { repo_id: repoId, path: 'docs/generated.txt' });
-	      expect(readCreated.content).toBe('first\n');
+      const readCreated = await jsonTool(writeCtx, 'read_file', { repo_id: repoId, path: 'docs/generated.txt' });
+      expect(readCreated.content).toBe('first\n');
       expect(readCreated.sha256).toBe(created.after.sha256);
+      expect(readCreated.backend).toBe('filesystem');
 
       const targetExists = await jsonTool(writeCtx, 'write_file', {
         repo_id: repoId,
@@ -689,96 +662,49 @@ describe('MCP reader tools', () => {
       expect(readdirSync(join(repoRoot, 'docs')).some((name) => name.includes('.repo-harness-'))).toBe(false);
       const statReplaced = await jsonTool(writeCtx, 'stat_file', { repo_id: repoId, path: 'docs/generated.txt' });
       expect(statReplaced.sha256).toBe(replaced.after.sha256);
-      expect(statReplaced.indexed).toBe(false);
-      const searchBeforeRefresh = await jsonTool(writeCtx, 'search_text', {
+      expect(Object.hasOwn(statReplaced, 'indexed')).toBe(false);
+      const searchAfterReplace = await jsonTool(writeCtx, 'search_text', {
         repo_id: repoId,
         query: 'second',
         paths: ['docs/generated.txt'],
       });
-      expect(searchBeforeRefresh.backend).toBe('codegraph-metadata+filesystem-fallback');
-      expect(searchBeforeRefresh.matches).toMatchObject([{ path: 'docs/generated.txt', indexed: false }]);
+      expect(searchAfterReplace.backend).toBe('filesystem');
+      expect(searchAfterReplace.matches).toMatchObject([{ path: 'docs/generated.txt', backend: 'filesystem' }]);
+      expect(Object.hasOwn(searchAfterReplace.matches[0], 'indexed')).toBe(false);
 
-	      const refreshed = await jsonTool(writeCtx, 'refresh_repo_index', {
-	        repo_id: repoId,
-	        paths: ['docs/generated.txt'],
-	        mutation_id: replaced.mutation_id,
-	      });
-	      const refreshedEventId = refreshed.index.event_id;
-	      const refreshedSourceEventId = refreshed.refresh.source_event_id;
-	      expect(typeof refreshedEventId).toBe('string');
-	      expect(typeof refreshedSourceEventId).toBe('string');
-	      expect(refreshed).toMatchObject({
-	        paths: ['docs/generated.txt'],
-	        refreshed: true,
-        index_state: 'ready',
-        refresh: {
-          strategy: 'repo-sync',
-          requested_paths: ['docs/generated.txt'],
-          path_refresh_supported: false,
-	          before_index_revision: 'index_before_write',
-	          adapter_index_revision: 'index_after_write',
-	          after_index_revision: 'index_after_write',
-	          indexed_files: 1,
-	          source_event_id: refreshedSourceEventId,
-	          mutation_id: replaced.mutation_id,
-	          index_lag_ms: expect.any(Number),
-	        },
-	        index: {
-	          state: 'ready',
-	          action: 'refresh_complete',
-	          refreshed_paths: ['docs/generated.txt'],
-	          mutation_id: replaced.mutation_id,
-	          event_id: refreshedEventId,
-	          event_log: '.ai/harness/mcp/index-events.jsonl',
-	          index_lag_ms: expect.any(Number),
-	        },
-	      });
-	      expect(refreshCalls).toEqual([['docs/generated.txt']]);
-	      const indexEventsAfterRefresh = readJsonLines(join(repoRoot, '.ai', 'harness', 'mcp', 'index-events.jsonl'));
-	      const refreshEvent = indexEventsAfterRefresh.find((entry) => entry.event_type === 'index_refresh' && entry.mutation_id === replaced.mutation_id);
-	      expect(refreshEvent?.event_id).toBe(refreshedEventId);
-	      expect(refreshEvent).toMatchObject({
-	        event_type: 'index_refresh',
-	        status: 'ready',
-	        repo_id: repoId,
-	        operation: 'refresh_repo_index',
-	        mutation_id: replaced.mutation_id,
-	        source_event_id: refreshedSourceEventId,
-	        relative_paths: ['docs/generated.txt'],
-	        index_lag_ms: expect.any(Number),
-	      });
-	      const statAfterRefresh = await jsonTool(writeCtx, 'stat_file', { repo_id: repoId, path: 'docs/generated.txt' });
-      expect(statAfterRefresh).toMatchObject({
-        indexed: true,
-        codegraph_language: 'text',
-        codegraph_node_count: 1,
-        codegraph_size: 'second\n'.length,
+      const removedRefresh = await jsonTool(writeCtx, 'refresh_repo_index', {
+        repo_id: repoId,
+        paths: ['docs/generated.txt'],
+        mutation_id: replaced.mutation_id,
       });
+      expect(removedRefresh.error.code).toBe('TOOL_NOT_AVAILABLE_FOR_CAPABILITY');
+      expect(existsSync(join(repoRoot, '.ai', 'harness', 'mcp', 'index-events.jsonl'))).toBe(false);
 
       const patched = await jsonTool(writeCtx, 'apply_patch', {
         repo_id: repoId,
         path: 'docs/generated.txt',
-        expected_sha256: statAfterRefresh.sha256,
+        expected_sha256: statReplaced.sha256,
         edits: [{ old_text: 'second\n', new_text: 'second patched\n' }],
       });
       expect(patched.error).toBeUndefined();
       expect(patched).toMatchObject({
         path: 'docs/generated.txt',
         operation: 'patch',
-        before: { sha256: statAfterRefresh.sha256, size: 'second\n'.length },
+        before: { sha256: statReplaced.sha256, size: 'second\n'.length },
         patch: { format: 'structured_edits', applied_count: 1 },
-        index: { action: 'refresh_repo_index_required', changed_paths: ['docs/generated.txt'] },
       });
       expect(patched.mutation_id).toMatch(/^mut_[a-f0-9]{16}$/);
-      expect(patched.index.invalidation_id).toMatch(/^idxinv_[a-f0-9]{16}$/);
-      expect(patched.after.sha256).not.toBe(statAfterRefresh.sha256);
+      expect(Object.hasOwn(patched, 'index')).toBe(false);
+      expect(Object.hasOwn(patched, 'index_state')).toBe(false);
+      expect(Object.hasOwn(patched, 'codegraph')).toBe(false);
+      expect(patched.after.sha256).not.toBe(statReplaced.sha256);
       expect(readFileSync(join(repoRoot, 'docs', 'generated.txt'), 'utf-8')).toBe('second patched\n');
       expect(readdirSync(join(repoRoot, 'docs')).some((name) => name.includes('.repo-harness-'))).toBe(false);
 
       const stalePatch = await jsonTool(writeCtx, 'apply_patch', {
         repo_id: repoId,
         path: 'docs/generated.txt',
-        expected_sha256: statAfterRefresh.sha256,
+        expected_sha256: statReplaced.sha256,
         edits: [{ old_text: 'second patched', new_text: 'stale write' }],
       });
       expect(stalePatch.error.code).toBe('REVISION_CONFLICT');
@@ -851,8 +777,9 @@ describe('MCP reader tools', () => {
         from_path: 'docs/move-source.txt',
         to_path: 'docs/moved.txt',
         before: { sha256: moveStat.sha256, size: 'move me\n'.length },
-        index: { action: 'refresh_repo_index_required', changed_paths: ['docs/move-source.txt', 'docs/moved.txt'] },
       });
+      expect(Object.hasOwn(moved, 'index')).toBe(false);
+      expect(Object.hasOwn(moved, 'index_state')).toBe(false);
       expect(moved.after.sha256).toBe(moveStat.sha256);
       expect(existsSync(join(repoRoot, 'docs', 'move-source.txt'))).toBe(false);
       expect(readFileSync(join(repoRoot, 'docs', 'moved.txt'), 'utf-8')).toBe('move me\n');
@@ -900,36 +827,21 @@ describe('MCP reader tools', () => {
         expected_sha256: deleteStat.sha256,
       });
       expect(deleted.error).toBeUndefined();
-	      expect(deleted).toMatchObject({
-	        path: 'docs/moved.txt',
-	        operation: 'delete',
-	        before: { existed: true, sha256: deleteStat.sha256, size: 'move me\n'.length },
+      expect(deleted).toMatchObject({
+        path: 'docs/moved.txt',
+        operation: 'delete',
+        before: { existed: true, sha256: deleteStat.sha256, size: 'move me\n'.length },
         after: { existed: false, sha256: null, size: 0 },
         deleted: { path: 'docs/moved.txt', type: 'file' },
-        index: { action: 'refresh_repo_index_required', changed_paths: ['docs/moved.txt'] },
-	      });
-	      expect(existsSync(join(repoRoot, 'docs', 'moved.txt'))).toBe(false);
-	      const readDeleted = await jsonTool(writeCtx, 'read_file', { repo_id: repoId, path: 'docs/moved.txt' });
-	      expect(readDeleted.error.code).toBe('NOT_FOUND');
-	      const refreshedAfterDelete = await jsonTool(writeCtx, 'refresh_repo_index', {
-	        repo_id: repoId,
-	        paths: ['docs/moved.txt'],
-	        mutation_id: deleted.mutation_id,
-	      });
-	      expect(refreshedAfterDelete.error).toBeUndefined();
-	      expect(refreshedAfterDelete).toMatchObject({
-	        paths: ['docs/moved.txt'],
-	        refreshed: true,
-	        index: {
-	          action: 'refresh_complete',
-	          refreshed_paths: ['docs/moved.txt'],
-	          mutation_id: deleted.mutation_id,
-	          source_event_id: deleted.index.event_id,
-	        },
-	      });
-	      expect(refreshCalls.at(-1)).toEqual(['docs/moved.txt']);
+      });
+      expect(Object.hasOwn(deleted, 'index')).toBe(false);
+      expect(Object.hasOwn(deleted, 'index_state')).toBe(false);
+      expect(Object.hasOwn(deleted, 'codegraph')).toBe(false);
+      expect(existsSync(join(repoRoot, 'docs', 'moved.txt'))).toBe(false);
+      const readDeleted = await jsonTool(writeCtx, 'read_file', { repo_id: repoId, path: 'docs/moved.txt' });
+      expect(readDeleted.error.code).toBe('NOT_FOUND');
 
-	      const directoryDelete = await jsonTool(writeCtx, 'delete_path', {
+      const directoryDelete = await jsonTool(writeCtx, 'delete_path', {
         repo_id: repoId,
         path: 'docs',
         expected_sha256: 'unused',
@@ -950,74 +862,17 @@ describe('MCP reader tools', () => {
         must_not_exist: true,
       });
       expect(ignored.error.code).toBe('PATH_IGNORED');
-	      const missingParent = await jsonTool(writeCtx, 'write_file', {
-	        repo_id: repoId,
-	        path: 'missing-dir/file.txt',
-	        content: 'blocked\n',
-	        must_not_exist: true,
-	      });
-	      expect(missingParent.error.code).toBe('NOT_FOUND');
+      const missingParent = await jsonTool(writeCtx, 'write_file', {
+        repo_id: repoId,
+        path: 'missing-dir/file.txt',
+        content: 'blocked\n',
+        must_not_exist: true,
+      });
+      expect(missingParent.error.code).toBe('NOT_FOUND');
+      expect(existsSync(join(repoRoot, '.ai', 'harness', 'mcp', 'index-events.jsonl'))).toBe(false);
 
-	      const failingCodeGraph: GeneralRepoCodeGraphAdapter = {
-	        discoverRepo() {
-	          return {
-	            available: true,
-	            integrated: true,
-	            source: 'test-double',
-	            indexRevision: 'index_before_failed_refresh',
-	            latencyMs: 1,
-	            files: [],
-	          };
-	        },
-	        refreshRepo(_repoRoot, opts = {}) {
-	          return {
-	            available: false,
-	            refreshed: false,
-	            integrated: true,
-	            source: 'test-double',
-	            indexRevision: 'index_before_failed_refresh',
-	            latencyMs: 4,
-	            strategy: 'repo-sync',
-	            requestedPaths: opts.paths ?? [],
-	            pathRefreshSupported: false,
-	            files: 0,
-	            error: {
-	              code: 'INDEX_UNAVAILABLE',
-	              message: 'OPENAI_API_KEY=sk-testsecret refresh failed',
-	              retryable: true,
-	            },
-	          };
-	        },
-	      };
-	      const failingCtx = createReaderToolContext(
-	        repoRoot,
-	        ctx.policy,
-	        failingCodeGraph,
-	        new WorkspaceManager({ allowedRoots: [repoRoot], policy: ctx.policy }),
-	      );
-	      const failedRefresh = await jsonTool(failingCtx, 'refresh_repo_index', {
-	        repo_id: repoId,
-	        paths: ['docs/generated.txt'],
-	        mutation_id: patched.mutation_id,
-	      });
-	      expect(failedRefresh.error.code).toBe('INDEX_UNAVAILABLE');
-	      expect(failedRefresh.error.retryable).toBe(true);
-	      const failedRefreshEvent = readJsonLines(join(repoRoot, '.ai', 'harness', 'mcp', 'index-events.jsonl'))
-	        .find((entry) => entry.event_type === 'index_refresh' && entry.status === 'failed' && entry.mutation_id === patched.mutation_id);
-	      expect(failedRefreshEvent).toMatchObject({
-	        operation: 'refresh_repo_index',
-	        relative_paths: ['docs/generated.txt'],
-	        error: { code: 'INDEX_UNAVAILABLE', retryable: true },
-	        dead_letter: {
-	          retry_tool: 'refresh_repo_index',
-	          retry_paths: ['docs/generated.txt'],
-	          manual_recovery: 'bash scripts/ensure-codegraph.sh --sync',
-	        },
-	      });
-	      expect(JSON.stringify(failedRefreshEvent)).not.toContain('sk-testsecret');
-
-	      const auditText = readFileSync(join(repoRoot, '.ai', 'harness', 'mcp', 'audit.log'), 'utf-8');
-	      expect(auditText).toContain('"tool":"write_file"');
+      const auditText = readFileSync(join(repoRoot, '.ai', 'harness', 'mcp', 'audit.log'), 'utf-8');
+      expect(auditText).toContain('"tool":"write_file"');
       expect(auditText).toContain('"tool":"apply_patch"');
       expect(auditText).toContain('"tool":"move_path"');
       expect(auditText).toContain('"tool":"delete_path"');
@@ -1027,47 +882,46 @@ describe('MCP reader tools', () => {
       expect(auditText).not.toContain('second\n');
       expect(auditText).not.toContain('second patched\n');
       expect(auditText).not.toContain('bravo');
-	      expect(auditText).not.toContain('move me\n');
-	      expect(auditText).not.toContain('changed\n');
-	      expect(auditText).not.toContain('stale\n');
-	      const auditEntries = readJsonLines(join(repoRoot, '.ai', 'harness', 'mcp', 'audit.log'));
-	      const createdAudit = auditEntries.find((entry) => entry.tool === 'write_file' && entry.mutationId === created.mutation_id);
-	      expect(createdAudit).toMatchObject({
-	        status: 'ok',
-	        actor: 'mcp:planner',
-	        repoId,
-	        operation: 'create',
-	        relativePaths: ['docs/generated.txt'],
-	        mutationId: created.mutation_id,
-	        indexInvalidationId: created.index.invalidation_id,
-	        indexEventId: created.index.event_id,
-	        result: 'ok',
-	        fileHashes: {
-	          before_sha256: null,
-	          after_sha256: created.after.sha256,
-	        },
-	      });
-	      expect(typeof createdAudit?.durationMs).toBe('number');
-	      const blockedDeleteAudit = auditEntries.find((entry) => entry.tool === 'delete_path' && entry.errorCode === 'REVISION_CONFLICT');
-	      expect(blockedDeleteAudit).toMatchObject({
-	        status: 'blocked',
-	        repoId,
-	        relativePaths: ['docs/moved.txt'],
-	        result: 'blocked',
-	        errorCode: 'REVISION_CONFLICT',
-	      });
-	      expect(JSON.stringify(auditEntries)).not.toContain('OPENAI_API_KEY=sk-testsecret refresh failed');
-	    }, { accessMode: 'read_write' });
-	  });
+      expect(auditText).not.toContain('move me\n');
+      expect(auditText).not.toContain('changed\n');
+      expect(auditText).not.toContain('stale\n');
+      const auditEntries = readJsonLines(join(repoRoot, '.ai', 'harness', 'mcp', 'audit.log'));
+      const createdAudit = auditEntries.find((entry) => entry.tool === 'write_file' && entry.mutationId === created.mutation_id);
+      expect(createdAudit).toMatchObject({
+        status: 'ok',
+        actor: 'mcp:planner',
+        repoId,
+        operation: 'create',
+        relativePaths: ['docs/generated.txt'],
+        mutationId: created.mutation_id,
+        result: 'ok',
+        fileHashes: {
+          before_sha256: null,
+          after_sha256: created.after.sha256,
+        },
+      });
+      expect(Object.hasOwn(createdAudit ?? {}, 'indexInvalidationId')).toBe(false);
+      expect(Object.hasOwn(createdAudit ?? {}, 'indexEventId')).toBe(false);
+      expect(Object.hasOwn(createdAudit ?? {}, 'indexState')).toBe(false);
+      expect(typeof createdAudit?.durationMs).toBe('number');
+      const blockedDeleteAudit = auditEntries.find((entry) => entry.tool === 'delete_path' && entry.errorCode === 'REVISION_CONFLICT');
+      expect(blockedDeleteAudit).toMatchObject({
+        status: 'blocked',
+        repoId,
+        relativePaths: ['docs/moved.txt'],
+        result: 'blocked',
+        errorCode: 'REVISION_CONFLICT',
+      });
+    }, { accessMode: 'read_write' });
+  });
 
-	  test('write mutations revalidate locked preconditions immediately before commit', async () => {
-	    await withReaderRepo(async (repoRoot, ctx) => {
-	      const tripped = new Set<string>();
-	      const raceCtx = createReaderToolContext(
-	        repoRoot,
-	        ctx.policy,
-	        createCodeGraphCliAdapter(),
-	        new WorkspaceManager({ allowedRoots: [repoRoot], policy: ctx.policy }),
+  test('write mutations revalidate locked preconditions immediately before commit', async () => {
+    await withReaderRepo(async (repoRoot, ctx) => {
+      const tripped = new Set<string>();
+      const raceCtx = createReaderToolContext(
+        repoRoot,
+        ctx.policy,
+        new WorkspaceManager({ allowedRoots: [repoRoot], policy: ctx.policy }),
 	        {
 	          beforeMutationCommit(event) {
 	            const trip = (name: string, fn: () => void): void => {
@@ -1171,7 +1025,6 @@ describe('MCP reader tools', () => {
 	        const writeCtx = createReaderToolContext(
 	          repoRoot,
 	          ctx.policy,
-	          createCodeGraphCliAdapter(),
 	          new WorkspaceManager({ allowedRoots: [repoRoot], policy: ctx.policy }),
 	        );
 	        const repoId = (await jsonTool(writeCtx, 'list_allowed_roots')).roots[0].repo_id;
@@ -1301,7 +1154,6 @@ describe('MCP reader tools', () => {
 	      const raceCtx = createReaderToolContext(
 	        repoRoot,
 	        ctx.policy,
-	        createCodeGraphCliAdapter(),
 	        new WorkspaceManager({ allowedRoots: [repoRoot], policy: ctx.policy }),
 	        {
 	          beforeNativeMoveCommit(event) {
@@ -1333,7 +1185,6 @@ describe('MCP reader tools', () => {
 	      const writeCtx = createReaderToolContext(
 	        repoRoot,
 	        ctx.policy,
-	        createCodeGraphCliAdapter(),
 	        new WorkspaceManager({ allowedRoots: [repoRoot], policy: ctx.policy }),
 	      );
 	      const repoId = (await jsonTool(writeCtx, 'list_allowed_roots')).roots[0].repo_id;
@@ -1390,52 +1241,32 @@ describe('MCP reader tools', () => {
 	      }));
 	      expect(deleteFault.error.code).toBe('INJECTED_MUTATION_FAULT');
 	      expect(readFileSync(join(repoRoot, 'docs', 'fault-move.txt'), 'utf-8')).toBe('move\n');
-	      expect(readJsonLines(join(repoRoot, '.ai', 'harness', 'mcp', 'index-events.jsonl'))).toEqual([]);
+      expect(existsSync(join(repoRoot, '.ai', 'harness', 'mcp', 'index-events.jsonl'))).toBe(false);
 
-	      const auditText = readFileSync(join(repoRoot, '.ai', 'harness', 'mcp', 'audit.log'), 'utf-8');
-	      expect(auditText).toContain('"errorCode":"INJECTED_MUTATION_FAULT"');
-	      expect(auditText).not.toContain('new\n');
-	      expect(auditText).not.toContain('patched\n');
-	      expect(auditText).not.toContain('move\n');
-	    }, { accessMode: 'read_write' });
-	  });
+      const auditText = readFileSync(join(repoRoot, '.ai', 'harness', 'mcp', 'audit.log'), 'utf-8');
+      expect(auditText).toContain('"errorCode":"INJECTED_MUTATION_FAULT"');
+      expect(auditText).not.toContain('new\n');
+      expect(auditText).not.toContain('patched\n');
+      expect(auditText).not.toContain('move\n');
+    }, { accessMode: 'read_write' });
+  });
 
-	  test('general repo tools merge CodeGraph metadata under the same guarded snapshot', async () => {
+  test('general repo snapshots cache metadata, paginate search, and reject stale snapshot_id', async () => {
     await withReaderRepo(async (repoRoot, ctx) => {
       writeFileSync(join(repoRoot, '.ignore'), 'ignored.md\n');
-      const fakeCodeGraph: GeneralRepoCodeGraphAdapter = {
-        discoverRepo() {
-          return {
-            available: true,
-            integrated: true,
-            source: 'test-double',
-            indexRevision: 'index_fake1234',
-            latencyMs: 3,
-            files: [
-              { path: 'src/index.ts', language: 'typescript', nodeCount: 2, size: 1 },
-              { path: '.env', language: 'dotenv', nodeCount: 0, size: 29 },
-              { path: 'ignored.md', language: 'markdown', nodeCount: 0, size: 10 },
-              { path: '../outside.ts', language: 'typescript', nodeCount: 1, size: 10 },
-              { path: '/tmp/outside.ts', language: 'typescript', nodeCount: 1, size: 10 },
-              { path: 'C:/Users/example/outside.ts', language: 'typescript', nodeCount: 1, size: 10 },
-              { path: 'docs/bad\0name.ts', language: 'typescript', nodeCount: 1, size: 10 },
-              { path: 'missing.ts', language: 'typescript', nodeCount: 1, size: 10 },
-            ],
-          };
-        },
-      };
-      const cgCtx = createReaderToolContext(
+      const snapCtx = createReaderToolContext(
         repoRoot,
         ctx.policy,
-        fakeCodeGraph,
         new WorkspaceManager({ allowedRoots: [repoRoot], policy: ctx.policy }),
       );
 
-      const repoId = (await jsonTool(cgCtx, 'list_allowed_roots')).roots[0].repo_id;
-      const manifest = await jsonTool(cgCtx, 'repo_manifest', { repo_id: repoId, page_size: 1000 });
+      const repoId = (await jsonTool(snapCtx, 'list_allowed_roots')).roots[0].repo_id;
+      const manifest = await jsonTool(snapCtx, 'repo_manifest', { repo_id: repoId, page_size: 1000 });
       const byPath = new Map(manifest.entries.map((entry: { path: string }) => [entry.path, entry]));
-      expect(manifest.index_revision).toBe('index_fake1234');
-      expect(manifest.snapshot_state).toBe('index_lagging');
+      expect(manifest.backend).toBe('filesystem');
+      expect(Object.hasOwn(manifest, 'index_revision')).toBe(false);
+      expect(Object.hasOwn(manifest, 'codegraph')).toBe(false);
+      expect(manifest.snapshot_state).toBe('ready');
       expect(manifest.snapshot_ttl_ms).toBe(300_000);
       expect(manifest.snapshot_created_at).toMatch(/^\d{4}-\d{2}-\d{2}T/);
       expect(manifest.snapshot_expires_at).toMatch(/^\d{4}-\d{2}-\d{2}T/);
@@ -1451,45 +1282,38 @@ describe('MCP reader tools', () => {
         },
       });
       expect(manifest.snapshot_cache.key).not.toBe(manifest.snapshot_cache.snapshot_key);
-      expect(manifest.codegraph).toMatchObject({
-        integrated: true,
-        available: true,
-        source: 'test-double',
-        indexed_files: 8,
-        filtered_paths: 6,
-        index_lagging: true,
-        lagging_path_count: 2,
-      });
-      expect(manifest.codegraph.lagging_paths).toEqual(['missing.ts', 'src/index.ts']);
-      expect(manifest.counts.indexed).toBe(2);
-      expect(manifest.counts.index_lagging).toBe(1);
-      expect(byPath.get('src/index.ts')).toMatchObject({
-        indexed: true,
-        codegraph_language: 'typescript',
-        codegraph_node_count: 2,
-        codegraph_index_lagging: true,
-      });
-      expect(byPath.get('.env')).toMatchObject({ indexed: true, codegraph_language: 'dotenv' });
-      expect(byPath.get('docs/design.md')).toMatchObject({ indexed: false });
+      expect(Object.hasOwn(manifest.counts, 'indexed')).toBe(false);
+      expect(Object.hasOwn(manifest.counts, 'unindexed')).toBe(false);
+      expect(Object.hasOwn(manifest.counts, 'index_lagging')).toBe(false);
+      const indexEntry = byPath.get('src/index.ts') as Record<string, unknown>;
+      expect(indexEntry).toMatchObject({ path: 'src/index.ts', type: 'file', readable: true });
+      expect(Object.hasOwn(indexEntry, 'indexed')).toBe(false);
+      expect(Object.hasOwn(indexEntry, 'codegraph_language')).toBe(false);
+      expect(Object.hasOwn(indexEntry, 'codegraph_node_count')).toBe(false);
+      expect(Object.hasOwn(indexEntry, 'codegraph_index_lagging')).toBe(false);
       expect(byPath.has('ignored.md')).toBe(false);
 
-      const stat = await jsonTool(cgCtx, 'stat_file', { repo_id: repoId, path: 'src/index.ts', snapshot_id: manifest.snapshot_id });
+      const stat = await jsonTool(snapCtx, 'stat_file', { repo_id: repoId, path: 'src/index.ts', snapshot_id: manifest.snapshot_id });
       expect(stat.snapshot_id).toBe(manifest.snapshot_id);
+      expect(stat.backend).toBe('filesystem');
       expect(stat.snapshot_cache.hit).toBe(true);
       expect(stat.snapshot_cache.scope).toBe('stat_file');
       expect(stat.snapshot_cache.paths).toEqual(['src/index.ts']);
       expect(stat.snapshot_cache.key).not.toBe(manifest.snapshot_cache.key);
       expect(stat.snapshot_cache.snapshot_key).toBe(manifest.snapshot_cache.snapshot_key);
-      expect(stat).toMatchObject({ indexed: true, codegraph_language: 'typescript' });
+      expect(Object.hasOwn(stat, 'indexed')).toBe(false);
+      expect(Object.hasOwn(stat, 'codegraph')).toBe(false);
 
-      const read = await jsonTool(cgCtx, 'read_file', { repo_id: repoId, path: 'src/index.ts', snapshot_id: manifest.snapshot_id });
+      const read = await jsonTool(snapCtx, 'read_file', { repo_id: repoId, path: 'src/index.ts', snapshot_id: manifest.snapshot_id });
       expect(read.snapshot_id).toBe(manifest.snapshot_id);
       expect(read.snapshot_cache.hit).toBe(true);
       expect(read.snapshot_cache.scope).toBe('read_file');
       expect(read.snapshot_cache.paths).toEqual(['src/index.ts']);
-      expect(read).toMatchObject({ indexed: true, backend: 'codegraph-indexed-filesystem-read' });
+      expect(read.backend).toBe('filesystem');
+      expect(Object.hasOwn(read, 'indexed')).toBe(false);
+      expect(Object.hasOwn(read, 'codegraph')).toBe(false);
 
-      const firstSearch = await jsonTool(cgCtx, 'search_text', {
+      const firstSearch = await jsonTool(snapCtx, 'search_text', {
         repo_id: repoId,
         query: 'alpha',
         paths: ['docs/notes.txt'],
@@ -1497,9 +1321,11 @@ describe('MCP reader tools', () => {
         snapshot_id: manifest.snapshot_id,
       });
       expect(firstSearch.snapshot_id).toBe(manifest.snapshot_id);
+      expect(firstSearch.backend).toBe('filesystem');
       expect(firstSearch.matches).toHaveLength(1);
+      expect(firstSearch.matches[0].backend).toBe('filesystem');
       expect(firstSearch.next_cursor).toBe('1');
-      const secondSearch = await jsonTool(cgCtx, 'search_text', {
+      const secondSearch = await jsonTool(snapCtx, 'search_text', {
         repo_id: repoId,
         query: 'alpha',
         paths: ['docs/notes.txt'],
@@ -1510,18 +1336,18 @@ describe('MCP reader tools', () => {
       expect(secondSearch.matches[0].line).toBe(3);
 
       writeFileSync(join(repoRoot, 'src', 'index.ts'), 'export const readerFixture = 200;\n');
-      const changed = await jsonTool(cgCtx, 'stat_file', { repo_id: repoId, path: 'src/index.ts' });
+      const changed = await jsonTool(snapCtx, 'stat_file', { repo_id: repoId, path: 'src/index.ts' });
       expect(changed.snapshot_id).not.toBe(manifest.snapshot_id);
       expect(changed.snapshot_cache.hit).toBe(false);
       expect(changed.sha256).not.toBe((byPath.get('src/index.ts') as { sha256?: string }).sha256);
-      const staleStatAfterChange = await jsonTool(cgCtx, 'stat_file', {
+      const staleStatAfterChange = await jsonTool(snapCtx, 'stat_file', {
         repo_id: repoId,
         path: 'src/index.ts',
         snapshot_id: manifest.snapshot_id,
       });
       expect(staleStatAfterChange.error.code).toBe('SNAPSHOT_STALE');
       expect(staleStatAfterChange.error.retryable).toBe(true);
-      const staleAfterChange = await jsonTool(cgCtx, 'read_file', {
+      const staleAfterChange = await jsonTool(snapCtx, 'read_file', {
         repo_id: repoId,
         path: 'src/index.ts',
         snapshot_id: manifest.snapshot_id,
@@ -1529,7 +1355,7 @@ describe('MCP reader tools', () => {
       expect(staleAfterChange.error.code).toBe('SNAPSHOT_STALE');
       expect(staleAfterChange.error.retryable).toBe(true);
 
-      const stale = await jsonTool(cgCtx, 'read_file', { repo_id: repoId, path: 'src/index.ts', snapshot_id: 'snap_stale' });
+      const stale = await jsonTool(snapCtx, 'read_file', { repo_id: repoId, path: 'src/index.ts', snapshot_id: 'snap_stale' });
       expect(stale.error.code).toBe('SNAPSHOT_STALE');
       expect(stale.error.retryable).toBe(true);
     });
@@ -1639,28 +1465,12 @@ describe('MCP reader tools', () => {
     });
   });
 
-  test('general repo security hardening fails closed on fuzzed inputs, partial walks, and raw adapter errors', async () => {
+  test('general repo security hardening fails closed on fuzzed inputs, partial walks, and raw internal errors', async () => {
     await withReaderRepo(async (repoRoot, ctx) => {
       writeFileSync(join(repoRoot, '.ignore'), 'ignored.md\n');
-      const throwingCodeGraph: GeneralRepoCodeGraphAdapter = {
-        discoverRepo() {
-          return {
-            available: true,
-            integrated: true,
-            source: 'test-double',
-            indexRevision: 'index_throw_before',
-            latencyMs: 1,
-            files: [],
-          };
-        },
-        refreshRepo() {
-          throw new Error('OPENAI_API_KEY=sk-testsecret thrown from adapter');
-        },
-      };
       const secureCtx = createReaderToolContext(
         repoRoot,
         ctx.policy,
-        throwingCodeGraph,
         new WorkspaceManager({ allowedRoots: [repoRoot], policy: ctx.policy }),
       );
       const repoId = (await jsonTool(secureCtx, 'list_allowed_roots')).roots[0].repo_id;
@@ -1675,17 +1485,6 @@ describe('MCP reader tools', () => {
         const result = await jsonTool(secureCtx, 'read_file', { repo_id: repoId, path: sample.path });
         expect(result.error.code).toBe(sample.code);
       }
-
-      const ignoredRefresh = await jsonTool(secureCtx, 'refresh_repo_index', {
-        repo_id: repoId,
-        paths: ['ignored.md'],
-      });
-      expect(ignoredRefresh.error.code).toBe('PATH_IGNORED');
-      const traversalRefresh = await jsonTool(secureCtx, 'refresh_repo_index', {
-        repo_id: repoId,
-        paths: ['docs/../package.json'],
-      });
-      expect(traversalRefresh.error.code).toBe('INVALID_RELATIVE_PATH');
 
       const design = await jsonTool(secureCtx, 'stat_file', { repo_id: repoId, path: 'docs/design.md' });
       const badPatch = await jsonTool(secureCtx, 'apply_patch', {
@@ -1747,61 +1546,46 @@ describe('MCP reader tools', () => {
       });
       expect(budgetedBatch.results[1].error.code).toBe('PAYLOAD_LIMIT_REACHED');
 
-      const thrownRefresh = await jsonTool(secureCtx, 'refresh_repo_index', {
-        repo_id: repoId,
-        paths: ['docs/design.md'],
-      });
-      expect(thrownRefresh.error.code).toBe('INTERNAL_ADAPTER_ERROR');
-      expect(JSON.stringify(thrownRefresh)).not.toContain('sk-testsecret');
-      expect(JSON.stringify(thrownRefresh)).toContain('[REDACTED]');
+      const throwingCtx = createReaderToolContext(
+        repoRoot,
+        ctx.policy,
+        new WorkspaceManager({ allowedRoots: [repoRoot], policy: ctx.policy }),
+        {
+          afterSnapshotWalk() {
+            throw new Error('OPENAI_API_KEY=sk-testsecret thrown from internal walk');
+          },
+        },
+      );
+      const thrownManifest = await jsonTool(throwingCtx, 'repo_manifest', { repo_id: repoId });
+      expect(thrownManifest.error.code).toBe('INTERNAL_ADAPTER_ERROR');
+      expect(JSON.stringify(thrownManifest)).not.toContain('sk-testsecret');
+      expect(JSON.stringify(thrownManifest)).toContain('[REDACTED]');
 
       const auditText = readFileSync(join(repoRoot, '.ai', 'harness', 'mcp', 'audit.log'), 'utf-8');
       expect(auditText).not.toContain('sk-testsecret');
       expect(auditText).not.toContain('OPENAI_API_KEY=sk-testsecret');
-      const indexEventsText = readFileSync(join(repoRoot, '.ai', 'harness', 'mcp', 'index-events.jsonl'), 'utf-8');
-      expect(indexEventsText).not.toContain('sk-testsecret');
-      expect(indexEventsText).not.toContain('OPENAI_API_KEY=sk-testsecret');
+      expect(existsSync(join(repoRoot, '.ai', 'harness', 'mcp', 'index-events.jsonl'))).toBe(false);
     }, { accessMode: 'read_write' });
   });
 
   test('general repo observability emits metrics and traces without content labels', async () => {
     await withReaderRepo(async (repoRoot, ctx) => {
-      const fakeCodeGraph: GeneralRepoCodeGraphAdapter = {
-        discoverRepo() {
-          return {
-            available: true,
-            integrated: true,
-            source: 'test-double',
-            indexRevision: 'index_observable',
-            latencyMs: 7,
-            files: [
-              { path: 'docs/design.md', language: 'markdown', nodeCount: 2, size: 999 },
-              { path: '../outside.ts', language: 'typescript', nodeCount: 1, size: 10 },
-            ],
-          };
-        },
-      };
       const obsCtx = createReaderToolContext(
         repoRoot,
         ctx.policy,
-        fakeCodeGraph,
         new WorkspaceManager({ allowedRoots: [repoRoot], policy: ctx.policy }),
       );
       const repoId = (await jsonTool(obsCtx, 'list_allowed_roots')).roots[0].repo_id;
 
       const manifest = await jsonTool(obsCtx, 'repo_manifest', { repo_id: repoId, page_size: 20 });
       expect(manifest.correlation_id).toMatch(/^mcpcorr_[a-f0-9]{16}$/);
-      expect(manifest.codegraph).toMatchObject({
-        index_revision: 'index_observable',
-        filtered_paths: 1,
-        index_lagging: true,
-        lagging_path_count: 1,
-      });
+      expect(manifest.backend).toBe('filesystem');
+      expect(Object.hasOwn(manifest, 'codegraph')).toBe(false);
 
-      const fallbackRead = await jsonTool(obsCtx, 'read_file', { repo_id: repoId, path: '.env' });
-      expect(fallbackRead.content).toContain('sk-testsecret');
-      expect(fallbackRead.backend).toBe('filesystem-fallback');
-      expect(fallbackRead.correlation_id).toMatch(/^mcpcorr_[a-f0-9]{16}$/);
+      const envRead = await jsonTool(obsCtx, 'read_file', { repo_id: repoId, path: '.env' });
+      expect(envRead.content).toContain('sk-testsecret');
+      expect(envRead.backend).toBe('filesystem');
+      expect(envRead.correlation_id).toMatch(/^mcpcorr_[a-f0-9]{16}$/);
 
       const blocked = await jsonTool(obsCtx, 'stat_file', { repo_id: repoId, path: '../outside.md' });
       expect(blocked.error.code).toBe('INVALID_RELATIVE_PATH');
@@ -1834,21 +1618,28 @@ describe('MCP reader tools', () => {
         repo_id: repoId,
         tool: 'repo_manifest',
         status: 'ok',
-        codegraph_revision: 'index_observable',
-        manifest_parity_failure_count: 1,
-        index_lagging: true,
-        lagging_path_count: 1,
       });
       expect(manifestMetric?.path_digest).toMatch(/^sha256:/);
+      for (const removedField of [
+        'codegraph_revision',
+        'codegraph_available',
+        'codegraph_latency_ms',
+        'fallback_used',
+        'filtered_path_count',
+        'manifest_parity_failure_count',
+        'index_lagging',
+        'index_lag_ms',
+        'lagging_path_count',
+        'reindex_failure',
+      ]) {
+        expect(Object.hasOwn(manifestMetric ?? {}, removedField)).toBe(false);
+      }
 
-      const readMetric = metrics.find((entry) => entry.correlation_id === fallbackRead.correlation_id);
+      const readMetric = metrics.find((entry) => entry.correlation_id === envRead.correlation_id);
       expect(readMetric).toMatchObject({
         tool: 'read_file',
         status: 'ok',
-        fallback_used: true,
-        bytes_returned: fallbackRead.bytes_returned,
-        filtered_path_count: 1,
-        manifest_parity_failure_count: 0,
+        bytes_returned: envRead.bytes_returned,
       });
 
       const blockedMetric = metrics.find((entry) => entry.correlation_id === blocked.correlation_id);
@@ -1859,15 +1650,18 @@ describe('MCP reader tools', () => {
         path_escape_attempt: true,
       });
 
-      const readTrace = traces.find((entry) => entry.correlation_id === fallbackRead.correlation_id);
+      const readTrace = traces.find((entry) => entry.correlation_id === envRead.correlation_id);
       expect(readTrace).toMatchObject({
         event_type: 'mcp_tool_trace',
-        trace_id: fallbackRead.correlation_id,
+        trace_id: envRead.correlation_id,
         tool: 'read_file',
         status: 'ok',
-        backend: 'filesystem-fallback',
+        backend: 'filesystem',
       });
-      expect(readTrace?.route).toEqual(['mcp_tool_gateway', 'repo_policy', 'path_guard_ignore_policy', 'filesystem-fallback', 'response']);
+      expect(readTrace?.route).toEqual(['mcp_tool_gateway', 'repo_policy', 'path_guard_ignore_policy', 'filesystem', 'response']);
+      for (const removedField of ['codegraph_revision', 'index_state', 'source_index_event_id', 'index_event_id']) {
+        expect(Object.hasOwn(readTrace ?? {}, removedField)).toBe(false);
+      }
     });
   });
 

@@ -25,10 +25,10 @@ import {
   type QuotaReading,
   type QuotaReport,
 } from '../../core/board/quota';
-import { seatAccount } from '../../core/board/seat-routing';
+import { seatAccount, unavailableDefaultSeatReason } from '../../core/board/seat-routing';
 import { allSeatIds, getSeatConfig, seatHostId } from '../../core/board/seats-settings';
-import { SEAT_POOL_MEMBER_MS, agyEnvironment, agyProbeEnv } from './seats-catalog';
-import { readSeatsConfiguration, resolveAgyInstallation } from './seats-configuration';
+import { SEAT_POOL_MEMBER_MS, agyEnvironment, agyProbeEnv, type AgyProbe } from './seats-catalog';
+import { readSeatsConfiguration, resolveAgyInstallation, type SeatsConfiguration } from './seats-configuration';
 import { quotaProviderKey, readQuotaCache, reusableCachedEntry, writeQuotaCache, type CachedAccountHit } from './quota-cache';
 import { resolveWindowsLaunchTarget, resolveWindowsPathCommand } from '../process-windows-launcher.mjs';
 
@@ -44,6 +44,10 @@ export interface ReadQuotaReportOptions {
   readonly now?: () => number;
   /** Additional provider accounts required by the caller (for example a resolved council member). */
   readonly extraAccounts?: readonly QuotaAccount[];
+  /** Already-resolved seats configuration so callers never trigger a second host probe (#4031). */
+  readonly seatsConfiguration?: SeatsConfiguration;
+  /** Already-verified agy catalog probe so uncached quota reads reuse it without a second catalog probe (#4031). */
+  readonly agyProbe?: AgyProbe;
 }
 
 /**
@@ -61,9 +65,12 @@ export async function readQuotaReport(
   }
   const now = options.now ?? Date.now;
   const nowMs = now();
-  const { seats, enabled_runtimes } = readSeatsConfiguration(env);
+  const seatsConfiguration = options.seatsConfiguration ?? readSeatsConfiguration(env);
+  const { seats, overrides, enabled_runtimes, unavailable_defaults } = seatsConfiguration;
+  const agyProbe = options.agyProbe ?? seatsConfiguration.agy_probe;
   const claude = readClaudeQuota(env);
   const accounts = new Set<QuotaAccount | null>(allSeatIds(seats).flatMap(id => {
+    if (unavailableDefaultSeatReason(id, unavailable_defaults, overrides) !== null) return [];
     const seat = getSeatConfig(seats, id);
     return seat === null ? [] : [seatAccount(seat)];
   }));
@@ -86,10 +93,10 @@ export async function readQuotaReport(
       ? Promise.resolve(quotaReadingFromReport(cachedCodex.report, seats.routing))
       : readCodexQuota(env, PACKAGE_VERSION, CODEX_READ_TIMEOUT_MS, seats.routing, process.platform, now),
     !agyEnabled || agyAccounts.length === 0
-      ? readAgyQuota(env, agyAccounts, agyEnabled, now)
+      ? readAgyQuota(env, agyAccounts, agyEnabled, now, agyProbe)
       : reuseAgy
         ? Promise.resolve(cachedAgy.map(hit => quotaReadingFromReport(hit.report)))
-        : readAgyQuota(env, agyAccounts, agyEnabled, now),
+        : readAgyQuota(env, agyAccounts, agyEnabled, now, agyProbe),
   ]);
   const readings = [claude, codex, ...agy];
   if (accounts.has('antigravity_acp')) {
@@ -131,22 +138,38 @@ async function readAgyQuota(
   accounts: readonly AgyQuotaAccount[],
   enabled: boolean,
   now: () => number = Date.now,
+  verifiedProbe?: AgyProbe,
 ): Promise<QuotaReading[]> {
   if (accounts.length === 0) return [];
   const unknown = (reason: string) => accounts.map(account => unknownQuotaReading(account, reason));
   if (!enabled) return unknown(AGY_QUOTA_DISABLED_REASON);
   try {
-    const installation = await resolveAgyInstallation(env);
-    if (installation.kind === 'not_found') return unknown('agy is not installed');
-    if (installation.kind !== 'available' || installation.via !== 'executable') return unknown('agy installation is unsupported');
+    let command: string;
     const cwd = mkdtempSync(join(tmpdir(), 'rh-agy-quota-'));
     try {
-      // The seat catalog uses this ACP query to check sign-in without starting OAuth or reading account identity.
-      const { antigravityRuntime } = await import('@botiverse/oar/runtimes/antigravity');
-      const catalog = await antigravityRuntime.listModels(installation, { cwd, env: agyEnvironment(env), timeoutMs: SEAT_POOL_MEMBER_MS });
-      if (catalog.kind === 'unauthenticated') return unknown('agy is signed out');
-      if (catalog.kind !== 'ok') return unknown('agy sign-in could not be verified');
-      const usage = await runAgyUsage(installation.command, cwd, agyProbeEnv(env));
+      if (verifiedProbe !== undefined) {
+        switch (verifiedProbe.kind) {
+          case 'not_installed': return unknown('agy is not installed');
+          case 'unsupported': return unknown('agy installation is unsupported');
+          case 'signed_out': return unknown('agy is signed out');
+          case 'catalog_unknown':
+          case 'unknown': return unknown('agy sign-in could not be verified');
+          case 'available':
+            command = verifiedProbe.installation.command;
+            break;
+        }
+      } else {
+        const installation = await resolveAgyInstallation(env);
+        if (installation.kind === 'not_found') return unknown('agy is not installed');
+        if (installation.kind !== 'available' || installation.via !== 'executable') return unknown('agy installation is unsupported');
+        // The seat catalog uses this ACP query to check sign-in without starting OAuth or reading account identity.
+        const { antigravityRuntime } = await import('@botiverse/oar/runtimes/antigravity');
+        const catalog = await antigravityRuntime.listModels(installation, { cwd, env: agyEnvironment(env), timeoutMs: SEAT_POOL_MEMBER_MS });
+        if (catalog.kind === 'unauthenticated') return unknown('agy is signed out');
+        if (catalog.kind !== 'ok') return unknown('agy sign-in could not be verified');
+        command = installation.command;
+      }
+      const usage = await runAgyUsage(command, cwd, agyProbeEnv(env));
       if (!usage.ok) return unknown(usage.reason);
       const readings = decodeAgyUsage(usage.stdout, new Date(now()).toISOString());
       return readings === null ? unknown('agy /usage returned invalid quota rows') : accounts.map(account => readings[account]);

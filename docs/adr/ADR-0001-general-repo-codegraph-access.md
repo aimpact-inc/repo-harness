@@ -5,7 +5,6 @@ status: accepted
 date: 2026-06-22
 appliesTo:
   - capability.runtime-mcp.general-repo-access
-  - capability.verification.codegraph-readiness
 ---
 
 # ADR-0001: General Repo Access Through CodeGraph
@@ -17,6 +16,9 @@ appliesTo:
   its PRD and sprint plan.
 - Moved from `docs/architecture/decisions/20260622-general-repo-codegraph-access.md`
   on 2026-10-27 (#1015). The decision text is unchanged.
+- Amended 2026-12-06 (#4055): CodeGraph metadata, index wire fields, and
+  `refresh_repo_index` clauses are retired; path-authorization, `.git` refusal,
+  and `.ignore` invariants remain in force.
 
 ## Context
 
@@ -71,6 +73,29 @@ runs code on the next local `git` command, so a file-write grant must not reach
 the git directory. The refusal is `PATH_DENIED`. `repo_manifest` and `list_tree`
 do not list `.git` entries. `.ignore` stays the only content-level exclusion
 source outside the git directory.
+
+## Amendment 2026-12-06 (#4055)
+
+Issue #4055 retires every CodeGraph metadata and index clause of this ADR.
+
+- Retired: `GeneralRepoCodeGraphAdapter`, `src/cli/tools/codegraph-reader.ts`,
+  `refresh_repo_index`, `codegraph`, `index_revision`, `index_state`, `index`,
+  `refresh`, `indexed`, `codegraph_language`, `codegraph_node_count`,
+  `codegraph_index_lagging`, `index_invalidation` events, `index_refresh`
+  events, `INDEX_UNAVAILABLE`, and `INDEX_STALE`.
+- Current execution path: `get_repo_capabilities`, `repo_manifest`,
+  `list_tree`, `stat_file`, `read_file`, `read_files`, `search_text`,
+  `write_file`, `apply_patch`, `move_path`, and `delete_path` run solely on the
+  authorization-gated, `.ignore`-filtered filesystem and report
+  `backend: "filesystem"`.
+- Preserved invariants: the registered repository whitelist stays the repo-level
+  authorization boundary. `.git` stays refused at every depth on logical and
+  physical paths (`PATH_DENIED`). `.ignore` stays the only content-level
+  exclusion source outside `.git`. Canonical root containment, symlink
+  containment, `repo_manifest` completeness authority, explicit pagination and
+  chunking, unredacted authorized responses, audit/log privacy, `read_write`
+  capability gating, and `expected_sha256` / `must_not_exist` preconditions
+  remain unchanged.
 
 ## Tool Boundary
 

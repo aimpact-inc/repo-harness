@@ -316,10 +316,6 @@ export function extractOpenReviewPublishThreads(
   return threads.sort((left, right) => left.round - right.round || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
 }
 
-export type ReviewCodeGraphStateV1 =
-  | { readonly status: 'ready' }
-  | { readonly status: 'unavailable'; readonly reason: string };
-
 export type ReviewTextReadV1 =
   | { readonly status: 'observed'; readonly text: string }
   | { readonly status: 'unavailable'; readonly reason: string };
@@ -342,7 +338,6 @@ export interface ReviewInputDocumentV1 {
   readonly open_threads?: ReviewOpenThreadsStateV1;
   readonly required_check?: BoardRequiredCheckV1;
   readonly draft_fast_check?: BoardRequiredCheckV1;
-  readonly codegraph?: ReviewCodeGraphStateV1;
 }
 
 const ISSUE_REVIEW_SECTIONS = ['Goal', 'Do', 'Acceptance', 'Out of scope'] as const;
@@ -1769,7 +1764,6 @@ export function renderReviewInputDocument(input: ReviewInputDocumentV1): string 
       `Base SHA: ${input.base_sha}`,
       `Full PR diff base: ${input.base_ref ? `${input.base_ref} (${input.base_sha})` : input.base_sha} — use \`git diff ${input.base_sha}...${input.head_sha}\` for the full PR diff.`,
     ]),
-    ...(input.codegraph?.status === 'unavailable' ? ['codegraph: unavailable'] : []),
     '',
     '## 1. Closed Issues',
   ];
@@ -1842,7 +1836,6 @@ export function reviewPacket(
   start: ReviewSeatStartV1,
   harness: SeatReviewHarness,
   openThreads?: ReviewOpenThreadsStateV1,
-  codegraph?: ReviewCodeGraphStateV1,
   profile: InstallProfile = 'local',
 ): string {
   const receipt = receiptSkeleton({ round: decision.round, subject_sha: decision.head_sha, risk_tier: decision.tier, harness }, profile);
@@ -1866,7 +1859,6 @@ export function reviewPacket(
     REVIEW_SEVERITY_BAR,
     'In each P0 or P1 finding, "trigger" holds that command or input, or those steps in order, and "fix" names the smallest change that removes the trigger. Do not ask for a guard that the trigger does not need.',
     'Write at most five P3 notes, one line each.',
-    ...(codegraph?.status === 'unavailable' ? ['codegraph: unavailable'] : []),
     ...deltaOpenThreadsLines(decision.pr, start.delta_from, openThreads, profile),
     'Do not publish. End your last reply with the line RECEIPT-JSON and then this receipt as one JSON object, with your values in place of each <...>. Include only your findings and write each line number as an integer.',
     receipt,

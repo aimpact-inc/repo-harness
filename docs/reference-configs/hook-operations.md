@@ -21,29 +21,29 @@ runs. Handlers do not check the host.
 Codex must trust `~/.codex/hooks.json` in Settings before it executes the
 adapter. All managed entries use a 30-second deadline.
 Stop has no deferred work: it publishes the evidence
-checkpoint, renders the handoff and resume views, and reports protected path
-changes. Stop does not run the architecture notice or projection and does not
-record architecture drift.
+checkpoint, requests a seat handoff reset when a reset seat reaches the
+transcript size bound, and reports protected path changes. Stop does not run
+the architecture notice or projection and does not record architecture drift.
 
 Measure `Stop.default` using
 `.ai/harness/runs/hook-events.jsonl` `elapsed_ms`. The terminal's Working
 time is the whole turn, not the duration of its currently displayed hook.
 
-This table is the one route inventory. It lists the 8 entries of `ROUTES` in
-`src/cli/hook/route-registry.ts`, in registry order. The Host column follows the
-`hosts` field of each route: Claude installs 7 routes, Pi uses 6, Codex installs 5 and Antigravity installs 5.
-Other documents link here. They do not copy this table.
+<!-- hook-routes:table:begin -->
+This table is the one route inventory. It lists the 9 entries of `ROUTES` in `src/cli/hook/route-registry.ts`, in registry order. The Host column follows the `hosts` field of each route: Claude installs 7 routes, Pi uses 6, Codex installs 5 and Antigravity installs 7. Other documents link here. They do not copy this table.
 
 | Route | Matcher | Host | Typed handler | Responsibility |
 | --- | --- | --- | --- | --- |
-| `SessionStart.default` | all sessions | Claude, Codex, Pi, Antigravity | `session-context` | Emit the Effective State section first, then the edit-guard-scope, architecture-debt and pending-plan sections under one budget. |
-| `PreToolUse.edit` | `Edit\|Write` | Claude, Codex, Pi, Antigravity | `mutation-guard` | Safety hook: block an `Edit`, `Write` or Codex `apply_patch` removal or overwrite of an existing user file outside the worktree and temp roots (I2), or input without a parseable target path. See [Safety hook coverage](#safety-hook-coverage). |
+| `SessionStart.default` | all sessions | Claude, Codex, Pi, Antigravity | `session-context` | Emit the Effective State section first, then edit-guard-scope, optional Antigravity seat brief, and architecture-debt under one budget; record reset-seat session state. |
+| `PreToolUse.edit` | `Edit\|Write` (Antigravity: `write_file\|edit_file`) | Claude, Codex, Pi, Antigravity | `mutation-guard` | Safety hook: enforce seat edit scope and block an `Edit`, `Write`, Codex `apply_patch`, or Antigravity `write_file`/`edit_file` removal or overwrite of an existing user file outside the worktree and temp roots (I2), or input without a parseable target path. See [Safety hook coverage](#safety-hook-coverage). |
 | `PreToolUse.subagent` | `Agent` | Claude | `return-channel` | Append the return-channel contract and standing orders to a Claude `Agent` prompt. |
-| `PreToolUse.bash` | `Bash` | Claude, Pi, Antigravity | `bash-mutation-guard` | Safety hook: deny a credential read (I1), a removal or overwrite of an existing user file outside the worktree and temp roots (I2), and whole-repository recursion (`git clean -x`, `find -delete`, `rm -r` of the root). |
-| `PreToolUse.question` | `AskUserQuestion` (Pi: `ask_user_question`) | Claude, Pi | `question-guard` | Deny blocking question modals (`AskUserQuestion` / `ask_user_question`) only when `REPO_HARNESS_SEAT=orchestrator`, so the orchestrator asks the owner in plain text instead of blocking asynchronous notices. |
-| `UserPromptSubmit.inbox` | all prompts | Claude, Codex, Pi, Antigravity | `noop` | No work. The tuple stays installed: removing it changes the Codex adapter order, which asks for trust again. |
+| `PreToolUse.bash` | `Bash` (Antigravity: `run_command`) | Claude, Pi, Antigravity | `bash-mutation-guard` | Safety hook: deny a credential read (I1), a removal or overwrite of an existing user file outside the worktree and temp roots (I2), and whole-repository recursion (`git clean -x`, `find -delete`, `rm -r` of the root). |
+| `PreToolUse.question` | `AskUserQuestion` (Pi: `ask_user_question`, Antigravity: `ask_question`) | Claude, Pi, Antigravity | `question-guard` | Deny blocking question modals (`AskUserQuestion`, `ask_user_question`, `ask_question`) only when `REPO_HARNESS_SEAT=orchestrator`, so the orchestrator asks the owner in plain text instead of blocking asynchronous notices. |
+| `PreToolUse.seat-tools` | `^(?:invoke_subagent\|define_subagent\|manage_subagents\|send_message\|run_workflow\|swarm\|schedule)$` | Antigravity | `antigravity-seat-tools` | Enforce Antigravity native seat tool scope when `REPO_HARNESS_SEAT` is set: permit only research `invoke_subagent` with unset or `inherit` workspace on advisor, orchestrator, and non-light worker seats, and deny all other matched delegation and `schedule` tools. |
+| `UserPromptSubmit.inbox` | all prompts (Antigravity: `PreInvocation`) | Claude, Codex, Pi, Antigravity | `noop` | No work. The tuple stays installed: removing it changes the Codex adapter order, which asks for trust again. |
 | `SubagentStart.context` | subagent start | Codex | `subagent-context` | Record the native role and model observation. Add the bounded child context and standing orders. |
-| `Stop.default` | session stop | Claude, Codex, Pi, Antigravity | `stop` | Publish the evidence checkpoint and render handoff and resume. Report protected path changes. |
+| `Stop.default` | session stop | Claude, Codex, Pi, Antigravity | `stop` | Publish the evidence checkpoint, request a seat handoff reset when a reset seat reaches the transcript size bound, and report protected path changes. |
+<!-- hook-routes:table:end -->
 
 After upgrading the package, reinstall the host adapters. Codex must trust the
 new command tuples once. Old adapters invoke removed routes and get exit 2.
@@ -115,19 +115,22 @@ sections stay. An optional section that does not fit becomes
 `[ContextRef:<id>] <source>`.
 
 `SessionStart` runs no security scan, no tooling update check and no worktree
-sweep. It writes no run identity. Run `rh security scan --json` or
+sweep. It writes no run identity and never spawns a process (no detached
+`advisor-timer` or background worker start). Run `rh security scan --json` or
 `rh setup check --check-updates --json` when a task needs them.
 `rh worktrees start` runs the managed worktree sweep.
 
 The hook identity is the payload `session_id`, `run_id` and `turn_id`. A missing
 value stays null. No hook mints or stores an id.
 
-`UserPromptSubmit` output is advisory. `PreToolUse.edit` blocks invalid edit
-targets. `PreToolUse.bash` blocks known protected write targets.
-`PreToolUse.question` denies blocking question modals (`AskUserQuestion` /
-`ask_user_question`) only when `REPO_HARNESS_SEAT=orchestrator`. No policy mode
-changes them. Stop and observer handlers never spawn an LLM or a long-running
-worker.
+`UserPromptSubmit.inbox` runs `noop` and emits no output. `PreToolUse.edit`
+blocks invalid edit targets and enforces seat edit scope. `PreToolUse.bash`
+blocks credential reads and known protected write targets. `PreToolUse.question`
+denies blocking question modals (`AskUserQuestion`, `ask_user_question`,
+`ask_question`) only when `REPO_HARNESS_SEAT=orchestrator`.
+`PreToolUse.seat-tools` denies disallowed Antigravity delegation and `schedule`
+tools in seat sessions. No policy mode changes them. Stop never spawns an LLM
+or a long-running worker.
 
 ## Host and Adoption Operations
 
@@ -263,12 +266,13 @@ Safety hook guards:
 
 ### Safety hook coverage
 
-`PreToolUse.edit` matches `Edit|Write`. On Codex it also reads `apply_patch`
-input: `Add File` and `Move to` create or replace a file, `Update File` and
-`Delete File` need an existing file. Claude and Pi also run the safety hook on
-`PreToolUse.bash` in both install profiles. Codex shell tools have no Bash
-route. Bash writes get no `[CapabilityOwner]` line. #764 and #766 removed
-`PostToolUse.bash` after each call paid about 5 seconds. That route stays absent.
+`PreToolUse.edit` matches `Edit|Write` (and Antigravity `write_file|edit_file`).
+On Codex it also reads `apply_patch` input: `Add File` and `Move to` create or
+replace a file, `Update File` and `Delete File` need an existing file. Claude,
+Pi, and Antigravity also run the safety hook on `PreToolUse.bash`. Codex shell
+tools have no Bash route. Bash writes get no `[CapabilityOwner]` line. #764
+and #766 removed `PostToolUse.bash` after each call paid about 5 seconds. That
+route stays absent.
 
 The Bash handler reads the command line without Effective State, Git or owner
 resolution. It is a shell word reader, not a shell interpreter. It reads quotes,
@@ -363,28 +367,38 @@ projection of the ownership answer that state resolution already computed:
 implementation path, an absent registry, an ownership blocker, or capability
 ids that the caller declared.
 
-`agent-notice.ts` selects and formats architecture debt. SessionStart reuses
-Effective State ownership. Claude Stop and Codex UserPromptSubmit make one
-ownership query without resolving workflow state. Notice queries use the hook
-environment. Each archctx call (ownership resolve or checkpoint) has a 3 s
-deadline. The Git calls that build the review subject keep their own timeouts.
-Other ownership callers keep their 10 s default.
+`agent-notice.ts` selects and formats architecture notices. Only
+`SessionStart.default` calls `collectArchitectureNotice(..., 'session-start')`,
+on every host (`Claude`, `Codex`, `Pi`, `Antigravity`). It reuses Effective State
+`capability_ownership` when state resolution succeeds. `Stop.default` and
+`UserPromptSubmit.inbox` (`noop`) make no ownership lookup, checkpoint call, or
+architecture notice.
+
+Notice queries use the hook environment. Automatic `checkpoint` and `prepare`
+hook calls strip `ARCHCONTEXT_LOCAL_STORE_PATH` and `ARCHCONTEXT_STATE_DIR`
+so user diagnostic stores stay untouched. The `session-start` notice pass has a
+shared 3 s deadline across ownership lookup, Git review-base diff,
+`checkpoint`, and optional issue-branch `prepare` (skipped when fewer than
+1,500 ms remain). Other ownership callers keep their 10 s default.
 The effect intersects owned paths with Git changes against the
 merge-base of `review_base`, including staged, unstaged and untracked paths.
 No changed owned path means no checkpoint call. The old manifest history subject
 in `state resolve` stays unchanged; it does not set the notice base.
 
 The package-local `checkpoint --changed-path <path>... --json` has a 3 s deadline.
-It needs no CodeGraph index. In practice, only citation debt (`stale-anchor`)
-reaches the session. Checkpoint receives only owned changed paths. An ambiguous
-owner stops the ownership resolve before checkpoint runs. Dependency and flow
-debt stay in the PR lane. Checkpoint has no base classification or severity field. Partial coverage does not prove that
+It needs no CodeGraph index. Scoped ownership (`unowned-path`, `ambiguous-owner`),
+citation (`stale-anchor`), and state-machine (`state-machine-rule`,
+`state-machine-stale`) debt items reach the session. Checkpoint receives only
+owned changed paths. An ambiguous owner stops the ownership resolve before
+checkpoint runs. Dependency and flow debt stay in the PR lane. Checkpoint has
+no base classification or severity field. Partial coverage does not prove that
 all architecture debt is absent.
 
 Known limits:
 
-- While owned paths are dirty, each Codex prompt and each Claude Stop pays one
-  ownership resolve and one checkpoint before the dedupe check.
+- A session receives the architecture notice once at `SessionStart`. Debt or
+  Archimap staleness introduced during a session reaches the next session or
+  the PR lane (`rh arch debt --json`).
 - Under archcontext, checkpoint receives only owned changed paths, so new
   unowned files reach the CI lane, not the session.
 - `new` means a new delivery id set, not newly introduced debt.
@@ -395,10 +409,12 @@ UTF-8 bytes. An overflow line gives the remaining count and
 `rh arch debt --json`. A line that cannot fit stays in that
 count; commands are never cut. No debt means no model text.
 
-The marker `.ai/harness/state/agent-notice` must be Git-ignored. Its key is
-SHA-256 of JSON `[branch, sorted item ids, sorted unowned paths]`. archctx calls
-the stable identity field `id`. All delivery points share the marker. A manifest
-refresh does not renew an unchanged set. Hooks never project or apply architecture.
+The marker `.ai/harness/state/agent-notice` must be Git-ignored. It stores
+SHA-256 keys derived from JSON `[branch, sorted item ids, sorted unowned paths]`
+for `unowned` and `checkpoint` blocks, and `.ai/harness/state/agent-notice-archimap`
+tracks `[branch, archimap paths]`. archctx calls the stable identity field
+`id`. All sessions share the marker. A manifest refresh does not renew an
+unchanged set. Hooks never project or apply architecture.
 
 Registry repositories also get `[ArchitectureDebt] N unowned changed path(s)`
 from the registry ownership answer, with no checkpoint call. A branch that is
@@ -410,45 +426,46 @@ declared source roots. A repository without a declared capability authority gets
 architecture text.
 
 A setup state gives one `[Architecture] inactive: <cause>` line and one human
-`systemMessage`, also at SessionStart without a diff. The causes are a missing
+`systemMessage` at `SessionStart` even without a diff. The causes are a missing
 `.archcontext/manifest.yaml` (the archctx checkpoint precondition; no checkpoint
 runs), a missing global architecture configuration, and archctx setup errors
 such as `AC_MODEL_ADOPTION_REQUIRED` or `AC_CODE_FACTS_NOT_READY`. An
 explicit `projection_provider=disabled` gives no line. Another failure gives one
 `[Architecture] notice unavailable (<code>)` line and keeps the one-line stderr
-diagnostic at exit 0. A timeout on the notice path (an archctx deadline or
-process, a Git call, or the ownership resolve) gives no notice and one fixed
-stderr line per hook run that names no command; the next hook measures again. A failed unowned-path filter in a setup state keeps the
-setup state, and only stderr gets the error. The Git-ignored marker `.ai/harness/state/agent-notice-status`
-dedupes these lines: once per cause, and once per branch and code for a failure.
-A working notice records an active key, so a returning cause prints again. A
-failure never writes the debt marker. A marker that cannot be written drops only
-its own text and adds to the stderr diagnostic.
+diagnostic at exit 0. A timeout or `runtime-writer-owned` lock contention gives
+no model notice and one fixed stderr line per hook run that names no command;
+the next `SessionStart` measures again. A failed unowned-path filter in a setup
+state keeps the setup state, and only stderr gets the error. The Git-ignored
+marker `.ai/harness/state/agent-notice-status` dedupes these lines: once per
+cause, and once per branch and code for a failure. A working notice records an
+active key, so a returning cause prints again. A failure never writes the debt
+marker. A marker that cannot be written drops only its own text and adds to the
+stderr diagnostic.
 
 When Git does not ignore `.ai/harness/state/`, no marker can record a delivery.
-SessionStart checks both markers in each session, also when it writes none. It
-then gives one `[Architecture] notice unavailable: .ai/harness/state/ is not
-Git-ignored` line and one human `systemMessage`. This line takes the place of
-the notice text, because no marker can deduplicate that text. Claude Stop and
-Codex UserPromptSubmit keep only the stderr diagnostic of a failed marker write.
-Without a marker, the line would repeat at each turn, and each Claude Stop line
-starts one more turn. Run `rh init` to register the repository, then
-`rh update`; it writes the runtime-state block to the repository's
-`.git/info/exclude`.
+`SessionStart` checks all three markers (`agent-notice-status`, `agent-notice`,
+`agent-notice-archimap`) even when it writes none. It then emits one
+`[Architecture] notice unavailable: .ai/harness/state/ is not Git-ignored`
+line and one human `systemMessage`. This line replaces undeduplicable marker
+deliveries so unignored state does not hide or repeat across sessions. `Stop`
+and `UserPromptSubmit` never run `collectArchitectureNotice`. Run `rh init` to
+register the repository, then `rh update`; it writes the runtime-state block to
+the repository's `.git/info/exclude`.
 
-| Point | Hosts | When |
+| Point | Hosts | Behavior |
 | --- | --- | --- |
-| `PreToolUse.edit` | Claude, Codex | Existing `[CapabilityOwner]` line; no debt call |
-| `SessionStart.default` | Claude, Codex | Changed owned paths and a new id set, including worker sessions |
-| `Stop.default` | Claude | Same rule; skip when `stop_hook_active` is true |
-| `UserPromptSubmit.inbox` | Codex | Same rule; the installed tuple stays unchanged |
+| `SessionStart.default` | Claude, Codex, Pi, Antigravity | Runs `collectArchitectureNotice(..., 'session-start')` once per session using Effective State ownership; emits `[ArchitectureDebt]`, `[Archimap]`, or status notices under the 800-byte notice cap and 1,500-token session budget, including worker sessions |
+| `PreToolUse.edit` | Claude, Codex | Emits `[CapabilityOwner]` on allowed edits; makes no debt or checkpoint call |
+| `UserPromptSubmit.inbox` | Claude, Codex, Pi, Antigravity | Bound to `noop`; makes no ownership lookup, checkpoint, or notice output (the installed tuple stays in place to keep Codex adapter entry order stable) |
+| `Stop.default` | Claude, Codex, Pi, Antigravity | Makes no ownership lookup, checkpoint, or architecture notice call |
 
-Claude receives one human `systemMessage` from the same notice: count, first
-capability and one command. Multi-capability notices append `(+K capabilities)`
-to the first capability in both the header and human line. An item without
-capability ids uses the first scope capability, then `unowned`. Codex receives no human line, and Codex Stop emits
-no stdout. The [Codex hooks documentation](https://developers.openai.com/codex/hooks#userpromptsubmit)
-permits `hookSpecificOutput.additionalContext` at UserPromptSubmit.
+Claude receives one human `systemMessage` from the same `SessionStart` notice:
+count, first capability and one command. Multi-capability notices append
+`(+K capabilities)` to the first capability in both the header and human line.
+An item without capability ids uses the first scope capability, then `unowned`.
+Codex omits `systemMessage`, and Codex `Stop` writes no stdout. Antigravity
+joins `additionalContext` and `systemMessage` into `injectSteps` at
+`SessionStart`, and Pi injects `additional_context` on the first turn.
 
 CI and operators use the full debt comparison:
 

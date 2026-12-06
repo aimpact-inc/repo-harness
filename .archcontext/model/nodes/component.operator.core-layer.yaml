@@ -34,8 +34,6 @@ source:
     - src/core/operator/notify-status.ts
     - src/core/operator/pull-request-files.ts
     - src/core/operator/repositories.ts
-    - src/core/operator/runtime-capture-decoders.ts
-    - src/core/operator/runtime-capture.ts
     - src/core/operator/runtime-status.ts
     - src/core/operator/slack-review.ts
     - src/core/operator/task-history.ts

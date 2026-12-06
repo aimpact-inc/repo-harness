@@ -2,7 +2,7 @@ import { DispatchError, planDispatch, type DispatchDecisionV1, type DispatchPlan
 import { piSeatStartupFailedMessage } from '../../core/board/pi-seat-startup';
 import type { BoardHostPortsV1 } from '../../core/board/board';
 import { disabledAgySeat, effectiveSeatConfig, formatSeatSubstitution, isSeatProviderUnavailable, rankWorkerPoolFallback, seatAccountQuotas, seatSubstitution, selectSeatRoute, shownModel, workerQuotaEligible, type RunningWorkersByAccount, type SeatAccountQuotas, type SeatRouteV1, type SeatSubstitution } from '../../core/board/seat-routing';
-import { seatModelBlock, seatPoolRoutes, type SeatPoolProbe } from '../../core/board/seat-pool';
+import { seatModelBlock, seatPoolRoutes, unavailableDefaultSeatReason, type SeatPoolProbe } from '../../core/board/seat-pool';
 import { withSeatLine } from '../../core/board/seat-line';
 import { renderBundleLine } from '../../core/board/source';
 import { frontendSeatModelFamily, isWorkerSeat, seatConfigField, seatHostId, type SeatConfigV1, type SeatId } from '../../core/board/seats-settings';
@@ -15,7 +15,8 @@ import { runInternalHelper } from '../runtime/helper-runner';
 import { recordBoardDispatch } from './autopilot-store';
 import { readQuotaReport } from './quota';
 import { piExitedWithUnknownProvider, waitForPiSeatStartup, type PiSeatStartupOptions } from './pi-seat-startup';
-import { collectSeatPoolProbes, readSeatsConfiguration } from './seats-configuration';
+import { type AgyProbe } from './seats-catalog';
+import { readSeatsConfigurationWithProbes } from './seats-configuration';
 import { BoardCollectError, readIssueComments, readParent, readRepositoryId, runGhText, type BoardCollectInput } from './collect';
 
 type DispatchedV1 = Extract<DispatchDecisionV1, { action: 'dispatch' }>;
@@ -41,6 +42,8 @@ function withSpaceGuard<T>(fn: () => T): T {
 /** Pool probes and account quotas that `runDispatch` collected once for the run. */
 export interface DispatchLaunchPreflight {
   readonly probes: readonly SeatPoolProbe[];
+  readonly agyProbe?: AgyProbe;
+  readonly piAntigravityPath?: string | null;
   readonly quota: SeatAccountQuotas;
   readonly route?: SeatRouteV1;
 }
@@ -281,11 +284,12 @@ export async function runDispatch(input: DispatchInput): Promise<DispatchResultV
   const repositoryId = String(readRepositoryId(input));
   const terminals = input.host.seatTerminals(repositoryId);
   if (terminals.status === 'unavailable') throw new BoardCollectError(`hc could not list the seat terminals: ${terminals.reason}`);
-  const configuration = readSeatsConfiguration(env);
-  const { seats, overrides, enabled_runtimes } = configuration;
-  const probes = collectSeatPoolProbes(env, enabled_runtimes.includes(seatHostId('agy')));
-  const quota = seatAccountQuotas((await readQuotaReport(env, seats.routing.exhausted_at_or_above_used)).accounts, seats.routing);
-  const modelBlock = (id: SeatId, seat: SeatConfigV1) => disabledAgySeat(seat, enabled_runtimes)
+  const { configuration, probes } = readSeatsConfigurationWithProbes(env);
+  const { seats, overrides, enabled_runtimes, unavailable_defaults } = configuration;
+  const quota = seatAccountQuotas((await readQuotaReport(env, seats.routing.exhausted_at_or_above_used, { seatsConfiguration: configuration })).accounts, seats.routing);
+  const modelBlock = (id: SeatId, seat: SeatConfigV1) =>
+    unavailableDefaultSeatReason(id, unavailable_defaults, overrides)
+    ?? disabledAgySeat(seat, enabled_runtimes)
     ?? (isWorkerSeat(id) && seat.runtime === 'agy' && !seat.tools.includes('edit')
       ? `agy: ${id} is configured read-only (missing edit). Enable edit for ${seatConfigField(id, 'tools')} in Settings.`
       : seatModelBlock(id, seat, seats, probes));
@@ -332,7 +336,13 @@ export async function runDispatch(input: DispatchInput): Promise<DispatchResultV
     ...(validateSpace === undefined ? {} : { validateSpace }),
     listSpaceTabs,
     placePane: input.ports?.placePane ?? (placement => executeHerdrSeatPlacement(placement, { env })),
-    launch: (seat, labels, cwd, route) => input.launch(seat, labels, cwd, { probes, quota, route }),
+    launch: (seat, labels, cwd, route) => input.launch(seat, labels, cwd, {
+      probes,
+      ...(configuration.agy_probe === undefined ? {} : { agyProbe: configuration.agy_probe }),
+      ...(configuration.pi_antigravity_path === undefined ? {} : { piAntigravityPath: configuration.pi_antigravity_path }),
+      quota,
+      route,
+    }),
     piStartup: { env },
     recordDispatch: input.dry_run ? undefined : () => recordBoardDispatch({ repo_root: input.repo_root }),
   });

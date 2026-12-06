@@ -268,6 +268,7 @@ export interface SeatLaunchOptions {
   readonly repositoryId?: string;
   readonly piRoleDirectory?: string;
   readonly piHookExtension?: string;
+  readonly piProviderExtension?: string;
   readonly claudeSaving?: boolean;
   readonly agy?: AgyLaunchInputs;
   readonly extraUnsetEnv?: readonly string[];
@@ -277,7 +278,7 @@ function runtimeLaunch(runtime: SeatConfigV1['runtime'], seat: LaunchSeatId, con
   switch (runtime) {
     case 'claude': return claudeLaunch(seat, config, claudeAgentTypes, options.paneName, options.repositoryId, options.claudeSaving ?? false, ORCHESTRATOR_TASK_LIST_ID, PI_EXTRA_AGENT_DIRS_ENV, options.extraUnsetEnv);
     case 'codex': return codexLaunch(seat, config, PI_EXTRA_AGENT_DIRS_ENV);
-    case 'pi': return piLaunch(seat, config, options.piRoleDirectory, options.piHookExtension, options.repositoryId, PI_EXTRA_AGENT_DIRS_ENV, piRoleName);
+    case 'pi': return piLaunch(seat, config, options.piRoleDirectory, options.piHookExtension, options.repositoryId, PI_EXTRA_AGENT_DIRS_ENV, piRoleName, options.piProviderExtension);
     case 'agy': {
       if (options.agy === undefined) throw new Error('agy requires verified launch inputs.');
       return agyLaunch(seat, config, options.repositoryId, options.agy, options.extraUnsetEnv);

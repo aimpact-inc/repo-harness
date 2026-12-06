@@ -1,5 +1,5 @@
 import { createHash } from 'crypto';
-import { prepareInstallSelectionSwitch, versions, withHostConfigTransaction } from '../../src/cli/installer/install-profile';
+import { retireCodegraphHostConfig, versions, withHostConfigTransaction } from '../../src/cli/installer/install-profile';
 import { beforeAll, test, expect } from 'bun:test';
 import { installStateFixturePath, recordLegacyInstallOwnership, recordPluginSelection, seedGlobalPackageFixture, seedPathRecords, withTempHome } from '../helpers/install-ownership';
 import { runInstall } from '../../src/cli/commands/install';
@@ -94,8 +94,9 @@ test('legacy EOF table removal keeps user bytes after an edit, refresh, or profi
    expect(readFileSync(path,'utf8')).toBe(`${user}${installed}${lineBreak}args = ["serve"]`);
   }
   if(action==='profile switch'){
-   recordPluginSelection(env);
-   prepareInstallSelectionSwitch([],env,join(home,'transaction'));
+   const tx=join(home,'transaction');
+   mkdirSync(tx,{recursive:true});
+   retireCodegraphHostConfig(env,tx);
    expect(readFileSync(path,'utf8')).toBe(user);
   }
   const result=runUserUninstall({target:'codex',env});

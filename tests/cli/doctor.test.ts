@@ -28,6 +28,7 @@ import {
   type DoctorPorts,
 } from '../../src/cli/commands/doctor';
 import { advisorTimerLogPath, appendAdvisorTimerLog } from '../../src/effects/board/advisor-timer';
+import { resolveSeatRuntimeCommand } from '../../src/effects/board/seats-configuration';
 import { compareVersions, readLatestPackageVersion } from '../../src/cli/commands/package-version';
 import { writeShellExecutableFixture } from '../helpers/repo-fixture';
 import { writeFakeHc } from '../helpers/fake-hc';
@@ -487,12 +488,23 @@ afterAll(() => {
 
 describe('magpie readiness', () => {
   async function runMagpieCheck({ root, home, fakeBin }: ReturnType<typeof setupFakeEnvironment>, port: number) {
-    const env = { HOME: home, PATH: fakeBin, BUN_INSTALL: path.join(root, 'bun') };
-    fs.mkdirSync(env.BUN_INSTALL);
+    const nodePath = process.platform === 'win32' ? Bun.which('node') : null;
+    const pathEntries = nodePath ? [fakeBin, path.dirname(nodePath)] : [fakeBin];
+    const env: NodeJS.ProcessEnv = {
+      HOME: home,
+      PATH: pathEntries.join(path.delimiter),
+      BUN_INSTALL: path.join(root, 'bun'),
+      ...(process.platform === 'win32' ? {
+        PATHEXT: process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD',
+        ...(process.env.SYSTEMROOT ? { SYSTEMROOT: process.env.SYSTEMROOT } : {}),
+        ...(process.env.COMSPEC ? { COMSPEC: process.env.COMSPEC } : {}),
+      } : {}),
+    };
+    fs.mkdirSync(env.BUN_INSTALL!, { recursive: true });
     const modulePath = path.join(import.meta.dir, '../../src/cli/commands/doctor.ts');
     const child = Bun.spawn([process.execPath, '--no-env-file', '-e',
       `import { checkMagpie } from ${JSON.stringify(modulePath)}; console.log(JSON.stringify(checkMagpie(${port})));`,
-    ], { cwd: root, env, stdout: 'pipe', stderr: 'pipe' });
+    ], { cwd: home, env, stdout: 'pipe', stderr: 'pipe' });
     const [exitCode, stdout, stderr] = await Promise.all([
       child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
     ]);
@@ -571,6 +583,97 @@ describe('magpie readiness', () => {
       });
     } finally {
       fs.rmSync(fixture.root, { recursive: true, force: true });
+    }
+  });
+
+  test('warns when absent seats resolve to Pi+Magpie without Codex, and reports na once native Codex is detected (#4031)', async () => {
+    const fixture = setupFakeEnvironment('repo-harness-doctor-magpie-detected');
+    const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => Response.json({ name: 'magpie' }) });
+    const port = server.port!;
+    try {
+      await server.stop(true);
+      fs.mkdirSync(path.join(fixture.home, '.pi', 'agent', 'extensions'), { recursive: true });
+      fs.writeFileSync(path.join(fixture.home, '.pi', 'agent', 'extensions', 'magpie.ts'), '');
+      const zaiStateFile = path.join(fixture.root, 'zai-state.txt');
+      fs.writeFileSync(zaiStateFile, 'ready');
+      const piBody = `
+const fs = require('node:fs');
+const args = process.argv.slice(2).join(' ');
+if (args === 'list') { console.log('No packages installed.'); process.exit(0); }
+if (args === 'auth check --provider zai --json --no-refresh') {
+  const ready = fs.readFileSync(${JSON.stringify(zaiStateFile)}, 'utf8').trim() === 'ready';
+  console.log(JSON.stringify(ready ? { status: 'ready', provider: 'zai', authType: 'api_key' } : { status: 'not_ready', provider: 'zai', reason: 'credentials_not_configured' }));
+  process.exit(ready ? 0 : 1);
+}
+process.exit(0);
+`;
+      if (process.platform === 'win32') {
+        const piPkg = path.join(fixture.fakeBin, 'node_modules', '@earendil-works', 'pi-coding-agent');
+        fs.mkdirSync(piPkg, { recursive: true });
+        fs.writeFileSync(path.join(piPkg, 'package.json'), JSON.stringify({ name: '@earendil-works/pi-coding-agent', version: '1.5.0', bin: { pi: 'pi.cjs' } }));
+        fs.writeFileSync(path.join(piPkg, 'pi.cjs'), piBody);
+        fs.writeFileSync(path.join(fixture.fakeBin, 'pi.cmd'), `@"${process.execPath}" "%~dp0node_modules\\@earendil-works\\pi-coding-agent\\pi.cjs" %*\r\n`);
+      } else {
+        const piScript = path.join(fixture.root, 'fake-pi.cjs');
+        fs.writeFileSync(piScript, piBody);
+        writeExecutable(fixture.root, path.join(fixture.fakeBin, 'pi'), `#!/bin/sh\nexec '${process.execPath}' '${piScript}' "$@"\n`);
+      }
+
+      const piOnly = await runMagpieCheck(fixture, port);
+      const piCheck = JSON.parse(piOnly.stdout);
+      expect(piCheck).toMatchObject({ id: 'magpie', status: 'warn' });
+      expect(piCheck.detail).toContain('Add the magpie CLI to PATH');
+
+      const codexBody = `
+const args = process.argv.slice(2).join(' ');
+if (args === 'app-server --help') { console.log('Usage: codex app-server'); process.exit(0); }
+if (args === '--version') { console.log('codex-cli 99.0.0'); process.exit(0); }
+if (args === 'login status') { console.error('Logged in using ChatGPT'); process.exit(0); }
+require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') console.log(JSON.stringify({ id: msg.id, result: {} }));
+  if (msg.method === 'model/list') console.log(JSON.stringify({ id: msg.id, result: { data: [{ model: 'gpt-6.2-sol' }], nextCursor: null } }));
+  if (msg.method === 'config/read') console.log(JSON.stringify({ id: msg.id, result: { config: { model: 'gpt-6.2-sol' } } }));
+});
+`;
+      if (process.platform === 'win32') {
+        writeWindowsJsShim(fixture.fakeBin, 'codex', codexBody);
+      } else {
+        const codexScript = path.join(fixture.root, 'fake-codex.cjs');
+        fs.writeFileSync(codexScript, codexBody);
+        writeExecutable(fixture.root, path.join(fixture.fakeBin, 'codex'), `#!/bin/sh\nexec '${process.execPath}' '${codexScript}' "$@"\n`);
+      }
+      const nativeFirst = await runMagpieCheck(fixture, port);
+      expect(JSON.parse(nativeFirst.stdout)).toMatchObject({
+        id: 'magpie',
+        status: 'na',
+        detail: 'No configured seat or review route uses magpie.',
+      });
+
+      // Without Z.ai auth, default worker-light falls through to Pi+Magpie even when native Codex is present.
+      fs.writeFileSync(zaiStateFile, 'not_ready');
+      const unauthZai = await runMagpieCheck(fixture, port);
+      expect(JSON.parse(unauthZai.stdout)).toMatchObject({ id: 'magpie', status: 'warn' });
+    } finally {
+      fs.rmSync(fixture.root, { recursive: true, force: true });
+    }
+  });
+
+  test('resolveSeatRuntimeCommand resolves Windows .cmd shims on mixed-case Path and unwraps direct executable shims (#4031)', () => {
+    const { root, home, fakeBin } = setupFakeEnvironment('repo-harness-seat-win-cmd');
+    try {
+      const winEnv: NodeJS.ProcessEnv = { HOME: home, Path: fakeBin, PATHEXT: '.cmd;.exe' };
+      expect(resolveSeatRuntimeCommand('codex', winEnv, 'win32')).toBeNull();
+
+      const codexShim = writeWindowsJsShim(fakeBin, 'codex', 'process.exit(0);\n');
+      expect(resolveSeatRuntimeCommand('codex', winEnv, 'win32')).toBe(codexShim);
+
+      const directTarget = path.join(fakeBin, 'claude-real.exe');
+      fs.writeFileSync(directTarget, '');
+      fs.writeFileSync(path.join(fakeBin, 'claude.cmd'), '@"%~dp0claude-real.exe" %*\r\n');
+      expect(resolveSeatRuntimeCommand('claude', winEnv, 'win32')).toBe(directTarget);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
     }
   });
 
@@ -679,8 +782,9 @@ describe('doctor command (Phase 1C)', () => {
       expect(ids).toContain('claude-adapter');
       expect(ids).toContain('codex-trust-state');
       expect(ids).toContain('codegraph-readiness');
-      expect(ids).toContain('codex-codegraph-mcp');
-      expect(ids).toContain('claude-codegraph-mcp');
+      expect(ids).not.toContain('codex-codegraph-mcp');
+      expect(ids).not.toContain('claude-codegraph-mcp');
+      expect(ids).not.toContain('antigravity-codegraph-mcp');
       expect(ids).toContain('codegraph-index');
       expect(ids).toContain('security-config');
       expect(ids).toContain('typed-hook-routes');
@@ -1174,16 +1278,30 @@ describe('doctor command (Phase 1C)', () => {
       expect(codegraph).toBeDefined();
       expect(codegraph.status).toBe('warn');
       expect(codegraph.detail).toContain('source=global');
-      expect(codegraph.detail).toContain('claude-mcp=deferred');
       expect(codegraph.detail).toContain('remediation=bun install');
-      const codexMcp = report.checks.find((entry: { id: string }) => entry.id === 'codex-codegraph-mcp');
-      const claudeMcp = report.checks.find((entry: { id: string }) => entry.id === 'claude-codegraph-mcp');
+      expect(codegraph.detail).not.toContain('claude-mcp=');
+      expect(codegraph.detail).not.toContain('codex-mcp=');
+      expect(report.checks.find((entry: { id: string }) => entry.id === 'codex-codegraph-mcp')).toBeUndefined();
+      expect(report.checks.find((entry: { id: string }) => entry.id === 'claude-codegraph-mcp')).toBeUndefined();
+      expect(report.checks.find((entry: { id: string }) => entry.id === 'antigravity-codegraph-mcp')).toBeUndefined();
+      expect(res.stdout).not.toContain('rh arch codegraph configure');
+      expect(res.stdout).not.toContain('--configure-codegraph');
       const index = report.checks.find((entry: { id: string }) => entry.id === 'codegraph-index');
-      expect(codexMcp.status).toBe('ok');
-      expect(claudeMcp.status).toBe('warn');
-      expect(claudeMcp.detail).toContain('alwaysLoad is not true');
-      expect(claudeMcp.detail).toContain('rh arch codegraph configure --target claude --location global');
       expect(index.status).toBe('ok');
+
+      // With local CodeGraph CLI and healthy index, doctor reports codegraph-readiness=ok even when all host MCP configs are absent.
+      fs.rmSync(path.join(envRoot.home, '.codex', 'config.toml'));
+      fs.rmSync(path.join(envRoot.home, '.claude.json'));
+      const localRes = spawnSync('bun', [path.join(root, 'src/cli/index.ts'), 'doctor', '--json'], {
+        cwd: envRoot.root,
+        encoding: 'utf-8',
+        env: { ...env, REPO_HARNESS_CODEGRAPH_ALLOW_REPO_LOCAL: '1', REPO_HARNESS_CODEGRAPH_LOCAL_BIN: path.join(envRoot.fakeBin, 'codegraph') },
+      });
+      expect(localRes.status, `${localRes.stdout}\n${localRes.stderr}`).toBe(0);
+      const localReport = JSON.parse(localRes.stdout);
+      expect(localReport.checks.find((entry: { id: string }) => entry.id === 'codegraph-readiness')?.status).toBe('ok');
+      expect(localRes.stdout).not.toContain('rh arch codegraph configure');
+      expect(localRes.stdout).not.toContain('--configure-codegraph');
 
       const log = fs.readFileSync(logFile, 'utf-8');
       expect(log).toContain('codegraph --version');

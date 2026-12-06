@@ -12,8 +12,7 @@ import {
 import { appendSegmentedLog } from '../../effects/segmented-log';
 import { hashMcpInput, tryWriteMcpAuditEntry } from './audit';
 import { errorResult, textResult, type McpToolResult } from './result';
-import type { CodeGraphRefreshResult, CodeGraphRepoSnapshot, GeneralRepoCodeGraphAdapter } from '../tools/codegraph-reader';
-import { MCP_INDEX_EVENTS_RELATIVE_PATH, MCP_METRICS_RELATIVE_PATH, MCP_TRACE_RELATIVE_PATH } from './log-paths';
+import { MCP_METRICS_RELATIVE_PATH, MCP_TRACE_RELATIVE_PATH } from './log-paths';
 import { isPathInside } from '../../effects/path-containment';
 import { toPosixPath } from './paths';
 import { isRecord } from '../../core/evidence/is-record';
@@ -23,10 +22,8 @@ import {
   isGitDirectoryPath,
   isIgnored,
   leafName,
-  normalizeRepoRelativePath,
   readIgnorePolicy,
   readStableResolvedFile,
-  refreshPathsArg,
   resolveRepo,
   resolveRepoPath,
   resolveRepoWritePath,
@@ -54,7 +51,6 @@ export interface GeneralRepoToolDefinition {
 export interface GeneralRepoToolContext {
   repoRoot: string;
   policy: McpPolicy;
-  codeGraphAdapter: GeneralRepoCodeGraphAdapter;
   testHooks?: {
     afterSnapshotWalk?: (event: { repoRoot: string; kind: 'complete' | 'manifest_page'; attempt: number }) => void;
     beforeMutationCommit?: (event: { repoRoot: string; tool: string; paths: string[] }) => void;
@@ -62,7 +58,7 @@ export interface GeneralRepoToolContext {
   };
 }
 
-type SnapshotState = 'ready' | 'index_lagging' | 'stale' | 'failed';
+type SnapshotState = 'ready' | 'stale';
 const ENTRY_REVISION: unique symbol = Symbol('entryRevision');
 
 interface SnapshotRevisionValidation {
@@ -91,11 +87,6 @@ interface ManifestEntry {
   modified_at?: string;
   sha256?: string;
   binary?: boolean;
-  indexed: boolean;
-  codegraph_language?: string;
-  codegraph_node_count?: number;
-  codegraph_size?: number;
-  codegraph_index_lagging?: boolean;
   readable: boolean;
   writable: boolean;
   symlink_target_kind: SymlinkTargetKind;
@@ -106,9 +97,6 @@ interface ManifestCounts {
   files: number;
   directories: number;
   symlinks: number;
-  indexed: number;
-  unindexed: number;
-  index_lagging: number;
   text: number;
   binary: number;
   content_deferred: number;
@@ -135,21 +123,11 @@ interface VisibleEntrySnapshot {
   walkerErrors: number;
   entryMetadataCacheHits: number;
   entryMetadataCacheMisses: number;
-  codeGraph: CodeGraphRepoSnapshot;
-  codeGraphFilteredPaths: number;
-  codeGraphLaggingPaths: string[];
 }
 
 interface EntryMetadataCacheStats {
   hits: number;
   misses: number;
-}
-
-interface CodeGraphEntryMetadata {
-  language?: string;
-  nodeCount?: number;
-  size?: number;
-  lagging: boolean;
 }
 
 interface PendingWalkEntry {
@@ -175,9 +153,9 @@ const GENERAL_REPO_TOOLS = [
   'apply_patch',
   'move_path',
   'delete_path',
-  'refresh_repo_index',
 ] as const;
 
+const FILESYSTEM_BACKEND = 'filesystem' as const;
 const DEFAULT_PAGE_SIZE = 300;
 const HARD_PAGE_SIZE = 1000;
 const HARD_READ_BYTES = 262_144;
@@ -189,11 +167,10 @@ const HARD_SEARCH_RESULTS = 100;
 const SNAPSHOT_TTL_MS = 5 * 60_000;
 const MAX_SNAPSHOT_CACHE_ENTRIES = 16;
 const MAX_ENTRY_METADATA_CACHE_ENTRIES = 200_000;
-const MAX_LAGGING_PATHS_RETURNED = 50;
 const MAX_SNAPSHOT_BUILD_ATTEMPTS = 2;
 const SNAPSHOT_CACHE = new Map<string, VisibleEntrySnapshot>();
 const ENTRY_METADATA_CACHE = new Map<string, EntryMetadataCacheValue>();
-const WRITE_TOOLS = new Set<string>(['write_file', 'apply_patch', 'move_path', 'delete_path', 'refresh_repo_index']);
+const WRITE_TOOLS = new Set<string>(['write_file', 'apply_patch', 'move_path', 'delete_path']);
 const MCP_MUTATION_LOCKS_RELATIVE_PATH = 'mcp/mutation-locks';
 const MUTATION_FAULT_ENV = 'REPO_HARNESS_MCP_MUTATION_FAULT_POINT';
 const PATH_ESCAPE_ERROR_CODES = new Set(['INVALID_RELATIVE_PATH', 'PATH_OUTSIDE_REPO', 'SYMLINK_ESCAPE']);
@@ -271,20 +248,14 @@ function auditDetailsFromResult(result: McpToolResult, input: Record<string, unk
       durationMs,
     };
   }
-  const index = recordObject(payload.index);
   const diff = recordObject(payload.diff);
-  const relativePaths = stringArray(index?.changed_paths)
-    ?? stringArray(index?.refreshed_paths)
-    ?? stringArray(payload.paths)
+  const relativePaths = stringArray(payload.paths)
     ?? auditPaths(input);
   return {
     repoId: stringField(payload.repo_id) ?? stringField(input.repo_id),
     operation: stringField(payload.operation) ?? stringField(input.operation) ?? tool,
     relativePaths,
-    mutationId: stringField(payload.mutation_id) ?? stringField(index?.mutation_id),
-    indexInvalidationId: stringField(index?.invalidation_id),
-    indexEventId: stringField(index?.event_id),
-    indexState: stringField(payload.index_state) ?? stringField(index?.state),
+    mutationId: stringField(payload.mutation_id),
     fileHashes: diff ? {
       before_sha256: typeof diff.before_sha256 === 'string' ? diff.before_sha256 : diff.before_sha256 === null ? null : undefined,
       after_sha256: typeof diff.after_sha256 === 'string' ? diff.after_sha256 : diff.after_sha256 === null ? null : undefined,
@@ -325,10 +296,6 @@ function cachePaths(paths: string[] | undefined): string[] {
   return [...new Set(normalized)].sort((a, b) => a.localeCompare(b));
 }
 
-function mcpIndexEventsPath(repoRoot: string): string {
-  return join(repoRoot, MCP_INDEX_EVENTS_RELATIVE_PATH);
-}
-
 function mcpMetricsPath(repoRoot: string): string {
   return join(repoRoot, MCP_METRICS_RELATIVE_PATH);
 }
@@ -339,88 +306,6 @@ function mcpTracePath(repoRoot: string): string {
 
 function correlationId(tool: string): string {
   return `mcpcorr_${sha256Hex(`${tool}\0${Date.now()}\0${randomBytes(8).toString('hex')}`).slice(0, 16)}`;
-}
-
-function indexEventId(repo: RepoRecord, eventType: string, seed: string): string {
-  return `idxevt_${sha256Hex(`${repo.repoId}\0${eventType}\0${seed}\0${Date.now()}\0${randomBytes(4).toString('hex')}`).slice(0, 16)}`;
-}
-
-function safeEventError(error: CodeGraphRefreshResult['error'] | undefined): Record<string, unknown> | undefined {
-  if (!error) return undefined;
-  return {
-    code: error.code,
-    message: redactMcpText(error.message).text,
-    retryable: error.retryable,
-  };
-}
-
-function tryWriteIndexEvent(ctx: GeneralRepoToolContext, repo: RepoRecord, event: Record<string, unknown>): string | null {
-  const eventId = typeof event.event_id === 'string'
-    ? event.event_id
-    : indexEventId(repo, String(event.event_type ?? 'index_event'), JSON.stringify(event));
-  try {
-    appendSegmentedLog(mcpIndexEventsPath(ctx.repoRoot), `${JSON.stringify({
-      schema_version: 1,
-      timestamp: new Date().toISOString(),
-      event_id: eventId,
-      repo_id: repo.repoId,
-      ...event,
-    })}\n`, ctx.repoRoot);
-    return eventId;
-  } catch (_error) {
-    return null;
-  }
-}
-
-function readRecentIndexEvents(repoRoot: string): Record<string, unknown>[] {
-  const logPath = mcpIndexEventsPath(repoRoot);
-  if (!existsSync(logPath)) return [];
-  try {
-    return readFileSync(logPath, 'utf-8')
-      .trimEnd()
-      .split(/\r?\n/)
-      .filter(Boolean)
-      .slice(-1000)
-      .map((line) => JSON.parse(line))
-      .filter((entry): entry is Record<string, unknown> => typeof entry === 'object' && entry !== null && !Array.isArray(entry));
-  } catch (_error) {
-    return [];
-  }
-}
-
-function eventPathsOverlap(eventPaths: unknown, paths: string[]): boolean {
-  const values = stringArray(eventPaths);
-  if (!values) return false;
-  const refreshPaths = new Set(cachePaths(paths));
-  return values.some((path) => refreshPaths.has(path) || refreshPaths.has('.') || path === '.');
-}
-
-function latestIndexInvalidationEvent(ctx: GeneralRepoToolContext, repo: RepoRecord, mutationId: string, paths: string[]): Record<string, unknown> | null {
-  const events = readRecentIndexEvents(ctx.repoRoot);
-  for (let index = events.length - 1; index >= 0; index -= 1) {
-    const event = events[index];
-    if (event?.event_type !== 'index_invalidation' || event.repo_id !== repo.repoId) continue;
-    if (mutationId && event.mutation_id === mutationId) return event;
-    if (!mutationId && eventPathsOverlap(event.relative_paths, paths)) return event;
-  }
-  return null;
-}
-
-function indexLagMsFrom(event: Record<string, unknown> | null, nowMs = Date.now()): number | undefined {
-  if (!event || typeof event.timestamp !== 'string') return undefined;
-  const startedAt = Date.parse(event.timestamp);
-  if (!Number.isFinite(startedAt)) return undefined;
-  return Math.max(0, nowMs - startedAt);
-}
-
-function indexRecovery(paths: string[], retryable = true): Record<string, unknown> {
-  return {
-    retryable,
-    retry_tool: 'refresh_repo_index',
-    retry_paths: paths,
-    dead_letter_log: MCP_INDEX_EVENTS_RELATIVE_PATH,
-    manual_recovery: 'bash scripts/ensure-codegraph.sh --sync',
-  };
 }
 
 function tryAppendJsonLine(repoRoot: string, path: string, entry: Record<string, unknown>): void {
@@ -440,18 +325,6 @@ function withCorrelationId(result: McpToolResult, id: string): McpToolResult {
     structuredContent: nextPayload,
     content: [{ type: 'text', text: JSON.stringify(nextPayload, null, 2) }],
   };
-}
-
-function payloadCodeGraph(payload: Record<string, unknown> | null): Record<string, unknown> | null {
-  return recordObject(payload?.codegraph);
-}
-
-function payloadIndex(payload: Record<string, unknown> | null): Record<string, unknown> | null {
-  return recordObject(payload?.index);
-}
-
-function payloadRefresh(payload: Record<string, unknown> | null): Record<string, unknown> | null {
-  return recordObject(payload?.refresh);
 }
 
 function payloadDiff(payload: Record<string, unknown> | null): Record<string, unknown> | null {
@@ -484,42 +357,14 @@ function payloadBytesWritten(payload: Record<string, unknown> | null): number {
   return numberField(diff?.bytes_after) ?? 0;
 }
 
-function payloadFallbackUsed(payload: Record<string, unknown> | null): boolean {
-  const values = [
-    stringField(payload?.backend),
-    ...recordArray(payload?.results).map((result) => stringField(result.backend)),
-  ].filter((value): value is string => value !== undefined);
-  return values.some((value) => value.includes('filesystem-fallback'));
-}
-
-function payloadIndexLagMs(payload: Record<string, unknown> | null): number | undefined {
-  const index = payloadIndex(payload);
-  const refresh = payloadRefresh(payload);
-  return numberField(index?.index_lag_ms) ?? numberField(refresh?.index_lag_ms);
-}
-
 function resultErrorCode(payload: Record<string, unknown> | null): string | undefined {
   return stringField(recordObject(payload?.error)?.code);
 }
 
-function traceBackend(payload: Record<string, unknown> | null): string {
-  const backend = stringField(payload?.backend);
-  if (backend) return backend;
-  const codeGraph = payloadCodeGraph(payload);
-  if (codeGraph?.available === false) return 'filesystem-fallback';
-  return 'codegraph-or-filesystem';
-}
-
 function writeToolObservability(ctx: GeneralRepoToolContext, tool: string, status: 'ok' | 'blocked' | 'failed', input: Record<string, unknown>, result: McpToolResult | null, durationMs: number, id: string, errorCode?: string): void {
   const payload = recordObject(result?.structuredContent);
-  const codeGraph = payloadCodeGraph(payload);
-  const index = payloadIndex(payload);
-  const refresh = payloadRefresh(payload);
   const effectiveErrorCode = errorCode ?? resultErrorCode(payload);
-  const indexState = stringField(payload?.index_state) ?? stringField(index?.state);
-  const indexLagMs = payloadIndexLagMs(payload);
   const manifestIncomplete = tool === 'repo_manifest' && payload?.complete === false;
-  const reindexFailure = tool === 'refresh_repo_index' && (status !== 'ok' || indexState === 'failed');
   const writeConflict = effectiveErrorCode === 'REVISION_CONFLICT';
   const atomicWriteFailure = WRITE_TOOLS.has(tool) && (effectiveErrorCode === 'INJECTED_MUTATION_FAULT' || status === 'failed');
   const pathEscapeAttempt = effectiveErrorCode ? PATH_ESCAPE_ERROR_CODES.has(effectiveErrorCode) : false;
@@ -535,25 +380,15 @@ function writeToolObservability(ctx: GeneralRepoToolContext, tool: string, statu
     status,
     error_code: effectiveErrorCode,
     duration_ms: durationMs,
-    codegraph_revision: stringField(payload?.index_revision) ?? stringField(codeGraph?.index_revision),
-    codegraph_available: typeof codeGraph?.available === 'boolean' ? codeGraph.available : undefined,
-    codegraph_latency_ms: numberField(codeGraph?.latency_ms),
     path_count: payloadPathCount(payload, input),
     path_digest: payloadPathDigest(payload, input),
     bytes_returned: payloadBytesReturned(payload),
     bytes_written: payloadBytesWritten(payload),
     partial: payload?.partial === true,
-    fallback_used: payloadFallbackUsed(payload),
-    filtered_path_count: numberField(codeGraph?.filtered_paths) ?? 0,
-    manifest_parity_failure_count: tool === 'repo_manifest' ? numberField(codeGraph?.filtered_paths) ?? 0 : 0,
     manifest_incomplete: manifestIncomplete,
     snapshot_stale: effectiveErrorCode === 'SNAPSHOT_STALE',
-    index_lagging: codeGraph?.index_lagging === true || indexState === 'index_lagging',
-    index_lag_ms: indexLagMs,
-    lagging_path_count: numberField(codeGraph?.lagging_path_count) ?? numberField(index?.lagging_path_count) ?? 0,
     write_conflict: writeConflict,
     atomic_write_failure: atomicWriteFailure,
-    reindex_failure: reindexFailure,
     path_escape_attempt: pathEscapeAttempt,
   };
 
@@ -568,12 +403,8 @@ function writeToolObservability(ctx: GeneralRepoToolContext, tool: string, statu
     status,
     duration_ms: durationMs,
     error_code: effectiveErrorCode,
-    route: ['mcp_tool_gateway', 'repo_policy', 'path_guard_ignore_policy', traceBackend(payload), 'response'],
-    backend: traceBackend(payload),
-    codegraph_revision: metric.codegraph_revision,
-    index_state: indexState,
-    source_index_event_id: stringField(index?.source_event_id) ?? stringField(refresh?.source_event_id),
-    index_event_id: stringField(index?.event_id),
+    route: ['mcp_tool_gateway', 'repo_policy', 'path_guard_ignore_policy', FILESYSTEM_BACKEND, 'response'],
+    backend: FILESYSTEM_BACKEND,
   };
 
   tryAppendJsonLine(ctx.repoRoot, mcpMetricsPath(ctx.repoRoot), metric);
@@ -694,7 +525,7 @@ function commonFields(repo: RepoRecord, ignore: IgnorePolicy, snapshot: VisibleE
         max_entries: MAX_ENTRY_METADATA_CACHE_ENTRIES,
       },
     },
-    index_revision: snapshot.codeGraph.indexRevision,
+    backend: FILESYSTEM_BACKEND,
     ignore_digest: ignore.digest,
     stale: snapshot.state === 'stale',
     partial: snapshot.partial,
@@ -744,7 +575,6 @@ function metadataForResolved(resolved: ResolvedRepoPath, ignore: IgnorePolicy, s
     modified_at: resolved.modifiedAt,
     sha256: fileHash,
     binary,
-    indexed: false,
     readable: resolved.readable,
     writable: resolved.repo.accessMode === 'read_write' && resolved.readable,
     symlink_target_kind: resolved.symlinkTargetKind,
@@ -856,9 +686,8 @@ function validateSnapshotRevision(repo: RepoRecord, ignore: IgnorePolicy, expect
   };
 }
 
-function snapshotState(codeGraph: CodeGraphRepoSnapshot, laggingCount: number, stale: boolean): SnapshotState {
-  if (stale) return 'stale';
-  return codeGraph.available && laggingCount > 0 ? 'index_lagging' : 'ready';
+function snapshotState(stale: boolean): SnapshotState {
+  return stale ? 'stale' : 'ready';
 }
 
 function staleSnapshotError(snapshot: VisibleEntrySnapshot): GeneralRepoAccessError {
@@ -874,9 +703,6 @@ function emptyManifestCounts(): ManifestCounts {
     files: 0,
     directories: 0,
     symlinks: 0,
-    indexed: 0,
-    unindexed: 0,
-    index_lagging: 0,
     text: 0,
     binary: 0,
     content_deferred: 0,
@@ -888,85 +714,13 @@ function addManifestCount(counts: ManifestCounts, entry: ManifestEntry): void {
   if (entry.type === 'file') counts.files += 1;
   if (entry.type === 'directory') counts.directories += 1;
   if (entry.type === 'symlink') counts.symlinks += 1;
-  if (entry.indexed) counts.indexed += 1;
-  else counts.unindexed += 1;
-  if (entry.codegraph_index_lagging) counts.index_lagging += 1;
   if (entry.type === 'file' && entry.binary === false) counts.text += 1;
   if (entry.type === 'file' && entry.binary === true) counts.binary += 1;
   if (entry.type === 'file' && entry.binary === undefined) counts.content_deferred += 1;
 }
 
-function codeGraphMetadataIndex(repo: RepoRecord, ignore: IgnorePolicy, codeGraph: CodeGraphRepoSnapshot): { byPath: Map<string, CodeGraphEntryMetadata>; filteredPaths: number; laggingPaths: Set<string> } {
-  const byPath = new Map<string, CodeGraphEntryMetadata>();
-  let filteredPaths = 0;
-  const laggingPaths = new Set<string>();
-
-  for (const file of codeGraph.files) {
-    let relativePath = '';
-    try {
-      relativePath = normalizeRepoRelativePath(file.path);
-      if (isIgnored(ignore, relativePath)) {
-        filteredPaths += 1;
-        continue;
-      }
-      const resolved = resolveRepoPath(repo, relativePath, ignore, { allowExternalSymlinkMetadata: true });
-      if (resolved.type !== 'file') {
-        filteredPaths += 1;
-        continue;
-      }
-      const lagging = typeof file.size === 'number' && typeof resolved.size === 'number' && file.size !== resolved.size;
-      byPath.set(resolved.relativePath, {
-        language: file.language,
-        nodeCount: file.nodeCount,
-        size: file.size,
-        lagging,
-      });
-      if (lagging) {
-        laggingPaths.add(resolved.relativePath);
-      }
-    } catch (error) {
-      filteredPaths += 1;
-      if (error instanceof GeneralRepoAccessError && error.code === 'NOT_FOUND' && relativePath) {
-        laggingPaths.add(relativePath);
-      }
-    }
-  }
-
-  return { byPath, filteredPaths, laggingPaths };
-}
-
-function applyCodeGraphMetadata(entry: ManifestEntry, metadata?: CodeGraphEntryMetadata): ManifestEntry {
-  if (!metadata) return entry;
-  entry.indexed = true;
-  entry.codegraph_language = metadata.language;
-  entry.codegraph_node_count = metadata.nodeCount;
-  entry.codegraph_size = metadata.size;
-  if (metadata.lagging) entry.codegraph_index_lagging = true;
-  return entry;
-}
-
-function mergeCodeGraphMetadata(repo: RepoRecord, ignore: IgnorePolicy, entries: ManifestEntry[], codeGraph: CodeGraphRepoSnapshot): { entriesByPath: Map<string, ManifestEntry>; filteredPaths: number; laggingPaths: string[] } {
-  const entriesByPath = new Map(entries.map((entry) => [entry.path, entry]));
-  const indexed = codeGraphMetadataIndex(repo, ignore, codeGraph);
-  let filteredPaths = indexed.filteredPaths;
-
-  for (const [path, metadata] of indexed.byPath) {
-    const entry = entriesByPath.get(path);
-    if (!entry) {
-      filteredPaths += 1;
-      continue;
-    }
-    applyCodeGraphMetadata(entry, metadata);
-  }
-
-  const laggingPaths = [...indexed.laggingPaths].sort((a, b) => a.localeCompare(b));
-  return { entriesByPath, filteredPaths, laggingPaths };
-}
-
 function buildManifestPageSnapshot(ctx: GeneralRepoToolContext, repo: RepoRecord, ignore: IgnorePolicy, args: Record<string, unknown>, attempt = 0): ManifestPageSnapshotBuild {
   const createdAtMs = Date.now();
-  const codeGraph = ctx.codeGraphAdapter.discoverRepo(repo.canonicalRoot);
-  const indexed = codeGraphMetadataIndex(repo, ignore, codeGraph);
   const entryMetadataStats = { hits: 0, misses: 0 };
   const counts = emptyManifestCounts();
   const digest = createManifestDigest();
@@ -993,10 +747,10 @@ function buildManifestPageSnapshot(ctx: GeneralRepoToolContext, repo: RepoRecord
         const childLstat = lstatSync(current.absolutePath);
         resolvedChild = resolveWalkedRepoPath(repo, ignore, current.relativePath, current.absolutePath, childLstat);
         const includeContentHash = counts.entries >= offset && pageEntries.length < pageSize;
-        const entry = applyCodeGraphMetadata(metadataForResolved(resolvedChild, ignore, entryMetadataStats, {
+        const entry = metadataForResolved(resolvedChild, ignore, entryMetadataStats, {
           contentHash: includeContentHash,
           cache: includeContentHash,
-        }), indexed.byPath.get(resolvedChild.relativePath));
+        });
         digest.update(entry);
         addManifestCount(counts, entry);
         if (counts.entries > offset && pageEntries.length < pageSize) {
@@ -1021,12 +775,12 @@ function buildManifestPageSnapshot(ctx: GeneralRepoToolContext, repo: RepoRecord
   if (validation.stale && attempt + 1 < MAX_SNAPSHOT_BUILD_ATTEMPTS) {
     return buildManifestPageSnapshot(ctx, repo, validation.ignore, args, attempt + 1);
   }
-  const id = `snap_${sha256Hex(`${repo.repoId}\0${repo.registryRevision}\0${ignore.digest}\0${codeGraph.indexRevision}\0${manifestDigest}`).slice(0, 16)}`;
+  const id = `snap_${sha256Hex(`${repo.repoId}\0${repo.registryRevision}\0${ignore.digest}\0${manifestDigest}`).slice(0, 16)}`;
   const coverage: VisibleEntrySnapshot['coverage'] = offset === 0 && pageEntries.length === counts.entries ? 'complete' : 'page';
   const cacheKey = coverage === 'complete'
     ? `cache_${sha256Hex(`${repo.repoId}\0${repo.registryRevision}\0${ignore.digest}\0${id}`).slice(0, 16)}`
     : `cache_${sha256Hex(`${repo.repoId}\0${repo.registryRevision}\0${ignore.digest}\0${id}\0repo_manifest\0${offset}\0${pageSize}`).slice(0, 16)}`;
-  const state = snapshotState(codeGraph, indexed.laggingPaths.size, validation.stale);
+  const state = snapshotState(validation.stale);
   const expiresAtMs = createdAtMs + SNAPSHOT_TTL_MS;
   const snapshot: VisibleEntrySnapshot = {
     id,
@@ -1049,9 +803,6 @@ function buildManifestPageSnapshot(ctx: GeneralRepoToolContext, repo: RepoRecord
     walkerErrors: walkerErrors + validation.walkerErrors + (validation.stale ? 1 : 0),
     entryMetadataCacheHits: entryMetadataStats.hits,
     entryMetadataCacheMisses: entryMetadataStats.misses,
-    codeGraph,
-    codeGraphFilteredPaths: indexed.filteredPaths,
-    codeGraphLaggingPaths: [...indexed.laggingPaths].sort((a, b) => a.localeCompare(b)),
   };
   const nextCursor = offset + pageEntries.length < counts.entries ? String(offset + pageEntries.length) : null;
   return { snapshot: rememberSnapshot(snapshot), counts, nextCursor, ignore: validation.stale ? validation.ignore : ignore };
@@ -1059,22 +810,21 @@ function buildManifestPageSnapshot(ctx: GeneralRepoToolContext, repo: RepoRecord
 
 function buildVisibleEntrySnapshot(ctx: GeneralRepoToolContext, repo: RepoRecord, ignore: IgnorePolicy, opts: { contentHash?: boolean } = {}, attempt = 0): VisibleEntrySnapshotBuild {
   const createdAtMs = Date.now();
-  const codeGraph = ctx.codeGraphAdapter.discoverRepo(repo.canonicalRoot);
   const entryMetadataStats = { hits: 0, misses: 0 };
   const contentHash = opts.contentHash ?? true;
   const walked = walkVisibleEntries(repo, ignore, '.', entryMetadataStats, { contentHash, cacheMetadata: contentHash });
-  const merged = mergeCodeGraphMetadata(repo, ignore, walked.entries, codeGraph);
+  const entriesByPath = new Map(walked.entries.map((entry) => [entry.path, entry]));
   const manifestDigest = metadataDigest(walked.entries);
   ctx.testHooks?.afterSnapshotWalk?.({ repoRoot: repo.canonicalRoot, kind: 'complete', attempt });
   const validation = validateSnapshotRevision(repo, ignore, manifestDigest);
   if (validation.stale && attempt + 1 < MAX_SNAPSHOT_BUILD_ATTEMPTS) {
     return buildVisibleEntrySnapshot(ctx, repo, validation.ignore, opts, attempt + 1);
   }
-  const id = `snap_${sha256Hex(`${repo.repoId}\0${repo.registryRevision}\0${ignore.digest}\0${codeGraph.indexRevision}\0${manifestDigest}`).slice(0, 16)}`;
+  const id = `snap_${sha256Hex(`${repo.repoId}\0${repo.registryRevision}\0${ignore.digest}\0${manifestDigest}`).slice(0, 16)}`;
   const cacheKey = contentHash
     ? `cache_${sha256Hex(`${repo.repoId}\0${repo.registryRevision}\0${ignore.digest}\0${id}`).slice(0, 16)}`
     : `cache_${sha256Hex(`${repo.repoId}\0${repo.registryRevision}\0${ignore.digest}\0${id}\0metadata-only`).slice(0, 16)}`;
-  const state = snapshotState(codeGraph, merged.laggingPaths.length, validation.stale);
+  const state = snapshotState(validation.stale);
   const expiresAtMs = createdAtMs + SNAPSHOT_TTL_MS;
   const snapshot: VisibleEntrySnapshot = {
     id,
@@ -1091,15 +841,12 @@ function buildVisibleEntrySnapshot(ctx: GeneralRepoToolContext, repo: RepoRecord
     cacheHit: false,
     cacheSize: SNAPSHOT_CACHE.size,
     entries: walked.entries,
-    entriesByPath: merged.entriesByPath,
+    entriesByPath,
     manifestDigest,
     partial: walked.partial || validation.partial || validation.stale,
     walkerErrors: walked.walkerErrors + validation.walkerErrors + (validation.stale ? 1 : 0),
     entryMetadataCacheHits: entryMetadataStats.hits,
     entryMetadataCacheMisses: entryMetadataStats.misses,
-    codeGraph,
-    codeGraphFilteredPaths: merged.filteredPaths,
-    codeGraphLaggingPaths: merged.laggingPaths,
   };
   return { snapshot: rememberSnapshot(snapshot), ignore: validation.stale ? validation.ignore : ignore };
 }
@@ -1190,22 +937,6 @@ function assertSnapshotFresh(args: Record<string, unknown>, snapshot: VisibleEnt
       current_snapshot_id: snapshot.id,
     }, true);
   }
-}
-
-function codeGraphSummary(snapshot: VisibleEntrySnapshot): Record<string, unknown> {
-  return {
-    integrated: snapshot.codeGraph.integrated,
-    available: snapshot.codeGraph.available,
-    source: snapshot.codeGraph.source,
-    index_revision: snapshot.codeGraph.indexRevision,
-    latency_ms: snapshot.codeGraph.latencyMs,
-    indexed_files: snapshot.codeGraph.files.length,
-    filtered_paths: snapshot.codeGraphFilteredPaths,
-    index_lagging: snapshot.codeGraphLaggingPaths.length > 0,
-    lagging_path_count: snapshot.codeGraphLaggingPaths.length,
-    lagging_paths: snapshot.codeGraphLaggingPaths.slice(0, MAX_LAGGING_PATHS_RETURNED),
-    error: snapshot.codeGraph.error,
-  };
 }
 
 function pageEntries<T>(entries: T[], cursor: unknown, pageSize: unknown): { page: T[]; nextCursor: string | null } {
@@ -1635,25 +1366,6 @@ function invalidateRepoCaches(repo: RepoRecord): void {
   ENTRY_METADATA_CACHE.clear();
 }
 
-function mutationIndexState(snapshot: VisibleEntrySnapshot): 'pending' | 'failed' {
-  return snapshot.codeGraph.available ? 'pending' : 'failed';
-}
-
-function refreshedIndexState(snapshot: VisibleEntrySnapshot): 'ready' | 'index_lagging' | 'failed' {
-  if (!snapshot.codeGraph.available) return 'failed';
-  return snapshot.codeGraphLaggingPaths.length > 0 ? 'index_lagging' : 'ready';
-}
-
-function indexRefreshError(refresh: CodeGraphRefreshResult): GeneralRepoAccessError {
-  const error = refresh.error;
-  return new GeneralRepoAccessError(error?.code ?? 'INDEX_UNAVAILABLE', error?.message ?? 'CodeGraph refresh failed', {
-    strategy: refresh.strategy,
-    requested_paths: refresh.requestedPaths,
-    path_refresh_supported: refresh.pathRefreshSupported,
-    index_revision: refresh.indexRevision,
-  }, error?.retryable ?? true);
-}
-
 function mutationResult(ctx: GeneralRepoToolContext, repo: RepoRecord, ignore: IgnorePolicy, target: ResolvedRepoWritePath, opts: {
   operation: 'create' | 'replace' | 'patch' | 'move';
   beforeHash: string | null;
@@ -1669,28 +1381,10 @@ function mutationResult(ctx: GeneralRepoToolContext, repo: RepoRecord, ignore: I
   const afterEntry = metadataForResolved(after, ignore);
   const built = buildVisibleEntrySnapshot(ctx, repo, ignore, { contentHash: false });
   const { snapshot, ignore: snapshotIgnore } = built;
-  const indexedEntry = snapshot.entriesByPath.get(target.relativePath);
-  const indexState = mutationIndexState(snapshot);
   const changedPaths = cachePaths(opts.changedPaths ?? [target.relativePath]);
   const responsePath = opts.responsePath ?? target.relativePath;
   const mutationTool = opts.tool ?? (opts.operation === 'patch' ? 'apply_patch' : 'write_file');
   const mutationId = `mut_${sha256Hex(`${repo.repoId}\0${changedPaths.join('\0')}\0${opts.beforeHash ?? 'new'}\0${afterHash}\0${Date.now()}`).slice(0, 16)}`;
-  const invalidationId = `idxinv_${sha256Hex(`${mutationId}\0${snapshot.codeGraph.indexRevision}\0${target.relativePath}`).slice(0, 16)}`;
-  const indexEventId = tryWriteIndexEvent(ctx, repo, {
-    event_type: 'index_invalidation',
-    status: 'pending',
-    operation: opts.operation,
-    mutation_id: mutationId,
-    invalidation_id: invalidationId,
-    relative_paths: changedPaths,
-    index_state: indexState,
-    before_index_revision: snapshot.codeGraph.indexRevision,
-    file_hashes: {
-      before_sha256: opts.beforeHash,
-      after_sha256: afterHash,
-    },
-    retry: indexRecovery(changedPaths, snapshot.codeGraph.available),
-  });
 
   return textResult({
     ...commonFields(repo, snapshotIgnore, snapshot, { tool: mutationTool, paths: changedPaths }),
@@ -1702,14 +1396,7 @@ function mutationResult(ctx: GeneralRepoToolContext, repo: RepoRecord, ignore: I
       sha256: opts.beforeHash,
       size: opts.beforeSize,
     },
-    after: {
-      ...afterEntry,
-      indexed: indexedEntry?.indexed ?? false,
-      codegraph_language: indexedEntry?.codegraph_language,
-      codegraph_node_count: indexedEntry?.codegraph_node_count,
-      codegraph_size: indexedEntry?.codegraph_size,
-      codegraph_index_lagging: indexedEntry?.codegraph_index_lagging,
-    },
+    after: afterEntry,
     diff: {
       format: 'summary',
       bytes_before: opts.beforeSize,
@@ -1719,43 +1406,13 @@ function mutationResult(ctx: GeneralRepoToolContext, repo: RepoRecord, ignore: I
       after_sha256: afterHash,
     },
     ...opts.extra,
-    index_state: indexState,
-    index: {
-      state: indexState,
-      action: snapshot.codeGraph.available ? 'refresh_repo_index_required' : 'codegraph_unavailable',
-      changed_paths: changedPaths,
-      mutation_id: mutationId,
-      invalidation_id: invalidationId,
-      event_id: indexEventId,
-      event_log: MCP_INDEX_EVENTS_RELATIVE_PATH,
-      refresh_tool: 'refresh_repo_index',
-      before_index_revision: snapshot.codeGraph.indexRevision,
-    },
-    codegraph: codeGraphSummary(snapshot),
   });
 }
 
 function deleteMutationResult(ctx: GeneralRepoToolContext, repo: RepoRecord, ignore: IgnorePolicy, deleted: ManifestEntry, beforeHash: string, beforeSize: number): McpToolResult {
   const built = buildVisibleEntrySnapshot(ctx, repo, ignore, { contentHash: false });
   const { snapshot, ignore: snapshotIgnore } = built;
-  const indexState = mutationIndexState(snapshot);
   const mutationId = `mut_${sha256Hex(`${repo.repoId}\0${deleted.path}\0${beforeHash}\0deleted\0${Date.now()}`).slice(0, 16)}`;
-  const invalidationId = `idxinv_${sha256Hex(`${mutationId}\0${snapshot.codeGraph.indexRevision}\0${deleted.path}`).slice(0, 16)}`;
-  const indexEventId = tryWriteIndexEvent(ctx, repo, {
-    event_type: 'index_invalidation',
-    status: 'pending',
-    operation: 'delete',
-    mutation_id: mutationId,
-    invalidation_id: invalidationId,
-    relative_paths: [deleted.path],
-    index_state: indexState,
-    before_index_revision: snapshot.codeGraph.indexRevision,
-    file_hashes: {
-      before_sha256: beforeHash,
-      after_sha256: null,
-    },
-    retry: indexRecovery([deleted.path], snapshot.codeGraph.available),
-  });
 
   return textResult({
     ...commonFields(repo, snapshotIgnore, snapshot, { tool: 'delete_path', paths: [deleted.path] }),
@@ -1781,23 +1438,10 @@ function deleteMutationResult(ctx: GeneralRepoToolContext, repo: RepoRecord, ign
       before_sha256: beforeHash,
       after_sha256: null,
     },
-    index_state: indexState,
-    index: {
-      state: indexState,
-      action: snapshot.codeGraph.available ? 'refresh_repo_index_required' : 'codegraph_unavailable',
-      changed_paths: [deleted.path],
-      mutation_id: mutationId,
-      invalidation_id: invalidationId,
-      event_id: indexEventId,
-      event_log: MCP_INDEX_EVENTS_RELATIVE_PATH,
-      refresh_tool: 'refresh_repo_index',
-      before_index_revision: snapshot.codeGraph.indexRevision,
-    },
-    codegraph: codeGraphSummary(snapshot),
   });
 }
 
-function readFilePayload(ctx: GeneralRepoToolContext, repo: RepoRecord, ignore: IgnorePolicy, snapshot: VisibleEntrySnapshot, args: Record<string, unknown>, maxBytes = HARD_READ_BYTES, tool = 'read_file', verifySnapshotEntry = false): Record<string, unknown> {
+function readFilePayload(_ctx: GeneralRepoToolContext, repo: RepoRecord, ignore: IgnorePolicy, snapshot: VisibleEntrySnapshot, args: Record<string, unknown>, maxBytes = HARD_READ_BYTES, tool = 'read_file', verifySnapshotEntry = false): Record<string, unknown> {
   if (args.line_range !== undefined && args.byte_range !== undefined) {
     throw new GeneralRepoAccessError('INVALID_RANGE', 'line_range and byte_range are mutually exclusive');
   }
@@ -1812,8 +1456,6 @@ function readFilePayload(ctx: GeneralRepoToolContext, repo: RepoRecord, ignore: 
     if (match[1] === 'line') args = { ...args, line_range: [Math.max(1, offset), Math.max(1, offset) + MAX_READ_LINES - 1] };
   }
   const target = resolveRepoPath(repo, args.path, ignore, { requireFile: true });
-  const snapshotEntry = snapshot.entriesByPath.get(target.relativePath);
-  const indexed = snapshotEntry?.indexed ?? false;
   const fields = commonFields(repo, ignore, snapshot, { tool, paths: [target.relativePath] });
   const raw = readStableResolvedFile(target, ignore);
   const fullHash = sha256Hex(raw);
@@ -1829,8 +1471,6 @@ function readFilePayload(ctx: GeneralRepoToolContext, repo: RepoRecord, ignore: 
       ...fields,
       path: target.relativePath,
       sha256: fullHash,
-      indexed,
-      backend: indexed ? 'codegraph-indexed-filesystem-read' : 'filesystem-fallback',
       encoding: 'base64',
       content: chunk.toString('base64'),
       bytes_returned: chunk.length,
@@ -1859,8 +1499,6 @@ function readFilePayload(ctx: GeneralRepoToolContext, repo: RepoRecord, ignore: 
       ...fields,
       path: target.relativePath,
       sha256: fullHash,
-      indexed,
-      backend: indexed ? 'codegraph-indexed-filesystem-read' : 'filesystem-fallback',
       encoding: 'utf-8',
       content: selected,
       start_line: start,
@@ -1878,8 +1516,6 @@ function readFilePayload(ctx: GeneralRepoToolContext, repo: RepoRecord, ignore: 
     ...fields,
     path: target.relativePath,
     sha256: fullHash,
-    indexed,
-    backend: indexed ? 'codegraph-indexed-filesystem-read' : 'filesystem-fallback',
     encoding: 'utf-8',
     content,
     bytes_returned: Buffer.byteLength(content, 'utf-8'),
@@ -1904,13 +1540,6 @@ function getRepoCapabilities(ctx: GeneralRepoToolContext, args: Record<string, u
     source: repo.source,
     read_tools: GENERAL_REPO_TOOLS.filter((tool) => tool !== 'get_repo_capabilities' && !WRITE_TOOLS.has(tool)),
     write_tools: repo.accessMode === 'read_write' ? [...WRITE_TOOLS] : [],
-    codegraph: {
-      primary_backend: true,
-      ...codeGraphSummary(snapshot),
-      note: snapshot.codeGraph.available
-        ? 'CodeGraph inventory is merged as indexed metadata; secure filesystem walking remains the manifest source of truth.'
-        : 'CodeGraph is unavailable for this repo; authorized filesystem reads remain active.',
-    },
     limits: {
       max_page_size: HARD_PAGE_SIZE,
       max_read_bytes: HARD_READ_BYTES,
@@ -2143,145 +1772,6 @@ function deletePathTool(ctx: GeneralRepoToolContext, args: Record<string, unknow
   });
 }
 
-function refreshRepoIndex(ctx: GeneralRepoToolContext, args: Record<string, unknown>): McpToolResult {
-  const repo = resolveRepo(ctx, args.repo_id);
-  assertRepoWriteEnabled(repo);
-  const ignore = readIgnorePolicy(repo.canonicalRoot);
-  const paths = refreshPathsArg(repo, ignore, args.paths);
-  const refreshScope = paths.length > 0 ? paths : ['.'];
-  const mutationId = typeof args.mutation_id === 'string' ? args.mutation_id.trim() : '';
-  const sourceEvent = latestIndexInvalidationEvent(ctx, repo, mutationId, refreshScope);
-  const sourceEventId = typeof sourceEvent?.event_id === 'string' ? sourceEvent.event_id : undefined;
-  const sourceMutationId = typeof sourceEvent?.mutation_id === 'string' ? sourceEvent.mutation_id : mutationId || undefined;
-  const sourceInvalidationId = typeof sourceEvent?.invalidation_id === 'string' ? sourceEvent.invalidation_id : undefined;
-  const beforeBuild = buildVisibleEntrySnapshot(ctx, repo, ignore, { contentHash: false });
-  const before = beforeBuild.snapshot;
-  const adapter = ctx.codeGraphAdapter;
-  if (!adapter.refreshRepo) {
-    tryWriteIndexEvent(ctx, repo, {
-      event_type: 'index_refresh',
-      status: 'failed',
-      operation: 'refresh_repo_index',
-      mutation_id: sourceMutationId,
-      source_event_id: sourceEventId,
-      invalidation_id: sourceInvalidationId,
-      relative_paths: refreshScope,
-      before_index_revision: before.codeGraph.indexRevision,
-      strategy: 'unsupported',
-      index_lag_ms: indexLagMsFrom(sourceEvent),
-      error: { code: 'INDEX_UNAVAILABLE', message: 'CodeGraph adapter does not support explicit refresh', retryable: true },
-      dead_letter: indexRecovery(refreshScope, true),
-    });
-    throw new GeneralRepoAccessError('INDEX_UNAVAILABLE', 'CodeGraph adapter does not support explicit refresh', {
-      paths: refreshScope,
-    }, true);
-  }
-
-  let refresh: CodeGraphRefreshResult;
-  try {
-    refresh = adapter.refreshRepo(repo.canonicalRoot, { paths });
-  } catch (error) {
-    tryWriteIndexEvent(ctx, repo, {
-      event_type: 'index_refresh',
-      status: 'failed',
-      operation: 'refresh_repo_index',
-      mutation_id: sourceMutationId,
-      source_event_id: sourceEventId,
-      invalidation_id: sourceInvalidationId,
-      relative_paths: refreshScope,
-      before_index_revision: before.codeGraph.indexRevision,
-      strategy: 'repo-sync',
-      index_lag_ms: indexLagMsFrom(sourceEvent),
-      error: {
-        code: 'INTERNAL_ADAPTER_ERROR',
-        message: redactMcpText(error instanceof Error ? error.message : String(error)).text,
-        retryable: false,
-      },
-      dead_letter: indexRecovery(refreshScope, false),
-    });
-    throw error;
-  }
-  invalidateRepoCaches(repo);
-  if (!refresh.available || !refresh.refreshed) {
-    tryWriteIndexEvent(ctx, repo, {
-      event_type: 'index_refresh',
-      status: 'failed',
-      operation: 'refresh_repo_index',
-      mutation_id: sourceMutationId,
-      source_event_id: sourceEventId,
-      invalidation_id: sourceInvalidationId,
-      relative_paths: refreshScope,
-      before_index_revision: before.codeGraph.indexRevision,
-      adapter_index_revision: refresh.indexRevision,
-      strategy: refresh.strategy,
-      path_refresh_supported: refresh.pathRefreshSupported,
-      latency_ms: refresh.latencyMs,
-      index_lag_ms: indexLagMsFrom(sourceEvent),
-      error: safeEventError(refresh.error),
-      dead_letter: indexRecovery(refreshScope, refresh.error?.retryable ?? true),
-    });
-    throw indexRefreshError(refresh);
-  }
-  const built = buildVisibleEntrySnapshot(ctx, repo, ignore, { contentHash: false });
-  const { snapshot, ignore: snapshotIgnore } = built;
-  const indexState = refreshedIndexState(snapshot);
-  const indexLagMs = indexLagMsFrom(sourceEvent);
-  const indexEventId = tryWriteIndexEvent(ctx, repo, {
-    event_type: 'index_refresh',
-    status: indexState,
-    operation: 'refresh_repo_index',
-    mutation_id: sourceMutationId,
-    source_event_id: sourceEventId,
-    invalidation_id: sourceInvalidationId,
-    relative_paths: refreshScope,
-    before_index_revision: before.codeGraph.indexRevision,
-    adapter_index_revision: refresh.indexRevision,
-    after_index_revision: snapshot.codeGraph.indexRevision,
-    strategy: refresh.strategy,
-    path_refresh_supported: refresh.pathRefreshSupported,
-    latency_ms: refresh.latencyMs,
-    indexed_files: refresh.files,
-    index_lag_ms: indexLagMs,
-    lagging_path_count: snapshot.codeGraphLaggingPaths.length,
-    lagging_paths: snapshot.codeGraphLaggingPaths.slice(0, MAX_LAGGING_PATHS_RETURNED),
-    recovery: indexState === 'ready' ? undefined : indexRecovery(refreshScope, true),
-  });
-
-  return textResult({
-    ...commonFields(repo, snapshotIgnore, snapshot, { tool: 'refresh_repo_index', paths: refreshScope }),
-    paths: refreshScope,
-    refreshed: true,
-    index_state: indexState,
-    refresh: {
-      strategy: refresh.strategy,
-      requested_paths: refresh.requestedPaths,
-      path_refresh_supported: refresh.pathRefreshSupported,
-      latency_ms: refresh.latencyMs,
-      before_index_revision: before.codeGraph.indexRevision,
-      adapter_index_revision: refresh.indexRevision,
-      after_index_revision: snapshot.codeGraph.indexRevision,
-      indexed_files: refresh.files,
-      source_event_id: sourceEventId,
-      mutation_id: sourceMutationId,
-      index_lag_ms: indexLagMs,
-    },
-    index: {
-      state: indexState,
-      action: indexState === 'ready' ? 'refresh_complete' : 'refresh_complete_with_lag',
-      refreshed_paths: refreshScope,
-      mutation_id: sourceMutationId,
-      source_event_id: sourceEventId,
-      event_id: indexEventId,
-      event_log: MCP_INDEX_EVENTS_RELATIVE_PATH,
-      index_lag_ms: indexLagMs,
-      lagging_path_count: snapshot.codeGraphLaggingPaths.length,
-      before_index_revision: before.codeGraph.indexRevision,
-      after_index_revision: snapshot.codeGraph.indexRevision,
-    },
-    codegraph: codeGraphSummary(snapshot),
-  });
-}
-
 function repoManifest(ctx: GeneralRepoToolContext, args: Record<string, unknown>): McpToolResult {
   const repo = resolveRepo(ctx, args.repo_id);
   const ignore = readIgnorePolicy(repo.canonicalRoot);
@@ -2299,7 +1789,6 @@ function repoManifest(ctx: GeneralRepoToolContext, args: Record<string, unknown>
     counts: streamed.counts,
     manifest_digest: snapshot.manifestDigest,
     walker_errors: snapshot.walkerErrors,
-    codegraph: codeGraphSummary(snapshot),
   });
 }
 
@@ -2327,7 +1816,6 @@ function listTree(ctx: GeneralRepoToolContext, args: Record<string, unknown>): M
     path: root.relativePath,
     entries: paged.page,
     next_cursor: paged.nextCursor,
-    codegraph: codeGraphSummary(snapshot),
   });
 }
 
@@ -2345,18 +1833,9 @@ function statFile(ctx: GeneralRepoToolContext, args: Record<string, unknown>): M
         path: resolved.relativePath,
       }, true);
     }
-    const entry = {
-      ...current,
-      indexed: cachedEntry.indexed,
-      codegraph_language: cachedEntry.codegraph_language,
-      codegraph_node_count: cachedEntry.codegraph_node_count,
-      codegraph_size: cachedEntry.codegraph_size,
-      codegraph_index_lagging: cachedEntry.codegraph_index_lagging,
-    };
     return textResult({
       ...commonFields(repo, ignore, cachedSnapshot, { tool: 'stat_file', paths: [resolved.relativePath] }),
-      ...entry,
-      codegraph: codeGraphSummary(cachedSnapshot),
+      ...current,
     });
   }
   const built = buildVisibleEntrySnapshot(ctx, repo, ignore);
@@ -2367,7 +1846,6 @@ function statFile(ctx: GeneralRepoToolContext, args: Record<string, unknown>): M
   return textResult({
     ...commonFields(repo, snapshotIgnore, snapshot, { tool: 'stat_file', paths: [currentResolved.relativePath] }),
     ...entry,
-    codegraph: codeGraphSummary(snapshot),
   });
 }
 
@@ -2379,18 +1857,12 @@ function readFileTool(ctx: GeneralRepoToolContext, args: Record<string, unknown>
     : undefined;
   const cachedSnapshot = cachedSnapshotById(repo, args.snapshot_id, requestedPath, { requireHashes: true });
   if (cachedSnapshot) {
-    return textResult({
-      ...readFilePayload(ctx, repo, ignore, cachedSnapshot, args, HARD_READ_BYTES, 'read_file', true),
-      codegraph: codeGraphSummary(cachedSnapshot),
-    });
+    return textResult(readFilePayload(ctx, repo, ignore, cachedSnapshot, args, HARD_READ_BYTES, 'read_file', true));
   }
   const built = buildVisibleEntrySnapshot(ctx, repo, ignore, { contentHash: false });
   const { snapshot, ignore: snapshotIgnore } = built;
   assertSnapshotFresh(args, snapshot);
-  return textResult({
-    ...readFilePayload(ctx, repo, snapshotIgnore, snapshot, args),
-    codegraph: codeGraphSummary(snapshot),
-  });
+  return textResult(readFilePayload(ctx, repo, snapshotIgnore, snapshot, args));
 }
 
 function readFiles(ctx: GeneralRepoToolContext, args: Record<string, unknown>): McpToolResult {
@@ -2446,7 +1918,6 @@ function readFiles(ctx: GeneralRepoToolContext, args: Record<string, unknown>): 
     partial: partial || snapshot.partial,
     results,
     bytes_remaining: remaining,
-    codegraph: codeGraphSummary(snapshot),
   });
 }
 
@@ -2511,8 +1982,7 @@ function searchText(ctx: GeneralRepoToolContext, args: Record<string, unknown>):
         column: column + 1,
         snippet: line.slice(Math.max(0, column - 60), column + 120),
         sha256: fileHash,
-        indexed: entry.indexed,
-        backend: entry.indexed ? 'codegraph-indexed-filesystem-search' : 'filesystem-fallback',
+        backend: FILESYSTEM_BACKEND,
       });
       seenMatches += 1;
       if (matches.length >= maxResults + 1) break;
@@ -2529,8 +1999,6 @@ function searchText(ctx: GeneralRepoToolContext, args: Record<string, unknown>):
     truncated: nextCursor !== null,
     partial: snapshot.partial,
     next_cursor: nextCursor,
-    backend: snapshot.codeGraph.available ? 'codegraph-metadata+filesystem-fallback' : 'filesystem-fallback',
-    codegraph: codeGraphSummary(snapshot),
   });
 }
 
@@ -2595,9 +2063,6 @@ export async function callGeneralRepoTool(ctx: GeneralRepoToolContext, name: str
         break;
       case 'delete_path':
         result = deletePathTool(ctx, args);
-        break;
-      case 'refresh_repo_index':
-        result = refreshRepoIndex(ctx, args);
         break;
       default:
         return errorResult('INTERNAL_ADAPTER_ERROR', `tool is not a general repo reader tool: ${name}`, { retryable: false });

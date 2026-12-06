@@ -10,7 +10,6 @@ responsibilities:
 source:
   include:
     - src/cli/tools/codegraph.ts
-    - src/cli/tools/codegraph-reader.ts
     - src/cli/commands/tools.ts
   entrypoints:
     - id: entrypoint.codegraph-readiness.primary

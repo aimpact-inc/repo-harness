@@ -20,5 +20,4 @@ rule:
     - component.architecture.archctx-closure-core
     - component.architecture.module-view
     - component.architecture.model-reader
-    - component.codegraph-readiness.mcp-adapter
 rationale: "ADR-0002 rule 5. Surfaces import only declared plugin contracts."

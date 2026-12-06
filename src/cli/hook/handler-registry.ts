@@ -1,7 +1,3 @@
-import { spawn } from 'node:child_process';
-import { devNull } from 'node:os';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { buildSessionStartSections, EDIT_GUARD_SCOPE_SECTION } from './session-context';
 import { runMutationGuard } from './mutation-guard';
 import { runBashMutationGuard } from './mutation-bash';
@@ -18,7 +14,7 @@ import { payloadString, payloadValue } from './hook-input';
 import { isSeatSessionSource, SEAT_ENV, seatLaunchModel, seatResetIdentity } from '../../core/board/seat-reset';
 import { agySeatBrief } from '../../core/board/seat-launch';
 import { SEAT_TOOLS, isLaunchSeatId, isWorkerSeat, type SeatTool } from '../../core/board/seats-settings';
-import { recordSeatSession } from '../../effects/board/seat-reset';
+import { recordSeatResetSessionStarted, recordSeatSession } from '../../effects/board/seat-reset';
 import { AGY_REVIEW_LAUNCH_ENV, recordAgyReviewSession } from '../../effects/board/agy-review-session';
 
 /**
@@ -58,11 +54,13 @@ function seatSessionDiagnostic(context: HookHandlerContext): string {
   }
   const identity = seatResetIdentity(context.env);
   const source = payloadString(context.payload, 'source');
-  if (identity === null || !isSeatSessionSource(source) || transcriptPath === '') return '';
+  if (identity === null || !isSeatSessionSource(source)) return '';
   try {
-    const host = context.identity.host;
-    recordSeatSession(identity, { sessionId: context.identity.sessionId, transcriptPath, source,
-      host: host === 'antigravity' || host === 'pi' ? host : 'claude', ...seatLaunchModel(context.env) }, context.now);
+    const host = context.identity.host === 'antigravity' || context.identity.host === 'pi' ? context.identity.host : 'claude';
+    if (transcriptPath !== '') {
+      recordSeatSession(identity, { sessionId: context.identity.sessionId, transcriptPath, source, host, ...seatLaunchModel(context.env) }, context.now);
+    }
+    recordSeatResetSessionStarted(identity, { sessionId: context.identity.sessionId, transcriptPath: transcriptPath === '' ? null : transcriptPath, source, host }, context.now);
     return '';
   } catch (error) {
     return `repo-harness: seat session not recorded: ${(error as Error).message}\n`;
@@ -110,39 +108,7 @@ function antigravitySeatBrief(context: HookHandlerContext): SessionContextSectio
   }) };
 }
 
-declare const REPO_HARNESS_SINGLE_FILE_BUNDLE: boolean | undefined;
-const IS_SINGLE_FILE_HOOK_BUNDLE = typeof REPO_HARNESS_SINGLE_FILE_BUNDLE === 'boolean' && REPO_HARNESS_SINGLE_FILE_BUNDLE;
-const BOARD_CLI_ENTRY = IS_SINGLE_FILE_HOOK_BUNDLE
-  ? resolve(dirname(fileURLToPath(import.meta.url)), '../src/cli/index.ts')
-  : resolve(dirname(fileURLToPath(import.meta.url)), '../index.ts');
-
-/**
- * Ensure the repository advisor timer runs when a reset seat (`orchestrator` or `advisor`) starts or resumes (#3762, #3795).
- * Runs before sessionRecord, source, and transcript_path checks so `resume` also starts it.
- * Antigravity seat hooks run it when `HC_TERMINAL_ID` is present so the child reaches
- * the seat's hc core; without `HC_TERMINAL_ID`, Antigravity hooks start nothing.
- * Passes the repository id from the seat identity so the detached child makes no GitHub call.
- */
-function ensureAdvisorTimerStarted(context: HookHandlerContext): void {
-  if (context.identity.host === 'antigravity' && !context.env.HC_TERMINAL_ID?.trim()) return;
-  const identity = seatResetIdentity(context.env);
-  if (identity === null) return;
-  try {
-    // Isolate Bun from checkout `.env` and `bunfig.toml` preloads (same form as `src/effects/operator/board-read.ts`).
-    const child = spawn(
-      process.execPath,
-      ['--no-env-file', `--config=${devNull}`, BOARD_CLI_ENTRY, 'board', 'advisor-timer', 'start', '--repository', identity.repository],
-      { cwd: context.repoRoot, env: context.env, detached: true, stdio: 'ignore' },
-    );
-    child.on('error', () => {});
-    child.unref();
-  } catch {
-    // Never delay or fail SessionStart when spawning the detached start command fails.
-  }
-}
-
 function runSessionContext(context: HookHandlerContext): HookHandlerResult {
-  ensureAdvisorTimerStarted(context);
   const seatDiagnostic = seatSessionDiagnostic(context);
   const resolution = context.collector.getEffectiveState();
   const sections: SessionContextSection[] = [...buildSessionStartSections(resolution), EDIT_GUARD_SCOPE_SECTION];

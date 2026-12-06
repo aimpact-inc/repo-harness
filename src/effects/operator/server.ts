@@ -1,5 +1,5 @@
 import { version as PACKAGE_VERSION } from '../../../package.json';
-import { startRuntimeService } from './runtime-service';
+import { startDefaultRuntimeService, startRuntimeService } from './runtime-service';
 import { startDevActivityCollector } from '../dev-activity/collector';
 import { startWorktreeCollector } from './worktree-collector';
 import { OPERATOR_WORKTREES_CLEANUP_ROUTE, worktreeCleanupWriteRoute } from './worktree-cleanup';
@@ -80,7 +80,7 @@ import {
   seatOverridesWriteRoute,
   seatsSettingsWriteRoute,
 } from './seats-settings-route';
-import { SeatsConfigurationError, readSeatsConfiguration } from '../board/seats-configuration';
+import { SeatsConfigurationError, readSeatsConfigurationAsync } from '../board/seats-configuration';
 import { AgentsConfigurationError } from '../configuration/agents-configuration';
 import type { AgentRuntimesCacheV1 } from '../../core/board/agents-settings';
 import {
@@ -213,6 +213,8 @@ export interface OperatorServerOptions {
   /** Cache read only. Observation lifecycle runs outside the HTTP request. */
   readonly read_runtime_status?: () => RuntimeOverlay;
   readonly runtime_status_config?: string;
+  /** Start the default herdr-core runtime status observer (operator serve). Ignored when a config file or cache reader is supplied. */
+  readonly runtime_collector?: boolean;
   /** Notify cache reader. GET notify_status and the Bot access collector read only this cache; neither runs Herdr. */
   readonly read_notify?: () => NotifyCacheV1;
   /**
@@ -757,8 +759,10 @@ export async function startOperatorServer(
       try {
         // The stored seats section is the one authority for the exhaustion line (#2909), so the account states that this
         // route serves agree with the routes that the same section derives.
-        const exhaustion = readSeatsConfiguration(options.env ?? process.env).seats.routing.exhausted_at_or_above_used;
-        const value = await (options.read_quota ?? (() => readQuotaReport(options.env ?? process.env, exhaustion)))();
+        const env = options.env ?? process.env;
+        const seatsConfiguration = await readSeatsConfigurationAsync(env);
+        const exhaustion = seatsConfiguration.seats.routing.exhausted_at_or_above_used;
+        const value = await (options.read_quota ?? (() => readQuotaReport(env, exhaustion, { seatsConfiguration })))();
         let report;
         try { report = decodeQuotaReport(value); } catch {
           sendRefusal(request, response, 502, errorBody('quota_invalid', 'The quota report failed validation.'), headOnly);
@@ -1149,7 +1153,11 @@ export async function startOperatorServer(
   if (options.runtime_status_config && options.read_runtime_status) throw new OperatorServerError('invalid_argument', 'Select runtime config or cache reader.', 400);
   // Collector groups of a server that died with SIGKILL have no other owner.
   reapOrphanedProcessGroups();
-  const runtimeService = options.runtime_status_config ? await startRuntimeService(options.runtime_status_config, { ...process.env, ...options.env }) : null;
+  const runtimeService = options.runtime_status_config
+    ? await startRuntimeService(options.runtime_status_config, { ...process.env, ...options.env })
+    : options.runtime_collector && !options.read_runtime_status
+      ? await startDefaultRuntimeService({ ...process.env, ...options.env })
+      : null;
   const devActivity = options.dev_activity_collector && !options.read_dev_activity
     ? startDevActivityCollector({
       env: options.env,

@@ -819,13 +819,13 @@ function projectHarnessBase(
   if (!runtimeArtifact) throw new Error(`benchmark runtime artifact missing for profile: ${profile}`);
   const env = isolatedHarnessEnvironment(hostRoot);
   const installedCli = installBenchmarkRuntimeArtifact(runtimeArtifact, hostRoot);
-  run(installedCli, ['init', '--repo', workspace, '--no-codegraph', '--mode', 'standard'], workspace, env);
+  run(installedCli, ['init', '--repo', workspace, '--mode', 'standard'], workspace, env);
   // adaptive-lite measures core only; the other harness profiles install every plugin.
   const selection = profile === 'adaptive-lite' ? ['--no-plugins'] : [];
   assertBenchmarkRuntimeArtifactUnchanged(runtimeArtifact);
   run(installedCli, [
     'install', ...selection, '--target', provider,
-    '--no-cli', '--no-external-skills', '--no-codegraph', '--json',
+    '--no-cli', '--no-external-skills', '--json',
   ], workspace, env);
   run('git', ['add', '.'], workspace, env);
   run('git', ['commit', '--allow-empty', '-m', `benchmark ${profile} base`], workspace, env);

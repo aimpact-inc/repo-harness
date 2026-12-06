@@ -192,13 +192,12 @@ sequenceDiagram
 - primary → publication：`fleet-tools.ts` 的 `publication_readiness` 读 merge readiness。
 - host-setup → global-runtime-reconciliation：`doctor.ts` 用 `hostSkillRoot` 找旧 ChatGPT skill 链接。
 - repo-policy-registry → hook-adapters：`audit.ts` 经共享 segmented log 追加审计行。
-- capability → codegraph-readiness：`reader-tools.ts` 只导入适配器类型。
 
 ### 3.4 10x 规模下先垮的点
 
 按当前实现，压力顺序是：
 
-1. **`general-repo-access.ts` 的进程内快照缓存。** 上限是 `SNAPSHOT_TTL_MS = 5min`、`MAX_SNAPSHOT_CACHE_ENTRIES = 16`（`general-repo-access.ts:191-192`）。多个大仓交替访问时，快照命中率接近零，每次都全量 walk。
+1. **`general-repo-access.ts` 的进程内快照缓存。** 上限是 `SNAPSHOT_TTL_MS = 5min`、`MAX_SNAPSHOT_CACHE_ENTRIES = 16`（`general-repo-access.ts:167-168`）。多个大仓交替访问时，快照命中率接近零，每次都全量 walk。
 2. **每个 stdio 客户端一个进程。** 客户端数量增长时，进程数和每个进程的快照缓存同比增长。
 
 ### 3.5 已知张力
@@ -209,7 +208,7 @@ sequenceDiagram
 
 ### 3.6 开放问题
 
-- 已解决（#1354）：coding runtime 删除后，`DEFAULT_CODEGRAPH_ADAPTER` 的问题不再适用于本 capability。`src/cli/tools/codegraph-reader.ts` 的 `allowRepoLocalBin` 默认值只影响 general-repo-access。
+- 已解决（#4055）：CodeGraph reader 适配器与所有 `codegraph-readiness` / `architecture-contracts` 关系已随 #4055 移除，`mcp serve` 不再读取 CodeGraph 端口或构造适配器。
 - 已解决（#1343）：`src/core/security/secret-patterns.ts` 归 `component.execution-primitives.secret-patterns`（core 层），不再归本 capability。
 
 ## 4. 历史决策记录（append-only）

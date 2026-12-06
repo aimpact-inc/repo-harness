@@ -7,7 +7,6 @@ import { errorResult, textResult, type McpToolResult } from './result';
 import { repoHarnessPackageVersion } from './version';
 import { WorkspaceError, WorkspaceManager, type McpWorkspace, type WorkspaceResolvedPath } from './workspaces';
 import { booleanArg, buildGeneralRepoToolDefinitions, callGeneralRepoTool, isGeneralRepoTool, listGeneralRepoRecords, numberArg, type GeneralRepoToolContext } from './general-repo-access';
-import type { GeneralRepoCodeGraphAdapter } from '../tools/codegraph-reader';
 import { repoHarnessRepoIdFor } from '../../effects/repo-registry';
 import type { McpPolicy } from './types';
 
@@ -24,7 +23,6 @@ export interface ReaderToolContext {
   repoRoot: string;
   policy: McpPolicy;
   workspaceManager: WorkspaceManager;
-  codeGraphAdapter: GeneralRepoCodeGraphAdapter;
   testHooks?: GeneralRepoToolContext['testHooks'];
 }
 
@@ -419,12 +417,11 @@ export async function callReaderTool(ctx: ReaderToolContext, name: string, args:
   }
 }
 
-export function createReaderToolContext(repoRoot: string, policy: McpPolicy, codeGraphAdapter: GeneralRepoCodeGraphAdapter, workspaceManager?: WorkspaceManager, testHooks?: GeneralRepoToolContext['testHooks']): ReaderToolContext {
+export function createReaderToolContext(repoRoot: string, policy: McpPolicy, workspaceManager?: WorkspaceManager, testHooks?: GeneralRepoToolContext['testHooks']): ReaderToolContext {
   return {
     repoRoot,
     policy,
     workspaceManager: workspaceManager ?? new WorkspaceManager({ allowedRoots: policy.allowedRoots ?? [], policy }),
-    codeGraphAdapter,
     testHooks,
   };
 }

@@ -45,7 +45,7 @@
     },
     "tools": {
       "type": "array",
-      "minItems": 12,
+      "minItems": 11,
       "items": {
         "$ref": "#/$defs/tool"
       }
@@ -61,7 +61,7 @@
           "snapshot_expires_at",
           "snapshot_ttl_ms",
           "snapshot_cache",
-          "index_revision",
+          "backend",
           "ignore_digest",
           "stale",
           "partial",
@@ -86,8 +86,6 @@
           "INVALID_RANGE",
           "PAYLOAD_LIMIT_REACHED",
           "SNAPSHOT_STALE",
-          "INDEX_UNAVAILABLE",
-          "INDEX_STALE",
           "REVISION_CONFLICT",
           "TARGET_EXISTS",
           "PARTIAL_FAILURE",
@@ -121,8 +119,7 @@
             "write_file",
             "apply_patch",
             "move_path",
-            "delete_path",
-            "refresh_repo_index"
+            "delete_path"
           ]
         },
         "description": {
@@ -211,7 +208,7 @@
   "tools": [
     {
       "name": "get_repo_capabilities",
-      "description": "Return read/write mode, index capabilities, and limits for a registered repo.",
+      "description": "Return read/write mode and limits for a registered repo.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -296,7 +293,7 @@
     },
     {
       "name": "repo_manifest",
-      "description": "Return the complete non-.ignore repo inventory with indexed/readable metadata.",
+      "description": "Return the complete non-.ignore repo inventory with readable/writable metadata.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -333,6 +330,7 @@
             "required": [
               "repo_id",
               "snapshot_id",
+              "backend",
               "ignore_digest",
               "entries",
               "complete"
@@ -343,6 +341,9 @@
               },
               "snapshot_id": {
                 "type": "string"
+              },
+              "backend": {
+                "const": "filesystem"
               },
               "ignore_digest": {
                 "type": "string"
@@ -432,6 +433,7 @@
             "required": [
               "repo_id",
               "snapshot_id",
+              "backend",
               "ignore_digest",
               "entries"
             ],
@@ -441,6 +443,9 @@
               },
               "snapshot_id": {
                 "type": "string"
+              },
+              "backend": {
+                "const": "filesystem"
               },
               "ignore_digest": {
                 "type": "string"
@@ -486,7 +491,7 @@
     },
     {
       "name": "search_text",
-      "description": "Search allowed repo text using CodeGraph first and policy-consistent fallback when needed.",
+      "description": "Search allowed repo text over the authorized .ignore-filtered filesystem.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -536,6 +541,7 @@
             "required": [
               "repo_id",
               "snapshot_id",
+              "backend",
               "ignore_digest",
               "matches"
             ],
@@ -545,6 +551,9 @@
               },
               "snapshot_id": {
                 "type": "string"
+              },
+              "backend": {
+                "const": "filesystem"
               },
               "ignore_digest": {
                 "type": "string"
@@ -637,6 +646,7 @@
             "required": [
               "repo_id",
               "snapshot_id",
+              "backend",
               "ignore_digest",
               "path",
               "sha256"
@@ -647,6 +657,9 @@
               },
               "snapshot_id": {
                 "type": "string"
+              },
+              "backend": {
+                "const": "filesystem"
               },
               "ignore_digest": {
                 "type": "string"
@@ -733,6 +746,7 @@
             "required": [
               "repo_id",
               "snapshot_id",
+              "backend",
               "ignore_digest",
               "results"
             ],
@@ -742,6 +756,9 @@
               },
               "snapshot_id": {
                 "type": "string"
+              },
+              "backend": {
+                "const": "filesystem"
               },
               "ignore_digest": {
                 "type": "string"
@@ -821,10 +838,10 @@
             "required": [
               "repo_id",
               "snapshot_id",
+              "backend",
               "ignore_digest",
               "path",
               "type",
-              "indexed",
               "readable"
             ],
             "properties": {
@@ -834,6 +851,9 @@
               "snapshot_id": {
                 "type": "string"
               },
+              "backend": {
+                "const": "filesystem"
+              },
               "ignore_digest": {
                 "type": "string"
               },
@@ -842,9 +862,6 @@
               },
               "type": {
                 "type": "string"
-              },
-              "indexed": {
-                "type": "boolean"
               },
               "readable": {
                 "type": "boolean"
@@ -939,8 +956,7 @@
               "mutation_id",
               "before",
               "after",
-              "diff",
-              "index_state"
+              "diff"
             ],
             "properties": {
               "repo_id": {
@@ -966,9 +982,6 @@
               },
               "diff": {
                 "type": "object"
-              },
-              "index_state": {
-                "type": "string"
               }
             },
             "additionalProperties": true
@@ -1074,8 +1087,7 @@
               "before",
               "after",
               "diff",
-              "patch",
-              "index_state"
+              "patch"
             ],
             "properties": {
               "repo_id": {
@@ -1104,9 +1116,6 @@
               },
               "patch": {
                 "type": "object"
-              },
-              "index_state": {
-                "type": "string"
               }
             },
             "additionalProperties": true
@@ -1197,8 +1206,7 @@
               "before",
               "after",
               "diff",
-              "move",
-              "index_state"
+              "move"
             ],
             "properties": {
               "repo_id": {
@@ -1233,9 +1241,6 @@
               },
               "move": {
                 "type": "object"
-              },
-              "index_state": {
-                "type": "string"
               }
             },
             "additionalProperties": true
@@ -1319,8 +1324,7 @@
               "before",
               "after",
               "diff",
-              "deleted",
-              "index_state"
+              "deleted"
             ],
             "properties": {
               "repo_id": {
@@ -1348,115 +1352,6 @@
                 "type": "object"
               },
               "deleted": {
-                "type": "object"
-              },
-              "index_state": {
-                "type": "string"
-              }
-            },
-            "additionalProperties": true
-          },
-          {
-            "type": "object",
-            "required": [
-              "error"
-            ],
-            "properties": {
-              "error": {
-                "type": "object",
-                "required": [
-                  "code",
-                  "message",
-                  "retryable"
-                ],
-                "properties": {
-                  "code": {
-                    "type": "string"
-                  },
-                  "message": {
-                    "type": "string"
-                  },
-                  "retryable": {
-                    "type": "boolean"
-                  },
-                  "details": {}
-                },
-                "additionalProperties": false
-              }
-            },
-            "additionalProperties": false
-          }
-        ]
-      }
-    },
-    {
-      "name": "refresh_repo_index",
-      "description": "Synchronize CodeGraph for a read_write repo after mutations and return the new index/snapshot state.",
-      "annotations": {
-        "readOnlyHint": false,
-        "destructiveHint": true,
-        "idempotentHint": false,
-        "openWorldHint": false
-      },
-      "input_schema": {
-        "type": "object",
-        "required": [
-          "repo_id"
-        ],
-        "properties": {
-          "repo_id": {
-            "type": "string"
-          },
-          "paths": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "mutation_id": {
-            "type": "string"
-          }
-        },
-        "additionalProperties": false
-      },
-      "output_schema": {
-        "type": "object",
-        "oneOf": [
-          {
-            "type": "object",
-            "required": [
-              "repo_id",
-              "snapshot_id",
-              "ignore_digest",
-              "paths",
-              "refreshed",
-              "index_state",
-              "refresh",
-              "index"
-            ],
-            "properties": {
-              "repo_id": {
-                "type": "string"
-              },
-              "snapshot_id": {
-                "type": "string"
-              },
-              "ignore_digest": {
-                "type": "string"
-              },
-              "paths": {
-                "type": "array"
-              },
-              "refreshed": {
-                "type": "boolean"
-              },
-              "index_state": {
-                "type": "string"
-              },
-              "refresh": {
-                "type": "object"
-              },
-              "index": {
                 "type": "object"
               }
             },

@@ -232,6 +232,7 @@ export function piLaunch(
   repositoryId: string | undefined,
   piExtraAgentDirsEnv: string,
   roleName: RoleName,
+  providerExtension?: string,
 ): RuntimeLaunch {
   const review = isReviewSeat(seat);
   const excludeEdits = review || isCouncilSeat(seat);
@@ -268,7 +269,8 @@ export function piLaunch(
       ...(config.effort === null ? [] : ['--thinking', config.effort]),
       ...(excludedTools.length > 0 ? ['--exclude-tools', excludedTools.join(',')] : []),
       ...(review ? ['--no-extensions',
-      ...(hookExtension === undefined ? [] : ['-e', hookExtension]), '--no-skills',
+      ...(hookExtension === undefined ? [] : ['-e', hookExtension]),
+      ...(providerExtension === undefined ? [] : ['-e', providerExtension]), '--no-skills',
       '--no-prompt-templates', '--no-context-files', '--no-mcp'] : []), '--append-system-prompt', text],
     brief: text, limits,
   };

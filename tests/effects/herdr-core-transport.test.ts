@@ -5,7 +5,7 @@ import { delimiter, join } from 'path';
 import { commitAll, initGitRepo, run as runCmd, tmpWorkspace } from '../helpers/repo-fixture';
 import {
   HERDR_APP_NOT_SENT, HerdrCoreError, HerdrSpaceMismatchError, MAX_PANES_PER_TAB, RH_LABEL, RH_NOTIFY_LABELS, RH_NOTIFY_RELAY,
-  boardHostPorts, boardSeatTerminals, buildHerdrSeatPlacement, executeHerdrSeatPlacement, hcEvents, hcGet, hcKill, hcLabel, hcList, hcListAsync,
+  advisorTimerHostPorts, attentionHostPorts, boardHostPorts, boardSeatTerminals, buildHerdrSeatPlacement, executeHerdrSeatPlacement, hcEvents, hcGet, hcKill, hcLabel, hcList, hcListAsync,
   hcRead, hcRm, hcRun, hcKeys, hcSend, hcServerStatusAsync, hcWait, herdrAppCommand, herdrAppDo,
   herdrAppList, herdrAppSpaceTabs, planHerdrPlacement, prepareSplitArgv, recordPendingTabPlacement,
   seatLoginShell, withPendingTabPlacements, type HcLabels, type HcStreamItem, type HerdrAppTab,
@@ -162,10 +162,18 @@ posixTest('aborting an async list reaps its hc child before the read settles', a
 
 posixTest('success: labels go in on run and list, and come back out of get', async () => {
   const run = fake('ok', { address: 't4', agent: 'claude', cwd: '/w', name: 'rh-worker', state: 'live', turn: 0 });
-  expect(hcRun({ argv: ['claude', '--resume'], labels: { ...RH_NOTIFY_RELAY.labels, [RH_LABEL.task]: '1475' }, name: RH_NOTIFY_RELAY.name, cwd: '/w', noParent: true }, { env: run.env }))
+  expect(hcRun({ argv: ['claude', '--resume'], labels: { ...RH_NOTIFY_RELAY.labels, [RH_LABEL.task]: '1475' }, name: RH_NOTIFY_RELAY.name, cwd: '/w', noParent: true, keep: true }, { env: run.env }))
     .toEqual({ address: 't4', name: 'rh-worker', state: 'live' });
   expect(run.argv()).toEqual(['run', '--json', '--bg', '--label', 'repo-harness.role=notify-relay', '--label', 'repo-harness.task=1475',
-    '--name', 'rh-notify-relay', '--cwd', '/w', '--no-parent', '--', 'claude', '--resume']);
+    '--name', 'rh-notify-relay', '--cwd', '/w', '--no-parent', '--keep', '--', 'claude', '--resume']);
+
+  const watcherRun = fake('ok', { address: 't8', state: 'live' }, { ls: { hidden_finished: 0, terminals: [] } });
+  expect(attentionHostPorts({ env: watcherRun.env }).startWatcher({ repository: 1186405141, parent: 1503 }, '/w', ['bun', 'cli.ts'])).toEqual({ status: 'started', address: 't8' });
+  expect(watcherRun.argv()).toContain('--keep');
+
+  const timerRun = fake('ok', { address: 't9', state: 'live' }, { ls: { hidden_finished: 0, terminals: [] } });
+  expect(advisorTimerHostPorts({ env: timerRun.env }).startTimer(1186405141, '/w', ['bun', 'cli.ts'])).toEqual({ status: 'started', address: 't9' });
+  expect(timerRun.argv()).toContain('--keep');
 
   // hc omits the name of an unnamed terminal in ls rows.
   const list = fake('ok', { hidden_finished: 0, terminals: [{ address: 't4', agent: 'claude', state: 'live', turn: 0 },
@@ -380,8 +388,8 @@ posixTest('hc error: the exit code and hc error kind are kept; malformed replies
 });
 
 // Fake values only: the test proves which keys reach the child, never a real credential.
-const SECRETS = Object.fromEntries(NOTIFY_SECRET_KEYS.map(key => [key, `fake-${key.toLowerCase()}`]));
-const leaked = (keys: readonly string[]) => NOTIFY_SECRET_KEYS.filter(key => keys.includes(key));
+const SECRETS = Object.fromEntries([...NOTIFY_SECRET_KEYS, 'OSC7577_TOKEN'].map(key => [key, `fake-${key.toLowerCase()}`]));
+const leaked = (keys: readonly string[]) => [...NOTIFY_SECRET_KEYS, 'OSC7577_TOKEN'].filter(key => keys.includes(key));
 
 posixTest('environment: no notify secret key reaches a sync, async or event-stream child from an explicit env', async () => {
   const run = fake('stream', JSON.stringify({ channel: null, seq: 1, terminals: [TERMINAL] }), { get: TERMINAL, ls: { hidden_finished: 0, terminals: [] } });
@@ -399,13 +407,14 @@ posixTest('environment: no notify secret key reaches a sync, async or event-stre
   expect(leaked(keys)).toEqual([]);
 });
 
-posixTest('environment: Windows notify secret keys are stripped regardless of case', () => {
+posixTest('environment: Windows notify secret keys and OSC7577_TOKEN are stripped regardless of case', () => {
   const run = fake('ok', { terminals: [] });
-  const options = { env: { ...run.env, webhook_key: 'dummy' }, platform: 'win32' as const };
+  const options = { env: { ...run.env, webhook_key: 'dummy', osc7577_token: 'dummy-osc' }, platform: 'win32' as const };
   hcList(RH_NOTIFY_LABELS, options);
   const keys = run.envKeys();
   expect(keys).toContain('FAKE_MODE');
   expect(keys).not.toContain('webhook_key');
+  expect(keys).not.toContain('osc7577_token');
 });
 
 posixTest('environment: no notify secret key reaches the child from the process.env default', () => {

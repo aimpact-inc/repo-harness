@@ -43,7 +43,6 @@ source:
     - tests/architecture-projection-provider.test.ts
     - tests/cli/global-runtime-init.test.ts
     - tests/cli/global-runtime.test.ts
-    - tests/cli/mcp-codegraph-contract.test.ts
     - tests/cli/mcp-policy.test.ts
     - tests/cli/mcp-reader-tools.test.ts
     - tests/cli/mcp-tools.test.ts

@@ -2,7 +2,7 @@ import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, realpathSyn
 import { basename, relative } from 'path';
 import { isWaitingShellForeground } from '../../core/board/pi-seat-startup';
 import {
-  RESET_SEATS, seatExitCommand, seatNoResetMessage, seatResetCommand, SEAT_RESET_RETRIES, handoffIdentity, seatResetClaimPath,
+  RESET_SEATS, isSeatResetRequestExpired, seatExitCommand, seatNoResetMessage, seatResetCommand, SEAT_RESET_RETRIES, handoffIdentity, seatResetClaimPath,
   seatResetLogPath, seatResetRequestPath, seatResetDirectory, seatResetRelaunchPath, seatResumePrompt, seatRewriteMessage,
   type InteractiveResetHost, type SeatLaunchModel, type SeatResetAction, type SeatResetIdentity,
 } from '../../core/board/seat-reset';
@@ -11,13 +11,15 @@ import { acquireExclusiveDirectoryLock, ExclusiveLockContentionError } from '../
 import { HerdrCoreError, RH_LABEL, hcGet, hcKeys, hcList, hcSend, hcWait, type HcLabels, type HcTerminal, type HcWaitResult, type HerdrCoreOptions } from '../terminal/herdr-core';
 import { readNotifyConfig } from '../terminal/notify-read';
 import {
-  handoffProblem, newSession, readRequest, readResumeTranscript, readSeatSession, seatResetEventCount, seatResetRequestState, sentResumed,
-  type NewSession, type SeatRequest, type SeatSessionRecord,
+  confirmSeatResetAck, handoffProblem, newResetSession, readRequest, readSeatSession, seatResetEventCount, seatResetRequestState,
+  type SeatRequest, type SeatResetSessionStartedRecord, type SeatSessionRecord,
 } from './seat-reset-store';
 
 export {
-  readTranscriptBytes, writeSeatHandoff, writeSeatResetRequest, seatResetRequestState, recordSeatSession, readSeatSession,
-  type SeatResetRequestRecord, type SeatSessionRecord,
+  ackSeatReset, readSeatResetAck, readSeatResetSessionStarted, readSeatSession, readTranscriptBytes, recordSeatResetSessionStarted,
+  recordSeatSession, SeatResetAckError, seatResetRequestState, writeSeatHandoff, writeSeatResetRequest,
+  type AckSeatResetResult, type SeatResetAckCode, type SeatResetAckRecord,
+  type SeatResetRequestRecord, type SeatResetSessionStartedRecord, type SeatSessionRecord,
 } from './seat-reset-store';
 
 /** `nothing_sent`: no terminal got a message. `uncertain`: the requester may already be cleared, or got part of a message. */
@@ -25,7 +27,7 @@ export type SeatResetOutcome = 'nothing_sent' | 'rewrite_requested' | 'no_reset'
 
 export type SeatResetCode = 'handoff_path_invalid' | 'handoff_missing' | 'request_missing' | 'handoff_stale' | 'handoff_sha256_mismatch'
   | 'handoff_sections_missing' | 'already_claimed' | 'claim_failed' | 'caller_unknown' | 'requester_not_found' | 'requester_busy' | 'message_not_sent'
-  | 'hc_failed' | 'requester_status_untracked' | 'requester_exited' | 'resume_not_sent' | 'request_invalid' | 'request_closed' | 'request_released'
+  | 'hc_failed' | 'requester_status_untracked' | 'requester_exited' | 'resume_not_sent' | 'request_invalid' | 'request_expired' | 'request_closed' | 'request_released'
   | 'seat_reset_runtime_unsupported' | 'seat_reset_destination_unavailable' | 'seat_reset_runtime_changed' | 'seat_reset_session_unconfirmed'
   | 'no_reset_log_failed';
 
@@ -222,7 +224,7 @@ class SeatResetRun {
         active.assertOwned();
         if (sha256 === null) return this.recordRelease();
         if (existsSync(claim)) throw this.alreadyClaimed();
-        this.prompt = seatResumePrompt(this.identity, this.caller);
+        this.prompt = seatResumePrompt(this.identity, this.request.requestedAt);
         this.checkHandoff(sha256);
         const turn = this.wait();
         return await this.resetAndResume(turn, sha256);
@@ -269,7 +271,12 @@ class SeatResetRun {
   private requireOpenRequest(session = readSeatSession(this.identity), operation: 'reset' | 'release' = 'reset'): void {
     const request = this.request!;
     const status = seatResetRequestState(this.identity, request, session);
-    if (status.state === 'open') return;
+    if (status.state === 'open') {
+      if (operation === 'reset' && !this.attemptedKeys && isSeatResetRequestExpired(Date.parse(request.requestedAt), Date.now())) {
+        throw this.release('request_expired', `the reset request of ${request.requestedAt} expired, so nothing was typed`);
+      }
+      return;
+    }
     if (status.state === 'released') {
       throw this.refuse('request_released', this.keyOutcome, `The peer already released the request of ${request.requestedAt} with NO-RESET.`);
     }
@@ -340,7 +347,7 @@ class SeatResetRun {
   }
 
   /** Releases the requester with NO-RESET: it continues, and no slash command is typed. */
-  private release(code: 'request_invalid' | 'request_closed', reason: string): SeatResetError {
+  private release(code: 'request_invalid' | 'request_expired' | 'request_closed', reason: string): SeatResetError {
     this.tell('no_reset', seatNoResetMessage(reason, this.request?.host), code, `${reason}.`);
     return new SeatResetError(code, 'no_reset', `${reason}. No reset: the requester continues.`);
   }
@@ -410,19 +417,26 @@ class SeatResetRun {
     }
   }
 
-  private waitForSession(since: number, action: SeatResetAction | 'startup', host: InteractiveResetHost): Promise<NewSession | null> {
-    return this.poll(() => newSession(this.identity, since, this.request!.transcriptPath, host, action), this.timeouts.signalMs);
+  private waitForSession(since: number, action: SeatResetAction | 'startup', host: InteractiveResetHost): Promise<SeatResetSessionStartedRecord | null> {
+    return this.poll(() => newResetSession(this.identity, this.request!.requestedAt, since, host, action), this.timeouts.signalMs);
   }
 
-  /** Sends the prompt unless launch already passed it; true when RESUMED succeeds in the new transcript. */
-  private async promptAnswered(session: NewSession, sendPrompt = true): Promise<boolean> {
-    const read = readResumeTranscript(session, this.env);
+  /** Sends the prompt unless launch already passed it; true when `ack-<ts>.json` confirms the new session segment. */
+  private async promptAnswered(session: SeatResetSessionStartedRecord, sendPrompt = true): Promise<boolean> {
     if (sendPrompt) hcSend(this.requester, this.prompt, this.options);
-    return await this.poll(() => (sentResumed(read(), this.prompt, this.caller, session.host) ? true : null), this.timeouts.evidenceMs) !== null;
+    return await this.poll(
+      () => (confirmSeatResetAck(this.identity, this.request!.requestedAt, session) !== null ? true : null),
+      this.timeouts.evidenceMs,
+    ) !== null;
   }
 
-  private done(session: NewSession, detail: 'cleared' | 'relaunched' | 'restarted'): Omit<SeatResetResult, 'logErrors'> {
-    this.record('reset', detail, { session_id: session.sessionId });
+  private done(session: SeatResetSessionStartedRecord, detail: 'cleared' | 'relaunched' | 'restarted'): Omit<SeatResetResult, 'logErrors'> {
+    this.record('reset', detail, { session_id: session.session_id });
+    try {
+      hcSend(this.caller, `RESUMED ${this.identity.seat} ${this.request!.requestedAt}`, this.options);
+    } catch (error) {
+      this.record('peer_notify_failed', sentence(error));
+    }
     return { requester: this.requester, seat: this.identity.seat, relaunched: detail === 'relaunched' || detail === 'restarted' };
   }
 
@@ -466,7 +480,7 @@ class SeatResetRun {
     }
     if (await this.modelChanged(target)) return this.relaunch(turn, sha256, 'restarted', transcriptPath, target.runtime);
     let { since } = this.typeResetCommand(seatResetCommand(host), turn, sha256, target.runtime);
-    let session: NewSession | null = null;
+    let session: SeatResetSessionStartedRecord | null = null;
     // The log counts across runs; the run counts too, so an unwritable log still ends the retries.
     for (let failures = 1; ; failures += 1) {
       session ??= await this.waitForSession(since, 'reset', host);
@@ -474,7 +488,7 @@ class SeatResetRun {
       if (failure === null) return this.done(session!, 'cleared');
       this.record('resume', failure);
       if (failures > SEAT_RESET_RETRIES || this.count('resume') > SEAT_RESET_RETRIES) {
-        return this.relaunch(this.wait(), sha256, 'relaunched', session?.transcript ?? transcriptPath, target.runtime);
+        return this.relaunch(this.wait(), sha256, 'relaunched', session?.transcript_path ?? transcriptPath, target.runtime);
       }
       if (failure === 'no_signal') {
         since = Date.now();
@@ -519,7 +533,10 @@ class SeatResetRun {
     if (terminal.pid === null || terminal.foreground === null || terminal.foreground.pid === terminal.pid) {
       throw this.relaunchFailed('requester_has_no_parent_shell');
     }
-    if (session?.host !== this.request!.host || session.transcriptPath !== transcriptPath || terminal.cwd !== this.requesterCheckout) {
+    if (
+      terminal.cwd !== this.requesterCheckout
+      || (session === null ? transcriptPath !== null : session.host !== this.request!.host || (transcriptPath !== null && session.transcriptPath !== transcriptPath))
+    ) {
       throw this.refuse('seat_reset_session_unconfirmed', this.keyOutcome,
         `The running ${this.identity.seat} in ${this.requester} has no matching SessionStart record for this relaunch. Check the seat and run rh seats handoff again.`);
     }

@@ -40,7 +40,7 @@ import { canAbsorbIntoRunningUnit, clusterIssues, shouldHoldSingleIssueUnit, typ
 import { projectBoardRetro, type RetroRunV1 } from '../src/core/board/retro';
 import { AUTOPILOT_LOCAL_AUTHORITY, isAutopilotEnabled } from '../src/core/board/autopilot';
 import { readAutopilotState, startAutopilot, stopAutopilot } from '../src/effects/board/autopilot-store';
-import { runBoardCloseout, stopCodegraphServers } from '../src/effects/board/closeout';
+import { runBoardCloseout } from '../src/effects/board/closeout';
 import type { RunArchctxProcess } from '../src/core/architecture/contracts';
 import { githubRemoteRepository, parseDecisionComment, parseRecordFindingEntries, parseRecordFindings, parseRefs } from '../src/core/board/source';
 import { renderDependencyMigrationPlan } from '../src/core/board/dependency-migration';
@@ -5577,14 +5577,14 @@ test('watch service: --watch refuses a terminal without the service labels; star
     ['ls', '--json', '--label', 'repo-harness.service=attention', '--label', 'repo-harness.repository=1186405141', '--label', 'repo-harness.parent=1503', '--all'],
     ['ls', '--json', '--label', 'repo-harness.repository=1186405141'],
     ['run', '--json', '--bg', '--label', 'repo-harness.service=attention', '--label', 'repo-harness.repository=1186405141', '--label', 'repo-harness.parent=1503',
-      '--cwd', '/repo', '--no-parent', '--', 'bun', 'cli.ts', 'board', 'attention', '--parent', '1503', '--watch', '--deliver'],
+      '--cwd', '/repo', '--no-parent', '--keep', '--', 'bun', 'cli.ts', 'board', 'attention', '--parent', '1503', '--watch', '--deliver'],
   ]]);
   // One live orchestrator seat terminal is the hc parent (#2567); the watcher outlives it.
   const withOrchestrator = watchHc({ FAKE_LS: [{ address: 't3', state: 'live' }],
     FAKE_TERMINALS: { t3: { labels: { 'repo-harness.seat': 'orchestrator', 'repo-harness.repository': '1186405141' } } } });
   startAttentionWatch({ parent: 1503, repository_id: 1186405141, repo_root: '/repo', cli: ['bun', 'cli.ts'], host: withOrchestrator.host });
   const runCall = withOrchestrator.calls().find(args => args[0] === 'run')!;
-  expect(runCall.slice(runCall.indexOf('--cwd'), runCall.indexOf('--'))).toEqual(['--cwd', '/repo', '--parent', 't3', '--outlive-parent']);
+  expect(runCall.slice(runCall.indexOf('--cwd'), runCall.indexOf('--'))).toEqual(['--cwd', '/repo', '--parent', 't3', '--outlive-parent', '--keep']);
   const reviewHc = watchHc();
   startAttentionWatch({ parent: 1503, repository_id: 1186405141, repo_root: '/repo', cli: ['bun', 'cli.ts'], host: reviewHc.host, review_space: 'sp1' });
   expect(reviewHc.calls().at(-1)?.slice(-5)).toEqual(['--watch', '--deliver', '--review', '--space', 'sp1']);
@@ -6143,7 +6143,7 @@ test('board closeout: proofs come first; a bound, clean, pushed seat closes and 
     return path;
   };
   const clean = worktree('clean', 21, 11), kept = worktree('kept', 22, 12), dirty = worktree('dirty', 23, 13), partial = worktree('partial', 24, 14);
-  const branchfail = worktree('branchfail', 25, 15), rmfail = worktree('rmfail', 26, 16), child = worktree('child', 27, 17), sigfail = worktree('sigfail', 28, 18);
+  const branchfail = worktree('branchfail', 25, 15), rmfail = worktree('rmfail', 26, 16), child = worktree('child', 27, 17);
   // #29 only says `Refs #19`: no closing issue, so its seats bind by the head branch of their checkout (#2071).
   const refsonly = worktree('refsonly', 29, 19);
   pullRequests['29']!.closingIssuesReferences = []; pullRequests['29']!.body = 'Refs #19';
@@ -6216,7 +6216,7 @@ test('board closeout: proofs come first; a bound, clean, pushed seat closes and 
     terminal('t12', clean, { seat: 'reviewer', pr: '21' }, 'finished'), terminal('t13', elsewhere, { seat: 'reviewer', pr: '22' }, 'finished'),
     terminal('t14', kept, { issue: '12', pr: '99' }, 'finished'), terminal('t15', null, { seat: 'reviewer', pr: '22' }, 'finished'),
     terminal('t16', main, { seat: 'reviewer', pr: '77' }, 'finished'), terminal('t17', main, { seat: 'reviewer', pr: '26' }, 'finished'),
-    terminal('t18', main, { seat: 'reviewer', pr: '27' }), terminal('t19', main, { seat: 'reviewer', pr: '28' }),
+    terminal('t18', main, { seat: 'reviewer', pr: '27' }),
     terminal('t20', refsonly, { issue: '19' }),
     terminal('t21', refsconf, { issue: '77' }), terminal('t23', refsconf, { issue: '21' }),
     // A finished seat whose cwd directory is gone; #2658 removes its record and does not keep the PR worktree.
@@ -6245,12 +6245,11 @@ test('board closeout: proofs come first; a bound, clean, pushed seat closes and 
   const rmFails = new Set(['t17', 't31']);
   const closed: string[] = [];
   let childReadUnavailable = false;
-  // Closeout stops a server and finds a process that still holds the checkout (#2029): a surviving child, or a signal that failed.
-  const holders = [child, sigfail], stops: Record<string, { stopped: number[]; failures: string[] }> = {
-    [child]: { stopped: [4241], failures: [] }, [sigfail]: { stopped: [], failures: ['codegraph server 4240: EPERM'] } };
+  // Closeout keeps the worktree when a live process holds the checkout.
+  const holders = [child];
   const closeout = (pr: number) => runBoardCloseout({
-    repo_root: main, pr, caller_terminal: 't3', processes: () => holders.map(cwd => ({ pid: 4242, cwd })),
-    stopCodegraphServers: (path) => { if (path === partial) throw new Error('codegraph stop failed'); return stops[path] ?? { stopped: [], failures: [] }; },
+    repo_root: main, pr, caller_terminal: 't3',
+    processes: () => { if (pr === 24) throw new Error('process probe failed'); return holders.map(cwd => ({ pid: 4242, cwd })); },
     summarizeHooks: () => null,
     host: {
       closeoutTerminals: () => ({ status: 'observed', terminals: terminals.filter(row => !closed.includes(row.address)) }),
@@ -6274,6 +6273,8 @@ test('board closeout: proofs come first; a bound, clean, pushed seat closes and 
   expect([removed.panes, removed.stale_terminals, removed.worktree]).toEqual([
     [pane('t1', 'worker', null), pane('t2', 'gatekeeper', null), pane('t12', 'reviewer', null)],
     [pane('t29', 'reviewer', null), pane('t31', 'gatekeeper', 'hc_failed')], state(clean, 'removed', null)]);
+  expect('stopped_codegraph_servers' in removed).toBe(false);
+  expect('codegraph_stop_failures' in removed).toBe(false);
   expect([existsSync(clean), run('git', ['rev-parse', '--verify', '--quiet', 'refs/heads/feat/clean'], main).status, git(origin, 'branch', '--list', 'feat/clean')])
     .toEqual([false, 1, 'feat/clean']);
 
@@ -6327,7 +6328,7 @@ test('board closeout: proofs come first; a bound, clean, pushed seat closes and 
 
   // A step that fails after the panes closed returns those outcomes and the observed worktree state.
   const failed = await closeout(24);
-  expect([failed.panes, failed.worktree]).toEqual([[pane('t9', 'reviewer', null)], state(partial, 'kept', 'codegraph stop failed')]);
+  expect([failed.panes, failed.worktree]).toEqual([[pane('t9', 'reviewer', null)], state(partial, 'kept', 'process probe failed')]);
   // A branch deletion that fails after the checkout removal is a partial outcome with the observed state.
   const half = await closeout(25);
   expect([half.panes, half.worktree]).toEqual([[pane('t11', 'reviewer', null)],
@@ -6338,13 +6339,11 @@ test('board closeout: proofs come first; a bound, clean, pushed seat closes and 
   rmFails.delete('t17');
   const retried = await closeout(26);
   expect([retried.panes, retried.worktree]).toEqual([[pane('t17', 'reviewer', null)], state(rmfail, 'removed', null)]);
-  // A server that stops while its child keeps the checkout: closeout re-reads the inventory and keeps the worktree.
+  // A live process that keeps holding the checkout blocks worktree removal with process_in_use.
   const surviving = await closeout(27);
-  expect([surviving.worktree.outcome, surviving.worktree.reason, surviving.stopped_codegraph_servers, surviving.codegraph_stop_failures]).toEqual(['kept', 'process_in_use', [4241], []]);
-  // A failed signal is reported, lists no stopped PID, and the holder keeps the worktree.
-  const unsignalled = await closeout(28);
-  expect([unsignalled.worktree.outcome, unsignalled.worktree.reason, unsignalled.stopped_codegraph_servers, unsignalled.codegraph_stop_failures])
-    .toEqual(['kept', 'process_in_use', [], ['codegraph server 4240: EPERM']]);
+  expect([surviving.worktree.outcome, surviving.worktree.reason]).toEqual(['kept', 'process_in_use']);
+  expect('stopped_codegraph_servers' in surviving).toBe(false);
+  expect('codegraph_stop_failures' in surviving).toBe(false);
   // The seat of the Refs-only PR closes by its branch and the worktree goes with it.
   const refs = await closeout(29);
   expect([refs.panes, refs.worktree]).toEqual([[pane('t20', 'worker', null)], state(refsonly, 'removed', null)]);
@@ -6354,28 +6353,7 @@ test('board closeout: proofs come first; a bound, clean, pushed seat closes and 
   rmSync(withdrawnReview, { recursive: true, force: true });
   const lost = await closeout(31);
   expect([lost.panes, lost.worktree]).toEqual([[pane('t28', 'reviewer', null)], state(withdrawn, 'removed', null)]);
-  expect(closed).toEqual(['t1', 't2', 't12', 't29', 't4', 't8', 't34', 't35', 't42', 't9', 't11', 't17', 't18', 't19', 't20', 't23', 't28']);
-});
-
-test('closeout stops a CodeGraph MCP server bound to exactly the worktree and no other process', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'cg-stop-'));
-  const db = join(dir, '.codegraph/codegraph.db');
-  mkdirSync(join(dir, '.codegraph')); writeFileSync(db, '');
-  // The installed CodeGraph runs an absolute script path. `opens` is the file the process holds open.
-  const script = '/opt/codegraph/lib/dist/bin/codegraph.js';
-  const sleeper = (opens: string, args: string[], cwd = dir) => Bun.spawn([process.execPath, '-e', "require('fs').openSync(process.argv[1], 'r'); setTimeout(() => {}, 60000)", opens, script, ...args],
-    { cwd, stdio: ['ignore', 'ignore', 'ignore'] });
-  const serve = ['serve', '--mcp', '--path', dir];
-  // Not a server of this worktree: no index file open but the cwd under .codegraph (an lsof cwd record), another --path with the index open, a non-server with it open.
-  const server = sleeper(db, serve), elsewhere = sleeper(__filename, serve, join(dir, '.codegraph')), otherPath = sleeper(db, ['serve', '--mcp', '--path', `${dir}-other`]), bystander = sleeper(db, ['index']);
-  try {
-    await Bun.sleep(200);
-    const found = [server, elsewhere, otherPath, bystander].map(child => ({ pid: child.pid, cwd: dir }));
-    expect(stopCodegraphServers(dir, found)).toEqual({ stopped: [server.pid], failures: [] });
-    await server.exited;
-    // Signal 0 throws only for a process that is gone.
-    expect([elsewhere.pid, otherPath.pid, bystander.pid].map(pid => { try { process.kill(pid, 0); return true; } catch { return false; } })).toEqual([true, true, true]);
-  } finally { server.kill(); elsewhere.kill(); otherPath.kill(); bystander.kill(); rmSync(dir, { recursive: true, force: true }); }
+  expect(closed).toEqual(['t1', 't2', 't12', 't29', 't4', 't8', 't34', 't35', 't42', 't9', 't11', 't17', 't18', 't20', 't23', 't28']);
 });
 
 test('watch window --review: each start or refusal is a log line and an orchestrator message; a failed run is a refusal line', async () => {
@@ -6521,7 +6499,6 @@ test('watcher ticks share one locked board read for findings and review starts, 
         { id: 'codex', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: 'gpt-6.2-sol', disabled: false }] },
       ] as const,
       worktree: () => ({ path: base.repo_root }),
-      syncCodeGraph: () => ({ status: 'unavailable' as const, reason: 'test' }),
       writeReviewInputFile: (worktreePath: string, pr: number, round: number) => join(worktreePath, `${pr}-${round}.md`),
       listSpaceTabs: () => [],
       placePane: (placement: unknown) => { placed.push(placement); },
@@ -9191,7 +9168,7 @@ test('attention engine tick: auto-pilot on merges one eligible PR with integrati
         panes: [{ address: pr === 2006 ? 't7' : 't1', seat: 'worker', outcome: 'closed', reason: null }],
         stale_terminals: [],
         worktree: { path: `/tmp/repo-harness-wt-${pr}`, outcome: 'removed', reason: null, checkout_present: false, branch_present: false },
-        codegraph_stop_failures: [], stopped_codegraph_servers: [], hook_summary: null,
+        hook_summary: null,
       };
     },
     reapSeats: async () => {
@@ -9502,8 +9479,6 @@ test('auto-closeout fail-closed on ignored worktree data removes known harness/t
     '.ai/harness/runs/continuation/attempts.jsonl',
     '.ai/harness/failures/latest.jsonl',
     '.ci-affected-tests.json',
-    '.codegraph/codegraph.db',
-    '.codegraph/daemon.log',
   ]) {
     mkdirSync(join(withKnownRuntime, rel, '..'), { recursive: true });
     writeFileSync(join(withKnownRuntime, rel), 'runtime\n');
@@ -9534,19 +9509,31 @@ test('auto-closeout fail-closed on ignored worktree data removes known harness/t
   mkdirSync(join(withNodeModulesNote, 'node_modules/pkg'), { recursive: true });
   writeFileSync(join(withNodeModulesNote, 'node_modules/pkg/notes.txt'), 'unverified dep file\n');
 
+  const withCodeGraphDb = makeMergedWorktree('codegraph-db', 36, 106);
+  const codeGraphDbPath = join(withCodeGraphDb, '.codegraph/codegraph.db');
+  const codeGraphDbBytes = Buffer.from('SQLite format 3\0codegraph-fixture-bytes\n');
+  mkdirSync(join(withCodeGraphDb, '.codegraph'), { recursive: true });
+  writeFileSync(codeGraphDbPath, codeGraphDbBytes);
+
+  const withCodeGraphSymlink = makeMergedWorktree('codegraph-link', 37, 107);
+  const outsideCodeGraphTarget = join(root, 'outside-codegraph.db');
+  const outsideCodeGraphBytes = Buffer.from('outside-codegraph-target\n');
+  writeFileSync(outsideCodeGraphTarget, outsideCodeGraphBytes);
+  mkdirSync(join(withCodeGraphSymlink, '.codegraph'), { recursive: true });
+  symlinkSync(outsideCodeGraphTarget, join(withCodeGraphSymlink, '.codegraph/codegraph.db'));
+
   const closed: string[] = [];
   const terminals: BoardSeatTerminalReadV1[] = [
     { address: 't1', name: null, agent: 'codex', state: 'live', status: 'done', status_kind: null, status_msg: null, status_ms: null, turn: 1, cwd: withDistNote, where: 'repo / #1', agent_pid: null, labels: { seat: 'worker', issue: '101', pr: '31' } },
     { address: 't2', name: null, agent: 'codex', state: 'live', status: 'done', status_kind: null, status_msg: null, status_ms: null, turn: 1, cwd: withKnownRuntime, where: 'repo / #1', agent_pid: null, labels: { seat: 'worker', issue: '102', pr: '32' } },
   ];
-  const autoCloseout = (pr: number) => runBoardCloseout({
+  const runCloseout = (pr: number, failClosedOnIgnored: boolean) => runBoardCloseout({
     repo_root: main,
     pr,
     caller_terminal: 't0',
     processes: () => [],
-    stopCodegraphServers: () => ({ stopped: [], failures: [] }),
     summarizeHooks: () => null,
-    fail_closed_on_ignored: true,
+    fail_closed_on_ignored: failClosedOnIgnored,
     host: {
       closeoutTerminals: () => ({ status: 'observed', terminals: terminals.filter(row => !closed.includes(row.address)) }),
       liveChildParents: () => ({ status: 'observed', parents: new Set() }),
@@ -9554,6 +9541,7 @@ test('auto-closeout fail-closed on ignored worktree data removes known harness/t
     },
     gh_runner: args => ({ status: 0, stdout: JSON.stringify(args[0] === 'pr' ? pullRequests[args[2]!] : args[0] === 'repo' ? { id: 'R_this' } : { id: 1186405141 }) }),
   });
+  const autoCloseout = (pr: number) => runCloseout(pr, true);
 
   // Trigger (PR #3955 round-1 I2): dist/repro-notes.txt closes the clean pane but keeps the worktree, branch, marker, and file bytes intact.
   const distResult = await autoCloseout(31);
@@ -9593,11 +9581,46 @@ test('auto-closeout fail-closed on ignored worktree data removes known harness/t
   expect(unknownResult.worktree.reason).toContain('".ai/harness/runs/user-notes.txt"');
   expect(unknownResult.worktree.reason).toContain('".ai/harness/runs/continuation/notes.txt"');
   expect(unknownResult.worktree.reason).toContain('".ai/harness/runs/continuation/attempts.lock"');
-  expect(unknownResult.worktree.reason).toContain('".codegraph/notes.local"');
+  expect(unknownResult.worktree.reason).toContain('".codegraph/"');
   expect(readFileSync(join(withUnknownUserFiles, '.ai/harness/runs/user-notes.txt'), 'utf8')).toBe('keep me\n');
   expect(readFileSync(join(withUnknownUserFiles, '.ai/harness/runs/continuation/notes.txt'), 'utf8')).toBe('keep continuation note\n');
   expect(readFileSync(join(withUnknownUserFiles, '.ai/harness/runs/continuation/attempts.lock'), 'utf8')).toBe('arbitrary lock file bytes\n');
   expect(readFileSync(join(withUnknownUserFiles, '.codegraph/notes.local'), 'utf8')).toBe('keep me too\n');
+
+  // Ignored .codegraph/codegraph.db fails closed in both unattended and explicit closeout and preserves exact bytes and worktree (#4056 I2).
+  const dbBytesBefore = readFileSync(codeGraphDbPath);
+  const codeGraphUnattended = await autoCloseout(36);
+  expect(codeGraphUnattended.worktree).toMatchObject({
+    path: withCodeGraphDb, outcome: 'kept', checkout_present: true, branch_present: true,
+    reason: expect.stringContaining('unattended closeout blocked by ignored worktree data: ".codegraph/"'),
+  });
+  expect(readFileSync(codeGraphDbPath).equals(dbBytesBefore)).toBe(true);
+  expect(existsSync(withCodeGraphDb)).toBe(true);
+  const codeGraphExplicit = await runCloseout(36, false);
+  expect(codeGraphExplicit.worktree).toMatchObject({
+    path: withCodeGraphDb, outcome: 'kept', checkout_present: true, branch_present: true,
+    reason: expect.stringContaining('cleanup blocked by ignored worktree data: ".codegraph/"'),
+  });
+  expect(readFileSync(codeGraphDbPath).equals(dbBytesBefore)).toBe(true);
+  expect(existsSync(withCodeGraphDb)).toBe(true);
+  // Recreated with the same bytes or restored from a backup still fails closed unconditionally.
+  rmSync(codeGraphDbPath);
+  writeFileSync(codeGraphDbPath, dbBytesBefore);
+  const codeGraphRecreated = await autoCloseout(36);
+  expect(codeGraphRecreated.worktree).toMatchObject({
+    path: withCodeGraphDb, outcome: 'kept', checkout_present: true, branch_present: true,
+    reason: expect.stringContaining('unattended closeout blocked by ignored worktree data: ".codegraph/"'),
+  });
+  expect(readFileSync(codeGraphDbPath).equals(dbBytesBefore)).toBe(true);
+  // Symlinked file under ignored .codegraph/ fails closed and leaves symlink and target untouched.
+  const codeGraphLinkResult = await autoCloseout(37);
+  expect(codeGraphLinkResult.worktree).toMatchObject({
+    path: withCodeGraphSymlink, outcome: 'kept', checkout_present: true, branch_present: true,
+    reason: expect.stringContaining('unattended closeout blocked by ignored worktree data: ".codegraph/"'),
+  });
+  expect(lstatSync(join(withCodeGraphSymlink, '.codegraph/codegraph.db')).isSymbolicLink()).toBe(true);
+  expect(readFileSync(outsideCodeGraphTarget).equals(outsideCodeGraphBytes)).toBe(true);
+  expect(existsSync(withCodeGraphSymlink)).toBe(true);
 
   // Ignored node_modules/ fails closed in unattended mode and preserves files inside it.
   const nmResult = await autoCloseout(34);
@@ -9727,7 +9750,7 @@ test('attention engine merge refusal cools down exits 3/4/6 so later eligible PR
   const closeoutRemoved = async (pr: number) => ({
     kind: 'repo-harness.board-closeout' as const, pr, merge_commit: 'c'.repeat(40), panes: [], stale_terminals: [],
     worktree: { path: `/tmp/wt-${pr}`, outcome: 'removed' as const, reason: null, checkout_present: false, branch_present: false },
-    codegraph_stop_failures: [], stopped_codegraph_servers: [], hook_summary: null,
+    hook_summary: null,
   });
   const emptyReap = async () => ({
     kind: BOARD_REAP_KIND, repository_id: '1186405141', apply: true, observed_at: REPLAY_NOW.toISOString(), seats: [], close_failures: [],
@@ -9953,7 +9976,7 @@ test('attention engine keeps incomplete closeouts pending across wakes after err
           panes: [{ address: 't7', seat: 'worker', outcome: 'kept', reason: 'dirty' }],
           stale_terminals: [],
           worktree: { path: '/tmp/wt', outcome: 'kept', reason: 'a pane of the pull request is kept', checkout_present: true, branch_present: true },
-          codegraph_stop_failures: [], stopped_codegraph_servers: [], hook_summary: null,
+          hook_summary: null,
         };
       }
       if (attempt === 3) {
@@ -9962,14 +9985,14 @@ test('attention engine keeps incomplete closeouts pending across wakes after err
           panes: [{ address: 't7', seat: 'worker', outcome: 'closed', reason: null }],
           stale_terminals: [],
           worktree: { path: '/tmp/wt', outcome: 'kept', reason: 'process_in_use', checkout_present: true, branch_present: true },
-          codegraph_stop_failures: [], stopped_codegraph_servers: [], hook_summary: null,
+          hook_summary: null,
         };
       }
       return {
         kind: 'repo-harness.board-closeout', pr, merge_commit: 'a'.repeat(40),
         panes: [], stale_terminals: [],
         worktree: { path: '/tmp/wt', outcome: 'removed', reason: null, checkout_present: false, branch_present: false },
-        codegraph_stop_failures: [], stopped_codegraph_servers: [], hook_summary: null,
+        hook_summary: null,
       };
     },
     reapSeats: async () => ({ kind: BOARD_REAP_KIND, repository_id: '1186405141', apply: true, observed_at: REPLAY_NOW.toISOString(), seats: [], close_failures: [] }),
@@ -10011,7 +10034,7 @@ test('attention engine keeps incomplete closeouts pending across wakes after err
           reason: 'unattended closeout blocked by ignored worktree data: "dist/". Inspect with git status --ignored and run explicit rh board closeout.',
           checkout_present: true, branch_present: true,
         },
-        codegraph_stop_failures: [], stopped_codegraph_servers: [], hook_summary: null,
+        hook_summary: null,
       };
     },
     reapSeats: async () => ({ kind: BOARD_REAP_KIND, repository_id: '1186405141', apply: true, observed_at: REPLAY_NOW.toISOString(), seats: [], close_failures: [] }),
@@ -10050,7 +10073,7 @@ test('attention engine keeps incomplete closeouts pending across wakes after err
           reason: 'cleanup blocked by ignored worktree data: ".env". Inspect with git status --ignored before any explicit cleanup.',
           checkout_present: true, branch_present: true,
         },
-        codegraph_stop_failures: [], stopped_codegraph_servers: [], hook_summary: null,
+        hook_summary: null,
       };
     },
     reapSeats: async () => ({ kind: BOARD_REAP_KIND, repository_id: '1186405141', apply: true, observed_at: REPLAY_NOW.toISOString(), seats: [], close_failures: [] }),
@@ -10078,7 +10101,7 @@ test('attention engine keeps incomplete closeouts pending across wakes after err
           reason: 'no linked worktree has feat/merged-pr',
           checkout_present: false, branch_present: false,
         },
-        codegraph_stop_failures: [], stopped_codegraph_servers: [], hook_summary: null,
+        hook_summary: null,
       };
     },
     reapSeats: async () => ({ kind: BOARD_REAP_KIND, repository_id: '1186405141', apply: true, observed_at: REPLAY_NOW.toISOString(), seats: [], close_failures: [] }),
@@ -10120,7 +10143,7 @@ test('attention engine keeps incomplete closeouts pending across wakes after err
         reason: 'no linked worktree has feat/merged-pr',
         checkout_present: false, branch_present: false,
       },
-      codegraph_stop_failures: [], stopped_codegraph_servers: [], hook_summary: null,
+      hook_summary: null,
     }),
     reapSeats: async () => ({ kind: BOARD_REAP_KIND, repository_id: '1186405141', apply: true, observed_at: REPLAY_NOW.toISOString(), seats: [], close_failures: [] }),
   });
@@ -10147,7 +10170,7 @@ test('attention engine keeps incomplete closeouts pending across wakes after err
         reason: 'no linked worktree has feat/merged-pr',
         checkout_present: false, branch_present: false,
       },
-      codegraph_stop_failures: [], stopped_codegraph_servers: [], hook_summary: null,
+      hook_summary: null,
     }),
     reapSeats: async () => ({ kind: BOARD_REAP_KIND, repository_id: '1186405141', apply: true, observed_at: REPLAY_NOW.toISOString(), seats: [], close_failures: [] }),
   });

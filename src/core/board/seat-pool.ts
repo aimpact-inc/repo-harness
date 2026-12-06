@@ -2,8 +2,10 @@ import { isRecord } from '../evidence/is-record';
 import { modelFamily } from '../review/model-family';
 import { SEAT_RECOMMENDED_MODELS, recommendedModelsForSeat } from './recommended-models';
 import { applySeatOverrideToConfig, SeatOverrideValidationError, type SeatOverridesV1 } from './seat-overrides';
-import { disabledAgySeat, seatAccount, seatRoutingBlocked, type SeatAccountQuotas } from './seat-routing';
-import { RETIRED_SEAT_MODELS, SEAT_IDS, SEAT_RUNTIMES, allSeatIds, getSeatConfig, isCustomWorkerSeatId, seatConfigField, unavailablePiSeat, type SeatId, type SeatConfigV1, type SeatModelEntryV1, type SeatRuntime, type SeatsConfigV1 } from './seats-settings';
+import { disabledAgySeat, EMPTY_UNAVAILABLE_DEFAULTS, seatAccount, seatRoutingBlocked, unavailableDefaultSeatReason, type SeatAccountQuotas, type UnavailableDefaultSeats } from './seat-routing';
+import { DEFAULT_SEAT_CANDIDATES, DEFAULT_SEATS_CONFIG, RETIRED_SEAT_MODELS, SEAT_IDS, SEAT_RUNTIMES, allSeatIds, getSeatConfig, isCustomWorkerSeatId, seatConfigField, seatHostId, unavailablePiSeat, type BuiltinSeatId, type SeatConfigV1, type SeatId, type SeatModelEntryV1, type SeatRoutingV1, type SeatRuntime, type SeatsConfigV1 } from './seats-settings';
+
+export { EMPTY_UNAVAILABLE_DEFAULTS, unavailableDefaultSeatReason, type UnavailableDefaultSeats };
 
 export const AGY_MINIMUM_VERSION = '1.5.8';
 export const SEAT_POOL_STALE_MS = 15 * 60_000;
@@ -29,7 +31,7 @@ type ModelStatus = Exclude<SeatPoolReason, 'outside_recommendations' | 'no_model
 const available = (status: SeatPoolReason): boolean => status === 'available';
 
 const installHints = { claude: 'Install Claude Code and add claude to PATH.', codex: 'Install Codex and add codex to PATH.', pi: 'Install Pi and add pi to PATH.', agy: `Install a stable agy release of ${AGY_MINIMUM_VERSION} or later.` };
-const loginHints = { claude: 'Run claude auth login.', codex: 'Run codex login.', pi: '', agy: 'Sign in through agy.' };
+const loginHints = { claude: 'Run claude auth login.', codex: 'Run codex login.', pi: 'Set ZAI_API_KEY for Pi.', agy: 'Sign in through agy.' };
 
 function entryHint(runtime: SeatRuntime, status: ModelStatus): string | null {
   switch (status) {
@@ -54,7 +56,7 @@ export interface SeatPoolRuntimeV1 {
 }
 
 /** Child projection. Catalog detail is limited to checked IDs and the disabled bit. */
-export type PiProviderStatus = 'available' | 'provider_missing' | 'unknown';
+export type PiProviderStatus = 'available' | 'signed_out' | 'provider_missing' | 'unknown';
 
 export interface SeatPoolProbe extends SeatPoolRuntimeV1 {
   readonly piProviders?: Readonly<Partial<Record<string, PiProviderStatus>>>;
@@ -222,9 +224,176 @@ function report(collected_at: string, runtimes: readonly SeatPoolRuntimeV1[], se
   return { protocol: 1, kind: SEAT_POOL_KIND, collected_at, runtimes, seats, quota_hint: SEAT_POOL_QUOTA_HINT };
 }
 
-export function buildSeatPool(seats: SeatsConfigV1, probes: readonly SeatPoolProbe[], collectedAt: string, overrides: SeatOverridesV1 = {}): SeatPoolV1 {
+export interface DefaultSeatResolutionOptions {
+  /** Enabled hosts from `config.agents.enabled` (when known). Native `agy` requires `'antigravity'` to be enabled. */
+  readonly enabledRuntimes?: readonly string[];
+  readonly routing?: SeatRoutingV1;
+}
+
+export type DefaultSeatResolution =
+  | { readonly status: 'resolved'; readonly seat: SeatConfigV1 }
+  | { readonly status: 'optional_off'; readonly seat: null }
+  | { readonly status: 'unavailable'; readonly seat: null; readonly reason: string };
+
+export interface ResolvedDefaultSeatsV1 {
+  readonly resolved: Readonly<Record<BuiltinSeatId, DefaultSeatResolution>>;
+  readonly seats: SeatsConfigV1;
+  readonly unavailable: UnavailableDefaultSeats;
+}
+
+export type CatalogRouteProbeResolution<T extends { readonly runtime: SeatRuntime; readonly model: string | null }> =
+  | { readonly status: 'resolved'; readonly route: T }
+  | { readonly status: 'unavailable'; readonly reason: string };
+
+function candidateProbeFailure(
+  candidate: { readonly runtime: SeatRuntime; readonly model: string | null },
+  probes: readonly SeatPoolProbe[],
+  routing: SeatRoutingV1,
+  enabledRuntimes: readonly string[] | undefined,
+): string | null {
+  if (candidate.runtime === 'agy' && disabledAgySeat(candidate, enabledRuntimes) !== null) {
+    return `${candidate.runtime} ${candidate.model}: Antigravity is disabled in Hosts`;
+  }
+  if (enabledRuntimes !== undefined && enabledRuntimes.length > 0 && !enabledRuntimes.includes(seatHostId(candidate.runtime))) {
+    return `${candidate.runtime} ${candidate.model}: ${seatHostId(candidate.runtime)} is disabled in Hosts`;
+  }
+  const status = modelStatus(candidate, runtimeProbe(probes, candidate.runtime), routing, true);
+  if (available(status)) return null;
+  const hint = entryHint(candidate.runtime, status);
+  return `${candidate.runtime} ${candidate.model}: ${SEAT_POOL_REASONS[status]}${hint === null ? '' : `. ${hint}`}`;
+}
+
+/**
+ * Resolve one ordered candidate route list against the shared seat-pool probes (#4031).
+ * Uses the exact same `modelStatus` authority as pool fallback and fails closed when no candidate is detected.
+ */
+export function resolveCatalogRouteFromProbes<T extends { readonly runtime: SeatRuntime; readonly model: string | null }>(
+  subject: string,
+  candidates: readonly T[],
+  probes: readonly SeatPoolProbe[],
+  options: DefaultSeatResolutionOptions & { readonly field?: string } = {},
+): CatalogRouteProbeResolution<T> {
+  const routing = options.routing ?? DEFAULT_SEATS_CONFIG.routing;
+  const checked: string[] = [];
+  for (const candidate of candidates) {
+    const failure = candidateProbeFailure(candidate, probes, routing, options.enabledRuntimes);
+    if (failure === null) return { status: 'resolved', route: candidate };
+    checked.push(failure);
+  }
+  const suffix = options.field === undefined ? '' : `, or configure ${options.field} explicitly`;
+  const reason = `No detected host can serve ${subject} (${checked.join('; ')}). Install and sign in to a supported host${suffix}.`;
+  return { status: 'unavailable', reason };
+}
+
+/** Resolve one built-in seat's native-first default route from the detected host probes (#4031). */
+export function resolveDefaultSeatRoute(
+  id: BuiltinSeatId,
+  probes: readonly SeatPoolProbe[],
+  options: DefaultSeatResolutionOptions = {},
+): DefaultSeatResolution {
+  const candidates = DEFAULT_SEAT_CANDIDATES[id];
+  if (candidates.length === 0) return { status: 'optional_off', seat: null };
+  const result = resolveCatalogRouteFromProbes(`the default ${id} seat`, candidates, probes, {
+    ...options,
+    field: seatConfigField(id),
+  });
+  return result.status === 'resolved'
+    ? { status: 'resolved', seat: result.route }
+    : { status: 'unavailable', seat: null, reason: result.reason };
+}
+
+/** Resolve all built-in seat defaults from the detected host probes without inventing unavailable hosts (#4031). */
+export function resolveDefaultSeats(
+  probes: readonly SeatPoolProbe[],
+  options: DefaultSeatResolutionOptions = {},
+): ResolvedDefaultSeatsV1 {
+  const routing = options.routing ?? DEFAULT_SEATS_CONFIG.routing;
+  const resolvedEntries: Partial<Record<BuiltinSeatId, DefaultSeatResolution>> = {};
+  const unavailable: Partial<Record<BuiltinSeatId, string>> = {};
+  const seatValues: Record<string, SeatConfigV1 | null> = {};
+  for (const id of SEAT_IDS) {
+    const outcome = resolveDefaultSeatRoute(id, probes, { ...options, routing });
+    resolvedEntries[id] = outcome;
+    if (outcome.status === 'resolved') {
+      seatValues[id] = outcome.seat;
+    } else if (outcome.status === 'optional_off') {
+      seatValues[id] = null;
+    } else {
+      unavailable[id] = outcome.reason;
+      // Preserve structural shape for SeatsConfigV1; every consumer checks `unavailable` first and fails closed.
+      seatValues[id] = DEFAULT_SEATS_CONFIG[id];
+    }
+  }
+  return Object.freeze({
+    resolved: Object.freeze(resolvedEntries as Record<BuiltinSeatId, DefaultSeatResolution>),
+    seats: Object.freeze({ ...(seatValues as Pick<SeatsConfigV1, BuiltinSeatId>), routing }),
+    unavailable: Object.freeze(unavailable),
+  });
+}
+
+/** Resolve detected-host default routes from a cached `SeatPoolV1` report without re-probing (Settings GET). */
+export function resolveDefaultSeatsFromPool(
+  pool: SeatPoolV1,
+  options: DefaultSeatResolutionOptions = {},
+): ResolvedDefaultSeatsV1 {
+  const routing = options.routing ?? DEFAULT_SEATS_CONFIG.routing;
+  const resolvedEntries: Partial<Record<BuiltinSeatId, DefaultSeatResolution>> = {};
+  const unavailable: Partial<Record<BuiltinSeatId, string>> = {};
+  const seatValues: Record<string, SeatConfigV1 | null> = {};
+  for (const id of SEAT_IDS) {
+    const candidates = DEFAULT_SEAT_CANDIDATES[id];
+    if (candidates.length === 0) {
+      resolvedEntries[id] = { status: 'optional_off', seat: null };
+      seatValues[id] = null;
+      continue;
+    }
+    const row = pool.seats.find(entry => entry.seat === id);
+    const checked: string[] = [];
+    let picked: SeatConfigV1 | null = null;
+    for (const candidate of candidates) {
+      if (candidate.runtime === 'agy' && disabledAgySeat(candidate, options.enabledRuntimes) !== null) {
+        checked.push(`${candidate.runtime} ${candidate.model}: Antigravity is disabled in Hosts`);
+        continue;
+      }
+      if (options.enabledRuntimes !== undefined && options.enabledRuntimes.length > 0
+        && !options.enabledRuntimes.includes(seatHostId(candidate.runtime))) {
+        checked.push(`${candidate.runtime} ${candidate.model}: ${seatHostId(candidate.runtime)} is disabled in Hosts`);
+        continue;
+      }
+      const inPool = row?.pool.some(entry => entry.runtime === candidate.runtime && entry.model === candidate.model) === true;
+      if (inPool) {
+        picked = candidate;
+        break;
+      }
+      const excluded = row?.excluded.find(entry => entry.runtime === candidate.runtime && entry.model === candidate.model);
+      checked.push(`${candidate.runtime} ${candidate.model}: ${excluded?.reason ?? SEAT_POOL_REASONS.unknown}`);
+    }
+    if (picked !== null) {
+      resolvedEntries[id] = { status: 'resolved', seat: picked };
+      seatValues[id] = picked;
+    } else {
+      const reason = `No detected host can serve the default ${id} seat (${checked.join('; ')}). Install and sign in to a supported host, or configure ${seatConfigField(id)} explicitly.`;
+      resolvedEntries[id] = { status: 'unavailable', seat: null, reason };
+      unavailable[id] = reason;
+      seatValues[id] = DEFAULT_SEATS_CONFIG[id];
+    }
+  }
+  return Object.freeze({
+    resolved: Object.freeze(resolvedEntries as Record<BuiltinSeatId, DefaultSeatResolution>),
+    seats: Object.freeze({ ...(seatValues as Pick<SeatsConfigV1, BuiltinSeatId>), routing }),
+    unavailable: Object.freeze(unavailable),
+  });
+}
+
+export function buildSeatPool(
+  seats: SeatsConfigV1,
+  probes: readonly SeatPoolProbe[],
+  collectedAt: string,
+  overrides: SeatOverridesV1 = {},
+  unavailable: UnavailableDefaultSeats = EMPTY_UNAVAILABLE_DEFAULTS,
+): SeatPoolV1 {
   return report(collectedAt, SEAT_RUNTIMES.map(id => publicRuntime(runtimeProbe(probes, id))), allSeatIds(seats).map(id => {
-    const seat = getSeatConfig(seats, id);
+    const seat = unavailableDefaultSeatReason(id, unavailable, overrides) !== null ? null : getSeatConfig(seats, id);
     const entries = recommendedEntries(id, seats.routing, probes);
     const owner = overrides[id];
     if (owner !== undefined) entries.push(ownerPoolEntry(id, owner.runtime, modelStatus(owner, runtimeProbe(probes, owner.runtime), seats.routing, true)));
@@ -272,7 +441,7 @@ function decodePoolRow(seat: SeatId, value: unknown): SeatPoolRow {
   const entries = table.map(entry => {
     const row = candidates.find(item => isRecord(item) && item.runtime === entry.runtime && item.model === entry.model);
     if (!isRecord(row) || !oneOf(MODEL_STATUSES, row.status)) throw new Error('seat_pool_invalid');
-    if (entry.runtime === 'pi' ? !oneOf(['available', 'pi_on_path', 'provider_unavailable', 'provider_missing', 'not_installed', 'unknown'], row.status)
+    if (entry.runtime === 'pi' ? !oneOf(['available', 'pi_on_path', 'signed_out', 'provider_unavailable', 'provider_missing', 'not_installed', 'unknown'], row.status)
       : row.status === 'pi_on_path' || row.status === 'provider_unavailable' || row.status === 'provider_missing') throw new Error('seat_pool_invalid');
     return poolEntry(entry, row.status === 'pi_on_path' ? 'unknown' : row.status);
   });

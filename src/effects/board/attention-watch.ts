@@ -26,7 +26,7 @@ import { decodeRestCheckRun } from '../../core/board/source-pull-request';
 import type { NotifyChannel } from '../../core/decision/notify-relay-record';
 import { isBlockingSeverity, type ReviewSeverity } from '../../core/review/finding-severity';
 import { repoHarnessHome } from '../repo-harness-home';
-import { readAutopilotQuotaAuthority, seatQuotaResetLookup, type AttentionQuotaPorts } from './attention-autopilot';
+import { readAutopilotSeatsAndQuota, seatQuotaResetLookup, type AttentionQuotaPorts } from './attention-autopilot';
 import type { AttentionEngineActLogV1, AttentionEngineNoticeV1, AttentionEngineRunner } from './attention-engine';
 import {
   appendAttentionLog,
@@ -195,10 +195,10 @@ export function attentionQuotaWatcher(ports: AttentionQuotaPorts): (board: Board
     const nowMs = Date.parse(board.observed_at);
     // A backwards clock adjustment must not rearm a reset already observed.
     latestObservation = Math.max(latestObservation, nowMs);
-    const quota = await readAutopilotQuotaAuthority(ports.readQuota);
+    const { seats, quota } = await readAutopilotSeatsAndQuota(ports);
     const quotaReadAt = quota.status === 'observed' ? Date.parse(quota.report.read_at) : -Infinity;
-    const lookup = quota.status === 'observed'
-      ? seatQuotaResetLookup(ports.readSeats(), quota.report, latestObservation)
+    const lookup = quota.status === 'observed' && seats !== null
+      ? seatQuotaResetLookup(seats, quota.report, latestObservation)
       : undefined;
     const next = new Map<SeatId, string>();
     const resets = new Map<string, string>();

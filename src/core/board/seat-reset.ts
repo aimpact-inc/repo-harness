@@ -88,6 +88,18 @@ const requestTimestamp = (requestedAt: string): string => requestedAt.replace(/\
 /** A retained key-attempt fence. The reset command holds a separate lock while the request is active. */
 export const seatResetClaimPath = (identity: SeatResetIdentity, requestedAt: string): string => `${seatResetDirectory(identity)}/claim-${requestTimestamp(requestedAt)}`;
 export const seatResetRelaunchPath = (identity: SeatResetIdentity, requestedAt: string): string => `${seatResetDirectory(identity)}/relaunch-${requestTimestamp(requestedAt)}.sh`;
+/** The SessionStart record written for an open reset request in the new session segment. */
+export const seatResetSessionStartedPath = (identity: SeatResetIdentity, requestedAt: string): string => `${seatResetDirectory(identity)}/started-${requestTimestamp(requestedAt)}.json`;
+/** The durable reset acknowledgement written by `rh seats ack-reset` in the new session segment. */
+export const seatResetAckPath = (identity: SeatResetIdentity, requestedAt: string): string => `${seatResetDirectory(identity)}/ack-${requestTimestamp(requestedAt)}.json`;
+
+/** Maximum age of an open reset request before `seats reset`, `ack-reset`, and ack confirmation reject it as expired. */
+export const SEAT_RESET_REQUEST_TTL_MS = 30 * 60_000;
+
+/** True when a reset request timestamp is invalid, in the future, or older than the TTL. */
+export function isSeatResetRequestExpired(requestedAtMs: number, nowMs: number): boolean {
+  return !Number.isFinite(requestedAtMs) || nowMs < requestedAtMs || nowMs - requestedAtMs > SEAT_RESET_REQUEST_TTL_MS;
+}
 
 export const SEAT_HANDOFF_WRITE_COMMAND = 'rh seats handoff --write';
 
@@ -188,9 +200,9 @@ export function seatResetReason(identity: SeatResetIdentity, transcriptBytes: nu
   return `${header} ${reset}\n${seatResetSteps(identity, host)}`;
 }
 
-/** The prompt that the peer sends after the new-session signal. RESUMED comes first, so its hc send is the resume evidence. */
-export function seatResumePrompt(identity: SeatResetIdentity, peerAddress: string): string {
-  return `You are ${identity.seat}. Read ${seatHandoffPath(identity)}, then run the Bash command \`hc send ${peerAddress} RESUMED\` alone, then check the current state with git/gh and continue.`;
+/** The prompt that the peer sends after the new-session signal. The resumed seat runs `rh seats ack-reset` instead of `hc send RESUMED`. */
+export function seatResumePrompt(identity: SeatResetIdentity, requestId: string): string {
+  return `You are ${identity.seat}. Read ${seatHandoffPath(identity)}, then run \`rh seats ack-reset ${requestId}\`, then check the current state with git/gh and continue.`;
 }
 
 /** The message to the requester when its handoff fails a check. */

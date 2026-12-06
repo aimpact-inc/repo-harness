@@ -32,7 +32,6 @@ import { writeFakeHc } from '../helpers/fake-hc';
 
 const ROOT = join(import.meta.dir, "..", "..");
 const CLI = join(ROOT, "src/cli/index.ts");
-const CODEGRAPH_INIT_TIMEOUT_MS = 30000;
 
 // These cases select the architecture plugin, as a recorded install would.
 registerArchitecturePlugin();
@@ -161,44 +160,6 @@ function setupFakeSource(root: string): void {
   );
 }
 
-function writeFakeCodegraph(fakeBin: string, logFile: string): void {
-  makeExecutable(
-    join(fakeBin, "codegraph"),
-    [
-      "#!/bin/bash",
-      "set -euo pipefail",
-      `echo "codegraph $*" >> "${logFile}"`,
-      "case \"${1:-}\" in",
-      "  \"--version\") echo '0.9.6' ;;",
-      "  \"status\")",
-      "    if [[ -f .codegraph/unavailable ]]; then",
-      "      echo 'Temporary status failure'",
-      "    elif [[ -f .codegraph/unknown ]]; then",
-      "      echo 'CodeGraph Status'",
-      "      echo 'Status output unavailable'",
-      "    elif [[ -f .codegraph/stale ]]; then",
-      "      echo 'CodeGraph Status'",
-      "      echo 'Pending Changes'",
-      "      echo 'Run \"codegraph sync\" to update the index'",
-      "    elif [[ -f .codegraph/initialized ]]; then",
-      "      echo 'CodeGraph Status'",
-      "      echo 'Index is up to date'",
-      "    else",
-      "      echo 'CodeGraph Status'",
-      "      echo 'Not initialized'",
-      "      echo 'Run \"codegraph init\" to initialize'",
-      "    fi",
-      "    ;;",
-      "  \"init\") mkdir -p .codegraph; touch .codegraph/initialized; echo 'initialized' ;;",
-      "  \"sync\") mkdir -p .codegraph; touch .codegraph/initialized; echo 'synced' ;;",
-      "  \"install\") echo 'installed' ;;",
-      "  *) exit 1 ;;",
-      "esac",
-      "",
-    ].join("\n"),
-  );
-}
-
 describe("init command", () => {
   test("init leaves account architecture defaults to update and names the command", () => {
     const tmp = join(tmpdir(), `repo-harness-init-architecture-${Date.now()}`);
@@ -213,7 +174,7 @@ describe("init command", () => {
       setupFakeSource(source);
       writeFileSync(configPath, JSON.stringify({ security: { mode: "strict" } }));
       const options = {
-        repo, sourceRoot: source, codegraph: false, verify: false,
+        repo, sourceRoot: source, verify: false,
         env: { ...process.env, HOME: accountHome, REPO_HARNESS_HOME: join(accountHome, ".repo-harness") },
       };
       const initial = readFileSync(configPath, "utf8");
@@ -267,7 +228,7 @@ describe("init command", () => {
       const original = JSON.stringify({ security: { mode: "strict" } });
       writeFileSync(configPath, original);
       const env = { ...process.env, HOME: home, REPO_HARNESS_HOME: join(home, ".repo-harness") };
-      const options = { repo, sourceRoot: source, env, codegraph: false, verify: false };
+      const options = { repo, sourceRoot: source, env, verify: false };
       // Init records its repository writes in a ledger under HOME, so it waits for the runtime lock and then stops (#2903).
       withRuntimeTransactionLock(globalRuntimeScope(env), (runtimeLock) => {
         const transaction = beginInstallHostTransaction([configPath], env, { runtimeLock });
@@ -313,7 +274,7 @@ describe("init command", () => {
       // Verify runs bun child processes; their transpiler cache is Bun's, not a
       // repo-harness host surface, so it lives beside HOME instead of under it.
       const result = runSelectedInit({
-        repo, sourceRoot: source, codegraph: false,
+        repo, sourceRoot: source,
         env: {
           ...process.env,
           HOME: home,
@@ -355,7 +316,6 @@ describe("init command", () => {
       const result = runSelectedInit({
         sourceRoot: source,
         env: { ...process.env, HOME: join(tmp, "home"), REPO_HARNESS_HOME: join(tmp, "home", ".repo-harness") },
-        codegraph: false,
       });
 
       expect(result.exitCode).toBe(0);
@@ -383,7 +343,6 @@ describe("init command", () => {
         repo,
         sourceRoot: source,
         verify: false,
-        codegraph: false,
         env: {
           ...process.env,
           HOME: home,
@@ -423,7 +382,6 @@ describe("init command", () => {
         repo: linked,
         sourceRoot: source,
         verify: false,
-        codegraph: false,
         env: { ...process.env, HOME: home, REPO_HARNESS_HOME: join(home, ".repo-harness") },
       });
 
@@ -452,7 +410,6 @@ describe("init command", () => {
       const result = runSelectedInit({
         sourceRoot: source,
         env: { ...process.env, HOME: join(tmp, "home"), REPO_HARNESS_HOME: join(tmp, "home", ".repo-harness") },
-        codegraph: false,
       });
 
       expect(result.exitCode).toBe(0);
@@ -535,7 +492,6 @@ describe("init command", () => {
         repo,
         sourceRoot: source,
         verify: false,
-        codegraph: false,
       });
 
       expect(result.exitCode).toBe(0);
@@ -566,7 +522,6 @@ describe("init command", () => {
           tmp,
           "--dry-run",
           "--no-verify",
-          "--no-codegraph",
           "--json",
         ],
         {
@@ -598,7 +553,8 @@ describe("init command", () => {
     expect(res.stdout).toContain("--repo <path>");
     expect(res.stdout).toContain("--dry-run");
     expect(res.stdout).not.toContain("--experimental-ts-apply");
-    expect(res.stdout).toContain("--no-codegraph");
+    expect(res.stdout).not.toContain("--no-codegraph");
+    expect(res.stdout).not.toContain("--sync-codegraph");
   }, 30_000);
 
   test("CLI update rejects retired repo refresh flags", () => {
@@ -612,10 +568,16 @@ describe("init command", () => {
   }, 30_000);
 
   test.each([
+    ['install', '--configure-codegraph', []],
+    ['install', '--no-codegraph', []],
     ['init', '--configure-codegraph', []],
+    ['init', '--no-codegraph', []],
+    ['init', '--sync-codegraph', []],
     ['init', '--brain-root', ['unused']],
     ['init', '--brain-mode', ['manifest-only']],
     ['init', '--interactive', []],
+    ['update', '--configure-codegraph', []],
+    ['update', '--no-codegraph', []],
     ['update', '--repo', ['.']],
     ['update', '--interactive', []],
   ] as const)('retired %s %s fails before any repository or host write', (command, flag, values) => {
@@ -664,7 +626,6 @@ describe("init command", () => {
           "init",
           "--dry-run",
           "--no-verify",
-          "--no-codegraph",
           "--json",
         ],
         {
@@ -694,194 +655,22 @@ describe("init command", () => {
     }
   }, 15000);
 
-  test("enabled applied init fails closed when the CodeGraph CLI is missing", () => {
-    const tmp = join(tmpdir(), `repo-harness-init-codegraph-missing-${Date.now()}`);
-    const source = join(tmp, "source");
-    const repo = join(tmp, "repo");
+  test("retired arch codegraph configure fails as an unknown subcommand", () => {
+    const tmp = join(tmpdir(), `retired-codegraph-configure-${Date.now()}`);
     const home = join(tmp, "home");
     try {
-      mkdirSync(source, { recursive: true });
-      mkdirSync(repo, { recursive: true });
       mkdirSync(home, { recursive: true });
-      setupFakeSource(source);
-
-      const result = runSelectedInit({
-        repo,
-        sourceRoot: source,
-        verify: false,
-        env: {
-          ...process.env,
-          HOME: home,
-          REPO_HARNESS_CODEGRAPH_ALLOW_REPO_LOCAL: "0",
-          REPO_HARNESS_CODEGRAPH_ALLOW_GLOBAL: "0",
-        },
+      const result = spawnSync("bun", [CLI, "arch", "codegraph", "configure", "--target", "codex", "--location", "global"], {
+        cwd: ROOT,
+        encoding: "utf-8",
+        env: { ...process.env, HOME: home, REPO_HARNESS_HOME: join(home, ".repo-harness") },
       });
-
-      const codegraphStep = result.steps.find((step) => step.step === "ensure codegraph index");
-      expect(result.exitCode).toBe(1);
-      expect(codegraphStep?.status).toBe("failed");
-      expect(codegraphStep?.detail).toContain("index unavailable");
-      expect(codegraphStep?.stderr).toContain("install with: bun add -g @colbymchenry/codegraph");
-      expect(codegraphStep?.stderr).toContain("rh arch codegraph configure --target codex --location global");
-      expect(codegraphStep?.stderr).toContain("then run: codegraph init -i . && codegraph sync .");
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("unknown command 'configure'");
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
-  }, CODEGRAPH_INIT_TIMEOUT_MS);
-
-  test("enabled applied init fails closed when the CodeGraph index remains stale", () => {
-    const tmp = join(tmpdir(), `repo-harness-init-codegraph-stale-${Date.now()}`);
-    const source = join(tmp, "source");
-    const repo = join(tmp, "repo");
-    const home = join(tmp, "home");
-    const fakeBin = join(tmp, "bin");
-    const logFile = join(tmp, "codegraph.log");
-    try {
-      mkdirSync(source, { recursive: true });
-      mkdirSync(join(repo, ".codegraph"), { recursive: true });
-      mkdirSync(home, { recursive: true });
-      mkdirSync(fakeBin, { recursive: true });
-      writeFileSync(join(repo, ".codegraph", "stale"), "stale\n");
-      setupFakeSource(source);
-      writeFakeCodegraph(fakeBin, logFile);
-
-      const result = runSelectedInit({
-        repo,
-        sourceRoot: source,
-        verify: false,
-        syncCodegraph: true,
-        env: {
-          ...process.env,
-          HOME: home,
-          PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
-          REPO_HARNESS_CODEGRAPH_ALLOW_REPO_LOCAL: "0",
-        },
-      });
-
-      const codegraphStep = result.steps.find((step) => step.step === "ensure codegraph index");
-      expect(result.exitCode).toBe(1);
-      expect(codegraphStep?.status).toBe("failed");
-      expect(codegraphStep?.detail).toContain("index stale");
-      expect(codegraphStep?.stderr).toContain("run: codegraph sync .");
-      expect(readFileSync(logFile, "utf8")).toContain("codegraph sync .");
-    } finally {
-      rmSync(tmp, { recursive: true, force: true });
-    }
-  }, CODEGRAPH_INIT_TIMEOUT_MS);
-
-  test("enabled applied init fails closed with a diagnostic command when the CodeGraph index status is unknown", () => {
-    const tmp = join(tmpdir(), `repo-harness-init-codegraph-unknown-${Date.now()}`);
-    const source = join(tmp, "source");
-    const repo = join(tmp, "repo");
-    const home = join(tmp, "home");
-    const fakeBin = join(tmp, "bin");
-    const logFile = join(tmp, "codegraph.log");
-    try {
-      mkdirSync(source, { recursive: true });
-      mkdirSync(join(repo, ".codegraph"), { recursive: true });
-      mkdirSync(home, { recursive: true });
-      mkdirSync(fakeBin, { recursive: true });
-      writeFileSync(join(repo, ".codegraph", "unknown"), "unknown\n");
-      setupFakeSource(source);
-      writeFakeCodegraph(fakeBin, logFile);
-
-      const result = runSelectedInit({
-        repo,
-        sourceRoot: source,
-        verify: false,
-        env: {
-          ...process.env,
-          HOME: home,
-          PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
-          REPO_HARNESS_CODEGRAPH_ALLOW_REPO_LOCAL: "0",
-        },
-      });
-
-      const codegraphStep = result.steps.find((step) => step.step === "ensure codegraph index");
-      expect(result.exitCode).toBe(1);
-      expect(codegraphStep?.status).toBe("failed");
-      expect(codegraphStep?.detail).toContain("index unknown");
-      expect(codegraphStep?.stderr).toContain("inspect with: codegraph status .");
-      expect(codegraphStep?.stderr).not.toContain("codegraph init -i .");
-    } finally {
-      rmSync(tmp, { recursive: true, force: true });
-    }
-  }, CODEGRAPH_INIT_TIMEOUT_MS);
-
-  test("enabled applied init diagnoses unreadable status without reinstalling an available CodeGraph CLI", () => {
-    const tmp = join(tmpdir(), `repo-harness-init-codegraph-unavailable-${Date.now()}`);
-    const source = join(tmp, "source");
-    const repo = join(tmp, "repo");
-    const home = join(tmp, "home");
-    const fakeBin = join(tmp, "bin");
-    const logFile = join(tmp, "codegraph.log");
-    try {
-      mkdirSync(source, { recursive: true });
-      mkdirSync(join(repo, ".codegraph"), { recursive: true });
-      mkdirSync(home, { recursive: true });
-      mkdirSync(fakeBin, { recursive: true });
-      writeFileSync(join(repo, ".codegraph", "unavailable"), "unavailable\n");
-      setupFakeSource(source);
-      writeFakeCodegraph(fakeBin, logFile);
-
-      const result = runSelectedInit({
-        repo,
-        sourceRoot: source,
-        verify: false,
-        env: {
-          ...process.env,
-          HOME: home,
-          PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
-          REPO_HARNESS_CODEGRAPH_ALLOW_REPO_LOCAL: "0",
-        },
-      });
-
-      const codegraphStep = result.steps.find((step) => step.step === "ensure codegraph index");
-      expect(result.exitCode).toBe(1);
-      expect(codegraphStep?.status).toBe("failed");
-      expect(codegraphStep?.detail).toContain("index unavailable");
-      expect(codegraphStep?.stderr).toContain("inspect with: codegraph status .");
-      expect(codegraphStep?.stderr).not.toContain("install with:");
-    } finally {
-      rmSync(tmp, { recursive: true, force: true });
-    }
-  }, CODEGRAPH_INIT_TIMEOUT_MS);
-
-  test("init reports CodeGraph readiness exceptions as a structured failed step", () => {
-    const tmp = join(tmpdir(), `repo-harness-init-codegraph-failure-${Date.now()}`);
-    const source = join(tmp, "source");
-    const repo = join(tmp, "repo");
-    const home = join(tmp, "home");
-    const fakeBin = join(tmp, "bin");
-    try {
-      mkdirSync(source, { recursive: true });
-      mkdirSync(repo, { recursive: true });
-      mkdirSync(home, { recursive: true });
-      mkdirSync(fakeBin, { recursive: true });
-      setupFakeSource(source);
-      makeExecutable(join(fakeBin, "node"), "#!/bin/bash\necho 'not json'\nexit 0\n");
-
-      const result = runSelectedInit({
-        repo,
-        sourceRoot: source,
-        verify: false,
-        env: {
-          ...process.env,
-          HOME: home,
-          PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
-        },
-      });
-
-      const codegraphStep = result.steps.find((step) => step.step === "ensure codegraph index");
-      expect(result.exitCode).toBe(1);
-      expect(codegraphStep?.status).toBe("failed");
-      expect(codegraphStep?.detail).toBe("CodeGraph readiness check failed");
-      expect(codegraphStep?.stderr).toContain("JSON Parse error");
-    } finally {
-      rmSync(tmp, { recursive: true, force: true });
-    }
-  });
-
+  }, 15000);
 
 });
 
@@ -918,7 +707,6 @@ describe("init without the retired coordination cutover", () => {
 
   const initOptions = {
     verify: false,
-    codegraph: false,
   } as const;
 
   test("applies with a live contract worktree and writes no coordination marker", () => {

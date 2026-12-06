@@ -21,7 +21,7 @@ import {
   type AdvisorTimerIssueEventSubscriber,
 } from '../../effects/board/advisor-timer';
 import { extractTriageManifestPaths, filterReadyStandaloneCandidates, type StandaloneEvaluatedCandidateV1, type StandaloneIntakeScanResultV1 } from '../../core/board/autopilot-tick-delivery';
-import { readAutopilotQuotaAuthority } from '../../effects/board/attention-autopilot';
+import { readAutopilotQuotaAuthority, type AttentionQuotaPorts, type AttentionSeatConfiguration } from '../../effects/board/attention-autopilot';
 import {
   createScheduledCapacitySnapshotRunner,
   type ScheduledCapacitySnapshotOutcome,
@@ -30,7 +30,7 @@ import {
 import { CapacityError } from '../../core/board/capacity';
 import { readQuotaReport } from '../../effects/board/quota';
 import type { QuotaReport } from '../../core/board/quota';
-import { readSeatsConfiguration } from '../../effects/board/seats-configuration';
+import { readSeatsConfiguration, type SeatsConfiguration } from '../../effects/board/seats-configuration';
 import { seatAccountQuotas, type SeatAccountQuotas } from '../../core/board/seat-routing';
 import type { SeatOverridesV1 } from '../../core/board/seat-overrides';
 import type { SeatsConfigV1 } from '../../core/board/seats-settings';
@@ -79,7 +79,7 @@ import {
   type ScheduledOwnerDigestRunnerInput,
 } from '../../effects/board/owner-inbox';
 import { seatLaunch, SeatProviderUnavailableError } from './seats';
-import { runBoardCloseout, stopCodegraphServers } from '../../effects/board/closeout';
+import { runBoardCloseout } from '../../effects/board/closeout';
 import { formatBoardReapText } from '../../core/board/reap';
 import { runBoardReap } from '../../effects/board/reap';
 import { worktreeProcesses } from '../../effects/git/worktree-processes';
@@ -89,6 +89,7 @@ import { projectBoardRetro, type RetroEventV1, type RetroPullRequestInputV1 } fr
 import type { BoardPullRequestReadV1 } from '../../core/board/source';
 import { HOOK_EVENT_TELEMETRY_PATH, HOOK_EVENT_TELEMETRY_PROTOCOL } from '../hook/event-telemetry';
 import { ROUTES } from '../hook/route-registry';
+import { withOsc7577WatchLifecycle } from '../../effects/terminal/osc7577';
 import type { BoardCloseoutV1 } from '../../effects/board/closeout';
 import type { DispatchResultV1 } from '../../effects/board/dispatch';
 import type { DispatchSkipReason } from '../../core/board/dispatch';
@@ -788,12 +789,12 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
         if (!/^[1-9][0-9]*$/u.test(options.pr)) throw new BoardCollectError('--pr must be a pull request number');
         const repo_root = process.cwd();
         const result = await runBoardCloseout({ repo_root, pr: Number(options.pr), host, caller_terminal: process.env.HC_TERMINAL_ID ?? null,
-          processes: worktreeProcesses, stopCodegraphServers,
+          processes: worktreeProcesses,
           summarizeHooks: worktree => summarizeWorktreeHooks(worktree, { path: HOOK_EVENT_TELEMETRY_PATH, protocol: HOOK_EVENT_TELEMETRY_PROTOCOL, routes: ROUTES }) });
         process.stdout.write(`${JSON.stringify(result)}\n`);
         if (result.capacity !== undefined) process.stderr.write(formatBoardWorkerCapacity(result.capacity));
         recordLifecycleEvents(() => readRepositoryId({ repo_root }), closeoutEvents(result), process.env);
-        if (result.panes.some(pane => pane.outcome === 'kept') || result.worktree.outcome !== 'removed' || result.codegraph_stop_failures.length > 0) process.exitCode = 1;
+        if (result.panes.some(pane => pane.outcome === 'kept') || result.worktree.outcome !== 'removed') process.exitCode = 1;
       } catch (error) {
         if (error instanceof BoardWriteSeatError) {
           writeBoardWriteSeatRefusal(error);
@@ -1022,97 +1023,97 @@ async function watchAttention(
     const parent = parentNumber(options);
     const repositoryId = serviceTerminalRepository(parent, attentionHost);
     const repoRoot = process.cwd();
-    const review = options.review === true ? reviewRunner(options, parent, host, { repo_root: repoRoot }) : undefined;
-    const reviewCollect = review === undefined ? undefined : attentionReviewCollector(repositoryId, host, {
-      read: (seat, prNumber) => readSeatReceipt({ repoRoot, seat, prNumber }, agyReviewSource, repositoryId),
-      publish: (seat, prNumber, read) => publishSeatReceipt({ repoRoot, seat, prNumber }, read),
-      errorCode: error => error instanceof ReviewPublishError ? error.code : null,
-    });
-    const readSeats = () => readSeatsConfiguration(process.env);
-    const readQuota = () => readQuotaReport(process.env, readSeats().seats.routing.exhausted_at_or_above_used);
-    // The watcher keeps one keyed source store for its process lifetime; each window reads the board once (under the review lock when --review is on) and passes that read to review.
-    const sources = createKeyedSources();
-    const runOwnerQuestionDefaults = options.deliver === true
-      ? createOwnerQuestionDefaultRunner(gitHubOwnerQuestionDefaultPorts(repoRoot))
-      : undefined;
-    const runEngine = options.deliver === true
-      ? createAttentionEngineRunner({
-        isAutopilotActive: () => {
-          const state = readAutopilotStateIfGitRepo(repoRoot)?.state;
-          return state !== undefined && isAutopilotEnabled(state);
-        },
-        sendToWorker: (terminal, text) => attentionHost.send(terminal, text),
-        markPrReady: (pr, repository) => {
-          runGhText({ repo_root: repoRoot }, ['pr', 'ready', String(pr), '--repo', repository]);
-        },
-        mergePr: (board, pr) => runBoardMerge({
-          repo_root: repoRoot,
-          parent,
-          host,
-          pr,
-          dry_run: false,
-          board,
-          repository_id: repositoryId,
-        }),
-        postIntegrationStatus: (pr, repository, body) =>
-          runGhText({ repo_root: repoRoot }, ['issue', 'comment', String(pr), '--repo', repository, '--body-file', '-'], body),
-        closeoutPr: async (pr) => {
-          const result = await runBoardCloseout({
-            repo_root: repoRoot,
-            pr,
-            host,
-            caller_terminal: process.env.HC_TERMINAL_ID ?? null,
-            processes: worktreeProcesses,
-            stopCodegraphServers,
-            summarizeHooks: worktree => summarizeWorktreeHooks(worktree, {
-              path: HOOK_EVENT_TELEMETRY_PATH,
-              protocol: HOOK_EVENT_TELEMETRY_PROTOCOL,
-              routes: ROUTES,
-            }),
-            fail_closed_on_ignored: true,
-          });
-          recordLifecycleEvents(() => repositoryId, closeoutEvents(result), process.env);
-          return result;
-        },
-        reapSeats: () => runBoardReap({
-          repo_root: repoRoot,
-          repository_id: String(repositoryId),
-          host,
-          apply: true,
-          caller_terminal: process.env.HC_TERMINAL_ID ?? null,
-          env: process.env,
-        }),
-        ...(notify === undefined ? {} : {
-          notifyUnknownMerge: async ({ repository, pr, parent: parentNum, message }) => {
-            await notify(process.env, buildMergeOutcomeUnknownNotifyEvent({
-              repository,
-              pr,
-              parent: parentNum,
-              message,
-            }));
+    await withOsc7577WatchLifecycle({ cwd: repoRoot }, async (signal) => {
+      const review = options.review === true ? reviewRunner(options, parent, host, { repo_root: repoRoot }) : undefined;
+      const reviewCollect = review === undefined ? undefined : attentionReviewCollector(repositoryId, host, {
+        read: (seat, prNumber) => readSeatReceipt({ repoRoot, seat, prNumber }, agyReviewSource, repositoryId),
+        publish: (seat, prNumber, read) => publishSeatReceipt({ repoRoot, seat, prNumber }, read),
+        errorCode: error => error instanceof ReviewPublishError ? error.code : null,
+      });
+      const { readSeats, readQuota } = liveAttentionQuotaPorts(process.env);
+      // The watcher keeps one keyed source store for its process lifetime; each window reads the board once (under the review lock when --review is on) and passes that read to review.
+      const sources = createKeyedSources();
+      const runOwnerQuestionDefaults = options.deliver === true
+        ? createOwnerQuestionDefaultRunner(gitHubOwnerQuestionDefaultPorts(repoRoot))
+        : undefined;
+      const runEngine = options.deliver === true
+        ? createAttentionEngineRunner({
+          isAutopilotActive: () => {
+            const state = readAutopilotStateIfGitRepo(repoRoot)?.state;
+            return state !== undefined && isAutopilotEnabled(state);
           },
-        }),
-      })
-      : undefined;
-    const input = {
-      parent, repository_id: repositoryId, deliver: options.deliver === true, review, log_path: attentionLogPath(repositoryId, parent),
-      review_collect: reviewCollect,
-      run_owner_question_defaults: runOwnerQuestionDefaults,
-      run_engine: runEngine,
-      observe_quota: attentionQuotaWatcher({ readQuota, readSeats }),
-      collect: () => collectBoardThrough({ repo_root: repoRoot, parent, host }, sources), host: attentionHost,
-      notify,
-      env: process.env,
-    };
-    // The sent slots live in this process only: a new watcher sends each open finding once.
-    let sent: AttentionSentV1 = new Map();
-    // A22 compares each board read with the one before; a window whose read failed keeps the older board.
-    let previous: BoardV1 | null = null;
-    for (;;) {
-      let read: BoardV1 | null = null;
-      sent = await runAttentionWindow({ ...input, collect: () => (read = input.collect()), previous, sent });
-      previous = read ?? previous;
-    }
+          sendToWorker: (terminal, text) => attentionHost.send(terminal, text),
+          markPrReady: (pr, repository) => {
+            runGhText({ repo_root: repoRoot }, ['pr', 'ready', String(pr), '--repo', repository]);
+          },
+          mergePr: (board, pr) => runBoardMerge({
+            repo_root: repoRoot,
+            parent,
+            host,
+            pr,
+            dry_run: false,
+            board,
+            repository_id: repositoryId,
+          }),
+          postIntegrationStatus: (pr, repository, body) =>
+            runGhText({ repo_root: repoRoot }, ['issue', 'comment', String(pr), '--repo', repository, '--body-file', '-'], body),
+          closeoutPr: async (pr) => {
+            const result = await runBoardCloseout({
+              repo_root: repoRoot,
+              pr,
+              host,
+              caller_terminal: process.env.HC_TERMINAL_ID ?? null,
+              processes: worktreeProcesses,
+              summarizeHooks: worktree => summarizeWorktreeHooks(worktree, {
+                path: HOOK_EVENT_TELEMETRY_PATH,
+                protocol: HOOK_EVENT_TELEMETRY_PROTOCOL,
+                routes: ROUTES,
+              }),
+              fail_closed_on_ignored: true,
+            });
+            recordLifecycleEvents(() => repositoryId, closeoutEvents(result), process.env);
+            return result;
+          },
+          reapSeats: () => runBoardReap({
+            repo_root: repoRoot,
+            repository_id: String(repositoryId),
+            host,
+            apply: true,
+            caller_terminal: process.env.HC_TERMINAL_ID ?? null,
+            env: process.env,
+          }),
+          ...(notify === undefined ? {} : {
+            notifyUnknownMerge: async ({ repository, pr, parent: parentNum, message }) => {
+              await notify(process.env, buildMergeOutcomeUnknownNotifyEvent({
+                repository,
+                pr,
+                parent: parentNum,
+                message,
+              }));
+            },
+          }),
+        })
+        : undefined;
+      const input = {
+        parent, repository_id: repositoryId, deliver: options.deliver === true, review, log_path: attentionLogPath(repositoryId, parent),
+        review_collect: reviewCollect,
+        run_owner_question_defaults: runOwnerQuestionDefaults,
+        run_engine: runEngine,
+        observe_quota: attentionQuotaWatcher({ readQuota, readSeats }),
+        collect: () => collectBoardThrough({ repo_root: repoRoot, parent, host }, sources), host: attentionHost,
+        notify,
+        env: process.env,
+      };
+      // The sent slots live in this process only: a new watcher sends each open finding once.
+      let sent: AttentionSentV1 = new Map();
+      // A22 compares each board read with the one before; a window whose read failed keeps the older board.
+      let previous: BoardV1 | null = null;
+      while (!signal.aborted) {
+        let read: BoardV1 | null = null;
+        sent = await runAttentionWindow({ ...input, collect: () => (read = input.collect()), previous, sent, signal });
+        previous = read ?? previous;
+      }
+    });
   } catch (error) {
     if (!(error instanceof BoardCollectError || error instanceof BoardSourceError || error instanceof AttentionWatchError)) throw error;
     process.stderr.write(`${JSON.stringify({ ok: false, error: error.name, message: error.message })}\n`);
@@ -1190,9 +1191,10 @@ export async function buildAdvisorPlanPostContext(input: {
   }) => StandaloneIntakeScanResultV1;
 }): Promise<AdvisorPlanPostContextV1> {
   const parentsWithRepo = input.read_parents?.() ?? collectBoardParentsWithRepository({ repo_root: input.repo_root, host: input.host });
-  const { seats, overrides } = input.read_seats?.() ?? readSeatsConfiguration(process.env);
+  const seatsConfiguration = input.read_seats === undefined ? readSeatsConfiguration(process.env) : undefined;
+  const { seats, overrides } = seatsConfiguration ?? input.read_seats!();
   const quotaAuthority = await readAutopilotQuotaAuthority(
-    input.read_quota ?? (() => readQuotaReport(process.env, seats.routing.exhausted_at_or_above_used)),
+    input.read_quota ?? (() => readQuotaReport(process.env, seats.routing.exhausted_at_or_above_used, seatsConfiguration === undefined ? {} : { seatsConfiguration })),
   );
   const state = input.read_state?.() ?? readAutopilotStateIfGitRepo(input.repo_root)?.state ?? null;
   const terminalsRead = input.host.seatTerminals(String(parentsWithRepo.repository_id));
@@ -1412,6 +1414,19 @@ export async function buildAdvisorPlanPostContext(input: {
   };
 }
 
+function liveAttentionQuotaPorts(env: NodeJS.ProcessEnv = process.env): AttentionQuotaPorts {
+  let lastRead: SeatsConfiguration | null = null;
+  const readSeats = () => {
+    lastRead = readSeatsConfiguration(env);
+    return lastRead;
+  };
+  const readQuota = (seats?: AttentionSeatConfiguration) => {
+    const seatsConfiguration = seats !== undefined && seats === lastRead ? lastRead : readSeats();
+    return readQuotaReport(env, seatsConfiguration.seats.routing.exhausted_at_or_above_used, { seatsConfiguration });
+  };
+  return { readSeats, readQuota };
+}
+
 /** Wire one resident `advisor-timer --watch` configuration, including the pushed issue-event spool subscriber (#3833). */
 export function createAdvisorTimerWatchConfig(input: {
   readonly repository_id: number;
@@ -1428,8 +1443,7 @@ export function createAdvisorTimerWatchConfig(input: {
   readonly tick: ReturnType<typeof advisorTimerTicker>;
   readonly subscribe_issue_events: AdvisorTimerIssueEventSubscriber;
 } {
-  const readSeats = () => readSeatsConfiguration(process.env);
-  const readQuota = () => readQuotaReport(process.env, readSeats().seats.routing.exhausted_at_or_above_used);
+  const { readSeats, readQuota } = liveAttentionQuotaPorts(process.env);
   let cachedAutopilotPath: string | null = null;
   const tick = advisorTimerTicker({
     repository_id: input.repository_id,
@@ -1472,34 +1486,38 @@ async function watchAdvisorTimer(
   try {
     const repositoryId = advisorTimerTerminalRepository(advisorTimerHost);
     const repoRoot = process.cwd();
-    const config = createAdvisorTimerWatchConfig({
-      repository_id: repositoryId,
-      repo_root: repoRoot,
-      host,
-      advisor_timer_host: advisorTimerHost,
-    });
-    const runOwnerDigest = buildAdvisorTimerOwnerDigestRunner({
-      repo_root: repoRoot,
-      host,
-      env: process.env,
-      notify,
-      is_notify_configured: isOwnerNotifyConfigured,
-      times: digestTimes,
-    });
-    const runCapacitySnapshot = buildAdvisorTimerCapacitySnapshotRunner({
-      env: process.env,
-    });
-    for (;;) {
-      await runAdvisorTimerCycle({
-        repository_id: config.repository_id,
-        ...(config.repository === undefined ? {} : { repository: config.repository }),
-        tick: config.tick,
-        log_path: config.log_path,
-        run_owner_digest: runOwnerDigest,
-        subscribeIssueEvents: config.subscribe_issue_events,
+    await withOsc7577WatchLifecycle({ cwd: repoRoot }, async (signal) => {
+      const config = createAdvisorTimerWatchConfig({
+        repository_id: repositoryId,
+        repo_root: repoRoot,
+        host,
+        advisor_timer_host: advisorTimerHost,
       });
-      await runAdvisorTimerCapacitySnapshotSafely(runCapacitySnapshot, new Date());
-    }
+      const runOwnerDigest = buildAdvisorTimerOwnerDigestRunner({
+        repo_root: repoRoot,
+        host,
+        env: process.env,
+        notify,
+        is_notify_configured: isOwnerNotifyConfigured,
+        times: digestTimes,
+      });
+      const runCapacitySnapshot = buildAdvisorTimerCapacitySnapshotRunner({
+        env: process.env,
+      });
+      while (!signal.aborted) {
+        await runAdvisorTimerCycle({
+          repository_id: config.repository_id,
+          ...(config.repository === undefined ? {} : { repository: config.repository }),
+          tick: config.tick,
+          log_path: config.log_path,
+          run_owner_digest: runOwnerDigest,
+          subscribeIssueEvents: config.subscribe_issue_events,
+          signal,
+        });
+        if (signal.aborted) break;
+        await runAdvisorTimerCapacitySnapshotSafely(runCapacitySnapshot, new Date());
+      }
+    });
   } catch (error) {
     if (error instanceof OwnerInboxError) {
       process.stderr.write(`${JSON.stringify({ ok: false, error: error.code, message: error.message })}\n`);

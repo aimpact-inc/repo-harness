@@ -3,16 +3,18 @@ import { retryWindowsSharingRace } from '../../effects/atomic-append';
 import wazaRules from "../../core/skill-surface/waza-shared-rules.json";
 import { bunGlobalPackageRoot, expectedSkillProjections } from './skill-projection';
 import { configurationReceiptPath } from './configuration-ownership';
-import { expectedOf, hostConfigPaths, hostConfigPathsAt, observeFile, putVault, readLedger, removeTarget, replaceTarget, resolveHostPath } from '../../effects/host-config/store';
+import { expectedOf, hostConfigPaths, hostConfigPathsAt, observeFile, putVault, readLedger, readProjectedLedger, removeTarget, replaceTarget, resolveHostPath } from '../../effects/host-config/store';
 import { ensureSelfIgnoringDirectory, isSelfIgnoreGuard, SELF_IGNORE_NAME } from '../../effects/self-ignoring-directory';
-import { antigravityAgentsDirHostPath, antigravityMcpConfigHostPath, AntigravityHooksPathError, antigravitySkillsDirHostPath, canAdoptHostSymlink, openHostConfigGate, ownsPathEntry, piGlobalRulesHostPath, planPathRevert, recoverRetiredPathWrites, rollbackHostConfigTransaction, type AntigravityMcpUndo } from '../../effects/host-config/gate';
+import { antigravityAgentsDirHostPath, antigravityMcpConfigHostPath, antigravitySkillsDirHostPath, canAdoptHostSymlink, openHostConfigGate, ownsPathEntry, piGlobalRulesHostPath, planFileRevert, planPathRevert, recoverRetiredPathWrites, rollbackHostConfigTransaction, type HostConfigAdoption, type HostConfigRevertEntry } from '../../effects/host-config/gate';
 import { withHostConfigFileTransaction } from '../../effects/host-config/transaction-files';
 import { AGY_SEAT_AGENT_DIR_PATTERN } from '../../core/board/seat-launch';
+import { FileSyntaxError } from '../../core/evidence/file-syntax';
 import { namingTomlFile } from '../../core/host-config/toml-fragment';
-import { migrateCodexConfigRecords } from './codex-config-migration';
-import { migrateJsonConfigRecords } from './json-config-migration';
+import { migrateCodexConfigRecords, planCodexConfigMigration } from './codex-config-migration';
+import { migrateJsonConfigRecords, planJsonConfigMigration } from './json-config-migration';
 import { antigravityDirMatches, pathRecordIsCurrent, pathRecordKey, pathRecordsDigest, readPathRecords, readPathRecordSet, registerSupportedPathRecords, writePathRecords, type PathRecords } from '../../effects/host-config/path-records';
-import { HostConfigError, type HostPath, type PathCommitted, type PathRecord, type PathRecordHost, type PathRecordKind } from '../../core/host-config/types';
+import { HostConfigError, type FragmentRecord, type HostPath, type PathCommitted, type PathRecord, type PathRecordHost, type PathRecordKind } from '../../core/host-config/types';
+import type { TargetId } from './types';
 import { globalContextBackupEligible, globalContextPath } from './global-context';
 import { acquireRuntimeTransactionLock, assertRuntimeTransactionContext, globalRuntimeScope, runtimeTransactionLockRelativePath, runtimeTransactionRoot, withRuntimeTransactionContext, type RuntimeTransactionContext, type RuntimeTransactionLock, type RuntimeTransactionScope } from '../../effects/locking/runtime-transaction-lock';
 import { exclusiveDirectoryLockOwnerLiveness, readExclusiveDirectoryLockOwner } from '../../effects/locking/exclusive-directory-lock';
@@ -37,7 +39,7 @@ import {
   writeFileSync,
 } from 'fs';
 import { requireHome } from '../../effects/repo-harness-home';
-import { basename, dirname, join, posix, win32 } from 'path';
+import { basename, dirname, join, posix, resolve, win32 } from 'path';
 import {
   compareManagedHookProjection,
   type HookHost,
@@ -250,7 +252,6 @@ export function ownerForInstallPath(path: string, env: NodeJS.ProcessEnv = proce
   }
   if (AGENT_FLEET_FILE.test(normalized)) return 'core';
   if (wazaRules.files.includes(name) && /\/(?:\.agents|\.codex|\.claude)\/rules\/[^/]+$/.test(normalized)) return 'core';
-  if (normalized.endsWith('/bin/codegraph')) return 'architecture';
   if (normalized.endsWith('/bin/archctx')) return 'architecture';
   if (normalized.endsWith('/bin/rh')) return 'core';
   // The retired 0.32 CLI link; `rh update` removes it inside the host transaction.
@@ -366,12 +367,10 @@ export function installProfileHostMutationPaths(env: NodeJS.ProcessEnv = process
     join(bunRoot, 'bin', 'rh'),
     join(bunRoot, 'bin', RETIRED_CLI_NAME),
     join(bunRoot, 'bin', 'archctx'),
-    join(bunRoot, 'bin', 'codegraph'),
     join(bunRoot, 'install', 'global', 'package.json'),
     join(bunRoot, 'install', 'global', 'bun.lock'),
     join(bunRoot, 'install', 'global', 'bun.lockb'),
     join(bunRoot, 'install', 'global', 'node_modules', 'repo-harness'),
-    join(bunRoot, 'install', 'global', 'node_modules', '@colbymchenry', 'codegraph'),
     ...ARCHCTX_PACKAGES.map(name => join(bunRoot, 'install', 'global', 'node_modules', name)),
     join(home, '.codex', 'hooks.json'),
     join(home, '.codex', 'config.toml'),
@@ -502,9 +501,9 @@ export function installProfileTransactionPaths(env: NodeJS.ProcessEnv = process.
   const home = requireHome(env);
   const bunRoot = env.BUN_INSTALL ?? join(home, '.bun');
   return [
-    ...['rh', RETIRED_CLI_NAME, 'archctx', 'codegraph'].map(name => join(bunRoot, 'bin', name)),
+    ...['rh', RETIRED_CLI_NAME, 'archctx'].map(name => join(bunRoot, 'bin', name)),
     ...['package.json', 'bun.lock', 'bun.lockb'].map(name => join(bunRoot, 'install/global', name)),
-    ...['repo-harness', '@colbymchenry/codegraph', ...ARCHCTX_PACKAGES].map(name => join(bunRoot, 'install/global/node_modules', name)),
+    ...['repo-harness', ...ARCHCTX_PACKAGES].map(name => join(bunRoot, 'install/global/node_modules', name)),
     globalConfigurationPath(env), installProfileStatePath(env), configurationReceiptPath(home), hostConfigPaths(env).ledger,
     ...(process.platform === 'win32' ? [windowsProtectedHelperConfigPath()] : []),
   ];
@@ -598,7 +597,7 @@ export function hostPathReplacementRefused(error: unknown): error is HostConfigE
 /** Standalone writers use the same runtime lock and transaction as install. */
 export function withHostConfigTransaction<T>(env: NodeJS.ProcessEnv, transaction: string | undefined,
   run: (root: string, runtimeLock?: RuntimeTransactionContext) => T, beforeSnapshot?: () => void,
-  held?: { readonly runtimeLock: RuntimeTransactionContext; readonly snapshotPaths: readonly string[]; readonly antigravityMcpUndo?: () => AntigravityMcpUndo | undefined }): T {
+  held?: { readonly runtimeLock: RuntimeTransactionContext; readonly snapshotPaths: readonly string[] }): T {
   requireHome(env);
   if (transaction !== undefined) return withHostConfigFileTransaction(transaction, () => run(transaction));
   return withRuntimeTransactionContext(globalRuntimeScope(env), held?.runtimeLock, runtimeLock => {
@@ -610,7 +609,7 @@ export function withHostConfigTransaction<T>(env: NodeJS.ProcessEnv, transaction
       commitInstallHostTransaction(current);
       return result;
     } catch (error) {
-      try { rollbackInstallHostTransaction(current, { antigravityMcpUndo: held?.antigravityMcpUndo?.() }); }
+      try { rollbackInstallHostTransaction(current); }
       catch (restore) { throw new AggregateError([error, restore], `host writer rollback failed: ${String(restore)}`); }
       throw error;
     }
@@ -835,7 +834,7 @@ export function refreshInstallStateVersions(env: NodeJS.ProcessEnv): void {
 
 export function rollbackInstallHostTransaction(
   transaction: InstallHostTransaction,
-  options: { readonly runtimeLock?: RuntimeTransactionContext; readonly antigravityMcpUndo?: AntigravityMcpUndo } = {},
+  options: { readonly runtimeLock?: RuntimeTransactionContext } = {},
 ): void {
   assertTransactionLock(transaction, options.runtimeLock);
   try {
@@ -845,7 +844,7 @@ export function rollbackInstallHostTransaction(
       try {
         const result = rollbackHostConfigTransaction(hostConfigPathsAt(dirname(dirname(ledger.path))),
           ledger.existed && ledger.backup_path !== null ? readFileSync(ledger.backup_path) : null, transaction.backup_root,
-          { antigravityMcpUndo: options.antigravityMcpUndo, piRules: transactionLocks.get(transaction)?.piRules });
+          { piRules: transactionLocks.get(transaction)?.piRules });
         failures.push(...result.unresolved);
       } catch (error) { failures.push('host configuration rollback: ' + String((error as Error).message ?? error)); }
     }
@@ -990,45 +989,280 @@ function removeRetiredOwnedSurfaces(
  * switch names the file, and it goes on with the other files. Each file is
  * its own revert, so a failure in one leaves the records of the others right.
  */
-function removeArchitectureHostFragments(env: NodeJS.ProcessEnv, onAntigravityMcpRemoval?: (undo: AntigravityMcpUndo) => void): void {
+export type CodegraphRetirementTarget = TargetId | 'both';
+
+export interface RetiredCodegraphHostConfigEntry {
+  readonly path: string;
+  readonly action: HostConfigRevertEntry['action'];
+  readonly kept?: readonly string[];
+  readonly detail?: string;
+}
+
+export interface CodegraphRetirementPreviewItem {
+  readonly path: string;
+  readonly selector: string;
+  readonly action: 'remove' | 'record' | 'host_config_user_value_kept';
+}
+
+export interface CodegraphRetirementPreview {
+  readonly items: readonly CodegraphRetirementPreviewItem[];
+  readonly unplanned: readonly { readonly target: TargetId; readonly reason: string }[];
+}
+
+export function formatRetiredCodegraphHostConfigEntry(entry: RetiredCodegraphHostConfigEntry): string {
+  if (entry.action === 'kept_edited') {
+    const kept = entry.kept?.length ? ` (${entry.kept.join(', ')})` : '';
+    const note = entry.detail ? `: ${entry.detail}` : ': rh kept user-edited CodeGraph bytes untouched';
+    return `kept_edited ${entry.path}${kept}${note}`;
+  }
+  return `${entry.action} ${entry.path}`;
+}
+
+function codegraphRetirementScope(env: NodeJS.ProcessEnv, target: CodegraphRetirementTarget): {
+  readonly codexPath: string | null;
+  readonly claudePaths: readonly string[];
+  readonly includeAntigravity: boolean;
+} {
   const home = requireHome(env);
-  const gate = openHostConfigGate({ env });
-  const targets = [join(home, '.codex', 'config.toml'), join(home, '.claude.json'), join(home, '.claude', 'settings.json')];
+  const includeCodex = target === 'codex' || target === 'both';
+  const includeClaude = target === 'claude' || target === 'both';
+  const includeAntigravity = target === 'antigravity' || target === 'both';
+  return {
+    codexPath: includeCodex ? join(home, '.codex', 'config.toml') : null,
+    claudePaths: includeClaude ? [join(home, '.claude.json'), join(home, '.claude', 'settings.json')] : [],
+    includeAntigravity,
+  };
+}
+
+function retirementPreviewItems(
+  entry: HostConfigRevertEntry,
+  own: readonly FragmentRecord[],
+): CodegraphRetirementPreviewItem[] {
+  const keptSet = new Set(entry.kept ?? []);
+  if (entry.action === 'kept_edited') {
+    const selectors = keptSet.size ? [...keptSet] : own.map((fragment) => fragment.selector);
+    return selectors.map((selector) => ({ path: entry.path, selector, action: 'host_config_user_value_kept' as const }));
+  }
+  if (entry.action === 'text_removed' || entry.action === 'removed') {
+    return own.map((fragment) => ({
+      path: entry.path,
+      selector: fragment.selector,
+      action: keptSet.has(fragment.selector) ? 'host_config_user_value_kept' as const : 'remove' as const,
+    }));
+  }
+  if (entry.action === 'released' || entry.action === 'already_absent') {
+    return own.map((fragment) => ({ path: entry.path, selector: fragment.selector, action: 'record' as const }));
+  }
+  return [];
+}
+
+function previewAdoptedArchitectureRevert(
+  env: NodeJS.ProcessEnv,
+  path: string,
+  adopted: HostConfigAdoption,
+): CodegraphRetirementPreviewItem[] {
+  const resolved = resolveHostPath(hostConfigPaths(env), path);
+  const all: FragmentRecord[] = adopted.fragments.map((fragment) => ({ file: resolved, ...fragment }));
+  const own = all.filter((fragment) => fragment.owner === 'architecture');
+  if (!own.length) return [];
+  const { observation, bytes } = observeFile(resolved);
+  const requestedPresent = lstatSync(resolve(path), { throwIfNoEntry: false }) !== undefined;
+  const plan = planFileRevert({
+    path: resolved,
+    kind: adopted.kind ?? (adopted.backup === null ? 'created' : 'text_block'),
+    hasBackup: adopted.backup !== null,
+    externalChange: adopted.externalChange,
+    committed: true,
+    existed: observation.existed,
+    requestedPresent,
+    bytes,
+    backup: () => adopted.backup!,
+    own,
+    all,
+    filtered: true,
+  });
+  return retirementPreviewItems(plan.entry, own);
+}
+
+/**
+ * Read-only dry-run plan for the one-shot CodeGraph host-config retirement in
+ * `rh update --dry-run`. Uses the same host scoping, projected ledger, and
+ * gate revert planner as `retireCodegraphHostConfig` without writing to disk.
+ */
+export function previewCodegraphHostConfigRetirement(
+  env: NodeJS.ProcessEnv,
+  target: CodegraphRetirementTarget = 'both',
+): CodegraphRetirementPreview {
+  const { codexPath, claudePaths, includeAntigravity } = codegraphRetirementScope(env, target);
   const ledgerPaths = hostConfigPaths(env);
-  const mcp = antigravityMcpConfigHostPath(env, ledgerPaths);
-  if (readLedger(ledgerPaths).files[mcp]) targets.push(mcp);
-  for (const path of targets) {
-    let entries;
-    try { entries = gate.revert([path], { owner: 'architecture', onAntigravityMcpRemoval }); } catch (error) {
-      if (path === mcp && error instanceof AntigravityHooksPathError) {
-        process.stderr.write(`[install] refused ${path}: ${error.message}\n`);
-        continue;
+  const gate = openHostConfigGate({ env, preview: true });
+  const items: CodegraphRetirementPreviewItem[] = [];
+  const unplanned: { target: TargetId; reason: string }[] = [];
+
+  if (codexPath !== null) {
+    try {
+      const own = gate.recorded(codexPath).filter((fragment) => fragment.owner === 'architecture');
+      if (own.length) {
+        try {
+          for (const entry of gate.revert([codexPath], { owner: 'architecture' })) {
+            items.push(...retirementPreviewItems(entry, own));
+          }
+        } catch (error) {
+          if (!(error instanceof FileSyntaxError && error.syntax === 'TOML')) throw error;
+          const resolved = resolveHostPath(ledgerPaths, codexPath);
+          items.push(...own.map((fragment) => ({ path: resolved, selector: fragment.selector, action: 'host_config_user_value_kept' as const })));
+        }
+      } else {
+        const migration = planCodexConfigMigration(env);
+        if (migration?.adoption) items.push(...previewAdoptedArchitectureRevert(env, codexPath, migration.adoption));
       }
-      // Only config.toml goes through Bun's TOML parser; the gate keeps a JSON file that does not parse with its fragments.
-      if (!(error instanceof SyntaxError)) throw error;
-      process.stderr.write(`[install] kept_edited ${(namingTomlFile(path, error) as Error).message}\n`);
-      continue;
-    }
-    for (const entry of entries) {
-      if (entry.action !== 'kept_edited') continue;
-      process.stderr.write(`[install] kept_edited ${entry.path}: rh cannot take out the architecture fragments ${entry.kept?.join(', ') ?? ''} as they are now; their bytes stay. Remove them by hand if you do not want them\n`);
+    } catch (error) {
+      unplanned.push({ target: 'codex', reason: error instanceof Error ? error.message : String(error) });
     }
   }
+
+  if (claudePaths.length) {
+    try {
+      const unrecordedClaude: string[] = [];
+      for (const path of claudePaths) {
+        const own = gate.recorded(path).filter((fragment) => fragment.owner === 'architecture');
+        if (own.length) {
+          for (const entry of gate.revert([path], { owner: 'architecture' })) {
+            items.push(...retirementPreviewItems(entry, own));
+          }
+        } else {
+          unrecordedClaude.push(path);
+        }
+      }
+      if (unrecordedClaude.length) {
+        const migration = planJsonConfigMigration(env, unrecordedClaude);
+        for (const file of migration?.files ?? []) {
+          items.push(...previewAdoptedArchitectureRevert(env, file.path, file.adoption));
+        }
+      }
+    } catch (error) {
+      unplanned.push({ target: 'claude', reason: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  if (includeAntigravity) {
+    try {
+      const mcp = antigravityMcpConfigHostPath(env, ledgerPaths);
+      if (readProjectedLedger(ledgerPaths).files[mcp]) {
+        const own = gate.recorded(mcp).filter((fragment) => fragment.owner === 'architecture');
+        if (own.length) {
+          for (const entry of gate.revert([mcp], { owner: 'architecture' })) {
+            items.push(...retirementPreviewItems(entry, own));
+          }
+        }
+      }
+    } catch (error) {
+      unplanned.push({ target: 'antigravity', reason: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  return { items, unplanned };
+}
+
+/**
+ * One-shot migration strictly for `rh update` (0.39.2 -> 0.40.0; delete in the
+ * release after 0.40.0): removes unchanged rh-recorded CodeGraph MCP and
+ * permission entries for the selected target inside the active file
+ * transaction so rollback restores exact pre-update bytes and ledger state.
+ * User-edited and unrecorded entries stay untouched; corrupt/unsafe ledger or
+ * linked Antigravity path state fails closed.
+ */
+export function retireCodegraphHostConfig(
+  env: NodeJS.ProcessEnv,
+  transaction: string,
+  target: CodegraphRetirementTarget = 'both',
+): readonly RetiredCodegraphHostConfigEntry[] {
+  return withHostConfigFileTransaction(transaction, () => {
+    const { codexPath, claudePaths, includeAntigravity } = codegraphRetirementScope(env, target);
+    const ledgerPaths = hostConfigPaths(env);
+    const gate = openHostConfigGate({ env });
+    const results: RetiredCodegraphHostConfigEntry[] = [];
+    const pushEntries = (entries: readonly HostConfigRevertEntry[]) => {
+      for (const entry of entries) {
+        results.push({
+          path: entry.path,
+          action: entry.action,
+          ...(entry.kept ? { kept: entry.kept } : {}),
+        });
+      }
+    };
+
+    if (codexPath !== null) {
+      migrateCodexConfigRecords(env);
+      let entries: readonly HostConfigRevertEntry[] | null = null;
+      try {
+        entries = gate.revert([codexPath], { owner: 'architecture' });
+      } catch (error) {
+        // Only config.toml goes through Bun's TOML parser (FileSyntaxError with syntax 'TOML');
+        // a corrupt transaction file snapshot or JSON parse error fails closed.
+        if (!(error instanceof FileSyntaxError && error.syntax === 'TOML')) throw error;
+        const resolved = resolveHostPath(ledgerPaths, codexPath);
+        const kept = gate.recorded(codexPath).filter((fragment) => fragment.owner === 'architecture').map((fragment) => fragment.selector);
+        results.push({
+          path: resolved,
+          action: 'kept_edited',
+          ...(kept.length ? { kept } : {}),
+          detail: (namingTomlFile(codexPath, error) as Error).message,
+        });
+      }
+      if (entries !== null) pushEntries(entries);
+    }
+
+    if (claudePaths.length) {
+      migrateJsonConfigRecords(env, claudePaths);
+      for (const path of claudePaths) {
+        pushEntries(gate.revert([path], { owner: 'architecture' }));
+      }
+    }
+
+    if (includeAntigravity) {
+      const mcp = antigravityMcpConfigHostPath(env, ledgerPaths);
+      if (readLedger(ledgerPaths).files[mcp]) {
+        pushEntries(gate.revert([mcp], { owner: 'architecture' }));
+      }
+    }
+
+    return results;
+  });
 }
 
 export function prepareInstallSelectionSwitch(
   plugins: readonly PluginId[],
   env: NodeJS.ProcessEnv,
   transaction: string,
-  onAntigravityMcpRemoval?: (undo: AntigravityMcpUndo) => void,
 ): readonly string[] {
-  // The old records of the host files move to the ledger first, so the architecture revert below finds them.
   migrateCodexConfigRecords(env);
   migrateJsonConfigRecords(env);
   if (!readInstallState(env)) return [];
-  const removed = removeRetiredOwnedSurfaces(plugins, env, transaction);
-  if (!ownerEnabled('architecture', plugins)) removeArchitectureHostFragments(env, onAntigravityMcpRemoval);
-  return removed;
+  return removeRetiredOwnedSurfaces(plugins, env, transaction);
+}
+
+/**
+ * Retired protocol 3 architecture manifest surfaces (`~/.bun/bin/codegraph` and
+ * `@colbymchenry/codegraph`), recognized only so protocol 3 migration validates
+ * and discards them without adopting or deleting the user's binary.
+ */
+export function isRetiredLegacyCodegraphSurface(raw: Record<string, unknown>, env: NodeJS.ProcessEnv): boolean {
+  if (raw.owner !== 'architecture' || typeof raw.path !== 'string') return false;
+  const bunRoot = env.BUN_INSTALL ?? join(requireHome(env), '.bun');
+  const launcher = join(bunRoot, 'bin', 'codegraph');
+  const pkgDir = join(bunRoot, 'install', 'global', 'node_modules', '@colbymchenry', 'codegraph');
+  const isSymlink = raw.type === 'symlink' && typeof raw.symlink_target === 'string'
+    && raw.content_hash === null && raw.managed_marker === null;
+  if (raw.path === launcher) {
+    return isSymlink || (raw.type === 'managed-file' && raw.managed_marker === 'transaction-created-file'
+      && typeof raw.content_hash === 'string' && /^sha256:[a-f0-9]{64}$/.test(raw.content_hash) && raw.symlink_target === null);
+  }
+  if (raw.path === pkgDir) {
+    return isSymlink || (raw.type === 'directory-copy' && raw.managed_marker === 'transaction-created-directory'
+      && typeof raw.content_hash === 'string' && /^sha256:[a-f0-9]{64}$/.test(raw.content_hash) && raw.symlink_target === null);
+  }
+  return false;
 }
 
 /** The path allowlist, type and hash shape of a protocol 3 ownership surface. */
@@ -1042,11 +1276,12 @@ function validSurfaceShape(raw: Record<string, unknown>, env: NodeJS.ProcessEnv)
   const retired = retiredAgentFleetTargets(env).some(({ path }) => path === raw.path);
   if (retired && !(raw.owner === 'core' && raw.type === 'managed-file' && raw.managed_marker === 'transaction-created-file'
     && typeof raw.content_hash === 'string' && /^sha256:[a-f0-9]{64}$/.test(raw.content_hash))) return false;
+  const retiredCodegraph = isRetiredLegacyCodegraphSurface(raw, env);
   return (
     raw.authority === 'repo-harness-install-transaction'
     && raw.removal === 'managed-surfaces-only'
     && typeof raw.path === 'string'
-    && (retired || allowedPaths.has(raw.path) || isDiscoveredFacadePath(raw.path, requireHome(env), env))
+    && (retired || retiredCodegraph || allowedPaths.has(raw.path) || isDiscoveredFacadePath(raw.path, requireHome(env), env))
     && ['directory-copy', 'symlink', 'managed-file'].includes(String(raw.type))
     && (raw.content_hash === null || typeof raw.content_hash === 'string')
     && (raw.managed_marker === null || typeof raw.managed_marker === 'string')

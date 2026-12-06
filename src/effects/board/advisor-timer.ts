@@ -106,7 +106,7 @@ import {
 import {
   checkAdvisorTimerSchedule,
   deliverAutopilotTick,
-  readAutopilotQuotaAuthority,
+  readAutopilotSeatsAndQuota,
   readAutopilotTickState,
   seatQuotaResetLookup,
   type AdvisorTimerTickResultV1,
@@ -1083,11 +1083,18 @@ export function advisorTimerTicker(input: {
       })
     : undefined);
 
+  type SeatsAndQuotaSnapshot = Awaited<ReturnType<typeof readAutopilotSeatsAndQuota>>;
+
   const readReadyUnits = input.ports.readReadyUnits ?? (liveWatchHost
-    ? async (args: { readonly parent: number; readonly repository: string; readonly terminals: readonly BoardSeatTerminalReadV1[] }) => {
-      const quota = await readAutopilotQuotaAuthority(input.ports.readQuota);
-      if (quota.status !== 'observed') return [];
-      const { seats } = input.ports.readSeats();
+    ? async (args: {
+      readonly parent: number;
+      readonly repository: string;
+      readonly terminals: readonly BoardSeatTerminalReadV1[];
+      readonly readSeatsAndQuota?: () => Promise<SeatsAndQuotaSnapshot>;
+    }) => {
+      const { seats: resolvedSeats, quota } = await (args.readSeatsAndQuota ?? (() => readAutopilotSeatsAndQuota(input.ports)))();
+      if (quota.status !== 'observed' || resolvedSeats === null) return [];
+      const { seats } = resolvedSeats;
       const { parent } = readParent({ repo_root: input.repo_root, repository: args.repository, parent: args.parent });
       const plan = planDispatch({
         parent,
@@ -1105,11 +1112,12 @@ export function advisorTimerTicker(input: {
       readonly repository: string;
       readonly open_issues: readonly BoardOpenIssueSummaryV1[];
       readonly terminals: readonly BoardSeatTerminalReadV1[];
+      readonly readSeatsAndQuota?: () => Promise<SeatsAndQuotaSnapshot>;
     }) => {
       if (args.open_issues.every(issue => issue.sub_issues.total > 0)) return [];
-      const quota = await readAutopilotQuotaAuthority(input.ports.readQuota);
-      if (quota.status !== 'observed') return [];
-      const { seats, overrides } = input.ports.readSeats();
+      const { seats: resolvedSeats, quota } = await (args.readSeatsAndQuota ?? (() => readAutopilotSeatsAndQuota(input.ports)))();
+      if (quota.status !== 'observed' || resolvedSeats === null) return [];
+      const { seats, overrides } = resolvedSeats;
       return scanReadyStandaloneIssues({
         repo_root: input.repo_root,
         repository: args.repository,
@@ -1128,6 +1136,7 @@ export function advisorTimerTicker(input: {
     nowMs: number,
     regularDueAtMs: number | null,
     observedParents?: AdvisorTimerParentsAuthorityV1,
+    readSeatsAndQuota?: () => Promise<SeatsAndQuotaSnapshot>,
   ): Promise<void> => {
     if (!pendingCapacityPulse || (readReadyUnits === undefined && readReadyStandaloneIssues === undefined)) return;
     const busy = busyRepositoryWorkerCount(terminals);
@@ -1143,6 +1152,9 @@ export function advisorTimerTicker(input: {
       pendingCapacityPulse = false;
       return;
     }
+    let localSeatsAndQuotaPromise: Promise<SeatsAndQuotaSnapshot> | undefined;
+    const sharedSeatsAndQuota = readSeatsAndQuota
+      ?? (() => (localSeatsAndQuotaPromise ??= readAutopilotSeatsAndQuota(input.ports)));
     const markCapacityReadySent = (): void => {
       const fallbackDueAtMs = nowMs + ADVISOR_EARLY_TICK_INTERVAL_MS;
       pendingCapacityPulse = false;
@@ -1159,11 +1171,11 @@ export function advisorTimerTicker(input: {
     let standaloneIssues: readonly number[] = [];
     if (readReadyStandaloneIssues !== undefined) {
       try {
-        standaloneIssues = await readReadyStandaloneIssues({
-          repository: parents.repository,
-          open_issues: parents.open_issues,
-          terminals,
-        });
+        standaloneIssues = await readReadyStandaloneIssues(
+          input.ports.readReadyStandaloneIssues !== undefined
+            ? { repository: parents.repository, open_issues: parents.open_issues, terminals }
+            : { repository: parents.repository, open_issues: parents.open_issues, terminals, readSeatsAndQuota: sharedSeatsAndQuota },
+        );
       } catch (error) {
         if (!(error instanceof DispatchError || error instanceof BoardCollectError || error instanceof BoardSourceError)) throw error;
       }
@@ -1172,7 +1184,11 @@ export function advisorTimerTicker(input: {
       if (readReadyUnits === undefined) break;
       let units: readonly (readonly number[])[];
       try {
-        units = await readReadyUnits({ parent: parent.number, repository: parents.repository, terminals });
+        units = await readReadyUnits(
+          input.ports.readReadyUnits !== undefined
+            ? { parent: parent.number, repository: parents.repository, terminals }
+            : { parent: parent.number, repository: parents.repository, terminals, readSeatsAndQuota: sharedSeatsAndQuota },
+        );
       } catch (error) {
         if (!(error instanceof DispatchError || error instanceof BoardCollectError || error instanceof BoardSourceError)) throw error;
         continue;
@@ -1356,6 +1372,9 @@ export function advisorTimerTicker(input: {
       let earlyDueAtMs: number | null = null;
       let preReadTerminals: ReturnType<BoardHostPortsV1['seatTerminals']> | null = null;
       let preReadParents: AdvisorTimerParentsAuthorityV1 | null = null;
+      let tickSeatsAndQuotaPromise: Promise<SeatsAndQuotaSnapshot> | undefined;
+      const readTickSeatsAndQuota = (): Promise<SeatsAndQuotaSnapshot> =>
+        (tickSeatsAndQuotaPromise ??= readAutopilotSeatsAndQuota(input.ports));
       let dueAtMs: number;
       let tickKind: 'early' | 'regular';
       let scheduleKey: string;
@@ -1477,7 +1496,7 @@ export function advisorTimerTicker(input: {
             observed.terminals.status === 'observed'
             && (nowMs < scheduledDueAtMs || isRegularDeferred || pendingIssueChange || isEarlyDeferredNow)
           ) {
-            await emitCapacityReadyIfEligible(state, observed.terminals.terminals, nowMs, scheduledDueAtMs);
+            await emitCapacityReadyIfEligible(state, observed.terminals.terminals, nowMs, scheduledDueAtMs, undefined, readTickSeatsAndQuota);
           }
           earlyDueAtMs = earlyTickAtMs;
         } else if (capacityReadyDelivered === null) {
@@ -1695,7 +1714,7 @@ export function advisorTimerTicker(input: {
             preReadTerminals = observeEarlyTick(state, nowMs, regularDueAtMs, true).terminals;
           }
           if (pendingCapacityPulse && preReadTerminals?.status === 'observed') {
-            await emitCapacityReadyIfEligible(state, preReadTerminals.terminals, nowMs, regularDueAtMs, parents);
+            await emitCapacityReadyIfEligible(state, preReadTerminals.terminals, nowMs, regularDueAtMs, parents, readTickSeatsAndQuota);
           }
           handleSkipOutcome('board_unchanged', null, 'board fingerprint matches last delivered tick');
           const unchangedBaseMs = cadenceMs ?? AUTOPILOT_BUSY_RETRY_MS;
@@ -1749,9 +1768,9 @@ export function advisorTimerTicker(input: {
         }
       }
 
-      const quota = await readAutopilotQuotaAuthority(input.ports.readQuota);
-      const advisorResetAt = quota.status === 'observed'
-        ? seatQuotaResetLookup(input.ports.readSeats(), quota.report, nowMs)('advisor') ?? null
+      const { seats: resolvedSeats, quota } = await readTickSeatsAndQuota();
+      const advisorResetAt = quota.status === 'observed' && resolvedSeats !== null
+        ? seatQuotaResetLookup(resolvedSeats, quota.report, nowMs)('advisor') ?? null
         : null;
       const quotaIssue = autopilotQuotaProblem(quota);
       if (quotaIssue !== null && advisorResetAt === null) {
@@ -1785,7 +1804,7 @@ export function advisorTimerTicker(input: {
           cancelEarlyTickIfDispatched(busy);
           if (dropped) pendingCapacityPulse = true;
         }
-        await emitCapacityReadyIfEligible(state, terminals.terminals, nowMs, regularDueAtMs, parents);
+        await emitCapacityReadyIfEligible(state, terminals.terminals, nowMs, regularDueAtMs, parents, readTickSeatsAndQuota);
         if (
           tickKind === 'early'
           && !pendingIssueChange
