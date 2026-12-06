@@ -7881,6 +7881,8 @@ process.stdout.write(JSON.stringify({ id: 1186405141 }));
       seatRead('t7', { cwd: null, foreground_cwd: join(dirtyWt, 'deleted-sub'), labels: { seat: 'reviewer', pr: '404' } }),
       seatRead('t8', { cwd: join(dirtyWt, 'deleted-launch'), foreground_cwd: cleanWt, labels: { seat: 'reviewer', pr: '404' } }),
       seatRead('t9', { cwd: join(unpushedWt, 'deleted-sub'), foreground_cwd: join(unpushedWt, 'deleted-sub'), labels: { seat: 'reviewer', pr: '404' } }),
+      // Existing foreground directory outside Git must fail closed even when launch cwd is a clean checkout (#4043).
+      seatRead('t10', { cwd: cleanWt, foreground_cwd: bin, labels: { seat: 'reviewer', pr: '404' } }),
     ];
     const ghCalls: string[][] = [];
     const ghRunner = (args: readonly string[]) => {
@@ -7926,6 +7928,7 @@ process.stdout.write(JSON.stringify({ id: 1186405141 }));
       ['t7', 'kept', 'merged_pr_checkout_unsafe', null],
       ['t8', 'kept', 'merged_pr_checkout_unsafe', null],
       ['t9', 'kept', 'merged_pr_checkout_unsafe', null],
+      ['t10', 'kept', 'merged_pr_checkout_unsafe', null],
     ]);
     // Each distinct candidate PR is queried once per run.
     expect(ghCalls.map(args => args[2]).sort()).toEqual(['404', '405']);

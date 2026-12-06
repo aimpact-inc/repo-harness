@@ -322,7 +322,7 @@ function inspectMergedPrPath(
   rawPath: string,
   repoCommonDir: string,
   lstat: (path: string) => Stats,
-): 'gone' | 'clean' | 'non_repo' | 'unsafe' {
+): 'gone' | 'clean' | 'unsafe' {
   const resolved = nearestExistingDirectory(rawPath, lstat);
   if (resolved.status === 'error') return 'unsafe';
   if (resolved.status === 'missing') {
@@ -330,8 +330,6 @@ function inspectMergedPrPath(
     if (own === null) return 'gone';
     return paneKeepReason(resolved.ancestor, repoCommonDir) === null ? 'clean' : 'unsafe';
   }
-  const own = commonDirectory(resolved.path);
-  if (own === null) return 'non_repo';
   return paneKeepReason(resolved.path, repoCommonDir) === null ? 'clean' : 'unsafe';
 }
 
@@ -346,11 +344,10 @@ function isMergedPrCheckoutSafe(
     : null;
   const launch = terminal.cwd !== null && terminal.cwd !== '' ? terminal.cwd : null;
   if (fg === null && launch === null) return false;
-  const states: Array<'gone' | 'clean' | 'non_repo' | 'unsafe'> = [];
+  const states: Array<'gone' | 'clean' | 'unsafe'> = [];
   if (fg !== null) states.push(inspectMergedPrPath(fg, repoCommonDir, lstat));
   if (launch !== null && launch !== fg) states.push(inspectMergedPrPath(launch, repoCommonDir, lstat));
-  if (states.some(state => state === 'unsafe')) return false;
-  return states.some(state => state === 'clean') || states.every(state => state === 'gone');
+  return states.every(state => state === 'clean' || state === 'gone');
 }
 
 function readPrMergeStateAsync(
