@@ -346,19 +346,19 @@ function completeGraphqlPrSync(
   let rollup = entry.rollup;
   if (entry.rollup_end_cursor !== null) {
     const firstExtra = runGraphql(input, PR_ROLLUP_QUERY, [
-      { key: 'owner', value: owner }, { key: 'name', value: name }, { key: 'number', value: pr.number, typed: true }, { key: 'after', value: entry.rollup_end_cursor },
+      { key: 'owner', value: owner }, { key: 'name', value: name }, { key: 'oid', value: pr.head_sha }, { key: 'after', value: entry.rollup_end_cursor },
     ]);
     const extraPages = followCursorSync(
       firstExtra,
-      prRollupNextCursor,
+      (page, at) => prRollupNextCursor(page, at, pr.head_sha),
       cursor => runGraphql(input, PR_ROLLUP_QUERY, [
-        { key: 'owner', value: owner }, { key: 'name', value: name }, { key: 'number', value: pr.number, typed: true }, { key: 'after', value: cursor },
+        { key: 'owner', value: owner }, { key: 'name', value: name }, { key: 'oid', value: pr.head_sha }, { key: 'after', value: cursor },
       ]),
       `PR #${pr.number} statusCheckRollup`,
       100,
       GRAPHQL_CONNECTION_MAX_PAGES,
     );
-    rollup = [...rollup, ...extraPages.flatMap((page, index) => decodeGraphqlPrRollupPage(page, `PR #${pr.number} rollup page ${index + 1}`))];
+    rollup = [...rollup, ...extraPages.flatMap((page, index) => decodeGraphqlPrRollupPage(page, pr.head_sha, `PR #${pr.number} rollup page ${index + 1}`))];
   }
 
   return assemblePullRequestRead(pr.number, pr, entry.head_committed_at, details, comments, rollup);
@@ -418,19 +418,19 @@ async function completeGraphqlPrAsync(
   const rollupTask = async (): Promise<readonly BoardRollupContextV1[]> => {
     if (entry.rollup_end_cursor === null) return entry.rollup;
     const firstExtra = await runGraphqlAsync(gh, PR_ROLLUP_QUERY, [
-      { key: 'owner', value: owner }, { key: 'name', value: name }, { key: 'number', value: pr.number, typed: true }, { key: 'after', value: entry.rollup_end_cursor },
+      { key: 'owner', value: owner }, { key: 'name', value: name }, { key: 'oid', value: pr.head_sha }, { key: 'after', value: entry.rollup_end_cursor },
     ]);
     const extraPages = await followCursorAsync(
       firstExtra,
-      prRollupNextCursor,
+      (page, at) => prRollupNextCursor(page, at, pr.head_sha),
       cursor => runGraphqlAsync(gh, PR_ROLLUP_QUERY, [
-        { key: 'owner', value: owner }, { key: 'name', value: name }, { key: 'number', value: pr.number, typed: true }, { key: 'after', value: cursor },
+        { key: 'owner', value: owner }, { key: 'name', value: name }, { key: 'oid', value: pr.head_sha }, { key: 'after', value: cursor },
       ]),
       `PR #${pr.number} statusCheckRollup`,
       100,
       GRAPHQL_CONNECTION_MAX_PAGES,
     );
-    return [...entry.rollup, ...extraPages.flatMap((page, index) => decodeGraphqlPrRollupPage(page, `PR #${pr.number} rollup page ${index + 1}`))];
+    return [...entry.rollup, ...extraPages.flatMap((page, index) => decodeGraphqlPrRollupPage(page, pr.head_sha, `PR #${pr.number} rollup page ${index + 1}`))];
   };
 
   const [details, comments, rollup] = await allSettledOrThrow([filesTask(), commentsTask(), rollupTask()]);

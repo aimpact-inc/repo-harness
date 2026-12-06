@@ -85,8 +85,14 @@ export function prCommentsPreviousCursor(data: unknown, at: number): string | nu
   return previousCursor(conn, `pr comment page ${at} pullRequest.comments`);
 }
 
-export function prRollupNextCursor(data: unknown, at: number): string | null {
-  const commit = obj(obj(nodes(prObj(data, `pr rollup page ${at}`).commits, `pr rollup page ${at} commits`, null)[0], `pr rollup page ${at} commits[0]`).commit, `pr rollup page ${at} head commit`);
+function commitRollupObj(data: unknown, expectedHeadSha: string, label: string): Json {
+  const commit = obj(obj(obj(data, `${label} data`).repository, `${label} repository`).object, `${label} head commit`);
+  if (commit.oid !== expectedHeadSha) fail(`${label} head commit does not match ${expectedHeadSha}`);
+  return commit;
+}
+
+export function prRollupNextCursor(data: unknown, at: number, expectedHeadSha: string): string | null {
+  const commit = commitRollupObj(data, expectedHeadSha, `pr rollup page ${at}`);
   if (commit.statusCheckRollup === null) return null;
   const contexts = obj(obj(commit.statusCheckRollup, `pr rollup page ${at} statusCheckRollup`).contexts, `pr rollup page ${at} statusCheckRollup.contexts`);
   return nextCursor(contexts, `pr rollup page ${at} statusCheckRollup.contexts`);
@@ -564,8 +570,8 @@ export function decodeGraphqlPullRequestsBatch(data: unknown, numbers: readonly 
   });
 }
 
-export function decodeGraphqlPrRollupPage(data: unknown, label: string): readonly BoardRollupContextV1[] {
-  const commit = obj(obj(nodes(prObj(data, label).commits, `${label}.commits`, null)[0], `${label}.commits[0]`).commit, `${label} head commit`);
+export function decodeGraphqlPrRollupPage(data: unknown, expectedHeadSha: string, label: string): readonly BoardRollupContextV1[] {
+  const commit = commitRollupObj(data, expectedHeadSha, label);
   if (commit.statusCheckRollup === null) return [];
   const contexts = obj(obj(commit.statusCheckRollup, `${label}.statusCheckRollup`).contexts, `${label}.statusCheckRollup.contexts`);
   return decodeGraphqlRollupContextNodes(nodes(contexts, `${label}.statusCheckRollup.contexts`, null), `${label}.statusCheckRollup.contexts`);

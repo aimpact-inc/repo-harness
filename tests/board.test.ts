@@ -10626,9 +10626,11 @@ describe('profile-split board gh batching and async watch (#4051)', () => {
         rollup.contexts.pageInfo = { hasNextPage: true, endCursor: 'rc-1' };
       },
     });
+    const pr1491HeadSha = JSON.parse(fixture('pull-requests-1474.graphql.json')).data.repository.pr1491.headRefOid as string;
     const gqlQueries: string[] = [];
     const restFileCalls: string[] = [];
     let rollupPageCalls = 0;
+    let rollupPageOid = pr1491HeadSha;
     const sources = createKeyedSources();
     let now = REPLAY_NOW;
     const runner: BoardCollectInput['gh_runner'] = args => {
@@ -10636,24 +10638,20 @@ describe('profile-split board gh batching and async watch (#4051)', () => {
         const q = args.find(arg => arg.startsWith('query='))?.slice('query='.length) ?? '';
         gqlQueries.push(q);
         if (args.includes('after=rc-1')) {
+          expect(args).toContain(`oid=${pr1491HeadSha}`);
           rollupPageCalls += 1;
           return {
             status: 0,
             stdout: JSON.stringify({
               data: {
                 repository: {
-                  pullRequest: {
-                    commits: {
-                      nodes: [{
-                        commit: {
-                          statusCheckRollup: {
-                            contexts: {
-                              pageInfo: { hasNextPage: false, endCursor: null },
-                              nodes: [{ context: 'Extra / Status', state: 'SUCCESS', createdAt: '2026-11-02T21:11:00Z', targetUrl: null }],
-                            },
-                          },
-                        },
-                      }],
+                  object: {
+                    oid: rollupPageOid,
+                    statusCheckRollup: {
+                      contexts: {
+                        pageInfo: { hasNextPage: false, endCursor: null },
+                        nodes: [{ context: 'Extra / Status', state: 'SUCCESS', createdAt: '2026-11-02T21:11:00Z', targetUrl: null }],
+                      },
                     },
                   },
                 },
@@ -10669,6 +10667,11 @@ describe('profile-split board gh batching and async watch (#4051)', () => {
     expect(rollupPageCalls).toBe(1);
     expect(restFileCalls).toEqual([]);
     expect(first.pull_requests.some(pr => pr.number === 1491)).toBe(true);
+
+    // A mismatched commit OID on a paginated rollup page fails closed with BoardSourceError.
+    rollupPageOid = 'f'.repeat(40);
+    await expect(collectBoardThroughAsync({ ...input, gh_runner: runner, now: () => now }, createKeyedSources())).rejects.toThrow(BoardSourceError);
+    rollupPageOid = pr1491HeadSha;
 
     // Second warm read omits unchanged merged PR #1462 from PULL_REQUESTS_QUERY.
     gqlQueries.length = 0;

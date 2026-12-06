@@ -107,12 +107,15 @@ export const PR_COMMENTS_QUERY = `query($owner: String!, $name: String!, $number
   }
 }`;
 
-export const PR_ROLLUP_QUERY = `query($owner: String!, $name: String!, $number: Int!, $after: String!) {
+export const PR_ROLLUP_QUERY = `query($owner: String!, $name: String!, $oid: GitObjectID!, $after: String!) {
   repository(owner: $owner, name: $name) {
-    pullRequest(number: $number) {
-      commits(last: 1) { nodes { commit { statusCheckRollup {
-        contexts(first: 100, after: $after) { pageInfo { hasNextPage endCursor } ${ROLLUP_CONTEXT_NODES} }
-      } } } }
+    object(oid: $oid) {
+      ... on Commit {
+        oid
+        statusCheckRollup {
+          contexts(first: 100, after: $after) { pageInfo { hasNextPage endCursor } ${ROLLUP_CONTEXT_NODES} }
+        }
+      }
     }
   }
 }`;
