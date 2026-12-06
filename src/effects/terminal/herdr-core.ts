@@ -1,6 +1,8 @@
 import { execFile, spawn, spawnSync, type ExecFileException, type SpawnSyncOptionsWithStringEncoding, type SpawnSyncReturns } from 'child_process';
 import { dlopen, ptr } from 'bun:ffi';
 import { createInterface } from 'readline';
+import { realpathSync } from 'fs';
+import { basename, dirname } from 'path';
 import type {
   AdvisorTimerHostPortsV1,
   AdvisorTimerTerminalV1,
@@ -16,7 +18,8 @@ import { NOTIFY_SECRET_KEYS } from '../../core/decision/notify-secret-keys';
 import { HC_LOCAL_ADDRESS, isRemoteHcAddress } from '../../core/terminal/hc-address';
 import { parseWindowsFiletime, readSessionProcessIdentity } from './task-session-io';
 import { configuredGitBinary, resolveGitCommonDirectory } from '../git/common-directory';
-import { withoutRepositorySelectingGitEnv } from '../git/runner';
+import { gitExecFileSync, withoutRepositorySelectingGitEnv } from '../git/runner';
+import { withoutOsc7577Token } from './osc7577';
 
 /**
  * herdr-core transport: typed `hc` CLI calls with `--json`, its event stream, and `herdr-app do` for pane
@@ -48,13 +51,14 @@ export class HerdrCoreError extends Error {
   }
 }
 
-export const HERDR_SPACE_MISMATCH_CODE = 'seat_space_mismatch' as const;
+export const HERDR_SPACE_MISSING_CODE = 'seat_space_missing' as const;
 
-export class HerdrSpaceMismatchError extends Error {
-  readonly code = HERDR_SPACE_MISMATCH_CODE;
+/** No local Herdr.app space has a folder in the repository of the seat folder (#4067). */
+export class HerdrSpaceMissingError extends Error {
+  readonly code = HERDR_SPACE_MISSING_CODE;
   constructor(message: string) {
     super(message);
-    this.name = 'HerdrSpaceMismatchError';
+    this.name = 'HerdrSpaceMissingError';
   }
 }
 
@@ -234,8 +238,9 @@ function environment(program: HerdrCoreProgram, options: HerdrCoreOptions): Node
   // A classic Herdr pane inside an hc terminal (or the reverse) is a nested multiplexer.
   if (env.HC_TERMINAL_ID && env.HERDR_ENV === '1') throw new HerdrCoreError(program, 'nested', undefined, undefined, 'HC_TERMINAL_ID and HERDR_ENV=1 are both set');
   // A call can start a stopped core. The core keeps this environment and gives it to every terminal it starts later.
-  const child = { ...env };
-  const windows = (options.platform ?? process.platform) === 'win32';
+  const platform = options.platform ?? process.platform;
+  const child = withoutOsc7577Token(env, platform);
+  const windows = platform === 'win32';
   for (const key of Object.keys(child)) {
     if (NOTIFY_SECRET_KEY_SET.has(windows ? key.toUpperCase() : key)) delete child[key];
   }
@@ -425,24 +430,13 @@ export function hcGet(terminalAddress: string, options: HerdrCoreOptions = {}): 
 }
 
 /**
- * The `herdr.space` label of the calling terminal (`HC_TERMINAL_ID`), or null when it has none (#3166). The caller can be
- * an ordinary Herdr.app shell with no repo-harness label, so this read skips the ownership check of `hcGet`; it reads
- * only the caller's own terminal and returns only that label.
- */
-export function hcCallerSpace(options: HerdrCoreOptions = {}): string | null {
-  const caller = (options.env ?? process.env).HC_TERMINAL_ID;
-  if (!caller) throw new HerdrCoreError('hc', 'invalid_address', undefined, undefined, 'HC_TERMINAL_ID is not set');
-  return terminal(hc('get', ['--', address(caller)], options)).labels[HERDR_APP_LABEL.space] ?? null;
-}
-
-/**
  * `hc run --bg`: start argv in a new terminal that carries `labels`. By default the caller's terminal is its
  * parent and the child ends with it; `noParent` starts it without a parent, so it outlives the caller. `parent` names
- * another parent terminal; with `outliveParent` the child keeps running when that parent's program ends.
+ * another parent terminal; with `outliveParent` the child keeps running when that parent's program ends. `keep` passes `--keep`.
  */
 export function hcRun(input: {
   readonly argv: readonly [string, ...string[]]; readonly labels: HcLabels; readonly name?: string; readonly cwd?: string; readonly noParent?: boolean;
-  readonly parent?: string; readonly outliveParent?: boolean;
+  readonly parent?: string; readonly outliveParent?: boolean; readonly keep?: boolean;
 }, options: HerdrCoreOptions = {}): HcTerminalSummary {
   const args = ['--bg', ...labelArgs(input.labels)];
   if (input.name !== undefined) args.push('--name', input.name);
@@ -450,6 +444,7 @@ export function hcRun(input: {
   if (input.noParent) args.push('--no-parent');
   if (input.parent !== undefined) args.push('--parent', input.parent);
   if (input.outliveParent) args.push('--outlive-parent');
+  if (input.keep) args.push('--keep');
   return terminalSummary(hc('run', [...args, '--', ...input.argv], options));
 }
 
@@ -714,11 +709,6 @@ export function herdrAppList(options: HerdrCoreOptions = {}): HerdrAppListResult
   return { spaces: result.spaces.map(herdrAppSpace) };
 }
 
-export interface HerdrSpaceTabsOptions extends HerdrCoreOptions {
-  /** When set, refuse a local space whose folder resolves to a different git common directory (#3973). */
-  readonly repoPath?: string;
-}
-
 function gitCommonDirectory(cwd: string, env: NodeJS.ProcessEnv | undefined): string | null {
   try {
     const gitEnv = withoutRepositorySelectingGitEnv(env);
@@ -728,27 +718,59 @@ function gitCommonDirectory(cwd: string, env: NodeJS.ProcessEnv | undefined): st
   }
 }
 
-/** Fail closed when a local Herdr space's configured folder belongs to a different repository than `repoPath`. */
-export function assertHerdrSpaceMatchesRepo(
-  space: HerdrAppSpace | undefined,
-  repoPath: string,
-  options: HerdrCoreOptions = {},
-): void {
-  if (space === undefined || space.machine !== null || space.folder === null || space.folder.trim() === '') return;
-  const targetCommonDir = gitCommonDirectory(repoPath, options.env);
-  const spaceCommonDir = gitCommonDirectory(space.folder, options.env);
-  if (targetCommonDir === null || spaceCommonDir === null || spaceCommonDir !== targetCommonDir) {
-    throw new HerdrSpaceMismatchError(
-      `Herdr space ${space.id} (${space.name}) belongs to ${space.folder}, not the repository of ${repoPath}. Pass the --space id of this repository.`,
-    );
+interface GitCheckout { readonly gitDir: string; readonly root: string }
+
+/** The real git directory and checkout root of `cwd`, or null outside a checkout (a bare repository included). */
+function gitCheckout(cwd: string, env: NodeJS.ProcessEnv | undefined): GitCheckout | null {
+  try {
+    const gitEnv = withoutRepositorySelectingGitEnv(env);
+    const lines = gitExecFileSync(['rev-parse', '--absolute-git-dir', '--show-toplevel'], {
+      cwd, gitBin: configuredGitBinary(gitEnv), env: gitEnv, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim().split('\n');
+    if (lines.length !== 2 || lines[0] === '' || lines[1] === '') return null;
+    return { gitDir: realpathSync(lines[0]!), root: realpathSync(lines[1]!) };
+  } catch {
+    return null;
   }
 }
 
-/** Read-only tabs of one Herdr space from `herdr-app ls`, or an empty list when the space is not yet listed. */
-export function herdrAppSpaceTabs(spaceId: string, options: HerdrSpaceTabsOptions = {}): readonly HerdrAppTab[] {
-  const space = herdrAppList(options).spaces.find(entry => entry.id === spaceId);
-  if (options.repoPath !== undefined) assertHerdrSpaceMatchesRepo(space, options.repoPath, options);
-  return space?.tabs ?? [];
+/** True when `folder` is the primary checkout root: its git directory is the common directory and it is its checkout root. */
+function isPrimaryCheckoutRoot(folder: string, commonDir: string, env: NodeJS.ProcessEnv | undefined): boolean {
+  const checkout = gitCheckout(folder, env);
+  if (checkout === null || checkout.gitDir !== commonDir) return false;
+  try { return realpathSync(folder) === checkout.root; } catch { return false; }
+}
+
+/**
+ * The checkout root that a missing-space error names: the primary checkout root when git can resolve it from the
+ * common directory (`<root>/.git`), else the checkout root of `folder`, else `folder`.
+ */
+function repositoryRootForError(folder: string, commonDir: string, env: NodeJS.ProcessEnv | undefined): string {
+  if (basename(commonDir) === '.git') return dirname(commonDir);
+  return gitCheckout(folder, env)?.root ?? folder;
+}
+
+/**
+ * The local Herdr.app space of the repository that holds `folder` (#4067): the one source of the seat space for
+ * every placement path. Herdr names a space after its first terminal, not after its folder, so the name and the
+ * caller's own space are never read. A space matches when its folder resolves to the same git common directory as
+ * `folder`. When several match: the space whose folder is the primary checkout root, then the active space, then
+ * the lowest id. Remote spaces never match. No match fails closed with `HerdrSpaceMissingError`.
+ */
+export function resolveRepositorySpace(folder: string, options: HerdrCoreOptions = {}): HerdrAppSpace {
+  const target = gitCommonDirectory(folder, options.env);
+  if (target === null) throw new HerdrSpaceMissingError(`No Herdr.app space: ${folder} is not in a git repository.`);
+  const matches = herdrAppList(options).spaces
+    .filter(space => space.machine === null && space.folder !== null && space.folder.trim() !== '')
+    .filter(space => gitCommonDirectory(space.folder!, options.env) === target)
+    .map(space => ({ space, primary: isPrimaryCheckoutRoot(space.folder!, target, options.env) }));
+  if (matches.length === 0) {
+    const root = repositoryRootForError(folder, target, options.env);
+    throw new HerdrSpaceMissingError(`No Herdr.app space has its folder in the repository ${root}. Open a Herdr.app space on ${root}, then retry. No seat started.`);
+  }
+  matches.sort((a, b) => Number(b.primary) - Number(a.primary) || Number(b.space.active) - Number(a.space.active)
+    || (a.space.id < b.space.id ? -1 : a.space.id > b.space.id ? 1 : 0));
+  return matches[0]!.space;
 }
 
 const TAB_SUFFIX = /^(?:[2-9]|[1-9][0-9]+)$/u;
@@ -932,12 +954,25 @@ export function executeHerdrSeatPlacement(placement: HerdrSeatPlacement, options
   return { space: placement.space, tab: placement.tabId, terminal: created.address };
 }
 
+const SHELL_NAMES: ReadonlySet<string> = new Set([
+  'zsh', 'bash', 'sh', 'fish', 'dash', 'ash', 'ksh', 'tcsh', 'csh', 'nu', 'pwsh', 'powershell', 'cmd', 'cmd.exe',
+]);
+
+/** True when hc reports that the foreground process is the terminal's own interactive shell (no foreground job running, #4043). */
+function isShellAtPrompt(terminal: HcTerminal): boolean {
+  if (terminal.pid === null || terminal.foreground === null) return false;
+  if (terminal.foreground.pid !== terminal.pid) return false;
+  const base = terminal.foreground.name.replace(/^-+/u, '').split(/[\\/]/u).at(-1)?.toLowerCase() ?? '';
+  return SHELL_NAMES.has(base);
+}
+
 /** The single seat-terminal mapping for board reads, closeout selection and the observer. */
 export function boardSeatTerminals(terminals: readonly (HcTerminal & { readonly agent: string | null })[]): BoardSeatTerminalReadV1[] {
   return terminals.filter(terminal => terminal.labels[RH_LABEL.service] === undefined).map(terminal => ({
     address: terminal.address, name: terminal.name, agent: terminal.agent, state: terminal.state, status: terminal.status?.state ?? null,
     status_kind: terminal.status?.kind ?? null, status_msg: terminal.status?.msg ?? null, status_ms: terminal.status_ms ?? null,
-    turn: terminal.turn, cwd: terminal.cwd ?? null, foreground_cwd: terminal.foreground?.cwd ?? null, where: terminal.labels[HERDR_APP_LABEL.where] ?? null,
+    turn: terminal.turn, cwd: terminal.cwd ?? null, foreground_cwd: terminal.foreground?.cwd ?? null, foreground_is_shell: isShellAtPrompt(terminal),
+    where: terminal.labels[HERDR_APP_LABEL.where] ?? null,
     agent_pid: terminal.foreground?.pid ?? terminal.pid,
     labels: { seat: terminal.labels[RH_LABEL.seat], issue: terminal.labels[RH_LABEL.issue], pr: terminal.labels[RH_LABEL.pr], parent: terminal.labels[RH_LABEL.parent] },
   }));
@@ -1302,7 +1337,7 @@ export function attentionHostPorts(options: HerdrCoreOptions = {}): AttentionHos
       const parent = orchestrators.length === 1 ? orchestrators[0]!.address : undefined;
       try {
         const run = parent === undefined ? { noParent: true } : { parent, outliveParent: true };
-        return { status: 'started', address: hcRun({ argv: [...argv], labels: scoped(scope), cwd, ...run }, options).address };
+        return { status: 'started', address: hcRun({ argv: [...argv], labels: scoped(scope), cwd, ...run, keep: true }, options).address };
       } catch (error) { return failed(error); }
     },
     send: (terminal, text) => {
@@ -1391,7 +1426,7 @@ export function advisorTimerHostPorts(options: AdvisorTimerHostPortsOptions = {}
       const parent = orchestrators.length === 1 ? orchestrators[0]!.address : undefined;
       try {
         const run = parent === undefined ? { noParent: true } : { parent, outliveParent: true };
-        return { status: 'started', address: hcRun({ argv: [...argv], labels: scoped(repository), cwd, ...run }, startOptions).address };
+        return { status: 'started', address: hcRun({ argv: [...argv], labels: scoped(repository), cwd, ...run, keep: true }, startOptions).address };
       } catch (error) { return failed(error); }
     },
     send: (terminal, text) => {

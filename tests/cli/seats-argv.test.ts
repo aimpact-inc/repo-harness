@@ -235,7 +235,7 @@ function withAgySeat(callback: (fixture: AgyFixture) => void) {
     const tab = join(home, "tab.json");
     writeFileSync(join(bin, "herdr-app"), `#!${process.execPath}
 if (process.argv[2] === 'ls') {
-  console.log(JSON.stringify({ spaces: [] }));
+  console.log(JSON.stringify({ spaces: [{ id: 'sp1', name: 'rh', folder: ${JSON.stringify(cwd)}, machine: null, active: true, tabs: [] }] }));
   process.exit(0);
 }
 const args = JSON.parse(process.argv[4]);
@@ -252,7 +252,7 @@ console.log(JSON.stringify({ tab: 'tb1', terminal: 't9', args }));
 }
 
 function agyTabArgs(cwd: string, task = "Private first turn"): string[] {
-  return ["launch", "advisor", "--space", "sp1", "--cwd", cwd, "--task", task, "--json"];
+  return ["launch", "advisor", "--cwd", cwd, "--task", task, "--json"];
 }
 
 describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
@@ -744,7 +744,7 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
     const labels = ["--repository-id", "1186405141", "--pr", "42", "--json"];
     for (const args of [
       ["argv", "gatekeeper", ...labels],
-      ["launch", "gatekeeper", ...labels, "--space", "sp1", "--cwd", f.cwd, "--task", "Review packet"],
+      ["launch", "gatekeeper", ...labels, "--cwd", f.cwd, "--task", "Review packet"],
     ]) {
       const refused = f.run(args);
       expect(refused.status, args[0]).toBe(1);
@@ -820,7 +820,7 @@ try {
     expect(existsSync(join(f.home, ".gemini", "config", "agents"))).toBe(false);
     expect(existsSync(join(f.home, ".repo-harness", "seats", "agy"))).toBe(false);
 
-    const res = f.run(["council", "--issue", "3377", "--members", "carbon", "--repository-id", "1186405141", "--space", "sp1", "--question", "Secret focus?", "--json"]);
+    const res = f.run(["council", "--issue", "3377", "--members", "carbon", "--repository-id", "1186405141", "--question", "Secret focus?", "--json"]);
     expect(res.status, res.stderr).toBe(0);
     const out = JSON.parse(res.stdout);
     expect(out.members[0]).toMatchObject({ member: "carbon", runtime: "agy", model: "gemini-4-carbon-high" });
@@ -839,7 +839,7 @@ try {
     expect(parsedSettings.permissions.deny).toEqual(expect.arrayContaining(["command(rh publication merge)", "command(rh board merge)", "command(gh pr merge)", "command(git reset --hard)"]));
 
     // Herdr failure redacts the private task in stderr.
-    const failed = f.run(["council", "--issue", "3377", "--members", "carbon", "--qualifier", "b", "--repository-id", "1186405141", "--space", "sp1", "--question", "Secret focus?"], { AGY_HERDR_FAIL: "1" });
+    const failed = f.run(["council", "--issue", "3377", "--members", "carbon", "--qualifier", "b", "--repository-id", "1186405141", "--question", "Secret focus?"], { AGY_HERDR_FAIL: "1" });
     expect([failed.status, JSON.parse(failed.stderr).error]).toEqual([1, "seat_tab_unknown"]);
     expect(failed.stderr).not.toContain("Secret focus?");
     rmSync(dirname(out.members[0].out_path), { recursive: true, force: true });
@@ -2614,7 +2614,6 @@ if (cmd === 'tab.new') {
       expect(councilError("--issue", "42", "--members", "fable,fable", "--dry-run")).toBe("council_member_invalid");
       expect(councilError("--issue", "42", "--members", "fable", "--dry-run")).toBe("repository_id_required");
       const labels = ["--issue", "42", "--members", "fable", "--repository-id", "19"];
-      expect(councilError(...labels)).toBe("seat_space_missing");
       expect(councilError(...labels, "--parent", "0", "--dry-run")).toBe("label_value_invalid");
       expect(councilError("--issue", "42", "--members", "fable,carbon", "--repository-id", "19", "--out", "/tmp/a.md", "--dry-run")).toBe("council_launch_invalid");
     }));
@@ -2629,7 +2628,7 @@ if (cmd === 'tab.new') {
     }
   });
 
-  test("seats launch opens the seats argv launch in a Herdr.app tab and fails closed without a space or a tab (#3166)", () => {
+  test("seats launch opens the seats argv launch in the Herdr.app space of its repository and fails closed without one or a tab (#3166, #4067)", () => {
     withHome(defaultSeatsConfig("magpie"), (home) => {
       withRepository(home, "rh", (repo, worktree) => {
         // A fake hc and a fake herdr-app first on PATH: no real terminal or tab is touched.
@@ -2662,45 +2661,48 @@ if (cmd === 'tab.new') {
         const argvLaunch = JSON.parse(seats({}, ["argv", ...labels, "--json"]).stdout);
         const launchArgs = [...labels, "--cwd", worktree, "--task", "Task: issue #1473"];
 
-        // The space comes from the herdr.space label of the calling terminal, which may carry no repo-harness label (an
-        // ordinary Herdr.app shell); the tab gets the seats argv argv and its issue tab name (#1473).
-        const opened = seats({ HC_TERMINAL_ID: "t5", FAKE_SPACE: "sp1" }, ["launch", ...launchArgs]);
-        expect([opened.status, JSON.parse(opened.stdout).placement, opened.calls[0]]).toEqual([0, { tab: "tb1", terminal: "t9" }, "hc get --json -- t5"]);
-        expect(opened.calls.slice(1).map(line => line.split(" ").slice(0, 3).join(" "))).toEqual(["herdr-app ls", "herdr-app do tab.new", "hc get --json"]);
-        expect(opened.calls[3]).toBe("hc get --json -- t9");
-        expect(JSON.parse(opened.calls[2]!.slice("herdr-app do tab.new ".length))).toEqual({
-          name: "#1473", space: "sp1", folder: worktree, argv: argvLaunch.argv, task: "Task: issue #1473", focus: false });
-
-        // No --space and a caller without a herdr.space label, a blank caller label, or a blank --space: no tab and no headless terminal.
-        for (const [env, space] of [[{}, []], [{ HC_TERMINAL_ID: "t5" }, []], [{ HC_TERMINAL_ID: "t5", FAKE_SPACE: " " }, []], [{}, ["--space", " "]]] as [Record<string, string>, string[]][]) {
-          const missing = seats(env, ["launch", ...launchArgs, ...space]);
-          expect([missing.status, missing.error, missing.calls.filter(line => !line.startsWith("hc get "))]).toEqual([1, "seat_space_missing", []]);
-        }
-
-        // Herdr.app refuses the tab after ls succeeds: the launch fails closed as seat_tab_unknown and never falls back to hc run.
-        const refused = seats({ FAKE_HERDR_FAIL: "1" }, ["launch", ...launchArgs, "--space", "mini-cf/sp2"]);
-        expect([refused.status, refused.error, refused.calls.map(line => line.split(" ").slice(0, 3).join(" "))]).toEqual([1, "seat_tab_unknown", ["herdr-app ls", "herdr-app do tab.new"]]);
-        // Herdr.app ls fails before any mutation: fails closed as seat_tab_failed without sending tab.new.
-        const lsFailed = seats({ FAKE_HERDR_LS_FAIL: "1" }, ["launch", ...launchArgs, "--space", "sp1"]);
-        expect([lsFailed.status, lsFailed.error, lsFailed.calls]).toEqual([1, "seat_tab_failed", ["herdr-app ls"]]);
-        // No herdr-app on PATH: no request was sent, so the tab surely does not exist.
-        const absent = seats({ PATH: `${piBin}${delimiter}${join(home, ".quota-bin")}${delimiter}${dirname(process.execPath)}${delimiter}/bin${delimiter}/usr/bin` }, ["launch", ...launchArgs, "--space", "sp1"]);
-        expect([absent.status, absent.error, absent.calls]).toEqual([1, "seat_tab_failed", []]);
-
-        // Space guard (#3973): matching main checkout allows launch from linked worktree; another repository fails closed before tab.new.
+        // The space comes from the seat folder's repository, never from its name or the caller's own space (#4067).
         const otherRepo = join(home, "other-repo");
         mkdirSync(otherRepo);
         git(otherRepo, "init");
-        const spaceLayout = JSON.stringify({
-          spaces: [
-            { id: "sp-same", name: "rh", folder: repo, machine: null, active: true, tabs: [] },
-            { id: "sp-other", name: "other", folder: otherRepo, machine: null, active: false, tabs: [] },
-          ],
-        });
-        const matched = seats({ FAKE_HERDR_LS_JSON: spaceLayout }, ["launch", ...launchArgs, "--space", "sp-same"]);
-        expect(matched.status).toBe(0);
-        const mismatched = seats({ FAKE_HERDR_LS_JSON: spaceLayout }, ["launch", ...launchArgs, "--space", "sp-other"]);
-        expect([mismatched.status, mismatched.error, mismatched.calls]).toEqual([1, "seat_space_mismatch", ["herdr-app ls"]]);
+        const layout = (...spaces: unknown[]) => ({ FAKE_HERDR_LS_JSON: JSON.stringify({ spaces }) });
+        const same = { id: "sp-same", name: "repo-harness-wt-4043", folder: repo, machine: null, active: false, tabs: [] };
+        const misnamed = { id: "sp-misnamed", name: basename(repo), folder: otherRepo, machine: null, active: true, tabs: [] };
+        const withSpace = layout(misnamed, same);
+        // The tab gets the seats argv argv and its issue tab name (#1473) in the space whose folder is this repository.
+        const opened = seats({ ...withSpace, HC_TERMINAL_ID: "t5" }, ["launch", ...launchArgs]);
+        expect([opened.status, JSON.parse(opened.stdout).placement, JSON.parse(opened.stdout).space]).toEqual([0, { tab: "tb1", terminal: "t9" }, "sp-same"]);
+        expect(opened.calls.map(line => line.split(" ").slice(0, 3).join(" "))).toEqual(["herdr-app ls", "herdr-app do tab.new", "hc get --json"]);
+        expect(opened.calls[2]).toBe("hc get --json -- t9");
+        expect(JSON.parse(opened.calls[1]!.slice("herdr-app do tab.new ".length))).toEqual({
+          name: "#1473", space: "sp-same", folder: worktree, argv: argvLaunch.argv, task: "Task: issue #1473", focus: false });
+
+        // No space of this repository (none, a space named after it with another folder, a remote space): no tab and no headless terminal.
+        for (const env of [layout(), layout(misnamed), layout({ ...same, id: "mini-cf/sp2", machine: "mini-cf" })]) {
+          const missing = seats(env, ["launch", ...launchArgs]);
+          expect([missing.status, missing.error, missing.calls]).toEqual([1, "seat_space_missing", ["herdr-app ls"]]);
+        }
+        // `rh seats space` prints the same selection for the orchestrator and advisor start skills.
+        const herdrSpace = (env: Record<string, string>) => spawnSync(process.execPath, [CLI, "seats", "space", "--cwd", worktree], { cwd: home, encoding: "utf8",
+          env: { ...base, ...registryEnv(home), PATH: `${bin}${delimiter}${dirname(process.execPath)}${delimiter}/bin${delimiter}/usr/bin`, ...env } });
+        const shown = herdrSpace(withSpace);
+        expect([shown.status, JSON.parse(shown.stdout)]).toEqual([0, { ok: true, id: "sp-same", name: "repo-harness-wt-4043", folder: repo }]);
+        const notShown = herdrSpace(layout(misnamed));
+        expect([notShown.status, notShown.stdout, JSON.parse(notShown.stderr).error]).toEqual([1, "", "seat_space_missing"]);
+        // The caller cannot pick the space any more.
+        const pinned = spawnSync(process.execPath, [CLI, "seats", "launch", ...launchArgs, "--space", "sp-same"], { cwd: repo, encoding: "utf8",
+          env: { ...base, ...registryEnv(home), PATH: `${bin}${delimiter}${piBin}${delimiter}${dirname(process.execPath)}${delimiter}/bin${delimiter}/usr/bin` } });
+        expect([pinned.status, pinned.stderr]).toEqual([1, expect.stringContaining("unknown option '--space'")]);
+
+        // Herdr.app refuses the tab after ls succeeds: the launch fails closed as seat_tab_unknown and never falls back to hc run.
+        const refused = seats({ ...withSpace, FAKE_HERDR_FAIL: "1" }, ["launch", ...launchArgs]);
+        expect([refused.status, refused.error, refused.calls.map(line => line.split(" ").slice(0, 3).join(" "))]).toEqual([1, "seat_tab_unknown", ["herdr-app ls", "herdr-app do tab.new"]]);
+        // Herdr.app ls fails before any mutation: fails closed as seat_tab_failed without sending tab.new.
+        const lsFailed = seats({ FAKE_HERDR_LS_FAIL: "1" }, ["launch", ...launchArgs]);
+        expect([lsFailed.status, lsFailed.error, lsFailed.calls]).toEqual([1, "seat_tab_failed", ["herdr-app ls"]]);
+        // No herdr-app on PATH: no request was sent, so the tab surely does not exist.
+        const absent = seats({ PATH: `${piBin}${delimiter}${join(home, ".quota-bin")}${delimiter}${dirname(process.execPath)}${delimiter}/bin${delimiter}/usr/bin` }, ["launch", ...launchArgs]);
+        expect([absent.status, absent.error, absent.calls]).toEqual([1, "seat_tab_failed", []]);
       });
     });
   });
@@ -2825,8 +2827,8 @@ if (cmd === 'tab.new') {
 
         // 1. Two workers for #2479 and #2461 under --parent 2457 open distinct tabs #2479 and #2461 (no duplicate #2457).
         // Start w1 in the primary checkout (repo) while its PR lives in worktree (P1 trigger setup).
-        const w1 = JSON.parse(runSeats(["launch", "worker", "--repository-id", "1", "--parent", "2457", "--issue", "2479", "--space", "sp1", "--cwd", repo, "--task", "Task #2479"]).stdout);
-        const w2 = JSON.parse(runSeats(["launch", "worker", "--repository-id", "1", "--parent", "2457", "--issue", "2461", "--space", "sp1", "--cwd", repo, "--task", "Task #2461"]).stdout);
+        const w1 = JSON.parse(runSeats(["launch", "worker", "--repository-id", "1", "--parent", "2457", "--issue", "2479", "--cwd", repo, "--task", "Task #2479"]).stdout);
+        const w2 = JSON.parse(runSeats(["launch", "worker", "--repository-id", "1", "--parent", "2457", "--issue", "2461", "--cwd", repo, "--task", "Task #2461"]).stdout);
         expect([w1.tab, w2.tab]).toEqual(["#2479", "#2461"]);
         // Record w1 as a live hc worker terminal with cwd = worktree so standalone seats launch discovers it by cwd/pr.
         const stateAfterWorkers = JSON.parse(readFileSync(stateFile, "utf8"));
@@ -2837,22 +2839,22 @@ if (cmd === 'tab.new') {
         writeFileSync(stateFile, JSON.stringify(stateAfterWorkers));
 
         // 2. Launching gatekeeper and reviewer for PR #2485 joins #2479 (tb1) via hc.run with --cwd worktree (--keep --no-parent).
-        const gk = JSON.parse(runSeats(["launch", "gatekeeper", "--repository-id", "1", "--pr", "2485", "--space", "sp1", "--cwd", worktree, "--task", "Review PR#2485 gk"]).stdout);
-        const rv = JSON.parse(runSeats(["launch", "reviewer", "--repository-id", "1", "--pr", "2485", "--space", "sp1", "--cwd", worktree, "--task", "Review PR#2485 rv"]).stdout);
+        const gk = JSON.parse(runSeats(["launch", "gatekeeper", "--repository-id", "1", "--pr", "2485", "--cwd", worktree, "--task", "Review PR#2485 gk"]).stdout);
+        const rv = JSON.parse(runSeats(["launch", "reviewer", "--repository-id", "1", "--pr", "2485", "--cwd", worktree, "--task", "Review PR#2485 rv"]).stdout);
         expect([gk.tab, rv.tab]).toEqual(["#2479", "#2479"]);
 
         // 3. Now #2479 has 3 panes (full): further review launches for PR #2485 open PR#2485, pack up to 3 panes, then open PR#2485 2.
-        const fb1 = JSON.parse(runSeats(["launch", "gatekeeper", "--repository-id", "1", "--pr", "2485", "--space", "sp1", "--cwd", worktree, "--task", "Fallback 1"]).stdout);
-        const fb2 = JSON.parse(runSeats(["launch", "gatekeeper", "--repository-id", "1", "--pr", "2485", "--space", "sp1", "--cwd", worktree, "--task", "Fallback 2"]).stdout);
-        const fb3 = JSON.parse(runSeats(["launch", "gatekeeper", "--repository-id", "1", "--pr", "2485", "--space", "sp1", "--cwd", worktree, "--task", "Fallback 3"]).stdout);
-        const fb4 = JSON.parse(runSeats(["launch", "gatekeeper", "--repository-id", "1", "--pr", "2485", "--space", "sp1", "--cwd", worktree, "--task", "Fallback 4"]).stdout);
+        const fb1 = JSON.parse(runSeats(["launch", "gatekeeper", "--repository-id", "1", "--pr", "2485", "--cwd", worktree, "--task", "Fallback 1"]).stdout);
+        const fb2 = JSON.parse(runSeats(["launch", "gatekeeper", "--repository-id", "1", "--pr", "2485", "--cwd", worktree, "--task", "Fallback 2"]).stdout);
+        const fb3 = JSON.parse(runSeats(["launch", "gatekeeper", "--repository-id", "1", "--pr", "2485", "--cwd", worktree, "--task", "Fallback 3"]).stdout);
+        const fb4 = JSON.parse(runSeats(["launch", "gatekeeper", "--repository-id", "1", "--pr", "2485", "--cwd", worktree, "--task", "Fallback 4"]).stdout);
         expect([fb1.tab, fb2.tab, fb3.tab, fb4.tab]).toEqual(["PR#2485", "PR#2485", "PR#2485", "PR#2485 2"]);
 
         // 4. Council packs 3 panes into 'council', then a subsequent council launch opens 'council 2'.
         // Even with DELAY_ADOPTION=1 (simulating async Herdr.app adoption during a single council run), a 2-pane council tab only admits 1 more pane before overflowing to 'council 2'.
-        runSeats(["council", "--issue", "42", "--members", "fable,carbon,astra", "--repository-id", "1", "--space", "sp1", "--out-dir", join(scratch, "c1")]);
-        runSeats(["council", "--issue", "43", "--members", "fable", "--repository-id", "1", "--space", "sp1", "--out-dir", join(scratch, "c2")]);
-        runSeats(["council", "--issue", "44", "--members", "fable,carbon,astra", "--repository-id", "1", "--space", "sp1", "--out-dir", join(scratch, "c3")], { DELAY_ADOPTION: "1" });
+        runSeats(["council", "--issue", "42", "--members", "fable,carbon,astra", "--repository-id", "1", "--out-dir", join(scratch, "c1")]);
+        runSeats(["council", "--issue", "43", "--members", "fable", "--repository-id", "1", "--out-dir", join(scratch, "c2")]);
+        runSeats(["council", "--issue", "44", "--members", "fable,carbon,astra", "--repository-id", "1", "--out-dir", join(scratch, "c3")], { DELAY_ADOPTION: "1" });
 
         const ops = readOps();
         const reviewerLaunch = (ops[3]![1].argv as string[]).at(-1);
@@ -4712,7 +4714,7 @@ describe("custom worker seats and rh seats add/set/remove (#3958)", () => {
     expect(parsed.argv).toContain("REPO_HARNESS_SEAT_EDIT_SCOPE=workspace");
     expect(parsed.argv[parsed.argv.indexOf("--model") + 1]).toBe("claude-opus-5-5-high");
 
-    const launched = f.run(["launch", "worker-claude", "--repository-id", "1186405141", "--issue", "3958", "--cwd", f.cwd, "--space", "sp1", "--task", "Implement #3958", "--json"]);
+    const launched = f.run(["launch", "worker-claude", "--repository-id", "1186405141", "--issue", "3958", "--cwd", f.cwd, "--task", "Implement #3958", "--json"]);
     expect(launched.status, launched.stderr).toBe(0);
     expect(JSON.parse(launched.stdout)).toMatchObject({
       ok: true,
@@ -4939,6 +4941,8 @@ console.log(JSON.stringify({ terminals: [{ address: "t42", name: "rh-w-3958", st
               HOME: home,
               REPO_HARNESS_HOME: join(home, ".repo-harness"),
               BUN_INSTALL: join(home, ".bun"),
+              // The Herdr space resolves through the seat folder's git repository (#4067); PATH holds only the fakes.
+              REPO_HARNESS_GIT_BIN: Bun.which("git")!,
               PATH: bin,
             },
             encoding: "utf8",
@@ -4949,7 +4953,7 @@ console.log(JSON.stringify({ terminals: [{ address: "t42", name: "rh-w-3958", st
         for (const args of [
           ["argv", "worker", "--json"],
           ["argv", "orchestrator", "--json"],
-          ["launch", "worker", "--space", "sp1", "--cwd", cwd, "--task", "Check host detection", "--json"],
+          ["launch", "worker", "--cwd", cwd, "--task", "Check host detection", "--json"],
         ]) {
           const res = runIsolated(args);
           expect([args.join(" "), res.status, JSON.parse(res.stderr).error]).toEqual([args.join(" "), 1, "seat_provider_unavailable"]);
@@ -4983,7 +4987,7 @@ process.exit(0);
         writeFakePi({ zaiReady: false });
         writeFileSync(join(bin, "herdr-app"), `#!${process.execPath}
 const args = process.argv.slice(2);
-if (args[0] === "ls") { console.log(JSON.stringify({ spaces: [{ id: "sp1", name: "work", tabs: [] }] })); process.exit(0); }
+if (args[0] === "ls") { console.log(JSON.stringify({ spaces: [{ id: "sp1", name: "work", folder: ${JSON.stringify(cwd)}, tabs: [] }] })); process.exit(0); }
 console.log(JSON.stringify({ tab: "tb1", pane: "pn1", terminal: "t1", space: "sp1" }));
 `, { mode: 0o755 });
         writeFileSync(join(bin, "hc"), `#!${process.execPath}
@@ -5110,7 +5114,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
         expect([missingClaude.status, JSON.parse(missingClaude.stderr).error]).toEqual([1, "seat_provider_unavailable"]);
         expect(JSON.parse(missingClaude.stderr).message).not.toContain("magpie");
 
-        const piLaunch = runIsolated(["launch", "worker", "--space", "sp1", "--cwd", cwd, "--task", "Run on Pi Magpie", "--json"]);
+        const piLaunch = runIsolated(["launch", "worker", "--cwd", cwd, "--task", "Run on Pi Magpie", "--json"]);
         expect(piLaunch.status, piLaunch.stderr).toBe(0);
         const piLaunchOut = JSON.parse(piLaunch.stdout);
         expect(piLaunchOut).toMatchObject({ ok: true, launch: { seat: "worker", runtime: "pi", source: "defaults" } });

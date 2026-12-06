@@ -20,7 +20,7 @@ import { SeatsConfigMigrationRequiredError } from '../../core/board/seats-settin
 import { shownModel, type SeatAccountQuotas, type SeatRouteV1 } from '../../core/board/seat-routing';
 import { ClaudeAgentTypesError, claudeHostAgentTypes } from '../../effects/board/claude-agent-types';
 import { RepoHarnessRegistryStrictError } from '../../effects/repo-registry';
-import { HERDR_APP_NOT_SENT, HerdrCoreError, HerdrSpaceMismatchError, boardHostPorts, buildHerdrSeatPlacement, executeHerdrSeatPlacement, hcCallerSpace, hcLabelPairs, herdrAppSpaceTabs, recordPendingTabPlacement, seatLoginShell, withPendingTabPlacements, type HerdrAppTab } from '../../effects/terminal/herdr-core';
+import { HERDR_APP_NOT_SENT, HerdrCoreError, HerdrSpaceMissingError, boardHostPorts, buildHerdrSeatPlacement, executeHerdrSeatPlacement, hcLabelPairs, recordPendingTabPlacement, resolveRepositorySpace, seatLoginShell, withPendingTabPlacements, type HerdrAppTab } from '../../effects/terminal/herdr-core';
 import { jsonlReviewLaunchArgv, matchingWorkerTerminals } from '../../effects/board/review';
 import { PiFleetRolesError, writePiFleetRoles } from '../../effects/board/pi-fleet-roles';
 import { PiShellError, assertPiShell } from '../../effects/board/pi-shell';
@@ -186,18 +186,9 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
   } };
 }
 
-/** The space of the calling terminal: Herdr.app writes it as a label on each terminal that a pane shows. */
-export function callerSpace(env: NodeJS.ProcessEnv): string | null {
-  try { return hcCallerSpace({ env }); } catch (error) {
-    if (error instanceof HerdrCoreError) throw new SeatsCommandError('seat_space_missing', `No Herdr.app space: hc cannot read the calling terminal (${error.message}). Pass --space <id>, or run the launch in a terminal that a Herdr.app pane shows.`);
-    throw error;
-  }
-}
-
 export interface SeatTabInput {
   readonly cwd: string;
   readonly task: string;
-  readonly space?: string;
   readonly focus: boolean;
 }
 
@@ -229,10 +220,6 @@ export async function seatTabLaunch(
   readonly launch: Omit<SeatLaunchResult, 'argv'> & { readonly argv?: readonly string[] }; readonly model: string | null;
   readonly modelField: string | null; readonly space: string; readonly placement: Record<string, unknown>;
 }> {
-  const space = input.space ?? callerSpace(env);
-  if (space === null || space.trim() === '') {
-    throw new SeatsCommandError('seat_space_missing', `No Herdr.app space: ${space === null ? 'the calling terminal has no herdr.space label, so no Herdr.app pane shows it' : 'the space is blank'}. Pass --space <id>, or run the launch in a terminal that a Herdr.app pane shows.`);
-  }
   const { launch, effective, effectiveId } = await effectiveSeatLaunch(seat, labels, env, input.cwd, { checkAvailability: true, providerUnavailable });
   const field = seatConfigField(effectiveId, 'model');
   const modelField = shownModel(field, effective.model) === field ? field : null;
@@ -241,9 +228,8 @@ export async function seatTabLaunch(
   const preferredTerminals = review && labels.repositoryId !== undefined
     ? reviewPreferredWorkers(labels, input.cwd, env)
     : undefined;
-  const { placement, tabName } = openSeatTab({
+  const { placement, tabName, space } = openSeatTab({
     ...(launch.tab === null ? {} : { name: launch.tab }),
-    space,
     folder: input.cwd,
     focus: input.focus,
     ...(preferredTerminals === undefined ? {} : { preferredTerminals }),
@@ -275,7 +261,7 @@ export async function seatTabLaunch(
 }
 
 interface SeatPlacementRequest {
-  readonly space: string;
+  /** The seat cwd; its repository selects the Herdr.app space (#4067). */
   readonly folder: string;
   readonly argv: readonly string[];
   readonly name?: string;
@@ -297,17 +283,17 @@ export function openSeatTab(
   modelField: string | null = null,
   privateTask = false,
   pendingByTab?: Map<string, Set<string>>,
-): { readonly placement: Record<string, unknown>; readonly tabName: string | null } {
-  const { space } = request;
+): { readonly placement: Record<string, unknown>; readonly tabName: string | null; readonly space: string } {
   const formatDetail = (error: HerdrCoreError) =>
     modelField !== null ? `${error.reason}. See ${modelField}` : privateTask ? error.reason : error.message;
+  let space: string;
   let tabs: readonly HerdrAppTab[];
   try {
-    tabs = herdrAppSpaceTabs(space, { env, repoPath: request.folder });
+    ({ id: space, tabs } = resolveRepositorySpace(request.folder, { env }));
   } catch (error) {
     if (!(error instanceof HerdrCoreError)) throw error;
     // `herdr-app ls` is read-only: no tab or split request was sent yet.
-    throw new SeatsCommandError('seat_tab_failed', `Herdr.app opened no tab in space ${space}: ${formatDetail(error)}. No seat started. Run the launch on the machine that shows the Herdr.app window.`);
+    throw new SeatsCommandError('seat_tab_failed', `Herdr.app opened no tab: ${formatDetail(error)}. No seat started. Run the launch on the machine that shows the Herdr.app window.`);
   }
   const effectiveTabs = pendingByTab === undefined ? tabs : withPendingTabPlacements(tabs, pendingByTab);
   try {
@@ -323,7 +309,7 @@ export function openSeatTab(
     });
     const raw = executeHerdrSeatPlacement(planned, { env });
     if (pendingByTab !== undefined) recordPendingTabPlacement(pendingByTab, planned, raw);
-    return { placement: sanitizePlacement(raw, privateTask), tabName: planned.tabName };
+    return { placement: sanitizePlacement(raw, privateTask), tabName: planned.tabName, space };
   } catch (error) {
     if (!(error instanceof HerdrCoreError)) throw error;
     const detail = formatDetail(error);
@@ -339,7 +325,7 @@ export function writeLaunchError(error: unknown): void {
   const code = error instanceof SeatsCommandError || error instanceof ClaudeAgentTypesError || error instanceof PiFleetRolesError || error instanceof PiShellError || error instanceof SeatPaneNameError
     || error instanceof RepoHarnessRegistryStrictError || error instanceof SeatsConfigMigrationRequiredError || error instanceof CouncilConsultError
     || error instanceof SeatsConfigurationError || error instanceof AgySeatSettingsError
-    || error instanceof AntigravityHooksPathError || error instanceof HerdrSpaceMismatchError ? error.code : 'seat_launch_failed';
+    || error instanceof AntigravityHooksPathError || error instanceof HerdrSpaceMissingError ? error.code : 'seat_launch_failed';
   process.stderr.write(`${JSON.stringify({ ok: false, error: code, message: (error as Error).message,
     ...(error instanceof SeatsConfigMigrationRequiredError ? { next_action: error.next_action } : {}) })}\n`);
   process.exitCode = 1;

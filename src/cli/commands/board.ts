@@ -37,6 +37,7 @@ import type { SeatsConfigV1 } from '../../core/board/seats-settings';
 import { busyRepositoryWorkerCount } from '../../core/board/desk';
 import { createAttentionEngineRunner } from '../../effects/board/attention-engine';
 import { AttentionWatchError, attentionLogPath, attentionQuotaWatcher, attentionReviewCollector, runAttentionWindow, serviceTerminalRepository, startAttentionWatch, type AttentionWindowReview } from '../../effects/board/attention-watch';
+import { HerdrSpaceMissingError } from '../../effects/terminal/herdr-core';
 import { evaluateBoardAttention, renderAttentionText } from '../../core/board/attention';
 import type { AdvisorTimerHostPortsV1, AttentionHostPortsV1, AttentionSentV1 } from '../../core/board/attention-delivery';
 import type { BoardHostPortsV1, BoardReapHostPortsV1, BoardSeatTerminalReadV1, BoardV1 } from '../../core/board/board';
@@ -79,7 +80,7 @@ import {
   type ScheduledOwnerDigestRunnerInput,
 } from '../../effects/board/owner-inbox';
 import { seatLaunch, SeatProviderUnavailableError } from './seats';
-import { runBoardCloseout, stopCodegraphServers } from '../../effects/board/closeout';
+import { runBoardCloseout } from '../../effects/board/closeout';
 import { formatBoardReapText } from '../../core/board/reap';
 import { runBoardReap } from '../../effects/board/reap';
 import { worktreeProcesses } from '../../effects/git/worktree-processes';
@@ -89,6 +90,7 @@ import { projectBoardRetro, type RetroEventV1, type RetroPullRequestInputV1 } fr
 import type { BoardPullRequestReadV1 } from '../../core/board/source';
 import { HOOK_EVENT_TELEMETRY_PATH, HOOK_EVENT_TELEMETRY_PROTOCOL } from '../hook/event-telemetry';
 import { ROUTES } from '../hook/route-registry';
+import { withOsc7577WatchLifecycle } from '../../effects/terminal/osc7577';
 import type { BoardCloseoutV1 } from '../../effects/board/closeout';
 import type { DispatchResultV1 } from '../../effects/board/dispatch';
 import type { DispatchSkipReason } from '../../core/board/dispatch';
@@ -109,7 +111,6 @@ interface AttentionOptions extends BoardOptions {
   readonly watch?: boolean;
   readonly deliver?: boolean;
   readonly review?: boolean;
-  readonly space?: string;
 }
 
 const CLI_ENTRY = fileURLToPath(new URL('../index.ts', import.meta.url));
@@ -274,7 +275,7 @@ const REVIEW_FRICTION: ReadonlySet<ReviewSkipReason> = new Set(['acceptance_unkn
 
 /** The closed error code of a refused board command; the message is free text and never leaves the command. */
 function boardErrorCode(error: Error): string {
-  if (error instanceof SeatProviderUnavailableError) return error.code;
+  if (error instanceof SeatProviderUnavailableError || error instanceof HerdrSpaceMissingError) return error.code;
   return error instanceof DispatchError ? 'dispatch_refused' : error instanceof BoardSourceError ? 'board_source_invalid' : 'board_collect_failed';
 }
 
@@ -303,7 +304,7 @@ function reviewEvents(result: ReviewResultV1): LifecycleEvent[] {
 export function closeoutEvents(result: BoardCloseoutV1): LifecycleEvent[] {
   const closed = [...result.panes.map(pane => ({ pane, pr: result.pr })), ...result.stale_terminals.map(pane => ({ pane, pr: null }))]
     .flatMap(({ pane, pr }) => pane.outcome === 'closed' && pane.seat !== null ? [seatEvent('close', pane.seat, { terminal: pane.address, pr })] : []);
-  const hooks = result.hook_summary !== null && result.worktree.checkout_present === false ? [{
+  const hooks = result.hook_summary !== null && result.worktree.path !== null && result.worktree.checkout_present === false ? [{
     kind: 'worktree.hook_summary' as const, worktree_id: basename(result.worktree.path), pr: result.pr, branch: result.hook_summary.branch, counts_by_code: result.hook_summary.counts_by_code,
   }] : [];
   return [...closed, ...hooks];
@@ -523,8 +524,7 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
     .description('Run the attention rules on the board of one parent issue (takes the board options --parent and --json)')
     .option('--watch', 'Stay resident: one board read per window (15 min while a worker seat runs, else 60 min); runs only in the terminal that `attention start` opens')
     .option('--deliver', 'With --watch: send the findings to the seat terminals with hc send')
-    .option('--review', 'With --watch --deliver: start review seats each window and collect finished receipts every 30 seconds (needs --space)')
-    .option('--space <id>', 'With --review: the Herdr space that receives the review tabs')
+    .option('--review', 'With --watch --deliver: start review seats each window and collect finished receipts every 30 seconds')
     .action(async (_options: AttentionOptions, command: Command) => {
       const options = command.optsWithGlobals<AttentionOptions>();
       if (options.watch === true) return watchAttention(options, host, attentionHost, notify);
@@ -537,15 +537,13 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
     });
   attention.command('start')
     .description('Start the resident watcher (--watch --deliver) of one parent issue in a new hc terminal, unless one is live (takes --parent)')
-    .option('--review', 'Start the watcher with --review (needs --space)')
-    .option('--space <id>', 'With --review: the Herdr space that receives the review tabs')
+    .option('--review', 'Start the watcher with --review')
     .action((_options: AttentionOptions, command: Command) => {
       try {
         assertBoardWriteSeat(process.env, 'board attention start');
         const options = command.optsWithGlobals<AttentionOptions>();
-        if (options.review === true && options.space === undefined) throw new AttentionWatchError('--review needs --space');
         const parent = parentNumber(options);
-        const result = startAttentionWatch({ parent, repository_id: readRepositoryId({ repo_root: process.cwd() }), repo_root: process.cwd(), cli: [process.execPath, CLI_ENTRY], host: attentionHost, ...(options.review === true ? { review_space: options.space } : {}) });
+        const result = startAttentionWatch({ parent, repository_id: readRepositoryId({ repo_root: process.cwd() }), repo_root: process.cwd(), cli: [process.execPath, CLI_ENTRY], host: attentionHost, ...(options.review === true ? { review: true } : {}) });
         process.stdout.write(`${result.started ? 'Started' : 'Already live:'} the attention watcher of #${parent} in hc terminal ${result.address}.\n`);
       } catch (error) {
         if (error instanceof BoardWriteSeatError) {
@@ -670,17 +668,16 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
     });
   declareCommandEnvironment(board.command('dispatch'), 'local')
     .description('Start a seat for each ready unit of the plan (takes --parent): worktree, claim comment on each open issue of the unit and worker tab, on the seat that the quota route names')
-    .requiredOption('--space <id>', 'Herdr space that receives the worker tabs')
     .option('--dry-run', 'Print the decision for each plan issue and start nothing')
     .option('--issues <n[,m,...]>', 'Start only the plan unit with exactly these issues (one singleton issue or a comma-separated bundle); each claim names the bundle when >1 issue, and nothing starts unless every open issue of the unit is ready')
     .option('--early-start', 'Allow the plan unit selected by --issues to start before its blockers close')
-    .action(async (options: { space: string; dryRun?: boolean; issues?: string; earlyStart?: boolean }, command: Command) => {
+    .action(async (options: { dryRun?: boolean; issues?: string; earlyStart?: boolean }, command: Command) => {
       if (options.earlyStart && options.issues === undefined) command.error('--early-start requires --issues');
       try {
         assertBoardWriteSeat(process.env, 'board dispatch');
         const parent = parentNumber(command.optsWithGlobals<BoardOptions>());
         const result = await runDispatch({
-          repo_root: process.cwd(), parent, space: options.space, host, dry_run: options.dryRun === true,
+          repo_root: process.cwd(), parent, host, dry_run: options.dryRun === true,
           bundle: options.issues === undefined ? null : bundleIssues(options.issues), earlyStart: options.earlyStart,
           launch: (seat, labels, cwd, preflight) => seatLaunch(seat, labels, process.env, cwd, undefined, preflight),
         });
@@ -699,24 +696,23 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
     });
   declareCommandEnvironment(board.command('review'), 'local')
     .description('Start the review seat of each ready, green pull request with no start marker for its head (takes --parent): marker comment and review tab in the writer worktree')
-    .requiredOption('--space <id>', 'Herdr space that receives the review tabs')
     .option('--pr <number>', 'Review this pull request only')
     .option('--gatekeeper-light', 'Use gatekeeper-light for the gatekeeper review row')
     .option('--dry-run', 'Print the decision for each pull request and start nothing')
-    .action(async (options: { space: string; pr?: string; gatekeeperLight?: boolean; dryRun?: boolean }, command: Command) => {
+    .action(async (options: { pr?: string; gatekeeperLight?: boolean; dryRun?: boolean }, command: Command) => {
       try {
         if (options.pr !== undefined && !/^[1-9][0-9]*$/u.test(options.pr)) throw new BoardCollectError('--pr must be a pull request number');
         const result = await runReview({
-          repo_root: process.cwd(), parent: parentNumber(command.optsWithGlobals<BoardOptions>()), space: options.space, host, dry_run: options.dryRun === true,
+          repo_root: process.cwd(), parent: parentNumber(command.optsWithGlobals<BoardOptions>()), host, dry_run: options.dryRun === true,
           ...(options.pr === undefined ? {} : { pr: Number(options.pr) }), gatekeeper_light: options.gatekeeperLight === true,
           launch: (seat, labels, cwd, route, probes) => seatLaunch(seat, labels, process.env, cwd, route, { probes }),
         });
         process.stdout.write(reviewText(result));
         if (options.dryRun !== true) recordLifecycleEvents(() => readRepositoryId({ repo_root: process.cwd() }), reviewEvents(result), process.env);
       } catch (error) {
-        if (!(error instanceof BoardCollectError || error instanceof BoardSourceError || error instanceof SeatProviderUnavailableError || error instanceof AutopilotError)) throw error;
+        if (!(error instanceof BoardCollectError || error instanceof BoardSourceError || error instanceof SeatProviderUnavailableError || error instanceof AutopilotError || error instanceof HerdrSpaceMissingError)) throw error;
         recordLifecycleEvents(() => readRepositoryId({ repo_root: process.cwd() }), [friction('board_review', { error_code: boardErrorCode(error) })], process.env);
-        process.stderr.write(`${JSON.stringify({ ok: false, error: error instanceof SeatProviderUnavailableError ? error.code : error.name, message: error.message })}\n`);
+        process.stderr.write(`${JSON.stringify({ ok: false, error: error instanceof SeatProviderUnavailableError || error instanceof HerdrSpaceMissingError ? error.code : error.name, message: error.message })}\n`);
         process.exitCode = 1;
       }
     });
@@ -788,12 +784,12 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
         if (!/^[1-9][0-9]*$/u.test(options.pr)) throw new BoardCollectError('--pr must be a pull request number');
         const repo_root = process.cwd();
         const result = await runBoardCloseout({ repo_root, pr: Number(options.pr), host, caller_terminal: process.env.HC_TERMINAL_ID ?? null,
-          processes: worktreeProcesses, stopCodegraphServers,
+          processes: worktreeProcesses,
           summarizeHooks: worktree => summarizeWorktreeHooks(worktree, { path: HOOK_EVENT_TELEMETRY_PATH, protocol: HOOK_EVENT_TELEMETRY_PROTOCOL, routes: ROUTES }) });
         process.stdout.write(`${JSON.stringify(result)}\n`);
         if (result.capacity !== undefined) process.stderr.write(formatBoardWorkerCapacity(result.capacity));
         recordLifecycleEvents(() => readRepositoryId({ repo_root }), closeoutEvents(result), process.env);
-        if (result.panes.some(pane => pane.outcome === 'kept') || result.worktree.outcome !== 'removed' || result.codegraph_stop_failures.length > 0) process.exitCode = 1;
+        if (result.panes.some(pane => pane.outcome === 'kept') || result.worktree.outcome !== 'removed') process.exitCode = 1;
       } catch (error) {
         if (error instanceof BoardWriteSeatError) {
           writeBoardWriteSeatRefusal(error);
@@ -805,7 +801,7 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
       }
     });
   declareCommandEnvironment(board.command('reap'), 'local')
-    .description('Plan or close finished worker and review seats of this repository whose managed worktree root is gone (takes --apply and --json)')
+    .description('Plan or close finished worker and review seats of this repository whose managed worktree root is gone or whose bound PR is merged (takes --apply and --json)')
     .option('--apply', 'Re-check each selected seat immediately before closing it; without --apply only print the plan')
     .action(async (_options: { apply?: boolean }, command: Command) => {
       const options = command.optsWithGlobals<BoardOptions & { readonly apply?: boolean }>();
@@ -988,21 +984,18 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
 
 /** Build the attention watcher's review runner, reusing the window's locked board read (#3893). */
 export function reviewRunner(
-  options: Pick<AttentionOptions, 'deliver' | 'space'>,
+  options: Pick<AttentionOptions, 'deliver'>,
   parent: number,
   host: BoardHostPortsV1,
   overrides?: Partial<Pick<ReviewInput, 'repo_root' | 'launch' | 'gh_bin' | 'timeout_ms' | 'gh_runner' | 'readiness' | 'archctx' | 'now' | 'env' | 'ports'>>,
 ): AttentionWindowReview {
   if (options.deliver !== true) throw new AttentionWatchError('--review needs --deliver');
-  const space = options.space;
-  if (space === undefined) throw new AttentionWatchError('--review needs --space');
   const repoRoot = overrides?.repo_root ?? process.cwd();
   const launch: ReviewLaunch = overrides?.launch ?? ((seat, labels, cwd, route, probes) => seatLaunch(seat, labels, overrides?.env ?? process.env, cwd, route, { probes }));
   return (observe, lockedBoard) => runReview({
     ...overrides,
     repo_root: repoRoot,
     parent,
-    space,
     host,
     dry_run: false,
     observe,
@@ -1022,96 +1015,97 @@ async function watchAttention(
     const parent = parentNumber(options);
     const repositoryId = serviceTerminalRepository(parent, attentionHost);
     const repoRoot = process.cwd();
-    const review = options.review === true ? reviewRunner(options, parent, host, { repo_root: repoRoot }) : undefined;
-    const reviewCollect = review === undefined ? undefined : attentionReviewCollector(repositoryId, host, {
-      read: (seat, prNumber) => readSeatReceipt({ repoRoot, seat, prNumber }, agyReviewSource, repositoryId),
-      publish: (seat, prNumber, read) => publishSeatReceipt({ repoRoot, seat, prNumber }, read),
-      errorCode: error => error instanceof ReviewPublishError ? error.code : null,
-    });
-    const { readSeats, readQuota } = liveAttentionQuotaPorts(process.env);
-    // The watcher keeps one keyed source store for its process lifetime; each window reads the board once (under the review lock when --review is on) and passes that read to review.
-    const sources = createKeyedSources();
-    const runOwnerQuestionDefaults = options.deliver === true
-      ? createOwnerQuestionDefaultRunner(gitHubOwnerQuestionDefaultPorts(repoRoot))
-      : undefined;
-    const runEngine = options.deliver === true
-      ? createAttentionEngineRunner({
-        isAutopilotActive: () => {
-          const state = readAutopilotStateIfGitRepo(repoRoot)?.state;
-          return state !== undefined && isAutopilotEnabled(state);
-        },
-        sendToWorker: (terminal, text) => attentionHost.send(terminal, text),
-        markPrReady: (pr, repository) => {
-          runGhText({ repo_root: repoRoot }, ['pr', 'ready', String(pr), '--repo', repository]);
-        },
-        mergePr: (board, pr) => runBoardMerge({
-          repo_root: repoRoot,
-          parent,
-          host,
-          pr,
-          dry_run: false,
-          board,
-          repository_id: repositoryId,
-        }),
-        postIntegrationStatus: (pr, repository, body) =>
-          runGhText({ repo_root: repoRoot }, ['issue', 'comment', String(pr), '--repo', repository, '--body-file', '-'], body),
-        closeoutPr: async (pr) => {
-          const result = await runBoardCloseout({
-            repo_root: repoRoot,
-            pr,
-            host,
-            caller_terminal: process.env.HC_TERMINAL_ID ?? null,
-            processes: worktreeProcesses,
-            stopCodegraphServers,
-            summarizeHooks: worktree => summarizeWorktreeHooks(worktree, {
-              path: HOOK_EVENT_TELEMETRY_PATH,
-              protocol: HOOK_EVENT_TELEMETRY_PROTOCOL,
-              routes: ROUTES,
-            }),
-            fail_closed_on_ignored: true,
-          });
-          recordLifecycleEvents(() => repositoryId, closeoutEvents(result), process.env);
-          return result;
-        },
-        reapSeats: () => runBoardReap({
-          repo_root: repoRoot,
-          repository_id: String(repositoryId),
-          host,
-          apply: true,
-          caller_terminal: process.env.HC_TERMINAL_ID ?? null,
-          env: process.env,
-        }),
-        ...(notify === undefined ? {} : {
-          notifyUnknownMerge: async ({ repository, pr, parent: parentNum, message }) => {
-            await notify(process.env, buildMergeOutcomeUnknownNotifyEvent({
-              repository,
-              pr,
-              parent: parentNum,
-              message,
-            }));
+    await withOsc7577WatchLifecycle({ cwd: repoRoot }, async (signal) => {
+      const review = options.review === true ? reviewRunner(options, parent, host, { repo_root: repoRoot }) : undefined;
+      const reviewCollect = review === undefined ? undefined : attentionReviewCollector(repositoryId, host, {
+        read: (seat, prNumber) => readSeatReceipt({ repoRoot, seat, prNumber }, agyReviewSource, repositoryId),
+        publish: (seat, prNumber, read) => publishSeatReceipt({ repoRoot, seat, prNumber }, read),
+        errorCode: error => error instanceof ReviewPublishError ? error.code : null,
+      });
+      const { readSeats, readQuota } = liveAttentionQuotaPorts(process.env);
+      // The watcher keeps one keyed source store for its process lifetime; each window reads the board once (under the review lock when --review is on) and passes that read to review.
+      const sources = createKeyedSources();
+      const runOwnerQuestionDefaults = options.deliver === true
+        ? createOwnerQuestionDefaultRunner(gitHubOwnerQuestionDefaultPorts(repoRoot))
+        : undefined;
+      const runEngine = options.deliver === true
+        ? createAttentionEngineRunner({
+          isAutopilotActive: () => {
+            const state = readAutopilotStateIfGitRepo(repoRoot)?.state;
+            return state !== undefined && isAutopilotEnabled(state);
           },
-        }),
-      })
-      : undefined;
-    const input = {
-      parent, repository_id: repositoryId, deliver: options.deliver === true, review, log_path: attentionLogPath(repositoryId, parent),
-      review_collect: reviewCollect,
-      run_owner_question_defaults: runOwnerQuestionDefaults,
-      run_engine: runEngine,
-      observe_quota: attentionQuotaWatcher({ readQuota, readSeats }),
-      collect: () => collectBoardThrough({ repo_root: repoRoot, parent, host }, sources), host: attentionHost,
-      notify,
-      env: process.env,
-    };
-    // The sent slots live in this process only: a new watcher sends each open finding once.
-    let sent: AttentionSentV1 = new Map();
-    // A22 compares each board read with the one before; a window whose read failed keeps the older board.
-    let previous: BoardV1 | null = null;
-    for (;;) {
-      let read: BoardV1 | null = null;
-      sent = await runAttentionWindow({ ...input, collect: () => (read = input.collect()), previous, sent });
-      previous = read ?? previous;
-    }
+          sendToWorker: (terminal, text) => attentionHost.send(terminal, text),
+          markPrReady: (pr, repository) => {
+            runGhText({ repo_root: repoRoot }, ['pr', 'ready', String(pr), '--repo', repository]);
+          },
+          mergePr: (board, pr) => runBoardMerge({
+            repo_root: repoRoot,
+            parent,
+            host,
+            pr,
+            dry_run: false,
+            board,
+            repository_id: repositoryId,
+          }),
+          postIntegrationStatus: (pr, repository, body) =>
+            runGhText({ repo_root: repoRoot }, ['issue', 'comment', String(pr), '--repo', repository, '--body-file', '-'], body),
+          closeoutPr: async (pr) => {
+            const result = await runBoardCloseout({
+              repo_root: repoRoot,
+              pr,
+              host,
+              caller_terminal: process.env.HC_TERMINAL_ID ?? null,
+              processes: worktreeProcesses,
+              summarizeHooks: worktree => summarizeWorktreeHooks(worktree, {
+                path: HOOK_EVENT_TELEMETRY_PATH,
+                protocol: HOOK_EVENT_TELEMETRY_PROTOCOL,
+                routes: ROUTES,
+              }),
+              fail_closed_on_ignored: true,
+            });
+            recordLifecycleEvents(() => repositoryId, closeoutEvents(result), process.env);
+            return result;
+          },
+          reapSeats: () => runBoardReap({
+            repo_root: repoRoot,
+            repository_id: String(repositoryId),
+            host,
+            apply: true,
+            caller_terminal: process.env.HC_TERMINAL_ID ?? null,
+            env: process.env,
+          }),
+          ...(notify === undefined ? {} : {
+            notifyUnknownMerge: async ({ repository, pr, parent: parentNum, message }) => {
+              await notify(process.env, buildMergeOutcomeUnknownNotifyEvent({
+                repository,
+                pr,
+                parent: parentNum,
+                message,
+              }));
+            },
+          }),
+        })
+        : undefined;
+      const input = {
+        parent, repository_id: repositoryId, deliver: options.deliver === true, review, log_path: attentionLogPath(repositoryId, parent),
+        review_collect: reviewCollect,
+        run_owner_question_defaults: runOwnerQuestionDefaults,
+        run_engine: runEngine,
+        observe_quota: attentionQuotaWatcher({ readQuota, readSeats }),
+        collect: () => collectBoardThrough({ repo_root: repoRoot, parent, host }, sources), host: attentionHost,
+        notify,
+        env: process.env,
+      };
+      // The sent slots live in this process only: a new watcher sends each open finding once.
+      let sent: AttentionSentV1 = new Map();
+      // A22 compares each board read with the one before; a window whose read failed keeps the older board.
+      let previous: BoardV1 | null = null;
+      while (!signal.aborted) {
+        let read: BoardV1 | null = null;
+        sent = await runAttentionWindow({ ...input, collect: () => (read = input.collect()), previous, sent, signal });
+        previous = read ?? previous;
+      }
+    });
   } catch (error) {
     if (!(error instanceof BoardCollectError || error instanceof BoardSourceError || error instanceof AttentionWatchError)) throw error;
     process.stderr.write(`${JSON.stringify({ ok: false, error: error.name, message: error.message })}\n`);
@@ -1484,34 +1478,38 @@ async function watchAdvisorTimer(
   try {
     const repositoryId = advisorTimerTerminalRepository(advisorTimerHost);
     const repoRoot = process.cwd();
-    const config = createAdvisorTimerWatchConfig({
-      repository_id: repositoryId,
-      repo_root: repoRoot,
-      host,
-      advisor_timer_host: advisorTimerHost,
-    });
-    const runOwnerDigest = buildAdvisorTimerOwnerDigestRunner({
-      repo_root: repoRoot,
-      host,
-      env: process.env,
-      notify,
-      is_notify_configured: isOwnerNotifyConfigured,
-      times: digestTimes,
-    });
-    const runCapacitySnapshot = buildAdvisorTimerCapacitySnapshotRunner({
-      env: process.env,
-    });
-    for (;;) {
-      await runAdvisorTimerCycle({
-        repository_id: config.repository_id,
-        ...(config.repository === undefined ? {} : { repository: config.repository }),
-        tick: config.tick,
-        log_path: config.log_path,
-        run_owner_digest: runOwnerDigest,
-        subscribeIssueEvents: config.subscribe_issue_events,
+    await withOsc7577WatchLifecycle({ cwd: repoRoot }, async (signal) => {
+      const config = createAdvisorTimerWatchConfig({
+        repository_id: repositoryId,
+        repo_root: repoRoot,
+        host,
+        advisor_timer_host: advisorTimerHost,
       });
-      await runAdvisorTimerCapacitySnapshotSafely(runCapacitySnapshot, new Date());
-    }
+      const runOwnerDigest = buildAdvisorTimerOwnerDigestRunner({
+        repo_root: repoRoot,
+        host,
+        env: process.env,
+        notify,
+        is_notify_configured: isOwnerNotifyConfigured,
+        times: digestTimes,
+      });
+      const runCapacitySnapshot = buildAdvisorTimerCapacitySnapshotRunner({
+        env: process.env,
+      });
+      while (!signal.aborted) {
+        await runAdvisorTimerCycle({
+          repository_id: config.repository_id,
+          ...(config.repository === undefined ? {} : { repository: config.repository }),
+          tick: config.tick,
+          log_path: config.log_path,
+          run_owner_digest: runOwnerDigest,
+          subscribeIssueEvents: config.subscribe_issue_events,
+          signal,
+        });
+        if (signal.aborted) break;
+        await runAdvisorTimerCapacitySnapshotSafely(runCapacitySnapshot, new Date());
+      }
+    });
   } catch (error) {
     if (error instanceof OwnerInboxError) {
       process.stderr.write(`${JSON.stringify({ ok: false, error: error.code, message: error.message })}\n`);

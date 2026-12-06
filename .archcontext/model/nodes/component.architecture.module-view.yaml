@@ -9,6 +9,7 @@ summary: The read contract of the committed architecture modules. It holds the m
 responsibilities:
   - Build the module index, module detail and graph shapes from the committed architecture model.
   - Build bounded module review prompts for the module CLI and the operator architecture view.
+  - Select audience- and module-scoped architecture slices and render deterministic llms, llms-full and self-contained HTML views.
 source:
   include:
     - src/core/architecture/module-view.ts

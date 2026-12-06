@@ -31,7 +31,7 @@ import {
 import { seatRouteLabel, shownModel, type SeatRouteV1 } from '../../core/board/seat-routing';
 import { readAntigravityTranscriptBytes } from '../../effects/board/antigravity-transcript';
 import { setRepoHarnessPanePrefix } from '../../effects/repo-registry';
-import { HerdrCoreError, seatLoginShell } from '../../effects/terminal/herdr-core';
+import { HerdrCoreError, HerdrSpaceMissingError, resolveRepositorySpace, seatLoginShell } from '../../effects/terminal/herdr-core';
 import { SeatResetAckError, SeatResetError, ackSeatReset, readSeatSession, readTranscriptBytes, runSeatReset, seatResetRequestState, writeSeatHandoff, writeSeatResetRequest, type SeatRelaunch, type SeatResetNotify, type SeatResetTarget } from '../../effects/board/seat-reset';
 import { handoffIdentity, isResetSeat, seatHandoffPath, seatResetIdentity, seatResetSteps, type SeatResetIdentity } from '../../core/board/seat-reset';
 import { recordLifecycleEvents } from '../../effects/board/lifecycle-index';
@@ -43,7 +43,7 @@ import { SeatsCommandError, consultIssueNumber, labelInput, labelOwnTerminal, se
 import { runGhText } from '../../effects/board/collect';
 import { withSeatLine } from '../../core/board/seat-line';
 import { configuredSeats, probeClaudeResetStartup, quotaCheckedSeat, resolveCouncilMemberSeat } from './seats-runtime';
-import { callerSpace, effectiveSeatLaunch, openSeatTab, seatTabLaunch, writeLaunchError, type SeatLaunchPreflight, type SeatLaunchResult } from './seats-launch';
+import { effectiveSeatLaunch, openSeatTab, seatTabLaunch, writeLaunchError, type SeatLaunchPreflight, type SeatLaunchResult } from './seats-launch';
 
 export type { SeatLabelInput } from './seats-labels';
 
@@ -620,13 +620,12 @@ export function buildSeatsCommand(loadNotify?: () => Promise<SeatResetNotify>): 
     .description('Open a seat in a Herdr.app tab with the argv of seats argv; fails closed when Herdr.app opens no tab'))
     .requiredOption('--cwd <path>', 'Working directory of the seat, usually its worktree')
     .requiredOption('--task <text>', 'First message of the seat')
-    .option('--space <id>', 'Herdr space that receives the tab; default: the herdr.space label of the calling terminal')
     .option('--focus', 'Show the new tab at once')
     .option('--json', 'Print the launch, the space and the Herdr.app placement as JSON')
-    .action(async (seat: string, options: SeatLabelInput & { cwd: string; task: string; space?: string; focus?: boolean; json?: boolean }) => {
+    .action(async (seat: string, options: SeatLabelInput & { cwd: string; task: string; focus?: boolean; json?: boolean }) => {
       let result: Awaited<ReturnType<typeof seatTabLaunch>>;
       try {
-        result = await seatTabLaunch(seat, labelInput(options), { cwd: resolve(options.cwd), task: options.task, space: options.space, focus: options.focus === true }, providerUnavailable, process.env);
+        result = await seatTabLaunch(seat, labelInput(options), { cwd: resolve(options.cwd), task: options.task, focus: options.focus === true }, providerUnavailable, process.env);
       } catch (error) {
         writeLaunchError(error);
         return;
@@ -643,11 +642,24 @@ export function buildSeatsCommand(loadNotify?: () => Promise<SeatResetNotify>): 
       process.stdout.write(options.json === true ? `${JSON.stringify({ ok: true, ...shown, ...model }, null, 2)}\n`
         : `${JSON.stringify({ ok: true, seat, name: result.launch.name, tab: result.launch.tab, space: result.space, placement: result.placement, ...model, ...ownerOverride })}\n`);
     });
+  seats.command('space')
+    .description('Print the local Herdr.app space of the repository that holds --cwd: the space that every seat launch uses (#4067)')
+    .option('--cwd <path>', 'A folder in the repository; default: the current directory')
+    .action((options: { cwd?: string }) => {
+      try {
+        const { id, name, folder } = resolveRepositorySpace(resolve(options.cwd ?? process.cwd()));
+        process.stdout.write(`${JSON.stringify({ ok: true, id, name, folder })}\n`);
+      } catch (error) {
+        if (!(error instanceof HerdrSpaceMissingError || error instanceof HerdrCoreError)) throw error;
+        const code = error instanceof HerdrSpaceMissingError ? error.code : 'seat_tab_failed';
+        process.stderr.write(`${JSON.stringify({ ok: false, error: code, message: error.message })}\n`);
+        process.exitCode = 1;
+      }
+    });
   seats.command('council')
     .description(`Open 1 to 3 read-only council panes (${COUNCIL_MEMBERS.join(', ')}) for one issue and write proposals outside Git worktrees`)
     .requiredOption('--issue <number>', 'Issue number to consult on')
     .requiredOption('--members <csv>', `Comma-separated council members from: ${COUNCIL_MEMBERS.join(', ')}`)
-    .option('--space <id>', 'Herdr space that receives the tab; defaults to the herdr.space label of the calling terminal')
     .option('--parent <number>', 'Parent issue number')
     .option('--qualifier <word>', 'Optional pane and file suffix for a separate consultation')
     .option('--out-dir <path>', 'Proposal directory, defaults to rh-council/<repo>/ under the system temp directory')
@@ -656,15 +668,11 @@ export function buildSeatsCommand(loadNotify?: () => Promise<SeatResetNotify>): 
     .option('--repository-id <id>', 'GitHub numeric repository ID, defaults to the current checkout’s repository')
     .option('--dry-run', 'Print the resolved JSON without creating directories or opening tabs')
     .option('--json', 'Print the consultation as JSON')
-    .action(async (options: { issue: string; members: string; space?: string; parent?: string; qualifier?: string; outDir?: string; out?: string; question?: string; repositoryId?: string; dryRun?: boolean; json?: boolean }) => {
+    .action(async (options: { issue: string; members: string; parent?: string; qualifier?: string; outDir?: string; out?: string; question?: string; repositoryId?: string; dryRun?: boolean; json?: boolean }) => {
       const env = process.env;
       try {
         const members = parseCouncilMembers(options.members);
         const dryRun = options.dryRun === true;
-        const resolvedSpace = dryRun ? options.space : (options.space ?? callerSpace(env) ?? undefined);
-        if (!dryRun && (!resolvedSpace || resolvedSpace.trim() === '')) {
-          throw new SeatsCommandError('seat_space_missing', 'No Herdr.app space: pass --space <id>, or run the launch in a terminal that a Herdr.app pane shows.');
-        }
         const { seats: decodedSeats, overrides, enabled_runtimes, probes, agy_probe, pi_antigravity_path } = configuredSeats(env);
         const hasCouncilOverride = overrides.council !== undefined;
         const pendingCouncilByTab = new Map<string, Set<string>>();
@@ -675,7 +683,6 @@ export function buildSeatsCommand(loadNotify?: () => Promise<SeatResetNotify>): 
           parent: options.parent === undefined ? undefined : consultIssueNumber(options.parent, '--parent'),
           qualifier: options.qualifier,
           repositoryId: options.repositoryId,
-          space: resolvedSpace,
           outDir: options.outDir,
           out: options.out,
           question: options.question,

@@ -2166,7 +2166,7 @@ test('advisor-timer wakes <1s from hcEvents with reconnect/fallback, emits capac
   cleanupPaths.push(home);
   const logPath = advisorTimerLogPath(1186405141, { REPO_HARNESS_HOME: home });
   const sent: Array<{ readonly terminal: string; readonly text: string }> = [];
-  const reconciled: Array<{ readonly parent: number; readonly review_space: string }> = [];
+  const reconciled: Array<{ readonly parent: number; readonly repo_root: string }> = [];
 
   let clock = Date.parse('2026-12-02T10:00:00.000Z');
   startAutopilot({ repo_root: repo, source: AUTOPILOT_LOCAL_AUTHORITY, cadence_minutes: 60, now: new Date(clock) });
@@ -2226,9 +2226,8 @@ test('advisor-timer wakes <1s from hcEvents with reconnect/fallback, emits capac
       },
       isAdvisorInReset: () => false,
       readReadyUnits: () => readyUnits,
-      readOrchestratorSpace: address => address === 't61s' ? 'sp-orch' : null,
-      reconcileAttentionWatch: ({ parent, review_space }) => {
-        reconciled.push({ parent, review_space });
+      reconcileAttentionWatch: ({ parent, repo_root }) => {
+        reconciled.push({ parent, repo_root });
         return { address: `tw-${parent}`, started: true };
       },
     },
@@ -2264,7 +2263,7 @@ test('advisor-timer wakes <1s from hcEvents with reconnect/fallback, emits capac
     });
     await firstSubscribed;
     expect(subscribers[0]!.labels).toEqual({ [RH_LABEL.repository]: '1186405141' });
-    expect(reconciled).toEqual([{ parent: 3799, review_space: 'sp-orch' }]);
+    expect(reconciled).toEqual([{ parent: 3799, repo_root: repo }]);
 
     // Emit initial snapshot then advisor turn completion -> wakes cycle1 in <1s and clears advisor_busy defer on cycle2.
     const tStart = Date.now();
@@ -2343,7 +2342,7 @@ test('advisor-timer wakes <1s from hcEvents with reconnect/fallback, emits capac
     readyUnits = [];
 
     // 5. Fresh ticker startup reconciles active attention-watch even when the initial tick is not_due.
-    const startupReconciled: Array<{ readonly parent: number; readonly review_space: string }> = [];
+    const startupReconciled: Array<{ readonly parent: number; readonly repo_root: string }> = [];
     const startupTick = advisorTimerTicker({
       repository_id: 1186405141,
       repo_root: repo,
@@ -2359,15 +2358,14 @@ test('advisor-timer wakes <1s from hcEvents with reconnect/fallback, emits capac
           terminals: [fakeAdvisorTerminal('t61s', 'idle', 'orchestrator')],
         }),
         isAdvisorInReset: () => false,
-        readOrchestratorSpace: () => 'sp-orch',
-        reconcileAttentionWatch: ({ parent, review_space }) => {
-          startupReconciled.push({ parent, review_space });
+        reconcileAttentionWatch: ({ parent, repo_root }) => {
+          startupReconciled.push({ parent, repo_root });
           return { address: `tw-${parent}`, started: true };
         },
       },
     });
     expect(await startupTick(new Date(clock))).toMatchObject({ outcome: 'skipped', reason: 'not_due' });
-    expect(startupReconciled).toEqual([{ parent: 3799, review_space: 'sp-orch' }]);
+    expect(startupReconciled).toEqual([{ parent: 3799, repo_root: repo }]);
   } finally {
     abort.abort();
   }
@@ -2870,7 +2868,7 @@ test('formatCapacityReadyNotice, isStandaloneIssueReadyAfterIntake, and formatAd
     busy: 3,
     target: 5,
     ready_units: 2,
-  })).toBe('[rh-notice] capacity-ready #3799 repository=1186405141 workers=3/5 free=2 ready=2: run `rh board dispatch --parent 3799 --space <space>`.');
+  })).toBe('[rh-notice] capacity-ready #3799 repository=1186405141 workers=3/5 free=2 ready=2: run `rh board dispatch --parent 3799`.');
 
   expect(formatCapacityReadyNotice({
     repository_id: 1186405141,
@@ -3712,7 +3710,6 @@ process.exit(1);
           plans: [],
           complete: true,
         }),
-        readOrchestratorSpace: () => 'sp1',
         reconcileAttentionWatch: () => ({ address: 'w1', started: false }),
         readSeats: () => {
           readSeatsCalls += 1;

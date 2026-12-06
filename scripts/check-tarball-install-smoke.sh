@@ -335,7 +335,7 @@ if (plan.protocol !== 1 || plan.command !== "init" || plan.apply !== false) {
 }
 JS_EOF
 
-"$CLI" init --repo "$TARGET_REPO" --no-verify --no-codegraph --json >"$TMP_DIR/init-apply.json"
+"$CLI" init --repo "$TARGET_REPO" --no-verify --json >"$TMP_DIR/init-apply.json"
 
 git -C "$TARGET_REPO" config user.email "tarball-smoke@example.invalid"
 git -C "$TARGET_REPO" config user.name "repo-harness tarball smoke"
@@ -831,10 +831,10 @@ if [[ "$(bun -p 'process.platform')" == linux ]]; then
     # The global hook command must resolve the bundle from the same installed tarball.
     ln -s "$INSTALLED_ROOT" "$BUN_INSTALL/install/global/node_modules/$PACKAGE_NAME"
     cd "$TARGET_REPO"
-    "$CLI" install --target claude --profile cloud --no-cli --no-external-skills --no-codegraph --report-language en >"$TMP_DIR/cloud-install.log"
+    "$CLI" install --target claude --profile cloud --no-cli --no-external-skills --report-language en >"$TMP_DIR/cloud-install.log"
     "$CLI" doctor --json >"$TMP_DIR/cloud-doctor.json" || true
     set +e
-    "$CLI" board dispatch --parent 1 --space cloud-smoke 2>"$TMP_DIR/cloud-dispatch.err"
+    "$CLI" board dispatch --parent 1 2>"$TMP_DIR/cloud-dispatch.err"
     dispatch_status=$?
     set -e
     bun - "$HOME" "$TARGET_REPO" "$TMP_DIR" "$dispatch_status" <<'JS_EOF'

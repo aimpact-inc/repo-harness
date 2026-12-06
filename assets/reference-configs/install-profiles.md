@@ -16,7 +16,7 @@ through `ownerForInstallPath`.
 | Owner | Surfaces |
 |---|---|
 | `core` | The CLI, the Claude and Codex hook adapters with every hook route, the agent fleet files, the root router `repo-harness`, `repo-harness-check`, `repo-harness-test`, `repo-harness-issue-flow`, `repo-harness-ship`, `repo-harness-sharpen`, `repo-harness-reframe`, `repo-harness-autopilot`, the Herdr skill, Waza (`think`, `hunt`, `check`, `health` and the Waza rules files), and Mermaid. `repo-harness-setup`, `merge-gate` and `herdr` are explicit-only. |
-| `architecture` | `repo-harness-architecture`, `repo-harness-archimap`, and the CodeGraph CLI and MCP projection. |
+| `architecture` | `repo-harness-architecture` and `repo-harness-archimap`. |
 | `colab` | Optional. `colab-gpu-runner` and `colab-video-gen`. |
 | `cross-review` | `repo-harness-cross-review`. |
 | `mcp` | The guarded commands `mcp serve` and `mcp doctor`. No host file. |
@@ -118,11 +118,12 @@ candidate runtime keep the recorded profile. `--profile local` switches back.
 | `cloud` | `claude` only | `architecture,product`; `--plugins` and `--no-plugins` are refused | not installed; remote-only |
 
 The cloud profile installs the CLI, the six Claude hook routes, the agent
-fleet, the core skills, Waza, Mermaid, `repo-harness-product`, the
-architecture skills, and the CodeGraph CLI and MCP entry. It does not build a
-CodeGraph index: `rh init` or `rh arch codegraph` builds one when a task needs
-it. A host that switches from `local` to `cloud` keeps its Herdr skill copy and
-`hc`; the cloud profile only stops installing them.
+fleet, the core skills, Waza, Mermaid, `repo-harness-product`, and the
+architecture skills. It does not install CodeGraph or write host-config MCP
+entries, and it does not build a CodeGraph index: `rh arch codegraph ensure`
+builds one when a task needs it. A host that switches from `local` to `cloud`
+keeps its Herdr skill copy and `hc`; the cloud profile only stops installing
+them.
 
 Each command declares its environment (`local`, `cloud`, or `both`) at its
 Commander registration site in `src/cli/commands/` or `src/cli/index.ts`. On
@@ -223,7 +224,9 @@ With no install state, update fails before any write with
 `install --location` validates any recorded state before it writes. It does
 not change the selection.
 
-CodeGraph follows the `architecture` plugin. `--no-codegraph` is the opt-out.
+`rh` no longer writes host-config CodeGraph MCP entries; `rh update` runs a
+one-shot ledger-gated migration to remove unchanged `rh`-recorded CodeGraph
+host entries while keeping user-edited and unrecorded entries untouched.
 A repository whose `.ai/harness/policy.json` sets
 `tooling.codegraph.enabled: true` while the selection has no `architecture`
 fails with `install_plugin_unavailable`, and the error names the install
@@ -233,8 +236,7 @@ command that adds `architecture`. `--with-obsidian-skills` needs
 Update also reconciles the installed runtime dependency closure. It requires
 exact package-local `archctx` and `archctx-contracts` versions, ArchContext's
 exact package-local CodeGraph dependency, Node `>=22.22 <27`, and a successful
-archctx `capabilities --json` handshake. With `architecture`, update refreshes
-the exact global CodeGraph CLI and MCP. Waza and Mermaid are mutable
+archctx `capabilities --json` handshake. Waza and Mermaid are mutable
 third-party providers: `install` fetches them by default
 (`--no-external-skills` opts out), and `update` refreshes them only with
 `--with-external-skills`.
@@ -358,12 +360,14 @@ Pre-existing or changed external Skills stay untouched. Repository changes
 stay under the adoption transaction and Git rollback. Secrets and provider
 state are never included.
 
-An install, update, uninstall, rollback or global CodeGraph configure moves a
+An install, update, uninstall, or rollback moves a
 protocol 3 state once, under the runtime lock and before its transaction: a
 protocol 1 or 2 ledger becomes protocol 3 with every record kept (a protocol 1
 ledger gains an empty `paths` map, and both gain empty `retired` and `recovery`
 lists), the
-manifest's section records go to the host-file migrations, every other
+manifest's section records go to the host-file migrations, retired protocol 3
+CodeGraph launcher and package entries are validated and discarded without
+adopting or deleting the user's binary, every other
 manifest surface becomes a `created` record, each
 `agent-fleet-user-managed.json` entry becomes a `user_managed` record, the
 receipt goes, and the state becomes protocol 4.
@@ -378,14 +382,15 @@ Staging discovery and host discovery are separate: a Skill only under
 Skill must resolve to the selected staging entry. A selection change removes a
 registry entry only when this transaction owns the staging surface.
 
-CodeGraph configuration is a projected host-config surface with its
-owned-entry hash, owned by `architecture`. Reinstall refreshes that ownership
-only when the entry is new or already package-owned. An unrelated
-pre-existing MCP entry is never package-owned. A selection that drops
-`architecture` removes only the owned CodeGraph entries from
-`~/.codex/config.toml`, `~/.claude.json` and `~/.claude/settings.json`; the
-rest of each file stays. The ledger never records a shared config file as a
-whole file.
+`rh` no longer writes host-config CodeGraph MCP or permission entries on
+`rh install`, `rh init`, or `rh update`, and switching away from `architecture`
+does not remove CodeGraph entries. During `rh update`, a one-shot ledger-gated
+migration removes only unchanged `rh`-recorded CodeGraph entries for the
+selected `--target` (`~/.codex/config.toml`, `~/.claude.json`,
+`~/.claude/settings.json`, or Antigravity `mcp_config.json`) while keeping
+user-edited and unrecorded entries untouched. `rh update --dry-run` previews
+those pending retirements without writing. The ledger never records a shared
+config file as a whole file.
 
 Install and benchmark transactions must bind `BUN_INSTALL` to the selected
 host home. `HOME` alone does not isolate the Bun global install when the

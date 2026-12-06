@@ -10,9 +10,7 @@
 
 import { Command } from 'commander';
 import { declareCommandEnvironment } from '../installer/command-environment';
-import { globalRuntimeScope, withRuntimeTransactionLock } from '../../effects/locking/runtime-transaction-lock';
-import type { CodegraphHostTarget } from '../../core/architecture/contracts';
-import type { CodegraphConfigureLocation, CodegraphConfigureResult, CodegraphEnsureResult } from '../tools/codegraph';
+import type { CodegraphEnsureResult } from '../tools/codegraph';
 
 interface CodegraphEnsureCliOptions {
   json?: boolean;
@@ -20,13 +18,6 @@ interface CodegraphEnsureCliOptions {
   init?: boolean;
   sync?: boolean;
   installDeps?: boolean;
-  repo?: string;
-}
-
-interface CodegraphConfigureCliOptions {
-  json?: boolean;
-  target: string;
-  location: string;
   repo?: string;
 }
 
@@ -61,50 +52,8 @@ export function formatCodegraphEnsure(result: CodegraphEnsureResult, asJson = fa
   return lines.join('\n');
 }
 
-export function formatCodegraphConfigure(result: CodegraphConfigureResult, asJson = false, repoRoot?: string): string {
-  if (asJson) {
-    return JSON.stringify(
-      {
-        generated_at: new Date().toISOString(),
-        repo_root: repoRoot,
-        target: result.target,
-        location: result.location,
-        changed: result.changed,
-        read_only: result.readOnly,
-        codegraph: result.raw,
-        actions: result.actions,
-      },
-      null,
-      2,
-    );
-  }
-
-  const lines: string[] = [];
-  lines.push(`CodeGraph configure: target=${result.target} location=${result.location}`);
-  lines.push(`Source: ${result.resolution.source}`);
-  if (result.resolution.version) lines.push(`Version: ${result.resolution.version}`);
-  if (result.actions.length > 0) {
-    lines.push('');
-    lines.push('Actions:');
-    for (const action of result.actions) {
-      lines.push(`  ${action.action}: ${action.status}`);
-    }
-  }
-  return lines.join('\n');
-}
-
-function parseTarget(value: string): CodegraphHostTarget {
-  if (value === 'codex' || value === 'claude' || value === 'both') return value;
-  throw new Error(`invalid --target "${value}" (expected: codex, claude, both)`);
-}
-
-function parseLocation(value: string): CodegraphConfigureLocation {
-  if (value === 'global' || value === 'local') return value;
-  throw new Error(`invalid --location "${value}" (expected: global, local)`);
-}
-
 export function buildCodegraphCommand(): Command {
-  const codegraph = declareCommandEnvironment(new Command('codegraph'), 'both').description('Check, ensure or configure CodeGraph readiness');
+  const codegraph = declareCommandEnvironment(new Command('codegraph'), 'both').description('Check or ensure CodeGraph readiness');
 
   codegraph
     .command('ensure')
@@ -126,35 +75,6 @@ export function buildCodegraphCommand(): Command {
         installDeps: rawOpts.installDeps !== false,
       });
       console.log(formatCodegraphEnsure(result, rawOpts.json === true, repoRoot));
-      const failed = result.actions.some((entry) => entry.status === 'failed');
-      process.exit(failed ? 1 : 0);
-    });
-
-  codegraph
-    .command('configure')
-    .description('Configure CodeGraph MCP for Codex and/or Claude')
-    .requiredOption('--target <target>', 'Target host: codex|claude|both')
-    .requiredOption('--location <location>', 'Install location: global|local')
-    .option('--json', 'Output JSON instead of human-readable text')
-    .option('--repo <path>', 'Repository root used for local installs and readiness probes')
-    .action(async (rawOpts: CodegraphConfigureCliOptions) => {
-      let target: CodegraphHostTarget;
-      let location: CodegraphConfigureLocation;
-      try {
-        target = parseTarget(rawOpts.target);
-        location = parseLocation(rawOpts.location);
-      } catch (err) {
-        console.error((err as Error).message);
-        process.exit(2);
-      }
-
-      const { configureCodegraph } = await import('../tools/codegraph');
-      const repoRoot = rawOpts.repo ?? process.cwd();
-      const configureHost = () => configureCodegraph({ repoRoot, target, location });
-      const result = location === 'global'
-        ? withRuntimeTransactionLock(globalRuntimeScope(process.env), configureHost)
-        : configureHost();
-      console.log(formatCodegraphConfigure(result, rawOpts.json === true, repoRoot));
       const failed = result.actions.some((entry) => entry.status === 'failed');
       process.exit(failed ? 1 : 0);
     });

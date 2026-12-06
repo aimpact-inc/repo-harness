@@ -613,7 +613,7 @@ describe('offline review-input document and packet rendering (#3861)', () => {
   const HEAD = 'a'.repeat(40);
   const PREV = 'b'.repeat(40);
 
-  test('renders strictly four redacted parts, excludes third-party chatter/emails, and handles GitHub/CodeGraph failures', () => {
+  test('renders strictly four redacted parts, excludes third-party chatter/emails, and handles GitHub failures', () => {
     const doc = renderReviewInputDocument({
       pr: 42,
       round: 2,
@@ -696,12 +696,9 @@ describe('offline review-input document and packet rendering (#3861)', () => {
       },
       required_check: { status: 'success', completed_at: '2026-12-03T10:10:00Z', contexts: [{ name: 'Required / CI', status: 'success' }] },
       draft_fast_check: { status: 'failure', completed_at: '2026-12-03T10:09:00Z', contexts: [{ name: 'Typecheck', status: 'failure' }] },
-      codegraph: { status: 'unavailable', reason: 'Authorization: Bearer secret-cg-token-999' },
     });
 
-    expect(doc).toContain('codegraph: unavailable');
-    expect(doc).not.toContain('secret-cg-token-999');
-    expect(doc).not.toContain('Authorization:');
+    expect(doc).not.toContain('codegraph:');
     expect(doc).toContain('## 1. Closed Issues');
     expect(doc).toContain('#### Goal\nKeep reviewers offline.');
     expect(doc).toContain('#### Do\nWrite .repo-harness/review-input/42-2.md.');
@@ -743,12 +740,9 @@ describe('offline review-input document and packet rendering (#3861)', () => {
       { seat: 'gatekeeper', reviewer_family: 'openai', delta_from: PREV },
       'codex',
       { status: 'observed', threads: [] },
-      { status: 'unavailable', reason: 'Authorization: Bearer secret-cg-token-999' },
     );
     expect(packet).toContain(`Read ${reviewInputRelativePath(42, 2)} first (online fallback: gh pr view 42 --comments). You are read-only.`);
-    expect(packet).toContain('codegraph: unavailable');
-    expect(packet).not.toContain('secret-cg-token-999');
-    expect(packet).not.toContain('Authorization:');
+    expect(packet).not.toContain('codegraph:');
   });
 
   test('redacts .netrc passwords cleanly without mangling password prose and parses AST section headings (#3861 F3/F7)', () => {

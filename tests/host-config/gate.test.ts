@@ -29,6 +29,7 @@ import {
   type WholePathLinkOps,
 } from '../../src/effects/host-config/whole-path';
 import { hostConfigPaths, hostConfigPathsAt, migrateLedgerSchema, parseLedger, putVault, readProjectedLedger, replaceTarget } from '../../src/effects/host-config/store';
+import { withHostConfigFileTransaction } from '../../src/effects/host-config/transaction-files';
 import { CODEGRAPH_PERMISSION_RULE, CODEGRAPH_PERMISSION_SELECTOR } from '../../src/core/host-config/claude-config';
 import { hookRenderingKey, jsonFragment, removeJsonFragment, removeJsonHookCommand } from '../../src/core/host-config/json-fragment';
 import { sha256Prefixed } from '../../src/core/evidence/sha256';
@@ -1802,4 +1803,36 @@ test('Windows whole-path links and preimages use directory junctions and move-as
   expect(linkTypes).toEqual(['junction', 'junction', 'junction', 'junction']);
 
   expect(() => stagePathEntry(dest, { type: 'symlink', target: fileTarget }, `${dest}.file-link`, ops)).toThrow('EPERM');
+});
+
+test.skipIf(process.platform === 'win32')('Antigravity MCP revert inside a file transaction persists its snapshot and restores file and ledger on rollback', () => {
+  const f = fixture();
+  const env = { HOME: f.home };
+  const path = antigravityMcpConfigPath(env);
+  mkdirSync(dirname(path), { recursive: true });
+  const userOriginal = '{"mcpServers":{"personal":{"command":"my-tool"}}}\n';
+  writeFileSync(path, userOriginal);
+  const gate = f.gate();
+  gate.apply([{ path, fragments: [{
+    owner: 'architecture', selector: 'mcpServers.codegraph', kind: 'add', strategy: jsonFragment,
+    value: { command: 'codegraph', args: ['serve', '--mcp', '--path', '.'] },
+  }] }]);
+  const beforeBytes = readFileSync(path);
+  const paths = hostConfigPaths(env);
+  const beforeLedger = readFileSync(paths.ledger);
+  const tx = join(f.home, 'tx-antigravity-mcp-revert');
+  mkdirSync(tx, { recursive: true });
+
+  const reverted = withHostConfigFileTransaction(tx, () => gate.revert([path], { owner: 'architecture' }));
+  expect(reverted).toEqual([{ path, action: 'text_removed' }]);
+  expect(readFileSync(path, 'utf8')).toBe(userOriginal);
+  expect(existsSync(join(tx, 'host-config-files.json'))).toBe(true);
+  expect(f.ledger().files[path]).toBeUndefined();
+  expect(gate.recorded(path)).toEqual([]);
+
+  const rollback = rollbackHostConfigTransaction(paths, beforeLedger, tx);
+  expect(rollback.unresolved).toEqual([]);
+  expect(readFileSync(path)).toEqual(beforeBytes);
+  expect(f.ledger().files[path]).toBeDefined();
+  expect(gate.recorded(path)).toMatchObject([{ owner: 'architecture', selector: 'mcpServers.codegraph' }]);
 });

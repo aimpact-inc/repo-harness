@@ -540,14 +540,10 @@ function doctorStatusForCodegraph(status: CodegraphCheckResult['status']): Archi
 function formatCodegraphDetail(result: CodegraphCheckResult): string {
   const raw = result.raw as Record<string, any>;
   const indexStatus = raw.project_index?.status ?? 'unknown';
-  const codexMcpStatus = raw.mcp_hosts?.codex?.status ?? 'unknown';
-  const claudeMcpStatus = raw.mcp_hosts?.claude?.status ?? 'unknown';
   const bits = [
     result.reason,
     `source=${result.resolution.source}`,
     `version=${result.resolution.version ?? 'unknown'}`,
-    `codex-mcp=${codexMcpStatus}`,
-    `claude-mcp=${claudeMcpStatus}`,
     `index=${indexStatus}`,
   ];
   if (result.resolution.globalFallbackUsed) bits.push('global-fallback=true');
@@ -565,9 +561,6 @@ function codegraphRemediation(result: CodegraphCheckResult): string | null {
   }
   if (result.resolution.globalFallbackUsed) {
     return String(raw.install_command ?? 'bun install');
-  }
-  if (raw.mcp_hosts?.codex?.status !== 'configured' || raw.mcp_hosts?.claude?.status !== 'configured') {
-    return String(raw.mcp_install_command ?? 'rh arch codegraph configure --target both --location global');
   }
   if (raw.project_index?.status === 'not-initialized') {
     return String(raw.init_command ?? 'bash scripts/ensure-codegraph.sh --init');
@@ -593,7 +586,7 @@ function probeCodegraph(cwd: string): CodegraphProbe {
 
 function checkCodegraphReadiness(probe: CodegraphProbe): ArchitectureDoctorCheck {
   const id = 'codegraph-readiness';
-  const describe = 'CodeGraph CLI, MCP, and project index readiness';
+  const describe = 'CodeGraph CLI and project index readiness';
   if (probe.result) {
     return {
       id,
@@ -697,54 +690,6 @@ export function prepareAntigravityCodegraph(cwd: string, env: NodeJS.ProcessEnv)
   } finally { rmSync(scratch, { recursive: true, force: true }); }
 }
 
-function checkAntigravityCodegraphMcp(id: string, describe: string, env: NodeJS.ProcessEnv): ArchitectureDoctorCheck {
-  try {
-    if (!optedIntoAntigravity(env)) return { id, describe, status: 'na', detail: 'Antigravity is not opted in' };
-    const { path, content } = readAntigravityMcpConfig(env);
-    const server = jsonFragmentValue(content, CODEGRAPH_MCP_SELECTOR);
-    if (isRecord(server) && typeof server.command === 'string' && server.command.trim() && codegraphArgsAreScoped(server.args)) {
-      return { id, describe, status: 'ok', detail: 'CodeGraph MCP args are scoped to the working directory' };
-    }
-    const configure = 'Run rh update --configure-codegraph';
-    if (server === undefined) return { id, describe, status: 'warn', detail: `CodeGraph MCP entry is missing. ${configure}` };
-    const range = jsonFragment.locate(content, CODEGRAPH_MCP_SELECTOR)!;
-    const text = content.slice(range.start, range.end);
-    const current = openHostConfigGate({ env, preview: true }).recorded(path).some((record) =>
-      record.owner === 'architecture' && record.selector === CODEGRAPH_MCP_SELECTOR && record.inserted === text);
-    const remedy = current ? configure : `Edit ${CODEGRAPH_MCP_SELECTOR} in ${path} to set the CodeGraph command and args ${JSON.stringify(CODEGRAPH_SCOPED_MCP_ARGS)}`;
-    return { id, describe, status: 'warn', detail: `CodeGraph MCP entry needs a command and args scoped to the working directory. ${remedy}` };
-  } catch (error) {
-    return { id, describe, status: 'fail', detail: String((error as Error).message ?? error) };
-  }
-}
-
-function checkCodegraphMcpHost(probe: CodegraphProbe, host: 'codex' | 'claude' | 'antigravity'): ArchitectureDoctorCheck {
-  const id = `${host}-codegraph-mcp`;
-  const label = { codex: 'Codex', claude: 'Claude Code', antigravity: 'Antigravity' }[host];
-  const describe = `${label} CodeGraph MCP config`;
-  if (host === 'antigravity') return checkAntigravityCodegraphMcp(id, describe, process.env);
-  if (!probe.result) {
-    return {
-      id,
-      describe,
-      status: 'fail',
-      detail: `error checking CodeGraph MCP config: ${probe.error?.message ?? 'unknown error'}`,
-    };
-  }
-
-  const raw = probe.result.raw as Record<string, any>;
-  const entry = raw.mcp_hosts?.[host];
-  if (entry?.status === 'configured') {
-    return { id, describe, status: 'ok', detail: entry.reason ?? 'configured' };
-  }
-  return {
-    id,
-    describe,
-    status: 'warn',
-    detail: `${entry?.reason ?? 'missing'}; remediation=rh arch codegraph configure --target ${host} --location global`,
-  };
-}
-
 function checkCodegraphIndex(probe: CodegraphProbe, cwd: string): ArchitectureDoctorCheck {
   const id = 'codegraph-index';
   const describe = 'CodeGraph project index';
@@ -783,9 +728,6 @@ function checkCodegraphIndex(probe: CodegraphProbe, cwd: string): ArchitectureDo
 function codegraphChecksFor(probe: CodegraphProbe, cwd: string): ArchitectureDoctorCheck[] {
   return [
     checkCodegraphReadiness(probe),
-    checkCodegraphMcpHost(probe, 'codex'),
-    checkCodegraphMcpHost(probe, 'claude'),
-    checkCodegraphMcpHost(probe, 'antigravity'),
     checkCodegraphIndex(probe, cwd),
   ];
 }
@@ -819,21 +761,6 @@ function codegraphIndexSteps({ repoRoot, sync, env, target }: Parameters<Codegra
       detail: actionDetail ? `${actionDetail}; ${indexDetail}` : indexDetail,
       stderr: failureDetail || undefined,
     });
-
-    const mcpHosts =
-      (cg.raw as { mcp_hosts?: Record<string, { status?: string }> }).mcp_hosts ?? {};
-    const mcpConfigured =
-      cg.resolution.source !== "missing" &&
-      ["codex", "claude"].every((host) => mcpHosts[host]?.status === "configured");
-
-    if (cg.resolution.source !== "missing" && !mcpConfigured) {
-      steps.push({
-        step: "codegraph mcp",
-        status: "skipped",
-        detail:
-          "not registered; run: rh arch codegraph configure --target both --location global",
-      });
-    }
   } catch (error) {
     steps.push({
       step: "ensure codegraph index",

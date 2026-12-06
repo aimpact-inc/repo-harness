@@ -167,6 +167,8 @@ export interface BoardSeatTerminalReadV1 {
   readonly cwd: string | null;
   /** The foreground process working directory (`terminal.foreground?.cwd`), separate from the launch `cwd`; null or absent when hc reports none. */
   readonly foreground_cwd?: string | null;
+  /** True when hc reports `foreground.pid === pid` and `foreground.name` is an interactive shell (shell idle at prompt with no foreground job, #4043). */
+  readonly foreground_is_shell?: boolean;
   /** The Herdr.app `where` label; null when no Herdr.app pane shows the terminal. */
   readonly where: string | null;
   /** The agent's pid: hc's foreground process, else the terminal program (a seat argv can wrap the agent in a login shell); null when hc reports neither. Only the liveness probe reads it. */
@@ -175,7 +177,7 @@ export interface BoardSeatTerminalReadV1 {
 }
 
 /** A read terminal with its branch in place of its directory and no pid: the board carries no machine-local path or process id (ADR-0002). */
-export type BoardSeatTerminalInputV1 = Omit<BoardSeatTerminalReadV1, 'cwd' | 'foreground_cwd' | 'agent_pid'> & { readonly branch: string | null };
+export type BoardSeatTerminalInputV1 = Omit<BoardSeatTerminalReadV1, 'cwd' | 'foreground_cwd' | 'foreground_is_shell' | 'agent_pid'> & { readonly branch: string | null };
 
 /**
  * One liveness probe of a seat that has worked past the stalled bound or a monitored seat that reports no status.

@@ -113,7 +113,7 @@ Follow the three planning tiers (`ADR-0006` §4):
 - **L3** (new large modules, cross-module contract refactors, contested invariants): you select `N ∈ {1, 2, 3}` members from `{fable, carbon, astra}` based on complexity and `rh quota`, and open blind parallel `council` consultations:
 
 ```bash
-rh seats council --issue <n> --members <csv> [--parent <n>] [--space <id>] [--question <focus>]
+rh seats council --issue <n> --members <csv> [--parent <n>] [--question <focus>]
 ```
 
 Each selected member opens a read-only `council` pane in the `council` tab and writes its blind proposal outside every worktree under `/tmp/rh-council/<repo>/issue-<n>-<member>.md` (reporting `members[].out_path` in `--json`):
@@ -123,7 +123,7 @@ Each selected member opens a read-only `council` pane in the `council` tab and w
 
 - **Auto-pilot council restraint.** Keep the L1/L2/L3 ladder above when auto-pilot is off. While auto-pilot is on, keep council at `N = 0` by default. Start with one cross-family member when code inspection and probes do not settle a genuine technical or architectural trade-off. Use `N = 2` only for an unresolved one-member consultation or a multi-module contract fork. Reserve `N = 3` for a rare major architectural fork. Never use council to decide I1, I2, or production deployment boundaries. Park those items for the owner (`orchestrator.md` §9.4). Implementation after council still requires CI plus dual sign-off under auto-pilot.
 
-- **Space resolution.** When `--space` is omitted, `seats council` resolves `herdr.space` from your calling terminal's labels (and fails closed if neither `--space` nor `herdr.space` is present).
+- **Space resolution.** `seats council` opens its panes in the local Herdr space whose folder is in the repository of the cwd (`rh seats space`), and fails closed when no such space exists.
 - **Read the council files, not the scrollback.** Read each `/tmp/rh-council/<repo>/issue-<n>-<member>.md` file with `Read` or `hc file read <path>`. Do not take proposals from `hc read` scrollback: long answers truncate in alternate-screen TUIs.
 - **Keep the authority.** Every `council` member is read-only and ephemeral. Synthesize the blind `/tmp/rh-council/` proposals into one unified proposal for the orchestrator (§3). Never forward raw council files to the orchestrator or to a worker; workers never read `/tmp/rh-council/`.
 - **Cross-capability cycle or boundary split.** Run

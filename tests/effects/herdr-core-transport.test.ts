@@ -1,13 +1,13 @@
 import { afterEach, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, watch, writeFileSync } from 'fs';
-import { delimiter, join } from 'path';
+import { basename, delimiter, join } from 'path';
 import { commitAll, initGitRepo, run as runCmd, tmpWorkspace } from '../helpers/repo-fixture';
 import {
-  HERDR_APP_NOT_SENT, HerdrCoreError, HerdrSpaceMismatchError, MAX_PANES_PER_TAB, RH_LABEL, RH_NOTIFY_LABELS, RH_NOTIFY_RELAY,
-  boardHostPorts, boardSeatTerminals, buildHerdrSeatPlacement, executeHerdrSeatPlacement, hcEvents, hcGet, hcKill, hcLabel, hcList, hcListAsync,
+  HERDR_APP_NOT_SENT, HerdrCoreError, HerdrSpaceMissingError, MAX_PANES_PER_TAB, RH_LABEL, RH_NOTIFY_LABELS, RH_NOTIFY_RELAY,
+  advisorTimerHostPorts, attentionHostPorts, boardHostPorts, boardSeatTerminals, buildHerdrSeatPlacement, executeHerdrSeatPlacement, hcEvents, hcGet, hcKill, hcLabel, hcList, hcListAsync,
   hcRead, hcRm, hcRun, hcKeys, hcSend, hcServerStatusAsync, hcWait, herdrAppCommand, herdrAppDo,
-  herdrAppList, herdrAppSpaceTabs, planHerdrPlacement, prepareSplitArgv, recordPendingTabPlacement,
+  herdrAppList, planHerdrPlacement, prepareSplitArgv, recordPendingTabPlacement, resolveRepositorySpace,
   seatLoginShell, withPendingTabPlacements, type HcLabels, type HcStreamItem, type HerdrAppTab,
 } from '../../src/effects/terminal/herdr-core';
 import { NOTIFY_SECRET_KEYS } from '../../src/core/decision/notify-secret-keys';
@@ -162,10 +162,18 @@ posixTest('aborting an async list reaps its hc child before the read settles', a
 
 posixTest('success: labels go in on run and list, and come back out of get', async () => {
   const run = fake('ok', { address: 't4', agent: 'claude', cwd: '/w', name: 'rh-worker', state: 'live', turn: 0 });
-  expect(hcRun({ argv: ['claude', '--resume'], labels: { ...RH_NOTIFY_RELAY.labels, [RH_LABEL.task]: '1475' }, name: RH_NOTIFY_RELAY.name, cwd: '/w', noParent: true }, { env: run.env }))
+  expect(hcRun({ argv: ['claude', '--resume'], labels: { ...RH_NOTIFY_RELAY.labels, [RH_LABEL.task]: '1475' }, name: RH_NOTIFY_RELAY.name, cwd: '/w', noParent: true, keep: true }, { env: run.env }))
     .toEqual({ address: 't4', name: 'rh-worker', state: 'live' });
   expect(run.argv()).toEqual(['run', '--json', '--bg', '--label', 'repo-harness.role=notify-relay', '--label', 'repo-harness.task=1475',
-    '--name', 'rh-notify-relay', '--cwd', '/w', '--no-parent', '--', 'claude', '--resume']);
+    '--name', 'rh-notify-relay', '--cwd', '/w', '--no-parent', '--keep', '--', 'claude', '--resume']);
+
+  const watcherRun = fake('ok', { address: 't8', state: 'live' }, { ls: { hidden_finished: 0, terminals: [] } });
+  expect(attentionHostPorts({ env: watcherRun.env }).startWatcher({ repository: 1186405141, parent: 1503 }, '/w', ['bun', 'cli.ts'])).toEqual({ status: 'started', address: 't8' });
+  expect(watcherRun.argv()).toContain('--keep');
+
+  const timerRun = fake('ok', { address: 't9', state: 'live' }, { ls: { hidden_finished: 0, terminals: [] } });
+  expect(advisorTimerHostPorts({ env: timerRun.env }).startTimer(1186405141, '/w', ['bun', 'cli.ts'])).toEqual({ status: 'started', address: 't9' });
+  expect(timerRun.argv()).toContain('--keep');
 
   // hc omits the name of an unnamed terminal in ls rows.
   const list = fake('ok', { hidden_finished: 0, terminals: [{ address: 't4', agent: 'claude', state: 'live', turn: 0 },
@@ -380,8 +388,8 @@ posixTest('hc error: the exit code and hc error kind are kept; malformed replies
 });
 
 // Fake values only: the test proves which keys reach the child, never a real credential.
-const SECRETS = Object.fromEntries(NOTIFY_SECRET_KEYS.map(key => [key, `fake-${key.toLowerCase()}`]));
-const leaked = (keys: readonly string[]) => NOTIFY_SECRET_KEYS.filter(key => keys.includes(key));
+const SECRETS = Object.fromEntries([...NOTIFY_SECRET_KEYS, 'OSC7577_TOKEN'].map(key => [key, `fake-${key.toLowerCase()}`]));
+const leaked = (keys: readonly string[]) => [...NOTIFY_SECRET_KEYS, 'OSC7577_TOKEN'].filter(key => keys.includes(key));
 
 posixTest('environment: no notify secret key reaches a sync, async or event-stream child from an explicit env', async () => {
   const run = fake('stream', JSON.stringify({ channel: null, seq: 1, terminals: [TERMINAL] }), { get: TERMINAL, ls: { hidden_finished: 0, terminals: [] } });
@@ -399,13 +407,14 @@ posixTest('environment: no notify secret key reaches a sync, async or event-stre
   expect(leaked(keys)).toEqual([]);
 });
 
-posixTest('environment: Windows notify secret keys are stripped regardless of case', () => {
+posixTest('environment: Windows notify secret keys and OSC7577_TOKEN are stripped regardless of case', () => {
   const run = fake('ok', { terminals: [] });
-  const options = { env: { ...run.env, webhook_key: 'dummy' }, platform: 'win32' as const };
+  const options = { env: { ...run.env, webhook_key: 'dummy', osc7577_token: 'dummy-osc' }, platform: 'win32' as const };
   hcList(RH_NOTIFY_LABELS, options);
   const keys = run.envKeys();
   expect(keys).toContain('FAKE_MODE');
   expect(keys).not.toContain('webhook_key');
+  expect(keys).not.toContain('osc7577_token');
 });
 
 posixTest('environment: no notify secret key reaches the child from the process.env default', () => {
@@ -506,8 +515,6 @@ posixTest('herdrAppList decodes local and remote spaces with tab pane counts and
       ['sp1', null, [['tb1', '#2479', 2, [['t10', 'p1'], ['t11', 'p2']]], ['tb-mod', 'board', 0, []]]],
       ['mini-cf/sp2', 'mini-cf', [['mini-cf/tb9', 'council', 1, [['mini-cf/t6j7', 'mini-cf/p9']]]]],
     ]);
-  expect(herdrAppSpaceTabs('sp1', { env: ok.env }).map(tab => tab.id)).toEqual(['tb1', 'tb-mod']);
-  expect(herdrAppSpaceTabs('sp-missing', { env: ok.env })).toEqual([]);
   expect(failure(() => herdrAppList({ env: fake('app-error').env })).reason).toBe('failed');
   for (const bad of [
     {},
@@ -519,8 +526,8 @@ posixTest('herdrAppList decodes local and remote spaces with tab pane counts and
   }
 });
 
-posixTest('herdrAppSpaceTabs matches space folder through git common dir and fails closed on mismatch (#3973)', () => {
-  const repo = tmpWorkspace('herdr-space-main-');
+posixTest('resolveRepositorySpace selects the space by folder repository, never by name (#4067)', () => {
+  const repo = realpathSync(tmpWorkspace('herdr-space-main-'));
   const other = tmpWorkspace('herdr-space-other-');
   const nonGit = tmpWorkspace('herdr-space-nongit-');
   const worktree = join(tmpWorkspace('herdr-space-wt-'), 'wt');
@@ -528,24 +535,69 @@ posixTest('herdrAppSpaceTabs matches space folder through git common dir and fai
   initGitRepo(repo);
   writeFileSync(join(repo, 'README.md'), 'main\n');
   commitAll(repo, 'init');
+  mkdirSync(join(repo, 'src'));
   expect(runCmd('git', ['worktree', 'add', '-b', 'feat/wt', worktree], repo).status).toBe(0);
   initGitRepo(other);
-  const layout = {
-    spaces: [
-      { id: 'sp-main', name: 'repo', folder: repo, machine: null, active: true, tabs: [{ id: 'tb1', name: '#1', active: true, terminals: [] }] },
-      { id: 'sp-other', name: 'other', folder: other, machine: null, active: false, tabs: [] },
-      { id: 'sp-nongit', name: 'nongit', folder: nonGit, machine: null, active: false, tabs: [] },
-    ],
+  const space = (id: string, name: string, folder: string | null, active = false, machine: string | null = null) => ({
+    id, name, folder, machine, active, tabs: [{ id: `${id}-tb`, name: '#1', active: true, terminals: [] }],
+  });
+  const resolveWith = (spaces: readonly unknown[], folder: string) => {
+    const ok = fake('ok', { spaces });
+    const env = { ...ok.env, PATH: `${ok.env.PATH}${delimiter}${process.env.PATH ?? '/usr/bin:/bin'}`, GIT_DIR: join(other, '.git') };
+    return resolveRepositorySpace(folder, { env });
   };
-  const ok = fake('ok', layout);
-  const env = { ...ok.env, PATH: `${ok.env.PATH}${delimiter}${process.env.PATH ?? '/usr/bin:/bin'}`, GIT_DIR: join(other, '.git') };
-  expect(herdrAppSpaceTabs('sp-main', { env, repoPath: worktree }).map(tab => tab.id)).toEqual(['tb1']);
-  for (const spaceId of ['sp-other', 'sp-nongit']) {
-    let caught: unknown;
-    try { herdrAppSpaceTabs(spaceId, { env, repoPath: worktree }); } catch (error) { caught = error; }
-    expect(caught).toBeInstanceOf(HerdrSpaceMismatchError);
-    expect((caught as HerdrSpaceMismatchError).code).toBe('seat_space_mismatch');
+  const missing = (spaces: readonly unknown[], folder: string) => {
+    try { resolveWith(spaces, folder); } catch (error) { return error; }
+    return undefined;
+  };
+  // A space named after the repository whose folder is another repository is never selected (the mini's sp80f5 case).
+  const named = space('sp-a', basename(repo), other, true);
+  const right = space('sp-b', 'repo-harness-wt-4043', repo);
+  const picked = resolveWith([named, right], worktree);
+  expect([picked.id, picked.tabs.map(tab => tab.id)]).toEqual(['sp-b', ['sp-b-tb']]);
+  // A seat folder in a linked worktree or a subdirectory resolves to the space of its repository.
+  expect(resolveWith([named, right], join(repo, 'src')).id).toBe('sp-b');
+  // Several matches: a space in the main worktree first, then the active space, then the lowest id.
+  expect(resolveWith([space('sp-z', 'wt', worktree, true), space('sp-y', 'r', repo)], worktree).id).toBe('sp-y');
+  expect(resolveWith([space('sp-2', 'r', repo), space('sp-3', 'r', repo, true)], worktree).id).toBe('sp-3');
+  expect(resolveWith([space('sp-5', 'r', repo), space('sp-4', 'r', repo)], worktree).id).toBe('sp-4');
+  // A subdirectory of the main worktree is not the primary checkout root: the inactive root space still ranks first.
+  expect(resolveWith([space('sp-s', 'sub', join(repo, 'src'), true), space('sp-r', 'r', repo)], worktree).id).toBe('sp-r');
+  // No match from a linked worktree subdirectory: the error names the primary checkout root, not the seat folder.
+  mkdirSync(join(worktree, 'sub'));
+  const wtMissing = missing([named], join(worktree, 'sub')) as Error;
+  expect(wtMissing.message).toContain(`in the repository ${repo}.`);
+  expect(wtMissing.message).not.toContain(worktree);
+  // A repository with a separate git directory: the main worktree still ranks first, and the error names the seat folder.
+  const split = tmpWorkspace('herdr-space-split-');
+  const splitMeta = tmpWorkspace('herdr-space-split-meta-');
+  const splitWt = join(tmpWorkspace('herdr-space-split-wt-'), 'wt');
+  roots.push(split, splitMeta, join(splitWt, '..'));
+  expect(runCmd('git', ['init', '-q', '--separate-git-dir', join(splitMeta, 'git'), split], split).status).toBe(0);
+  for (const [key, value] of [['user.name', 'test'], ['user.email', 'test@example.test'], ['commit.gpgsign', 'false']]) {
+    expect(runCmd('git', ['config', key, value], split).status).toBe(0);
   }
+  writeFileSync(join(split, 'README.md'), 'split\n');
+  commitAll(split, 'init');
+  expect(runCmd('git', ['worktree', 'add', '-b', 'feat/split', splitWt], split).status).toBe(0);
+  expect(resolveWith([space('sp-a1', 'wt', splitWt, true), space('sp-b1', 'main', split)], splitWt).id).toBe('sp-b1');
+  mkdirSync(join(split, 'src'));
+  expect(resolveWith([space('sp-s1', 'sub', join(split, 'src'), true), space('sp-r1', 'main', split)], splitWt).id).toBe('sp-r1');
+  // Git cannot name the primary root from a separate git directory, so the error names the seat checkout root.
+  mkdirSync(join(splitWt, 'sub'));
+  const splitMissing = missing([named], join(splitWt, 'sub')) as Error;
+  expect(splitMissing.message).toContain(`in the repository ${realpathSync(splitWt)}.`);
+  expect(splitMissing.message).not.toContain(join(splitWt, 'sub'));
+  expect(splitMissing.message).not.toContain(splitMeta);
+  // No local space of the repository fails closed: another repository, a non-git folder, no folder, a remote space.
+  for (const spaces of [[named], [space('sp-n', 'n', nonGit)], [space('sp-e', 'e', null), space('sp-w', 'w', ' ')],
+    [space('mini-cf/sp-r', 'r', repo, true, 'mini-cf')]]) {
+    const error = missing(spaces, worktree);
+    expect(error).toBeInstanceOf(HerdrSpaceMissingError);
+    expect((error as HerdrSpaceMissingError).code).toBe('seat_space_missing');
+  }
+  // A seat folder outside any git repository fails closed too.
+  expect(missing([right], nonGit)).toBeInstanceOf(HerdrSpaceMissingError);
 });
 
 test('planHerdrPlacement packs up to 3 panes via rightmost pane.split and suffixes overflow tabs', () => {

@@ -9,7 +9,6 @@ import {
   utimesSync,
   readFileSync,
   realpathSync,
-  renameSync,
   rmSync,
   writeFileSync
 } from "fs";
@@ -27,11 +26,9 @@ import { defaultPolicy } from "../src/effects/adoption/standard-plan";
 import { copyHelpers, ROOT } from "./helpers/helper-script-fixture";
 import { addSelfOrigin, commitAll, initGitRepo as initFixtureGitRepo, run, tmpWorkspace } from "./helpers/repo-fixture";
 import { writeControlledWorktreeProcessesConfig } from "./helpers/controlled-worktree-processes";
-import { installStateFixturePath, recordPluginSelection } from "./helpers/install-ownership";
-import { indexPackageLocalCodeGraph, resolveCompatibleNodeRuntime, resolvePackageLocalArchctx } from '../src/effects/architecture/archctx-provider';
-import { ARCHCTX_REQUIRED_VERSION } from '../src/core/architecture/projection';
+import { recordPluginSelection } from "./helpers/install-ownership";
+import { runBoardCloseout } from "../src/effects/board/closeout";
 import { shellQuote } from '../src/core/shell-quote';
-import { productVersionManifest } from 'archctx-contracts';
 
 setDefaultTimeout(30000);
 
@@ -188,9 +185,9 @@ describe("contract-worktree helper integration", () => {
   });
 
   test("slug cleanup accepts populated dependency, build and harness runtime outputs", () => {
-    withIgnoredCleanupFixture(".ai/harness/\nnode_modules/\ndist/\n.codegraph/\n.ci-affected-tests.json", f => {
+    withIgnoredCleanupFixture(".ai/harness/\nnode_modules/\ndist/\n.ci-affected-tests.json", f => {
       writeIgnoredFiles(f.worktree, [
-        "node_modules/pkg/index.js", "dist/out.js", ".codegraph/codegraph.db", ".codegraph/daemon.log", ".codegraph/daemon.pid",
+        "node_modules/pkg/index.js", "dist/out.js",
         ".ai/harness/runs/hook-events.jsonl", ".ai/harness/runs/junit/report.xml",
         ".ai/harness/runs/junit/20261120T000000Z-123/tests__contract-worktree.test.ts.xml",
         ".ai/harness/runs/task-agent-outbox/result-1.json", `.ai/harness/runs/task-agent-outbox/${"a".repeat(64)}/result-1.json`,
@@ -213,7 +210,6 @@ describe("contract-worktree helper integration", () => {
   const rotatedHookSegment = "1795132800000-12345678-1234-4321-9876-123456789abc.jsonl";
 
   test.each([
-    { container: ".codegraph", outputs: [".gitignore", "codegraph.db"], label: "CodeGraph indexes" },
     { container: ".ai/harness/runs/hook-events.jsonl.archive", outputs: [rotatedHookSegment], label: "rotated hook telemetry" },
   ])("slug cleanup accepts generated $label", ({ container, outputs }) => {
     withIgnoredCleanupFixture(`.ai/harness/active-worktree\n${container}/`, f => {
@@ -224,6 +220,23 @@ describe("contract-worktree helper integration", () => {
       const removal = f.cli(...f.cleanup);
       expect(removal.status, removal.stdout + removal.stderr).toBe(0);
       expect(existsSync(f.worktree)).toBe(false);
+    });
+  });
+
+  test("slug cleanup refuses ignored .codegraph directory and preserves exact bytes", () => {
+    withIgnoredCleanupFixture(".ai/harness/active-worktree\n.codegraph/", f => {
+      const dbPath = join(f.worktree, ".codegraph/codegraph.db");
+      const dbBytes = Buffer.from("SQLite format 3\0codegraph-fixture-bytes\n");
+      mkdirSync(dirname(dbPath), { recursive: true });
+      writeFileSync(dbPath, dbBytes);
+      writeFileSync(join(f.worktree, ".codegraph/.gitignore"), "*\n");
+      for (const args of [[...f.cleanup, "--dry-run"], f.cleanup, ["runtime", ...f.removeExact]]) {
+        const result = f.cli(...args);
+        expect(result.status, result.stdout + result.stderr).toBe(1);
+        expect(result.stderr).toContain('cleanup blocked by ignored worktree data: ".codegraph/"');
+        expect(readFileSync(dbPath).equals(dbBytes)).toBe(true);
+        f.retained();
+      }
     });
   });
 
@@ -278,8 +291,6 @@ describe("contract-worktree helper integration", () => {
 
   const checkpointDir = `chk-${"b".repeat(64)}`;
   test.each([
-    { container: ".codegraph", generated: ["codegraph.db"], local: ["notes.local", ".env", "backup/copy"],
-      blocked: ["notes.local", ".env", "backup/"] },
     { container: ".ai/harness/evidence/checkpoints", generated: ["last-published.json"],
       local: ["notes.local", `${checkpointDir}/notes.local`, "chk-invalid/checkpoint.json", ".staging/stage-leftover/notes.local"],
       blocked: ["notes.local", `${checkpointDir}/notes.local`, "chk-invalid/", ".staging/stage-leftover/", "last-published.json"] },
@@ -302,11 +313,14 @@ describe("contract-worktree helper integration", () => {
     });
   });
 
-  test.each([".codegraph", ".codegraph/codegraph.db"])("closeout retains symlinked %s", path => {
-    withIgnoredCleanupFixture(".ai/harness/active-worktree\n/.codegraph", f => {
+  test.each([
+    { ignore: "/.codegraph", path: ".codegraph", expected: ".codegraph", directoryLink: true },
+    { ignore: "/.codegraph", path: ".codegraph/codegraph.db", expected: ".codegraph/", directoryLink: false },
+    { ignore: ".ai/harness/", path: ".ai/harness/state/agent-notice", expected: ".ai/harness/state/agent-notice", directoryLink: false },
+  ])("closeout retains symlinked $path", ({ ignore, path, expected, directoryLink }) => {
+    withIgnoredCleanupFixture(`.ai/harness/active-worktree\n${ignore}`, f => {
       const target = join(f.parent, "outside");
       const link = join(f.worktree, path);
-      const directoryLink = path === ".codegraph";
       const contents = directoryLink ? join(target, "codegraph.db") : target;
       mkdirSync(dirname(contents), { recursive: true });
       writeFileSync(contents, "outside fixture\n");
@@ -315,7 +329,7 @@ describe("contract-worktree helper integration", () => {
       for (const args of [[...f.cleanup, "--dry-run"], ["runtime", ...f.removeExact]]) {
         const result = f.cli(...args);
         expect(result.status, result.stdout + result.stderr).toBe(1);
-        expect(result.stderr).toContain(JSON.stringify(path));
+        expect(result.stderr).toContain(JSON.stringify(expected));
         expect(lstatSync(link).isSymbolicLink()).toBe(true);
         expect(readFileSync(contents, "utf8")).toBe("outside fixture\n");
         f.retained();
@@ -603,166 +617,128 @@ exec ${shellQuote(realGit)} "$@"
     }
   }, 60000);
 
-  const codeGraphCases = ['seeded', 'retry-ready', 'retry-exhausted', 'no-base', 'wsl-primary', 'not-opted-in', 'not-selected', 'unreadable', 'init-failed', 'occupied'] as const;
-  for (const scenario of codeGraphCases) {
-    test.skipIf(process.platform === 'win32')(`rh worktrees start CodeGraph bootstrap: ${scenario}`, () => {
-      const workspace = tmpWorkspace('shared-codegraph-start');
-      const primary = join(workspace, 'primary');
-      const linked = join(workspace, 'linked');
-      const home = join(workspace, 'home');
-      const log = join(workspace, 'calls.log');
-      const node = resolveCompatibleNodeRuntime(process.env);
-      const archctx = resolvePackageLocalArchctx().binaryPath;
-      const env = { HOME: home, DO_NOT_TRACK: '1', CODEGRAPH_NO_DOWNLOAD: '1' };
-      const arch = (cwd: string, args: string[]) => run(node, [archctx, ...args, '--json'], cwd, env);
-      const baseDir = join(primary, '.git', 'archcontext', 'codegraph', productVersionManifest().runtime.codeGraph.requiredVersion);
-      const pointer = join(baseDir, 'current.json');
-      const hiddenPointer = join(workspace, 'published-pointer.json');
-      const needsBase = scenario === 'seeded' || scenario === 'retry-ready';
-      const busy = scenario === 'retry-ready' || scenario === 'retry-exhausted';
-      mkdirSync(primary);
-      mkdirSync(home);
-      try {
-        const indexDir = join(primary, '.codegraph');
-        const wslPrimaryDir = join(primary, '.codegraph-wsl');
-        initGitRepo(primary);
-        if (scenario === 'wsl-primary') {
-          mkdirSync(wslPrimaryDir);
-          writeFileSync(join(wslPrimaryDir, 'marker.txt'), 'wsl-primary-untouched\n');
-          writeFileSync(join(primary, '.gitignore'), '.codegraph/\n.codegraph-wsl/\n');
-        } else {
-          if (scenario !== 'not-opted-in') mkdirSync(indexDir);
-          if (scenario === 'occupied') writeFileSync(join(indexDir, 'user.txt'), 'keep this file');
-          else writeFileSync(join(primary, '.gitignore'), '.codegraph/\n');
-        }
-        writeFileSync(join(primary, 'index.ts'), 'export const baseSymbol = true;\n');
-        commitAll(primary, 'seed CodeGraph fixture');
-        if (scenario === 'unreadable') {
-          mkdirSync(join(home, '.repo-harness'));
-          writeFileSync(installStateFixturePath(env), '{');
-        } else if (scenario !== 'not-selected') recordPluginSelection(env);
-        if (needsBase) {
-          writeFileSync(join(home, '.repo-harness/config.json'), JSON.stringify({ architecture: { projection_provider: 'archctx', projection_apply: 'manual' } }));
-          indexPackageLocalCodeGraph(primary, {
-            env: { ...process.env, ...env },
-            policy: { provider: 'archctx', requiredVersion: ARCHCTX_REQUIRED_VERSION, applyMode: 'disabled', timeoutMs: 120_000 },
-          });
-          const published = run(process.execPath, [join(ROOT, 'src/cli/index.ts'), 'arch', 'index', 'seed', '--json'], primary, env);
-          expect(published.status, published.stderr || published.stdout).toBe(0);
-          expect(JSON.parse(published.stdout).data).toMatchObject({
-            schemaVersion: 'archcontext.index-seed/v1',
-            mode: 'primary-refresh',
-            worktreeRole: 'primary',
-            copiedFiles: 1,
-          });
-          if (scenario === 'seeded') {
-            writeFileSync(join(primary, 'index.ts'), 'export const refreshedSymbol = true;\n');
-            commitAll(primary, 'advance the primary checkout');
-          } else renameSync(pointer, hiddenPointer);
-        }
-        if (busy) {
-          mkdirSync(baseDir, { recursive: true });
-          writeFileSync(join(baseDir, 'refresh.lock'), `${process.pid}\n`, { flag: 'wx' });
-        }
-        const primaryHead = run('git', ['rev-parse', 'HEAD'], primary).stdout.trim();
-        addSelfOrigin(primary);
+  test.skipIf(process.platform === 'win32')('rh worktrees start does not seed .codegraph or .codegraph-wsl from primary checkout and allows cleanup and board closeout (#4056)', async () => {
+    const workspace = tmpWorkspace('no-codegraph-start');
+    const primary = join(workspace, 'primary');
+    const origin = join(workspace, 'origin.git');
+    const linkedCleanup = join(workspace, 'linked-cleanup');
+    const linkedCloseout = join(workspace, 'linked-closeout');
+    const home = join(workspace, 'home');
+    mkdirSync(primary, { recursive: true });
+    mkdirSync(home, { recursive: true });
+    try {
+      const git = (cwd: string, ...args: string[]) => {
+        const res = run('git', args, cwd);
+        expect(res.status, res.stderr).toBe(0);
+        return res.stdout.trim();
+      };
+      initGitRepo(primary);
+      writeFileSync(join(primary, '.gitignore'), '.ai/\n.codegraph/\n.codegraph-wsl/\n');
+      writeFileSync(join(primary, 'index.ts'), 'export const baseSymbol = true;\n');
+      commitAll(primary, 'base');
+      git(workspace, 'init', '--bare', '-b', 'main', origin);
+      git(primary, 'remote', 'add', 'origin', origin);
+      git(primary, 'push', '-u', 'origin', 'main');
 
-        const gh = join(workspace, 'gh');
-        writeFileSync(gh, `#!/bin/sh\nprintf '%s\\n' ${shellQuote(JSON.stringify(ISSUE))}\n`, { mode: 0o755 });
-        const observedNode = join(workspace, 'node');
-        writeFileSync(observedNode, [
-          '#!/bin/sh',
-          'case "${1##*/}:${2:-}:${3:-}" in',
-          `  archctx.mjs:index:seed) printf 'index seed %s\\n' "$(pwd -P)" >> ${shellQuote(log)} ;;`,
-          `  npm-shim.js:init:*) printf 'init %s\\n' "$(pwd -P)" >> ${shellQuote(log)} ;;`,
-          'esac',
-          ...(scenario === 'retry-ready' ? [
-            `if [ "$2" = index ] && [ "$3" = seed ] && [ "$(pwd -P)" = ${shellQuote(linked)} ] && [ -f ${shellQuote(hiddenPointer)} ]; then`,
-            `  (sleep 0.3 && mv ${shellQuote(hiddenPointer)} ${shellQuote(pointer)}) >/dev/null 2>&1 &`,
-            'fi',
-          ] : []),
-          ...(scenario === 'init-failed' ? ['if [ "$2" = init ]; then head -c 5000 /dev/zero | tr "\\000" x >&2; exit 1; fi'] : []),
-          `exec ${shellQuote(node)} "$@"`,
-          '',
-        ].join('\n'), { mode: 0o755 });
-        const started = run(process.execPath, [
-          '--preload', join(ROOT, 'tests/helpers/protected-helper-host.ts'),
-          join(ROOT, 'src/cli/index.ts'), 'worktrees', 'start', '--issue', '123', '--path', linked, '--json',
-        ], primary, { ...env, PROTECTED_HELPER_TEST_GH: gh, PROTECTED_HELPER_TEST_HOME: home, PROTECTED_HELPER_TEST_NODE: observedNode });
-        expect(started.status, `${started.stderr}\n${started.stdout}`).toBe(scenario === 'init-failed' || scenario === 'occupied' ? 1 : 0);
-        expect(existsSync(join(linked, '.git'))).toBe(true);
-        const calls = existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : [];
-        const db = '.codegraph/codegraph.db';
-        switch (scenario) {
-          case 'seeded':
-          case 'retry-ready': {
-            expect(calls).toEqual([`index seed ${primary}`, `index seed ${linked}`]);
-            const seeded = lstatSync(join(linked, db));
-            expect(seeded.isFile()).toBe(true);
-            expect(seeded.ino).not.toBe(lstatSync(join(primary, db)).ino);
-            const doctor = arch(linked, ['doctor']);
-            expect(doctor.status, doctor.stderr || doctor.stdout).toBe(0);
-            expect(JSON.parse(doctor.stdout).data.codeFacts).toMatchObject({ state: 'ready', indexPresent: true });
-            expect(JSON.parse(readFileSync(pointer, 'utf8')).headSha).toBe(primaryHead);
-            if (scenario === 'seeded') {
-              // Reusing linked worktree with clean `.codegraph/codegraph.db` and no `.codegraph-wsl` skips bootstrap.
-              writeFileSync(log, '');
-              const cleanReuse = run(process.execPath, [
-                '--preload', join(ROOT, 'tests/helpers/protected-helper-host.ts'),
-                join(ROOT, 'src/cli/index.ts'), 'worktrees', 'start', '--issue', '123', '--path', linked, '--json',
-              ], primary, { ...env, PROTECTED_HELPER_TEST_GH: gh, PROTECTED_HELPER_TEST_HOME: home, PROTECTED_HELPER_TEST_NODE: observedNode });
-              expect(cleanReuse.status, `${cleanReuse.stderr}\n${cleanReuse.stdout}`).toBe(0);
-              expect(readFileSync(log, 'utf8').trim()).toBe('');
+      // Seed both .codegraph/ and .codegraph-wsl/ in the primary checkout and opt into the architecture plugin.
+      const primaryDbBytes = Buffer.from('SQLite format 3\0primary-codegraph-bytes\n');
+      mkdirSync(join(primary, '.codegraph'), { recursive: true });
+      writeFileSync(join(primary, '.codegraph/codegraph.db'), primaryDbBytes);
+      mkdirSync(join(primary, '.codegraph-wsl'), { recursive: true });
+      writeFileSync(join(primary, '.codegraph-wsl/marker.txt'), 'wsl-primary-untouched\n');
 
-              // Reusing linked worktree holding both `.codegraph/codegraph.db` and `.codegraph-wsl` does NOT skip CodeGraph checks.
-              mkdirSync(join(linked, '.codegraph-wsl'));
-              writeFileSync(join(linked, '.codegraph-wsl', 'stale.txt'), 'wsl-present\n');
-              const wslCoexistReuse = run(process.execPath, [
-                '--preload', join(ROOT, 'tests/helpers/protected-helper-host.ts'),
-                join(ROOT, 'src/cli/index.ts'), 'worktrees', 'start', '--issue', '123', '--path', linked, '--json',
-              ], primary, { ...env, PROTECTED_HELPER_TEST_GH: gh, PROTECTED_HELPER_TEST_HOME: home, PROTECTED_HELPER_TEST_NODE: observedNode });
-              expect(wslCoexistReuse.status, `${wslCoexistReuse.stderr}\n${wslCoexistReuse.stdout}`).toBe(0);
-              expect(readFileSync(log, 'utf8').trim().split('\n')).toEqual([`index seed ${primary}`, `index seed ${linked}`]);
-              expect(readFileSync(join(linked, '.codegraph-wsl', 'stale.txt'), 'utf8')).toBe('wsl-present\n');
-            }
-            break;
-          }
-          case 'retry-exhausted':
-            expect(calls).toEqual([`index seed ${linked}`, `init ${linked}`]);
-            expect(started.stderr).toContain('(index-base-building)');
-            expect(existsSync(pointer)).toBe(false);
-            expect(lstatSync(join(linked, db)).isFile()).toBe(true);
-            break;
-          case 'no-base':
-          case 'wsl-primary':
-          case 'init-failed':
-            expect(calls).toEqual([`index seed ${linked}`, `init ${linked}`]);
-            expect(existsSync(join(linked, db))).toBe(scenario !== 'init-failed');
-            expect(existsSync(join(primary, db))).toBe(false);
-            if (scenario === 'wsl-primary') {
-              expect(readFileSync(join(wslPrimaryDir, 'marker.txt'), 'utf8')).toBe('wsl-primary-untouched\n');
-            }
-            if (scenario === 'init-failed') {
-              expect(started.stderr).toContain('codegraph init in');
-              expect(started.stderr).not.toContain('x'.repeat(2001));
-            }
-            break;
-          case 'occupied':
-            expect(calls).toEqual([]);
-            expect(readFileSync(join(linked, '.codegraph/user.txt'), 'utf8')).toBe('keep this file');
-            break;
-          default:
-            expect(calls).toEqual([]);
-            expect(existsSync(join(linked, '.codegraph'))).toBe(false);
-            expect(existsSync(indexDir)).toBe(scenario !== 'not-opted-in');
-            if (scenario === 'not-selected') expect(started.stderr).toContain('the architecture plugin is not selected; run: rh install');
-            if (scenario === 'unreadable') expect(started.stderr).toContain('the install selection cannot be read');
-        }
-      } finally {
-        rmSync(workspace, { recursive: true, force: true });
-      }
-    }, 60_000);
-  }
+      const env = { HOME: home, DO_NOT_TRACK: '1' };
+      recordPluginSelection(env);
+
+      const gh = join(workspace, 'gh');
+      writeFileSync(gh, [
+        '#!/bin/sh',
+        'if [ "$3" = "124" ]; then',
+        `  printf '%s\\n' ${shellQuote(JSON.stringify({ number: 124, title: 'Closeout', state: 'OPEN', url: 'https://github.com/example/repo/issues/124' }))}`,
+        'else',
+        `  printf '%s\\n' ${shellQuote(JSON.stringify(ISSUE))}`,
+        'fi',
+        '',
+      ].join('\n'), { mode: 0o755 });
+      const cliEnv = { ...env, PROTECTED_HELPER_TEST_GH: gh, PROTECTED_HELPER_TEST_HOME: home };
+      const runCli = (...args: string[]) => run(process.execPath, [
+        '--preload', join(ROOT, 'tests/helpers/protected-helper-host.ts'),
+        join(ROOT, 'src/cli/index.ts'), ...args,
+      ], primary, cliEnv);
+
+      // 1. Fresh start and reuse from a .codegraph-bearing primary checkout create zero .codegraph/.codegraph-wsl, and rh worktrees cleanup succeeds.
+      const started = runCli('worktrees', 'start', '--issue', '123', '--path', linkedCleanup, '--json');
+      expect(started.status, `${started.stderr}\n${started.stdout}`).toBe(0);
+      expect(existsSync(join(linkedCleanup, '.git'))).toBe(true);
+      expect(existsSync(join(linkedCleanup, '.codegraph'))).toBe(false);
+      expect(existsSync(join(linkedCleanup, '.codegraph-wsl'))).toBe(false);
+
+      const reused = runCli('worktrees', 'start', '--issue', '123', '--path', linkedCleanup, '--json');
+      expect(reused.status, `${reused.stderr}\n${reused.stdout}`).toBe(0);
+      expect(existsSync(join(linkedCleanup, '.codegraph'))).toBe(false);
+      expect(existsSync(join(linkedCleanup, '.codegraph-wsl'))).toBe(false);
+
+      writeFileSync(join(linkedCleanup, 'feature-123.ts'), 'export const done123 = true;\n');
+      commitAll(linkedCleanup, 'feature 123');
+      git(linkedCleanup, 'push', '-u', 'origin', 'feat/123-location');
+      git(primary, 'merge', '--no-ff', '-m', 'merge 123', 'feat/123-location');
+      git(primary, 'push', 'origin', 'main');
+
+      const preview = runCli('worktrees', 'cleanup', '--slug', '123-location', '--target', 'main', '--dry-run');
+      expect(preview.status, `${preview.stderr}\n${preview.stdout}`).toBe(0);
+      const cleanup = runCli('worktrees', 'cleanup', '--slug', '123-location', '--target', 'main');
+      expect(cleanup.status, `${cleanup.stderr}\n${cleanup.stdout}`).toBe(0);
+      expect(existsSync(linkedCleanup)).toBe(false);
+
+      // 2. Unattended board closeout on a worktree started from the same primary checkout removes it cleanly.
+      const started2 = runCli('worktrees', 'start', '--issue', '124', '--path', linkedCloseout, '--json');
+      expect(started2.status, `${started2.stderr}\n${started2.stdout}`).toBe(0);
+      expect(existsSync(join(linkedCloseout, '.codegraph'))).toBe(false);
+      expect(existsSync(join(linkedCloseout, '.codegraph-wsl'))).toBe(false);
+
+      writeFileSync(join(linkedCloseout, 'feature-124.ts'), 'export const done124 = true;\n');
+      commitAll(linkedCloseout, 'feature 124');
+      const head124 = git(linkedCloseout, 'rev-parse', 'HEAD');
+      git(linkedCloseout, 'push', '-u', 'origin', 'feat/124-closeout');
+      git(primary, 'merge', '--no-ff', '-m', 'merge 124', 'feat/124-closeout');
+      const merge124 = git(primary, 'rev-parse', 'HEAD');
+      git(primary, 'push', 'origin', 'main');
+
+      const linkedCloseoutReal = realpathSync(linkedCloseout);
+      const closeoutResult = await runBoardCloseout({
+        repo_root: primary,
+        pr: 124,
+        caller_terminal: null,
+        processes: () => [],
+        summarizeHooks: () => null,
+        fail_closed_on_ignored: true,
+        host: {
+          closeoutTerminals: () => ({ status: 'observed', terminals: [] }),
+          liveChildParents: () => ({ status: 'observed', parents: new Set() }),
+          closeTerminal: () => ({ status: 'closed' }),
+        },
+        gh_runner: args => ({
+          status: 0,
+          stdout: JSON.stringify(args[0] === 'pr'
+            ? { number: 124, state: 'MERGED', baseRefName: 'main', headRefName: 'feat/124-closeout', headRefOid: head124, mergeCommit: { oid: merge124 }, closingIssuesReferences: [{ number: 124, repository: { id: 'R_this' } }], body: '' }
+            : args[0] === 'repo' ? { id: 'R_this' } : { id: 987654321 }),
+        }),
+      });
+      expect(closeoutResult.worktree).toEqual({
+        path: linkedCloseoutReal,
+        outcome: 'removed',
+        reason: null,
+        checkout_present: false,
+        branch_present: false,
+      });
+      expect(existsSync(linkedCloseout)).toBe(false);
+      // Primary checkout .codegraph/ and .codegraph-wsl/ remain untouched throughout.
+      expect(readFileSync(join(primary, '.codegraph/codegraph.db')).equals(primaryDbBytes)).toBe(true);
+      expect(readFileSync(join(primary, '.codegraph-wsl/marker.txt'), 'utf8')).toBe('wsl-primary-untouched\n');
+    } finally {
+      rmSync(workspace, { recursive: true, force: true });
+    }
+  }, 60_000);
 
   test("contract-worktree start bases the worktree on the upstream tip and fails closed without an upstream", () => {
     const cwd = tmpWorkspace("helper-contract-start-origin");

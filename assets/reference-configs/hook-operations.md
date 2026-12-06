@@ -34,7 +34,7 @@ This table is the one route inventory. It lists the 9 entries of `ROUTES` in `sr
 
 | Route | Matcher | Host | Typed handler | Responsibility |
 | --- | --- | --- | --- | --- |
-| `SessionStart.default` | all sessions | Claude, Codex, Pi, Antigravity | `session-context` | Emit the Effective State section first, then edit-guard-scope, optional Antigravity seat brief, and architecture-debt under one budget; record reset-seat session state and start the advisor timer when applicable. |
+| `SessionStart.default` | all sessions | Claude, Codex, Pi, Antigravity | `session-context` | Emit the Effective State section first, then edit-guard-scope, optional Antigravity seat brief, and architecture-debt under one budget; record reset-seat session state. |
 | `PreToolUse.edit` | `Edit\|Write` (Antigravity: `write_file\|edit_file`) | Claude, Codex, Pi, Antigravity | `mutation-guard` | Safety hook: enforce seat edit scope and block an `Edit`, `Write`, Codex `apply_patch`, or Antigravity `write_file`/`edit_file` removal or overwrite of an existing user file outside the worktree and temp roots (I2), or input without a parseable target path. See [Safety hook coverage](#safety-hook-coverage). |
 | `PreToolUse.subagent` | `Agent` | Claude | `return-channel` | Append the return-channel contract and standing orders to a Claude `Agent` prompt. |
 | `PreToolUse.bash` | `Bash` (Antigravity: `run_command`) | Claude, Pi, Antigravity | `bash-mutation-guard` | Safety hook: deny a credential read (I1), a removal or overwrite of an existing user file outside the worktree and temp roots (I2), and whole-repository recursion (`git clean -x`, `find -delete`, `rm -r` of the root). |
@@ -115,7 +115,8 @@ sections stay. An optional section that does not fit becomes
 `[ContextRef:<id>] <source>`.
 
 `SessionStart` runs no security scan, no tooling update check and no worktree
-sweep. It writes no run identity. Run `rh security scan --json` or
+sweep. It writes no run identity and never spawns a process (no detached
+`advisor-timer` or background worker start). Run `rh security scan --json` or
 `rh setup check --check-updates --json` when a task needs them.
 `rh worktrees start` runs the managed worktree sweep.
 

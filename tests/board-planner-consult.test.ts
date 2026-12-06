@@ -53,7 +53,7 @@ test('opens council tabs for fable and carbon in canonical scratch directory and
   symlinkSync(outputDir, outputAlias, 'dir');
   const ports = councilPorts({ fable: { runtime: 'claude', model: 'fable' }, carbon: { runtime: 'pi', model: 'antigravity-acp/gemini-4-carbon' } });
   const result = await runCouncilConsult({
-    cwd: linked, repositoryId: '19', issue: 42, parent: 7, qualifier: 'api', space: 'sp1',
+    cwd: linked, repositoryId: '19', issue: 42, parent: 7, qualifier: 'api',
     members: ['fable', 'carbon'], outDir: join(outputAlias, 'nested'), question: 'Which boundaries change?', dry_run: false,
   }, ports);
 
@@ -64,7 +64,7 @@ test('opens council tabs for fable and carbon in canonical scratch directory and
   const fablePath = join(outputDir, 'nested', 'issue-42-fable-api.md');
   const carbonPath = join(outputDir, 'nested', 'issue-42-carbon-api.md');
   const tab0 = ports.openTab.mock.calls[0]![0];
-  expect(tab0).toMatchObject({ name: 'council', space: 'sp1', folder: linked, argv: ['fable-argv'] });
+  expect(tab0).toMatchObject({ name: 'council', folder: linked, argv: ['fable-argv'] });
   for (const part of ['gh issue view 42 --json title,body', 'gh issue view 42 --comments', 'parent #7', fablePath, 'Which boundaries change?', 'Cheapest alternative', 'Keep the checkout read-only']) {
     expect(tab0.task).toContain(part);
   }
@@ -82,7 +82,7 @@ test('opens council tabs for fable and carbon in canonical scratch directory and
   const astraOut = join(outputAlias, 'nested', 'astra.md');
   const astraReal = join(outputDir, 'nested', 'astra.md');
   const codexPorts = councilPorts({ astra: { runtime: 'codex', model: 'gpt-6.2-astra', shell: false } });
-  await runCouncilConsult({ cwd: linked, repositoryId: '19', issue: 42, space: 'sp1', members: ['astra'], out: astraOut, dry_run: false }, codexPorts);
+  await runCouncilConsult({ cwd: linked, repositoryId: '19', issue: 42, members: ['astra'], out: astraOut, dry_run: false }, codexPorts);
   const codexTab = codexPorts.openTab.mock.calls[0]![0];
   expect(codexTab.task).toBeUndefined();
   expect(codexTab.argv.slice(0, 3)).toEqual(['astra-argv', 'exec', '-o']);
@@ -97,7 +97,7 @@ test('passes -i <task> in argv and privateTask: true for native agy council memb
   const agyOut = join(scratch, 'agy-carbon.md');
   const agyPorts = councilPorts({ carbon: { runtime: 'agy', model: 'gemini-4-carbon-high', shell: true } });
   await runCouncilConsult({
-    cwd: linked, repositoryId: '19', issue: 42, space: 'sp1', members: ['carbon'], out: agyOut, question: 'Private council question', dry_run: false,
+    cwd: linked, repositoryId: '19', issue: 42, members: ['carbon'], out: agyOut, question: 'Private council question', dry_run: false,
   }, agyPorts);
   expect(agyPorts.openTab).toHaveBeenCalledTimes(1);
   const [tabArgs, tabOptions] = agyPorts.openTab.mock.calls[0]!;
@@ -120,7 +120,7 @@ test('refuses invalid or duplicate council members and protects Git roots and sy
   symlinkSync(repo, alias, 'dir');
   const ports = councilPorts();
   for (const root of [repo, linked, commonDir, unrelated, alias]) {
-    await expect(runCouncilConsult({ cwd: repo, repositoryId: '19', issue: 42, members: ['fable'], space: 'sp1', out: join(root, 'new', 'plan.md'), dry_run: false }, ports))
+    await expect(runCouncilConsult({ cwd: repo, repositoryId: '19', issue: 42, members: ['fable'], out: join(root, 'new', 'plan.md'), dry_run: false }, ports))
       .rejects.toMatchObject({ code: 'council_path_inside_repo' });
     expect(existsSync(join(root, 'new'))).toBe(false);
   }
@@ -132,7 +132,7 @@ test('preserves existing council output, requires outDir for multi-member, and r
   const existing = join(scratch, 'issue-42-fable.md');
   writeFileSync(existing, 'previous plan');
   const out = join(scratch, 'new', 'plan.md');
-  const input = { cwd: repo, repositoryId: '19', issue: 42, space: 'sp1', dry_run: false };
+  const input = { cwd: repo, repositoryId: '19', issue: 42, dry_run: false };
   const ports = councilPorts();
   await expect(runCouncilConsult({ ...input, members: ['fable'], out: existing }, ports)).rejects.toMatchObject({ code: 'council_path_exists' });
   expect(readFileSync(existing, 'utf8')).toBe('previous plan');

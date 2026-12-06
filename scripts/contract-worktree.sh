@@ -47,11 +47,6 @@ if [[ -n "${REPO_HARNESS_HELPER_SOURCE_PATH:-}" && -f "$REPO_HARNESS_HELPER_SOUR
 fi
 helper_dir="$(cd "$(dirname "$helper_source")" && pwd)"
 
-architecture_plugin_lib="$helper_dir/lib/architecture-plugin.sh"
-[[ -f "$architecture_plugin_lib" ]] || { echo "contract-worktree: architecture plugin library is unavailable: $architecture_plugin_lib" >&2; exit 1; }
-# shellcheck source=lib/architecture-plugin.sh
-. "$architecture_plugin_lib"
-
 usage() {
   cat <<'USAGE_EOF'
 Usage:
@@ -240,8 +235,8 @@ resolve_upstream_base() {
 }
 
 bootstrap_worktree_runtime() {
-  # A fresh linked worktree needs package-local dependencies and a private
-  # index for the architecture verification gates.
+  # A fresh linked worktree needs package-local dependencies for the
+  # verification gates.
   local worktree_path="$1"
   local package_root
   package_root="$(cd "$helper_dir/.." && pwd)"
@@ -261,16 +256,6 @@ bootstrap_worktree_runtime() {
       "$package_root/src/effects/state/coordination-worktree-topology.ts" "$worktree_path"; then
       echo "[ContractWorktree] warning: failed to write node_modules install receipt; unattended closeout will keep node_modules/" >&2
     fi
-  fi
-
-  # Mirror only an adoption the primary worktree already made (including WSL .codegraph-wsl primaries).
-  # Also enter bootstrap on reused WSL drive-mount worktrees holding .codegraph-wsl so conflict detection runs.
-  if { [[ -d "$REPO_ROOT/.codegraph" ]] || [[ -d "$REPO_ROOT/.codegraph-wsl" ]]; } && { [[ ! -f "$worktree_path/.codegraph/codegraph.db" ]] || [[ -e "$worktree_path/.codegraph-wsl" ]] || [[ -L "$worktree_path/.codegraph-wsl" ]]; }; then
-    repo_harness_architecture_start "$package_root" "$BUN_BIN" "CodeGraph index of the worktree" \
-      "${BUN_BIN:-bun}" -e 'const { bootstrapWorktreeCodeGraph } = await import(process.argv[1]);
-        try { bootstrapWorktreeCodeGraph(process.argv[2], process.argv[3]); }
-        catch (error) { console.error(`[ContractWorktree] ${error.message}`); process.exitCode = 1; }' \
-      "$package_root/src/effects/architecture/archctx-provider.ts" "$REPO_ROOT" "$worktree_path" || return 1
   fi
 
   return 0

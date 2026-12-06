@@ -203,13 +203,13 @@ export function QuotaWindow(props: {
 
 function launchOf(seat: BuiltinSeatId, runtime: SeatRuntime): string {
   if (seat === "orchestrator") {
-    return `herdr-app do tab.new --name "$(${ARGV.orchestrator} --json | jq -r .tab)" --space <id> --folder <repo> --argv "$(${ARGV.orchestrator})"`;
+    return `herdr-app do tab.new --name "$(${ARGV.orchestrator} --json | jq -r .tab)" --space "$(rh seats space --cwd <repo> | jq -r .id)" --folder <repo> --argv "$(${ARGV.orchestrator})"`;
   }
   if (seat === "advisor") {
     return `herdr-app do pane.split --direction right --pane <orchestrator-pane> --argv "$(${ARGV.advisor})"`;
   }
   if (isCouncilSeat(seat)) return "rh seats council --issue <n> --members fable,carbon";
-  const reviewCommand = "rh board review --parent <n> --pr <n> --space <id>";
+  const reviewCommand = "rh board review --parent <n> --pr <n>";
   if (seat === "gatekeeper-light") return `${reviewCommand} --gatekeeper-light`;
   if (runtime === "agy" && isReviewSeat(seat) && seat !== "gatekeeper-fallback") {
     return reviewCommand;
@@ -217,7 +217,7 @@ function launchOf(seat: BuiltinSeatId, runtime: SeatRuntime): string {
   const argv = isReviewSeat(seat)
     ? `rh seats argv ${seat === "gatekeeper-fallback" ? "gatekeeper" : seat} --repository-id <repository-id> --pr <n>`
     : ARGV.worker.replace("argv worker", `argv ${seat}`);
-  return `herdr-app do tab.new --name "$(${argv} --json | jq -r .tab)" --space <id> --folder <worktree> --argv "$(${argv})" --task <packet>`;
+  return `herdr-app do tab.new --name "$(${argv} --json | jq -r .tab)" --space "$(rh seats space --cwd <worktree> | jq -r .id)" --folder <worktree> --argv "$(${argv})" --task <packet>`;
 }
 
 function SegmentedButtons<T extends string | null>(props: {

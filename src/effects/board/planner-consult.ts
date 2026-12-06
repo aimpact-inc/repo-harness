@@ -26,7 +26,6 @@ export interface CouncilConsultInput {
   readonly parent?: number;
   readonly qualifier?: string;
   readonly repositoryId?: string;
-  readonly space?: string;
   readonly outDir?: string;
   readonly out?: string;
   readonly question?: string;
@@ -48,7 +47,7 @@ export interface CouncilConsultPorts {
     model: string | null;
     shell: boolean;
   }>;
-  readonly openTab: (args: { name: string; space: string; folder: string; argv: readonly string[]; task?: string }, options?: { readonly privateTask?: boolean }) => void;
+  readonly openTab: (args: { name: string; folder: string; argv: readonly string[]; task?: string }, options?: { readonly privateTask?: boolean }) => void;
 }
 
 function validateNativeCouncilPath(outPath: string, gitRoots: readonly string[]): void {
@@ -100,9 +99,6 @@ export async function runCouncilConsult(input: CouncilConsultInput, ports: Counc
   }
   if (input.out !== undefined && input.members.length > 1) {
     throw new CouncilConsultError('council_launch_invalid', 'Use --out-dir instead of --out when launching multiple council members.');
-  }
-  if (!input.dry_run && !input.space?.trim()) {
-    throw new CouncilConsultError('council_launch_invalid', 'Pass --space <id> or run inside a Herdr.app terminal with a herdr.space label.');
   }
 
   const env = { ...withoutRepositorySelectingGitEnv(), LC_ALL: 'C', GIT_CEILING_DIRECTORIES: undefined, GIT_DISCOVERY_ACROSS_FILESYSTEM: '1' };
@@ -176,11 +172,11 @@ export async function runCouncilConsult(input: CouncilConsultInput, ports: Counc
         runtime: item.launch.runtime,
       });
       if (item.launch.runtime === 'codex') {
-        ports.openTab({ name: item.launch.tab!, space: input.space!, folder: repoRoot, argv: [...item.launch.argv, 'exec', '-o', item.outPath, task] });
+        ports.openTab({ name: item.launch.tab!, folder: repoRoot, argv: [...item.launch.argv, 'exec', '-o', item.outPath, task] });
       } else if (item.launch.runtime === 'agy') {
-        ports.openTab({ name: item.launch.tab!, space: input.space!, folder: repoRoot, argv: [...item.launch.argv, '-i', task] }, { privateTask: true });
+        ports.openTab({ name: item.launch.tab!, folder: repoRoot, argv: [...item.launch.argv, '-i', task] }, { privateTask: true });
       } else {
-        ports.openTab({ name: item.launch.tab!, space: input.space!, folder: repoRoot, argv: item.launch.argv, task });
+        ports.openTab({ name: item.launch.tab!, folder: repoRoot, argv: item.launch.argv, task });
       }
     }
   }

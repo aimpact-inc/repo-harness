@@ -380,7 +380,7 @@ async function requiredContextsAsync(gh: LeafGhAsync, repository: string, base: 
 
 /** Each terminal with the current branch of its directory, read with git in that directory. The directory stays here. */
 export function seatTerminalsWithBranches(terminals: readonly BoardSeatTerminalReadV1[]): readonly BoardSeatTerminalInputV1[] {
-  return terminals.map(({ cwd, agent_pid: _agentPid, ...terminal }) => ({ ...terminal, branch: seatBranch(cwd) }));
+  return terminals.map(({ cwd, foreground_cwd: _fgCwd, foreground_is_shell: _fgShell, agent_pid: _agentPid, ...terminal }) => ({ ...terminal, branch: seatBranch(cwd) }));
 }
 
 const SPINNER_FRAMES = /[\u2800-\u28FF]/gu;

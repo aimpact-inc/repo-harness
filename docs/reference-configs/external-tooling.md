@@ -25,7 +25,7 @@ consulted again for that task.
 
 `rh install` is allowed to bootstrap the workflow-owned global runtime
 in one pass: the `rh` CLI, user-level Codex/Claude hook adapters, Waza
-(`think`, `hunt`, `check`, `health`), Mermaid, and CodeGraph CLI/MCP
+(`think`, `hunt`, `check`, `health`), Mermaid, and CodeGraph CLI
 configuration. The bootstrap path must not silently install unrelated
 toolchains or Claude marketplace plugins. User-managed plugins remain outside
 repo-harness installation.
@@ -86,7 +86,7 @@ ledger 30 days after it, while no record references it. Status and diff create n
 on a ledger of an older protocol they name `rh update`. A preserved shared/pre-existing
 third-party installation is not claimed as repo-harness-owned.
 
-Standalone CodeGraph configuration and global install/update share one host lock.
+Global install and update share one host lock.
 
 Package-manager globals, the official Codex plugin, the MCP config,
 archives and runtime history remain. Repository unadoption and package removal are
@@ -109,10 +109,13 @@ install. It verifies the installed package's exact `archctx` and
 `archctx-contracts` dependencies, package-local CodeGraph, compatible ArchContext
 Node runtime, and capability handshake. A stale Bun global dependency tree is
 reported with explicit remove/install recovery commands; update does not remove
-a working CLI before a replacement is known-good. The global CodeGraph CLI/MCP
-is refreshed at the exact shipped compatibility version. Mutable third-party
-Waza and Mermaid providers remain behind explicit `--with-external-skills`;
-`--no-codegraph` disables the CodeGraph refresh.
+a working CLI before a replacement is known-good. Mutable third-party
+Waza and Mermaid providers remain behind explicit `--with-external-skills`.
+`rh update` runs a one-shot ledger-gated migration that removes unchanged
+`rh`-recorded CodeGraph host MCP and permission entries for the selected
+`--target` while keeping user-edited and unrecorded entries untouched.
+`rh update --dry-run` includes those pending retirements in its host-config
+preview without writing.
 Repo-local workflow refresh stays on `rh init`; `setup check
 --check-updates` remains the read-only advisory surface.
 
@@ -503,22 +506,10 @@ codegraph init -i .
 codegraph sync .
 ```
 
-Do not ask users to copy MCP TOML or Claude JSON by hand. The user-facing path
-is one terminal command, or explicit authorization for their agent to run the
-same command:
-
-```bash
-bun add -g @colbymchenry/codegraph && rh arch codegraph configure --target codex --location global
-```
-
-This delegates host-specific MCP config to CodeGraph's target adapters for
-Codex and Claude, so do not run CodeGraph setup automatically from
-`rh init`, `migrate`, or `upgrade`. Restart Codex after the installer
-finishes so the MCP server is discovered; Claude Code should pick up its config
-according to its own settings reload behavior. If a launch environment still
-cannot find `codegraph`, an authorized agent should diagnose `PATH` and the
-`~/.local/bin/codegraph` shim. Do not make the user hand-edit MCP config as the
-fallback.
+`rh` no longer writes host-config CodeGraph MCP or permission entries.
+`rh update` removes unchanged `rh`-recorded CodeGraph host entries for the
+selected `--target` through the host-config ledger while preserving
+user-edited and unrecorded entries.
 
 For troubleshooting only, inspect host config snippets without writing:
 

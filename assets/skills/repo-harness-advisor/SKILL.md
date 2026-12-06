@@ -16,30 +16,26 @@ turns the current session into the seat. It always starts a new terminal.
 
 ## Run
 
-Run the script below as one Bash command from the project checkout. Set `SPACE` to the
-space id when the user named one (`--space <id>`); otherwise leave it empty. Every
+Run the script below as one Bash command from the project checkout. The advisor opens
+beside the live orchestrator, in the local Herdr space that shows the orchestrator pane
+(the orchestrator start took it from `rh seats space`). A space name never selects it:
+Herdr names a space after its first terminal. Every
 probe is its own checked step: a failed or unparsable probe stops the script, and is
 never read as "no seat" or "no space". A non-zero exit starts nothing; report its
 stderr. A missing `hc` or `herdr-app` stops the script; there is no tmux fallback.
 
 ```bash
-SPACE=''
 stop() { printf 'repo-harness-advisor: %s\n' "$1" >&2; exit 1; }
 for tool in gh git jq hc herdr-app repo-harness; do command -v "$tool" >/dev/null || stop "$tool is not available"; done
 
 # 1. Repository: gh reads the git remote of the cwd, so each project has its own seats.
 repo=$(gh api 'repos/{owner}/{repo}') || stop 'gh cannot read the repository of the cwd git remote'
 id=$(printf '%s' "$repo" | jq -er '.id | numbers') || stop 'the repository has no numeric id'
-name=$(printf '%s' "$repo" | jq -er '.name | strings') || stop 'the repository has no name'
 common=$(git rev-parse --path-format=absolute --git-common-dir) || stop 'the cwd is not in a git checkout'
 folder=$(dirname "$common")
 
-# 2. Space: the named id, else the one local space named after the repository. Never the selected space.
+# 2. Layout: the advisor goes beside the orchestrator, in the space that holds the orchestrator pane.
 layout=$(herdr-app ls) || stop 'herdr-app ls failed'
-spaces=$(printf '%s' "$layout" | jq -ec --arg n "$name" --arg s "$SPACE" '.spaces | arrays
-  | [.[] | select((.id | contains("/") | not) and (if $s == "" then .name == $n else .id == $s end)) | .id]') || stop 'herdr-app ls has no space list'
-[ "$(printf '%s' "$spaces" | jq length)" = 1 ] || stop "space does not resolve for $name: $spaces; invoke again with --space <id>"
-space=$(printf '%s' "$spaces" | jq -r '.[0]')
 
 # 3. Live seats of the repository, local terminals only: no advisor, exactly one orchestrator.
 # Seats are per host: the board reads local terminals only (src/effects/terminal/herdr-core.ts#isRemoteTerminal), and another machine may run the same seat.
@@ -54,10 +50,11 @@ orchestrators=$(live orchestrator) || exit 1
 [ "$(printf '%s' "$orchestrators" | jq length)" = 1 ] || stop "refused: repository $id has more than one live orchestrator seat: $orchestrators"
 orchestrator=$(printf '%s' "$orchestrators" | jq -r '.[0]')
 
-# 4. The orchestrator tab in the project space.
-tab_of=$(printf '%s' "$layout" | jq -ec --arg s "$space" --arg t "$orchestrator" '[.spaces[] | select(.id == $s) | .tabs[]
-  | select(any(.terminals[]; .terminal == $t)) | {count: (.terminals | length), pane: (.terminals[] | select(.terminal == $t) | .pane)}] | select(length == 1) | .[0]') \
-  || stop "refused: the orchestrator seat $orchestrator is not in space $space"
+# 4. The orchestrator tab, in whichever local space shows it (rh seats space chose that space at its start).
+tab_of=$(printf '%s' "$layout" | jq -ec --arg t "$orchestrator" '[.spaces[] | select(.id | contains("/") | not) | .id as $s | .tabs[]
+  | select(any(.terminals[]; .terminal == $t)) | {space: $s, count: (.terminals | length), pane: (.terminals[] | select(.terminal == $t) | .pane)}] | select(length == 1) | .[0]') \
+  || stop "refused: no local Herdr.app pane shows the orchestrator seat $orchestrator"
+space=$(printf '%s' "$tab_of" | jq -r .space)
 count=$(printf '%s' "$tab_of" | jq -r .count)
 pane=$(printf '%s' "$tab_of" | jq -r .pane)
 

@@ -93,12 +93,10 @@ import {
 } from '../locking/exclusive-directory-lock';
 import { repoHarnessHome } from '../repo-harness-home';
 import {
-  HERDR_APP_LABEL,
   HerdrCoreError,
   RH_LABEL,
   attentionHostPorts,
   hcEvents,
-  hcGet,
   type HcEventStream,
   type HcLabels,
   type HcStreamItem,
@@ -735,14 +733,11 @@ export interface AdvisorTimerPortsV1 extends AttentionQuotaPorts {
     readonly open_issues: readonly BoardOpenIssueSummaryV1[];
     readonly terminals: readonly BoardSeatTerminalReadV1[];
   }) => readonly number[] | Promise<readonly number[]>;
-  /** Optional effect seam for tests; defaults in verified `--watch` hosts to `hcGet(address).labels['herdr.space']`. */
-  readonly readOrchestratorSpace?: (address: string) => string | null;
   /** Optional effect seam for tests; defaults in verified `--watch` hosts to `startAttentionWatch`. */
   readonly reconcileAttentionWatch?: (input: {
     readonly parent: number;
     readonly repository_id: number;
     readonly repo_root: string;
-    readonly review_space: string;
   }) => { readonly address: string; readonly started: boolean };
   /** Optional effect seam for tests; defaults in verified `--watch` hosts to `readIssueComments`. */
   readonly readIssueThread?: (repository: string, issue: number) => BoardCommentPageV1;
@@ -1059,27 +1054,15 @@ export function advisorTimerTicker(input: {
       : Object.freeze({ new_issues: raw.new_issues, changed_issues: Object.freeze(keptChanged) });
   };
 
-  const readOrchestratorSpace = input.ports.readOrchestratorSpace ?? (liveWatchHost
-    ? (address: string): string | null => {
-      try {
-        const space = hcGet(address).labels[HERDR_APP_LABEL.space];
-        return space !== undefined && space.trim() !== '' ? space : null;
-      } catch (error) {
-        if (error instanceof HerdrCoreError) return null;
-        throw error;
-      }
-    }
-    : undefined);
-
   const reconcileAttentionWatch = input.ports.reconcileAttentionWatch ?? (liveWatchHost
-    ? (args: { readonly parent: number; readonly repository_id: number; readonly repo_root: string; readonly review_space: string }) =>
+    ? (args: { readonly parent: number; readonly repository_id: number; readonly repo_root: string }) =>
       startAttentionWatch({
         parent: args.parent,
         repository_id: args.repository_id,
         repo_root: args.repo_root,
         cli: [process.execPath, '--no-env-file', `--config=${devNull}`, CLI_ENTRY],
         host: attentionHostPorts(),
-        review_space: args.review_space,
+        review: true,
       })
     : undefined);
 
@@ -1226,17 +1209,14 @@ export function advisorTimerTicker(input: {
     parents: readonly BoardParentV1[],
     terminalsRead: ReturnType<BoardHostPortsV1['seatTerminals']>,
   ): void => {
-    if (reconcileAttentionWatch === undefined || readOrchestratorSpace === undefined) return;
+    if (reconcileAttentionWatch === undefined) return;
     if (terminalsRead.status !== 'observed') return;
     const active = activeOpenParents(parents, terminalsRead.terminals);
     if (active.length === 0) {
       reconciledOnStartup = true;
       return;
     }
-    const orchestrator = resolveLiveOrchestratorSeat(terminalsRead.terminals);
-    if (orchestrator === null) return;
-    const space = readOrchestratorSpace(orchestrator.address);
-    if (space === null || space.trim() === '') return;
+    if (resolveLiveOrchestratorSeat(terminalsRead.terminals) === null) return;
     reconciledOnStartup = true;
     for (const parent of active) {
       try {
@@ -1244,7 +1224,6 @@ export function advisorTimerTicker(input: {
           parent: parent.number,
           repository_id: input.repository_id,
           repo_root: input.repo_root,
-          review_space: space,
         });
       } catch (error) {
         if (!(error instanceof AttentionWatchError || error instanceof HerdrCoreError)) throw error;

@@ -686,7 +686,7 @@ describe('rh board post', () => {
     const advisorWithoutGh = 'edit,mcp,net,read,shell';
 
     for (const mutatingArgs of [
-      ['board', '--parent', '3799', 'dispatch', '--space', 'sp1', '--dry-run'],
+      ['board', '--parent', '3799', 'dispatch', '--dry-run'],
       ['board', '--parent', '3799', 'merge', '--dry-run'],
       ['board', '--parent', '1474', 'attention', 'start'],
       ['board', 'closeout', '--pr', '100'],

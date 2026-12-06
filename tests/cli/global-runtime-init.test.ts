@@ -300,7 +300,7 @@ test('update strips retired fleet roles once and leaves the saved seats ready fo
     expect(() => decodeSeatsConfig(JSON.parse(readFileSync(path, 'utf8')).seats)).toThrow(SeatsConfigMigrationRequiredError);
     const update = runGlobalRuntimeSetup({
       sourceRoot: ROOT, cwd: home, plugins: [], updateMode: true, installCli: false,
-      syncSkill: false, hostAdapters: false, externalSkills: false, codegraph: false, env,
+      syncSkill: false, hostAdapters: false, externalSkills: false, env,
     });
     expect(update.exitCode, update.stdout).toBe(0);
     expect(update.steps).toContainEqual(expect.objectContaining({ step: 'migrate seats configuration', status: 'ok' }));
@@ -362,7 +362,7 @@ test('update adds a null Neon deep seat and preserves saved routes with a Neon h
     writeFileSync(path, original);
     const update = runGlobalRuntimeSetup({
       sourceRoot: ROOT, cwd: home, plugins: [], updateMode: true, installCli: false,
-      syncSkill: false, hostAdapters: false, externalSkills: false, codegraph: false, env,
+      syncSkill: false, hostAdapters: false, externalSkills: false, env,
     });
     expect(update.exitCode, update.stdout).toBe(0);
     const backup = readdirSync(directory).find(name => name.startsWith('config.json.bak-'))!;
@@ -403,7 +403,7 @@ test('update keeps one exact configuration backup for both migrations, skips unc
         writeExecutable(home, bun, '#!/bin/bash\nif [[ "$1" == "--version" ]]; then echo 1.4.0; fi\nexit 0\n');
         const runUpdate = () => runGlobalRuntimeSetup({
           sourceRoot: ROOT, cwd: home, plugins: [], updateMode: true, installCli: false,
-          syncSkill: false, hostAdapters: false, externalSkills: false, codegraph: false,
+          syncSkill: false, hostAdapters: false, externalSkills: false,
           env: { ...sanitizedChildEnv(home), HOME: home, REPO_HARNESS_HOME: directory, BUN_INSTALL: join(home, '.bun'), REPO_HARNESS_BUN_EXECUTABLE: bun },
         });
         const result = runUpdate();
@@ -461,7 +461,7 @@ test('update preflight stops on a refused mcp.local.json before the seats write 
     writeFileSync(config, JSON.stringify({ seats: { ...DEFAULT_SEATS_CONFIG, 'worker-light': null, 'gatekeeper-fallback': undefined } }));
     const before = readFileSync(config, 'utf8');
     const run = () => runGlobalRuntimeSetup({
-      sourceRoot: ROOT, cwd: tmp, plugins: ['mcp'], mcpLocalConfigCheck: checkMcpLocalConfigFile, installCli: false, updateMode: true, syncSkill: false, hostAdapters: false, externalSkills: false, codegraph: false,
+      sourceRoot: ROOT, cwd: tmp, plugins: ['mcp'], mcpLocalConfigCheck: checkMcpLocalConfigFile, installCli: false, updateMode: true, syncSkill: false, hostAdapters: false, externalSkills: false,
       env: { ...sanitizedChildEnv(home), HOME: home, REPO_HARNESS_HOME: join(home, '.repo-harness'), BUN_INSTALL: join(home, '.bun'), PATH: `${fakeBin}:${process.env.PATH ?? ''}`, REPO_HARNESS_BUN_EXECUTABLE: join(fakeBin, 'bun') },
     });
     const mcp = join(home, '.repo-harness', 'mcp.local.json');
@@ -643,7 +643,7 @@ test.skipIf(process.platform === 'win32')('opted-out runtime update refreshes th
     recordPluginSelection(env, [], []);
     seedAntigravityStagedWaza(home);
 
-    const options = { sourceRoot: source, cwd: tmp, target: 'both' as const, plugins: [], installCli: false, codegraph: false, env };
+    const options = { sourceRoot: source, cwd: tmp, target: 'both' as const, plugins: [], installCli: false, env };
     const gemini = join(home, '.gemini');
     const linked = join(tmp, 'user-gemini');
     mkdirSync(linked);
@@ -738,7 +738,7 @@ test.skipIf(process.platform === 'win32')('runtime update adopts legacy package 
     }
 
     const updated = runTransactionalRuntimeRefresh({
-      sourceRoot: packageRoot, cwd: home, plugins, env, updateMode: true, installCli: false, codegraph: false,
+      sourceRoot: packageRoot, cwd: home, plugins, env, updateMode: true, installCli: false,
     });
     expect(updated.exitCode, updated.stdout + updated.stderr).toBe(0);
     for (const step of ['sync repo-harness skill runtime', 'refresh Antigravity runtime', 'project staged Antigravity skills']) {
@@ -916,7 +916,7 @@ describe('registry-bound CLI update (#701)', () => {
       const result = runGlobalRuntimeSetup({
         sourceRoot: source, cwd: root, plugins: [], target: 'codex',
         installSpec: `repo-harness@${options.version ?? options.channel ?? 'latest'}`, updateMode: true,
-        syncSkill: false, hostAdapters: false, externalSkills: false, codegraph: false,
+        syncSkill: false, hostAdapters: false, externalSkills: false,
         env,
       });
       return { result, commands: readFileSync(logPath, 'utf-8').trim().split('\n') };
@@ -1049,7 +1049,6 @@ describe('install command global runtime bootstrap', () => {
         syncSkill: false,
         hostAdapters: false,
         externalSkills: false,
-        codegraph: false,
         env: {
           ...sanitizedChildEnv(home),
           HOME: home,
@@ -1103,7 +1102,6 @@ describe('install command global runtime bootstrap', () => {
         syncSkill: false,
         hostAdapters: false,
         externalSkills: false,
-        codegraph: false,
         env: {
           ...sanitizedChildEnv(home),
           HOME: home,
@@ -1161,7 +1159,6 @@ describe('install command global runtime bootstrap', () => {
           '--no-sync-skill',
           '--no-hooks',
           '--no-external-skills',
-          '--no-codegraph',
           '--json',
         ],
         { cwd: repo, encoding: 'utf-8', env: childEnv },
@@ -1210,7 +1207,6 @@ describe('install command global runtime bootstrap', () => {
         syncSkill: false,
         hostAdapters: false,
         externalSkills: false,
-        codegraph: false,
         env: {
           ...sanitizedChildEnv(home),
           HOME: home,
@@ -1295,7 +1291,6 @@ describe('install command global runtime bootstrap', () => {
         target: 'codex',
         plugins: FULL_PLUGINS,
         externalSkills: true,
-        codegraph: true,
         env: {
           ...sanitizedChildEnv(home),
           HOME: home,
@@ -1324,9 +1319,7 @@ describe('install command global runtime bootstrap', () => {
       expect(readFileSync(bunxLog, 'utf-8')).not.toContain('feature-dev');
       // rh stores no vault configuration: the seats migration writes the file, and it carries no brainRoot.
       expect(JSON.parse(readFileSync(join(home, '.repo-harness', 'config.json'), 'utf-8'))).not.toHaveProperty('brainRoot');
-      expect(readFileSync(codegraphLog, 'utf-8')).toContain('codegraph install --print-config codex');
-      // CodeGraph's own global installer is not a delegated writer: rh writes its printed config through the gate.
-      expect(readFileSync(codegraphLog, 'utf-8')).not.toContain('--target');
+      expect(existsSync(codegraphLog)).toBe(false);
       // The Skills CLI owns only the staged skills and their lock entries; the lock key outside them is reported.
       const lock = join(home, '.agents', '.skill-lock.json');
       const ledger = JSON.parse(readFileSync(join(home, '.repo-harness', 'config', 'ledger.json'), 'utf-8'));
@@ -1336,11 +1329,7 @@ describe('install command global runtime bootstrap', () => {
         .toEqual(['think', 'hunt', 'check', 'health'].map((skill) => `skills.${skill}`));
       expect(result.steps.find((step) => step.step === 'configure Mermaid skill')?.detail).toContain(`kept unowned lock entry skills.mermaid in ${lock}`);
       expect(result.steps.find((step) => step.step === 'configure Waza skills')?.detail).toContain(`host_config_unattributed_diff: ${realpathSync(lock)} sha256:`);
-      expect(readFileSync(join(home, '.codex', 'config.toml'), 'utf-8')).toContain('[mcp_servers.codegraph]\ncommand = "codegraph"\nargs = ["serve", "--mcp", "--path", "."]\n');
-      // Regression guard: the Waza status probe inside check-agent-tooling.sh
-      // resolves the `skills` binary from PATH and never re-routes through
-      // bunx, whose package resolution made the probe budget report a false
-      // "timed-out" on working installations.
+      expect(readFileSync(join(home, '.codex', 'config.toml'), 'utf-8')).not.toContain('[mcp_servers.codegraph]');
       expect(readFileSync(bunxLog, 'utf-8')).not.toContain('skills ls -g --json');
     } finally {
       rmSync(tmp, { recursive: true, force: true });
@@ -1384,21 +1373,16 @@ describe('install command global runtime bootstrap', () => {
         plugins: ['architecture', 'product'],
         profile: 'cloud',
         externalSkills: false,
-        codegraph: true,
         env,
       });
 
       expect(result.exitCode, result.stdout).toBe(0);
       const step = (name: string) => result.steps.find((entry) => entry.step === name);
       expect(step('sync repo-harness skill runtime')?.stdout).toContain('profile=cloud');
-      expect(step('ensure CodeGraph CLI')?.status).toBe('ok');
-      expect(step('configure CodeGraph MCP')?.status).toBe('ok');
-      const claudeConfig = JSON.parse(readFileSync(join(home, '.claude.json'), 'utf-8'));
-      expect(claudeConfig.mcpServers.codegraph.command).toBe('codegraph');
-      // The setup builds no index; the cloud profile builds it when a task needs it.
-      const codegraphCalls = readFileSync(codegraphLog, 'utf-8').trim().split('\n');
-      expect(codegraphCalls).toContain('codegraph install --print-config claude');
-      expect(codegraphCalls.filter((call) => /^codegraph (init|index|sync)\b/.test(call))).toEqual([]);
+      expect(step('ensure CodeGraph CLI')).toBeUndefined();
+      expect(step('configure CodeGraph MCP')).toBeUndefined();
+      expect(existsSync(join(home, '.claude.json'))).toBe(false);
+      expect(existsSync(codegraphLog)).toBe(false);
       expect(existsSync(join(repo, '.codegraph'))).toBe(false);
       for (const name of [HERDR_CORE_STEP, HERDR_SKILL_STEP]) {
         expect(step(name)).toMatchObject({ status: 'skipped', detail: expect.stringContaining('remote-only') });
@@ -1467,7 +1451,6 @@ exit 0
         hostAdapters: false,
         externalSkills: false,
         obsidianSkills: true,
-        codegraph: false,
         env,
       });
       expect(installed.exitCode).toBe(0);
@@ -1510,7 +1493,6 @@ exit 0
         hostAdapters: false,
         externalSkills: false,
         obsidianSkills: true,
-        codegraph: false,
         env,
       });
       expect(verifiedUpdate.exitCode).toBe(0);
@@ -1575,7 +1557,7 @@ done
 if [[ -n "$output" ]]; then printf '# refreshed rule\\n' > "$output"; else printf '# refreshed rule\\n'; fi
 `);
 
-      const update = (options: { plugins: readonly PluginId[]; codegraph?: boolean }) => runGlobalRuntimeSetup({
+      const update = (options: { plugins: readonly PluginId[] }) => runGlobalRuntimeSetup({
         sourceRoot: source,
         cwd: repo,
         target: 'codex',
@@ -1663,19 +1645,15 @@ if [[ -n "$output" ]]; then printf '# refreshed rule\\n' > "$output"; else print
       writeShellExecutableFixture(tmp, join(fakeBin, 'bun'), bunScript);
       expect(readFileSync(bunxLog, 'utf-8')).toContain('skills@1.9.0 add tw93/Waza -g -a codex -s think hunt check health -y');
       expect(readFileSync(bunxLog, 'utf-8')).toContain('skills@1.9.0 add BfdCampos/dotfiles -g -a codex -s mermaid -y');
-      expect(readFileSync(bunLog, 'utf-8')).toContain(`add -g @colbymchenry/codegraph@${CODEGRAPH_PIN}`);
-      expect(result.steps.find((step) => step.step === 'ensure CodeGraph CLI')?.detail).toBe(`updated=${CODEGRAPH_PIN}`);
+      expect(readFileSync(bunLog, 'utf-8')).not.toContain('@colbymchenry/codegraph');
+      expect(result.steps.find((step) => step.step === 'ensure CodeGraph CLI')).toBeUndefined();
       expect(readFileSync(join(home, '.codex', 'rules', 'chinese.md'), 'utf-8')).toBe('# refreshed rule\n');
       expect(readFileSync(join(home, '.agents', 'rules', 'chinese.md'), 'utf-8')).toBe('# refreshed rule\n');
 
-      // A plain update's candidate request allows CodeGraph (codegraph: true); without architecture it runs no CodeGraph step.
       rmSync(bunLog);
-      const withoutArchitecture = update({ plugins: FULL_PLUGINS.filter(id => id !== 'architecture'), codegraph: true });
+      const withoutArchitecture = update({ plugins: FULL_PLUGINS.filter(id => id !== 'architecture') });
       expect(withoutArchitecture.exitCode, JSON.stringify(withoutArchitecture.steps.filter(step => step.status === 'failed'))).toBe(0);
-      expect(withoutArchitecture.steps.filter(step => step.step.includes('CodeGraph'))).toEqual([
-        { step: 'ensure CodeGraph CLI', status: 'skipped', detail: 'architecture plugin not selected' },
-        { step: 'configure CodeGraph MCP', status: 'skipped', detail: 'architecture plugin not selected' },
-      ]);
+      expect(withoutArchitecture.steps.filter(step => step.step.includes('CodeGraph'))).toEqual([]);
       expect(readFileSync(bunLog, 'utf-8')).not.toContain('@colbymchenry/codegraph');
     } finally {
       rmSync(tmp, { recursive: true, force: true });
@@ -1784,7 +1762,6 @@ if [[ -n "$output" ]]; then printf '# refreshed rule\\n' > "$output"; else print
         syncSkill: false,
         hostAdapters: false,
         externalSkills: false,
-        codegraph: false,
         env: {
           ...sanitizedChildEnv(home),
           HOME: home,
@@ -1854,7 +1831,6 @@ if [[ -n "$output" ]]; then printf '# refreshed rule\\n' > "$output"; else print
         syncSkill: false,
         hostAdapters: false,
         externalSkills: false,
-        codegraph: false,
         env: {
           ...sanitizedChildEnv(home),
           HOME: home,
@@ -1919,7 +1895,6 @@ exit 0
         hostAdapters: false,
         externalSkills: false,
         obsidianSkills: true,
-        codegraph: false,
         env: {
           ...sanitizedChildEnv(home),
           HOME: home,
@@ -1972,7 +1947,6 @@ exit 0
         hostAdapters: false,
         externalSkills: false,
         obsidianSkills: true,
-        codegraph: false,
         env: { ...sanitizedChildEnv(home), HOME: home },
       });
 
@@ -2010,7 +1984,6 @@ exit 0
         hostAdapters: false,
         externalSkills: false,
         obsidianSkills: true,
-        codegraph: false,
         env: { ...sanitizedChildEnv(home), HOME: home },
       });
 
@@ -2055,7 +2028,6 @@ exit 0
         hostAdapters: false,
         externalSkills: false,
         obsidianSkills: true,
-        codegraph: false,
         env: { ...sanitizedChildEnv(home), HOME: home, BUN_INSTALL: join(home, '.bun'), PATH: `${fakeBin}:${process.env.PATH ?? ''}` },
       });
 
@@ -2084,7 +2056,7 @@ exit 0
       writeFileSync(join(outside, 'keep.txt'), 'user\n'); symlinkSync(outside, join(home, '.codex/skills'), 'dir');
       const env = { ...sanitizedChildEnv(home), HOME: home, BUN_INSTALL: join(home, '.bun'), PATH: bin + ':' + process.env.PATH, REPO_HARNESS_BUN_EXECUTABLE: join(bin, 'bun') };
       const result = runGlobalRuntimeSetup({ sourceRoot: source, cwd: temporary, target: 'codex', plugins: ['strategy-memory'], installCli: false,
-        syncSkill: false, hostAdapters: false, externalSkills: false, obsidianSkills: true, codegraph: false, env });
+        syncSkill: false, hostAdapters: false, externalSkills: false, obsidianSkills: true, env });
       expect(result.exitCode, result.stderr).toBe(0);
       for (const name of ['obsidian-markdown', 'obsidian-cli']) {
         expect(readFileSync(join(outside, name, 'SKILL.md'), 'utf8')).toBe('# ' + name + '\n');
@@ -2124,7 +2096,6 @@ exit 0
         hostAdapters: false,
         externalSkills: false,
         obsidianSkills: true,
-        codegraph: false,
         env: { ...sanitizedChildEnv(home), HOME: home, BUN_INSTALL: join(home, '.bun'), PATH: `${fakeBin}:${process.env.PATH ?? ''}` },
       });
 
@@ -2164,7 +2135,6 @@ exit 0
         hostAdapters: false,
         externalSkills: false,
         obsidianSkills: true,
-        codegraph: false,
         env: { ...sanitizedChildEnv(home), HOME: home },
       })).toThrow('required package "obsidian-markdown" is not in this catalog');
       expect(existsSync(join(home, '.agents', 'skills', 'obsidian-cli'))).toBe(false);
@@ -2196,7 +2166,6 @@ exit 0
         hostAdapters: false,
         externalSkills: false,
         obsidianSkills: true,
-        codegraph: false,
         env: { ...sanitizedChildEnv(home), HOME: home },
       });
 
@@ -2282,7 +2251,6 @@ exit 0
         syncSkill: false,
         hostAdapters: false,
         externalSkills: false,
-        codegraph: false,
         env: { ...sanitizedChildEnv(home), HOME: home, BUN_INSTALL: join(home, '.bun'), PATH: `${fakeBin}:${process.env.PATH ?? ''}` },
       });
 
@@ -2341,7 +2309,6 @@ exit 0
         syncSkill: false,
         hostAdapters: false,
         externalSkills: false,
-        codegraph: false,
         env: { ...sanitizedChildEnv(home), HOME: home, BUN_INSTALL: join(home, '.bun'), PATH: `${fakeBin}:${process.env.PATH ?? ''}` },
       });
 
@@ -2381,7 +2348,6 @@ exit 0
         installCli: false,
         syncSkill: false,
         hostAdapters: false,
-        codegraph: false,
         env: { ...sanitizedChildEnv(home), HOME: home, BUN_INSTALL: join(home, '.bun'), PATH: `${fakeBin}:${process.env.PATH ?? ''}` },
       });
 
@@ -2443,7 +2409,6 @@ exit 0
         syncSkill: false,
         hostAdapters: false,
         externalSkills: true,
-        codegraph: false,
         env: { ...sanitizedChildEnv(home), HOME: home, BUN_INSTALL: join(home, '.bun'), PATH: `${fakeBin}:${process.env.PATH ?? ''}` },
       });
       const first = runInstall();
@@ -2498,7 +2463,6 @@ exit 0
         syncSkill: false,
         hostAdapters: false,
         externalSkills: true,
-        codegraph: false,
         env: { ...sanitizedChildEnv(home), HOME: home, BUN_INSTALL: join(home, '.bun'), PATH: `${fakeBin}:${process.env.PATH ?? ''}` },
       });
 
@@ -2536,7 +2500,6 @@ exit 0
         syncSkill: false,
         hostAdapters: false,
         externalSkills: false,
-        codegraph: false,
         env: {
           ...sanitizedChildEnv(home),
           HOME: home,
@@ -2620,7 +2583,6 @@ exit 0
         installCli: false,
         hostAdapters: false,
         externalSkills: false,
-        codegraph: false,
         env: {
           ...sanitizedChildEnv(home),
           HOME: home,
@@ -2665,7 +2627,6 @@ exit 0
         syncSkill: false,
         hostAdapters: false,
         externalSkills: false,
-        codegraph: false,
         env: {
           ...sanitizedChildEnv(home),
           HOME: home,
@@ -2713,7 +2674,6 @@ exit 0
         syncSkill: false,
         hostAdapters: false,
         externalSkills: false,
-        codegraph: false,
         env: {
           ...sanitizedChildEnv(home),
           HOME: home,
@@ -2757,7 +2717,6 @@ exit 0
         syncSkill: false,
         hostAdapters: false,
         externalSkills: false,
-        codegraph: false,
         env: {
           ...sanitizedChildEnv(home),
           HOME: home,
@@ -2814,7 +2773,6 @@ exit 0
         syncSkill: false,
         hostAdapters: false,
         externalSkills: false,
-        codegraph: false,
       };
       const expectedDetail = 'already installed from Bun global package source; version=9.9.9';
 
@@ -2869,7 +2827,7 @@ exit 0
       mkdirSync(repo, { recursive: true });
       const res = spawnSync(process.execPath, [
         CLI, 'install', '--no-plugins', '--target', 'codex', '--no-cli', '--no-sync-skill', '--no-hooks',
-        '--no-external-skills', '--no-codegraph', '--with-reverse-skill', '--json',
+        '--no-external-skills', '--with-reverse-skill', '--json',
       ], { cwd: repo, encoding: 'utf-8', env: { ...sanitizedChildEnv(home), HOME: home, BUN_INSTALL: join(home, '.bun') } });
 
       expect(res.status, `${res.stderr}\n${res.stdout}`).not.toBe(0);
@@ -2916,7 +2874,6 @@ exit 0
           '--no-sync-skill',
           '--no-hooks',
           '--no-external-skills',
-          '--no-codegraph',
           '--json',
         ],
         {
@@ -3011,7 +2968,7 @@ exit 0
         kept = readdirSync(crossReview).sort();
       }
 
-      const res = spawnSync(process.execPath, [CLI, 'update', '--target', 'claude', '--no-external-skills', '--no-codegraph', '--json'], { cwd: repo, encoding: 'utf-8', env });
+      const res = spawnSync(process.execPath, [CLI, 'update', '--target', 'claude', '--no-external-skills', '--json'], { cwd: repo, encoding: 'utf-8', env });
 
       expect(res.status, `${res.stderr}\n${res.stdout}`).toBe(0);
       expect((JSON.parse(res.stdout).steps as { step: string }[]).find(step => step.step === 'reconcile installed candidate runtime')).toMatchObject({
@@ -3223,7 +3180,6 @@ exit 0
           '--no-sync-skill',
           '--no-hooks',
           '--no-external-skills',
-          '--no-codegraph',
           '--json',
         ],
         {
@@ -3280,7 +3236,6 @@ exit 0
         '--no-sync-skill',
         '--no-hooks',
         '--no-external-skills',
-        '--no-codegraph',
         '--json',
       ], {
         cwd: repo,
@@ -3373,7 +3328,8 @@ exit 0
     expect(res.stdout).toContain('--with-external-skills');
     expect(res.stdout).not.toContain('--with-reverse-skill');
     expect(res.stdout).toContain('--with-obsidian-skills');
-    expect(res.stdout).toContain('--configure-codegraph');
+    expect(res.stdout).not.toContain('--configure-codegraph');
+    expect(res.stdout).not.toContain('--no-codegraph');
     expect(res.stdout).toContain('--no-cli');
     expect(res.stdout).not.toContain('--repo <path>');
     expect(res.stdout).toContain('--dry-run');
@@ -3459,7 +3415,7 @@ exit 0
       expect(existsSync(join(home, '.codex', 'skills', 'repo-harness-herdr-portal'))).toBe(false);
       expect(res.stdout).toContain('install repo-harness CLI');
       expect(readFileSync(bunxLog, 'utf-8')).toContain('skills@1.9.0 add tw93/Waza');
-      expect(readFileSync(codegraphLog, 'utf-8')).toContain('codegraph install');
+      expect(existsSync(codegraphLog)).toBe(false);
       expect(JSON.parse(readFileSync(join(home, '.repo-harness', 'install-state.json'), 'utf-8')).plugins.map(({ id }: { id: string }) => id)).toEqual(codexPlugins);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
@@ -3470,23 +3426,21 @@ exit 0
 describe('resolveOptionalRuntimeDeps (interactive optional-dep prompts)', () => {
   test('non-interactive defaults optional ecosystems off', async () => {
     const result = await resolveOptionalRuntimeDeps({ target: 'both' }, undefined, { interactive: false });
-    expect(result).toEqual({ externalSkills: false, codegraph: false });
+    expect(result).toEqual({ externalSkills: false });
   });
 
   test('non-interactive still honors explicit --no-* flags without prompting', async () => {
     const result = await resolveOptionalRuntimeDeps(
-      { target: 'both', externalSkills: false, codegraph: false },
+      { target: 'both', externalSkills: false },
       undefined,
       { interactive: false },
     );
-    expect(result).toEqual({ externalSkills: false, codegraph: false });
+    expect(result).toEqual({ externalSkills: false });
   });
 
-  test('interactive mode prompts, and answering "n" skips both optional deps', async () => {
+  test('interactive mode prompts only for external skills and answering "n" skips it', async () => {
     const input = new PassThrough();
-    ['n\n', 'n\n'].forEach((answer, index) => {
-      setTimeout(() => input.write(answer), index * 5);
-    });
+    setTimeout(() => input.write('n\n'), 5);
     setTimeout(() => input.end(), 20);
     const outputChunks: string[] = [];
     const output = new Writable({
@@ -3502,16 +3456,14 @@ describe('resolveOptionalRuntimeDeps (interactive optional-dep prompts)', () => 
       output,
     });
 
-    expect(result).toEqual({ externalSkills: false, codegraph: false });
+    expect(result).toEqual({ externalSkills: false });
     expect(outputChunks.join('')).toContain('Install external skills');
-    expect(outputChunks.join('')).toContain('Install CodeGraph CLI');
+    expect(outputChunks.join('')).not.toContain('Install CodeGraph CLI');
   });
 
   test('interactive mode keeps optional ecosystems off when the answer is blank', async () => {
     const input = new PassThrough();
-    ['\n', '\n'].forEach((answer, index) => {
-      setTimeout(() => input.write(answer), index * 5);
-    });
+    setTimeout(() => input.write('\n'), 5);
     setTimeout(() => input.end(), 20);
     const output = new Writable({
       write(_chunk, _encoding, callback) {
@@ -3525,29 +3477,28 @@ describe('resolveOptionalRuntimeDeps (interactive optional-dep prompts)', () => 
       output,
     });
 
-    expect(result).toEqual({ externalSkills: false, codegraph: false });
+    expect(result).toEqual({ externalSkills: false });
   });
 
   test('interactive mode does not prompt for a flag explicitly passed on the CLI', async () => {
     const input = new PassThrough();
-    // Only externalSkills should be prompted (codegraph was explicit via
-    // --no-codegraph); a single "n" answer must apply to that one prompt.
-    setTimeout(() => input.write('n\n'), 5);
-    setTimeout(() => input.end(), 20);
+    const outputChunks: string[] = [];
     const output = new Writable({
-      write(_chunk, _encoding, callback) {
+      write(chunk, _encoding, callback) {
+        outputChunks.push(String(chunk));
         callback();
       },
     });
-    const cmd = { getOptionValueSource: (key: string) => (key === 'codegraph' ? 'cli' : 'default') };
+    const cmd = { getOptionValueSource: (key: string) => (key === 'externalSkills' ? 'cli' : 'default') };
 
-    const result = await resolveOptionalRuntimeDeps({ target: 'both', codegraph: false }, cmd, {
+    const result = await resolveOptionalRuntimeDeps({ target: 'both', externalSkills: false }, cmd, {
       interactive: true,
       input,
       output,
     });
 
-    expect(result).toEqual({ externalSkills: false, codegraph: false });
+    expect(result).toEqual({ externalSkills: false });
+    expect(outputChunks.join('')).toBe('');
   });
 });
 
@@ -3653,7 +3604,7 @@ if [[ -n "$output" ]]; then cat "$source" > "$output"; else cat "$source"; fi
         run: (refresh = true, target = 'both') => syncWazaSharedRules(home, target === 'both' ? ['claude', 'codex'] : [target], env, refresh),
         setup: (refresh = false) => runGlobalRuntimeSetup({
         sourceRoot: ROOT, cwd: tmp, env, target: 'both', plugins: [],
-        installCli: false, syncSkill: false, hostAdapters: false, codegraph: false,
+        installCli: false, syncSkill: false, hostAdapters: false,
         externalSkills: true, updateMode: refresh,
       }) });
     } finally {
@@ -3828,7 +3779,7 @@ describe('Codex Waza projection', () => {
         writeExecutable(tmp, join(bin, 'curl'), '#!/bin/bash\nwhile [[ $# -gt 0 ]]; do if [[ "$1" == --output ]]; then out="$2"; shift; fi; shift; done\nprintf "# rule\\n" > "$out"\n');
         const env = { ...sanitizedChildEnv(home), HOME: home, BUN_INSTALL: join(home, '.bun'), PATH: `${bin}:${process.env.PATH ?? ''}` };
         const result = runGlobalRuntimeSetup({ sourceRoot: ROOT, cwd: tmp, target: 'codex', plugins: [],
-          installCli: false, syncSkill: false, hostAdapters: false, externalSkills: true, codegraph: false, env });
+          installCli: false, syncSkill: false, hostAdapters: false, externalSkills: true, env });
         const waza = result.steps.find(step => step.step === 'configure Waza skills');
         expect(waza?.status).toBe(mode === 'missing' ? 'ok' : 'failed');
         if (mode !== 'missing') {
@@ -3923,7 +3874,6 @@ describe('Global Working Rules refresh during install and update', () => {
           syncSkill: false,
           hostAdapters: false,
           externalSkills: false,
-          codegraph: false,
           reportLanguage,
           env,
         }),
@@ -4139,7 +4089,7 @@ describe('Global Working Rules refresh during install and update', () => {
       const result = runTransactionalRuntimeRefresh({
         sourceRoot: join(home, '..', 'source'), cwd: join(home, '..', 'repo'), target: 'codex', plugins: [],
         updateMode: true, installCli: false, syncSkill: false, hostAdapters: false, externalSkills: false,
-        codegraph: false, reportLanguage: 'en', env,
+        reportLanguage: 'en', env,
       });
       expect(result.exitCode).toBe(0);
       expect(rulesStep(result)?.status).toBe('skipped');
@@ -4327,8 +4277,12 @@ describe('Global Working Rules refresh during install and update', () => {
       protocol: 3, transaction_id: 't', transaction_backup_root: '/tmp/b', parent_token: 'p', cwd: '/tmp',
       candidate: { root: '/tmp/c', version: '9.9.9', package_digest: 'sha256:00' },
       target: 'codex', sync_skill: false, host_adapters: false, external_skills: false,
-      obsidian_skills: false, codegraph: false,
+      obsidian_skills: false,
     } as const;
+    expect(parseCandidateRequest(encodeCandidateRequest(request), '9.9.9').codegraph).toBeUndefined();
+    expect(parseCandidateRequest(encodeCandidateRequest({ ...request, codegraph: true }), '9.9.9').codegraph).toBe(true);
+    expect(parseCandidateRequest(encodeCandidateRequest({ ...request, codegraph: false }), '9.9.9').codegraph).toBe(false);
+    expect(() => parseCandidateRequest(encodeCandidateRequest({ ...request, codegraph: 'yes' as unknown as boolean }), '9.9.9')).toThrow('invalid shape');
     expect(parseCandidateRequest(encodeCandidateRequest({ ...request, report_language: 'zh-CN' }), '9.9.9').report_language).toBe('zh-CN');
     expect(parseCandidateRequest(encodeCandidateRequest(request), '9.9.9').report_language).toBeUndefined();
     expect(() => parseCandidateRequest(encodeCandidateRequest({ ...request, report_language: 'custom' as 'en' }), '9.9.9')).toThrow('invalid shape');

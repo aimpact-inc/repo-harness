@@ -410,7 +410,7 @@ module is in the title so that a list view shows the write scopes.
   §2.3, and triage a bot finding after merge once.
 - **Local-host hand-off (quota and Herdr seat launch).** Checking `rh quota`
   (`orchestrator.md` §7.1), opening worktrees and Herdr.app tabs (`rh board
-  dispatch --parent <n> --space <id>`, `rh seats launch`, `rh seats argv`),
+  dispatch --parent <n>`, `rh seats launch`, `rh seats argv`),
   enforcing busy/live seat caps (8 busy / 16 live), and waking seats via `hc
   send` are `remote_only` on the `cloud` install profile. Hand off the
   repository, parent `#<n>`, unit issue numbers, claim URL(s), branch and

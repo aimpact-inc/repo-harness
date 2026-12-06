@@ -117,6 +117,23 @@ function suppressRuleForPr(
   }
 }
 
+/** Suppress only A9 findings of `pr` whose terminal addresses were closed by closeout (#4043). */
+function suppressA9Terminals(
+  attention: BoardAttentionV1,
+  pr: number,
+  closedAddresses: ReadonlySet<string>,
+  suppressed: Set<string>,
+): void {
+  for (const finding of attention.findings) {
+    if (finding.rule === 'A9'
+      && finding.pull_requests.includes(pr)
+      && finding.terminals.length > 0
+      && finding.terminals.every(address => closedAddresses.has(address))) {
+      suppressed.add(attentionFindingKey(finding));
+    }
+  }
+}
+
 function pruneClosedPrKeys(keys: Set<string>, openPrs: ReadonlySet<number>, prIndex: number): void {
   for (const key of keys) {
     const rawPr = key.split(':')[prIndex];
@@ -134,10 +151,7 @@ function formatCloseoutSummary(result: BoardCloseoutV1): { readonly allClean: bo
   if (result.worktree.outcome !== 'removed' && result.worktree.reason !== null) {
     parts.push(result.worktree.reason);
   }
-  if (result.codegraph_stop_failures.length > 0) {
-    parts.push(`codegraph: ${result.codegraph_stop_failures.join('; ')}`);
-  }
-  const allClean = keptPanes.length === 0 && result.worktree.outcome === 'removed' && result.codegraph_stop_failures.length === 0;
+  const allClean = keptPanes.length === 0 && result.worktree.outcome === 'removed';
   return { allClean, detail: parts.join(', ') };
 }
 
@@ -182,8 +196,8 @@ export function createAttentionEngineRunner(ports: AttentionEnginePortsV1): Atte
   const retryableMergeCooldowns = new Map<string, { readonly retry_at_ms: number; readonly last_signature: string | null }>();
   /** Incomplete closeouts retained across wakes (even after panes close and A9 disappears) until worktree removal is confirmed. */
   const pendingCloseouts = new Map<number, { readonly last_notice: string | null }>();
-  /** Completed A9 closeouts keyed by PR -> sorted terminal list so stale board reads do not duplicate closeout. */
-  const completedCloseoutTerminals = new Map<number, string>();
+  /** Completed A9 closeouts keyed by PR -> closed terminal addresses so stale board reads suppress only closed seats (#4043). */
+  const completedCloseoutTerminals = new Map<number, ReadonlySet<string>>();
   const reportedReapErrors = new Set<string>();
 
   const isActive = (): boolean => {
@@ -443,12 +457,14 @@ export function createAttentionEngineRunner(ports: AttentionEnginePortsV1): Atte
       if (!pendingCloseouts.has(mergedPr)) pendingCloseouts.set(mergedPr, { last_notice: null });
     }
     for (const [pr, terminals] of a9ByPr) {
-      const terminalKey = terminals.join(',');
-      if (completedCloseoutTerminals.get(pr) === terminalKey) {
-        suppressRuleForPr(attention, 'A9', pr, suppressed);
-        continue;
+      const closedSet = completedCloseoutTerminals.get(pr);
+      if (closedSet !== undefined) {
+        suppressA9Terminals(attention, pr, closedSet, suppressed);
+        if (terminals.every(address => closedSet.has(address))) {
+          continue;
+        }
+        completedCloseoutTerminals.delete(pr);
       }
-      completedCloseoutTerminals.delete(pr);
       if (!pendingCloseouts.has(pr)) pendingCloseouts.set(pr, { last_notice: null });
     }
     const closeoutPrs = [...pendingCloseouts.keys()].sort((left, right) => left - right);
@@ -459,10 +475,14 @@ export function createAttentionEngineRunner(ports: AttentionEnginePortsV1): Atte
       try {
         const result = await ports.closeoutPr(pr);
         const summary = formatCloseoutSummary(result);
+        const closedAddresses = new Set(
+          result.panes.filter(pane => pane.outcome === 'closed').map(pane => pane.address),
+        );
         const allPanesClosed = result.panes.every(pane => pane.outcome === 'closed');
         const worktreeRemoved = result.worktree.outcome === 'removed';
-        if (a9Terminals.length > 0 && result.panes.length > 0 && allPanesClosed) {
-          suppressRuleForPr(attention, 'A9', pr, suppressed);
+        const coversAllA9 = a9Terminals.every(address => closedAddresses.has(address));
+        if (a9Terminals.length > 0 && closedAddresses.size > 0) {
+          suppressA9Terminals(attention, pr, closedAddresses, suppressed);
         }
         acts.push(Object.freeze({
           action: 'closeout',
@@ -473,12 +493,14 @@ export function createAttentionEngineRunner(ports: AttentionEnginePortsV1): Atte
         const keptForIgnoredData = allPanesClosed
           && result.worktree.outcome === 'kept'
           && isBlockedByIgnoredWorktreeReason(result.worktree.reason);
-        if ((worktreeRemoved || keptForIgnoredData) && allPanesClosed) {
+        const noLinkedWorktree = allPanesClosed
+          && coversAllA9
+          && result.worktree.outcome === 'kept'
+          && result.worktree.path === null
+          && result.worktree.checkout_present === false;
+        if ((worktreeRemoved || keptForIgnoredData || noLinkedWorktree) && allPanesClosed) {
           pendingCloseouts.delete(pr);
-          const terminalKey = a9Terminals.length > 0
-            ? a9Terminals.join(',')
-            : result.panes.map(pane => pane.address).sort().join(',');
-          if (terminalKey !== '') completedCloseoutTerminals.set(pr, terminalKey);
+          if (closedAddresses.size > 0) completedCloseoutTerminals.set(pr, closedAddresses);
           if (prior?.last_notice !== summary.detail) {
             notices.push(Object.freeze({ priority: 'P3', text: `PR #${pr} closeout: ${summary.detail}` }));
           }
@@ -492,11 +514,7 @@ export function createAttentionEngineRunner(ports: AttentionEnginePortsV1): Atte
         if (!isHandledEngineError(error)) throw error;
         const detail = errorSummary(error);
         acts.push(Object.freeze({ action: 'closeout', pr, outcome: 'failed', detail }));
-        if (a9Terminals.length === 0 && detail.includes('no linked worktree has ')) {
-          pendingCloseouts.delete(pr);
-        } else {
-          pendingCloseouts.set(pr, { last_notice: detail });
-        }
+        pendingCloseouts.set(pr, { last_notice: detail });
         if (prior?.last_notice !== detail) {
           notices.push(Object.freeze({ priority: 'P3', text: `PR #${pr} closeout kept: ${detail}` }));
         }

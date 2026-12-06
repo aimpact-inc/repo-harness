@@ -10,6 +10,7 @@ responsibilities:
   - Check command dispositions before starting the package-local archctx, then preserve its arguments, stdio and exit code.
   - Expose projection and debt under rh arch; the CLI root adds module, refactor and codegraph from their owning capabilities.
   - Run the seven read-only architecture checks with a resolved base commit and return one verdict.
+  - Expose rh arch slice, rh arch snapshot-diff and rh arch fitness under the architecture CLI plugin.
 source:
   include:
     - src/cli/commands/architecture-*.ts

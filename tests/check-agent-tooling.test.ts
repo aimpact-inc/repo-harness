@@ -542,6 +542,8 @@ describe("check-agent-tooling", () => {
       expect(report.tools.codegraph.mcp_hosts.codex.status).toBe("configured");
       expect(report.tools.codegraph.project_index.status).toBe("up-to-date");
       expect(report.tools.codegraph.impact.code_navigation).toBe("missing");
+      expect(report.tools.codegraph.mcp_install_command).toBeUndefined();
+      expect(report.tools.codegraph.install_command).not.toContain("rh arch codegraph configure");
 
       const textRes = spawnSync("bash", [SCRIPT, "--host", "both"], {
         cwd: envRoot.root,
@@ -723,7 +725,7 @@ describe("check-agent-tooling", () => {
       writeFakeCodeGraph(envRoot.fakeBin);
 
       const res = spawnSync("bash", [SCRIPT, "--json", "--host", "claude"], {
-        cwd: ROOT,
+        cwd: envRoot.root,
         encoding: "utf-8",
         env: {
           ...process.env,
@@ -735,8 +737,8 @@ describe("check-agent-tooling", () => {
 
       expect(res.status).toBe(0);
       const report = JSON.parse(res.stdout);
-      expect(report.tools.codegraph.status).toBe("partial");
-      expect(report.tools.codegraph.reason).toContain("missing or deferred");
+      expect(report.tools.codegraph.status).toBe("present");
+      expect(report.tools.codegraph.reason).toBe("CodeGraph CLI and project index are ready.");
       expect(report.tools.codegraph.mcp_hosts.claude.status).toBe("deferred");
       expect(report.tools.codegraph.mcp_hosts.claude.always_load).toBe(false);
       expect(report.tools.codegraph.mcp_hosts.claude.tool_search).toBe("deferred");
@@ -845,7 +847,7 @@ describe("check-agent-tooling", () => {
     }
   }, 15000);
 
-  test("fails strict readiness when CodeGraph is not configured for Codex", () => {
+  test("fails strict readiness when a repo declaring local CodeGraph falls back to global, and passes strict readiness without host MCP entries when CLI and index are ready", () => {
     const envRoot = setupFakeEnvironment("check-agent-tooling-codegraph-strict");
     try {
       mkdirSync(join(envRoot.home, ".codex"), { recursive: true });
@@ -853,7 +855,8 @@ describe("check-agent-tooling", () => {
       writeFakeSkillsCli(envRoot.fakeBin);
       writeFakeCodeGraph(envRoot.fakeBin);
 
-      const res = spawnSync("bash", [SCRIPT, "--json", "--host", "codex", "--strict-readiness"], {
+      // Repo declares local @colbymchenry/codegraph, so global fallback still fails strict readiness.
+      const fallbackRes = spawnSync("bash", [SCRIPT, "--json", "--host", "codex", "--strict-readiness"], {
         cwd: ROOT,
         encoding: "utf-8",
         env: {
@@ -864,12 +867,73 @@ describe("check-agent-tooling", () => {
         },
       });
 
-      expect(res.status).toBe(2);
-      const report = JSON.parse(res.stdout);
-      expect(report.tools.codegraph.status).toBe("partial");
-      expect(report.tools.codegraph.source).toBe("global");
-      expect(report.tools.codegraph.mcp_hosts.codex.status).toBe("missing");
-      expect(res.stderr).toContain("CodeGraph readiness is partial");
+      expect(fallbackRes.status).toBe(2);
+      const fallbackReport = JSON.parse(fallbackRes.stdout);
+      expect(fallbackReport.tools.codegraph.status).toBe("partial");
+      expect(fallbackReport.tools.codegraph.source).toBe("global");
+      expect(fallbackReport.tools.codegraph.mcp_hosts.codex.status).toBe("missing");
+      expect(fallbackRes.stderr).toContain("CodeGraph readiness is partial");
+
+      // After rh update retires host MCP entries, --host both --strict-readiness exits 0 when CLI and index are ready.
+      writeFixturePolicy(envRoot.root);
+      mkdirSync(join(envRoot.home, ".claude", "agents"), { recursive: true });
+      mkdirSync(join(envRoot.home, ".codex", "agents"), { recursive: true });
+      for (const agent of MANAGED_AGENTS) {
+        copyFileSync(join(FLEET_SOURCE_DIR, `${agent}.md`), join(envRoot.home, ".claude", "agents", `${agent}.md`));
+        copyFileSync(join(ROOT, ".codex", "agents", `${agent}.toml`), join(envRoot.home, ".codex", "agents", `${agent}.toml`));
+      }
+      const delegationRoot = join(envRoot.root, ".ai", "harness", "delegation");
+      const evidenceDir = join(delegationRoot, "role-routing", "fixture-current");
+      mkdirSync(evidenceDir, { recursive: true });
+      writeFileSync(
+        join(delegationRoot, "native-role-routing.json"),
+        `${JSON.stringify({
+          schema_version: 1,
+          required: true,
+          status: "unverified",
+          reason: "awaiting observations",
+          evidence_dir: "role-routing/fixture-current",
+          reasoning_effort_status: "configured_unverified",
+        }, null, 2)}\n`,
+      );
+      const evaluatorConfig = join(envRoot.home, ".codex", "agents", "harness-evaluator.toml");
+      writeFileSync(
+        join(evidenceDir, "agent-a.json"),
+        `${JSON.stringify({
+          schema_version: 1,
+          required: true,
+          status: "verified",
+          reason: "fixture verified",
+          agent_id: "agent-a",
+          turn_id: "turn-a",
+          agent_type: "harness-evaluator",
+          observed_model: "gpt-5.6-terra",
+          configured_model: "gpt-5.6-terra",
+          config_path: evaluatorConfig,
+          config_sha256: sha256File(evaluatorConfig),
+          reasoning_effort_status: "configured_unverified",
+          checked_at: "2026-07-12T00:00:00.000Z",
+        }, null, 2)}\n`,
+      );
+
+      const retiredMcpRes = spawnSync("bash", [SCRIPT, "--json", "--host", "both", "--strict-readiness"], {
+        cwd: envRoot.root,
+        encoding: "utf-8",
+        env: {
+          ...process.env,
+          HOME: envRoot.home,
+          PATH: envRoot.fakeBin,
+          REPO_HARNESS_CODEGRAPH_LOCAL_BIN: join(envRoot.fakeBin, "codegraph"),
+        },
+      });
+      expect(retiredMcpRes.status, `${retiredMcpRes.stdout}\n${retiredMcpRes.stderr}`).toBe(0);
+      const retiredReport = JSON.parse(retiredMcpRes.stdout);
+      expect(retiredReport.tools.codegraph.status).toBe("present");
+      expect(retiredReport.tools.codegraph.mcp_hosts.codex.status).toBe("missing");
+      expect(retiredReport.tools.codegraph.mcp_hosts.claude.status).toBe("missing");
+      expect(retiredReport.tools.codegraph.mcp_install_command).toBeUndefined();
+      expect(retiredMcpRes.stdout).not.toContain("rh arch codegraph configure");
+      expect(retiredMcpRes.stdout).not.toContain("--configure-codegraph");
     } finally {
       rmSync(envRoot.root, { recursive: true, force: true });
     }
