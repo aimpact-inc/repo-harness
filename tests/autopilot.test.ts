@@ -63,25 +63,33 @@ import {
 } from '../src/core/board/quota';
 import { attentionLogPath, runAttentionWindow } from '../src/effects/board/attention-watch';
 import {
+  advisorTimerTerminalRepository,
+  runAdvisorTimerCycle,
+  startAdvisorTimer,
+} from '../src/effects/board/advisor-timer';
+import {
+  advisorTimerEventsPath,
+  createAdvisorTimerEventSpoolSubscriber,
+  ingestAdvisorTimerBotEvent,
+} from '../src/effects/board/advisor-timer-events';
+import {
+  readBoardFingerprintSnapshot,
+  scanReadyStandaloneIssues,
+  scanStandaloneIntakeCandidates,
+} from '../src/effects/board/advisor-timer-intake';
+import {
+  advisorTimerLogPath,
+  appendAdvisorTimerLog,
+  checkAdvisorTimerLogStall,
+} from '../src/effects/board/advisor-timer-log';
+import {
   ADVISOR_TIMER_SEND_LOCK_RELATIVE_PATH,
   ADVISOR_TIMER_START_TIMEOUT_MS,
   AUTOPILOT_STATE_REFRESH_MS,
   AdvisorTimerError,
   ISSUE_CHANGE_POLL_MS,
-  advisorTimerEventsPath,
-  advisorTimerLogPath,
-  advisorTimerTerminalRepository,
-  advisorTimerTicker,
-  appendAdvisorTimerLog,
-  checkAdvisorTimerLogStall,
-  createAdvisorTimerEventSpoolSubscriber,
-  ingestAdvisorTimerBotEvent,
-  readBoardFingerprintSnapshot,
-  runAdvisorTimerCycle,
-  scanReadyStandaloneIssues,
-  scanStandaloneIntakeCandidates,
-  startAdvisorTimer,
-} from '../src/effects/board/advisor-timer';
+} from '../src/effects/board/advisor-timer-shared';
+import { advisorTimerTicker } from '../src/effects/board/advisor-timer-ticker';
 import {
   ADVISOR_TIMER_SEND_TIMEOUT_MS,
   advisorTimerHostPorts,

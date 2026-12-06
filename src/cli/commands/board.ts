@@ -8,18 +8,22 @@ import { AdvisorSeatError, advisorSeatSendFailure, readAdvisorSeat, sendToAdviso
 import { AutopilotError, DEFAULT_AUTOPILOT_TARGET_PARALLEL_WORKERS, formatBoardWorkerCapacity, isAutopilotEnabled, type AutopilotStateV1 } from '../../core/board/autopilot';
 import { autopilotStatePath, isAdvisorSeatInReset, readAutopilotStateAtPath, readAutopilotStateIfGitRepo, recordAutopilotAdvisorTick } from '../../effects/board/autopilot-store';
 import {
-  ADVISOR_TIMER_START_TIMEOUT_MS,
-  AdvisorTimerError,
-  advisorTimerLogPath,
   advisorTimerTerminalRepository,
-  advisorTimerTicker,
+  runAdvisorTimerCycle,
+  startAdvisorTimer,
+} from '../../effects/board/advisor-timer';
+import {
   createAdvisorTimerEventSpoolSubscriber,
   ingestAdvisorTimerBotEvent,
-  runAdvisorTimerCycle,
-  scanStandaloneIntakeCandidates,
-  startAdvisorTimer,
+} from '../../effects/board/advisor-timer-events';
+import { scanStandaloneIntakeCandidates } from '../../effects/board/advisor-timer-intake';
+import { advisorTimerLogPath } from '../../effects/board/advisor-timer-log';
+import {
+  ADVISOR_TIMER_START_TIMEOUT_MS,
+  AdvisorTimerError,
   type AdvisorTimerIssueEventSubscriber,
-} from '../../effects/board/advisor-timer';
+} from '../../effects/board/advisor-timer-shared';
+import { advisorTimerTicker } from '../../effects/board/advisor-timer-ticker';
 import { extractTriageManifestPaths, filterReadyStandaloneCandidates, type StandaloneEvaluatedCandidateV1, type StandaloneIntakeScanResultV1 } from '../../core/board/autopilot-tick-delivery';
 import { readAutopilotQuotaAuthority, type AttentionQuotaPorts, type AttentionSeatConfiguration } from '../../effects/board/attention-autopilot';
 import {

@@ -12,7 +12,9 @@ import { REVIEW_COLLECT_TICK_MS, WATCHER_COLLECT_BACKOFF_MS, attentionLogPath, a
 import { sleepUntilHcEventOrDeadline } from '../src/effects/board/attention-window';
 import { childPidsDigest } from '../src/effects/board/collect-seat-observations';
 import { recordSeatSession } from '../src/effects/board/seat-reset-store';
-import { ADVISOR_TIMER_START_COMMAND, advisorTimerDoctorCheck, advisorTimerLogPath, appendAdvisorTimerLog } from '../src/effects/board/advisor-timer';
+import { advisorTimerDoctorCheck } from '../src/effects/board/advisor-timer';
+import { advisorTimerLogPath, appendAdvisorTimerLog } from '../src/effects/board/advisor-timer-log';
+import { ADVISOR_TIMER_START_COMMAND } from '../src/effects/board/advisor-timer-shared';
 import { busyRepositoryWorkerCount, isBusyWorkerStatus, parentWorkerCounts } from '../src/core/board/desk';
 import { BOARD_PROTOCOL, decodeBoard, seatTerminal, type BoardHostPortsV1, type BoardItemV1, type BoardPullRequestV1, type BoardSeatTerminalReadV1, type BoardTerminalV1, type BoardV1 } from '../src/core/board/board';
 import { BOARD_REAP_KIND, evaluateReapSeat, formatBoardReapText, type BoardReapSeatInputV1 } from '../src/core/board/reap';

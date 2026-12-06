@@ -52,7 +52,7 @@ import {
   checkAdvisorTimerLogStall,
   formatAdvisorTimerDoctorStallDetail,
   type AdvisorTimerStallSummary,
-} from '../../effects/board/advisor-timer';
+} from '../../effects/board/advisor-timer-log';
 
 const TRUST_STATE_LINE = /^\[hooks\.state\."[^"]+\/\.codex\/hooks\.json:/;
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
