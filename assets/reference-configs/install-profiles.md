@@ -223,7 +223,9 @@ With no install state, update fails before any write with
 `install --location` validates any recorded state before it writes. It does
 not change the selection.
 
-CodeGraph follows the `architecture` plugin. `--no-codegraph` is the opt-out.
+`rh` no longer writes host-config CodeGraph MCP entries; `rh update` runs a
+one-shot ledger-gated migration to remove unchanged `rh`-recorded CodeGraph
+host entries while keeping user-edited and unrecorded entries untouched.
 A repository whose `.ai/harness/policy.json` sets
 `tooling.codegraph.enabled: true` while the selection has no `architecture`
 fails with `install_plugin_unavailable`, and the error names the install
@@ -233,8 +235,7 @@ command that adds `architecture`. `--with-obsidian-skills` needs
 Update also reconciles the installed runtime dependency closure. It requires
 exact package-local `archctx` and `archctx-contracts` versions, ArchContext's
 exact package-local CodeGraph dependency, Node `>=22.22 <27`, and a successful
-archctx `capabilities --json` handshake. With `architecture`, update refreshes
-the exact global CodeGraph CLI and MCP. Waza and Mermaid are mutable
+archctx `capabilities --json` handshake. Waza and Mermaid are mutable
 third-party providers: `install` fetches them by default
 (`--no-external-skills` opts out), and `update` refreshes them only with
 `--with-external-skills`.

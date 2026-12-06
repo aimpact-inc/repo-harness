@@ -1242,7 +1242,7 @@ describe("init command cutover", () => {
     const repo = tempRepo();
     const home = tempRepo();
     try {
-      const apply = spawnSync("bun", [CLI, "init", "--repo", repo, "--mode", "minimal", "--no-verify", "--no-codegraph", "--json"], {
+      const apply = spawnSync("bun", [CLI, "init", "--repo", repo, "--mode", "minimal", "--no-verify", "--json"], {
         cwd: ROOT,
         encoding: "utf-8",
         env: { ...process.env, HOME: home, REPO_HARNESS_HOME: join(home, ".repo-harness") },
@@ -1394,7 +1394,7 @@ describe("documentation language policy datum", () => {
         .filter((operation) => operation.path?.startsWith("docs/reference-configs/"));
       expect(planned.length).toBe(referenceCount);
 
-      const apply = spawnSync("bun", [CLI, "init", "--repo", repo, "--no-verify", "--no-codegraph", "--json"], { cwd: ROOT, encoding: "utf-8", env });
+      const apply = spawnSync("bun", [CLI, "init", "--repo", repo, "--no-verify", "--json"], { cwd: ROOT, encoding: "utf-8", env });
       expect(apply.status).toBe(0);
       const policy = JSON.parse(readFileSync(join(repo, ".ai/harness/policy.json"), "utf-8"));
       expect(policy.documentation.language).toBe("zh-CN");
@@ -1410,7 +1410,7 @@ describe("documentation language policy datum", () => {
     const home = tempRepo();
     try {
       const env = { ...process.env, HOME: home, REPO_HARNESS_HOME: join(home, ".repo-harness"), REPO_HARNESS_DOCUMENTATION_LANGUAGE: "zh-TW" };
-      for (const args of [["--dry-run", "--json"], ["--no-verify", "--no-codegraph", "--json"]]) {
+      for (const args of [["--dry-run", "--json"], ["--no-verify", "--json"]]) {
         const result = spawnSync("bun", [CLI, "init", "--repo", repo, ...args], { cwd: ROOT, encoding: "utf-8", env });
         expect(result.status).not.toBe(0);
         expect(`${result.stdout}${result.stderr}`).toContain("REPO_HARNESS_DOCUMENTATION_LANGUAGE");

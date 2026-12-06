@@ -6,7 +6,7 @@ import { configurationReceiptPath } from '../../src/cli/installer/configuration-
 import { migrateCodexConfigRecords, planCodexConfigMigration } from '../../src/cli/installer/codex-config-migration';
 import { migrateJsonConfigRecords, planJsonConfigMigration } from '../../src/cli/installer/json-config-migration';
 import { buildManagedHooks, canonicalManagedHookProjection, managedStatusLine } from '../../src/cli/installer/managed-entries';
-import { beginInstallHostTransaction, installProfileTransactionPaths, prepareInstallSelectionSwitch, rollbackInstallHostTransaction, versions } from '../../src/cli/installer/install-profile';
+import { beginInstallHostTransaction, installProfileTransactionPaths, retireCodegraphHostConfig, rollbackInstallHostTransaction, versions } from '../../src/cli/installer/install-profile';
 import { installProfileStatePath } from '../../src/effects/host-config/install-state';
 import { MANAGED_TAG } from '../../src/core/adoption/managed-hook-config';
 import { sha256Prefixed } from '../../src/core/evidence/sha256';
@@ -282,7 +282,7 @@ test('pre-separator ledger records keep every byte under the architecture revert
   });
 });
 
-test('a profile switch removes the legacy EOF table and keeps the user separator and restored table bytes', () => {
+test('CodeGraph retirement removes the legacy EOF table and keeps the user separator and restored table bytes', () => {
   for (const lineBreak of ['\n', '\r\n']) for (const before of [null, `[mcp_servers.codegraph]${lineBreak}command = "user"${lineBreak}`]) for (const refresh of [false, true]) fixture((home, env) => {
     const path = join(home, '.codex/config.toml');
     const installed = `[mcp_servers.codegraph]${lineBreak}command = "codegraph"`;
@@ -299,7 +299,9 @@ test('a profile switch removes the legacy EOF table and keeps the user separator
       expect(result.skipped).toEqual([]);
       expect(readFileSync(path, 'utf8')).toBe(`${user}${installed}${lineBreak}args = ["serve"]`);
     }
-    prepareInstallSelectionSwitch([], env, join(home, 'transaction'));
+    const tx = join(home, 'transaction');
+    mkdirSync(tx, { recursive: true });
+    retireCodegraphHostConfig(env, tx);
     expect(readFileSync(path, 'utf8'), JSON.stringify({ lineBreak, before })).toBe(user + (before ?? ''));
     expect(openHostConfigGate({ env }).recorded(path)).toEqual([]);
   });

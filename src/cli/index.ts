@@ -2,7 +2,6 @@
 import { buildStrategyCommand } from './commands/strategy';
 import { CLI_NAME } from '../core/skill-surface/cli-name';
 import { globalRuntimeScope, withRuntimeTransactionLock, type RuntimeTransactionContext } from '../effects/locking/runtime-transaction-lock';
-import { openHostConfigGate, type AntigravityMcpUndo } from '../effects/host-config/gate';
 import { hostConfigPaths } from '../effects/host-config/store';
 /**
  * repo-harness CLI entry.
@@ -13,8 +12,8 @@ import { hostConfigPaths } from '../effects/host-config/store';
 
 import { Command, CommanderError } from 'commander';
 import { resolve } from 'path';
-import { assertOverridesCarried, formatHostConfigPreview, hasRecordedAntigravityState, previewHostConfig, resolveOverrides, runInstall, runUninstall, type HostConfigPreview, type HostConfigPreviewItem, type InstallCommandOptions, type InstallCommandResult } from './commands/install';
-import { installStatePendingMigration, migrateInstallState, planInstallStateMigration } from './installer/install-state-migration';
+import { assertOverridesCarried, formatHostConfigPreview, hasRecordedAntigravityState, previewHostConfig, resolveOverrides, runInstall, runUninstall, type InstallCommandOptions, type InstallCommandResult } from './commands/install';
+import { migrateInstallState } from './installer/install-state-migration';
 import { PLUGIN_IDS, type PluginId } from '../core/skill-surface/plugin-manifest';
 import { writeAllSync } from '../effects/write-all-sync';
 import { runInit } from './commands/init';
@@ -62,7 +61,7 @@ import { buildRetentionCommand, type RetentionPorts } from './commands/retention
 import { MCP_AUDIT_LOG_RELATIVE_PATH } from '../core/public-projections/mcp-audit-log';
 import { TASK_INBOX_V2_RELATIVE_PATH } from '../core/fleet/task-inbox-layout';
 import { formatSecurityScan, runSecurityScan } from './commands/security';
-import { MIN_BUN_VERSION, bunVersionIsSupported, installAntigravityRuntime, runGlobalRuntimeSetup, updateLeftoverSummary, updateRegisteredUpgradeSummary, type GlobalRuntimeOptions, type GlobalRuntimeResult } from './commands/global-runtime';
+import { MIN_BUN_VERSION, bunVersionIsSupported, installAntigravityRuntime, updateLeftoverSummary, updateRegisteredUpgradeSummary } from './commands/global-runtime';
 import { parseReportLanguageFlag, REPORT_LANGUAGE_FLAG_VALUES, type ReportLanguageFlag } from './installer/global-context';
 import { installStateStatus, readInstallState, rollbackInstallSelection, withHostConfigTransaction } from './installer/install-profile';
 import { CLOUD_PROFILE_PLUGINS, enabledPlugins, INSTALL_PROFILES } from '../effects/host-config/install-state';
@@ -121,87 +120,31 @@ function collectOption(value: string, previous: string[]): string[] {
   return [...previous, value];
 }
 
-function loadAntigravityCodegraph() {
-  return require('./tools/codegraph') as typeof import('./tools/codegraph');
-}
-
-function targetedCodegraphChange(command: 'install' | 'update', env: NodeJS.ProcessEnv, dryRun: boolean) {
-  const codegraph = loadAntigravityCodegraph();
-  const name = `${command} --target antigravity --configure-codegraph`;
-  const projected = installStatePendingMigration(env) ? planInstallStateMigration(env)?.state : null;
-  if (projected) {
-    // Refuse an ineligible legacy state or MCP path before committing its migration.
-    assertPluginCommandSelected({ status: 'recorded', selection: projected.selection, plugins: enabledPlugins(projected), profile: projected.profile }, 'architecture', name, env);
-    codegraph.preflightAntigravityCodegraph(env, true);
-  }
-  if (!dryRun) migrateInstallState(env);
-  if (!dryRun || !projected) assertPluginCommandSelected(readRecordedSelection(env), 'architecture', name, env);
-  if (!projected) codegraph.preflightAntigravityCodegraph(env, true);
-  return codegraph.prepareAntigravityCodegraph(process.cwd(), env);
-}
-
-function previewTargetedCodegraph(command: 'install' | 'update', env: NodeJS.ProcessEnv, hostConfig: HostConfigPreview): HostConfigPreview {
-  const change = targetedCodegraphChange(command, env, true);
-  const { path, selector, action, ledgerAction } = openHostConfigGate({ env, preview: true }).previewAntigravityMcp(change);
-  const items: HostConfigPreviewItem[] = [...hostConfig.items];
-  if (action) items.push({ path, selector, action });
-  if (ledgerAction) items.push({ path: hostConfigPaths(env).ledger, selector: `${path}#${selector}`, action: ledgerAction });
-  return { ...hostConfig, items, notListed: hostConfig.notListed.filter(writer => writer !== 'CodeGraph configuration') };
-}
-
 class TargetedAdapterFailure extends Error {
   constructor(readonly result: InstallCommandResult) { super(result.lines.join('\n')); }
 }
 
-function runTargetedAntigravity(
-  command: 'install' | 'update',
+function runTargetedAntigravityUpdate(
   env: NodeJS.ProcessEnv,
   runtimeLock: RuntimeTransactionContext,
-  configureCodegraph: boolean,
   runAdapters: (transaction: string) => InstallCommandResult,
 ): InstallCommandResult {
-  const change = configureCodegraph ? targetedCodegraphChange(command, env, false) : undefined;
-  if (!configureCodegraph) migrateInstallState(env);
-  const retirement = command === 'update' ? planAntigravitySeatAgentUpdate('antigravity', env, false) : undefined;
-  let mcpUndo: AntigravityMcpUndo | undefined;
+  migrateInstallState(env);
+  const retirement = planAntigravitySeatAgentUpdate('antigravity', env, false);
   try {
-    const { adapters, cleanup, codegraphLines } = withHostConfigTransaction(env, undefined, transaction => {
+    const { adapters, cleanup } = withHostConfigTransaction(env, undefined, transaction => {
       const cleanup = retirement && applyAntigravitySeatAgentRetirement(retirement, env, transaction);
-      const codegraphLines: string[] = [];
-      if (change) {
-        const config = openHostConfigGate({ env }).apply([change], { onAntigravityMcpWrite: undo => { mcpUndo = undo; } });
-        const status = config.skipped[0]?.code ?? (config.written.length ? 'changed' : 'unchanged');
-        codegraphLines.push(`[antigravity] ${status}: configure CodeGraph MCP - ${change.path}`);
-      }
       const adapters = runAdapters(transaction);
       if (adapters.exitCode !== 0) throw new TargetedAdapterFailure(adapters);
-      return { adapters, cleanup, codegraphLines };
-    }, undefined, { runtimeLock, snapshotPaths: [hostConfigPaths(env).ledger], antigravityMcpUndo: () => mcpUndo });
+      return { adapters, cleanup };
+    }, undefined, { runtimeLock, snapshotPaths: [hostConfigPaths(env).ledger] });
     cleanup?.();
     const retirementLines = formatHostConfigPreview({ items: antigravitySeatAgentUpdateItems(retirement), unplanned: [], notListed: [] });
-    return { exitCode: 0, lines: [...adapters.lines, ...codegraphLines, ...retirementLines] };
+    return { exitCode: 0, lines: [...adapters.lines, ...retirementLines] };
   } catch (error) {
     if (error instanceof TargetedAdapterFailure) return error.result;
     throw error;
   }
-}
-
-/** The runtime transaction invokes this while it still holds its lock and rollback snapshot. */
-function refreshRuntimeWithAntigravityCodegraph(options: GlobalRuntimeOptions): GlobalRuntimeResult {
-  const result = runGlobalRuntimeSetup(options);
-  if (result.exitCode !== 0 || !options.plugins?.includes('architecture')) return result;
-  const env = options.env ?? process.env;
-  const step = loadAntigravityCodegraph().configureAntigravityCodegraphStep(options.cwd ?? process.cwd(), env);
-  if (!step) return result;
-  const line = `[runtime] ${step.status}: ${step.step} - ${step.detail}`;
-  return {
-    ...result,
-    exitCode: step.status === 'failed' ? 1 : 0,
-    steps: [...result.steps, step],
-    lines: [...result.lines, line],
-    stdout: [result.stdout, line].filter(Boolean).join('\n'),
-    stderr: step.status === 'failed' ? step.detail ?? '' : result.stderr,
-  };
 }
 
 export function buildProgram(): Command {
@@ -229,23 +172,17 @@ export function buildProgram(): Command {
     .option('--no-hooks', 'Skip global hook adapter installation during full runtime install')
     .option('--no-external-skills', 'Skip mutable third-party Waza and Mermaid skill bootstrap')
     .option('--with-obsidian-skills', 'Explicitly install the pinned obsidian-markdown and obsidian-cli companion Skills')
-    .option('--configure-codegraph', 'Configure CodeGraph MCP with --target antigravity')
-    .option('--no-codegraph', 'Skip CodeGraph CLI/MCP configuration')
     .option('--report-language <language>', `Reporting language for Global Working Rules that record none: ${REPORT_LANGUAGE_FLAG_VALUES.join('|')}`)
     .option('--override <path#selector>', OVERRIDE_HELP, collectOption, [])
     .option('--json', 'Output JSON instead of human-readable text')
-    .action(async (rawOpts: GlobalRuntimeCommandOptions & { location?: string; state?: boolean; rollback?: boolean; configureCodegraph?: boolean }, cmd: Command) => {
+    .action(async (rawOpts: GlobalRuntimeCommandOptions & { location?: string; state?: boolean; rollback?: boolean }, cmd: Command) => {
       const target = assertAdapterTarget(rawOpts.target, 'install');
       const location = rawOpts.location === undefined ? undefined : assertLocation(rawOpts.location, 'install');
-      if (rawOpts.configureCodegraph && target !== 'antigravity') throw new Error('rh install --configure-codegraph requires --target antigravity');
-      const configureCodegraph = rawOpts.configureCodegraph === true && rawOpts.codegraph !== false;
       const env = process.env;
       // Adapter-only installs validate the install-state protocol under the runtime lock.
       const installAdapters = (adapterOptions: Pick<InstallCommandOptions, 'reportLanguage' | 'syncSkill' | 'hooks' | 'updateMode'> = {}) =>
         withRuntimeTransactionLock(globalRuntimeScope(env), runtimeLock => {
           const installAntigravity = () => installAntigravityRuntime(env, runtimeLock, { ...adapterOptions, externalSkills: rawOpts.externalSkills });
-          // The scoped MCP edit precedes the runtime's adapter transaction under the same lock.
-          if (configureCodegraph) return runTargetedAntigravity('install', env, runtimeLock, true, () => installAntigravity());
           migrateInstallState(env);
           readInstallState(env);
           return target === 'antigravity' ? installAntigravity() : runInstall({ target, location: location ?? 'global' });
@@ -258,8 +195,7 @@ export function buildProgram(): Command {
         const reportLanguage = rawOpts.reportLanguage === undefined ? undefined : parseReportLanguageFlag(rawOpts.reportLanguage);
         const adapterOptions = { reportLanguage, syncSkill: rawOpts.syncSkill, hooks: true, updateMode: false };
         if (rawOpts.dryRun) {
-          const adapters = previewHostConfig(target, [], env, adapterOptions);
-          const hostConfig = configureCodegraph ? previewTargetedCodegraph('install', env, adapters) : adapters;
+          const hostConfig = previewHostConfig(target, [], env, adapterOptions);
           if (rawOpts.json) console.log(JSON.stringify({ host_config: hostConfig }, null, 2));
           else for (const line of formatHostConfigPreview(hostConfig)) console.log(line);
           process.exit(hostConfig.unplanned.length ? 1 : 0);
@@ -301,7 +237,6 @@ export function buildProgram(): Command {
           syncSkill: true,
           hostAdapters: true,
           externalSkills: true,
-          codegraph: plugins.includes('architecture'),
         }, (transaction) => rollbackInstallSelection(process.env, transaction));
         const result = transaction.result;
         const restored = transaction.state;
@@ -328,18 +263,14 @@ export function buildProgram(): Command {
     .option('--dry-run', 'Plan repo harness changes without applying them')
     .option('--target <target>', `Host target for readiness checks: ${TARGET_HELP}`, 'both')
     .option('--no-verify', 'Skip repo workflow verification after apply')
-    .option('--no-codegraph', 'Skip building the CodeGraph index and MCP readiness check')
     .option('--mode <mode>', 'Adoption mode: minimal|standard|self-host', 'standard')
-    .option('--sync-codegraph', 'Sync the CodeGraph index after ensure')
     .option('--json', 'Output JSON instead of human-readable text')
     .action(async (rawOpts: {
       repo?: string;
       dryRun?: boolean;
       target: string;
       verify?: boolean;
-      codegraph?: boolean;
       mode?: string;
-      syncCodegraph?: boolean;
       json?: boolean;
     }) => {
       const target = assertTarget(rawOpts.target, 'init');
@@ -363,8 +294,6 @@ export function buildProgram(): Command {
         apply: true,
         target,
         verify: rawOpts.verify !== false,
-        codegraph: rawOpts.codegraph !== false,
-        syncCodegraph: rawOpts.syncCodegraph === true,
         mode,
         env,
       };
@@ -388,8 +317,6 @@ export function buildProgram(): Command {
     .option('--with-external-skills', 'Also refresh mutable third-party Waza and Mermaid providers')
     .option('--with-obsidian-skills', 'Explicitly install or verify the pinned obsidian-markdown and obsidian-cli companion Skills')
     .option('--no-external-skills', 'Do not refresh third-party Waza and Mermaid providers (default)')
-    .option('--configure-codegraph', 'Refresh CodeGraph CLI/MCP or configure MCP for --target antigravity')
-    .option('--no-codegraph', 'Skip refreshing the global CodeGraph CLI/MCP')
     .option('--report-language <language>', `Reporting language for Global Working Rules that record none: ${REPORT_LANGUAGE_FLAG_VALUES.join('|')}`)
     .option('--override <path#selector>', OVERRIDE_HELP, collectOption, [])
     .option('--dry-run', 'Print the local host-config plan; start no package install')
@@ -404,18 +331,15 @@ export function buildProgram(): Command {
       withExternalSkills?: boolean;
       withObsidianSkills?: boolean;
       externalSkills?: boolean;
-      codegraph?: boolean;
-      configureCodegraph?: boolean;
       reportLanguage?: string;
       override: string[];
       dryRun?: boolean;
       json?: boolean;
     }) => {
       const target = assertAdapterTarget(rawOpts.target, 'update');
-      const configureCodegraph = rawOpts.configureCodegraph === true && rawOpts.codegraph !== false;
       if (target === 'antigravity') {
         if (rawOpts.version || rawOpts.channel || rawOpts.override.length || rawOpts.withObsidianSkills || rawOpts.withExternalSkills) {
-          throw new Error('rh update --target antigravity refreshes recorded Antigravity hooks, global rules, skills, and optional CodeGraph MCP');
+          throw new Error('rh update --target antigravity refreshes recorded Antigravity hooks, global rules, and skills');
         }
         const reportLanguage = rawOpts.reportLanguage === undefined ? undefined : parseReportLanguageFlag(rawOpts.reportLanguage);
         const env = process.env;
@@ -424,8 +348,7 @@ export function buildProgram(): Command {
           const selected = hasRecordedAntigravityState(env, true);
           const adapters = previewHostConfig(selected ? target : null, [], env, adapterOptions);
           const retirement = planAntigravitySeatAgentUpdate(target, env, true);
-          const preview = { ...adapters, items: [...adapters.items, ...antigravitySeatAgentUpdateItems(retirement)] };
-          const hostConfig = configureCodegraph ? previewTargetedCodegraph('update', env, preview) : preview;
+          const hostConfig = { ...adapters, items: [...adapters.items, ...antigravitySeatAgentUpdateItems(retirement)] };
           if (rawOpts.json) console.log(JSON.stringify({ host_config: hostConfig, candidate_changes: 'unavailable' }, null, 2));
           else for (const line of formatHostConfigPreview(hostConfig)) console.log(line);
           process.exit(hostConfig.unplanned.length ? 1 : 0);
@@ -434,7 +357,7 @@ export function buildProgram(): Command {
           ? runInstall({ target, location: 'global', ...adapterOptions, transaction })
           : { exitCode: 0, lines: ['[antigravity] no recorded hook member; run rh install --target antigravity to install it'] };
         const result = withRuntimeTransactionLock(globalRuntimeScope(env), runtimeLock =>
-          runTargetedAntigravity('update', env, runtimeLock, configureCodegraph, refreshAdapters));
+          runTargetedAntigravityUpdate(env, runtimeLock, refreshAdapters));
         if (rawOpts.json) console.log(JSON.stringify(result, null, 2));
         else for (const line of result.lines) console.log(line);
         process.exit(result.exitCode);
@@ -466,7 +389,6 @@ export function buildProgram(): Command {
         : rawOpts.channel
           ? `repo-harness@${rawOpts.channel}`
           : 'repo-harness@latest';
-      const refreshAntigravity = target === 'both' && configureCodegraph;
       const result = runTransactionalRuntimeRefresh({
         target,
         installCli: rawOpts.cli !== false,
@@ -476,12 +398,9 @@ export function buildProgram(): Command {
         hostAdapters: rawOpts.hooks !== false,
         externalSkills: rawOpts.externalSkills === false ? false : rawOpts.withExternalSkills === true ? true : undefined,
         obsidianSkills: rawOpts.withObsidianSkills === true,
-        codegraph: rawOpts.codegraph === false ? false : rawOpts.configureCodegraph === true ? true : undefined,
         reportLanguage: rawOpts.reportLanguage as ReportLanguageFlag | undefined,
         overrides,
-      }, refreshAntigravity ? refreshRuntimeWithAntigravityCodegraph : undefined, refreshAntigravity ? (env, plugins) => {
-        if (plugins.includes('architecture')) loadAntigravityCodegraph().preflightAntigravityCodegraph(env);
-      } : undefined);
+      });
       if (result.exitCode === 0) {
         result.lines.push(updateLeftoverSummary(process.cwd(), rawOpts.cli !== false));
         result.lines.push(updateRegisteredUpgradeSummary(process.cwd(), rawOpts.cli !== false));

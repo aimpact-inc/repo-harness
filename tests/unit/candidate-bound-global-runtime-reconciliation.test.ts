@@ -30,7 +30,10 @@ import {
 import { sha256Hex, sha256Prefixed } from '../../src/core/evidence/sha256';
 import { EMPTY_LEDGER, HostConfigError } from '../../src/core/host-config/types';
 import { globalRuntimeScope, runtimeTransactionRoot } from '../../src/effects/locking/runtime-transaction-lock';
-import { openHostConfigGate, planPathRevertEntry } from '../../src/effects/host-config/gate';
+import { antigravityMcpConfigPath, openHostConfigGate, planPathRevertEntry } from '../../src/effects/host-config/gate';
+import { jsonFragment } from '../../src/core/host-config/json-fragment';
+import { tomlFragment } from '../../src/core/host-config/toml-fragment';
+import { RETIRED_CODEGRAPH_HOST_CONFIG_STEP } from '../../src/cli/commands/global-runtime';
 import { pathRecordKey, readPathRecords } from '../../src/effects/host-config/path-records';
 import { hostConfigPaths, projectedLedgerPaths, readLedger, vaultPath, writeLedger } from '../../src/effects/host-config/store';
 import { observeEntryIdentity } from '../../src/effects/host-config/whole-path';
@@ -1167,7 +1170,6 @@ function checkpoint(step: string) {
         '--target', 'codex',
         '--no-sync-skill',
         '--no-external-skills',
-        '--no-codegraph',
         '--json',
       ], {
         cwd: repo,
@@ -1247,7 +1249,7 @@ function checkpoint(step: string) {
           PATH: `${bin}:${process.env.PATH ?? ''}`,
           REPO_HARNESS_BUN_EXECUTABLE: join(bin, 'bun'),
         };
-        const args = ['update', '--target', 'codex', '--no-sync-skill', '--no-external-skills', '--no-codegraph', '--json'];
+        const args = ['update', '--target', 'codex', '--no-sync-skill', '--no-external-skills', '--json'];
         const result = spawnSync(process.execPath, [join(parentRoot, 'src', 'cli', 'index.ts'), ...args,
           '--version', scenario === 'wrong-version' ? '0.22.2' : '0.22.1'], { cwd: repo, encoding: 'utf-8', env });
         const runtime = JSON.parse(result.stdout);
@@ -1321,7 +1323,6 @@ function checkpoint(step: string) {
         '--target', 'codex',
         '--no-sync-skill',
         '--no-external-skills',
-        '--no-codegraph',
         '--json',
       ], {
         cwd: repo,
@@ -1371,7 +1372,7 @@ function checkpoint(step: string) {
         PATH: `${bin}:${process.env.PATH ?? ''}`,
         REPO_HARNESS_BUN_EXECUTABLE: join(bin, 'bun'),
       };
-      const updateArgs = ['update', '--target', 'codex', '--no-sync-skill', '--no-external-skills', '--no-codegraph', '--json'];
+      const updateArgs = ['update', '--target', 'codex', '--no-sync-skill', '--no-external-skills', '--json'];
 
       const bootstrap = spawnSync(process.execPath, [join(legacyParentRoot, 'src', 'cli', 'index.ts'), ...updateArgs], {
         cwd: repo,
@@ -1457,7 +1458,7 @@ function checkpoint(step: string) {
 
       const result = spawnSync(process.execPath, [
         join(parentRoot, 'src', 'cli', 'index.ts'),
-        'update', '--target', 'codex', '--no-sync-skill', '--no-external-skills', '--no-codegraph', '--json',
+        'update', '--target', 'codex', '--no-sync-skill', '--no-external-skills', '--json',
       ], {
         cwd: repo,
         encoding: 'utf-8',
@@ -1589,7 +1590,6 @@ function checkpoint(step: string) {
         CLI,
         'update',
         '--no-external-skills',
-        '--no-codegraph',
         '--json',
       ], {
         cwd: repo,
@@ -1610,6 +1610,117 @@ function checkpoint(step: string) {
       expect(installed.hooks.Stop?.[0]?.hooks[0]?.timeout).toBe(30);
       expect(existsSync(join(home, '.codex', 'skills', 'repo-harness'))).toBe(false);
       expect(JSON.parse(readFileSync(join(home, '.repo-harness', 'install-state.json'), 'utf-8')).transaction_id).toBe('predecessor-install');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test('predecessor-to-candidate reconciliation removes all 4 gate-recorded CodeGraph entries, surfaces stderr notice, is idempotent, and rolls back on failure', () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-candidate-codegraph-retire-')));
+    const home = join(root, 'home');
+    const repo = join(root, 'repo');
+    const bin = join(root, 'bin');
+    const bunInstall = join(home, '.bun');
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      HOME: home,
+      BUN_INSTALL: bunInstall,
+      PATH: `${bin}:${fakeHcBin}:/usr/bin:/bin`,
+      REPO_HARNESS_BUN_EXECUTABLE: join(bin, 'bun'),
+    };
+    try {
+      mkdirSync(home, { recursive: true });
+      mkdirSync(repo, { recursive: true });
+      mkdirSync(bin, { recursive: true });
+      writeShellExecutableFixture(root, join(bin, 'bun'), '#!/bin/sh\nif [ "$1" = "--version" ]; then echo 1.4.4; fi\nexit 0\n');
+      const candidate = fixtureCandidate(root);
+      writeCoreOnlyInstallState(home);
+
+      const codexConfig = join(home, '.codex', 'config.toml');
+      const claudeJson = join(home, '.claude.json');
+      const claudeSettings = join(home, '.claude', 'settings.json');
+      const antigravityMcp = antigravityMcpConfigPath(env);
+      const codexUser = 'default_mode_request_user_input = true\n\n[profiles.user]\nmodel = "user-model"\n';
+      const claudeJsonUser = '{\n  "numStartups": 1,\n  "mcpServers": {\n    "user": {\n      "command": "user-mcp"\n    }\n  }\n}\n';
+      const claudeSettingsUser = '{\n  "permissions": {\n    "allow": [\n      "Bash(ls)"\n    ]\n  }\n}\n';
+      const antigravityUser = '{\n  "mcpServers": {\n    "personal": {\n      "command": "my-tool"\n    }\n  }\n}\n';
+      for (const [file, content] of [
+        [codexConfig, codexUser],
+        [claudeJson, claudeJsonUser],
+        [claudeSettings, claudeSettingsUser],
+        [antigravityMcp, antigravityUser],
+      ] as const) {
+        mkdirSync(join(file, '..'), { recursive: true });
+        writeFileSync(file, content);
+      }
+      openHostConfigGate({ env }).apply([
+        { path: codexConfig, fragments: [{ owner: 'architecture', selector: 'mcp_servers.codegraph', kind: 'add', strategy: tomlFragment, value: '[mcp_servers.codegraph]\ncommand = "codegraph"\nargs = ["serve", "--mcp"]\n' }] },
+        { path: claudeJson, backup: 'overrides-only', fragments: [{ owner: 'architecture', selector: 'mcpServers.codegraph', kind: 'add', strategy: jsonFragment, value: { type: 'stdio', command: 'codegraph', args: ['serve', '--mcp'] } }] },
+        { path: claudeSettings, fragments: [{ owner: 'architecture', selector: 'permissions.allow[mcp__codegraph__*]', kind: 'add', strategy: jsonFragment, value: 'mcp__codegraph__*' }] },
+        { path: antigravityMcp, fragments: [{ owner: 'architecture', selector: 'mcpServers.codegraph', kind: 'add', strategy: jsonFragment, value: { command: 'codegraph', args: ['serve', '--mcp'] } }] },
+      ]);
+
+      const runReconcile = (extra: { includeLegacyCodegraphFlag?: boolean; pathPrefix?: string }) => {
+        const tx = beginInstallHostTransaction([hostConfigPaths(env).ledger, installStateFixturePath(env)], env);
+        const parentToken = createHash('sha256').update(randomUUID()).digest('hex');
+        const request: CandidateReconciliationRequest = {
+          protocol: 3,
+          transaction_id: sha256Prefixed(tx.backup_root),
+          transaction_backup_root: tx.backup_root,
+          parent_token: parentToken,
+          candidate,
+          cwd: repo,
+          target: 'both',
+          sync_skill: false,
+          host_adapters: true,
+          external_skills: false,
+          obsidian_skills: false,
+          ...(extra.includeLegacyCodegraphFlag ? { codegraph: true } : {}),
+        };
+        const run = runCandidateChild(request, {
+          ...env,
+          ...(extra.pathPrefix ? { PATH: `${extra.pathPrefix}:${env.PATH}` } : {}),
+        });
+        if (run.status === 0) commitInstallHostTransaction(tx);
+        else rollbackInstallHostTransaction(tx);
+        return run;
+      };
+
+      // Failure AFTER RETIRED_CODEGRAPH_HOST_CONFIG_STEP rolls back all 4 files (including Antigravity) and the ledger.
+      const failBin = join(root, 'fail-hc');
+      mkdirSync(failBin, { recursive: true });
+      writeShellExecutableFixture(root, join(failBin, 'hc'), `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "hc ${HC_MIN_VERSION}"; exit 0; fi\necho "injected post-retirement failure" >&2\nexit 1\n`);
+      const beforeCodex = readFileSync(codexConfig);
+      const beforeClaudeJson = readFileSync(claudeJson);
+      const beforeClaudeSettings = readFileSync(claudeSettings);
+      const beforeAntigravity = readFileSync(antigravityMcp);
+      const beforeLedger = readFileSync(hostConfigPaths(env).ledger);
+      const failed = runReconcile({ includeLegacyCodegraphFlag: true, pathPrefix: failBin });
+      expect(failed.status).not.toBe(0);
+      expect(readFileSync(codexConfig)).toEqual(beforeCodex);
+      expect(readFileSync(claudeJson)).toEqual(beforeClaudeJson);
+      expect(readFileSync(claudeSettings)).toEqual(beforeClaudeSettings);
+      expect(readFileSync(antigravityMcp)).toEqual(beforeAntigravity);
+      expect(readFileSync(hostConfigPaths(env).ledger)).toEqual(beforeLedger);
+
+      // Predecessor 0.39.2-style request carrying `codegraph: true` removes all 4 entries and surfaces stderr notice.
+      const first = runReconcile({ includeLegacyCodegraphFlag: true });
+      expect(first.status, `${first.stderr}\n${first.stdout}`).toBe(0);
+      expect(first.stderr).toContain(`[runtime] ok: ${RETIRED_CODEGRAPH_HOST_CONFIG_STEP}`);
+      for (const file of [codexConfig, claudeJson, claudeSettings, antigravityMcp]) {
+        expect(first.stderr).toContain(file);
+      }
+      expect(readFileSync(codexConfig, 'utf8')).toBe(codexUser);
+      expect(readFileSync(claudeJson, 'utf8')).toBe(claudeJsonUser);
+      expect(JSON.parse(readFileSync(claudeSettings, 'utf8')).permissions.allow).toEqual(['Bash(ls)']);
+      expect(readFileSync(antigravityMcp, 'utf8')).toBe(antigravityUser);
+      expect(readLedger(hostConfigPaths(env)).fragments.filter((fragment) => fragment.owner === 'architecture')).toEqual([]);
+      expect(readLedger(hostConfigPaths(env)).files[antigravityMcp]).toBeUndefined();
+
+      // Second reconciliation (without `codegraph` field) is an idempotent no-op.
+      const second = runReconcile({ includeLegacyCodegraphFlag: false });
+      expect(second.status, `${second.stderr}\n${second.stdout}`).toBe(0);
+      expect(second.stderr).not.toContain(RETIRED_CODEGRAPH_HOST_CONFIG_STEP);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

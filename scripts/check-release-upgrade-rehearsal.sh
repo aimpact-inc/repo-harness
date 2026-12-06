@@ -184,6 +184,7 @@ PARENT_CLI="$(bun -e 'console.log(Object.keys((await Bun.file(process.argv[1]).j
 [[ "$PARENT_CLI" =~ ^[a-z-]+$ ]] || fail "the parent package declares no single CLI bin: '$PARENT_CLI'"
 [[ "$(command -v "$PARENT_CLI")" == "$HOME/.bun/bin/$PARENT_CLI" ]] || fail "$PARENT_CLI resolves to '$(command -v "$PARENT_CLI" || true)', not $HOME/.bun/bin/$PARENT_CLI"
 [[ "$("$PARENT_CLI" --version)" == "$PARENT" ]] || fail "installed parent is not $PARENT"
+# One-shot predecessor upgrade test (0.39.2 -> 0.40.0): keep --no-codegraph on $PARENT_CLI only; remove after 0.40.0 ships.
 "$PARENT_CLI" install --no-cli --no-external-skills --no-codegraph >"$WORK/install.log" 2>&1 || { cat "$WORK/install.log" >&2; fail "parent install failed"; }
 # The parent's update to its own version, from npm, makes the managed archctx
 # link of the parent pin, as on a user machine that ran update once.
