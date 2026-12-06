@@ -1,21 +1,28 @@
-import { expect, test } from 'bun:test';
+import { expect, spyOn, test } from 'bun:test';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import * as fs from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { basename, join, resolve } from 'node:path';
 import {
   CLEANUP_INVESTIGATION_MANIFEST, cleanupSelection, decodeAuthorizedCleanupRequest, WORKTREE_CLEANUP_INVESTIGATION_MAX_ITEMS,
   type CleanupAdvice, type CleanupArchivePlan, type CleanupPlan,
 } from '../../src/core/operator/worktree-cleanup-plan';
+import { worktreeDigestRow } from '../../src/core/operator/worktree-cleanup';
 import { DEFAULT_SEATS_CONFIG } from '../../src/core/board/seats-settings';
 import type { TaskRequest } from '../../src/core/review/runner-port';
 import { resolveGitCommonDirectory } from '../../src/effects/git/common-directory';
+import { entries, sweepManagedWorktrees } from '../../src/effects/state/coordination-worktree-topology';
+import { prepareWorktreeTrash, renameWorktreeToTrash } from '../../src/effects/state/worktree-trash';
 import { worktreeId } from '../../src/effects/git/worktree-record';
 import type { WorktreeProcess } from '../../src/effects/git/worktree-processes';
 import type { GithubCommandRunner } from '../../src/effects/github/command';
 import { repoHarnessRepoIdFor } from '../../src/effects/repo-registry';
 import { runSetupProcess } from '../../src/effects/setup/collector';
 import { startOperatorServer } from '../../src/effects/operator/server';
+import { windowsPowershellPath } from '../../src/effects/host-config/tools';
 import { cleanupPlanSelectionDigest, createCleanupPlan } from '../../src/effects/operator/worktree-cleanup-plan';
+import { runWorktreeCleanup, selectionDigest } from '../../src/effects/operator/worktree-cleanup';
+import { repositoryWorktreeRow } from '../../src/effects/operator/worktree-collector-worker';
 import {
   CleanupInvestigationError, prepareCleanupInvestigation, readCleanupInvestigationStatus, runCleanupInvestigation, startCleanupInvestigation,
   worktreeCleanupInvestigationWriteRoute, type CleanupInvestigator,
@@ -54,8 +61,20 @@ fs.writeFileSync(file, JSON.stringify(state)); process.stdout.write(JSON.stringi
 `;
 const none: CleanupArchivePlan = { git: null, private: null };
 
+function fixtureAcl(path: string, script: string, sddl?: string): string {
+  return execFileSync(windowsPowershellPath(process.env)!, ['-NoProfile', '-NonInteractive', '-Command', `$ErrorActionPreference = 'Stop'; ${script}`], {
+    env: { ...process.env, RH_CLEANUP_FIXTURE_PATH: path, RH_CLEANUP_FIXTURE_SDDL: sddl }, timeout: 10_000, encoding: 'utf8',
+  }).trim();
+}
+
 function fixture() {
   const parent = tmpWorkspace('cleanup-route'), repo = join(parent, 'repo'), tree = join(parent, 'repo-wt-feature');
+  if (process.platform === 'win32') fixtureAcl(parent, `
+    $user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $acl = [Security.AccessControl.DirectorySecurity]::new()
+    $acl.SetSecurityDescriptorSddlForm('O:' + $user + 'D:P(A;OICI;FA;;;' + $user + ')(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)')
+    [IO.Directory]::SetAccessControl($env:RH_CLEANUP_FIXTURE_PATH, $acl)
+  `);
   const home = join(parent, 'home'), remote = join(parent, 'remote.git'), bin = join(parent, 'bin');
   for (const path of [repo, home, bin]) mkdirSync(path, { mode: 0o700 });
   const git = (cwd: string, ...args: string[]) => { const r = run('git', args, cwd); expect(r.status).toBe(0); return r.stdout.trim(); };
@@ -64,8 +83,8 @@ function fixture() {
   git(repo, 'worktree', 'add', '-q', '-b', 'feature', tree);
   writeFileSync(join(tree, 'tracked.txt'), 'reviewed change\n'); writeFileSync(join(tree, '.env'), 'SYNTHETIC=fixture\n');
   const repoId = repoHarnessRepoIdFor(repo);
-  writeFileSync(join(home, 'registered-repos.json'), JSON.stringify({ version: 1, authorizationRevision: 1, repos: [
-    { id: repoId, path: repo, accessMode: 'read_only', source: 'adopt', registeredAt: '2026-11-04T00:00:00.000Z', lastSeenAt: '2026-11-04T00:00:00.000Z' }] }));
+  const registered = { id: repoId, path: repo, accessMode: 'read_only', source: 'adopt', registeredAt: '2026-11-04T00:00:00.000Z', lastSeenAt: '2026-11-04T00:00:00.000Z' } as const;
+  writeFileSync(join(home, 'registered-repos.json'), JSON.stringify({ version: 1, authorizationRevision: 1, repos: [registered] }));
   const env = { ...pluginSelectionEnv(['operator', 'peer-runtime']), REPO_HARNESS_HOME: home, REPO_HARNESS_WORKTREE_ROOT: parent };
   const id = worktreeId(resolveGitCommonDirectory(repo), realpathSync(tree));
 
@@ -90,7 +109,7 @@ function fixture() {
       approvals: [change({ id, plan_sha256: value.items[0]!.plan_sha256, loss_sha256: value.items[0]!.loss_sha256! })] });
   const execute = async (value: CleanupPlan, change?: Parameters<typeof authorize>[1]) => (await runAuthorizedCleanup(authorize(value, change), options())).items[0]!;
   const ghState = () => JSON.parse(readFileSync(stateFile, 'utf8')) as { calls: string[]; pulls: unknown[]; fail_create: boolean };
-  return { parent, repo, tree, home, remote, env, id, repoId, git, options, plan, authorize, execute, ghState,
+  return { parent, repo, tree, home, remote, env, id, repoId, registered, git, options, plan, authorize, execute, ghState,
     failCreate: () => writeFileSync(stateFile, JSON.stringify({ ...ghState(), fail_create: true })),
     setProcesses: (value: WorktreeProcess[]) => { processes = value; },
     cleanup: () => rmSync(parent, { recursive: true, force: true }) };
@@ -102,6 +121,167 @@ function routeTest(name: string, body: (f: Fixture) => Promise<void>) {
     try { await body(f); } finally { f.cleanup(); }
   }, 90_000);
 }
+
+test.skipIf(process.platform !== 'win32')('Windows persists a plan, archives approved private data and removes its worktree', async () => {
+  const f = fixture();
+  try {
+    const plan = f.plan({ recommendation: 'archive_then_delete', archive: { git: null, private: { directory: f.repoId, paths: ['.env'] } } });
+    expect(loadCleanupSession(f.env, plan.session_id).plan).toEqual(plan);
+    expect(await f.execute(plan)).toMatchObject({ outcome: 'removed', stage: 'remove' });
+    expect(existsSync(f.tree)).toBe(false);
+    expect(f.git(f.repo, 'branch', '--list', 'feature')).toBe('');
+    const archive = join(f.home, 'archive', f.repoId);
+    expect(readFileSync(join(archive, readdirSync(archive)[0]!, '.env'), 'utf8')).toBe('SYNTHETIC=fixture\n');
+  } finally { f.cleanup(); }
+}, 60_000);
+
+test.skipIf(process.platform !== 'win32')('Windows removes a selected green worktree beside a stale managed registration', () => {
+  const f = fixture();
+  try {
+    rmSync(join(f.tree, '.env'));
+    commitAll(f.tree, 'feature');
+    f.git(f.tree, 'push', 'origin', 'HEAD:main');
+    const sibling = join(f.parent, 'repo-wt-missing');
+    f.git(f.repo, 'worktree', 'add', '-b', 'missing', sibling);
+    rmSync(sibling, { recursive: true });
+    const row = repositoryWorktreeRow({ repo: f.registered, common: resolveGitCommonDirectory(f.repo), managed_root: f.parent,
+      id: f.id, path: f.tree, entry: entries(f.repo).find(entry => entry.branch === 'refs/heads/feature'),
+      size_bytes: null, size_observed_at: null, caller_cwd: f.repo, env: f.env, deadline: Date.now() + 10_000, processes: [] });
+    expect(row.judgment).toBe('green');
+    const result = runWorktreeCleanup({ ids: [f.id], expected_digest: selectionDigest([worktreeDigestRow(row)]) },
+      { env: f.env, caller_cwd: f.repo, deadline_ms: 30_000, processes: () => [] });
+    expect(result.items[0]).toMatchObject({ outcome: 'removed', reason: null });
+    expect(existsSync(f.tree)).toBe(false);
+    expect(f.git(f.repo, 'branch', '--list', 'feature')).toBe('');
+    expect(entries(f.repo).find(entry => entry.branch === 'refs/heads/missing')?.prunable).toBe(true);
+  } finally { f.cleanup(); }
+}, 60_000);
+
+function resumeWindowsSweep(f: Fixture, tree: string, managedRoot: string, registration: string) {
+  const common = resolveGitCommonDirectory(f.repo);
+  const targetRef = 'refs/remotes/origin/main';
+  const head = f.git(f.repo, 'rev-parse', targetRef);
+  const receipt = prepareWorktreeTrash(common, managedRoot, {
+    worktree: realpathSync(tree), branch: 'feature', head_sha: head, target_ref: targetRef, target_oid: head, merge_commit_sha: head,
+  }, registration);
+  renameWorktreeToTrash(receipt);
+
+  const result = sweepManagedWorktrees(f.repo, f.repo, { ...f.env, REPO_HARNESS_WORKTREE_ROOT: managedRoot }, { deadlineMs: 30_000 });
+  expect(result).toContain('resumed=1');
+  expect(existsSync(registration)).toBe(false);
+  expect(f.git(f.repo, 'branch', '--list', 'feature')).toBe('');
+  expect(existsSync(receipt.directory)).toBe(false);
+}
+
+function mergeSweepFixture(f: Fixture) {
+  rmSync(join(f.tree, '.env'));
+  commitAll(f.tree, 'feature');
+  f.git(f.tree, 'push', 'origin', 'HEAD:main');
+  return realpathSync(f.git(f.tree, 'rev-parse', '--absolute-git-dir'));
+}
+
+test.skipIf(process.platform !== 'win32')('Windows resumes a moved checkout after a case-only managed root rename', () => {
+  const f = fixture();
+  try {
+    const registration = mergeSweepFixture(f);
+    const original = join(f.parent, 'RhTrees'), renamed = join(f.parent, 'rhtrees');
+    const name = basename(f.tree), intermediate = join(f.parent, 'rename-in-progress');
+    mkdirSync(original);
+    f.git(f.repo, 'worktree', 'move', f.tree, join(original, name));
+    renameSync(original, intermediate);
+    renameSync(intermediate, renamed);
+    const backpointer = readFileSync(join(registration, 'gitdir'), 'utf8').trim();
+    expect(resolve(registration, backpointer)).toBe(join(original, name, '.git'));
+    resumeWindowsSweep(f, join(renamed, name), realpathSync(renamed), registration);
+  } finally { f.cleanup(); }
+}, 60_000);
+
+test.skipIf(process.platform !== 'win32')('Windows resumes a moved checkout with a symbolic HEAD chain', () => {
+  const f = fixture();
+  try {
+    const registration = mergeSweepFixture(f);
+    f.git(f.repo, 'symbolic-ref', 'refs/heads/feature-link', 'refs/heads/feature');
+    f.git(f.tree, 'symbolic-ref', 'HEAD', 'refs/heads/feature-link');
+    expect(entries(f.repo).some(entry => entry.branch === 'refs/heads/feature')).toBe(true);
+    resumeWindowsSweep(f, f.tree, f.parent, registration);
+  } finally { f.cleanup(); }
+}, 60_000);
+
+test.skipIf(process.platform !== 'win32')('Windows observes and persists a cleanup plan with full-width file IDs', () => {
+  const f = fixture();
+  const file = join(f.tree, 'tracked.txt'), fileId = fs.lstatSync(file, { bigint: true }).ino;
+  const wideFileId = 2n ** 53n + 3n, wideDirectoryId = 2n ** 53n + 5n;
+  const lstat = fs.lstatSync, fstat = fs.fstatSync;
+  // Inject only the NTFS identity fields. The cleanup still uses real files, handles, ACLs and receipts.
+  const pathStat = spyOn(fs, 'lstatSync').mockImplementation(((path: fs.PathLike, options?: { bigint?: boolean }) => {
+    const stat = lstat(path, options ?? {});
+    if (!stat) return stat;
+    if (path === file) return Object.assign(stat, { ino: options?.bigint ? wideFileId : Number(wideFileId) });
+    if (path === f.tree && options?.bigint) return Object.assign(stat, { ino: wideDirectoryId });
+    return stat;
+  }) as typeof lstat);
+  const fdStat = spyOn(fs, 'fstatSync').mockImplementation(((fd: number, options?: { bigint?: boolean }) => {
+    const stat = fstat(fd, options ?? {});
+    return options?.bigint && stat.ino === fileId ? Object.assign(stat, { ino: wideFileId }) : stat;
+  }) as typeof fstat);
+  try {
+    // Observe the file and verify that the root ID survives session JSON exactly.
+    const plan = f.plan();
+    const loss = loadCleanupSession(f.env, plan.session_id).items[f.id]!.loss;
+    expect(loss?.files.find(entry => entry.path === 'tracked.txt')?.kind).toBe('file');
+    expect(loss?.identity.ino).toBe(String(wideDirectoryId));
+  } finally {
+    fdStat.mockRestore(); pathStat.mockRestore(); f.cleanup();
+  }
+}, 60_000);
+
+// Assigning the Administrators SID as owner requires an elevated Windows token.
+const canSetForeignOwner = process.platform === 'win32' && fixtureAcl('', `
+  $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+  [Console]::Write($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))
+`) === 'True';
+
+test.skipIf(!canSetForeignOwner)('Windows refuses a foreign-owned file after the cleanup plan was approved', async () => {
+  const f = fixture();
+  try {
+    const plan = f.plan(), path = join(f.tree, '.env');
+    fixtureAcl(path, `
+      $acl = [IO.File]::GetAccessControl($env:RH_CLEANUP_FIXTURE_PATH)
+      $acl.SetOwner([Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))
+      [IO.File]::SetAccessControl($env:RH_CLEANUP_FIXTURE_PATH, $acl)
+    `);
+    expect(await f.execute(plan)).toMatchObject({ outcome: 'skipped', reason: 'unavailable', stage: 'observe' });
+    expect(readFileSync(path, 'utf8')).toBe('SYNTHETIC=fixture\n');
+    expect(f.git(f.repo, 'branch', '--list', 'feature')).toContain('feature');
+  } finally { f.cleanup(); }
+}, 60_000);
+
+test.skipIf(process.platform !== 'win32')('Windows preserves a cleanup plan whose ACL cannot be read', () => {
+  const f = fixture();
+  try {
+    const plan = f.plan(), path = join(f.home, 'operator', 'worktree-cleanup', plan.session_id, 'plan.json');
+    const session = loadCleanupSession(f.env, plan.session_id), before = readFileSync(path);
+    const original = fixtureAcl(path, `
+      $acl = [IO.File]::GetAccessControl($env:RH_CLEANUP_FIXTURE_PATH)
+      [Console]::Write($acl.Sddl)
+      $rights = [Security.Principal.SecurityIdentifier]::new('S-1-3-4')
+      $deny = [Security.AccessControl.FileSystemAccessRule]::new($rights, 'ReadPermissions', 'Deny')
+      $acl.AddAccessRule($deny)
+      [IO.File]::SetAccessControl($env:RH_CLEANUP_FIXTURE_PATH, $acl)
+    `);
+    try {
+      expect(() => fixtureAcl(path, '[IO.File]::GetAccessControl($env:RH_CLEANUP_FIXTURE_PATH)')).toThrow();
+      expect(() => saveCleanupSession(f.env, session)).toThrow();
+    } finally {
+      fixtureAcl(path, `
+        $acl = [Security.AccessControl.FileSecurity]::new()
+        $acl.SetSecurityDescriptorSddlForm($env:RH_CLEANUP_FIXTURE_SDDL, 'Access')
+        [IO.File]::SetAccessControl($env:RH_CLEANUP_FIXTURE_PATH, $acl)
+      `, original);
+    }
+    expect(readFileSync(path)).toEqual(before);
+  } finally { f.cleanup(); }
+}, 60_000);
 
 routeTest('pass 1 keeps each non-green worktree with server text in a private plan, and pass 2 binds the user choice', async f => {
   const first = createCleanupSessionPlan([f.id], f.options());

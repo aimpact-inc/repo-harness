@@ -452,14 +452,14 @@ export function checkAntigravitySkills(env: NodeJS.ProcessEnv = process.env): An
   }
 }
 
-function hookChange(path: string, content: string, env: NodeJS.ProcessEnv): HostConfigFileChange {
+function hookChange(path: string, content: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform | undefined): HostConfigFileChange {
   return {
     path,
     backup: 'overrides-only',
     fragments: [{
       owner: 'core', selector: ANTIGRAVITY_HOOK_SELECTOR,
       kind: jsonFragment.locate(content, ANTIGRAVITY_HOOK_SELECTOR) ? 'refresh' : 'add',
-      strategy: jsonFragment, value: buildAntigravityHooks(env),
+      strategy: jsonFragment, value: buildAntigravityHooks(env, platform),
     }],
   };
 }
@@ -681,7 +681,7 @@ export const antigravityTarget: AgentTarget<'antigravity'> = {
     const includeHooks = opts.hooks !== false && (!opts.updateMode || recordedAntigravityHooks(env, true));
     if (includeHooks) {
       const { path, content } = readHooks(env);
-      changes.push(hookChange(path, content, env));
+      changes.push(hookChange(path, content, env, opts.platform));
     }
     const rulesPlan = planAntigravityRules(env, opts, true);
     if (rulesPlan) {
@@ -710,7 +710,7 @@ export const antigravityTarget: AgentTarget<'antigravity'> = {
 
     // Preflight all three surfaces (hooks, global rules, skills) before writing any of them.
     const hooksInfo = runHooks ? readHooks(env) : null;
-    const builtHookChange = hooksInfo ? hookChange(hooksInfo.path, hooksInfo.content, env) : null;
+    const builtHookChange = hooksInfo ? hookChange(hooksInfo.path, hooksInfo.content, env, opts.platform) : null;
     const rulesPlan = planAntigravityRules(env, opts, false);
     const skillPlan = planAntigravitySkills(env, opts, false);
     if (skillPlan.refusals.length > 0) throw skillPlan.refusals[0]!;

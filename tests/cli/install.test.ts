@@ -15,11 +15,12 @@ import { hostConfigPaths, readLedger } from '../../src/effects/host-config/store
 import { supportedPathRecord } from '../../src/cli/installer/install-profile';
 import { runTransactionalRuntimeRefresh } from '../../src/cli/runtime-transaction';
 import { observeEntryIdentity } from '../../src/effects/host-config/whole-path';
-import { checkAntigravitySkills, hasRecordedAntigravityState } from '../../src/cli/installer/targets/antigravity';
+import { antigravityHookCommands, checkAntigravitySkills, hasRecordedAntigravityState } from '../../src/cli/installer/targets/antigravity';
 import { configureAntigravityCodegraphStep } from '../../src/cli/tools/codegraph';
 import { isRepoHarnessManagedHookCommand } from '../../src/core/adoption/managed-hook-config';
 import { planJsonConfigMigration } from '../../src/cli/installer/json-config-migration';
-import { buildHookCommand, buildManagedHooks, compareManagedHookProjection, hookSelector, managedStatusLine } from '../../src/cli/installer/managed-entries';
+import { buildAntigravityHooks, buildHookCommand, buildManagedHooks, compareManagedHookProjection, hookSelector, managedStatusLine } from '../../src/cli/installer/managed-entries';
+import { runUserUninstall } from '../../src/cli/installer/uninstall';
 
 const ROOT = path.join(import.meta.dir, '..', '..');
 const CLI = path.join(ROOT, 'src/cli/index.ts');
@@ -450,23 +451,30 @@ test.skipIf(process.platform === 'win32')('Antigravity refuses symlinked AGENTS.
   });
 }, 30_000);
 
-test.skipIf(process.platform === 'win32').each(['unrecorded package', 'restored package', 'foreign'])(
-  'Antigravity update checks ownership of a repo-harness link (%s)',
-  (kind) => withTempHome('rh-antigravity-package-link', (home) => {
+test.skipIf(process.platform === 'win32').each([
+  ['repo-harness', '', 'unrecorded package'],
+  ['repo-harness', '', 'restored package'],
+  ['repo-harness', '', 'foreign'],
+  ['repo-harness-check', 'assets/skill-commands/repo-harness-check', 'unrecorded package'],
+  ['repo-harness-check', 'assets/skill-commands/repo-harness-check', 'restored package'],
+])(
+  'Antigravity update checks ownership of a %s link at source %s (%s)',
+  (name, source, kind) => withTempHome('rh-antigravity-package-link', (home) => {
     const bunInstall = path.join(home, '.bun');
     const packageRoot = path.join(bunInstall, 'install/global/node_modules/repo-harness');
-    const skillLink = path.join(home, '.gemini/config/skills/repo-harness');
+    const skillLink = path.join(home, '.gemini/config/skills', name);
+    const target = path.join(packageRoot, source);
     const env = { HOME: home, BUN_INSTALL: bunInstall };
     const record = () => readLedger(hostConfigPaths(env)).paths[skillLink];
     recordPluginSelection(env, []);
     const adapter = { target: 'antigravity', location: 'global' } as const;
     const setup = runInstall({ ...adapter, syncSkill: false });
     expect(setup.exitCode, setup.lines.join('\n')).toBe(0);
-    const priorTarget = kind === 'foreign' ? path.join(home, 'foreign-skill') : packageRoot;
+    const priorTarget = kind === 'foreign' ? path.join(home, 'foreign-skill') : target;
     if (kind === 'foreign') fs.mkdirSync(priorTarget);
     fs.mkdirSync(path.dirname(skillLink), { recursive: true });
     if (kind === 'restored package') {
-      openHostConfigGate({ env }).writePaths([{ path: skillLink, owner: 'core', entry: { type: 'symlink', target: packageRoot } }]);
+      openHostConfigGate({ env }).writePaths([{ path: skillLink, owner: 'core', entry: { type: 'symlink', target } }]);
       fs.renameSync(skillLink, skillLink + '.parked');
     }
     fs.symlinkSync(priorTarget, skillLink, 'dir');
@@ -485,7 +493,7 @@ test.skipIf(process.platform === 'win32').each(['unrecorded package', 'restored 
       expect(apply.exitCode, apply.lines.join('\n')).toBe(0);
       expect(preview.unplanned).toEqual([]);
       expect(preview.items).toContainEqual({ path: skillLink, selector: 'symlink', action: 'update' });
-      expect(record()).toMatchObject({ owner: 'core', committed: { type: 'symlink', target: packageRoot }, identity: observeEntryIdentity(skillLink)! });
+      expect(record()).toMatchObject({ owner: 'core', committed: { type: 'symlink', target }, identity: observeEntryIdentity(skillLink)! });
     } else {
       expect(preview.unplanned).toHaveLength(1);
       expect(apply.exitCode).toBe(1);
@@ -1407,6 +1415,31 @@ describe('managed-first hook order', () => {
 });
 
 describe('Windows native hook rendering (#3939)', () => {
+  test('Antigravity installs the win32 hook projection and recognizes it for uninstall', () => {
+    withTempHome('rh-win32-antigravity', (home) => {
+      const hooksPath = path.join(home, '.gemini', 'config', 'hooks.json');
+      const userHooks = { personal: { SessionStart: [{ command: 'echo personal' }] } };
+      fs.mkdirSync(path.dirname(hooksPath), { recursive: true });
+      fs.writeFileSync(hooksPath, JSON.stringify(userHooks));
+
+      const options = { target: 'antigravity', location: 'global' } as const;
+      const install = runInstall({ ...options, platform: 'win32', syncSkill: false });
+      expect(install.exitCode, install.lines.join('\n')).toBe(0);
+      const installed = JSON.parse(fs.readFileSync(hooksPath, 'utf8'));
+      expect(installed.personal).toEqual(userHooks.personal);
+      const group = installed['repo-harness'];
+      const commands = antigravityHookCommands(group).map(({ command }) => command);
+      expect(commands[0]).toStartWith('>NUL echo repo-harness-managed-hook-v1 & set "HOOK_HOST=antigravity" && ');
+      expect(group).toEqual(buildAntigravityHooks(process.env, 'win32'));
+      expect(commands.sort()).toEqual(routesForHost('antigravity').map(route =>
+        buildHookCommand(route, 'antigravity', process.env, 'win32')).sort());
+
+      const uninstall = runUserUninstall({ target: options.target, dryRun: true });
+      expect(uninstall.exitCode, uninstall.lines.join('\n')).toBe(0);
+      expect(uninstall.items).toContainEqual(expect.objectContaining({ path: hooksPath, action: 'reverted' }));
+    });
+  });
+
   test('Codex renders PowerShell on win32, Claude keeps Git Bash POSIX sh, and POSIX output stays unchanged', () => {
     withTempHome('rh-win32-claude-codex', (home) => {
       const codexInstall = runInstall({ target: 'codex', location: 'global', platform: 'win32' });

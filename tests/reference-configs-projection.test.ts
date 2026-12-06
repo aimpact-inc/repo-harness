@@ -2,6 +2,8 @@ import { describe, test, expect } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "fs";
 import { join } from "path";
 import { renderHazardRegion, renderHighListRegion } from "../scripts/sync-reference-configs";
+import { checkSpan } from "../scripts/check-cli-manifest";
+import { buildProgram } from "../src/cli/index";
 import { REVIEW_HAZARDS, REVIEW_HIGH_LIST } from "../src/core/board/hazards";
 
 const ROOT = join(import.meta.dir, "..");
@@ -138,5 +140,145 @@ describe("change hazard list", () => {
     for (const marker of ["- changes `.github/`", "adds a network endpoint", "adds an encoded or opaque blob"]) {
       expect(check).not.toContain(marker);
     }
+  });
+});
+
+type CodexDecision = "allow" | "prompt" | "forbidden";
+interface CodexPrefixRule {
+  readonly pattern: readonly (string | readonly string[])[];
+  readonly decision: CodexDecision;
+}
+
+const ALLOWLIST_DOC = join(PROJECTION_DIR, "rh-command-allowlist.md");
+const CODEX_PRECEDENCE: Record<CodexDecision, number> = { allow: 1, prompt: 2, forbidden: 3 };
+
+function applyUnifiedDiff(block: string): { readonly before: string; readonly after: string } {
+  const lines = block.split("\n");
+  const hunkIndex = lines.findIndex((line) => line.startsWith("@@"));
+  expect(hunkIndex).toBeGreaterThanOrEqual(0);
+  const hunk = /^@@ -\d+,(\d+) \+\d+,(\d+) @@$/.exec(lines[hunkIndex]!);
+  expect(hunk).not.toBeNull();
+  const body = lines.slice(hunkIndex + 1);
+  const beforeLines = body.filter((line) => line.startsWith(" ") || line.startsWith("-")).map((line) => line.slice(1));
+  const afterLines = body.filter((line) => line.startsWith(" ") || line.startsWith("+")).map((line) => line.slice(1));
+  expect(beforeLines.length).toBe(Number(hunk![1]));
+  expect(afterLines.length).toBe(Number(hunk![2]));
+  return { before: beforeLines.join("\n"), after: afterLines.join("\n") };
+}
+
+function matchesClaudeBashRule(rule: string, command: string): boolean {
+  const inner = /^Bash\((.+)\)$/.exec(rule)?.[1];
+  if (!inner) return false;
+  if (inner.endsWith(" *") && !inner.slice(0, -2).includes("*")) {
+    const prefix = inner.slice(0, -2);
+    return command === prefix || command.startsWith(`${prefix} `);
+  }
+  const regex = new RegExp(`^${inner.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`);
+  return regex.test(command);
+}
+
+function parseCodexPrefixRules(text: string): CodexPrefixRule[] {
+  const rules: CodexPrefixRule[] = [];
+  for (const match of text.matchAll(/prefix_rule\(([\s\S]*?)\n\)/g)) {
+    const body = match[1]!;
+    const patternRaw = /pattern\s*=\s*(\[[\s\S]*?\]),\s*\n\s*decision\s*=\s*"(allow|prompt|forbidden)"/.exec(body);
+    expect(patternRaw).not.toBeNull();
+    const patternJson = patternRaw![1]!.replace(/,(\s*[\]}])/g, "$1");
+    rules.push({ pattern: JSON.parse(patternJson), decision: patternRaw![2] as CodexDecision });
+  }
+  return rules;
+}
+
+function evaluateCodexRules(rules: readonly CodexPrefixRule[], argv: readonly string[]): CodexDecision | null {
+  let decision: CodexDecision | null = null;
+  for (const rule of rules) {
+    if (argv.length < rule.pattern.length) continue;
+    const matched = rule.pattern.every((slot, index) =>
+      Array.isArray(slot) ? slot.includes(argv[index]!) : slot === argv[index],
+    );
+    if (!matched) continue;
+    if (decision === null || CODEX_PRECEDENCE[rule.decision] > CODEX_PRECEDENCE[decision]) {
+      decision = rule.decision;
+    }
+  }
+  return decision;
+}
+
+describe("rh command allowlist draft (#3978)", () => {
+  const doc = readFileSync(ALLOWLIST_DOC, "utf-8");
+  const diffs = [...doc.matchAll(/```diff\n([\s\S]*?)\n```/g)].map((match) => match[1]!);
+
+  test("both proposed diffs parse cleanly and allow the same 35 registered rule-2 rh subcommands", () => {
+    expect(diffs.length).toBe(2);
+    const claudeDiff = applyUnifiedDiff(diffs[0]!);
+    expect(() => JSON.parse(claudeDiff.before)).not.toThrow();
+    const claudeSettings = JSON.parse(claudeDiff.after) as { permissions: { allow: string[]; deny: string[] } };
+    const bashAllows = claudeSettings.permissions.allow.filter((entry) => entry.startsWith("Bash("));
+    expect(bashAllows.length).toBe(35);
+    expect(new Set(bashAllows).size).toBe(35);
+
+    const root = buildProgram();
+    const codexRules = parseCodexPrefixRules(applyUnifiedDiff(diffs[1]!).after);
+    expect(codexRules.length).toBe(8);
+
+    for (const rule of bashAllows) {
+      const prefix = /^Bash\((rh .+) \*\)$/.exec(rule)?.[1];
+      expect(prefix, rule).toBeDefined();
+      expect(checkSpan(root, prefix!), rule).toEqual([]);
+      const tokens = prefix!.split(" ");
+      expect(evaluateCodexRules(codexRules, tokens), prefix).toBe("allow");
+      expect(evaluateCodexRules(codexRules, [...tokens, "--help"]), prefix).toBe("allow");
+    }
+  });
+
+  test("negative checks: excludes direct publication merge and park releases, and denies gh api writes to pending_deployments and environments/*", () => {
+    const claudeSettings = JSON.parse(applyUnifiedDiff(diffs[0]!).after) as { permissions: { allow: string[]; deny: string[] } };
+    const codexRules = parseCodexPrefixRules(applyUnifiedDiff(diffs[1]!).after);
+
+    const excludedRh = [
+      "rh publication merge --repository aimpact-inc/repo-harness --repository-id 1 --pr 3978 --head aaaa --base bbbb --json",
+      "rh board post release --target 3978 --fields-file /tmp/release.json",
+      "rh board post release-set-go --target 3968 --reason ready",
+      "rh board --parent 3968 post release --target 3978 --fields-file /tmp/release.json",
+      "rh review admit --request /tmp/admit.json",
+      "rh review revoke --request /tmp/revoke.json",
+      "rh worktrees ship --ready",
+    ];
+    for (const cmd of excludedRh) {
+      expect(claudeSettings.permissions.allow.some((rule) => matchesClaudeBashRule(rule, cmd)), cmd).toBe(false);
+      expect(evaluateCodexRules(codexRules, cmd.split(" ")), cmd).toBeNull();
+    }
+
+    const deniedPendingDeployments = [
+      "gh api -X POST repos/aimpact-inc/repo-harness/actions/runs/123/pending_deployments -f state=approved",
+      "gh api --method PUT repos/aimpact-inc/repo-harness/actions/runs/123/pending_deployments --input body.json",
+      "gh api --method=PATCH repos/aimpact-inc/repo-harness/actions/runs/123/pending_deployments -f comment=ok",
+      "gh api -X DELETE /repos/aimpact-inc/repo-harness/actions/runs/123/pending_deployments",
+      "gh api -f state=approved repos/aimpact-inc/repo-harness/actions/runs/123/pending_deployments",
+      "gh api repos/aimpact-inc/repo-harness/actions/runs/123/pending_deployments -X POST -f state=approved",
+      "gh api https://api.github.com/repos/aimpact-inc/repo-harness/actions/runs/123/pending_deployments -F environment_ids[]=1",
+    ];
+    const deniedEnvironments = [
+      "gh api -X POST repos/aimpact-inc/repo-harness/environments/production/deployment-branch-policies -f name=main",
+      "gh api -X PUT repos/aimpact-inc/repo-harness/environments/production --input env.json",
+      "gh api --method PATCH repos/aimpact-inc/repo-harness/environments/production -f wait_timer=0",
+      "gh api -X DELETE repos/aimpact-inc/repo-harness/environments/production",
+      "gh api --input env.json repos/aimpact-inc/repo-harness/environments/production",
+      "gh api repos/aimpact-inc/repo-harness/environments/production -X PUT --input env.json",
+      "gh api /repos/aimpact-inc/repo-harness/environments/production/deployment_protection_rules -X POST -f integration_id=1",
+    ];
+    for (const cmd of [...deniedPendingDeployments, ...deniedEnvironments]) {
+      expect(claudeSettings.permissions.allow.some((rule) => matchesClaudeBashRule(rule, cmd)), `claude allow: ${cmd}`).toBe(false);
+      expect(claudeSettings.permissions.deny.some((rule) => matchesClaudeBashRule(rule, cmd)), `claude deny: ${cmd}`).toBe(true);
+      const codexDecision = evaluateCodexRules(codexRules, cmd.split(" "));
+      expect(codexDecision, `codex non-allow: ${cmd}`).not.toBe("allow");
+      const tokens = cmd.split(" ");
+      const prefixWrite = tokens[2]?.startsWith("-") === true;
+      expect(codexDecision, `codex decision: ${cmd}`).toBe(prefixWrite ? "forbidden" : "prompt");
+    }
+
+    const ordinaryRead = "gh api repos/aimpact-inc/repo-harness/issues/3978";
+    expect(claudeSettings.permissions.deny.some((rule) => matchesClaudeBashRule(rule, ordinaryRead))).toBe(false);
+    expect(evaluateCodexRules(codexRules, ordinaryRead.split(" "))).toBe("prompt");
   });
 });

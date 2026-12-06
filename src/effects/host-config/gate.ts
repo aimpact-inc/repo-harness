@@ -37,6 +37,9 @@ import {
   type ToolRecord,
 } from '../../core/host-config/types';
 import { insertUserPathEntry, listsUserPathEntry, type UserPathPort } from '../../core/host-config/path-entry';
+import { loadSkillSurfaceCatalog } from '../../core/skill-surface/bundled-catalog';
+import { facadesForSelection, hostSkillPlacements } from '../../core/skill-surface/catalog';
+import { INSTALL_PROFILES } from '../../core/skill-surface/plugin-manifest';
 import {
   createDirectories,
   ensurePrivateDirectory,
@@ -62,7 +65,7 @@ import {
   type HostConfigPaths,
 } from './store';
 import { isPathInside } from '../path-containment';
-import { antigravityAgentRoot, antigravitySkillRoot, resolvesIntoGlobalPackage, syncSkillRoots } from '../host-skill-roots';
+import { antigravityAgentRoot, antigravitySkillRoot, bunGlobalPackageRoot, resolvesIntoGlobalPackage, syncSkillRoots } from '../host-skill-roots';
 import { requireHome } from '../repo-harness-home';
 import { jsonFragment } from '../../core/host-config/json-fragment';
 import { CODEGRAPH_MCP_SELECTOR } from '../../core/host-config/claude-config';
@@ -301,8 +304,8 @@ export interface HostConfigGate {
   /**
    * Write whole entries (a file, a link, a directory tree) and record each as
    * a path record before it is published. An existing path must be rh's (a
-   * current record of the same owner); any other existing path is refused,
-   * except a file under `replace`, which goes to the vault first.
+   * current record of the same owner), an adoptable host symlink, or
+   * a file under `replace`, which goes to the vault first.
    */
   writePaths(writes: readonly HostConfigPathWrite[], options?: HostConfigPathOptions): readonly string[];
   /**
@@ -992,15 +995,36 @@ export function ownsPathEntry(record: PathRecord | undefined, owner: string, key
   return record !== undefined && record.owner === owner && record.kind !== 'user_managed' && pathRecordIsCurrent(key, record);
 }
 
-/** A symlink at the canonical skill path can prove its own ownership after a restore changes its identity. */
-export function canAdoptPackageSkillLink(env: NodeJS.ProcessEnv, key: string, host: PathRecord['host'], owner: string, record: PathRecord | undefined): boolean {
-  if (owner !== 'core' || basename(key) !== 'repo-harness' || (host !== 'codex' && host !== 'antigravity')) return false;
-  if (record && (record.owner !== owner || record.host !== host || record.kind !== 'created' || record.committed.type !== 'symlink')) return false;
+/** A restored link proves its recorded target. An unrecorded link needs a core package projection. */
+export function canAdoptHostSymlink(env: NodeJS.ProcessEnv, key: string, host: PathRecord['host'], owner: string, record: PathRecord | undefined, target: string): boolean {
+  if (record) return record.owner === owner && record.host === host && record.kind === 'created'
+    && record.committed.type === 'symlink' && record.committed.target === target;
+  if (owner !== 'core' || (host !== 'codex' && host !== 'claude' && host !== 'antigravity')) return false;
   const paths = hostConfigPaths(env);
-  const atSkillRoot = host === 'codex'
-    ? dirname(key) === resolveHostPath(paths, syncSkillRoots(env, requireHome(env), []).codex)
-    : antigravityDirMatches(antigravitySkillsDirHostPath(env, paths), dirname(key));
-  return atSkillRoot && resolvesIntoGlobalPackage(key, env);
+  const syncRoot = host === 'antigravity' ? null : syncSkillRoots(env, requireHome(env), [])[host];
+  const atSkillRoot = host === 'antigravity'
+    ? antigravityDirMatches(antigravitySkillsDirHostPath(env, paths), dirname(key))
+    : syncRoot !== null && dirname(key) === resolveHostPath(paths, syncRoot);
+  const root = bunGlobalPackageRoot(env);
+  if (!atSkillRoot || root === null) return false;
+  const catalog = loadSkillSurfaceCatalog();
+  const name = basename(key);
+  let source = root;
+  if (name !== catalog.router) {
+    const pkg = catalog.packages.find((entry) => entry.name === name);
+    if (!pkg || pkg.owner !== owner || pkg.source === null || !pkg.hosts.includes(host)) return false;
+    const profiles = host === 'antigravity' ? ['local'] as const : INSTALL_PROFILES;
+    const projected = profiles.some((profile) => facadesForSelection(catalog, [], profile).includes(name)
+      || hostSkillPlacements(catalog, [], profile)[host].includes(name));
+    if (!projected) return false;
+    source = join(root, pkg.source);
+  }
+  try {
+    const actual = realpathSync.native(key);
+    return actual === realpathSync.native(source) && resolvesIntoGlobalPackage(actual, env);
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -1076,6 +1100,7 @@ interface WholePathPlan {
   readonly linkTarget: string | undefined;
   readonly observed: PathCommitted | null;
   readonly current: boolean;
+  readonly refreshIdentity: boolean;
   /** The user file that `replace` lets rh write over; it goes to the vault first. */
   readonly replaces: Extract<PathCommitted, { type: 'file' }> | undefined;
 }
@@ -1099,10 +1124,12 @@ function planWholePath(paths: HostConfigPaths, write: HostConfigPathWrite, key: 
     throw new HostConfigError('host_config_target_changed', `the file changed since rh planned its write, so rh writes nothing to it: ${write.path}`);
   }
   let replaces: WholePathPlan['replaces'];
+  let refreshIdentity = false;
   const current = observed !== null && ownsPathEntry(prior, write.owner, key);
   if (observed !== null && !current) {
     const adopt = env !== undefined && observed.type === 'symlink' && write.entry.type === 'symlink'
-      && canAdoptPackageSkillLink(env, key, host, write.owner, previous);
+      && canAdoptHostSymlink(env, key, host, write.owner, previous, observed.target);
+    refreshIdentity = adopt && prior !== undefined && write.entry.target === observed.target;
     if (!adopt) {
       if (!write.replace) throw refusal(write.path, prior, write.owner, key, observed.type === 'file' && linkTarget === undefined);
       if (observed.type !== 'file') throw new HostConfigError('host_config_invalid_state', `only a file can be replaced on the user's word: ${write.path}`);
@@ -1114,7 +1141,7 @@ function planWholePath(paths: HostConfigPaths, write: HostConfigPathWrite, key: 
   if ((replaces || prior?.kind === 'replaced') && write.entry.type !== 'file') {
     throw new HostConfigError('host_config_invalid_state', `rh replaced a user file here, so it writes only a file at this path: ${write.path}`);
   }
-  return { write, key, host, previous, prior, entry, linkTarget, observed, current, replaces };
+  return { write, key, host, previous, prior, entry, linkTarget, observed, current, refreshIdentity, replaces };
 }
 
 function expectedWriteCommitted(entry: PathEntry): PathCommitted | null {
@@ -1204,8 +1231,20 @@ function writeWholePaths(admit: WholePathAdmit, paths: HostConfigPaths, writes: 
   refuseOverlappingPaths(admitted.map(({ write, key }) => ({ path: write.path, key })));
   const plans = admitted.map(({ write, key, host }) => planWholePath(paths, write, key, host, records[key], env));
   const written: string[] = [];
-  for (const { write, key, host, previous, prior, entry, linkTarget, observed, current, replaces } of plans) {
+  for (const { write, key, host, previous, prior, entry, linkTarget, observed, current, refreshIdentity, replaces } of plans) {
     if (host === 'antigravity' && antigravity) checkAntigravityGuardedRecord(key, antigravity);
+    if (refreshIdentity && prior) {
+      const identity = observeEntryIdentity(entry);
+      if (identity === null || !sameCommitted(observed, observePathEntry(entry)) || observeEntryIdentity(entry) !== identity) {
+        throw new HostConfigError('host_config_target_changed', `the link changed since rh planned its write, so rh writes nothing to it: ${write.path}`);
+      }
+      const refreshed = { ...prior, identity };
+      if (options.transaction) recordIdentityRefresh(options.transaction, key, refreshed);
+      records[key] = refreshed;
+      persist();
+      written.push(key);
+      continue;
+    }
     const backup = replaces ? vaultUserFile(paths, entry, replaces, write.path) : undefined;
     const createdDirs = missingDirectories(entry as HostPath);
     const recordedDirs = host === 'antigravity' && antigravity
@@ -1315,9 +1354,9 @@ function settleDelegatedFiles(after: HostConfigLedger, observed: readonly Delega
 /**
  * The out-of-process form of `writeWholePaths`, with the declared fragments
  * of shared host files. Every destination is checked before `run`: an
- * existing entry must be rh's, an unrecorded link that holds the
- * declaration's `adopt` target, or a file under `replace`, which goes to the
- * vault first; a declared file must be one that its strategy reads; any other
+ * existing entry must be rh's, an adoptable host symlink, an unrecorded
+ * link that holds the declaration's `adopt` target, or a file under `replace`,
+ * which goes to the vault first; a declared file must be one that its strategy reads; any other
  * destination stops the call before the writer runs. Records follow the
  * writer: a path that it did not change keeps the record that the ledger then
  * holds, so the writer's own record changes (a `user_managed` claim) stay; an
@@ -1339,7 +1378,7 @@ function delegateWrites(env: NodeJS.ProcessEnv, paths: HostConfigPaths, declared
     // Adoption needs the transaction's preimage: a failure must put the link back.
     const adopted = !current && options.transaction !== undefined && observed?.type === 'symlink'
       && ((previous === undefined && declaration.adopt !== undefined && observed.target === declaration.adopt)
-        || canAdoptPackageSkillLink(env, key, host, declaration.owner, previous));
+        || canAdoptHostSymlink(env, key, host, declaration.owner, previous, observed.target));
     const owned = observed === null || current || adopted;
     if (!owned && !(declaration.replace && observed.type === 'file')) {
       throw observed.type === 'file' || !declaration.replace ? refusal(declaration.path, previous, declaration.owner, key, observed.type === 'file')
@@ -1537,6 +1576,20 @@ function keepUserPaths(env: NodeJS.ProcessEnv, paths: HostConfigPaths, owner: st
 
 function replacedPathAdoption(transaction: string, key: string): string {
   return join(transaction, 'host-config-path-adoptions', sha256Hex(key));
+}
+
+function identityRefreshMarker(transaction: string, key: string): string {
+  return join(transaction, 'host-config-path-identity-refreshes', sha256Hex(key));
+}
+
+function recordIdentityRefresh(transaction: string, key: string, record: PathRecord): void {
+  const marker = identityRefreshMarker(transaction, key);
+  const directory = dirname(marker);
+  ensurePrivateDirectory(directory);
+  const { observation } = observeFile(marker);
+  replaceTarget(marker as HostPath, Buffer.from(sha256Hex(JSON.stringify(record))), expectedOf(observation, marker));
+  syncDirectoryDurably(directory);
+  syncDirectoryDurably(transaction);
 }
 
 function adoptReplacedPath(env: NodeJS.ProcessEnv, paths: HostConfigPaths, path: string, owner: string, backup: Buffer, transaction?: string): void {
@@ -2477,6 +2530,11 @@ function rollbackWholePaths(paths: HostConfigPaths, before: HostConfigLedger, no
     const adopted = lstatSync(marker, { throwIfNoEntry: false })?.isFile() ? readFileSync(marker, 'utf8') : null;
     // The imported record alone changed no live entry. A later force that backed up the live file changes the record.
     if (!preimage && adopted !== null && (!current || adopted === sha256Hex(JSON.stringify(current)))) continue;
+    if (!preimage && old && current?.committed.type === 'symlink' && old.identity !== current.identity) {
+      const refreshed = observeFile(identityRefreshMarker(transaction, key)).bytes?.toString('utf8');
+      // The snapshot already holds the prior record. Keep the restored link in place.
+      if (refreshed === sha256Hex(JSON.stringify(current))) continue;
+    }
     if (old && current && !preimage
       && (JSON.stringify(old) === JSON.stringify(current) || (old.identity === undefined && sameApartFromIdentity(old, current)))) {
       // A protocol 4 snapshot has no identities: the record keeps the one that the move of the live ledger gave it.

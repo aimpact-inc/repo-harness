@@ -1,12 +1,13 @@
 /** Server-private cleanup sessions: one plan per session id, with the observations it was built from. */
 import { randomUUID } from 'node:crypto';
 import { closeSync, constants, lstatSync, mkdirSync, openSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import type { CleanupLossEvidence } from '../../core/operator/worktree-cleanup-observation';
 import {
   decodeCleanupInvestigationJob, decodeCleanupPlan, type CleanupInvestigationJob, type CleanupPlan, type CleanupPlanItem,
 } from '../../core/operator/worktree-cleanup-plan';
 import { createFileExclusiveDurably, publishFileByRename, syncDirectoryDurably } from '../atomic-append';
+import { createWindowsCleanupDirectory, readWindowsCleanupFile, replaceWindowsCleanupFile, windowsCleanupOwner, writeWindowsCleanupFile } from '../git/windows-cleanup-path';
 import type { CleanupObservationTarget } from './worktree-cleanup-observation';
 import { cleanupLossSha256 } from './worktree-cleanup-plan';
 import { operatorStateDir, prepareOperatorStateDir } from './write-audit';
@@ -30,15 +31,24 @@ export class CleanupSessionMissing extends Error {
 }
 
 function assertPrivateDirectory(path: string): void {
+  if (process.platform === 'win32') {
+    if (!windowsCleanupOwner(path, true).stat.isDirectory()) throw new Error('worktree cleanup store unsafe');
+    return;
+  }
   const stat = lstatSync(path);
   if (!stat.isDirectory() || stat.isSymbolicLink() || stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0) throw new Error('worktree cleanup store unsafe');
 }
 function privateDirectory(path: string): string {
+  if (process.platform === 'win32') { createWindowsCleanupDirectory(path, true); return path; }
   mkdirSync(path, { recursive: true, mode: 0o700 });
   assertPrivateDirectory(path);
   return path;
 }
 function readPrivate(path: string): unknown {
+  if (process.platform === 'win32') {
+    try { return JSON.parse(readWindowsCleanupFile(path, true)); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; }
+  }
   let stat;
   try { stat = lstatSync(path); } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
@@ -51,12 +61,14 @@ function readPrivate(path: string): unknown {
 
 export function cleanupSessionDirectory(env: NodeJS.ProcessEnv, sessionId: string): string {
   if (!SESSION.test(sessionId)) throw new Error('worktree cleanup session id invalid');
-  return privateDirectory(join(privateDirectory(join(prepareOperatorStateDir(env), 'worktree-cleanup')), sessionId));
+  const operator = prepareOperatorStateDir(env);
+  if (process.platform === 'win32' && operator !== resolve(operatorStateDir(env))) throw new Error('worktree cleanup store redirected');
+  return privateDirectory(join(privateDirectory(join(operator, 'worktree-cleanup')), sessionId));
 }
 /** Read paths create nothing: an unknown session leaves no directory behind. Null means that no file can exist. */
 function sessionFile(env: NodeJS.ProcessEnv, sessionId: string, name: string): string | null {
   if (!SESSION.test(sessionId)) throw new Error('worktree cleanup session id invalid');
-  const store = join(operatorStateDir(env), 'worktree-cleanup'), directory = join(store, sessionId);
+  const store = resolve(operatorStateDir(env), 'worktree-cleanup'), directory = join(store, sessionId);
   for (const path of [store, directory]) {
     try { assertPrivateDirectory(path); } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
@@ -74,7 +86,9 @@ export function cleanupStagingDirectory(env: NodeJS.ProcessEnv, sessionId: strin
 /** Replace one private session file atomically. */
 function replacePrivate(env: NodeJS.ProcessEnv, sessionId: string, name: string, value: unknown): void {
   const directory = cleanupSessionDirectory(env, sessionId), temporary = join(directory, `.${name}-${randomUUID()}`);
-  publishFileByRename(join(directory, name), Buffer.from(JSON.stringify(value)), temporary);
+  const target = join(directory, name), bytes = Buffer.from(JSON.stringify(value));
+  if (process.platform === 'win32') replaceWindowsCleanupFile(target, temporary, bytes);
+  else publishFileByRename(target, bytes, temporary);
 }
 
 /** Replace the session plan atomically. The private items must be exactly the plan items, bound by their loss digests. */
@@ -117,7 +131,9 @@ export function writeCleanupArchiveRecord(env: NodeJS.ProcessEnv, sessionId: str
     return;
   }
   const path = join(cleanupSessionDirectory(env, sessionId), archiveName(item));
-  createFileExclusiveDurably(path, Buffer.from(JSON.stringify({ manifest_sha256: record.manifest_sha256, pr: record.pr })));
+  const bytes = Buffer.from(JSON.stringify({ manifest_sha256: record.manifest_sha256, pr: record.pr }));
+  if (process.platform === 'win32') writeWindowsCleanupFile(path, bytes);
+  else createFileExclusiveDurably(path, bytes);
   syncDirectoryDurably(join(path, '..'));
 }
 
