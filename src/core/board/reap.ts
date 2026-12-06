@@ -75,9 +75,9 @@ export type ReapChildrenObservationV1 =
 
 export type ReapMergedPrObservationV1 =
   | { readonly status: 'none' }
-  | { readonly status: 'merged'; readonly pr: number; readonly checkout_safe: boolean }
-  | { readonly status: 'not_merged'; readonly pr: number }
-  | { readonly status: 'unavailable'; readonly pr: number; readonly reason: string };
+  | { readonly status: 'merged'; readonly pr: number; readonly issue?: number; readonly checkout_safe: boolean }
+  | { readonly status: 'not_merged'; readonly pr?: number; readonly issue?: number }
+  | { readonly status: 'unavailable'; readonly pr?: number; readonly issue?: number; readonly reason: string };
 
 export interface BoardReapSeatInputV1 {
   readonly terminal: BoardSeatTerminalReadV1;
@@ -197,11 +197,14 @@ export function evaluateReapSeat(input: BoardReapSeatInputV1): BoardReapSelectio
   if (rawIssue !== undefined && !validIssue) return keep('issue_label_invalid');
   if (rawPr !== undefined && !validPr) return keep('pr_label_invalid');
   if (terminal.state !== 'live') return keep('not_live');
-  if (terminal.status !== 'done' && terminal.status !== 'idle') return keep('status_not_reapable');
+  const shellAtPrompt = terminal.status === null && terminal.foreground_is_shell === true;
+  if (terminal.status !== 'done' && terminal.status !== 'idle' && !shellAtPrompt) return keep('status_not_reapable');
   if (terminal.status_ms === null || !Number.isSafeInteger(terminal.status_ms) || terminal.status_ms < 0) return keep('status_time_unknown');
   if (now_ms - terminal.status_ms <= A13_IDLE_MS) return keep('idle_too_recent');
 
   const worktreeKeep = worktreeGoneKeepReason(issue, worktrees, foreground, launch_cwd);
+  const mergedPrMatches = merged_pr?.status === 'merged'
+    && (pr !== null ? merged_pr.pr === pr : issue !== null && merged_pr.issue === issue);
   let binding: BoardReapBinding;
   let worktree_root: string | null;
   let slug: string | null;
@@ -209,7 +212,7 @@ export function evaluateReapSeat(input: BoardReapSeatInputV1): BoardReapSelectio
     binding = launch_cwd.status === 'observed' && launch_cwd.in_worktree_root ? 'launch_cwd' : 'issue_label';
     worktree_root = foreground.status === 'managed_worktree' ? foreground.root : null;
     slug = foreground.status === 'managed_worktree' ? foreground.slug : null;
-  } else if (pr !== null && merged_pr?.status === 'merged' && merged_pr.pr === pr) {
+  } else if (mergedPrMatches) {
     if (!merged_pr.checkout_safe) return keep('merged_pr_checkout_unsafe');
     binding = 'merged_pr';
     worktree_root = foreground.status === 'managed_worktree' ? foreground.root : null;

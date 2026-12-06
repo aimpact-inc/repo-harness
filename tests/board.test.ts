@@ -6167,6 +6167,25 @@ test('board closeout: proofs come first; a bound, clean, pushed seat closes and 
   // #33 has a merge commit that is not in origin/main: merge proof still stops closeout before any pane closes.
   pullRequests['33'] = { number: 33, state: 'MERGED', baseRefName: 'main', headRefName: 'feat/unfetched', headRefOid: nonheadOid,
     mergeCommit: { oid: 'f'.repeat(40) }, closingIssuesReferences: [{ number: 33, repository: { id: 'R_this' } }], body: '' };
+  // #34 merged into origin/main and GitHub auto-deleted its remote head branch; seats with HEAD at/under head_oid close while a commit outside head_oid stays kept (#4043).
+  const autodelAnc = join(root, 'autodel-anc');
+  git(main, 'worktree', 'add', '-q', '-b', 'feat/autodel-anc', autodelAnc);
+  writeFileSync(join(autodelAnc, 'a1.txt'), 'one');
+  git(autodelAnc, 'add', '.'); git(autodelAnc, 'commit', '-q', '-m', 'autodel one');
+  const autodelHeadTmp = join(root, 'autodel-head-tmp');
+  git(main, 'worktree', 'add', '-q', '-b', 'feat/autodel', autodelHeadTmp, 'feat/autodel-anc');
+  writeFileSync(join(autodelHeadTmp, 'a2.txt'), 'two');
+  git(autodelHeadTmp, 'add', '.'); git(autodelHeadTmp, 'commit', '-q', '-m', 'autodel two');
+  const autodelHeadOid = git(autodelHeadTmp, 'rev-parse', 'HEAD');
+  git(main, 'merge', '-q', '--no-ff', '-m', 'merge autodel', 'feat/autodel'); git(main, 'push', '-q', 'origin', 'main');
+  git(main, 'worktree', 'remove', '--force', autodelHeadTmp);
+  git(main, 'branch', '-D', 'feat/autodel');
+  const autodelExtra = join(root, 'autodel-extra');
+  git(main, 'worktree', 'add', '-q', '-b', 'feat/autodel-extra', autodelExtra, 'feat/autodel-anc');
+  writeFileSync(join(autodelExtra, 'extra.txt'), 'unmerged');
+  git(autodelExtra, 'add', '.'); git(autodelExtra, 'commit', '-q', '-m', 'extra outside merged head');
+  pullRequests['34'] = { number: 34, state: 'MERGED', baseRefName: 'main', headRefName: 'feat/autodel', headRefOid: autodelHeadOid,
+    mergeCommit: { oid: git(main, 'rev-parse', 'HEAD') }, closingIssuesReferences: [{ number: 34, repository: { id: 'R_this' } }], body: '' };
   // #21 also closes issue 12 of another repository, which binds no local seat.
   pullRequests['21']!.closingIssuesReferences.push({ number: 12, repository: { id: 'R_other' } });
   // A clean checkout of another project under a stale pr label.
@@ -6217,6 +6236,8 @@ test('board closeout: proofs come first; a bound, clean, pushed seat closes and 
     terminal('t39', cleanOther, { seat: 'reviewer', pr: '32' }),
     terminal('t40', join(edited, 'deleted-sub'), { seat: 'reviewer', pr: '32' }, 'finished'),
     terminal('t41', join(edited, 'deleted-stale-sub'), { seat: 'reviewer', pr: '43' }, 'finished'),
+    terminal('t42', autodelAnc, { seat: 'worker', pr: '34' }),
+    terminal('t43', autodelExtra, { seat: 'reviewer', pr: '34' }),
     // Not bound: another issue and no issue label in the Refs-only worktree, an unresolved cwd and another repository with the referenced issue label, all without a pr label.
     terminal('t24', refsonly, { issue: '77' }), terminal('t27', refsonly, {}), terminal('t25', null, { seat: 'reviewer', issue: '19' }), terminal('t26', elsewhere, { seat: 'reviewer', issue: '19' }), terminal('t22', refsconf, { seat: 'reviewer', issue: '21', pr: '99' })];
   // hc rm of t17 fails until the retry; the stale record t31 of another pull request never removes.
@@ -6295,6 +6316,12 @@ test('board closeout: proofs come first; a bound, clean, pushed seat closes and 
   // Unbound finished record t41 under a missing subdir of an existing checkout must not be reaped as a stale terminal.
   expect(closed).not.toContain('t41');
   expect(existsSync(cleanOther)).toBe(true);
+  // #4043: deleted origin branch closes clean seat whose HEAD is an ancestor of merged head_oid (t42) and keeps seat with commit outside head_oid (t43).
+  const autodel = await closeout(34);
+  expect([autodel.panes, autodel.worktree]).toEqual([
+    [pane('t42', 'worker', null), pane('t43', 'reviewer', 'no_origin_branch origin/feat/autodel-extra')],
+    { path: null, outcome: 'kept', reason: 'no linked worktree has feat/autodel', checkout_present: false, branch_present: false },
+  ]);
 
   // A step that fails after the panes closed returns those outcomes and the observed worktree state.
   const failed = await closeout(24);
@@ -6325,7 +6352,7 @@ test('board closeout: proofs come first; a bound, clean, pushed seat closes and 
   rmSync(withdrawnReview, { recursive: true, force: true });
   const lost = await closeout(31);
   expect([lost.panes, lost.worktree]).toEqual([[pane('t28', 'reviewer', null)], state(withdrawn, 'removed', null)]);
-  expect(closed).toEqual(['t1', 't2', 't12', 't29', 't4', 't8', 't34', 't35', 't9', 't11', 't17', 't18', 't19', 't20', 't23', 't28']);
+  expect(closed).toEqual(['t1', 't2', 't12', 't29', 't4', 't8', 't34', 't35', 't42', 't9', 't11', 't17', 't18', 't19', 't20', 't23', 't28']);
 });
 
 test('closeout stops a CodeGraph MCP server bound to exactly the worktree and no other process', async () => {
@@ -7113,6 +7140,15 @@ describe('board reap (#3738)', () => {
       address: 't5', seat: 'worker', issue: 10, selected: true, binding: 'merged_pr',
       worktree_root: null, slug: null, reason: null,
     });
+    // Positive (#4043): issue-only shell idle at prompt (status null + foreground_is_shell) whose issue closed via a merged PR is reapable.
+    expect(evaluateReapSeat(pureInput({
+      terminal: seatRead('t6', { status: null, foreground_is_shell: true, labels: { seat: 'worker-deep', issue: '3958' } }),
+      foreground: { status: 'outside_managed_worktree' },
+      merged_pr: { status: 'merged', pr: 3998, issue: 3958, checkout_safe: true },
+    }))).toEqual({
+      address: 't6', seat: 'worker-deep', issue: 3958, selected: true, binding: 'merged_pr',
+      worktree_root: null, slug: null, reason: null,
+    });
 
     // Negative: one case per rule branch.
     const negatives: ReadonlyArray<readonly [string, Partial<BoardReapSeatInputV1>, string]> = [
@@ -7127,6 +7163,7 @@ describe('board reap (#3738)', () => {
       ['working status', { terminal: seatRead('t1', { status: 'working' }) }, 'status_not_reapable'],
       ['blocked status', { terminal: seatRead('t1', { status: 'blocked' }) }, 'status_not_reapable'],
       ['null status', { terminal: seatRead('t1', { status: null }) }, 'status_not_reapable'],
+      ['null status with foreground job', { terminal: seatRead('t1', { status: null, foreground_is_shell: false }) }, 'status_not_reapable'],
       ['unknown status time', { terminal: seatRead('t1', { status_ms: null }) }, 'status_time_unknown'],
       ['exactly 10 minutes old', { terminal: seatRead('t1', { status_ms: NOW - A13_IDLE_MS }) }, 'idle_too_recent'],
       ['less than 10 minutes old', { terminal: seatRead('t1', { status_ms: NOW - A13_IDLE_MS + 1 }) }, 'idle_too_recent'],
@@ -7169,9 +7206,10 @@ describe('board reap (#3738)', () => {
       children: { status: 'observed', has_live_child: true },
     }))).toMatchObject({ selected: false, reason: 'worktree_exists' });
 
-    // ADR-0002: foreground_cwd never leaks onto BoardTerminalV1 through seatTerminal.
-    const projected = seatTerminal(seatTerminalsWithBranches([seatRead('t1', { cwd: null, foreground_cwd: '/private/tmp/demo-wt-3738-gone' })])[0]!);
+    // ADR-0002: foreground_cwd and foreground_is_shell never leak onto BoardTerminalV1 through seatTerminal.
+    const projected = seatTerminal(seatTerminalsWithBranches([seatRead('t1', { cwd: null, foreground_cwd: '/private/tmp/demo-wt-3738-gone', foreground_is_shell: true })])[0]!);
     expect('foreground_cwd' in projected).toBe(false);
+    expect('foreground_is_shell' in projected).toBe(false);
   });
 
   test('runBoardReap resolves real temp worktrees, symlink aliases, lstat errors, re-read race and close failures', async () => {
@@ -7862,12 +7900,32 @@ process.stdout.write(JSON.stringify({ id: 1186405141 }));
     const dirtyWt = join(realpathSync(managed), 'demo-wt-404-dirty');
     const unpushedWt = join(realpathSync(managed), 'demo-wt-404-unpushed');
     const raceWt = join(realpathSync(managed), 'demo-wt-404-race');
+    const autodelAncWt = join(realpathSync(managed), 'demo-wt-406-anc');
+    const autodelExtraWt = join(realpathSync(managed), 'demo-wt-406-extra');
     for (const [wt, branch] of [[cleanWt, 'feat/404-clean'], [dirtyWt, 'feat/404-dirty'], [unpushedWt, 'feat/404-unpushed'], [raceWt, 'feat/404-race']] as const) {
       expect(run('git', ['worktree', 'add', '-q', '-b', branch, wt, 'HEAD'], repo).status).toBe(0);
       expect(run('git', ['push', '-q', '-u', 'origin', branch], wt).status).toBe(0);
     }
     writeFileSync(join(dirtyWt, 'wip.txt'), 'uncommitted\n');
     expect(run('git', ['commit', '-q', '--allow-empty', '-m', 'local only'], unpushedWt).status).toBe(0);
+    const pr404HeadOid = run('git', ['rev-parse', 'HEAD'], cleanWt).stdout.trim();
+    // PR #406: remote branch auto-deleted; publish merged head only at refs/pull/406/head in a separate clone so reap must fetch it.
+    expect(run('git', ['worktree', 'add', '-q', '-b', 'feat/406-anc', autodelAncWt, 'HEAD'], repo).status).toBe(0);
+    writeFileSync(join(autodelAncWt, 'p406.txt'), 'c1\n');
+    commitAll(autodelAncWt, 'p406 c1');
+    expect(run('git', ['push', '-q', 'origin', 'HEAD:refs/heads/tmp-406-c1'], autodelAncWt).status).toBe(0);
+    const remoteClone = join(scratch, 'remote-clone');
+    expect(run('git', ['clone', '-q', origin, remoteClone], scratch).status).toBe(0);
+    initGitRepo(remoteClone);
+    expect(run('git', ['checkout', '-q', 'origin/tmp-406-c1'], remoteClone).status).toBe(0);
+    writeFileSync(join(remoteClone, 'p406-2.txt'), 'c2\n');
+    commitAll(remoteClone, 'p406 c2');
+    const pr406HeadOid = run('git', ['rev-parse', 'HEAD'], remoteClone).stdout.trim();
+    expect(run('git', ['push', '-q', 'origin', 'HEAD:refs/pull/406/head'], remoteClone).status).toBe(0);
+    expect(run('git', ['push', '-q', 'origin', ':refs/heads/tmp-406-c1'], remoteClone).status).toBe(0);
+    expect(run('git', ['worktree', 'add', '-q', '-b', 'feat/406-extra', autodelExtraWt, 'feat/406-anc'], repo).status).toBe(0);
+    writeFileSync(join(autodelExtraWt, 'extra.txt'), 'unmerged\n');
+    commitAll(autodelExtraWt, 'p406 extra');
 
     const env: NodeJS.ProcessEnv = { ...process.env, REPO_HARNESS_WORKTREE_ROOT: managed };
     const terminals: BoardSeatTerminalReadV1[] = [
@@ -7883,15 +7941,34 @@ process.stdout.write(JSON.stringify({ id: 1186405141 }));
       seatRead('t9', { cwd: join(unpushedWt, 'deleted-sub'), foreground_cwd: join(unpushedWt, 'deleted-sub'), labels: { seat: 'reviewer', pr: '404' } }),
       // Existing foreground directory outside Git must fail closed even when launch cwd is a clean checkout (#4043).
       seatRead('t10', { cwd: cleanWt, foreground_cwd: bin, labels: { seat: 'reviewer', pr: '404' } }),
+      // Deleted origin branch: HEAD ancestor of merged head (fetched from refs/pull/406/head) closes; commit outside merged head stays kept (#4043).
+      seatRead('t11', { cwd: autodelAncWt, foreground_cwd: autodelAncWt, labels: { seat: 'worker', pr: '406' } }),
+      seatRead('t12', { cwd: autodelExtraWt, foreground_cwd: autodelExtraWt, labels: { seat: 'worker', pr: '406' } }),
+      // Issue-label shell at prompt (status null + foreground_is_shell): closes when issue closed by merged PR; foreground job or non-merged closure stays kept (#4043).
+      seatRead('t13', { cwd: bin, foreground_cwd: bin, status: null, foreground_is_shell: true, labels: { seat: 'worker-deep', issue: '3958' } }),
+      seatRead('t14', { cwd: bin, foreground_cwd: bin, status: null, foreground_is_shell: false, labels: { seat: 'worker-deep', issue: '3958' } }),
+      seatRead('t15', { cwd: bin, foreground_cwd: bin, status: null, foreground_is_shell: true, labels: { seat: 'worker-deep', issue: '3959' } }),
     ];
     const ghCalls: string[][] = [];
     const ghRunner = (args: readonly string[]) => {
       ghCalls.push([...args]);
+      if (args[0] === 'repo' && args[1] === 'view') {
+        return { status: 0, stdout: JSON.stringify({ id: 'R_reap' }) };
+      }
       if (args[0] === 'pr' && args[1] === 'view' && args[2] === '404') {
-        return { status: 0, stdout: JSON.stringify({ number: 404, state: 'MERGED' }) };
+        return { status: 0, stdout: JSON.stringify({ number: 404, state: 'MERGED', headRefOid: pr404HeadOid }) };
       }
       if (args[0] === 'pr' && args[1] === 'view' && args[2] === '405') {
-        return { status: 0, stdout: JSON.stringify({ number: 405, state: 'OPEN' }) };
+        return { status: 0, stdout: JSON.stringify({ number: 405, state: 'OPEN', headRefOid: pr404HeadOid }) };
+      }
+      if (args[0] === 'pr' && args[1] === 'view' && args[2] === '406') {
+        return { status: 0, stdout: JSON.stringify({ number: 406, state: 'MERGED', headRefOid: pr406HeadOid }) };
+      }
+      if (args[0] === 'issue' && args[1] === 'view' && args[2] === '3958') {
+        return { status: 0, stdout: JSON.stringify({ number: 3958, state: 'CLOSED', closedByPullRequestsReferences: [{ number: 404, repository: { id: 'R_reap' } }] }) };
+      }
+      if (args[0] === 'issue' && args[1] === 'view' && args[2] === '3959') {
+        return { status: 0, stdout: JSON.stringify({ number: 3959, state: 'CLOSED', closedByPullRequestsReferences: [{ number: 405, repository: { id: 'R_reap' } }] }) };
       }
       return { status: 1, stdout: '', stderr: 'not found' };
     };
@@ -7916,7 +7993,7 @@ process.stdout.write(JSON.stringify({ id: 1186405141 }));
         closeTerminal: (address) => { closed.push(address); return { status: 'closed' }; },
       },
     });
-    expect(closed).toEqual(['t1', 't2']);
+    expect(closed).toEqual(['t1', 't2', 't11', 't13']);
     expect(applied.close_failures).toEqual([]);
     expect(applied.seats.map(seat => [seat.address, seat.outcome, seat.reason, seat.binding])).toEqual([
       ['t1', 'closed', null, 'merged_pr'],
@@ -7929,9 +8006,15 @@ process.stdout.write(JSON.stringify({ id: 1186405141 }));
       ['t8', 'kept', 'merged_pr_checkout_unsafe', null],
       ['t9', 'kept', 'merged_pr_checkout_unsafe', null],
       ['t10', 'kept', 'merged_pr_checkout_unsafe', null],
+      ['t11', 'closed', null, 'merged_pr'],
+      ['t12', 'kept', 'merged_pr_checkout_unsafe', null],
+      ['t13', 'closed', null, 'merged_pr'],
+      ['t14', 'kept', 'status_not_reapable', null],
+      ['t15', 'kept', 'checkout_unbound', null],
     ]);
-    // Each distinct candidate PR is queried once per run.
-    expect(ghCalls.map(args => args[2]).sort()).toEqual(['404', '405']);
+    // Each distinct candidate PR and issue is queried once per run.
+    expect(ghCalls.filter(args => args[0] === 'pr').map(args => args[2]).sort()).toEqual(['404', '405', '406']);
+    expect(ghCalls.filter(args => args[0] === 'issue').map(args => args[2]).sort()).toEqual(['3958', '3959']);
     expect(formatBoardReapText(applied)).toContain('t2 (gatekeeper) closed: merged PR (merged_pr)');
   });
 });

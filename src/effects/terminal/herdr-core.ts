@@ -932,12 +932,25 @@ export function executeHerdrSeatPlacement(placement: HerdrSeatPlacement, options
   return { space: placement.space, tab: placement.tabId, terminal: created.address };
 }
 
+const SHELL_NAMES: ReadonlySet<string> = new Set([
+  'zsh', 'bash', 'sh', 'fish', 'dash', 'ash', 'ksh', 'tcsh', 'csh', 'nu', 'pwsh', 'powershell', 'cmd', 'cmd.exe',
+]);
+
+/** True when hc reports that the foreground process is the terminal's own interactive shell (no foreground job running, #4043). */
+function isShellAtPrompt(terminal: HcTerminal): boolean {
+  if (terminal.pid === null || terminal.foreground === null) return false;
+  if (terminal.foreground.pid !== terminal.pid) return false;
+  const base = terminal.foreground.name.replace(/^-+/u, '').split(/[\\/]/u).at(-1)?.toLowerCase() ?? '';
+  return SHELL_NAMES.has(base);
+}
+
 /** The single seat-terminal mapping for board reads, closeout selection and the observer. */
 export function boardSeatTerminals(terminals: readonly (HcTerminal & { readonly agent: string | null })[]): BoardSeatTerminalReadV1[] {
   return terminals.filter(terminal => terminal.labels[RH_LABEL.service] === undefined).map(terminal => ({
     address: terminal.address, name: terminal.name, agent: terminal.agent, state: terminal.state, status: terminal.status?.state ?? null,
     status_kind: terminal.status?.kind ?? null, status_msg: terminal.status?.msg ?? null, status_ms: terminal.status_ms ?? null,
-    turn: terminal.turn, cwd: terminal.cwd ?? null, foreground_cwd: terminal.foreground?.cwd ?? null, where: terminal.labels[HERDR_APP_LABEL.where] ?? null,
+    turn: terminal.turn, cwd: terminal.cwd ?? null, foreground_cwd: terminal.foreground?.cwd ?? null, foreground_is_shell: isShellAtPrompt(terminal),
+    where: terminal.labels[HERDR_APP_LABEL.where] ?? null,
     agent_pid: terminal.foreground?.pid ?? terminal.pid,
     labels: { seat: terminal.labels[RH_LABEL.seat], issue: terminal.labels[RH_LABEL.issue], pr: terminal.labels[RH_LABEL.pr], parent: terminal.labels[RH_LABEL.parent] },
   }));

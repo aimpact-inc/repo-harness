@@ -200,21 +200,40 @@ function workGone(terminal: BoardSeatTerminalReadV1): boolean {
   return resolved.status === 'missing' && commonDirectory(resolved.ancestor) === null;
 }
 
+export interface MergedPrHeadProof {
+  readonly pr: number;
+  readonly head_oid: string;
+}
+
+/** True when `HEAD` equals or is an ancestor of `mergedPr.head_oid`, fetching `refs/pull/<pr>/head` if the commit is not local (#4043). */
+function isReachableFromMergedHead(cwd: string, mergedPr: MergedPrHeadProof): boolean {
+  if (!Number.isSafeInteger(mergedPr.pr) || mergedPr.pr < 1 || !OID.test(mergedPr.head_oid)) return false;
+  if (!git(cwd, ['cat-file', '-e', `${mergedPr.head_oid}^{commit}`]).ok) {
+    if (!git(cwd, ['fetch', '--quiet', 'origin', `refs/pull/${mergedPr.pr}/head`]).ok) return false;
+    if (!git(cwd, ['cat-file', '-e', `${mergedPr.head_oid}^{commit}`]).ok) return false;
+  }
+  return git(cwd, ['merge-base', '--is-ancestor', 'HEAD', mergedPr.head_oid]).ok;
+}
+
 /** Checkout keep reason for a bound pane; a finished pane with a missing cwd still checks any enclosing checkout (#4043). */
-function boundPaneKeepReason(terminal: BoardSeatTerminalReadV1, common: string): string | null {
+function boundPaneKeepReason(terminal: BoardSeatTerminalReadV1, common: string, mergedPr: MergedPrHeadProof): string | null {
   if (terminal.state === 'finished' && terminal.cwd !== null) {
     const resolved = nearestExistingDirectory(terminal.cwd);
     if (resolved.status === 'error') return 'cwd_unreadable';
     if (resolved.status === 'missing') {
-      return commonDirectory(resolved.ancestor) === null ? null : paneKeepReason(resolved.ancestor, common);
+      return commonDirectory(resolved.ancestor) === null ? null : paneKeepReason(resolved.ancestor, common, mergedPr);
     }
-    return paneKeepReason(resolved.path, common);
+    return paneKeepReason(resolved.path, common, mergedPr);
   }
-  return paneKeepReason(terminal.cwd, common);
+  return paneKeepReason(terminal.cwd, common, mergedPr);
 }
 
-/** The reason to keep the pane of `cwd`, or null when its checkout is clean and fully on `origin/<branch>`. */
-export function paneKeepReason(cwd: string | null, common: string): string | null {
+/**
+ * The reason to keep the pane of `cwd`, or null when its checkout is clean and either fully on `origin/<branch>`
+ * or (when `mergedPr` is given, e.g. after GitHub auto-deletes the merged head branch) its `HEAD` equals or is an
+ * ancestor of `mergedPr.head_oid` (#4043).
+ */
+export function paneKeepReason(cwd: string | null, common: string, mergedPr?: MergedPrHeadProof): string | null {
   if (cwd === null) return 'cwd_unknown';
   // A label can outlive its checkout: the pane must work in a checkout of this repository.
   const own = commonDirectory(cwd);
@@ -224,10 +243,15 @@ export function paneKeepReason(cwd: string | null, common: string): string | nul
   if (!status.ok) return 'git_status_failed';
   if (status.out !== '') return 'dirty';
   const branch = git(cwd, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
-  if (!branch.ok) return 'no_branch';
+  if (!branch.ok) {
+    return mergedPr !== undefined && isReachableFromMergedHead(cwd, mergedPr) ? null : 'no_branch';
+  }
   const ahead = git(cwd, ['rev-list', '--count', `refs/remotes/origin/${branch.out}..HEAD`]);
-  if (!ahead.ok) return `no_origin_branch origin/${branch.out}`;
-  return ahead.out === '0' ? null : `unpushed ${ahead.out} commit(s) on ${branch.out}`;
+  if (!ahead.ok) {
+    return mergedPr !== undefined && isReachableFromMergedHead(cwd, mergedPr) ? null : `no_origin_branch origin/${branch.out}`;
+  }
+  if (ahead.out === '0') return null;
+  return mergedPr !== undefined && isReachableFromMergedHead(cwd, mergedPr) ? null : `unpushed ${ahead.out} commit(s) on ${branch.out}`;
 }
 
 /** The integration branch that every proof and the exact removal bind to. */
@@ -334,7 +358,7 @@ function closePanes(input: BoardCloseoutInput, pr: MergedPullRequest, proof: Clo
     const keep = binding === 'conflict' ? `conflicting_binding pr ${terminal.labels.pr}`
       : terminal.address === input.caller_terminal ? 'caller_terminal'
       : terminal.state === 'live' && isBusyWorkerStatus(terminal.status) ? `seat_not_done (${hcStatusClass(terminal.status)})`
-      : boundPaneKeepReason(terminal, proof.common);
+      : boundPaneKeepReason(terminal, proof.common, { pr: pr.number, head_oid: pr.head_oid });
     planned.push({ kind: 'bound', terminal, pane, keep });
   }
   const liveCandidates = planned

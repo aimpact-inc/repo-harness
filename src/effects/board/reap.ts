@@ -21,7 +21,7 @@ import { githubRemoteRepository } from '../../core/board/source';
 import { isManagedWorktreePath, managedWorktreeRoot } from '../git/managed-worktree';
 import { withoutRepositorySelectingGitEnv } from '../git/runner';
 import { entries, protectsCwd } from '../state/coordination-worktree-topology';
-import { commonDirectory, nearestExistingDirectory, paneKeepReason } from './closeout';
+import { commonDirectory, nearestExistingDirectory, paneKeepReason, type MergedPrHeadProof } from './closeout';
 import { BoardCollectError, GH_MAX_BUFFER_BYTES, readLocalRepositoryIdAsync, type GhAsyncRunner } from './collect';
 import { readBoardWorkerCapacity } from './attention-autopilot';
 
@@ -292,7 +292,8 @@ async function resolveReapRepositoryId(
   return String(id);
 }
 
-const POSITIVE_PR = /^[1-9][0-9]*$/u;
+const POSITIVE_NUM = /^[1-9][0-9]*$/u;
+const OID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
 const PR_VIEW_TIMEOUT_MS = 30_000;
 
 /** Seat-level guards that still keep a seat even if its bound PR is merged. */
@@ -309,33 +310,42 @@ const SEAT_LEVEL_KEEP_REASONS: ReadonlySet<BoardReapKeepReason> = new Set([
 ]);
 
 type PrMergeLookup =
-  | { readonly status: 'merged' }
+  | { readonly status: 'merged'; readonly pr: number; readonly head_oid: string }
   | { readonly status: 'not_merged' }
   | { readonly status: 'unavailable'; readonly reason: string };
 
-function boundPrNumber(terminal: BoardSeatTerminalReadV1): number | null {
-  const raw = terminal.labels.pr;
-  return raw !== undefined && POSITIVE_PR.test(raw) ? Number(raw) : null;
+interface ReapGhCaches {
+  readonly pr: Map<number, Promise<PrMergeLookup>>;
+  readonly issue: Map<number, Promise<PrMergeLookup>>;
+  repoGraphqlId: Promise<string | null> | null;
+}
+
+function positiveLabel(raw: string | undefined): number | null {
+  return raw !== undefined && POSITIVE_NUM.test(raw) ? Number(raw) : null;
 }
 
 function inspectMergedPrPath(
   rawPath: string,
   repoCommonDir: string,
+  mergedPr: MergedPrHeadProof,
   lstat: (path: string) => Stats,
-): 'gone' | 'clean' | 'unsafe' {
+  allowNonRepo: boolean,
+): 'gone' | 'clean' | 'non_repo_shell' | 'unsafe' {
   const resolved = nearestExistingDirectory(rawPath, lstat);
   if (resolved.status === 'error') return 'unsafe';
   if (resolved.status === 'missing') {
     const own = commonDirectory(resolved.ancestor);
     if (own === null) return 'gone';
-    return paneKeepReason(resolved.ancestor, repoCommonDir) === null ? 'clean' : 'unsafe';
+    return paneKeepReason(resolved.ancestor, repoCommonDir, mergedPr) === null ? 'clean' : 'unsafe';
   }
-  return paneKeepReason(resolved.path, repoCommonDir) === null ? 'clean' : 'unsafe';
+  if (allowNonRepo && commonDirectory(resolved.path) === null) return 'non_repo_shell';
+  return paneKeepReason(resolved.path, repoCommonDir, mergedPr) === null ? 'clean' : 'unsafe';
 }
 
 function isMergedPrCheckoutSafe(
   terminal: BoardSeatTerminalReadV1,
   repoCommonDir: string | null,
+  mergedPr: MergedPrHeadProof,
   lstat: (path: string) => Stats,
 ): boolean {
   if (repoCommonDir === null) return false;
@@ -344,10 +354,55 @@ function isMergedPrCheckoutSafe(
     : null;
   const launch = terminal.cwd !== null && terminal.cwd !== '' ? terminal.cwd : null;
   if (fg === null && launch === null) return false;
-  const states: Array<'gone' | 'clean' | 'unsafe'> = [];
-  if (fg !== null) states.push(inspectMergedPrPath(fg, repoCommonDir, lstat));
-  if (launch !== null && launch !== fg) states.push(inspectMergedPrPath(launch, repoCommonDir, lstat));
-  return states.every(state => state === 'clean' || state === 'gone');
+  // A status-null shell idle at its prompt has no foreground job in flight, so a cwd outside any Git checkout is safe (#4043).
+  const allowNonRepo = terminal.status === null && terminal.foreground_is_shell === true;
+  const states: Array<'gone' | 'clean' | 'non_repo_shell' | 'unsafe'> = [];
+  if (fg !== null) states.push(inspectMergedPrPath(fg, repoCommonDir, mergedPr, lstat, allowNonRepo));
+  if (launch !== null && launch !== fg) states.push(inspectMergedPrPath(launch, repoCommonDir, mergedPr, lstat, allowNonRepo));
+  return states.every(state => state !== 'unsafe');
+}
+
+async function runReapGhAsync(
+  input: Pick<BoardReapInput, 'repo_root' | 'gh_bin' | 'gh_runner'>,
+  env: NodeJS.ProcessEnv,
+  args: readonly string[],
+): Promise<{ readonly status: number | null; readonly stdout: string; readonly stderr?: string; readonly error?: Error }> {
+  if (input.gh_runner !== undefined) return input.gh_runner(args);
+  const cleanEnv = withoutRepositorySelectingGitEnv(env);
+  delete cleanEnv.GH_REPO;
+  return new Promise((resolve) => {
+    execFile(input.gh_bin ?? cleanEnv.REPO_HARNESS_GH_BIN ?? 'gh', [...args], {
+      cwd: input.repo_root,
+      env: { ...cleanEnv, GH_HOST: 'github.com' },
+      encoding: 'utf8',
+      timeout: PR_VIEW_TIMEOUT_MS,
+      killSignal: 'SIGKILL',
+      maxBuffer: GH_MAX_BUFFER_BYTES,
+    }, (error: ExecFileException | null, stdout: string, stderr: string) => {
+      if (error === null) resolve({ status: 0, stdout, stderr });
+      else if (typeof error.code === 'number') resolve({ status: error.code, stdout, stderr });
+      else resolve({ status: null, stdout, stderr, error });
+    });
+  });
+}
+
+function readRepoGraphqlIdAsync(
+  input: Pick<BoardReapInput, 'repo_root' | 'gh_bin' | 'gh_runner'>,
+  env: NodeJS.ProcessEnv,
+  caches: ReapGhCaches,
+): Promise<string | null> {
+  if (caches.repoGraphqlId !== null) return caches.repoGraphqlId;
+  caches.repoGraphqlId = (async (): Promise<string | null> => {
+    const result = await runReapGhAsync(input, env, ['repo', 'view', '--json', 'id']);
+    if (result.error !== undefined || result.status !== 0) return null;
+    try {
+      const parsed = JSON.parse(result.stdout) as { id?: unknown } | null;
+      return typeof parsed?.id === 'string' && parsed.id !== '' ? parsed.id : null;
+    } catch {
+      return null;
+    }
+  })();
+  return caches.repoGraphqlId;
 }
 
 function readPrMergeStateAsync(
@@ -359,42 +414,68 @@ function readPrMergeStateAsync(
   const cached = cache.get(pr);
   if (cached !== undefined) return cached;
   const promise = (async (): Promise<PrMergeLookup> => {
-    const args = ['pr', 'view', String(pr), '--json', 'number,state'];
-    let result: { readonly status: number | null; readonly stdout: string; readonly stderr?: string; readonly error?: Error };
-    if (input.gh_runner !== undefined) {
-      result = await input.gh_runner(args);
-    } else {
-      const cleanEnv = withoutRepositorySelectingGitEnv(env);
-      delete cleanEnv.GH_REPO;
-      result = await new Promise((resolve) => {
-        execFile(input.gh_bin ?? cleanEnv.REPO_HARNESS_GH_BIN ?? 'gh', args, {
-          cwd: input.repo_root,
-          env: { ...cleanEnv, GH_HOST: 'github.com' },
-          encoding: 'utf8',
-          timeout: PR_VIEW_TIMEOUT_MS,
-          killSignal: 'SIGKILL',
-          maxBuffer: GH_MAX_BUFFER_BYTES,
-        }, (error: ExecFileException | null, stdout: string, stderr: string) => {
-          if (error === null) resolve({ status: 0, stdout, stderr });
-          else if (typeof error.code === 'number') resolve({ status: error.code, stdout, stderr });
-          else resolve({ status: null, stdout, stderr, error });
-        });
-      });
-    }
+    const result = await runReapGhAsync(input, env, ['pr', 'view', String(pr), '--json', 'number,state,headRefOid']);
     if (result.error !== undefined || result.status !== 0) {
       return { status: 'unavailable', reason: result.error?.message ?? `gh pr view exited ${String(result.status)}` };
     }
     try {
-      const parsed = JSON.parse(result.stdout) as { number?: unknown; state?: unknown } | null;
+      const parsed = JSON.parse(result.stdout) as { number?: unknown; state?: unknown; headRefOid?: unknown } | null;
       if (parsed?.number !== pr || typeof parsed.state !== 'string') {
         return { status: 'unavailable', reason: 'unexpected gh pr view payload' };
       }
-      return parsed.state === 'MERGED' ? { status: 'merged' } : { status: 'not_merged' };
+      if (parsed.state !== 'MERGED') return { status: 'not_merged' };
+      if (typeof parsed.headRefOid !== 'string' || !OID.test(parsed.headRefOid)) {
+        return { status: 'unavailable', reason: 'gh pr view has no valid headRefOid' };
+      }
+      return { status: 'merged', pr, head_oid: parsed.headRefOid };
     } catch {
       return { status: 'unavailable', reason: 'invalid gh pr view json' };
     }
   })();
   cache.set(pr, promise);
+  return promise;
+}
+
+function readIssueClosingMergedPrAsync(
+  input: Pick<BoardReapInput, 'repo_root' | 'gh_bin' | 'gh_runner'>,
+  env: NodeJS.ProcessEnv,
+  issue: number,
+  caches: ReapGhCaches,
+): Promise<PrMergeLookup> {
+  const cached = caches.issue.get(issue);
+  if (cached !== undefined) return cached;
+  const promise = (async (): Promise<PrMergeLookup> => {
+    const repoId = await readRepoGraphqlIdAsync(input, env, caches);
+    if (repoId === null) return { status: 'unavailable', reason: 'gh repo view has no repository id' };
+    const result = await runReapGhAsync(input, env, ['issue', 'view', String(issue), '--json', 'number,state,closedByPullRequestsReferences']);
+    if (result.error !== undefined || result.status !== 0) {
+      return { status: 'unavailable', reason: result.error?.message ?? `gh issue view exited ${String(result.status)}` };
+    }
+    let parsed: { number?: unknown; state?: unknown; closedByPullRequestsReferences?: unknown } | null;
+    try {
+      parsed = JSON.parse(result.stdout) as { number?: unknown; state?: unknown; closedByPullRequestsReferences?: unknown } | null;
+    } catch {
+      return { status: 'unavailable', reason: 'invalid gh issue view json' };
+    }
+    if (parsed?.number !== issue || typeof parsed.state !== 'string' || !Array.isArray(parsed.closedByPullRequestsReferences)) {
+      return { status: 'unavailable', reason: 'unexpected gh issue view payload' };
+    }
+    if (parsed.state !== 'CLOSED') return { status: 'not_merged' };
+    const refs = parsed.closedByPullRequestsReferences.map(entry => entry as { number?: unknown; repository?: { id?: unknown } | null } | null);
+    if (!refs.every(entry => Number.isSafeInteger(entry?.number) && (entry!.number as number) >= 1 && typeof entry?.repository?.id === 'string')) {
+      return { status: 'unavailable', reason: 'invalid closing pull request reference' };
+    }
+    const candidatePrs = [...new Set(refs.filter(entry => entry!.repository!.id === repoId).map(entry => entry!.number as number))]
+      .sort((left, right) => right - left);
+    let unavailableReason: string | null = null;
+    for (const prNumber of candidatePrs) {
+      const lookup = await readPrMergeStateAsync(input, env, prNumber, caches.pr);
+      if (lookup.status === 'merged') return lookup;
+      if (lookup.status === 'unavailable' && unavailableReason === null) unavailableReason = lookup.reason;
+    }
+    return unavailableReason === null ? { status: 'not_merged' } : { status: 'unavailable', reason: unavailableReason };
+  })();
+  caches.issue.set(issue, promise);
   return promise;
 }
 
@@ -404,18 +485,26 @@ async function applyMergedPrObservation(
   env: NodeJS.ProcessEnv,
   repoCommonDir: string | null,
   lstat: (path: string) => Stats,
-  prCache: Map<number, Promise<PrMergeLookup>>,
+  caches: ReapGhCaches,
 ): Promise<PreparedSeat> {
   if (prepared.precheck.selected || prepared.precheck.reason === 'child_terminals_unreadable') return prepared;
   if (SEAT_LEVEL_KEEP_REASONS.has(prepared.precheck.reason)) return prepared;
-  const pr = boundPrNumber(prepared.input.terminal);
-  if (pr === null) return prepared;
-  const lookup = await readPrMergeStateAsync(input, env, pr, prCache);
+  const pr = positiveLabel(prepared.input.terminal.labels.pr);
+  const issue = pr === null ? positiveLabel(prepared.input.terminal.labels.issue) : null;
+  if (pr === null && issue === null) return prepared;
+  const lookup = pr !== null
+    ? await readPrMergeStateAsync(input, env, pr, caches.pr)
+    : await readIssueClosingMergedPrAsync(input, env, issue!, caches);
   const mergedPr: ReapMergedPrObservationV1 = lookup.status === 'merged'
-    ? { status: 'merged', pr, checkout_safe: isMergedPrCheckoutSafe(prepared.input.terminal, repoCommonDir, lstat) }
+    ? {
+        status: 'merged',
+        pr: lookup.pr,
+        ...(issue === null ? {} : { issue }),
+        checkout_safe: isMergedPrCheckoutSafe(prepared.input.terminal, repoCommonDir, { pr: lookup.pr, head_oid: lookup.head_oid }, lstat),
+      }
     : lookup.status === 'not_merged'
-      ? { status: 'not_merged', pr }
-      : { status: 'unavailable', pr, reason: lookup.reason };
+      ? { status: 'not_merged', ...(pr === null ? {} : { pr }), ...(issue === null ? {} : { issue }) }
+      : { status: 'unavailable', ...(pr === null ? {} : { pr }), ...(issue === null ? {} : { issue }), reason: lookup.reason };
   const nextInput: BoardReapSeatInputV1 = { ...prepared.input, merged_pr: mergedPr };
   return { input: nextInput, precheck: evaluateReapSeat(nextInput) };
 }
@@ -437,7 +526,7 @@ export async function runBoardReap(input: BoardReapInput): Promise<BoardReapResu
   const observedAt = now();
   const initialWorktrees = readExistingWorktrees(input.repo_root, env, lstat);
   const repoCommonDir = commonDirectory(input.repo_root);
-  const prCache = new Map<number, Promise<PrMergeLookup>>();
+  const caches: ReapGhCaches = { pr: new Map(), issue: new Map(), repoGraphqlId: null };
   const prepared = await Promise.all(initialRead.terminals.map(terminal =>
     applyMergedPrObservation(
       prepareSeat(terminal, observedAt.getTime(), input.caller_terminal, initialWorktrees, lstat),
@@ -445,7 +534,7 @@ export async function runBoardReap(input: BoardReapInput): Promise<BoardReapResu
       env,
       repoCommonDir,
       lstat,
-      prCache,
+      caches,
     )));
   const candidates = prepared.filter(entry => entry.precheck.reason === 'child_terminals_unreadable');
   const initialChildren = candidates.length === 0
@@ -524,7 +613,7 @@ export async function runBoardReap(input: BoardReapInput): Promise<BoardReapResu
       env,
       commonDirectory(input.repo_root),
       lstat,
-      prCache,
+      caches,
     );
     const rechecked = freshPrepared.precheck.reason === 'child_terminals_unreadable'
       ? resolveWithChildren(freshPrepared, input.host.liveChildParents([freshTerminal.address]))
