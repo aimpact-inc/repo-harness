@@ -15,12 +15,13 @@ import { readBoardWorkerCapacity } from './attention-autopilot';
 export { isBlockedByIgnoredWorktreeReason };
 
 /**
- * The post-merge closeout of one pull request (#2005, #4043). Every merge proof comes first; a missing one stops
+ * The post-merge closeout of one pull request (#2005, #4043, #4082). Every merge proof comes first; a missing one stops
  * before any pane closes. Each finished seat terminal bound to the PR then closes only when it is not the caller,
- * has no running turn, and its checkout is clean with nothing outside `origin/<branch>` (or its cwd is gone).
- * A missing worktree proof skips only the worktree removal, reporting the reason, never the pane close.
- * When the PR head worktree proof holds, it is removed through the exact closeout path of `contract-worktree
- * cleanup`, only after all bound panes close and no process runs in it. Everything that fails a check stays.
+ * has no running turn, and its launch and foreground checkouts are clean with nothing outside `origin/<branch>` or the
+ * merged PR head (or a finished pane's cwd is gone). A missing worktree proof skips only the worktree removal, reporting
+ * the reason, never the pane close. When the PR head worktree proof holds, it is removed through the exact closeout path
+ * of `contract-worktree cleanup`, only after all bound panes close and no process runs in it. Everything that fails a
+ * check stays.
  */
 export const BOARD_CLOSEOUT_KIND = 'repo-harness.board-closeout' as const;
 
@@ -205,19 +206,46 @@ function isReachableFromMergedHead(cwd: string, mergedPr: MergedPrHeadProof): bo
   return git(cwd, ['merge-base', '--is-ancestor', 'HEAD', mergedPr.head_oid]).ok;
 }
 
-/** Checkout keep reason for a reported `foreground_cwd` on a live pane admitted by the merged-head fallback (#4043). */
-function foregroundKeepReason(foregroundCwd: string, common: string, mergedPr: MergedPrHeadProof): string | null {
-  const resolved = nearestExistingDirectory(foregroundCwd);
-  if (resolved.status === 'error') return 'foreground_cwd_unreadable';
-  if (resolved.status === 'missing') {
-    return commonDirectory(resolved.ancestor) === null ? null : paneKeepReason(resolved.ancestor, common, mergedPr);
-  }
-  return paneKeepReason(resolved.path, common, mergedPr);
+export interface ForegroundKeepOptions {
+  readonly lstat?: (path: string) => Stats;
+  /**
+   * True only for a proven bare interactive shell at its prompt with zero child processes (#4043, #4082).
+   * Any other live foreground process must sit inside a clean checkout of this repository.
+   */
+  readonly allowNonRepo?: boolean;
 }
 
-/** Checkout keep reason for a bound pane; a finished pane with a missing cwd still checks any enclosing checkout (#4043). */
+/**
+ * Single foreground checkout rule shared by `rh board closeout` and `rh board reap` (#4043, #4082).
+ * Fails closed when the foreground directory is absent, unreadable, outside this repository
+ * (unless `allowNonRepo` proves a bare shell at its prompt with no children), dirty, or unpushed.
+ */
+export function foregroundKeepReason(
+  foregroundCwd: string | null | undefined,
+  common: string,
+  mergedPr: MergedPrHeadProof,
+  options: ForegroundKeepOptions = {},
+): string | null {
+  if (foregroundCwd === undefined || foregroundCwd === null || foregroundCwd === '') {
+    return 'foreground_cwd_unknown';
+  }
+  const resolved = nearestExistingDirectory(foregroundCwd, options.lstat);
+  if (resolved.status === 'error') return 'foreground_cwd_unreadable';
+  const target = resolved.status === 'missing' ? resolved.ancestor : resolved.path;
+  if (commonDirectory(target) === null) {
+    return options.allowNonRepo === true ? null : 'repository_unproven';
+  }
+  return paneKeepReason(target, common, mergedPr);
+}
+
+/**
+ * Checkout keep reason for a bound pane (#4043, #4082): finished panes check `cwd` (allowing a removed
+ * directory outside any Git checkout); live panes check both launch `cwd` and `foreground_cwd` through
+ * the single foreground rule on every path.
+ */
 function boundPaneKeepReason(terminal: BoardSeatTerminalReadV1, common: string, mergedPr: MergedPrHeadProof): string | null {
-  if (terminal.state === 'finished' && terminal.cwd !== null) {
+  if (terminal.state === 'finished') {
+    if (terminal.cwd === null) return 'cwd_unknown';
     const resolved = nearestExistingDirectory(terminal.cwd);
     if (resolved.status === 'error') return 'cwd_unreadable';
     if (resolved.status === 'missing') {
@@ -225,14 +253,9 @@ function boundPaneKeepReason(terminal: BoardSeatTerminalReadV1, common: string, 
     }
     return paneKeepReason(resolved.path, common, mergedPr);
   }
-  const direct = paneKeepReason(terminal.cwd, common);
-  if (direct === null) return null;
-  const fallback = paneKeepReason(terminal.cwd, common, mergedPr);
-  if (fallback !== null) return fallback;
-  if (terminal.state === 'live' && terminal.foreground_cwd !== undefined && terminal.foreground_cwd !== null && terminal.foreground_cwd !== '') {
-    return foregroundKeepReason(terminal.foreground_cwd, common, mergedPr);
-  }
-  return null;
+  const launch = paneKeepReason(terminal.cwd, common, mergedPr);
+  if (launch !== null) return launch;
+  return foregroundKeepReason(terminal.foreground_cwd, common, mergedPr);
 }
 
 /**

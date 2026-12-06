@@ -29,9 +29,9 @@ test.each([4, 5])('closeout reports capacity with %i busy workers remaining', as
     const terminal = (address: string, status: string, labels: BoardSeatTerminalReadV1['labels']): BoardSeatTerminalReadV1 => ({
       address, name: null, agent: 'claude', state: 'live', status,
       status_kind: null, status_msg: null, status_ms: null, turn: 1,
-      cwd: repo, where: null, agent_pid: null, labels,
+      cwd: repo, foreground_cwd: repo, where: null, agent_pid: null, labels,
     });
-    const closedWorker = { ...terminal('t10', 'done', { seat: 'worker', pr: '21' }), cwd: worktree };
+    const closedWorker = { ...terminal('t10', 'done', { seat: 'worker', pr: '21' }), cwd: worktree, foreground_cwd: worktree };
     const otherSeats = [
       ...Array.from({ length: remaining }, (_, index) => terminal(`t2${index}`, 'working', { seat: 'worker' })),
       terminal('t30', 'done', { seat: 'worker' }),

@@ -5,6 +5,7 @@ import type { BoardLiveChildParentsResultV1, BoardReapHostPortsV1, BoardSeatTerm
 import {
   BOARD_REAP_KIND,
   evaluateReapSeat,
+  isBareShellAtPrompt,
   type BoardReapCloseFailureV1,
   type BoardReapKeepReason,
   type BoardReapResultV1,
@@ -22,7 +23,7 @@ import { githubRemoteRepository } from '../../core/board/source';
 import { isManagedWorktreePath, managedWorktreeRoot } from '../git/managed-worktree';
 import { withoutRepositorySelectingGitEnv } from '../git/runner';
 import { entries, protectsCwd } from '../state/coordination-worktree-topology';
-import { commonDirectory, nearestExistingDirectory, paneKeepReason, type MergedPrHeadProof } from './closeout';
+import { commonDirectory, foregroundKeepReason, type MergedPrHeadProof } from './closeout';
 import { BoardCollectError, GH_MAX_BUFFER_BYTES, readLocalRepositoryIdAsync, type GhAsyncRunner } from './collect';
 import { readBoardWorkerCapacity } from './attention-autopilot';
 
@@ -325,6 +326,8 @@ const SEAT_LEVEL_KEEP_REASONS: ReadonlySet<BoardReapKeepReason> = new Set([
   'status_not_reapable',
   'status_time_unknown',
   'idle_too_recent',
+  'foreground_cwd_unknown',
+  'lstat_failed',
 ]);
 
 type PrMergeLookup =
@@ -342,24 +345,6 @@ function positiveLabel(raw: string | undefined): number | null {
   return raw !== undefined && POSITIVE_NUM.test(raw) ? Number(raw) : null;
 }
 
-function inspectMergedPrPath(
-  rawPath: string,
-  repoCommonDir: string,
-  mergedPr: MergedPrHeadProof,
-  lstat: (path: string) => Stats,
-  allowNonRepo: boolean,
-): 'gone' | 'clean' | 'non_repo_shell' | 'unsafe' {
-  const resolved = nearestExistingDirectory(rawPath, lstat);
-  if (resolved.status === 'error') return 'unsafe';
-  if (resolved.status === 'missing') {
-    const own = commonDirectory(resolved.ancestor);
-    if (own === null) return 'gone';
-    return paneKeepReason(resolved.ancestor, repoCommonDir, mergedPr) === null ? 'clean' : 'unsafe';
-  }
-  if (allowNonRepo && commonDirectory(resolved.path) === null) return 'non_repo_shell';
-  return paneKeepReason(resolved.path, repoCommonDir, mergedPr) === null ? 'clean' : 'unsafe';
-}
-
 function isMergedPrCheckoutSafe(
   terminal: BoardSeatTerminalReadV1,
   shellChildren: ReapShellChildrenObservationV1 | undefined,
@@ -368,20 +353,13 @@ function isMergedPrCheckoutSafe(
   lstat: (path: string) => Stats,
 ): boolean {
   if (repoCommonDir === null) return false;
-  const fg = terminal.foreground_cwd !== undefined && terminal.foreground_cwd !== null && terminal.foreground_cwd !== ''
-    ? terminal.foreground_cwd
-    : null;
-  const launch = terminal.cwd !== null && terminal.cwd !== '' ? terminal.cwd : null;
-  if (fg === null && launch === null) return false;
-  // A status-null shell idle at its prompt with zero child processes has no job in flight, so a cwd outside any Git checkout is safe (#4043).
-  const allowNonRepo = terminal.status === null
-    && terminal.foreground_is_shell === true
-    && shellChildren?.status === 'observed'
-    && !shellChildren.has_child_process;
-  const states: Array<'gone' | 'clean' | 'non_repo_shell' | 'unsafe'> = [];
-  if (fg !== null) states.push(inspectMergedPrPath(fg, repoCommonDir, mergedPr, lstat, allowNonRepo));
-  if (launch !== null && launch !== fg) states.push(inspectMergedPrPath(launch, repoCommonDir, mergedPr, lstat, allowNonRepo));
-  return states.every(state => state !== 'unsafe');
+  // A status-null shell idle at its prompt with zero child processes has no job in flight, so a cwd outside any Git checkout is safe (#4043, #4082).
+  const allowNonRepo = isBareShellAtPrompt(terminal, shellChildren);
+  if (foregroundKeepReason(terminal.foreground_cwd, repoCommonDir, mergedPr, { lstat, allowNonRepo }) !== null) {
+    return false;
+  }
+  if (terminal.cwd === null || terminal.cwd === terminal.foreground_cwd) return true;
+  return foregroundKeepReason(terminal.cwd, repoCommonDir, mergedPr, { lstat, allowNonRepo }) === null;
 }
 
 async function runReapGhAsync(

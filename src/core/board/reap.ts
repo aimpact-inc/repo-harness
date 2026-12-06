@@ -151,6 +151,17 @@ function isReapableSeat(seat: string): boolean {
   return isWorkerSeat(seat) || isReviewSeat(seat);
 }
 
+/** True when a status-null live seat is proven to be a bare interactive shell at its prompt with zero child processes (#4043, #4082). */
+export function isBareShellAtPrompt(
+  terminal: Pick<BoardSeatTerminalReadV1, 'status' | 'foreground_is_shell'>,
+  shellChildren: ReapShellChildrenObservationV1 | undefined,
+): boolean {
+  return terminal.status === null
+    && terminal.foreground_is_shell === true
+    && shellChildren?.status === 'observed'
+    && !shellChildren.has_child_process;
+}
+
 function worktreeGoneKeepReason(
   issue: number | null,
   worktrees: ReapWorktreesObservationV1,
@@ -203,13 +214,12 @@ export function evaluateReapSeat(input: BoardReapSeatInputV1): BoardReapSelectio
   if (rawIssue !== undefined && !validIssue) return keep('issue_label_invalid');
   if (rawPr !== undefined && !validPr) return keep('pr_label_invalid');
   if (terminal.state !== 'live') return keep('not_live');
-  const shellAtPrompt = terminal.status === null
-    && terminal.foreground_is_shell === true
-    && shell_children?.status === 'observed'
-    && !shell_children.has_child_process;
+  const shellAtPrompt = isBareShellAtPrompt(terminal, shell_children);
   if (terminal.status !== 'done' && terminal.status !== 'idle' && !shellAtPrompt) return keep('status_not_reapable');
   if (terminal.status_ms === null || !Number.isSafeInteger(terminal.status_ms) || terminal.status_ms < 0) return keep('status_time_unknown');
   if (now_ms - terminal.status_ms <= A13_IDLE_MS) return keep('idle_too_recent');
+  if (foreground.status === 'unknown') return keep('foreground_cwd_unknown');
+  if (foreground.status === 'lstat_error') return keep('lstat_failed');
 
   const worktreeKeep = worktreeGoneKeepReason(issue, worktrees, foreground, launch_cwd);
   const mergedPrMatches = merged_pr?.status === 'merged'
