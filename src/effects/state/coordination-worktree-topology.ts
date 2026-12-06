@@ -154,7 +154,16 @@ function readCleanTrackedRegularFile(worktree: string, rel: string, limits: Limi
   return readFileSync(join(worktree, rel));
 }
 
-function manifestAllowsReceipt(raw: string): { safe: boolean; hasWorkspaces: boolean } {
+function hasBindingGyp(packageDir: string): boolean {
+  try {
+    lstatSync(join(packageDir, 'binding.gyp'));
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ENOENT';
+  }
+}
+
+function manifestAllowsReceipt(raw: string, packageDir: string): { safe: boolean; hasWorkspaces: boolean } {
   let parsed: unknown;
   try { parsed = JSON.parse(raw); } catch { return { safe: false, hasWorkspaces: false }; }
   if (!isPlainRecord(parsed)) return { safe: false, hasWorkspaces: false };
@@ -165,6 +174,9 @@ function manifestAllowsReceipt(raw: string): { safe: boolean; hasWorkspaces: boo
         return { safe: false, hasWorkspaces: false };
       }
     }
+  }
+  if (parsed.gypfile !== false && hasBindingGyp(packageDir)) {
+    return { safe: false, hasWorkspaces: false };
   }
   if (parsed.trustedDependencies !== undefined) {
     if (!Array.isArray(parsed.trustedDependencies) || parsed.trustedDependencies.length > 0) {
@@ -213,7 +225,7 @@ function canCertifyInstallWithoutLifecycleHooks(
 ): boolean {
   const rootManifestBytes = readCleanTrackedRegularFile(canonicalWorktree, 'package.json', limits);
   if (!rootManifestBytes) return false;
-  const rootCheck = manifestAllowsReceipt(rootManifestBytes.toString('utf8'));
+  const rootCheck = manifestAllowsReceipt(rootManifestBytes.toString('utf8'), canonicalWorktree);
   if (!rootCheck.safe) return false;
   if (rootCheck.hasWorkspaces) {
     if (lockfile !== 'bun.lock') return false;
@@ -227,7 +239,7 @@ function canCertifyInstallWithoutLifecycleHooks(
       }
       const wsManifestBytes = readCleanTrackedRegularFile(canonicalWorktree, `${wsRel}/package.json`, limits);
       if (!wsManifestBytes) return false;
-      if (!manifestAllowsReceipt(wsManifestBytes.toString('utf8')).safe) return false;
+      if (!manifestAllowsReceipt(wsManifestBytes.toString('utf8'), join(canonicalWorktree, wsRel)).safe) return false;
     }
   }
   return hasNoTrustedBunDependencies(canonicalWorktree, limits);
