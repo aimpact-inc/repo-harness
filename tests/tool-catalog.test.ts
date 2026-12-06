@@ -26,7 +26,7 @@ describe("tool catalog decode", () => {
   test("the packaged catalog holds the P0 entries", () => {
     const entries = TOOL_CATALOG.tools.map((tool) => [tool.id, tool.kind, tool.detector]);
     expect(entries).toEqual([
-      ["waza", "skill", "waza"],
+      ["waza", "skill", null],
       ["herdr-skill", "skill", "herdr_skill"],
       ["colab", "skill", null],
       ["hai-stack", "skill", null],
@@ -110,11 +110,12 @@ describe("tool install owners", () => {
 
   test("every entry matches the skill-surface manifest and the plugin surface owners", () => {
     for (const tool of TOOL_CATALOG.tools) expect([tool.id, tool.owner]).toEqual([tool.id, expectedOwner(tool)]);
-    expect(TOOL_CATALOG.tools.find((tool) => tool.id === "waza")?.owner).toBe("core");
+    expect(TOOL_CATALOG.tools.find((tool) => tool.id === "waza")?.owner).toBeNull();
     expect(TOOL_CATALOG.tools.find((tool) => tool.id === "codegraph")).toBeUndefined();
   });
 
   test("skill tiers follow the skill-surface install owners", () => {
+    expect(TOOL_CATALOG.tools.find(tool => tool.id === "waza")?.tier).toBe("optional");
     expect(TOOL_CATALOG.tools.find(tool => tool.id === "colab")?.tier).toBe("optional");
     for (const tool of TOOL_CATALOG.tools) {
       const owner = expectedOwner(tool);
@@ -128,7 +129,7 @@ describe("tool status", () => {
   test("a tool with a detector key is unknown; resources and tools without a detector are n/a", () => {
     const status = Object.fromEntries(TOOL_CATALOG.tools.map((tool) => [tool.id, toolStatus(tool)]));
     expect(status).toEqual({
-      waza: "unknown", "herdr-skill": "unknown", colab: "na", "hai-stack": "na", "gemini-notebook-mcp-cli": "na", "cua-driver": "na", shaders: "na", "awesome-design-md": "na", "claude-quickstarts": "na",
+      waza: "na", "herdr-skill": "unknown", colab: "na", "hai-stack": "na", "gemini-notebook-mcp-cli": "na", "cua-driver": "na", shaders: "na", "awesome-design-md": "na", "claude-quickstarts": "na",
     });
   });
 });
