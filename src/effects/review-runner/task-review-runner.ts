@@ -13,7 +13,7 @@ import type { ProcessProof, ReviewAuthorQuery, ReviewerRunner, TaskRequest } fro
 import type { TaskSessionAuthority } from '../admission/admission-source';
 import { taskRepository } from '../git/task-repository';
 import { piExecutable } from '../pi-executable';
-import { assertNoNativeCodexRefreshRefusal, reviewHostCommand } from '../review/review-isolation';
+import { assertNoNativeCodexRefreshRefusal, isNativeCodexRefreshRefusedRound, reviewControlDirectory, reviewHostCommand } from '../review/review-isolation';
 import { processProofAlive, readTaskAgent, taskSessionDirectory, TASK_SESSIONS_PATH, type HerdrCoreEndpoint, type TaskPaneBinding } from '../terminal/task-session-record';
 import { bindNativeTaskSession } from '../terminal/native-task-session';
 import { parseFrontmatter, validateFrontmatter } from '../terminal/task-role-profiles';
@@ -154,6 +154,11 @@ export function reviewOutputDirectory(
   return sessionOutboxDirectory(reviewerRepo, sessionDir, ports.platform);
 }
 
+function isNativeCodexRefreshRefusedRequest(repoRoot: string, task: string, request: TaskRequest): boolean {
+  if (request.role !== GENERIC_REVIEW_ROLE) return false;
+  return isNativeCodexRefreshRefusedRound(reviewControlDirectory(taskRepository(repoRoot).primary_root, task), request.round, request.request_id);
+}
+
 /** The one reviewer runner. An hc or app-terminal launch is an option of each session, not a second implementation. */
 export const taskReviewRunner: ReviewerRunner<TaskPaneBinding, HerdrCoreEndpoint, TaskSessionAuthority> = {
   validateEndpoint: validateHerdrCoreEndpoint,
@@ -173,7 +178,8 @@ export const taskReviewRunner: ReviewerRunner<TaskPaneBinding, HerdrCoreEndpoint
   bindTerminal: bindTerminalApplicationHost,
   launched: terminalHostLaunched,
   ready: (path, timeout) => waitHostFile(path, timeout, true),
-  status: taskAgentStatus,
+  status: (repoRoot, task, role) => taskAgentStatus(repoRoot, task, role,
+    request => isNativeCodexRefreshRefusedRequest(repoRoot, task, request)),
   assertBinding: assertTaskBinding,
   assertNotOwnerPane(binding, ownerPane) {
     if (binding.runtime === 'herdr-core' && binding.terminal_id === ownerPane) throw new Error('review_must_not_reuse_owner_pane');
@@ -181,7 +187,8 @@ export const taskReviewRunner: ReviewerRunner<TaskPaneBinding, HerdrCoreEndpoint
   bindNative: bindNativeTaskSession,
   send: (repoRoot, task, role, contextRef, contextPolicy, delivery, publicationBoundary, guard, authority) =>
     sendTaskRequest(repoRoot, task, role, contextRef, contextPolicy, delivery, publicationBoundary, guard, authority,
-      request => preparePrePromptInbox({ source: { authority: authority!, session: { task, role } }, request })),
+      request => preparePrePromptInbox({ source: { authority: authority!, session: { task, role } }, request }),
+      prior => isNativeCodexRefreshRefusedRequest(repoRoot, task, prior)),
   collect: collectTaskResult,
   settleCompanion: (authority, task, role, request) =>
     commitPrePromptInbox({ source: { authority, session: { task, role } }, request }).status === 'pending' ? 'pending' : 'settled',
@@ -225,6 +232,7 @@ export const taskReviewRunner: ReviewerRunner<TaskPaneBinding, HerdrCoreEndpoint
       await Bun.sleep(25);
     }
   },
-  close: (root, task, role) => closeTaskAgent(root, task, role, releaseClosedWorktreeMarker),
+  close: (root, task, role) => closeTaskAgent(root, task, role, releaseClosedWorktreeMarker,
+    request => isNativeCodexRefreshRefusedRequest(root, task, request)),
   cancel: cancelTaskAgent,
 };

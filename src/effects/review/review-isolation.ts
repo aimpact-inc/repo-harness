@@ -3,14 +3,30 @@ import { spawnSync } from 'node:child_process';
 import { isAbsolute, relative, sep, join } from 'node:path';
 import type { PiModelIdentity } from '../pi-host-probe';
 import { shellQuote } from '../../core/shell-quote';
-import type { ReviewIsolationAdmission, ReviewIsolationPaths } from '../../core/review/runner-port';
-import { NATIVE_CODEX_REFRESH_REQUIRED } from '../../core/review/runner-port';
+import type { HostRoundObservation, ReviewIsolationAdmission, ReviewIsolationPaths } from '../../core/review/runner-port';
+import { HOST_NATIVE_CODEX_REFRESH_REQUIRED, NATIVE_CODEX_REFRESH_REQUIRED } from '../../core/review/runner-port';
 import { readSessionArtifact } from '../terminal/task-session-io';
 import { MAGPIE_ACTOR_HEADER, MAGPIE_BASE_URL, MAGPIE_CODEX_WIRE_API, MAGPIE_PI_API, MAGPIE_PLACEHOLDER_KEY, MAGPIE_PORT,
   MAGPIE_PROVIDER, MAGPIE_REVIEW_EFFORT, MAGPIE_REVIEW_MODEL } from './magpie-endpoint';
 
 /** `model` is the `provider/model` reference that the review passes to pi as `--model`. */
 export interface PiAgentDirectory { readonly directory: string; readonly model: string }
+
+/** Control directory of one generic review campaign in the primary checkout. */
+export function reviewControlDirectory(primaryRoot: string, task: string): string {
+  return join(primaryRoot, '.ai/harness/runs/generic-review', task);
+}
+
+/** True when the trusted host recorded a terminal native Codex refresh refusal for this exact round request. */
+export function isNativeCodexRefreshRefusedRound(controlDirectory: string, round: number, requestId: string | undefined): boolean {
+  if (!requestId) return false;
+  const path = join(controlDirectory, `observed-${round}.json`);
+  if (!existsSync(path)) return false;
+  const observed = readSessionArtifact<HostRoundObservation>(path);
+  return observed.request_id === requestId
+    && observed.kind === HOST_NATIVE_CODEX_REFRESH_REQUIRED
+    && observed.outcome === 'failed';
+}
 
 /** Surface only the fixed refusal from the trusted host's control directory. */
 export function assertNoNativeCodexRefreshRefusal(controlDirectory: string): void {

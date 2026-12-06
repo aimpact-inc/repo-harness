@@ -8,12 +8,12 @@ import { shellQuote } from '../../core/shell-quote';
 import { REVIEW_MAX_ROUNDS, REVIEW_TIMEOUT_MS, validateReviewOutput, type ReviewOutput } from '../../core/review/generic-review';
 import { composeReviewPacket } from '../../core/review/review-packet';
 import type { ReviewHostSpec, HostRoundObservation } from '../../core/review/runner-port';
-import { HOST_DEADLINE_STOP, REVIEW_HOST_LAUNCH_FILE, type ReviewHostLaunch } from '../../core/review/runner-port';
+import { HOST_DEADLINE_STOP, HOST_NATIVE_CODEX_REFRESH_REQUIRED, NATIVE_CODEX_REFRESH_REQUIRED, REVIEW_HOST_LAUNCH_FILE, type ReviewHostLaunch } from '../../core/review/runner-port';
 import type { ReviewerRunner, TaskClaimReference, TaskCleanupResult, TaskRequest } from '../../core/review/runner-port';
 import { acquireExclusiveDirectoryLock, ExclusiveLockContentionError, withCallerLock } from '../locking/exclusive-directory-lock';
 import { taskRepository } from '../git/task-repository';
 import { ensureSessionDirectory, nextSessionRound, readSessionArtifact, writeSessionArtifact } from '../terminal/task-session-io';
-import { CURRENT_REVIEW_MODEL, assertNoNativeCodexRefreshRefusal, reviewIsolationPolicy, prepareReviewLauncher, prepareCodexHome, preparePiAgentDirectory, removeLegacyCredentials,
+import { CURRENT_REVIEW_MODEL, assertNoNativeCodexRefreshRefusal, isNativeCodexRefreshRefusedRound, reviewControlDirectory, reviewIsolationPolicy, prepareReviewLauncher, prepareCodexHome, preparePiAgentDirectory, removeLegacyCredentials,
   type ReviewModelPin } from './review-isolation';
 import { assertMagpieReachable, MAGPIE_REVIEW_PI_MODEL } from './magpie-endpoint';
 import { acceptanceContext, acceptanceReviewContextDigest, authorityFingerprint, GENERIC_REVIEW_ROLE,
@@ -117,7 +117,7 @@ export function reviewLocation(repoRoot: string, authority: ReviewAdmissionSourc
   const repository = taskRepository(authority.repoRoot), root = repository.execution_root;
   if (taskRepository(repoRoot).repository_id !== repository.repository_id) throw new Error('review_admission_repository_mismatch');
   const campaign = reviewCampaignKey(authority), key = campaign.slice(7);
-  const dir = join(repository.primary_root, '.ai/harness/runs/generic-review', key);
+  const dir = reviewControlDirectory(repository.primary_root, key);
   ensureSessionDirectory(repository.primary_root, dir);
   return { root, primary: repository.primary_root, campaign, key, dir };
 }
@@ -232,8 +232,14 @@ export async function runReviewRound<Session, Endpoint>(options: ReviewOptions<E
     // Reconcile only existing positive receipts; never resend an uncertain request.
     client.recoverCompanions(taskAuthority, primary, session.task, GENERIC_REVIEW_ROLE, REVIEW_MAX_ROUNDS);
     const contextDigest = acceptanceReviewContextDigest(context);
-    const round = nextSessionRound<RoundRecord>(dir, REVIEW_MAX_ROUNDS, contextDigest, previous => previous.context_sha256);
-    const previous = round > 1 ? readSessionArtifact<{ output: ReviewOutput }>(join(dir, `accepted-${round - 1}.json`)).output.findings : [];
+    const round = nextSessionRound<RoundRecord>(dir, REVIEW_MAX_ROUNDS, contextDigest,
+      (previous, priorRound) => refusedRefreshRound(dir, priorRound) ? '' : previous.context_sha256,
+      'accepted',
+      priorRound => refusedRefreshRound(dir, priorRound));
+    const lastAccepted = acceptedRounds(dir).at(-1);
+    const previous = lastAccepted !== undefined
+      ? readSessionArtifact<{ output: ReviewOutput }>(join(dir, `accepted-${lastAccepted}.json`)).output.findings
+      : [];
     const packet = composeReviewPacket({ context_sha256: contextDigest, subject_sha256: identity.subject_sha256,
       actual_harness: session.actual_harness, actual_role: GENERIC_REVIEW_ROLE, prior_findings: previous,
       admission: JSON.stringify(context.admission), goal: context.goal.content, verification: context.verification.content,
@@ -350,9 +356,14 @@ export async function runReviewRound<Session, Endpoint>(options: ReviewOptions<E
       // The host writes observed after the turn ends, and the reviewer writes
       // the Result during the turn. A missing Result at this point is final.
       if (existsSync(join(dir, `observed-${request.round}.json`))) {
+        const observed = readSessionArtifact<HostRoundObservation>(join(dir, `observed-${request.round}.json`));
         // The host stopped the turn at the deadline; a Result from that turn is not accepted.
-        if (readSessionArtifact<HostRoundObservation>(join(dir, `observed-${request.round}.json`)).kind === HOST_DEADLINE_STOP) {
+        if (observed.kind === HOST_DEADLINE_STOP) {
           throw new Error('review_round_timeout; the host stopped the reviewer at the round deadline; cancel the review and start a new one');
+        }
+        if (observed.request_id === request.request_id && observed.kind === HOST_NATIVE_CODEX_REFRESH_REQUIRED) {
+          if (!inboxSettled) commitInbox();
+          throw new Error(NATIVE_CODEX_REFRESH_REQUIRED);
         }
         collected = await client.collect(reviewerRepo, session.task, GENERIC_REVIEW_ROLE, request.round, undefined, taskAuthority);
         if (!collected) throw new Error('review_result_missing; inspect the same request; do not resend');
@@ -406,6 +417,13 @@ export function reviewStatus<Session, Endpoint>(repoRoot: string, authority: Rev
 
 function acceptedRounds(dir: string): number[] {
   return Array.from({ length: REVIEW_MAX_ROUNDS }, (_, index) => index + 1).filter(round => existsSync(join(dir, `accepted-${round}.json`)));
+}
+
+function refusedRefreshRound(dir: string, round: number): boolean {
+  const deliveryPath = join(dir, `delivery-${round}.json`);
+  if (!existsSync(deliveryPath)) return false;
+  const delivery = readSessionArtifact<RoundRecord>(deliveryPath);
+  return isNativeCodexRefreshRefusedRound(dir, round, delivery.task_request?.request_id);
 }
 
 /** Covers the round's 60 s host acknowledgement wait before it sees the

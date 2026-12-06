@@ -10,7 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { parseWindowsFiletime, processIdentity, readSessionArtifact, readSessionProcessIdentity, writeSessionArtifact } from '../terminal/task-session-io';
-import { HOST_DEADLINE_STOP, NATIVE_CODEX_REFRESH_REQUIRED, REVIEW_HOST_LAUNCH_FILE, type HostRoundObservation, type ProcessProof, type ReviewHostLaunch, type ReviewHostSpec, type ReviewIsolationAdmission, type TaskRequest } from '../../core/review/runner-port';
+import { HOST_DEADLINE_STOP, HOST_NATIVE_CODEX_REFRESH_REQUIRED, NATIVE_CODEX_REFRESH_REQUIRED, REVIEW_HOST_LAUNCH_FILE, type HostRoundObservation, type ProcessProof, type ReviewHostLaunch, type ReviewHostSpec, type ReviewIsolationAdmission, type TaskRequest } from '../../core/review/runner-port';
 import { dirname } from 'node:path';
 import { reviewHostTemporaryDirectory, reviewIsolationPolicy, prepareReviewLauncher, assertReviewIsolation } from '../review/review-isolation';
 import { promptWithOarObservation, oarActualModel, oarObservationFile, type OarObservationSink } from '../terminal/task-runtime-observation';
@@ -36,17 +36,26 @@ export function reviewRuntime(kind: string, command?: string) {
 
 /** Match Codex's refresh errors and filesystem refusals in OAR's reported reason. */
 export function nativeCodexRefreshFailure(reason: string): boolean {
-  const refresh = /\b(?:token_expired|refresh_token_(?:expired|reused|invalidated|revoked)|(?:access|refresh) token (?:(?:has|is) )?expired|token refresh failed|your access token could not be refreshed|failed to refresh (?:the |an? )?(?:(?:access|refresh) )?token)\b/iu;
+  const refresh = /\b(?:token_expired|refresh_token_(?:expired|reused|invalidated|revoked)|(?:access|refresh) token (?:(?:has|is) )?expired|token refresh failed|your access token could not be refreshed|failed to refresh (?:the |an? )?(?:(?:access|refresh) )?token)\b|\bworkspace routing discovery unauthorized \(401\)/iu;
+  // Codex 0.174.0 persist_tokens opens auth.lock via OpenOptions::open without a path wrapper;
+  // client.rs surfaces RefreshTokenError::Transient(io_err) as transparent CodexErr::Io.
+  const pathlessLockDenied = /^(?:(?:failed|Error):\s*)?(?:Operation not permitted \(os error 1\)|Permission denied \(os error 13\))$/u;
   const denied = /\b(?:operation not permitted|permission denied|EACCES|EPERM|read-only file system)\b/iu;
   const write = /\b(?:writ(?:e|ing)|sav(?:e|ing)|persist(?:ing)?|replac(?:e|ing)|renam(?:e|ing)|stor(?:e|ing)|creat(?:e|ing))\b/iu;
-  return refresh.test(reason) || reason.split('\n').some(line => {
-    const authWrite = /\bauth\.json\b/iu.test(line) && write.test(line);
-    return (authWrite || /\bauth\.lock\b/iu.test(line)) && denied.test(line);
-  });
+  return refresh.test(reason)
+    || pathlessLockDenied.test(reason.trim())
+    || reason.split('\n').some(line => {
+      const authWrite = /\bauth\.json\b/iu.test(line) && write.test(line);
+      return (authWrite || /\bauth(?:\.json)?\.lock\b/iu.test(line)) && denied.test(line);
+    });
+}
+
+function isNativeCodexRefresh(spec: ReviewHostSpec, reason: string): boolean {
+  return spec.kind === 'codex' && spec.isolation?.paths.nativeCodexHome !== undefined && nativeCodexRefreshFailure(reason);
 }
 
 function assertNativeCodexRefresh(spec: ReviewHostSpec, reason: string): void {
-  if (spec.kind === 'codex' && spec.isolation?.paths.nativeCodexHome !== undefined && nativeCodexRefreshFailure(reason)) {
+  if (isNativeCodexRefresh(spec, reason)) {
     throw new Error(NATIVE_CODEX_REFRESH_REQUIRED);
   }
 }
@@ -298,9 +307,19 @@ export async function runHostFileRequest(host: OarReviewHost, spec: ReviewHostSp
     writeSessionArtifact(join(spec.controlDirectory, `observed-${request.round}.json`), stopped);
     return stopped;
   }
-  if (run.kind === 'rejected') assertNativeCodexRefresh(spec, run.reason);
+  if (run.kind === 'rejected' && isNativeCodexRefresh(spec, run.reason)) {
+    if (run.code === 'runtime_exited' || run.code === 'disposed') throw new Error(NATIVE_CODEX_REFRESH_REQUIRED);
+    const refused: HostRoundObservation = { request_id: request.request_id, kind: HOST_NATIVE_CODEX_REFRESH_REQUIRED, outcome: 'failed', actual_model: null };
+    writeSessionArtifact(join(spec.controlDirectory, `observed-${request.round}.json`), refused);
+    return refused;
+  }
   if (run.kind === 'ended' && run.outcome.kind === 'failed') {
-    assertNativeCodexRefresh(spec, run.outcome.reason);
+    if (isNativeCodexRefresh(spec, run.outcome.reason)) {
+      if (run.outcome.failure === 'runtime_exited') throw new Error(NATIVE_CODEX_REFRESH_REQUIRED);
+      const refused: HostRoundObservation = { request_id: request.request_id, kind: HOST_NATIVE_CODEX_REFRESH_REQUIRED, outcome: 'failed', actual_model: null };
+      writeSessionArtifact(join(spec.controlDirectory, `observed-${request.round}.json`), refused);
+      return refused;
+    }
     if (run.outcome.failure === 'auth') throw new Error('OAR_REVIEW_AUTH_STOP');
   }
   // Rejected and handled inputs have no turn outcome.
@@ -337,6 +356,7 @@ export async function serveHostFileRequests(host: OarReviewHost, spec: ReviewHos
       const observation = await runHostFileRequest(host, spec, readSessionArtifact<TaskRequest>(path));
       status('idle');
       if (closing()) return;
+      if (observation.kind === HOST_NATIVE_CODEX_REFRESH_REQUIRED) { round++; continue; }
       if (observation.kind !== 'ended' || observation.outcome !== 'completed') throw new Error('OAR_REVIEW_TURN_FAILED');
       round++;
     }

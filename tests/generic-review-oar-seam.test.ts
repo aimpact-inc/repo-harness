@@ -2,14 +2,14 @@ import { seedReviewAdmissionFixture } from './helpers/review-admission-fixture';
 import { afterAll, afterEach, expect, test } from 'bun:test';
 import { darwinTest } from './helpers/darwin-test';
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync, readdirSync } from 'fs';
-import { execFileSync, spawnSync } from 'child_process';
+import { execFileSync, spawn, spawnSync, type ChildProcess } from 'child_process';
 import { createHash } from 'crypto';
 import { join } from 'path';
-import { runReviewRound, type ReviewEffects } from '../src/effects/review/generic-review';
+import { closeReview, reviewStatus, runReviewRound, type ReviewEffects } from '../src/effects/review/generic-review';
 import { taskReviewRunner } from '../src/effects/review-runner/task-review-runner';
 import { taskSessionDirectory, type HerdrCoreEndpoint, type HerdrTaskAgentSpec, type TaskPaneBinding } from '../src/effects/terminal/task-session-record';
 import { readSessionArtifact, writeSessionArtifact } from '../src/effects/terminal/task-session-io';
-import type { ReviewHostSpec, TaskRequest } from '../src/core/review/runner-port';
+import { HOST_NATIVE_CODEX_REFRESH_REQUIRED, NATIVE_CODEX_REFRESH_REQUIRED, type HostRoundObservation, type ReviewHostSpec, type TaskRequest } from '../src/core/review/runner-port';
 import type { TaskSessionAuthority } from '../src/effects/admission/admission-source';
 import { tmpWorkspace } from './helpers/repo-fixture';
 import { randomUUID } from 'crypto';
@@ -29,17 +29,124 @@ test('native Codex refresh failures use the reviewer diagnostic', async () => {
   const { nativeCodexRefreshFailure } = await import('../src/effects/review-runner/task-oar-host');
   for (const reason of [
     'app-server exited; stderr (tail):\nFailed to acquire /fixture/codex/auth.lock: Operation not permitted (os error 1)',
+    'Failed to open /fixture/codex/auth.json.lock: Operation not permitted (os error 1)',
     'failed to persist /fixture/codex/auth.json: Permission denied (os error 13)',
     'Your access token could not be refreshed because your refresh token was already used.',
     '401 Unauthorized: token_expired',
-  ]) expect(nativeCodexRefreshFailure(reason)).toBe(true);
+    'failed: Operation not permitted (os error 1)',
+    'failed: Permission denied (os error 13)',
+    'Operation not permitted (os error 1)',
+    'Permission denied (os error 13)',
+    'Error: Operation not permitted (os error 1)',
+    'failed: workspace routing discovery unauthorized (401)',
+    '2026-12-06T05:22:19.110390Z ERROR codex_login::auth::manager: Failed to refresh token: Operation not permitted (os error 1)',
+  ]) expect(nativeCodexRefreshFailure(reason), reason).toBe(true);
   for (const reason of [
     'failed to read auth.json: Permission denied',
     'failed to write config.toml: Operation not permitted',
+    'failed to write config.toml: Operation not permitted (os error 1)',
+    'failed: open /fixture/worktree/file.txt: Operation not permitted (os error 1)',
+    'failed: sandbox error: Operation not permitted (os error 1)',
+    'failed: Operation not permitted',
+    'failed: Permission denied',
+    'app-server exited: exit code 1; stderr (tail):\nWARNING: proceeding, even though we could not create PATH aliases: Operation not permitted (os error 1)',
+    'app-server exited: exit code 1; stderr (tail):\nERROR codex_skills_extension::host_service: failed to install system skills: io error while create skills root dir: Operation not permitted (os error 1)',
     '401 Unauthorized: invalid API key',
     'app-server exited (1)',
-  ]) expect(nativeCodexRefreshFailure(reason)).toBe(false);
+  ]) expect(nativeCodexRefreshFailure(reason), reason).toBe(false);
 });
+
+darwinTest('native Codex refresh refusal records the round outcome so retrying the same campaign starts cleanly', async () => {
+  const f = packetRoundFixture();
+  const node = resolveNode24();
+  const hostEntry = realpathSync(join(import.meta.dir, '../dist/oar-review-host.js'));
+  const fixtureCodex = join(f.home, 'fixture-codex-refresh.cjs');
+  writeFileSync(fixtureCodex, `#!${node}\n` + String.raw`
+const fs=require('node:fs'),readline=require('node:readline');
+if(process.argv.includes('--help')){console.log('Usage: codex app-server');process.exit(0)}
+if(process.argv.includes('--version')){console.log('codex-cli 0.174.0');process.exit(0)}
+const reply=(id,result)=>process.stdout.write(JSON.stringify({id,result})+'\n');
+const notify=(method,params)=>process.stdout.write(JSON.stringify({method,params})+'\n');
+let turns=0;
+readline.createInterface({input:process.stdin}).on('line',line=>{
+ const m=JSON.parse(line);if(m.id===undefined)return;
+ if(m.method==='initialize'){reply(m.id,{});return}
+ if(m.method==='config/read'){reply(m.id,{config:{}});return}
+ if(m.method==='thread/start'){reply(m.id,{thread:{id:'fixture-codex-thread'},model:'gpt-6.2-sol',reasoningEffort:'high'});return}
+ if(m.method==='turn/start'){
+  turns++;
+  const input=m.params.input.find(x=>x.type==='text').text;
+  const request=JSON.parse(input.split('\n')[0].slice('TASK REQUEST: '.length));
+  const id='fixture-turn-'+turns;
+  reply(m.id,{turn:{id,status:'inProgress'}});
+  notify('turn/started',{threadId:'fixture-codex-thread',turn:{id,status:'inProgress'}});
+  if(turns===1){
+   const error={message:'Operation not permitted (os error 1)',codexErrorInfo:'other',additionalDetails:null,misalignment:null};
+   notify('error',{error,willRetry:false,threadId:'fixture-codex-thread',turnId:id});
+   notify('turn/completed',{threadId:'fixture-codex-thread',turn:{id,status:'failed',error}});
+   return;
+  }
+  const domain=JSON.parse(input.match(/^DOMAIN IDENTITY: (.*)$/m)[1]);
+  fs.writeFileSync(request.result_ref,JSON.stringify({
+   request_id:request.request_id,context_sha256:request.context_sha256,
+   value:{request_id:request.request_id,context_sha256:domain.context_sha256,subject_sha256:domain.subject_sha256,
+    verdict:'PASS',summary:'[fixture opinion; no provider call]',findings:[]},
+  }));
+  notify('turn/completed',{threadId:'fixture-codex-thread',turn:{id,status:'completed'}});
+  return;
+ }
+ reply(m.id,{});
+});
+`);
+  chmodSync(fixtureCodex, 0o700);
+  let hostChild: ChildProcess | undefined;
+  let offline: ReturnType<typeof mockOfflineHerdr> | undefined;
+  let hostStderr = '';
+  const effects: TaskReviewEffects = {
+    ...taskReviewRunner,
+    nativeCodexHome: () => f.options.endpoint.home,
+    hostCommand: specFile => [node, '--disable-sigusr1', hostEntry, specFile],
+    installation: async (_kind, executable) => ({ kind: 'available', via: 'executable', command: executable ?? fixtureCodex }),
+    start: async (repo, spec, command, ready, guard, taskAuthority) => {
+      if (!hostChild) {
+        hostChild = spawn(command[0]!, command.slice(1), { cwd: repo, detached: true, stdio: ['ignore', 'ignore', 'pipe'] });
+        hostChild.stderr?.on('data', chunk => { hostStderr += chunk.toString(); });
+        offline = mockOfflineHerdr(repo, spec, hostChild.pid!);
+        offline.spies.hcKill.mockImplementation(() => ({ ...offline!.terminal()!, state: 'finished' }));
+        offline.spies.hcRm.mockImplementation(() => offline!.address);
+      }
+      return taskReviewRunner.start(repo, spec, command, ready, guard, taskAuthority);
+    },
+  };
+  try {
+    await expect(runReviewRound({ ...f.options, harness: 'codex' }, effects)).rejects.toThrow(NATIVE_CODEX_REFRESH_REQUIRED);
+    const observed1 = readSessionArtifact<HostRoundObservation>(join(f.dir, 'observed-1.json'));
+    expect(observed1).toMatchObject({ kind: HOST_NATIVE_CODEX_REFRESH_REQUIRED, outcome: 'failed', actual_model: null });
+    expect(existsSync(join(f.dir, 'accepted-1.json'))).toBe(false);
+    expect(existsSync(join(f.dir, 'error.json'))).toBe(false);
+    expect(existsSync(join(f.dir, 'disposed.json'))).toBe(false);
+    const status = reviewStatus(f.root, f.authority, effects) as { status: string; rounds: Array<{ round: number; receipt_saved: boolean }>; lifecycle: { status: string } };
+    expect(status.status).toBe('open');
+    expect(status.rounds).toEqual([{ round: 1, receipt_saved: false }]);
+    expect(status.lifecycle.status).toBe('idle');
+    // Retry the exact same campaign and subject without changing code or cancelling.
+    const retried = await runReviewRound({ ...f.options, harness: 'codex' }, effects);
+    expect(retried.status).toBe('accepted');
+    expect(retried.round).toBe(2);
+    expect(retried.receipt.actual_harness).toBe('codex');
+    expect(retried.receipt.actual_model).toBe('gpt-6.2-sol');
+    expect(existsSync(join(f.dir, 'accepted-2.json'))).toBe(true);
+    const closed = await closeReview(f.root, f.authority, false, f.home, effects);
+    expect(closed.status).toBe('closed');
+    expect(existsSync(join(f.dir, 'disposed.json'))).toBe(true);
+  } finally {
+    offline?.transport.mockRestore();
+    if (hostChild && hostChild.exitCode === null) {
+      try { process.kill(-hostChild.pid!, 'SIGKILL'); } catch { hostChild.kill('SIGKILL'); }
+    }
+    if (hostStderr) console.error(hostStderr);
+  }
+}, 60_000);
 
 type SeamHarness = 'claude' | 'codex' | 'pi';
 type ScriptedTurn = NonNullable<Parameters<typeof import('@botiverse/oar/testing').scriptedRuntime>[0]>['turn'];

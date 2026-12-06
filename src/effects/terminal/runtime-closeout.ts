@@ -457,7 +457,8 @@ async function closeUnboundTaskStart(dir: string, task: string, role: string, mo
 }
 type OnWorktreeClosed = (root: string, checkout: string, gitBin?: string) => void;
 
-async function cleanupTaskAgent(repoRoot: string, task: string, role: string, mode: 'close' | 'cancel', onClosed?: OnWorktreeClosed): Promise<TaskCleanupResult> {
+async function cleanupTaskAgent(repoRoot: string, task: string, role: string, mode: 'close' | 'cancel',
+  onClosed?: OnWorktreeClosed, isRequestSettled?: (request: TaskRequest) => boolean): Promise<TaskCleanupResult> {
   const repository = taskRepository(repoRoot); const root = repository.primary_root; const dir = taskSessionDirectory(root, task, role);
   assertSessionDirectory(root, dir);
   return withCallerLock<TaskCleanupResult>(root, dir, async () => {
@@ -479,7 +480,7 @@ async function cleanupTaskAgent(repoRoot: string, task: string, role: string, mo
     if (mode === 'close') {
       for (let round = 1; round <= binding.max_requests && existsSync(join(dir, `request-${round}.json`)); round++) {
         const request = readSessionArtifact<TaskRequest>(join(dir, `request-${round}.json`));
-        if (!readTaskRequestResult(root, dir, request)) throw new Error('task_agent_pending_request; use explicit cancel');
+        if (!isRequestSettled?.(request) && !readTaskRequestResult(root, dir, request)) throw new Error('task_agent_pending_request; use explicit cancel');
       }
     }
     const closing = existsSync(join(dir, 'close-intent.json'));
@@ -511,8 +512,9 @@ async function cleanupTaskAgent(repoRoot: string, task: string, role: string, mo
   });
 }
 
-export function closeTaskAgent(repoRoot: string, task: string, role: string, onClosed?: OnWorktreeClosed): Promise<TaskCleanupResult> {
-  return cleanupTaskAgent(repoRoot, task, role, 'close', onClosed);
+export function closeTaskAgent(repoRoot: string, task: string, role: string, onClosed?: OnWorktreeClosed,
+  isRequestSettled?: (request: TaskRequest) => boolean): Promise<TaskCleanupResult> {
+  return cleanupTaskAgent(repoRoot, task, role, 'close', onClosed, isRequestSettled);
 }
 export function cancelTaskAgent(repoRoot: string, task: string, role: string): Promise<TaskCleanupResult> {
   return cleanupTaskAgent(repoRoot, task, role, 'cancel');

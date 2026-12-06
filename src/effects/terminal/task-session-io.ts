@@ -84,12 +84,15 @@ export function ensureSessionDirectory(root: string, path: string, platform = pr
 }
 /** File artifacts, never a new process/session, own the monotonic round budget. */
 export function nextSessionRound<T>(dir: string, maximum: number, subject: string,
-  subjectOf: (request: T) => string, completionPrefix = 'accepted'): number {
+  subjectOf: (request: T, round: number) => string, completionPrefix = 'accepted',
+  isCompleted?: (round: number, request: T) => boolean): number {
   let round = 1;
   for (; round <= maximum && existsSync(join(dir, `request-${round}.json`)); round++) {
     const previous = readSessionArtifact<T>(join(dir, `request-${round}.json`));
-    if (!existsSync(join(dir, `${completionPrefix}-${round}.json`))) throw new Error('task_agent_ambiguous_round');
-    if (subjectOf(previous) === subject) throw new Error('task_agent_duplicate_subject');
+    const completed = existsSync(join(dir, `${completionPrefix}-${round}.json`))
+      || (isCompleted?.(round, previous) ?? false);
+    if (!completed) throw new Error('task_agent_ambiguous_round');
+    if (subjectOf(previous, round) === subject) throw new Error('task_agent_duplicate_subject');
   }
   if (round > maximum) throw new Error('task_agent_round_budget_exhausted');
   return round;

@@ -99,6 +99,11 @@ export interface ReviewHostLaunch { deadline: number }
  * only after the native reviewer process tree has exited; the owner accepts no Result from it.
  */
 export const HOST_DEADLINE_STOP = 'deadline_stop';
+/**
+ * The observation kind of a native Codex turn that failed because Codex needed to refresh its
+ * login. The host stays alive so a retry round starts cleanly after the owner runs codex.
+ */
+export const HOST_NATIVE_CODEX_REFRESH_REQUIRED = 'native_codex_refresh_required';
 /** The host writes one observation for each ended or deadline-stopped turn. */
 export interface HostRoundObservation {
   request_id: string;

@@ -267,7 +267,8 @@ export function isSafeContextRef(executionRoot: string, contextRef: string, cont
 export async function sendTaskRequest(repoRoot: string, task: string, role: string, contextRef: string, contextPolicy: 'repeatable' | 'changed_only', applicationDelivery: (request: TaskRequest) => Promise<void>,
   /** The internal publication hook between request-<round>.json and started-<round>.json; review writes deadline-<round>.json here. Never accepted from CLI or PM input. */
   publicationBoundary?: (request: TaskRequest) => Promise<void>, guard?: () => void, taskAuthority?: TaskSessionAuthority,
-  preparePrePrompt?: (request: TaskRequest) => TaskPrePromptInbox): Promise<TaskRequest> {
+  preparePrePrompt?: (request: TaskRequest) => TaskPrePromptInbox,
+  isRequestSettled?: (request: TaskRequest) => boolean): Promise<TaskRequest> {
   const repository = taskRepository(repoRoot); const root = repository.primary_root; const { dir, binding } = readTaskAgent(root, task, role);
   const current = recheckTaskAdmission(repoRoot, binding, taskAuthority);
   const recheck = () => {
@@ -287,6 +288,7 @@ export async function sendTaskRequest(repoRoot: string, task: string, role: stri
     const content = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
     const digest = sha256Prefixed(bytes);
     const round = nextSessionRound<TaskRequest>(dir, binding.max_requests, digest, prior => {
+      if (isRequestSettled?.(prior)) return '';
       if (!readTaskRequestResult(root, dir, prior)) throw new Error('task_agent_ambiguous_round');
       return contextPolicy === 'changed_only' ? prior.context_sha256 : '';
     }, 'started');
@@ -333,7 +335,8 @@ export async function sendTaskRequest(repoRoot: string, task: string, role: stri
   });
 }
 
-export function taskAgentStatus(repoRoot: string, task: string, role: string) {
+export function taskAgentStatus(repoRoot: string, task: string, role: string,
+  isRequestSettled?: (request: TaskRequest) => boolean) {
   const repository = taskRepository(repoRoot); const root = repository.primary_root; const dir = taskSessionDirectory(root, task, role);
   try { assertSessionDirectory(root, dir); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { status: 'absent', task, role }; throw error; }
   if (!existsSync(join(dir, 'binding.json'))) {
@@ -347,10 +350,14 @@ export function taskAgentStatus(repoRoot: string, task: string, role: string) {
   let error: string | null = null;
   try { assertTaskBinding(binding); } catch (caught) { error = String(caught); }
   const requests = [];
+  let hasPending = false;
   for (let round = 1; round <= binding.max_requests && existsSync(join(dir, `request-${round}.json`)); round++) {
     const request = readSessionArtifact<TaskRequest>(join(dir, `request-${round}.json`));
-    requests.push({ round, request_id: request.request_id, result_saved: readTaskRequestResult(root, dir, request) !== null,
+    const settled = isRequestSettled?.(request) ?? false;
+    const resultSaved = settled ? false : readTaskRequestResult(root, dir, request) !== null;
+    if (!resultSaved && !settled) hasPending = true;
+    requests.push({ round, request_id: request.request_id, result_saved: resultSaved,
       runtime_observation: readOarObservation(join(dir, oarObservationFile(round)), request, binding.provider) });
   }
-  return { status: error ? 'interrupted' : requests.some(item => !item.result_saved) ? 'pending' : 'idle', task, role, binding, requests, error };
+  return { status: error ? 'interrupted' : hasPending ? 'pending' : 'idle', task, role, binding, requests, error };
 }
