@@ -30,7 +30,7 @@ type Limits = { deadline?: number; gitBin?: string; closeout?: boolean; ghBin?: 
   closeoutProcesses?: (deadline: number) => WorktreeProcess[] | null;
   /** Board closeout already verified the PR head and merge in the provider response. */
   closeoutMergeFromProvider?: true;
-  /** Unattended automatic closeout (I2, #4039): allow only `node_modules/` (real dir), verified self-marker, `.ci-affected-tests.json`, known `.codegraph/` files, and fixed-name harness runtime files; keep wildcard runtime outputs, opaque build trees, symlinks, and unknown ignored files. */
+  /** Unattended automatic closeout (I2, #4039): allow only verified self-marker, `.ci-affected-tests.json`, known `.codegraph/` files, and fixed-name harness runtime files; keep `node_modules/`, opaque build trees, wildcard runtime outputs, symlinks, and unknown ignored files. */
   closeoutFailClosedOnIgnored?: boolean;
   previewObjects?: { directory: string; alternates: string };
 };
@@ -46,7 +46,6 @@ function git(root: string, args: string[], limits: Limits = {}): string {
 }
 
 const REGENERABLE_TREES = new Set(['node_modules/', 'dist/', 'build/', 'coverage/', '.next/']);
-const UNATTENDED_REGENERABLE_TREES = new Set(['node_modules/']);
 const BLOCKED_IGNORED_WORKTREE_PREFIX = 'cleanup blocked by ignored worktree data:';
 const UNATTENDED_BLOCKED_IGNORED_WORKTREE_PREFIX = 'unattended closeout blocked by ignored worktree data:';
 const OUTPUT_CONTAINERS = new Set(['.archcontext/', '.codegraph/', '.ai/', '.ai/harness/', '.ai/harness/evidence/',
@@ -70,7 +69,7 @@ const IGNORED_REVIEW = 'Inspect with git status --ignored before any explicit cl
 const UNATTENDED_RUNTIME_FILES = [
   /^runs\/hook-events\.jsonl$/u,
   /^runs\/hook-events\.jsonl\.archive\/\d{13}-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jsonl$/u,
-  /^runs\/continuation\/attempts\.(?:jsonl|lock)$/u,
+  /^runs\/continuation\/attempts\.jsonl$/u,
   /^state\/(?:agent-notice(?:-status|-archimap)?|circuit-breaker\.json|protected-paths\.json)$/u,
   /^failures\/latest\.jsonl$/u,
 ];
@@ -121,11 +120,10 @@ function inspectIgnoredWorktreeEntries(worktree: string, limits: Limits = {}): {
   }
   const entries = stdout ? stdout.slice(0, -1).split('\0') : [];
   const unattended = limits.closeoutFailClosedOnIgnored === true;
-  const regenerableTrees = unattended ? UNATTENDED_REGENERABLE_TREES : REGENERABLE_TREES;
   const blocked = new Set<string>();
   function inspect(entry: string): void {
     timeout(limits);
-    if (regenerableTrees.has(entry) && isRealPath(worktree, entry.slice(0, -1), 'dir')) return;
+    if (!unattended && REGENERABLE_TREES.has(entry) && isRealPath(worktree, entry.slice(0, -1), 'dir')) return;
     // Git can collapse these parents. Inspect their children against the same allowlist.
     const container = OUTPUT_CONTAINERS.has(entry) || CLOSEOUT_RUN_CONTAINER.test(entry) || CLOSEOUT_CHECKPOINT_CONTAINER.test(entry);
     if (container && isRealPath(worktree, entry.slice(0, -1), 'dir')) {

@@ -68,18 +68,18 @@ export interface BoardCloseoutInput extends GhInput {
   readonly summarizeHooks: (worktree: string) => WorktreeHookCounts | null;
   /**
    * Unattended automatic closeout guard (I2, #3901, #4039): when true, allow
-   * only `node_modules/` (real directory), the verified `.ai/harness/active-worktree`
-   * self-marker, `.ci-affected-tests.json`, known `.codegraph/` files
-   * (`.gitignore`, `codegraph.db*`, `daemon.{pid,log,sock}`, `writer.pid`), and
-   * the fixed-name harness runtime files (`runs/hook-events.jsonl`,
+   * only the verified `.ai/harness/active-worktree` self-marker,
+   * `.ci-affected-tests.json`, known `.codegraph/` files (`.gitignore`,
+   * `codegraph.db*`, `daemon.{pid,log,sock}`, `writer.pid`), and the fixed-name
+   * harness runtime files (`runs/hook-events.jsonl`,
    * `runs/hook-events.jsonl.archive/<ts>-<uuid>.jsonl`,
-   * `runs/continuation/attempts.jsonl`, `runs/continuation/attempts.lock`,
-   * `state/agent-notice*`, `state/circuit-breaker.json`,
+   * `runs/continuation/attempts.jsonl`, empty `runs/continuation/attempts.lock/`
+   * directory, `state/agent-notice*`, `state/circuit-breaker.json`,
    * `state/protected-paths.json`, `failures/latest.jsonl`). Fail closed on
-   * wildcard runtime outputs (`runs/verification-*`, `runs/junit/*.xml`,
-   * `runs/task-agent-outbox/*`), `.ai/harness/checks/*`, opaque build trees
-   * (`dist/`, `build/`, `coverage/`, `.next/`), symlinks, and any other ignored
-   * entry.
+   * `node_modules/`, opaque build trees (`dist/`, `build/`, `coverage/`,
+   * `.next/`), wildcard runtime outputs (`runs/verification-*`,
+   * `runs/junit/*.xml`, `runs/task-agent-outbox/*`), `.ai/harness/checks/*`,
+   * symlinks, and any other ignored entry.
    */
   readonly fail_closed_on_ignored?: boolean;
 }

@@ -9197,16 +9197,15 @@ test('auto-closeout fail-closed on ignored worktree data removes known harness/t
     '.ai/harness/runs/hook-events.jsonl',
     '.ai/harness/runs/hook-events.jsonl.archive/1795132800000-12345678-1234-4321-9876-123456789abc.jsonl',
     '.ai/harness/runs/continuation/attempts.jsonl',
-    '.ai/harness/runs/continuation/attempts.lock',
     '.ai/harness/failures/latest.jsonl',
     '.ci-affected-tests.json',
     '.codegraph/codegraph.db',
     '.codegraph/daemon.log',
-    'node_modules/pkg/index.js',
   ]) {
     mkdirSync(join(withKnownRuntime, rel, '..'), { recursive: true });
     writeFileSync(join(withKnownRuntime, rel), 'runtime\n');
   }
+  mkdirSync(join(withKnownRuntime, '.ai/harness/runs/continuation/attempts.lock'), { recursive: true });
 
   const withWildcardRuntime = makeMergedWorktree('wildcard-runtime', 35, 105);
   for (const [rel, body] of [
@@ -9224,13 +9223,13 @@ test('auto-closeout fail-closed on ignored worktree data removes known harness/t
   writeFileSync(join(withUnknownUserFiles, '.ai/harness/runs/hook-events.jsonl'), 'runtime\n');
   writeFileSync(join(withUnknownUserFiles, '.ai/harness/runs/user-notes.txt'), 'keep me\n');
   writeFileSync(join(withUnknownUserFiles, '.ai/harness/runs/continuation/notes.txt'), 'keep continuation note\n');
+  writeFileSync(join(withUnknownUserFiles, '.ai/harness/runs/continuation/attempts.lock'), 'arbitrary lock file bytes\n');
   mkdirSync(join(withUnknownUserFiles, '.codegraph'), { recursive: true });
   writeFileSync(join(withUnknownUserFiles, '.codegraph/notes.local'), 'keep me too\n');
 
-  const withSymlinkedNodeModules = makeMergedWorktree('symlink-nm', 34, 104);
-  const externalDir = join(root, 'external-nm');
-  mkdirSync(externalDir, { recursive: true });
-  symlinkSync(externalDir, join(withSymlinkedNodeModules, 'node_modules'), 'dir');
+  const withNodeModulesNote = makeMergedWorktree('nm-note', 34, 104);
+  mkdirSync(join(withNodeModulesNote, 'node_modules/pkg'), { recursive: true });
+  writeFileSync(join(withNodeModulesNote, 'node_modules/pkg/notes.txt'), 'unverified dep file\n');
 
   const closed: string[] = [];
   const terminals: BoardSeatTerminalReadV1[] = [
@@ -9262,7 +9261,7 @@ test('auto-closeout fail-closed on ignored worktree data removes known harness/t
   expect(readFileSync(join(withDistNote, 'dist/repro-notes.txt'), 'utf8')).toBe('handwritten only copy\n');
   expect(existsSync(join(withDistNote, '.ai/harness/active-worktree'))).toBe(true);
 
-  // Fixed-name harness/toolchain runtime entries (including continuation ledger attempts.{jsonl,lock} and real node_modules/) do not block unattended closeout.
+  // Fixed-name harness/toolchain runtime entries (including continuation ledger attempts.jsonl and empty attempts.lock/ directory) do not block unattended closeout.
   const runtimeResult = await autoCloseout(32);
   expect(runtimeResult.panes).toEqual([{ address: 't2', seat: 'worker', outcome: 'closed', reason: null }]);
   expect(runtimeResult.worktree).toEqual({ path: withKnownRuntime, outcome: 'removed', reason: null, checkout_present: false, branch_present: false });
@@ -9282,25 +9281,27 @@ test('auto-closeout fail-closed on ignored worktree data removes known harness/t
   expect(readFileSync(join(withWildcardRuntime, '.ai/harness/runs/junit/repro.xml'), 'utf8')).toBe('<testsuite/>\n');
   expect(readFileSync(join(withWildcardRuntime, '.ai/harness/runs/task-agent-outbox/result-1.json'), 'utf8')).toBe('{"outbox":true}\n');
 
-  // Unknown ignored user files inside known containers fail closed and preserve file bytes.
+  // Unknown ignored user files (including a regular continuation/attempts.lock file) fail closed and preserve file bytes.
   const unknownResult = await autoCloseout(33);
   expect(unknownResult.worktree).toMatchObject({
     path: withUnknownUserFiles, outcome: 'kept', checkout_present: true, branch_present: true,
   });
   expect(unknownResult.worktree.reason).toContain('".ai/harness/runs/user-notes.txt"');
   expect(unknownResult.worktree.reason).toContain('".ai/harness/runs/continuation/notes.txt"');
+  expect(unknownResult.worktree.reason).toContain('".ai/harness/runs/continuation/attempts.lock"');
   expect(unknownResult.worktree.reason).toContain('".codegraph/notes.local"');
   expect(readFileSync(join(withUnknownUserFiles, '.ai/harness/runs/user-notes.txt'), 'utf8')).toBe('keep me\n');
   expect(readFileSync(join(withUnknownUserFiles, '.ai/harness/runs/continuation/notes.txt'), 'utf8')).toBe('keep continuation note\n');
+  expect(readFileSync(join(withUnknownUserFiles, '.ai/harness/runs/continuation/attempts.lock'), 'utf8')).toBe('arbitrary lock file bytes\n');
   expect(readFileSync(join(withUnknownUserFiles, '.codegraph/notes.local'), 'utf8')).toBe('keep me too\n');
 
-  // Symlinked node_modules/ fails closed and stays intact.
-  const symlinkResult = await autoCloseout(34);
-  expect(symlinkResult.worktree).toMatchObject({
-    path: withSymlinkedNodeModules, outcome: 'kept', checkout_present: true, branch_present: true,
-    reason: expect.stringContaining('"node_modules"'),
+  // Ignored node_modules/ fails closed in unattended mode and preserves files inside it.
+  const nmResult = await autoCloseout(34);
+  expect(nmResult.worktree).toMatchObject({
+    path: withNodeModulesNote, outcome: 'kept', checkout_present: true, branch_present: true,
   });
-  expect(lstatSync(join(withSymlinkedNodeModules, 'node_modules')).isSymbolicLink()).toBe(true);
+  expect(nmResult.worktree.reason).toContain('unattended closeout blocked by ignored worktree data: "node_modules/"');
+  expect(readFileSync(join(withNodeModulesNote, 'node_modules/pkg/notes.txt'), 'utf8')).toBe('unverified dep file\n');
 
   // Removing the ignored dist/ directory lets a later unattended closeout finish removing the worktree.
   rmSync(join(withDistNote, 'dist'), { recursive: true, force: true });
@@ -9563,6 +9564,49 @@ test('attention engine merge refusal cools down exits 3/4/6 so later eligible PR
     wakeAt = tick.next_wake_at_ms!;
   }
   expect(rotateAttempts).toEqual([1491, 1494, 1491, 1494]);
+
+  // Three-PR case (#4039): when a due retry (#1491) loses the slot to an unattempted PR (#1495) that merges while a third PR (#1494) is still cooling down, trackWake keeps the 1s follow-up wake instead of waiting for #1494's later cooldown.
+  const pr1494 = baseBoard.pull_requests.find(pr => pr.number === 1494)!;
+  const threePrBoard: BoardV1 = {
+    ...baseBoard,
+    pull_requests: [
+      ...baseBoard.pull_requests,
+      {
+        ...pr1494,
+        number: 1495,
+        url: 'https://github.com/Ancienttwo/repo-harness/pull/1495',
+        head_ref: 'feat/1479-third',
+        head_sha: '9'.repeat(40),
+        merge_readiness: { ...pr1494.merge_readiness!, pr_number: 1495 },
+      },
+    ],
+  };
+  const threePrAttention = evaluateBoardAttention(threePrBoard);
+  expect(planAttentionEngineTick(threePrBoard, threePrAttention).merges.map(entry => entry.pr)).toEqual([1491, 1494, 1495]);
+  const threePrAttempts: number[] = [];
+  const threePrRunner = createAttentionEngineRunner({
+    isAutopilotActive: () => true, sendToWorker: () => ({ status: 'sent' }), markPrReady: () => {},
+    mergePr: (_board, pr) => {
+      threePrAttempts.push(pr);
+      if (pr === 1491 || pr === 1494) {
+        return {
+          repository: baseBoard.repository, decisions: [{ pr, eligible: true }], target: pr, exit_code: 4,
+          merge: { ok: false, exit_code: 4, error: 'closing_references_mismatch', message: `refused ${pr}` },
+        };
+      }
+      return { repository: baseBoard.repository, decisions: [{ pr, eligible: true }], target: pr, exit_code: 0, merge: mergedDoc(pr) };
+    },
+    postIntegrationStatus: () => 'https://example.test/c', closeoutPr: closeoutRemoved, reapSeats: emptyReap,
+  });
+  await threePrRunner(threePrBoard, threePrAttention, new Date(t0));
+  await threePrRunner(threePrBoard, threePrAttention, new Date(t0 + 4 * 60_000));
+  const tDue = t0 + ENGINE_MERGE_REFUSAL_RETRY_MS;
+  const w3 = await threePrRunner(threePrBoard, threePrAttention, new Date(tDue));
+  expect(threePrAttempts).toEqual([1491, 1494, 1495]);
+  expect(w3.acts.some(act => act.action === 'merge' && act.pr === 1495 && act.outcome === 'merged')).toBe(true);
+  expect(w3.next_wake_at_ms).toBe(tDue + ENGINE_DUE_MERGE_RETRY_WAKE_MS);
+  await threePrRunner(threePrBoard, threePrAttention, new Date(w3.next_wake_at_ms!));
+  expect(threePrAttempts).toEqual([1491, 1494, 1495, 1491]);
 });
 
 test('attention engine keeps incomplete closeouts pending across wakes after errors, kept panes, and pane closure until worktree removal is confirmed (#3901)', async () => {

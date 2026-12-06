@@ -51,7 +51,7 @@ export interface AttentionEnginePortsV1 {
 
 /** Retry interval for clearable merge refusals (exits 3, 4, 6) and transient merge errors (#3901). */
 export const ENGINE_MERGE_REFUSAL_RETRY_MS = 5 * 60_000;
-/** Short follow-up wake delay when an already-due merge retry loses the single merge slot and no retry wake is scheduled (#4039). */
+/** Short follow-up wake delay when an already-due merge retry loses the single merge slot (#4039). */
 export const ENGINE_DUE_MERGE_RETRY_WAKE_MS = 1_000;
 
 export type AttentionEngineActLogV1 =
@@ -426,8 +426,8 @@ export function createAttentionEngineRunner(ports: AttentionEnginePortsV1): Atte
             notices.push(Object.freeze({ priority: 'P1', text: `PR #${target.pr} merge failed: ${detail}` }));
           }
         }
-        // A due retry that lost the single merge slot still needs a prompt wake when the selected attempt scheduled none (#4039).
-        if (unselectedDueRetry && nextWakeAtMs === undefined) {
+        // A due retry that lost the single merge slot schedules the prompt follow-up wake; trackWake keeps the earliest deadline (#4039).
+        if (unselectedDueRetry) {
           trackWake(nowMs + ENGINE_DUE_MERGE_RETRY_WAKE_MS);
         }
       }
