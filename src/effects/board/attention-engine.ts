@@ -11,7 +11,7 @@ import type { BoardV1 } from '../../core/board/board';
 import type { BoardReapResultV1 } from '../../core/board/reap';
 import { BoardSourceError } from '../../core/board/source';
 import type { PublicationMergeFailure } from '../publication/merge-executor';
-import type { BoardCloseoutV1 } from './closeout';
+import { isBlockedByIgnoredWorktreeReason, type BoardCloseoutV1 } from './closeout';
 import { BoardCollectError, GhOutputLimitError } from './collect';
 import type { BoardMergeResultV1 } from './merge';
 
@@ -260,9 +260,12 @@ export function createAttentionEngineRunner(ports: AttentionEnginePortsV1): Atte
     }
 
     // 3. Merge at most one eligible PR outside any refusal retry interval through `rh board merge` (`--all` is deferred).
+    // Prefer unattempted eligible heads first, then the oldest due retry (tie-breaking by board order) so a persistent
+    // refusal never starves other eligible PRs on deadline-only wakes (#4039).
     let mergedPr: number | null = null;
     if (plan.merges.length > 0 && isActive()) {
-      let selected: EngineMergeV1 | null = null;
+      let unattempted: EngineMergeV1 | null = null;
+      let oldestDueRetry: { readonly candidate: EngineMergeV1; readonly retry_at_ms: number } | null = null;
       for (const candidate of plan.merges) {
         const key = `${candidate.pr}:${candidate.head_sha}`;
         if (permanentMergeKeys.has(key)) {
@@ -270,14 +273,21 @@ export function createAttentionEngineRunner(ports: AttentionEnginePortsV1): Atte
           continue;
         }
         const cooldown = retryableMergeCooldowns.get(key);
-        if (cooldown !== undefined && nowMs < cooldown.retry_at_ms) {
+        if (cooldown === undefined) {
+          if (unattempted === null) unattempted = candidate;
+          continue;
+        }
+        if (nowMs < cooldown.retry_at_ms) {
           suppressRuleForPr(attention, 'A11', candidate.pr, suppressed);
           trackWake(cooldown.retry_at_ms);
           continue;
         }
-        selected = candidate;
-        break;
+        suppressRuleForPr(attention, 'A11', candidate.pr, suppressed);
+        if (oldestDueRetry === null || cooldown.retry_at_ms < oldestDueRetry.retry_at_ms) {
+          oldestDueRetry = { candidate, retry_at_ms: cooldown.retry_at_ms };
+        }
       }
+      const selected = unattempted ?? oldestDueRetry?.candidate ?? null;
       if (selected !== null) {
         const target = selected;
         const key = `${target.pr}:${target.head_sha}`;
@@ -452,10 +462,18 @@ export function createAttentionEngineRunner(ports: AttentionEnginePortsV1): Atte
           outcome: summary.allClean ? 'closed' : 'kept',
           detail: summary.detail,
         }));
-        if (worktreeRemoved && allPanesClosed) {
+        const keptForIgnoredData = allPanesClosed
+          && result.worktree.outcome === 'kept'
+          && isBlockedByIgnoredWorktreeReason(result.worktree.reason);
+        if ((worktreeRemoved || keptForIgnoredData) && allPanesClosed) {
           pendingCloseouts.delete(pr);
-          if (a9Terminals.length > 0) completedCloseoutTerminals.set(pr, a9Terminals.join(','));
-          notices.push(Object.freeze({ priority: 'P3', text: `PR #${pr} closeout: ${summary.detail}` }));
+          const terminalKey = a9Terminals.length > 0
+            ? a9Terminals.join(',')
+            : result.panes.map(pane => pane.address).sort().join(',');
+          if (terminalKey !== '') completedCloseoutTerminals.set(pr, terminalKey);
+          if (prior?.last_notice !== summary.detail) {
+            notices.push(Object.freeze({ priority: 'P3', text: `PR #${pr} closeout: ${summary.detail}` }));
+          }
         } else {
           pendingCloseouts.set(pr, { last_notice: summary.detail });
           if (prior?.last_notice !== summary.detail) {

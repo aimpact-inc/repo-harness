@@ -30,6 +30,8 @@ type Limits = { deadline?: number; gitBin?: string; closeout?: boolean; ghBin?: 
   closeoutProcesses?: (deadline: number) => WorktreeProcess[] | null;
   /** Board closeout already verified the PR head and merge in the provider response. */
   closeoutMergeFromProvider?: true;
+  /** Unattended automatic closeout (I2, #4039): allow only `node_modules/` and known harness/toolchain runtime outputs; keep opaque build trees (`dist/`, `build/`, `coverage/`, `.next/`) and unknown ignored files. */
+  closeoutFailClosedOnIgnored?: boolean;
   previewObjects?: { directory: string; alternates: string };
 };
 function gitBinary(limits: Limits): string { return limits.gitBin ?? configuredGitBinary(); }
@@ -44,6 +46,9 @@ function git(root: string, args: string[], limits: Limits = {}): string {
 }
 
 const REGENERABLE_TREES = new Set(['node_modules/', 'dist/', 'build/', 'coverage/', '.next/']);
+const UNATTENDED_REGENERABLE_TREES = new Set(['node_modules/']);
+const BLOCKED_IGNORED_WORKTREE_PREFIX = 'cleanup blocked by ignored worktree data:';
+const UNATTENDED_BLOCKED_IGNORED_WORKTREE_PREFIX = 'unattended closeout blocked by ignored worktree data:';
 const OUTPUT_CONTAINERS = new Set(['.archcontext/', '.codegraph/', '.ai/', '.ai/harness/', '.ai/harness/evidence/',
   '.ai/harness/evidence/events/', '.ai/harness/evidence/blobs/', '.ai/harness/evidence/runs/',
   '.ai/harness/evidence/checkpoints/',
@@ -104,10 +109,11 @@ function inspectIgnoredWorktreeEntries(worktree: string, limits: Limits = {}): {
     throw new Error(`ignored worktree inventory failed for ${worktree}. ${IGNORED_REVIEW}`);
   }
   const entries = stdout ? stdout.slice(0, -1).split('\0') : [];
+  const regenerableTrees = limits.closeoutFailClosedOnIgnored ? UNATTENDED_REGENERABLE_TREES : REGENERABLE_TREES;
   const blocked = new Set<string>();
   function inspect(entry: string): void {
     timeout(limits);
-    if (REGENERABLE_TREES.has(entry) && isRealPath(worktree, entry.slice(0, -1), 'dir')) return;
+    if (regenerableTrees.has(entry) && isRealPath(worktree, entry.slice(0, -1), 'dir')) return;
     // Git can collapse these parents. Inspect their children against the same allowlist.
     const container = OUTPUT_CONTAINERS.has(entry) || CLOSEOUT_RUN_CONTAINER.test(entry) || CLOSEOUT_CHECKPOINT_CONTAINER.test(entry);
     if (container && isRealPath(worktree, entry.slice(0, -1), 'dir')) {
@@ -123,8 +129,14 @@ function inspectIgnoredWorktreeEntries(worktree: string, limits: Limits = {}): {
   return { count: entries.length, blockedPaths: [...blocked] };
 }
 
+export function isBlockedByIgnoredWorktreeReason(reason: string | null): boolean {
+  return reason !== null
+    && (reason.startsWith(UNATTENDED_BLOCKED_IGNORED_WORKTREE_PREFIX)
+      || reason.startsWith(BLOCKED_IGNORED_WORKTREE_PREFIX));
+}
+
 export function assertCloseoutWorktreeSafe(worktree: string, limits: Limits = {}): void {
-  assertNoBlockedIgnoredEntries(inspectIgnoredWorktreeEntries(worktree, limits).blockedPaths);
+  assertNoBlockedIgnoredEntries(inspectIgnoredWorktreeEntries(worktree, limits).blockedPaths, limits.closeoutFailClosedOnIgnored);
   const processes = limits.closeoutProcesses
     ? limits.closeoutProcesses(Math.min(limits.deadline ?? Infinity, Date.now() + 5_000))
     : undefined;
@@ -132,11 +144,14 @@ export function assertCloseoutWorktreeSafe(worktree: string, limits: Limits = {}
   if (occupancy.reason) throw new WorktreeNotGreenError([occupancy.reason]);
 }
 
-function assertNoBlockedIgnoredEntries(blockedPaths: readonly string[]): void {
+function assertNoBlockedIgnoredEntries(blockedPaths: readonly string[], unattended = false): void {
   if (blockedPaths.length === 0) return;
   const names = blockedPaths.slice(0, 5).map(path => JSON.stringify(path)).join(', ');
   const overflow = blockedPaths.length > 5 ? ` (+${blockedPaths.length - 5} more)` : '';
-  throw new Error(`cleanup blocked by ignored worktree data: ${names}${overflow}. ${IGNORED_REVIEW}`);
+  if (unattended) {
+    throw new Error(`${UNATTENDED_BLOCKED_IGNORED_WORKTREE_PREFIX} ${names}${overflow}. Inspect with git status --ignored and run explicit rh board closeout.`);
+  }
+  throw new Error(`${BLOCKED_IGNORED_WORKTREE_PREFIX} ${names}${overflow}. ${IGNORED_REVIEW}`);
 }
 
 const WORKTREE_TOPOLOGY_LOCK = 'repo-harness/coordination/locks/worktree-topology.lock';
@@ -489,7 +504,7 @@ export function cleanupExactWorktree(root: string, expected: ExactWorktreeCleanu
       });
       if (limits.closeout) {
         if (inspection.probeError) throw inspection.probeError;
-        assertNoBlockedIgnoredEntries(inspection.blockedPaths);
+        assertNoBlockedIgnoredEntries(inspection.blockedPaths, limits.closeoutFailClosedOnIgnored);
       }
       proof = requireGreenRemoval(inspection);
     } else {
@@ -998,8 +1013,8 @@ function inspectRemoval(root: string, path: string, callerCwd: string | null, li
 
 /** Release a closed workspace's own ignored marker under the same removal proof. */
 export function releaseClosedWorktreeMarker(root: string, path: string, gitBin = configuredGitBinary(),
-  processes: (deadline: number) => WorktreeProcess[] | null = worktreeProcesses): void {
-  const limits: Limits = { gitBin, deadline: Date.now() + 5_000 };
+  processes: (deadline: number) => WorktreeProcess[] | null = worktreeProcesses, closeoutFailClosedOnIgnored = false): void {
+  const limits: Limits = { gitBin, deadline: Date.now() + 5_000, ...(closeoutFailClosedOnIgnored ? { closeoutFailClosedOnIgnored: true } : {}) };
   try {
     if (checkoutPath(path) !== path || !isSelfMarker(path)) return;
     withWorktreeTopologyLock(root, () => {

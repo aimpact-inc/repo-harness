@@ -9152,7 +9152,7 @@ test('attention engine tick negatives: auto-pilot off, local stop, parked/held P
   expect(planAttentionEngineTick(offPolicyDraftBoard, evaluateBoardAttention(offPolicyDraftBoard)).mark_ready).toEqual([]);
 });
 
-test('auto-closeout fail-closed on ignored worktree data keeps dist/repro-notes.txt, node_modules and unverified runtime files while removing clean self-marked worktrees (I2, #3901)', async () => {
+test('auto-closeout fail-closed on ignored worktree data removes known harness/toolchain runtime files while keeping dist/repro-notes.txt and unknown ignored user files (I2, #3901, #4039)', async () => {
   const root = tmpWorkspace('auto-closeout-ignored-'); roots.push(root);
   const main = join(root, 'main'), origin = join(root, 'origin.git');
   const git = (cwd: string, ...args: string[]) => {
@@ -9162,7 +9162,7 @@ test('auto-closeout fail-closed on ignored worktree data keeps dist/repro-notes.
   };
   git(root, 'init', '-q', '--bare', '-b', 'main', origin);
   mkdirSync(main); initGitRepo(main);
-  writeFileSync(join(main, '.gitignore'), 'dist/\nnode_modules/\n.ai/\n');
+  writeFileSync(join(main, '.gitignore'), 'dist/\n/node_modules\n.ai/\n.codegraph/\n.ci-affected-tests.json\n');
   git(main, 'add', '.'); git(main, 'commit', '-q', '-m', 'base');
   git(main, 'remote', 'add', 'origin', origin); git(main, 'push', '-q', '-u', 'origin', 'main');
 
@@ -9187,20 +9187,41 @@ test('auto-closeout fail-closed on ignored worktree data keeps dist/repro-notes.
   mkdirSync(join(withDistNote, 'dist'), { recursive: true });
   writeFileSync(join(withDistNote, 'dist/repro-notes.txt'), 'handwritten only copy\n');
 
-  const withNodeModules = makeMergedWorktree('nm-note', 32, 102);
-  mkdirSync(join(withNodeModules, 'node_modules/pkg'), { recursive: true });
-  writeFileSync(join(withNodeModules, 'node_modules/pkg/notes.txt'), 'unverified dep file\n');
+  const withKnownRuntime = makeMergedWorktree('known-runtime', 32, 102);
+  for (const rel of [
+    '.ai/harness/state/agent-notice',
+    '.ai/harness/state/circuit-breaker.json',
+    '.ai/harness/state/protected-paths.json',
+    '.ai/harness/runs/hook-events.jsonl',
+    '.ai/harness/runs/verification-vx-123.log',
+    '.ai/harness/runs/junit/report.xml',
+    '.ai/harness/failures/latest.jsonl',
+    '.ai/harness/checks/change-assessment.latest.json',
+    '.ci-affected-tests.json',
+    '.codegraph/codegraph.db',
+    '.codegraph/daemon.log',
+    'node_modules/pkg/index.js',
+  ]) {
+    mkdirSync(join(withKnownRuntime, rel, '..'), { recursive: true });
+    writeFileSync(join(withKnownRuntime, rel), 'runtime\n');
+  }
 
-  const withRuntimeLog = makeMergedWorktree('runtime-log', 33, 103);
-  mkdirSync(join(withRuntimeLog, '.ai/harness/runs'), { recursive: true });
-  writeFileSync(join(withRuntimeLog, '.ai/harness/runs/verification-notes.log'), 'unverified log\n');
+  const withUnknownUserFiles = makeMergedWorktree('unknown-user', 33, 103);
+  mkdirSync(join(withUnknownUserFiles, '.ai/harness/runs'), { recursive: true });
+  writeFileSync(join(withUnknownUserFiles, '.ai/harness/runs/hook-events.jsonl'), 'runtime\n');
+  writeFileSync(join(withUnknownUserFiles, '.ai/harness/runs/user-notes.txt'), 'keep me\n');
+  mkdirSync(join(withUnknownUserFiles, '.codegraph'), { recursive: true });
+  writeFileSync(join(withUnknownUserFiles, '.codegraph/notes.local'), 'keep me too\n');
 
-  const cleanSelfMarked = makeMergedWorktree('clean-marked', 34, 104);
+  const withSymlinkedNodeModules = makeMergedWorktree('symlink-nm', 34, 104);
+  const externalDir = join(root, 'external-nm');
+  mkdirSync(externalDir, { recursive: true });
+  symlinkSync(externalDir, join(withSymlinkedNodeModules, 'node_modules'), 'dir');
 
   const closed: string[] = [];
   const terminals: BoardSeatTerminalReadV1[] = [
     { address: 't1', name: null, agent: 'codex', state: 'live', status: 'done', status_kind: null, status_msg: null, status_ms: null, turn: 1, cwd: withDistNote, where: 'repo / #1', agent_pid: null, labels: { seat: 'worker', issue: '101', pr: '31' } },
-    { address: 't2', name: null, agent: 'codex', state: 'live', status: 'done', status_kind: null, status_msg: null, status_ms: null, turn: 1, cwd: cleanSelfMarked, where: 'repo / #1', agent_pid: null, labels: { seat: 'worker', issue: '104', pr: '34' } },
+    { address: 't2', name: null, agent: 'codex', state: 'live', status: 'done', status_kind: null, status_msg: null, status_ms: null, turn: 1, cwd: withKnownRuntime, where: 'repo / #1', agent_pid: null, labels: { seat: 'worker', issue: '102', pr: '32' } },
   ];
   const autoCloseout = (pr: number) => runBoardCloseout({
     repo_root: main,
@@ -9217,7 +9238,7 @@ test('auto-closeout fail-closed on ignored worktree data keeps dist/repro-notes.
     gh_runner: args => ({ status: 0, stdout: JSON.stringify(args[0] === 'pr' ? pullRequests[args[2]!] : args[0] === 'repo' ? { id: 'R_this' } : { id: 1186405141 }) }),
   });
 
-  // Trigger: dist/repro-notes.txt closes the clean pane but keeps the worktree, branch, and file bytes intact.
+  // Trigger (PR #3955 round-1 I2): dist/repro-notes.txt closes the clean pane but keeps the worktree, branch, marker, and file bytes intact.
   const distResult = await autoCloseout(31);
   expect(distResult.panes).toEqual([{ address: 't1', seat: 'worker', outcome: 'closed', reason: null }]);
   expect(distResult.worktree).toMatchObject({
@@ -9225,20 +9246,31 @@ test('auto-closeout fail-closed on ignored worktree data keeps dist/repro-notes.
     reason: expect.stringContaining('unattended closeout blocked by ignored worktree data: "dist/"'),
   });
   expect(readFileSync(join(withDistNote, 'dist/repro-notes.txt'), 'utf8')).toBe('handwritten only copy\n');
+  expect(existsSync(join(withDistNote, '.ai/harness/active-worktree'))).toBe(true);
 
-  // Ignored node_modules/ and filename-matched .ai/harness/runs/ files also fail closed without explicit authorization.
-  const nmResult = await autoCloseout(32);
-  expect(nmResult.worktree).toMatchObject({ path: withNodeModules, outcome: 'kept', checkout_present: true, branch_present: true });
-  expect(readFileSync(join(withNodeModules, 'node_modules/pkg/notes.txt'), 'utf8')).toBe('unverified dep file\n');
+  // Known harness/toolchain runtime entries (.ai/harness/{active-worktree,state,runs,failures,checks}, .ci-affected-tests.json, .codegraph, node_modules) do not block unattended closeout.
+  const runtimeResult = await autoCloseout(32);
+  expect(runtimeResult.panes).toEqual([{ address: 't2', seat: 'worker', outcome: 'closed', reason: null }]);
+  expect(runtimeResult.worktree).toEqual({ path: withKnownRuntime, outcome: 'removed', reason: null, checkout_present: false, branch_present: false });
+  expect(existsSync(withKnownRuntime)).toBe(false);
 
-  const rtResult = await autoCloseout(33);
-  expect(rtResult.worktree).toMatchObject({ path: withRuntimeLog, outcome: 'kept', checkout_present: true, branch_present: true });
-  expect(readFileSync(join(withRuntimeLog, '.ai/harness/runs/verification-notes.log'), 'utf8')).toBe('unverified log\n');
+  // Unknown ignored user files inside known containers fail closed and preserve file bytes.
+  const unknownResult = await autoCloseout(33);
+  expect(unknownResult.worktree).toMatchObject({
+    path: withUnknownUserFiles, outcome: 'kept', checkout_present: true, branch_present: true,
+  });
+  expect(unknownResult.worktree.reason).toContain('".ai/harness/runs/user-notes.txt"');
+  expect(unknownResult.worktree.reason).toContain('".codegraph/notes.local"');
+  expect(readFileSync(join(withUnknownUserFiles, '.ai/harness/runs/user-notes.txt'), 'utf8')).toBe('keep me\n');
+  expect(readFileSync(join(withUnknownUserFiles, '.codegraph/notes.local'), 'utf8')).toBe('keep me too\n');
 
-  // Clean worktree with only its verified .ai/harness/active-worktree self-marker is removed.
-  const cleanResult = await autoCloseout(34);
-  expect(cleanResult.worktree).toEqual({ path: cleanSelfMarked, outcome: 'removed', reason: null, checkout_present: false, branch_present: false });
-  expect(existsSync(cleanSelfMarked)).toBe(false);
+  // Symlinked node_modules/ fails closed and stays intact.
+  const symlinkResult = await autoCloseout(34);
+  expect(symlinkResult.worktree).toMatchObject({
+    path: withSymlinkedNodeModules, outcome: 'kept', checkout_present: true, branch_present: true,
+    reason: expect.stringContaining('"node_modules"'),
+  });
+  expect(lstatSync(join(withSymlinkedNodeModules, 'node_modules')).isSymbolicLink()).toBe(true);
 
   // Removing the ignored dist/ directory lets a later unattended closeout finish removing the worktree.
   rmSync(join(withDistNote, 'dist'), { recursive: true, force: true });
@@ -9449,6 +9481,49 @@ test('attention engine merge refusal cools down exits 3/4/6 so later eligible PR
   await exit5Runner(baseBoard, attention, new Date(t0 + 60_000));
   await exit5Runner(baseBoard, attention, new Date(t0 + ENGINE_MERGE_REFUSAL_RETRY_MS * 10));
   expect(exit5Attempts).toEqual([1491, 1494]);
+
+  // Deadline-only wakes (#4039): at cooldown expiry, an unattempted eligible PR (#1494) gets its turn instead of persistently refused #1491 retaking the slot.
+  const deadlineAttempts: number[] = [];
+  const deadlineRunner = createAttentionEngineRunner({
+    isAutopilotActive: () => true, sendToWorker: () => ({ status: 'sent' }), markPrReady: () => {},
+    mergePr: (_board, pr) => {
+      deadlineAttempts.push(pr);
+      if (pr === 1491) {
+        return {
+          repository: baseBoard.repository, decisions: [{ pr: 1491, eligible: true }], target: 1491, exit_code: 4,
+          merge: { ok: false, exit_code: 4, error: 'closing_references_mismatch', message: 'persistent refusal' },
+        };
+      }
+      return { repository: baseBoard.repository, decisions: [{ pr, eligible: true }], target: pr, exit_code: 0, merge: mergedDoc(pr) };
+    },
+    postIntegrationStatus: () => 'https://example.test/c', closeoutPr: closeoutRemoved, reapSeats: emptyReap,
+  });
+  const d1 = await deadlineRunner(baseBoard, attention, new Date(t0));
+  expect(deadlineAttempts).toEqual([1491]);
+  expect(d1.next_wake_at_ms).toBe(t0 + ENGINE_MERGE_REFUSAL_RETRY_MS);
+  const d2 = await deadlineRunner(baseBoard, attention, new Date(d1.next_wake_at_ms!));
+  expect(deadlineAttempts).toEqual([1491, 1494]);
+  expect(d2.acts.some(act => act.action === 'merge' && act.pr === 1494 && act.outcome === 'merged')).toBe(true);
+
+  // Deadline-only wakes with two persistently refused PRs rotate by oldest due retry instead of starving the second PR.
+  const rotateAttempts: number[] = [];
+  const rotateRunner = createAttentionEngineRunner({
+    isAutopilotActive: () => true, sendToWorker: () => ({ status: 'sent' }), markPrReady: () => {},
+    mergePr: (_board, pr) => {
+      rotateAttempts.push(pr);
+      return {
+        repository: baseBoard.repository, decisions: [{ pr, eligible: true }], target: pr, exit_code: 4,
+        merge: { ok: false, exit_code: 4, error: 'closing_references_mismatch', message: `refused ${pr}` },
+      };
+    },
+    postIntegrationStatus: () => 'https://example.test/c', closeoutPr: closeoutRemoved, reapSeats: emptyReap,
+  });
+  let wakeAt = t0;
+  for (let i = 0; i < 4; i += 1) {
+    const tick = await rotateRunner(baseBoard, attention, new Date(wakeAt));
+    wakeAt = tick.next_wake_at_ms!;
+  }
+  expect(rotateAttempts).toEqual([1491, 1494, 1491, 1494]);
 });
 
 test('attention engine keeps incomplete closeouts pending across wakes after errors, kept panes, and pane closure until worktree removal is confirmed (#3901)', async () => {
@@ -9529,6 +9604,45 @@ test('attention engine keeps incomplete closeouts pending across wakes after err
   const w5 = await runner(boardNoA9, evaluateBoardAttention(boardNoA9));
   expect(w5.acts).toEqual([]);
   expect(attempt).toBe(4);
+
+  // Worktree kept for ignored user data (#4039) is reported once and not retried on subsequent wakes.
+  let ignoredAttempts = 0;
+  const ignoredRunner = createAttentionEngineRunner({
+    isAutopilotActive: () => true,
+    sendToWorker: () => ({ status: 'sent' }),
+    markPrReady: () => {},
+    mergePr: () => ({ decisions: [], target: null, merge: null, exit_code: 4 }),
+    postIntegrationStatus: () => 'https://example.test/c',
+    closeoutPr: async (pr) => {
+      ignoredAttempts += 1;
+      return {
+        kind: 'repo-harness.board-closeout', pr, merge_commit: 'a'.repeat(40),
+        panes: [{ address: 't7', seat: 'worker', outcome: 'closed', reason: null }],
+        stale_terminals: [],
+        worktree: {
+          path: '/tmp/wt-ignored', outcome: 'kept',
+          reason: 'unattended closeout blocked by ignored worktree data: "dist/". Inspect with git status --ignored and run explicit rh board closeout.',
+          checkout_present: true, branch_present: true,
+        },
+        codegraph_stop_failures: [], stopped_codegraph_servers: [], hook_summary: null,
+      };
+    },
+    reapSeats: async () => ({ kind: BOARD_REAP_KIND, repository_id: '1186405141', apply: true, observed_at: REPLAY_NOW.toISOString(), seats: [], close_failures: [] }),
+  });
+  const i1 = await ignoredRunner(boardWithA9, evaluateBoardAttention(boardWithA9));
+  expect(i1.acts).toEqual([{ action: 'closeout', pr: 2006, outcome: 'kept', detail: expect.stringContaining('unattended closeout blocked by ignored worktree data: "dist/"') }]);
+  expect(i1.notices).toHaveLength(1);
+  expect(i1.suppressed_finding_keys.size).toBe(1);
+  // Stale board read with the same A9 terminal does not retry or re-report, and still suppresses A9.
+  const i2 = await ignoredRunner(boardWithA9, evaluateBoardAttention(boardWithA9));
+  expect(i2.acts).toEqual([]);
+  expect(i2.notices).toEqual([]);
+  expect(i2.suppressed_finding_keys.size).toBe(1);
+  // Once A9 clears, the kept worktree stays settled and is not retried.
+  const i3 = await ignoredRunner(boardNoA9, evaluateBoardAttention(boardNoA9));
+  expect(i3.acts).toEqual([]);
+  expect(i3.notices).toEqual([]);
+  expect(ignoredAttempts).toBe(1);
 });
 
 test('attention watcher retains undelivered engine pointer notices across missing, replaced, failing, and blocked orchestrators until sent (#3901)', async () => {
