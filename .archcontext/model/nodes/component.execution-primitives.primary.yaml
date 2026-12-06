@@ -26,6 +26,7 @@ source:
     - src/effects/atomic-append.ts
     - src/effects/write-all-sync.ts
     - src/effects/repo-harness-home.ts
+    - src/effects/terminal/osc7577.ts
     - src/effects/runtime/os-account-home.ts
     - src/effects/runtime/trusted-executable.ts
     - src/effects/locking/**

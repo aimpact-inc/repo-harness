@@ -158,8 +158,7 @@ const AGENT_FLEET_SOURCE_LABEL = "package:agents/fleet";
 const AGENT_FLEET_DEFAULT_MANAGED = ["explorer", "deep-reasoner", "harness-evaluator"];
 const AGENT_FLEET_INSTALL_COMMAND = "rh run install-agent-fleet";
 const CODEGRAPH_PACKAGE = "@colbymchenry/codegraph";
-const CODEGRAPH_GLOBAL_INSTALL_COMMAND = `bun add -g ${CODEGRAPH_PACKAGE} && rh arch codegraph configure --target codex --location global`;
-const CODEGRAPH_MCP_CONFIGURE_COMMAND = "rh arch codegraph configure --target <codex|claude|both> --location global";
+const CODEGRAPH_GLOBAL_INSTALL_COMMAND = `bun add -g ${CODEGRAPH_PACKAGE}`;
 const CODEGRAPH_LOCAL_INSTALL_COMMAND = "bun install";
 const CODEGRAPH_ENSURE_COMMAND = [
   "scripts/ensure-codegraph.sh",
@@ -1868,7 +1867,6 @@ function detectCodeGraph(managed) {
     };
   }
 
-  const selectedMcpConfigured = SELECTED_HOSTS.every((host) => mcpHosts[host]?.status === "configured");
   const statusResult = cliPresent
     ? codeGraphProbe(resolution.bin_path, ["status", "."], 1500, probes, { allowCheckoutLocal: allowLocalProbe })
     : null;
@@ -1900,7 +1898,7 @@ function detectCodeGraph(managed) {
   const localDependencyMissing = packageDeclared && resolution.source === "global";
   const status = !cliPresent
     ? "missing"
-    : localDependencyMissing || !selectedMcpConfigured || projectIndexStatus === "not-initialized" || projectIndexStatus === "unavailable"
+    : localDependencyMissing || projectIndexStatus === "not-initialized" || projectIndexStatus === "unavailable"
       ? "partial"
       : projectIndexStatus === "stale" || projectIndexStatus === "unknown"
         ? "warning"
@@ -1913,17 +1911,15 @@ function detectCodeGraph(managed) {
       ? "CodeGraph CLI is not installed."
       : localDependencyMissing
         ? "CodeGraph global fallback is present, but this repo declares a local dev dependency that is not installed."
-      : !selectedMcpConfigured
-        ? "CodeGraph CLI is present, but one or more selected host MCP configs are missing or deferred."
         : projectIndexStatus === "not-initialized"
-          ? "CodeGraph CLI and MCP are present, but this repo has not been indexed."
+          ? "CodeGraph CLI is present, but this repo has not been indexed."
           : projectIndexStatus === "unavailable"
-            ? "CodeGraph CLI and MCP are present, but project index status could not be read."
-          : projectIndexStatus === "stale"
-            ? "CodeGraph is configured, but this repo index has pending changes."
-            : projectIndexStatus === "unknown"
-              ? "CodeGraph is configured, but this repo index status is unknown."
-            : "CodeGraph CLI, selected host MCP config, and project index are ready.",
+            ? "CodeGraph CLI is present, but project index status could not be read."
+            : projectIndexStatus === "stale"
+              ? "CodeGraph CLI is present, but this repo index has pending changes."
+              : projectIndexStatus === "unknown"
+                ? "CodeGraph CLI is present, but this repo index status is unknown."
+                : "CodeGraph CLI and project index are ready.",
     package: CODEGRAPH_PACKAGE,
     primary_host: "codex",
     cli_present: cliPresent,
@@ -1959,7 +1955,6 @@ function detectCodeGraph(managed) {
     },
     install_command: packageDeclared ? CODEGRAPH_LOCAL_INSTALL_COMMAND : CODEGRAPH_GLOBAL_INSTALL_COMMAND,
     ensure_command: packageDeclared ? CODEGRAPH_ENSURE_BASH_COMMAND : null,
-    mcp_install_command: CODEGRAPH_MCP_CONFIGURE_COMMAND,
     init_command: packageDeclared && CODEGRAPH_ENSURE_BASH_COMMAND ? `${CODEGRAPH_ENSURE_BASH_COMMAND} --init` : "codegraph init -i .",
     sync_command: packageDeclared && CODEGRAPH_ENSURE_BASH_COMMAND ? `${CODEGRAPH_ENSURE_BASH_COMMAND} --sync` : "codegraph sync .",
     upgrade_command: packageDeclared && CODEGRAPH_ENSURE_BASH_COMMAND ? `bun update @colbymchenry/codegraph && ${CODEGRAPH_ENSURE_BASH_COMMAND} --sync` : `bun add -g ${CODEGRAPH_PACKAGE}@latest && codegraph sync .`,

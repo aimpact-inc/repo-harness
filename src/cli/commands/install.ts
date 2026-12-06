@@ -145,7 +145,7 @@ export interface HostConfigPreview {
   readonly notListed: readonly string[];
 }
 
-const NOT_LISTED = ['Global Working Rules files', 'CodeGraph configuration'] as const;
+const NOT_LISTED = ['Global Working Rules files'] as const;
 
 /** The records that the install plans against: the projected ledger, or for an unrecorded JSON file the adoption that the install runs first. */
 function previewRecords(gate: HostConfigGate, env: NodeJS.ProcessEnv, requested: string, path: string, migrate: boolean): readonly FragmentRecord[] {

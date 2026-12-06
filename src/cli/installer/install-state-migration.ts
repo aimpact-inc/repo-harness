@@ -5,7 +5,7 @@ import { hostConfigPaths, migrateLedgerSchema, projectedLedgerPaths, repositoryL
 import { partitionPathRecords, pathRecordHost, pathRecordIsCurrent, pathRecordKey, writePathRecords, type PathRecords } from '../../effects/host-config/path-records';
 import { adoptedIdentity } from '../../effects/host-config/whole-path';
 import { migrateCodexConfigRecords } from './codex-config-migration';
-import { agentFleetTargetPaths, fleetReceiptPath, isHistoricalRetiredAgentRecord, isLegacyOwnershipSurface, recoverRetiredAgentFleet, retiredAgentFleetTargets, retiredAgentRecordCheck, validPiPackage, writeState, type InstallState } from './install-profile';
+import { agentFleetTargetPaths, fleetReceiptPath, isHistoricalRetiredAgentRecord, isLegacyOwnershipSurface, isRetiredLegacyCodegraphSurface, recoverRetiredAgentFleet, retiredAgentFleetTargets, retiredAgentRecordCheck, validPiPackage, writeState, type InstallState } from './install-profile';
 import { enabledPlugins, installProfileStatePath, InstallStateError, invalidOwnership, parseProtocol3InstallState, parseProtocol4InstallState, readRawInstallState, type Protocol3Snapshot, type RecordedInstallSnapshot } from '../../effects/host-config/install-state';
 import { adoptPiPackage, piPackageEntryPresent } from './pi-package';
 import { migrateJsonConfigRecords } from './json-config-migration';
@@ -47,6 +47,7 @@ function readFleetReceipt(env: NodeJS.ProcessEnv): ReadonlyMap<string, string> |
 /** One manifest surface as a path record, or as a Pi package source; null for a section record or a marker that never proved currency. */
 function convertSurface(env: NodeJS.ProcessEnv, surface: Record<string, unknown>, statePath: string):
   { readonly key: string; readonly record: PathRecord } | { readonly pi: string } | null {
+  if (isRetiredLegacyCodegraphSurface(surface, env)) return null;
   const path = surface.path as string;
   if (surface.type === 'pi-package') return { pi: path };
   const marker = surface.managed_marker;

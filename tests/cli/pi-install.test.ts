@@ -166,7 +166,7 @@ describe('Pi package and skill installation', () => {
 
   test('rejects a relative agent directory before any skill tree is created', () => fixture(f => {
     copyPackageRuntimeFixture(ROOT, f.source);
-    const result = spawnSync(process.execPath, [join(f.source, 'src/cli/index.ts'), 'install', '--plugins', 'pi', '--no-cli', '--no-external-skills', '--no-codegraph', '--json'],
+    const result = spawnSync(process.execPath, [join(f.source, 'src/cli/index.ts'), 'install', '--plugins', 'pi', '--no-cli', '--no-external-skills', '--json'],
       { cwd: f.root, env: { ...f.env, PI_CODING_AGENT_DIR: 'rel-agent' }, encoding: 'utf8', timeout: 60_000 });
     expect(result.status).toBe(1);
     expect(result.stderr + result.stdout).toContain('PI_CODING_AGENT_DIR');
@@ -383,7 +383,7 @@ describe('Pi package and skill installation', () => {
     f.write(codex, '{"theme":"original codex"}\n');
     rmSync(join(f.home, '.bun/bin/rh'));
     const isolatedPath = f.env.PATH.split(delimiter).filter(directory => !['repo-harness', 'rh', 'repo-harness-hook'].some(name => existsSync(join(directory, name)))).join(delimiter);
-    const result = spawnSync(process.execPath, [CLI, 'install', '--plugins', 'pi', '--no-cli', '--no-external-skills', '--no-codegraph', '--json'],
+    const result = spawnSync(process.execPath, [CLI, 'install', '--plugins', 'pi', '--no-cli', '--no-external-skills', '--json'],
       { cwd: f.root, env: { ...f.env, PATH: isolatedPath, PI_FIXTURE_FAIL_REMOVE: '1' }, encoding: 'utf8', timeout: 60_000 });
     expect(result.status).toBe(1);
     expect(result.stderr + result.stdout).toContain('install projection is incomplete');
@@ -609,14 +609,14 @@ describe('Pi package and skill installation', () => {
     expect(plan.pi_antigravity_package.command).toEqual(['pi', 'install', PI_ANTIGRAVITY_SOURCE]);
     expect(plan.skill_projections.some((p: { host: string; destination: string }) => p.host === 'pi' && p.destination === join(f.env.PI_CODING_AGENT_DIR, 'skills/repo-harness'))).toBe(true);
     expect(f.argv()).toEqual([]);
-    const install = f.cli('install', '--plugins', 'pi', '--no-cli', '--no-external-skills', '--no-codegraph', '--json');
+    const install = f.cli('install', '--plugins', 'pi', '--no-cli', '--no-external-skills', '--json');
     expect(install.status, install.stderr + install.stdout).toBe(0);
     expect(ownedPiPackages(f.env)).toEqual([f.source, PI_ANTIGRAVITY_SOURCE]);
     const piRoot = hostSkillRoot(f.home, 'pi', f.env);
     expect(ownedPath(f.env, join(piRoot, 'repo-harness'))).not.toBeNull();
     expect(existsSync(join(piRoot, 'repo-harness/SKILL.md'))).toBe(true);
     f.write(join(piRoot, 'user-skill/SKILL.md'), '# user\n');
-    const update = f.cli('update', '--no-cli', '--no-codegraph', '--json');
+    const update = f.cli('update', '--no-cli', '--json');
     expect(update.status, update.stderr + update.stdout).toBe(0);
     expect(f.argv().filter(args => args[0] === 'install')).toEqual([['install', f.source], ['install', PI_ANTIGRAVITY_SOURCE]]);
     const beforePreview = f.argv().filter(args => args[0] === 'remove').length;
@@ -647,7 +647,7 @@ describe('Pi package and skill installation', () => {
   test('uninstall preserves both pre-existing Pi packages and a changed owned skill', () => fixture(f => {
     f.setPackages([f.source, 'npm:other-package', PI_ANTIGRAVITY_SOURCE]);
     f.write(f.providerManifest, JSON.stringify({ name: 'pi-antigravity-acp-provider', version: PI_ANTIGRAVITY_VERSION }));
-    const install = f.cli('install', '--plugins', 'pi', '--no-cli', '--no-external-skills', '--no-codegraph', '--json');
+    const install = f.cli('install', '--plugins', 'pi', '--no-cli', '--no-external-skills', '--json');
     expect(install.status, install.stderr + install.stdout).toBe(0);
     expect(ownedPiPackages(f.env)).toEqual([]);
     const skill = join(hostSkillRoot(f.home, 'pi', f.env), 'repo-harness-check');
@@ -721,7 +721,7 @@ describe('Pi package and skill installation', () => {
   }));
 
   test('a failed provider install fails rh install and rolls back both package entries', () => fixture(f => {
-    const result = spawnSync(process.execPath, [CLI, 'install', '--plugins', 'pi', '--no-cli', '--no-external-skills', '--no-codegraph', '--json'], {
+    const result = spawnSync(process.execPath, [CLI, 'install', '--plugins', 'pi', '--no-cli', '--no-external-skills', '--json'], {
       cwd: f.root, env: { ...f.env, PI_FIXTURE_FAIL_INSTALL: PI_ANTIGRAVITY_SOURCE }, encoding: 'utf8', timeout: 60_000,
     });
     expect(result.status, result.stderr + result.stdout).toBe(1);

@@ -13,6 +13,8 @@ import { containsSecret, hasUnredactedSecret, isSecretFieldName, redactSecretAss
 import { writePrivateFile } from '../../src/effects/terminal/herdr-notify-install';
 import { notifyConfigPath, notifyDeliveriesPath, notifyInstallRecordPath } from '../../src/effects/terminal/notify-read';
 import { createNotifyRelay, postNotifyEvent, postNotifyEventDetailed, runNotifyRelay } from '../../src/effects/terminal/notify-relay';
+import { encodeOsc7577Clear, encodeOsc7577Register } from '../../src/core/terminal/osc7577';
+import type { Osc7577Stdout } from '../../src/effects/terminal/osc7577';
 import { tmpWorkspace } from '../helpers/repo-fixture';
 
 const ROOT = join(import.meta.dir, '../..');
@@ -1218,6 +1220,53 @@ describe('notify relay', () => {
     rmSync(env.REPO_HARNESS_HOME, { recursive: true, force: true });
   });
 
+  test('runNotifyRelay registers OSC 7577, strips OSC7577_TOKEN from hcEvents env, and emits clear=1 only on SIGINT (never SIGHUP/SIGTERM/stream-end)', async () => {
+    const home = tmpWorkspace('rh-notify-osc7577');
+    const token = 'relay-osc7577-token';
+    const env: NodeJS.ProcessEnv = { REPO_HARNESS_HOME: home, HC_TERMINAL_ID: 't12', OSC7577_TOKEN: token };
+    const argv = ['/bin/bun', '/cli.ts', 'herdr', 'notify', 'relay', '--home', home];
+    const fakeStream = (end: Promise<void>, onClose: () => void): HcEventStream => ({ close: onClose, done: end });
+
+    const runCase = async (trigger: 'SIGINT' | 'SIGHUP' | 'SIGTERM' | 'end') => {
+      const writes: string[] = [];
+      const stdout: Osc7577Stdout = { isTTY: true, write: chunk => { writes.push(chunk); return true; } };
+      let seenEnv: NodeJS.ProcessEnv | undefined;
+      let finish!: () => void;
+      const promise = runNotifyRelay({
+        env,
+        stdout,
+        argv,
+        cwd: home,
+        pid: 412,
+        nowSec: 1700000500,
+        log: () => {},
+        events: (_labels, _onItem, options) => {
+          seenEnv = options?.env;
+          return fakeStream(new Promise<void>(resolve => { finish = resolve; }), () => finish());
+        },
+      });
+      if (trigger === 'end') finish();
+      else process.emit(trigger);
+      if (trigger === 'end') await expect(promise).rejects.toThrow('The hc event stream ended.');
+      else await expect(promise).resolves.toBeUndefined();
+      expect(seenEnv).toBeDefined();
+      expect('OSC7577_TOKEN' in (seenEnv ?? {})).toBe(false);
+      expect(env.OSC7577_TOKEN).toBe(token);
+      return writes;
+    };
+
+    try {
+      const registerSeq = encodeOsc7577Register({ pid: 412, time: 1700000500, argv, cwd: home, token });
+      const clearSeq = encodeOsc7577Clear({ pid: 412, time: 1700000500, token });
+      expect(await runCase('SIGINT')).toEqual([registerSeq, clearSeq]);
+      expect(await runCase('SIGHUP')).toEqual([registerSeq]);
+      expect(await runCase('SIGTERM')).toEqual([registerSeq]);
+      expect(await runCase('end')).toEqual([registerSeq]);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   test('a received bot event fails on the first invalid field', () => {
     const valid = { protocol: 'repo-harness.bot-event/v1', source: 'herdr', repository: 'repo-harness', kind: 'agent.blocked', ts: '2026-11-01T00:00:00.000Z', data: {} };
     expect(assertBotEvent(valid) as unknown).toBe(valid);
@@ -1298,7 +1347,7 @@ describe('herdr notify install and uninstall', () => {
         name: 'rh-notify-relay', labels: { 'repo-harness.role': 'notify-relay' } });
       const [list, run] = f.calls();
       expect(list!.argv).toEqual(['ls', '--json', '--label', 'repo-harness.role=notify-relay']);
-      expect(run!.argv).toEqual(['run', '--json', '--bg', '--label', 'repo-harness.role=notify-relay', '--name', 'rh-notify-relay', '--no-parent',
+      expect(run!.argv).toEqual(['run', '--json', '--bg', '--label', 'repo-harness.role=notify-relay', '--name', 'rh-notify-relay', '--no-parent', '--keep',
         '--', process.execPath, join(ROOT, 'src/cli/index.ts'), 'herdr', 'notify', 'relay', '--home', f.env.REPO_HARNESS_HOME!]);
       // Secrets reach the config file only, never the hc environment or argv.
       expect(f.calls().every(call => call.secret === null && !call.argv.join(' ').includes(KEY))).toBe(true);
@@ -1319,7 +1368,11 @@ describe('herdr notify install and uninstall', () => {
         DISCORD_WEBHOOK_URL: DISCORD, TELEGRAM_BOT_TOKEN: TOKEN, TELEGRAM_CHAT_ID: '-42' };
       // The loop covers a key that is added to the core channel list later; it has no format rule, so a plain value stands in.
       const exported = Object.fromEntries(NOTIFY_CHANNEL_SECRET_KEYS.map(key => [key, valid[key] ?? `fixture-${key.toLowerCase()}`]));
-      const result = f.cli(['install', '--non-interactive'], { ...exported, FIXTURE_KEYS: NOTIFY_CHANNEL_SECRET_KEYS.join(',') });
+      const result = f.cli(['install', '--non-interactive'], {
+        ...exported,
+        OSC7577_TOKEN: 'relay-install-osc-secret',
+        FIXTURE_KEYS: [...NOTIFY_CHANNEL_SECRET_KEYS, 'OSC7577_TOKEN'].join(','),
+      });
       expect(result.status, result.stderr).toBe(0);
       const config = readFileSync(notifyConfigPath(f.env), 'utf8');
       for (const key of NOTIFY_CHANNEL_SECRET_KEYS) expect(config).toContain(`${key}='${exported[key]}'`);

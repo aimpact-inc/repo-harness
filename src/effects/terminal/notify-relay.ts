@@ -32,6 +32,7 @@ import { collectDenylistSecretValues } from '../evidence/secret-env';
 import { RH_LABEL, RH_NOTIFY_LABELS, hcEvents, type HcEventStream, type HcLabels, type HcStreamItem } from './herdr-core';
 import { writePrivateFile } from './herdr-notify-install';
 import { NOTIFY_DONE_KEYS, NotifyConfigError, notifyDeliveriesPath, readNotifyConfig, readRelayDeliveries, type NotifyConfig } from './notify-read';
+import { clearOsc7577Resume, currentProcessOsc7577Argv, registerOsc7577Resume, withoutOsc7577Token, type Osc7577Stdout } from './osc7577';
 
 const TIMEOUT_MS = 5_000;
 const ID_PATTERN = /^[\w.:@/-]{1,128}$/;
@@ -606,21 +607,54 @@ export function createNotifyRelay(deps: NotifyRelayDeps): { readonly handle: (it
   };
 }
 
+export interface RunNotifyRelayOptions extends NotifyRelayDeps {
+  readonly events?: typeof hcEvents;
+  readonly stdout?: Osc7577Stdout;
+  readonly argv?: readonly string[];
+  readonly cwd?: string;
+  readonly pid?: number;
+  readonly nowSec?: number;
+}
+
 /**
  * Run until the stream ends. A hangup or termination closes the stream and returns. A stream
  * that ends on its own (the core stopped) rejects: the relay does not restart itself, and the
  * notify status then reports `relay_stopped`.
  */
-export async function runNotifyRelay(deps: NotifyRelayDeps & { readonly events?: typeof hcEvents }): Promise<void> {
-  const relay = createNotifyRelay(deps);
-  let stopping = false;
-  const stream: HcEventStream = (deps.events ?? hcEvents)(RH_NOTIFY_LABELS, relay.handle, { env: deps.env });
-  const stop = () => { stopping = true; stream.close(); };
-  for (const signal of ['SIGHUP', 'SIGINT', 'SIGTERM'] as const) process.once(signal, stop);
+export async function runNotifyRelay(deps: RunNotifyRelayOptions): Promise<void> {
+  const childEnv = withoutOsc7577Token(deps.env);
+  const relay = createNotifyRelay({ ...deps, env: childEnv });
+  const registered = registerOsc7577Resume({
+    argv: deps.argv ?? currentProcessOsc7577Argv(),
+    cwd: deps.cwd ?? process.cwd(),
+    env: deps.env,
+    stdout: deps.stdout,
+    pid: deps.pid,
+    nowSec: deps.nowSec,
+  });
+  let stopSignal: NodeJS.Signals | null = null;
+  const stream: HcEventStream = (deps.events ?? hcEvents)(RH_NOTIFY_LABELS, relay.handle, { env: childEnv });
+  const listeners = (['SIGHUP', 'SIGINT', 'SIGTERM'] as const).map(signal => {
+    const handler = () => {
+      stopSignal = signal;
+      stream.close();
+    };
+    process.once(signal, handler);
+    return [signal, handler] as const;
+  });
   try { await stream.done; }
   finally {
-    for (const signal of ['SIGHUP', 'SIGINT', 'SIGTERM'] as const) process.off(signal, stop);
+    for (const [signal, handler] of listeners) process.off(signal, handler);
     await relay.settled();
+    // SIGHUP (`hc server stop`) and SIGTERM preserve the hc resume record; only explicit SIGINT clears it.
+    if (registered && stopSignal === 'SIGINT') {
+      clearOsc7577Resume({
+        env: deps.env,
+        stdout: deps.stdout,
+        pid: deps.pid,
+        nowSec: deps.nowSec,
+      });
+    }
   }
-  if (!stopping) throw new Error('The hc event stream ended.');
+  if (stopSignal === null) throw new Error('The hc event stream ended.');
 }
