@@ -1663,7 +1663,7 @@ describe('install selection', () => {
       expect(() => assertCommandRunsInEnvironment('cloud', resolveCommand(path)), path).not.toThrow();
     }
     writePath(installStateFixturePath(env), `${JSON.stringify({ ...seededState(['architecture', 'product'], ['architecture', 'product']), profile: 'cloud' })}\n`);
-    const refused = spawnSync(process.execPath, [CLI, 'board', 'dispatch', '--parent', '1', '--space', 'cloud'], { cwd: ROOT, encoding: 'utf-8', env });
+    const refused = spawnSync(process.execPath, [CLI, 'board', 'dispatch', '--parent', '1'], { cwd: ROOT, encoding: 'utf-8', env });
     expect(refused.status).toBe(1);
     expect(refused.stderr).toContain('remote_only: rh board dispatch needs Herdr seats or local accounts, which the cloud install profile does not install; run it on a local host with Herdr, for example through Remote Control');
     // The remote-only stop runs before the peer-runtime plugin guard, so it names the real cause.

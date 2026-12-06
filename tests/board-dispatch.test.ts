@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { basename, delimiter, join } from 'node:path';
 import { DispatchError, bundleRouteClass, isAdvisorPlanActiveForPlan, planDispatch, selectActiveAdvisorPlan, type DispatchPlanV1 } from '../src/core/board/dispatch';
 import { ADVISOR_PLAN_HEADER, decodeIssueComments } from '../src/core/board/source';
 import { HC_MIN_VERSION } from '../src/core/terminal/herdr-pin';
@@ -204,7 +204,7 @@ test('dispatch reads the full REST issue thread when a park and a claim release 
   const home = mkdtempSync(join(tmpdir(), 'dispatch-park-thread-'));
   try {
     const { plan } = await runDispatch({
-      repo_root: home, repository: repository.nameWithOwner, parent: parent.number, space: 's1',
+      repo_root: home, repository: repository.nameWithOwner, parent: parent.number,
       host: { seatTerminals: () => ({ status: 'observed', terminals: [] }) } as unknown as Parameters<typeof runDispatch>[0]['host'],
       launch: async () => { throw new Error('dry run tried to launch a seat'); },
       dry_run: true, bundle: null, env: { HOME: home, PATH: home },
@@ -267,7 +267,7 @@ test('early start skips an entire bundle when an open blocker is parked', () => 
 test('the CLI refuses early start without --issues', () => {
   withTempRepo('dispatch-early-start-', cwd => {
     const cli = join(import.meta.dir, '../src/cli/index.ts');
-    const result = run(process.execPath, [cli, 'board', 'dispatch', '--parent', '100', '--space', 's1', '--early-start'], cwd);
+    const result = run(process.execPath, [cli, 'board', 'dispatch', '--parent', '100', '--early-start'], cwd);
     expect(result.status).toBe(1);
     expect(result.stderr).toContain('--early-start requires --issues');
   });
@@ -494,7 +494,7 @@ test('--issues selects one declared plan unit by its member set or exact open-me
 test('rh board dispatch --issues accepts one singleton issue and still validates distinct positive issue lists', () => {
   withTempRepo('dispatch-singleton-issues-', (cwd) => {
     const cli = join(import.meta.dir, '../src/cli/index.ts');
-    const bad = run(process.execPath, [cli, 'board', 'dispatch', '--parent', '100', '--space', 's1', '--issues', '12,12'], cwd);
+    const bad = run(process.execPath, [cli, 'board', 'dispatch', '--parent', '100', '--issues', '12,12'], cwd);
     expect(bad.status).toBe(1);
     expect(bad.stderr).toContain('--issues takes one or more distinct issue numbers');
 
@@ -567,7 +567,7 @@ if (!reply) process.exit(2);
 process.stdout.write(reply.stdout);
 `, { mode: 0o755 });
 
-    const single = run(process.execPath, [cli, 'board', 'dispatch', '--parent', '1474', '--space', 's1', '--issues', '1499', '--dry-run'], cwd, {
+    const single = run(process.execPath, [cli, 'board', 'dispatch', '--parent', '1474', '--issues', '1499', '--dry-run'], cwd, {
       REPO_HARNESS_GH_BIN: fakeGh,
       PATH: `${binDir}:${process.env.PATH ?? '/bin:/usr/bin'}`,
     });
@@ -576,7 +576,7 @@ process.stdout.write(reply.stdout);
     expect(single.stdout).not.toContain('#1491');
     expect(single.stdout).not.toContain('#1494');
 
-    const splitBundle = run(process.execPath, [cli, 'board', 'dispatch', '--parent', '1474', '--space', 's1', '--issues', '1491', '--dry-run'], cwd, {
+    const splitBundle = run(process.execPath, [cli, 'board', 'dispatch', '--parent', '1474', '--issues', '1491', '--dry-run'], cwd, {
       REPO_HARNESS_GH_BIN: fakeGh,
       PATH: `${binDir}:${process.env.PATH ?? '/bin:/usr/bin'}`,
     });
@@ -846,14 +846,14 @@ function ports(overrides: Partial<DispatchPorts> = {}) {
   const base: DispatchPorts = {
     startWorktree: issueNumber => { calls.push(`worktree ${issueNumber}`); return { path: `/tmp/wt-${issueNumber}`, branch: `feat/${issueNumber}` }; },
     comment: (issueNumber, body) => { calls.push(`comment ${issueNumber}: ${body.split('\n')[0]} ${body.split('\n').find(line => line.startsWith('Status:'))}`); return `https://example.test/claim-${issueNumber}`; },
-    listSpaceTabs: () => [],
+    resolveSpace: () => ({ id: 's1', tabs: [] }),
     placePane: placement => { calls.push(`tab ${placement.command === 'tab.new' ? String(placement.args.folder) : placement.folder}`); },
     launch: async () => ({ argv: ['agent'], tab: 'tab-name', runtime: 'claude' }),
     ...overrides,
   };
   return { calls, base };
 }
-const context = { repositoryId: '9', parent: 100, space: 's1', dry_run: false, model: (): string | null => 'opus' };
+const context = { repositoryId: '9', parent: 100, repo_root: '/repo', dry_run: false, model: (): string | null => 'opus' };
 const planOf = (labels: string[]): DispatchPlanV1 => planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent: read([issue(1, { labels })]) });
 
 test('execute starts the worktree, posts the claim, then opens the tab; a dry run writes nothing', async () => {
@@ -1002,7 +1002,7 @@ test('executeDispatch joins an existing <3-pane issue tab via hc.run with worktr
   const splitPlaced: HerdrSeatPlacement[] = [];
   const labeledArgv = seatLoginShell(['/bin/sh', '-c', 'export PATH="${PATH:+$PATH:}${2:+$2:}${0%/*}"; "$0" "$1" seats label worker-opus --repository-id 9 --issue 1 --parent 100 && shift 2 && exec "$@"', 'bun', 'cli.ts', '', 'claude']);
   const splitRun = ports({
-    listSpaceTabs: () => [tab('tb1', '#1', [['t1', 'p1'], ['t2', 'p2']])],
+    resolveSpace: () => ({ id: 's1', tabs: [tab('tb1', '#1', [['t1', 'p1'], ['t2', 'p2']])] }),
     launch: async () => ({ argv: labeledArgv, tab: '#1', runtime: 'claude' }),
     placePane: placement => { splitPlaced.push(placement); },
   });
@@ -1018,7 +1018,7 @@ test('executeDispatch joins an existing <3-pane issue tab via hc.run with worktr
   const overflowPlaced: HerdrSeatPlacement[] = [];
   const claimBodies: string[] = [];
   const overflowRun = ports({
-    listSpaceTabs: () => [tab('tb1', '#1', [['t1', 'p1'], ['t2', 'p2'], ['t3', 'p3']])],
+    resolveSpace: () => ({ id: 's1', tabs: [tab('tb1', '#1', [['t1', 'p1'], ['t2', 'p2'], ['t3', 'p3']])] }),
     comment: (_issue, body) => { claimBodies.push(body); return 'https://example.test/claim-1'; },
     launch: async () => ({ argv: ['agent'], tab: '#1', runtime: 'claude' }),
     placePane: placement => { overflowPlaced.push(placement); },
@@ -1027,9 +1027,9 @@ test('executeDispatch joins an existing <3-pane issue tab via hc.run with worktr
   expect(overflowPlaced[0]).toMatchObject({ command: 'tab.new', args: { name: '#1 2', space: 's1', folder: '/tmp/wt-1' } });
   expect(claimBodies[0]).toContain('Agent: worker-opus, session #1 2');
 
-  // Fail-closed split: HERDR_APP_NOT_SENT releases claim; timeout keeps claim as launch_unknown; listSpaceTabs failure posts no claim.
+  // Fail-closed split: HERDR_APP_NOT_SENT releases claim; timeout keeps claim as launch_unknown; resolveSpace failure posts no claim.
   const splitNotSent = ports({
-    listSpaceTabs: () => [tab('tb1', '#1', [['t1', 'p1']])],
+    resolveSpace: () => ({ id: 's1', tabs: [tab('tb1', '#1', [['t1', 'p1']])] }),
     launch: async () => ({ argv: ['agent'], tab: '#1', runtime: 'claude' }),
     placePane: () => { throw new HerdrCoreError('hc', 'invalid_address'); },
   });
@@ -1037,19 +1037,29 @@ test('executeDispatch joins an existing <3-pane issue tab via hc.run with worktr
   expect(splitNotSent.calls.at(-1)).toBe('comment 1: repo-harness issue claim status Status: released');
 
   const splitUnknown = ports({
-    listSpaceTabs: () => [tab('tb1', '#1', [['t1', 'p1']])],
+    resolveSpace: () => ({ id: 's1', tabs: [tab('tb1', '#1', [['t1', 'p1']])] }),
     launch: async () => ({ argv: ['agent'], tab: '#1', runtime: 'claude' }),
     placePane: () => { throw new HerdrCoreError('hc', 'timeout'); },
   });
   await expect(executeDispatch(planOf(['route:important_deep']), context, splitUnknown.base)).rejects.toThrow(/launch_unknown for #1/);
   expect(splitUnknown.calls.some(call => call.includes('released'))).toBe(false);
 
+  // The space resolves from the repository root before any worktree, then again from the worktree before the claim.
+  const resolvedFolders: string[] = [];
   const listFailed = ports({
-    listSpaceTabs: () => { throw new HerdrCoreError('herdr-app', 'failed', 2); },
+    resolveSpace: folder => {
+      resolvedFolders.push(folder);
+      if (folder === context.repo_root) return { id: 's1', tabs: [] };
+      throw new HerdrCoreError('herdr-app', 'failed', 2);
+    },
     launch: async () => ({ argv: ['agent'], tab: '#1', runtime: 'claude' }),
   });
   await expect(executeDispatch(planOf(['route:important_deep']), context, listFailed.base)).rejects.toBeInstanceOf(HerdrCoreError);
+  expect(resolvedFolders).toEqual(['/repo', '/tmp/wt-1']);
   expect(listFailed.calls).toEqual(['worktree 1']);
+  const firstReadFailed = ports({ resolveSpace: () => { throw new HerdrCoreError('herdr-app', 'failed', 2); } });
+  await expect(executeDispatch(planOf(['route:important_deep']), context, firstReadFailed.base)).rejects.toBeInstanceOf(HerdrCoreError);
+  expect(firstReadFailed.calls).toEqual([]);
 });
 
 test.skipIf(process.platform === 'win32')('runDispatch includes agy probes and dispatches a healthy native agy worker seat, while skipping read-only legacy agy workers', async () => {
@@ -1077,7 +1087,6 @@ ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high'] }, { id: 'gemini-4-
       repo_root: home,
       repository: 'o/r',
       parent: 100,
-      space: 's1',
       host,
       launch: async () => ({ argv: ['agy'], tab: '#100', runtime: 'agy' as const }),
       dry_run: true,
@@ -1209,7 +1218,6 @@ ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high', 'xhigh'] }], undefi
       repo_root: home,
       repository: 'o/r',
       parent: 100,
-      space: 's1',
       host,
       launch: async () => ({ argv: ['pi'], tab: '#100', runtime: 'pi' as const }),
       dry_run: true,
@@ -1377,7 +1385,7 @@ test('executeDispatch records dispatch telemetry per confirmed unit start before
   const runPorts = {
     startWorktree: (issueNumber: number) => ({ path: `/tmp/wt-${issueNumber}`, branch: `feat/${issueNumber}` }),
     comment: (issueNumber: number) => `https://example.test/claim-${issueNumber}`,
-    listSpaceTabs: (): HerdrAppTab[] => [],
+    resolveSpace: () => ({ id: 's1', tabs: [] }),
     placePane: () => {
       placedUnits += 1;
       if (placedUnits === 2) throw new HerdrCoreError('herdr-app', 'missing');
@@ -1389,7 +1397,7 @@ test('executeDispatch records dispatch telemetry per confirmed unit start before
   await expect(executeDispatch(plan, {
     repositoryId: '1',
     parent: 100,
-    space: 'S',
+    repo_root: '/repo',
     dry_run: false,
     model: () => 'claude-opus-4-7',
   }, runPorts)).rejects.toBeInstanceOf(HerdrCoreError);
@@ -1495,7 +1503,6 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
       repo_root: repo,
       repository: 'o/r',
       parent: 100,
-      space: 's1',
       host: { seatTerminals: () => ({ status: 'observed', terminals: [] }) } as unknown as Parameters<typeof runDispatch>[0]['host'],
       launch: (seat, labels, cwd, preflight) => seatLaunch(seat, labels, env, cwd, undefined, preflight),
       dry_run: false,
@@ -1513,7 +1520,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
           return { path: repo, branch: `feat/issue-${issueNumber}` };
         },
         comment: issueNumber => `https://github.com/o/r/issues/${issueNumber}#issuecomment-1`,
-        listSpaceTabs: () => [],
+        resolveSpace: () => ({ id: 's1', tabs: [] }),
         placePane: placement => {
           placed.push(placement);
           return { tab: `tb-${placed.length}`, terminal: `t${placed.length}` };
@@ -1580,12 +1587,12 @@ test('planDispatch and executeDispatch pick a custom worker seat from seats.cust
   ]);
   const comments: { issue: number; body: string }[] = [];
   const started = await executeDispatch(plan, {
-    repositoryId: '9', parent: 100, space: 's1', dry_run: false,
+    repositoryId: '9', parent: 100, repo_root: '/repo', dry_run: false,
     model: seat => (seat === 'worker-claude' ? 'claude-opus-5-5-high' : null),
   }, {
     startWorktree: number => ({ path: `/tmp/wt-${number}`, branch: `feat/${number}` }),
     comment: (number, body) => { comments.push({ issue: number, body }); return `https://github.com/o/r/issues/${number}#issuecomment-1`; },
-    listSpaceTabs: () => [],
+    resolveSpace: () => ({ id: 's1', tabs: [] }),
     placePane: () => ({ tab: 'tb-1', terminal: 't1' }),
     launch: async (seat) => ({ argv: ['agy', '--model', 'claude-opus-5-5-high'], tab: '#1', runtime: seat === 'worker-claude' ? 'agy' : 'pi' }),
   });
@@ -1615,19 +1622,19 @@ test.skipIf(process.platform === 'win32')('runDispatch refuses a Herdr space bou
     const layout = {
       spaces: [
         { id: 'sp-same', name: 'same', folder: repo, machine: null, active: true, tabs: [] },
-        { id: 'sp-other', name: 'other', folder: other, machine: null, active: false, tabs: [] },
+        { id: 'sp-other', name: basename(repo), folder: other, machine: null, active: false, tabs: [] },
       ],
     };
-    writeFileSync(join(bin, 'herdr-app'), `#!/bin/sh\nprintf '%s' '${JSON.stringify(layout)}'\n`, { mode: 0o755 });
     const env: NodeJS.ProcessEnv = { HOME: home, PATH: [bin, '/usr/bin', '/bin'].join(delimiter), TMPDIR: home };
     const startWorktree = mock((issueNumber: number) => ({ path: repo, branch: `feat/issue-${issueNumber}` }));
     const comment = mock((issueNumber: number) => `https://github.com/o/r/issues/${issueNumber}#issuecomment-1`);
     const placePane = mock((_placement: HerdrSeatPlacement) => ({ tab: 'tb1', terminal: 't1' }));
-    const runFor = (space: string) => runDispatch({
+    const writeLayout = (spaces: readonly unknown[]) =>
+      writeFileSync(join(bin, 'herdr-app'), `#!/bin/sh\nprintf '%s' '${JSON.stringify({ spaces })}'\n`, { mode: 0o755 });
+    const runOnce = () => runDispatch({
       repo_root: repo,
       repository: 'o/r',
       parent: 100,
-      space,
       host: { seatTerminals: () => ({ status: 'observed', terminals: [] }) } as unknown as Parameters<typeof runDispatch>[0]['host'],
       launch: async () => ({ argv: ['claude'], tab: '#1', runtime: 'claude' }),
       dry_run: false,
@@ -1636,15 +1643,19 @@ test.skipIf(process.platform === 'win32')('runDispatch refuses a Herdr space bou
       ports: { startWorktree, comment, placePane },
       env,
     });
-    await expect(runFor('sp-other')).rejects.toMatchObject({ name: 'seat_space_mismatch', code: 'seat_space_mismatch' });
+    // Only a space of another repository, named like this one: no worktree, claim or tab (#3973, #4067).
+    writeLayout([layout.spaces[1]]);
+    await expect(runOnce()).rejects.toMatchObject({ name: 'seat_space_missing', code: 'seat_space_missing' });
     expect(startWorktree).not.toHaveBeenCalled();
     expect(comment).not.toHaveBeenCalled();
     expect(placePane).not.toHaveBeenCalled();
-    const matched = await runFor('sp-same');
+    writeLayout(layout.spaces);
+    const matched = await runOnce();
     expect(matched.started.map(entry => entry.issue)).toEqual([1]);
     expect(startWorktree).toHaveBeenCalledTimes(1);
     expect(comment).toHaveBeenCalledTimes(1);
     expect(placePane).toHaveBeenCalledTimes(1);
+    expect(placePane.mock.calls[0]![0]).toMatchObject({ command: 'tab.new', args: { space: 'sp-same', folder: repo } });
   } finally {
     rmSync(home, { recursive: true, force: true });
     rmSync(repo, { recursive: true, force: true });
@@ -1681,12 +1692,12 @@ test('planDispatch and executeDispatch spread a five-issue wave across accounts 
   // Each issue claim logs one Dispatch reading reason line showing state, pace, and running count at pick time.
   const claimBodies: string[] = [];
   await executeDispatch(wavePlan, {
-    repositoryId: '1', parent: 100, space: 's1', dry_run: false,
+    repositoryId: '1', parent: 100, repo_root: '/repo', dry_run: false,
     model: seat => getSeatConfig(NATIVE_SEATS_PRESET, seat)?.model ?? null,
   }, {
     startWorktree: number => ({ path: `/tmp/wt-${number}`, branch: `feat/${number}` }),
     comment: (number, body) => { claimBodies.push(body); return `https://example.test/claim-${number}`; },
-    listSpaceTabs: () => [],
+    resolveSpace: () => ({ id: 's1', tabs: [] }),
     placePane: () => ({ tab: 'tb1', terminal: 't1' }),
     launch: async (seat) => ({ argv: ['codex'], tab: '#1', runtime: seat === 'worker-neon-deep' ? 'agy' : 'codex' }),
   });
@@ -1785,7 +1796,6 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
       repo_root: repo,
       repository: 'o/r',
       parent: 100,
-      space: 's1',
       host: { seatTerminals: () => ({ status: 'observed', terminals: [] }) } as unknown as Parameters<typeof runDispatch>[0]['host'],
       launch: async (seat, labels, _cwd, preflight) => {
         launchedRoutes.push({ issue: labels.issue, seat, plannedSeat: preflight.route?.id });
@@ -1797,7 +1807,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
       ports: {
         startWorktree: issueNumber => ({ path: repo, branch: `feat/issue-${issueNumber}` }),
         comment: issueNumber => `https://github.com/o/r/issues/${issueNumber}#issuecomment-1`,
-        listSpaceTabs: () => [],
+        resolveSpace: () => ({ id: 's1', tabs: [] }),
         placePane: () => ({ tab: 'tb1', terminal: 't1' }),
       },
       env,

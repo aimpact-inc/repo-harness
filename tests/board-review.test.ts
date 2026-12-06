@@ -194,7 +194,7 @@ function ports(overrides: Partial<ReviewPorts> = {}): ReviewPorts & { comments: 
     comment: (_pr, body) => { comments.push(body); return `https://example.test/c${comments.length}`; },
     syncCodeGraph: () => ({ status: 'ready' }),
     writeReviewInputFile: () => '/tmp/w/.repo-harness/review-input/1-1.md',
-    listSpaceTabs: () => [],
+    resolveSpace: () => ({ id: 's', tabs: [] }),
     seatTerminals: () => [],
     placePane: placement => { if (placement.command === 'tab.new') tabs.push(placement.args); },
     launch: async seat => ({ argv: ['agent'], tab: 'review', runtime: seat === 'reviewer' ? 'claude' : 'codex' }),
@@ -202,7 +202,7 @@ function ports(overrides: Partial<ReviewPorts> = {}): ReviewPorts & { comments: 
   };
 }
 const high = plan([pr(1)]);
-const context = { repositoryId: '1', parent: 100, space: 's', dry_run: false, gatekeeper: GATEKEEPER, reviewer: DEFAULT_SEATS_CONFIG.reviewer };
+const context = { repositoryId: '1', parent: 100, dry_run: false, gatekeeper: GATEKEEPER, reviewer: DEFAULT_SEATS_CONFIG.reviewer };
 
 const poolGatekeeper = { ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: 'pi' as const, model: 'antigravity-acp/gemini-4-neon' };
 const nativePoolCodex: SeatPoolProbe = {
@@ -274,7 +274,12 @@ test('a Pi unknown-provider exit releases its review marker and retries the next
 test('each required seat opens its tab with its launch argv in the writer worktree, after its own marker; the launch gets the planned gatekeeper', async () => {
   const seats: string[] = [];
   const routes: SeatRouteV1[] = [];
-  const p = ports({ launch: async (seat, _labels, _cwd, gatekeeper) => { seats.push(seat); routes.push(gatekeeper); return { argv: [seat], tab: seat, runtime: seat === 'reviewer' ? 'claude' : 'codex' }; } });
+  const spaceFolders: string[] = [];
+  const p = ports({
+    launch: async (seat, _labels, _cwd, gatekeeper) => { seats.push(seat); routes.push(gatekeeper); return { argv: [seat], tab: seat, runtime: seat === 'reviewer' ? 'claude' : 'codex' }; },
+    // The review tab space comes from the writer worktree, never from the caller (#4067).
+    resolveSpace: folder => { spaceFolders.push(folder); return { id: 's', tabs: [] }; },
+  });
   // A High head that no seat reviewed starts both seats in one run (#3190 section 2.3).
   const pending = pr(1, { second_review: 'pending' });
   expect(await executeReview(plan([pending]), context, p)).toMatchObject({ started: [{ pr: 1, seat: 'gatekeeper' }, { pr: 1, seat: 'reviewer' }] });
@@ -283,6 +288,7 @@ test('each required seat opens its tab with its launch argv in the writer worktr
   expect(p.comments[0]).toContain(`Subject: ${SHA}\nSeat: gatekeeper`);
   expect(p.comments[1]).toContain('Seat: reviewer');
   expect(p.tabs[1]).toMatchObject({ folder: '/tmp/w', name: 'reviewer', space: 's' });
+  expect(spaceFolders).toEqual(['/tmp/w', '/tmp/w']);
   const argv = p.tabs[1]!.argv as string[];
   expect(argv.slice(0, -1)).toEqual(seatLoginShell(['reviewer', '--']));
   expect(parseReviewPacket(argv.at(-1)!)).toMatchObject({ pr: 1, head_sha: SHA, seat: 'reviewer' });
@@ -894,7 +900,7 @@ test('executeReview joins the worker tab via hc.run in the PR worktree (even whe
   let nextPane = 2;
   const p = ports({
     worktree: () => ({ path: '/tmp/wt-2479' }),
-    listSpaceTabs: () => tabsState,
+    resolveSpace: () => ({ id: 's', tabs: tabsState }),
     seatTerminals: () => [worker],
     closingIssues: new Map([[2485, [2479]]]),
     launch: async seat => ({
@@ -933,7 +939,7 @@ test('executeReview joins the worker tab via hc.run in the PR worktree (even whe
   const pendingCalls: HerdrSeatPlacement[] = [];
   const pPending = ports({
     worktree: () => ({ path: '/tmp/wt-2479' }),
-    listSpaceTabs: () => staleTwoPanes,
+    resolveSpace: () => ({ id: 's', tabs: staleTwoPanes }),
     seatTerminals: () => [worker],
     closingIssues: new Map([[2485, [2479]]]),
     launch: async seat => ({ argv: [seat], tab: 'PR#2485', runtime: seat === 'reviewer' ? 'claude' : 'codex' }),
@@ -954,7 +960,7 @@ test('executeReview joins the worker tab via hc.run in the PR worktree (even whe
   const overflowCalls: HerdrSeatPlacement[] = [];
   const pOverflow = ports({
     worktree: () => ({ path: '/tmp/wt-2479' }),
-    listSpaceTabs: () => overflowState,
+    resolveSpace: () => ({ id: 's', tabs: overflowState }),
     seatTerminals: () => [worker],
     closingIssues: new Map([[2485, [2479]]]),
     launch: async seat => ({ argv: [seat], tab: 'PR#2485', runtime: seat === 'reviewer' ? 'claude' : 'codex' }),
@@ -971,9 +977,9 @@ test('executeReview joins the worker tab via hc.run in the PR worktree (even whe
   expect(overflowCalls[0]).toMatchObject({ command: 'tab.new', args: { name: 'PR#2485 2', space: 's', folder: '/tmp/wt-2479' } });
   expect(overflowCalls[1]).toMatchObject({ command: 'hc.run', space: 's', tabId: 'tb3', folder: '/tmp/wt-2479' });
 
-  // Fail-closed split: HERDR_APP_NOT_SENT releases marker; timeout keeps marker as launch_unknown; listSpaceTabs failure writes no marker.
+  // Fail-closed split: HERDR_APP_NOT_SENT releases marker; timeout keeps marker as launch_unknown; resolveSpace failure writes no marker.
   const splitNotSent = ports({
-    listSpaceTabs: () => [mkTab('tb1', '#2479', [['t10', 'p1']])],
+    resolveSpace: () => ({ id: 's', tabs: [mkTab('tb1', '#2479', [['t10', 'p1']])] }),
     seatTerminals: () => [worker],
     closingIssues: new Map([[1, [2479]]]),
     placePane: () => { throw new HerdrCoreError('hc', 'invalid_address'); },
@@ -983,7 +989,7 @@ test('executeReview joins the worker tab via hc.run in the PR worktree (even whe
   expect(splitNotSent.comments[1]).toContain('Status: released');
 
   const splitUnknown = ports({
-    listSpaceTabs: () => [mkTab('tb1', '#2479', [['t10', 'p1']])],
+    resolveSpace: () => ({ id: 's', tabs: [mkTab('tb1', '#2479', [['t10', 'p1']])] }),
     seatTerminals: () => [worker],
     closingIssues: new Map([[1, [2479]]]),
     placePane: () => { throw new HerdrCoreError('hc', 'timeout'); },
@@ -991,7 +997,7 @@ test('executeReview joins the worker tab via hc.run in the PR worktree (even whe
   await expect(executeReview(high, context, splitUnknown)).rejects.toThrow('launch_unknown');
   expect(splitUnknown.comments).toHaveLength(1);
 
-  const listFailed = ports({ listSpaceTabs: () => { throw new HerdrCoreError('herdr-app', 'failed', 2); } });
+  const listFailed = ports({ resolveSpace: () => { throw new HerdrCoreError('herdr-app', 'failed', 2); } });
   await expect(executeReview(high, context, listFailed)).rejects.toBeInstanceOf(HerdrCoreError);
   expect(listFailed.comments).toEqual([]);
 });
@@ -1019,7 +1025,7 @@ console.log(JSON.stringify({ address, state: 'live', turn: 0, labels }));
   const p = ports({
     agy: { hc, env },
     worktree: () => ({ path: worktree }),
-    listSpaceTabs: () => [workerTab],
+    resolveSpace: () => ({ id: 's', tabs: [workerTab] }),
     seatTerminals: () => [worker],
     closingIssues: new Map([[1, [10]]]),
     placePane: placement => { split.resolve(placement); return { space: 's', tab: 'tb1', terminal: 't9' }; },

@@ -761,11 +761,11 @@ export function formatCapacityReadyNotice(input: {
     if (input.parent === null) {
       throw new Error('formatCapacityReadyNotice requires parent or standalone_issues');
     }
-    return `[rh-notice] capacity-ready #${input.parent} repository=${input.repository_id} workers=${input.busy}/${input.target} free=${free} ready=${readyUnits}: run \`rh board dispatch --parent ${input.parent} --space <space>\`.`;
+    return `[rh-notice] capacity-ready #${input.parent} repository=${input.repository_id} workers=${input.busy}/${input.target} free=${free} ready=${readyUnits}: run \`rh board dispatch --parent ${input.parent}\`.`;
   }
   const standaloneRefs = standalone.map(issue => `#${issue}`).join(', ');
   if (input.parent !== null && readyUnits > 0) {
-    return `[rh-notice] capacity-ready #${input.parent} repository=${input.repository_id} workers=${input.busy}/${input.target} free=${free} ready=${readyUnits} standalone=${standaloneRefs}: run \`rh board dispatch --parent ${input.parent} --space <space>\` (intake standalone ${standaloneRefs} into the workshop batch via orch-adv dual sign-off with \`rh board post decision\` + \`rh board triage-apply\`, without holding for the owner).`;
+    return `[rh-notice] capacity-ready #${input.parent} repository=${input.repository_id} workers=${input.busy}/${input.target} free=${free} ready=${readyUnits} standalone=${standaloneRefs}: run \`rh board dispatch --parent ${input.parent}\` (intake standalone ${standaloneRefs} into the workshop batch via orch-adv dual sign-off with \`rh board post decision\` + \`rh board triage-apply\`, without holding for the owner).`;
   }
   return `[rh-notice] capacity-ready standalone repository=${input.repository_id} workers=${input.busy}/${input.target} free=${free} ready=${standalone.length} standalone=${standaloneRefs}: intake into the workshop batch via orch-adv dual sign-off (\`rh board post decision\` + \`rh board triage-apply\`) and dispatch without holding for the owner.`;
 }

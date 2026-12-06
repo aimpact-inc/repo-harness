@@ -834,7 +834,7 @@ if [[ "$(bun -p 'process.platform')" == linux ]]; then
     "$CLI" install --target claude --profile cloud --no-cli --no-external-skills --no-codegraph --report-language en >"$TMP_DIR/cloud-install.log"
     "$CLI" doctor --json >"$TMP_DIR/cloud-doctor.json" || true
     set +e
-    "$CLI" board dispatch --parent 1 --space cloud-smoke 2>"$TMP_DIR/cloud-dispatch.err"
+    "$CLI" board dispatch --parent 1 2>"$TMP_DIR/cloud-dispatch.err"
     dispatch_status=$?
     set -e
     bun - "$HOME" "$TARGET_REPO" "$TMP_DIR" "$dispatch_status" <<'JS_EOF'

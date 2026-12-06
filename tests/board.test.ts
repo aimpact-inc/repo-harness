@@ -5586,8 +5586,8 @@ test('watch service: --watch refuses a terminal without the service labels; star
   const runCall = withOrchestrator.calls().find(args => args[0] === 'run')!;
   expect(runCall.slice(runCall.indexOf('--cwd'), runCall.indexOf('--'))).toEqual(['--cwd', '/repo', '--parent', 't3', '--outlive-parent']);
   const reviewHc = watchHc();
-  startAttentionWatch({ parent: 1503, repository_id: 1186405141, repo_root: '/repo', cli: ['bun', 'cli.ts'], host: reviewHc.host, review_space: 'sp1' });
-  expect(reviewHc.calls().at(-1)?.slice(-5)).toEqual(['--watch', '--deliver', '--review', '--space', 'sp1']);
+  startAttentionWatch({ parent: 1503, repository_id: 1186405141, repo_root: '/repo', cli: ['bun', 'cli.ts'], host: reviewHc.host, review: true });
+  expect(reviewHc.calls().at(-1)?.slice(-3)).toEqual(['--watch', '--deliver', '--review']);
   expect(start([{ address: 't5', state: 'live' }])[0]).toEqual({ address: 't5', started: false });
 
   // The board of the same parent in hc: the watcher is not a seat terminal.
@@ -6434,7 +6434,7 @@ test('watcher ticks share one locked board read for findings and review starts, 
       worktree: () => ({ path: base.repo_root }),
       syncCodeGraph: () => ({ status: 'unavailable' as const, reason: 'test' }),
       writeReviewInputFile: (worktreePath: string, pr: number, round: number) => join(worktreePath, `${pr}-${round}.md`),
-      listSpaceTabs: () => [],
+      resolveSpace: () => ({ id: 's1', tabs: [] }),
       placePane: (placement: unknown) => { placed.push(placement); },
     };
     const launch: Parameters<typeof runReview>[0]['launch'] = async (_seat, _labels, _cwd, route) => {
@@ -6454,7 +6454,7 @@ test('watcher ticks share one locked board read for findings and review starts, 
   let lockHeldDuringSleep = true;
   let collectCount = 0;
   let board!: BoardV1;
-  const review = reviewRunner({ deliver: true, space: 's1' }, 1474, watched.base.host, {
+  const review = reviewRunner({ deliver: true }, 1474, watched.base.host, {
     repo_root: watched.base.repo_root,
     gh_runner: watched.gh_runner,
     readiness: watched.base.readiness,
@@ -6529,7 +6529,6 @@ test('watcher ticks share one locked board read for findings and review starts, 
   const result = await runReview({
     ...standalone.base,
     gh_runner: standalone.gh_runner,
-    space: 's1',
     dry_run: false,
     env: standalone.env,
     launch: standalone.launch,
@@ -6572,7 +6571,6 @@ test('review lock contention keeps attention running without unlocked review sta
     await expect(runReview({
       ...base,
       gh_runner: (args) => { ghCalls.push([...args]); return base.gh_runner!(args); },
-      space: 's1',
       dry_run: true,
       env,
       launch: async () => ({ argv: ['codex'], tab: 'review', runtime: 'codex' as const }),
@@ -6588,7 +6586,6 @@ test('review lock contention keeps attention running without unlocked review sta
   // A released lock hold cannot be reused to pass a pre-read board into runReview.
   await expect(runReview({
     ...base,
-    space: 's1',
     dry_run: true,
     env,
     locked_board: { board, lock: releasedHold },

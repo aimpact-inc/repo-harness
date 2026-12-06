@@ -875,8 +875,8 @@ export function serviceTerminalRepository(parent: number, host: AttentionHostPor
 /** Start the watcher of one board unless a live one runs. Returns its address and whether it was started now. */
 export function startAttentionWatch(input: {
   readonly parent: number; readonly repository_id: number; readonly repo_root: string; readonly cli: readonly [string, ...string[]]; readonly host: AttentionHostPortsV1;
-  /** The Herdr space for review tabs; set to start the watcher with `--review`. */
-  readonly review_space?: string;
+  /** Start the watcher with `--review`; the review seats resolve their space from their worktree (#4067). */
+  readonly review?: boolean;
 }): { readonly address: string; readonly started: boolean } {
   const scope = { repository: input.repository_id, parent: input.parent };
   const refuse = (detail: string) => new AttentionWatchError(`hc did not start the attention watcher: ${detail}`);
@@ -885,7 +885,7 @@ export function startAttentionWatch(input: {
   const live = read.watchers.find(watcher => watcher.state === 'live');
   if (live !== undefined) return { address: live.address, started: false };
   const started = input.host.startWatcher(scope, input.repo_root, [...input.cli, 'board', 'attention', '--parent', String(input.parent), '--watch', '--deliver',
-    ...(input.review_space === undefined ? [] : ['--review', '--space', input.review_space])]);
+    ...(input.review === true ? ['--review'] : [])]);
   if (started.status === 'failed') throw refuse(started.detail);
   return { address: started.address, started: true };
 }

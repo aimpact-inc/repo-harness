@@ -1,6 +1,8 @@
 import { execFile, spawn, spawnSync, type ExecFileException, type SpawnSyncOptionsWithStringEncoding, type SpawnSyncReturns } from 'child_process';
 import { dlopen, ptr } from 'bun:ffi';
 import { createInterface } from 'readline';
+import { realpathSync } from 'fs';
+import { basename, dirname } from 'path';
 import type {
   AdvisorTimerHostPortsV1,
   AdvisorTimerTerminalV1,
@@ -48,13 +50,14 @@ export class HerdrCoreError extends Error {
   }
 }
 
-export const HERDR_SPACE_MISMATCH_CODE = 'seat_space_mismatch' as const;
+export const HERDR_SPACE_MISSING_CODE = 'seat_space_missing' as const;
 
-export class HerdrSpaceMismatchError extends Error {
-  readonly code = HERDR_SPACE_MISMATCH_CODE;
+/** No local Herdr.app space has a folder in the repository of the seat folder (#4067). */
+export class HerdrSpaceMissingError extends Error {
+  readonly code = HERDR_SPACE_MISSING_CODE;
   constructor(message: string) {
     super(message);
-    this.name = 'HerdrSpaceMismatchError';
+    this.name = 'HerdrSpaceMissingError';
   }
 }
 
@@ -425,17 +428,6 @@ export function hcGet(terminalAddress: string, options: HerdrCoreOptions = {}): 
 }
 
 /**
- * The `herdr.space` label of the calling terminal (`HC_TERMINAL_ID`), or null when it has none (#3166). The caller can be
- * an ordinary Herdr.app shell with no repo-harness label, so this read skips the ownership check of `hcGet`; it reads
- * only the caller's own terminal and returns only that label.
- */
-export function hcCallerSpace(options: HerdrCoreOptions = {}): string | null {
-  const caller = (options.env ?? process.env).HC_TERMINAL_ID;
-  if (!caller) throw new HerdrCoreError('hc', 'invalid_address', undefined, undefined, 'HC_TERMINAL_ID is not set');
-  return terminal(hc('get', ['--', address(caller)], options)).labels[HERDR_APP_LABEL.space] ?? null;
-}
-
-/**
  * `hc run --bg`: start argv in a new terminal that carries `labels`. By default the caller's terminal is its
  * parent and the child ends with it; `noParent` starts it without a parent, so it outlives the caller. `parent` names
  * another parent terminal; with `outliveParent` the child keeps running when that parent's program ends.
@@ -714,11 +706,6 @@ export function herdrAppList(options: HerdrCoreOptions = {}): HerdrAppListResult
   return { spaces: result.spaces.map(herdrAppSpace) };
 }
 
-export interface HerdrSpaceTabsOptions extends HerdrCoreOptions {
-  /** When set, refuse a local space whose folder resolves to a different git common directory (#3973). */
-  readonly repoPath?: string;
-}
-
 function gitCommonDirectory(cwd: string, env: NodeJS.ProcessEnv | undefined): string | null {
   try {
     const gitEnv = withoutRepositorySelectingGitEnv(env);
@@ -728,27 +715,31 @@ function gitCommonDirectory(cwd: string, env: NodeJS.ProcessEnv | undefined): st
   }
 }
 
-/** Fail closed when a local Herdr space's configured folder belongs to a different repository than `repoPath`. */
-export function assertHerdrSpaceMatchesRepo(
-  space: HerdrAppSpace | undefined,
-  repoPath: string,
-  options: HerdrCoreOptions = {},
-): void {
-  if (space === undefined || space.machine !== null || space.folder === null || space.folder.trim() === '') return;
-  const targetCommonDir = gitCommonDirectory(repoPath, options.env);
-  const spaceCommonDir = gitCommonDirectory(space.folder, options.env);
-  if (targetCommonDir === null || spaceCommonDir === null || spaceCommonDir !== targetCommonDir) {
-    throw new HerdrSpaceMismatchError(
-      `Herdr space ${space.id} (${space.name}) belongs to ${space.folder}, not the repository of ${repoPath}. Pass the --space id of this repository.`,
-    );
-  }
+function realFolder(folder: string): string | null {
+  try { return realpathSync(folder); } catch { return null; }
 }
 
-/** Read-only tabs of one Herdr space from `herdr-app ls`, or an empty list when the space is not yet listed. */
-export function herdrAppSpaceTabs(spaceId: string, options: HerdrSpaceTabsOptions = {}): readonly HerdrAppTab[] {
-  const space = herdrAppList(options).spaces.find(entry => entry.id === spaceId);
-  if (options.repoPath !== undefined) assertHerdrSpaceMatchesRepo(space, options.repoPath, options);
-  return space?.tabs ?? [];
+/**
+ * The local Herdr.app space of the repository that holds `folder` (#4067): the one source of the seat space for
+ * every placement path. Herdr names a space after its first terminal, not after its folder, so the name and the
+ * caller's own space are never read. A space matches when its folder resolves to the same git common directory as
+ * `folder`. When several match: the space whose folder is the primary checkout root, then the active space, then
+ * the lowest id. Remote spaces never match. No match fails closed with `HerdrSpaceMissingError`.
+ */
+export function resolveRepositorySpace(folder: string, options: HerdrCoreOptions = {}): HerdrAppSpace {
+  const target = gitCommonDirectory(folder, options.env);
+  if (target === null) throw new HerdrSpaceMissingError(`No Herdr.app space: ${folder} is not in a git repository.`);
+  const primary = basename(target) === '.git' ? dirname(target) : null;
+  const matches = herdrAppList(options).spaces
+    .filter(space => space.machine === null && space.folder !== null && space.folder.trim() !== '')
+    .filter(space => gitCommonDirectory(space.folder!, options.env) === target)
+    .map(space => ({ space, primary: primary !== null && realFolder(space.folder!) === primary }));
+  if (matches.length === 0) {
+    throw new HerdrSpaceMissingError(`No Herdr.app space has its folder in the repository ${primary ?? target}. Open a Herdr.app space on ${primary ?? target}, then retry. No seat started.`);
+  }
+  matches.sort((a, b) => Number(b.primary) - Number(a.primary) || Number(b.space.active) - Number(a.space.active)
+    || (a.space.id < b.space.id ? -1 : a.space.id > b.space.id ? 1 : 0));
+  return matches[0]!.space;
 }
 
 const TAB_SUFFIX = /^(?:[2-9]|[1-9][0-9]+)$/u;

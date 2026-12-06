@@ -7,9 +7,9 @@ import { withSeatLine } from '../../core/board/seat-line';
 import { renderBundleLine } from '../../core/board/source';
 import { frontendSeatModelFamily, isWorkerSeat, seatConfigField, seatHostId, type SeatConfigV1, type SeatId } from '../../core/board/seats-settings';
 import {
-  HERDR_APP_NOT_SENT, HERDR_SPACE_MISMATCH_CODE, HerdrCoreError, HerdrSpaceMismatchError, buildHerdrSeatPlacement, executeHerdrSeatPlacement, herdrAppSpaceTabs,
-  planHerdrPlacement, recordPendingTabPlacement, withPendingTabPlacements,
-  type HerdrAppTab, type HerdrSeatPlacement,
+  HERDR_APP_NOT_SENT, HERDR_SPACE_MISSING_CODE, HerdrCoreError, HerdrSpaceMissingError, buildHerdrSeatPlacement, executeHerdrSeatPlacement,
+  planHerdrPlacement, recordPendingTabPlacement, resolveRepositorySpace, withPendingTabPlacements,
+  type HerdrAppSpace, type HerdrSeatPlacement,
 } from '../terminal/herdr-core';
 import { runInternalHelper } from '../runtime/helper-runner';
 import { recordBoardDispatch } from './autopilot-store';
@@ -22,11 +22,11 @@ import { BoardCollectError, readIssueComments, readParent, readRepositoryId, run
 type DispatchedV1 = Extract<DispatchDecisionV1, { action: 'dispatch' }>;
 type SkippedV1 = Extract<DispatchDecisionV1, { action: 'skip' }>;
 
-class DispatchSpaceMismatchError extends DispatchError {
-  readonly code = HERDR_SPACE_MISMATCH_CODE;
+class DispatchSpaceMissingError extends DispatchError {
+  readonly code = HERDR_SPACE_MISSING_CODE;
   constructor(message: string) {
     super(message);
-    this.name = HERDR_SPACE_MISMATCH_CODE;
+    this.name = HERDR_SPACE_MISSING_CODE;
   }
 }
 
@@ -34,7 +34,7 @@ function withSpaceGuard<T>(fn: () => T): T {
   try {
     return fn();
   } catch (error) {
-    if (error instanceof HerdrSpaceMismatchError) throw new DispatchSpaceMismatchError(error.message);
+    if (error instanceof HerdrSpaceMissingError) throw new DispatchSpaceMissingError(error.message);
     throw error;
   }
 }
@@ -60,8 +60,6 @@ export interface DispatchInput {
   readonly repo_root: string;
   readonly repository?: string;
   readonly parent: number;
-  /** The Herdr space that receives the worker tabs. */
-  readonly space: string;
   readonly host: BoardHostPortsV1;
   readonly launch: DispatchLaunch;
   /** Plan only: no worktree, no claim, no seat. */
@@ -70,7 +68,7 @@ export interface DispatchInput {
   readonly bundle: readonly number[] | null;
   readonly earlyStart?: boolean;
   readonly gh_runner?: BoardCollectInput['gh_runner'];
-  readonly ports?: Partial<Pick<DispatchPorts, 'startWorktree' | 'comment' | 'validateSpace' | 'listSpaceTabs' | 'placePane'>>;
+  readonly ports?: Partial<Pick<DispatchPorts, 'startWorktree' | 'comment' | 'resolveSpace' | 'placePane'>>;
   readonly env?: NodeJS.ProcessEnv;
 }
 
@@ -79,10 +77,8 @@ export interface DispatchPorts {
   readonly startWorktree: (issue: number) => { readonly path: string; readonly branch: string };
   /** Posts an issue comment and returns its URL. */
   readonly comment: (issue: number, body: string) => string;
-  /** Optional pre-worktree space check so a mismatched target space creates no worktree (#3973). */
-  readonly validateSpace?: (space: string) => void;
-  /** Read the current tabs of `space` from `herdr-app ls`. */
-  readonly listSpaceTabs: (space: string) => readonly HerdrAppTab[];
+  /** The Herdr.app space of the repository that holds `folder`, with its current tabs (#4067). */
+  readonly resolveSpace: (folder: string) => Pick<HerdrAppSpace, 'id' | 'tabs'>;
   /** Place one seat via `herdr-app do tab.new` or `hc run --keep --no-parent --cwd` tab adoption. */
   readonly placePane: (placement: HerdrSeatPlacement) => Record<string, unknown> | void;
   readonly launch: (seat: SeatId, labels: { readonly repositoryId: string; readonly issue: string; readonly parent: string }, cwd: string, route?: SeatRouteV1) =>
@@ -176,7 +172,7 @@ function units(plan: DispatchPlanV1): DispatchedV1[][] {
  * (`seats argv`). A launch that failed before the request keeps no claim; one that may have created the tab keeps it and
  * stops, because a retry could start a second worker.
  */
-export async function executeDispatch(plan: DispatchPlanV1, context: { readonly repositoryId: string; readonly parent: number; readonly space: string; readonly dry_run: boolean; readonly model: (seat: SeatId) => string | null;
+export async function executeDispatch(plan: DispatchPlanV1, context: { readonly repositoryId: string; readonly parent: number; readonly repo_root: string; readonly dry_run: boolean; readonly model: (seat: SeatId) => string | null;
   readonly route?: (decision: DispatchedV1) => SeatRouteV1 | undefined;
   readonly alternatives?: (decision: DispatchedV1, attempted: Extract<SeatRouteV1, { id: SeatId }>, reason: string) => readonly Extract<SeatRouteV1, { id: SeatId }>[];
 }, ports: DispatchPorts): Promise<DispatchResultV1['started']> {
@@ -184,10 +180,8 @@ export async function executeDispatch(plan: DispatchPlanV1, context: { readonly 
   if (plan.decisions.some(decision => decision.action === 'dispatch') && plan.coordinator === null) throw new DispatchError(`#${context.parent} has no active coordinator claim${plan.parent_comments_truncated ? ' in the comments that were read; older parent comments were not read' : ''}; nothing was started`);
   if (context.dry_run) return started;
   const dispatchUnits = units(plan);
-  // Validate the target space before creating any worktree so a mismatched space leaves no unowned worktree (#3973).
-  if (dispatchUnits.length > 0 && ports.validateSpace !== undefined) {
-    withSpaceGuard(() => ports.validateSpace!(context.space));
-  }
+  // Resolve the repository space before creating any worktree so a missing space leaves no unowned worktree (#3973, #4067).
+  if (dispatchUnits.length > 0) withSpaceGuard(() => ports.resolveSpace(context.repo_root));
   const pendingByTab = new Map<string, Set<string>>();
   for (const unit of dispatchUnits) {
     const lead = unit[0]!;
@@ -215,8 +209,9 @@ export async function executeDispatch(plan: DispatchPlanV1, context: { readonly 
       }
       // The launch reads the seats configuration again, so the runtime that will run is checked here, not the planned one.
       if (lead.credentials && launch.runtime === 'pi') throw new DispatchError(`${issueList(unit)} touches credentials and its launch resolved to a Pi seat; nothing was started`);
-      // Read the target space layout before posting claims so a failing `herdr-app ls` or space mismatch leaves no orphaned claim.
-      const tabs = withPendingTabPlacements(withSpaceGuard(() => ports.listSpaceTabs(context.space)), pendingByTab);
+      // Read the space layout before posting claims so a failing `herdr-app ls` or a missing space leaves no orphaned claim.
+      const space = withSpaceGuard(() => ports.resolveSpace(worktree.path));
+      const tabs = withPendingTabPlacements(space.tabs, pendingByTab);
       const preview = planHerdrPlacement({ tabs, baseTabName: launch.tab });
       const resolvedTab = preview.action === 'tab.new' ? preview.name : (preview.tabName ?? launch.tab);
       const claims: { readonly issue: number; readonly url: string }[] = [];
@@ -234,7 +229,7 @@ export async function executeDispatch(plan: DispatchPlanV1, context: { readonly 
       let placed: Record<string, unknown> | void;
       try {
         const placement = buildHerdrSeatPlacement({
-          space: context.space, folder: worktree.path, baseTabName: launch.tab, tabs,
+          space: space.id, folder: worktree.path, baseTabName: launch.tab, tabs,
           ...(launch.runtime === 'agy' ? { argv: [...launch.argv, '-i', task] } : { argv: launch.argv, task }),
         });
         placed = ports.placePane(placement);
@@ -314,9 +309,7 @@ export async function runDispatch(input: DispatchInput): Promise<DispatchResultV
       return route;
     },
     ...(input.bundle === null ? {} : { bundle: input.bundle }) });
-  const listSpaceTabs = input.ports?.listSpaceTabs ?? (space => herdrAppSpaceTabs(space, { env, repoPath: input.repo_root }));
-  const validateSpace = input.ports?.validateSpace ?? (input.ports?.listSpaceTabs === undefined ? (space => { listSpaceTabs(space); }) : undefined);
-  const started = await executeDispatch(plan, { repositoryId, parent: input.parent, space: input.space, dry_run: input.dry_run,
+  const started = await executeDispatch(plan, { repositoryId, parent: input.parent, repo_root: input.repo_root, dry_run: input.dry_run,
     // The same projection that `seatLaunch` uses for the argv, so the claim names the model that runs.
     model: seat => effectiveSeatConfig(seat, seats, quota, overrides)?.model ?? null,
     route: decision => plannedRoutes.get(decision.issue),
@@ -333,8 +326,7 @@ export async function runDispatch(input: DispatchInput): Promise<DispatchResultV
   }, {
     startWorktree: input.ports?.startWorktree ?? (issue => startWorktree(input, issue)),
     comment: input.ports?.comment ?? ((issue, body) => runGhText(input, ['issue', 'comment', String(issue), '--body-file', '-'], withSeatLine(body, env))),
-    ...(validateSpace === undefined ? {} : { validateSpace }),
-    listSpaceTabs,
+    resolveSpace: input.ports?.resolveSpace ?? (folder => resolveRepositorySpace(folder, { env })),
     placePane: input.ports?.placePane ?? (placement => executeHerdrSeatPlacement(placement, { env })),
     launch: (seat, labels, cwd, route) => input.launch(seat, labels, cwd, {
       probes,

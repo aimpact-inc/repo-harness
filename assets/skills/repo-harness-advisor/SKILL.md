@@ -16,30 +16,26 @@ turns the current session into the seat. It always starts a new terminal.
 
 ## Run
 
-Run the script below as one Bash command from the project checkout. Set `SPACE` to the
-space id when the user named one (`--space <id>`); otherwise leave it empty. Every
+Run the script below as one Bash command from the project checkout. `rh seats space`
+selects the Herdr space: the local space whose folder is in this repository. Herdr
+names a space after its first terminal, so a space name never selects it. Every
 probe is its own checked step: a failed or unparsable probe stops the script, and is
 never read as "no seat" or "no space". A non-zero exit starts nothing; report its
 stderr. A missing `hc` or `herdr-app` stops the script; there is no tmux fallback.
 
 ```bash
-SPACE=''
 stop() { printf 'repo-harness-advisor: %s\n' "$1" >&2; exit 1; }
 for tool in gh git jq hc herdr-app repo-harness; do command -v "$tool" >/dev/null || stop "$tool is not available"; done
 
 # 1. Repository: gh reads the git remote of the cwd, so each project has its own seats.
 repo=$(gh api 'repos/{owner}/{repo}') || stop 'gh cannot read the repository of the cwd git remote'
 id=$(printf '%s' "$repo" | jq -er '.id | numbers') || stop 'the repository has no numeric id'
-name=$(printf '%s' "$repo" | jq -er '.name | strings') || stop 'the repository has no name'
 common=$(git rev-parse --path-format=absolute --git-common-dir) || stop 'the cwd is not in a git checkout'
 folder=$(dirname "$common")
 
-# 2. Space: the named id, else the one local space named after the repository. Never the selected space.
+# 2. Space: rh selects the local space whose folder is in this repository (#4067). Never the space name or the selected space.
+space=$(rh seats space | jq -er '.id | strings') || stop 'rh seats space found no Herdr.app space of this repository'
 layout=$(herdr-app ls) || stop 'herdr-app ls failed'
-spaces=$(printf '%s' "$layout" | jq -ec --arg n "$name" --arg s "$SPACE" '.spaces | arrays
-  | [.[] | select((.id | contains("/") | not) and (if $s == "" then .name == $n else .id == $s end)) | .id]') || stop 'herdr-app ls has no space list'
-[ "$(printf '%s' "$spaces" | jq length)" = 1 ] || stop "space does not resolve for $name: $spaces; invoke again with --space <id>"
-space=$(printf '%s' "$spaces" | jq -r '.[0]')
 
 # 3. Live seats of the repository, local terminals only: no advisor, exactly one orchestrator.
 # Seats are per host: the board reads local terminals only (src/effects/terminal/herdr-core.ts#isRemoteTerminal), and another machine may run the same seat.

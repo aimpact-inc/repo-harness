@@ -1226,14 +1226,14 @@ process.exit(1);
 });
 
 function launchSeat(seat: string, env: Record<string, string>) {
-  return spawnSync(process.execPath, [CLI, 'seats', 'launch', seat, '--space', 'sp1', '--cwd', ROOT, '--task', 'Test launch', '--json'],
-    { cwd: ROOT, env, encoding: 'utf8', timeout: 40_000 });
+  return spawnSync(process.execPath, [CLI, 'seats', 'launch', seat, '--cwd', ROOT, '--task', 'Test launch', '--json'],
+    { cwd: ROOT, env: { ...env, REPO_HARNESS_GIT_BIN: Bun.which('git')! }, encoding: 'utf8', timeout: 40_000 });
 }
 
 function fixtureHerdr(env: Record<string, string>, log: string): void {
   writeFileSync(join(env.PATH!.split(delimiter)[0]!, 'herdr-app'), `#!${process.execPath}
 if (process.argv[2] === 'ls') {
-  console.log(JSON.stringify({ spaces: [{ id: 'sp1', name: 'sp1', folder: null, active: true, tabs: [] }] }));
+  console.log(JSON.stringify({ spaces: [{ id: 'sp1', name: 'sp1', folder: ${JSON.stringify(ROOT)}, active: true, tabs: [] }] }));
   process.exit(0);
 }
 require('node:fs').writeFileSync(${JSON.stringify(log)}, process.argv[4]);
@@ -1510,7 +1510,7 @@ describe.skipIf(process.platform === 'win32')('rh seats launch Pi early exit che
 const { appendFileSync } = require('node:fs');
 appendFileSync(${JSON.stringify(herdrLog)}, JSON.stringify(process.argv.slice(2)) + '\\n');
 if (process.argv[2] === 'ls') {
-  console.log(JSON.stringify({ spaces: [{ id: 'sp1', name: 'sp1', folder: null, active: true, tabs: [] }] }));
+  console.log(JSON.stringify({ spaces: [{ id: 'sp1', name: 'sp1', folder: ${JSON.stringify(repo)}, active: true, tabs: [] }] }));
   process.exit(0);
 }
 console.log(JSON.stringify(${JSON.stringify(placement)}));
@@ -1546,7 +1546,7 @@ ${options.hcScript}
         foreground: mode === 'finished' ? null : { pid: 101, name: 'zsh', argv: ['/bin/zsh', '-li'], cwd: '/tmp' },
       })}));`,
     });
-    const result = f.runLaunch(['gatekeeper', '--repository-id', '1', '--pr', '12', '--space', 'sp1', '--cwd', f.repo, '--task', 'Private task text', '--json']);
+    const result = f.runLaunch(['gatekeeper', '--repository-id', '1', '--pr', '12', '--cwd', f.repo, '--task', 'Private task text', '--json']);
     expect([result.status, result.stdout]).toEqual([1, '']);
     const body = JSON.parse(result.stderr);
     expect(body).toMatchObject({ ok: false, error: 'seat_startup_failed' });
@@ -1579,7 +1579,7 @@ ${options.hcScript}
     const piCalls = () => existsSync(f.env.SEAT_POOL_LOG)
       ? readFileSync(f.env.SEAT_POOL_LOG, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as { id: string }).filter(entry => entry.id === 'pi')
       : [];
-    const started = f.runLaunch(['gatekeeper', '--repository-id', '1', '--pr', '12', '--space', 'sp1', '--cwd', f.repo, '--task', 'Review PR', '--json']);
+    const started = f.runLaunch(['gatekeeper', '--repository-id', '1', '--pr', '12', '--cwd', f.repo, '--task', 'Review PR', '--json']);
     expect(started.status, started.stderr).toBe(0);
     expect(JSON.parse(started.stdout)).toMatchObject({ ok: true, placement: { tab: 'tb1', terminal: 't9' } });
     const startedHc = f.readLog(f.hcLog).map(call => call[0]);
@@ -1590,13 +1590,13 @@ ${options.hcScript}
 
     // Unlabeled Pi launch: no hc get check.
     writeFileSync(f.hcLog, '');
-    const unlabeled = f.runLaunch(['worker', '--space', 'sp1', '--cwd', f.repo, '--task', 'No labels', '--json']);
+    const unlabeled = f.runLaunch(['worker', '--cwd', f.repo, '--task', 'No labels', '--json']);
     expect(unlabeled.status, unlabeled.stderr).toBe(0);
     expect(f.readLog(f.hcLog)).toEqual([]);
 
     // Non-Pi labeled launch (reviewer defaults to claude): no hc get check (only reviewPreferredWorkers hc ls).
     writeFileSync(f.hcLog, '');
-    const claudeLaunch = f.runLaunch(['reviewer', '--repository-id', '1', '--pr', '12', '--space', 'sp1', '--cwd', f.repo, '--task', 'Claude review', '--json']);
+    const claudeLaunch = f.runLaunch(['reviewer', '--repository-id', '1', '--pr', '12', '--cwd', f.repo, '--task', 'Claude review', '--json']);
     expect(claudeLaunch.status, claudeLaunch.stderr).toBe(0);
     expect(f.readLog(f.hcLog).filter(call => call[0] === 'get')).toEqual([]);
 
@@ -1716,7 +1716,7 @@ ${options.hcScript}
     const f = setupLabeledPiFixture({ hcScript: 'process.exit(99);' });
     const providerUnavailable = (message: string) => new SeatProviderUnavailableError(message);
     let clock = 0;
-    const continued = await seatTabLaunch('gatekeeper', { repositoryId: '1', pr: '12' }, { cwd: f.repo, task: 'Private task', space: 'sp1', focus: false }, providerUnavailable, f.env, {
+    const continued = await seatTabLaunch('gatekeeper', { repositoryId: '1', pr: '12' }, { cwd: f.repo, task: 'Private task', focus: false }, providerUnavailable, f.env, {
       now: () => clock,
       wait: async ms => { clock += ms; },
       readTerminal: () => { throw new HerdrCoreError('hc', 'unowned'); },
@@ -1726,7 +1726,7 @@ ${options.hcScript}
 
     let step = 0;
     clock = 0;
-    await expect(seatTabLaunch('gatekeeper', { repositoryId: '1', pr: '12' }, { cwd: f.repo, task: 'Private task', space: 'sp1', focus: false }, providerUnavailable, f.env, {
+    await expect(seatTabLaunch('gatekeeper', { repositoryId: '1', pr: '12' }, { cwd: f.repo, task: 'Private task', focus: false }, providerUnavailable, f.env, {
       now: () => clock,
       wait: async ms => { clock += ms; },
       readTerminal: () => {

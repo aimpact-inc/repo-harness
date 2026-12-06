@@ -1632,7 +1632,7 @@ test('publish refuses when the PR and seat have a live auto-collect binding and 
   });
   const watcherTerminal = (reviewFlag: boolean): herdrCore.HcTerminal => ({
     address: 't5', name: null, state: 'live', turn: 1, pid: 2, status: { state: 'working' }, foreground: null, reason: null,
-    argv: ['bun', 'rh', 'board', 'attention', '--parent', '3902', '--watch', '--deliver', ...(reviewFlag ? ['--review', '--space', 'main'] : [])],
+    argv: ['bun', 'rh', 'board', 'attention', '--parent', '3902', '--watch', '--deliver', ...(reviewFlag ? ['--review'] : [])],
     labels: { ...herdrCore.RH_ATTENTION_SERVICE_LABELS, [herdrCore.RH_LABEL.repository]: PUBLISH_REPOSITORY, [herdrCore.RH_LABEL.parent]: '3902' },
   });
 

@@ -37,9 +37,9 @@ import { seatModelBlock, seatPoolRoutes, unavailableDefaultSeatReason, type Seat
 import { modelFamily } from '../../core/review/model-family';
 import { gitSpawnSync, withoutRepositorySelectingGitEnv } from '../git/runner';
 import {
-  HERDR_APP_NOT_SENT, HerdrCoreError, buildHerdrSeatPlacement, executeHerdrSeatPlacement, herdrAppSpaceTabs,
+  HERDR_APP_NOT_SENT, HerdrCoreError, buildHerdrSeatPlacement, executeHerdrSeatPlacement, resolveRepositorySpace,
   prepareSplitArgv, recordPendingTabPlacement, withPendingTabPlacements,
-  type HerdrAppTab, type HerdrSeatPlacement,
+  type HerdrAppSpace, type HerdrSeatPlacement,
 } from '../terminal/herdr-core';
 import { AGY_REVIEW_LAUNCH_ENV, AGY_REVIEW_LAUNCH_LINE, AGY_REVIEW_PROMPT_OPTION, prepareAgyReviewStartup, waitForAgyReviewBinding, type AgyReviewBinding } from './agy-review-session';
 import { acquireExclusiveDirectoryLock, ExclusiveLockContentionError } from '../locking/exclusive-directory-lock';
@@ -98,15 +98,13 @@ export type ReviewPortOverrides = Partial<Pick<
   | 'readIssueBody'
   | 'syncCodeGraph'
   | 'writeReviewInputFile'
-  | 'listSpaceTabs'
+  | 'resolveSpace'
   | 'placePane'
   | 'agy'
   | 'piStartup'
 >> & { readonly probeSeatPool?: typeof collectSeatPoolProbes };
 
 export interface ReviewInput extends Pick<BoardCollectInput, 'repo_root' | 'parent' | 'host' | 'gh_bin' | 'timeout_ms' | 'gh_runner' | 'readiness' | 'archctx' | 'now'> {
-  /** The Herdr space that receives the review tabs. */
-  readonly space: string;
   readonly launch: ReviewLaunch;
   /** Plan only: no marker, no seat. */
   readonly dry_run: boolean;
@@ -134,8 +132,8 @@ export interface ReviewPorts {
   readonly comment: (pr: number, body: string) => string;
   /** Read open earlier-round `review publish` threads for a delta review packet. */
   readonly openReviewThreads?: (pr: number, beforeRound: number) => ReviewOpenThreadsStateV1;
-  /** Read the current tabs of `space` from `herdr-app ls`. */
-  readonly listSpaceTabs: (space: string) => readonly HerdrAppTab[];
+  /** The Herdr.app space of the repository that holds `folder`, with its current tabs (#4067). */
+  readonly resolveSpace: (folder: string) => Pick<HerdrAppSpace, 'id' | 'tabs'>;
   /** Live seat terminals of this repository, used to locate a PR's existing worker tab. */
   readonly seatTerminals: () => readonly BoardSeatTerminalReadV1[];
   /** Closing issue numbers per PR (from the board read), used to match the worker's `repo-harness.issue` label. */
@@ -707,7 +705,7 @@ function agyBinding(header: string, ports: ReviewPorts): AgyReviewBinding & { re
  * without a second one of the other. A launch that may have created the tab keeps its marker and stops, because a retry could
  * start a second seat of that role for the head.
  */
-export async function executeReview(decisions: readonly ReviewDecisionV1[], context: { readonly repositoryId: string; readonly parent: number; readonly space: string; readonly dry_run: boolean; readonly gatekeeper: SeatRouteV1; readonly reviewer: SeatConfigV1; readonly profile?: InstallProfile; readonly observe?: ReviewObserver;
+export async function executeReview(decisions: readonly ReviewDecisionV1[], context: { readonly repositoryId: string; readonly parent: number; readonly dry_run: boolean; readonly gatekeeper: SeatRouteV1; readonly reviewer: SeatConfigV1; readonly profile?: InstallProfile; readonly observe?: ReviewObserver;
   readonly routes?: ReadonlyMap<number, ReviewRoutes>;
   readonly alternatives?: (decision: StartDecision, routes: ReviewRoutes, start: ReviewSeatStartV1, reason: string) => readonly ReviewRoutes[];
   readonly probes?: readonly SeatPoolProbe[];
@@ -830,14 +828,15 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
       const substitution = route.id === null ? undefined : route.substitution;
       // Read the current space layout before posting the marker so a failing `herdr-app ls` posts no orphaned marker,
       // and merge pending `hc.run` placements so a second seat in the same run counts the first before async adoption.
-      const tabs = withPendingTabPlacements(ports.listSpaceTabs(context.space), pendingByTab);
+      const space = ports.resolveSpace(worktree.path);
+      const tabs = withPendingTabPlacements(space.tabs, pendingByTab);
       const marker = markerBody(decision, start);
       const markerUrl = ports.comment(decision.pr, substitution === undefined ? marker : `${marker}\n${formatSeatSubstitution(substitution)}`);
       const release = () => ports.comment(decision.pr, `${REVIEW_START_STATUS_HEADER}\nClaim: ${markerUrl}\nStatus: released`);
       let placed: Record<string, unknown> | void;
       try {
         const placement = buildHerdrSeatPlacement({
-          space: context.space,
+          space: space.id,
           folder: worktree.path,
           argv,
           baseTabName,
@@ -1037,7 +1036,7 @@ async function runReviewLocked(
     decisions,
     ...await executeReview(
       decisions,
-      { repositoryId, parent: input.parent, space: input.space, dry_run: input.dry_run, gatekeeper: selected.gatekeeper, reviewer: seats.reviewer, profile,
+      { repositoryId, parent: input.parent, dry_run: input.dry_run, gatekeeper: selected.gatekeeper, reviewer: seats.reviewer, profile,
         observe: input.observe, probes, routes: selected.routes,
         alternatives: selected.alternatives,
       },
@@ -1048,7 +1047,7 @@ async function runReviewLocked(
         readPullRequestBody: pr => readGhPullRequestBody(input, pr),
         readIssueBody: issue => readGhIssueBody(input, issue),
         syncCodeGraph: worktreePath => syncWorktreeCodeGraph(worktreePath),
-        listSpaceTabs: space => herdrAppSpaceTabs(space),
+        resolveSpace: folder => resolveRepositorySpace(folder, { env }),
         placePane: placement => executeHerdrSeatPlacement(placement),
         agy: { hc: Bun.which('hc'), env },
         piStartup: { env },

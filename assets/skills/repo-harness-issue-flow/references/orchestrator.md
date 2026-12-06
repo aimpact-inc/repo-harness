@@ -53,7 +53,7 @@ Follow the three planning tiers (`ADR-0006` §4):
 - **L3 (new large modules, cross-module contract refactors, contested
   invariants):** `advisor` selects `N ∈ {1, 2, 3}` members from
   `{fable, carbon, astra}` and triggers `rh seats council --issue <n>
-  --members <csv> [--parent <n>] [--space <id>] [--question <focus>]`
+  --members <csv> [--parent <n>] [--question <focus>]`
   (`advisor.md` §1.1), writing blind proposals to
   `/tmp/rh-council/<repo>/issue-<n>-<member>.md` and synthesizing one
   unified proposal for you.
@@ -155,7 +155,7 @@ shape).
 Follow `coordinator-gh.md` §7 for decision-complete dispatch packets, bundle
 tier/route rules and writer claims. Local Herdr-seat dispatch:
 
-- **Automated dispatch.** `rh board dispatch --parent <n> --space <id>` starts
+- **Automated dispatch.** `rh board dispatch --parent <n>` starts
   one seat, one worktree and one tab for each ready unit of the plan, and
   posts the claim on each open issue of the unit, with the required fields in
   `templates.md` § issue claim and, for a bundle, the `Issues:` line. A unit
@@ -245,9 +245,11 @@ tier/route rules and writer claims. Local Herdr-seat dispatch:
   a Herdr.app pane, so the owner can see its progress: prefer `rh board
   dispatch`, `rh board review`, `rh seats council`, or `rh seats launch <seat>
   --cwd <worktree> --task <packet>` with the label flags of `rh seats argv`
-  for a standalone issue, a fix round or a stacked writer. `rh seats launch`
-  takes the space from `--space` or from the `herdr.space` label of your own
-  terminal, reads the space layout with `herdr-app ls`, and joins a matching
+  for a standalone issue, a fix round or a stacked writer. Every launch
+  selects the space itself (`rh seats space`): the local space whose folder is
+  in the repository of the seat cwd. Herdr names a space after its first
+  terminal, so never pick a space by its name; there is no `--space` option.
+  The launch reads the space layout with `herdr-app ls`, and joins a matching
   `< 3` pane tab via `hc run --bg --keep --no-parent --cwd <worktree> --label
   herdr.space=<id> --label herdr.tab=<tab>` (so `terminal.cwd` equals the
   worktree) or opens `<base>`, `<base> 2`, `<base> 3` via `tab.new`, failing
@@ -278,9 +280,8 @@ tier/route rules and writer claims. Local Herdr-seat dispatch:
   cannot open a seat tab and does not fall back to a headless terminal. Run
   the dispatch and launch commands on the machine that runs Herdr.app. The
   launch builds the seat argv and reads the worktree on that machine, so keep
-  the worktrees and the rh install there too. A `--space <machine>/sp...`
-  space starts its terminals on the other machine; use it only when that
-  machine has the same worktree path and the same rh and bun paths.
+  the worktrees and the rh install there too. A launch never selects a space
+  of another machine.
 
 ### 7.1 Quota check
 
@@ -303,8 +304,8 @@ route line names the fallback seat, and `rh seats launch gatekeeper
 --repository-id <id> --pr <n> --cwd <worktree> --task <packet>` opens it.
 Never start a seat with an argv that `rh seats argv` did not print, and
 never outside a Herdr.app tab.
-`rh board dispatch --parent <n> --space <id>` applies this step to every ready issue of the plan: it reads the `route:<class>` label of each issue (and `touches:credentials`), starts the worktree, posts the claim and opens the worker tab. `--dry-run` prints the decisions only. An issue without one `route:<class>` label is reported and not dispatched.
-`rh board review --parent <n> --space <id>` starts the `gatekeeper` (`Sol`) and/or `reviewer` (`Opus`) seats for ready pull requests with green `Required / CI` and for non-stacked, unheld Medium/High draft pull requests targeting the default branch (`main`) whose current head passes the four fast CI checks (`Select test coverage`, `State boundaries`, `Typecheck`, `LedgerEnforcement`). Ready-first PRs in downstream repositories lacking those four fast checks and `ready_for_review` handling, and non-stacked PRs targeting non-default maintenance/release branches (`base_ref !== default_branch`, which `reviewGateSkip` classifies as stacked drafts), require green `Required / CI` on a ready PR. Stacked consumer draft PRs stay skipped as `draft` until their producer merges. For a dual PR (an I1/I2 or I3 path in the diff or in the fix delta since the newest reviewed head, a `touches:credentials` link, or incomplete evidence) with no start marker for its head, `gatekeeper` and `reviewer` start in parallel on the same head; each carries its own `Seat: gatekeeper | reviewer` marker, so one missed seat retries without restarting the other. In round 2 or a confined round-3 fix check (`Round: 3`, `Reading: fix check`), only the seat that raised a blocking finding restarts (the passing seat runs again only when the fix delta is unobserved or touches an I1/I2 or I3 path; `acceptor.md` §2.2; `review_round_cap` stops round 4). Every other PR (Medium, High off I1/I2 paths, unknown tier, or Low without the auto-pilot Low skip) takes one seat: it prefers `gatekeeper` (`Sol`) whenever `gatekeeperFamily !== writer_family` (covering `Opus`, `Neon`, and Flash writers) and selects `reviewer` (`Opus`) when `writer_family === 'openai'` (or when `gatekeeper` cannot launch and `reviewer` differs from `writer_family`). An unknown writer family (no claim `Model:` line, an unmatched model, or linked issues that disagree) skips as `writer_family_unknown`; start one different-family reviewer seat by hand and record its `Model relation:`. `--pr <n>` reviews that pull request only. A pull request that links a plan-held issue skips as `plan_hold`. `--dry-run` prints the decisions only.
+`rh board dispatch --parent <n>` applies this step to every ready issue of the plan: it reads the `route:<class>` label of each issue (and `touches:credentials`), starts the worktree, posts the claim and opens the worker tab. `--dry-run` prints the decisions only. An issue without one `route:<class>` label is reported and not dispatched.
+`rh board review --parent <n>` starts the `gatekeeper` (`Sol`) and/or `reviewer` (`Opus`) seats for ready pull requests with green `Required / CI` and for non-stacked, unheld Medium/High draft pull requests targeting the default branch (`main`) whose current head passes the four fast CI checks (`Select test coverage`, `State boundaries`, `Typecheck`, `LedgerEnforcement`). Ready-first PRs in downstream repositories lacking those four fast checks and `ready_for_review` handling, and non-stacked PRs targeting non-default maintenance/release branches (`base_ref !== default_branch`, which `reviewGateSkip` classifies as stacked drafts), require green `Required / CI` on a ready PR. Stacked consumer draft PRs stay skipped as `draft` until their producer merges. For a dual PR (an I1/I2 or I3 path in the diff or in the fix delta since the newest reviewed head, a `touches:credentials` link, or incomplete evidence) with no start marker for its head, `gatekeeper` and `reviewer` start in parallel on the same head; each carries its own `Seat: gatekeeper | reviewer` marker, so one missed seat retries without restarting the other. In round 2 or a confined round-3 fix check (`Round: 3`, `Reading: fix check`), only the seat that raised a blocking finding restarts (the passing seat runs again only when the fix delta is unobserved or touches an I1/I2 or I3 path; `acceptor.md` §2.2; `review_round_cap` stops round 4). Every other PR (Medium, High off I1/I2 paths, unknown tier, or Low without the auto-pilot Low skip) takes one seat: it prefers `gatekeeper` (`Sol`) whenever `gatekeeperFamily !== writer_family` (covering `Opus`, `Neon`, and Flash writers) and selects `reviewer` (`Opus`) when `writer_family === 'openai'` (or when `gatekeeper` cannot launch and `reviewer` differs from `writer_family`). An unknown writer family (no claim `Model:` line, an unmatched model, or linked issues that disagree) skips as `writer_family_unknown`; start one different-family reviewer seat by hand and record its `Model relation:`. `--pr <n>` reviews that pull request only. A pull request that links a plan-held issue skips as `plan_hold`. `--dry-run` prints the decisions only.
 Apply the `explorer` line through the sub-agent call when Claude is reserved (`routing.low_quota_explorer`, default `haiku` high).
 
 Claude saving mode applies when weekly remaining quota is below
@@ -398,7 +399,7 @@ P2 `noted` resolution, and review-bot triage). Local Herdr-seat follow-up:
 - **Review seats, watcher and collection.** Give each unheld Medium/High PR
   whose review gate passes its own review seat at once with `rh board review`
   (§7.1), sending the review packet of `acceptor.md` §2.1. Start the attention
-  watcher with `rh board attention start --parent <n> --review --space <id>`
+  watcher with `rh board attention start --parent <n> --review`
   (also auto-reconciled by `advisor-timer --watch` when absent). It publishes
   PASS receipts and reports held FAIL receipts and collection errors. Close
   each PASS review pane immediately after its receipt publishes (`herdr-app do
@@ -517,13 +518,13 @@ the board. It holds no state of its own, so it cannot drift from the board.
   set `"adopts": "<advisor-plan URL>"` on the manifest/plan when adopting that
   parent-thread `advisor-plan` dispatch order across initial `plan v1` or
   superseding `plan v2`. Then dispatch approved ready units without file conflicts
-  up to the limit (§7): run `rh board dispatch --parent <n> --space <id>` when the
+  up to the limit (§7): run `rh board dispatch --parent <n>` when the
   `advisor-plan` lives on parent `<n>` (`rh board dispatch --parent <n>` honors
   an `advisor-plan`'s `ready_to_dispatch` order only when the active coordinator
   `plan` carries `Adopts: <advisor-plan URL>`; without `Adopts:`, `plan.merge_order`
   governs), or when the `advisor-plan` was posted on an owning issue outside
   parent `<n>`'s thread, resolve each `Ready to dispatch` entry to its unit in
-  the applied plan and invoke `rh board dispatch --parent <n> --space <id> --issues <unit>`
+  the applied plan and invoke `rh board dispatch --parent <n> --issues <unit>`
   in the advisor's listed order (`--issues` accepts both full declared units and
   the exact open-member list of a partially closed bundle). Never hold
   non-I1/I2/deployment standalone issues for the owner. Act on ready reviews and
@@ -565,7 +566,7 @@ the board. It holds no state of its own, so it cannot drift from the board.
   - `rh board attention --parent <n>`: queue each finding with
     its priority. Read by hand each thread that a rule lists as not
     evaluated.
-  - `rh board review --parent <n> --space <id> --dry-run`: the
+  - `rh board review --parent <n> --dry-run`: the
     PRs that are ready for review.
 - **Changes without a notice.** A claim release, an owner comment, an
   acceptance record or a CI result can change the board without a
