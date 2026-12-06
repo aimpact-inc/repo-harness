@@ -93,6 +93,21 @@ describe('rh arch', () => {
     expect(without.stderr).toContain('install_plugin_unavailable');
   });
 
+  test('slice, fitness, and snapshot-diff show help when selected and enforce the architecture plugin gate', () => {
+    const run = (env: NodeJS.ProcessEnv, ...args: string[]) => spawnSync(process.execPath, [CLI, 'arch', ...args], { cwd: ROOT, env, encoding: 'utf8', timeout: 30_000 });
+    const selected = pluginSelectionEnv(['architecture']);
+    const unselected = pluginSelectionEnv([]);
+    for (const subcommand of ['slice', 'fitness', 'snapshot-diff'] as const) {
+      const help = run(selected, subcommand, '--help');
+      expect(help.status, `${subcommand} --help: ${help.stderr}`).toBe(0);
+      expect(help.stdout).toContain(subcommand);
+
+      const gated = run(unselected, subcommand);
+      expect(gated.status).not.toBe(0);
+      expect(gated.stderr).toContain('install_plugin_unavailable');
+    }
+  });
+
   test('projection slice links the renamed base document and marks a new capability absent at base', () => {
     const root = realpathSync(moduleRepository());
     roots.push(root);

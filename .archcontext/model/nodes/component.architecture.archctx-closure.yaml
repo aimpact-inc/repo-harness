@@ -14,6 +14,7 @@ responsibilities:
   - "Report architecture debt from archctx complete at HEAD and at a base checkout, and list the debt items that are new at HEAD."
   - Build the CodeGraph index of a checkout with the CodeGraph package that archctx declares.
   - Resolve changed owned paths against the review-base merge-base and read checkpoint debt within a 3 s deadline.
+  - Run read-only architecture slice exports, semantic snapshot diffs and declarative fitness checks over native context exports.
 source:
   include:
     - src/effects/architecture/**
