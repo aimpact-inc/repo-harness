@@ -434,24 +434,6 @@ test.skipIf(process.platform === 'win32')('doctor reports matching-but-unmanaged
   }
 }, 30_000);
 
-function writeFakeCodeGraph(fakeBin: string, logFile: string): void {
-  writeExecutable(fakeBin,
-    path.join(fakeBin, 'codegraph'),
-    [
-      '#!/bin/bash',
-      'set -euo pipefail',
-      `echo "codegraph $*" >> "${logFile}"`,
-      'case "${1:-}" in',
-      '  "--version") echo "0.9.6" ;;',
-      '  "status") echo "CodeGraph Status"; echo "Index is up to date" ;;',
-      '  "init"|"sync"|"install") echo "unexpected mutation" >&2; exit 2 ;;',
-      '  *) exit 1 ;;',
-      'esac',
-      '',
-    ].join('\n'),
-  );
-}
-
 function writeFakeBunx(fakeBin: string): void {
   writeExecutable(fakeBin,
     path.join(fakeBin, 'bunx'),
@@ -776,11 +758,7 @@ describe('doctor command (Phase 1C)', () => {
       expect(ids).toContain('codex-adapter');
       expect(ids).toContain('claude-adapter');
       expect(ids).toContain('codex-trust-state');
-      expect(ids).toContain('codegraph-readiness');
-      expect(ids).not.toContain('codex-codegraph-mcp');
-      expect(ids).not.toContain('claude-codegraph-mcp');
-      expect(ids).not.toContain('antigravity-codegraph-mcp');
-      expect(ids).toContain('codegraph-index');
+      expect(ids.filter((id) => id.includes('codegraph'))).toEqual([]);
       expect(ids).toContain('security-config');
       expect(ids).toContain('typed-hook-routes');
       expect(ids).toContain('board-attention-watcher');
@@ -1104,12 +1082,12 @@ describe('doctor command (Phase 1C)', () => {
   test('registerCheck still supports additional plugin entries', () => {
     withTempHome('repo-harness-doctor', () => {
       registerCheck({
-        id: 'codegraph-test',
-        describe: 'placeholder for Phase 2 wiring',
+        id: 'custom-plugin-test',
+        describe: 'placeholder for plugin wiring',
         run: () => ({ status: 'ok', detail: 'plugin reachable' }),
       });
       const r = runDoctor(CLI_PORTS.doctor);
-      const plugin = r.checks.find((c) => c.id === 'codegraph-test');
+      const plugin = r.checks.find((c) => c.id === 'custom-plugin-test');
       expect(plugin).toBeDefined();
       expect(plugin!.status).toBe('ok');
       expect(plugin!.detail).toBe('plugin reachable');
@@ -1231,21 +1209,12 @@ describe('doctor command (Phase 1C)', () => {
     });
   }, DOCTOR_CHECK_TIMEOUT_MS);
 
-  test.skipIf(process.platform === 'win32')('CLI doctor includes CodeGraph readiness without mutating CodeGraph state', () => {
-    const envRoot = setupFakeEnvironment('repo-harness-doctor-codegraph');
+  test.skipIf(process.platform === 'win32')('CLI doctor emits zero codegraph check rows and never probes codegraph', () => {
+    const envRoot = setupFakeEnvironment('repo-harness-doctor-no-codegraph');
     const logFile = path.join(envRoot.root, 'tool.log');
     try {
-      fs.mkdirSync(path.join(envRoot.home, '.codex'), { recursive: true });
       fs.mkdirSync(envRoot.home, { recursive: true });
-      fs.writeFileSync(
-        path.join(envRoot.home, '.codex', 'config.toml'),
-        '[mcp_servers.codegraph]\ncommand = "codegraph"\n',
-      );
-      fs.writeFileSync(
-        path.join(envRoot.home, '.claude.json'),
-        JSON.stringify({ mcpServers: { codegraph: { type: 'stdio', command: 'codegraph', args: ['serve', '--mcp'] } } }),
-      );
-      writeFakeCodeGraph(envRoot.fakeBin, logFile);
+      writeExecutable(envRoot.fakeBin, path.join(envRoot.fakeBin, 'codegraph'), `#!/bin/bash\necho "codegraph $*" >> "${logFile}"\nexit 1\n`);
       writeFakeBunx(envRoot.fakeBin);
 
       const root = path.join(import.meta.dir, '..', '..');
@@ -1255,67 +1224,34 @@ describe('doctor command (Phase 1C)', () => {
         HOME: envRoot.home,
         REPO_HARNESS_HOME: path.join(envRoot.home, '.repo-harness'),
         PATH: `${envRoot.fakeBin}:${process.env.PATH ?? ''}`,
-        REPO_HARNESS_CODEGRAPH_ALLOW_REPO_LOCAL: '0',
       };
       recordPluginSelection(env);
       const doctor = () => spawnSync('bun', [path.join(root, 'src/cli/index.ts'), 'doctor', '--json'], { cwd: envRoot.root, encoding: 'utf-8', env });
       const outside = JSON.parse(doctor().stdout).checks;
-      for (const id of ['codegraph-index', 'typed-hook-routes', 'capability-registry']) {
+      for (const id of ['typed-hook-routes', 'capability-registry']) {
         expect(outside.find((entry: { id: string }) => entry.id === id)).toMatchObject({ status: 'na', detail: 'not in a git repository' });
       }
-      execSync('git init', { cwd: envRoot.root, stdio: 'ignore' });
-      fs.mkdirSync(path.join(envRoot.root, '.codegraph'));
-      const res = doctor();
+      expect(outside.filter((entry: { id: string }) => entry.id.includes('codegraph'))).toEqual([]);
 
+      execSync('git init', { cwd: envRoot.root, stdio: 'ignore' });
+      const res = doctor();
       expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
       const report = JSON.parse(res.stdout);
-      const codegraph = report.checks.find((entry: { id: string }) => entry.id === 'codegraph-readiness');
-      expect(codegraph).toBeDefined();
-      expect(codegraph.status).toBe('warn');
-      expect(codegraph.detail).toContain('source=global');
-      expect(codegraph.detail).toContain('remediation=bun install');
-      expect(codegraph.detail).not.toContain('claude-mcp=');
-      expect(codegraph.detail).not.toContain('codex-mcp=');
-      expect(report.checks.find((entry: { id: string }) => entry.id === 'codex-codegraph-mcp')).toBeUndefined();
-      expect(report.checks.find((entry: { id: string }) => entry.id === 'claude-codegraph-mcp')).toBeUndefined();
-      expect(report.checks.find((entry: { id: string }) => entry.id === 'antigravity-codegraph-mcp')).toBeUndefined();
-      expect(res.stdout).not.toContain('rh arch codegraph configure');
-      expect(res.stdout).not.toContain('--configure-codegraph');
-      const index = report.checks.find((entry: { id: string }) => entry.id === 'codegraph-index');
-      expect(index.status).toBe('ok');
+      expect(report.checks.filter((entry: { id: string }) => entry.id.includes('codegraph'))).toEqual([]);
+      expect(res.stdout).not.toContain('rh arch codegraph');
+      expect(fs.existsSync(logFile)).toBe(false);
 
-      // With local CodeGraph CLI and healthy index, doctor reports codegraph-readiness=ok even when all host MCP configs are absent.
-      fs.rmSync(path.join(envRoot.home, '.codex', 'config.toml'));
-      fs.rmSync(path.join(envRoot.home, '.claude.json'));
-      const localRes = spawnSync('bun', [path.join(root, 'src/cli/index.ts'), 'doctor', '--json'], {
-        cwd: envRoot.root,
-        encoding: 'utf-8',
-        env: { ...env, REPO_HARNESS_CODEGRAPH_ALLOW_REPO_LOCAL: '1', REPO_HARNESS_CODEGRAPH_LOCAL_BIN: path.join(envRoot.fakeBin, 'codegraph') },
-      });
-      expect(localRes.status, `${localRes.stdout}\n${localRes.stderr}`).toBe(0);
-      const localReport = JSON.parse(localRes.stdout);
-      expect(localReport.checks.find((entry: { id: string }) => entry.id === 'codegraph-readiness')?.status).toBe('ok');
-      expect(localRes.stdout).not.toContain('rh arch codegraph configure');
-      expect(localRes.stdout).not.toContain('--configure-codegraph');
-
-      const log = fs.readFileSync(logFile, 'utf-8');
-      expect(log).toContain('codegraph --version');
-      expect(log).toContain('codegraph status .');
-      expect(log).not.toContain('codegraph init');
-      expect(log).not.toContain('codegraph sync');
-      expect(log).not.toContain('codegraph install');
-
-      // A selection without architecture has no CodeGraph: one na row replaces the CodeGraph checks and doctor probes nothing.
-      fs.rmSync(logFile);
+      // A selection without architecture emits architecture-projection=na and still zero codegraph rows.
       const statePath = installStateFixturePath(env);
       fs.mkdirSync(path.dirname(statePath), { recursive: true });
       fs.writeFileSync(statePath, JSON.stringify({ protocol: 5, ...versions(['product']), selection: ['product'], transaction_id: 'doctor',
         applied_at: '2026-11-01T00:00:00.000Z', previous: null }));
-      const unselected = JSON.parse(doctor().stdout).checks
-        .filter((entry: { id: string }) => ['codegraph', 'codegraph-readiness', 'codex-codegraph-mcp', 'claude-codegraph-mcp', 'codegraph-index'].includes(entry.id))
-        .map(({ id, status, detail }: { id: string; status: string; detail: string }) => ({ id, status, detail }));
-      expect(unselected).toEqual([{ id: 'codegraph', status: 'na',
-        detail: 'the architecture plugin is not selected; run: rh install --plugins architecture,product' }]);
+      const unselectedReport = JSON.parse(doctor().stdout);
+      expect(unselectedReport.checks.filter((entry: { id: string }) => entry.id.includes('codegraph'))).toEqual([]);
+      expect(unselectedReport.checks.find((entry: { id: string }) => entry.id === 'architecture-projection')).toMatchObject({
+        status: 'na',
+        detail: expect.stringContaining('the architecture plugin is not selected; run: rh install --plugins architecture,product'),
+      });
       expect(fs.existsSync(logFile)).toBe(false);
     } finally {
       fs.rmSync(envRoot.root, { recursive: true, force: true });

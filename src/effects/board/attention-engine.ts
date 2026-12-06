@@ -12,7 +12,7 @@ import type { BoardReapResultV1 } from '../../core/board/reap';
 import { BoardSourceError } from '../../core/board/source';
 import type { PublicationMergeFailure } from '../publication/merge-executor';
 import { isBlockedByIgnoredWorktreeReason, type BoardCloseoutV1 } from './closeout';
-import { BoardCollectError, GhOutputLimitError } from './collect';
+import { BoardCollectError, GhOutputLimitError } from './collect-gh';
 import type { BoardMergeResultV1 } from './merge';
 
 /**

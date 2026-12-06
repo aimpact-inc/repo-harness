@@ -129,7 +129,7 @@ describe("gitignore managed block .repo-harness rule", () => {
         ".ai/harness/chatgpt/delegations/stamp-slug/bundle/brief.md", // repo-harness-chatgpt delegate skill
         ".ai/harness/chatgpt/sessions/session-id/meta.json", // chatgpt-browser session-store.ts
         ".ai/harness/handoff/gptpro/gptpro-stamp-slug.md", // repo-harness-chatgpt delegate skill
-        ".ai/harness/mcp/index-events.jsonl", // mcp general-repo-access.ts
+        ".ai/harness/mcp/metrics.jsonl", // mcp metrics log
         ".ai/harness/backups/fs-transaction/entry", // fs-transaction.ts BACKUP_ROOT
         ".archcontext/refactor-decisions/recommendation.0123456789abcdef.json.tmp-123-456", // archctx atomic decision write temp
         ".archcontext/refactor-decisions/private.env", // unrelated local secret must stay ignored (I1)

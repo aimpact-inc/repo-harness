@@ -16,7 +16,7 @@ import {
 
 /**
  * Changed paths, owners, dependents and the model delta read only commits and
- * need no clean checkout. `flow_steps` uses the worktree CodeGraph index;
+ * need no clean checkout. `flow_steps` uses the worktree code-facts index;
  * archctx reports unknown when its facts are missing or do not match the commit.
  * A first-parent history that starts after midnight has no base commit;
  * `archctx_failed`: archctx did not run, or its answer broke its contract or the map's grammar;
@@ -24,7 +24,7 @@ import {
  */
 export const ARCHITECTURE_CHANGE_REASONS = ['git_read_failed', 'history_starts_today', 'archctx_failed', 'path_not_public'] as const;
 export type ArchitectureChangeReason = typeof ARCHITECTURE_CHANGE_REASONS[number];
-/** Each violation check reads the worktree model and the CodeGraph index, as import counts do. */
+/** Each violation check reads the worktree model and the code-facts index, as import counts do. */
 export const ARCHITECTURE_VIOLATION_REASONS = [...ARCHITECTURE_MAP_DEPENDENCY_REASONS, 'archctx_failed'] as const;
 export type ArchitectureViolationReason = typeof ARCHITECTURE_VIOLATION_REASONS[number];
 /** The tests collector's own reasons, a projection gap, or a projection that names a capability the map does not have. */
@@ -183,7 +183,7 @@ export interface ArchitectureAnchorFindingV1 {
 export interface ArchitectureViolationsLayerV1 {
   /** `archctx debt`: unowned and contested paths, stale model anchors. */
   readonly debt: Section<{ readonly items: readonly ArchitectureDebtItemV1[] }, ArchitectureViolationReason>;
-  /** Flow proofs from the existing CodeGraph index; the check writes no index. */
+  /** Flow proofs from the existing code-facts index; the check writes no index. */
   readonly flows: Section<ArchitectureFlowProofsV1, ArchitectureViolationReason> | ArchctxRefusalV1;
   /** `archctx docs anchors`: citations in human-written module docs that no longer match the code. */
   readonly anchors: Section<{ readonly citations: number; readonly nodes: readonly { readonly id: string; readonly findings: readonly ArchitectureAnchorFindingV1[] }[] }, ArchitectureViolationReason>;

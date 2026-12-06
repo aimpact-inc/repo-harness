@@ -1,6 +1,6 @@
 /**
  * A test process is a process entry: it registers the providers that the hook
- * root registers. Tests of the CLI root's CodeGraph doctor port import that root.
+ * root registers.
  */
 import { registerArchitecturePorts } from "../src/core/architecture/contracts";
 import { ARCHITECTURE_PROVIDERS } from "../src/effects/architecture/providers";

@@ -17,7 +17,10 @@ import {
   type BoardSubIssueReadV1,
 } from '../../core/board/source';
 import { normalizeCapabilityPath } from '../../core/capabilities/registry';
-import { BoardCollectError, readBlockedBy, readIssueComments, readOpenPullRequests, readParent, readPullRequests, type GhInput } from './collect';
+import { BoardCollectError, type GhInput } from './collect-gh';
+import { readBlockedBy, readIssueComments, readOpenPullRequests } from './collect-github';
+import { readParent } from './collect-parent';
+import { readPullRequests } from './collect-pull-requests';
 import { readBoardOpenIssues } from './parents';
 
 const OPEN_ISSUE_LIMIT = 500;

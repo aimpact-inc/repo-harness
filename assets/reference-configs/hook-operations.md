@@ -386,7 +386,7 @@ No changed owned path means no checkpoint call. The old manifest history subject
 in `state resolve` stays unchanged; it does not set the notice base.
 
 The package-local `checkpoint --changed-path <path>... --json` has a 3 s deadline.
-It needs no CodeGraph index. Scoped ownership (`unowned-path`, `ambiguous-owner`),
+It needs no code-facts index. Scoped ownership (`unowned-path`, `ambiguous-owner`),
 citation (`stale-anchor`), and state-machine (`state-machine-rule`,
 `state-machine-stale`) debt items reach the session. Checkpoint receives only
 owned changed paths. An ambiguous owner stops the ownership resolve before
@@ -475,8 +475,8 @@ rh arch debt --json --base origin/main
 
 ArchContext compares the debt at HEAD and at the resolved base. It reports
 introduced and resolved items when the corresponding check on the other side
-has complete coverage. A valid comparison exits 0, including when CodeGraph
-is unavailable or another check has a coverage gap. The JSON lists the gaps
+has complete coverage. A valid comparison exits 0, including when code facts
+are unavailable or another check has a coverage gap. The JSON lists the gaps
 in `head.debt.coverageReasonCodes` and `base.coverageReasonCodes`. An unresolvable
 base or a failed comparison exits 1 and reports the reason on stderr.
 

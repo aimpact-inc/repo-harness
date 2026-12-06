@@ -33,9 +33,6 @@ export interface McpAuditEntry {
   operation?: string;
   relativePaths?: string[];
   mutationId?: string;
-  indexInvalidationId?: string;
-  indexEventId?: string;
-  indexState?: string;
   fileHashes?: {
     before_sha256?: string | null;
     after_sha256?: string | null;

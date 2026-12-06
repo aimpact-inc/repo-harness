@@ -2,7 +2,7 @@
 // vocabulary of every install surface. Pure data and pure functions, so the
 // skill catalog, the installer and the shell adapter read one authority.
 // Skill packages name their owner in assets/skill-commands/manifest.json; the
-// installer maps the other surfaces (Pi registration, CodeGraph projection,
+// installer maps the other surfaces (Pi registration,
 // fleet files, adapters) through `ownerForInstallPath`.
 
 /** Sorted. Each id owns a real install surface (a skill, a host file or a guarded command) or a real host probe today (#1287 step 2). */

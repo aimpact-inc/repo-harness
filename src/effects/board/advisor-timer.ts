@@ -9,7 +9,7 @@ import { withExclusiveDirectoryLock } from '../locking/exclusive-directory-lock'
 import { hcEvents } from '../terminal/herdr-core';
 import type { AdvisorTimerTickResultV1 } from './attention-autopilot';
 import { sleepFor } from './attention-window';
-import { BoardCollectError } from './collect';
+import { BoardCollectError } from './collect-gh';
 import {
   appendAdvisorTimerLog,
   checkAdvisorTimerLogStall,

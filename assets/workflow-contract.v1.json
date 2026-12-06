@@ -1902,10 +1902,9 @@
           "ownership": "user_local",
           "paths": [
             "_ref/",
-            ".codegraph/",
             "_ops/"
           ],
-          "summary": "Never migrate, delete, or vendor ignored external references, local CodeGraph indexes, private operations state, secrets, or local environment values."
+          "summary": "Never migrate, delete, or vendor ignored external references, private operations state, secrets, or local environment values."
         },
         {
           "id": "legacy-tasks-research-notes",
@@ -2894,7 +2893,6 @@
     "_ops/",
     "node_modules/",
     ".DS_Store",
-    ".codegraph/",
     "evals/benchmark.md",
     ".codex/",
     ".claude/settings.local.json",

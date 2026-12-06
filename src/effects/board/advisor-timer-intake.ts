@@ -28,15 +28,14 @@ import {
   type BoardCommentPageV1,
   type BoardOpenIssueSummaryV1,
 } from '../../core/board/source';
+import { BoardCollectError, type GhCallResult } from './collect-gh';
 import {
-  BoardCollectError,
   readBlockedBy,
   readCommitCheckStates,
   readIssueComments,
   readIssueLabelers,
   readOpenPullRequests,
-  type GhCallResult,
-} from './collect';
+} from './collect-github';
 import { readCollaboratorWritePermission } from './collaborator-permission';
 
 export interface ScanStandaloneIntakeCandidatesInput {

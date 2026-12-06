@@ -24,7 +24,8 @@ import { isManagedWorktreePath, managedWorktreeRoot } from '../git/managed-workt
 import { withoutRepositorySelectingGitEnv } from '../git/runner';
 import { entries, protectsCwd } from '../state/coordination-worktree-topology';
 import { commonDirectory, foregroundKeepReason, type MergedPrHeadProof } from './closeout';
-import { BoardCollectError, GH_MAX_BUFFER_BYTES, readLocalRepositoryIdAsync, type GhAsyncRunner } from './collect';
+import { BoardCollectError, GH_MAX_BUFFER_BYTES, type GhAsyncRunner } from './collect-gh';
+import { readLocalRepositoryIdAsync } from './collect-github';
 import { readBoardWorkerCapacity } from './attention-autopilot';
 
 export interface BoardReapInput {

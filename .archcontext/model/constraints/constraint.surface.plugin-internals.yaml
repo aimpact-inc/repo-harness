@@ -12,7 +12,6 @@ rule:
   type: forbid-dependency
   targets:
     - capability.runtime-harness.architecture
-    - capability.verification.codegraph-readiness
     - capability.runtime-harness.task-agent-host
     - capability.runtime-harness.refactor-program
   allowedTargets:

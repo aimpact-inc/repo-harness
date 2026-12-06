@@ -1,3 +1,4 @@
+import { spawnSync } from 'child_process';
 import { isManagedWorktreePath, managedWorktreeRoot } from '../git/managed-worktree';
 import type { WorktreeReason, WorktreeView } from '../../core/public-projections/worktrees';
 import { readWindowsDirectoryAncestry, worktreeProcesses, type WindowsDirectoryAncestry, type WorktreeProcess } from '../git/worktree-processes';
@@ -6,7 +7,7 @@ import { randomUUID } from 'crypto';
 import { sha256Hex } from '../../core/evidence/sha256';
 import { CHANGE_ASSESSMENT_EVIDENCE_PATH } from '../../core/review/check-records';
 import { gitExecFileSync, gitSpawnSync, withoutRepositorySelectingGitEnv } from '../git/runner';
-import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, readdirSync, rmSync, unlinkSync, mkdirSync } from 'fs';
+import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, readSync, readlinkSync, realpathSync, readdirSync, rmSync, unlinkSync, mkdirSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'path';
 import { publishFileByRename, syncDirectoryDurably } from '../atomic-append';
@@ -25,16 +26,17 @@ import { worktreeUid, assertOwnedTrashDirectory, discardWorktreeTrashApproval, d
 import { authorizedWorktreeTrashCompleted, completeAuthorizedWorktreeTrash, prepareAuthorizedWorktreeTrash, readAuthorizedWorktreeTrash, recordAuthorizedWorktreeTrashRename,
   readOwnedTrashFile, type AuthorizedWorktreeCleanup, type AuthorizedWorktreeTrashReceipt } from './worktree-trash';
 
-type Limits = { deadline?: number; gitBin?: string; closeout?: boolean; ghBin?: string;
+type Limits = { deadline?: number; gitBin?: string; bunBin?: string; closeout?: boolean; ghBin?: string;
   liveSweep?: Pick<SweepContext, 'cwd' | 'env' | 'processes'>;
   closeoutProcesses?: (deadline: number) => WorktreeProcess[] | null;
   /** Board closeout already verified the PR head and merge in the provider response. */
   closeoutMergeFromProvider?: true;
-  /** Unattended automatic closeout (I2, #4039): allow only verified self-marker, `.ci-affected-tests.json`, and fixed-name harness runtime files; keep `node_modules/`, opaque build trees, wildcard runtime outputs, symlinks, and unknown ignored files. */
+  /** Unattended automatic closeout (I2, #4039, #4044): allow only verified self-marker, `.ci-affected-tests.json`, fixed-name harness runtime files, and inventory-verified `node_modules/`; keep unproven `node_modules/`, opaque build trees, wildcard runtime outputs, symlinks, and unknown ignored files. */
   closeoutFailClosedOnIgnored?: boolean;
   previewObjects?: { directory: string; alternates: string };
 };
 function gitBinary(limits: Limits): string { return limits.gitBin ?? configuredGitBinary(); }
+function bunBinary(limits: Limits): string { return limits.bunBin ?? (process.env.REPO_HARNESS_BUN_BIN || process.execPath); }
 function timeout(limits: Limits): number | undefined {
   if (limits.deadline === undefined) return undefined;
   const remaining = limits.deadline - Date.now();
@@ -46,6 +48,10 @@ function git(root: string, args: string[], limits: Limits = {}): string {
 }
 
 const REGENERABLE_TREES = new Set(['node_modules/', 'dist/', 'build/', 'coverage/', '.next/']);
+export const NODE_MODULES_INSTALL_RECEIPT_FILE = '.rh-install-receipt.json';
+const BUN_LOCKFILES = ['bun.lock', 'bun.lockb'] as const;
+const INSTALL_LIFECYCLE_SCRIPTS = ['preinstall', 'install', 'postinstall', 'prepare', 'preprepare', 'postprepare'] as const;
+const INVENTORY_HASH_BUFFER_BYTES = 256 * 1024;
 const BLOCKED_IGNORED_WORKTREE_PREFIX = 'cleanup blocked by ignored worktree data:';
 const UNATTENDED_BLOCKED_IGNORED_WORKTREE_PREFIX = 'unattended closeout blocked by ignored worktree data:';
 const OUTPUT_CONTAINERS = new Set(['.archcontext/', '.ai/', '.ai/harness/', '.ai/harness/evidence/',
@@ -106,6 +112,305 @@ function isRegenerableOutput(worktree: string, entry: string, unattended = false
     && isRealPath(worktree, entry, 'file');
 }
 
+export interface NodeModulesInstallReceiptV1 {
+  readonly version: 1;
+  readonly package_manager: 'bun';
+  readonly lockfile: 'bun.lock' | 'bun.lockb';
+  readonly lockfile_sha256: string;
+  readonly entry_count: number;
+  readonly inventory_sha256: string;
+}
+
+export interface NodeModulesInventory {
+  readonly entry_count: number;
+  readonly inventory_sha256: string;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isTrackedRegularHeadFile(worktree: string, rel: string, limits: Limits): boolean {
+  const tree = gitSpawnSync(['--no-optional-locks', 'ls-tree', '-z', 'HEAD', '--', rel], {
+    cwd: worktree, gitBin: gitBinary(limits), env: withoutRepositorySelectingGitEnv(),
+    encoding: 'utf8', timeout: Math.min(timeout(limits) ?? Infinity, IGNORED_GIT_TIMEOUT_MS),
+  });
+  if (tree.error || tree.status !== 0 || tree.stderr || !tree.stdout.endsWith('\0')) return false;
+  const record = tree.stdout.slice(0, -1);
+  if (record.includes('\0')) return false;
+  const match = /^(100644|100755) blob ([0-9a-f]{40}|[0-9a-f]{64})\t(.+)$/u.exec(record);
+  return Boolean(match && match[3] === rel);
+}
+
+/** Return the worktree file bytes only when `rel` is tracked at HEAD and clean under Git's checkout filters. */
+function readCleanTrackedRegularFile(worktree: string, rel: string, limits: Limits): Buffer | null {
+  if (!isTrackedRegularHeadFile(worktree, rel, limits)) return null;
+  if (!isRealPath(worktree, rel, 'file')) return null;
+  const diff = gitSpawnSync(['--no-optional-locks', 'diff', '--quiet', 'HEAD', '--', rel], {
+    cwd: worktree, gitBin: gitBinary(limits), env: withoutRepositorySelectingGitEnv(),
+    encoding: 'utf8', timeout: Math.min(timeout(limits) ?? Infinity, IGNORED_GIT_TIMEOUT_MS),
+  });
+  if (diff.error || diff.status !== 0 || diff.stderr) return null;
+  return readFileSync(join(worktree, rel));
+}
+
+function hasBindingGyp(packageDir: string): boolean {
+  try {
+    lstatSync(join(packageDir, 'binding.gyp'));
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ENOENT';
+  }
+}
+
+function manifestAllowsReceipt(raw: string, packageDir: string): { safe: boolean; hasWorkspaces: boolean } {
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { return { safe: false, hasWorkspaces: false }; }
+  if (!isPlainRecord(parsed)) return { safe: false, hasWorkspaces: false };
+  if (parsed.scripts !== undefined) {
+    if (!isPlainRecord(parsed.scripts)) return { safe: false, hasWorkspaces: false };
+    for (const hook of INSTALL_LIFECYCLE_SCRIPTS) {
+      if (Object.prototype.hasOwnProperty.call(parsed.scripts, hook) && parsed.scripts[hook] !== undefined) {
+        return { safe: false, hasWorkspaces: false };
+      }
+    }
+  }
+  if (hasBindingGyp(packageDir)) {
+    return { safe: false, hasWorkspaces: false };
+  }
+  if (parsed.trustedDependencies !== undefined) {
+    if (!Array.isArray(parsed.trustedDependencies) || parsed.trustedDependencies.length > 0) {
+      return { safe: false, hasWorkspaces: false };
+    }
+  }
+  const workspaces = parsed.workspaces;
+  let hasWorkspaces = false;
+  if (workspaces !== undefined) {
+    if (Array.isArray(workspaces)) hasWorkspaces = workspaces.length > 0;
+    else if (isPlainRecord(workspaces) && Array.isArray(workspaces.packages)) hasWorkspaces = workspaces.packages.length > 0;
+    else return { safe: false, hasWorkspaces: false };
+  }
+  return { safe: true, hasWorkspaces };
+}
+
+function hasNoTrustedBunDependencies(canonicalWorktree: string, limits: Limits): boolean {
+  const result = spawnSync(bunBinary(limits), ['pm', 'ls', '--all', '--trusted'], {
+    cwd: canonicalWorktree,
+    env: withoutRepositorySelectingGitEnv(),
+    encoding: 'utf8',
+    timeout: Math.min(timeout(limits) ?? Infinity, IGNORED_GIT_TIMEOUT_MS),
+  });
+  if (result.error || result.status !== 0 || (result.stderr ?? '').trim() !== '') return false;
+  const lines = (result.stdout ?? '')
+    .split(/\r?\n/u)
+    .map(line => line.trim())
+    .filter(line => line.length > 0);
+  if (lines.length === 0) return true;
+  if (lines.length !== 1) return false;
+  const headerSuffix = ' node_modules';
+  const line = lines[0]!;
+  if (!line.endsWith(headerSuffix)) return false;
+  return comparablePath(line.slice(0, -headerSuffix.length)) === comparablePath(canonicalWorktree);
+}
+
+/**
+ * Certify an install only when neither root/workspace manifests nor Bun's trusted dependency tree
+ * (`bun pm ls --all --trusted`) could have executed an install lifecycle hook. Fails closed if uncertain.
+ */
+function canCertifyInstallWithoutLifecycleHooks(
+  canonicalWorktree: string,
+  lockfile: 'bun.lock' | 'bun.lockb',
+  lockfileBytes: Buffer,
+  limits: Limits,
+): boolean {
+  const rootManifestBytes = readCleanTrackedRegularFile(canonicalWorktree, 'package.json', limits);
+  if (!rootManifestBytes) return false;
+  const rootCheck = manifestAllowsReceipt(rootManifestBytes.toString('utf8'), canonicalWorktree);
+  if (!rootCheck.safe) return false;
+  if (rootCheck.hasWorkspaces) {
+    if (lockfile !== 'bun.lock') return false;
+    let parsedLock: unknown;
+    try { parsedLock = Bun.JSONC.parse(lockfileBytes.toString('utf8')); } catch { return false; }
+    if (!isPlainRecord(parsedLock) || !isPlainRecord(parsedLock.workspaces)) return false;
+    for (const wsRel of Object.keys(parsedLock.workspaces)) {
+      if (wsRel === '') continue;
+      if (wsRel.startsWith('/') || wsRel.includes('\\') || wsRel.split('/').some(part => part === '' || part === '.' || part === '..')) {
+        return false;
+      }
+      const wsManifestBytes = readCleanTrackedRegularFile(canonicalWorktree, `${wsRel}/package.json`, limits);
+      if (!wsManifestBytes) return false;
+      if (!manifestAllowsReceipt(wsManifestBytes.toString('utf8'), join(canonicalWorktree, wsRel)).safe) return false;
+    }
+  }
+  return hasNoTrustedBunDependencies(canonicalWorktree, limits);
+}
+
+function hashRegularFileSha256(path: string, buffer: Buffer, hasher: Bun.CryptoHasher): string | null {
+  const fd = openSync(path, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+  try {
+    if (!fstatSync(fd).isFile()) return null;
+    let bytesRead = 0;
+    while ((bytesRead = readSync(fd, buffer, 0, buffer.length, null)) > 0) {
+      hasher.update(bytesRead === buffer.length ? buffer : buffer.subarray(0, bytesRead));
+    }
+    return hasher.digest('hex');
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function isSymlinkWithinWorktree(entryPath: string, canonicalWorktree: string): boolean {
+  try {
+    const resolvedTarget = realpathSync(entryPath);
+    return protectsCwd(canonicalWorktree, resolvedTarget);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Walk `node_modules/` with `lstatSync` without following symlinks and digest the sorted entry inventory
+ * (including permission mode bits for files/dirs and content SHA-256 for regular files).
+ * When `verifySymlinksInWorktree` is true, any link whose realpath fails or leaves the canonical checkout refuses.
+ */
+export function computeNodeModulesInventory(
+  canonicalWorktree: string,
+  nodeModulesRoot: string,
+  limits: Limits = {},
+  verifySymlinksInWorktree = false,
+): NodeModulesInventory | null {
+  const records: Array<{ rel: string; line: string }> = [];
+  const stack: Array<{ dir: string; relDir: string }> = [{ dir: nodeModulesRoot, relDir: '' }];
+  const ioBuffer = Buffer.allocUnsafe(INVENTORY_HASH_BUFFER_BYTES);
+  const fileHasher = new Bun.CryptoHasher('sha256');
+  while (stack.length > 0) {
+    timeout(limits);
+    const { dir, relDir } = stack.pop()!;
+    for (const name of readdirSync(dir)) {
+      if (relDir === '' && name === NODE_MODULES_INSTALL_RECEIPT_FILE) continue;
+      const rel = relDir ? `${relDir}/${name}` : name;
+      const entryPath = join(dir, name);
+      const stat = lstatSync(entryPath);
+      if (stat.isSymbolicLink()) {
+        if (verifySymlinksInWorktree && !isSymlinkWithinWorktree(entryPath, canonicalWorktree)) return null;
+        records.push({ rel, line: JSON.stringify([rel, 'symlink', readlinkSync(entryPath)]) });
+        continue;
+      }
+      if (stat.isDirectory()) {
+        records.push({ rel, line: JSON.stringify([rel, 'dir', stat.mode & 0o7777]) });
+        stack.push({ dir: entryPath, relDir: rel });
+        continue;
+      }
+      if (stat.isFile()) {
+        if (limits.deadline !== undefined) timeout(limits);
+        if (!Number.isFinite(stat.size) || !Number.isFinite(stat.mtimeMs)) return null;
+        const contentSha256 = hashRegularFileSha256(entryPath, ioBuffer, fileHasher);
+        if (contentSha256 === null) return null;
+        records.push({
+          rel,
+          line: JSON.stringify([rel, 'file', stat.size, stat.mtimeMs, stat.mode & 0o7777, contentSha256]),
+        });
+        continue;
+      }
+      return null;
+    }
+  }
+  records.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
+  const payload = records.map(record => `${record.line}\n`).join('');
+  return { entry_count: records.length, inventory_sha256: sha256Hex(payload) };
+}
+
+function parseNodeModulesInstallReceipt(raw: string): NodeModulesInstallReceiptV1 | null {
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { return null; }
+  if (!isPlainRecord(parsed)) return null;
+  if (Object.keys(parsed).length !== 6) return null;
+  if (parsed.version !== 1 || parsed.package_manager !== 'bun') return null;
+  if (parsed.lockfile !== 'bun.lock' && parsed.lockfile !== 'bun.lockb') return null;
+  if (typeof parsed.lockfile_sha256 !== 'string' || !/^[0-9a-f]{64}$/u.test(parsed.lockfile_sha256)) return null;
+  if (typeof parsed.entry_count !== 'number' || !Number.isSafeInteger(parsed.entry_count) || parsed.entry_count < 0) return null;
+  if (typeof parsed.inventory_sha256 !== 'string' || !/^[0-9a-f]{64}$/u.test(parsed.inventory_sha256)) return null;
+  return {
+    version: 1,
+    package_manager: 'bun',
+    lockfile: parsed.lockfile,
+    lockfile_sha256: parsed.lockfile_sha256,
+    entry_count: parsed.entry_count,
+    inventory_sha256: parsed.inventory_sha256,
+  };
+}
+
+/**
+ * Record Bun install provenance and tree inventory inside `node_modules/` strictly after `bun install --frozen-lockfile` exits 0.
+ * Creates the receipt exclusively (`wx`) so an existing install output is never overwritten; warns and returns null if present.
+ */
+export function writeNodeModulesInstallReceipt(worktree: string, limits: Limits = {}): NodeModulesInstallReceiptV1 | null {
+  const canonical = checkoutPath(worktree);
+  const nodeModulesRoot = join(canonical, 'node_modules');
+  if (!existsSync(nodeModulesRoot) || !isRealPath(canonical, 'node_modules', 'dir')) return null;
+  const receiptPath = join(nodeModulesRoot, NODE_MODULES_INSTALL_RECEIPT_FILE);
+  try {
+    lstatSync(receiptPath);
+    process.stderr.write(`[ContractWorktree] warning: ${NODE_MODULES_INSTALL_RECEIPT_FILE} already exists; keeping existing file and skipping receipt\n`);
+    return null;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  let matchedLockfile: 'bun.lock' | 'bun.lockb' | null = null;
+  let matchedBytes: Buffer | null = null;
+  for (const candidate of BUN_LOCKFILES) {
+    const bytes = readCleanTrackedRegularFile(canonical, candidate, limits);
+    if (bytes) {
+      matchedLockfile = candidate;
+      matchedBytes = bytes;
+      break;
+    }
+  }
+  if (!matchedLockfile || !matchedBytes) return null;
+  if (!canCertifyInstallWithoutLifecycleHooks(canonical, matchedLockfile, matchedBytes, limits)) return null;
+  const inventory = computeNodeModulesInventory(canonical, nodeModulesRoot, limits, false);
+  if (!inventory) return null;
+  const receipt: NodeModulesInstallReceiptV1 = {
+    version: 1,
+    package_manager: 'bun',
+    lockfile: matchedLockfile,
+    lockfile_sha256: sha256Hex(matchedBytes),
+    entry_count: inventory.entry_count,
+    inventory_sha256: inventory.inventory_sha256,
+  };
+  try {
+    writeFileSync(receiptPath, `${JSON.stringify(receipt, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+      process.stderr.write(`[ContractWorktree] warning: ${NODE_MODULES_INSTALL_RECEIPT_FILE} already exists; keeping existing file and skipping receipt\n`);
+      return null;
+    }
+    throw error;
+  }
+  return receipt;
+}
+
+export function verifyNodeModulesInstallReceipt(worktree: string, limits: Limits = {}): boolean {
+  try {
+    if (!isRealPath(worktree, 'node_modules', 'dir')) return false;
+    const canonicalWorktree = checkoutPath(worktree);
+    const nodeModulesRoot = join(canonicalWorktree, 'node_modules');
+    const receiptPath = join(nodeModulesRoot, NODE_MODULES_INSTALL_RECEIPT_FILE);
+    const receiptStat = lstatSync(receiptPath);
+    if (!receiptStat.isFile() || receiptStat.isSymbolicLink()) return false;
+    const receipt = parseNodeModulesInstallReceipt(readFileSync(receiptPath, 'utf8'));
+    if (!receipt) return false;
+    const lockfileBytes = readCleanTrackedRegularFile(canonicalWorktree, receipt.lockfile, limits);
+    if (!lockfileBytes || sha256Hex(lockfileBytes) !== receipt.lockfile_sha256) return false;
+    const inventory = computeNodeModulesInventory(canonicalWorktree, nodeModulesRoot, limits, true);
+    if (!inventory) return false;
+    return inventory.entry_count === receipt.entry_count && inventory.inventory_sha256 === receipt.inventory_sha256;
+  } catch (error) {
+    if (error instanceof Error && error.message === 'time budget reached') throw error;
+    return false;
+  }
+}
+
 function inspectIgnoredWorktreeEntries(worktree: string, limits: Limits = {}): { count: number; blockedPaths: string[] } {
   const result = gitSpawnSync(['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z'], {
     cwd: worktree, gitBin: gitBinary(limits), env: withoutRepositorySelectingGitEnv(),
@@ -121,6 +426,7 @@ function inspectIgnoredWorktreeEntries(worktree: string, limits: Limits = {}): {
   function inspect(entry: string): void {
     timeout(limits);
     if (!unattended && REGENERABLE_TREES.has(entry) && isRealPath(worktree, entry.slice(0, -1), 'dir')) return;
+    if (unattended && entry === 'node_modules/' && verifyNodeModulesInstallReceipt(worktree, limits)) return;
     // Git can collapse these parents. Inspect their children against the same allowlist.
     const container = OUTPUT_CONTAINERS.has(entry) || CLOSEOUT_RUN_CONTAINER.test(entry) || CLOSEOUT_CHECKPOINT_CONTAINER.test(entry);
     if (container && isRealPath(worktree, entry.slice(0, -1), 'dir')) {

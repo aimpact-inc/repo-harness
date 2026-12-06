@@ -42,8 +42,7 @@ export function registerArchitecturePlugin(): void {
   if (architectureRegistered) return;
   const { ARCHITECTURE_PROVIDERS } = require('../effects/architecture/providers') as typeof import('../effects/architecture/providers');
   const { ARCHITECTURE_SETUP_PROVIDER } = require('./commands/architecture-setup') as typeof import('./commands/architecture-setup');
-  const { CODEGRAPH_PROVIDER } = require('./tools/codegraph') as typeof import('./tools/codegraph');
-  registerArchitecturePorts({ ...ARCHITECTURE_PROVIDERS, setup: ARCHITECTURE_SETUP_PROVIDER, codegraph: CODEGRAPH_PROVIDER });
+  registerArchitecturePorts({ ...ARCHITECTURE_PROVIDERS, setup: ARCHITECTURE_SETUP_PROVIDER });
   architectureRegistered = true;
 }
 

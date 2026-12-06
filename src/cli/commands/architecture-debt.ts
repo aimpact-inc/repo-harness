@@ -9,7 +9,7 @@ export function buildArchitectureDebtCommand(): Command {
     .description('Report ArchContext architecture debt at HEAD, and the debt that is new since a base ref')
     .option('--json', 'Output the debt report JSON')
     .option('--base <ref>', 'Compare with this Git ref')
-    .addHelpText('after', '\nWith --base, a valid report exits 0 even when CodeGraph is unavailable.\nJSON lists coverage gaps for HEAD and base. A failed comparison exits 1.')
+    .addHelpText('after', '\nWith --base, a valid report exits 0 even when code facts are unavailable.\nJSON lists coverage gaps for HEAD and base. A failed comparison exits 1.')
     .action(async (options: ArchitectureDebtCommandOptions) => {
       const { runArchitectureDebtCommand } = await import('./architecture-debt-report');
       runArchitectureDebtCommand(options);

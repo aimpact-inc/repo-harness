@@ -274,9 +274,9 @@ sequenceDiagram
 | primary | `workflow-engine.contract-assets` | `syncCrossReviewSkills`（`src/cli/commands/init.ts#syncCrossReviewSkills`） |
 | primary | `task-agent-host` | `legacy-worktree-cleanup.ts` 读取 task session 记录（#1357 S6 的边） |
 | archctx-closure | `hook-adapters` | `writePrivateConfiguration`（`architecture-configuration.ts:15`） |
-| cli-root | 已有 capability | `buildProgram` 注册各命令（`src/cli/index.ts:804-869`）：hook-adapters、adoption、contract-assets、codegraph-readiness、pm-dispatch、mcp-sidecar、refactor-program、operator、delegated-runs |
+| cli-root | 已有 capability | `buildProgram` 注册各命令（`src/cli/index.ts:505-575`）：hook-adapters、adoption、contract-assets、pm-dispatch、mcp-sidecar、refactor-program、operator、delegated-runs |
 
-CLI 根的扇出是真实的组合根结构，所以如实建模。`index.ts` 另外注册约 13 个命令文件（state、sprint、fleet、publication、task-agent、herdr、review、chatgpt、strategy、docs、run、tools）。集成步骤补上了这些命令的关系：workflow-state（state、sprint）、task-fleet、publication、task-agent-host（task-agent、herdr）、acceptance-review（review）、chatgpt-browser、strategy-reflection 与 root-router（docs）。run 归 contract-assets，tools 归 codegraph-readiness。
+CLI 根的扇出是真实的组合根结构，所以如实建模。`index.ts` 另外注册约 12 个命令文件（state、sprint、fleet、publication、task-agent、herdr、review、chatgpt、strategy、docs、run）。集成步骤补上了这些命令的关系：workflow-state（state、sprint）、task-fleet、publication、task-agent-host（task-agent、herdr）、acceptance-review（review）、chatgpt-browser、strategy-reflection 与 root-router（docs）。run 归 contract-assets（原 `tools` 与 `codegraph-readiness` 已随 #4058 退役）。
 
 反向边（未声明为关系，记入 Backlog）：
 

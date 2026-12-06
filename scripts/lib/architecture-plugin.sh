@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The only way a shell script starts archctx or CodeGraph. Both belong to the
+# The only way a shell script starts archctx. It belongs to the
 # architecture plugin, so a start runs only when the recorded install
 # selection includes it. The selection comes from
 # src/cli/installer/architecture-selection.ts, read once per call; this file

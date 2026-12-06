@@ -208,7 +208,7 @@ sequenceDiagram
 
 ### 3.6 开放问题
 
-- 已解决（#4055）：CodeGraph reader 适配器与所有 `codegraph-readiness` / `architecture-contracts` 关系已随 #4055 移除，`mcp serve` 不再读取 CodeGraph 端口或构造适配器。
+- 已解决（#4055）：CodeGraph reader 适配器与所有旧适配器关系已随 #4055 移除，`mcp serve` 不再读取 CodeGraph 端口或构造适配器。
 - 已解决（#1343）：`src/core/security/secret-patterns.ts` 归 `component.execution-primitives.secret-patterns`（core 层），不再归本 capability。
 
 ## 4. 历史决策记录（append-only）
@@ -246,7 +246,7 @@ sequenceDiagram
 
 ### 2026-11-06 共享部分移出 MCP 目录（#1847）
 
-- CodeGraph reader 移到 `src/cli/tools/codegraph-reader.ts`，目录与 codegraph-readiness 的归属一致。节点 id 不变。
+- CodeGraph reader 曾移到 src/cli/tools/codegraph-reader.ts（已随 #4055 删除），目录当时与 codegraph-readiness 的归属一致。节点 id 不变。
 - `src/cli/commands/mcp.ts` 归 composition 层的 CLI root，只保留命令定义和 `access set`。serve 与 doctor 动作在 `src/cli/mcp/cli-actions.ts`，动态 import 加载。
 - MCP 审计日志路径只有一份：`src/core/public-projections/mcp-audit-log.ts`。sidecar 写入，Operator 读取。
 - Bot registry 与 `bots` 命令归 `capability.workflow-engine.execution-primitives`（M1），文件不移动。

@@ -27,15 +27,14 @@ Run `rh doctor --json` and inspect the `install-profile` check (`profile` and
 ## Command Boundaries on the Cloud Profile
 
 The `cloud` profile installs `core` plus the fixed plugins `architecture` and
-`product`, the Claude hook routes, the agent fleet, Waza, Mermaid, and the
-CodeGraph CLI and MCP entry without pre-building a CodeGraph index. It refuses
+`product`, the Claude hook routes, the agent fleet, Waza, and Mermaid. It refuses
 `--plugins` and `--no-plugins`.
 
 - **Available in the container:** commands with `environment: "both"` (or
   `"cloud"`) whose `plugin` is `"core"`, `"architecture"`, or `"product"`, plus
   GitHub REST CLI calls (`gh api` REST endpoints, `gh issue create|edit|comment`,
-  `gh pr create|edit|comment`). Build the CodeGraph index on demand when a task
-  needs it (`rh init` or `rh arch codegraph ensure --init`). Worktrees created
+  `gh pr create|edit|comment`). Use `rg`, `ast-grep`, and host LSP tools for
+  code search. Worktrees created
   in the container are ephemeral and disappear when the container exits.
 - **Fail closed with `remote_only`:** commands with `environment: "local"` fail
   with exit code 1 and `remote_only` in the root `preAction` gate before any

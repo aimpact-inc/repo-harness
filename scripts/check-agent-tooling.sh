@@ -26,11 +26,10 @@ if [[ ! -d "$AGENT_FLEET_SOURCE_DIR" ]]; then
 fi
 export REPO_HARNESS_AGENT_FLEET_SOURCE_DIR="$AGENT_FLEET_SOURCE_DIR"
 
-# CodeGraph and archctx belong to the architecture plugin. The selection comes
-# from the shared shell gate, once; the report below starts their binaries only
-# for `selected`. The plugin code that runs this probe (src/cli/tools/codegraph.ts)
-# passes --architecture-selected: its process already registered the plugin,
-# also while an install applies a selection that it records only after this run.
+# archctx belongs to the architecture plugin. The selection comes from the
+# shared shell gate, once; the report below starts its binary only for
+# `selected`. Callers that already registered the plugin pass
+# --architecture-selected.
 # shellcheck source=lib/architecture-plugin.sh
 . "$package_root/scripts/lib/architecture-plugin.sh"
 probe_args=()
@@ -69,11 +68,10 @@ let jsonOutput = false;
 let checkUpdates = false;
 let strictReadiness = false;
 let probeSkillsCli = false;
-let allowWindowsRepoLocalCodegraph = false;
 let hostMode = "both";
 
 function usage() {
-  console.log(`Usage: scripts/check-agent-tooling.sh [--json] [--check-updates] [--strict-readiness] [--probe-skills-cli] [--architecture-selected] [--allow-windows-repo-local-codegraph] [--host claude|codex|both]`);
+  console.log(`Usage: scripts/check-agent-tooling.sh [--json] [--check-updates] [--strict-readiness] [--probe-skills-cli] [--architecture-selected] [--host claude|codex|both]`);
 }
 
 for (let index = 0; index < argv.length; index += 1) {
@@ -92,10 +90,6 @@ for (let index = 0; index < argv.length; index += 1) {
   }
   if (arg === "--probe-skills-cli") {
     probeSkillsCli = true;
-    continue;
-  }
-  if (arg === "--allow-windows-repo-local-codegraph") {
-    allowWindowsRepoLocalCodegraph = true;
     continue;
   }
   if (arg === "--host") {
@@ -125,9 +119,6 @@ if (!["claude", "codex", "both"].includes(hostMode)) {
 const HOME = process.env.HOME ?? os.homedir();
 const REPO_ROOT = process.cwd();
 const SELECTED_HOSTS = hostMode === "both" ? ["claude", "codex"] : [hostMode];
-const WAZA_SOURCE_REPO = "tw93/Waza";
-const WAZA_SOURCE_URL = "https://github.com/tw93/Waza.git";
-const WAZA_MANAGED_SKILLS = ["think", "hunt", "check", "health"];
 // Skills CLI reporting is opt-in, like `--check-updates`. PATH resolution is
 // cheap and always runs, so an absent binary is reported as `missing`; the
 // `ls -g --json` call itself measured 36.8s against a real global skill set
@@ -139,7 +130,6 @@ const WAZA_MANAGED_SKILLS = ["think", "hunt", "check", "health"];
 const SKILLS_CLI_COMMAND = "skills";
 const SKILLS_CLI_PROBE_ARGS = ["ls", "-g", "--json"];
 const SKILLS_CLI_PROBE_TIMEOUT_MS = 45000;
-const CODEX_AUTOMATION_SKILLS = ["health", "check", "mermaid"];
 const OBSIDIAN_RUNTIME_CONSUMER = "obsidian-memory";
 const AGENT_FLEET_SOURCE_DIR = process.env.REPO_HARNESS_AGENT_FLEET_SOURCE_DIR;
 const PACKAGE_ROOT = path.dirname(path.dirname(AGENT_FLEET_SOURCE_DIR));
@@ -149,7 +139,6 @@ const {
   resolveWindowsPathCommand: resolveSharedWindowsPathCommand,
   windowsTargetCheckoutRoots: computeWindowsTargetCheckoutRoots,
 } = require(path.join(PACKAGE_ROOT, "src", "effects", "process-windows-launcher.mjs"));
-const { rawBaseUrl: WAZA_RAW_BASE_URL, files: WAZA_SHARED_RULES } = require(path.join(PACKAGE_ROOT, "src", "core", "skill-surface", "waza-shared-rules.json"));
 // The release owns the hc floor: it protects this package's hc client code.
 const HERDR_CORE_PIN_SOURCE = "package:src/core/terminal/herdr-core-pin.json";
 const { min_version: HERDR_CORE_MIN_VERSION } = require(path.join(PACKAGE_ROOT, "src", "core", "terminal", "herdr-core-pin.json"));
@@ -157,24 +146,12 @@ const SKILL_SURFACE_MANIFEST_PATH = path.join(PACKAGE_ROOT, "assets", "skill-com
 const AGENT_FLEET_SOURCE_LABEL = "package:agents/fleet";
 const AGENT_FLEET_DEFAULT_MANAGED = ["explorer", "deep-reasoner", "harness-evaluator"];
 const AGENT_FLEET_INSTALL_COMMAND = "rh run install-agent-fleet";
-const CODEGRAPH_PACKAGE = "@colbymchenry/codegraph";
-const CODEGRAPH_GLOBAL_INSTALL_COMMAND = `bun add -g ${CODEGRAPH_PACKAGE}`;
-const CODEGRAPH_LOCAL_INSTALL_COMMAND = "bun install";
-const CODEGRAPH_ENSURE_COMMAND = [
-  "scripts/ensure-codegraph.sh",
-].find((relPath) => fs.existsSync(path.join(REPO_ROOT, relPath)));
-const CODEGRAPH_ENSURE_BASH_COMMAND = CODEGRAPH_ENSURE_COMMAND
-  ? `bash ${CODEGRAPH_ENSURE_COMMAND}`
-  : null;
 const ARCHCTX_CLI_PACKAGE = "archctx";
 const ARCHCTX_CONTRACTS_PACKAGE = "archctx-contracts";
 const ARCHCTX_MODEL_DIR = ".archcontext/model";
 const ARCHCTX_NODES_DIR = ".archcontext/model/nodes";
 const ARCHCTX_CAPABILITY_SOURCE_KEY = ".ai/harness/policy.json#context.capability_source";
 const ARCHCTX_STATUS_COMMAND = "rh arch projection status --json";
-const WAZA_STAGING_ROOT = path.join(HOME, ".agents");
-const WAZA_STAGING_DIR = path.join(WAZA_STAGING_ROOT, "skills");
-const WAZA_STAGING_RULES_DIR = path.join(WAZA_STAGING_ROOT, "rules");
 let timeoutBin;
 const HOSTS = {
   claude: {
@@ -446,464 +423,24 @@ function readFileHash(filePath) {
   }
 }
 
-function collectDirectoryHashes(dirPath) {
-  try {
-    if (!fs.statSync(dirPath).isDirectory()) return null;
-  } catch (_error) {
-    return null;
-  }
-
-  const files = {};
-  function visit(currentDir, relativeDir) {
-    let entries = [];
-    try {
-      entries = fs.readdirSync(currentDir, { withFileTypes: true });
-    } catch (_error) {
-      return;
-    }
-    for (const entry of entries) {
-      const absolutePath = path.join(currentDir, entry.name);
-      const relativePath = relativeDir ? `${relativeDir}/${entry.name}` : entry.name;
-      let stat;
-      try {
-        stat = fs.statSync(absolutePath);
-      } catch (_error) {
-        continue;
-      }
-      if (stat.isDirectory()) {
-        visit(absolutePath, relativePath);
-      } else if (stat.isFile()) {
-        files[relativePath] = sha1Buffer(fs.readFileSync(absolutePath));
-      }
+function detectSkillsCli() {
+  const skillsPath = resolvePathCommand(SKILLS_CLI_COMMAND);
+  let status = "missing";
+  if (skillsPath) {
+    status = "not-probed";
+    if (probeSkillsCli) {
+      const result = run(skillsPath, SKILLS_CLI_PROBE_ARGS, { timeoutMs: SKILLS_CLI_PROBE_TIMEOUT_MS });
+      status = result.ok ? "available" : result.timed_out ? "timed-out" : "unavailable";
     }
   }
-
-  visit(dirPath, "");
-  return files;
-}
-
-function compareFileMaps(localFiles, referenceFiles) {
-  const missing = [];
-  const extra = [];
-  const changed = [];
-  const localKeys = new Set(Object.keys(localFiles || {}));
-  const referenceKeys = new Set(Object.keys(referenceFiles || {}));
-
-  for (const key of [...referenceKeys].sort()) {
-    if (!localKeys.has(key)) {
-      missing.push(key);
-    } else if (localFiles[key] !== referenceFiles[key]) {
-      changed.push(key);
-    }
-  }
-
-  for (const key of [...localKeys].sort()) {
-    if (!referenceKeys.has(key)) {
-      extra.push(key);
-    }
-  }
-
-  return { missing, extra, changed };
-}
-
-function inspectDirectorySync(localDir, stagingDir) {
-  const localFiles = collectDirectoryHashes(localDir);
-  const stagingFiles = collectDirectoryHashes(stagingDir);
-
-  if (!localFiles && !stagingFiles) {
-    return {
-      status: "unknown",
-      missing_files: [],
-      extra_files: [],
-      changed_files: [],
-    };
-  }
-
-  if (!localFiles && stagingFiles) {
-    return {
-      status: "missing-local",
-      missing_files: Object.keys(stagingFiles).sort(),
-      extra_files: [],
-      changed_files: [],
-    };
-  }
-
-  if (localFiles && !stagingFiles) {
-    return {
-      status: "unknown",
-      missing_files: [],
-      extra_files: [],
-      changed_files: [],
-    };
-  }
-
-  const diff = compareFileMaps(localFiles, stagingFiles);
-  const clean = diff.missing.length === 0 && diff.extra.length === 0 && diff.changed.length === 0;
   return {
-    status: clean ? "synced" : "drift",
-    missing_files: diff.missing,
-    extra_files: diff.extra,
-    changed_files: diff.changed,
-  };
-}
-
-function summarizeWazaStatus(hostStatuses) {
-  const values = Object.values(hostStatuses);
-  const fullCount = values.filter((entry) => entry.status === "present").length;
-  const installedCount = values.reduce((count, entry) => count + entry.installed_skills.length, 0);
-  if (fullCount === values.length) return "present";
-  if (installedCount > 0) return "partial";
-  return "missing";
-}
-
-function fetchWazaUpstreamSkills() {
-  if (!checkUpdates) {
-    return {
-      status: "not-checked",
-      reason: "Update checks were skipped.",
-      skills: {},
-      rules: {},
-    };
-  }
-
-  const skills = {};
-  const rules = {};
-  const failures = [];
-
-  for (const skill of WAZA_MANAGED_SKILLS) {
-    const url = `${WAZA_RAW_BASE_URL}/skills/${skill}/SKILL.md`;
-    const result = run("curl", ["-fsSL", "--max-time", "5", url], { timeoutMs: 7000 });
-    if (!result.ok || !result.stdout) {
-      failures.push(`skills/${skill}/SKILL.md`);
-      continue;
-    }
-
-    skills[skill] = {
-      version: parseSkillVersion(result.stdout),
-      hash: sha1(result.stdout),
-      source_url: url,
-    };
-  }
-
-  for (const rule of WAZA_SHARED_RULES) {
-    const url = `${WAZA_RAW_BASE_URL}/rules/${rule}`;
-    const result = run("curl", ["-fsSL", "--max-time", "5", url], { timeoutMs: 7000 });
-    if (!result.ok || !result.stdout) {
-      failures.push(`rules/${rule}`);
-      continue;
-    }
-
-    rules[rule] = {
-      hash: sha1(result.stdout),
-      source_url: url,
-    };
-  }
-
-  if (failures.length > 0) {
-    return {
-      status: "unknown",
-      reason: `Unable to fetch upstream Waza files for: ${failures.join(", ")}.`,
-      skills,
-      rules,
-    };
-  }
-
-  return {
-    status: "fetched",
-    reason: "Fetched upstream Waza SKILL.md and shared rule files from GitHub raw URLs.",
-    skills,
-    rules,
-  };
-}
-
-function hostUsesStagingSkillSymlinks(host) {
-  const meta = HOSTS[host];
-  const presentSkillDirs = WAZA_MANAGED_SKILLS
-    .map((skill) => path.join(meta.skillsDir, skill))
-    .filter((skillDir) => fs.existsSync(skillDir));
-
-  if (presentSkillDirs.length === 0) return false;
-
-  const stagingRealPath = resolveRealPath(WAZA_STAGING_DIR) || WAZA_STAGING_DIR;
-  return presentSkillDirs.every((skillDir) => {
-    const realPath = resolveRealPath(skillDir);
-    return realPath
-      ? realPath.startsWith(`${WAZA_STAGING_DIR}${path.sep}`) || realPath.startsWith(`${stagingRealPath}${path.sep}`)
-      : false;
-  });
-}
-
-function resolveWazaRulePath(host, rule) {
-  const meta = HOSTS[host];
-  const hostRulesPath = path.join(path.dirname(meta.skillsDir), "rules", rule);
-  if (fs.existsSync(hostRulesPath)) return hostRulesPath;
-  if (hostUsesStagingSkillSymlinks(host)) {
-    return path.join(WAZA_STAGING_RULES_DIR, rule);
-  }
-  return hostRulesPath;
-}
-
-function wazaHostRuntimeRoot(host) {
-  return host === "claude" ? "~/.claude" : "~/.codex";
-}
-
-function buildWazaHostVerifyCommand(host) {
-  const root = wazaHostRuntimeRoot(host);
-  const skillsList = WAZA_MANAGED_SKILLS.join(" ");
-  const rulesList = WAZA_SHARED_RULES.join(" ");
-  return `for d in ${skillsList}; do diff -qr ~/.agents/skills/$d ${root}/skills/$d; done; for f in ${rulesList}; do cmp -s ~/.agents/rules/$f ${root}/rules/$f; done`;
-}
-
-function inspectWazaSharedRule(host, rule, upstreamRules) {
-  const localFile = resolveWazaRulePath(host, rule);
-  const stagingFile = path.join(WAZA_STAGING_RULES_DIR, rule);
-  const local = readFileHash(localFile);
-  const staging = readFileHash(stagingFile);
-  const upstream = upstreamRules[rule] || null;
-
-  return {
-    name: rule,
-    path: localFile,
-    real_path: resolveRealPath(localFile),
-    present: local.exists,
-    hash: local.hash,
-    staging_present: staging.exists,
-    staging_hash: staging.hash,
-    staging_sync: local.exists && staging.exists
-      ? (local.hash === staging.hash ? "synced" : "drift")
-      : staging.exists
-        ? "missing-local"
-        : "unknown",
-    upstream_hash: upstream?.hash || null,
-    stale_status: !checkUpdates
-      ? "not-checked"
-      : upstream?.hash && local.exists
-        ? (local.hash === upstream.hash ? "up-to-date" : "stale")
-        : upstream?.hash
-          ? "missing-local"
-          : "unknown",
-  };
-}
-
-function inspectWazaSkill(host, skill, skillLock, skillItems, upstreamSkills) {
-  const meta = HOSTS[host];
-  const skillDir = path.join(meta.skillsDir, skill);
-  const skillFile = path.join(skillDir, "SKILL.md");
-  const stagingFile = path.join(WAZA_STAGING_DIR, skill, "SKILL.md");
-  const stagingDir = path.join(WAZA_STAGING_DIR, skill);
-  const local = readSkillFile(skillFile);
-  const staging = readSkillFile(stagingFile);
-  const directorySync = inspectDirectorySync(skillDir, stagingDir);
-  const upstream = upstreamSkills[skill] || null;
-  let symlinkTarget = null;
-
-  try {
-    const stat = fs.lstatSync(skillDir);
-    if (stat.isSymbolicLink()) {
-      symlinkTarget = fs.readlinkSync(skillDir);
-    }
-  } catch (_error) {
-    symlinkTarget = null;
-  }
-
-  const skillCliItem = skillItems.find((item) => item.name === skill);
-  const skillCliAgents = Array.isArray(skillCliItem?.agents) ? skillCliItem.agents : [];
-  const sourceLock = skillLock?.skills?.[skill] || null;
-
-  return {
-    name: skill,
-    path: skillFile,
-    real_path: resolveRealPath(skillFile),
-    symlink_target: symlinkTarget,
-    present: local.exists,
-    version: local.version,
-    hash: local.hash,
-    source_locked: sourceLock?.source === WAZA_SOURCE_REPO,
-    source_repo: sourceLock?.source || null,
-    skills_cli_agents: skillCliAgents,
-    staging_present: staging.exists,
-    staging_version: staging.version,
-    staging_hash: staging.hash,
-    staging_sync: directorySync.status,
-    staging_missing_files: directorySync.missing_files,
-    staging_extra_files: directorySync.extra_files,
-    staging_changed_files: directorySync.changed_files,
-    upstream_version: upstream?.version || null,
-    upstream_hash: upstream?.hash || null,
-    stale_status: !checkUpdates
-      ? "not-checked"
-      : upstream?.hash && local.exists
-        ? (local.hash === upstream.hash ? "up-to-date" : "stale")
-        : upstream?.hash
-          ? "missing-local"
-          : "unknown",
-  };
-}
-
-function detectWaza() {
-  const skillLockPath = path.join(HOME, ".agents", ".skill-lock.json");
-  const skillLock = readJson(skillLockPath);
-  const skillsCliPath = resolvePathCommand(SKILLS_CLI_COMMAND);
-  const skillsResult = skillsCliPath && probeSkillsCli
-    ? run(skillsCliPath, SKILLS_CLI_PROBE_ARGS, { timeoutMs: SKILLS_CLI_PROBE_TIMEOUT_MS })
-    : null;
-  const skillItems = skillsResult?.ok ? parseJson(skillsResult.stdout) || [] : [];
-  const wazaEntries = Object.entries(skillLock?.skills || {}).filter(([, meta]) => meta?.source === WAZA_SOURCE_REPO);
-  const upstream = fetchWazaUpstreamSkills();
-  const hostStatuses = {};
-
-  for (const host of SELECTED_HOSTS) {
-    const skills = WAZA_MANAGED_SKILLS.map((skill) => inspectWazaSkill(host, skill, skillLock, skillItems, upstream.skills));
-    const sharedRules = WAZA_SHARED_RULES.map((rule) => inspectWazaSharedRule(host, rule, upstream.rules));
-    const installedSkills = skills.filter((entry) => entry.present).map((entry) => entry.name);
-    const missingSkills = skills.filter((entry) => !entry.present).map((entry) => entry.name);
-    const driftSkills = skills.filter((entry) => entry.staging_sync === "drift").map((entry) => entry.name);
-    const unsyncedSkills = skills
-      .filter((entry) => entry.staging_sync === "drift" || entry.staging_sync === "missing-local")
-      .map((entry) => entry.name);
-    const staleSkills = skills.filter((entry) => entry.stale_status === "stale").map((entry) => entry.name);
-    const installedSharedRules = sharedRules.filter((entry) => entry.present).map((entry) => entry.name);
-    const missingSharedRules = sharedRules.filter((entry) => !entry.present).map((entry) => entry.name);
-    const driftSharedRules = sharedRules.filter((entry) => entry.staging_sync === "drift").map((entry) => entry.name);
-    const unsyncedSharedRules = sharedRules
-      .filter((entry) => entry.staging_sync === "drift" || entry.staging_sync === "missing-local")
-      .map((entry) => entry.name);
-    const staleSharedRules = sharedRules
-      .filter((entry) => entry.stale_status === "stale" || entry.stale_status === "missing-local")
-      .map((entry) => entry.name);
-    const status = missingSkills.length === 0 ? "present" : installedSkills.length > 0 ? "partial" : "missing";
-    const stagingSync = status === "missing"
-      ? "missing"
-      : unsyncedSkills.length > 0 || unsyncedSharedRules.length > 0
-        ? "drift"
-        : skills.every((entry) => entry.staging_sync === "synced") && sharedRules.every((entry) => entry.staging_sync === "synced")
-          ? "synced"
-          : "unknown";
-    const staleStatus = !checkUpdates
-      ? "not-checked"
-      : staleSkills.length > 0 || staleSharedRules.length > 0
-        ? "stale"
-        : skills.every((entry) => entry.stale_status === "up-to-date") && sharedRules.every((entry) => entry.stale_status === "up-to-date")
-          ? "up-to-date"
-          : "unknown";
-    const sharedRulesStagingSync = unsyncedSharedRules.length > 0
-      ? "drift"
-      : sharedRules.every((entry) => entry.staging_sync === "synced")
-        ? "synced"
-        : "unknown";
-    const sharedRulesStaleStatus = !checkUpdates
-      ? "not-checked"
-      : staleSharedRules.length > 0
-        ? "stale"
-        : sharedRules.every((entry) => entry.stale_status === "up-to-date")
-          ? "up-to-date"
-          : "unknown";
-
-    hostStatuses[host] = {
-      label: HOSTS[host].label,
-      path: HOSTS[host].skillsDir,
-      status,
-      present: status === "present",
-      installed_skills: installedSkills,
-      missing_skills: missingSkills,
-      drift_skills: driftSkills,
-      stale_skills: staleSkills,
-      shared_rules: installedSharedRules,
-      missing_shared_rules: missingSharedRules,
-      drift_shared_rules: driftSharedRules,
-      stale_shared_rules: staleSharedRules,
-      shared_rules_staging_sync: sharedRulesStagingSync,
-      shared_rules_stale_status: sharedRulesStaleStatus,
-      versions: Object.fromEntries(skills.filter((entry) => entry.present).map((entry) => [entry.name, entry.version])),
-      staging_sync: stagingSync,
-      stale_status: staleStatus,
-      skills,
-      shared_rule_details: sharedRules,
-      reason: status === "present"
-        ? `Detected all ${WAZA_MANAGED_SKILLS.length} Waza skills for ${HOSTS[host].label} from the real host skill path.`
-        : status === "partial"
-          ? `Detected ${installedSkills.length}/${WAZA_MANAGED_SKILLS.length} Waza skills for ${HOSTS[host].label}; missing ${missingSkills.join(", ")}.`
-          : `No Waza skills detected at ${HOSTS[host].skillsDir}.`,
-    };
-  }
-
-  const staleSkillSet = new Set();
-  const staleRuleSet = new Set();
-  for (const host of Object.values(hostStatuses)) {
-    for (const skill of host.stale_skills) staleSkillSet.add(skill);
-    for (const rule of host.stale_shared_rules) staleRuleSet.add(rule);
-  }
-  const updateStatus = !checkUpdates
-    ? "not-checked"
-    : upstream.status === "unknown"
-      ? "unknown"
-      : staleSkillSet.size > 0 || staleRuleSet.size > 0
-        ? "update-available"
-        : "up-to-date";
-  const updateReason = !checkUpdates
-    ? "Update checks were skipped."
-    : upstream.status === "unknown"
-      ? upstream.reason
-      : staleSkillSet.size > 0 || staleRuleSet.size > 0
-        ? `Upstream Waza files differ for: ${[
-            ...[...staleSkillSet].sort().map((skill) => `skills/${skill}/SKILL.md`),
-            ...[...staleRuleSet].sort().map((rule) => `rules/${rule}`),
-          ].join(", ")}.`
-        : "Local Waza SKILL.md and shared rule files match upstream GitHub raw content.";
-
-  const status = summarizeWazaStatus(hostStatuses);
-  // codex is the universal Skills CLI agent; it writes the staging copy for every host mode.
-  const installCommand = "bunx skills add tw93/Waza -g -a codex -s think hunt check health -y";
-  // `rh install` re-projects the host skill links and shared rules from staging.
-  const syncCommand = `rh install --target ${hostMode}`;
-  const verifyCommand = SELECTED_HOSTS.map((host) => buildWazaHostVerifyCommand(host)).join(" && ");
-
-  return {
-    name: "waza",
+    name: "skills_cli",
     status,
-    reason: status === "present"
-      ? `Detected Waza in all requested real host paths (${SELECTED_HOSTS.join(", ")}).`
-      : status === "partial"
-        ? "Waza is installed for some requested host paths or only partially installed."
-        : "No managed Waza skills were found in the requested real host paths.",
-    source_lock_file: fs.existsSync(skillLockPath) ? skillLockPath : null,
-    source_repo: WAZA_SOURCE_REPO,
-    source_url: WAZA_SOURCE_URL,
-    managed_skills: WAZA_MANAGED_SKILLS,
-    shared_rules: WAZA_SHARED_RULES,
-    primary_host: "codex",
-    codex_primary_path: path.join(HOME, ".codex", "skills"),
-    staging_cache_path: WAZA_STAGING_DIR,
-    staging_rules_path: WAZA_STAGING_RULES_DIR,
-    host_drift_policy: "report-per-host-directory-rule-staging-and-upstream-drift",
-    skills_cli_path: skillsCliPath,
-    skills_cli_status: !skillsCliPath
-      ? "missing"
-      : !probeSkillsCli
-        ? "not-probed"
-        : skillsResult.ok
-          ? "available"
-          : skillsResult.timed_out
-            ? "timed-out"
-            : "unavailable",
-    source_lock_entries: wazaEntries.map(([name]) => name).sort(),
-    upstream_status: upstream.status,
-    upstream_reason: upstream.reason,
-    upstream_skills: upstream.skills,
-    upstream_rules: upstream.rules,
-    hosts: hostStatuses,
-    update_status: updateStatus,
-    update_reason: updateReason,
-    install_command: installCommand,
-    stage_command: installCommand,
-    sync_command: syncCommand,
-    verify_command: verifyCommand,
-    upgrade_command: `${installCommand} && ${syncCommand}`,
-    impact: {
-      complex_tasks: "unaffected",
-      simple_tasks: status === "present" ? "full" : status === "partial" ? "degraded" : "missing",
-      knowledge_tasks: "unaffected",
-    },
+    path: skillsPath,
+    owner: "external-skills-cli",
+    required: false,
+    required_for: "Mermaid external skill bootstrap; repo-harness reports this as an explicit exception boundary",
+    command: `${SKILLS_CLI_COMMAND} ${SKILLS_CLI_PROBE_ARGS.join(" ")}`,
   };
 }
 
@@ -941,7 +478,7 @@ function herdrCoreCapability() {
   return capability;
 }
 
-function detectRuntimeCapabilities(waza) {
+function detectRuntimeCapabilities(skillsCli) {
   const herdrCore = herdrCoreCapability();
   return {
     herdr_core: herdrCore,
@@ -959,19 +496,11 @@ function detectRuntimeCapabilities(waza) {
     ),
     npx: commandCapability(
       "npx",
-      "no repo-harness usage; Skills CLI bootstrap/update for Waza and Mermaid runs through bunx instead",
+      "no repo-harness usage; Skills CLI bootstrap/update for Mermaid runs through bunx instead",
       "npm-registry",
       false
     ),
-    skills_cli: {
-      name: "skills_cli",
-      status: waza.skills_cli_status,
-      path: waza.skills_cli_path,
-      owner: "external-skills-cli",
-      required: false,
-      required_for: "Waza/Mermaid external skill bootstrap; repo-harness reports this as an explicit exception boundary",
-      command: `${SKILLS_CLI_COMMAND} ${SKILLS_CLI_PROBE_ARGS.join(" ")}`,
-    },
+    skills_cli: skillsCli,
     bash: commandCapability(
       "bash",
       "repo-harness helper scripts, migration, setup checks, and contract verification wrappers",
@@ -985,52 +514,6 @@ function detectRuntimeCapabilities(waza) {
       false
     ),
     symlink: detectSymlinkCapability(),
-  };
-}
-
-function inspectCodexAutomationSkill(skill) {
-  const skillFile = path.join(HOSTS.codex.skillsDir, skill, "SKILL.md");
-  const local = readSkillFile(skillFile);
-
-  return {
-    name: skill,
-    path: skillFile,
-    real_path: resolveRealPath(skillFile),
-    present: local.exists,
-    version: local.version,
-    hash: local.hash,
-  };
-}
-
-function detectCodexAutomationProfile() {
-  const skills = CODEX_AUTOMATION_SKILLS.map((skill) => inspectCodexAutomationSkill(skill));
-  const installedSkills = skills.filter((entry) => entry.present).map((entry) => entry.name);
-  const missingSkills = skills.filter((entry) => !entry.present).map((entry) => entry.name);
-  const status = missingSkills.length === 0 ? "present" : installedSkills.length > 0 ? "partial" : "missing";
-
-  return {
-    name: "codex_automation_profile",
-    status,
-    reason: status === "present"
-      ? "Detected all required Codex automation skills from the Codex runtime path."
-      : status === "partial"
-        ? `Detected ${installedSkills.length}/${CODEX_AUTOMATION_SKILLS.length} required Codex automation skills; missing ${missingSkills.join(", ")}.`
-        : "No required Codex automation skills were found in the Codex runtime path.",
-    required_skills: CODEX_AUTOMATION_SKILLS,
-    optional_skills: [],
-    mode: "codex-runtime-reference",
-    source: HOSTS.codex.skillsDir,
-    routes: {
-      workflow_health: "waza:health",
-      review_gate: "waza:check",
-      architecture_diagram: "mermaid",
-    },
-    vendoring_policy: "do-not-vendor-skill-body",
-    installed_skills: installedSkills,
-    missing_skills: missingSkills,
-    // Waza and Mermaid mutate third-party skill roots, so only an explicit flag closes this gap.
-    install_command: `rh update --target ${hostMode} --with-external-skills`,
-    skills,
   };
 }
 
@@ -1611,227 +1094,11 @@ function detectAgentFleet() {
   };
 }
 
-function detectCodeGraphMcp(host) {
-  const meta = HOSTS[host];
-  const content = readText(meta.configPath);
-  function claudeEntryResult(entry, source) {
-    if (!entry || typeof entry !== "object") return null;
-    if (entry.alwaysLoad === true) {
-      return {
-        status: "configured",
-        always_load: true,
-        tool_search: "always-load",
-        reason: `${source} contains a codegraph MCP server entry with alwaysLoad=true.`,
-      };
-    }
-    return {
-      status: "deferred",
-      always_load: false,
-      tool_search: "deferred",
-      reason: `${source} contains a codegraph MCP server entry, but alwaysLoad is not true; Claude Code MCP Tool Search may defer CodeGraph tools.`,
-    };
-  }
-  function claudeTextFallback(source, sourcePath) {
-    return {
-      status: "deferred",
-      always_load: false,
-      tool_search: "unknown",
-      reason: `${source} contains a codegraph MCP server entry at ${sourcePath}, but alwaysLoad could not be verified.`,
-    };
-  }
-
-  if (!content) {
-    if (host === "claude") {
-      const claudeRootConfig = path.join(HOME, ".claude.json");
-      const rootJson = readJson(claudeRootConfig);
-      const rootEntry = claudeEntryResult(rootJson?.mcpServers?.codegraph, `Claude root config at ${claudeRootConfig}`);
-      if (rootEntry) return rootEntry;
-      const rootContent = readText(claudeRootConfig);
-      if (/codegraph/i.test(rootContent)) {
-        return claudeTextFallback("Claude root config", claudeRootConfig);
-      }
-    }
-
-    return {
-      status: "missing",
-      reason: `No ${meta.label} config found at ${meta.configPath}.`,
-    };
-  }
-
-  if (host === "codex") {
-    if (/\[mcp_servers\.codegraph\]/.test(content)) {
-      return {
-        status: "configured",
-        reason: "Codex config contains a codegraph MCP server entry.",
-      };
-    }
-
-    return {
-      status: "missing",
-      reason: "Codex config does not contain a codegraph MCP server entry.",
-    };
-  }
-
-  const settingsJson = readJson(meta.configPath);
-  const settingsEntry = claudeEntryResult(settingsJson?.mcpServers?.codegraph, `Claude settings at ${meta.configPath}`);
-  if (settingsEntry) return settingsEntry;
-  if (/"mcpServers"\s*:\s*{[\s\S]*"codegraph"/i.test(content)) {
-    return claudeTextFallback("Claude settings", meta.configPath);
-  }
-
-  const claudeRootConfig = path.join(HOME, ".claude.json");
-  const rootJson = readJson(claudeRootConfig);
-  const rootEntry = claudeEntryResult(rootJson?.mcpServers?.codegraph, `Claude root config at ${claudeRootConfig}`);
-  if (rootEntry) return rootEntry;
-  const rootContent = readText(claudeRootConfig);
-  if (/"mcpServers"\s*:\s*{[\s\S]*"codegraph"/i.test(rootContent)) {
-    return claudeTextFallback("Claude root config", claudeRootConfig);
-  }
-
-  return {
-    status: "missing",
-    reason: "Claude config does not contain a codegraph MCP server entry.",
-  };
-}
-
-function parseCodeGraphProjectStatus(output) {
-  if (/Not initialized/i.test(output)) return "not-initialized";
-  if (/Index is up to date/i.test(output)) return "up-to-date";
-  if (/Pending Changes/i.test(output) || /Run "codegraph sync/i.test(output)) return "stale";
-  if (/CodeGraph Status/i.test(output)) return "unknown";
-  return "unavailable";
-}
-
-function codeGraphPackageDeclared() {
-  const pkg = readJson(path.join(REPO_ROOT, "package.json"));
-  if (!pkg || typeof pkg !== "object") return false;
-  return Boolean(
-    pkg.devDependencies?.[CODEGRAPH_PACKAGE] ||
-      pkg.dependencies?.[CODEGRAPH_PACKAGE] ||
-      pkg.optionalDependencies?.[CODEGRAPH_PACKAGE]
-  );
-}
-
-function codeGraphPlatformPackageName() {
-  return `${CODEGRAPH_PACKAGE}-${process.platform}-${process.arch}`;
-}
-
-function codeGraphPlatformBundleBin() {
-  if (process.platform === "win32") return null;
-  return path.join(REPO_ROOT, "node_modules", codeGraphPlatformPackageName(), "bin", "codegraph");
-}
-
-const CODEGRAPH_PACKAGE_BIN = { packageName: CODEGRAPH_PACKAGE, binName: "codegraph" };
 const ARCHCTX_PACKAGE_BIN = { packageName: ARCHCTX_CLI_PACKAGE, binName: ARCHCTX_CLI_PACKAGE };
 
-function resolveCodeGraphBinary() {
-  const allowRepoLocal = process.env.REPO_HARNESS_CODEGRAPH_ALLOW_REPO_LOCAL !== "0";
-  const allowGlobal = process.env.REPO_HARNESS_CODEGRAPH_ALLOW_GLOBAL !== "0";
-  const localOverride = process.env.REPO_HARNESS_CODEGRAPH_LOCAL_BIN;
-  const globalOverride = process.env.REPO_HARNESS_CODEGRAPH_GLOBAL_BIN;
-
-  let localBinPath = null;
-  if (localOverride) {
-    localBinPath = resolveWindowsLaunchTarget(localOverride, {
-      allowCheckoutLocal: allowWindowsRepoLocalCodegraph,
-      packageBin: CODEGRAPH_PACKAGE_BIN,
-      label: "REPO_HARNESS_CODEGRAPH_LOCAL_BIN",
-      failOnRefusal: true,
-    })?.path ?? null;
-  }
-  // On Windows, read-only probes must never execute checkout-supplied launchers
-  // (such as tracked node_modules/.bin/codegraph.exe) from the target repository;
-  // only explicit ensure --init / --sync callers opt into checkout-local lookup.
-  if (!localBinPath && allowRepoLocal && (process.platform !== "win32" || allowWindowsRepoLocalCodegraph)) {
-    const localCandidates = [
-      codeGraphPlatformBundleBin(),
-      path.join(REPO_ROOT, "node_modules", ".bin", "codegraph"),
-    ];
-    for (const candidate of localCandidates) {
-      const resolved = resolveWindowsLaunchTarget(candidate, {
-        allowCheckoutLocal: allowWindowsRepoLocalCodegraph,
-        packageBin: CODEGRAPH_PACKAGE_BIN,
-        label: "codegraph",
-      })?.path ?? null;
-      if (resolved) {
-        localBinPath = resolved;
-        break;
-      }
-    }
-  }
-
-  let globalBinPath = null;
-  if (allowGlobal) {
-    if (globalOverride) {
-      globalBinPath = resolveWindowsLaunchTarget(globalOverride, {
-        allowCheckoutLocal: false,
-        packageBin: CODEGRAPH_PACKAGE_BIN,
-        label: "REPO_HARNESS_CODEGRAPH_GLOBAL_BIN",
-        failOnRefusal: true,
-      })?.path ?? null;
-    } else {
-      globalBinPath = resolvePathCommand("codegraph", { packageBin: CODEGRAPH_PACKAGE_BIN });
-    }
-  }
-
-  if (localBinPath) {
-    return {
-      source: "local",
-      bin_path: localBinPath,
-      local_bin_path: localBinPath,
-      global_bin_path: globalBinPath,
-      global_fallback_used: false,
-    };
-  }
-
-  if (globalBinPath) {
-    return {
-      source: "global",
-      bin_path: globalBinPath,
-      local_bin_path: null,
-      global_bin_path: globalBinPath,
-      global_fallback_used: true,
-    };
-  }
-
-  return {
-    source: "missing",
-    bin_path: null,
-    local_bin_path: null,
-    global_bin_path: null,
-    global_fallback_used: false,
-  };
-}
-
-function codeGraphProbe(binPath, args, timeoutMs, probes, options = {}) {
-  const result = run(binPath, args, { timeoutMs, allowCheckoutLocal: options.allowCheckoutLocal === true, packageBin: CODEGRAPH_PACKAGE_BIN });
-  probes.push({
-    bin_path: binPath,
-    args,
-    status: result.status,
-    signal: result.signal,
-    error: result.error,
-    error_code: result.error_code,
-    timed_out: result.timed_out,
-  });
-  return result;
-}
-
-function codeGraphVersion(binPath, probes, options = {}) {
-  if (!binPath) return null;
-  const result = codeGraphProbe(binPath, ["--version"], 1000, probes, options);
-  if (result.ok) return result.stdout.trim() || null;
-  if (result.timed_out) {
-    const retry = codeGraphProbe(binPath, ["--version"], 1000, probes, options);
-    if (retry.ok) return retry.stdout.trim() || null;
-  }
-  return null;
-}
-
 /**
- * CodeGraph and archctx belong to the architecture plugin. Without it in the
- * recorded selection their detectors report this state and resolve or run no
- * binary.
+ * archctx belongs to the architecture plugin. Without it in the recorded
+ * selection its detector reports this state and resolves or runs no binary.
  */
 function inactivePluginTool(name, managed) {
   return {
@@ -1841,133 +1108,6 @@ function inactivePluginTool(name, managed) {
     plugin: "architecture",
     readiness: "inactive",
     hook_policy: "do-not-block-hooks",
-  };
-}
-
-function detectCodeGraph(managed) {
-  if (!managed.selected) return inactivePluginTool("codegraph", managed);
-  const resolution = resolveCodeGraphBinary();
-  const cliPresent = Boolean(resolution.bin_path);
-  const allowLocalProbe = allowWindowsRepoLocalCodegraph && resolution.source === "local";
-  const probes = [];
-  const version = codeGraphVersion(resolution.bin_path, probes, { allowCheckoutLocal: allowLocalProbe });
-  const globalVersion = resolution.global_bin_path && resolution.global_bin_path !== resolution.bin_path
-    ? codeGraphVersion(resolution.global_bin_path, probes)
-    : resolution.source === "global"
-      ? version
-      : null;
-  const localVersion = resolution.source === "local" ? version : null;
-  const packageDeclared = codeGraphPackageDeclared();
-  const mcpHosts = {};
-
-  for (const host of SELECTED_HOSTS) {
-    mcpHosts[host] = {
-      label: HOSTS[host].label,
-      ...detectCodeGraphMcp(host),
-    };
-  }
-
-  const statusResult = cliPresent
-    ? codeGraphProbe(resolution.bin_path, ["status", "."], 1500, probes, { allowCheckoutLocal: allowLocalProbe })
-    : null;
-  const statusOutput = `${statusResult?.stdout || ""}\n${statusResult?.stderr || ""}`;
-  const indexPath = path.join(REPO_ROOT, ".codegraph");
-  const isDirectory = (candidate) => {
-    try { return fs.statSync(candidate).isDirectory(); } catch { return false; }
-  };
-  const indexInitialized = isDirectory(indexPath);
-  let parentIndex = null;
-  if (!indexInitialized) {
-    for (let parent = path.dirname(REPO_ROOT); ; parent = path.dirname(parent)) {
-      const candidate = path.join(parent, ".codegraph");
-      if (isDirectory(candidate)) { parentIndex = candidate; break; }
-      if (parent === path.dirname(parent)) break;
-    }
-  }
-  const projectIndexStatus = !cliPresent ? "unavailable"
-    : !indexInitialized ? "not-initialized" : parseCodeGraphProjectStatus(statusOutput);
-  const updateResult = cliPresent && checkUpdates
-    ? run("npm", ["view", CODEGRAPH_PACKAGE, "version", "--json"], { timeoutMs: 3000 })
-    : null;
-  const latestVersion = updateResult?.ok ? (parseJson(updateResult.stdout) || updateResult.stdout.trim().replace(/^"|"$/g, "")) : null;
-  const updateStatus = !checkUpdates
-    ? "not-checked"
-    : latestVersion && version
-      ? (String(latestVersion) === String(version) ? "up-to-date" : "update-available")
-      : "unknown";
-  const localDependencyMissing = packageDeclared && resolution.source === "global";
-  const status = !cliPresent
-    ? "missing"
-    : localDependencyMissing || projectIndexStatus === "not-initialized" || projectIndexStatus === "unavailable"
-      ? "partial"
-      : projectIndexStatus === "stale" || projectIndexStatus === "unknown"
-        ? "warning"
-        : "present";
-
-  return {
-    name: "codegraph",
-    status,
-    reason: !cliPresent
-      ? "CodeGraph CLI is not installed."
-      : localDependencyMissing
-        ? "CodeGraph global fallback is present, but this repo declares a local dev dependency that is not installed."
-        : projectIndexStatus === "not-initialized"
-          ? "CodeGraph CLI is present, but this repo has not been indexed."
-          : projectIndexStatus === "unavailable"
-            ? "CodeGraph CLI is present, but project index status could not be read."
-            : projectIndexStatus === "stale"
-              ? "CodeGraph CLI is present, but this repo index has pending changes."
-              : projectIndexStatus === "unknown"
-                ? "CodeGraph CLI is present, but this repo index status is unknown."
-                : "CodeGraph CLI and project index are ready.",
-    package: CODEGRAPH_PACKAGE,
-    primary_host: "codex",
-    cli_present: cliPresent,
-    source: resolution.source,
-    bin_path: resolution.bin_path,
-    local_bin_path: resolution.local_bin_path,
-    global_bin_path: resolution.global_bin_path,
-    global_fallback_used: resolution.global_fallback_used,
-    probes,
-    version,
-    local_version: localVersion,
-    global_version: globalVersion,
-    dependency_declared: packageDeclared,
-    drift: localVersion && globalVersion && localVersion !== globalVersion
-      ? { local: localVersion, global: globalVersion, using: resolution.source }
-      : null,
-    latest_version: latestVersion,
-    update_status: updateStatus,
-    update_reason: !checkUpdates
-      ? "Update checks were skipped."
-      : updateResult?.timed_out
-        ? "CodeGraph npm version check timed out."
-        : latestVersion && version
-          ? (String(latestVersion) === String(version) ? "Local CodeGraph matches npm latest." : "npm reports a newer CodeGraph version.")
-          : "CodeGraph update status is unknown.",
-    mcp_hosts: mcpHosts,
-    project_index: {
-      status: projectIndexStatus,
-      initialized: indexInitialized,
-      path: indexPath,
-      detail: parentIndex ? `No checkout-local index; parent index at ${parentIndex} is not this checkout's index.` : null,
-      command: "codegraph status .",
-    },
-    install_command: packageDeclared ? CODEGRAPH_LOCAL_INSTALL_COMMAND : CODEGRAPH_GLOBAL_INSTALL_COMMAND,
-    ensure_command: packageDeclared ? CODEGRAPH_ENSURE_BASH_COMMAND : null,
-    init_command: packageDeclared && CODEGRAPH_ENSURE_BASH_COMMAND ? `${CODEGRAPH_ENSURE_BASH_COMMAND} --init` : "codegraph init -i .",
-    sync_command: packageDeclared && CODEGRAPH_ENSURE_BASH_COMMAND ? `${CODEGRAPH_ENSURE_BASH_COMMAND} --sync` : "codegraph sync .",
-    upgrade_command: packageDeclared && CODEGRAPH_ENSURE_BASH_COMMAND ? `bun update @colbymchenry/codegraph && ${CODEGRAPH_ENSURE_BASH_COMMAND} --sync` : `bun add -g ${CODEGRAPH_PACKAGE}@latest && codegraph sync .`,
-    uninstall_command: "codegraph uninstall --target codex --location global --yes",
-    readiness: {
-      required_for: "codex-agent-code-navigation",
-      hook_policy: "do-not-block-hooks",
-      user_setup: "one-terminal-command-or-authorized-agent-action",
-    },
-    impact: {
-      code_navigation: status === "present" ? "full" : status === "warning" ? "stale-index" : "missing",
-      hook_correctness: "unaffected",
-    },
   };
 }
 
@@ -2027,8 +1167,8 @@ function bunExecutable() {
  * runnable command, with the resolved Node path, comes from
  * `rh arch projection status --json`. The selection is the
  * one that the shell gate read above: without `selected` the probe loads no
- * provider, `selected` is false, and the CodeGraph and archctx detectors
- * resolve and run no binary.
+ * provider, `selected` is false, and the archctx detector resolves and runs
+ * no binary.
  */
 function detectManagedArchctx() {
   const selection = process.env.REPO_HARNESS_ARCHITECTURE_SELECTION;
@@ -2169,8 +1309,7 @@ function detectArchctx(managed) {
   };
 }
 
-const wazaReport = detectWaza();
-const runtimeCapabilities = detectRuntimeCapabilities(wazaReport);
+const runtimeCapabilities = detectRuntimeCapabilities(detectSkillsCli());
 const managedArchctx = detectManagedArchctx();
 const report = {
   generated_at: new Date().toISOString(),
@@ -2179,12 +1318,9 @@ const report = {
   check_updates: checkUpdates,
   runtime_capabilities: runtimeCapabilities,
   tools: {
-    waza: wazaReport,
     herdr_skill: detectRequiredHerdrSkill(runtimeCapabilities.herdr_core),
-    codex_automation_profile: detectCodexAutomationProfile(),
     obsidian_runtime_skills: detectObsidianRuntimeSkills(),
     agent_fleet: detectAgentFleet(),
-    codegraph: detectCodeGraph(managedArchctx),
     archctx: detectArchctx(managedArchctx),
   },
 };
@@ -2198,9 +1334,6 @@ if (strictReadiness && report.tools.herdr_skill.status !== "present") {
   // The skill source is `hc --skill`, so the update command cannot repair it until hc is present.
   const repairHcFirst = report.runtime_capabilities.herdr_core.status === "present" ? "" : "install hc first, then ";
   strictFailures.push(`Herdr skill readiness is ${report.tools.herdr_skill.status}; ${repairHcFirst}run ${report.tools.herdr_skill.install_command}`);
-}
-if (strictReadiness && ["missing", "partial"].includes(report.tools.codegraph.status)) {
-  strictFailures.push(`CodeGraph readiness is ${report.tools.codegraph.status}: ${report.tools.codegraph.reason}`);
 }
 if (strictReadiness && ["missing", "partial"].includes(report.tools.agent_fleet.status)) {
   strictFailures.push(`Agent fleet readiness is ${report.tools.agent_fleet.status}: ${report.tools.agent_fleet.reason}`);
@@ -2242,61 +1375,6 @@ function printText(result) {
   if (herdrSkill.status !== "present") console.log(`  - Install: ${herdrSkill.install_command}`);
   console.log("");
 
-  const waza = result.tools.waza;
-  console.log(`Waza [${waza.status}]`);
-  console.log(`  - Source lock: ${waza.source_lock_file || "not found"}`);
-  console.log(`  - Primary: ${waza.primary_host} (${waza.codex_primary_path})`);
-  console.log(`  - Staging: ${waza.staging_cache_path}`);
-  console.log(`  - Skills CLI: ${waza.skills_cli_status}`);
-  for (const host of SELECTED_HOSTS) {
-    const entry = waza.hosts[host];
-    const versionBits = Object.entries(entry.versions)
-      .map(([name, version]) => `${name}@${version || "unknown"}`)
-      .join(", ");
-    console.log(`  - ${entry.label}: ${entry.status}, ${entry.installed_skills.length}/${waza.managed_skills.length} skills, sync=${entry.staging_sync}, stale=${entry.stale_status}`);
-    if (versionBits) {
-      console.log(`    versions: ${versionBits}`);
-    }
-    console.log(`    shared rules: ${entry.shared_rules.length}/${waza.shared_rules.length}, sync=${entry.shared_rules_staging_sync}, stale=${entry.shared_rules_stale_status}`);
-    if (entry.missing_skills.length) {
-      console.log(`    missing: ${entry.missing_skills.join(", ")}`);
-    }
-    if (entry.drift_skills.length) {
-      console.log(`    drift: ${entry.drift_skills.join(", ")}`);
-    }
-    if (entry.stale_skills.length) {
-      console.log(`    stale: ${entry.stale_skills.join(", ")}`);
-    }
-    if (entry.missing_shared_rules.length) {
-      console.log(`    missing shared rules: ${entry.missing_shared_rules.join(", ")}`);
-    }
-    if (entry.drift_shared_rules.length) {
-      console.log(`    drift shared rules: ${entry.drift_shared_rules.join(", ")}`);
-    }
-    if (entry.stale_shared_rules.length) {
-      console.log(`    stale shared rules: ${entry.stale_shared_rules.join(", ")}`);
-    }
-  }
-  console.log(`  - Updates: ${waza.update_status} (${waza.update_reason})`);
-  console.log(`  - Impact: simple=${waza.impact.simple_tasks}`);
-  console.log(`  - Install: ${waza.install_command}`);
-  console.log(`  - Stage: ${waza.stage_command}`);
-  console.log(`  - Sync hosts: ${waza.sync_command}`);
-  console.log(`  - Verify: ${waza.verify_command}`);
-  console.log("");
-
-  const codexAutomation = result.tools.codex_automation_profile;
-  console.log(`Codex automation profile [${codexAutomation.status}]`);
-  console.log(`  - Required: ${codexAutomation.required_skills.join(", ")}`);
-  console.log(`  - Source: ${codexAutomation.source}`);
-  console.log(`  - Mode: ${codexAutomation.mode}`);
-  if (codexAutomation.missing_skills.length) {
-    console.log(`  - Missing: ${codexAutomation.missing_skills.join(", ")}`);
-  }
-  console.log(`  - Routes: health=${codexAutomation.routes.workflow_health}, check=${codexAutomation.routes.review_gate}, diagram=${codexAutomation.routes.architecture_diagram}`);
-  console.log(`  - Vendoring: ${codexAutomation.vendoring_policy}`);
-  console.log("");
-
   const obsidianRuntime = result.tools.obsidian_runtime_skills;
   console.log(`Obsidian runtime skills [${obsidianRuntime.status}]`);
   console.log(`  - Required: ${obsidianRuntime.required_skills.join(", ")}`);
@@ -2335,34 +1413,11 @@ function printText(result) {
   }
   console.log("");
 
-  const codegraph = result.tools.codegraph;
   const archctx = result.tools.archctx;
-  // Both tools follow the one recorded selection, so both are inactive together.
-  if (codegraph.readiness === "inactive") {
-    console.log(`CodeGraph [${codegraph.status}]\n  - ${codegraph.reason}\n`);
+  if (archctx.readiness === "inactive") {
     console.log(`ArchContext [${archctx.status}]\n  - ${archctx.reason}`);
     return;
   }
-  console.log(`CodeGraph [${codegraph.status}]`);
-  console.log(`  - CLI: ${codegraph.cli_present ? `present${codegraph.version ? ` (v${codegraph.version})` : ""} via ${codegraph.source}` : "missing"}`);
-  if (codegraph.drift) {
-    console.log(`  - Drift: local=${codegraph.drift.local}, global=${codegraph.drift.global}, using=${codegraph.drift.using}`);
-  }
-  for (const host of SELECTED_HOSTS) {
-    const entry = codegraph.mcp_hosts[host];
-    const suffix = entry.tool_search ? ` (${entry.tool_search})` : "";
-    console.log(`  - ${entry.label} MCP: ${entry.status}${suffix}`);
-  }
-  console.log(`  - Project index: ${codegraph.project_index.status}`);
-  console.log(`  - Updates: ${codegraph.update_status} (${codegraph.update_reason})`);
-  console.log(`  - Impact: code-navigation=${codegraph.impact.code_navigation}, hooks=${codegraph.impact.hook_correctness}`);
-  console.log(`  - Install deps: ${codegraph.install_command}`);
-  if (codegraph.ensure_command) {
-    console.log(`  - Ensure: ${codegraph.ensure_command}`);
-  }
-  console.log(`  - Init index: ${codegraph.init_command}`);
-  console.log(`  - Sync index: ${codegraph.sync_command}`);
-  console.log("");
 
   console.log(`ArchContext [${archctx.status}]${archctx.path_copy ? ` (PATH copy: ${archctx.path_copy.relation})` : ""}`);
   console.log(`  - Managed CLI: ${archctx.managed.status}${archctx.managed.version ? ` (v${archctx.managed.version})` : ""}${archctx.managed.bin_path ? ` at ${archctx.managed.bin_path}` : ""}; Node ${archctx.managed.node_range ?? "unknown"}; runnable command from ${archctx.managed.command_source}`);

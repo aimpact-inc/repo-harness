@@ -485,7 +485,7 @@ describe("capability source: no fallback in either direction", () => {
     // A bare bun process has no test preload, so it registers no provider.
     const script = `
       const { ARCHITECTURE_CONTRACT_VERSION, architecturePort, declareArchitectureAbsent, registerArchitecturePorts } = await import(${JSON.stringify(join(ROOT, "src/core/architecture/contracts.ts"))});
-      const { checkArchitectureProjectionSelection, codegraphDoctorChecks } = await import(${JSON.stringify(join(ROOT, "src/cli/commands/doctor.ts"))});
+      const { checkArchitectureProjectionSelection } = await import(${JSON.stringify(join(ROOT, "src/cli/commands/doctor.ts"))});
       const { pathOwners } = await import(${JSON.stringify(join(ROOT, "src/effects/board/collect.ts"))});
       const { capabilityOwnersForPaths } = await import(${JSON.stringify(join(ROOT, "src/effects/state/resolve-effective-state.ts"))});
       const { runCapabilityContextStatus } = await import(${JSON.stringify(join(ROOT, "src/cli/commands/capability.ts"))});
@@ -498,7 +498,7 @@ describe("capability source: no fallback in either direction", () => {
         effectiveState: message(() => capabilityOwnersForPaths(process.cwd(), ["apps/web/page.tsx"])),
         capabilityContext: message(() => runCapabilityContextStatus(process.cwd())),
         notice: collectArchitectureNotice(process.cwd(), () => null, {}),
-        doctor: [...codegraphDoctorChecks(process.cwd()), ...checkArchitectureProjectionSelection({ HOME: process.cwd() })],
+        doctor: checkArchitectureProjectionSelection({ HOME: process.cwd() }),
         board: pathOwners({ repo_root: process.cwd() }, [{ state: "open", files: ["apps/web/page.tsx"] }]),
       });
       const missing = consumers();
@@ -521,10 +521,9 @@ describe("capability source: no fallback in either direction", () => {
         expect(rows.board, code).toEqual({ status: "unavailable", reason: code });
       }
       expect(missing.notice).toEqual({ diagnostics: "repo-harness: architecture notice unavailable: no architecture notice provider is registered in this process\n" });
-      expect(missing.doctor).toEqual([{ id: "codegraph", describe: "CodeGraph checks", status: "fail", detail: "no architecture codegraph provider is registered in this process" }]);
+      expect(missing.doctor).toEqual([]);
       expect(notSelected.notice).toEqual({});
       expect(notSelected.doctor).toEqual([
-        { id: "codegraph", describe: "CodeGraph checks", status: "na", detail: "the architecture plugin is not selected; run: rh install" },
         { id: "architecture-projection", describe: "Host architecture projection configuration", status: "na", detail: "not selected; the architecture plugin is not selected; run: rh install" },
       ]);
     } finally {

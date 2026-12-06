@@ -29,7 +29,7 @@ import { GlobalConfigurationError, readGlobalConfiguration } from '../configurat
 import { acquireExclusiveDirectoryLock } from '../locking/exclusive-directory-lock';
 import { requireHome } from '../repo-harness-home';
 import { readCapacityHerdrObservation } from '../terminal/herdr-board-ports';
-import { GH_MAX_BUFFER_BYTES, type GhCallResult } from './collect';
+import { GH_MAX_BUFFER_BYTES, type GhCallResult } from './collect-gh';
 import { readQuotaReport } from './quota';
 import { collectSeatPoolProbes, readSeatsConfigurationWithProbes, type SeatsConfiguration } from './seats-configuration';
 

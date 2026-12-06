@@ -7,7 +7,7 @@ parent: capability.workflow-engine.contract-assets
 layer: core
 summary: The core ports, contract version and typed unavailable results through which core reaches the Architecture plugin code.
 responsibilities:
-  - Define the ownership, display, notice, runtime and CodeGraph doctor port types and their one contract version.
+  - Define the ownership, display, notice, runtime and setup port types and their one contract version.
   - Hold the per-process provider registration, refuse a provider of another contract version, and return a typed unavailable result for a port without a provider.
 source:
   include:

@@ -1,3 +1,0 @@
-# This file must not affect the general repo API visible set.
-gitignored-but-visible.txt
-generated/keep/gitignored-visible.txt

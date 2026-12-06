@@ -238,6 +238,8 @@ bootstrap_worktree_runtime() {
   # A fresh linked worktree needs package-local dependencies for the
   # verification gates.
   local worktree_path="$1"
+  local package_root
+  package_root="$(cd "$helper_dir/.." && pwd)"
 
   if [[ -f "$worktree_path/package.json" ]] \
     && { [[ -f "$worktree_path/bun.lock" ]] || [[ -f "$worktree_path/bun.lockb" ]]; } \
@@ -248,6 +250,11 @@ bootstrap_worktree_runtime() {
     if ! (cd "$worktree_path" && bun install --frozen-lockfile >/dev/null); then
       echo "[ContractWorktree] bun install --frozen-lockfile failed; no verification gate can run in this worktree" >&2
       return 1
+    fi
+    if ! "${BUN_BIN:-bun}" -e 'const { writeNodeModulesInstallReceipt } = await import(process.argv[1]);
+      writeNodeModulesInstallReceipt(process.argv[2]);' \
+      "$package_root/src/effects/state/coordination-worktree-topology.ts" "$worktree_path"; then
+      echo "[ContractWorktree] warning: failed to write node_modules install receipt; unattended closeout will keep node_modules/" >&2
     fi
   fi
 

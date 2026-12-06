@@ -167,7 +167,7 @@ table.matrix { border-collapse: separate; border-spacing: 4px; font-size: 13px; 
 
   <a class="node k-app" data-module="root" href="modules/public-surface/root-router.md" style="left:296px;top:200px;width:760px;height:104px"><span><b>root</b> <span class="loc">29.1k</span></span><small>Root contract, workflow rules and PRDs</small><span class="id">root · 222 files</span></a>
   <a class="node k-contract" data-module="assets" href="modules/public-surface/action-commands.md" style="left:296px;top:320px;width:760px;height:104px"><span><b>assets</b> <span class="loc">22.6k</span></span><small>Command facades and bundled skills</small><span class="id">assets · 133 files</span></a>
-  <a class="node k-compose" data-module="cli" href="modules/runtime-harness/hook-adapters.md" style="left:296px;top:440px;width:760px;height:104px"><span><b>cli</b> <span class="loc">33.3k</span></span><small>Command surface, host adapters, MCP</small><span class="id">cli · 159 files +3</span></a>
+  <a class="node k-compose" data-module="cli" href="modules/runtime-harness/hook-adapters.md" style="left:296px;top:440px;width:760px;height:104px"><span><b>cli</b> <span class="loc">33.3k</span></span><small>Command surface, host adapters, MCP</small><span class="id">cli · 159 files +2</span></a>
   <a class="node k-remote" data-module="web" href="modules/runtime-harness/operator.md" style="left:296px;top:560px;width:760px;height:104px"><span><b>operator-web</b> <span class="loc">22.4k</span></span><small>Operator console · package repo-harness-operator-web</small><span class="id">web · 104 files</span></a>
   <a class="node k-compose" data-module="effects" href="modules/organization/publication.md" style="left:296px;top:680px;width:760px;height:104px"><span><b>effects</b> <span class="loc">58.8k</span></span><small>Runtime, evidence, publication, operator</small><span class="id">effects · 284 files +9</span></a>
   <a class="node k-kernel" data-module="core" href="modules/organization/board.md" style="left:296px;top:800px;width:760px;height:104px"><span><b>core</b> <span class="loc">31.8k</span></span><small>Pure state, workflow and capability core</small><span class="id">core · 217 files +2</span></a>
@@ -188,7 +188,7 @@ table.matrix { border-collapse: separate; border-spacing: 4px; font-size: 13px; 
       <tr><th>module</th><th>core</th><th>plugin</th></tr>
       <tr><td>root</td><td>1</td><td>—</td></tr>
       <tr><td>assets</td><td>1</td><td>—</td></tr>
-      <tr><td>cli</td><td>1</td><td>3</td></tr>
+      <tr><td>cli</td><td>1</td><td>2</td></tr>
       <tr><td>operator-web</td><td>—</td><td>1</td></tr>
       <tr><td>effects</td><td>6</td><td>4</td></tr>
       <tr><td>core</td><td>2</td><td>1</td></tr>
@@ -196,7 +196,7 @@ table.matrix { border-collapse: separate; border-spacing: 4px; font-size: 13px; 
       <tr><td>verification</td><td>1</td><td>—</td></tr>
       <tr><td>architecture-model</td><td>1</td><td>—</td></tr>
     </table>
-    <p class="foot" style="margin:12px 0 0">Capabilities by <span class="mono">extensions.harnessTier</span>: 14 core, 9 plugin. The composition components own only the process entries that load a plugin for a recorded selection: <span class="mono">src/cli/index.ts</span> (with <span class="mono">runtime-transaction.ts</span>, <span class="mono">candidate-runtime-reconciliation.ts</span> and the <span class="mono">mcp</span>, <span class="mono">operator</span>, <span class="mono">worktrees</span>, <span class="mono">catch-up</span>, <span class="mono">herdr</span> and <span class="mono">events</span> command files), <span class="mono">src/cli/hook-entry.ts</span>, <span class="mono">commands/architecture-thread.ts</span>, <span class="mono">scripts/capability-resolver.ts</span> (with <span class="mono">capability-config.ts</span> and <span class="mono">check-context-map.ts</span>), <span class="mono">contract-worktree-runtime.ts</span> and <span class="mono">check-managed-runtime.ts</span>. <span class="mono">check:state-boundaries</span> fails a core file that imports a plugin or composition file.</p>
+    <p class="foot" style="margin:12px 0 0">Capabilities by <span class="mono">extensions.harnessTier</span>: 14 core, 8 plugin. The composition components own only the process entries that load a plugin for a recorded selection: <span class="mono">src/cli/index.ts</span> (with <span class="mono">runtime-transaction.ts</span>, <span class="mono">candidate-runtime-reconciliation.ts</span> and the <span class="mono">mcp</span>, <span class="mono">operator</span>, <span class="mono">worktrees</span>, <span class="mono">catch-up</span>, <span class="mono">herdr</span> and <span class="mono">events</span> command files), <span class="mono">src/cli/hook-entry.ts</span>, <span class="mono">commands/architecture-thread.ts</span>, <span class="mono">scripts/capability-resolver.ts</span> (with <span class="mono">capability-config.ts</span> and <span class="mono">check-context-map.ts</span>), <span class="mono">contract-worktree-runtime.ts</span> and <span class="mono">check-managed-runtime.ts</span>. <span class="mono">check:state-boundaries</span> fails a core file that imports a plugin or composition file.</p>
   </div>
 
   <svg class="edges" width="1680" height="1640">
@@ -263,7 +263,7 @@ table.matrix { border-collapse: separate; border-spacing: 4px; font-size: 13px; 
   </div>
   <div class="panel" style="left:1392px;top:608px;width:224px;height:320px">
     <h3 style="margin:0 0 8px;font-size:15px">Who guards these directions</h3>
-    <p style="margin:0 0 6px;font-size:13px;color:#4A4F57">Checked by <span class="mono">scripts/check-state-boundaries.ts</span> for the pure core and the harness tiers, and by the model's <span class="mono">layer-direction</span> constraint (warning) through archctx. Required / CI enforces <span class="mono">plugin-internals</span> (ADR-0002 rule 5). Surfaces can import only declared contracts from Architecture and CodeGraph Readiness.</p>
+    <p style="margin:0 0 6px;font-size:13px;color:#4A4F57">Checked by <span class="mono">scripts/check-state-boundaries.ts</span> for the pure core and the harness tiers, and by the model's <span class="mono">layer-direction</span> constraint (warning) through archctx. Required / CI enforces <span class="mono">plugin-internals</span> (ADR-0002 rule 5). Surfaces can import only declared contracts from Architecture.</p>
     <p style="margin:0;font-size:13px;color:#4A4F57">Not checked: runtime calls, dynamic imports and process entry strings. Board 1 omits those edges.</p>
   </div>
   <div class="foot" style="left:88px;top:872px;width:1264px">The matrix is the only measured dependency view. A model relation that the code satisfies with type-only imports has no count here.</div>
@@ -401,7 +401,7 @@ table.matrix { border-collapse: separate; border-spacing: 4px; font-size: 13px; 
 
   <div class="panel" style="left:64px;top:184px;width:760px;height:336px">
     <h3 style="margin:0 0 16px;font-size:18px">CLI commands</h3>
-    <p class="mono" style="font-size:13px;line-height:24px;margin:0"><b>commands --json</b> command tree · <b>setup check</b> diagnostics · <b>init / upgrade</b> adoption · <b>worktrees start|cleanup|notify-merged|sweep|status|runtime|ship</b> core lifecycle · <b>worktrees list|clean|path</b> (operator) · <b>verify / verify plan</b> checks · <b>capability resolve|config|context</b> ownership · <b>arch projection|debt|module|refactor|codegraph|verify</b> + archctx pass-through (architecture) · <b>board / board post</b> issue protocol · <b>bots register|list|show</b> attribution · <b>rules check|status|promote</b> rules tasks · <b>publication</b> readiness · <b>operator serve</b> (operator) · <b>mcp serve</b> (mcp)</p>
+    <p class="mono" style="font-size:13px;line-height:24px;margin:0"><b>commands --json</b> command tree · <b>setup check</b> diagnostics · <b>init / upgrade</b> adoption · <b>worktrees start|cleanup|notify-merged|sweep|status|runtime|ship</b> core lifecycle · <b>worktrees list|clean|path</b> (operator) · <b>verify / verify plan</b> checks · <b>capability resolve|config|context</b> ownership · <b>arch projection|debt|module|refactor|verify</b> + archctx pass-through (architecture) · <b>board / board post</b> issue protocol · <b>bots register|list|show</b> attribution · <b>rules check|status|promote</b> rules tasks · <b>publication</b> readiness · <b>operator serve</b> (operator) · <b>mcp serve</b> (mcp)</p>
     <p class="foot" style="margin:8px 0 0">Selected entries; <span class="mono">rh commands --json</span> lists the full tree. A name in parentheses is the required plugin selection. <span class="mono">operator</span> also gates catch-up; <span class="mono">peer-runtime</span> also gates review round, status, close and cancel and the operator cleanup investigation child.</p>
   </div>
 
@@ -410,7 +410,7 @@ table.matrix { border-collapse: separate; border-spacing: 4px; font-size: 13px; 
     <p class="foot" style="margin:0 0 12px">Hook events: SessionStart · UserPromptSubmit · SubagentStart · PreToolUse · Stop</p>
     <p class="mono" style="font-size:12.5px;line-height:24px;margin:0">harness_status · harness_doctor · discover_harness_repos · list_workflow_files · read_workflow_file · latest_checks · list_prds · write_prd · write_prd_from_idea · publication_readiness</p>
     <p class="foot" style="margin:12px 0 6px">With <span class="mono">--enable-reader</span>:</p>
-    <p class="mono" style="font-size:12.5px;line-height:24px;margin:0">reader_status · open_workspace · list_allowed_roots · tree · read_text · get_repo_capabilities · repo_manifest · list_tree · stat_file · read_file · read_files · search_text · refresh_repo_index · write_file · apply_patch · move_path · delete_path</p>
+    <p class="mono" style="font-size:12.5px;line-height:24px;margin:0">reader_status · open_workspace · list_allowed_roots · tree · read_text · get_repo_capabilities · repo_manifest · list_tree · stat_file · read_file · read_files · search_text · write_file · apply_patch · move_path · delete_path</p>
     <p class="foot" style="margin:12px 0 0">stdio only. The writers are the two PRD tools and the guarded repo writes (write_file, apply_patch, move_path, delete_path). Policy checks each path.</p>
     <p class="foot" style="margin:12px 0 0">MCP loads the user-level config and rejects retired keys before startup. Repo-scope config has no reader or startup check.</p>
     <p class="foot" style="margin:12px 0 0">SessionStart derives task text from the local issue branch. Debt and prepare share a 3000 ms deadline, including cleanup. Complete blocks fit within 800 bytes; only delivered blocks get markers.</p>
@@ -875,7 +875,6 @@ table.matrix { border-collapse: separate; border-spacing: 4px; font-size: 13px; 
       <li><a href="modules/runtime-harness/hook-adapters.md">runtime-harness/hook-adapters.md</a></li>
       <li><a href="modules/runtime-harness/mcp-sidecar.md">runtime-harness/mcp-sidecar.md</a></li>
       <li><a href="modules/runtime-mcp/general-repo-access.md">runtime-mcp/general-repo-access.md</a></li>
-      <li><a href="modules/verification/codegraph-readiness.md">verification/codegraph-readiness.md</a></li>
     </ul></div>
     <div class="panel" data-module="web"><h3>operator-web<span class="id">web</span></h3><ul>
       <li><a href="modules/runtime-harness/operator.md">runtime-harness/operator.md</a></li>
@@ -907,7 +906,7 @@ table.matrix { border-collapse: separate; border-spacing: 4px; font-size: 13px; 
       <li><a href="modules/workflow-engine/contract-assets.md">workflow-engine/contract-assets.md</a></li>
     </ul></div>
   </div>
-  <div class="foot" style="left:64px;top:944px;width:1552px">Every path of <span class="mono">modules[].docs</span> from measure.ts at a819074c, in its order: 23 documents for 23 capability nodes. The overview node links the first path of its module.</div>
+  <div class="foot" style="left:64px;top:944px;width:1552px">Every path of <span class="mono">modules[].docs</span> from measure.ts at a819074c, in its order: 22 documents for 22 capability nodes. The overview node links the first path of its module.</div>
 </div>
 </section>
 
@@ -1002,14 +1001,12 @@ table.matrix { border-collapse: separate; border-spacing: 4px; font-size: 13px; 
       "nodes": [
         "capability.runtime-harness.hook-adapters",
         "capability.runtime-mcp.general-repo-access",
-        "capability.verification.codegraph-readiness",
         "capability.runtime-harness.mcp-sidecar"
       ],
       "docs": [
         "docs/architecture/modules/runtime-harness/hook-adapters.md",
         "docs/architecture/modules/runtime-harness/mcp-sidecar.md",
-        "docs/architecture/modules/runtime-mcp/general-repo-access.md",
-        "docs/architecture/modules/verification/codegraph-readiness.md"
+        "docs/architecture/modules/runtime-mcp/general-repo-access.md"
       ]
     },
     {

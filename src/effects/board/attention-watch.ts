@@ -40,7 +40,8 @@ import {
   type AttentionWindowTick,
   type ReviewWindowNoticeV1,
 } from './attention-window';
-import { BoardCollectError, GhOutputLimitError, readRestCheckRunRollup, runGhAsync, type GhAsyncRunner, type GhCallResult } from './collect';
+import { BoardCollectError, GhOutputLimitError, runGhAsync, type GhAsyncRunner, type GhCallResult } from './collect-gh';
+import { readRestCheckRunRollup } from './collect-pull-requests';
 import type { OwnerQuestionDefaultOutcomeV1 } from './owner-question-defaults';
 import type { OwnerDigestNotify } from './owner-inbox';
 import { REVIEW_LOCK_CONTENTION_MESSAGE, withReviewLock, type ReviewLockedBoardInput, type ReviewObserver } from './review';

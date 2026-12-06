@@ -24,6 +24,7 @@ import {
   hcGet,
   hcKill,
   hcList,
+  hcListTerminals,
   hcRead,
   hcReadCapacityObservation,
   hcReadLiveChildParents,
@@ -70,8 +71,14 @@ export function boardSeatTerminals(terminals: readonly (HcTerminal & { readonly 
 function readRepositorySeats(repositoryId: string, all: boolean, options: HerdrCoreOptions): ReturnType<BoardHostPortsV1['seatTerminals']> {
   try {
     // A watcher terminal (#1509) carries the repository and parent labels too, but it is a program, not a seat.
-    const terminals = boardSeatTerminals(hcList({ [RH_LABEL.repository]: repositoryId }, { ...options, all })
-      .map(({ address, agent }) => ({ ...hcGet(address, options), agent })));
+    const labels = { [RH_LABEL.repository]: repositoryId };
+    const listed = hcList(labels, { ...options, all });
+    if (listed.length === 0) return { status: 'observed', terminals: [] };
+    const agents = new Map(listed.map(row => [row.address, row.agent] as const));
+    const terminals = boardSeatTerminals(
+      hcListTerminals(labels, { ...options, all })
+        .map(terminal => ({ ...terminal, agent: agents.get(terminal.address) ?? null })),
+    );
     return { status: 'observed', terminals };
   } catch (error) {
     if (error instanceof HerdrCoreError) return { status: 'unavailable', reason: `hc_${error.reason}` };
@@ -291,8 +298,8 @@ export function attentionHostPorts(options: HerdrCoreOptions = {}): AttentionHos
     },
     watchers: (scope) => {
       try {
-        const rows = hcList(scope === undefined ? RH_ATTENTION_SERVICE_LABELS : scoped(scope), { ...options, all: true });
-        return { status: 'observed', watchers: rows.map(({ address }) => watcher(hcGet(address, options))) };
+        const terminals = hcListTerminals(scope === undefined ? RH_ATTENTION_SERVICE_LABELS : scoped(scope), { ...options, all: true });
+        return { status: 'observed', watchers: terminals.map(watcher) };
       } catch (error) { return failed(error); }
     },
     startWatcher: (scope, cwd, argv) => {
@@ -368,16 +375,15 @@ export function advisorTimerHostPorts(options: AdvisorTimerHostPortsOptions = {}
     timers: (repository) => {
       const timerOptions = repository === undefined ? options : startOptions;
       try {
-        const rows = hcList(repository === undefined ? RH_ADVISOR_TIMER_SERVICE_LABELS : scoped(repository), { ...timerOptions, all: true });
-        return { status: 'observed', timers: rows.map(({ address }) => timer(hcGet(address, timerOptions))) };
+        const terminals = hcListTerminals(repository === undefined ? RH_ADVISOR_TIMER_SERVICE_LABELS : scoped(repository), { ...timerOptions, all: true });
+        return { status: 'observed', timers: terminals.map(timer) };
       } catch (error) { return failed(error); }
     },
     liveOrchestratorRepositories: () => {
       try {
-        const rows = hcList({ [RH_LABEL.seat]: 'orchestrator' }, options);
+        const terminals = hcListTerminals({ [RH_LABEL.seat]: 'orchestrator' }, options);
         const repositories = [...new Set(
-          rows
-            .map(({ address }) => hcGet(address, options))
+          terminals
             .filter(entry => entry.state === 'live' && entry.labels[RH_LABEL.service] === undefined)
             .map(entry => entry.labels[RH_LABEL.repository])
             .filter((value): value is string => value !== undefined),

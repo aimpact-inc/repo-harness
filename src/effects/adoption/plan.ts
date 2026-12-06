@@ -17,7 +17,7 @@ export interface PlanAdoptionOptions {
  * Produce the complete repo-local adoption transaction before the executor
  * writes anything. The plan contains source-derived bytes, ownership-gated
  * cleanup, and all filesystem mutations; callers may only add explicit
- * post-apply effects such as registry or CodeGraph readiness.
+ * post-apply effects such as registry readiness.
  */
 export function planAdoption(opts: PlanAdoptionOptions): AdoptionPlan {
   const repoRoot = resolve(opts.repoRoot);

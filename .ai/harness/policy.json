@@ -28,11 +28,6 @@
   "publication": {
     "acceptance_merge": "on"
   },
-  "tooling": {
-    "codegraph": {
-      "enabled": true
-    }
-  },
   "external_tooling": {
     "agent_fleet": {
       "managed_agents": [

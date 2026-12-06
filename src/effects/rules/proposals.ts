@@ -6,7 +6,7 @@ import {
   type RuleProposalReport, type RuleReviewThread,
 } from '../../core/ci/rule-proposals';
 import { isRecord } from '../../core/evidence/is-record';
-import { BoardCollectError, readGhJson, type GhInput } from '../board/collect';
+import { BoardCollectError, readGhJson, type GhInput } from '../board/collect-gh';
 import { gitExecFileSync } from '../git/runner';
 
 export const RULES_PROPOSALS_GH_CALL_LIMIT = 100;

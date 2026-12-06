@@ -44,7 +44,7 @@ import {
   seatQuotaResetLookup,
   type AdvisorTimerTickResultV1,
 } from './attention-autopilot';
-import { BoardCollectError } from './collect';
+import { BoardCollectError } from './collect-gh';
 import type { BoardFingerprintSnapshotV1 } from './advisor-timer-intake';
 import {
   ADVISOR_TIMER_SEND_LOCK_RELATIVE_PATH,

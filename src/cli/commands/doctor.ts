@@ -2,7 +2,7 @@
  * `rh doctor` — read-only readiness diagnostics.
  *
  * Built-in checks: PATH resolution, CLI version, per-host install detection,
- * Codex user-level trust state count, and target-aware CodeGraph readiness.
+ * and Codex user-level trust state count.
  * Never mutates.
  */
 
@@ -35,7 +35,7 @@ import { runSecurityScan, type SecurityScanReport } from './security';
 import { isOptIn, resolveRepoRoot } from '../hook/runtime';
 import { ROUTES } from '../hook/route-registry';
 import { inspectWorkflowMarker } from '../../effects/adoption/workflow-marker';
-import { architecturePort, isArchitectureUnavailable, type ArchitectureDoctorCheck } from '../../core/architecture/contracts';
+import { architecturePort, isArchitectureUnavailable } from '../../core/architecture/contracts';
 import { globalArchitectureSectionPresent, readGlobalConfiguration } from '../../effects/configuration/global-configuration';
 import { capabilitySourceMode, loadRegistryAuthority, readWorkflowPolicy } from '../../effects/state/resolve-effective-state';
 import { readText } from '../../effects/state/collect-state-inputs';
@@ -665,19 +665,6 @@ function judgedPlugins(installed: InstallState | null, env: NodeJS.ProcessEnv): 
   return installed ? enabledPlugins(installed) : defaultPluginSelection('both', env).plugins;
 }
 
-/**
- * The CodeGraph readiness, MCP host and index checks, in report order, from
- * the CodeGraph port. CodeGraph follows the architecture plugin, so
- * without it one `na` row stands for them and nothing runs.
- */
-export function codegraphDoctorChecks(cwd: string): readonly ArchitectureDoctorCheck[] {
-  const port = architecturePort('codegraph');
-  if (isArchitectureUnavailable(port)) {
-    return [{ id: 'codegraph', describe: 'CodeGraph checks', status: port.code === 'ARCHITECTURE_PLUGIN_NOT_SELECTED' ? 'na' : 'fail', detail: port.message }];
-  }
-  return port.checks(cwd);
-}
-
 /** Only an unselected plugin has this row: the host projection section stays inert, and the row says whether it exists. */
 export function checkArchitectureProjectionSelection(env: NodeJS.ProcessEnv): DoctorCheckResult[] {
   const setup = architecturePort('setup');
@@ -782,15 +769,8 @@ function remoteOnlyCheck(id: string, describe: string): DoctorCheckResult {
   return { id, describe, status: 'na', detail: `remote-only on the cloud profile; ${REMOTE_ONLY_GUIDANCE}` };
 }
 
-/** The cloud profile builds the CodeGraph index when a task needs it (owner decision, #3875), so a container without one is not a failure. */
-function onDemandIndex(check: ArchitectureDoctorCheck): ArchitectureDoctorCheck {
-  if (check.id !== 'codegraph-index' || check.status !== 'fail' || !check.detail.startsWith('index=not-initialized')) return check;
-  return { ...check, status: 'warn', detail: `${check.detail}; the cloud profile builds the index on demand` };
-}
-
 export function runDoctor(ports: DoctorPorts, cwd: string = process.cwd(), target: DoctorTarget = 'both'): DoctorReport {
   const checks: DoctorCheckResult[] = [];
-  const codegraphChecks = codegraphDoctorChecks(cwd);
   const securityReport = runSecurityScan({ cwd });
   const { profile, ...installProfile } = checkInstallProfile(process.env, ports.localOnlyCommands);
   const cloud = profile === 'cloud';
@@ -808,7 +788,6 @@ export function runDoctor(ports: DoctorPorts, cwd: string = process.cwd(), targe
     }
   }
   checks.push(checkCodexTrustState(), ...checkAntigravityHooks(process.env, cloud), checkAntigravityGlobalRules(), checkAntigravitySkills());
-  checks.push(...(cloud ? codegraphChecks.map(onDemandIndex) : codegraphChecks));
   checks.push(...checkArchitectureProjectionSelection(process.env));
   checks.push(checkSecurityConfig(securityReport));
   checks.push(checkTypedHookRoutes(cwd));

@@ -138,12 +138,8 @@ describe("Skill Version Manifest Structure", () => {
     expect(sv.compatibility.minBunVersion).toBeDefined();
   });
 
-  test("has breakingChanges array", () => {
-    expect(Array.isArray(sv.breakingChanges)).toBe(true);
-    for (const change of sv.breakingChanges) {
-      expect(change.version).toBeDefined();
-      expect(change.description).toBeDefined();
-    }
+  test("omits the retired unread breakingChanges array", () => {
+    expect(sv.breakingChanges).toBeUndefined();
   });
 
   test("has generatedProjectStamp config", () => {

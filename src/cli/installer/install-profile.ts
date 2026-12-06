@@ -70,7 +70,7 @@ import { antigravitySkillRoot, hostSkillRoot, providerSkillLock, stagedSkillRoot
 import { MANAGED_AGENTS } from '../../effects/terminal/task-role-profiles';
 import { hashManagedTree } from '../../effects/managed-tree';
 import { readWorkflowPolicyDocument } from '../../effects/state/resolve-effective-state';
-import { POLICY_ABSENT, POLICY_PATH, isPolicyObject, policyValue } from '../../core/workflow/policy-schema';
+import { POLICY_PATH } from '../../core/workflow/policy-schema';
 import { capabilitySourceModeOf } from '../../effects/architecture/capability-resolver';
 import { ownedPiPackages, piPackagePresent, piPackageRemoval, planPiAntigravityPackage, planPiPackage, recordedPiPackages, removePiPackage, type PiPackageStep } from './pi-package';
 import { piExecutable } from '../../effects/pi-executable';
@@ -1971,25 +1971,17 @@ export function defaultPluginSelection(target: InstallTarget, env: NodeJS.Proces
 }
 
 /**
- * A repository whose policy sets `context.capability_source: archcontext` or
- * `tooling.codegraph.enabled: true` needs the architecture plugin. update,
- * install and init stop here before any write when the selection lacks it.
+ * A repository whose policy sets `context.capability_source: archcontext`
+ * needs the architecture plugin. update, install and init stop here before
+ * any write when the selection lacks it.
  */
 export function assertArchitecturePolicySelection(cwd: string, plugins: readonly PluginId[], env: NodeJS.ProcessEnv = process.env): void {
   if (plugins.includes('architecture')) return;
   const policy = readWorkflowPolicyDocument(cwd);
   if (!policy.present) return;
-  // A non-object section on the path leaves the key absent.
-  const tooling = policy.rootIsObject ? policyValue(policy, 'tooling') : POLICY_ABSENT;
-  const codegraph = isPolicyObject(tooling) ? policyValue(policy, 'tooling.codegraph') : POLICY_ABSENT;
-  const codegraphEnabled = isPolicyObject(codegraph) ? policyValue(policy, 'tooling.codegraph.enabled') : POLICY_ABSENT;
-  const needs = [
-    ...(capabilitySourceModeOf(policy) === 'archcontext' ? ['context.capability_source: archcontext'] : []),
-    ...(codegraphEnabled === true ? ['tooling.codegraph.enabled: true'] : []),
-  ];
-  if (needs.length === 0) return;
+  if (capabilitySourceModeOf(policy) !== 'archcontext') return;
   throw new InstallStateError('install_plugin_unavailable', installProfileStatePath(env),
-    `${join(cwd, POLICY_PATH)} sets ${needs.join(' and ')}, which needs the architecture plugin; run: ${pluginRepair('architecture', plugins)}`);
+    `${join(cwd, POLICY_PATH)} sets context.capability_source: archcontext, which needs the architecture plugin; run: ${pluginRepair('architecture', plugins)}`);
 }
 
 /** `run` drives the Pi package and skill projections; `record` is the plugin set that the plan installs, keeps and removes. */

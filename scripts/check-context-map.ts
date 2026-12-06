@@ -19,7 +19,7 @@ import { readRegistry, type Capability, type CapabilityRegistry } from "./capabi
 const HARNESS_POLICY = ".ai/harness/policy.json";
 const CONTRACT_MARKER = "BEGIN ARCHITECTURE CONTRACT";
 const CONTRACT_FILE_NAMES = ["CLAUDE.md", "AGENTS.md"] as const;
-const SKIPPED_DIRECTORIES = new Set([".git", "node_modules", "dist", ".codegraph", "_ref", "_ops"]);
+const SKIPPED_DIRECTORIES = new Set([".git", "node_modules", "dist", "_ref", "_ops"]);
 const CONTRACT_PURPOSE = "capability-contract";
 const DEFAULT_VERIFICATION_HINT = "record local commands here before implementation";
 const LOG_PREFIX = "check-context-map:";

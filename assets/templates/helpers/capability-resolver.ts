@@ -936,7 +936,7 @@ export function toArchContextNodeV2(capability: Capability, isExistingDirectory:
 }
 /**
  * The core contract of the Architecture plugin. Core reaches the archctx
- * ownership, notice, runtime, setup and CodeGraph code only through these
+ * ownership, notice, runtime and setup code only through these
  * ports. A process entry registers the providers once, and only when the
  * plugin is selected; a port without a provider is a typed unavailable
  * result, never a fallback.
@@ -1074,35 +1074,6 @@ export interface ArchitectureRuntimePort {
   resolvePackageLocalArchctx(consumerRoot: string): ResolvedArchctxPackage;
 }
 
-export interface ArchitectureDoctorCheck {
-  readonly id: string;
-  readonly describe: string;
-  readonly status: 'ok' | 'warn' | 'fail' | 'na';
-  readonly detail: string;
-}
-
-export type CodegraphHostTarget = 'codex' | 'claude' | 'both';
-
-export interface CodegraphSetupStep {
-  readonly step: string;
-  readonly status: 'ok' | 'skipped' | 'failed';
-  readonly detail?: string;
-  readonly stderr?: string;
-}
-
-export type CodegraphSyncResult =
-  | { readonly status: 'ready' }
-  | { readonly status: 'unavailable'; readonly reason: string };
-
-/** The CodeGraph rows of `doctor`, the `init` index step, worktree sync, and the global MCP configuration of the runtime setup. */
-export interface CodegraphPort {
-  readonly contractVersion: ArchitectureContractVersion;
-  checks(cwd: string): readonly ArchitectureDoctorCheck[];
-  indexSteps(ctx: { repoRoot: string; sync: boolean; env: NodeJS.ProcessEnv | undefined; target: CodegraphHostTarget }): readonly CodegraphSetupStep[];
-  configureMcp(cwd: string, target: CodegraphHostTarget, env: NodeJS.ProcessEnv): CodegraphSetupStep;
-  syncWorktreeIndex(worktreeRoot: string, options?: { readonly env?: NodeJS.ProcessEnv; readonly timeoutMs?: number }): CodegraphSyncResult;
-}
-
 export interface ArchitectureSetupStep {
   readonly step: string;
   readonly status: 'ok' | 'skipped' | 'failed';
@@ -1142,7 +1113,6 @@ export interface ArchitecturePorts {
   readonly notice: ArchitectureNoticePort;
   readonly runtime: ArchitectureRuntimePort;
   readonly setup: ArchitectureSetupPort;
-  readonly codegraph: CodegraphPort;
 }
 
 export type ArchitecturePortName = keyof ArchitecturePorts;
@@ -1767,7 +1737,6 @@ export const WORKFLOW_POLICY_KEYS = {
     required_check_coverage: {},
     generated_artifacts: {},
   },
-  tooling: { codegraph: { enabled: true } },
   external_tooling: { agent_fleet: { managed_agents: true, install_mode: true } },
   security: { reviewed_findings: {} },
   internal_pr_authors: {},

@@ -39,15 +39,9 @@ import { resolveGitCommonDirectory } from '../git/common-directory';
 import { acquireExclusiveDirectoryLock } from '../locking/exclusive-directory-lock';
 import { readRegisteredRepoHarnessRepos } from '../repo-registry';
 import { readNotifyConfig } from '../terminal/notify-read';
-import {
-  BoardCollectError,
-  collectBoard,
-  readGhJson,
-  readIssueComments,
-  readLocalRepositoryId,
-  type BoardCollectInput,
-  type GhCallResult,
-} from './collect';
+import { collectBoard, type BoardCollectInput } from './collect';
+import { BoardCollectError, readGhJson, type GhCallResult } from './collect-gh';
+import { readIssueComments, readLocalRepositoryId } from './collect-github';
 import { seatBranch } from './collect-seat-observations';
 import { BoardParentsError, collectBoardParents } from './parents';
 

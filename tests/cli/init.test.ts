@@ -1,4 +1,4 @@
-import { recordInstallOwnership } from "../helpers/install-ownership";
+import { recordInstallOwnership, recordPluginSelection } from "../helpers/install-ownership";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
   existsSync,
@@ -655,18 +655,19 @@ describe("init command", () => {
     }
   }, 15000);
 
-  test("retired arch codegraph configure fails as an unknown subcommand", () => {
-    const tmp = join(tmpdir(), `retired-codegraph-configure-${Date.now()}`);
+  test("retired arch codegraph fails as an unknown subcommand", () => {
+    const tmp = join(tmpdir(), `retired-arch-codegraph-${Date.now()}`);
     const home = join(tmp, "home");
     try {
       mkdirSync(home, { recursive: true });
+      recordPluginSelection({ HOME: home }, ["architecture"]);
       const result = spawnSync("bun", [CLI, "arch", "codegraph", "configure", "--target", "codex", "--location", "global"], {
         cwd: ROOT,
         encoding: "utf-8",
         env: { ...process.env, HOME: home, REPO_HARNESS_HOME: join(home, ".repo-harness") },
       });
-      expect(result.status).toBe(1);
-      expect(result.stderr).toContain("unknown command 'configure'");
+      expect(result.status).toBe(2);
+      expect(result.stderr).toContain("arch_command_unknown: codegraph");
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

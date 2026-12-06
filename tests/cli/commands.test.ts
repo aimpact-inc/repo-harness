@@ -75,7 +75,8 @@ describe("rh commands", () => {
   test("the gate accepts Commander's implicit help command where the CLI prints help", () => {
     const root = buildProgram();
     expect(checkSpan(root, "rh review help")).toEqual([]);
-    expect(checkSpan(root, "rh arch codegraph help")).toEqual([]);
+    expect(checkSpan(root, "rh arch module help")).toEqual([]);
+    expect(checkSpan(root, "rh arch codegraph")).toContainEqual('arch_command_unknown: codegraph in "rh arch codegraph"');
     expect(checkSpan(root, "rh help")).toEqual([]);
     expect(checkSpan(root, "rh review help round")).toEqual([]);
     expect(checkSpan(root, "rh help review")).toEqual([]);

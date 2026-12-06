@@ -19,7 +19,7 @@ function withTool(index: number, change: (tool: Record<string, unknown>) => void
 }
 
 const RESOURCE = catalogJson.tools.findIndex((tool) => tool.kind === "resource");
-const LOCAL = catalogJson.tools.findIndex((tool) => tool.kind === "local_tool");
+const CLI_TOOL = catalogJson.tools.findIndex((tool) => tool.kind === "cli");
 
 describe("tool catalog decode", () => {
   // TOOL_CATALOG is decoded at module load; a decode failure fails this file.
@@ -27,7 +27,6 @@ describe("tool catalog decode", () => {
     const entries = TOOL_CATALOG.tools.map((tool) => [tool.id, tool.kind, tool.detector]);
     expect(entries).toEqual([
       ["waza", "skill", "waza"],
-      ["codegraph", "local_tool", "codegraph"],
       ["herdr-skill", "skill", "herdr_skill"],
       ["colab", "skill", null],
       ["hai-stack", "skill", null],
@@ -58,7 +57,7 @@ describe("tool catalog decode", () => {
 
   test("a resource with a detector fails; a local tool may have none", () => {
     expect(() => decodeToolCatalog(withTool(RESOURCE, (tool) => { tool.detector = "waza"; }))).toThrow("detector");
-    expect(() => decodeToolCatalog(withTool(LOCAL, (tool) => { tool.detector = null; }))).not.toThrow();
+    expect(() => decodeToolCatalog(withTool(CLI_TOOL, (tool) => { tool.kind = "local_tool"; tool.detector = null; }))).not.toThrow();
   });
 
   test("a wrong version, an empty list or a malformed scalar fails", () => {
@@ -66,7 +65,7 @@ describe("tool catalog decode", () => {
     expect(() => decodeToolCatalog({ ...catalogJson, tools: [] })).toThrow("tools");
     expect(() => decodeToolCatalog(withTool(0, (tool) => { tool.license = "MIT License"; }))).toThrow("license");
     expect(() => decodeToolCatalog(withTool(0, (tool) => { tool.docs_anchor = "waza"; }))).toThrow("docs_anchor");
-    expect(() => decodeToolCatalog(withTool(LOCAL, (tool) => { tool.detector = "tools.waza"; }))).toThrow("detector");
+    expect(() => decodeToolCatalog(withTool(CLI_TOOL, (tool) => { tool.kind = "local_tool"; tool.detector = "tools.waza"; }))).toThrow("detector");
     expect(() => decodeToolCatalog(withTool(0, (tool) => { tool.id = "Waza"; }))).toThrow("tool id");
   });
 
@@ -95,13 +94,9 @@ describe("tool install owners", () => {
   const skills = parseSkillSurfaceCatalog(readFileSync(join(ROOT, "assets/skill-commands/manifest.json"), "utf8"), { declared: true });
   if (skills.status !== "valid" || skills.catalog === null) throw new Error("skill-surface manifest invalid");
   const packages = skills.catalog.packages;
-  // CodeGraph ships as the architecture plugin's surface, not as a skill package.
-  const SURFACE_OWNED: Record<string, SurfaceOwner> = { codegraph: "architecture" };
 
   /** The owner whose selection installs this entry; null when no selection does. */
   function expectedOwner(tool: ToolCatalogEntry): SurfaceOwner | null {
-    const surfaceOwner = SURFACE_OWNED[tool.id];
-    if (surfaceOwner !== undefined) return surfaceOwner;
     // The runtime writes the hc manual directly as a core skill.
     if (tool.id === "herdr-skill") return packages.find(pkg => pkg.name === "herdr")!.owner;
     if (tool.id === "colab") return packages.find(pkg => pkg.name === "colab-gpu-runner")!.owner;
@@ -116,7 +111,7 @@ describe("tool install owners", () => {
   test("every entry matches the skill-surface manifest and the plugin surface owners", () => {
     for (const tool of TOOL_CATALOG.tools) expect([tool.id, tool.owner]).toEqual([tool.id, expectedOwner(tool)]);
     expect(TOOL_CATALOG.tools.find((tool) => tool.id === "waza")?.owner).toBe("core");
-    expect(TOOL_CATALOG.tools.find((tool) => tool.id === "codegraph")?.owner).toBe("architecture");
+    expect(TOOL_CATALOG.tools.find((tool) => tool.id === "codegraph")).toBeUndefined();
   });
 
   test("skill tiers follow the skill-surface install owners", () => {
@@ -133,7 +128,7 @@ describe("tool status", () => {
   test("a tool with a detector key is unknown; resources and tools without a detector are n/a", () => {
     const status = Object.fromEntries(TOOL_CATALOG.tools.map((tool) => [tool.id, toolStatus(tool)]));
     expect(status).toEqual({
-      waza: "unknown", codegraph: "unknown", "herdr-skill": "unknown", colab: "na", "hai-stack": "na", "gemini-notebook-mcp-cli": "na", "cua-driver": "na", shaders: "na", "awesome-design-md": "na", "claude-quickstarts": "na",
+      waza: "unknown", "herdr-skill": "unknown", colab: "na", "hai-stack": "na", "gemini-notebook-mcp-cli": "na", "cua-driver": "na", shaders: "na", "awesome-design-md": "na", "claude-quickstarts": "na",
     });
   });
 });

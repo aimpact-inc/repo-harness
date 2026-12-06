@@ -126,9 +126,7 @@ hooks. Unreadable or invalid Claude settings or ledger data stop the switch.
 `rh update` follows the recorded profile. Run `rh install --target claude
 --profile local` to install the hooks again.
 
-The cloud profile does not install CodeGraph or write host-config MCP
-entries, and it does not build a CodeGraph index: `rh arch codegraph ensure`
-builds one when a task needs it. A host that switches from `local` to `cloud`
+A host that switches from `local` to `cloud`
 keeps its Herdr skill copy and `hc`; the cloud profile only stops installing
 them.
 
@@ -237,7 +235,7 @@ not change the selection.
 one-shot ledger-gated migration to remove unchanged `rh`-recorded CodeGraph
 host entries while keeping user-edited and unrecorded entries untouched.
 A repository whose `.ai/harness/policy.json` sets
-`tooling.codegraph.enabled: true` while the selection has no `architecture`
+`context.capability_source: archcontext` while the selection has no `architecture`
 fails with `install_plugin_unavailable`, and the error names the install
 command that adds `architecture`. `--with-obsidian-skills` needs
 `strategy-memory`.
@@ -416,7 +414,7 @@ global package.
 | `install_state_invalid` | Malformed state, unknown plugin id, wrong version, or invalid `selection` or `profile`. | `rh install --state` |
 | `install_state_invalid_ownership` | A ledger entry has an unknown path, a malformed shape, or an owner that is not enabled. | `rh install --state` |
 | `install_plugin_unknown` | `--plugins` names an unknown id. | Use an id from the table above. |
-| `install_plugin_unavailable` | An explicit plugin is unavailable (no host program, or no host for its skills in the target), or a CodeGraph policy without `architecture`. | Install the host program, choose a target with its host, or drop the plugin. |
+| `install_plugin_unavailable` | An explicit plugin is unavailable (no host program, or no host for its skills in the target), or `context.capability_source: archcontext` without `architecture`. | Install the host program, choose a target with its host, or drop the plugin. |
 | `remote_only` | A `local`-only command runs on the cloud profile. | Run the command on a local host with Herdr, for example through Remote Control. |
 | `cloud_only` | A `cloud`-only command runs on a local host. | Run the command in a cloud-profile container. |
 | `command_environment_undeclared` | A command has no declared environment (`local`, `cloud`, or `both`). | Declare the command environment at its Commander registration site. |

@@ -3,7 +3,9 @@ import { BoardSourceError, field, issueClaim, type BoardParentReadV1 } from '../
 import type { RuleOrchestrationV1, RuleStatusV1, RuleTaskV1 } from '../../core/ci/rule-candidates';
 import { RULES_PARENT_MARKER } from '../../core/ci/rule-prompt';
 import { isRecord } from '../../core/evidence/is-record';
-import { BoardCollectError, collectBoard, readGhJson, readParent, runGh, type BoardCollectInput } from '../board/collect';
+import { collectBoard, type BoardCollectInput } from '../board/collect';
+import { BoardCollectError, readGhJson, runGh } from '../board/collect-gh';
+import { readParent } from '../board/collect-parent';
 import { promptMarker } from './promote';
 
 interface TaskIssue {

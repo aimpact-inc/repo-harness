@@ -23,26 +23,6 @@
       "docs_anchor": "#waza"
     },
     {
-      "id": "codegraph",
-      "name": "CodeGraph",
-      "kind": "local_tool",
-      "category": "code_navigation",
-      "url": "https://github.com/colbymchenry/codegraph",
-      "author": "colbymchenry",
-      "license": "MIT",
-      "tags": [
-        "code-index",
-        "mcp"
-      ],
-      "owner": "architecture",
-      "summary": {
-        "en": "A local code index and MCP server. Agents use it to find symbols and call paths faster.",
-        "zh": "本机代码索引和 MCP server。Agent 用它更快地找到符号和调用路径。"
-      },
-      "detector": "codegraph",
-      "docs_anchor": "#codegraph"
-    },
-    {
       "id": "herdr-skill",
       "name": "herdr skill",
       "kind": "skill",

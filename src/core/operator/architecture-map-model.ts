@@ -39,7 +39,7 @@ export const ARCHITECTURE_MAP_SIZE_REASONS = ['model_worktree_dirty', 'checkout_
 export type ArchitectureMapSizeReason = typeof ARCHITECTURE_MAP_SIZE_REASONS[number];
 
 /**
- * Why import counts are missing. The collector never builds a CodeGraph index.
+ * Why import counts are missing. The collector never builds a code-facts index.
  * The index covers the working tree, so it describes the commit only while the
  * whole tree is clean: `code_facts_worktree_dirty` otherwise.
  */

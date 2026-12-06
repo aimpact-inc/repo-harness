@@ -7,7 +7,7 @@ import {
 } from '../../core/board/merge';
 import { BoardPostFieldsError, BoardPostRoundtripError, BoardPostSupersedesError } from '../../core/board/post';
 import { BoardSourceError, type BoardCommentPageV1 } from '../../core/board/source';
-import { BoardCollectError } from './collect';
+import { BoardCollectError } from './collect-gh';
 import { gitHubPostPorts, runBoardPost, type BoardPostPorts } from './post';
 
 /**

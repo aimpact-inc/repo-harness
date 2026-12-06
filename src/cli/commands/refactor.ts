@@ -317,7 +317,7 @@ export function buildRefactorCommand(): Command {
   command.command('recommendations')
     .description('Show measured v2 refactor findings with coverage; never executes a refactor')
     .option('--repo <path>', 'Repository root', '.')
-    .option('--import-node-limit <n>', 'Raise the CodeGraph import read cap; use the same value for decide and verify', parseImportNodeLimit)
+    .option('--import-node-limit <n>', 'Raise the code-facts import read cap; use the same value for decide and verify', parseImportNodeLimit)
     .option('--timeout-ms <ms>', `Per archctx call timeout in ms (default ${REFACTOR_DEFAULT_TIMEOUT_MS}, max ${REFACTOR_MAX_TIMEOUT_MS})`, parseTimeoutMs)
     .option('--json', 'Output machine-readable JSON')
     .action(async (options: { repo: string; importNodeLimit?: number; timeoutMs?: number; json?: boolean }) => {
@@ -382,7 +382,7 @@ export function buildRefactorCommand(): Command {
   command.command('verify')
     .description('Re-measure HEAD live against one recorded recommendation decision (read-only)')
     .argument('<recommendation-id>')
-    .option('--import-node-limit <n>', 'Override the CodeGraph import read cap', parseImportNodeLimit)
+    .option('--import-node-limit <n>', 'Override the code-facts import read cap', parseImportNodeLimit)
     .option('--repo <path>', 'Repository root', '.')
     .option('--timeout-ms <ms>', `Per archctx call timeout in ms (default ${REFACTOR_DEFAULT_TIMEOUT_MS}, max ${REFACTOR_MAX_TIMEOUT_MS})`, parseTimeoutMs)
     .option('--json', 'Output machine-readable JSON')

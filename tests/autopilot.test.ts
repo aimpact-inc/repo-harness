@@ -103,7 +103,8 @@ import {
 } from '../src/effects/terminal/herdr-core';
 import { RH_LABEL, type HcLabels } from '../src/effects/terminal/herdr-labels';
 import { childPidsDigest } from '../src/effects/board/collect-seat-observations';
-import { GhOutputLimitError, seatScreenHash } from '../src/effects/board/collect';
+import { seatScreenHash } from '../src/effects/board/collect';
+import { GhOutputLimitError } from '../src/effects/board/collect-gh';
 import { resolveGitCommonDirectory } from '../src/effects/git/common-directory';
 import { acquireExclusiveDirectoryLock } from '../src/effects/locking/exclusive-directory-lock';
 import { BoardParentsError, type BoardParentsReadWithRepositoryV1 } from '../src/effects/board/parents';
@@ -1218,6 +1219,16 @@ if (sub === 'ls') {
   console.log(JSON.stringify({ terminals }));
   process.exit(0);
 }
+if (sub === 'connect') {
+  const req = JSON.parse(readFileSync(0, 'utf8').trim());
+  const isTimer = req.params?.labels?.['repo-harness.service'] === 'advisor-timer';
+  const terminals = isTimer && state.live ? [{
+    address: 't501', name: null, state: 'live', turn: 0, pid: 1, foreground: null, reason: null, status: null,
+    labels: { 'repo-harness.service': 'advisor-timer', 'repo-harness.repository': '1186405141' },
+  }] : [];
+  console.log(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { hidden_finished: 0, machines: [], terminals } }));
+  process.exit(0);
+}
 if (sub === 'get') {
   console.log(JSON.stringify({
     address: 't501', name: null, state: 'live', turn: 0, pid: 1, foreground: null, reason: null, status: null,
@@ -1713,6 +1724,11 @@ if (sub === 'ls') {
   console.log(JSON.stringify({ terminals: [] }));
   process.exit(0);
 }
+if (sub === 'connect') {
+  const req = JSON.parse(require('node:fs').readFileSync(0, 'utf8').trim());
+  console.log(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { hidden_finished: 0, machines: [], terminals: [] } }));
+  process.exit(0);
+}
 if (sub === 'get') {
   sleep(Number(process.env.FAKE_HC_GET_DELAY_MS ?? '0'));
   console.log(JSON.stringify({
@@ -1804,7 +1820,7 @@ test.skipIf(process.platform === 'win32')('advisor-timer --watch exits nonzero w
   const ghCalls = join(home, 'gh-calls.log');
 
   writeFileSync(join(bin, 'hc'), `#!${process.execPath}
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 const sub = process.argv[2];
 const args = process.argv.slice(3);
 if (sub === 'get') {
@@ -1827,6 +1843,23 @@ if (sub === 'get') {
 }
 if (sub === 'ls') {
   console.log(JSON.stringify({ terminals: [{ address: 't801', name: null, state: 'live', agent: null }] }));
+  process.exit(0);
+}
+if (sub === 'connect') {
+  const req = JSON.parse(readFileSync(0, 'utf8').trim());
+  console.log(JSON.stringify({
+    jsonrpc: '2.0',
+    id: req.id,
+    result: {
+      hidden_finished: 0,
+      machines: [],
+      terminals: [{
+        address: 't801', name: null, state: 'live', turn: 1, pid: 2, foreground: null, reason: null,
+        status: { state: 'idle' },
+        labels: { 'repo-harness.seat': 'advisor', 'repo-harness.repository': '222222222' },
+      }],
+    },
+  }));
   process.exit(0);
 }
 if (sub === 'send') {

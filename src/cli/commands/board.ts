@@ -47,7 +47,11 @@ import type { AdvisorTimerHostPortsV1, AttentionHostPortsV1, AttentionSentV1 } f
 import type { BoardHostPortsV1, BoardReapHostPortsV1, BoardSeatTerminalReadV1, BoardV1 } from '../../core/board/board';
 import { BoardSourceError, newestProtocolComment, type AdvisorPlanCommentFieldsV1, type BoardCommentPageV1, type BoardOpenIssueSummaryV1, type BoardParentReadV1 } from '../../core/board/source';
 import { decodePlanBlock, PLAN_COMMENT_HEADER, PlanBlockError, planOrderUnits } from '../../core/board/plan-block';
-import { BoardCollectError, collectBoardAsync, collectBoardThrough, readGhJson, readIssueComments, readParent, readPrCiRuns, readPullRequests, readRepositoryId, runGhText, type GhCallResult } from '../../effects/board/collect';
+import { collectBoardAsync, collectBoardThrough } from '../../effects/board/collect';
+import { BoardCollectError, readGhJson, runGhText, type GhCallResult } from '../../effects/board/collect-gh';
+import { readIssueComments, readPrCiRuns, readRepositoryId } from '../../effects/board/collect-github';
+import { readParent } from '../../effects/board/collect-parent';
+import { readPullRequests } from '../../effects/board/collect-pull-requests';
 import { createKeyedSources } from '../../effects/board/keyed-sources';
 import { renderDependencyMigrationPlan } from '../../core/board/dependency-migration';
 import { DependencyMigrationError, runDependencyMigration, type DependencyMigrationResultV1 } from '../../effects/board/dependency-migration';

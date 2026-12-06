@@ -5,6 +5,7 @@ import { decodeBoard, type BoardHostPortsV1, type BoardItemV1, type BoardPullReq
 import { candidateId, describeRuleStatus, ruleStatus, type RuleStatusV1, type RuleTaskProgress } from '../src/core/ci/rule-candidates';
 import { candidateMarker, RULES_PARENT_MARKER } from '../src/core/ci/rule-prompt';
 import * as collector from '../src/effects/board/collect';
+import { readGhJson } from '../src/effects/board/collect-gh';
 import { collectRulesTasks, RULES_TASKS_GH_CALL_LIMIT } from '../src/effects/rules/tasks';
 import { commitAll, initGitRepo, run, withTempRepo } from './helpers/repo-fixture';
 import { boardRestFixture } from './helpers/board-rest-fixture';
@@ -167,7 +168,7 @@ test('a failed board read keeps discovered identities and does not leak provider
 test('a board read that does not end stops at the gh call limit and keeps discovered identities', () => {
   const source = remote();
   boardSpy = spyOn(collector, 'collectBoard').mockImplementation((input) => {
-    for (;;) collector.readGhJson(input, ['repo', 'view', '--json', 'nameWithOwner']);
+    for (;;) readGhJson(input, ['repo', 'view', '--json', 'nameWithOwner']);
   });
   const result = collectRulesTasks(status(), { repo_root: '/unused', host, gh_runner: source.runner });
   expect(task(result)).toMatchObject({ issue: 1475, progress: 'unknown', reason: 'github_read_failed' });

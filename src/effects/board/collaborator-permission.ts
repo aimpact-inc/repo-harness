@@ -1,7 +1,7 @@
 import { GITHUB_OWNER_PATTERN, GITHUB_REPOSITORY } from '../../core/board/github-repository';
 import { BoardSourceError } from '../../core/board/protocol-comments';
 import { isRecord } from '../../core/evidence/is-record';
-import { readGhJson, type GhInput } from './collect';
+import { readGhJson, type GhInput } from './collect-gh';
 
 const GITHUB_LOGIN = new RegExp(`^${GITHUB_OWNER_PATTERN}(?:\\[bot\\])?$`, 'u');
 

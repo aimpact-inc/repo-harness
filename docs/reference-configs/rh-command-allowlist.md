@@ -10,13 +10,13 @@ No `repo-harness` installer owns `rh` shell allowlist entries or `gh api` deploy
 
 | Host | Managed config files | Entries owned by `repo-harness` today | Allowlist / deny format |
 |---|---|---|---|
-| Claude Code | `~/.claude/settings.json` | `hooks.<Event>[<routeId>]` and `statusLine` (`src/cli/installer/targets/claude.ts`); `permissions.allow[mcp__codegraph__*]` (`src/core/host-config/claude-config.ts`, `src/cli/tools/codegraph.ts`) | `permissions.allow` entries using space-boundary wildcards `Bash(<command> *)` (`src/core/board/seat-launch-runtimes.ts`, `docs/CHANGELOG.md`), plus `permissions.deny` `Bash(...)` globs |
-| Codex CLI | `~/.codex/hooks.json`, `~/.codex/config.toml` | `hooks.<Event>[<routeId>]` in `hooks.json`; `default_mode_request_user_input` and `mcp_servers.codegraph` in `config.toml` (`src/cli/installer/targets/codex.ts`, `src/core/host-config/toml-fragment.ts`) | Starlark `prefix_rule(...)` (`allow` / `prompt` / `forbidden`, strictest-wins) in `~/.codex/rules/*.rules` (`default.rules` or a dedicated drop-in file scanned at startup) |
+| Claude Code | `~/.claude/settings.json` | `hooks.<Event>[<routeId>]` and `statusLine` (`src/cli/installer/targets/claude.ts`) | `permissions.allow` entries using space-boundary wildcards `Bash(<command> *)` (`src/core/board/seat-launch-runtimes.ts`, `docs/CHANGELOG.md`), plus `permissions.deny` `Bash(...)` globs |
+| Codex CLI | `~/.codex/hooks.json`, `~/.codex/config.toml` | `hooks.<Event>[<routeId>]` in `hooks.json`; `default_mode_request_user_input` in `config.toml` (`src/cli/installer/targets/codex.ts`, `src/core/host-config/toml-fragment.ts`) | Starlark `prefix_rule(...)` (`allow` / `prompt` / `forbidden`, strictest-wins) in `~/.codex/rules/*.rules` (`default.rules` or a dedicated drop-in file scanned at startup) |
 | Antigravity (`agy`) | None (per-session `--settings` argv) | Per-seat `permissions.allow`/`deny` `command(...)` rules in `src/core/board/seat-launch.ts` | Out of scope for static host files |
 
 ## Proposed Diff: Claude Code (`~/.claude/settings.json`)
 
-Add these 35 `Bash(rh ... *)` entries under `permissions.allow` and the two deployment/environment `gh api` denies under `permissions.deny`. Keep existing entries such as `mcp__codegraph__*` and sibling user rules unchanged (merge into any existing `permissions.deny` array). Remove any broader pre-existing `Bash(rh *)`, `Bash(rh board *)`, `Bash(rh board post *)`, `Bash(rh review *)`, `Bash(rh publication *)`, or `Bash(rh worktrees *)` rule before applying.
+Add these 35 `Bash(rh ... *)` entries under `permissions.allow` and the two deployment/environment `gh api` denies under `permissions.deny`. Keep existing sibling user rules unchanged (merge into any existing `permissions.allow` and `permissions.deny` arrays). Remove any broader pre-existing `Bash(rh *)`, `Bash(rh board *)`, `Bash(rh board post *)`, `Bash(rh review *)`, `Bash(rh publication *)`, or `Bash(rh worktrees *)` rule before applying.
 
 ```diff
 --- a/~/.claude/settings.json
@@ -25,8 +25,8 @@ Add these 35 `Bash(rh ... *)` entries under `permissions.allow` and the two depl
  {
    "permissions": {
      "allow": [
--      "mcp__codegraph__*"
-+      "mcp__codegraph__*",
+-      "Read"
++      "Read",
 +      "Bash(rh board read *)",
 +      "Bash(rh board parents *)",
 +      "Bash(rh board seats *)",

@@ -82,8 +82,8 @@ model's own docs. The archimap is the one hand-composed HTML view.
    are not zero. The counts are value imports: a model relation that the
    code satisfies with type-only imports shows no count. Draw it as a
    thin edge and say so in the caption, rather than drop it. The script reads TS and JS imports. For
-   other languages, count module edges with the code graph tool (for
-   example `codegraph_explore`) and record the method in the legend.
+   other languages, count module edges with `rg`, `ast-grep`, or host LSP tools
+   and record the method in the legend.
    Bun is required. Without Bun, report that the measurement could not
    run. Do not hand-count.
 4. **Choose the boards.** Read `references/boards.md`. The overview, the

@@ -36,6 +36,8 @@ describe("AXR7 repo-harness architecture consumer", () => {
     const flows = yamlFiles(join(modelRoot, "flows"));
 
     expect(capabilities.length).toBeGreaterThan(0);
+    expect(capabilities.map((node) => node.id)).not.toContain("capability.verification.codegraph-readiness");
+    expect(nodes.map((node) => node.id)).not.toContain("external.codegraph");
     expect(new Set(capabilities.map(node => node.id)).size).toBe(capabilities.length);
     expect(new Set(components.map(node => node.parent))).toEqual(new Set(capabilities.map(node => node.id)));
     // Structure, not inventory: a model change needs no edit here.
@@ -94,6 +96,7 @@ describe("AXR7 repo-harness architecture consumer", () => {
   test("authors no repository architecture policy or host projection preferences", () => {
     const policy = JSON.parse(readFileSync(join(ROOT, ".ai", "harness", "policy.json"), "utf8"));
     expect(policy.context.capability_source).toBe("archcontext");
+    expect(policy.tooling).toBeUndefined();
     // Projection preferences live in ~/.repo-harness/config.json. The generated
     // repository architecture keys had no reader and adoption retires them.
     expect(policy.architecture).toBeUndefined();

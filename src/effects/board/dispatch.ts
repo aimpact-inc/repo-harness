@@ -18,7 +18,10 @@ import { readQuotaReport } from './quota';
 import { piExitedWithUnknownProvider, waitForPiSeatStartup, type PiSeatStartupOptions } from './pi-seat-startup';
 import { type AgyProbe } from './seats-catalog';
 import { readSeatsConfigurationWithProbes } from './seats-configuration';
-import { BoardCollectError, readIssueComments, readParent, readRepositoryId, runGhText, type BoardCollectInput } from './collect';
+import type { BoardCollectInput } from './collect';
+import { BoardCollectError, runGhText } from './collect-gh';
+import { readIssueComments, readRepositoryId } from './collect-github';
+import { readParent } from './collect-parent';
 
 type DispatchedV1 = Extract<DispatchDecisionV1, { action: 'dispatch' }>;
 type SkippedV1 = Extract<DispatchDecisionV1, { action: 'skip' }>;

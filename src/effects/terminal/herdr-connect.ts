@@ -1,0 +1,53 @@
+import { spawnSync, type SpawnSyncReturns } from 'child_process';
+import { isRecord } from '../../core/evidence/is-record';
+
+export interface HcConnectRpcInput {
+  readonly env: NodeJS.ProcessEnv;
+  readonly timeoutMs: number;
+  readonly maxBuffer: number;
+  readonly method: string;
+  readonly params: Readonly<Record<string, unknown>>;
+}
+
+export type HcConnectRpcOutcome =
+  | { readonly ok: true; readonly result: Record<string, unknown> }
+  | { readonly ok: false; readonly kind: 'spawn'; readonly error: NodeJS.ErrnoException }
+  | { readonly ok: false; readonly kind: 'signal'; readonly signal: string }
+  | { readonly ok: false; readonly kind: 'exit'; readonly status: number; readonly stderr: string }
+  | { readonly ok: false; readonly kind: 'rpc_error'; readonly errorKind?: string; readonly message?: string }
+  | { readonly ok: false; readonly kind: 'invalid'; readonly detail: string };
+
+/** Run one unframed JSON-RPC 2.0 request over `hc connect` stdin/stdout and decode the single reply line. */
+export function runHcConnectRpc(input: HcConnectRpcInput): HcConnectRpcOutcome {
+  const request = `${JSON.stringify({ jsonrpc: '2.0', id: 1, method: input.method, params: input.params })}\n`;
+  const result: SpawnSyncReturns<Buffer> = spawnSync('hc', ['connect'], {
+    env: input.env,
+    input: request,
+    timeout: input.timeoutMs,
+    killSignal: 'SIGKILL',
+    shell: false,
+    maxBuffer: input.maxBuffer,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  if (result.error) return { ok: false, kind: 'spawn', error: result.error };
+  if (result.signal) return { ok: false, kind: 'signal', signal: result.signal };
+  if (result.status !== 0) return { ok: false, kind: 'exit', status: result.status as number, stderr: result.stderr.toString('utf8') };
+
+  const lines = result.stdout.toString('utf8').split(/\r?\n/u).map(line => line.trim()).filter(Boolean);
+  if (lines.length !== 1) return { ok: false, kind: 'invalid', detail: `connect returned ${lines.length} JSON-RPC lines, expected 1` };
+
+  let parsed: unknown;
+  try { parsed = JSON.parse(lines[0]!); } catch { return { ok: false, kind: 'invalid', detail: 'output is not JSON' }; }
+  if (!isRecord(parsed)) return { ok: false, kind: 'invalid', detail: 'output is not a JSON object' };
+  if (parsed.jsonrpc !== '2.0' || parsed.id !== 1) return { ok: false, kind: 'invalid', detail: 'connect reply has an invalid jsonrpc envelope' };
+
+  if (parsed.error !== undefined) {
+    const error = isRecord(parsed.error) ? parsed.error : undefined;
+    const data = error !== undefined && isRecord(error.data) ? error.data : undefined;
+    const errorKind = data !== undefined && typeof data.kind === 'string' ? data.kind : undefined;
+    const message = error !== undefined && typeof error.message === 'string' ? error.message : undefined;
+    return { ok: false, kind: 'rpc_error', errorKind, message };
+  }
+  if (!isRecord(parsed.result)) return { ok: false, kind: 'invalid', detail: 'connect reply has no result object' };
+  return { ok: true, result: parsed.result };
+}

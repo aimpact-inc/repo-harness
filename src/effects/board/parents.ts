@@ -6,7 +6,7 @@ import type { BoardHostPortsV1 } from '../../core/board/board';
 import { projectBoardParents, type BoardParentsV1 } from '../../core/board/parents';
 import { decodeOpenIssuesRead, decodeRestRepository, type BoardOpenIssuesReadV1, type BoardOpenIssueSummaryV1 } from '../../core/board/source';
 import type { ProviderJsonValue } from '../publication/merge-readiness-transport';
-import { GH_MAX_BUFFER_BYTES, type GhInput } from './collect';
+import { GH_MAX_BUFFER_BYTES, type GhInput } from './collect-gh';
 
 const GH_TIMEOUT_MS = 60_000;
 

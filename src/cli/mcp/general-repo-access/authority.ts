@@ -406,35 +406,6 @@ export function assertRepoWriteEnabled(repo: RepoRecord): void {
   }
 }
 
-export function refreshPathsArg(repo: RepoRecord, ignore: IgnorePolicy, value: unknown): string[] {
-  if (value === undefined) return [];
-  if (!Array.isArray(value)) {
-    throw new GeneralRepoAccessError('INVALID_RANGE', 'paths must be an array of repo-relative paths');
-  }
-  const paths = new Set<string>();
-  for (const item of value) {
-    if (typeof item !== 'string') {
-      throw new GeneralRepoAccessError('INVALID_RELATIVE_PATH', 'paths must contain only strings');
-    }
-    const relativePath = normalizeRepoRelativePath(item, { allowRoot: true });
-    assertOutsideGitDirectory(relativePath, relativePath);
-    if (relativePath !== '.' && isIgnored(ignore, relativePath)) {
-      throw new GeneralRepoAccessError('PATH_IGNORED', 'path is excluded by .ignore', { path: relativePath });
-    }
-    const absolutePath = relativePath === '.' ? repo.canonicalRoot : resolve(repo.canonicalRoot, relativePath);
-    if (!isPathInside(repo.canonicalRoot, absolutePath)) {
-      throw new GeneralRepoAccessError('PATH_OUTSIDE_REPO', 'path escapes repo root', { path: relativePath });
-    }
-    if (existsSync(absolutePath)) {
-      const resolved = resolveRepoPath(repo, relativePath, ignore, { allowRoot: true, allowExternalSymlinkMetadata: true });
-      paths.add(resolved.relativePath);
-    } else {
-      paths.add(relativePath);
-    }
-  }
-  return [...paths].sort((a, b) => a.localeCompare(b));
-}
-
 export function resolveRepoWritePath(repo: RepoRecord, inputPath: unknown, ignore: IgnorePolicy): ResolvedRepoWritePath {
   const relativePath = normalizeRepoRelativePath(inputPath);
   assertOutsideGitDirectory(relativePath, relativePath);

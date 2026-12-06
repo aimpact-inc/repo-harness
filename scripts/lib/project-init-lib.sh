@@ -322,7 +322,6 @@ pi_external_tooling_defaults_summary() {
 - Detection: init-migrate
 - Waza: Codex-first, managed skills think/hunt/check/health, stage upstream in ~/.agents/skills, sync verified copies into ~/.codex/skills
 - Codex automation profile: required health/check/mermaid from ~/.codex/skills; do not vendor skill bodies
-- CodeGraph: required agent code-navigation readiness tool, target-aware MCP configure by explicit user command or authorized agent action, per-repo ignored .codegraph/ index; generated repos do not add it as a package dependency unless local policy opts in
 - Auto-actions: never install, upgrade, serve, sync, or enable MCP automatically
 EOF_EXTERNAL_TOOLING_DEFAULTS
 }

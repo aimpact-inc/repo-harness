@@ -112,7 +112,7 @@ export function readCommitLineCounts(root: string, commit: string): ReadonlyMap<
 /**
  * What archctx reads besides the commit. `archctx resolve`, `impact
  * --paths-from`, `deps`, `debt`, `docs anchors`, `flows check` and `constraints check` read the
- * worktree model, and the CodeGraph index covers the working tree, so their
+ * worktree model, and the code-facts index covers the working tree, so their
  * answers describe the commit only while HEAD names it and the model, or the
  * whole tree, is clean. `ref` is the branch that HEAD names, with a null name
  * for a detached HEAD. null: git could not answer.
@@ -148,7 +148,7 @@ function modelGate(commit: string, checkout: CheckoutState): 'git_read_failed' |
   return checkout.modelClean ? null : 'model_worktree_dirty';
 }
 
-/** As `modelGate`, for a source that also reads the CodeGraph index: the whole tree must be clean. */
+/** As `modelGate`, for a source that also reads the code-facts index: the whole tree must be clean. */
 function treeGate(commit: string, checkout: CheckoutState): 'unreadable' | 'checkout_changed' | 'model_worktree_dirty' | 'code_facts_worktree_dirty' | null {
   if (checkout.treeClean === null) return 'unreadable';
   const model = modelGate(commit, checkout);
@@ -184,7 +184,7 @@ export function recheckCheckout(
  * The same end-of-cycle check for the layers: PR impact reads the worktree
  * model, each violation check the whole tree. Today's changed paths, owners,
  * dependents and model delta read only commits. Its flow steps use the worktree
- * CodeGraph index; archctx binds those facts to the commit or reports unknown.
+ * code-facts index; archctx binds those facts to the commit or reports unknown.
  */
 export function recheckLayers(
   commit: string,
@@ -240,7 +240,7 @@ function archctxData(root: string, args: ArchitectureViewArgs): Record_ | Archit
 const ARCHCTX_FAILED = { state: 'unavailable', reason: 'archctx_failed' } as const;
 
 /**
- * A check that reads the CodeGraph index: missing or stale code facts keep
+ * A check that reads the code-facts index: missing or stale code facts keep
  * their own reason, any other error envelope keeps archctx's codes, and a
  * failed run is `archctx_failed`.
  */
@@ -289,7 +289,7 @@ function readWindowCommits(root: string, base: string, commit: string): { readon
  * impact` from the next older commit to `commit`: changed paths with their
  * owners, dependents and model changes from commits. Each commit names the
  * owners that the answer gives to its paths. Flow steps use the worktree
- * CodeGraph index; archctx binds those facts to the commit or reports unknown.
+ * code-facts index; archctx binds those facts to the commit or reports unknown.
  */
 function readChanges(root: string, commit: string, since: string): ArchitectureChangesLayerV1 {
   const today = git(root, ['rev-list', '--first-parent', `--since=${since}`, commit]);
@@ -478,7 +478,7 @@ export function anchorsSection(report: DocsAnchorsReportV1, known: ReadonlySet<s
 
 /**
  * One `archctx deps` run: capability import counts, and the rows archctx marks
- * undeclared. Counts come from the CodeGraph index that the user built; this
+ * undeclared. Counts come from the code-facts index that the user built; this
  * collector builds no index. `worktree.headSha` names HEAD, not what the index
  * read, so only a clean tree ties the index to the commit.
  */
@@ -511,7 +511,7 @@ function readDependencies(root: string, commit: string, checkout: CheckoutState,
 }
 
 /**
- * `archctx flows check --no-sync`: it reads the existing CodeGraph index from a
+ * `archctx flows check --no-sync`: it reads the existing code-facts index from a
  * private snapshot and writes no index. A missing, stale or unsupported index is
  * `AC_CODE_FACTS_UNAVAILABLE`.
  */
@@ -609,7 +609,7 @@ export function layerDirectionSection(report: DependencyConstraintEvaluationV1, 
   return { state: 'ok', imports: report.importEdgeCount, edges: [...edges.values()] };
 }
 
-/** The violation checks that read the CodeGraph index; each runs only on a clean tree at the commit. */
+/** The violation checks that read the code-facts index; each runs only on a clean tree at the commit. */
 function readViolations(
   root: string, commit: string, checkout: CheckoutState, known: ReadonlySet<string>, capabilities: ReadonlySet<string>, stepSelectors: ReadonlySet<string>, declaredSelectors: ReadonlySet<string>,
 ): Pick<CollectedViolations, 'debt' | 'flows' | 'anchors'> {

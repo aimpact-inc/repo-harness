@@ -359,7 +359,6 @@ describe('retention command', () => {
       ['.ai/harness/backups/fs-transaction', 'archive'],
       [DEFAULT_ARCHIVE_ROOT, 'delete'],
       ['.ai/harness/runs/hook-events.jsonl', 'rotate'],
-      ['.ai/harness/mcp/index-events.jsonl', 'rotate'],
       ['.ai/harness/mcp/metrics.jsonl', 'rotate'],
       ['.ai/harness/mcp/trace.jsonl', 'rotate'],
       ['.ai/harness/mcp/audit.log', 'rotate'],

@@ -48,14 +48,14 @@ const webCapability: Capability = {
 };
 
 const scriptCapability: Capability = {
-  id: 'verification-codegraph-readiness',
+  id: 'verification-script-readiness',
   domain: 'verification',
-  name: 'codegraph-readiness',
-  prefixes: ['scripts/ensure-codegraph.sh'],
+  name: 'script-readiness',
+  prefixes: ['scripts/check-sample.sh'],
   contract_files: { agents: 'AGENTS.md', claude: 'CLAUDE.md' },
-  architecture_module: 'docs/architecture/modules/verification/codegraph-readiness.md',
+  architecture_module: 'docs/architecture/modules/verification/script-readiness.md',
   lsp_profile: 'typescript-lsp',
-  verification_hints: ['bash scripts/ensure-codegraph.sh --check --json'],
+  verification_hints: ['bash scripts/check-sample.sh --check --json'],
 };
 
 describe('capability context command', () => {
@@ -149,12 +149,12 @@ describe('capability context command', () => {
     const cwd = tmpWorkspace('capability-context-file-prefix');
     try {
       fs.mkdirSync(path.join(cwd, 'scripts'), { recursive: true });
-      fs.writeFileSync(path.join(cwd, 'scripts/ensure-codegraph.sh'), '#!/bin/bash\n');
+      fs.writeFileSync(path.join(cwd, 'scripts/check-sample.sh'), '#!/bin/bash\n');
       writeRegistry(cwd, [rootCapability, scriptCapability]);
 
       const dryRun = runCapabilityContextSync({
         repo: cwd,
-        capabilityId: 'verification-codegraph-readiness',
+        capabilityId: 'verification-script-readiness',
         apply: false,
         autoFillPositioning: true,
       });
@@ -166,14 +166,14 @@ describe('capability context command', () => {
 
       runCapabilityContextSync({
         repo: cwd,
-        capabilityId: 'verification-codegraph-readiness',
+        capabilityId: 'verification-script-readiness',
         apply: true,
         autoFillPositioning: true,
       });
       expect(fs.existsSync(path.join(cwd, 'scripts/AGENTS.md'))).toBe(true);
       const manifest = JSON.parse(fs.readFileSync(path.join(cwd, '.ai/context/capability-source-map.json'), 'utf-8'));
-      expect(manifest.capabilities['verification-codegraph-readiness'].positioning).toContain(
-        'verification-codegraph-readiness',
+      expect(manifest.capabilities['verification-script-readiness'].positioning).toContain(
+        'verification-script-readiness',
       );
 
     } finally {
@@ -182,12 +182,12 @@ describe('capability context command', () => {
   });
 
   test('under a projection manifest the shown module page comes from the manifest at read time (#2707)', () => {
-    const id = 'verification-codegraph-readiness';
+    const id = 'verification-script-readiness';
     const registryPage = scriptCapability.architecture_module!;
-    const prefixItem = { label: 'Primary prefix', path: 'scripts/ensure-codegraph.sh', role: 'entrypoint' };
+    const prefixItem = { label: 'Primary prefix', path: 'scripts/check-sample.sh', role: 'entrypoint' };
     const crossReference = { label: 'Related module', path: webCapability.architecture_module!, role: 'reference' };
     const storedEntry = {
-      positioning: 'Owns codegraph readiness.',
+      positioning: 'Owns script readiness.',
       source_map: [prefixItem, { label: 'Architecture module', path: registryPage, role: 'design-source' }, crossReference],
     };
     const readiness = 'docs/architecture/modules/verification/readiness.md';
@@ -202,16 +202,16 @@ describe('capability context command', () => {
       try {
         fs.mkdirSync(path.join(cwd, 'scripts'), { recursive: true });
         fs.mkdirSync(path.join(cwd, 'docs/architecture'), { recursive: true });
-        fs.writeFileSync(path.join(cwd, 'scripts/ensure-codegraph.sh'), '#!/bin/bash\n');
+        fs.writeFileSync(path.join(cwd, 'scripts/check-sample.sh'), '#!/bin/bash\n');
         writeRegistry(cwd, [rootCapability, webCapability, scriptCapability]);
         const sourceMapPath = path.join(cwd, '.ai/context/capability-source-map.json');
         if (stored) fs.writeFileSync(sourceMapPath, JSON.stringify({ version: 1, capabilities: { [id]: stored } }));
         const stalePages = [registryPage];
         for (const page of pages) {
           const targets = page === null ? {} : {
-            'projection_target.entity.capability-verification-codegraph-readiness': {
+            'projection_target.entity.capability-verification-script-readiness': {
               type: 'entity-summary',
-              scope: { kind: 'entity', id: 'capability.verification.codegraph-readiness', entityKind: 'capability' },
+              scope: { kind: 'entity', id: 'capability.verification.script-readiness', entityKind: 'capability' },
               path: page,
             },
           };

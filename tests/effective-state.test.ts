@@ -22,7 +22,7 @@ import { stateVersionOwnerPath } from '../src/effects/state/git-state-version-st
 import { projectEffectiveStateSessionSection } from '../src/cli/hook/session-context';
 import type { EffectiveState } from '../src/core/state/types';
 import { buildReviewSubject } from '../src/effects/review/diff-fingerprint';
-import { POLICY_ABSENT, decodeWorkflowPolicy, policyValue, unknownPolicyKeys } from '../src/core/workflow/policy-schema';
+import { POLICY_ABSENT, decodeWorkflowPolicy, policyValue, pruneUnknownPolicyKeys, unknownPolicyKeys } from '../src/core/workflow/policy-schema';
 import {
   CONTRACT,
   PLAN,
@@ -903,9 +903,11 @@ describe('policy schema: one key tree and one decoder', () => {
     expect(unknownPolicyKeys({ external_sources: { version: 1, mode: 'off' } })).toEqual([]);
   });
 
-  test('guards, enforcement and merge_gate have no reader, so every key under them is unknown', () => {
-    expect(unknownPolicyKeys({ guards: { edit_plan_gate: 'off' }, enforcement: { worktree_guard: 'advisory' }, merge_gate: { enabled: true } }))
-      .toEqual(['enforcement.worktree_guard', 'guards.edit_plan_gate', 'merge_gate.enabled']);
+  test('guards, enforcement, merge_gate, and retired tooling.codegraph have no reader, so every key under them is unknown and pruned', () => {
+    expect(unknownPolicyKeys({ guards: { edit_plan_gate: 'off' }, enforcement: { worktree_guard: 'advisory' }, merge_gate: { enabled: true }, tooling: { codegraph: { enabled: true } } }))
+      .toEqual(['enforcement.worktree_guard', 'guards.edit_plan_gate', 'merge_gate.enabled', 'tooling.codegraph.enabled']);
+    expect(pruneUnknownPolicyKeys({ context: { capability_source: 'archcontext' }, tooling: { codegraph: { enabled: true } } }))
+      .toEqual({ policy: { context: { capability_source: 'archcontext' } }, removed: ['tooling.codegraph.enabled'] });
   });
 
   test('the tree names the keys of the deferred readers and the language settings writer', () => {

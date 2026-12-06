@@ -15,5 +15,6 @@ source:
   include:
     - src/effects/terminal/herdr-app.ts
     - src/effects/terminal/herdr-board-ports.ts
+    - src/effects/terminal/herdr-connect.ts
     - src/effects/terminal/herdr-core.ts
     - src/effects/terminal/herdr-labels.ts

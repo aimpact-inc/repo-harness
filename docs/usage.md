@@ -139,7 +139,7 @@ read
 ## Update, upgrade and remove
 
 ```bash
-rh update          # reconcile CLI, mandatory deps, profile tooling, and CodeGraph
+rh update          # reconcile CLI, mandatory deps, and profile tooling
 rh setup check     # read-only repair guidance, no writes
 rh upgrade         # check retired leftovers; no writes
 rh upgrade --apply # back up and remove only proven owned leftovers
@@ -402,8 +402,6 @@ Without the plugin, each command exits 1 and prints this repair.
 
 General repo reader/writer tools, snapshot and index consistency, and server profiles:
 [`general-repo-mcp.md`](reference-configs/general-repo-mcp.md).
-Index-stale, CodeGraph-down, and rollback operations:
-[`general-repo-mcp-codegraph.md`](../deploy/runbooks/general-repo-mcp-codegraph.md).
 
 ## Reviewing work
 

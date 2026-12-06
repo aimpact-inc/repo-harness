@@ -2799,29 +2799,37 @@ describe('install selection', () => {
     expect(rollbackInstallSelection(env).selection).toEqual([]);
   }));
 
-  test('CodeGraph and the archcontext source follow the architecture plugin: a policy opt-in without it fails closed, never repo size', () => withHome((env) => {
+  test('archcontext source follows the architecture plugin; legacy tooling.codegraph and repo size do not require it', () => withHome((env) => {
     const cwd = env.HOME!;
     expect(() => assertArchitecturePolicySelection(cwd, [], env)).not.toThrow();
 
-    // Each policy key that needs the plugin, alone and together.
-    for (const [policy, needs] of [
-      [{ tooling: { codegraph: { enabled: true } } }, 'tooling.codegraph.enabled: true'],
-      [{ context: { capability_source: 'archcontext' } }, 'context.capability_source: archcontext'],
-      [{ context: { capability_source: 'archcontext' }, tooling: { codegraph: { enabled: true } } }, 'context.capability_source: archcontext and tooling.codegraph.enabled: true'],
+    // Legacy tooling.codegraph.enabled alone no longer requires the architecture plugin.
+    const legacy = mkdtempSync(join(tmpdir(), 'repo-harness-legacy-codegraph-policy-'));
+    try {
+      writePath(join(legacy, '.ai/harness/policy.json'), JSON.stringify({ tooling: { codegraph: { enabled: true } } }));
+      expect(() => assertArchitecturePolicySelection(legacy, ['product'], env)).not.toThrow();
+    } finally {
+      rmSync(legacy, { recursive: true, force: true });
+    }
+
+    // context.capability_source: archcontext still requires the architecture plugin, with or without legacy tooling.codegraph.
+    for (const policy of [
+      { context: { capability_source: 'archcontext' } },
+      { context: { capability_source: 'archcontext' }, tooling: { codegraph: { enabled: true } } },
     ] as const) {
       const optIn = mkdtempSync(join(tmpdir(), 'repo-harness-architecture-optin-'));
       try {
         writePath(join(optIn, '.ai/harness/policy.json'), JSON.stringify(policy));
         expect(installStateCode(() => assertArchitecturePolicySelection(optIn, ['product'], env))).toBe('install_plugin_unavailable');
-        expect(() => assertArchitecturePolicySelection(optIn, ['product'], env)).toThrow(`sets ${needs}, which needs the architecture plugin; run: rh install --plugins architecture,product`);
+        expect(() => assertArchitecturePolicySelection(optIn, ['product'], env)).toThrow('sets context.capability_source: archcontext, which needs the architecture plugin; run: rh install --plugins architecture,product');
         expect(() => assertArchitecturePolicySelection(optIn, ['architecture'], env)).not.toThrow();
       } finally {
         rmSync(optIn, { recursive: true, force: true });
       }
     }
 
-    // A large tracked-file count is not an opt-in signal: no policy entry, no CodeGraph requirement.
-    const large = mkdtempSync(join(tmpdir(), 'repo-harness-codegraph-large-'));
+    // A large tracked-file count is not an opt-in signal.
+    const large = mkdtempSync(join(tmpdir(), 'repo-harness-arch-large-'));
     try {
       expect(spawnSync('git', ['init', '-q'], { cwd: large, encoding: 'utf-8' }).status).toBe(0);
       mkdirSync(join(large, 'src'), { recursive: true });
@@ -2836,7 +2844,7 @@ describe('install selection', () => {
   }), 30_000);
 
   test('CLI dry-run and state query expose the machine-readable selection', () => withHome((env) => {
-    // The checkout's own policy enables CodeGraph, so these runs start outside it.
+    // The checkout's own policy uses archcontext, so these runs start outside it.
     const dryRun = spawnSync(process.execPath, [CLI, 'install', '--plugins', 'product', '--dry-run', '--json'], {
       cwd: env.HOME, env, encoding: 'utf-8',
     });

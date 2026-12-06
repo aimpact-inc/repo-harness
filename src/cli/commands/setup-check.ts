@@ -489,7 +489,7 @@ function doctorChecks(
         verification: 'rh security scan --json',
       }, [`doctor.${entry.id}`]);
     } else if (
-      (entry.id === 'repo-hook-scripts' || entry.id.startsWith('codegraph-')) &&
+      entry.id === 'repo-hook-scripts' &&
       (entry.status === 'warn' || entry.status === 'fail')
     ) {
       const command = parseActionCommand(entry.detail);
@@ -619,8 +619,7 @@ function normalizeToolCommand(command: string | undefined, target: InitHookTarge
   return command?.replace('<codex|claude|both>', target).trim() || undefined;
 }
 
-function toolCheckStatus(toolName: string, status: string | undefined, target: InitHookTarget): InitHookCheckStatus {
-  if (toolName === 'codex_automation_profile' && target === 'claude') return 'na';
+function toolCheckStatus(status: string | undefined): InitHookCheckStatus {
   if (status === 'not-selected') return 'na';
   const normalized = (status ?? 'unknown').toLowerCase();
   if (['present', 'ok', 'configured', 'ready', 'synced'].includes(normalized)) return 'ok';
@@ -755,7 +754,7 @@ function toolingChecks(
   for (const [toolName, tool] of Object.entries(report.tools ?? {})) {
     const required = tool.required !== false;
     const foreignCopy = tool.path_copy?.relation === 'unrelated';
-    const readinessStatus = foreignCopy ? 'fail' : required ? toolCheckStatus(toolName, tool.status, target) : 'ok';
+    const readinessStatus = foreignCopy ? 'fail' : required ? toolCheckStatus(tool.status) : 'ok';
     const hasUpdateAction = required && checkUpdates && updateNeedsAgent(tool.update_status);
     const status: InitHookCheckStatus = hasUpdateAction && readinessStatus === 'ok'
       ? 'needs_agent'

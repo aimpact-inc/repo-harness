@@ -121,7 +121,7 @@ evidence must record `full_test_count`, `dry_run_ratio`, `grader_pass_rate`, and
 evidence is non-authoritative, and missing eval evidence must be called out as
 unavailable. Readiness yellow flags from `repo-harness-check` must be recorded
 with either the accepted reason or the concrete repair command, including Waza
-staging drift, CodeGraph version drift, or non-authoritative
+staging drift or non-authoritative
 skill eval evidence. Do not rely only on npm or GitHub release metadata for this
 local audit trail.
 
@@ -139,7 +139,7 @@ version is on npm. The section records the run URL, the line
 `TARBALL SERVED repo-harness <candidate>`. It records no hand-made rehearsal.
 
 The filing also records the consumer architecture smoke. A new consumer with a
-capability registry, no `.codegraph/`, no projection manifest and a branch
+capability registry, no code facts, no projection manifest and a branch
 that adds an unowned path must show one architecture line at SessionStart or
 Stop, not silence. The automated evidence is the `tests/hook-runtime.test.ts`
 test "a registry consumer without code facts or a projection manifest gets
