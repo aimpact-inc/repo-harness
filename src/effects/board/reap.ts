@@ -15,6 +15,7 @@ import {
   type ReapForegroundObservationV1,
   type ReapLaunchCwdObservationV1,
   type ReapMergedPrObservationV1,
+  type ReapShellChildrenObservationV1,
   type ReapWorktreesObservationV1,
 } from '../../core/board/reap';
 import { githubRemoteRepository } from '../../core/board/source';
@@ -31,7 +32,8 @@ export interface BoardReapInput {
   readonly repository_id?: string;
   readonly gh_bin?: string;
   readonly gh_runner?: GhAsyncRunner;
-  readonly host: Pick<BoardReapHostPortsV1, 'seatTerminals' | 'liveChildParents' | 'closeTerminal'>;
+  readonly host: Pick<BoardReapHostPortsV1, 'seatTerminals' | 'liveChildParents' | 'closeTerminal'>
+    & Partial<Pick<BoardReapHostPortsV1, 'childProcessCounts'>>;
   readonly apply: boolean;
   /** `HC_TERMINAL_ID` of the caller: reap never closes its own terminal. */
   readonly caller_terminal: string | null;
@@ -237,15 +239,30 @@ type PreparedSeat = {
   readonly precheck: BoardReapSelectionV1;
 };
 
+type ProcessCountsRead = ReturnType<BoardReapHostPortsV1['childProcessCounts']>;
+
+function observeShellChildren(
+  terminal: BoardSeatTerminalReadV1,
+  readProcessCounts: () => ProcessCountsRead,
+): ReapShellChildrenObservationV1 | undefined {
+  if (terminal.state !== 'live' || terminal.status !== null || terminal.foreground_is_shell !== true) return undefined;
+  if (terminal.agent_pid === null) return { status: 'unavailable', reason: 'shell_pid_unknown' };
+  const countsRead = readProcessCounts();
+  if (countsRead.status === 'unavailable') return countsRead;
+  return { status: 'observed', has_child_process: (countsRead.counts.get(terminal.agent_pid) ?? 0) > 0 };
+}
+
 function prepareSeat(
   terminal: BoardSeatTerminalReadV1,
   nowMs: number,
   callerTerminal: string | null,
   worktrees: ObservedWorktrees,
   lstat: (path: string) => Stats,
+  readProcessCounts: () => ProcessCountsRead,
 ): PreparedSeat {
   const foreground = observeForeground(terminal, worktrees, lstat);
   const launchCwd = observeLaunchCwd(terminal, foreground, worktrees, lstat);
+  const shellChildren = observeShellChildren(terminal, readProcessCounts);
   const input: BoardReapSeatInputV1 = {
     terminal,
     now_ms: nowMs,
@@ -253,6 +270,7 @@ function prepareSeat(
     worktrees: worktrees.observation,
     foreground,
     launch_cwd: launchCwd,
+    ...(shellChildren === undefined ? {} : { shell_children: shellChildren }),
   };
   return { input, precheck: evaluateReapSeat(input) };
 }
@@ -344,6 +362,7 @@ function inspectMergedPrPath(
 
 function isMergedPrCheckoutSafe(
   terminal: BoardSeatTerminalReadV1,
+  shellChildren: ReapShellChildrenObservationV1 | undefined,
   repoCommonDir: string | null,
   mergedPr: MergedPrHeadProof,
   lstat: (path: string) => Stats,
@@ -354,8 +373,11 @@ function isMergedPrCheckoutSafe(
     : null;
   const launch = terminal.cwd !== null && terminal.cwd !== '' ? terminal.cwd : null;
   if (fg === null && launch === null) return false;
-  // A status-null shell idle at its prompt has no foreground job in flight, so a cwd outside any Git checkout is safe (#4043).
-  const allowNonRepo = terminal.status === null && terminal.foreground_is_shell === true;
+  // A status-null shell idle at its prompt with zero child processes has no job in flight, so a cwd outside any Git checkout is safe (#4043).
+  const allowNonRepo = terminal.status === null
+    && terminal.foreground_is_shell === true
+    && shellChildren?.status === 'observed'
+    && !shellChildren.has_child_process;
   const states: Array<'gone' | 'clean' | 'non_repo_shell' | 'unsafe'> = [];
   if (fg !== null) states.push(inspectMergedPrPath(fg, repoCommonDir, mergedPr, lstat, allowNonRepo));
   if (launch !== null && launch !== fg) states.push(inspectMergedPrPath(launch, repoCommonDir, mergedPr, lstat, allowNonRepo));
@@ -500,7 +522,13 @@ async function applyMergedPrObservation(
         status: 'merged',
         pr: lookup.pr,
         ...(issue === null ? {} : { issue }),
-        checkout_safe: isMergedPrCheckoutSafe(prepared.input.terminal, repoCommonDir, { pr: lookup.pr, head_oid: lookup.head_oid }, lstat),
+        checkout_safe: isMergedPrCheckoutSafe(
+          prepared.input.terminal,
+          prepared.input.shell_children,
+          repoCommonDir,
+          { pr: lookup.pr, head_oid: lookup.head_oid },
+          lstat,
+        ),
       }
     : lookup.status === 'not_merged'
       ? { status: 'not_merged', ...(pr === null ? {} : { pr }), ...(issue === null ? {} : { issue }) }
@@ -527,9 +555,20 @@ export async function runBoardReap(input: BoardReapInput): Promise<BoardReapResu
   const initialWorktrees = readExistingWorktrees(input.repo_root, env, lstat);
   const repoCommonDir = commonDirectory(input.repo_root);
   const caches: ReapGhCaches = { pr: new Map(), issue: new Map(), repoGraphqlId: null };
+  const processCountsReader = (): (() => ProcessCountsRead) => {
+    let cached: ProcessCountsRead | null = null;
+    return () => {
+      if (cached !== null) return cached;
+      cached = input.host.childProcessCounts !== undefined
+        ? input.host.childProcessCounts()
+        : { status: 'unavailable', reason: 'process_table_unavailable' };
+      return cached;
+    };
+  };
+  const initialProcessCounts = processCountsReader();
   const prepared = await Promise.all(initialRead.terminals.map(terminal =>
     applyMergedPrObservation(
-      prepareSeat(terminal, observedAt.getTime(), input.caller_terminal, initialWorktrees, lstat),
+      prepareSeat(terminal, observedAt.getTime(), input.caller_terminal, initialWorktrees, lstat, initialProcessCounts),
       input,
       env,
       repoCommonDir,
@@ -608,7 +647,7 @@ export async function runBoardReap(input: BoardReapInput): Promise<BoardReapResu
     }
     const freshWorktrees = readExistingWorktrees(input.repo_root, env, lstat);
     const freshPrepared = await applyMergedPrObservation(
-      prepareSeat(freshTerminal, now().getTime(), input.caller_terminal, freshWorktrees, lstat),
+      prepareSeat(freshTerminal, now().getTime(), input.caller_terminal, freshWorktrees, lstat, processCountsReader()),
       input,
       env,
       commonDirectory(input.repo_root),

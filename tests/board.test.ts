@@ -6238,6 +6238,7 @@ test('board closeout: proofs come first; a bound, clean, pushed seat closes and 
     terminal('t41', join(edited, 'deleted-stale-sub'), { seat: 'reviewer', pr: '43' }, 'finished'),
     terminal('t42', autodelAnc, { seat: 'worker', pr: '34' }),
     terminal('t43', autodelExtra, { seat: 'reviewer', pr: '34' }),
+    { ...terminal('t44', autodelAnc, { seat: 'reviewer', pr: '34' }), foreground_cwd: root },
     // Not bound: another issue and no issue label in the Refs-only worktree, an unresolved cwd and another repository with the referenced issue label, all without a pr label.
     terminal('t24', refsonly, { issue: '77' }), terminal('t27', refsonly, {}), terminal('t25', null, { seat: 'reviewer', issue: '19' }), terminal('t26', elsewhere, { seat: 'reviewer', issue: '19' }), terminal('t22', refsconf, { seat: 'reviewer', issue: '21', pr: '99' })];
   // hc rm of t17 fails until the retry; the stale record t31 of another pull request never removes.
@@ -6316,10 +6317,11 @@ test('board closeout: proofs come first; a bound, clean, pushed seat closes and 
   // Unbound finished record t41 under a missing subdir of an existing checkout must not be reaped as a stale terminal.
   expect(closed).not.toContain('t41');
   expect(existsSync(cleanOther)).toBe(true);
-  // #4043: deleted origin branch closes clean seat whose HEAD is an ancestor of merged head_oid (t42) and keeps seat with commit outside head_oid (t43).
+  // #4043: deleted origin branch closes clean seat whose HEAD is an ancestor of merged head_oid (t42), keeps commit outside head_oid (t43),
+  // and keeps a live merged-head-fallback seat whose foreground cwd sits outside this repository (t44).
   const autodel = await closeout(34);
   expect([autodel.panes, autodel.worktree]).toEqual([
-    [pane('t42', 'worker', null), pane('t43', 'reviewer', 'no_origin_branch origin/feat/autodel-extra')],
+    [pane('t42', 'worker', null), pane('t43', 'reviewer', 'no_origin_branch origin/feat/autodel-extra'), pane('t44', 'reviewer', 'repository_unproven')],
     { path: null, outcome: 'kept', reason: 'no linked worktree has feat/autodel', checkout_present: false, branch_present: false },
   ]);
 
@@ -7140,10 +7142,11 @@ describe('board reap (#3738)', () => {
       address: 't5', seat: 'worker', issue: 10, selected: true, binding: 'merged_pr',
       worktree_root: null, slug: null, reason: null,
     });
-    // Positive (#4043): issue-only shell idle at prompt (status null + foreground_is_shell) whose issue closed via a merged PR is reapable.
+    // Positive (#4043): issue-only shell idle at prompt (status null + foreground_is_shell + zero child processes) whose issue closed via a merged PR is reapable.
     expect(evaluateReapSeat(pureInput({
       terminal: seatRead('t6', { status: null, foreground_is_shell: true, labels: { seat: 'worker-deep', issue: '3958' } }),
       foreground: { status: 'outside_managed_worktree' },
+      shell_children: { status: 'observed', has_child_process: false },
       merged_pr: { status: 'merged', pr: 3998, issue: 3958, checkout_safe: true },
     }))).toEqual({
       address: 't6', seat: 'worker-deep', issue: 3958, selected: true, binding: 'merged_pr',
@@ -7164,6 +7167,14 @@ describe('board reap (#3738)', () => {
       ['blocked status', { terminal: seatRead('t1', { status: 'blocked' }) }, 'status_not_reapable'],
       ['null status', { terminal: seatRead('t1', { status: null }) }, 'status_not_reapable'],
       ['null status with foreground job', { terminal: seatRead('t1', { status: null, foreground_is_shell: false }) }, 'status_not_reapable'],
+      ['null status shell with suspended child process', {
+        terminal: seatRead('t1', { status: null, foreground_is_shell: true }),
+        shell_children: { status: 'observed', has_child_process: true },
+      }, 'status_not_reapable'],
+      ['null status shell with unreadable process table', {
+        terminal: seatRead('t1', { status: null, foreground_is_shell: true }),
+        shell_children: { status: 'unavailable', reason: 'ps_unavailable' },
+      }, 'status_not_reapable'],
       ['unknown status time', { terminal: seatRead('t1', { status_ms: null }) }, 'status_time_unknown'],
       ['exactly 10 minutes old', { terminal: seatRead('t1', { status_ms: NOW - A13_IDLE_MS }) }, 'idle_too_recent'],
       ['less than 10 minutes old', { terminal: seatRead('t1', { status_ms: NOW - A13_IDLE_MS + 1 }) }, 'idle_too_recent'],
@@ -7944,10 +7955,12 @@ process.stdout.write(JSON.stringify({ id: 1186405141 }));
       // Deleted origin branch: HEAD ancestor of merged head (fetched from refs/pull/406/head) closes; commit outside merged head stays kept (#4043).
       seatRead('t11', { cwd: autodelAncWt, foreground_cwd: autodelAncWt, labels: { seat: 'worker', pr: '406' } }),
       seatRead('t12', { cwd: autodelExtraWt, foreground_cwd: autodelExtraWt, labels: { seat: 'worker', pr: '406' } }),
-      // Issue-label shell at prompt (status null + foreground_is_shell): closes when issue closed by merged PR; foreground job or non-merged closure stays kept (#4043).
-      seatRead('t13', { cwd: bin, foreground_cwd: bin, status: null, foreground_is_shell: true, labels: { seat: 'worker-deep', issue: '3958' } }),
-      seatRead('t14', { cwd: bin, foreground_cwd: bin, status: null, foreground_is_shell: false, labels: { seat: 'worker-deep', issue: '3958' } }),
-      seatRead('t15', { cwd: bin, foreground_cwd: bin, status: null, foreground_is_shell: true, labels: { seat: 'worker-deep', issue: '3959' } }),
+      // Issue-label shell at prompt (status null + foreground_is_shell + zero child processes): closes when issue closed by merged PR;
+      // foreground job (t14), non-merged closure (t15), or suspended child job under the shell (t16) stays kept (#4043).
+      seatRead('t13', { cwd: bin, foreground_cwd: bin, status: null, foreground_is_shell: true, agent_pid: 1301, labels: { seat: 'worker-deep', issue: '3958' } }),
+      seatRead('t14', { cwd: bin, foreground_cwd: bin, status: null, foreground_is_shell: false, agent_pid: 1401, labels: { seat: 'worker-deep', issue: '3958' } }),
+      seatRead('t15', { cwd: bin, foreground_cwd: bin, status: null, foreground_is_shell: true, agent_pid: 1501, labels: { seat: 'worker-deep', issue: '3959' } }),
+      seatRead('t16', { cwd: bin, foreground_cwd: bin, status: null, foreground_is_shell: true, agent_pid: 1601, labels: { seat: 'worker-deep', issue: '3958' } }),
     ];
     const ghCalls: string[][] = [];
     const ghRunner = (args: readonly string[]) => {
@@ -7972,8 +7985,29 @@ process.stdout.write(JSON.stringify({ id: 1186405141 }));
       }
       return { status: 1, stdout: '', stderr: 'not found' };
     };
+    const fetchHeadPath = join(repo, '.git', 'worktrees', 'demo-wt-406-anc', 'FETCH_HEAD');
+    writeFileSync(fetchHeadPath, 'sentinel-fetch-head\n');
+    const preview = await runBoardReap({
+      repo_root: repo,
+      repository_id: '1186405141',
+      apply: false,
+      caller_terminal: null,
+      env,
+      now: () => new Date(NOW),
+      gh_runner: ghRunner,
+      host: {
+        seatTerminals: () => ({ status: 'observed', terminals }),
+        liveChildParents: () => ({ status: 'observed', parents: new Set() }),
+        childProcessCounts: () => ({ status: 'observed', counts: new Map([[1601, 1]]) }),
+        closeTerminal: () => { throw new Error('must not close in preview'); },
+      },
+    });
+    expect(preview.seats.find(seat => seat.address === 't11')?.outcome).toBe('would_close');
+    expect(readFileSync(fetchHeadPath, 'utf8')).toBe('sentinel-fetch-head\n');
+
     const closed: string[] = [];
     let reads = 0;
+    ghCalls.length = 0;
     const applied = await runBoardReap({
       repo_root: repo,
       repository_id: '1186405141',
@@ -7990,6 +8024,7 @@ process.stdout.write(JSON.stringify({ id: 1186405141 }));
           return { status: 'observed', terminals };
         },
         liveChildParents: () => ({ status: 'observed', parents: new Set() }),
+        childProcessCounts: () => ({ status: 'observed', counts: new Map([[1601, 1]]) }),
         closeTerminal: (address) => { closed.push(address); return { status: 'closed' }; },
       },
     });
@@ -8011,6 +8046,7 @@ process.stdout.write(JSON.stringify({ id: 1186405141 }));
       ['t13', 'closed', null, 'merged_pr'],
       ['t14', 'kept', 'status_not_reapable', null],
       ['t15', 'kept', 'checkout_unbound', null],
+      ['t16', 'kept', 'status_not_reapable', null],
     ]);
     // Each distinct candidate PR and issue is queried once per run.
     expect(ghCalls.filter(args => args[0] === 'pr').map(args => args[2]).sort()).toEqual(['404', '405', '406']);

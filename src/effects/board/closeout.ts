@@ -205,14 +205,24 @@ export interface MergedPrHeadProof {
   readonly head_oid: string;
 }
 
-/** True when `HEAD` equals or is an ancestor of `mergedPr.head_oid`, fetching `refs/pull/<pr>/head` if the commit is not local (#4043). */
+/** True when `HEAD` equals or is an ancestor of `mergedPr.head_oid`, fetching `refs/pull/<pr>/head` without touching `FETCH_HEAD` if the commit is not local (#4043). */
 function isReachableFromMergedHead(cwd: string, mergedPr: MergedPrHeadProof): boolean {
   if (!Number.isSafeInteger(mergedPr.pr) || mergedPr.pr < 1 || !OID.test(mergedPr.head_oid)) return false;
   if (!git(cwd, ['cat-file', '-e', `${mergedPr.head_oid}^{commit}`]).ok) {
-    if (!git(cwd, ['fetch', '--quiet', 'origin', `refs/pull/${mergedPr.pr}/head`]).ok) return false;
+    if (!git(cwd, ['fetch', '--quiet', '--no-write-fetch-head', 'origin', `refs/pull/${mergedPr.pr}/head`]).ok) return false;
     if (!git(cwd, ['cat-file', '-e', `${mergedPr.head_oid}^{commit}`]).ok) return false;
   }
   return git(cwd, ['merge-base', '--is-ancestor', 'HEAD', mergedPr.head_oid]).ok;
+}
+
+/** Checkout keep reason for a reported `foreground_cwd` on a live pane admitted by the merged-head fallback (#4043). */
+function foregroundKeepReason(foregroundCwd: string, common: string, mergedPr: MergedPrHeadProof): string | null {
+  const resolved = nearestExistingDirectory(foregroundCwd);
+  if (resolved.status === 'error') return 'foreground_cwd_unreadable';
+  if (resolved.status === 'missing') {
+    return commonDirectory(resolved.ancestor) === null ? null : paneKeepReason(resolved.ancestor, common, mergedPr);
+  }
+  return paneKeepReason(resolved.path, common, mergedPr);
 }
 
 /** Checkout keep reason for a bound pane; a finished pane with a missing cwd still checks any enclosing checkout (#4043). */
@@ -225,7 +235,14 @@ function boundPaneKeepReason(terminal: BoardSeatTerminalReadV1, common: string, 
     }
     return paneKeepReason(resolved.path, common, mergedPr);
   }
-  return paneKeepReason(terminal.cwd, common, mergedPr);
+  const direct = paneKeepReason(terminal.cwd, common);
+  if (direct === null) return null;
+  const fallback = paneKeepReason(terminal.cwd, common, mergedPr);
+  if (fallback !== null) return fallback;
+  if (terminal.state === 'live' && terminal.foreground_cwd !== undefined && terminal.foreground_cwd !== null && terminal.foreground_cwd !== '') {
+    return foregroundKeepReason(terminal.foreground_cwd, common, mergedPr);
+  }
+  return null;
 }
 
 /**

@@ -73,6 +73,10 @@ export type ReapChildrenObservationV1 =
   | { readonly status: 'observed'; readonly has_live_child: boolean }
   | { readonly status: 'unavailable'; readonly reason: string };
 
+export type ReapShellChildrenObservationV1 =
+  | { readonly status: 'observed'; readonly has_child_process: boolean }
+  | { readonly status: 'unavailable'; readonly reason: string };
+
 export type ReapMergedPrObservationV1 =
   | { readonly status: 'none' }
   | { readonly status: 'merged'; readonly pr: number; readonly issue?: number; readonly checkout_safe: boolean }
@@ -86,6 +90,8 @@ export interface BoardReapSeatInputV1 {
   readonly worktrees: ReapWorktreesObservationV1;
   readonly foreground: ReapForegroundObservationV1;
   readonly launch_cwd: ReapLaunchCwdObservationV1;
+  /** Observed process-tree child check for a `status: null` shell seat; unreadable or any child process keeps the seat (#4043). */
+  readonly shell_children?: ReapShellChildrenObservationV1;
   /** Optional observation for a seat carrying a `repo-harness.pr` label whose managed worktree is not proven gone (#4043). */
   readonly merged_pr?: ReapMergedPrObservationV1;
   /** Checked last: a missing or unavailable observation keeps the seat with `child_terminals_unreadable`. */
@@ -170,7 +176,7 @@ function worktreeGoneKeepReason(
 
 /** Pure selection rule for one repository seat. Every unreadable, unbound or ambiguous condition keeps the seat. */
 export function evaluateReapSeat(input: BoardReapSeatInputV1): BoardReapSelectionV1 {
-  const { terminal, now_ms, caller_terminal, worktrees, foreground, launch_cwd, merged_pr, children } = input;
+  const { terminal, now_ms, caller_terminal, worktrees, foreground, launch_cwd, shell_children, merged_pr, children } = input;
   const rawSeat = terminal.labels.seat;
   const seat = rawSeat !== undefined && rawSeat !== '' ? rawSeat : null;
   const rawIssue = terminal.labels.issue;
@@ -197,7 +203,10 @@ export function evaluateReapSeat(input: BoardReapSeatInputV1): BoardReapSelectio
   if (rawIssue !== undefined && !validIssue) return keep('issue_label_invalid');
   if (rawPr !== undefined && !validPr) return keep('pr_label_invalid');
   if (terminal.state !== 'live') return keep('not_live');
-  const shellAtPrompt = terminal.status === null && terminal.foreground_is_shell === true;
+  const shellAtPrompt = terminal.status === null
+    && terminal.foreground_is_shell === true
+    && shell_children?.status === 'observed'
+    && !shell_children.has_child_process;
   if (terminal.status !== 'done' && terminal.status !== 'idle' && !shellAtPrompt) return keep('status_not_reapable');
   if (terminal.status_ms === null || !Number.isSafeInteger(terminal.status_ms) || terminal.status_ms < 0) return keep('status_time_unknown');
   if (now_ms - terminal.status_ms <= A13_IDLE_MS) return keep('idle_too_recent');
