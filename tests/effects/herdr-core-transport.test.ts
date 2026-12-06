@@ -589,6 +589,26 @@ posixTest('resolveRepositorySpace selects the space by folder repository, never 
   expect(splitMissing.message).toContain(`in the repository ${realpathSync(splitWt)}.`);
   expect(splitMissing.message).not.toContain(join(splitWt, 'sub'));
   expect(splitMissing.message).not.toContain(splitMeta);
+  // A primary checkout folder whose name ends in a space still ranks first (git output keeps the trailing space).
+  const spaced = join(realpathSync(tmpWorkspace('herdr-space-spaced-')), 'proj ');
+  const spacedWt = join(tmpWorkspace('herdr-space-spaced-wt-'), 'wt');
+  roots.push(join(spaced, '..'), join(spacedWt, '..'));
+  mkdirSync(spaced);
+  initGitRepo(spaced);
+  writeFileSync(join(spaced, 'README.md'), 'spaced\n');
+  commitAll(spaced, 'init');
+  expect(runCmd('git', ['worktree', 'add', '-b', 'feat/spaced', spacedWt], spaced).status).toBe(0);
+  expect(resolveWith([space('sp-l', 'wt', spacedWt, true), space('sp-p', 'p', spaced)], spacedWt).id).toBe('sp-p');
+  // A separate git directory named `.git`: from the primary checkout the error names the checkout, not the metadata folder.
+  const dotMeta = join(realpathSync(tmpWorkspace('herdr-space-dot-meta-')), 'metadata');
+  const dotCheckout = join(realpathSync(tmpWorkspace('herdr-space-dot-')), 'checkout');
+  roots.push(join(dotMeta, '..'), join(dotCheckout, '..'));
+  mkdirSync(dotMeta);
+  expect(runCmd('git', ['init', '-q', '--separate-git-dir', join(dotMeta, '.git'), dotCheckout], dotMeta).status).toBe(0);
+  mkdirSync(join(dotCheckout, 'sub'));
+  const dotMissing = missing([named], join(dotCheckout, 'sub')) as Error;
+  expect(dotMissing.message).toContain(`in the repository ${dotCheckout}.`);
+  expect(dotMissing.message).not.toContain(dotMeta);
   // No local space of the repository fails closed: another repository, a non-git folder, no folder, a remote space.
   for (const spaces of [[named], [space('sp-n', 'n', nonGit)], [space('sp-e', 'e', null), space('sp-w', 'w', ' ')],
     [space('mini-cf/sp-r', 'r', repo, true, 'mini-cf')]]) {

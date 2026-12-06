@@ -726,7 +726,7 @@ function gitCheckout(cwd: string, env: NodeJS.ProcessEnv | undefined): GitChecko
     const gitEnv = withoutRepositorySelectingGitEnv(env);
     const lines = gitExecFileSync(['rev-parse', '--absolute-git-dir', '--show-toplevel'], {
       cwd, gitBin: configuredGitBinary(gitEnv), env: gitEnv, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim().split('\n');
+    }).replace(/\r?\n$/u, '').split('\n');
     if (lines.length !== 2 || lines[0] === '' || lines[1] === '') return null;
     return { gitDir: realpathSync(lines[0]!), root: realpathSync(lines[1]!) };
   } catch {
@@ -742,12 +742,15 @@ function isPrimaryCheckoutRoot(folder: string, commonDir: string, env: NodeJS.Pr
 }
 
 /**
- * The checkout root that a missing-space error names: the primary checkout root when git can resolve it from the
- * common directory (`<root>/.git`), else the checkout root of `folder`, else `folder`.
+ * The checkout root that a missing-space error names: the checkout root of `folder` when `folder` is in the primary
+ * checkout, else the primary checkout root that the common directory names (`<root>/.git`), else the checkout root of
+ * `folder`, else `folder`.
  */
 function repositoryRootForError(folder: string, commonDir: string, env: NodeJS.ProcessEnv | undefined): string {
+  const checkout = gitCheckout(folder, env);
+  if (checkout !== null && checkout.gitDir === commonDir) return checkout.root;
   if (basename(commonDir) === '.git') return dirname(commonDir);
-  return gitCheckout(folder, env)?.root ?? folder;
+  return checkout?.root ?? folder;
 }
 
 /**
