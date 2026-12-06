@@ -21,7 +21,7 @@ import { githubRemoteRepository } from '../../core/board/source';
 import { isManagedWorktreePath, managedWorktreeRoot } from '../git/managed-worktree';
 import { withoutRepositorySelectingGitEnv } from '../git/runner';
 import { entries, protectsCwd } from '../state/coordination-worktree-topology';
-import { commonDirectory, paneKeepReason } from './closeout';
+import { commonDirectory, nearestExistingDirectory, paneKeepReason } from './closeout';
 import { BoardCollectError, GH_MAX_BUFFER_BYTES, readLocalRepositoryIdAsync, type GhAsyncRunner } from './collect';
 import { readBoardWorkerCapacity } from './attention-autopilot';
 
@@ -322,14 +322,16 @@ function inspectMergedPrPath(
   rawPath: string,
   repoCommonDir: string,
   lstat: (path: string) => Stats,
-): 'missing' | 'clean' | 'unsafe' {
-  const resolved = canonicalizePath(rawPath, lstat);
-  if (resolved.status !== 'resolved') return 'unsafe';
-  try {
-    lstat(resolved.path);
-  } catch (error) {
-    return isMissingCode((error as NodeJS.ErrnoException).code) ? 'missing' : 'unsafe';
+): 'gone' | 'clean' | 'non_repo' | 'unsafe' {
+  const resolved = nearestExistingDirectory(rawPath, lstat);
+  if (resolved.status === 'error') return 'unsafe';
+  if (resolved.status === 'missing') {
+    const own = commonDirectory(resolved.ancestor);
+    if (own === null) return 'gone';
+    return paneKeepReason(resolved.ancestor, repoCommonDir) === null ? 'clean' : 'unsafe';
   }
+  const own = commonDirectory(resolved.path);
+  if (own === null) return 'non_repo';
   return paneKeepReason(resolved.path, repoCommonDir) === null ? 'clean' : 'unsafe';
 }
 
@@ -344,32 +346,11 @@ function isMergedPrCheckoutSafe(
     : null;
   const launch = terminal.cwd !== null && terminal.cwd !== '' ? terminal.cwd : null;
   if (fg === null && launch === null) return false;
-  if (fg !== null) {
-    const fgState = inspectMergedPrPath(fg, repoCommonDir, lstat);
-    if (fgState === 'unsafe') return false;
-    if (fgState === 'clean') {
-      if (launch !== null && launch !== fg) {
-        const launchResolved = canonicalizePath(launch, lstat);
-        if (launchResolved.status === 'lstat_error') return false;
-        if (launchResolved.status === 'resolved') {
-          try {
-            lstat(launchResolved.path);
-            if (commonDirectory(launchResolved.path) === repoCommonDir && paneKeepReason(launchResolved.path, repoCommonDir) !== null) {
-              return false;
-            }
-          } catch (error) {
-            if (!isMissingCode((error as NodeJS.ErrnoException).code)) return false;
-          }
-        }
-      }
-      return true;
-    }
-    if (launch === null || launch === fg) return true;
-    const launchState = inspectMergedPrPath(launch, repoCommonDir, lstat);
-    return launchState === 'missing' || launchState === 'clean';
-  }
-  const launchState = inspectMergedPrPath(launch!, repoCommonDir, lstat);
-  return launchState === 'missing' || launchState === 'clean';
+  const states: Array<'gone' | 'clean' | 'non_repo' | 'unsafe'> = [];
+  if (fg !== null) states.push(inspectMergedPrPath(fg, repoCommonDir, lstat));
+  if (launch !== null && launch !== fg) states.push(inspectMergedPrPath(launch, repoCommonDir, lstat));
+  if (states.some(state => state === 'unsafe')) return false;
+  return states.some(state => state === 'clean') || states.every(state => state === 'gone');
 }
 
 function readPrMergeStateAsync(

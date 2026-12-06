@@ -1,9 +1,10 @@
 import { execFileSync } from 'child_process';
-import { lstatSync, readdirSync, readlinkSync, realpathSync } from 'fs';
+import { lstatSync, readdirSync, readlinkSync, realpathSync, type Stats } from 'fs';
+import { dirname, isAbsolute, sep } from 'path';
 import { hcStatusClass, isBusyWorkerStatus } from '../../core/board/desk';
 import { parseRefs } from '../../core/board/source';
 import type { BoardWorkerCapacityV1 } from '../../core/board/autopilot';
-import type { BoardHostPortsV1, BoardSeatTerminalReadV1 } from '../../core/board/board';
+import type { BoardHostPortsV1, BoardReapHostPortsV1, BoardSeatTerminalReadV1 } from '../../core/board/board';
 import { gitSpawnSync, withoutRepositorySelectingGitEnv } from '../git/runner';
 import type { WorktreeProcess } from '../git/worktree-processes';
 import { assertNoOwner, checkoutPath, entries, isBlockedByIgnoredWorktreeReason, protectsCwd, releaseClosedWorktreeMarker, removeExactWorktree } from '../state/coordination-worktree-topology';
@@ -60,7 +61,7 @@ export interface CodegraphStop { readonly stopped: readonly number[]; readonly f
 
 export interface BoardCloseoutInput extends GhInput {
   readonly pr: number;
-  readonly host: Pick<BoardHostPortsV1, 'closeoutTerminals' | 'closeTerminal'>;
+  readonly host: Pick<BoardReapHostPortsV1, 'closeoutTerminals' | 'liveChildParents' | 'closeTerminal'>;
   /** The process inventory (`worktreeProcesses`); null means occupancy is unproven, which keeps the worktree. */
   readonly processes: (deadline: number) => WorktreeProcess[] | null;
   /** Sends SIGTERM to the CodeGraph MCP servers bound to exactly this worktree among the given processes that hold it; returns the signalled PIDs and the signal failures. */
@@ -137,14 +138,79 @@ export function commonDirectory(cwd: string): string | null {
   try { return realpathSync(read.out); } catch { return null; }
 }
 
+export type NearestExistingPath =
+  | { readonly status: 'existing'; readonly path: string }
+  | { readonly status: 'missing'; readonly ancestor: string }
+  | { readonly status: 'error' };
+
 /**
- * True when `terminal` is finished and its cwd directory is gone. Such a pane has no checkout and no work to protect, so
- * no `paneKeepReason` rule applies to it (#2658). A live pane, and a finished pane whose cwd still exists, keep their rules.
+ * Resolves `rawPath` to either its canonical existing directory (`existing`) or, when `rawPath` is missing
+ * (`ENOENT` / `ENOTDIR`), its nearest existing canonical ancestor directory (`missing`). Relative paths,
+ * `.` / `..` segments, non-directory existing paths, dangling symlinks and non-missing `lstat` errors fail closed.
+ */
+export function nearestExistingDirectory(rawPath: string, lstat: (path: string) => Stats = lstatSync): NearestExistingPath {
+  if (rawPath === '' || rawPath.includes('\0') || !isAbsolute(rawPath)) return { status: 'error' };
+  let target = rawPath;
+  while (target.length > 1 && (target.endsWith('/') || (sep === '\\' && target.endsWith('\\'))) && dirname(target) !== target) {
+    target = target.slice(0, -1);
+  }
+  const parts = sep === '\\' ? target.split(/[\\/]/u) : target.split('/');
+  if (parts.some(part => part === '.' || part === '..')) return { status: 'error' };
+
+  let current = target;
+  let missing = false;
+  for (;;) {
+    try {
+      lstat(current);
+      let resolved: string;
+      try {
+        resolved = realpathSync(current);
+      } catch {
+        return { status: 'error' };
+      }
+      let stat: Stats;
+      try {
+        stat = lstat(resolved);
+      } catch {
+        return { status: 'error' };
+      }
+      if (!missing) return stat.isDirectory() ? { status: 'existing', path: resolved } : { status: 'error' };
+      if (stat.isDirectory()) return { status: 'missing', ancestor: resolved };
+      const parent = dirname(current);
+      if (parent === current) return { status: 'error' };
+      current = parent;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') return { status: 'error' };
+      const parent = dirname(current);
+      if (parent === current) return { status: 'error' };
+      missing = true;
+      current = parent;
+    }
+  }
+}
+
+/**
+ * True when `terminal` is finished, its cwd directory is gone, and its nearest existing ancestor directory is not
+ * inside any Git checkout (#2658, #4043). A missing subdir inside an existing checkout is not treated as gone.
  */
 function workGone(terminal: BoardSeatTerminalReadV1): boolean {
   if (terminal.state !== 'finished' || terminal.cwd === null) return false;
-  try { lstatSync(terminal.cwd); return false; }
-  catch (error) { const code = (error as NodeJS.ErrnoException).code; return code === 'ENOENT' || code === 'ENOTDIR'; }
+  const resolved = nearestExistingDirectory(terminal.cwd);
+  return resolved.status === 'missing' && commonDirectory(resolved.ancestor) === null;
+}
+
+/** Checkout keep reason for a bound pane; a finished pane with a missing cwd still checks any enclosing checkout (#4043). */
+function boundPaneKeepReason(terminal: BoardSeatTerminalReadV1, common: string): string | null {
+  if (terminal.state === 'finished' && terminal.cwd !== null) {
+    const resolved = nearestExistingDirectory(terminal.cwd);
+    if (resolved.status === 'error') return 'cwd_unreadable';
+    if (resolved.status === 'missing') {
+      return commonDirectory(resolved.ancestor) === null ? null : paneKeepReason(resolved.ancestor, common);
+    }
+    return paneKeepReason(resolved.path, common);
+  }
+  return paneKeepReason(terminal.cwd, common);
 }
 
 /** The reason to keep the pane of `cwd`, or null when its checkout is clean and fully on `origin/<branch>`. */
@@ -244,26 +310,63 @@ function staleTerminal(terminal: BoardSeatTerminalReadV1, removed: ReturnType<Bo
 function closePanes(input: BoardCloseoutInput, pr: MergedPullRequest, proof: CloseoutProof, repositoryId: string): Pick<BoardCloseoutV1, 'panes' | 'stale_terminals'> {
   const read = input.host.closeoutTerminals(repositoryId);
   if (read.status === 'unavailable') throw new BoardCollectError(`the seat terminals are unavailable: ${read.reason}`);
-  const stale_terminals: BoardCloseoutPaneV1[] = [];
-  const panes = read.terminals.flatMap((terminal): BoardCloseoutPaneV1[] => {
+  type PlannedTerminal =
+    | { readonly kind: 'stale'; readonly terminal: BoardSeatTerminalReadV1 }
+    | {
+        readonly kind: 'bound';
+        readonly terminal: BoardSeatTerminalReadV1;
+        readonly pane: { readonly address: string; readonly seat: string | null };
+        readonly keep: string | null;
+      };
+  const planned: PlannedTerminal[] = [];
+  for (const terminal of read.terminals) {
     const binding = paneBinding(terminal, pr, proof);
-    // A finished seat terminal whose cwd directory is gone protects no work of any pull request, so this pass removes its
-    // record also when no merge binds it (#2675). A record without a seat label is a task session that the runtime cleanup owns,
-    // and the caller's own terminal is never removed, as on the bound path.
+    // A finished seat terminal whose cwd directory is gone and has no enclosing checkout protects no work of any pull request,
+    // so this pass removes its record also when no merge binds it (#2675, #4043). A record without a seat label is a task
+    // session that the runtime cleanup owns, and the caller's own terminal is never removed, as on the bound path.
     if (binding === 'none') {
-      if (terminal.labels.seat !== undefined && terminal.address !== input.caller_terminal && workGone(terminal)) stale_terminals.push(staleTerminal(terminal, input.host.closeTerminal(terminal.address)));
-      return [];
+      if (terminal.labels.seat !== undefined && terminal.address !== input.caller_terminal && workGone(terminal)) {
+        planned.push({ kind: 'stale', terminal });
+      }
+      continue;
     }
     const pane = { address: terminal.address, seat: terminal.labels.seat ?? null };
     const keep = binding === 'conflict' ? `conflicting_binding pr ${terminal.labels.pr}`
       : terminal.address === input.caller_terminal ? 'caller_terminal'
       : terminal.state === 'live' && isBusyWorkerStatus(terminal.status) ? `seat_not_done (${hcStatusClass(terminal.status)})`
-      // A finished pane whose cwd directory is gone protects no work, so the host removes its record (#2658).
-      : workGone(terminal) ? null : paneKeepReason(terminal.cwd, proof.common);
-    if (keep !== null) return [{ ...pane, outcome: 'kept', reason: keep }];
+      : boundPaneKeepReason(terminal, proof.common);
+    planned.push({ kind: 'bound', terminal, pane, keep });
+  }
+  const liveCandidates = planned
+    .filter((entry): entry is Extract<PlannedTerminal, { readonly kind: 'bound' }> =>
+      entry.kind === 'bound' && entry.keep === null && entry.terminal.state === 'live')
+    .map(entry => entry.terminal.address);
+  const childRead = liveCandidates.length === 0 ? null : input.host.liveChildParents(liveCandidates);
+  const panes: BoardCloseoutPaneV1[] = [];
+  const stale_terminals: BoardCloseoutPaneV1[] = [];
+  for (const entry of planned) {
+    if (entry.kind === 'stale') {
+      stale_terminals.push(staleTerminal(entry.terminal, input.host.closeTerminal(entry.terminal.address)));
+      continue;
+    }
+    const { terminal, pane, keep } = entry;
+    if (keep !== null) {
+      panes.push({ ...pane, outcome: 'kept', reason: keep });
+      continue;
+    }
+    if (terminal.state === 'live' && childRead !== null) {
+      if (childRead.status === 'unavailable') {
+        panes.push({ ...pane, outcome: 'kept', reason: 'child_terminals_unreadable' });
+        continue;
+      }
+      if (childRead.parents.has(terminal.address)) {
+        panes.push({ ...pane, outcome: 'kept', reason: 'live_child' });
+        continue;
+      }
+    }
     const closed = input.host.closeTerminal(terminal.address);
-    return [closed.status === 'closed' ? { ...pane, outcome: 'closed', reason: null } : { ...pane, outcome: 'kept', reason: closed.reason }];
-  });
+    panes.push(closed.status === 'closed' ? { ...pane, outcome: 'closed', reason: null } : { ...pane, outcome: 'kept', reason: closed.reason });
+  }
   return { panes, stale_terminals };
 }
 

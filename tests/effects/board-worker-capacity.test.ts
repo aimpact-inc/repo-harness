@@ -43,6 +43,7 @@ test.each([4, 5])('closeout reports capacity with %i busy workers remaining', as
       repo_root: repo, pr: 21, caller_terminal: null,
       host: {
         closeoutTerminals: () => ({ status: 'observed', terminals }),
+        liveChildParents: () => ({ status: 'observed', parents: new Set() }),
         closeTerminal: address => {
           terminals = terminals.filter(row => row.address !== address);
           return { status: 'closed' };

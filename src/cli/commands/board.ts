@@ -805,7 +805,7 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
       }
     });
   declareCommandEnvironment(board.command('reap'), 'local')
-    .description('Plan or close finished worker and review seats of this repository whose managed worktree root is gone (takes --apply and --json)')
+    .description('Plan or close finished worker and review seats of this repository whose managed worktree root is gone or whose bound PR is merged (takes --apply and --json)')
     .option('--apply', 'Re-check each selected seat immediately before closing it; without --apply only print the plan')
     .action(async (_options: { apply?: boolean }, command: Command) => {
       const options = command.optsWithGlobals<BoardOptions & { readonly apply?: boolean }>();
