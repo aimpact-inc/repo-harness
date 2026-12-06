@@ -6,7 +6,7 @@ import type { PathRecord, PathRecordHost } from '../../core/host-config/types';
 import { antigravityAgentRoot, antigravitySkillRoot, hostSkillRoot, stagedSkillRoot, syncSkillRoots } from '../host-skill-roots';
 import { isPathInside } from '../path-containment';
 import { hostConfigPaths, hostPathKey, readLedger, resolveHostPath, writeLedger } from './store';
-import { matchesRecordedEntryIdentity, observeEntryIdentity, pathRecordContentHolds, pathRecordEntry } from './whole-path';
+import { matchesRecordedEntryIdentity, observeEntryIdentity, pathRecordContentHolds, pathRecordEntry, type EntryIdentityMatch } from './whole-path';
 
 /**
  * The ledger's path records: the only ownership record of the whole host paths
@@ -238,17 +238,17 @@ export function createdPaths(env: NodeJS.ProcessEnv): readonly { readonly path: 
  */
 export type PathRecordProof = 'current' | 'changed' | 'replaced' | 'unproved';
 
-export function pathRecordProof(key: string, record: PathRecord): PathRecordProof {
+export function pathRecordProof(key: string, record: PathRecord, match?: EntryIdentityMatch): PathRecordProof {
   const entry = pathRecordEntry(key, record);
   const before = observeEntryIdentity(entry);
   if (!pathRecordContentHolds(key, record)) return 'changed';
   if ('proof' in record.committed) return 'current';
   if (record.identity === undefined) return 'unproved';
-  return matchesRecordedEntryIdentity(before, record.identity) && observeEntryIdentity(entry) === before ? 'current' : 'replaced';
+  return matchesRecordedEntryIdentity(before, record.identity, match) && observeEntryIdentity(entry) === before ? 'current' : 'replaced';
 }
 
-export function pathRecordIsCurrent(key: string, record: PathRecord): boolean {
-  return pathRecordProof(key, record) === 'current';
+export function pathRecordIsCurrent(key: string, record: PathRecord, match?: EntryIdentityMatch): boolean {
+  return pathRecordProof(key, record, match) === 'current';
 }
 
 /** Replace the path records and return whether they changed; the keys are sorted so that an unchanged set writes no bytes. */

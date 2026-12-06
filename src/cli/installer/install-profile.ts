@@ -569,7 +569,7 @@ export function planSkillSync(
         declared.set(key, { path, owner, adopt });
         continue;
       }
-      if (entry && !ownsPathEntry(record, owner, key)
+      if (entry && !ownsPathEntry(record, owner, key, projects ? 'refresh' : 'exact')
         && !(target !== undefined && canAdoptHostSymlink(env, key, host, owner, record, target))) continue;
       declared.set(key, { path, owner });
     }

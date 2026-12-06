@@ -46,10 +46,13 @@ export function isEntryIdentity(value: unknown): value is string {
   return recordedEntryKey(value) !== undefined;
 }
 
-/** APFS can assign a new device number at mount. A persisted claim uses the file ID and birth time. */
-export function matchesRecordedEntryIdentity(observed: string | null, recorded: string | undefined): boolean {
+export type EntryIdentityMatch = 'exact' | 'refresh';
+
+/** APFS can assign a new device number at mount. Only a Darwin record refresh can ignore it. */
+export function matchesRecordedEntryIdentity(observed: string | null, recorded: string | undefined, match: EntryIdentityMatch = 'exact'): boolean {
   const key = recordedEntryKey(recorded);
-  return key !== undefined && key === recordedEntryKey(observed);
+  return key !== undefined && (match === 'refresh' && process.platform === 'darwin'
+    ? key === recordedEntryKey(observed) : observed === recorded);
 }
 
 /** The entry that a path record acts on: the file that its user link names, or the key itself. */

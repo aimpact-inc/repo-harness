@@ -86,6 +86,7 @@ import {
   restorePreimage,
   sameCommitted,
   stagePathEntry,
+  type EntryIdentityMatch,
   type PathEntry,
 } from './whole-path';
 import { locatedText, observeDeclaredFragments, settleDelegatedFragments, type HostConfigFragmentDeclaration, type HostConfigUnattributedDiff } from './delegated';
@@ -994,8 +995,8 @@ function admitUserWrite(env: NodeJS.ProcessEnv, paths: HostConfigPaths, ledger: 
 }
 
 /** True when the entry at the key is rh's to replace for `owner`: a current record of that owner that the user does not keep. */
-export function ownsPathEntry(record: PathRecord | undefined, owner: string, key: string): boolean {
-  return record !== undefined && record.owner === owner && record.kind !== 'user_managed' && pathRecordIsCurrent(key, record);
+export function ownsPathEntry(record: PathRecord | undefined, owner: string, key: string, match?: EntryIdentityMatch): boolean {
+  return record !== undefined && record.owner === owner && record.kind !== 'user_managed' && pathRecordIsCurrent(key, record, match);
 }
 
 /** A restored link proves its recorded target. An unrecorded link needs a core package projection. */
@@ -1128,7 +1129,7 @@ function planWholePath(paths: HostConfigPaths, write: HostConfigPathWrite, key: 
   }
   let replaces: WholePathPlan['replaces'];
   let refreshIdentity = false;
-  const current = observed !== null && ownsPathEntry(prior, write.owner, key);
+  const current = observed !== null && ownsPathEntry(prior, write.owner, key, 'refresh');
   if (observed !== null && !current) {
     const adopt = env !== undefined && observed.type === 'symlink' && write.entry.type === 'symlink'
       && canAdoptHostSymlink(env, key, host, write.owner, previous, observed.target);
@@ -1264,18 +1265,17 @@ function writeWholePaths(admit: WholePathAdmit, paths: HostConfigPaths, writes: 
       const stage = stagePathEntry(entry, write.entry, options.stage?.(entry));
       staged = stage.staged;
       const next = nextPathRecord(prior, write.owner, host, observed, stage.committed, backup, observeEntryIdentity(staged), linkTarget);
+      const identity = current && prior?.identity !== undefined ? observeEntryIdentity(entry) : null;
+      if (current && prior?.identity !== undefined && identity !== prior.identity
+        && (!matchesRecordedEntryIdentity(identity, prior.identity, 'refresh')
+          || !pathRecordContentHolds(key, prior) || observeEntryIdentity(entry) !== identity)) {
+        throw new HostConfigError('host_config_target_changed', `the entry changed since rh planned its write, so rh writes nothing to it: ${write.path}`);
+      }
       // A forced replacement always publishes, so its record follows the entry that it writes.
       if (current && prior && sameCommitted(observed, stage.committed) && sameApartFromIdentity(prior, next)) {
         discardStagedEntry(staged);
         staged = null;
-        const identity = observeEntryIdentity(entry);
-        if (prior.identity !== undefined && identity !== prior.identity) {
-          if (identity === null || !matchesRecordedEntryIdentity(identity, prior.identity)
-            || !pathRecordContentHolds(key, prior) || observeEntryIdentity(entry) !== identity) {
-            throw new HostConfigError('host_config_target_changed', `the entry changed since rh planned its write, so rh writes nothing to it: ${write.path}`);
-          }
-          refreshRecord(key, prior, identity);
-        }
+        if (identity !== null && identity !== prior.identity) refreshRecord(key, prior, identity);
         continue;
       }
       if (backup === undefined && options.transaction) keepPreimage(options.transaction, entry);
@@ -1389,7 +1389,7 @@ function delegateWrites(env: NodeJS.ProcessEnv, paths: HostConfigPaths, declared
   const checked = admitted.map(({ declaration, key, host }) => {
     const previous = ledger.paths[key];
     const observed = observePathEntry(key);
-    const current = ownsPathEntry(previous, declaration.owner, key);
+    const current = ownsPathEntry(previous, declaration.owner, key, 'refresh');
     // Adoption needs the transaction's preimage: a failure must put the link back.
     const adopted = !current && options.transaction !== undefined && observed?.type === 'symlink'
       && ((previous === undefined && declaration.adopt !== undefined && observed.target === declaration.adopt)
@@ -1403,8 +1403,10 @@ function delegateWrites(env: NodeJS.ProcessEnv, paths: HostConfigPaths, declared
   });
   const before = checked.map((entry) => {
     const backup = entry.owned ? undefined : putVault(paths, readFileSync(entry.key));
+    const refreshIdentity = entry.owned && options.transaction && entry.previous?.identity !== undefined && !hasPreimage(options.transaction, entry.key)
+      ? observeEntryIdentity(entry.key) : null;
     if (entry.owned && options.transaction) keepPreimage(options.transaction, entry.key);
-    return { ...entry, backup };
+    return { ...entry, backup, refreshIdentity };
   });
   const keys = new Map(admitted.map(({ declaration, key }) => [declaration, key]));
   const files = new Map<HostConfigDelegateDeclaration, string>([
@@ -1418,7 +1420,7 @@ function delegateWrites(env: NodeJS.ProcessEnv, paths: HostConfigPaths, declared
   const records = { ...after.paths };
   const changed: string[] = [];
   const invalid: string[] = [];
-  for (const { declaration, key, host, previous, observed, owned, adopted, backup } of before) {
+  for (const { declaration, key, host, previous, observed, owned, adopted, backup, refreshIdentity } of before) {
     const now = observePathEntry(key);
     if (adopted && previous === undefined && failure !== null) {
       // No record names the link, so the transaction rollback does not see it: a failed writer leaves it as rh found it.
@@ -1431,8 +1433,16 @@ function delegateWrites(env: NodeJS.ProcessEnv, paths: HostConfigPaths, declared
       // A writer that put rh's bytes back as a new entry keeps rh's claim on it: the record follows the entry that it owned.
       const identity = observeEntryIdentity(key);
       if (owned && observed !== null && previous?.identity !== undefined && kept && JSON.stringify(kept) === JSON.stringify(previous)
-        && identity !== null && !matchesRecordedEntryIdentity(identity, previous.identity)) {
-        records[key] = { ...previous, identity };
+        && identity !== null && identity !== previous.identity) {
+        const refreshed = { ...previous, identity };
+        if (options.transaction && identity === refreshIdentity && matchesRecordedEntryIdentity(identity, previous.identity, 'refresh')) {
+          // The writer left the entry intact. Discard only the preimage this call added.
+          recordIdentityRefresh(options.transaction, key, refreshed);
+          const preimage = preimagePath(options.transaction, key);
+          discardStagedEntry(preimage);
+          syncDirectoryDurably(dirname(preimage));
+        }
+        records[key] = refreshed;
       }
       continue;
     }
