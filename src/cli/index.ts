@@ -39,7 +39,7 @@ import { buildBoardCommand } from './commands/board';
 import { advisorTimerDoctorCheck } from '../effects/board/advisor-timer';
 import { ADVISOR_TIMER_START_TIMEOUT_MS } from '../effects/board/advisor-timer-shared';
 import { attentionWatchDoctorCheck } from '../effects/board/attention-watch';
-import { readLocalRepositoryId } from '../effects/board/collect';
+import { readLocalRepositoryId } from '../effects/board/collect-github';
 import { isOwnerNotifyConfigured } from '../effects/board/owner-inbox';
 import { githubRemoteRepository } from '../core/board/source';
 import { advisorTimerHostPorts, attentionHostPorts, boardHostPorts } from '../effects/terminal/herdr-board-ports';

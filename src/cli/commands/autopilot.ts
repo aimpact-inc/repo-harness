@@ -30,7 +30,8 @@ import {
   AdvisorTimerError,
 } from '../../effects/board/advisor-timer-shared';
 import { readAutopilotState, readLastBoardDispatchAt, startAutopilot, stopAutopilot } from '../../effects/board/autopilot-store';
-import { BoardCollectError, readLocalRepositoryId } from '../../effects/board/collect';
+import { BoardCollectError } from '../../effects/board/collect-gh';
+import { readLocalRepositoryId } from '../../effects/board/collect-github';
 import {
   collectOwnerInbox,
   formatOwnerDigestResultText,

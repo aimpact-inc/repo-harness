@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 
 import { readCollaboratorWritePermission } from '../../src/effects/board/collaborator-permission';
-import { BoardCollectError, type GhInput } from '../../src/effects/board/collect';
+import { BoardCollectError, type GhInput } from '../../src/effects/board/collect-gh';
 import { GithubAdapterError, type GithubCommandRunner } from '../../src/effects/github/command';
 import { fetchGithubIssues } from '../../src/effects/github/issues';
 import { parseExternalSourcesPolicy, requireManualGithubPolicy } from '../../src/effects/github/policy';

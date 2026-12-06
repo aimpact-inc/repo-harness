@@ -1,6 +1,7 @@
 import type { BoardHostPortsV1 } from '../../core/board/board';
 import { projectBoardSeats, type BoardSeatsV1 } from '../../core/board/parents';
-import { readRepositoryId, seatTerminalsWithBranches } from './collect';
+import { seatTerminalsWithBranches } from './collect';
+import { readRepositoryId } from './collect-github';
 
 export class BoardSeatsError extends Error {
   readonly code = 'seats_hc_failed';

@@ -24,10 +24,15 @@ import { decodeReviewHazards, pathHazardHits, workflowEditAllowed } from '../src
 import type { PullRequestReadinessV2 } from '../src/core/publication/merge-readiness';
 import { collectPullRequestMergeReadiness } from '../src/effects/publication/merge-readiness';
 import {
-  BOARD_GH_CONCURRENCY, boardAvailabilityFailure, collectBoard, collectBoardAsync, collectBoardThrough, collectBoardThroughAsync,
-  GH_MAX_BUFFER_BYTES, readGhJson, readGhJsonAsync, readParent, readLocalRepositoryId, readLocalRepositoryIdAsync,
+  collectBoard, collectBoardAsync, collectBoardThrough, collectBoardThroughAsync,
   seatScreenHash, seatTerminalsWithBranches, type BoardCollectAsyncInput, type BoardCollectInput,
 } from '../src/effects/board/collect';
+import {
+  BOARD_GH_CONCURRENCY, BoardCollectError, GH_MAX_BUFFER_BYTES, GhOutputLimitError,
+  boardAvailabilityFailure, readGhJson, readGhJsonAsync,
+} from '../src/effects/board/collect-gh';
+import { readLocalRepositoryId, readLocalRepositoryIdAsync } from '../src/effects/board/collect-github';
+import { readParent } from '../src/effects/board/collect-parent';
 import { closedPullRequestKey, createKeyedSources, KEYED_SOURCE_MAX_AGE_MS, readinessKey } from '../src/effects/board/keyed-sources';
 import { Command } from 'commander';
 import { buildBoardCommand } from '../src/cli/commands/board';
@@ -65,7 +70,6 @@ import { ReviewPublishError } from '../src/effects/review/review-publish';
 import { planReview, reviewGateSkip, type ReviewDecisionV1 } from '../src/core/board/review';
 import { runReview, withReviewLock, type ReviewLockHold, type ReviewObserver } from '../src/effects/board/review';
 import { reviewRunner } from '../src/cli/commands/board';
-import { BoardCollectError, GhOutputLimitError } from '../src/effects/board/collect';
 import { GitExecError } from '../src/effects/git/runner';
 import type { ModelRelation } from '../src/core/review/acceptance-receipt';
 import boardParentsFixture from './fixtures/board/board-parents.json';

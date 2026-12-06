@@ -8,7 +8,9 @@ import {
   type PublicationMergeFailure,
   type PublicationMergeResult,
 } from '../publication/merge-executor';
-import { BoardCollectError, GhOutputLimitError, collectBoard, readGhJson, readRepositoryId, type BoardCollectInput } from './collect';
+import { collectBoard, type BoardCollectInput } from './collect';
+import { BoardCollectError, GhOutputLimitError, readGhJson } from './collect-gh';
+import { readRepositoryId } from './collect-github';
 
 export interface BoardMergeInput extends BoardCollectInput {
   /** The pull request to merge; null takes the first eligible one in plan merge order. */

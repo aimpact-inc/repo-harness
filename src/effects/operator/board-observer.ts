@@ -6,7 +6,7 @@ import { decodeBoard, type BoardSeatTerminalInputV1, type BoardV1 } from '../../
 import { githubRemoteRepository } from '../../core/board/source';
 import { sha256Hex } from '../../core/evidence/sha256';
 import type { BoardParentsReadFailure, BoardReadFailure } from '../../core/operator/board-read';
-import { readLocalRepositoryIdAsync } from '../board/collect';
+import { readLocalRepositoryIdAsync } from '../board/collect-github';
 import { gitExecFile, withoutRepositorySelectingGitEnv } from '../git/runner';
 import { spawnRegisteredProcessGroup } from '../process-group-registry';
 import { terminateProcessGroup } from '../process-group-termination';

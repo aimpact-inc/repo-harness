@@ -103,7 +103,8 @@ import {
 } from '../src/effects/terminal/herdr-core';
 import { RH_LABEL, type HcLabels } from '../src/effects/terminal/herdr-labels';
 import { childPidsDigest } from '../src/effects/board/collect-seat-observations';
-import { GhOutputLimitError, seatScreenHash } from '../src/effects/board/collect';
+import { seatScreenHash } from '../src/effects/board/collect';
+import { GhOutputLimitError } from '../src/effects/board/collect-gh';
 import { resolveGitCommonDirectory } from '../src/effects/git/common-directory';
 import { acquireExclusiveDirectoryLock } from '../src/effects/locking/exclusive-directory-lock';
 import { BoardParentsError, type BoardParentsReadWithRepositoryV1 } from '../src/effects/board/parents';

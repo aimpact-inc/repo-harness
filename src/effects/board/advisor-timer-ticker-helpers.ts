@@ -44,7 +44,9 @@ import {
 } from './attention-autopilot';
 import { AttentionWatchError, startAttentionWatch } from './attention-watch';
 import { readLastBoardDispatchAtIfGitRepo, type AutopilotStateReadV1 } from './autopilot-store';
-import { BoardCollectError, readIssueComments, readParent } from './collect';
+import { BoardCollectError } from './collect-gh';
+import { readIssueComments } from './collect-github';
+import { readParent } from './collect-parent';
 import type { BoardParentsReadWithRepositoryV1 } from './parents';
 import {
   readBoardFingerprintSnapshot,

@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { closeSync, constants, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import type { BoardPullRequestV1, BoardSeatTerminalReadV1, BoardV1 } from '../../core/board/board';
-import { collectBoard, type BoardCollectInput, BoardCollectError, readIssueComments, readRepositoryId, runGh, runGhText } from './collect';
+import { collectBoard, type BoardCollectInput } from './collect';
+import { BoardCollectError, runGh, runGhText } from './collect-gh';
+import { readIssueComments, readRepositoryId } from './collect-github';
 import { isPathInside } from '../path-containment';
 import { piSeatStartupFailedMessage } from '../../core/board/pi-seat-startup';
 import {

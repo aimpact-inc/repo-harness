@@ -24,7 +24,7 @@ import {
   type BoardParentReadV1,
 } from '../src/core/board/source';
 import * as collectModule from '../src/effects/board/collect';
-import { BoardCollectError } from '../src/effects/board/collect';
+import { BoardCollectError } from '../src/effects/board/collect-gh';
 import type { BoardV1 } from '../src/core/board/board';
 import { BOARD_PARENTS_KIND, BOARD_PARENTS_PROTOCOL } from '../src/core/board/parents';
 import { gitHubPostPorts, runBoardPost, type BoardPostPorts } from '../src/effects/board/post';

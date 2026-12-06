@@ -7,7 +7,8 @@ import {
 } from '../../core/board/post';
 import { withSeatLine } from '../../core/board/seat-line';
 import { BoardSourceError, type BoardCommentPageV1 } from '../../core/board/source';
-import { BoardCollectError, readGhJson, readIssueComments, runGhText, type GhInput } from './collect';
+import { BoardCollectError, readGhJson, runGhText, type GhInput } from './collect-gh';
+import { readIssueComments } from './collect-github';
 
 export interface AdvisorPlanPostContextV1 {
   readonly open_issues: readonly number[];

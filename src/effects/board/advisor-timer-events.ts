@@ -21,7 +21,7 @@ import {
   AdvisorTimerError,
   type AdvisorTimerIssueEventSubscriber,
 } from './advisor-timer-shared';
-import type { GhCallResult } from './collect';
+import type { GhCallResult } from './collect-gh';
 import { readDefaultGitHubRepository } from './triage-apply';
 
 export type AdvisorTimerBotEventIngestResult =

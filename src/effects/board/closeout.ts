@@ -8,7 +8,8 @@ import { gitSpawnSync, withoutRepositorySelectingGitEnv } from '../git/runner';
 import type { WorktreeProcess } from '../git/worktree-processes';
 import { assertNoOwner, checkoutPath, entries, isBlockedByIgnoredWorktreeReason, protectsCwd, releaseClosedWorktreeMarker, removeExactWorktree } from '../state/coordination-worktree-topology';
 import { cleanupTaskWorktree } from '../terminal/runtime-closeout';
-import { BoardCollectError, readGhJson, readRepositoryId, type GhInput } from './collect';
+import { BoardCollectError, readGhJson, type GhInput } from './collect-gh';
+import { readRepositoryId } from './collect-github';
 import type { WorktreeHookCounts } from './lifecycle-index';
 import { readBoardWorkerCapacity } from './attention-autopilot';
 

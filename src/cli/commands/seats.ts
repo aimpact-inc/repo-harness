@@ -41,7 +41,7 @@ import { runCouncilConsult } from '../../effects/board/planner-consult';
 import { formatSeatPool, unavailableDefaultSeatReason } from '../../core/board/seat-pool';
 import { applySeatsSettings, readSeatsConfiguration, readSeatsConfigurationForEditing, refreshSeatPool, SeatsConfigurationError, type SeatsConfigurationErrorCode } from '../../effects/board/seats-configuration';
 import { SeatsCommandError, consultIssueNumber, labelInput, labelOwnTerminal, selfLabelingArgv, withSeatLabelOptions, type SeatLabelInput } from './seats-labels';
-import { runGhText } from '../../effects/board/collect';
+import { runGhText } from '../../effects/board/collect-gh';
 import { withSeatLine } from '../../core/board/seat-line';
 import { configuredSeats, probeClaudeResetStartup, quotaCheckedSeat, resolveCouncilMemberSeat } from './seats-runtime';
 import { effectiveSeatLaunch, openSeatTab, seatTabLaunch, writeLaunchError, type SeatLaunchPreflight, type SeatLaunchResult } from './seats-launch';

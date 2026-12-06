@@ -5,7 +5,7 @@ import type { BoardPullRequestReadV1 } from '../../core/board/source';
 import { parsePublicationPolicy, policyFileFromContents, PUBLICATION_POLICY_PATH, type PolicyFileAtRef } from '../../core/publication/acceptance-merge-policy';
 import { parseGeneratedArtifactsBlock } from '../../core/publication/generated-artifacts';
 import { POLICY_ABSENT, decodeWorkflowPolicy, policyValue } from '../../core/workflow/policy-schema';
-import type { GhCallResult } from './collect';
+import type { GhCallResult } from './collect-gh';
 import type { GhRunner } from './keyed-sources';
 
 type RunGh = (args: readonly string[]) => GhCallResult;
