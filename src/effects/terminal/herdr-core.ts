@@ -2,6 +2,7 @@ import { execFile, spawn, spawnSync, type ExecFileException, type SpawnSyncOptio
 import { dlopen, ptr } from 'bun:ffi';
 import { createInterface } from 'readline';
 import { realpathSync } from 'fs';
+import { basename, dirname } from 'path';
 import type {
   AdvisorTimerHostPortsV1,
   AdvisorTimerTerminalV1,
@@ -717,25 +718,44 @@ function gitCommonDirectory(cwd: string, env: NodeJS.ProcessEnv | undefined): st
   }
 }
 
-/** True when `cwd` is in the main worktree of its repository: its git directory is the common directory. */
-function inMainWorktree(cwd: string, commonDir: string, env: NodeJS.ProcessEnv | undefined): boolean {
+interface GitCheckout { readonly gitDir: string; readonly root: string }
+
+/** The real git directory and checkout root of `cwd`, or null outside a checkout (a bare repository included). */
+function gitCheckout(cwd: string, env: NodeJS.ProcessEnv | undefined): GitCheckout | null {
   try {
     const gitEnv = withoutRepositorySelectingGitEnv(env);
-    const gitDir = gitExecFileSync(['rev-parse', '--absolute-git-dir'], {
+    const lines = gitExecFileSync(['rev-parse', '--absolute-git-dir', '--show-toplevel'], {
       cwd, gitBin: configuredGitBinary(gitEnv), env: gitEnv, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim();
-    return gitDir !== '' && realpathSync(gitDir) === commonDir;
+    }).trim().split('\n');
+    if (lines.length !== 2 || lines[0] === '' || lines[1] === '') return null;
+    return { gitDir: realpathSync(lines[0]!), root: realpathSync(lines[1]!) };
   } catch {
-    return false;
+    return null;
   }
+}
+
+/** True when `folder` is the primary checkout root: its git directory is the common directory and it is its checkout root. */
+function isPrimaryCheckoutRoot(folder: string, commonDir: string, env: NodeJS.ProcessEnv | undefined): boolean {
+  const checkout = gitCheckout(folder, env);
+  if (checkout === null || checkout.gitDir !== commonDir) return false;
+  try { return realpathSync(folder) === checkout.root; } catch { return false; }
+}
+
+/**
+ * The checkout root that a missing-space error names: the primary checkout root when git can resolve it from the
+ * common directory (`<root>/.git`), else the checkout root of `folder`, else `folder`.
+ */
+function repositoryRootForError(folder: string, commonDir: string, env: NodeJS.ProcessEnv | undefined): string {
+  if (basename(commonDir) === '.git') return dirname(commonDir);
+  return gitCheckout(folder, env)?.root ?? folder;
 }
 
 /**
  * The local Herdr.app space of the repository that holds `folder` (#4067): the one source of the seat space for
  * every placement path. Herdr names a space after its first terminal, not after its folder, so the name and the
  * caller's own space are never read. A space matches when its folder resolves to the same git common directory as
- * `folder`. When several match: a space in the main worktree, then the active space, then the lowest id. Remote
- * spaces never match. No match fails closed with `HerdrSpaceMissingError`.
+ * `folder`. When several match: the space whose folder is the primary checkout root, then the active space, then
+ * the lowest id. Remote spaces never match. No match fails closed with `HerdrSpaceMissingError`.
  */
 export function resolveRepositorySpace(folder: string, options: HerdrCoreOptions = {}): HerdrAppSpace {
   const target = gitCommonDirectory(folder, options.env);
@@ -743,11 +763,12 @@ export function resolveRepositorySpace(folder: string, options: HerdrCoreOptions
   const matches = herdrAppList(options).spaces
     .filter(space => space.machine === null && space.folder !== null && space.folder.trim() !== '')
     .filter(space => gitCommonDirectory(space.folder!, options.env) === target)
-    .map(space => ({ space, main: inMainWorktree(space.folder!, target, options.env) }));
+    .map(space => ({ space, primary: isPrimaryCheckoutRoot(space.folder!, target, options.env) }));
   if (matches.length === 0) {
-    throw new HerdrSpaceMissingError(`No Herdr.app space has its folder in the git repository of ${folder}. Open a Herdr.app space on a checkout of that repository, then retry. No seat started.`);
+    const root = repositoryRootForError(folder, target, options.env);
+    throw new HerdrSpaceMissingError(`No Herdr.app space has its folder in the repository ${root}. Open a Herdr.app space on ${root}, then retry. No seat started.`);
   }
-  matches.sort((a, b) => Number(b.main) - Number(a.main) || Number(b.space.active) - Number(a.space.active)
+  matches.sort((a, b) => Number(b.primary) - Number(a.primary) || Number(b.space.active) - Number(a.space.active)
     || (a.space.id < b.space.id ? -1 : a.space.id > b.space.id ? 1 : 0));
   return matches[0]!.space;
 }

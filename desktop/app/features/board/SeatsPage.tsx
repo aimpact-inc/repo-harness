@@ -203,7 +203,7 @@ export function QuotaWindow(props: {
 
 function launchOf(seat: BuiltinSeatId, runtime: SeatRuntime): string {
   if (seat === "orchestrator") {
-    return `herdr-app do tab.new --name "$(${ARGV.orchestrator} --json | jq -r .tab)" --space "$(rh seats space | jq -r .id)" --folder <repo> --argv "$(${ARGV.orchestrator})"`;
+    return `herdr-app do tab.new --name "$(${ARGV.orchestrator} --json | jq -r .tab)" --space "$(rh seats space --cwd <repo> | jq -r .id)" --folder <repo> --argv "$(${ARGV.orchestrator})"`;
   }
   if (seat === "advisor") {
     return `herdr-app do pane.split --direction right --pane <orchestrator-pane> --argv "$(${ARGV.advisor})"`;

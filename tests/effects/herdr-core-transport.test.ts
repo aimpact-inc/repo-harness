@@ -561,6 +561,13 @@ posixTest('resolveRepositorySpace selects the space by folder repository, never 
   expect(resolveWith([space('sp-z', 'wt', worktree, true), space('sp-y', 'r', repo)], worktree).id).toBe('sp-y');
   expect(resolveWith([space('sp-2', 'r', repo), space('sp-3', 'r', repo, true)], worktree).id).toBe('sp-3');
   expect(resolveWith([space('sp-5', 'r', repo), space('sp-4', 'r', repo)], worktree).id).toBe('sp-4');
+  // A subdirectory of the main worktree is not the primary checkout root: the inactive root space still ranks first.
+  expect(resolveWith([space('sp-s', 'sub', join(repo, 'src'), true), space('sp-r', 'r', repo)], worktree).id).toBe('sp-r');
+  // No match from a linked worktree subdirectory: the error names the primary checkout root, not the seat folder.
+  mkdirSync(join(worktree, 'sub'));
+  const wtMissing = missing([named], join(worktree, 'sub')) as Error;
+  expect(wtMissing.message).toContain(`in the repository ${repo}.`);
+  expect(wtMissing.message).not.toContain(worktree);
   // A repository with a separate git directory: the main worktree still ranks first, and the error names the seat folder.
   const split = tmpWorkspace('herdr-space-split-');
   const splitMeta = tmpWorkspace('herdr-space-split-meta-');
@@ -574,8 +581,13 @@ posixTest('resolveRepositorySpace selects the space by folder repository, never 
   commitAll(split, 'init');
   expect(runCmd('git', ['worktree', 'add', '-b', 'feat/split', splitWt], split).status).toBe(0);
   expect(resolveWith([space('sp-a1', 'wt', splitWt, true), space('sp-b1', 'main', split)], splitWt).id).toBe('sp-b1');
-  const splitMissing = missing([named], splitWt) as Error;
-  expect(splitMissing.message).toContain(splitWt);
+  mkdirSync(join(split, 'src'));
+  expect(resolveWith([space('sp-s1', 'sub', join(split, 'src'), true), space('sp-r1', 'main', split)], splitWt).id).toBe('sp-r1');
+  // Git cannot name the primary root from a separate git directory, so the error names the seat checkout root.
+  mkdirSync(join(splitWt, 'sub'));
+  const splitMissing = missing([named], join(splitWt, 'sub')) as Error;
+  expect(splitMissing.message).toContain(`in the repository ${realpathSync(splitWt)}.`);
+  expect(splitMissing.message).not.toContain(join(splitWt, 'sub'));
   expect(splitMissing.message).not.toContain(splitMeta);
   // No local space of the repository fails closed: another repository, a non-git folder, no folder, a remote space.
   for (const spaces of [[named], [space('sp-n', 'n', nonGit)], [space('sp-e', 'e', null), space('sp-w', 'w', ' ')],
