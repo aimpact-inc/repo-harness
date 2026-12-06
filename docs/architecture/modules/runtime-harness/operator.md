@@ -1,6 +1,6 @@
 # runtime-harness/operator 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-operator" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:72840d961be330d05ca889a6fce67326c014febb6d6698325391c46b42cbd681" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-operator" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:3cb28ec28df4b437eb385cec6767604c5980961c7727b5b05ba3d572f23bd38e" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.runtime-harness.operator`(kind `capability`)
 > **Matched Prefixes**:`docs/kanban-runtime-status.md`、`docs/design/operator-console/design-system/**`、`src/effects/operator/**`、`src/effects/setup/**`、`src/effects/dev-activity/**`
@@ -65,14 +65,13 @@ flowchart LR
 | `component.operator.primary` | `entrypoint.operator.http-server` | `src/effects/operator/server.ts#startOperatorServer` | `sink.operator.dev-activity-collector` → `src/effects/dev-activity/collector.ts#startDevActivityCollector`、`sink.operator.notify-collector` → `src/effects/operator/notify-collector.ts#startNotifyCollector`、`sink.operator.bot-access-collector` → `src/effects/operator/bot-access.ts#startBotAccessCollector`、`sink.operator.slack-review-collector` → `src/effects/operator/slack-review-collector.ts#startSlackReviewCollector`、`sink.operator.docs-collector` → `src/effects/operator/docs-collector.ts#startDocsCollector`、`sink.operator.tests-collector` → `src/effects/operator/tests-collector.ts#startTestsCollector`、`sink.operator.execution-collector` → `src/effects/operator/execution-collector.ts#startExecutionCollector`、`sink.operator.architecture-map-collector` → `src/effects/operator/architecture-map-collector.ts#startArchitectureMapCollector`、`sink.operator.cli-inventory-collector` → `src/effects/setup/cli-inventory.ts#startCliInventoryCollector` |
 | `component.operator.primary` | `entrypoint.operator.http-server` | `src/effects/operator/server.ts#handleRequest` | `sink.operator.dev-activity-decode` → `src/core/dev-activity/decode.ts#decodeDevActivitySnapshot`、`sink.operator.dev-activity-unavailable` → `src/core/dev-activity/decode.ts#unavailableDevActivitySnapshot`、`sink.operator.architecture-request` → `src/core/operator/architecture.ts#parseArchitectureRequest` |
 | `component.operator.primary` | `entrypoint.operator.architecture-read` | `src/effects/operator/architecture.ts#readArchitecture` | `sink.operator.architecture-read-decode` → `src/core/operator/architecture.ts#decodeArchitectureModuleIndex` |
-| `component.operator.primary` | `entrypoint.operator.runtime-capture` | `src/effects/operator/runtime-capture.ts#runRuntimeCapture` | `sink.operator.runtime-capture-pty` → `src/effects/operator/runtime-capture-pty.ts#prepareRuntimePty` |
 | `component.operator.primary` | `entrypoint.operator.diagram-readback` | `src/effects/operator/diagram-readback.ts#readbackDiagram` | `sink.operator.diagram-readback-probe` → `src/effects/operator/diagram-render.ts#probeRenderCapability` |
 | `component.operator.primary` | `entrypoint.operator.worktree-cleanup` | `src/effects/operator/worktree-cleanup.ts#runWorktreeCleanup` | `sink.operator.worktree-cleanup-remove` → `src/effects/state/coordination-worktree-topology.ts#removeGreenWorktrees` |
 | `component.operator.primary` | `entrypoint.operator.write-run` | `src/effects/operator/write-run.ts#runOperatorWrite` | `sink.operator.write-run-state-dir` → `src/effects/operator/write-audit.ts#prepareOperatorStateDir` |
 
 ### 1.3 規模信號
 
-- 規模量級:`100–200` 個文件 / `10k–20k` 行
+- 規模量級:`50–100` 個文件 / `10k–20k` 行
 - 匹配前綴:`docs/kanban-runtime-status.md`、`docs/design/operator-console/design-system/**`、`src/effects/operator/**`、`src/effects/setup/**`、`src/effects/dev-activity/**`
 - 推導:掃描 `source.include` 減 `source.exclude`,跳過 `.git/` 與 `node_modules/`,再按 1–2–5 階梯分桶。精確計數不入本文檔:量級足以回答「這個能力有多大」,而逐行計數會讓覆蓋範圍內任何一次源碼改動都改寫本文檔。
 
@@ -178,7 +177,7 @@ flowchart LR
 | `component.operator.console-collectors` | Console Collectors | `10–20` 個文件 / `2000–5000` 行 | 未宣告 |
 | `component.operator.core-layer` | Operator Board (core) | `2–5` 個文件 / `100–200` 行 | 未宣告 |
 | `component.operator.herdr-runtime-transport` | Herdr Runtime Transport | `1–2` 個文件 / `20–50` 行 | 未宣告 |
-| `component.operator.primary` | Operator HTTP Reader | `50–100` 個文件 / `5000–10000` 行 | `entrypoint.operator.http-server`、`entrypoint.operator.architecture-read`、`entrypoint.operator.runtime-capture`、`entrypoint.operator.diagram-readback`、`entrypoint.operator.worktree-cleanup`、`entrypoint.operator.write-run` |
+| `component.operator.primary` | Operator HTTP Reader | `20–50` 個文件 / `5000–10000` 行 | `entrypoint.operator.http-server`、`entrypoint.operator.architecture-read`、`entrypoint.operator.diagram-readback`、`entrypoint.operator.worktree-cleanup`、`entrypoint.operator.write-run` |
 | `component.operator.primary-cli` | Operator HTTP Reader (cli) | `2–5` 個文件 / `500–1000` 行 | 未宣告 |
 | `component.operator.view-projections` | Operator View Projections | `20–50` 個文件 / `2000–5000` 行 | 未宣告 |
 

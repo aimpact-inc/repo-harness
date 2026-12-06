@@ -1,5 +1,5 @@
 # runtime-harness/mcp-sidecar 架构文档
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-mcp-sidecar" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:e92882cd3b433d528cf4d6cf15de181f35324cb317dda677066a65f2c080ab07" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-mcp-sidecar" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:8f10e402abb1c384ea83a4f5bfe8774bc60046de66fb65cee75726771c2b9239" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.runtime-harness.mcp-sidecar`(kind `capability`)
 > **Matched Prefixes**:`src/cli/mcp/**`
@@ -62,7 +62,6 @@ flowchart LR
 出向關係:
 
 - `deployed-on` → `process.mcp-server` — The MCP sidecar runs in the MCP server process.
-- `depends-on` → `capability.verification.codegraph-readiness` — Build the CodeGraph reader for the served tools and type the reader tool context
 - `depends-on` → `capability.runtime-harness.evidence-ledger` — Hash MCP audit and guarded write evidence.
 - `calls` → `component.mcp-sidecar.primary` — Dispatch an MCP tool call
 
@@ -75,7 +74,6 @@ flowchart LR
 組件出向關係:
 
 - `component.mcp-sidecar.host-setup`:
-  - `reads` → `component.contract-assets.architecture-contracts` — Read the CodeGraph port to build the reader of the served tools
   - `reads` → `capability.runtime-harness.global-runtime-reconciliation` — Resolve host skill roots to name leftover ChatGPT skill links for mcp doctor
   - `reads` → `component.mcp-sidecar.repo-policy-registry` — Read the user-level config, the allowed-root policy and the repository root for mcp doctor
   - `reads` → `component.mcp-sidecar.tool-result` — Read the package version for the mcp doctor report
