@@ -96,7 +96,7 @@ export const ROUTES: readonly Route[] = Object.freeze([
     handler: 'session-context',
     docMatcher: 'all sessions',
     responsibility:
-      'Emit the Effective State section first, then edit-guard-scope, optional Antigravity seat brief, and architecture-debt under one budget; record reset-seat session state and start the advisor timer when applicable.',
+      'Emit the Effective State section first, then edit-guard-scope, optional Antigravity seat brief, and architecture-debt under one budget; record reset-seat session state.',
   }),
   Object.freeze({
     event: 'PreToolUse' as const,
