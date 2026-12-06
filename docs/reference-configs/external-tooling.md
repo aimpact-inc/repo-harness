@@ -278,7 +278,7 @@ For Claude Code and Codex, prefer the native `waza@waza` plugin. It uses
 namespaced commands such as `/waza:check` to avoid collisions with bare
 skill names.
 
-- **Claude Code** — Run `/plugin marketplace add tw93/Waza` and then `/plugin install waza@waza`.
+- **Claude Code** — Run `/plugin marketplace add tw93/Waza`, then install the `waza@waza` plugin from that marketplace.
 - **Codex** — Run `codex plugin marketplace add tw93/Waza` and then `codex plugin add waza@waza`.
 - **Skills CLI** — Run `npx skills add tw93/Waza -g -y`.
 - **Pi** — Run `pi install npm:@tw93/waza`.
