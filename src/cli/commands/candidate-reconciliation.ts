@@ -79,7 +79,7 @@ export interface CandidateReconciliationRequest {
   readonly host_adapters: boolean;
   readonly external_skills: boolean;
   readonly obsidian_skills: boolean;
-  /** One-shot migration for 0.39.2 -> 0.40.0 predecessor handoff; delete in the release after 0.40.0. */
+  /** Protocol 3 wire compatibility for 0.39.0..0.39.2 predecessor/rollback candidates; parent sends `false`, candidate ignores it. */
   readonly codegraph?: boolean;
   readonly report_language?: ReportLanguageFlag;
   /** The user's `--override` selection, paths resolved by the parent; the candidate checks it against its own requests. */
@@ -337,7 +337,7 @@ export function parseCandidateRequest(encoded: string, candidateVersion: string)
     'sync_skill', 'host_adapters', 'external_skills', 'obsidian_skills',
   ];
   // A field that this version does not read (a retired one, or one of a newer parent) is refused, not dropped.
-  // One-shot migration: keep optional `codegraph` in `known` strictly for 0.39.2 -> 0.40.0 predecessor handoff; delete in the release after 0.40.0.
+  // Protocol 3 wire compatibility: accept optional `codegraph` boolean for 0.39.0..0.39.2 predecessor/rollback handoff and ignore its value.
   const known = new Set([...requiredStrings, ...booleans, 'protocol', 'candidate', 'target', 'codegraph', 'report_language', 'overrides']);
   if (
     request.protocol !== CANDIDATE_RECONCILIATION_PROTOCOL

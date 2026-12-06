@@ -1800,6 +1800,114 @@ describe('install selection', () => {
     }
   });
 
+  test('retireCodegraphHostConfig narrows TOML syntax handling strictly to config.toml and fails closed on corrupt transaction snapshots', () => withHome((env) => {
+    const home = env.HOME!;
+    const codexConfig = join(home, '.codex', 'config.toml');
+    writePath(codexConfig, 'model = "user"\n');
+    openHostConfigGate({ env }).apply([
+      { path: codexConfig, fragments: [{ owner: 'architecture', selector: 'mcp_servers.codegraph', kind: 'add', strategy: tomlFragment, value: '[mcp_servers.codegraph]\ncommand = "codegraph"\n' }] },
+    ]);
+    const tx = join(home, 'tx-corrupt-snapshots');
+    mkdirSync(tx, { recursive: true });
+    writeFileSync(join(tx, 'host-config-files.json'), '{corrupt-snapshot-json');
+    expect(() => retireCodegraphHostConfig(env, tx, 'codex')).toThrow(SyntaxError);
+    expect(readFileSync(codexConfig, 'utf8')).toContain('[mcp_servers.codegraph]');
+  }));
+
+  test('migrating a 0.34.0-shaped protocol 3 manifest discards retired ~/.bun/bin/codegraph and @colbymchenry/codegraph records without touching user files', () => withHome((env) => {
+    const home = env.HOME!;
+    const bunRoot = env.BUN_INSTALL!;
+    const launcher = join(bunRoot, 'bin', 'codegraph');
+    const pkgDir = join(bunRoot, 'install', 'global', 'node_modules', '@colbymchenry', 'codegraph');
+    const pkgFile = join(pkgDir, 'package.json');
+    const skill = join(home, '.codex', 'skills', 'repo-harness-architecture');
+    writePath(launcher, '#!/bin/sh\necho user-codegraph\n');
+    writePath(pkgFile, '{"name":"@colbymchenry/codegraph"}\n');
+    writePath(join(skill, 'SKILL.md'), '# architecture\n');
+    const launcherHash = `sha256:${createHash('sha256').update(readFileSync(launcher)).digest('hex')}`;
+    const pkgHash = hashManagedTree(pkgDir);
+    const skillSurface = {
+      owner: 'architecture',
+      path: skill,
+      authority: 'repo-harness-install-transaction',
+      removal: 'managed-surfaces-only',
+      type: 'directory-copy',
+      managed_marker: 'transaction-created-directory',
+      content_hash: hashManagedTree(skill),
+      symlink_target: null,
+    };
+    const fileLauncherSurface = {
+      owner: 'architecture',
+      path: launcher,
+      authority: 'repo-harness-install-transaction',
+      removal: 'managed-surfaces-only',
+      type: 'managed-file',
+      managed_marker: 'transaction-created-file',
+      content_hash: launcherHash,
+      symlink_target: null,
+    };
+    const pkgDirSurface = {
+      owner: 'architecture',
+      path: pkgDir,
+      authority: 'repo-harness-install-transaction',
+      removal: 'managed-surfaces-only',
+      type: 'directory-copy',
+      managed_marker: 'transaction-created-directory',
+      content_hash: pkgHash,
+      symlink_target: null,
+    };
+    const symlinkLauncherSurface = {
+      owner: 'architecture',
+      path: launcher,
+      authority: 'repo-harness-install-transaction',
+      removal: 'managed-surfaces-only',
+      type: 'symlink',
+      managed_marker: null,
+      content_hash: null,
+      symlink_target: '../install/global/node_modules/@colbymchenry/codegraph/bin/codegraph',
+    };
+
+    // File launcher + package dir in current, symlink launcher in previous (0.34.0 upgrade shapes).
+    writePath(installStateFixturePath(env), JSON.stringify({
+      protocol: 3,
+      ...versions(['architecture']),
+      selection: ['architecture'],
+      transaction_id: 'legacy-0-34-0',
+      applied_at: '2026-08-01T00:00:00.000Z',
+      ownership_manifest: [skillSurface, fileLauncherSurface, pkgDirSurface],
+      previous: {
+        protocol: 3,
+        ...versions(['architecture']),
+        selection: ['architecture'],
+        transaction_id: 'legacy-0-34-0-prev',
+        applied_at: '2026-07-01T00:00:00.000Z',
+        ownership_manifest: [skillSurface, symlinkLauncherSurface],
+      },
+    }));
+
+    migrateInstallState(env);
+    const migrated = JSON.parse(readFileSync(installStateFixturePath(env), 'utf8'));
+    expect(migrated.protocol).toBe(5);
+    const migratedPaths = readPathRecords(env);
+    expect(migratedPaths[pathRecordKey(env, skill)]?.owner).toBe('architecture');
+    expect(migratedPaths[pathRecordKey(env, launcher)]).toBeUndefined();
+    expect(migratedPaths[pathRecordKey(env, pkgDir)]).toBeUndefined();
+    expect(readFileSync(launcher, 'utf8')).toBe('#!/bin/sh\necho user-codegraph\n');
+    expect(readFileSync(pkgFile, 'utf8')).toBe('{"name":"@colbymchenry/codegraph"}\n');
+
+    // A malformed owner (e.g. `core` claiming ~/.bun/bin/codegraph) still fails closed.
+    writePath(installStateFixturePath(env), JSON.stringify({
+      protocol: 3,
+      ...versions(['architecture']),
+      selection: ['architecture'],
+      transaction_id: 'spoofed-owner',
+      applied_at: '2026-08-02T00:00:00.000Z',
+      ownership_manifest: [{ ...fileLauncherSurface, owner: 'core' }],
+      previous: null,
+    }));
+    expect(installStateCode(() => migrateInstallState(env))).toBe('install_state_invalid_ownership');
+  }));
+
   test('a switch that drops a staged skill names a skills lock that is not valid JSON, keeps it and never quotes it', () => withHome((env) => {
     const first = beginInstallHostTransaction(installProfileTransactionPaths(env), env);
     writeManagedHostSurfaces(env, ALL_PLUGINS);

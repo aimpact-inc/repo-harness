@@ -135,12 +135,14 @@ test.skipIf(process.platform === 'win32')('Antigravity CodeGraph configure check
     ].join('\n'));
     printServer('/opt/codegraph-first');
     const cli = (...args: string[]) => spawnSync(process.execPath, [CLI, ...args, '--json'], { cwd: root, env, encoding: 'utf8' });
-    const doctor = (status: 'ok' | 'warn' | 'fail' | 'na', detail?: string) => {
+    const assertNoHostMcpDoctorRows = () => {
       const result = cli('doctor');
-      const check = JSON.parse(result.stdout).checks.find((entry: { id: string }) => entry.id === 'antigravity-codegraph-mcp');
-      expect(check).toMatchObject({ status });
-      if (detail) expect(check.detail).toContain(detail);
-      return check.detail as string;
+      const ids = (JSON.parse(result.stdout).checks as Array<{ id: string }>).map((entry) => entry.id);
+      expect(ids).not.toContain('antigravity-codegraph-mcp');
+      expect(ids).not.toContain('codex-codegraph-mcp');
+      expect(ids).not.toContain('claude-codegraph-mcp');
+      expect(result.stdout).not.toContain('rh update --configure-codegraph');
+      expect(result.stdout).not.toContain('rh arch codegraph configure');
     };
     const target = ['--target', 'antigravity'];
     const user = { personal: { command: 'my-tool' } };
@@ -151,18 +153,16 @@ test.skipIf(process.platform === 'win32')('Antigravity CodeGraph configure check
     symlinkSync(outside, config);
     expect(configureAntigravityCodegraphStep(root, env)).toBeUndefined();
     expect(existsSync(log)).toBe(false);
-    doctor('na');
+    assertNoHostMcpDoctorRows();
     expect(readFileSync(outside, 'utf8')).toBe(original);
 
     rmSync(config);
     writeFileSync(config, original);
     const adapters = cli('install', ...target, '--no-external-skills');
     expect(adapters.status, adapters.stdout + adapters.stderr).toBe(0);
-    doctor('warn', 'Run rh update --configure-codegraph');
+    assertNoHostMcpDoctorRows();
     const customCodegraph = JSON.stringify({ mcpServers: { ...user, codegraph: { command: 'my-codegraph', args: ['serve', '--mcp'] } } });
     writeFileSync(config, customCodegraph);
-    const userRemedy = doctor('warn', `Edit mcpServers.codegraph in ${config}`);
-    expect(userRemedy).not.toContain('rh update');
     expect(configureAntigravityCodegraphStep(root, env)).toMatchObject({ status: 'skipped', detail: expect.stringContaining('mcpServers.codegraph') });
     expect(readFileSync(config, 'utf8')).toBe(customCodegraph);
     expect(openHostConfigGate({ env }).recorded(config)).toEqual([]);
@@ -175,10 +175,6 @@ test.skipIf(process.platform === 'win32')('Antigravity CodeGraph configure check
     printServer('/opt/codegraph-update');
     expect(configureAntigravityCodegraphStep(root, env)).toMatchObject({ status: 'ok', detail: 'changed' });
     expect(JSON.parse(readFileSync(config, 'utf8'))).toEqual({ mcpServers: { ...user, codegraph: { command: '/opt/codegraph-update', args } } });
-    doctor('ok');
-    rmSync(config);
-    symlinkSync(outside, config);
-    doctor('fail');
-    expect(readFileSync(outside, 'utf8')).toBe(original);
+    assertNoHostMcpDoctorRows();
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 30000);

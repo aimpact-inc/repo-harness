@@ -38,6 +38,7 @@ import { gitChildEnv } from "../../effects/git/runner";
 import { leftoverCheckWarning } from "./upgrade";
 import { skillTreeSha256 } from "../../effects/skill-tree-integrity";
 import {
+  formatRetiredCodegraphHostConfigEntry,
   ownerForInstallPath,
   withHostConfigTransaction,
   migrateRuntimeHostConfig,
@@ -942,6 +943,8 @@ function reconcileWithInstalledCandidate(
     host_adapters: opts.hostAdapters !== false,
     external_skills: opts.externalSkills === true,
     obsidian_skills: opts.obsidianSkills === true,
+    // Protocol 3 candidates (0.39.0..0.39.2) require boolean `codegraph`; disable on pinned rollback.
+    codegraph: false,
     report_language: opts.reportLanguage,
     ...(opts.overrides?.length ? { overrides: opts.overrides } : {}),
   };
@@ -1572,19 +1575,12 @@ export function configureProtectedHelperPlatform(
 
 export const RETIRED_CODEGRAPH_HOST_CONFIG_STEP = 'retire CodeGraph host configuration';
 
-function retireCodegraphHostConfigStep(env: NodeJS.ProcessEnv, transaction: string): GlobalRuntimeStep | null {
+function retireCodegraphHostConfigStep(env: NodeJS.ProcessEnv, transaction: string, target: InstallTargetSpec): GlobalRuntimeStep | null {
   const step = RETIRED_CODEGRAPH_HOST_CONFIG_STEP;
   try {
-    const entries = retireCodegraphHostConfig(env, transaction);
+    const entries = retireCodegraphHostConfig(env, transaction, target);
     if (!entries.length) return null;
-    const detail = entries.map((entry) => {
-      if (entry.action === 'kept_edited') {
-        const kept = entry.kept?.length ? ` (${entry.kept.join(', ')})` : '';
-        const note = entry.detail ? `: ${entry.detail}` : ': rh kept user-edited CodeGraph bytes untouched';
-        return `kept_edited ${entry.path}${kept}${note}`;
-      }
-      return `${entry.action} ${entry.path}`;
-    }).join('; ');
+    const detail = entries.map(formatRetiredCodegraphHostConfigEntry).join('; ');
     return { step, status: 'ok', detail };
   } catch (error) {
     return { step, status: 'failed', detail: error instanceof Error ? error.message : String(error) };
@@ -2062,9 +2058,9 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
     steps.push({ step: "cross-review skills", status: "skipped", detail: "cross-review and peer-runtime plugins not selected" });
   }
 
-  // One-shot migration strictly in `rh update`: remove unchanged rh-recorded CodeGraph host entries inside the file transaction.
+  // One-shot migration strictly in `rh update`: remove unchanged rh-recorded CodeGraph host entries for the selected target inside the file transaction.
   if (updateMode && opts.hostAdapters !== false && opts.transaction !== undefined && steps.every((step) => step.status !== "failed")) {
-    const retirement = retireCodegraphHostConfigStep(env, opts.transaction);
+    const retirement = retireCodegraphHostConfigStep(env, opts.transaction, target);
     if (retirement) {
       steps.push(retirement);
       if (retirement.status === "failed") return finalizeRuntimeResult(steps);

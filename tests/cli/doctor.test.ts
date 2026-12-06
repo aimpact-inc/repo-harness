@@ -782,8 +782,9 @@ describe('doctor command (Phase 1C)', () => {
       expect(ids).toContain('claude-adapter');
       expect(ids).toContain('codex-trust-state');
       expect(ids).toContain('codegraph-readiness');
-      expect(ids).toContain('codex-codegraph-mcp');
-      expect(ids).toContain('claude-codegraph-mcp');
+      expect(ids).not.toContain('codex-codegraph-mcp');
+      expect(ids).not.toContain('claude-codegraph-mcp');
+      expect(ids).not.toContain('antigravity-codegraph-mcp');
       expect(ids).toContain('codegraph-index');
       expect(ids).toContain('security-config');
       expect(ids).toContain('typed-hook-routes');
@@ -1277,16 +1278,30 @@ describe('doctor command (Phase 1C)', () => {
       expect(codegraph).toBeDefined();
       expect(codegraph.status).toBe('warn');
       expect(codegraph.detail).toContain('source=global');
-      expect(codegraph.detail).toContain('claude-mcp=deferred');
       expect(codegraph.detail).toContain('remediation=bun install');
-      const codexMcp = report.checks.find((entry: { id: string }) => entry.id === 'codex-codegraph-mcp');
-      const claudeMcp = report.checks.find((entry: { id: string }) => entry.id === 'claude-codegraph-mcp');
+      expect(codegraph.detail).not.toContain('claude-mcp=');
+      expect(codegraph.detail).not.toContain('codex-mcp=');
+      expect(report.checks.find((entry: { id: string }) => entry.id === 'codex-codegraph-mcp')).toBeUndefined();
+      expect(report.checks.find((entry: { id: string }) => entry.id === 'claude-codegraph-mcp')).toBeUndefined();
+      expect(report.checks.find((entry: { id: string }) => entry.id === 'antigravity-codegraph-mcp')).toBeUndefined();
+      expect(res.stdout).not.toContain('rh arch codegraph configure');
+      expect(res.stdout).not.toContain('--configure-codegraph');
       const index = report.checks.find((entry: { id: string }) => entry.id === 'codegraph-index');
-      expect(codexMcp.status).toBe('ok');
-      expect(claudeMcp.status).toBe('warn');
-      expect(claudeMcp.detail).toContain('alwaysLoad is not true');
-      expect(claudeMcp.detail).toContain('rh arch codegraph configure --target claude --location global');
       expect(index.status).toBe('ok');
+
+      // With local CodeGraph CLI and healthy index, doctor reports codegraph-readiness=ok even when all host MCP configs are absent.
+      fs.rmSync(path.join(envRoot.home, '.codex', 'config.toml'));
+      fs.rmSync(path.join(envRoot.home, '.claude.json'));
+      const localRes = spawnSync('bun', [path.join(root, 'src/cli/index.ts'), 'doctor', '--json'], {
+        cwd: envRoot.root,
+        encoding: 'utf-8',
+        env: { ...env, REPO_HARNESS_CODEGRAPH_ALLOW_REPO_LOCAL: '1', REPO_HARNESS_CODEGRAPH_LOCAL_BIN: path.join(envRoot.fakeBin, 'codegraph') },
+      });
+      expect(localRes.status, `${localRes.stdout}\n${localRes.stderr}`).toBe(0);
+      const localReport = JSON.parse(localRes.stdout);
+      expect(localReport.checks.find((entry: { id: string }) => entry.id === 'codegraph-readiness')?.status).toBe('ok');
+      expect(localRes.stdout).not.toContain('rh arch codegraph configure');
+      expect(localRes.stdout).not.toContain('--configure-codegraph');
 
       const log = fs.readFileSync(logFile, 'utf-8');
       expect(log).toContain('codegraph --version');

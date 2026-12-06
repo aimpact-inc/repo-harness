@@ -63,7 +63,7 @@ import { TASK_INBOX_V2_RELATIVE_PATH } from '../core/fleet/task-inbox-layout';
 import { formatSecurityScan, runSecurityScan } from './commands/security';
 import { MIN_BUN_VERSION, bunVersionIsSupported, installAntigravityRuntime, updateLeftoverSummary, updateRegisteredUpgradeSummary } from './commands/global-runtime';
 import { parseReportLanguageFlag, REPORT_LANGUAGE_FLAG_VALUES, type ReportLanguageFlag } from './installer/global-context';
-import { installStateStatus, readInstallState, rollbackInstallSelection, withHostConfigTransaction } from './installer/install-profile';
+import { formatRetiredCodegraphHostConfigEntry, installStateStatus, previewCodegraphHostConfigRetirement, readInstallState, retireCodegraphHostConfig, rollbackInstallSelection, withHostConfigTransaction } from './installer/install-profile';
 import { CLOUD_PROFILE_PLUGINS, enabledPlugins, INSTALL_PROFILES } from '../effects/host-config/install-state';
 import { antigravitySeatAgentUpdateItems, applyAntigravitySeatAgentRetirement, planAntigravitySeatAgentUpdate } from './installer/targets/antigravity';
 import { runAdoptionPlan } from './commands/adoption-plan';
@@ -128,19 +128,22 @@ function runTargetedAntigravityUpdate(
   env: NodeJS.ProcessEnv,
   runtimeLock: RuntimeTransactionContext,
   runAdapters: (transaction: string) => InstallCommandResult,
+  retireCodegraph: boolean,
 ): InstallCommandResult {
   migrateInstallState(env);
   const retirement = planAntigravitySeatAgentUpdate('antigravity', env, false);
   try {
-    const { adapters, cleanup } = withHostConfigTransaction(env, undefined, transaction => {
+    const { adapters, cleanup, codegraph } = withHostConfigTransaction(env, undefined, transaction => {
       const cleanup = retirement && applyAntigravitySeatAgentRetirement(retirement, env, transaction);
+      const codegraph = retireCodegraph ? retireCodegraphHostConfig(env, transaction, 'antigravity') : [];
       const adapters = runAdapters(transaction);
       if (adapters.exitCode !== 0) throw new TargetedAdapterFailure(adapters);
-      return { adapters, cleanup };
+      return { adapters, cleanup, codegraph };
     }, undefined, { runtimeLock, snapshotPaths: [hostConfigPaths(env).ledger] });
     cleanup?.();
     const retirementLines = formatHostConfigPreview({ items: antigravitySeatAgentUpdateItems(retirement), unplanned: [], notListed: [] });
-    return { exitCode: 0, lines: [...adapters.lines, ...retirementLines] };
+    const codegraphLines = codegraph.map((entry) => `[antigravity] ${formatRetiredCodegraphHostConfigEntry(entry)}`);
+    return { exitCode: 0, lines: [...adapters.lines, ...retirementLines, ...codegraphLines] };
   } catch (error) {
     if (error instanceof TargetedAdapterFailure) return error.result;
     throw error;
@@ -348,7 +351,14 @@ export function buildProgram(): Command {
           const selected = hasRecordedAntigravityState(env, true);
           const adapters = previewHostConfig(selected ? target : null, [], env, adapterOptions);
           const retirement = planAntigravitySeatAgentUpdate(target, env, true);
-          const hostConfig = { ...adapters, items: [...adapters.items, ...antigravitySeatAgentUpdateItems(retirement)] };
+          const codegraph = adapterOptions.hooks
+            ? previewCodegraphHostConfigRetirement(env, target)
+            : { items: [], unplanned: [] };
+          const hostConfig = {
+            ...adapters,
+            items: [...adapters.items, ...antigravitySeatAgentUpdateItems(retirement), ...codegraph.items],
+            unplanned: [...adapters.unplanned, ...codegraph.unplanned],
+          };
           if (rawOpts.json) console.log(JSON.stringify({ host_config: hostConfig, candidate_changes: 'unavailable' }, null, 2));
           else for (const line of formatHostConfigPreview(hostConfig)) console.log(line);
           process.exit(hostConfig.unplanned.length ? 1 : 0);
@@ -357,7 +367,7 @@ export function buildProgram(): Command {
           ? runInstall({ target, location: 'global', ...adapterOptions, transaction })
           : { exitCode: 0, lines: ['[antigravity] no recorded hook member; run rh install --target antigravity to install it'] };
         const result = withRuntimeTransactionLock(globalRuntimeScope(env), runtimeLock =>
-          runTargetedAntigravityUpdate(env, runtimeLock, refreshAdapters));
+          runTargetedAntigravityUpdate(env, runtimeLock, refreshAdapters, adapterOptions.hooks));
         if (rawOpts.json) console.log(JSON.stringify(result, null, 2));
         else for (const line of result.lines) console.log(line);
         process.exit(result.exitCode);
@@ -376,7 +386,14 @@ export function buildProgram(): Command {
       if (rawOpts.dryRun === true) {
         const adapters = previewHostConfig(hostAdapters, overrides, process.env);
         const retirement = planAntigravitySeatAgentUpdate(target, process.env, true);
-        const hostConfig = { ...adapters, items: [...adapters.items, ...antigravitySeatAgentUpdateItems(retirement)] };
+        const codegraph = hostAdapters === null
+          ? { items: [], unplanned: [] }
+          : previewCodegraphHostConfigRetirement(process.env, target);
+        const hostConfig = {
+          ...adapters,
+          items: [...adapters.items, ...antigravitySeatAgentUpdateItems(retirement), ...codegraph.items],
+          unplanned: [...adapters.unplanned, ...codegraph.unplanned],
+        };
         if (rawOpts.json === true) console.log(JSON.stringify({ host_config: hostConfig, candidate_changes: 'unavailable' }, null, 2));
         else {
           for (const line of formatHostConfigPreview(hostConfig)) console.log(line);

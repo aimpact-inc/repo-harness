@@ -33,7 +33,7 @@ import { globalRuntimeScope, runtimeTransactionRoot } from '../../src/effects/lo
 import { antigravityMcpConfigPath, openHostConfigGate, planPathRevertEntry } from '../../src/effects/host-config/gate';
 import { jsonFragment } from '../../src/core/host-config/json-fragment';
 import { tomlFragment } from '../../src/core/host-config/toml-fragment';
-import { RETIRED_CODEGRAPH_HOST_CONFIG_STEP } from '../../src/cli/commands/global-runtime';
+import { RETIRED_CODEGRAPH_HOST_CONFIG_STEP, runGlobalRuntimeSetup } from '../../src/cli/commands/global-runtime';
 import { pathRecordKey, readPathRecords } from '../../src/effects/host-config/path-records';
 import { hostConfigPaths, projectedLedgerPaths, readLedger, vaultPath, writeLedger } from '../../src/effects/host-config/store';
 import { observeEntryIdentity } from '../../src/effects/host-config/whole-path';
@@ -1721,6 +1721,95 @@ function checkpoint(step: string) {
       const second = runReconcile({ includeLegacyCodegraphFlag: false });
       expect(second.status, `${second.stderr}\n${second.stdout}`).toBe(0);
       expect(second.stderr).not.toContain(RETIRED_CODEGRAPH_HOST_CONFIG_STEP);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test('pinned rh update --version sends codegraph: false on outgoing protocol-3 requests so 0.39.0..0.39.2 rollback candidates succeed', () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-pinned-rollback-')));
+    const home = join(root, 'home');
+    const cwd = join(root, 'repo');
+    const bin = join(root, 'bin');
+    const bunInstall = join(home, '.bun');
+    const pkgRoot = join(bunInstall, 'install', 'global', 'node_modules', 'repo-harness');
+    const capturedPath = join(root, 'captured-request.json');
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      HOME: home,
+      BUN_INSTALL: bunInstall,
+      PATH: `${bin}:${fakeHcBin}:/usr/bin:/bin`,
+      REPO_HARNESS_BUN_EXECUTABLE: join(bin, 'bun'),
+    };
+    try {
+      mkdirSync(cwd, { recursive: true });
+      mkdirSync(bin, { recursive: true });
+      mkdirSync(join(pkgRoot, 'src', 'cli'), { recursive: true });
+      writeFileSync(join(pkgRoot, 'package.json'), JSON.stringify({ name: 'repo-harness', version: '0.39.2' }));
+      writeCoreOnlyInstallState(home);
+      const stubEntry = [
+        'import { writeFileSync } from "fs";',
+        'const reqIndex = process.argv.indexOf("--request");',
+        'const encoded = process.argv[reqIndex + 1];',
+        'const request = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));',
+        `writeFileSync(${JSON.stringify(capturedPath)}, JSON.stringify(request));`,
+        'if (typeof request.codegraph !== "boolean") {',
+        '  console.error("candidate reconciliation request has invalid shape");',
+        '  process.exit(1);',
+        '}',
+        'console.log(JSON.stringify({',
+        '  protocol: 3,',
+        '  transaction_id: request.transaction_id,',
+        '  candidate_package_root: request.candidate.root,',
+        '  candidate_version: request.candidate.version,',
+        '  candidate_package_digest: request.candidate.package_digest,',
+        '  route_registry_digest: "sha256:" + "1".repeat(64),',
+        '  selected_target: request.target,',
+        '  adapter_projection_digests: {},',
+        '  ownership_manifest_digest: "sha256:" + "2".repeat(64),',
+        '  reconciliation_scope: "complete",',
+        '  verified_at: new Date().toISOString(),',
+        '}));',
+      ].join('\n');
+      writeFileSync(join(pkgRoot, 'src', 'cli', 'index.ts'), stubEntry);
+      writeShellExecutableFixture(root, join(bin, 'bun'), [
+        '#!/bin/sh',
+        'if [ "$1" = "--version" ]; then echo 1.4.4; exit 0; fi',
+        'if [ "$2" = "__reconcile-installed-runtime" ]; then',
+        `  exec "${process.execPath}" --no-env-file "$@"`,
+        'fi',
+        'exit 0',
+      ].join('\n') + '\n');
+
+      const tx = beginInstallHostTransaction([hostConfigPaths(env).ledger, installStateFixturePath(env)], env);
+      const parentToken = createHash('sha256').update(randomUUID()).digest('hex');
+      const result = runGlobalRuntimeSetup({
+        cwd,
+        env,
+        target: 'both',
+        installCli: true,
+        installSpec: 'repo-harness@0.39.2',
+        updateMode: true,
+        syncSkill: true,
+        hostAdapters: true,
+        externalSkills: false,
+        plugins: [],
+        transaction: tx.backup_root,
+        candidateHandoff: {
+          transactionId: sha256Prefixed(tx.backup_root),
+          transactionBackupRoot: tx.backup_root,
+          parentToken,
+        },
+      });
+      rollbackInstallHostTransaction(tx);
+      expect(result.exitCode, `${result.stdout}\n${result.stderr}`).toBe(0);
+      expect(result.steps).toContainEqual(expect.objectContaining({
+        step: 'reconcile installed candidate runtime',
+        status: 'ok',
+        detail: expect.stringContaining('candidate=0.39.2'),
+      }));
+      const captured = JSON.parse(readFileSync(capturedPath, 'utf8'));
+      expect(captured.codegraph).toBe(false);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

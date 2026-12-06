@@ -25,7 +25,7 @@ consulted again for that task.
 
 `rh install` is allowed to bootstrap the workflow-owned global runtime
 in one pass: the `rh` CLI, user-level Codex/Claude hook adapters, Waza
-(`think`, `hunt`, `check`, `health`), Mermaid, and CodeGraph CLI/MCP
+(`think`, `hunt`, `check`, `health`), Mermaid, and CodeGraph CLI
 configuration. The bootstrap path must not silently install unrelated
 toolchains or Claude marketplace plugins. User-managed plugins remain outside
 repo-harness installation.
@@ -86,7 +86,7 @@ ledger 30 days after it, while no record references it. Status and diff create n
 on a ledger of an older protocol they name `rh update`. A preserved shared/pre-existing
 third-party installation is not claimed as repo-harness-owned.
 
-Standalone CodeGraph configuration and global install/update share one host lock.
+Global install and update share one host lock.
 
 Package-manager globals, the official Codex plugin, the MCP config,
 archives and runtime history remain. Repository unadoption and package removal are
@@ -112,8 +112,10 @@ reported with explicit remove/install recovery commands; update does not remove
 a working CLI before a replacement is known-good. Mutable third-party
 Waza and Mermaid providers remain behind explicit `--with-external-skills`.
 `rh update` runs a one-shot ledger-gated migration that removes unchanged
-`rh`-recorded CodeGraph host MCP and permission entries while keeping
-user-edited and unrecorded entries untouched.
+`rh`-recorded CodeGraph host MCP and permission entries for the selected
+`--target` while keeping user-edited and unrecorded entries untouched.
+`rh update --dry-run` includes those pending retirements in its host-config
+preview without writing.
 Repo-local workflow refresh stays on `rh init`; `setup check
 --check-updates` remains the read-only advisory surface.
 
@@ -505,8 +507,9 @@ codegraph sync .
 ```
 
 `rh` no longer writes host-config CodeGraph MCP or permission entries.
-`rh update` removes unchanged `rh`-recorded CodeGraph host entries through the
-host-config ledger while preserving user-edited and unrecorded entries.
+`rh update` removes unchanged `rh`-recorded CodeGraph host entries for the
+selected `--target` through the host-config ledger while preserving
+user-edited and unrecorded entries.
 
 For troubleshooting only, inspect host config snippets without writing:
 

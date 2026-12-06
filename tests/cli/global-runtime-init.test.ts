@@ -3140,21 +3140,11 @@ exit 0
         ...(optOut ? ['--no-external-skills'] : []),
         ...(noSyncSkill ? ['--no-sync-skill'] : []),
       ]);
-      if (releasedCandidate) {
-        // 0.40.0 omits `codegraph` from encoded requests; pre-0.40.0 candidates (v0.36.1) require it and fail closed on downgrade.
-        expect(update.status, update.stdout + update.stderr).toBe(1);
-        expect(JSON.parse(update.stdout).steps).toContainEqual(expect.objectContaining({
-          step: 'reconcile installed candidate runtime',
-          status: 'failed',
-          stderr: expect.stringContaining('candidate reconciliation request has invalid shape'),
-        }));
-      } else {
-        expect(update.status, update.stdout + update.stderr).toBe(0);
-        const scope = noSyncSkill ? 'partial' : 'complete';
-        expect(JSON.parse(update.stdout).steps).toContainEqual(expect.objectContaining({
-          step: 'reconcile installed candidate runtime', status: 'ok', detail: expect.stringContaining(`candidate=${version}; scope=${scope}`),
-        }));
-      }
+      expect(update.status, update.stdout + update.stderr).toBe(0);
+      const scope = noSyncSkill ? 'partial' : 'complete';
+      expect(JSON.parse(update.stdout).steps).toContainEqual(expect.objectContaining({
+        step: 'reconcile installed candidate runtime', status: 'ok', detail: expect.stringContaining(`candidate=${version}; scope=${scope}`),
+      }));
       if (restores) expect(readlinkSync(link)).toBe(staged);
       else expect(lstatSync(link, { throwIfNoEntry: false })).toBeUndefined();
       expect(existsSync(providerLog)).toBe(false);
