@@ -2,7 +2,7 @@ import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, realpathSyn
 import { basename, relative } from 'path';
 import { isWaitingShellForeground } from '../../core/board/pi-seat-startup';
 import {
-  RESET_SEATS, seatExitCommand, seatNoResetMessage, seatResetCommand, SEAT_RESET_RETRIES, handoffIdentity, seatResetClaimPath,
+  RESET_SEATS, isSeatResetRequestExpired, seatExitCommand, seatNoResetMessage, seatResetCommand, SEAT_RESET_RETRIES, handoffIdentity, seatResetClaimPath,
   seatResetLogPath, seatResetRequestPath, seatResetDirectory, seatResetRelaunchPath, seatResumePrompt, seatRewriteMessage,
   type InteractiveResetHost, type SeatLaunchModel, type SeatResetAction, type SeatResetIdentity,
 } from '../../core/board/seat-reset';
@@ -27,7 +27,7 @@ export type SeatResetOutcome = 'nothing_sent' | 'rewrite_requested' | 'no_reset'
 
 export type SeatResetCode = 'handoff_path_invalid' | 'handoff_missing' | 'request_missing' | 'handoff_stale' | 'handoff_sha256_mismatch'
   | 'handoff_sections_missing' | 'already_claimed' | 'claim_failed' | 'caller_unknown' | 'requester_not_found' | 'requester_busy' | 'message_not_sent'
-  | 'hc_failed' | 'requester_status_untracked' | 'requester_exited' | 'resume_not_sent' | 'request_invalid' | 'request_closed' | 'request_released'
+  | 'hc_failed' | 'requester_status_untracked' | 'requester_exited' | 'resume_not_sent' | 'request_invalid' | 'request_expired' | 'request_closed' | 'request_released'
   | 'seat_reset_runtime_unsupported' | 'seat_reset_destination_unavailable' | 'seat_reset_runtime_changed' | 'seat_reset_session_unconfirmed'
   | 'no_reset_log_failed';
 
@@ -271,7 +271,12 @@ class SeatResetRun {
   private requireOpenRequest(session = readSeatSession(this.identity), operation: 'reset' | 'release' = 'reset'): void {
     const request = this.request!;
     const status = seatResetRequestState(this.identity, request, session);
-    if (status.state === 'open') return;
+    if (status.state === 'open') {
+      if (operation === 'reset' && !this.attemptedKeys && isSeatResetRequestExpired(Date.parse(request.requestedAt), Date.now())) {
+        throw this.release('request_expired', `the reset request of ${request.requestedAt} expired, so nothing was typed`);
+      }
+      return;
+    }
     if (status.state === 'released') {
       throw this.refuse('request_released', this.keyOutcome, `The peer already released the request of ${request.requestedAt} with NO-RESET.`);
     }
@@ -342,7 +347,7 @@ class SeatResetRun {
   }
 
   /** Releases the requester with NO-RESET: it continues, and no slash command is typed. */
-  private release(code: 'request_invalid' | 'request_closed', reason: string): SeatResetError {
+  private release(code: 'request_invalid' | 'request_expired' | 'request_closed', reason: string): SeatResetError {
     this.tell('no_reset', seatNoResetMessage(reason, this.request?.host), code, `${reason}.`);
     return new SeatResetError(code, 'no_reset', `${reason}. No reset: the requester continues.`);
   }

@@ -4050,6 +4050,18 @@ if (res.status !== 0) throw new Error(res.stderr || res.stdout);
       .toThrow(expect.objectContaining({ code: "request_closed" }));
   }));
 
+  test("an expired reset request types nothing and releases the requester with NO-RESET", withReset(async ({ home, handoff, reset, calls, log }) => {
+    const expiredAt = new Date(Date.now() - SEAT_RESET_REQUEST_TTL_MS - 5_000).toISOString();
+    expect(await reset({
+      before: () => writeFileSync(
+        join(dirname(handoff), "request.json"),
+        JSON.stringify({ requested_at: expiredAt, transcript_path: join(home, "old.jsonl"), transcript_bytes: SEAT_RESET_TRANSCRIPT_BYTES, action: "reset" }),
+      ),
+    })).toEqual({ error: "request_expired", outcome: "no_reset" });
+    expect(calls()).toEqual([expect.stringMatching(/^send -- t5 NO-RESET: the reset request of .* expired, so nothing was typed/u)]);
+    expect(log().map(({ kind, detail }) => [kind, detail])).toEqual([["no_reset", "request_expired"]]);
+  }));
+
   test.each(["claude", "pi", "antigravity"] as const)("an older %s request with action compact types nothing and releases the requester with NO-RESET (#3757)", host => withReset(async ({ reset, state, calls, log }) => {
     const foreground = host === "antigravity" ? "agy" : host;
     const status = host === "antigravity" ? agyStatus : { state: "done", app: host === "pi" ? "pi" : "claude-code" };

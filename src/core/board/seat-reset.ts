@@ -93,8 +93,13 @@ export const seatResetSessionStartedPath = (identity: SeatResetIdentity, request
 /** The durable reset acknowledgement written by `rh seats ack-reset` in the new session segment. */
 export const seatResetAckPath = (identity: SeatResetIdentity, requestedAt: string): string => `${seatResetDirectory(identity)}/ack-${requestTimestamp(requestedAt)}.json`;
 
-/** Maximum age of an open reset request before `ack-reset` and ack confirmation reject it as expired. */
+/** Maximum age of an open reset request before `seats reset`, `ack-reset`, and ack confirmation reject it as expired. */
 export const SEAT_RESET_REQUEST_TTL_MS = 30 * 60_000;
+
+/** True when a reset request timestamp is invalid, in the future, or older than the TTL. */
+export function isSeatResetRequestExpired(requestedAtMs: number, nowMs: number): boolean {
+  return !Number.isFinite(requestedAtMs) || nowMs < requestedAtMs || nowMs - requestedAtMs > SEAT_RESET_REQUEST_TTL_MS;
+}
 
 export const SEAT_HANDOFF_WRITE_COMMAND = 'rh seats handoff --write';
 

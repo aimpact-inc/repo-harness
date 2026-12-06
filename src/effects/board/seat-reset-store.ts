@@ -3,7 +3,7 @@ import { closeSync, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, mkdte
 import { dirname, join, relative } from 'path';
 import { isAdvisorResetActive } from '../../core/board/advisor-turn-state';
 import {
-  SEAT_RESET_REQUEST_TTL_MS, isSeatResetAction, isSeatSessionSource, missingHandoffSections, seatHandoffPath,
+  SEAT_RESET_REQUEST_TTL_MS, isSeatResetAction, isSeatResetRequestExpired, isSeatSessionSource, missingHandoffSections, seatHandoffPath,
   seatResetAckPath, seatResetClaimPath, seatResetIdentity, seatResetLogPath, seatResetRequestPath,
   seatResetSessionStartedPath, seatSessionPath,
   type InteractiveResetHost, type ResetSeat, type SeatLaunchModel, type SeatResetAction, type SeatResetIdentity, type SeatSessionSource,
@@ -275,7 +275,7 @@ export function recordSeatResetSessionStarted(
   const request = readRequest(identity);
   if (request === null) return false;
   const requestAtMs = Date.parse(request.requestedAt);
-  if (now.getTime() < requestAtMs || now.getTime() - requestAtMs > SEAT_RESET_REQUEST_TTL_MS) return false;
+  if (isSeatResetRequestExpired(requestAtMs, now.getTime())) return false;
   const events = seatResetEvents(identity, request.requestedAt);
   if (events.some(entry => entry.kind === 'reset' || entry.kind === 'no_reset')) return false;
   if (existsSync(seatResetAckPath(identity, request.requestedAt))) return false;
@@ -432,7 +432,7 @@ export function ackSeatReset(
     throw new SeatResetAckError('request_unknown', `Reset request ${requestId} does not match the open request for ${identity.seat}.`);
   }
   const requestAtMs = Date.parse(request.requestedAt);
-  if (now.getTime() - requestAtMs > SEAT_RESET_REQUEST_TTL_MS) {
+  if (isSeatResetRequestExpired(requestAtMs, now.getTime())) {
     throw new SeatResetAckError('request_expired', `The reset request of ${request.requestedAt} has expired.`);
   }
   const events = seatResetEvents(identity, request.requestedAt);
@@ -559,7 +559,7 @@ export function confirmSeatResetAck(
   const ackedAtMs = Date.parse(ack.acked_at);
   if (!Number.isFinite(requestAtMs) || !Number.isFinite(ackedAtMs)) return null;
   if (ackedAtMs < Date.parse(started.started_at) || ackedAtMs < requestAtMs) return null;
-  if (nowMs - ackedAtMs > SEAT_RESET_REQUEST_TTL_MS || nowMs - requestAtMs > SEAT_RESET_REQUEST_TTL_MS) return null;
+  if (nowMs - ackedAtMs > SEAT_RESET_REQUEST_TTL_MS || isSeatResetRequestExpired(requestAtMs, nowMs)) return null;
   if (ack.host !== started.host || ack.session_id !== started.session_id || ack.transcript_path !== started.transcript_path) {
     return null;
   }
