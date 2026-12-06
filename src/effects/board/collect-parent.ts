@@ -187,7 +187,7 @@ function readParentGraphql(input: GhInput & BoardParentSelection, observedAt: st
   const subIssueExtraBlockedBy = new Map<number, unknown[]>();
   const subIssueExtraTimelines = new Map<number, unknown[]>();
   for (let at = 0; at < pages.length; at += 1) {
-    for (const need of subIssuePaginationNeeds(pages[at], at)) {
+    for (const need of subIssuePaginationNeeds(pages[at], at, repository)) {
       if (need.comments_cursor !== null) {
         const firstExtra = runGraphql(input, ISSUE_COMMENTS_QUERY, [
           { key: 'owner', value: owner }, { key: 'name', value: name }, { key: 'number', value: need.number, typed: true }, { key: 'before', value: need.comments_cursor },
@@ -284,7 +284,7 @@ async function readParentGraphqlAsync(
       GRAPHQL_COMMENT_MAX_PAGES,
     ),
   ]);
-  const needs = pages.flatMap((page, at) => subIssuePaginationNeeds(page, at));
+  const needs = pages.flatMap((page, at) => subIssuePaginationNeeds(page, at, repository));
   const subIssueExtraComments = new Map<number, unknown[]>();
   const subIssueExtraBlockedBy = new Map<number, unknown[]>();
   const subIssueExtraTimelines = new Map<number, unknown[]>();

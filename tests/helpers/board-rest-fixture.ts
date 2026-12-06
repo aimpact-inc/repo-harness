@@ -266,6 +266,7 @@ export function boardGraphqlFixture(
   }
   for (const child of parent.subIssues.nodes as Fixture[]) {
     if (child.body === undefined) child.body = '';
+    if (child.repository === undefined) child.repository = { nameWithOwner: repo.nameWithOwner };
     if (child.comments?.pageInfo && !('startCursor' in child.comments.pageInfo)) child.comments.pageInfo.startCursor = null;
     if (child.blockedBy?.pageInfo && !('endCursor' in child.blockedBy.pageInfo)) child.blockedBy.pageInfo.endCursor = null;
     if (child.timelineItems?.pageInfo && !('startCursor' in child.timelineItems.pageInfo)) child.timelineItems.pageInfo.startCursor = null;

@@ -165,13 +165,20 @@ export interface GraphqlSubIssuePaginationNeed {
 }
 
 /** Inspect one page of `PARENT_QUERY` and report which sub-issues have additional pages to follow. */
-export function subIssuePaginationNeeds(data: unknown, at: number): readonly GraphqlSubIssuePaginationNeed[] {
+export function subIssuePaginationNeeds(data: unknown, at: number, expectedRepository?: string): readonly GraphqlSubIssuePaginationNeed[] {
+  const repo = obj(obj(data, `page ${at} data`).repository, `page ${at} repository`);
+  const repository = expectedRepository ?? repositoryName(repo, `page ${at} repository`);
   const subIssues = obj(parentIssueObj(data, `page ${at}`).subIssues, `page ${at} issue.subIssues`);
   return nodes(subIssues, `page ${at} issue.subIssues`, null).map((entry, index) => {
     const label = `page ${at} subIssues[${index}]`;
     const node = obj(entry, label);
+    const number = int(node.number, `${label}.number`);
+    const childRepository = repositoryName(node.repository, `${label}.repository`);
+    if (childRepository.toLowerCase() !== repository.toLowerCase()) {
+      fail(`sub-issue #${number} in ${childRepository} does not match repository ${repository}`);
+    }
     return {
-      number: int(node.number, `${label}.number`),
+      number,
       comments_cursor: previousCursor(obj(node.comments, `${label}.comments`), `${label}.comments`),
       blocked_by_cursor: nextCursor(obj(node.blockedBy, `${label}.blockedBy`), `${label}.blockedBy`),
       timeline_cursor: previousCursor(obj(node.timelineItems, `${label}.timelineItems`), `${label}.timelineItems`),
@@ -256,6 +263,10 @@ export function decodeGraphqlParentRead(input: DecodeGraphqlParentReadInput): De
       const label = `page ${at} subIssues[${index}]`;
       const node = obj(entry, label);
       const base = issue(node, label);
+      const childRepository = repositoryName(node.repository, `${label}.repository`);
+      if (childRepository.toLowerCase() !== repository.toLowerCase()) {
+        fail(`sub-issue #${base.number} in ${childRepository} does not match repository ${repository}`);
+      }
       if (bodies.has(base.number)) fail(`sub-issue #${base.number} is on more than one page`);
       bodies.set(base.number, node.body === null || node.body === undefined ? '' : str(node.body, `${label}.body`));
 

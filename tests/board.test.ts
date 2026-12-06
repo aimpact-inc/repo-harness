@@ -10601,6 +10601,21 @@ describe('profile-split board gh batching and async watch (#4051)', () => {
         return missingProvInput.gh_runner!(args);
       },
     })).toThrow(BoardSourceError);
+
+    // 4. Cross-repository sub-issue fails closed before any follow-up pagination or provenance calls.
+    const foreignSubInput = replayInput({
+      profile: 'local',
+      parent: (data) => {
+        data.repository.issue.subIssues.nodes[0].repository = { nameWithOwner: 'Other/foreign-repo' };
+        data.repository.issue.subIssues.nodes[0].comments = { pageInfo: { hasPreviousPage: true, startCursor: 'c-foreign' }, nodes: [] };
+      },
+    });
+    const foreignCalls: string[][] = [];
+    expect(() => readParent({
+      ...foreignSubInput,
+      gh_runner: args => { foreignCalls.push([...args]); return foreignSubInput.gh_runner!(args); },
+    })).toThrow(BoardSourceError);
+    expect(foreignCalls).toHaveLength(1);
   });
 
   test('local profile paginates GraphQL rollup contexts, omits cached closed PRs from PULL_REQUESTS_QUERY, and fetches REST files only for renamed/>100-file PRs', async () => {

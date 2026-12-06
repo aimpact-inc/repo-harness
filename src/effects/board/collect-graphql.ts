@@ -34,7 +34,7 @@ export const PARENT_QUERY = `query($owner: String!, $name: String!, $number: Int
       subIssues(first: ${BOARD_PAGE.sub_issues}, after: $after) {
         pageInfo { hasNextPage endCursor }
         nodes {
-          ${ISSUE_CORE_FIELDS} body
+          ${ISSUE_CORE_FIELDS} body repository { nameWithOwner }
           ${COMMENT_CONN}
           ${BLOCKED_BY_CONN}
           ${TIMELINE_CONN}

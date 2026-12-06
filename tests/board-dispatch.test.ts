@@ -89,6 +89,7 @@ function routeDispatchGh(labels: readonly string[], plan: string) {
             pageInfo: { hasNextPage: false, endCursor: null },
             nodes: labels.map((label, index) => ({
               number: index + 1, title: `issue ${index + 1}`, url: `https://github.com/o/r/issues/${index + 1}`, state: 'OPEN', body: '',
+              repository: { nameWithOwner: 'o/r' },
               labels: { pageInfo: { hasNextPage: false }, nodes: [{ name: label }] }, milestone: null,
               comments: { pageInfo: { hasPreviousPage: false, startCursor: null }, nodes: [] },
               blockedBy: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
