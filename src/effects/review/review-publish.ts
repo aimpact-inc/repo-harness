@@ -167,7 +167,7 @@ function findLiveAutoCollectBinding(
   return null;
 }
 
-/** One exclusive publish authority per `(repo, pr, seat, reviewer, round, subject_sha)` across all entry points. */
+/** One exclusive publish authority per `(repo, pr, reviewer, round, subject_sha)` across all entry points and seat labels. */
 function withPublishLock<T>(
   slug: string,
   prNumber: number,
@@ -181,7 +181,7 @@ function withPublishLock<T>(
   mkdirSync(root, { recursive: true, mode: 0o700 });
   const canonicalRoot = realpathSync(root);
   const reviewer = `${receipt.reviewer.harness} (${reviewRecordModel(receipt.reviewer.actual_model) ?? 'unobserved'})`;
-  const key = sha256Hex(`${slug.toLowerCase()}#${prNumber}#${seat}#${reviewer}#r${receipt.round}#${receipt.subject_sha}`);
+  const key = sha256Hex(`${slug.toLowerCase()}#${prNumber}#${reviewer}#r${receipt.round}#${receipt.subject_sha}`);
   const contention = () => new ReviewPublishError(
     'review_publish_conflict',
     `another publisher holds the publish lock for PR #${prNumber} ${seat} (${reviewer}) round ${receipt.round} (${receipt.subject_sha}); nothing was posted`,
@@ -337,7 +337,7 @@ function publishReceiptLocked(
   const existingRecord = findExistingRecord(comments, pr.slug, input.prNumber, receipt, input.seat, null);
   const existingClaim = existingRecord !== null
     ? null
-    : findExistingClaim(comments, pr.slug, input.prNumber, receipt, claimBody, input.seat);
+    : findExistingClaim(comments, pr.slug, input.prNumber, receipt, claimBody);
   const resolvedRecord = existingRecord
     ?? (existingClaim === null ? null : findExistingRecord(comments, pr.slug, input.prNumber, receipt, input.seat, existingClaim));
   const posted: string[] = [];

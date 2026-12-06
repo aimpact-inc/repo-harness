@@ -224,13 +224,14 @@ export function reviewRecordModel(actualModel: string | null): string | null {
 
 /**
  * The URL of this reviewer's acceptance claim already on the PR for this
- * subject, round, seat and agent, or null. A dual round has two reviews of one
+ * subject, round and agent, or null. A dual round has two reviews of one
  * subject (`acceptor.md` section 2.2), including `gatekeeper` and
  * `gatekeeper-light` which both publish with `Seat: gatekeeper`, so `(round,
- * subject, seat, agent)` partitions the claim identity: another agent or seat
- * posts its own claim. A claim of the same `(round, subject, seat, agent)` with
- * other fields (tier, owner record) is a conflict: a second claim would be
- * ambiguous and an overwrite is not allowed.
+ * subject, agent)` partitions the claim identity across both seat labels:
+ * another agent posts its own claim even under the same seat, while a claim of
+ * the same `(round, subject, agent)` with other fields (seat, tier, owner
+ * record) is a conflict: a second claim would be ambiguous and an overwrite is
+ * not allowed.
  */
 export function findExistingClaim(
   comments: readonly Record<string, unknown>[],
@@ -238,11 +239,9 @@ export function findExistingClaim(
   prNumber: number,
   receipt: ReviewPublishReceipt,
   body: string,
-  seat: ReviewRecordSeat,
 ): string | null {
   const normalizedBody = normalizeNewlines(body);
   const agentLine = normalizedBody.split('\n').find((line) => line.startsWith('Agent: '))!;
-  const seatLine = 'Seat: ' + seat;
   const roundLine = 'Round: ' + receipt.round;
   const subjectLine = 'Subject: ' + receipt.subject_sha;
   const claims = comments.filter((comment) => {
@@ -250,7 +249,7 @@ export function findExistingClaim(
     const normalized = normalizeNewlines(comment.body);
     if (!normalized.startsWith('repo-harness acceptance claim\n')) return false;
     const lines = normalized.split('\n');
-    return lines.includes(roundLine) && lines.includes(subjectLine) && lines.includes(seatLine) && lines.includes(agentLine);
+    return lines.includes(roundLine) && lines.includes(subjectLine) && lines.includes(agentLine);
   });
   const conflict = claims.find((comment) => normalizeNewlines(comment.body as string).trimEnd() !== normalizedBody.trimEnd());
   if (conflict !== undefined) {
@@ -270,8 +269,8 @@ export interface ExistingAcceptanceRecord {
 /**
  * The first write-access acceptance record already on the PR for this seat,
  * reviewer identity, round, subject SHA and verdict, or null. A record for the
- * same seat, reviewer identity, round and subject SHA with a different verdict
- * fails closed as a conflict.
+ * same reviewer identity, round and subject SHA with a different seat or
+ * verdict fails closed as a conflict.
  */
 export function findExistingRecord(
   comments: readonly Record<string, unknown>[],
@@ -310,8 +309,14 @@ export function findExistingRecord(
       const matchesClaim = matchingClaimId !== null && row.claim === matchingClaimId;
       const rowSeat = row.seat
         ?? (row.claim === null ? null : claimSeats.get(row.claim) ?? (matchesClaim ? seat : null));
-      if (rowSeat !== seat) continue;
-      if (!matchesClaim && (row.harness !== receipt.reviewer.harness || row.model !== expectedModel)) continue;
+      const matchesReviewer = row.harness === receipt.reviewer.harness && row.model === expectedModel;
+      if (!matchesClaim && !matchesReviewer) continue;
+      if (rowSeat === null) continue;
+      if (rowSeat !== seat) {
+        throw new ReviewPublishError('review_publish_conflict',
+          'the PR already has an acceptance record for ' + rowSeat + ' (' + reviewerIdentity(receipt) + ') subject ' + receipt.subject_sha + ' round ' + receipt.round
+          + '; nothing was posted: ' + comment.html_url, 2);
+      }
       if (row.verdict !== receipt.verdict) {
         throw new ReviewPublishError('review_publish_conflict',
           'the PR already has an acceptance record for ' + seat + ' (' + reviewerIdentity(receipt) + ') subject ' + receipt.subject_sha + ' round ' + receipt.round

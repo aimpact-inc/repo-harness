@@ -1430,6 +1430,42 @@ test('collect posts distinct rows without conflict when gatekeeper and gatekeepe
   expect(postCounts(fixture)).toEqual({ claims: 2, reviews: 2, records: 2 });
 });
 
+test.each([
+  ['gatekeeper', 'reviewer'],
+  ['reviewer', 'gatekeeper'],
+] as const)('republishing the same receipt under another --seat (%s -> %s) fails closed as a conflict and leaves one row (#4038)', async (firstSeat, secondSeat) => {
+  const pass = publishReceipt({
+    round: 1,
+    reviewer: { harness: 'pi', actual_model: 'codex/gpt-6.2-sol' },
+    verdict: 'PASS',
+    model_relation: 'different-family',
+    summary: 'No blocking finding.',
+    findings: [],
+  });
+  const fixture = publishFixture(publishScenario({ stateful: true }));
+  const first = await runPublish(fixture, firstSeat, pass);
+  expect(first.status, first.stdout + first.stderr).toBe(0);
+  expect(postCounts(fixture)).toEqual({ claims: 1, reviews: 1, records: 1 });
+
+  const duplicate = await runPublish(fixture, secondSeat, pass);
+  expect(duplicate.status, duplicate.stdout + duplicate.stderr).toBe(2);
+  expect(JSON.parse(duplicate.stdout)).toMatchObject({ ok: false, error: 'review_publish_conflict', exit_code: 2, posted: [] });
+  expect(postCounts(fixture)).toEqual({ claims: 1, reviews: 1, records: 1 });
+
+  // A claim-only retry (before any record exists) under the other seat also fails closed in findExistingClaim.
+  const claimOnly = publishFixture(publishScenario({
+    stateful: true,
+    existingComments: [{
+      body: renderAcceptanceClaim(validateReviewPublishReceipt(pass), undefined, firstSeat),
+      html_url: `https://github.com/example/repo-harness/pull/${PUBLISH_PR}#issuecomment-777`,
+    }],
+  }));
+  const claimConflict = await runPublish(claimOnly, secondSeat, pass);
+  expect(claimConflict.status, claimConflict.stdout + claimConflict.stderr).toBe(2);
+  expect(JSON.parse(claimConflict.stdout)).toMatchObject({ ok: false, error: 'review_publish_conflict', exit_code: 2, posted: [] });
+  expect(postCounts(claimOnly)).toEqual({ claims: 0, reviews: 0, records: 0 });
+});
+
 test('retry after review succeeds and record fails posts only the missing record', async () => {
   const fixture = publishFixture(publishScenario({ stateful: true, failPost: 'record' }));
   const first = await runPublish(fixture, 'gatekeeper', publishReceipt());
