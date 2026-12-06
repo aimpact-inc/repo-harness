@@ -140,9 +140,11 @@ any action or plugin guard. On the `local` profile (or with no recorded state),
 to inspect every command's `environment` and `plugin`, or `rh doctor --json`
 to read the collapsed `install-profile.remote_only` list.
 
-On the cloud profile, `rh doctor` reports hook adapters, `magpie`,
-`herdr-notify-relay`, `board-attention-watcher` and `board-advisor-timer` as
-`na`. `rh init` reports the Herdr skill readiness as skipped.
+On the cloud profile, `rh doctor` reports the Claude adapter, Antigravity
+hook checks, `magpie`, `herdr-notify-relay`, `board-attention-watcher` and
+`board-advisor-timer` as `na`. The switch preserves any existing Codex
+adapter. Doctor checks that adapter when configured and reports `na` when
+it is absent. `rh init` reports the Herdr skill readiness as skipped.
 
 A council with Claude seats only is not a cloud substitute: `seats council`
 runs on the local host, which keeps the cross-vendor seats (owner decision,

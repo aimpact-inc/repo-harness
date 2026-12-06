@@ -506,7 +506,7 @@ describe('install selection', () => {
       applyInstallSelection(['platform'], ['platform'], env, new Date('2026-01-01T00:00:00Z'));
       // `install --plugins product` adds core Waza surfaces that discovery does not find: a staging copy and a rule.
       const forward = beginInstallHostTransaction(installProfileTransactionPaths(env), env);
-      prepareInstallSelectionSwitch(['product'], env, forward.backup_root);
+      prepareInstallSelectionSwitch(['product'], env, forward.backup_root, 'local');
       const rule = join(env.HOME!, '.agents', 'rules', 'english.md');
       const staged = join(env.HOME!, '.agents', 'skills', 'think');
       openHostConfigGate({ env }).writePaths([{ path: rule, owner: 'core', entry: { type: 'file', bytes: Buffer.from('# rule\n') } }], { transaction: forward.backup_root });
@@ -521,7 +521,7 @@ describe('install selection', () => {
 
       // Back to platform: the switch removes product, and the projection writes the platform facade again.
       const back = beginInstallHostTransaction(installProfileTransactionPaths(env), env);
-      prepareInstallSelectionSwitch(['platform'], env, back.backup_root);
+      prepareInstallSelectionSwitch(['platform'], env, back.backup_root, 'local');
       openHostConfigGate({ env }).writePaths(PLUGIN_SKILLS.platform!.map(([host, skill]) => ({ path: join(env.HOME!, '.' + host, 'skills', skill), owner: 'platform', entry: { type: 'directory' as const, source: join(source, FACADE_SOURCES.get(skill)!) } })), { transaction: back.backup_root });
       if (writer === 'rollback') rollbackInstallSelection(env, back);
       else applyInstallSelection(['platform'], ['platform'], env, new Date('2026-01-03T00:00:00Z'), back);
@@ -2002,7 +2002,7 @@ describe('install selection', () => {
       expect(configFiles.filter(path => ownedPath(env, path) !== null), name).toEqual([]);
 
       const second = beginInstallHostTransaction(installProfileTransactionPaths(env), env);
-      const removed = prepareInstallSelectionSwitch(keep, env, second.backup_root);
+      const removed = prepareInstallSelectionSwitch(keep, env, second.backup_root, 'local');
       applyInstallSelection(keep, keep, env, new Date('2026-01-02T00:00:00Z'), second);
       commitInstallHostTransaction(second);
       expect(existsSync(archctx), name).toBe(true);
@@ -2394,7 +2394,7 @@ describe('install selection', () => {
     writePath(skillLock(env), '{"skills": sk_FAKE_SECRET_12345}');
     const written: string[] = [];
     const stderr = spyOn(process.stderr, 'write').mockImplementation((line) => { written.push(String(line)); return true; });
-    try { prepareInstallSelectionSwitch(ALL_PLUGINS.filter(id => id !== 'cross-review'), env, join(env.HOME!, 'transaction')); }
+    try { prepareInstallSelectionSwitch(ALL_PLUGINS.filter(id => id !== 'cross-review'), env, join(env.HOME!, 'transaction'), 'local'); }
     finally { stderr.mockRestore(); }
     // The record stays, so a later switch or uninstall can still take the entry out.
     expect([written.some((line) => line.includes('sk_FAKE')), readFileSync(skillLock(env), 'utf-8'), openHostConfigGate({ env }).recorded(skillLock(env)).map((record) => record.selector)])
@@ -2419,7 +2419,7 @@ describe('install selection', () => {
     const status = installStateStatus(readInstallState(env)!, env);
     expect({ outside: status.ownership_outside_root, unsupported: [...status.ownership_unsupported].sort() })
       .toEqual({ outside: [pathRecordKey(env, external)], unsupported: [pathRecordKey(env, foreign), pathRecordKey(env, personal)].sort() });
-    expect(prepareInstallSelectionSwitch([], env, join(env.HOME!, 'transaction'))).toEqual([]);
+    expect(prepareInstallSelectionSwitch([], env, join(env.HOME!, 'transaction'), 'local')).toEqual([]);
     // The next record write drops the records and keeps the files.
     seedPathRecords(env, readPathRecords(env));
     expect(readPathRecordSet(env)).toEqual({ records: {}, outside: [], unsupported: [] });
@@ -2759,7 +2759,7 @@ describe('install selection', () => {
     expect(records(env).some(({ path }) => path.includes('/reverse-skill-router'))).toBe(false);
 
     const second = beginInstallHostTransaction(installProfileTransactionPaths(env), env);
-    prepareInstallSelectionSwitch([], env, second.backup_root);
+    prepareInstallSelectionSwitch([], env, second.backup_root, 'local');
     applyInstallSelection([], [], env, new Date('2026-01-02T00:00:00Z'), second);
     commitInstallHostTransaction(second);
 
@@ -2916,7 +2916,7 @@ describe('skill projection ownership', () => {
     const userSource = 'npm:pi-antigravity-acp-provider@0.0.1';
     writePath(settings, JSON.stringify({ packages: [PI_ANTIGRAVITY_SOURCE, userSource] }));
     const transaction = beginInstallHostTransaction(installProfileTransactionPaths(env), env);
-    expect(prepareInstallSelectionSwitch([], env, transaction.backup_root)).toContain(PI_ANTIGRAVITY_SOURCE);
+    expect(prepareInstallSelectionSwitch([], env, transaction.backup_root, 'local')).toContain(PI_ANTIGRAVITY_SOURCE);
     commitInstallHostTransaction(transaction);
     expect(JSON.parse(readFileSync(settings, 'utf8')).packages).toEqual([userSource]);
     expect(ownedPiPackages(env)).toEqual([]);
@@ -2992,7 +2992,7 @@ describe('skill projection ownership', () => {
       }
       if (acquisition === 'another-owner') return;
       const transaction = beginInstallHostTransaction(installProfileTransactionPaths(env), env);
-      const removed = prepareInstallSelectionSwitch([], env, transaction.backup_root);
+      const removed = prepareInstallSelectionSwitch([], env, transaction.backup_root, 'local');
       applyInstallSelection([], [], env, new Date(), transaction);
       commitInstallHostTransaction(transaction);
       for (const path of paths) { expect(removed).not.toContain(pathRecordKey(env, path)); expect(readlinkSync(path)).toBe(source); }

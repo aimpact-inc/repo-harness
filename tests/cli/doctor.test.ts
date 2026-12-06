@@ -1324,13 +1324,14 @@ describe('doctor command (Phase 1C)', () => {
 });
 
 describe('doctor install profile', () => {
-  test('the cloud profile reports hook adapters, Herdr, and magpie as na', () => {
+  test('the cloud profile reports a retained Codex adapter and skips checks for absent adapters, Herdr, and magpie', () => {
     const envRoot = setupFakeEnvironment('repo-harness-doctor-profile');
     const log = path.join(envRoot.root, 'hc.log');
     try {
       writePathCommand(envRoot.root, envRoot.fakeBin, 'hc', `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\nexit 1\n`, `@echo %* >> "${log}"\r\n@exit /b 1\r\n`);
       const root = path.join(import.meta.dir, '..', '..');
-      const env = { ...process.env, HOME: envRoot.home, REPO_HARNESS_HOME: path.join(envRoot.home, '.repo-harness'), PATH: `${envRoot.fakeBin}${path.delimiter}${process.env.PATH ?? ''}` };
+      const env = { ...process.env, HOME: envRoot.home, BUN_INSTALL: path.join(envRoot.home, '.bun'),
+        REPO_HARNESS_HOME: path.join(envRoot.home, '.repo-harness'), PATH: `${envRoot.fakeBin}${path.delimiter}${process.env.PATH ?? ''}` };
       const statePath = installStateFixturePath(env);
       const write = (profile: string) => {
         fs.mkdirSync(path.dirname(statePath), { recursive: true });
@@ -1350,6 +1351,14 @@ describe('doctor install profile', () => {
         magpie: 'na', 'herdr-notify-relay': 'na', 'board-attention-watcher': 'na', 'board-advisor-timer': 'na',
         'claude-adapter': 'na', 'codex-adapter': 'na', 'antigravity-native-activation': 'na', 'antigravity-direct-command': 'na',
       });
+      seedGlobalPackageFixture(env);
+      const codexHooks = path.join(envRoot.home, '.codex', 'hooks.json');
+      fs.mkdirSync(path.dirname(codexHooks), { recursive: true });
+      const hooks = JSON.stringify({ hooks: buildManagedHooks('codex', env) });
+      fs.writeFileSync(codexHooks, hooks);
+      expect(rows()).toMatchObject({ 'claude-adapter': 'na', 'codex-adapter': 'ok' });
+      expect(installStateStatus(readInstallState(env)!, env).probes.core?.evidence).toContain(codexHooks);
+      expect(fs.readFileSync(codexHooks, 'utf8')).toBe(hooks);
       // Only the read-only tool inventory asks hc for its version; no check reads seats or timers.
       const calls = fs.existsSync(log) ? fs.readFileSync(log, 'utf-8').split('\n').filter(Boolean) : [];
       expect(calls.filter(call => call !== '--version')).toEqual([]);

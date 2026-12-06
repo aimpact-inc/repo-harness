@@ -11,7 +11,7 @@ import { migrateRuntimeHostConfig, retireClaudeHookAdapters } from './installer/
 import { migrateInstallState } from './installer/install-state-migration';
 import { pathRecordsDigest, readPathRecords } from '../effects/host-config/path-records';
 import { GLOBAL_RULES_REFRESH_STEP, RETIRED_AGENT_FLEET_STEP, RETIRED_CLI_LINK_STEP, RETIRED_CLI_REFERENCES_STEP, RETIRED_CODEGRAPH_HOST_CONFIG_STEP, RETIRED_WAZA_HOST_SURFACES_STEP, HERDR_CORE_STEP, runGlobalRuntimeSetup, type GlobalRuntimeResult } from './commands/global-runtime';
-import { assertCandidateReconciliationReceipt, assertInstalledAdapterProjection, CANDIDATE_RECONCILIATION_PROTOCOL, STAGED_SKILLS_HANDOFF_ENV, candidatePackageIdentity, consumeCandidateReconciliationCapability, parseCandidateRequest, routeRegistryDigest, type CandidateReconciliationReceipt } from './commands/candidate-reconciliation';
+import { assertCandidateReconciliationReceipt, assertInstalledAdapterProjection, CANDIDATE_RECONCILIATION_PROTOCOL, CLOUD_MAINTENANCE_HANDOFF_ENV, STAGED_SKILLS_HANDOFF_ENV, candidatePackageIdentity, consumeCandidateReconciliationCapability, parseCandidateRequest, routeRegistryDigest, type CandidateReconciliationReceipt } from './commands/candidate-reconciliation';
 import { applyInstallSelection, rollbackRuntimeHostConfig, migrateInParentTransaction, requireInstallState, resolveRecordedSelection } from './installer/install-profile';
 import { commandPluginRepairLines } from './installer/selection-lines';
 import { installStateForPlanning, mcpLocalConfigCheck, refusedPaths, registerArchitecturePlugin, selectionLines } from './runtime-transaction';
@@ -47,17 +47,19 @@ export function runCandidateRuntimeReconciliation(
   ) {
     throw new Error('candidate reconciliation package authority mismatch');
   }
-  const { [STAGED_SKILLS_HANDOFF_ENV]: stagedSkillsTransaction, ...env } = handoffEnv;
+  const { [CLOUD_MAINTENANCE_HANDOFF_ENV]: cloudMaintenanceTransaction, [STAGED_SKILLS_HANDOFF_ENV]: stagedSkillsTransaction, ...env } = handoffEnv;
   // Subprocesses can inherit process.env in addition to the supplied environment.
   delete process.env[STAGED_SKILLS_HANDOFF_ENV];
+  delete process.env[CLOUD_MAINTENANCE_HANDOFF_ENV];
   const externalSkills = request.external_skills === false && stagedSkillsTransaction === request.transaction_id
     ? undefined
     : request.external_skills;
   // This package version owns the resolution: it knows the plugins that it ships.
   // The parent reads and writes no install state after this handoff: this commit owns
   // the whole state, including the Pi package and Pi skill-root receipts.
-  const complete = request.sync_skill && request.host_adapters;
   const profile = installStateForPlanning(env)?.profile ?? 'local';
+  const hostMaintenance = request.host_adapters || (profile === 'cloud' && cloudMaintenanceTransaction === request.transaction_id);
+  const complete = request.sync_skill && hostMaintenance;
   const hostAdapters = profile === 'local' && request.host_adapters;
   // This version's own requests must carry the selection before any write.
   assertOverridesCarried(hostAdapters ? request.target : null, request.overrides ?? [], env);
@@ -87,7 +89,7 @@ export function runCandidateRuntimeReconciliation(
       installCli: false,
       installSpec: `repo-harness@${candidate.version}`,
       syncSkill: request.sync_skill,
-      hostAdapters,
+      hostAdapters: hostMaintenance,
       externalSkills,
       obsidianSkills: request.obsidian_skills,
       reportLanguage: request.report_language,

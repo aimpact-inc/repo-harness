@@ -67,7 +67,7 @@ import { formatSecurityScan, runSecurityScan } from './commands/security';
 import { MIN_BUN_VERSION, bunVersionIsSupported, installAntigravityRuntime, updateLeftoverSummary, updateRegisteredUpgradeSummary } from './commands/global-runtime';
 import { parseReportLanguageFlag, REPORT_LANGUAGE_FLAG_VALUES, type ReportLanguageFlag } from './installer/global-context';
 import { formatRetiredCodegraphHostConfigEntry, formatRetiredWazaHostSurfaceEntry, installStateStatus, previewCodegraphHostConfigRetirement, previewWazaHostConfigRetirement, readInstallState, retireClaudeHookAdapters, retireCodegraphHostConfig, retireWazaHostSurfaces, rollbackInstallSelection, withHostConfigTransaction } from './installer/install-profile';
-import { CLOUD_PROFILE_PLUGINS, enabledPlugins, INSTALL_PROFILES } from '../effects/host-config/install-state';
+import { CLOUD_PROFILE_PLUGINS, enabledPlugins, INSTALL_PROFILES, type InstallProfile } from '../effects/host-config/install-state';
 import { antigravitySeatAgentUpdateItems, applyAntigravitySeatAgentRetirement, planAntigravitySeatAgentUpdate } from './installer/targets/antigravity';
 import { runAdoptionPlan } from './commands/adoption-plan';
 import { buildCommandsCommand, recordCommandPlugin } from './commands/commands';
@@ -127,13 +127,20 @@ class TargetedAdapterFailure extends Error {
   constructor(readonly result: InstallCommandResult) { super(result.lines.join('\n')); }
 }
 
+function assertAdapterInstallProfile(env: NodeJS.ProcessEnv): void {
+  if (installStateForPlanning(env)?.profile === 'cloud') {
+    throw new Error('The cloud profile has no hook adapters. Run rh install --profile local to install hooks.');
+  }
+}
+
 function runTargetedAntigravityUpdate(
   env: NodeJS.ProcessEnv,
   runtimeLock: RuntimeTransactionContext,
   runAdapters: (transaction: string) => InstallCommandResult,
   retireCodegraph: boolean,
+  profile: InstallProfile,
 ): InstallCommandResult {
-  migrateInstallState(env);
+  migrateInstallState(env, undefined, profile);
   const retirement = planAntigravitySeatAgentUpdate('antigravity', env, false);
   try {
     const { adapters, cleanup, codegraph, waza } = withHostConfigTransaction(env, undefined, transaction => {
@@ -191,9 +198,7 @@ export function buildProgram(): Command {
       const installAdapters = (adapterOptions: Pick<InstallCommandOptions, 'reportLanguage' | 'syncSkill' | 'hooks' | 'updateMode'> = {}) =>
         withRuntimeTransactionLock(globalRuntimeScope(env), runtimeLock => {
           const installAntigravity = () => installAntigravityRuntime(env, runtimeLock, adapterOptions);
-          if (installStateForPlanning(env)?.profile === 'cloud') {
-            throw new Error('The cloud profile has no hook adapters. Run rh install --profile local to install hooks.');
-          }
+          assertAdapterInstallProfile(env);
           migrateInstallState(env);
           readInstallState(env);
           return target === 'antigravity' ? installAntigravity() : runInstall({ target, location: location ?? 'global' });
@@ -206,6 +211,7 @@ export function buildProgram(): Command {
         const reportLanguage = rawOpts.reportLanguage === undefined ? undefined : parseReportLanguageFlag(rawOpts.reportLanguage);
         const adapterOptions = { reportLanguage, syncSkill: rawOpts.syncSkill, hooks: true, updateMode: false };
         if (rawOpts.dryRun) {
+          assertAdapterInstallProfile(env);
           const hostConfig = previewHostConfig(target, [], env, adapterOptions);
           if (rawOpts.json) console.log(JSON.stringify({ host_config: hostConfig }, null, 2));
           else for (const line of formatHostConfigPreview(hostConfig)) console.log(line);
@@ -353,13 +359,11 @@ export function buildProgram(): Command {
         }
         const reportLanguage = rawOpts.reportLanguage === undefined ? undefined : parseReportLanguageFlag(rawOpts.reportLanguage);
         const env = process.env;
-        if (installStateForPlanning(env)?.profile === 'cloud') {
-          throw new Error('The cloud profile has no hook adapters. Run rh install --profile local to install hooks.');
-        }
         const adapterOptions = { reportLanguage, syncSkill: rawOpts.syncSkill, updateMode: true, hooks: rawOpts.hooks !== false };
         if (rawOpts.dryRun) {
           const selected = hasRecordedAntigravityState(env, true);
-          const adapters = previewHostConfig(selected ? target : null, [], env, adapterOptions);
+          const hooks = adapterOptions.hooks && installStateForPlanning(env)?.profile !== 'cloud';
+          const adapters = previewHostConfig(selected ? target : null, [], env, { ...adapterOptions, hooks });
           const retirement = planAntigravitySeatAgentUpdate(target, env, true);
           const codegraph = adapterOptions.hooks
             ? previewCodegraphHostConfigRetirement(env, target)
@@ -374,11 +378,14 @@ export function buildProgram(): Command {
           else for (const line of formatHostConfigPreview(hostConfig)) console.log(line);
           process.exit(hostConfig.unplanned.length ? 1 : 0);
         }
-        const refreshAdapters = (transaction: string) => hasRecordedAntigravityState(env, false)
-          ? runInstall({ target, location: 'global', ...adapterOptions, transaction })
-          : { exitCode: 0, lines: ['[antigravity] no recorded hook member; run rh install --target antigravity to install it'] };
-        const result = withRuntimeTransactionLock(globalRuntimeScope(env), runtimeLock =>
-          runTargetedAntigravityUpdate(env, runtimeLock, refreshAdapters, adapterOptions.hooks));
+        const result = withRuntimeTransactionLock(globalRuntimeScope(env), runtimeLock => {
+          const profile = installStateForPlanning(env)?.profile ?? 'local';
+          const hooks = adapterOptions.hooks && profile === 'local';
+          const refreshAdapters = (transaction: string) => hasRecordedAntigravityState(env, false)
+            ? runInstall({ target, location: 'global', ...adapterOptions, hooks, transaction })
+            : { exitCode: 0, lines: ['[antigravity] no recorded hook member; run rh install --target antigravity to install it'] };
+          return runTargetedAntigravityUpdate(env, runtimeLock, refreshAdapters, adapterOptions.hooks, profile);
+        });
         if (rawOpts.json) console.log(JSON.stringify(result, null, 2));
         else for (const line of result.lines) console.log(line);
         process.exit(result.exitCode);
@@ -398,7 +405,7 @@ export function buildProgram(): Command {
       if (rawOpts.dryRun === true) {
         const adapters = previewHostConfig(hostAdapters, overrides, process.env);
         const retirement = planAntigravitySeatAgentUpdate(target, process.env, true);
-        const codegraph = hostAdapters === null
+        const codegraph = rawOpts.hooks === false
           ? { items: [], unplanned: [] }
           : previewCodegraphHostConfigRetirement(process.env, target);
         const waza = previewWazaHostConfigRetirement(process.env, target);

@@ -140,7 +140,7 @@ export function runTransactionalSelectionProjection(
     let result: GlobalRuntimeResult;
     try {
       withHostConfigFileTransaction(transaction.backup_root, () => {
-        prepareInstallSelectionSwitch(selected.record, transactionEnv, transaction.backup_root);
+        prepareInstallSelectionSwitch(selected.record, transactionEnv, transaction.backup_root, profile);
       });
       if (plugins.includes('architecture')) registerArchitecturePlugin();
       result = runGlobalRuntimeSetup({ ...options, profile, plugins, runtimeLock: lock, transaction: transaction.backup_root });

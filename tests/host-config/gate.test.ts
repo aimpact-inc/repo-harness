@@ -561,7 +561,7 @@ test('after a user edit, a revert removes intact add fragments, also after a ref
   expect([f.ledger().files[path].backup, typeof f.ledger().files[path].external_backup]).toEqual([first, 'string']);
   expect(f.ledger().fragments.map((entry: { selector: string; kind: string }) => [entry.selector, entry.kind])).toEqual([['b', 'add'], ['o', 'override'], ['a', 'add']]);
   writeFileSync(path, readFileSync(path, 'utf8').replace('"b":1', '"b":9'));
-  expect(f.gate().revert([path])).toEqual([{ path, action: 'kept_edited', kept: ['b'] }]);
+  expect(f.gate().revert([path])).toEqual([{ path, action: 'kept_edited', kept: ['b'], changed: ['o', 'a'] }]);
   expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ user: 2, o: 'user', b: 9 });
   expect(f.ledger().fragments.map((entry: { selector: string }) => entry.selector)).toEqual(['b']);
 });

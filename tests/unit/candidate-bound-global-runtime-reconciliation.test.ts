@@ -16,6 +16,7 @@ import { runUserUninstall } from '../../src/cli/installer/uninstall';
 import {
   assertCandidateReconciliationReceipt,
   assertInstalledAdapterProjection,
+  CLOUD_MAINTENANCE_HANDOFF_ENV,
   candidatePackageIdentity,
   encodeCandidateRequest,
   installedAdapterProjectionDigest,
@@ -558,7 +559,7 @@ describe('candidate-bound global runtime reconciliation', () => {
     }
   });
 
-  test('candidate reconciliation refreshes a complete ownership ledger after exact host projection verification', () => {
+  test.each(['local', 'cloud'] as const)('candidate reconciliation refreshes a complete %s ownership ledger', (profile) => {
     const root = mkdtempSync(join(tmpdir(), 'repo-harness-candidate-ledger-'));
     const home = join(root, 'home');
     const cwd = join(root, 'repo');
@@ -575,7 +576,7 @@ describe('candidate-bound global runtime reconciliation', () => {
       mkdirSync(cwd, { recursive: true });
       mkdirSync(join(home, '.bun', 'bin'), { recursive: true });
       writeExecutable(join(home, '.bun', 'bin', 'rh'), '#!/bin/sh\nexit 0\n');
-      writeCoreOnlyInstallState(home);
+      writeCoreOnlyInstallState(home, profile);
       const transaction = beginInstallHostTransaction([], env);
       const request: CandidateReconciliationRequest = {
         protocol: 3,
@@ -584,15 +585,18 @@ describe('candidate-bound global runtime reconciliation', () => {
         parent_token: token,
         candidate,
         cwd,
-        target: 'codex',
+        target: profile === 'cloud' ? 'claude' : 'codex',
         sync_skill: true,
-        host_adapters: true,
+        host_adapters: profile === 'local',
         external_skills: false,
         obsidian_skills: false,
         codegraph: false,
       };
-      const result = runCandidateChild(request, env);
-      expect(result.status).toBe(0);
+      const result = runCandidateChild(request, {
+        ...env,
+        [CLOUD_MAINTENANCE_HANDOFF_ENV]: profile === 'cloud' ? request.transaction_id : undefined,
+      });
+      expect(result.status, String(result.stderr)).toBe(0);
       const receipt = JSON.parse((result.stdout ?? '').toString()) as CandidateReconciliationReceipt;
 
       const installed = readInstallState(env);
@@ -602,7 +606,12 @@ describe('candidate-bound global runtime reconciliation', () => {
       expect(receipt.ownership_manifest_digest).toBe(`sha256:${createHash('sha256').update(JSON.stringify(records)).digest('hex')}`);
       expect(installed?.plugins).toEqual([]);
       // The hook file is in the host-config ledger, not in the manifest.
-      expect(openHostConfigGate({ env }).recorded(join(home, '.codex', 'hooks.json')).length).toBeGreaterThan(0);
+      if (profile === 'local') {
+        expect(openHostConfigGate({ env }).recorded(join(home, '.codex', 'hooks.json')).length).toBeGreaterThan(0);
+      } else {
+        expect(receipt.adapter_projection_digests).toEqual({});
+        expect(existsSync(join(home, '.claude', 'settings.json'))).toBe(false);
+      }
       rollbackInstallHostTransaction(transaction);
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -1728,7 +1737,7 @@ function checkpoint(step: string) {
     }
   }, 30_000);
 
-  test('pinned rh update --version sends codegraph: false on outgoing protocol-3 requests so 0.39.0..0.39.2 rollback candidates succeed', () => {
+  test.each(['local', 'cloud'] as const)('pinned %s update accepts a released protocol 3 candidate', (profile) => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-pinned-rollback-')));
     const home = join(root, 'home');
     const cwd = join(root, 'repo');
@@ -1748,13 +1757,13 @@ function checkpoint(step: string) {
       mkdirSync(bin, { recursive: true });
       mkdirSync(join(pkgRoot, 'src', 'cli'), { recursive: true });
       writeFileSync(join(pkgRoot, 'package.json'), JSON.stringify({ name: 'repo-harness', version: '0.39.2' }));
-      writeCoreOnlyInstallState(home);
+      writeCoreOnlyInstallState(home, profile);
       const stubEntry = [
         'import { writeFileSync } from "fs";',
         'const reqIndex = process.argv.indexOf("--request");',
         'const encoded = process.argv[reqIndex + 1];',
         'const request = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));',
-        `writeFileSync(${JSON.stringify(capturedPath)}, JSON.stringify(request));`,
+        `writeFileSync(${JSON.stringify(capturedPath)}, JSON.stringify({ request, cloudMaintenance: process.env[${JSON.stringify(CLOUD_MAINTENANCE_HANDOFF_ENV)}] }));`,
         'if (typeof request.codegraph !== "boolean") {',
         '  console.error("candidate reconciliation request has invalid shape");',
         '  process.exit(1);',
@@ -1767,9 +1776,9 @@ function checkpoint(step: string) {
         '  candidate_package_digest: request.candidate.package_digest,',
         '  route_registry_digest: "sha256:" + "1".repeat(64),',
         '  selected_target: request.target,',
-        '  adapter_projection_digests: {},',
-        '  ownership_manifest_digest: "sha256:" + "2".repeat(64),',
-        '  reconciliation_scope: "complete",',
+        '  adapter_projection_digests: request.host_adapters ? { codex: "sha256:" + "3".repeat(64) } : {},',
+        '  ownership_manifest_digest: request.host_adapters ? "sha256:" + "2".repeat(64) : null,',
+        '  reconciliation_scope: request.host_adapters ? "complete" : "partial",',
         '  verified_at: new Date().toISOString(),',
         '}));',
       ].join('\n');
@@ -1788,7 +1797,7 @@ function checkpoint(step: string) {
       const result = runGlobalRuntimeSetup({
         cwd,
         env,
-        target: 'both',
+        target: profile === 'cloud' ? 'claude' : 'both',
         installCli: true,
         installSpec: 'repo-harness@0.39.2',
         updateMode: true,
@@ -1811,7 +1820,9 @@ function checkpoint(step: string) {
         detail: expect.stringContaining('candidate=0.39.2'),
       }));
       const captured = JSON.parse(readFileSync(capturedPath, 'utf8'));
-      expect(captured.codegraph).toBe(false);
+      expect(captured.request.codegraph).toBe(false);
+      expect(captured.request.host_adapters).toBe(profile === 'local');
+      expect(captured.cloudMaintenance).toBe(profile === 'cloud' ? captured.request.transaction_id : undefined);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

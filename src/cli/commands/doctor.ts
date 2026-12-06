@@ -395,8 +395,10 @@ function checkCliUpdate(target: DoctorTarget): DoctorCheckResult {
 function checkTargetInstall(target: (typeof ALL_TARGETS)[number], cloud: boolean): DoctorCheckResult {
   const id = `${target.id}-adapter`;
   const describe = `${target.displayName} global adapter`;
-  if (cloud) return { id, describe, status: 'na', detail: 'The cloud profile installs no hook adapters.' };
+  const inactive = { id, describe, status: 'na' as const, detail: 'The cloud profile installs no hook adapters.' };
+  if (cloud && target.id === 'claude') return inactive;
   const det = target.detect('global');
+  if (cloud && !det.alreadyConfigured) return inactive;
   if (!det.installed) {
     return {
       id,
@@ -416,9 +418,10 @@ function checkTargetInstall(target: (typeof ALL_TARGETS)[number], cloud: boolean
   const projection = inspectManagedProjection(det.configPath, target.id);
   if (projection.error) return { id, describe, status: 'fail', detail: projection.error };
   if (projection.status === 'drift') {
+    const reinstall = `rh install --target ${target.id} ${cloud ? '--profile local' : '--location global'}`;
     return {
       id, describe, status: 'warn',
-      detail: `projection mismatch: ${projection.mismatches.map(formatManagedHookProjectionMismatch).join('; ')}. Reinstall hooks: rh install --target ${target.id} --location global. Replace hook-lib path callers with rh run <helper>.`,
+      detail: `projection mismatch: ${projection.mismatches.map(formatManagedHookProjectionMismatch).join('; ')}. Reinstall hooks: ${reinstall}. Replace hook-lib path callers with rh run <helper>.`,
     };
   }
   return { id, describe, status: 'ok', detail: `installed at ${det.configPath}` };

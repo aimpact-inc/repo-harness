@@ -1135,7 +1135,10 @@ function retirementPreviewItems(
   const keptSet = new Set(entry.kept ?? []);
   if (entry.action === 'kept_edited') {
     const selectors = keptSet.size ? [...keptSet] : own.map((fragment) => fragment.selector);
-    return selectors.map((selector) => ({ path: entry.path, selector, action: 'host_config_user_value_kept' as const }));
+    return [
+      ...selectors.map((selector) => ({ path: entry.path, selector, action: 'host_config_user_value_kept' as const })),
+      ...(entry.changed ?? []).map((selector) => ({ path: entry.path, selector, action: 'remove' as const })),
+    ];
   }
   if (entry.action === 'text_removed' || entry.action === 'removed') {
     return own.map((fragment) => ({
@@ -1239,7 +1242,7 @@ export function previewCodegraphHostConfigRetirement(
         }
       }
       if (unrecordedClaude.length) {
-        const migration = planJsonConfigMigration(env, unrecordedClaude);
+        const migration = planJsonConfigMigration(env, unrecordedClaude, { adoptHooks: false });
         for (const file of migration?.files ?? []) {
           items.push(...previewAdoptedArchitectureRevert(env, file.path, file.adoption));
         }
@@ -1318,7 +1321,7 @@ export function retireCodegraphHostConfig(
     }
 
     if (claudePaths.length) {
-      migrateJsonConfigRecords(env, claudePaths);
+      migrateJsonConfigRecords(env, claudePaths, { adoptHooks: false });
       for (const path of claudePaths) {
         pushEntries(gate.revert([path], { owner: 'architecture' }));
       }
@@ -1602,9 +1605,11 @@ export function prepareInstallSelectionSwitch(
   plugins: readonly PluginId[],
   env: NodeJS.ProcessEnv,
   transaction: string,
+  profile: InstallProfile,
 ): readonly string[] {
   migrateCodexConfigRecords(env);
-  migrateJsonConfigRecords(env);
+  // Cloud hook retirement uses only ownership already in the ledger.
+  migrateJsonConfigRecords(env, profile === 'cloud' ? [join(requireHome(env), '.claude.json')] : undefined);
   if (!readInstallState(env)) return [];
   return removeRetiredOwnedSurfaces(plugins, env, transaction);
 }
@@ -1806,10 +1811,11 @@ function allOrNone(home: string, hosts: readonly SkillHost[], relativePaths: rea
 
 function probeCore(env: NodeJS.ProcessEnv, catalog: SkillSurfaceCatalog, hosts: readonly SkillHost[], refused: readonly string[], profile: InstallProfile): OwnerProbe {
   const home = requireHome(env);
-  const adapters = profile === 'local' ? ([
+  const adapters = ([
     { path: join(home, '.codex', 'hooks.json'), host: 'codex' },
     { path: join(home, '.claude', 'settings.json'), host: 'claude' },
-  ] as const).filter(({ path, host }) => existsSync(path) && adapterHasRequiredProjection(path, host, env)).map(({ path }) => path) : [];
+  ] as const).filter(({ path, host }) =>
+    (profile === 'local' || host === 'codex') && existsSync(path) && adapterHasRequiredProjection(path, host, env)).map(({ path }) => path);
   const fleet = completeAgentFleetEvidence(home);
   const coreFacades = ownedProbeSkills(catalog, 'core', profile).filter(pkg => pkg.kind === 'facade');
   return probe({
@@ -1818,7 +1824,7 @@ function probeCore(env: NodeJS.ProcessEnv, catalog: SkillSurfaceCatalog, hosts: 
     // The mutation guard is an in-process handler bundled in the canonical copy.
     'guards': allOrNone(home, hosts, ['src/cli/hook/mutation-guard.ts', 'scripts/contract-worktree.sh'], env),
     'handoff': canonicalEvidence(home, hosts, ['references/handoff.md'], env),
-    ...(profile === 'local' ? { 'host-adapters': adapters } : {}),
+    ...(profile === 'local' || adapters.length > 0 ? { 'host-adapters': adapters } : {}),
     'workflow': canonicalEvidence(home, hosts, ['src/core/workflow/profile.ts'], env),
     'core-skills': completeHostSkillSetEvidence(home, hosts, coreFacades, env, refused),
     'agent-fleet': fleet,

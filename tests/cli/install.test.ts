@@ -1408,6 +1408,88 @@ describe('cloud hook adapters', () => {
     expect(fs.existsSync(settings)).toBe(false);
   }));
 
+  test('cloud install preserves an unrecorded Stop hook with a released command', () => withProfileHome((env, rh) => {
+    const settings = path.join(env.HOME!, '.claude', 'settings.json');
+    const hook = { type: 'command', command: 'HOOK_HOST=claude repo-harness hook Stop --route default' };
+    const original = `${JSON.stringify({ hooks: { Stop: [{ hooks: [hook] }] } }, null, 2)}\n`;
+    fs.mkdirSync(path.dirname(settings));
+    fs.writeFileSync(settings, original);
+
+    const preview = rh(...installArgs, 'cloud', '--dry-run', '--json');
+    expect(preview.status, preview.stdout + preview.stderr).toBe(0);
+    expect(JSON.parse(preview.stdout).host_config.items).toEqual([]);
+
+    const cloud = rh(...installArgs, 'cloud');
+    expect(cloud.status, cloud.stdout + cloud.stderr).toBe(0);
+    expect(fs.readFileSync(settings, 'utf8')).toBe(original);
+    const update = runTransactionalRuntimeRefresh({
+      target: 'claude', env, cwd: env.HOME, updateMode: true, installCli: false, externalSkills: false,
+    });
+    expect(update.exitCode, update.stdout + update.stderr).toBe(0);
+    expect(fs.readFileSync(settings, 'utf8')).toBe(original);
+    expect(openHostConfigGate({ env }).recorded(settings)).toEqual([]);
+  }));
+
+  test('cloud previews show intact hook removal alongside a kept edited status line', () => withProfileHome((env, rh) => {
+    const settings = path.join(env.HOME!, '.claude', 'settings.json');
+    const stop = 'hooks.Stop[default]';
+    const gate = openHostConfigGate({ env });
+    gate.apply([{ path: settings, fragments: [
+      { owner: 'core', selector: stop, kind: 'add', strategy: jsonFragment, value: buildManagedHooks('claude', env).Stop![0] },
+      { owner: 'core', selector: 'statusLine', kind: 'add', strategy: jsonFragment, value: managedStatusLine(env) },
+    ] }]);
+    const installed = fs.readFileSync(settings, 'utf8');
+    const edit = jsonFragment.apply(installed, 'statusLine', { type: 'command', command: 'echo custom status' });
+    const before = installed.slice(0, edit.at) + edit.inserted + installed.slice(edit.at + edit.removed.length);
+    fs.writeFileSync(settings, before);
+
+    recordPluginSelection(env, [], [], 'cloud');
+    for (const args of [[...installArgs, 'cloud'], ['update', '--target', 'claude']]) {
+      const preview = rh(...args, '--dry-run', '--json');
+      expect(preview.status, preview.stdout + preview.stderr).toBe(0);
+      expect(JSON.parse(preview.stdout).host_config.items).toEqual(expect.arrayContaining([
+        { path: settings, selector: 'statusLine', action: 'host_config_user_value_kept' },
+        { path: settings, selector: stop, action: 'remove' },
+      ]));
+    }
+    expect(fs.readFileSync(settings, 'utf8')).toBe(before);
+  }));
+
+  test('Antigravity install dry-run refuses the cloud profile', () => withProfileHome((env, rh) => {
+    recordPluginSelection(env, [], [], 'cloud');
+    const preview = rh('install', '--target', 'antigravity', '--dry-run', '--json');
+    expect(preview.status).not.toBe(0);
+    expect(preview.stderr).toContain('The cloud profile has no hook adapters.');
+    expect(fs.existsSync(path.join(env.HOME!, '.gemini', 'config', 'hooks.json'))).toBe(false);
+  }));
+
+  test.skipIf(process.platform === 'win32')('cloud updates refresh recorded Antigravity rules and skills with hooks off', () => withProfileHome((env, rh) => {
+    const local = rh('install', '--target', 'antigravity');
+    expect(local.status, local.stdout + local.stderr).toBe(0);
+    const config = path.join(env.HOME!, '.gemini', 'config');
+    const hooks = path.join(config, 'hooks.json');
+    const rules = path.join(config, 'AGENTS.md');
+    const skill = path.join(config, 'skills', 'repo-harness-check');
+    fs.unlinkSync(hooks);
+    recordPluginSelection(env, [], [], 'cloud');
+
+    for (const refresh of [
+      () => runTransactionalRuntimeRefresh({ env, cwd: env.HOME, updateMode: true, installCli: false, reportLanguage: 'en', externalSkills: false }),
+      () => {
+        const result = rh('update', '--target', 'antigravity', '--no-hooks', '--report-language', 'en');
+        return { exitCode: result.status, stdout: result.stdout, stderr: result.stderr };
+      },
+    ]) {
+      fs.unlinkSync(rules);
+      fs.unlinkSync(skill);
+      const result = refresh();
+      expect(result.exitCode, result.stdout + result.stderr).toBe(0);
+      expect(fs.existsSync(hooks)).toBe(false);
+      expect(fs.readFileSync(rules, 'utf8')).toContain('<!-- BEGIN: repo-harness global-working-rules -->');
+      expect(fs.lstatSync(skill).isSymbolicLink()).toBe(true);
+    }
+  }), 60_000);
+
   test('switching to cloud removes ledger-owned Claude adapters and preserves system and unowned hooks', () => withProfileHome((env, rh) => {
     const home = env.HOME!;
     const settings = path.join(home, '.claude', 'settings.json');

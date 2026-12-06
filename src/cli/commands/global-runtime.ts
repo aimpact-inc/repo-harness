@@ -74,6 +74,7 @@ import {
 } from "../../effects/runtime/protected-helper-platform";
 import {
   CANDIDATE_RECONCILIATION_PROTOCOL,
+  CLOUD_MAINTENANCE_HANDOFF_ENV,
   STAGED_SKILLS_HANDOFF_ENV,
   assertReceiptSelection,
   candidatePackageIdentity,
@@ -943,7 +944,7 @@ function reconcileWithInstalledCandidate(
     cwd,
     target,
     sync_skill: opts.syncSkill !== false,
-    host_adapters: opts.hostAdapters !== false,
+    host_adapters: opts.profile !== 'cloud' && opts.hostAdapters !== false,
     external_skills: opts.externalSkills === true,
     obsidian_skills: opts.obsidianSkills === true,
     // Protocol 3 candidates (0.39.0..0.39.2) require boolean `codegraph`; disable on pinned rollback.
@@ -961,6 +962,9 @@ function reconcileWithInstalledCandidate(
       REPO_HARNESS_RUNTIME_RECONCILIATION_TOKEN: handoff.parentToken,
       // Protocol 3 candidates can ignore the optional default-update intent.
       [STAGED_SKILLS_HANDOFF_ENV]: opts.externalSkills === undefined ? handoff.transactionId : undefined,
+      // Older protocol 3 candidates reject extra request fields. They can run
+      // the host-adapters-off refresh without consuming the maintenance intent.
+      [CLOUD_MAINTENANCE_HANDOFF_ENV]: opts.profile === 'cloud' && opts.hostAdapters !== false ? handoff.transactionId : undefined,
     },
   );
   if (child.status === 'failed') return withStepName(child, CANDIDATE_RECONCILE_STEP, `candidate=${candidate.version}`);
@@ -979,7 +983,7 @@ function reconcileWithInstalledCandidate(
     if (completeRequired && receipt.reconciliation_scope !== 'complete') {
       throw new Error('candidate receipt is partial while full reconciliation was requested');
     }
-    if (completeRequired && receipt.ownership_manifest_digest === null) {
+    if (receipt.reconciliation_scope === 'complete' && receipt.ownership_manifest_digest === null) {
       throw new Error('candidate receipt omitted the ownership ledger digest');
     }
     if (opts.profile === 'cloud' && Object.keys(receipt.adapter_projection_digests).length !== 0) {
@@ -1991,9 +1995,9 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
     }
   }
 
-  const refreshAntigravity = profile === 'local' && updateMode && target === 'both' && hasRecordedAntigravityState(env, false);
+  const refreshAntigravity = updateMode && target === 'both' && hasRecordedAntigravityState(env, false);
   if (refreshAntigravity) {
-    const antigravity = refreshAntigravityRuntime(env, opts);
+    const antigravity = refreshAntigravityRuntime(env, { ...opts, hostAdapters });
     steps.push(antigravity);
     if (antigravity.status === 'failed') return finalizeRuntimeResult(steps);
   }
@@ -2073,7 +2077,7 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
   }
 
   // One-shot migration strictly in `rh update`: remove unchanged rh-recorded CodeGraph host entries for the selected target inside the file transaction.
-  if (updateMode && hostAdapters && opts.transaction !== undefined && steps.every((step) => step.status !== "failed")) {
+  if (updateMode && opts.hostAdapters !== false && opts.transaction !== undefined && steps.every((step) => step.status !== "failed")) {
     const retirement = retireCodegraphHostConfigStep(env, opts.transaction, target);
     if (retirement) {
       steps.push(retirement);

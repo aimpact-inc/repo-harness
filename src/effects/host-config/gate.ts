@@ -205,6 +205,8 @@ export interface HostConfigRevertEntry {
   readonly action: 'removed' | 'restored' | 'text_removed' | 'released' | 'already_absent' | 'kept_edited' | 'failed';
   /** The selectors of the fragments that stay in a kept file. */
   readonly kept?: readonly string[];
+  /** The selectors whose text changes in a file that also keeps edited fragments. */
+  readonly changed?: readonly string[];
   /** The vault copy of the file that rh replaced, when a kept record has one: the user's way back. */
   readonly vault?: string;
   /**
@@ -2000,6 +2002,7 @@ interface FragmentRevert {
   readonly content: string;
   readonly removed: readonly FragmentRecord[];
   readonly kept: readonly string[];
+  readonly changed: readonly string[];
   /** Records that went with no edit, since their text was already at the inverse: the user changed the file there. */
   readonly atInverse: number;
   /** An edit set text back from the backup; with none, the revert only took out rh's added text. */
@@ -2018,6 +2021,7 @@ interface FragmentRevert {
 function revertFragments(fileFormat: FileFormat | undefined, content: string, records: readonly FragmentRecord[], all: readonly FragmentRecord[], backup: string | null): FragmentRevert {
   const removed: FragmentRecord[] = [];
   const kept: string[] = [];
+  const changed: string[] = [];
   let atInverse = 0;
   let restored = false;
   for (const record of records) {
@@ -2036,11 +2040,12 @@ function revertFragments(fileFormat: FileFormat | undefined, content: string, re
       continue;
     }
     const edit = record.kind === 'add' ? format.remove(content, record.selector, all) : format.restore(content, record.selector, backup!, all);
+    if (edit.removed !== edit.inserted) changed.push(record.selector);
     content = content.slice(0, edit.at) + edit.inserted + content.slice(edit.at + edit.removed.length);
     removed.push(record);
     restored ||= record.kind !== 'add';
   }
-  return { content, removed, kept, atInverse, restored };
+  return { content, removed, kept, changed, atInverse, restored };
 }
 
 /**
@@ -2133,23 +2138,25 @@ function planRevertWrite(input: FileRevertInput): FileRevertPlan {
   const result = revertFragments(format, original, own, all, input.hasBackup ? decode(input.backup(), path) : null);
   const removed = new Set(result.removed);
   const remaining = all.filter((entry) => !removed.has(entry));
-  const changed = result.content !== original;
+  const textChanged = result.content !== original;
   const content = Buffer.from(result.content, 'utf8');
-  const withKept = (action: HostConfigRevertEntry['action']): HostConfigRevertEntry => result.kept.length ? { path, action, kept: result.kept } : { path, action };
+  const withKept = (action: HostConfigRevertEntry['action']): HostConfigRevertEntry => result.kept.length
+    ? { path, action, kept: result.kept, ...(textChanged ? { changed: result.changed } : {}) }
+    : { path, action };
   if (input.preserveContainer && !remaining.length) {
-    return { entry: withKept(changed ? 'text_removed' : 'released'), write: changed ? { kind: 'replace', content, restores: false } : null, record: 'drop', removed: result.removed };
+    return { entry: withKept(textChanged ? 'text_removed' : 'released'), write: textChanged ? { kind: 'replace', content, restores: false } : null, record: 'drop', removed: result.removed };
   }
   if (filtered || result.kept.length || remaining.length) {
     // The file keeps its record; `committed` follows the write, and an outside edit stays recorded.
-    const action = result.kept.length || !removed.size ? 'kept_edited' : changed ? 'text_removed' : 'released';
-    return { entry: withKept(action), write: changed ? { kind: 'replace', content, restores: result.restored } : null, record: changed ? 'update' : 'keep', removed: result.removed };
+    const action = result.kept.length || !removed.size ? 'kept_edited' : textChanged ? 'text_removed' : 'released';
+    return { entry: withKept(action), write: textChanged ? { kind: 'replace', content, restores: result.restored } : null, record: textChanged ? 'update' : 'keep', removed: result.removed };
   }
   // A changed file with no fragment to take out (a created file) stays with its record.
   if (!removed.size && !(kind === 'text_block' && !input.hasBackup)) return { entry: withKept('kept_edited'), write: null, record: 'keep', removed: [] };
   // An outside edit or a fragment the user already removed leaves the file in the user's control.
   const empty = kind === 'created' && !input.externalChange && result.atInverse === 0 && all.some((record) => fragmentFormat(format, record.selector)?.empty(result.content) === true);
-  const write = empty ? { kind: 'remove' as const } : changed ? { kind: 'replace' as const, content, restores: result.restored } : null;
-  return { entry: withKept(empty ? 'removed' : changed ? 'text_removed' : 'released'), write, record: 'drop', removed: result.removed };
+  const write = empty ? { kind: 'remove' as const } : textChanged ? { kind: 'replace' as const, content, restores: result.restored } : null;
+  return { entry: withKept(empty ? 'removed' : textChanged ? 'text_removed' : 'released'), write, record: 'drop', removed: result.removed };
 }
 
 /**

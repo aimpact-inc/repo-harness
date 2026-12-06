@@ -304,7 +304,7 @@ function adoption(path: string, content: string, fragments: readonly OldFragment
 }
 
 /** Plan the migration without writing; null when no old record is left. `only` limits it to some of the files. */
-export function planJsonConfigMigration(env: NodeJS.ProcessEnv, only?: readonly string[]): JsonConfigMigration | null {
+export function planJsonConfigMigration(env: NodeJS.ProcessEnv, only?: readonly string[], options: { adoptHooks?: boolean } = {}): JsonConfigMigration | null {
   const home = hostConfigurationRoot(env);
   const paths = jsonPaths(home, only);
   const receipt = receiptFragments(readRawConfigurationReceipt(home), paths.all, configurationReceiptPath(home));
@@ -318,7 +318,8 @@ export function planJsonConfigMigration(env: NodeJS.ProcessEnv, only?: readonly 
     const projection = manifestFragments(manifest, path, content);
     const fromReceipt = receipt.byPath.get(path) ?? [];
     // A receipt entry is the older and more exact record of its fragment.
-    const old = [...fromReceipt, ...projection.fragments.filter((fragment) => !fromReceipt.some((entry) => entry.selector === fragment.selector)), ...taggedFragments(manifest, path, content, paths.hooks.get(path))];
+    const hooks = options.adoptHooks === false ? [] : taggedFragments(manifest, path, content, paths.hooks.get(path));
+    const old = [...fromReceipt, ...projection.fragments.filter((fragment) => !fromReceipt.some((entry) => entry.selector === fragment.selector)), ...hooks];
     const adopted = adoption(path, content, old, projection.changed, paths.root);
     if (adopted) files.push({ path, adoption: adopted });
   }
@@ -327,8 +328,8 @@ export function planJsonConfigMigration(env: NodeJS.ProcessEnv, only?: readonly 
 }
 
 /** Run the migration once: the ledger records come first, then the old records go. A later run finds none. */
-export function migrateJsonConfigRecords(env: NodeJS.ProcessEnv, only?: readonly string[]): void {
-  const migration = planJsonConfigMigration(env, only);
+export function migrateJsonConfigRecords(env: NodeJS.ProcessEnv, only?: readonly string[], options?: { adoptHooks?: boolean }): void {
+  const migration = planJsonConfigMigration(env, only, options);
   if (!migration) return;
   const gate = openHostConfigGate({ env });
   for (const file of migration.files) gate.adopt(file.path, file.adoption);

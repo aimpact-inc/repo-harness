@@ -566,7 +566,7 @@ describe('Pi package and skill installation', () => {
       expect(installPiPackage(f.source, true, f.env).created).toBe(true);
       const { entry, aliases } = piAliases(f);
       f.setPackages(['npm:other-package', ...(beside ? [entry] : []), aliases[index]]);
-      prepareInstallSelectionSwitch(away, f.env, join(f.root, 'transaction'));
+      prepareInstallSelectionSwitch(away, f.env, join(f.root, 'transaction'), 'local');
       expect([f.packages(), f.argv().filter(args => args[0] === 'remove'), ownedPiPackages(f.env)]).toEqual([['npm:other-package', aliases[index]], [], []]);
     });
     fixture(f => {
@@ -574,7 +574,7 @@ describe('Pi package and skill installation', () => {
       expect(installPiPackage(f.source, true, f.env).created).toBe(true);
       editRecordedText(f, piAliases(f).entry);
       const before = readFileSync(f.settings);
-      expect(() => prepareInstallSelectionSwitch(away, f.env, join(f.root, 'transaction'))).toThrow(`refusing plugin switch because managed surface drifted: ${f.source}`);
+      expect(() => prepareInstallSelectionSwitch(away, f.env, join(f.root, 'transaction'), 'local')).toThrow(`refusing plugin switch because managed surface drifted: ${f.source}`);
       expect(readFileSync(f.settings).equals(before)).toBe(true);
     });
   });
