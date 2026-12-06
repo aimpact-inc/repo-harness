@@ -324,15 +324,17 @@ describe("skill-surface catalog: the real manifest.json on disk", () => {
   });
 
   // Current closed catalog excludes the retired headless plan skill.
-  test("covers all 24 repo-owned entries plus the 8 external skills (32 packages)", () => {
+  test("covers all 24 repo-owned entries plus the 4 external skills (28 packages)", () => {
     if (resolution.status !== "valid") throw new Error("expected valid catalog");
-    expect(resolution.catalog.packages.length).toBe(32);
+    expect(resolution.catalog.packages.length).toBe(28);
+    expect(resolution.catalog.packages.some((p) => p.provider === "tw93/Waza")).toBe(false);
+    expect(existsSync(join(ROOT, "src/core/skill-surface/waza-shared-rules.json"))).toBe(false);
     const repoOwned = resolution.catalog.packages.filter((p) => p.kind !== "external");
     expect(repoOwned.length).toBe(24);
     expect(repoOwned.map(p => p.name)).not.toContain("claude-plan");
     const external = resolution.catalog.packages.filter((p) => p.kind === "external");
     expect(external.map((p) => p.name).sort()).toEqual([
-      "check", "health", "herdr", "hunt", "mermaid", "obsidian-cli", "obsidian-markdown", "think",
+      "herdr", "mermaid", "obsidian-cli", "obsidian-markdown",
     ]);
   });
 
@@ -466,9 +468,9 @@ describe("skill-surface catalog: target post-cutover discovery matrix", () => {
     });
   });
 
-  test("externalSkillsForSelection: core gets Waza and Mermaid while the Obsidian companions stay explicit-only", () => {
-    expect(externalSkillsForSelection(catalog, [])).toEqual(["think", "hunt", "check", "health", "mermaid"]);
-    expect(externalSkillsForSelection(catalog, PLUGIN_IDS)).toEqual(["think", "hunt", "check", "health", "mermaid"]);
+  test("externalSkillsForSelection: Mermaid is the only external skill projected by plugin selection", () => {
+    expect(externalSkillsForSelection(catalog, [])).toEqual(["mermaid"]);
+    expect(externalSkillsForSelection(catalog, PLUGIN_IDS)).toEqual(["mermaid"]);
     expect(externalSkillsForSelection(catalog, undefined)).toContain("obsidian-markdown");
   });
 
@@ -528,14 +530,14 @@ describe("skill-surface catalog: target post-cutover discovery matrix", () => {
       "repo-harness-orchestrator", "repo-harness-advisor", "repo-harness-seat-handoff",
     ]);
     expect(externalSkills).toEqual([
-      "repo-harness-cross-review", "repo-harness-herdr-portal", "herdr", "think", "hunt", "check", "health", "mermaid",
+      "repo-harness-cross-review", "repo-harness-herdr-portal", "herdr", "mermaid",
       "obsidian-markdown", "obsidian-cli",
     ]);
   });
 
   test("selectionOwnedSkillNames matches the provider-skill + selection-projected external set", () => {
     expect([...selectionOwnedSkillNames(catalog)].sort()).toEqual(
-      ["think", "hunt", "check", "health", "mermaid", "repo-harness-cross-review", "repo-harness-herdr-portal"].sort(),
+      ["mermaid", "repo-harness-cross-review", "repo-harness-herdr-portal"],
     );
   });
 });

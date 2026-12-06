@@ -2981,7 +2981,7 @@ describe('skill projection ownership', () => {
   }));
 
   for (const acquisition of ['unrecorded', 'gate-created', 'another-owner'] as const) {
-    test('Waza link ownership stays with its producer: ' + acquisition, () => withHome(env => {
+    test('install selection preserves Waza links: ' + acquisition, () => withHome(env => {
       writeManagedHostSurfaces(env, ALL_PLUGINS);
       const paths = ['.codex', '.claude'].map(host => join(env.HOME!, host, 'skills/think'));
       for (const path of paths) rmSync(path, { recursive: true, force: true });
@@ -2993,8 +2993,9 @@ describe('skill projection ownership', () => {
       }
       applyInstallSelection('all', ALL_PLUGINS, env);
       for (const path of paths) {
-        if (acquisition === 'unrecorded') expect(ownedPath(env, path)).toBeNull();
-        else expect(ownedPath(env, path)?.owner).toBe(acquisition === 'gate-created' ? 'core' : 'product');
+        // Only a historical core record remains supported after Waza leaves the catalog.
+        if (acquisition === 'gate-created') expect(ownedPath(env, path)?.owner).toBe('core');
+        else expect(ownedPath(env, path)).toBeNull();
         if (acquisition !== 'gate-created') expect(() => openHostConfigGate({ env }).writePaths([{ path, owner: 'core', entry: { type: 'symlink', target: source } }])).toThrow();
         expect(readlinkSync(path)).toBe(source);
       }
