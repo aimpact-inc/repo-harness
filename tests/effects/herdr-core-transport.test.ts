@@ -13,8 +13,8 @@ import {
   advisorTimerHostPorts, attentionHostPorts, boardHostPorts, boardSeatTerminals,
 } from '../../src/effects/terminal/herdr-board-ports';
 import {
-  HerdrCoreError, hcEvents, hcGet, hcKill, hcLabel, hcList, hcListAsync,
-  hcRead, hcRm, hcRun, hcKeys, hcSend, hcServerStatusAsync, hcWait, type HcStreamItem,
+  HerdrCoreError, hcEvents, hcGet, hcKill, hcLabel, hcList, hcListAsync, hcListTerminals,
+  hcRead, hcReadCapacityObservation, hcRm, hcRun, hcKeys, hcSend, hcServerStatusAsync, hcWait, type HcStreamItem,
 } from '../../src/effects/terminal/herdr-core';
 import { RH_LABEL, RH_NOTIFY_LABELS, RH_NOTIFY_RELAY, type HcLabels } from '../../src/effects/terminal/herdr-labels';
 import { NOTIFY_SECRET_KEYS } from '../../src/core/decision/notify-secret-keys';
@@ -233,14 +233,98 @@ posixTest('boardSeatTerminals and boardHostPorts expose foreground_cwd separatel
     { address: 't5', cwd: '/Users/dev', foreground_cwd: null },
   ]);
 
-  const host = fake('ok', withForeground, { ls: { hidden_finished: 0, terminals: [{ address: 't4', agent: 'claude', state: 'live', turn: 2 }] }, get: withForeground });
+  const host = fake('ok', withForeground, {
+    ls: { hidden_finished: 0, terminals: [{ address: 't4', agent: 'claude', state: 'live', turn: 2 }] },
+    connect: { jsonrpc: '2.0', id: 1, result: { hidden_finished: 0, machines: [], terminals: [withForeground] } },
+  });
   const observed = boardHostPorts({ env: host.env }).seatTerminals('1186405141');
   expect(observed.status === 'observed' && observed.terminals.map(row => ({ address: row.address, cwd: row.cwd, foreground_cwd: row.foreground_cwd })))
     .toEqual([{ address: 't4', cwd: '/Users/dev', foreground_cwd: '/private/tmp/repo-harness-wt-3738-reap' }]);
 });
 
+posixTest('hcListTerminals batches full terminals over hc connect, filters remotes, strips secrets, and fails closed', () => {
+  const root = tmpWorkspace('hc-connect-list'); roots.push(root);
+  const bin = join(root, 'bin');
+  const reqLog = join(root, 'req.jsonl');
+  const envLog = join(root, 'env.log');
+  mkdirSync(bin);
+  writeFileSync(reqLog, '');
+  writeFileSync(envLog, '');
+  writeFileSync(join(bin, 'hc'), `#!${process.execPath}
+const fs = require('fs');
+fs.appendFileSync(${JSON.stringify(envLog)}, Object.keys(process.env).join('\\n') + '\\n');
+const input = fs.readFileSync(0, 'utf8').trim();
+fs.appendFileSync(${JSON.stringify(reqLog)}, input + '\\n');
+const mode = process.env.CONNECT_MODE || 'ok';
+if (mode === 'rpc-error') {
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: 1, error: { code: -32000, message: 'no core', data: { kind: 'not_found' } } }) + '\\n');
+  process.exit(0);
+}
+if (mode === 'raw') {
+  process.stdout.write(process.env.CONNECT_RAW || '');
+  process.exit(0);
+}
+const req = JSON.parse(input);
+process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: JSON.parse(process.env.CONNECT_RESULT || '{}') }) + '\\n');
+`);
+  chmodSync(join(bin, 'hc'), 0o755);
+  const baseEnv: NodeJS.ProcessEnv = { PATH: `${bin}:/bin:/usr/bin` };
+
+  const secretEnv: NodeJS.ProcessEnv = { ...baseEnv, OSC7577_TOKEN: 'secret-osc' };
+  for (const key of NOTIFY_SECRET_KEYS) secretEnv[key] = 'secret-val';
+  const okResult = {
+    hidden_finished: 0,
+    machines: [],
+    terminals: [
+      TERMINAL,
+      { ...TERMINAL, address: 'mini-cf/t11' },
+      { address: 'lab/odd?terminal', labels: null },
+    ],
+  };
+  const listed = hcListTerminals(RH_NOTIFY_LABELS, { env: { ...secretEnv, CONNECT_RESULT: JSON.stringify(okResult) }, all: true });
+  expect(listed).toEqual([{
+    address: 't4', name: 'rh-worker', state: 'live',
+    labels: { 'repo-harness.role': 'notify-relay' },
+    status: { state: 'idle', app: 'repo-harness', kind: null },
+    turn: 2, pid: 9, foreground: { pid: 9, name: 'claude', argv: ['claude'], cwd: '/w' }, reason: null,
+  }]);
+  expect(JSON.parse(readFileSync(reqLog, 'utf8').trim())).toEqual({
+    jsonrpc: '2.0', id: 1, method: 'terminal.list', params: { all: true, labels: { 'repo-harness.notify': 'on' } },
+  });
+  const leakedKeys = readFileSync(envLog, 'utf8').split('\n').filter(Boolean);
+  expect(leakedKeys).not.toContain('OSC7577_TOKEN');
+  for (const key of NOTIFY_SECRET_KEYS) expect(leakedKeys).not.toContain(key);
+
+  // Refuses invalid/non-repo-harness label filter before spawning.
+  const beforeCount = readFileSync(reqLog, 'utf8').trim().split('\n').filter(Boolean).length;
+  expect(failure(() => hcListTerminals({}, { env: baseEnv })).reason).toBe('invalid_labels');
+  expect(readFileSync(reqLog, 'utf8').trim().split('\n').filter(Boolean).length).toBe(beforeCount);
+
+  // Refuses local terminal without repo-harness label (`unowned`).
+  const unownedResult = { hidden_finished: 0, machines: [], terminals: [{ ...TERMINAL, labels: {} }] };
+  expect(failure(() => hcListTerminals(RH_NOTIFY_LABELS, { env: { ...baseEnv, CONNECT_RESULT: JSON.stringify(unownedResult) } })).reason).toBe('unowned');
+
+  // Maps JSON-RPC error.data.kind and message.
+  const rpcErr = failure(() => hcListTerminals(RH_NOTIFY_LABELS, { env: { ...baseEnv, CONNECT_MODE: 'rpc-error' } }));
+  expect([rpcErr.reason, rpcErr.kind]).toEqual(['failed', 'not_found']);
+  expect(rpcErr.message).toContain('no core');
+
+  // Fails closed on invalid JSON, wrong envelope, extra lines, or non-object result.
+  for (const raw of [
+    'not json\n',
+    '{"jsonrpc":"2.0","id":2,"result":{"terminals":[]}}\n',
+    '{"jsonrpc":"2.0","id":1,"result":{"terminals":[]}}\n{"jsonrpc":"2.0","id":1,"result":{"terminals":[]}}\n',
+    '{"jsonrpc":"2.0","id":1,"result":null}\n',
+  ]) {
+    expect(failure(() => hcListTerminals(RH_NOTIFY_LABELS, { env: { ...baseEnv, CONNECT_MODE: 'raw', CONNECT_RAW: raw } })).reason).toBe('invalid_response');
+  }
+});
+
 posixTest('boardHostPorts.liveChildParents reads live die_with_parent children without label ownership and fails closed on invalid or disconnected answers', () => {
-  const makeChildHc = (lsReply: unknown, gets: Readonly<Record<string, unknown>>, options: { failLs?: boolean; failGet?: string } = {}) => {
+  const makeChildHc = (
+    listReply: unknown,
+    options: { failExit?: boolean; rpcError?: { readonly kind: string; readonly message: string } } = {},
+  ) => {
     const root = tmpWorkspace('hc-children'); roots.push(root);
     const bin = join(root, 'bin');
     const log = join(root, 'calls.jsonl');
@@ -250,16 +334,14 @@ posixTest('boardHostPorts.liveChildParents reads live die_with_parent children w
 const fs = require('fs');
 const args = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + '\\n');
-if (args[0] === 'ls') {
-  if (${JSON.stringify(options.failLs === true)}) { process.stderr.write(JSON.stringify({ error: { kind: 'failed', message: 'ls failed' } })); process.exit(1); }
-  const out = ${JSON.stringify(lsReply)};
-  process.stdout.write(typeof out === 'string' ? out : JSON.stringify(out));
-} else if (args[0] === 'get') {
-  const target = args.at(-1);
-  if (target === ${JSON.stringify(options.failGet ?? null)}) { process.stderr.write(JSON.stringify({ error: { kind: 'not_found', message: 'gone' } })); process.exit(3); }
-  const table = ${JSON.stringify(gets)};
-  const reply = table[target];
-  process.stdout.write(typeof reply === 'string' ? reply : JSON.stringify(reply));
+if (args[0] === 'connect') {
+  const req = JSON.parse(fs.readFileSync(0, 'utf8').trim());
+  if (req.method !== 'terminal.list' || req.params?.all !== false) process.exit(4);
+  if (${JSON.stringify(options.failExit === true)}) { process.stderr.write(JSON.stringify({ error: { kind: 'failed', message: 'connect failed' } })); process.exit(1); }
+  const rpcError = ${JSON.stringify(options.rpcError ?? null)};
+  if (rpcError) { process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, error: { code: -32000, message: rpcError.message, data: { kind: rpcError.kind } } }) + '\\n'); process.exit(0); }
+  const out = ${JSON.stringify(listReply)};
+  process.stdout.write((typeof out === 'string' ? out : JSON.stringify({ jsonrpc: '2.0', id: req.id, result: out })) + '\\n');
 } else {
   process.exit(2);
 }
@@ -270,73 +352,57 @@ if (args[0] === 'ls') {
     return { env, calls };
   };
 
-  const lsTerminals = [
-    { address: 't1', state: 'live', turn: 0 },
-    { address: 't2', state: 'live', parent: 't1', turn: 0 },
-    { address: 'mini-cf/t7', state: 'live', parent: 't3', turn: 0 },
-    { address: 't4', state: 'live', parent: 't5', turn: 0 },
-    { address: 't6', state: 'finished', parent: 't5', turn: 0 },
-    { address: 't8', state: 'live', parent: 't9', turn: 0 },
-    { address: 'mini-cf/t10', state: 'live', parent: 'peer/t5', turn: 0 },
-    { address: 't11', state: 'live', parent: 't99', turn: 0 },
+  const listTerminals = [
+    { address: 't1', state: 'live', parent: null, die_with_parent: false, labels: {} },
+    { address: 't2', state: 'live', parent: 't1', die_with_parent: true, labels: {} },
+    { address: 'mini-cf/t7', state: 'live', parent: 't3', die_with_parent: true, labels: {} },
+    { address: 't4', state: 'live', parent: 't5', die_with_parent: false, labels: {} },
+    { address: 't6', state: 'finished', parent: 't5', die_with_parent: true, labels: {} },
+    { address: 't8', state: 'finished', parent: 't9', die_with_parent: true, labels: {} },
+    { address: 'mini-cf/t10', state: 'live', parent: 'peer/t5', die_with_parent: true, labels: {} },
+    { address: 't11', state: 'live', parent: 't99', die_with_parent: true, labels: {} },
   ];
-  const gets = {
-    t2: { address: 't2', state: 'live', parent: 't1', die_with_parent: true, labels: {} },
-    'mini-cf/t7': { address: 'mini-cf/t7', state: 'live', parent: 't3', die_with_parent: true, labels: {} },
-    t4: { address: 't4', state: 'live', parent: 't5', die_with_parent: false, labels: {} },
-    t8: { address: 't8', state: 'finished', parent: 't9', die_with_parent: true, labels: {} },
-  };
 
-  // Omitted machines field is valid; only live rows whose exact parent is a candidate trigger hc get.
-  const withoutMachines = makeChildHc({ hidden_finished: 1, terminals: lsTerminals }, gets);
+  // Omitted machines field is valid; one `hc connect` terminal.list RPC resolves every candidate without per-terminal `hc get`.
+  const withoutMachines = makeChildHc({ hidden_finished: 1, terminals: listTerminals });
   expect(boardHostPorts({ env: withoutMachines.env }).liveChildParents(['t1', 't3', 't5', 't9']))
     .toEqual({ status: 'observed', parents: new Set(['t1', 't3']) });
-  expect(withoutMachines.calls()).toEqual([
-    ['ls', '--json'],
-    ['get', '--json', '--', 't2'],
-    ['get', '--json', '--', 'mini-cf/t7'],
-    ['get', '--json', '--', 't4'],
-    ['get', '--json', '--', 't8'],
-  ]);
+  expect(withoutMachines.calls()).toEqual([['connect']]);
 
   // Connected machines[] entry is valid.
   const withConnectedMachine = makeChildHc({
     hidden_finished: 0,
     machines: [{ name: 'mini-cf', state: 'connected' }],
-    terminals: lsTerminals,
-  }, gets);
+    terminals: listTerminals,
+  });
   expect(boardHostPorts({ env: withConnectedMachine.env }).liveChildParents(['t1', 't3', 't5', 't9']))
     .toEqual({ status: 'observed', parents: new Set(['t1', 't3']) });
 
-  // Unavailable cases: invalid list, invalid addresses, invalid state, disconnected/malformed machines, failed/invalid hc get, invalid candidate.
-  const validLs = { terminals: [{ address: 't2', state: 'live', parent: 't1' }] };
-  const validGet = { t2: { address: 't2', state: 'live', parent: 't1', die_with_parent: true } };
+  // Unavailable cases: failed/malformed connect, invalid addresses, invalid state, disconnected/malformed machines, missing/invalid parent or die_with_parent, invalid candidate.
+  const validList = { terminals: [{ address: 't2', state: 'live', parent: 't1', die_with_parent: true }] };
   const unavailableCases: ReadonlyArray<readonly [string, ReturnType<typeof makeChildHc>, readonly string[]]> = [
-    ['ls failed', makeChildHc(validLs, validGet, { failLs: true }), ['t1']],
-    ['ls not json', makeChildHc('not json', validGet), ['t1']],
-    ['ls missing terminals', makeChildHc({ hidden_finished: 0 }, validGet), ['t1']],
-    ['ls invalid row state', makeChildHc({ terminals: [{ address: 't2', state: 'running', parent: 't1' }] }, validGet), ['t1']],
-    ['ls invalid local address', makeChildHc({ terminals: [{ address: 't1a', state: 'live', parent: 't1' }] }, validGet), ['t1']],
-    ['ls leading slash remote address', makeChildHc({ terminals: [{ address: '/t2', state: 'live', parent: 't1' }] }, validGet), ['t1']],
-    ['ls trailing slash remote address', makeChildHc({ terminals: [{ address: 'mini-cf/', state: 'live', parent: 't1' }] }, validGet), ['t1']],
-    ['ls empty segment remote address', makeChildHc({ terminals: [{ address: 'mini-cf//t2', state: 'live', parent: 't1' }] }, validGet), ['t1']],
-    ['ls whitespace remote address', makeChildHc({ terminals: [{ address: 'mini cf/t2', state: 'live', parent: 't1' }] }, validGet), ['t1']],
-    ['ls NUL remote address', makeChildHc({ terminals: [{ address: 'mini-cf\0/t2', state: 'live', parent: 't1' }] }, validGet), ['t1']],
-    ['ls bad local tail on remote address', makeChildHc({ terminals: [{ address: 'mini-cf/t0', state: 'live', parent: 't1' }] }, validGet), ['t1']],
-    ['ls odd remote address', makeChildHc({ terminals: [{ address: 'lab/odd?terminal', state: 'live', parent: 't1' }] }, validGet), ['t1']],
-    ['ls invalid parent address', makeChildHc({ terminals: [{ address: 't2', state: 'live', parent: 'mini-cf/bad' }] }, validGet), ['t1']],
-    ['machines disconnected', makeChildHc({ ...validLs, machines: [{ name: 'mini-cf', state: 'disconnected' }] }, validGet), ['t1']],
-    ['machines connecting', makeChildHc({ ...validLs, machines: [{ name: 'mini-cf', state: 'connecting' }] }, validGet), ['t1']],
-    ['machines not array', makeChildHc({ ...validLs, machines: 'bad' }, validGet), ['t1']],
-    ['machines entry missing state', makeChildHc({ ...validLs, machines: [{ name: 'mini-cf' }] }, validGet), ['t1']],
-    ['get failed', makeChildHc(validLs, validGet, { failGet: 't2' }), ['t1']],
-    ['get different address', makeChildHc(validLs, { t2: { address: 't99', state: 'live', parent: 't1', die_with_parent: true } }), ['t1']],
-    ['get invalid state', makeChildHc(validLs, { t2: { address: 't2', state: 'other', parent: 't1', die_with_parent: true } }), ['t1']],
-    ['get missing parent', makeChildHc(validLs, { t2: { address: 't2', state: 'live', die_with_parent: true } }), ['t1']],
-    ['get invalid parent', makeChildHc(validLs, { t2: { address: 't2', state: 'live', parent: 'mini-cf/bad', die_with_parent: true } }), ['t1']],
-    ['get missing die_with_parent', makeChildHc(validLs, { t2: { address: 't2', state: 'live', parent: 't1' } }), ['t1']],
-    ['get invalid die_with_parent', makeChildHc(validLs, { t2: { address: 't2', state: 'live', parent: 't1', die_with_parent: 'true' } }), ['t1']],
-    ['invalid candidate address', makeChildHc(validLs, validGet), ['peer/t1']],
+    ['connect exit failed', makeChildHc(validList, { failExit: true }), ['t1']],
+    ['connect rpc error', makeChildHc(validList, { rpcError: { kind: 'not_found', message: 'gone' } }), ['t1']],
+    ['connect not json', makeChildHc('not json'), ['t1']],
+    ['list missing terminals', makeChildHc({ hidden_finished: 0 }), ['t1']],
+    ['list invalid row state', makeChildHc({ terminals: [{ address: 't2', state: 'running', parent: 't1', die_with_parent: true }] }), ['t1']],
+    ['list invalid local address', makeChildHc({ terminals: [{ address: 't1a', state: 'live', parent: 't1', die_with_parent: true }] }), ['t1']],
+    ['list leading slash remote address', makeChildHc({ terminals: [{ address: '/t2', state: 'live', parent: 't1', die_with_parent: true }] }), ['t1']],
+    ['list trailing slash remote address', makeChildHc({ terminals: [{ address: 'mini-cf/', state: 'live', parent: 't1', die_with_parent: true }] }), ['t1']],
+    ['list empty segment remote address', makeChildHc({ terminals: [{ address: 'mini-cf//t2', state: 'live', parent: 't1', die_with_parent: true }] }), ['t1']],
+    ['list whitespace remote address', makeChildHc({ terminals: [{ address: 'mini cf/t2', state: 'live', parent: 't1', die_with_parent: true }] }), ['t1']],
+    ['list NUL remote address', makeChildHc({ terminals: [{ address: 'mini-cf\0/t2', state: 'live', parent: 't1', die_with_parent: true }] }), ['t1']],
+    ['list bad local tail on remote address', makeChildHc({ terminals: [{ address: 'mini-cf/t0', state: 'live', parent: 't1', die_with_parent: true }] }), ['t1']],
+    ['list odd remote address', makeChildHc({ terminals: [{ address: 'lab/odd?terminal', state: 'live', parent: 't1', die_with_parent: true }] }), ['t1']],
+    ['list invalid parent address', makeChildHc({ terminals: [{ address: 't2', state: 'live', parent: 'mini-cf/bad', die_with_parent: true }] }), ['t1']],
+    ['list missing parent', makeChildHc({ terminals: [{ address: 't2', state: 'live', die_with_parent: true }] }), ['t1']],
+    ['machines disconnected', makeChildHc({ ...validList, machines: [{ name: 'mini-cf', state: 'disconnected' }] }), ['t1']],
+    ['machines connecting', makeChildHc({ ...validList, machines: [{ name: 'mini-cf', state: 'connecting' }] }), ['t1']],
+    ['machines not array', makeChildHc({ ...validList, machines: 'bad' }), ['t1']],
+    ['machines entry missing state', makeChildHc({ ...validList, machines: [{ name: 'mini-cf' }] }), ['t1']],
+    ['missing die_with_parent', makeChildHc({ terminals: [{ address: 't2', state: 'live', parent: 't1' }] }), ['t1']],
+    ['invalid die_with_parent', makeChildHc({ terminals: [{ address: 't2', state: 'live', parent: 't1', die_with_parent: 'true' }] }), ['t1']],
+    ['invalid candidate address', makeChildHc(validList), ['peer/t1']],
   ];
   for (const [label, fixture, candidates] of unavailableCases) {
     expect(boardHostPorts({ env: fixture.env }).liveChildParents(candidates).status, label).toBe('unavailable');
@@ -845,6 +911,33 @@ test.skipIf(process.platform === 'win32' || Bun.which('hc') === null)('real hc: 
 
     expect(boardHostPorts({ env }).liveChildParents([parentKeep, parentFree]))
       .toEqual({ status: 'observed', parents: new Set([parentKeep]) });
+
+    // Also verify real `hc connect` batch listing for seats, watchers, and capacity inventory on the same isolated core.
+    const seatAddr = hcRunRaw([
+      '--no-parent',
+      '--label', 'repo-harness.repository=1186405141',
+      '--label', 'repo-harness.seat=worker',
+      '--label', 'repo-harness.issue=4051',
+      '--', '/bin/sh', '-c', 'sleep 30',
+    ]);
+    const watcherAddr = hcRunRaw([
+      '--no-parent',
+      '--label', 'repo-harness.service=attention',
+      '--label', 'repo-harness.repository=1186405141',
+      '--label', 'repo-harness.parent=4045',
+      '--', '/bin/sh', '-c', 'sleep 30',
+    ]);
+    expect(hcListTerminals({ [RH_LABEL.repository]: '1186405141' }, { env }).map(row => row.address).sort())
+      .toEqual([seatAddr, watcherAddr].sort());
+    const seats = boardHostPorts({ env }).seatTerminals('1186405141');
+    expect(seats.status === 'observed' && seats.terminals.map(row => [row.address, row.labels.seat, row.labels.issue]))
+      .toEqual([[seatAddr, 'worker', '4051']]);
+    const watchers = attentionHostPorts({ env }).watchers({ repository: 1186405141, parent: 4045 });
+    expect(watchers.status === 'observed' && watchers.watchers.map(row => [row.address, row.repository, row.parent]))
+      .toEqual([[watcherAddr, '1186405141', '4045']]);
+    const capacity = hcReadCapacityObservation({ env }, [], () => new Map());
+    expect(capacity?.local_inventory_complete).toBe(true);
+    expect(capacity?.workers).toMatchObject([{ machine: null, issue: '4051' }]);
   } finally {
     spawnSync('hc', ['server', 'stop'], { env, encoding: 'utf8' });
   }

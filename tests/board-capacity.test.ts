@@ -623,23 +623,28 @@ rl.createInterface({ input: process.stdin }).on('line', (line) => {
 const fs = require('node:fs');
 const args = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + '\\n');
-if (args[0] === 'ls') {
-  console.log(JSON.stringify({
-    machines: [{ name: 'mini', state: 'connected' }, { name: 'offline-box', state: 'disconnected' }],
-    terminals: ['t1', 't2', 'mini/t1', 'offline-box/t1'].map(address => ({ address, state: 'live' })),
-  }));
-} else if (args[0] === 'get' && ['t1', 'mini/t1'].includes(args.at(-1))) {
-  console.log(JSON.stringify({
-    address: args.at(-1), name: 'worker-secret', state: 'live', turn: 2, pid: 100, foreground: null, reason: null,
+if (args[0] === 'connect') {
+  const req = JSON.parse(fs.readFileSync(0, 'utf8').trim());
+  const worker = (address) => ({
+    address, name: 'worker-secret', state: 'live', turn: 2, pid: 100, foreground: null, reason: null,
     cwd: '/Users/alice/private',
     status: { state: 'working', msg: 'SECRET TERMINAL TEXT' },
     status_ms: 1733392800000,
     labels: { 'repo-harness.seat': 'worker-neon', 'repo-harness.issue': '3976', 'herdr.space': 'sp-1' },
-  }));
-} else if (args[0] === 'get' && args.at(-1) === 't2') {
+  });
   console.log(JSON.stringify({
-    address: 't2', name: 'shell', state: 'live', turn: 1, pid: 101, foreground: null, reason: null,
-    labels: {},
+    jsonrpc: '2.0',
+    id: req.id,
+    result: {
+      hidden_finished: 0,
+      machines: [{ name: 'mini', state: 'connected' }, { name: 'offline-box', state: 'disconnected' }],
+      terminals: [
+        worker('t1'),
+        { address: 't2', name: 'shell', state: 'live', turn: 1, pid: 101, foreground: null, reason: null, labels: {} },
+        worker('mini/t1'),
+        worker('offline-box/t1'),
+      ],
+    },
   }));
 } else {
   process.exit(9);
@@ -678,6 +683,7 @@ console.log(JSON.stringify({
     expect(serialized).not.toContain('SECRET TERMINAL TEXT');
     expect(serialized).not.toContain('/Users/alice/private');
     const calls = readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line) as string[]);
+    expect(calls).toEqual([['connect']]);
     expect(calls.some(call => call[0] === 'read')).toBe(false);
     expect(calls.some(call => call.includes('offline-box/t1'))).toBe(false);
   });
@@ -688,8 +694,8 @@ console.log(JSON.stringify({
   ] as const)('leaves free slots unknown after %s', async (_scenario, list) => {
     const { root, env } = scratchHome({});
     writeFileSync(join(root, 'hc'), `#!/bin/sh
-[ "$1" = ls ] || exit 9
-printf '%s\\n' '${JSON.stringify(list)}'
+[ "$1" = connect ] || exit 9
+printf '{"jsonrpc":"2.0","id":1,"result":%s}\\n' '${JSON.stringify(list)}'
 `, { mode: 0o755 });
     const observedAt = '2026-12-05T10:00:00.000Z';
     const snapshot = await collectLocalCapacitySnapshot(decodeCapacityConfig(undefined), {

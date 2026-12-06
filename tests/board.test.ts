@@ -99,6 +99,11 @@ else if (args[0] === 'ls') {
   const wanted = args.flatMap((arg, at) => (args[at - 1] === '--label' ? [arg.split('=')] : []));
   const list = JSON.parse(readFileSync(process.env.FIXTURES + '/hc-ls.json', 'utf8'));
   console.log(JSON.stringify({ ...list, terminals: list.terminals.filter(row => wanted.every(([key, value]) => labels(row.address)[key] === value)) }));
+} else if (args[0] === 'connect') {
+  const req = JSON.parse(readFileSync(0, 'utf8').trim());
+  const wanted = Object.entries(req.params?.labels ?? {});
+  const terminals = gets.filter(row => wanted.every(([key, value]) => row.labels?.[key] === value));
+  console.log(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { hidden_finished: 0, machines: [], terminals } }));
 } else if (args[0] === 'get') console.log(JSON.stringify(gets.find(get => get.address === args.at(-1))));
 else process.exit(2);
 `;
@@ -4309,7 +4314,7 @@ test('R2 counts every shared file, the changelog fragments included', () => {
 
 // A fake hc for the watcher: every call is logged; `get` answers from FAKE_TERMINALS, `wait` from FAKE_WAITS by address.
 const WATCH_HC = `#!${process.execPath}
-const { appendFileSync } = require('fs');
+const { appendFileSync, readFileSync } = require('fs');
 const args = process.argv.slice(2);
 appendFileSync(process.env.HC_LOG, JSON.stringify(args) + '\\n');
 const terminals = JSON.parse(process.env.FAKE_TERMINALS);
@@ -4318,8 +4323,8 @@ const out = value => console.log(JSON.stringify(value));
 if (args[0] === 'get') {
   // FAKE_FINISH_AT: the address finishes at its nth get call.
   const finishAt = JSON.parse(process.env.FAKE_FINISH_AT || '{}')[address];
-  const gets = require('fs').readFileSync(process.env.HC_LOG, 'utf8').split('\\n').filter(Boolean).map(line => JSON.parse(line)).filter(call => call[0] === 'get' && call.at(-1) === address).length;
-  const killed = require('fs').readFileSync(process.env.HC_LOG, 'utf8').split('\\n').filter(Boolean).map(line => JSON.parse(line)).some(call => call[0] === 'kill' && call.at(-1) === address);
+  const gets = readFileSync(process.env.HC_LOG, 'utf8').split('\\n').filter(Boolean).map(line => JSON.parse(line)).filter(call => call[0] === 'get' && call.at(-1) === address).length;
+  const killed = readFileSync(process.env.HC_LOG, 'utf8').split('\\n').filter(Boolean).map(line => JSON.parse(line)).some(call => call[0] === 'kill' && call.at(-1) === address);
   out({ address, state: killed || (finishAt && gets >= finishAt) ? 'finished' : 'live', turn: 1, labels: { 'repo-harness.seat': 'x' }, ...terminals[address] });
 }
 else if (args[0] === 'send' && process.env.FAKE_SEND_FAIL) { process.stderr.write(JSON.stringify({ error: { kind: 'blocked', message: 'blocked' } })); process.exit(9); }
@@ -4332,6 +4337,19 @@ else if (args[0] === 'wait') out({ terminal: address, turn: 2, ...JSON.parse(pro
 // As the live core: ls --label keeps the rows whose labels carry every pair.
 else if (args[0] === 'ls') out({ terminals: JSON.parse(process.env.FAKE_LS).filter(row => args.every((arg, at) => args[at - 1] !== '--label'
   || (terminals[row.address]?.labels ?? {})[arg.slice(0, arg.indexOf('='))] === arg.slice(arg.indexOf('=') + 1))) });
+else if (args[0] === 'connect') {
+  const req = JSON.parse(readFileSync(0, 'utf8').trim());
+  const wanted = Object.entries(req.params?.labels ?? {});
+  const calls = readFileSync(process.env.HC_LOG, 'utf8').split('\\n').filter(Boolean).map(line => JSON.parse(line));
+  const matched = JSON.parse(process.env.FAKE_LS)
+    .filter(row => wanted.every(([key, value]) => (terminals[row.address]?.labels ?? {})[key] === value))
+    .map(row => {
+      const killed = calls.some(call => call[0] === 'kill' && call.at(-1) === row.address);
+      const base = { address: row.address, state: killed ? 'finished' : (row.state ?? 'live'), turn: 1, labels: { 'repo-harness.seat': 'x' }, ...terminals[row.address] };
+      return killed ? { ...base, state: 'finished' } : base;
+    });
+  out({ jsonrpc: '2.0', id: req.id, result: { hidden_finished: 0, machines: [], terminals: matched } });
+}
 else if (args[0] === 'run') out({ address: 't20', state: 'live' });
 else process.exit(2);
 `;
@@ -5583,7 +5601,7 @@ test('watch service: --watch refuses a terminal without the service labels; star
     return [startAttentionWatch({ parent: 1503, repository_id: 1186405141, repo_root: '/repo', cli: ['bun', 'cli.ts'], host: hc.host }), hc.calls()];
   };
   expect(start([])).toEqual([{ address: 't20', started: true }, [
-    ['ls', '--json', '--label', 'repo-harness.service=attention', '--label', 'repo-harness.repository=1186405141', '--label', 'repo-harness.parent=1503', '--all'],
+    ['connect'],
     ['ls', '--json', '--label', 'repo-harness.repository=1186405141'],
     ['run', '--json', '--bg', '--label', 'repo-harness.service=attention', '--label', 'repo-harness.repository=1186405141', '--label', 'repo-harness.parent=1503',
       '--cwd', '/repo', '--no-parent', '--keep', '--', 'bun', 'cli.ts', 'board', 'attention', '--parent', '1503', '--watch', '--deliver'],
@@ -7561,18 +7579,34 @@ if (args[0] === 'ls') {
     process.stdout.write(JSON.stringify({ terminals: [{ address: 't1', state: 'live', agent: 'claude' }, { address: 't2', state: 'live', agent: 'claude' }, { address: 't3', state: 'live', agent: 'claude' }] }));
   } else {
     const machines = mode === 'disconnected' ? [{ name: 'mini-cf', state: 'disconnected' }] : [{ name: 'mini-cf', state: 'connected' }];
+    process.stdout.write(JSON.stringify({ machines, terminals: [] }));
+  }
+} else if (args[0] === 'connect') {
+  const req = JSON.parse(require('fs').readFileSync(0, 'utf8').trim());
+  const labelFilter = req.params?.labels ?? {};
+  if (Object.keys(labelFilter).length > 0) {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { hidden_finished: 0, machines: [], terminals: Object.values(seats) } }) + '\\n');
+  } else {
+    if (mode === 'fail-get') { process.stderr.write(JSON.stringify({ error: { kind: 'failed', message: 'boom' } })); process.exit(1); }
+    const machines = mode === 'disconnected' ? [{ name: 'mini-cf', state: 'disconnected' }] : [{ name: 'mini-cf', state: 'connected' }];
+    const t20 = mode === 'invalid-get' ? { address: 't20', state: 'live', parent: 't1', labels: {} } : children.t20;
     process.stdout.write(JSON.stringify({
-      machines,
-      terminals: [
-        { address: 't1', state: 'live' }, { address: 't2', state: 'live' }, { address: 't3', state: 'live' },
-        { address: 't20', state: 'live', parent: 't1' },
-        { address: 'mini-cf/t7', state: 'live', parent: 't2' },
-        { address: 't21', state: 'live', parent: 't3' },
-        { address: 't22', state: 'live', parent: 't3' },
-        { address: 't23', state: 'finished', parent: 't3' },
-        { address: 'mini-cf/t9', state: 'live', parent: 'peer/t3' },
-      ],
-    }));
+      jsonrpc: '2.0',
+      id: req.id,
+      result: {
+        hidden_finished: 0,
+        machines,
+        terminals: [
+          ...Object.values(seats),
+          t20,
+          children['mini-cf/t7'],
+          children.t21,
+          children.t22,
+          { address: 't23', state: 'finished', parent: 't3', die_with_parent: true, labels: {} },
+          { address: 'mini-cf/t9', state: 'live', parent: 'peer/t3', die_with_parent: true, labels: {} },
+        ],
+      },
+    }) + '\\n');
   }
 } else if (args[0] === 'get') {
   const addr = args.at(-1);
@@ -7640,11 +7674,15 @@ const args = process.argv.slice(2);
 fs.appendFileSync(process.env.FAKE_HC_LOG, JSON.stringify(args) + '\\n');
 const terminals = {
   t1: { address: 't1', name: 'w1', state: 'live', labels: { 'repo-harness.repository': '1186405141', 'repo-harness.seat': 'worker', 'repo-harness.issue': '3738' },
-    status: { state: 'done' }, status_ms: 1000, turn: 1, cwd: ${JSON.stringify(homeDir)}, pid: 10, foreground: { pid: 10, name: 'zsh', argv: ['zsh'], cwd: ${JSON.stringify(missing1)} }, reason: null },
+    status: { state: 'done' }, status_ms: 1000, turn: 1, cwd: ${JSON.stringify(homeDir)}, pid: 10, foreground: { pid: 10, name: 'zsh', argv: ['zsh'], cwd: ${JSON.stringify(missing1)} }, reason: null, parent: null, die_with_parent: false },
   t2: { address: 't2', name: 'w2', state: 'live', labels: { 'repo-harness.repository': '1186405141', 'repo-harness.seat': 'worker', 'repo-harness.issue': '3739' },
-    status: { state: 'idle' }, status_ms: 1000, turn: 1, cwd: ${JSON.stringify(missing2)}, pid: 11, foreground: { pid: 11, name: 'zsh', argv: ['zsh'], cwd: ${JSON.stringify(missing2)} }, reason: null },
+    status: { state: 'idle' }, status_ms: 1000, turn: 1, cwd: ${JSON.stringify(missing2)}, pid: 11, foreground: { pid: 11, name: 'zsh', argv: ['zsh'], cwd: ${JSON.stringify(missing2)} }, reason: null, parent: null, die_with_parent: false },
 };
 if (args[0] === 'ls') process.stdout.write(JSON.stringify({ terminals: [{ address: 't1', state: 'live', agent: 'claude' }, { address: 't2', state: 'live', agent: 'claude' }] }));
+else if (args[0] === 'connect') {
+  const req = JSON.parse(fs.readFileSync(0, 'utf8').trim());
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { hidden_finished: 0, machines: [], terminals: Object.values(terminals) } }) + '\\n');
+}
 else if (args[0] === 'get') process.stdout.write(JSON.stringify(terminals[args.at(-1)]));
 else if (args[0] === 'kill') {
   const addr = args.at(-1);

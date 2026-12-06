@@ -8,6 +8,7 @@ import { NOTIFY_SECRET_KEYS } from '../../core/decision/notify-secret-keys';
 import { isRemoteHcAddress } from '../../core/terminal/hc-address';
 import { withoutOsc7577Token } from './osc7577';
 import { HERDR_APP_LABEL, RH_LABEL, hasRepoHarnessLabel, isHcAddress, validateRepoHarnessLabels, type HcLabels } from './herdr-labels';
+import { runHcConnectRpc } from './herdr-connect';
 
 /**
  * herdr-core transport: typed `hc` CLI calls with `--json` and its event stream.
@@ -194,9 +195,26 @@ async function invokeAsync(program: HerdrCoreProgram, args: readonly string[], o
   return settle(program, error.code ?? null, error.signal ?? null, stdout, stderr);
 }
 
-/** The one hc executor; it stays private so that every exported call keeps the repo-harness scope. */
+/** The one hc CLI executor; it stays private so that every exported call keeps the repo-harness scope. */
 function hc(subcommand: string, args: readonly string[], options: HerdrCoreOptions): Record<string, unknown> {
   return invoke('hc', [subcommand, '--json', ...args], options);
+}
+
+/** One JSON-RPC 2.0 request over `hc connect` stdin/stdout; stays private beside `hc()` to keep repo-harness scope. */
+function hcConnect(method: string, params: Readonly<Record<string, unknown>>, options: HerdrCoreOptions): Record<string, unknown> {
+  const outcome = runHcConnectRpc({
+    env: environment('hc', options),
+    timeoutMs: timeoutOf(options),
+    maxBuffer: HERDR_CORE_MAX_OUTPUT_BYTES,
+    method,
+    params,
+  });
+  if (outcome.ok) return outcome.result;
+  if (outcome.kind === 'spawn') throw spawnError('hc', outcome.error);
+  if (outcome.kind === 'signal') throw new HerdrCoreError('hc', 'failed', undefined, undefined, `ended by ${outcome.signal}`);
+  if (outcome.kind === 'exit') throw failure('hc', outcome.status, outcome.stderr);
+  if (outcome.kind === 'rpc_error') throw new HerdrCoreError('hc', 'failed', undefined, outcome.errorKind, outcome.message);
+  throw invalidResponse(outcome.detail);
 }
 
 const isString = (value: unknown): value is string => typeof value === 'string';
@@ -315,6 +333,15 @@ function listArgs(labels: HcLabels, options: HcListOptions): string[] {
 /** `hc ls --label`: terminals that carry every label, live only unless `all`. The filter must hold a repo-harness label. */
 export function hcList(labels: HcLabels, options: HcListOptions = {}): HcListTerminal[] {
   return listResult(hc('ls', listArgs(labels, options), options));
+}
+
+/** `hc connect` `terminal.list`: full terminal records carrying every label, live only unless `all`. Requires a repo-harness label. */
+export function hcListTerminals(labels: HcLabels, options: HcListOptions = {}): HcTerminal[] {
+  const validated = validateRepoHarnessLabels(labels);
+  if (!validated.ok) throw new HerdrCoreError('hc', 'invalid_labels', undefined, undefined, validated.detail);
+  const result = hcConnect('terminal.list', { all: options.all === true, labels: Object.fromEntries(validated.entries) }, options);
+  if (!Array.isArray(result.terminals)) throw invalidResponse('terminal.list has no terminals array');
+  return result.terminals.filter(value => !isRemoteTerminal(value)).map(row => ownedTerminal(row));
 }
 
 /** `hcList` without blocking the event loop, for long-running readers such as `operator serve`. */
@@ -569,55 +596,38 @@ function isLocalOrRemoteHcAddress(value: string): boolean {
 }
 
 /**
- * Narrow read-only child lookup for `rh board reap` (#3738): lists all terminals with `hc ls --json`, fails closed if
- * any configured machine is not connected, and calls `hc get` only on live rows whose exact `parent` is a candidate.
- * Skips the repo-harness ownership check because a child terminal may carry no repo-harness label, and returns only
- * the candidate parent addresses that have a live child with `die_with_parent: true`.
+ * Narrow read-only child lookup for `rh board reap` (#3738): lists live terminals in one `hc connect` `terminal.list`
+ * RPC, fails closed if any configured machine is not connected, and returns candidate parents with a live child whose
+ * `die_with_parent` is true. Skips repo-harness label ownership because a child terminal may carry no repo-harness label.
  */
 export function hcReadLiveChildParents(candidates: readonly string[], options: HerdrCoreOptions = {}): BoardLiveChildParentsResultV1 {
   try {
     const candidateSet = new Set(candidates.map(address));
     if (candidateSet.size === 0) return { status: 'observed', parents: new Set<string>() };
-    const list = hc('ls', [], options);
+    const list = hcConnect('terminal.list', { all: false }, options);
     if (list.machines !== undefined) {
-      if (!Array.isArray(list.machines)) throw invalidResponse('ls has an invalid machines array');
+      if (!Array.isArray(list.machines)) throw invalidResponse('terminal.list has an invalid machines array');
       for (const entry of list.machines) {
-        if (!isRecord(entry) || !isString(entry.state)) throw invalidResponse('ls machine entry has an invalid state');
+        if (!isRecord(entry) || !isString(entry.state)) throw invalidResponse('terminal.list machine entry has an invalid state');
         if (entry.state !== 'connected') return { status: 'unavailable', reason: 'hc_machine_disconnected' };
       }
     }
-    if (!Array.isArray(list.terminals)) throw invalidResponse('ls has no terminals array');
-    const liveMatches: string[] = [];
+    if (!Array.isArray(list.terminals)) throw invalidResponse('terminal.list has no terminals array');
+    const parents = new Set<string>();
     for (const row of list.terminals) {
       if (!isRecord(row) || !isString(row.address) || !isLocalOrRemoteHcAddress(row.address)
         || (row.state !== 'live' && row.state !== 'finished')) {
-        throw invalidResponse('ls terminal is missing a valid address or state');
+        throw invalidResponse('terminal.list row is missing a valid address or state');
       }
-      const parent = row.parent;
-      if (parent !== undefined && parent !== null && (!isString(parent) || !isLocalOrRemoteHcAddress(parent))) {
-        throw invalidResponse(`ls terminal ${row.address} has an invalid parent`);
+      const { parent } = row;
+      if (parent === undefined || (parent !== null && (!isString(parent) || !isLocalOrRemoteHcAddress(parent)))) {
+        throw invalidResponse(`terminal ${row.address} is missing or has an invalid parent`);
       }
       if (row.state === 'live' && isString(parent) && candidateSet.has(parent)) {
-        liveMatches.push(row.address);
-      }
-    }
-    const parents = new Set<string>();
-    for (const childAddress of liveMatches) {
-      const detail = hc('get', ['--', childAddress], options);
-      if (!isString(detail.address) || detail.address !== childAddress) {
-        throw invalidResponse(`get returned a mismatched address for ${childAddress}`);
-      }
-      if (detail.state !== 'live' && detail.state !== 'finished') {
-        throw invalidResponse(`terminal ${childAddress} has an invalid state`);
-      }
-      if (detail.parent === undefined || (detail.parent !== null && (!isString(detail.parent) || !isLocalOrRemoteHcAddress(detail.parent)))) {
-        throw invalidResponse(`terminal ${childAddress} is missing or has an invalid parent`);
-      }
-      if (typeof detail.die_with_parent !== 'boolean') {
-        throw invalidResponse(`terminal ${childAddress} is missing or has an invalid die_with_parent`);
-      }
-      if (detail.state === 'live' && detail.die_with_parent && detail.parent !== null && candidateSet.has(detail.parent)) {
-        parents.add(detail.parent);
+        if (typeof row.die_with_parent !== 'boolean') {
+          throw invalidResponse(`terminal ${row.address} is missing or has an invalid die_with_parent`);
+        }
+        if (row.die_with_parent) parents.add(parent);
       }
     }
     return { status: 'observed', parents };
@@ -628,8 +638,8 @@ export function hcReadLiveChildParents(candidates: readonly string[], options: H
 }
 
 /**
- * Read-only Herdr inventory for the capacity snapshot (#3976). Runs `hc ls` first and invokes `readSpaceNames` only
- * after `hc ls` succeeds so unavailable `hc` returns `null` without calling `herdr-app`.
+ * Read-only Herdr inventory for the capacity snapshot (#3976). Runs one `hc connect` `terminal.list` RPC first and
+ * invokes `readSpaceNames` only after it succeeds so unavailable `hc` returns `null` without calling `herdr-app`.
  */
 export function hcReadCapacityObservation(
   options: HerdrCoreOptions,
@@ -638,7 +648,7 @@ export function hcReadCapacityObservation(
 ): CapacityHerdrObservationInput | null {
   let list: Record<string, unknown>;
   try {
-    list = hc('ls', [], options);
+    list = hcConnect('terminal.list', { all: false }, options);
   } catch (error) {
     if (error instanceof HerdrCoreError) return null;
     throw error;
@@ -674,7 +684,7 @@ export function hcReadCapacityObservation(
     if (row.state === 'finished') continue;
     let detail: HcTerminal;
     try {
-      detail = ownedTerminal(hc('get', ['--', terminalAddress], options), value => value === terminalAddress);
+      detail = ownedTerminal(row, value => value === terminalAddress);
     } catch (error) {
       if (!(error instanceof HerdrCoreError)) throw error;
       if (machine === null && error.reason !== 'unowned') localInventoryComplete = false;
