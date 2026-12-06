@@ -20,7 +20,8 @@ import { publishCheckpointFromLedger } from "../src/effects/evidence/checkpoint-
 import { LEDGER_EPOCH_START_SHA } from "../src/effects/evidence/epoch";
 import { appendGenesisRecord } from "../src/effects/evidence/event-log";
 
-import { sweepManagedWorktrees } from '../src/effects/state/coordination-worktree-topology';
+import { computeNodeModulesInventory, NODE_MODULES_INSTALL_RECEIPT_FILE, sweepManagedWorktrees } from '../src/effects/state/coordination-worktree-topology';
+import { sha256Hex } from '../src/core/evidence/sha256';
 import type { WorktreeProcess } from '../src/effects/git/worktree-processes';
 import { defaultPolicy } from "../src/effects/adoption/standard-plan";
 import { copyHelpers, ROOT } from "./helpers/helper-script-fixture";
@@ -1252,6 +1253,62 @@ describe('W2/W3/W4 start and closeout ownership', () => {
       const failed = f.start([], { REPO_HARNESS_GIT_BIN: binary });
       expect(failed.status).toBe(1); expect(existsSync(f.target)).toBe(false);
       expect(f.start().status).toBe(0);
+    } finally { f.cleanup(); }
+  }, 15000);
+
+  test.skipIf(process.platform === 'win32')('bootstrap writes node_modules inventory receipt only after bun install --frozen-lockfile succeeds and never overwrites an existing receipt (#4044)', () => {
+    const f = fixture(); try {
+      const lockContent = '{"lockfileVersion":1,"packages":{"pkg":["pkg@1.0.0","",{},""]}}\n';
+      writeFileSync(join(f.cwd, 'package.json'), '{"name":"fixture","version":"1.0.0"}\n');
+      writeFileSync(join(f.cwd, 'bun.lock'), lockContent);
+      commitAll(f.cwd, 'add tracked bun.lock');
+      expect(run('git', ['push', '-q', 'origin', 'main'], f.cwd).status).toBe(0);
+
+      const stubBin = join(f.parent, 'stub-bin');
+      mkdirSync(stubBin, { recursive: true });
+      writeFileSync(join(stubBin, 'bun'), [
+        '#!/bin/sh',
+        'if [ "$1" = install ] && [ "$2" = --frozen-lockfile ]; then',
+        '  mkdir -p node_modules/pkg',
+        '  printf "installed\\n" > node_modules/pkg/index.js',
+        `  if [ "\${STUB_BUN_PREWRITE_RECEIPT:-0}" = "1" ]; then printf "postinstall output\\n" > node_modules/${NODE_MODULES_INSTALL_RECEIPT_FILE}; fi`,
+        '  if [ "${STUB_BUN_INSTALL_FAIL:-0}" = "1" ]; then exit 1; fi',
+        '  exit 0',
+        'fi',
+        `exec ${shellQuote(process.execPath)} "$@"`,
+        '',
+      ].join('\n'), { mode: 0o755 });
+      const stubEnv = { PATH: `${stubBin}:${GH_DIR}:${process.env.PATH ?? ''}`, BUN_BIN: process.execPath };
+      const receiptPath = join(f.target, 'node_modules', NODE_MODULES_INSTALL_RECEIPT_FILE);
+
+      const failed = f.start([], { ...stubEnv, STUB_BUN_INSTALL_FAIL: '1' });
+      expect(failed.status).toBe(1);
+      expect(existsSync(join(f.target, 'node_modules/pkg/index.js'))).toBe(true);
+      expect(existsSync(receiptPath)).toBe(false);
+
+      // Existing receipt file is never overwritten; start warns and continues (#4044).
+      rmSync(join(f.target, 'node_modules'), { recursive: true, force: true });
+      const preExisting = f.start([], { ...stubEnv, STUB_BUN_INSTALL_FAIL: '0', STUB_BUN_PREWRITE_RECEIPT: '1' });
+      expect(preExisting.status, preExisting.stderr).toBe(0);
+      expect(preExisting.stderr).toContain(NODE_MODULES_INSTALL_RECEIPT_FILE);
+      expect(readFileSync(receiptPath, 'utf8')).toBe('postinstall output\n');
+
+      // Clean install writes the inventory receipt with exact fields and no timestamp cutoff (#4044).
+      rmSync(join(f.target, 'node_modules'), { recursive: true, force: true });
+      const succeeded = f.start([], { ...stubEnv, STUB_BUN_INSTALL_FAIL: '0', STUB_BUN_PREWRITE_RECEIPT: '0' });
+      expect(succeeded.status, succeeded.stderr).toBe(0);
+      expect(existsSync(receiptPath)).toBe(true);
+      const receipt = JSON.parse(readFileSync(receiptPath, 'utf8'));
+      const expectedInventory = computeNodeModulesInventory(realpathSync(f.target), join(realpathSync(f.target), 'node_modules'));
+      expect(expectedInventory).not.toBeNull();
+      expect(receipt).toEqual({
+        version: 1,
+        package_manager: 'bun',
+        lockfile: 'bun.lock',
+        lockfile_sha256: sha256Hex(lockContent),
+        entry_count: expectedInventory!.entry_count,
+        inventory_sha256: expectedInventory!.inventory_sha256,
+      });
     } finally { f.cleanup(); }
   }, 15000);
 });

@@ -243,6 +243,8 @@ bootstrap_worktree_runtime() {
   # A fresh linked worktree needs package-local dependencies and a private
   # index for the architecture verification gates.
   local worktree_path="$1"
+  local package_root
+  package_root="$(cd "$helper_dir/.." && pwd)"
 
   if [[ -f "$worktree_path/package.json" ]] \
     && { [[ -f "$worktree_path/bun.lock" ]] || [[ -f "$worktree_path/bun.lockb" ]]; } \
@@ -254,13 +256,16 @@ bootstrap_worktree_runtime() {
       echo "[ContractWorktree] bun install --frozen-lockfile failed; no verification gate can run in this worktree" >&2
       return 1
     fi
+    if ! "${BUN_BIN:-bun}" -e 'const { writeNodeModulesInstallReceipt } = await import(process.argv[1]);
+      writeNodeModulesInstallReceipt(process.argv[2]);' \
+      "$package_root/src/effects/state/coordination-worktree-topology.ts" "$worktree_path"; then
+      echo "[ContractWorktree] warning: failed to write node_modules install receipt; unattended closeout will keep node_modules/" >&2
+    fi
   fi
 
   # Mirror only an adoption the primary worktree already made (including WSL .codegraph-wsl primaries).
   # Also enter bootstrap on reused WSL drive-mount worktrees holding .codegraph-wsl so conflict detection runs.
   if { [[ -d "$REPO_ROOT/.codegraph" ]] || [[ -d "$REPO_ROOT/.codegraph-wsl" ]]; } && { [[ ! -f "$worktree_path/.codegraph/codegraph.db" ]] || [[ -e "$worktree_path/.codegraph-wsl" ]] || [[ -L "$worktree_path/.codegraph-wsl" ]]; }; then
-    local package_root
-    package_root="$(cd "$helper_dir/.." && pwd)"
     repo_harness_architecture_start "$package_root" "$BUN_BIN" "CodeGraph index of the worktree" \
       "${BUN_BIN:-bun}" -e 'const { bootstrapWorktreeCodeGraph } = await import(process.argv[1]);
         try { bootstrapWorktreeCodeGraph(process.argv[2], process.argv[3]); }

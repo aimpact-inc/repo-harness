@@ -1,9 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { spawnSync } from "child_process";
 import { pluginSelectionEnv } from "../helpers/install-ownership";
+import { commitAll, initGitRepo } from "../helpers/repo-fixture";
+import { shellQuote } from "../../src/core/shell-quote";
+import { NODE_MODULES_INSTALL_RECEIPT_FILE } from "../../src/effects/state/coordination-worktree-topology";
 
 // Keep the shell wiring and existing-index checks here. The real start cases
 // in tests/contract-worktree.test.ts exercise CodeGraph and plugin selection.
@@ -24,9 +27,10 @@ function runBootstrap(
   scriptPath: string,
   worktreePath: string,
   repoRoot: string,
+  extraEnv: NodeJS.ProcessEnv = {},
 ): { status: number | null; stdout: string; stderr: string } {
   const extract = `. "$3/scripts/lib/architecture-plugin.sh"; helper_dir="$3/scripts"; BUN_BIN=""; eval "$(sed -n '/^bootstrap_worktree_runtime() {/,/^}/p' "$1")"`;
-  const env: NodeJS.ProcessEnv = { ...process.env, REPO_ROOT: repoRoot, HOME: SELECTED_HOME };
+  const env: NodeJS.ProcessEnv = { ...process.env, REPO_ROOT: repoRoot, HOME: SELECTED_HOME, ...extraEnv };
   const result = spawnSync(
     "bash",
     ["-c", `set -euo pipefail; ${extract}; bootstrap_worktree_runtime "$2"`, "bash", join(ROOT, scriptPath), worktreePath, ROOT],
@@ -95,6 +99,41 @@ describe("contract-worktree runtime bootstrap: behavior", () => {
       expect(result.status).toBe(0);
       expect(readFileSync(join(worktree, ".codegraph", "codegraph.db"), "utf-8")).toBe("existing");
     } finally {
+      cleanup();
+    }
+  });
+
+  test.skipIf(process.platform === "win32")("receipt write failure warns and allows worktree bootstrap to continue (#4044)", () => {
+    const { worktree, repoRoot, cleanup } = tempDirs();
+    const nodeModules = join(worktree, "node_modules");
+    try {
+      initGitRepo(worktree);
+      writeFileSync(join(worktree, "package.json"), '{"name":"fixture","version":"1.0.0"}\n');
+      writeFileSync(join(worktree, "bun.lock"), '{"lockfileVersion":1,"packages":{}}\n');
+      commitAll(worktree, "base");
+
+      const stubBin = join(repoRoot, "stub-bin");
+      mkdirSync(stubBin, { recursive: true });
+      writeFileSync(join(stubBin, "bun"), [
+        "#!/bin/sh",
+        'if [ "$1" = install ] && [ "$2" = --frozen-lockfile ]; then',
+        "  mkdir -p node_modules/pkg",
+        '  printf "installed\\n" > node_modules/pkg/index.js',
+        "  chmod 555 node_modules",
+        "  exit 0",
+        "fi",
+        `exec ${shellQuote(process.execPath)} "$@"`,
+        "",
+      ].join("\n"), { mode: 0o755 });
+
+      const result = runBootstrap(COPIES[0], worktree, repoRoot, {
+        PATH: `${stubBin}:${process.env.PATH ?? ""}`,
+      });
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stderr).toContain("warning: failed to write node_modules install receipt");
+      expect(existsSync(join(nodeModules, NODE_MODULES_INSTALL_RECEIPT_FILE))).toBe(false);
+    } finally {
+      if (existsSync(nodeModules)) chmodSync(nodeModules, 0o755);
       cleanup();
     }
   });
