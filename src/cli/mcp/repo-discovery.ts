@@ -12,7 +12,6 @@ const DEFAULT_DISCOVERY_DEPTH = 7;
 const DEFAULT_DISCOVERY_LIMIT = 25;
 const DISCOVERY_SKIP_DIRS = new Set([
   '.bun',
-  '.codegraph',
   '.local',
   '.Trash',
   '.worktrees',

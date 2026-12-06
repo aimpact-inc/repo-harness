@@ -7,7 +7,7 @@ parent: capability.runtime-harness.mcp-sidecar
 layer: "cli"
 summary: "Owns the mcp serve and doctor actions and the static doctor."
 responsibilities:
-  - Run the mcp serve and doctor actions and build the CodeGraph reader of the served tools.
+  - Run the mcp serve and doctor actions.
   - Report the user-level config, allowed roots and capabilities without a live probe.
   - Name each leftover file of the removed ChatGPT, OAuth and Codex MCP surface with its removal command, and delete none.
 source:

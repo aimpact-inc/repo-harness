@@ -15,12 +15,10 @@ server-side registry. Inside a registered repo, the general repo API always
 refuses the git directory. Outside it, `.ignore` is the only content-level
 exclusion rule.
 
-CodeGraph is the indexed metadata and code-navigation backend. It is not the
-permission engine. Every path is checked by repo-harness before adapter calls,
-and every path returned by CodeGraph is checked again against root containment
-and `.ignore`. Files that CodeGraph does not index remain manifest-visible and
-their visible text is read through the same guarded filesystem path. CodeGraph
-is metadata and navigation support, never a read-authorization decision.
+The general repo API operates solely on the authorization-gated, `.ignore`-filtered
+filesystem. Every tool checks repository authorization, canonical root
+containment, `.git` refusal, and `.ignore` policy before reading or writing disk
+state, and responses report `backend: "filesystem"`.
 
 The MCP server advertises one deterministic tool schema for an enabled reader.
 Before a mutation, call `get_repo_capabilities`: `write_tools` is populated and
@@ -53,25 +51,15 @@ runs code on the next local `git` command. `repo_manifest` and `list_tree` do
 not list `.git` entries.
 
 Outside the git directory, `.ignore` is the only content filter for this API. Do
-not rely on `.gitignore`, file extensions, dotfile status, hidden directories, or
-CodeGraph indexing as an authorization rule. If a path must not be visible to
-GPT, put it in `.ignore` or do not register that repo.
-
-CodeGraph readiness is checked by:
-
-```bash
-bash scripts/ensure-codegraph.sh --sync
-rh setup check --target codex --check-updates --json
-```
-
-The expected healthy state is `index=up-to-date` and configured MCP entries for
-the selected agent host.
+not rely on `.gitignore`, file extensions, dotfile status, or hidden directories
+as an authorization rule. If a path must not be visible to an MCP client, put it
+in `.ignore` or do not register that repo.
 
 ## Tool Reference
 
 All general repo tools use `repo_id`. Path fields are repo-relative strings.
 Responses include consistency fields where relevant: `snapshot_id`,
-`snapshot_state`, `index_revision`, `ignore_digest`, `partial`, and
+`snapshot_state`, `backend`, `ignore_digest`, `partial`, and
 `next_cursor`.
 
 | Tool | Purpose | Write |
@@ -79,22 +67,20 @@ Responses include consistency fields where relevant: `snapshot_id`,
 | `get_repo_capabilities` | Report registry read/write mode, limits, and visible tool surface. | No |
 | `repo_manifest` | Page through the complete visible file set. | No |
 | `list_tree` | Return one tree page for a directory prefix. | No |
-| `stat_file` | Return metadata, hashes, binary/text status, and index metadata. | No |
+| `stat_file` | Return metadata, hashes, and binary/text status for one entry. | No |
 | `read_file` | Read one text or byte chunk with range/continuation support. | No |
 | `read_files` | Read multiple files within byte and count budgets. | No |
-| `search_text` | Literal search over visible text files with guarded fallback. | No |
+| `search_text` | Search visible text files over the authorized filesystem. | No |
 | `write_file` | Create or replace one regular file with revision preconditions. | Yes |
 | `apply_patch` | Patch one existing text file with `expected_sha256`. | Yes |
 | `move_path` | Move one regular file with source hash and target must-not-exist guard. | Yes |
 | `delete_path` | Delete one regular file with `expected_sha256`. | Yes |
-| `refresh_repo_index` | Sync CodeGraph after mutations and clear stale snapshots. | Yes |
 
 Stable error codes include `REPO_NOT_ALLOWED`, `WRITE_DISABLED`,
 `INVALID_RELATIVE_PATH`, `PATH_OUTSIDE_REPO`, `SYMLINK_ESCAPE`, `PATH_DENIED`,
 `PATH_IGNORED`, `NOT_FOUND`, `NOT_A_FILE`, `BINARY_CONTENT`, `INVALID_RANGE`,
-`PAYLOAD_LIMIT_REACHED`, `SNAPSHOT_STALE`, `INDEX_UNAVAILABLE`, `INDEX_STALE`,
-`REVISION_CONFLICT`, `TARGET_EXISTS`, `PARTIAL_FAILURE`, and
-`INTERNAL_ADAPTER_ERROR`.
+`PAYLOAD_LIMIT_REACHED`, `SNAPSHOT_STALE`, `REVISION_CONFLICT`, `TARGET_EXISTS`,
+`PARTIAL_FAILURE`, and `INTERNAL_ADAPTER_ERROR`.
 
 ## JSON Examples
 
@@ -197,16 +183,6 @@ Delete a file:
 }
 ```
 
-Refresh CodeGraph after a mutation:
-
-```json
-{
-  "repo_id": "repo_read_write",
-  "paths": ["docs/researches/example.md"],
-  "mutation_id": "mcpmut_..."
-}
-```
-
 ## Privacy And Audit
 
 Authorized file content is not implicitly redacted from successful read/search
@@ -215,8 +191,8 @@ server logs, metrics labels, trace rows, audit records, or error stacks.
 
 Audit and observability records may include tool name, actor/profile, repo id,
 operation, relative-path counts, path digest, hash summaries, status, error
-code, duration, correlation id, mutation id, and index event id. They must not
-include file bodies, patch text, local absolute roots, tokens or other secrets.
+code, duration, correlation id, and mutation id. They must not include file
+bodies, patch text, local absolute roots, tokens or other secrets.
 
 ## Migration Guide
 
@@ -235,14 +211,13 @@ flow:
    for actual inspection.
 6. Use write tools only after explicit operator approval and only with revision
    preconditions.
-7. Call `refresh_repo_index` after successful writes.
 
 ## Snapshot Consistency and Cache
 
-Reader responses carry `snapshot_id`, `index_revision`, `ignore_digest`, and
-`indexed` metadata. A stale client snapshot returns `SNAPSHOT_STALE` instead of
-silently mixing versions. Responses also expose `snapshot_state`, the snapshot
-TTL/expiry, and a bounded in-process snapshot cache marker.
+Reader responses carry `snapshot_id`, `backend`, and `ignore_digest` metadata.
+A stale client snapshot returns `SNAPSHOT_STALE` instead of silently mixing
+versions. Responses also expose `snapshot_state`, the snapshot TTL/expiry, and a
+bounded in-process snapshot cache marker.
 
 - `snapshot_cache.key` is scoped by tool and repo-relative path set;
   `snapshot_cache.snapshot_key` identifies the underlying repo snapshot.
@@ -253,21 +228,13 @@ TTL/expiry, and a bounded in-process snapshot cache marker.
 - An explicit `snapshot_id` on `stat_file`/`read_file` reuses the cached snapshot
   and validates only the requested file hash instead of rebuilding the full repo
   snapshot.
-- When CodeGraph reports a now-missing indexed path, or metadata that no longer
-  matches the filesystem, the snapshot becomes `index_lagging` while authorized
-  read/stat fallback stays available.
 - For large manifests, `repo_manifest` streams the visible tree and keeps only
   the requested page in memory. Page entries carry exact content hashes;
   off-page content metadata is deferred and reported as
   `counts.content_deferred` until a later manifest page, `stat_file`,
   `read_file`, or `search_text` returns it.
-
-Successful writes leave the index pending and append an invalidation event to
-`.ai/harness/mcp/index-events.jsonl`. `refresh_repo_index` runs CodeGraph sync
-for the repo, invalidates reader snapshots, records refresh success or
-dead-letter failure in that same event log, and returns the new `snapshot_id`,
-`index_revision`, `index_state`, refresh strategy, and optional mutation lag when
-called with `mutation_id`.
+- Successful writes invalidate in-process reader snapshots and return the fresh
+  `snapshot_id`, `mutation_id`, and `diff` hashes immediately.
 
 The one-time large-repo reader benchmark is retired. Its historical results
 remain in `docs/researches/20260623-general-repo-reader-performance-baseline.md`.
@@ -294,11 +261,6 @@ agent through the herdr skill.
 
 Current known limits:
 
-- CodeGraph 1.0.1 does not expose stable path-only refresh through the bundled
-  CLI adapter; `refresh_repo_index` may use repo-level sync and reports
-  `path_refresh_supported:false`.
-- Full-text `search_text` uses guarded filesystem fallback when CodeGraph cannot
-  prove complete repo-text search.
 - Binary files are visible as metadata, but v1 does not parse arbitrary binary
   formats.
 - Directory creation, recursive delete, and symlink mutation are intentionally
