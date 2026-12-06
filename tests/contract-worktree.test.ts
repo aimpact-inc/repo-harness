@@ -187,9 +187,9 @@ describe("contract-worktree helper integration", () => {
   });
 
   test("slug cleanup accepts populated dependency, build and harness runtime outputs", () => {
-    withIgnoredCleanupFixture(".ai/harness/\nnode_modules/\ndist/\n.codegraph/\n.ci-affected-tests.json", f => {
+    withIgnoredCleanupFixture(".ai/harness/\nnode_modules/\ndist/\n.ci-affected-tests.json", f => {
       writeIgnoredFiles(f.worktree, [
-        "node_modules/pkg/index.js", "dist/out.js", ".codegraph/codegraph.db", ".codegraph/daemon.log", ".codegraph/daemon.pid",
+        "node_modules/pkg/index.js", "dist/out.js",
         ".ai/harness/runs/hook-events.jsonl", ".ai/harness/runs/junit/report.xml",
         ".ai/harness/runs/junit/20261120T000000Z-123/tests__contract-worktree.test.ts.xml",
         ".ai/harness/runs/task-agent-outbox/result-1.json", `.ai/harness/runs/task-agent-outbox/${"a".repeat(64)}/result-1.json`,
@@ -212,7 +212,6 @@ describe("contract-worktree helper integration", () => {
   const rotatedHookSegment = "1795132800000-12345678-1234-4321-9876-123456789abc.jsonl";
 
   test.each([
-    { container: ".codegraph", outputs: [".gitignore", "codegraph.db"], label: "CodeGraph indexes" },
     { container: ".ai/harness/runs/hook-events.jsonl.archive", outputs: [rotatedHookSegment], label: "rotated hook telemetry" },
   ])("slug cleanup accepts generated $label", ({ container, outputs }) => {
     withIgnoredCleanupFixture(`.ai/harness/active-worktree\n${container}/`, f => {
@@ -223,6 +222,23 @@ describe("contract-worktree helper integration", () => {
       const removal = f.cli(...f.cleanup);
       expect(removal.status, removal.stdout + removal.stderr).toBe(0);
       expect(existsSync(f.worktree)).toBe(false);
+    });
+  });
+
+  test("slug cleanup refuses ignored .codegraph directory and preserves exact bytes", () => {
+    withIgnoredCleanupFixture(".ai/harness/active-worktree\n.codegraph/", f => {
+      const dbPath = join(f.worktree, ".codegraph/codegraph.db");
+      const dbBytes = Buffer.from("SQLite format 3\0codegraph-fixture-bytes\n");
+      mkdirSync(dirname(dbPath), { recursive: true });
+      writeFileSync(dbPath, dbBytes);
+      writeFileSync(join(f.worktree, ".codegraph/.gitignore"), "*\n");
+      for (const args of [[...f.cleanup, "--dry-run"], f.cleanup, ["runtime", ...f.removeExact]]) {
+        const result = f.cli(...args);
+        expect(result.status, result.stdout + result.stderr).toBe(1);
+        expect(result.stderr).toContain('cleanup blocked by ignored worktree data: ".codegraph/"');
+        expect(readFileSync(dbPath).equals(dbBytes)).toBe(true);
+        f.retained();
+      }
     });
   });
 
@@ -277,8 +293,6 @@ describe("contract-worktree helper integration", () => {
 
   const checkpointDir = `chk-${"b".repeat(64)}`;
   test.each([
-    { container: ".codegraph", generated: ["codegraph.db"], local: ["notes.local", ".env", "backup/copy"],
-      blocked: ["notes.local", ".env", "backup/"] },
     { container: ".ai/harness/evidence/checkpoints", generated: ["last-published.json"],
       local: ["notes.local", `${checkpointDir}/notes.local`, "chk-invalid/checkpoint.json", ".staging/stage-leftover/notes.local"],
       blocked: ["notes.local", `${checkpointDir}/notes.local`, "chk-invalid/", ".staging/stage-leftover/", "last-published.json"] },
@@ -301,11 +315,14 @@ describe("contract-worktree helper integration", () => {
     });
   });
 
-  test.each([".codegraph", ".codegraph/codegraph.db"])("closeout retains symlinked %s", path => {
-    withIgnoredCleanupFixture(".ai/harness/active-worktree\n/.codegraph", f => {
+  test.each([
+    { ignore: "/.codegraph", path: ".codegraph", expected: ".codegraph", directoryLink: true },
+    { ignore: "/.codegraph", path: ".codegraph/codegraph.db", expected: ".codegraph/", directoryLink: false },
+    { ignore: ".ai/harness/", path: ".ai/harness/state/agent-notice", expected: ".ai/harness/state/agent-notice", directoryLink: false },
+  ])("closeout retains symlinked $path", ({ ignore, path, expected, directoryLink }) => {
+    withIgnoredCleanupFixture(`.ai/harness/active-worktree\n${ignore}`, f => {
       const target = join(f.parent, "outside");
       const link = join(f.worktree, path);
-      const directoryLink = path === ".codegraph";
       const contents = directoryLink ? join(target, "codegraph.db") : target;
       mkdirSync(dirname(contents), { recursive: true });
       writeFileSync(contents, "outside fixture\n");
@@ -314,7 +331,7 @@ describe("contract-worktree helper integration", () => {
       for (const args of [[...f.cleanup, "--dry-run"], ["runtime", ...f.removeExact]]) {
         const result = f.cli(...args);
         expect(result.status, result.stdout + result.stderr).toBe(1);
-        expect(result.stderr).toContain(JSON.stringify(path));
+        expect(result.stderr).toContain(JSON.stringify(expected));
         expect(lstatSync(link).isSymbolicLink()).toBe(true);
         expect(readFileSync(contents, "utf8")).toBe("outside fixture\n");
         f.retained();

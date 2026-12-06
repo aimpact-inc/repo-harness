@@ -48,7 +48,7 @@ test.each([4, 5])('closeout reports capacity with %i busy workers remaining', as
           return { status: 'closed' };
         },
       },
-      processes: () => [], stopCodegraphServers: () => ({ stopped: [], failures: [] }), summarizeHooks: () => null,
+      processes: () => [], summarizeHooks: () => null,
       gh_runner: args => ({ status: 0, stdout: JSON.stringify(args[0] === 'pr'
         ? { number: 21, state: 'MERGED', baseRefName: 'main', headRefName: 'feat/merged', headRefOid: oid, mergeCommit: { oid }, closingIssuesReferences: [], body: '' }
         : args[0] === 'repo' ? { id: 'R_capacity_fixture' } : { id: 987654321 }) }),

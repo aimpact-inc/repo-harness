@@ -30,7 +30,7 @@ type Limits = { deadline?: number; gitBin?: string; closeout?: boolean; ghBin?: 
   closeoutProcesses?: (deadline: number) => WorktreeProcess[] | null;
   /** Board closeout already verified the PR head and merge in the provider response. */
   closeoutMergeFromProvider?: true;
-  /** Unattended automatic closeout (I2, #4039): allow only verified self-marker, `.ci-affected-tests.json`, known `.codegraph/` files, and fixed-name harness runtime files; keep `node_modules/`, opaque build trees, wildcard runtime outputs, symlinks, and unknown ignored files. */
+  /** Unattended automatic closeout (I2, #4039): allow only verified self-marker, `.ci-affected-tests.json`, and fixed-name harness runtime files; keep `node_modules/`, opaque build trees, wildcard runtime outputs, symlinks, and unknown ignored files. */
   closeoutFailClosedOnIgnored?: boolean;
   previewObjects?: { directory: string; alternates: string };
 };
@@ -48,7 +48,7 @@ function git(root: string, args: string[], limits: Limits = {}): string {
 const REGENERABLE_TREES = new Set(['node_modules/', 'dist/', 'build/', 'coverage/', '.next/']);
 const BLOCKED_IGNORED_WORKTREE_PREFIX = 'cleanup blocked by ignored worktree data:';
 const UNATTENDED_BLOCKED_IGNORED_WORKTREE_PREFIX = 'unattended closeout blocked by ignored worktree data:';
-const OUTPUT_CONTAINERS = new Set(['.archcontext/', '.codegraph/', '.ai/', '.ai/harness/', '.ai/harness/evidence/',
+const OUTPUT_CONTAINERS = new Set(['.archcontext/', '.ai/', '.ai/harness/', '.ai/harness/evidence/',
   '.ai/harness/evidence/events/', '.ai/harness/evidence/blobs/', '.ai/harness/evidence/runs/',
   '.ai/harness/evidence/checkpoints/',
   // Publication leaves an empty staging directory. Any child still blocks closeout.
@@ -62,7 +62,6 @@ const OUTPUT_CONTAINERS = new Set(['.archcontext/', '.codegraph/', '.ai/', '.ai/
 const CLOSEOUT_RUN_CONTAINER = /^\.ai\/harness\/runs\/(?:junit\/\d{8}T\d{6}Z-\d+|task-agent-outbox\/[a-f0-9]{64})\/$/u;
 const CLOSEOUT_CHECKPOINT_CONTAINER = /^\.ai\/harness\/evidence\/checkpoints\/chk-[0-9a-f]{64}\/$/u;
 const ACTIVE_WORKTREE_MARKER = '.ai/harness/active-worktree';
-const CODEGRAPH_SOCKET = '.codegraph/daemon.sock';
 const IGNORED_GIT_TIMEOUT_MS = 3_000;
 const IGNORED_REVIEW = 'Inspect with git status --ignored before any explicit cleanup.';
 /** Fixed-name runtime files that rh always writes inside a task worktree; allowed in unattended closeout (#4039). */
@@ -79,7 +78,6 @@ const CLOSEOUT_RUNTIME_FILES = [
   /^runs\/junit\/(?:\d{8}T\d{6}Z-\d+\/)?[^/]+\.xml$/u,
   /^runs\/task-agent-outbox\/(?:[a-f0-9]{64}\/)?(?:result-[1-9]\d*\.json|context-[1-9]\d*\.txt)$/u,
 ];
-const CODEGRAPH_FILE = /^\.codegraph\/(?:\.gitignore|codegraph\.db(?:-wal|-shm|-journal)?|daemon\.(?:pid|log|sock)|writer\.pid)$/u;
 
 function isRealPath(worktree: string, rel: string, kind: 'dir' | 'file'): boolean {
   const components = rel.split('/');
@@ -89,8 +87,7 @@ function isRealPath(worktree: string, rel: string, kind: 'dir' | 'file'): boolea
     if (!lstatSync(worktree).isDirectory()) return false;
   }
   const stat = lstatSync(join(worktree, leaf));
-  if (kind === 'dir') return stat.isDirectory();
-  return stat.isFile() || (rel === CODEGRAPH_SOCKET && stat.isSocket());
+  return kind === 'dir' ? stat.isDirectory() : stat.isFile();
 }
 
 function isSelfMarker(worktree: string): boolean {
@@ -105,7 +102,7 @@ function isRegenerableOutput(worktree: string, entry: string, unattended = false
   const runtimeFiles = unattended ? UNATTENDED_RUNTIME_FILES : CLOSEOUT_RUNTIME_FILES;
   const allowedCheck = !unattended && entry === CHANGE_ASSESSMENT_EVIDENCE_PATH;
   return (entry === '.ci-affected-tests.json' || allowedCheck
-    || CODEGRAPH_FILE.test(entry) || runtimeFiles.some(pattern => pattern.test(runtime)))
+    || runtimeFiles.some(pattern => pattern.test(runtime)))
     && isRealPath(worktree, entry, 'file');
 }
 

@@ -79,7 +79,7 @@ import {
   type ScheduledOwnerDigestRunnerInput,
 } from '../../effects/board/owner-inbox';
 import { seatLaunch, SeatProviderUnavailableError } from './seats';
-import { runBoardCloseout, stopCodegraphServers } from '../../effects/board/closeout';
+import { runBoardCloseout } from '../../effects/board/closeout';
 import { formatBoardReapText } from '../../core/board/reap';
 import { runBoardReap } from '../../effects/board/reap';
 import { worktreeProcesses } from '../../effects/git/worktree-processes';
@@ -788,12 +788,12 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
         if (!/^[1-9][0-9]*$/u.test(options.pr)) throw new BoardCollectError('--pr must be a pull request number');
         const repo_root = process.cwd();
         const result = await runBoardCloseout({ repo_root, pr: Number(options.pr), host, caller_terminal: process.env.HC_TERMINAL_ID ?? null,
-          processes: worktreeProcesses, stopCodegraphServers,
+          processes: worktreeProcesses,
           summarizeHooks: worktree => summarizeWorktreeHooks(worktree, { path: HOOK_EVENT_TELEMETRY_PATH, protocol: HOOK_EVENT_TELEMETRY_PROTOCOL, routes: ROUTES }) });
         process.stdout.write(`${JSON.stringify(result)}\n`);
         if (result.capacity !== undefined) process.stderr.write(formatBoardWorkerCapacity(result.capacity));
         recordLifecycleEvents(() => readRepositoryId({ repo_root }), closeoutEvents(result), process.env);
-        if (result.panes.some(pane => pane.outcome === 'kept') || result.worktree.outcome !== 'removed' || result.codegraph_stop_failures.length > 0) process.exitCode = 1;
+        if (result.panes.some(pane => pane.outcome === 'kept') || result.worktree.outcome !== 'removed') process.exitCode = 1;
       } catch (error) {
         if (error instanceof BoardWriteSeatError) {
           writeBoardWriteSeatRefusal(error);
@@ -1062,7 +1062,6 @@ async function watchAttention(
             host,
             caller_terminal: process.env.HC_TERMINAL_ID ?? null,
             processes: worktreeProcesses,
-            stopCodegraphServers,
             summarizeHooks: worktree => summarizeWorktreeHooks(worktree, {
               path: HOOK_EVENT_TELEMETRY_PATH,
               protocol: HOOK_EVENT_TELEMETRY_PROTOCOL,

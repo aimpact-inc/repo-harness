@@ -1,5 +1,4 @@
-import { execFileSync } from 'child_process';
-import { lstatSync, readdirSync, readlinkSync, realpathSync } from 'fs';
+import { lstatSync, realpathSync } from 'fs';
 import { parseRefs } from '../../core/board/source';
 import type { BoardWorkerCapacityV1 } from '../../core/board/autopilot';
 import type { BoardHostPortsV1, BoardSeatTerminalReadV1 } from '../../core/board/board';
@@ -45,23 +44,15 @@ export interface BoardCloseoutV1 {
     readonly path: string; readonly outcome: 'removed' | 'kept' | 'partial' | 'unknown'; readonly reason: string | null;
     readonly checkout_present: boolean | null; readonly branch_present: boolean | null;
   };
-  /** Failures stopping CodeGraph MCP servers bound to the worktree; it never blocks removal. */
-  readonly codegraph_stop_failures: readonly string[];
-  /** PIDs of the CodeGraph MCP servers bound to the worktree that closeout stopped; the seat that started them is gone. */
-  readonly stopped_codegraph_servers: readonly number[];
   /** The hook event counts of the PR head worktree, read before the removal step; null when its log is missing or unreadable. */
   readonly hook_summary: { readonly branch: string; readonly counts_by_code: WorktreeHookCounts } | null;
 }
-
-export interface CodegraphStop { readonly stopped: readonly number[]; readonly failures: readonly string[] }
 
 export interface BoardCloseoutInput extends GhInput {
   readonly pr: number;
   readonly host: Pick<BoardHostPortsV1, 'closeoutTerminals' | 'closeTerminal'>;
   /** The process inventory (`worktreeProcesses`); null means occupancy is unproven, which keeps the worktree. */
   readonly processes: (deadline: number) => WorktreeProcess[] | null;
-  /** Sends SIGTERM to the CodeGraph MCP servers bound to exactly this worktree among the given processes that hold it; returns the signalled PIDs and the signal failures. */
-  readonly stopCodegraphServers: (worktree: string, processes: readonly WorktreeProcess[]) => CodegraphStop;
   /** `HC_TERMINAL_ID` of the caller: closeout never ends its own terminal. */
   readonly caller_terminal: string | null;
   /** The hook event counts of a worktree (`summarizeWorktreeHooks`): it writes no log record, holds the log's rotation lock at most 1 s and never throws. */
@@ -69,9 +60,8 @@ export interface BoardCloseoutInput extends GhInput {
   /**
    * Unattended automatic closeout guard (I2, #3901, #4039): when true, allow
    * only the verified `.ai/harness/active-worktree` self-marker,
-   * `.ci-affected-tests.json`, known `.codegraph/` files (`.gitignore`,
-   * `codegraph.db*`, `daemon.{pid,log,sock}`, `writer.pid`), and the fixed-name
-   * harness runtime files (`runs/hook-events.jsonl`,
+   * `.ci-affected-tests.json`, and the fixed-name harness runtime files
+   * (`runs/hook-events.jsonl`,
    * `runs/hook-events.jsonl.archive/<ts>-<uuid>.jsonl`,
    * `runs/continuation/attempts.jsonl`, empty `runs/continuation/attempts.lock/`
    * directory, `state/agent-notice*`, `state/circuit-breaker.json`,
@@ -264,38 +254,30 @@ async function processesGone(input: BoardCloseoutInput, path: string): Promise<s
   }
 }
 
-/** The exact closeout path of `contract-worktree cleanup`: runtime cleanup, CodeGraph MCP server stop, then the exact removal, which drops only this worktree's own marker. */
+/** The exact closeout path of `contract-worktree cleanup`: runtime cleanup, wait for worktree processes to exit, then the exact removal, which drops only this worktree's own marker. */
 async function removeWorktree(input: BoardCloseoutInput, pr: MergedPullRequest, proof: CloseoutProof, panes: readonly BoardCloseoutPaneV1[]): Promise<WorktreeOutcome> {
-  if (panes.some(pane => pane.outcome === 'kept')) return observed(proof, pr, 'a pane of the pull request is kept', []);
-  let failures: readonly string[] = [];
-  let stopped: readonly number[] = [];
+  if (panes.some(pane => pane.outcome === 'kept')) return observed(proof, pr, 'a pane of the pull request is kept');
   const failClosedOnIgnored = input.fail_closed_on_ignored === true;
   try {
     const runtime = await cleanupTaskWorktree(proof.main, proof.path, false, undefined,
       (root, checkout, gitBin) => releaseClosedWorktreeMarker(root, checkout, gitBin, input.processes, failClosedOnIgnored));
     if (runtime.status !== 'closed' && runtime.status !== 'not_registered') {
-      return observed(proof, pr, `runtime ${runtime.status}${'reason' in runtime && runtime.reason ? ` (${runtime.reason})` : ''}`, failures);
-    }
-    // Only a server bound to exactly this path stops; any other process still keeps the worktree.
-    const inventory = input.processes(Date.now() + 5_000);
-    if (inventory !== null) {
-      const stop = input.stopCodegraphServers(proof.path, inventory.filter(item => protectsCwd(proof.path, item.cwd)));
-      stopped = stop.stopped; failures = stop.failures;
+      return observed(proof, pr, `runtime ${runtime.status}${'reason' in runtime && runtime.reason ? ` (${runtime.reason})` : ''}`);
     }
     const busy = await processesGone(input, proof.path);
-    if (busy !== null) return observed(proof, pr, busy, failures, stopped);
+    if (busy !== null) return observed(proof, pr, busy);
     removeExactWorktree(proof.main, { worktree: proof.path, branch: pr.head_ref, head_sha: pr.head_oid, target_ref: TARGET_REF, target_oid: proof.target_oid,
       merge_commit_sha: pr.merge_commit }, { closeout: true, closeoutMergeFromProvider: true, closeoutProcesses: input.processes, closeoutFailClosedOnIgnored: failClosedOnIgnored });
-    return observed(proof, pr, null, failures, stopped);
+    return observed(proof, pr, null);
   } catch (error) {
-    return observed(proof, pr, (error as Error).message.split('\n')[0]!, failures, stopped);
+    return observed(proof, pr, (error as Error).message.split('\n')[0]!);
   }
 }
 
-type WorktreeOutcome = Pick<BoardCloseoutV1, 'worktree' | 'codegraph_stop_failures' | 'stopped_codegraph_servers'>;
+type WorktreeOutcome = Pick<BoardCloseoutV1, 'worktree'>;
 
 /** The worktree result as observed after the last step, so a partial removal reports what is left. */
-function observed(proof: CloseoutProof, pr: MergedPullRequest, reason: string | null, codegraph_stop_failures: readonly string[], stopped_codegraph_servers: readonly number[] = []): WorktreeOutcome {
+function observed(proof: CloseoutProof, pr: MergedPullRequest, reason: string | null): WorktreeOutcome {
   let checkout_present: boolean | null;
   try { lstatSync(proof.path); checkout_present = true; }
   catch (error) { checkout_present = (error as NodeJS.ErrnoException).code === 'ENOENT' ? false : null; }
@@ -304,7 +286,7 @@ function observed(proof: CloseoutProof, pr: MergedPullRequest, reason: string | 
   const branch_present = ref === 0 ? true : ref === 1 ? false : null;
   const unknown = checkout_present === null || branch_present === null;
   const outcome = unknown ? 'unknown' : !checkout_present && !branch_present && reason === null ? 'removed' : checkout_present && branch_present ? 'kept' : 'partial';
-  return { worktree: { path: proof.path, outcome, reason: unknown && reason === null ? 'worktree or branch readback failed' : reason, checkout_present, branch_present }, codegraph_stop_failures, stopped_codegraph_servers };
+  return { worktree: { path: proof.path, outcome, reason: unknown && reason === null ? 'worktree or branch readback failed' : reason, checkout_present, branch_present } };
 }
 
 export async function runBoardCloseout(input: BoardCloseoutInput): Promise<BoardCloseoutV1> {
@@ -318,49 +300,4 @@ export async function runBoardCloseout(input: BoardCloseoutInput): Promise<Board
   const worktree = await removeWorktree(input, pr, proof, panes);
   const capacity = readBoardWorkerCapacity(input.repo_root, repositoryId, input.host.closeoutTerminals);
   return { kind: BOARD_CLOSEOUT_KIND, pr: pr.number, merge_commit: pr.merge_commit, panes, stale_terminals, hook_summary, ...worktree, ...(capacity === undefined ? {} : { capacity }) };
-}
-
-/** The paths that process `pid` holds open; null when the platform probe cannot prove them. */
-function openPaths(pid: number): string[] | null {
-  try {
-    if (process.platform === 'linux') return readdirSync(`/proc/${pid}/fd`).map(fd => readlinkSync(`/proc/${pid}/fd/${fd}`));
-    if (process.platform !== 'darwin') return null;
-    const output = execFileSync('/usr/sbin/lsof', ['-p', String(pid), '-Ffn'], { cwd: '/', encoding: 'utf8', timeout: 5_000, maxBuffer: 8 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
-    // An `f` field opens each record; only a numeric descriptor is an open file (cwd, txt and mem are not).
-    const paths: string[] = [];
-    let isFile = false;
-    for (const line of output.split('\n')) {
-      if (line.startsWith('f')) isFile = /^f\d+$/u.test(line);
-      else if (line.startsWith('n') && isFile) paths.push(line.slice(1));
-    }
-    return paths;
-  } catch { return null; }
-}
-
-/**
- * The processes of `processes` that are a CodeGraph MCP server of `worktree`. An orphaned one outlives its seat pane and keeps the checkout in use.
- * The caller passes only processes that hold the worktree. A server is bound to the worktree by an open file under its `.codegraph/` index and a command that ends with `--path <worktree>`.
- * Accepted residual: `ps` flattens argv, so a server of another worktree is stopped if its path argument itself contains ` --path <worktree>`, it holds this index through a symlink and its cwd is in this worktree. The worst case stops one CodeGraph server; no data is lost (#2030).
- */
-export function codegraphServersOf(worktree: string, processes: readonly WorktreeProcess[]): number[] {
-  const index = `${realpathSync(worktree)}/.codegraph/`;
-  return processes.filter(item => {
-    try {
-      const command = execFileSync('/bin/ps', ['-o', 'command=', '-p', String(item.pid)], { cwd: '/', encoding: 'utf8', timeout: 5_000, stdio: ['ignore', 'pipe', 'ignore'] });
-      return /codegraph\.js serve --mcp\b/u.test(command) && command.trimEnd().endsWith(` --path ${worktree}`) && (openPaths(item.pid) ?? []).some(path => path.startsWith(index));
-    } catch { return false; }
-  }).map(item => item.pid);
-}
-
-/** SIGTERM to the CodeGraph MCP servers bound to exactly `worktree`; the watchdog child of a server exits when its parent's pipe closes. */
-export function stopCodegraphServers(worktree: string, processes: readonly WorktreeProcess[]): CodegraphStop {
-  const stopped: number[] = [], failures: string[] = [];
-  for (const pid of codegraphServersOf(worktree, processes)) {
-    try { process.kill(pid, 'SIGTERM'); stopped.push(pid); }
-    catch (error) {
-      // A server that exited since the inventory is already stopped.
-      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') failures.push(`codegraph server ${pid}: ${(error as NodeJS.ErrnoException).code ?? (error as Error).message}`);
-    }
-  }
-  return { stopped, failures };
 }
