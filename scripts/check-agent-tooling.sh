@@ -119,9 +119,6 @@ if (!["claude", "codex", "both"].includes(hostMode)) {
 const HOME = process.env.HOME ?? os.homedir();
 const REPO_ROOT = process.cwd();
 const SELECTED_HOSTS = hostMode === "both" ? ["claude", "codex"] : [hostMode];
-const WAZA_SOURCE_REPO = "tw93/Waza";
-const WAZA_SOURCE_URL = "https://github.com/tw93/Waza.git";
-const WAZA_MANAGED_SKILLS = ["think", "hunt", "check", "health"];
 // Skills CLI reporting is opt-in, like `--check-updates`. PATH resolution is
 // cheap and always runs, so an absent binary is reported as `missing`; the
 // `ls -g --json` call itself measured 36.8s against a real global skill set
@@ -133,7 +130,6 @@ const WAZA_MANAGED_SKILLS = ["think", "hunt", "check", "health"];
 const SKILLS_CLI_COMMAND = "skills";
 const SKILLS_CLI_PROBE_ARGS = ["ls", "-g", "--json"];
 const SKILLS_CLI_PROBE_TIMEOUT_MS = 45000;
-const CODEX_AUTOMATION_SKILLS = ["health", "check", "mermaid"];
 const OBSIDIAN_RUNTIME_CONSUMER = "obsidian-memory";
 const AGENT_FLEET_SOURCE_DIR = process.env.REPO_HARNESS_AGENT_FLEET_SOURCE_DIR;
 const PACKAGE_ROOT = path.dirname(path.dirname(AGENT_FLEET_SOURCE_DIR));
@@ -143,7 +139,6 @@ const {
   resolveWindowsPathCommand: resolveSharedWindowsPathCommand,
   windowsTargetCheckoutRoots: computeWindowsTargetCheckoutRoots,
 } = require(path.join(PACKAGE_ROOT, "src", "effects", "process-windows-launcher.mjs"));
-const { rawBaseUrl: WAZA_RAW_BASE_URL, files: WAZA_SHARED_RULES } = require(path.join(PACKAGE_ROOT, "src", "core", "skill-surface", "waza-shared-rules.json"));
 // The release owns the hc floor: it protects this package's hc client code.
 const HERDR_CORE_PIN_SOURCE = "package:src/core/terminal/herdr-core-pin.json";
 const { min_version: HERDR_CORE_MIN_VERSION } = require(path.join(PACKAGE_ROOT, "src", "core", "terminal", "herdr-core-pin.json"));
@@ -157,9 +152,6 @@ const ARCHCTX_MODEL_DIR = ".archcontext/model";
 const ARCHCTX_NODES_DIR = ".archcontext/model/nodes";
 const ARCHCTX_CAPABILITY_SOURCE_KEY = ".ai/harness/policy.json#context.capability_source";
 const ARCHCTX_STATUS_COMMAND = "rh arch projection status --json";
-const WAZA_STAGING_ROOT = path.join(HOME, ".agents");
-const WAZA_STAGING_DIR = path.join(WAZA_STAGING_ROOT, "skills");
-const WAZA_STAGING_RULES_DIR = path.join(WAZA_STAGING_ROOT, "rules");
 let timeoutBin;
 const HOSTS = {
   claude: {
@@ -431,464 +423,24 @@ function readFileHash(filePath) {
   }
 }
 
-function collectDirectoryHashes(dirPath) {
-  try {
-    if (!fs.statSync(dirPath).isDirectory()) return null;
-  } catch (_error) {
-    return null;
-  }
-
-  const files = {};
-  function visit(currentDir, relativeDir) {
-    let entries = [];
-    try {
-      entries = fs.readdirSync(currentDir, { withFileTypes: true });
-    } catch (_error) {
-      return;
-    }
-    for (const entry of entries) {
-      const absolutePath = path.join(currentDir, entry.name);
-      const relativePath = relativeDir ? `${relativeDir}/${entry.name}` : entry.name;
-      let stat;
-      try {
-        stat = fs.statSync(absolutePath);
-      } catch (_error) {
-        continue;
-      }
-      if (stat.isDirectory()) {
-        visit(absolutePath, relativePath);
-      } else if (stat.isFile()) {
-        files[relativePath] = sha1Buffer(fs.readFileSync(absolutePath));
-      }
+function detectSkillsCli() {
+  const skillsPath = resolvePathCommand(SKILLS_CLI_COMMAND);
+  let status = "missing";
+  if (skillsPath) {
+    status = "not-probed";
+    if (probeSkillsCli) {
+      const result = run(skillsPath, SKILLS_CLI_PROBE_ARGS, { timeoutMs: SKILLS_CLI_PROBE_TIMEOUT_MS });
+      status = result.ok ? "available" : result.timed_out ? "timed-out" : "unavailable";
     }
   }
-
-  visit(dirPath, "");
-  return files;
-}
-
-function compareFileMaps(localFiles, referenceFiles) {
-  const missing = [];
-  const extra = [];
-  const changed = [];
-  const localKeys = new Set(Object.keys(localFiles || {}));
-  const referenceKeys = new Set(Object.keys(referenceFiles || {}));
-
-  for (const key of [...referenceKeys].sort()) {
-    if (!localKeys.has(key)) {
-      missing.push(key);
-    } else if (localFiles[key] !== referenceFiles[key]) {
-      changed.push(key);
-    }
-  }
-
-  for (const key of [...localKeys].sort()) {
-    if (!referenceKeys.has(key)) {
-      extra.push(key);
-    }
-  }
-
-  return { missing, extra, changed };
-}
-
-function inspectDirectorySync(localDir, stagingDir) {
-  const localFiles = collectDirectoryHashes(localDir);
-  const stagingFiles = collectDirectoryHashes(stagingDir);
-
-  if (!localFiles && !stagingFiles) {
-    return {
-      status: "unknown",
-      missing_files: [],
-      extra_files: [],
-      changed_files: [],
-    };
-  }
-
-  if (!localFiles && stagingFiles) {
-    return {
-      status: "missing-local",
-      missing_files: Object.keys(stagingFiles).sort(),
-      extra_files: [],
-      changed_files: [],
-    };
-  }
-
-  if (localFiles && !stagingFiles) {
-    return {
-      status: "unknown",
-      missing_files: [],
-      extra_files: [],
-      changed_files: [],
-    };
-  }
-
-  const diff = compareFileMaps(localFiles, stagingFiles);
-  const clean = diff.missing.length === 0 && diff.extra.length === 0 && diff.changed.length === 0;
   return {
-    status: clean ? "synced" : "drift",
-    missing_files: diff.missing,
-    extra_files: diff.extra,
-    changed_files: diff.changed,
-  };
-}
-
-function summarizeWazaStatus(hostStatuses) {
-  const values = Object.values(hostStatuses);
-  const fullCount = values.filter((entry) => entry.status === "present").length;
-  const installedCount = values.reduce((count, entry) => count + entry.installed_skills.length, 0);
-  if (fullCount === values.length) return "present";
-  if (installedCount > 0) return "partial";
-  return "missing";
-}
-
-function fetchWazaUpstreamSkills() {
-  if (!checkUpdates) {
-    return {
-      status: "not-checked",
-      reason: "Update checks were skipped.",
-      skills: {},
-      rules: {},
-    };
-  }
-
-  const skills = {};
-  const rules = {};
-  const failures = [];
-
-  for (const skill of WAZA_MANAGED_SKILLS) {
-    const url = `${WAZA_RAW_BASE_URL}/skills/${skill}/SKILL.md`;
-    const result = run("curl", ["-fsSL", "--max-time", "5", url], { timeoutMs: 7000 });
-    if (!result.ok || !result.stdout) {
-      failures.push(`skills/${skill}/SKILL.md`);
-      continue;
-    }
-
-    skills[skill] = {
-      version: parseSkillVersion(result.stdout),
-      hash: sha1(result.stdout),
-      source_url: url,
-    };
-  }
-
-  for (const rule of WAZA_SHARED_RULES) {
-    const url = `${WAZA_RAW_BASE_URL}/rules/${rule}`;
-    const result = run("curl", ["-fsSL", "--max-time", "5", url], { timeoutMs: 7000 });
-    if (!result.ok || !result.stdout) {
-      failures.push(`rules/${rule}`);
-      continue;
-    }
-
-    rules[rule] = {
-      hash: sha1(result.stdout),
-      source_url: url,
-    };
-  }
-
-  if (failures.length > 0) {
-    return {
-      status: "unknown",
-      reason: `Unable to fetch upstream Waza files for: ${failures.join(", ")}.`,
-      skills,
-      rules,
-    };
-  }
-
-  return {
-    status: "fetched",
-    reason: "Fetched upstream Waza SKILL.md and shared rule files from GitHub raw URLs.",
-    skills,
-    rules,
-  };
-}
-
-function hostUsesStagingSkillSymlinks(host) {
-  const meta = HOSTS[host];
-  const presentSkillDirs = WAZA_MANAGED_SKILLS
-    .map((skill) => path.join(meta.skillsDir, skill))
-    .filter((skillDir) => fs.existsSync(skillDir));
-
-  if (presentSkillDirs.length === 0) return false;
-
-  const stagingRealPath = resolveRealPath(WAZA_STAGING_DIR) || WAZA_STAGING_DIR;
-  return presentSkillDirs.every((skillDir) => {
-    const realPath = resolveRealPath(skillDir);
-    return realPath
-      ? realPath.startsWith(`${WAZA_STAGING_DIR}${path.sep}`) || realPath.startsWith(`${stagingRealPath}${path.sep}`)
-      : false;
-  });
-}
-
-function resolveWazaRulePath(host, rule) {
-  const meta = HOSTS[host];
-  const hostRulesPath = path.join(path.dirname(meta.skillsDir), "rules", rule);
-  if (fs.existsSync(hostRulesPath)) return hostRulesPath;
-  if (hostUsesStagingSkillSymlinks(host)) {
-    return path.join(WAZA_STAGING_RULES_DIR, rule);
-  }
-  return hostRulesPath;
-}
-
-function wazaHostRuntimeRoot(host) {
-  return host === "claude" ? "~/.claude" : "~/.codex";
-}
-
-function buildWazaHostVerifyCommand(host) {
-  const root = wazaHostRuntimeRoot(host);
-  const skillsList = WAZA_MANAGED_SKILLS.join(" ");
-  const rulesList = WAZA_SHARED_RULES.join(" ");
-  return `for d in ${skillsList}; do diff -qr ~/.agents/skills/$d ${root}/skills/$d; done; for f in ${rulesList}; do cmp -s ~/.agents/rules/$f ${root}/rules/$f; done`;
-}
-
-function inspectWazaSharedRule(host, rule, upstreamRules) {
-  const localFile = resolveWazaRulePath(host, rule);
-  const stagingFile = path.join(WAZA_STAGING_RULES_DIR, rule);
-  const local = readFileHash(localFile);
-  const staging = readFileHash(stagingFile);
-  const upstream = upstreamRules[rule] || null;
-
-  return {
-    name: rule,
-    path: localFile,
-    real_path: resolveRealPath(localFile),
-    present: local.exists,
-    hash: local.hash,
-    staging_present: staging.exists,
-    staging_hash: staging.hash,
-    staging_sync: local.exists && staging.exists
-      ? (local.hash === staging.hash ? "synced" : "drift")
-      : staging.exists
-        ? "missing-local"
-        : "unknown",
-    upstream_hash: upstream?.hash || null,
-    stale_status: !checkUpdates
-      ? "not-checked"
-      : upstream?.hash && local.exists
-        ? (local.hash === upstream.hash ? "up-to-date" : "stale")
-        : upstream?.hash
-          ? "missing-local"
-          : "unknown",
-  };
-}
-
-function inspectWazaSkill(host, skill, skillLock, skillItems, upstreamSkills) {
-  const meta = HOSTS[host];
-  const skillDir = path.join(meta.skillsDir, skill);
-  const skillFile = path.join(skillDir, "SKILL.md");
-  const stagingFile = path.join(WAZA_STAGING_DIR, skill, "SKILL.md");
-  const stagingDir = path.join(WAZA_STAGING_DIR, skill);
-  const local = readSkillFile(skillFile);
-  const staging = readSkillFile(stagingFile);
-  const directorySync = inspectDirectorySync(skillDir, stagingDir);
-  const upstream = upstreamSkills[skill] || null;
-  let symlinkTarget = null;
-
-  try {
-    const stat = fs.lstatSync(skillDir);
-    if (stat.isSymbolicLink()) {
-      symlinkTarget = fs.readlinkSync(skillDir);
-    }
-  } catch (_error) {
-    symlinkTarget = null;
-  }
-
-  const skillCliItem = skillItems.find((item) => item.name === skill);
-  const skillCliAgents = Array.isArray(skillCliItem?.agents) ? skillCliItem.agents : [];
-  const sourceLock = skillLock?.skills?.[skill] || null;
-
-  return {
-    name: skill,
-    path: skillFile,
-    real_path: resolveRealPath(skillFile),
-    symlink_target: symlinkTarget,
-    present: local.exists,
-    version: local.version,
-    hash: local.hash,
-    source_locked: sourceLock?.source === WAZA_SOURCE_REPO,
-    source_repo: sourceLock?.source || null,
-    skills_cli_agents: skillCliAgents,
-    staging_present: staging.exists,
-    staging_version: staging.version,
-    staging_hash: staging.hash,
-    staging_sync: directorySync.status,
-    staging_missing_files: directorySync.missing_files,
-    staging_extra_files: directorySync.extra_files,
-    staging_changed_files: directorySync.changed_files,
-    upstream_version: upstream?.version || null,
-    upstream_hash: upstream?.hash || null,
-    stale_status: !checkUpdates
-      ? "not-checked"
-      : upstream?.hash && local.exists
-        ? (local.hash === upstream.hash ? "up-to-date" : "stale")
-        : upstream?.hash
-          ? "missing-local"
-          : "unknown",
-  };
-}
-
-function detectWaza() {
-  const skillLockPath = path.join(HOME, ".agents", ".skill-lock.json");
-  const skillLock = readJson(skillLockPath);
-  const skillsCliPath = resolvePathCommand(SKILLS_CLI_COMMAND);
-  const skillsResult = skillsCliPath && probeSkillsCli
-    ? run(skillsCliPath, SKILLS_CLI_PROBE_ARGS, { timeoutMs: SKILLS_CLI_PROBE_TIMEOUT_MS })
-    : null;
-  const skillItems = skillsResult?.ok ? parseJson(skillsResult.stdout) || [] : [];
-  const wazaEntries = Object.entries(skillLock?.skills || {}).filter(([, meta]) => meta?.source === WAZA_SOURCE_REPO);
-  const upstream = fetchWazaUpstreamSkills();
-  const hostStatuses = {};
-
-  for (const host of SELECTED_HOSTS) {
-    const skills = WAZA_MANAGED_SKILLS.map((skill) => inspectWazaSkill(host, skill, skillLock, skillItems, upstream.skills));
-    const sharedRules = WAZA_SHARED_RULES.map((rule) => inspectWazaSharedRule(host, rule, upstream.rules));
-    const installedSkills = skills.filter((entry) => entry.present).map((entry) => entry.name);
-    const missingSkills = skills.filter((entry) => !entry.present).map((entry) => entry.name);
-    const driftSkills = skills.filter((entry) => entry.staging_sync === "drift").map((entry) => entry.name);
-    const unsyncedSkills = skills
-      .filter((entry) => entry.staging_sync === "drift" || entry.staging_sync === "missing-local")
-      .map((entry) => entry.name);
-    const staleSkills = skills.filter((entry) => entry.stale_status === "stale").map((entry) => entry.name);
-    const installedSharedRules = sharedRules.filter((entry) => entry.present).map((entry) => entry.name);
-    const missingSharedRules = sharedRules.filter((entry) => !entry.present).map((entry) => entry.name);
-    const driftSharedRules = sharedRules.filter((entry) => entry.staging_sync === "drift").map((entry) => entry.name);
-    const unsyncedSharedRules = sharedRules
-      .filter((entry) => entry.staging_sync === "drift" || entry.staging_sync === "missing-local")
-      .map((entry) => entry.name);
-    const staleSharedRules = sharedRules
-      .filter((entry) => entry.stale_status === "stale" || entry.stale_status === "missing-local")
-      .map((entry) => entry.name);
-    const status = missingSkills.length === 0 ? "present" : installedSkills.length > 0 ? "partial" : "missing";
-    const stagingSync = status === "missing"
-      ? "missing"
-      : unsyncedSkills.length > 0 || unsyncedSharedRules.length > 0
-        ? "drift"
-        : skills.every((entry) => entry.staging_sync === "synced") && sharedRules.every((entry) => entry.staging_sync === "synced")
-          ? "synced"
-          : "unknown";
-    const staleStatus = !checkUpdates
-      ? "not-checked"
-      : staleSkills.length > 0 || staleSharedRules.length > 0
-        ? "stale"
-        : skills.every((entry) => entry.stale_status === "up-to-date") && sharedRules.every((entry) => entry.stale_status === "up-to-date")
-          ? "up-to-date"
-          : "unknown";
-    const sharedRulesStagingSync = unsyncedSharedRules.length > 0
-      ? "drift"
-      : sharedRules.every((entry) => entry.staging_sync === "synced")
-        ? "synced"
-        : "unknown";
-    const sharedRulesStaleStatus = !checkUpdates
-      ? "not-checked"
-      : staleSharedRules.length > 0
-        ? "stale"
-        : sharedRules.every((entry) => entry.stale_status === "up-to-date")
-          ? "up-to-date"
-          : "unknown";
-
-    hostStatuses[host] = {
-      label: HOSTS[host].label,
-      path: HOSTS[host].skillsDir,
-      status,
-      present: status === "present",
-      installed_skills: installedSkills,
-      missing_skills: missingSkills,
-      drift_skills: driftSkills,
-      stale_skills: staleSkills,
-      shared_rules: installedSharedRules,
-      missing_shared_rules: missingSharedRules,
-      drift_shared_rules: driftSharedRules,
-      stale_shared_rules: staleSharedRules,
-      shared_rules_staging_sync: sharedRulesStagingSync,
-      shared_rules_stale_status: sharedRulesStaleStatus,
-      versions: Object.fromEntries(skills.filter((entry) => entry.present).map((entry) => [entry.name, entry.version])),
-      staging_sync: stagingSync,
-      stale_status: staleStatus,
-      skills,
-      shared_rule_details: sharedRules,
-      reason: status === "present"
-        ? `Detected all ${WAZA_MANAGED_SKILLS.length} Waza skills for ${HOSTS[host].label} from the real host skill path.`
-        : status === "partial"
-          ? `Detected ${installedSkills.length}/${WAZA_MANAGED_SKILLS.length} Waza skills for ${HOSTS[host].label}; missing ${missingSkills.join(", ")}.`
-          : `No Waza skills detected at ${HOSTS[host].skillsDir}.`,
-    };
-  }
-
-  const staleSkillSet = new Set();
-  const staleRuleSet = new Set();
-  for (const host of Object.values(hostStatuses)) {
-    for (const skill of host.stale_skills) staleSkillSet.add(skill);
-    for (const rule of host.stale_shared_rules) staleRuleSet.add(rule);
-  }
-  const updateStatus = !checkUpdates
-    ? "not-checked"
-    : upstream.status === "unknown"
-      ? "unknown"
-      : staleSkillSet.size > 0 || staleRuleSet.size > 0
-        ? "update-available"
-        : "up-to-date";
-  const updateReason = !checkUpdates
-    ? "Update checks were skipped."
-    : upstream.status === "unknown"
-      ? upstream.reason
-      : staleSkillSet.size > 0 || staleRuleSet.size > 0
-        ? `Upstream Waza files differ for: ${[
-            ...[...staleSkillSet].sort().map((skill) => `skills/${skill}/SKILL.md`),
-            ...[...staleRuleSet].sort().map((rule) => `rules/${rule}`),
-          ].join(", ")}.`
-        : "Local Waza SKILL.md and shared rule files match upstream GitHub raw content.";
-
-  const status = summarizeWazaStatus(hostStatuses);
-  // codex is the universal Skills CLI agent; it writes the staging copy for every host mode.
-  const installCommand = "bunx skills add tw93/Waza -g -a codex -s think hunt check health -y";
-  // `rh install` re-projects the host skill links and shared rules from staging.
-  const syncCommand = `rh install --target ${hostMode}`;
-  const verifyCommand = SELECTED_HOSTS.map((host) => buildWazaHostVerifyCommand(host)).join(" && ");
-
-  return {
-    name: "waza",
+    name: "skills_cli",
     status,
-    reason: status === "present"
-      ? `Detected Waza in all requested real host paths (${SELECTED_HOSTS.join(", ")}).`
-      : status === "partial"
-        ? "Waza is installed for some requested host paths or only partially installed."
-        : "No managed Waza skills were found in the requested real host paths.",
-    source_lock_file: fs.existsSync(skillLockPath) ? skillLockPath : null,
-    source_repo: WAZA_SOURCE_REPO,
-    source_url: WAZA_SOURCE_URL,
-    managed_skills: WAZA_MANAGED_SKILLS,
-    shared_rules: WAZA_SHARED_RULES,
-    primary_host: "codex",
-    codex_primary_path: path.join(HOME, ".codex", "skills"),
-    staging_cache_path: WAZA_STAGING_DIR,
-    staging_rules_path: WAZA_STAGING_RULES_DIR,
-    host_drift_policy: "report-per-host-directory-rule-staging-and-upstream-drift",
-    skills_cli_path: skillsCliPath,
-    skills_cli_status: !skillsCliPath
-      ? "missing"
-      : !probeSkillsCli
-        ? "not-probed"
-        : skillsResult.ok
-          ? "available"
-          : skillsResult.timed_out
-            ? "timed-out"
-            : "unavailable",
-    source_lock_entries: wazaEntries.map(([name]) => name).sort(),
-    upstream_status: upstream.status,
-    upstream_reason: upstream.reason,
-    upstream_skills: upstream.skills,
-    upstream_rules: upstream.rules,
-    hosts: hostStatuses,
-    update_status: updateStatus,
-    update_reason: updateReason,
-    install_command: installCommand,
-    stage_command: installCommand,
-    sync_command: syncCommand,
-    verify_command: verifyCommand,
-    upgrade_command: `${installCommand} && ${syncCommand}`,
-    impact: {
-      complex_tasks: "unaffected",
-      simple_tasks: status === "present" ? "full" : status === "partial" ? "degraded" : "missing",
-      knowledge_tasks: "unaffected",
-    },
+    path: skillsPath,
+    owner: "external-skills-cli",
+    required: false,
+    required_for: "Mermaid external skill bootstrap; repo-harness reports this as an explicit exception boundary",
+    command: `${SKILLS_CLI_COMMAND} ${SKILLS_CLI_PROBE_ARGS.join(" ")}`,
   };
 }
 
@@ -926,7 +478,7 @@ function herdrCoreCapability() {
   return capability;
 }
 
-function detectRuntimeCapabilities(waza) {
+function detectRuntimeCapabilities(skillsCli) {
   const herdrCore = herdrCoreCapability();
   return {
     herdr_core: herdrCore,
@@ -944,19 +496,11 @@ function detectRuntimeCapabilities(waza) {
     ),
     npx: commandCapability(
       "npx",
-      "no repo-harness usage; Skills CLI bootstrap/update for Waza and Mermaid runs through bunx instead",
+      "no repo-harness usage; Skills CLI bootstrap/update for Mermaid runs through bunx instead",
       "npm-registry",
       false
     ),
-    skills_cli: {
-      name: "skills_cli",
-      status: waza.skills_cli_status,
-      path: waza.skills_cli_path,
-      owner: "external-skills-cli",
-      required: false,
-      required_for: "Waza/Mermaid external skill bootstrap; repo-harness reports this as an explicit exception boundary",
-      command: `${SKILLS_CLI_COMMAND} ${SKILLS_CLI_PROBE_ARGS.join(" ")}`,
-    },
+    skills_cli: skillsCli,
     bash: commandCapability(
       "bash",
       "repo-harness helper scripts, migration, setup checks, and contract verification wrappers",
@@ -970,52 +514,6 @@ function detectRuntimeCapabilities(waza) {
       false
     ),
     symlink: detectSymlinkCapability(),
-  };
-}
-
-function inspectCodexAutomationSkill(skill) {
-  const skillFile = path.join(HOSTS.codex.skillsDir, skill, "SKILL.md");
-  const local = readSkillFile(skillFile);
-
-  return {
-    name: skill,
-    path: skillFile,
-    real_path: resolveRealPath(skillFile),
-    present: local.exists,
-    version: local.version,
-    hash: local.hash,
-  };
-}
-
-function detectCodexAutomationProfile() {
-  const skills = CODEX_AUTOMATION_SKILLS.map((skill) => inspectCodexAutomationSkill(skill));
-  const installedSkills = skills.filter((entry) => entry.present).map((entry) => entry.name);
-  const missingSkills = skills.filter((entry) => !entry.present).map((entry) => entry.name);
-  const status = missingSkills.length === 0 ? "present" : installedSkills.length > 0 ? "partial" : "missing";
-
-  return {
-    name: "codex_automation_profile",
-    status,
-    reason: status === "present"
-      ? "Detected all required Codex automation skills from the Codex runtime path."
-      : status === "partial"
-        ? `Detected ${installedSkills.length}/${CODEX_AUTOMATION_SKILLS.length} required Codex automation skills; missing ${missingSkills.join(", ")}.`
-        : "No required Codex automation skills were found in the Codex runtime path.",
-    required_skills: CODEX_AUTOMATION_SKILLS,
-    optional_skills: [],
-    mode: "codex-runtime-reference",
-    source: HOSTS.codex.skillsDir,
-    routes: {
-      workflow_health: "waza:health",
-      review_gate: "waza:check",
-      architecture_diagram: "mermaid",
-    },
-    vendoring_policy: "do-not-vendor-skill-body",
-    installed_skills: installedSkills,
-    missing_skills: missingSkills,
-    // Waza and Mermaid mutate third-party skill roots, so only an explicit flag closes this gap.
-    install_command: `rh update --target ${hostMode} --with-external-skills`,
-    skills,
   };
 }
 
@@ -1811,8 +1309,7 @@ function detectArchctx(managed) {
   };
 }
 
-const wazaReport = detectWaza();
-const runtimeCapabilities = detectRuntimeCapabilities(wazaReport);
+const runtimeCapabilities = detectRuntimeCapabilities(detectSkillsCli());
 const managedArchctx = detectManagedArchctx();
 const report = {
   generated_at: new Date().toISOString(),
@@ -1821,9 +1318,7 @@ const report = {
   check_updates: checkUpdates,
   runtime_capabilities: runtimeCapabilities,
   tools: {
-    waza: wazaReport,
     herdr_skill: detectRequiredHerdrSkill(runtimeCapabilities.herdr_core),
-    codex_automation_profile: detectCodexAutomationProfile(),
     obsidian_runtime_skills: detectObsidianRuntimeSkills(),
     agent_fleet: detectAgentFleet(),
     archctx: detectArchctx(managedArchctx),
@@ -1878,61 +1373,6 @@ function printText(result) {
   console.log(`  - Source: ${herdrSkill.source}`);
   for (const [host, skill] of Object.entries(herdrSkill.hosts)) console.log(`  - ${host}: ${skill.status} (${skill.path})`);
   if (herdrSkill.status !== "present") console.log(`  - Install: ${herdrSkill.install_command}`);
-  console.log("");
-
-  const waza = result.tools.waza;
-  console.log(`Waza [${waza.status}]`);
-  console.log(`  - Source lock: ${waza.source_lock_file || "not found"}`);
-  console.log(`  - Primary: ${waza.primary_host} (${waza.codex_primary_path})`);
-  console.log(`  - Staging: ${waza.staging_cache_path}`);
-  console.log(`  - Skills CLI: ${waza.skills_cli_status}`);
-  for (const host of SELECTED_HOSTS) {
-    const entry = waza.hosts[host];
-    const versionBits = Object.entries(entry.versions)
-      .map(([name, version]) => `${name}@${version || "unknown"}`)
-      .join(", ");
-    console.log(`  - ${entry.label}: ${entry.status}, ${entry.installed_skills.length}/${waza.managed_skills.length} skills, sync=${entry.staging_sync}, stale=${entry.stale_status}`);
-    if (versionBits) {
-      console.log(`    versions: ${versionBits}`);
-    }
-    console.log(`    shared rules: ${entry.shared_rules.length}/${waza.shared_rules.length}, sync=${entry.shared_rules_staging_sync}, stale=${entry.shared_rules_stale_status}`);
-    if (entry.missing_skills.length) {
-      console.log(`    missing: ${entry.missing_skills.join(", ")}`);
-    }
-    if (entry.drift_skills.length) {
-      console.log(`    drift: ${entry.drift_skills.join(", ")}`);
-    }
-    if (entry.stale_skills.length) {
-      console.log(`    stale: ${entry.stale_skills.join(", ")}`);
-    }
-    if (entry.missing_shared_rules.length) {
-      console.log(`    missing shared rules: ${entry.missing_shared_rules.join(", ")}`);
-    }
-    if (entry.drift_shared_rules.length) {
-      console.log(`    drift shared rules: ${entry.drift_shared_rules.join(", ")}`);
-    }
-    if (entry.stale_shared_rules.length) {
-      console.log(`    stale shared rules: ${entry.stale_shared_rules.join(", ")}`);
-    }
-  }
-  console.log(`  - Updates: ${waza.update_status} (${waza.update_reason})`);
-  console.log(`  - Impact: simple=${waza.impact.simple_tasks}`);
-  console.log(`  - Install: ${waza.install_command}`);
-  console.log(`  - Stage: ${waza.stage_command}`);
-  console.log(`  - Sync hosts: ${waza.sync_command}`);
-  console.log(`  - Verify: ${waza.verify_command}`);
-  console.log("");
-
-  const codexAutomation = result.tools.codex_automation_profile;
-  console.log(`Codex automation profile [${codexAutomation.status}]`);
-  console.log(`  - Required: ${codexAutomation.required_skills.join(", ")}`);
-  console.log(`  - Source: ${codexAutomation.source}`);
-  console.log(`  - Mode: ${codexAutomation.mode}`);
-  if (codexAutomation.missing_skills.length) {
-    console.log(`  - Missing: ${codexAutomation.missing_skills.join(", ")}`);
-  }
-  console.log(`  - Routes: health=${codexAutomation.routes.workflow_health}, check=${codexAutomation.routes.review_gate}, diagram=${codexAutomation.routes.architecture_diagram}`);
-  console.log(`  - Vendoring: ${codexAutomation.vendoring_policy}`);
   console.log("");
 
   const obsidianRuntime = result.tools.obsidian_runtime_skills;

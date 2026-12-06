@@ -29,8 +29,6 @@ import type { PluginId } from "../src/core/skill-surface/plugin-manifest";
 
 const ROOT = join(import.meta.dir, "..");
 const SCRIPT = join(ROOT, "scripts/check-agent-tooling.sh");
-const WAZA_SKILLS = ["think", "hunt", "check", "health"];
-const WAZA_RULES = ["anti-patterns.md", "chinese.md", "durable-context.md", "english.md"];
 const MANAGED_AGENTS = ["explorer", "deep-reasoner", "harness-evaluator"];
 const FLEET_SOURCE_DIR = join(ROOT, "agents/fleet");
 // The first lines of `hc --skill` from the pinned herdr-core 0.1.17 release.
@@ -200,84 +198,15 @@ function setupFakeEnvironment(prefix: string, plugins: readonly PluginId[] | nul
   return { root, home, fakeBin };
 }
 
-function skillContent(name: string, version: string) {
-  return [
-    "---",
-    `name: ${name}`,
-    "metadata:",
-    `  version: \"${version}\"`,
-    "---",
-    `# ${name}`,
-    "",
-  ].join("\n");
-}
-
-function ruleContent(name: string, version: string) {
-  return [`# ${name}`, `version: ${version}`, ""].join("\n");
-}
-
-function writeSkill(root: string, name: string, version: string) {
-  mkdirSync(join(root, name), { recursive: true });
-  writeFileSync(join(root, name, "SKILL.md"), skillContent(name, version));
-}
-
-function writeWazaBundle(root: string, version: string) {
-  for (const skill of WAZA_SKILLS) {
-    writeSkill(root, skill, version);
-  }
-}
-
-function writeWazaRules(root: string, version: string) {
-  mkdirSync(join(root, "rules"), { recursive: true });
-  for (const rule of WAZA_RULES) {
-    writeFileSync(join(root, "rules", rule), ruleContent(rule, version));
-  }
-}
-
-function writeWazaLock(home: string) {
-  mkdirSync(join(home, ".agents"), { recursive: true });
-  writeFileSync(
-    join(home, ".agents", ".skill-lock.json"),
-    JSON.stringify(
-      {
-        skills: Object.fromEntries(WAZA_SKILLS.map((skill) => [skill, { source: "tw93/Waza" }])),
-      },
-      null,
-      2
-    )
-  );
-}
-
-function symlinkClaudeWazaToAgents(home: string) {
-  mkdirSync(join(home, ".claude", "skills"), { recursive: true });
-  for (const skill of WAZA_SKILLS) {
-    symlinkSync(`../../.agents/skills/${skill}`, join(home, ".claude", "skills", skill), "dir");
-  }
-}
-
-// The Skills CLI probe resolves `skills` from PATH and runs it directly, so
-// every spawn of the script needs this stub on the stubbed PATH; otherwise the
-// probe reaches the real Skills CLI on the developer machine.
-function writeFakeSkillsCli(fakeBin: string, logFile?: string) {
-  const items = WAZA_SKILLS
-    .map((skill) => ({ name: skill, agents: ["Claude Code", "Codex"] }))
-    .map((item) => JSON.stringify(item))
-    .join(",");
+function writeFakeSkillsCli(fakeBin: string, logFile: string, exitCode = 0) {
   writeExecutable(fakeBin,
     join(fakeBin, "skills"),
     [
       "#!/bin/bash",
-      "set -euo pipefail",
-      logFile ? `echo "skills $*" >> "${logFile}"` : "",
-      "if [[ \"$*\" == \"ls -g --json\" ]]; then",
-      `  echo '[${items}]'`,
-      "  exit 0",
-      "fi",
-      "if [[ \"${1:-}\" == \"check\" || \"${1:-}\" == \"update\" ]]; then",
-      "  echo 'unexpected mutating skill command' >&2",
-      "  exit 2",
-      "fi",
-      "exit 1",
+      `echo "skills $*" >> "${logFile}"`,
+      '[[ "$*" == "ls -g --json" ]] || exit 2',
+      "echo '[]'",
+      `exit ${exitCode}`,
       "",
     ].join("\n")
   );
@@ -320,54 +249,6 @@ function writeCappedFakeTimeout(fakeBin: string, capSeconds = 2) {
   );
 }
 
-// Every test that spawns the script with `--check-updates` must stub curl with
-// this helper: without it the run reaches the real network for upstream Waza
-// sources, which makes the test slow and non-deterministic.
-function writeFakeCurl(fakeBin: string, version: string, logFile?: string) {
-  writeExecutable(fakeBin,
-    join(fakeBin, "curl"),
-    [
-      "#!/bin/bash",
-      "set -euo pipefail",
-      logFile ? `echo "curl $*" >> "${logFile}"` : "",
-      "skill=''",
-      "rule=''",
-      ...WAZA_SKILLS.flatMap((name) => [
-        `if [[ "$*" == *"/skills/${name}/SKILL.md"* ]]; then`,
-        `  skill="${name}"`,
-        "fi",
-      ]),
-      ...WAZA_RULES.flatMap((name) => [
-        `if [[ "$*" == *"/rules/${name}"* ]]; then`,
-        `  rule="${name}"`,
-        "fi",
-      ]),
-      "if [[ -n \"$skill\" ]]; then",
-      "  cat <<EOF",
-      "---",
-      "name: $skill",
-      "metadata:",
-      `  version: \"${version}\"`,
-      "---",
-      "# $skill",
-      "EOF",
-      "  exit 0",
-      "fi",
-      "if [[ -n \"$rule\" ]]; then",
-      "  cat <<EOF",
-      "# $rule",
-      `version: ${version}`,
-      "EOF",
-      "  exit 0",
-      "fi",
-      "if [[ -z \"$skill\" ]]; then",
-      "  exit 22",
-      "fi",
-      "",
-    ].join("\n")
-  );
-}
-
 function writeFixturePolicy(repoRoot: string, policy: Record<string, unknown> = {}) {
   mkdirSync(join(repoRoot, ".ai/harness"), { recursive: true });
   writeFileSync(join(repoRoot, ".ai/harness/policy.json"), `${JSON.stringify(policy, null, 2)}\n`);
@@ -389,24 +270,15 @@ function installFleetForClaude(home: string) {
 }
 
 describe("check-agent-tooling", () => {
-  test("reports active tooling without the retired planning provider", () => {
+  test("reports active tooling without retired detectors", () => {
     const envRoot = setupFakeEnvironment("check-agent-tooling");
     try {
       mkdirSync(join(envRoot.root, ".ai", "harness"), { recursive: true });
       copyFileSync(join(ROOT, ".ai", "harness", "policy.json"), join(envRoot.root, ".ai", "harness", "policy.json"));
       copyFileSync(join(ROOT, "package.json"), join(envRoot.root, "package.json"));
-      mkdirSync(join(envRoot.home, ".agents", "skills"), { recursive: true });
       mkdirSync(join(envRoot.home, ".claude"), { recursive: true });
       mkdirSync(join(envRoot.home, ".codex"), { recursive: true });
       writeFileSync(join(envRoot.home, ".claude", "settings.json"), "{}\n");
-      writeWazaBundle(join(envRoot.home, ".agents", "skills"), "3.0.0");
-      writeWazaBundle(join(envRoot.home, ".codex", "skills"), "3.0.0");
-      writeWazaRules(join(envRoot.home, ".agents"), "3.0.0");
-      writeWazaRules(join(envRoot.home, ".codex"), "3.0.0");
-      writeSkill(join(envRoot.home, ".codex", "skills"), "mermaid", "1.0.0");
-      symlinkClaudeWazaToAgents(envRoot.home);
-      writeWazaLock(envRoot.home);
-
       const skillsCliLog = join(envRoot.root, "skills-cli.log");
       writeFakeSkillsCli(envRoot.fakeBin, skillsCliLog);
 
@@ -432,32 +304,17 @@ describe("check-agent-tooling", () => {
       expect(report.runtime_capabilities.skills_cli.status).toBe("not-probed");
       expect(report.runtime_capabilities.skills_cli.path).toBe(join(envRoot.fakeBin, "skills"));
       expect(report.runtime_capabilities.skills_cli.command).toBe("skills ls -g --json");
-      expect(report.tools.waza.skills_cli_status).toBe("not-probed");
+      expect(report.runtime_capabilities.npx.required_for).toContain("for Mermaid runs through bunx");
+      expect(report.runtime_capabilities.skills_cli.required_for).toContain("Mermaid external skill bootstrap");
       expect(existsSync(skillsCliLog)).toBe(false);
-      expect(report.tools.waza.hosts.codex.skills[0].skills_cli_agents).toEqual([]);
       expect(report.runtime_capabilities.rsync.required).toBe(false);
       expect(report.runtime_capabilities.symlink.required_for).toContain("copy mode remains the fallback");
       expect(report.tools).not.toHaveProperty("gstack");
-      expect(report.tools.waza.status).toBe("present");
-      expect(report.tools.waza.source_repo).toBe("tw93/Waza");
-      expect(report.tools.waza.primary_host).toBe("codex");
-      expect(report.tools.waza.hosts.claude.installed_skills).toEqual(WAZA_SKILLS);
-      expect(report.tools.waza.hosts.claude.skills[0].symlink_target).toBe("../../.agents/skills/think");
-      expect(report.tools.waza.hosts.claude.shared_rules).toEqual(WAZA_RULES);
-      expect(report.tools.waza.hosts.codex.staging_sync).toBe("synced");
-      expect(report.tools.waza.hosts.codex.shared_rules_staging_sync).toBe("synced");
-      expect(report.tools.waza.hosts.codex.stale_status).toBe("not-checked");
-      expect(report.tools.codex_automation_profile.status).toBe("present");
+      expect(report.tools).not.toHaveProperty("waza");
+      expect(report.tools).not.toHaveProperty("codex_automation_profile");
       expect(report.tools.herdr_skill.status).toBe("present");
       expect(report.tools.herdr_skill.hosts.claude.status).toBe("present");
       expect(report.tools.herdr_skill.hosts.codex.status).toBe("present");
-      expect(report.tools.codex_automation_profile.required_skills).toEqual(["health", "check", "mermaid"]);
-      expect(report.tools.codex_automation_profile.routes).toEqual({
-        workflow_health: "waza:health",
-        review_gate: "waza:check",
-        architecture_diagram: "mermaid",
-      });
-      expect(report.tools.codex_automation_profile.vendoring_policy).toBe("do-not-vendor-skill-body");
       expect(report.tools).not.toHaveProperty("official_codex_plugin");
       expect(report.tools.obsidian_runtime_skills.required_skills).toEqual(["obsidian-markdown", "obsidian-cli"]);
       expect(report.tools.obsidian_runtime_skills.mode).toBe("catalog-dependency-closure");
@@ -480,7 +337,8 @@ describe("check-agent-tooling", () => {
       expect(textRes.status).toBe(0);
       expect(textRes.stdout.toLowerCase()).not.toContain("gstack");
       expect(textRes.stdout).not.toContain("CodeGraph");
-      expect(textRes.stdout).toContain("Waza [present]");
+      expect(textRes.stdout).not.toContain("Waza");
+      expect(textRes.stdout).not.toContain("Codex automation profile");
       expect(textRes.stdout).not.toContain("Official Codex plugin");
       expect(textRes.stdout).toContain("rh install --target both --with-obsidian-skills");
 
@@ -518,7 +376,6 @@ describe("check-agent-tooling", () => {
         owner: "strategy-memory", host: "staged", kind: "created", baseline: { state: "unknown" },
         committed: { type: "symlink", target: join(envRoot.root, "obsidian-markdown-source") },
       } });
-      writeFakeSkillsCli(envRoot.fakeBin);
 
       const res = spawnSync("bash", [SCRIPT, "--json", "--strict-readiness", "--host", "codex"], {
         cwd: ROOT,
@@ -555,16 +412,14 @@ describe("check-agent-tooling", () => {
     }
   }, 15_000);
 
-  test("--probe-skills-cli reports the resolved Skills CLI as available", () => {
+  test.each([
+    { exitCode: 0, status: "available" },
+    { exitCode: 1, status: "unavailable" },
+  ])("--probe-skills-cli reports the resolved Skills CLI as $status", ({ exitCode, status }) => {
     const envRoot = setupFakeEnvironment("check-agent-tooling-skills-cli-probe");
     try {
       const skillsCliLog = join(envRoot.root, "skills-cli.log");
-      mkdirSync(join(envRoot.home, ".agents", "skills"), { recursive: true });
-      mkdirSync(join(envRoot.home, ".codex"), { recursive: true });
-      writeWazaBundle(join(envRoot.home, ".agents", "skills"), "3.0.0");
-      writeWazaBundle(join(envRoot.home, ".codex", "skills"), "3.0.0");
-      writeWazaLock(envRoot.home);
-      writeFakeSkillsCli(envRoot.fakeBin, skillsCliLog);
+      writeFakeSkillsCli(envRoot.fakeBin, skillsCliLog, exitCode);
 
       const res = spawnSync("bash", [SCRIPT, "--json", "--probe-skills-cli", "--host", "codex"], {
         cwd: ROOT,
@@ -578,11 +433,11 @@ describe("check-agent-tooling", () => {
 
       expect(res.status).toBe(0);
       const report = JSON.parse(res.stdout);
-      expect(report.runtime_capabilities.skills_cli.status).toBe("available");
+      expect(report.runtime_capabilities.skills_cli.status).toBe(status);
       expect(report.runtime_capabilities.skills_cli.path).toBe(join(envRoot.fakeBin, "skills"));
-      expect(report.tools.waza.skills_cli_status).toBe("available");
+      expect(report.tools).not.toHaveProperty("waza");
+      expect(report.tools).not.toHaveProperty("codex_automation_profile");
       expect(readFileSync(skillsCliLog, "utf-8")).toContain("skills ls -g --json");
-      expect(report.tools.waza.hosts.codex.skills[0].skills_cli_agents).toEqual(["Claude Code", "Codex"]);
     } finally {
       rmSync(envRoot.root, { recursive: true, force: true });
     }
@@ -608,7 +463,6 @@ describe("check-agent-tooling", () => {
       const report = JSON.parse(res.stdout);
       expect(report.runtime_capabilities.skills_cli.status).toBe("timed-out");
       expect(report.runtime_capabilities.skills_cli.path).toBe(join(envRoot.fakeBin, "skills"));
-      expect(report.tools.waza.skills_cli_status).toBe("timed-out");
     } finally {
       rmSync(envRoot.root, { recursive: true, force: true });
     }
@@ -631,13 +485,6 @@ describe("check-agent-tooling", () => {
       const report = JSON.parse(res.stdout);
       expect(report.runtime_capabilities.skills_cli.status).toBe("missing");
       expect(report.runtime_capabilities.skills_cli.path).toBe(null);
-      expect(report.tools.waza.skills_cli_status).toBe("missing");
-      expect(report.tools.waza.skills_cli_path).toBe(null);
-      // Skill-item-dependent inspection degrades exactly as it already does
-      // when the probe fails: no CLI-reported agents, no invented data.
-      expect(report.tools.waza.hosts.codex.skills.every((skill: { skills_cli_agents: string[] }) =>
-        skill.skills_cli_agents.length === 0
-      )).toBe(true);
     } finally {
       rmSync(envRoot.root, { recursive: true, force: true });
     }
@@ -647,17 +494,8 @@ describe("check-agent-tooling", () => {
     const envRoot = setupFakeEnvironment("check-agent-tooling-updates");
     const logFile = join(envRoot.root, "tool.log");
     try {
-      mkdirSync(join(envRoot.home, ".agents", "skills"), { recursive: true });
-      mkdirSync(join(envRoot.home, ".claude"), { recursive: true });
-      mkdirSync(join(envRoot.home, ".codex"), { recursive: true });
       writeFileSync(join(envRoot.home, ".claude", "settings.json"), "{}\n");
-      writeWazaBundle(join(envRoot.home, ".agents", "skills"), "3.0.0");
-      writeWazaBundle(join(envRoot.home, ".codex", "skills"), "3.0.0");
-      writeWazaRules(join(envRoot.home, ".agents"), "3.0.0");
-      writeWazaRules(join(envRoot.home, ".codex"), "3.0.0");
-      writeSkill(join(envRoot.home, ".codex", "skills"), "mermaid", "1.0.0");
-      symlinkClaudeWazaToAgents(envRoot.home);
-      writeWazaLock(envRoot.home);
+      writeFileSync(logFile, "");
 
       if (lstatSync(join(envRoot.fakeBin, 'git')).isSymbolicLink()) unlinkSync(join(envRoot.fakeBin, 'git'));
       writeExecutable(envRoot.root,
@@ -671,7 +509,7 @@ describe("check-agent-tooling", () => {
       );
 
       writeFakeSkillsCli(envRoot.fakeBin, logFile);
-      writeFakeCurl(envRoot.fakeBin, "3.0.0", logFile);
+      writeExecutable(envRoot.root, join(envRoot.fakeBin, "curl"), `#!/bin/bash\nprintf '%s\\n' "curl $*" >> "${logFile}"\nexit 22\n`);
 
       const res = spawnSync("bash", [SCRIPT, "--json", "--check-updates", "--host", "both"], {
         cwd: ROOT,
@@ -687,114 +525,13 @@ describe("check-agent-tooling", () => {
       const report = JSON.parse(res.stdout);
       const log = readFileSync(logFile, "utf-8");
       expect(log).not.toContain("git ");
-      expect(log).toContain("curl -fsSL --max-time 5 https://raw.githubusercontent.com/tw93/Waza/main/skills/check/SKILL.md");
-      expect(log).toContain("curl -fsSL --max-time 5 https://raw.githubusercontent.com/tw93/Waza/main/rules/durable-context.md");
+      expect(log).not.toContain("https://raw.githubusercontent.com/tw93/Waza/");
       expect(log).not.toContain("setup");
       expect(log).not.toContain("skills check");
       expect(log).not.toContain("skills update");
       expect(log).not.toContain("codegraph");
       expect(log).not.toContain("npm ");
-      expect(report.tools.waza.stage_command).toContain("skills add tw93/Waza");
-      expect(report.tools.waza.stage_command).not.toContain("skills update");
-      expect(report.tools.waza.sync_command).toBe("rh install --target both");
-      expect(report.tools.waza.upgrade_command).toBe(`${report.tools.waza.stage_command} && rh install --target both`);
-    } finally {
-      rmSync(envRoot.root, { recursive: true, force: true });
-    }
-  }, 15000);
-
-  test("reports Codex stale drift instead of missing when staging has newer Waza", () => {
-    const envRoot = setupFakeEnvironment("check-agent-tooling-waza-drift");
-    try {
-      mkdirSync(join(envRoot.home, ".agents", "skills"), { recursive: true });
-      mkdirSync(join(envRoot.home, ".claude"), { recursive: true });
-      mkdirSync(join(envRoot.home, ".codex"), { recursive: true });
-      writeFileSync(join(envRoot.home, ".claude", "settings.json"), "{}\n");
-      writeWazaBundle(join(envRoot.home, ".agents", "skills"), "9.0.0");
-      writeWazaBundle(join(envRoot.home, ".codex", "skills"), "1.0.0");
-      writeWazaRules(join(envRoot.home, ".agents"), "9.0.0");
-      writeWazaRules(join(envRoot.home, ".codex"), "1.0.0");
-      writeSkill(join(envRoot.home, ".codex", "skills"), "mermaid", "1.0.0");
-      symlinkClaudeWazaToAgents(envRoot.home);
-      writeWazaLock(envRoot.home);
-      writeFakeSkillsCli(envRoot.fakeBin);
-      writeFakeCurl(envRoot.fakeBin, "9.0.0");
-
-      const res = spawnSync("bash", [SCRIPT, "--json", "--check-updates", "--host", "both"], {
-        cwd: ROOT,
-        encoding: "utf-8",
-        env: {
-          ...process.env,
-          HOME: envRoot.home,
-          PATH: envRoot.fakeBin,
-        },
-      });
-
-      expect(res.status).toBe(0);
-      const report = JSON.parse(res.stdout);
-      expect(report.tools.waza.status).toBe("present");
-      expect(report.tools.waza.hosts.codex.status).toBe("present");
-      expect(report.tools.waza.hosts.codex.missing_skills).toEqual([]);
-      expect(report.tools.waza.hosts.codex.staging_sync).toBe("drift");
-      expect(report.tools.waza.hosts.codex.stale_status).toBe("stale");
-      expect(report.tools.waza.hosts.codex.stale_skills).toEqual(WAZA_SKILLS);
-      expect(report.tools.waza.hosts.codex.shared_rules_staging_sync).toBe("drift");
-      expect(report.tools.waza.hosts.codex.shared_rules_stale_status).toBe("stale");
-      expect(report.tools.waza.hosts.codex.stale_shared_rules).toEqual(WAZA_RULES);
-      expect(report.tools.waza.hosts.codex.skills[0].symlink_target).toBe(null);
-      expect(report.tools.waza.hosts.claude.staging_sync).toBe("synced");
-      expect(report.tools.waza.hosts.claude.shared_rules_staging_sync).toBe("synced");
-      expect(report.tools.waza.hosts.claude.skills[0].symlink_target).toBe("../../.agents/skills/think");
-      expect(report.tools.waza.update_status).toBe("update-available");
-    } finally {
-      rmSync(envRoot.root, { recursive: true, force: true });
-    }
-  }, 15000);
-
-  test("reports Waza directory and shared-rule drift beyond SKILL.md", () => {
-    const envRoot = setupFakeEnvironment("check-agent-tooling-waza-shared-drift");
-    try {
-      mkdirSync(join(envRoot.home, ".agents", "skills"), { recursive: true });
-      mkdirSync(join(envRoot.home, ".claude"), { recursive: true });
-      mkdirSync(join(envRoot.home, ".codex"), { recursive: true });
-      writeFileSync(join(envRoot.home, ".claude", "settings.json"), "{}\n");
-      writeWazaBundle(join(envRoot.home, ".agents", "skills"), "3.0.0");
-      writeWazaBundle(join(envRoot.home, ".codex", "skills"), "3.0.0");
-      writeWazaRules(join(envRoot.home, ".agents"), "3.0.0");
-      writeWazaRules(join(envRoot.home, ".codex"), "3.0.0");
-      mkdirSync(join(envRoot.home, ".agents", "skills", "check", "references"), { recursive: true });
-      writeFileSync(join(envRoot.home, ".agents", "skills", "check", "references", "project-context.md"), "staging-only\n");
-      writeFileSync(join(envRoot.home, ".codex", "rules", "durable-context.md"), ruleContent("durable-context.md", "2.0.0"));
-      writeSkill(join(envRoot.home, ".codex", "skills"), "mermaid", "1.0.0");
-      symlinkClaudeWazaToAgents(envRoot.home);
-      writeWazaLock(envRoot.home);
-      writeFakeSkillsCli(envRoot.fakeBin);
-      writeFakeCurl(envRoot.fakeBin, "3.0.0");
-
-      const res = spawnSync("bash", [SCRIPT, "--json", "--check-updates", "--host", "codex"], {
-        cwd: ROOT,
-        encoding: "utf-8",
-        env: {
-          ...process.env,
-          HOME: envRoot.home,
-          PATH: envRoot.fakeBin,
-        },
-      });
-
-      expect(res.status).toBe(0);
-      const report = JSON.parse(res.stdout);
-      const codex = report.tools.waza.hosts.codex;
-      expect(codex.staging_sync).toBe("drift");
-      expect(codex.drift_skills).toEqual(["check"]);
-      expect(codex.skills.find((skill: { name: string }) => skill.name === "check")?.staging_missing_files).toEqual([
-        "references/project-context.md",
-      ]);
-      expect(codex.shared_rules_staging_sync).toBe("drift");
-      expect(codex.drift_shared_rules).toEqual(["durable-context.md"]);
-      expect(codex.shared_rules_stale_status).toBe("stale");
-      expect(codex.stale_shared_rules).toEqual(["durable-context.md"]);
-      expect(report.tools.waza.update_status).toBe("update-available");
-      expect(report.tools.waza.update_reason).toContain("rules/durable-context.md");
+      expect(report.check_updates).toBe(true);
     } finally {
       rmSync(envRoot.root, { recursive: true, force: true });
     }
@@ -803,8 +540,6 @@ describe("check-agent-tooling", () => {
   test("fails strict readiness when the managed agent fleet is missing from an empty agents directory", () => {
     const envRoot = setupFakeEnvironment("check-agent-tooling-fleet-missing");
     try {
-      writeFakeSkillsCli(envRoot.fakeBin);
-
       const res = spawnSync("bash", [SCRIPT, "--json", "--host", "claude", "--strict-readiness"], {
         cwd: envRoot.root,
         encoding: "utf-8",
@@ -831,8 +566,6 @@ describe("check-agent-tooling", () => {
   test("fails strict readiness when the managed agent fleet is only partially installed", () => {
     const envRoot = setupFakeEnvironment("check-agent-tooling-fleet-partial");
     try {
-      writeFakeSkillsCli(envRoot.fakeBin);
-
       mkdirSync(join(envRoot.home, ".claude", "agents"), { recursive: true });
       for (const agent of ["deep-reasoner", "harness-evaluator"]) {
         copyFileSync(join(FLEET_SOURCE_DIR, `${agent}.md`), join(envRoot.home, ".claude", "agents", `${agent}.md`));
@@ -874,8 +607,6 @@ describe("check-agent-tooling", () => {
       for (const agent of MANAGED_AGENTS) {
         copyFileSync(join(ROOT, ".codex", "agents", `${agent}.toml`), join(envRoot.home, ".codex", "agents", `${agent}.toml`));
       }
-      writeFakeSkillsCli(envRoot.fakeBin);
-
       const res = spawnSync("bash", [SCRIPT, "--json", "--host", "both", "--strict-readiness"], {
         cwd: envRoot.root,
         encoding: "utf-8",
@@ -1209,9 +940,6 @@ describe("check-agent-tooling", () => {
         writeFileSync(join(envRoot.home, ".codex", "agents", `${agent}.toml`), `name = "${agent}"\n`);
       }
 
-      writeFakeSkillsCli(envRoot.fakeBin);
-      writeFakeCurl(envRoot.fakeBin, "3.0.0");
-
       const res = spawnSync("bash", [SCRIPT, "--json", "--check-updates", "--host", "both"], {
         cwd: ROOT,
         encoding: "utf-8",
@@ -1273,9 +1001,6 @@ describe("check-agent-tooling", () => {
           sha256: sha256Text(localContent["explorer"]),
         },
       ]);
-
-      writeFakeSkillsCli(envRoot.fakeBin);
-      writeFakeCurl(envRoot.fakeBin, "3.0.0");
 
       const res = spawnSync("bash", [SCRIPT, "--json", "--check-updates", "--host", "both"], {
         cwd: ROOT,
@@ -1344,9 +1069,6 @@ describe("check-agent-tooling", () => {
         },
       ]);
 
-      writeFakeSkillsCli(envRoot.fakeBin);
-      writeFakeCurl(envRoot.fakeBin, "3.0.0");
-
       const res = spawnSync("bash", [SCRIPT, "--json", "--check-updates", "--host", "both"], {
         cwd: ROOT,
         encoding: "utf-8",
@@ -1397,9 +1119,6 @@ describe("check-agent-tooling", () => {
         ],
         false
       );
-
-      writeFakeSkillsCli(envRoot.fakeBin);
-      writeFakeCurl(envRoot.fakeBin, "3.0.0");
 
       const res = spawnSync("bash", [SCRIPT, "--json", "--check-updates", "--host", "both"], {
         cwd: ROOT,
@@ -1483,8 +1202,6 @@ describe("check-agent-tooling", () => {
     try {
       writeArchctxRepo(envRoot.root, "registry");
       installFleetForClaude(envRoot.home);
-      writeFakeSkillsCli(envRoot.fakeBin);
-
       const res = spawnSync("bash", [SCRIPT, "--json", "--host", "claude", "--strict-readiness"], {
         cwd: envRoot.root,
         encoding: "utf-8",
@@ -1656,8 +1373,6 @@ describe("check-agent-tooling", () => {
     try {
       writeArchctxRepo(envRoot.root, "archcontext");
       installFleetForClaude(envRoot.home);
-      writeFakeSkillsCli(envRoot.fakeBin);
-
       const res = spawnSync("bash", [SCRIPT, "--json", "--host", "claude", "--strict-readiness"], {
         cwd: envRoot.root,
         encoding: "utf-8",

@@ -55,7 +55,7 @@ function input(overrides: Partial<SetupProjectionInput> = {}): SetupProjectionIn
       { id: 'tooling.herdr', title: 'External tooling: herdr', status: 'warn', detail: `password=${FAKE_SECRETS[2]} in /Users/alice/.config/herdr` },
       { id: 'doctor.codex-trust-state', title: 'Codex trust', status: 'warn', detail: `api_key=${FAKE_SECRETS[0]} found` },
       { id: 'global-rules.codex', title: 'Codex user-level Global Working Rules', status: 'needs_agent', detail: 'file missing: /Users/alice/.codex/AGENTS.md' },
-      { id: 'tooling.waza', title: 'External tooling: waza', status: 'ok', detail: 'present' },
+      { id: 'tooling.agent_fleet', title: 'External tooling: agent fleet', status: 'ok', detail: 'present' },
       { id: 'doctor.cli-version', title: 'repo-harness CLI version', status: 'ok', detail: '0.21.1' },
     ],
     check_commands: new Map([

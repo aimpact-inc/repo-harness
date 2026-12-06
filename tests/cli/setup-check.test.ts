@@ -17,7 +17,7 @@ import { applyAdoptionPlan } from '../../src/effects/fs-transaction';
 import { readUpgradeFixture } from '../helpers/upgrade-fixtures';
 import { renderGlobalRulesBlock } from '../../src/cli/installer/global-context';
 import { legacySections } from '../../scripts/check-released-managed-values';
-import { buildProgram, CLI_PORTS } from '../../src/cli/index';
+import { CLI_PORTS } from '../../src/cli/index';
 import { initGitRepo } from '../helpers/repo-fixture';
 import { HC_MIN_VERSION } from '../../src/core/terminal/herdr-pin';
 
@@ -841,37 +841,6 @@ describe('setup check command', () => {
     });
   });
 
-  test('prints a remediation whose argv rh accepts for a partial Codex automation profile', () => {
-    withTempHome((home, repo) => {
-      mkdirSync(join(home, '.codex'), { recursive: true });
-      writeFileSync(join(home, '.codex', 'AGENTS.md'), currentRulesBlock());
-
-      const report = runInitHook(CLI_PORTS.doctor, {
-        cwd: repo,
-        target: 'codex',
-        env: { ...process.env, HOME: home },
-        statusReport: baseStatusReport(),
-        doctorReport: baseDoctorReport(),
-        toolingReport: baseToolingReport({
-          codex_automation_profile: {
-            name: 'codex_automation_profile',
-            status: 'partial',
-            reason: 'Detected 2/3 required Codex automation skills; missing mermaid.',
-            install_command: 'rh update --target codex --with-external-skills',
-          },
-        }),
-      });
-
-      const action = report.agent_actions.find((entry) => entry.id === 'tooling.codex_automation_profile.repair');
-      expect(action?.command).toBe('rh update --target codex --with-external-skills');
-      // The printed argv must parse: #2798 reported an `rh init` string with flags init never had.
-      const argv = action!.command!.split(' ').slice(1);
-      const command = buildProgram().commands.find((entry) => entry.name() === argv[0]!);
-      expect(command).toBeDefined();
-      expect(command!.parseOptions(argv.slice(1)).unknown).toEqual([]);
-    });
-  });
-
   test('turns missing and outdated tooling into Agent actions', () => {
     withTempHome((home, repo) => {
       mkdirSync(join(home, '.codex'), { recursive: true });
@@ -974,14 +943,14 @@ describe('setup check command', () => {
               status: 'missing',
               owner: 'external-skills-cli',
               required: false,
-              required_for: 'external Skills CLI bootstrap',
+              required_for: 'Skills CLI bootstrap for Mermaid',
             },
             skills_cli: {
               name: 'skills_cli',
               status: 'timed-out',
               owner: 'external-skills-cli',
               required: false,
-              required_for: 'Waza/Mermaid bootstrap',
+              required_for: 'Mermaid external skill bootstrap',
             },
           },
         },
@@ -990,10 +959,11 @@ describe('setup check command', () => {
       expect(report.checks.find((entry) => entry.id === 'runtime.bun')?.status).toBe('ok');
       expect(report.checks.find((entry) => entry.id === 'runtime.bun')?.detail).toContain('owner=repo-harness');
       expect(report.checks.find((entry) => entry.id === 'runtime.npx')?.status).toBe('warn');
-      expect(report.checks.find((entry) => entry.id === 'runtime.skills_cli')?.detail).toContain(
-        'Waza/Mermaid bootstrap',
-      );
+      const skillsCli = report.checks.find((entry) => entry.id === 'runtime.skills_cli');
+      expect(skillsCli?.status).toBe('warn');
+      expect(skillsCli?.detail).toContain('Mermaid external skill bootstrap');
       expect(report.agent_actions.find((entry) => entry.id === 'runtime.npx.repair')).toBeUndefined();
+      expect(report.agent_actions.find((entry) => entry.id === 'runtime.skills_cli.repair')).toBeUndefined();
     });
   });
 
