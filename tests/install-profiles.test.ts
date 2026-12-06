@@ -1584,6 +1584,7 @@ describe('install selection', () => {
     const recordSet = readPathRecordSet(env);
     expect(recordSet.unsupported).toEqual([]);
     expect(recordSet.records[pathRecordKey(env, rule)]?.owner).toBe('core');
+    expect(recordSet.records[pathRecordKey(env, rule)]?.identity).toBeUndefined();
     expect(recordSet.records[pathRecordKey(env, staged)]?.owner).toBe('core');
     expect(recordSet.records[pathRecordKey(env, codexLink)]?.owner).toBe('core');
     expect(recordSet.records[pathRecordKey(env, piLink)]?.owner).toBe('pi');
@@ -1605,6 +1606,160 @@ describe('install selection', () => {
       }));
       expect(() => migrateInstallState(env)).toThrow(InstallStateError);
     }
+  }));
+
+  test('legacy protocol 3 manifest and protocol 4 ledger migrations never adopt live inode identity onto retired Waza rules', () => {
+    // Protocol 3 manifest (v0.34.0-shaped): user replaces english.md with same bytes and new inode before upgrade.
+    withHome((env) => {
+      const home = env.HOME!;
+      const rules = [
+        join(home, '.claude', 'rules', 'english.md'),
+        join(home, '.codex', 'rules', 'english.md'),
+        join(home, '.agents', 'rules', 'english.md'),
+      ];
+      for (const path of rules) writePath(path, '# english\n');
+      // Copy-and-replace ~/.codex/rules/english.md so bytes match while inode is new.
+      const copy = join(home, '.codex', 'rules', 'english.md.copy');
+      writeFileSync(copy, readFileSync(rules[1]!));
+      rmSync(rules[1]!);
+      cpSync(copy, rules[1]!);
+      rmSync(copy);
+      const hash = `sha256:${createHash('sha256').update('# english\n').digest('hex')}`;
+      writePath(installStateFixturePath(env), JSON.stringify({
+        protocol: 3,
+        ...versions([]),
+        selection: [],
+        transaction_id: 'legacy-waza-p3-identity',
+        applied_at: '2026-08-01T00:00:00.000Z',
+        ownership_manifest: rules.map((path) => ({
+          owner: 'core',
+          path,
+          authority: 'repo-harness-install-transaction',
+          removal: 'managed-surfaces-only',
+          type: 'managed-file',
+          managed_marker: 'transaction-created-file',
+          content_hash: hash,
+          symlink_target: null,
+        })),
+        previous: null,
+      }));
+
+      migrateInstallState(env);
+      const ledger = readLedger(hostConfigPaths(env));
+      for (const path of rules) {
+        const key = pathRecordKey(env, path);
+        expect(ledger.paths[key]?.identity).toBeUndefined();
+      }
+      expect(previewWazaHostConfigRetirement(env, 'both').items).toEqual(
+        rules.map((path) => ({ path: pathRecordKey(env, path), selector: 'waza-rule', action: 'host_config_user_value_kept' })),
+      );
+      const tx = join(home, 'tx-p3-retire');
+      mkdirSync(tx, { recursive: true });
+      const retired = retireWazaHostSurfaces(env, tx, 'both');
+      expect(retired).toEqual(
+        rules.map((path) => ({ path: pathRecordKey(env, path), action: 'kept_edited', code: 'host_config_identity_missing' })),
+      );
+      for (const path of rules) {
+        expect(readFileSync(path, 'utf8')).toBe('# english\n');
+      }
+    });
+
+    // Protocol 4 ledger (v0.35.2-shaped): same-byte user-replaced rule must stay unproved and preserved.
+    withHome((env) => {
+      const home = env.HOME!;
+      const claudeRule = join(home, '.claude', 'rules', 'anti-patterns.md');
+      const codexRule = join(home, '.codex', 'rules', 'anti-patterns.md');
+      writePath(claudeRule, '# anti\n');
+      writePath(codexRule, '# anti\n');
+      const hash = `sha256:${createHash('sha256').update('# anti\n').digest('hex')}`;
+      const paths = hostConfigPaths(env);
+      writePath(paths.ledger, JSON.stringify({
+        protocol: 4,
+        files: {},
+        fragments: [],
+        directories: [],
+        paths: {
+          [pathRecordKey(env, claudeRule)]: { owner: 'core', host: 'claude', kind: 'created', baseline: { state: 'unknown' }, committed: { type: 'file', sha256: hash } },
+          [pathRecordKey(env, codexRule)]: { owner: 'core', host: 'codex', kind: 'created', baseline: { state: 'unknown' }, committed: { type: 'file', sha256: hash } },
+        },
+        retired: [],
+        recovery: [],
+        tools: {},
+      }));
+      // Dry-run preview against protocol 4 ledger also keeps them unproved.
+      expect(previewWazaHostConfigRetirement(env, 'both').items).toEqual([
+        { path: pathRecordKey(env, claudeRule), selector: 'waza-rule', action: 'host_config_user_value_kept' },
+        { path: pathRecordKey(env, codexRule), selector: 'waza-rule', action: 'host_config_user_value_kept' },
+      ]);
+
+      migrateInstallState(env);
+      expect(readLedger(paths).paths[pathRecordKey(env, claudeRule)]?.identity).toBeUndefined();
+      expect(readLedger(paths).paths[pathRecordKey(env, codexRule)]?.identity).toBeUndefined();
+      const tx = join(home, 'tx-p4-retire');
+      mkdirSync(tx, { recursive: true });
+      const retired = retireWazaHostSurfaces(env, tx, 'both');
+      expect(retired).toEqual([
+        { path: pathRecordKey(env, claudeRule), action: 'kept_edited', code: 'host_config_identity_missing' },
+        { path: pathRecordKey(env, codexRule), action: 'kept_edited', code: 'host_config_identity_missing' },
+      ]);
+      expect(readFileSync(claudeRule, 'utf8')).toBe('# anti\n');
+      expect(readFileSync(codexRule, 'utf8')).toBe('# anti\n');
+    });
+  });
+
+  test('retireWazaHostSurfaces rollback restores pre-update ledger claims for edited and missing created Waza skills across all 5 roots and edited/missing created Waza rules without touching disk', () => withHome((base) => {
+    const env = withPi(base);
+    const home = env.HOME!;
+    const gate = openHostConfigGate({ env });
+    const editedRule = join(home, '.claude', 'rules', 'anti-patterns.md');
+    const missingRule = join(home, '.codex', 'rules', 'english.md');
+    const stagedThink = join(stagedSkillRoot(home), 'think');
+    const src = join(home, 'waza-src', 'think');
+    writePath(join(src, 'SKILL.md'), '# original think\n');
+    const claudeThink = join(hostSkillRoot(home, 'claude', env), 'think');
+    const codexThink = join(hostSkillRoot(home, 'codex', env), 'think');
+    const piThink = join(hostSkillRoot(home, 'pi', env), 'think');
+    const agyThink = join(antigravitySkillRoot(home), 'think');
+    gate.writePaths([
+      { path: editedRule, owner: 'core', entry: { type: 'file', bytes: Buffer.from('# managed anti\n') } },
+      { path: missingRule, owner: 'core', entry: { type: 'file', bytes: Buffer.from('# managed english\n') } },
+      { path: stagedThink, owner: 'core', entry: { type: 'directory', source: src } },
+      { path: claudeThink, owner: 'core', entry: { type: 'symlink', target: stagedThink } },
+      { path: codexThink, owner: 'core', entry: { type: 'symlink', target: stagedThink } },
+      { path: piThink, owner: 'pi', entry: { type: 'symlink', target: stagedThink } },
+      { path: agyThink, owner: 'core', entry: { type: 'symlink', target: stagedThink } },
+    ]);
+
+    // Drift/remove every created entry before retirement: edited rule, missing rule, edited skills (staged/claude/pi), missing skills (codex/antigravity).
+    writeFileSync(editedRule, '# user edited anti\n');
+    rmSync(missingRule);
+    writeFileSync(join(stagedThink, 'SKILL.md'), '# user edited think\n');
+    const customTarget = join(home, 'custom-think');
+    writePath(join(customTarget, 'SKILL.md'), '# custom target\n');
+    rmSync(claudeThink);
+    symlinkSync(customTarget, claudeThink);
+    rmSync(piThink);
+    symlinkSync(customTarget, piThink);
+    rmSync(codexThink);
+    rmSync(agyThink);
+
+    const ledgerPath = hostConfigPaths(env).ledger;
+    const beforeLedgerBytes = readFileSync(ledgerPath);
+    const tx = beginInstallHostTransaction([ledgerPath], env);
+    const retired = retireWazaHostSurfaces(env, tx.backup_root, 'both');
+    expect(retired.length).toBe(7);
+    expect(Object.keys(readLedger(hostConfigPaths(env)).paths)).toEqual([]);
+
+    // Rollback restores all 7 snapshot claims byte-for-byte without altering edited files or recreating missing entries.
+    rollbackInstallHostTransaction(tx);
+    expect(readFileSync(ledgerPath)).toEqual(beforeLedgerBytes);
+    expect(readFileSync(editedRule, 'utf8')).toBe('# user edited anti\n');
+    expect(existsSync(missingRule)).toBe(false);
+    expect(readFileSync(join(stagedThink, 'SKILL.md'), 'utf8')).toBe('# user edited think\n');
+    expect(readlinkSync(claudeThink)).toBe(customTarget);
+    expect(readlinkSync(piThink)).toBe(customTarget);
+    expect(existsSync(codexThink)).toBe(false);
+    expect(existsSync(agyThink)).toBe(false);
   }));
 
   test('a writer reaches the Pi skill root only when pi is selected', () => {

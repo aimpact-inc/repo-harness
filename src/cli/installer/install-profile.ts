@@ -4,7 +4,7 @@ import { bunGlobalPackageRoot, expectedSkillProjections } from './skill-projecti
 import { configurationReceiptPath } from './configuration-ownership';
 import { expectedOf, hostConfigPaths, hostConfigPathsAt, hostPathKey, observeFile, putVault, readLedger, readProjectedLedger, removeTarget, replaceTarget, resolveHostPath, writeLedger, type HostConfigPaths } from '../../effects/host-config/store';
 import { ensureSelfIgnoringDirectory, isSelfIgnoreGuard, SELF_IGNORE_NAME } from '../../effects/self-ignoring-directory';
-import { antigravityAgentsDirHostPath, antigravityMcpConfigHostPath, antigravitySkillsDirHostPath, canAdoptHostSymlink, openHostConfigGate, ownsPathEntry, piGlobalRulesHostPath, planFileRevert, planPathRevert, planPathRevertEntry, recoverRetiredPathWrites, rollbackHostConfigTransaction, type HostConfigAdoption, type HostConfigRevertEntry } from '../../effects/host-config/gate';
+import { antigravityAgentsDirHostPath, antigravityMcpConfigHostPath, antigravitySkillsDirHostPath, canAdoptHostSymlink, openHostConfigGate, ownsPathEntry, piGlobalRulesHostPath, planFileRevert, planPathRevert, planPathRevertEntry, recordReleasedPathClaims, recoverRetiredPathWrites, rollbackHostConfigTransaction, type HostConfigAdoption, type HostConfigRevertEntry } from '../../effects/host-config/gate';
 import { snapshotHostConfigWrite, withHostConfigFileTransaction } from '../../effects/host-config/transaction-files';
 import { AGY_SEAT_AGENT_DIR_PATTERN } from '../../core/board/seat-launch';
 import { FileSyntaxError } from '../../core/evidence/file-syntax';
@@ -1403,7 +1403,7 @@ export function previewWazaHostConfigRetirement(
   const unplanned: { target: TargetId; reason: string }[] = [];
   let ledger: ReturnType<typeof readProjectedLedger>;
   try {
-    ledger = readProjectedLedger(ledgerPaths);
+    ledger = readProjectedLedger(ledgerPaths, isHistoricalRetiredWazaRuleRecord);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     for (const entry of wazaUnplannedTargets(target)) unplanned.push({ target: entry, reason });
@@ -1508,7 +1508,22 @@ export function retireWazaHostSurfaces(
   return withHostConfigFileTransaction(transaction, () => {
     const results: RetiredWazaHostSurfaceEntry[] = [];
     if (ruleKeys.length > 0) {
+      // Record ledger-only created rule releases before revert so rollback restores snapshot claims even if cleanup throws.
+      const plannedLedgerOnlyRules = ruleKeys.filter((key) => {
+        const record = initialLedger.paths[key];
+        if (!record || record.kind !== 'created') return false;
+        const planned = planPathRevertEntry(ledgerPaths, key, record, true);
+        return planned.action === 'released' || planned.action === 'kept_edited';
+      });
+      if (plannedLedgerOnlyRules.length > 0) recordReleasedPathClaims(transaction, plannedLedgerOnlyRules);
       const reverted = openHostConfigGate({ env }).revertPaths(ruleKeys, { transaction, retire: true });
+      const postRuleLedger = readLedger(ledgerPaths);
+      const actualLedgerOnlyRules = reverted
+        .filter((entry) => (entry.action === 'released' || entry.action === 'kept_edited')
+          && initialLedger.paths[entry.path]?.kind === 'created'
+          && postRuleLedger.paths[entry.path] === undefined)
+        .map((entry) => entry.path);
+      if (actualLedgerOnlyRules.length > 0) recordReleasedPathClaims(transaction, actualLedgerOnlyRules);
       for (const entry of reverted) {
         results.push({
           path: entry.path,
@@ -1530,6 +1545,9 @@ export function retireWazaHostSurfaces(
       : currentLedger.fragments.filter((fragment) => fragment.file === lockKey && fragment.owner === 'core' && RETIRED_WAZA_LOCK_SELECTORS.has(fragment.selector));
 
     if (releasedSkillKeys.length > 0 || releasedLockFragments.length > 0) {
+      if (releasedSkillKeys.length > 0) {
+        recordReleasedPathClaims(transaction, releasedSkillKeys);
+      }
       if (releasedLockFragments.length > 0 && lockKey !== null && lockObservation !== null && lockExpected !== null) {
         // Record a ledger-only snapshot (before === from === to) so rollback restores
         // dropped `.skill-lock.json` claims without touching file bytes on disk.

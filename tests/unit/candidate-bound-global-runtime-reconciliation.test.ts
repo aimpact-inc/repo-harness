@@ -1845,6 +1845,7 @@ function checkpoint(step: string) {
         { path: codexRule, owner: 'core', entry: { type: 'file', bytes: Buffer.from('# en\n') } },
         { path: editedCodexRule, owner: 'core', entry: { type: 'file', bytes: Buffer.from('# zh\n') } },
       ]);
+      writeFileSync(editedCodexRule, '# user edited chinese\n');
       mkdirSync(join(home, '.agents', 'rules'), { recursive: true });
       writeFileSync(unrecordedRule, '# unrecorded durable-context\n');
 
@@ -1905,13 +1906,12 @@ function checkpoint(step: string) {
       expect(failed.status).not.toBe(0);
       expect(readFileSync(claudeRule)).toEqual(claudeRuleBefore);
       expect(readFileSync(codexRule)).toEqual(codexRuleBefore);
+      expect(readFileSync(editedCodexRule, 'utf8')).toBe('# user edited chinese\n');
       expect(readFileSync(lockPath)).toEqual(lockBefore);
       expect(readLedger(hostConfigPaths(env)).paths[pathRecordKey(env, claudeRule)]).toBeDefined();
+      expect(readLedger(hostConfigPaths(env)).paths[pathRecordKey(env, editedCodexRule)]).toBeDefined();
       expect(readLedger(hostConfigPaths(env)).paths[pathRecordKey(env, claudeThink)]).toBeDefined();
       expect(readLedger(hostConfigPaths(env)).fragments.map((fragment) => fragment.selector).sort()).toEqual(['skills.mermaid', 'skills.think']);
-
-      // User edits chinese.md before the succeeding candidate update; retirement preserves it and forwards kept_edited on stderr.
-      writeFileSync(editedCodexRule, '# user edited chinese\n');
 
       // Successful candidate reconciliation retires unchanged rules, forwards kept_edited notice on stderr, and releases skills/.skill-lock.json.
       const first = runReconcile();

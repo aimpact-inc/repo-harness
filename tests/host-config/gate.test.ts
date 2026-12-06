@@ -1894,3 +1894,57 @@ test('rollbackWholePaths recreates rh-created parent directories removed by reti
   expect(() => rollbackHostConfigTransaction(paths, beforeUnownedLedger, tx3)).toThrow();
   expect(existsSync(unownedDir)).toBe(false);
 });
+
+test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('rollbackWholePaths recreates partially cleaned rh-created parent directories when a later rmdir fails with EACCES', () => {
+  const f = fixture();
+  const env = { HOME: f.home };
+  const paths = hostConfigPaths(env);
+  const stagedRoot = join(f.home, '.agents');
+  const claudeRoot = join(f.home, '.claude');
+  const codexRoot = join(f.home, '.codex');
+  for (const root of [stagedRoot, claudeRoot, codexRoot]) mkdirSync(root, { recursive: true });
+  const stagedRules = join(stagedRoot, 'rules');
+  const claudeRules = join(claudeRoot, 'rules');
+  const codexRules = join(codexRoot, 'rules');
+  const stagedFile = join(stagedRules, 'english.md');
+  const claudeFile = join(claudeRules, 'english.md');
+  const codexFile = join(codexRules, 'english.md');
+  const gate = f.gate();
+  gate.writePaths([
+    { path: stagedFile, owner: 'core', entry: { type: 'file', bytes: Buffer.from('# staged\n') } },
+    { path: claudeFile, owner: 'core', entry: { type: 'file', bytes: Buffer.from('# claude\n') } },
+    { path: codexFile, owner: 'core', entry: { type: 'file', bytes: Buffer.from('# codex\n') } },
+  ]);
+  expect(f.ledger().directories).toEqual(expect.arrayContaining([stagedRules, claudeRules, codexRules]));
+
+  const beforeLedger = readFileSync(paths.ledger);
+  const tx = join(f.home, 'tx-partial-cleanup');
+  mkdirSync(tx, { recursive: true });
+
+  // Leave ~/.codex/rules writable so file unlink & rollback succeed, but make ~/.codex non-writable so rmdir(~/.codex/rules) throws EACCES.
+  chmodSync(codexRoot, 0o500);
+  try {
+    expect(() => withHostConfigFileTransaction(tx, () =>
+      gate.revertPaths([claudeFile, stagedFile, codexFile], { transaction: tx, retire: true }),
+    )).toThrow();
+    expect([existsSync(stagedFile), existsSync(claudeFile), existsSync(codexFile)]).toEqual([false, false, false]);
+    expect([existsSync(stagedRules), existsSync(claudeRules), existsSync(codexRules)]).toEqual([false, false, true]);
+    expect(existsSync(join(tx, 'host-config-removed-directories.json'))).toBe(true);
+
+    // Even if the ledger write after cleanup never persisted (directories still listed in now.directories),
+    // the transaction marker lets rollback recreate every removed parent directory and restore all 3 preimages.
+    const liveLedger = f.ledger();
+    writeFileSync(paths.ledger, `${JSON.stringify({ ...liveLedger, directories: [...new Set([...liveLedger.directories, stagedRules, claudeRules])] }, null, 2)}\n`);
+    const rollback = rollbackHostConfigTransaction(paths, beforeLedger, tx);
+    expect(rollback.unresolved).toEqual([]);
+    expect(readFileSync(stagedFile, 'utf8')).toBe('# staged\n');
+    expect(readFileSync(claudeFile, 'utf8')).toBe('# claude\n');
+    expect(readFileSync(codexFile, 'utf8')).toBe('# codex\n');
+    expect(f.ledger().directories).toEqual(expect.arrayContaining([stagedRules, claudeRules, codexRules]));
+    expect(f.ledger().paths[stagedFile]?.identity).toBe(observeEntryIdentity(stagedFile));
+    expect(f.ledger().paths[claudeFile]?.identity).toBe(observeEntryIdentity(claudeFile));
+    expect(f.ledger().paths[codexFile]?.identity).toBe(observeEntryIdentity(codexFile));
+  } finally {
+    chmodSync(codexRoot, 0o700);
+  }
+});

@@ -322,7 +322,7 @@ test('an uninstall keeps a personal file and a foreign skill that a path record 
 }));
 // A protocol 4 state comes after the move that gave the ledger its path records, so it has no protocol 1 ledger.
 test.each([[3,1],[3,2],[4,2]])('a protocol %i install state with a protocol %i ledger: the dry run writes nothing and reports what the uninstall does',(stateProtocol,ledgerProtocol)=>fixture((home,env)=>{
- const rule=join(home,'.codex/rules/anti-patterns.md');put(home,'.codex/rules/anti-patterns.md','owned');
+ const rule=join(home,'.codex/agents/explorer.toml');put(home,'.codex/agents/explorer.toml','owned');
  rhWritesInputMode(env,join(home,'.codex/config.toml'));
  const lockPath=join(home,'.agents/.skill-lock.json');
  if(stateProtocol===3) recordLegacyInstallOwnership([rule],env);

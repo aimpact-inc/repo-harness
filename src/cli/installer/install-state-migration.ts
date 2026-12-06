@@ -5,7 +5,7 @@ import { hostConfigPaths, migrateLedgerSchema, projectedLedgerPaths, repositoryL
 import { partitionPathRecords, pathRecordHost, pathRecordIsCurrent, pathRecordKey, writePathRecords, type PathRecords } from '../../effects/host-config/path-records';
 import { adoptedIdentity } from '../../effects/host-config/whole-path';
 import { migrateCodexConfigRecords } from './codex-config-migration';
-import { agentFleetTargetPaths, fleetReceiptPath, isHistoricalRetiredAgentRecord, isLegacyOwnershipSurface, isRetiredLegacyCodegraphSurface, recoverRetiredAgentFleet, recoverRetiredWazaRules, retiredAgentFleetTargets, retiredAgentRecordCheck, validPiPackage, writeState, type InstallState } from './install-profile';
+import { agentFleetTargetPaths, fleetReceiptPath, isHistoricalRetiredAgentRecord, isHistoricalRetiredWazaRuleRecord, isLegacyOwnershipSurface, isRetiredLegacyCodegraphSurface, recoverRetiredAgentFleet, recoverRetiredWazaRules, retiredAgentFleetTargets, retiredAgentRecordCheck, retiredWazaRuleRecordCheck, validPiPackage, writeState, type InstallState } from './install-profile';
 import { enabledPlugins, installProfileStatePath, InstallStateError, invalidOwnership, parseProtocol3InstallState, parseProtocol4InstallState, readRawInstallState, type Protocol3Snapshot, type RecordedInstallSnapshot } from '../../effects/host-config/install-state';
 import { adoptPiPackage, piPackageEntryPresent } from './pi-package';
 import { migrateJsonConfigRecords } from './json-config-migration';
@@ -44,6 +44,11 @@ function readFleetReceipt(env: NodeJS.ProcessEnv): ReadonlyMap<string, string> |
   return hashes;
 }
 
+/** Retired records need identity measured at the original write, never adopted from live bytes during migration. */
+function isLegacyIdentityExcluded(key: string, record: PathRecord): boolean {
+  return isHistoricalRetiredAgentRecord(key, record) || isHistoricalRetiredWazaRuleRecord(key, record);
+}
+
 /** One manifest surface as a path record, or as a Pi package source; null for a section record or a marker that never proved currency. */
 function convertSurface(env: NodeJS.ProcessEnv, surface: Record<string, unknown>, statePath: string):
   { readonly key: string; readonly record: PathRecord } | { readonly pi: string } | null {
@@ -64,7 +69,7 @@ function convertSurface(env: NodeJS.ProcessEnv, surface: Record<string, unknown>
   const key = pathRecordKey(env, path);
   const record: PathRecord = { owner: surface.owner as string, host, kind: 'created', baseline: { state: 'unknown' }, committed };
   // Retired records need identity measured at the original write. The manifest records only bytes.
-  const identity = isHistoricalRetiredAgentRecord(key, record) || 'proof' in committed ? null : adoptedIdentity(key, record);
+  const identity = isLegacyIdentityExcluded(key, record) || 'proof' in committed ? null : adoptedIdentity(key, record);
   return { key, record: identity === null ? record : { ...record, identity } };
 }
 
@@ -90,7 +95,7 @@ function checkedPiSources(env: NodeJS.ProcessEnv, snapshot: RecordedInstallSnaps
  */
 export function migrateInstallState(env: NodeJS.ProcessEnv, parentTransaction?: string): void {
   // The ledger gains its `paths` map before any gate or path-record write reads it; each repository ledger moves with it.
-  migrateLedgerSchema(hostConfigPaths(env), isHistoricalRetiredAgentRecord);
+  migrateLedgerSchema(hostConfigPaths(env), isLegacyIdentityExcluded);
   recoverRetiredAgentFleet(env, parentTransaction);
   recoverRetiredWazaRules(env, parentTransaction);
   for (const ledger of repositoryLedgers(env)) migrateLedgerSchema(ledger);
@@ -124,8 +129,9 @@ export function planInstallStateMigration(env: NodeJS.ProcessEnv): InstallStateM
   const receipt = readFleetReceipt(env);
   if (legacy === null && protocol4 === null && receipt === null) return null;
   const isRetired = retiredAgentRecordCheck(env);
-  const records: Record<string, PathRecord> = Object.fromEntries(Object.entries(partitionPathRecords(env, projectedLedgerPaths(hostConfigPaths(env), isHistoricalRetiredAgentRecord)).records)
-    .filter(([key, record]) => legacy === null || record.kind === 'user_managed' || (record.kind === 'replaced' && isRetired(key, record))));
+  const isRetiredWazaRule = retiredWazaRuleRecordCheck(env);
+  const records: Record<string, PathRecord> = Object.fromEntries(Object.entries(partitionPathRecords(env, projectedLedgerPaths(hostConfigPaths(env), isLegacyIdentityExcluded)).records)
+    .filter(([key, record]) => legacy === null || record.kind === 'user_managed' || (record.kind === 'replaced' && (isRetired(key, record) || isRetiredWazaRule(key, record)))));
   const pi: string[] = [];
   if (legacy) {
     for (const surface of checkedManifest(env, legacy.current, statePath)) {
