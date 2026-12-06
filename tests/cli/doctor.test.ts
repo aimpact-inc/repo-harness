@@ -1329,7 +1329,7 @@ describe('doctor command (Phase 1C)', () => {
 });
 
 describe('doctor install profile', () => {
-  test('the cloud profile lists its remote-only commands and reports the Herdr and magpie checks without probing them', () => {
+  test('the cloud profile reports hook adapters, Herdr, and magpie as na', () => {
     const envRoot = setupFakeEnvironment('repo-harness-doctor-profile');
     const log = path.join(envRoot.root, 'hc.log');
     try {
@@ -1345,13 +1345,15 @@ describe('doctor install profile', () => {
       const rows = () => {
         const report = JSON.parse(spawnSync('bun', [path.join(root, 'src/cli/index.ts'), 'doctor', '--json'], { cwd: envRoot.root, encoding: 'utf-8', env }).stdout);
         return Object.fromEntries(report.checks
-          .filter((entry: { id: string }) => ['install-profile', 'magpie', 'herdr-notify-relay', 'board-attention-watcher', 'board-advisor-timer'].includes(entry.id))
+          .filter((entry: { id: string }) => ['install-profile', 'magpie', 'herdr-notify-relay', 'board-attention-watcher', 'board-advisor-timer',
+            'claude-adapter', 'codex-adapter', 'antigravity-native-activation', 'antigravity-direct-command'].includes(entry.id))
           .map((entry: { id: string; status: string; remote_only?: string[] }) => [entry.id, entry.id === 'install-profile' ? [entry.status, entry.remote_only ?? null] : entry.status]));
       };
       write('cloud');
       expect(rows()).toEqual({
         'install-profile': ['ok', localOnlyCommandPaths(buildProgram())],
         magpie: 'na', 'herdr-notify-relay': 'na', 'board-attention-watcher': 'na', 'board-advisor-timer': 'na',
+        'claude-adapter': 'na', 'codex-adapter': 'na', 'antigravity-native-activation': 'na', 'antigravity-direct-command': 'na',
       });
       // Only the read-only tool inventory asks hc for its version; no check reads seats or timers.
       const calls = fs.existsSync(log) ? fs.readFileSync(log, 'utf-8').split('\n').filter(Boolean) : [];

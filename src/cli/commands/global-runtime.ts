@@ -45,6 +45,7 @@ import {
   recoverRetiredAgentFleet,
   requireInstallState,
   retireAgentFleet,
+  retireClaudeHookAdapters,
   retireCodegraphHostConfig,
 } from "../installer/install-profile";
 import {
@@ -979,6 +980,9 @@ function reconcileWithInstalledCandidate(
     if (completeRequired && receipt.ownership_manifest_digest === null) {
       throw new Error('candidate receipt omitted the ownership ledger digest');
     }
+    if (opts.profile === 'cloud' && Object.keys(receipt.adapter_projection_digests).length !== 0) {
+      throw new Error('candidate installed hook adapters on the cloud profile');
+    }
     assertReceiptSelection(request.overrides, receipt);
     return {
       step: CANDIDATE_RECONCILE_STEP,
@@ -1826,14 +1830,16 @@ export function runGlobalRuntimeSetup(opts: GlobalRuntimeOptions = {}): GlobalRu
   requireHome(env);
   if (opts.transaction !== undefined) return withHostConfigFileTransaction(opts.transaction, () => runGlobalRuntimeSetupInTransaction(opts));
   if (opts.plugins === undefined) requireInstallState(env);
+  const profile = opts.profile ?? readRecordedInstallState(env)?.profile ?? 'local';
   try {
     return withHostConfigTransaction(env, undefined, (transaction, runtimeLock) => {
-      const result = runGlobalRuntimeSetupInTransaction({ ...opts, transaction, runtimeLock });
+      const result = runGlobalRuntimeSetupInTransaction({ ...opts, profile, transaction, runtimeLock });
       if (result.exitCode !== 0) throw new RuntimeSetupFailure(result);
       return result;
     }, () => {
+      if (profile === 'cloud') retireClaudeHookAdapters(env, true);
       recoverRetiredAgentFleet(env);
-      if (opts.hostAdapters !== false) migrateRuntimeHostConfig(env);
+      if (profile === 'local' && opts.hostAdapters !== false) migrateRuntimeHostConfig(env);
     });
   } catch (error) {
     if (error instanceof RuntimeSetupFailure) return error.result;
@@ -1849,6 +1855,7 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
   let env = bindBunRuntimeEnv(commandEnv(sourceRoot, opts.env), bunExecutable);
   const plugins = opts.plugins ?? enabledPlugins(requireInstallState(env));
   const profile = opts.profile ?? readRecordedInstallState(env)?.profile ?? 'local';
+  const hostAdapters = profile === 'local' && opts.hostAdapters !== false;
   const piSelected = plugins.includes('pi');
   const updateMode = opts.updateMode === true;
   const steps: GlobalRuntimeStep[] = [];
@@ -1860,6 +1867,18 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
       : opts.mcpLocalConfigCheck?.(env) ?? { status: 'skipped' as const, detail: 'no MCP local config check was given' };
     steps.push({ step, ...mcp });
     if (mcp.status === 'failed') return finalizeRuntimeResult(steps);
+  }
+
+  if (profile === 'cloud') {
+    const step = 'retire Claude hook adapters';
+    try {
+      const { entries } = retireClaudeHookAdapters(env);
+      if (entries.length) steps.push({ step, status: 'ok', detail: entries.map(({ path, action, kept }) =>
+        `${action} ${path}${kept?.length ? `; kept user entries: ${kept.join(', ')}` : ''}`).join('; ') });
+    } catch (error) {
+      steps.push({ step, status: 'failed', detail: (error as Error).message });
+      return finalizeRuntimeResult(steps);
+    }
   }
 
   const bunRuntime = ensureSupportedBunRuntime(cwd, env, bunExecutable);
@@ -1945,7 +1964,7 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
     // The parent has loaded predecessor contracts. The installed candidate owns
     // dependency verification as well as later host writes.
     if (updateMode && install.status === 'ok' && opts.installSpec && opts.candidateHandoff) {
-      steps.push(reconcileWithInstalledCandidate(opts, cwd, bunExecutable, env, target));
+      steps.push(reconcileWithInstalledCandidate({ ...opts, profile }, cwd, bunExecutable, env, target));
       return finalizeRuntimeResult(steps);
     }
     if (updateMode && install.status === "ok" && opts.installSpec) {
@@ -1966,10 +1985,10 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
   if (opts.syncSkill !== false) steps.push(syncRuntimeSkill(sourceRoot, plugins, target, env, opts.transaction, profile));
   else steps.push({ step: "sync repo-harness skill runtime", status: "skipped", detail: "disabled" });
 
-  if (opts.hostAdapters !== false) steps.push(installHostAdapters(target, env, opts.overrides));
-  else steps.push({ step: "install host adapters", status: "skipped", detail: "disabled" });
+  if (hostAdapters) steps.push(installHostAdapters(target, env, opts.overrides));
+  else steps.push({ step: "install host adapters", status: "skipped", detail: profile === 'cloud' ? 'cloud profile' : 'disabled' });
 
-  const refreshAntigravity = updateMode && target === 'both' && hasRecordedAntigravityState(env, false);
+  const refreshAntigravity = profile === 'local' && updateMode && target === 'both' && hasRecordedAntigravityState(env, false);
   if (refreshAntigravity) {
     const antigravity = refreshAntigravityRuntime(env, opts);
     steps.push(antigravity);
@@ -2059,7 +2078,7 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
   }
 
   // One-shot migration strictly in `rh update`: remove unchanged rh-recorded CodeGraph host entries for the selected target inside the file transaction.
-  if (updateMode && opts.hostAdapters !== false && opts.transaction !== undefined && steps.every((step) => step.status !== "failed")) {
+  if (updateMode && hostAdapters && opts.transaction !== undefined && steps.every((step) => step.status !== "failed")) {
     const retirement = retireCodegraphHostConfigStep(env, opts.transaction, target);
     if (retirement) {
       steps.push(retirement);
@@ -2084,7 +2103,7 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
   }
   if (profile === 'local' && steps.every((step) => step.status !== "failed")) steps.push(configureRequiredHerdrSkill(target, env, opts.transaction, piSelected));
   if (steps.every((step) => step.status !== 'failed')) {
-    steps.push(installPiPackage(bunGlobalPackageRoot(env)!, piSelected && target === 'both' && opts.hostAdapters !== false, env));
+    steps.push(installPiPackage(bunGlobalPackageRoot(env)!, piSelected && target === 'both' && hostAdapters, env));
   }
   if (steps.every((step) => step.status !== 'failed')) {
     steps.push(installPiAntigravityPackage(piSelected && target === 'both', env));

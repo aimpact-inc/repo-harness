@@ -3,9 +3,10 @@ import { writeFakeHc } from '../helpers/fake-hc';
 import { installStateFixturePath, recordLegacyInstallOwnership, recordPluginSelection, seedGlobalPackageFixture, withTempHome } from '../helpers/install-ownership';
 import * as fs from 'fs';
 import * as path from 'path';
-import { spawnSync } from 'child_process';
+import { spawnSync, type SpawnSyncReturns } from 'child_process';
 import { previewHostConfig, resolveOverrides, runInstall, runUninstall } from '../../src/cli/commands/install';
 import { NO_OVERRIDES } from '../../src/core/host-config/override';
+import { jsonFragment } from '../../src/core/host-config/json-fragment';
 import { routesForHost } from '../../src/cli/hook/route-registry';
 import { CLAUDE_STATUS_LINE_PIPE, claudeTarget } from '../../src/cli/installer/targets/claude';
 import type { Location } from '../../src/cli/installer/types';
@@ -16,7 +17,7 @@ import { supportedPathRecord } from '../../src/cli/installer/install-profile';
 import { runTransactionalRuntimeRefresh } from '../../src/cli/runtime-transaction';
 import { observeEntryIdentity } from '../../src/effects/host-config/whole-path';
 import { antigravityHookCommands, checkAntigravitySkills, hasRecordedAntigravityState } from '../../src/cli/installer/targets/antigravity';
-import { isRepoHarnessManagedHookCommand } from '../../src/core/adoption/managed-hook-config';
+import { isRepoHarnessManagedHookCommand, MANAGED_TAG } from '../../src/core/adoption/managed-hook-config';
 import { planJsonConfigMigration } from '../../src/cli/installer/json-config-migration';
 import { buildAntigravityHooks, buildHookCommand, buildManagedHooks, compareManagedHookProjection, hookSelector, managedStatusLine } from '../../src/cli/installer/managed-entries';
 import { runUserUninstall } from '../../src/cli/installer/uninstall';
@@ -1348,6 +1349,103 @@ describe('install native Codex delegation authority', () => {
       expect(fs.existsSync(path.join(home, '.repo-harness', 'config.json'))).toBe(false);
     });
   }, 30_000);
+});
+
+describe('cloud hook adapters', () => {
+  function withProfileHome(run: (env: NodeJS.ProcessEnv, rh: (...args: string[]) => SpawnSyncReturns<string>) => void) {
+    withTempHome('rh-cloud-hook-adapters', home => {
+      const bin = path.join(home, '.bun', 'bin');
+      fs.mkdirSync(bin, { recursive: true });
+      writeFakeHc(bin);
+      fs.writeFileSync(path.join(bin, process.platform === 'win32' ? 'rh.cmd' : 'rh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const env: NodeJS.ProcessEnv = {
+        ...process.env, HOME: home, REPO_HARNESS_HOME: path.join(home, '.repo-harness'),
+        XDG_CONFIG_HOME: path.join(home, '.config'), XDG_STATE_HOME: path.join(home, '.local', 'state'),
+        REPO_HARNESS_BUN_EXECUTABLE: process.execPath, REPO_HARNESS_LINK_INSTALLED_COPIES: '1',
+        PATH: [bin, path.dirname(process.execPath), process.env.PATH].filter(Boolean).join(path.delimiter),
+      };
+      for (const key of ['CLAUDE_SKILLS_ROOT', 'CODEX_SKILLS_ROOT', 'PI_CODING_AGENT_DIR']) delete env[key];
+      run(env, (...args) => spawnSync(process.execPath, [CLI, ...args], { cwd: home, env, encoding: 'utf8' }));
+    });
+  }
+
+  const installArgs = ['install', '--target', 'claude', '--no-cli', '--no-external-skills', '--profile'];
+
+  test('cloud install records its profile and update adds no hook adapters', () => withProfileHome((env, rh) => {
+    const install = rh(...installArgs, 'cloud');
+    expect(install.status, install.stdout + install.stderr).toBe(0);
+    const settings = path.join(env.HOME!, '.claude', 'settings.json');
+    expect(fs.existsSync(settings)).toBe(false);
+    expect(JSON.parse(fs.readFileSync(installStateFixturePath(env), 'utf8')).profile).toBe('cloud');
+
+    const update = runTransactionalRuntimeRefresh({
+      target: 'claude', env, cwd: env.HOME, updateMode: true, installCli: false, externalSkills: false,
+    });
+    expect(update.exitCode, update.stdout + update.stderr).toBe(0);
+    expect(fs.existsSync(settings)).toBe(false);
+  }));
+
+  test('switching to cloud removes ledger-owned Claude adapters and preserves system and unowned hooks', () => withProfileHome((env, rh) => {
+    const home = env.HOME!;
+    const settings = path.join(home, '.claude', 'settings.json');
+    const launcher = path.join(home, '.claude', 'launcher-settings.json');
+    const system = {
+      Stop: [{ hooks: [{ type: 'command', command: '/system/stop-hook-git-check.sh' }] }],
+      UserPromptSubmit: [{ hooks: [{ type: 'command', command: '/system/reply-reminder.sh' }] }],
+    };
+    const systemSettings = JSON.stringify({ hooks: system });
+    fs.mkdirSync(path.dirname(settings));
+    fs.writeFileSync(launcher, systemSettings);
+    fs.writeFileSync(settings, JSON.stringify({ theme: 'dark', hooks: system }, null, 2));
+    const local = rh(...installArgs, 'local', '--no-plugins');
+    expect(local.status, local.stdout + local.stderr).toBe(0);
+    const installed = fs.readFileSync(settings, 'utf8');
+    expect(compareManagedHookProjection(JSON.parse(installed).hooks, 'claude', env).status).toBe('consistent');
+    const unowned = { hooks: [{ type: 'command', command: `: ${MANAGED_TAG}; repo-harness-hook Stop --route user-owned` }] };
+    const stop = jsonFragment.locate(installed, hookSelector({ event: 'Stop', routeId: 'default' }))!;
+    fs.writeFileSync(settings, `${installed.slice(0, stop.end)},${JSON.stringify(unowned)}${installed.slice(stop.end)}`);
+
+    const cloud = rh(...installArgs, 'cloud');
+    expect(cloud.status, cloud.stdout + cloud.stderr).toBe(0);
+    expect(JSON.parse(fs.readFileSync(settings, 'utf8'))).toEqual({
+      theme: 'dark', hooks: { ...system, Stop: [unowned, ...system.Stop] },
+    });
+    expect(fs.readFileSync(launcher, 'utf8')).toBe(systemSettings);
+    expect(openHostConfigGate({ env }).recorded(settings)).toEqual([]);
+  }));
+
+  for (const malformed of ['settings', 'ledger'] as const) {
+    test(`cloud switch leaves the local install untouched when ${malformed} is malformed`, () => withProfileHome((env, rh) => {
+      recordPluginSelection(env, []);
+      const home = env.HOME!;
+      const settings = path.join(home, '.claude', 'settings.json');
+      const ledger = hostConfigPaths(env).ledger;
+      openHostConfigGate({ env }).apply([{ path: settings, fragments: [{
+        owner: 'core', selector: 'hooks.Stop[default]', kind: 'add', strategy: jsonFragment,
+        value: buildManagedHooks('claude', env).Stop![0],
+      }] }]);
+      const invalidPath = malformed === 'ledger' ? ledger : settings;
+      fs.writeFileSync(invalidPath, '{ malformed');
+      const files = [settings, ledger, installStateFixturePath(env)];
+      const before = files.map(file => fs.readFileSync(file));
+
+      const cloud = rh(...installArgs, 'cloud');
+      expect(cloud.status).not.toBe(0);
+      expect(cloud.stderr).toContain(invalidPath);
+      expect(files.map(file => fs.readFileSync(file))).toEqual(before);
+    }));
+  }
+
+  test('switching back to local installs the Claude projection', () => withProfileHome((env, rh) => {
+    recordPluginSelection(env, ['architecture', 'product'], ['architecture', 'product'], 'cloud');
+    const local = rh(...installArgs, 'local', '--no-plugins');
+    expect(local.status, local.stdout + local.stderr).toBe(0);
+    const settings = JSON.parse(fs.readFileSync(path.join(env.HOME!, '.claude', 'settings.json'), 'utf8'));
+    expect(compareManagedHookProjection(settings.hooks, 'claude', env).status).toBe('consistent');
+    expect(JSON.parse(fs.readFileSync(installStateFixturePath(env), 'utf8'))).toMatchObject({
+      profile: 'local', previous: { profile: 'cloud' },
+    });
+  }));
 });
 
 describe('managed-first hook order', () => {

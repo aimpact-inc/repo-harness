@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { sha256Hex, sha256Prefixed } from '../../core/evidence/sha256';
+import { parseJsonText } from '../../core/evidence/file-syntax';
 import { isRecord } from '../../core/evidence/is-record';
 import { publishFileByRename, retryWindowsSharingRace, syncDirectoryDurably } from '../atomic-append';
 import { ensureSelfIgnoringDirectory } from '../self-ignoring-directory';
@@ -247,6 +248,8 @@ export interface HostConfigRevertOptions {
   readonly owner?: string;
   /** Take out only the fragments at these selectors; the file records stay. */
   readonly selectors?: readonly string[];
+  /** Require each requested file that exists to be a readable JSON object, even without records. */
+  readonly requireJsonObject?: boolean;
 }
 
 export interface HostConfigGateOptions {
@@ -2165,7 +2168,7 @@ function revertFiles(paths: HostConfigPaths, only: readonly string[] | undefined
   const seen = new Set<string>();
   for (const [index, path] of targets.entries()) {
     const record = ledger.files[path];
-    if (!record || seen.has(path)) continue;
+    if (seen.has(path) || (!record && !options.requireJsonObject)) continue;
     seen.add(path);
     const isHooks = path === user?.antigravity.hooks;
     const isMcp = path === user?.antigravity.mcp;
@@ -2175,6 +2178,10 @@ function revertFiles(paths: HostConfigPaths, only: readonly string[] | undefined
     user?.checkFile(path);
     const { observation, bytes } = observeFile(path);
     const current = expectedOf(observation, path);
+    if (options.requireJsonObject && bytes !== null && !isRecord(parseJsonText(decode(bytes, path), path))) {
+      throw new HostConfigError('host_config_unparseable_target', `${path}: the file is not a JSON object`);
+    }
+    if (!record) continue;
     const all = ledger.fragments.filter((entry) => entry.file === path);
     const own = all.filter((entry) => matchesFilter(entry, filter) && (!fragmentOnly || (entry.kind === 'add'
       && (isHooks ? isAntigravityFragment(entry) : isAntigravityCodegraphFragment(entry)))));

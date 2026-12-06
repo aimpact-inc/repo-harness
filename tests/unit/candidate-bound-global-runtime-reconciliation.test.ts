@@ -1472,6 +1472,7 @@ function checkpoint(step: string) {
       expect(reconcile?.status).toBe('ok');
       for (const line of lines(join(home, '.local', 'bin'), join(hcBin, 'hc'))) expect(reconcile?.detail).toContain(line);
       expect(server.requests()).toHaveLength(requests);
+      if ('profile' in row) expect(existsSync(join(home, '.codex', 'hooks.json'))).toBe(false);
     } finally {
       server.stop();
       rmSync(root, { recursive: true, force: true });

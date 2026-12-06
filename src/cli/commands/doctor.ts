@@ -392,10 +392,11 @@ function checkCliUpdate(target: DoctorTarget): DoctorCheckResult {
   return { id, describe, status: 'ok', detail: `current=${CLI_VERSION}; latest=${latest.version}` };
 }
 
-function checkTargetInstall(target: (typeof ALL_TARGETS)[number]): DoctorCheckResult {
-  const det = target.detect('global');
+function checkTargetInstall(target: (typeof ALL_TARGETS)[number], cloud: boolean): DoctorCheckResult {
   const id = `${target.id}-adapter`;
   const describe = `${target.displayName} global adapter`;
+  if (cloud) return { id, describe, status: 'na', detail: 'The cloud profile installs no hook adapters.' };
+  const det = target.detect('global');
   if (!det.installed) {
     return {
       id,
@@ -800,10 +801,10 @@ export function runDoctor(ports: DoctorPorts, cwd: string = process.cwd(), targe
   checks.push(checkCliUpdate(target));
   for (const target of ALL_TARGETS) {
     if (target.supportsLocation('global')) {
-      checks.push(checkTargetInstall(target));
+      checks.push(checkTargetInstall(target, cloud));
     }
   }
-  checks.push(checkCodexTrustState(), ...checkAntigravityHooks(), checkAntigravityGlobalRules(), checkAntigravitySkills());
+  checks.push(checkCodexTrustState(), ...checkAntigravityHooks(process.env, cloud), checkAntigravityGlobalRules(), checkAntigravitySkills());
   checks.push(...(cloud ? codegraphChecks.map(onDemandIndex) : codegraphChecks));
   checks.push(...checkArchitectureProjectionSelection(process.env));
   checks.push(checkSecurityConfig(securityReport));

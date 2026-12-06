@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 import { isRecord } from '../../core/evidence/is-record';
 import type { PathRecord } from '../../core/host-config/types';
 import { hostConfigPaths, migrateLedgerSchema, projectedLedgerPaths, repositoryLedgers } from '../../effects/host-config/store';
@@ -6,7 +7,8 @@ import { partitionPathRecords, pathRecordHost, pathRecordIsCurrent, pathRecordKe
 import { adoptedIdentity } from '../../effects/host-config/whole-path';
 import { migrateCodexConfigRecords } from './codex-config-migration';
 import { agentFleetTargetPaths, fleetReceiptPath, isHistoricalRetiredAgentRecord, isLegacyOwnershipSurface, isRetiredLegacyCodegraphSurface, recoverRetiredAgentFleet, retiredAgentFleetTargets, retiredAgentRecordCheck, validPiPackage, writeState, type InstallState } from './install-profile';
-import { enabledPlugins, installProfileStatePath, InstallStateError, invalidOwnership, parseProtocol3InstallState, parseProtocol4InstallState, readRawInstallState, type Protocol3Snapshot, type RecordedInstallSnapshot } from '../../effects/host-config/install-state';
+import { enabledPlugins, installProfileStatePath, InstallStateError, invalidOwnership, parseProtocol3InstallState, parseProtocol4InstallState, readRawInstallState, type InstallProfile, type Protocol3Snapshot, type RecordedInstallSnapshot } from '../../effects/host-config/install-state';
+import { requireHome } from '../../effects/repo-harness-home';
 import { adoptPiPackage, piPackageEntryPresent } from './pi-package';
 import { migrateJsonConfigRecords } from './json-config-migration';
 
@@ -88,7 +90,7 @@ function checkedPiSources(env: NodeJS.ProcessEnv, snapshot: RecordedInstallSnaps
  * stay. Order: ledger, receipt removal, protocol 4 state; a stop between them
  * leaves a state that the next run migrates again.
  */
-export function migrateInstallState(env: NodeJS.ProcessEnv, parentTransaction?: string): void {
+export function migrateInstallState(env: NodeJS.ProcessEnv, parentTransaction?: string, profile?: InstallProfile): void {
   // The ledger gains its `paths` map before any gate or path-record write reads it; each repository ledger moves with it.
   migrateLedgerSchema(hostConfigPaths(env), isHistoricalRetiredAgentRecord);
   recoverRetiredAgentFleet(env, parentTransaction);
@@ -96,7 +98,7 @@ export function migrateInstallState(env: NodeJS.ProcessEnv, parentTransaction?: 
   if (parseProtocol3InstallState(readRawInstallState(env), installProfileStatePath(env)) !== null) {
     // The section records of the host files leave with the manifest, so their migrations read it first.
     migrateCodexConfigRecords(env);
-    migrateJsonConfigRecords(env);
+    migrateJsonConfigRecords(env, profile === 'cloud' ? [join(requireHome(env), '.claude.json')] : undefined);
   }
   const plan = planInstallStateMigration(env);
   if (plan === null) return;

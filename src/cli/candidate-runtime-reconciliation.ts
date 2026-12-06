@@ -7,14 +7,14 @@ import { realpathSync } from 'fs';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 import { assertOverridesCarried } from './commands/install';
-import { migrateRuntimeHostConfig } from './installer/install-profile';
+import { migrateRuntimeHostConfig, retireClaudeHookAdapters } from './installer/install-profile';
 import { migrateInstallState } from './installer/install-state-migration';
 import { pathRecordsDigest, readPathRecords } from '../effects/host-config/path-records';
 import { GLOBAL_RULES_REFRESH_STEP, RETIRED_AGENT_FLEET_STEP, RETIRED_CLI_LINK_STEP, RETIRED_CLI_REFERENCES_STEP, RETIRED_CODEGRAPH_HOST_CONFIG_STEP, HERDR_CORE_STEP, runGlobalRuntimeSetup, type GlobalRuntimeResult } from './commands/global-runtime';
 import { assertCandidateReconciliationReceipt, assertInstalledAdapterProjection, CANDIDATE_RECONCILIATION_PROTOCOL, STAGED_SKILLS_HANDOFF_ENV, candidatePackageIdentity, consumeCandidateReconciliationCapability, parseCandidateRequest, routeRegistryDigest, type CandidateReconciliationReceipt } from './commands/candidate-reconciliation';
 import { applyInstallSelection, rollbackRuntimeHostConfig, migrateInParentTransaction, requireInstallState, resolveRecordedSelection } from './installer/install-profile';
 import { commandPluginRepairLines } from './installer/selection-lines';
-import { mcpLocalConfigCheck, refusedPaths, registerArchitecturePlugin, selectionLines } from './runtime-transaction';
+import { installStateForPlanning, mcpLocalConfigCheck, refusedPaths, registerArchitecturePlugin, selectionLines } from './runtime-transaction';
 
 function candidateSourceRoot(): string {
   return realpathSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..'));
@@ -57,12 +57,15 @@ export function runCandidateRuntimeReconciliation(
   // The parent reads and writes no install state after this handoff: this commit owns
   // the whole state, including the Pi package and Pi skill-root receipts.
   const complete = request.sync_skill && request.host_adapters;
+  const profile = installStateForPlanning(env)?.profile ?? 'local';
+  const hostAdapters = profile === 'local' && request.host_adapters;
   // This version's own requests must carry the selection before any write.
-  assertOverridesCarried(request.host_adapters ? request.target : null, request.overrides ?? [], env);
+  assertOverridesCarried(hostAdapters ? request.target : null, request.overrides ?? [], env);
+  if (profile === 'cloud') retireClaudeHookAdapters(env, true);
   // A released parent holds the lock; its transaction keeps the state, and the ledger keeps the records.
   migrateInParentTransaction(request.transaction_backup_root, env, () => {
-    migrateInstallState(env, request.transaction_backup_root);
-    if (request.host_adapters) migrateRuntimeHostConfig(env);
+    migrateInstallState(env, request.transaction_backup_root, profile);
+    if (hostAdapters) migrateRuntimeHostConfig(env);
   });
   const state = requireInstallState(env);
   const resolved = resolveRecordedSelection(state, request.target, env, { partial: !complete });
@@ -84,7 +87,7 @@ export function runCandidateRuntimeReconciliation(
       installCli: false,
       installSpec: `repo-harness@${candidate.version}`,
       syncSkill: request.sync_skill,
-      hostAdapters: request.host_adapters,
+      hostAdapters,
       externalSkills,
       obsidianSkills: request.obsidian_skills,
       reportLanguage: request.report_language,
@@ -105,7 +108,7 @@ export function runCandidateRuntimeReconciliation(
       if (shown) console.error(`[runtime] ${shown.status}: ${shown.step} - ${shown.detail}`);
     }
 
-    const adapterDigests = request.host_adapters
+    const adapterDigests = request.host_adapters && profile === 'local'
       ? assertInstalledAdapterProjection(request.target, env)
       : {};
     let ownershipManifestDigest: string | null = null;
@@ -135,7 +138,7 @@ export function runCandidateRuntimeReconciliation(
       candidate,
       target: request.target,
       require_complete: complete,
-      require_adapter_projection: request.host_adapters,
+      require_adapter_projection: hostAdapters,
     }, env);
     return receipt;
   } catch (error) {

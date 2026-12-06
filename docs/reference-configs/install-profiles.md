@@ -117,9 +117,16 @@ candidate runtime keep the recorded profile. `--profile local` switches back.
 | `local` | any | the selection | `hc` and the Herdr skill are core |
 | `cloud` | `claude` only | `architecture,product`; `--plugins` and `--no-plugins` are refused | not installed; remote-only |
 
-The cloud profile installs the CLI, the six Claude hook routes, the agent
-fleet, the core skills, Waza, Mermaid, `repo-harness-product`, and the
-architecture skills. It does not install CodeGraph or write host-config MCP
+The cloud profile installs the CLI, the agent fleet, the core skills, Waza,
+Mermaid, `repo-harness-product`, and the architecture skills. It installs no
+hook adapters. A switch from `local` to `cloud` reverts only the Claude
+hook entries and status line that the host-config ledger proves rh owns.
+User-edited and unrecorded entries stay in place, including Claude system
+hooks. Unreadable or invalid Claude settings or ledger data stop the switch.
+`rh update` follows the recorded profile. Run `rh install --target claude
+--profile local` to install the hooks again.
+
+The cloud profile does not install CodeGraph or write host-config MCP
 entries, and it does not build a CodeGraph index: `rh arch codegraph ensure`
 builds one when a task needs it. A host that switches from `local` to `cloud`
 keeps its Herdr skill copy and `hc`; the cloud profile only stops installing
@@ -133,9 +140,9 @@ any action or plugin guard. On the `local` profile (or with no recorded state),
 to inspect every command's `environment` and `plugin`, or `rh doctor --json`
 to read the collapsed `install-profile.remote_only` list.
 
-On the cloud profile, `rh doctor` reports `magpie`, `herdr-notify-relay`,
-`board-attention-watcher` and `board-advisor-timer` as `na` and does not probe
-them. `rh init` reports the Herdr skill readiness as skipped.
+On the cloud profile, `rh doctor` reports hook adapters, `magpie`,
+`herdr-notify-relay`, `board-attention-watcher` and `board-advisor-timer` as
+`na`. `rh init` reports the Herdr skill readiness as skipped.
 
 A council with Claude seats only is not a cloud substitute: `seats council`
 runs on the local host, which keeps the cross-vendor seats (owner decision,
@@ -434,9 +441,8 @@ A source `git revert` does not restore a user's ledger.
 
 `rh install` is the first-run global bootstrap. It installs the
 current npm package as the global CLI, refreshes repo-harness Skill aliases,
-installs the user-level hook adapters, and records the plugin selection. It
-never applies repo-local workflow files to the current directory; that stays
-on `rh init`.
+and records the plugin selection. The local profile installs user-level hook
+adapters. Repo-local workflow files are applied by `rh init`.
 
 ```bash
 # Refresh the user-level CLI and runtime pieces after a package update.

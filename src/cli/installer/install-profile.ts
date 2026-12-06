@@ -1056,6 +1056,16 @@ function retirementPreviewItems(
   return [];
 }
 
+/** Revert Claude adapters by recorded fragment, without adopting entries from the live file. */
+export function retireClaudeHookAdapters(env: NodeJS.ProcessEnv, preview = false) {
+  const path = join(requireHome(env), '.claude', 'settings.json');
+  const gate = openHostConfigGate({ env, preview });
+  const own = gate.recorded(path).filter(({ owner, selector }) =>
+    owner === 'core' && (selector.startsWith('hooks.') || selector === 'statusLine'));
+  const entries = gate.revert([path], { owner: 'core', selectors: own.map(entry => entry.selector), requireJsonObject: true });
+  return { entries, items: entries.flatMap(entry => retirementPreviewItems(entry, own)) };
+}
+
 function previewAdoptedArchitectureRevert(
   env: NodeJS.ProcessEnv,
   path: string,
@@ -1401,10 +1411,10 @@ function allOrNone(home: string, hosts: readonly SkillHost[], relativePaths: rea
 
 function probeCore(env: NodeJS.ProcessEnv, catalog: SkillSurfaceCatalog, hosts: readonly SkillHost[], refused: readonly string[], profile: InstallProfile): OwnerProbe {
   const home = requireHome(env);
-  const adapters = ([
+  const adapters = profile === 'local' ? ([
     { path: join(home, '.codex', 'hooks.json'), host: 'codex' },
     { path: join(home, '.claude', 'settings.json'), host: 'claude' },
-  ] as const).filter(({ path, host }) => existsSync(path) && adapterHasRequiredProjection(path, host, env)).map(({ path }) => path);
+  ] as const).filter(({ path, host }) => existsSync(path) && adapterHasRequiredProjection(path, host, env)).map(({ path }) => path) : [];
   const fleet = completeAgentFleetEvidence(home);
   const coreFacades = ownedProbeSkills(catalog, 'core', profile).filter(pkg => pkg.kind === 'facade');
   return probe({
@@ -1413,7 +1423,7 @@ function probeCore(env: NodeJS.ProcessEnv, catalog: SkillSurfaceCatalog, hosts: 
     // The mutation guard is an in-process handler bundled in the canonical copy.
     'guards': allOrNone(home, hosts, ['src/cli/hook/mutation-guard.ts', 'scripts/contract-worktree.sh'], env),
     'handoff': canonicalEvidence(home, hosts, ['references/handoff.md'], env),
-    'host-adapters': adapters,
+    ...(profile === 'local' ? { 'host-adapters': adapters } : {}),
     'workflow': canonicalEvidence(home, hosts, ['src/core/workflow/profile.ts'], env),
     'core-skills': completeHostSkillSetEvidence(home, hosts, coreFacades, env, refused),
     'agent-fleet': fleet,
