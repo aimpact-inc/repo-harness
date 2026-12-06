@@ -109,7 +109,7 @@ describe("contract-worktree runtime bootstrap: behavior", () => {
     try {
       initGitRepo(worktree);
       writeFileSync(join(worktree, "package.json"), '{"name":"fixture","version":"1.0.0"}\n');
-      writeFileSync(join(worktree, "bun.lock"), '{"lockfileVersion":1,"packages":{}}\n');
+      writeFileSync(join(worktree, "bun.lock"), '{"lockfileVersion":1,"workspaces":{"":{"name":"fixture"}},"packages":{}}\n');
       commitAll(worktree, "base");
 
       const stubBin = join(repoRoot, "stub-bin");
@@ -134,6 +134,43 @@ describe("contract-worktree runtime bootstrap: behavior", () => {
       expect(existsSync(join(nodeModules, NODE_MODULES_INSTALL_RECEIPT_FILE))).toBe(false);
     } finally {
       if (existsSync(nodeModules)) chmodSync(nodeModules, 0o755);
+      cleanup();
+    }
+  });
+
+  test.skipIf(process.platform === "win32")("root package.json install lifecycle hook suppresses install receipt (#4044)", () => {
+    const { worktree, repoRoot, cleanup } = tempDirs();
+    const nodeModules = join(worktree, "node_modules");
+    try {
+      initGitRepo(worktree);
+      writeFileSync(join(worktree, "package.json"), JSON.stringify({
+        name: "fixture",
+        version: "1.0.0",
+        scripts: { postinstall: "echo hook" },
+      }) + "\n");
+      writeFileSync(join(worktree, "bun.lock"), '{"lockfileVersion":1,"workspaces":{"":{"name":"fixture"}},"packages":{}}\n');
+      commitAll(worktree, "base");
+
+      const stubBin = join(repoRoot, "stub-bin");
+      mkdirSync(stubBin, { recursive: true });
+      writeFileSync(join(stubBin, "bun"), [
+        "#!/bin/sh",
+        'if [ "$1" = install ] && [ "$2" = --frozen-lockfile ]; then',
+        "  mkdir -p node_modules/pkg",
+        '  printf "installed\\n" > node_modules/pkg/index.js',
+        "  exit 0",
+        "fi",
+        `exec ${shellQuote(process.execPath)} "$@"`,
+        "",
+      ].join("\n"), { mode: 0o755 });
+
+      const result = runBootstrap(COPIES[0], worktree, repoRoot, {
+        PATH: `${stubBin}:${process.env.PATH ?? ""}`,
+      });
+      expect(result.status, result.stderr).toBe(0);
+      expect(existsSync(join(nodeModules, "pkg", "index.js"))).toBe(true);
+      expect(existsSync(join(nodeModules, NODE_MODULES_INSTALL_RECEIPT_FILE))).toBe(false);
+    } finally {
       cleanup();
     }
   });

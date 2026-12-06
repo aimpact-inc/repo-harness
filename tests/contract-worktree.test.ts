@@ -1258,8 +1258,12 @@ describe('W2/W3/W4 start and closeout ownership', () => {
 
   test.skipIf(process.platform === 'win32')('bootstrap writes node_modules inventory receipt only after bun install --frozen-lockfile succeeds and never overwrites an existing receipt (#4044)', () => {
     const f = fixture(); try {
-      const lockContent = '{"lockfileVersion":1,"packages":{"pkg":["pkg@1.0.0","",{},""]}}\n';
-      writeFileSync(join(f.cwd, 'package.json'), '{"name":"fixture","version":"1.0.0"}\n');
+      const lockContent = `${JSON.stringify({
+        lockfileVersion: 1,
+        workspaces: { '': { name: 'fixture', dependencies: { pkg: '1.0.0' } } },
+        packages: { pkg: ['pkg@1.0.0', '', {}, 'sha512-aaa'] },
+      }, null, 2)}\n`;
+      writeFileSync(join(f.cwd, 'package.json'), '{"name":"fixture","version":"1.0.0","dependencies":{"pkg":"1.0.0"}}\n');
       writeFileSync(join(f.cwd, 'bun.lock'), lockContent);
       commitAll(f.cwd, 'add tracked bun.lock');
       expect(run('git', ['push', '-q', 'origin', 'main'], f.cwd).status).toBe(0);
@@ -1309,6 +1313,40 @@ describe('W2/W3/W4 start and closeout ownership', () => {
         entry_count: expectedInventory!.entry_count,
         inventory_sha256: expectedInventory!.inventory_sha256,
       });
+    } finally { f.cleanup(); }
+  }, 15000);
+
+  test.skipIf(process.platform === 'win32')('bootstrap omits install receipt when root lifecycle hooks or trusted dependencies can run (#4044)', () => {
+    const f = fixture(); try {
+      const stubBin = join(f.parent, 'stub-bin');
+      mkdirSync(stubBin, { recursive: true });
+      writeFileSync(join(stubBin, 'bun'), [
+        '#!/bin/sh',
+        'if [ "$1" = install ] && [ "$2" = --frozen-lockfile ]; then',
+        '  mkdir -p node_modules/esbuild',
+        '  printf "installed\\n" > node_modules/esbuild/index.js',
+        '  exit 0',
+        'fi',
+        `exec ${shellQuote(process.execPath)} "$@"`,
+        '',
+      ].join('\n'), { mode: 0o755 });
+      const stubEnv = { PATH: `${stubBin}:${GH_DIR}:${process.env.PATH ?? ''}`, BUN_BIN: process.execPath };
+      const receiptPath = join(f.target, 'node_modules', NODE_MODULES_INSTALL_RECEIPT_FILE);
+
+      // Default-trusted dependency (esbuild) reported by `bun pm ls --all --trusted` -> no receipt written.
+      writeFileSync(join(f.cwd, 'package.json'), '{"name":"fixture","version":"1.0.0","dependencies":{"esbuild":"0.25.0"}}\n');
+      writeFileSync(join(f.cwd, 'bun.lock'), `${JSON.stringify({
+        lockfileVersion: 1,
+        workspaces: { '': { name: 'fixture', dependencies: { esbuild: '0.25.0' } } },
+        packages: { esbuild: ['esbuild@0.25.0', '', {}, 'sha512-bbb'] },
+      }, null, 2)}\n`);
+      commitAll(f.cwd, 'add default-trusted dep');
+      expect(run('git', ['push', '-q', 'origin', 'main'], f.cwd).status).toBe(0);
+
+      const trustedResult = f.start([], stubEnv);
+      expect(trustedResult.status, trustedResult.stderr).toBe(0);
+      expect(existsSync(join(f.target, 'node_modules/esbuild/index.js'))).toBe(true);
+      expect(existsSync(receiptPath)).toBe(false);
     } finally { f.cleanup(); }
   }, 15000);
 });
