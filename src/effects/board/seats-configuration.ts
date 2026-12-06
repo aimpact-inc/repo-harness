@@ -34,6 +34,7 @@ import { renderJsonObjectUpdate } from '../../core/evidence/json-object-update';
 import { GlobalConfigurationError, mutateGlobalConfiguration, readGlobalConfiguration } from '../configuration/global-configuration';
 import { piAntigravityPackages } from '../pi-host-probe';
 import { runProcess } from '../process-runner';
+import { resolveWindowsPathCommand } from '../process-windows-launcher.mjs';
 import { HerdrCoreError, RH_LABEL, hcList } from '../terminal/herdr-core';
 import { EFFORT_LEVELS } from '../terminal/task-role-profiles';
 import {
@@ -236,7 +237,7 @@ export function configuredSeatsUseMagpie(providerPrefix: string, env: NodeJS.Pro
     return true;
   }
   const piEnabled = enabled_runtimes.length === 0 || enabled_runtimes.includes(seatHostId('pi'));
-  if (!piEnabled || Bun.which('pi', { PATH: env.PATH ?? '' }) === null || magpiePiProvider(env) !== 'available') {
+  if (!piEnabled || resolveSeatRuntimeCommand('pi', env) === null || magpiePiProvider(env) !== 'available') {
     return false;
   }
   return seatsUseMagpieProvider(resolveSeatsConfiguration(document, env), providerPrefix);
@@ -409,8 +410,20 @@ async function probeAgyPool(): Promise<SeatPoolProbe> {
   }
 }
 
+/** Resolve a seat runtime command on PATH, using the shared Windows launcher on win32 for case-insensitive Path/PATHEXT and .cmd shims. */
+export function resolveSeatRuntimeCommand(
+  id: SeatRuntime,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): string | null {
+  if (platform !== 'win32') return Bun.which(id, { PATH: env.PATH ?? '' });
+  const target = resolveWindowsPathCommand(id, { env, platform });
+  if (target === null) return null;
+  return target.launchError === null && target.args.length === 0 ? target.command : target.path;
+}
+
 export function collectSeatPoolProbes(env: NodeJS.ProcessEnv = process.env, includeAgy = false): readonly SeatPoolProbe[] {
-  const which = (id: SeatRuntime) => Bun.which(id, { PATH: env.PATH ?? '' });
+  const which = (id: SeatRuntime) => resolveSeatRuntimeCommand(id, env);
   const pi = which('pi') === null ? emptySeatPoolProbe('pi', 'not_installed') : {
     ...emptySeatPoolProbe('pi', 'available'),
     piProviders: { zai: 'available' as const, magpie: magpiePiProvider(env),
@@ -450,9 +463,9 @@ function magpiePiProvider(env: NodeJS.ProcessEnv): PiProviderStatus {
 }
 
 function antigravityPiProvider(env: NodeJS.ProcessEnv): PiProviderStatus {
-  const { HOME, USERPROFILE, PATH, PI_CODING_AGENT_DIR, LOCALAPPDATA, APPDATA } = env;
+  const { HOME, USERPROFILE, PATH, Path, PATHEXT, PI_CODING_AGENT_DIR, LOCALAPPDATA, APPDATA } = env;
   try {
-    return piAntigravityPackages({ HOME, USERPROFILE, PATH, PI_CODING_AGENT_DIR, LOCALAPPDATA, APPDATA })
+    return piAntigravityPackages({ HOME, USERPROFILE, PATH, Path, PATHEXT, PI_CODING_AGENT_DIR, LOCALAPPDATA, APPDATA })
       .some(entry => entry.installed) ? 'available' : 'provider_missing';
   } catch {
     return 'unknown';
