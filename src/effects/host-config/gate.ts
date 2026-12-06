@@ -180,6 +180,8 @@ export interface HostConfigPathDeclaration {
   readonly owner: string;
   /** As in `HostConfigPathWrite`: the writer may replace a file that rh does not own. */
   readonly replace?: boolean;
+  /** The writer removes existing directories before copying. The gate requires their full recorded identity. */
+  readonly replacesDirectory?: true;
   /**
    * The exact link target that makes an unrecorded link rh's: the gate adopts
    * the path only while no record names it and the link still holds this target.
@@ -1389,7 +1391,8 @@ function delegateWrites(env: NodeJS.ProcessEnv, paths: HostConfigPaths, declared
   const checked = admitted.map(({ declaration, key, host }) => {
     const previous = ledger.paths[key];
     const observed = observePathEntry(key);
-    const current = ownsPathEntry(previous, declaration.owner, key, 'refresh');
+    const match = declaration.replacesDirectory && observed?.type === 'directory' ? 'exact' : 'refresh';
+    const current = ownsPathEntry(previous, declaration.owner, key, match);
     // Adoption needs the transaction's preimage: a failure must put the link back.
     const adopted = !current && options.transaction !== undefined && observed?.type === 'symlink'
       && ((previous === undefined && declaration.adopt !== undefined && observed.target === declaration.adopt)

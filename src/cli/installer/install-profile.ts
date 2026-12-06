@@ -5,7 +5,7 @@ import { bunGlobalPackageRoot, expectedSkillProjections } from './skill-projecti
 import { configurationReceiptPath } from './configuration-ownership';
 import { expectedOf, hostConfigPaths, hostConfigPathsAt, observeFile, putVault, readLedger, removeTarget, replaceTarget, resolveHostPath } from '../../effects/host-config/store';
 import { ensureSelfIgnoringDirectory, isSelfIgnoreGuard, SELF_IGNORE_NAME } from '../../effects/self-ignoring-directory';
-import { antigravityAgentsDirHostPath, antigravityMcpConfigHostPath, AntigravityHooksPathError, antigravitySkillsDirHostPath, canAdoptHostSymlink, openHostConfigGate, ownsPathEntry, piGlobalRulesHostPath, planPathRevert, recoverRetiredPathWrites, rollbackHostConfigTransaction, type AntigravityMcpUndo } from '../../effects/host-config/gate';
+import { antigravityAgentsDirHostPath, antigravityMcpConfigHostPath, AntigravityHooksPathError, antigravitySkillsDirHostPath, canAdoptHostSymlink, openHostConfigGate, ownsPathEntry, piGlobalRulesHostPath, planPathRevert, recoverRetiredPathWrites, rollbackHostConfigTransaction, type AntigravityMcpUndo, type HostConfigPathDeclaration } from '../../effects/host-config/gate';
 import { withHostConfigFileTransaction } from '../../effects/host-config/transaction-files';
 import { AGY_SEAT_AGENT_DIR_PATTERN } from '../../core/board/seat-launch';
 import { namingTomlFile } from '../../core/host-config/toml-fragment';
@@ -542,7 +542,7 @@ export function planSkillSync(
       if (existsSync(join(target, 'SKILL.md'))) linkSources.set(pkg.name, target);
     }
   }
-  const declared = new Map<string, { path: string; owner: SurfaceOwner; adopt?: string }>();
+  const declared = new Map<string, HostConfigPathDeclaration>();
   const roots = syncSkillRoots(env, requireHome(env), plugins);
   for (const root of effectiveSkillRoots(plugins, env)) {
     const host: SkillHost = root === roots.codex ? 'codex' : root === roots.claude ? 'claude' : 'pi';
@@ -565,13 +565,14 @@ export function planSkillSync(
       if ((!entry || !record) && !projects) continue;
       const target = entry?.isSymbolicLink() ? readlinkSync(path) : undefined;
       const adopt = projects ? linkSources.get(name) : undefined;
+      const declaration = { path, owner, replacesDirectory: true } as const;
       if (!record && adopt !== undefined && target === adopt) {
-        declared.set(key, { path, owner, adopt });
+        declared.set(key, { ...declaration, adopt });
         continue;
       }
-      if (entry && !ownsPathEntry(record, owner, key, projects ? 'refresh' : 'exact')
+      if (entry && !ownsPathEntry(record, owner, key, projects && !entry.isDirectory() ? 'refresh' : 'exact')
         && !(target !== undefined && canAdoptHostSymlink(env, key, host, owner, record, target))) continue;
-      declared.set(key, { path, owner });
+      declared.set(key, declaration);
     }
   }
   const providers = hostSkillPlacements(catalog, undefined, profile);
