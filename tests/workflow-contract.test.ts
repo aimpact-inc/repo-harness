@@ -79,11 +79,8 @@ describe("workflow contract manifest", () => {
     expect(contract.helpers.scripts).toContain("check-deploy-sql-order.sh");
     expect(contract.helpers.scripts).not.toContain("check-architecture-sync.sh");
     expect(contract.helpers.scripts).toContain("install-agent-fleet.sh");
-    expect(contract.externalTooling?.waza?.primaryHost).toBe("codex");
-    expect(contract.externalTooling?.waza?.managedSkills).toContain("think");
-    expect(contract.externalTooling?.codexAutomationProfile?.requiredSkills).toEqual(["health", "check", "mermaid"]);
-    expect(contract.externalTooling?.codexAutomationProfile?.routes.architectureDiagram).toBe("mermaid");
-    expect(contract.externalTooling?.codexAutomationProfile?.vendoringPolicy).toBe("do-not-vendor-skill-body");
+    expect(contract.externalTooling).not.toHaveProperty("waza");
+    expect(contract.externalTooling).not.toHaveProperty("codexAutomationProfile");
     expect(contract.externalTooling?.diagramDesign?.skillName).toBe("mermaid");
     expect(contract.externalTooling?.diagramDesign?.vendoringPolicy).toBe("do-not-vendor");
     expect(contract.documentation?.referenceConfigs?.source).toBe("user-level-runtime-docs");
@@ -91,11 +88,12 @@ describe("workflow contract manifest", () => {
     expect(contract.documentation?.referenceConfigs?.packageDirectory).toBe("assets/reference-configs");
     expect(contract.documentation?.referenceConfigs?.resolverCommand).toBe("rh docs path <doc-id>");
     expect(contract.documentation?.referenceConfigs?.stubMarker).toBe("<!-- repo-harness: reference-config-stub v1 -->");
-    expect(contract.agenticDevelopment?.routing.productDiscovery).toBe("parent-agent:geju");
-    expect(contract.agenticDevelopment?.routing.complexEngineeringPlan).toBe("parent-agent:geju");
-    expect(contract.agenticDevelopment?.routing.designPlan).toBe("parent-agent:geju");
-    expect(contract.agenticDevelopment?.routing.bugOrRegression).toBe("waza:hunt");
-    expect(contract.agenticDevelopment?.dueDiligence.levels).toContain("P2_DATA_FLOW_TRACE");
+    expect(contract.agenticDevelopment).not.toHaveProperty("routing");
+    expect(contract.agenticDevelopment?.dueDiligence.levels).toEqual([
+      "P1_GLOBAL_ARCHITECTURE",
+      "P2_DATA_FLOW_TRACE",
+      "P3_DESIGN_DECISION",
+    ]);
     expect(contract.agenticDevelopment?.dueDiligence.explicitReportRequiredFor).toContain("complex_engineering_plan");
     expect(Object.hasOwn(contract.documents, "currentStatus")).toBe(false);
     expect(Object.hasOwn(contract.documents, "planDirectory")).toBe(false);

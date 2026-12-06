@@ -3,17 +3,10 @@
 Generated repos route external tooling by host/runtime shape. Task-level
 skill routing lives in `docs/reference-configs/agentic-development-flow.md`.
 
-- `Waza` supplies `/think`, `/hunt`, and `/check` for daily small/medium work
-- `hai-stack` supplies `geju` for live, pre-contract exploration; only its frozen output enters a contract
-- Codex automation requires `health`, `check`, and `mermaid` from `~/.codex/skills`
-- repo-harness's packaged `agent_fleet` supplies the delegation loop's global agent definitions (`explorer`, `deep-reasoner`, `harness-evaluator`) for both hosts
+- `hai-stack` supplies `geju` for live, pre-contract exploration. Only its frozen output enters a contract.
+- repo-harness's packaged `agent_fleet` supplies the delegation loop's global agent definitions (`explorer`, `deep-reasoner`, `harness-evaluator`) for both hosts.
 
-Waza is Codex-first in this contract. `~/.codex/skills` is the Codex runtime
-source, while `~/.agents/skills` is only the skills CLI staging/cache path used
-to receive upstream `tw93/Waza` updates before syncing verified copies into
-Codex.
-
-`hai-stack` is Codex-first in this contract too. `~/.codex/skills` is the
+`hai-stack` is Codex-first in this contract. `~/.codex/skills` is the
 Codex runtime source for `geju`, while `~/.agents/skills` is only the skills
 CLI staging/cache path used to receive upstream `hylarucoder/hai-stack`
 updates before syncing verified copies into Codex. `geju` is pre-contract
@@ -23,10 +16,9 @@ falsifier; once that output is frozen into a task contract's `## Why` and
 consulted again for that task.
 
 `rh install` is allowed to bootstrap the workflow-owned global runtime
-in one pass: the `rh` CLI, user-level Codex/Claude hook adapters, Waza
-(`think`, `hunt`, `check`, `health`), and Mermaid. The bootstrap path must not silently install unrelated
-toolchains or Claude marketplace plugins. User-managed plugins remain outside
-repo-harness installation.
+in one pass: the `rh` CLI, user-level Codex/Claude hook adapters, and Mermaid.
+The bootstrap path must not silently install unrelated toolchains or Claude
+marketplace plugins. User-managed plugins remain outside repo-harness installation.
 
 `rh uninstall --dry-run` previews user-level cleanup without writing
 configuration, locks or receipts. `rh uninstall` applies it; `--json`
@@ -107,8 +99,8 @@ install. It verifies the installed package's exact `archctx` and
 `archctx-contracts` dependencies, pinned `@vscode/tree-sitter-wasm` grammar package, compatible ArchContext
 Node runtime, and capability handshake. A stale Bun global dependency tree is
 reported with explicit remove/install recovery commands; update does not remove
-a working CLI before a replacement is known-good. Mutable third-party
-Waza and Mermaid providers remain behind explicit `--with-external-skills`.
+a working CLI before a replacement is known-good. Use `--with-external-skills`
+to refresh the external Mermaid skill during an update.
 `rh update` runs a one-shot ledger-gated migration that removes unchanged
 `rh`-recorded CodeGraph host MCP and permission entries for the selected
 `--target` while keeping user-edited and unrecorded entries untouched.
@@ -240,11 +232,6 @@ history: branch diff against the default base, staged changes, unstaged tracked
 changes, and untracked files are all in scope. A timeout or missing peer CLI is
 reported as unavailable review evidence, not as a pass.
 
-The Codex automation profile is a runtime reference, not a vendored copy. It
-requires Waza `health`, Waza `check`, and the standalone `mermaid` skill to
-exist under `~/.codex/skills`; the skill bodies stay owned by their original
-installations.
-
 The official Obsidian skills are runtime-referenced too, not vendored. The
 repo-owned `obsidian-memory` facade (source in `assets/skills/obsidian-memory/`,
 projected into both host skill roots) owns only the judgment layer — what to
@@ -278,37 +265,38 @@ The detector intentionally avoids side-effecting commands. It does not run:
 - `npx skills check`
 - `npx skills update`
 
-With `--check-updates`, Waza update checks fetch upstream GitHub raw
-`SKILL.md` and shared `rules/` files, then compare versions/hashes against each
-host path. The detector also compares each host's Waza skill directories and
-shared rules against the `~/.agents` staging cache so helper files under
-`references/`, `scripts/`, `agents/`, and cross-skill `rules/` links cannot
-silently drift. Network failures are reported as `unknown`; the detector never
-updates skills.
-
 ## Install
 
 ### Waza
 
-Every host uses one command. The `codex` agent writes the staging copy in
-`~/.agents/skills`:
+[Waza](https://github.com/tw93/Waza) v3.43 and later provides eight optional
+skills: `think`, `ui` (formerly `design`), `hunt`, `check`, `health`, `read`,
+`learn`, and `write`. Users manage Waza installation, host projection,
+detection, and updates outside `repo-harness`.
 
-```bash
-bunx skills add tw93/Waza -g -a codex -s think hunt check health -y
-```
+For Claude Code and Codex, prefer the native `waza@waza` plugin. It uses
+namespaced commands such as `/waza:check` to avoid collisions with bare
+skill names.
 
-Then `rh install` links the host skill roots to the staging copy.
+- **Claude Code** — Run `/plugin marketplace add tw93/Waza` and then `/plugin install waza@waza`.
+- **Codex** — Run `codex plugin marketplace add tw93/Waza` and then `codex plugin add waza@waza`.
+- **Skills CLI** — Run `npx skills add tw93/Waza -g -y`.
+- **Pi** — Run `pi install npm:@tw93/waza`.
 
-Verify that the Codex skills and shared rules match the staging copy:
+Keep Waza's optional `rules/chinese.md`, `rules/english.md`, and
+`rules/anti-patterns.md` out of global rules on machines that run `rh` seats.
+They conflict with structured Board comments and the Global Working Rules.
 
-```bash
-for d in think hunt check health; do
-  diff -qr ~/.agents/skills/$d ~/.codex/skills/$d
-done
-for f in anti-patterns.md chinese.md durable-context.md english.md; do
-  cmp -s ~/.agents/rules/$f ~/.codex/rules/$f
-done
-```
+In IPDD repositories that adopt `rh`, use Waza skills only for work within an
+agent session. `rh` is the sole authority for GitHub Board state, risk tiers,
+the Acceptor SOP, `rh publication merge`, `tasks/lessons.md`, and `rh doctor`.
+Record lessons in `tasks/lessons.md`. Never create `docs/incidents.md`.
+
+During the one-shot transition, `rh update` removes unchanged Waza rule files
+that `rh` wrote and recorded for the selected hosts. It preserves user-edited
+rule files. It leaves existing skill directories, symlinks, and
+`.skill-lock.json` entries on disk and releases their `rh` ledger claims.
+Shared lock entries are released with the default `--target both`.
 
 ### hai-stack
 
@@ -347,7 +335,7 @@ boundary explicit:
 | `bun` | repo-harness | repo-harness-owned global installs, local dependency install, tests, and runtime execution |
 | `bash` | repo-harness | helper scripts, migration, setup checks, and contract verification wrappers; Git-for-Windows Bash is the Windows platform contract |
 | `npm` | npm registry | registry readbacks, publish gates, and opt-in update checks; not repo-harness-owned global install repair |
-| `npx` / `skills_cli` | external Skills CLI | Waza and Mermaid skill bootstrap/update commands |
+| `npx` / `skills_cli` | external Skills CLI | Mermaid skill bootstrap and update commands |
 | `rsync` | platform filesystem | installed-copy runtime mirroring |
 | `symlink` | platform filesystem | link-mode aliases; copy mode is the fallback |
 
@@ -438,8 +426,7 @@ check: Pi reports its terminal status to hc natively.
 The native protected-helper tool contract below remains a separate boundary.
 
 The policy is Bun-first, not Bun-only. Repo-harness-owned install/repair commands
-use `bun add -g` or `bun install`. Waza/Mermaid remain explicit external Skills
-CLI dependencies until a separate plan replaces that integration. Missing
+use `bun add -g` or `bun install`. Mermaid uses the external Skills CLI. Missing
 optional capabilities should degrade the named feature, not blur command
 ownership.
 
@@ -670,19 +657,6 @@ control. Treat this as activation and DX isolation, not a complete security
 boundary for untrusted repositories.
 
 ## Update
-
-### Waza
-
-```bash
-bunx skills update
-rh install
-for d in think hunt check health; do
-  diff -qr ~/.agents/skills/$d ~/.codex/skills/$d
-done
-for f in anti-patterns.md chinese.md durable-context.md english.md; do
-  cmp -s ~/.agents/rules/$f ~/.codex/rules/$f
-done
-```
 
 ### hai-stack
 

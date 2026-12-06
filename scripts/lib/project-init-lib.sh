@@ -316,12 +316,9 @@ pi_should_generate_full_docs() {
 
 pi_external_tooling_defaults_summary() {
   cat <<'EOF_EXTERNAL_TOOLING_DEFAULTS'
-- Policy defaults: parent-agent + geju owns product/complex/design planning; external routing keeps simple->waza
 - Hosts: claude-code, codex
 - Mode: agent-readiness-required
 - Detection: init-migrate
-- Waza: Codex-first, managed skills think/hunt/check/health, stage upstream in ~/.agents/skills, sync verified copies into ~/.codex/skills
-- Codex automation profile: required health/check/mermaid from ~/.codex/skills; do not vendor skill bodies
 - Auto-actions: never install, upgrade, serve, sync, or enable MCP automatically
 EOF_EXTERNAL_TOOLING_DEFAULTS
 }

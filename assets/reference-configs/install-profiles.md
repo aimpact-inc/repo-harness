@@ -15,7 +15,7 @@ through `ownerForInstallPath`.
 
 | Owner | Surfaces |
 |---|---|
-| `core` | The CLI, the Claude and Codex hook adapters with every hook route, the agent fleet files, the root router `repo-harness`, `repo-harness-check`, `repo-harness-test`, `repo-harness-issue-flow`, `repo-harness-ship`, `repo-harness-sharpen`, `repo-harness-reframe`, `repo-harness-autopilot`, the Herdr skill, Waza (`think`, `hunt`, `check`, `health` and the Waza rules files), and Mermaid. `repo-harness-setup`, `merge-gate` and `herdr` are explicit-only. |
+| `core` | The CLI, the Claude and Codex hook adapters with every hook route, the agent fleet files, the root router `repo-harness`, `repo-harness-check`, `repo-harness-test`, `repo-harness-issue-flow`, `repo-harness-ship`, `repo-harness-sharpen`, `repo-harness-reframe`, `repo-harness-autopilot`, the Herdr skill, and Mermaid. `repo-harness-setup`, `merge-gate` and `herdr` are explicit-only. |
 | `architecture` | `repo-harness-architecture` and `repo-harness-archimap`. |
 | `colab` | Optional. `colab-gpu-runner` and `colab-video-gen`. |
 | `cross-review` | `repo-harness-cross-review`. |
@@ -118,7 +118,7 @@ candidate runtime keep the recorded profile. `--profile local` switches back.
 | `cloud` | `claude` only | `architecture,product`; `--plugins` and `--no-plugins` are refused | not installed; remote-only |
 
 The cloud profile installs the CLI, the six Claude hook routes, the agent
-fleet, the core skills, Waza, Mermaid, `repo-harness-product`, and the
+fleet, the core skills, Mermaid, `repo-harness-product`, and the
 architecture skills. A host that switches from `local` to `cloud`
 keeps its Herdr skill copy and `hc`; the cloud profile only stops installing
 them.
@@ -153,7 +153,7 @@ rh doctor
 
 Measured on 0.38.4 plus this change in a Claude Code on the web container:
 `bun add -g` 4 s, `rh install --profile cloud` 10 s, `rh update` passes. The
-proxy serves the npm registry, GitHub, Waza and Mermaid.
+proxy serves the npm registry and GitHub.
 
 GitHub access uses the token that the container already injects for the
 Claude GitHub App, scoped to the repositories that the session attaches. Do
@@ -234,10 +234,9 @@ command that adds `architecture`. `--with-obsidian-skills` needs
 Update also reconciles the installed runtime dependency closure. It requires
 exact package-local `archctx` and `archctx-contracts` versions, ArchContext's
 exact pinned `@vscode/tree-sitter-wasm` grammar dependency, Node `>=22.22 <27`, and a successful
-archctx `capabilities --json` handshake. Waza and Mermaid are mutable
-third-party providers: `install` fetches them by default
-(`--no-external-skills` opts out), and `update` refreshes them only with
-`--with-external-skills`.
+archctx `capabilities --json` handshake. `rh install` fetches the external
+Mermaid skill by default. Use `--no-external-skills` to skip it. `rh update`
+refreshes it only with `--with-external-skills`.
 
 The installed candidate verifies its own dependency and in-process ArchContext
 capability contracts before it writes host surfaces. The parent owns the transaction

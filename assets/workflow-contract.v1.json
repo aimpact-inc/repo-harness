@@ -9,36 +9,6 @@
     "repoLocalFirst": false
   },
   "externalTooling": {
-    "waza": {
-      "sourceRepo": "tw93/Waza",
-      "managedSkills": [
-        "think",
-        "hunt",
-        "check",
-        "health"
-      ],
-      "primaryHost": "codex",
-      "codexPrimaryPath": "~/.codex/skills",
-      "stagingCachePath": "~/.agents/skills",
-      "syncMode": "stage-upstream-then-copy-to-codex",
-      "hostDriftPolicy": "report-per-host-version-staging-and-upstream-drift"
-    },
-    "codexAutomationProfile": {
-      "requiredSkills": [
-        "health",
-        "check",
-        "mermaid"
-      ],
-      "optionalSkills": [],
-      "mode": "codex-runtime-reference",
-      "source": "~/.codex/skills",
-      "routes": {
-        "workflowHealth": "waza:health",
-        "reviewGate": "waza:check",
-        "architectureDiagram": "mermaid"
-      },
-      "vendoringPolicy": "do-not-vendor-skill-body"
-    },
     "diagramDesign": {
       "skillName": "mermaid",
       "primaryHost": "codex",
@@ -48,14 +18,6 @@
     }
   },
   "agenticDevelopment": {
-    "routing": {
-      "productDiscovery": "parent-agent:geju",
-      "complexEngineeringPlan": "parent-agent:geju",
-      "designPlan": "parent-agent:geju",
-      "smallOrMediumPlan": "waza:think",
-      "bugOrRegression": "waza:hunt",
-      "postImplementationReview": "waza:check"
-    },
     "dueDiligence": {
       "levels": [
         "P1_GLOBAL_ARCHITECTURE",

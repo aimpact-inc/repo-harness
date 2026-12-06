@@ -252,10 +252,6 @@ describe("create-project-dirs runtime smoke", () => {
       expect(workflowContract.artifacts.requiredDirectories).not.toContain("docs/architecture/domains");
       expect(workflowContract.artifacts.requiredDirectories).not.toContain("docs/architecture/snapshots");
       expect(workflowContract.artifacts.requiredDirectories).toContain("docs/architecture/modules");
-      expect(workflowContract.agenticDevelopment.routing.productDiscovery).toBe("parent-agent:geju");
-      expect(workflowContract.agenticDevelopment.routing.complexEngineeringPlan).toBe("parent-agent:geju");
-      expect(workflowContract.agenticDevelopment.routing.designPlan).toBe("parent-agent:geju");
-      expect(workflowContract.agenticDevelopment.routing.smallOrMediumPlan).toBe("waza:think");
       const tsDefaultPolicy = defaultPolicy("en") as Record<string, any>;
       const repoPolicy = JSON.parse(readFileSync(join(ROOT, ".ai/harness/policy.json"), "utf-8"));
       expect(tsDefaultPolicy.context.capability_source).toBe("registry");

@@ -10,27 +10,6 @@ export type WorkflowContract = {
     repoLocalFirst: boolean;
   };
   externalTooling?: {
-    waza?: {
-      sourceRepo: string;
-      managedSkills: string[];
-      primaryHost: string;
-      codexPrimaryPath: string;
-      stagingCachePath: string;
-      syncMode: string;
-      hostDriftPolicy: string;
-    };
-    codexAutomationProfile?: {
-      requiredSkills: string[];
-      optionalSkills: string[];
-      mode: string;
-      source: string;
-      routes: {
-        workflowHealth: string;
-        reviewGate: string;
-        architectureDiagram: string;
-      };
-      vendoringPolicy: string;
-    };
     diagramDesign?: {
       skillName: string;
       primaryHost: string;
@@ -40,14 +19,6 @@ export type WorkflowContract = {
     };
   };
   agenticDevelopment?: {
-    routing: {
-      productDiscovery: string;
-      complexEngineeringPlan: string;
-      designPlan: string;
-      smallOrMediumPlan: string;
-      bugOrRegression: string;
-      postImplementationReview: string;
-    };
     dueDiligence: {
       levels: string[];
       explicitReportRequiredFor: string[];

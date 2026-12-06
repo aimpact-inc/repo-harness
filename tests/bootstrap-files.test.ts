@@ -950,8 +950,6 @@ print(json.dumps({
     expect(contract.helpers.scripts).toContain("contract-worktree.sh");
     expect(contract.helpers.scripts).toContain("ship-worktrees.sh");
     expect(contract.helpers.scripts).toContain("harness-trace-grade.sh");
-    expect(contract.externalTooling.codexAutomationProfile.requiredSkills).toEqual(["health", "check", "mermaid"]);
-    expect(contract.externalTooling.codexAutomationProfile.vendoringPolicy).toBe("do-not-vendor-skill-body");
     expect(contract.externalTooling.diagramDesign.vendoringPolicy).toBe("do-not-vendor");
     expect(contract.documentation.referenceConfigs.source).toBe("user-level-runtime-docs");
     expect(contract.documentation.referenceConfigs.repoStubDirectory).toBe("docs/reference-configs");
@@ -1047,7 +1045,6 @@ print(json.dumps({
     expect(contract.artifacts.requiredDirectories).not.toContain("tasks/workstreams");
     expect(contract.artifacts.requiredDirectories).toContain("docs/prds");
     expect(contract.artifacts.requiredDirectories).toContain(".ai/harness/triage");
-    expect(contract.agenticDevelopment.routing.productDiscovery).toBe("parent-agent:geju");
     expect(sharedLib).not.toContain(".skill-factory-state.json");
     expect(sharedLib).not.toContain(".memory-context.json");
     expect(sharedLib).not.toContain(".memory-snapshot.json");
@@ -1116,8 +1113,7 @@ print(json.dumps({
     expect(contract.artifacts.requiredDirectories).toContain(".ai/harness/worktrees");
     expect(contract.artifacts.requiredDirectories).toContain(".ai/harness/triage");
     expect(contract.artifacts.requiredDirectories).toContain(".ai/harness/planning");
-    expect(contract.agenticDevelopment.routing.postImplementationReview).toBe("waza:check");
-    expect(contract.externalTooling.codexAutomationProfile.routes.architectureDiagram).toBe("mermaid");
+    expect(contract.externalTooling.diagramDesign.skillName).toBe("mermaid");
     expect(content).not.toContain("pi_install_skill_factory");
     expect(sharedLib).not.toContain("skill-factory-create.sh");
     expect(sharedLib).not.toContain("skill-factory-check.sh");
