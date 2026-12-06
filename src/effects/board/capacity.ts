@@ -28,7 +28,7 @@ import { publishFileByRename, retryWindowsSharingRace } from '../atomic-append';
 import { GlobalConfigurationError, readGlobalConfiguration } from '../configuration/global-configuration';
 import { acquireExclusiveDirectoryLock } from '../locking/exclusive-directory-lock';
 import { requireHome } from '../repo-harness-home';
-import { readCapacityHerdrObservation } from '../terminal/herdr-core';
+import { readCapacityHerdrObservation } from '../terminal/herdr-board-ports';
 import { GH_MAX_BUFFER_BYTES, type GhCallResult } from './collect';
 import { readQuotaReport } from './quota';
 import { collectSeatPoolProbes, readSeatsConfigurationWithProbes, type SeatsConfiguration } from './seats-configuration';

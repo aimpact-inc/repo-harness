@@ -63,36 +63,45 @@ import {
 } from '../src/core/board/quota';
 import { attentionLogPath, runAttentionWindow } from '../src/effects/board/attention-watch';
 import {
+  advisorTimerTerminalRepository,
+  runAdvisorTimerCycle,
+  startAdvisorTimer,
+} from '../src/effects/board/advisor-timer';
+import {
+  advisorTimerEventsPath,
+  createAdvisorTimerEventSpoolSubscriber,
+  ingestAdvisorTimerBotEvent,
+} from '../src/effects/board/advisor-timer-events';
+import {
+  readBoardFingerprintSnapshot,
+  scanReadyStandaloneIssues,
+  scanStandaloneIntakeCandidates,
+} from '../src/effects/board/advisor-timer-intake';
+import {
+  advisorTimerLogPath,
+  appendAdvisorTimerLog,
+  checkAdvisorTimerLogStall,
+} from '../src/effects/board/advisor-timer-log';
+import {
   ADVISOR_TIMER_SEND_LOCK_RELATIVE_PATH,
   ADVISOR_TIMER_START_TIMEOUT_MS,
   AUTOPILOT_STATE_REFRESH_MS,
   AdvisorTimerError,
   ISSUE_CHANGE_POLL_MS,
-  advisorTimerEventsPath,
-  advisorTimerLogPath,
-  advisorTimerTerminalRepository,
-  advisorTimerTicker,
-  appendAdvisorTimerLog,
-  checkAdvisorTimerLogStall,
-  createAdvisorTimerEventSpoolSubscriber,
-  ingestAdvisorTimerBotEvent,
-  readBoardFingerprintSnapshot,
-  runAdvisorTimerCycle,
-  scanReadyStandaloneIssues,
-  scanStandaloneIntakeCandidates,
-  startAdvisorTimer,
-} from '../src/effects/board/advisor-timer';
+} from '../src/effects/board/advisor-timer-shared';
+import { advisorTimerTicker } from '../src/effects/board/advisor-timer-ticker';
 import {
   ADVISOR_TIMER_SEND_TIMEOUT_MS,
-  HERDR_CORE_TIMEOUT_MS,
-  RH_LABEL,
   advisorTimerHostPorts,
   attentionHostPorts,
   boardHostPorts,
+} from '../src/effects/terminal/herdr-board-ports';
+import {
+  HERDR_CORE_TIMEOUT_MS,
   type HcEventStream,
-  type HcLabels,
   type HcStreamItem,
 } from '../src/effects/terminal/herdr-core';
+import { RH_LABEL, type HcLabels } from '../src/effects/terminal/herdr-labels';
 import { childPidsDigest } from '../src/effects/board/collect-seat-observations';
 import { GhOutputLimitError, seatScreenHash } from '../src/effects/board/collect';
 import { resolveGitCommonDirectory } from '../src/effects/git/common-directory';

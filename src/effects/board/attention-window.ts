@@ -4,12 +4,11 @@ import { attentionSentSlot, deliveryTiming, liveSeatTerminals, type AttentionDel
 import type { BoardV1 } from '../../core/board/board';
 import {
   HerdrCoreError,
-  RH_LABEL,
   hcEvents,
   type HcEventStream,
-  type HcLabels,
   type HcStreamItem,
 } from '../terminal/herdr-core';
+import { RH_LABEL, type HcLabels } from '../terminal/herdr-labels';
 import type { AttentionEngineNoticeV1 } from './attention-engine';
 import type { AttentionLogRecordV1, AttentionSendOutcome, AttentionWindowInput, ReviewCollectLine } from './attention-watch';
 import type { ReviewObserver } from './review';

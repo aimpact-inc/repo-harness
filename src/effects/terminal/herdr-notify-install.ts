@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { chmodSync, closeSync, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, win32 } from 'node:path';
 import { retryWindowsSharingRace } from '../atomic-append.ts';
-import { RH_NOTIFY_RELAY } from './herdr-core.ts';
+import { RH_NOTIFY_RELAY } from './herdr-labels.ts';
 import { NOTIFY_INSTALL_RECORD_KIND, notifyInstallRecordPath } from './notify-read.ts';
 
 interface PrivateFileOptions {

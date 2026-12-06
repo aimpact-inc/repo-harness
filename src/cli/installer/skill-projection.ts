@@ -1,8 +1,8 @@
 import { existsSync, lstatSync, realpathSync } from 'fs';
 import { join, resolve } from 'path';
 import { facadesForSelection, hostSkillPlacements, type SkillSurfaceCatalog } from '../../core/skill-surface/catalog';
-import { ownerEnabled, type InstallProfile, type PluginId } from '../../core/skill-surface/plugin-manifest';
-import { bunGlobalPackageRoot, hostSkillRoot, stagedSkillRoot, SKILL_HOSTS, type SkillHost } from '../../effects/host-skill-roots';
+import { type InstallProfile, type PluginId } from '../../core/skill-surface/plugin-manifest';
+import { bunGlobalPackageRoot, hostSkillRoot, SKILL_HOSTS, type SkillHost } from '../../effects/host-skill-roots';
 
 export { bunGlobalPackageRoot };
 
@@ -38,8 +38,7 @@ export interface SkillProjection {
 
 /**
  * The catalog owns selection. Install ownership and doctor share these paths.
- * PR-A covers Waza staging only. Mermaid retains transaction ownership and
- * stays outside this diagnostic. The Waza provider matches its runtime group.
+ * Mermaid retains transaction ownership and stays outside this diagnostic.
  * The Pi skill root belongs to the `pi` plugin, so it is projected only with it.
  */
 export function expectedSkillProjections(
@@ -61,9 +60,6 @@ export function expectedSkillProjections(
       if (!pkg.hosts.includes(host)) continue;
       if (pkg.source !== null && names.has(pkg.name)) {
         projections.push({ host, name: pkg.name, source: join(sourceRoot, pkg.source), staged: false,
-          destination: join(root, pkg.name) });
-      } else if (pkg.provider === 'tw93/Waza' && !pkg.explicitOnly && ownerEnabled(pkg.owner, plugins)) {
-        projections.push({ host, name: pkg.name, source: join(stagedSkillRoot(home), pkg.name), staged: true,
           destination: join(root, pkg.name) });
       }
     }

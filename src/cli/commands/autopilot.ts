@@ -20,13 +20,15 @@ import {
   type OwnerInboxV1,
 } from '../../core/board/owner-inbox';
 import { githubRemoteRepository } from '../../core/board/source';
+import { startAdvisorTimer } from '../../effects/board/advisor-timer';
+import {
+  readAdvisorTimerLogLatestSkip,
+  type AdvisorTimerLatestSkipV1,
+} from '../../effects/board/advisor-timer-log';
 import {
   ADVISOR_TIMER_START_TIMEOUT_MS,
   AdvisorTimerError,
-  readAdvisorTimerLogLatestSkip,
-  startAdvisorTimer,
-  type AdvisorTimerLatestSkipV1,
-} from '../../effects/board/advisor-timer';
+} from '../../effects/board/advisor-timer-shared';
 import { readAutopilotState, readLastBoardDispatchAt, startAutopilot, stopAutopilot } from '../../effects/board/autopilot-store';
 import { BoardCollectError, readLocalRepositoryId } from '../../effects/board/collect';
 import {
@@ -38,7 +40,7 @@ import {
 } from '../../effects/board/owner-inbox';
 import { readParkedItems } from '../../effects/board/post';
 import { ExclusiveLockContentionError } from '../../effects/locking/exclusive-directory-lock';
-import { advisorTimerHostPorts, boardHostPorts } from '../../effects/terminal/herdr-core';
+import { advisorTimerHostPorts, boardHostPorts } from '../../effects/terminal/herdr-board-ports';
 
 const CLI_ENTRY = fileURLToPath(new URL('../index.ts', import.meta.url));
 

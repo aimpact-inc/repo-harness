@@ -22,7 +22,7 @@ export const UNVERIFIED_INSTALLER_RANGES: readonly string[] = [
   'installer versions other than the measured ones',
   'the Skills CLI lock path without XDG_STATE_HOME',
   'CLAUDE_CONFIG_DIR and CODEX_HOME overrides',
-  'catalog providers other than Waza and Mermaid',
+  'catalog providers other than Mermaid',
   'files that an installer reads',
 ];
 

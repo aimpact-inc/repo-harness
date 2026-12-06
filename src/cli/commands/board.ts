@@ -8,18 +8,22 @@ import { AdvisorSeatError, advisorSeatSendFailure, readAdvisorSeat, sendToAdviso
 import { AutopilotError, DEFAULT_AUTOPILOT_TARGET_PARALLEL_WORKERS, formatBoardWorkerCapacity, isAutopilotEnabled, type AutopilotStateV1 } from '../../core/board/autopilot';
 import { autopilotStatePath, isAdvisorSeatInReset, readAutopilotStateAtPath, readAutopilotStateIfGitRepo, recordAutopilotAdvisorTick } from '../../effects/board/autopilot-store';
 import {
-  ADVISOR_TIMER_START_TIMEOUT_MS,
-  AdvisorTimerError,
-  advisorTimerLogPath,
   advisorTimerTerminalRepository,
-  advisorTimerTicker,
+  runAdvisorTimerCycle,
+  startAdvisorTimer,
+} from '../../effects/board/advisor-timer';
+import {
   createAdvisorTimerEventSpoolSubscriber,
   ingestAdvisorTimerBotEvent,
-  runAdvisorTimerCycle,
-  scanStandaloneIntakeCandidates,
-  startAdvisorTimer,
+} from '../../effects/board/advisor-timer-events';
+import { scanStandaloneIntakeCandidates } from '../../effects/board/advisor-timer-intake';
+import { advisorTimerLogPath } from '../../effects/board/advisor-timer-log';
+import {
+  ADVISOR_TIMER_START_TIMEOUT_MS,
+  AdvisorTimerError,
   type AdvisorTimerIssueEventSubscriber,
-} from '../../effects/board/advisor-timer';
+} from '../../effects/board/advisor-timer-shared';
+import { advisorTimerTicker } from '../../effects/board/advisor-timer-ticker';
 import { extractTriageManifestPaths, filterReadyStandaloneCandidates, type StandaloneEvaluatedCandidateV1, type StandaloneIntakeScanResultV1 } from '../../core/board/autopilot-tick-delivery';
 import { readAutopilotQuotaAuthority, type AttentionQuotaPorts, type AttentionSeatConfiguration } from '../../effects/board/attention-autopilot';
 import {
@@ -37,7 +41,7 @@ import type { SeatsConfigV1 } from '../../core/board/seats-settings';
 import { busyRepositoryWorkerCount } from '../../core/board/desk';
 import { createAttentionEngineRunner } from '../../effects/board/attention-engine';
 import { AttentionWatchError, attentionLogPath, attentionQuotaWatcher, attentionReviewCollector, runAttentionWindow, serviceTerminalRepository, startAttentionWatch, type AttentionWindowReview } from '../../effects/board/attention-watch';
-import { HerdrSpaceMissingError } from '../../effects/terminal/herdr-core';
+import { HerdrSpaceMissingError } from '../../effects/terminal/herdr-app';
 import { evaluateBoardAttention, renderAttentionText } from '../../core/board/attention';
 import type { AdvisorTimerHostPortsV1, AttentionHostPortsV1, AttentionSentV1 } from '../../core/board/attention-delivery';
 import type { BoardHostPortsV1, BoardReapHostPortsV1, BoardSeatTerminalReadV1, BoardV1 } from '../../core/board/board';

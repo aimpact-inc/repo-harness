@@ -1,4 +1,5 @@
-import { RH_NOTIFY_RELAY, hcKill, hcList, hcRm, hcRun } from '../../effects/terminal/herdr-core.ts';
+import { hcKill, hcList, hcRm, hcRun } from '../../effects/terminal/herdr-core.ts';
+import { RH_NOTIFY_RELAY } from '../../effects/terminal/herdr-labels.ts';
 import { writeNotifyInstallRecord, writePrivateFile } from '../../effects/terminal/herdr-notify-install.ts';
 import { NOTIFY_DONE_KEYS, decodeNotifyConfig, notifyConfigPath, notifyDeliveriesPath, notifyInstallRecordPath, type NotifyConfig } from '../../effects/terminal/notify-read.ts';
 import { repoHarnessHome } from '../../effects/repo-harness-home.ts';

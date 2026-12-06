@@ -4,12 +4,19 @@ import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, watch, writeF
 import { basename, delimiter, join } from 'path';
 import { commitAll, initGitRepo, run as runCmd, tmpWorkspace } from '../helpers/repo-fixture';
 import {
-  HERDR_APP_NOT_SENT, HerdrCoreError, HerdrSpaceMissingError, MAX_PANES_PER_TAB, RH_LABEL, RH_NOTIFY_LABELS, RH_NOTIFY_RELAY,
-  advisorTimerHostPorts, attentionHostPorts, boardHostPorts, boardSeatTerminals, buildHerdrSeatPlacement, executeHerdrSeatPlacement, hcEvents, hcGet, hcKill, hcLabel, hcList, hcListAsync,
-  hcRead, hcRm, hcRun, hcKeys, hcSend, hcServerStatusAsync, hcWait, herdrAppCommand, herdrAppDo,
+  HERDR_APP_NOT_SENT, HerdrSpaceMissingError, MAX_PANES_PER_TAB,
+  buildHerdrSeatPlacement, executeHerdrSeatPlacement, herdrAppCommand, herdrAppDo,
   herdrAppList, planHerdrPlacement, prepareSplitArgv, recordPendingTabPlacement, resolveRepositorySpace,
-  seatLoginShell, withPendingTabPlacements, type HcLabels, type HcStreamItem, type HerdrAppTab,
+  seatLoginShell, withPendingTabPlacements, type HerdrAppTab,
+} from '../../src/effects/terminal/herdr-app';
+import {
+  advisorTimerHostPorts, attentionHostPorts, boardHostPorts, boardSeatTerminals,
+} from '../../src/effects/terminal/herdr-board-ports';
+import {
+  HerdrCoreError, hcEvents, hcGet, hcKill, hcLabel, hcList, hcListAsync,
+  hcRead, hcRm, hcRun, hcKeys, hcSend, hcServerStatusAsync, hcWait, type HcStreamItem,
 } from '../../src/effects/terminal/herdr-core';
+import { RH_LABEL, RH_NOTIFY_LABELS, RH_NOTIFY_RELAY, type HcLabels } from '../../src/effects/terminal/herdr-labels';
 import { NOTIFY_SECRET_KEYS } from '../../src/core/decision/notify-secret-keys';
 
 const roots: string[] = [];
