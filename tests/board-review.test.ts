@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { extractOpenReviewPublishThreads, parseReviewPacket, planReview, renderReviewInputDocument, reviewGateSkip, reviewInputRelativePath, reviewPacket, type ReviewDecisionV1, type ReviewOpenThreadsStateV1, type ReviewSeat } from '../src/core/board/review';
 import { ensureReviewInputExclude, ensureWorktreeReviewInputFile, executeReview, matchingWorkerTerminals, OPEN_REVIEW_THREADS_PAGE_CAP, planReviewSeatPool, readGhIssueBody, readGhPullRequestBody, readOpenReviewThreads, runReview, withReviewLock, type ReviewPorts } from '../src/effects/board/review';
 import { recordPluginSelection } from './helpers/install-ownership';
+import { shellQuote } from '../src/core/shell-quote';
 import { withoutRepositorySelectingGitEnv } from '../src/effects/git/runner';
 import { AGY_REVIEW_LAUNCH_ENV, AGY_REVIEW_LAUNCH_LINE, AGY_REVIEW_PROMPT_OPTION } from '../src/effects/board/agy-review-session';
 import { emptySeatPoolProbe, type SeatPoolProbe } from '../src/core/board/seat-pool';
@@ -1797,7 +1798,7 @@ test('executeReview writes offline review-input packet into real linked worktree
   }
 });
 
-test('review-input writer refuses symlinks escaping worktree and runReview creates no .codegraph directory or codegraph packet lines (#3861, #4056)', async () => {
+test('review-input writer refuses symlinks escaping worktree and production worktree start + runReview create no .codegraph directory or codegraph packet lines (#3861, #4056)', async () => {
   const base = mkdtempSync(join(tmpdir(), 'rh-review-prep-'));
   try {
     const wt = join(base, 'wt');
@@ -1807,8 +1808,9 @@ test('review-input writer refuses symlinks escaping worktree and runReview creat
     symlinkSync(outside, join(wt, '.repo-harness'));
     expect(() => ensureWorktreeReviewInputFile(wt, 1, 1, 'x')).toThrow('unsafe review-input path');
 
-    // Production `rh board review` preparation path (`runReview`) on a real Git worktree creates zero `.codegraph/`
-    // directory and emits zero `codegraph:` lines in the review-input document or launched review packet (#4056).
+    // Production `rh worktrees start` + `rh board review` preparation path (`runReview`) on a real Git primary
+    // containing `.codegraph/` and `.codegraph-wsl/` creates zero `.codegraph/` directory in the task/review
+    // checkout and emits zero `codegraph:` lines in the review-input document or launched review packet (#4056).
     const gitEnv = withoutRepositorySelectingGitEnv();
     const gitIn = (cwd: string, ...args: readonly string[]) => {
       const res = spawnSync('git', ['-C', cwd, ...args], { env: gitEnv, encoding: 'utf8' });
@@ -1816,20 +1818,51 @@ test('review-input writer refuses symlinks escaping worktree and runReview creat
       return res.stdout.trim();
     };
     const primary = join(base, 'primary');
+    const origin = join(base, 'origin.git');
     const reviewWt = join(base, 'review-wt');
     const fakeHome = join(base, 'home');
     mkdirSync(primary, { recursive: true });
     mkdirSync(fakeHome, { recursive: true });
     gitIn(primary, 'init', '-b', 'main');
-    writeFileSync(join(primary, '.gitignore'), '.repo-harness/\n', 'utf8');
+    writeFileSync(join(primary, '.gitignore'), '.ai/\n.repo-harness/\n.codegraph/\n.codegraph-wsl/\n', 'utf8');
     writeFileSync(join(primary, 'index.ts'), 'export const value = 1;\n', 'utf8');
     gitIn(primary, 'add', '.');
     gitIn(primary, '-c', 'user.email=test@example.com', '-c', 'user.name=Test', 'commit', '-m', 'init');
-    gitIn(primary, 'worktree', 'add', '-b', 'feat/1', reviewWt, 'HEAD');
+    gitIn(base, 'init', '--bare', '-b', 'main', origin);
+    gitIn(primary, 'remote', 'add', 'origin', origin);
+    gitIn(primary, 'push', '-u', 'origin', 'main');
+
+    const primaryDbBytes = Buffer.from('SQLite format 3\0primary-review-codegraph\n');
+    mkdirSync(join(primary, '.codegraph'), { recursive: true });
+    writeFileSync(join(primary, '.codegraph/codegraph.db'), primaryDbBytes);
+    mkdirSync(join(primary, '.codegraph-wsl'), { recursive: true });
+    writeFileSync(join(primary, '.codegraph-wsl/marker.txt'), 'wsl-primary\n');
+
+    const runEnv: NodeJS.ProcessEnv = { ...process.env, HOME: fakeHome, REPO_HARNESS_HOME: fakeHome };
+    recordPluginSelection(runEnv);
+    if (process.platform !== 'win32') {
+      const repoRoot = join(import.meta.dir, '..');
+      const ghStub = join(base, 'gh');
+      writeFileSync(
+        ghStub,
+        `#!/bin/sh\nprintf '%s\\n' ${shellQuote(JSON.stringify({ number: 10, title: 'Review prep', state: 'OPEN', url: 'https://github.com/example/repo/issues/10' }))}\n`,
+        { mode: 0o755 },
+      );
+      const started = spawnSync(
+        process.execPath,
+        [
+          '--preload', join(repoRoot, 'tests/helpers/protected-helper-host.ts'),
+          join(repoRoot, 'src/cli/index.ts'), 'worktrees', 'start', '--issue', '10', '--branch', 'feat/1', '--path', reviewWt, '--json',
+        ],
+        { cwd: primary, env: { ...runEnv, PROTECTED_HELPER_TEST_GH: ghStub, PROTECTED_HELPER_TEST_HOME: fakeHome }, encoding: 'utf8' },
+      );
+      expect(started.status, `${started.stderr}\n${started.stdout}`).toBe(0);
+    } else {
+      gitIn(primary, 'worktree', 'add', '-b', 'feat/1', reviewWt, 'HEAD');
+    }
     const headSha = gitIn(reviewWt, 'rev-parse', 'HEAD');
 
     const placed: HerdrSeatPlacement[] = [];
-    const runEnv: NodeJS.ProcessEnv = { ...process.env, HOME: fakeHome, REPO_HARNESS_HOME: fakeHome };
     const mediumPr = pr(1, {
       head_ref: 'feat/1',
       head_sha: headSha,
@@ -1882,7 +1915,8 @@ test('review-input writer refuses symlinks escaping worktree and runReview creat
     expect(result!.refused).toEqual([]);
     expect(result!.started).toHaveLength(1);
     expect(existsSync(join(reviewWt, '.codegraph'))).toBe(false);
-    expect(existsSync(join(primary, '.codegraph'))).toBe(false);
+    expect(existsSync(join(reviewWt, '.codegraph-wsl'))).toBe(false);
+    expect(readFileSync(join(primary, '.codegraph/codegraph.db')).equals(primaryDbBytes)).toBe(true);
     const reviewInput = readFileSync(join(reviewWt, reviewInputRelativePath(1, 1)), 'utf8');
     expect(reviewInput).not.toMatch(/codegraph:/iu);
     expect(placed).toHaveLength(1);
