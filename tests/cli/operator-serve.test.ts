@@ -1245,6 +1245,7 @@ describe('operator serve command and HTTP boundary', () => {
     writeFileSync(join(scratch, 'hc'), [
       '#!/bin/sh', `printf '%s\\n' "$*" >> ${JSON.stringify(join(scratch, 'hc.log'))}`, 'case "$1" in',
       `  ls) echo '{"terminals":[{"address":"t9","state":"live"}]}' ;;`,
+      `  connect) echo '{"jsonrpc":"2.0","id":1,"result":{"hidden_finished":0,"machines":[],"terminals":[{"address":"t9","state":"live","turn":4,"status":{"state":"idle"},"labels":${labels}}]}}' ;;`,
       `  get) echo '{"address":"t9","state":"live","turn":4,"status":{"state":"idle"},"labels":${labels}}' ;;`,
       `  send) [ -f ${JSON.stringify(join(scratch, 'send-fails'))} ] && { printf '%s' '{"error":{"kind":"blocked","message":"blocked"}}' >&2; exit 9; }; echo '{"started":true,"turn":5}' ;;`,
       `  read) echo '{"text":"done\\\\ntoken ${secret}","complete":true}' ;;`,
@@ -1268,9 +1269,9 @@ describe('operator serve command and HTTP boundary', () => {
         code: 'advisor_send_unconfirmed', failure: { protocol: 1, kind: 'repo-harness.advisor-seat-send-failure', github_repository_id: 1186405141, parent: 1503, terminal: 't9', code: 'advisor_send_unconfirmed' } });
       const log = readFileSync(join(scratch, 'hc.log'), 'utf8').split('\n');
       expect(log.filter(line => line !== '' && !line.startsWith('get '))).toEqual([
-        'ls --json --label repo-harness.repository=1186405141', `send --json -- t9 line 1`, 'line 2',
-        'ls --json --label repo-harness.repository=1186405141', 'read --json --lines 200 -- t9',
-        'ls --json --label repo-harness.repository=1186405141', 'send --json -- t9 again']);
+        'ls --json --label repo-harness.repository=1186405141', 'connect', `send --json -- t9 line 1`, 'line 2',
+        'ls --json --label repo-harness.repository=1186405141', 'connect', 'read --json --lines 200 -- t9',
+        'ls --json --label repo-harness.repository=1186405141', 'connect', 'send --json -- t9 again']);
     } finally {
       for (const path of [repository, scratch, writable.home, readOnly.home]) rmSync(path, { recursive: true, force: true });
     }

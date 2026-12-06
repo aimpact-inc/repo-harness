@@ -2748,6 +2748,11 @@ const sub = process.argv[2];
 if (sub === 'ls') {
   const terminals = Object.values(state.terminals).map(t => ({ address: t.address, name: t.name, state: t.state, agent: t.agent }));
   console.log(JSON.stringify({ terminals }));
+} else if (sub === 'connect') {
+  const req = JSON.parse(fs.readFileSync(0, 'utf8').trim());
+  const wanted = Object.entries(req.params?.labels ?? {});
+  const terminals = Object.values(state.terminals).filter(t => wanted.every(([key, value]) => t.labels?.[key] === value));
+  console.log(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { hidden_finished: 0, machines: [], terminals } }));
 } else if (sub === 'get') {
   const addr = process.argv[process.argv.length - 1];
   const found = state.terminals[addr] ?? state.started[addr] ?? { address: addr, name: null, state: 'live', turn: 0, labels: { 'herdr.space': 'sp1' }, status: null, pid: null, foreground: null, reason: null, cwd: null };
