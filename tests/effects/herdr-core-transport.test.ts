@@ -557,10 +557,26 @@ posixTest('resolveRepositorySpace selects the space by folder repository, never 
   expect([picked.id, picked.tabs.map(tab => tab.id)]).toEqual(['sp-b', ['sp-b-tb']]);
   // A seat folder in a linked worktree or a subdirectory resolves to the space of its repository.
   expect(resolveWith([named, right], join(repo, 'src')).id).toBe('sp-b');
-  // Several matches: the primary checkout root first, then the active space, then the lowest id.
+  // Several matches: a space in the main worktree first, then the active space, then the lowest id.
   expect(resolveWith([space('sp-z', 'wt', worktree, true), space('sp-y', 'r', repo)], worktree).id).toBe('sp-y');
   expect(resolveWith([space('sp-2', 'r', repo), space('sp-3', 'r', repo, true)], worktree).id).toBe('sp-3');
   expect(resolveWith([space('sp-5', 'r', repo), space('sp-4', 'r', repo)], worktree).id).toBe('sp-4');
+  // A repository with a separate git directory: the main worktree still ranks first, and the error names the seat folder.
+  const split = tmpWorkspace('herdr-space-split-');
+  const splitMeta = tmpWorkspace('herdr-space-split-meta-');
+  const splitWt = join(tmpWorkspace('herdr-space-split-wt-'), 'wt');
+  roots.push(split, splitMeta, join(splitWt, '..'));
+  expect(runCmd('git', ['init', '-q', '--separate-git-dir', join(splitMeta, 'git'), split], split).status).toBe(0);
+  for (const [key, value] of [['user.name', 'test'], ['user.email', 'test@example.test'], ['commit.gpgsign', 'false']]) {
+    expect(runCmd('git', ['config', key, value], split).status).toBe(0);
+  }
+  writeFileSync(join(split, 'README.md'), 'split\n');
+  commitAll(split, 'init');
+  expect(runCmd('git', ['worktree', 'add', '-b', 'feat/split', splitWt], split).status).toBe(0);
+  expect(resolveWith([space('sp-a1', 'wt', splitWt, true), space('sp-b1', 'main', split)], splitWt).id).toBe('sp-b1');
+  const splitMissing = missing([named], splitWt) as Error;
+  expect(splitMissing.message).toContain(splitWt);
+  expect(splitMissing.message).not.toContain(splitMeta);
   // No local space of the repository fails closed: another repository, a non-git folder, no folder, a remote space.
   for (const spaces of [[named], [space('sp-n', 'n', nonGit)], [space('sp-e', 'e', null), space('sp-w', 'w', ' ')],
     [space('mini-cf/sp-r', 'r', repo, true, 'mini-cf')]]) {

@@ -2,7 +2,6 @@ import { execFile, spawn, spawnSync, type ExecFileException, type SpawnSyncOptio
 import { dlopen, ptr } from 'bun:ffi';
 import { createInterface } from 'readline';
 import { realpathSync } from 'fs';
-import { basename, dirname } from 'path';
 import type {
   AdvisorTimerHostPortsV1,
   AdvisorTimerTerminalV1,
@@ -18,7 +17,7 @@ import { NOTIFY_SECRET_KEYS } from '../../core/decision/notify-secret-keys';
 import { HC_LOCAL_ADDRESS, isRemoteHcAddress } from '../../core/terminal/hc-address';
 import { parseWindowsFiletime, readSessionProcessIdentity } from './task-session-io';
 import { configuredGitBinary, resolveGitCommonDirectory } from '../git/common-directory';
-import { withoutRepositorySelectingGitEnv } from '../git/runner';
+import { gitExecFileSync, withoutRepositorySelectingGitEnv } from '../git/runner';
 import { withoutOsc7577Token } from './osc7577';
 
 /**
@@ -718,29 +717,37 @@ function gitCommonDirectory(cwd: string, env: NodeJS.ProcessEnv | undefined): st
   }
 }
 
-function realFolder(folder: string): string | null {
-  try { return realpathSync(folder); } catch { return null; }
+/** True when `cwd` is in the main worktree of its repository: its git directory is the common directory. */
+function inMainWorktree(cwd: string, commonDir: string, env: NodeJS.ProcessEnv | undefined): boolean {
+  try {
+    const gitEnv = withoutRepositorySelectingGitEnv(env);
+    const gitDir = gitExecFileSync(['rev-parse', '--absolute-git-dir'], {
+      cwd, gitBin: configuredGitBinary(gitEnv), env: gitEnv, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    return gitDir !== '' && realpathSync(gitDir) === commonDir;
+  } catch {
+    return false;
+  }
 }
 
 /**
  * The local Herdr.app space of the repository that holds `folder` (#4067): the one source of the seat space for
  * every placement path. Herdr names a space after its first terminal, not after its folder, so the name and the
  * caller's own space are never read. A space matches when its folder resolves to the same git common directory as
- * `folder`. When several match: the space whose folder is the primary checkout root, then the active space, then
- * the lowest id. Remote spaces never match. No match fails closed with `HerdrSpaceMissingError`.
+ * `folder`. When several match: a space in the main worktree, then the active space, then the lowest id. Remote
+ * spaces never match. No match fails closed with `HerdrSpaceMissingError`.
  */
 export function resolveRepositorySpace(folder: string, options: HerdrCoreOptions = {}): HerdrAppSpace {
   const target = gitCommonDirectory(folder, options.env);
   if (target === null) throw new HerdrSpaceMissingError(`No Herdr.app space: ${folder} is not in a git repository.`);
-  const primary = basename(target) === '.git' ? dirname(target) : null;
   const matches = herdrAppList(options).spaces
     .filter(space => space.machine === null && space.folder !== null && space.folder.trim() !== '')
     .filter(space => gitCommonDirectory(space.folder!, options.env) === target)
-    .map(space => ({ space, primary: primary !== null && realFolder(space.folder!) === primary }));
+    .map(space => ({ space, main: inMainWorktree(space.folder!, target, options.env) }));
   if (matches.length === 0) {
-    throw new HerdrSpaceMissingError(`No Herdr.app space has its folder in the repository ${primary ?? target}. Open a Herdr.app space on ${primary ?? target}, then retry. No seat started.`);
+    throw new HerdrSpaceMissingError(`No Herdr.app space has its folder in the git repository of ${folder}. Open a Herdr.app space on a checkout of that repository, then retry. No seat started.`);
   }
-  matches.sort((a, b) => Number(b.primary) - Number(a.primary) || Number(b.space.active) - Number(a.space.active)
+  matches.sort((a, b) => Number(b.main) - Number(a.main) || Number(b.space.active) - Number(a.space.active)
     || (a.space.id < b.space.id ? -1 : a.space.id > b.space.id ? 1 : 0));
   return matches[0]!.space;
 }

@@ -16,9 +16,10 @@ turns the current session into the seat. It always starts a new terminal.
 
 ## Run
 
-Run the script below as one Bash command from the project checkout. `rh seats space`
-selects the Herdr space: the local space whose folder is in this repository. Herdr
-names a space after its first terminal, so a space name never selects it. Every
+Run the script below as one Bash command from the project checkout. The advisor opens
+beside the live orchestrator, in the local Herdr space that shows the orchestrator pane
+(the orchestrator start took it from `rh seats space`). A space name never selects it:
+Herdr names a space after its first terminal. Every
 probe is its own checked step: a failed or unparsable probe stops the script, and is
 never read as "no seat" or "no space". A non-zero exit starts nothing; report its
 stderr. A missing `hc` or `herdr-app` stops the script; there is no tmux fallback.
@@ -33,8 +34,7 @@ id=$(printf '%s' "$repo" | jq -er '.id | numbers') || stop 'the repository has n
 common=$(git rev-parse --path-format=absolute --git-common-dir) || stop 'the cwd is not in a git checkout'
 folder=$(dirname "$common")
 
-# 2. Space: rh selects the local space whose folder is in this repository (#4067). Never the space name or the selected space.
-space=$(rh seats space | jq -er '.id | strings') || stop 'rh seats space found no Herdr.app space of this repository'
+# 2. Layout: the advisor goes beside the orchestrator, in the space that holds the orchestrator pane.
 layout=$(herdr-app ls) || stop 'herdr-app ls failed'
 
 # 3. Live seats of the repository, local terminals only: no advisor, exactly one orchestrator.
@@ -50,10 +50,11 @@ orchestrators=$(live orchestrator) || exit 1
 [ "$(printf '%s' "$orchestrators" | jq length)" = 1 ] || stop "refused: repository $id has more than one live orchestrator seat: $orchestrators"
 orchestrator=$(printf '%s' "$orchestrators" | jq -r '.[0]')
 
-# 4. The orchestrator tab in the project space.
-tab_of=$(printf '%s' "$layout" | jq -ec --arg s "$space" --arg t "$orchestrator" '[.spaces[] | select(.id == $s) | .tabs[]
-  | select(any(.terminals[]; .terminal == $t)) | {count: (.terminals | length), pane: (.terminals[] | select(.terminal == $t) | .pane)}] | select(length == 1) | .[0]') \
-  || stop "refused: the orchestrator seat $orchestrator is not in space $space"
+# 4. The orchestrator tab, in whichever local space shows it (rh seats space chose that space at its start).
+tab_of=$(printf '%s' "$layout" | jq -ec --arg t "$orchestrator" '[.spaces[] | select(.id | contains("/") | not) | .id as $s | .tabs[]
+  | select(any(.terminals[]; .terminal == $t)) | {space: $s, count: (.terminals | length), pane: (.terminals[] | select(.terminal == $t) | .pane)}] | select(length == 1) | .[0]') \
+  || stop "refused: no local Herdr.app pane shows the orchestrator seat $orchestrator"
+space=$(printf '%s' "$tab_of" | jq -r .space)
 count=$(printf '%s' "$tab_of" | jq -r .count)
 pane=$(printf '%s' "$tab_of" | jq -r .pane)
 
