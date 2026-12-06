@@ -25,10 +25,10 @@ import {
   type QuotaReading,
   type QuotaReport,
 } from '../../core/board/quota';
-import { seatAccount } from '../../core/board/seat-routing';
+import { seatAccount, unavailableDefaultSeatReason } from '../../core/board/seat-routing';
 import { allSeatIds, getSeatConfig, seatHostId } from '../../core/board/seats-settings';
 import { SEAT_POOL_MEMBER_MS, agyEnvironment, agyProbeEnv } from './seats-catalog';
-import { readSeatsConfiguration, resolveAgyInstallation } from './seats-configuration';
+import { readSeatsConfiguration, resolveAgyInstallation, type SeatsConfiguration } from './seats-configuration';
 import { quotaProviderKey, readQuotaCache, reusableCachedEntry, writeQuotaCache, type CachedAccountHit } from './quota-cache';
 import { resolveWindowsLaunchTarget, resolveWindowsPathCommand } from '../process-windows-launcher.mjs';
 
@@ -44,6 +44,8 @@ export interface ReadQuotaReportOptions {
   readonly now?: () => number;
   /** Additional provider accounts required by the caller (for example a resolved council member). */
   readonly extraAccounts?: readonly QuotaAccount[];
+  /** Already-resolved seats configuration so callers never trigger a second host probe (#4031). */
+  readonly seatsConfiguration?: SeatsConfiguration;
 }
 
 /**
@@ -61,9 +63,10 @@ export async function readQuotaReport(
   }
   const now = options.now ?? Date.now;
   const nowMs = now();
-  const { seats, enabled_runtimes } = readSeatsConfiguration(env);
+  const { seats, overrides, enabled_runtimes, unavailable_defaults } = options.seatsConfiguration ?? readSeatsConfiguration(env);
   const claude = readClaudeQuota(env);
   const accounts = new Set<QuotaAccount | null>(allSeatIds(seats).flatMap(id => {
+    if (unavailableDefaultSeatReason(id, unavailable_defaults, overrides) !== null) return [];
     const seat = getSeatConfig(seats, id);
     return seat === null ? [] : [seatAccount(seat)];
   }));

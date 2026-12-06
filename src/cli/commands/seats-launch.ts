@@ -27,7 +27,7 @@ import { PiShellError, assertPiShell } from '../../effects/board/pi-shell';
 import { MANAGED_AGENTS } from '../../effects/terminal/task-role-profiles';
 import { CouncilConsultError } from '../../core/board/planner-consult';
 import { piSeatStartupFailedMessage } from '../../core/board/pi-seat-startup';
-import { seatModelBlock, seatPoolHint, seatRuntimeBlock, type SeatPoolProbe } from '../../core/board/seat-pool';
+import { seatModelBlock, seatPoolHint, seatRuntimeBlock, unavailableDefaultSeatReason, type SeatPoolProbe } from '../../core/board/seat-pool';
 import { waitForPiSeatStartup, type PiSeatStartupOptions } from '../../effects/board/pi-seat-startup';
 import { collectSeatPoolProbes, enabledRuntimesOf, SeatsConfigurationError } from '../../effects/board/seats-configuration';
 import { AntigravityHooksPathError } from '../../effects/host-config/gate';
@@ -65,7 +65,8 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
 }> {
   planned ??= preflight?.route;
   const id = seatId(seat);
-  const { config, seats, overrides } = configuredSeats(env);
+  const resolvedSeats = configuredSeats(env, preflight?.probes);
+  const { config, seats, overrides, unavailable_defaults, probes: resolvedProbes } = resolvedSeats;
   const configured = configuredOverride ?? getSeatConfig(seats, id);
   if (configured === null) throw new SeatsCommandError('seat_not_configured', `The ${id} seat is not configured. Configure it in the seats section before launch.`);
   // The board review passes the gatekeeper route that its plan checked: the launched seat is the planned one, with no second quota read.
@@ -78,6 +79,10 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
   const plannedSeat = planned === undefined ? null : id === 'gatekeeper' ? plannedGatekeeper(planned)
     : planned.id === id ? planned : null;
   const runtimeSeat = plannedSeat?.id ?? id;
+  if (plannedSeat === null && configuredOverride === undefined) {
+    const unavailableReason = unavailableDefaultSeatReason(id, unavailable_defaults, overrides);
+    if (unavailableReason !== null) throw providerUnavailable(unavailableReason);
+  }
   const initialCandidate = plannedSeat?.seat ?? configured;
   const launchOverrides = plannedSeat?.substitution === undefined ? overrides : undefined;
   if (runtimeSeat === 'gatekeeper-light' && initialCandidate.runtime !== 'agy' && !enabledRuntimesOf(config).includes(seatHostId(initialCandidate.runtime))) {
@@ -90,7 +95,7 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
   }
   const checkPool = checkAvailability && agyProbe === undefined;
   const probes = checkPool
-    ? (preflight?.probes ?? collectSeatPoolProbes(env, allSeatIds(seats).some(seatId => getSeatConfig(seats, seatId)?.runtime === 'agy')))
+    ? (resolvedProbes ?? collectSeatPoolProbes(env, allSeatIds(seats).some(seatId => getSeatConfig(seats, seatId)?.runtime === 'agy')))
     : [];
   const unavailable = (modelSeat: SeatId, reason: string) => {
     throw providerUnavailable(`The ${id} seat cannot launch. ${reason} ${seatPoolHint(modelSeat, seats, probes)}`);
@@ -102,7 +107,7 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
   // The gatekeeper plan already checked the quota for its selected seat, including any fallback.
   const { id: effectiveId, seat: effective, modeKnown, claudeSaving } = id === 'gatekeeper' && plannedSeat !== null
     ? { id: runtimeSeat, seat: plannedSeat.seat, modeKnown: true, claudeSaving: false }
-    : await quotaCheckedSeat(id, seats, initialCandidate, env, labels.ownerException, launchOverrides, preflight?.quota);
+    : await quotaCheckedSeat(id, seats, initialCandidate, env, labels.ownerException, launchOverrides, preflight?.quota, resolvedSeats);
   if (effective.runtime === 'agy') {
     if (isReviewSeat(effectiveId) && effectiveId !== 'gatekeeper-fallback' && (labels.agyReview === undefined || labelSet === undefined)) {
       throw new SeatsCommandError('seat_runtime_unsupported', 'Use rh board review to launch this agy review seat with a bound review session.');

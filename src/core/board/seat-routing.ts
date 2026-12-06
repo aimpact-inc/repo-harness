@@ -2,7 +2,23 @@ import { accountCoveredByCredits, fiveHourQuotaState, weeklyQuotaPace, weeklyQuo
 import { catalogSeatAccount } from './model-catalog';
 import { SHIPPED_MODEL_IDS } from './recommended-models';
 import type { SeatOverridesV1 } from './seat-overrides';
-import { ROUTING_CLASSES, SEAT_RUNTIMES, frontendSeatModelFamily, getSeatConfig, isCouncilSeat, isReviewSeat, isSeatId, seatConfigField, seatHostId, unavailablePiSeat, type BuiltinSeatId, type CodexCreditMode, type OptionalSeatId, type RoutingClass, type SeatConfigV1, type SeatId, type SeatRoutingV1, type SeatsConfigV1 } from './seats-settings';
+import { ROUTING_CLASSES, SEAT_RUNTIMES, frontendSeatModelFamily, getSeatConfig, isBuiltinSeatId, isCouncilSeat, isReviewSeat, isSeatId, seatConfigField, seatHostId, unavailablePiSeat, type BuiltinSeatId, type CodexCreditMode, type OptionalSeatId, type RoutingClass, type SeatConfigV1, type SeatId, type SeatRoutingV1, type SeatsConfigV1 } from './seats-settings';
+
+/** Built-in seats with no detected host when `config.seats` is absent (#4031). */
+export type UnavailableDefaultSeats = Readonly<Partial<Record<BuiltinSeatId, string>>>;
+export const EMPTY_UNAVAILABLE_DEFAULTS: UnavailableDefaultSeats = Object.freeze({});
+
+/** Return the fail-closed reason when an implicit default seat has no detected host and no active override. */
+export function unavailableDefaultSeatReason(
+  id: SeatId,
+  unavailable?: UnavailableDefaultSeats,
+  overrides?: SeatOverridesV1,
+): string | null {
+  if (!isBuiltinSeatId(id)) return null;
+  const override = overrides?.[id];
+  if (override !== undefined && override.active !== false) return null;
+  return unavailable?.[id] ?? null;
+}
 
 interface AccountQuota {
   readonly state: QuotaState;
@@ -425,19 +441,38 @@ export function reviewSeatRoute(id: 'gatekeeper-light' | 'reviewer', seats: Seat
 const EXPLORER_FIELD = 'seats.routing.low_quota_explorer.model';
 
 /** Worker routes rank by quota state, pace and running workers (#3972); the saving threshold reserves Claude. */
-export function formatSeatRoutes(seats: SeatsConfigV1, quota: SeatAccountQuotas, overrides?: SeatOverridesV1, enabledRuntimes?: readonly string[], runningWorkers?: RunningWorkersByAccount): string {
+export function formatSeatRoutes(
+  seats: SeatsConfigV1,
+  quota: SeatAccountQuotas,
+  overrides?: SeatOverridesV1,
+  enabledRuntimes?: readonly string[],
+  runningWorkers?: RunningWorkersByAccount,
+  unavailableDefaults?: UnavailableDefaultSeats,
+): string {
   const reserved = claudeReserved(quota);
-  const routeBlock: SeatModelCheck = (_id, seat) => disabledAgySeat(seat, enabledRuntimes) ?? unavailablePiSeat(seat, seats.routing);
+  const unavailable = (id: SeatId): string | null => unavailableDefaultSeatReason(id, unavailableDefaults, overrides);
+  const routeBlock: SeatModelCheck = (id, seat) =>
+    unavailable(id) ?? disabledAgySeat(seat, enabledRuntimes) ?? unavailablePiSeat(seat, seats.routing);
   const lines: string[] = ROUTING_CLASSES.map(task => selectSeatRoute(task, seats, quota, undefined, routeBlock, overrides, undefined, runningWorkers).line);
   lines.push(reserved
     ? `explorer: ${modelText(EXPLORER_FIELD, seats.routing.low_quota_explorer)} (claude ${quota.claude.state === 'exhausted' ? 'exhausted' : quota.claude.mode}; pass model ${shownModel(EXPLORER_FIELD, seats.routing.low_quota_explorer.model)} when you call the explorer)`
     : 'explorer: default');
-  lines.push(effectiveGatekeeper(seats, quota, overrides).line);
-  lines.push(reviewSeatRoute('gatekeeper-light', seats, quota, overrides, enabledRuntimes).line);
-  lines.push(reviewSeatRoute('reviewer', seats, quota, overrides).line);
+  const gatekeeperUnavailable = unavailable('gatekeeper');
+  lines.push(gatekeeperUnavailable === null
+    ? effectiveGatekeeper(seats, quota, overrides).line
+    : `gatekeeper: none (${gatekeeperUnavailable})`);
+  const gatekeeperLightUnavailable = unavailable('gatekeeper-light');
+  lines.push(gatekeeperLightUnavailable === null
+    ? reviewSeatRoute('gatekeeper-light', seats, quota, overrides, enabledRuntimes).line
+    : `gatekeeper-light: none (${gatekeeperLightUnavailable})`);
+  const reviewerUnavailable = unavailable('reviewer');
+  lines.push(reviewerUnavailable === null
+    ? reviewSeatRoute('reviewer', seats, quota, overrides).line
+    : `reviewer: none (${reviewerUnavailable})`);
   const advisor = effectiveSeatConfig('advisor', seats, quota, overrides);
   const advisorQuota = (isAgyAccount(seatAccount(advisor)) || overrides?.advisor !== undefined) ? accountSuffix('advisor', advisor, quota, overrides) : '';
-  const advisorBlock = disabledAgySeat(advisor, enabledRuntimes)
+  const advisorBlock = unavailable('advisor')
+    ?? disabledAgySeat(advisor, enabledRuntimes)
     ?? unavailablePiSeat(advisor, seats.routing);
   lines.push(advisorBlock === null ? `advisor: advisor (${launchText('advisor', advisor, overrides)}${advisorQuota})` : `advisor: none (${advisorBlock})`);
   return lines.join('\n');

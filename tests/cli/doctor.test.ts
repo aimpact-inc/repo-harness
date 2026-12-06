@@ -488,7 +488,7 @@ afterAll(() => {
 describe('magpie readiness', () => {
   async function runMagpieCheck({ root, home, fakeBin }: ReturnType<typeof setupFakeEnvironment>, port: number) {
     const env = { HOME: home, PATH: fakeBin, BUN_INSTALL: path.join(root, 'bun') };
-    fs.mkdirSync(env.BUN_INSTALL);
+    fs.mkdirSync(env.BUN_INSTALL, { recursive: true });
     const modulePath = path.join(import.meta.dir, '../../src/cli/commands/doctor.ts');
     const child = Bun.spawn([process.execPath, '--no-env-file', '-e',
       `import { checkMagpie } from ${JSON.stringify(modulePath)}; console.log(JSON.stringify(checkMagpie(${port})));`,
@@ -565,6 +565,52 @@ describe('magpie readiness', () => {
       await server.stop(true);
       const { stdout } = await runMagpieCheck(fixture, port);
       expect(JSON.parse(stdout)).toMatchObject({
+        id: 'magpie',
+        status: 'na',
+        detail: 'No configured seat or review route uses magpie.',
+      });
+    } finally {
+      fs.rmSync(fixture.root, { recursive: true, force: true });
+    }
+  });
+
+  test('warns when absent seats resolve to Pi+Magpie without Codex, and reports na once native Codex is detected (#4031)', async () => {
+    const fixture = setupFakeEnvironment('repo-harness-doctor-magpie-detected');
+    const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => Response.json({ name: 'magpie' }) });
+    const port = server.port!;
+    try {
+      await server.stop(true);
+      fs.mkdirSync(path.join(fixture.home, '.pi', 'agent', 'extensions'), { recursive: true });
+      fs.writeFileSync(path.join(fixture.home, '.pi', 'agent', 'extensions', 'magpie.ts'), '');
+      writePathCommand(fixture.root, fixture.fakeBin, 'pi', '#!/bin/sh\nexit 0\n', '@exit /b 0\r\n');
+
+      const piOnly = await runMagpieCheck(fixture, port);
+      const piCheck = JSON.parse(piOnly.stdout);
+      expect(piCheck).toMatchObject({ id: 'magpie', status: 'warn' });
+      expect(piCheck.detail).toContain('Add the magpie CLI to PATH');
+
+      const codexScript = path.join(fixture.root, 'fake-codex.cjs');
+      fs.writeFileSync(codexScript, `
+const args = process.argv.slice(2).join(' ');
+if (args === 'app-server --help') { console.log('Usage: codex app-server'); process.exit(0); }
+if (args === '--version') { console.log('codex-cli 99.0.0'); process.exit(0); }
+if (args === 'login status') { console.error('Logged in using ChatGPT'); process.exit(0); }
+require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') console.log(JSON.stringify({ id: msg.id, result: {} }));
+  if (msg.method === 'model/list') console.log(JSON.stringify({ id: msg.id, result: { data: [{ model: 'gpt-6.2-sol' }], nextCursor: null } }));
+  if (msg.method === 'config/read') console.log(JSON.stringify({ id: msg.id, result: { config: { model: 'gpt-6.2-sol' } } }));
+});
+`);
+      writePathCommand(
+        fixture.root,
+        fixture.fakeBin,
+        'codex',
+        `#!/bin/sh\nexec '${process.execPath}' '${codexScript}' "$@"\n`,
+        `@"${process.execPath}" "${codexScript}" %*\r\n`,
+      );
+      const nativeFirst = await runMagpieCheck(fixture, port);
+      expect(JSON.parse(nativeFirst.stdout)).toMatchObject({
         id: 'magpie',
         status: 'na',
         detail: 'No configured seat or review route uses magpie.',

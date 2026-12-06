@@ -340,10 +340,70 @@ const DEFAULT_ROUTING: SeatRoutingV1 = Object.freeze({
   unavailable_pi_providers: Object.freeze([]),
 });
 
+const NON_AGY_ADVISOR_TOOLS: readonly SeatTool[] = Object.freeze(['mcp', 'net', 'read', 'shell'] as const);
+
 const NEON_DEEP_STARTERS = Object.freeze({
   pi: Object.freeze({ runtime: 'pi', model: PI_NEON_MODEL, advisor_model: null, effort: 'xhigh', tools: WORKER_TOOLS, fleet: EXPLORER_ONLY_FLEET }),
   agy: Object.freeze({ runtime: 'agy', model: AGY_NEON_XHIGH_MODEL, advisor_model: null, effort: null, tools: AGY_WORKER_SEAT_TOOLS, fleet: EMPTY_FLEET }),
 } as const satisfies Record<'pi' | 'agy', SeatConfigV1>);
+
+/**
+ * Native-first default route candidates per built-in seat (#3970, #4031).
+ * Runtime default resolution selects the first candidate supported by the detected host probes and
+ * fails closed when none is detected; Claude and Antigravity models never fall back to Magpie.
+ */
+export const DEFAULT_SEAT_CANDIDATES: Readonly<Record<BuiltinSeatId, readonly SeatConfigV1[]>> = Object.freeze({
+  orchestrator: Object.freeze([
+    Object.freeze({ runtime: 'claude', model: 'opus', advisor_model: null, effort: 'high', tools: ORCHESTRATOR_TOOLS, fleet: EXPLORER_ONLY_FLEET }),
+    Object.freeze({ runtime: 'pi', model: PI_NEON_MODEL, advisor_model: null, effort: 'high', tools: ORCHESTRATOR_TOOLS, fleet: EXPLORER_ONLY_FLEET }),
+  ]),
+  advisor: Object.freeze([
+    Object.freeze({ runtime: 'agy', model: AGY_NEON_XHIGH_MODEL, advisor_model: null, effort: null, tools: AGY_ADVISOR_SEAT_TOOLS, fleet: EMPTY_FLEET }),
+    Object.freeze({ runtime: 'claude', model: 'opus', advisor_model: null, effort: 'high', tools: NON_AGY_ADVISOR_TOOLS, fleet: SEAT_SCAFFOLD_SUB_AGENTS }),
+    Object.freeze({ runtime: 'pi', model: PI_NEON_MODEL, advisor_model: null, effort: 'xhigh', tools: NON_AGY_ADVISOR_TOOLS, fleet: SEAT_SCAFFOLD_SUB_AGENTS }),
+  ]),
+  council: Object.freeze([]),
+  worker: Object.freeze([
+    Object.freeze({ runtime: 'codex', model: 'gpt-6.2-sol', advisor_model: null, effort: 'high', tools: WORKER_TOOLS, fleet: EXPLORER_ONLY_FLEET }),
+    Object.freeze({ runtime: 'pi', model: `${PI_CODEX_MODEL_PREFIX}gpt-6.2-sol`, advisor_model: null, effort: 'high', tools: WORKER_TOOLS, fleet: EXPLORER_ONLY_FLEET }),
+  ]),
+  'worker-deep': Object.freeze([
+    Object.freeze({ runtime: 'codex', model: 'gpt-6.2-sol', advisor_model: null, effort: 'high', tools: WORKER_TOOLS, fleet: EXPLORER_ONLY_FLEET }),
+    Object.freeze({ runtime: 'pi', model: `${PI_CODEX_MODEL_PREFIX}gpt-6.2-sol`, advisor_model: null, effort: 'high', tools: WORKER_TOOLS, fleet: EXPLORER_ONLY_FLEET }),
+  ]),
+  'worker-opus': Object.freeze([
+    Object.freeze({ runtime: 'claude', model: 'opus', advisor_model: null, effort: 'high', tools: WORKER_TOOLS, fleet: EXPLORER_ONLY_FLEET }),
+    Object.freeze({ runtime: 'agy', model: AGY_OPUS_HIGH_MODEL, advisor_model: null, effort: null, tools: AGY_WORKER_SEAT_TOOLS, fleet: EMPTY_FLEET }),
+  ]),
+  'worker-neon': Object.freeze([
+    Object.freeze({ runtime: 'agy', model: 'gemini-4-neon-high', advisor_model: null, effort: null, tools: AGY_WORKER_SEAT_TOOLS, fleet: EMPTY_FLEET }),
+    Object.freeze({ runtime: 'pi', model: PI_NEON_MODEL, advisor_model: null, effort: 'high', tools: WORKER_TOOLS, fleet: EXPLORER_ONLY_FLEET }),
+  ]),
+  'worker-neon-deep': Object.freeze([
+    NEON_DEEP_STARTERS.agy,
+    NEON_DEEP_STARTERS.pi,
+  ]),
+  'worker-light': Object.freeze([
+    Object.freeze({ runtime: 'agy', model: AGY_HYDROGEN_HIGH_MODEL, advisor_model: null, effort: null, tools: AGY_WORKER_SEAT_TOOLS, fleet: EMPTY_FLEET }),
+    Object.freeze({ runtime: 'pi', model: PI_ANTIGRAVITY_ACP_MODELS.hydrogen, advisor_model: null, effort: 'high', tools: WORKER_TOOLS, fleet: EMPTY_FLEET }),
+    Object.freeze({ runtime: 'pi', model: WORKER_LIGHT_MODEL, advisor_model: null, effort: null, tools: WORKER_TOOLS, fleet: EMPTY_FLEET }),
+    Object.freeze({ runtime: 'pi', model: MAGPIE_DEEPSEEK_FLASH_MODEL, advisor_model: null, effort: null, tools: WORKER_TOOLS, fleet: EMPTY_FLEET }),
+  ]),
+  gatekeeper: Object.freeze([
+    Object.freeze({ runtime: 'codex', model: 'gpt-6.2-sol', advisor_model: null, effort: 'high', tools: REVIEW_TOOLS, fleet: EMPTY_FLEET }),
+    Object.freeze({ runtime: 'pi', model: `${PI_CODEX_MODEL_PREFIX}gpt-6.2-sol`, advisor_model: null, effort: 'high', tools: REVIEW_TOOLS, fleet: EMPTY_FLEET }),
+  ]),
+  'gatekeeper-fallback': Object.freeze([]),
+  'gatekeeper-light': Object.freeze([
+    GATEKEEPER_LIGHT_DEFAULT,
+    Object.freeze({ runtime: 'agy', model: AGY_HYDROGEN_HIGH_MODEL, advisor_model: null, effort: null, tools: AGY_READONLY_SEAT_TOOLS, fleet: EMPTY_FLEET }),
+    Object.freeze({ runtime: 'pi', model: PI_ANTIGRAVITY_ACP_MODELS.hydrogen, advisor_model: null, effort: 'high', tools: REVIEW_TOOLS, fleet: EMPTY_FLEET }),
+    Object.freeze({ runtime: 'pi', model: WORKER_LIGHT_MODEL, advisor_model: null, effort: null, tools: REVIEW_TOOLS, fleet: EMPTY_FLEET }),
+  ]),
+  reviewer: Object.freeze([
+    Object.freeze({ runtime: 'claude', model: 'opus', advisor_model: null, effort: 'high', tools: REVIEW_TOOLS, fleet: EMPTY_FLEET }),
+  ]),
+});
 
 /** Prefer native agy when enabled unless the existing Neon worker explicitly runs on Pi. */
 export function neonDeepSeatStarter(enabledHosts: readonly string[], preferredRuntime: unknown): SeatConfigV1 | null {
@@ -355,43 +415,43 @@ export function neonDeepSeatStarter(enabledHosts: readonly string[], preferredRu
 export function defaultSeatsConfig(preset: 'native' | 'magpie' = 'native'): SeatsConfigV1 {
   if (preset === 'native') {
     return Object.freeze({
-      orchestrator: Object.freeze({ runtime: 'claude', model: 'opus', advisor_model: null, effort: 'high', tools: ORCHESTRATOR_TOOLS, fleet: EXPLORER_ONLY_FLEET }),
-      advisor: Object.freeze({ runtime: 'agy', model: AGY_NEON_XHIGH_MODEL, advisor_model: null, effort: null, tools: AGY_ADVISOR_SEAT_TOOLS, fleet: EMPTY_FLEET }),
+      orchestrator: DEFAULT_SEAT_CANDIDATES.orchestrator[0]!,
+      advisor: DEFAULT_SEAT_CANDIDATES.advisor[0]!,
       council: null,
-      worker: Object.freeze({ runtime: 'codex', model: 'gpt-6.2-sol', advisor_model: null, effort: 'high', tools: WORKER_TOOLS, fleet: EXPLORER_ONLY_FLEET }),
-      'worker-deep': Object.freeze({ runtime: 'codex', model: 'gpt-6.2-sol', advisor_model: null, effort: 'high', tools: WORKER_TOOLS, fleet: EXPLORER_ONLY_FLEET }),
-      'worker-opus': Object.freeze({ runtime: 'claude', model: 'opus', advisor_model: null, effort: 'high', tools: WORKER_TOOLS, fleet: EXPLORER_ONLY_FLEET }),
-      'worker-neon': Object.freeze({ runtime: 'agy', model: 'gemini-4-neon-high', advisor_model: null, effort: null, tools: AGY_WORKER_SEAT_TOOLS, fleet: EMPTY_FLEET }),
-      'worker-neon-deep': NEON_DEEP_STARTERS.agy,
-      'worker-light': Object.freeze({ runtime: 'agy', model: AGY_HYDROGEN_HIGH_MODEL, advisor_model: null, effort: null, tools: AGY_WORKER_SEAT_TOOLS, fleet: EMPTY_FLEET }),
-      gatekeeper: Object.freeze({ runtime: 'codex', model: 'gpt-6.2-sol', advisor_model: null, effort: 'high', tools: REVIEW_TOOLS, fleet: EMPTY_FLEET }),
+      worker: DEFAULT_SEAT_CANDIDATES.worker[0]!,
+      'worker-deep': DEFAULT_SEAT_CANDIDATES['worker-deep'][0]!,
+      'worker-opus': DEFAULT_SEAT_CANDIDATES['worker-opus'][0]!,
+      'worker-neon': DEFAULT_SEAT_CANDIDATES['worker-neon'][0]!,
+      'worker-neon-deep': DEFAULT_SEAT_CANDIDATES['worker-neon-deep'][0]!,
+      'worker-light': DEFAULT_SEAT_CANDIDATES['worker-light'][0]!,
+      gatekeeper: DEFAULT_SEAT_CANDIDATES.gatekeeper[0]!,
       'gatekeeper-fallback': null,
-      'gatekeeper-light': GATEKEEPER_LIGHT_DEFAULT,
-      reviewer: Object.freeze({ runtime: 'claude', model: 'opus', advisor_model: null, effort: 'high', tools: REVIEW_TOOLS, fleet: EMPTY_FLEET }),
+      'gatekeeper-light': DEFAULT_SEAT_CANDIDATES['gatekeeper-light'][0]!,
+      reviewer: DEFAULT_SEAT_CANDIDATES.reviewer[0]!,
       routing: DEFAULT_ROUTING,
     });
   }
   return Object.freeze({
-    orchestrator: Object.freeze({ runtime: 'claude', model: 'opus', advisor_model: null, effort: 'high', tools: ORCHESTRATOR_TOOLS, fleet: EXPLORER_ONLY_FLEET }),
-    advisor: Object.freeze({ runtime: 'agy', model: AGY_NEON_XHIGH_MODEL, advisor_model: null, effort: null, tools: AGY_ADVISOR_SEAT_TOOLS, fleet: EMPTY_FLEET }),
+    orchestrator: DEFAULT_SEAT_CANDIDATES.orchestrator[0]!,
+    advisor: DEFAULT_SEAT_CANDIDATES.advisor[0]!,
     council: null,
-    worker: Object.freeze({ runtime: 'pi', model: `${PI_CODEX_MODEL_PREFIX}gpt-6.2-sol`, advisor_model: null, effort: 'high', tools: WORKER_TOOLS, fleet: EXPLORER_ONLY_FLEET }),
-    'worker-deep': Object.freeze({ runtime: 'pi', model: `${PI_CODEX_MODEL_PREFIX}gpt-6.2-sol`, advisor_model: null, effort: 'high', tools: WORKER_TOOLS, fleet: EXPLORER_ONLY_FLEET }),
-    'worker-opus': Object.freeze({ runtime: 'claude', model: 'opus', advisor_model: null, effort: 'high', tools: WORKER_TOOLS, fleet: EXPLORER_ONLY_FLEET }),
-    'worker-neon': Object.freeze({ runtime: 'agy', model: 'gemini-4-neon-high', advisor_model: null, effort: null, tools: AGY_WORKER_SEAT_TOOLS, fleet: EMPTY_FLEET }),
-    'worker-neon-deep': NEON_DEEP_STARTERS.agy,
-    'worker-light': Object.freeze({ runtime: 'pi', model: WORKER_LIGHT_MODEL, advisor_model: null, effort: null, tools: WORKER_TOOLS, fleet: EMPTY_FLEET }),
-    gatekeeper: Object.freeze({ runtime: 'pi', model: `${PI_CODEX_MODEL_PREFIX}gpt-6.2-sol`, advisor_model: null, effort: 'high', tools: REVIEW_TOOLS, fleet: EMPTY_FLEET }),
+    worker: DEFAULT_SEAT_CANDIDATES.worker[1]!,
+    'worker-deep': DEFAULT_SEAT_CANDIDATES['worker-deep'][1]!,
+    'worker-opus': DEFAULT_SEAT_CANDIDATES['worker-opus'][0]!,
+    'worker-neon': DEFAULT_SEAT_CANDIDATES['worker-neon'][0]!,
+    'worker-neon-deep': DEFAULT_SEAT_CANDIDATES['worker-neon-deep'][0]!,
+    'worker-light': DEFAULT_SEAT_CANDIDATES['worker-light'][2]!,
+    gatekeeper: DEFAULT_SEAT_CANDIDATES.gatekeeper[1]!,
     'gatekeeper-fallback': null,
-    'gatekeeper-light': GATEKEEPER_LIGHT_DEFAULT,
-    reviewer: Object.freeze({ runtime: 'claude', model: 'opus', advisor_model: null, effort: 'high', tools: REVIEW_TOOLS, fleet: EMPTY_FLEET }),
+    'gatekeeper-light': DEFAULT_SEAT_CANDIDATES['gatekeeper-light'][0]!,
+    reviewer: DEFAULT_SEAT_CANDIDATES.reviewer[0]!,
     routing: DEFAULT_ROUTING,
   });
 }
 
 /**
- * The section an absent `seats` key reads as: Native-First defaults (#3970).
- * `rh seats argv` launches from the same value.
+ * The static Native-First seat preset (#3970). Runtime callers resolve absent `seats` sections
+ * from detected hosts via `resolveDefaultSeats` (#4031).
  */
 export const DEFAULT_SEATS_CONFIG: SeatsConfigV1 = defaultSeatsConfig('native');
 export const NATIVE_SEATS_PRESET: SeatsConfigV1 = defaultSeatsConfig('native');

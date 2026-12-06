@@ -1,8 +1,8 @@
 // The server owns this loop. GET reads memory; only a collection starts a child.
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { ROUTING_CLASSES } from '../../core/board/seats-settings';
-import { seatAccountQuotas, selectSeatRoute } from '../../core/board/seat-routing';
+import { ROUTING_CLASSES, unavailablePiSeat } from '../../core/board/seats-settings';
+import { disabledAgySeat, seatAccountQuotas, selectSeatRoute, unavailableDefaultSeatReason } from '../../core/board/seat-routing';
 import type { RuleStatusV1 } from '../../core/ci/rule-candidates';
 import { promotionCandidate, renderPromotionPrompt } from '../../core/ci/rule-prompt';
 import { decodeRulesSnapshot, OPERATOR_RULES_KIND, type RulesPromptV1, type RulesRouteV1, type RulesSnapshotV1, type RulesUnavailableReason } from '../../core/operator/rules';
@@ -72,10 +72,15 @@ export const runRulesProcess: RulesProcessRunner = (argv, options) => new Promis
 /** The five routing classes for the current seats config and quota; null when either cannot be read. */
 export async function readRulesRoutes(env: NodeJS.ProcessEnv): Promise<readonly RulesRouteV1[] | null> {
   try {
-    const { seats, overrides } = readSeatsConfiguration(env);
-    const quota = seatAccountQuotas((await readQuotaReport(env, seats.routing.exhausted_at_or_above_used)).accounts, seats.routing);
+    const seatsConfiguration = readSeatsConfiguration(env);
+    const { seats, overrides, enabled_runtimes, unavailable_defaults } = seatsConfiguration;
+    const quota = seatAccountQuotas((await readQuotaReport(env, seats.routing.exhausted_at_or_above_used, { seatsConfiguration })).accounts, seats.routing);
+    const modelBlock = (id: Parameters<typeof unavailableDefaultSeatReason>[0], seat: Parameters<typeof disabledAgySeat>[0] & Parameters<typeof unavailablePiSeat>[0]) =>
+      unavailableDefaultSeatReason(id, unavailable_defaults, overrides)
+      ?? disabledAgySeat(seat, enabled_runtimes)
+      ?? unavailablePiSeat(seat, seats.routing);
     return ROUTING_CLASSES.map((task) => {
-      const route = selectSeatRoute(task, seats, quota, undefined, undefined, overrides);
+      const route = selectSeatRoute(task, seats, quota, undefined, modelBlock, overrides);
       return route.id === null
         ? { class: task, seat: null, runtime: null, model: null }
         : { class: task, seat: route.id, runtime: route.seat.runtime, model: route.seat.model };

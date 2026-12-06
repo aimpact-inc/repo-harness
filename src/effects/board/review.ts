@@ -33,7 +33,7 @@ import { readRestReviewThreads, readReviewRows } from '../publication/merge-read
 import type { InstallProfile } from '../../core/skill-surface/plugin-manifest';
 import { readRecordedInstallProfile } from '../host-config/install-state';
 import { isWorkerSeat, seatHostId, unavailablePiSeat, type SeatConfigV1, type SeatId } from '../../core/board/seats-settings';
-import { seatModelBlock, seatPoolRoutes, type SeatPoolProbe } from '../../core/board/seat-pool';
+import { seatModelBlock, seatPoolRoutes, unavailableDefaultSeatReason, type SeatPoolProbe } from '../../core/board/seat-pool';
 import { modelFamily } from '../../core/review/model-family';
 import { gitSpawnSync, withoutRepositorySelectingGitEnv } from '../git/runner';
 import {
@@ -45,7 +45,7 @@ import { AGY_REVIEW_LAUNCH_ENV, AGY_REVIEW_LAUNCH_LINE, AGY_REVIEW_PROMPT_OPTION
 import { acquireExclusiveDirectoryLock, ExclusiveLockContentionError } from '../locking/exclusive-directory-lock';
 import { repoHarnessHome } from '../repo-harness-home';
 import { disabledAgySeat, effectiveGatekeeper, formatSeatSubstitution, isSeatProviderUnavailable, reviewSeatRoute, seatAccountQuotas, seatRoutingBlocked, seatSubstitution, type SeatAccountQuotas, type SeatRouteV1, type SeatSubstitution } from '../../core/board/seat-routing';
-import { collectSeatPoolProbes, readSeatsConfiguration } from './seats-configuration';
+import { collectSeatPoolProbes, readSeatsConfiguration, readSeatsConfigurationWithProbes } from './seats-configuration';
 import { readQuotaReport } from './quota';
 import { piExitedWithUnknownProvider, waitForPiSeatStartup, type PiSeatStartupOptions } from './pi-seat-startup';
 
@@ -967,13 +967,16 @@ export function planReviewSeatPool(
   quota: SeatAccountQuotas,
   light: boolean,
 ) {
-  const { seats, overrides, enabled_runtimes } = configuration;
+  const { seats, overrides, enabled_runtimes, unavailable_defaults } = configuration;
   const gatekeeperId = light ? 'gatekeeper-light' : 'gatekeeper';
   const gatekeeper = light
     ? reviewSeatRoute('gatekeeper-light', seats, quota, overrides, enabled_runtimes)
     : effectiveGatekeeper(seats, quota, overrides);
   const reviewer = { id: 'reviewer', seat: seats.reviewer, line: 'reviewer: reviewer' } as const;
-  const modelBlock = (id: SeatId, seat: SeatConfigV1) => disabledAgySeat(seat, enabled_runtimes) ?? seatModelBlock(id, seat, seats, probes);
+  const modelBlock = (id: SeatId, seat: SeatConfigV1) =>
+    unavailableDefaultSeatReason(id, unavailable_defaults, overrides)
+    ?? disabledAgySeat(seat, enabled_runtimes)
+    ?? seatModelBlock(id, seat, seats, probes);
   const substitutions = (id: SeatId, configured: SeatConfigV1, reason: string): SeatRouteV1[] =>
     seatPoolRoutes(id, configured, configuration, probes, quota)
       .filter(seat => id !== 'gatekeeper-light' || enabled_runtimes.includes(seatHostId(seat.runtime)))
@@ -1018,10 +1021,11 @@ async function runReviewLocked(
   }
   const open = board.pull_requests.filter(pr => (input.pr === undefined || pr.number === input.pr) && reviewGateSkip(board, pr) === null);
   const comments = new Map(open.map(pr => [pr.number, readIssueComments(input, '{owner}/{repo}', pr.number)]));
-  const configuration = readSeatsConfiguration(env);
-  const { seats, enabled_runtimes } = configuration;
-  const probes = open.length === 0 ? [] : (input.ports?.probeSeatPool ?? collectSeatPoolProbes)(env, enabled_runtimes.includes(seatHostId('agy')));
-  const quota = seatAccountQuotas((await readQuotaReport(env, seats.routing.exhausted_at_or_above_used)).accounts, seats.routing);
+  const { configuration, probes } = open.length === 0
+    ? { configuration: readSeatsConfiguration(env), probes: [] as readonly SeatPoolProbe[] }
+    : readSeatsConfigurationWithProbes(env, { collectProbes: input.ports?.probeSeatPool });
+  const { seats } = configuration;
+  const quota = seatAccountQuotas((await readQuotaReport(env, seats.routing.exhausted_at_or_above_used, { seatsConfiguration: configuration })).accounts, seats.routing);
   const selected = planReviewSeatPool(board, comments, configuration, probes, quota, input.gatekeeper_light === true);
   const decisions = selected.decisions.filter(decision => input.pr === undefined || decision.pr === input.pr);
   const terminalsRead = input.host.seatTerminals(repositoryId);

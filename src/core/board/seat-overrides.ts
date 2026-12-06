@@ -492,17 +492,28 @@ export interface EffectiveSeatsDocumentV1 {
 }
 
 /**
- * Single authoritative seat resolver (#3641): decodes `config.seats` with `decodeSeatsConfig`
- * and overlays valid `config.seat_overrides` without creating a second seat parser.
+ * Overlay decoded `config.seat_overrides` onto an already-resolved base `SeatsConfigV1`
+ * (either decoded from `config.seats` or resolved from detected hosts when `config.seats` is absent).
  */
-export function decodeEffectiveSeats(config: Readonly<Record<string, unknown>>, forEditing = false): EffectiveSeatsDocumentV1 {
-  const base_seats = decodeSeatsConfig(config.seats, forEditing);
+export function decodeEffectiveSeatsWithBase(
+  config: Readonly<Record<string, unknown>>,
+  base_seats: SeatsConfigV1,
+  forEditing = false,
+): EffectiveSeatsDocumentV1 {
   const pool_overrides = decodeSeatOverrides(config.seat_overrides, 'seat_overrides_invalid', forEditing);
   const overrides: SeatOverridesV1 = Object.freeze(Object.fromEntries(
     Object.entries(pool_overrides).filter(([, route]) => route !== undefined && route.active !== false),
   ));
   const seats = applySeatOverrides(base_seats, overrides);
   return Object.freeze({ seats, base_seats, overrides, pool_overrides });
+}
+
+/**
+ * Single authoritative seat resolver (#3641): decodes `config.seats` with `decodeSeatsConfig`
+ * and overlays valid `config.seat_overrides` without creating a second seat parser.
+ */
+export function decodeEffectiveSeats(config: Readonly<Record<string, unknown>>, forEditing = false): EffectiveSeatsDocumentV1 {
+  return decodeEffectiveSeatsWithBase(config, decodeSeatsConfig(config.seats, forEditing), forEditing);
 }
 
 export function seatOverrideIds(overrides: SeatOverridesV1): readonly SeatId[] {

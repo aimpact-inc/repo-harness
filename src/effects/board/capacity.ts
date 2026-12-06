@@ -31,7 +31,7 @@ import { requireHome } from '../repo-harness-home';
 import { readCapacityHerdrObservation } from '../terminal/herdr-core';
 import { GH_MAX_BUFFER_BYTES, type GhCallResult } from './collect';
 import { readQuotaReport } from './quota';
-import { collectSeatPoolProbes, readSeatsConfiguration } from './seats-configuration';
+import { collectSeatPoolProbes, readSeatsConfigurationWithProbes, type SeatsConfiguration } from './seats-configuration';
 
 const CAPACITY_GH_TIMEOUT_MS = 30_000;
 const CAPACITY_PUBLISH_STATE_PROTOCOL = 'repo-harness.capacity-publish-state.v1' as const;
@@ -55,7 +55,7 @@ export interface CapacityCollectPorts {
   readonly read_quota?: (
     env: NodeJS.ProcessEnv,
     exhaustedAtOrAboveUsed: number,
-    options: { readonly now?: () => number; readonly maxAgeMs?: number },
+    options: { readonly now?: () => number; readonly maxAgeMs?: number; readonly seatsConfiguration?: SeatsConfiguration },
   ) => Promise<QuotaReport>;
   /** Override maxAgeMs passed to `readQuotaReport` (defaults to shared `QUOTA_CACHE_TTL_MS`). */
   readonly quota_max_age_ms?: number;
@@ -263,7 +263,22 @@ export async function collectLocalCapacitySnapshot(
   const env = ports.env ?? process.env;
   const now = ports.now ?? Date.now;
   const nowMs = now();
-  const { seats, enabled_runtimes } = (ports.read_seats ?? readSeatsConfiguration)(env);
+  let seats: SeatsConfigV1;
+  let enabled_runtimes: readonly string[];
+  let probes: readonly SeatPoolProbe[];
+  let seatsConfiguration: SeatsConfiguration | undefined;
+  if (ports.read_seats === undefined) {
+    const loaded = readSeatsConfigurationWithProbes(env, {
+      ...(ports.collect_runtime_probes === undefined ? {} : { collectProbes: ports.collect_runtime_probes }),
+    });
+    seatsConfiguration = loaded.configuration;
+    ({ seats, enabled_runtimes } = loaded.configuration);
+    probes = loaded.probes;
+  } else {
+    ({ seats, enabled_runtimes } = ports.read_seats(env));
+    const includeAgy = enabled_runtimes.includes(seatHostId('agy'));
+    probes = (ports.collect_runtime_probes ?? collectSeatPoolProbes)(env, includeAgy);
+  }
   const quotaReader = ports.read_quota ?? readQuotaReport;
   const quota = await quotaReader(
     env,
@@ -271,10 +286,9 @@ export async function collectLocalCapacitySnapshot(
     {
       now: () => nowMs,
       ...(ports.quota_max_age_ms === undefined ? {} : { maxAgeMs: ports.quota_max_age_ms }),
+      ...(seatsConfiguration === undefined ? {} : { seatsConfiguration }),
     },
   );
-  const includeAgy = enabled_runtimes.includes(seatHostId('agy'));
-  const probes = (ports.collect_runtime_probes ?? collectSeatPoolProbes)(env, includeAgy);
   const herdr = ports.read_herdr !== undefined
     ? ports.read_herdr(env, config.allowed_machine_aliases)
     : readCapacityHerdrObservation({ env }, config.allowed_machine_aliases);

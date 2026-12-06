@@ -8,6 +8,7 @@ import {
   decodeSeatOverridesResponse,
   type SeatOverridesResponseV1,
 } from '../../core/board/seat-overrides';
+import { resolveDefaultSeatsFromPool } from '../../core/board/seat-pool';
 import {
   AgySeatSettingsError,
   DEFAULT_SEATS_CONFIG,
@@ -69,11 +70,15 @@ export const SEATS_CONFIGURATION_FAILURES: Readonly<Record<SeatsConfigurationErr
 
 /** GET: the stored base catalog section, or the defaults, with its revision, the defaults and the ranges the form may offer. */
 export async function readSeatsSettings(env?: NodeJS.ProcessEnv): Promise<SeatsSettingsV1> {
-  const { revision, base_seats, enabled_runtimes } = readSeatsConfigurationForEditing(env);
+  const { revision, base_seats, enabled_runtimes, has_stored_seats } = readSeatsConfigurationForEditing(env);
   const agyModels = await agyCatalogModels(enabled_runtimes, env);
-  const settings = decodeSeatsSettings({ protocol: 1, kind: 'operator_seats_settings', config: { revision, ...base_seats },
-    defaults: DEFAULT_SEATS_CONFIG, ranges: seatsRanges(enabled_runtimes, agyModels, base_seats) });
   const pool = readSeatPoolCache(env);
+  const defaults = pool === null
+    ? DEFAULT_SEATS_CONFIG
+    : resolveDefaultSeatsFromPool(pool.report, { enabledRuntimes: enabled_runtimes }).seats;
+  const displayedSeats = has_stored_seats ? base_seats : defaults;
+  const settings = decodeSeatsSettings({ protocol: 1, kind: 'operator_seats_settings', config: { revision, ...displayedSeats },
+    defaults, ranges: seatsRanges(enabled_runtimes, agyModels, displayedSeats) });
   return pool === null ? settings : { ...settings, model_pool: pool };
 }
 

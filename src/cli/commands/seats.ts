@@ -37,7 +37,7 @@ import { handoffIdentity, isResetSeat, seatHandoffPath, seatResetIdentity, seatR
 import { recordLifecycleEvents } from '../../effects/board/lifecycle-index';
 import { COUNCIL_MEMBERS, parseCouncilMembers } from '../../core/board/planner-consult';
 import { runCouncilConsult } from '../../effects/board/planner-consult';
-import { formatSeatPool } from '../../core/board/seat-pool';
+import { formatSeatPool, unavailableDefaultSeatReason } from '../../core/board/seat-pool';
 import { applySeatsSettings, readSeatsConfiguration, readSeatsConfigurationForEditing, refreshSeatPool, SeatsConfigurationError, type SeatsConfigurationErrorCode } from '../../effects/board/seats-configuration';
 import { SeatsCommandError, consultIssueNumber, labelInput, labelOwnTerminal, selfLabelingArgv, withSeatLabelOptions, type SeatLabelInput } from './seats-labels';
 import { runGhText } from '../../effects/board/collect';
@@ -75,12 +75,15 @@ export async function seatLaunch(
 }
 
 export function seatResetTarget(identity: SeatResetIdentity, env: NodeJS.ProcessEnv): SeatResetTarget {
-  const { seats, overrides } = configuredSeats(env);
+  const resolvedSeats = configuredSeats(env);
+  const { seats, overrides, unavailable_defaults } = resolvedSeats;
+  const unavailableReason = unavailableDefaultSeatReason(identity.seat, unavailable_defaults, overrides);
+  if (unavailableReason !== null) throw providerUnavailable(unavailableReason);
   const configured = seats[identity.seat];
   return {
     runtime: configured.runtime,
     model: async () => {
-      const { seat, modeKnown } = await quotaCheckedSeat(identity.seat, seats, configured, env, undefined, overrides);
+      const { seat, modeKnown } = await quotaCheckedSeat(identity.seat, seats, configured, env, undefined, overrides, undefined, resolvedSeats);
       return { model: seat.model, effort: seat.effort, modeKnown };
     },
   };
@@ -660,7 +663,7 @@ export function buildSeatsCommand(loadNotify?: () => Promise<SeatResetNotify>): 
         if (!dryRun && (!resolvedSpace || resolvedSpace.trim() === '')) {
           throw new SeatsCommandError('seat_space_missing', 'No Herdr.app space: pass --space <id>, or run the launch in a terminal that a Herdr.app pane shows.');
         }
-        const { seats: decodedSeats, overrides } = configuredSeats(env);
+        const { seats: decodedSeats, overrides, enabled_runtimes, probes } = configuredSeats(env);
         const hasCouncilOverride = overrides.council !== undefined;
         const pendingCouncilByTab = new Map<string, Set<string>>();
         const result = await runCouncilConsult({
@@ -678,7 +681,10 @@ export function buildSeatsCommand(loadNotify?: () => Promise<SeatResetNotify>): 
         }, {
           launch: async (member, labels, cwd, isDryRun) => {
             const { launch, effective } = await effectiveSeatLaunch('council', labels, env, cwd, {
-              ...(hasCouncilOverride ? {} : { configuredOverride: resolveCouncilMemberSeat(member, decodedSeats, env) }),
+              ...(hasCouncilOverride ? {} : {
+                configuredOverride: resolveCouncilMemberSeat(member, decodedSeats, env, probes === undefined ? undefined : { probes, enabledRuntimes: enabled_runtimes }),
+              }),
+              ...(probes === undefined ? {} : { preflight: { probes } }),
               prepareFleet: !isDryRun,
               providerUnavailable,
             });

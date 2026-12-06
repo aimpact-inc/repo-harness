@@ -45,8 +45,7 @@ import { readNotifyInstallRecord, relayIsLive } from '../../effects/terminal/not
 import { NOTIFY_INSTALL_COMMAND, NOTIFY_START_COMMAND } from '../../core/decision/notify-relay-record';
 import { CLI_NAME, RETIRED_CLI_NAME } from '../../core/skill-surface/cli-name';
 import { pluginSelected, readRecordedSelection, recordedPlugins } from '../installer/architecture-selection';
-import { decodeEffectiveSeats } from '../../core/board/seat-overrides';
-import { allSeatIds, getSeatConfig, seatRequiresEnabledHost } from '../../core/board/seats-settings';
+import { configuredSeatsUseMagpie } from '../../effects/board/seats-configuration';
 import { MAGPIE_BASE_URL, MAGPIE_PORT, MAGPIE_PROVIDER } from '../../effects/review/magpie-endpoint';
 import { checkAntigravityGlobalRules, checkAntigravityHooks, checkAntigravitySkills } from '../installer/targets/antigravity';
 import {
@@ -705,12 +704,12 @@ export function notifyRelayDoctorCheck(): DoctorCheckResult {
   return { id, describe, status: 'ok', detail: `Relay terminal ${record.relay.name} is live.` };
 }
 
-export function checkMagpie(port = MAGPIE_PORT): DoctorCheckResult {
+export function checkMagpie(port = MAGPIE_PORT, env: NodeJS.ProcessEnv = process.env): DoctorCheckResult {
   const result = { id: 'magpie', describe: 'magpie CLI and local gateway' };
   const guide = 'https://usemagpie.ai';
   const url = new URL('/', MAGPIE_BASE_URL);
   url.port = String(port);
-  const binary = findCommandOnPath('magpie');
+  const binary = findCommandOnPath('magpie', env);
   if (binary) {
     // Keep the synchronous doctor API. The child checks only the gateway's public health route.
     const probe = spawnSync(process.execPath, ['--no-env-file', `--config=${os.devNull}`, '-e', `
@@ -724,14 +723,9 @@ export function checkMagpie(port = MAGPIE_PORT): DoctorCheckResult {
   }
 
   try {
-    const { seats, overrides } = decodeEffectiveSeats(readGlobalConfiguration().config);
-    const seatUsesMagpie = allSeatIds(seats).some(id => {
-      const seat = getSeatConfig(seats, id);
-      return seat !== null && seat.model?.startsWith(`${MAGPIE_PROVIDER}/`) === true
-        && (overrides[id] !== undefined || seatRequiresEnabledHost(id, seat));
-    });
+    const seatUsesMagpie = configuredSeatsUseMagpie(`${MAGPIE_PROVIDER}/`, env);
     // With peer-runtime selected, generic review can route Codex and Pi through magpie.
-    const reviewUsesMagpie = recordedPlugins(readRecordedSelection()).includes('peer-runtime');
+    const reviewUsesMagpie = recordedPlugins(readRecordedSelection(env)).includes('peer-runtime');
     if (!seatUsesMagpie && !reviewUsesMagpie) {
       return { ...result, status: 'na', detail: 'No configured seat or review route uses magpie.' };
     }

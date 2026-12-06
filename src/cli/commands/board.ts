@@ -1029,7 +1029,10 @@ async function watchAttention(
       errorCode: error => error instanceof ReviewPublishError ? error.code : null,
     });
     const readSeats = () => readSeatsConfiguration(process.env);
-    const readQuota = () => readQuotaReport(process.env, readSeats().seats.routing.exhausted_at_or_above_used);
+    const readQuota = () => {
+      const seatsConfiguration = readSeats();
+      return readQuotaReport(process.env, seatsConfiguration.seats.routing.exhausted_at_or_above_used, { seatsConfiguration });
+    };
     // The watcher keeps one keyed source store for its process lifetime; each window reads the board once (under the review lock when --review is on) and passes that read to review.
     const sources = createKeyedSources();
     const runOwnerQuestionDefaults = options.deliver === true
@@ -1429,7 +1432,10 @@ export function createAdvisorTimerWatchConfig(input: {
   readonly subscribe_issue_events: AdvisorTimerIssueEventSubscriber;
 } {
   const readSeats = () => readSeatsConfiguration(process.env);
-  const readQuota = () => readQuotaReport(process.env, readSeats().seats.routing.exhausted_at_or_above_used);
+  const readQuota = () => {
+    const seatsConfiguration = readSeats();
+    return readQuotaReport(process.env, seatsConfiguration.seats.routing.exhausted_at_or_above_used, { seatsConfiguration });
+  };
   let cachedAutopilotPath: string | null = null;
   const tick = advisorTimerTicker({
     repository_id: input.repository_id,

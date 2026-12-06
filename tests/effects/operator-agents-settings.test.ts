@@ -1434,6 +1434,40 @@ ${agyCatalogScript([{ id: 'gemini-4-hydrogen', efforts: ['high'] }])}`, { mode: 
     expect(JSON.stringify(settings.model_pool)).not.toContain(freeModel);
     expect(readFileSync(path, 'utf8')).toBe(written);
   });
+
+  test('settings GET derives absent seats and defaults from the cached pool without overriding saved seats (#4031)', async () => {
+    const harness = await startHarness({ agents: PANE_AGENTS });
+    const directory = join(harness.home, '.repo-harness', 'seats');
+    mkdirSync(directory, { recursive: true });
+    const piMagpie = {
+      ...emptySeatPoolProbe('pi', 'available'),
+      piProviders: { zai: 'available' as const, magpie: 'available' as const, 'antigravity-acp': 'provider_missing' as const },
+    };
+    const report = buildSeatPool(DEFAULT_SEATS_CONFIG, [
+      emptySeatPoolProbe('claude', 'not_installed'),
+      emptySeatPoolProbe('codex', 'not_installed'),
+      emptySeatPoolProbe('agy', 'not_installed'),
+      piMagpie,
+    ], new Date().toISOString());
+    writeFileSync(join(directory, 'pool.json'), JSON.stringify(report));
+
+    const fetchSettings = async (target: Awaited<ReturnType<typeof startHarness>>) => {
+      const { model_pool: _pool, ...rest } = await (await fetch(`${target.server.url}/api/v1/settings/seats`)).json() as Record<string, unknown>;
+      return decodeSeatsSettings(rest);
+    };
+
+    const fromDefaults = await fetchSettings(harness);
+    expect(fromDefaults.defaults.worker).toMatchObject({ runtime: 'pi', model: 'magpie/codex/gpt-6.2-sol' });
+    expect(fromDefaults.defaults['worker-light']).toMatchObject({ runtime: 'pi', model: 'zai/glm-5.3-flash' });
+    expect(fromDefaults.config.worker).toMatchObject({ runtime: 'pi', model: 'magpie/codex/gpt-6.2-sol' });
+
+    const saved = await startHarness({ agents: PANE_AGENTS, seats: DEFAULT_SEATS_CONFIG });
+    mkdirSync(join(saved.home, '.repo-harness', 'seats'), { recursive: true });
+    writeFileSync(join(saved.home, '.repo-harness', 'seats', 'pool.json'), JSON.stringify(report));
+    const withSavedSeats = await fetchSettings(saved);
+    expect(withSavedSeats.config.worker).toMatchObject({ runtime: 'codex', model: 'gpt-6.2-sol' });
+    expect(withSavedSeats.defaults.worker).toMatchObject({ runtime: 'pi', model: 'magpie/codex/gpt-6.2-sol' });
+  });
   test('a frontend route with a Pi Neon worker saves and reads back', async () => {
     const harness = await startHarness({ agents: ALL_PANE_AGENTS });
     const { revision, ...section } = (await seats(harness)).config;

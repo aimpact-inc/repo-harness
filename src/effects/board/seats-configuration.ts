@@ -3,12 +3,13 @@ import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { decodeAgentsConfig } from '../../core/board/agents-settings';
-import { AGY_MINIMUM_VERSION, MAGPIE_EXTENSION_PATH, SEAT_POOL_STALE_MS, buildSeatPool, catalogProbeModelIds, decodeSeatPool, decodeSeatPoolProbe, emptySeatPoolProbe, seatPoolSelection, type PiProviderStatus, type SeatPoolCacheV1, type SeatPoolProbe, type SeatPoolV1 } from '../../core/board/seat-pool';
+import { AGY_MINIMUM_VERSION, EMPTY_UNAVAILABLE_DEFAULTS, MAGPIE_EXTENSION_PATH, SEAT_POOL_STALE_MS, buildSeatPool, catalogProbeModelIds, decodeSeatPool, decodeSeatPoolProbe, emptySeatPoolProbe, resolveDefaultSeats, seatPoolSelection, unavailableDefaultSeatReason, type PiProviderStatus, type SeatPoolCacheV1, type SeatPoolProbe, type SeatPoolV1, type UnavailableDefaultSeats } from '../../core/board/seat-pool';
 import {
   SeatOverrideValidationError,
   applySeatOverrideToConfig,
   applySeatOverrides,
   decodeEffectiveSeats,
+  decodeEffectiveSeatsWithBase,
   decodeSeatOverrideResult,
   decodeSeatOverrides,
   effectiveSeatsInvalidMessage,
@@ -104,12 +105,19 @@ export interface SeatsConfiguration {
   readonly revision: string;
   /** Effective seats with active owner overrides overlaid. */
   readonly seats: SeatsConfigV1;
-  /** Base catalog seats stored in `config.seats` before overrides. */
+  /** Base catalog seats stored in `config.seats` before overrides (or resolved from detected hosts when absent). */
   readonly base_seats: SeatsConfigV1;
   /** Active owner-authorized route overrides stored in `config.seat_overrides`. */
   readonly overrides: SeatOverridesV1;
   readonly pool_overrides: SeatOverridesV1;
   readonly enabled_runtimes: readonly string[];
+  /** Built-in seats that no detected host can serve when `config.seats` is absent (#4031). */
+  readonly unavailable_defaults?: UnavailableDefaultSeats;
+}
+
+export interface ReadSeatsConfigurationOptions {
+  /** Pre-collected probes from a caller that already probed the host environment (one probe, no duplicate). */
+  readonly probes?: readonly SeatPoolProbe[];
 }
 
 const configInvalid = (section: string) =>
@@ -135,8 +143,10 @@ function decodeSeatOverridesForEditing(value: unknown): SeatOverridesV1 {
   }
 }
 
-function decodeEffectiveSeatsDocument(config: Record<string, unknown>, forEditing = false) {
-  try { return decodeEffectiveSeats(config, forEditing); } catch (error) {
+function decodeEffectiveSeatsDocument(config: Record<string, unknown>, forEditing = false, baseSeats?: SeatsConfigV1) {
+  try {
+    return baseSeats === undefined ? decodeEffectiveSeats(config, forEditing) : decodeEffectiveSeatsWithBase(config, baseSeats, forEditing);
+  } catch (error) {
     if (error instanceof SeatsConfigMigrationRequiredError || error instanceof AgySeatSettingsError || error instanceof SeatOverrideValidationError) {
       throw new SeatsConfigurationError(error.code, error.message);
     }
@@ -156,20 +166,103 @@ function readSeatsDocument(env: NodeJS.ProcessEnv) {
 export function readSeatsConfigurationForEditing(env: NodeJS.ProcessEnv = process.env) {
   const { config, revision } = readSeatsDocument(env);
   const { base_seats, pool_overrides } = decodeEffectiveSeatsDocument(config, true);
-  return { revision, enabled_runtimes: enabledRuntimesOf(config), base_seats, pool_overrides };
+  return { revision, enabled_runtimes: enabledRuntimesOf(config), base_seats, pool_overrides, has_stored_seats: config.seats !== undefined };
 }
 
-export function readSeatsConfiguration(env: NodeJS.ProcessEnv = process.env): SeatsConfiguration {
-  const document = readSeatsDocument(env);
-  const resolved = decodeEffectiveSeatsDocument(document.config);
+function resolveSeatsConfiguration(
+  document: { readonly config: Record<string, unknown>; readonly revision: string },
+  env: NodeJS.ProcessEnv,
+  providedProbes?: readonly SeatPoolProbe[],
+): SeatsConfiguration {
+  const enabled_runtimes = enabledRuntimesOf(document.config);
+  if (document.config.seats !== undefined) {
+    const resolved = decodeEffectiveSeatsDocument(document.config);
+    return {
+      revision: document.revision,
+      seats: resolved.seats,
+      base_seats: resolved.base_seats,
+      overrides: resolved.overrides,
+      pool_overrides: resolved.pool_overrides,
+      enabled_runtimes,
+      unavailable_defaults: EMPTY_UNAVAILABLE_DEFAULTS,
+    };
+  }
+  const probes = providedProbes ?? collectSeatPoolProbes(env, enabled_runtimes.includes(seatHostId('agy')));
+  const defaults = resolveDefaultSeats(probes, { enabledRuntimes: enabled_runtimes });
+  const resolved = decodeEffectiveSeatsDocument(document.config, false, defaults.seats);
   return {
     revision: document.revision,
     seats: resolved.seats,
     base_seats: resolved.base_seats,
     overrides: resolved.overrides,
     pool_overrides: resolved.pool_overrides,
-    enabled_runtimes: enabledRuntimesOf(document.config),
+    enabled_runtimes,
+    unavailable_defaults: defaults.unavailable,
   };
+}
+
+export function readSeatsConfiguration(
+  env: NodeJS.ProcessEnv = process.env,
+  options: ReadSeatsConfigurationOptions = {},
+): SeatsConfiguration {
+  const document = readSeatsDocument(env);
+  return resolveSeatsConfiguration(document, env, options.probes);
+}
+
+function seatsUseMagpieProvider(
+  configuration: Pick<SeatsConfiguration, 'seats' | 'overrides' | 'unavailable_defaults'>,
+  providerPrefix: string,
+): boolean {
+  return allSeatIds(configuration.seats).some(id => {
+    if (unavailableDefaultSeatReason(id, configuration.unavailable_defaults, configuration.overrides) !== null) return false;
+    const seat = getSeatConfig(configuration.seats, id);
+    return seat !== null && seat.model?.startsWith(providerPrefix) === true
+      && (configuration.overrides[id] !== undefined || seatRequiresEnabledHost(id, seat));
+  });
+}
+
+/**
+ * Report whether any active seat uses the Magpie provider without probing hosts when no default seat can resolve to it.
+ * Still validates `config.json`, `agents`, `seats`, and `seat_overrides` so invalid config fails closed (#4031).
+ */
+export function configuredSeatsUseMagpie(providerPrefix: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  const document = readSeatsDocument(env);
+  const enabled_runtimes = enabledRuntimesOf(document.config);
+  if (document.config.seats !== undefined) {
+    return seatsUseMagpieProvider(resolveSeatsConfiguration(document, env), providerPrefix);
+  }
+  const validated = decodeEffectiveSeatsDocument(document.config);
+  if (Object.values(validated.overrides).some(override => override?.model?.startsWith(providerPrefix) === true)) {
+    return true;
+  }
+  const piEnabled = enabled_runtimes.length === 0 || enabled_runtimes.includes(seatHostId('pi'));
+  if (!piEnabled || Bun.which('pi', { PATH: env.PATH ?? '' }) === null || magpiePiProvider(env) !== 'available') {
+    return false;
+  }
+  return seatsUseMagpieProvider(resolveSeatsConfiguration(document, env), providerPrefix);
+}
+
+/** Read seats configuration and collect runtime probes once so callers never run a second probe (#4031). */
+export function readSeatsConfigurationWithProbes(
+  env: NodeJS.ProcessEnv = process.env,
+  options: {
+    readonly includeAgy?: boolean;
+    readonly probes?: readonly SeatPoolProbe[];
+    readonly collectProbes?: (env: NodeJS.ProcessEnv, includeAgy: boolean) => readonly SeatPoolProbe[];
+  } = {},
+): { readonly configuration: SeatsConfiguration; readonly probes: readonly SeatPoolProbe[] } {
+  const document = readSeatsDocument(env);
+  const enabled_runtimes = enabledRuntimesOf(document.config);
+  const includeAgy = options.includeAgy ?? enabled_runtimes.includes(seatHostId('agy'));
+  const collect = options.collectProbes ?? collectSeatPoolProbes;
+  if (document.config.seats !== undefined) {
+    const configuration = resolveSeatsConfiguration(document, env);
+    const probes = options.probes ?? collect(env, includeAgy);
+    return { configuration, probes };
+  }
+  const probes = options.probes ?? collect(env, includeAgy);
+  const configuration = resolveSeatsConfiguration(document, env, probes);
+  return { configuration, probes };
 }
 
 /** The model id and effort are user text (#3250, #3641): name the field and allowed values, never echo the submitted value. */
@@ -379,10 +472,9 @@ export function readSeatPoolCache(env: NodeJS.ProcessEnv = process.env, now = Da
 }
 
 /** The cache only serves settings. A request for the pool always observes the environment again. */
-export function refreshSeatPool(): { readonly report: SeatPoolV1; readonly stored: boolean } {
-  const { seats, pool_overrides } = readSeatsConfiguration();
-  const probes = collectSeatPoolProbes(process.env, true);
-  const report = buildSeatPool(seats, probes, new Date().toISOString(), pool_overrides);
+export function refreshSeatPool(env: NodeJS.ProcessEnv = process.env): { readonly report: SeatPoolV1; readonly stored: boolean } {
+  const { configuration: { seats, pool_overrides, unavailable_defaults }, probes } = readSeatsConfigurationWithProbes(env, { includeAgy: true });
+  const report = buildSeatPool(seats, probes, new Date().toISOString(), pool_overrides, unavailable_defaults);
   try {
     storeSeatPool(report);
     return { report, stored: true };

@@ -883,14 +883,29 @@ describe('quota classification', () => {
 const FAKE_CODEX = `#!${process.execPath}
 const fs = require('node:fs');
 const mode = process.env.FAKE_CODEX_MODE;
+const args = process.argv.slice(2).join(' ');
+if (args === 'app-server --help') { console.log('Usage: codex app-server'); process.exit(0); }
+if (args === '--version') { console.log('codex-cli 99.0.0'); process.exit(0); }
+if (args === 'login status') {
+  if (mode === 'error' || mode === 'exit') process.exit(1);
+  console.error('Logged in using ChatGPT');
+  process.exit(0);
+}
 const out = message => process.stdout.write(JSON.stringify(message) + '\\n');
 require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
-  fs.appendFileSync(process.env.FAKE_CODEX_LOG, JSON.stringify({ argv: process.argv.slice(2), message: JSON.parse(line) }) + '\\n');
+  if (process.env.FAKE_CODEX_LOG) {
+    fs.appendFileSync(process.env.FAKE_CODEX_LOG, JSON.stringify({ argv: process.argv.slice(2), message: JSON.parse(line) }) + '\\n');
+  }
   const message = JSON.parse(line);
   if (mode === 'exit') process.exit(3);
   if (message.method === 'initialize') {
     out({ method: 'account/updated', params: {} });
     out({ id: message.id, result: { codexHome: '/fake', platformFamily: 'unix', platformOs: 'macos', userAgent: 'fake' } });
+  } else if (message.method === 'model/list') {
+    if (mode === 'error') return out({ id: message.id, error: { code: -32603, message: 'not logged in' } });
+    out({ id: message.id, result: { data: [{ model: 'gpt-6.2-sol' }], nextCursor: null } });
+  } else if (message.method === 'config/read') {
+    out({ id: message.id, result: { config: { model: 'gpt-6.2-sol' } } });
   } else if (message.method === 'account/rateLimits/read') {
     if (mode === 'error') return out({ id: message.id, error: { code: -32603, message: 'not logged in' } });
     const primaryUsed = mode === 'primary-exhausted' ? 97 : 50;
@@ -1725,6 +1740,7 @@ describe('rh quota', () => {
   });
   test('a stale exhausted Claude capture still routes past worker-opus', () => {
     const f = fixture('90-left', true);
+    writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({ seats: DEFAULT_SEATS_CONFIG }));
     const now = Date.now();
     writeFileSync(join(f.home, '.repo-harness', 'quota', 'claude.json'), JSON.stringify({
       observed_at: new Date(now - 31 * 60_000).toISOString(),
@@ -1743,6 +1759,7 @@ describe('rh quota', () => {
 
   test('DEFAULT_SEATS_CONFIG emits only agy_gemini and skips the probe with Hosts unset', () => {
     const f = fixture(null, true);
+    writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({ seats: DEFAULT_SEATS_CONFIG }));
     const result = quota(['--json'], f.env);
     expect(result.status, result.stderr).toBe(0);
     const report = decodeQuotaReport(JSON.parse(result.stdout));
@@ -1827,10 +1844,16 @@ ${agyCatalogScript('signed_out', '1.5.21')}`);
 `));
     writeFixtureCommand(bin, 'codex', `
 const fs = require('node:fs');
+const args = process.argv.slice(2).join(' ');
+if (args === 'app-server --help') { console.log('Usage: codex app-server'); process.exit(0); }
+if (args === '--version') { console.log('codex-cli 99.0.0'); process.exit(0); }
+if (args === 'login status') { console.error('Logged in using ChatGPT'); process.exit(0); }
 const out = m => process.stdout.write(JSON.stringify(m) + '\\n');
 require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
   const m = JSON.parse(line);
   if (m.method === 'initialize') out({ id: m.id, result: {} });
+  else if (m.method === 'model/list') out({ id: m.id, result: { data: [{ model: 'gpt-6.2-sol' }], nextCursor: null } });
+  else if (m.method === 'config/read') out({ id: m.id, result: { config: { model: 'gpt-6.2-sol' } } });
   else if (m.method === 'account/rateLimits/read') {
     fs.appendFileSync(${JSON.stringify(f.log)}, 'read\\n');
     out({ id: m.id, result: { rateLimits: {
@@ -1905,10 +1928,16 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     const bin = f.env.PATH.split(delimiter)[0]!;
     writeFixtureCommand(bin, 'codex', `
 const fs = require('node:fs');
+const args = process.argv.slice(2).join(' ');
+if (args === 'app-server --help') { console.log('Usage: codex app-server'); process.exit(0); }
+if (args === '--version') { console.log('codex-cli 99.0.0'); process.exit(0); }
+if (args === 'login status') { console.error('Logged in using ChatGPT'); process.exit(0); }
 const out = m => process.stdout.write(JSON.stringify(m) + '\\n');
 require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
   const m = JSON.parse(line);
   if (m.method === 'initialize') out({ id: m.id, result: {} });
+  else if (m.method === 'model/list') out({ id: m.id, result: { data: [{ model: 'gpt-6.2-sol' }], nextCursor: null } });
+  else if (m.method === 'config/read') out({ id: m.id, result: { config: { model: 'gpt-6.2-sol' } } });
   else if (m.method === 'account/rateLimits/read') {
     fs.appendFileSync(${JSON.stringify(f.log)}, (process.env.CODEX_HOME || 'default') + '\\n');
     const used = process.env.CODEX_HOME === ${JSON.stringify(profileB)} ? 97 : 10;
@@ -1964,6 +1993,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     const f = fixture('90-left', true);
     writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({
       agents: { enabled: ['claude', 'codex', 'pi'], uses: { docs: [], review: [] }, default_docs: null },
+      seats: DEFAULT_SEATS_CONFIG,
     }));
     const nowSec = Math.floor(Date.now() / 1000);
     writeFileSync(join(f.home, '.repo-harness', 'quota', 'claude.json'), JSON.stringify({
@@ -2141,6 +2171,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
 
   test('the stored review credit mode routes the gatekeeper on credits and keeps the account line exhausted', () => {
     const f = fixture('exhausted');
+    writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({ seats: DEFAULT_SEATS_CONFIG }));
     const lines = () => quota([], f.env).stdout.trim().split('\n');
     const selected = (text: string[]) => text.filter(line => line.startsWith('gatekeeper:') || line.startsWith('route important_deep:'));
     expect(selected(lines())).toEqual([
@@ -2168,8 +2199,28 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     const report = JSON.parse(result.stdout) as QuotaReport;
     expect(report.accounts.map(account => [account.account, account.state, account.reason])).toEqual([
       ['claude', 'unknown', 'no capture'], ['chatgpt', 'unknown', reason],
-      ['agy_gemini', 'unknown', AGY_QUOTA_DISABLED_REASON],
     ]);
+  });
+
+  test('absent seats resolve quota routes and seat pool from detected Pi+Magpie hosts without inventing unavailable hosts (#4031)', () => {
+    const f = fixture(null, true);
+    mkdirSync(join(f.home, '.pi', 'agent', 'extensions'), { recursive: true });
+    writeFileSync(join(f.home, '.pi', 'agent', 'extensions', 'magpie.ts'), '');
+    writePiFixture(f.bin, 'process.exit(0);');
+    const text = quota([], f.env);
+    expect(text.status, text.stderr).toBe(0);
+    expect(text.stdout).toContain('route simple_deep: worker-deep (pi magpie/codex/gpt-6.2-sol high');
+    expect(text.stdout).toContain('route simple_fast: worker-light (pi zai/glm-5.3-flash;');
+    expect(text.stdout).toContain('gatekeeper: gatekeeper (pi magpie/codex/gpt-6.2-sol high');
+    expect(text.stdout).toContain('reviewer: none (No detected host can serve the default reviewer seat');
+    expect(text.stdout).toContain('advisor: none (No detected host can serve the default advisor seat');
+    expect(existsSync(f.agyLog)).toBe(false);
+
+    const poolResult = spawnSync(process.execPath, [CLI, 'seats', 'pool', '--json'], { env: f.env, encoding: 'utf8', timeout: 40_000 });
+    expect(poolResult.status, poolResult.stderr).toBe(0);
+    const pool = decodeSeatPool(JSON.parse(poolResult.stdout));
+    expect(pool.seats.find(row => row.seat === 'worker')?.configured).toMatchObject({ in_pool: true, reason: 'available' });
+    expect(pool.seats.find(row => row.seat === 'reviewer')?.configured).toMatchObject({ in_pool: false, reason: 'no_model' });
   });
 
   test('a custom agy Claude worker seat adds its agy_other quota row, routes important_deep, and enters the seat pool (#3958)', () => {
