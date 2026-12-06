@@ -1412,6 +1412,20 @@ function writerProjectionPolicy(): ArchitectureProjectionPolicy {
   };
 }
 
+function createTempCheckArchctxEnv(
+  tempParent: string,
+  env: NodeJS.ProcessEnv,
+): NodeJS.ProcessEnv {
+  const tempStateDir = join(tempParent, 'archctx-state');
+  mkdirSync(tempStateDir, { mode: 0o700 });
+  const {
+    ARCHCONTEXT_CODE_FACTS_STORE_PATH: _ignoredCodeFacts,
+    ARCHCONTEXT_LOCAL_STORE_PATH: _ignoredLocalStore,
+    ...restEnv
+  } = env;
+  return { ...restEnv, ARCHCONTEXT_STATE_DIR: tempStateDir };
+}
+
 function seedTempCheckWorktreeCodeFacts(
   checkRoot: string,
   env: NodeJS.ProcessEnv,
@@ -1500,7 +1514,8 @@ export function revalidateProjectionBaseCoverage(
     if (!existsSync(join(tempWorktree, PROJECTION_MANIFEST_PATH)) || !existsSync(join(tempWorktree, ARCHCONTEXT_MANIFEST_PATH))) {
       return false;
     }
-    seedTempCheckWorktreeCodeFacts(tempWorktree, env, policy);
+    const tempCheckEnv = createTempCheckArchctxEnv(tempParent, env);
+    seedTempCheckWorktreeCodeFacts(tempWorktree, tempCheckEnv, policy);
 
     const summary = summarizeArchitectureRender(
       runArchitectureProjection(
@@ -1509,7 +1524,7 @@ export function revalidateProjectionBaseCoverage(
           targets: ['agent-context', 'architecture-docs', 'architecture-history'],
         }),
         tempWorktree,
-        { env, policy },
+        { env: tempCheckEnv, policy },
       ),
     );
     return summary.renderEquivalent === true && summary.humanActions.length === 0;
@@ -1595,7 +1610,6 @@ export function evaluateRepositoryFreshnessGate(
     tempWorktree = join(tempParent, 'wt');
     const canonicalRepo = realpathSync(repoRoot);
     const commonDir = tryResolveGitCommonDir(canonicalRepo);
-    let checkEnv = env;
     if (env.ARCHCONTEXT_STATE_DIR && isAbsolute(env.ARCHCONTEXT_STATE_DIR)) {
       worktreeRepoRoot = ensureIsolatedWriterRepository(env.ARCHCONTEXT_STATE_DIR, repoRoot);
       const transportEnv = buildWriterGitTransportEnv(repoRoot, worktreeRepoRoot, env);
@@ -1617,9 +1631,6 @@ export function evaluateRepositoryFreshnessGate(
       const transportEnv = buildWriterGitTransportEnv(canonicalRepo, tempBare, env);
       fetchFirstReachablePushUrl(tempBare, pushUrls, `+refs/heads/${WRITER_DEFAULT_BASE}:refs/heads/${WRITER_DEFAULT_BASE}`, transportEnv);
       originMainSha = git(tempBare, ['rev-parse', '--verify', `refs/heads/${WRITER_DEFAULT_BASE}^{commit}`]);
-      const tempStateDir = join(tempParent, 'archctx-state');
-      mkdirSync(tempStateDir, { mode: 0o700 });
-      checkEnv = { ...env, ARCHCONTEXT_STATE_DIR: tempStateDir };
     }
 
     git(worktreeRepoRoot, ['worktree', 'add', '--detach', '--quiet', tempWorktree, originMainSha]);
@@ -1629,10 +1640,11 @@ export function evaluateRepositoryFreshnessGate(
       return { wouldFail: true, freshness: 'incomplete', reason: 'manifest_missing', baseSha: originMainSha };
     }
 
-    seedTempCheckWorktreeCodeFacts(checkRoot, checkEnv, policy);
+    const tempCheckEnv = createTempCheckArchctxEnv(tempParent, env);
+    seedTempCheckWorktreeCodeFacts(checkRoot, tempCheckEnv, policy);
 
     const summary = summarizeArchitectureRender(
-      runArchitectureProjection(architectureProjectionRequest('check', checkRoot, { policy }), checkRoot, { env: checkEnv, policy }),
+      runArchitectureProjection(architectureProjectionRequest('check', checkRoot, { policy }), checkRoot, { env: tempCheckEnv, policy }),
     );
     if (summary.renderEquivalent === true) {
       return { wouldFail: false, freshness: 'fresh', baseSha: originMainSha };
@@ -1653,7 +1665,7 @@ export function evaluateRepositoryFreshnessGate(
     }
     const afterRaw = git(checkRoot, ['rev-list', '--first-parent', '--reverse', `${manifestCommit}..HEAD`]);
     const after = afterRaw === '' ? [] : afterRaw.split('\n').filter(Boolean);
-    const startSha = readRenderClockStart(checkRoot, summary.differingTargets, manifestCommit, after, { env: checkEnv, policy });
+    const startSha = readRenderClockStart(checkRoot, summary.differingTargets, manifestCommit, after, { env: tempCheckEnv, policy });
     const sinceIso = git(checkRoot, ['show', '-s', '--format=%cI', startSha]);
     const since = new Date(sinceIso);
     if (Number.isNaN(since.getTime())) throw new Error(`invalid commit time ${sinceIso}`);

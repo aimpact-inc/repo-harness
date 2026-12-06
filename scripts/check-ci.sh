@@ -84,9 +84,12 @@ ensure_architecture_home() {
   fi
   if [[ -z "$ARCH_CI_SEED_STATUS" ]]; then
     ARCH_CI_SEED_STATUS=0
-    HOME="$ARCH_CI_HOME" ARCHCONTEXT_STATE_DIR="$ARCH_CI_STATE_DIR" \
-      repo_harness_architecture_start "$ROOT" "" "ArchContext index seed" \
-      bun src/cli/index.ts arch index seed --json </dev/null >/dev/null || ARCH_CI_SEED_STATUS=$?
+    (
+      unset ARCHCONTEXT_CODE_FACTS_STORE_PATH ARCHCONTEXT_LOCAL_STORE_PATH
+      HOME="$ARCH_CI_HOME" ARCHCONTEXT_STATE_DIR="$ARCH_CI_STATE_DIR" \
+        repo_harness_architecture_start "$ROOT" "" "ArchContext index seed" \
+        bun src/cli/index.ts arch index seed --json </dev/null >/dev/null
+    ) || ARCH_CI_SEED_STATUS=$?
   fi
   return "$ARCH_CI_SEED_STATUS"
 }
@@ -95,7 +98,10 @@ ensure_architecture_home() {
 # The architecture commands write no repository files.
 with_architecture_home() {
   ensure_architecture_home || return $?
-  HOME="$ARCH_CI_HOME" ARCHCONTEXT_STATE_DIR="$ARCH_CI_STATE_DIR" "$@"
+  (
+    unset ARCHCONTEXT_CODE_FACTS_STORE_PATH ARCHCONTEXT_LOCAL_STORE_PATH
+    HOME="$ARCH_CI_HOME" ARCHCONTEXT_STATE_DIR="$ARCH_CI_STATE_DIR" "$@"
+  )
 }
 
 # Runs the read-only architecture check and writes its JSON result to $1.

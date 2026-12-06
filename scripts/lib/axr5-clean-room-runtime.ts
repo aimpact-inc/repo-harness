@@ -11,6 +11,7 @@ export interface CleanRoomEnv extends NodeJS.ProcessEnv {
 export function cleanRoomEnvironment(workspace: string, inherited: NodeJS.ProcessEnv): CleanRoomEnv {
   const env = { ...inherited };
   delete env.ARCHCONTEXT_LOCAL_STORE_PATH;
+  delete env.ARCHCONTEXT_CODE_FACTS_STORE_PATH;
   return {
     ...env,
     HOME: join(workspace, 'host-home'),

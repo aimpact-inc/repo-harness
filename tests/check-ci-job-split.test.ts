@@ -1245,6 +1245,11 @@ describe('architecture lanes', () => {
       writeFileSync(join(bin, 'bun'), [
         '#!/bin/bash',
         'if [[ "$1" == install ]]; then exit 0; fi',
+        'if [[ "$1" == src/cli/index.ts && "$2" == arch ]]; then',
+        '  if [[ -n "${ARCHCONTEXT_CODE_FACTS_STORE_PATH:-}" || -n "${ARCHCONTEXT_LOCAL_STORE_PATH:-}" ]]; then',
+        '    echo "leaked store path override into architecture command: $*" >&2; exit 98',
+        '  fi',
+        'fi',
         `if [[ "$1" == src/cli/index.ts && "$2" == arch && "$3" == index && "$4" == seed ]]; then echo "$ARCHCONTEXT_STATE_DIR" >> ${JSON.stringify(join(root, 'index-seed-calls'))}; exit ${fixture.indexSeedExit ?? 0}; fi`,
         'if [[ -n "$RH_TEST_DEBT_CHECKOUT" && "$1" == src/cli/index.ts && "$2" == arch && "$3" == debt ]]; then',
         '  cd "$RH_TEST_DEBT_CHECKOUT" || exit 1',
@@ -1279,6 +1284,8 @@ describe('architecture lanes', () => {
         cwd: join(root, 'repo'), encoding: 'utf8',
         env: {
           ...process.env, ...fixture.debtCheckout?.env,
+          ARCHCONTEXT_CODE_FACTS_STORE_PATH: join(root, 'leaked-code-facts.sqlite'),
+          ARCHCONTEXT_LOCAL_STORE_PATH: join(root, 'leaked-local.sqlite'),
           PATH: `${bin}:${process.env.PATH}`,
           RH_TEST_DEBT_CHECKOUT: fixture.debtCheckout?.root,
           RH_TEST_DEBT_STATE_DIR: fixture.debtCheckout?.env.ARCHCONTEXT_STATE_DIR ?? '',

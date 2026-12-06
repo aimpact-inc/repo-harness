@@ -3145,6 +3145,7 @@ if (args[0] === 'index' && args[1] === 'seed') {
 
     const checkModeFile = join(root, 'check-status.txt');
     const reqTargetsFile = join(root, 'reval-targets.json');
+    const envLogFile = join(root, 'archctx-env-log.jsonl');
     const handlerJs = join(root, 'reval-handler.cjs');
     const stubNode = join(root, 'reval-node');
     writeFileSync(handlerJs, `
@@ -3153,6 +3154,12 @@ const { createRequire } = require('node:module');
 const reqFromPkg = createRequire(${JSON.stringify(join(PACKAGE_ROOT, 'package.json'))});
 const { ARCHCTX_CAPABILITIES_SCHEMA_VERSION, projectionResultReceiptDigest } = reqFromPkg('archctx-contracts');
 const args = process.argv.slice(3);
+fs.appendFileSync(${JSON.stringify(envLogFile)}, JSON.stringify({
+  cmd: args.slice(0, 2).join(' '),
+  stateDir: process.env.ARCHCONTEXT_STATE_DIR ?? null,
+  codeFactsStorePath: process.env.ARCHCONTEXT_CODE_FACTS_STORE_PATH ?? null,
+  localStorePath: process.env.ARCHCONTEXT_LOCAL_STORE_PATH ?? null,
+}) + '\\n');
 const envelope = (requestId, data) => console.log(JSON.stringify({ schemaVersion: 'archcontext.envelope/v1', ok: true, requestId, data }));
 if (args[0] === 'capabilities') {
   console.log(JSON.stringify({
@@ -3229,7 +3236,15 @@ if (args[0] === 'capabilities') {
     const unrelatedIndexBytes = readFileSync(unrelatedIndexPath);
     rmSync(unrelatedWt, { recursive: true, force: true });
 
-    const env: NodeJS.ProcessEnv = { ...process.env, ARCHCONTEXT_STATE_DIR: stateDir, REPO_HARNESS_NODE_BIN: stubNode };
+    const callerCodeFactsOverride = join(root, 'caller-code-facts.sqlite');
+    const callerLocalStoreOverride = join(root, 'caller-local-store.sqlite');
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      ARCHCONTEXT_STATE_DIR: stateDir,
+      ARCHCONTEXT_CODE_FACTS_STORE_PATH: callerCodeFactsOverride,
+      ARCHCONTEXT_LOCAL_STORE_PATH: callerLocalStoreOverride,
+      REPO_HARNESS_NODE_BIN: stubNode,
+    };
     writeFileSync(checkModeFile, 'noop');
     expect(revalidateProjectionBaseCoverage(repo, { baseSha, publishedCommit: projCommit }, env)).toBe(true);
     expect(JSON.parse(readFileSync(reqTargetsFile, 'utf8'))).toEqual([
@@ -3244,6 +3259,31 @@ if (args[0] === 'capabilities') {
 
     const freshnessEval = evaluateRepositoryFreshnessGate(repo, repo, env, new Date('2026-12-03T10:30:00Z'));
     expect(freshnessEval.baseSha).toBe(baseSha);
+
+    // Every seed, render check, and clock-start read inside revalidateCoverage and evaluateRepositoryFreshnessGate
+    // uses a disposable tempParent/archctx-state cleaned up on exit and strips inherited store-path overrides,
+    // so persistent writer ARCHCONTEXT_STATE_DIR receives zero temp-worktree code-facts/manifest writes.
+    const envEntries = readFileSync(envLogFile, 'utf8')
+      .trim()
+      .split('\n')
+      .filter(Boolean)
+      .map(line => JSON.parse(line) as { cmd: string; stateDir: string | null; codeFactsStorePath: string | null; localStorePath: string | null });
+    const seedEntries = envEntries.filter(entry => entry.cmd === 'index seed');
+    const runEntries = envEntries.filter(entry => entry.cmd === 'projection run');
+    expect(seedEntries.length).toBeGreaterThanOrEqual(3);
+    expect(runEntries.length).toBeGreaterThanOrEqual(3);
+    for (const entry of envEntries) {
+      expect(entry.stateDir).toBeTruthy();
+      expect(entry.stateDir).not.toBe(stateDir);
+      expect(entry.stateDir!.startsWith(`${stateDir}/`)).toBe(false);
+      expect(entry.stateDir).toMatch(/rh-writer-(?:revalidate|freshness)-[^/]+\/archctx-state$/u);
+      expect(existsSync(entry.stateDir!)).toBe(false);
+      expect(entry.codeFactsStorePath).toBeNull();
+      expect(entry.localStorePath).toBeNull();
+    }
+    expect(existsSync(join(stateDir, 'repositories'))).toBe(false);
+    expect(existsSync(callerCodeFactsOverride)).toBe(false);
+    expect(existsSync(callerLocalStoreOverride)).toBe(false);
 
     // Neither revalidateProjectionBaseCoverage nor evaluateRepositoryFreshnessGate prunes unrelated missing worktrees.
     expect(existsSync(unrelatedAdminDir)).toBe(true);

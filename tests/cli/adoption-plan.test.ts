@@ -314,6 +314,35 @@ describe("canonical adoption plan", () => {
       const rules = readFileSync(join(repo, ".gitignore"), "utf-8").split("\n");
       for (const rule of oldRules) expect(rules).not.toContain(rule);
       expect(untracked()).toBe("");
+
+      // Basename-only retired directory rule (.codegraph/) also retains ignore protection for nested directories
+      // while never following symlinks outside the repository, and drops again once removed.
+      const externalDir = tempDir();
+      try {
+        mkdirSync(join(externalDir, ".codegraph"), { recursive: true });
+        writeFileSync(join(externalDir, ".codegraph/external.db"), "external\n");
+        mkdirSync(join(repo, "packages/sub/.codegraph"), { recursive: true });
+        writeFileSync(join(repo, "packages/sub/.codegraph/codegraph.db"), "nested runtime state\n");
+        symlinkSync(externalDir, join(repo, "packages/linked-outside"));
+
+        refresh();
+        const nestedRules = readFileSync(join(repo, ".gitignore"), "utf-8").split("\n");
+        expect(nestedRules).toContain(".codegraph/");
+        const nestedStatus = spawnSync("git", ["status", "--porcelain", "--untracked-files=all", "--", "packages/sub/.codegraph/codegraph.db"], { cwd: repo, encoding: "utf8" }).stdout;
+        expect(nestedStatus).toBe("");
+        const nestedLeftovers = planLegacyLeftovers({ scope: "project", cwd: repo, home: join(repo, "no-home"), packageRoot: ROOT, installOwnership: () => () => null }).items;
+        expect(nestedLeftovers.find((item) => item.path === join(repo, "packages/sub/.codegraph/codegraph.db"))).toEqual(
+          expect.objectContaining({ action: "report", ownership: "unowned", retiredBy: "retired-runtime-ignore-rule" }),
+        );
+        expect(nestedLeftovers.some((item) => item.path.includes("external.db"))).toBe(false);
+
+        rmSync(join(repo, "packages/sub/.codegraph/codegraph.db"));
+        refresh();
+        const cleanedRules = readFileSync(join(repo, ".gitignore"), "utf-8").split("\n");
+        expect(cleanedRules).not.toContain(".codegraph/");
+      } finally {
+        cleanup(externalDir);
+      }
     } finally {
       cleanup(repo);
     }

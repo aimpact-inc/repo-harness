@@ -5,14 +5,22 @@ import { join } from 'node:path';
 import { assertNoDaemonArtifacts, cleanRoomEnvironment, finishCleanRoom } from '../scripts/lib/axr5-clean-room-runtime';
 
 describe('AXR5 isolated in-process runtime lifecycle', () => {
-  test('overrides inherited state root and removes a host database override without mutating the parent', () => {
-    const inherited = { HOME: '/host', ARCHCONTEXT_STATE_DIR: '/host/state', ARCHCONTEXT_LOCAL_STORE_PATH: '/host/data.sqlite', PATH: '/tools' };
+  test('overrides inherited state root and removes host database overrides without mutating the parent', () => {
+    const inherited = {
+      HOME: '/host',
+      ARCHCONTEXT_STATE_DIR: '/host/state',
+      ARCHCONTEXT_LOCAL_STORE_PATH: '/host/data.sqlite',
+      ARCHCONTEXT_CODE_FACTS_STORE_PATH: '/host/code-facts.sqlite',
+      PATH: '/tools',
+    };
     const env = cleanRoomEnvironment('/fixture', inherited);
     expect(env.HOME).toBe(join('/fixture', 'host-home'));
     expect(env.ARCHCONTEXT_STATE_DIR).toBe(join('/fixture', 'runtime-state'));
     expect(env.ARCHCONTEXT_LOCAL_STORE_PATH).toBeUndefined();
+    expect(env.ARCHCONTEXT_CODE_FACTS_STORE_PATH).toBeUndefined();
     expect(env.PATH).toBe('/tools');
     expect(inherited.ARCHCONTEXT_LOCAL_STORE_PATH).toBe('/host/data.sqlite');
+    expect(inherited.ARCHCONTEXT_CODE_FACTS_STORE_PATH).toBe('/host/code-facts.sqlite');
     expect(inherited.ARCHCONTEXT_STATE_DIR).toBe('/host/state');
   });
 

@@ -1275,11 +1275,13 @@ Managed install and update verify the exact pinned `archctx` and
 runtime and `capabilities --json` handshake. ArchContext runs in-process, so
 install, update and worktree cleanup manage no background service.
 
-Built-in code-facts indexing runs `rh arch index seed --json` (with an optional
-`--timeout-ms <ms>`). `archctx@0.19.1` builds and stores `code-facts.sqlite`
-under `ARCHCONTEXT_STATE_DIR` (or the default ArchContext state root) with zero
-worktree files written. Worktree creation writes no worktree-local index
-directory.
+Built-in code-facts indexing runs `rh arch index seed --json`. In
+`archctx@0.19.1`, the optional `--timeout-ms <ms>` flag is accepted on the CLI
+while code-facts writer-lock acquisition uses ArchContext's fixed internal retry
+budget (tracked as an upstream ArchContext follow-up). `archctx@0.19.1` builds
+and stores `code-facts.sqlite` under `ARCHCONTEXT_STATE_DIR` (or the default
+ArchContext state root) with zero worktree files written. Worktree creation
+writes no worktree-local index directory.
 
 The runtime snapshot excludes `.ai/harness/**`, so concurrent harness receipts
 and traces cannot invalidate a provider snapshot.
