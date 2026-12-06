@@ -19,7 +19,8 @@ import { withoutRepositorySelectingGitEnv } from '../git/runner';
 import { readRepoHarnessRegistryStrictSnapshot } from '../repo-registry';
 import { runSetupProcess, type SetupProcessRunner } from '../setup/collector';
 import { readRepository, startObservationLoop, type RepositoryObservation } from '../observation-loop';
-import { hcServerStatusAsync, herdrAppCommand } from '../terminal/herdr-core';
+import { herdrAppCommand } from '../terminal/herdr-app';
+import { hcServerStatusAsync } from '../terminal/herdr-core';
 import type { ExecutionStateWorkerResult } from './execution-state-worker';
 
 export const EXECUTION_COLLECT_INTERVAL_MS = 30_000;

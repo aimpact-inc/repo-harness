@@ -10,7 +10,9 @@ import { WORKER_AUTHORITY, executeDispatch, runDispatch, type DispatchPorts } fr
 import { seatLaunch } from '../src/cli/commands/seats';
 import { repoHarnessRepoIdFor } from '../src/effects/repo-registry';
 import { withSeatLine } from '../src/core/board/seat-line';
-import { HerdrCoreError, RH_LABEL, seatLoginShell, type HcTerminal, type HerdrAppTab, type HerdrSeatPlacement } from '../src/effects/terminal/herdr-core';
+import { seatLoginShell, type HerdrAppTab, type HerdrSeatPlacement } from '../src/effects/terminal/herdr-app';
+import { HerdrCoreError, type HcTerminal } from '../src/effects/terminal/herdr-core';
+import { RH_LABEL } from '../src/effects/terminal/herdr-labels';
 import { classifyQuotaReading, decodeClaudeQuotaCapture } from '../src/core/board/quota';
 import { issueClaim } from '../src/core/board/protocol-comments';
 import { seatAccountQuotas, seatSubstitution, type SeatAccountQuotas, type SeatRouteV1 } from '../src/core/board/seat-routing';

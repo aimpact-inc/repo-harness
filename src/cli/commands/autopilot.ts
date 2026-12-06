@@ -38,7 +38,7 @@ import {
 } from '../../effects/board/owner-inbox';
 import { readParkedItems } from '../../effects/board/post';
 import { ExclusiveLockContentionError } from '../../effects/locking/exclusive-directory-lock';
-import { advisorTimerHostPorts, boardHostPorts } from '../../effects/terminal/herdr-core';
+import { advisorTimerHostPorts, boardHostPorts } from '../../effects/terminal/herdr-board-ports';
 
 const CLI_ENTRY = fileURLToPath(new URL('../index.ts', import.meta.url));
 

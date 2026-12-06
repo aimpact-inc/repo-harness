@@ -55,7 +55,8 @@ import {
 import { resolveGitCommonDirectory } from '../src/effects/git/common-directory';
 import { gitSpawnSync } from '../src/effects/git/runner';
 import { acquireExclusiveDirectoryLock } from '../src/effects/locking/exclusive-directory-lock';
-import { RH_LABEL, advisorTimerHostPorts, attentionHostPorts, boardHostPorts } from '../src/effects/terminal/herdr-core';
+import { advisorTimerHostPorts, attentionHostPorts, boardHostPorts } from '../src/effects/terminal/herdr-board-ports';
+import { RH_LABEL } from '../src/effects/terminal/herdr-labels';
 import { notifyConfigPath } from '../src/effects/terminal/notify-read';
 import { postNotifyEventDetailed } from '../src/effects/terminal/notify-relay';
 import { commitAll, initGitRepo, tmpWorkspace } from './helpers/repo-fixture';

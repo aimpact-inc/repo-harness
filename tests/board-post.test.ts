@@ -33,7 +33,7 @@ import type { TriageApplyPorts } from '../src/effects/board/triage-apply';
 import { assertBoardPostSeat, assertBoardWriteSeat, BoardWriteSeatError, buildAdvisorPlanPostContext, buildBoardCommand } from '../src/cli/commands/board';
 import { DEFAULT_SEATS_CONFIG } from '../src/core/board/seats-settings';
 import { buildQuotaReport, decodeClaudeQuotaCapture, decodeCodexRateLimitsResult } from '../src/core/board/quota';
-import { advisorTimerHostPorts, attentionHostPorts, boardHostPorts } from '../src/effects/terminal/herdr-core';
+import { advisorTimerHostPorts, attentionHostPorts, boardHostPorts } from '../src/effects/terminal/herdr-board-ports';
 
 const SHA = 'a'.repeat(40);
 const COORDINATOR = 'https://github.com/o/r/issues/100#issuecomment-1';

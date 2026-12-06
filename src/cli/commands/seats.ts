@@ -31,7 +31,8 @@ import {
 import { seatRouteLabel, shownModel, type SeatRouteV1 } from '../../core/board/seat-routing';
 import { readAntigravityTranscriptBytes } from '../../effects/board/antigravity-transcript';
 import { setRepoHarnessPanePrefix } from '../../effects/repo-registry';
-import { HerdrCoreError, HerdrSpaceMissingError, resolveRepositorySpace, seatLoginShell } from '../../effects/terminal/herdr-core';
+import { HerdrSpaceMissingError, resolveRepositorySpace, seatLoginShell } from '../../effects/terminal/herdr-app';
+import { HerdrCoreError } from '../../effects/terminal/herdr-core';
 import { SeatResetAckError, SeatResetError, ackSeatReset, readSeatSession, readTranscriptBytes, runSeatReset, seatResetRequestState, writeSeatHandoff, writeSeatResetRequest, type SeatRelaunch, type SeatResetNotify, type SeatResetTarget } from '../../effects/board/seat-reset';
 import { handoffIdentity, isResetSeat, seatHandoffPath, seatResetIdentity, seatResetSteps, type SeatResetIdentity } from '../../core/board/seat-reset';
 import { recordLifecycleEvents } from '../../effects/board/lifecycle-index';

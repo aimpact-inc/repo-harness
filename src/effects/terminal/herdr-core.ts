@@ -1,36 +1,22 @@
-import { execFile, spawn, spawnSync, type ExecFileException, type SpawnSyncOptionsWithStringEncoding, type SpawnSyncReturns } from 'child_process';
-import { dlopen, ptr } from 'bun:ffi';
+import { execFile, spawn, spawnSync, type ExecFileException, type SpawnSyncReturns } from 'child_process';
 import { createInterface } from 'readline';
-import { realpathSync } from 'fs';
-import { basename, dirname } from 'path';
-import type {
-  AdvisorTimerHostPortsV1,
-  AdvisorTimerTerminalV1,
-  AttentionHostFailureV1,
-  AttentionHostPortsV1,
-  AttentionWatcherV1,
-} from '../../core/board/attention-delivery';
-import type { BoardHostPortsV1, BoardLiveChildParentsResultV1, BoardReapHostPortsV1, BoardSeatTerminalReadV1 } from '../../core/board/board';
+import type { BoardLiveChildParentsResultV1 } from '../../core/board/board';
 import type { CapacityHerdrMachineInput, CapacityHerdrObservationInput, CapacityHerdrWorkerInput } from '../../core/board/capacity';
 import { isWorkerSeat } from '../../core/board/seats-settings';
 import { isRecord } from '../../core/evidence/is-record';
 import { NOTIFY_SECRET_KEYS } from '../../core/decision/notify-secret-keys';
-import { HC_LOCAL_ADDRESS, isRemoteHcAddress } from '../../core/terminal/hc-address';
-import { parseWindowsFiletime, readSessionProcessIdentity } from './task-session-io';
-import { configuredGitBinary, resolveGitCommonDirectory } from '../git/common-directory';
-import { gitExecFileSync, withoutRepositorySelectingGitEnv } from '../git/runner';
+import { isRemoteHcAddress } from '../../core/terminal/hc-address';
 import { withoutOsc7577Token } from './osc7577';
+import { HERDR_APP_LABEL, RH_LABEL, hasRepoHarnessLabel, isHcAddress, validateRepoHarnessLabels, type HcLabels } from './herdr-labels';
 
 /**
- * herdr-core transport: typed `hc` CLI calls with `--json`, its event stream, and `herdr-app do` for pane
- * placement. Every call is scoped to repo-harness terminals: lists and streams need a repo-harness label
+ * herdr-core transport: typed `hc` CLI calls with `--json` and its event stream.
+ * Every call is scoped to repo-harness terminals: lists and streams need a repo-harness label
  * filter, and calls on one terminal need its `t<n>` address and a repo-harness label on it.
  * hc (floor 0.1.23) reports no API generation in its CLI output; the shape validation below is the only guard.
  */
 export const HERDR_CORE_TIMEOUT_MS = 10_000;
-/** Default timeout for `hc send` in `rh board advisor-timer --watch` (exceeds hc's 60 s wait while input is typed). */
-export const ADVISOR_TIMER_SEND_TIMEOUT_MS = 60_000 + HERDR_CORE_TIMEOUT_MS;
-const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
+export const HERDR_CORE_MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 
 export type HerdrCoreProgram = 'hc' | 'herdr-app';
 export type HerdrCoreErrorReason =
@@ -51,17 +37,6 @@ export class HerdrCoreError extends Error {
   }
 }
 
-export const HERDR_SPACE_MISSING_CODE = 'seat_space_missing' as const;
-
-/** No local Herdr.app space has a folder in the repository of the seat folder (#4067). */
-export class HerdrSpaceMissingError extends Error {
-  readonly code = HERDR_SPACE_MISSING_CODE;
-  constructor(message: string) {
-    super(message);
-    this.name = 'HerdrSpaceMissingError';
-  }
-}
-
 export interface HerdrCoreOptions {
   /** The environment for the child; `HC_SESSION` / `HC_SOCKET` select the core. Defaults to `process.env`. The notify secret keys never reach the child. */
   readonly env?: NodeJS.ProcessEnv;
@@ -71,7 +46,6 @@ export interface HerdrCoreOptions {
   readonly signal?: AbortSignal;
 }
 
-export type HcLabels = Readonly<Record<string, string>>;
 export interface HcStatus { readonly state: string; readonly app?: string; readonly kind?: string | null; readonly msg?: string }
 export interface HcTerminalSummary { readonly address: string; readonly name: string | null; readonly state: 'live' | 'finished' }
 export interface HcListTerminal extends HcTerminalSummary { readonly agent: string | null }
@@ -109,128 +83,7 @@ export interface HcServerStatus {
   readonly version: string; readonly core: { readonly id: string; readonly name: string }; readonly live: number; readonly finished: number;
 }
 
-/**
- * The Herdr.app commands that place panes; every other path goes through hc. `terminal.keep` gives a running
- * terminal without a pane a pane in the person's window (a new tab, or `place` "right" / "down").
- */
-export type HerdrAppPlacement = 'tab.new' | 'pane.split' | 'pane.close' | 'terminal.keep';
-export type HerdrSeatPlacementCommand = 'tab.new' | 'hc.run';
-
-/** Maximum side-by-side panes packed into one Herdr.app tab before opening `<base> 2`, `<base> 3`, etc. */
-export const MAX_PANES_PER_TAB = 3;
-
-export interface HerdrAppTerminal {
-  readonly terminal: string;
-  readonly pane: string;
-  readonly name: string | null;
-  readonly status: string | null;
-  readonly app: string | null;
-}
-
-export interface HerdrAppTab {
-  readonly id: string;
-  readonly name: string | null;
-  readonly active: boolean;
-  readonly terminals: readonly HerdrAppTerminal[];
-  readonly paneCount: number;
-  /** Remote machine name from the enclosing space in `herdr-app ls`, when non-local. */
-  readonly machine?: string | null;
-}
-
-export interface HerdrAppSpace {
-  readonly id: string;
-  readonly name: string;
-  readonly folder: string | null;
-  readonly machine: string | null;
-  readonly active: boolean;
-  readonly tabs: readonly HerdrAppTab[];
-}
-
-export interface HerdrAppListResult {
-  readonly spaces: readonly HerdrAppSpace[];
-}
-
-export interface HerdrPlacementPlanInput {
-  readonly tabs: readonly HerdrAppTab[];
-  readonly baseTabName: string | null;
-  readonly preferredTerminals?: readonly string[];
-}
-
-export type HerdrPlacementDecision =
-  | { readonly action: 'pane.split'; readonly pane: string; readonly tabId: string; readonly tabName: string | null }
-  | { readonly action: 'tab.new'; readonly name: string | null };
-
-export interface HerdrSeatPlacementInput {
-  readonly space: string;
-  readonly folder: string;
-  readonly argv: readonly string[];
-  /** Optional initial prompt for runtimes that accept a positional interactive prompt (`claude`, `pi`, `codex`). Omit for `agy` (`-i`) and `codex exec`. */
-  readonly task?: string;
-  /** Only applies to `tab.new`; core tab adoption (`hc.run`) keeps background focus and takes no `focus` flag. */
-  readonly focus?: boolean;
-  readonly baseTabName: string | null;
-  readonly tabs: readonly HerdrAppTab[];
-  readonly preferredTerminals?: readonly string[];
-}
-
-export type HerdrSeatPlacement =
-  | {
-      readonly command: 'hc.run';
-      readonly space: string;
-      readonly tabId: string;
-      readonly pane: string;
-      readonly folder: string;
-      readonly machine: string | null;
-      readonly argv: readonly [string, ...string[]];
-      readonly tabName: string | null;
-    }
-  | { readonly command: 'tab.new'; readonly args: Readonly<Record<string, unknown>>; readonly tabName: string | null };
-
-/** The repo-harness label keys; the only source for every surface that writes or filters hc labels. */
-export const RH_LABEL = {
-  role: 'repo-harness.role',
-  task: 'repo-harness.task',
-  request: 'repo-harness.request',
-  repository: 'repo-harness.repository',
-  harness: 'repo-harness.harness',
-  notify: 'repo-harness.notify',
-  /** Seat labels, written at seat launch (#1473) and read by the board (#1505). */
-  seat: 'repo-harness.seat',
-  issue: 'repo-harness.issue',
-  pr: 'repo-harness.pr',
-  agyReview: 'repo-harness.agy-review',
-  parent: 'repo-harness.parent',
-  /** The owner decision URL that lifted the Claude quota reservation for one seat launch (#2769). */
-  ownerException: 'repo-harness.owner-exception',
-  /** A resident repo-harness program that is not a seat (#1509). */
-  service: 'repo-harness.service',
-} as const;
-/** The keys that Herdr.app writes on a terminal that it shows in a pane: its space, its tab, and the `space / tab` text. hc projects `where` as a top-level field only in `ls`. */
-export const HERDR_APP_LABEL = { space: 'herdr.space', tab: 'herdr.tab', where: 'where' } as const;
-/** `repo-harness.role` values. A surface that needs a new role adds it here. */
-export const RH_ROLE = {
-  notifyRelay: 'notify-relay', taskSession: 'task-session', antigravityAcpLogin: 'antigravity-acp-login',
-} as const;
-/** Terminals that carry this pair send blocked and done notices through the relay. */
-export const RH_NOTIFY_LABELS: HcLabels = { [RH_LABEL.notify]: 'on' };
-export const RH_NOTIFY_RELAY = { name: 'rh-notify-relay', labels: { [RH_LABEL.role]: RH_ROLE.notifyRelay } } as const;
-/** The terminals of the attention watcher (#1509) carry this pair, with the repository and parent labels of their board. */
-export const RH_ATTENTION_SERVICE_LABELS: HcLabels = { [RH_LABEL.service]: 'attention' };
-/** The terminal of the repository advisor timer (#3762) carries this pair, with the repository label. */
-export const RH_ADVISOR_TIMER_SERVICE_LABELS: HcLabels = { [RH_LABEL.service]: 'advisor-timer' };
-
 const NOTIFY_SECRET_KEY_SET: ReadonlySet<string> = new Set(NOTIFY_SECRET_KEYS);
-const RH_PREFIX = 'repo-harness.';
-const RH_KEYS: ReadonlySet<string> = new Set(Object.values(RH_LABEL));
-const RH_ROLES: ReadonlySet<string> = new Set(Object.values(RH_ROLE));
-const RH_SERVICES: ReadonlySet<string> = new Set(['attention', 'advisor-timer']);
-const LABEL_KEY = /^[a-z][a-z0-9._-]{0,63}$/;
-const LABEL_VALUE = /^[\x21-\x7e][\x20-\x7e]{0,255}$/;
-/** True when `value` has hc's terminal address shape on this core. */
-export function isHcAddress(value: string): boolean {
-  return HC_LOCAL_ADDRESS.test(value);
-}
-
 const invalidResponse = (detail: string) => new HerdrCoreError('hc', 'invalid_response', undefined, undefined, detail);
 
 function environment(program: HerdrCoreProgram, options: HerdrCoreOptions): NodeJS.ProcessEnv {
@@ -249,17 +102,9 @@ function environment(program: HerdrCoreProgram, options: HerdrCoreOptions): Node
 
 /** Every labeled write and filter carries a repo-harness key, so repo-harness never touches unlabeled terminals. */
 function labelArgs(labels: HcLabels): string[] {
-  const entries = Object.entries(labels);
-  const invalid = (detail: string) => new HerdrCoreError('hc', 'invalid_labels', undefined, undefined, detail);
-  if (!entries.some(([key]) => key.startsWith(RH_PREFIX))) throw invalid('at least one repo-harness label is required');
-  for (const [key, value] of entries) {
-    if (!LABEL_KEY.test(key) || typeof value !== 'string' || !LABEL_VALUE.test(value)) throw invalid(`invalid label ${JSON.stringify(key)}`);
-    if (key.startsWith(RH_PREFIX) && !RH_KEYS.has(key)) throw invalid(`unknown repo-harness label ${JSON.stringify(key)}`);
-    if (key === RH_LABEL.role && !RH_ROLES.has(value)) throw invalid(`unknown repo-harness role ${JSON.stringify(value)}`);
-    if (key === RH_LABEL.notify && value !== 'on') throw invalid(`${RH_LABEL.notify} must be on`);
-    if (key === RH_LABEL.service && !RH_SERVICES.has(value)) throw invalid(`unknown repo-harness service ${JSON.stringify(value)}`);
-  }
-  return entries.flatMap(([key, value]) => ['--label', `${key}=${value}`]);
+  const validated = validateRepoHarnessLabels(labels);
+  if (!validated.ok) throw new HerdrCoreError('hc', 'invalid_labels', undefined, undefined, validated.detail);
+  return validated.entries.flatMap(([key, value]) => ['--label', `${key}=${value}`]);
 }
 
 function address(value: string): string {
@@ -299,6 +144,11 @@ function timeoutOf(options: HerdrCoreOptions): number {
   return timeout;
 }
 
+/** Validated timeout for sibling host-port calls inside hc-client. */
+export function hcTimeoutMs(options: HerdrCoreOptions = {}): number {
+  return timeoutOf(options);
+}
+
 /** One exit mapping for the sync and async calls, after a spawn error or timeout is ruled out. */
 function settle(program: HerdrCoreProgram, status: number | null, signal: string | null, stdout: string, stderr: string): Record<string, unknown> {
   if (signal) throw new HerdrCoreError(program, 'failed', undefined, undefined, `ended by ${signal}`);
@@ -310,7 +160,7 @@ function settle(program: HerdrCoreProgram, status: number | null, signal: string
 function run(program: HerdrCoreProgram, args: readonly string[], options: HerdrCoreOptions): SpawnSyncReturns<Buffer> {
   const env = environment(program, options);
   const result: SpawnSyncReturns<Buffer> = spawnSync(program, [...args], {
-    env, timeout: timeoutOf(options), killSignal: 'SIGKILL', shell: false, maxBuffer: MAX_OUTPUT_BYTES, stdio: ['ignore', 'pipe', 'pipe'],
+    env, timeout: timeoutOf(options), killSignal: 'SIGKILL', shell: false, maxBuffer: HERDR_CORE_MAX_OUTPUT_BYTES, stdio: ['ignore', 'pipe', 'pipe'],
   });
   if (result.error) throw spawnError(program, result.error);
   return result;
@@ -320,13 +170,18 @@ function invoke(program: HerdrCoreProgram, args: readonly string[], options: Her
   return settle(program, result.status, result.signal, result.stdout.toString('utf8'), result.stderr.toString('utf8'));
 }
 
+/** Execute `herdr-app` with the shared environment sanitization, timeout and error mapping. */
+export function invokeHerdrApp(args: readonly string[], options: HerdrCoreOptions = {}): Record<string, unknown> {
+  return invoke('herdr-app', args, options);
+}
+
 async function invokeAsync(program: HerdrCoreProgram, args: readonly string[], options: HerdrCoreOptions): Promise<Record<string, unknown>> {
   const env = environment(program, options);
   const timeout = timeoutOf(options);
   if (options.signal?.aborted) throw new DOMException('hc read aborted', 'AbortError');
   const { error, stdout, stderr } = await new Promise<{ error: ExecFileException | null; stdout: string; stderr: string }>(resolve => {
     let result: { error: ExecFileException | null; stdout: string; stderr: string };
-    const child = execFile(program, [...args], { env, timeout, signal: options.signal, killSignal: 'SIGKILL', shell: false, maxBuffer: MAX_OUTPUT_BYTES, encoding: 'utf8' },
+    const child = execFile(program, [...args], { env, timeout, signal: options.signal, killSignal: 'SIGKILL', shell: false, maxBuffer: HERDR_CORE_MAX_OUTPUT_BYTES, encoding: 'utf8' },
       (error, stdout, stderr) => { result = { error, stdout, stderr }; });
     // execFile reports abort before exit; the owner must wait for the child to close.
     child.once('close', () => resolve(result));
@@ -409,7 +264,7 @@ function decodeTerminal(value: unknown, isAddress: (value: string) => boolean): 
 
 function ownedTerminal(value: unknown, isAddress = isHcAddress): HcTerminal {
   const result = decodeTerminal(value, isAddress);
-  if (!Object.keys(result.labels).some(key => RH_KEYS.has(key))) {
+  if (!hasRepoHarnessLabel(result.labels)) {
     throw new HerdrCoreError('hc', 'unowned', undefined, undefined, `terminal ${result.address} has no repo-harness label`);
   }
   return result;
@@ -523,6 +378,33 @@ export function hcSend(terminalAddress: string, text: string, options: HerdrCore
   return sendToOwnedTerminal(target, text, options);
 }
 
+export type HcSendOwnedOutcome =
+  | { readonly phase: 'sent'; readonly result: HcSendResult }
+  | { readonly phase: 'verify_failed'; readonly error: HerdrCoreError }
+  | { readonly phase: 'send_failed'; readonly error: HerdrCoreError };
+
+/** Verify ownership with `verifyOptions` before sending with `sendOptions`, distinguishing pre-send vs send failures. */
+export function hcSendOwned(
+  terminalAddress: string,
+  text: string,
+  verifyOptions: HerdrCoreOptions,
+  sendOptions: HerdrCoreOptions,
+): HcSendOwnedOutcome {
+  let target: string;
+  try {
+    target = hcGet(terminalAddress, verifyOptions).address;
+  } catch (error) {
+    if (error instanceof HerdrCoreError) return { phase: 'verify_failed', error };
+    throw error;
+  }
+  try {
+    return { phase: 'sent', result: sendToOwnedTerminal(target, text, sendOptions) };
+  } catch (error) {
+    if (error instanceof HerdrCoreError) return { phase: 'send_failed', error };
+    throw error;
+  }
+}
+
 /**
  * `hc keys`: press named keys in a repo-harness terminal. A single character is its own key name. Unlike `send`,
  * no envelope wraps the keys, so a program reads them as typed input (a slash command, a shell line).
@@ -608,7 +490,7 @@ export function hcEvents(labels: HcLabels, onItem: (item: HcStreamItem) => void,
   const abort = () => stop();
   options.signal?.addEventListener('abort', abort, { once: true });
   if (options.signal?.aborted) abort();
-  child.stderr.setEncoding('utf8').on('data', (chunk: string) => { if (stderr.length < MAX_OUTPUT_BYTES) stderr += chunk; });
+  child.stderr.setEncoding('utf8').on('data', (chunk: string) => { if (stderr.length < HERDR_CORE_MAX_OUTPUT_BYTES) stderr += chunk; });
   createInterface({ input: child.stdout }).on('line', line => {
     if (closed) return;
     try {
@@ -628,290 +510,6 @@ export function hcEvents(labels: HcLabels, onItem: (item: HcStreamItem) => void,
   return { close: () => stop(), done };
 }
 
-/** The argv of `herdr-app do <command> <json>`: the one source for the call below and for a command the console shows to copy. */
-export function herdrAppCommand(command: HerdrAppPlacement, args: Readonly<Record<string, unknown>>): readonly ['herdr-app', 'do', HerdrAppPlacement, string] {
-  if (command === 'pane.split' && (typeof args.pane !== 'string' || args.pane.trim().length === 0)) {
-    throw new HerdrCoreError('herdr-app', 'invalid_address', undefined, undefined, 'pane.split requires an explicit pane id');
-  }
-  return ['herdr-app', 'do', command, JSON.stringify(args)];
-}
-
-/** Failures that stop a `herdr-app do` placement before it sends a request. Any other failure (a timeout, an unreadable answer) may follow a created tab. */
-export const HERDR_APP_NOT_SENT: ReadonlySet<HerdrCoreErrorReason> = new Set<HerdrCoreErrorReason>(['missing', 'nested', 'invalid_labels', 'invalid_address']);
-
-/** `herdr-app do <command> <json>`: place a tab or pane in the person's window. Returns the created IDs. */
-export function herdrAppDo(command: HerdrAppPlacement, args: Readonly<Record<string, unknown>>, options: HerdrCoreOptions = {}): Record<string, unknown> {
-  const [program, ...rest] = herdrAppCommand(command, args);
-  return invoke(program, rest, options);
-}
-
-const isBoolean = (value: unknown): value is boolean => typeof value === 'boolean';
-const appInvalid = (detail: string) => new HerdrCoreError('herdr-app', 'invalid_response', undefined, undefined, detail);
-
-function appOptional<T>(record: Readonly<Record<string, unknown>>, key: string, valid: (value: unknown) => value is T, where: string): T | undefined {
-  const value = record[key];
-  if (value === undefined) return undefined;
-  if (!valid(value)) throw appInvalid(`${where} has an invalid ${key}`);
-  return value;
-}
-
-function isHerdrTerminalAddress(value: string): boolean {
-  if (isHcAddress(value)) return true;
-  return isRemoteHcAddress(value) && value.trim() === value && !value.startsWith('/') && !value.endsWith('/');
-}
-
-function herdrAppTerminal(value: unknown, where: string): HerdrAppTerminal {
-  if (!isRecord(value)) throw appInvalid(`${where} terminal is not an object`);
-  if (!isString(value.terminal) || !isHerdrTerminalAddress(value.terminal)) {
-    throw appInvalid(`${where} terminal has an invalid terminal address`);
-  }
-  if (!isString(value.pane) || value.pane.trim().length === 0) {
-    throw appInvalid(`${where} terminal ${value.terminal} has an invalid pane id`);
-  }
-  const label = `${where} terminal ${value.terminal}`;
-  return {
-    terminal: value.terminal,
-    pane: value.pane,
-    name: appOptional(value, 'name', orNull(isString), label) ?? null,
-    status: appOptional(value, 'status', orNull(isString), label) ?? null,
-    app: appOptional(value, 'app', orNull(isString), label) ?? null,
-  };
-}
-
-function herdrAppTab(value: unknown, where: string, machine: string | null): HerdrAppTab {
-  if (!isRecord(value) || !isString(value.id) || value.id.trim().length === 0) throw appInvalid(`${where} tab is missing id`);
-  if (!Array.isArray(value.terminals)) throw appInvalid(`${where} tab ${value.id} has no terminals array`);
-  const label = `${where} tab ${value.id}`;
-  const name = appOptional(value, 'name', orNull(isString), label) ?? null;
-  const active = appOptional(value, 'active', isBoolean, label) ?? false;
-  const terminals = value.terminals.map(entry => herdrAppTerminal(entry, label));
-  return { id: value.id, name, active, terminals, paneCount: terminals.length, ...(machine === null ? {} : { machine }) };
-}
-
-function herdrAppSpace(value: unknown): HerdrAppSpace {
-  if (!isRecord(value) || !isString(value.id) || value.id.trim().length === 0) throw appInvalid('space is missing id');
-  if (!isString(value.name)) throw appInvalid(`space ${value.id} is missing name`);
-  if (!Array.isArray(value.tabs)) throw appInvalid(`space ${value.id} has no tabs array`);
-  const label = `space ${value.id}`;
-  const folder = appOptional(value, 'folder', orNull(isString), label) ?? null;
-  const machine = appOptional(value, 'machine', orNull(isString), label) ?? null;
-  const active = appOptional(value, 'active', isBoolean, label) ?? false;
-  return {
-    id: value.id, name: value.name, folder, machine, active,
-    tabs: value.tabs.map(entry => herdrAppTab(entry, label, machine)),
-  };
-}
-
-/** Read-only `herdr-app ls`: spaces -> tabs -> terminals with pane IDs and per-tab pane counts. */
-export function herdrAppList(options: HerdrCoreOptions = {}): HerdrAppListResult {
-  const result = invoke('herdr-app', ['ls'], options);
-  if (!Array.isArray(result.spaces)) throw appInvalid('ls has no spaces array');
-  return { spaces: result.spaces.map(herdrAppSpace) };
-}
-
-function gitCommonDirectory(cwd: string, env: NodeJS.ProcessEnv | undefined): string | null {
-  try {
-    const gitEnv = withoutRepositorySelectingGitEnv(env);
-    return resolveGitCommonDirectory(cwd, configuredGitBinary(gitEnv), undefined, gitEnv);
-  } catch {
-    return null;
-  }
-}
-
-interface GitCheckout { readonly gitDir: string; readonly root: string }
-
-/** The real git directory and checkout root of `cwd`, or null outside a checkout (a bare repository included). */
-function gitCheckout(cwd: string, env: NodeJS.ProcessEnv | undefined): GitCheckout | null {
-  try {
-    const gitEnv = withoutRepositorySelectingGitEnv(env);
-    const lines = gitExecFileSync(['rev-parse', '--absolute-git-dir', '--show-toplevel'], {
-      cwd, gitBin: configuredGitBinary(gitEnv), env: gitEnv, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'],
-    }).replace(/\r?\n$/u, '').split('\n');
-    if (lines.length !== 2 || lines[0] === '' || lines[1] === '') return null;
-    return { gitDir: realpathSync(lines[0]!), root: realpathSync(lines[1]!) };
-  } catch {
-    return null;
-  }
-}
-
-/** True when `folder` is the primary checkout root: its git directory is the common directory and it is its checkout root. */
-function isPrimaryCheckoutRoot(folder: string, commonDir: string, env: NodeJS.ProcessEnv | undefined): boolean {
-  const checkout = gitCheckout(folder, env);
-  if (checkout === null || checkout.gitDir !== commonDir) return false;
-  try { return realpathSync(folder) === checkout.root; } catch { return false; }
-}
-
-/**
- * The checkout root that a missing-space error names: the checkout root of `folder` when `folder` is in the primary
- * checkout, else the primary checkout root that the common directory names (`<root>/.git`), else the checkout root of
- * `folder`, else `folder`.
- */
-function repositoryRootForError(folder: string, commonDir: string, env: NodeJS.ProcessEnv | undefined): string {
-  const checkout = gitCheckout(folder, env);
-  if (checkout !== null && checkout.gitDir === commonDir) return checkout.root;
-  if (basename(commonDir) === '.git') return dirname(commonDir);
-  return checkout?.root ?? folder;
-}
-
-/**
- * The local Herdr.app space of the repository that holds `folder` (#4067): the one source of the seat space for
- * every placement path. Herdr names a space after its first terminal, not after its folder, so the name and the
- * caller's own space are never read. A space matches when its folder resolves to the same git common directory as
- * `folder`. When several match: the space whose folder is the primary checkout root, then the active space, then
- * the lowest id. Remote spaces never match. No match fails closed with `HerdrSpaceMissingError`.
- */
-export function resolveRepositorySpace(folder: string, options: HerdrCoreOptions = {}): HerdrAppSpace {
-  const target = gitCommonDirectory(folder, options.env);
-  if (target === null) throw new HerdrSpaceMissingError(`No Herdr.app space: ${folder} is not in a git repository.`);
-  const matches = herdrAppList(options).spaces
-    .filter(space => space.machine === null && space.folder !== null && space.folder.trim() !== '')
-    .filter(space => gitCommonDirectory(space.folder!, options.env) === target)
-    .map(space => ({ space, primary: isPrimaryCheckoutRoot(space.folder!, target, options.env) }));
-  if (matches.length === 0) {
-    const root = repositoryRootForError(folder, target, options.env);
-    throw new HerdrSpaceMissingError(`No Herdr.app space has its folder in the repository ${root}. Open a Herdr.app space on ${root}, then retry. No seat started.`);
-  }
-  matches.sort((a, b) => Number(b.primary) - Number(a.primary) || Number(b.space.active) - Number(a.space.active)
-    || (a.space.id < b.space.id ? -1 : a.space.id > b.space.id ? 1 : 0));
-  return matches[0]!.space;
-}
-
-const TAB_SUFFIX = /^(?:[2-9]|[1-9][0-9]+)$/u;
-
-function matchesTabBase(tabName: string | null, base: string): boolean {
-  if (tabName === null) return false;
-  if (tabName === base) return true;
-  return tabName.startsWith(`${base} `) && TAB_SUFFIX.test(tabName.slice(base.length + 1));
-}
-
-function nextTabName(tabs: readonly HerdrAppTab[], base: string): string {
-  const used = new Set(tabs.map(tab => tab.name).filter((name): name is string => name !== null));
-  if (!used.has(base)) return base;
-  let suffix = 2;
-  while (used.has(`${base} ${suffix}`)) suffix += 1;
-  return `${base} ${suffix}`;
-}
-
-/**
- * Choose explicit-ID `pane.split` (into the rightmost pane of an eligible `< 3` pane tab) or `tab.new` (with `<base>`,
- * `<base> 2`, ... fullness suffix). Never produces an untargeted split or relies on focus.
- */
-export function planHerdrPlacement(input: HerdrPlacementPlanInput): HerdrPlacementDecision {
-  for (const preferred of input.preferredTerminals ?? []) {
-    const tab = input.tabs.find(entry => entry.terminals.some(term => term.terminal === preferred));
-    if (tab !== undefined && tab.paneCount < MAX_PANES_PER_TAB && tab.terminals.length > 0) {
-      return { action: 'pane.split', pane: tab.terminals[tab.terminals.length - 1]!.pane, tabId: tab.id, tabName: tab.name };
-    }
-  }
-  if (input.baseTabName !== null) {
-    const existing = input.tabs.find(entry => matchesTabBase(entry.name, input.baseTabName!) && entry.paneCount < MAX_PANES_PER_TAB && entry.terminals.length > 0);
-    if (existing !== undefined) {
-      return { action: 'pane.split', pane: existing.terminals[existing.terminals.length - 1]!.pane, tabId: existing.id, tabName: existing.name };
-    }
-    return { action: 'tab.new', name: nextTabName(input.tabs, input.baseTabName) };
-  }
-  return { action: 'tab.new', name: null };
-}
-
-const PERSISTENT_LOGIN_SHELL_SCRIPT = '"$@"; result=$?; [ ! -t 0 ] || exec "$0" -li; exit "$result"';
-
-/** Keep a foreground shell available after the agent exits, including in a direct Herdr tab split. */
-export function seatLoginShell(argv: readonly string[]): [string, ...string[]] {
-  const shell = process.platform === 'darwin' ? '/bin/zsh' : '/bin/sh';
-  return [shell, '-lic', PERSISTENT_LOGIN_SHELL_SCRIPT, shell, ...argv];
-}
-
-function hasPersistentLoginShell(argv: readonly string[]): boolean {
-  return argv.some((arg, index) => arg === '-lic' && (argv[index + 1] ?? '').includes('exec "$0" -li'));
-}
-
-/**
- * Build the `hc run` argv for an existing-tab split: append `'--', task` when supplied and wrap unwrapped argv in the
- * persistent login shell so the agent gets login PATH and leaves an interactive shell in the target cwd on exit.
- */
-export function prepareSplitArgv(argv: readonly string[], task?: string): readonly [string, ...string[]] {
-  if (argv.length === 0) throw new HerdrCoreError('hc', 'invalid_address', undefined, undefined, 'split argv cannot be empty');
-  const withTask: [string, ...string[]] = task === undefined ? [argv[0]!, ...argv.slice(1)] : [argv[0]!, ...argv.slice(1), '--', task];
-  return hasPersistentLoginShell(argv) ? withTask : seatLoginShell(withTask);
-}
-
-/**
- * Merge locally-placed `hc.run` terminals into `tabs` when Herdr.app has not yet reflected an adopted terminal in
- * `herdr-app ls`, so multi-seat loops never exceed `MAX_PANES_PER_TAB`.
- */
-export function withPendingTabPlacements(
-  tabs: readonly HerdrAppTab[],
-  pending: ReadonlyMap<string, ReadonlySet<string>>,
-): readonly HerdrAppTab[] {
-  if (pending.size === 0) return tabs;
-  return tabs.map(tab => {
-    const added = pending.get(tab.id);
-    if (added === undefined || added.size === 0) return tab;
-    const seen = new Set(tab.terminals.map(entry => entry.terminal));
-    let extra = 0;
-    for (const terminal of added) {
-      if (!seen.has(terminal)) extra += 1;
-    }
-    return extra === 0 ? tab : { ...tab, paneCount: tab.paneCount + extra };
-  });
-}
-
-/** Record a newly placed `hc.run` terminal so back-to-back placements in one run see it before Herdr.app adopts it. */
-export function recordPendingTabPlacement(
-  pending: Map<string, Set<string>>,
-  placement: HerdrSeatPlacement,
-  result: Record<string, unknown> | void,
-): void {
-  if (placement.command !== 'hc.run' || result === undefined || typeof result.terminal !== 'string') return;
-  let terminals = pending.get(placement.tabId);
-  if (terminals === undefined) {
-    terminals = new Set<string>();
-    pending.set(placement.tabId, terminals);
-  }
-  terminals.add(result.terminal);
-}
-
-/**
- * Build the unified seat placement: `hc.run` with `herdr.space` + `herdr.tab` + `--cwd <folder>` when joining an
- * existing `< 3` pane tab (so `hc get --json` reports `terminal.cwd === folder` and the persistent shell starts in
- * `folder`, because `herdr-app do pane.split` takes no directory option), or `herdr-app do tab.new` for a new tab.
- */
-export function buildHerdrSeatPlacement(input: HerdrSeatPlacementInput): HerdrSeatPlacement {
-  const decision = planHerdrPlacement({
-    tabs: input.tabs,
-    baseTabName: input.baseTabName,
-    preferredTerminals: input.preferredTerminals,
-  });
-  if (decision.action === 'pane.split') {
-    if (input.folder.length === 0 || input.folder.includes('\0')) {
-      throw new HerdrCoreError('hc', 'invalid_address', undefined, undefined, 'split cwd is empty or contains a NUL byte');
-    }
-    const targetTab = input.tabs.find(entry => entry.id === decision.tabId);
-    return {
-      command: 'hc.run',
-      space: input.space,
-      tabId: decision.tabId,
-      pane: decision.pane,
-      folder: input.folder,
-      machine: targetTab?.machine ?? null,
-      argv: prepareSplitArgv(input.argv, input.task),
-      tabName: decision.tabName ?? input.baseTabName,
-    };
-  }
-  return {
-    command: 'tab.new',
-    args: {
-      ...(decision.name === null ? {} : { name: decision.name }),
-      space: input.space,
-      folder: input.folder,
-      argv: input.argv,
-      ...(input.task === undefined ? {} : { task: input.task }),
-      ...(input.focus === undefined ? {} : { focus: input.focus }),
-    },
-    tabName: decision.name,
-  };
-}
-
 const HERDR_ID_VALUE = /^[\x21-\x7e]{1,256}$/u;
 
 function validatedLocalHerdrId(id: string, machine: string | null): string {
@@ -920,160 +518,46 @@ function validatedLocalHerdrId(id: string, machine: string | null): string {
   return local;
 }
 
-function hcTabRunArgs(placement: Extract<HerdrSeatPlacement, { readonly command: 'hc.run' }>): string[] {
-  if (placement.folder.length === 0 || placement.folder.includes('\0')) {
+/**
+ * Start a background `hc run` terminal labeled with `herdr.space` and `herdr.tab` for Herdr.app adoption into an
+ * existing `< 3` pane tab. Keeps `hc()` private while validating tab placement fields before spawning.
+ */
+export function hcRunForHerdrTab(
+  input: {
+    readonly space: string;
+    readonly tabId: string;
+    readonly folder: string;
+    readonly machine: string | null;
+    readonly argv: readonly [string, ...string[]];
+  },
+  isValidAddress: (value: string) => boolean,
+  options: HerdrCoreOptions = {},
+): string {
+  if (input.folder.length === 0 || input.folder.includes('\0')) {
     throw new HerdrCoreError('hc', 'invalid_address', undefined, undefined, 'split cwd is empty or contains a NUL byte');
   }
-  const { machine } = placement;
+  const { machine } = input;
   if (machine !== null && (!HERDR_ID_VALUE.test(machine) || machine.startsWith('-') || machine.includes('/'))) {
     throw new HerdrCoreError('hc', 'invalid_address', undefined, undefined, `invalid Herdr machine ${JSON.stringify(machine)}`);
   }
-  if (placement.argv.length === 0) {
+  if (input.argv.length === 0) {
     throw new HerdrCoreError('hc', 'invalid_address', undefined, undefined, 'split argv cannot be empty');
   }
-  const localSpace = validatedLocalHerdrId(placement.space, machine);
-  const localTab = validatedLocalHerdrId(placement.tabId, machine);
-  return [
+  const localSpace = validatedLocalHerdrId(input.space, machine);
+  const localTab = validatedLocalHerdrId(input.tabId, machine);
+  const args = [
     '--bg', '--keep', '--no-parent',
     ...(machine === null ? [] : ['--on', machine]),
-    '--cwd', placement.folder,
+    '--cwd', input.folder,
     '--label', `${HERDR_APP_LABEL.space}=${localSpace}`,
     '--label', `${HERDR_APP_LABEL.tab}=${localTab}`,
-    '--', ...placement.argv,
+    '--', ...input.argv,
   ];
-}
-
-/**
- * Execute one `HerdrSeatPlacement`: `herdr-app do tab.new` for a new tab, or `hc run --bg --keep --no-parent --cwd`
- * labeled with `herdr.space` and `herdr.tab` for Herdr.app adoption into an existing `< 3` pane tab.
- */
-export function executeHerdrSeatPlacement(placement: HerdrSeatPlacement, options: HerdrCoreOptions = {}): Record<string, unknown> {
-  if (placement.command === 'tab.new') return herdrAppDo('tab.new', placement.args, options);
-  const created = hc('run', hcTabRunArgs(placement), options);
-  const validAddress = placement.machine === null ? isHcAddress : isHerdrTerminalAddress;
-  if (!isString(created.address) || !validAddress(created.address) || (created.state !== 'live' && created.state !== 'finished')) {
+  const created = hc('run', args, options);
+  if (!isString(created.address) || !isValidAddress(created.address) || (created.state !== 'live' && created.state !== 'finished')) {
     throw invalidResponse('terminal is missing address or state');
   }
-  return { space: placement.space, tab: placement.tabId, terminal: created.address };
-}
-
-const SHELL_NAMES: ReadonlySet<string> = new Set([
-  'zsh', 'bash', 'sh', 'fish', 'dash', 'ash', 'ksh', 'tcsh', 'csh', 'nu', 'pwsh', 'powershell', 'cmd', 'cmd.exe',
-]);
-
-/** True when hc reports that the foreground process is the terminal's own interactive shell (no foreground job running, #4043). */
-function isShellAtPrompt(terminal: HcTerminal): boolean {
-  if (terminal.pid === null || terminal.foreground === null) return false;
-  if (terminal.foreground.pid !== terminal.pid) return false;
-  const base = terminal.foreground.name.replace(/^-+/u, '').split(/[\\/]/u).at(-1)?.toLowerCase() ?? '';
-  return SHELL_NAMES.has(base);
-}
-
-/** The single seat-terminal mapping for board reads, closeout selection and the observer. */
-export function boardSeatTerminals(terminals: readonly (HcTerminal & { readonly agent: string | null })[]): BoardSeatTerminalReadV1[] {
-  return terminals.filter(terminal => terminal.labels[RH_LABEL.service] === undefined).map(terminal => ({
-    address: terminal.address, name: terminal.name, agent: terminal.agent, state: terminal.state, status: terminal.status?.state ?? null,
-    status_kind: terminal.status?.kind ?? null, status_msg: terminal.status?.msg ?? null, status_ms: terminal.status_ms ?? null,
-    turn: terminal.turn, cwd: terminal.cwd ?? null, foreground_cwd: terminal.foreground?.cwd ?? null, foreground_is_shell: isShellAtPrompt(terminal),
-    where: terminal.labels[HERDR_APP_LABEL.where] ?? null,
-    agent_pid: terminal.foreground?.pid ?? terminal.pid,
-    labels: { seat: terminal.labels[RH_LABEL.seat], issue: terminal.labels[RH_LABEL.issue], pr: terminal.labels[RH_LABEL.pr], parent: terminal.labels[RH_LABEL.parent] },
-  }));
-}
-
-/** The seat terminals of one repository (#1780); the board read, the closeout listing and the watcher start share it. */
-function readRepositorySeats(repositoryId: string, all: boolean, options: HerdrCoreOptions): ReturnType<BoardHostPortsV1['seatTerminals']> {
-  try {
-    // A watcher terminal (#1509) carries the repository and parent labels too, but it is a program, not a seat.
-    const terminals = boardSeatTerminals(hcList({ [RH_LABEL.repository]: repositoryId }, { ...options, all })
-      .map(({ address, agent }) => ({ ...hcGet(address, options), agent })));
-    return { status: 'observed', terminals };
-  } catch (error) {
-    if (error instanceof HerdrCoreError) return { status: 'unavailable', reason: `hc_${error.reason}` };
-    throw error;
-  }
-}
-
-/**
- * Read-only Herdr observation for the private-repository capacity snapshot (#3976).
- * Reads only machine connection state and live repo-harness worker seat labels/status words;
- * never reads terminal text (`hc read`), `status.msg`, `cwd`, `argv`, or `space.folder`.
- * Returns `null` when `hc` is unavailable.
- */
-export function readCapacityHerdrObservation(
-  options: HerdrCoreOptions = {},
-  allowedMachineAliases: readonly string[] = [],
-): CapacityHerdrObservationInput | null {
-  let list: Record<string, unknown>;
-  try {
-    list = hc('ls', [], options);
-  } catch (error) {
-    if (error instanceof HerdrCoreError) return null;
-    throw error;
-  }
-
-  const machines: CapacityHerdrMachineInput[] = [];
-  if (Array.isArray(list.machines)) {
-    for (const entry of list.machines) {
-      if (!isRecord(entry) || !isString(entry.name) || !isString(entry.state)) continue;
-      machines.push({ name: entry.name, online: entry.state === 'connected' });
-    }
-  }
-
-  const allowedMachines = new Set(allowedMachineAliases);
-  const spaceNamesById = new Map<string, string>();
-  try {
-    for (const space of herdrAppList(options).spaces) {
-      if (space.machine === null) {
-        spaceNamesById.set(`/${space.id}`, space.name);
-      } else if (allowedMachines.has(space.machine) && space.id.startsWith(`${space.machine}/`)) {
-        spaceNamesById.set(space.id, space.name);
-      }
-    }
-  } catch (error) {
-    if (!(error instanceof HerdrCoreError)) throw error;
-  }
-
-  const workers: CapacityHerdrWorkerInput[] = [];
-  if (!Array.isArray(list.terminals)) return { machines, workers, local_inventory_complete: false };
-  let localInventoryComplete = true;
-  for (const row of list.terminals) {
-    if (!isRecord(row) || !isString(row.address)) {
-      localInventoryComplete = false;
-      continue;
-    }
-    const terminalAddress = row.address;
-    const separator = terminalAddress.indexOf('/');
-    const machine = separator === -1 ? null : terminalAddress.slice(0, separator);
-    if (machine !== null && !allowedMachines.has(machine)) continue;
-    if (!isHcAddress(terminalAddress.slice(separator + 1)) || (row.state !== 'live' && row.state !== 'finished')) {
-      if (machine === null) localInventoryComplete = false;
-      continue;
-    }
-    if (row.state === 'finished') continue;
-    let detail: HcTerminal;
-    try {
-      detail = ownedTerminal(hc('get', ['--', terminalAddress], options), value => value === terminalAddress);
-    } catch (error) {
-      if (!(error instanceof HerdrCoreError)) throw error;
-      if (machine === null && error.reason !== 'unowned') localInventoryComplete = false;
-      continue;
-    }
-    if (detail.state !== 'live' || detail.labels[RH_LABEL.service] !== undefined) continue;
-    const seat = detail.labels[RH_LABEL.seat];
-    if (seat === undefined || !isWorkerSeat(seat)) continue;
-    const spaceId = detail.labels[HERDR_APP_LABEL.space] ?? null;
-    workers.push({
-      machine,
-      space_id: spaceId,
-      space_name: spaceId === null ? null : (spaceNamesById.get(`${machine ?? ''}/${spaceId}`) ?? null),
-      issue: detail.labels[RH_LABEL.issue] ?? null,
-      status: detail.status?.state ?? null,
-      status_ms: detail.status_ms ?? null,
-    });
-  }
-
-  return { machines, workers, local_inventory_complete: localInventoryComplete };
+  return created.address;
 }
 
 /** Local `t<n>` address, or remote `<machine>/.../t<n>` with non-empty parts, no whitespace/control bytes, and a valid local tail. */
@@ -1090,7 +574,7 @@ function isLocalOrRemoteHcAddress(value: string): boolean {
  * Skips the repo-harness ownership check because a child terminal may carry no repo-harness label, and returns only
  * the candidate parent addresses that have a live child with `die_with_parent: true`.
  */
-function readLiveChildParents(candidates: readonly string[], options: HerdrCoreOptions): BoardLiveChildParentsResultV1 {
+export function hcReadLiveChildParents(candidates: readonly string[], options: HerdrCoreOptions = {}): BoardLiveChildParentsResultV1 {
   try {
     const candidateSet = new Set(candidates.map(address));
     if (candidateSet.size === 0) return { status: 'observed', parents: new Set<string>() };
@@ -1143,313 +627,72 @@ function readLiveChildParents(candidates: readonly string[], options: HerdrCoreO
   }
 }
 
-interface ProcessParent { readonly pid: number; readonly ppid: number }
-type WindowsProcessKernel32 = {
-  readonly symbols: {
-    CreateToolhelp32Snapshot(flags: number, pid: number): bigint;
-    Process32FirstW(snapshot: bigint, entry: ReturnType<typeof ptr>): number;
-    Process32NextW(snapshot: bigint, entry: ReturnType<typeof ptr>): number;
-    CloseHandle(handle: bigint): number;
-  };
-  close(): void;
-};
-interface BoardProcessPorts {
-  readonly platform?: NodeJS.Platform;
-  readonly windowsProcessParents?: () => readonly ProcessParent[] | null;
-  readonly windowsStartTime?: (pid: number) => string | null;
-  readonly openWindowsKernel32?: () => WindowsProcessKernel32;
-  readonly spawnProcess?: (file: string, args: readonly string[], options: SpawnSyncOptionsWithStringEncoding) => SpawnSyncReturns<string>;
-}
-
-function openWindowsProcessKernel32(): WindowsProcessKernel32 {
-  return dlopen('kernel32.dll', {
-    CreateToolhelp32Snapshot: { args: ['u32', 'u32'], returns: 'u64' },
-    Process32FirstW: { args: ['u64', 'ptr'], returns: 'i32' },
-    Process32NextW: { args: ['u64', 'ptr'], returns: 'i32' },
-    CloseHandle: { args: ['u64'], returns: 'i32' },
-  }) as unknown as WindowsProcessKernel32;
-}
-
-function windowsProcessParents(openKernel32: () => WindowsProcessKernel32 = openWindowsProcessKernel32): ProcessParent[] | null {
-  let kernel32: WindowsProcessKernel32;
-  try { kernel32 = openKernel32(); } catch { return null; }
-  const api = kernel32.symbols;
-  try {
-    const snapshot = api.CreateToolhelp32Snapshot(0x00000002, 0); // TH32CS_SNAPPROCESS
-    if (snapshot === 0xffffffffffffffffn) return null; // INVALID_HANDLE_VALUE
-    try {
-      // 64-bit PROCESSENTRY32W: dwSize at byte 0, process ID at 8, parent ID at 32.
-      const entry = new Uint32Array(568 / 4);
-      entry[0] = entry.byteLength;
-      const address = ptr(entry);
-      if (api.Process32FirstW(snapshot, address) === 0) return null;
-      const rows: ProcessParent[] = [];
-      do {
-        const pid = entry[2]!;
-        if (pid !== 0) rows.push({ pid, ppid: entry[8]! });
-      } while (api.Process32NextW(snapshot, address) !== 0);
-      return rows;
-    } finally { api.CloseHandle(snapshot); }
-  } finally { kernel32.close(); }
-}
-
 /**
- * Windows never clears th32ParentProcessID when a parent exits. Keep an edge
- * only when the parent is live in the snapshot and started no later than the child.
+ * Read-only Herdr inventory for the capacity snapshot (#3976). Runs `hc ls` first and invokes `readSpaceNames` only
+ * after `hc ls` succeeds so unavailable `hc` returns `null` without calling `herdr-app`.
  */
-function filterLiveWindowsParents(
-  rows: readonly ProcessParent[],
-  windowsStartTime?: (pid: number) => string | null,
-): ProcessParent[] {
-  const livePids = new Set(rows.map(row => row.pid));
-  const startTimes = new Map<number, bigint | null | 'unreadable'>();
-  const readStartTime = (pid: number): bigint | null | 'unreadable' => {
-    const cached = startTimes.get(pid);
-    if (cached !== undefined) return cached;
-    let result: bigint | null | 'unreadable';
-    try {
-      const identity = readSessionProcessIdentity(pid, { platform: 'win32', windowsStartTime });
-      result = identity === null ? null : (parseWindowsFiletime(identity) ?? 'unreadable');
-    } catch {
-      result = 'unreadable';
+export function hcReadCapacityObservation(
+  options: HerdrCoreOptions,
+  allowedMachineAliases: readonly string[],
+  readSpaceNames: () => ReadonlyMap<string, string>,
+): CapacityHerdrObservationInput | null {
+  let list: Record<string, unknown>;
+  try {
+    list = hc('ls', [], options);
+  } catch (error) {
+    if (error instanceof HerdrCoreError) return null;
+    throw error;
+  }
+
+  const machines: CapacityHerdrMachineInput[] = [];
+  if (Array.isArray(list.machines)) {
+    for (const entry of list.machines) {
+      if (!isRecord(entry) || !isString(entry.name) || !isString(entry.state)) continue;
+      machines.push({ name: entry.name, online: entry.state === 'connected' });
     }
-    startTimes.set(pid, result);
-    return result;
-  };
-  const filtered: ProcessParent[] = [];
-  for (const row of rows) {
-    if (row.ppid < 1 || row.ppid === row.pid || !livePids.has(row.ppid)) continue;
-    const parentStart = readStartTime(row.ppid);
-    if (typeof parentStart !== 'bigint') continue;
-    const childStart = readStartTime(row.pid);
-    if (typeof childStart !== 'bigint' || childStart < parentStart) continue;
-    filtered.push(row);
   }
-  return filtered;
-}
 
-function posixProcessParents(options: HerdrCoreOptions, spawnProcess: NonNullable<BoardProcessPorts['spawnProcess']>): ProcessParent[] | null {
-  const ps = spawnProcess('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8', env: { ...(options.env ?? process.env), LC_ALL: 'C' }, timeout: timeoutOf(options), maxBuffer: MAX_OUTPUT_BYTES });
-  if (ps.error !== undefined || ps.status !== 0) return null;
-  const rows: ProcessParent[] = [];
-  for (const line of ps.stdout.split('\n')) {
-    const match = /^\s*(\d+)\s+(\d+)\s*$/u.exec(line);
-    if (match !== null) rows.push({ pid: Number(match[1]), ppid: Number(match[2]) });
+  const allowedMachines = new Set(allowedMachineAliases);
+  const spaceNamesById = readSpaceNames();
+
+  const workers: CapacityHerdrWorkerInput[] = [];
+  if (!Array.isArray(list.terminals)) return { machines, workers, local_inventory_complete: false };
+  let localInventoryComplete = true;
+  for (const row of list.terminals) {
+    if (!isRecord(row) || !isString(row.address)) {
+      localInventoryComplete = false;
+      continue;
+    }
+    const terminalAddress = row.address;
+    const separator = terminalAddress.indexOf('/');
+    const machine = separator === -1 ? null : terminalAddress.slice(0, separator);
+    if (machine !== null && !allowedMachines.has(machine)) continue;
+    if (!isHcAddress(terminalAddress.slice(separator + 1)) || (row.state !== 'live' && row.state !== 'finished')) {
+      if (machine === null) localInventoryComplete = false;
+      continue;
+    }
+    if (row.state === 'finished') continue;
+    let detail: HcTerminal;
+    try {
+      detail = ownedTerminal(hc('get', ['--', terminalAddress], options), value => value === terminalAddress);
+    } catch (error) {
+      if (!(error instanceof HerdrCoreError)) throw error;
+      if (machine === null && error.reason !== 'unowned') localInventoryComplete = false;
+      continue;
+    }
+    if (detail.state !== 'live' || detail.labels[RH_LABEL.service] !== undefined) continue;
+    const seat = detail.labels[RH_LABEL.seat];
+    if (seat === undefined || !isWorkerSeat(seat)) continue;
+    const spaceId = detail.labels[HERDR_APP_LABEL.space] ?? null;
+    workers.push({
+      machine,
+      space_id: spaceId,
+      space_name: spaceId === null ? null : (spaceNamesById.get(`${machine ?? ''}/${spaceId}`) ?? null),
+      issue: detail.labels[RH_LABEL.issue] ?? null,
+      status: detail.status?.state ?? null,
+      status_ms: detail.status_ms ?? null,
+    });
   }
-  return rows;
-}
 
-/** The board host port (#1505): the seat terminals of one repository with their parent labels (#1780), the hc version, the live-child check (#3738), and the advisor seat send and read (#1756). */
-export function boardHostPorts(options: HerdrCoreOptions = {}, processes: BoardProcessPorts = {}): BoardReapHostPortsV1 {
-  const unavailable = (error: unknown) => {
-    if (error instanceof HerdrCoreError) return { status: 'unavailable', reason: `hc_${error.reason}` } as const;
-    throw error;
-  };
-  const readSeatTerminals = (repositoryId: string, all: boolean) => readRepositorySeats(repositoryId, all, options);
-  return {
-    seatTerminals: (repositoryId) => readSeatTerminals(repositoryId, false),
-    closeoutTerminals: (repositoryId) => readSeatTerminals(repositoryId, true),
-    liveChildParents: (candidates) => readLiveChildParents(candidates, options),
-    hcVersion: () => {
-      try {
-        return { status: 'observed', version: hcVersion(options) };
-      } catch (error) {
-        return unavailable(error);
-      }
-    },
-    advisorSend: (address, text) => {
-      try {
-        return { status: 'sent', ...hcSend(address, text, options) };
-      } catch (error) {
-        return unavailable(error);
-      }
-    },
-    seatRead: (address, lines) => {
-      try {
-        return { status: 'observed', ...hcRead(address, lines, options) };
-      } catch (error) {
-        return unavailable(error);
-      }
-    },
-    childProcessCounts: () => {
-      const windows = (processes.platform ?? process.platform) === 'win32';
-      const rows = windows
-        ? (processes.windowsProcessParents ?? (() => windowsProcessParents(processes.openWindowsKernel32)))()
-        : posixProcessParents(options, processes.spawnProcess ?? spawnSync);
-      if (rows === null) return { status: 'unavailable', reason: windows ? 'windows_process_table_unavailable' : 'ps_unavailable' };
-      const active = windows ? filterLiveWindowsParents(rows, processes.windowsStartTime) : rows;
-      const counts = new Map<number, number>();
-      const childPids = new Map<number, number[]>();
-      for (const { pid, ppid } of active) {
-        counts.set(ppid, (counts.get(ppid) ?? 0) + 1);
-        const list = childPids.get(ppid);
-        if (list === undefined) childPids.set(ppid, [pid]);
-        else list.push(pid);
-      }
-      return { status: 'observed', counts, child_pids: childPids };
-    },
-    closeTerminal: (address) => {
-      try {
-        // hc rm refuses a live terminal, so a kill that did not finish the program keeps the terminal.
-        if (hcGet(address, options).state === 'live' && hcKill(address, options).state !== 'finished') return { status: 'unavailable', reason: 'hc_kill_unfinished' };
-        hcRm(address, options);
-        return { status: 'closed' };
-      } catch (error) {
-        return unavailable(error);
-      }
-    },
-  };
+  return { machines, workers, local_inventory_complete: localInventoryComplete };
 }
-
-/** The attention watcher host port (#1509): watcher terminals by the service label, and send and wait on seat terminals. */
-export function attentionHostPorts(options: HerdrCoreOptions = {}): AttentionHostPortsV1 {
-  const failed = (error: unknown): AttentionHostFailureV1 => {
-    if (error instanceof HerdrCoreError) return { status: 'failed', reason: `hc_${error.reason}`, detail: error.message };
-    throw error;
-  };
-  const scoped = (scope: { readonly repository: number; readonly parent: number }): HcLabels =>
-    ({ ...RH_ATTENTION_SERVICE_LABELS, [RH_LABEL.repository]: String(scope.repository), [RH_LABEL.parent]: String(scope.parent) });
-  const watcher = (terminal: HcTerminal): AttentionWatcherV1 => ({
-    address: terminal.address, state: terminal.state,
-    repository: terminal.labels[RH_LABEL.repository] ?? null, parent: terminal.labels[RH_LABEL.parent] ?? null,
-  });
-  return {
-    ownTerminal: () => {
-      const address = (options.env ?? process.env).HC_TERMINAL_ID;
-      if (address === undefined || address === '') return { status: 'failed', reason: 'not_watcher', detail: 'HC_TERMINAL_ID is not set' };
-      try {
-        const terminal = hcGet(address, options);
-        if (terminal.labels[RH_LABEL.service] !== RH_ATTENTION_SERVICE_LABELS[RH_LABEL.service]) {
-          return { status: 'failed', reason: 'not_watcher', detail: `terminal ${terminal.address} has no attention service label` };
-        }
-        return { status: 'observed', ...watcher(terminal) };
-      } catch (error) { return failed(error); }
-    },
-    watchers: (scope) => {
-      try {
-        const rows = hcList(scope === undefined ? RH_ATTENTION_SERVICE_LABELS : scoped(scope), { ...options, all: true });
-        return { status: 'observed', watchers: rows.map(({ address }) => watcher(hcGet(address, options))) };
-      } catch (error) { return failed(error); }
-    },
-    startWatcher: (scope, cwd, argv) => {
-      // The live orchestrator seat of the repository is the hc parent: hc types a note about the watcher into it when the watcher exits.
-      // Without exactly one live orchestrator terminal the watcher has no parent.
-      const seats = readRepositorySeats(String(scope.repository), false, options);
-      if (seats.status === 'unavailable') return { status: 'failed', reason: seats.reason, detail: 'hc did not list the seat terminals' };
-      const orchestrators = seats.terminals.filter(terminal => terminal.labels.seat === 'orchestrator' && terminal.state === 'live');
-      const parent = orchestrators.length === 1 ? orchestrators[0]!.address : undefined;
-      try {
-        const run = parent === undefined ? { noParent: true } : { parent, outliveParent: true };
-        return { status: 'started', address: hcRun({ argv: [...argv], labels: scoped(scope), cwd, ...run, keep: true }, options).address };
-      } catch (error) { return failed(error); }
-    },
-    send: (terminal, text) => {
-      try { hcSend(terminal, text, options); return { status: 'sent' }; } catch (error) { return failed(error); }
-    },
-    state: (terminal) => {
-      try {
-        const current = hcGet(terminal, options);
-        return { status: 'observed', ended: current.state !== 'live', state: current.status?.state ?? null };
-      } catch (error) { return failed(error); }
-    },
-    wait: (terminal, seconds) => {
-      try {
-        const result = hcWait(terminal, seconds, options);
-        // hc reports `ended: true` for a live terminal that stopped working (reason `status`) as well as for an exit;
-        // the program ended only when the terminal is no longer live.
-        const ended = result.ended && hcGet(terminal, options).state !== 'live';
-        return { status: 'observed', ended, reason: result.reason, state: result.status?.state ?? null };
-      } catch (error) { return failed(error); }
-    },
-    seatTerminals: (repositoryId) => readRepositorySeats(repositoryId, false, options),
-  };
-}
-
-export interface AdvisorTimerHostPortsOptions extends HerdrCoreOptions {
-  /** Short timeout applied only to `advisor-timer start` (`timers(repository)` and `startTimer`). */
-  readonly startTimeoutMs?: number;
-  /** Timeout for `hc send` in `advisor-timer --watch` (defaults to `ADVISOR_TIMER_SEND_TIMEOUT_MS`, > 60 s). */
-  readonly sendTimeoutMs?: number;
-}
-
-/** The repository advisor timer host port (#3762): advisor-timer terminals by service label, live orchestrators, and hc send. */
-export function advisorTimerHostPorts(options: AdvisorTimerHostPortsOptions = {}): AdvisorTimerHostPortsV1 {
-  const startOptions: HerdrCoreOptions = options.startTimeoutMs === undefined
-    ? options
-    : { ...options, timeoutMs: options.startTimeoutMs };
-  const sendTimeoutMs = options.sendTimeoutMs ?? ADVISOR_TIMER_SEND_TIMEOUT_MS;
-  const failed = (error: unknown): AttentionHostFailureV1 => {
-    if (error instanceof HerdrCoreError) return { status: 'failed', reason: `hc_${error.reason}`, detail: error.message };
-    throw error;
-  };
-  const scoped = (repository: number): HcLabels =>
-    ({ ...RH_ADVISOR_TIMER_SERVICE_LABELS, [RH_LABEL.repository]: String(repository) });
-  const timer = (terminal: HcTerminal): AdvisorTimerTerminalV1 => ({
-    address: terminal.address,
-    state: terminal.state,
-    repository: terminal.labels[RH_LABEL.repository] ?? null,
-  });
-  return {
-    ownTerminal: () => {
-      const address = (options.env ?? process.env).HC_TERMINAL_ID;
-      if (address === undefined || address === '') return { status: 'failed', reason: 'not_advisor_timer', detail: 'HC_TERMINAL_ID is not set' };
-      try {
-        const terminal = hcGet(address, options);
-        if (terminal.labels[RH_LABEL.service] !== RH_ADVISOR_TIMER_SERVICE_LABELS[RH_LABEL.service]) {
-          return { status: 'failed', reason: 'not_advisor_timer', detail: `terminal ${terminal.address} has no advisor-timer service label` };
-        }
-        return { status: 'observed', ...timer(terminal) };
-      } catch (error) { return failed(error); }
-    },
-    timers: (repository) => {
-      const timerOptions = repository === undefined ? options : startOptions;
-      try {
-        const rows = hcList(repository === undefined ? RH_ADVISOR_TIMER_SERVICE_LABELS : scoped(repository), { ...timerOptions, all: true });
-        return { status: 'observed', timers: rows.map(({ address }) => timer(hcGet(address, timerOptions))) };
-      } catch (error) { return failed(error); }
-    },
-    liveOrchestratorRepositories: () => {
-      try {
-        const rows = hcList({ [RH_LABEL.seat]: 'orchestrator' }, options);
-        const repositories = [...new Set(
-          rows
-            .map(({ address }) => hcGet(address, options))
-            .filter(entry => entry.state === 'live' && entry.labels[RH_LABEL.service] === undefined)
-            .map(entry => entry.labels[RH_LABEL.repository])
-            .filter((value): value is string => value !== undefined),
-        )];
-        return { status: 'observed', repositories };
-      } catch (error) { return failed(error); }
-    },
-    startTimer: (repository, cwd, argv) => {
-      // One live orchestrator is the hc parent (with --outlive-parent so the timer survives resets and notifies on exit).
-      const seats = readRepositorySeats(String(repository), false, startOptions);
-      if (seats.status === 'unavailable') return { status: 'failed', reason: seats.reason, detail: 'hc did not list the seat terminals' };
-      const orchestrators = seats.terminals.filter(terminal => terminal.labels.seat === 'orchestrator' && terminal.state === 'live');
-      const parent = orchestrators.length === 1 ? orchestrators[0]!.address : undefined;
-      try {
-        const run = parent === undefined ? { noParent: true } : { parent, outliveParent: true };
-        return { status: 'started', address: hcRun({ argv: [...argv], labels: scoped(repository), cwd, ...run, keep: true }, startOptions).address };
-      } catch (error) { return failed(error); }
-    },
-    send: (terminal, text) => {
-      let target: string;
-      try {
-        target = hcGet(terminal, options).address;
-      } catch (error) {
-        // hcGet failed or timed out before hc send ran: nothing was sent.
-        return failed(error);
-      }
-      try {
-        sendToOwnedTerminal(target, text, { ...options, timeoutMs: sendTimeoutMs });
-        return { status: 'sent' };
-      } catch (error) {
-        if (error instanceof HerdrCoreError && error.reason === 'timeout') {
-          return { status: 'unknown', reason: 'hc_send_timeout', detail: error.message };
-        }
-        return failed(error);
-      }
-    },
-  };
-}
-

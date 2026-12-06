@@ -37,7 +37,7 @@ import type { SeatsConfigV1 } from '../../core/board/seats-settings';
 import { busyRepositoryWorkerCount } from '../../core/board/desk';
 import { createAttentionEngineRunner } from '../../effects/board/attention-engine';
 import { AttentionWatchError, attentionLogPath, attentionQuotaWatcher, attentionReviewCollector, runAttentionWindow, serviceTerminalRepository, startAttentionWatch, type AttentionWindowReview } from '../../effects/board/attention-watch';
-import { HerdrSpaceMissingError } from '../../effects/terminal/herdr-core';
+import { HerdrSpaceMissingError } from '../../effects/terminal/herdr-app';
 import { evaluateBoardAttention, renderAttentionText } from '../../core/board/attention';
 import type { AdvisorTimerHostPortsV1, AttentionHostPortsV1, AttentionSentV1 } from '../../core/board/attention-delivery';
 import type { BoardHostPortsV1, BoardReapHostPortsV1, BoardSeatTerminalReadV1, BoardV1 } from '../../core/board/board';

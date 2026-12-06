@@ -41,7 +41,7 @@ import { attentionWatchDoctorCheck } from '../effects/board/attention-watch';
 import { readLocalRepositoryId } from '../effects/board/collect';
 import { isOwnerNotifyConfigured } from '../effects/board/owner-inbox';
 import { githubRemoteRepository } from '../core/board/source';
-import { advisorTimerHostPorts, attentionHostPorts, boardHostPorts } from '../effects/terminal/herdr-core';
+import { advisorTimerHostPorts, attentionHostPorts, boardHostPorts } from '../effects/terminal/herdr-board-ports';
 import { buildFleetCommand } from './commands/fleet';
 import { buildBotsCommand } from './commands/bots';
 import { buildOperatorCommand } from './commands/operator';

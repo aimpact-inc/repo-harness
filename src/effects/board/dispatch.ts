@@ -7,10 +7,11 @@ import { withSeatLine } from '../../core/board/seat-line';
 import { renderBundleLine } from '../../core/board/source';
 import { frontendSeatModelFamily, isWorkerSeat, seatConfigField, seatHostId, type SeatConfigV1, type SeatId } from '../../core/board/seats-settings';
 import {
-  HERDR_APP_NOT_SENT, HERDR_SPACE_MISSING_CODE, HerdrCoreError, HerdrSpaceMissingError, buildHerdrSeatPlacement, executeHerdrSeatPlacement,
+  HERDR_APP_NOT_SENT, HERDR_SPACE_MISSING_CODE, HerdrSpaceMissingError, buildHerdrSeatPlacement, executeHerdrSeatPlacement,
   planHerdrPlacement, recordPendingTabPlacement, resolveRepositorySpace, withPendingTabPlacements,
   type HerdrAppSpace, type HerdrSeatPlacement,
-} from '../terminal/herdr-core';
+} from '../terminal/herdr-app';
+import { HerdrCoreError } from '../terminal/herdr-core';
 import { runInternalHelper } from '../runtime/helper-runner';
 import { recordBoardDispatch } from './autopilot-store';
 import { readQuotaReport } from './quota';

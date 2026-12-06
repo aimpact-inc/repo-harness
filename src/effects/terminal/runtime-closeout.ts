@@ -15,8 +15,9 @@ import { taskSessionKey } from '../git/repository-identity';
 import { readWorktreeRecord, endWorktreeRecord } from '../git/worktree-record';
 import { taskRepository, type TaskRepository } from '../git/task-repository';
 import { withCallerLock } from '../locking/exclusive-directory-lock';
-import { HerdrCoreError, RH_LABEL, RH_NOTIFY_LABELS, RH_ROLE, hcGet, hcKill, hcList, hcRm, hcSend, isHcAddress,
-  type HcLabels, type HcTerminal, type HerdrCoreOptions } from './herdr-core';
+import { HerdrCoreError, hcGet, hcKill, hcList, hcRm, hcSend,
+  type HcTerminal, type HerdrCoreOptions } from './herdr-core';
+import { RH_LABEL, RH_NOTIFY_LABELS, RH_ROLE, isHcAddress, type HcLabels } from './herdr-labels';
 
 /** The socket names the core. A caller terminal lends its identity only to its own core. */
 export function validateHerdrCoreEndpoint(endpoint: HerdrCoreEndpoint): string {

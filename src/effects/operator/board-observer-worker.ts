@@ -15,7 +15,7 @@ import type { BoardParentsReadFailure, BoardReadFailure } from '../../core/opera
 import { BoardCollectError, collectBoardThrough } from '../board/collect';
 import { createKeyedSources, type KeyedSources } from '../board/keyed-sources';
 import { BoardParentsError, collectBoardParents } from '../board/parents';
-import { boardHostPorts } from '../terminal/herdr-core';
+import { boardHostPorts } from '../terminal/herdr-board-ports';
 
 export type BoardWorkerQuery =
   | { readonly kind: 'parents'; readonly repo_root: string }

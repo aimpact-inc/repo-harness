@@ -1,6 +1,7 @@
 // Shared operator reads from the herdr-core selected by HC_SESSION or HC_SOCKET.
 import { HC_MIN_VERSION, hcVersionCheck, type HcVersionCheck } from '../../core/terminal/herdr-pin';
-import { RH_LABEL, RH_ROLE, hcEvents, hcServerStatusAsync, type HcLabels, type HcTerminal } from '../terminal/herdr-core';
+import { hcEvents, hcServerStatusAsync, type HcTerminal } from '../terminal/herdr-core';
+import { RH_LABEL, RH_ROLE, type HcLabels } from '../terminal/herdr-labels';
 
 /** The operator observes task-session terminals only; it never lists unlabeled terminals. */
 export const TASK_SESSION_LABELS: HcLabels = { [RH_LABEL.role]: RH_ROLE.taskSession };

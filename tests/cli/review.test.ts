@@ -18,7 +18,9 @@ import { createReviewAdmission, reviewCampaignKey, type ReviewAdmissionInput } f
 import { readReviewAdmission } from '../../src/effects/admission/admission-store';
 import { gatesDirectoryName } from '../../src/effects/git/repository-identity';
 import * as accountHome from '../../src/effects/runtime/os-account-home';
+import * as herdrBoardPorts from '../../src/effects/terminal/herdr-board-ports';
 import * as herdrCore from '../../src/effects/terminal/herdr-core';
+import { RH_ATTENTION_SERVICE_LABELS, RH_LABEL } from '../../src/effects/terminal/herdr-labels';
 import { publishSeatReceipt, readSeatReceipt } from '../../src/effects/review/review-collect';
 import { hashVerificationPlan } from '../../src/core/evidence/verification-plan';
 import { controlApprovalFixture } from '../helpers/control-approval-fixture';
@@ -815,8 +817,8 @@ async function runCollect(fixture: ReturnType<typeof seatFixture>, agentDir?: st
     argv: terminal.argv === undefined ? piLaunchArgv(fixture.head, seat) : terminal.argv,
     foreground: terminal.foregroundArgv === undefined ? null : { pid: 1, name: terminal.name ?? 'pi', argv: terminal.foregroundArgv, cwd: fixture.cwd },
     labels: { 'repo-harness.seat': seat, 'repo-harness.repository': terminal.repository, 'repo-harness.pr': terminal.pr,
-      [herdrCore.RH_LABEL.agyReview]: terminal.agyBinding } } as never);
-  const ports = spyOn(herdrCore, 'boardHostPorts').mockReturnValue({ closeTerminal: (address: string) => { terminal.closed?.push(address); return { status: 'closed' }; } } as never);
+      [RH_LABEL.agyReview]: terminal.agyBinding } } as never);
+  const ports = spyOn(herdrBoardPorts, 'boardHostPorts').mockReturnValue({ closeTerminal: (address: string) => { terminal.closed?.push(address); return { status: 'closed' }; } } as never);
   const previous = process.env.REPO_HARNESS_GH_BIN;
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
   process.env.REPO_HARNESS_GH_BIN = fixture.gh.bin;
@@ -992,8 +994,8 @@ test('watcher reads a bound Antigravity receipt without GitHub', () => {
   const hc = spyOn(herdrCore, 'hcGet').mockReturnValue({
     address: 't9', name: null, state: 'live', turn: 1, pid: 1, cwd: fixture.cwd, status: { state: 'done' }, reason: null,
     foreground: null,
-    labels: { [herdrCore.RH_LABEL.seat]: 'gatekeeper', [herdrCore.RH_LABEL.pr]: String(PUBLISH_PR),
-      [herdrCore.RH_LABEL.repository]: PUBLISH_REPOSITORY, [herdrCore.RH_LABEL.agyReview]: `${fixture.launch} ${seatPacket()}` },
+    labels: { [RH_LABEL.seat]: 'gatekeeper', [RH_LABEL.pr]: String(PUBLISH_PR),
+      [RH_LABEL.repository]: PUBLISH_REPOSITORY, [RH_LABEL.agyReview]: `${fixture.launch} ${seatPacket()}` },
   });
   try {
     const read = readSeatReceipt({ seat: 't9', prNumber: PUBLISH_PR, repoRoot: fixture.root, ghBin: fixture.gh.bin }, agyReviewSource, Number(PUBLISH_REPOSITORY));
@@ -1627,20 +1629,20 @@ test('publish refuses when the PR and seat have a live auto-collect binding and 
   const seatTerminal = (overrides: Partial<herdrCore.HcTerminal> = {}): herdrCore.HcTerminal => ({
     address: 't9', name: null, state: 'live', turn: 1, pid: 1, status: { state: 'done' }, foreground: null, reason: null,
     argv: piLaunchArgv(PUBLISH_HEAD, 'gatekeeper'),
-    labels: { [herdrCore.RH_LABEL.seat]: 'gatekeeper-light', [herdrCore.RH_LABEL.pr]: String(PUBLISH_PR), [herdrCore.RH_LABEL.repository]: PUBLISH_REPOSITORY },
+    labels: { [RH_LABEL.seat]: 'gatekeeper-light', [RH_LABEL.pr]: String(PUBLISH_PR), [RH_LABEL.repository]: PUBLISH_REPOSITORY },
     ...overrides,
   });
   const watcherTerminal = (reviewFlag: boolean): herdrCore.HcTerminal => ({
     address: 't5', name: null, state: 'live', turn: 1, pid: 2, status: { state: 'working' }, foreground: null, reason: null,
     argv: ['bun', 'rh', 'board', 'attention', '--parent', '3902', '--watch', '--deliver', ...(reviewFlag ? ['--review'] : [])],
-    labels: { ...herdrCore.RH_ATTENTION_SERVICE_LABELS, [herdrCore.RH_LABEL.repository]: PUBLISH_REPOSITORY, [herdrCore.RH_LABEL.parent]: '3902' },
+    labels: { ...RH_ATTENTION_SERVICE_LABELS, [RH_LABEL.repository]: PUBLISH_REPOSITORY, [RH_LABEL.parent]: '3902' },
   });
 
   let activeSeat = seatTerminal();
   let activeWatcher = watcherTerminal(true);
   const listSpy = spyOn(herdrCore, 'hcList').mockImplementation((labels) => {
-    if (labels[herdrCore.RH_LABEL.pr] === String(PUBLISH_PR)) return [{ address: activeSeat.address, name: null, state: activeSeat.state, agent: null }];
-    if (labels[herdrCore.RH_LABEL.service] === 'attention' && labels[herdrCore.RH_LABEL.repository] === PUBLISH_REPOSITORY) {
+    if (labels[RH_LABEL.pr] === String(PUBLISH_PR)) return [{ address: activeSeat.address, name: null, state: activeSeat.state, agent: null }];
+    if (labels[RH_LABEL.service] === 'attention' && labels[RH_LABEL.repository] === PUBLISH_REPOSITORY) {
       return [{ address: activeWatcher.address, name: null, state: activeWatcher.state, agent: null }];
     }
     return [];
@@ -1666,10 +1668,10 @@ test('publish refuses when the PR and seat have a live auto-collect binding and 
     activeSeat = seatTerminal({
       argv: ['/bin/zsh'],
       labels: {
-        [herdrCore.RH_LABEL.seat]: 'gatekeeper',
-        [herdrCore.RH_LABEL.pr]: String(PUBLISH_PR),
-        [herdrCore.RH_LABEL.repository]: PUBLISH_REPOSITORY,
-        [herdrCore.RH_LABEL.agyReview]: `${randomUUID()} ${seatPacket('gatekeeper', PUBLISH_HEAD)}`,
+        [RH_LABEL.seat]: 'gatekeeper',
+        [RH_LABEL.pr]: String(PUBLISH_PR),
+        [RH_LABEL.repository]: PUBLISH_REPOSITORY,
+        [RH_LABEL.agyReview]: `${randomUUID()} ${seatPacket('gatekeeper', PUBLISH_HEAD)}`,
       },
     });
     const agyBlocked = publishFixture();

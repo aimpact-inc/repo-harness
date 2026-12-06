@@ -1,6 +1,8 @@
 import { closeSync, openSync, readdirSync, readFileSync, readSync, realpathSync } from 'fs';
 import { basename, join, resolve } from 'path';
-import { boardHostPorts, hcGet, HerdrCoreError, RH_LABEL, type HcTerminal } from '../terminal/herdr-core';
+import { boardHostPorts } from '../terminal/herdr-board-ports';
+import { hcGet, HerdrCoreError, type HcTerminal } from '../terminal/herdr-core';
+import { RH_LABEL } from '../terminal/herdr-labels';
 import { hcStatusClass } from '../../core/board/desk';
 import { isReviewSeat, type SeatId } from '../../core/board/seats-settings';
 import { piAgentDir } from '../pi-agent-dir';

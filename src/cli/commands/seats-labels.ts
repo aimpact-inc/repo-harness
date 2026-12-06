@@ -8,7 +8,8 @@ import { resolveGitCommonDirectory } from '../../effects/git/common-directory';
 import { gitExecFileSync } from '../../effects/git/runner';
 import { AGY_REVIEW_BINDING_ENV, AGY_REVIEW_LAUNCH_ENV, type AgyReviewBinding } from '../../effects/board/agy-review-session';
 import { canonicalRepoPath, readRepoHarnessRegistryStrictSnapshot, repoCheckoutProbeEnv } from '../../effects/repo-registry';
-import { RH_LABEL, hcLabel, type HcLabels } from '../../effects/terminal/herdr-core';
+import { hcLabel } from '../../effects/terminal/herdr-core';
+import { RH_LABEL, type HcLabels } from '../../effects/terminal/herdr-labels';
 
 const CLI_ENTRY = fileURLToPath(new URL('../index.ts', import.meta.url));
 

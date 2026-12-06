@@ -35,7 +35,8 @@ import { GlobalConfigurationError, mutateGlobalConfiguration, readGlobalConfigur
 import { piAntigravityPackages, piProviderAuthStatus } from '../pi-host-probe';
 import { runProcess } from '../process-runner';
 import { resolveWindowsPathCommand } from '../process-windows-launcher.mjs';
-import { HerdrCoreError, RH_LABEL, hcList } from '../terminal/herdr-core';
+import { HerdrCoreError, hcList } from '../terminal/herdr-core';
+import { RH_LABEL } from '../terminal/herdr-labels';
 import { EFFORT_LEVELS } from '../terminal/task-role-profiles';
 import {
   AGY_CATALOG_CHILD_ARG, AGY_CATALOG_CHILD_MS, CATALOG_RUNTIMES, SEAT_POOL_CHILD_MS, SEAT_POOL_MEMBER_MS,

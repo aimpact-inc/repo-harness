@@ -2,7 +2,7 @@ import { spyOn } from 'bun:test';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import * as herdrCore from '../../src/effects/terminal/herdr-core';
-import { RH_LABEL, RH_NOTIFY_LABELS, RH_ROLE } from '../../src/effects/terminal/herdr-core';
+import { RH_LABEL, RH_NOTIFY_LABELS, RH_ROLE } from '../../src/effects/terminal/herdr-labels';
 import { taskSessionKey } from '../../src/effects/git/repository-identity';
 import { seedReviewAdmissionFixture } from './review-admission-fixture';
 import { startTaskAgent } from '../../src/effects/terminal/task-session';
