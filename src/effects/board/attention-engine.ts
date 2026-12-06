@@ -51,6 +51,8 @@ export interface AttentionEnginePortsV1 {
 
 /** Retry interval for clearable merge refusals (exits 3, 4, 6) and transient merge errors (#3901). */
 export const ENGINE_MERGE_REFUSAL_RETRY_MS = 5 * 60_000;
+/** Short follow-up wake delay when an already-due merge retry loses the single merge slot and no retry wake is scheduled (#4039). */
+export const ENGINE_DUE_MERGE_RETRY_WAKE_MS = 1_000;
 
 export type AttentionEngineActLogV1 =
   | { readonly action: 'relay_fail' | 'relay_ci_red'; readonly pr: number; readonly terminal: string; readonly outcome: 'sent' | 'failed'; readonly detail: string | null }
@@ -266,6 +268,7 @@ export function createAttentionEngineRunner(ports: AttentionEnginePortsV1): Atte
     if (plan.merges.length > 0 && isActive()) {
       let unattempted: EngineMergeV1 | null = null;
       let oldestDueRetry: { readonly candidate: EngineMergeV1; readonly retry_at_ms: number } | null = null;
+      let dueRetryCount = 0;
       for (const candidate of plan.merges) {
         const key = `${candidate.pr}:${candidate.head_sha}`;
         if (permanentMergeKeys.has(key)) {
@@ -282,12 +285,13 @@ export function createAttentionEngineRunner(ports: AttentionEnginePortsV1): Atte
           trackWake(cooldown.retry_at_ms);
           continue;
         }
-        suppressRuleForPr(attention, 'A11', candidate.pr, suppressed);
+        dueRetryCount += 1;
         if (oldestDueRetry === null || cooldown.retry_at_ms < oldestDueRetry.retry_at_ms) {
           oldestDueRetry = { candidate, retry_at_ms: cooldown.retry_at_ms };
         }
       }
       const selected = unattempted ?? oldestDueRetry?.candidate ?? null;
+      const unselectedDueRetry = selected !== null && (unattempted !== null ? dueRetryCount > 0 : dueRetryCount > 1);
       if (selected !== null) {
         const target = selected;
         const key = `${target.pr}:${target.head_sha}`;
@@ -421,6 +425,10 @@ export function createAttentionEngineRunner(ports: AttentionEnginePortsV1): Atte
           if (!repeated) {
             notices.push(Object.freeze({ priority: 'P1', text: `PR #${target.pr} merge failed: ${detail}` }));
           }
+        }
+        // A due retry that lost the single merge slot still needs a prompt wake when the selected attempt scheduled none (#4039).
+        if (unselectedDueRetry && nextWakeAtMs === undefined) {
+          trackWake(nowMs + ENGINE_DUE_MERGE_RETRY_WAKE_MS);
         }
       }
     }

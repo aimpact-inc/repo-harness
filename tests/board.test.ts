@@ -7,7 +7,7 @@ import { boardRestFixture, boardRestPullFixture } from './helpers/board-rest-fix
 import { A12_NO_PR_MS, A13_IDLE_MS, A14_RED_MS, A15_FAIL_MS, A16_QUESTION_MS, A17_BLOCKED_MS, A20_STUCK_MS, STALLED_WORKING_MS, BOARD_PRIORITY_ORDER, BOARD_RULE_PRIORITY, advanceA22ProbeObservations, evaluateBoardAttention, renderAttentionText, type BoardPriority, type BoardRuleId } from '../src/core/board/attention';
 import { ADVISOR_WAKES_PER_DAY, MAX_SENDS_PER_FINDING, RENUDGE_INTERVAL_MS, WINDOW_WITH_WORKERS_MS, WINDOW_WITHOUT_WORKERS_MS, attentionEscalationKey, attentionFindingKey, planAttentionDeliveries, type AttentionHostPortsV1, type AttentionSentV1 } from '../src/core/board/attention-delivery';
 import { planAttentionEngineTick, renderEngineMergeIntegrationStatus } from '../src/core/board/attention-engine';
-import { ENGINE_MERGE_REFUSAL_RETRY_MS, createAttentionEngineRunner, type AttentionEnginePortsV1 } from '../src/effects/board/attention-engine';
+import { ENGINE_DUE_MERGE_RETRY_WAKE_MS, ENGINE_MERGE_REFUSAL_RETRY_MS, createAttentionEngineRunner, type AttentionEnginePortsV1 } from '../src/effects/board/attention-engine';
 import { REVIEW_COLLECT_TICK_MS, WATCHER_COLLECT_BACKOFF_MS, attentionLogPath, attentionQuotaWatcher, attentionWatchDoctorCheck, collectFinishedReviews, runAttentionWindow, serviceTerminalRepository, startAttentionWatch, type ReviewCollectPorts } from '../src/effects/board/attention-watch';
 import { sleepUntilHcEventOrDeadline } from '../src/effects/board/attention-window';
 import { childPidsDigest } from '../src/effects/board/collect-seat-observations';
@@ -9190,13 +9190,15 @@ test('auto-closeout fail-closed on ignored worktree data removes known harness/t
   const withKnownRuntime = makeMergedWorktree('known-runtime', 32, 102);
   for (const rel of [
     '.ai/harness/state/agent-notice',
+    '.ai/harness/state/agent-notice-status',
+    '.ai/harness/state/agent-notice-archimap',
     '.ai/harness/state/circuit-breaker.json',
     '.ai/harness/state/protected-paths.json',
     '.ai/harness/runs/hook-events.jsonl',
-    '.ai/harness/runs/verification-vx-123.log',
-    '.ai/harness/runs/junit/report.xml',
+    '.ai/harness/runs/hook-events.jsonl.archive/1795132800000-12345678-1234-4321-9876-123456789abc.jsonl',
+    '.ai/harness/runs/continuation/attempts.jsonl',
+    '.ai/harness/runs/continuation/attempts.lock',
     '.ai/harness/failures/latest.jsonl',
-    '.ai/harness/checks/change-assessment.latest.json',
     '.ci-affected-tests.json',
     '.codegraph/codegraph.db',
     '.codegraph/daemon.log',
@@ -9206,10 +9208,22 @@ test('auto-closeout fail-closed on ignored worktree data removes known harness/t
     writeFileSync(join(withKnownRuntime, rel), 'runtime\n');
   }
 
+  const withWildcardRuntime = makeMergedWorktree('wildcard-runtime', 35, 105);
+  for (const [rel, body] of [
+    ['.ai/harness/runs/verification-notes.log', 'unverified log\n'],
+    ['.ai/harness/runs/verification-scratch.json', '{"notes":true}\n'],
+    ['.ai/harness/runs/junit/repro.xml', '<testsuite/>\n'],
+    ['.ai/harness/runs/task-agent-outbox/result-1.json', '{"outbox":true}\n'],
+  ] as const) {
+    mkdirSync(join(withWildcardRuntime, rel, '..'), { recursive: true });
+    writeFileSync(join(withWildcardRuntime, rel), body);
+  }
+
   const withUnknownUserFiles = makeMergedWorktree('unknown-user', 33, 103);
-  mkdirSync(join(withUnknownUserFiles, '.ai/harness/runs'), { recursive: true });
+  mkdirSync(join(withUnknownUserFiles, '.ai/harness/runs/continuation'), { recursive: true });
   writeFileSync(join(withUnknownUserFiles, '.ai/harness/runs/hook-events.jsonl'), 'runtime\n');
   writeFileSync(join(withUnknownUserFiles, '.ai/harness/runs/user-notes.txt'), 'keep me\n');
+  writeFileSync(join(withUnknownUserFiles, '.ai/harness/runs/continuation/notes.txt'), 'keep continuation note\n');
   mkdirSync(join(withUnknownUserFiles, '.codegraph'), { recursive: true });
   writeFileSync(join(withUnknownUserFiles, '.codegraph/notes.local'), 'keep me too\n');
 
@@ -9248,11 +9262,25 @@ test('auto-closeout fail-closed on ignored worktree data removes known harness/t
   expect(readFileSync(join(withDistNote, 'dist/repro-notes.txt'), 'utf8')).toBe('handwritten only copy\n');
   expect(existsSync(join(withDistNote, '.ai/harness/active-worktree'))).toBe(true);
 
-  // Known harness/toolchain runtime entries (.ai/harness/{active-worktree,state,runs,failures,checks}, .ci-affected-tests.json, .codegraph, node_modules) do not block unattended closeout.
+  // Fixed-name harness/toolchain runtime entries (including continuation ledger attempts.{jsonl,lock} and real node_modules/) do not block unattended closeout.
   const runtimeResult = await autoCloseout(32);
   expect(runtimeResult.panes).toEqual([{ address: 't2', seat: 'worker', outcome: 'closed', reason: null }]);
   expect(runtimeResult.worktree).toEqual({ path: withKnownRuntime, outcome: 'removed', reason: null, checkout_present: false, branch_present: false });
   expect(existsSync(withKnownRuntime)).toBe(false);
+
+  // Wildcard runtime outputs (runs/verification-*, runs/junit/*.xml, runs/task-agent-outbox/*) still fail closed in unattended mode and preserve bytes.
+  const wildcardResult = await autoCloseout(35);
+  expect(wildcardResult.worktree).toMatchObject({
+    path: withWildcardRuntime, outcome: 'kept', checkout_present: true, branch_present: true,
+  });
+  expect(wildcardResult.worktree.reason).toContain('".ai/harness/runs/verification-notes.log"');
+  expect(wildcardResult.worktree.reason).toContain('".ai/harness/runs/verification-scratch.json"');
+  expect(wildcardResult.worktree.reason).toContain('".ai/harness/runs/junit/repro.xml"');
+  expect(wildcardResult.worktree.reason).toContain('".ai/harness/runs/task-agent-outbox/result-1.json"');
+  expect(readFileSync(join(withWildcardRuntime, '.ai/harness/runs/verification-notes.log'), 'utf8')).toBe('unverified log\n');
+  expect(readFileSync(join(withWildcardRuntime, '.ai/harness/runs/verification-scratch.json'), 'utf8')).toBe('{"notes":true}\n');
+  expect(readFileSync(join(withWildcardRuntime, '.ai/harness/runs/junit/repro.xml'), 'utf8')).toBe('<testsuite/>\n');
+  expect(readFileSync(join(withWildcardRuntime, '.ai/harness/runs/task-agent-outbox/result-1.json'), 'utf8')).toBe('{"outbox":true}\n');
 
   // Unknown ignored user files inside known containers fail closed and preserve file bytes.
   const unknownResult = await autoCloseout(33);
@@ -9260,8 +9288,10 @@ test('auto-closeout fail-closed on ignored worktree data removes known harness/t
     path: withUnknownUserFiles, outcome: 'kept', checkout_present: true, branch_present: true,
   });
   expect(unknownResult.worktree.reason).toContain('".ai/harness/runs/user-notes.txt"');
+  expect(unknownResult.worktree.reason).toContain('".ai/harness/runs/continuation/notes.txt"');
   expect(unknownResult.worktree.reason).toContain('".codegraph/notes.local"');
   expect(readFileSync(join(withUnknownUserFiles, '.ai/harness/runs/user-notes.txt'), 'utf8')).toBe('keep me\n');
+  expect(readFileSync(join(withUnknownUserFiles, '.ai/harness/runs/continuation/notes.txt'), 'utf8')).toBe('keep continuation note\n');
   expect(readFileSync(join(withUnknownUserFiles, '.codegraph/notes.local'), 'utf8')).toBe('keep me too\n');
 
   // Symlinked node_modules/ fails closed and stays intact.
@@ -9501,9 +9531,18 @@ test('attention engine merge refusal cools down exits 3/4/6 so later eligible PR
   const d1 = await deadlineRunner(baseBoard, attention, new Date(t0));
   expect(deadlineAttempts).toEqual([1491]);
   expect(d1.next_wake_at_ms).toBe(t0 + ENGINE_MERGE_REFUSAL_RETRY_MS);
+  const a11Key1491 = attentionFindingKey(attention.findings.find(finding => finding.rule === 'A11' && finding.pull_requests.includes(1491))!);
+  const a11Key1494 = attentionFindingKey(attention.findings.find(finding => finding.rule === 'A11' && finding.pull_requests.includes(1494))!);
   const d2 = await deadlineRunner(baseBoard, attention, new Date(d1.next_wake_at_ms!));
   expect(deadlineAttempts).toEqual([1491, 1494]);
   expect(d2.acts.some(act => act.action === 'merge' && act.pr === 1494 && act.outcome === 'merged')).toBe(true);
+  // Due retry #1491 lost the slot to #1494: do not suppress #1491's A11, and schedule a prompt follow-up wake so #1491 runs next tick.
+  expect(d2.suppressed_finding_keys.has(a11Key1494)).toBe(true);
+  expect(d2.suppressed_finding_keys.has(a11Key1491)).toBe(false);
+  expect(d2.next_wake_at_ms).toBe(d1.next_wake_at_ms! + ENGINE_DUE_MERGE_RETRY_WAKE_MS);
+  const d3 = await deadlineRunner(baseBoard, attention, new Date(d2.next_wake_at_ms!));
+  expect(deadlineAttempts).toEqual([1491, 1494, 1491]);
+  expect(d3.next_wake_at_ms).toBe(d2.next_wake_at_ms! + ENGINE_MERGE_REFUSAL_RETRY_MS);
 
   // Deadline-only wakes with two persistently refused PRs rotate by oldest due retry instead of starving the second PR.
   const rotateAttempts: number[] = [];
@@ -9643,6 +9682,34 @@ test('attention engine keeps incomplete closeouts pending across wakes after err
   expect(i3.acts).toEqual([]);
   expect(i3.notices).toEqual([]);
   expect(ignoredAttempts).toBe(1);
+
+  // An explicit-cleanup ignored prefix does not match the unattended settle guard and continues retrying.
+  let explicitPrefixAttempts = 0;
+  const explicitPrefixRunner = createAttentionEngineRunner({
+    isAutopilotActive: () => true,
+    sendToWorker: () => ({ status: 'sent' }),
+    markPrReady: () => {},
+    mergePr: () => ({ decisions: [], target: null, merge: null, exit_code: 4 }),
+    postIntegrationStatus: () => 'https://example.test/c',
+    closeoutPr: async (pr) => {
+      explicitPrefixAttempts += 1;
+      return {
+        kind: 'repo-harness.board-closeout', pr, merge_commit: 'a'.repeat(40),
+        panes: [{ address: 't7', seat: 'worker', outcome: 'closed', reason: null }],
+        stale_terminals: [],
+        worktree: {
+          path: '/tmp/wt-explicit', outcome: 'kept',
+          reason: 'cleanup blocked by ignored worktree data: ".env". Inspect with git status --ignored before any explicit cleanup.',
+          checkout_present: true, branch_present: true,
+        },
+        codegraph_stop_failures: [], stopped_codegraph_servers: [], hook_summary: null,
+      };
+    },
+    reapSeats: async () => ({ kind: BOARD_REAP_KIND, repository_id: '1186405141', apply: true, observed_at: REPLAY_NOW.toISOString(), seats: [], close_failures: [] }),
+  });
+  await explicitPrefixRunner(boardWithA9, evaluateBoardAttention(boardWithA9));
+  await explicitPrefixRunner(boardNoA9, evaluateBoardAttention(boardNoA9));
+  expect(explicitPrefixAttempts).toBe(2);
 });
 
 test('attention watcher retains undelivered engine pointer notices across missing, replaced, failing, and blocked orchestrators until sent (#3901)', async () => {
