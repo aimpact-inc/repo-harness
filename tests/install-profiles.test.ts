@@ -65,7 +65,7 @@ import { HC_MIN_VERSION } from '../src/core/terminal/herdr-pin';
 import { openHostConfigGate } from '../src/effects/host-config/gate';
 import { observeEntryIdentity, observePathEntry } from '../src/effects/host-config/whole-path';
 import { hostConfigPaths } from '../src/effects/host-config/store';
-import { ownedPath, pathRecordHost, pathRecordIsCurrent, pathRecordKey, readPathRecords, readPathRecordSet } from '../src/effects/host-config/path-records';
+import { ownedPath, pathRecordHost, pathRecordIsCurrent, pathRecordKey, readPathRecords, readPathRecordSet, writePathRecords } from '../src/effects/host-config/path-records';
 import { tomlFragment } from '../src/core/host-config/toml-fragment';
 import { jsonFragment } from '../src/core/host-config/json-fragment';
 
@@ -802,6 +802,37 @@ describe('install selection', () => {
     expect(existsSync(unchanged!)).toBe(false);
     expect(readFileSync(join(edited!, 'SKILL.md'), 'utf-8')).toBe('# user edit\n');
     expect(ownedPath(env, edited!)).not.toBeNull();
+  }));
+
+  test.skipIf(process.platform !== 'darwin')('copy-mode sync refreshes a directory record after the device number changes', () => withHome((env) => {
+    const source = join(env.HOME!, 'package-source');
+    writePath(join(source, 'SKILL.md'), '# managed\n');
+    seedSyncRuntime(source);
+    // A custom root selects copy mode when the link-mode override is absent.
+    env.CODEX_SKILLS_ROOT = join(env.HOME!, '.codex', 'copy-skills');
+    env.REPO_HARNESS_INSTALL_PLUGINS = '';
+    delete env.REPO_HARNESS_LINK_INSTALLED_COPIES;
+    const path = join(env.CODEX_SKILLS_ROOT, 'repo-harness');
+    const sync = () => runSkillSync(env, {
+      REPO_HARNESS_SOURCE_ROOT: source,
+      REPO_HARNESS_RUNTIME_TRANSACTION: mkdtempSync(join(env.HOME!, 'tx-')),
+    });
+    const installed = sync();
+    expect(installed.status, installed.stderr).toBe(0);
+    expect(lstatSync(path).isDirectory()).toBe(true);
+
+    const key = pathRecordKey(env, path);
+    const records = readPathRecords(env);
+    const record = records[key]!;
+    const identity = observeEntryIdentity(path)!;
+    expect(record.identity).toBe(identity);
+    const staleIdentity = identity.replace(/^\d+/u, (device) => String(BigInt(device) + 1n));
+    writePathRecords(env, { ...records, [key]: { ...record, identity: staleIdentity } });
+
+    const refreshed = sync();
+    expect(refreshed.status, refreshed.stderr).toBe(0);
+    expect(lstatSync(path).isDirectory()).toBe(true);
+    expect(ownedPath(env, path)).toEqual({ ...record, identity: observeEntryIdentity(path)! });
   }));
 
   for (const linkedRoot of [false, true]) {
