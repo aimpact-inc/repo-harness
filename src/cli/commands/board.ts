@@ -303,7 +303,7 @@ function reviewEvents(result: ReviewResultV1): LifecycleEvent[] {
 export function closeoutEvents(result: BoardCloseoutV1): LifecycleEvent[] {
   const closed = [...result.panes.map(pane => ({ pane, pr: result.pr })), ...result.stale_terminals.map(pane => ({ pane, pr: null }))]
     .flatMap(({ pane, pr }) => pane.outcome === 'closed' && pane.seat !== null ? [seatEvent('close', pane.seat, { terminal: pane.address, pr })] : []);
-  const hooks = result.hook_summary !== null && result.worktree.checkout_present === false ? [{
+  const hooks = result.hook_summary !== null && result.worktree.path !== null && result.worktree.checkout_present === false ? [{
     kind: 'worktree.hook_summary' as const, worktree_id: basename(result.worktree.path), pr: result.pr, branch: result.hook_summary.branch, counts_by_code: result.hook_summary.counts_by_code,
   }] : [];
   return [...closed, ...hooks];

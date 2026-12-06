@@ -473,7 +473,11 @@ export function createAttentionEngineRunner(ports: AttentionEnginePortsV1): Atte
         const keptForIgnoredData = allPanesClosed
           && result.worktree.outcome === 'kept'
           && isBlockedByIgnoredWorktreeReason(result.worktree.reason);
-        if ((worktreeRemoved || keptForIgnoredData) && allPanesClosed) {
+        const noLinkedWorktree = allPanesClosed
+          && result.worktree.outcome === 'kept'
+          && result.worktree.path === null
+          && result.worktree.checkout_present === false;
+        if ((worktreeRemoved || keptForIgnoredData || noLinkedWorktree) && allPanesClosed) {
           pendingCloseouts.delete(pr);
           const terminalKey = a9Terminals.length > 0
             ? a9Terminals.join(',')
@@ -492,11 +496,7 @@ export function createAttentionEngineRunner(ports: AttentionEnginePortsV1): Atte
         if (!isHandledEngineError(error)) throw error;
         const detail = errorSummary(error);
         acts.push(Object.freeze({ action: 'closeout', pr, outcome: 'failed', detail }));
-        if (a9Terminals.length === 0 && detail.includes('no linked worktree has ')) {
-          pendingCloseouts.delete(pr);
-        } else {
-          pendingCloseouts.set(pr, { last_notice: detail });
-        }
+        pendingCloseouts.set(pr, { last_notice: detail });
         if (prior?.last_notice !== detail) {
           notices.push(Object.freeze({ priority: 'P3', text: `PR #${pr} closeout kept: ${detail}` }));
         }

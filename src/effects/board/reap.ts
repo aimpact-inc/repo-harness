@@ -1,3 +1,4 @@
+import { execFile, type ExecFileException } from 'child_process';
 import { lstatSync, readdirSync, realpathSync, type Stats } from 'fs';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'path';
 import type { BoardLiveChildParentsResultV1, BoardReapHostPortsV1, BoardSeatTerminalReadV1 } from '../../core/board/board';
@@ -5,6 +6,7 @@ import {
   BOARD_REAP_KIND,
   evaluateReapSeat,
   type BoardReapCloseFailureV1,
+  type BoardReapKeepReason,
   type BoardReapResultV1,
   type BoardReapSeatInputV1,
   type BoardReapSeatResultV1,
@@ -12,12 +14,15 @@ import {
   type ReapChildrenObservationV1,
   type ReapForegroundObservationV1,
   type ReapLaunchCwdObservationV1,
+  type ReapMergedPrObservationV1,
   type ReapWorktreesObservationV1,
 } from '../../core/board/reap';
 import { githubRemoteRepository } from '../../core/board/source';
 import { isManagedWorktreePath, managedWorktreeRoot } from '../git/managed-worktree';
+import { withoutRepositorySelectingGitEnv } from '../git/runner';
 import { entries, protectsCwd } from '../state/coordination-worktree-topology';
-import { BoardCollectError, readLocalRepositoryIdAsync } from './collect';
+import { commonDirectory, paneKeepReason } from './closeout';
+import { BoardCollectError, GH_MAX_BUFFER_BYTES, readLocalRepositoryIdAsync, type GhAsyncRunner } from './collect';
 import { readBoardWorkerCapacity } from './attention-autopilot';
 
 export interface BoardReapInput {
@@ -25,6 +30,7 @@ export interface BoardReapInput {
   /** Optional numeric GitHub repository id string when already resolved by the caller. */
   readonly repository_id?: string;
   readonly gh_bin?: string;
+  readonly gh_runner?: GhAsyncRunner;
   readonly host: Pick<BoardReapHostPortsV1, 'seatTerminals' | 'liveChildParents' | 'closeTerminal'>;
   readonly apply: boolean;
   /** `HC_TERMINAL_ID` of the caller: reap never closes its own terminal. */
@@ -286,6 +292,156 @@ async function resolveReapRepositoryId(
   return String(id);
 }
 
+const POSITIVE_PR = /^[1-9][0-9]*$/u;
+const PR_VIEW_TIMEOUT_MS = 30_000;
+
+/** Seat-level guards that still keep a seat even if its bound PR is merged. */
+const SEAT_LEVEL_KEEP_REASONS: ReadonlySet<BoardReapKeepReason> = new Set([
+  'caller_terminal',
+  'seat_label_missing',
+  'seat_not_reapable',
+  'issue_label_invalid',
+  'pr_label_invalid',
+  'not_live',
+  'status_not_reapable',
+  'status_time_unknown',
+  'idle_too_recent',
+]);
+
+type PrMergeLookup =
+  | { readonly status: 'merged' }
+  | { readonly status: 'not_merged' }
+  | { readonly status: 'unavailable'; readonly reason: string };
+
+function boundPrNumber(terminal: BoardSeatTerminalReadV1): number | null {
+  const raw = terminal.labels.pr;
+  return raw !== undefined && POSITIVE_PR.test(raw) ? Number(raw) : null;
+}
+
+function inspectMergedPrPath(
+  rawPath: string,
+  repoCommonDir: string,
+  lstat: (path: string) => Stats,
+): 'missing' | 'clean' | 'unsafe' {
+  const resolved = canonicalizePath(rawPath, lstat);
+  if (resolved.status !== 'resolved') return 'unsafe';
+  try {
+    lstat(resolved.path);
+  } catch (error) {
+    return isMissingCode((error as NodeJS.ErrnoException).code) ? 'missing' : 'unsafe';
+  }
+  return paneKeepReason(resolved.path, repoCommonDir) === null ? 'clean' : 'unsafe';
+}
+
+function isMergedPrCheckoutSafe(
+  terminal: BoardSeatTerminalReadV1,
+  repoCommonDir: string | null,
+  lstat: (path: string) => Stats,
+): boolean {
+  if (repoCommonDir === null) return false;
+  const fg = terminal.foreground_cwd !== undefined && terminal.foreground_cwd !== null && terminal.foreground_cwd !== ''
+    ? terminal.foreground_cwd
+    : null;
+  const launch = terminal.cwd !== null && terminal.cwd !== '' ? terminal.cwd : null;
+  if (fg === null && launch === null) return false;
+  if (fg !== null) {
+    const fgState = inspectMergedPrPath(fg, repoCommonDir, lstat);
+    if (fgState === 'unsafe') return false;
+    if (fgState === 'clean') {
+      if (launch !== null && launch !== fg) {
+        const launchResolved = canonicalizePath(launch, lstat);
+        if (launchResolved.status === 'lstat_error') return false;
+        if (launchResolved.status === 'resolved') {
+          try {
+            lstat(launchResolved.path);
+            if (commonDirectory(launchResolved.path) === repoCommonDir && paneKeepReason(launchResolved.path, repoCommonDir) !== null) {
+              return false;
+            }
+          } catch (error) {
+            if (!isMissingCode((error as NodeJS.ErrnoException).code)) return false;
+          }
+        }
+      }
+      return true;
+    }
+    if (launch === null || launch === fg) return true;
+    const launchState = inspectMergedPrPath(launch, repoCommonDir, lstat);
+    return launchState === 'missing' || launchState === 'clean';
+  }
+  const launchState = inspectMergedPrPath(launch!, repoCommonDir, lstat);
+  return launchState === 'missing' || launchState === 'clean';
+}
+
+function readPrMergeStateAsync(
+  input: Pick<BoardReapInput, 'repo_root' | 'gh_bin' | 'gh_runner'>,
+  env: NodeJS.ProcessEnv,
+  pr: number,
+  cache: Map<number, Promise<PrMergeLookup>>,
+): Promise<PrMergeLookup> {
+  const cached = cache.get(pr);
+  if (cached !== undefined) return cached;
+  const promise = (async (): Promise<PrMergeLookup> => {
+    const args = ['pr', 'view', String(pr), '--json', 'number,state'];
+    let result: { readonly status: number | null; readonly stdout: string; readonly stderr?: string; readonly error?: Error };
+    if (input.gh_runner !== undefined) {
+      result = await input.gh_runner(args);
+    } else {
+      const cleanEnv = withoutRepositorySelectingGitEnv(env);
+      delete cleanEnv.GH_REPO;
+      result = await new Promise((resolve) => {
+        execFile(input.gh_bin ?? cleanEnv.REPO_HARNESS_GH_BIN ?? 'gh', args, {
+          cwd: input.repo_root,
+          env: { ...cleanEnv, GH_HOST: 'github.com' },
+          encoding: 'utf8',
+          timeout: PR_VIEW_TIMEOUT_MS,
+          killSignal: 'SIGKILL',
+          maxBuffer: GH_MAX_BUFFER_BYTES,
+        }, (error: ExecFileException | null, stdout: string, stderr: string) => {
+          if (error === null) resolve({ status: 0, stdout, stderr });
+          else if (typeof error.code === 'number') resolve({ status: error.code, stdout, stderr });
+          else resolve({ status: null, stdout, stderr, error });
+        });
+      });
+    }
+    if (result.error !== undefined || result.status !== 0) {
+      return { status: 'unavailable', reason: result.error?.message ?? `gh pr view exited ${String(result.status)}` };
+    }
+    try {
+      const parsed = JSON.parse(result.stdout) as { number?: unknown; state?: unknown } | null;
+      if (parsed?.number !== pr || typeof parsed.state !== 'string') {
+        return { status: 'unavailable', reason: 'unexpected gh pr view payload' };
+      }
+      return parsed.state === 'MERGED' ? { status: 'merged' } : { status: 'not_merged' };
+    } catch {
+      return { status: 'unavailable', reason: 'invalid gh pr view json' };
+    }
+  })();
+  cache.set(pr, promise);
+  return promise;
+}
+
+async function applyMergedPrObservation(
+  prepared: PreparedSeat,
+  input: Pick<BoardReapInput, 'repo_root' | 'gh_bin' | 'gh_runner'>,
+  env: NodeJS.ProcessEnv,
+  repoCommonDir: string | null,
+  lstat: (path: string) => Stats,
+  prCache: Map<number, Promise<PrMergeLookup>>,
+): Promise<PreparedSeat> {
+  if (prepared.precheck.selected || prepared.precheck.reason === 'child_terminals_unreadable') return prepared;
+  if (SEAT_LEVEL_KEEP_REASONS.has(prepared.precheck.reason)) return prepared;
+  const pr = boundPrNumber(prepared.input.terminal);
+  if (pr === null) return prepared;
+  const lookup = await readPrMergeStateAsync(input, env, pr, prCache);
+  const mergedPr: ReapMergedPrObservationV1 = lookup.status === 'merged'
+    ? { status: 'merged', pr, checkout_safe: isMergedPrCheckoutSafe(prepared.input.terminal, repoCommonDir, lstat) }
+    : lookup.status === 'not_merged'
+      ? { status: 'not_merged', pr }
+      : { status: 'unavailable', pr, reason: lookup.reason };
+  const nextInput: BoardReapSeatInputV1 = { ...prepared.input, merged_pr: mergedPr };
+  return { input: nextInput, precheck: evaluateReapSeat(nextInput) };
+}
+
 /**
  * Plan or apply `rh board reap` for the current repository. Without `apply`, nothing closes.
  * With `apply`, each selected seat and its live `die_with_parent` children are read again immediately
@@ -302,8 +458,17 @@ export async function runBoardReap(input: BoardReapInput): Promise<BoardReapResu
   }
   const observedAt = now();
   const initialWorktrees = readExistingWorktrees(input.repo_root, env, lstat);
-  const prepared = initialRead.terminals.map(terminal =>
-    prepareSeat(terminal, observedAt.getTime(), input.caller_terminal, initialWorktrees, lstat));
+  const repoCommonDir = commonDirectory(input.repo_root);
+  const prCache = new Map<number, Promise<PrMergeLookup>>();
+  const prepared = await Promise.all(initialRead.terminals.map(terminal =>
+    applyMergedPrObservation(
+      prepareSeat(terminal, observedAt.getTime(), input.caller_terminal, initialWorktrees, lstat),
+      input,
+      env,
+      repoCommonDir,
+      lstat,
+      prCache,
+    )));
   const candidates = prepared.filter(entry => entry.precheck.reason === 'child_terminals_unreadable');
   const initialChildren = candidates.length === 0
     ? null
@@ -375,7 +540,14 @@ export async function runBoardReap(input: BoardReapInput): Promise<BoardReapResu
       continue;
     }
     const freshWorktrees = readExistingWorktrees(input.repo_root, env, lstat);
-    const freshPrepared = prepareSeat(freshTerminal, now().getTime(), input.caller_terminal, freshWorktrees, lstat);
+    const freshPrepared = await applyMergedPrObservation(
+      prepareSeat(freshTerminal, now().getTime(), input.caller_terminal, freshWorktrees, lstat),
+      input,
+      env,
+      commonDirectory(input.repo_root),
+      lstat,
+      prCache,
+    );
     const rechecked = freshPrepared.precheck.reason === 'child_terminals_unreadable'
       ? resolveWithChildren(freshPrepared, input.host.liveChildParents([freshTerminal.address]))
       : freshPrepared.precheck;

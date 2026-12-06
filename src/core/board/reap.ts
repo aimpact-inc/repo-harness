@@ -4,19 +4,21 @@ import type { BoardSeatTerminalReadV1 } from './board';
 import { isReviewSeat, isWorkerSeat } from './seats-settings';
 
 /**
- * Pure selection rule for `rh board reap` (#3738): identifies finished live worker and review seats whose bound
- * managed task worktree root is gone. All filesystem, path and worktree facts are collected outside this module
- * and passed in as observations so every failure or unknown value keeps the seat.
+ * Pure selection rule for `rh board reap` (#3738, #4043): identifies finished live worker and review seats whose bound
+ * managed task worktree root is gone or whose bound pull request is merged with a clean, pushed (or missing) checkout.
+ * All filesystem, path, git, GitHub and worktree facts are collected outside this module and passed in as observations
+ * so every failure or unknown value keeps the seat.
  */
 export const BOARD_REAP_KIND = 'repo-harness.board-reap' as const;
 
-export type BoardReapBinding = 'launch_cwd' | 'issue_label';
+export type BoardReapBinding = 'launch_cwd' | 'issue_label' | 'merged_pr';
 
 export type BoardReapKeepReason =
   | 'caller_terminal'
   | 'seat_label_missing'
   | 'seat_not_reapable'
   | 'issue_label_invalid'
+  | 'pr_label_invalid'
   | 'not_live'
   | 'status_not_reapable'
   | 'status_time_unknown'
@@ -29,6 +31,7 @@ export type BoardReapKeepReason =
   | 'launch_cwd_unknown'
   | 'launch_cwd_in_existing_checkout'
   | 'issue_worktree_exists'
+  | 'merged_pr_checkout_unsafe'
   | 'live_child_terminal'
   | 'child_terminals_unreadable'
   | 'terminal_gone';
@@ -70,6 +73,12 @@ export type ReapChildrenObservationV1 =
   | { readonly status: 'observed'; readonly has_live_child: boolean }
   | { readonly status: 'unavailable'; readonly reason: string };
 
+export type ReapMergedPrObservationV1 =
+  | { readonly status: 'none' }
+  | { readonly status: 'merged'; readonly pr: number; readonly checkout_safe: boolean }
+  | { readonly status: 'not_merged'; readonly pr: number }
+  | { readonly status: 'unavailable'; readonly pr: number; readonly reason: string };
+
 export interface BoardReapSeatInputV1 {
   readonly terminal: BoardSeatTerminalReadV1;
   readonly now_ms: number;
@@ -77,6 +86,8 @@ export interface BoardReapSeatInputV1 {
   readonly worktrees: ReapWorktreesObservationV1;
   readonly foreground: ReapForegroundObservationV1;
   readonly launch_cwd: ReapLaunchCwdObservationV1;
+  /** Optional observation for a seat carrying a `repo-harness.pr` label whose managed worktree is not proven gone (#4043). */
+  readonly merged_pr?: ReapMergedPrObservationV1;
   /** Checked last: a missing or unavailable observation keeps the seat with `child_terminals_unreadable`. */
   readonly children?: ReapChildrenObservationV1;
 }
@@ -88,8 +99,8 @@ export type BoardReapSelectionV1 =
       readonly issue: number | null;
       readonly selected: true;
       readonly binding: BoardReapBinding;
-      readonly worktree_root: string;
-      readonly slug: string;
+      readonly worktree_root: string | null;
+      readonly slug: string | null;
       readonly reason: null;
     }
   | {
@@ -134,14 +145,40 @@ function isReapableSeat(seat: string): boolean {
   return isWorkerSeat(seat) || isReviewSeat(seat);
 }
 
+function worktreeGoneKeepReason(
+  issue: number | null,
+  worktrees: ReapWorktreesObservationV1,
+  foreground: ReapForegroundObservationV1,
+  launch_cwd: ReapLaunchCwdObservationV1,
+): BoardReapKeepReason | null {
+  if (foreground.status === 'unknown') return 'foreground_cwd_unknown';
+  if (foreground.status === 'lstat_error') return 'lstat_failed';
+  if (worktrees.status === 'unavailable') return 'worktrees_unreadable';
+  if (foreground.status === 'outside_managed_worktree') return 'checkout_unbound';
+  if (foreground.root_state === 'exists') return 'worktree_exists';
+  if (foreground.root_state === 'lstat_error') return 'lstat_failed';
+
+  if (launch_cwd.status === 'unknown') return 'launch_cwd_unknown';
+  const boundByLaunch = launch_cwd.in_worktree_root;
+  const boundByIssue = issue !== null && foreground.slug.startsWith(`${issue}-`);
+  if (!boundByLaunch && !boundByIssue) return 'checkout_unbound';
+  if (launch_cwd.in_other_existing_checkout) return 'launch_cwd_in_existing_checkout';
+  if (launch_cwd.in_primary_checkout && !boundByIssue) return 'launch_cwd_in_existing_checkout';
+  if (issue !== null && worktrees.slugs.some(slug => slug.startsWith(`${issue}-`))) return 'issue_worktree_exists';
+  return null;
+}
+
 /** Pure selection rule for one repository seat. Every unreadable, unbound or ambiguous condition keeps the seat. */
 export function evaluateReapSeat(input: BoardReapSeatInputV1): BoardReapSelectionV1 {
-  const { terminal, now_ms, caller_terminal, worktrees, foreground, launch_cwd, children } = input;
+  const { terminal, now_ms, caller_terminal, worktrees, foreground, launch_cwd, merged_pr, children } = input;
   const rawSeat = terminal.labels.seat;
   const seat = rawSeat !== undefined && rawSeat !== '' ? rawSeat : null;
   const rawIssue = terminal.labels.issue;
   const validIssue = rawIssue !== undefined && POSITIVE.test(rawIssue);
   const issue = validIssue ? Number(rawIssue) : null;
+  const rawPr = terminal.labels.pr;
+  const validPr = rawPr !== undefined && POSITIVE.test(rawPr);
+  const pr = validPr ? Number(rawPr) : null;
 
   const keep = (reason: BoardReapKeepReason): BoardReapSelectionV1 => Object.freeze({
     address: terminal.address,
@@ -158,25 +195,29 @@ export function evaluateReapSeat(input: BoardReapSeatInputV1): BoardReapSelectio
   if (seat === null) return keep('seat_label_missing');
   if (!isReapableSeat(seat)) return keep('seat_not_reapable');
   if (rawIssue !== undefined && !validIssue) return keep('issue_label_invalid');
+  if (rawPr !== undefined && !validPr) return keep('pr_label_invalid');
   if (terminal.state !== 'live') return keep('not_live');
   if (terminal.status !== 'done' && terminal.status !== 'idle') return keep('status_not_reapable');
   if (terminal.status_ms === null || !Number.isSafeInteger(terminal.status_ms) || terminal.status_ms < 0) return keep('status_time_unknown');
   if (now_ms - terminal.status_ms <= A13_IDLE_MS) return keep('idle_too_recent');
 
-  if (foreground.status === 'unknown') return keep('foreground_cwd_unknown');
-  if (foreground.status === 'lstat_error') return keep('lstat_failed');
-  if (worktrees.status === 'unavailable') return keep('worktrees_unreadable');
-  if (foreground.status === 'outside_managed_worktree') return keep('checkout_unbound');
-  if (foreground.root_state === 'exists') return keep('worktree_exists');
-  if (foreground.root_state === 'lstat_error') return keep('lstat_failed');
+  const worktreeKeep = worktreeGoneKeepReason(issue, worktrees, foreground, launch_cwd);
+  let binding: BoardReapBinding;
+  let worktree_root: string | null;
+  let slug: string | null;
+  if (worktreeKeep === null) {
+    binding = launch_cwd.status === 'observed' && launch_cwd.in_worktree_root ? 'launch_cwd' : 'issue_label';
+    worktree_root = foreground.status === 'managed_worktree' ? foreground.root : null;
+    slug = foreground.status === 'managed_worktree' ? foreground.slug : null;
+  } else if (pr !== null && merged_pr?.status === 'merged' && merged_pr.pr === pr) {
+    if (!merged_pr.checkout_safe) return keep('merged_pr_checkout_unsafe');
+    binding = 'merged_pr';
+    worktree_root = foreground.status === 'managed_worktree' ? foreground.root : null;
+    slug = foreground.status === 'managed_worktree' ? foreground.slug : null;
+  } else {
+    return keep(worktreeKeep);
+  }
 
-  if (launch_cwd.status === 'unknown') return keep('launch_cwd_unknown');
-  const boundByLaunch = launch_cwd.in_worktree_root;
-  const boundByIssue = issue !== null && foreground.slug.startsWith(`${issue}-`);
-  if (!boundByLaunch && !boundByIssue) return keep('checkout_unbound');
-  if (launch_cwd.in_other_existing_checkout) return keep('launch_cwd_in_existing_checkout');
-  if (launch_cwd.in_primary_checkout && !boundByIssue) return keep('launch_cwd_in_existing_checkout');
-  if (issue !== null && worktrees.slugs.some(slug => slug.startsWith(`${issue}-`))) return keep('issue_worktree_exists');
   if (children === undefined || children.status === 'unavailable') return keep('child_terminals_unreadable');
   if (children.has_live_child) return keep('live_child_terminal');
 
@@ -185,9 +226,9 @@ export function evaluateReapSeat(input: BoardReapSeatInputV1): BoardReapSelectio
     seat,
     issue,
     selected: true,
-    binding: boundByLaunch ? 'launch_cwd' : 'issue_label',
-    worktree_root: foreground.root,
-    slug: foreground.slug,
+    binding,
+    worktree_root,
+    slug,
     reason: null,
   });
 }
@@ -198,7 +239,7 @@ export function formatBoardReapText(result: BoardReapResultV1): string {
   return `${result.seats.map((seat) => {
     const label = seat.seat ?? 'unlabeled';
     if (seat.outcome === 'would_close' || seat.outcome === 'closed') {
-      return `${seat.address} (${label}) ${seat.outcome}: ${seat.worktree_root} (${seat.binding})`;
+      return `${seat.address} (${label}) ${seat.outcome}: ${seat.worktree_root ?? 'merged PR'} (${seat.binding})`;
     }
     return `${seat.address} (${label}) kept (${seat.reason ?? 'unknown'})`;
   }).join('\n')}\n${capacity}`;
