@@ -694,6 +694,37 @@ test('a whole-path write checks every destination before it writes any: a refusa
   expect(ran).toBe(false);
 });
 
+function withStaleDevice(identity: string): string {
+  return identity.replace(/^\d+:/u, (device) => `${BigInt(device.slice(0, -1)) + 1n}:`);
+}
+
+test('a device number change refreshes a recorded skill without replacing it, including on rollback', () => {
+  const f = fixture();
+  const paths = hostConfigPaths({ HOME: f.home });
+  const path = join(f.home, '.claude', 'skills', 'herdr');
+  const source = mkdtempSync(join(f.home, 'src-'));
+  writeFileSync(join(source, 'SKILL.md'), 'herdr manual\n');
+  const gate = f.gate();
+  const write = { path, owner: 'core', entry: { type: 'directory' as const, source } };
+  gate.writePaths([write]);
+  const live = observeEntryIdentity(path)!;
+  const ledger = f.ledger();
+  const before = ledger.paths[path];
+  ledger.paths[path] = { ...before, identity: withStaleDevice(live) };
+  const snapshot = Buffer.from(JSON.stringify(ledger));
+  writeFileSync(paths.ledger, snapshot);
+
+  const transaction = mkdtempSync(join(f.home, 'tx-'));
+  expect(gate.planPaths([write]).refusals).toEqual([]);
+  gate.writePaths([write], { transaction });
+  expect(f.ledger().paths[path]).toEqual(before);
+  expect(observeEntryIdentity(path)).toBe(live);
+
+  expect(rollbackHostConfigTransaction(paths, snapshot, transaction).unresolved).toEqual([]);
+  expect(f.ledger().paths[path]).toEqual(ledger.paths[path]);
+  expect(observeEntryIdentity(path)).toBe(live);
+});
+
 test('a whole path is rh\'s only while it is the entry that rh wrote: a same-bytes copy and a re-made directory are the user\'s', () => {
   const f = fixture();
   const claude = join(f.home, '.claude');
@@ -718,6 +749,9 @@ test('a whole path is rh\'s only while it is the entry that rh wrote: a same-byt
   expect({ kind: f.ledger().paths[english].kind, vault: f.vault(f.ledger().paths[english].backup) }).toEqual({ kind: 'replaced', vault: 'rh\n' });
 
   // A copied skill directory with rh's tree is kept; the user moves it aside.
+  const ledger = f.ledger();
+  ledger.paths[skill].identity = withStaleDevice(ledger.paths[skill].identity);
+  writeFileSync(join(f.root, 'ledger.json'), JSON.stringify(ledger));
   renameSync(skill, `${skill}.moved`);
   mkdirSync(skill);
   writeFileSync(join(skill, 'SKILL.md'), 'v1\n');
@@ -1598,10 +1632,15 @@ test.skipIf(process.platform === 'win32')('Antigravity agentsDir enforces root-s
   expect(lstatSync(agentDir).isDirectory()).toBe(true);
   expect(lstatSync(agentsDir).isDirectory()).toBe(true);
 
-  // Clean revert of an untouched file removes agent.md, agentDir, and rh-created empty agentsDir when identities match, preserving ~/.gemini/config.
+  // Clean revert removes the untouched file and empty directories despite the recorded device numbers changing.
   rmSync(agentsDir, { recursive: true, force: true });
   writeFileSync(join(f.root, 'ledger.json'), JSON.stringify({ ...f.ledger(), paths: {}, directories: [], directory_identities: undefined }));
   expect(f.gate().writePaths([{ path: agentFile, owner: 'core', entry: { type: 'file', bytes: agentBytes, mode: 0o600 } }])).toEqual([agentFile]);
+  const stale = f.ledger();
+  for (const directory of [agentDir, agentsDir]) {
+    stale.directory_identities[directory] = withStaleDevice(stale.directory_identities[directory]);
+  }
+  writeFileSync(join(f.root, 'ledger.json'), JSON.stringify(stale));
   expect(f.gate().revertPaths([agentFile]).map((entry) => entry.action)).toEqual(['removed']);
   expect(existsSync(agentFile)).toBe(false);
   expect(existsSync(agentDir)).toBe(false);

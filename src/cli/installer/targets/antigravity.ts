@@ -33,7 +33,7 @@ import {
 } from '../../../effects/host-config/gate';
 import { antigravityDirMatches, partitionPathRecords, pathRecordKey, type PathRecords } from '../../../effects/host-config/path-records';
 import { hostConfigPaths, observeFile, readLedger, readProjectedLedger } from '../../../effects/host-config/store';
-import { observeEntryIdentity } from '../../../effects/host-config/whole-path';
+import { matchesRecordedEntryIdentity, observeEntryIdentity } from '../../../effects/host-config/whole-path';
 import { antigravitySkillRoot } from '../../../effects/host-skill-roots';
 import { requireHome } from '../../../effects/repo-harness-home';
 import { ANTIGRAVITY_GUARD_DENIAL, antigravityHookMatcher } from '../../hook/host-adapter';
@@ -620,7 +620,7 @@ export function planAntigravitySeatAgentRetirement(
     const expected = ledger.directory_identities?.[path];
     if (current === null) {
       directories.push({ path, action: 'release_absent', reason: 'directory already absent; its ownership record goes' });
-    } else if (expected === undefined || current !== expected) {
+    } else if (!matchesRecordedEntryIdentity(current, expected)) {
       directories.push({ path, action: 'release_changed', reason: 'directory identity changed or is unproved; directory kept and its ownership record goes' });
     } else if (readdirSync(path).some(name => !gone.has(join(path, name)))) {
       directories.push({ path, action: 'kept', reason: 'directory holds other entries; kept' });

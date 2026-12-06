@@ -30,12 +30,26 @@ export function sameCommitted(left: PathCommitted | null, right: PathCommitted |
 }
 
 /**
- * The device, file id and birth time of the entry itself (its links not
- * followed): two names of one hard link share it, and a copy has its own.
+ * The device, file id and birth time of the entry itself, without following
+ * links. Keep the device number for comparisons between live observations.
  */
 export function observeEntryIdentity(path: string): string | null {
   const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
   return stat ? `${stat.dev}:${stat.ino}:${stat.birthtimeNs}` : null;
+}
+
+function recordedEntryKey(value: unknown): string | undefined {
+  return typeof value === 'string' ? /^\d+:(\d+:\d+)$/u.exec(value)?.[1] : undefined;
+}
+
+export function isEntryIdentity(value: unknown): value is string {
+  return recordedEntryKey(value) !== undefined;
+}
+
+/** APFS can assign a new device number at mount. A persisted claim uses the file ID and birth time. */
+export function matchesRecordedEntryIdentity(observed: string | null, recorded: string | undefined): boolean {
+  const key = recordedEntryKey(recorded);
+  return key !== undefined && key === recordedEntryKey(observed);
 }
 
 /** The entry that a path record acts on: the file that its user link names, or the key itself. */

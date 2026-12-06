@@ -6,7 +6,7 @@ import type { PathRecord, PathRecordHost } from '../../core/host-config/types';
 import { antigravityAgentRoot, antigravitySkillRoot, hostSkillRoot, stagedSkillRoot, syncSkillRoots } from '../host-skill-roots';
 import { isPathInside } from '../path-containment';
 import { hostConfigPaths, hostPathKey, readLedger, resolveHostPath, writeLedger } from './store';
-import { observeEntryIdentity, pathRecordContentHolds, pathRecordEntry } from './whole-path';
+import { matchesRecordedEntryIdentity, observeEntryIdentity, pathRecordContentHolds, pathRecordEntry } from './whole-path';
 
 /**
  * The ledger's path records: the only ownership record of the whole host paths
@@ -244,7 +244,7 @@ export function pathRecordProof(key: string, record: PathRecord): PathRecordProo
   if (!pathRecordContentHolds(key, record)) return 'changed';
   if ('proof' in record.committed) return 'current';
   if (record.identity === undefined) return 'unproved';
-  return before === record.identity && observeEntryIdentity(entry) === record.identity ? 'current' : 'replaced';
+  return matchesRecordedEntryIdentity(before, record.identity) && observeEntryIdentity(entry) === before ? 'current' : 'replaced';
 }
 
 export function pathRecordIsCurrent(key: string, record: PathRecord): boolean {

@@ -1,5 +1,6 @@
 import { isAbsolute } from 'node:path';
 import type { Sha256 } from '../../core/host-config/types';
+import { isEntryIdentity } from './whole-path';
 
 export const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 export const isSha = (value: unknown): value is Sha256 => typeof value === 'string' && /^sha256:[0-9a-f]{64}$/.test(value);
@@ -32,9 +33,6 @@ export function validPathCommitted(value: unknown): boolean {
   if (value.type !== 'directory') return false;
   return (keys === 'sha256,type' && isSha(value.sha256)) || (keys === 'proof,type' && value.proof === 'herdr-skill-marker');
 }
-
-/** `observeEntryIdentity`: device, file id and birth time. */
-export const isIdentity = (value: unknown): value is string => isText(value) && /^\d+:\d+:\d+$/u.test(value);
 
 /** `created` is a member path that holds the fragment's container: a prefix of its selector. */
 function validCreated(selector: string, created: unknown): boolean {
@@ -69,5 +67,5 @@ export const validRetirement = (value: Record<string, unknown>): boolean => Arra
 export function validDirectoryIdentities(value: Record<string, unknown>): boolean {
   if (value.directory_identities === undefined) return true;
   return isObject(value.directory_identities)
-    && Object.entries(value.directory_identities).every(([directory, identity]) => isAbsolute(directory) && isIdentity(identity));
+    && Object.entries(value.directory_identities).every(([directory, identity]) => isAbsolute(directory) && isEntryIdentity(identity));
 }

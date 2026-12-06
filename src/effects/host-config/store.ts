@@ -15,12 +15,12 @@ import {
   type Sha256,
 } from '../../core/host-config/types';
 import { publishFileByRename, retryWindowsSharingRace } from '../atomic-append';
-import { adoptedIdentity, observeEntryIdentity } from './whole-path';
+import { adoptedIdentity, isEntryIdentity, matchesRecordedEntryIdentity, observeEntryIdentity } from './whole-path';
 import { ensureSelfIgnoringDirectory } from '../self-ignoring-directory';
 import { globalConfigurationPath } from '../configuration/global-configuration';
 import { isPathInside } from '../path-containment';
 import {
-  isIdentity, isObject, isSha, isText, PATH_RECORD_HOSTS, validBaseline, validDirectoryIdentities,
+  isObject, isSha, isText, PATH_RECORD_HOSTS, validBaseline, validDirectoryIdentities,
   validPathCommitted, validRetirement, validTextRecords, validUserPathEntry,
 } from './ledger-validation';
 
@@ -180,7 +180,7 @@ export function removeCreatedDirectories(
     if (expected !== undefined || required) {
       const stat = lstatSync(directory, { throwIfNoEntry: false });
       if (!stat) continue;
-      if (!stat.isDirectory() || expected === undefined || observeEntryIdentity(directory) !== expected) {
+      if (!stat.isDirectory() || !matchesRecordedEntryIdentity(observeEntryIdentity(directory), expected)) {
         // Different file-system object (or unproved when identity is required): preserve it and release the dead claim.
         continue;
       }
@@ -200,7 +200,7 @@ export function removeCreatedDirectories(
 export function validPathRecord(record: unknown): record is PathRecord {
   if (!isObject(record) || !isText(record.owner) || record.owner === '' || !PATH_RECORD_HOSTS.includes(record.host as string)
     || !validBaseline(record.baseline) || !validPathCommitted(record.committed)) return false;
-  if (record.identity !== undefined && !(isIdentity(record.identity) && record.kind !== 'user_managed' && !(isObject(record.committed) && 'proof' in record.committed))) return false;
+  if (record.identity !== undefined && !(isEntryIdentity(record.identity) && record.kind !== 'user_managed' && !(isObject(record.committed) && 'proof' in record.committed))) return false;
   const file = isObject(record.committed) && record.committed.type === 'file';
   // A user link at the key: rh acts on the file that it names, which only a created or replaced file record does.
   if (record.link_target !== undefined && !(isText(record.link_target) && isAbsolute(record.link_target) && file && record.kind !== 'user_managed')) return false;
@@ -229,7 +229,7 @@ export function validToolRecord(record: unknown): boolean {
   if (!isObject(record) || !isObject(record.paths) || !Array.isArray(record.directories)) return false;
   return (record.installed_by === 'rh-install' || record.installed_by === 'rh-bootstrap') && isText(record.version) && record.version !== ''
     && Object.entries(record.paths).every(([path, entry]) => isAbsolute(path) && isObject(entry) && validPathCommitted(entry.committed)
-      && Object.keys(entry).every((key) => key === 'committed' || (key === 'identity' && isIdentity(entry.identity))))
+      && Object.keys(entry).every((key) => key === 'committed' || (key === 'identity' && isEntryIdentity(entry.identity))))
     && record.directories.every((directory) => isText(directory) && isAbsolute(directory))
     && (record.path_entry === undefined || validUserPathEntry(record.path_entry))
     && (record.profile === undefined || (isObject(record.profile) && isText(record.profile.file) && isAbsolute(record.profile.file) && isText(record.profile.inserted) && record.profile.inserted !== ''))

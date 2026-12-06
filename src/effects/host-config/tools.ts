@@ -4,7 +4,7 @@ import { HostConfigError, type HostConfigLedger, type HostPath, type ToolId, typ
 import { listsUserPathEntry, removeUserPathEntry, type UserPathPort, type UserPathValue } from '../../core/host-config/path-entry';
 import { spawnSync } from 'node:child_process';
 import { hostConfigPaths, hostPathKey, observeFile, pathRecordOf, readLedger, removeCreatedDirectories, validToolRecord, writeLedger } from './store';
-import { observeEntryIdentity, observePathEntry, sameCommitted } from './whole-path';
+import { matchesRecordedEntryIdentity, observeEntryIdentity, observePathEntry, sameCommitted } from './whole-path';
 import { retryWindowsSharingRace } from '../atomic-append';
 import { retireThenDestroy, userPathLabel, type RevertStep } from './gate';
 
@@ -199,7 +199,8 @@ function withTool(ledger: HostConfigLedger, tool: ToolId, change: (record: ToolR
 
 /** The entry is still the object that rh wrote (identity) and holds the bytes that rh wrote (content). */
 function isRecordedEntry(key: string, entry: ToolRecord['paths'][string]): boolean {
-  return entry.identity !== undefined && sameCommitted(observePathEntry(key), entry.committed) && observeEntryIdentity(key) === entry.identity;
+  return entry.identity !== undefined && sameCommitted(observePathEntry(key), entry.committed)
+    && matchesRecordedEntryIdentity(observeEntryIdentity(key), entry.identity);
 }
 
 /**
