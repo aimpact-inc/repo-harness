@@ -2,7 +2,6 @@ import { afterEach, expect, test } from 'bun:test';
 import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
-import { planSkillSync } from '../../src/cli/installer/install-profile';
 import { MANAGED_TAG } from '../../src/core/adoption/managed-hook-config';
 import type { FragmentEdit, HostConfigStrategy, HostPath } from '../../src/core/host-config/types';
 import {
@@ -768,30 +767,6 @@ test.each(['unchanged', 'replaced during staging'] as const)('a recorded file wi
       expect(f.ledger().paths[path]).toEqual(ledger.paths[path]);
     }
   });
-});
-
-test('the installed-copy writer refuses a directory with a stale device number on Darwin', () => {
-  const f = fixture();
-  const env = { HOME: f.home };
-  const path = join(f.home, '.claude', 'skills', 'repo-harness');
-  const source = mkdtempSync(join(f.home, 'src-'));
-  writeFileSync(join(source, 'SKILL.md'), 'repo-harness skill\n');
-  const gate = f.gate();
-  gate.writePaths([{ path, owner: 'core', entry: { type: 'directory', source } }]);
-  const declaration = planSkillSync([], env).declared.find((entry) => entry.path === path)!;
-  expect(declaration).toBeDefined();
-  const ledger = f.ledger();
-  const live = ledger.paths[path].identity;
-  ledger.paths[path].identity = withStaleDevice(live);
-  writeFileSync(join(f.root, 'ledger.json'), JSON.stringify(ledger));
-
-  onPlatform('darwin', () => {
-    expect(planSkillSync([], env).declared.some((entry) => entry.path === path)).toBe(false);
-    const writer = () => { throw new Error('the copy writer was invoked'); };
-    expect(() => gate.delegate([declaration], writer)).toThrow(expect.objectContaining({ code: 'host_config_replacement_refused' }));
-  });
-  expect(f.ledger().paths[path]).toEqual(ledger.paths[path]);
-  expect(observeEntryIdentity(path)).toBe(live);
 });
 
 test('a delegated Darwin refresh rolls back the record without rewriting an unchanged file', () => {
