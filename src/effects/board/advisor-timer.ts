@@ -106,7 +106,7 @@ import {
 import {
   checkAdvisorTimerSchedule,
   deliverAutopilotTick,
-  readAutopilotQuotaAuthority,
+  readAutopilotSeatsAndQuota,
   readAutopilotTickState,
   seatQuotaResetLookup,
   type AdvisorTimerTickResultV1,
@@ -1085,9 +1085,9 @@ export function advisorTimerTicker(input: {
 
   const readReadyUnits = input.ports.readReadyUnits ?? (liveWatchHost
     ? async (args: { readonly parent: number; readonly repository: string; readonly terminals: readonly BoardSeatTerminalReadV1[] }) => {
-      const quota = await readAutopilotQuotaAuthority(input.ports.readQuota);
-      if (quota.status !== 'observed') return [];
-      const { seats } = input.ports.readSeats();
+      const { seats: resolvedSeats, quota } = await readAutopilotSeatsAndQuota(input.ports);
+      if (quota.status !== 'observed' || resolvedSeats === null) return [];
+      const { seats } = resolvedSeats;
       const { parent } = readParent({ repo_root: input.repo_root, repository: args.repository, parent: args.parent });
       const plan = planDispatch({
         parent,
@@ -1107,9 +1107,9 @@ export function advisorTimerTicker(input: {
       readonly terminals: readonly BoardSeatTerminalReadV1[];
     }) => {
       if (args.open_issues.every(issue => issue.sub_issues.total > 0)) return [];
-      const quota = await readAutopilotQuotaAuthority(input.ports.readQuota);
-      if (quota.status !== 'observed') return [];
-      const { seats, overrides } = input.ports.readSeats();
+      const { seats: resolvedSeats, quota } = await readAutopilotSeatsAndQuota(input.ports);
+      if (quota.status !== 'observed' || resolvedSeats === null) return [];
+      const { seats, overrides } = resolvedSeats;
       return scanReadyStandaloneIssues({
         repo_root: input.repo_root,
         repository: args.repository,
@@ -1749,9 +1749,9 @@ export function advisorTimerTicker(input: {
         }
       }
 
-      const quota = await readAutopilotQuotaAuthority(input.ports.readQuota);
-      const advisorResetAt = quota.status === 'observed'
-        ? seatQuotaResetLookup(input.ports.readSeats(), quota.report, nowMs)('advisor') ?? null
+      const { seats: resolvedSeats, quota } = await readAutopilotSeatsAndQuota(input.ports);
+      const advisorResetAt = quota.status === 'observed' && resolvedSeats !== null
+        ? seatQuotaResetLookup(resolvedSeats, quota.report, nowMs)('advisor') ?? null
         : null;
       const quotaIssue = autopilotQuotaProblem(quota);
       if (quotaIssue !== null && advisorResetAt === null) {

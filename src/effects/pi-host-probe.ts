@@ -107,6 +107,14 @@ export function antigravityNpmSpec(source: string): RegExpExecArray | null {
   return source.startsWith('npm:') ? ANTIGRAVITY_NPM_SPEC.exec(source.slice(4).trim()) : null;
 }
 
+function cleanPiEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const clean: NodeJS.ProcessEnv = { NO_COLOR: '1', FORCE_COLOR: '0' };
+  for (const [key, value] of Object.entries(env)) {
+    if (value !== undefined) clean[key] = value;
+  }
+  return clean;
+}
+
 /** Package commands run at HOME so project settings cannot supply ownership. */
 export function runPi(
   args: readonly string[],
@@ -120,11 +128,47 @@ export function runPi(
   });
   if (target === null) throw new Error('pi not found on PATH');
   const result = spawnSync(target.command, [...target.args, ...args], {
-    cwd: env.HOME ?? env.USERPROFILE, env: { ...env, NO_COLOR: '1', FORCE_COLOR: '0' },
+    cwd: env.HOME ?? env.USERPROFILE, env: cleanPiEnv(env),
     encoding: 'utf8', timeout: 30_000, maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
   });
   if (result.error || result.status !== 0) throw new Error(`pi ${args.join(' ')} failed: ${result.error?.message || result.stderr.trim() || `exit ${result.status}`}`);
   return stripVTControlCharacters(result.stdout).trim();
+}
+
+/** Confirm provider authentication through Pi's own offline auth check without reading credential files or requesting secrets. */
+export function piProviderAuthStatus(
+  provider: string,
+  env: NodeJS.ProcessEnv = process.env,
+  options?: PiResolutionOptions,
+): 'available' | 'signed_out' | 'unknown' {
+  try {
+    const target = resolvePiPathTarget(env, {
+      ...options,
+      failOnRefusal: true,
+      requireDirectLaunch: true,
+    });
+    if (target === null) return 'unknown';
+    const result = spawnSync(target.command, [...target.args, 'auth', 'check', '--provider', provider, '--json', '--no-refresh'], {
+      cwd: env.HOME ?? env.USERPROFILE,
+      env: cleanPiEnv(env),
+      encoding: 'utf8',
+      timeout: 15_000,
+      maxBuffer: 256 * 1024,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    if (result.error) return 'unknown';
+    const stdout = stripVTControlCharacters(result.stdout ?? '').trim();
+    if (stdout === '') return 'unknown';
+    const parsed: unknown = JSON.parse(stdout);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return 'unknown';
+    const record = parsed as { status?: unknown; provider?: unknown };
+    if (record.provider !== provider) return 'unknown';
+    if (result.status === 0 && record.status === 'ready') return 'available';
+    if (result.status === 1 && record.status === 'not_ready') return 'signed_out';
+    return 'unknown';
+  } catch {
+    return 'unknown';
+  }
 }
 
 interface PiPackageEntry {
@@ -171,6 +215,7 @@ function installedManifest(installedPath: string | undefined): { name?: unknown;
 export interface PiAntigravityPackage {
   readonly source: string;
   readonly installed: boolean;
+  readonly installedPath: string | null;
   readonly version: string | null;
   readonly pin: string | null;
 }
@@ -184,6 +229,12 @@ export function piAntigravityPackages(env: NodeJS.ProcessEnv, options?: PiResolu
     if (!npm && !installed && !ANTIGRAVITY_GIT_SOURCE.test(source)) return [];
     const spec = npm?.[1];
     const version = installed ? manifest.version : null;
-    return [{ source, installed, version: typeof version === 'string' ? version : null, pin: spec && PACKAGE_VERSION.test(spec) ? spec : null }];
+    return [{
+      source,
+      installed,
+      installedPath: installed && installedPath !== undefined ? installedPath : null,
+      version: typeof version === 'string' ? version : null,
+      pin: spec && PACKAGE_VERSION.test(spec) ? spec : null,
+    }];
   });
 }

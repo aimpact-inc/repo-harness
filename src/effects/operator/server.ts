@@ -80,7 +80,7 @@ import {
   seatOverridesWriteRoute,
   seatsSettingsWriteRoute,
 } from './seats-settings-route';
-import { SeatsConfigurationError, readSeatsConfiguration } from '../board/seats-configuration';
+import { SeatsConfigurationError, readSeatsConfigurationAsync } from '../board/seats-configuration';
 import { AgentsConfigurationError } from '../configuration/agents-configuration';
 import type { AgentRuntimesCacheV1 } from '../../core/board/agents-settings';
 import {
@@ -758,7 +758,7 @@ export async function startOperatorServer(
         // The stored seats section is the one authority for the exhaustion line (#2909), so the account states that this
         // route serves agree with the routes that the same section derives.
         const env = options.env ?? process.env;
-        const seatsConfiguration = readSeatsConfiguration(env);
+        const seatsConfiguration = await readSeatsConfigurationAsync(env);
         const exhaustion = seatsConfiguration.seats.routing.exhausted_at_or_above_used;
         const value = await (options.read_quota ?? (() => readQuotaReport(env, exhaustion, { seatsConfiguration })))();
         let report;

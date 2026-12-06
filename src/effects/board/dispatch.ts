@@ -15,6 +15,7 @@ import { runInternalHelper } from '../runtime/helper-runner';
 import { recordBoardDispatch } from './autopilot-store';
 import { readQuotaReport } from './quota';
 import { piExitedWithUnknownProvider, waitForPiSeatStartup, type PiSeatStartupOptions } from './pi-seat-startup';
+import { type AgyProbe } from './seats-catalog';
 import { readSeatsConfigurationWithProbes } from './seats-configuration';
 import { BoardCollectError, readIssueComments, readParent, readRepositoryId, runGhText, type BoardCollectInput } from './collect';
 
@@ -41,6 +42,8 @@ function withSpaceGuard<T>(fn: () => T): T {
 /** Pool probes and account quotas that `runDispatch` collected once for the run. */
 export interface DispatchLaunchPreflight {
   readonly probes: readonly SeatPoolProbe[];
+  readonly agyProbe?: AgyProbe;
+  readonly piAntigravityPath?: string | null;
   readonly quota: SeatAccountQuotas;
   readonly route?: SeatRouteV1;
 }
@@ -333,7 +336,13 @@ export async function runDispatch(input: DispatchInput): Promise<DispatchResultV
     ...(validateSpace === undefined ? {} : { validateSpace }),
     listSpaceTabs,
     placePane: input.ports?.placePane ?? (placement => executeHerdrSeatPlacement(placement, { env })),
-    launch: (seat, labels, cwd, route) => input.launch(seat, labels, cwd, { probes, quota, route }),
+    launch: (seat, labels, cwd, route) => input.launch(seat, labels, cwd, {
+      probes,
+      ...(configuration.agy_probe === undefined ? {} : { agyProbe: configuration.agy_probe }),
+      ...(configuration.pi_antigravity_path === undefined ? {} : { piAntigravityPath: configuration.pi_antigravity_path }),
+      quota,
+      route,
+    }),
     piStartup: { env },
     recordDispatch: input.dry_run ? undefined : () => recordBoardDispatch({ repo_root: input.repo_root }),
   });

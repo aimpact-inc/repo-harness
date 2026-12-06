@@ -38,7 +38,7 @@ import { recordLifecycleEvents } from '../../effects/board/lifecycle-index';
 import { COUNCIL_MEMBERS, parseCouncilMembers } from '../../core/board/planner-consult';
 import { runCouncilConsult } from '../../effects/board/planner-consult';
 import { formatSeatPool, unavailableDefaultSeatReason } from '../../core/board/seat-pool';
-import { applySeatsSettings, readSeatsConfiguration, readSeatsConfigurationForEditing, refreshSeatPool, SeatsConfigurationError, type SeatsConfigurationErrorCode } from '../../effects/board/seats-configuration';
+import { applySeatsSettings, readSeatsConfigurationForEditing, refreshSeatPool, SeatsConfigurationError, type SeatsConfigurationErrorCode } from '../../effects/board/seats-configuration';
 import { SeatsCommandError, consultIssueNumber, labelInput, labelOwnTerminal, selfLabelingArgv, withSeatLabelOptions, type SeatLabelInput } from './seats-labels';
 import { runGhText } from '../../effects/board/collect';
 import { withSeatLine } from '../../core/board/seat-line';
@@ -142,7 +142,7 @@ function formatOwnerOverrideLine(override: SeatLaunchOverrideV1): string {
 }
 
 function renderSeatOverridesText(env: NodeJS.ProcessEnv): string {
-  const { base_seats, overrides } = readSeatsConfiguration(env);
+  const { base_seats, overrides } = readSeatsConfigurationForEditing(env);
   const ids = seatOverrideIds(overrides);
   if (ids.length === 0) return 'No active owner seat overrides.';
   return ids.map(id => {
@@ -258,7 +258,7 @@ export async function addCustomSeat(
   if (!isCustomWorkerSeatId(rawId)) {
     throw new SeatsConfigurationError('seat_id_invalid', 'Custom seat id must match ^worker-[a-z0-9][a-z0-9-]{0,30}$ and cannot be a built-in seat.');
   }
-  const { revision, base_seats } = readSeatsConfiguration(env);
+  const { revision, base_seats } = readSeatsConfigurationForEditing(env);
   if (getSeatConfig(base_seats, rawId) !== null) {
     throw new SeatsConfigurationError('seat_already_exists', `Custom seat ${rawId} already exists. Use rh seats set ${rawId} to change it.`);
   }
@@ -385,7 +385,7 @@ export async function removeCustomSeat(
   if (!isCustomWorkerSeatId(rawId)) {
     throw new SeatsConfigurationError('seat_id_invalid', 'Custom seat id must match ^worker-[a-z0-9][a-z0-9-]{0,30}$ and cannot be a built-in seat.');
   }
-  const { revision, base_seats } = readSeatsConfiguration(env);
+  const { revision, base_seats } = readSeatsConfigurationForEditing(env);
   const before = getSeatConfig(base_seats, rawId);
   if (before === null) {
     throw new SeatsConfigurationError('seat_not_found', `Custom seat ${rawId} is not configured.`);
@@ -579,7 +579,7 @@ export function buildSeatsCommand(loadNotify?: () => Promise<SeatResetNotify>): 
         const reason = ['route-preference', 'provider-unavailable', 'operator-request'].find(value => value === options.reason);
         if (reason === undefined) throw new SeatsCommandError('label_value_invalid', 'Choose route-preference, provider-unavailable or operator-request.');
         const env = process.env;
-        const { revision } = readSeatsConfiguration(env);
+        const { revision } = readSeatsConfigurationForEditing(env);
         const agent = env.REPO_HARNESS_SEAT !== undefined && isSeatId(env.REPO_HARNESS_SEAT) ? env.REPO_HARNESS_SEAT : 'local operator';
         let commentUrl: string | undefined;
         const result = await applySeatsSettings({ expected_revision: revision, selection: { seat: id, selector,
@@ -604,7 +604,7 @@ export function buildSeatsCommand(loadNotify?: () => Promise<SeatResetNotify>): 
     .action(({ json }: { json?: boolean }) => {
       try {
         if (json === true) {
-          const { revision, overrides } = readSeatsConfiguration(process.env);
+          const { revision, overrides } = readSeatsConfigurationForEditing(process.env);
           process.stdout.write(`${JSON.stringify({ protocol: SEAT_OVERRIDES_PROTOCOL, kind: 'seat_overrides', config_revision: revision, overrides }, null, 2)}\n`);
           return;
         }
@@ -663,7 +663,7 @@ export function buildSeatsCommand(loadNotify?: () => Promise<SeatResetNotify>): 
         if (!dryRun && (!resolvedSpace || resolvedSpace.trim() === '')) {
           throw new SeatsCommandError('seat_space_missing', 'No Herdr.app space: pass --space <id>, or run the launch in a terminal that a Herdr.app pane shows.');
         }
-        const { seats: decodedSeats, overrides, enabled_runtimes, probes } = configuredSeats(env);
+        const { seats: decodedSeats, overrides, enabled_runtimes, probes, agy_probe, pi_antigravity_path } = configuredSeats(env);
         const hasCouncilOverride = overrides.council !== undefined;
         const pendingCouncilByTab = new Map<string, Set<string>>();
         const result = await runCouncilConsult({
@@ -684,7 +684,7 @@ export function buildSeatsCommand(loadNotify?: () => Promise<SeatResetNotify>): 
               ...(hasCouncilOverride ? {} : {
                 configuredOverride: resolveCouncilMemberSeat(member, decodedSeats, env, probes === undefined ? undefined : { probes, enabledRuntimes: enabled_runtimes }),
               }),
-              ...(probes === undefined ? {} : { preflight: { probes } }),
+              ...(probes === undefined ? {} : { preflight: { probes, agyProbe: agy_probe, piAntigravityPath: pi_antigravity_path } }),
               prepareFleet: !isDryRun,
               providerUnavailable,
             });

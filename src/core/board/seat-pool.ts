@@ -31,7 +31,7 @@ type ModelStatus = Exclude<SeatPoolReason, 'outside_recommendations' | 'no_model
 const available = (status: SeatPoolReason): boolean => status === 'available';
 
 const installHints = { claude: 'Install Claude Code and add claude to PATH.', codex: 'Install Codex and add codex to PATH.', pi: 'Install Pi and add pi to PATH.', agy: `Install a stable agy release of ${AGY_MINIMUM_VERSION} or later.` };
-const loginHints = { claude: 'Run claude auth login.', codex: 'Run codex login.', pi: '', agy: 'Sign in through agy.' };
+const loginHints = { claude: 'Run claude auth login.', codex: 'Run codex login.', pi: 'Run pi auth login.', agy: 'Sign in through agy.' };
 
 function entryHint(runtime: SeatRuntime, status: ModelStatus): string | null {
   switch (status) {
@@ -56,7 +56,7 @@ export interface SeatPoolRuntimeV1 {
 }
 
 /** Child projection. Catalog detail is limited to checked IDs and the disabled bit. */
-export type PiProviderStatus = 'available' | 'provider_missing' | 'unknown';
+export type PiProviderStatus = 'available' | 'signed_out' | 'provider_missing' | 'unknown';
 
 export interface SeatPoolProbe extends SeatPoolRuntimeV1 {
   readonly piProviders?: Readonly<Partial<Record<string, PiProviderStatus>>>;
@@ -441,7 +441,7 @@ function decodePoolRow(seat: SeatId, value: unknown): SeatPoolRow {
   const entries = table.map(entry => {
     const row = candidates.find(item => isRecord(item) && item.runtime === entry.runtime && item.model === entry.model);
     if (!isRecord(row) || !oneOf(MODEL_STATUSES, row.status)) throw new Error('seat_pool_invalid');
-    if (entry.runtime === 'pi' ? !oneOf(['available', 'pi_on_path', 'provider_unavailable', 'provider_missing', 'not_installed', 'unknown'], row.status)
+    if (entry.runtime === 'pi' ? !oneOf(['available', 'pi_on_path', 'signed_out', 'provider_unavailable', 'provider_missing', 'not_installed', 'unknown'], row.status)
       : row.status === 'pi_on_path' || row.status === 'provider_unavailable' || row.status === 'provider_missing') throw new Error('seat_pool_invalid');
     return poolEntry(entry, row.status === 'pi_on_path' ? 'unknown' : row.status);
   });

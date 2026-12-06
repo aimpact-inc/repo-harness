@@ -18,6 +18,12 @@ export type AgyProbe =
   | { readonly kind: 'available'; readonly installation: ExecutableInstallation; readonly models: readonly AgyCatalogModel[] }
   | { readonly kind: 'not_installed' | 'unsupported' | 'signed_out' | 'catalog_unknown' | 'unknown' };
 
+export interface SeatPoolSnapshot {
+  readonly probes: readonly SeatPoolProbe[];
+  readonly agy_probe?: AgyProbe;
+  readonly pi_antigravity_path?: string | null;
+}
+
 /** The proxy spellings that undici and the Go child read, in both cases a shell may export. */
 const PROXY_ENV = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy'] as const;
 const PROXY_PROTOCOLS: ReadonlySet<string> = new Set(['http:', 'https:', 'socks5:', 'socks5h:']);
@@ -112,6 +118,26 @@ export function readAgyCatalogOffThread(env: NodeJS.ProcessEnv): Promise<AgyProb
     worker.once('message', resolve);
     worker.once('error', () => resolve({ kind: 'unknown' }));
     worker.once('exit', () => resolve({ kind: 'unknown' }));
+  });
+}
+
+/** Run the seat-pool host probe in a worker thread so Operator routes never block the event loop (#4031). */
+export function collectSeatPoolSnapshotOffThread(env: NodeJS.ProcessEnv, includeAgy: boolean): Promise<SeatPoolSnapshot> {
+  const fallback: SeatPoolSnapshot = {
+    probes: [
+      ...CATALOG_RUNTIMES.map(id => emptySeatPoolProbe(id, 'unknown')),
+      ...(includeAgy ? [emptySeatPoolProbe('agy', 'unknown')] : []),
+      emptySeatPoolProbe('pi', 'unknown'),
+    ],
+    ...(includeAgy ? { agy_probe: { kind: 'unknown' } } : {}),
+  };
+  return new Promise((resolve) => {
+    const worker = new Worker(new URL('./seat-pool-thread.ts', import.meta.url), {
+      workerData: { env: { ...env }, includeAgy },
+    });
+    worker.once('message', resolve);
+    worker.once('error', () => resolve(fallback));
+    worker.once('exit', () => resolve(fallback));
   });
 }
 

@@ -26,7 +26,7 @@ export interface AttentionSeatConfiguration {
 }
 
 export interface AttentionQuotaPorts {
-  readonly readQuota: () => QuotaReport | Promise<QuotaReport>;
+  readonly readQuota: (seats?: AttentionSeatConfiguration) => QuotaReport | Promise<QuotaReport>;
   readonly readSeats: () => AttentionSeatConfiguration;
 }
 
@@ -66,6 +66,20 @@ export async function readAutopilotQuotaAuthority(
   } catch (error) {
     return { status: 'unavailable', reason: error instanceof Error ? error.message : String(error) };
   }
+}
+
+/** Read seats once and pass that snapshot into the quota read so one observation never probes hosts twice (#4031). */
+export async function readAutopilotSeatsAndQuota(
+  ports: AttentionQuotaPorts,
+): Promise<{ readonly seats: AttentionSeatConfiguration | null; readonly quota: AutopilotQuotaAuthorityV1 }> {
+  let seats: AttentionSeatConfiguration;
+  try {
+    seats = ports.readSeats();
+  } catch (error) {
+    return { seats: null, quota: { status: 'unavailable', reason: error instanceof Error ? error.message : String(error) } };
+  }
+  const quota = await readAutopilotQuotaAuthority(() => ports.readQuota(seats));
+  return { seats, quota };
 }
 
 export function deliverAutopilotTick(

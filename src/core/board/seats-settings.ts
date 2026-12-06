@@ -340,7 +340,7 @@ const DEFAULT_ROUTING: SeatRoutingV1 = Object.freeze({
   unavailable_pi_providers: Object.freeze([]),
 });
 
-const NON_AGY_ADVISOR_TOOLS: readonly SeatTool[] = Object.freeze(['mcp', 'net', 'read', 'shell'] as const);
+const NON_AGY_ADVISOR_TOOLS: readonly SeatTool[] = Object.freeze(['gh', 'mcp', 'net', 'read', 'shell'] as const);
 
 const NEON_DEEP_STARTERS = Object.freeze({
   pi: Object.freeze({ runtime: 'pi', model: PI_NEON_MODEL, advisor_model: null, effort: 'xhigh', tools: WORKER_TOOLS, fleet: EXPLORER_ONLY_FLEET }),

@@ -1,7 +1,9 @@
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, lstatSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { promisify } from 'node:util';
 import { join } from 'path';
+import { isPiAntigravityAcpModel } from '../../core/board/antigravity-acp-models';
 import {
   decodeEffectiveSeats,
   decodeEffectiveSeatsWithBase,
@@ -13,6 +15,7 @@ import {
   ALLOWED_SEAT_FLEET_ROLES,
   AgySeatSettingsError,
   COUNCIL_TOOLS,
+  DEFAULT_SEATS_CONFIG,
   isCouncilSeat,
   isWorkerSeat,
   seatConfigField,
@@ -26,16 +29,18 @@ import {
 } from '../../core/board/seats-settings';
 import { SeatsConfigMigrationRequiredError } from '../../core/board/seats-settings-migration';
 import { resolveCatalogRoute } from '../../core/board/model-catalog';
-import { AGY_MINIMUM_VERSION, EMPTY_UNAVAILABLE_DEFAULTS, resolveCatalogRouteFromProbes, resolveDefaultSeats, type SeatPoolProbe, type UnavailableDefaultSeats } from '../../core/board/seat-pool';
+import { AGY_MINIMUM_VERSION, EMPTY_UNAVAILABLE_DEFAULTS, MAGPIE_EXTENSION_PATH, resolveCatalogRouteFromProbes, resolveDefaultSeats, type SeatPoolProbe, type UnavailableDefaultSeats } from '../../core/board/seat-pool';
 import { claudeReserved, effectiveGatekeeper, effectiveSeatConfig, seatAccount, seatAccountQuotas, seatState, type SeatAccountQuotas, type SeatRouteV1 } from '../../core/board/seat-routing';
 import { type QuotaAccount } from '../../core/board/quota';
 import { readQuotaReport } from '../../effects/board/quota';
 import { readGlobalConfiguration } from '../../effects/configuration/global-configuration';
+import { piAntigravityPackages } from '../../effects/pi-host-probe';
 import { bunGlobalPackageRoot } from '../installer/skill-projection';
 import { SEAT_ENV, SEAT_REPOSITORY_ENV } from '../../core/board/seat-reset';
 import { isRecord } from '../../core/evidence/is-record';
 import { type CouncilMember } from '../../core/board/planner-consult';
-import { collectSeatPoolProbes, enabledRuntimesOf, probeAgySeat, SeatsConfigurationError, type SeatsConfiguration } from '../../effects/board/seats-configuration';
+import { type AgyProbe } from '../../effects/board/seats-catalog';
+import { collectSeatPoolSnapshot, enabledRuntimesOf, probeAgySeat, SeatsConfigurationError, type SeatsConfiguration } from '../../effects/board/seats-configuration';
 import { checkAntigravityHooks } from '../installer/targets/antigravity';
 import { resolveAntigravityRepository } from '../hook/host-adapter';
 import { EDIT_GUARD_SCOPE_SECTION } from '../hook/session-context';
@@ -51,7 +56,7 @@ export function plannedGatekeeper(route: SeatRouteV1): Exclude<SeatRouteV1, { id
  * account of the launched seat has no fresh weekly reading (missing, unreadable or stale capture), so its mode is unknown.
  */
 export async function quotaCheckedSeat(id: LaunchSeatId, seats: SeatsConfigV1, configured: SeatConfigV1, env: NodeJS.ProcessEnv,
-  ownerException: string | undefined, overrides?: SeatOverridesV1, prefetchedQuota?: SeatAccountQuotas, seatsConfiguration?: SeatsConfiguration): Promise<{
+  ownerException: string | undefined, overrides?: SeatOverridesV1, prefetchedQuota?: SeatAccountQuotas, seatsConfiguration?: SeatsConfiguration, agyProbe?: AgyProbe): Promise<{
   readonly id: LaunchSeatId | 'gatekeeper-fallback'; readonly seat: SeatConfigV1; readonly modeKnown: boolean;
   /** The Claude mode that `effectiveSeatConfig` read for this launch (#3091). */
   readonly claudeSaving: boolean;
@@ -66,6 +71,7 @@ export async function quotaCheckedSeat(id: LaunchSeatId, seats: SeatsConfigV1, c
     const report = await readQuotaReport(env, seats.routing.exhausted_at_or_above_used, {
       extraAccounts,
       ...(seatsConfiguration === undefined ? {} : { seatsConfiguration }),
+      ...(agyProbe === undefined ? {} : { agyProbe }),
     });
     quota = seatAccountQuotas(report.accounts, seats.routing);
   }
@@ -144,6 +150,38 @@ export function installedPiExtension(env: NodeJS.ProcessEnv): string {
 }
 
 /**
+ * The installed Pi provider extension path for isolated `--no-extensions` review seats (#4031).
+ * Magpie lives at `<agentDir>/extensions/magpie.ts`; `pi-antigravity-acp-provider` loads from its installed package path.
+ */
+export function installedPiProviderExtension(
+  model: string | null,
+  env: NodeJS.ProcessEnv,
+  cachedAntigravityPath?: string | null,
+): string | undefined {
+  if (model === null) return undefined;
+  if (model.startsWith('magpie/')) {
+    const agentDirectory = env.PI_CODING_AGENT_DIR || join(env.HOME ?? homedir(), '.pi', 'agent');
+    const extensionPath = join(agentDirectory, MAGPIE_EXTENSION_PATH);
+    try {
+      return lstatSync(extensionPath, { throwIfNoEntry: false })?.isFile() === true ? extensionPath : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  if (isPiAntigravityAcpModel(model)) {
+    if (cachedAntigravityPath !== undefined) return cachedAntigravityPath ?? undefined;
+    const { HOME, USERPROFILE, PATH, Path, PATHEXT, PI_CODING_AGENT_DIR, LOCALAPPDATA, APPDATA } = env;
+    try {
+      return piAntigravityPackages({ HOME, USERPROFILE, PATH, Path, PATHEXT, PI_CODING_AGENT_DIR, LOCALAPPDATA, APPDATA })
+        .find(entry => entry.installed)?.installedPath ?? undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+/**
  * Carbon uses native `agy` unless the stored council runtime is `pi`. Fable uses Claude.
  * Astra uses Codex unless the stored council runtime is `pi`.
  * When `seats.council` is unset and probes are supplied, resolve from the detected hosts and fail closed (#4031).
@@ -188,7 +226,12 @@ export function resolveCouncilMemberSeat(
   };
 }
 
-export function configuredSeats(env: NodeJS.ProcessEnv, providedProbes?: readonly SeatPoolProbe[]): {
+export function configuredSeats(
+  env: NodeJS.ProcessEnv,
+  providedProbes?: readonly SeatPoolProbe[],
+  providedAgyProbe?: AgyProbe,
+  providedPiAntigravityPath?: string | null,
+): {
   revision: string;
   config: Record<string, unknown>;
   seats: SeatsConfigV1;
@@ -198,6 +241,8 @@ export function configuredSeats(env: NodeJS.ProcessEnv, providedProbes?: readonl
   enabled_runtimes: readonly string[];
   unavailable_defaults: UnavailableDefaultSeats;
   probes?: readonly SeatPoolProbe[];
+  agy_probe?: AgyProbe;
+  pi_antigravity_path?: string | null;
 } {
   let config: Record<string, unknown>;
   let revision: string;
@@ -210,14 +255,25 @@ export function configuredSeats(env: NodeJS.ProcessEnv, providedProbes?: readonl
         revision, config, seats: resolved.seats, base_seats: resolved.base_seats, overrides: resolved.overrides,
         pool_overrides: resolved.pool_overrides, enabled_runtimes, unavailable_defaults: EMPTY_UNAVAILABLE_DEFAULTS,
         ...(providedProbes === undefined ? {} : { probes: providedProbes }),
+        ...(providedAgyProbe === undefined ? {} : { agy_probe: providedAgyProbe }),
+        ...(providedPiAntigravityPath === undefined ? {} : { pi_antigravity_path: providedPiAntigravityPath }),
       };
     }
-    const probes = providedProbes ?? collectSeatPoolProbes(env, enabled_runtimes.includes(seatHostId('agy')));
-    const defaults = resolveDefaultSeats(probes, { enabledRuntimes: enabled_runtimes });
-    const resolved = decodeEffectiveSeatsWithBase(config, defaults.seats);
+    const snapshot = providedProbes === undefined
+      ? collectSeatPoolSnapshot(env, enabled_runtimes.includes(seatHostId('agy')))
+      : {
+        probes: providedProbes,
+        ...(providedAgyProbe === undefined ? {} : { agy_probe: providedAgyProbe }),
+        ...(providedPiAntigravityPath === undefined ? {} : { pi_antigravity_path: providedPiAntigravityPath }),
+      };
+    const defaults = resolveDefaultSeats(snapshot.probes, { enabledRuntimes: enabled_runtimes });
+    const resolved = decodeEffectiveSeatsWithBase(config, defaults.seats, false, DEFAULT_SEATS_CONFIG);
     return {
       revision, config, seats: resolved.seats, base_seats: resolved.base_seats, overrides: resolved.overrides,
-      pool_overrides: resolved.pool_overrides, enabled_runtimes, unavailable_defaults: defaults.unavailable, probes,
+      pool_overrides: resolved.pool_overrides, enabled_runtimes, unavailable_defaults: defaults.unavailable,
+      probes: snapshot.probes,
+      ...(snapshot.agy_probe === undefined ? {} : { agy_probe: snapshot.agy_probe }),
+      ...(snapshot.pi_antigravity_path === undefined ? {} : { pi_antigravity_path: snapshot.pi_antigravity_path }),
     };
   } catch (error) {
     if (error instanceof SeatsConfigMigrationRequiredError || error instanceof AgySeatSettingsError || error instanceof SeatsConfigurationError) throw error;
@@ -237,9 +293,15 @@ export function checkAgySeatConfig(id: SeatId, config: Record<string, unknown>, 
   }
 }
 
-export function checkedAgyRuntime(id: SeatId, config: Record<string, unknown>, seat: SeatConfigV1, env: NodeJS.ProcessEnv) {
+export function checkedAgyRuntime(
+  id: SeatId,
+  config: Record<string, unknown>,
+  seat: SeatConfigV1,
+  env: NodeJS.ProcessEnv,
+  existingProbe?: AgyProbe,
+) {
   checkAgySeatConfig(id, config, seat);
-  const probe = probeAgySeat(env);
+  const probe = existingProbe ?? probeAgySeat(env);
   const field = seatConfigField(id, 'model');
   switch (probe.kind) {
     case 'not_installed': throw new SeatsCommandError('seat_runtime_missing', `Install agy before launching the ${id}. See ${field}.`);

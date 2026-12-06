@@ -594,7 +594,30 @@ describe('magpie readiness', () => {
       await server.stop(true);
       fs.mkdirSync(path.join(fixture.home, '.pi', 'agent', 'extensions'), { recursive: true });
       fs.writeFileSync(path.join(fixture.home, '.pi', 'agent', 'extensions', 'magpie.ts'), '');
-      writePathCommand(fixture.root, fixture.fakeBin, 'pi', '#!/bin/sh\nexit 0\n', '@exit /b 0\r\n');
+      const zaiStateFile = path.join(fixture.root, 'zai-state.txt');
+      fs.writeFileSync(zaiStateFile, 'ready');
+      const piBody = `
+const fs = require('node:fs');
+const args = process.argv.slice(2).join(' ');
+if (args === 'list') { console.log('No packages installed.'); process.exit(0); }
+if (args === 'auth check --provider zai --json --no-refresh') {
+  const ready = fs.readFileSync(${JSON.stringify(zaiStateFile)}, 'utf8').trim() === 'ready';
+  console.log(JSON.stringify(ready ? { status: 'ready', provider: 'zai', authType: 'api_key' } : { status: 'not_ready', provider: 'zai', reason: 'credentials_not_configured' }));
+  process.exit(ready ? 0 : 1);
+}
+process.exit(0);
+`;
+      if (process.platform === 'win32') {
+        const piPkg = path.join(fixture.fakeBin, 'node_modules', '@earendil-works', 'pi-coding-agent');
+        fs.mkdirSync(piPkg, { recursive: true });
+        fs.writeFileSync(path.join(piPkg, 'package.json'), JSON.stringify({ name: '@earendil-works/pi-coding-agent', version: '1.5.0', bin: { pi: 'pi.cjs' } }));
+        fs.writeFileSync(path.join(piPkg, 'pi.cjs'), piBody);
+        fs.writeFileSync(path.join(fixture.fakeBin, 'pi.cmd'), `@"${process.execPath}" "%~dp0node_modules\\@earendil-works\\pi-coding-agent\\pi.cjs" %*\r\n`);
+      } else {
+        const piScript = path.join(fixture.root, 'fake-pi.cjs');
+        fs.writeFileSync(piScript, piBody);
+        writeExecutable(fixture.root, path.join(fixture.fakeBin, 'pi'), `#!/bin/sh\nexec '${process.execPath}' '${piScript}' "$@"\n`);
+      }
 
       const piOnly = await runMagpieCheck(fixture, port);
       const piCheck = JSON.parse(piOnly.stdout);
@@ -626,6 +649,11 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
         status: 'na',
         detail: 'No configured seat or review route uses magpie.',
       });
+
+      // Without Z.ai auth, default worker-light falls through to Pi+Magpie even when native Codex is present.
+      fs.writeFileSync(zaiStateFile, 'not_ready');
+      const unauthZai = await runMagpieCheck(fixture, port);
+      expect(JSON.parse(unauthZai.stdout)).toMatchObject({ id: 'magpie', status: 'warn' });
     } finally {
       fs.rmSync(fixture.root, { recursive: true, force: true });
     }

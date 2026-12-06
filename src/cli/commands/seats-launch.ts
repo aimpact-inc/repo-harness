@@ -29,10 +29,11 @@ import { CouncilConsultError } from '../../core/board/planner-consult';
 import { piSeatStartupFailedMessage } from '../../core/board/pi-seat-startup';
 import { seatModelBlock, seatPoolHint, seatRuntimeBlock, unavailableDefaultSeatReason, type SeatPoolProbe } from '../../core/board/seat-pool';
 import { waitForPiSeatStartup, type PiSeatStartupOptions } from '../../effects/board/pi-seat-startup';
-import { collectSeatPoolProbes, enabledRuntimesOf, SeatsConfigurationError } from '../../effects/board/seats-configuration';
+import { type AgyProbe } from '../../effects/board/seats-catalog';
+import { collectSeatPoolSnapshot, enabledRuntimesOf, SeatsConfigurationError } from '../../effects/board/seats-configuration';
 import { AntigravityHooksPathError } from '../../effects/host-config/gate';
 import { SeatsCommandError, checkOwnerException, panePrefix, seatId, seatLabels, selfLabelingArgv, type SeatLabelInput } from './seats-labels';
-import { checkAgyLaunchTarget, checkAgySeatConfig, checkedAgyRuntime, configuredSeats, installedPiExtension, plannedGatekeeper, quotaCheckedSeat } from './seats-runtime';
+import { checkAgyLaunchTarget, checkAgySeatConfig, checkedAgyRuntime, configuredSeats, installedPiExtension, installedPiProviderExtension, plannedGatekeeper, quotaCheckedSeat } from './seats-runtime';
 
 export type { SeatLaunchOverrideV1 };
 
@@ -49,6 +50,8 @@ export type SeatLaunchResult = SeatLaunchV1 & {
 /** Pool probes and account quotas already read once by a batch caller such as `board dispatch`. */
 export interface SeatLaunchPreflight {
   readonly probes?: readonly SeatPoolProbe[];
+  readonly agyProbe?: AgyProbe;
+  readonly piAntigravityPath?: string | null;
   readonly quota?: SeatAccountQuotas;
   readonly route?: SeatRouteV1;
 }
@@ -65,8 +68,8 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
 }> {
   planned ??= preflight?.route;
   const id = seatId(seat);
-  const resolvedSeats = configuredSeats(env, preflight?.probes);
-  const { config, seats, overrides, unavailable_defaults, probes: resolvedProbes } = resolvedSeats;
+  const resolvedSeats = configuredSeats(env, preflight?.probes, preflight?.agyProbe, preflight?.piAntigravityPath);
+  const { config, seats, overrides, unavailable_defaults, probes: resolvedProbes, agy_probe: resolvedAgyProbe, pi_antigravity_path: resolvedPiAntigravityPath } = resolvedSeats;
   const configured = configuredOverride ?? getSeatConfig(seats, id);
   if (configured === null) throw new SeatsCommandError('seat_not_configured', `The ${id} seat is not configured. Configure it in the seats section before launch.`);
   // The board review passes the gatekeeper route that its plan checked: the launched seat is the planned one, with no second quota read.
@@ -90,13 +93,23 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
   }
   let agyProbe: ReturnType<typeof checkedAgyRuntime> | undefined;
   if (initialCandidate.runtime === 'agy') {
-    if (prepareFleet) agyProbe = checkedAgyRuntime(runtimeSeat, config, initialCandidate, env);
+    if (prepareFleet) agyProbe = checkedAgyRuntime(runtimeSeat, config, initialCandidate, env, resolvedAgyProbe);
     else checkAgySeatConfig(runtimeSeat, config, initialCandidate);
   }
   const checkPool = checkAvailability && agyProbe === undefined;
-  const probes = checkPool
-    ? (resolvedProbes ?? collectSeatPoolProbes(env, allSeatIds(seats).some(seatId => getSeatConfig(seats, seatId)?.runtime === 'agy')))
-    : [];
+  let poolAgyProbe = resolvedAgyProbe;
+  let poolPiAntigravityPath = resolvedPiAntigravityPath;
+  let probes: readonly SeatPoolProbe[] = [];
+  if (checkPool) {
+    if (resolvedProbes !== undefined) {
+      probes = resolvedProbes;
+    } else {
+      const collected = collectSeatPoolSnapshot(env, allSeatIds(seats).some(seatId => getSeatConfig(seats, seatId)?.runtime === 'agy'));
+      probes = collected.probes;
+      poolAgyProbe ??= collected.agy_probe;
+      poolPiAntigravityPath ??= collected.pi_antigravity_path;
+    }
+  }
   const unavailable = (modelSeat: SeatId, reason: string) => {
     throw providerUnavailable(`The ${id} seat cannot launch. ${reason} ${seatPoolHint(modelSeat, seats, probes)}`);
   };
@@ -105,15 +118,16 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
     if (reason !== null) unavailable(runtimeSeat, reason);
   }
   // The gatekeeper plan already checked the quota for its selected seat, including any fallback.
+  const effectiveAgyProbe = agyProbe ?? poolAgyProbe;
   const { id: effectiveId, seat: effective, modeKnown, claudeSaving } = id === 'gatekeeper' && plannedSeat !== null
     ? { id: runtimeSeat, seat: plannedSeat.seat, modeKnown: true, claudeSaving: false }
-    : await quotaCheckedSeat(id, seats, initialCandidate, env, labels.ownerException, launchOverrides, preflight?.quota, resolvedSeats);
+    : await quotaCheckedSeat(id, seats, initialCandidate, env, labels.ownerException, launchOverrides, preflight?.quota, resolvedSeats, effectiveAgyProbe);
   if (effective.runtime === 'agy') {
     if (isReviewSeat(effectiveId) && effectiveId !== 'gatekeeper-fallback' && (labels.agyReview === undefined || labelSet === undefined)) {
       throw new SeatsCommandError('seat_runtime_unsupported', 'Use rh board review to launch this agy review seat with a bound review session.');
     }
     if (prepareFleet) {
-      agyProbe ??= checkedAgyRuntime(effectiveId, config, effective, env);
+      agyProbe ??= checkedAgyRuntime(effectiveId, config, effective, env, poolAgyProbe);
       checkAgyLaunchTarget(effectiveId, effective, agyProbe.models, env, cwd);
     } else {
       checkAgySeatConfig(effectiveId, config, effective);
@@ -138,12 +152,15 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
     : [];
   const piRoleDirectory = prepareFleet && effective.runtime === 'pi' && effective.fleet.length > 0 ? writePiFleetRoles(effective.fleet, env, seats.pi_sub_agent_models) : undefined;
   const piHookExtension = effective.runtime === 'pi' && isReviewSeat(id) ? installedPiExtension(env) : undefined;
+  const piProviderExtension = effective.runtime === 'pi' && isReviewSeat(id)
+    ? installedPiProviderExtension(effective.model, env, poolPiAntigravityPath)
+    : undefined;
   const agy = effective.runtime === 'agy'
     ? { executable: prepareFleet ? agyProbe!.installation.command : 'agy', cwd }
     : undefined;
   const extraUnsetEnv = Object.keys(env).filter(key => key.startsWith(AGY_GATEWAY_ENV_PREFIX)).sort();
   const launch = buildSeatLaunch(id, effective, config.seats === undefined ? 'defaults' : 'seats', agentTypes, {
-    paneName: name ?? undefined, repositoryId: labels.repositoryId, piRoleDirectory, piHookExtension, claudeSaving, agy, extraUnsetEnv,
+    paneName: name ?? undefined, repositoryId: labels.repositoryId, piRoleDirectory, piHookExtension, piProviderExtension, claudeSaving, agy, extraUnsetEnv,
   });
   const argv = [...launch.argv];
   if (terminal === 'existing' && effective.runtime !== 'agy' && effective.runtime !== 'codex') {

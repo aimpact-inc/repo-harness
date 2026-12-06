@@ -22,7 +22,7 @@ import {
   type SeatRouteOverrideV1,
 } from '../../core/board/seat-overrides';
 import {
-  AgySeatSettingsError, FRONTEND_SEAT_IDS, ROUTING_CLASSES, SEAT_RUNTIMES, SEAT_SCAFFOLD_SUB_AGENTS, WORKER_SEAT_IDS,
+  AgySeatSettingsError, DEFAULT_SEATS_CONFIG, FRONTEND_SEAT_IDS, ROUTING_CLASSES, SEAT_RUNTIMES, SEAT_SCAFFOLD_SUB_AGENTS, WORKER_SEAT_IDS,
   agyEffortValid, allSeatIds, customSeatIds, decodeSeatsConfig, getSeatConfig, isCustomWorkerSeatId, isRetiredSeatModel, isSeatId,
   retiredSeatModelField, seatConfigField, seatHostId, seatModelShapeValid, seatRequiresEnabledHost, seatTakesFleet, seatsConfigInvalidMessage, withSeatConfig,
   type AgyCatalogModel, type CustomWorkerSeatId, type SeatConfigV1, type SeatId, type SeatModelV1, type SeatRoutingV1, type SeatRuntime,
@@ -32,14 +32,15 @@ import { SeatsConfigMigrationRequiredError } from '../../core/board/seats-settin
 import { isRecord } from '../../core/evidence/is-record';
 import { renderJsonObjectUpdate } from '../../core/evidence/json-object-update';
 import { GlobalConfigurationError, mutateGlobalConfiguration, readGlobalConfiguration } from '../configuration/global-configuration';
-import { piAntigravityPackages } from '../pi-host-probe';
+import { piAntigravityPackages, piProviderAuthStatus } from '../pi-host-probe';
 import { runProcess } from '../process-runner';
 import { resolveWindowsPathCommand } from '../process-windows-launcher.mjs';
 import { HerdrCoreError, RH_LABEL, hcList } from '../terminal/herdr-core';
 import { EFFORT_LEVELS } from '../terminal/task-role-profiles';
 import {
   AGY_CATALOG_CHILD_ARG, AGY_CATALOG_CHILD_MS, CATALOG_RUNTIMES, SEAT_POOL_CHILD_MS, SEAT_POOL_MEMBER_MS,
-  agyEnvironment, agyProbeEnv, isAgyCatalogModel, probeSeatCatalog, projectAgyCatalog, readAgyCatalogOffThread, type AgyProbe,
+  agyEnvironment, agyProbeEnv, collectSeatPoolSnapshotOffThread, isAgyCatalogModel, probeSeatCatalog, projectAgyCatalog, readAgyCatalogOffThread,
+  type AgyProbe, type SeatPoolSnapshot,
 } from './seats-catalog';
 import { checkPoolDirectories, readPoolFile, seatPoolPath, storeSeatPool } from './seats-pool-store';
 import { RUNTIME_RANGES, SEAT_RANGES, changedKeys, seatRangeFor } from './seats-settings-ranges';
@@ -114,6 +115,10 @@ export interface SeatsConfiguration {
   readonly enabled_runtimes: readonly string[];
   /** Built-in seats that no detected host can serve when `config.seats` is absent (#4031). */
   readonly unavailable_defaults?: UnavailableDefaultSeats;
+  /** Verified agy catalog probe from the same host-probe pass so launch and quota reuse it (#4031). */
+  readonly agy_probe?: AgyProbe;
+  /** Verified `pi-antigravity-acp-provider` package directory from the same host-probe pass (#4031). */
+  readonly pi_antigravity_path?: string | null;
 }
 
 export interface ReadSeatsConfigurationOptions {
@@ -144,9 +149,16 @@ function decodeSeatOverridesForEditing(value: unknown): SeatOverridesV1 {
   }
 }
 
-function decodeEffectiveSeatsDocument(config: Record<string, unknown>, forEditing = false, baseSeats?: SeatsConfigV1) {
+function decodeEffectiveSeatsDocument(
+  config: Record<string, unknown>,
+  forEditing = false,
+  baseSeats?: SeatsConfigV1,
+  overrideBase?: SeatsConfigV1,
+) {
   try {
-    return baseSeats === undefined ? decodeEffectiveSeats(config, forEditing) : decodeEffectiveSeatsWithBase(config, baseSeats, forEditing);
+    return baseSeats === undefined
+      ? decodeEffectiveSeats(config, forEditing)
+      : decodeEffectiveSeatsWithBase(config, baseSeats, forEditing, overrideBase);
   } catch (error) {
     if (error instanceof SeatsConfigMigrationRequiredError || error instanceof AgySeatSettingsError || error instanceof SeatOverrideValidationError) {
       throw new SeatsConfigurationError(error.code, error.message);
@@ -166,14 +178,14 @@ function readSeatsDocument(env: NodeJS.ProcessEnv) {
 /** Return stored routes for editing without exposing effective launch routes. */
 export function readSeatsConfigurationForEditing(env: NodeJS.ProcessEnv = process.env) {
   const { config, revision } = readSeatsDocument(env);
-  const { base_seats, pool_overrides } = decodeEffectiveSeatsDocument(config, true);
-  return { revision, enabled_runtimes: enabledRuntimesOf(config), base_seats, pool_overrides, has_stored_seats: config.seats !== undefined };
+  const { base_seats, overrides, pool_overrides } = decodeEffectiveSeatsDocument(config, true);
+  return { revision, enabled_runtimes: enabledRuntimesOf(config), base_seats, overrides, pool_overrides, has_stored_seats: config.seats !== undefined };
 }
 
 function resolveSeatsConfiguration(
   document: { readonly config: Record<string, unknown>; readonly revision: string },
   env: NodeJS.ProcessEnv,
-  providedProbes?: readonly SeatPoolProbe[],
+  providedSnapshot?: SeatPoolSnapshot,
 ): SeatsConfiguration {
   const enabled_runtimes = enabledRuntimesOf(document.config);
   if (document.config.seats !== undefined) {
@@ -186,11 +198,13 @@ function resolveSeatsConfiguration(
       pool_overrides: resolved.pool_overrides,
       enabled_runtimes,
       unavailable_defaults: EMPTY_UNAVAILABLE_DEFAULTS,
+      ...(providedSnapshot?.agy_probe === undefined ? {} : { agy_probe: providedSnapshot.agy_probe }),
+      ...(providedSnapshot?.pi_antigravity_path === undefined ? {} : { pi_antigravity_path: providedSnapshot.pi_antigravity_path }),
     };
   }
-  const probes = providedProbes ?? collectSeatPoolProbes(env, enabled_runtimes.includes(seatHostId('agy')));
-  const defaults = resolveDefaultSeats(probes, { enabledRuntimes: enabled_runtimes });
-  const resolved = decodeEffectiveSeatsDocument(document.config, false, defaults.seats);
+  const snapshot = providedSnapshot ?? collectSeatPoolSnapshot(env, enabled_runtimes.includes(seatHostId('agy')));
+  const defaults = resolveDefaultSeats(snapshot.probes, { enabledRuntimes: enabled_runtimes });
+  const resolved = decodeEffectiveSeatsDocument(document.config, false, defaults.seats, DEFAULT_SEATS_CONFIG);
   return {
     revision: document.revision,
     seats: resolved.seats,
@@ -199,6 +213,8 @@ function resolveSeatsConfiguration(
     pool_overrides: resolved.pool_overrides,
     enabled_runtimes,
     unavailable_defaults: defaults.unavailable,
+    ...(snapshot.agy_probe === undefined ? {} : { agy_probe: snapshot.agy_probe }),
+    ...(snapshot.pi_antigravity_path === undefined ? {} : { pi_antigravity_path: snapshot.pi_antigravity_path }),
   };
 }
 
@@ -207,7 +223,21 @@ export function readSeatsConfiguration(
   options: ReadSeatsConfigurationOptions = {},
 ): SeatsConfiguration {
   const document = readSeatsDocument(env);
-  return resolveSeatsConfiguration(document, env, options.probes);
+  return resolveSeatsConfiguration(document, env, options.probes === undefined ? undefined : { probes: options.probes });
+}
+
+/** Async seats read for event-loop callers (Operator routes and collectors): probes hosts off-thread when `config.seats` is absent (#4031). */
+export async function readSeatsConfigurationAsync(
+  env: NodeJS.ProcessEnv = process.env,
+  options: ReadSeatsConfigurationOptions = {},
+): Promise<SeatsConfiguration> {
+  const document = readSeatsDocument(env);
+  if (document.config.seats !== undefined || options.probes !== undefined) {
+    return resolveSeatsConfiguration(document, env, options.probes === undefined ? undefined : { probes: options.probes });
+  }
+  const enabled_runtimes = enabledRuntimesOf(document.config);
+  const snapshot = await collectSeatPoolSnapshotOffThread(env, enabled_runtimes.includes(seatHostId('agy')));
+  return resolveSeatsConfiguration(document, env, snapshot);
 }
 
 function seatsUseMagpieProvider(
@@ -255,15 +285,13 @@ export function readSeatsConfigurationWithProbes(
   const document = readSeatsDocument(env);
   const enabled_runtimes = enabledRuntimesOf(document.config);
   const includeAgy = options.includeAgy ?? enabled_runtimes.includes(seatHostId('agy'));
-  const collect = options.collectProbes ?? collectSeatPoolProbes;
-  if (document.config.seats !== undefined) {
-    const configuration = resolveSeatsConfiguration(document, env);
-    const probes = options.probes ?? collect(env, includeAgy);
-    return { configuration, probes };
-  }
-  const probes = options.probes ?? collect(env, includeAgy);
-  const configuration = resolveSeatsConfiguration(document, env, probes);
-  return { configuration, probes };
+  const snapshot: SeatPoolSnapshot = options.probes !== undefined
+    ? { probes: options.probes }
+    : options.collectProbes !== undefined
+      ? { probes: options.collectProbes(env, includeAgy) }
+      : collectSeatPoolSnapshot(env, includeAgy);
+  const configuration = resolveSeatsConfiguration(document, env, snapshot);
+  return { configuration, probes: snapshot.probes };
 }
 
 /** The model id and effort are user text (#3250, #3641): name the field and allowed values, never echo the submitted value. */
@@ -320,6 +348,25 @@ export async function resolveAgyInstallation(env: NodeJS.ProcessEnv) {
   return antigravityRuntime.installation({ env: agyEnvironment(env) });
 }
 
+function encodeAgyProbeRow(probe: AgyProbe) {
+  return probe.kind === 'available'
+    ? { kind: probe.kind, executable: probe.installation.command, version: probe.installation.version, models: probe.models }
+    : probe;
+}
+
+function decodeAgyProbeRow(row: unknown): AgyProbe {
+  if (!isRecord(row)) return { kind: 'unknown' };
+  switch (row.kind) {
+    case 'not_installed': case 'unsupported': case 'signed_out': case 'catalog_unknown': return { kind: row.kind };
+    case 'available':
+      if (typeof row.executable === 'string' && isAbsolute(row.executable) && typeof row.version === 'string'
+        && /^\d+\.\d+\.\d+$/u.test(row.version) && Array.isArray(row.models) && row.models.every(isAgyCatalogModel)) {
+        return { kind: row.kind, installation: { kind: 'available', via: 'executable', command: row.executable, version: row.version }, models: row.models };
+      }
+  }
+  return { kind: 'unknown' };
+}
+
 /** Read the native catalog in a child with a scratch cwd. Only its typed projection returns. */
 export function probeAgySeat(env: NodeJS.ProcessEnv = process.env): AgyProbe {
   const cwd = mkdtempSync(join(tmpdir(), 'rh-agy-catalog-'));
@@ -328,17 +375,7 @@ export function probeAgySeat(env: NodeJS.ProcessEnv = process.env): AgyProbe {
       cwd, env: agyProbeEnv(env), inheritEnv: false, timeoutMs: AGY_CATALOG_CHILD_MS, processGroup: true,
     });
     if (!result.ok) return { kind: 'unknown' };
-    const row: unknown = JSON.parse(result.stdout);
-    if (!isRecord(row)) return { kind: 'unknown' };
-    switch (row.kind) {
-      case 'not_installed': case 'unsupported': case 'signed_out': case 'catalog_unknown': return { kind: row.kind };
-      case 'available':
-        if (typeof row.executable === 'string' && isAbsolute(row.executable) && typeof row.version === 'string'
-          && /^\d+\.\d+\.\d+$/u.test(row.version) && Array.isArray(row.models) && row.models.every(isAgyCatalogModel)) {
-          return { kind: row.kind, installation: { kind: 'available', via: 'executable', command: row.executable, version: row.version }, models: row.models };
-        }
-    }
-    return { kind: 'unknown' };
+    return decodeAgyProbeRow(JSON.parse(result.stdout));
   } catch {
     return { kind: 'unknown' };
   } finally {
@@ -398,8 +435,7 @@ async function readAgyCatalog(): Promise<AgyProbe> {
   }
 }
 
-async function probeAgyPool(): Promise<SeatPoolProbe> {
-  const probe = await readAgyCatalog();
+function agyProbeToSeatPoolProbe(probe: AgyProbe): SeatPoolProbe {
   switch (probe.kind) {
     case 'available': return { id: 'agy', installation: 'available', sign_in: 'logged_in', models: 'ok',
       listed: [...catalogProbeModelIds('agy')].filter(id => probe.models.some(model => model.id === id)).map(id => ({ id, disabled: false })) };
@@ -422,16 +458,23 @@ export function resolveSeatRuntimeCommand(
   return target.launchError === null && target.args.length === 0 ? target.command : target.path;
 }
 
-export function collectSeatPoolProbes(env: NodeJS.ProcessEnv = process.env, includeAgy = false): readonly SeatPoolProbe[] {
+export function collectSeatPoolSnapshot(env: NodeJS.ProcessEnv = process.env, includeAgy = false): SeatPoolSnapshot {
   const which = (id: SeatRuntime) => resolveSeatRuntimeCommand(id, env);
-  const pi = which('pi') === null ? emptySeatPoolProbe('pi', 'not_installed') : {
+  const piCommand = which('pi');
+  const antigravity = piCommand === null ? { status: 'provider_missing' as const, installedPath: null } : antigravityPiProviderInfo(env);
+  const pi = piCommand === null ? emptySeatPoolProbe('pi', 'not_installed') : {
     ...emptySeatPoolProbe('pi', 'available'),
-    piProviders: { zai: 'available' as const, magpie: magpiePiProvider(env),
-      'antigravity-acp': antigravityPiProvider(env) },
+    piProviders: { zai: zaiPiProvider(env), magpie: magpiePiProvider(env),
+      'antigravity-acp': antigravity.status },
   };
   const commands = CATALOG_RUNTIMES.map(id => which(id) ?? '');
   const runtimes = includeAgy ? [...CATALOG_RUNTIMES, 'agy'] as const : CATALOG_RUNTIMES;
-  if (!includeAgy && commands.every(command => command === '')) return [...CATALOG_RUNTIMES.map(id => emptySeatPoolProbe(id, 'not_installed')), pi];
+  if (!includeAgy && commands.every(command => command === '')) {
+    return {
+      probes: [...CATALOG_RUNTIMES.map(id => emptySeatPoolProbe(id, 'not_installed')), pi],
+      pi_antigravity_path: antigravity.installedPath,
+    };
+  }
   const cwd = mkdtempSync(join(tmpdir(), 'rh-seat-pool-'));
   try {
     const answer = runProcess(process.execPath, [fileURLToPath(import.meta.url), ...commands, ...(includeAgy ? ['agy'] : [])], {
@@ -439,9 +482,15 @@ export function collectSeatPoolProbes(env: NodeJS.ProcessEnv = process.env, incl
       inheritEnv: false, env: { ...env, OAR_CHILD_STDERR: 'ignore' },
     });
     if (answer.ok) {
-      const rows: unknown = JSON.parse(answer.stdout);
+      const parsed: unknown = JSON.parse(answer.stdout);
+      const rows = isRecord(parsed) ? parsed.probes : parsed;
       if (Array.isArray(rows) && rows.length === runtimes.length) {
-        return [...runtimes.map((id, index) => decodeSeatPoolProbe(id, rows[index])), pi];
+        const agy_probe = includeAgy && isRecord(parsed) ? decodeAgyProbeRow(parsed.agy) : undefined;
+        return {
+          probes: [...runtimes.map((id, index) => decodeSeatPoolProbe(id, rows[index])), pi],
+          ...(agy_probe === undefined ? {} : { agy_probe }),
+          pi_antigravity_path: antigravity.installedPath,
+        };
       }
     }
   } catch {
@@ -449,7 +498,19 @@ export function collectSeatPoolProbes(env: NodeJS.ProcessEnv = process.env, incl
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }
-  return [...CATALOG_RUNTIMES.map((id, index) => emptySeatPoolProbe(id, commands[index] === '' ? 'not_installed' : 'unknown')), pi];
+  return {
+    probes: [
+      ...CATALOG_RUNTIMES.map((id, index) => emptySeatPoolProbe(id, commands[index] === '' ? 'not_installed' : 'unknown')),
+      ...(includeAgy ? [emptySeatPoolProbe('agy', 'unknown')] : []),
+      pi,
+    ],
+    ...(includeAgy ? { agy_probe: { kind: 'unknown' } as const } : {}),
+    pi_antigravity_path: antigravity.installedPath,
+  };
+}
+
+export function collectSeatPoolProbes(env: NodeJS.ProcessEnv = process.env, includeAgy = false): readonly SeatPoolProbe[] {
+  return collectSeatPoolSnapshot(env, includeAgy).probes;
 }
 
 /** Check only the path of the extension that Magpie writes. Its contents can include a gateway key. */
@@ -462,13 +523,21 @@ function magpiePiProvider(env: NodeJS.ProcessEnv): PiProviderStatus {
   }
 }
 
-function antigravityPiProvider(env: NodeJS.ProcessEnv): PiProviderStatus {
+function zaiPiProvider(env: NodeJS.ProcessEnv): PiProviderStatus {
+  const { HOME, USERPROFILE, PATH, Path, PATHEXT, PI_CODING_AGENT_DIR, LOCALAPPDATA, APPDATA, ZAI_API_KEY } = env;
+  return piProviderAuthStatus('zai', { HOME, USERPROFILE, PATH, Path, PATHEXT, PI_CODING_AGENT_DIR, LOCALAPPDATA, APPDATA, ZAI_API_KEY });
+}
+
+function antigravityPiProviderInfo(env: NodeJS.ProcessEnv): { readonly status: PiProviderStatus; readonly installedPath: string | null } {
   const { HOME, USERPROFILE, PATH, Path, PATHEXT, PI_CODING_AGENT_DIR, LOCALAPPDATA, APPDATA } = env;
   try {
-    return piAntigravityPackages({ HOME, USERPROFILE, PATH, Path, PATHEXT, PI_CODING_AGENT_DIR, LOCALAPPDATA, APPDATA })
-      .some(entry => entry.installed) ? 'available' : 'provider_missing';
+    const installed = piAntigravityPackages({ HOME, USERPROFILE, PATH, Path, PATHEXT, PI_CODING_AGENT_DIR, LOCALAPPDATA, APPDATA })
+      .find(entry => entry.installed);
+    return installed === undefined
+      ? { status: 'provider_missing', installedPath: null }
+      : { status: 'available', installedPath: installed.installedPath };
   } catch {
-    return 'unknown';
+    return { status: 'unknown', installedPath: null };
   }
 }
 
@@ -499,15 +568,17 @@ export function refreshSeatPool(env: NodeJS.ProcessEnv = process.env): { readonl
 if (import.meta.main) {
   if (process.argv[2] === AGY_CATALOG_CHILD_ARG) {
     const probe = await readAgyCatalog();
-    const row = probe.kind === 'available'
-      ? { kind: probe.kind, executable: probe.installation.command, version: probe.installation.version, models: probe.models }
-      : probe;
-    process.stdout.write(`${JSON.stringify(row)}\n`, () => process.exit(0));
+    process.stdout.write(`${JSON.stringify(encodeAgyProbeRow(probe))}\n`, () => process.exit(0));
   } else {
     const probes: SeatPoolProbe[] = [];
     for (const [index, id] of CATALOG_RUNTIMES.entries()) probes.push(await probeSeatCatalog(id, process.argv[index + 2] ?? ''));
-    if (process.argv[2 + CATALOG_RUNTIMES.length] === 'agy') probes.push(await probeAgyPool());
-    process.stdout.write(`${JSON.stringify(probes)}\n`, () => process.exit(0));
+    let agy: ReturnType<typeof encodeAgyProbeRow> | undefined;
+    if (process.argv[2 + CATALOG_RUNTIMES.length] === 'agy') {
+      const agyProbe = await readAgyCatalog();
+      probes.push(agyProbeToSeatPoolProbe(agyProbe));
+      agy = encodeAgyProbeRow(agyProbe);
+    }
+    process.stdout.write(`${JSON.stringify({ probes, ...(agy === undefined ? {} : { agy }) })}\n`, () => process.exit(0));
   }
 }
 
@@ -637,7 +708,7 @@ export async function applySeatsSettings(
       if (seat.model === null || !agyEffortValid(seat.model, seat.effort)) return [];
       return [{ id, seat }];
     });
-    const catalog = agyChecks.length === 0 ? null : await readAgyCatalogOffThread(env);
+    const catalog = agyChecks.length === 0 ? null : (current?.agy_probe ?? await readAgyCatalogOffThread(env));
     const prepareWrite = (config: Record<string, unknown>): { readonly next: SeatsConfigV1; readonly changed: string[]; readonly overrides: SeatOverridesV1 } => {
       const previous = decodeSeatsSection(config.seats, true);
       assertRemovedCustomSeatsUnusedInRouting(removedCustomSeats(previous, requested), requested.routing);

@@ -8,7 +8,7 @@ import { promotionCandidate, renderPromotionPrompt } from '../../core/ci/rule-pr
 import { decodeRulesSnapshot, OPERATOR_RULES_KIND, type RulesPromptV1, type RulesRouteV1, type RulesSnapshotV1, type RulesUnavailableReason } from '../../core/operator/rules';
 import { unavailableRuntimeOverlay } from '../../core/operator/runtime-status';
 import { readQuotaReport } from '../board/quota';
-import { readSeatsConfiguration } from '../board/seats-configuration';
+import { readSeatsConfigurationAsync } from '../board/seats-configuration';
 import { withoutRepositorySelectingGitEnv } from '../git/runner';
 import { readRepository, replaceObservation, startObservationLoop, type ObservationClock, type RepositoryObservation } from '../observation-loop';
 import { spawnRegisteredProcessGroup } from '../process-group-registry';
@@ -72,7 +72,7 @@ export const runRulesProcess: RulesProcessRunner = (argv, options) => new Promis
 /** The five routing classes for the current seats config and quota; null when either cannot be read. */
 export async function readRulesRoutes(env: NodeJS.ProcessEnv): Promise<readonly RulesRouteV1[] | null> {
   try {
-    const seatsConfiguration = readSeatsConfiguration(env);
+    const seatsConfiguration = await readSeatsConfigurationAsync(env);
     const { seats, overrides, enabled_runtimes, unavailable_defaults } = seatsConfiguration;
     const quota = seatAccountQuotas((await readQuotaReport(env, seats.routing.exhausted_at_or_above_used, { seatsConfiguration })).accounts, seats.routing);
     const modelBlock = (id: Parameters<typeof unavailableDefaultSeatReason>[0], seat: Parameters<typeof disabledAgySeat>[0] & Parameters<typeof unavailablePiSeat>[0]) =>

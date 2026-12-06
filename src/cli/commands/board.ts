@@ -21,7 +21,7 @@ import {
   type AdvisorTimerIssueEventSubscriber,
 } from '../../effects/board/advisor-timer';
 import { extractTriageManifestPaths, filterReadyStandaloneCandidates, type StandaloneEvaluatedCandidateV1, type StandaloneIntakeScanResultV1 } from '../../core/board/autopilot-tick-delivery';
-import { readAutopilotQuotaAuthority } from '../../effects/board/attention-autopilot';
+import { readAutopilotQuotaAuthority, type AttentionQuotaPorts, type AttentionSeatConfiguration } from '../../effects/board/attention-autopilot';
 import {
   createScheduledCapacitySnapshotRunner,
   type ScheduledCapacitySnapshotOutcome,
@@ -30,7 +30,7 @@ import {
 import { CapacityError } from '../../core/board/capacity';
 import { readQuotaReport } from '../../effects/board/quota';
 import type { QuotaReport } from '../../core/board/quota';
-import { readSeatsConfiguration } from '../../effects/board/seats-configuration';
+import { readSeatsConfiguration, type SeatsConfiguration } from '../../effects/board/seats-configuration';
 import { seatAccountQuotas, type SeatAccountQuotas } from '../../core/board/seat-routing';
 import type { SeatOverridesV1 } from '../../core/board/seat-overrides';
 import type { SeatsConfigV1 } from '../../core/board/seats-settings';
@@ -1028,11 +1028,7 @@ async function watchAttention(
       publish: (seat, prNumber, read) => publishSeatReceipt({ repoRoot, seat, prNumber }, read),
       errorCode: error => error instanceof ReviewPublishError ? error.code : null,
     });
-    const readSeats = () => readSeatsConfiguration(process.env);
-    const readQuota = () => {
-      const seatsConfiguration = readSeats();
-      return readQuotaReport(process.env, seatsConfiguration.seats.routing.exhausted_at_or_above_used, { seatsConfiguration });
-    };
+    const { readSeats, readQuota } = liveAttentionQuotaPorts(process.env);
     // The watcher keeps one keyed source store for its process lifetime; each window reads the board once (under the review lock when --review is on) and passes that read to review.
     const sources = createKeyedSources();
     const runOwnerQuestionDefaults = options.deliver === true
@@ -1193,9 +1189,10 @@ export async function buildAdvisorPlanPostContext(input: {
   }) => StandaloneIntakeScanResultV1;
 }): Promise<AdvisorPlanPostContextV1> {
   const parentsWithRepo = input.read_parents?.() ?? collectBoardParentsWithRepository({ repo_root: input.repo_root, host: input.host });
-  const { seats, overrides } = input.read_seats?.() ?? readSeatsConfiguration(process.env);
+  const seatsConfiguration = input.read_seats === undefined ? readSeatsConfiguration(process.env) : undefined;
+  const { seats, overrides } = seatsConfiguration ?? input.read_seats!();
   const quotaAuthority = await readAutopilotQuotaAuthority(
-    input.read_quota ?? (() => readQuotaReport(process.env, seats.routing.exhausted_at_or_above_used)),
+    input.read_quota ?? (() => readQuotaReport(process.env, seats.routing.exhausted_at_or_above_used, seatsConfiguration === undefined ? {} : { seatsConfiguration })),
   );
   const state = input.read_state?.() ?? readAutopilotStateIfGitRepo(input.repo_root)?.state ?? null;
   const terminalsRead = input.host.seatTerminals(String(parentsWithRepo.repository_id));
@@ -1415,6 +1412,19 @@ export async function buildAdvisorPlanPostContext(input: {
   };
 }
 
+function liveAttentionQuotaPorts(env: NodeJS.ProcessEnv = process.env): AttentionQuotaPorts {
+  let lastRead: SeatsConfiguration | null = null;
+  const readSeats = () => {
+    lastRead = readSeatsConfiguration(env);
+    return lastRead;
+  };
+  const readQuota = (seats?: AttentionSeatConfiguration) => {
+    const seatsConfiguration = seats !== undefined && seats === lastRead ? lastRead : readSeats();
+    return readQuotaReport(env, seatsConfiguration.seats.routing.exhausted_at_or_above_used, { seatsConfiguration });
+  };
+  return { readSeats, readQuota };
+}
+
 /** Wire one resident `advisor-timer --watch` configuration, including the pushed issue-event spool subscriber (#3833). */
 export function createAdvisorTimerWatchConfig(input: {
   readonly repository_id: number;
@@ -1431,11 +1441,7 @@ export function createAdvisorTimerWatchConfig(input: {
   readonly tick: ReturnType<typeof advisorTimerTicker>;
   readonly subscribe_issue_events: AdvisorTimerIssueEventSubscriber;
 } {
-  const readSeats = () => readSeatsConfiguration(process.env);
-  const readQuota = () => {
-    const seatsConfiguration = readSeats();
-    return readQuotaReport(process.env, seatsConfiguration.seats.routing.exhausted_at_or_above_used, { seatsConfiguration });
-  };
+  const { readSeats, readQuota } = liveAttentionQuotaPorts(process.env);
   let cachedAutopilotPath: string | null = null;
   const tick = advisorTimerTicker({
     repository_id: input.repository_id,

@@ -1064,12 +1064,19 @@ function poolFixture(...runtimes: string[]) {
 }
 
 describe('rh seats pool', () => {
-  test('Pi verifies Magpie and excludes missing, blocked, and unknown providers', () => {
+  test('Pi verifies Magpie and Z.ai auth and excludes missing, signed-out, blocked, and unknown providers', () => {
     const f = poolFixture();
-    writePiFixture(f.bin, `
-if (process.argv.slice(2).join(' ') !== 'list') process.exit(1);
-console.log('No packages installed.');
+    const writeZaiPi = (zaiMode: 'ready' | 'not_ready') => writePiFixture(f.bin, `
+const args = process.argv.slice(2).join(' ');
+if (args === 'list') { console.log('No packages installed.'); process.exit(0); }
+if (args === 'auth check --provider zai --json --no-refresh') {
+  const ready = ${JSON.stringify(zaiMode)} === 'ready';
+  console.log(JSON.stringify(ready ? { status: 'ready', provider: 'zai', authType: 'api_key' } : { status: 'not_ready', provider: 'zai', reason: 'credentials_not_configured' }));
+  process.exit(ready ? 0 : 1);
+}
+process.exit(1);
 `);
+    writeZaiPi('ready');
     const extensions = join(f.home, '.pi', 'agent', 'extensions');
     mkdirSync(extensions, { recursive: true });
     writeFileSync(join(extensions, 'magpie.ts'), '');
@@ -1094,11 +1101,18 @@ console.log('No packages installed.');
     expect(result.stdout).not.toContain('signed in');
     expect(JSON.parse(readFileSync(f.cache, 'utf8'))).toEqual(JSON.parse(result.stdout));
 
+    writeZaiPi('not_ready');
+    const signedOut = f.run();
+    expect(signedOut.status, signedOut.stderr).toBe(0);
+    const signedOutRow = decodeSeatPool(JSON.parse(signedOut.stdout)).seats.find(entry => entry.seat === 'worker');
+    expect(signedOutRow?.excluded).toContainEqual(expect.objectContaining({ model: 'zai/glm-5.3-flash', status: 'signed_out', hint: 'Run pi auth login.' }));
+
     writePiFixture(f.bin, 'process.exit(2);\n');
     const unknown = f.run();
     expect(unknown.status, unknown.stderr).toBe(0);
     const row = decodeSeatPool(JSON.parse(unknown.stdout)).seats.find(entry => entry.seat === 'worker');
     expect(row?.excluded).toContainEqual(expect.objectContaining({ model: 'antigravity-acp/gemini-4-neon', status: 'unknown' }));
+    expect(row?.excluded).toContainEqual(expect.objectContaining({ model: 'zai/glm-5.3-flash', status: 'unknown' }));
   });
 
   test.each([
@@ -1234,7 +1248,16 @@ describe('rh seats launch availability', () => {
     }])).toContain('Runtime signed out.');
   });
   test('a missing default runtime reports a redacted pool hint and starts no tab', () => {
-    const f = poolFixture('pi');
+    const f = poolFixture();
+    writePiFixture(f.bin, `
+const args = process.argv.slice(2).join(' ');
+if (args === 'list') { console.log('No packages installed.'); process.exit(0); }
+if (args === 'auth check --provider zai --json --no-refresh') {
+  console.log(JSON.stringify({ status: 'ready', provider: 'zai', authType: 'api_key' }));
+  process.exit(0);
+}
+process.exit(1);
+`);
     const seats = { ...DEFAULT_SEATS_CONFIG, worker: { ...DEFAULT_SEATS_CONFIG.worker, runtime: 'codex' as const, model: 'gpt-6.1-terra' } };
     writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({ seats }));
     const tab = join(f.home, 'tab.json');
@@ -2206,11 +2229,21 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     const f = fixture(null, true);
     mkdirSync(join(f.home, '.pi', 'agent', 'extensions'), { recursive: true });
     writeFileSync(join(f.home, '.pi', 'agent', 'extensions', 'magpie.ts'), '');
-    writePiFixture(f.bin, 'process.exit(0);');
+    const writeZaiPi = (ready: boolean) => writePiFixture(f.bin, `
+const args = process.argv.slice(2).join(' ');
+if (args === 'list') { console.log('No packages installed.'); process.exit(0); }
+if (args === 'auth check --provider zai --json --no-refresh') {
+  console.log(JSON.stringify(${ready ? "{ status: 'ready', provider: 'zai', authType: 'api_key' }" : "{ status: 'not_ready', provider: 'zai', reason: 'credentials_not_configured' }"}));
+  process.exit(${ready ? 0 : 1});
+}
+process.exit(0);
+`);
+    // Unauthenticated Z.ai skips zai/glm-5.3-flash and falls through to Pi+Magpie for worker-light.
+    writeZaiPi(false);
     const text = quota([], f.env);
     expect(text.status, text.stderr).toBe(0);
     expect(text.stdout).toContain('route simple_deep: worker-deep (pi magpie/codex/gpt-6.2-sol high');
-    expect(text.stdout).toContain('route simple_fast: worker-light (pi zai/glm-5.3-flash;');
+    expect(text.stdout).toContain('route simple_fast: worker-light (pi magpie/group/deepseek-v4.1-flash;');
     expect(text.stdout).toContain('gatekeeper: gatekeeper (pi magpie/codex/gpt-6.2-sol high');
     expect(text.stdout).toContain('reviewer: none (No detected host can serve the default reviewer seat');
     expect(text.stdout).toContain('advisor: none (No detected host can serve the default advisor seat');
@@ -2220,7 +2253,14 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     expect(poolResult.status, poolResult.stderr).toBe(0);
     const pool = decodeSeatPool(JSON.parse(poolResult.stdout));
     expect(pool.seats.find(row => row.seat === 'worker')?.configured).toMatchObject({ in_pool: true, reason: 'available' });
+    expect(pool.seats.find(row => row.seat === 'worker-light')?.excluded).toContainEqual(expect.objectContaining({ model: 'zai/glm-5.3-flash', status: 'signed_out' }));
     expect(pool.seats.find(row => row.seat === 'reviewer')?.configured).toMatchObject({ in_pool: false, reason: 'no_model' });
+
+    // Once Pi confirms Z.ai authentication, worker-light selects zai/glm-5.3-flash.
+    writeZaiPi(true);
+    const zaiReady = quota([], f.env);
+    expect(zaiReady.status, zaiReady.stderr).toBe(0);
+    expect(zaiReady.stdout).toContain('route simple_fast: worker-light (pi zai/glm-5.3-flash;');
   });
 
   test('a custom agy Claude worker seat adds its agy_other quota row, routes important_deep, and enters the seat pool (#3958)', () => {
