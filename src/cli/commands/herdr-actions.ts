@@ -5,6 +5,7 @@ import { repoHarnessHome } from '../../effects/repo-harness-home.ts';
 import { NOTIFY_CHANNEL_SECRET_KEYS } from '../../core/decision/notify-secret-keys.ts';
 import { classifyBlockedTurnFromBoard } from '../../effects/board/owner-inbox.ts';
 import { renderNotifyConfig, runNotifyRelay } from '../../effects/terminal/notify-relay.ts';
+import { withoutOsc7577Token } from '../../effects/terminal/osc7577.ts';
 import { NOTIFY_INSTALL_COMMAND, NOTIFY_START_COMMAND } from '../../core/decision/notify-relay-record.ts';
 import { existsSync, rmSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
@@ -62,7 +63,7 @@ function startRelay(running: readonly unknown[]): void {
     try {
       // An hc terminal starts with the core's environment, not the caller's, so the home travels in argv.
       hcRun({ argv: [process.execPath, CLI_ENTRY, 'herdr', 'notify', 'relay', '--home', repoHarnessHome()],
-        labels: RH_NOTIFY_RELAY.labels, name: RH_NOTIFY_RELAY.name, noParent: true });
+        labels: RH_NOTIFY_RELAY.labels, name: RH_NOTIFY_RELAY.name, noParent: true, keep: true });
     } catch { throw new Error(`hc did not start the relay terminal. The config is written. Run: ${NOTIFY_START_COMMAND}`); }
   }
   // Last step: the operator reads the relay identity only from this record.
@@ -123,10 +124,11 @@ export function uninstallNotify(): void {
 export async function relayNotify(home: string): Promise<void> {
   if (!isAbsolute(home)) { process.stderr.write('[notify-relay] --home must be an absolute path.\n'); process.exitCode = 1; return; }
   const env = { ...process.env, REPO_HARNESS_HOME: home };
+  const childEnv = withoutOsc7577Token(env);
   try {
     await runNotifyRelay({
       env,
-      classifyBlocked: facts => classifyBlockedTurnFromBoard(facts, { env }),
+      classifyBlocked: facts => classifyBlockedTurnFromBoard(facts, { env: childEnv }),
     });
   }
   catch { process.stderr.write(`[notify-relay] The hc event stream ended. Run: ${NOTIFY_START_COMMAND}\n`); process.exitCode = 1; }

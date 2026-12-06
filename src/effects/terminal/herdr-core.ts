@@ -19,6 +19,7 @@ import { HC_LOCAL_ADDRESS, isRemoteHcAddress } from '../../core/terminal/hc-addr
 import { parseWindowsFiletime, readSessionProcessIdentity } from './task-session-io';
 import { configuredGitBinary, resolveGitCommonDirectory } from '../git/common-directory';
 import { withoutRepositorySelectingGitEnv } from '../git/runner';
+import { withoutOsc7577Token } from './osc7577';
 
 /**
  * herdr-core transport: typed `hc` CLI calls with `--json`, its event stream, and `herdr-app do` for pane
@@ -237,8 +238,9 @@ function environment(program: HerdrCoreProgram, options: HerdrCoreOptions): Node
   // A classic Herdr pane inside an hc terminal (or the reverse) is a nested multiplexer.
   if (env.HC_TERMINAL_ID && env.HERDR_ENV === '1') throw new HerdrCoreError(program, 'nested', undefined, undefined, 'HC_TERMINAL_ID and HERDR_ENV=1 are both set');
   // A call can start a stopped core. The core keeps this environment and gives it to every terminal it starts later.
-  const child = { ...env };
-  const windows = (options.platform ?? process.platform) === 'win32';
+  const platform = options.platform ?? process.platform;
+  const child = withoutOsc7577Token(env, platform);
+  const windows = platform === 'win32';
   for (const key of Object.keys(child)) {
     if (NOTIFY_SECRET_KEY_SET.has(windows ? key.toUpperCase() : key)) delete child[key];
   }
@@ -430,11 +432,11 @@ export function hcGet(terminalAddress: string, options: HerdrCoreOptions = {}): 
 /**
  * `hc run --bg`: start argv in a new terminal that carries `labels`. By default the caller's terminal is its
  * parent and the child ends with it; `noParent` starts it without a parent, so it outlives the caller. `parent` names
- * another parent terminal; with `outliveParent` the child keeps running when that parent's program ends.
+ * another parent terminal; with `outliveParent` the child keeps running when that parent's program ends. `keep` passes `--keep`.
  */
 export function hcRun(input: {
   readonly argv: readonly [string, ...string[]]; readonly labels: HcLabels; readonly name?: string; readonly cwd?: string; readonly noParent?: boolean;
-  readonly parent?: string; readonly outliveParent?: boolean;
+  readonly parent?: string; readonly outliveParent?: boolean; readonly keep?: boolean;
 }, options: HerdrCoreOptions = {}): HcTerminalSummary {
   const args = ['--bg', ...labelArgs(input.labels)];
   if (input.name !== undefined) args.push('--name', input.name);
@@ -442,6 +444,7 @@ export function hcRun(input: {
   if (input.noParent) args.push('--no-parent');
   if (input.parent !== undefined) args.push('--parent', input.parent);
   if (input.outliveParent) args.push('--outlive-parent');
+  if (input.keep) args.push('--keep');
   return terminalSummary(hc('run', [...args, '--', ...input.argv], options));
 }
 
@@ -1293,7 +1296,7 @@ export function attentionHostPorts(options: HerdrCoreOptions = {}): AttentionHos
       const parent = orchestrators.length === 1 ? orchestrators[0]!.address : undefined;
       try {
         const run = parent === undefined ? { noParent: true } : { parent, outliveParent: true };
-        return { status: 'started', address: hcRun({ argv: [...argv], labels: scoped(scope), cwd, ...run }, options).address };
+        return { status: 'started', address: hcRun({ argv: [...argv], labels: scoped(scope), cwd, ...run, keep: true }, options).address };
       } catch (error) { return failed(error); }
     },
     send: (terminal, text) => {
@@ -1382,7 +1385,7 @@ export function advisorTimerHostPorts(options: AdvisorTimerHostPortsOptions = {}
       const parent = orchestrators.length === 1 ? orchestrators[0]!.address : undefined;
       try {
         const run = parent === undefined ? { noParent: true } : { parent, outliveParent: true };
-        return { status: 'started', address: hcRun({ argv: [...argv], labels: scoped(repository), cwd, ...run }, startOptions).address };
+        return { status: 'started', address: hcRun({ argv: [...argv], labels: scoped(repository), cwd, ...run, keep: true }, startOptions).address };
       } catch (error) { return failed(error); }
     },
     send: (terminal, text) => {
