@@ -1,13 +1,15 @@
 import { sha256Hex } from '../../core/evidence/sha256';
-import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'fs';
+import { closeSync, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'fs';
 import { dirname, join, relative } from 'path';
 import { isAdvisorResetActive } from '../../core/board/advisor-turn-state';
 import {
-  isSeatResetAction, missingHandoffSections, seatHandoffPath, seatResetClaimPath, seatResetLogPath, seatResetRequestPath, isSeatSessionSource, seatSessionPath,
-  type InteractiveResetHost, type SeatLaunchModel, type SeatResetAction, type SeatResetIdentity, type SeatSessionSource,
+  SEAT_RESET_REQUEST_TTL_MS, isSeatResetAction, isSeatSessionSource, missingHandoffSections, seatHandoffPath,
+  seatResetAckPath, seatResetClaimPath, seatResetIdentity, seatResetLogPath, seatResetRequestPath,
+  seatResetSessionStartedPath, seatSessionPath,
+  type InteractiveResetHost, type ResetSeat, type SeatLaunchModel, type SeatResetAction, type SeatResetIdentity, type SeatSessionSource,
 } from '../../core/board/seat-reset';
+import { createFileExclusiveDurably, publishFileByRename, syncDirectoryDurably } from '../atomic-append';
 import { exclusiveDirectoryLockOwnerLiveness, readExclusiveDirectoryLockOwner } from '../locking/exclusive-directory-lock';
-import { withAntigravityTranscript } from './antigravity-transcript';
 
 /** Byte size of a readable regular transcript file. */
 export function readTranscriptBytes(path: string): number {
@@ -26,7 +28,7 @@ const isResetHost = (host: unknown): host is InteractiveResetHost => RESET_HOSTS
 
 export interface SeatResetRequestRecord {
   readonly host?: InteractiveResetHost;
-  readonly transcriptPath: string;
+  readonly transcriptPath: string | null;
   readonly transcriptBytes: number;
   readonly action: SeatResetAction;
 }
@@ -65,6 +67,23 @@ export function writeSeatHandoff(identity: SeatResetIdentity, markdown: Buffer):
   return `RESET-REQUEST ${path} ${sha256Hex(markdown)}`;
 }
 
+function isSafeSeatResetDirectory(directory: string): boolean {
+  try {
+    return realpathSync(directory) === join(realpathSync('/tmp'), relative('/tmp', directory));
+  } catch {
+    return false;
+  }
+}
+
+function parseJsonObject(text: string): Record<string, unknown> | null {
+  try {
+    const entry: unknown = JSON.parse(text);
+    return typeof entry === 'object' && entry !== null && !Array.isArray(entry) ? entry as Record<string, unknown> : null;
+  } catch {
+    return null;
+  }
+}
+
 function seatResetEvents(identity: SeatResetIdentity, requestedAt: string): Record<string, unknown>[] {
   let lines: string[];
   try { lines = readFileSync(seatResetLogPath(identity), 'utf8').split('\n'); } catch { return []; }
@@ -88,7 +107,11 @@ export function seatResetRequestState(identity: SeatResetIdentity, expected: str
   const events = seatResetEvents(identity, request.requestedAt);
   if (events.some(entry => entry.kind === 'reset')) return { state: 'closed', reason: 'finished' };
   const released = events.some(entry => entry.kind === 'no_reset');
-  if (session !== null && Date.parse(session.startedAt) > Date.parse(request.requestedAt)) {
+  const started = readSeatResetSessionStarted(identity, request.requestedAt);
+  if (
+    (session !== null && Date.parse(session.startedAt) > Date.parse(request.requestedAt))
+    || (started !== null && Date.parse(started.started_at) >= Date.parse(request.requestedAt))
+  ) {
     return { state: 'closed', reason: released ? 'finished' : 'session_started' };
   }
   return { state: released ? 'released' : 'open' };
@@ -162,7 +185,8 @@ export function readRequest(identity: SeatResetIdentity): SeatRequest | null {
     action,
     host = 'claude',
   } = value as Record<string, unknown>;
-  if (!isResetHost(host) || typeof requestedAt !== 'string' || !Number.isFinite(Date.parse(requestedAt)) || !isSeatResetAction(action)) return null;
+  if (!isResetHost(host) || typeof requestedAt !== 'string' || /[\s`'\\"$;&|<>()]/u.test(requestedAt)
+    || !Number.isFinite(Date.parse(requestedAt)) || requestedAt.replace(/\D/gu, '') === '' || !isSeatResetAction(action)) return null;
   return {
     requestedAt,
     transcriptPath: typeof transcriptPath === 'string' && transcriptPath !== '' ? transcriptPath : null,
@@ -220,193 +244,335 @@ export function handoffProblem(path: string, sha256: string, request: SeatReques
   return missing.length === 0 ? null : { code: 'handoff_sections_missing', message: `${path} has no section ${missing.map(section => `"## ${section}"`).join(', ')}.` };
 }
 
-export type NewSession = { readonly transcript: string } & (
-  | { readonly host: 'antigravity'; readonly sessionId: string }
-  | { readonly host: Exclude<InteractiveResetHost, 'antigravity'>; readonly sessionId: string | null }
-);
+export const SEAT_RESET_PROTOCOL = 1 as const;
 
-/**
- * The segment must match the expected host. A reset needs a different transcript,
- * and a process relaunch also needs a startup record.
- */
-export function newSession(identity: SeatResetIdentity, since: number, previousTranscript: string | null, expectedHost: InteractiveResetHost, action: SeatResetAction | 'startup'): NewSession | null {
-  const session = readSeatSession(identity);
-  if (session === null || session.host !== expectedHost || Date.parse(session.startedAt) < since) return null;
-  if (action === 'startup' && session.source !== 'startup') return null;
-  if (session.transcriptPath === previousTranscript) return null;
-  const { host, sessionId, transcriptPath: transcript } = session;
-  if (host !== 'antigravity') return { host, sessionId, transcript };
-  return session.source === 'startup' && sessionId ? { host, sessionId, transcript } : null;
-}
-
-function readAppended(fd: number, size: number, offset: number): string {
-  const length = Math.max(0, size - offset);
-  const buffer = Buffer.alloc(length);
-  const bytes = readSync(fd, buffer, 0, length, offset);
-  return buffer.toString('utf8', 0, bytes);
+export interface SeatResetSessionStartedRecord {
+  readonly protocol: typeof SEAT_RESET_PROTOCOL;
+  readonly request_id: string;
+  readonly seat: ResetSeat;
+  readonly repository: string;
+  readonly host: InteractiveResetHost;
+  readonly source: SeatSessionSource;
+  readonly session_id: string | null;
+  readonly transcript_path: string | null;
+  readonly started_at: string;
 }
 
 /**
- * Capture the transcript offset before the prompt so each poll reads only appended bytes.
- * Antigravity relaunches pass the prompt at startup, so the new session transcript is read from offset 0.
+ * Record the destination seat's SessionStart signal for an open, unexpired reset request so `seats reset`
+ * and `seats ack-reset` can verify the new session segment without reading or polling any transcript file.
  */
-export function readResumeTranscript(session: NewSession, env: NodeJS.ProcessEnv): () => string {
-  const { host, sessionId, transcript } = session;
-  if (host === 'antigravity') {
-    return () => {
-      try { return withAntigravityTranscript(sessionId, transcript, env, (fd, size) => readAppended(fd, size, 0)) ?? ''; } catch (error) {
-        // SessionStart can arrive before Antigravity creates the transcript.
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return '';
-        throw error;
-      }
-    };
+export function recordSeatResetSessionStarted(
+  identity: SeatResetIdentity,
+  session: {
+    readonly sessionId: string | null;
+    readonly transcriptPath: string | null;
+    readonly source: SeatSessionSource;
+    readonly host: InteractiveResetHost;
+  },
+  now: Date,
+): boolean {
+  const request = readRequest(identity);
+  if (request === null) return false;
+  const requestAtMs = Date.parse(request.requestedAt);
+  if (now.getTime() < requestAtMs || now.getTime() - requestAtMs > SEAT_RESET_REQUEST_TTL_MS) return false;
+  const events = seatResetEvents(identity, request.requestedAt);
+  if (events.some(entry => entry.kind === 'reset' || entry.kind === 'no_reset')) return false;
+  if (existsSync(seatResetAckPath(identity, request.requestedAt))) return false;
+  const startedPath = seatResetSessionStartedPath(identity, request.requestedAt);
+  const directory = dirname(startedPath);
+  if (!isSafeSeatResetDirectory(directory)) {
+    throw new Error('The seat reset directory has a symbolic link.');
   }
-  let offset = 0;
-  try { offset = statSync(transcript).size; } catch { /* transcript not yet present */ }
-  return () => {
-    let fd: number;
-    try { fd = openSync(transcript, 'r'); } catch { return ''; }
-    try { return readAppended(fd, fstatSync(fd).size, offset); } finally { closeSync(fd); }
+  if (lstatSync(startedPath, { throwIfNoEntry: false })?.isFile() === false) {
+    throw new Error('The seat session-started path is not a regular file.');
+  }
+  const record: SeatResetSessionStartedRecord = {
+    protocol: SEAT_RESET_PROTOCOL,
+    request_id: request.requestedAt,
+    seat: identity.seat,
+    repository: identity.repository,
+    host: session.host,
+    source: session.source,
+    session_id: session.sessionId,
+    transcript_path: session.transcriptPath,
+    started_at: now.toISOString(),
+  };
+  const temporaryDirectory = mkdtempSync(join(directory, '.started-'));
+  const temporary = join(temporaryDirectory, 'started.json');
+  try {
+    publishFileByRename(startedPath, Buffer.from(`${JSON.stringify(record)}\n`, 'utf8'), temporary);
+  } finally {
+    rmSync(temporaryDirectory, { recursive: true, force: true });
+  }
+  return true;
+}
+
+/** Read and validate the SessionStart reset record for `(identity, requestId)`, or return null when missing or malformed. */
+export function readSeatResetSessionStarted(identity: SeatResetIdentity, requestId: string): SeatResetSessionStartedRecord | null {
+  const path = seatResetSessionStartedPath(identity, requestId);
+  if (!isSafeSeatResetDirectory(dirname(path))) return null;
+  if (lstatSync(path, { throwIfNoEntry: false })?.isFile() !== true) return null;
+  const value = (() => {
+    try { return parseJsonObject(readFileSync(path, 'utf8')); } catch { return null; }
+  })();
+  if (value === null) return null;
+  const {
+    protocol,
+    request_id: recordRequestId,
+    seat,
+    repository,
+    host,
+    source,
+    session_id: sessionId,
+    transcript_path: transcriptPath,
+    started_at: startedAt,
+  } = value;
+  if (
+    protocol !== SEAT_RESET_PROTOCOL
+    || recordRequestId !== requestId
+    || seat !== identity.seat
+    || repository !== identity.repository
+    || !isResetHost(host)
+    || !isSeatSessionSource(source)
+    || (sessionId !== null && typeof sessionId !== 'string')
+    || (transcriptPath !== null && (typeof transcriptPath !== 'string' || transcriptPath === ''))
+    || typeof startedAt !== 'string' || !isoInstant(startedAt)
+  ) {
+    return null;
+  }
+  return {
+    protocol: SEAT_RESET_PROTOCOL,
+    request_id: requestId,
+    seat: identity.seat,
+    repository: identity.repository,
+    host,
+    source,
+    session_id: sessionId,
+    transcript_path: transcriptPath,
+    started_at: startedAt,
   };
 }
 
-const RESUMED_WORDS: readonly string[] = ['RESUMED', "'RESUMED'", '"RESUMED"'];
-
 /**
- * Only the one simple command `hc send <peer> RESUMED` counts, with the message bare or in plain quotes. A compound,
- * piped, background or substituted command, another address and a command that only prints the text all fail the
- * word compare.
+ * The SessionStart reset record must match the expected request id, host, and start bound.
+ * A process relaunch also requires a `startup` source.
  */
-function isResumedSend(command: string, peer: string): boolean {
-  const words = command.trim().split(/[ \t]+/u);
-  return words.length === 4 && words[0] === 'hc' && words[1] === 'send' && words[2] === peer && RESUMED_WORDS.includes(words[3]!);
+export function newResetSession(
+  identity: SeatResetIdentity,
+  requestId: string,
+  since: number,
+  expectedHost: InteractiveResetHost,
+  action: SeatResetAction | 'startup',
+): SeatResetSessionStartedRecord | null {
+  const started = readSeatResetSessionStarted(identity, requestId);
+  if (started === null || started.host !== expectedHost || Date.parse(started.started_at) < since) return null;
+  if (action === 'startup' && started.source !== 'startup') return null;
+  return started;
 }
 
-type Part = {
-  type?: unknown;
-  name?: unknown;
-  text?: unknown;
-  id?: unknown;
-  tool_use_id?: unknown;
-  is_error?: unknown;
-  input?: { command?: unknown };
-  arguments?: { command?: unknown };
-} | null;
+export type SeatResetAckCode =
+  | 'seat_identity_missing'
+  | 'request_missing'
+  | 'request_invalid'
+  | 'request_unknown'
+  | 'request_expired'
+  | 'request_closed'
+  | 'request_released'
+  | 'request_already_acked'
+  | 'seat_session_unknown'
+  | 'seat_session_mismatch'
+  | 'seat_ack_write_failed';
 
-/** The fields that the resume evidence reads from one transcript line. */
-interface TranscriptLine {
-  readonly type: unknown;
-  readonly role: unknown;
-  /** `message.content`: the prompt text, or the parts, of the entry. */
-  readonly content: unknown;
-  /** `attachment` of the entry: a prompt that arrives during a turn comes as a queued command here. */
-  readonly attachment: { readonly type: unknown; readonly prompt: unknown } | null;
-  readonly toolCallId: unknown;
-  readonly isError: unknown;
+export class SeatResetAckError extends Error {
+  constructor(readonly code: SeatResetAckCode, message: string) {
+    super(message);
+  }
 }
 
-/**
- * The evidence fields of one transcript line, or null for a line that is not a JSON object: a JSON null, an array, a
- * scalar and a cut line are skipped, never a throw.
- */
-function parseJsonObject(line: string): Record<string, unknown> | null {
+export interface SeatResetAckRecord {
+  readonly protocol: typeof SEAT_RESET_PROTOCOL;
+  readonly request_id: string;
+  readonly requested_at: string;
+  readonly seat: ResetSeat;
+  readonly repository: string;
+  readonly host: InteractiveResetHost;
+  readonly session_id: string | null;
+  readonly transcript_path: string | null;
+  readonly acked_at: string;
+}
+
+export interface AckSeatResetResult {
+  readonly ack: SeatResetAckRecord;
+  readonly path: string;
+}
+
+/** Verify identity, open/unexpired/unacked request matching `requestId`, and SessionStart reset record, then write `ack-<ts>.json` once (mode `0600`). */
+export function ackSeatReset(
+  requestId: string,
+  env: NodeJS.ProcessEnv = process.env,
+  now: Date = new Date(),
+): AckSeatResetResult {
+  const identity = seatResetIdentity(env);
+  if (identity === null) {
+    throw new SeatResetAckError(
+      'seat_identity_missing',
+      'REPO_HARNESS_SEAT and REPO_HARNESS_SEAT_REPOSITORY name no orchestrator or advisor seat: start the seat with rh seats argv <seat> --repository-id <id>.',
+    );
+  }
+  const requestPath = seatResetRequestPath(identity);
+  const request = readRequest(identity);
+  if (request === null) {
+    if (!existsSync(requestPath)) {
+      throw new SeatResetAckError('request_missing', `${requestPath} is missing: no open reset request exists.`);
+    }
+    throw new SeatResetAckError('request_invalid', `${requestPath} has no valid time or action.`);
+  }
+  if (requestId !== request.requestedAt) {
+    throw new SeatResetAckError('request_unknown', `Reset request ${requestId} does not match the open request for ${identity.seat}.`);
+  }
+  const requestAtMs = Date.parse(request.requestedAt);
+  if (now.getTime() - requestAtMs > SEAT_RESET_REQUEST_TTL_MS) {
+    throw new SeatResetAckError('request_expired', `The reset request of ${request.requestedAt} has expired.`);
+  }
+  const events = seatResetEvents(identity, request.requestedAt);
+  if (events.some(entry => entry.kind === 'no_reset')) {
+    throw new SeatResetAckError('request_released', `The peer already released the request of ${request.requestedAt} with NO-RESET.`);
+  }
+  if (events.some(entry => entry.kind === 'reset')) {
+    throw new SeatResetAckError('request_closed', `The reset request of ${request.requestedAt} is already closed.`);
+  }
+  const ackPath = seatResetAckPath(identity, request.requestedAt);
+  const directory = dirname(ackPath);
+  if (!isSafeSeatResetDirectory(directory)) {
+    throw new SeatResetAckError('seat_ack_write_failed', 'The seat reset directory has a symbolic link.');
+  }
+  const existingAck = lstatSync(ackPath, { throwIfNoEntry: false });
+  if (existingAck !== undefined) {
+    if (!existingAck.isFile()) {
+      throw new SeatResetAckError('seat_ack_write_failed', 'The seat reset ack path is not a regular file.');
+    }
+    throw new SeatResetAckError('request_already_acked', `The reset request of ${request.requestedAt} is already acknowledged.`);
+  }
+  const started = readSeatResetSessionStarted(identity, request.requestedAt);
+  if (started === null) {
+    throw new SeatResetAckError('seat_session_unknown', `No SessionStart reset record exists for request ${request.requestedAt}.`);
+  }
+  if (Date.parse(started.started_at) < requestAtMs) {
+    throw new SeatResetAckError(
+      'seat_session_mismatch',
+      `The recorded SessionStart (${started.started_at}) is older than the reset request of ${request.requestedAt}.`,
+    );
+  }
+  const ack: SeatResetAckRecord = {
+    protocol: SEAT_RESET_PROTOCOL,
+    request_id: request.requestedAt,
+    requested_at: request.requestedAt,
+    seat: identity.seat,
+    repository: identity.repository,
+    host: started.host,
+    session_id: started.session_id,
+    transcript_path: started.transcript_path,
+    acked_at: now.toISOString(),
+  };
+  let temporaryDirectory: string;
   try {
-    const entry: unknown = JSON.parse(line);
-    return typeof entry === 'object' && entry !== null && !Array.isArray(entry) ? entry as Record<string, unknown> : null;
+    temporaryDirectory = mkdtempSync(join(directory, '.ack-'));
+  } catch (error) {
+    throw new SeatResetAckError('seat_ack_write_failed', (error as Error).message);
+  }
+  const temporary = join(temporaryDirectory, 'ack.json');
+  try {
+    createFileExclusiveDurably(temporary, Buffer.from(`${JSON.stringify(ack)}\n`, 'utf8'), 0o600);
+    linkSync(temporary, ackPath);
+    syncDirectoryDurably(directory);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+      throw new SeatResetAckError('request_already_acked', `The reset request of ${request.requestedAt} is already acknowledged.`);
+    }
+    throw new SeatResetAckError('seat_ack_write_failed', (error as Error).message);
+  } finally {
+    rmSync(temporaryDirectory, { recursive: true, force: true });
+  }
+  return { ack, path: ackPath };
+}
+
+/** Read and validate the durable ack file for `(identity, requestId)`, or return null when missing or malformed. */
+export function readSeatResetAck(identity: SeatResetIdentity, requestId: string): SeatResetAckRecord | null {
+  const path = seatResetAckPath(identity, requestId);
+  if (!isSafeSeatResetDirectory(dirname(path))) return null;
+  if (lstatSync(path, { throwIfNoEntry: false })?.isFile() !== true) return null;
+  let value: Record<string, unknown> | null;
+  try {
+    value = parseJsonObject(readFileSync(path, 'utf8'));
   } catch {
     return null;
   }
-}
-
-function transcriptLine(line: string): TranscriptLine | null {
-  const entry = parseJsonObject(line);
-  if (entry === null) return null;
-  const { type, message, attachment } = entry as {
-    type?: unknown;
-    message?: { role?: unknown; content?: unknown; toolCallId?: unknown; isError?: unknown } | null;
-    attachment?: unknown;
-  };
-  const queued = typeof attachment === 'object' && attachment !== null ? attachment as { type?: unknown; prompt?: unknown } : null;
+  if (value === null) return null;
+  const {
+    protocol,
+    request_id: ackRequestId,
+    requested_at: ackRequestedAt,
+    seat,
+    repository,
+    host,
+    session_id: sessionId,
+    transcript_path: transcriptPath,
+    acked_at: ackedAt,
+  } = value;
+  if (
+    protocol !== SEAT_RESET_PROTOCOL
+    || ackRequestId !== requestId
+    || ackRequestedAt !== requestId
+    || seat !== identity.seat
+    || repository !== identity.repository
+    || !isResetHost(host)
+    || (sessionId !== null && typeof sessionId !== 'string')
+    || (transcriptPath !== null && (typeof transcriptPath !== 'string' || transcriptPath === ''))
+    || typeof ackedAt !== 'string' || !isoInstant(ackedAt)
+  ) {
+    return null;
+  }
   return {
-    type,
-    role: message?.role,
-    content: message?.content,
-    attachment: queued === null ? null : { type: queued.type, prompt: queued.prompt },
-    toolCallId: message?.toolCallId,
-    isError: message?.isError,
+    protocol: SEAT_RESET_PROTOCOL,
+    request_id: requestId,
+    requested_at: requestId,
+    seat: identity.seat,
+    repository: identity.repository,
+    host,
+    session_id: sessionId,
+    transcript_path: transcriptPath,
+    acked_at: ackedAt,
   };
 }
 
-/**
- * True when the line holds the resume prompt: a user entry, which hc may wrap, or the `queued_command` attachment of an
- * `attachment` entry, which Claude Code writes when the prompt arrives while the session is in a turn (#2637). The entry
- * type must be `attachment`, so an assistant line that carries an `attachment` field of its own is no prompt.
- */
-function holdsPrompt(entry: TranscriptLine, parts: readonly Part[], prompt: string): boolean {
-  const holds = (value: unknown) => typeof value === 'string' && value.includes(prompt);
-  const queued = entry.type === 'attachment' && entry.attachment !== null && entry.attachment.type === 'queued_command'
-    && holds(entry.attachment.prompt);
-  const userText = holds(entry.content) || parts.some(part => holds(part?.text));
-  return queued || ((entry.type === 'user' || (entry.type === 'message' && entry.role === 'user')) && userText);
-}
-
-function antigravityResumedCall(entry: Record<string, unknown>, peer: string): number | null {
-  const { type, step_index: index, tool_calls: calls } = entry;
-  if (type !== 'PLANNER_RESPONSE' || typeof index !== 'number' || !Number.isSafeInteger(index) || !Array.isArray(calls) || calls.length !== 1) return null;
-  const [call] = calls as readonly ({ name?: unknown; args?: { CommandLine?: unknown } } | null)[];
-  const command = call?.args?.CommandLine;
-  return call?.name === 'run_command' && typeof command === 'string' && isResumedSend(command, peer) ? index + 1 : null;
-}
-
-function antigravityCommandSucceeded(entry: Record<string, unknown>): boolean {
-  if (entry.type !== 'GENERIC' || entry.error !== undefined || typeof entry.content !== 'string') return false;
-  const summary = entry.content.split(/\r?\n\r?\n/u, 1)[0];
-  return summary?.split(/\r?\n/u).at(-1) === 'Command exited with code 0.';
-}
-
-/** agy 1.5.14 writes the result of a single tool call at the next step index. */
-function sentAntigravityResumed(appended: string, prompt: string, peer: string): boolean {
-  let asked = false;
-  let resultStep: number | null = null;
-  for (const line of appended.split('\n')) {
-    const entry = parseJsonObject(line);
-    if (entry === null) continue;
-    const { type, source, status, content, step_index: index } = entry;
-    if (type === 'USER_INPUT' && source === 'USER_EXPLICIT' && status === 'DONE' && typeof content === 'string' && content.includes(prompt)) asked = true;
-    const modelStep = source === 'MODEL' && status === 'DONE';
-    if (modelStep && resultStep !== null && index === resultStep && antigravityCommandSucceeded(entry)) return true;
-    resultStep = asked && modelStep ? antigravityResumedCall(entry, peer) : null;
+/** Confirm that `ack-<ts>.json` is unexpired and matches the request, seat identity, and SessionStart reset record. */
+export function confirmSeatResetAck(
+  identity: SeatResetIdentity,
+  requestId: string,
+  started: SeatResetSessionStartedRecord,
+  nowMs: number = Date.now(),
+): SeatResetAckRecord | null {
+  const ack = readSeatResetAck(identity, requestId);
+  if (ack === null) return null;
+  const requestAtMs = Date.parse(requestId);
+  const ackedAtMs = Date.parse(ack.acked_at);
+  if (!Number.isFinite(requestAtMs) || !Number.isFinite(ackedAtMs)) return null;
+  if (ackedAtMs < Date.parse(started.started_at) || ackedAtMs < requestAtMs) return null;
+  if (nowMs - ackedAtMs > SEAT_RESET_REQUEST_TTL_MS || nowMs - requestAtMs > SEAT_RESET_REQUEST_TTL_MS) return null;
+  if (ack.host !== started.host || ack.session_id !== started.session_id || ack.transcript_path !== started.transcript_path) {
+    return null;
   }
-  return false;
-}
-
-/**
- * Mechanical resume evidence in the text appended after the prompt send: the entry that holds the resume prompt, then
- * an assistant Bash tool call whose command sends RESUMED to the peer with hc send, then its tool result without an
- * error. A refused, failed or missing result is no evidence.
- */
-export function sentResumed(appended: string, prompt: string, peer: string, host: InteractiveResetHost): boolean {
-  if (host === 'antigravity') return sentAntigravityResumed(appended, prompt, peer);
-  let asked = false;
-  const sends = new Set<unknown>();
-  for (const line of appended.split('\n')) {
-    const entry = transcriptLine(line);
-    if (entry === null) continue;
-    const parts = Array.isArray(entry.content) ? entry.content as Part[] : [];
-    if (entry.type === 'user' && parts.some(part => part?.type === 'tool_result' && sends.has(part.tool_use_id) && part.is_error !== true)) return true;
-    if (entry.type === 'message' && entry.role === 'toolResult' && sends.has(entry.toolCallId) && entry.isError !== true) return true;
-    if (holdsPrompt(entry, parts, prompt)) asked = true;
-    if (!asked) continue;
-    const isAssistant = entry.type === 'assistant' || (entry.type === 'message' && entry.role === 'assistant');
-    if (!isAssistant) continue;
-    for (const part of parts) {
-      const command = entry.type === 'assistant' && part?.type === 'tool_use' && part.name === 'Bash'
-        ? part.input?.command
-        : entry.type === 'message' && part?.type === 'toolCall' && part.name === 'bash'
-          ? part.arguments?.command
-          : undefined;
-      if (typeof command === 'string' && isResumedSend(command, peer) && part?.id !== undefined && part.id !== null) sends.add(part.id);
-    }
+  const currentStarted = readSeatResetSessionStarted(identity, requestId);
+  if (
+    currentStarted === null
+    || currentStarted.host !== started.host
+    || currentStarted.source !== started.source
+    || currentStarted.session_id !== started.session_id
+    || currentStarted.transcript_path !== started.transcript_path
+    || currentStarted.started_at !== started.started_at
+  ) {
+    return null;
   }
-  return false;
+  return ack;
 }

@@ -18,7 +18,7 @@ import { payloadString, payloadValue } from './hook-input';
 import { isSeatSessionSource, SEAT_ENV, seatLaunchModel, seatResetIdentity } from '../../core/board/seat-reset';
 import { agySeatBrief } from '../../core/board/seat-launch';
 import { SEAT_TOOLS, isLaunchSeatId, isWorkerSeat, type SeatTool } from '../../core/board/seats-settings';
-import { recordSeatSession } from '../../effects/board/seat-reset';
+import { recordSeatResetSessionStarted, recordSeatSession } from '../../effects/board/seat-reset';
 import { AGY_REVIEW_LAUNCH_ENV, recordAgyReviewSession } from '../../effects/board/agy-review-session';
 
 /**
@@ -58,11 +58,13 @@ function seatSessionDiagnostic(context: HookHandlerContext): string {
   }
   const identity = seatResetIdentity(context.env);
   const source = payloadString(context.payload, 'source');
-  if (identity === null || !isSeatSessionSource(source) || transcriptPath === '') return '';
+  if (identity === null || !isSeatSessionSource(source)) return '';
   try {
-    const host = context.identity.host;
-    recordSeatSession(identity, { sessionId: context.identity.sessionId, transcriptPath, source,
-      host: host === 'antigravity' || host === 'pi' ? host : 'claude', ...seatLaunchModel(context.env) }, context.now);
+    const host = context.identity.host === 'antigravity' || context.identity.host === 'pi' ? context.identity.host : 'claude';
+    if (transcriptPath !== '') {
+      recordSeatSession(identity, { sessionId: context.identity.sessionId, transcriptPath, source, host, ...seatLaunchModel(context.env) }, context.now);
+    }
+    recordSeatResetSessionStarted(identity, { sessionId: context.identity.sessionId, transcriptPath: transcriptPath === '' ? null : transcriptPath, source, host }, context.now);
     return '';
   } catch (error) {
     return `repo-harness: seat session not recorded: ${(error as Error).message}\n`;

@@ -10,9 +10,9 @@ import { isAdvisorSeatInReset } from "../../src/effects/board/autopilot-store";
 import { AGY_READONLY_COMMAND_PREFIXES, AGY_WORKER_COMMAND_PREFIXES, agySeatCommandRules, agySeatLimits, buildSeatLaunch } from "../../src/core/board/seat-launch";
 import { seatPaneName, seatTabName } from "../../src/core/board/seat-pane-name";
 import { migrateSeatsConfiguration } from "../../src/effects/board/seats-migration";
-import { HANDOFF_SECTIONS, SEAT_RESET_TRANSCRIPT_BYTES, SEAT_SESSION_SOURCES, handoffIdentity, isSeatSessionSource, missingHandoffSections, seatHandoffPath, seatHandoffTemplate, seatResetReason, seatResetRelaunchPath, seatResetRequestPath, seatResetSteps } from "../../src/core/board/seat-reset";
+import { HANDOFF_SECTIONS, SEAT_RESET_REQUEST_TTL_MS, SEAT_RESET_TRANSCRIPT_BYTES, SEAT_SESSION_SOURCES, handoffIdentity, isSeatSessionSource, missingHandoffSections, seatHandoffPath, seatHandoffTemplate, seatResetAckPath, seatResetReason, seatResetRelaunchPath, seatResetRequestPath, seatResetSessionStartedPath, seatResetSteps, seatResumePrompt } from "../../src/core/board/seat-reset";
 import { EDIT_GUARD_SCOPE_SECTION } from "../../src/cli/hook/session-context";
-import { SeatResetError, readSeatSession, recordSeatSession, runSeatReset, seatResetRequestState, writeSeatResetRequest, type SeatRelaunch, type SeatResetNotify, type SeatResetOptions } from "../../src/effects/board/seat-reset";
+import { SeatResetAckError, SeatResetError, ackSeatReset, readSeatResetAck, readSeatResetSessionStarted, readSeatSession, recordSeatResetSessionStarted, recordSeatSession, runSeatReset, seatResetRequestState, writeSeatResetRequest, type SeatRelaunch, type SeatResetNotify, type SeatResetOptions } from "../../src/effects/board/seat-reset";
 import { assertBoardPostSeat } from "../../src/cli/commands/board";
 import { seatHandoff, seatResetLaunch, seatResetTarget } from "../../src/cli/commands/seats";
 import { resolveCouncilMemberSeat } from "../../src/cli/commands/seats-runtime";
@@ -33,6 +33,7 @@ import { seedGlobalPackageFixture } from "../helpers/install-ownership";
 import { agyCatalogScript, type AgyCatalogFixture } from "../helpers/agy-cli-fixture";
 
 const CLI = join(import.meta.dir, "..", "..", "src/cli/index.ts");
+const HOOK_ENTRY = join(import.meta.dir, "..", "..", "src/cli/hook-entry.ts");
 
 /** A Pi seat launch probes its shell (#2370); a stub shell prints what the probe script prints on a good or a bash 3.2 shell. */
 const GOOD_PROBE_OUTPUT = "RESULT[a smile :)\nthen a span `echo INJECTED-BY-BACKTICK`]";
@@ -3029,25 +3030,149 @@ describe("rh seats handoff (#2175)", () => {
   });
 });
 
+describe("rh seats ack-reset", () => {
+  test("validates identity, open/unexpired/unacked request matching <request-id>, SessionStart record, symlink safety, mode 0600, and CLI --json/text output", () => {
+    const home = mkdtempSync(join(tmpdir(), "seats-ack-reset-"));
+    const repository = String(8_500_000_000 + process.pid);
+    const identity = { seat: "advisor", repository } as const;
+    const dir = join("/tmp/repo-harness-seats", repository, identity.seat);
+    const oldTranscript = join(home, "old.jsonl");
+    const { REPO_HARNESS_SEAT: _s, REPO_HARNESS_SEAT_REPOSITORY: _r, ...base } = process.env;
+    const seatEnv = { ...base, HOME: home, REPO_HARNESS_SEAT: identity.seat, REPO_HARNESS_SEAT_REPOSITORY: repository };
+    const runAck = (envPatch: Record<string, string | undefined>, ...args: string[]) => {
+      const env: Record<string, string | undefined> = { ...base, HOME: home, ...envPatch };
+      if (envPatch.REPO_HARNESS_SEAT === undefined) delete env.REPO_HARNESS_SEAT;
+      if (envPatch.REPO_HARNESS_SEAT_REPOSITORY === undefined) delete env.REPO_HARNESS_SEAT_REPOSITORY;
+      const result = spawnSync(process.execPath, [CLI, "seats", "ack-reset", ...args], { env, encoding: "utf8" });
+      return {
+        status: result.status,
+        stdout: result.stdout,
+        error: result.stderr === "" ? null : (JSON.parse(result.stderr) as { error: string }).error,
+      };
+    };
+
+    try {
+      const t0 = new Date(Date.now() - 60_000);
+      const requestId = t0.toISOString();
+
+      // Missing or non-reset seat identity fails closed.
+      expect(runAck({ REPO_HARNESS_SEAT: undefined, REPO_HARNESS_SEAT_REPOSITORY: repository }, requestId)).toMatchObject({ status: 1, stdout: "", error: "seat_identity_missing" });
+      expect(runAck({ REPO_HARNESS_SEAT: "worker", REPO_HARNESS_SEAT_REPOSITORY: repository }, requestId)).toMatchObject({ status: 1, stdout: "", error: "seat_identity_missing" });
+      expect(runAck({ REPO_HARNESS_SEAT: "advisor", REPO_HARNESS_SEAT_REPOSITORY: "0" }, requestId)).toMatchObject({ status: 1, stdout: "", error: "seat_identity_missing" });
+      // Another seat (orchestrator) running ack-reset for advisor's request fails closed.
+      expect(runAck({ REPO_HARNESS_SEAT: "orchestrator", REPO_HARNESS_SEAT_REPOSITORY: repository }, requestId)).toMatchObject({ status: 1, stdout: "", error: "request_missing" });
+
+      // Missing and invalid request.json fail closed.
+      expect(runAck(seatEnv, requestId)).toMatchObject({ status: 1, stdout: "", error: "request_missing" });
+      mkdirSync(dir, { recursive: true });
+      const requestPath = seatResetRequestPath(identity);
+      writeFileSync(requestPath, JSON.stringify({ requested_at: requestId, transcript_path: oldTranscript, action: "compact", host: "claude" }));
+      expect(runAck(seatEnv, requestId)).toMatchObject({ status: 1, stdout: "", error: "request_invalid" });
+      writeFileSync(requestPath, "null");
+      expect(runAck(seatEnv, requestId)).toMatchObject({ status: 1, stdout: "", error: "request_invalid" });
+
+      // Expired request fails closed.
+      const expiredAt = new Date(Date.now() - SEAT_RESET_REQUEST_TTL_MS - 5_000);
+      writeSeatResetRequest(identity, expiredAt, { host: "claude", transcriptPath: null, transcriptBytes: SEAT_RESET_TRANSCRIPT_BYTES, action: "reset" });
+      expect(runAck(seatEnv, expiredAt.toISOString())).toMatchObject({ status: 1, stdout: "", error: "request_expired" });
+
+      // Open request: wrong <request-id> and missing SessionStart reset record fail closed.
+      writeSeatResetRequest(identity, t0, { host: "claude", transcriptPath: null, transcriptBytes: SEAT_RESET_TRANSCRIPT_BYTES, action: "reset" });
+      expect(runAck(seatEnv, "2020-01-01T00:00:00.000Z")).toMatchObject({ status: 1, stdout: "", error: "request_unknown" });
+      expect(runAck(seatEnv, requestId)).toMatchObject({ status: 1, stdout: "", error: "seat_session_unknown" });
+
+      // Stale SessionStart reset record older than request.requestedAt fails closed.
+      const startedPath = seatResetSessionStartedPath(identity, requestId);
+      writeFileSync(startedPath, JSON.stringify({
+        protocol: 1, request_id: requestId, seat: "advisor", repository, host: "claude", source: "clear",
+        session_id: "s-stale", transcript_path: null, started_at: new Date(t0.getTime() - 1).toISOString(),
+      }));
+      expect(runAck(seatEnv, requestId)).toMatchObject({ status: 1, stdout: "", error: "seat_session_mismatch" });
+
+      // Valid SessionStart reset record with NO transcript file on disk succeeds and writes mode-0600 ack-<ts>.json.
+      expect(recordSeatResetSessionStarted(identity, { host: "claude", sessionId: "s-new", transcriptPath: null, source: "clear" }, t0)).toBe(true);
+      const ackResult = runAck(seatEnv, requestId, "--json");
+      expect(ackResult.status, ackResult.error ?? "").toBe(0);
+      const ackPath = seatResetAckPath(identity, requestId);
+      expect(JSON.parse(ackResult.stdout)).toMatchObject({
+        ok: true,
+        protocol: 1,
+        request_id: requestId,
+        requested_at: requestId,
+        seat: "advisor",
+        repository,
+        host: "claude",
+        session_id: "s-new",
+        transcript_path: null,
+        ack_path: ackPath,
+      });
+      if (process.platform !== "win32") {
+        expect(statSync(ackPath).mode & 0o777).toBe(0o600);
+      }
+      expect(readSeatResetAck(identity, requestId)).toMatchObject({
+        protocol: 1,
+        request_id: requestId,
+        requested_at: requestId,
+        seat: "advisor",
+        repository,
+        host: "claude",
+        session_id: "s-new",
+        transcript_path: null,
+      });
+
+      // Already-acked request fails closed (write-once).
+      const secondAck = runAck(seatEnv, requestId);
+      expect(secondAck).toMatchObject({ status: 1, stdout: "", error: "request_already_acked" });
+      expect(() => ackSeatReset(requestId, seatEnv)).toThrow(expect.objectContaining({ code: "request_already_acked" }));
+
+      // Symlinked ack target fails closed without modifying the symlink target.
+      if (process.platform !== "win32") {
+        const outside = join(home, "outside.json");
+        writeFileSync(outside, "untouched");
+        rmSync(ackPath);
+        symlinkSync(outside, ackPath);
+        expect(() => ackSeatReset(requestId, seatEnv)).toThrow(SeatResetAckError);
+        expect(runAck(seatEnv, requestId)).toMatchObject({ status: 1, error: "seat_ack_write_failed" });
+        expect(readFileSync(outside, "utf8")).toBe("untouched");
+        expect(readSeatResetAck(identity, requestId)).toBeNull();
+        rmSync(ackPath);
+      }
+
+      // Plain text output and closed/released request checks.
+      expect(runAck(seatEnv, requestId)).toEqual({ status: 0, stdout: `ACK-RESET advisor ${requestId} ${ackPath}\n`, error: null });
+      rmSync(ackPath);
+      const logPath = join(dir, "reset-log.jsonl");
+      writeFileSync(logPath, `${JSON.stringify({ requested_at: requestId, kind: "no_reset", detail: "peer_declined" })}\n`);
+      expect(runAck(seatEnv, requestId)).toMatchObject({ status: 1, error: "request_released" });
+      writeFileSync(logPath, `${JSON.stringify({ requested_at: requestId, kind: "reset", detail: "cleared" })}\n`);
+      expect(runAck(seatEnv, requestId)).toMatchObject({ status: 1, error: "request_closed" });
+    } finally {
+      rmSync(join("/tmp/repo-harness-seats", repository), { recursive: true, force: true });
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("rh seats reset (#1972)", () => {
   let runs = 0;
   const ended = { ended: true, reason: "status", turn: 3, status: "idle" };
   const timeouts = { signalMs: 300, evidenceMs: 300, exitMs: 300, pollMs: 20 };
+  type AckMode = "ok" | "none" | "wrong_request_id" | "wrong_requested_at" | "wrong_seat" | "wrong_repository" | "wrong_host" | "wrong_session_id" | "wrong_transcript" | "expired_ack" | "invalid_protocol" | "malformed_json" | "symlink" | "resumed_transcript_only";
+  type AckStep = { mode: AckMode; clearPlanted?: boolean };
   type ResetInput = { path?: string; text?: string; sha256?: string; caller?: string; request?: boolean; fresh?: boolean; stale?: boolean; handoff?: boolean;
     resolveLaunch?: SeatResetOptions["resolveLaunch"]; relaunch?: SeatResetOptions["relaunch"]; before?: () => void;
-    notify?: SeatResetNotify; action?: "compact" | "reset" | null; host?: "claude" | "pi" | "antigravity" };
+    notify?: SeatResetNotify; action?: "compact" | "reset" | null; host?: "claude" | "pi" | "antigravity"; transcriptPath?: string | null };
   /**
-   * A fake hc at the hc boundary: no real terminal is read or written. `/clear` writes the new-session signal of a new
-   * transcript and `/compact` a compact record of the request transcript when `signal` is on, a relaunch line always writes it, `/exit` ends claude when `exit` is on, and every resume prompt
-   * lands in the new transcript. The model answers earlier prompts with text only, and prompt number `evidenceFrom` and
-   * later with the Bash tool call that sends RESUMED and its tool result, an error result before prompt `errorUntil`.
-   * `answers[n]` replaces the command and the result (ok, error or none) of prompt n + 1.
+   * A fake hc at the hc boundary: no real terminal is read or written. `/clear` and `/new` record the SessionStart reset
+   * segment when `signal` is on, a relaunch line always records it, `/exit` ends claude when `exit` is on, and every resume
+   * prompt invokes `rh seats ack-reset <request-id>` (when prompt number `>= evidenceFrom`, unless `answers[n]` overrides `mode`
+   * to test missing, expired, mismatched, or transcript-only RESUMED scenarios).
    * `sendFail` refuses a send.
    */
   function withReset(fn: (f: { handoff: string; body: string; sha: (text: string) => string; state: (patch: Record<string, unknown>) => void;
     reset: (input?: ResetInput) => Promise<unknown>;
     noReset: (caller?: string, requestedAt?: string) => SpawnSyncReturns<string>;
-    home: string; relaunchPath: () => string; sends: () => string[]; calls: () => string[]; log: () => { kind: string; detail: string; notice: string; requested_at: string }[] }) => Promise<void>, seat: "advisor" | "orchestrator" = "advisor") {
+    home: string; requestedAt: () => string; relaunchPath: () => string; sends: () => string[]; peerSends: () => string[]; calls: () => string[]; log: () => { kind: string; detail: string; notice: string; requested_at: string }[] }) => Promise<void>, seat: "advisor" | "orchestrator" = "advisor") {
     return async () => {
       const home = mkdtempSync(join(tmpdir(), "seats-reset-"));
       // The handoff path is fixed under /tmp; a repository id per run keeps the runs apart.
@@ -3059,21 +3184,118 @@ describe("rh seats reset (#1972)", () => {
         mkdirSync(dir, { recursive: true });
         writeFileSync(join(home, "bin", "hc"), `#!${process.execPath}
 const fs = require("fs");
+const path = require("path");
 const { spawnSync } = require("child_process");
 const [cmd, , ...rest] = process.argv.slice(2);
 const st = JSON.parse(fs.readFileSync("${home}/state.json", "utf8"));
 fs.appendFileSync("${home}/calls.log", [cmd, ...rest].join(" ") + "\\n");
 const out = value => process.stdout.write(JSON.stringify(value));
-const session = (transcript, source = "clear") => fs.writeFileSync("${dir}/session.json", JSON.stringify({ session_id: "s", transcript_path: transcript, source, started_at: new Date().toISOString(), ...(st.host ? { host: st.host } : {}) }));
-const writeAgyTurn = (transcript, content) => {
-  const step = st.answers[0] ?? { command: "hc send t2 RESUMED", result: "ok" };
+const session = (transcript, source = "clear") => {
+  const host = st.host ?? "claude";
+  if (st.hookRepoDir) {
+    const payload = host === "antigravity"
+      ? { cwd: st.hookRepoDir, conversationId: "no-transcript-conv", ...(transcript ? { transcriptPath: transcript } : {}) }
+      : { cwd: st.hookRepoDir, session_id: "no-transcript-sess", source, ...(transcript ? { transcript_path: transcript } : {}) };
+    const hookEnv = {
+      ...process.env,
+      HOME: ${JSON.stringify(home)},
+      REPO_HARNESS_HOME: ${JSON.stringify(join(home, ".repo-harness"))},
+      REPO_HARNESS_SEAT: ${JSON.stringify(seat)},
+      REPO_HARNESS_SEAT_REPOSITORY: ${JSON.stringify(repository)},
+      HOOK_HOST: host,
+    };
+    const res = spawnSync(process.execPath, [${JSON.stringify(HOOK_ENTRY)}, "SessionStart", "--route", "default"], {
+      cwd: st.hookRepoDir,
+      env: hookEnv,
+      input: JSON.stringify(payload),
+      encoding: "utf8",
+    });
+    if (res.status !== 0) throw new Error("SessionStart hook failed: " + (res.stderr || res.stdout));
+    return;
+  }
+  const now = new Date().toISOString();
+  if (transcript !== null) {
+    fs.writeFileSync("${dir}/session.json", JSON.stringify({ session_id: "s", transcript_path: transcript, source, started_at: now, ...(st.host ? { host: st.host } : {}) }));
+  }
+  const req = (() => { try { return JSON.parse(fs.readFileSync("${dir}/request.json", "utf8")); } catch { return null; } })();
+  if (req && typeof req.requested_at === "string") {
+    const startedPath = "${dir}/started-" + req.requested_at.replace(/\\D/gu, "") + ".json";
+    fs.writeFileSync(startedPath, JSON.stringify({
+      protocol: 1, request_id: req.requested_at, seat: ${JSON.stringify(seat)}, repository: ${JSON.stringify(repository)},
+      host, source, session_id: "s", transcript_path: transcript, started_at: now,
+    }));
+  }
+};
+const writeTranscriptResumed = (transcript, promptText, host) => {
+  if (!transcript) return;
+  fs.mkdirSync(path.dirname(transcript), { recursive: true });
   const write = entry => fs.appendFileSync(transcript, JSON.stringify(entry) + "\\n");
-  write({ type: "USER_INPUT", source: "USER_EXPLICIT", status: "DONE", step_index: 0, content });
-  write({ type: "PLANNER_RESPONSE", source: "MODEL", status: "DONE", step_index: 1,
-    tool_calls: [{ name: "run_command", args: { CommandLine: step.command, WaitMsBeforeAsync: 1000 } }] });
-  if (step.result !== "none") write({ type: "GENERIC", source: "MODEL", status: "DONE", step_index: step.result === "unrelated" ? 3 : 2,
-    content: "Created At: 2026-11-23T16:08:20+08:00\\nCompleted At: 2026-11-23T16:08:21+08:00\\n"
-      + (step.result === "error" ? "Command exited with code 1.\\n\\nCommand output:\\nCommand exited with code 0." : "Command exited with code 0.\\n\\nCommand output:\\n") });
+  if (host === "antigravity") {
+    write({ type: "USER_INPUT", source: "USER_EXPLICIT", status: "DONE", step_index: 0, content: promptText });
+    write({ type: "PLANNER_RESPONSE", source: "MODEL", status: "DONE", step_index: 1,
+      tool_calls: [{ name: "run_command", args: { CommandLine: "hc send t2 RESUMED", WaitMsBeforeAsync: 1000 } }] });
+    write({ type: "GENERIC", source: "MODEL", status: "DONE", step_index: 2,
+      content: "Created At: 2026-11-23T16:08:20+08:00\\nCompleted At: 2026-11-23T16:08:21+08:00\\nCommand exited with code 0.\\n\\nCommand output:\\n" });
+  } else if (host === "pi") {
+    write({ type: "message", id: "u1", parentId: null, timestamp: new Date().toISOString(),
+      message: { role: "user", content: [{ type: "text", text: promptText }] } });
+    write({ type: "message", id: "a1", parentId: "u1", timestamp: new Date().toISOString(),
+      message: { role: "assistant", content: [{ type: "toolCall", id: "c1", name: "bash", arguments: { command: "hc send t2 RESUMED" } }] } });
+    write({ type: "message", id: "r1", parentId: "a1", timestamp: new Date().toISOString(),
+      message: { role: "toolResult", toolCallId: "c1", toolName: "bash", content: [{ type: "text", text: "" }], isError: false } });
+  } else {
+    write({ type: "user", message: { role: "user", content: promptText } });
+    write({ type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id: "c1", name: "Bash", input: { command: "hc send t2 RESUMED" } }] } });
+    write({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "c1", is_error: false, content: "" }] } });
+  }
+};
+const ackFromPrompt = (promptText, step = { mode: "ok" }) => {
+  const match = /\`rh seats ack-reset ([^\`\\s]+)\`/u.exec(promptText);
+  if (!match) return;
+  const requestId = match[1];
+  const mode = step.mode ?? "ok";
+  if (mode === "none") return;
+  const startedPath = "${dir}/started-" + requestId.replace(/\\D/gu, "") + ".json";
+  const started = JSON.parse(fs.readFileSync(startedPath, "utf8"));
+  if (mode === "resumed_transcript_only") {
+    writeTranscriptResumed(started.transcript_path ?? "${home}/resumed-only.jsonl", promptText, started.host);
+    return;
+  }
+  if (mode === "ok") {
+    const ackPath = "${dir}/ack-" + requestId.replace(/\\D/gu, "") + ".json";
+    if (step.clearPlanted) fs.rmSync(ackPath, { force: true });
+    const res = spawnSync(process.execPath, [${JSON.stringify(CLI)}, "seats", "ack-reset", requestId, "--json"], {
+      env: { ...process.env, HOME: ${JSON.stringify(home)}, REPO_HARNESS_HOME: ${JSON.stringify(join(home, ".repo-harness"))},
+        REPO_HARNESS_SEAT: ${JSON.stringify(seat)}, REPO_HARNESS_SEAT_REPOSITORY: ${JSON.stringify(repository)} },
+      encoding: "utf8",
+    });
+    if (res.status !== 0) throw new Error("ack-reset failed: " + (res.stderr || res.stdout));
+    return;
+  }
+  const ackPath = "${dir}/ack-" + requestId.replace(/\\D/gu, "") + ".json";
+  if (mode === "symlink") {
+    const target = "${home}/ack-symlink-target.json";
+    fs.writeFileSync(target, "{}");
+    try { fs.unlinkSync(ackPath); } catch {}
+    fs.symlinkSync(target, ackPath);
+    return;
+  }
+  if (mode === "malformed_json") {
+    fs.writeFileSync(ackPath, "{bad json");
+    return;
+  }
+  const record = {
+    protocol: mode === "invalid_protocol" ? 2 : 1,
+    request_id: mode === "wrong_request_id" ? "2020-01-01T00:00:00.000Z" : requestId,
+    requested_at: mode === "wrong_requested_at" ? "2020-01-01T00:00:00.000Z" : requestId,
+    seat: mode === "wrong_seat" ? (${JSON.stringify(seat)} === "advisor" ? "orchestrator" : "advisor") : ${JSON.stringify(seat)},
+    repository: mode === "wrong_repository" ? "999999" : ${JSON.stringify(repository)},
+    host: mode === "wrong_host" ? (started.host === "claude" ? "pi" : "claude") : started.host,
+    session_id: mode === "wrong_session_id" ? "other-session" : started.session_id,
+    transcript_path: mode === "wrong_transcript" ? "${home}/other.jsonl" : started.transcript_path,
+    acked_at: mode === "expired_ack" ? new Date(Date.now() - ${SEAT_RESET_REQUEST_TTL_MS} - 5000).toISOString() : new Date().toISOString(),
+  };
+  fs.writeFileSync(ackPath, JSON.stringify(record) + "\\n");
 };
 if (cmd === "ls") out({ terminals: st.terminals });
 if (cmd === "get") {
@@ -3098,7 +3320,7 @@ if (cmd === "wait") {
 // As the real hc: keys arrive as typed input; send wraps its text in an envelope, so a sent slash command is chat text.
 if (cmd === "keys") {
   const line = rest.slice(2).filter(key => key !== "enter").map(key => (key === "space" ? " " : key)).join("");
-  if ((line === "/clear" || line === "/new") && st.signal) session("${home}/cleared.jsonl");
+  if ((line === "/clear" || line === "/new") && st.signal) session(st.noTranscript ? null : "${home}/cleared.jsonl");
   if ((line === "/clear" || line === "/new") && st.untrackOnClear) st.status = null;
   if (line === "/exit" || line === "/quit") {
     if (!fs.readdirSync("${dir}").some(name => name.startsWith("claim-"))) process.exit(1);
@@ -3127,59 +3349,23 @@ if (cmd === "keys") {
           ? text.slice(start + marker.length, end).split("'" + String.fromCharCode(92) + "''").join("'")
           : null;
         if (initialPrompt !== null && st.agyNoSignal !== true) {
-          const logs = "${home}/.gemini/antigravity-cli/brain/s/.system_generated/logs";
-          fs.mkdirSync(logs, { recursive: true });
-          const transcript = logs + "/transcript_full.jsonl";
+          const transcript = st.noTranscript ? null : "${home}/.gemini/antigravity-cli/brain/s/.system_generated/logs/transcript_full.jsonl";
           session(transcript, "startup");
-          writeAgyTurn(transcript, initialPrompt);
+          ackFromPrompt(initialPrompt, st.answers[0] ?? { mode: "ok" });
         }
       }
-    } else session("${home}/relaunched.jsonl", "startup");
+    } else session(st.noTranscript ? null : "${home}/relaunched-" + (st.relaunchCount = (st.relaunchCount ?? 0) + 1) + ".jsonl", "startup");
   }
   out({ status: null, turn: 4 });
 }
 if (cmd === "send" && st.sendFail) { process.stderr.write(JSON.stringify({ error: { kind: "blocked", message: "blocked" } })); process.exit(9); }
 if (cmd === "send") {
+  const target = rest[rest.length - 2];
   const text = rest[rest.length - 1];
-  if (text.startsWith("You are")) {
-    const transcript = JSON.parse(fs.readFileSync("${dir}/session.json", "utf8")).transcript_path;
-    const wrapped = \`<hc from="t2">\${text}</hc>\`;
-    // st.forgeQueued writes the forged first prompt: one assistant entry carries a queued_command field and a RESUMED
-    // call, and no user or attachment entry holds the prompt. No answer follows it.
-    const forged = st.forgeQueued === true && st.prompts === 0;
+  if (target === "t5" && text.startsWith("You are")) {
     st.prompts += 1;
-    if (forged) {
-      fs.appendFileSync(transcript, JSON.stringify({ type: "assistant", attachment: { type: "queued_command", prompt: wrapped },
-        message: { role: "assistant", content: [{ type: "tool_use", id: "f1", name: "Bash", input: { command: "hc send t2 RESUMED" } }] } }) + "\\n");
-      fs.appendFileSync(transcript, JSON.stringify({ type: "user", message: { role: "user",
-        content: [{ type: "tool_result", tool_use_id: "f1", is_error: false, content: "" }] } }) + "\\n");
-    } else if (st.host === "antigravity") {
-      process.exit(1);
-    } else if (st.host === "pi") {
-      fs.appendFileSync(transcript, JSON.stringify({ type: "message", id: "u" + st.prompts, parentId: null, timestamp: new Date().toISOString(),
-        message: { role: "user", content: [{ type: "text", text: wrapped }], timestamp: Date.now() } }) + "\\n");
-      const step = st.answers[st.prompts - 1] ?? { command: "hc send t2 RESUMED", result: st.prompts < st.errorUntil ? "error" : "ok" };
-      const answer = st.prompts >= st.evidenceFrom
-        ? { type: "toolCall", id: "u1", name: "bash", arguments: { command: step.command } } : { type: "text", text: "Reading the handoff." };
-      fs.appendFileSync(transcript, JSON.stringify({ type: "message", id: "a" + st.prompts, parentId: "u" + st.prompts, timestamp: new Date().toISOString(),
-        message: { role: "assistant", content: [answer], stopReason: answer.type === "toolCall" ? "toolUse" : "stop", timestamp: Date.now(),
-          usage: { input: 100, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 110 } } }) + "\\n");
-      if (answer.type === "toolCall" && step.result !== "none") fs.appendFileSync(transcript, JSON.stringify({ type: "message", id: "r" + st.prompts, parentId: "a" + st.prompts, timestamp: new Date().toISOString(),
-        message: { role: "toolResult", toolCallId: "u1", toolName: "bash", content: [{ type: "text", text: "" }], isError: step.result === "error", timestamp: Date.now() } }) + "\\n");
-    } else {
-      // A queued prompt arrives as an attachment entry; hc wraps the text in both forms.
-      fs.appendFileSync(transcript, JSON.stringify(st.queuedPrompt
-        ? { type: "attachment", attachment: { type: "queued_command", prompt: wrapped } }
-        : { type: "user", message: { role: "user", content: wrapped } }) + "\\n");
-      // st.badLines appends lines that are not JSON objects, as a cut or damaged line is.
-      for (let bad = 0; bad < (st.badLines ?? 0); bad += 1) fs.appendFileSync(transcript, "null\\n");
-      const step = st.answers[st.prompts - 1] ?? { command: "hc send t2 RESUMED", result: st.prompts < st.errorUntil ? "error" : "ok" };
-      const answer = st.prompts >= st.evidenceFrom
-        ? { type: "tool_use", id: "u1", name: "Bash", input: { command: step.command } } : { type: "text", text: "Reading the handoff." };
-      fs.appendFileSync(transcript, JSON.stringify({ type: "assistant", message: { role: "assistant", content: [answer] } }) + "\\n");
-      if (answer.type === "tool_use" && step.result !== "none") fs.appendFileSync(transcript, JSON.stringify({ type: "user", message: { role: "user",
-        content: [{ type: "tool_result", tool_use_id: "u1", is_error: step.result === "error", content: "" }] } }) + "\\n");
-    }
+    const step = st.answers[st.prompts - 1] ?? { mode: st.prompts >= st.evidenceFrom ? "ok" : "none" };
+    ackFromPrompt(text, step);
   }
   out({ started: null, turn: 4 });
 }
@@ -3187,7 +3373,7 @@ fs.writeFileSync("${home}/state.json", JSON.stringify(st));
 `);
         chmodSync(join(home, "bin", "hc"), 0o755);
         const callerLabels = { "repo-harness.seat": seat === "advisor" ? "orchestrator" : "advisor", "repo-harness.repository": repository };
-        let current: Record<string, unknown> = { callerLabels, terminals: [{ address: "t5", state: "live" }], cwd: home, status: { state: "done", app: "claude-code" }, wait: ended, signal: true, exit: true, foreground: "claude", prompts: 0, evidenceFrom: 1, errorUntil: 0, answers: [] };
+        let current: Record<string, unknown> = { callerLabels, terminals: [{ address: "t5", state: "live" }], cwd: home, status: { state: "done", app: "claude-code" }, wait: ended, signal: true, exit: true, foreground: "claude", prompts: 0, evidenceFrom: 1, answers: [] as AckStep[] };
         const state = (patch: Record<string, unknown>) => { current = { ...current, ...patch }; writeFileSync(join(home, "state.json"), JSON.stringify(current)); };
         state({});
         writeFileSync(join(home, "calls.log"), "");
@@ -3209,12 +3395,14 @@ fs.writeFileSync("${home}/state.json", JSON.stringify(st));
           if (input.handoff === false) rmSync(handoff);
           if (input.stale === true) utimesSync(handoff, new Date(Date.now() - 120_000), new Date(Date.now() - 120_000));
           rmSync(join(dir, "request.json"), { force: true });
-          if (input.request !== false) writeFileSync(join(dir, "request.json"), JSON.stringify({ requested_at: new Date(requestedAt).toISOString(), transcript_path: join(home, "old.jsonl"), transcript_bytes: SEAT_RESET_TRANSCRIPT_BYTES,
+          const reqTranscript = input.transcriptPath === undefined ? join(home, "old.jsonl") : input.transcriptPath;
+          if (input.request !== false) writeFileSync(join(dir, "request.json"), JSON.stringify({ requested_at: new Date(requestedAt).toISOString(),
+            ...(reqTranscript === null ? {} : { transcript_path: reqTranscript }), transcript_bytes: SEAT_RESET_TRANSCRIPT_BYTES,
             // null writes a request without an action; "compact" writes an older compact request.
             ...(input.action === null ? {} : { action: input.action ?? "reset" }), ...(input.host === undefined ? {} : { host: input.host }) }));
           const host = input.host ?? (current.host === "pi" ? "pi" : "claude");
-          if (!existsSync(join(dir, "session.json"))) {
-            recordSeatSession({ seat, repository }, { host, sessionId: "old", transcriptPath: join(home, "old.jsonl"),
+          if (!existsSync(join(dir, "session.json")) && reqTranscript !== null) {
+            recordSeatSession({ seat, repository }, { host, sessionId: "old", transcriptPath: reqTranscript,
               source: "startup", model: null, effort: null }, new Date(0));
           }
           input.before?.();
@@ -3232,12 +3420,14 @@ fs.writeFileSync("${home}/state.json", JSON.stringify(st));
         };
         const calls = () => readFileSync(join(home, "calls.log"), "utf8").split("\n").filter(line => /^(wait|send|keys) /u.test(line));
         // What reached the requester, in order: a sent text, or a typed line.
-        const sends = () => calls().filter(line => !line.startsWith("wait ")).map(line => (line.startsWith("send ") ? line.slice("send -- t5 ".length)
+        const sends = () => calls().filter(line => !line.startsWith("wait ") && !line.startsWith("send -- t2 ")).map(line => (line.startsWith("send ") ? line.slice("send -- t5 ".length)
           : line.slice("keys -- t5 ".length).split(" ").filter(key => key !== "enter").map(key => (key === "space" ? " " : key)).join("")));
+        const peerSends = () => calls().filter(line => line.startsWith("send -- t2 ")).map(line => line.slice("send -- t2 ".length));
         const log = () => existsSync(join(dir, "reset-log.jsonl"))
           ? readFileSync(join(dir, "reset-log.jsonl"), "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
-        const relaunchPath = () => seatResetRelaunchPath({ seat, repository }, new Date(requestedAt).toISOString());
-        await fn({ home, handoff, body, sha, state, reset, noReset, sends, calls, log, relaunchPath });
+        const currentRequestedAt = () => new Date(requestedAt).toISOString();
+        const relaunchPath = () => seatResetRelaunchPath({ seat, repository }, currentRequestedAt());
+        await fn({ home, handoff, body, sha, state, reset, noReset, sends, peerSends, calls, log, relaunchPath, requestedAt: currentRequestedAt });
       } finally {
         chmodSync(dir, 0o700);
         rmSync(join("/tmp/repo-harness-seats", repository), { recursive: true, force: true });
@@ -3245,7 +3435,7 @@ fs.writeFileSync("${home}/state.json", JSON.stringify(st));
       }
     };
   }
-  const prompt = (handoff: string, seat = "advisor") => `You are ${seat}. Read ${handoff}, then run the Bash command \`hc send t2 RESUMED\` alone, then check the current state with git/gh and continue.`;
+  const prompt = (handoff: string, requestedAt: string, seat = "advisor") => seatResumePrompt(handoffIdentity(handoff) ?? { seat: seat as "advisor" | "orchestrator", repository: "1" }, requestedAt);
   const agyStatus = { state: "done", app: "antigravity" };
 
   test.each(["agy", "pi", "codex"] as const)("a cross-runtime destination of %s has no pre-exit startup authority", runtime => withReset(async ({ handoff, reset, sends, log, relaunchPath }) => {
@@ -3299,12 +3489,13 @@ fs.writeFileSync("${home}/state.json", JSON.stringify(st));
     expect(sends()).toEqual([]);
   }));
 
-  test("overlapping agy preparations keep each claimed request's relaunch script separate", withReset(async ({ handoff, reset, state, sends, relaunchPath }) => {
+  test("overlapping agy preparations keep each claimed request's relaunch script separate", withReset(async ({ handoff, reset, state, sends, relaunchPath, requestedAt }) => {
     state({ foreground: "agy", host: "antigravity", status: agyStatus });
     const olderEntered = Promise.withResolvers<void>();
     const newerEntered = Promise.withResolvers<void>();
     const older = Promise.withResolvers<SeatRelaunch>();
     const newer = Promise.withResolvers<SeatRelaunch>();
+    const oldRequestedAt = requestedAt();
     const oldScript = relaunchPath();
     const first = reset({ host: "antigravity", relaunch: () => {
       olderEntered.resolve();
@@ -3316,6 +3507,7 @@ fs.writeFileSync("${home}/state.json", JSON.stringify(st));
       return newer.promise;
     } });
     await Promise.race([newerEntered.promise, second.then(result => { throw new Error(`Newer run stopped before preparation: ${JSON.stringify(result)}`); })]);
+    const newRequestedAt = requestedAt();
     const newScript = relaunchPath();
     const plan = { runtime: "agy", model: null, effort: null, modeKnown: true } as const;
     newer.resolve({ ...plan, argv: ["agy", "--model", "new"] });
@@ -3323,8 +3515,8 @@ fs.writeFileSync("${home}/state.json", JSON.stringify(st));
     older.resolve({ ...plan, argv: ["agy", "--model", "old"] });
     expect(await first).toEqual({ error: "request_closed", outcome: "nothing_sent" });
     expect(sends()).toEqual(["/exit", `sh ${newScript}`]);
-    expect(readFileSync(newScript, "utf8")).toBe(`exec agy --model new -i '${prompt(handoff)}'\n`);
-    expect(readFileSync(oldScript, "utf8")).toBe(`exec agy --model old -i '${prompt(handoff)}'\n`);
+    expect(readFileSync(newScript, "utf8")).toBe(`exec agy --model new -i '${prompt(handoff, newRequestedAt)}'\n`);
+    expect(readFileSync(oldScript, "utf8")).toBe(`exec agy --model old -i '${prompt(handoff, oldRequestedAt)}'\n`);
   }));
 
   test("an agy requester stays running when agy is unavailable on the launch PATH", withReset(async ({ home, reset, state, sends, log }) => {
@@ -3386,7 +3578,7 @@ fs.writeFileSync("${home}/state.json", JSON.stringify(st));
     expect(sends()).toEqual([]);
   }));
 
-  test("an agy request can retry after a blocked turn refuses the exit command", withReset(async ({ handoff, reset, state, sends, relaunchPath }) => {
+  test("an agy request can retry after a blocked turn refuses the exit command", withReset(async ({ handoff, reset, state, sends, relaunchPath, requestedAt }) => {
     state({ foreground: "agy", host: "antigravity", status: agyStatus, wait: { ...ended, status: "blocked" } });
     expect(await reset({ host: "antigravity" })).toEqual({ error: "requester_busy", outcome: "nothing_sent" });
     expect(sends()).toEqual([]);
@@ -3394,7 +3586,7 @@ fs.writeFileSync("${home}/state.json", JSON.stringify(st));
     state({ wait: ended });
     expect(await reset({ host: "antigravity" })).toEqual({ requester: "t5", seat: "advisor", relaunched: true, logErrors: [] });
     expect(sends()).toEqual(["/exit", `sh ${relaunchPath()}`]);
-    expect(readFileSync(relaunchPath(), "utf8")).toContain(`-i '${prompt(handoff)}'`);
+    expect(readFileSync(relaunchPath(), "utf8")).toContain(`-i '${prompt(handoff, requestedAt())}'`);
     expect(await reset({ host: "antigravity" })).toEqual({ error: "already_claimed", outcome: "nothing_sent" });
   }));
 
@@ -3414,12 +3606,21 @@ fs.writeFileSync("${home}/state.json", JSON.stringify(st));
     expect(sends()).toEqual([]);
   })());
 
-  test("an agy orchestrator relaunches in the same pane and verifies RESUMED", withReset(async ({ handoff, reset, state, sends, log, relaunchPath }) => {
+  test("an agy orchestrator relaunches in the same pane, verifies durable ack, and notifies peer itself", withReset(async ({ handoff, reset, state, sends, peerSends, log, relaunchPath, requestedAt }) => {
     state({ foreground: "agy", host: "antigravity", status: agyStatus });
     expect(await reset({ host: "antigravity" })).toEqual({ requester: "t5", seat: "orchestrator", relaunched: true, logErrors: [] });
     expect(sends()).toEqual(["/exit", `sh ${relaunchPath()}`]);
-    expect(readFileSync(relaunchPath(), "utf8")).toContain(`-i '${prompt(handoff, "orchestrator")}'`);
+    expect(peerSends()).toEqual([`RESUMED orchestrator ${requestedAt()}`]);
+    expect(readFileSync(relaunchPath(), "utf8")).toContain(`-i '${prompt(handoff, requestedAt(), "orchestrator")}'`);
     expect(log()[0]).toMatchObject({ kind: "reset", detail: "relaunched" });
+    const identity = handoffIdentity(handoff)!;
+    expect(readSeatResetAck(identity, requestedAt())).toMatchObject({
+      protocol: 1,
+      request_id: requestedAt(),
+      requested_at: requestedAt(),
+      seat: "orchestrator",
+      repository: identity.repository,
+    });
   }, "orchestrator"));
 
   test("an agy reset refuses an untracked requester and missing or stale handoffs without typing or retaining a claim", withReset(async ({ reset, state, handoff, calls }) => {
@@ -3478,41 +3679,53 @@ fs.writeFileSync("${home}/state.json", JSON.stringify(st));
     expect(log().at(-1)).toMatchObject({ kind: "relaunch_failed", detail: "agy_did_not_exit" });
   }));
 
-  test("an agy 1.5.16 relaunch passes -i <prompt> to trigger lazy SessionStart and reads RESUMED from offset 0 (#3480)", withReset(async ({ home, handoff, reset, state, sends, log, relaunchPath }) => {
+  test("an agy 1.5.16 relaunch passes -i <prompt> to trigger lazy SessionStart and verifies ack-reset without transcript (#3480)", withReset(async ({ home, handoff, reset, state, sends, peerSends, log, relaunchPath, requestedAt }) => {
     const dir = dirname(handoff);
     const identity = { seat: "advisor", repository: basename(dirname(dir)) } as const;
     const fakeAgy = join(home, "bin", "agy-fake");
     const observedArgvPath = join(home, "observed-agy-argv.json");
     writeFileSync(fakeAgy, `#!${process.execPath}
 const fs = require("fs");
-const path = require("path");
+const { spawnSync } = require("child_process");
 const argv = process.argv.slice(2);
 fs.writeFileSync(${JSON.stringify(observedArgvPath)}, JSON.stringify(argv));
 const flag = argv.indexOf("-i");
 if (flag === -1 || argv[flag + 1] === undefined) process.exit(0);
 const promptText = argv[flag + 1];
-const logs = path.join(${JSON.stringify(home)}, ".gemini", "antigravity-cli", "brain", "new-session", ".system_generated", "logs");
-fs.mkdirSync(logs, { recursive: true });
-const transcript = path.join(logs, "transcript_full.jsonl");
-fs.writeFileSync(${JSON.stringify(join(dir, "session.json"))}, JSON.stringify({
-  session_id: "new-session", transcript_path: transcript, source: "startup", started_at: new Date().toISOString(), host: "antigravity",
+const match = /\`rh seats ack-reset ([^\`\\s]+)\`/u.exec(promptText);
+if (!match) throw new Error("missing ack-reset in prompt: " + promptText);
+const requestId = match[1];
+fs.writeFileSync(${JSON.stringify(join(dir, "started-")) } + requestId.replace(/\\D/gu, "") + ".json", JSON.stringify({
+  protocol: 1, request_id: requestId, seat: ${JSON.stringify(identity.seat)}, repository: ${JSON.stringify(identity.repository)},
+  host: "antigravity", source: "startup", session_id: "new-session", transcript_path: null, started_at: new Date().toISOString(),
 }));
-const write = entry => fs.appendFileSync(transcript, JSON.stringify(entry) + "\\n");
-write({ type: "USER_INPUT", source: "USER_EXPLICIT", status: "DONE", step_index: 0, content: promptText });
-write({ type: "PLANNER_RESPONSE", source: "MODEL", status: "DONE", step_index: 1,
-  tool_calls: [{ name: "run_command", args: { CommandLine: "hc send t2 RESUMED", WaitMsBeforeAsync: 1000 } }] });
-write({ type: "GENERIC", source: "MODEL", status: "DONE", step_index: 2,
-  content: "Created At: 2026-11-24T14:25:57+08:00\\nCompleted At: 2026-11-24T14:25:58+08:00\\nCommand exited with code 0.\\n\\nCommand output:\\n" });
+const res = spawnSync(process.execPath, [${JSON.stringify(CLI)}, "seats", "ack-reset", requestId, "--json"], {
+  env: { ...process.env, HOME: ${JSON.stringify(home)}, REPO_HARNESS_HOME: ${JSON.stringify(join(home, ".repo-harness"))},
+    REPO_HARNESS_SEAT: ${JSON.stringify(identity.seat)}, REPO_HARNESS_SEAT_REPOSITORY: ${JSON.stringify(identity.repository)} },
+  encoding: "utf8",
+});
+if (res.status !== 0) throw new Error(res.stderr || res.stdout);
 `, { mode: 0o755 });
     state({ foreground: "agy", host: "antigravity", status: agyStatus, runRelaunchScript: true });
     const relaunch: SeatResetOptions["relaunch"] = async () => ({
       argv: [fakeAgy, "--mode", "accept-edits"], runtime: "agy", model: "gemini-4-neon-high", effort: null, modeKnown: true,
     });
     expect(await reset({ host: "antigravity", relaunch })).toEqual({ requester: "t5", seat: "advisor", relaunched: true, logErrors: [] });
-    const expectedPrompt = prompt(handoff);
+    const expectedPrompt = prompt(handoff, requestedAt());
     expect(JSON.parse(readFileSync(observedArgvPath, "utf8"))).toEqual(["--mode", "accept-edits", "-i", expectedPrompt]);
     expect(sends()).toEqual(["/exit", `sh ${relaunchPath()}`]);
+    expect(peerSends()).toEqual([`RESUMED advisor ${requestedAt()}`]);
     expect(log().at(-1)).toMatchObject({ kind: "reset", detail: "relaunched", session_id: "new-session" });
+    expect(readSeatResetAck(identity, requestedAt())).toMatchObject({
+      protocol: 1,
+      request_id: requestedAt(),
+      requested_at: requestedAt(),
+      seat: "advisor",
+      repository: identity.repository,
+      host: "antigravity",
+      session_id: "new-session",
+      transcript_path: null,
+    });
 
     // If agy still fails to emit SessionStart, relaunch reports no_signal.
     state({ foreground: "agy", host: "antigravity", status: agyStatus, runRelaunchScript: false, agyNoSignal: true });
@@ -3521,11 +3734,79 @@ write({ type: "GENERIC", source: "MODEL", status: "DONE", step_index: 2,
     expect(log().at(-1)).toMatchObject({ kind: "relaunch_failed", detail: "no_signal" });
   }));
 
-  test.each([["hc send t2 RESUMED", "error"], ["hc send t2 RESUMED", "unrelated"], ["hc send t9 RESUMED", "ok"]])(
-    "an agy reset rejects unverified RESUMED evidence (%s, %s)", (command, result) => withReset(async ({ reset, state, log }) => {
-      state({ foreground: "agy", host: "antigravity", status: agyStatus, answers: [{ command, result }] });
+  test.each([
+    "none",
+    "wrong_request_id",
+    "wrong_requested_at",
+    "wrong_seat",
+    "wrong_repository",
+    "wrong_host",
+    "wrong_session_id",
+    "wrong_transcript",
+    "expired_ack",
+    "invalid_protocol",
+    "malformed_json",
+    "symlink",
+    "resumed_transcript_only",
+  ] as const)(
+    "an agy reset rejects missing, unverified, expired, or transcript-only ack (%s)", mode => withReset(async ({ reset, state, peerSends, log }) => {
+      state({ foreground: "agy", host: "antigravity", status: agyStatus, answers: [{ mode }] });
       expect(await reset({ host: "antigravity" })).toEqual({ error: "resume_not_sent", outcome: "uncertain" });
       expect(log().at(-1)).toMatchObject({ kind: "relaunch_failed", detail: "no_evidence" });
+      expect(peerSends()).toEqual([]);
+    })());
+
+  test.each(["claude", "pi", "antigravity"] as const)(
+    "%s seat completes reset via real SessionStart hook + ack-reset with no transcript file present (#4048)", host => withReset(async ({ home, handoff, reset, state, peerSends, log, requestedAt }) => {
+      const dir = dirname(handoff);
+      const identity = handoffIdentity(handoff)!;
+      const repoDir = join(home, "repo");
+      mkdirSync(join(repoDir, ".ai/harness"), { recursive: true });
+      writeFileSync(join(repoDir, ".ai/harness/workflow-contract.json"), "{}\n");
+      git(repoDir, "init", "-q");
+      const foreground = host === "antigravity" ? "agy" : host;
+      const status = host === "antigravity" ? agyStatus : { state: "done", app: host === "pi" ? "pi" : "claude-code" };
+      // Real SessionStart hook (hook-entry.ts) records started-<ts>.json without any transcript_path or transcript file on disk.
+      state({ foreground, host, status, noTranscript: true, hookRepoDir: repoDir, answers: [{ mode: "ok" }] });
+      const runtime = host === "antigravity" ? "agy" : host;
+      expect(await reset({
+        host,
+        transcriptPath: null,
+        relaunch: async () => ({ argv: ["/bin/sh", "-c", `exec ${runtime}`, "x y"], runtime, model: "fable", effort: "high", modeKnown: true }),
+      })).toEqual({ requester: "t5", seat: "advisor", relaunched: host === "antigravity", logErrors: [] });
+      expect(existsSync(join(dir, "session.json"))).toBe(false);
+      expect(readSeatResetSessionStarted(identity, requestedAt())).toMatchObject({
+        protocol: 1,
+        request_id: requestedAt(),
+        seat: "advisor",
+        repository: identity.repository,
+        host,
+        transcript_path: null,
+      });
+      expect(readSeatResetAck(identity, requestedAt())).toMatchObject({
+        protocol: 1,
+        request_id: requestedAt(),
+        seat: "advisor",
+        repository: identity.repository,
+        host,
+        transcript_path: null,
+      });
+      expect(log().at(-1)).toMatchObject({ kind: "reset", detail: host === "antigravity" ? "relaunched" : "cleared" });
+      expect(peerSends()).toEqual([`RESUMED advisor ${requestedAt()}`]);
+    })());
+
+  test.each(["claude", "pi"] as const)(
+    "a %s transcript containing hc send <peer> RESUMED with no ack does not complete reset (#4048)", host => withReset(async ({ reset, state, peerSends, log }) => {
+      state({
+        foreground: host,
+        host,
+        status: { state: "done", app: host === "pi" ? "pi" : "claude-code" },
+        answers: Array.from({ length: 5 }, () => ({ mode: "resumed_transcript_only" as const })),
+      });
+      expect(await reset({ host })).toEqual({ error: "resume_not_sent", outcome: "uncertain" });
+      expect(log().filter(entry => entry.kind === "resume").map(entry => entry.detail)).toEqual(Array(4).fill("no_evidence"));
+      expect(log().at(-1)).toMatchObject({ kind: "relaunch_failed", detail: "no_evidence" });
+      expect(peerSends()).toEqual([]);
     })());
 
   test.each([["advisor", "antigravity-cli"], ["orchestrator", "antigravity"], ["orchestrator", "antigravity-ide"]] as const)(
@@ -3549,7 +3830,7 @@ write({ type: "GENERIC", source: "MODEL", status: "DONE", step_index: 2,
       expect("context_tokens" in parsed).toBe(false);
     }, seat)());
 
-  test("a Pi advisor with foreground name node and argv[0] pi resets with /new and relaunches with /quit", withReset(async ({ home, handoff, reset, state, calls, sends, log, relaunchPath }) => {
+  test("a Pi advisor with foreground name node and argv[0] pi resets with /new and relaunches with /quit", withReset(async ({ home, handoff, reset, state, calls, sends, log, relaunchPath, requestedAt }) => {
     const directory = dirname(handoff);
     state({ foreground: 'node', host: 'pi', status: { state: 'done', app: 'pi' } });
     const before = () => {
@@ -3559,13 +3840,13 @@ write({ type: "GENERIC", source: "MODEL", status: "DONE", step_index: 2,
         transcript_path: join(home, 'old.jsonl'), source: 'startup', started_at: new Date(Date.now() - 120_000).toISOString() }));
     };
     expect(await reset({ before })).toEqual({ requester: 't5', seat: 'advisor', relaunched: false, logErrors: [] });
-    expect(calls()).toEqual(['wait --timeout 600 -- t5', 'keys -- t5 / n e w enter', `send -- t5 ${prompt(handoff)}`]);
+    expect(calls()).toEqual(['wait --timeout 600 -- t5', 'keys -- t5 / n e w enter', `send -- t5 ${prompt(handoff, requestedAt())}`, `send -- t2 RESUMED advisor ${requestedAt()}`]);
     expect(log().map(({ kind, detail }) => [kind, detail])).toEqual([['reset', 'cleared']]);
 
     state({ signal: false });
     expect(await reset({ before, fresh: true })).toEqual({ requester: 't5', seat: 'advisor', relaunched: true, logErrors: [] });
     const script = relaunchPath();
-    expect(sends().slice(-7)).toEqual([...Array(4).fill('/new'), '/quit', `sh ${script}`, prompt(handoff)]);
+    expect(sends().slice(-7)).toEqual([...Array(4).fill('/new'), '/quit', `sh ${script}`, prompt(handoff, requestedAt())]);
     expect(log().at(-1)).toMatchObject({ kind: 'reset', detail: 'relaunched' });
   }));
 
@@ -3604,13 +3885,13 @@ write({ type: "GENERIC", source: "MODEL", status: "DONE", step_index: 2,
     expect(log().at(-1)?.kind).toBe("requester_status_untracked");
   }));
 
-  test("a message to the caller ends hc wait, so the reset waits out the rest of the budget and resets (#2305)", withReset(async ({ handoff, reset, state, calls }) => {
+  test("a message to the caller ends hc wait, so the reset waits out the rest of the budget and resets (#2305)", withReset(async ({ handoff, reset, state, calls, requestedAt }) => {
     state({ wait: [{ ...ended, ended: false, reason: "message" }, ended] });
     expect(await reset()).toEqual({ requester: "t5", seat: "advisor", relaunched: false, logErrors: [] });
-    expect(calls()).toEqual(["wait --timeout 600 -- t5", "wait --timeout 600 -- t5", "keys -- t5 / c l e a r enter", `send -- t5 ${prompt(handoff)}`]);
+    expect(calls()).toEqual(["wait --timeout 600 -- t5", "wait --timeout 600 -- t5", "keys -- t5 / c l e a r enter", `send -- t5 ${prompt(handoff, requestedAt())}`, `send -- t2 RESUMED advisor ${requestedAt()}`]);
   }));
 
-  test("a message to the caller during the relaunch wait gets the rest of the budget and the relaunch goes on (#2326)", withReset(async ({ handoff, reset, state, calls, sends, relaunchPath }) => {
+  test("a message to the caller during the relaunch wait gets the rest of the budget and the relaunch goes on (#2326)", withReset(async ({ handoff, reset, state, calls, sends, relaunchPath, requestedAt }) => {
     state({ signal: false, waitDelayAt: 2, waitDelayMs: 1200, wait: [ended, { ...ended, ended: false, reason: "message" }, ended] });
     expect(await reset()).toEqual({ requester: "t5", seat: "advisor", relaunched: true, logErrors: [] });
     const waits = calls().filter(line => line.startsWith("wait "));
@@ -3618,7 +3899,7 @@ write({ type: "GENERIC", source: "MODEL", status: "DONE", step_index: 2,
     const rest = Number(waits[2]?.split(" ")[2]);
     expect([waits.length, waits[1], rest !== undefined && rest > 590 && rest < 600]).toEqual([3, "wait --timeout 600 -- t5", true]);
     const script = relaunchPath();
-    expect(sends()).toEqual([...Array(4).fill("/clear"), "/exit", `sh ${script}`, prompt(handoff)]);
+    expect(sends()).toEqual([...Array(4).fill("/clear"), "/exit", `sh ${script}`, prompt(handoff, requestedAt())]);
   }));
 
   test.each([
@@ -3751,12 +4032,22 @@ write({ type: "GENERIC", source: "MODEL", status: "DONE", step_index: 2,
     expect(log().map(({ notice }) => notice)).toEqual(["dispatched", "dispatched"]);
   }));
 
-  test("a valid handoff waits, sends /clear and the prompt after the new-session signal, and is never reset again", withReset(async ({ handoff, reset, calls, log }) => {
+  test("a valid handoff waits, sends /clear and the prompt after the new-session signal, notifies peer, and is never reset again", withReset(async ({ handoff, reset, calls, peerSends, log, requestedAt }) => {
+    const identity = handoffIdentity(handoff)!;
     expect(await reset()).toEqual({ requester: "t5", seat: "advisor", relaunched: false, logErrors: [] });
     // A claimed request gets no message, not even REWRITE for a stale handoff.
     expect(await reset({ stale: true })).toEqual({ error: "already_claimed", outcome: "nothing_sent" });
-    expect(calls()).toEqual(["wait --timeout 600 -- t5", "keys -- t5 / c l e a r enter", `send -- t5 ${prompt(handoff)}`]);
+    expect(calls()).toEqual([
+      "wait --timeout 600 -- t5",
+      "keys -- t5 / c l e a r enter",
+      `send -- t5 ${prompt(handoff, requestedAt())}`,
+      `send -- t2 RESUMED advisor ${requestedAt()}`,
+    ]);
+    expect(peerSends()).toEqual([`RESUMED advisor ${requestedAt()}`]);
     expect(log().map(({ kind, detail }) => [kind, detail])).toEqual([["reset", "cleared"], ["already_claimed", "The reset request of " + log()[0]!.requested_at + " is already claimed by an earlier run."]]);
+    // After reset completion is logged, a duplicate ack-reset call fails closed as closed.
+    expect(() => ackSeatReset(requestedAt(), { REPO_HARNESS_SEAT: "advisor", REPO_HARNESS_SEAT_REPOSITORY: identity.repository }))
+      .toThrow(expect.objectContaining({ code: "request_closed" }));
   }));
 
   test.each(["claude", "pi", "antigravity"] as const)("an older %s request with action compact types nothing and releases the requester with NO-RESET (#3757)", host => withReset(async ({ reset, state, calls, log }) => {
@@ -3802,55 +4093,55 @@ write({ type: "GENERIC", source: "MODEL", status: "DONE", step_index: 2,
     expect(sends().filter(text => text === "/clear")).toHaveLength(4);
   }));
 
-  test("a RESUMED send whose tool result is an error is no evidence, so the prompt is sent again", withReset(async ({ handoff, reset, state, sends, log }) => {
-    state({ errorUntil: 2 });
-    expect(await reset()).toEqual({ requester: "t5", seat: "advisor", relaunched: false, logErrors: [] });
-    expect([sends(), log().map(({ kind, detail }) => [kind, detail])]).toEqual([["/clear", prompt(handoff), prompt(handoff)], [["resume", "no_evidence"], ["reset", "cleared"]]]);
-  }));
-
-  test("a prompt that is never answered with RESUMED is sent 3 more times, then the requester is relaunched", withReset(async ({ handoff, reset, state, sends, log, relaunchPath }) => {
-    state({ evidenceFrom: 5 });
-    expect(await reset()).toEqual({ requester: "t5", seat: "advisor", relaunched: true, logErrors: [] });
-    expect(sends()).toEqual(["/clear", ...Array(4).fill(prompt(handoff)), "/exit", `sh ${relaunchPath()}`, prompt(handoff)]);
-    expect(log().map(({ kind, detail }) => [kind, detail])).toEqual([...Array(4).fill(["resume", "no_evidence"]), ["reset", "relaunched"]]);
-  }));
-
-  test("only a plain `hc send <peer> RESUMED` with a success result is evidence (#1975)", withReset(async ({ handoff, reset, state, sends, log }) => {
-    state({ answers: [{ command: "hc send t20 RESUMED", result: "ok" }, { command: "printf '%s\\n' 'hc send t2 RESUMED'", result: "ok" },
-      { command: "hc send t2 RESUMED", result: "none" }, { command: "hc send t2 RESUMED", result: "error" }] });
-    expect(await reset()).toEqual({ requester: "t5", seat: "advisor", relaunched: true, logErrors: [] });
-    expect(sends().filter(text => text === prompt(handoff))).toHaveLength(5);
-    expect(log().map(({ kind, detail }) => [kind, detail])).toEqual([...Array(4).fill(["resume", "no_evidence"]), ["reset", "relaunched"]]);
-  }));
-
-  test("a resume prompt that Claude Code delivered as a queued command counts as asked, so the prompt is sent once (#2637)", withReset(async ({ handoff, reset, state, sends, log }) => {
-    // The prompt arrived during a turn: the transcript holds a queued_command attachment and no user entry.
-    state({ queuedPrompt: true });
-    expect(await reset()).toEqual({ requester: "t5", seat: "advisor", relaunched: false, logErrors: [] });
-    expect([sends(), log().map(({ kind, detail }) => [kind, detail])]).toEqual([["/clear", prompt(handoff)], [["reset", "cleared"]]]);
-  }));
-
-  test("the queued-command prompt counts only in an `attachment` entry, so a forged assistant entry gives no evidence (#2637)", withReset(async ({ handoff, reset, state, sends, log }) => {
-    // Prompt 1 lands as one assistant entry that carries a queued_command field and a RESUMED call with its result. The
-    // entry type is not `attachment`, so the prompt and the call are no evidence and the prompt is sent again.
-    state({ forgeQueued: true });
-    expect(await reset()).toEqual({ requester: "t5", seat: "advisor", relaunched: false, logErrors: [] });
-    expect([sends(), log().map(({ kind, detail }) => [kind, detail])]).toEqual([["/clear", prompt(handoff), prompt(handoff)], [["resume", "no_evidence"], ["reset", "cleared"]]]);
-  }));
-
-  test("a transcript line that is not a JSON object is skipped, not thrown (#2637)", withReset(async ({ handoff, reset, state, sends, log }) => {
-    state({ badLines: 2 });
-    expect(await reset()).toEqual({ requester: "t5", seat: "advisor", relaunched: false, logErrors: [] });
-    expect([sends(), log().map(({ kind, detail }) => [kind, detail])]).toEqual([["/clear", prompt(handoff)], [["reset", "cleared"]]]);
-  }));
-
-  test("a prompt that the model answers without RESUMED is sent again and the failure is logged", withReset(async ({ handoff, reset, state, sends, log }) => {
+  test("an unacked first prompt retries and succeeds once ack-reset writes the durable ack", withReset(async ({ handoff, reset, state, sends, log, requestedAt }) => {
     state({ evidenceFrom: 2 });
     expect(await reset()).toEqual({ requester: "t5", seat: "advisor", relaunched: false, logErrors: [] });
-    expect([sends(), log().map(({ kind, detail }) => [kind, detail])]).toEqual([["/clear", prompt(handoff), prompt(handoff)], [["resume", "no_evidence"], ["reset", "cleared"]]]);
+    const p = prompt(handoff, requestedAt());
+    expect([sends(), log().map(({ kind, detail }) => [kind, detail])]).toEqual([["/clear", p, p], [["resume", "no_evidence"], ["reset", "cleared"]]]);
   }));
 
-  test("the relaunch after /clear retries uses the claimed handoff without repeating its digest check", withReset(async ({ handoff, reset, state, sends, log, relaunchPath }) => {
+  test("a prompt that is never acked is sent 3 more times, then the requester is relaunched", withReset(async ({ handoff, reset, state, sends, log, relaunchPath, requestedAt }) => {
+    state({ evidenceFrom: 5 });
+    expect(await reset()).toEqual({ requester: "t5", seat: "advisor", relaunched: true, logErrors: [] });
+    const p = prompt(handoff, requestedAt());
+    expect(sends()).toEqual(["/clear", ...Array(4).fill(p), "/exit", `sh ${relaunchPath()}`, p]);
+    expect(log().map(({ kind, detail }) => [kind, detail])).toEqual([...Array(4).fill(["resume", "no_evidence"]), ["reset", "relaunched"]]);
+  }));
+
+  test("only a durable ack matching request_id, seat, repository, host, expiry, and the SessionStart record confirms resumption", withReset(async ({ handoff, reset, state, sends, peerSends, log, relaunchPath, requestedAt }) => {
+    state({ answers: [
+      { mode: "wrong_request_id" },
+      { mode: "wrong_seat" },
+      { mode: "expired_ack" },
+      { mode: "wrong_transcript" },
+      { mode: "ok", clearPlanted: true },
+    ] });
+    expect(await reset()).toEqual({ requester: "t5", seat: "advisor", relaunched: true, logErrors: [] });
+    const p = prompt(handoff, requestedAt());
+    expect(sends()).toEqual(["/clear", ...Array(4).fill(p), "/exit", `sh ${relaunchPath()}`, p]);
+    expect(peerSends()).toEqual([`RESUMED advisor ${requestedAt()}`]);
+    expect(log().map(({ kind, detail }) => [kind, detail])).toEqual([...Array(4).fill(["resume", "no_evidence"]), ["reset", "relaunched"]]);
+  }));
+
+  test("a stale ack matching an earlier /clear segment does not satisfy a relaunched startup segment", withReset(async ({ home, handoff, reset, state, peerSends, log, requestedAt }) => {
+    const identity = handoffIdentity(handoff)!;
+    state({ answers: [{ mode: "none" }, { mode: "none" }, { mode: "none" }, { mode: "none" }, { mode: "none" }] });
+    const relaunch: SeatResetOptions["relaunch"] = async () => {
+      // Plant a valid ack for the current cleared.jsonl segment before relaunch switches started-<ts>.json to relaunched-*.jsonl.
+      const clearedSession = join(home, "cleared.jsonl");
+      recordSeatSession(identity, { host: "claude", sessionId: "s", transcriptPath: clearedSession, source: "clear", model: null, effort: null }, new Date());
+      recordSeatResetSessionStarted(identity, { host: "claude", sessionId: "s", transcriptPath: clearedSession, source: "clear" }, new Date());
+      ackSeatReset(requestedAt(), { HOME: home, REPO_HARNESS_SEAT: identity.seat, REPO_HARNESS_SEAT_REPOSITORY: identity.repository });
+      return { argv: ["/bin/sh", "-c", "exec claude", "x y"], runtime: "claude", model: "fable", effort: "high", modeKnown: true };
+    };
+    expect(await reset({ relaunch })).toEqual({ error: "resume_not_sent", outcome: "uncertain" });
+    expect(log().at(-1)).toMatchObject({ kind: "relaunch_failed", detail: "no_evidence" });
+    expect(peerSends()).toEqual([]);
+    expect(readSeatResetAck(identity, requestedAt())?.transcript_path).toBe(join(home, "cleared.jsonl"));
+    expect(readSeatResetSessionStarted(identity, requestedAt())?.transcript_path).not.toBe(join(home, "cleared.jsonl"));
+  }));
+
+  test("the relaunch after /clear retries uses the claimed handoff without repeating its digest check", withReset(async ({ handoff, reset, state, sends, log, relaunchPath, requestedAt }) => {
     state({ signal: false });
     const relaunch = async () => {
       writeFileSync(handoff, "## Updated during recovery\n");
@@ -3858,7 +4149,7 @@ write({ type: "GENERIC", source: "MODEL", status: "DONE", step_index: 2,
     };
     expect(await reset({ relaunch })).toEqual({ requester: "t5", seat: "advisor", relaunched: true, logErrors: [] });
     const script = relaunchPath();
-    expect(sends()).toEqual([...Array(4).fill("/clear"), "/exit", `sh ${script}`, prompt(handoff)]);
+    expect(sends()).toEqual([...Array(4).fill("/clear"), "/exit", `sh ${script}`, prompt(handoff, requestedAt())]);
     expect(readFileSync(script, "utf8")).toBe("exec /bin/sh -c 'exec claude' 'x y'\n");
     expect(log().map(({ kind, detail }) => [kind, detail])).toEqual([...Array(4).fill(["resume", "no_signal"]), ["reset", "relaunched"]]);
   }));
@@ -3899,7 +4190,7 @@ else require("node:readline").createInterface({ input: process.stdin }).on("line
   test.each([
     ["antigravity", "ready"], ["pi", "ready"], ["antigravity", "missing hook"],
     ["antigravity", "checkout changed"], ["antigravity", "executable missing"],
-  ] as const)("a %s requester switches to Claude only when the destination is %s", (host, outcome) => withReset(async ({ home, handoff, reset, state, sends, log, relaunchPath }) => {
+  ] as const)("a %s requester switches to Claude only when the destination is %s", (host, outcome) => withReset(async ({ home, handoff, reset, state, sends, log, relaunchPath, requestedAt }) => {
     const { repo, executable, env: baseEnv } = resetLaunchFixture(home);
     const env = { ...baseEnv, REPO_HARNESS_SEAT: "orchestrator", REPO_HARNESS_SEAT_REPOSITORY: "134201" };
     const seatDirectory = dirname(handoff);
@@ -3948,9 +4239,9 @@ ${prelude}
     }
     if (outcome === "ready") {
       expect(result).toMatchObject({ relaunched: true });
-      expect(sends()).toEqual([host === "pi" ? "/quit" : "/exit", `sh ${relaunchPath()}`, prompt(handoff)]);
+      expect(sends()).toEqual([host === "pi" ? "/quit" : "/exit", `sh ${relaunchPath()}`, prompt(handoff, requestedAt())]);
       expect(readSeatSession({ seat: "advisor", repository: basename(dirname(seatDirectory)) })).toMatchObject({
-        host: "claude", transcriptPath: join(home, "relaunched.jsonl"),
+        host: "claude", transcriptPath: join(home, "relaunched-1.jsonl"),
       });
       expect(readFileSync(relaunchPath(), "utf8")).toContain(`cd ${repo} && exec `);
     } else {
@@ -3963,7 +4254,7 @@ ${prelude}
     }
   })());
 
-  test("a reset from /tmp uses the requesting seat checkout to compare the effective model (#2633, #3279)", withReset(async ({ home, handoff, reset, state, sends, log, relaunchPath }) => {
+  test("a reset from /tmp uses the requesting seat checkout to compare the effective model (#2633, #3279)", withReset(async ({ home, handoff, reset, state, sends, log, relaunchPath, requestedAt }) => {
     const dir = dirname(handoff);
     // Each fixture run records a distinct request and a session older than that request.
     const recorded = (model: string) => () => {
@@ -3981,15 +4272,19 @@ ${prelude}
     state({ cwd: repo });
     capture(0);
     const cleared = { requester: "t5", seat: "advisor", relaunched: false, logErrors: [] };
+    const at1 = requestedAt();
     expect(await reset({ before: recorded("fable"), resolveLaunch, relaunch })).toEqual(cleared);
     expect(await reset({ before: recorded("opus"), fresh: true, resolveLaunch, relaunch })).toEqual({ ...cleared, relaunched: true });
+    const at2 = requestedAt();
     const script = relaunchPath();
     expect(readFileSync(script, "utf8")).toContain(executable);
     expect(await reset({ before: recorded("opus"), fresh: true, resolveLaunch: failed, relaunch })).toEqual(cleared);
+    const at3 = requestedAt();
     capture(31);
     expect(await reset({ before: recorded("fable"), fresh: true, resolveLaunch, relaunch })).toEqual(cleared);
-    expect(sends()).toEqual(["/clear", prompt(handoff), "/exit", `sh ${script}`, prompt(handoff), "/clear", prompt(handoff),
-      "/clear", prompt(handoff)]);
+    const at4 = requestedAt();
+    expect(sends()).toEqual(["/clear", prompt(handoff, at1), "/exit", `sh ${script}`, prompt(handoff, at2), "/clear", prompt(handoff, at3),
+      "/clear", prompt(handoff, at4)]);
     expect(log().map(({ kind, detail }) => [kind, detail])).toEqual([["reset", "cleared"], ["reset", "restarted"],
       ["model_check_failed", "relaunch_argv_failed: The seat account is exhausted"], ["reset", "cleared"],
       ["model_check_failed", "quota_unknown: the seat account has no fresh weekly quota reading, so the seat keeps its model"], ["reset", "cleared"]]);

@@ -32,7 +32,7 @@ import { seatRouteLabel, shownModel, type SeatRouteV1 } from '../../core/board/s
 import { readAntigravityTranscriptBytes } from '../../effects/board/antigravity-transcript';
 import { setRepoHarnessPanePrefix } from '../../effects/repo-registry';
 import { HerdrCoreError, seatLoginShell } from '../../effects/terminal/herdr-core';
-import { SeatResetError, readSeatSession, readTranscriptBytes, runSeatReset, seatResetRequestState, writeSeatHandoff, writeSeatResetRequest, type SeatRelaunch, type SeatResetNotify, type SeatResetTarget } from '../../effects/board/seat-reset';
+import { SeatResetAckError, SeatResetError, ackSeatReset, readSeatSession, readTranscriptBytes, runSeatReset, seatResetRequestState, writeSeatHandoff, writeSeatResetRequest, type SeatRelaunch, type SeatResetNotify, type SeatResetTarget } from '../../effects/board/seat-reset';
 import { handoffIdentity, isResetSeat, seatHandoffPath, seatResetIdentity, seatResetSteps, type SeatResetIdentity } from '../../core/board/seat-reset';
 import { recordLifecycleEvents } from '../../effects/board/lifecycle-index';
 import { COUNCIL_MEMBERS, parseCouncilMembers } from '../../core/board/planner-consult';
@@ -770,5 +770,22 @@ export function buildSeatsCommand(loadNotify?: () => Promise<SeatResetNotify>): 
     .option('--requested-at <time>', 'Only release the request with this requested_at value')
     .action((target: string, sha256: string | undefined, options: ResetCommandOptions, command: Command) =>
       runResetCommand(target, sha256, options, command, loadNotify));
+  seats
+    .command('ack-reset')
+    .description('Acknowledge a completed seat reset from the new session segment')
+    .argument('<request-id>', 'Reset request id (requested_at from request.json)')
+    .option('--json', 'Print the ack record as JSON')
+    .action((requestId: string, options: { json?: boolean }) => {
+      try {
+        const { ack, path } = ackSeatReset(requestId, process.env);
+        process.stdout.write(options.json === true
+          ? `${JSON.stringify({ ok: true, ...ack, ack_path: path }, null, 2)}\n`
+          : `ACK-RESET ${ack.seat} ${ack.request_id} ${path}\n`);
+      } catch (error) {
+        if (!(error instanceof SeatResetAckError)) throw error;
+        process.stderr.write(`${JSON.stringify({ ok: false, error: error.code, message: error.message })}\n`);
+        process.exitCode = 1;
+      }
+    });
   return seats;
 }
