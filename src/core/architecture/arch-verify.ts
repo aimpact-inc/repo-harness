@@ -1607,6 +1607,15 @@ function sortViolations(violations: FitnessViolationV1[]): FitnessViolationV1[] 
 /** Evaluates a validated FitnessPolicyV1 against a NativeContextExportV1 and optional measure/diff facts. */
 export function evaluateArchitectureFitness(input: FitnessEvaluationInput): FitnessReportV1 {
   const { context, policy, policySource, measure, diff } = input;
+  if (measure !== undefined && measure.head !== undefined) {
+    const targetCommit = context.snapshot.source === 'ref' ? context.snapshot.commitSha : context.snapshot.headSha;
+    if (measure.head !== targetCommit) {
+      throw new FitnessError(
+        'fitness_measure_commit_mismatch',
+        `measure report head ${measure.head} does not match target snapshot commit ${targetCommit}`,
+      );
+    }
+  }
   const domainMap = buildDomainLookup(context);
   const nodeIds = new Set(context.model.nodes.map((node) => recordString(node, 'id')).filter(Boolean));
   const sortedNodes = [...context.model.nodes].sort((a, b) => compareText(recordString(a, 'id'), recordString(b, 'id')));

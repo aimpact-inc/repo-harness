@@ -260,13 +260,21 @@ export function runFitnessCheckEffect(
     diff = diffArchitectureSnapshots(baselineRead.context, targetRead.context);
   }
 
-  const report = evaluateArchitectureFitness({
-    context: targetRead.context,
-    policy,
-    policySource,
-    measure,
-    diff,
-  });
+  let report;
+  try {
+    report = evaluateArchitectureFitness({
+      context: targetRead.context,
+      policy,
+      policySource,
+      measure,
+      diff,
+    });
+  } catch (error) {
+    if (error instanceof FitnessError) {
+      return { ok: false, exitCode: 2, error: `${error.code}: ${error.message}` };
+    }
+    throw error;
+  }
   const document = options.json ? `${JSON.stringify(report, null, 2)}\n` : formatArchitectureFitnessText(report);
   return { ok: true, exitCode: archVerifyExitCode(report.verdict), document };
 }

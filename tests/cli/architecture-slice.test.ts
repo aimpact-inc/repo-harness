@@ -430,11 +430,23 @@ describe('renderArchitectureSliceLlms', () => {
     expect(fullHidden).not.toContain('Store money in minor units');
   });
 
-  test('rejects rendered llms output containing a secret pattern', () => {
-    const leaky = makeFixtureContext({ alphaNotes: ['leaked token ghp_1234567890abcdefghij123456'] });
-    const slice = selectArchitectureSlice(leaky, { domains: ['billing'] });
+  test('rejects rendered llms output containing a secret pattern (including raw tab-separated headers)', () => {
+    const clean = selectArchitectureSlice(makeFixtureContext(), { domains: ['billing'] });
+    const leakySlice = {
+      ...clean,
+      nodes: clean.nodes.map((node, idx) => (idx === 0 ? { ...node, notes: ['Authorization:\tBearer abcdef1234567890'] } : node)),
+    };
     try {
-      renderArchitectureSliceLlms(slice, 'full');
+      renderArchitectureSliceLlms(leakySlice, 'full');
+      throw new Error('expected slice_secret_detected');
+    } catch (error) {
+      expect(error).toBeInstanceOf(SliceError);
+      expect((error as SliceError).code).toBe('slice_secret_detected');
+    }
+
+    const leakyContext = makeFixtureContext({ alphaNotes: ['leaked token ghp_1234567890abcdefghij123456'] });
+    try {
+      selectArchitectureSlice(leakyContext, { domains: ['billing'] });
       throw new Error('expected slice_secret_detected');
     } catch (error) {
       expect(error).toBeInstanceOf(SliceError);
@@ -495,11 +507,23 @@ describe('renderArchitectureSliceHtml', () => {
     expect(parsed.nodes[0].summary).toBe(payload);
   });
 
-  test('rejects HTML output containing a secret pattern', () => {
-    const leaky = makeFixtureContext({ alphaSection3: 'AKIAIOSFODNN7EXAMPLE' });
-    const slice = selectArchitectureSlice(leaky, { domains: ['billing'] });
+  test('rejects HTML output containing a secret pattern (including tab-separated header before JSON serialization)', () => {
+    const clean = selectArchitectureSlice(makeFixtureContext(), { domains: ['billing'] });
+    const tabSecretSlice = {
+      ...clean,
+      nodes: clean.nodes.map((node, idx) => (idx === 0 ? { ...node, section3: 'Authorization:\tBearer abcdef1234567890' } : node)),
+    };
     try {
-      renderArchitectureSliceHtml(slice);
+      renderArchitectureSliceHtml(tabSecretSlice);
+      throw new Error('expected slice_secret_detected');
+    } catch (error) {
+      expect(error).toBeInstanceOf(SliceError);
+      expect((error as SliceError).code).toBe('slice_secret_detected');
+    }
+
+    const leakyContext = makeFixtureContext({ alphaSection3: 'Authorization:\tBearer abcdef1234567890' });
+    try {
+      selectArchitectureSlice(leakyContext, { domains: ['billing'] });
       throw new Error('expected slice_secret_detected');
     } catch (error) {
       expect(error).toBeInstanceOf(SliceError);
@@ -568,15 +592,17 @@ describe('exportArchitectureSlice (real Git repository fixture)', () => {
     const flagRef = exportArchitectureSlice(root, { ref: '--all' }, { policy });
     expect(flagRef).toEqual({ ok: false, exitCode: 2, error: 'slice_ref_invalid: --all' });
 
-    // Commit a secret into section3 and verify JSON export also fails closed.
+    // Commit a tab-separated credential header into section3 and verify JSON & HTML exports both fail closed.
     fixtureWrite(root, 'docs/architecture/modules/test/module.md',
-      '## 1. Generated summary\nCommitted summary.\n\n## 3. Decisions\nSecret key AKIAIOSFODNN7EXAMPLE leaked.\n');
+      '## 1. Generated summary\nCommitted summary.\n\n## 3. Decisions\nAuthorization:\tBearer abcdef1234567890\n');
     fixtureCommit(root);
-    const secretJson = exportArchitectureSlice(root, { capabilities: [MODULE_ID], format: 'json' }, { policy });
-    expect(secretJson.ok).toBe(false);
-    if (secretJson.ok) throw new Error('expected failure');
-    expect(secretJson.exitCode).toBe(2);
-    expect(secretJson.error).toContain('slice_secret_detected');
+    for (const format of ['json', 'html'] as const) {
+      const secretExport = exportArchitectureSlice(root, { capabilities: [MODULE_ID], format }, { policy });
+      expect(secretExport.ok).toBe(false);
+      if (secretExport.ok) throw new Error('expected failure');
+      expect(secretExport.exitCode).toBe(2);
+      expect(secretExport.error).toContain('slice_secret_detected');
+    }
   });
 
   test('buildArchitectureSliceCommand declares both environment and registers expected options', () => {

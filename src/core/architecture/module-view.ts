@@ -1,4 +1,4 @@
-import type { Json, NativeCapabilityProfile, NativeContextExportV1, NativeModelRecord } from 'archctx-contracts';
+import type { Json } from 'archctx-contracts';
 import { canonicalize } from '../evidence/canonical-json';
 import { isRecord } from '../evidence/is-record';
 import { containsSecret } from '../security/secret-patterns';
@@ -308,7 +308,69 @@ function normalizeOptionalLabel(value: string | undefined, optionName: string): 
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
-function extractEntrypoints(raw: NativeModelRecord): SlicedNodeEntrypoint[] {
+export type SliceNativeModelRecord = Readonly<Record<string, unknown>>;
+
+export interface SliceCapabilityProfile {
+  readonly nodeId: string;
+  readonly domain: string;
+  readonly modulePath: string;
+  readonly verification?: readonly string[] | null;
+}
+
+export interface SliceContextDocument {
+  readonly path: string;
+  readonly section3: { readonly state: string; readonly body: string | null };
+}
+
+export interface SliceContextDecision {
+  readonly id: string;
+  readonly title: string;
+  readonly status: string | null;
+  readonly decidedAt: string | null;
+  readonly appliesTo: readonly string[];
+  readonly supersedes: readonly string[];
+  readonly path: string;
+}
+
+export interface SliceContextInput {
+  readonly snapshot:
+    | { readonly source: 'ref'; readonly commitSha: string }
+    | { readonly source: 'worktree'; readonly headSha: string };
+  readonly inputDigest: string;
+  readonly model: {
+    readonly layers?: readonly string[];
+    readonly nodes: readonly SliceNativeModelRecord[];
+    readonly relations: readonly SliceNativeModelRecord[];
+    readonly flows: readonly SliceNativeModelRecord[];
+  };
+  readonly capabilityProfiles: readonly SliceCapabilityProfile[];
+  readonly documents: readonly SliceContextDocument[];
+  readonly decisions: readonly SliceContextDecision[];
+}
+
+function assertNoSecretInValue(value: unknown, seen = new WeakSet<object>()): void {
+  if (typeof value === 'string') {
+    if (containsSecret(value)) {
+      throw new SliceError('slice_secret_detected', 'selected architecture slice contains a secret pattern');
+    }
+    return;
+  }
+  if (value === null || typeof value !== 'object') return;
+  if (seen.has(value)) return;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    for (const item of value) assertNoSecretInValue(item, seen);
+    return;
+  }
+  for (const [key, entry] of Object.entries(value)) {
+    if (containsSecret(key)) {
+      throw new SliceError('slice_secret_detected', 'selected architecture slice contains a secret pattern');
+    }
+    assertNoSecretInValue(entry, seen);
+  }
+}
+
+function extractEntrypoints(raw: SliceNativeModelRecord): SlicedNodeEntrypoint[] {
   if (!isRecord(raw.source) || !Array.isArray(raw.source.entrypoints)) return [];
   const result: SlicedNodeEntrypoint[] = [];
   for (const entry of raw.source.entrypoints) {
@@ -332,7 +394,7 @@ function extractEntrypoints(raw: NativeModelRecord): SlicedNodeEntrypoint[] {
   return result;
 }
 
-function extractFlow(raw: NativeModelRecord): SlicedFlow | null {
+function extractFlow(raw: SliceNativeModelRecord): SlicedFlow | null {
   if (typeof raw.id !== 'string' || typeof raw.capabilityId !== 'string' || typeof raw.name !== 'string') return null;
   if (raw.applicability === 'not-applicable') {
     return {
@@ -430,7 +492,7 @@ function collectWithDescendants(
  * Enforces strict selector validation, hard exclusions, boundary reference policies, and field hiding.
  */
 export function selectArchitectureSlice(
-  context: NativeContextExportV1,
+  context: SliceContextInput,
   options: SliceSelectionOptions = {},
 ): ArchitectureSliceV1 {
   const references: SliceReferencePolicy = options.references === undefined ? 'name-only' : options.references;
@@ -457,7 +519,7 @@ export function selectArchitectureSlice(
   const title = normalizeOptionalLabel(options.title, 'title');
   const audience = normalizeOptionalLabel(options.audience, 'audience');
 
-  const nodesById = new Map<string, NativeModelRecord>();
+  const nodesById = new Map<string, SliceNativeModelRecord>();
   const childrenByParent = new Map<string, string[]>();
   const allCapabilityIds = new Set<string>();
   for (const rawNode of context.model.nodes) {
@@ -471,7 +533,7 @@ export function selectArchitectureSlice(
     }
   }
 
-  const profilesByNodeId = new Map<string, NativeCapabilityProfile>();
+  const profilesByNodeId = new Map<string, SliceCapabilityProfile>();
   const capabilityIdsByDomain = new Map<string, string[]>();
   for (const profile of context.capabilityProfiles) {
     profilesByNodeId.set(profile.nodeId, profile);
@@ -686,7 +748,7 @@ export function selectArchitectureSlice(
   const selectedCapabilities = nodes.filter((node) => node.kind === 'capability').length;
   const selectedComponents = nodes.filter((node) => node.kind !== 'capability').length;
 
-  return {
+  const slice: ArchitectureSliceV1 = {
     schema_version: ARCHITECTURE_SLICE_SCHEMA,
     snapshot,
     selection: {
@@ -718,6 +780,8 @@ export function selectArchitectureSlice(
       hidden_fields: hide,
     },
   };
+  assertNoSecretInValue(slice);
+  return slice;
 }
 
 function sliceScopeSummary(selection: SliceSelection): string {
@@ -768,6 +832,7 @@ export function renderArchitectureSliceLlms(
   if (mode !== 'compact' && mode !== 'full') {
     throw new SliceError('slice_option_invalid', `invalid llms render mode: ${String(mode)}`);
   }
+  assertNoSecretInValue(slice);
 
   const lines: string[] = [];
   const heading = slice.selection.title ?? 'Architecture Slice';
@@ -1010,6 +1075,7 @@ interface SvgLaneItem {
  * Escapes all HTML text and JSON script content and fails closed on secret detection.
  */
 export function renderArchitectureSliceHtml(slice: ArchitectureSliceV1): string {
+  assertNoSecretInValue(slice);
   const title = slice.selection.title ?? 'Architecture Slice';
   const lanes: Array<{ key: string; label: string; items: SvgLaneItem[] }> = [];
   const laneMap = new Map<string, SvgLaneItem[]>();

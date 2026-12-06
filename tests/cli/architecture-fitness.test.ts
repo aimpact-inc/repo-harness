@@ -526,7 +526,7 @@ describe('parseFitnessPolicy and parseArchimapMeasureReport: fail-closed validat
 describe('evaluateArchitectureFitness: all 6 rule kinds and verdicts', () => {
   const sampleMeasure: ArchimapMeasureFactsV1 = {
     schema: 'archimap-measure/v1',
-    head: 'a'.repeat(40),
+    head: '2'.repeat(40),
     modules: [
       { id: 'orders', files: 4, loc: 600, self: 1 },
       { id: 'billing', files: 2, loc: 120, self: 0 },
@@ -866,5 +866,29 @@ describe('Real multi-commit Git repository & measure.ts end-to-end integration',
       expect.objectContaining({ id: 'forbid-consumer-to-module', status: 'findings', count: 1 }),
       expect.objectContaining({ id: 'block-dropped-relations', status: 'findings', count: 1 }),
     ]);
+
+    // A measure report produced for headSha must be rejected when evaluating baseSha (exit 2).
+    const mismatchRes = runFitnessCheckEffect(root, { measure: measurePath, ref: baseSha, json: true });
+    expect(mismatchRes.ok).toBe(false);
+    expect(mismatchRes.exitCode).toBe(2);
+    if (!mismatchRes.ok) expect(mismatchRes.error).toContain('fitness_measure_commit_mismatch');
+
+    expect(() => evaluateArchitectureFitness({
+      context: makeContext({ commit: '3'.repeat(40) }),
+      policy: parseFitnessPolicy({
+        schemaVersion: ARCH_FITNESS_POLICY_SCHEMA,
+        rules: [{ id: 'loc', name: 'LOC', kind: 'measure-budget', severity: 'error', maxModuleLoc: 500 }],
+      }),
+      policySource: 'test.yaml',
+      measure: {
+        schema: 'archimap-measure/v1',
+        head: '4'.repeat(40),
+        modules: [{ id: 'orders', files: 1, loc: 10, self: 0 }],
+        edges: [],
+        unresolved: { count: 0, examples: [] },
+        overlaps: { total: 0, examples: [] },
+        model: { uncoveredNodes: [], unknownNodes: [], duplicateNodes: [], undocumentedNodes: [] },
+      },
+    })).toThrow(/fitness_measure_commit_mismatch/);
   }, 60_000);
 });
